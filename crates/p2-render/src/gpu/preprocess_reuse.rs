@@ -2,14 +2,21 @@ use core::hash::{Hash, Hasher};
 use std::hash::DefaultHasher;
 
 use bevy::app::{App, Plugin};
+use bevy::core_pipeline::deferred::node::late_deferred_prepass;
 use bevy::core_pipeline::mip_generation::experimental::depth::ViewDepthPyramid;
-use bevy::core_pipeline::prepass::{PreviousViewUniformOffset, PreviousViewUniforms};
+use bevy::core_pipeline::prepass::{DeferredPrepass, DepthPrepass, MotionVectorPrepass, NormalPrepass, PreviousViewUniformOffset, PreviousViewUniforms};
+use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::ecs::prelude::{Entity, Local, Query, Res};
+use bevy::ecs::query::{Or, With, Without};
 use bevy::ecs::schedule::{IntoScheduleConfigs, ScheduleCleanupPolicy};
-use bevy::pbr::{MeshCullingDataBuffer, MeshInputUniform, MeshUniform, prepare_preprocess_bind_groups, prepare_preprocess_pipelines};
+use bevy::pbr::{
+    MeshCullingDataBuffer, MeshInputUniform, MeshUniform, PreprocessBindGroups, ShadowView, SkipGpuPreprocess, late_prepass_build_indirect_parameters, main_build_indirect_parameters,
+    prepare_preprocess_bind_groups, prepare_preprocess_pipelines,
+};
 use bevy::render::batching::gpu_preprocessing::{BatchedInstanceBuffers, IndirectParametersBuffers, IndirectParametersBuildJobs, PreprocessWorkItemBuffers, SceneUnpackingBuffers};
+use bevy::render::occlusion_culling::OcclusionCulling;
 use bevy::render::render_resource::Buffer;
-use bevy::render::view::{ExtractedView, RenderVisibilityRanges, ViewUniforms};
+use bevy::render::view::{ExtractedView, NoIndirectDrawing, RenderVisibilityRanges, ViewUniforms};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
 pub struct PreprocessReusePlugin;
@@ -26,7 +33,34 @@ impl Plugin for PreprocessReusePlugin {
                 prepare_preprocess_bind_groups.run_if(preprocess_inputs_changed).in_set(RenderSystems::PrepareBindGroups).after(prepare_preprocess_pipelines),
             );
         }
+        if render.remove_systems_in_set(Core3d, main_build_indirect_parameters, ScheduleCleanupPolicy::RemoveSystemsOnly).is_ok_and(|removed| removed > 0) {
+            render.add_systems(
+                Core3d,
+                main_build_indirect_parameters
+                    .run_if(main_build_needed)
+                    .after(late_prepass_build_indirect_parameters)
+                    .after(late_deferred_prepass)
+                    .before(Core3dSystems::MainPass),
+            );
+        }
     }
+}
+
+// Without occlusion culling the late counts stay zero, so the main build would repeat the early arguments.
+fn main_build_needed(
+    builds: Query<(), (With<PreprocessBindGroups>, Without<SkipGpuPreprocess>, Without<NoIndirectDrawing>)>,
+    early_builds: Query<
+        (),
+        (
+            With<PreprocessBindGroups>,
+            Without<SkipGpuPreprocess>,
+            Without<NoIndirectDrawing>,
+            Or<(With<DepthPrepass>, With<NormalPrepass>, With<MotionVectorPrepass>, With<DeferredPrepass>, With<ShadowView>)>,
+        ),
+    >,
+    culled: Query<(), With<OcclusionCulling>>,
+) -> bool {
+    !builds.is_empty() && (!culled.is_empty() || early_builds.is_empty())
 }
 
 #[expect(clippy::too_many_arguments, reason = "the condition reads every input of the system it guards")]
@@ -87,4 +121,67 @@ fn preprocess_inputs_changed(
     }
     let now = hasher.finish();
     core::mem::replace(&mut *last, now) != now
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::ecs::world::World;
+
+    use super::*;
+
+    fn needed(spawn: impl FnOnce(&mut World)) -> bool {
+        let mut world = World::new();
+        spawn(&mut world);
+        world.run_system_once(main_build_needed).expect("the condition runs")
+    }
+
+    fn built() -> PreprocessBindGroups {
+        PreprocessBindGroups(Default::default())
+    }
+
+    #[test]
+    fn no_view_with_preprocess_bind_groups_builds_nothing() {
+        assert!(!needed(|_| {}));
+        assert!(!needed(|world| {
+            world.spawn(DepthPrepass);
+        }));
+    }
+
+    #[test]
+    fn a_prepass_view_lets_the_early_build_serve_every_view() {
+        assert!(!needed(|world| {
+            world.spawn((built(), DepthPrepass));
+        }));
+        assert!(!needed(|world| {
+            world.spawn((built(), NormalPrepass));
+            world.spawn(built());
+        }));
+    }
+
+    #[test]
+    fn without_prepass_or_shadow_view_only_the_main_build_builds() {
+        assert!(needed(|world| {
+            world.spawn(built());
+        }));
+        assert!(needed(|world| {
+            world.spawn(built());
+            world.spawn((built(), DepthPrepass, SkipGpuPreprocess));
+        }));
+        assert!(needed(|world| {
+            world.spawn(built());
+            world.spawn((built(), MotionVectorPrepass, NoIndirectDrawing));
+        }));
+    }
+
+    #[test]
+    fn occlusion_culling_keeps_the_main_build() {
+        assert!(needed(|world| {
+            world.spawn((built(), DepthPrepass, OcclusionCulling));
+        }));
+        assert!(needed(|world| {
+            world.spawn((built(), DepthPrepass));
+            world.spawn((built(), DeferredPrepass, OcclusionCulling));
+        }));
+    }
 }
