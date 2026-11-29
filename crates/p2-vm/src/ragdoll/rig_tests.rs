@@ -226,7 +226,6 @@ fn real_skeleton_stays_on_the_ground() {
 }
 
 #[test]
-#[ignore = "open fault: a corpse woken from rest turns up to 48 degrees within half a second"]
 fn a_corpse_at_rest_barely_turns_once_woken() {
     let Some(rig) = rig() else { return };
     let (_, kicked, _) = ground_cases(&rig);

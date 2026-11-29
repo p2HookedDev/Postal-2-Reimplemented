@@ -258,7 +258,8 @@ impl World {
         }
         for shape in &part.shapes {
             let Some(builder) = collider(shape) else { continue };
-            let collider = body_collider(builder.density(0.0), params.friction, params.restitution).build();
+            let resting_contacts = ActiveCollisionTypes::default() | ActiveCollisionTypes::FIXED_FIXED;
+            let collider = body_collider(builder.density(0.0), params.friction, params.restitution).active_collision_types(resting_contacts).build();
             self.colliders.insert_with_parent(collider, handle, &mut self.bodies);
         }
         if let Some(body) = self.bodies.get_mut(handle) {
@@ -497,6 +498,26 @@ mod tests {
             assert!((3.0..12.0).contains(&z), "part at height {z}");
         }
         assert!(slept.is_some_and(|f| f < 240), "slept at frame {slept:?}");
+    }
+
+    #[test]
+    fn a_resting_corpse_keeps_its_ground_contacts_to_wake_from() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        floor(&mut world);
+        let cone = JointLimit::Cone { swing: Some([0.7, 0.7]), twist: Some(0.3) };
+        let bodies = world.add_ragdoll(&chain(30.0, cone, [0.0; 3].into()));
+        for _ in 0..600 {
+            world.step(1.0 / 60.0);
+        }
+        assert!(bodies.iter().all(|b| world.dormant.contains(&b.0)), "the chain never came to rest");
+        let held = bodies
+            .iter()
+            .flat_map(|b| world.bodies[b.0].colliders())
+            .flat_map(|&c| world.narrow_phase.contact_pairs_with(c))
+            .flat_map(|pair| pair.manifolds())
+            .map(|manifold| manifold.points.len())
+            .sum::<usize>();
+        assert!(held > 0, "the resting chain lost the ground contacts it lies on");
     }
 
     fn midget_shoulders(neck_radius: f32) -> RagdollParams {
