@@ -16,7 +16,7 @@ use bevy::camera::visibility::{RenderLayers, Visibility};
 use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::render::occlusion_culling::OcclusionCulling;
 use bevy::camera::{
-    Camera, Camera3d, CameraUpdateSystems, ClearColorConfig, Exposure, PerspectiveProjection, Projection, Viewport,
+    Camera, Camera3d, CameraUpdateSystems, ClearColorConfig, Exposure, PerspectiveProjection, Projection, ShadowLodOrigin, Viewport,
 };
 use bevy_egui::{EguiContext, EguiContextSettings, EguiPostUpdateSet};
 use bevy::math::Rect;
@@ -297,6 +297,8 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>
         SceneView::default(),
         RenderLayers::from_layers(&[0, SKY_LAYER, crate::world::components::WARP_LAYER]),
         crate::world::world_pass::WorldCamera,
+        // Bevy 0.20's sun cascades miss their camera for fade-in ranges and fall back to this origin.
+        ShadowLodOrigin,
         ClusterConfig::FixedZ {
             total: 1536,
             z_slices: 16,

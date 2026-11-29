@@ -324,6 +324,16 @@ fn the_main_view_and_an_overlay_camera_take_their_fov_in_the_frame_it_is_written
 }
 
 #[test]
+fn the_sun_measures_fade_in_ranges_from_the_main_view() {
+    use bevy::camera::ShadowLodOrigin;
+    let mut app = view_app();
+    app.update();
+    let world = app.world_mut();
+    let origins: Vec<bool> = world.query_filtered::<Has<crate::world::world_pass::WorldCamera>, With<ShadowLodOrigin>>().iter(world).collect();
+    assert_eq!(origins, [true]);
+}
+
+#[test]
 fn fog_written_before_the_camera_is_placed_starts_to_show_in_that_frame() {
     use crate::world::scene::{ZoneFog, ZoneFogs};
     let zones = vec![None, Some(ZoneFog { color: [1, 2, 3], start: 10.0, end: 20.0 })];
