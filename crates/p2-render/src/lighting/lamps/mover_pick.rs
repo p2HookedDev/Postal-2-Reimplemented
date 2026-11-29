@@ -451,7 +451,11 @@ impl PickState {
                 }
                 None => {
                     self.bounds.remove(&root);
-                    self.members.remove(&root);
+                    for member in self.members.remove(&root).into_iter().flatten() {
+                        if self.root_of.get(&member) == Some(&root) {
+                            self.root_of.remove(&member);
+                        }
+                    }
                 }
             }
         }
@@ -594,6 +598,9 @@ fn empty(out: &mut ResMut<MoverTiles>) {
         out.tiles.clear();
         out.casters.clear();
         out.joints.clear();
+    }
+    if out.grounding.iter().any(|texel| *texel != [0.0; 4]) {
+        out.grounding.fill([0.0; 4]);
     }
 }
 
@@ -872,7 +879,7 @@ mod tests {
     fn a_mover_box_kept_across_frames_matches_one_made_from_scratch() {
         let id = |number| Entity::from_raw_u32(number).unwrap();
         let (one, two) = (id(100), id(101));
-        let all: Vec<Entity> = (1..=6).map(id).collect();
+        let all: Vec<Entity> = (1..=8).map(id).collect();
         let boxed = |root, at: f32, resting| (root, Vec3::splat(at), Vec3::splat(at + 10.0), resting);
         let mut meshes: FxHashMap<Entity, (Entity, Vec3, Vec3, bool)> = [(id(1), boxed(one, 1.0, true)), (id(2), boxed(one, 5.0, true)), (id(3), boxed(two, -40.0, false)), (id(4), boxed(two, 30.0, true))].into_iter().collect();
         let scratch = |meshes: &FxHashMap<Entity, (Entity, Vec3, Vec3, bool)>| {
@@ -904,6 +911,19 @@ mod tests {
             assert!(same(&state.bounds, &scratch(&meshes)), "after {entity:?}");
         }
         assert!(!state.bounds.contains_key(&two) && !state.members.contains_key(&two));
+        let three = id(103);
+        let hidden = boxed(three, 50.0, true);
+        meshes.extend([(id(7), hidden), (id(8), boxed(three, 60.0, true))]);
+        state.recheck.extend([id(7), id(8)]);
+        state.recast(|entity| meshes.get(&entity).copied());
+        meshes.remove(&id(7));
+        meshes.remove(&id(8));
+        state.recheck.push(id(8));
+        state.recast(|entity| meshes.get(&entity).copied());
+        meshes.insert(id(7), hidden);
+        state.recheck.push(id(7));
+        state.recast(|entity| meshes.get(&entity).copied());
+        assert!(same(&state.bounds, &scratch(&meshes)), "a mover whose box left with its last member gets it back");
     }
 
     #[test]

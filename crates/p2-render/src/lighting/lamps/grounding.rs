@@ -11,6 +11,8 @@ const _: () = assert!(GRID_COLUMNS.len() == CAPSULES_FROM_END as usize && TILES_
 const REACH_RADII: f32 = 3.0;
 const CAPSULES_AT: usize = 1 + GRID_SIDE * GRID_SIDE;
 const MOST_CAPSULES: usize = (BOOK_WIDTH - CAPSULES_AT) / 2;
+/// Grounding is a soft shadow under actor-sized movers; a larger box would darken every column it reaches.
+const MOST_RADIUS: f32 = 160.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Capsule {
@@ -36,7 +38,7 @@ pub(super) fn grounding_row(eye: Vec3, capsules: impl IntoIterator<Item = Capsul
     let row = &mut rows[start..];
     let low = [eye.x, eye.z].map(|at| ((at / column_units).floor() - (GRID_SIDE / 2) as f32) * column_units);
     let mut count = 0;
-    for capsule in capsules {
+    for capsule in capsules.into_iter().filter(|capsule| capsule.radius <= MOST_RADIUS && capsule.low.is_finite() && capsule.high.is_finite()) {
         if count == MOST_CAPSULES {
             break;
         }
@@ -106,6 +108,16 @@ mod tests {
         assert_eq!(column_of(&row, near.low + Vec3::X * (near.radius * REACH_RADII + GRID_COLUMNS[0])), [0.0; 4]);
         assert_eq!(row[CAPSULES_AT], [near.low.x, near.low.y, near.low.z, near.radius]);
         assert_eq!(row[CAPSULES_AT + 1][..3], near.high.to_array());
+    }
+
+    #[test]
+    fn a_capsule_wider_than_an_actor_or_not_finite_darkens_nothing() {
+        let mut row = Vec::new();
+        let huge = Capsule::of_box(Vec3::splat(-2000.0), Vec3::splat(2000.0));
+        let broken = Capsule { low: Vec3::NAN, high: Vec3::ZERO, radius: 10.0 };
+        grounding_row(Vec3::ZERO, [huge, broken], GRID_COLUMNS[0], &mut row);
+        assert_eq!(row[0][3], 0.0);
+        assert!(row[1..].iter().all(|texel| *texel == [0.0; 4]));
     }
 
     #[test]
