@@ -90,8 +90,9 @@ impl Plugin for DebrisPlugin {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Clone)]
+#[bindless(index_table(range(100..101), binding(102)))]
 struct DebrisTint {
-    #[storage(100, read_only)]
+    #[storage(100, read_only, binding_array(101))]
     tints: Handle<ShaderBuffer>,
 }
 

@@ -3,6 +3,7 @@
 use alloc::sync::Arc;
 use core::{
     any::TypeId,
+    iter,
     marker::PhantomData,
     mem,
     ops::Range,
@@ -2675,7 +2676,7 @@ pub fn prepare_indirect_parameters_build_jobs(
             .view_to_indirect_parameters_batch_ranges
             .iter()
         {
-            for indirect_parameters_range in indirect_parameters_ranges {
+            for indirect_parameters_range in coalesce_batch_ranges(indirect_parameters_ranges) {
                 let uniform_offset = indirect_parameters_build_jobs.push(
                     IndirectParametersBuildJob::new(indirect_parameters_range.clone()),
                 );
@@ -2699,7 +2700,7 @@ pub fn prepare_indirect_parameters_build_jobs(
             .view_to_indirect_parameters_batch_ranges
             .iter()
         {
-            for indirect_parameters_range in indirect_parameters_ranges {
+            for indirect_parameters_range in coalesce_batch_ranges(indirect_parameters_ranges) {
                 let uniform_offset = indirect_parameters_build_jobs.push(
                     IndirectParametersBuildJob::new(indirect_parameters_range.clone()),
                 );
@@ -2717,6 +2718,18 @@ pub fn prepare_indirect_parameters_build_jobs(
             }
         }
     }
+}
+
+/// The build shader handles each batch index on its own, so a joined job writes what the separate jobs would.
+fn coalesce_batch_ranges(ranges: &[Range<u32>]) -> impl Iterator<Item = Range<u32>> + '_ {
+    let mut ranges = ranges.iter().cloned().peekable();
+    iter::from_fn(move || {
+        let mut range = ranges.next()?;
+        while let Some(next) = ranges.next_if(|next| next.start == range.end) {
+            range.end = next.end;
+        }
+        Some(range)
+    })
 }
 
 /// A system that writes all instance buffers to the GPU.
@@ -3194,5 +3207,15 @@ mod tests {
 
         instance_buffer.add(TestData(5));
         assert_eq!(instance_buffer.buffer().len(), 1);
+    }
+
+    #[test]
+    fn contiguous_batch_ranges_share_one_build_job() {
+        let ranges = [0..2, 2..3, 3..42, 42..59, 59..61, 70..71, 80..82, 82..83];
+        assert_eq!(
+            coalesce_batch_ranges(&ranges).collect::<Vec<_>>(),
+            [0..61, 70..71, 80..83]
+        );
+        assert_eq!(coalesce_batch_ranges(&[]).count(), 0);
     }
 }

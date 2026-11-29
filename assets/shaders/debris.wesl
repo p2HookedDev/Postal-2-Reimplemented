@@ -25,7 +25,19 @@ import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(MATERIAL_OIT_ENABLED)
 import bevy_core_pipeline::oit::draw::oit_draw;
 
+@if(BINDLESS)
+import bevy_pbr::render::mesh_bindings::mesh;
+
+@if(BINDLESS) {
+struct DebrisTints {
+    at: array<vec4<f32>>,
+}
+@group(3) @binding(101) var<storage, read> tint_buffers: binding_array<DebrisTints>;
+@group(3) @binding(102) var<storage> tint_indices: array<u32>;
+}
+@else {
 @group(3) @binding(100) var<storage, read> tints: array<vec4<f32>>;
+}
 
 const SOLID_KEY: vec3<f32> = vec3(0.3, 0.9, 0.3);
 const SOLID_SHADOW: f32 = 0.4;
@@ -38,7 +50,11 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     visibility_range_dither(in.position, in.visibility_range_dither);
 
     var pbr_input = pbr_input_from_standard_material(in, is_front);
-    pbr_input.material.base_color *= tints[get_tag(in.instance_index)];
+@if(BINDLESS)
+    let tint = tint_buffers[tint_indices[mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu]].at[get_tag(in.instance_index)];
+@else
+    let tint = tints[get_tag(in.instance_index)];
+    pbr_input.material.base_color *= tint;
 
 @if(VERTEX_COLORS && !PREPASS_PIPELINE) {
     let lit = SOLID_SHADOW + (1.0 - SOLID_SHADOW) * saturate(dot(normalize(in.world_normal), SOLID_KEY));
