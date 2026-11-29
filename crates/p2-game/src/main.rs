@@ -7,7 +7,7 @@ mod window;
 use bevy::DefaultPlugins;
 use bevy::app::{App, PluginGroup};
 use bevy::render::RenderPlugin;
-use bevy::render::settings::{Backends, WgpuFeatures, WgpuSettings};
+use bevy::render::settings::{Backends, InstanceFlags, WgpuFeatures, WgpuSettings};
 use bevy::window::WindowPlugin;
 use bevy::winit::WinitPlugin;
 use bevy_egui::EguiPlugin;
@@ -21,14 +21,12 @@ fn main() {
     let build = if cfg!(debug_assertions) { "debug" } else { "release" };
     start_diagnostics(&format!("Postal2Reimplemented {}, commit {}, {build} build", env!("CARGO_PKG_VERSION"), env!("P2_COMMIT")));
     p2_engine::play::init_script_stacks();
+    let mut wgpu = WgpuSettings { backends: Some(Backends::VULKAN), disabled_features: Some(WgpuFeatures::PIPELINE_STATISTICS_QUERY), ..Default::default() };
+    wgpu.instance_flags.remove(InstanceFlags::VALIDATION_INDIRECT_CALL);
     App::new()
         .add_plugins((
             DefaultPlugins
-                // Leaving DX12 out of the backends turns off wgpu's per-draw indirect validation.
-                .set(RenderPlugin {
-                    render_creation: WgpuSettings { backends: Some(Backends::VULKAN), disabled_features: Some(WgpuFeatures::PIPELINE_STATISTICS_QUERY), ..Default::default() }.into(),
-                    ..Default::default()
-                })
+                .set(RenderPlugin { render_creation: wgpu.into(), ..Default::default() })
                 .set(WindowPlugin { primary_window: Some(window::primary_window()), ..Default::default() })
                 .set(WinitPlugin { run_on_any_thread: true })
                 .set(log_plugin()),
