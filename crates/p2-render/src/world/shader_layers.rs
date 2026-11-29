@@ -12,8 +12,7 @@ pub const DETAIL_MIP_BIAS: f32 = -0.5;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default, PartialEq)]
 pub struct ShaderLayers {
-    /// x detail UV scale (0 no detail), y its mip bias, z the modern flag (1 all on, 0 retail),
-    /// w 1 while the setting turns detail off.
+    /// x detail UV scale (0 none), y its mip bias, z modern flag (1 on, 0 retail), w 1 while detail is set off.
     pub detail: Vec4,
     /// Specular layer: x mode (0 none, 1 add, 2 times base alpha, 3 times z, 4 times emissive alpha), y 1 for world
     /// space (else camera space), z the constant mask, w coordinates (0 cube, 1 2D at env-map coordinates, 2 2D at

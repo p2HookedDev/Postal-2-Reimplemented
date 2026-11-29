@@ -8,13 +8,12 @@ use rustc_hash::FxHashMap;
 use crate::world::level_collision::GREY_ALBEDO;
 use crate::modern::linear_light;
 
-/// Tiles across one volume of the atlas. `probes.wesl` holds the same number.
+/// Constants here mirror `probes.wesl`.
 pub(super) const TILES_WIDE: usize = 12;
 const SPACING_STEP: f32 = 1.05;
 const RAYS: usize = 16;
 const FAR: f32 = 200_000.0;
 const SURFACE_MARGIN: f32 = 1.0;
-/// A bounce texel holds the square root of the light over this. `probes.wesl` holds the same number.
 const BOUNCE_RANGE: f32 = 2.0;
 const LAMP_CELL: f32 = 1024.0;
 const OPEN_SKY: f32 = 0.875;
@@ -23,7 +22,6 @@ const CELLS_PER_BATCH: usize = 1024;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ProbeGrid {
     pub(super) columns: i32,
-    /// In Unreal units.
     pub(super) smallest_spacing: f32,
     pub(super) most_probes: usize,
 }
@@ -243,7 +241,6 @@ fn bake_probe(world: &ProbeWorld,bvh: &Bvh, bins: &LampBins, ways: &[Vec3; RAYS]
         }
     }
     let share = 1.0 / RAYS as f32;
-    // The shader shows the bounce under a square root, so a zone ambient `a` in display light joins it as `a * a`.
     let ambient = ambient_at(world, point);
     probe.bounce = probe.bounce * share + ambient * ambient;
     probe.sky *= share / OPEN_SKY;

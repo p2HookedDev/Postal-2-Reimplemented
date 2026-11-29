@@ -3,7 +3,6 @@ use crate::ai_move::LatentMove;
 use crate::world::trace;
 use crate::{LoaderRef, ObjectId, Prop, Value, Vm};
 
-/// `FindStairRotation` keeps the pitch at frames longer than this; compared as a double, as retail.
 const STAIR_MAX_FRAME: f64 = 0.33;
 const STAIR_PITCH_UP: i32 = 3600;
 const STAIR_PITCH_DOWN: i32 = -4000;
@@ -21,8 +20,7 @@ fn stair_pitch_falling(pitch: i32, first_down: f32, second_down: f32) -> i32 {
     if first_down + STAIR_STEP < second_down { STAIR_PITCH_DOWN } else { pitch.min(0) }
 }
 
-/// The new pitch, and whether `GroundPitchTime` restarts. Retail tests `stair` itself against 10, without its
-/// absolute value, so a settled downward pitch restarts the time too.
+/// Retail tests `stair` against 10 without its absolute value, so a settled downward pitch restarts the time.
 fn stair_step(pitch: i32, stair: i32, delta: f32, since_ground_pitch: f32) -> (i32, bool) {
     let difference = (pitch - stair).abs();
     if difference > 0 && since_ground_pitch > 0.25 {

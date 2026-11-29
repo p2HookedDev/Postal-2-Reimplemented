@@ -44,13 +44,11 @@ pub struct RagdollParams {
     pub asleep: bool,
 }
 
-/// Karma's limit. Piles tremble just under it.
 pub(crate) const SLEEP_SPEED: f32 = 7.07;
 const REST_REACH: f32 = SLEEP_SPEED * SLEEP_TIME;
 const REST_TURN: f32 = 0.1;
 const REST_STEPS: u32 = (SLEEP_TIME / crate::STEP + 0.5) as u32;
 const PILE_REACH: f32 = 2.0;
-/// In rad/s, as the original engine: a limb a joint limit still pulls back keeps the corpse awake.
 const SLEEP_ANGULAR_SPEED: f32 = 0.032;
 const SLEEP_TIME: f32 = 1.0;
 const MASS_RATIO: [f32; 2] = [0.8, 1.2];
@@ -130,7 +128,6 @@ fn stabilize(parts: &[PartParams], joints: &[JointParams]) -> Vec<(f32, p2_math:
     evened
 }
 
-/// Spherical, as Karma without `bKNonSphericalInertia`, which no script sets.
 pub fn shapes_inertia(shapes: &[Shape], mass: f32) -> Option<p2_math::Vector> {
     let props = shapes.iter().filter_map(collider).map(|builder| builder.build().mass_properties()).reduce(|a, b| a + b)?;
     let scale = mass / props.mass();

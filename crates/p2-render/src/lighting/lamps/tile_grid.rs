@@ -3,18 +3,14 @@ use bevy::math::{Vec2, Vec3};
 use super::cells::{BOOK_WIDTH, TILE_GRID_FROM_END, TILES_FROM_END};
 use super::movers::{MOST_MOVER_TILES, MoverTile};
 
-/// Columns to a side of the grid. `lamp_shadow.wesl` holds the same number.
+/// Constants here mirror `lamp_shadow.wesl`.
 const GRID_SIDE: usize = 128;
 const COLUMN_UNITS: f32 = 128.0;
 const GRID_TEXELS: usize = (TILE_GRID_FROM_END - TILES_FROM_END) as usize * BOOK_WIDTH;
-/// The header, then two columns a texel (first name, count), then the names four a texel. `lamp_shadow.wesl` holds
-/// the same number.
 const NAMES_FROM: usize = 1 + GRID_SIDE * GRID_SIDE / 2;
 const MOST_NAMES: usize = (GRID_TEXELS - NAMES_FROM) * 4;
 const _: () = assert!(NAMES_FROM < GRID_TEXELS && 2 * MOST_MOVER_TILES <= BOOK_WIDTH);
-/// A column's count when every tile must be tested. `lamp_shadow.wesl` holds the same number.
 const TEST_ALL: f32 = -1.0;
-/// How much wider than its tangent a tile may reach. `lamp_shadow.wesl` holds the same number.
 const REACH_WIDENING: f32 = 1.4143;
 
 pub(super) fn tile_grid_rows(eye: Vec3, tiles: &[MoverTile], rows: &mut Vec<[f32; 4]>, made_from: &mut Vec<u32>) -> bool {

@@ -37,7 +37,6 @@ impl Plugin for CompilingPipelinesPlugin {
     }
 }
 
-/// Only those being created: one still queued at the end of a frame waits on a shader that may never load.
 fn count_compiling(cache: Res<PipelineCache>, shared: Res<CompilingPipelines>) {
     let compiling = cache.pipelines().filter(|pipeline| matches!(pipeline.state, CachedPipelineState::Creating(_))).count();
     shared.creating.store(compiling, Ordering::Relaxed);

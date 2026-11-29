@@ -31,9 +31,6 @@ pub struct TerrainLayer {
 }
 
 impl Terrain {
-    /// World positions from heightmap values (`width * height`, row-major), as the engine builds them:
-    /// `((x - width / 2) * scale.x, (y - height / 2) * scale.y, (h - 32767) * scale.z / 256) + location`.
-    /// Rotation and draw scale of the actor do not apply.
     pub fn vertices_from_heights(&self, heights: &[u16]) -> Vec<[f32; 3]> {
         let Vector { x: sx, y: sy, z: sz } = self.scale;
         let Vector { x: lx, y: ly, z: lz } = self.location;
@@ -183,8 +180,7 @@ impl Terrain {
 }
 
 const MAX_LAYER_TAGS: usize = 256;
-/// Largest heightmap side read: engine textures stop at 2048 and retail terrains are far smaller (unverified),
-/// while `triangles` and `sectors` loop over width x height, so a damaged size must not get near 2^31.
+/// Engine textures stop at 2048 (unverified); a damaged size must not bring the loops near 2^31.
 const MAX_TERRAIN_SIZE: usize = 4096;
 const MAX_DECO_PER_QUAD: i32 = 1024;
 
@@ -234,8 +230,7 @@ pub fn read_terrain(pkg: &Package, file: &[u8], export: &Export, layout: &Struct
     if !r.at_end() {
         return Err(invalid("terrain end", r.pos()));
     }
-    // Saved vertices can be stale (e.g. MPDGT-Trainyard: 256² vertices for a 64² heightmap); the engine
-    // rebuilds them from the heightmap on load.
+    // Saved vertices can be stale (MPDGT-Trainyard); the engine rebuilds them from the heightmap on load.
     let vertices = if vertices.len() == width * height { vertices } else { Vec::new() };
     let vertex_colors = if vertex_colors.len() == width * height { vertex_colors } else { Vec::new() };
     Ok(Terrain {

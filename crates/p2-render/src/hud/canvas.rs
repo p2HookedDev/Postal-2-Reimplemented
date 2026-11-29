@@ -36,7 +36,6 @@ pub struct CanvasStores<'a, 'w, 's> {
 
 #[derive(Clone, PartialEq)]
 pub struct Overlay {
-    /// How much of the scene shows (1 = all, 0 = only the fog colour).
     pub flash_scale: f32,
     pub flash_fog: [f32; 3],
     pub titles: Vec<OverlayTitle>,
@@ -46,9 +45,7 @@ pub struct Overlay {
 pub struct OverlayTitle {
     pub material: String,
     pub color: [u8; 4],
-    /// Width relative to the screen width.
     pub size: f32,
-    /// Centre as fractions of the screen width and height.
     pub at: [f32; 2],
     pub alpha: f32,
 }
@@ -66,7 +63,7 @@ pub fn in_package(path: &str, package: &str) -> bool {
 pub struct CanvasPainter {
     textures: FxHashMap<String, Option<(egui::TextureId, egui::Vec2)>>,
     fonts: FxHashMap<String, Option<PaintedFont>>,
-    /// Keeps those images alive: egui holds them weakly and forgets each once it goes.
+    /// egui holds these images weakly and forgets each once its handle goes.
     images: Vec<Handle<Image>>,
     nearest: sharp::NearestImages,
     progress: Option<(ProgressBar, egui::TextureId)>,
@@ -132,7 +129,6 @@ impl CanvasPainter {
         found
     }
 
-    /// As retail: items before the n-th `DrawActor` call go to that slot's layer; items after the last go over everything.
     pub fn paint_canvas(&mut self, ctx: &egui::Context, rect: egui::Rect, items: &[CanvasItem], view: &mut MainView, source: &mut impl CanvasSource, stores: &mut CanvasStores) {
         let is_call = |item: &CanvasItem| matches!(item, CanvasItem::Actor { .. });
         let slots = call_slots(items);

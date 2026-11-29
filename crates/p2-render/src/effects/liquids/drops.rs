@@ -8,7 +8,6 @@ use p2_vm::FluidType;
 use super::LiquidLanding;
 use crate::effects::particle_throw::next_unit;
 
-/// Unreal units a second squared, the engine's default gravity.
 pub const GRAVITY: f32 = 950.0;
 const DROPS_PER_LEVEL: usize = 128;
 const MOST_DROPS: usize = 1024;

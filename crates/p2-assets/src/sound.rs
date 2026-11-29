@@ -12,8 +12,7 @@ pub struct Sound {
 }
 
 impl Sound {
-    /// Length in seconds of a RIFF WAVE file: `data` chunk size / `fmt ` byte rate; `None` otherwise.
-    /// Assumed to match the engine's duration (unverified).
+    /// Length of a RIFF WAVE file: `data` size / `fmt ` byte rate; assumed to match the engine (unverified).
     pub fn duration(&self) -> Option<f32> {
         wave_duration(&self.data)
     }

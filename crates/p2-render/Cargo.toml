@@ -12,6 +12,7 @@ bevy = { workspace = true, features = ["async_executor", "bevy_asset", "bevy_log
 bevy_egui.workspace = true
 chrono.workspace = true
 rustc-hash.workspace = true
+wgpu.workspace = true
 wgpu-types.workspace = true
 bytemuck.workspace = true
 p2-assets.workspace = true

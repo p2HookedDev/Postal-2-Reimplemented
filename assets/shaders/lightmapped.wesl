@@ -21,7 +21,6 @@ import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
 const LE_NONE: u32 = 0u;
 
-// Retail's light pass for `LE_None` and `LE_NonIncidence` lights: colour times saturated sqrt(1 - h / R), times the attenuation texture's falloff (64 texels, edge 30.5 from centre).
 fn light_pass(light_id: u32, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     let light = clustered_lights.data[light_id];
     let effect = u32(light.position_radius.w + 0.5);
@@ -64,7 +63,6 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let sun = sun_index();
     let modern = is_modern(layers.detail.z) && sun_found(sun);
     let darken = layers.blend.x != 0.0;
-    // Modern glass drops the pool, so the game's blood splats are pasted on it after the light instead.
     let glass = modern && is_see_through(pbr_input.material.flags);
     let pooled = !darken && !glass;
     let pool = pool_at(pbr_input, decals, normal, select(TARGET_BSP, NO_PROJECTORS, glass), base_tone(plain, pbr_input, color.rgb));

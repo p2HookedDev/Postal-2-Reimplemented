@@ -78,8 +78,6 @@ impl Object {
         }
     }
 
-    /// For the `LifeSpan` countdown of a resting actor only: it runs every tick and nothing that follows stamps reads
-    /// `LifeSpan`, so with a stamp no ageing actor would ever count as unwritten.
     #[inline]
     pub(crate) fn mem_mut_unstamped(&mut self) -> &mut memory::Mem {
         &mut self.mem

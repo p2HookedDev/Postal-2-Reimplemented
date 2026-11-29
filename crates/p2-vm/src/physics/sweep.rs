@@ -13,8 +13,6 @@ fn move_trace_flags(collide_actors: bool, collide_world: bool) -> u32 {
 }
 
 impl<L: LoaderRef> Vm<L> {
-    /// Each primitive pulls its hit back as retail: BSP 0.1 of the sweep, 0.1 to 4 units; static meshes
-    /// 0.1 to 1 unit; terrain 0.5 units; cylinders 0.001 of the sweep.
     pub(crate) fn sweep(&mut self, mover: ObjectId, sweep: Sweep, against: SweepAgainst, mut touches: Option<&mut Vec<MoveHit>>) -> MoveHit {
         let Sweep { start, delta, radius, height } = sweep;
         let SweepAgainst { world, actors, ignore_bases } = against;

@@ -45,7 +45,6 @@ struct Frame {
 const DRAG: f32 = 1.2;
 const THICKNESS: f32 = 16.0;
 const REST_SPEED: f32 = 25.0;
-// Matches the chunk landing at `DROPLET_GRAVITY` in `gpu_particles.rs`.
 const RESTITUTION: f32 = 0.35;
 const KEEP: f32 = 0.7;
 const UNSUPPORTED: f32 = 6.0;
@@ -223,7 +222,6 @@ fn texel(slot: u32, uv: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fragment(in: DropletOutput) -> @location(0) vec4<f32> {
-    // Reversed depth: a smaller value is farther than the scene.
     if in.position.z < textureLoad(depth, vec2<i32>(in.position.xy), 0) {
         discard;
     }

@@ -65,8 +65,7 @@ pub fn switch_materials(game: &mut Game, switches: &mut MaterialSwitches, images
 fn switch_target(game: &mut Game, images: &mut Assets<Image>, package: PackageId, export: usize) -> Option<SwitchTarget> {
     let (source, state) = game.material_source(package, export_reference(export))?;
     let SourceLayers { mut image, glow, .. } = game.source_layers(source, TextureDecode::Keep)?;
-    // Uploaded as a new texture with all its mips: Bevy rewrites a texture of the same descriptor in place, mip 0
-    // only, when it has `COPY_DST`. Without `COPY_DST` the descriptor differs; wgpu adds it for the upload itself.
+    // Without `COPY_DST` Bevy uploads a new texture with all mips; with it, it rewrites mip 0 in place.
     image.texture_descriptor.usage.remove(bevy::render::render_resource::TextureUsages::COPY_DST);
     let image_size = |image: &Image| image.size().as_vec2().to_array();
     let (size, specular) = (image_size(&image), game.specular_layer(source));

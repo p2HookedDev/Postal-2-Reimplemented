@@ -152,12 +152,11 @@ impl<L: LoaderRef> Vm<L> {
         Some((primitive, brush, self.placement(actor)))
     }
 
-    /// For collision and volumes: a missing `DrawScale` reads 0.
     pub(crate) fn placement(&self, actor: ObjectId) -> Placement {
         self.placement_scaled(actor, self.store.float_of(actor, Prop::DrawScale))
     }
 
-    /// As drawn (meshes, Karma shapes): a missing `DrawScale` reads 1.
+    /// As drawn a missing `DrawScale` reads 1; for collision (`placement`) it reads 0.
     pub(crate) fn drawn_placement(&self, actor: ObjectId) -> Placement {
         self.placement_scaled(actor, self.store.get(actor, Prop::DrawScale).as_ref().map_or(1.0, crate::interp::float))
     }
@@ -268,7 +267,6 @@ impl<L: LoaderRef> Vm<L> {
             && self.store.object_of(actor, Prop::Controller).is_some_and(|c| self.store.is_a(c, Kind::PlayerController) && self.store.object_of(c, Prop::Player).is_some())
     }
 
-    /// Retail does not test `bCollideActors` here.
     pub(crate) fn is_encroacher(&self, actor: ObjectId) -> bool {
         let physics = self.store.physics_of(actor);
         (self.store.object_of(actor, Prop::StaticMesh).is_some() && self.store.is_a(actor, Kind::Mover))
@@ -313,8 +311,6 @@ impl<L: LoaderRef> Vm<L> {
         listed || self.store.flag_of(volume, Prop::bAllowOnlySpecifiedClasses)
     }
 
-    /// Retail picks the actor whose primitive is tested in this order: `a` a projector, `b` a projector,
-    /// `a` a volume or fluid, `b` the same, `a` an encroacher, `b` an encroacher.
     pub(crate) fn shapes_overlap(&mut self, a: ObjectId, b: ObjectId) -> bool {
         let projector = |vm: &Self, actor: ObjectId| vm.store.is_a(actor, Kind::Projector);
         let tested = if projector(self, a) {
@@ -394,7 +390,6 @@ impl<L: LoaderRef> Vm<L> {
 
 impl<L: LoaderRef> Vm<L> {
     /// Without `ProjTexture` retail's planes stay zero and meet every box; ours use current properties.
-    /// `None`: the caller keeps the cylinder.
     fn projector_meets_box(&mut self, projector: ObjectId, center: Vector, extent: Vector) -> Option<bool> {
         let Some(texture) = self.store.object_of(projector, Prop::ProjTexture) else { return Some(true) };
         let frustum = self.projector_frustum(projector, texture)?;
@@ -423,8 +418,6 @@ impl<L: LoaderRef> Vm<L> {
         Some(crate::projector::frustum(&shape))
     }
 
-    /// A material is as large as the texture under it: a `FinalBlend` or other modifier's, a shader's diffuse, a
-    /// combiner's first (unverified). Splats project such materials, which have no size of their own.
     fn base_texture(&mut self, mut material: ObjectId) -> ObjectId {
         for _ in 0..MAX_MATERIAL_DEPTH {
             self.load_stub(material);

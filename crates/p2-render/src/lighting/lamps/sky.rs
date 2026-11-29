@@ -1,6 +1,7 @@
 use std::f32::consts::TAU;
 
 use bevy::math::Vec3;
+use serde::{Deserialize, Serialize};
 
 use super::grid::ShadowSurface;
 use super::on_threads;
@@ -12,6 +13,7 @@ const SKY_BLOCKS_A_ROW: u32 = SKY_WIDTH / BLOCK_TEXELS;
 const LATTICE_STEP: u32 = 2;
 const LIFT: f32 = 2.0;
 
+#[derive(Serialize, Deserialize)]
 pub(super) struct SkyBake {
     pub(super) size: [u32; 2],
     pub(super) texels: Vec<u8>,

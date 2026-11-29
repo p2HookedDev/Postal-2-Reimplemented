@@ -254,7 +254,6 @@ pub fn terrain_models(
         terrain_albedos.push(base.and_then(|base| t.albedo(base.image.id())).unwrap_or(GREY_ALBEDO));
         let zone = p2_collision::point_zone(zones.model, terrain.location);
         let in_sky = zones.sky_zone == Some(zone);
-        // Retail draws a terrain and its decorations only from a `bTerrainZone` zone.
         if !in_sky && !zones.terrain_zones.get(usize::from(zone)).copied().unwrap_or(true) {
             hidden_terrains += 1;
             static_terrains.push(terrain);

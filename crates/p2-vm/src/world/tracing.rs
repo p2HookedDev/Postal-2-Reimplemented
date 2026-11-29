@@ -34,8 +34,6 @@ impl<L: LoaderRef> Vm<L> {
         level.chain(mesh).min_by(earliest)
     }
 
-    /// Pulled back like retail: terrain by 0.5 units (unverified), static meshes by 0.1 of the trace,
-    /// at least 0.1 and at most 1 unit, brushes 0.1 to 4 units.
     pub(crate) fn trace_boxes(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit)> {
         let world = &self.world;
         let length = (end - start).size();
@@ -270,8 +268,7 @@ impl<L: LoaderRef> Vm<L> {
         let extent = vector_arg(args, 5).unwrap_or(Vector::ZERO);
         let flags = if actors { trace::PROJ_TARGETS } else { trace::WORLD };
         let Some((actor, hit)) = self.first_hit(start, end, extent, this, flags) else {
-            // A miss still writes the zeroed check result: scripts that keep `HitLocation` (the bullet tracer's
-            // `LastHitLocation`) see (0, 0, 0), not the previous hit.
+            // A miss still writes the zeroed result: scripts keeping `HitLocation` see (0, 0, 0), not the previous hit.
             for slot in args.iter_mut().take(2) {
                 *slot = Value::Vector(Vector::ZERO);
             }
@@ -293,8 +290,6 @@ impl<L: LoaderRef> Vm<L> {
         Ok(Some(Value::Object(actor)))
     }
 
-    /// None for terrains, cylinders, the simplified collision model and box traces (unverified),
-    /// and where retail falls back to the default material. Loaded so the script reads its `SurfaceType`.
     fn hit_material(&mut self, actor: Option<ObjectId>, start: Vector, end: Vector, hit: &Hit) -> Option<ObjectId> {
         if actor.is_some() && actor == self.level {
             let model = self.world.model.as_ref()?;

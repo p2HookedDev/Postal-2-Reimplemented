@@ -27,7 +27,7 @@ use crate::shadows::sun_levels::SunLevelAtlas;
 
 const PARTICLE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("particle.wesl");
 
-/// Per emitter a header record (its sprite count), then one `sprite_record` per sprite; the header's index is the entity's `MeshTag`.
+/// Per emitter a header holding its sprite count, then one `sprite_record` each; the header's index is its `MeshTag`.
 pub(crate) const PARTICLE_SPRITES: Handle<ShaderBuffer> = uuid_handle!("3b8e5f1a-74c2-4d09-b6e1-9a0c2f7d4e53");
 
 pub(crate) const CORONA_COLORS: Handle<ShaderBuffer> = uuid_handle!("9d41c7e2-5b3a-4f86-a0d9-6e2f18b7c304");
@@ -305,7 +305,6 @@ impl Material for ParticleMaterial {
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.primitive.cull_mode = None;
-        // `sun_levels.wesl` reads this material's bindings 5 and 6 instead of a standard material's slot.
         descriptor.vertex.shader_defs.push(PARTICLE_LEVELS.into());
         if let Some(fragment) = descriptor.fragment.as_mut() {
             fragment.shader_defs.push(PARTICLE_LEVELS.into());
@@ -319,8 +318,6 @@ impl Material for ParticleMaterial {
         if key.bind_group_data.sky {
             crate::gpu::shaders::sky_view_defs(descriptor);
         }
-        // Sprites lying on surfaces are coplanar with them and z-fight; a slope bias pulls them towards the camera
-        // (reversed Z: up), growing at grazing views where they fight.
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
             depth.bias = DepthBiasState { constant: PARTICLE_DEPTH_BIAS.0, slope_scale: PARTICLE_DEPTH_BIAS.1, clamp: 0.0 };
             if key.bind_group_data.no_depth {

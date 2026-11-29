@@ -13,7 +13,6 @@ const TiltPerSecond = 45.0;
 const HeightStep = 50.0;
 const OrbitLeast = 64.0;
 const FocusReach = 20000.0;
-// The engine's focus distance is NearestFocus x 2^(level / 4) units.
 const NearestFocus = 32.0;
 const FocusTop = 36;
 const BlurOnFocus = 5;

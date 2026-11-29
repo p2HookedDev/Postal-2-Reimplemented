@@ -220,9 +220,7 @@ struct Partition {
     level: Vec<(ItemKey, TransparentSortingInfo3d)>,
 }
 
-/// Bevy keeps a sorted item from frame to frame with the centre it had when queued, and a moved transform does not
-/// queue it again: the centre is read anew, or a draw that moves (all of the sky, which follows the eye) sorts by
-/// where it once was.
+/// Bevy keeps a sorted item's centre from when it was queued, so a moving draw (the sky) needs it read anew.
 fn engine_translucent_order(
     views: Query<&ExtractedView>,
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,

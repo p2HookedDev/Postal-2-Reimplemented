@@ -13,7 +13,6 @@ const SKIP_MARGIN: f32 = 0.01;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScreenOverlay {
-    /// `FlashScale.X`: how much of the scene shows, 1 all, 0 only fog colour. Blending is (unverified).
     pub flash_scale: f32,
     pub flash_fog: [f32; 3],
     pub titles: Vec<TitleOverlay>,

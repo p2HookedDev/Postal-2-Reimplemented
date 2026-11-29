@@ -1,6 +1,3 @@
-// Lit materials' layer bindings: data 100 (bindless array 107), detail 101/102, specular cube 103/104,
-// 2D specular 105/106, bindless index table 108. The data is declared in `material_layers.wesl` or by the actor.
-
 import bevy_pbr::render::{
     forward_io::VertexOutput,
     mesh_view_bindings::view,
@@ -137,7 +134,7 @@ fn apply_layers(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_input: 
     return vec4(out, alpha);
 }
 
-// `OB_Darken` (`blend.x`) multiplies the frame buffer by one minus its lit colour; its texture is stored as one minus the colour, in display space.
+// `OB_Darken` multiplies the frame by one minus its lit colour; its texture stores one minus the colour.
 fn lit_color(layers: ShaderLayers, stored: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
     if layers.blend.x == 0.0 {
         return stored * light;
@@ -146,8 +143,8 @@ fn lit_color(layers: ShaderLayers, stored: vec3<f32>, light: vec3<f32>) -> vec3<
     return to_linear(1.0 - min(to_display(lit), vec3(1.0)));
 }
 
-// Bevy's fog on `color`. Bevy mixes towards the whole fog colour, but a premultiplied surface covers only its
-// alpha's share, so the rest comes off (fog is affine in colour). The specular fades towards black (unverified).
+// Bevy fogs to the full fog colour, but a premultiplied surface covers only its alpha; specular fogs to black
+// (unverified).
 fn post_lighting(pbr_input: pbr_types::PbrInput, color: vec4<f32>) -> vec4<f32> {
 @if(SKY_VIEW) {
     if sky_before_near(pbr_input.world_position.xyz, view.world_from_view, view.clip_from_view[3][2]) {
@@ -162,7 +159,6 @@ fn post_lighting(pbr_input: pbr_types::PbrInput, color: vec4<f32>) -> vec4<f32> 
         let left = main_pass_post_lighting_processing(pbr_input, vec4(1.0, 1.0, 1.0, color.a)).rgb
             - main_pass_post_lighting_processing(pbr_input, vec4(0.0, 0.0, 0.0, color.a)).rgb;
         if added {
-            // Alpha 0: the blend is premultiplied, so any alpha left here would darken what is behind.
             return vec4(color.rgb * left, 0.0);
         }
         return vec4(1.0 - (1.0 - color.rgb) * left, color.a);

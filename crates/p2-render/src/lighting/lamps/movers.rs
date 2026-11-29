@@ -7,8 +7,6 @@ use bevy::mesh::Mesh;
 use bevy::render::RenderApp;
 use bevy::render::extract_resource::ExtractResource;
 
-/// As many tiles as the book's tiles' row holds, two texels a tile. `lamp_shadow.wesl` reads the row by its
-/// place.
 pub(super) const MOST_MOVER_TILES: usize = 1024;
 
 pub(super) const TILE_MARGIN: f32 = 1.1;
@@ -37,8 +35,6 @@ pub(super) struct MoverTile {
 }
 
 impl MoverTile {
-    /// The tile's right and up, of length 1 and square to its axis. `lamp_shadow.wesl` and `mover_caster.wesl` make
-    /// the same two from the axis.
     pub(super) fn sides(&self) -> (Vec3, Vec3) {
         let helper = if self.axis.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
         let right = helper.cross(self.axis).normalize();

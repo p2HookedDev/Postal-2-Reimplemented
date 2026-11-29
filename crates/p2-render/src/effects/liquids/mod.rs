@@ -26,7 +26,6 @@ pub struct LiquidLanding {
     pub normal: Vec3,
     pub kind: FluidType,
     pub volume: f32,
-    /// Bevy coordinates a second, as it landed.
     pub velocity: Vec3,
 }
 
@@ -46,7 +45,7 @@ pub struct LiquidTextures {
     pub puke_splash: Option<Handle<Image>>,
 }
 
-/// `PUKE_SPLAT` in `projector.wesl`; the splat rides in the decal's metallic-roughness slot.
+/// Must match `PUKE_SPLAT` in `projector.wesl`; the splat rides in the decal's metallic-roughness slot.
 pub const PUKE_SPLAT_TAG: u32 = 0x8000_0000 | 0x40_0000 | 7;
 
 pub fn is_puke(kind: FluidType) -> bool {

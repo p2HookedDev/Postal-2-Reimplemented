@@ -18,12 +18,10 @@ use crate::object_table::ObjectTable;
 use crate::profiling::Work;
 use crate::{Error, LoaderRef, ObjectId, Value, Vm, Prop};
 
-/// The impulse is scaled to Karma units, then by 0.01: in Unreal units dv = impulse × 0.01 / mass.
 pub(crate) const IMPULSE_SCALE: f32 = 0.01;
 const MAX_KARMA_TICK: f32 = 0.05;
 const OLD_CORPSE_TICKS: u32 = 1000;
 const FORCE_SCALE: f32 = p2_physics::UNITS_PER_METER;
-/// The torque reaches Karma unscaled; inertia in Unreal units is 50² times Karma's (unverified).
 const TORQUE_SCALE: f32 = p2_physics::UNITS_PER_METER * p2_physics::UNITS_PER_METER;
 
 #[derive(Default)]
@@ -72,8 +70,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 }
 
-/// A static mesh asking for simple Karma collision without `KPhysicsProps`: retail gives level meshes none, our
-/// movers a hull.
+/// Retail gives level meshes without `KPhysicsProps` no simple collision; our movers get a hull.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WithoutProps {
     Skip,
@@ -111,8 +108,6 @@ impl<L: LoaderRef> Vm<L> {
         self.karma.bodies.keys().copied()
     }
 
-    /// Runs before actors tick (unverified). Covers every level actor, static ones in `PHYS_Karma` too;
-    /// `Physics` is read first, so an actor in no such mode costs one word.
     pub(crate) fn karma_tick(&mut self, delta: f32) -> Vec<(String, Error)> {
         let phase = self.profile_start();
         let (mut actors, mut ragdolls, mut flying) = (Vec::new(), Vec::new(), Vec::new());
@@ -289,8 +284,7 @@ impl<L: LoaderRef> Vm<L> {
         self.profile_phase("load: karma world", phase);
     }
 
-    /// As retail, any actor with `bBlockKarma` has a Karma model, except that pawns get none here. A static one is
-    /// level geometry; a mover or other non-static one is a kinematic body that follows the actor.
+    /// As retail any `bBlockKarma` actor has a Karma model, except that pawns get none here.
     fn karma_update_model(&mut self, actor: ObjectId) {
         if let Some(ids) = self.karma.statics.remove(&actor)
             && let Some(world) = &mut self.karma.world
@@ -633,8 +627,6 @@ fn body_command(world: &mut Option<World>, native: Native, body: Option<BodyId>,
             let (impulse, at) = (v(0).map(|c| c * IMPULSE_SCALE), v(1));
             change_body(world, body, move |w, id| w.apply_impulse(id, impulse, Some(at)));
         }
-        // An omitted or zero position pushes through the centre of mass. The engine passes the position to Karma
-        // unscaled (Unreal units where Karma's are expected); here it is used as a world point.
         Native::KAddForce => {
             let force = v(0).map(|c| c * FORCE_SCALE);
             let at = Some(v(1)).filter(|p| *p != [0.0; 3].into());
@@ -645,7 +637,6 @@ fn body_command(world: &mut Option<World>, native: Native, body: Option<BodyId>,
             change_body(world, body, move |w, id| w.add_torque(id, torque));
         }
         Native::KWake => change_body(world, body, World::wake),
-        // `KDisableKarma` makes the body sleep (unverified).
         Native::KDisableKarma => change_body(world, body, World::sleep),
         _ => return false,
     }

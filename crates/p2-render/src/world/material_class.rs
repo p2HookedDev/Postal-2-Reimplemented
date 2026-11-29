@@ -2,8 +2,7 @@ use p2_bevy_assets::material_class::MaterialClass;
 
 use crate::world::shader_layers::ShaderLayers;
 
-/// The class goes in the layers' `blend`: y its index, z its roughness, w its reflectance. A zero `blend.z` is a
-/// material made before classes, which the shader shades as the default class.
+/// `blend` holds the class: y its index, z roughness, w reflectance; z 0 marks a material made before classes.
 pub fn with_class(mut layers: ShaderLayers, class: MaterialClass) -> ShaderLayers {
     layers.blend.y = f32::from(class as u8);
     layers.blend.z = class.roughness();
@@ -15,8 +14,7 @@ pub fn class_of(layers: &ShaderLayers) -> MaterialClass {
     MaterialClass::from_index(layers.blend.y)
 }
 
-/// Above the three effect bits of the modern flag: the materials level in bits 3 to 6, the lamp size level in 7
-/// to 10.
+/// The modern flag: three effect bits, the materials level in bits 3 to 6, the lamp size level in 7 to 10.
 pub const LEVEL_SHIFT_MATERIALS: u16 = 3;
 pub const LEVEL_SHIFT_LAMP_SIZE: u16 = 7;
 

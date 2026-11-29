@@ -127,7 +127,6 @@ impl<L: LoaderRef> Vm<L> {
         Ok(false)
     }
 
-    /// `Key` is the character's code where it fits a byte, else 0 (unverified); `Unicode` the character.
     pub fn typed(&mut self, text: &str) -> Result<(), Error> {
         let Some(master) = self.host.client.master else { return Ok(()) };
         let Some(function) = self.find_object_function(master, "Process_KeyType")? else { return Ok(()) };
@@ -144,7 +143,6 @@ impl<L: LoaderRef> Vm<L> {
         Ok(())
     }
 
-    /// The `ISKEYBIND Key Command` console command; matches by substring (unverified).
     pub(crate) fn is_key_bound(&mut self, query: &str) -> bool {
         let mut parts = query.split_whitespace();
         let (Some(Ok(code)), Some(command)) = (parts.next().map(str::parse::<usize>), parts.next()) else { return false };
@@ -153,8 +151,6 @@ impl<L: LoaderRef> Vm<L> {
         self.key_binding(&key).is_some_and(|binding| binding.to_ascii_lowercase().contains(&command.to_ascii_lowercase()))
     }
 
-    /// Keys go in `EInputKey` order; a key's binding is its `|`-separated commands.
-    /// `BINDING2KEYSTR` and `BINDING2KEYVAL` match one command, ignoring case (unverified).
     pub(crate) fn input_command(&mut self, command: &str) -> Option<String> {
         const VERBS: [&str; 10] =
             ["KEYNAME", "KEYNO", "KEYBINDING", "BINDING2KEYSTR", "BINDING2KEYVAL", "FINDAXIS", "MOVEBIND", "LOOKBIND", "ISKEYDOWN", "MENUEXCLUSIVEMODE"];

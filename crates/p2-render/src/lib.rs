@@ -75,7 +75,7 @@ impl bevy::app::Plugin for RetailRenderPlugin {
             gpu::sampler_refresh::SamplerRefreshPlugin,
         ));
         app.add_plugins((effects::sprites::SpritePlugin, lighting::coronas::CoronaPlugin, effects::fluids::FluidPlugin, effects::gpu_particles::GpuParticlesPlugin, effects::debris::DebrisPlugin, effects::liquids::LiquidsPlugin));
-        app.add_plugins((post::fade_in::FadeInPlugin, post::photo::PhotoPlugin, effects::wet::WetPlugin, gpu::compiling::CompilingPipelinesPlugin, gpu::preprocess_reuse::PreprocessReusePlugin));
+        app.add_plugins((post::fade_in::FadeInPlugin, post::photo::PhotoPlugin, effects::wet::WetPlugin, gpu::compiling::CompilingPipelinesPlugin, gpu::driver_cache::DriverCachePlugin, gpu::preprocess_reuse::PreprocessReusePlugin));
     }
 }
 

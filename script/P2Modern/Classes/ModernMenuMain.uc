@@ -1,4 +1,4 @@
-// Retail shows the POSTAL 4 or Paradise Lost banner only in a Steam build; ours shows it from what the host says Steam owns.
+// Retail shows the POSTAL 4 or Paradise Lost banner only in a Steam build; ours asks the host what Steam owns.
 class ModernMenuMain extends MenuMain;
 
 function CreateMenuContents()

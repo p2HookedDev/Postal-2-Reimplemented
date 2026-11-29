@@ -7,7 +7,6 @@ use bevy::time::Time;
 use p2_bevy_assets::library::WetSource;
 use p2_render_cpu::WetSim;
 
-/// Simulation steps per second; retail's rate is (unverified).
 const STEPS_PER_SECOND: f32 = 30.0;
 
 pub(crate) struct WetPlugin;

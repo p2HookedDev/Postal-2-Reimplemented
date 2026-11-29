@@ -3,7 +3,6 @@ import bevy_pbr::render::mesh_view_bindings::view;
 const LUMINANCE: vec3<f32> = vec3(0.2126, 0.7152, 0.0722);
 
 const DIELECTRIC_F0: f32 = 0.04;
-// A near-mirror's sub-pixel highlight is a firefly, so one light's peak stays under this.
 const GGX_PEAK: f32 = 256.0;
 
 const MODERN_ON: u32 = 1u;

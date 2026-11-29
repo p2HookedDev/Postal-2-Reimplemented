@@ -8,8 +8,6 @@ use super::{
 };
 
 impl<L: LoaderRef> Vm<L> {
-    /// Retail reads neither `AttachmentBone` nor `bHardAttach` here, nor the base's `bCollideActors`.
-    /// A refusal moves actors carried before it back by `delta`, not turned back; it stays where it went.
     pub(crate) fn carry_attached(&mut self, base: ObjectId, old_location: Vector, delta: Vector, old_rotation: Rotator, rotation: Rotator) -> Result<bool, Error> {
         let attached = self.store.object_list(base, Prop::Attached);
         let turn = attached_turn(old_rotation, rotation);

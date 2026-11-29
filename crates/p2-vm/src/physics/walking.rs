@@ -9,7 +9,6 @@ use super::{
 
 impl<L: LoaderRef> Vm<L> {
     /// Walking AI does not step off ledges: the move is dropped (unverified).
-    /// A move that leaves the pawn swimming ends in `start_swimming`, with the frame's start and velocity.
     pub(super) fn phys_walking(&mut self, pawn: ObjectId, delta: f32, mut iterations: u32) -> Result<(), Error> {
         let Some(controller) = self.store.object_of(pawn, Prop::Controller) else { return Ok(()) };
         let VolumeProps { gravity, ground_friction, .. } = self.volume(pawn);

@@ -35,8 +35,6 @@ use crate::world::world_pass::WorldCamera;
 
 const MASK_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("lamp_mask.wesl");
 const GROUP_SIDE: u32 = 8;
-// The sun's rows start after the header row, a row for this many pixel rows, one in each channel. Matches
-// `lamp_shadow.wesl`.
 const SUN_ROWS_FROM: u32 = 1;
 const SUN_PIXELS: u32 = 4;
 
@@ -91,7 +89,6 @@ impl MaskKey {
     }
 }
 
-// Bevy makes the sun's cascade view anew each frame, so the sun's group is remade each frame and kept apart.
 #[derive(Default)]
 struct MaskGroups {
     sun: Option<(([TextureViewId; 2], [BufferId; 2], Option<BufferId>), BindGroup)>,
@@ -216,7 +213,6 @@ fn queue_mask_pipeline(
     }
 }
 
-/// Before any pass of the frame: in a frame the pass does not run in, the world's surfaces light the sun unshadowed.
 fn unmark_mask(mask: Res<ShadowMask>, images: Res<RenderAssets<GpuImage>>, queue: Res<RenderQueue>) {
     let Some(image) = mask.image.as_ref().and_then(|image| images.get(image)) else { return };
     write_rows(&queue, image, 0, &[[0.0; 4]]);

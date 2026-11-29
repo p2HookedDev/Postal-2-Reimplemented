@@ -1,5 +1,3 @@
-//! Retail clears the depth before each first-person `DrawActor` call, so each slot gets its own overlay camera.
-
 use bevy::camera::visibility::RenderLayers;
 
 use crate::world::components::OVERLAY_LAYERS;

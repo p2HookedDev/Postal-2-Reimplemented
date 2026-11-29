@@ -34,7 +34,6 @@ struct Portal {
     zones: [u8; 2],
 }
 
-/// Ours is the hull of the surface's BSP fragments, inside retail's source brush poly, so it never hides more than retail.
 struct Antiportal {
     polygon: Vec<Vector>,
     plane: Plane,

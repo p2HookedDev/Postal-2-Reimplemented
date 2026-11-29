@@ -16,11 +16,9 @@ impl ParticleEmitter {
         let axes = owner.rotation.axes();
         let direction_to_world = move |v: Vector| if relative { rotate_by(&axes, v) } else { v };
         let to_world = self.to_world(owner);
-        // Retail reads the cached `RealProjectionNormal` here, not `ProjectionNormal`.
         let normal = props.real_projection_normal;
         let rotated_normal = if props.use_rotation_from == RotationSource::Actor { rotate_by(&axes, normal) } else { normal };
         let (rotated_normal, normal) = (direction_to_world(rotated_normal), direction_to_world(normal));
-        // The engine's camera "up" axis points down the screen (the texture's v0 edge is at -up).
         let (screen_right, screen_down) = (view.right, view.up * -1.0);
         let front = screen_right.cross(screen_down);
         self.live().filter(move |_| !props.disabled).map(move |(_, p)| {

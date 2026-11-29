@@ -1,7 +1,5 @@
-/// Default source size as a share of a lamp's radius. Matches `lamp_shadow.wesl`.
+/// Must match `lamp_shadow.wesl`.
 pub const LAMP_SOURCE_SHARE: f32 = 0.08;
-/// A corona's quad is a halo around the fixture: the fixture's bright part is this share of its side
-/// (unverified).
 const CORONA_SHARE: f32 = 0.05;
 const LARGEST_SHARE: f32 = 0.25;
 

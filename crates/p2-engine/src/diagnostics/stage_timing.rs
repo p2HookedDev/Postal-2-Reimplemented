@@ -108,8 +108,6 @@ fn count_draw_groups(
     }
 }
 
-/// wgpu encodes a pass when its encoder is finished. Bevy's submit system finishes them and submits in one step;
-/// finished here, the same way, the two are timed apart, and Bevy's step then only submits.
 fn finish_encoders(groups: Res<RenderDrawGroups>, mut pending: ResMut<bevy::render::renderer::PendingCommandBuffers>) {
     groups.0.lock().unwrap_or_else(PoisonError::into_inner)[8] = pending.len();
     let finished: Vec<_> = pending.finish().collect();

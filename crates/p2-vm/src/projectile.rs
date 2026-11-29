@@ -19,7 +19,6 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// After the last move retail calls one more unidentified function, not done here (unverified).
     fn phys_trailer(&mut self, actor: ObjectId) -> Result<(), Error> {
         let Some(owner) = self.store.object_of(actor, Prop::Owner) else { return Ok(()) };
         if self.store.object_of(actor, Prop::Base).is_some() {

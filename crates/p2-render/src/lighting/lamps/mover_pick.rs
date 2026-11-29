@@ -4,7 +4,7 @@ use bevy::asset::{AssetEvent, AssetId, Assets};
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{InheritedVisibility, RenderLayers, Visibility};
 use bevy::camera::{Camera, Projection};
-use bevy::ecs::prelude::{Changed, ChildOf, DetectChanges, DetectChangesMut, Entity, Local, MessageReader, Or, Query, Ref, RemovedComponents, Res, ResMut, With};
+use bevy::ecs::prelude::{Added, Changed, ChildOf, Children, DetectChanges, DetectChangesMut, Entity, Local, MessageReader, Or, Query, Ref, RemovedComponents, Res, ResMut, With};
 use bevy::math::{Mat4, Vec2, Vec3};
 use bevy::mesh::{Mesh, Mesh3d};
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
@@ -199,7 +199,12 @@ pub(super) struct PickState {
     movers: FxHashMap<Entity, MoverState>,
     bounds: FxHashMap<Entity, Bounds>,
     near: Vec<(f32, Entity)>,
-    casting: Vec<(Entity, Entity)>,
+    mapped: bool,
+    root_of: FxHashMap<Entity, Entity>,
+    members: FxHashMap<Entity, Vec<Entity>>,
+    recheck: Vec<Entity>,
+    dirty: Vec<Entity>,
+    numbered: FxHashMap<Entity, u32>,
     lamps: Vec<Lit>,
     lamp_entities: Vec<Entity>,
     shown: Vec<bool>,
@@ -410,6 +415,48 @@ impl MoverState {
 }
 
 impl PickState {
+    fn recast(&mut self, cast_box: impl Fn(Entity) -> Option<(Entity, Vec3, Vec3, bool)>) {
+        for &entity in &self.recheck {
+            let root = cast_box(entity).map(|(root, ..)| root);
+            let held = self.root_of.get(&entity).copied();
+            if held != root {
+                if let Some(held) = held {
+                    if let Some(members) = self.members.get_mut(&held) {
+                        members.retain(|&member| member != entity);
+                    }
+                    self.dirty.push(held);
+                }
+                match root {
+                    Some(root) => {
+                        self.root_of.insert(entity, root);
+                        self.members.entry(root).or_default().push(entity);
+                    }
+                    None => {
+                        self.root_of.remove(&entity);
+                    }
+                }
+            }
+            self.dirty.extend(root);
+        }
+        self.recheck.clear();
+        self.dirty.sort_unstable();
+        self.dirty.dedup();
+        for root in self.dirty.drain(..) {
+            let merged = self.members.get(&root).into_iter().flatten().filter_map(|&member| cast_box(member))
+                .map(|(_, min, max, resting)| (min, max, resting))
+                .reduce(|(min, max, resting), (more_min, more_max, more_resting)| (min.min(more_min), max.max(more_max), resting & more_resting));
+            match merged {
+                Some((min, max, resting)) => {
+                    self.bounds.insert(root, Bounds { min, max, resting });
+                }
+                None => {
+                    self.bounds.remove(&root);
+                    self.members.remove(&root);
+                }
+            }
+        }
+    }
+
     fn choose_lamps(&mut self, eye: Vec3, now: f32, dt: f32, walls: Option<(&StaticCollision, Vec3)>, most_extras: usize) {
         self.near.clear();
         self.near.extend(self.bounds.iter().map(|(&root, bounds)| (bounds.sphere().0.distance(eye), root)).filter(|&(distance, _)| distance <= MOVER_REACH));
@@ -573,9 +620,44 @@ pub(super) fn pick_mover_tiles(
         (Entity, Option<&ChildOf>, &Mesh3d, &Aabb, &GlobalTransform, &RenderLayers, Option<&Visibility>, Option<&StillProp>, Option<&SkinnedMesh>, Option<&BaseModel>),
         Or<(With<FollowActor>, With<FollowBone>)>,
     >,
-    models: Query<(), With<ActorModel>>,
     joints: Query<Ref<GlobalTransform>>,
     mut bindpose_events: MessageReader<AssetEvent<SkinnedMeshInverseBindposes>>,
+    (models, changed_meshes, new_models, children, mut gone): (
+        Query<(), With<ActorModel>>,
+        Query<
+            Entity,
+            (
+                Or<(With<FollowActor>, With<FollowBone>)>,
+                Or<(
+                    Changed<GlobalTransform>,
+                    Changed<Aabb>,
+                    Changed<RenderLayers>,
+                    Changed<Visibility>,
+                    Changed<StillProp>,
+                    Changed<BaseModel>,
+                    Changed<ChildOf>,
+                    Added<Mesh3d>,
+                    Added<FollowActor>,
+                    Added<FollowBone>,
+                )>,
+            ),
+        >,
+        Query<Entity, Added<ActorModel>>,
+        Query<&Children>,
+        (
+            RemovedComponents<FollowActor>,
+            RemovedComponents<FollowBone>,
+            RemovedComponents<Mesh3d>,
+            RemovedComponents<Aabb>,
+            RemovedComponents<GlobalTransform>,
+            RemovedComponents<RenderLayers>,
+            RemovedComponents<Visibility>,
+            RemovedComponents<StillProp>,
+            RemovedComponents<BaseModel>,
+            RemovedComponents<ChildOf>,
+            RemovedComponents<ActorModel>,
+        ),
+    ),
 ) {
     let mover_of = |entity: Entity, child: Option<&ChildOf>, base: Option<&BaseModel>| {
         let own = child.map(ChildOf::parent).filter(|&parent| models.contains(parent));
@@ -603,6 +685,41 @@ pub(super) fn pick_mover_tiles(
     if state.made != squares.made || squares.book.is_none() {
         state.made = squares.made;
         state.movers.clear();
+        state.mapped = false;
+    }
+    let casting = RenderLayers::from_layers(&[MOVER_LAYER, RESTING_PROP_LAYER]);
+    let resting_layer = RenderLayers::layer(RESTING_PROP_LAYER);
+    let casts = |layers: &RenderLayers, seen: Option<&Visibility>| layers.intersects(&casting) && seen != Some(&Visibility::Hidden);
+    let cast_box = |entity: Entity| {
+        let (_, child, _, aabb, placed, layers, seen, still, _, base) = meshes.get(entity).ok()?;
+        if !casts(layers, seen) {
+            return None;
+        }
+        let (min, max) = world_min_max(aabb, placed);
+        Some((mover_of(entity, child, base), min, max, still.is_some_and(|still| still.0) || layers.intersects(&resting_layer)))
+    };
+    {
+        let (actor, bone, mesh, aabb, placed, layers, seen, still, base, child, lost_models) = &mut gone;
+        state.recheck.extend(changed_meshes.iter());
+        state.recheck.extend(actor.read().chain(bone.read()).chain(mesh.read()).chain(aabb.read()).chain(placed.read()));
+        state.recheck.extend(layers.read().chain(seen.read()).chain(still.read()).chain(base.read()).chain(child.read()));
+        for model in new_models.iter().chain(lost_models.read()) {
+            state.recheck.extend(children.get(model).into_iter().flat_map(|kids| kids.iter().copied()));
+        }
+    }
+    if !state.mapped && squares.book.is_some() {
+        state.mapped = true;
+        state.root_of.clear();
+        state.members.clear();
+        state.bounds.clear();
+        state.dirty.clear();
+        state.recheck.clear();
+        state.recheck.extend(meshes.iter().map(|(entity, ..)| entity));
+    }
+    if state.mapped {
+        state.recast(cast_box);
+    } else {
+        state.recheck.clear();
     }
     let Some(book) = squares.book.as_mut() else { return empty(&mut out) };
     let shadow_level = settings.modern_level(MODERN_LAMP_SHADOWS);
@@ -615,28 +732,6 @@ pub(super) fn pick_mover_tiles(
     };
     let finest = usize::min(if shadow_level >= 4 { 3 } else { 2 }, book.top_level());
     let walls = level.as_deref().and_then(|level| level.0.as_deref()).zip(shown.as_deref().map(|shown| shown.origin));
-    let casting = RenderLayers::from_layers(&[MOVER_LAYER, RESTING_PROP_LAYER]);
-    let resting_layer = RenderLayers::layer(RESTING_PROP_LAYER);
-    let casts = |layers: &RenderLayers, seen: Option<&Visibility>| layers.intersects(&casting) && seen != Some(&Visibility::Hidden);
-
-    state.bounds.clear();
-    state.casting.clear();
-    for (entity, child, _, aabb, placed, layers, seen, still, _, base) in &meshes {
-        if !casts(layers, seen) {
-            continue;
-        }
-        let (min, max) = world_min_max(aabb, placed);
-        let resting = still.is_some_and(|still| still.0) || layers.intersects(&resting_layer);
-        let root = mover_of(entity, child, base);
-        state.casting.push((entity, root));
-        state.bounds.entry(root)
-            .and_modify(|bounds| {
-                bounds.min = bounds.min.min(min);
-                bounds.max = bounds.max.max(max);
-                bounds.resting &= resting;
-            })
-            .or_insert(Bounds { min, max, resting });
-    }
 
     state.choose_lamps(eye.at, now, dt, walls, most_extras);
     if state.place_tiles(book, eye.at, eye.texel_spread, finest, dt) {
@@ -652,9 +747,12 @@ pub(super) fn pick_mover_tiles(
     for column_units in GRID_COLUMNS {
         grounding_row(eye.at, capsules.clone(), column_units, &mut next.grounding);
     }
-    for &(entity, root) in &state.casting {
-        let Some(&mover) = state.numbers.get(&root) else { continue };
-        let Ok((_, _, mesh, _, placed, .., skinned, _)) = meshes.get(entity) else { continue };
+    state.numbered.clear();
+    for (root, &number) in &state.numbers {
+        state.numbered.extend(state.members.get(root).into_iter().flatten().map(|&member| (member, number)));
+    }
+    for (entity, _, mesh, _, placed, .., skinned, _) in &meshes {
+        let Some(&mover) = state.numbered.get(&entity) else { continue };
         let posed = match skinned {
             Some(skin) => match skin_joints(entity, skin, &bindposes, &joints, &mut state.skins, &mut next.joints) {
                 Some(range) => Some(range),
@@ -664,7 +762,6 @@ pub(super) fn pick_mover_tiles(
         };
         next.casters.push(MoverCaster { mesh: mesh.0.id(), world_from_mesh: placed.to_matrix(), joints: posed, mover });
     }
-    // Only a frame whose bits differ marks the resource changed, since a changed resource is cloned whole to render.
     let held = out.bypass_change_detection();
     let changed = [
         tile_grid_rows(eye.at, &next.tiles, &mut held.tile_grid, &mut state.grid_made_from),
@@ -769,6 +866,44 @@ mod tests {
         for (mover, middle) in [(still, Vec3::new(100.0, 0.0, 0.0)), (moving, Vec3::new(400.0, 0.0, 0.0))] {
             assert_eq!(held(&state, mover), brute(&state.lamps, middle));
         }
+    }
+
+    #[test]
+    fn a_mover_box_kept_across_frames_matches_one_made_from_scratch() {
+        let id = |number| Entity::from_raw_u32(number).unwrap();
+        let (one, two) = (id(100), id(101));
+        let all: Vec<Entity> = (1..=6).map(id).collect();
+        let boxed = |root, at: f32, resting| (root, Vec3::splat(at), Vec3::splat(at + 10.0), resting);
+        let mut meshes: FxHashMap<Entity, (Entity, Vec3, Vec3, bool)> = [(id(1), boxed(one, 1.0, true)), (id(2), boxed(one, 5.0, true)), (id(3), boxed(two, -40.0, false)), (id(4), boxed(two, 30.0, true))].into_iter().collect();
+        let scratch = |meshes: &FxHashMap<Entity, (Entity, Vec3, Vec3, bool)>| {
+            let mut fresh = PickState::default();
+            fresh.recheck.extend(&all);
+            fresh.recast(|entity| meshes.get(&entity).copied());
+            fresh.bounds
+        };
+        let same = |kept: &FxHashMap<Entity, Bounds>, fresh: &FxHashMap<Entity, Bounds>| {
+            kept.len() == fresh.len() && kept.iter().all(|(root, a)| fresh.get(root).is_some_and(|b| (a.min, a.max, a.resting) == (b.min, b.max, b.resting)))
+        };
+        let mut state = PickState::default();
+        state.recheck.extend(&all);
+        state.recast(|entity| meshes.get(&entity).copied());
+        assert!(same(&state.bounds, &scratch(&meshes)));
+        let steps = [
+            (id(1), Some(boxed(one, -90.0, false))),
+            (id(3), Some(boxed(one, 200.0, true))),
+            (id(4), None),
+            (id(6), Some(boxed(id(102), 7.0, true))),
+        ];
+        for (entity, now) in steps {
+            match now {
+                Some(now) => meshes.insert(entity, now),
+                None => meshes.remove(&entity),
+            };
+            state.recheck.push(entity);
+            state.recast(|entity| meshes.get(&entity).copied());
+            assert!(same(&state.bounds, &scratch(&meshes)), "after {entity:?}");
+        }
+        assert!(!state.bounds.contains_key(&two) && !state.members.contains_key(&two));
     }
 
     #[test]

@@ -63,9 +63,7 @@ struct Particle {
     heading: Vector,
     velocity: Vector,
     start_size: Vector,
-    /// Rotation units per second.
     spins_per_second: Vector,
-    /// Rotation units.
     start_spin: Vector,
     size: Vector,
     color_multiplier: Vector,
@@ -86,8 +84,7 @@ pub struct SpriteParticle {
     pub location: Vector,
     pub previous: Vector,
     pub size: [f32; 2],
-    /// Corners are `location ∓ up ∓ right`, texture `v0` at `-up` and `u0` at `-right`.
-    /// Camera-facing sprites have `-up` at the screen's top.
+    /// Corners are `location ∓ up ∓ right`, `v0` at `-up` and `u0` at `-right`; `-up` is a facing sprite's screen top.
     pub up: Vector,
     pub right: Vector,
     pub color: [u8; 4],

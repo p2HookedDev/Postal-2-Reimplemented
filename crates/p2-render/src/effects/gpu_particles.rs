@@ -49,22 +49,18 @@ use crate::gpu::screen_pass::{PassView, ViewBindGroups, add_view_pass, follow_vi
 use crate::gpu::shaders::{add_libraries, add_shaders};
 
 const DROPLET_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("gpu_particles.wesl");
-/// Matches the textures bound in `gpu_particles.wesl`.
+/// Constants here mirror `gpu_particles.wesl`.
 pub(crate) const TEXTURE_SLOTS: usize = 8;
 const DROPLET_BYTES: u64 = Droplet::SHADER_SIZE.get();
 const POOL_PER_LEVEL: u32 = 4096;
 const POOL_CAP: u32 = 40960;
-/// Matches `PUSHES` in `gpu_particles.wesl`.
 const PUSHES: usize = 8;
-/// Matches `@workgroup_size` in `gpu_particles.wesl`.
 const WORKGROUP: u32 = 64;
 const PUFF_SUN: f32 = 0.5;
 const LIGHT_LIMIT: f32 = 2.0;
 const SUN_REACH: f32 = 30_000.0;
-/// What a droplet is, in its `shape.y`, as `gpu_particles.wesl` has them; 0 is a chunk.
 pub(crate) const STREAK: f32 = 1.0;
 pub(crate) const MIST: f32 = 2.0;
-/// In a droplet's `rest.w`, as `gpu_particles.wesl` has it: no push moves it.
 pub(crate) const UNPUSHED: f32 = 1.0;
 const LIFE_MARGIN: f64 = 1.0;
 
@@ -112,7 +108,7 @@ impl Plugin for GpuParticlesPlugin {
     }
 }
 
-/// Matches `Droplet` in `gpu_particles.wesl`.
+/// Must match `Droplet` in `gpu_particles.wesl`.
 #[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Droplet {
     /// Age in seconds in `w`.
@@ -122,20 +118,20 @@ pub(crate) struct Droplet {
     /// Half size in `w`.
     pub(crate) colour: Vec4,
     pub(crate) rect: Vec4,
-    /// Texture slot, what it is (a chunk, `STREAK` or `MIST`), turn in radians, gravity.
+    /// Texture slot, kind (a chunk, `STREAK` or `MIST`), turn in radians, gravity.
     pub(crate) shape: Vec4,
     /// The normal of the surface it lies on, zero in the air; `UNPUSHED` in `w` when no push moves it.
     pub(crate) rest: Vec4,
 }
 
-/// `Push` in `gpu_particles.wesl`: the place and the reach in `w`, then the speed and the hit's way.
+/// Must match `Push` in `gpu_particles.wesl`.
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
 struct Push {
     place: Vec4,
     speed: Vec4,
 }
 
-/// `Frame` in `gpu_particles.wesl`: `count` slots from `first` on, around the ring, may hold a live droplet.
+/// Must match `Frame` in `gpu_particles.wesl`.
 #[derive(ShaderType)]
 struct Frame {
     seconds: f32,

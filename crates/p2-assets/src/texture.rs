@@ -55,8 +55,7 @@ pub struct Texture {
     pub mips: Vec<Mip>,
     pub masked: bool,
     pub clamp: [bool; 2],
-    /// Which `TextureDetail*` setting picks the mips shown: 1 world, 2 skin, 3 lightmap, 4 terrain,
-    /// 5 weapon (client settings order; the enum names are `(unverified)`), 0 none.
+    /// `TextureDetail*` setting for the mips: 0 none, 1 world, 2 skin, 3 lightmap, 4 terrain, 5 weapon (unverified).
     pub lod_set: u8,
 }
 

@@ -16,7 +16,6 @@ struct PatchJob {
 @group(1) @binding(0) var<storage, read> jobs: array<PatchJob>;
 @group(1) @binding(1) var visibility: texture_storage_2d<rgba8unorm, write>;
 
-// A block is this many groups a side. Matches `lamps/visibility.rs`.
 const GROUP_SIDE: u32 = 8u;
 const BLOCK_TILES: u32 = 3u;
 const MOST_GROUPS: u32 = 65535u;

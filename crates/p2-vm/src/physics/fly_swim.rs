@@ -1,12 +1,8 @@
-//! Not modelled (unverified): `find_water_line` beyond water volumes and level geometry,
-//! and buoyancy depth: a pawn in water counts as fully in it.
-
 use super::{Bases, MoveHit, gravity_direction, horizontal_size, turned_velocity, two_wall_adjust};
 use p2_math::Vector;
 use crate::enums::EPhysics;
 use crate::{Error, LoaderRef, ObjectId, Prop, Value, Vm};
 
-/// `FluidFriction` of a pawn without a volume (unverified).
 const DEFAULT_FLUID_FRICTION: f32 = 0.3;
 const AI_ZONE_SPEED_SQUARED: f32 = 90_000.0;
 const STEP_WALL_Z: f32 = 0.2;

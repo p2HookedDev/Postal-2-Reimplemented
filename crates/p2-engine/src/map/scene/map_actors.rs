@@ -104,7 +104,6 @@ pub(super) fn read_map_actors(started: StartedVm, model: &Model) -> MapActors {
             glow: actor.lighting.glow,
         };
         let instance = (!actor.lighting.unlit).then_some((actor.instance, lighting));
-        // Movers are not level collision: retail particles trace only the level and its static geometry.
         let fixed = (!actor.movable).then_some(Placement { location: actor.location, rotation: actor.rotation, scale: actor.scale, pre_pivot: actor.pre_pivot });
         let placement = fixed.filter(|_| actor.blocks);
         let aimed_at = matches!(vm.store.get(actor.object, p2_vm::Prop::Tag), Some(p2_vm::Value::Name(tag)) if project_tags.contains(&tag));

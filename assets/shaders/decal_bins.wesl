@@ -29,7 +29,6 @@ const HEAD_TEXELS: u32 = 4u;
 const MOST_LISTED: u32 = 63u;
 const MASK_WORDS: u32 = 32u;
 const LISTED_SPAN: u32 = 64u;
-// Matches `projector.wesl`: a decal of our liquid has these tag bits.
 const PROJECTOR: u32 = 0x80000000u;
 const FB_LIQUID: u32 = 7u;
 const BOX_SLACK: f32 = 0.001;

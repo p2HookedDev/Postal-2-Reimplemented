@@ -235,8 +235,6 @@ pub fn mesh_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<MeshActor>
     })
 }
 
-/// Retail draws only `DT_Sprite` this way (`DT_VerticalSprite`, `DT_SpriteAnimOnce` and
-/// `DT_RopeSprite` draw nothing), from `Texture`, never `Skins`.
 pub struct SpriteActor {
     pub object: ObjectId,
     pub texture: String,

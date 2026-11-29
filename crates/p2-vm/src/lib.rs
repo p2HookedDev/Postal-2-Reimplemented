@@ -79,7 +79,6 @@ pub use travel::{ETravelType, TravelUrl};
 pub use props::{ClassName, Kind, Prop, PropertyName, Slot};
 pub use profiling::{FunctionProfiling, FunctionTime};
 
-/// Stack size of every thread that runs scripts (recursion up to 1000 nested calls).
 /// Must match each program's `/STACK:67108864` linker flag.
 pub const SCRIPT_STACK: usize = 64 << 20;
 pub use memory::Mem as PropertyBlock;
@@ -244,6 +243,7 @@ pub(crate) struct HostIo {
 pub(crate) struct ScriptRuntime {
     pub(crate) frame_pool: Vec<memory::Mem>,
     pub(crate) arg_pool: Vec<Vec<Value>>,
+    pub(crate) out_pool: Vec<Vec<(usize, interp::Place)>>,
     pub(crate) functions: FxHashMap<(PackageId, usize), Arc<interp::Function>>,
     pub(crate) lookups: Lookups,
     pub(crate) children: FxHashMap<(PackageId, usize), FxHashMap<(String, bool), (PackageId, usize)>>,

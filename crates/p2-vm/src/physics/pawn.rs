@@ -42,9 +42,6 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// The actor's lift and drag from the volumes it stands in: `Buoyancy` and the volume's `FluidFriction`, each
-    /// times the share of the actor that is inside. Out of water every touched physics volume with a brush counts, at
-    /// half that share: this is why trigger and interest volumes have twice the gravity.
     pub(crate) fn volume_buoyancy(&mut self, actor: ObjectId) -> (f32, f32) {
         let at = self.store.vector(actor, Prop::Location);
         let (_, height) = self.store.collision_size(actor);
@@ -88,8 +85,7 @@ impl<L: LoaderRef> Vm<L> {
         Some(if self.store.flag_of(zone, Prop::bSoftKillZ) && !walking { kill_z - SOFT_KILL_Z_GRACE } else { kill_z })
     }
 
-    /// Zone number 0 and no `bIgnoreOutOfWorld`; a level without zones has no outside here,
-    /// while retail would count all of it as zone 0.
+    /// A level without zones has no outside here, while retail would count all of it as zone 0.
     pub(crate) fn out_of_world(&self, actor: ObjectId) -> bool {
         let zone_zero = self.region_of(actor).is_some_and(|(_, _, number)| number == 0);
         zone_zero && self.has_zones() && !self.store.flag_of(actor, Prop::bIgnoreOutOfWorld)

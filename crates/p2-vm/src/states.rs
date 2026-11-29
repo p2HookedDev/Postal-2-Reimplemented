@@ -9,8 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::interp::Function;
 use crate::{ClassId, Error, NameId, ObjectId, LoaderRef, Value, Vm};
 
-/// Retail's hard-coded probe names (indices 300..363): an event with one of these names is only
-/// delivered to objects probing its bit (index − 300).
+/// Retail's hard-coded probe names (indices 300 to 363): an event so named reaches only objects probing its bit.
 const PROBE_NAMES: [&str; 64] = [
     "Spawned", "Destroyed", "GainedChild", "LostChild", "Probe4", "Probe5", "Trigger", "UnTrigger", "Timer", "HitWall",
     "Falling", "Landed", "PhysicsVolumeChange", "Touch", "UnTouch", "Bump", "BeginState", "EndState", "BaseChange",

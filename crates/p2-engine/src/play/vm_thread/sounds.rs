@@ -103,7 +103,6 @@ impl Simulation {
 
 const LONGEST_OWNER_CHAIN: usize = 16;
 
-/// An ambient sound on the view target, or on anything it owns, plays unpositioned in retail.
 fn owner_chain_holds(vm: &Vm<Arc<Loader>>, actor: ObjectId, target: ObjectId) -> bool {
     std::iter::successors(Some(actor), |&held| vm.store.object_of(held, Prop::Owner)).take(LONGEST_OWNER_CHAIN).any(|held| held == target)
 }

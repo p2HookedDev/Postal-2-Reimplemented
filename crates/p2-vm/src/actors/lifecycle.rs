@@ -126,8 +126,6 @@ impl<L: LoaderRef> Vm<L> {
         Ok(())
     }
 
-    /// `Emitters` is an `export editinline` object array: constructing an object at run time instances such
-    /// subobjects (unverified), so one fire's script `+=` stays its own.
     fn instance_emitters(&mut self, actor: ObjectId) {
         if !self.store.is_a(actor, Kind::Emitter) {
             return;
@@ -143,8 +141,7 @@ impl<L: LoaderRef> Vm<L> {
         self.store.set(actor, Prop::Emitters, Value::Array(emitters));
     }
 
-    /// In retail order. `Attached` detach by a live index walk, so retail skips every other one. After every event
-    /// a nested destroy that finished ends this one. The object and its lists stay, as in retail.
+    /// In retail order: `Attached` detach by a live index walk that skips every other one.
     pub fn destroy(&mut self, actor: ObjectId) -> Result<bool, Error> {
         if self.store.flag_of(actor, Prop::bStatic) || self.store.flag_of(actor, Prop::bNoDelete) {
             return Ok(false);

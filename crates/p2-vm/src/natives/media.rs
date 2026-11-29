@@ -42,8 +42,6 @@ pub(super) fn presentation_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, 
             }
             return Ok(None);
         }
-        // Stores `ViewTarget`. Retail then calls a virtual function, not analysed; `None` is taken to mean
-        // the controller itself (unverified).
         Native::SetViewTarget => {
             if let Some(this) = this {
                 let target = object_arg(args, 0).or(Some(this));

@@ -404,7 +404,6 @@ impl<L: LoaderRef> Vm<L> {
                     *out = Value::Vector(Vector::ZERO);
                 }
             }
-            // `KHinge` calls this; the VM models no Karma joints, so there is nothing to update (unverified).
             Native::KUpdateConstraintParams => {}
             _ => return Err(Error::UnknownNative(format!("{native:?}"))),
         }
@@ -439,7 +438,6 @@ impl<L: LoaderRef> Vm<L> {
                 self.actor_fx.movies.entry(this).or_default().playing = false;
                 return Ok(None);
             }
-            // The movie stops after its last frame instead of looping (unverified).
             Native::StopAtEnd => {
                 self.actor_fx.movies.entry(this).or_default().looping = false;
                 return Ok(None);
@@ -507,8 +505,6 @@ fn on_receiver(location: Vector, center: Vector, extent: Vector) -> bool {
 
 pub const NEAR_CLIPPING_PLANE: f32 = 5.0;
 
-/// `fov` is horizontal, in degrees. Not a unit vector, as in retail: it is as long as the near plane is far
-/// (at least 5), and `MapScreen.DrawMarkerOnMap` doubles it to put its markers past the plane.
 fn screen_to_near_plane(pixel: [f32; 2], size: [f32; 2], fov: f32, rotation: Rotator) -> Vector {
     let [forward, right, up] = rotation.axes();
     let half = (fov.to_radians() / 2.0).tan();

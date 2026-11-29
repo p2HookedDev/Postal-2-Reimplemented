@@ -79,21 +79,18 @@ impl Plugin for LampFogPlugin {
 
 #[derive(ShaderType, Debug, Clone, Copy, PartialEq, Default)]
 pub struct FogLamp {
-    /// In view space; w the fog's reach.
     place: Vec4,
-    /// Linear light; w a spot's cone cosine, below -1 for a point lamp.
     color: Vec4,
     along: Vec4,
 }
 
-/// Laid out as `lamp_fog.wesl` reads it.
+/// Must match `LampFog` in `lamp_fog.wesl`.
 #[derive(Component, ShaderType, Debug, Clone, Copy, PartialEq, ExtractComponent)]
 #[extract_app(RenderApp)]
 #[extract_component_sync_target((Self, LampFogPipelineIds, PassUniformOffset<Self>, LampFogTexture))]
 pub struct LampFog {
     view_from_clip: Mat4,
     lamps: [FogLamp; FOG_LAMPS],
-    /// x the density a unit, y the lamps, z the steps, w the reach into the sky.
     look: Vec4,
     viewport: Vec4,
 }

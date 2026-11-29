@@ -4,7 +4,7 @@ use crate::script_hooks::ScriptHook;
 use crate::{ClassId, Error, ObjectId, LoaderRef, Value, Vm, natives, zero_slot};
 use p2_script::flags::{CPF_OUT_PARM, FUNC_LATENT, FUNC_SINGULAR};
 use super::{
-    ARG_POOL, FRAME_POOL, Flow, Frame, Function, MAX_SCRIPT_DEPTH,
+    ARG_POOL, FRAME_POOL, Flow, Frame, Function, MAX_SCRIPT_DEPTH, Place,
     RECURSION_CHAIN, RUNAWAY,
 };
 
@@ -69,6 +69,13 @@ impl<L: LoaderRef> Vm<L> {
         if self.script.arg_pool.len() < ARG_POOL {
             args.clear();
             self.script.arg_pool.push(args);
+        }
+    }
+
+    pub(super) fn give_outs(&mut self, mut outs: Vec<(usize, Place)>) {
+        if outs.capacity() > 0 && self.script.out_pool.len() < ARG_POOL {
+            outs.clear();
+            self.script.out_pool.push(outs);
         }
     }
 

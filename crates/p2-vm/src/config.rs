@@ -87,22 +87,18 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// 1 if missing (unverified).
     pub fn music_volume(&self) -> f32 {
         self.host.configs.audio.music_volume
     }
 
-    /// Scales every sound; 1 if missing (unverified).
     pub fn sound_volume(&self) -> f32 {
         self.host.configs.audio.sound_volume
     }
 
-    /// Ambient sounds play at `SoundVolume` / 255 times this; 1 if missing (unverified).
     pub fn ambient_volume(&self) -> f32 {
         self.host.configs.audio.ambient_volume
     }
 
-    /// Sounds playing at once; 32 if missing (unverified).
     pub fn audio_channels(&self) -> usize {
         self.host.configs.audio.channels
     }
@@ -211,7 +207,6 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// A `globalconfig` property's section is its declaring class's, the topmost holding it (unverified).
     pub(crate) fn config_section(&self, from: Option<ClassId>, name: &str, flags: u32, section: &str) -> String {
         if flags & CPF_GLOBAL_CONFIG == 0 {
             return section.to_owned();
@@ -274,8 +269,7 @@ impl<L: LoaderRef> Vm<L> {
             let field = &layout.properties[index];
             let slot = self.store.memory.get(mem_layout).fields[index];
             let value = match (&field.ty, field.array_dim) {
-                // A value that does not parse stays a zero item: `Subtitles.ini`'s arrays run in parallel, and many of
-                // its `Priority=` are empty.
+                // An unparsed value stays a zero item: `Subtitles.ini`'s parallel arrays have empty `Priority=`.
                 (Type::Array(inner), _) => Some(Value::Array(texts.iter().map(|t| self.import(inner, t).unwrap_or_else(|| crate::zero_slot(inner, 1))).collect())),
                 (ty, dim) if dim > 1 => {
                     let Value::Array(mut items) = self.store.memory.read_field(&slot, defaults) else { continue };
@@ -340,8 +334,7 @@ impl<L: LoaderRef> Vm<L> {
         self.host.commands.push(HostCommand::Window(WindowRequest { size, fullscreen, borderless }));
     }
 
-    /// `SetRes WxH[xDepth][w|f]`: `w` windowed, `f` fullscreen, else as now (unverified).
-    /// The size is saved as the mode's `WindowedViewportX`/`Y` or `FullscreenViewportX`/`Y` (unverified).
+    /// `SetRes WxH[xDepth][w|f]`: `w` windowed, `f` fullscreen; size saved to that mode's viewport keys (unverified).
     pub(crate) fn set_res(&mut self, text: &str) {
         let text = text.trim().to_ascii_lowercase();
         let fullscreen = match text.chars().last() {
@@ -387,8 +380,6 @@ impl<L: LoaderRef> Vm<L> {
             .collect();
         for (name, dim, ty, section) in fields {
             let value = if defaults { self.store.default_value(class, &name) } else { self.store.get(object, name.as_str()) };
-            // Retail `SaveConfig` then reloads the config of every loaded class under the object's config base
-            // (unverified): the loaded classes that read this property from this section take the value.
             if let Some(value) = &value {
                 self.refresh_config_defaults(&configured, &name, &section, value);
             }

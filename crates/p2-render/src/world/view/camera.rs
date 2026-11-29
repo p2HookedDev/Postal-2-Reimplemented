@@ -5,8 +5,6 @@ use crate::world::components::{OVERLAY_LAYERS, SUN_VIEW_LAYER};
 use crate::hud::overlay_route::overlay_routes;
 use bevy::camera::{CameraOutputMode, RenderTarget};
 
-/// The Bevy camera rotation of an Unreal view rotation (pitch, yaw, roll; 65536 a turn): Unreal looks along X
-/// with Z up and Y right, a Bevy camera along -Z with Y up and X right, Y and Z swapped.
 pub fn view_rotation(rotation: Rotator) -> Quat {
     let matrix = rotator_matrix(rotation);
     let axis = |i: usize| {

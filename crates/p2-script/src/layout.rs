@@ -69,8 +69,7 @@ pub enum Type {
 }
 
 impl Type {
-    /// Tag type id the engine compares a tag against; `None` for delegates, whose id depends on a runtime name index
-    /// (unverified).
+    /// `None` for delegates, whose tag id depends on a runtime name index (unverified).
     pub fn id(&self) -> Option<u8> {
         Some(match self {
             Self::Byte => tag::BYTE,

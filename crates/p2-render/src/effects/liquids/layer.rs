@@ -39,15 +39,12 @@ const MOST_LAYERS: i32 = 4;
 const STEP_UP: f32 = 24.0;
 const REACH: f32 = 128.0;
 const ROOM: f32 = 48.0;
-/// `SHAPE_REACH` in `liquid_layer.wesl`: a held source's blot lies within this many radii of its middle.
 const SHAPE_REACH: f32 = 1.45;
 pub const FILM_LIFE: f32 = 4.0;
 const IDLE_LIVES: f32 = 3.0;
 const MOST_FLUID_DETAIL: i32 = 11;
 const NEAR_FOREVER: f32 = 3600.0;
-/// `SCORCH_LIFE` in `liquid_layer.wesl`: a tile fire touched is kept this long, so its scorch fades out.
 pub const SCORCH_LIFE: f32 = 40.0;
-/// `ADDS` and `BURNING` in `liquid_layer.wesl`, the bits of `LayerSource::adds`.
 pub const ADDS: u32 = 1;
 pub const BURNING: u32 = 2;
 /// Frame buffer blending 7, which no game projector uses, marks the decal as liquid. Its slot rides in bits 8 to 15.
@@ -58,11 +55,8 @@ const CEILING: i32 = -9;
 const TOP_PITCH: i32 = 3;
 const PITCH_STEP: f32 = TAU / 36.0;
 const PLANE_SNAP: f32 = 2.0;
-/// `POOL_WALL_REACH_UU` in `projector.wesl`: how far off a plane tile's plane its face may stand.
 pub const WALL_FIT: f32 = 6.0;
-/// `POOL_FACE_MATCH` in `projector.wesl`: the least cosine between a face's normal and its plane tile's.
 pub const FACE_MATCH: f32 = 0.9;
-/// `POOL_WALL_TILE` in `projector.wesl`: the tag bit of a plane tile's decal.
 pub const WALL_TILE_TAG: u32 = 0x80_0000;
 const PLANE_JOIN: f32 = 4.0;
 
@@ -297,6 +291,11 @@ pub struct LiquidLayer {
     atlas: Option<Handle<Image>>,
     spare: f32,
     no_room: bool,
+    by_slot: Vec<Vec<LayerSource>>,
+}
+
+pub fn make_liquid_atlas(mut layer: ResMut<LiquidLayer>, mut images: ResMut<Assets<Image>>) {
+    layer.atlas.get_or_insert_with(|| new_liquid_atlas(&mut images));
 }
 
 pub fn mark_puke_tiles(mut layer: ResMut<LiquidLayer>, textures: Res<LiquidTextures>, mut commands: Commands) {
@@ -369,10 +368,10 @@ fn idlest<K: Copy>(tiles: &FxHashMap<K, Tile>, now: f32) -> Option<(K, f32)> {
     tiles.iter().filter(|(_, tile)| now - tile.last_fed > 1.0).min_by(|a, b| a.1.last_fed.total_cmp(&b.1.last_fed)).map(|(&key, tile)| (key, tile.last_fed))
 }
 
-fn add_slot(frame: &mut LayerFrame, tile: &Tile, around: [i32; 9], sources: Vec<LayerSource>) {
+fn add_slot(frame: &mut LayerFrame, tile: &Tile, around: [i32; 9], sources: &mut Vec<LayerSource>) {
     let (atlas_x, atlas_y) = (tile.slot % SLOTS_SIDE * SLOT_SIDE, tile.slot / SLOTS_SIDE * SLOT_SIDE);
     frame.slots[tile.slot as usize] = LayerSlot { around, first_source: frame.sources.len() as u32, sources: sources.len() as u32, atlas_x, atlas_y };
-    frame.sources.extend(sources);
+    frame.sources.append(sources);
     frame.active.push(tile.slot);
 }
 
@@ -497,13 +496,15 @@ impl LiquidLayer {
         }
     }
 
-    pub fn frame(&mut self, feeds: &[Feeding], level: Level, steps: u32, images: &mut Assets<Image>, commands: &mut Commands, frame: &mut LayerFrame) {
+    pub fn frame(&mut self, feeds: &[Feeding], level: Level, steps: u32, commands: &mut Commands, frame: &mut LayerFrame) {
         let (now, lift) = (level.now, level.origin.y);
-        let atlas = self.atlas.get_or_insert_with(|| new_liquid_atlas(images)).clone();
+        let Some(atlas) = self.atlas.clone() else { return };
         frame.floors.clear();
         frame.cleared.clear();
         self.no_room = false;
-        let mut by_slot: Vec<Vec<LayerSource>> = vec![Vec::new(); self.capacity as usize];
+        let mut by_slot = std::mem::take(&mut self.by_slot);
+        by_slot.iter_mut().for_each(Vec::clear);
+        by_slot.resize_with(self.capacity as usize, Vec::new);
         for feeding in feeds {
             if feeding.face.is_some() {
                 self.feed_plane(feeding, level, &mut by_slot, &mut frame.cleared, commands);
@@ -558,7 +559,8 @@ impl LiquidLayer {
             }
             tile.placed = transform;
         }
-        frame.slots = vec![LayerSlot::default(); self.capacity as usize];
+        frame.slots.clear();
+        frame.slots.resize(self.capacity as usize, LayerSlot::default());
         frame.active.clear();
         frame.sources.clear();
         for (&key, tile) in &self.tiles {
@@ -571,16 +573,17 @@ impl LiquidLayer {
                 let beside = self.layer_near([key.x + dx, key.y + dy], middle, lift, BESIDE_REACH);
                 beside.and_then(|other| self.tiles.get(&other)).map_or(-1, |other| other.slot as i32)
             });
-            add_slot(frame, tile, around, std::mem::take(&mut by_slot[tile.slot as usize]));
+            add_slot(frame, tile, around, &mut by_slot[tile.slot as usize]);
         }
         for (&key, tile) in &self.planes {
             let around = std::array::from_fn(|k| {
                 let beside = PlaneKey { u: key.u + k as i32 % 3 - 1, v: key.v + k as i32 / 3 - 1, ..key };
                 self.planes.get(&beside).map_or(-1, |other| other.slot as i32)
             });
-            add_slot(frame, tile, around, std::mem::take(&mut by_slot[tile.slot as usize]));
+            add_slot(frame, tile, around, &mut by_slot[tile.slot as usize]);
         }
         frame.active.sort_unstable();
+        self.by_slot = by_slot;
         (frame.capacity, frame.level, frame.steps, frame.atlas) = (self.capacity, self.level, steps, Some(atlas.id()));
     }
 
@@ -754,23 +757,23 @@ mod tests {
         let mut queue = CommandQueue::default();
         let mut commands = Commands::new(&mut queue, &world);
         let mut images = Assets::<Image>::default();
-        let (mut layer, mut frame) = (LiquidLayer::default(), LayerFrame::default());
+        let (mut layer, mut frame) = (LiquidLayer { atlas: Some(new_liquid_atlas(&mut images)), ..LiquidLayer::default() }, LayerFrame::default());
         layer.reset(&mut commands, 16);
         let level = Level { collision: None, origin: Vec3::ZERO, now: 0.0 };
         let drop = Feeding { at: Vector::new(10.0, 10.0, 0.0), radius: 3.0, kind: FluidType::Blood, feed: Feed::Add(5.0), burning: false, face: None };
-        layer.frame(&[drop], level, 0, &mut images, &mut commands, &mut frame);
+        layer.frame(&[drop], level, 0, &mut commands, &mut frame);
         assert!(layer.tiles.contains_key(&TileKey { x: 0, y: 0, layer: 0 }) && layer.planes.is_empty());
         let floors = layer.tiles.len();
         let splat = Feeding { at: Vector::new(10.0, 50.6, 100.0), face: Some(Vector::new(0.0, -1.0, 0.0)), ..drop };
-        layer.frame(&[splat], level, 0, &mut images, &mut commands, &mut frame);
+        layer.frame(&[splat], level, 0, &mut commands, &mut frame);
         let key = PlaneKey { yaw: 48, pitch: 0, offset: -25, u: 0, v: 0 };
         assert_eq!((layer.tiles.len(), layer.planes.contains_key(&key)), (floors, true));
         assert_eq!(frame.slots[layer.planes[&key].slot as usize].sources, 1);
         let planes = layer.planes.len();
-        layer.frame(&[Feeding { at: Vector::new(10.0, 51.2, 100.0), ..splat }], level, 0, &mut images, &mut commands, &mut frame);
+        layer.frame(&[Feeding { at: Vector::new(10.0, 51.2, 100.0), ..splat }], level, 0, &mut commands, &mut frame);
         assert_eq!(layer.planes.len(), planes, "a hit a step off the plane joins its tiles");
         let ceiling = Feeding { at: Vector::new(10.0, 20.0, 300.0), face: Some(Vector::new(0.0, 0.0, -1.0)), ..drop };
-        layer.frame(&[ceiling], level, 0, &mut images, &mut commands, &mut frame);
+        layer.frame(&[ceiling], level, 0, &mut commands, &mut frame);
         assert!(layer.planes.contains_key(&PlaneKey { yaw: 0, pitch: -9, offset: -150, u: 0, v: 0 }));
         assert_eq!(layer.tiles.len(), floors, "a ceiling is no floor");
     }
@@ -781,16 +784,16 @@ mod tests {
         let mut queue = CommandQueue::default();
         let mut commands = Commands::new(&mut queue, &world);
         let mut images = Assets::<Image>::default();
-        let (mut layer, mut frame) = (LiquidLayer::default(), LayerFrame::default());
+        let (mut layer, mut frame) = (LiquidLayer { atlas: Some(new_liquid_atlas(&mut images)), ..LiquidLayer::default() }, LayerFrame::default());
         layer.reset(&mut commands, 1);
         let at = |now: f32| Level { collision: None, origin: Vec3::ZERO, now };
         let near = Feeding { at: Vector::new(128.0, 128.0, 0.0), radius: 3.0, kind: FluidType::Blood, feed: Feed::Add(5.0), burning: false, face: None };
         let far = Feeding { at: Vector::new(128.0 + 10.0 * TILE, 128.0, 0.0), ..near };
         let (near_key, far_key) = (TileKey { x: 0, y: 0, layer: 0 }, TileKey { x: 10, y: 0, layer: 0 });
-        layer.frame(&[near], at(0.0), 0, &mut images, &mut commands, &mut frame);
-        layer.frame(&[far, near, far], at(0.5), 0, &mut images, &mut commands, &mut frame);
+        layer.frame(&[near], at(0.0), 0, &mut commands, &mut frame);
+        layer.frame(&[far, near, far], at(0.5), 0, &mut commands, &mut frame);
         assert!(layer.no_room && layer.tiles.contains_key(&near_key) && !layer.tiles.contains_key(&far_key));
-        layer.frame(&[far], at(2.0), 0, &mut images, &mut commands, &mut frame);
+        layer.frame(&[far], at(2.0), 0, &mut commands, &mut frame);
         assert!(!layer.no_room && layer.tiles.contains_key(&far_key) && !layer.tiles.contains_key(&near_key));
     }
 

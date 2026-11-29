@@ -20,7 +20,7 @@ use crate::gpu::shaders::{add_shaders};
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
 
 const LAYER_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("liquid_layer.wesl");
-/// Matches `@workgroup_size` in `liquid_layer.wesl`.
+/// Must match `@workgroup_size` in `liquid_layer.wesl`.
 const WORKGROUP: u32 = 8;
 const GRAVITY: f32 = 950.0;
 const DAMPING: f32 = 0.9;
@@ -28,7 +28,7 @@ const WATER_BYTES: u64 = 8;
 const FLUX_BYTES: u64 = 8;
 const FLOOR_BYTES: u64 = 4;
 
-/// `Step` in `liquid_layer.wesl`.
+/// Must match `Step` in `liquid_layer.wesl`.
 #[derive(ShaderType)]
 struct LayerStep {
     seconds: f32,

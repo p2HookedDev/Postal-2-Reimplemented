@@ -9,7 +9,6 @@ import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d
 @if(BINDLESS)
 import bevy_pbr::render::{pbr_bindings::material_indices, mesh_bindings::mesh};
 
-// The probe grid rides in the metal-roughness texture. Tile count and bounce range match `probes.rs`; spacing comes in the ambient's alpha.
 const PROBE_TILES_WIDE: f32 = 12.0;
 const PROBE_BOUNCE_RANGE: f32 = 2.0;
 const PROBE_SMALLEST_ATLAS: f32 = 64.0;

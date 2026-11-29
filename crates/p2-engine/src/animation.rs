@@ -109,6 +109,7 @@ pub struct AnimatedMesh {
     bone_scales: Vec<f32>,
     local_scratch: Vec<LocalBone>,
     channel_scratch: Vec<LocalBone>,
+    spare_pose: Vec<Mat4>,
 }
 
 impl AnimatedMesh {
@@ -145,6 +146,7 @@ impl AnimatedMesh {
             bone_scales: Vec::new(),
             local_scratch: Vec::new(),
             channel_scratch: Vec::new(),
+            spare_pose: Vec::new(),
         }
     }
 
@@ -234,6 +236,7 @@ const POSED_AT_ONCE: usize = 16;
 #[derive(Default)]
 struct PoseScratch {
     times: Vec<f32>,
+    posed: Vec<Option<Vec<Mat4>>>,
     generation: u64,
 }
 
@@ -259,7 +262,10 @@ fn pose_mesh(item: &mut AnimatedMesh, work: &PoseWork, shown_times: &[f32], elap
                 return None;
             }
             item.last_pose = key;
-            Some(bones.iter().map(frame_matrix).collect())
+            let mut pose = std::mem::take(&mut item.spare_pose);
+            pose.clear();
+            pose.extend(bones.iter().map(frame_matrix));
+            Some(pose)
         }
         PoseWork::Channels(actor_pose, from) => {
             let ActorPose { scales, turns, .. } = actor_pose;
@@ -308,7 +314,7 @@ fn pose_mesh(item: &mut AnimatedMesh, work: &PoseWork, shown_times: &[f32], elap
                     posed.0 = p2_assets::pose::turn_local(posed.0, *turn);
                 }
             }
-            let mut pose = Vec::new();
+            let mut pose = std::mem::take(&mut item.spare_pose);
             let factors = &item.bone_scales;
             scaled_bone_matrices_into(&item.parents, &local, |bone| factors.get(bone).copied().unwrap_or(1.0), &mut pose);
             item.local_scratch = local;
@@ -321,15 +327,23 @@ fn pose_mesh(item: &mut AnimatedMesh, work: &PoseWork, shown_times: &[f32], elap
                 return None;
             }
             item.last_pose = REFERENCE;
-            let local: Vec<LocalBone> = item.mesh.bones.iter().map(|bone| (bone.orientation, bone.position)).collect();
-            let mut pose = Vec::new();
+            let mut local = std::mem::take(&mut item.local_scratch);
+            local.clear();
+            local.extend(item.mesh.bones.iter().map(|bone| (bone.orientation, bone.position)));
+            let mut pose = std::mem::take(&mut item.spare_pose);
             let factors = &item.bone_scales;
             scaled_bone_matrices_into(&item.parents, &local, |bone| factors.get(bone).copied().unwrap_or(1.0), &mut pose);
+            item.local_scratch = local;
             Some(pose)
         }
         PoseWork::Free => {
-            let sequence = item.animation.sequences.get(item.sequence)?;
-            Some(item.bone_pose(elapsed * sequence.rate))
+            let frame = elapsed * item.animation.sequences.get(item.sequence)?.rate;
+            let mut local = std::mem::take(&mut item.local_scratch);
+            item.local_pose(&item.animation, item.sequence, frame, &item.bone_map, &mut local);
+            let mut pose = std::mem::take(&mut item.spare_pose);
+            scaled_bone_matrices_into(&item.parents, &local, |_| 1.0, &mut pose);
+            item.local_scratch = local;
+            Some(pose)
         }
     }
 }
@@ -374,6 +388,7 @@ fn animate(
     let started = std::time::Instant::now();
     let world = play.world();
     let poses = &mut *poses;
+    let scratch = &mut *scratch;
     poses.changed.clear();
     if let Some(world) = world {
         animated.0.retain(|item| match item.actor {
@@ -410,7 +425,8 @@ fn animate(
         })
         .collect();
     let (shown_times, elapsed) = (&*shown_times, time.elapsed_secs());
-    let mut posed: Vec<Option<Vec<Mat4>>> = Vec::new();
+    let posed = &mut scratch.posed;
+    posed.clear();
     posed.resize_with(work.len(), || None);
     let pose_all = |items: &mut [AnimatedMesh], work: &[PoseWork], posed: &mut [Option<Vec<Mat4>>]| {
         for ((item, work), posed) in items.iter_mut().zip(work).zip(posed) {
@@ -418,7 +434,7 @@ fn animate(
         }
     };
     if work.len() < POSED_AT_ONCE {
-        pose_all(&mut animated.0, &work, &mut posed);
+        pose_all(&mut animated.0, &work, posed);
     } else {
         let pool = bevy::tasks::ComputeTaskPool::get();
         let share = work.len().div_ceil(pool.thread_num().max(1)).max(POSED_AT_ONCE / 2);
@@ -430,9 +446,11 @@ fn animate(
         });
     }
     drop(work);
-    for (item, pose) in animated.0.iter().zip(posed) {
+    for (item, pose) in animated.0.iter_mut().zip(posed.drain(..)) {
         if let (Some(actor), Some(pose)) = (item.actor, pose) {
-            poses.bones.insert(actor, pose);
+            if let Some(spare) = poses.bones.insert(actor, pose) {
+                item.spare_pose = spare;
+            }
             poses.animated.remove(&actor);
             poses.changed.insert(actor);
             poses.note(actor, item);
@@ -473,15 +491,12 @@ fn pose_joints(
     times.add("pose joints", started);
 }
 
-/// A bone scaled to nothing (`SetBoneScale` 0: a cut limb or head) keeps no rotation: glam divides by the
-/// zero scale, and the NaN would make the mesh's bounds NaN and the whole body vanish or flicker.
+/// A zero-scaled bone keeps no rotation: glam would divide by the scale, and NaN bounds hide the body.
 fn joint_transform(matrix: Mat4) -> Transform {
     let transform = unreal_to_bevy(matrix);
     if transform.rotation.is_finite() { transform } else { Transform { rotation: Quat::IDENTITY, ..transform } }
 }
 
-/// Bevy's `DynamicSkinnedMeshBounds` rewrites every skinned `Aabb` each frame, so the renderer re-extracts the mesh;
-/// bounds are in mesh space, so here only a new pose changes them.
 fn skinned_bounds(
     poses: Res<Poses>,
     inverse_bindposes: Res<Assets<SkinnedMeshInverseBindposes>>,

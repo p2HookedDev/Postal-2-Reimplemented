@@ -121,8 +121,6 @@ fn shade_surface(incoming: ModernLight, layers: ShaderLayers, color: vec4<f32>, 
 
 const GLASS_STEPS: u32 = 24u;
 const GLASS_REFINE_STEPS: u32 = 4u;
-// In world units: how far a ray may pass behind the depth and still hit it; a room seen through the pane lies
-// further back (unverified).
 const GLASS_THICKNESS: f32 = 16.0;
 const GLASS_EDGE_FADE: f32 = 0.08;
 

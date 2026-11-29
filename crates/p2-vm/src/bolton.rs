@@ -1,5 +1,4 @@
-//! Hats and caps come off as loose bodies at death and when the head goes; retail keeps them on and destroys them
-//! with it.
+//! Hats and caps come off as loose bodies at death and when the head goes; retail keeps them on.
 
 use std::collections::VecDeque;
 

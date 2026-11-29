@@ -41,8 +41,6 @@ impl ObjectStore {
         self.stamp += 1;
     }
 
-    /// Runs `read`, the host reading what it draws an actor from. In debug builds a read of a property that is not on
-    /// the drawn list fails: a write to it would not move `drawn`, and the host would miss the change.
     pub fn reading_drawn<T>(&self, read: impl FnOnce() -> T) -> T {
         self.drawn_reads.store(true, Ordering::Relaxed);
         let result = read();

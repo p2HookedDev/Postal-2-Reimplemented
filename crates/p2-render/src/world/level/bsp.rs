@@ -27,9 +27,7 @@ pub struct BspKey {
     cell: [i32; 2],
 }
 
-/// Invisible surfaces, portals and fake backdrops a sky zone shows through (unverified) are left out.
-/// Surfaces split by zone for culling, two-sided ones by both, since zones behind a backdrop showed in the sky.
-/// Zone 0 opaque and masked surfaces stay whole and always drawn; translucent ones also split by place.
+/// Skips invisible surfaces, portals and the fake backdrops a sky zone shows through (unverified).
 pub fn bsp_groups<'a>(
     model: &Model,
     polygons: &'a [ModelPolygon],

@@ -1,6 +1,3 @@
-//! The 35 / 37-unit lengths of the ladder step down, floor check and spider drop are (unverified).
-//! `SpiderstepUp` recursion stops after 4 steps; a still pawn's foot line sees only level geometry.
-
 use p2_math::Vector;
 use crate::enums::EPhysics;
 use crate::physics::{Bases, MAX_ITERATIONS, MAX_STEP_HEIGHT, MAX_SUBSTEP, MoveHit, STEP_AGAIN_SQUARED, Sweep, SweepAgainst, gravity_direction, nearly_zero, two_wall_adjust};

@@ -11,9 +11,7 @@ use crate::lighting::lamps::is_lamp;
 use crate::lighting::map_lights::MapLights;
 use crate::modern::linear_light;
 
-/// Its visibility rides in the colour's alpha, the share of open sky above the eye in the attenuation's x.
 const SUN_KIND: u32 = 2;
-/// The attenuation holds the cone's cosine, 1 on a spot, and the source's radius.
 const LAMP_KIND: u32 = 3;
 const FILL_KIND: u32 = 4;
 

@@ -103,8 +103,6 @@ impl<L: LoaderRef> Vm<L> {
         self.set_vector(emitter, Prop::RealProjectionNormal, normal);
     }
 
-    /// Retail's slot guard wraps, so a full emitter goes on spawning over its oldest particles.
-    /// `ActiveParticles` saturates at `MaxParticles`; a full pee trail makes `FluidFeeder` start another.
     fn spawn_particle_length(&mut self, emitter: ObjectId, start: Vector, end: Vector, size_step: f32) {
         let length = end - start;
         let step = (if length.size_squared() < 1e-8 { length } else { length.safe_normal() }) * size_step;
@@ -172,8 +170,6 @@ impl<L: LoaderRef> Vm<L> {
         Ok(())
     }
 
-    /// By folder, then by name, as the engine's file search per `Paths` entry (unverified).
-    /// A name in several folders counts once, from the first search path.
     pub(crate) fn map_files(&self) -> Vec<String> {
         let ext = match self.config_value("URL", "MapExt").unwrap_or_default() {
             ext if ext.is_empty() => MAP_EXTENSION.to_owned(),
@@ -230,8 +226,6 @@ pub(crate) fn vectors_in_fuzz(a: Vector, b: Vector, fuzz: f32) -> bool {
     (0..3).all(|i| b[i] - fuzz < a[i] && a[i] < b[i] + fuzz)
 }
 
-/// As retail, the distance from the line's middle is discarded, so only the ends count.
-/// Retail leaves Z of the ends' horizontal copies uninitialised; taken as 0 here (unverified).
 pub(crate) fn thick_line_cylinder_collide(start: Vector, end: Vector, line_radius: f32, line_height: f32, at: Vector, radius: f32, height: f32) -> bool {
     let touches = |point: Vector| {
         let flat = [point[0] - at[0], point[1] - at[1], 0.0];

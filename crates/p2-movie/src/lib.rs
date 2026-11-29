@@ -196,9 +196,8 @@ impl Video {
         }
     }
 
-    /// Codebook chunk: argument high byte = 2x2 cell count, low byte = 4x4 cell count; a zero 2x2 count means 256.
-    /// A zero 4x4 count means 256 only when the payload holds bytes past the 2x2 cells (unverified).
-    /// Cells not in the chunk keep their old contents.
+    /// High byte is the 2x2 cell count, low byte the 4x4 count; a zero 2x2 count means 256.
+    /// A zero 4x4 count means 256 only if bytes follow the 2x2 cells (unverified); unsent cells keep their contents.
     fn load_codebook(&mut self, mut r: Reader, arg: u16) -> Result<(), RoqError> {
         let count2 = match arg >> 8 {
             0 => 256,
@@ -291,10 +290,8 @@ impl Video {
     }
 
     /// 16x16 macroblocks in raster order, each four 8x8 blocks (TL, TR, BL, BR).
-    /// A payload ending inside a macroblock loses the frame; one ending between macroblocks keeps the rest.
     fn decode_vq(&mut self, mut r: Reader, arg: u16) -> Result<(), RoqError> {
-        // The second frame starts from a copy of the first, so "skip" there shows frame 0
-        // (unverified); later, "skip" keeps the frame from two frames back, as the buffers swap.
+        // The second frame starts as a copy of the first, so its "skip" shows frame 0 (unverified).
         if self.frames == 1 {
             self.cur.copy_from_slice(&self.prev);
         }

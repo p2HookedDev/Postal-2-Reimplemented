@@ -15,7 +15,6 @@ impl LayoutId {
     pub(crate) const NONE: Self = Self(u32::MAX);
 }
 
-/// An array tag past this index is treated as bad and dropped; the limit is ours (unverified).
 pub(crate) const MAX_TAGGED_ELEMENTS: usize = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

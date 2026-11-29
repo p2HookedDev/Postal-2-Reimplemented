@@ -123,8 +123,6 @@ fn viewport_in_frame(viewport: URect, target: UVec2) -> (Vec4, Vec4) {
     (Vec4::new(corner.x, corner.y, size.x, size.y), Vec4::new(-corner.x / size.x, -corner.y / size.y, 1.0 / size.x, 1.0 / size.y))
 }
 
-/// x strength (1 at the top level), y march stride in pixels (2 below the top level), z step count,
-/// w the materials level. `None` while off.
 pub(crate) fn look(level: u8, strength: u8, materials: u8) -> Option<Vec4> {
     (level > 0 && strength > 0).then(|| {
         let stride = if level >= EVERY_PIXEL_LEVEL { 1.0 } else { 2.0 };

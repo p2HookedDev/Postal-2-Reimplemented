@@ -143,8 +143,6 @@ fn pause_movie_sound(play: Res<Play>, sinks: Query<(&MovieSound, &AudioSink)>) {
     }
 }
 
-/// Paused while the game is: retail pauses every source started with `bAllowPause` when the game pauses and
-/// resumes them after. A sound started during the pause plays.
 #[derive(Component)]
 pub(crate) struct Pausable;
 
@@ -604,8 +602,6 @@ pub(crate) struct AudioWatch {
     stalled: bool,
 }
 
-/// Bevy opens the output device once and never reopens it, and rodio reports a dead stream only on stderr:
-/// a sound that stops advancing is how a lost device shows in the log.
 fn watch_audio(
     time: Res<Time<bevy::time::Real>>,
     play: Res<Play>,
@@ -665,8 +661,6 @@ fn watch_output_device() {
 
 const ROLLOFF: f32 = 0.9;
 
-/// Gain of a sound of `radius` heard at `distance`: OpenAL's inverse-distance-clamped model
-/// with the radius as reference distance, as retail.
 pub(crate) fn distance_gain(distance: f32, radius: f32) -> f32 {
     radius / (radius + ROLLOFF * (distance.max(radius) - radius))
 }
@@ -677,7 +671,6 @@ fn side_of(camera: &Transform, at: Vec3) -> f32 {
 
 const SPEED_OF_SOUND: f32 = 343.3;
 const UNITS_TO_METRES: f32 = 0.0127;
-/// Retail gives OpenAL no velocity for a source moving faster than this against the view, in units a second.
 const FASTEST_DOPPLER: f32 = 300.0;
 
 fn doppler_shift(velocity: p2_math::Vector, to_listener: p2_math::Vector) -> f32 {
@@ -690,8 +683,6 @@ fn doppler_shift(velocity: p2_math::Vector, to_listener: p2_math::Vector) -> f32
 
 pub(super) const AUDIO_MAX_RADIUS_MULTIPLIER: f32 = 100.0;
 
-/// Retail's channel priority: a new sound takes the channel of the lowest below it, or does not play. Nearer
-/// than its radius times 100 to the view target counts, and an unpositioned sound ranks higher.
 fn sound_priority(volume: f32, distance: Option<f32>, radius: f32, unpositioned: bool) -> f32 {
     let reach = distance.map_or(1.0, |distance| (1.0 - (distance / (AUDIO_MAX_RADIUS_MULTIPLIER * radius)).powi(2)).clamp(0.01, 1.0));
     volume * reach + if unpositioned { 1.0 } else { 0.0 }

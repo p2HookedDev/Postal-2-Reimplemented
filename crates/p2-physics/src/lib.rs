@@ -19,7 +19,7 @@ pub use parts::{Parts, SegmentHit};
 pub use ragdoll::{JointLimit, JointParams, PartParams, RagdollParams, shapes_inertia};
 
 pub const UNITS_PER_METER: f32 = 50.0;
-/// A fixed step: a varying one leaves resting bodies trembling, so piles never sleep. At 30 Hz ragdolls sink on landing.
+/// Fixed, as a varying step keeps resting piles trembling awake; at 30 Hz ragdolls sink on landing.
 const STEP: f32 = 1.0 / 60.0;
 const MAX_STEPS: u32 = 30;
 
@@ -83,7 +83,6 @@ pub struct BodyParams {
     pub shapes: Vec<Shape>,
     pub location: p2_math::Vector,
     pub rotation: [f32; 4],
-    /// Mass; 0 or less: from the shapes at density 1.
     pub mass: f32,
     pub linear_damping: f32,
     pub angular_damping: f32,

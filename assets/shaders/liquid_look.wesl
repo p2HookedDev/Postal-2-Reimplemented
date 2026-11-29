@@ -1,6 +1,5 @@
 import package::p2_render::color::{BLOOD_BODY, BLOOD_SIGMA, to_display, to_linear};
 import package::p2_render::sun_shadow::{sun_index, sun_map_visibility};
-// The levels are the material's bindings 5 and 6 (`P2_PARTICLE_LEVELS`), so the source carries no index.
 import package::p2_render::sun_levels::LevelSource;
 import bevy_pbr::render::{
     mesh_view_bindings::{view, lights, globals},
@@ -64,24 +63,16 @@ const PUKE: u32 = 4u;
 const BLOODY_PUKE: u32 = 5u;
 const BLOODY_SHARE: f32 = 0.55;
 
-// Indexed by `FluidType` byte, row 0 for an unknown kind. A private var, as only memory may be indexed at run time.
+// Indexed by `FluidType` byte, row 0 for an unknown kind.
 var<private> OPTICS: array<Optics, KINDS> = array<Optics, KINDS>(
     Optics(vec3(0.05, 0.04, 0.03), 0.0, vec3(0.1, 0.1, 0.1), 0.0, 0.1, 0.0, 0.4, 0.2),
-    // Gas
     Optics(vec3(0.01, 0.012, 0.02), 0.25, vec3(0.1, 0.1, 0.09), 0.0, 0.05, 0.0, 0.3, 0.12),
-    // Urine
     Optics(vec3(0.03, 0.08, 0.5), 0.0, vec3(0.037, 0.035, 0.0), 0.0, 0.08, 0.0, 0.35, 0.25),
-    // Blood
     Optics(BLOOD_SIGMA, 0.0, BLOOD_BODY, 0.0, 0.1, 0.0, 0.45, 0.6),
-    // Puke
     Optics(vec3(3.5, 3.8, 5.0), 0.0, vec3(0.3, 0.2, 0.05), 0.9, 0.45, 0.0, 1.0, 0.8),
-    // BloodyPuke
     Optics(vec3(3.0, 5.0, 6.0), 0.0, vec3(0.16, 0.03, 0.006), 0.7, 0.4, 0.0, 0.9, 0.8),
-    // Gonorrhea
     Optics(vec3(1.8, 1.4, 2.6), 0.0, vec3(0.25, 0.28, 0.06), 0.4, 0.3, 0.0, 0.7, 0.5),
-    // BloodyUrine
     Optics(vec3(0.3, 1.2, 1.6), 0.0, vec3(0.06, 0.012, 0.001), 0.0, 0.1, 0.0, 0.4, 0.35),
-    // Napalm
     Optics(vec3(0.5, 0.8, 1.5), 0.0, vec3(0.1, 0.06, 0.01), 0.0, 0.2, 1.0, 0.6, 0.3),
 );
 

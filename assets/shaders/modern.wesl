@@ -13,11 +13,10 @@ const AO_STRENGTH: f32 = 0.8;
 const SKY_SHADOWED: f32 = 0.7;
 const REFLECTION_SHADOWED: f32 = 0.2;
 
-// Matches `MaterialClass::Default`; terrain and unclassed surfaces take it.
+// Constants here mirror `material_class.rs`.
 const DEFAULT_ROUGHNESS: f32 = 0.7;
 const SUN_DISC: f32 = 0.002325;
 const GROUND_ALBEDO: vec3<f32> = vec3(0.17, 0.14, 0.11);
-// Retail's lit surface stops at twice its texture.
 const DIFFUSE_LIMIT: f32 = 2.0;
 
 const ACTOR_GLOSS: f32 = 0.1;
@@ -40,7 +39,6 @@ fn surface_of(packed: f32) -> vec3<f32> {
     return vec3(select(rough, DEFAULT_ROUGHNESS, rough == 0.0), select(0.0, 1.0, packed < 0.0), select(DIELECTRIC_F0, 1.0, special));
 }
 
-// The materials level sits above the flag's effect bits. Matches `material_class.rs`.
 const MATERIALS_SHIFT: u32 = 3u;
 const MATERIALS_TOP: f32 = 10.0;
 
@@ -208,8 +206,6 @@ fn sky_mask(material_flags: u32, alpha: f32) -> f32 {
     return select(alpha, 0.0, solid && sky_view());
 }
 
-// Only an alpha-blend pipeline and a premultiplied glass one have the def, so the glass path is compiled into no
-// other.
 fn is_see_through(material_flags: u32) -> bool {
 @if(P2_SEE_THROUGH) {
     let mode = material_flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
@@ -220,9 +216,7 @@ fn is_see_through(material_flags: u32) -> bool {
 }
 }
 
-// `MaterialClass::TileOrGlass` as `blend.y` holds it.
 const GLASS_CLASS: f32 = 2.0;
-// Stylised: real glass reflects 4 % head on; a quarter keeps the mirror readable at any angle.
 const MIRROR_REFLECTANCE: f32 = 0.25;
 
 fn mirrors_screen(see_through: bool, material_class: f32) -> bool {

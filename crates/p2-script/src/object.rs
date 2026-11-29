@@ -21,7 +21,7 @@ pub struct ObjectProperties<'a> {
 }
 
 impl<'a> ObjectProperties<'a> {
-    /// A tagged struct (all but `Vector`, `Rotator`, `Color`) loads member by member: read its members with [`ObjectProperties::member`].
+    /// Tagged structs (all but `Vector`, `Rotator`, `Color`) load member by member; see [`ObjectProperties::member`].
     pub fn get(&self, name: &str, index: u32) -> Option<(&'a Package, &StoredValue)> {
         self.layers().rev().find_map(|layer| find(&layer.properties, name, index).map(|value| (layer.package, value)))
     }

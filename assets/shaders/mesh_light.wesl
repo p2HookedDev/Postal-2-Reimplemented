@@ -39,7 +39,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let normal = normalize(pbr_input.world_normal);
     let sun = sun_index();
     let darken = layers.blend.x != 0.0;
-    // Modern glass drops the pool, so the game's blood splats are pasted on it after the light instead.
     let glass = is_modern(layers.detail.z) && sun_found(sun) && is_see_through(pbr_input.material.flags);
     pooled = pooled && !glass;
     let pool = pool_at(pbr_input, decals, normal, select(mesh_target(in.instance_index), NO_PROJECTORS, glass), tone);

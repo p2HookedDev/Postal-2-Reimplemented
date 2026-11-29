@@ -1,6 +1,3 @@
-//! Retail shrinks a hidden sound's radius, never its volume: to 0.35, and by 0.85 to the square of the zone steps.
-//! A later change glides over a second.
-
 use bevy::ecs::prelude::{Component, Resource};
 use p2_math::Vector;
 use p2_render::world::level_collision::StaticCollision;

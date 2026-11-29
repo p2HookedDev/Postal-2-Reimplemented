@@ -27,7 +27,6 @@ struct Fires {
 @group(0) @binding(2) var<uniform> view: View;
 @group(0) @binding(3) var<uniform> fires: Fires;
 
-// Per Unreal unit, tuned by eye (unverified).
 const EXTINCTION: f32 = 0.03;
 const EMISSION: f32 = 0.08;
 const RISE: f32 = 1.5;

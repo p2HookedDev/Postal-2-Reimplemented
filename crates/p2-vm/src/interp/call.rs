@@ -117,7 +117,7 @@ impl<L: LoaderRef> Vm<L> {
         }
 
         let mut values = self.take_args();
-        let mut outs: Vec<(usize, Place)> = Vec::new();
+        let mut outs = self.script.out_pool.pop().unwrap_or_default();
         for (position, (arg, &param)) in args.iter().zip(&function.params).enumerate() {
             let out = is_out(param);
             values.push(match arg {
@@ -135,7 +135,7 @@ impl<L: LoaderRef> Vm<L> {
                 arg => self.eval(frame, arg, this)?,
             });
         }
-        self.run_native(frame, function, context, class, values, &outs)
+        self.run_native(frame, function, context, class, values, outs)
     }
 
     pub(super) fn run_native(
@@ -145,7 +145,7 @@ impl<L: LoaderRef> Vm<L> {
         context: Option<ObjectId>,
         class: ClassId,
         values: Vec<Value>,
-        outs: &[(usize, Place)],
+        outs: Vec<(usize, Place)>,
     ) -> Result<Option<Value>, Error> {
         let (value, mut params) = self.run(function, context, class, values)?;
         for &(position, place) in outs.iter().rev() {
@@ -154,6 +154,7 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         self.give_args(params);
+        self.give_outs(outs);
         Ok(value)
     }
 
@@ -167,7 +168,7 @@ impl<L: LoaderRef> Vm<L> {
         mut arg: impl FnMut(&mut Self, &mut Frame, usize, bool) -> Result<Option<(Value, Option<Place>)>, Error>,
     ) -> Result<Option<Value>, Error> {
         let mut locals = self.take_locals(function.mem);
-        let mut outs: Vec<(usize, Place)> = Vec::new();
+        let mut outs = self.script.out_pool.pop().unwrap_or_default();
         for (position, &param) in function.params.iter().take(count).enumerate() {
             let out = function.layout.properties[param].flags & CPF_OUT_PARM != 0;
             let Some((value, place)) = arg(self, frame, position, out)? else { continue };
@@ -183,6 +184,7 @@ impl<L: LoaderRef> Vm<L> {
             let final_value = self.store.memory.read_field(&field, &locals);
             self.write_place(frame, &place, final_value);
         }
+        self.give_outs(outs);
         self.give_locals(locals);
         Ok(value)
     }

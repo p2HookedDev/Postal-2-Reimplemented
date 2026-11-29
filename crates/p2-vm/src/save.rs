@@ -36,8 +36,7 @@ pub struct SaveGame {
     objects: Vec<SavedObject>,
 }
 
-/// An object of the level. Object words in `mem` hold a reference ([`SaveGame`]'s order: 0 `None`, then the saved
-/// objects from 1, then the externals); name words an index into the names.
+/// Object words in `mem` hold 0 for `None`, saved objects from 1, then externals; name words index the names.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct SavedObject {
     path: String,
@@ -94,7 +93,6 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     /// Retail erases the slot's file; ours moves it to `Deleted` in the save folder so it is recoverable.
-    /// A save of the same slot deleted later replaces it.
     pub(crate) fn delete_save(&mut self, slot: i32) -> bool {
         let Some(dir) = &self.host.save_dir else { return false };
         let (name, deleted) = (save_file_name(slot), dir.join("Deleted"));
@@ -113,7 +111,6 @@ impl<L: LoaderRef> Vm<L> {
         chrono::DateTime::<chrono::Local>::from(modified).format("%Y-%m-%d : %H:%M").to_string()
     }
 
-    /// Whether retail sends the events to actors only is (unverified).
     pub(crate) fn save_game(&mut self, slot: i32) -> Result<bool, Error> {
         if self.level.is_none() {
             return Ok(false);
@@ -149,7 +146,6 @@ impl<L: LoaderRef> Vm<L> {
         errors
     }
 
-    /// As retail, a save keeps no transient property: each starts again from its class default.
     fn reset_transient_properties(&mut self, object: ObjectId, class: ClassId) {
         let transient: Vec<usize> =
             self.store.class(class).layout.properties.iter().enumerate().filter(|(_, f)| f.flags & CPF_TRANSIENT != 0).map(|(i, _)| i).collect();

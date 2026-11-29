@@ -1,6 +1,11 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor/bevy_render"]
+
+# Bevy's renderer with one change: pipelines are built through a driver pipeline cache we save to disk.
+[patch.crates-io]
+bevy_render = { path = "vendor/bevy_render" }
 
 [workspace.package]
 edition = "2024"
@@ -37,7 +42,8 @@ bevy_egui = { version = "0.43", default-features = false, features = ["render", 
 dirs = "7"
 rfd = "0.17"
 rodio = { version = "0.22", default-features = false }
-# The next four must match the versions Bevy 0.20 uses.
+# The next five must match the versions Bevy 0.20 uses.
+wgpu = { version = "30", default-features = false }
 wgpu-types = { version = "30", default-features = false }
 bytemuck = "1"
 naga = { version = "30", default-features = false }

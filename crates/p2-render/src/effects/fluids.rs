@@ -62,8 +62,7 @@ fn add_fluid_draw(
     material.insert(&mut draw);
 }
 
-/// The vertex colour is the light, 1 being neutral. No water skin reads the simulation's height alpha; retail's
-/// use of it is (unverified).
+/// No water skin reads the simulation's height alpha; retail's use of it is (unverified).
 fn fill_fluid(mesh: &mut Mesh, vertices: &[FluidVertex], indices: &[u32]) {
     let (positions, normals, colors, uvs, indices): (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>, Vec<[f32; 2]>, Vec<u32>) = if vertices.is_empty() || indices.is_empty() {
         (vec![[0.0; 3]], vec![[0.0, 1.0, 0.0]], vec![[0.0; 4]], vec![[0.0; 2]], vec![0, 0, 0])

@@ -17,7 +17,6 @@ fn copy_dlls(profile_dir: &Path) {
         found.extend(dlls_named(&std_dir, "std-"));
     }
     if !found.iter().any(|dll| file_name_starts(dll, "bevy_dylib-")) {
-        // Bevy may still be compiling beside this script: a missing file counts as changed, so the next build copies it.
         println!("cargo:rerun-if-changed={}", deps.join("bevy_dylib-").display());
         println!("cargo:warning=bevy_dylib is not built yet: build once more to place it beside the exe");
     }
@@ -41,7 +40,6 @@ fn commit() -> String {
     let mut watched = vec!["HEAD".to_owned(), "packed-refs".to_owned()];
     watched.extend(git(&["symbolic-ref", "-q", "HEAD"]));
     for name in watched {
-        // A missing watched file would rerun this script on every build.
         if let Some(path) = git(&["rev-parse", "--git-path", &name]).filter(|path| Path::new(path).is_file()) {
             println!("cargo:rerun-if-changed={path}");
         }

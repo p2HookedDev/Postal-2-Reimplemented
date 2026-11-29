@@ -106,7 +106,6 @@ pub fn points_sphere(points: &[[f32; 3]]) -> ([f32; 3], f32) {
     (center, (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt())
 }
 
-/// Retail walks the actor's own render box; the sphere's bounding cube can touch a few more leaves (unverified).
 fn sphere_leaves(model: &Model, center: Vector, radius: f32) -> Vec<usize> {
     let reach = Vector::new(radius, radius, radius);
     p2_collision::box_leaves(model, center - reach, center + reach)
@@ -126,9 +125,7 @@ impl LightEnvironment {
         Self { lights, zone_ambients, level_brightness, sun, suns, zone_suns: Vec::new(), terrain: Vec::new() }
     }
 
-    /// A map holds a copy of its suns in each outdoor zone, and a copy lights only its own zone (unverified);
-    /// counting every copy would make such maps many times too bright, so only the picked sun's zone counts.
-    /// Other zones' sets are kept for an eye standing in them; none holds suns for `bSpecialLit` surfaces alone.
+    /// Maps copy their suns into each outdoor zone (unverified), so only the picked sun's zone counts.
     pub fn suns_of_one_zone(mut self, zone_of: impl Fn(Vector) -> u8) -> Self {
         for light in self.suns.iter().filter(|light| !light.special_lit) {
             let zone = zone_of(light.location);
@@ -195,7 +192,6 @@ impl LightEnvironment {
     }
 }
 
-/// Lit like D3D vertex lighting: texture × (2 · min(1, ambient + Σ lights))^2.2, then fog.
 pub type ActorLitMaterial = ExtendedMaterial<StandardMaterial, HardwareLighting>;
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
@@ -282,13 +278,10 @@ pub struct SkinnedLighting {
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default, PartialEq)]
 pub struct HardwareLightUniform {
-    /// xyz: position, w: range.
     pub position: Vec4,
     pub direction: Vec3,
-    /// 0 point, 1 spot, 2 directional.
     pub kind: u32,
     pub color: Vec4,
-    /// x: constant, y: linear attenuation.
     pub attenuation: Vec4,
 }
 

@@ -1,11 +1,9 @@
 use std::f32::consts::PI;
 
-use bevy::app::{App, Plugin, PostUpdate};
-use bevy::asset::Assets;
+use bevy::app::{App, Plugin, PostUpdate, Startup};
 use bevy::ecs::message::MessageReader;
 use bevy::ecs::prelude::{Commands, DetectChanges, Res, ResMut};
 use bevy::ecs::schedule::IntoScheduleConfigs;
-use bevy::image::Image;
 use bevy::math::Vec3;
 use bevy::render::RenderApp;
 use bevy::render::extract_resource::ExtractResourcePlugin;
@@ -16,7 +14,7 @@ use p2_particles::SpriteParticle;
 use p2_vm::FluidHit;
 
 use super::LiquidLanding;
-use super::layer::{FILM_LIFE, Feed, Feeding, LayerFrame, Level, LiquidLayer, STEP, TEXEL, capacity, film_of, fluid_life};
+use super::layer::{make_liquid_atlas, FILM_LIFE, Feed, Feeding, LayerFrame, Level, LiquidLayer, STEP, TEXEL, capacity, film_of, fluid_life};
 use crate::world::frame_facts::FrameFacts;
 use crate::world::level_collision::LevelCollision;
 use crate::effects::particle_draw::draw_particles;
@@ -24,7 +22,6 @@ use crate::effects::particle_frame::{DrawnParticles, Liquid, LiquidRole};
 use crate::gpu::screen_pass::modern_level;
 
 const MOST_STEPS: u32 = 4;
-/// The share of a puddle or splat sprite's half side its picture reaches at the most (unverified).
 const SPRITE_FILL: f32 = 0.85;
 const MOST_FEED_RADIUS: f32 = 280.0;
 const DROP_TEXELS: f32 = 1.5;
@@ -35,7 +32,7 @@ pub struct LiquidWorldPlugin;
 
 impl Plugin for LiquidWorldPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<LiquidLayer>().init_resource::<LayerFrame>().add_systems(PostUpdate, step_liquids.after(draw_particles));
+        app.init_resource::<LiquidLayer>().init_resource::<LayerFrame>().add_systems(Startup, make_liquid_atlas).add_systems(PostUpdate, step_liquids.after(draw_particles));
         if app.get_sub_app(RenderApp).is_some() {
             app.add_plugins(ExtractResourcePlugin::<LayerFrame>::default());
         }
@@ -93,7 +90,6 @@ pub(crate) fn step_liquids(
     mut landings: MessageReader<LiquidLanding>,
     mut layer: ResMut<LiquidLayer>,
     mut frame: ResMut<LayerFrame>,
-    mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
 ) {
     let level = modern_level(settings.as_deref(), MODERN_LIQUIDS);
@@ -120,7 +116,7 @@ pub(crate) fn step_liquids(
     let steps = layer.steps(facts.step(), STEP, MOST_STEPS);
     frame.film_life = fluid_life(settings.as_deref().map_or(NORMAL_FLUID_DETAIL, Settings::fluid_detail), FILM_LIFE);
     let level = Level { collision: collision.as_deref().and_then(|collision| collision.0.as_ref()), origin: facts.origin, now: facts.level_time };
-    layer.frame(&feeds, level, steps, &mut images, &mut commands, &mut frame);
+    layer.frame(&feeds, level, steps, &mut commands, &mut frame);
 }
 
 #[cfg(test)]

@@ -50,8 +50,7 @@ pub(crate) struct BoneData {
 
 const POSE_CACHE_LIMIT: usize = 256;
 
-/// Floats compare by bits, so a kept pose is reused only when a recompute reads the very same floats
-/// (`-0.0` and `0.0` differ, a NaN matches itself).
+/// Floats compare by bits, so `-0.0` and `0.0` differ and a NaN matches itself.
 #[derive(Debug, PartialEq, Eq)]
 struct PoseKey {
     mesh: ObjectId,
@@ -237,7 +236,6 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// `GetBoneRotation(BoneName, Space)`: `Space` other than global is not modelled (unverified).
     pub(crate) fn get_bone_rotation(&mut self, actor: ObjectId, bone: NameId) -> Value {
         let Some(Some(frame)) = self.bone_frame(actor, bone) else { return Value::Rotator([0; 3].into()) };
         let [x, y, z] = frame.axes.map(|axis| normalized(axis.into()));
@@ -344,8 +342,6 @@ impl<L: LoaderRef> Vm<L> {
         )
     }
 
-    /// A `Plane` with W the radius. Skeletal mesh: the saved sphere, never a posed one.
-    /// Primitives: centre zero, radius the length of `CollisionRadius`, `CollisionHeight` (unverified).
     pub(crate) fn render_bounding_sphere(&mut self, actor: ObjectId) -> Value {
         let Placement { location, rotation, scale, pre_pivot } = self.drawn_placement(actor);
         let local_to_world = mesh_to_world(location, rotation, scale, pre_pivot, [1.0; 3].into(), [0.0; 3].into(), [0; 3].into());

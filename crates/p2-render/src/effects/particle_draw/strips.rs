@@ -22,7 +22,7 @@ impl Quads {
     }
 
     fn write(mut self, mesh: &mut Mesh) {
-        // No quads: one invisible quad of no size (the renderer warns about meshes without vertices).
+        // One invisible quad of no size, since the renderer warns about meshes without vertices.
         if self.positions.is_empty() {
             self.push([Vec3::ZERO; 4], [0.0; 4], [[0.0; 4]; 4]);
         }

@@ -1,5 +1,3 @@
-//! Retail draws coronas after the scene: additive, unlit, unfogged, with no Z test or write.
-
 use bevy::app::{App, Plugin, Update};
 use bevy::asset::{AssetId, Assets, Handle};
 use bevy::camera::visibility::{NoFrustumCulling, Visibility};
@@ -166,7 +164,6 @@ fn draw_coronas(
         };
         let translation = Vec3::from(to_bevy(place.location));
         let factor = size_factor((view.position - look.origin).distance(translation), look.sizes);
-        // The quad's +X is retail's right, its +Y retail's −up (where the texture's top is, as for sprites).
         let (facing, scale) = if non_square(look.draw_scale3d) {
             let axes = unreal_transform(place.location, place.rotation, Vector::from([1.0; 3]), Vector::from([0.0; 3])).rotation;
             let (x, y) = (axes * Vec3::X, -(axes * Vec3::Z));

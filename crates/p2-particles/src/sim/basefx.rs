@@ -22,7 +22,6 @@ pub(super) fn strip_spawns(props: &EmitterProperties) -> bool {
     props.allow_particle_spawn && props.max_particles != 0
 }
 
-/// The start location (before rotation) where the class replaces the stock shapes, else `None`.
 /// The draw order follows retail; a strip's polar shape counts as box (unverified).
 pub(super) fn start_location(props: &EmitterProperties, rng: &mut Rng) -> Option<Vector> {
     let offset = props.start_location_offset;
@@ -74,7 +73,6 @@ impl Emitter {
         }
     }
 
-    /// Dead particles stay where they died, as retail draws them all.
     pub fn strip(&self, index: usize) -> Vec<StripPoint> {
         let mut points = Vec::new();
         self.strip_into(index, &mut Vec::new(), &mut points);

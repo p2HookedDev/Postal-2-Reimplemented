@@ -157,8 +157,7 @@ fn truncate(x: f32) -> i32 {
     if (-2_147_483_648.0..2_147_483_648.0).contains(&x) { x as i32 } else { i32::MIN }
 }
 
-/// A 16384-step sine table read at (i >> 2) & 16383, so i is an angle of 65536 per turn. The table
-/// holds sin(k · 2π / 16384) (unverified).
+/// A table of sin(k · 2π / 16384) read at (i >> 2) & 16383, so i is an angle of 65536 per turn (unverified).
 fn sin_tab(i: i32) -> f32 {
     let step = (i >> 2) & 0x3fff;
     (f64::from(step) * std::f64::consts::TAU / 16384.0).sin() as f32
@@ -472,8 +471,7 @@ pub fn actor_ambient(zone: [f32; 3], glow: u8) -> [f32; 3] {
     zone.map(|c| c + glow)
 }
 
-/// One colour per vertex and every light's visibility array (vertices + 7) / 8 bytes; the engine
-/// ignores an instance that does not fit.
+/// Needs a colour per vertex and (vertices + 7) / 8 visibility bytes per light, else retail ignores the instance.
 pub fn instance_fits(mesh: &StaticMesh, instance: &StaticMeshInstance) -> bool {
     let vertices = mesh.positions.len();
     instance.colors.len() == vertices && instance.lights.iter().all(|l| l.visibility.len() == vertices.div_ceil(8))
@@ -483,8 +481,7 @@ pub fn hardware_ambient(ambient: [f32; 3]) -> [f32; 3] {
     ambient.map(|c| (c * 255.0).floor().clamp(0.0, 255.0) * 0.5)
 }
 
-/// D3D vertex light of emissive + ambient + hardware lights, clamped, before `Modulate2X`. Without a
-/// fitting instance the emissive part is black. The colour stream as diffuse is (unverified).
+/// Without a fitting instance the emissive part is black; the colour stream as diffuse is (unverified).
 pub fn static_mesh_colors(
     mesh: &StaticMesh,
     instance: Option<&StaticMeshInstance>,

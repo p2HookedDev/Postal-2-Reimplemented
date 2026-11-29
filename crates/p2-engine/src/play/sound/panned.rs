@@ -1,6 +1,3 @@
-//! Panned as retail's software mixer pans: equal power, √(1 - p) left and √p right with p = (x + 1) / 2.
-//! Sounds of more than one channel are not panned, as OpenAL leaves them.
-
 use std::num::NonZero;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -23,7 +20,6 @@ impl Default for Pan {
 }
 
 impl Pan {
-    /// `side` is the sound's direction along the listener's right, -1 to 1.
     pub(crate) fn set(&self, side: f32) {
         self.0.store(((side.clamp(-1.0, 1.0) + 1.0) * 0.5).to_bits(), Ordering::Relaxed);
     }

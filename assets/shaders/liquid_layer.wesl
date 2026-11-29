@@ -15,7 +15,7 @@ const GAS: f32 = 1.0;
 const URINE: f32 = 2.0;
 const BLOODY_URINE: f32 = 7.0;
 const NAPALM: f32 = 8.0;
-// Fire rides in the kind channel's whole part as (heat * 32 + scorch) * KINDS; `publish` hands it on in the speed channel as FIRE_BASE + heat * 32 + scorch, exact in a half float.
+// Fire rides in the kind's whole part as (heat * 32 + scorch) * KINDS; `publish` passes FIRE_BASE + heat * 32 + scorch.
 const KINDS: f32 = 16.0;
 const LEVELS: f32 = 31.0;
 const FIRE_BASE: f32 = 1024.0;
@@ -65,7 +65,6 @@ const SHAPE_LOBE: f32 = 0.35;
 const SHAPE_BUMPS: f32 = 2.6;
 const SHAPE_BUMP: f32 = 0.07;
 const SHAPE_LEAST: f32 = 3.0;
-// `SHAPE_REACH` in `liquids/layer.rs`: past the farthest lobe, in radii.
 const SHAPE_REACH: f32 = 1.45;
 
 fn cover_of(radius: f32, rel: vec2<f32>) -> f32 {
@@ -104,7 +103,6 @@ fn outline_of(source: Source, rel: vec2<f32>) -> f32 {
 @group(0) @binding(7) var<storage, read> floors: array<f32>;
 @group(0) @binding(8) var atlas: texture_storage_2d<rgba16float, write>;
 
-// A private var, as only memory may be indexed by a value known at run time.
 var<private> WAYS: array<vec2<i32>, 4> = array<vec2<i32>, 4>(vec2(-1, 0), vec2(1, 0), vec2(0, -1), vec2(0, 1));
 
 fn texel_of(slot: u32, x: i32, y: i32) -> i32 {

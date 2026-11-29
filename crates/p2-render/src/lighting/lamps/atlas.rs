@@ -33,8 +33,7 @@ use crate::world::level_collision::{GREY_ALBEDO, MaskedCaster, StaticCollision};
 
 pub(super) const ATLAS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("lamp_atlas.wesl");
 
-/// The atlas side in packing units; a tile's corner is stored in 8 bits an axis. `lamp_shadow.wesl` holds the
-/// same number.
+/// Constants here mirror `lamp_shadow.wesl`; a tile's corner is stored in 8 bits an axis.
 pub(super) const ATLAS_UNITS: u32 = 128;
 const ATLAS_ROWS: u32 = ATLAS_UNITS * 3 / 4;
 const TOP_LEVEL: u32 = 3;
@@ -361,7 +360,6 @@ pub(crate) fn new_atlas(images: &mut Assets<Image>, [width, height]: [u32; 2], f
 
 const FACE_STRIDE: u64 = 256;
 
-/// World axes of a cube face's camera x, y and z. `lamp_shadow.wesl` picks the same face and axes.
 pub(super) const FACE_AXES: [[[f32; 3]; 3]; 6] = [
     [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
     [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]],

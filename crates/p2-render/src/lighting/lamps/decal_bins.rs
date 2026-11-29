@@ -1,4 +1,4 @@
-//! Bevy lists a decal in every cluster within twice its box's sphere, too many for 256-unit liquid tiles, so we bin per screen tile.
+//! Bevy lists a decal in too many clusters for 256-unit liquid tiles, so decals are binned per screen tile.
 
 use bevy::app::App;
 use bevy::asset::Handle;
@@ -28,14 +28,11 @@ use crate::gpu::stage_encoder::{BeforeMain, BeforeMainPasses, StageEncoder};
 use crate::world::world_pass::WorldCamera;
 
 const BINS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("decal_bins.wesl");
-/// Texels before the tiles' lists: the grid, then two columns of the binned view's matrix. `decal_bins.wesl` and
-/// `projector.wesl` hold the same numbers.
+/// Constants here mirror `decal_bins.wesl` and `projector.wesl`.
 const HEAD_TEXELS: u32 = 4;
-/// A tile's texels: its counts, then up to 63 decal indices, four a texel.
 const LIST_TEXELS: u32 = 16;
 const TILE_PIXELS: u32 = 16;
 const MOST_TILES: u32 = 32_768;
-/// The bits of a tile's mask in `decal_bins.wesl`; with more decals every pixel keeps Bevy's cluster list.
 const MOST_DECALS: usize = 1024;
 const _: () = assert!(HEAD_TEXELS + MOST_TILES * LIST_TEXELS <= DECAL_BIN_ROWS * BOOK_WIDTH as u32);
 

@@ -101,7 +101,6 @@ fn downsample_first(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let uv = bloom.viewport.xy + texel_uv(id.xy) * bloom.viewport.zw;
-    // Above zero so the chain never multiplies into black boxes; below the float limit so no NaN spreads.
     let color = clamp(downsample_karis(uv), vec3<f32>(0.0001), vec3<f32>(3.40282347e37));
     textureStore(written, id.xy, vec4<f32>(soft_threshold(color), 1.0));
 }

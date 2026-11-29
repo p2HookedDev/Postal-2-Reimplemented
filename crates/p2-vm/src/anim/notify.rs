@@ -26,8 +26,6 @@ impl<L: LoaderRef> Vm<L> {
         object
     }
 
-    /// `bExpireParticles` emitters are destroyed here; retail lets their particles die out (unverified).
-    /// Unattached bone effects use the owner's placement; rotation adds `OffsetRotation` (unverified).
     pub(super) fn run_notify(&mut self, owner: ObjectId, notify: ObjectId) -> Result<(), Error> {
         let name_of = |vm: &Self, property: Prop| match vm.store.get(notify, property) {
             Some(Value::Name(name)) => name,

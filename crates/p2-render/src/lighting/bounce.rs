@@ -29,7 +29,6 @@ use crate::gpu::shaders::{add_libraries, add_shaders};
 
 const BOUNCE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("bounce.wesl");
 const GATHERED_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
-/// Tuned by eye later (unverified).
 const STRENGTH_PER_LEVEL: f32 = 0.05;
 
 const SCALED: BlendState = BlendState {
@@ -37,7 +36,6 @@ const SCALED: BlendState = BlendState {
     alpha: BlendComponent::REPLACE,
 };
 
-/// Keeps the frame's alpha, the sun rays' mask.
 const ADD_BY_FRAME: BlendState = BlendState {
     color: BlendComponent { src_factor: BlendFactor::Dst, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
     alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },

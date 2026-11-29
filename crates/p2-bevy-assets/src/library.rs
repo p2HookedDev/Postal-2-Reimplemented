@@ -179,8 +179,7 @@ pub fn specular_params(source: TextureSource) -> Option<SpecularParams> {
         SpecularMask::BaseAlpha | SpecularMask::Texture(_) => (SpecularMode::BaseAlpha, 1.0),
         SpecularMask::Constant(alpha) => (SpecularMode::Constant, f32::from(alpha) / 255.0),
     };
-    // Without a `TexEnvMap` a cube is looked up as a camera-space env map (unverified); a 2D texture reads the UV
-    // stream with the base modifiers (unverified).
+    // Without a `TexEnvMap` a cube is a camera-space env map and a 2D texture reads the UVs (unverified).
     let coords = match (specular.cube, specular.env_map) {
         (true, _) => SpecularCoords::Cube,
         (false, Some(_)) => SpecularCoords::EnvMap,
@@ -220,7 +219,6 @@ impl Library {
             }
         };
 
-        // The loader must find this very file under the package's name, or its imports mean something else.
         let path = root.join(package);
         let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         let found = game.loader.find(name).map(Path::to_path_buf);

@@ -17,11 +17,8 @@ use crate::effects::particle_frame::DrawnParticles;
 const SOURCES_KEPT: usize = 4096;
 const LIFE_LEAST: f32 = 0.7;
 const LIFE_SPREAD: f32 = 0.6;
-/// A droplet's gravity, in Unreal units a second squared. How a chunk lands matches `RESTITUTION` and `KEEP` in
-/// `gpu_particles.wesl`.
 const DROPLET_GRAVITY: f32 = 800.0;
 
-/// Unreal units in a metre (unverified).
 const METRE: f32 = 52.5;
 const BIG_HIT: f32 = 15.0;
 const LEAST_DAMAGE: f32 = 5.0;

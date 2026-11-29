@@ -5,14 +5,12 @@ import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d
 @if(BINDLESS)
 import bevy_pbr::render::{pbr_bindings::material_indices, mesh_bindings::mesh};
 
-// The driver's detail stage on linear colours: current times detail times 2 in display space, saturating,
-// is min(lit * 2^2.2 * detail, 1) once both are linear (unverified).
+// The driver's detail stage on linear colours: min(lit * 2^2.2 * detail, 1) (unverified).
 fn detail(lit: vec3<f32>, texel: vec3<f32>) -> vec3<f32> {
     return min(lit * 4.5947934 * texel, vec3(1.0));
 }
 
-// The driver's specular stage on linear colours: current + mask times specular in display space, saturating
-// (unverified).
+// The driver's specular stage: current + mask times specular in display space, saturating (unverified).
 fn specular(lit: vec3<f32>, texel: vec3<f32>, mask: f32) -> vec3<f32> {
     let display = to_display(lit) + mask * to_display(texel);
     return to_linear(min(display, vec3(1.0)));

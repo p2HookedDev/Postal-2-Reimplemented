@@ -5,8 +5,6 @@ use bevy::transform::components::Transform;
 use p2_assets::SkeletalMesh;
 use crate::coords::{AXIS_SWAP, to_bevy, unreal_to_bevy};
 
-/// Mesh-space matrices (Unreal space), parents before children. As in the engine, the root's quaternion is used
-/// as stored and every other bone's conjugated.
 pub fn bone_matrices(parents: &[usize], local: &[([f32; 4], [f32; 3])]) -> Vec<Mat4> {
     scaled_bone_matrices(parents, local, |_| 1.0)
 }

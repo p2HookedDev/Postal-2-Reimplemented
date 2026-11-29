@@ -30,7 +30,6 @@ const FB_BRIGHTEN: u32 = 6u;
 const FB_LIQUID: u32 = 7u;
 // The alpha test bit; `AlphaRef` in bits 22..30.
 const ALPHA_TEST: u32 = 0x200000u;
-// What a surface is, for a projector's targets (tag bits 16..21); its shader passes one.
 const TARGET_BSP: u32 = 0x10000u;
 const TARGET_TERRAIN: u32 = 0x20000u;
 const TARGET_ACTOR: u32 = 0x80000u;
@@ -98,7 +97,6 @@ struct DecalList {
     end: i32,
 }
 
-// Matches `decal_bins.wesl`.
 const BIN_HEAD_TEXELS: u32 = 4u;
 const BIN_LIST_TEXELS: u32 = 16u;
 const BIN_LISTED_SPAN: u32 = 64u;
@@ -229,15 +227,13 @@ fn projector_texel(pbr_input: PbrInput, tag: u32, index: i32, decal: i32, uv: ve
     if (tag & PROJECTOR) == 0u || index < 0 || ((tag & surface & TARGETS) == 0u && !wound) {
         return refused;
     }
-    // `ProjectTag` filters actors only: BSP and terrain take the projector regardless.
     if (tag & TAGGED) != 0u && (surface & TARGET_MESH) != 0u && (surface & TAGGED) == 0u {
         return refused;
     }
     if (tag & ON_MOVER) != 0u && (surface & ON_MOVER) == 0u {
         return refused;
     }
-    // Only BSP's unlit flag means retail's unlit (no lightmap); terrain and meshes are flagged unlit only because
-    // their shaders light them themselves.
+    // Only BSP's unlit flag means retail's unlit; terrain and meshes are flagged unlit as they light themselves.
     if surface == TARGET_BSP && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u && (tag & ON_UNLIT) == 0u {
         return refused;
     }
@@ -267,7 +263,7 @@ struct Pool {
     soak: f32,
 }
 
-// Matches `liquids/layer.rs`: slots of 128 texels with a 2-texel apron, 8 to a row, 2 Unreal units a texel.
+// Constants here mirror `liquids/layer.rs` and `liquid_layer.wesl`: 128-texel slots, 8 a row.
 const POOL_SIDE: f32 = 128.0;
 const BLOOD_RECORD: f32 = 2.0;
 const POOL_APRON: i32 = 2;
@@ -275,7 +271,6 @@ const POOL_SLOT_SIDE: i32 = 132;
 const POOL_SLOTS_SIDE: u32 = 8u;
 const POOL_TEXEL_UU: f32 = 2.0;
 const POOL_FILM: f32 = 0.3;
-// Puke is a paste: it stands this deep (`liquid_layer.wesl` `film_of`).
 const POOL_PASTE_FILM: f32 = 0.8;
 const POOL_EDGE: f32 = 0.25;
 const POOL_SOFT_UU: f32 = 0.6;
@@ -313,7 +308,6 @@ const POOL_OIL_NM: f32 = 380.0;
 const POOL_OIL_SPREAD_NM: f32 = 260.0;
 const POOL_OIL: f32 = 0.3;
 const POOL_GAS_DARK: f32 = 0.8;
-// Matches `liquid_layer.wesl`: a speed at or past FIRE_BASE holds heat * 32 + scorch past it.
 const POOL_FIRE_BASE: f32 = 1024.0;
 const POOL_FIRE_LEVELS: f32 = 31.0;
 const POOL_EMBER: vec3<f32> = vec3(1.0, 0.22, 0.03);
@@ -498,7 +492,6 @@ fn pool_oil(sheen: vec3<f32>, ground: vec2<f32>, middle: f32, seen: f32, show: f
     return mix(sheen, sheen * (0.35 + 1.3 * film), shown);
 }
 
-// Matches `PUKE_SPLAT_TAG` in `liquids/mod.rs`.
 const PUKE_SPLAT: u32 = 0x400000u;
 const PUKE_UNSOUGHT: i32 = -2;
 
@@ -792,7 +785,7 @@ fn wet_normal(bumped: vec3<f32>, pool: Pool) -> vec3<f32> {
     return normalize(mix(bumped, pool.normal, pool.wet));
 }
 
-// The liquid rides in the metallic-roughness map, which Bevy's decal pass reads only under a base colour, so it is never read as colour.
+// The liquid rides in the metallic-roughness map, which Bevy's decal pass reads only under a base colour.
 @if(CLUSTERED_DECALS_ARE_USABLE)
 fn next_pool_decal(walk: ptr<function, DecalWalk>, list: DecalList, liquids: bool, on_floor: bool) -> bool {
     (*walk).at += 1;

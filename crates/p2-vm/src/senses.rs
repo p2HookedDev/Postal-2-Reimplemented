@@ -47,7 +47,6 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(());
             }
         }
-        // Both slots recent: retail writes slot 1 also when only slot 2's noise was quieter (unverified).
         let taken = if now - SLOT_SECONDS > first.0 {
             Some(0)
         } else if now - SLOT_SECONDS > second.0 {
@@ -105,8 +104,6 @@ impl<L: LoaderRef> Vm<L> {
         self.trace_bsp(noise, eyes.into(), Vector::ZERO).is_none()
     }
 
-    /// Actors do not block here (unverified). Of four side points retail drops the nearest and farthest
-    /// to the world origin, not to the viewer, and traces the remaining ones among the first three.
     pub(crate) fn line_of_sight_to(&mut self, controller: ObjectId, other: ObjectId, check: SightCheck) -> bool {
         let pawn = self.store.object_of(controller, Prop::Pawn);
         let target = self.store.object_of(controller, Prop::ViewTarget).or(pawn).unwrap_or(controller);
@@ -175,10 +172,7 @@ impl<L: LoaderRef> Vm<L> {
         self.level.is_some_and(|level| self.store.object_of(level, Prop::Pauser).is_some())
     }
 
-    /// Runs before the pawn turns; stand-alone play always has authority.
-    /// The name `bAmbientCreature` is (unverified).
     pub(crate) fn controller_sight(&mut self, controller: ObjectId, delta: f32) -> Result<(), Error> {
-        // Retail returns before the sight part in stasis, so the counter freezes and no sight event wakes it.
         if self.sight_paused() || self.store.flag_of(controller, Prop::bStasis) {
             return Ok(());
         }

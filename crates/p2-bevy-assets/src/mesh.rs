@@ -27,8 +27,7 @@ pub fn static_mesh_to_meshes(mesh: &StaticMesh) -> Vec<Mesh> {
         .collect()
 }
 
-/// Whether `transform` mirrors (negative `DrawScale3D` product): its triangles turn round, so the engine flips
-/// the cull mode (`CM_CCW`) and we reverse their winding (Bevy culls by winding alone).
+/// The engine flips the cull mode for a mirroring transform; Bevy culls by winding alone, so we reverse it.
 pub fn mirrors(transform: &Transform) -> bool {
     transform.scale.x * transform.scale.y * transform.scale.z < 0.0
 }

@@ -50,7 +50,6 @@ pub fn read_mesh_actor<'a, R: Resolve + ?Sized>(
         return Ok(None);
     }
     let draw_scale = object.float("DrawScale");
-    // Saved with the map only: a class default would index the class's package.
     let instance = object.object_in("StaticMeshInstance", src.package).unwrap_or(0);
     Ok(Some(MeshActor {
         static_mesh,

@@ -251,7 +251,6 @@ pub(crate) fn system_time() -> [i32; 8] {
     ]
 }
 
-/// Runs before actors begin play and at the start of every level tick (unverified).
 pub(crate) fn update_time<L: LoaderRef>(vm: &mut Vm<L>, level: ObjectId) {
     let properties = [Prop::Year, Prop::Month, Prop::DayOfWeek, Prop::Day, Prop::Hour, Prop::Minute, Prop::Second, Prop::Millisecond];
     for (property, value) in properties.into_iter().zip(system_time()) {
@@ -259,9 +258,6 @@ pub(crate) fn update_time<L: LoaderRef>(vm: &mut Vm<L>, level: ObjectId) {
     }
 }
 
-/// As the engine counts: the day of the month plus every month up to and including the current one (30 days for
-/// April, June, September, November; February 29 when the years since 2000 divide by 4, else 28; others 31),
-/// and 366 or 365 days for each year since 2000 alike.
 fn milliseconds_since_2000<L: LoaderRef>(vm: &mut Vm<L>, level: Option<ObjectId>) -> [f32; 3] {
     let [year, month, _, day, hour, minute, second, millisecond] = system_time();
     if let Some(level) = level {

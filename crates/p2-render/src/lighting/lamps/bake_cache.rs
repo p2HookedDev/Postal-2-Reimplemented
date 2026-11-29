@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use bevy::math::Vec3;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::LampJobResult;
-use super::atlas::WorldTriangles;
+use super::atlas::{WorldTriangles, world_triangles};
 use super::grid::{ShadowSurface, Sides};
 use crate::lighting::actor_light::LightEnvironment;
 use crate::world::level_collision::StaticCollision;
@@ -16,7 +17,7 @@ use crate::lighting::probes::ProbeBake;
 const MAGIC: &[u8; 4] = b"P2LB";
 /// Raise with any change to what is cached.
 const VERSION: u32 = 2;
-const KEPT_FILES: usize = 8;
+const KEPT_FILES: usize = 16;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Baked {
@@ -69,14 +70,38 @@ pub(super) fn key(inputs: &BakeInputs, stamp: [u64; 2]) -> u64 {
         hash_floats(&mut hash, &[caster.cutoff]);
         hash_floats(&mut hash, caster.triangles.as_flattened().as_flattened());
     }
-    for surface in surfaces.iter() {
-        hash_floats(&mut hash, [surface.origin, surface.u, surface.v, surface.normal].as_flattened());
-        (surface.size, surface.sides == Sides::Two).hash(&mut hash);
-    }
+    hash_surfaces(&mut hash, surfaces);
     hash.finish()
 }
 
-fn checksum(bytes: &[u8]) -> u64 {
+fn hash_surfaces(hash: &mut DefaultHasher, surfaces: &[ShadowSurface]) {
+    for surface in surfaces {
+        hash_floats(hash, [surface.origin, surface.u, surface.v, surface.normal].as_flattened());
+        (surface.size, surface.sides == Sides::Two).hash(hash);
+    }
+}
+
+pub(super) fn sky_key(collision: &StaticCollision, surfaces: &[ShadowSurface], patches: &[(u32, [u32; 2])], stamp: [u64; 2]) -> u64 {
+    let mut hash = DefaultHasher::new();
+    (VERSION, "sky", stamp, patches, collision.meshes.len()).hash(&mut hash);
+    for mesh in &collision.meshes {
+        hash_floats(&mut hash, mesh.triangles().as_flattened().as_flattened());
+    }
+    let model = &collision.model;
+    model.surfaces.iter().for_each(|surface| surface.poly_flags.hash(&mut hash));
+    let world = world_triangles(collision, Vec3::ZERO);
+    for values in [model.points.as_flattened(), model.vectors.as_flattened(), world.triangles.as_flattened().as_flattened()] {
+        hash_floats(&mut hash, values);
+    }
+    for node in &model.nodes {
+        hash_floats(&mut hash, &node.plane);
+        (node.surface, node.front, node.back, node.coplanar, node.collision_bound).hash(&mut hash);
+    }
+    hash_surfaces(&mut hash, surfaces);
+    hash.finish()
+}
+
+pub(crate) fn checksum(bytes: &[u8]) -> u64 {
     let mut hash = DefaultHasher::new();
     hash.write(bytes);
     hash.finish()
@@ -86,7 +111,7 @@ fn file(folder: &Path, key: u64) -> PathBuf {
     folder.join(format!("{key:016x}.bake"))
 }
 
-pub(super) fn load(folder: &Path, key: u64) -> Option<Baked> {
+pub(super) fn load<T: DeserializeOwned>(folder: &Path, key: u64) -> Option<T> {
     let bytes = std::fs::read(file(folder, key)).ok()?;
     let (stored, rest) = bytes.strip_prefix(MAGIC)?.split_first_chunk::<8>()?;
     let (sum, packed) = rest.split_first_chunk::<8>()?;
@@ -96,7 +121,7 @@ pub(super) fn load(folder: &Path, key: u64) -> Option<Baked> {
     postcard::from_bytes(&lz4_flex::decompress_size_prepended(packed).ok()?).ok()
 }
 
-pub(super) fn save(folder: &Path, key: u64, baked: &Baked) -> io::Result<()> {
+pub(super) fn save(folder: &Path, key: u64, baked: &impl Serialize) -> io::Result<()> {
     let packed = lz4_flex::compress_prepend_size(&postcard::to_stdvec(baked).map_err(io::Error::other)?);
     let mut bytes = MAGIC.to_vec();
     bytes.extend(key.to_le_bytes());
@@ -127,6 +152,7 @@ mod tests {
     use rustc_hash::FxHashMap;
 
     use super::super::atlas::lamp_bake;
+    use super::super::sky::SkyBake;
     use super::super::visibility::{PatchJob, VisibilityPlan};
     use super::*;
     use crate::world::level_collision::{LevelAlbedos, MaskedCaster};
@@ -160,12 +186,30 @@ mod tests {
         let folder = temp_folder("round-trip");
         let original = baked();
         save(&folder, 42, &original).unwrap();
-        let mut loaded = load(&folder, 42).unwrap();
+        let mut loaded = load::<Baked>(&folder, 42).unwrap();
         assert_eq!(postcard::to_stdvec(&loaded).unwrap(), postcard::to_stdvec(&original).unwrap());
         let bake = loaded.lamps.bake.as_mut().unwrap();
         bake.restore(&TRIANGLES, &[]);
         assert_eq!(bake.vertices, original.lamps.bake.as_ref().unwrap().vertices);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_sky_bake_survives_postcard() {
+        let sky = SkyBake { size: [4096, 32], texels: (0..=255).cycle().take(4096 * 32).collect() };
+        let loaded: SkyBake = postcard::from_bytes(&postcard::to_stdvec(&sky).unwrap()).unwrap();
+        assert_eq!((loaded.size, loaded.texels), (sky.size, sky.texels));
+    }
+
+    #[test]
+    fn the_sky_key_follows_its_inputs() {
+        let setup = Setup::new();
+        let sky = |surfaces: &[ShadowSurface], patches: &[(u32, [u32; 2])], stamp| sky_key(&setup.collision, surfaces, patches, stamp);
+        let base = sky(&setup.surfaces, &[(0, [0, 0])], setup.stamp);
+        assert_eq!(sky(&setup.surfaces, &[(0, [0, 0])], setup.stamp), base);
+        assert_ne!(sky(&setup.surfaces, &[(0, [8, 0])], setup.stamp), base);
+        assert_ne!(sky(&[], &[(0, [0, 0])], setup.stamp), base);
+        assert_ne!(sky(&setup.surfaces, &[(0, [0, 0])], [1000, 2001]), base);
     }
 
     #[test]
@@ -178,11 +222,11 @@ mod tests {
         flipped[bytes.len() / 2] ^= 0x10;
         for damaged in [flipped, bytes[..bytes.len() - 3].to_vec(), bytes[..10].to_vec(), Vec::new()] {
             std::fs::write(&path, damaged).unwrap();
-            assert!(load(&folder, 7).is_none());
+            assert!(load::<Baked>(&folder, 7).is_none());
         }
         std::fs::write(file(&folder, 8), &bytes).unwrap();
-        assert!(load(&folder, 8).is_none());
-        assert!(load(&folder, 9).is_none());
+        assert!(load::<Baked>(&folder, 8).is_none());
+        assert!(load::<Baked>(&folder, 9).is_none());
         std::fs::remove_dir_all(folder).unwrap();
     }
 

@@ -110,8 +110,7 @@ impl<L: LoaderRef> Vm<L> {
         Ok(())
     }
 
-    /// `other`'s side runs only if `other` is still on `actor`'s list afterwards, as retail. An `other`
-    /// destroyed during `actor`'s `Touch` gets none: its destroy emptied the lists.
+    /// As retail, `other`'s side runs only if `other` is still on `actor`'s list afterwards.
     pub(crate) fn begin_touch(&mut self, actor: ObjectId, other: ObjectId) -> Result<(), Error> {
         if self.touch_side(actor, other)? && !self.store.is_deleted(other) {
             self.touch_side(other, actor)?;

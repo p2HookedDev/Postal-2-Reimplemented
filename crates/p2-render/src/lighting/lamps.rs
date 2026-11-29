@@ -1,5 +1,5 @@
 pub(crate) mod atlas;
-mod bake_cache;
+pub(crate) mod bake_cache;
 mod cells;
 mod decal_bins;
 mod faces;
@@ -64,7 +64,7 @@ use visibility::{PatchJob, VisibilityPlan, cache_lamp_visibility, cut, pack_bloc
 
 pub const LAMP_SHADOW_SPAN: &str = "lamp_shadows";
 
-/// Where `lamp_shadow.wesl`'s fade ends.
+/// Constants here mirror `lamp_shadow.wesl`.
 const LAMP_SEEN_RADII: f32 = 30.0;
 const SHADOWED_CELL: f32 = 128.0;
 const UNSHADOWED_CELL: f32 = 512.0;
@@ -87,11 +87,9 @@ fn on_threads<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync + Send) ->
     in_bake_pool(|| (0..count).into_par_iter().with_min_len(ITEMS_PER_BATCH).map(work).collect())
 }
 
-/// Set above the tile in a lamp's colour texel when the lamp has a size of its own. Under 2^24, so it stays exact
-/// as a float. `lamp_shadow.wesl` holds the same number.
+/// Set above the tile in a lamp's colour texel; under 2^24, so it stays exact as a float.
 const BOOK_SIZED: u32 = 1 << 20;
 
-/// Texel layout as `lamp_shadow.wesl` reads it; the last texel is read only when the tile carries `BOOK_SIZED`.
 fn lamp_record(light: &MeshLight, level_brightness: f32, origin: Vec3, tile: u32) -> [[f32; 4]; RECORD_TEXELS] {
     let (at, spot) = scene_place(light, origin);
     let [r, g, b] = linear_light(light.color(level_brightness));
@@ -339,7 +337,7 @@ pub(crate) fn bake_for_load(environment: &LightEnvironment, collision: &StaticCo
     let world = world_triangles(collision, origin);
     let inputs = bake_cache::BakeInputs { environment, collision, world: &world, surfaces, origin, side, probe_level };
     let place = bake_cache::folder().zip(bake_cache::exe_stamp().map(|stamp| bake_cache::key(&inputs, stamp)));
-    let (baked, how) = match place.as_ref().and_then(|(folder, key)| bake_cache::load(folder, *key)) {
+    let (baked, how) = match place.as_ref().and_then(|(folder, key)| bake_cache::load::<bake_cache::Baked>(folder, *key)) {
         Some(mut baked) => {
             baked.lamps.lights = map_lamps(environment);
             if let Some(bake) = &mut baked.lamps.bake {
@@ -450,8 +448,20 @@ fn follow_lamps(
             let (collision, cancel) = (collision.clone(), cancel.clone());
             move |at: Vec3| cancel.load(Ordering::Relaxed) || p2_collision::point_solid(&collision.model, p2_bevy_assets::to_bevy(at).into())
         };
+        let (keyed, stopped) = (collision.clone(), cancel.clone());
         let open = move |from: Vec3, way: Vec3| reaches_sky(&collision, p2_bevy_assets::to_bevy(from).into(), p2_bevy_assets::to_bevy(way).into());
-        job.sky = std::thread::Builder::new().name("sky bake".into()).spawn(move || bake_sky(&surfaces, &patches, open, solid)).ok().map(|thread| (thread, cancel));
+        let traced = move || {
+            let place = bake_cache::folder().zip(bake_cache::exe_stamp()).map(|(folder, stamp)| (folder, bake_cache::sky_key(&keyed, &surfaces, &patches, stamp)));
+            if let Some(cached) = place.as_ref().and_then(|(folder, key)| bake_cache::load::<SkyBake>(folder, *key)) {
+                return cached;
+            }
+            let baked = bake_sky(&surfaces, &patches, open, solid);
+            if let Some((folder, key)) = place.filter(|_| !stopped.load(Ordering::Relaxed)) {
+                let _ = bake_cache::save(&folder, key, &baked);
+            }
+            baked
+        };
+        job.sky = std::thread::Builder::new().name("sky bake".into()).spawn(traced).ok().map(|thread| (thread, cancel));
     }
     for (index, (light, (zones, reach))) in lights.iter().zip(&map).enumerate() {
         spawn_lamp(&mut commands, index, light, *reach, &environment, shown.origin, lamp_zone(light, model, zones));
@@ -489,11 +499,7 @@ pub(crate) enum MaterialSlot {
     Occlusion,
     MetallicRoughness,
     Anisotropy,
-    /// Bevy reads it only for parallax, compiled out without vertex tangents: a mesh that gains tangents would shift
-    /// its UVs by this image as a height map.
     DepthMap,
-    /// Bevy reads it only for normal mapping, compiled out without vertex tangents: a mesh that gains tangents would
-    /// bend its normals by this image.
     NormalMap,
     Specular,
     SpecularTint,

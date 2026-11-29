@@ -167,17 +167,14 @@ impl Default for MainView {
     }
 }
 
-/// Overlapping clustered decals blend in cluster list order, which is not commutative. Bevy's GPU clustering
-/// fills the lists with atomics in an order that changes every frame, so overlaps flicker; CPU clustering keeps a
-/// fixed order.
+/// GPU clustering fills decal lists in a changing order, so overlaps flicker; CPU clustering keeps it fixed.
 fn steady_decal_order(settings: Option<ResMut<GlobalClusterSettings>>) {
     if let Some(mut settings) = settings {
         settings.gpu_clustering = None;
     }
 }
 
-/// All cameras draw into one target and must agree on MSAA: differing sample counts draw into different images.
-/// Off unless set; ambient occlusion needs it off.
+/// All cameras share one target and must agree on MSAA; off unless set, since ambient occlusion needs it off.
 fn follow_msaa(settings: Option<Res<Settings>>, mut cameras: Query<&mut Msaa, With<Camera>>, added: Query<(), Added<Camera>>) {
     let Some(settings) = settings.filter(|settings| settings.is_changed() || !added.is_empty()) else { return };
     let wanted = Msaa::from_samples(settings.msaa_samples());
@@ -191,8 +188,7 @@ pub struct ShadowOnly(pub EntityHashSet);
 
 impl ShownScene {
     pub fn start_view(&self) -> Option<SceneView> {
-        // Unreal yaw t looks along (cos t, sin t) in X / Y, which is Bevy (cos t, 0, sin t); the camera looks along -Z
-        // turned by its yaw, so its yaw is -t - 90 degrees.
+        // Unreal yaw t looks along Bevy (cos t, 0, sin t); the camera looks along -Z, so its yaw is -t - 90 degrees.
         self.start.map(|(position, yaw)| SceneView {
             position,
             rotation: Quat::from_rotation_y(-p2_math::radians(yaw) - std::f32::consts::FRAC_PI_2),
@@ -248,8 +244,7 @@ struct SkyRoot;
 #[derive(Component)]
 pub struct MapModel;
 
-/// Retail renders each `DrawActor` call as a scene of its own and clears depth only with `ClearZ`
-/// (or `DrawActor(None, false, true)`), so a call without it is depth-tested against what came before.
+/// Retail clears depth only with `ClearZ`, so a `DrawActor` call without it depth-tests against earlier ones.
 #[derive(Component, Clone, ExtractComponent)]
 #[extract_app(RenderApp)]
 pub(crate) struct OverlayCamera(pub(crate) usize);
@@ -313,8 +308,7 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>
         let order = 2 * slot as isize;
         let canvas = commands
             .spawn((
-                // A 3D camera that draws only its egui layer: a `Camera2d` makes a single-sampled depth texture, which wgpu
-                // refuses on a multisampled target.
+                // A `Camera2d` makes a single-sampled depth texture, which wgpu refuses on a multisampled target.
                 Camera3d::default(),
                 plain_output(),
                 RenderLayers::none(),

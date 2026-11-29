@@ -96,8 +96,6 @@ impl<L: LoaderRef> Vm<L> {
         meshes
     }
 
-    /// As retail, a `BlockingVolume`'s Karma model is one hull of its brush, without draw scale. A
-    /// `KarmaBlockingVolume` does not collide or block, and traces skip it.
     pub(crate) fn karma_blocking_hull(&mut self, volume: ObjectId) -> Option<Vec<[f32; 3]>> {
         let model = self.store.object_of(volume, Prop::Brush).and_then(|brush| self.brush_model(brush))?;
         let (location, pre_pivot) = (self.store.vector(volume, Prop::Location), self.store.vector(volume, Prop::PrePivot));

@@ -20,7 +20,6 @@ pub struct FrameFacts {
     pub fluid_hits: Vec<FluidHit>,
     pub level_time: f32,
     pub glows: Vec<GlowSource>,
-    /// The view's horizontal field of view in degrees, as Unreal gives it (0: 90).
     pub fov: f32,
     pub volume_fog: Option<ZoneFog>,
 }

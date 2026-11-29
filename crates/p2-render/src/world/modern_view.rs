@@ -47,7 +47,7 @@ fn follow_settings(settings: Option<Res<Settings>>, facts: Res<FrameFacts>, view
     }
 }
 
-/// Unreal's field of view is horizontal, in degrees. Wide: past 16:9 the vertical one stays at 16:9's and the horizontal one grows.
+/// Unreal's field of view is horizontal; `wide` keeps the vertical one at 16:9's so the horizontal one grows.
 pub(crate) fn vertical_fov(degrees: f32, aspect: f32, wide: bool) -> f32 {
     let aspect = if wide { aspect.min(WIDEST) } else { aspect };
     2.0 * ((degrees.to_radians() / 2.0).tan() / aspect).atan()

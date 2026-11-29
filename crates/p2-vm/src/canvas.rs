@@ -1,5 +1,3 @@
-//! HUD natives record what they draw for the host to paint; the text measuring rule is (unverified).
-
 use std::sync::Arc;
 
 use p2_assets::{Font, read_font};
@@ -330,9 +328,6 @@ fn clip_text(mut x: f32, glyphs: &[(char, f32)], clip: f32) -> (String, Option<f
     (kept, start)
 }
 
-/// A call shares the previous call's slot when nothing was painted between them, it does not clear the depth and
-/// its field of view is the same: retail draws it into that call's depth, with nothing over the first
-/// (`MapScreen`'s trail: up to 10 calls).
 pub fn call_slots(items: &[CanvasItem]) -> Vec<usize> {
     let mut slots: Vec<usize> = Vec::new();
     let mut previous = None;

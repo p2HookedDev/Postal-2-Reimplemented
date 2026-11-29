@@ -49,9 +49,7 @@ pub struct EmitterProperties {
     pub spin_particles: bool,
     pub rotation_offset: Rotator,
     pub spin_ccw_or_cw: Vector,
-    /// Turns per second.
     pub spins_per_second_range: RangeVector,
-    /// Turns.
     pub start_spin_range: RangeVector,
     pub rotation_normal: Vector,
     pub use_size_scale: bool,
@@ -86,7 +84,6 @@ pub struct EmitterProperties {
     pub relative_warmup_time: f32,
     pub use_direction_as: DirectionUsage,
     pub projection_normal: Vector,
-    /// Only the `SetProjectionNormal` natives change this cache, so a script writing `ProjectionNormal` changes nothing drawn.
     pub real_projection_normal: Vector,
     pub use_collision: bool,
     pub damping_factor_range: RangeVector,

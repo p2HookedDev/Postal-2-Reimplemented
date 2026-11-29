@@ -65,7 +65,6 @@ impl Plugin for ModernGraphicsPlugin {
         app.add_plugins(crate::lighting::lamps::LampsPlugin);
         app.add_plugins(crate::lighting::probes::ProbesPlugin);
         app.add_plugins(SunCachePlugin);
-        // With the overlay light below: an overlay that sees a shadowed sun needs its cascades shared, or Bevy panics.
         app.add_plugins(crate::hud::overlay_sun::OverlaySunPlugin);
         app.add_systems(Update, crate::lighting::lamps::set_load_light_levels.run_if(resource_exists_and_changed::<Settings>));
         app.add_systems(
@@ -96,8 +95,7 @@ impl Plugin for ModernGraphicsPlugin {
         );
     }
 
-    // In cleanup: Bevy's light plugin has added the system this replaces, and removing a system sets up the whole
-    // schedule.
+    // In cleanup, after Bevy's light plugin has added the system this replaces.
     fn cleanup(&self, app: &mut App) {
         if app.remove_systems_in_set(PostUpdate, check_dir_light_mesh_visibility, ScheduleCleanupPolicy::RemoveSystemsOnly).is_ok_and(|removed| removed > 0) {
             app.add_systems(
@@ -388,8 +386,7 @@ fn sun_light(color: [f32; 3], shadows: bool, contact: bool) -> DirectionalLight 
     }
 }
 
-/// A light's colour is stored in display space and doubled when drawn, so its linear light is that doubled and
-/// squared.
+/// Light colours are stored in display space and doubled when drawn, so linear light is that doubled, squared.
 pub(crate) fn linear_light(color: [f32; 3]) -> [f32; 3] {
     color.map(|channel| 4.0 * channel * channel)
 }
@@ -418,7 +415,6 @@ const MOVER_CASCADES: usize = 3;
 
 const MOVER_SHADOW_REACH: f32 = 4096.0;
 
-/// In Unreal units, by shadow distance level 1 to 5.
 const SHADOW_REACH: [f32; 5] = [2048.0, 4096.0, 8192.0, 16384.0, 32768.0];
 const FIRST_CASCADE_FAR: f32 = 400.0;
 
@@ -545,7 +541,6 @@ fn overlay_light(
     mut overlays: Query<(&mut RenderLayers, &mut AmbientLight, &mut ShadowFilteringMethod), (With<OverlayCamera>, Without<SceneView>)>,
 ) {
     let scene = scenes.single().ok();
-    // Two shadowed suns would not line up in the one shared cascade texture (`overlay_sun.rs`).
     let sees_sun = scene.is_some() && settings.modern_graphics() && suns.iter().filter(|sun| sun.shadow_maps_enabled).count() <= 1;
     for (mut layers, mut own_ambient, mut own_filter) in &mut overlays {
         let wanted = if sees_sun { layers.clone().with(SUN_VIEW_LAYER) } else { layers.clone().without(SUN_VIEW_LAYER) };
@@ -561,7 +556,6 @@ fn overlay_light(
 /// Retail snaps a zone's ambient at a zone crossing; ours fades, as the zone fog does.
 const ZONE_AMBIENT_BLEND_SECONDS: f32 = 0.35;
 
-/// In display light, as `modern.wesl` adds it; the alpha carries the probe grid's spacing, 0 without one.
 pub fn view_ambient(
     time: Res<Time>,
     settings: Res<Settings>,

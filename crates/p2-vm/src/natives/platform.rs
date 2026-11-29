@@ -24,7 +24,6 @@ pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this
         }
         Native::PlatformIsWindows => Value::Bool(true),
         Native::SteamGetWorkshopStatus | Native::GetBuildDate => Value::Str(String::new().into()),
-        // The install's country, `[Shell.ShellRootWindow] InstalledCountry` (unverified).
         Native::GetCountryCode => Value::Str(vm.ini_name("Shell.ShellRootWindow.InstalledCountry").unwrap_or_else(|| "US".to_owned()).into()),
         Native::SaveConfig | Native::StaticSaveConfig => {
             if let Some(this) = this {
@@ -39,11 +38,8 @@ pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this
             let size = vm.loader.find(&stem).and_then(|file| std::fs::metadata(file).ok()).map_or(-1, |m| m.len() as i32);
             Value::Int(size)
         }
-        // The VM has no `Entry` map, so the played level stands in (unverified).
         Native::GetEntryLevel => Value::Object(vm.level()),
         Native::GetLocalURL => Value::Str(vm.map_name.clone().into()),
-        // Ignores its arguments, as retail. System time: days since 2000-01-01 (X), seconds into the day (Y)
-        // and milliseconds (Z).
         Native::GetMillisecondsFrom => Value::Vector(milliseconds_since_2000(vm, this).into()),
         Native::ClientTravel => {
             vm.diagnostics.log.push(format!("ClientTravel {}", str_arg(args, 0)));

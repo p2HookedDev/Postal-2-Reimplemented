@@ -25,8 +25,7 @@ pub struct KaPrimitive {
     pub tm: KaMatrix,
 }
 
-/// 16 floats as stored: rows X axis, Y axis, Z axis, origin (each with a 4th entry 0, 0, 0, 1). A point `p` of
-/// the primitive is at `p.X·X + p.Y·Y + p.Z·Z + origin` in the part frame.
+/// 16 floats: rows X axis, Y axis, Z axis, origin (4th entries 0, 0, 0, 1); a point is p.X·X + p.Y·Y + p.Z·Z + origin.
 pub type KaMatrix = [f32; 16];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,8 +56,7 @@ pub struct KaPart {
     pub tm: KaMatrix,
 }
 
-/// A `JOINT` between `parts[0]` (`part1`, the child bone) and `parts[1]` (`part2`, its parent): per part the
-/// joint's position and its primary and orthogonal axes in that part's frame.
+/// `parts[0]` is the child bone, `parts[1]` its parent; each holds the joint's position and axes in that part's frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KaJoint {
     pub id: String,

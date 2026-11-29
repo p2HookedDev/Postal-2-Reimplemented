@@ -73,8 +73,6 @@ pub struct Scene {
     pub shadow_surfaces: Arc<[crate::lighting::lamps::grid::ShadowSurface]>,
 }
 
-/// Placed from the `SkyZoneInfo`'s location, turned by its rotation and then the view's;
-/// shows only what lies in that zone (unverified).
 pub struct Sky {
     pub zone: u8,
     pub position: Vec3,

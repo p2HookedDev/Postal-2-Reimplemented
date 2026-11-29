@@ -63,8 +63,7 @@ const TICK_PERIOD: f32 = 1.0 / 120.0;
 
 const STEP_FRAMES: usize = 12;
 
-/// Gives Bevy's system threads [`p2_vm::SCRIPT_STACK`]. Call before the app is built: the app's `TaskPoolPlugin`
-/// keeps the compute pool made here (`get_or_init`). Half the threads, so the other pools and programs keep the rest.
+/// Call before the app is built, as `TaskPoolPlugin` keeps the pool made here.
 pub fn init_script_stacks() {
     let threads = (bevy::tasks::available_parallelism() / 2).max(1);
     bevy::tasks::ComputeTaskPool::get_or_init(|| {
@@ -79,9 +78,6 @@ pub enum PlaySystems {
     Input,
     Tick,
     Placed,
-    /// (`PostUpdate`) Before the renderer copies changed assets (`AssetEventSystems`: the particle meshes rewritten
-    /// every frame) and before transforms propagate (the first-person weapon placed after `RenderOverlays`), so both
-    /// show this frame, not one late.
     Present,
 }
 
@@ -344,8 +340,7 @@ struct DrawnActors<'w, 's> {
     movers: Res<'w, MoversSeen>,
 }
 
-/// Not `ViewVisibility`, which the sun's shadow cascades set too: retail draws no such shadows, so the modern
-/// graphics must not change what the game sees (`LastRenderTime`). `seen`: each sorted as Bevy keeps them.
+/// Not `ViewVisibility`, which shadow cascades set too: modern shadows must not change `LastRenderTime`.
 fn camera_drew(seen: &[&[Entity]], shadow_only: &bevy::ecs::entity::EntityHashSet, entity: Entity, root: Option<Entity>) -> bool {
     !root.is_some_and(|root| shadow_only.contains(&root)) && seen.iter().any(|meshes| meshes.binary_search(&entity).is_ok())
 }

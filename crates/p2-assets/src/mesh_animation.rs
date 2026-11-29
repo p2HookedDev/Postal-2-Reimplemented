@@ -5,8 +5,7 @@ use crate::Error;
 use crate::pose::{LocalBone, dot};
 use crate::read::{array, invalid, vec3, vec4};
 
-/// Rotation keys: the root bone's quaternion rotates as stored (`v' = q v q*`), every other bone's
-/// as its conjugate.
+/// Rotation keys: the root bone's quaternion rotates as stored, every other bone's as its conjugate.
 #[derive(Debug, Clone)]
 pub struct MeshAnimation {
     pub version: i32,
@@ -115,8 +114,6 @@ fn key_at<T: Copy>(keys: &[T], i: usize) -> Option<T> {
     if keys.len() < 2 { keys.first().copied() } else { keys.get(i).copied() }
 }
 
-/// As retail: `a` when nearly equal, linear for small angles, spherical from cos 0.55 down.
-/// Normalized. It does not flip `b` to `a`'s hemisphere.
 pub(crate) fn slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     let cos = dot(a, b);
     if cos > 0.999_999_9 {

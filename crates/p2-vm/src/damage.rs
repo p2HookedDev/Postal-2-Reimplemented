@@ -64,8 +64,7 @@ impl<L: LoaderRef> Vm<L> {
         Ok(None)
     }
 
-    /// With an instigator radius every victim uses it as radius, as retail, despite the script comment.
-    /// The instigator is hit only when within it less its collision radius.
+    /// As retail, an instigator radius is every victim's radius, despite the script comment.
     fn hurt_radius(&mut self, this: ObjectId, hurt: RadiusDamage, options: &HurtOptions<'_>) -> Result<(i32, bool), Error> {
         let RadiusDamage { amount, radius, damage_type, momentum, centre } = hurt;
         let instigator = self.store.object_of(this, Prop::Instigator);

@@ -1,4 +1,3 @@
-// Laid out as `sun_levels.rs` writes them; Bevy's 1 x 1 default image means no levels.
 @if(!P2_PARTICLE_LEVELS && !BINDLESS)
 import bevy_pbr::render::pbr_bindings;
 @if(!P2_PARTICLE_LEVELS && BINDLESS)

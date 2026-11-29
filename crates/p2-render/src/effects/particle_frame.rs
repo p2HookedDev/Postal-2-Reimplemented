@@ -26,12 +26,10 @@ pub struct DrawnParticles {
 pub struct Blast {
     pub at: Vector,
     pub radius: f32,
-    /// The speed it gives a piece at its middle, in Unreal units a second; none at `radius`.
     pub push: f32,
     pub way: Vector,
 }
 
-/// A shot's reach in Unreal units and its push in Unreal units a second.
 pub const SHOT_PUSH: (f32, f32) = (48.0, 450.0);
 
 pub(crate) fn push_from_person_hits(facts: Res<FrameFacts>, drawn: Option<ResMut<DrawnParticles>>, mut pushed: Local<Vec<[u32; 3]>>) {

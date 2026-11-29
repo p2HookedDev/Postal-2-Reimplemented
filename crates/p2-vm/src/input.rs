@@ -140,8 +140,6 @@ impl<L: LoaderRef> Vm<L> {
         Ok(Some(PlayerView { actor, location, rotation, behind: self.store.flag_of(player, Prop::bBehindView), interpolating }))
     }
 
-    /// An actor on a bone of a skeletal base is drawn by its base, through the same filter (unverified),
-    /// so the player's third-person weapon goes with their body. A base in `hud_drawn` is always drawn.
     pub fn filtered_from_view(&self, actor: ObjectId, view: Option<&PlayerView>, hud_drawn: &[ObjectId]) -> bool {
         let mut at = actor;
         for _ in 0..8 {
@@ -265,8 +263,6 @@ impl<L: LoaderRef> Vm<L> {
         if self.interactions_key_event(key, code, delta)? {
             return Ok(());
         }
-        // With the cursor shown, mouse movement is for the interactions (a menu, the inventory selector) and does not
-        // turn the player: retail's own rule here is (unverified).
         if action == Action::Axis && self.shows_mouse() {
             return Ok(());
         }
@@ -457,8 +453,7 @@ impl<L: LoaderRef> Vm<L> {
                 word
             };
             let value = if text.is_empty() { None } else { self.import(&field.ty, text) };
-            // Retail float and int (unverified) text import never fails: empty is 0,
-            // so the bare `Fire` binding runs `DudePlayer.Fire(float Value)`.
+            // Retail int and float import never fails (unverified): empty is 0, so the bare `Fire` binding runs.
             let numeric = text.is_empty() && matches!(field.ty, Type::Int | Type::Float);
             match value {
                 Some(value) => args.push(value),

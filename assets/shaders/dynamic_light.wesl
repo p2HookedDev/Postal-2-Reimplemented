@@ -34,12 +34,10 @@ fn sample_intensity(light_id: u32, position: vec3<f32>, normal: vec3<f32>) -> f3
     if (light.flags & POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE) != 0u {
         direction.y = -direction.y;
     }
-    // Bevy's spot scale and offset hold 1 / (1 - sine) and -sine / (1 - sine), giving ((cos - sine) / (1 - sine))^2.
     let falloff = saturate(dot(-direction, to_light / max(distance, 1e-6)) * light.light_custom_data.z + light.light_custom_data.w);
     return falloff * falloff * base;
 }
 
-// Retail falloff: 2 * cos * (2a^3 - 3a^2 + 1) with a = d / r.
 fn attenuation(distance: f32, radius: f32, facing: f32) -> f32 {
     if facing <= 0.0 || distance > radius {
         return 0.0;

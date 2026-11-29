@@ -69,8 +69,7 @@ fn forget_sprite_materials(drawn: Option<Res<DrawnParticles>>, mut cache: ResMut
     }
 }
 
-/// Corners are `Location +/- X +/- Y`, texture coordinates 0 and 1 at the ends. Which camera axis is up
-/// is taken from sprites showing upright in the editor (unverified).
+/// Corners are `Location +/- X +/- Y`; which camera axis is up is (unverified).
 pub(crate) fn sprite_quad() -> Mesh {
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
     let uvs = vec![[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];

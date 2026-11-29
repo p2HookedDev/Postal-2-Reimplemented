@@ -3,7 +3,6 @@ use p2_assets::{UvModifier, uv_matrix};
 
 const FOV: f32 = 85.0;
 
-/// Most progress the engine draws: at 1 the panner would wrap back to empty.
 const MAX_PROGRESS: f32 = 0.99;
 
 pub struct ProgressBar {

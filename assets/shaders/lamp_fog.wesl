@@ -37,7 +37,6 @@ fn ray_length(uv: vec2<f32>) -> f32 {
     return min(length(view_at(fog.view_from_clip, uv, z)), fog.look.w);
 }
 
-// As `lamp_falloff` in `lamps.rs`.
 fn lamp_glow(lamp: FogLamp, p: vec3<f32>) -> vec3<f32> {
     let to_point = p - lamp.place.xyz;
     let d2 = dot(to_point, to_point);

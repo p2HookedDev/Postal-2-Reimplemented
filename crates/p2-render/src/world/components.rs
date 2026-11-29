@@ -12,8 +12,6 @@ pub const SKY_LAYER: usize = 2;
 
 pub const OVERLAY_LAYERS: [usize; 4] = [1, 4, 5, 6];
 
-/// The sun and fills share it so the view sees them while the sun keeps its own casters (Bevy: a light casts on meshes sharing its layer).
-/// Layers 0 to 6 are taken by `render/view.rs` and `gamma.rs`.
 pub const SUN_VIEW_LAYER: usize = 7;
 
 pub const CASTER_LAYER: usize = 8;

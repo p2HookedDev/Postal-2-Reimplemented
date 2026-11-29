@@ -74,7 +74,6 @@ impl<L: LoaderRef> Vm<L> {
         self.line_of_sight_to(controller, other, check)
     }
 
-    /// Not modelled: retail skips the search under a level flag (unverified).
     fn assisted_aim_target(&mut self, weapon: ObjectId, start: Vector) -> Option<ObjectId> {
         let level = self.level?;
         let auto_aim = self.store.object_of(level, Prop::Game).map_or(1.0, |game| self.store.float_of(game, Prop::AutoAim));
@@ -156,8 +155,6 @@ impl<L: LoaderRef> Vm<L> {
         self.find_path(controller, Some(goal), Vector::ZERO)
     }
 
-    /// `two_wall_adjust` is approximated, wall hits are not modelled, and gravity is taken as -Z.
-    /// Retail also clears an actor flag, not modelled (unverified). Returns whether the first move moved.
     pub(crate) fn move_smooth(&mut self, actor: ObjectId, delta: Vector) -> Result<bool, Error> {
         let step = |vm: &mut Self, by: Vector| -> Result<MoveHit, Error> { vm.move_actor(actor, by, Bases::Block) };
         let hit = step(self, delta)?;

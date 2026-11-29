@@ -83,7 +83,6 @@ impl<L: LoaderRef> Vm<L> {
         }
         let (limb, bolton_part) = (self.script.lookups.class_names.limb, self.script.lookups.class_names.bolton_part);
         for actor in flying {
-            // Dropped bolt-ons fly as bodies like cut limbs (our choice; retail flies them as projectiles).
             if self.store.flag_of(actor, Prop::bHidden) || !(self.store.is_a(actor, limb) || self.store.is_a(actor, bolton_part)) {
                 continue;
             }

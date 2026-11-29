@@ -72,7 +72,6 @@ fn chars_from(text: &str, start: usize, count: usize) -> &str {
 
 pub(super) fn random_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, args: &[Value]) -> Result<Option<Value>, Error> {
     let value = match native {
-        // Draws yaw first, then pitch, then roll when asked, as retail.
         Native::RotRand => {
             let mut turn = || (vm.rng.rand() * 2) % 0xffff;
             let (yaw, pitch) = (turn(), turn());
@@ -80,7 +79,6 @@ pub(super) fn random_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, args: 
         }
         Native::FRand => Value::Float(vm.rng.frand()),
         Native::Rand => Value::Int(if int_arg(args, 0) > 0 { vm.rng.rand() % int_arg(args, 0) } else { 0 }),
-        // Size squared summed Y, X, Z, with the square root in double precision, as retail.
         Native::VRand => loop {
             let v = Vector::from([0; 3].map(|_| vm.rng.frand() * 2.0 - 1.0));
             let size_squared = v.y * v.y + v.x * v.x + v.z * v.z;

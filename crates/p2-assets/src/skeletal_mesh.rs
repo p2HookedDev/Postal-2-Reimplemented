@@ -250,8 +250,6 @@ fn decode_influence(word: u32) -> Option<Influence> {
     Some(Influence { bone, weight: ((word >> 12) & 0xFFFF) as f32 / 65535.0 })
 }
 
-/// Scales weights to sum 1. The engine ignores the weight of a single influence (full weight), which this
-/// matches.
 fn normalize_weights(influences: &mut [Influence]) {
     let sum: f32 = influences.iter().map(|i| i.weight).sum();
     let count = influences.len() as f32;

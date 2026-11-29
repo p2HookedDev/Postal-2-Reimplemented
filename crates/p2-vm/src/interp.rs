@@ -160,7 +160,7 @@ struct Hop {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Place {
+pub(crate) struct Place {
     root: Root,
     hops: [Hop; MAX_HOPS],
     depth: u8,
@@ -195,7 +195,7 @@ fn block<'m>(mut mem: &'m Mem, place: &Place) -> Option<&'m Mem> {
     Some(mem)
 }
 
-/// Only `A[i] = x` grows the last dynamic array; `A[i].m = x` out of range is lost, which `DoorMover.FitTheEffect` relies on.
+/// Only `A[i] = x` grows the last dynamic array; `A[i].m = x` out of range is lost, as `DoorMover` relies on.
 fn block_mut<'m>(memory: &MemLayouts, mut mem: &'m mut Mem, place: &Place) -> Option<&'m mut Mem> {
     let last = place.depth as usize;
     for (n, hop) in place.hops[..last].iter().enumerate() {

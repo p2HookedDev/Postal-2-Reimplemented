@@ -6,19 +6,14 @@ use super::grid::Sides;
 const MOST_CELLS: u64 = 1 << 22;
 /// The shader takes a cell's place apart from 10 bits an axis.
 const MOST_CELLS_AN_AXIS: u32 = 1023;
-/// `lamp_shadow.wesl` moves its lookup point 1.5 texels along the normal, lets it be up to 3 texels nearer
-/// (edge reads 1.5 more) and reads up to 1 texel from it, each with the texel past it, plus a share of the
-/// distance for the steps of a 16-bit float.
+/// Constants here mirror `lamp_shadow.wesl`.
 const LOOKUP_OFFSET_TEXELS: f32 = 1.5;
 const LOOKUP_MARGIN_TEXELS: f32 = 4.5;
 const LOOKUP_REACH_TEXELS: f32 = 1.0;
 const DEPTH_STEP: f32 = 0.001;
-/// `lamp_shadow.wesl` skips a lamp that gives a pixel less display light than this, and weighs colours so.
 const LAMP_SMALLEST: f32 = 0.01;
 const LUMINANCE: [f32; 3] = [0.2126, 0.7152, 0.0722];
-/// Rounding here and in the shader differs: a lamp is dropped only this far under what the shader skips.
 const DIM_SLACK: f32 = 0.9;
-/// Covers the rounding between a pixel's cell in the shader and here.
 const CELL_SLACK: f32 = 0.5;
 
 pub(super) struct CellLamp<'a> {
@@ -437,26 +432,18 @@ pub(super) fn lamp_cells(vertices: &[[f32; 3]], lamps: &[CellLamp], patches: &[P
     grid
 }
 
-/// Texels of a lamp's record in the book. `lamp_shadow.wesl` holds the same number.
 pub(super) const RECORD_TEXELS: usize = 7;
 pub(super) const HEADER_TEXELS: usize = 3;
-/// The book's width in texels. `lamp_shadow.wesl` holds the same number.
 pub(super) const BOOK_WIDTH: usize = 2048;
 /// The rows the book ends with, counted back from its end: the movers' tile grid starts this far back, then their
 /// tiles' row, then the capsules' fine and coarse rows. `lamp_shadow.wesl` holds the same numbers.
 pub(super) const TILE_GRID_FROM_END: u32 = 20;
 pub(super) const TILES_FROM_END: u32 = 3;
 pub(super) const CAPSULES_FROM_END: u32 = 2;
-/// The decals' screen tile lists (`decal_bins.rs`) take these rows before the movers' ones.
 pub(super) const DECAL_BIN_ROWS: u32 = 257;
 pub(super) const DECAL_BINS_FROM_END: u32 = TILE_GRID_FROM_END + DECAL_BIN_ROWS;
-/// A texel's number goes through a float, exact up to 2^24; the rows at the end less, so the whole book is no
-/// taller than the 8192 texels every GPU takes.
 const MOST_BOOK_TEXELS: usize = (1 << 24) - DECAL_BINS_FROM_END as usize * BOOK_WIDTH;
 
-/// What `lamp_shadow.wesl` reads, four floats a texel: a header, every lamp's record, a texel a surface (first patch,
-/// patches across), a texel a patch (visibility block, lamp groups, list start), the patches' lists (four lamps a
-/// texel, -1 for none), a texel a cell (list start, count) and the cells' lists, farthest cells dropped past the cap.
 pub(super) fn book_texels(cells: &LampCells, records: &[[[f32; 4]; RECORD_TEXELS]], surfaces: &[[u32; 3]], blocks: &[[u32; 2]]) -> Vec<[f32; 4]> {
     let surfaces_start = HEADER_TEXELS + records.len() * RECORD_TEXELS;
     let patches_start = surfaces_start + surfaces.len();

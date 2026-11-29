@@ -15,7 +15,6 @@ const MIN_PLING_RADIUS: f32 = 1.5;
 const VISCOSITY: f32 = 0.6;
 const MAX_SMOOTHING: f32 = 0.1;
 const MAX_WAVE_NUMBER: f32 = 0.4;
-/// In grid spacings, drawn height.
 const MAX_HEIGHT: f32 = 0.25;
 
 fn bit_set(words: &[i32], i: usize) -> bool {
@@ -106,7 +105,6 @@ pub struct FluidToucher {
     pub radius: f32,
 }
 
-/// Unreal position, unnormalised normal as retail, vertex alpha (colour is white), texture coords.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FluidVertex {
     pub position: Vector,

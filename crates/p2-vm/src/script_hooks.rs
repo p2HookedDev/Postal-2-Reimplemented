@@ -6,7 +6,6 @@ pub(crate) enum ScriptHook {
     ProcessTraceHit,
     Bolton(BoltonHook),
     FluidHit,
-    /// Ours: retail's headshot verdict, read off its out byte when the call returns.
     BodyLocation,
 }
 

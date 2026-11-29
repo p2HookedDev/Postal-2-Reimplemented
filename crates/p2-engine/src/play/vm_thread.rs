@@ -116,7 +116,6 @@ pub(super) struct JobBuffers {
     pub(super) watched: Vec<ObjectId>,
 }
 
-/// Retail runs the HUD scripts once a frame; above 60 ticks a second the extra runs show nothing new.
 pub(super) const HUD_PERIOD: f32 = 1.0 / 61.0;
 
 impl VmFrame {

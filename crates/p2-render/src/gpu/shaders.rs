@@ -161,8 +161,7 @@ pub(crate) fn sky_view_defs(descriptor: &mut RenderPipelineDescriptor) {
     }
 }
 
-/// A lit material's normal map slot holds the lamps' screen shadows, not a normal map; Bevy's def for one
-/// would stop a two-sided surface's back face flipping its normal.
+/// The normal map slot holds lamp screen shadows; Bevy's def for one would stop back faces flipping normals.
 pub(crate) fn unmark_normal_map(descriptor: &mut RenderPipelineDescriptor) {
     if let Some(fragment) = descriptor.fragment.as_mut() {
         fragment.shader_defs.retain(|def| !matches!(def, ShaderDefVal::Bool(name, _) if name.starts_with("STANDARD_MATERIAL_NORMAL_MAP")));
@@ -177,7 +176,6 @@ pub(crate) fn mark_see_through(descriptor: &mut RenderPipelineDescriptor, key: M
     }
 }
 
-/// The pool record rides in the frame's alpha, so only opaque and masked world pipelines without MSAA write it.
 pub(crate) fn mark_pool_mirror(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey) {
     if key.mirror
         && !key.sky
@@ -247,8 +245,7 @@ pub(crate) fn mark_cached_lamps(descriptor: &mut RenderPipelineDescriptor, layou
     }
 }
 
-/// Bevy's shadow pass takes the material's cull mode, but a level's faces look inward: from the sun's side
-/// a sealed room's roof is a back face. Only directional shadow views have this key.
+/// A level's faces look inward, so from the sun a sealed room's roof is a back face.
 pub(crate) fn cast_both_sides(descriptor: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {
     if key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO) {
         descriptor.primitive.cull_mode = None;

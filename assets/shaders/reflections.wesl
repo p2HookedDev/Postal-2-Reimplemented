@@ -64,10 +64,8 @@ fn class_surface(code: u32) -> vec3<f32> {
 const PUDDLE_SURFACE: vec3<f32> = vec3(0.1, 0.04, 0.0);
 const PUDDLE_DEPTH: f32 = 4.0;
 const POOL_SURFACE: vec3<f32> = vec3(0.1, 0.02, 0.0);
-// Matches projector.wesl.
 const BLOOD_SHEEN: vec3<f32> = vec3(1.0, 0.3, 0.3);
 const LEAST_RECORD: f32 = 1.0 / 256.0;
-// Matches `projector.wesl`.
 const BLOOD_RECORD: f32 = 2.0;
 
 fn wetness(at: vec3<f32>, normal: vec3<f32>) -> f32 {
@@ -169,7 +167,6 @@ fn fragment(in: FullscreenOutput) -> @location(0) vec4<f32> {
     let size = vec2<f32>(textureDimensions(depth));
     let packed = textureLoad(normals, clamp(vec2<i32>(in.position.xy), vec2(0), vec2<i32>(size) - 1), 0);
     var surface = surface_of_code(u32(round(packed.a * 3.0)));
-    // The pass covers the whole frame so the bars outside the viewport, whose depth is 0, are copied through.
     let viewport = reflections.in_frame * vec4(size, size);
     let uv = in.uv * reflections.from_frame.zw + reflections.from_frame.xy;
     let z = depth_at(uv, viewport, size);
@@ -188,8 +185,6 @@ fn fragment(in: FullscreenOutput) -> @location(0) vec4<f32> {
         return unmarked;
     }
     let origin = view_at(reflections.view_from_clip, uv, z);
-    // A pool on nearly level ground mirrors as level: the prepass's 10-bit normal of gentle rolls would band the
-    // mirror. A slope keeps its own normal, as the lit pass lights it.
     let ground = packed.xyz * 2.0 - 1.0;
     let level = select(ground, vec3(0.0, 1.0, 0.0), mirror > 0.0 && ground.y > 0.98);
     let normal = normalize((reflections.view_from_world * vec4(level, 0.0)).xyz);

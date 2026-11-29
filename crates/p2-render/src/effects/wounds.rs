@@ -19,13 +19,11 @@ use p2_host::settings::{MODERN_DECAL_AGING, MODERN_LIQUIDS, MODERN_WOUNDS, Setti
 use crate::world::frame_facts::FrameFacts;
 use crate::gpu::screen_pass::modern_level;
 
-/// Blood drying in projector tag bits 3..7 (the frame buffer blend keeps bits 0..3); `projector.wesl` reads the
-/// same.
+/// Blood drying in projector tag bits 3..7 (the blend keeps bits 0..3); must match `projector.wesl`.
 const DRY_SHIFT: u32 = 3;
 const DRY_STEPS: f32 = 15.0;
 const DRYING_SECONDS: f32 = 4.0;
-/// A projector (bit 31) aimed at actors (bit 19), with the wound bit 15: it also takes the bodies that refuse the
-/// game's projectors, and only the faces turned to the shot.
+/// Projector bit 31, actors bit 19, wound bit 15: also bodies refusing game projectors, front faces only.
 const WOUND_TAG: u32 = 1 << 31 | 1 << 19 | 1 << 15;
 const SPLAT_BLEND: u32 = 0x7 | 0x300 | 0x3fe0_0000;
 const WOUNDS_PER_BODY: usize = 8;
@@ -39,8 +37,7 @@ fn dryness(age: f32) -> f32 {
     1.0 - (-age.max(0.0) / DRYING_SECONDS).exp()
 }
 
-// Fading in projector tag bits 10..15 (material blend keeps 8..10, bit 15 marks a wound); the shader reads the
-// same.
+// Fading in projector tag bits 10..15 (blend keeps 8..10, bit 15 marks a wound); must match the shader.
 const FADE_SHIFT: u32 = 10;
 const FADE_STEPS: f32 = 31.0;
 

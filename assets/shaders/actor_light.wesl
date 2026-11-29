@@ -204,7 +204,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             }
         }
         light += dynamic_light(in.world_position, normal, ranges);
-        // Retail: the driver clamps the lit colour to 1, then the texture stage doubles it in display space.
         let factor = to_linear(2.0 * clamp(light, vec3(0.0), vec3(1.0)));
         lit = base.rgb * factor + 2.0 * shine;
         if (*shading).layers.blend.x != 0.0 {

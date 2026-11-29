@@ -10,7 +10,6 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use crate::world::components::SceneView;
 use p2_host::settings::{MODERN_PHOTO_BLUR, MODERN_PHOTO_FOCUS, Settings};
 
-/// In Unreal units, at focus level 0; each four levels double it.
 const NEAREST_FOCUS: f32 = 32.0;
 const UNITS_PER_METER: f32 = 50.0;
 const F_STOPS_AT_ONE: f32 = 22.0;

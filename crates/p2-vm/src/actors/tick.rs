@@ -13,7 +13,6 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// In retail's order: animation, `Tick` event, state code, timer and `LifeSpan`, physics.
     pub fn tick_actor(&mut self, actor: ObjectId, delta: f32) -> Result<(), Error> {
         if self.store.is_deleted(actor) {
             return Ok(());

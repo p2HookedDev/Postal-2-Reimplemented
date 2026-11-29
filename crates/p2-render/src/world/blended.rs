@@ -57,8 +57,6 @@ impl MaterialExtension for SkyStandard {
 
 pub type TerrainLayerMaterial = ExtendedMaterial<StandardMaterial, TerrainLayer>;
 
-/// Vertex colour is baked light (0..1), applied as min(texture × 2 × light, 1).
-/// Alpha map bindings 109/110; index entries 107/108 are unused.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 #[data(100, ShaderLayers, binding_array(107))]
 #[bindless(index_table(range(100..111), binding(108)))]

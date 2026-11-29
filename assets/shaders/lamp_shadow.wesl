@@ -24,7 +24,7 @@ fn no_lamps() -> LampLight {
     return LampLight(vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec4(-1.0, 0.0, 0.0, 0.0), 1.0, vec3(0.0));
 }
 
-// The atlas side in units, and the guard band around a face in texels. Matches `lamps/atlas.rs`.
+// Constants here mirror `lamps.rs`, the files under `lamps/` and `material_class.rs`.
 const ATLAS_UNITS: f32 = 128.0;
 const ATLAS_GUARD: f32 = 3.0;
 const ATLAS_UNMAPPED: u32 = 7u;
@@ -34,26 +34,21 @@ const LAMP_FADE_FROM: f32 = 21.0;
 const LAMP_FADE_TO: f32 = 30.0;
 const LAMP_SMALLEST: f32 = 0.01;
 const LAMP_SOURCE_SHARE: f32 = 0.08;
-// The lamp size level sits above the modern flag's effect bits. Matches `material_class.rs`.
 const LAMP_SIZE_SHIFT: u32 = 7u;
 const LAMP_SIZE_TOP: f32 = 10.0;
 const BOOK_SIZE_TEXEL: u32 = 6u;
-// Set above the tile in a lamp's colour texel when its size texel holds a size of its own. Matches `lamps.rs`.
 const BOOK_SIZED: u32 = 1048576u;
-// The lamp book rides in the material's anisotropy texture: header, seven texels a lamp, a texel a cell, then lamp lists four a texel. Matches `lamps/cells.rs`.
+// The lamp book: a header, seven texels a lamp, a texel a cell, then lamp lists four a texel.
 const BOOK_WIDTH: u32 = 2048u;
 const BOOK_HEADER: u32 = 3u;
 const BOOK_RECORD: u32 = 7u;
 // The rows the book ends with, counted back from its end: the movers' tile grid, their tiles' row, the capsules'
 // fine and coarse rows. Matches `lamps/cells.rs`.
 const TILE_GRID_FROM_END: u32 = 20u;
-// The decal tile lists (`decal_bins.wesl`) take the rows before the movers' ones.
 const DECAL_BINS_FROM_END: u32 = 277u;
 const TILES_FROM_END: u32 = 3u;
 const CAPSULES_FROM_END: u32 = 2u;
-// A detail face's corner is counted in these texels. Matches `lamps/faces.rs`.
 const DETAIL_UNIT: f32 = 64.0;
-// A texel holds a distance in a 16 bit float: its steps are this share of the distance at most.
 const DEPTH_STEP: f32 = 0.001;
 
 struct Book {
@@ -222,11 +217,9 @@ fn detail_face(book: Book, record: u32, face: u32) -> vec3<f32> {
     return vec3(vec2(f32(at & 255u), f32((at >> 8u) & 255u)) * DETAIL_UNIT, DETAIL_UNIT * f32(1u << (at >> 16u)));
 }
 
-// Each mover tile is two texels: axis and half-angle tangent, then corner, side and fade. Matches `lamps/movers.rs`.
 const TILE_GRID_SIDE: u32 = 128u;
 const TILE_NAMES_FROM: u32 = 8193u;
 const TEST_ALL: f32 = -1.0;
-// How much wider than its tangent a tile reaches. Matches `lamps/tile_grid.rs`.
 const REACH_WIDENING: f32 = 1.4143;
 
 fn tile_column(book: Book, position: vec3<f32>) -> vec2<f32> {
@@ -404,7 +397,6 @@ fn lamp_movers(book: Book, lamp: LampAt, position: vec3<f32>, ground: vec3<f32>,
     return mover_shadow(book, held, *column, position, ground, lamp.position, lamp.radius, lamp.distance_to, tilt, side, lookup);
 }
 
-// A header row (1 and the view matrix), then from `SCREEN_SUN_FROM` a texel per `SCREEN_SUN_PIXELS` pixel rows. Matches `lamps/shadow_mask.rs`.
 const SCREEN_SUN_FROM: u32 = 1u;
 const SCREEN_SUN_PIXELS: u32 = 4u;
 
@@ -432,7 +424,6 @@ fn screen_sun(in: VertexOutput, frag: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(vec3(held, held >> 8u, held >> 16u) & vec3(255u)) / 255.0;
 }
 
-// Visibility rides in the material's specular texture, a lamp a channel, a guard texel each side. Matches `lamps/visibility.rs`.
 @if(CACHED_LAMPS)
 const CACHED_PATCH: f32 = 16.0;
 @if(CACHED_LAMPS)
@@ -441,7 +432,6 @@ const CACHED_BLOCK: f32 = 18.0;
 const CACHED_GROUP: u32 = 4u;
 @if(CACHED_LAMPS)
 const VISIBLE_LEAST: f32 = 0.004;
-// The sky texture holds one block a patch, this many a row in patch order. Matches `lamps/sky.rs`.
 @if(CACHED_LAMPS)
 const SKY_BLOCKS_A_ROW: u32 = 227u;
 
@@ -632,8 +622,7 @@ fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: 
         let a = saturate(rough * rough + source / (2.0 * lamp.distance_to));
         add_lamp(&sum, lamp.shown, lamp.look.rgb, lamp.x2, lamp.cone, shadow, lamp.facing, lamp.to_lamp, normal, eye, gloss && lamp.share >= LAMP_GLOSS_FROM, a);
     }
-    // A mover's shadow takes its lamp's share of the linear light and no more: summed in display light, one lamp of
-    // four alike in shadow would take 44 % of the light for its 25 %.
+    // A mover's shadow takes its lamp's share of the linear light; in display light one of four lamps would take 44 %.
     sum.diffuse = unshaded * sqrt(reaching / max(given, vec3(1e-8)));
     sum.grounded = grounded(book, position, normal);
     read_probes(in, position, normal, &sum, lookup.offset);

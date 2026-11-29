@@ -64,8 +64,7 @@ impl<L: LoaderRef> Vm<L> {
         copy
     }
 
-    /// Written at `Object`'s own slots, the last of their name: a subclass may declare a `Name` of its own
-    /// (`ACTION_IfGameState`'s `String Name`, `DAY_A`), which a lookup by name finds first.
+    /// Written at `Object`'s own slots: a subclass may declare its own `Name`, which a lookup by name finds first.
     fn set_header(&mut self, id: ObjectId, class: ClassId) {
         if self.store.class(class).is_actor() {
             self.store.actor_ids.insert(id);

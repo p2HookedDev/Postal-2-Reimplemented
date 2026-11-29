@@ -26,8 +26,7 @@ const MAX_TICK: f32 = 0.4;
 pub(crate) struct DynamicActors {
     ids: Vec<ObjectId>,
     unsorted: Vec<ObjectId>,
-    /// Everything [`Vm::destroy`]'s walk needs besides `ids`; `None` until the first destroy and after a level or
-    /// save loads. `Owner` and `Touching` are `const` in script (unverified), so only natives write them.
+    /// `Owner` and `Touching` are `const` in script (unverified), so only natives write them.
     linked_statics: Option<std::collections::BTreeSet<ObjectId>>,
 }
 
@@ -97,7 +96,6 @@ impl<L: LoaderRef> Vm<L> {
     }
 }
 
-/// Both strictly less, compared squared, height first, as retail.
 pub(crate) fn cylinders_meet(here: Vector, there: Vector, radii: f32, heights: f32) -> bool {
     let (dx, dy, dz) = (here[0] - there[0], here[1] - there[1], here[2] - there[2]);
     dz * dz < heights * heights && dy * dy + dx * dx < radii * radii

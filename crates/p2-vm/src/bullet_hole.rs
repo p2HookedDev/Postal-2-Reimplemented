@@ -1,5 +1,4 @@
-//! Bullet holes on doors and Karma props are our addition: retail ammo spawns its hit pack, and with it the hole,
-//! only on static hits.
+//! Bullet holes on doors and Karma props are our addition: retail makes them only on static hits.
 
 use p2_script::Expr;
 

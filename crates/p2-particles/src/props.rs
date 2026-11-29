@@ -22,7 +22,7 @@ mod lookup;
 #[cfg(test)]
 mod tests;
 
-/// Structs are positional in declaration order; note `Color` is (B, G, R, A).
+/// Structs are positional in declaration order; `Color` is (B, G, R, A).
 #[derive(Debug, Clone, PartialEq)]
 pub enum PropertyValue {
     Bool(bool),

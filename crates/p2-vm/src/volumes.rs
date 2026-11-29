@@ -269,7 +269,6 @@ impl<L: LoaderRef> Vm<L> {
     }
 }
 
-/// As retail: strictly higher priority, `inside` tested only then. `priority` `None`: not a candidate.
 fn highest_priority<C, T: Copy>(
     context: &mut C,
     default: (T, i32),

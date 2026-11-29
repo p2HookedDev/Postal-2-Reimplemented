@@ -159,7 +159,6 @@ pub const OVERLAY_KEY: KeyCode = KeyCode::F10;
 
 pub fn log_plugin() -> bevy::log::LogPlugin {
     let log = bevy::log::LogPlugin { custom_layer: capture_layer, fmt_layer: console_layer, ..Default::default() };
-    // wgpu's scopes are spans at its info level, which the default filter keeps out; wgpu_core logs nothing there.
     #[cfg(feature = "profile")]
     let log = bevy::log::LogPlugin { filter: format!("{}wgpu_core=info", bevy::log::DEFAULT_FILTER), ..log };
     log
@@ -182,8 +181,6 @@ pub fn capture_layer(app: &mut App) -> Option<BoxedLayer> {
     Some(Box::new(Capture(log).and_then(SpanTiming(spans))))
 }
 
-/// The terminal gets warnings and errors only: every line is in `diagnostics.txt`, and a line written to a
-/// Windows console costs the logging thread a fraction of a millisecond, so a burst of lines would hitch.
 pub fn console_layer(_: &mut App) -> Option<bevy::log::BoxedFmtLayer> {
     use bevy::log::tracing_subscriber::{filter::LevelFilter, fmt};
     Some(Box::new(fmt::Layer::default().with_writer(std::io::stderr).with_filter(LevelFilter::WARN)))

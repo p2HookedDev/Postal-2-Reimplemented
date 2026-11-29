@@ -7,8 +7,6 @@ use p2_physics::Shape;
 const ME_TO_UNREAL: f32 = p2_physics::UNITS_PER_METER;
 const CYLINDER_SIDES: usize = 12;
 
-/// Boxes and cylinders become hulls so any scale stays exact; spheres take the largest scale.
-/// Cylinders are 12-sided along the element's Z (unverified).
 pub(crate) fn mesh_shapes(props: Option<&KMeshProps>, bounds: (p2_math::Vector, p2_math::Vector), scale: p2_math::Vector, pre_pivot: p2_math::Vector) -> Vec<Shape> {
     let place = |p: p2_math::Vector| [0, 1, 2].map(|i| (p[i] - pre_pivot[i]) * scale[i]);
     let (min, max) = bounds;

@@ -162,7 +162,6 @@ fn wildcard(pattern: &str, name: &str) -> bool {
     go(&p, &n)
 }
 
-/// Retail's curve evaluation (unverified).
 fn eval_curve(points: &[(f32, f32)], x: f32) -> f32 {
     match points {
         [] => 0.0,
@@ -207,7 +206,6 @@ fn data_read_path(data_dir: Option<&Path>, path: &str) -> Option<PathBuf> {
     data_path(data_dir, path).filter(|path| path.exists())
 }
 
-/// `GameInfo.ParseKillMessage` (unverified): `%k` is the killer, `%o` the victim.
 fn parse_kill_message(killer: &str, victim: &str, message: &str) -> String {
     message.replace("%k", killer).replace("%o", victim)
 }
@@ -291,7 +289,6 @@ impl<L: LoaderRef> Vm<L> {
             }
             Native::GetAddressURL | Native::GetNetworkNumber => Value::Str(String::new().into()),
             Native::GetPlayerNetworkAddress => Value::Str("127.0.0.1".into()),
-            // The default URL's options come from `[URL]` (unverified).
             Native::GetDefaultURL => Value::Str(self.config_value("URL", &text_arg(args, 0)).unwrap_or_default().into()),
             Native::UpdateURL => {
                 if args.get(2).is_some_and(truthy) {
@@ -314,7 +311,6 @@ impl<L: LoaderRef> Vm<L> {
             }
             Native::ParseKillMessage => Value::Str(parse_kill_message(&text_arg(args, 0), &text_arg(args, 1), &text_arg(args, 2)).into()),
             Native::DeleteSave => Value::Bool(self.delete_save(args.first().map_or(0, int))),
-            // Retail's `LaunchDLC` answers false without a local client, taking `MenuDLCLaunch`'s failure path.
             Native::IsSteamDeck | Native::IsWorkshopBuild | Native::SteamGetAchievement | Native::LaunchDLC => Value::Bool(false),
             Native::SteamGetStatFloat => Value::Float(0.0),
             Native::SteamGetStatInt => Value::Int(0),
@@ -358,7 +354,6 @@ impl<L: LoaderRef> Vm<L> {
         self.config_value("Engine.Engine", "Language").filter(|l| !l.is_empty()).unwrap_or_else(|| "int".to_owned())
     }
 
-    /// A missing entry gives the engine's error text `<?language?Package.Section.Key?>` (unverified).
     fn localize(&self, section: &str, key: &str, package: &str) -> String {
         let language = self.language();
         if let Some(dir) = self.system_dir() {
@@ -394,7 +389,6 @@ impl<L: LoaderRef> Vm<L> {
         stems
     }
 
-    /// `GetMapName(Prefix, MapName, Dir)`; the meaning of the arguments is (unverified).
     fn get_map_name(&self, prefix: &str, map_name: &str, dir: i32) -> String {
         let maps: Vec<String> = self.map_stems().into_iter().filter(|m| m.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix))).collect();
         let current = map_name.rsplit_once('.').map_or(map_name, |(stem, _)| stem);
@@ -450,8 +444,6 @@ impl<L: LoaderRef> Vm<L> {
         ids.iter().rposition(|entry| matches!(entry, Value::Name(entry) if self.store.name(*entry).eq_ignore_ascii_case(name))).map_or(-1, |at| at as i32)
     }
 
-    /// Retail reaches this from its audio layer; the VM's sound sites stand in for that,
-    /// so which manager and any check of its own are (unverified).
     pub(crate) fn subtitle_insert_sound(&mut self, actor: Option<ObjectId>, sound: &str) {
         let Some(manager) = self.subtitle_manager() else { return };
         let now = self.subtitle_time();

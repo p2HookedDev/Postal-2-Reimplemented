@@ -92,7 +92,6 @@ impl SRand {
         f32::from_bits(0x3f80_0000 | (self.0 & 0x007f_ffff)) - 1.0
     }
 
-    /// `max + (min - max) * r`, kept in x87 precision for the caller (modelled as `f64`).
     fn range(&mut self, [min, max]: [f32; 2]) -> f64 {
         let r = self.next();
         (f64::from(min) - f64::from(max)) * f64::from(r) + f64::from(max)

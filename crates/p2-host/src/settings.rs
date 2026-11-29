@@ -137,7 +137,6 @@ pub const MODERN_GRAPHICS: &str = "ini:Engine.Engine.RenderDevice ModernGraphics
 pub const MODERN_PRESET: &str = "ini:Engine.Engine.RenderDevice ModernPreset";
 pub const MODERN_SHADOWS: &str = "ini:Engine.Engine.RenderDevice ModernSunShadows";
 pub const MODERN_SHADOW_DISTANCE: &str = "ini:Engine.Engine.RenderDevice ModernShadowDistance";
-/// 0 sharp, 1 soft, 2 softer, 3 contact hardening.
 pub const MODERN_SHADOW_FILTER: &str = "ini:Engine.Engine.RenderDevice ModernShadowFilter";
 pub const MODERN_LAMP_SHADOWS: &str = "ini:Engine.Engine.RenderDevice ModernLampShadows";
 pub const MODERN_CONTACT_SHADOWS: &str = "ini:Engine.Engine.RenderDevice ModernContactShadows";
@@ -239,7 +238,6 @@ const LEVELS: [(&str, u8, u8); 53] = [
     (MODERN_FOOT_PLACEMENT, 1, 1),
     (MODERN_HIT_REACTIONS, 5, 10),
     (MODERN_LAMP_SIZE, 5, 10),
-    // Held at 0 until each looks right; a saved value above 0 reads as 0.
     (MODERN_TEMPORAL_AA, 0, 0),
     (MODERN_BOUNCE_LIGHT, 0, 0),
     (MODERN_LIQUID_FLOW, 1, 1),
@@ -307,7 +305,6 @@ impl Settings {
         self.number(DISPLAY_NUMBER, 0.0) as usize
     }
 
-    /// Modern screen passes read single-sample depth and normals, so they draw without MSAA.
     pub fn msaa_samples(&self) -> u32 {
         if self.modern_graphics() {
             return 1;

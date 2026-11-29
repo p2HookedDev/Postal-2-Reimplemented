@@ -48,8 +48,7 @@ fn refresh_samplers(world: &mut World, mut refresh: Local<Refresh>) {
     for (entity, lightmap) in refresh.lightmaps.drain(..) {
         if let Ok(mut entity) = world.get_entity_mut(entity) {
             entity.insert(lightmap);
-            // A light map coming back does not rebuild the mesh's pipeline, but a changed mesh does. Without this the mesh
-            // draws with the pipeline built while it had no light map, which the GPU refuses.
+            // A returning light map does not rebuild the pipeline but a changed mesh does; the GPU refuses the old one.
             if let Some(mut mesh) = entity.get_mut::<Mesh3d>() {
                 mesh.set_changed();
             }

@@ -23,8 +23,6 @@ pub struct Hit {
     pub normal: Vector,
 }
 
-/// At most one step per node, so a malformed tree whose children loop ends (`Model`'s fields are public;
-/// `Model::validate` checks ranges only).
 fn walk(model: &Model, point: Vector) -> impl Iterator<Item = (&BspNode, bool)> {
     let first = model.nodes.first().map(|n| (n, dot_plane(n.plane, point) >= 0.0));
     std::iter::successors(first, move |&(n, front)| {

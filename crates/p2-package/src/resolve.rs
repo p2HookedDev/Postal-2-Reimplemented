@@ -56,8 +56,7 @@ impl ExportsByName {
 pub fn map_file(path: &Path) -> std::io::Result<memmap2::Mmap> {
     let file = std::fs::File::open(path)?;
     #[expect(unsafe_code, reason = "package files memory-mapped")]
-    // SAFETY: the map is read-only and the engine never writes game files; another process rewriting or
-    // truncating one during play would fault, which we accept.
+    // SAFETY: the map is read-only; another process truncating the file during play would fault, which we accept.
     unsafe { memmap2::Mmap::map(&file) }
 }
 

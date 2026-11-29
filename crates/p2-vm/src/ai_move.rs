@@ -368,7 +368,6 @@ impl<L: LoaderRef> Vm<L> {
         Ok(fly)
     }
 
-    /// Cases between the two height thresholds (retail's slope test) count as not reached (unverified).
     pub(crate) fn reached_destination(&self, pawn: ObjectId, direction: Vector, goal: Option<ObjectId>) -> bool {
         let height = self.store.float_of(pawn, Prop::CollisionHeight);
         let radius = self.store.float_of(pawn, Prop::CollisionRadius);

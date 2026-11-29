@@ -186,7 +186,7 @@ impl Material for LiquidAirMaterial {
     }
 }
 
-/// What a vertex's `look` word says it draws; matches the `SHAPE_*` constants of `liquid_look.wesl`.
+/// Must match the `SHAPE_*` constants of `liquid_look.wesl`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
     Ribbon,
@@ -200,7 +200,7 @@ impl Shape {
     }
 }
 
-/// Vertex layout of `liquid_look.wesl`'s `AirIn`.
+/// Must match `AirIn` in `liquid_look.wesl`.
 #[derive(Default)]
 pub struct AirMesh {
     centers: Vec<[f32; 3]>,

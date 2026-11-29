@@ -135,8 +135,6 @@ impl<L: LoaderRef> Vm<L> {
         self.store.vector(actor, Prop::Velocity)
     }
 
-    /// Retail divides an emitter's step by `TimeDilation` when its `Owner` is a player (unverified),
-    /// so the player's own effects run in real time.
     pub fn particle_time_scale(&self, actor: ObjectId) -> f32 {
         let player_owned = self.store.object_of(actor, Prop::Owner).is_some_and(|owner| self.is_player(owner));
         let dilation = self.time_dilation();

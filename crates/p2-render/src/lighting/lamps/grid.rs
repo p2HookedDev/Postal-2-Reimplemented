@@ -3,7 +3,6 @@ use p2_assets::{ModelPolygon, poly_flags};
 use p2_bevy_assets::to_bevy;
 use rustc_hash::FxHashMap;
 
-/// World units per texel of the lamp visibility grid.
 pub const LAMP_TEXEL: f32 = 16.0;
 pub const PATCH_TEXELS: u32 = 16;
 
@@ -13,7 +12,6 @@ pub enum Sides {
     Two,
 }
 
-/// One coplanar BSP surface's chart, in Bevy space: grid texel (u, v) sits at `origin + (u * U + v * V) * LAMP_TEXEL`.
 #[derive(Clone, Debug)]
 pub struct ShadowSurface {
     pub origin: [f32; 3],

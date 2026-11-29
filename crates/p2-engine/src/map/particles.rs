@@ -277,9 +277,6 @@ impl Particles {
 
 fn emitter_turn(place: Option<(Vector, p2_math::Rotator)>, actor: &crate::play::ActorFrame, step: f32, shown: f32) -> Turn {
     let (location, rotation) = place.unwrap_or_default();
-    // Player-owned emitters ignore `TimeDilation`. One simulation tick per game tick, as in the engine;
-    // host frames without a new game frame (step 0) do not tick. A zero-time tick still runs the all-dead
-    // test, and an emitter dies on its second dead tick (`AutoDestroy`).
     Turn {
         owner: Owner { location, rotation, velocity: actor.velocity },
         place: place.map(|(location, _)| location),
@@ -347,8 +344,7 @@ fn update_particles(t: &mut ParticleParams) {
         p.peak = p.peak.max(live);
         sync_disabled(p, &actor.emitters_disabled);
         (p.fluid, p.burning) = (actor.fluid, actor.burning);
-        // Off screen longer than `SecondsBeforeInactive`, emitters pause. An emitter without particles counts
-        // as drawn, or it would never spawn; what retail does with an empty emitter's bounds is (unverified).
+        // An emitter without particles counts as drawn, or it would never spawn (retail's rule unverified).
         p.overlay = actor.attachment.as_ref().and_then(|attachment| overlay_slot(world, canvas, attachment.base));
         let turn = emitter_turn(world.place(p.actor), actor, step, shown);
         let (hidden, here) = (turn.hidden, turn.here);

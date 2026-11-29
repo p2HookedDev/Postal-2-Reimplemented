@@ -1,6 +1,3 @@
-//! `PHYS_RootMotion` never moves an actor by its root bone. Retail gives NaN at delta 0; we write 0.
-//! No script sets this mode; only maps or mods reach it (unverified).
-
 use crate::{LoaderRef, ObjectId, Prop, Vm};
 
 impl<L: LoaderRef> Vm<L> {

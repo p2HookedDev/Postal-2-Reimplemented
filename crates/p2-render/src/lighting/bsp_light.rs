@@ -23,7 +23,6 @@ pub(crate) enum BevyLight {
     Spot(SpotLight),
 }
 
-/// Colour in display space; intensity 4π undoes Bevy's lumens to candela.
 pub(crate) fn gpu_light(light: &MeshLight, level_brightness: f32) -> Option<BevyLight> {
     let [r, g, b] = light.color(level_brightness);
     let color = Color::LinearRgba(LinearRgba::rgb(r, g, b));
@@ -105,8 +104,7 @@ pub(crate) fn dynamic_lights(
 ) {
     let level_brightness = shown.lighting.as_ref().map_or(1.0, |environment| environment.level_brightness);
     let lights = frame.iter().enumerate().filter(|(_, light)| light.dynamic).filter_map(|(index, light)| Some((index, gpu_light(light, level_brightness)?)));
-    // Per kind: the query yields the entities archetype by archetype, not in the frame's order, so one cursor over
-    // all lights would pair a point light with a spot entity whenever the kinds interleave.
+    // Per kind: the query yields archetype by archetype, so one cursor would pair point lights with spot entities.
     let LightsByKind { points, spots } = &mut *by_kind;
     for (index, gpu) in lights {
         let list = if matches!(gpu, BevyLight::Point(_)) { &mut *points } else { &mut *spots };

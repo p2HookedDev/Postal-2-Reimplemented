@@ -102,8 +102,6 @@ impl<'a> Reader<'a> {
         Ok(if first & 0x80 != 0 { value.wrapping_neg() } else { value })
     }
 
-    /// `TArray` count: a compact index. Negative is invalid: retail would ask the allocator for a negative
-    /// size, so it never reads as empty.
     pub fn count(&mut self) -> Result<usize, Error> {
         let offset = self.pos;
         usize::try_from(self.compact()?).map_err(|_| Error::Invalid { what: "array count", offset })

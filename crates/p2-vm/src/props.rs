@@ -90,7 +90,6 @@ properties!(
     MyType, bOnFire, QuantityPerHit,
 );
 
-/// A write that changes one moves the object's `drawn` stamp; in debug builds the host's reads of any other property fail.
 pub(crate) const DRAWN: &[Prop] = &[
     Prop::Location, Prop::Rotation, Prop::DrawScale, Prop::DrawScale3D, Prop::PrePivot, Prop::Velocity, Prop::Owner,
     Prop::Controller, Prop::bIsPlayer, Prop::TimeDilation, Prop::bDeleteMe, Prop::bHidden, Prop::bOwnerNoSee,

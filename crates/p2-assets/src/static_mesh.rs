@@ -7,7 +7,6 @@ use crate::Error;
 use crate::read::{array, count, invalid, skip_array, skip_box, skip_lazy_array, skip_primitive, vec3};
 use crate::terrain::member;
 
-/// These properties are declared in C++, not in script, so no layout can be read from a package.
 static STATIC_MESH_LAYOUT: LazyLock<StructLayout> = LazyLock::new(|| {
     let field = |name: &str, ty| FieldLayout { name: Arc::from(name), array_dim: 1, flags: 0, ty };
     let material = StructLayout::new("StaticMeshMaterial".to_owned(), vec![field("Material", Type::Object), field("EnableCollision", Type::Bool)], 0, None);

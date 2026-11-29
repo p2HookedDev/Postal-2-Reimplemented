@@ -8,7 +8,7 @@ pub const CPF_NATIVE: u32 = 0x1000;
 pub const CPF_TRANSIENT: u32 = 0x2000;
 pub const CPF_CONFIG: u32 = 0x4000;
 pub const CPF_TRAVEL: u32 = 0x0001_0000;
-/// Loaded and saved in the section of the declaring class, not the object's class (unverified).
+/// Saved in the declaring class's section, not the object's class (unverified).
 pub const CPF_GLOBAL_CONFIG: u32 = 0x0004_0000;
 pub const CPF_COMMENT_STRING: u32 = 0x0200_0000;
 

@@ -16,7 +16,6 @@ const HALF_PI: f32 = 1.57079633;
 const SLICES: u32 = 2u;
 const STEPS: u32 = 6u;
 const SECTORS: f32 = 32.0;
-// Unreal units, tuned by eye (unverified): how far light bounces and how thick a surface is.
 const RADIUS: f32 = 192.0;
 const THICKNESS: f32 = 32.0;
 const MAX_REACH_PIXELS: f32 = 192.0;

@@ -55,9 +55,6 @@ pub(crate) fn projector_transform(projector: &ProjectorActor, texels: Vec2) -> T
 
 const DECAL_BACK_REACH: f32 = 2.0;
 
-/// In Bevy space. Splats spawn at the trace's hit, so the surface lies in the projector's plane; a box
-/// starting there would have the surface on its face, where Bevy's inside test is decided by float rounding
-/// pixel by pixel: grainy splats that come and go as the camera turns.
 pub fn projector_box(location: Vector, rotation: Rotator, side: f32, trace: f32) -> Transform {
     let axes = rotator_matrix(rotation);
     let (x, y, z) = (axes.x_axis.truncate(), axes.y_axis.truncate(), axes.z_axis.truncate());

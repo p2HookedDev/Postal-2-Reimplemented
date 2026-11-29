@@ -96,7 +96,6 @@ fn scalar_operator(native: Native, args: &[Value]) -> Option<Value> {
         Native::NotEqual_ObjectObject => Value::Bool(object_arg(args, 0) != object_arg(args, 1)),
         Native::EqualEqual_NameName => Value::Bool(name_arg(args, 0) == name_arg(args, 1)),
         Native::NotEqual_NameName => Value::Bool(name_arg(args, 0) != name_arg(args, 1)),
-        // Per byte member: sums and differences wrap; products truncate, out of range saturates (unverified).
         Native::Subtract_ColorColor => {
             let (a, c) = (color(0), color(1));
             colour([0, 1, 2, 3].map(|k| a[k].wrapping_sub(c[k])))

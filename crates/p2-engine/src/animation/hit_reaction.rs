@@ -179,8 +179,6 @@ fn kicks(world: &PlayWorld, item: &AnimatedMesh, bones: &[Mat4], hit: &PersonHit
         .collect()
 }
 
-/// From the hit bone up its parents with each one's share. A bone holding a foot (a leg, the pelvis) or hanging
-/// from the root is never turned: that would lift the planted feet and swing the whole body.
 fn bone_chain(parents: &[usize], feet: &[usize], mut bone: usize) -> Vec<(usize, f32)> {
     let mut chain = Vec::new();
     let mut share = 1.0;

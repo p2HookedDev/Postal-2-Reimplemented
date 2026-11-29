@@ -20,8 +20,6 @@ fn placed(position: vec3<f32>, uv: vec2<f32>) -> Output {
     var out: Output;
     out.clip = caster.clip_from_world * vec4(world.xyz, 1.0);
     out.unclipped_depth = out.clip.z;
-    // Without depth clip control, as Bevy's emulation: clamp what reaches the rasteriser, the fragment writes the
-    // true depth.
     @if(UNCLIPPED_DEPTH_ORTHO_EMULATION)
     out.clip.z = min(out.clip.z, 1.0);
     out.uv = uv;

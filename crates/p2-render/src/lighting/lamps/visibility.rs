@@ -30,11 +30,9 @@ const BLOCK_TILES: u32 = BLOCK_TEXELS.div_ceil(GROUP_SIDE);
 const MOST_GROUPS: u32 = 65535;
 const JOBS_A_FRAME: usize = 4096;
 const JOB_BYTES: u64 = size_of::<PatchJob>() as u64;
-// The header texel that holds where the surfaces and patches start, then 1 once every patch is cached.
 const READY_TEXEL: usize = 2;
 
-/// One patch's work for the visibility pass, laid out as the shader reads it (64 bytes). Block texel (i, j) is the
-/// point `origin + i * u + j * v`; `atlas` packs the block's x in the low 16 bits, y in the high.
+/// Laid out as the visibility shader reads it (64 bytes); `atlas` packs x in the low 16 bits, y in the high.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PatchJob {

@@ -23,7 +23,6 @@ const MAX_SPEED: f32 = 20.0 * p2_physics::UNITS_PER_METER;
 const CORPSE_FRICTION: f32 = 0.55;
 const CONE_SCALE: f32 = 1.3;
 const MAX_CONE: f32 = 1.55;
-/// A fixed twist held at exactly 0 fights the cone and makes limbs flip.
 const MIN_TWIST: f32 = 0.1;
 const AIR_THROW: Throw = Throw { per_damage: 5.0, ceiling: 700.0, lift: 0.6, tumble: true };
 const MELEE_THROW: Throw = Throw { per_damage: 10.0, ceiling: 550.0, lift: 0.25, tumble: false };
@@ -154,7 +153,6 @@ impl<L: LoaderRef> Vm<L> {
         (!scales.is_empty()).then(|| mesh.names.iter().map(|name| scales.iter().filter(|(n, _)| n == name).map(|(_, s)| s).product()).collect())
     }
 
-    /// Retail's frozen-ragdoll box is not modelled: a kept pose keeps the cylinder.
     pub(crate) fn ragdoll_box(&self, actor: ObjectId) -> Option<(Vector, Vector)> {
         self.karma.ragdolls.live.get(&actor)?.parts.bounds()
     }

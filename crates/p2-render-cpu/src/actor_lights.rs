@@ -34,8 +34,7 @@ pub fn leaves_ambient(model: &Model, leaves: &[usize], zone_ambients: &[[f32; 3]
 }
 
 pub fn relevant_lights<'a>(model: &Model, candidates: impl IntoIterator<Item = &'a MeshLight>, center: Vector, radius: f32, max: usize, walls: Walls) -> Vec<MeshLight> {
-    // A prop set into a wall has its centre in solid, where every trace starts blocked, so it keeps its lights.
-    // What the original game's trace answers from inside solid is (unverified).
+    // A prop centred in solid keeps its lights; what retail's trace answers from inside solid is (unverified).
     let traced = walls == Walls::Checked && p2_collision::point_leaf(model, center).is_some();
     let mut keyed: Vec<(f32, MeshLight)> = candidates
         .into_iter()

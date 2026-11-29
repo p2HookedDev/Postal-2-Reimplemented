@@ -56,8 +56,6 @@ const SKY_FLAT_MOST: f32 = 0.005;
 const SKY_SLOPED_LEAST: f32 = 0.02;
 const ROOFED_SKY: f32 = 0.1;
 
-// The sun's cascade overlap, which also tells it from the fills when it draws no shadow map. Matches
-// `modern.rs`.
 const SUN_OVERLAP: f32 = 0.1;
 
 const HELD_EDGE_LEAST_TEXELS: f32 = 2.75;

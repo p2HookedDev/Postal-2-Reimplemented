@@ -3,14 +3,12 @@ use rustc_hash::FxHashMap;
 
 use super::atlas::FACE_AXES;
 
-/// Texels. A square's corner is stored in these, 8 bits an axis. `lamp_shadow.wesl` holds the same number.
+/// Mirrors `lamp_shadow.wesl`; a square's corner is stored in these units, 8 bits an axis.
 pub(super) const DETAIL_UNIT: u32 = 64;
 const LEVELS: usize = 5;
 const ROOTS_ACROSS: u32 = 16;
 const ROOTS_DOWN: u32 = 4;
 
-/// Half the shadow's soft edge in world units (`SOFT_EDGE_UNITS` in `sun_shadow.wesl`): texels finer than this
-/// show nothing more.
 pub(super) const FINEST_TEXEL: f32 = 0.75;
 
 const FACE_REACH: f32 = 0.955_316_6;

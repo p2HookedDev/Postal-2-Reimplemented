@@ -129,7 +129,6 @@ pub(crate) fn sprite_record(sprite: &SpriteParticle, grid_at: Vec3) -> [u32; REC
     record
 }
 
-/// In display light, as `particle.wesl` adds it.
 pub(crate) fn emitter_light(zone_ambient: Vec3, lamps: Vec3) -> Vec3 {
     zone_ambient + lamps_shown(lamps)
 }
@@ -199,7 +198,6 @@ mod tests {
         if x <= 0.003_130_8 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
     }
 
-    /// `s` and `d` in display space; the framebuffer blends in linear light.
     fn drawn(style: DrawStyle, s: f32, a: f32, d: f32) -> f32 {
         let (b, dl) = (to_linear(0.25), to_linear(d));
         let over = |source: f32, keep: f32| (to_linear(source + 0.25 * keep) - b * keep).max(0.0);

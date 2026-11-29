@@ -166,7 +166,6 @@ fn scene_fog_color() -> vec3<f32> {
 }
 
 const PUFF_SUN: f32 = 0.5;
-// Matches `particle_material.rs` `LIT_LYING`.
 const LIT_LYING: u32 = 2u;
 const LIGHT_LIMIT: f32 = 2.0;
 

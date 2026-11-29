@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use p2_math::{Rotator, Vector};
 use p2_script::flags::CPF_OUT_PARM;
@@ -70,6 +70,20 @@ struct Site {
     operator: bool,
     logical: bool,
     script: bool,
+    resolved: OnceLock<Arc<Function>>,
+}
+
+impl Site {
+    fn target<L: LoaderRef>(&self, vm: &Vm<L>, frame: &Frame) -> Option<&Arc<Function>> {
+        if let Some(function) = self.resolved.get() {
+            return Some(function);
+        }
+        if !matches!(self.callee, Callee::Native(_) | Callee::Final(_)) {
+            return None;
+        }
+        let function = vm.script.lookups.function_table.get(usize::try_from(linked(frame, self.link)?).ok()?)?;
+        Some(self.resolved.get_or_init(|| Arc::clone(function)))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -406,21 +420,22 @@ impl<L: LoaderRef> Code<L> {
                 place: (script && is_place(arg)).then(|| self.place(arg)),
             })
             .collect();
-        let site = Site { callee, link, args: args_compiled, whole: whole.clone(), operator, logical, script };
+        let site = Site {
+            callee,
+            link,
+            args: args_compiled,
+            whole: whole.clone(),
+            operator,
+            logical,
+            script,
+            resolved: OnceLock::new(),
+        };
         expr_fn(move |code, vm, frame, context| code.run_call(&site, vm, frame, context))
     }
 
     fn run_call(&self, site: &Site, vm: &mut Vm<L>, frame: &mut Frame, context: Option<ObjectId>) -> Result<Value, Error> {
-        if site.logical
-            && let Some(op) = vm.logical_op(frame, site.link)
-        {
-            return self.run_logical(site, op, vm, frame, context);
-        }
-        if site.operator
-            && let Some((op, first_out)) = vm.direct_op(frame, site.link, site.args.len())
-        {
-            vm.context_class(context)?;
-            return self.run_in_place(site, op, first_out, vm, frame);
+        if let Some(function) = site.target(vm, frame) {
+            return self.run_direct(site, function, vm, frame, context);
         }
         if !site.script {
             return vm.eval(frame, &site.whole, context);
@@ -430,11 +445,45 @@ impl<L: LoaderRef> Code<L> {
         }
         let class = vm.context_class(context)?.unwrap_or(frame.class);
         let function = vm.call_target(frame, site.callee, context, class, site.link)?;
+        self.invoke(site, &function, vm, frame, context, class)
+    }
+
+    fn run_direct(&self, site: &Site, function: &Arc<Function>, vm: &mut Vm<L>, frame: &mut Frame, context: Option<ObjectId>) -> Result<Value, Error> {
+        if vm.in_place_ok() {
+            if site.logical
+                && let Some(op) = function.native_id.filter(|_| function.is_logical())
+            {
+                return self.run_logical(site, op, vm, frame, context);
+            }
+            if site.operator
+                && let Some(op) = function.fast
+                && function.params.len() == site.args.len()
+            {
+                vm.context_class(context)?;
+                return self.run_in_place(site, op, first_is_out(function), vm, frame);
+            }
+        }
+        if !site.script {
+            return vm.eval(frame, &site.whole, context);
+        }
+        let class = vm.context_class(context)?.unwrap_or(frame.class);
+        self.invoke(site, function, vm, frame, context, class)
+    }
+
+    fn invoke(
+        &self,
+        site: &Site,
+        function: &Arc<Function>,
+        vm: &mut Vm<L>,
+        frame: &mut Frame,
+        context: Option<ObjectId>,
+        class: ClassId,
+    ) -> Result<Value, Error> {
         let value = if function.is_native() {
-            self.call_native(site, &function, vm, frame, context, class)?
+            self.call_native(site, function, vm, frame, context, class)?
         } else {
             let this = frame.this;
-            vm.call_script(frame, &function, context, class, site.args.len(), |vm, frame, position, out| {
+            vm.call_script(frame, function, context, class, site.args.len(), |vm, frame, position, out| {
                 self.arg(&site.args[position], vm, frame, this, out)
             })?
         };
@@ -494,7 +543,7 @@ impl<L: LoaderRef> Code<L> {
         }
         let this = frame.this;
         let mut values = vm.take_args();
-        let mut outs: Vec<(usize, Place)> = Vec::new();
+        let mut outs = vm.script.out_pool.pop().unwrap_or_default();
         for (position, (arg, &param)) in site.args.iter().zip(&function.params).enumerate() {
             let out = function.layout.properties[param].flags & CPF_OUT_PARM != 0;
             values.push(match (arg.value, arg.place) {
@@ -510,7 +559,7 @@ impl<L: LoaderRef> Code<L> {
                 (Some(value), _) => self.eval(value, vm, frame, this)?,
             });
         }
-        vm.run_native(frame, function, context, class, values, &outs)
+        vm.run_native(frame, function, context, class, values, outs)
     }
 
     fn arg(&self, arg: &Arg, vm: &mut Vm<L>, frame: &mut Frame, this: Option<ObjectId>, out: bool) -> Result<Option<(Value, Option<Place>)>, Error> {
@@ -534,23 +583,6 @@ impl<L: LoaderRef> Vm<L> {
             self.compiled.resize_with(index + 1, || None);
         }
         Arc::clone(self.compiled[index].get_or_insert_with(|| Arc::new(Code::of(&function.statements))))
-    }
-
-    fn direct_op(&self, frame: &Frame, link: Option<u32>, count: usize) -> Option<(Native, bool)> {
-        if !self.in_place_ok() {
-            return None;
-        }
-        let function = self.script.lookups.function_table.get(usize::try_from(linked(frame, link)?).ok()?)?;
-        let op = function.fast?;
-        (function.params.len() == count).then(|| (op, first_is_out(function)))
-    }
-
-    fn logical_op(&self, frame: &Frame, link: Option<u32>) -> Option<Native> {
-        if !self.in_place_ok() {
-            return None;
-        }
-        let function = self.script.lookups.function_table.get(usize::try_from(linked(frame, link)?).ok()?)?;
-        function.native_id.filter(|_| function.is_logical())
     }
 
     fn read_local(&self, frame: &Frame, index: usize) -> Value {

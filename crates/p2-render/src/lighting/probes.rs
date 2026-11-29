@@ -30,7 +30,7 @@ fn probe_grid(level: u8) -> Option<ProbeGrid> {
     }
 }
 
-/// `spacing` 0 while no bake is shown. The shaders learn it through the ambient light's alpha.
+/// `spacing` is 0 while no bake is shown; the shaders read it from the ambient light's alpha.
 #[derive(Resource, Default)]
 pub struct ProbeAtlas {
     image: Option<Handle<Image>>,

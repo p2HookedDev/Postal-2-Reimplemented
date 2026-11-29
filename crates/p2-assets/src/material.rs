@@ -41,7 +41,6 @@ impl OscillationType {
     }
 }
 
-/// `Shader.OutputBlending`, `OB_Normal` 0 .. `OB_Darken` 6; values past the enum act as `OB_Invisible`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OutputBlending {
     Normal,
@@ -67,8 +66,6 @@ impl OutputBlending {
     }
 }
 
-/// `FinalBlend.FrameBufferBlending`, `FB_Overwrite` 0 .. `FB_Invisible` 7; values past the enum act as
-/// `FB_Invisible`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameBufferBlending {
     Overwrite,
@@ -129,7 +126,6 @@ impl ColorOperation {
     }
 }
 
-/// `Combiner.AlphaOperation`; values past the enum act as [`AlphaOperation::Material2`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AlphaOperation {
     Mask,
@@ -252,8 +248,7 @@ pub struct RenderState {
     pub color_blend: bool,
     pub darken: bool,
     pub alpha_ref: Option<u8>,
-    /// The innermost `FinalBlend` of the chain: as in retail, each one met overwrites the frame buffer
-    /// state, so the last one met decides.
+    /// The innermost `FinalBlend`: as in retail, each one met overwrites the frame buffer state.
     pub final_blend: Option<FinalBlend>,
     pub uv_stream: Option<u8>,
     /// A `Shader` whose `SelfIllumination` has no mask is drawn alone, with no lighting (unverified).
@@ -285,8 +280,7 @@ pub struct CombineOps {
 }
 
 impl CombineOps {
-    /// One texel of `a` (Material1) combined with `b` (Material2); `mask` `None` uses `a`'s alpha.
-    /// Subtract is `b` − `a`; add-with-mask-modulation is `b` + mask alpha × `a` (unverified).
+    /// `mask` `None` uses `a`'s alpha; subtract is `b` − `a`, add-with-mask is `b` + mask alpha × `a` (unverified).
     pub fn texel(&self, a: [u8; 4], b: [u8; 4], mask: Option<[u8; 4]>) -> [u8; 4] {
         let f = |c: u8| f32::from(c) / 255.0;
         let mask_alpha = mask.map_or(a[3], |m| m[3]);
@@ -332,8 +326,7 @@ pub fn read_combiner<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src:
     })
 }
 
-/// The six `Faces` of the `Cubemap` `export` (0-based) of `src`: object references in its package (0: none), in
-/// the order the D3D driver uploads them, +X −X +Y −Y +Z −Z (unverified).
+/// The six `Faces` of a `Cubemap`: references (0: none) in D3D upload order +X −X +Y −Y +Z −Z (unverified).
 pub fn read_cubemap_faces<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src: Source<'a>, export: usize) -> Result<[i32; 6], Error> {
     let object = objects.read(src, export)?;
     Ok(std::array::from_fn(|face| match object.get("Faces", face as u32) {
