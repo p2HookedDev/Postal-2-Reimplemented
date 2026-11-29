@@ -89,6 +89,7 @@ properties!(
     Frequency, Phase, Strength,
     MyType, bOnFire, QuantityPerHit,
     cost, bEndPoint, MyMarker, markedItem, MaxDesireability,
+    bAvoidLedges, bStopAtLedges,
     bAdjustFromWalls, SerpentineDir, MyDoor, Follower, bNoJumpAdjust, JumpZ, reachFlags, MaxLandingVelocity, Start,
     MonitoredPawn, MonitorStartLoc, MonitorMaxDistSq, Stimulus, bPropagatesSound, bMuffledHearing, bAroundCornerHearing,
 );

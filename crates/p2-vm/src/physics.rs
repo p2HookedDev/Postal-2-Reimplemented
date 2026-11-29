@@ -146,6 +146,7 @@ pub(crate) struct SweepAgainst {
 
 impl SweepAgainst {
     pub(crate) const WORLD: Self = Self { world: true, actors: false, ignore_bases: false };
+    pub(crate) const ACTORS: Self = Self { world: false, actors: true, ignore_bases: false };
     pub(crate) const WORLD_AND_ACTORS: Self = Self { world: true, actors: true, ignore_bases: false };
 }
 

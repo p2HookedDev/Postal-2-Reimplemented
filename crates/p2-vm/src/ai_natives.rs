@@ -9,6 +9,8 @@ use crate::{Error, Kind, LoaderRef, ObjectId, Prop, Value, Vm};
 const VISIBILITY_SCALE: f32 = 1.0 / 128.0;
 const WALL_STEP_FACTOR: f32 = 1.5;
 const WALL_STEP_BASE: f32 = 16.0;
+const WALL_CHECK_SIDE: f32 = 1.4;
+const WALL_OUT: f32 = 14.0;
 const SLIDE_NORMAL_Z: f32 = 0.2;
 const SLIDE_UP: f32 = 0.5;
 const SLIDE_DOWN: f32 = -0.2;
@@ -136,15 +138,18 @@ impl<L: LoaderRef> Vm<L> {
         })
     }
 
-    /// Flying and swimming pawns take a three-dimensional adjust that is not modelled (unverified).
     pub(crate) fn pick_wall_adjust(&mut self, controller: ObjectId, hit_normal: Vector) -> Result<bool, Error> {
-        const CHECK_SIDE: f32 = 1.4;
-        const OUT: f32 = 14.0;
         const JUMP_HEIGHT: f32 = 96.0;
         let Some(pawn) = self.store.object_of(controller, Prop::Pawn) else { return Ok(false) };
         let physics = self.store.physics_of(pawn);
-        if matches!(physics, Some(EPhysics::Falling | EPhysics::Swimming | EPhysics::Flying)) {
-            return Ok(false);
+        match physics {
+            Some(EPhysics::Falling) => return Ok(false),
+            Some(EPhysics::Swimming | EPhysics::Flying) => {
+                let Some(adjust) = self.pick_3d_wall_adjust(controller, pawn) else { return Ok(false) };
+                self.set_adjust_location(controller, adjust);
+                return Ok(true);
+            }
+            _ => {}
         }
         let location = self.store.vector(pawn, Prop::Location);
         let (radius, height) = self.store.collision_size(pawn);
@@ -167,7 +172,7 @@ impl<L: LoaderRef> Vm<L> {
             step += radius;
         }
         let mut side = Vector::new(ahead.y, -ahead.x, 0.0);
-        let mut check = side * (CHECK_SIDE * radius);
+        let mut check = side * (WALL_CHECK_SIDE * radius);
         let one_side = blocker(self, view + check) != goal;
         if one_side {
             side *= -1.0;
@@ -176,7 +181,7 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(false);
             }
         }
-        let out = ahead * OUT;
+        let out = ahead * WALL_OUT;
         let extent = Vector::new(radius, radius, height);
         if physics == Some(EPhysics::Walking) && self.store.flag_of(pawn, Prop::bCanJump) {
             let rise = self.trace_world(location, location + Vector::new(0.0, 0.0, JUMP_HEIGHT), extent).map_or(1.0, |hit| hit.time);
@@ -205,9 +210,82 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(false);
             }
         }
-        self.set_vector(controller, Prop::AdjustLoc, location + side);
-        self.store.set(controller, Prop::bAdjusting, Value::Bool(true));
+        self.set_adjust_location(controller, location + side);
         Ok(true)
+    }
+
+    fn pick_3d_wall_adjust(&self, controller: ObjectId, pawn: ObjectId) -> Option<Vector> {
+        let location = self.store.vector(pawn, Prop::Location);
+        let (radius, height) = self.store.collision_size(pawn);
+        let view = location + Vector::new(0.0, 0.0, self.store.float_of(pawn, Prop::BaseEyeHeight));
+        let destination = self.store.vector(controller, Prop::Destination);
+        let to = destination - location;
+        let flat = Vector::new(to.x, to.y, 0.0);
+        let extent = Vector::new(radius, radius, height);
+        let goal = self.store.object_of(controller, Prop::MoveTarget).and_then(|t| self.level_geometry(t));
+        let blocker = |from: Vector| self.trace_world_actor(from, destination, Vector::ZERO).and_then(|(actor, _)| actor.or(self.level));
+        let clear = |step: Vector, probe: Vector| {
+            self.trace_world(location, location + step, extent).is_none() && self.trace_world(location + step, location + step + probe, extent).is_none()
+        };
+        let up = Vector::new(0.0, 0.0, height);
+        let mut tried_down = None;
+        if to.z < height {
+            let flat_squared = flat.dot(flat);
+            if flat_squared - radius * radius < 0.0 {
+                return None;
+            }
+            if flat_squared < 4.0 * height * height {
+                // Retail steps down when the destination is above, and up when it is below.
+                let down = location.z < destination.z;
+                tried_down = Some(down);
+                let vertical = if down { -up } else { up };
+                if clear(vertical, flat.safe_normal() * radius) {
+                    return Some(location + vertical);
+                }
+            }
+        }
+        let distance = flat.size();
+        if distance == 0.0 {
+            return None;
+        }
+        let ahead = flat * (1.0 / distance);
+        if to.z > 0.0 && blocker(view) != goal && self.trace_world(location, location + up * 2.0, extent).is_none() {
+            return Some(location + up);
+        }
+        let mut side = Vector::new(ahead.y, -ahead.x, 0.0);
+        let mut check = side * (WALL_CHECK_SIDE * radius);
+        let one_side = blocker(view + check) != goal;
+        if one_side {
+            side *= -1.0;
+            check *= -1.0;
+            if blocker(view + check) != goal {
+                return None;
+            }
+        }
+        let out = ahead * WALL_OUT;
+        side *= radius * WALL_STEP_FACTOR + WALL_STEP_BASE;
+        if clear(side, out) {
+            return Some(location + side);
+        }
+        if !one_side {
+            if self.trace_world(view - check, destination, Vector::ZERO).is_some() {
+                return None;
+            }
+            if clear(-side, out) {
+                return Some(location - side);
+            }
+        }
+        [(false, up), (true, -up)]
+            .into_iter()
+            .find(|&(down, vertical)| tried_down != Some(down) && clear(vertical, out))
+            .map(|(_, vertical)| location + vertical)
+    }
+
+    fn set_adjust_location(&mut self, controller: ObjectId, location: Vector) {
+        if self.store.is_a(controller, Kind::AIController) {
+            self.set_vector(controller, Prop::AdjustLoc, location);
+            self.store.set(controller, Prop::bAdjusting, Value::Bool(true));
+        }
     }
 
     fn find_path_toward_nearest(&mut self, controller: ObjectId, class: Option<crate::ClassId>) -> Result<Option<ObjectId>, Error> {

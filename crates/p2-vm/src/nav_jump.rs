@@ -24,7 +24,7 @@ impl<L: LoaderRef> Vm<L> {
         let mut at = from;
         self.test_move(pawn, &mut at, Vector::new(0.0, 0.0, JUMP_UP_HEIGHT));
         let walked;
-        (at, walked) = self.walk_move(pawn, at, step, WALK_MIN_MOVE);
+        (at, walked) = self.walk_move(pawn, at, step, WALK_MIN_MOVE, None);
         if matches!(walked, WalkMove::Stopped) {
             return (from, false);
         }
