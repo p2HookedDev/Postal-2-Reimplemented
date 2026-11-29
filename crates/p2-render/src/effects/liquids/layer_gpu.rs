@@ -2,7 +2,9 @@ use bevy::app::{App, Plugin};
 use bevy::asset::Handle;
 use bevy::ecs::prelude::{Commands, Res, ResMut, Resource};
 use bevy::ecs::schedule::IntoScheduleConfigs;
+use bevy::render::diagnostic::{DiagnosticsRecorder, RecordDiagnostics};
 use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::encase::internal::WriteInto;
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor, BufferId, BufferUsages, CachedComputePipelineId,
     ComputePassDescriptor, ComputePipelineDescriptor, PipelineCache, ShaderStages, ShaderType, StorageTextureAccess,
@@ -15,7 +17,7 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 
 use super::kicks::Kick;
-use super::layer::{FILM, LayerFrame, LayerSource, REACH_WORDS, SIDE, SLOT_SIDE, STEP, TEXEL, TEXELS, WALL};
+use super::layer::{ADDS, FILM, LayerFrame, LayerSlot, LayerSource, REACH_WORDS, SIDE, SLOT_SIDE, STEP, TEXEL, TEXELS, WALL};
 use crate::gpu::screen_pass::shader_bytes;
 use crate::gpu::shaders::{add_shaders};
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
@@ -82,6 +84,16 @@ struct LayerBuffers {
     current: usize,
     frames: u32,
     groups: Option<([BindGroup; 2], [BufferId; 5], TextureViewId)>,
+    sent: Sent,
+    ran_with: Option<(BufferId, TextureViewId)>,
+}
+
+#[derive(Default)]
+struct Sent {
+    slots: Vec<LayerSlot>,
+    active: Vec<u32>,
+    sources: Vec<LayerSource>,
+    kicks: Vec<Kick>,
 }
 
 #[derive(Resource, Default)]
@@ -135,14 +147,34 @@ fn new_buffers(device: &RenderDevice, capacity: u32, level: u32, frames: u32) ->
         current: 0,
         frames,
         groups: None,
+        sent: Sent::default(),
+        ran_with: None,
     }
 }
 
-fn fill(device: &RenderDevice, queue: &RenderQueue, buffer: &mut Buffer, label: &'static str, bytes: &[u8]) {
+fn fill<T: Clone + PartialEq>(device: &RenderDevice, queue: &RenderQueue, buffer: &mut Buffer, label: &'static str, sent: &mut Vec<T>, now: &[T])
+where
+    [T]: ShaderType + WriteInto,
+{
+    if now.is_empty() || sent.as_slice() == now {
+        return;
+    }
+    let bytes = shader_bytes(now);
     if bytes.len() as u64 > buffer.size() {
         *buffer = self::buffer(device, label, (bytes.len() as u64).next_power_of_two(), BufferUsages::STORAGE);
     }
-    queue.write_buffer(buffer, 0, bytes);
+    queue.write_buffer(buffer, 0, &bytes);
+    sent.clear();
+    sent.extend_from_slice(now);
+}
+
+fn settled(frame: &LayerFrame, sent: &Sent) -> bool {
+    frame.steps == 0
+        && frame.cleared.is_empty()
+        && frame.floors.is_empty()
+        && frame.sources.iter().all(|source| source.adds & ADDS == 0)
+        && frame.kicks.iter().all(|kick| kick.wave == 0)
+        && sent.active == frame.active
 }
 
 fn floor_bytes(floors: &[f32]) -> Vec<u8> {
@@ -160,6 +192,7 @@ fn step_layer(
     images: Res<RenderAssets<GpuImage>>,
     storage: Res<RenderAssets<GpuShaderBuffer>>,
     mut stage: ResMut<StageEncoder<Prepared>>,
+    recorder: Option<Res<DiagnosticsRecorder>>,
 ) {
     let Some(frame) = frame.filter(|frame| frame.capacity > 0 && !frame.active.is_empty()) else { return };
     if pipelines.entries.is_none() {
@@ -179,6 +212,15 @@ fn step_layer(
         Some(buffers) if buffers.capacity == frame.capacity && buffers.level == frame.level => buffers,
         stale => stale.insert(new_buffers(&device, frame.capacity, frame.level, frames)),
     };
+    buffers.frames = buffers.frames.wrapping_add(1);
+    let reach = frame.reach.and_then(|id| storage.get(id)).map_or_else(|| buffers.spare_reach.clone(), |gpu| gpu.buffer.clone());
+    let atlas = frame.atlas.and_then(|id| images.get(id));
+    let ran_with = atlas.map(|atlas| (reach.id(), atlas.texture_view.id()));
+    // The reach buffer stays uncleared so its readback keeps the last tag and the CPU takes nothing twice.
+    if ran_with.is_some() && buffers.ran_with == ran_with && settled(&frame, &buffers.sent) {
+        return;
+    }
+    buffers.ran_with = None;
     let encoder = stage.encoder(&device);
     if !frame.cleared.is_empty() {
         let walls = floor_bytes(&vec![WALL; TEXELS]);
@@ -194,25 +236,19 @@ fn step_layer(
     for (slot, floors) in &frame.floors {
         queue.write_buffer(&buffers.floors, u64::from(*slot) * TEXELS as u64 * FLOOR_BYTES, &floor_bytes(floors));
     }
-    buffers.frames = buffers.frames.wrapping_add(1);
     let step = LayerStep { seconds: STEP, film: FILM, drying: FILM / frame.film_life, pull: GRAVITY * TEXEL, damping: DAMPING, seed: buffers.frames, elapsed: frame.steps as f32 * STEP, pad: 0.0 };
     queue.write_buffer(&buffers.step, 0, &shader_bytes(&step));
-    fill(&device, &queue, &mut buffers.slots, "liquid slots", &shader_bytes(frame.slots.as_slice()));
-    fill(&device, &queue, &mut buffers.active, "liquid active", &shader_bytes(frame.active.as_slice()));
-    if !frame.sources.is_empty() {
-        fill(&device, &queue, &mut buffers.sources, "liquid sources", &shader_bytes(frame.sources.as_slice()));
-    }
-    if !frame.kicks.is_empty() {
-        fill(&device, &queue, &mut buffers.kicks, "liquid kicks", &shader_bytes(frame.kicks.as_slice()));
-    }
+    fill(&device, &queue, &mut buffers.slots, "liquid slots", &mut buffers.sent.slots, &frame.slots);
+    fill(&device, &queue, &mut buffers.active, "liquid active", &mut buffers.sent.active, &frame.active);
+    fill(&device, &queue, &mut buffers.sources, "liquid sources", &mut buffers.sent.sources, &frame.sources);
+    fill(&device, &queue, &mut buffers.kicks, "liquid kicks", &mut buffers.sent.kicks, &frame.kicks);
     let ready = pipelines.entries.and_then(|entries| {
         let [hold, pipes, level, publish, kick, emit] = entries.map(|id| cache.get_compute_pipeline(id));
         Some([hold?, pipes?, level?, publish?, kick?, emit?])
     });
-    let (Some(atlas), Some([hold, pipes, level, publish, kick, emit])) = (frame.atlas.and_then(|id| images.get(id)), ready) else {
+    let (Some(atlas), Some([hold, pipes, level, publish, kick, emit])) = (atlas, ready) else {
         return;
     };
-    let reach = frame.reach.and_then(|id| storage.get(id)).map_or_else(|| buffers.spare_reach.clone(), |gpu| gpu.buffer.clone());
     let made_with = [buffers.slots.id(), buffers.active.id(), buffers.sources.id(), reach.id(), buffers.kicks.id()];
     if buffers.groups.as_ref().is_none_or(|(_, with, view)| *with != made_with || *view != atlas.texture_view.id()) {
         let layout = cache.get_bind_group_layout(&pipelines.layout);
@@ -241,6 +277,8 @@ fn step_layer(
     let Some((groups, ..)) = &buffers.groups else { return };
     let tiles = frame.active.len() as u32;
     let (texels, apron) = (SIDE.div_ceil(WORKGROUP), SLOT_SIDE.div_ceil(WORKGROUP));
+    let recorder = recorder.as_deref();
+    let span = recorder.time_span(encoder, "liquid_layer");
     encoder.clear_buffer(&reach, 0, None);
     let mut current = buffers.current;
     {
@@ -269,7 +307,9 @@ fn step_layer(
         pass.set_pipeline(publish);
         pass.dispatch_workgroups(apron, apron, tiles);
     }
+    span.end(encoder);
     buffers.current = current;
+    buffers.ran_with = ran_with;
 }
 
 #[cfg(test)]

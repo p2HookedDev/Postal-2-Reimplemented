@@ -521,6 +521,88 @@ mod monday {
         Some(())
     }
 
+    fn main_thread_costs(app: &mut App, changes: &[(&str, &str)], frames: u32) -> (f64, Vec<(&'static str, f64)>) {
+        app.insert_resource(player_settings(changes).expect("the settings file"));
+        for _ in 0..30 {
+            app.update();
+        }
+        let before = app.world().resource::<p2_host::frame_times::FrameTimes>().totals.clone();
+        let start = std::time::Instant::now();
+        for _ in 0..frames {
+            app.update();
+        }
+        let frame = start.elapsed().as_secs_f64() * 1000.0 / f64::from(frames);
+        let after = &app.world().resource::<p2_host::frame_times::FrameTimes>().totals;
+        let mut spans: Vec<(&'static str, f64)> = after.iter().map(|(&name, &total)| (name, (total - before.get(name).copied().unwrap_or_default()).as_secs_f64() * 1000.0 / f64::from(frames))).filter(|&(_, ms)| ms >= 0.005).collect();
+        spans.sort_by(|a, b| b.1.total_cmp(&a.1));
+        (frame, spans)
+    }
+
+    pub fn fight_liquids_cost() -> Option<()> {
+        let (mut app, _, _) = fight_scene(UVec2::new(3840, 2160), false)?;
+        let show = |spans: &[(&str, f64)]| spans.iter().map(|(name, ms)| format!("{name} {ms:.3}")).collect::<Vec<_>>().join(", ");
+        let (on, on_spans) = main_thread_costs(&mut app, &[], 120);
+        let mut gpu: Vec<_> = pass_costs(&mut app, 10, 60).into_iter().collect();
+        gpu.sort_by(|a, b| b.1.total_cmp(&a.1));
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 120.0)));
+        let fast = pass_costs(&mut app, 10, 120);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)));
+        eprintln!("LIQUIDS at 120 frames a game second: liquid_layer {:.3} ms a frame, opaque {:.3}", fast.get("liquid_layer").copied().unwrap_or(0.0), fast.get("main_opaque_pass_3d").copied().unwrap_or(0.0));
+        let (off, off_spans) = main_thread_costs(&mut app, &[("ModernLiquids", "0")], 120);
+        let mut gpu_off: Vec<_> = pass_costs(&mut app, 10, 60).into_iter().collect();
+        gpu_off.sort_by(|a, b| b.1.total_cmp(&a.1));
+        eprintln!("LIQUIDS frame as set {on:.2} ms, liquids off {off:.2} ms, difference {:+.2} ms", on - off);
+        eprintln!("LIQUIDS main thread as set: {}", show(&on_spans));
+        eprintln!("LIQUIDS main thread off: {}", show(&off_spans));
+        eprintln!("LIQUIDS GPU as set, {:.2} ms in all: {}", gpu.iter().map(|(_, ms)| ms).sum::<f64>(), gpu.iter().map(|(name, ms)| format!("{name} {ms:.3}")).collect::<Vec<_>>().join(", "));
+        eprintln!("LIQUIDS GPU off, {:.2} ms in all: {}", gpu_off.iter().map(|(_, ms)| ms).sum::<f64>(), gpu_off.iter().map(|(name, ms)| format!("{name} {ms:.3}")).collect::<Vec<_>>().join(", "));
+        Some(())
+    }
+
+    fn swap_shader(app: &mut App, path: &str, text: &str) {
+        use bevy::shader::{Shader, Source};
+        let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
+        let id = shaders.iter().find(|(_, shader)| shader.path == path).map(|(id, _)| id).expect("the shader");
+        shaders.get_mut(id).expect("the shader").source = Source::Wesl(text.to_owned().into());
+        let compiling = |app: &App| {
+            app.get_sub_app(bevy::render::RenderApp)
+                .is_some_and(|render| render.world().resource::<bevy::render::render_resource::PipelineCache>().waiting_pipelines().next().is_some())
+        };
+        app.update();
+        for _ in 0..6000 {
+            app.update();
+            if !compiling(app) {
+                return;
+            }
+        }
+        panic!("{path} never compiled");
+    }
+
+    pub fn fight_projector_ab() -> Option<()> {
+        let before = std::fs::read_to_string(std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("projector.before.wesl")).ok()?;
+        let now = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/shaders/projector.wesl")).ok()?;
+        let (mut app, _, _) = fight_scene(UVec2::new(3840, 2160), false)?;
+        set_paused(&mut app, true)?;
+        let opaque = |app: &mut App| {
+            let costs = pass_costs(app, 400, 240);
+            let ssao = costs.get("ssao").copied().unwrap_or(1.0).max(1e-3);
+            (costs.get("main_opaque_pass_3d").copied().unwrap_or(0.0) / ssao, ssao)
+        };
+        let mut rounds = Vec::new();
+        for _ in 0..2 {
+            let (a, ssao_a) = opaque(&mut app);
+            swap_shader(&mut app, "p2_render/projector.wesl", &before);
+            let (old, ssao_old) = opaque(&mut app);
+            swap_shader(&mut app, "p2_render/projector.wesl", &now);
+            let (b, ssao_b) = opaque(&mut app);
+            let saved = 1.0 - (a + b) / (2.0 * old);
+            eprintln!("AB opaque in SSAO lengths: now {a:.3}, before {old:.3}, now again {b:.3} (ssao {ssao_a:.3} {ssao_old:.3} {ssao_b:.3}): {:.1}% less", saved * 100.0);
+            rounds.push(saved);
+        }
+        eprintln!("AB mean {:.1}% less opaque work", rounds.iter().sum::<f64>() / rounds.len() as f64 * 100.0);
+        Some(())
+    }
+
     fn sinks(app: &mut App) -> Vec<(bevy::ecs::entity::Entity, f32, f32, bool, Duration)> {
         use bevy::audio::{AudioSink, AudioSinkPlayback};
         let world = app.world_mut();
@@ -628,6 +710,18 @@ fn monday_fight_picture() {
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("monday_fight.rgba");
     std::fs::write(&path, &frame).expect("the picture written");
     eprintln!("PICTURE {} {}x{}", path.display(), size.x, size.y);
+}
+
+#[test]
+#[ignore = "benchmark: prints only; needs a GPU, the game, the player's settings file and projector.before.wesl in the test's temporary folder"]
+fn monday_fight_projector_ab() {
+    monday::fight_projector_ab();
+}
+
+#[test]
+#[ignore = "benchmark: prints only; needs a GPU, the game and the player's settings file"]
+fn monday_fight_liquids_cost() {
+    monday::fight_liquids_cost();
 }
 
 #[test]

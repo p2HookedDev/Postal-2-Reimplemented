@@ -80,7 +80,7 @@ pub(super) struct Drips {
     clock: f32,
 }
 
-pub(super) fn drip<H: Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)>>(air: &mut AirLiquids, drawn: &DrawnParticles, origin: Vec3, seconds: f32, cap: usize, hit: &H) {
+pub(super) fn drip<H: Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)> + Sync>(air: &mut AirLiquids, drawn: &DrawnParticles, origin: Vec3, seconds: f32, cap: usize, hit: &H) {
     let tick = Tick { origin, seconds, cap, hit };
     let AirLiquids { drops, drips, .. } = &mut *air;
     drips.clock += seconds;
@@ -107,7 +107,7 @@ pub(super) fn drip<H: Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)>>(air: &mut AirLiqui
 }
 
 impl Drips {
-    fn thread<H: Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)>>(&mut self, drops: &mut Drops, id: u64, pour: &Pour, tick: &Tick<H>) -> bool {
+    fn thread<H: Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)> + Sync>(&mut self, drops: &mut Drops, id: u64, pour: &Pour, tick: &Tick<H>) -> bool {
         let from = Vec3::from(to_bevy(pour.from)) + tick.origin;
         let [low, high] = pour.velocity.map(|end| Vec3::from(to_bevy(end)));
         let gravity = -pour.acceleration.z;
@@ -185,7 +185,7 @@ fn newborn(sprite: &SpriteParticle) -> bool {
     moved.y < 0.0 && moved.length() < NEWBORN_STEP
 }
 
-fn fall_of(drop: Drop, hit: &impl Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)>) -> Option<Fall> {
+fn fall_of(drop: Drop, hit: &(impl Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)> + Sync)) -> Option<Fall> {
     let mut probe = Drops::default();
     probe.list.push(Drop { volume: 1.0, ..drop });
     let (mut landed, mut seconds) = (Vec::new(), 0.0);

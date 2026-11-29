@@ -40,9 +40,17 @@ pub(super) fn add_part(parts: &mut Vec<(&'static str, Duration)>, name: &'static
 
 impl FrameTimes {
     pub fn add(&mut self, name: &'static str, start: Instant) {
-        let time = start.elapsed();
+        self.add_between(name, start, Instant::now());
+    }
+
+    pub fn add_between(&mut self, name: &'static str, start: Instant, end: Instant) {
+        let time = end - start;
         *self.totals.entry(name).or_default() += time;
         add_part(&mut self.current.main, name, time);
+    }
+
+    pub fn span(&mut self, name: &'static str) -> Span<'_> {
+        Span { times: self, name, start: Instant::now() }
     }
 
     pub fn add_vm(&mut self, parts: &mut Vec<(&'static str, Duration)>, profile: &mut FxHashMap<String, Duration>) {
@@ -77,6 +85,18 @@ impl FrameTimes {
 
     pub fn take_slowest(&mut self) -> Option<FrameParts> {
         self.slowest.take()
+    }
+}
+
+pub struct Span<'a> {
+    times: &'a mut FrameTimes,
+    name: &'static str,
+    start: Instant,
+}
+
+impl Drop for Span<'_> {
+    fn drop(&mut self) {
+        self.times.add(self.name, self.start);
     }
 }
 

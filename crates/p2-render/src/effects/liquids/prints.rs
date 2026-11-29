@@ -12,6 +12,7 @@ use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::light::{ClusteredDecal, SimulationLightSystems};
 use bevy::math::{Mat3, Quat, Vec3};
 use bevy::transform::components::{GlobalTransform, Transform};
+use p2_host::frame_times::FrameTimes;
 use p2_host::settings::{MODERN_LIQUIDS, NORMAL_FLUID_DETAIL, Settings};
 use p2_math::Vector;
 use p2_vm::FluidType;
@@ -372,7 +373,7 @@ fn mark_transform(mark: &Mark, origin: Vec3) -> Transform {
         .with_scale(Vec3::new(mark.size[0], mark.size[1], DECAL_DEPTH))
 }
 
-fn despawn(commands: &mut Commands, decal: Entity) {
+pub(super) fn despawn(commands: &mut Commands, decal: Entity) {
     if let Ok(mut decal) = commands.get_entity(decal) {
         decal.despawn();
     }
@@ -389,7 +390,9 @@ fn lay_prints(
     mut layer: ResMut<LiquidLayer>,
     mut prints: ResMut<Prints>,
     mut commands: Commands,
+    mut times: Option<ResMut<FrameTimes>>,
 ) {
+    let _span = times.as_deref_mut().map(|times| times.span("liquids: prints"));
     let taken = if layer.taken.is_empty() { Vec::new() } else { std::mem::take(&mut layer.taken) };
     let on = modern_level(settings.as_deref(), MODERN_LIQUIDS) > 0 && facts.in_play;
     if !on || collision.as_ref().is_some_and(DetectChanges::is_changed) {
@@ -412,7 +415,8 @@ fn lay_prints(
     }
 }
 
-fn age_prints(settings: Option<Res<Settings>>, facts: Res<FrameFacts>, mut prints: ResMut<Prints>, mut decals: Query<&mut ClusteredDecal>, mut commands: Commands) {
+fn age_prints(settings: Option<Res<Settings>>, facts: Res<FrameFacts>, mut prints: ResMut<Prints>, mut decals: Query<&mut ClusteredDecal>, mut commands: Commands, mut times: Option<ResMut<FrameTimes>>) {
+    let _span = times.as_deref_mut().map(|times| times.span("liquids: prints"));
     let life = print_life(settings.as_deref());
     for ended in prints.age(facts.step(), life) {
         despawn(&mut commands, ended);

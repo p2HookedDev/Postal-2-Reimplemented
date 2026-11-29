@@ -416,11 +416,15 @@ fn thin_film(cos_v: f32, nm: f32) -> vec3<f32> {
     return 0.5 + 0.5 * cos(6.2831853 * 2.8 * nm * cos_t / vec3(650.0, 530.0, 450.0));
 }
 
-fn pool_ramp(c: vec2<f32>, off: vec2<f32>) -> f32 {
+fn pool_way(c: vec2<f32>) -> vec2<f32> {
     let q = vec2<u32>(vec2<i32>(c)) * vec2(1597334673u, 3812015801u);
     let h = (q.x ^ q.y) * 1597334673u;
     let way = vec2(f32(h >> 20u), f32((h >> 8u) & 0xfffu)) - 2047.5;
-    return dot(way, off) * inverseSqrt(dot(way, way));
+    return way * inverseSqrt(dot(way, way));
+}
+
+fn pool_ramp(c: vec2<f32>, off: vec2<f32>) -> f32 {
+    return dot(pool_way(c), off);
 }
 
 fn pool_noise(at: vec2<f32>) -> f32 {
@@ -448,9 +452,25 @@ fn pool_cell(c: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(v >> vec4(8u)) / 16777216.0;
 }
 
-fn pool_noise_slope(p: vec2<f32>) -> vec3<f32> {
-    let here = pool_noise(p);
-    return vec3(here, vec2(pool_noise(p + vec2(0.05, 0.0)) - here, pool_noise(p + vec2(0.0, 0.05)) - here) / 0.05);
+fn pool_noise_slope(at: vec2<f32>) -> vec3<f32> {
+    let p = at * 0.6;
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    let ga = pool_way(i);
+    let gb = pool_way(i + vec2(1.0, 0.0));
+    let gc = pool_way(i + vec2(0.0, 1.0));
+    let gd = pool_way(i + vec2(1.0, 1.0));
+    let a = dot(ga, f);
+    let b = dot(gb, f - vec2(1.0, 0.0));
+    let c = dot(gc, f - vec2(0.0, 1.0));
+    let d = dot(gd, f - vec2(1.0, 1.0));
+    let twist = a - b - c + d;
+    let value = 0.5 + a + u.x * (b - a) + u.y * (c - a) + u.x * u.y * twist;
+    let slope = ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd) + du * vec2(b - a + u.y * twist, c - a + u.x * twist);
+    let inside = select(0.0, 0.6, value > 0.0 && value < 1.0);
+    return vec3(saturate(value), slope * inside);
 }
 
 struct BloodField {

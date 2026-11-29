@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bevy::asset::{AssetId, Assets, Handle, RenderAssetUsages};
 use bevy::ecs::observer::On;
-use bevy::ecs::prelude::{Commands, Entity, Res, ResMut, Resource};
+use bevy::ecs::prelude::{Commands, Entity, Local, Res, ResMut, Resource};
 use bevy::image::Image;
 use bevy::light::ClusteredDecal;
 use bevy::math::{Mat3, Quat, Vec3};
@@ -17,6 +17,7 @@ use bevy::render::render_resource::{Extent3d, ShaderType, TextureDimension, Text
 use bevy::render::storage::ShaderBuffer;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
 use bevy::transform::components::Transform;
+use p2_host::frame_times::FrameTimes;
 use p2_host::settings::NORMAL_FLUID_DETAIL;
 use p2_math::Vector;
 use p2_vm::FluidType;
@@ -231,7 +232,7 @@ impl TileKey {
     }
 }
 
-fn column(at: Vector) -> [i32; 2] {
+pub(super) fn column(at: Vector) -> [i32; 2] {
     [(at.x / TILE).floor() as i32, (at.y / TILE).floor() as i32]
 }
 
@@ -536,12 +537,14 @@ pub fn make_liquid_atlas(mut layer: ResMut<LiquidLayer>, mut images: ResMut<Asse
     }
 }
 
-fn read_reach(event: On<ReadbackComplete>, mut layer: ResMut<LiquidLayer>) {
-    let words: Vec<u32> = event.data.as_chunks::<4>().0.iter().map(|&word| u32::from_le_bytes(word)).collect();
+fn read_reach(event: On<ReadbackComplete>, mut layer: ResMut<LiquidLayer>, mut words: Local<Vec<u32>>) {
+    words.clear();
+    words.extend(event.data.as_chunks::<4>().0.iter().map(|&word| u32::from_le_bytes(word)));
     layer.take_readback(&words);
 }
 
-pub fn mark_puke_tiles(mut layer: ResMut<LiquidLayer>, textures: Res<LiquidTextures>, mut commands: Commands) {
+pub fn mark_puke_tiles(mut layer: ResMut<LiquidLayer>, textures: Res<LiquidTextures>, mut commands: Commands, mut times: Option<ResMut<FrameTimes>>) {
+    let _span = times.as_deref_mut().map(|times| times.span("liquids: puke tiles"));
     let Some(splat) = &textures.puke_splat else { return };
     let LiquidLayer { tiles, planes, .. } = &mut *layer;
     for tile in tiles.values_mut().chain(planes.values_mut()) {
@@ -689,7 +692,8 @@ impl LiquidLayer {
         }
         let loads = loads.as_chunks::<{ LOAD_WORDS as usize }>().0.iter().take(MOST_CARRIERS as usize).enumerate();
         self.taken.extend(loads.filter(|(_, load)| load[0] > 0).map(|(slot, &[volume, kind])| (slot as u32, volume as f32 / LOAD_SCALE, f32::from_bits(kind))));
-        self.reached = reach.to_vec();
+        self.reached.clear();
+        self.reached.extend_from_slice(reach);
     }
 
     pub(super) fn floor_at(&self, at: Vector, lift: f32, reach: f32) -> Option<f32> {

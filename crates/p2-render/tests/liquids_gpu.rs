@@ -220,7 +220,7 @@ fn until(app: &mut App, frames: &Mutex<Vec<u8>>, what: &str, done: impl Fn(&[u8]
         app.update();
         handed_over(app);
         let atlas = frames.lock().expect("lock").clone();
-        if !atlas.is_empty() && done(&atlas) {
+        if !atlas.is_empty() && !common::compiling(app) && done(&atlas) {
             return atlas;
         }
         assert!(start.elapsed() < Duration::from_secs(60), "{what}: compiling {}", common::compiling(app));

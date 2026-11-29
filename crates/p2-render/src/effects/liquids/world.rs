@@ -1,4 +1,5 @@
 use std::f32::consts::PI;
+use std::time::Instant;
 
 use bevy::app::{App, Plugin, PostUpdate, Startup};
 use bevy::ecs::message::MessageReader;
@@ -9,6 +10,7 @@ use bevy::math::Vec3;
 use bevy::render::RenderApp;
 use bevy::render::extract_resource::ExtractResourcePlugin;
 use p2_bevy_assets::to_bevy;
+use p2_host::frame_times::FrameTimes;
 use p2_host::settings::{MODERN_LIQUIDS, NORMAL_FLUID_DETAIL, Settings};
 use p2_math::Vector;
 use p2_particles::SpriteParticle;
@@ -123,17 +125,23 @@ pub(super) fn step_liquids(
     mut kicks: ResMut<Kicks>,
     mut air: Option<ResMut<AirLiquids>>,
     mut poured: Local<Vec<(Vector, f32)>>,
+    mut held_back: Local<Vec<Feeding>>,
     mut commands: Commands,
+    mut times: Option<ResMut<FrameTimes>>,
 ) {
+    let started = Instant::now();
     let level = modern_level(settings.as_deref(), MODERN_LIQUIDS);
     let new_level = collision.as_ref().is_some_and(DetectChanges::is_changed);
     let wanted = if level == 0 || !facts.in_play { 0 } else { capacity(level) };
     if new_level || wanted != frame.capacity {
         layer.reset(&mut commands, wanted);
+        held_back.clear();
     }
     if wanted == 0 {
         landings.clear();
-        *frame = LayerFrame { level: frame.level, ..LayerFrame::default() };
+        if frame.capacity != 0 {
+            *frame = LayerFrame { level: frame.level, ..LayerFrame::default() };
+        }
         return;
     }
     let mut feeds = Vec::new();
@@ -160,11 +168,23 @@ pub(super) fn step_liquids(
     poured.retain(|&(_, when)| (0.0..POURED_SECONDS).contains(&(facts.level_time - when)));
     feeds.extend(facts.fluid_hits.iter().filter(|hit| hit.kind != FluidType::Blood || !poured.iter().any(|&(at, _)| (at - hit.at).size() < POURED_REACH)).map(impact));
     let steps = layer.steps(facts.step(), STEP, MOST_STEPS);
+    if steps == 0 {
+        held_back.extend(feeds.extract_if(.., |feeding| matches!(feeding.feed, Feed::Add(_))));
+    } else {
+        feeds.append(&mut held_back);
+    }
     frame.film_life = fluid_life(settings.as_deref().map_or(NORMAL_FLUID_DETAIL, Settings::fluid_detail), FILM_LIFE);
     let level = Level { collision: collision.as_deref().and_then(|collision| collision.0.as_ref()), origin: facts.origin, now: facts.level_time };
+    let tiled = Instant::now();
     layer.frame(&feeds, level, steps, &mut commands, &mut frame);
+    let kicked = Instant::now();
     kicks.strike(drawn.as_deref().map_or(&[][..], |drawn| &drawn.blasts), facts.level_time);
     kicks.hand(layer.floor_tiles(), layer.plane_tiles(facts.origin), facts.origin.y, facts.level_time, &mut frame);
+    if let Some(times) = times.as_deref_mut() {
+        times.add_between("liquids: layer feeds", started, tiled);
+        times.add_between("liquids: layer tiles", tiled, kicked);
+        times.add("liquids: layer kicks", kicked);
+    }
 }
 
 #[cfg(test)]

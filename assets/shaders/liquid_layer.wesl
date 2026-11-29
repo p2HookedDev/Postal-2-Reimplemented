@@ -782,8 +782,10 @@ fn mark_reach(slot: u32, x: i32, y: i32, w: vec2<f32>, pinned: f32) {
     }
 }
 
+var<workgroup> wet_block: array<u32, 144>;
+
 @compute @workgroup_size(8, 8, 1)
-fn publish(@builtin(global_invocation_id) id: vec3<u32>) {
+fn publish(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_id) lane: vec3<u32>, @builtin(local_invocation_index) lane_index: u32) {
     // A readback of a frame that never stepped keeps the old tag, so the CPU takes nothing from it twice.
     if all(id == vec3(0u)) {
         atomicStore(&reached[TAG_AT], step.seed);
@@ -791,6 +793,15 @@ fn publish(@builtin(global_invocation_id) id: vec3<u32>) {
     let slot = live[id.z];
     let x = i32(id.x) - APRON;
     let y = i32(id.y) - APRON;
+    let first = vec2(x, y) - vec2<i32>(lane.xy) - 2;
+    for (var sweep = 0u; sweep < 3u; sweep++) {
+        let cell = lane_index + sweep * 64u;
+        if cell < 144u {
+            let k = texel_of(slot, first.x + i32(cell % 12u), first.y + i32(cell / 12u));
+            wet_block[cell] = select(0u, 1u, k >= 0 && (water_in[k].x > 0.0 || water_in[k].y >= KINDS));
+        }
+    }
+    workgroupBarrier();
     if x >= SIDE + APRON || y >= SIDE + APRON {
         return;
     }
@@ -810,10 +821,9 @@ fn publish(@builtin(global_invocation_id) id: vec3<u32>) {
     let alight = fire.x + fire.y > 0.0;
     let shown = select(min(speed, FIRE_BASE - 1.0), FIRE_BASE + fire.x * 32.0 + fire.y, alight);
     var near = w.x > 0.0 || alight;
-    for (var dy = -2; dy <= 2 && !near; dy++) {
-        for (var dx = -2; dx <= 2 && !near; dx++) {
-            let k = texel_of(slot, x + dx, y + dy);
-            near = k >= 0 && (water_in[k].x > 0.0 || water_in[k].y >= KINDS);
+    for (var dy = 0; dy <= 4 && !near; dy++) {
+        for (var dx = 0; dx <= 4 && !near; dx++) {
+            near = wet_block[(i32(lane.y) + dy) * 12 + i32(lane.x) + dx] != 0u;
         }
     }
     let height = clamp(floors[j] - slots[slot].mid, -HEIGHT_MOST, HEIGHT_MOST);

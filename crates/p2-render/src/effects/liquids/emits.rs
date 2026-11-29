@@ -4,6 +4,7 @@ use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{Res, ResMut};
 use bevy::math::Vec3;
 use p2_bevy_assets::to_bevy;
+use p2_host::frame_times::FrameTimes;
 use p2_host::settings::{MODERN_LIQUIDS, Settings};
 use p2_math::Vector;
 use p2_vm::FluidType;
@@ -73,7 +74,9 @@ pub(super) fn throw_emits(
     collision: Option<Res<LevelCollision>>,
     mut layer: ResMut<LiquidLayer>,
     air: Option<ResMut<AirLiquids>>,
+    mut times: Option<ResMut<FrameTimes>>,
 ) {
+    let _span = times.as_deref_mut().map(|times| times.span("liquids: emits"));
     let emitted = std::mem::take(&mut layer.emitted);
     let level = modern_level(settings.as_deref(), MODERN_LIQUIDS);
     let Some(mut air) = air.filter(|_| level > 0 && facts.in_play) else { return };

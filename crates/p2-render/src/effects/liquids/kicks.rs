@@ -9,6 +9,7 @@ use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{Res, ResMut, Resource};
 use bevy::math::Vec3;
 use bevy::render::render_resource::ShaderType;
+use p2_host::frame_times::FrameTimes;
 use p2_host::settings::{MODERN_LIQUIDS, Settings};
 use p2_math::Vector;
 use p2_vm::FluidType;
@@ -17,7 +18,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::air_draw::{AirLiquids, Shape};
 use super::drips::HOP_LIFT;
 use super::drops::{Drop, Drops, GRAVITY, SheetFeed, drop_cap};
-use super::layer::{FILM, LayerFrame, LiquidLayer, MOST_CARRIERS, PlaneTile, TEXEL, TILE};
+use super::layer::{FILM, LayerFrame, LiquidLayer, MOST_CARRIERS, PlaneTile, TEXEL, TILE, column};
 use super::{LiquidLanding, LiquidMover, LiquidMovers, MoverPart};
 use crate::effects::particle_frame::Blast;
 use crate::effects::particle_throw::{between, in_cone, next_unit};
@@ -151,6 +152,12 @@ impl Blow {
         let gap = (self.at.x - self.at.x.clamp(corner.x, corner.x + TILE)).hypot(self.at.y - self.at.y.clamp(corner.y, corner.y + TILE));
         let above = if self.kind == PICK { self.reach + TOUCH } else { self.reach };
         (gap < self.reach && z > lo - BELOW && z < hi + above).then(|| self.kick([self.at.x - corner.x, self.at.y - corner.y], z, self.way, now))
+    }
+
+    fn columns(&self) -> [i32; 4] {
+        let reach = Vector::new(self.reach, self.reach, 0.0);
+        let ([x0, y0], [x1, y1]) = (column(self.at - reach), column(self.at + reach));
+        [x0.saturating_sub(1), y0.saturating_sub(1), x1.saturating_add(1), y1.saturating_add(1)]
     }
 
     fn on_plane(&self, tile: &PlaneTile, now: f32) -> Option<Kick> {
@@ -376,8 +383,11 @@ impl Kicks {
     pub(super) fn hand(&self, tiles: impl Iterator<Item = (Vector, [f32; 2], u32)>, planes: impl Iterator<Item = PlaneTile>, lift: f32, now: f32, frame: &mut LayerFrame) {
         frame.kicks.clear();
         let on_floors = self.recent.iter().chain(&self.movers).chain(&self.trail).chain(&self.picks).chain(self.impulses.iter().map(|impulse| &impulse.blow));
+        let near: Vec<(&Blow, [i32; 4])> = on_floors.map(|blow| (blow, blow.columns())).collect();
         for (corner, span, slot) in tiles {
-            give(frame, slot, on_floors.clone().filter_map(|blow| blow.on_tile(corner, span, lift, now)));
+            let [x, y] = column(corner + Vector::new(0.5 * TILE, 0.5 * TILE, 0.0));
+            let reaching = near.iter().filter(|(_, [x0, y0, x1, y1])| (*x0..=*x1).contains(&x) && (*y0..=*y1).contains(&y));
+            give(frame, slot, reaching.filter_map(|(blow, _)| blow.on_tile(corner, span, lift, now)));
         }
         for tile in planes {
             give(frame, tile.slot, self.recent.iter().filter_map(|blow| blow.on_plane(&tile, now)));
@@ -446,12 +456,14 @@ pub(super) fn splashed(record: f32) -> Option<FluidType> {
 }
 
 /// Movers must be published in a fixed order against this system, or a frame reads two moves or none.
-pub fn body_kicks(movers: Res<LiquidMovers>, facts: Res<FrameFacts>, layer: Res<LiquidLayer>, mut kicks: ResMut<Kicks>) {
+pub fn body_kicks(movers: Res<LiquidMovers>, facts: Res<FrameFacts>, layer: Res<LiquidLayer>, mut kicks: ResMut<Kicks>, mut times: Option<ResMut<FrameTimes>>) {
+    let _span = times.as_deref_mut().map(|times| times.span("liquids: body kicks"));
     let lift = facts.origin.y;
     kicks.move_bodies(&movers.0, facts.level_time, |at, reach| layer.floor_at(at, lift, reach));
 }
 
-pub(super) fn splash_kicks(settings: Option<Res<Settings>>, facts: Res<FrameFacts>, mut layer: ResMut<LiquidLayer>, mut kicks: ResMut<Kicks>, air: Option<ResMut<AirLiquids>>) {
+pub(super) fn splash_kicks(settings: Option<Res<Settings>>, facts: Res<FrameFacts>, mut layer: ResMut<LiquidLayer>, mut kicks: ResMut<Kicks>, air: Option<ResMut<AirLiquids>>, mut times: Option<ResMut<FrameTimes>>) {
+    let _span = times.as_deref_mut().map(|times| times.span("liquids: splashes"));
     let probed = std::mem::take(&mut layer.probed);
     let level = modern_level(settings.as_deref(), MODERN_LIQUIDS);
     if let Some(mut air) = air.filter(|_| level > 0 && facts.in_play) {
