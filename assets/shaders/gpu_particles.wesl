@@ -1,6 +1,8 @@
-import bevy_render::view::View;
-import package::p2_render::color::blood_body;
+import bevy_pbr::render::mesh_view_bindings::{view, lights};
+import package::p2_render::color::{blood_body, to_display, to_linear};
 import package::p2_render::depth_surface::{eye_distance, normal_at, on_surface, world_at};
+import package::p2_render::sun_shadow::{sun_index, sun_map_visibility};
+import package::p2_render::sun_levels::LevelSource;
 
 struct Droplet {
     place: vec4<f32>,
@@ -9,6 +11,7 @@ struct Droplet {
     rect: vec4<f32>,
     shape: vec4<f32>,
     rest: vec4<f32>,
+    light: vec4<f32>,
 }
 
 struct Push {
@@ -28,20 +31,19 @@ struct Frame {
     push: array<Push, PUSHES>,
 }
 
-@group(0) @binding(0) var<storage, read_write> pool: array<Droplet>;
-@group(0) @binding(1) var depth: texture_depth_2d;
-@group(0) @binding(2) var<uniform> view: View;
-@group(0) @binding(3) var<uniform> frame: Frame;
-@group(0) @binding(4) var<storage, read> drawn: array<Droplet>;
-@group(0) @binding(5) var texture_sampler: sampler;
-@group(0) @binding(6) var texture_0: texture_2d<f32>;
-@group(0) @binding(7) var texture_1: texture_2d<f32>;
-@group(0) @binding(8) var texture_2: texture_2d<f32>;
-@group(0) @binding(9) var texture_3: texture_2d<f32>;
-@group(0) @binding(10) var texture_4: texture_2d<f32>;
-@group(0) @binding(11) var texture_5: texture_2d<f32>;
-@group(0) @binding(12) var texture_6: texture_2d<f32>;
-@group(0) @binding(13) var texture_7: texture_2d<f32>;
+@group(1) @binding(0) var<storage, read_write> pool: array<Droplet>;
+@group(1) @binding(1) var depth: texture_depth_2d;
+@group(1) @binding(3) var<uniform> frame: Frame;
+@group(1) @binding(4) var<storage, read> drawn: array<Droplet>;
+@group(1) @binding(5) var texture_sampler: sampler;
+@group(1) @binding(6) var texture_0: texture_2d<f32>;
+@group(1) @binding(7) var texture_1: texture_2d<f32>;
+@group(1) @binding(8) var texture_2: texture_2d<f32>;
+@group(1) @binding(9) var texture_3: texture_2d<f32>;
+@group(1) @binding(10) var texture_4: texture_2d<f32>;
+@group(1) @binding(11) var texture_5: texture_2d<f32>;
+@group(1) @binding(12) var texture_6: texture_2d<f32>;
+@group(1) @binding(13) var texture_7: texture_2d<f32>;
 
 const DRAG: f32 = 1.2;
 const THICKNESS: f32 = 16.0;
@@ -63,6 +65,7 @@ const STREAK_FULL_SPEED: f32 = 367.5;
 const STREAK_LONGEST: f32 = 6.0;
 const STREAK_WIDTH: f32 = 0.5;
 const STREAK_DEPTH: f32 = 0.5;
+const LIGHT_LIMIT: f32 = 2.0;
 
 fn alive(d: Droplet) -> bool {
     return d.velocity.w > 0.0 && d.place.w < d.velocity.w;
@@ -152,7 +155,7 @@ fn simulate(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
     }
-    pool[slot] = Droplet(vec4(p, age), vec4(v, life), d.colour, d.rect, vec4(d.shape.xy, turn, d.shape.w), rest);
+    pool[slot] = Droplet(vec4(p, age), vec4(v, life), d.colour, d.rect, vec4(d.shape.xy, turn, d.shape.w), rest, d.light);
 }
 
 struct DropletOutput {
@@ -163,6 +166,8 @@ struct DropletOutput {
     @location(3) local: vec2<f32>,
     @location(4) @interpolate(flat) kind: u32,
     @location(5) @interpolate(flat) puff: vec2<f32>,
+    @location(6) @interpolate(flat) light: vec4<f32>,
+    @location(7) world: vec3<f32>,
 }
 
 @vertex
@@ -213,13 +218,26 @@ fn vertex(@builtin(vertex_index) index: u32) -> DropletOutput {
         alpha *= share * share;
     }
     out.colour = vec4(d.colour.rgb, alpha);
-    out.position = view.clip_from_world * vec4(d.place.xyz + offset, 1.0);
+    out.world = d.place.xyz + offset;
+    out.position = view.clip_from_world * vec4(out.world, 1.0);
     out.local = corner;
     out.kind = kind;
     out.uv = mix(d.rect.xy, d.rect.zw, corner * 0.5 + 0.5);
     out.slot = u32(d.shape.x);
     out.puff = vec2(turn, age);
+    out.light = d.light;
     return out;
+}
+
+fn lit(in: DropletOutput) -> vec3<f32> {
+    var light = in.light.rgb;
+    let sun = sun_index();
+    if in.light.w > 0.0 && sun < lights.n_directional_lights {
+        let to_sun = lights.directional_lights[sun].direction_to_light;
+        let seen = sun_map_visibility(LevelSource(0u, 0u), sun, vec4(in.world, 1.0), to_sun, in.position.xy);
+        light = min(light + to_display(lights.directional_lights[sun].color.rgb) * (seen * in.light.w), vec3(LIGHT_LIMIT));
+    }
+    return to_linear(in.colour.rgb * light);
 }
 
 fn texel(slot: u32, uv: vec2<f32>) -> vec4<f32> {
@@ -266,13 +284,22 @@ fn fragment(in: DropletOutput) -> @location(0) vec4<f32> {
         let clip_near = view.clip_from_view[3][2];
         let soft = select(saturate((clip_near / scene - clip_near / in.position.z) / MIST_SOFT_UNITS), 1.0, scene <= 0.0);
         let a = in.colour.a * density * soft;
-        return vec4(blood_body(mix(MIST_THINNEST, 1.0, density)) * in.colour.rgb * a, a);
+        if a <= 0.0 {
+            return vec4(0.0);
+        }
+        return vec4(blood_body(mix(MIST_THINNEST, 1.0, density)) * lit(in) * a, a);
     }
     if in.kind == STREAK {
         let a = in.colour.a * (1.0 - in.local.x * in.local.x) * smoothstep(-1.0, 0.6, in.local.y);
-        return vec4(blood_body(STREAK_DEPTH) * in.colour.rgb * a, a);
+        if a <= 0.0 {
+            return vec4(0.0);
+        }
+        return vec4(blood_body(STREAK_DEPTH) * lit(in) * a, a);
     }
     let sampled = texel(in.slot, in.uv);
     let alpha = sampled.a * in.colour.a;
-    return vec4(sampled.rgb * in.colour.rgb * alpha, alpha);
+    if alpha <= 0.0 {
+        return vec4(0.0);
+    }
+    return vec4(sampled.rgb * lit(in) * alpha, alpha);
 }
