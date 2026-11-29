@@ -395,6 +395,8 @@ mod tests {
     #[test]
     fn the_pass_tints_blood_as_the_lit_shaders_do() {
         let sheen = |source: &'static str| source.lines().map(str::trim).find(|line| line.starts_with("const BLOOD_SHEEN:")).expect("a blood sheen");
-        assert_eq!(sheen(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/reflections.wesl"))), sheen(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/projector.wesl"))));
+        let lit = sheen(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/projector.wesl")));
+        assert_eq!(sheen(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/reflections.wesl"))), lit);
+        assert_eq!(sheen(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/liquid_look.wesl"))), lit);
     }
 }

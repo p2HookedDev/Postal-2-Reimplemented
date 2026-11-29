@@ -1,4 +1,4 @@
-import package::p2_render::color::{BLOOD_BODY, BLOOD_SIGMA, to_display, to_linear};
+import package::p2_render::color::{BLOOD_BODY, BLOOD_SIGMA, blood_body, to_display, to_linear};
 import package::p2_render::sun_shadow::{sun_index, sun_map_visibility};
 import package::p2_render::sun_levels::LevelSource;
 import bevy_pbr::render::{
@@ -52,6 +52,9 @@ struct Surface {
 const SHAPE_RIBBON: f32 = 0.0;
 const SHAPE_FALL: f32 = 1.0;
 const SHAPE_TUBE: f32 = 2.0;
+const SHAPE_SHEET: f32 = 3.0;
+const SHAPE_BLOOM: f32 = 4.0;
+const SHAPE_SEGMENT: f32 = 5.0;
 
 @group(3) @binding(11) var puke_pour: texture_2d<f32>;
 @group(3) @binding(12) var puke_pour_sampler: sampler;
@@ -62,6 +65,7 @@ const BLOOD: u32 = 3u;
 const PUKE: u32 = 4u;
 const BLOODY_PUKE: u32 = 5u;
 const BLOODY_SHARE: f32 = 0.55;
+const BLOOD_FULL_PATH: f32 = 0.36;
 
 // Indexed by `FluidType` byte, row 0 for an unknown kind.
 var<private> OPTICS: array<Optics, KINDS> = array<Optics, KINDS>(
@@ -86,6 +90,17 @@ const LIGHT_LIMIT: f32 = 2.0;
 const SPECULAR_LIMIT: f32 = 16.0;
 const GLINT_HUE: f32 = 0.6;
 const RIM: f32 = 0.5;
+const BLOOD_SHEEN: vec3<f32> = vec3(1.0, 0.6, 0.55);
+const BLOOD_LIGHT_LIMIT: f32 = 1.5;
+const BLOOD_LEAST_ROUGHNESS: f32 = 0.22;
+const BLOOD_SPECULAR_LIMIT: f32 = 0.5;
+const ROOM_KEY: vec3<f32> = vec3(-0.4, 0.6, 0.693);
+const ROOM_FILL: vec3<f32> = vec3(0.6, 0.25, 0.76);
+const ROOM_TOP: vec3<f32> = vec3(0.16, 0.95, -0.27);
+const ROOM_FILL_SHARE: f32 = 0.35;
+const ROOM_TOP_SHARE: f32 = 0.6;
+const ROOM_SHARP: f32 = 48.0;
+const BLOOD_ROOM_GLINT: f32 = 3.0;
 const KEY: vec3<f32> = vec3(0.32, 0.9, 0.3);
 const KEY_GLINT: f32 = 0.25;
 const BACK_LIGHT: f32 = 0.8;
@@ -186,6 +201,12 @@ fn ggx(n_dot_h: f32, a2: f32) -> f32 {
     return a2 / (PI * pow(n_dot_h * n_dot_h * (a2 - 1.0) + 1.0, 2.0));
 }
 
+fn glint_room(r: vec3<f32>, a2: f32) -> f32 {
+    let sharp = ROOM_SHARP / (1.0 + 2.0 * ROOM_SHARP * a2);
+    let lamps = exp(sharp * (dot(r, ROOM_KEY) - 1.0)) + ROOM_FILL_SHARE * exp(sharp * (dot(r, ROOM_FILL) - 1.0)) + ROOM_TOP_SHARE * exp(sharp * (dot(r, ROOM_TOP) - 1.0));
+    return lamps * (sharp / ROOM_SHARP);
+}
+
 fn air_shade(world: vec3<f32>, n: vec3<f32>, thickness: f32, look: vec4<f32>, emitter: vec3<f32>, frag_coord: vec4<f32>, cover: f32, burning: f32, surface: Surface) -> vec4<f32> {
     let optics = optics_of(look.y);
     let turbid = select(0.0, 1.0, u32(look.y + 0.5) == BLOOD);
@@ -202,26 +223,30 @@ fn air_shade(world: vec3<f32>, n: vec3<f32>, thickness: f32, look: vec4<f32>, em
         sun_light = lights.directional_lights[sun].color.rgb * seen;
         light += to_display(sun_light) * SUN_BODY;
     }
-    light = min(light, vec3(LIGHT_LIMIT));
+    light = min(light, vec3(mix(LIGHT_LIMIT, BLOOD_LIGHT_LIMIT, turbid)));
     let depth = thickness * (1.0 + surface.lump);
     let transmit = exp(-optics.sigma * depth);
     let n_dot_v = max(dot(n, v), 1e-3);
     let fresnel = F0 + (1.0 - F0) * pow(1.0 - n_dot_v, 5.0);
     let alpha = cover * max(max(1.0 - dot(transmit, vec3(1.0 / 3.0)), fresnel * shine), optics.least * shine);
     let deep = mix(mix(vec3(DEEP), vec3(1.0), transmit), vec3(1.0), max(saturate(optics.chunks * 1.25), turbid));
-    let body = to_linear(to_display(optics.body * surface.tint * deep) * light);
+    let body = to_linear(to_display(mix(optics.body, blood_body(depth / BLOOD_FULL_PATH), turbid) * surface.tint * deep) * light);
 
-    let a2 = pow(max(optics.roughness * mix(1.0, WET_SHARPEN, surface.wet * optics.chunks), 0.03), 4.0);
+    let a2 = pow(max(optics.roughness * mix(1.0, WET_SHARPEN, surface.wet * optics.chunks), mix(0.03, BLOOD_LEAST_ROUGHNESS, turbid)), 4.0);
     let lit_side = select(0.0, 1.0, dot(n, to_sun) > 0.0);
     let brightest = max(max(optics.body.r, optics.body.g), max(optics.body.b, 1e-4));
     let own = optics.body / brightest;
-    let hue = mix(vec3(1.0), own, GLINT_HUE * (1.0 - turbid));
+    let hue = mix(mix(vec3(1.0), own, GLINT_HUE), BLOOD_SHEEN, turbid);
     let film = 0.5 + 0.5 * cos(TAU * (depth * FILM_SCALE + (1.0 - n_dot_v) * 0.6 + vec3(0.0, 0.33, 0.67)));
     let sun_glint = ggx(max(dot(n, normalize(to_sun + v)), 0.0), a2) * lit_side;
-    let key_glint = ggx(max(dot(n, normalize(KEY + v)), 0.0), a2) * KEY_GLINT;
-    var specular = (sun_light * sun_glint + to_linear(light) * key_glint) * (fresnel / (4.0 * n_dot_v)) * hue + to_linear(light) * (fresnel * RIM * (1.0 - 0.7 * turbid));
+    let key_glint = ggx(max(dot(n, normalize(KEY + v)), 0.0), a2) * (KEY_GLINT * (1.0 - turbid));
+    let mirrored = (view.view_from_world * vec4(reflect(-v, n), 0.0)).xyz;
+    let room = glint_room(mirrored, a2) * (BLOOD_ROOM_GLINT * turbid);
+    var specular = (sun_light * sun_glint + to_linear(light) * key_glint) * (fresnel / (4.0 * n_dot_v)) * hue + fresnel * (to_linear(min(light, vec3(1.0))) * room * BLOOD_SHEEN + to_linear(light) * (RIM * (1.0 - turbid)));
     let dry = mix(1.0, mix(DRY_SPECULAR, 1.0, surface.wet), optics.chunks);
-    specular = min(specular * mix(vec3(1.0), 2.0 * film, optics.sheen) * dry * shine, vec3(SPECULAR_LIMIT));
+    specular *= mix(vec3(1.0), 2.0 * film, optics.sheen) * dry * shine;
+    let blood_cap = specular * min(1.0, BLOOD_SPECULAR_LIMIT / max(max(specular.r, max(specular.g, specular.b)), 1e-6));
+    specular = select(min(specular, vec3(SPECULAR_LIMIT)), blood_cap, turbid > 0.5);
     let behind = pow(saturate(dot(-v, to_sun)), BACK_POWER);
     let back = min(sun_light * transmit * own * (behind * BACK_LIGHT), vec3(LIGHT_LIMIT));
 

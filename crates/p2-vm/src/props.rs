@@ -34,7 +34,7 @@ properties!(
     bCanWalkOffLedges, bCrawler, bDoTorsoTwist, bEnemyInfoValid, bFixedRotationDir, bForceNoStrafing, bHidden,
     bIgnoreTimeDilation, bInitializeAnimation, bInterpolating, bIsCrouched, bIsDeathCrawling, bIsPlayer, bIsWalking,
     bJustTeleported, bKAllowRotate, bKStayUpright, BlendChangeTime, bLOSflag, bLOSHearing, bMovable,
-    bNeverUseStrafing, bNoVelocityUpdate, bPendingStasis, bPhysicsAnimUpdate, bPlayedDeath, bPreparingMove,
+    bNeverUseStrafing, bNoVelocityUpdate, BobTime, bPendingStasis, bPhysicsAnimUpdate, bPlayedDeath, bPreparingMove,
     bPushable, BreathTime, bReducedSpeed, bRotateToDesired, bSameZoneHearing, bSliderStasis, bSoftKillZ, bSpecialMove, bStartup,
     bTearOff, bTryToUncrouch, bUpdateEyeheight, bWantsToCrouch, bWantsToDeathCrawl, bWasCrouched, bWasDeathCrawling, bWasOnGround, bWasWalking, ClimbDir,
     ConstantAcceleration, ControllerList, CrouchHeight, CrouchRadius, CurrentPath, DeathCrawlHeight, DeathCrawlRadius, DesiredRotation, DesiredSpeed,

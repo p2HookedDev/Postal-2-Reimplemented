@@ -11,7 +11,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::effects::debris::{PieceBirth, PieceKind};
 use crate::effects::gpu_particles::{Droplet, MIST, STREAK, TEXTURE_SLOTS, UNPUSHED, pool_size};
-use crate::effects::liquids::LiquidSpray;
+use crate::effects::liquids::{LiquidSpray, SprayForm};
 use crate::effects::particle_frame::DrawnParticles;
 
 const SOURCES_KEPT: usize = 4096;
@@ -19,7 +19,7 @@ const LIFE_LEAST: f32 = 0.7;
 const LIFE_SPREAD: f32 = 0.6;
 const DROPLET_GRAVITY: f32 = 800.0;
 
-const METRE: f32 = 52.5;
+pub(crate) const METRE: f32 = 52.5;
 const BIG_HIT: f32 = 15.0;
 const LEAST_DAMAGE: f32 = 5.0;
 const MOST_DAMAGE: f32 = 100.0;
@@ -29,10 +29,8 @@ const EXIT: f32 = 16.0;
 const HIT_MEMORY: f32 = 0.25;
 const RADIAL: f32 = 0.35;
 const WAYLESS: f32 = 20.0;
-const MISTS: [f32; 2] = [1.0, 2.0];
-const RADIAL_MISTS: [f32; 2] = [2.0, 4.0];
-const MIST_SECONDS: [f32; 2] = [0.16, 0.2];
-const MIST_HALF: f32 = 0.05 * METRE;
+const MIST_SECONDS: f32 = 0.5;
+const MIST_HALF: [f32; 2] = [0.15 * METRE, 0.3 * METRE];
 const MIST_DRIFT: f32 = 0.5 * METRE;
 const STREAKS: [f32; 2] = [24.0, 120.0];
 const RADIAL_STREAKS: [f32; 2] = [180.0, 360.0];
@@ -40,15 +38,20 @@ const BACK_SHARE: f32 = 0.2;
 const CONE: [f32; 2] = [17.5, 12.5];
 const SMALL_HIT_SPEED: [f32; 2] = [4.0 * METRE, 10.0 * METRE];
 const BIG_HIT_SPEED: [f32; 2] = [8.0 * METRE, 18.0 * METRE];
-const STREAK_SECONDS: [f32; 2] = [0.12, 0.3];
-const STREAK_HALF: [f32; 2] = [0.05, 0.12];
+const STREAK_SPEED: [f32; 2] = [1.0 * METRE, 6.0 * METRE];
+const STREAK_SMALL_HIT: f32 = 0.7;
+const STREAK_SECONDS: [f32; 2] = [0.3, 0.7];
+const STREAK_HALF: [f32; 2] = [0.0025 * METRE, 0.01 * METRE];
+const STREAK_DRAG: [f32; 2] = [0.3, 2.0];
+const STREAK_GRAVITY: [f32; 2] = [3.0 * METRE, 4.5 * METRE];
+const SHEETS: [f32; 2] = [2.0, 4.0];
+const HEAVY_LIFE: [f32; 2] = [0.35, 0.5];
+const SHEET_CONE: f32 = 45.0;
+const BLOOM_LIFT: f32 = 3.0;
 const HEAVY: [f32; 2] = [1.0, 4.0];
 const RADIAL_HEAVY: [f32; 2] = [5.0, 12.0];
 const HEAVY_SPEED: [f32; 2] = [0.2, 0.35];
 const HEAVY_RADIUS: [f32; 2] = [0.08, 0.2];
-/// Blood's linear colour, before the sprite's tint and light: `BLOOD_BODY` of `color.wesl`, as the pools and
-/// streams.
-const BLOOD: Vec3 = Vec3::new(0.114, 0.0006, 0.0006);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Throws {
@@ -172,7 +175,7 @@ fn droplet(sprite: &SpriteParticle, chunk: &Throw, slot: u32, origin: Vec3, step
     }
 }
 
-fn between([low, high]: [f32; 2], t: f32) -> f32 {
+pub(crate) fn between([low, high]: [f32; 2], t: f32) -> f32 {
     low + (high - low) * t
 }
 
@@ -233,7 +236,7 @@ fn burst_of(sprites: &[&SpriteParticle], step: f32, hit: Option<&RecentHit>) -> 
     Burst { axis: if radial { Vec3::ZERO } else { axis }, radial, back: back && !radial, big }
 }
 
-fn in_cone(axis: Vec3, degrees: f32, seed: &mut u32) -> Vec3 {
+pub(crate) fn in_cone(axis: Vec3, degrees: f32, seed: &mut u32) -> Vec3 {
     let cos = 1.0 - next_unit(seed) * (1.0 - degrees.to_radians().cos());
     let sin = (1.0 - cos * cos).max(0.0).sqrt();
     let turn = next_unit(seed) * std::f32::consts::TAU;
@@ -243,49 +246,56 @@ fn in_cone(axis: Vec3, degrees: f32, seed: &mut u32) -> Vec3 {
 
 struct Hit {
     at: Vec3,
-    colour: Vec3,
+    /// Linear light on the burst; the droplet shader gives the specks and the mist their blood colour.
+    light: Vec3,
     burst: Burst,
     source: u64,
 }
 
-fn spray(hit: &Hit, level: u8, seed: &mut u32, droplets: &mut Vec<Droplet>, heavy: &mut Vec<LiquidSpray>) {
-    let Hit { at, colour, burst, source } = *hit;
+fn spray(hit: &Hit, level: u8, seed: &mut u32, droplets: &mut Vec<Droplet>, sprays: &mut Vec<LiquidSpray>) {
+    let Hit { at, light, burst, source } = *hit;
     let big = burst.big;
-    let (mists, streaks, heavies) = if burst.radial { (RADIAL_MISTS, RADIAL_STREAKS, RADIAL_HEAVY) } else { (MISTS, STREAKS, HEAVY) };
+    let (streaks, heavies) = if burst.radial { (RADIAL_STREAKS, RADIAL_HEAVY) } else { (STREAKS, HEAVY) };
     let cone = if burst.axis == Vec3::ZERO { 180.0 } else { between(CONE, big) };
     let axis = burst.axis.normalize_or(Vec3::Y);
     let speed = [between([SMALL_HIT_SPEED[0], BIG_HIT_SPEED[0]], big), between([SMALL_HIT_SPEED[1], BIG_HIT_SPEED[1]], big)];
-    let (drift, puff) = if burst.radial { (Vec3::ZERO, 2.0) } else { (burst.axis * MIST_DRIFT, 1.0 + big) };
     let exit = if burst.back { at + axis * EXIT } else { at };
-    for _ in 0..between(mists, big).round() as u32 {
-        let off = Vec3::new(next_unit(seed), next_unit(seed), next_unit(seed)) * 2.0 - Vec3::ONE;
-        droplets.push(Droplet {
-            place: (exit + off * MIST_HALF).extend(0.0),
-            velocity: drift.extend(between(MIST_SECONDS, next_unit(seed))),
-            colour: colour.extend(MIST_HALF * puff),
-            rect: Vec4::ZERO,
-            shape: Vec4::new(0.0, MIST, next_unit(seed) * std::f32::consts::TAU, 0.0),
-            rest: Vec4::new(0.0, 0.0, 0.0, UNPUSHED),
-        });
-    }
+    let drift = (if burst.back { -axis } else { burst.axis }) * MIST_DRIFT;
+    droplets.push(Droplet {
+        place: at.extend(0.0),
+        velocity: drift.extend(MIST_SECONDS),
+        colour: light.extend(between(MIST_HALF, big)),
+        rect: Vec4::ZERO,
+        shape: Vec4::new(0.0, MIST, next_unit(seed) * std::f32::consts::TAU, 0.0),
+        rest: Vec4::new(0.0, 0.0, 0.0, UNPUSHED),
+    });
     let streaks = (between(streaks, big) * f32::from(level) / 5.0).round().max(1.0) as u32;
     let back = if burst.back { (streaks as f32 * BACK_SHARE).round() as u32 } else { 0 };
+    let hit_speed = between([STREAK_SMALL_HIT, 1.0], big);
     for index in 0..streaks {
         let (way, from) = if index < back { (-axis, at) } else { (axis, exit) };
-        let velocity = in_cone(way, cone, seed) * between(speed, next_unit(seed));
+        let one = next_unit(seed);
+        let velocity = in_cone(way, cone, seed) * between(STREAK_SPEED, one) * hit_speed;
         droplets.push(Droplet {
             place: from.extend(0.0),
-            velocity: velocity.extend(between(STREAK_SECONDS, next_unit(seed))),
-            colour: colour.extend(between(STREAK_HALF, next_unit(seed))),
-            rect: Vec4::ZERO,
-            shape: Vec4::new(0.0, STREAK, 0.0, DROPLET_GRAVITY),
+            velocity: velocity.extend(between(STREAK_SECONDS, one)),
+            colour: light.extend(between(STREAK_HALF, one)),
+            rect: Vec4::new(between(STREAK_DRAG, one), 0.0, 0.0, 0.0),
+            shape: Vec4::new(0.0, STREAK, 0.0, between(STREAK_GRAVITY, one)),
             rest: Vec4::new(0.0, 0.0, 0.0, UNPUSHED),
         });
     }
     for _ in 0..between(heavies, big).round() as u32 {
         let velocity = in_cone(axis, cone, seed) * between(speed, next_unit(seed)) * between(HEAVY_SPEED, next_unit(seed));
-        heavy.push(LiquidSpray { at: exit, velocity, radius: between(HEAVY_RADIUS, next_unit(seed)), kind: FluidType::Blood, source });
+        let form = SprayForm::Drop { velocity, radius: between(HEAVY_RADIUS, next_unit(seed)), life: between(HEAVY_LIFE, next_unit(seed)) };
+        sprays.push(LiquidSpray { at: exit, form, kind: FluidType::Blood, source });
     }
+    let sheet_way = if burst.back { -axis } else { axis };
+    for _ in 0..between(SHEETS, big).round() as u32 {
+        let form = SprayForm::Sheet { way: in_cone(sheet_way, SHEET_CONE.max(cone), seed) };
+        sprays.push(LiquidSpray { at, form, kind: FluidType::Blood, source });
+    }
+    sprays.push(LiquidSpray { at: at + sheet_way * BLOOM_LIFT, form: SprayForm::Bloom { way: sheet_way }, kind: FluidType::Blood, source });
 }
 
 impl Spawner {
@@ -376,9 +386,8 @@ impl Spawner {
                     let claimed = claim(&mut self.hits, centre);
                     if let Some(first) = fresh.first().filter(|_| !matches!(claimed, Claim::Sprayed)) {
                         let person = if let Claim::Fresh(hit) = &claimed { Some(hit) } else { None };
-                        let light = light_at(slot.parent, first.location);
-                        let colour = BLOOD * (sprite_rgb(first) * light).powf(2.2);
-                        let hit = Hit { at: centre + origin, colour, burst: burst_of(&fresh, step, person), source: slot.parent.to_bits() };
+                        let light = (sprite_rgb(first) * light_at(slot.parent, first.location)).powf(2.2);
+                        let hit = Hit { at: centre + origin, light, burst: burst_of(&fresh, step, person), source: slot.parent.to_bits() };
                         let mut made = Vec::new();
                         spray(&hit, level, &mut self.seed, &mut made, &mut self.sprays);
                         let room = cap - newborn.len().min(cap);
@@ -441,9 +450,9 @@ mod tests {
     const HEAD: Throws = Throws::Pieces(PieceKind::Lump);
 
     #[test]
-    fn a_blood_hit_sprays_the_blood_the_shaders_draw() {
-        let line = format!("const BLOOD_BODY: vec3<f32> = vec3({}, {}, {});", BLOOD.x, BLOOD.y, BLOOD.z);
-        assert!(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/color.wesl")).contains(&line), "{line}");
+    fn a_blood_hits_specks_and_mist_take_the_blood_ramp() {
+        let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/gpu_particles.wesl"));
+        assert!(shader.contains("blood_body(STREAK_DEPTH) * in.colour.rgb") && shader.contains("blood_body(mix(MIST_THINNEST, 1.0, density)) * in.colour.rgb"));
     }
 
     fn drawn_as(draw_style: DrawStyle, use_direction_as: DirectionUsage) -> EmitterProperties {
@@ -630,7 +639,14 @@ mod tests {
         assert_eq!(droplets.iter().filter(|droplet| droplet.shape.y == MIST).count(), 1, "the hit's second emitter sprays nothing more");
         assert!(streaks.iter().filter(|streak| streak.velocity.truncate().dot(way) > 0.0).count() > streaks.len() / 2, "the shot's way, not the sprite's rise");
         assert!(droplets.iter().filter(|droplet| droplet.shape.y == 0.0).all(|chunk| chunk.rest.w == UNPUSHED && chunk.velocity.w < 0.5));
-        assert!(!spawner.sprays.is_empty() && spawner.sprays.iter().all(|drop| drop.kind == FluidType::Blood && drop.velocity.dot(way) > 0.0));
+        let heavies: Vec<Vec3> = spawner.sprays.iter().filter_map(|spray| if let SprayForm::Drop { velocity, .. } = spray.form { Some(velocity) } else { None }).collect();
+        let sheets: Vec<Vec3> = spawner.sprays.iter().filter_map(|spray| if let SprayForm::Sheet { way } = spray.form { Some(way) } else { None }).collect();
+        let blooms = spawner.sprays.iter().filter(|spray| matches!(spray.form, SprayForm::Bloom { way: toward } if toward.dot(way) < 0.0)).count();
+        assert!(spawner.sprays.iter().all(|spray| spray.kind == FluidType::Blood));
+        assert!(!heavies.is_empty() && heavies.iter().all(|velocity| velocity.dot(way) > 0.0));
+        assert!((2..=4).contains(&sheets.len()) && sheets.iter().all(|sheet| sheet.dot(way) < 0.0), "sheets torn out of the wound the shooter sees");
+        assert_eq!(blooms, 1);
+        assert!(streaks.iter().all(|streak| (STREAK_DRAG[0]..=STREAK_DRAG[1]).contains(&streak.rect.x) && (STREAK_GRAVITY[0]..=STREAK_GRAVITY[1]).contains(&streak.shape.w)));
         let taken = std::mem::take(&mut spawner.sprays).len();
         let later = spawner.throw(&drawn_with(2), 5, Some(Vec3::ZERO), 0.02, &hits, |_, _| Vec3::ONE, &mut Vec::new());
         assert!(taken > 0 && later.iter().all(|droplet| droplet.shape.y == 0.0) && spawner.sprays.is_empty(), "only the first burst sprays");
@@ -645,7 +661,7 @@ mod tests {
             let burst = burst_of(&[&sprite], 0.02, Some(&hit));
             assert!(burst.axis.distance(way) < 1e-5 && burst.back && !burst.radial, "{burst:?}");
             let (mut made, mut heavy) = (Vec::new(), Vec::new());
-            spray(&Hit { at: Vec3::ZERO, colour: Vec3::ONE, burst, source: 0 }, 5, &mut 11, &mut made, &mut heavy);
+            spray(&Hit { at: Vec3::ZERO, light: Vec3::ONE, burst, source: 0 }, 5, &mut 11, &mut made, &mut heavy);
             let ahead = made.iter().filter(|droplet| droplet.shape.y == STREAK && droplet.velocity.truncate().dot(way) > 0.0);
             assert!(ahead.clone().count() > 0 && ahead.into_iter().all(|streak| streak.place.truncate().distance(way * EXIT) < 1e-4), "the main spray leaves past the body");
             made.into_iter().filter(|droplet| droplet.shape.y == STREAK).map(|streak| streak.velocity.truncate()).collect::<Vec<_>>()
@@ -656,6 +672,34 @@ mod tests {
         assert_eq!(back, (pistol.len() as f32 * BACK_SHARE).round() as usize, "a fifth goes back toward the shooter");
         let leading = |streaks: &[Vec3]| streaks.iter().map(|velocity| velocity.dot(way)).fold(0.0, f32::max);
         assert!(leading(&shotgun) > leading(&pistol));
+    }
+
+    fn sprayed_of(burst: Burst, mut seed: u32) -> Vec<Droplet> {
+        let (mut made, mut sprays) = (Vec::new(), Vec::new());
+        spray(&Hit { at: Vec3::ZERO, light: Vec3::ONE, burst, source: 0 }, 5, &mut seed, &mut made, &mut sprays);
+        made
+    }
+
+    #[test]
+    fn one_draw_makes_a_speck_big_fast_long_lived_and_dragged() {
+        let made = sprayed_of(Burst { axis: Vec3::X, radial: false, back: true, big: 0.5 }, 5);
+        let mut specks: Vec<&Droplet> = made.iter().filter(|droplet| droplet.shape.y == STREAK).collect();
+        specks.sort_by(|a, b| a.velocity.truncate().length().total_cmp(&b.velocity.truncate().length()));
+        let rising = |of: fn(&Droplet) -> f32| specks.windows(2).all(|pair| of(pair[0]) <= of(pair[1]) + 1e-4);
+        assert!(specks.len() > 10 && rising(|speck| speck.colour.w) && rising(|speck| speck.velocity.w) && rising(|speck| speck.rect.x) && rising(|speck| speck.shape.w));
+        assert!(specks.iter().all(|speck| speck.velocity.w <= STREAK_SECONDS[1] && speck.velocity.truncate().length() <= STREAK_SPEED[1] + 1e-3), "hit blood is gone within 0.7 s");
+    }
+
+    #[test]
+    fn a_hit_puffs_one_mist_over_the_wound_the_shooter_sees() {
+        for (radial, big) in [(false, 0.0), (false, 1.0), (true, 1.0)] {
+            let made = sprayed_of(Burst { axis: if radial { Vec3::ZERO } else { Vec3::X }, radial, back: !radial, big }, 3);
+            let mists: Vec<&Droplet> = made.iter().filter(|droplet| droplet.shape.y == MIST).collect();
+            assert_eq!(mists.len(), 1);
+            let mist = mists[0];
+            assert!(mist.place.truncate() == Vec3::ZERO && mist.velocity.w == MIST_SECONDS && mist.colour.w == between(MIST_HALF, big) && mist.shape.w == 0.0, "{mist:?}");
+            assert!(mist.velocity.truncate().dot(Vec3::X) <= 0.0, "it drifts back toward the shooter: {mist:?}");
+        }
     }
 
     #[test]

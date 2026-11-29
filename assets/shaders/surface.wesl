@@ -25,7 +25,7 @@ import package::p2_render::lamp_shadow::screen_sun;
 import package::p2_render::lamp_shadow::{cached_sky, find_patch};
 @if(CACHED_LAMPS)
 import package::p2_render::sun_shadow::ROOFED_SKY;
-import package::p2_render::projector::{Pool, no_pool, wet_color, wet_normal};
+import package::p2_render::projector::{Pool, no_pool, pool_blood, wet_color, wet_normal};
 @if(BINDLESS)
 import bevy_pbr::render::{pbr_bindings::material_indices, mesh_bindings::mesh};
 
@@ -62,6 +62,19 @@ const DEBUG_GREY: f32 = 0.5;
 const POOL_REFLECTANCE: f32 = 0.02;
 const POOL_LEAST_ROUGHNESS: f32 = 0.06;
 const POOL_SHINE_LIMIT: f32 = 16.0;
+const ROOM_KEY: vec3<f32> = vec3(-0.4, 0.6, 0.693);
+const ROOM_FILL: vec3<f32> = vec3(0.6, 0.25, 0.76);
+const ROOM_TOP: vec3<f32> = vec3(0.16, 0.95, -0.27);
+const ROOM_FILL_SHARE: f32 = 0.35;
+const ROOM_TOP_SHARE: f32 = 0.6;
+const ROOM_SHARP: f32 = 48.0;
+const POOL_ROOM: f32 = 1.5;
+
+fn glint_room(r: vec3<f32>, a2: f32) -> f32 {
+    let sharp = ROOM_SHARP / (1.0 + 2.0 * ROOM_SHARP * a2);
+    let lamps = exp(sharp * (dot(r, ROOM_KEY) - 1.0)) + ROOM_FILL_SHARE * exp(sharp * (dot(r, ROOM_FILL) - 1.0)) + ROOM_TOP_SHARE * exp(sharp * (dot(r, ROOM_TOP) - 1.0));
+    return lamps * (sharp / ROOM_SHARP);
+}
 
 fn pooled_surface(surface: vec3<f32>, pool: Pool) -> vec3<f32> {
     let wet = pool.wet;
@@ -200,12 +213,17 @@ fn pooled_surface_lit(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, 
     var around = view_around(normal, incoming.lamps, incoming.surface);
     around.glow = incoming.glow;
     let lit = surface_light(display * display, position, normal, incoming.seen, incoming.occlusion, incoming.gloss, incoming.lamps, incoming.surface, around);
-    let shine = select(lit.shine, pool_shine(lit, incoming.pool), incoming.pool.wet > 0.0);
+    var shine = lit.shine;
+    if incoming.pool.wet > 0.0 {
+        shine = pool_shine(lit, incoming.pool, reflect(-to_eye(position), normal));
+    }
     return to_linear(sqrt(max(lit.matte + shine, vec3(0.0)))) + incoming.pool.glow;
 }
 
-fn pool_shine(lit: Lit, pool: Pool) -> vec3<f32> {
-    return min((lit.shine + lit.reflection * (pool.tint - vec3(1.0)) * pool.wet) * pool.sheen, vec3(POOL_SHINE_LIMIT));
+fn pool_shine(lit: Lit, pool: Pool, reflected: vec3<f32>) -> vec3<f32> {
+    let even = vec3(1.0) + (pool.tint - vec3(1.0)) * pool.wet;
+    let room = glint_room(reflected, pow(max(pool.roughness, POOL_LEAST_ROUGHNESS), 4.0)) * (POOL_ROOM * pool.wet * (1.0 - pool_blood(pool)));
+    return min((lit.shine + lit.reflection * (even * (1.0 + room) - vec3(1.0))) * pool.sheen, vec3(POOL_SHINE_LIMIT));
 }
 
 fn pooled_unlit(color: vec3<f32>, normal: vec3<f32>, incoming: ModernLight) -> vec3<f32> {
@@ -213,7 +231,7 @@ fn pooled_unlit(color: vec3<f32>, normal: vec3<f32>, incoming: ModernLight) -> v
     var around = view_around(normal, incoming.lamps, incoming.surface);
     around.glow = incoming.glow;
     let lit = surface_light(display * display, incoming.position, normal, incoming.seen, incoming.occlusion, incoming.gloss, incoming.lamps, incoming.surface, around);
-    return to_linear(sqrt(display * display + pool_shine(lit, incoming.pool) * incoming.pool.wet)) + incoming.pool.glow;
+    return to_linear(sqrt(display * display + pool_shine(lit, incoming.pool, reflect(-to_eye(incoming.position), normal)) * incoming.pool.wet)) + incoming.pool.glow;
 }
 
 fn retail_lit(texture: vec3<f32>, light: vec3<f32>) -> vec3<f32> {

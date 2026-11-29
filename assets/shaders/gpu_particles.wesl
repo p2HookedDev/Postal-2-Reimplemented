@@ -1,4 +1,5 @@
 import bevy_render::view::View;
+import package::p2_render::color::blood_body;
 import package::p2_render::depth_surface::{eye_distance, normal_at, on_surface, world_at};
 
 struct Droplet {
@@ -51,12 +52,17 @@ const UNSUPPORTED: f32 = 6.0;
 const LIFT: f32 = 0.4;
 const SPIN: f32 = 10.0;
 const MIST_DRAG: f32 = 6.0;
-const STREAK_DRAG: f32 = 6.0;
 const UNPUSHED: f32 = 1.0;
-const MIST_GROWTH: f32 = 4.0;
-const MIST_FULL: f32 = 0.3;
-const MIST_ALPHA: f32 = 0.8;
-const STREAK_SHUTTER: f32 = 0.025;
+const MIST_ALPHA: f32 = 0.7;
+const MIST_BILLOW: f32 = 2.5;
+const MIST_FILL: f32 = 0.55;
+const MIST_ERODE: f32 = 0.6;
+const MIST_THINNEST: f32 = 0.5;
+const MIST_SOFT_UNITS: f32 = 8.0;
+const STREAK_FULL_SPEED: f32 = 367.5;
+const STREAK_LONGEST: f32 = 6.0;
+const STREAK_WIDTH: f32 = 0.5;
+const STREAK_DEPTH: f32 = 0.5;
 
 fn alive(d: Droplet) -> bool {
     return d.velocity.w > 0.0 && d.place.w < d.velocity.w;
@@ -107,11 +113,13 @@ fn simulate(@builtin(global_invocation_id) id: vec3<u32>) {
         if kind == MIST {
             drag = MIST_DRAG;
         } else if kind == STREAK {
-            drag = STREAK_DRAG;
+            drag = d.rect.x;
         }
         v = before * exp(-drag * dt) - vec3(0.0, d.shape.w * dt, 0.0);
         p += v * dt;
-        turn += spin_of(slot) * dt;
+        if kind != MIST {
+            turn += spin_of(slot) * dt;
+        }
     }
     let clip = view.clip_from_world * vec4(p, 1.0);
     let ndc = clip.xy / max(clip.w, 1e-4);
@@ -154,6 +162,7 @@ struct DropletOutput {
     @location(2) @interpolate(flat) slot: u32,
     @location(3) local: vec2<f32>,
     @location(4) @interpolate(flat) kind: u32,
+    @location(5) @interpolate(flat) puff: vec2<f32>,
 }
 
 @vertex
@@ -183,17 +192,22 @@ fn vertex(@builtin(vertex_index) index: u32) -> DropletOutput {
     let pixel = 2.0 * length(d.place.xyz - view.world_position.xyz) / (view.clip_from_view[1][1] * view.viewport.w);
     let share = min(1.0, half / pixel);
     if kind == MIST {
-        offset *= 1.0 + (MIST_GROWTH - 1.0) * smoothstep(0.0, MIST_FULL, age);
-        alpha = MIST_ALPHA * (1.0 - age) * (1.0 - age);
+        let growth = age * (2.0 - age);
+        offset *= growth;
+        alpha = MIST_ALPHA * (1.0 - growth);
     } else if kind == STREAK {
         let forward = view.world_from_view[2].xyz;
+        let speed = length(d.velocity.xyz);
         let motion = d.velocity.xyz - forward * dot(d.velocity.xyz, forward);
-        let speed = length(motion);
-        let along = select(up, motion / max(speed, 1e-4), speed > 1e-3);
+        let seen = length(motion);
+        let along = select(up, motion / max(seen, 1e-4), seen > 1e-3);
         let side = normalize(cross(along, forward));
-        let reach = max(half, speed * STREAK_SHUTTER);
-        offset = side * corner.x * max(half, pixel) + along * (corner.y - 1.0) * reach;
-        alpha *= share;
+        let stretch = saturate(speed / STREAK_FULL_SPEED);
+        let bead = half * (1.0 - age);
+        let width = bead * STREAK_WIDTH * mix(0.5, 1.0, stretch);
+        let reach = max(width, bead * mix(0.5, STREAK_LONGEST, stretch) * seen / max(speed, 1e-4));
+        offset = side * corner.x * max(width, pixel) + along * (corner.y - 1.0) * max(reach, pixel);
+        alpha *= min(1.0, width / pixel) * min(1.0, reach / pixel);
     } else if !lying(d) {
         offset *= max(half, pixel) / max(half, 1e-4);
         alpha *= share * share;
@@ -204,6 +218,7 @@ fn vertex(@builtin(vertex_index) index: u32) -> DropletOutput {
     out.kind = kind;
     out.uv = mix(d.rect.xy, d.rect.zw, corner * 0.5 + 0.5);
     out.slot = u32(d.shape.x);
+    out.puff = vec2(turn, age);
     return out;
 }
 
@@ -220,18 +235,42 @@ fn texel(slot: u32, uv: vec2<f32>) -> vec4<f32> {
     }
 }
 
+fn billow_ramp(c: vec2<f32>, off: vec2<f32>) -> f32 {
+    let q = vec2<u32>(vec2<i32>(c)) * vec2(1597334673u, 3812015801u);
+    let h = (q.x ^ q.y) * 1597334673u;
+    let way = vec2(f32(h >> 20u), f32((h >> 8u) & 0xfffu)) - 2047.5;
+    return dot(way, off) * inverseSqrt(dot(way, way));
+}
+
+fn billow(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let low = mix(billow_ramp(i, f), billow_ramp(i + vec2(1.0, 0.0), f - vec2(1.0, 0.0)), u.x);
+    let high = mix(billow_ramp(i + vec2(0.0, 1.0), f - vec2(0.0, 1.0)), billow_ramp(i + vec2(1.0, 1.0), f - vec2(1.0, 1.0)), u.x);
+    return mix(low, high, u.y);
+}
+
 @fragment
 fn fragment(in: DropletOutput) -> @location(0) vec4<f32> {
-    if in.position.z < textureLoad(depth, vec2<i32>(in.position.xy), 0) {
+    let scene = textureLoad(depth, vec2<i32>(in.position.xy), 0);
+    if in.position.z < scene {
         discard;
     }
     if in.kind == MIST {
-        let a = in.colour.a * (1.0 - smoothstep(0.0, 1.0, dot(in.local, in.local)));
-        return vec4(in.colour.rgb * a, a);
+        let at = in.local * MIST_BILLOW + in.puff.x * vec2(13.7, 7.3);
+        let churn = billow(at) + 0.5 * billow(at * 2.03 + vec2(31.0, 17.0));
+        let body = (1.0 - smoothstep(0.0, 1.0, dot(in.local, in.local))) * saturate(MIST_FILL + churn);
+        let thin = in.puff.y * MIST_ERODE;
+        let density = saturate((body - thin) / (1.0 - thin));
+        let clip_near = view.clip_from_view[3][2];
+        let soft = select(saturate((clip_near / scene - clip_near / in.position.z) / MIST_SOFT_UNITS), 1.0, scene <= 0.0);
+        let a = in.colour.a * density * soft;
+        return vec4(blood_body(mix(MIST_THINNEST, 1.0, density)) * in.colour.rgb * a, a);
     }
     if in.kind == STREAK {
         let a = in.colour.a * (1.0 - in.local.x * in.local.x) * smoothstep(-1.0, 0.6, in.local.y);
-        return vec4(in.colour.rgb * a, a);
+        return vec4(blood_body(STREAK_DEPTH) * in.colour.rgb * a, a);
     }
     let sampled = texel(in.slot, in.uv);
     let alpha = sampled.a * in.colour.a;

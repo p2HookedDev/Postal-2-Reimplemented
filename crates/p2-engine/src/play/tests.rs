@@ -117,7 +117,7 @@ fn steps_are_even_over_alternating_frame_times() {
 fn the_look_runs_ahead_only_while_every_tick_turns_alike() {
     let mut look = LookAhead::default();
     let mut rotation = p2_math::Rotator { pitch: 0, yaw: 65000, roll: 0 };
-    let view = |rotation, interpolating| p2_vm::PlayerView { actor: None, location: p2_math::Vector::ZERO, rotation, behind: false, interpolating };
+    let view = |rotation, interpolating| p2_vm::PlayerView { actor: None, location: p2_math::Vector::ZERO, rotation, behind: false, interpolating, bob_time: 0.0 };
     for interpolating in [true, false] {
         look.learn(&view(rotation, interpolating));
         for _ in 0..LOOK_SAMPLES {

@@ -8,7 +8,6 @@ use super::air_draw::{AirMesh, Shape};
 pub const RINGS: usize = 21;
 pub const SIDES: u32 = 8;
 const SUBDIVIDE: usize = 4;
-const BREAK: (f32, f32) = (0.55, 0.9);
 const GUSH_SECONDS: f32 = 0.6;
 const GUSH_PEAK: f32 = 0.15;
 pub const TRICKLE: f32 = 0.2;
@@ -55,10 +54,6 @@ pub fn gush(kind: FluidType, seconds: f32) -> f32 {
     TRICKLE + (1.0 - TRICKLE) * x * (1.0 - x).exp() / (GUSH_PEAK * E)
 }
 
-pub fn reach(kind: FluidType, beat: f32) -> f32 {
-    if kind == FluidType::Blood { BREAK.0 + (BREAK.1 - BREAK.0) * beat } else { 1.0 }
-}
-
 pub fn cut_at_hit(nozzle: Vec3, points: &[Vec3], hit: &impl Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)>) -> Vec<Vec3> {
     let mut path = points.to_vec();
     if path.last().is_some_and(|last| last.distance_squared(nozzle) < path[0].distance_squared(nozzle)) {
@@ -75,7 +70,7 @@ fn catmull([a, b, c, d]: [Vec3; 4], t: f32) -> Vec3 {
     0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * b - a - 3.0 * c + d) * t * t * t)
 }
 
-pub fn stream_arc(path: &[Vec3], reach: f32) -> Vec<Ring> {
+pub fn stream_arc(path: &[Vec3]) -> Vec<Ring> {
     if path.len() < 2 {
         return Vec::new();
     }
@@ -91,7 +86,7 @@ pub fn stream_arc(path: &[Vec3], reach: f32) -> Vec<Ring> {
             Some(*total)
         }))
         .collect();
-    let end = lengths[lengths.len() - 1] * reach.clamp(0.0, 1.0);
+    let end = lengths[lengths.len() - 1];
     if end <= 0.0 {
         return Vec::new();
     }
@@ -181,7 +176,7 @@ mod tests {
 
     #[test]
     fn fire_climbs_from_where_the_stream_lands() {
-        let rings = stream_arc(&line(21), 1.0);
+        let rings = stream_arc(&line(21));
         let lit = StreamDraw { burn_reach: Some(90.0), ..stream(FluidType::Gas) };
         let landing = &rings[RINGS - 1];
         assert_eq!(burning(&lit, landing, landing), 1.0);
@@ -197,13 +192,13 @@ mod tests {
     fn the_arc_runs_from_the_nozzle_through_every_strip_point() {
         let mut points = line(5);
         points.reverse();
-        let rings = stream_arc(&cut_at_hit(Vec3::ZERO, &points, &no_hit), 1.0);
+        let rings = stream_arc(&cut_at_hit(Vec3::ZERO, &points, &no_hit));
         assert_eq!(rings.len(), RINGS);
         assert!(rings[0].at.distance(Vec3::ZERO) < 1e-4);
         assert!(rings[RINGS - 1].at.distance(Vec3::new(40.0, 0.0, 0.0)) < 1e-3);
         assert!((rings[RINGS - 1].along - 40.0).abs() < 1e-3);
         assert!(rings.iter().all(|ring| ring.way.distance(Vec3::X) < 1e-4 && ring.at.y.abs() < 1e-4));
-        assert!(stream_arc(&points[..1], 1.0).is_empty());
+        assert!(stream_arc(&points[..1]).is_empty());
     }
 
     #[test]
@@ -211,25 +206,15 @@ mod tests {
         let wall = |from: Vec3, to: Vec3| (from.x < 25.0 && to.x >= 25.0).then(|| (Vec3::new(25.0, 0.0, 0.0), Vec3::NEG_X));
         let path = cut_at_hit(Vec3::ZERO, &line(5), &wall);
         assert_eq!(path.len(), 4);
-        let rings = stream_arc(&path, 1.0);
+        let rings = stream_arc(&path);
         assert!(rings[RINGS - 1].at.distance(Vec3::new(25.0, 0.0, 0.0)) < 1e-3);
-        let blood = stream_arc(&path, reach(FluidType::Blood, 0.0));
-        assert!((blood[RINGS - 1].at.x - 25.0 * BREAK.0).abs() < 1e-3, "the break is a share of the cut arc");
-    }
-
-    #[test]
-    fn only_blood_breaks_and_its_break_beats() {
-        let rings = stream_arc(&line(5), reach(FluidType::Blood, 0.0));
-        assert!((rings[RINGS - 1].at.x - 40.0 * BREAK.0).abs() < 1e-3);
-        assert_eq!(reach(FluidType::Blood, 1.0), BREAK.1);
-        assert_eq!(reach(FluidType::Urine, 0.0), 1.0);
     }
 
     #[test]
     fn a_jet_is_a_closed_tube_that_thins_as_it_falls() {
         let mut mesh = AirMesh::default();
         let falling: Vec<Vec3> = (0..5).map(|index| Vec3::new(0.0, -(index as f32) * 30.0, 0.0)).collect();
-        let rings = stream_arc(&falling, 1.0);
+        let rings = stream_arc(&falling);
         tube_vertices(&rings, &stream(FluidType::Urine), &mut mesh);
         assert_eq!(mesh.vertex_count(), RINGS as u32 * SIDES);
         assert_eq!(mesh.indices.len(), (RINGS - 1) * SIDES as usize * 6);
@@ -243,7 +228,7 @@ mod tests {
     #[test]
     fn puke_pours_as_a_sheet_of_ropes() {
         let mut mesh = AirMesh::default();
-        let rings = stream_arc(&line(3), 1.0);
+        let rings = stream_arc(&line(3));
         ring_vertices(&rings, &stream(FluidType::Puke), &mut mesh);
         let vertices = RINGS * 2 * SHEET_STRANDS as usize;
         assert_eq!(mesh.vertex_count() as usize, vertices);

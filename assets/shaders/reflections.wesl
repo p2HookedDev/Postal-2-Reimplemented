@@ -64,7 +64,7 @@ fn class_surface(code: u32) -> vec3<f32> {
 const PUDDLE_SURFACE: vec3<f32> = vec3(0.1, 0.04, 0.0);
 const PUDDLE_DEPTH: f32 = 4.0;
 const POOL_SURFACE: vec3<f32> = vec3(0.1, 0.02, 0.0);
-const BLOOD_SHEEN: vec3<f32> = vec3(1.0, 0.3, 0.3);
+const BLOOD_SHEEN: vec3<f32> = vec3(1.0, 0.6, 0.55);
 const LEAST_RECORD: f32 = 1.0 / 256.0;
 const BLOOD_RECORD: f32 = 2.0;
 

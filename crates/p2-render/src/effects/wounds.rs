@@ -20,9 +20,9 @@ use crate::world::frame_facts::FrameFacts;
 use crate::gpu::screen_pass::modern_level;
 
 /// Blood drying in projector tag bits 3..7 (the blend keeps bits 0..3); must match `projector.wesl`.
-const DRY_SHIFT: u32 = 3;
+pub(crate) const DRY_SHIFT: u32 = 3;
 const DRY_STEPS: f32 = 15.0;
-const DRYING_SECONDS: f32 = 4.0;
+const DRYING_SECONDS: f32 = 20.0;
 /// Projector bit 31, actors bit 19, wound bit 15: also bodies refusing game projectors, front faces only.
 const WOUND_TAG: u32 = 1 << 31 | 1 << 19 | 1 << 15;
 const SPLAT_BLEND: u32 = 0x7 | 0x300 | 0x3fe0_0000;
@@ -38,7 +38,7 @@ fn dryness(age: f32) -> f32 {
 }
 
 // Fading in projector tag bits 10..15 (blend keeps 8..10, bit 15 marks a wound); must match the shader.
-const FADE_SHIFT: u32 = 10;
+pub(crate) const FADE_SHIFT: u32 = 10;
 const FADE_STEPS: f32 = 31.0;
 
 fn fade(life: f32, age: f32) -> f32 {
@@ -48,7 +48,7 @@ fn fade(life: f32, age: f32) -> f32 {
     (1.0 - (life - age)).clamp(0.0, 1.0)
 }
 
-fn aged_tag(tag: u32, life: f32, age: f32, blood_age: Option<f32>) -> u32 {
+pub(crate) fn aged_tag(tag: u32, life: f32, age: f32, blood_age: Option<f32>) -> u32 {
     let fade = (fade(life, age) * FADE_STEPS).round() as u32;
     let dry = blood_age.map_or(0, |age| (dryness(age) * DRY_STEPS).round() as u32);
     tag | fade << FADE_SHIFT | dry << DRY_SHIFT
@@ -273,7 +273,7 @@ mod tests {
     fn blood_dries_from_wet_and_levels_off() {
         assert_eq!(dryness(0.0), 0.0);
         assert!(dryness(1.0) < dryness(2.0) && dryness(2.0) < dryness(8.0));
-        assert!(dryness(20.0) > 0.99 && dryness(20.0) <= 1.0);
+        assert!(dryness(5.0 * DRYING_SECONDS) > 0.99 && dryness(5.0 * DRYING_SECONDS) <= 1.0);
     }
 
     #[test]
@@ -318,7 +318,7 @@ mod tests {
         let blend = 1 << 21 | 10 << 22 | 1 << 8 | 2;
         let splat = 1 << 31 | 1 << 30 | 1 << 16 | 0x80 | blend;
         assert_eq!(wound_tag(splat, 0.0), WOUND_TAG | blend);
-        assert_eq!(wound_tag(splat, 60.0), WOUND_TAG | blend | 15 << DRY_SHIFT);
+        assert_eq!(wound_tag(splat, 5.0 * DRYING_SECONDS), WOUND_TAG | blend | 15 << DRY_SHIFT);
         assert_eq!((WOUND_TAG | SPLAT_BLEND) & (0xf << DRY_SHIFT | 0x80 | 0x1f << 10), 0);
     }
 

@@ -53,5 +53,5 @@ defaultproperties
 	Helps(4)="Smoother streams and uneven puddle edges."
 	Helps(5)="Fire and gunshots light up nearby people, walls and smoke."
 	Helps(6)="Extra blood, sparks and debris that bounce off surfaces. Higher adds more."
-	Helps(7)="Blood, urine, gasoline and puke pour, splash and shine like real liquid. Higher is finer."
+	Helps(7)="Blood and other liquids pool, flow, splash, drip and leave footprints. Lower runs faster; Off keeps the original blood."
 }

@@ -1,4 +1,4 @@
-use p2_render::world::components::FollowBone;
+use p2_render::world::components::{CanvasDrawn, FollowBone};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -6,7 +6,7 @@ use bevy::app::{App, Plugin, PostUpdate, Update};
 use bevy::asset::{Assets, Handle};
 use bevy::camera::primitives::Aabb;
 use bevy::ecs::change_detection::{DetectChanges, DetectChangesMut};
-use bevy::ecs::prelude::{Added, Commands, Entity, Has, Local, Query, Ref, Res, ResMut, Resource, SystemSet, With};
+use bevy::ecs::prelude::{Added, ChildOf, Commands, Entity, Has, Local, Query, Ref, Res, ResMut, Resource, SystemSet, With, Without};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::camera::visibility::{Visibility, VisibilitySystems, calculate_bounds};
 use bevy::transform::TransformSystems;
@@ -18,11 +18,15 @@ use bevy::time::Time;
 use p2_math::{Rotator, Vector};
 use p2_assets::pose::{blend_local, tween_pose};
 use p2_assets::{MeshAnimation, SkeletalMesh};
-use p2_bevy_assets::{bone_matrices, scaled_bone_matrices_into, unreal_mesh_matrix, unreal_to_bevy};
+use p2_bevy_assets::{bone_matrices, scaled_bone_matrices_into, to_bevy, unreal_mesh_matrix, unreal_to_bevy};
 use p2_vm::ObjectId;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
-use p2_render::world::view::FollowActor;
+use p2_render::effects::liquids::kicks::body_kicks;
+use p2_render::effects::liquids::{LiquidMover, LiquidMovers, MoverPart, PlayerBob, Side};
+use p2_render::world::frame_facts::FrameFacts;
+use p2_render::world::view::{FollowActor, WarpCamera};
+use p2_render::world::world_pass::WorldCamera;
 use p2_render::world::scene::SkinJoint;
 use p2_host::frame_times::FrameTimes;
 use crate::play::{ActorPose, ChannelPose, Play, PlayWorld};
@@ -53,8 +57,83 @@ impl Plugin for AnimationPlugin {
             .add_systems(Update, (animate, drawn_pose::apply_layers, pose_joints, follow_bones, place_attached).chain().in_set(AnimationSystems::Pose))
             .add_systems(
                 PostUpdate,
-                skinned_bounds.in_set(VisibilitySystems::CalculateBounds).after(TransformSystems::Propagate).after(calculate_bounds),
+                (
+                    skinned_bounds.in_set(VisibilitySystems::CalculateBounds).after(TransformSystems::Propagate).after(calculate_bounds),
+                    publish_liquid_movers.after(TransformSystems::Propagate).before(body_kicks),
+                    publish_player_bob.before(body_kicks),
+                ),
             );
+    }
+}
+
+const MOST_LIQUID_MOVERS: usize = 48;
+const CUT_SCALE: f32 = 0.05;
+const LIQUID_MOVER_PARTS: [(&str, f32, MoverPart); 8] = [
+    ("pelvis", 9.0, MoverPart::Pelvis),
+    ("spine", 8.0, MoverPart::Torso),
+    ("head", 6.0, MoverPart::Head),
+    ("thigh", 5.0, MoverPart::Limb),
+    ("calf", 4.0, MoverPart::Limb),
+    ("foot", 4.0, MoverPart::Foot(Side::Left)),
+    ("forearm", 3.0, MoverPart::Limb),
+    ("hand", 3.0, MoverPart::Limb),
+];
+
+fn liquid_mover_part(bone: &str) -> Option<(f32, MoverPart)> {
+    let has = |name: &str| bone.as_bytes().windows(name.len()).any(|w| w.eq_ignore_ascii_case(name.as_bytes()));
+    let &(_, radius, part) = LIQUID_MOVER_PARTS.iter().find(|(name, ..)| has(name))?;
+    let part = match part {
+        MoverPart::Foot(_) if has(" r ") || has("r foot") => MoverPart::Foot(Side::Right),
+        part => part,
+    };
+    Some((radius, part))
+}
+
+fn publish_liquid_movers(
+    poses: Res<Poses>,
+    facts: Option<Res<FrameFacts>>,
+    joints: Query<(&Transform, &GlobalTransform, &ChildOf), With<SkinJoint>>,
+    sections: Query<(&Visibility, Has<CanvasDrawn>)>,
+    eyes: Query<&GlobalTransform, (With<WorldCamera>, Without<WarpCamera>)>,
+    movers: Option<ResMut<LiquidMovers>>,
+    mut near: Local<Vec<(f32, LiquidMover)>>,
+) {
+    let (Some(facts), Some(mut movers)) = (facts, movers) else { return };
+    let eye = eyes.iter().next().map_or(Vec3::ZERO, GlobalTransform::translation);
+    near.clear();
+    for (actor, list) in &poses.joints {
+        let Some(names) = poses.names.get(actor) else { continue };
+        let body = body_of(*actor);
+        for &(bone, entity) in list {
+            let (Some((radius, part)), Ok((local, global, section))) = (names.get(bone).and_then(|name| liquid_mover_part(name)), joints.get(entity)) else { continue };
+            let Ok((shown, false)) = sections.get(section.parent()) else { continue };
+            let seen = *shown != Visibility::Hidden;
+            if local.scale.min_element() < CUT_SCALE || (!seen && part != MoverPart::Pelvis) {
+                continue;
+            }
+            let at = global.translation();
+            let mut key = FxHasher::default();
+            (actor, bone).hash(&mut key);
+            near.push((at.distance_squared(eye), LiquidMover { key: key.finish(), body, at: Vector::from(to_bevy(at - facts.origin)), radius, seen, part }));
+        }
+    }
+    if near.len() > MOST_LIQUID_MOVERS {
+        near.select_nth_unstable_by(MOST_LIQUID_MOVERS, |a, b| a.0.total_cmp(&b.0));
+        near.truncate(MOST_LIQUID_MOVERS);
+    }
+    movers.0.clear();
+    movers.0.extend(near.iter().map(|&(_, mover)| mover));
+}
+
+fn body_of(actor: ObjectId) -> u64 {
+    let mut body = FxHasher::default();
+    actor.hash(&mut body);
+    body.finish()
+}
+
+fn publish_player_bob(play: Res<Play>, bob: Option<ResMut<PlayerBob>>) {
+    if let Some(mut bob) = bob {
+        bob.0 = play.world().and_then(PlayWorld::view_bob).map(|(actor, time)| (body_of(actor), time));
     }
 }
 
@@ -255,7 +334,7 @@ fn pose_mesh(item: &mut AnimatedMesh, work: &PoseWork, shown_times: &[f32], elap
     match work {
         PoseWork::Keep => None,
         PoseWork::Ragdoll(bones) => {
-            let mut key = rustc_hash::FxHasher::default();
+            let mut key = FxHasher::default();
             bones.iter().for_each(|b| b.axes.iter().chain([&b.origin]).flatten().for_each(|c| c.to_bits().hash(&mut key)));
             let key = Some(key.finish());
             if key == item.last_pose {
@@ -270,7 +349,7 @@ fn pose_mesh(item: &mut AnimatedMesh, work: &PoseWork, shown_times: &[f32], elap
         PoseWork::Channels(actor_pose, from) => {
             let ActorPose { scales, turns, .. } = actor_pose;
             let shown = |index: usize, channel: &ChannelPose| shown_times.get(from + index).copied().unwrap_or(channel.time);
-            let mut key = rustc_hash::FxHasher::default();
+            let mut key = FxHasher::default();
             for (index, (channel, alpha, bone)) in pose_channels(actor_pose).enumerate() {
                 (Arc::as_ptr(&channel.animation), channel.sequence, shown(index, channel).to_bits(), alpha.to_bits(), bone).hash(&mut key);
                 channel.tween.as_ref().map(|(from, weight)| (Arc::as_ptr(from).addr(), weight.to_bits())).hash(&mut key);
@@ -521,6 +600,23 @@ fn skinned_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn body_bones_push_liquid_by_their_size_and_part() {
+        let parts = ["Bip01 Pelvis", "Bip01 Spine2", "Bip01 Head", "Bip01 L Forearm", "bip01 r foot", "Bip01 L Foot", "R Foot", "Bip01 L Finger0", "Bip01 Neck"].map(liquid_mover_part);
+        let expected = [
+            Some((9.0, MoverPart::Pelvis)),
+            Some((8.0, MoverPart::Torso)),
+            Some((6.0, MoverPart::Head)),
+            Some((3.0, MoverPart::Limb)),
+            Some((4.0, MoverPart::Foot(Side::Right))),
+            Some((4.0, MoverPart::Foot(Side::Left))),
+            Some((4.0, MoverPart::Foot(Side::Right))),
+            None,
+            None,
+        ];
+        assert_eq!(parts, expected);
+    }
 
     #[test]
     fn frames_match_bone_matrices() {

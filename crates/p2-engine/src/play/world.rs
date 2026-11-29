@@ -447,6 +447,11 @@ impl PlayWorld {
         Some(view.actor.and_then(|actor| self.actor(actor)).map_or(view.location, |actor| actor.location))
     }
 
+    pub fn view_bob(&self) -> Option<(ObjectId, f32)> {
+        let view = self.frame.view.as_ref()?;
+        Some((view.actor?, view.bob_time))
+    }
+
     pub fn eye_to_view_target(&self) -> Option<f32> {
         let view = self.frame.view.as_ref()?;
         Some((self.actor(view.actor?)?.location - view.location).size())

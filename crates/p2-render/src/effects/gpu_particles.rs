@@ -115,7 +115,7 @@ pub(crate) struct Droplet {
     pub(crate) place: Vec4,
     /// Lifetime in seconds in `w`.
     pub(crate) velocity: Vec4,
-    /// Half size in `w`.
+    /// Linear colour, or only the light on a `STREAK` or `MIST`, which the shader colours as blood; half size in `w`.
     pub(crate) colour: Vec4,
     pub(crate) rect: Vec4,
     /// Texture slot, kind (a chunk, `STREAK` or `MIST`), turn in radians, gravity.

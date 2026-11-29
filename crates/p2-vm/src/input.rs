@@ -17,6 +17,7 @@ pub struct PlayerView {
     pub rotation: Rotator,
     pub behind: bool,
     pub interpolating: bool,
+    pub bob_time: f32,
 }
 
 const AXIS_RATE: f32 = 20.0;
@@ -137,7 +138,8 @@ impl<L: LoaderRef> Vm<L> {
         let location = crate::natives::vec3(out.get(1));
         let rotation = crate::natives::rot3(out.get(2));
         let interpolating = [Some(player), self.store.object_of(player, Prop::Pawn)].into_iter().flatten().any(|actor| self.store.flag_of(actor, Prop::bInterpolating));
-        Ok(Some(PlayerView { actor, location, rotation, behind: self.store.flag_of(player, Prop::bBehindView), interpolating }))
+        let bob_time = self.store.object_of(player, Prop::Pawn).map_or(0.0, |pawn| self.store.float_of(pawn, Prop::BobTime));
+        Ok(Some(PlayerView { actor, location, rotation, behind: self.store.flag_of(player, Prop::bBehindView), interpolating, bob_time }))
     }
 
     pub fn filtered_from_view(&self, actor: ObjectId, view: Option<&PlayerView>, hud_drawn: &[ObjectId]) -> bool {

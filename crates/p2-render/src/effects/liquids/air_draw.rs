@@ -27,9 +27,11 @@ use p2_math::Vector;
 use p2_vm::FluidType;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{LiquidLanding, LiquidTextures};
-use super::drops::{Drops, Feed, drop_cap, due, heartbeat};
-use super::stream_ribbon::{StreamDraw, TRICKLE, cut_at_hit, gush, paste, reach, ring_vertices, stream_arc};
+use super::{LiquidLanding, LiquidMovers, LiquidTextures};
+use super::drips::{Drips, drip};
+use super::drops::{Drop, Drops, MOST_AGE, drop_cap, due};
+use super::spurt::{Nozzle, Spurt, chain_records, parcel_rate, splash, spurt};
+use super::stream_ribbon::{StreamDraw, TRICKLE, cut_at_hit, gush, paste, ring_vertices, stream_arc};
 use crate::lighting::bsp_light::FrameLights;
 use crate::effects::debris::{PieceBirth, PieceBirths, PieceKind};
 use crate::world::frame_facts::FrameFacts;
@@ -46,21 +48,17 @@ use crate::shadows::sun_levels::SunLevelAtlas;
 const RIBBON_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("liquid_ribbon.wesl");
 const DROPS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("liquid_drops.wesl");
 const AIR_DROPS: Handle<ShaderBuffer> = uuid_handle!("e5a1c3d7-2b94-4f60-8d1e-7c3f95a0b2e8");
-/// `DropRecord` in `liquid_drops.wesl`; the first record is a header holding the count in word 3.
-const DROP_WORDS: usize = 16;
+/// Must match `DropRecord` in `liquid_drops.wesl`; the first record is a header with the count as a float in word 3.
+pub(super) const DROP_WORDS: usize = 16;
 /// `sun_levels.wesl` reads the material's bindings 5 and 6.
 const PARTICLE_LEVELS: &str = "P2_PARTICLE_LEVELS";
-const SPURT_SHARE: f32 = 0.25;
-const SPURT_SLOW: f32 = 0.5;
-const SPURT_FINE: f32 = 0.3;
-const SPURT_RADIUS: [f32; 2] = [0.35 * SPURT_FINE, 0.8 * SPURT_FINE];
-const BREAK_DROPS: f32 = 40.0;
-const BREAK_RADIUS: [f32; 2] = [0.05, 0.15];
-const BREAK_SCATTER: [f32; 2] = [0.85, 1.15];
+// A sheet's record carries its axis in its speed, so the speed it records never reaches zero.
+const SHEET_LEAST_SPEED: f32 = 1e-3;
 const SHUTTER: f32 = 1.0 / 60.0;
 const SPRITE_RADIUS: f32 = 0.2;
 const SPRITE_RADII: [f32; 2] = [0.06, 0.25];
 const OTHER_SPRITE_RADII: [f32; 2] = [0.12, 1.2];
+const SPRITE_AGE: f32 = 1.0;
 const AIMED_SECONDS: f32 = 0.6;
 const AIMED_POINTS: usize = 16;
 const ATTRIBUTE_AXIS: MeshVertexAttribute = MeshVertexAttribute::new("LiquidAxis", 0x6c69_7175_6964_6178, VertexFormat::Float32x4);
@@ -192,6 +190,9 @@ pub enum Shape {
     Ribbon,
     Fall,
     Tube,
+    Sheet,
+    Bloom,
+    Segment,
 }
 
 impl Shape {
@@ -240,12 +241,23 @@ impl AirMesh {
     }
 }
 
-fn drop_record(center: Vec3, way: Vec3, light: Vec3, look: [f32; 4], seed: f32) -> [u32; DROP_WORDS] {
+pub(super) fn bead_of(drop: &Drop, light: Vec3) -> [u32; DROP_WORDS] {
+    let Some(sheet) = drop.sheet else {
+        let seed = (drop.radius * 7919.0 * 0.618_034).fract();
+        return drop_record(drop.at, drop.velocity * SHUTTER, light, Shape::Fall.look(drop.radius, drop.kind, 0.0), seed, drop.age, drop.life);
+    };
+    let way = sheet.aim * drop.velocity.length().max(SHEET_LEAST_SPEED);
+    drop_record(drop.at, way, light, sheet.shape.look(sheet.length, drop.kind, sheet.width), sheet.seed, drop.age, drop.life)
+}
+
+pub(super) fn drop_record(center: Vec3, way: Vec3, light: Vec3, look: [f32; 4], seed: f32, age: f32, life: f32) -> [u32; DROP_WORDS] {
     let mut record = [0; DROP_WORDS];
     record[0..3].copy_from_slice(&center.to_array().map(f32::to_bits));
+    record[3] = life.to_bits();
     record[4..7].copy_from_slice(&way.to_array().map(f32::to_bits));
     record[7] = seed.to_bits();
     record[8..11].copy_from_slice(&light.to_array().map(f32::to_bits));
+    record[11] = age.to_bits();
     record[12..16].copy_from_slice(&look.map(f32::to_bits));
     record
 }
@@ -253,8 +265,7 @@ fn drop_record(center: Vec3, way: Vec3, light: Vec3, look: [f32; 4], seed: f32) 
 struct Source {
     light: ActorLight,
     shown: Vec3,
-    spurts_owed: f32,
-    breaks_owed: f32,
+    spurt: Spurt,
     chunks_owed: f32,
     retch: f32,
     poured: f32,
@@ -263,13 +274,14 @@ struct Source {
 
 impl Default for Source {
     fn default() -> Self {
-        Self { light: ActorLight::default(), shown: Vec3::ONE, spurts_owed: 0.0, breaks_owed: 0.0, chunks_owed: 0.0, retch: 0.0, poured: 0.0, lit: None }
+        Self { light: ActorLight::default(), shown: Vec3::ONE, spurt: Spurt::default(), chunks_owed: 0.0, retch: 0.0, poured: 0.0, lit: None }
     }
 }
 
 #[derive(Resource, Default)]
 pub(super) struct AirLiquids {
     pub(super) drops: Drops,
+    pub(super) drips: Drips,
     sources: FxHashMap<u64, Source>,
     level: u32,
     clock: f32,
@@ -311,6 +323,7 @@ struct AirInputs<'w> {
     facts: Res<'w, FrameFacts>,
     drawn: Option<Res<'w, DrawnParticles>>,
     collision: Option<Res<'w, LevelCollision>>,
+    movers: Option<Res<'w, LiquidMovers>>,
 }
 
 #[derive(SystemParam)]
@@ -344,12 +357,13 @@ fn fly_liquids(
     let air = &mut *air;
     let Some(drawn) = inputs.drawn.as_deref().filter(|_| level > 0 && inputs.facts.in_play) else {
         air.drops.list.clear();
+        air.drips = Drips::default();
         show_mesh(&mut assets, &mut commands, AirPass::Ribbon, AirMesh::default());
         show_drops(&mut assets, &mut commands, &mut [[0; DROP_WORDS]]);
         return;
     };
     if air.level != drawn.level {
-        (air.level, air.drops) = (drawn.level, Drops::default());
+        (air.level, air.drops, air.drips) = (drawn.level, Drops::default(), Drips::default());
         air.sources.clear();
     }
     let seconds = if inputs.facts.paused { 0.0 } else { inputs.time.delta_secs().min(0.1) };
@@ -363,39 +377,81 @@ fn fly_liquids(
     };
     let mut ribbons = AirMesh::default();
     let mut chunks = Vec::new();
-    for actor in drawn.actors.iter().filter(|actor| actor.drawn) {
-        let Some((liquid, pour)) = pour_of(actor).filter(|(_, pour)| pour.flowing) else { continue };
-        pour_feeder(air, &Pouring { actor, liquid, pour, origin, seconds, cap }, &hit, &mut ribbons, &mut chunks);
+    for source in air.sources.values_mut() {
+        source.spurt.nozzle = None;
     }
+    let rate = parcel_rate(level);
+    for actor in &drawn.actors {
+        let Some((liquid, pour)) = pour_of(actor).filter(|(_, pour)| pour.flowing) else { continue };
+        let pouring = Pouring { actor, liquid, pour, origin, seconds, cap };
+        if liquid.kind == FluidType::Blood {
+            spurt_feeder(air, &pouring, rate);
+        } else if actor.drawn {
+            pour_feeder(air, &pouring, &hit, &mut ribbons, &mut chunks);
+        }
+    }
+    drip(air, drawn, origin, seconds, cap, &hit);
     if let Some(mut births) = births.filter(|_| modern_level(inputs.settings.as_deref(), MODERN_GPU_PARTICLES) > 0) {
         births.0.append(&mut chunks);
     }
+    let bodies: Vec<(Vec3, f32)> = inputs.movers.iter().flat_map(|movers| &movers.0).filter(|mover| mover.seen).map(|mover| (Vec3::from(to_bevy(mover.at)) + origin, mover.radius)).collect();
     let mut landed = Vec::new();
-    air.drops.step(seconds, hit, &mut landed);
+    air.drops.step(seconds, hit, &bodies, &mut landed);
     for landing in landed {
         landings.write(landing);
     }
-    let mut beads = vec![[0; DROP_WORDS]];
-    for drop in &air.drops.list {
-        let light = air.sources.get(&drop.source).map_or(Vec3::ONE, |source| source.shown);
-        let seed = (drop.radius * 7919.0 * 0.618_034).fract();
-        beads.push(drop_record(drop.at, drop.velocity * SHUTTER, light, Shape::Fall.look(drop.radius, drop.kind, 0.0), seed));
+    for down in std::mem::take(&mut air.drops.splashdowns) {
+        let left = match air.sources.get_mut(&down.source) {
+            Some(source) => splash(&mut source.spurt, &mut air.drops, &down, cap),
+            None => down.volume,
+        };
+        if left > 0.0 {
+            landings.write(LiquidLanding { at: down.at, normal: down.normal, kind: down.kind, volume: left, velocity: down.velocity });
+        }
     }
+    let light = |source: u64| air.sources.get(&source).map_or(Vec3::ONE, |source| source.shown);
+    let mut beads = vec![[0; DROP_WORDS]];
+    beads.extend(air.drops.list.iter().filter(|drop| drop.link.is_none()).map(|drop| bead_of(drop, light(drop.source))));
+    chain_records(&air.drops.list, light, |source| air.sources.get(&source).and_then(|source| source.spurt.nozzle), &mut beads);
     for actor in drawn.actors.iter().filter(|actor| actor.drawn) {
         script_drops(actor, origin, seconds, &air.sources, &mut beads);
     }
+    drops_back_to_front(&mut beads[1..], Vec3::from(to_bevy(drawn.eye)) + origin);
     show_mesh(&mut assets, &mut commands, AirPass::Ribbon, ribbons);
     show_drops(&mut assets, &mut commands, &mut beads);
 }
 
-fn pour_feeder(air: &mut AirLiquids, pouring: &Pouring, hit: &impl Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)>, ribbons: &mut AirMesh, chunks: &mut Vec<PieceBirth>) {
+// The drops draw blended without depth, so a tube's near side must come after its far side.
+fn drops_back_to_front(records: &mut [[u32; DROP_WORDS]], eye: Vec3) {
+    let far = |record: &[u32; DROP_WORDS]| {
+        let words = record.map(f32::from_bits);
+        let reach = if words[14] == f32::from(Shape::Segment as u8) { 0.5 } else { 0.0 };
+        (Vec3::from_slice(&words[0..3]) + Vec3::from_slice(&words[4..7]) * reach).distance_squared(eye)
+    };
+    records.sort_by(|a, b| far(b).total_cmp(&far(a)));
+}
+
+fn spurt_feeder(air: &mut AirLiquids, pouring: &Pouring, rate: f32) {
     let Pouring { actor, liquid, pour, origin, seconds, cap } = *pouring;
+    let id = actor.parent.to_bits();
+    let nozzle = Nozzle {
+        source: id,
+        kind: liquid.kind,
+        from: Vec3::from(to_bevy(pour.from)) + origin,
+        velocity: pour.velocity.map(|end| Vec3::from(to_bevy(end))),
+        gravity: pour.acceleration.size(),
+        clock: air.clock,
+    };
+    spurt(&mut air.sources.entry(id).or_default().spurt, &mut air.drops, &nozzle, rate, seconds, cap);
+}
+
+fn pour_feeder(air: &mut AirLiquids, pouring: &Pouring, hit: &impl Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)>, ribbons: &mut AirMesh, chunks: &mut Vec<PieceBirth>) {
+    let Pouring { actor, liquid, pour, origin, seconds, .. } = *pouring;
     let id = actor.parent.to_bits();
     let source = air.sources.entry(id).or_default();
     let from = Vec3::from(to_bevy(pour.from)) + origin;
     let velocity = pour.velocity.map(|end| Vec3::from(to_bevy(end)));
     let gravity = Vec3::from(to_bevy(pour.acceleration));
-    let beat = heartbeat(air.clock + (id % 97) as f32 * 0.37);
     let strip = actor.emitters.iter().find(|emitter| !emitter.strip.is_empty());
     let points: Vec<Vec3> = match strip {
         Some(emitter) => emitter.strip.iter().map(|point| Vec3::from(to_bevy(point.location)) + origin).collect(),
@@ -406,7 +462,7 @@ fn pour_feeder(air: &mut AirLiquids, pouring: &Pouring, hit: &impl Fn(Vec3, Vec3
     }
     source.poured = air.clock;
     let retch = air.clock - source.retch;
-    let rings = stream_arc(&cut_at_hit(from, &points, hit), reach(liquid.kind, beat));
+    let rings = stream_arc(&cut_at_hit(from, &points, hit));
     let speed = (velocity[0] + velocity[1]).length() * 0.5;
     source.lit = liquid.burning.then(|| source.lit.unwrap_or(air.clock));
     let burn_reach = source.lit.map(|lit| (air.clock - lit) * FIRE_RUN);
@@ -429,21 +485,6 @@ fn pour_feeder(air: &mut AirLiquids, pouring: &Pouring, hit: &impl Fn(Vec3, Vec3
                 seconds: CHUNK_SECONDS,
             });
         }
-    }
-    if liquid.kind != FluidType::Blood {
-        return;
-    }
-    let wound = Feed { source: id, kind: liquid.kind, from, velocity, radius: SPURT_RADIUS, pours: true };
-    let count = due(&mut source.spurts_owed, pour.rate * SPURT_SHARE * beat, seconds);
-    let first = air.drops.list.len();
-    air.drops.throw_from(&wound, SPURT_SLOW + (1.0 - SPURT_SLOW) * beat, count, seconds, cap);
-    for drop in &mut air.drops.list[first..] {
-        drop.volume /= SPURT_FINE.powi(3);
-    }
-    if let Some(end) = rings.last() {
-        let broken = Feed { from: end.at, velocity: BREAK_SCATTER.map(|scale| end.way * speed * scale), radius: BREAK_RADIUS, pours: false, ..wound };
-        let count = due(&mut source.breaks_owed, BREAK_DROPS, seconds);
-        air.drops.throw_from(&broken, 1.0, count, seconds, cap);
     }
 }
 
@@ -476,7 +517,7 @@ fn script_drops(actor: &DrawnActor, origin: Vec3, seconds: f32, sources: &FxHash
         let [least, most] = if liquid.kind == FluidType::Blood { SPRITE_RADII } else { OTHER_SPRITE_RADII };
         let radius = (sprite.size[0] * SPRITE_RADIUS).clamp(least, most);
         let seed = (sprite.serial as f32 * 0.618_034).fract();
-        beads.push(drop_record(at + origin, moved, light, Shape::Fall.look(radius, liquid.kind, 0.0), seed));
+        beads.push(drop_record(at + origin, moved, light, Shape::Fall.look(radius, liquid.kind, 0.0), seed, SPRITE_AGE, MOST_AGE));
     }
 }
 
@@ -515,7 +556,7 @@ fn show_drops(assets: &mut AirAssets, commands: &mut Commands, records: &mut [[u
         }
         return;
     };
-    header[3] = u32::try_from(count).unwrap_or(u32::MAX);
+    header[3] = (count as f32).to_bits();
     upload_records(&mut assets.buffers, &AIR_DROPS, records);
     // A transparent mesh sorts by its bounds' centre: the grid's sits at its transform, the middle of the drops.
     let place = Transform::from_translation((min + max) / 2.0);
@@ -555,13 +596,15 @@ fn follow_textures(materials: &mut Assets<LiquidAirMaterial>, textures: &LiquidT
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effects::liquids::drops::Sheet;
     use crate::gpu::shaders::shader_const;
 
     const LOOK: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/liquid_look.wesl"));
+    const DROPS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/liquid_drops.wesl"));
 
     #[test]
     fn the_shader_knows_the_shapes() {
-        for (shape, name) in [(Shape::Ribbon, "SHAPE_RIBBON"), (Shape::Fall, "SHAPE_FALL"), (Shape::Tube, "SHAPE_TUBE")] {
+        for (shape, name) in [(Shape::Ribbon, "SHAPE_RIBBON"), (Shape::Fall, "SHAPE_FALL"), (Shape::Tube, "SHAPE_TUBE"), (Shape::Sheet, "SHAPE_SHEET"), (Shape::Bloom, "SHAPE_BLOOM"), (Shape::Segment, "SHAPE_SEGMENT")] {
             assert_eq!(shader_const(LOOK, name), f64::from(shape as u8), "{name}");
         }
         assert_eq!(Shape::Tube.look(0.5, FluidType::Blood, 0.25), [0.5, 3.0, 2.0, 0.25]);
@@ -570,8 +613,46 @@ mod tests {
     #[test]
     fn fine_blood_drops_are_matte() {
         let matte = shader_const(LOOK, "MATTE_BELOW") as f32;
-        assert!(SPURT_RADIUS[1].max(BREAK_RADIUS[1]).max(SPRITE_RADII[1]) <= matte);
+        assert!(SPRITE_RADII[1] <= matte);
         assert!(matte < shader_const(LOOK, "SHINY_ABOVE") as f32);
+    }
+
+    #[test]
+    fn drops_erode_out_by_the_life_they_die_at() {
+        let record = DROPS.split("struct DropRecord {").nth(1).and_then(|rest| rest.split('}').next()).unwrap_or_default();
+        let fields: Vec<&str> = record.split(',').map(str::trim).collect();
+        assert_eq!(fields[..2], ["center: vec3<f32>", "life: f32"], "the life rides in word 3");
+        assert!(SPRITE_AGE / MOST_AGE <= shader_const(DROPS, "ERODE_FROM") as f32, "a script's sprite is never eroded");
+    }
+
+    #[test]
+    fn a_sheet_keeps_its_launch_axis_and_carries_its_speed_along_it() {
+        let sheet = Sheet { aim: Vec3::X, length: 20.0, width: 8.0, seed: 0.25, shape: Shape::Sheet };
+        let drop = Drop { sheet: Some(sheet), life: 0.5, ..Drop::thrown(Vec3::ONE, Vec3::new(0.0, -30.0, 40.0), 0.0, FluidType::Blood, 0.0, 1) };
+        let floats = bead_of(&drop, Vec3::ONE).map(f32::from_bits);
+        assert_eq!(floats[3..8], [0.5, 50.0, 0.0, 0.0, 0.25]);
+        assert_eq!(floats[12..16], [20.0, f32::from(FluidType::Blood as u8), f32::from(Shape::Sheet as u8), 8.0]);
+        let resting = bead_of(&Drop { velocity: Vec3::ZERO, ..drop }, Vec3::ONE).map(f32::from_bits);
+        assert!(Vec3::from_slice(&resting[4..7]).normalize().distance(Vec3::X) < 1e-5, "a sheet at rest keeps its axis");
+    }
+
+    #[test]
+    fn a_sheet_grows_to_two_thirds_by_fifteen_percent_of_its_life_and_is_full_by_seventy() {
+        let [share, full] = ["SHEET_GROW_SHARE", "SHEET_GROW_FULL"].map(|name| shader_const(DROPS, name) as f32);
+        let grow = |t: f32| ((1.0 - (-t / share).exp()) / (1.0 - (-full / share).exp())).min(1.0);
+        assert!((grow(0.15) - 0.675).abs() < 0.01 && (grow(0.5) - 0.96).abs() < 0.03 && grow(full) == 1.0, "{} {}", grow(0.15), grow(0.5));
+        let ease = shader_const(DROPS, "SHEET_EASE") as f32;
+        let dissolve = |t: f32| t * t * (1.0 + ease * (1.0 - t));
+        assert!((dissolve(0.5) - (-0.53 * 0.125 + 1.53 * 0.25)).abs() < 1e-4 && dissolve(1.0) == 1.0, "thin parts go first and the cores last to the end");
+    }
+
+    #[test]
+    fn the_drops_draw_back_to_front_and_a_segment_sorts_by_its_middle() {
+        let fall = |x: f32| drop_record(Vec3::new(x, 0.0, 0.0), Vec3::ZERO, Vec3::ONE, Shape::Fall.look(1.0, FluidType::Blood, 0.0), 0.0, 0.0, 1.0);
+        let segment = drop_record(Vec3::new(1.0, 0.0, 0.0), Vec3::new(18.0, 0.0, 0.0), Vec3::ONE, Shape::Segment.look(1.0, FluidType::Blood, 1.0), 0.0, 0.0, 1.0);
+        let mut records = [fall(5.0), segment, fall(20.0)];
+        drops_back_to_front(&mut records, Vec3::ZERO);
+        assert_eq!(records, [fall(20.0), segment, fall(5.0)]);
     }
 
     #[test]
@@ -581,10 +662,10 @@ mod tests {
         assert!(points.len() > 2 && points.len() <= AIMED_POINTS + 1);
         let last = points[points.len() - 1];
         assert!(last.y.abs() < 1e-4 && last.x > 0.0, "{last}");
-        let record = drop_record(Vec3::X, Vec3::Y, Vec3::ONE, Shape::Fall.look(1.0, FluidType::Urine, 0.0), 0.25);
+        let record = drop_record(Vec3::X, Vec3::Y, Vec3::ONE, Shape::Fall.look(1.0, FluidType::Urine, 0.0), 0.25, 0.5, 2.0);
         let floats = record.map(f32::from_bits);
-        assert_eq!(floats[0..8], [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.25]);
-        assert_eq!(floats[8..16], [1.0, 1.0, 1.0, 0.0, 1.0, f32::from(FluidType::Urine as u8), f32::from(Shape::Fall as u8), 0.0]);
+        assert_eq!(floats[0..8], [1.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0, 0.25]);
+        assert_eq!(floats[8..16], [1.0, 1.0, 1.0, 0.5, 1.0, f32::from(FluidType::Urine as u8), f32::from(Shape::Fall as u8), 0.0]);
         assert!(AirMesh::default().into_mesh().is_none());
     }
 }

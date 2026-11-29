@@ -2,7 +2,6 @@ use bevy::app::{App, Plugin};
 use bevy::asset::Handle;
 use bevy::ecs::prelude::{Commands, Res, ResMut, Resource};
 use bevy::ecs::schedule::IntoScheduleConfigs;
-use bevy::math::Vec2;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor, BufferId, BufferUsages, CachedComputePipelineId,
@@ -10,11 +9,13 @@ use bevy::render::render_resource::{
     TextureFormat, TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::texture::GpuImage;
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 
-use super::layer::{FILM, LayerFrame, SIDE, SLOT_SIDE, STEP, TEXEL, TEXELS, WALL};
+use super::kicks::Kick;
+use super::layer::{FILM, LayerFrame, LayerSource, REACH_WORDS, SIDE, SLOT_SIDE, STEP, TEXEL, TEXELS, WALL};
 use crate::gpu::screen_pass::shader_bytes;
 use crate::gpu::shaders::{add_shaders};
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
@@ -27,6 +28,8 @@ const DAMPING: f32 = 0.9;
 const WATER_BYTES: u64 = 8;
 const FLUX_BYTES: u64 = 8;
 const FLOOR_BYTES: u64 = 4;
+const HELD_BYTES: u64 = 4;
+const REACH_BYTES: u64 = 4;
 
 /// Must match `Step` in `liquid_layer.wesl`.
 #[derive(ShaderType)]
@@ -37,7 +40,8 @@ struct LayerStep {
     pull: f32,
     damping: f32,
     seed: u32,
-    pad: Vec2,
+    elapsed: f32,
+    pad: f32,
 }
 
 pub struct LayerGpuPlugin;
@@ -59,7 +63,7 @@ impl Plugin for LayerGpuPlugin {
 #[derive(Resource)]
 struct LayerPipelines {
     layout: BindGroupLayoutDescriptor,
-    entries: Option<[CachedComputePipelineId; 4]>,
+    entries: Option<[CachedComputePipelineId; 6]>,
 }
 
 struct LayerBuffers {
@@ -68,13 +72,16 @@ struct LayerBuffers {
     water: [Buffer; 2],
     flux: Buffer,
     floors: Buffer,
+    held: Buffer,
     step: Buffer,
     slots: Buffer,
     active: Buffer,
     sources: Buffer,
+    kicks: Buffer,
+    spare_reach: Buffer,
     current: usize,
     frames: u32,
-    groups: Option<([BindGroup; 2], [BufferId; 3], TextureViewId)>,
+    groups: Option<([BindGroup; 2], [BufferId; 5], TextureViewId)>,
 }
 
 #[derive(Resource, Default)]
@@ -95,6 +102,9 @@ fn init_layer(mut commands: Commands) {
                 binding_types::storage_buffer_sized(false, None),
                 binding_types::storage_buffer_read_only_sized(false, None),
                 binding_types::texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                binding_types::storage_buffer_sized(false, None),
+                binding_types::storage_buffer_read_only_sized(false, None),
+                binding_types::storage_buffer_sized(false, None),
             ),
         ),
     );
@@ -105,7 +115,7 @@ fn buffer(device: &RenderDevice, label: &'static str, size: u64, usage: BufferUs
     device.create_buffer(&BufferDescriptor { label: Some(label), size: size.max(16), usage: usage | BufferUsages::COPY_DST, mapped_at_creation: false })
 }
 
-fn new_buffers(device: &RenderDevice, capacity: u32, level: u32) -> LayerBuffers {
+fn new_buffers(device: &RenderDevice, capacity: u32, level: u32, frames: u32) -> LayerBuffers {
     let texels = u64::from(capacity) * TEXELS as u64;
     let storage = BufferUsages::STORAGE;
     LayerBuffers {
@@ -114,12 +124,16 @@ fn new_buffers(device: &RenderDevice, capacity: u32, level: u32) -> LayerBuffers
         water: [buffer(device, "liquid water a", texels * WATER_BYTES, storage), buffer(device, "liquid water b", texels * WATER_BYTES, storage)],
         flux: buffer(device, "liquid flux", texels * FLUX_BYTES, storage),
         floors: buffer(device, "liquid floors", texels * FLOOR_BYTES, storage),
+        held: buffer(device, "liquid held", texels * HELD_BYTES, storage),
         step: buffer(device, "liquid step", LayerStep::min_size().get(), BufferUsages::UNIFORM),
         slots: buffer(device, "liquid slots", 0, storage),
         active: buffer(device, "liquid active", 0, storage),
-        sources: buffer(device, "liquid sources", 0, storage),
+        // A bound array must still hold one element, or validation stops the frame.
+        sources: buffer(device, "liquid sources", LayerSource::min_size().get(), storage),
+        kicks: buffer(device, "liquid kicks", Kick::min_size().get(), storage),
+        spare_reach: buffer(device, "liquid reach", u64::from(REACH_WORDS) * REACH_BYTES, storage),
         current: 0,
-        frames: 0,
+        frames,
         groups: None,
     }
 }
@@ -144,12 +158,13 @@ fn step_layer(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     images: Res<RenderAssets<GpuImage>>,
+    storage: Res<RenderAssets<GpuShaderBuffer>>,
     mut stage: ResMut<StageEncoder<Prepared>>,
 ) {
     let Some(frame) = frame.filter(|frame| frame.capacity > 0 && !frame.active.is_empty()) else { return };
     if pipelines.entries.is_none() {
         let layout = pipelines.layout.clone();
-        pipelines.entries = Some(["hold", "pipes", "level", "publish"].map(|entry| {
+        pipelines.entries = Some(["hold", "pipes", "level", "publish", "kick", "emit"].map(|entry| {
             cache.queue_compute_pipeline(ComputePipelineDescriptor {
                 label: Some(format!("liquid layer {entry}").into()),
                 layout: vec![layout.clone()],
@@ -159,9 +174,10 @@ fn step_layer(
             })
         }));
     }
+    let frames = state.0.as_ref().map_or(0, |buffers| buffers.frames);
     let buffers = match &mut state.0 {
         Some(buffers) if buffers.capacity == frame.capacity && buffers.level == frame.level => buffers,
-        stale => stale.insert(new_buffers(&device, frame.capacity, frame.level)),
+        stale => stale.insert(new_buffers(&device, frame.capacity, frame.level, frames)),
     };
     let encoder = stage.encoder(&device);
     if !frame.cleared.is_empty() {
@@ -179,21 +195,25 @@ fn step_layer(
         queue.write_buffer(&buffers.floors, u64::from(*slot) * TEXELS as u64 * FLOOR_BYTES, &floor_bytes(floors));
     }
     buffers.frames = buffers.frames.wrapping_add(1);
-    let step = LayerStep { seconds: STEP, film: FILM, drying: FILM / frame.film_life, pull: GRAVITY * TEXEL, damping: DAMPING, seed: buffers.frames, pad: Vec2::ZERO };
+    let step = LayerStep { seconds: STEP, film: FILM, drying: FILM / frame.film_life, pull: GRAVITY * TEXEL, damping: DAMPING, seed: buffers.frames, elapsed: frame.steps as f32 * STEP, pad: 0.0 };
     queue.write_buffer(&buffers.step, 0, &shader_bytes(&step));
     fill(&device, &queue, &mut buffers.slots, "liquid slots", &shader_bytes(frame.slots.as_slice()));
     fill(&device, &queue, &mut buffers.active, "liquid active", &shader_bytes(frame.active.as_slice()));
     if !frame.sources.is_empty() {
         fill(&device, &queue, &mut buffers.sources, "liquid sources", &shader_bytes(frame.sources.as_slice()));
     }
+    if !frame.kicks.is_empty() {
+        fill(&device, &queue, &mut buffers.kicks, "liquid kicks", &shader_bytes(frame.kicks.as_slice()));
+    }
     let ready = pipelines.entries.and_then(|entries| {
-        let [hold, pipes, level, publish] = entries.map(|id| cache.get_compute_pipeline(id));
-        Some([hold?, pipes?, level?, publish?])
+        let [hold, pipes, level, publish, kick, emit] = entries.map(|id| cache.get_compute_pipeline(id));
+        Some([hold?, pipes?, level?, publish?, kick?, emit?])
     });
-    let (Some(atlas), Some([hold, pipes, level, publish])) = (frame.atlas.and_then(|id| images.get(id)), ready) else {
+    let (Some(atlas), Some([hold, pipes, level, publish, kick, emit])) = (frame.atlas.and_then(|id| images.get(id)), ready) else {
         return;
     };
-    let made_with = [buffers.slots.id(), buffers.active.id(), buffers.sources.id()];
+    let reach = frame.reach.and_then(|id| storage.get(id)).map_or_else(|| buffers.spare_reach.clone(), |gpu| gpu.buffer.clone());
+    let made_with = [buffers.slots.id(), buffers.active.id(), buffers.sources.id(), reach.id(), buffers.kicks.id()];
     if buffers.groups.as_ref().is_none_or(|(_, with, view)| *with != made_with || *view != atlas.texture_view.id()) {
         let layout = cache.get_bind_group_layout(&pipelines.layout);
         let group = |read: usize| {
@@ -210,6 +230,9 @@ fn step_layer(
                     buffers.flux.as_entire_binding(),
                     buffers.floors.as_entire_binding(),
                     &atlas.texture_view,
+                    reach.as_entire_binding(),
+                    buffers.kicks.as_entire_binding(),
+                    buffers.held.as_entire_binding(),
                 )),
             )
         };
@@ -218,14 +241,19 @@ fn step_layer(
     let Some((groups, ..)) = &buffers.groups else { return };
     let tiles = frame.active.len() as u32;
     let (texels, apron) = (SIDE.div_ceil(WORKGROUP), SLOT_SIDE.div_ceil(WORKGROUP));
+    encoder.clear_buffer(&reach, 0, None);
     let mut current = buffers.current;
     {
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some("liquid layer"), timestamp_writes: None });
-        if !frame.sources.is_empty() {
-            pass.set_bind_group(0, &groups[1 - current], &[]);
-            pass.set_pipeline(hold);
+        if frame.kicks.iter().any(|blast| blast.wave != 0) {
+            pass.set_bind_group(0, &groups[current], &[]);
+            pass.set_pipeline(kick);
             pass.dispatch_workgroups(texels, texels, tiles);
+            current = 1 - current;
         }
+        pass.set_bind_group(0, &groups[1 - current], &[]);
+        pass.set_pipeline(hold);
+        pass.dispatch_workgroups(texels, texels, tiles);
         for _ in 0..frame.steps {
             pass.set_bind_group(0, &groups[current], &[]);
             pass.set_pipeline(pipes);
@@ -234,9 +262,24 @@ fn step_layer(
             pass.dispatch_workgroups(texels, texels, tiles);
             current = 1 - current;
         }
+        pass.set_bind_group(0, &groups[1 - current], &[]);
+        pass.set_pipeline(emit);
+        pass.dispatch_workgroups(texels, texels, tiles);
         pass.set_bind_group(0, &groups[current], &[]);
         pass.set_pipeline(publish);
         pass.dispatch_workgroups(apron, apron, tiles);
     }
     buffers.current = current;
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::effects::liquids::layer::{EMIT_FROM, EMIT_WORDS, MOST_EMITS};
+    use crate::gpu::shaders::shader_const;
+
+    #[test]
+    fn the_shader_knows_the_emit_ring() {
+        let layer = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/liquid_layer.wesl"));
+        assert_eq!(["EMIT_FROM", "MOST_EMITS", "EMIT_WORDS"].map(|name| shader_const(layer, name) as u32), [EMIT_FROM, MOST_EMITS, EMIT_WORDS]);
+    }
 }

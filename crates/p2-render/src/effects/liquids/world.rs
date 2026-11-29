@@ -2,8 +2,9 @@ use std::f32::consts::PI;
 
 use bevy::app::{App, Plugin, PostUpdate, Startup};
 use bevy::ecs::message::MessageReader;
-use bevy::ecs::prelude::{Commands, DetectChanges, Res, ResMut};
+use bevy::ecs::prelude::{Commands, DetectChanges, Local, Res, ResMut};
 use bevy::ecs::schedule::IntoScheduleConfigs;
+use bevy::light::SimulationLightSystems;
 use bevy::math::Vec3;
 use bevy::render::RenderApp;
 use bevy::render::extract_resource::ExtractResourcePlugin;
@@ -11,36 +12,47 @@ use p2_bevy_assets::to_bevy;
 use p2_host::settings::{MODERN_LIQUIDS, NORMAL_FLUID_DETAIL, Settings};
 use p2_math::Vector;
 use p2_particles::SpriteParticle;
-use p2_vm::FluidHit;
+use p2_vm::{FluidHit, FluidType};
 
 use super::LiquidLanding;
+use super::air_draw::AirLiquids;
+use super::drops::drop_cap;
+use super::kicks::{Kicks, splash_kicks};
 use super::layer::{make_liquid_atlas, FILM_LIFE, Feed, Feeding, LayerFrame, Level, LiquidLayer, STEP, TEXEL, capacity, film_of, fluid_life};
 use crate::world::frame_facts::FrameFacts;
 use crate::world::level_collision::LevelCollision;
 use crate::effects::particle_draw::draw_particles;
-use crate::effects::particle_frame::{DrawnParticles, Liquid, LiquidRole};
+use crate::effects::particle_frame::{DrawnParticles, Liquid, LiquidRole, push_from_person_hits};
 use crate::gpu::screen_pass::modern_level;
 
 const MOST_STEPS: u32 = 4;
 const SPRITE_FILL: f32 = 0.85;
 const MOST_FEED_RADIUS: f32 = 280.0;
-const DROP_TEXELS: f32 = 1.5;
+const DROP_TEXELS: f32 = 1.0;
 const IMPACT_VOLUME: f32 = 30.0;
 const IMPACT_TEXELS: f32 = 2.0;
+const POURED_REACH: f32 = 32.0;
+const POURED_SECONDS: f32 = 0.3;
+const SMEAR_SPEED: f32 = 120.0;
+const SMEAR_SECONDS: f32 = 0.03;
+const MOST_SMEAR: f32 = 16.0;
+const SMEAR_ALONG: [f32; 3] = [0.0, 0.5, 1.0];
+const SMEAR_SHARES: [f32; 2] = [0.5, 0.3];
+/// Must match `HOLD_BAND` in `liquid_layer.wesl`.
+pub(super) const HOLD_BAND: f32 = 4.0;
 
 pub struct LiquidWorldPlugin;
 
 impl Plugin for LiquidWorldPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<LiquidLayer>().init_resource::<LayerFrame>().add_systems(Startup, make_liquid_atlas).add_systems(PostUpdate, step_liquids.after(draw_particles));
+        app.init_resource::<LiquidLayer>().init_resource::<LayerFrame>().init_resource::<Kicks>().add_systems(Startup, make_liquid_atlas).add_systems(
+            PostUpdate,
+            (step_liquids.after(draw_particles).after(push_from_person_hits).before(SimulationLightSystems::AssignLightsToClusters), splash_kicks.after(step_liquids)),
+        );
         if app.get_sub_app(RenderApp).is_some() {
             app.add_plugins(ExtractResourcePlugin::<LayerFrame>::default());
         }
     }
-}
-
-fn face_of(normal: Vector) -> Option<Vector> {
-    (normal.z <= 0.5).then_some(normal)
 }
 
 fn deposits(drawn: &DrawnParticles, feeds: &mut Vec<Feeding>) {
@@ -58,15 +70,15 @@ fn deposits(drawn: &DrawnParticles, feeds: &mut Vec<Feeding>) {
             kind,
             feed: Feed::Hold(film_of(kind) * f32::from(sprite.color[3]) / 255.0),
             burning,
-            face: face_of(normal),
+            normal,
         };
         match role {
             LiquidRole::Trail => feeds.extend(splats.map(fed)),
-            LiquidRole::Flow => feeds.extend(splats.map(fed).filter(|feeding| feeding.face.is_none())),
+            LiquidRole::Flow => feeds.extend(splats.map(fed).filter(|feeding| feeding.face().is_none())),
             _ => {
-                let floor = splats.filter(|(_, normal)| face_of(*normal).is_none());
-                let Some(widest) = floor.clone().map(fed).max_by(|a, b| a.radius.total_cmp(&b.radius)) else { continue };
-                let shown = floor.map(|(sprite, _)| f32::from(sprite.color[3]) / 255.0).fold(0.0, f32::max);
+                let floor = splats.map(|splat| (splat.0.color[3], fed(splat))).filter(|(_, feeding)| feeding.face().is_none());
+                let Some((_, widest)) = floor.clone().max_by(|a, b| a.1.radius.total_cmp(&b.1.radius)) else { continue };
+                let shown = floor.map(|(alpha, _)| f32::from(alpha) / 255.0).fold(0.0, f32::max);
                 feeds.push(Feeding { feed: Feed::Hold(film_of(kind) * shown), ..widest });
             }
         }
@@ -74,15 +86,33 @@ fn deposits(drawn: &DrawnParticles, feeds: &mut Vec<Feeding>) {
 }
 
 fn impact(hit: &FluidHit) -> Feeding {
-    Feeding { at: hit.at, radius: IMPACT_TEXELS * TEXEL, kind: hit.kind, feed: Feed::Add(IMPACT_VOLUME * hit.seconds), burning: false, face: face_of(hit.normal) }
+    Feeding { at: hit.at, radius: IMPACT_TEXELS * TEXEL, kind: hit.kind, feed: Feed::Add(IMPACT_VOLUME * hit.seconds), burning: false, normal: hit.normal }
 }
 
 fn landing_radius(landing: &LiquidLanding) -> f32 {
     (landing.volume / (PI * film_of(landing.kind))).sqrt().max(DROP_TEXELS * TEXEL)
 }
 
+fn smear(landing: &LiquidLanding, at: Vector, floor: impl Fn(Vector) -> Option<f32>, feeds: &mut Vec<Feeding>) {
+    let normal = Vector::from(to_bevy(landing.normal));
+    let feeding = |at: Vector, volume: f32| Feeding { at, radius: landing_radius(&LiquidLanding { volume, ..*landing }), kind: landing.kind, feed: Feed::Add(volume), burning: false, normal };
+    let whole = feeding(at, landing.volume);
+    let slide = landing.velocity - landing.normal * landing.velocity.dot(landing.normal);
+    let speed = slide.length();
+    if speed <= SMEAR_SPEED || whole.face().is_some() {
+        feeds.push(whole);
+        return;
+    }
+    let reach = slide * ((speed * SMEAR_SECONDS).min(MOST_SMEAR) / speed);
+    let spots = SMEAR_ALONG.map(|along| at + Vector::from(to_bevy(reach * along)));
+    let last = spots.iter().take_while(|spot| floor(**spot).is_some_and(|z| (z - spot.z).abs() <= HOLD_BAND)).count().saturating_sub(1);
+    let shares = SMEAR_SHARES.map(|share| landing.volume * share);
+    feeds.extend(spots.into_iter().zip(shares).take(last).map(|(spot, volume)| feeding(spot, volume)));
+    feeds.push(feeding(spots[last], landing.volume - shares[..last].iter().sum::<f32>()));
+}
+
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
-pub(crate) fn step_liquids(
+pub(super) fn step_liquids(
     settings: Option<Res<Settings>>,
     facts: Res<FrameFacts>,
     drawn: Option<Res<DrawnParticles>>,
@@ -90,6 +120,9 @@ pub(crate) fn step_liquids(
     mut landings: MessageReader<LiquidLanding>,
     mut layer: ResMut<LiquidLayer>,
     mut frame: ResMut<LayerFrame>,
+    mut kicks: ResMut<Kicks>,
+    mut air: Option<ResMut<AirLiquids>>,
+    mut poured: Local<Vec<(Vector, f32)>>,
     mut commands: Commands,
 ) {
     let level = modern_level(settings.as_deref(), MODERN_LIQUIDS);
@@ -107,16 +140,31 @@ pub(crate) fn step_liquids(
     if let Some(drawn) = drawn.as_deref() {
         deposits(drawn, &mut feeds);
     }
-    feeds.extend(facts.fluid_hits.iter().map(impact));
+    let lift = facts.origin.y;
+    let cap = drop_cap(level);
     for landing in landings.read() {
         let at = Vector::from(to_bevy(landing.at - facts.origin));
-        let normal = Vector::from(to_bevy(landing.normal));
-        feeds.push(Feeding { at, radius: landing_radius(landing), kind: landing.kind, feed: Feed::Add(landing.volume), burning: false, face: face_of(normal) });
+        if landing.kind == FluidType::Blood {
+            poured.push((at, facts.level_time));
+        }
+        let mut volume = landing.volume;
+        if Vector::from(to_bevy(landing.normal)).z > 0.5 {
+            let into = -landing.velocity.dot(landing.normal);
+            kicks.impulse(at, Vector::from(to_bevy(landing.velocity + landing.normal * into)), into, landing.volume, facts.level_time);
+            if let Some(air) = air.as_deref_mut() {
+                volume = kicks.splash_back(landing, at, facts.level_time, &mut air.drops, cap);
+            }
+        }
+        smear(&LiquidLanding { volume, ..*landing }, at, |spot| layer.floor_at(spot, lift, HOLD_BAND), &mut feeds);
     }
+    poured.retain(|&(_, when)| (0.0..POURED_SECONDS).contains(&(facts.level_time - when)));
+    feeds.extend(facts.fluid_hits.iter().filter(|hit| hit.kind != FluidType::Blood || !poured.iter().any(|&(at, _)| (at - hit.at).size() < POURED_REACH)).map(impact));
     let steps = layer.steps(facts.step(), STEP, MOST_STEPS);
     frame.film_life = fluid_life(settings.as_deref().map_or(NORMAL_FLUID_DETAIL, Settings::fluid_detail), FILM_LIFE);
     let level = Level { collision: collision.as_deref().and_then(|collision| collision.0.as_ref()), origin: facts.origin, now: facts.level_time };
     layer.frame(&feeds, level, steps, &mut commands, &mut frame);
+    kicks.strike(drawn.as_deref().map_or(&[][..], |drawn| &drawn.blasts), facts.level_time);
+    kicks.hand(layer.floor_tiles(), layer.plane_tiles(facts.origin), facts.origin.y, facts.level_time, &mut frame);
 }
 
 #[cfg(test)]
@@ -129,11 +177,11 @@ mod tests {
     fn a_stream_landing_piles_liquid_on_a_floor_a_wall_and_a_ceiling() {
         let hit = |normal: Vector| FluidHit { feeder: ObjectId::from_index(1), kind: FluidType::Urine, at: Vector::new(1.0, 2.0, 3.0), normal, seconds: 0.5, quantity: 1.0 };
         let floor = impact(&hit(Vector::new(0.0, 0.0, 1.0)));
-        assert_eq!((floor.at, floor.feed, floor.face), (Vector::new(1.0, 2.0, 3.0), Feed::Add(IMPACT_VOLUME * 0.5), None));
+        assert_eq!((floor.at, floor.feed, floor.face()), (Vector::new(1.0, 2.0, 3.0), Feed::Add(IMPACT_VOLUME * 0.5), None));
         let wall = Vector::new(1.0, 0.0, 0.0);
-        assert_eq!(impact(&hit(wall)).face, Some(wall));
+        assert_eq!(impact(&hit(wall)).face(), Some(wall));
         let ceiling = Vector::new(0.0, 0.0, -1.0);
-        assert_eq!(impact(&hit(ceiling)).face, Some(ceiling));
+        assert_eq!(impact(&hit(ceiling)).face(), Some(ceiling));
     }
 
     #[test]
@@ -142,6 +190,37 @@ mod tests {
         assert_eq!(landing_radius(&landing(0.01)), DROP_TEXELS * TEXEL);
         let radius = landing_radius(&landing(400.0));
         assert!((400.0 / (PI * radius * radius) - film_of(FluidType::Urine)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_fast_sliding_landing_smears_three_blots_along_its_slide_and_keeps_its_volume() {
+        let landing = |velocity: Vec3| LiquidLanding { at: Vec3::new(5.0, 6.0, 7.0), normal: Vec3::Y, kind: FluidType::Blood, volume: 400.0, velocity };
+        let smeared = |velocity: Vec3| {
+            let mut feeds = Vec::new();
+            smear(&landing(velocity), Vector::new(1.0, 2.0, 3.0), |_| Some(3.0), &mut feeds);
+            feeds
+        };
+        let streak = smeared(Vec3::new(0.0, -300.0, 1000.0));
+        let ends = [0.0, 8.0, 16.0].map(|along| Vector::new(1.0, 2.0 + along, 3.0));
+        assert!(streak.len() == 3 && streak.iter().zip(ends).all(|(feeding, end)| (feeding.at - end).size() < 1e-3 && feeding.face().is_none()), "{streak:?}");
+        assert!(streak.windows(2).all(|pair| pair[0].radius > pair[1].radius), "{streak:?}");
+        assert_eq!(streak.iter().map(|feeding| match feeding.feed { Feed::Add(volume) | Feed::Hold(volume) => volume }).sum::<f32>(), 400.0);
+        let slow = Feeding { at: Vector::new(1.0, 2.0, 3.0), radius: landing_radius(&landing(Vec3::ZERO)), kind: FluidType::Blood, feed: Feed::Add(400.0), burning: false, normal: Vector::new(0.0, 0.0, 1.0) };
+        assert_eq!(smeared(Vec3::new(100.0, -300.0, 0.0)), [slow]);
+    }
+
+    #[test]
+    fn a_streak_toward_a_drop_off_keeps_all_its_volume_on_the_upper_floor() {
+        let smeared = |speed: f32, floor: &dyn Fn(Vector) -> Option<f32>| {
+            let landing = LiquidLanding { at: Vec3::ZERO, normal: Vec3::Y, kind: FluidType::Blood, volume: 400.0, velocity: Vec3::new(0.0, 0.0, speed) };
+            let mut feeds = Vec::new();
+            smear(&landing, Vector::new(1.0, 2.0, 3.0), floor, &mut feeds);
+            feeds.iter().map(|feeding| (feeding.at.y, feeding.feed)).collect::<Vec<_>>()
+        };
+        let nosing = |edge: f32| move |spot: Vector| Some(if spot.y < edge { spot.z } else { spot.z - 12.0 });
+        assert_eq!(smeared(400.0, &nosing(6.0)), [(2.0, Feed::Add(400.0))]);
+        assert_eq!(smeared(1024.0, &nosing(12.0)), [(2.0, Feed::Add(200.0)), (10.0, Feed::Add(200.0))]);
+        assert_eq!(smeared(1024.0, &|_: Vector| None), [(2.0, Feed::Add(400.0))]);
     }
 
     #[test]
@@ -178,7 +257,7 @@ mod tests {
         let fed = |role: LiquidRole| {
             let mut feeds = Vec::new();
             deposits(&DrawnParticles { actors: vec![actor(role)], ..DrawnParticles::default() }, &mut feeds);
-            feeds.iter().map(|feeding| (feeding.at.x, feeding.face)).collect::<Vec<_>>()
+            feeds.iter().map(|feeding| (feeding.at.x, feeding.face())).collect::<Vec<_>>()
         };
         assert_eq!(fed(LiquidRole::Trail), [(1.0, None), (2.0, Some(Vector::new(-1.0, 0.0, 0.0))), (3.0, Some(Vector::new(0.0, 0.0, -1.0)))]);
         assert_eq!(fed(LiquidRole::Flow), [(1.0, None)]);
