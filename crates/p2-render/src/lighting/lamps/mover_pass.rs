@@ -1,5 +1,3 @@
-use std::num::NonZero;
-use std::ops::Range;
 use std::sync::Arc;
 
 use bevy::asset::{AssetId, Handle};
@@ -11,9 +9,9 @@ use bevy::render::mesh::allocator::{MeshAllocator, MeshBufferSlice};
 use bevy::render::mesh::{RenderMesh, RenderMeshBufferInfo};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_phase::TrackedRenderPass;
-use bevy::render::render_resource::binding_types::{storage_buffer_read_only_sized, uniform_buffer_sized};
+use bevy::render::render_resource::binding_types::storage_buffer_read_only_sized;
 use bevy::render::render_resource::{
-    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer, BufferBinding,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer,
     BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, CommandEncoder, FragmentState, IndexFormat, LoadOp,
     MultisampleState, Operations, PipelineCache, PrimitiveState, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor,
     ShaderStages, StoreOp, TextureFormat, VertexState,
@@ -32,14 +30,13 @@ use super::movers::{Drawn, MOST_MOVER_TILES, MoverCaster, MoverTile, MoverTiles}
 
 pub(super) const MOVER_CASTER_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("mover_caster.wesl");
 
-const CASTER_STRIDE: u64 = 256;
 const CASTER_SIZE: u64 = 144;
 const JOINT_SIZE: u64 = 64;
 
 const MIN: BlendComponent = BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Min };
 pub(super) const NEAREST: BlendState = BlendState { color: MIN, alpha: MIN };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Skin {
     Rigid,
     Skinned,
@@ -53,14 +50,12 @@ pub(super) fn view_rows(axes: [[f32; 3]; 3], lamp_at: [f32; 3], radius: f32, siz
     [[ax, ay, az, 0.0], [bx, by, bz, 0.0], [cx, cy, cz, 0.0], [px, py, pz, 1.0 / radius], [(half - GUARD_TEXELS) / half / tan_half, depth_a, -NEAR * depth_a, first_joint]]
 }
 
-fn caster_uniform(bytes: &mut Vec<u8>, tile: &MoverTile, caster: &MoverCaster) {
+fn caster_record(bytes: &mut Vec<u8>, tile: &MoverTile, caster: &MoverCaster) {
     let (right, up) = tile.sides();
     let first_joint = caster.joints.as_ref().map_or(0, |joints| joints.start);
-    let start = bytes.len();
     let rows = view_rows([right, up, tile.axis].map(|axis| axis.to_array()), tile.lamp_at.to_array(), tile.lamp_radius, tile.size, tile.tan_half, first_joint as f32);
     let world_from_mesh = caster.world_from_mesh.to_cols_array();
     bytes.extend(rows.iter().flatten().chain(&world_from_mesh).flat_map(|value| value.to_le_bytes()));
-    bytes.resize(start + CASTER_STRIDE as usize, 0);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,7 +123,7 @@ pub(super) struct MoverDraw {
     tile_row: Vec<[f32; 4]>,
     layouts: Option<CasterLayouts>,
     pipelines: [FxHashMap<MeshVertexBufferLayoutRef, Option<CachedRenderPipelineId>>; 2],
-    uniforms: Option<(Buffer, BindGroup)>,
+    caster_records: Option<(Buffer, BindGroup)>,
     joints: Option<(Buffer, BindGroup)>,
     key: Option<(usize, AssetId<Image>, AssetId<Image>)>,
     held: FxHashMap<(u32, u32), Held>,
@@ -167,7 +162,7 @@ pub(super) fn pipeline(
 
 fn caster_layouts(cache: &PipelineCache) -> CasterLayouts {
     CasterLayouts {
-        caster: BindGroupLayoutDescriptor::new("mover_caster", &BindGroupLayoutEntries::single(ShaderStages::VERTEX_FRAGMENT, uniform_buffer_sized(true, NonZero::new(CASTER_SIZE)))),
+        caster: BindGroupLayoutDescriptor::new("mover_caster", &BindGroupLayoutEntries::single(ShaderStages::VERTEX, storage_buffer_read_only_sized(false, None))),
         joints: BindGroupLayoutDescriptor::new("mover_caster_joints", &BindGroupLayoutEntries::single(ShaderStages::VERTEX, storage_buffer_read_only_sized(false, None))),
         clear: pipeline(cache, MOVER_CASTER_SHADER, "mover tile clear", Vec::new(), ["clear_vertex", "clear_fragment"], Vec::new(), None),
     }
@@ -204,7 +199,8 @@ struct Sources<'a> {
 struct CasterDraw<'a> {
     pipeline: &'a RenderPipeline,
     skin: Skin,
-    uniform: u32,
+    tile: u32,
+    record: u32,
     vertices: MeshBufferSlice<'a>,
     indices: Option<(MeshBufferSlice<'a>, IndexFormat, u32)>,
 }
@@ -232,12 +228,13 @@ fn caster_draw<'a>(
     let (Some(pipeline), Some(vertices)) = (sources.cache.get_render_pipeline(id), sources.allocator.mesh_vertex_slice(&caster.mesh)) else { return Ready::Waiting };
     let indices = match mesh.buffer_info {
         RenderMeshBufferInfo::Indexed { count, index_format } => match sources.allocator.mesh_index_slice(&caster.mesh) {
+            Some(_) if count == 0 => return Ready::Never,
             Some(indices) => Some((indices, index_format, count)),
             None => return Ready::Waiting,
         },
         RenderMeshBufferInfo::NonIndexed => None,
     };
-    Ready::Draw(CasterDraw { pipeline, skin, uniform: 0, vertices, indices })
+    Ready::Draw(CasterDraw { pipeline, skin, tile: 0, record: 0, vertices, indices })
 }
 
 #[expect(clippy::too_many_arguments, reason = "one render pass, its target and everything it binds")]
@@ -246,9 +243,9 @@ fn draw_squares(
     device: &RenderDevice,
     target: &GpuImage,
     clear: &RenderPipeline,
-    draws: &[(&MoverTile, Range<usize>)],
+    squares: &[&MoverTile],
     casts: &[CasterDraw],
-    casters: &BindGroup,
+    records: &BindGroup,
     joints: Option<&BindGroup>,
 ) {
     let pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -257,25 +254,33 @@ fn draw_squares(
         ..Default::default()
     });
     let mut pass = TrackedRenderPass::new(device, pass);
-    for (tile, tile_draws) in draws {
+    pass.set_render_pipeline(clear);
+    for tile in squares {
         pass.set_viewport(tile.x as f32, tile.y as f32, tile.size as f32, tile.size as f32, 0.0, 1.0);
         pass.set_scissor_rect(tile.x, tile.y, tile.size, tile.size);
-        pass.set_render_pipeline(clear);
         pass.draw(0..3, 0..1);
-        for draw in &casts[tile_draws.clone()] {
-            pass.set_render_pipeline(draw.pipeline);
-            pass.set_bind_group(0, casters, &[draw.uniform]);
-            if let (Skin::Skinned, Some(joints)) = (draw.skin, joints) {
-                pass.set_bind_group(1, joints, &[]);
+    }
+    let mut aimed = None;
+    for draw in casts {
+        pass.set_render_pipeline(draw.pipeline);
+        pass.set_bind_group(0, records, &[]);
+        if let (Skin::Skinned, Some(joints)) = (draw.skin, joints) {
+            pass.set_bind_group(1, joints, &[]);
+        }
+        if aimed != Some(draw.tile) {
+            aimed = Some(draw.tile);
+            let tile = squares[draw.tile as usize];
+            pass.set_viewport(tile.x as f32, tile.y as f32, tile.size as f32, tile.size as f32, 0.0, 1.0);
+            pass.set_scissor_rect(tile.x, tile.y, tile.size, tile.size);
+        }
+        pass.set_vertex_buffer(0, draw.vertices.buffer.slice(..));
+        let record = draw.record..draw.record + 1;
+        match &draw.indices {
+            Some((indices, format, count)) => {
+                pass.set_index_buffer(indices.buffer.slice(..), *format);
+                pass.draw_indexed(indices.range.start..indices.range.start + count, draw.vertices.range.start as i32, record);
             }
-            pass.set_vertex_buffer(0, draw.vertices.buffer.slice(..));
-            match &draw.indices {
-                Some((indices, format, count)) => {
-                    pass.set_index_buffer(indices.buffer.slice(..), *format);
-                    pass.draw_indexed(indices.range.start..indices.range.start + count, draw.vertices.range.start as i32, 0..1);
-                }
-                None => pass.draw(draw.vertices.range.clone(), 0..1),
-            }
+            None => pass.draw(draw.vertices.range.clone(), record),
         }
     }
 }
@@ -329,7 +334,7 @@ pub(super) fn draw_mover_tiles(
     if tiles.is_empty() {
         return;
     }
-    let MoverDraw { layouts, pipelines, uniforms, joints, held, by_mover, bytes, row, tile_row, .. } = state;
+    let MoverDraw { layouts, pipelines, caster_records, joints, held, by_mover, bytes, row, tile_row, .. } = state;
     for again in tiles.iter().filter(|tile| tile.drawn == Drawn::Again).map(Held::of) {
         forget_under(held, &again);
     }
@@ -339,7 +344,7 @@ pub(super) fn draw_mover_tiles(
         bytes.clear();
         by_mover.clear();
         let mut casts: Vec<CasterDraw> = Vec::new();
-        let mut draws: Vec<(&MoverTile, Range<usize>)> = Vec::new();
+        let mut squares: Vec<&MoverTile> = Vec::new();
         'tiles: for tile in tiles {
             if tile.drawn == Drawn::Kept && held.get(&(tile.x, tile.y)) == Some(&Held::of(tile)) {
                 continue;
@@ -354,24 +359,28 @@ pub(super) fn draw_mover_tiles(
             for caster in by_mover[first..first + count].iter().map(|&at| &movers.casters[at]) {
                 match caster_draw(caster, &sources, layouts, pipelines) {
                     Ready::Draw(mut draw) => {
-                        draw.uniform = bytes.len() as u32;
-                        caster_uniform(bytes, tile, caster);
+                        (draw.tile, draw.record) = (squares.len() as u32, casts.len() as u32);
+                        caster_record(bytes, tile, caster);
                         casts.push(draw);
                     }
                     Ready::Never => {}
-                    Ready::Waiting => continue 'tiles,
+                    Ready::Waiting => {
+                        casts.truncate(start);
+                        bytes.truncate(start * CASTER_SIZE as usize);
+                        continue 'tiles;
+                    }
                 }
             }
-            casts[start..].sort_unstable_by_key(|draw| (draw.pipeline.id(), draw.vertices.buffer.id(), draw.indices.as_ref().map(|(indices, ..)| indices.buffer.id())));
-            draws.push((tile, start..casts.len()));
+            squares.push(tile);
         }
-        if !draws.is_empty() {
+        casts.sort_unstable_by_key(|draw| (draw.skin, draw.pipeline.id(), draw.tile, draw.vertices.buffer.id(), draw.indices.as_ref().map(|(indices, ..)| indices.buffer.id())));
+        if !squares.is_empty() {
             let caster_layout = cache.get_bind_group_layout(&layouts.caster);
-            let (uniform_buffer, uniform_group) = kept(uniforms, &device, "mover tile casters", (bytes.len() as u64).max(CASTER_STRIDE), BufferUsages::UNIFORM, |buffer| {
-                device.create_bind_group(None, &caster_layout, &BindGroupEntries::single(BufferBinding { buffer, offset: 0, size: NonZero::new(CASTER_SIZE) }))
+            let (record_buffer, record_group) = kept(caster_records, &device, "mover tile casters", (bytes.len() as u64).max(CASTER_SIZE), BufferUsages::STORAGE, |buffer| {
+                device.create_bind_group(None, &caster_layout, &BindGroupEntries::single(buffer.as_entire_binding()))
             });
-            queue.write_buffer(uniform_buffer, 0, bytes);
-            let joint_group = if draws.iter().flat_map(|(_, range)| &casts[range.clone()]).any(|draw| draw.skin == Skin::Skinned) {
+            queue.write_buffer(record_buffer, 0, bytes);
+            let joint_group = if casts.iter().any(|draw| draw.skin == Skin::Skinned) {
                 let joint_layout = cache.get_bind_group_layout(&layouts.joints);
                 bytes.clear();
                 bytes.extend(movers.joints.iter().flat_map(|joint| joint.to_cols_array()).flat_map(f32::to_le_bytes));
@@ -383,8 +392,8 @@ pub(super) fn draw_mover_tiles(
             } else {
                 None
             };
-            record_timed(&device, &mut stage, recorder.as_deref(), |encoder| draw_squares(encoder, &device, target, clear, &draws, &casts, uniform_group, joint_group));
-            for (tile, _) in &draws {
+            record_timed(&device, &mut stage, recorder.as_deref(), |encoder| draw_squares(encoder, &device, target, clear, &squares, &casts, record_group, joint_group));
+            for tile in &squares {
                 let drawn = Held::of(tile);
                 forget_under(held, &drawn);
                 held.insert((drawn.x, drawn.y), drawn);
@@ -416,12 +425,14 @@ mod tests {
     }
 
     #[test]
-    fn a_casters_uniform_holds_the_tiles_view_its_first_joint_and_its_placing() {
+    fn a_casters_record_holds_the_tiles_view_its_first_joint_and_its_placing() {
         let tile = MoverTile { lamp_at: Vec3::new(1.0, 2.0, 3.0), lamp_radius: 108.0, ..tile(0) };
         let caster = MoverCaster { mesh: AssetId::default(), world_from_mesh: Mat4::from_translation(Vec3::new(4.0, 5.0, 6.0)), joints: Some(7..9), mover: 0 };
         let mut bytes = Vec::new();
-        caster_uniform(&mut bytes, &tile, &caster);
-        assert_eq!(bytes.len(), CASTER_STRIDE as usize);
+        caster_record(&mut bytes, &tile, &caster);
+        caster_record(&mut bytes, &tile, &caster);
+        assert_eq!(bytes.len(), 2 * CASTER_SIZE as usize);
+        assert_eq!(bytes[..CASTER_SIZE as usize], bytes[CASTER_SIZE as usize..]);
         let floats: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|chunk| f32::from_le_bytes(*chunk)).collect();
         let expected = [
             1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 2.0, 3.0, 1.0 / 108.0, 1.8125, 1.08, -8.64, 7.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
@@ -431,7 +442,6 @@ mod tests {
         for (at, (got, want)) in floats.iter().zip(expected).enumerate() {
             assert!((got - want).abs() < 1e-5, "float {at}: {got} against {want}");
         }
-        assert!(floats[expected.len()..].iter().all(|&value| value == 0.0));
     }
 
     #[test]
