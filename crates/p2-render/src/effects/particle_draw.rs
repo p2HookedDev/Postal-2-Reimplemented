@@ -98,10 +98,10 @@ pub fn draw_particles(
         draws.materials.clear();
         draws.pool_materials.clear();
     }
-    for look in drawn.born.drain(..) {
+    for look in drawn.born.drain(..).filter(|look| parents.contains(look.parent)) {
         draws.add_emitter(look, &mut assets, &mut commands);
     }
-    for look in drawn.born_meshes.drain(..) {
+    for look in drawn.born_meshes.drain(..).filter(|look| parents.contains(look.parent)) {
         draws.add_mesh_emitter(look, &mut assets);
     }
     draws.actors.retain(|parent, _| parents.contains(*parent));
