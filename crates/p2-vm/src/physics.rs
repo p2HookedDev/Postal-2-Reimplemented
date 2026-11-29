@@ -137,17 +137,24 @@ pub(crate) struct Sweep {
     pub(crate) height: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SweepActors {
+    None,
+    All,
+    AllButPawns,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct SweepAgainst {
     pub(crate) world: bool,
-    pub(crate) actors: bool,
+    pub(crate) actors: SweepActors,
     pub(crate) ignore_bases: bool,
 }
 
 impl SweepAgainst {
-    pub(crate) const WORLD: Self = Self { world: true, actors: false, ignore_bases: false };
-    pub(crate) const ACTORS: Self = Self { world: false, actors: true, ignore_bases: false };
-    pub(crate) const WORLD_AND_ACTORS: Self = Self { world: true, actors: true, ignore_bases: false };
+    pub(crate) const WORLD: Self = Self { world: true, actors: SweepActors::None, ignore_bases: false };
+    pub(crate) const WORLD_AND_ACTORS: Self = Self { world: true, actors: SweepActors::All, ignore_bases: false };
+    pub(crate) const WORLD_AND_ACTORS_BUT_PAWNS: Self = Self { world: true, actors: SweepActors::AllButPawns, ignore_bases: false };
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

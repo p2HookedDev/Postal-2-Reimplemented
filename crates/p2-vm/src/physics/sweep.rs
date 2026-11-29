@@ -3,7 +3,7 @@ use p2_math::Vector;
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::world::trace;
 use crate::{Error, Kind, LoaderRef, ObjectId, Prop, Vm};
-use super::{Bases, CYLINDER_PULL_BACK, MOVE_TEST_ADJUST, MoveHit, Sweep, SweepAgainst, nearly_zero};
+use super::{Bases, CYLINDER_PULL_BACK, MOVE_TEST_ADJUST, MoveHit, Sweep, SweepActors, SweepAgainst, nearly_zero};
 
 const WALL_NORMAL_Z: f32 = 0.7;
 
@@ -42,9 +42,12 @@ impl<L: LoaderRef> Vm<L> {
         if let Some((actor, hit)) = boxes {
             consider(hit.time, hit.normal, actor);
         }
-        let flags = move_trace_flags(self.store.flag_of(mover, Prop::bCollideActors), world);
+        let mut flags = move_trace_flags(self.store.flag_of(mover, Prop::bCollideActors), world);
+        if actors == SweepActors::AllButPawns {
+            flags &= !trace::PAWNS;
+        }
         let blocks_traces = if extent == Vector::ZERO { Prop::bBlockZeroExtentTraces } else { Prop::bBlockNonZeroExtentTraces };
-        if actors && flags != 0 {
+        if actors != SweepActors::None && flags != 0 {
             let (low, high) = ([0, 1, 2].map(|i| start[i].min(end[i])), [0, 1, 2].map(|i| start[i].max(end[i])));
             let nearby = self.colliders_near([low[0], low[1]], [high[0], high[1]], radius);
             self.count(crate::profiling::Work::Sweep);
@@ -135,7 +138,7 @@ impl<L: LoaderRef> Vm<L> {
         let mut hit = self.sweep(
             actor,
             Sweep { start, delta: test, radius, height },
-            SweepAgainst { world, actors: true, ignore_bases: bases == Bases::Ignore },
+            SweepAgainst { world, actors: SweepActors::All, ignore_bases: bases == Bases::Ignore },
             collides.then_some(&mut touches),
         );
         let mut moved = delta;

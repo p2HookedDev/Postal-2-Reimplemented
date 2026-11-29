@@ -92,6 +92,7 @@ properties!(
     bAvoidLedges, bStopAtLedges,
     bAdjustFromWalls, SerpentineDir, MyDoor, Follower, bNoJumpAdjust, JumpZ, reachFlags, MaxLandingVelocity, Start,
     MonitoredPawn, MonitorStartLoc, MonitorMaxDistSq, Stimulus, bPropagatesSound, bMuffledHearing, bAroundCornerHearing,
+    markedWarpZone,
 );
 
 pub(crate) const DRAWN: &[Prop] = &[

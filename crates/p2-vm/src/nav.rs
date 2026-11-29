@@ -869,52 +869,63 @@ impl<L: LoaderRef> Vm<L> {
     fn medium_reachable(&mut self, pawn: ObjectId, from: Vector, to: Vector, goal: Option<ObjectId>, hand_offs: u32, medium: Medium) -> bool {
         let step_size = self.store.float_of(pawn, Prop::CollisionRadius).max(FLY_STEP);
         let mut location = from;
-        for _ in 0..WALK_STEPS {
-            let direction = to - location;
-            if self.reached_destination(pawn, direction, goal) {
-                return true;
-            }
-            let (step, threshold) = test_step(direction, step_size);
-            let moved;
-            (location, moved) = self.fly_move(pawn, location, step, threshold, medium);
-            match medium {
-                Medium::Air => {
-                    if !moved {
-                        return false;
-                    }
-                    if self.water_at(location) {
-                        return self.store.flag_of(pawn, Prop::bCanSwim) && !hurt_by_volume(&self.store, pawn, pawn) && hand_offs > 0 && self.medium_reachable(pawn, location, to, goal, hand_offs - 1, Medium::Water);
+        let reached = 'reach: {
+            for _ in 0..WALK_STEPS {
+                let direction = to - location;
+                if self.reached_destination(pawn, direction, goal) {
+                    break 'reach true;
+                }
+                let (step, threshold) = test_step(direction, step_size);
+                let moved;
+                (location, moved) = self.fly_move(pawn, location, step, threshold, goal, medium);
+                match medium {
+                    Medium::Air => match moved {
+                        WalkMove::HitGoal => break 'reach true,
+                        WalkMove::Moved if self.water_at(location) => {
+                            break 'reach self.store.flag_of(pawn, Prop::bCanSwim) && !hurt_by_volume(&self.store, pawn, pawn) && hand_offs > 0 && self.medium_reachable(pawn, location, to, goal, hand_offs - 1, Medium::Water);
+                        }
+                        WalkMove::Moved => {}
+                        WalkMove::Stopped | WalkMove::Fell => break 'reach false,
+                    },
+                    Medium::Water => {
+                        if !self.water_at(location) {
+                            let left = if hand_offs > 0 { self.leave_water_reachable(pawn, &mut location, to, goal, hand_offs - 1) } else { None };
+                            break 'reach left.unwrap_or(matches!(moved, WalkMove::HitGoal));
+                        }
+                        if hurt_by_volume(&self.store, pawn, pawn) {
+                            break 'reach false;
+                        }
+                        match moved {
+                            WalkMove::HitGoal => break 'reach true,
+                            WalkMove::Moved => {}
+                            WalkMove::Stopped | WalkMove::Fell => break 'reach false,
+                        }
                     }
                 }
-                Medium::Water => {
-                    if !self.water_at(location) {
-                        return hand_offs > 0 && self.leave_water_reachable(pawn, location, to, goal, hand_offs - 1);
-                    }
-                    if !moved || hurt_by_volume(&self.store, pawn, pawn) {
-                        return false;
-                    }
-                }
             }
-        }
-        false
+            false
+        };
+        reached || self.in_marked_warp_zone(location, goal)
     }
 
-    fn leave_water_reachable(&mut self, pawn: ObjectId, from: Vector, to: Vector, goal: Option<ObjectId>, hand_offs: u32) -> bool {
+    fn leave_water_reachable(&mut self, pawn: ObjectId, at: &mut Vector, to: Vector, goal: Option<ObjectId>, hand_offs: u32) -> Option<bool> {
         if self.store.flag_of(pawn, Prop::bCanFly) {
-            return self.medium_reachable(pawn, from, to, goal, hand_offs, Medium::Air);
+            return Some(self.medium_reachable(pawn, *at, to, goal, hand_offs, Medium::Air));
         }
-        if !self.store.flag_of(pawn, Prop::bCanWalk) || to.z >= from.z + SWIM_EXIT_HEIGHT {
-            return false;
+        if !self.store.flag_of(pawn, Prop::bCanWalk) || to.z >= at.z + SWIM_EXIT_HEIGHT {
+            return None;
         }
-        let height = self.store.float_of(pawn, Prop::CollisionHeight);
-        let mut at = from;
-        let rise = self.test_move(pawn, &mut at, [0.0, 0.0, (height + MAX_STEP_HEIGHT).max(to.z - from.z)].into());
-        rise.time >= 1.0 && self.medium_reachable(pawn, at, to, goal, hand_offs, Medium::Air)
+        let rise = (self.store.float_of(pawn, Prop::CollisionHeight) + MAX_STEP_HEIGHT).max(to.z - at.z);
+        let risen = self.test_move(pawn, at, [0.0, 0.0, rise].into());
+        (risen.time >= 1.0).then(|| self.medium_reachable(pawn, *at, to, goal, hand_offs, Medium::Air))
     }
 
-    fn fly_move(&mut self, pawn: ObjectId, from: Vector, step: Vector, threshold: f32, medium: Medium) -> (Vector, bool) {
+    fn fly_move(&mut self, pawn: ObjectId, from: Vector, step: Vector, threshold: f32, goal: Option<ObjectId>, medium: Medium) -> (Vector, WalkMove) {
         let mut at = from;
         let hit = self.test_move(pawn, &mut at, step);
+        if hit_goal(hit, goal) {
+            return (at, WalkMove::HitGoal);
+        }
         if medium == Medium::Water && !self.water_at(at) {
             let own = self.physics_volume_at(at, None).ok().flatten();
             let line = self.find_water_line(own, from, at);
@@ -922,15 +933,23 @@ impl<L: LoaderRef> Vm<L> {
                 let back = line - at;
                 self.test_move(pawn, &mut at, back);
             }
-            return (at, false);
+            return (at, WalkMove::Stopped);
         }
         if hit.time < 1.0 {
             let rest = step * (1.0 - hit.time);
             self.test_move(pawn, &mut at, [0.0, 0.0, MAX_STEP_HEIGHT].into());
-            self.test_move(pawn, &mut at, rest);
+            if hit_goal(self.test_move(pawn, &mut at, rest), goal) {
+                return (at, WalkMove::HitGoal);
+            }
         }
         let moved = at - from;
-        (at, moved.dot(moved) >= threshold * threshold)
+        (at, if moved.dot(moved) >= threshold * threshold { WalkMove::Moved } else { WalkMove::Stopped })
+    }
+
+    fn in_marked_warp_zone(&self, at: Vector, goal: Option<ObjectId>) -> bool {
+        goal.filter(|&goal| self.store.is_a(goal, "WarpZoneMarker"))
+            .and_then(|goal| self.store.object_of(goal, Prop::markedWarpZone))
+            .is_some_and(|zone| self.zone_at(at) == Some(zone))
     }
 
     pub(crate) fn water_at(&mut self, point: Vector) -> bool {
@@ -939,25 +958,9 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn test_move(&mut self, pawn: ObjectId, at: &mut Vector, delta: Vector) -> MoveHit {
         let (radius, height) = self.store.collision_size(pawn);
-        let hit = self.sweep(pawn, Sweep { start: *at, delta, radius, height }, SweepAgainst::WORLD, None);
+        let hit = self.sweep(pawn, Sweep { start: *at, delta, radius, height }, SweepAgainst::WORLD_AND_ACTORS_BUT_PAWNS, None);
         *at += delta * hit.time;
         hit
-    }
-
-    // Retail's test move also stops at any blocking actor that is not a pawn; only the goal is modelled.
-    fn test_move_toward(&mut self, pawn: ObjectId, at: &mut Vector, delta: Vector, goal: Option<ObjectId>) -> MoveHit {
-        let start = *at;
-        let hit = self.test_move(pawn, at, delta);
-        let Some(goal) = goal.filter(|&goal| hit.actor != Some(goal) && self.store.flag_of(goal, Prop::bCollideActors) && !self.store.is_a(goal, Kind::Pawn)) else {
-            return hit;
-        };
-        let (radius, height) = self.store.collision_size(pawn);
-        let bump = self.sweep(pawn, Sweep { start, delta, radius, height }, SweepAgainst::ACTORS, None);
-        if bump.actor != Some(goal) || bump.time > hit.time {
-            return hit;
-        }
-        *at = start + delta * bump.time;
-        bump
     }
 
     fn walk_reachable(&mut self, pawn: ObjectId, from: Vector, to: Vector, goal: Option<ObjectId>) -> bool {
@@ -967,78 +970,80 @@ impl<L: LoaderRef> Vm<L> {
         let jump_target = goal.map_or(to, |goal| Vector::new(to.x, to.y, to.z - self.store.float_of(goal, Prop::CollisionHeight) + height));
         let hurt = hurt_by_volume(&self.store, pawn, pawn);
         let mut location = from;
-        for _ in 0..WALK_STEPS {
-            let direction = to - location;
-            if self.reached_destination(pawn, direction, goal) {
-                return true;
-            }
-            if hurt {
-                return false;
-            }
-            let (step, threshold) = test_step(Vector::new(direction.x, direction.y, 0.0), step_size);
-            let ahead = location + step;
-            let blocked = self.trace_bsp(location, ahead, [radius * 0.5, radius * 0.5, height * 0.5].into()).is_some()
-                || self.trace_lines(location, ahead).is_some();
-            let walked = if blocked {
-                WalkMove::Stopped
-            } else {
-                let walked;
-                (location, walked) = self.walk_move(pawn, location, step, threshold, goal);
-                walked
-            };
-            let mut answer = None;
-            let outside = !matches!(walked, WalkMove::Moved) && self.has_zones() && self.zone_number(location) == 0;
-            match walked {
-                WalkMove::Moved => {}
-                WalkMove::HitGoal => answer = Some(true),
-                _ if outside => answer = Some(false),
-                _ if self.store.flag_of(pawn, Prop::bCanFly) => answer = Some(self.medium_reachable(pawn, location, to, goal, HAND_OFFS, Medium::Air)),
-                WalkMove::Stopped if can_jump => {
-                    let jumped;
-                    (location, jumped) = self.find_jump_up(pawn, location, step);
-                    answer = (!jumped).then_some(false);
+        let reached = 'walk: {
+            for _ in 0..WALK_STEPS {
+                let direction = to - location;
+                if self.reached_destination(pawn, direction, goal) {
+                    break 'walk true;
                 }
-                WalkMove::Fell if can_jump => {
-                    let jumped;
-                    (location, jumped) = self.find_best_jump(pawn, location, jump_target);
-                    answer = (!jumped).then_some(false);
+                if hurt {
+                    break 'walk false;
                 }
-                WalkMove::Fell if step_size > MAX_STEP_HEIGHT => step_size = MAX_STEP_HEIGHT,
-                WalkMove::Fell | WalkMove::Stopped => answer = Some(false),
+                let (step, threshold) = test_step(Vector::new(direction.x, direction.y, 0.0), step_size);
+                let ahead = location + step;
+                let blocked = self.trace_bsp(location, ahead, [radius * 0.5, radius * 0.5, height * 0.5].into()).is_some()
+                    || self.trace_lines(location, ahead).is_some();
+                let walked = if blocked {
+                    WalkMove::Stopped
+                } else {
+                    let walked;
+                    (location, walked) = self.walk_move(pawn, location, step, threshold, goal);
+                    walked
+                };
+                let mut answer = None;
+                let outside = !matches!(walked, WalkMove::Moved) && self.has_zones() && self.zone_number(location) == 0;
+                match walked {
+                    WalkMove::Moved => {}
+                    WalkMove::HitGoal => answer = Some(true),
+                    _ if outside => answer = Some(false),
+                    _ if self.store.flag_of(pawn, Prop::bCanFly) => answer = Some(self.medium_reachable(pawn, location, to, goal, HAND_OFFS, Medium::Air)),
+                    WalkMove::Stopped if can_jump => {
+                        let jumped;
+                        (location, jumped) = self.find_jump_up(pawn, location, step);
+                        answer = (!jumped).then_some(false);
+                    }
+                    WalkMove::Fell if can_jump => {
+                        let jumped;
+                        (location, jumped) = self.find_best_jump(pawn, location, jump_target);
+                        answer = (!jumped).then_some(false);
+                    }
+                    WalkMove::Fell if step_size > MAX_STEP_HEIGHT => step_size = MAX_STEP_HEIGHT,
+                    WalkMove::Fell | WalkMove::Stopped => answer = Some(false),
+                }
+                let volume = self.physics_volume_at(location, None).ok().flatten();
+                if volume.is_some_and(|volume| self.store.flag_of(volume, Prop::bWaterVolume)) {
+                    break 'walk if self.store.flag_of(pawn, Prop::bCanSwim) { self.medium_reachable(pawn, location, to, goal, HAND_OFFS, Medium::Water) } else { answer.unwrap_or(false) };
+                }
+                if let Some(ladder) = volume.filter(|&volume| self.store.flag_of(pawn, Prop::bCanClimbLadders) && self.store.is_a(volume, "LadderVolume"))
+                    && let Some(goal) = goal.filter(|&goal| self.store.object_of(goal, Prop::PhysicsVolume) == Some(ladder))
+                {
+                    let reach = height.max(self.store.float_of(goal, Prop::CollisionHeight));
+                    break 'walk self.store.vector(ladder, Prop::ClimbDir).dot(to - location).abs() < reach;
+                }
+                if let Some(answer) = answer {
+                    break 'walk answer;
+                }
             }
-            let volume = self.physics_volume_at(location, None).ok().flatten();
-            if volume.is_some_and(|volume| self.store.flag_of(volume, Prop::bWaterVolume)) {
-                return if self.store.flag_of(pawn, Prop::bCanSwim) { self.medium_reachable(pawn, location, to, goal, HAND_OFFS, Medium::Water) } else { answer.unwrap_or(false) };
-            }
-            if let Some(ladder) = volume.filter(|&volume| self.store.flag_of(pawn, Prop::bCanClimbLadders) && self.store.is_a(volume, "LadderVolume"))
-                && let Some(goal) = goal.filter(|&goal| self.store.object_of(goal, Prop::PhysicsVolume) == Some(ladder))
-            {
-                let reach = height.max(self.store.float_of(goal, Prop::CollisionHeight));
-                return self.store.vector(ladder, Prop::ClimbDir).dot(to - location).abs() < reach;
-            }
-            if let Some(answer) = answer {
-                return answer;
-            }
-        }
-        false
+            false
+        };
+        reached || self.in_marked_warp_zone(location, goal)
     }
 
     pub(crate) fn walk_move(&mut self, pawn: ObjectId, from: Vector, step: Vector, threshold: f32, goal: Option<ObjectId>) -> (Vector, WalkMove) {
         let (radius, height) = self.store.collision_size(pawn);
-        let bumped = |hit: MoveHit| goal.is_some() && hit.actor == goal;
         let mut at = from;
         let step = Vector::new(step.x, step.y, 0.0);
         let volume = self.physics_volume_at(from, None).ok().flatten();
         let down = crate::physics::gravity_direction(volume.map_or(crate::physics::DEFAULT_GRAVITY, |volume| self.store.vector(volume, Prop::Gravity)));
-        let hit = self.test_move_toward(pawn, &mut at, step, goal);
-        if bumped(hit) {
+        let hit = self.test_move(pawn, &mut at, step);
+        if hit_goal(hit, goal) {
             return (at, WalkMove::HitGoal);
         }
         if hit.time < 1.0 {
             let wall = at;
             let rest = step * (1.0 - hit.time);
             self.test_move(pawn, &mut at, down * -MAX_STEP_HEIGHT);
-            if bumped(self.test_move_toward(pawn, &mut at, rest, goal)) {
+            if hit_goal(self.test_move(pawn, &mut at, rest), goal) {
                 return (at, WalkMove::HitGoal);
             }
             let back = self.test_move(pawn, &mut at, down * MAX_STEP_HEIGHT);
@@ -1047,12 +1052,12 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         let ledge = at;
-        let floor = self.test_move_toward(pawn, &mut at, down * FLOOR_DROP, goal);
+        let floor = self.test_move(pawn, &mut at, down * FLOOR_DROP);
         let embedded = self.find_floor(pawn, at, radius, height, 0.0).is_some_and(|f| f.distance <= 0.0 && f.normal[2] >= MIN_FLOOR_Z);
         if !embedded && (floor.time >= 1.0 || floor.normal[2] < MIN_FLOOR_Z) {
             return (ledge, WalkMove::Fell);
         }
-        if bumped(floor) {
+        if hit_goal(floor, goal) {
             return (at, WalkMove::HitGoal);
         }
         let moved = at - from;
@@ -1074,6 +1079,10 @@ pub(crate) enum WalkMove {
 enum Medium {
     Air,
     Water,
+}
+
+fn hit_goal(hit: MoveHit, goal: Option<ObjectId>) -> bool {
+    goal.is_some() && hit.actor == goal
 }
 
 fn test_step(direction: Vector, step_size: f32) -> (Vector, f32) {
