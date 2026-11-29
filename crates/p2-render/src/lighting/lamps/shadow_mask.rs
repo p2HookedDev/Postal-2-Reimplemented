@@ -16,8 +16,8 @@ use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, CachedComputePipelineId, ComputePassDescriptor,
-    ComputePipeline, ComputePipelineDescriptor, Extent3d, PipelineCache, SamplerBindingType, ShaderStages, StorageTextureAccess, TextureDimension, TextureFormat,
-    TextureSampleType, TextureUsages, TextureViewId, binding_types,
+    ComputePipeline, ComputePipelineDescriptor, Extent3d, PipelineCache, SamplerBindingType, ShaderStages, StorageTextureAccess, Texture, TextureAspect, TextureDimension,
+    TextureFormat, TextureId, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, RenderQueue, ViewQuery};
 use bevy::render::texture::{FallbackImage, GpuImage};
@@ -90,9 +90,14 @@ impl MaskKey {
 }
 
 #[derive(Default)]
+/// Keyed on the textures: Bevy makes new prepass depth and cascade views every frame, so the groups hold their own.
 struct MaskGroups {
-    sun: Option<(([TextureViewId; 2], [BufferId; 2], Option<BufferId>), BindGroup)>,
-    textures: Option<([TextureViewId; 4], BindGroup)>,
+    sun: Option<(([TextureId; 2], [BufferId; 2], Option<BufferId>), BindGroup)>,
+    textures: Option<((TextureId, [TextureViewId; 3]), BindGroup)>,
+}
+
+fn depth_view(texture: &Texture, dimension: TextureViewDimension) -> TextureView {
+    texture.create_view(&TextureViewDescriptor { dimension: Some(dimension), aspect: TextureAspect::DepthOnly, ..Default::default() })
 }
 
 pub(super) fn build(app: &mut App) {
@@ -243,7 +248,7 @@ fn cast_shadows(
     let contact = contact_offset.zip(contact_buffer.0.binding()).zip(contact_buffer.0.buffer());
     let (Some(compute), Some(depth), Some(normals), Some(uniform), Some(uniforms), Some(lights), Some(lights_buffer), Some(target)) = (
         ready_pipeline(&pipeline, &cache, MaskKey::for_view(filter, contact.is_some(), mask.softness)),
-        prepass.depth_only_view(),
+        prepass.depth.as_ref().map(|depth| &depth.texture.texture),
         prepass.normal_view(),
         view_uniforms.uniforms.binding(),
         view_uniforms.uniforms.buffer(),
@@ -254,18 +259,19 @@ fn cast_shadows(
         return;
     };
     let size = prepass.size;
-    let multisampled = prepass.depth.as_ref().is_some_and(|depth| depth.texture.texture.sample_count() > 1);
+    let multisampled = depth.sample_count() > 1;
     if multisampled || target.texture_descriptor.size.width != size.width || target.texture_descriptor.size.height != mask_height(size.height) {
         return;
     }
     let levels = sun_levels.image.as_ref().and_then(|image| images.get(image)).unwrap_or(&fallback.d2);
-    let cascades = &shadow_bindings.directional_light_depth_texture_view;
+    let cascades = &shadow_bindings.directional_light_depth_texture;
     let sun_ids = ([depth.id(), cascades.id()], [uniforms.id(), lights_buffer.id()], contact.as_ref().map(|(_, buffer)| buffer.id()));
     let offsets = [offset.offset, lights_offset.offset, contact.as_ref().map_or(0, |((at, _), _)| at.0)];
     let offsets = &offsets[..2 + usize::from(contact.is_some())];
     if groups.sun.as_ref().is_none_or(|(held, _)| *held != sun_ids) {
         let device = ctx.render_device();
         let comparison = &shadow_samplers.directional_light_comparison_sampler;
+        let (cascades, depth) = (&depth_view(cascades, TextureViewDimension::D2Array), &depth_view(depth, TextureViewDimension::D2));
         let made = match contact {
             Some(((_, settings), _)) => device.create_bind_group(
                 "lamp shadow mask sun",
@@ -280,13 +286,13 @@ fn cast_shadows(
         };
         groups.sun = Some((sun_ids, made));
     }
-    let texture_ids = [depth.id(), normals.id(), target.texture_view.id(), levels.texture_view.id()];
+    let texture_ids = (depth.id(), [normals.id(), target.texture_view.id(), levels.texture_view.id()]);
     if groups.textures.as_ref().is_none_or(|(held, _)| *held != texture_ids) {
         let made = ctx.render_device().create_bind_group(
             "lamp shadow mask",
             &cache.get_bind_group_layout(&pipeline.layout),
             &BindGroupEntries::with_indices((
-                (0, depth),
+                (0, &depth_view(depth, TextureViewDimension::D2)),
                 (1, normals),
                 (6, &target.texture_view),
                 (8, &levels.texture_view),
