@@ -18,7 +18,7 @@ use mesh_sections::still_mesh;
 pub use mesh_sections::animate_mesh_with;
 pub(crate) use mesh_sections::VmAnimations;
 pub use projectors::projector_box;
-pub(super) use projectors::{plain_projector_blend, projector_decal, projector_tag, projector_transform};
+pub(super) use projectors::{plain_projector_blend, projector_tag, projector_transform};
 use pawns::pawn_models;
 use map_actors::{MapActors, read_map_actors, read_map_model};
 
@@ -36,6 +36,7 @@ pub(crate) struct PreparedScene {
     sprites: Vec<SpriteActor>,
     coronas: Vec<CoronaActor>,
     actor_textures: FxHashMap<String, Option<ActorTexture>>,
+    projector_images: FxHashMap<String, Option<(Handle<Image>, Vec2, Option<FinalBlend>)>>,
     fluids: Vec<fluids::FluidActor>,
     status: String,
     hud: HudAssets,
@@ -114,7 +115,7 @@ impl Session {
     }
 
     pub(super) fn show_scene(&mut self, prepared: PreparedScene, t: &mut SceneTargets) -> Result<String, LoadError> {
-        let PreparedScene { emitter_models, package, game: built, animations, vm_animations, assets, scene, played, animated, emitters, sprites, coronas, actor_textures, fluids, status, hud, switches } = prepared;
+        let PreparedScene { emitter_models, package, game: built, animations, vm_animations, assets, scene, played, animated, emitters, sprites, coronas, actor_textures, projector_images, fluids, status, hud, switches } = prepared;
         assets.insert(&mut t.assets.meshes, &mut t.assets.images, &mut t.assets.bindposes, &mut t.assets.wet);
         for model in emitter_models.values() {
             spawned::keep_static_meshes(&mut t.assets.meshes, model.as_ref());
@@ -128,6 +129,7 @@ impl Session {
         self.animations = animations.into_iter().filter_map(|(id, animation)| Some((game.same_package(&built, id)?, animation))).collect();
         self.vm_animations = vm_animations;
         t.spawned.actor_textures = actor_textures;
+        t.projectors.decal_images = projector_images;
         self.map_system = Some(Library::system_of(&self.root, &package));
         self.map = Some(package);
         t.animated.0.extend(animated);
@@ -269,8 +271,10 @@ impl PreparedScene {
         }
         phase("actors");
         let projector_count = projectors.len();
-        let mut decal_images = HashMap::new();
-        let decals: Vec<_> = projectors.iter().filter_map(|projector| projector_decal(game, t, projector, &mut decal_images)).collect();
+        let mut projector_images = FxHashMap::default();
+        for projector in &projectors {
+            projector_images.entry(projector.texture.clone()).or_insert_with(|| projector_image(game, |image| t.add_image(image), &projector.texture));
+        }
         let emitter_count = emitters.len();
         let antiportals = antiportal_actors(game, &model, &antiportal_paths);
         missing += resolve_mesh_paths(game, id, mesh_paths, &mut placements);
@@ -323,10 +327,9 @@ impl PreparedScene {
         let blocking = collisions.len();
         let status = format!(
             "{name}: {drawn} of {} BSP polygons ({textured} textured, {lit} light-mapped); \
-             {actors} static mesh actors ({lit_actors} lit, {blocking} blocking, static ones in {static_batches} merged meshes), {meshes} meshes ({missing} not found); {emitter_count} particle emitter actors,{} of {projector_count} projectors; \
+             {actors} static mesh actors ({lit_actors} lit, {blocking} blocking, static ones in {static_batches} merged meshes), {meshes} meshes ({missing} not found); {emitter_count} particle emitter actors, {projector_count} projectors; \
              {terrains} terrains ({hidden_terrains} in zones without terrain, {drawn_decorations} decorations), {drawn_pawns} pawns (posed by their scripts while playing), {drawn_attachments} attachments; {script_errors} start-up script errors",
             polygons,
-            decals.len(),
         );
         let sky = sky_info.zip(sky_zone).map(|((location, rotation), zone)| Sky {
             zone,
@@ -349,7 +352,6 @@ impl PreparedScene {
                 LevelAlbedos { bsp: material_albedos, casters: lamp_caster_albedos, terrains: terrain_albedos },
             )),
             fogs: zone_fogs,
-            decals,
             actors: followers,
             attachments: attached,
             lighting: Some(environment),
@@ -368,7 +370,7 @@ impl PreparedScene {
             _ => {}
         }
         bevy::log::info!("load: {package} scene built in {} ms ({})", clock.elapsed().as_millis(), times.join(", "));
-        Ok(Self { emitter_models, package: package.to_owned(), game: built, animations, vm_animations, assets, scene, played, animated: animated_meshes, emitters, sprites, coronas, actor_textures, fluids, status, hud, switches })
+        Ok(Self { emitter_models, package: package.to_owned(), game: built, animations, vm_animations, assets, scene, played, animated: animated_meshes, emitters, sprites, coronas, actor_textures, projector_images, fluids, status, hud, switches })
     }
 }
 

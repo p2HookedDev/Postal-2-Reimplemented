@@ -265,7 +265,6 @@ fn a_shown_scene_is_spawned_and_a_clear_removes_it() {
         start: None,
         collision: None,
         fogs: Vec::new(),
-        decals: Vec::new(),
         actors: Vec::new(),
         attachments: Vec::new(),
         lighting: None,

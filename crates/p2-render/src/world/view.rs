@@ -39,7 +39,7 @@ use bevy::ecs::message::Messages;
 use bevy::ecs::system::{EntityCommands, SystemParam};
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats, Image};
 use bevy::light::cluster::{ClusterConfig, ClusterZConfig, GlobalClusterSettings};
-use bevy::light::{AmbientLight, CascadeShadowConfig, ClusteredDecal, ShadowFilteringMethod};
+use bevy::light::{AmbientLight, CascadeShadowConfig, ShadowFilteringMethod};
 use bevy::render::RenderApp;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::material::AlphaMode;
@@ -370,7 +370,7 @@ fn apply_change(
         commands.entity(entity).despawn();
     }
     let SceneChange::Show(scene) = change else { return };
-    let Scene { models, center, sky, start, collision, fogs, decals, actors, attachments, lighting, light_bakes, antiportals, light_maps, shadow_surfaces, warps } = *scene;
+    let Scene { models, center, sky, start, collision, fogs, actors, attachments, lighting, light_bakes, antiportals, light_maps, shadow_surfaces, warps } = *scene;
     commands.insert_resource(warp_portals::PendingWarps(warps));
     let sky_zone = sky.as_ref().map(|sky| sky.zone);
     let (sky, sky_models) = sky.map_or((None, Vec::new()), |sky| (Some((sky.position - center, sky.rotation)), sky.models));
@@ -395,12 +395,6 @@ fn apply_change(
     let world_supported = world.supported();
     let caster = SectionMaterial::Standard(section_materials.actors.materials.add(StandardMaterial { cull_mode: None, double_sided: true, ..Default::default() }));
     commands.entity(root).with_children(|parent| {
-        for (image, transform, tag, blood) in decals {
-            let mut decal = parent.spawn((ClusteredDecal { base_color_texture: Some(image), tag, ..Default::default() }, transform));
-            if blood {
-                decal.insert(crate::effects::wounds::BloodDecal);
-            }
-        }
         for (model, in_sky) in models.into_iter().map(|model| (model, false)).chain(sky_models.into_iter().map(|model| (model, true))) {
             let sections: Vec<_> = model
                 .sections

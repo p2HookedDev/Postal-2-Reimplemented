@@ -417,7 +417,6 @@ fn show_model(t: &mut SceneTargets, sections: Vec<SectionView>, placement: Trans
         start: None,
         collision: None,
         fogs: Vec::new(),
-        decals: Vec::new(),
         actors: Vec::new(),
         attachments: Vec::new(),
         lighting: None,

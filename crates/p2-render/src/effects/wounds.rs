@@ -1,7 +1,7 @@
 use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::ecs::change_detection::DetectChangesMut;
-use bevy::ecs::prelude::{Commands, Component, Entity, Has, Local, Query, Res, ResMut, Resource, With, Without};
+use bevy::ecs::prelude::{Commands, Component, Entity, Local, Query, Res, ResMut, Resource, With, Without};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::image::Image;
 use bevy::light::{ClusteredDecal, SimulationLightSystems};
@@ -205,9 +205,6 @@ impl DecalAge {
     }
 }
 
-#[derive(Component)]
-pub struct BloodDecal;
-
 pub fn is_blood(texture: &str) -> bool {
     texture.to_ascii_lowercase().contains("blood")
 }
@@ -233,7 +230,7 @@ fn mark_blood_decals(
     settings: Option<Res<Settings>>,
     mut images: Option<ResMut<Assets<Image>>>,
     mut marker: Local<Option<Handle<Image>>>,
-    mut decals: Query<(&mut ClusteredDecal, Option<&DecalAge>, Has<BloodDecal>)>,
+    mut decals: Query<(&mut ClusteredDecal, Option<&DecalAge>)>,
 ) {
     let on = modern_level(settings.as_deref(), MODERN_LIQUIDS) > 0;
     if on && marker.is_none() {
@@ -241,9 +238,9 @@ fn mark_blood_decals(
         let flat = Image::new_fill(Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, TextureDimension::D2, &[128, 128, 255, 255], TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
         *marker = Some(images.add(flat));
     }
-    for (mut decal, age, placed) in &mut decals {
+    for (mut decal, age) in &mut decals {
         let wound = decal.tag & WOUND_TAG == WOUND_TAG && decal.metallic_roughness_texture.is_none();
-        let blood = age.is_some_and(|age| age.blood) || placed || wound;
+        let blood = age.is_some_and(|age| age.blood) || wound;
         let wanted = marker.as_ref().filter(|_| on && blood);
         if decal.normal_map_texture.as_ref() != wanted {
             decal.normal_map_texture = wanted.cloned();
@@ -347,11 +344,10 @@ mod tests {
         let blood = app.world_mut().spawn((ClusteredDecal::default(), DecalAge::new(3, 0.0, "nathans.Skins.bloodsplatblend1"))).id();
         let hole = app.world_mut().spawn((ClusteredDecal::default(), DecalAge::new(3, 0.0, "Effects.Scorch.BulletHole"))).id();
         let wound = app.world_mut().spawn(ClusteredDecal { tag: WOUND_TAG, ..ClusteredDecal::default() }).id();
-        let placed = app.world_mut().spawn((ClusteredDecal::default(), BloodDecal)).id();
         let pool = app.world_mut().spawn(ClusteredDecal { tag: WOUND_TAG, metallic_roughness_texture: Some(Handle::default()), ..ClusteredDecal::default() }).id();
         let marked = |app: &App, entity: Entity| app.world().get::<ClusteredDecal>(entity).is_some_and(|decal| decal.normal_map_texture.is_some());
         app.update();
-        assert!(marked(&app, blood) && marked(&app, wound) && marked(&app, placed) && !marked(&app, hole) && !marked(&app, pool));
+        assert!(marked(&app, blood) && marked(&app, wound) && !marked(&app, hole) && !marked(&app, pool));
         app.insert_resource(liquids("0"));
         app.update();
         assert!(!marked(&app, blood) && !marked(&app, wound));
