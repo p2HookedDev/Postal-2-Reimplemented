@@ -114,7 +114,7 @@ pub(crate) fn ease_reach(shown: WeaponReach, target: WeaponReach, farthest: f32,
     (WeaponReach { reach: free + past, free }, free == to_free && past == to_past)
 }
 
-pub fn view_model_lighting(environment: &LightEnvironment, map: &MapLights, level: &StaticCollision, origin: Vec3, eye: Vector, glow: u8) -> SkinnedLighting {
+pub fn view_model_lighting(environment: &LightEnvironment, map: &MapLights, level: &StaticCollision, origin: Vec3, eye: Vector, glow: f32) -> SkinnedLighting {
     let ambient = environment.ambient(p2_collision::point_zone(&level.model, eye), glow);
     let brightness = environment.level_brightness;
     let sun = map.sun.as_ref().map(|(_, hardware)| {
@@ -213,7 +213,7 @@ mod tests {
         let fill = MeshLight { effect: LightEffect::Sunlight, rotation: Rotator { pitch: -8192, yaw: 0, roll: 0 }, brightness: 64.0, ..MeshLight::default() };
         let special = MeshLight { special_lit: true, ..lamp(Vector::new(120.0, 0.0, 0.0)) };
         let environment = environment(vec![fill, lamp(Vector::new(100.0, 0.0, 0.0)), lamp(Vector::new(5000.0, 0.0, 0.0)), special]);
-        let lighting = view_model_lighting(&environment, &MapLights::new(&environment), &level(Vec::new()), Vec3::ZERO, Vector::ZERO, 0);
+        let lighting = view_model_lighting(&environment, &MapLights::new(&environment), &level(Vec::new()), Vec3::ZERO, Vector::ZERO, 0.0);
         assert_eq!(kinds(&lighting), [SUN_KIND, FILL_KIND, LAMP_KIND]);
         assert_eq!(lighting.ambient, Vec3::new(0.1, 0.2, 0.3));
         let sun = lighting.lights[0];
@@ -226,7 +226,7 @@ mod tests {
     #[test]
     fn a_roof_takes_the_sun_the_sky_and_the_lamps_above_it() {
         let environment = environment(vec![lamp(Vector::new(0.0, 0.0, 200.0)), lamp(Vector::new(0.0, 0.0, 50.0))]);
-        let lighting = view_model_lighting(&environment, &MapLights::new(&environment), &level(vec![roof()]), Vec3::ZERO, Vector::ZERO, 0);
+        let lighting = view_model_lighting(&environment, &MapLights::new(&environment), &level(vec![roof()]), Vec3::ZERO, Vector::ZERO, 0.0);
         assert_eq!(kinds(&lighting), [SUN_KIND, LAMP_KIND]);
         assert_eq!((lighting.lights[0].color.w, lighting.lights[0].attenuation.x), (0.0, 0.0));
         assert_eq!(lighting.lights[1].position.y, 50.0);
@@ -236,7 +236,7 @@ mod tests {
     fn a_spot_lamp_carries_its_cone() {
         let spot = MeshLight { effect: LightEffect::Spotlight, cone: 64, rotation: DOWN, ..lamp(Vector::new(0.0, 0.0, 50.0)) };
         let environment = environment(vec![spot]);
-        let lighting = view_model_lighting(&environment, &MapLights::new(&environment), &level(Vec::new()), Vec3::ZERO, Vector::ZERO, 0);
+        let lighting = view_model_lighting(&environment, &MapLights::new(&environment), &level(Vec::new()), Vec3::ZERO, Vector::ZERO, 0.0);
         let lamp = lighting.lights[1];
         assert_eq!((lamp.attenuation.x, lamp.attenuation.y), (0.75, 1.0));
         assert!(lamp.direction.y < -0.99);

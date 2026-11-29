@@ -170,7 +170,7 @@ fn static_mesh_models(
             let export = reference.and_then(|reference| level.pkg.exports.get(usize::try_from(reference - 1).ok()?));
             let instance = export.and_then(|export| read_static_mesh_instance(level.pkg, level.file, export).ok());
             let fits = instance.as_ref().is_some_and(|instance| instance_fits(&mesh, instance));
-            (level.environment.mesh_colors(level.model, &mesh, sphere, instance.as_ref(), &lighting), fits, lighting)
+            (level.environment.mesh_colors(level.model, &mesh, sphere, instance.as_ref(), &lighting, 0.0), fits, lighting)
         });
         let (lighting, relit): (Option<_>, Option<_>) = lit.map(|(colors, fits, lighting)| (colors, (fits, lighting))).unzip();
         if fixed.is_some() && in_sky && (follow.is_none() || !in_world) {

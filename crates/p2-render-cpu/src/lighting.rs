@@ -466,8 +466,11 @@ pub fn static_mesh_lighting(
     colors
 }
 
-pub fn actor_ambient(zone: [f32; 3], glow: u8) -> [f32; 3] {
-    let glow = if glow == 255 { 0.25 } else { f32::from(glow) / 255.0 };
+pub fn ambient_glow(glow: u8, level_time: f32) -> f32 {
+    if glow == 255 { 0.1 + 0.15 * (3.0 * level_time).sin() } else { f32::from(glow) / 255.0 }
+}
+
+pub fn actor_ambient(zone: [f32; 3], glow: f32) -> [f32; 3] {
     zone.map(|c| c + glow)
 }
 
@@ -530,6 +533,16 @@ mod tests {
         let red = hsv_color(0, 0, 255);
         assert!((red[0] - full).abs() < 1e-6 && red[1] == 0.0 && red[2] == 0.0, "{red:?}");
         assert_eq!(hsv_color(0, 255, 0), [0.0; 3]);
+    }
+
+    #[test]
+    fn full_glow_pulses_with_level_time() {
+        let quarter = std::f32::consts::FRAC_PI_6;
+        for (time, expected) in [(0.0, 0.1), (quarter, 0.25), (3.0 * quarter, -0.05), (1.0, 0.1 + 0.15 * 3.0f32.sin())] {
+            assert!((ambient_glow(255, time) - expected).abs() < 1e-6, "{time}");
+        }
+        assert_eq!(ambient_glow(51, 7.0), 0.2);
+        assert_eq!(actor_ambient([0.25, 0.5, 0.75], 0.25), [0.5, 0.75, 1.0]);
     }
 
     #[test]

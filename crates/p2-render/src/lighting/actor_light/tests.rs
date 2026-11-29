@@ -36,6 +36,7 @@ fn an_actor_is_lit_from_the_frame_on_its_entity() {
     };
     world.insert_resource(LevelCollision(Some(Arc::new(collision))));
     world.init_resource::<Time>();
+    world.init_resource::<FrameFacts>();
     world.init_resource::<Assets<Mesh>>();
     world.init_resource::<Assets<StandardMaterial>>();
     world.init_resource::<Assets<MeshLitMaterial>>();
@@ -256,10 +257,11 @@ fn the_weapon_takes_its_glow_as_the_retail_path_does() {
     let environment = Arc::new(LightEnvironment::new(FxHashMap::default(), vec![[0.1, 0.2, 0.3]], 1.0));
     let level = open_level(Vec::new());
     for glow in [0, 40, 255] {
+        let glow = ambient_glow(glow, 1.0);
         let lighting = view_model_lighting(&environment, &MapLights::new(&environment), &level, Vec3::ZERO, Vector::ZERO, glow);
         assert_eq!(lighting.ambient, Vec3::from(environment.ambient(0, glow)), "{glow}");
     }
-    assert_eq!(environment.ambient(0, 40), actor_ambient([0.1, 0.2, 0.3], 40));
+    assert_eq!(environment.ambient(0, 0.25), actor_ambient([0.1, 0.2, 0.3], 0.25));
 }
 
 #[test]
