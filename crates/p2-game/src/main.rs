@@ -9,6 +9,7 @@ use bevy::app::{App, PluginGroup};
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{Backends, WgpuFeatures, WgpuSettings};
 use bevy::window::WindowPlugin;
+use bevy::winit::WinitPlugin;
 use bevy_egui::EguiPlugin;
 use p2_engine::P2EnginePlugins;
 use p2_engine::diagnostics::{P2DiagnosticsPlugins, log_plugin, start_diagnostics};
@@ -29,6 +30,7 @@ fn main() {
                     ..Default::default()
                 })
                 .set(WindowPlugin { primary_window: Some(window::primary_window()), ..Default::default() })
+                .set(WinitPlugin { run_on_any_thread: true })
                 .set(log_plugin()),
             EguiPlugin::default(),
             P2EnginePlugins,
