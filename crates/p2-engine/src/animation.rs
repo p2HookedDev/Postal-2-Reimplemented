@@ -23,7 +23,7 @@ use p2_vm::ObjectId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use p2_render::world::view::FollowActor;
-use p2_render::world::scene::{SkinJoint, SkinPalette};
+use p2_render::world::scene::SkinJoint;
 use p2_host::frame_times::FrameTimes;
 use crate::play::{ActorPose, ChannelPose, Play, PlayWorld};
 use attachments::{follow_bones, place_attached};
@@ -53,10 +53,7 @@ impl Plugin for AnimationPlugin {
             .add_systems(Update, (animate, drawn_pose::apply_layers, pose_joints, follow_bones, place_attached).chain().in_set(AnimationSystems::Pose))
             .add_systems(
                 PostUpdate,
-                (
-                    skinned_bounds.in_set(VisibilitySystems::CalculateBounds).after(TransformSystems::Propagate).after(calculate_bounds),
-                    skin_palettes.after(TransformSystems::Propagate),
-                ),
+                skinned_bounds.in_set(VisibilitySystems::CalculateBounds).after(TransformSystems::Propagate).after(calculate_bounds),
             );
     }
 }
@@ -519,29 +516,6 @@ fn skinned_bounds(
         }
     }
     times.add("skinned bounds", started);
-}
-
-/// A missing joint or bind pose gives the identity, as Bevy's skin uniforms do.
-fn skin_palettes(
-    poses: Res<Poses>,
-    inverse_bindposes: Res<Assets<SkinnedMeshInverseBindposes>>,
-    mut sections: Query<(&mut SkinPalette, &SkinnedMesh, Ref<GlobalTransform>, &FollowActor)>,
-    joints: Query<&GlobalTransform>,
-) {
-    for (mut palette, skinned, global, follow) in &mut sections {
-        if !(palette.is_added() || global.is_changed() || poses.moved.contains(&follow.actor)) {
-            continue;
-        }
-        let bindposes = inverse_bindposes.get(&skinned.inverse_bindposes);
-        let matrices = &mut palette.matrices;
-        matrices.clear();
-        matrices.extend(skinned.joints.iter().enumerate().map(|(index, &joint)| {
-            match (bindposes.and_then(|bindposes| bindposes.get(index)), joints.get(joint)) {
-                (Some(bindpose), Ok(joint)) => joint.to_matrix() * *bindpose,
-                _ => Mat4::IDENTITY,
-            }
-        }));
-    }
 }
 
 #[cfg(test)]

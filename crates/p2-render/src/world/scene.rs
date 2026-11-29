@@ -9,7 +9,7 @@ use bevy::ecs::prelude::Component;
 use bevy::ecs::message::Message;
 use bevy::image::Image;
 use bevy::material::AlphaMode;
-use bevy::math::{Mat4, Quat, Vec3};
+use bevy::math::{Quat, Vec3};
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::mesh::Mesh;
 use bevy::transform::components::Transform;
@@ -208,11 +208,6 @@ impl SectionView {
 pub struct SkinJoint {
     pub actor: ObjectId,
     pub bone: usize,
-}
-
-#[derive(Component, Default)]
-pub struct SkinPalette {
-    pub matrices: Vec<Mat4>,
 }
 
 pub fn merged_box((min, max): ([f32; 3], [f32; 3]), (low, high): ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {

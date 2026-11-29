@@ -26,6 +26,6 @@ pub fn spawn_actor_sections(
                 .collect();
             SkinnedMesh { inverse_bindposes, joints }
         });
-        commands.entity(entity).insert((skinned.clone(), SkinPalette::default()));
+        commands.entity(entity).insert(skinned.clone());
     }
 }

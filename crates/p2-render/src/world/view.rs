@@ -89,7 +89,7 @@ pub(crate) use restyle::{SwitchedLook, restyle_switched};
 pub(crate) use restyle::rebind_materials;
 #[cfg(test)]
 use zone_culling::{follower_zones, layers_by_zone};
-use crate::world::scene::{LayeredByZone, MovingModel, Scene, SceneChange, SectionView, Skin, SkinJoint, SkinPalette, WorldPassUse, ZoneCulled, points_box, sky_and_world};
+use crate::world::scene::{LayeredByZone, MovingModel, Scene, SceneChange, SectionView, Skin, SkinJoint, WorldPassUse, ZoneCulled, points_box, sky_and_world};
 pub use zone_culling::{NoSunCast, SeenWithin};
 
 pub struct MainViewPlugin;

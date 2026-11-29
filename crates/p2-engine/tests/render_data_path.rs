@@ -28,7 +28,7 @@ use p2_bevy_assets::{bone_matrices, skeletal_mesh_to_meshes, skin_bind, unreal_t
 use p2_engine::animation::{Animated, AnimatedMesh, AnimationPlugin};
 use p2_render::world::view::{ActorLook, ActorMaterialCache, ActorMaterials, ActorModel, FollowActor, spawn_actor_sections};
 use p2_render::world::mesh_light::MeshLitMaterial;
-use p2_render::world::scene::{SectionView, Skin, SkinJoint, SkinPalette};
+use p2_render::world::scene::{SectionView, Skin, SkinJoint};
 use p2_host::frame_times::FrameTimes;
 use p2_vm::ObjectId;
 
@@ -363,28 +363,6 @@ fn skinned_bounds_follow_new_poses_only() {
     }
     let bind = skeletal_mesh_to_meshes(&pawn_mesh(), true)[0].0.get_aabb();
     assert!(new_bounds.iter().any(|(_, a)| Some(*a) != bind));
-}
-
-#[test]
-fn skin_palettes_match_the_joints() {
-    let mut app = world(Layout::New, SMALL, false);
-    for _ in 0..3 {
-        frame(&mut app);
-    }
-    let world = app.world_mut();
-    let mut sections = world.query::<(&SkinPalette, &SkinnedMesh, &FollowActor)>();
-    let mut joints = world.query::<&GlobalTransform>();
-    let world = app.world();
-    let bindposes = world.resource::<Assets<SkinnedMeshInverseBindposes>>();
-    let mut checked = 0;
-    for (palette, skinned, follow) in sections.iter(world) {
-        let inverse = bindposes.get(&skinned.inverse_bindposes).expect("bind poses");
-        let expected: Vec<Mat4> =
-            skinned.joints.iter().zip(inverse.iter()).map(|(&joint, bind)| joints.get(world, joint).expect("joint").to_matrix() * *bind).collect();
-        assert_eq!(palette.matrices, expected, "{:?}", follow.actor);
-        checked += 1;
-    }
-    assert_eq!(checked, 2 * SMALL.pawns);
 }
 
 #[test]
