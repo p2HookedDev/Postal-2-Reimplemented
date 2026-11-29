@@ -187,6 +187,8 @@ pub(crate) fn mark_pool_mirror(descriptor: &mut RenderPipelineDescriptor, mesh_k
     }
 }
 
+pub(crate) const GLASS_MIRROR: &str = "GLASS_MIRROR";
+
 /// Glass blends minus the frame's alpha squared; the negative alpha tells the reflections pass to skip the pixel.
 pub(crate) fn mark_glass_mirror(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey) {
     let blend = mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS);
@@ -199,7 +201,7 @@ pub(crate) fn mark_glass_mirror(descriptor: &mut RenderPipelineDescriptor, mesh_
     let Some(fragment) = descriptor.fragment.as_mut().filter(|_| wanted) else {
         return;
     };
-    fragment.shader_defs.push("GLASS_MIRROR".into());
+    fragment.shader_defs.push(GLASS_MIRROR.into());
     if premultiplied {
         fragment.shader_defs.push("P2_SEE_THROUGH".into());
     }

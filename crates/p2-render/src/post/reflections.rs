@@ -16,7 +16,7 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::ExtractComponent;
 use bevy::render::render_phase::ViewSortedRenderPhases;
 use bevy::render::render_resource::{
-    AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, CachedPipelineState, CachedRenderPipelineId, ColorTargetState, ColorWrites,
     FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType,
     SamplerDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureDescriptor, TextureDimension, TextureFormat, TextureId,
     TextureSampleType, TextureUsages, TextureViewId, binding_types,
@@ -25,7 +25,7 @@ use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::TextureCache;
 use bevy::render::view::{ExtractedView, Msaa, ViewTarget};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
-use bevy::shader::Shader;
+use bevy::shader::{Shader, ShaderDefVal};
 use bevy::transform::TransformSystems;
 use bevy::transform::components::GlobalTransform;
 
@@ -33,7 +33,7 @@ use crate::world::components::SceneView;
 use p2_host::settings::{MODERN_REFLECTION_STRENGTH, MODERN_REFLECTIONS, Settings};
 use crate::effects::particle_frame::DrawnParticles;
 use crate::gpu::screen_pass::{PassUniformOffset, PassUniforms, PassView, ViewBindGroups, add_view_pass, follow_view_pass, modern_level, prepare_pass_uniforms, tag_pass_views};
-use crate::gpu::shaders::{add_libraries, add_shaders};
+use crate::gpu::shaders::{GLASS_MIRROR, add_libraries, add_shaders};
 use crate::gpu::stage_encoder::{AfterOpaque, StageEncoder, submit_stage};
 use crate::MainPassExtraSystems;
 use crate::world::view::ShownScene;
@@ -176,11 +176,12 @@ fn prepare_glass_copy(
     mut textures: ResMut<TextureCache>,
     render_device: Res<RenderDevice>,
     phases: Res<ViewSortedRenderPhases<Transparent3d>>,
+    pipelines: Res<PipelineCache>,
     mut sampler: Local<Option<Sampler>>,
     views: Query<(Entity, &ExtractedCamera, &ExtractedView, &Msaa, Has<ScreenSpaceTransmission>, Has<Reflections>, Has<ViewTransmissionTexture>)>,
 ) {
     for (entity, camera, view, msaa, copied, mirrored, held) in &views {
-        let drawn = phases.get(&view.retained_view_entity).is_some_and(|phase| !phase.items.is_empty());
+        let drawn = phases.get(&view.retained_view_entity).is_some_and(|phase| phase.items.values().any(|item| draws_glass(&pipelines, item.pipeline)));
         let Some(size) = camera.physical_target_size.filter(|_| copied && mirrored && drawn && msaa.samples() == 1) else {
             if held {
                 commands.entity(entity).remove::<ViewTransmissionTexture>();
@@ -206,6 +207,15 @@ fn prepare_glass_copy(
             })
             .clone();
         commands.entity(entity).insert(ViewTransmissionTexture { texture: copy.texture, view: copy.default_view, sampler });
+    }
+}
+
+
+fn draws_glass(pipelines: &PipelineCache, id: CachedRenderPipelineId) -> bool {
+    match pipelines.get_render_pipeline_state(id) {
+        CachedPipelineState::Ok(_) => pipelines.get_render_pipeline_descriptor(id).fragment.as_ref().is_some_and(|fragment| fragment.shader_defs.contains(&ShaderDefVal::from(GLASS_MIRROR))),
+        CachedPipelineState::Err(_) => false,
+        _ => true,
     }
 }
 
