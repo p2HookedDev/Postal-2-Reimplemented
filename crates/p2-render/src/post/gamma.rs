@@ -3,24 +3,41 @@ use bevy::asset::{Asset, Assets, Handle, RenderAssetUsages};
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::camera::{Camera, Camera2d, Camera3d, ClearColorConfig, ImageRenderTarget, RenderTarget};
 use bevy::color::Color;
+use bevy::core_pipeline::FullscreenShader;
+use bevy::core_pipeline::schedule::Core3d;
+use bevy::core_pipeline::upscaling::upscaling;
 use bevy::ecs::change_detection::DetectChanges;
-use bevy::ecs::prelude::{Commands, Or, Query, Res, ResMut, Resource, Single, SystemSet, With, Without};
+use bevy::ecs::entity::Entity;
+use bevy::ecs::prelude::{Commands, Component, Local, Or, Query, Res, ResMut, Resource, Single, SystemSet, With, Without};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::image::Image;
 use bevy::math::Vec4;
 use bevy::shape::Rectangle;
 use bevy::mesh::{Mesh, Mesh2d};
 use bevy::reflect::TypePath;
-use bevy::render::RenderApp;
-use bevy::render::render_resource::{AsBindGroup, Extent3d, TextureFormat, TextureUsages};
+use bevy::render::diagnostic::RecordDiagnostics;
+use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::{
+    AsBindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FragmentState,
+    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline,
+    SpecializedRenderPipelines, TextureFormat, TextureSampleType, TextureUsages, TextureViewId, binding_types,
+};
+use bevy::render::renderer::{RenderContext, ViewQuery};
+use bevy::render::texture::GpuImage;
+use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderRef};
 use bevy::sprite_render::{Material2d, Material2dPlugin, MeshMaterial2d};
 use bevy::window::{PrimaryWindow, Window};
+use bevy_egui::render::egui_pass;
 
 use p2_host::settings::{BRIGHTNESS, CONTRAST, GAMMA, Settings};
 use crate::world::components::CanvasLayer;
 use crate::post::tone::TonePlugin;
 use crate::world::view::HudCamera;
+use crate::gpu::screen_pass::{PassUniformOffset, PassUniforms, ViewBindGroups, follow_view_pass, prepare_pass_uniforms};
 use crate::gpu::shaders::{add_shaders};
 
 const GAMMA_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("gamma.wgsl");
@@ -39,10 +56,137 @@ impl Plugin for GammaPlugin {
             return;
         }
         add_shaders(app, ["gamma.wgsl"]);
-        app.add_plugins((Material2dPlugin::<GammaMaterial>::default(), TonePlugin))
-            .add_systems(Startup, setup)
-            .add_systems(Update, apply.in_set(GammaSystems::Apply));
+        app.add_plugins((
+            Material2dPlugin::<GammaMaterial>::default(),
+            TonePlugin,
+            ExtractComponentPlugin::<HudRamp>::default(),
+            ExtractResourcePlugin::<Gamma>::default(),
+        ))
+        .add_systems(Startup, setup)
+        .add_systems(Update, apply.in_set(GammaSystems::Apply));
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render_app
+            .init_gpu_resource::<PassUniforms<HudRamp>>()
+            .init_gpu_resource::<SpecializedRenderPipelines<HudRampPipeline>>()
+            .add_systems(RenderStartup, init_hud_ramp_pipeline)
+            .add_systems(Render, prepare_hud_ramp_pipelines.in_set(RenderSystems::Prepare))
+            .add_systems(Render, prepare_pass_uniforms::<HudRamp>.in_set(RenderSystems::PrepareResources))
+            .add_systems(Core3d, draw_hud_ramp.after(egui_pass).before(upscaling));
     }
+}
+
+
+#[derive(Component, ShaderType, Debug, Clone, Copy, PartialEq, ExtractComponent)]
+#[extract_app(RenderApp)]
+#[extract_component_sync_target((Self, HudRampPipelineId, PassUniformOffset<Self>))]
+struct HudRamp {
+    ramp: Vec4,
+}
+
+#[derive(Resource)]
+struct HudRampPipeline {
+    layout: BindGroupLayoutDescriptor,
+    fullscreen: FullscreenShader,
+}
+
+#[derive(Component)]
+struct HudRampPipelineId(CachedRenderPipelineId);
+
+fn init_hud_ramp_pipeline(mut commands: Commands, fullscreen: Res<FullscreenShader>) {
+    let layout = BindGroupLayoutDescriptor::new(
+        "hud_ramp",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
+                binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
+                binding_types::uniform_buffer::<HudRamp>(true),
+            ),
+        ),
+    );
+    commands.insert_resource(HudRampPipeline { layout, fullscreen: fullscreen.clone() });
+}
+
+impl SpecializedRenderPipeline for HudRampPipeline {
+    type Key = TextureFormat;
+
+    fn specialize(&self, format: TextureFormat) -> RenderPipelineDescriptor {
+        RenderPipelineDescriptor {
+            label: Some("hud_ramp".into()),
+            layout: vec![self.layout.clone()],
+            vertex: self.fullscreen.to_vertex_state(),
+            fragment: Some(FragmentState {
+                shader: GAMMA_SHADER,
+                entry_point: Some("hud_fragment".into()),
+                targets: vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+}
+
+fn prepare_hud_ramp_pipelines(
+    mut commands: Commands,
+    pipeline_cache: Res<PipelineCache>,
+    mut pipelines: ResMut<SpecializedRenderPipelines<HudRampPipeline>>,
+    pipeline: Res<HudRampPipeline>,
+    views: Query<(Entity, &ExtractedView), With<HudRamp>>,
+) {
+    for (entity, view) in &views {
+        let id = pipelines.specialize(&pipeline_cache, &pipeline, view.target_format);
+        commands.entity(entity).insert(HudRampPipelineId(id));
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
+fn draw_hud_ramp(
+    view: ViewQuery<(&ViewTarget, &HudRampPipelineId, &PassUniformOffset<HudRamp>)>,
+    gamma: Option<Res<Gamma>>,
+    images: Res<RenderAssets<GpuImage>>,
+    pipeline_cache: Res<PipelineCache>,
+    pipeline: Res<HudRampPipeline>,
+    buffer: Res<PassUniforms<HudRamp>>,
+    mut groups: Local<ViewBindGroups<(TextureViewId, TextureViewId, BufferId)>>,
+    mut ctx: RenderContext,
+) {
+    let entity = view.entity();
+    let (target, id, offset) = view.into_inner();
+    let (Some(render_pipeline), Some(scene), Some(uniform), Some(uniforms)) = (
+        pipeline_cache.get_render_pipeline(id.0),
+        gamma.as_deref().and_then(|gamma| images.get(&gamma.image)),
+        buffer.0.binding(),
+        buffer.0.buffer().map(|uniforms| uniforms.id()),
+    ) else {
+        return;
+    };
+    let post = target.post_process_write();
+    let bind_group = groups.get_or_make(entity, (post.source.id(), scene.texture_view.id(), uniforms), || {
+        ctx.render_device().create_bind_group(
+            "hud_ramp",
+            &pipeline_cache.get_bind_group_layout(&pipeline.layout),
+            &BindGroupEntries::sequential((post.source, &scene.texture_view, uniform)),
+        )
+    });
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(ctx.command_encoder(), "hud_ramp");
+    {
+        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+            label: Some("hud_ramp"),
+            color_attachments: &[Some(RenderPassColorAttachment { view: post.destination, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_render_pipeline(render_pipeline);
+        pass.set_bind_group(0, bind_group, &[offset.0]);
+        pass.draw(0..3, 0..1);
+    }
+    span.end(ctx.command_encoder());
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
@@ -64,11 +208,12 @@ impl Material2d for GammaMaterial {
     }
 }
 
-#[derive(Resource)]
+#[derive(Resource, Clone, ExtractResource)]
+#[extract_app(RenderApp)]
 struct Gamma {
     image: Handle<Image>,
     material: Handle<GammaMaterial>,
-    camera: bevy::ecs::entity::Entity,
+    camera: Entity,
     ramp: Option<[f32; 3]>,
 }
 
@@ -86,7 +231,9 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut material
     commands.insert_resource(Gamma { image, material, camera, ramp: None });
 }
 
+#[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 fn apply(
+    mut commands: Commands,
     settings: Res<Settings>,
     mut gamma: ResMut<Gamma>,
     window: Single<&Window, With<PrimaryWindow>>,
@@ -94,6 +241,7 @@ fn apply(
     mut materials: ResMut<Assets<GammaMaterial>>,
     mut cameras: Query<&mut RenderTarget, (Or<(With<Camera3d>, With<CanvasLayer>)>, Without<HudCamera>)>,
     mut ramp_camera: Query<&mut Camera>,
+    hud: Query<(Entity, Option<&HudRamp>), With<HudCamera>>,
 ) {
     let last = gamma.ramp;
     let [b, c, g] = match last {
@@ -106,6 +254,7 @@ fn apply(
     };
     let g = g.max(0.01);
     let active = (b, c, g) != (0.5, 0.5, 1.0);
+    let ramp = Vec4::new(b, c, g, 0.0);
     if active {
         let size = Extent3d { width: window.physical_width().max(1), height: window.physical_height().max(1), depth_or_array_layers: 1 };
         if images.get(&gamma.image).is_some_and(|image| image.texture_descriptor.size != size)
@@ -113,7 +262,6 @@ fn apply(
         {
             image.resize(size);
         }
-        let ramp = Vec4::new(b, c, g, 0.0);
         if materials.get(&gamma.material).is_some_and(|material| material.ramp != ramp)
             && let Some(mut material) = materials.get_mut(&gamma.material)
         {
@@ -136,6 +284,9 @@ fn apply(
     {
         camera.is_active = active;
     }
+    for (entity, shown) in &hud {
+        follow_view_pass(commands.entity(entity), shown, active.then_some(HudRamp { ramp }));
+    }
 }
 
 #[cfg(test)]
@@ -147,7 +298,7 @@ mod tests {
     use crate::world::components::SceneView;
     use p2_host::settings::MODERN_GRAPHICS;
 
-    fn wired(modern: &str, brightness: &str) -> (Handle<Image>, [Option<Handle<Image>>; 3]) {
+    fn wired(modern: &str, brightness: &str) -> (Handle<Image>, [Option<Handle<Image>>; 3], Option<HudRamp>) {
         let mut world = World::new();
         world.insert_resource(Settings::read(|query| match query {
             MODERN_GRAPHICS => modern.to_owned(),
@@ -173,15 +324,29 @@ mod tests {
             Some(RenderTarget::Image(image)) => Some(image.handle.clone()),
             _ => None,
         });
-        (ramped, targets)
+        let hud = world.get::<HudRamp>(cameras[2]).copied();
+        (ramped, targets, hud)
     }
 
     #[test]
     fn world_cameras_draw_into_the_ramp_image_only_while_it_is_on_with_or_without_modern() {
         for modern in ["False", "True"] {
-            assert_eq!(wired(modern, "").1, [None, None, None]);
-            let (ramped, targets) = wired(modern, "0.7");
+            let (_, targets, hud) = wired(modern, "");
+            assert_eq!((targets, hud), ([None, None, None], None));
+            let (ramped, targets, hud) = wired(modern, "0.7");
             assert_eq!(targets, [Some(ramped.clone()), Some(ramped), None]);
+            assert_eq!(hud, Some(HudRamp { ramp: Vec4::new(0.7, 0.5, 1.0, 0.0) }));
+        }
+    }
+
+    #[test]
+    fn the_world_and_the_hud_take_the_ramp_from_one_function() {
+        let module = naga::front::wgsl::parse_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/gamma.wgsl"))).expect("parses");
+        let ramp = module.functions.iter().find(|(_, function)| function.name.as_deref() == Some("ramp")).map(|(handle, _)| handle).expect("a ramp function");
+        for entry in ["fragment", "hud_fragment"] {
+            let point = module.entry_points.iter().find(|point| point.name == entry).expect("an entry point");
+            let calls_ramp = point.function.body.iter().any(|statement| matches!(statement, naga::Statement::Call { function, .. } if *function == ramp));
+            assert!(calls_ramp, "{entry}");
         }
     }
 

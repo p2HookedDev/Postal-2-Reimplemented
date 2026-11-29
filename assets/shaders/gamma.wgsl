@@ -25,11 +25,27 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, c <= vec3(0.04045));
 }
 
+fn ramp(color: vec3<f32>, levels: vec4<f32>) -> vec4<f32> {
+    let shown = linear_to_srgb(color);
+    let brightness = levels.x;
+    let contrast = levels.y;
+    let ramped = pow(shown, vec3(1.0 / levels.z)) * (contrast + 0.5) + (brightness - 0.5) * 0.5 - contrast * 0.5 + 0.25;
+    return vec4<f32>(srgb_to_linear(clamp(ramped, vec3(0.0), vec3(1.0))), 1.0);
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let shown = linear_to_srgb(textureSample(scene, scene_sampler, in.uv).rgb);
-    let brightness = params.ramp.x;
-    let contrast = params.ramp.y;
-    let ramped = pow(shown, vec3(1.0 / params.ramp.z)) * (contrast + 0.5) + (brightness - 0.5) * 0.5 - contrast * 0.5 + 0.25;
-    return vec4<f32>(srgb_to_linear(clamp(ramped, vec3(0.0), vec3(1.0))), 1.0);
+    return ramp(textureSample(scene, scene_sampler, in.uv).rgb, params.ramp);
+}
+
+@group(0) @binding(0) var hud: texture_2d<f32>;
+@group(0) @binding(1) var hud_scene: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> hud_params: Params;
+
+// The HUD is premultiplied over the unramped frame first, so the whole screen takes the ramp once.
+@fragment
+fn hud_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    let at = vec2<i32>(in.position.xy);
+    let over = textureLoad(hud, at, 0);
+    return ramp(over.rgb + (1.0 - over.a) * textureLoad(hud_scene, at, 0).rgb, hud_params.ramp);
 }
