@@ -14,7 +14,6 @@ use p2_math::Vector;
 use rustc_hash::FxHashMap;
 
 use super::faces::{DETAIL_UNIT, FINEST_TEXEL, FaceBook};
-use super::grounding::{Capsule, GRID_COLUMNS, grounding_row};
 use super::movers::{Drawn, MOST_MOVER_TILES, MoverCaster, MoverTile, MoverTiles, TILE_MARGIN, WIDEST_TILE};
 use super::tile_grid::tile_grid_rows;
 use super::{DetailSquares, Lamp, LampAtlas, MOVER_FADE_SECONDS, Placed, lamp_falloff, lamp_quality, scene_eye};
@@ -599,9 +598,6 @@ fn empty(out: &mut ResMut<MoverTiles>) {
         out.casters.clear();
         out.joints.clear();
     }
-    if out.grounding.iter().any(|texel| *texel != [0.0; 4]) {
-        out.grounding.fill([0.0; 4]);
-    }
 }
 
 /// Runs after `pick_faces`: a mover's tile may take a square from a face, which asks again at its next pick.
@@ -749,11 +745,6 @@ pub(super) fn pick_mover_tiles(
     }
     let next = &mut *next;
     state.fill_tiles(next);
-    let capsules = state.near.iter().filter_map(|(_, root)| state.bounds.get(root)).map(|bounds| Capsule::of_box(bounds.min, bounds.max));
-    next.grounding.clear();
-    for column_units in GRID_COLUMNS {
-        grounding_row(eye.at, capsules.clone(), column_units, &mut next.grounding);
-    }
     state.numbered.clear();
     for (root, &number) in &state.numbers {
         state.numbered.extend(state.members.get(root).into_iter().flatten().map(|&member| (member, number)));
@@ -775,7 +766,6 @@ pub(super) fn pick_mover_tiles(
         take_if_new(&mut held.tiles, &mut next.tiles, |a, b| tile_key(a) == tile_key(b)),
         take_if_new(&mut held.casters, &mut next.casters, |a, b| caster_key(a) == caster_key(b)),
         take_if_new(&mut held.joints, &mut next.joints, |a, b| bits(a.to_cols_array()) == bits(b.to_cols_array())),
-        take_if_new(&mut held.grounding, &mut next.grounding, |a, b| bits(*a) == bits(*b)),
     ];
     if changed.into_iter().any(|changed| changed) {
         out.set_changed();

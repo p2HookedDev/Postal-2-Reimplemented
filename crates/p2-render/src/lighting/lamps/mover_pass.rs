@@ -26,7 +26,7 @@ use rustc_hash::FxHashMap;
 use super::LampAtlas;
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
 use super::atlas::{GUARD_TEXELS, NEAR, BookRecords, PlainTilesDrawn, record_timed, write_rows};
-use super::cells::{CAPSULES_FROM_END, HEADER_TEXELS, RECORD_TEXELS, TILE_GRID_FROM_END, TILES_FROM_END};
+use super::cells::{HEADER_TEXELS, RECORD_TEXELS, TILE_GRID_FROM_END, TILES_FROM_END};
 use super::faces::DETAIL_UNIT;
 use super::movers::{Drawn, MOST_MOVER_TILES, MoverCaster, MoverTile, MoverTiles};
 
@@ -124,7 +124,6 @@ struct CasterLayouts {
 
 #[derive(Default)]
 pub(super) struct MoverDraw {
-    grounding: Vec<[f32; 4]>,
     tile_grid: Vec<[f32; 4]>,
     tile_row: Vec<[f32; 4]>,
     layouts: Option<CasterLayouts>,
@@ -311,15 +310,10 @@ pub(super) fn draw_mover_tiles(
         state.key = Some(key);
         state.held.clear();
         state.ranges.clear();
-        state.grounding.clear();
         state.tile_grid.clear();
         state.tile_row.clear();
     }
     let height = book_image.texture_descriptor.size.height;
-    if !movers.grounding.is_empty() && state.grounding != movers.grounding {
-        write_rows(&queue, book_image, height.saturating_sub(CAPSULES_FROM_END), &movers.grounding);
-        state.grounding.clone_from(&movers.grounding);
-    }
     if !movers.tile_grid.is_empty() && state.tile_grid != movers.tile_grid {
         write_rows(&queue, book_image, height.saturating_sub(TILE_GRID_FROM_END), &movers.tile_grid);
         state.tile_grid.clone_from(&movers.tile_grid);

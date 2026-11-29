@@ -435,11 +435,8 @@ pub(super) fn lamp_cells(vertices: &[[f32; 3]], lamps: &[CellLamp], patches: &[P
 pub(super) const RECORD_TEXELS: usize = 7;
 pub(super) const HEADER_TEXELS: usize = 3;
 pub(super) const BOOK_WIDTH: usize = 2048;
-/// The rows the book ends with, counted back from its end: the movers' tile grid starts this far back, then their
-/// tiles' row, then the capsules' fine and coarse rows. `lamp_shadow.wesl` holds the same numbers.
-pub(super) const TILE_GRID_FROM_END: u32 = 20;
-pub(super) const TILES_FROM_END: u32 = 3;
-pub(super) const CAPSULES_FROM_END: u32 = 2;
+pub(super) const TILE_GRID_FROM_END: u32 = 18;
+pub(super) const TILES_FROM_END: u32 = 1;
 pub(super) const DECAL_BIN_ROWS: u32 = 257;
 pub(super) const DECAL_BINS_FROM_END: u32 = TILE_GRID_FROM_END + DECAL_BIN_ROWS;
 const MOST_BOOK_TEXELS: usize = (1 << 24) - DECAL_BINS_FROM_END as usize * BOOK_WIDTH;
@@ -488,7 +485,6 @@ mod tests {
             ("BOOK_RECORD", RECORD_TEXELS as u32),
             ("TILE_GRID_FROM_END", TILE_GRID_FROM_END),
             ("TILES_FROM_END", TILES_FROM_END),
-            ("CAPSULES_FROM_END", CAPSULES_FROM_END),
             ("DECAL_BINS_FROM_END", DECAL_BINS_FROM_END),
         ];
         for (name, value) in pairs {

@@ -21,7 +21,7 @@ import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
 @group(1) @binding(5) var pass_atlas_sampler: sampler;
 
 fn no_lamps() -> LampLight {
-    return LampLight(vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec4(-1.0, 0.0, 0.0, 0.0), 1.0, vec3(0.0));
+    return LampLight(vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec4(-1.0, 0.0, 0.0, 0.0), vec3(0.0));
 }
 
 // Constants here mirror `lamps.rs`, the files under `lamps/` and `material_class.rs`.
@@ -42,12 +42,9 @@ const BOOK_SIZED: u32 = 1048576u;
 const BOOK_WIDTH: u32 = 2048u;
 const BOOK_HEADER: u32 = 3u;
 const BOOK_RECORD: u32 = 7u;
-// The rows the book ends with, counted back from its end: the movers' tile grid, their tiles' row, the capsules'
-// fine and coarse rows. Matches `lamps/cells.rs`.
-const TILE_GRID_FROM_END: u32 = 20u;
-const DECAL_BINS_FROM_END: u32 = 277u;
-const TILES_FROM_END: u32 = 3u;
-const CAPSULES_FROM_END: u32 = 2u;
+const TILE_GRID_FROM_END: u32 = 18u;
+const DECAL_BINS_FROM_END: u32 = 275u;
+const TILES_FROM_END: u32 = 1u;
 const DETAIL_UNIT: f32 = 64.0;
 const DEPTH_STEP: f32 = 0.001;
 
@@ -624,67 +621,8 @@ fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: 
     }
     // A mover's shadow takes its lamp's share of the linear light; in display light one of four lamps would take 44 %.
     sum.diffuse = unshaded * sqrt(reaching / max(given, vec3(1e-8)));
-    sum.grounded = grounded(book, position, normal);
     read_probes(in, position, normal, &sum, lookup.offset);
     return sum;
-}
-
-// A column of the grid is this many to a side; a capsule darkens out to this many of its radii, and never by
-// more than the most. Matches `lamps/grounding.rs`.
-const GROUND_SIDE: u32 = 32u;
-const GROUND_REACH: f32 = 3.0;
-const GROUND_MOST: f32 = 0.6;
-const GROUND_HANDOVER: f32 = 2.0;
-
-fn grounded(book: Book, position: vec3<f32>, normal: vec3<f32>) -> f32 {
-    if book.size.x != BOOK_WIDTH {
-        return 1.0;
-    }
-    let row = (book.size.y - CAPSULES_FROM_END) * BOOK_WIDTH;
-    let fine = grid_open(book, row, book_texel(book, row), position, normal);
-    if fine.y >= GROUND_HANDOVER {
-        return fine.x;
-    }
-    let coarse_grid = book_texel(book, row + BOOK_WIDTH);
-    let rim = 0.5 * f32(GROUND_SIDE) * coarse_grid.z;
-    let fade = 1.0 - smoothstep(rim - 3.0 * coarse_grid.z, rim - coarse_grid.z, distance(position.xz, view.world_position.xz));
-    var far = 1.0;
-    if fade > 0.0 {
-        let coarse = grid_open(book, row + BOOK_WIDTH, coarse_grid, position, normal);
-        far = select(1.0, mix(1.0, coarse.x, fade), coarse.y >= 0.0);
-    }
-    if fine.y < 0.0 {
-        return far;
-    }
-    return mix(far, fine.x, fine.y / GROUND_HANDOVER);
-}
-
-fn grid_open(book: Book, row: u32, grid: vec4<f32>, position: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
-    let inside = (position.xz - grid.xy) / max(grid.z, 1.0);
-    let column = floor(inside);
-    if any(column < vec2(0.0)) || any(column >= vec2(f32(GROUND_SIDE))) {
-        return vec2(1.0, -1.0);
-    }
-    let edge = min(min(inside.x, inside.y), f32(GROUND_SIDE) - max(inside.x, inside.y));
-    if grid.w <= 0.0 {
-        return vec2(1.0, edge);
-    }
-    let near = book_texel(book, row + 1u + u32(column.y) * GROUND_SIDE + u32(column.x));
-    var open = 1.0;
-    for (var slot = 0u; slot < 4u; slot++) {
-        let held = u32(near[slot]);
-        if held == 0u {
-            break;
-        }
-        let at = row + 1u + GROUND_SIDE * GROUND_SIDE + (held - 1u) * 2u;
-        let low = book_texel(book, at);
-        let along = book_texel(book, at + 1u).xyz - low.xyz;
-        let to = low.xyz + along * saturate(dot(position - low.xyz, along) / max(dot(along, along), 1e-4)) - position;
-        let far = max(length(to), low.w);
-        let wide = low.w / far;
-        open *= 1.0 - wide * wide * saturate(dot(normal, to) / far) * saturate(GROUND_REACH - far / low.w);
-    }
-    return vec2(max(open, 1.0 - GROUND_MOST), edge);
 }
 
 fn lamp_shown(color: vec3<f32>, x2: f32, cone: f32) -> vec3<f32> {

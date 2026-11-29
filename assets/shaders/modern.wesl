@@ -139,7 +139,7 @@ fn surface_light(albedo: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen
     let tint = mix(hue, vec3(1.0), max(smoothstep(0.4, 0.8, 1.0 - rough), metal));
     env *= tint;
     let cavity = mix(saturate(dot(sqrt(albedo), LUMINANCE) * 4.0), 1.0, metal);
-    let occlusion = ao * lamps.grounded;
+    let occlusion = ao;
     let ambient = (zone + fills * sky_seen) * sqrt(ao_with_bounce(occlusion, albedo));
 
     let direct = seen.x;

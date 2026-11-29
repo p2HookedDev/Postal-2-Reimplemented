@@ -188,7 +188,7 @@ fn debug_shade(incoming: ModernLight, color: vec4<f32>, normal: vec3<f32>, dynam
         case 4u: { shown = grey * lamps.diffuse; }
         case 5u: { shown = vec3(0.25 * DEBUG_GREY * dot(lamps.diffuse, LUMINANCE)) + vec3(DEBUG_GREY * dot(lamps.unshadowed, LUMINANCE), 0.0, 0.0); }
         case 6u: { shown = grey * sqrt(around.fills * around.fills + lamps.bounce); }
-        case 7u: { shown = vec3(incoming.occlusion * lamps.grounded); }
+        case 7u: { shown = vec3(incoming.occlusion); }
         case 8u: { shown = normal * 0.5 + 0.5; }
         default: {}
     }

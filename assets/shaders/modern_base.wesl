@@ -19,7 +19,6 @@ struct LampLight {
     specular_edge: vec3<f32>,
     bounce: vec3<f32>,
     sky: vec4<f32>,
-    grounded: f32,
     unshadowed: vec3<f32>,
 }
 

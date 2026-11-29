@@ -3,7 +3,6 @@ pub(crate) mod bake_cache;
 mod cells;
 mod decal_bins;
 mod faces;
-mod grounding;
 pub mod grid;
 mod mover_pass;
 mod mover_pick;

@@ -60,7 +60,6 @@ pub struct MoverTiles {
     pub(super) tiles: Vec<MoverTile>,
     pub(super) casters: Vec<MoverCaster>,
     pub(super) joints: Vec<Mat4>,
-    pub(super) grounding: Vec<[f32; 4]>,
     pub(super) tile_grid: Vec<[f32; 4]>,
 }
 
