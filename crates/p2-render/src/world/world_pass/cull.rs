@@ -30,7 +30,7 @@ pub(super) fn prepare_world_views(
     mut commands: Commands,
     mut pass: ResMut<WorldPass>,
     queue: Res<RenderQueue>,
-    cameras: Query<(Entity, &ExtractedView, Option<&WorldCullSlot>), With<WorldCamera>>,
+    cameras: Query<(Entity, &ExtractedView, Option<&WorldCullSlot>, bevy::ecs::query::Has<crate::world::view::WarpCamera>), With<WorldCamera>>,
     seen_zones: Option<Res<WorldSeenZones>>,
     casts: Option<Res<WorldCasts>>,
     frame: Option<Res<SunLevelFrame>>,
@@ -58,7 +58,7 @@ pub(super) fn prepare_world_views(
         slot += 1;
         Some(slot - 1)
     };
-    for (entity, view, had) in &cameras {
+    for (entity, view, had, _) in cameras.iter().filter(|camera| !camera.3) {
         add(Some((entity, had)), view_planes(clip_from_world(view), Planes::Frustum), Chunks::All, seen_zones);
     }
     let casts = casts.is_some_and(|casts| casts.0);
@@ -67,6 +67,9 @@ pub(super) fn prepare_world_views(
         .filter(|_| casts)
         .and_then(|frame| frame.records.get(frame.drawing?))
         .and_then(|record| add(None, view_planes(record.clip_from_world, Planes::Sides), Chunks::CastersOnly, [u32::MAX; 8]));
+    for (entity, view, had, _) in cameras.iter().filter(|camera| camera.3) {
+        add(Some((entity, had)), view_planes(clip_from_world(view), Planes::Frustum), Chunks::All, seen_zones);
+    }
     built.live_views = slot;
     if !bytes.is_empty() {
         queue.write_buffer(&built.views, 0, &bytes);

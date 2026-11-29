@@ -47,7 +47,7 @@ mod travel;
 mod util_natives;
 mod deco_list;
 mod volumes;
-pub use volumes::{warp_clip_plane, warp_view};
+pub use volumes::{coords_of, warp_clip_plane, warp_view};
 mod profiling;
 mod world;
 mod class_load;

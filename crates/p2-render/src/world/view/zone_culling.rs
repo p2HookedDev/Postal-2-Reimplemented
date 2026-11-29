@@ -1,5 +1,6 @@
 use super::*;
 use super::sky_copies::InSky;
+use super::warp_portals::{MAX_LIVE_PORTALS, WarpSight, far_walk_view};
 
 pub(super) struct ZoneCullingPlugin;
 
@@ -74,6 +75,11 @@ fn zone_visibility(
     mut world_seen: ResMut<WorldSeenZones>,
     mut walk: bevy::ecs::system::Local<VisibleZones>,
     mut only_shadows: bevy::ecs::system::Local<bevy::utils::Parallel<Vec<Entity>>>,
+    (portals, mut warp_sight, mut far_walks): (
+        Query<(Entity, &WarpPortal)>,
+        Option<ResMut<WarpSight>>,
+        bevy::ecs::system::Local<Vec<VisibleZones>>,
+    ),
 ) {
     shadow_only.0.clear();
     let model = collision.model();
@@ -95,9 +101,31 @@ fn zone_visibility(
     if seen.capped() {
         bevy::log::warn_once!("portal walk passed its cap: no zone culling at such views");
     }
+    let mut far_used = 0;
+    if let Some(sight) = warp_sight.as_mut()
+        && !(sight.0.is_empty() && portals.is_empty())
+    {
+        sight.0.clear();
+        if let (Some(zone_portals), Some((transform, projection))) = (&shown.portals, cameras.iter().next()) {
+            let frustum = projection.compute_frustum(&GlobalTransform::from(*transform));
+            for (entity, portal) in &portals {
+                if sight.0.len() == MAX_LIVE_PORTALS || !seen.reached(portal.zone) || !frustum.intersects_obb_identity(&Aabb::from_min_max(portal.min, portal.max)) {
+                    continue;
+                }
+                sight.0.push(entity);
+                let (eye, planes) = far_walk_view(portal, transform, projection, shown.origin);
+                if far_walks.len() == far_used {
+                    far_walks.push(VisibleZones::default());
+                }
+                zone_portals.visible(eye, portal.other_zone, &planes, &mut far_walks[far_used]);
+                far_used += 1;
+            }
+        }
+    }
+    let far = &far_walks[..far_used];
     let mut seen_bits = [0u32; 8];
     for zone in 0..=u8::MAX {
-        if seen.reached(zone) {
+        if seen.reached(zone) || far.iter().any(|walk| walk.reached(zone)) {
             seen_bits[usize::from(zone >> 5)] |= 1 << (zone & 31);
         }
     }
@@ -109,7 +137,7 @@ fn zone_visibility(
     culled.par_iter_mut().for_each(|(root, zone, mut visibility, children, within, unseen_caster)| {
         let forced = forced_shown(zone.only_from.as_deref(), view_zone);
         let near = within.is_none_or(|within| eye_seen.is_none_or(|eye| in_reach(eye, zone, within.0)));
-        let seen = forced && near && zone.zones.iter().any(|&z| Some(z) == shown.sky_zone || seen.sees(z, zone.min.into(), zone.max.into()));
+        let seen = forced && near && zone.zones.iter().any(|&z| Some(z) == shown.sky_zone || seen.sees(z, zone.min.into(), zone.max.into()) || far.iter().any(|walk| walk.sees(z, zone.min.into(), zone.max.into())));
         let own = layers.get(root).ok();
         let casts_on = |layer: &RenderLayers| {
             own.is_some_and(|own| own.intersects(layer)) || children.is_some_and(|children| children.iter().any(|&child| layers.get(child).is_ok_and(|l| l.intersects(layer))))

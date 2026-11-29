@@ -1,6 +1,6 @@
 use bevy::app::{App, Plugin};
 use bevy::camera::visibility::RenderLayers;
-use bevy::ecs::prelude::{Entity, Query, With};
+use bevy::ecs::prelude::{Entity, Query, With, Without};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::system::SystemChangeTick;
 use bevy::pbr::{ExtractedDirectionalLight, LightEntity, ViewLightEntities, prepare_lights};
@@ -31,7 +31,7 @@ fn one_shadowed_sun<'a>(mut shadowed: impl Iterator<Item = &'a ExtractedDirectio
 /// `prepare_lights` unwraps a view's entry for every shadowed sun, so overlays get an empty list rather than a panic.
 fn share_sun_cascades(
     mut lights: Query<&mut ExtractedDirectionalLight>,
-    scenes: Query<Entity, With<WorldCamera>>,
+    scenes: Query<Entity, (With<WorldCamera>, Without<crate::world::view::WarpCamera>)>,
     overlays: Query<(Entity, Option<&RenderLayers>), With<OverlayCamera>>,
 ) {
     if !one_shadowed_sun(lights.iter().filter(|light| light.shadow_maps_enabled)) {

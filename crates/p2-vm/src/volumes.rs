@@ -347,7 +347,7 @@ fn world_box(local: (Vector, Vector), placement: Placement, axes: &[Vector; 3]) 
     ([0, 1, 2].map(|c| centre[c] - half[c] - margin).into(), [0, 1, 2].map(|c| centre[c] + half[c] + margin).into())
 }
 
-pub(crate) fn coords_of(value: Option<&Value>) -> [Vector; 4] {
+pub fn coords_of(value: Option<&Value>) -> [Vector; 4] {
     match value {
         Some(Value::Struct(members)) => [0, 1, 2, 3].map(|i| crate::natives::vec3(members.get(i))),
         _ => [Vector::new(0.0, 0.0, 0.0); 4],
