@@ -9,7 +9,7 @@ use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::image::Image;
 use bevy::light::NotShadowCaster;
 use bevy::material::AlphaMode;
-use bevy::math::{EulerRot, Mat3, Mat4, Quat, Vec3};
+use bevy::math::{EulerRot, Mat3, Mat4, Quat, Vec3, Vec4};
 use bevy::mesh::{Indices, Mesh, Mesh3d, MeshTag, PrimitiveTopology};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin, MeshMaterial3d, StandardMaterial};
 use bevy::reflect::Reflect;
@@ -33,6 +33,7 @@ use crate::effects::particle_frame::{Blast, DrawnParticles};
 use crate::effects::particle_throw::next_unit;
 use crate::gpu::shaders::{add_shaders};
 use crate::gpu::slot_buffer::SlotBuffer;
+use crate::shadows::sun_levels::SunLevelAtlas;
 
 const PIECES_PER_LEVEL: usize = 64;
 const SLOTS: usize = 2 * 10 * PIECES_PER_LEVEL;
@@ -181,7 +182,7 @@ pub(crate) struct PieceBirth {
 }
 
 #[derive(Resource, Default)]
-pub(crate) struct PieceBirths(pub(crate) Vec<PieceBirth>);
+pub(crate) struct PieceBirths(pub(crate) Vec<PieceBirth>, pub(crate) Vec<(usize, Vec4)>);
 
 #[derive(Component)]
 struct DebrisPiece;
@@ -196,6 +197,7 @@ struct Piece {
     half: f32,
     /// In display light.
     tint: Vec3,
+    sun: Vec4,
     slot: u32,
     woke: f32,
     stirred: bool,
@@ -223,7 +225,8 @@ struct Loose {
     serial: u32,
     seed: u32,
     gone: Vec<Entity>,
-    tints: SlotBuffer<[f32; 4]>,
+    /// Matches `PieceTint` in `debris.wesl`: the linear tint, then the piece's `sun`.
+    tints: SlotBuffer<[[f32; 4]; 2]>,
 }
 
 impl Default for Loose {
@@ -410,6 +413,7 @@ struct Debris {
     triangles: Option<LevelTriangles>,
     meshes: FxHashMap<(PieceKind, [u32; 4]), Handle<Mesh>>,
     materials: FxHashMap<(AssetId<Image>, bool), Handle<ExtendedMaterial<StandardMaterial, DebrisTint>>>,
+    levels: Option<Handle<Image>>,
     origin: Vec3,
     eye: Vec3,
 }
@@ -425,16 +429,18 @@ impl Debris {
         self.materials.clear();
     }
 
+    #[expect(clippy::too_many_arguments, reason = "the birth and the frame's assets it is made with")]
     fn add(
         &mut self,
         commands: &mut Commands,
         birth: &PieceBirth,
+        sun: Vec4,
         cap: usize,
         origin: Vec3,
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<ExtendedMaterial<StandardMaterial, DebrisTint>>,
     ) {
-        let Self { loose, triangles, meshes: held_meshes, materials: held_materials, eye, .. } = self;
+        let Self { loose, triangles, meshes: held_meshes, materials: held_materials, levels, eye, .. } = self;
         let Some(triangles) = triangles.as_ref() else { return };
         if !loose.make_room(birth.parent, birth.kind, cap) {
             return;
@@ -454,6 +460,7 @@ impl Debris {
                 materials.add(ExtendedMaterial {
                     base: StandardMaterial {
                         base_color_texture: Some(birth.image.clone()),
+                        depth_map: levels.clone(),
                         alpha_mode: traits.alpha_mode,
                         unlit: true,
                         double_sided: true,
@@ -479,6 +486,7 @@ impl Debris {
             velocity: birth.velocity,
             half: birth.half,
             tint: birth.tint,
+            sun,
             slot,
             woke: age,
             stirred: false,
@@ -647,6 +655,7 @@ fn start_pieces(
     mut debris: ResMut<Debris>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ExtendedMaterial<StandardMaterial, DebrisTint>>>,
+    atlas: Option<Res<SunLevelAtlas>>,
 ) {
     let setting = settings.modern_level(MODERN_GPU_PARTICLES);
     let map = drawn.as_deref().map_or(0, |drawn| drawn.level);
@@ -655,7 +664,17 @@ fn start_pieces(
         debris.clear();
         debris.map = map;
     }
+    let levels = atlas.as_deref().and_then(|atlas| atlas.image.clone());
+    if levels != debris.levels {
+        for held in debris.materials.values() {
+            if let Some(mut material) = materials.get_mut(held) {
+                material.base.depth_map.clone_from(&levels);
+            }
+        }
+        debris.levels = levels;
+    }
     let born = std::mem::take(&mut births.0);
+    let mut suns = std::mem::take(&mut births.1).into_iter().peekable();
     if let Some(drawn) = drawn.as_deref() {
         debris.eye = drawn.eye;
     }
@@ -664,8 +683,9 @@ fn start_pieces(
             debris.triangles = Some(LevelTriangles::new(collision));
         }
         let cap = piece_cap(setting);
-        for birth in &born {
-            debris.add(&mut commands, birth, cap, facts.origin, &mut meshes, &mut materials);
+        for (at, birth) in born.iter().enumerate() {
+            let sun = suns.next_if(|&(index, _)| index == at).map_or(Vec4::ZERO, |(_, sun)| sun);
+            debris.add(&mut commands, birth, sun, cap, facts.origin, &mut meshes, &mut materials);
         }
         if let Some(triangles) = debris.triangles.as_ref() {
             for blast in drawn.as_deref().map_or(&[][..], |drawn| &drawn.blasts) {
@@ -713,14 +733,14 @@ fn move_pieces(
                 }
                 place(piece.entity, at);
             }
-            tints.set(piece.slot, Color::srgb(piece.tint.x, piece.tint.y, piece.tint.z).with_alpha(alpha).to_linear().to_f32_array());
+            tints.set(piece.slot, [Color::srgb(piece.tint.x, piece.tint.y, piece.tint.z).with_alpha(alpha).to_linear().to_f32_array(), piece.sun.to_array()]);
         }
     }
     for group in sparks.iter() {
         let age = group.age / group.seconds.max(1e-3);
         for piece in &group.pieces {
             place(piece.entity, spark_transform(piece, debris.eye, facts.origin));
-            tints.set(piece.slot, spark_color(piece.tint, age).to_linear().to_f32_array());
+            tints.set(piece.slot, [spark_color(piece.tint, age).to_linear().to_f32_array(), piece.sun.to_array()]);
         }
     }
     tints.upload(&mut buffers);
@@ -742,6 +762,7 @@ mod tests {
             velocity: Vector::ZERO,
             half: 4.0,
             tint: Vec3::ONE,
+            sun: Vec4::ZERO,
             slot: 0,
             woke: 0.0,
             stirred: false,

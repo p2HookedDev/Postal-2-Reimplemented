@@ -333,3 +333,117 @@ fn blood_on_a_lit_floor_picture() {
         }
     }
 }
+
+fn droplets_in_sun_and_shade(particle_light: &str) -> (usize, usize) {
+    use p2_host::settings::{MODERN_GPU_PARTICLES, MODERN_PARTICLE_LIGHT};
+    use p2_particles::{DrawStyle, EmitterProperties};
+    use p2_render::effects::debris::DebrisPlugin;
+    use p2_render::effects::gpu_particles::GpuParticlesPlugin;
+    use p2_render::effects::particle_draw::ParticleDrawPlugin;
+    use p2_render::effects::particle_frame::EmitterLook;
+    let mut app = App::new();
+    common::headless_renderer(&mut app);
+    app.add_plugins((LightmappedPlugin, ParticleDrawPlugin, GpuParticlesPlugin, DebrisPlugin));
+    let light = particle_light.to_owned();
+    app.insert_resource(Settings::read(move |query| match query {
+        MODERN_GRAPHICS => "True".to_owned(),
+        MODERN_GPU_PARTICLES => "10".to_owned(),
+        MODERN_PARTICLE_LIGHT => light.clone(),
+        _ => String::new(),
+    }));
+    let sun_way = Vec3::new(0.05, -1.0, 0.05).normalize();
+    let sun_light = MeshLight { effect: LightEffect::Sunlight, rotation: Vector::new(sun_way.x, sun_way.z, sun_way.y).rotation(), brightness: 128.0, ..MeshLight::default() };
+    let lights = FxHashMap::from_iter([(0, sun_light)]);
+    app.insert_resource(ShownScene { lighting: Some(Arc::new(LightEnvironment::new(lights, vec![[0.06, 0.06, 0.07]], 1.0))), ..ShownScene::default() });
+    app.insert_resource(FrameFacts { in_play: true, game_step: 1.0 / 60.0, ..FrameFacts::default() });
+    app.insert_resource(DrawnParticles::default());
+    app.insert_resource(LevelCollision(Some(Arc::new(floor_collision()))));
+    app.sub_app_mut(RenderApp).configure_sets(
+        Core3d,
+        MainPassExtraSystems::GpuParticles.in_set(Core3dSystems::MainPass).after(main_opaque_pass_3d).before(main_transparent_pass_3d),
+    );
+    app.finish();
+    app.cleanup();
+    let world = app.world_mut();
+    let mut target = Image::new_target_texture(W, H, TextureFormat::Rgba8UnormSrgb, None);
+    target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+    let target = world.resource_mut::<Assets<Image>>().add(target);
+    let latest = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let store = latest.clone();
+    world.spawn(Readback::texture(target.clone())).observe(move |event: On<ReadbackComplete>| {
+        store.lock().expect("lock").clone_from(&event.data);
+    });
+    let seen = RenderLayers::from_layers(&[0, SUN_VIEW_LAYER]);
+    world.spawn((
+        Camera3d::default(),
+        Camera::default(),
+        RenderTarget::Image(target.into()),
+        Tonemapping::None,
+        DebandDither::Disabled,
+        Msaa::Off,
+        DepthPrepass,
+        Transform::from_xyz(0.0, FLOOR + 90.0, 0.0).looking_at(Vec3::new(0.0, FLOOR, -60.0), Vec3::Y),
+        SceneView::default(),
+        seen.clone(),
+    ));
+    let sun = DirectionalLight { color: Color::LinearRgba(LinearRgba::rgb(1.0, 0.95, 0.85)), illuminance: 1.0, shadow_maps_enabled: true, shadow_depth_bias: 0.02, ..DirectionalLight::default() };
+    let cascades = CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.1, maximum_distance: 400.0, first_cascade_far_bound: 60.0, overlap_proportion: 0.1 };
+    world.spawn((sun, cascades.build(), Transform::default().looking_to(sun_way, Vec3::Y), RenderLayers::from_layers(&[SUN_VIEW_LAYER, CASTER_LAYER])));
+    let grey = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial { base_color: Color::srgb(0.02, 0.02, 0.02), unlit: true, ..Default::default() });
+    let floor = world.resource_mut::<Assets<Mesh>>().add(floor_mesh(1.0));
+    world.spawn((Mesh3d(floor), MeshMaterial3d(grey.clone()), Transform::default(), seen));
+    let roof = world.resource_mut::<Assets<Mesh>>().add(common::quad(100.0, 0.0, [1.0; 4]));
+    let over_right = Transform::from_xyz(100.0, FLOOR + 40.0, -60.0).with_rotation(bevy::math::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
+    world.spawn((Mesh3d(roof), MeshMaterial3d(grey), over_right, RenderLayers::layer(CASTER_LAYER)));
+    let red = world.resource_mut::<Assets<Image>>().add(image(2, 2, [255, 0, 0, 255].repeat(4), TextureFormat::Rgba8UnormSrgb));
+    let props = EmitterProperties { draw_style: DrawStyle::AlphaBlend, ..EmitterProperties::default() };
+    let sides = [-30.0f32, 30.0];
+    let parents: Vec<_> = sides.iter().map(|_| world.spawn(Transform::default()).id()).collect();
+    let place = |x: f32| Vector::new(x, -60.0, FLOOR + 200.0);
+    let mut drawn = world.resource_mut::<DrawnParticles>();
+    for (&parent, x) in parents.iter().zip(sides) {
+        drawn.born.push(EmitterLook { parent, order: 0, image: red.clone(), props: props.clone(), name: "nathans.Skins.concrete1".to_owned(), fogless: false });
+        drawn.actors.push(DrawnActor { parent, drawn: true, place: Some(place(x)), emitters: vec![DrawnEmitter::default()], ..DrawnActor::default() });
+    }
+    let sprite = |at: Vector, serial: u32| SpriteParticle {
+        location: at,
+        previous: at + Vector::new(0.0, 0.0, 2.0),
+        size: [6.0, 6.0],
+        up: Vector::new(0.0, 0.0, 1.0),
+        right: Vector::new(1.0, 0.0, 0.0),
+        color: [255; 4],
+        uv: [0.0, 0.0, 1.0, 1.0],
+        blend: None,
+        serial,
+    };
+    let start = Instant::now();
+    for frame in 0..400u32 {
+        if frame < 120 {
+            let mut drawn = app.world_mut().resource_mut::<DrawnParticles>();
+            for (k, x) in sides.into_iter().enumerate() {
+                drawn.actors[k].emitters[0].sprites.push(sprite(place(x), frame + 1));
+            }
+        }
+        app.world_mut().resource_mut::<FrameFacts>().level_time += 1.0 / 60.0;
+        app.update();
+        assert!(start.elapsed() < Duration::from_secs(120), "the scene never settled: compiling {}", common::compiling(&app));
+    }
+    let frame = latest.lock().expect("lock").clone();
+    std::fs::write(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("droplets_shade_{particle_light}.rgba")), &frame).expect("the picture written");
+    let bright = |side: std::ops::Range<u32>| {
+        frame.as_chunks::<4>().0.iter().enumerate().filter(|&(i, &[r, g, b, _])| side.contains(&(i as u32 % W)) && r >= 60 && u16::from(r) > 3 * u16::from(g.max(b))).count()
+    };
+    (bright(0..W / 2), bright(W / 2..W))
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn droplets_lying_in_sun_shadow_are_darker_than_those_in_sun() {
+    let (sun, shade) = droplets_in_sun_and_shade("True");
+    eprintln!("particle light on: bright droplet pixels in sun {sun}, in shade {shade}");
+    assert!(sun > 2000, "too few droplets drawn in the sun: {sun}");
+    assert!(shade * 3 < sun, "droplets in shade stay bright: {shade} bright pixels against {sun} in the sun");
+    let (sun, shade) = droplets_in_sun_and_shade("False");
+    eprintln!("particle light off: bright droplet pixels on the left {sun}, on the right {shade}");
+    assert!(shade * 2 > sun && sun * 2 > shade, "unlit droplets should be as bright on both halves: {sun} and {shade}");
+}

@@ -29,6 +29,7 @@ use p2_render::world::view::{FollowActor, WarpCamera};
 use p2_render::world::world_pass::WorldCamera;
 use p2_render::world::scene::SkinJoint;
 use p2_host::frame_times::FrameTimes;
+use p2_host::settings::{MODERN_GORE, Settings};
 use crate::play::{ActorPose, ChannelPose, Play, PlayWorld};
 use attachments::{follow_bones, place_attached};
 pub(crate) use attachments::{attached_transform, follow_transform};
@@ -68,6 +69,7 @@ impl Plugin for AnimationPlugin {
 
 const MOST_LIQUID_MOVERS: usize = 48;
 const CUT_SCALE: f32 = 0.05;
+const CUT_LIMB_RADIUS: f32 = 4.0;
 const LIQUID_MOVER_PARTS: [(&str, f32, MoverPart); 8] = [
     ("pelvis", 9.0, MoverPart::Pelvis),
     ("spine", 8.0, MoverPart::Torso),
@@ -89,9 +91,12 @@ fn liquid_mover_part(bone: &str) -> Option<(f32, MoverPart)> {
     Some((radius, part))
 }
 
+#[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 fn publish_liquid_movers(
     poses: Res<Poses>,
     facts: Option<Res<FrameFacts>>,
+    play: Res<Play>,
+    settings: Option<Res<Settings>>,
     joints: Query<(&Transform, &GlobalTransform, &ChildOf), With<SkinJoint>>,
     sections: Query<(&Visibility, Has<CanvasDrawn>)>,
     eyes: Query<&GlobalTransform, (With<WorldCamera>, Without<WarpCamera>)>,
@@ -116,6 +121,12 @@ fn publish_liquid_movers(
             (actor, bone).hash(&mut key);
             near.push((at.distance_squared(eye), LiquidMover { key: key.finish(), body, at: Vector::from(to_bevy(at - facts.origin)), radius, seen, part }));
         }
+    }
+    let gore = settings.is_some_and(|settings| settings.modern_level(MODERN_GORE) > 0);
+    for limb in play.world().filter(|_| gore).map_or(&[][..], |world| world.severed_limbs()) {
+        let body = body_of(limb.actor);
+        let at = Vec3::from(to_bevy(limb.at)) + facts.origin;
+        near.push((at.distance_squared(eye), LiquidMover { key: body, body, at: limb.at, radius: CUT_LIMB_RADIUS, seen: true, part: MoverPart::Limb }));
     }
     if near.len() > MOST_LIQUID_MOVERS {
         near.select_nth_unstable_by(MOST_LIQUID_MOVERS, |a, b| a.0.total_cmp(&b.0));

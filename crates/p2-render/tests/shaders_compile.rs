@@ -6,7 +6,7 @@ use wesl::{CompileOptions, Feature};
 
 const BEVY: &str = "0.20.0";
 
-const ENTRIES: [(&str, &[&str]); 65] = [
+const ENTRIES: [(&str, &[&str]); 68] = [
     ("particle", &["P2_PARTICLE_LEVELS", "SKY_VIEW"]),
     ("actor_light", &["SKY_VIEW"]),
     ("sun_levels", &[]),
@@ -51,13 +51,16 @@ const ENTRIES: [(&str, &[&str]); 65] = [
     ("mesh_light", &["PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA", "P2_SEE_THROUGH", "GLASS_MIRROR", "VIEW_TRANSMISSION_TEXTURE"]),
     ("particle", &["TAGGED_COLOR", "P2_PARTICLE_LEVELS"]),
     ("debris", &[]),
+    ("debris", &["SHADOW_FILTER_METHOD_GAUSSIAN"]),
     ("particle", &["P2_PARTICLE_LEVELS"]),
     ("tone", &[]),
     ("reflections", &[]),
     ("lamp_fog", &[]),
     ("bounce", &[]),
     ("fire_volume", &[]),
-    ("gpu_particles", &[]),
+    ("gpu_particles", &["P2_PARTICLE_LEVELS"]),
+    ("gpu_particles", &["P2_PARTICLE_LEVELS", "SHADOW_FILTER_METHOD_HARDWARE_2X2"]),
+    ("gpu_particles", &["P2_PARTICLE_LEVELS", "SHADOW_FILTER_METHOD_GAUSSIAN"]),
     ("liquid_ribbon", &["P2_PARTICLE_LEVELS"]),
     ("liquid_drops", &["P2_PARTICLE_LEVELS"]),
     ("liquid_drops", &["P2_PARTICLE_LEVELS", "DEPTH_PREPASS"]),

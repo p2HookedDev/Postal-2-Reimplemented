@@ -1,3 +1,5 @@
+use std::cmp::Reverse;
+
 use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::{Asset, Assets, Handle, RenderAssetUsages, uuid_handle};
 use bevy::camera::visibility::{NoFrustumCulling, Visibility};
@@ -22,14 +24,14 @@ use bevy::transform::TransformSystems;
 use bevy::transform::components::Transform;
 use p2_bevy_assets::to_bevy;
 use p2_host::settings::{MODERN_GPU_PARTICLES, MODERN_LIQUIDS, Settings};
-use p2_host::frame_times::{MeshWrite, mesh_written};
+use p2_host::frame_times::{FrameTimes, MeshWrite, mesh_written};
 use p2_math::Vector;
 use p2_vm::FluidType;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{LiquidLanding, LiquidMovers, LiquidTextures};
 use super::drips::{Drips, drip};
-use super::drops::{Drop, Drops, MOST_AGE, drop_cap, due};
+use super::drops::{Carrier, Drop, Drops, MOST_AGE, drop_cap, due};
 use super::spurt::{Nozzle, Spurt, chain_records, parcel_rate, splash, spurt};
 use super::stream_ribbon::{StreamDraw, TRICKLE, cut_at_hit, gush, paste, ring_vertices, stream_arc};
 use crate::lighting::bsp_light::FrameLights;
@@ -285,6 +287,8 @@ pub(super) struct AirLiquids {
     sources: FxHashMap<u64, Source>,
     level: u32,
     clock: f32,
+    bodies: Vec<(Vec3, f32)>,
+    beads: Vec<[u32; DROP_WORDS]>,
 }
 
 impl AirLiquids {
@@ -352,7 +356,9 @@ fn fly_liquids(
     mut assets: AirAssets,
     mut landings: MessageWriter<LiquidLanding>,
     births: Option<ResMut<PieceBirths>>,
+    mut times: Option<ResMut<FrameTimes>>,
 ) {
+    let air_span = times.as_deref_mut().map(|times| times.span("liquids: air"));
     let level = modern_level(inputs.settings.as_deref(), MODERN_LIQUIDS);
     let air = &mut *air;
     let Some(drawn) = inputs.drawn.as_deref().filter(|_| level > 0 && inputs.facts.in_play) else {
@@ -394,9 +400,13 @@ fn fly_liquids(
     if let Some(mut births) = births.filter(|_| modern_level(inputs.settings.as_deref(), MODERN_GPU_PARTICLES) > 0) {
         births.0.append(&mut chunks);
     }
-    let bodies: Vec<(Vec3, f32)> = inputs.movers.iter().flat_map(|movers| &movers.0).filter(|mover| mover.seen).map(|mover| (Vec3::from(to_bevy(mover.at)) + origin, mover.radius)).collect();
+    show_mesh(&mut assets, &mut commands, AirPass::Ribbon, ribbons);
+    drop(air_span);
+    let step_span = times.as_deref_mut().map(|times| times.span("liquids: drop step"));
+    air.bodies.clear();
+    air.bodies.extend(inputs.movers.iter().flat_map(|movers| &movers.0).filter(|mover| mover.seen).map(|mover| (Vec3::from(to_bevy(mover.at)) + origin, mover.radius)));
     let mut landed = Vec::new();
-    air.drops.step(seconds, hit, &bodies, &mut landed);
+    air.drops.step(seconds, hit, &air.bodies, &mut landed);
     for landing in landed {
         landings.write(landing);
     }
@@ -409,16 +419,20 @@ fn fly_liquids(
             landings.write(LiquidLanding { at: down.at, normal: down.normal, kind: down.kind, volume: left, velocity: down.velocity });
         }
     }
+    drop(step_span);
+    let _span = times.as_deref_mut().map(|times| times.span("liquids: drop records"));
+    let mut beads = std::mem::take(&mut air.beads);
+    beads.clear();
+    beads.push([0; DROP_WORDS]);
     let light = |source: u64| air.sources.get(&source).map_or(Vec3::ONE, |source| source.shown);
-    let mut beads = vec![[0; DROP_WORDS]];
-    beads.extend(air.drops.list.iter().filter(|drop| drop.link.is_none()).map(|drop| bead_of(drop, light(drop.source))));
+    beads.extend(air.drops.list.iter().filter(|drop| drop.link.is_none() && drop.carrier == Carrier::Shown).map(|drop| bead_of(drop, light(drop.source))));
     chain_records(&air.drops.list, light, |source| air.sources.get(&source).and_then(|source| source.spurt.nozzle), &mut beads);
     for actor in drawn.actors.iter().filter(|actor| actor.drawn) {
         script_drops(actor, origin, seconds, &air.sources, &mut beads);
     }
     drops_back_to_front(&mut beads[1..], Vec3::from(to_bevy(drawn.eye)) + origin);
-    show_mesh(&mut assets, &mut commands, AirPass::Ribbon, ribbons);
     show_drops(&mut assets, &mut commands, &mut beads);
+    air.beads = beads;
 }
 
 // The drops draw blended without depth, so a tube's near side must come after its far side.
@@ -428,7 +442,10 @@ fn drops_back_to_front(records: &mut [[u32; DROP_WORDS]], eye: Vec3) {
         let reach = if words[14] == f32::from(Shape::Segment as u8) { 0.5 } else { 0.0 };
         (Vec3::from_slice(&words[0..3]) + Vec3::from_slice(&words[4..7]) * reach).distance_squared(eye)
     };
-    records.sort_by(|a, b| far(b).total_cmp(&far(a)));
+    records.sort_by_cached_key(|record| {
+        let bits = far(record).to_bits() as i32;
+        Reverse(bits ^ (((bits >> 31) as u32) >> 1) as i32)
+    });
 }
 
 fn spurt_feeder(air: &mut AirLiquids, pouring: &Pouring, rate: f32) {
@@ -557,7 +574,9 @@ fn show_drops(assets: &mut AirAssets, commands: &mut Commands, records: &mut [[u
         return;
     };
     header[3] = (count as f32).to_bits();
-    upload_records(&mut assets.buffers, &AIR_DROPS, records);
+    if assets.buffers.get(&AIR_DROPS).and_then(ShaderBuffer::cast_slice::<u32>) != Some(records.as_flattened()) {
+        upload_records(&mut assets.buffers, &AIR_DROPS, records);
+    }
     // A transparent mesh sorts by its bounds' centre: the grid's sits at its transform, the middle of the drops.
     let place = Transform::from_translation((min + max) / 2.0);
     let Some((mut visibility, shown, material, mut transform, _)) = found else {
@@ -653,6 +672,14 @@ mod tests {
         let mut records = [fall(5.0), segment, fall(20.0)];
         drops_back_to_front(&mut records, Vec3::ZERO);
         assert_eq!(records, [fall(20.0), segment, fall(5.0)]);
+    }
+
+    #[test]
+    fn drops_as_far_keep_their_order() {
+        let fall = |x: f32, seed: f32| drop_record(Vec3::new(x, 0.0, 0.0), Vec3::ZERO, Vec3::ONE, Shape::Fall.look(1.0, FluidType::Blood, 0.0), seed, 0.0, 1.0);
+        let mut records = [fall(3.0, 0.1), fall(-3.0, 0.2), fall(9.0, 0.3), fall(3.0, 0.4), fall(0.0, 0.5)];
+        drops_back_to_front(&mut records, Vec3::ZERO);
+        assert_eq!(records, [fall(9.0, 0.3), fall(3.0, 0.1), fall(-3.0, 0.2), fall(3.0, 0.4), fall(0.0, 0.5)]);
     }
 
     #[test]

@@ -20,6 +20,8 @@ function CreateMenuContents()
 	AddBox(5, "ModernFireLight");
 	AddLevelSlider(6, "ModernGpuParticles", 0, 10, 5);
 	AddLevelSlider(7, "ModernLiquids", 0, 10, 6);
+	AddBox(8, "ModernGore");
+	AddBox(9, "ModernScreenBlood");
 	AddBack();
 	LoadRows();
 }
@@ -45,6 +47,8 @@ defaultproperties
 	Labels(5)="Fire and muzzle flash light"
 	Labels(6)="GPU particles"
 	Labels(7)="Liquids"
+	Labels(8)="Extra gore"
+	Labels(9)="Screen blood"
 
 	Helps(0)="Smoke and other particles are lit by the room, the sun and nearby lamps."
 	Helps(1)="Particles fade where they touch walls and floors instead of cutting into them."
@@ -54,4 +58,6 @@ defaultproperties
 	Helps(5)="Fire and gunshots light up nearby people, walls and smoke."
 	Helps(6)="Extra blood, sparks and debris that bounce off surfaces. Higher adds more."
 	Helps(7)="Blood and other liquids pool, flow, splash, drip and leave footprints. Lower runs faster; Off keeps the original blood."
+	Helps(8)="Heavier head explosions, beating neck spouts, limbs that smear blood, and people who react to severed limbs."
+	Helps(9)="Blood splashes onto the screen when you kill someone up close."
 }

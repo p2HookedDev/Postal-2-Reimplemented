@@ -533,6 +533,7 @@ fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_fa
             facts.paused = true;
             facts.game_step = 0.0;
             facts.person_hits.clear();
+            facts.heads_lost.clear();
             facts.fluid_hits.clear();
         }
         return;
@@ -552,6 +553,8 @@ fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_fa
     }
     facts.person_hits.clear();
     facts.person_hits.extend_from_slice(world.person_hits());
+    facts.heads_lost.clear();
+    facts.heads_lost.extend_from_slice(world.heads_lost());
     facts.fluid_hits.clear();
     facts.fluid_hits.extend_from_slice(world.fluid_hits());
     facts.level_time = world.level_time();

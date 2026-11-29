@@ -3,6 +3,7 @@
 use std::f32::consts::PI;
 
 use bevy::math::Vec3;
+use bevy::tasks::ComputeTaskPool;
 use p2_vm::FluidType;
 
 use super::LiquidLanding;
@@ -24,7 +25,17 @@ const BODY_GRACE: f32 = 0.1;
 const BODY_SLIDE: f32 = 0.7;
 const BODY_REBOUND: f32 = 0.2;
 const BODY_CONTACTS: u8 = 6;
+const BODY_BOX_SLACK: f32 = 1.0;
+const PARALLEL_DROPS: usize = 64;
 const HOP_SHARE: f32 = 0.2;
+const CARRIER_HOPS: u8 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carrier {
+    Shown,
+    Lump,
+    Landed,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Drop {
@@ -42,15 +53,32 @@ pub struct Drop {
     pub link: Option<Link>,
     pub bounces: u8,
     pub body_contacts: u8,
+    pub carrier: Carrier,
 }
 
 impl Drop {
     pub fn thrown(at: Vec3, velocity: Vec3, radius: f32, kind: FluidType, volume: f32, source: u64) -> Self {
-        Self { at, velocity, radius, age: 0.0, life: MOST_AGE, gravity: GRAVITY, drag: 0.0, kind, volume, source, sheet: None, link: None, bounces: 0, body_contacts: 0 }
+        Self { at, velocity, radius, age: 0.0, life: MOST_AGE, gravity: GRAVITY, drag: 0.0, kind, volume, source, sheet: None, link: None, bounces: 0, body_contacts: 0, carrier: Carrier::Shown }
+    }
+
+    pub fn carrier(at: Vec3, velocity: Vec3, kind: FluidType, volume: f32, source: u64) -> Self {
+        let drop = Self::thrown(at, velocity, sphere_radius(volume), kind, volume, source);
+        Self { life: 0.0, bounces: CARRIER_HOPS, body_contacts: BODY_CONTACTS, carrier: Carrier::Lump, ..drop }
     }
 
     fn rounded(&self) -> Self {
-        Self::thrown(self.at, self.velocity, (3.0 * self.volume / (4.0 * PI)).cbrt(), self.kind, self.volume, self.source)
+        Self::thrown(self.at, self.velocity, sphere_radius(self.volume), self.kind, self.volume, self.source)
+    }
+
+    fn dry(&self) -> bool {
+        self.sheet.is_some() && self.volume <= 0.0
+    }
+
+    fn stain(&mut self, at: Vec3, normal: Vec3, volume: f32, splats: &mut Vec<SplatLanding>) {
+        if self.carrier == Carrier::Lump {
+            splats.push(SplatLanding { at, normal, volume });
+            self.carrier = Carrier::Landed;
+        }
     }
 
     fn lives(&self) -> bool {
@@ -75,6 +103,13 @@ pub struct Splashdown {
     pub kind: FluidType,
     pub source: u64,
     pub share: f32,
+    pub volume: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SplatLanding {
+    pub at: Vec3,
+    pub normal: Vec3,
     pub volume: f32,
 }
 
@@ -119,6 +154,10 @@ pub fn sphere_volume(radius: f32) -> f32 {
     4.0 / 3.0 * PI * radius.powi(3)
 }
 
+fn sphere_radius(volume: f32) -> f32 {
+    (3.0 * volume / (4.0 * PI)).cbrt()
+}
+
 pub fn due(owed: &mut f32, per_second: f32, seconds: f32) -> usize {
     let total = *owed + per_second.max(0.0) * seconds;
     let count = total.floor();
@@ -130,7 +169,9 @@ pub fn due(owed: &mut f32, per_second: f32, seconds: f32) -> usize {
 pub struct Drops {
     pub list: Vec<Drop>,
     pub splashdowns: Vec<Splashdown>,
+    pub splats: Vec<SplatLanding>,
     seed: u32,
+    met: Vec<Option<(Vec3, Vec3)>>,
 }
 
 impl Drops {
@@ -166,18 +207,22 @@ impl Drops {
         self.throw(Drop { life: between(feed.life, one), gravity: between(feed.gravity, one), drag: between(feed.drag, one), sheet: Some(sheet), ..drop }, cap);
     }
 
-    pub fn step(&mut self, seconds: f32, hit: impl Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)>, bodies: &[(Vec3, f32)], landed: &mut Vec<LiquidLanding>) {
-        let Self { list, splashdowns, .. } = self;
+    pub fn step(&mut self, seconds: f32, hit: impl Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)> + Sync, bodies: &[(Vec3, f32)], landed: &mut Vec<LiquidLanding>) {
+        let Self { list, splashdowns, splats, met, .. } = self;
+        trace_all(list.as_slice(), seconds, &hit, met);
+        let mut traced = met.iter();
+        let around = bodies.iter().map(|&(centre, body)| (centre - body, centre + body)).reduce(|(lo, hi), (low, high)| (lo.min(low), hi.max(high)));
         list.retain_mut(|drop| {
             drop.age += seconds;
-            // A drop born partway through this step, with a negative age, moves only for the time since.
-            let moved = seconds.min(drop.age);
+            let (moved, to) = step_end(drop, drop.age, seconds);
             let gravity = Vec3::NEG_Y * drop.gravity;
-            let to = drop.at + drop.velocity * moved + gravity * (0.5 * moved * moved);
-            // A sheet that pours nothing sinks into what it meets and tears out there rather than vanish on contact.
-            let dry = drop.sheet.is_some() && drop.volume <= 0.0;
-            let met = if dry { None } else { hit(drop.at, to) };
-            let feels = !dry && !bodies.is_empty() && drop.age >= BODY_GRACE && drop.body_contacts < BODY_CONTACTS;
+            let dry = drop.dry();
+            let met = traced.next().copied().flatten();
+            let near = around.is_some_and(|(lo, hi)| {
+                let reach = drop.radius + BODY_BOX_SLACK;
+                drop.at.min(to).cmple(hi + reach).all() && drop.at.max(to).cmpge(lo - reach).all()
+            });
+            let feels = !dry && near && drop.age >= BODY_GRACE && drop.body_contacts < BODY_CONTACTS;
             let body = if feels { first_body(drop.at, to, drop.radius, bodies) } else { None };
             if let Some((share, centre, reach)) = body.filter(|&(share, ..)| met.is_none_or(|(at, _)| share * share * drop.at.distance_squared(to) < drop.at.distance_squared(at))) {
                 let normal = (drop.at.lerp(to, share) - centre).normalize_or(Vec3::Y);
@@ -202,6 +247,7 @@ impl Drops {
             if drop.volume > 0.0 && drop.bounces > 0 && into.length() > HOP_SPEED {
                 let poured = drop.volume * HOP_POUR;
                 landed.push(LiquidLanding { at, normal, kind: drop.kind, volume: poured, velocity: drop.velocity });
+                drop.stain(at, normal, poured, splats);
                 drop.volume -= poured;
                 drop.radius *= HOP_SHRINK;
                 drop.velocity = (drop.velocity - into) * HOP_SLIDE - into * HOP_REBOUND;
@@ -212,6 +258,7 @@ impl Drops {
             let hops = drop.link.map_or(0.0, |_| drop.volume * HOP_SHARE);
             if drop.volume > hops {
                 landed.push(LiquidLanding { at, normal, kind: drop.kind, volume: drop.volume - hops, velocity: drop.velocity });
+                drop.stain(at, normal, drop.volume - hops, splats);
             }
             if let Some(link) = drop.link {
                 splashdowns.push(Splashdown { at, normal, velocity: drop.velocity, kind: drop.kind, source: drop.source, share: link.share, volume: hops });
@@ -219,6 +266,28 @@ impl Drops {
             false
         });
     }
+}
+
+fn step_end(drop: &Drop, age: f32, seconds: f32) -> (f32, Vec3) {
+    let moved = seconds.min(age);
+    (moved, drop.at + drop.velocity * moved + Vec3::NEG_Y * drop.gravity * (0.5 * moved * moved))
+}
+
+fn trace_all(list: &[Drop], seconds: f32, hit: &(impl Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)> + Sync), met: &mut Vec<Option<(Vec3, Vec3)>>) {
+    let trace = |drop: &Drop| if drop.dry() { None } else { hit(drop.at, step_end(drop, drop.age + seconds, seconds).1) };
+    met.clear();
+    let Some(pool) = ComputeTaskPool::try_get().filter(|_| list.len() >= PARALLEL_DROPS) else {
+        met.extend(list.iter().map(&trace));
+        return;
+    };
+    met.resize(list.len(), None);
+    let share = list.len().div_ceil(pool.thread_num().max(1));
+    let trace = &trace;
+    pool.scope(|scope| {
+        for (met, drops) in met.chunks_mut(share).zip(list.chunks(share)) {
+            scope.spawn(async move { met.iter_mut().zip(drops).for_each(|(met, drop)| *met = trace(drop)) });
+        }
+    });
 }
 
 fn first_body(from: Vec3, to: Vec3, radius: f32, bodies: &[(Vec3, f32)]) -> Option<(f32, Vec3, f32)> {
@@ -513,6 +582,28 @@ mod tests {
         drops.list[0].life = 2.5 * BODY_GRACE;
         let landed = run(&mut drops, 120);
         assert!(drops.list.is_empty() && landed.len() == 1 && landed[0].volume == 2.0, "{landed:?}");
+    }
+
+    #[test]
+    fn a_carrier_lays_one_splat_where_it_first_lands_and_its_hops_only_pour() {
+        let carrier = Drop::carrier(Vec3::new(0.0, 10.0, 0.0), Vec3::new(300.0, -400.0, 0.0), FluidType::Blood, 6.0, 1);
+        assert!(carrier.life == 0.0 && carrier.bounces == CARRIER_HOPS && (sphere_volume(carrier.radius) - 6.0).abs() < 1e-4, "{carrier:?}");
+        let mut drops = Drops { list: vec![carrier], ..Drops::default() };
+        let landed = run(&mut drops, 240);
+        let [splat] = drops.splats[..] else { panic!("{:?}", drops.splats) };
+        assert!(drops.list.is_empty() && landed.len() > 1 && splat.at.y.abs() < 1e-3 && splat.normal == Vec3::Y, "{landed:?}");
+        assert_eq!((splat.volume, splat.at.x), (landed[0].volume, landed[0].at.x));
+        assert!((landed.iter().map(|landing| landing.volume).sum::<f32>() - 6.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_carrier_passes_through_a_body_and_a_shown_drop_lays_no_splat() {
+        let mut drops = Drops { list: vec![Drop { age: 2.0 * BODY_GRACE, ..Drop::carrier(Vec3::new(1.0, 40.0, 0.0), Vec3::NEG_Y * 100.0, FluidType::Blood, 2.0, 1) }], ..Drops::default() };
+        let landed = run(&mut drops, 120);
+        assert!((landed[0].at.x - 1.0).abs() < 1e-4 && drops.splats.len() == 1, "{landed:?}");
+        assert!((landed.iter().map(|landing| landing.volume).sum::<f32>() - 2.0).abs() < 1e-4);
+        let mut shown = falling(Vec3::new(0.0, 10.0, 0.0), Vec3::NEG_Y * 300.0, 2.0);
+        assert!(run(&mut shown, 10).len() == 1 && shown.splats.is_empty());
     }
 
     #[test]

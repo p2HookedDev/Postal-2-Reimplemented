@@ -19,6 +19,17 @@ import bevy_pbr::render::{
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 };
 
+@if(!PREPASS_PIPELINE)
+import bevy_pbr::render::mesh_view_bindings::lights;
+@if(!PREPASS_PIPELINE)
+import bevy_render::color_operations::{linear_to_srgb, srgb_to_linear};
+@if(!PREPASS_PIPELINE)
+import package::p2_render::color::to_display;
+@if(!PREPASS_PIPELINE)
+import package::p2_render::sun_shadow::{sun_index, sun_map_visibility};
+@if(!PREPASS_PIPELINE)
+import package::p2_render::surface::material_levels;
+
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
@@ -28,19 +39,38 @@ import bevy_core_pipeline::oit::draw::oit_draw;
 @if(BINDLESS)
 import bevy_pbr::render::mesh_bindings::mesh;
 
+// Matches `Loose::tints` in `debris.rs`: the linear tint, then the sprite's display colour and the sun's share in `w`.
+struct PieceTint {
+    tint: vec4<f32>,
+    sun: vec4<f32>,
+}
+
 @if(BINDLESS) {
 struct DebrisTints {
-    at: array<vec4<f32>>,
+    at: array<PieceTint>,
 }
 @group(3) @binding(101) var<storage, read> tint_buffers: binding_array<DebrisTints>;
 @group(3) @binding(102) var<storage> tint_indices: array<u32>;
 }
 @else {
-@group(3) @binding(100) var<storage, read> tints: array<vec4<f32>>;
+@group(3) @binding(100) var<storage, read> tints: array<PieceTint>;
 }
 
 const SOLID_KEY: vec3<f32> = vec3(0.3, 0.9, 0.3);
 const SOLID_SHADOW: f32 = 0.4;
+const LIGHT_LIMIT: f32 = 2.0;
+
+@if(!PREPASS_PIPELINE)
+fn sunlit(in: VertexOutput, piece: PieceTint) -> vec4<f32> {
+    let sun = sun_index();
+    if piece.sun.w <= 0.0 || sun >= lights.n_directional_lights {
+        return piece.tint;
+    }
+    let to_sun = lights.directional_lights[sun].direction_to_light;
+    let seen = sun_map_visibility(material_levels(in), sun, in.world_position, to_sun, in.position.xy);
+    let lit = linear_to_srgb(piece.tint.rgb) + piece.sun.rgb * to_display(lights.directional_lights[sun].color.rgb) * (seen * piece.sun.w);
+    return vec4(srgb_to_linear(min(lit, piece.sun.rgb * LIGHT_LIMIT)), piece.tint.a);
+}
 
 @fragment
 fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
@@ -51,10 +81,13 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 @if(BINDLESS)
-    let tint = tint_buffers[tint_indices[mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu]].at[get_tag(in.instance_index)];
+    let piece = tint_buffers[tint_indices[mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu]].at[get_tag(in.instance_index)];
 @else
-    let tint = tints[get_tag(in.instance_index)];
-    pbr_input.material.base_color *= tint;
+    let piece = tints[get_tag(in.instance_index)];
+@if(PREPASS_PIPELINE)
+    pbr_input.material.base_color *= piece.tint;
+@else
+    pbr_input.material.base_color *= sunlit(in, piece);
 
 @if(VERTEX_COLORS && !PREPASS_PIPELINE) {
     let lit = SOLID_SHADOW + (1.0 - SOLID_SHADOW) * saturate(dot(normalize(in.world_normal), SOLID_KEY));

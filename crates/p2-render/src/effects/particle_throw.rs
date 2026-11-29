@@ -9,8 +9,8 @@ use p2_particles::{DirectionUsage, DrawStyle, EmitterProperties, SpriteParticle}
 use p2_vm::{FluidType, ObjectId, PersonHit};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::effects::debris::{PieceBirth, PieceKind};
-use crate::effects::gpu_particles::{Droplet, MIST, STREAK, TEXTURE_SLOTS, UNPUSHED, pool_size};
+use crate::effects::debris::{PieceBirth, PieceBirths, PieceKind};
+use crate::effects::gpu_particles::{Droplet, MIST, STREAK, TEXTURE_SLOTS, UNLIT, UNPUSHED, pool_size};
 use crate::effects::liquids::{LiquidSpray, SprayForm};
 use crate::effects::particle_frame::DrawnParticles;
 
@@ -52,11 +52,55 @@ const HEAVY: [f32; 2] = [1.0, 4.0];
 const RADIAL_HEAVY: [f32; 2] = [5.0, 12.0];
 const HEAVY_SPEED: [f32; 2] = [0.2, 0.35];
 const HEAVY_RADIUS: [f32; 2] = [0.08, 0.2];
+const LUMP_BLOOD: f32 = 6.0;
+const BLOWOUT_SECONDS: [f32; 2] = [0.1, 0.2];
+const BLOWOUT_MIST_HALF: f32 = 0.4 * METRE;
+const BLOWOUT_CONE: f32 = 120.0;
+const BLOWOUT_SPEED: [f32; 2] = [2.0 * METRE, 8.0 * METRE];
+const SPATTER_CONE: f32 = 110.0;
+const SPATTER_SPEED: [f32; 2] = [6.0 * METRE, 13.0 * METRE];
+const SPATTER_RADIUS: [f32; 2] = [0.06, 0.12];
+const SPATTER_LIFE: [f32; 2] = [0.15, 0.3];
+const GIB_HEAVY_SPEED: [f32; 2] = [3.0 * METRE, 7.0 * METRE];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Throws {
     Droplets,
     Pieces(PieceKind),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Gore {
+    Retail,
+    Extra,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wet {
+    Dry,
+    Lump,
+    Brain,
+    Gib,
+}
+
+struct Blowout {
+    specks: f32,
+    sheets: u32,
+    spatter: u32,
+    heavies: u32,
+}
+
+const HEAD_BLOWOUT: Blowout = Blowout { specks: 160.0, sheets: 8, spatter: 24, heavies: 0 };
+const GIB_BLOWOUT: Blowout = Blowout { specks: 240.0, sheets: 12, spatter: 32, heavies: 12 };
+
+impl Wet {
+    fn blowout(self) -> Option<&'static Blowout> {
+        match self {
+            Self::Brain => Some(&HEAD_BLOWOUT),
+            Self::Gib => Some(&GIB_BLOWOUT),
+            Self::Dry | Self::Lump => None,
+        }
+    }
 }
 
 const PIECE_WORDS: [(&str, Throws); 6] = [
@@ -69,6 +113,7 @@ const PIECE_WORDS: [(&str, Throws); 6] = [
 ];
 const SPARK_WORD: &str = "softwhitedot";
 const FUSE_WORD: &str = "sparkler";
+const BRAIN_WORD: &str = "brainchunks";
 const SPARK: Throws = Throws::Pieces(PieceKind::Spark);
 
 fn detail_of(texture: &str, props: &EmitterProperties) -> Option<Throws> {
@@ -112,8 +157,16 @@ fn throw_of(throws: Throws) -> Throw {
     }
 }
 
+const FULL_LEVELS: f32 = 5.0;
+const PAST_FULL: f32 = 0.4;
+
+fn amount(level: u8) -> f32 {
+    let level = f32::from(level);
+    level.min(FULL_LEVELS) + (level - FULL_LEVELS).max(0.0) * PAST_FULL
+}
+
 fn droplets_per_sprite(level: u8, throws: Throws) -> u32 {
-    (f32::from(level) * throw_of(throws).per_level).ceil() as u32
+    (amount(level) * throw_of(throws).per_level).ceil() as u32
 }
 
 #[derive(Clone, Copy)]
@@ -121,6 +174,7 @@ struct Source {
     throws: Throws,
     slot: u32,
     blood: bool,
+    wet: Wet,
 }
 
 #[derive(Resource, Default)]
@@ -161,17 +215,18 @@ fn sprite_rgb(sprite: &SpriteParticle) -> Vec3 {
     Vec3::new(r, g, b)
 }
 
-fn droplet(sprite: &SpriteParticle, chunk: &Throw, slot: u32, origin: Vec3, step: f32, light: Vec3, seed: &mut u32) -> Droplet {
+fn droplet(sprite: &SpriteParticle, chunk: &Throw, slot: u32, origin: Vec3, step: f32, light: Vec4, seed: &mut u32) -> Droplet {
     let (at, velocity, half) = thrown(sprite, chunk, step, seed);
     let seconds = chunk.seconds * (LIFE_LEAST + LIFE_SPREAD * next_unit(seed));
     let turn = next_unit(seed) * std::f32::consts::TAU;
     Droplet {
         place: (at + origin).extend(0.0),
         velocity: velocity.extend(seconds),
-        colour: (sprite_rgb(sprite) * light).powf(2.2).extend(half),
+        colour: sprite_rgb(sprite).extend(half),
         rect: Vec4::from_array(sprite.uv),
         shape: Vec4::new(slot as f32, 0.0, turn, DROPLET_GRAVITY),
         rest: Vec4::ZERO,
+        light,
     }
 }
 
@@ -246,14 +301,38 @@ pub(crate) fn in_cone(axis: Vec3, degrees: f32, seed: &mut u32) -> Vec3 {
 
 struct Hit {
     at: Vec3,
-    /// Linear light on the burst; the droplet shader gives the specks and the mist their blood colour.
-    light: Vec3,
+    colour: Vec3,
+    light: Vec4,
     burst: Burst,
     source: u64,
 }
 
+fn mist(at: Vec3, drift: Vec3, seconds: f32, colour: Vec3, light: Vec4, half: f32, seed: &mut u32) -> Droplet {
+    Droplet {
+        place: at.extend(0.0),
+        velocity: drift.extend(seconds),
+        colour: colour.extend(half),
+        rect: Vec4::ZERO,
+        shape: Vec4::new(0.0, MIST, next_unit(seed) * std::f32::consts::TAU, 0.0),
+        rest: Vec4::new(0.0, 0.0, 0.0, UNPUSHED),
+        light,
+    }
+}
+
+fn speck(from: Vec3, velocity: Vec3, seconds: f32, colour: Vec3, light: Vec4, one: f32) -> Droplet {
+    Droplet {
+        place: from.extend(0.0),
+        velocity: velocity.extend(seconds),
+        colour: colour.extend(between(STREAK_HALF, one)),
+        rect: Vec4::new(between(STREAK_DRAG, one), 0.0, 0.0, 0.0),
+        shape: Vec4::new(0.0, STREAK, 0.0, between(STREAK_GRAVITY, one)),
+        rest: Vec4::new(0.0, 0.0, 0.0, UNPUSHED),
+        light,
+    }
+}
+
 fn spray(hit: &Hit, level: u8, seed: &mut u32, droplets: &mut Vec<Droplet>, sprays: &mut Vec<LiquidSpray>) {
-    let Hit { at, light, burst, source } = *hit;
+    let Hit { at, colour, light, burst, source } = *hit;
     let big = burst.big;
     let (streaks, heavies) = if burst.radial { (RADIAL_STREAKS, RADIAL_HEAVY) } else { (STREAKS, HEAVY) };
     let cone = if burst.axis == Vec3::ZERO { 180.0 } else { between(CONE, big) };
@@ -261,29 +340,15 @@ fn spray(hit: &Hit, level: u8, seed: &mut u32, droplets: &mut Vec<Droplet>, spra
     let speed = [between([SMALL_HIT_SPEED[0], BIG_HIT_SPEED[0]], big), between([SMALL_HIT_SPEED[1], BIG_HIT_SPEED[1]], big)];
     let exit = if burst.back { at + axis * EXIT } else { at };
     let drift = (if burst.back { -axis } else { burst.axis }) * MIST_DRIFT;
-    droplets.push(Droplet {
-        place: at.extend(0.0),
-        velocity: drift.extend(MIST_SECONDS),
-        colour: light.extend(between(MIST_HALF, big)),
-        rect: Vec4::ZERO,
-        shape: Vec4::new(0.0, MIST, next_unit(seed) * std::f32::consts::TAU, 0.0),
-        rest: Vec4::new(0.0, 0.0, 0.0, UNPUSHED),
-    });
-    let streaks = (between(streaks, big) * f32::from(level) / 5.0).round().max(1.0) as u32;
+    droplets.push(mist(at, drift, MIST_SECONDS, colour, light, between(MIST_HALF, big), seed));
+    let streaks = (between(streaks, big) * amount(level) / 5.0).round().max(1.0) as u32;
     let back = if burst.back { (streaks as f32 * BACK_SHARE).round() as u32 } else { 0 };
     let hit_speed = between([STREAK_SMALL_HIT, 1.0], big);
     for index in 0..streaks {
         let (way, from) = if index < back { (-axis, at) } else { (axis, exit) };
         let one = next_unit(seed);
         let velocity = in_cone(way, cone, seed) * between(STREAK_SPEED, one) * hit_speed;
-        droplets.push(Droplet {
-            place: from.extend(0.0),
-            velocity: velocity.extend(between(STREAK_SECONDS, one)),
-            colour: light.extend(between(STREAK_HALF, one)),
-            rect: Vec4::new(between(STREAK_DRAG, one), 0.0, 0.0, 0.0),
-            shape: Vec4::new(0.0, STREAK, 0.0, between(STREAK_GRAVITY, one)),
-            rest: Vec4::new(0.0, 0.0, 0.0, UNPUSHED),
-        });
+        droplets.push(speck(from, velocity, between(STREAK_SECONDS, one), colour, light, one));
     }
     for _ in 0..between(heavies, big).round() as u32 {
         let velocity = in_cone(axis, cone, seed) * between(speed, next_unit(seed)) * between(HEAVY_SPEED, next_unit(seed));
@@ -346,14 +411,69 @@ impl Spawner {
             self.map = drawn.level;
             self.forget();
         }
+        let heads: FxHashSet<Entity> = drawn.born.iter().filter(|look| look.name.to_ascii_lowercase().contains(BRAIN_WORD)).map(|look| look.parent).collect();
+        let gibs: FxHashSet<Entity> = drawn.born_meshes.iter().map(|look| look.parent).collect();
         for look in &drawn.born {
             if let Some(throws) = detail_of(&look.name, &look.props)
                 && let Some(slot) = self.slot_of(&look.image)
             {
-                let blood = throws == Throws::Droplets && look.name.to_ascii_lowercase().contains("blood");
-                self.sources.insert((look.parent, look.order), Source { throws, slot, blood });
+                let name = look.name.to_ascii_lowercase();
+                let blood = throws == Throws::Droplets && name.contains("blood");
+                let wet = match throws {
+                    Throws::Pieces(PieceKind::Lump) if name.contains(BRAIN_WORD) => Wet::Brain,
+                    Throws::Pieces(PieceKind::Lump) if heads.contains(&look.parent) => Wet::Lump,
+                    Throws::Droplets if blood && gibs.contains(&look.parent) => Wet::Gib,
+                    _ => Wet::Dry,
+                };
+                self.sources.insert((look.parent, look.order), Source { throws, slot, blood, wet });
             }
         }
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the sprite and what its pieces take from it")]
+    fn pieces(&mut self, kind: PieceKind, slot: u32, sprite: &SpriteParticle, parent: Entity, count: u32, step: f32, light: Vec4, births: &mut PieceBirths) -> Option<(Vec3, Vec3)> {
+        let image = self.textures.get(slot as usize).filter(|_| count > 0)?.clone();
+        let throw = throw_of(Throws::Pieces(kind));
+        let tint = sprite_rgb(sprite) * light.truncate();
+        let mut first = None;
+        for _ in 0..count {
+            let (at, velocity, half) = thrown(sprite, &throw, step, &mut self.seed);
+            first.get_or_insert((at, velocity));
+            births.1.push((births.0.len(), sprite_rgb(sprite).extend(light.w)));
+            births.0.push(PieceBirth {
+                kind,
+                place: Vector::from(to_bevy(at)),
+                velocity: Vector::from(to_bevy(velocity)),
+                half,
+                uv: sprite.uv,
+                image: image.clone(),
+                tint,
+                parent,
+                seconds: throw.seconds,
+            });
+        }
+        first
+    }
+
+    fn blow_out(&mut self, blowout: &Blowout, at: Vec3, colour: Vec3, light: Vec4, level: u8, source: u64) -> Vec<Droplet> {
+        let seed = &mut self.seed;
+        let mut made = vec![mist(at, Vec3::ZERO, BLOWOUT_SECONDS[1], colour, light, BLOWOUT_MIST_HALF, seed)];
+        for _ in 0..(blowout.specks * amount(level) / 5.0).round() as u32 {
+            let one = next_unit(seed);
+            made.push(speck(at, in_cone(Vec3::Y, BLOWOUT_CONE, seed) * between(BLOWOUT_SPEED, one), between(BLOWOUT_SECONDS, one), colour, light, one));
+        }
+        for _ in 0..blowout.sheets {
+            self.sprays.push(LiquidSpray { at, form: SprayForm::Burst { way: in_cone(Vec3::Y, BLOWOUT_CONE, seed) }, kind: FluidType::Blood, source });
+        }
+        let drops = [(blowout.spatter, SPATTER_SPEED, SPATTER_RADIUS, SPATTER_LIFE), (blowout.heavies, GIB_HEAVY_SPEED, HEAVY_RADIUS, HEAVY_LIFE)];
+        for (count, speed, radius, life) in drops {
+            for _ in 0..count {
+                let velocity = in_cone(Vec3::Y, SPATTER_CONE, seed) * between(speed, next_unit(seed));
+                let form = SprayForm::Drop { velocity, radius: between(radius, next_unit(seed)), life: between(life, next_unit(seed)) };
+                self.sprays.push(LiquidSpray { at, form, kind: FluidType::Blood, source });
+            }
+        }
+        made
     }
 
     #[expect(clippy::too_many_arguments, reason = "the frame's facts the throw reads")]
@@ -361,11 +481,12 @@ impl Spawner {
         &mut self,
         drawn: &DrawnParticles,
         level: u8,
+        gore: Gore,
         origin: Option<Vec3>,
         step: f32,
         hits: &[PersonHit],
-        light_at: impl Fn(Entity, Vector) -> Vec3,
-        births: &mut Vec<PieceBirth>,
+        light_at: impl Fn(Entity) -> Vec4,
+        births: &mut PieceBirths,
     ) -> Vec<Droplet> {
         self.hear(hits, step);
         let cap = pool_size(level) as usize;
@@ -380,45 +501,36 @@ impl Spawner {
                 self.seen.insert(key, newest);
                 let Some(origin) = origin.filter(|_| eligible) else { continue };
                 let count = droplets_per_sprite(level, source.throws);
+                let wet = if gore == Gore::Extra { source.wet } else { Wet::Dry };
+                let fresh: Vec<&SpriteParticle> = emitter.sprites.iter().filter(|sprite| sprite.serial > before).collect();
+                let centre = fresh.iter().map(|sprite| Vec3::from(to_bevy(sprite.location))).sum::<Vec3>() / fresh.len().max(1) as f32;
+                let light = light_at(slot.parent);
+                if let Some(blowout) = wet.blowout().filter(|_| before == 0)
+                    && let Some(first) = fresh.first()
+                {
+                    let made = self.blow_out(blowout, centre + origin, sprite_rgb(first), light, level, slot.parent.to_bits());
+                    let room = cap - newborn.len().min(cap);
+                    newborn.extend(made.into_iter().take(room));
+                }
                 if source.blood && before == 0 {
-                    let fresh: Vec<&SpriteParticle> = emitter.sprites.iter().filter(|sprite| sprite.serial > before).collect();
-                    let centre = fresh.iter().map(|sprite| Vec3::from(to_bevy(sprite.location))).sum::<Vec3>() / fresh.len().max(1) as f32;
                     let claimed = claim(&mut self.hits, centre);
                     if let Some(first) = fresh.first().filter(|_| !matches!(claimed, Claim::Sprayed)) {
                         let person = if let Claim::Fresh(hit) = &claimed { Some(hit) } else { None };
-                        let light = (sprite_rgb(first) * light_at(slot.parent, first.location)).powf(2.2);
-                        let hit = Hit { at: centre + origin, light, burst: burst_of(&fresh, step, person), source: slot.parent.to_bits() };
+                        let hit = Hit { at: centre + origin, colour: sprite_rgb(first), light, burst: burst_of(&fresh, step, person), source: slot.parent.to_bits() };
                         let mut made = Vec::new();
                         spray(&hit, level, &mut self.seed, &mut made, &mut self.sprays);
                         let room = cap - newborn.len().min(cap);
                         newborn.extend(made.into_iter().take(room));
                     }
                 }
-                for sprite in emitter.sprites.iter().filter(|sprite| sprite.serial > before) {
-                    match source.throws {
+                for sprite in fresh {
+                    let launch = match source.throws {
                         Throws::Pieces(kind) => {
-                            let Some(image) = self.textures.get(source.slot as usize).filter(|_| count > 0) else { continue };
-                            let throw = throw_of(source.throws);
-                            let light = if kind == PieceKind::Spark { Vec3::ONE } else { light_at(slot.parent, sprite.location) };
-                            let tint = sprite_rgb(sprite) * light;
-                            for _ in 0..count {
-                                let (at, velocity, half) = thrown(sprite, &throw, step, &mut self.seed);
-                                births.push(PieceBirth {
-                                    kind,
-                                    place: Vector::from(to_bevy(at)),
-                                    velocity: Vector::from(to_bevy(velocity)),
-                                    half,
-                                    uv: sprite.uv,
-                                    image: image.clone(),
-                                    tint,
-                                    parent: slot.parent,
-                                    seconds: throw.seconds,
-                                });
-                            }
+                            let light = if kind == PieceKind::Spark { UNLIT } else { light };
+                            self.pieces(kind, source.slot, sprite, slot.parent, count, step, light, births)
                         }
                         Throws::Droplets => {
                             let room = count.min((cap - newborn.len().min(cap)) as u32);
-                            let light = if room > 0 { light_at(slot.parent, sprite.location) } else { Vec3::ONE };
                             let chunk = if source.blood { BLOOD_CHUNK } else { CHUNK };
                             for _ in 0..room {
                                 let mut made = droplet(sprite, &chunk, source.slot, origin, step, light, &mut self.seed);
@@ -427,7 +539,17 @@ impl Spawner {
                                 }
                                 newborn.push(made);
                             }
+                            if wet == Wet::Gib {
+                                let lumps = droplets_per_sprite(level, Throws::Pieces(PieceKind::Lump));
+                                self.pieces(PieceKind::Lump, source.slot, sprite, slot.parent, lumps, step, light, births)
+                            } else {
+                                None
+                            }
                         }
+                    };
+                    if let Some((at, velocity)) = launch.filter(|_| wet != Wet::Dry) {
+                        let form = SprayForm::Carrier { velocity, volume: LUMP_BLOOD };
+                        self.sprays.push(LiquidSpray { at: at + origin, form, kind: FluidType::Blood, source: slot.parent.to_bits() });
                     }
                 }
             }
@@ -444,7 +566,7 @@ impl Spawner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::effects::particle_frame::{DrawnActor, DrawnEmitter, EmitterLook};
+    use crate::effects::particle_frame::{DrawnActor, DrawnEmitter, EmitterLook, MeshEmitterLook};
 
     const SHARD: Throws = Throws::Pieces(PieceKind::Flat);
     const HEAD: Throws = Throws::Pieces(PieceKind::Lump);
@@ -452,7 +574,7 @@ mod tests {
     #[test]
     fn a_blood_hits_specks_and_mist_take_the_blood_ramp() {
         let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/gpu_particles.wesl"));
-        assert!(shader.contains("blood_body(STREAK_DEPTH) * in.colour.rgb") && shader.contains("blood_body(mix(MIST_THINNEST, 1.0, density)) * in.colour.rgb"));
+        assert!(shader.contains("blood_body(STREAK_DEPTH) * lit(in)") && shader.contains("blood_body(mix(MIST_THINNEST, 1.0, density)) * lit(in)"));
     }
 
     fn drawn_as(draw_style: DrawStyle, use_direction_as: DirectionUsage) -> EmitterProperties {
@@ -496,6 +618,13 @@ mod tests {
     }
 
     #[test]
+    fn the_amount_climbs_slower_past_level_five() {
+        assert_eq!((amount(0), amount(1), amount(5)), (0.0, 1.0, 5.0));
+        assert!((amount(10) - 7.0).abs() < 1e-5, "level 10 throws 70% of twice level 5");
+        assert!(amount(6) > amount(5) && amount(6) - amount(5) < amount(5) - amount(4));
+    }
+
+    #[test]
     fn a_ninth_texture_finds_no_slot() {
         let mut spawner = Spawner::default();
         let mut images = bevy::asset::Assets::<Image>::default();
@@ -528,21 +657,21 @@ mod tests {
         let (chunk, shard) = (half(Throws::Droplets), half(SHARD));
         assert!(shard > chunk, "half size {shard} against {chunk}");
         assert!(shard <= throw_of(SHARD).most);
-        let chunk_life = droplet(&sprite, &CHUNK, 0, Vec3::ZERO, 0.02, Vec3::ONE, &mut 7).velocity.w;
+        let chunk_life = droplet(&sprite, &CHUNK, 0, Vec3::ZERO, 0.02, UNLIT, &mut 7).velocity.w;
         assert!(throw_of(SHARD).seconds > 20.0 && throw_of(SHARD).seconds > chunk_life, "lifetime against {chunk_life}");
     }
 
     #[test]
     fn a_droplet_keeps_its_sprites_motion_and_texture_cell() {
-        let made = droplet(&rising_sprite(), &CHUNK, 2, Vec3::ZERO, 0.02, Vec3::new(1.0, 0.5, 0.0), &mut 7);
+        let light = Vec4::new(1.0, 0.5, 0.0, 0.5);
+        let made = droplet(&rising_sprite(), &CHUNK, 2, Vec3::ZERO, 0.02, light, &mut 7);
         assert!(made.velocity.y > 0.0, "a sprite moving up throws upward: {made:?}");
         assert_eq!(made.rect, Vec4::new(0.0, 0.25, 1.0, 0.5));
         assert_eq!(made.shape.x, 2.0);
         assert!((0.3..=3.0).contains(&made.colour.w));
         assert_eq!(made.shape.w, DROPLET_GRAVITY);
-        assert_eq!(made.colour.x, 1.0);
-        assert!((made.colour.y - 0.5f32.powf(2.2)).abs() < 1e-6, "half the display light is less than half the linear light");
-        assert_eq!(made.colour.z, 0.0, "a room with no blue light leaves none in the chunk");
+        assert_eq!(made.colour.truncate(), Vec3::ONE, "the white sprite's own colour; the room's light stays apart");
+        assert_eq!(made.light, light, "the room's light and the sun's share go to the shader as given");
         assert_eq!(made.rest, Vec4::ZERO, "a droplet is born in the air");
     }
 
@@ -550,9 +679,9 @@ mod tests {
     fn no_droplet_outlives_the_longest_life() {
         let mut seed = 3;
         for _ in 0..1000 {
-            let made = droplet(&rising_sprite(), &CHUNK, 0, Vec3::ZERO, 0.02, Vec3::ONE, &mut seed);
+            let made = droplet(&rising_sprite(), &CHUNK, 0, Vec3::ZERO, 0.02, UNLIT, &mut seed);
             assert!(made.velocity.w < LONGEST_DROPLET_LIFE, "lifetime {}", made.velocity.w);
-            let blood = droplet(&rising_sprite(), &BLOOD_CHUNK, 0, Vec3::ZERO, 0.02, Vec3::ONE, &mut seed);
+            let blood = droplet(&rising_sprite(), &BLOOD_CHUNK, 0, Vec3::ZERO, 0.02, UNLIT, &mut seed);
             assert!(blood.velocity.w < 0.5 && blood.colour.w <= 0.25, "a blood chunk is a fine, short spatter: {blood:?}");
         }
     }
@@ -563,17 +692,18 @@ mod tests {
         let mut images = bevy::asset::Assets::<Image>::default();
         spawner.textures.push(images.add(Image::default()));
         let parent = Entity::PLACEHOLDER;
-        spawner.sources.insert((parent, 0), Source { throws: SHARD, slot: 0, blood: false });
-        spawner.sources.insert((parent, 1), Source { throws: Throws::Droplets, slot: 0, blood: false });
+        spawner.sources.insert((parent, 0), Source { throws: SHARD, slot: 0, blood: false, wet: Wet::Dry });
+        spawner.sources.insert((parent, 1), Source { throws: Throws::Droplets, slot: 0, blood: false, wet: Wet::Dry });
         let emitter = || DrawnEmitter { sprites: vec![rising_sprite()], ..DrawnEmitter::default() };
         let actor = DrawnActor { parent, drawn: true, emitters: vec![emitter(), emitter()], ..DrawnActor::default() };
         let drawn = DrawnParticles { actors: vec![actor], ..DrawnParticles::default() };
-        let mut births = Vec::new();
-        let droplets = spawner.throw(&drawn, 5, Some(Vec3::ZERO), 0.02, &[], |_, _| Vec3::ONE, &mut births);
+        let mut births = PieceBirths::default();
+        let droplets = spawner.throw(&drawn, 5, Gore::Retail, Some(Vec3::ZERO), 0.02, &[], |_| UNLIT, &mut births);
         assert_eq!(droplets.len() as u32, droplets_per_sprite(5, Throws::Droplets), "only the chunk throws droplets");
-        assert_eq!(births.len() as u32, droplets_per_sprite(5, SHARD));
-        assert!(births.iter().all(|birth| birth.half > 0.0 && birth.uv == [0.0, 0.25, 1.0, 0.5] && birth.velocity.z > 0.0), "a rising sprite throws upward in Unreal axes");
-        assert!(births.iter().all(|birth| birth.kind == PieceKind::Flat && birth.seconds == throw_of(SHARD).seconds));
+        assert_eq!(births.0.len() as u32, droplets_per_sprite(5, SHARD));
+        assert!(births.0.iter().all(|birth| birth.half > 0.0 && birth.uv == [0.0, 0.25, 1.0, 0.5] && birth.velocity.z > 0.0), "a rising sprite throws upward in Unreal axes");
+        assert!(births.0.iter().all(|birth| birth.kind == PieceKind::Flat && birth.seconds == throw_of(SHARD).seconds));
+        assert!(births.1.len() == births.0.len() && births.1.iter().enumerate().all(|(at, &(index, sun))| index == at && sun == Vec4::new(1.0, 1.0, 1.0, 0.0)), "each piece names its place, its white sprite and no sun");
     }
 
     #[test]
@@ -581,15 +711,15 @@ mod tests {
         let mut spawner = Spawner::default();
         let mut images = bevy::asset::Assets::<Image>::default();
         spawner.textures.push(images.add(Image::default()));
-        spawner.sources.insert((Entity::PLACEHOLDER, 0), Source { throws: SPARK, slot: 0, blood: false });
+        spawner.sources.insert((Entity::PLACEHOLDER, 0), Source { throws: SPARK, slot: 0, blood: false, wet: Wet::Dry });
         let emitter = DrawnEmitter { sprites: vec![rising_sprite()], ..DrawnEmitter::default() };
         let actor = DrawnActor { parent: Entity::PLACEHOLDER, drawn: true, emitters: vec![emitter], ..DrawnActor::default() };
         let drawn = DrawnParticles { actors: vec![actor], ..DrawnParticles::default() };
-        let mut births = Vec::new();
-        let droplets = spawner.throw(&drawn, 5, Some(Vec3::ZERO), 0.02, &[], |_, _| Vec3::ONE, &mut births);
+        let mut births = PieceBirths::default();
+        let droplets = spawner.throw(&drawn, 5, Gore::Retail, Some(Vec3::ZERO), 0.02, &[], |_| UNLIT, &mut births);
         assert!(droplets.is_empty());
-        assert_eq!(births.len() as u32, droplets_per_sprite(5, SPARK));
-        assert!(births.iter().all(|birth| birth.kind == PieceKind::Spark && birth.seconds == throw_of(SPARK).seconds));
+        assert_eq!(births.0.len() as u32, droplets_per_sprite(5, SPARK));
+        assert!(births.0.iter().all(|birth| birth.kind == PieceKind::Spark && birth.seconds == throw_of(SPARK).seconds));
     }
 
     #[test]
@@ -612,12 +742,90 @@ mod tests {
         let emitter = || DrawnEmitter { sprites: vec![rising_sprite()], ..DrawnEmitter::default() };
         let actor = DrawnActor { parent: head, drawn: true, emitters: vec![emitter(), emitter(), emitter()], ..DrawnActor::default() };
         let drawn = DrawnParticles { actors: vec![actor], ..DrawnParticles::default() };
-        let mut births = Vec::new();
-        let droplets = spawner.throw(&drawn, 5, Some(Vec3::ZERO), 0.02, &[], |_, _| Vec3::ONE, &mut births);
+        let mut births = PieceBirths::default();
+        let droplets = spawner.throw(&drawn, 5, Gore::Retail, Some(Vec3::ZERO), 0.02, &[], |_| UNLIT, &mut births);
         let chunks = droplets.iter().filter(|droplet| droplet.shape.y == 0.0).count() as u32;
         assert_eq!(chunks, droplets_per_sprite(5, Throws::Droplets), "the blood throws droplets, its spray besides");
-        assert_eq!(births.len() as u32, 2 * droplets_per_sprite(5, HEAD));
-        assert!(births.iter().all(|birth| birth.kind == PieceKind::Lump && birth.seconds == throw_of(HEAD).seconds));
+        assert_eq!(births.0.len() as u32, 2 * droplets_per_sprite(5, HEAD));
+        assert!(births.0.iter().all(|birth| birth.kind == PieceKind::Lump && birth.seconds == throw_of(HEAD).seconds));
+        assert!(spawner.sprays.iter().all(|spray| !matches!(spray.form, SprayForm::Carrier { .. } | SprayForm::Burst { .. })), "retail gore adds nothing");
+    }
+
+    fn look_of(parent: Entity, order: u32, name: &str, image: &Handle<Image>) -> EmitterLook {
+        EmitterLook { parent, order, image: image.clone(), props: drawn_as(DrawStyle::AlphaBlend, DirectionUsage::None), name: name.to_owned(), fogless: false }
+    }
+
+    fn carriers(spawner: &Spawner) -> Vec<(Vec3, Vec3)> {
+        spawner.sprays.iter().filter_map(|spray| if let SprayForm::Carrier { velocity, volume } = spray.form { (volume == LUMP_BLOOD).then_some((spray.at, velocity)) } else { None }).collect()
+    }
+
+    fn bursts(spawner: &Spawner) -> usize {
+        spawner.sprays.iter().filter(|spray| matches!(spray.form, SprayForm::Burst { .. })).count()
+    }
+
+    #[test]
+    fn an_exploded_heads_lumps_carry_blood_where_they_fly_and_its_brain_blows_out_once() {
+        let mut world = bevy::ecs::world::World::new();
+        let (head, shot) = (world.spawn_empty().id(), world.spawn_empty().id());
+        let mut images = bevy::asset::Assets::<Image>::default();
+        let image = images.add(Image::default());
+        let born = vec![look_of(head, 0, "nathans.Skins.skullchunks", &image), look_of(head, 1, "nathans.Skins.brainchunks", &image), look_of(shot, 0, "nathans.Skins.skullchunks", &image)];
+        let mut spawner = Spawner::default();
+        spawner.note(&DrawnParticles { born, ..DrawnParticles::default() });
+        let drawn_with = |serial| {
+            let emitter = || DrawnEmitter { sprites: vec![SpriteParticle { serial, ..rising_sprite() }], ..DrawnEmitter::default() };
+            let actor = |parent, emitters| DrawnActor { parent, drawn: true, emitters, ..DrawnActor::default() };
+            DrawnParticles { actors: vec![actor(head, vec![emitter(), emitter()]), actor(shot, vec![emitter()])], ..DrawnParticles::default() }
+        };
+        let mut births = PieceBirths::default();
+        let origin = Vec3::new(5.0, 0.0, 0.0);
+        let droplets = spawner.throw(&drawn_with(1), 5, Gore::Extra, Some(origin), 0.02, &[], |_| UNLIT, &mut births);
+        let per_sprite = droplets_per_sprite(5, HEAD) as usize;
+        assert_eq!(births.0.len(), 3 * per_sprite);
+        let firsts = [0, per_sprite].map(|at| (Vec3::from(to_bevy(births.0[at].place)) + origin, Vec3::from(to_bevy(births.0[at].velocity))));
+        let carried = carriers(&spawner);
+        assert!(carried.len() == 2 && carried.iter().zip(firsts).all(|(&(at, velocity), first)| at.distance(first.0) < 1e-3 && velocity.distance(first.1) < 1e-3), "the head's lumps only, a head shot's skull carries none: {carried:?}");
+        assert_eq!(bursts(&spawner), HEAD_BLOWOUT.sheets as usize);
+        assert_eq!(droplets.iter().filter(|droplet| droplet.shape.y == MIST).count(), 1);
+        spawner.sprays.clear();
+        spawner.throw(&drawn_with(2), 5, Gore::Extra, Some(origin), 0.02, &[], |_| UNLIT, &mut births);
+        assert!(carriers(&spawner).len() == 2 && bursts(&spawner) == 0, "later sprites carry, the blowout was once");
+    }
+
+    #[test]
+    fn a_blown_up_bodys_chunks_lie_as_lumps_and_carry_blood_with_the_extra_gore_only() {
+        let mut world = bevy::ecs::world::World::new();
+        let body = world.spawn_empty().id();
+        let mut images = bevy::asset::Assets::<Image>::default();
+        let image = images.add(Image::default());
+        let thrown_with = |gore| {
+            let meat = MeshEmitterLook { parent: body, order: 1, sections: Vec::new(), props: EmitterProperties::default() };
+            let mut spawner = Spawner::default();
+            spawner.note(&DrawnParticles { born: vec![look_of(body, 0, "nathans.Skins.bloodchunks1", &image)], born_meshes: vec![meat], ..DrawnParticles::default() });
+            let emitter = DrawnEmitter { sprites: vec![rising_sprite()], ..DrawnEmitter::default() };
+            let drawn = DrawnParticles { actors: vec![DrawnActor { parent: body, drawn: true, emitters: vec![emitter], ..DrawnActor::default() }], ..DrawnParticles::default() };
+            let mut births = PieceBirths::default();
+            spawner.throw(&drawn, 5, gore, Some(Vec3::ZERO), 0.02, &[], |_| UNLIT, &mut births);
+            (births, carriers(&spawner).len(), bursts(&spawner))
+        };
+        let (births, carried, burst) = thrown_with(Gore::Retail);
+        assert!(births.0.is_empty() && carried == 0 && burst == 0);
+        let (births, carried, burst) = thrown_with(Gore::Extra);
+        assert!(births.0.len() as u32 == droplets_per_sprite(5, HEAD) && births.0.iter().all(|birth| birth.kind == PieceKind::Lump && birth.seconds == throw_of(HEAD).seconds));
+        assert_eq!((carried, burst), (1, GIB_BLOWOUT.sheets as usize));
+    }
+
+    #[test]
+    fn a_blowout_is_brief_and_its_spatter_and_heavy_drops_carry_blood_from_its_middle() {
+        let mut spawner = Spawner::default();
+        let made = spawner.blow_out(&GIB_BLOWOUT, Vec3::ONE, Vec3::ONE, UNLIT, 5, 7);
+        assert_eq!(made.iter().filter(|droplet| droplet.shape.y == MIST).count(), 1);
+        assert_eq!(made.iter().filter(|droplet| droplet.shape.y == STREAK).count(), GIB_BLOWOUT.specks as usize);
+        assert!(made.iter().all(|droplet| droplet.velocity.w <= BLOWOUT_SECONDS[1] && droplet.place.truncate() == Vec3::ONE), "gone within a fifth of a second");
+        let drops: Vec<f32> = spawner.sprays.iter().filter_map(|spray| if let SprayForm::Drop { velocity, .. } = spray.form { Some(velocity.length()) } else { None }).collect();
+        assert_eq!(drops.len() as u32, GIB_BLOWOUT.spatter + GIB_BLOWOUT.heavies);
+        assert!(drops[..GIB_BLOWOUT.spatter as usize].iter().all(|&speed| speed >= SPATTER_SPEED[0] - 1e-3), "spatter fast enough to reach the walls");
+        assert!(spawner.sprays.iter().all(|spray| spray.at == Vec3::ONE && spray.source == 7 && spray.kind == FluidType::Blood));
     }
 
     #[test]
@@ -625,15 +833,15 @@ mod tests {
         let mut spawner = Spawner::default();
         let mut images = bevy::asset::Assets::<Image>::default();
         spawner.textures.push(images.add(Image::default()));
-        spawner.sources.insert((Entity::PLACEHOLDER, 0), Source { throws: Throws::Droplets, slot: 0, blood: true });
-        spawner.sources.insert((Entity::PLACEHOLDER, 1), Source { throws: Throws::Droplets, slot: 0, blood: true });
+        spawner.sources.insert((Entity::PLACEHOLDER, 0), Source { throws: Throws::Droplets, slot: 0, blood: true, wet: Wet::Dry });
+        spawner.sources.insert((Entity::PLACEHOLDER, 1), Source { throws: Throws::Droplets, slot: 0, blood: true, wet: Wet::Dry });
         let drawn_with = |serial| {
             let emitter = || DrawnEmitter { sprites: vec![SpriteParticle { serial, ..rising_sprite() }], ..DrawnEmitter::default() };
             DrawnParticles { actors: vec![DrawnActor { parent: Entity::PLACEHOLDER, drawn: true, emitters: vec![emitter(), emitter()], ..DrawnActor::default() }], ..DrawnParticles::default() }
         };
         let shot = Vector::new(900.0, 0.0, 0.0);
         let hits = [PersonHit { person: ObjectId::from_index(1), at: Vector::new(0.0, 10.0, 4.0), momentum: shot, damage: 20.0, alive: true, headshot: false }];
-        let droplets = spawner.throw(&drawn_with(1), 5, Some(Vec3::ZERO), 0.02, &hits, |_, _| Vec3::ONE, &mut Vec::new());
+        let droplets = spawner.throw(&drawn_with(1), 5, Gore::Retail, Some(Vec3::ZERO), 0.02, &hits, |_| UNLIT, &mut PieceBirths::default());
         let way = Vec3::from(to_bevy(shot)).normalize();
         let streaks: Vec<&Droplet> = droplets.iter().filter(|droplet| droplet.shape.y == STREAK).collect();
         assert_eq!(droplets.iter().filter(|droplet| droplet.shape.y == MIST).count(), 1, "the hit's second emitter sprays nothing more");
@@ -648,7 +856,7 @@ mod tests {
         assert_eq!(blooms, 1);
         assert!(streaks.iter().all(|streak| (STREAK_DRAG[0]..=STREAK_DRAG[1]).contains(&streak.rect.x) && (STREAK_GRAVITY[0]..=STREAK_GRAVITY[1]).contains(&streak.shape.w)));
         let taken = std::mem::take(&mut spawner.sprays).len();
-        let later = spawner.throw(&drawn_with(2), 5, Some(Vec3::ZERO), 0.02, &hits, |_, _| Vec3::ONE, &mut Vec::new());
+        let later = spawner.throw(&drawn_with(2), 5, Gore::Retail, Some(Vec3::ZERO), 0.02, &hits, |_| UNLIT, &mut PieceBirths::default());
         assert!(taken > 0 && later.iter().all(|droplet| droplet.shape.y == 0.0) && spawner.sprays.is_empty(), "only the first burst sprays");
     }
 
@@ -661,7 +869,7 @@ mod tests {
             let burst = burst_of(&[&sprite], 0.02, Some(&hit));
             assert!(burst.axis.distance(way) < 1e-5 && burst.back && !burst.radial, "{burst:?}");
             let (mut made, mut heavy) = (Vec::new(), Vec::new());
-            spray(&Hit { at: Vec3::ZERO, light: Vec3::ONE, burst, source: 0 }, 5, &mut 11, &mut made, &mut heavy);
+            spray(&Hit { at: Vec3::ZERO, colour: Vec3::ONE, light: UNLIT, burst, source: 0 }, 5, &mut 11, &mut made, &mut heavy);
             let ahead = made.iter().filter(|droplet| droplet.shape.y == STREAK && droplet.velocity.truncate().dot(way) > 0.0);
             assert!(ahead.clone().count() > 0 && ahead.into_iter().all(|streak| streak.place.truncate().distance(way * EXIT) < 1e-4), "the main spray leaves past the body");
             made.into_iter().filter(|droplet| droplet.shape.y == STREAK).map(|streak| streak.velocity.truncate()).collect::<Vec<_>>()
@@ -676,7 +884,7 @@ mod tests {
 
     fn sprayed_of(burst: Burst, mut seed: u32) -> Vec<Droplet> {
         let (mut made, mut sprays) = (Vec::new(), Vec::new());
-        spray(&Hit { at: Vec3::ZERO, light: Vec3::ONE, burst, source: 0 }, 5, &mut seed, &mut made, &mut sprays);
+        spray(&Hit { at: Vec3::ZERO, colour: Vec3::ONE, light: UNLIT, burst, source: 0 }, 5, &mut seed, &mut made, &mut sprays);
         made
     }
 

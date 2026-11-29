@@ -82,6 +82,7 @@ impl<L: LoaderRef> Vm<L> {
                 self.karma.boltons.stash(body, Throw::Momentum(momentum));
             }
             BoltonHook::DestroyHeadBoltons => {
+                self.head_lost(this);
                 let Some((pawn, throw)) = self.karma.boltons.losing.filter(|&(pawn, _)| pawn == this) else { return Ok(()) };
                 let velocity = match (throw, self.store.object_of(pawn, "MyHead")) {
                     (Throw::Momentum(momentum), _) => momentum,

@@ -39,6 +39,8 @@ pub struct VmFrame {
     pub(super) level_time: f32,
     pub(super) plings: Vec<p2_vm::FluidPling>,
     pub(super) person_hits: Vec<p2_vm::PersonHit>,
+    pub(super) heads_lost: Vec<p2_vm::HeadLoss>,
+    pub(super) severed_limbs: Vec<p2_vm::SeveredLimb>,
     pub(super) fluid_hits: Vec<p2_vm::FluidHit>,
     pub(super) fluid_touchers: Vec<(ObjectId, Vec<p2_particles::FluidToucher>)>,
     pub(super) corona_blocked: Vec<ObjectId>,
@@ -140,6 +142,8 @@ impl VmFrame {
         self.material_switches.clear();
         self.plings.clear();
         self.person_hits.clear();
+        self.heads_lost.clear();
+        self.severed_limbs.clear();
         self.fluid_hits.clear();
         self.fluid_touchers.clear();
         self.corona_blocked.clear();

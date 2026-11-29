@@ -10,3 +10,4 @@ pub mod liquids;
 pub mod sprites;
 pub mod wounds;
 pub mod wet;
+pub mod screen_blood;

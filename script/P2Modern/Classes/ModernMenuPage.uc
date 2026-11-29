@@ -5,10 +5,10 @@ const MasterKey = "ModernGraphics";
 const PresetKey = "ModernPreset";
 const CustomPreset = 4;
 
-var UWindowDialogControl    Rows[8];
-var string                  RowKeys[8];
-var int                     RowHigh[8];
-var int                     RowTop[8];
+var UWindowDialogControl    Rows[10];
+var string                  RowKeys[10];
+var int                     RowHigh[10];
+var int                     RowTop[10];
 var int                     RowCount;
 
 var localized string        Labels[10];

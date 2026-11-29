@@ -3,6 +3,7 @@ use bevy::ecs::message::MessageReader;
 use bevy::ecs::prelude::{Res, ResMut};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::math::Vec3;
+use p2_host::frame_times::FrameTimes;
 use p2_host::settings::{MODERN_LIQUIDS, Settings};
 
 use super::{LiquidSpray, SprayForm};
@@ -34,6 +35,16 @@ const HIT_BLOOM: SheetFeed = SheetFeed {
     gravity: [2.0 * METRE, 2.5 * METRE],
     drag: [0.0; 2],
 };
+const BURST_SHEET: SheetFeed = SheetFeed {
+    shape: Shape::Sheet,
+    spread: 0.0,
+    speed: [1.0 * METRE, 3.0 * METRE],
+    length: [14.0, 28.0],
+    width: [8.0, 16.0],
+    life: [0.12, 0.2],
+    gravity: [3.0 * METRE, 3.5 * METRE],
+    drag: [1.5, 3.0],
+};
 
 pub struct SprayPlugin;
 
@@ -43,7 +54,8 @@ impl Plugin for SprayPlugin {
     }
 }
 
-fn spray_liquids(settings: Option<Res<Settings>>, facts: Res<FrameFacts>, mut sprays: MessageReader<LiquidSpray>, air: Option<ResMut<AirLiquids>>) {
+fn spray_liquids(settings: Option<Res<Settings>>, facts: Res<FrameFacts>, mut sprays: MessageReader<LiquidSpray>, air: Option<ResMut<AirLiquids>>, mut times: Option<ResMut<FrameTimes>>) {
+    let _span = times.as_deref_mut().map(|times| times.span("liquids: spray"));
     let level = modern_level(settings.as_deref(), MODERN_LIQUIDS);
     if level == 0 || !facts.in_play {
         sprays.clear();
@@ -57,6 +69,8 @@ fn spray_liquids(settings: Option<Res<Settings>>, facts: Res<FrameFacts>, mut sp
             SprayForm::Drop { velocity, radius, life } => air.drops.throw(heavy_drop(spray, velocity, radius, life), cap),
             SprayForm::Sheet { way } => air.drops.tear(&HIT_SHEET, spray.at, way, spray.kind, spray.source, cap),
             SprayForm::Bloom { way } => air.drops.tear(&HIT_BLOOM, spray.at, way, spray.kind, spray.source, cap),
+            SprayForm::Burst { way } => air.drops.tear(&BURST_SHEET, spray.at, way, spray.kind, spray.source, cap),
+            SprayForm::Carrier { velocity, volume } => air.drops.throw(Drop::carrier(spray.at, velocity, spray.kind, volume, spray.source), cap),
         }
     }
 }
@@ -117,5 +131,14 @@ mod tests {
         let dead = at_death(*bloom);
         let width = bloom.sheet.map_or(0.0, |torn| torn.width) * stretched(dead.velocity.length(), ["SHEET_WIDE_LEAST", "SHEET_WIDE_MOST"]);
         assert!((12.0..=15.0).contains(&width), "{width}");
+    }
+
+    #[test]
+    fn a_blowouts_sheets_are_gone_within_a_fifth_of_a_second_and_pour_nothing() {
+        let mut drops = Drops::default();
+        for _ in 0..32 {
+            drops.tear(&BURST_SHEET, Vec3::ZERO, Vec3::Y, FluidType::Blood, 1, usize::MAX);
+        }
+        assert!(drops.list.iter().all(|sheet| sheet.life <= 0.2 && sheet.volume == 0.0 && sheet.velocity.length() >= METRE - 1e-3));
     }
 }

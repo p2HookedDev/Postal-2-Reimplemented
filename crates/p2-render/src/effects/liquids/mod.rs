@@ -13,6 +13,7 @@ use p2_math::Vector;
 use p2_vm::FluidType;
 
 pub mod air_draw;
+pub mod chunk_splats;
 pub mod drips;
 pub mod drops;
 pub mod emits;
@@ -41,6 +42,8 @@ pub enum SprayForm {
     Drop { velocity: Vec3, radius: f32, life: f32 },
     Sheet { way: Vec3 },
     Bloom { way: Vec3 },
+    Burst { way: Vec3 },
+    Carrier { velocity: Vec3, volume: f32 },
 }
 
 #[derive(Message, Debug, Clone, Copy, PartialEq)]
@@ -102,7 +105,7 @@ pub struct LiquidsPlugin;
 impl Plugin for LiquidsPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<LiquidLanding>().add_message::<LiquidSpray>().init_resource::<LiquidTextures>().init_resource::<LiquidMovers>().init_resource::<PlayerBob>();
-        app.add_plugins((world::LiquidWorldPlugin, layer_gpu::LayerGpuPlugin, air_draw::AirLiquidsPlugin, spray::SprayPlugin, prints::PrintsPlugin));
+        app.add_plugins((world::LiquidWorldPlugin, layer_gpu::LayerGpuPlugin, air_draw::AirLiquidsPlugin, spray::SprayPlugin, prints::PrintsPlugin, chunk_splats::ChunkSplatsPlugin));
         app.add_systems(PostUpdate, (layer::mark_puke_tiles.after(world::step_liquids).before(SimulationLightSystems::AssignLightsToClusters), kicks::body_kicks.before(world::step_liquids), emits::throw_emits.after(world::step_liquids)));
     }
 }

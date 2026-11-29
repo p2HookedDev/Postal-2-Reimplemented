@@ -95,6 +95,15 @@ pub struct PersonHit {
     pub headshot: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeadLoss {
+    pub person: ObjectId,
+    pub head: usize,
+    pub neck: usize,
+}
+
+const HEAD_BONE: &str = "male01 head";
+
 #[derive(Debug, Default)]
 pub struct ActorFx {
     controls: FxHashMap<ObjectId, Vec<BoneControl>>,
@@ -106,6 +115,7 @@ pub struct ActorFx {
     movie_textures: FxHashMap<ObjectId, ObjectId>,
     pub plings: Vec<FluidPling>,
     pub person_hits: Vec<PersonHit>,
+    pub heads_lost: Vec<HeadLoss>,
     pub fluid_hits: Vec<FluidHit>,
     com_offsets: FxHashMap<ObjectId, Vector>,
     inertia: FxHashMap<ObjectId, [Vector; 2]>,
@@ -134,6 +144,16 @@ impl<L: LoaderRef> Vm<L> {
         };
         let quantity = self.store.float_of(feeder, Prop::QuantityPerHit);
         self.actor_fx.fluid_hits.push(fluid_hit(feeder, kind, quantity, args));
+    }
+
+    pub(crate) fn head_lost(&mut self, person: ObjectId) {
+        if self.actor_fx.heads_lost.iter().any(|lost| lost.person == person) {
+            return;
+        }
+        let Some(mesh) = self.skeletal_mesh(person).and_then(|mesh| self.posed_mesh(mesh)) else { return };
+        let Some(head) = mesh.match_ref_bone(HEAD_BONE) else { return };
+        let Some(&neck) = mesh.parents.get(head).filter(|&&neck| neck != head) else { return };
+        self.actor_fx.heads_lost.push(HeadLoss { person, head, neck });
     }
 
     pub fn projector_actors(&mut self) -> Option<FxHashSet<ObjectId>> {

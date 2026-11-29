@@ -57,6 +57,14 @@ impl PlayWorld {
         if self.fresh { &self.frame.person_hits } else { &[] }
     }
 
+    pub fn heads_lost(&self) -> &[p2_vm::HeadLoss] {
+        if self.fresh { &self.frame.heads_lost } else { &[] }
+    }
+
+    pub fn severed_limbs(&self) -> &[p2_vm::SeveredLimb] {
+        &self.frame.severed_limbs
+    }
+
     pub fn fluid_hits(&self) -> &[p2_vm::FluidHit] {
         if self.fresh { &self.frame.fluid_hits } else { &[] }
     }
