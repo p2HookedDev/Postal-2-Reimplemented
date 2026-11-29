@@ -282,3 +282,59 @@ fn the_shader_reads_the_overlay_mark_and_the_poke_span_by_the_same_numbers() {
     assert_eq!(crate::gpu::shaders::shader_const(shader, "OVERLAY_WORLD_LIT"), f64::from(OverlayMark::WorldLit as u32));
     assert_eq!(crate::gpu::shaders::shader_const(shader, "POKE_SPAN"), 16.0);
 }
+
+fn shader_glow(tag: u32) -> f32 {
+    let held = tag >> GLOW_TAG_SHIFT;
+    if held == 0 { 0.0 } else { GLOW_MIDDLE + GLOW_SWING * (held as f32 - 32768.0) / 32767.0 }
+}
+
+#[test]
+fn the_glow_tag_keeps_the_projector_bits_and_reads_back_in_the_shader() {
+    let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/glow.wesl"));
+    assert_eq!(crate::gpu::shaders::shader_const(shader, "GLOW_TAG_SHIFT"), f64::from(GLOW_TAG_SHIFT));
+    assert_eq!(crate::gpu::shaders::shader_const(shader, "GLOW_MIDDLE") as f32, GLOW_MIDDLE);
+    assert_eq!(crate::gpu::shaders::shader_const(shader, "GLOW_SWING") as f32, GLOW_SWING);
+    assert_eq!(shader_glow(0), 0.0);
+    assert_eq!(glow_tag(0x8000_000b, None), 0xb);
+    for time in [0.0, 0.5, 1.0, 2.0, 7.3] {
+        let glow = ambient_glow(255, time);
+        let tag = glow_tag(0x8000_000b, Some(glow));
+        assert_eq!(tag & 0xffff, 0xb, "{time}");
+        assert!((shader_glow(tag) - glow).abs() < 1e-5, "{time}: {} against {glow}", shader_glow(tag));
+    }
+}
+
+#[test]
+fn the_modern_pickup_glow_option_drops_only_the_modern_pulse() {
+    use p2_host::settings::MODERN_GRAPHICS;
+    let settings = |modern: &str, glow: &str| Settings::read(|query| match query {
+        MODERN_GRAPHICS => modern.to_owned(),
+        MODERN_PICKUP_GLOW => glow.to_owned(),
+        _ => String::new(),
+    });
+    let time = 0.5;
+    assert_eq!(shown_glow(255, time, Some(&settings("True", "0"))), 0.0);
+    assert_eq!(shown_glow(255, time, Some(&settings("True", ""))), ambient_glow(255, time));
+    assert_eq!(shown_glow(255, time, Some(&settings("False", "0"))), ambient_glow(255, time));
+    assert_eq!(shown_glow(40, time, Some(&settings("True", "0"))), ambient_glow(40, time));
+    assert_eq!(shown_glow(255, time, None), ambient_glow(255, time));
+}
+
+#[test]
+fn glow_vertices_add_the_ambient_as_the_cpu_path_does() {
+    let light = [VertexLight { rest: [10.25, 300.0, 0.0], tint: [255, 128, 3], alpha: 255 }, VertexLight { rest: [0.0, 77.7, 254.5], tint: [255; 3], alpha: 200 }];
+    let zone = [0.2, 0.05, 0.6];
+    let drawn = glow_vertices(&light, zone);
+    let zone_tint = drawn.zone_tint.expect("a glowing mesh carries its zone and tint");
+    for glow in [-0.05, 0.1, 0.25, ambient_glow(255, 0.3)] {
+        for ((vertex, color), &[zr, zg, zb, packed]) in light.iter().zip(&drawn.color).zip(&zone_tint) {
+            let packed = packed as u32;
+            let tint = [packed >> 16, (packed >> 8) & 255, packed & 255].map(|c| c as f32);
+            let ambient = [zr, zg, zb].map(|z| ((z + glow) * 255.0).floor().clamp(0.0, 255.0) * 0.5);
+            let shaded = [0, 1, 2].map(|c| (color[c] + ambient[c] * tint[c] / 255.0).floor().clamp(0.0, 255.0) as u8);
+            let [r, g, b, _] = vertex.with_ambient(hardware_ambient(actor_ambient(zone, glow)));
+            assert_eq!(shaded, [r, g, b], "{glow}");
+            assert_eq!(color[3], 1.0);
+        }
+    }
+}

@@ -21,7 +21,7 @@ impl MaterialExtension for DynamicLit {
     fn specialize(
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
-        _layout: &MeshVertexBufferLayoutRef,
+        layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         crate::gpu::shaders::unmark_normal_map(descriptor);
@@ -33,6 +33,7 @@ impl MaterialExtension for DynamicLit {
         crate::gpu::shaders::mark_screen_sun(descriptor, key.mesh_key, key.bind_group_data);
         crate::post::reflections::write_class_in_prepass(descriptor, crate::post::reflections::LayersHeld::Alone);
         crate::gpu::shaders::mark_sky(descriptor, key.bind_group_data);
+        crate::lighting::actor_light::glow_vertex(descriptor, layout);
         Ok(())
     }
 

@@ -9,14 +9,14 @@ use bevy::ecs::system::SystemParam;
 use bevy::time::Time;
 use bevy::math::{Mat4, Vec3, Vec4};
 use bevy::image::Image;
-use bevy::mesh::{Mesh, Mesh3d, MeshVertexBufferLayoutRef};
+use bevy::mesh::{Mesh, Mesh3d, MeshTag, MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexFormat};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MeshMaterial3d, StandardMaterial};
 use bevy::reflect::Reflect;
 use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
-use bevy::shader::{Shader, ShaderRef};
+use bevy::shader::{Shader, ShaderDefVal, ShaderRef};
 use p2_math::{Rotator, Vector};
 use p2_assets::{Model, SkeletalMesh, StaticMesh, StaticMeshInstance, uv_matrix};
-use p2_render_cpu::{HardwareKind, HardwareLight, LightEffect, MeshLight, MeshPlacement, Walls, actor_ambient, ambient_glow, hardware_ambient, leaf_lights, leaves_ambient, relevant_lights, static_mesh_colors};
+use p2_render_cpu::{HardwareKind, HardwareLight, LightEffect, MeshLight, MeshPlacement, VertexLight, Walls, actor_ambient, ambient_glow, hardware_ambient, leaf_lights, leaves_ambient, relevant_lights, static_mesh_light};
 use p2_bevy_assets::{lighting_colors, set_vertex_colors, to_bevy, unreal_mesh_matrix};
 use p2_vm::ObjectId;
 
@@ -25,7 +25,7 @@ use crate::world::frame_facts::FrameFacts;
 use crate::world::mesh_light::MeshLitMaterial;
 use crate::world::view::set_specular_uv;
 use crate::world::components::{CanvasDrawn, OVERLAY_LAYERS, OverlayLook, SceneView};
-use p2_host::settings::Settings;
+use p2_host::settings::{MODERN_PICKUP_GLOW, Settings};
 use crate::world::view::{MainView, ShownScene};
 use bevy::transform::components::Transform;
 use crate::world::scene::SectionView;
@@ -158,8 +158,12 @@ impl LightEnvironment {
         Self { terrain, ..self }
     }
 
+    pub fn zone_ambient(&self, zone: u8) -> [f32; 3] {
+        self.zone_ambients.get(usize::from(zone)).copied().unwrap_or_default()
+    }
+
     pub fn ambient(&self, zone: u8, glow: f32) -> [f32; 3] {
-        actor_ambient(self.zone_ambients.get(usize::from(zone)).copied().unwrap_or_default(), glow)
+        actor_ambient(self.zone_ambient(zone), glow)
     }
 
     pub fn hardware_lights(&self, model: &Model, leaves: &[usize], center: Vector, radius: f32, max: usize, walls: Walls) -> Vec<HardwareLight> {
@@ -172,12 +176,16 @@ impl LightEnvironment {
     }
 
     pub fn mesh_colors(&self, model: &Model, mesh: &StaticMesh, sphere: (Vector, f32), instance: Option<&StaticMeshInstance>, lighting: &MeshLighting, level_time: f32) -> Vec<[u8; 4]> {
+        let ambient = hardware_ambient(self.ambient(lighting.zone, ambient_glow(lighting.glow, level_time)));
+        self.mesh_light(model, mesh, sphere, instance, &lighting.placement).iter().map(|vertex| vertex.with_ambient(ambient)).collect()
+    }
+
+    pub fn mesh_light(&self, model: &Model, mesh: &StaticMesh, sphere: (Vector, f32), instance: Option<&StaticMeshInstance>, placement: &MeshPlacement) -> Vec<VertexLight> {
         let lights: Vec<Option<MeshLight>> =
             instance.map_or_else(Vec::new, |i| i.lights.iter().map(|l| self.lights.get(&l.actor).copied()).collect());
-        let (center, radius) = placed_sphere(sphere, &lighting.placement);
+        let (center, radius) = placed_sphere(sphere, placement);
         let hardware = self.hardware_lights(model, &sphere_leaves(model, center, radius), center, radius, MAX_HARDWARE_LIGHTS, Walls::Ignored);
-        let ambient = self.ambient(lighting.zone, ambient_glow(lighting.glow, level_time));
-        static_mesh_colors(mesh, instance, &lights, &lighting.placement, self.level_brightness, ambient, &hardware)
+        static_mesh_light(mesh, instance, &lights, placement, self.level_brightness, &hardware)
     }
 
     pub fn skinned_lighting(&self, model: &Model, center: Vector, radius: f32, glow: f32, max_lights: usize, origin: Vec3) -> SkinnedLighting {
@@ -325,6 +333,59 @@ impl MaterialExtension for HardwareLighting {
 
     fn fragment_shader() -> ShaderRef {
         ShaderRef::Handle(ACTOR_LIGHT_SHADER)
+    }
+}
+
+/// Holds the zone ambient (rgb) and the vertex tint as r * 65536 + g * 256 + b, exact in a float.
+pub const ATTRIBUTE_ZONE_TINT: MeshVertexAttribute = MeshVertexAttribute::new("P2ZoneTint", 0x7032_7a6f_6e65_7469, VertexFormat::Float32x4);
+/// Glow sits in the tag's top half as 32768 plus a share of `GLOW_SWING`; the bottom half is the projectors'.
+pub const GLOW_TAG_SHIFT: u32 = 16;
+const GLOW_MIDDLE: f32 = 0.1;
+const GLOW_SWING: f32 = 0.15;
+const GLOW_VERTEX_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("glow_vertex.wesl");
+const GLOW_LIFT: &str = "GLOW_LIFT";
+
+fn glow_tag(tag: u32, glow: Option<f32>) -> u32 {
+    let held = glow.map_or(0, |glow| ((((glow - GLOW_MIDDLE) / GLOW_SWING).clamp(-1.0, 1.0) * 32767.0).round() + 32768.0) as u32);
+    (tag & !(u32::MAX << GLOW_TAG_SHIFT)) | (held << GLOW_TAG_SHIFT)
+}
+
+fn pulse_dropped(settings: Option<&Settings>) -> bool {
+    settings.is_some_and(|settings| settings.modern_graphics() && settings.modern_level(MODERN_PICKUP_GLOW) == 0)
+}
+
+fn shown_glow(glow: u8, level_time: f32, settings: Option<&Settings>) -> f32 {
+    if glow == 255 && pulse_dropped(settings) { 0.0 } else { ambient_glow(glow, level_time) }
+}
+
+fn glow_vertices(light: &[VertexLight], [zr, zg, zb]: [f32; 3]) -> VertexColors {
+    let tint = |[r, g, b]: [u8; 3]| f32::from(r) * 65536.0 + f32::from(g) * 256.0 + f32::from(b);
+    VertexColors {
+        color: light.iter().map(|vertex| [vertex.rest[0], vertex.rest[1], vertex.rest[2], 1.0]).collect(),
+        zone_tint: Some(light.iter().map(|vertex| [zr, zg, zb, tint(vertex.tint)]).collect()),
+    }
+}
+
+pub(crate) fn glow_vertex(descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef) {
+    let main = !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE"));
+    let Ok(zone_tint) = layout.0.get_layout(&[ATTRIBUTE_ZONE_TINT.at_shader_location(8)]) else { return };
+    let Some(buffer) = descriptor.vertex.buffers.first_mut().filter(|_| main && layout.0.contains(Mesh::ATTRIBUTE_COLOR)) else { return };
+    buffer.attributes.extend(zone_tint.attributes);
+    descriptor.vertex.shader = GLOW_VERTEX_SHADER;
+    descriptor.vertex.entry_point = Some("vertex".into());
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        fragment.shader_defs.push(GLOW_LIFT.into());
+    }
+}
+
+pub(crate) fn pulse_glow_tags(facts: Res<FrameFacts>, settings: Option<Res<Settings>>, mut tags: Query<(&ActorLit, &ActorFrame, &mut MeshTag)>) {
+    let glow = (!pulse_dropped(settings.as_deref())).then(|| ambient_glow(255, facts.level_time));
+    for (lit, frame, mut tag) in &mut tags {
+        let glowing = matches!(lit.shading, Shading::Vertices { .. }) && frame.place.is_some_and(|place| place.glow == 255);
+        let value = glow_tag(tag.value, glow);
+        if glowing && tag.value != value {
+            tag.value = value;
+        }
     }
 }
 
@@ -530,6 +591,7 @@ struct RelightWorld<'a> {
     view_models: &'a mut Vec<((Vector, u8), SkinnedLighting)>,
     eye: Option<Vector>,
     level_time: f32,
+    settings: Option<&'a Settings>,
 }
 
 struct StartingMaterial<'a> {
@@ -581,7 +643,7 @@ pub(crate) fn light_actors(
         .and_then(|look| look.0)
         .or_else(|| cameras.iter().next().copied())
         .map(|view| Vector::from(to_bevy((view.translation - origin).to_array())));
-    let mut world = RelightWorld { environment, level, model: &level.model, origin, map_lights, view_models, eye, level_time: frames.facts.level_time };
+    let mut world = RelightWorld { environment, level, model: &level.model, origin, map_lights, view_models, eye, level_time: frames.facts.level_time, settings: frames.settings.as_deref() };
     let canvas_below = frames.view.as_deref().map_or([false; OVERLAY_LAYERS.len()], |view| view.canvas_below);
     if !canvases.is_empty() {
         hud_bases.extend(
@@ -603,11 +665,12 @@ pub(crate) fn light_actors(
             attach_to_hud_base(&mut lit, &mut cache, mesh, sphere, &mut assets.meshes);
         }
         let vertices = matches!(lit.shading, Shading::Vertices { .. });
-        let last = cache.lit.or(lit.baked);
-        let pulsing = frame.glow == 255;
-        if modern && !overlay && !cache.view_model && !pulsing && last.is_some() && (vertices || fade.material.is_some()) {
+        let glowing = frame.glow == 255;
+        let last = cache.lit.or(lit.baked.filter(|_| !(vertices && glowing)));
+        if modern && !overlay && !cache.view_model && !glowing && last.is_some_and(|at| at.glow == frame.glow) && (vertices || fade.material.is_some()) {
             continue;
         }
+        let pulsing = glowing && !vertices;
         let view_model = modern && overlay;
         let unmoved = !pulsing
             && cache.view_model == view_model
@@ -639,7 +702,7 @@ pub(crate) fn light_actors(
 
 #[derive(Default)]
 pub(crate) struct LightActorBuffers {
-    colors: FxHashMap<ObjectId, Vec<[f32; 4]>>,
+    colors: FxHashMap<ObjectId, VertexColors>,
     hud_bases: FxHashMap<ObjectId, (Option<ActorPlace>, (f32, usize, Option<[Vec3; 2]>))>,
     view_models: Vec<((Vector, u8), SkinnedLighting)>,
 }
@@ -658,19 +721,36 @@ fn attach_to_hud_base(lit: &mut ActorLit, cache: &mut ActorLightCache, mesh: &Me
     lit.bounds = bounds;
 }
 
-fn relight_vertices(lit: &ActorLit, frame: ActorPlace, target: &Handle<Mesh>, world: &RelightWorld, colors: &mut FxHashMap<ObjectId, Vec<[f32; 4]>>, meshes: &mut Assets<Mesh>) -> bool {
+struct VertexColors {
+    color: Vec<[f32; 4]>,
+    zone_tint: Option<Vec<[f32; 4]>>,
+}
+
+fn relight_vertices(lit: &ActorLit, frame: ActorPlace, target: &Handle<Mesh>, world: &RelightWorld, colors: &mut FxHashMap<ObjectId, VertexColors>, meshes: &mut Assets<Mesh>) -> bool {
     let Shading::Vertices { mesh: source, sphere, scale, pre_pivot } = &lit.shading else { return true };
     if !colors.contains_key(&lit.actor) {
         if colors.len() >= VERTEX_UPDATES_PER_FRAME {
             return false;
         }
         let placement = MeshPlacement { location: frame.location, rotation: frame.rotation, scale: (*scale), pre_pivot: (*pre_pivot) };
-        let lighting = MeshLighting { placement, zone: p2_collision::point_zone(world.model, frame.location), glow: frame.glow };
-        colors.insert(lit.actor, lighting_colors(&world.environment.mesh_colors(world.model, source, *sphere, None, &lighting, world.level_time)));
+        let zone = p2_collision::point_zone(world.model, frame.location);
+        let vertices = if frame.glow == 255 {
+            glow_vertices(&world.environment.mesh_light(world.model, source, *sphere, None, &placement), world.environment.zone_ambient(zone))
+        } else {
+            let lighting = MeshLighting { placement, zone, glow: frame.glow };
+            VertexColors { color: lighting_colors(&world.environment.mesh_colors(world.model, source, *sphere, None, &lighting, world.level_time)), zone_tint: None }
+        };
+        colors.insert(lit.actor, vertices);
     }
     if let (Some(colors), Some(mut mesh)) = (colors.get(&lit.actor), meshes.get_mut(target)) {
         p2_host::frame_times::mesh_written(p2_host::frame_times::MeshWrite::ActorLight);
-        set_vertex_colors(&mut mesh, colors);
+        set_vertex_colors(&mut mesh, &colors.color);
+        match &colors.zone_tint {
+            Some(zone_tint) => mesh.insert_attribute(ATTRIBUTE_ZONE_TINT, zone_tint.clone()),
+            None => {
+                mesh.remove_attribute(ATTRIBUTE_ZONE_TINT);
+            }
+        }
     }
     true
 }
@@ -685,13 +765,13 @@ fn relight_tint(lit: &ActorLit, fade: &mut ActorLightFade, still: bool, mark: Ov
             match world.view_models.iter().find(|(at, _)| *at == key) {
                 Some(&(_, lighting)) => lighting,
                 None => {
-                    let lighting = view_model_lighting(world.environment, map, world.level, world.origin, frame.location, ambient_glow(frame.glow, world.level_time));
+                    let lighting = view_model_lighting(world.environment, map, world.level, world.origin, frame.location, shown_glow(frame.glow, world.level_time, world.settings));
                     world.view_models.push((key, lighting));
                     lighting
                 }
             }
         }
-        _ => world.environment.skinned_lighting(world.model, frame.location, lit.radius, ambient_glow(frame.glow, world.level_time), lit.max_lights, world.origin),
+        _ => world.environment.skinned_lighting(world.model, frame.location, lit.radius, shown_glow(frame.glow, world.level_time, world.settings), lit.max_lights, world.origin),
     };
     fade.target = Some(target);
     let (reach, glow, reach_arrived) = match view_model {
@@ -702,11 +782,12 @@ fn relight_tint(lit: &ActorLit, fade: &mut ActorLightFade, still: bool, mark: Ov
             let farthest = points.iter().map(|&point| (point - eye).dot(point - eye).sqrt()).fold(0.0, f32::max) + 1.0;
             let (eased, arrived) = ease_reach(fade.reach.unwrap_or(target), target, farthest, steps.reach);
             fade.reach = Some(eased);
-            (eased, ambient_glow(frame.glow, world.level_time).max(0.0), arrived)
+            (eased, shown_glow(frame.glow, world.level_time, world.settings).max(0.0), arrived)
         }
         _ => {
             fade.reach = None;
-            (WeaponReach::default(), 0.0, true)
+            let modern_pulse = frame.glow == 255 && world.map_lights.is_some();
+            (WeaponReach::default(), if modern_pulse { shown_glow(frame.glow, world.level_time, world.settings).max(0.0) } else { 0.0 }, true)
         }
     };
     let marks = (mark as u32, reach_step(reach.reach), reach_step(reach.free), glow);

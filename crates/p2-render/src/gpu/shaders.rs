@@ -79,6 +79,9 @@ impl Plugin for ShaderLibraryPlugin {
             "sun_levels.wesl",
             "sky_view.wesl",
             "sky_vertex.wesl",
+            "mesh_vertex.wesl",
+            "glow_vertex.wesl",
+            "glow.wesl",
             "liquid_look.wesl",
         ]);
     }

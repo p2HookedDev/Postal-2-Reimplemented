@@ -494,31 +494,57 @@ pub fn static_mesh_colors(
     ambient: [f32; 3],
     hardware: &[HardwareLight],
 ) -> Vec<[u8; 4]> {
+    let ambient = hardware_ambient(ambient);
+    static_mesh_light(mesh, instance, lights, placement, level_brightness, hardware).iter().map(|vertex| vertex.with_ambient(ambient)).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VertexLight {
+    pub rest: [f32; 3],
+    pub tint: [u8; 3],
+    pub alpha: u8,
+}
+
+impl VertexLight {
+    pub fn with_ambient(&self, ambient: [f32; 3]) -> [u8; 4] {
+        let [r, g, b] = [0, 1, 2].map(|c| (self.rest[c] + ambient[c] * f32::from(self.tint[c]) / 255.0).floor().clamp(0.0, 255.0) as u8);
+        [r, g, b, self.alpha]
+    }
+}
+
+pub fn static_mesh_light(
+    mesh: &StaticMesh,
+    instance: Option<&StaticMeshInstance>,
+    lights: &[Option<MeshLight>],
+    placement: &MeshPlacement,
+    level_brightness: f32,
+    hardware: &[HardwareLight],
+) -> Vec<VertexLight> {
     let fitting = instance.filter(|instance| instance_fits(mesh, instance));
     let relight = fitting.is_some_and(|instance| needs_relight(instance, lights));
     let applies = |light: &HardwareLight| fitting.is_none() || light.dynamic;
     let world = if relight || hardware.iter().any(applies) { placement.world_vertices(mesh) } else { Vec::new() };
-    let mut colors = match fitting {
+    let colors = match fitting {
         Some(instance) if relight => static_mesh_lighting(mesh, instance, lights, &world, level_brightness),
         Some(instance) => instance.colors.clone(),
         None => vec![[0, 0, 0, 255]; mesh.positions.len()],
     };
-    let ambient = hardware_ambient(ambient);
-    for (index, color) in colors.iter_mut().enumerate() {
-        let mut light = ambient;
-        if let Some(&(position, normal)) = world.get(index) {
-            for hardware in hardware.iter().filter(|light| applies(light)) {
-                let [r, g, b] = hardware.sample(position, normal);
-                light = [light[0] + r * 255.0, light[1] + g * 255.0, light[2] + b * 255.0];
-            }
-        }
-        let tint = mesh.colors.get(index).filter(|_| mesh.use_vertex_color).copied().unwrap_or([255; 4]);
-        for channel in 0..3 {
-            let added = f32::from(color[channel]) + light[channel] * f32::from(tint[channel]) / 255.0;
-            color[channel] = added.floor().clamp(0.0, 255.0) as u8;
-        }
-    }
     colors
+        .iter()
+        .enumerate()
+        .map(|(index, color)| {
+            let mut light = [0.0f32; 3];
+            if let Some(&(position, normal)) = world.get(index) {
+                for hardware in hardware.iter().filter(|light| applies(light)) {
+                    let [r, g, b] = hardware.sample(position, normal);
+                    light = [light[0] + r * 255.0, light[1] + g * 255.0, light[2] + b * 255.0];
+                }
+            }
+            let [tr, tg, tb, _] = mesh.colors.get(index).filter(|_| mesh.use_vertex_color).copied().unwrap_or([255; 4]);
+            let tint = [tr, tg, tb];
+            VertexLight { rest: [0, 1, 2].map(|c| f32::from(color[c]) + light[c] * f32::from(tint[c]) / 255.0), tint, alpha: color[3] }
+        })
+        .collect()
 }
 
 #[cfg(test)]

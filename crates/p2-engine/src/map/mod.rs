@@ -23,7 +23,7 @@ use p2_particles::{Emitter, SpriteParticle};
 use p2_vm::{CanvasItem, Kind, ObjectId, ParticleCommand, ProjectorEvent, Vm};
 
 use p2_render::lighting::actor_light::{
-    ActorLighting, ActorLit, DEFAULT_MAX_LIGHTS, LightEnvironment, MeshLighting, keep_sections_for_relighting, relit_sections,
+    ActorLighting, ActorLit, DEFAULT_MAX_LIGHTS, GLOW_TAG_SHIFT, LightEnvironment, MeshLighting, keep_sections_for_relighting, relit_sections,
 };
 use crate::actors::{
     CoronaActor, EmitterActor, MeshActor, ProjectorActor, SkeletalActor, SpriteActor, antiportal_actor, corona_actor, emitter_actor, location_rotation, mesh_actor, mesh_light,

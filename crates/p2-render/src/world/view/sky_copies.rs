@@ -41,7 +41,7 @@ type Draw = (
 pub(super) struct SkyDraws<'w, 's> {
     draws: Query<'w, 's, Draw, (Or<(With<InSky>, With<SkyCopies>)>, Without<SkyCopyOf>)>,
     chain: Query<'w, 's, (&'static Transform, Option<&'static ChildOf>), Without<SkyCopyOf>>,
-    copies: Query<'w, 's, (&'static mut Transform, &'static mut Visibility, &'static mut Mesh3d), With<SkyCopyOf>>,
+    copies: Query<'w, 's, (&'static mut Transform, &'static mut Visibility, &'static mut Mesh3d, Option<&'static mut MeshTag>), With<SkyCopyOf>>,
     root: Query<'w, 's, &'static Transform, (With<SkyRoot>, Without<SkyCopyOf>)>,
     joints: Query<'w, 's, (Entity, &'static SkyCopies), (Without<Mesh3d>, Without<SkyCopyOf>)>,
     joint_copies: Query<'w, 's, &'static mut Transform, (With<SkyCopyOf>, Without<Mesh3d>)>,
@@ -60,11 +60,14 @@ pub(super) fn sky_copies(mut commands: Commands, shown: Res<ShownScene>, mut sky
         let shown_as = if seen { Visibility::Inherited } else { Visibility::Hidden };
         let transform = Transform::from_matrix(Mat4::from(placement * chain_of(draw, &sky.chain)));
         match copies.and_then(|copies| copies.0.first()).and_then(|&copy| sky.copies.get_mut(copy).ok()) {
-            Some((mut at, mut drawn_as, mut drawn)) => {
+            Some((mut at, mut drawn_as, mut drawn, drawn_tag)) => {
                 at.set_if_neq(transform);
                 drawn_as.set_if_neq(shown_as);
                 if drawn.0 != mesh.0 {
                     drawn.0 = mesh.0.clone();
+                }
+                if let (Some(mut drawn_tag), Some(tag)) = (drawn_tag, tag) {
+                    drawn_tag.set_if_neq(tag.clone());
                 }
             }
             None => {

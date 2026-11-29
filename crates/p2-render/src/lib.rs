@@ -84,11 +84,10 @@ pub struct RetailLightPlugin;
 impl bevy::app::Plugin for RetailLightPlugin {
     fn build(&self, app: &mut bevy::app::App) {
         use bevy::ecs::schedule::IntoScheduleConfigs;
-        // Our point and spot lights never cast Bevy shadow maps: the smallest cube map frees Bevy's 24 MB default.
         app.insert_resource(bevy::light::PointLightShadowMap { size: 1 });
         app.init_resource::<lighting::glow_lights::GlowLights>().init_resource::<lighting::bsp_light::FrameLights>().add_systems(
             bevy::app::Update,
-            (lighting::glow_lights::light_glows, lighting::actor_light::light_actors, lighting::terrain_light::light_terrain, lighting::bsp_light::dynamic_lights)
+            (lighting::glow_lights::light_glows, lighting::actor_light::light_actors, lighting::actor_light::pulse_glow_tags, lighting::terrain_light::light_terrain, lighting::bsp_light::dynamic_lights)
                 .chain()
                 .in_set(world::view::SceneViewSystems::Light),
         );

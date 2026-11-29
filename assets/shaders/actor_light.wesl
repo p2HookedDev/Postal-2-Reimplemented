@@ -165,9 +165,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
                 lookup = ShadowLookup(0.0, eye_sky(*lighting), floor(in.position.xy));
             }
             var incoming = modern_light(in, lit_input, sun_id, normal, normal, normal, flag, (*shading).layers.blend, darken, wounds, lookup);
-            if world_lit {
-                incoming.glow = vec3((*shading).glow);
-            }
+            incoming.glow = vec3((*shading).glow);
             lit = shade_surface(incoming, (*shading).layers, base, normal, darken, false, dynamic).rgb;
         }
         if eye_share > 0.0 {

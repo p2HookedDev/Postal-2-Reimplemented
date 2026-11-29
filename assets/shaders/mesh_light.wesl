@@ -16,6 +16,7 @@ import package::p2_render::surface::{modern_light, pooled_unlit, shade_surface};
 import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::layer_bindings::{apply_layers, base_tone, lit_color, post_lighting};
 import package::p2_render::material_layers::material_layers;
+import package::p2_render::glow::tag_glow;
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
@@ -46,7 +47,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     mirror = select(0.0, pool_mirror(pool), pooled);
     if is_modern(layers.detail.z) && sun_found(sun) {
         let bumped = base_relief(in, pbr_input, normal, layers.detail.z);
-        let incoming = modern_light(in, pbr_input, sun, normal, bumped, normal, layers.detail.z, layers.blend, darken, pool, world_lookup());
+        var incoming = modern_light(in, pbr_input, sun, normal, bumped, normal, layers.detail.z, layers.blend, darken, pool, world_lookup());
+@if(GLOW_LIFT)
+        incoming.glow = vec3(max(tag_glow(in.instance_index), 0.0));
         color = shade_surface(incoming, layers, color, bumped, darken, is_see_through(pbr_input.material.flags), dynamic_light(pbr_input.world_position, normal, ranges));
     } else {
         let dynamic = dynamic_light(pbr_input.world_position, normal, ranges);

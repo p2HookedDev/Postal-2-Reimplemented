@@ -437,7 +437,7 @@ pub(super) fn present_spawned(mut session: ResMut<Session>, mut t: SpawnParams) 
 pub(super) struct ProjectionParams<'w, 's> {
     projectors: ResMut<'w, Projectors>,
     play: ResMut<'w, Play>,
-    followers: Query<'w, 's, (Entity, AnyOf<(&'static FollowActor, &'static FollowBone)>, Option<&'static ChildOf>), Without<CanvasDrawn>>,
+    followers: Query<'w, 's, (Entity, AnyOf<(&'static FollowActor, &'static FollowBone)>, Option<&'static MeshTag>), Without<CanvasDrawn>>,
     untagged: Query<'w, 's, (Entity, AnyOf<(&'static FollowActor, &'static FollowBone)>), (Without<CanvasDrawn>, Without<MeshTag>)>,
     images: ResMut<'w, Assets<Image>>,
     commands: Commands<'w, 's>,
@@ -488,9 +488,10 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
     changed.extend(movers.symmetric_difference(&projectors.decal_movers));
     projectors.decal_movers = movers;
     if !changed.is_empty() {
-        for (entity, follow, _) in &t.followers {
+        for (entity, follow, tag) in &t.followers {
             if follow.0.map(|f| f.actor).or(follow.1.map(|b| b.actor)).is_some_and(|actor| changed.contains(&actor)) {
-                t.commands.entity(entity).try_insert(MeshTag::new(projector_mesh_tag(follow, &projectors.projector_actors, &projectors.decal_movers)));
+                let glow = tag.map_or(0, |tag| tag.value & (u32::MAX << GLOW_TAG_SHIFT));
+                t.commands.entity(entity).try_insert(MeshTag::new(projector_mesh_tag(follow, &projectors.projector_actors, &projectors.decal_movers) | glow));
             }
         }
     }

@@ -20,6 +20,7 @@ function CreateMenuContents()
 	for (i = 0; i < ArrayCount(ReflectionNames); i++)
 		Combo.AddItem(ReflectionNames[i]);
 	AddLevelSlider(5, "ModernReflectionStrength", 0, 10, 10);
+	AddBox(6, "ModernPickupGlow");
 	AddBack();
 	LoadRows();
 }
@@ -44,6 +45,7 @@ defaultproperties
 	Labels(3)="Terrain tessellation"
 	Labels(4)="Screen space reflections"
 	Labels(5)="Reflection strength"
+	Labels(6)="Pickup glow"
 
 	Helps(0)="Walls and floors catch the light with bumps taken from their textures."
 	Helps(1)="Surfaces shine by their material: metal, tile, wood, cloth and skin differ."
@@ -51,4 +53,5 @@ defaultproperties
 	Helps(3)="Hills and slopes look rounded instead of faceted; applies when a level loads."
 	Helps(4)="Shiny surfaces reflect what is on screen."
 	Helps(5)="How strongly shiny surfaces mirror their surroundings."
+	Helps(6)="Pickups pulse with a soft glow, as in the original game."
 }
