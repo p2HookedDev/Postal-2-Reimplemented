@@ -81,7 +81,7 @@ fn zones_split_below_the_eye(eye_zone: u8, floor_zone: u8) -> Model {
         first_vertex: 0,
         light_map: None,
     };
-    Model { nodes: vec![node], zones: vec![Zone { actor: 0, last_render_time: 0.0 }; 3], root_outside: true, ..Model::default() }
+    Model { nodes: vec![node], zones: vec![Zone { actor: 0, connectivity: [0; 4], last_render_time: 0.0 }; 3], root_outside: true, ..Model::default() }
 }
 
 fn ready(app: &mut App, room: &Room, ground: &Handle<MeshLitMaterial>) -> bool {

@@ -227,7 +227,5 @@ fn controller_list<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<Ob
         let first = vm.store.object_of(level, Prop::ControllerList);
         vm.store.set(this, Prop::nextController, Value::Object(first));
         vm.store.set(level, Prop::ControllerList, Value::Object(Some(this)));
-    } else {
-        vm.store.set(this, Prop::nextController, Value::Object(None));
     }
 }

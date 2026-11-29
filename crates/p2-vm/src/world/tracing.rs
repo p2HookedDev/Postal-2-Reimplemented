@@ -169,6 +169,10 @@ impl<L: LoaderRef> Vm<L> {
         leaf.visible_zones | 1 | (1u64 << (p2_collision::point_zone(model, eye) & 63))
     }
 
+    pub(crate) fn zones_connected(&self, from: u8, to: u8) -> bool {
+        self.world.model.as_ref().and_then(|model| model.zones.get(usize::from(from))).is_some_and(|zone| zone.connectivity[usize::from(to / 64)] >> (to % 64) & 1 != 0)
+    }
+
     pub fn zone_number(&self, point: Vector) -> u8 {
         self.world.model.as_ref().map_or(0, |model| p2_collision::point_zone(model, point))
     }

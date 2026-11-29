@@ -88,6 +88,9 @@ properties!(
     AlphaCurveScale, AlphaHeightScale, AlphaMax, RippleVelocityFactor, WarmUpTime, UpdateRate, ClampBitmap, FluidInfo,
     Frequency, Phase, Strength,
     MyType, bOnFire, QuantityPerHit,
+    cost, bEndPoint, MyMarker, markedItem, MaxDesireability,
+    bAdjustFromWalls, SerpentineDir, MyDoor, Follower, bNoJumpAdjust, JumpZ, reachFlags, MaxLandingVelocity, Start,
+    MonitoredPawn, MonitorStartLoc, MonitorMaxDistSq, Stimulus, bPropagatesSound, bMuffledHearing, bAroundCornerHearing,
 );
 
 pub(crate) const DRAWN: &[Prop] = &[
@@ -113,7 +116,7 @@ kinds!(
     Actor, Pawn, Controller, PlayerController, Brush, Mover, Projectile, KConstraint, Volume, BlockingVolume,
     SceneManager, FPSPawn, NavigationPoint, AIController, Decoration, LevelInfo, KarmaParamsSkel, PhysicsVolume,
     FluidPuddle, FluidTrail, FluidFlowTrail, FluidDripTrail, FluidFeeder, FluidDripFeeder, FluidSplashEmitter, Emitter, Projector, Movie, CameraTitle, FireEmitter, XMuzzleFlashEmitter, MuzzleFlashAttachment,
-    ActionMoveCamera, SubActionOrientation, SubActionFade, SubActionFOV, SubActionSceneSpeed, SubActionGameSpeed, SubActionCameraShake, SubActionTrigger, SubActionCameraEffect, SubActionTitle, SubActionSceneProps,
+    ActionMoveCamera, SubActionOrientation, SubActionFade, SubActionFOV, SubActionSceneSpeed, SubActionGameSpeed, SubActionCameraShake, SubActionTrigger, SubActionCameraEffect, SubActionTitle, SubActionSceneProps, Door, Pickup,
 );
 
 #[derive(Debug, Default)]

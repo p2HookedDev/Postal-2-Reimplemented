@@ -224,21 +224,28 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(super) fn process_hit_wall(&mut self, pawn: ObjectId, hit_normal: Vector, wall: Option<ObjectId>) -> Result<(), Error> {
+        const WALL_HIT_DROP: f32 = 35.0;
         let Some(wall) = wall.filter(|&w| !self.store.is_a(w, Kind::Pawn)) else { return Ok(()) };
-        let args = [Value::Vector(hit_normal), Value::Object(Some(wall))];
-        let Some(controller) = self.store.object_of(pawn, Prop::Controller) else { return self.event(pawn, crate::states::Event::HitWall, args) };
+        let Some(controller) = self.store.object_of(pawn, Prop::Controller) else {
+            return self.event(pawn, crate::states::Event::HitWall, [Value::Vector(hit_normal), Value::Object(Some(wall))]);
+        };
         if self.store.vector(pawn, Prop::Acceleration) == Vector::ZERO {
             return Ok(());
         }
         let mut direction = (self.store.vector(controller, Prop::Destination) - self.store.vector(pawn, Prop::Location)).safe_normal();
-        let mut facing = hit_normal;
+        let mut normal = hit_normal;
         if self.store.physics_of(pawn) == Some(EPhysics::Walking) {
             direction[2] = 0.0;
-            facing[2] = 0.0;
+            normal[2] = 0.0;
         }
-        if direction.dot(facing) <= self.store.float_of(controller, Prop::MinHitWall)
+        let args = [Value::Vector(normal), Value::Object(Some(wall))];
+        if direction.dot(normal) <= self.store.float_of(controller, Prop::MinHitWall)
             && !self.event_bool(controller, crate::states::Event::NotifyHitWall, args.clone())?
         {
+            if self.store.physics_of(pawn) != Some(EPhysics::Falling) {
+                self.move_actor(pawn, Vector::new(0.0, 0.0, -WALL_HIT_DROP), Bases::Block)?;
+                self.adjust_from_wall(controller, normal, wall)?;
+            }
             self.event(pawn, crate::states::Event::HitWall, args)?;
         }
         Ok(())

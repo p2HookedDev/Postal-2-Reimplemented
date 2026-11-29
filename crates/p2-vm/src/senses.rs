@@ -17,6 +17,12 @@ const SIGHT_NEAR_SQUARED: f32 = 4_000_000.0;
 const SIGHT_SIDE_RATIO: f32 = 0.0001;
 const SIGHT_HEAD: f32 = 0.8;
 const SEEN_SECONDS: f32 = 1.0;
+const MUFFLED_DISTANCE: f32 = 4.0;
+const CORNER_REACH: f32 = 0.125;
+const MAX_SOUND_CORNERS: usize = 32;
+const MAX_NAVIGATION_POINTS: usize = 100_000;
+const MONITOR_NEAR: f32 = 0.25;
+const MONITOR_SPEED: f32 = 0.6;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SightCheck {
@@ -83,25 +89,60 @@ impl<L: LoaderRef> Vm<L> {
             return false;
         }
         let at = self.store.vector(pawn, Prop::Location);
-        let offset = at - noise;
+        let distance_squared = (at - noise).dot(at - noise);
         let threshold = self.store.float_of(pawn, Prop::HearingThreshold);
         let perceived = (self.store.float_of(pawn, Prop::Alertness) + 1.0).max(0.0) * threshold * threshold * loudness;
-        if offset.dot(offset) > perceived {
+        if distance_squared > perceived {
             return false;
         }
-        let zone = |actor: ObjectId| match self.store.get_path(actor, &["Region", "Zone"]) {
-            Some(Value::Object(zone)) => zone,
-            _ => None,
-        };
         let zone_hearing = self.store.flag_of(pawn, Prop::bSameZoneHearing) || self.store.flag_of(pawn, Prop::bAdjacentZoneHearing);
-        if zone_hearing && zone(pawn).is_some() && zone(pawn) == zone(other) {
+        if zone_hearing && self.region_zone(pawn) == self.region_zone(other) {
+            return true;
+        }
+        if self.store.flag_of(pawn, Prop::bAdjacentZoneHearing)
+            && let (Some((_, _, own)), Some((_, _, heard))) = (self.region_of(pawn), self.region_of(other))
+            && self.zones_connected(own, heard)
+        {
             return true;
         }
         if !self.store.flag_of(pawn, Prop::bLOSHearing) {
             return false;
         }
-        let eyes = [at[0], at[1], at[2] + self.store.float_of(pawn, Prop::BaseEyeHeight)];
-        self.trace_bsp(noise, eyes.into(), Vector::ZERO).is_none()
+        let eyes = Vector::new(at.x, at.y, at.z + self.store.float_of(pawn, Prop::BaseEyeHeight));
+        let Some(from_eyes) = self.trace_bsp(eyes, noise, Vector::ZERO) else { return true };
+        if self.store.flag_of(pawn, Prop::bMuffledHearing) && distance_squared * MUFFLED_DISTANCE < perceived {
+            let from_noise = self.trace_bsp(noise, eyes, Vector::ZERO).map_or(from_eyes.location, |hit| hit.location);
+            let wall = (from_eyes.location - from_noise).dot(from_eyes.location - from_noise);
+            if distance_squared * MUFFLED_DISTANCE + wall * wall < perceived {
+                return true;
+            }
+        }
+        if !self.store.flag_of(pawn, Prop::bAroundCornerHearing) {
+            return false;
+        }
+        let corners = self.sound_corners(at, self.store.vector(other, Prop::Location), perceived * CORNER_REACH);
+        corners.into_iter().any(|corner| self.trace_bsp(noise, corner, Vector::ZERO).is_none() && self.trace_bsp(eyes, corner, Vector::ZERO).is_none())
+    }
+
+    fn sound_corners(&self, listener: Vector, maker: Vector, reach: f32) -> Vec<Vector> {
+        let mut corners: Vec<(i32, Vector)> = Vec::new();
+        let first = self.level.and_then(|level| self.store.object_of(level, Prop::NavigationPointList));
+        for nav in std::iter::successors(first, |&nav| self.store.object_of(nav, Prop::nextNavigationPoint)).take(MAX_NAVIGATION_POINTS) {
+            let spot = self.store.vector(nav, Prop::Location);
+            let (to_listener, to_maker) = ((spot - listener).dot(spot - listener), (spot - maker).dot(spot - maker));
+            if self.store.flag_of(nav, Prop::bPropagatesSound) && to_listener < reach && to_maker < reach {
+                let cost = (to_listener + to_maker) as i32;
+                corners.insert(corners.partition_point(|&(other, _)| other < cost), (cost, spot));
+            }
+        }
+        corners.into_iter().take(MAX_SOUND_CORNERS).map(|(_, spot)| spot).collect()
+    }
+
+    pub(crate) fn region_zone(&self, actor: ObjectId) -> Option<ObjectId> {
+        match self.store.get_path(actor, &["Region", "Zone"]) {
+            Some(Value::Object(zone)) => zone,
+            _ => None,
+        }
     }
 
     pub(crate) fn line_of_sight_to(&mut self, controller: ObjectId, other: ObjectId, check: SightCheck) -> bool {
@@ -191,9 +232,33 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.is_deleted(controller) {
             return Ok(());
         }
-        let Some(pawn) = self.store.object_of(controller, Prop::Pawn).filter(|&p| !self.store.is_deleted(p)) else { return Ok(()) };
-        if !self.store.flag_of(pawn, Prop::bHidden) && !self.store.flag_of(pawn, Prop::bAmbientCreature) {
+        if let Some(pawn) = self.store.object_of(controller, Prop::Pawn).filter(|&p| !self.store.is_deleted(p))
+            && !self.store.flag_of(pawn, Prop::bHidden)
+            && !self.store.flag_of(pawn, Prop::bAmbientCreature)
+        {
             self.show_self(controller)?;
+        }
+        self.check_monitored_pawn(controller)
+    }
+
+    fn check_monitored_pawn(&mut self, controller: ObjectId) -> Result<(), Error> {
+        let Some(monitored) = self.store.object_of(controller, Prop::MonitoredPawn) else { return Ok(()) };
+        let pawn = self.store.object_of(controller, Prop::Pawn).filter(|&p| !self.store.is_deleted(p));
+        let alert = match pawn {
+            Some(pawn) if !self.store.is_deleted(monitored) && self.store.object_of(monitored, Prop::Controller).is_some() => {
+                let reach = self.store.float_of(controller, Prop::MonitorMaxDistSq);
+                let start = self.store.vector(controller, Prop::MonitorStartLoc);
+                let (at, location) = (self.store.vector(pawn, Prop::Location), self.store.vector(monitored, Prop::Location));
+                let velocity = self.store.vector(monitored, Prop::Velocity);
+                let apart = (location - at).dot(location - at);
+                apart > reach
+                    || (location - start).dot(location - start) > reach * MONITOR_NEAR
+                    || (velocity.dot(velocity) > self.store.float_of(monitored, Prop::GroundSpeed) * MONITOR_SPEED && velocity.dot(start - at) > 0.0 && apart > reach * MONITOR_NEAR)
+            }
+            _ => true,
+        };
+        if alert {
+            self.event(controller, crate::states::Event::MonitoredPawnAlert, Vec::new())?;
         }
         Ok(())
     }

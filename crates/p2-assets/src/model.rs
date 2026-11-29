@@ -70,6 +70,7 @@ pub struct Vert {
 #[derive(Debug, Clone, Copy)]
 pub struct Zone {
     pub actor: i32,
+    pub connectivity: [u64; 4],
     pub last_render_time: f32,
 }
 
@@ -184,9 +185,9 @@ pub fn read_model(pkg: &Package, file: &[u8], export: &Export) -> Result<Model, 
     let zones = (0..num_zones)
         .map(|_| {
             let actor = r.compact()?;
-            skip_zone_set(r, licensee)?;
-            skip_zone_set(r, licensee)?;
-            Ok(Zone { actor, last_render_time: r.f32()? })
+            let connectivity = zone_set(r, licensee)?;
+            zone_set(r, licensee)?;
+            Ok(Zone { actor, connectivity, last_render_time: r.f32()? })
         })
         .collect::<Result<_, Error>>()?;
     let polys = r.compact()?;
@@ -392,7 +393,7 @@ fn check_version(pkg: &Package) -> Result<(), Error> {
 
 fn read_node(r: &mut Reader, licensee: u16) -> Result<BspNode, Error> {
     let plane = vec4(r)?;
-    skip_zone_set(r, licensee)?;
+    zone_set(r, licensee)?;
     let node_flags = r.u8()?;
     let vert_pool = index(r)?;
     let surface = index(r)?;
@@ -528,14 +529,13 @@ fn read_poly(r: &mut Reader, pkg: &Package) -> Result<Poly, Error> {
     })
 }
 
-fn skip_zone_set(r: &mut Reader, licensee: u16) -> Result<(), Error> {
-    if licensee == 0 {
-        r.bytes(8)?;
-    } else {
-        let n = unsigned(r, "zone set size")?;
-        r.bytes(n)?;
+fn zone_set(r: &mut Reader, licensee: u16) -> Result<[u64; 4], Error> {
+    let n = if licensee == 0 { 8 } else { unsigned(r, "zone set size")? };
+    let mut set = [0; 4];
+    for (i, &byte) in r.bytes(n)?.iter().take(32).enumerate() {
+        set[i / 8] |= u64::from(byte) << (8 * (i % 8));
     }
-    Ok(())
+    Ok(set)
 }
 
 fn read_box(r: &mut Reader) -> Result<Aabb, Error> {
@@ -606,14 +606,16 @@ mod tests {
     }
 
     #[test]
-    fn zone_set() {
+    fn zone_sets_keep_every_zone_bit() {
         let mut data = 32i32.to_le_bytes().to_vec();
         data.extend([0xff; 32]);
+        data[4 + 9] = 0x02;
         let mut r = Reader::new(&data);
-        skip_zone_set(&mut r, 2).unwrap();
+        let set = zone_set(&mut r, 2).unwrap();
         assert!(r.at_end());
-        let mut r = Reader::new(&[0; 8]);
-        skip_zone_set(&mut r, 0).unwrap();
+        assert_eq!(set, [u64::MAX, 0xffff_ffff_ffff_02ff, u64::MAX, u64::MAX]);
+        let mut r = Reader::new(&[1, 0, 0, 0, 0, 0, 0, 0x80]);
+        assert_eq!(zone_set(&mut r, 0).unwrap(), [1 | 1 << 63, 0, 0, 0]);
         assert!(r.at_end());
     }
 }

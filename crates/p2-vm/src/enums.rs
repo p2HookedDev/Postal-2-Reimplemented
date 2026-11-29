@@ -151,6 +151,7 @@ impl<L: LoaderRef> Vm<L> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum EProbe {
+    Touch = 13,
     AnimEnd = 24,
     Tick = 36,
     SeePlayer = 40,

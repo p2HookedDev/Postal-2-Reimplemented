@@ -332,6 +332,7 @@ natives! {
         FindPathTowardNearest,
         MoveSmooth,
         GetAssistedAimTarget,
+        PickAnyTarget,
     ],
     Move: [
         MoveTo,
@@ -357,6 +358,7 @@ natives! {
         ClearPaths,
         BuildPathNodeLists,
         BuildHomeNodeLists,
+        FindBestInventoryPath,
     ],
     Karma: [
         KAddImpulse,

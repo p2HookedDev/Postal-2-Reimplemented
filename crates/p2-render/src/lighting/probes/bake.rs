@@ -378,7 +378,7 @@ mod tests {
             first_vertex: 0,
             light_map: None,
         };
-        Model { nodes: vec![node], zones: vec![p2_assets::Zone { actor: 0, last_render_time: 0.0 }; 3], root_outside: true, ..Model::default() }
+        Model { nodes: vec![node], zones: vec![p2_assets::Zone { actor: 0, connectivity: [0; 4], last_render_time: 0.0 }; 3], root_outside: true, ..Model::default() }
     }
 
     fn lamp_at(z: f32) -> MeshLight {
