@@ -9,6 +9,7 @@ import bevy_pbr::render::{
 import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
 
 const AO_STRENGTH: f32 = 0.8;
+const DIRECT_AO_SHARE: f32 = 0.5;
 
 const SKY_SHADOWED: f32 = 0.7;
 const REFLECTION_SHADOWED: f32 = 0.2;
@@ -147,7 +148,7 @@ fn surface_light(albedo: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen
     let matte_f0 = select(f0, vec3(DIELECTRIC_F0), classed);
     let matte_rough = select(rough, DEFAULT_ROUGHNESS, classed);
     let share = vec3(1.0) - (matte_f0 + (max(vec3(1.0 - matte_rough), matte_f0) - matte_f0) * fresnel_five(nv));
-    let direct_light = ambient + sqrt(sun_color) * (facing * direct) + lamps.diffuse;
+    let direct_light = ambient + (sqrt(sun_color) * (facing * direct) + lamps.diffuse) * sqrt(direct_occlusion(occlusion));
     let shown = min(sqrt(direct_light * direct_light + lamps.bounce * occlusion), vec3(DIFFUSE_LIMIT));
     var lit = Lit(shown * shown * albedo * share * select(1.0 - metal, 1.0, classed), vec3(0.0), vec3(0.0), vec3(0.0));
     if gloss {
@@ -233,6 +234,10 @@ fn with_light(lit: vec3<f32>, color: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
         return lit;
     }
     return to_linear(to_display(lit) + to_display(color) * light);
+}
+
+fn direct_occlusion(ao: f32) -> f32 {
+    return mix(1.0, ao, DIRECT_AO_SHARE);
 }
 
 fn ambient_occlusion(frag_coord: vec2<f32>) -> f32 {
