@@ -69,7 +69,7 @@ properties!(
     LightType, LightBrightness, LightHue, LightSaturation, LightRadius, LightCone, LightPeriod, LightPhase, LightEffect, bCorona,
     noise1spot, noise1time, noise1loudness, noise2spot, noise2time, noise2loudness,
     SubtitleManager, SubSound, InvalidSounds, PendingSounds, InvalidTime,
-    bCanSwim, bCanOpenDoors, bCanDoSpecial, bCanClimbLadders,
+    bCanSwim, bCanOpenDoors, bCanDoSpecial, bCanClimbLadders, GoalList, PendingMover, bSpecialForced, bForced,
     ForwardStrafeBias, BackwardStrafeBias, CameraEffects,
     FootRot, TurnDir, HeadBone, SpineBone1, SpineBone2, FootTurning, FootStill, ViewPitch,
     AmbientSound, SoundVolume, SoundPitch, SoundRadius, SoundOcclusion, ZoneSounds,

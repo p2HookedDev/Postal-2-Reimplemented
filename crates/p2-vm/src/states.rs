@@ -121,9 +121,11 @@ pub(crate) enum Event {
     PostSaveGame,
     StartDeathCrawl,
     EndDeathCrawl,
+    SpecialHandling,
+    SpecialCost,
 }
 
-pub(crate) const EVENT_NAMES: [&str; 89] = [
+pub(crate) const EVENT_NAMES: [&str; 91] = [
     "Tick", "Timer", "PlayerTick", "Touch", "UnTouch", "Bump", "HitWall", "Landed", "Falling", "BeginState", "EndState",
     "BaseChange", "Attach", "Detach", "AnimEnd", "EndedRotation", "EncroachingOn", "EncroachedBy", "UpdateEyeHeight",
     "MayFall", "NotifyBump", "NotifyLanded", "NotifyHitWall", "Destroyed", "GainedChild", "LostChild", "HearNoise",
@@ -136,7 +138,7 @@ pub(crate) const EVENT_NAMES: [&str; 89] = [
     "ActorEntered", "ActorLeavingVolume", "PhysicsVolumeChange", "ActorEnteredVolume", "PawnLeavingVolume",
     "NotifyPhysicsVolumeChange", "PawnEnteredVolume", "NotifyHeadVolumeChange", "HeadVolumeChange", "SeePlayer",
     "SeeMonster", "Spawned", "PreBeginPlay", "BeginPlay", "PostBeginPlay", "SetInitialState", "PostNetBeginPlay",
-    "PreSaveGame", "PostSaveGame", "StartDeathCrawl", "EndDeathCrawl",
+    "PreSaveGame", "PostSaveGame", "StartDeathCrawl", "EndDeathCrawl", "SpecialHandling", "SpecialCost",
 ];
 
 pub trait EventKey {
@@ -525,20 +527,29 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn event(&mut self, object: ObjectId, name: impl EventKey, args: impl IntoIterator<Item = Value>) -> Result<(), Error> {
+        let Some((function, class)) = self.event_function(object, name)? else { return Ok(()) };
+        self.call(&function, Some(object), class, args).map(drop)
+    }
+
+    pub(crate) fn event_value(&mut self, object: ObjectId, name: impl EventKey, args: impl IntoIterator<Item = Value>) -> Result<Option<Value>, Error> {
+        let Some((function, class)) = self.event_function(object, name)? else { return Ok(None) };
+        self.call(&function, Some(object), class, args)
+    }
+
+    fn event_function(&mut self, object: ObjectId, name: impl EventKey) -> Result<Option<(Arc<Function>, ClassId)>, Error> {
         self.count(crate::profiling::Work::Event);
         let (name, probe) = name.resolve(self);
         if let Some(bit) = probe
             && !self.is_probing(object, bit)?
         {
             self.count(crate::profiling::Work::EventNotProbed);
-            return Ok(());
+            return Ok(None);
         }
         let Some(function) = self.find_object_function_id(object, name)? else {
             self.count(crate::profiling::Work::EventNoFunction);
-            return Ok(());
+            return Ok(None);
         };
-        let Some(class) = self.store.object(object).class else { return Ok(()) };
-        self.call(&function, Some(object), class, args).map(drop)
+        Ok(self.store.object(object).class.map(|class| (function, class)))
     }
 
     fn find_label(&mut self, state: (PackageId, usize), label: NameId) -> Result<((PackageId, usize), Option<usize>), Error> {
@@ -611,7 +622,8 @@ mod event_tests {
             PreClientTravel, ActorLeaving, ZoneChange, ActorEntered, ActorLeavingVolume, PhysicsVolumeChange,
             ActorEnteredVolume, PawnLeavingVolume, NotifyPhysicsVolumeChange, PawnEnteredVolume, NotifyHeadVolumeChange,
             HeadVolumeChange, SeePlayer, SeeMonster, Spawned, PreBeginPlay, BeginPlay, PostBeginPlay, SetInitialState,
-            PostNetBeginPlay, PreSaveGame, PostSaveGame, StartDeathCrawl, EndDeathCrawl,
+            PostNetBeginPlay, PreSaveGame, PostSaveGame, StartDeathCrawl, EndDeathCrawl, SpecialHandling,
+            SpecialCost,
         ];
         assert_eq!(all.len(), EVENT_NAMES.len());
         for (index, event) in all.into_iter().enumerate() {

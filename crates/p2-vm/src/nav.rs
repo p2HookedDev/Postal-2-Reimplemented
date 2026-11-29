@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use p2_math::{Rng, Vector};
+use p2_math::Vector;
 use rustc_hash::FxHashMap;
 use crate::enums::EPhysics;
 use crate::native_id::Native;
@@ -28,15 +28,18 @@ const SKIP_ANCHOR_DISTANCE: f32 = 1200.0;
 const SKIP_ANCHOR_SHARE: f32 = 0.85;
 const R_FORCED: i32 = 256;
 const ROUTE_CACHE: usize = 16;
+const GOAL_LIST: usize = 4;
 
 #[derive(Debug, Clone)]
 struct Spec {
+    object: ObjectId,
     end: usize,
     distance: i32,
     radius: i32,
     height: i32,
     flags: i32,
     max_landing: i32,
+    forced: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +99,48 @@ pub(crate) struct Graph {
     cells: FxHashMap<(i32, i32), Vec<usize>>,
     wide: Vec<usize>,
     search: Search,
+    special_paths: [Option<ObjectId>; GOAL_LIST],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathGoal {
+    Initial,
+    Intermediate,
+}
+
+fn note_goal(goals: &mut [Option<ObjectId>; GOAL_LIST], goal: Option<ObjectId>) {
+    if let Some(slot) = goals.iter_mut().find(|slot| **slot == goal || slot.is_none()) {
+        *slot = goal;
+    }
+}
+
+fn first_visit(paths: &mut [Option<ObjectId>; GOAL_LIST], path: Option<ObjectId>) -> bool {
+    for slot in paths.iter_mut() {
+        if slot.is_none() {
+            *slot = path;
+            return true;
+        }
+        if *slot == path {
+            return false;
+        }
+    }
+    true
+}
+
+fn goal_list(store: &ObjectStore, controller: ObjectId) -> [Option<ObjectId>; GOAL_LIST] {
+    let mut goals = [None; GOAL_LIST];
+    if let Some(Value::Array(list)) = store.get(controller, Prop::GoalList) {
+        for (goal, value) in goals.iter_mut().zip(list) {
+            if let Value::Object(object) = value {
+                *goal = object;
+            }
+        }
+    }
+    goals
+}
+
+fn set_goal_list(store: &mut ObjectStore, controller: ObjectId, goals: [Option<ObjectId>; GOAL_LIST]) {
+    store.set(controller, Prop::GoalList, Value::Array(goals.map(Value::Object).to_vec()));
 }
 
 fn anchor_cell(v: f32) -> i32 {
@@ -144,72 +189,6 @@ impl Graph {
         };
         near.sort();
         near.into_iter().map(|(_, i)| i).collect()
-    }
-
-    fn breadth_path_to(&mut self, store: &ObjectStore, rng: &mut Rng, pawn: ObjectId, start: usize, start_weight: i32, evaluator: Evaluator) -> Searched {
-        let can_crouch = store.flag_of(pawn, Prop::bCanCrouch);
-        let (radius, height) = match can_crouch {
-            true => (store.float_of(pawn, Prop::CrouchRadius), store.float_of(pawn, Prop::CrouchHeight)),
-            false => store.collision_size(pawn),
-        };
-        let (radius, height) = (radius as i32, height as i32);
-        let max_fall = store.float_of(pawn, Prop::MaxFallSpeed) as i32;
-        let crouch_cost = 1.1 / store.float_of(pawn, Prop::WalkingPct);
-        let default_height = store.object(pawn).class.and_then(|c| store.default_value(c, Prop::CollisionHeight)).as_ref().map_or(0.0, float);
-        let flags = move_flags(store, pawn);
-        let mut search = std::mem::take(&mut self.search);
-        search.start(self.nodes.len());
-        search.reach(store, start, self.nodes[start].actor);
-        search.weight[start] = start_weight;
-        let mut queue = BinaryHeap::from([Reverse((start_weight, start))]);
-        let (mut best, mut best_weight) = (None, 0.0_f32);
-        let mut visits = 0;
-        while let Some(Reverse((w, current))) = queue.pop() {
-            if w != search.weight[current] {
-                continue;
-            }
-            let value = match evaluator {
-                Evaluator::EndPoint(end) => if Some(current) == end { 2.0 } else { 0.0 },
-                Evaluator::Random => rng.frand(),
-            };
-            if value > best_weight && !search.blocked[current] {
-                best_weight = value;
-                best = Some(current);
-            }
-            if best_weight >= 1.0 {
-                break;
-            }
-            let over = visits > 250;
-            visits += 1;
-            if over {
-                if best_weight > 0.0 {
-                    break;
-                }
-                visits = 200;
-            }
-            if search.blocked[current] || hurt_by_volume(store, pawn, self.nodes[current].actor) {
-                continue;
-            }
-            for spec in &self.nodes[current].specs {
-                let supported = spec.radius >= radius && spec.height >= height && spec.flags & flags == spec.flags && spec.max_landing <= max_fall;
-                if !supported || spec.end == current {
-                    continue;
-                }
-                search.reach(store, spec.end, self.nodes[spec.end].actor);
-                let edge = if (spec.height as f32) < default_height {
-                    (spec.distance as f32 * crouch_cost + search.cost[spec.end] as f32) as i32
-                } else {
-                    search.cost[spec.end] + spec.distance
-                };
-                let next = search.weight[current].saturating_add(edge);
-                if next < search.weight[spec.end] {
-                    search.weight[spec.end] = next;
-                    search.previous[spec.end] = Some(current);
-                    queue.push(Reverse((next, spec.end)));
-                }
-            }
-        }
-        Searched { best, best_weight, search }
     }
 
     fn start_route(&self, store: &mut ObjectStore, controller: ObjectId, found: &FoundRoute) -> (Vec<usize>, Vec<(ObjectId, Vector)>) {
@@ -261,12 +240,14 @@ fn read_graph(store: &ObjectStore, level: Option<ObjectId>) -> Graph {
                     let end = *graph.index.get(&store.object_of(spec, Prop::End)?)?;
                     let number = |name: &str| store.get(spec, name).as_ref().map_or(0, int);
                     Some(Spec {
+                        object: spec,
                         end,
                         distance: number("Distance"),
                         radius: number("CollisionRadius"),
                         height: number("CollisionHeight"),
                         flags: number("reachFlags"),
                         max_landing: number("MaxLandingVelocity"),
+                        forced: store.flag_of(spec, Prop::bForced),
                     })
                 })
                 .collect(),
@@ -412,21 +393,154 @@ impl<L: LoaderRef> Vm<L> {
             self.diagnostics.log.push(format!("Warning: No pawn for FindPath by {}", self.store.object(controller).path));
             return Ok(None);
         };
+        self.store.set(controller, Prop::PendingMover, Value::Object(None));
         self.store.set(controller, Prop::bPreparingMove, Value::Bool(false));
         let weight = self.find_path_toward(controller, pawn, goal, location, Evaluator::EndPoint(None))?;
         if weight <= 0.0 {
             return Ok(None);
         }
-        Ok(match self.store.get(controller, Prop::RouteCache) {
+        self.set_path(controller, pawn, PathGoal::Initial)
+    }
+
+    fn set_path(&mut self, controller: ObjectId, pawn: ObjectId, goal: PathGoal) -> Result<Option<ObjectId>, Error> {
+        let mut best = match self.store.get(controller, Prop::RouteCache) {
             Some(Value::Array(cache)) => match cache.first() {
                 Some(&Value::Object(next)) => next,
                 _ => None,
             },
             _ => None,
-        })
+        };
+        if !self.valid_anchor(pawn) {
+            return Ok(best);
+        }
+        let route_goal = self.store.object_of(controller, Prop::RouteGoal);
+        let mut goals = goal_list(&self.store, controller);
+        match goal {
+            PathGoal::Intermediate => {
+                note_goal(&mut goals, route_goal);
+                set_goal_list(&mut self.store, controller, goals);
+            }
+            PathGoal::Initial => {
+                self.nav_graph.get_or_insert_with(Graph::default).special_paths = [None; GOAL_LIST];
+                if route_goal != goals[0] {
+                    set_goal_list(&mut self.store, controller, [route_goal, None, None, None]);
+                } else if goals[1].is_some() {
+                    let last = goals[1..].iter().take_while(|g| g.is_some()).count();
+                    if let Some(detour) = goals[last] {
+                        if self.actor_reachable(pawn, detour, LineOfSight::Unknown, AnchorCheck::Checked) {
+                            goals[last] = None;
+                            set_goal_list(&mut self.store, controller, goals);
+                            return Ok(Some(detour));
+                        }
+                        if self.find_path_toward(controller, pawn, Some(detour), Vector::ZERO, Evaluator::EndPoint(None))? > 0.0 {
+                            best = self.set_path(controller, pawn, PathGoal::Intermediate)?;
+                        }
+                    }
+                }
+            }
+        }
+        if !first_visit(&mut self.nav_graph.get_or_insert_with(Graph::default).special_paths, best) {
+            return Ok(best);
+        }
+        match best {
+            Some(path) => self.handle_special(controller, pawn, path),
+            None => Ok(None),
+        }
     }
 
-    #[expect(clippy::unnecessary_wraps, reason = "its callers return it as a native's result")]
+    fn handle_special(&mut self, controller: ObjectId, pawn: ObjectId, path: ObjectId) -> Result<Option<ObjectId>, Error> {
+        if !self.store.flag_of(controller, Prop::bCanDoSpecial) || goal_list(&self.store, controller)[GOAL_LIST - 1].is_some() {
+            return Ok(Some(path));
+        }
+        let Some(Value::Object(Some(goal))) = self.event_value(path, crate::states::Event::SpecialHandling, [Value::Object(Some(pawn))])? else {
+            return Ok(Some(path));
+        };
+        if goal == path {
+            return Ok(Some(path));
+        }
+        if self.actor_reachable(pawn, goal, LineOfSight::Unknown, AnchorCheck::Checked) {
+            return Ok(Some(goal));
+        }
+        if self.find_path_toward(controller, pawn, Some(goal), Vector::ZERO, Evaluator::EndPoint(None))? > 0.0 {
+            return self.set_path(controller, pawn, PathGoal::Intermediate);
+        }
+        Ok(Some(path))
+    }
+
+    fn breadth_path_to(&mut self, graph: &mut Graph, pawn: ObjectId, start: usize, start_weight: i32, evaluator: Evaluator) -> Result<Searched, Error> {
+        let can_crouch = self.store.flag_of(pawn, Prop::bCanCrouch);
+        let (radius, height) = match can_crouch {
+            true => (self.store.float_of(pawn, Prop::CrouchRadius), self.store.float_of(pawn, Prop::CrouchHeight)),
+            false => self.store.collision_size(pawn),
+        };
+        let (radius, height) = (radius as i32, height as i32);
+        let max_fall = self.store.float_of(pawn, Prop::MaxFallSpeed) as i32;
+        let crouch_cost = 1.1 / self.store.float_of(pawn, Prop::WalkingPct);
+        let default_height = self.store.object(pawn).class.and_then(|c| self.store.default_value(c, Prop::CollisionHeight)).as_ref().map_or(0.0, float);
+        let flags = move_flags(&self.store, pawn);
+        let mut search = std::mem::take(&mut graph.search);
+        search.start(graph.nodes.len());
+        search.reach(&self.store, start, graph.nodes[start].actor);
+        search.weight[start] = start_weight;
+        let mut queue = BinaryHeap::from([Reverse((start_weight, start))]);
+        let (mut best, mut best_weight) = (None, 0.0_f32);
+        let mut visits = 0;
+        while let Some(Reverse((w, current))) = queue.pop() {
+            if w != search.weight[current] {
+                continue;
+            }
+            let value = match evaluator {
+                Evaluator::EndPoint(end) => if Some(current) == end { 2.0 } else { 0.0 },
+                Evaluator::Random => self.rng.frand(),
+            };
+            if value > best_weight && !search.blocked[current] {
+                best_weight = value;
+                best = Some(current);
+            }
+            if best_weight >= 1.0 {
+                break;
+            }
+            let over = visits > 250;
+            visits += 1;
+            if over {
+                if best_weight > 0.0 {
+                    break;
+                }
+                visits = 200;
+            }
+            if search.blocked[current] || hurt_by_volume(&self.store, pawn, graph.nodes[current].actor) {
+                continue;
+            }
+            for spec in &graph.nodes[current].specs {
+                let supported = spec.radius >= radius && spec.height >= height && spec.flags & flags == spec.flags && spec.max_landing <= max_fall;
+                if !supported || spec.end == current {
+                    continue;
+                }
+                let end_actor = graph.nodes[spec.end].actor;
+                search.reach(&self.store, spec.end, end_actor);
+                let edge = if spec.forced && self.store.flag_of(end_actor, Prop::bSpecialForced) {
+                    let args = [Value::Object(Some(pawn)), Value::Object(Some(spec.object))];
+                    let special = match self.event_value(end_actor, crate::states::Event::SpecialCost, args)? {
+                        Some(Value::Int(cost)) => cost,
+                        _ => 0,
+                    };
+                    special.saturating_add(spec.distance)
+                } else if (spec.height as f32) < default_height {
+                    (spec.distance as f32 * crouch_cost + search.cost[spec.end] as f32) as i32
+                } else {
+                    search.cost[spec.end] + spec.distance
+                };
+                let next = search.weight[current].saturating_add(edge);
+                if next < search.weight[spec.end] {
+                    search.weight[spec.end] = next;
+                    search.previous[spec.end] = Some(current);
+                    queue.push(Reverse((next, spec.end)));
+                }
+            }
+        }
+        Ok(Searched { best, best_weight, search })
+    }
+
     fn find_path_toward(&mut self, controller: ObjectId, pawn: ObjectId, goal: Option<ObjectId>, goal_location: Vector, evaluator: Evaluator) -> Result<f32, Error> {
         if self.graph().nodes.is_empty() {
             return Ok(0.0);
@@ -486,7 +600,10 @@ impl<L: LoaderRef> Vm<L> {
             Evaluator::EndPoint(_) => Evaluator::EndPoint(end_anchor),
             random => random,
         };
-        let Searched { best, best_weight, search } = self.nav_graph.get_or_insert_with(Graph::default).breadth_path_to(&self.store, &mut self.rng, pawn, start, start_distance as i32, evaluator);
+        let mut graph = self.nav_graph.take().unwrap_or_default();
+        let searched = self.breadth_path_to(&mut graph, pawn, start, start_distance as i32, evaluator);
+        self.nav_graph = Some(graph);
+        let Searched { best, best_weight, search } = searched?;
         if let Some(best) = best {
             self.set_route_cache(controller, pawn, &FoundRoute { best, weight: &search.weight, previous: &search.previous, start_distance, end_distance });
         }
@@ -859,5 +976,26 @@ mod tests {
         assert_eq!((step.x, step.y, step.z, threshold), (FLY_STEP, 0.0, 0.0, WALK_MIN_MOVE));
         let (step, threshold) = test_step(Vector::new(0.0, 30.0, 40.0), FLY_STEP);
         assert_eq!((step.x, step.y, step.z, threshold), (0.0, 30.0, 40.0, WALK_MIN_LAST_MOVE));
+    }
+
+    #[test]
+    fn a_goal_takes_the_first_free_slot_once() {
+        let (a, b) = (Some(ObjectId(1)), Some(ObjectId(2)));
+        let mut goals = [a, None, None, None];
+        note_goal(&mut goals, b);
+        note_goal(&mut goals, b);
+        note_goal(&mut goals, a);
+        assert_eq!(goals, [a, b, None, None]);
+    }
+
+    #[test]
+    fn a_path_seen_before_in_the_same_search_is_not_visited_again() {
+        let mut paths = [None; GOAL_LIST];
+        assert!(first_visit(&mut paths, Some(ObjectId(5))));
+        assert!(first_visit(&mut paths, Some(ObjectId(6))));
+        assert!(!first_visit(&mut paths, Some(ObjectId(5))));
+        assert_eq!(paths, [Some(ObjectId(5)), Some(ObjectId(6)), None, None]);
+        let mut full = [1, 2, 3, 4].map(|i| Some(ObjectId(i)));
+        assert!(first_visit(&mut full, Some(ObjectId(9))));
     }
 }
