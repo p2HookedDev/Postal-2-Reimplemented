@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use p2_math::{Rotator, Vector};
 use p2_script::flags::CPF_OUT_PARM;
@@ -71,6 +71,26 @@ struct Site {
     logical: bool,
     script: bool,
     resolved: OnceLock<Arc<Function>>,
+    ways: Mutex<Ways>,
+}
+
+const WAYS: usize = 4;
+
+#[derive(Default)]
+struct Ways {
+    entries: [Option<(u64, Arc<Function>)>; WAYS],
+    next: usize,
+}
+
+impl Ways {
+    fn get(&self, key: u64) -> Option<Arc<Function>> {
+        self.entries.iter().flatten().find(|(held, _)| *held == key).map(|(_, function)| Arc::clone(function))
+    }
+
+    fn put(&mut self, key: u64, function: &Arc<Function>) {
+        self.entries[self.next] = Some((key, Arc::clone(function)));
+        self.next = (self.next + 1) % WAYS;
+    }
 }
 
 impl Site {
@@ -429,6 +449,7 @@ impl<L: LoaderRef> Code<L> {
             logical,
             script,
             resolved: OnceLock::new(),
+            ways: Mutex::default(),
         };
         expr_fn(move |code, vm, frame, context| code.run_call(&site, vm, frame, context))
     }
@@ -444,7 +465,19 @@ impl<L: LoaderRef> Code<L> {
             return Ok(Value::Int(0));
         }
         let class = vm.context_class(context)?.unwrap_or(frame.class);
+        let key = match site.callee {
+            Callee::Virtual(_) | Callee::Global(_) => vm.dispatch_key(site.callee, context, class).1,
+            _ => None,
+        };
+        if let Some(function) = key.and_then(|key| site.ways.lock().ok()?.get(key)) {
+            return self.invoke(site, &function, vm, frame, context, class);
+        }
         let function = vm.call_target(frame, site.callee, context, class, site.link)?;
+        if let Some(key) = key
+            && let Ok(mut ways) = site.ways.lock()
+        {
+            ways.put(key, &function);
+        }
         self.invoke(site, &function, vm, frame, context, class)
     }
 

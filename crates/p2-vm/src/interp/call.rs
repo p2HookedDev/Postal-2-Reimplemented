@@ -217,12 +217,7 @@ impl<L: LoaderRef> Vm<L> {
                 Ok(function)
             }
             Callee::Virtual(name) | Callee::Global(name) => {
-                let receiver = match (callee, context) {
-                    (Callee::Virtual(_), Some(target)) if self.store.object(target).class.is_some() => Some(target),
-                    _ => None,
-                };
-                let state = receiver.map_or(0, |target| self.object_state_key(target));
-                let key = site_key(class, state);
+                let (receiver, key) = self.dispatch_key(callee, context, class);
                 if let Some(key) = key
                     && let Some(value) = linked(frame, link)
                     && value & !SITE_FUNCTION_MASK == key
@@ -257,6 +252,15 @@ impl<L: LoaderRef> Vm<L> {
             }
             Callee::Delegate { .. } => Err(Error::Unsupported("delegate call".to_owned())),
         }
+    }
+
+    pub(super) fn dispatch_key(&self, callee: Callee, context: Option<ObjectId>, class: ClassId) -> (Option<ObjectId>, Option<u64>) {
+        let receiver = match (callee, context) {
+            (Callee::Virtual(_), Some(target)) if self.store.object(target).class.is_some() => Some(target),
+            _ => None,
+        };
+        let state = receiver.map_or(0, |target| self.object_state_key(target));
+        (receiver, site_key(class, state))
     }
 
     fn table_function(&self, index: u64) -> Option<Arc<Function>> {
