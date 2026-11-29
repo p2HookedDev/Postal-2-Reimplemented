@@ -157,6 +157,7 @@ impl<L: LoaderRef> Vm<L> {
         self.actor_fx.forget(&gone);
         self.media.anims.forget(&gone);
         self.karma = self.karma.for_next_level();
+        self.injuries = crate::injuries::Injuries::default();
         self.level = None;
         self.nav_graph = None;
         self.media.subtitle_sounds = crate::util_natives::SubtitleSounds::default();

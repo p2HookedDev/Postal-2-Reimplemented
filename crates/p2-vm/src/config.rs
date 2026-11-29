@@ -321,6 +321,13 @@ impl<L: LoaderRef> Vm<L> {
         self.get_command(&format!("{VIEWPORT_MANAGER} {key}")).unwrap_or_default()
     }
 
+    pub(crate) fn modern_setting(&mut self, key: &str) -> bool {
+        let mut setting = |key: &str| self.get_command(&format!("{RENDER_DEVICE} {key}")).unwrap_or_default();
+        let (graphics, own) = (setting("ModernGraphics"), setting(key));
+        let own = own.trim();
+        ini_truthy(graphics.trim()) && (own.is_empty() || own.parse::<u8>().map_or_else(|_| ini_truthy(own), |level| level > 0))
+    }
+
     pub(crate) fn is_fullscreen(&mut self) -> bool {
         match self.host.fullscreen {
             Some(fullscreen) => fullscreen,

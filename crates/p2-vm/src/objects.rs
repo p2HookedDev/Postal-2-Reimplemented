@@ -74,18 +74,20 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(slot) = self.store.class(class).name_slot {
             self.store.set_property_at(id, slot, Value::Name(name));
         }
-        let class_object = match self.store.class(class).class_object {
-            Some(class_object) => class_object,
-            None => {
-                let class_path = format!("{}.{}", self.loader.package(self.store.class(class).package).name, self.store.name(self.store.class(class).name));
-                let class_object = self.stub(&class_path, "Class");
-                self.store.classes[class.0 as usize].class_object = Some(class_object);
-                class_object
-            }
-        };
+        let class_object = self.class_object(class);
         if let Some(slot) = self.store.class(class).class_slot {
             self.store.set_property_at(id, slot, Value::Object(Some(class_object)));
         }
+    }
+
+    pub(crate) fn class_object(&mut self, class: ClassId) -> ObjectId {
+        if let Some(class_object) = self.store.class(class).class_object {
+            return class_object;
+        }
+        let class_path = format!("{}.{}", self.loader.package(self.store.class(class).package).name, self.store.name(self.store.class(class).name));
+        let class_object = self.stub(&class_path, "Class");
+        self.store.classes[class.0 as usize].class_object = Some(class_object);
+        class_object
     }
 
     pub(crate) fn object_key(&self, path: &str, class_name: &str) -> String {

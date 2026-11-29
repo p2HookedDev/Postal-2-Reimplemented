@@ -124,6 +124,7 @@ impl<L: LoaderRef> Vm<L> {
             let momentum = function.params.get(1).map(|&index| hit_arg(&*self, &args, 1, index));
             self.bolton_before(hook, object, momentum)?;
         }
+        let mut struck = None;
         if function.hook == Some(ScriptHook::TakeDamage) && let Some(victim) = this {
             let mut values = [Value::Map, Value::Map, Value::Map, Value::Map, Value::Map];
             let mut count = 0;
@@ -133,6 +134,8 @@ impl<L: LoaderRef> Vm<L> {
             }
             self.hit_seen(victim, &values[..count]);
             self.bolton_struck(victim, &values[..count])?;
+            self.injuries.struck.push(victim);
+            struck = Some((victim, values, count));
         }
         if function.hook == Some(ScriptHook::ProcessTraceHit) {
             let hit = std::array::from_fn(|k| hit_arg(&*self, &args, k, function.params[k]));
@@ -143,6 +146,7 @@ impl<L: LoaderRef> Vm<L> {
             self.fluid_hit_seen(feeder, &hit);
         }
         let body_at = (function.hook == Some(ScriptHook::BodyLocation)).then(|| hit_arg(&*self, &args, 2, function.params[2]));
+        let surface = (function.hook == Some(ScriptHook::GroundSpeed)).then(|| hit_arg(&*self, &args, 0, function.params[0]));
         self.script.script_depth += 1;
         let started = self.function_enter();
         let mut result = run(self, function, this, class, args);
@@ -159,6 +163,21 @@ impl<L: LoaderRef> Vm<L> {
         if let Some((hook, object)) = bolton
             && let Err(e) = self.bolton_after(hook, object)
             && result.is_ok()
+        {
+            result = Err(e);
+        }
+        if let Some((victim, values, count)) = struck {
+            self.injuries.struck.pop();
+            if result.is_ok()
+                && !self.injuries.struck.contains(&victim)
+                && let Err(e) = self.injury_after_hit(victim, &values[..count])
+            {
+                result = Err(e);
+            }
+        }
+        if let (Some(surface), Some(pawn)) = (&surface, this)
+            && result.is_ok()
+            && let Err(e) = self.ground_grip(pawn, surface)
         {
             result = Err(e);
         }

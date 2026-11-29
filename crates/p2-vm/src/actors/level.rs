@@ -168,6 +168,9 @@ impl<L: LoaderRef> Vm<L> {
         if let Err(e) = self.subtitle_tick() {
             errors.push(("subtitles".to_owned(), e));
         }
+        if !paused && let Err(e) = self.injuries_tick(delta) {
+            errors.push(("injuries".to_owned(), e));
+        }
         let phase = self.profile_start();
         if let Err(e) = self.process_interactions("Process_Tick", Value::Float(delta), InteractionOrder::GlobalFirst) {
             errors.push(("interactions".to_owned(), e));

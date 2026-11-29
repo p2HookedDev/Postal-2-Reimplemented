@@ -166,7 +166,7 @@ impl<L: LoaderRef> Vm<L> {
         Ok(())
     }
 
-    pub(super) fn notify_bump(&mut self, actor: ObjectId, other: ObjectId) -> Result<(), Error> {
+    pub(crate) fn notify_bump(&mut self, actor: ObjectId, other: ObjectId) -> Result<(), Error> {
         if self.store.is_a(actor, Kind::Pawn)
             && let Some(controller) = self.store.object_of(actor, Prop::Controller)
             && self.event_bool(controller, crate::states::Event::NotifyBump, [Value::Object(Some(other))])?

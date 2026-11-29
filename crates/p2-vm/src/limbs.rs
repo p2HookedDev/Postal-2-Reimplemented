@@ -7,7 +7,8 @@ use p2_physics::{BodyId, BodyParams, Shape};
 use p2_math::{Rotator, Vector, quat_to_rotator, radians, rotator_to_quat};
 use crate::enums::{EDrawType, EPhysics};
 use crate::profiling::Work;
-use crate::{Error, LoaderRef, ObjectId, Prop, Value, Vm};
+use crate::actors::cylinders_meet;
+use crate::{Error, Kind, LoaderRef, ObjectId, Prop, Value, Vm};
 
 const MASS: f32 = 0.15;
 const FRICTION: f32 = 0.7;
@@ -22,6 +23,13 @@ const HARD_HIT: f32 = 150.0;
 const SPLAT: f32 = 700.0;
 const SPLAT_TICKS: u64 = 12;
 const ASLEEP_TOLD: u8 = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeveredLimb {
+    pub actor: ObjectId,
+    pub at: Vector,
+    pub velocity: Vector,
+}
 
 #[derive(Default)]
 pub(crate) struct Limbs {
@@ -38,6 +46,8 @@ struct Limb {
     at: Vector,
     splat_tick: u64,
     told_asleep: u8,
+    bumping: Vec<ObjectId>,
+    marked: bool,
 }
 
 impl Limbs {
@@ -59,6 +69,13 @@ fn length(v: Vector) -> f32 {
 }
 
 impl<L: LoaderRef> Vm<L> {
+    pub fn severed_limbs(&self) -> impl Iterator<Item = SeveredLimb> + '_ {
+        let limb = self.script.lookups.class_names.limb;
+        self.karma.limbs.live.keys().copied().filter(move |&actor| !self.store.is_deleted(actor) && self.store.is_a(actor, limb)).map(move |actor| {
+            SeveredLimb { actor, at: self.store.vector(actor, Prop::Location), velocity: self.store.vector(actor, Prop::Velocity) }
+        })
+    }
+
     pub(crate) fn limbs_before_step(&mut self, mut flying: Vec<ObjectId>, delta: f32) -> Vec<(String, Error)> {
         let mut errors = Vec::new();
         self.karma.limbs.tick += 1;
@@ -164,6 +181,10 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.is_deleted(actor) {
             return Ok(());
         }
+        self.limb_bumps(actor)?;
+        if self.store.is_deleted(actor) {
+            return Ok(());
+        }
         let step = self.karma.limbs.step;
         let jolt: Vector = [0, 1, 2].map(|i| after[i] - before[i] - gravity[i] * step).into();
         let jolt_speed = length(jolt);
@@ -199,6 +220,10 @@ impl<L: LoaderRef> Vm<L> {
                 self.count(Work::LimbSettled);
                 self.store.set(actor, Prop::Rotation, Value::Rotator(rotation));
                 wrote = [0.0; 3].into();
+                self.mark_settled_limb(actor)?;
+                if self.store.is_deleted(actor) {
+                    return Ok(());
+                }
             }
         }
         self.set_vector(actor, Prop::Velocity, wrote);
@@ -206,6 +231,63 @@ impl<L: LoaderRef> Vm<L> {
             limb.wrote = wrote;
         }
         Ok(())
+    }
+
+    fn limb_bumps(&mut self, actor: ObjectId) -> Result<(), Error> {
+        if !self.store.is_a(actor, self.script.lookups.class_names.limb) {
+            return Ok(());
+        }
+        let at = self.store.vector(actor, Prop::Location);
+        let (radius, height) = self.store.collision_size(actor);
+        let owner = self.store.object_of(actor, Prop::Owner);
+        let nearby = self.colliders_near([at[0], at[1]], [at[0], at[1]], radius);
+        let meeting: Vec<ObjectId> = nearby
+            .iter()
+            .map(|e| e.actor)
+            .filter(|&other| {
+                let (r, h) = self.store.collision_size(other);
+                other != actor
+                    && Some(other) != owner
+                    && !self.store.is_deleted(other)
+                    && self.store.is_a(other, Kind::Pawn)
+                    && cylinders_meet(at, self.store.vector(other, Prop::Location), radius + r, height + h)
+            })
+            .collect();
+        self.give_entries(nearby);
+        let Some(limb) = self.karma.limbs.live.get_mut(&actor) else { return Ok(()) };
+        let before = std::mem::replace(&mut limb.bumping, meeting);
+        let new: Vec<ObjectId> = limb.bumping.iter().copied().filter(|other| !before.contains(other)).collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        let extra_gore = self.modern_setting("ModernGore");
+        for other in new {
+            let blocked = self.is_blocked_by(actor, other);
+            if !blocked && !(extra_gore && self.store.int_of(other, Prop::Health) > 0) {
+                continue;
+            }
+            if blocked {
+                self.notify_bump(other, actor)?;
+            }
+            if self.store.is_deleted(actor) {
+                break;
+            }
+            self.notify_bump(actor, other)?;
+            if self.store.is_deleted(actor) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn mark_settled_limb(&mut self, actor: ObjectId) -> Result<(), Error> {
+        let first = self.karma.limbs.live.get_mut(&actor).is_some_and(|limb| !std::mem::replace(&mut limb.marked, true));
+        if !first || !self.store.is_a(actor, self.script.lookups.class_names.limb) || !self.modern_setting("ModernGore") {
+            return Ok(());
+        }
+        let Ok(marker) = self.find_class("Postal2Game", "DeadHeadMarker") else { return Ok(()) };
+        let at = self.store.vector(actor, Prop::Location);
+        self.spawn_actor(marker, Some(actor), None, [Some(Value::Vector(at)), None]).map(drop)
     }
 
     fn add_limb(&mut self, actor: ObjectId, mesh: ObjectId) {
@@ -232,7 +314,10 @@ impl<L: LoaderRef> Vm<L> {
         let id = world.add_body(&body);
         self.count(Work::LimbMade);
         self.karma.actors.insert(id, actor);
-        self.karma.limbs.live.insert(actor, Limb { id, mesh, wrote: [0.0; 3].into(), before: [0.0; 3].into(), at: location, splat_tick: 0, told_asleep: 0 });
+        self.karma.limbs.live.insert(
+            actor,
+            Limb { id, mesh, wrote: [0.0; 3].into(), before: [0.0; 3].into(), at: location, splat_tick: 0, told_asleep: 0, bumping: Vec::new(), marked: false },
+        );
         self.take_limb_motion(actor);
         if let Some(size) = bolton_size {
             self.bolton_adopted(actor, id, size);

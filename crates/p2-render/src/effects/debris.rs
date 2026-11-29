@@ -175,7 +175,6 @@ pub(crate) struct PieceBirth {
     pub(crate) half: f32,
     pub(crate) uv: [f32; 4],
     pub(crate) image: Handle<Image>,
-    /// In display light.
     pub(crate) tint: Vec3,
     pub(crate) parent: Entity,
     pub(crate) seconds: f32,
@@ -195,7 +194,6 @@ struct Piece {
     rotation: [f32; 4],
     velocity: Vector,
     half: f32,
-    /// In display light.
     tint: Vec3,
     sun: Vec4,
     slot: u32,

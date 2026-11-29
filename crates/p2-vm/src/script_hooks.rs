@@ -7,9 +7,10 @@ pub(crate) enum ScriptHook {
     Bolton(BoltonHook),
     FluidHit,
     BodyLocation,
+    GroundSpeed,
 }
 
-const HOOKS: [(&str, usize, ScriptHook); 8] = [
+const HOOKS: [(&str, usize, ScriptHook); 9] = [
     ("TakeDamage", 5, ScriptHook::TakeDamage),
     ("ProcessTraceHit", 4, ScriptHook::ProcessTraceHit),
     ("DropBoltons", 0, ScriptHook::Bolton(BoltonHook::DropBoltons)),
@@ -18,6 +19,7 @@ const HOOKS: [(&str, usize, ScriptHook); 8] = [
     ("PinataStyleExplodeEffects", 0, ScriptHook::Bolton(BoltonHook::PinataStyleExplodeEffects)),
     ("CheckForFluidHit", 6, ScriptHook::FluidHit),
     ("ModifyDamageByBodyLocation", 6, ScriptHook::BodyLocation),
+    ("SetGroundSpeedOn", 1, ScriptHook::GroundSpeed),
 ];
 
 impl ScriptHook {
@@ -38,6 +40,7 @@ mod tests {
         assert_eq!(ScriptHook::of("ProcessTraceHit", 4), Some(ScriptHook::ProcessTraceHit));
         assert_eq!(ScriptHook::of("CheckForFluidHit", 6), Some(ScriptHook::FluidHit));
         assert_eq!(ScriptHook::of("ModifyDamageByBodyLocation", 6), Some(ScriptHook::BodyLocation));
+        assert_eq!(ScriptHook::of("SetGroundSpeedOn", 1), Some(ScriptHook::GroundSpeed));
         assert_eq!(ScriptHook::of("Touch", 1), None);
     }
 }

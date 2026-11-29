@@ -16,6 +16,7 @@ mod enums;
 mod anim;
 mod game_natives;
 mod hash;
+mod injuries;
 mod input;
 pub mod interp;
 mod matinee;
@@ -60,7 +61,7 @@ use std::sync::Arc;
 use p2_package::flags::{RF_LOAD_FOR_ANY, RF_LOAD_FOR_GAME};
 use p2_package::{Loader, Package, PackageId};
 use rustc_hash::{FxHashMap, FxHashSet};
-pub use actor_natives::{ActorFx, BoneControl, BoneDirection, FluidHit, FluidPling, MovieState, NEAR_CLIPPING_PLANE, PersonHit};
+pub use actor_natives::{ActorFx, BoneControl, BoneDirection, FluidHit, FluidPling, HeadLoss, MovieState, NEAR_CLIPPING_PLANE, PersonHit};
 pub use canvas::{CanvasItem, call_slots};
 pub use enums::{ERenderStyle, ESoundOcclusion, FluidType};
 pub use input::PlayerView;
@@ -76,6 +77,7 @@ pub use save::{SaveError, SaveGame, save_file_name, save_map};
 pub use actors::Encroachment;
 pub use client::{InteractionOrder, Pointer, VideoMode};
 pub use travel::{ETravelType, TravelUrl};
+pub use limbs::SeveredLimb;
 pub use props::{ClassName, Kind, Prop, PropertyName, Slot};
 pub use profiling::{FunctionProfiling, FunctionTime};
 
@@ -269,6 +271,7 @@ pub struct Vm<L> {
     side_packages: FxHashMap<String, Option<Arc<side_packages::SidePackage>>>,
     world: world::World,
     karma: karma::Karma,
+    injuries: injuries::Injuries,
     compiled: Vec<Option<Arc<interp::compile::Code<L>>>>,
     pub diagnostics: Diagnostics,
     pub options: VmOptions,
@@ -417,6 +420,7 @@ impl<L: LoaderRef> Vm<L> {
             actor_fx: ActorFx::default(),
             world: world::World::default(),
             karma: karma::Karma::default(),
+            injuries: injuries::Injuries::default(),
             compiled: Vec::new(),
             side_packages: FxHashMap::default(),
             diagnostics: Diagnostics::default(),

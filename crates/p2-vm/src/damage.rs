@@ -141,6 +141,12 @@ impl<L: LoaderRef> Vm<L> {
         Ok((live_pawns, matched))
     }
 
+    pub(crate) fn blood_mode(&mut self) -> Result<bool, Error> {
+        let Ok(player) = self.find_class("Postal2Game", "P2Player") else { return Ok(false) };
+        let Some(blood_mode) = self.find_function(player, "BloodMode")? else { return Ok(false) };
+        Ok(self.call(&blood_mode, None, player, Vec::new())?.is_some_and(|shown| crate::interp::truthy(&shown)))
+    }
+
     pub(crate) fn pick_target(&mut self, this: ObjectId, args: &mut [Value]) -> Option<ObjectId> {
         let best_aim = args.first().map_or(0.0, float);
         let (fire_dir, start) = (vec3(args.get(2)), vec3(args.get(3)));
@@ -203,3 +209,4 @@ impl<L: LoaderRef> Vm<L> {
         Some(pawn)
     }
 }
+
