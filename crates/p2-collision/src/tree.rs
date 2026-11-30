@@ -35,7 +35,8 @@ impl TriangleTree {
     pub fn new<const CORNERS: usize>(triangles: &[[[f32; 3]; CORNERS]]) -> Self {
         let mut tree = Self { nodes: Vec::new(), order: (0..triangles.len() as u32).collect() };
         if !triangles.is_empty() {
-            tree.build(triangles, 0, triangles.len());
+            let middles: Vec<[f32; 3]> = triangles.iter().map(|corners| [0, 1, 2].map(|axis| corners.iter().map(|corner| corner[axis]).sum::<f32>())).collect();
+            tree.build(triangles, &middles, 0, triangles.len());
         }
         tree
     }
@@ -44,7 +45,7 @@ impl TriangleTree {
         self.nodes.first().map(|root| (root.min, root.max))
     }
 
-    fn build<const CORNERS: usize>(&mut self, triangles: &[[[f32; 3]; CORNERS]], first: usize, count: usize) {
+    fn build<const CORNERS: usize>(&mut self, triangles: &[[[f32; 3]; CORNERS]], middles: &[[f32; 3]], first: usize, count: usize) {
         let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for &triangle in &self.order[first..first + count] {
             for corner in &triangles[triangle as usize] {
@@ -60,13 +61,13 @@ impl TriangleTree {
             return;
         }
         let axis = (0..3).fold(0, |longest, axis| if max[axis] - min[axis] > max[longest] - min[longest] { axis } else { longest });
-        let middle = |triangle: u32| triangles[triangle as usize].iter().map(|corner| corner[axis]).sum::<f32>();
+        let middle = |triangle: u32| middles[triangle as usize][axis];
         let half = count / 2;
         self.order[first..first + count].select_nth_unstable_by(half, |&a, &b| middle(a).total_cmp(&middle(b)));
-        self.build(triangles, first, half);
+        self.build(triangles, middles, first, half);
         self.nodes[index].first = self.nodes.len() as u32;
         self.nodes[index].count = 0;
-        self.build(triangles, first + half, count - half);
+        self.build(triangles, middles, first + half, count - half);
     }
 
     pub fn any(&self, min: Vector, max: Vector, mut visit: impl FnMut(usize) -> bool) -> bool {
