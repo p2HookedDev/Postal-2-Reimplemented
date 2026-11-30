@@ -98,25 +98,25 @@ fn dropped_light_fades_out() {
 #[test]
 fn fade_without_light_starts_at_target() {
     let target = lighting(0.4, &[light(0.0, 0.5)]);
-    assert_eq!(fade_step(None, None, target, 0.1), LightFade { shown: target, arrived: true, write: false });
+    assert_eq!(fade_step(None, None, &target, 0.1), LightFade { shown: target, arrived: true, write: false });
 }
 
 #[test]
 fn fade_at_target_writes_nothing() {
     let target = lighting(0.4, &[light(0.0, 0.5)]);
-    assert_eq!(fade_step(Some(target), Some(target), target, 0.1), LightFade { shown: target, arrived: true, write: false });
+    assert_eq!(fade_step(Some(&target), Some(&target), &target, 0.1), LightFade { shown: target, arrived: true, write: false });
 }
 
 #[test]
 fn fade_arrival_writes_an_unseen_difference() {
     let (target, drawn) = (lighting(0.4, &[light(0.0, 0.5)]), lighting(0.4 + 0.5 / 255.0, &[light(0.0, 0.5)]));
-    assert_eq!(fade_step(Some(drawn), Some(target), target, 0.1), LightFade { shown: target, arrived: true, write: true });
+    assert_eq!(fade_step(Some(&drawn), Some(&target), &target, 0.1), LightFade { shown: target, arrived: true, write: true });
 }
 
 #[test]
 fn fade_skips_an_unseen_step() {
     let (start, target) = (lighting(0.2, &[light(0.0, 0.5)]), lighting(0.8, &[light(0.0, 0.5)]));
-    let fade = fade_step(Some(start), Some(start), target, 0.001);
+    let fade = fade_step(Some(&start), Some(&start), &target, 0.001);
     assert!(!fade.arrived && !fade.write);
     assert!((fade.shown.ambient.x - 0.2006).abs() < 1e-6);
 }
@@ -124,7 +124,7 @@ fn fade_skips_an_unseen_step() {
 #[test]
 fn fade_writes_a_visible_step() {
     let (start, target) = (lighting(0.2, &[light(0.0, 0.5)]), lighting(0.8, &[light(0.0, 0.5)]));
-    let fade = fade_step(Some(start), Some(start), target, 0.5);
+    let fade = fade_step(Some(&start), Some(&start), &target, 0.5);
     assert!(!fade.arrived && fade.write);
     assert!((fade.shown.ambient.x - 0.5).abs() < 1e-6);
 }
@@ -135,7 +135,7 @@ fn fade_arrives_in_bounded_steps() {
     let (mut drawn, mut shown) = (Some(lighting(0.2, &[light(0.0, 0.2)])), None);
     let step = settle_step(1.0 / 60.0, LIGHT_SETTLE_SECONDS);
     let arrived_after = (1..=300).find(|_| {
-        let fade = fade_step(drawn, shown, target, step);
+        let fade = fade_step(drawn.as_ref(), shown.as_ref(), &target, step);
         shown = Some(fade.shown);
         if fade.write {
             drawn = Some(fade.shown);
@@ -144,7 +144,7 @@ fn fade_arrives_in_bounded_steps() {
     });
     assert!(arrived_after.is_some());
     assert_eq!(drawn, Some(target));
-    assert_eq!(fade_step(drawn, shown, target, step), LightFade { shown: target, arrived: true, write: false });
+    assert_eq!(fade_step(drawn.as_ref(), shown.as_ref(), &target, step), LightFade { shown: target, arrived: true, write: false });
 }
 
 fn map_light(effect: LightEffect, brightness: f32, x: f32) -> MeshLight {

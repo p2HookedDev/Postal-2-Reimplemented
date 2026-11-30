@@ -1,3 +1,5 @@
+use std::collections::hash_map::Entry;
+
 use bevy::math::Vec3;
 use p2_assets::{ModelPolygon, poly_flags};
 use p2_bevy_assets::to_bevy;
@@ -48,16 +50,14 @@ pub fn chart_polygons(polygons: &[&ModelPolygon]) -> (Vec<ShadowSurface>, Vec<Op
             if polygon.poly_flags & poly_flags::UNLIT != 0 {
                 return None;
             }
-            let id = match by_surface.get(&polygon.surface) {
-                Some(&id) => id,
-                None => {
+            let id = match by_surface.entry(polygon.surface) {
+                Entry::Occupied(known) => *known.get(),
+                Entry::Vacant(slot) => {
                     let normal = Vec3::from(to_bevy(polygon.normal)).try_normalize()?;
                     let (u, v) = normal.any_orthonormal_pair();
                     let depth = Vec3::from(to_bevy(*polygon.positions.first()?)).dot(normal);
                     charts.push(Chart { normal, u, v, depth, low: [f32::MAX; 2], high: [f32::MIN; 2], sides: Sides::One });
-                    let id = (charts.len() - 1) as u32;
-                    by_surface.insert(polygon.surface, id);
-                    id
+                    *slot.insert((charts.len() - 1) as u32)
                 }
             };
             let chart = &mut charts[id as usize];

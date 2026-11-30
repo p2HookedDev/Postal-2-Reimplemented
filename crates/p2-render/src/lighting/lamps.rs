@@ -315,7 +315,7 @@ impl<K: PartialEq, T> Prebaked<K, T> {
 #[derive(Default)]
 pub struct LightBakes {
     lamps: Prebaked<u32, LampJobResult>,
-    pub(crate) probes: crate::lighting::probes::ProbePrebake,
+    pub(crate) probes: Prebaked<i32, Option<crate::lighting::probes::ProbeBake>>,
 }
 
 pub fn bakes_at_load() -> bool {
@@ -362,7 +362,7 @@ pub(crate) fn bake_for_load(environment: &LightEnvironment, collision: &StaticCo
             (baked, LoadBake::Baked { lamps: lamp_time, probes: probe_time })
         }
     };
-    let probes = baked.probes.map_or_else(crate::lighting::probes::ProbePrebake::default, |(columns, bake)| Prebaked::new(columns, bake));
+    let probes = baked.probes.map_or_else(Prebaked::default, |(columns, bake)| Prebaked::new(columns, bake));
     Some((Arc::new(LightBakes { lamps: Prebaked::new(side, baked.lamps), probes }), how))
 }
 
@@ -422,7 +422,7 @@ fn follow_lamps(
         for entity in &lamps {
             commands.entity(entity).despawn();
         }
-        if let (Some(environment), Some(collision), Some(shown)) = (environment.clone(), collision, shown.as_deref()) {
+        if let (Some(environment), Some(collision), Some(shown)) = (environment.clone(), collision.clone(), shown.as_deref()) {
             let (origin, surfaces) = (shown.origin, shown.shadow_surfaces.clone());
             job.ready = shown.light_bakes.as_ref().and_then(|bakes| bakes.lamps.take(&side));
             if job.ready.is_none() {
@@ -440,7 +440,7 @@ fn follow_lamps(
     }
     let (Some(environment), Some(shown), Some(model)) = (environment, shown.as_deref(), level.as_ref().and_then(|level| level.model())) else { return };
     let Some(LampJobResult { lights, zones_reach: map, bake, book: texels, listed, visibility: plan, patches }) = job.ready.take().or_else(|| job.task.take().map(block_on)) else { return };
-    if let Some(collision) = level.as_ref().and_then(|level| level.0.clone()).filter(|_| !patches.is_empty()) {
+    if let Some(collision) = collision.filter(|_| !patches.is_empty()) {
         let surfaces = shown.shadow_surfaces.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let solid = {
@@ -505,15 +505,15 @@ pub(crate) enum MaterialSlot {
 }
 
 impl MaterialSlot {
-    fn of(self, material: &StandardMaterial) -> &Option<Handle<Image>> {
+    fn of(self, material: &StandardMaterial) -> Option<&Handle<Image>> {
         match self {
-            Self::Occlusion => &material.occlusion_texture,
-            Self::MetallicRoughness => &material.metallic_roughness_texture,
-            Self::Anisotropy => &material.anisotropy_texture,
-            Self::DepthMap => &material.depth_map,
-            Self::NormalMap => &material.normal_map_texture,
-            Self::Specular => &material.specular_texture,
-            Self::SpecularTint => &material.specular_tint_texture,
+            Self::Occlusion => material.occlusion_texture.as_ref(),
+            Self::MetallicRoughness => material.metallic_roughness_texture.as_ref(),
+            Self::Anisotropy => material.anisotropy_texture.as_ref(),
+            Self::DepthMap => material.depth_map.as_ref(),
+            Self::NormalMap => material.normal_map_texture.as_ref(),
+            Self::Specular => material.specular_texture.as_ref(),
+            Self::SpecularTint => material.specular_tint_texture.as_ref(),
         }
     }
 
@@ -540,7 +540,7 @@ impl MaterialAtlas for LampAtlas {
     const SLOT: MaterialSlot = MaterialSlot::Occlusion;
 
     fn wanted(&self) -> Option<Handle<Image>> {
-        self.bake.as_ref().and(self.image.clone())
+        self.bake.as_ref().and_then(|_| self.image.clone())
     }
 }
 
@@ -583,7 +583,7 @@ fn follow_atlas_binding<A: MaterialAtlas, E: MaterialExtension>(
     }
     *known = materials.len();
     let wanted = atlas.wanted();
-    let stale: Vec<_> = materials.iter().filter(|(_, material)| *A::SLOT.of(&material.base) != wanted).map(|(id, _)| id).collect();
+    let stale: Vec<_> = materials.iter().filter(|(_, material)| A::SLOT.of(&material.base) != wanted.as_ref()).map(|(id, _)| id).collect();
     for id in stale {
         if let Some(mut material) = materials.get_mut(id) {
             A::SLOT.of_mut(&mut material.base).clone_from(&wanted);
@@ -668,14 +668,16 @@ fn pick_faces(
             }));
         }
     }
-    let in_sight = lamps.iter().filter(|(_, _, shown, _)| shown.get()).filter_map(|(at, placed, _, _)| {
-        Some(FaceLamp { number: placed.number, at: at.translation, spot: placed.spot, reach: placed.reach, plain_face: bake.plain_face(placed.number as usize, unit)?, ahead: None })
+    let picked = lamps.iter().filter_map(|(at, placed, shown, zone)| {
+        let ahead = if shown.get() {
+            None
+        } else {
+            let &(_, portal) = doors.iter().filter(|(other, _)| zone.zones.contains(other)).min_by(|a, b| a.1.distance_squared(at.translation).total_cmp(&b.1.distance_squared(at.translation)))?;
+            Some(portal)
+        };
+        Some(FaceLamp { number: placed.number, at: at.translation, spot: placed.spot, reach: placed.reach, plain_face: bake.plain_face(placed.number as usize, unit)?, ahead })
     });
-    let ahead = lamps.iter().filter(|(_, _, shown, _)| !shown.get()).filter_map(|(at, placed, _, zone)| {
-        let &(_, portal) = doors.iter().filter(|(other, _)| zone.zones.contains(other)).min_by(|a, b| a.1.distance_squared(at.translation).total_cmp(&b.1.distance_squared(at.translation)))?;
-        Some(FaceLamp { number: placed.number, at: at.translation, spot: placed.spot, reach: placed.reach, plain_face: bake.plain_face(placed.number as usize, unit)?, ahead: Some(portal) })
-    });
-    faces.pick(&eye, in_sight.chain(ahead), quality.texels_a_pick);
+    faces.pick(&eye, picked, quality.texels_a_pick);
     let slots = faces.slots();
     if atlas.faces != slots {
         atlas.faces = slots;
@@ -702,9 +704,9 @@ impl Plugin for LampsPlugin {
             return;
         }
         add_shaders(app, [
-            "lamp_atlas.wesl",
-            "mover_caster.wesl",
-            "lamp_visibility.wesl",
+            atlas::FILE,
+            mover_pass::FILE,
+            visibility::FILE,
         ]);
         decal_bins::build(app);
         shadow_mask::build(app);

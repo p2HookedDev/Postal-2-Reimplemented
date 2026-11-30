@@ -175,9 +175,7 @@ fn draw_coronas(
         let size = look.size * factor;
         let faced = Transform { translation, rotation: facing, scale: Vec3::new(size * look.draw_scale3d[0], size * look.draw_scale3d[1], 1.0) };
         let color = corona_color(look.hue, look.saturation, bright).map(|c| c * scale);
-        if *transform != faced {
-            *transform = faced;
-        }
+        transform.set_if_neq(faced);
         if drawn.0 != color {
             colors.0.set(tag.value, color_record(color));
             drawn.0 = color;

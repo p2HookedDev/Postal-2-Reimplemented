@@ -27,7 +27,9 @@ use crate::gpu::shaders::{add_shaders};
 use crate::gpu::stage_encoder::{BeforeMain, BeforeMainPasses, StageEncoder};
 use crate::world::world_pass::WorldCamera;
 
-const BINS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("decal_bins.wesl");
+const FILE: &str = "decal_bins.wesl";
+const BINS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
+const LABEL: &str = "decal bins";
 /// Constants here mirror `decal_bins.wesl` and `projector.wesl`.
 const HEAD_TEXELS: u32 = 4;
 const LIST_TEXELS: u32 = 16;
@@ -44,7 +46,7 @@ struct BinPipeline {
 }
 
 pub(super) fn build(app: &mut App) {
-    add_shaders(app, ["decal_bins.wesl"]);
+    add_shaders(app, [FILE]);
     let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
     render
         .add_systems(RenderStartup, init_bin_pipeline)
@@ -55,7 +57,7 @@ pub(super) fn build(app: &mut App) {
 
 fn init_bin_pipeline(mut commands: Commands, device: Res<RenderDevice>) {
     let layout = BindGroupLayoutDescriptor::new(
-        "decal bins",
+        LABEL,
         &BindGroupLayoutEntries::sequential(
             ShaderStages::COMPUTE,
             (
@@ -67,7 +69,7 @@ fn init_bin_pipeline(mut commands: Commands, device: Res<RenderDevice>) {
             ),
         ),
     );
-    let params = device.create_buffer(&BufferDescriptor { label: Some("decal bins"), size: 32, usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST, mapped_at_creation: false });
+    let params = device.create_buffer(&BufferDescriptor { label: Some(LABEL), size: 32, usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST, mapped_at_creation: false });
     commands.insert_resource(BinPipeline { layout, pipeline: None, params });
 }
 
@@ -75,7 +77,7 @@ fn queue_bin_pipeline(cache: Res<PipelineCache>, mut pipeline: ResMut<BinPipelin
     if pipeline.pipeline.is_none() {
         let layout = pipeline.layout.clone();
         pipeline.pipeline = Some(cache.queue_compute_pipeline(ComputePipelineDescriptor {
-            label: Some("decal bins".into()),
+            label: Some(LABEL.into()),
             layout: vec![layout],
             shader: BINS_SHADER,
             entry_point: Some("bin".into()),
@@ -134,11 +136,11 @@ fn bin_decals(
     let (side, across, down) = tile_grid(prepass.size.width, prepass.size.height);
     let lists = row * BOOK_WIDTH as u32 + HEAD_TEXELS;
     let params = [across, down, side, count as u32, lists, 0, 0, 0];
-    queue.write_buffer(&pipeline.params, 0, &params.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<u8>>());
+    queue.write_buffer(&pipeline.params, 0, bytemuck::cast_slice(&params));
     let key = (depth_texture, uniforms, decal_buffer.id(), book.texture_view.id());
     if group.as_ref().is_none_or(|(held, _)| *held != key) {
         let made = ctx.render_device().create_bind_group(
-            "decal bins",
+            LABEL,
             &cache.get_bind_group_layout(&pipeline.layout),
             &BindGroupEntries::sequential((depth, uniform, decal_buffer.as_entire_binding(), &book.texture_view, pipeline.params.as_entire_binding())),
         );
@@ -150,7 +152,7 @@ fn bin_decals(
     let encoder = stage.encoder(ctx.render_device());
     let span = diagnostics.time_span(encoder, "decal_bins");
     {
-        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some("decal bins"), timestamp_writes: None });
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some(LABEL), timestamp_writes: None });
         pass.set_pipeline(compute);
         pass.set_bind_group(0, bind_group, &[offset.offset]);
         pass.dispatch_workgroups(across, down, 1);

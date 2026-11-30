@@ -241,18 +241,14 @@ fn lamp_reach(lamp: &Lit) -> f32 {
     lamp.range.abs() * 1.001 + 1.0
 }
 
-fn bits<const N: usize>(floats: [f32; N]) -> [u32; N] {
-    floats.map(f32::to_bits)
-}
-
 fn tile_key(tile: &MoverTile) -> (u32, u32, u32, u32, u32, Drawn, [u32; 10]) {
     let MoverTile { mover, lamp, lamp_at, lamp_radius, axis, tan_half, near, x, y, size, fade, drawn } = *tile;
-    (mover, lamp, x, y, size, drawn, bits([lamp_at.x, lamp_at.y, lamp_at.z, lamp_radius, axis.x, axis.y, axis.z, tan_half, near, fade]))
+    (mover, lamp, x, y, size, drawn, [lamp_at.x, lamp_at.y, lamp_at.z, lamp_radius, axis.x, axis.y, axis.z, tan_half, near, fade].map(f32::to_bits))
 }
 
 fn caster_key(caster: &MoverCaster) -> (AssetId<Mesh>, [u32; 16], Option<Range<u32>>, u32) {
     let MoverCaster { mesh, world_from_mesh, joints, mover } = caster;
-    (*mesh, bits(world_from_mesh.to_cols_array()), joints.clone(), *mover)
+    (*mesh, world_from_mesh.to_cols_array().map(f32::to_bits), joints.clone(), *mover)
 }
 
 fn take_if_new<T>(held: &mut Vec<T>, next: &mut Vec<T>, same: impl Fn(&T, &T) -> bool) -> bool {
@@ -474,7 +470,7 @@ impl PickState {
             let middle = bounds.sphere().0;
             let mover = self.movers.entry(root).or_default();
             mover.near = true;
-            let scored_for = Some((bits(middle.to_array()), self.lamps_made));
+            let scored_for = Some((middle.to_array().map(f32::to_bits), self.lamps_made));
             if mover.scored_for != scored_for {
                 mover.scored_for = scored_for;
                 mover.scored.clear();
@@ -765,7 +761,7 @@ pub(super) fn pick_mover_tiles(
         tile_grid_rows(eye.at, &next.tiles, &mut held.tile_grid, &mut state.grid_made_from),
         take_if_new(&mut held.tiles, &mut next.tiles, |a, b| tile_key(a) == tile_key(b)),
         take_if_new(&mut held.casters, &mut next.casters, |a, b| caster_key(a) == caster_key(b)),
-        take_if_new(&mut held.joints, &mut next.joints, |a, b| bits(a.to_cols_array()) == bits(b.to_cols_array())),
+        take_if_new(&mut held.joints, &mut next.joints, |a, b| a.to_cols_array().map(f32::to_bits) == b.to_cols_array().map(f32::to_bits)),
     ];
     if changed.into_iter().any(|changed| changed) {
         out.set_changed();

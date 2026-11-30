@@ -46,7 +46,7 @@ pub(super) fn sun_share(level: &StaticCollision, eye: Vector, way: Vector) -> f3
 
 fn reaches_lamp(level: &StaticCollision, eye: Vector, lamp: Vector) -> bool {
     let to_lamp = lamp - eye;
-    let distance = to_lamp.dot(to_lamp).sqrt();
+    let distance = to_lamp.size();
     distance <= LAMP_CLEARANCE || level.first_hit(eye, eye + to_lamp * (1.0 - LAMP_CLEARANCE / distance)).is_none()
 }
 
@@ -58,7 +58,7 @@ fn nearest_lamps<'a>(environment: &'a LightEnvironment, level: &StaticCollision,
         .filter(|light| is_lamp(light))
         .filter_map(|light| {
             let to_light = light.location - eye;
-            let toward = to_light / to_light.dot(to_light).sqrt().max(1.0);
+            let toward = to_light / to_light.size().max(1.0);
             let strength = light.sample_intensity(eye, toward) * light.color(brightness).iter().sum::<f32>();
             (strength > 0.0).then_some((strength, light))
         })
@@ -91,7 +91,7 @@ pub(crate) fn weapon_reach(level: &StaticCollision, eye: Vector, points: &[Vecto
     let mut past = 0.0f32;
     for &end in points {
         let to_end = end - eye;
-        let span = to_end.dot(to_end).sqrt();
+        let span = to_end.size();
         if let Some(hit) = level.first_hit(eye, end) {
             free = free.min((hit.time * span - WALL_MARGIN).max(0.0));
             past = past.max(span * (1.0 - hit.time));

@@ -13,7 +13,7 @@ pub(super) const FINEST_TEXEL: f32 = 0.75;
 
 const FACE_REACH: f32 = 0.955_316_6;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct FaceSlot {
     pub(super) lamp: u32,
     pub(super) face: u8,
@@ -224,6 +224,10 @@ impl FaceBook {
         }
     }
 
+    fn square_for(&mut self, want: Want, by: Sight, waiting: &mut std::collections::VecDeque<Want>) -> Option<FaceSlot> {
+        (want.least..=want.level).rev().find_map(|level| self.take(level, by, waiting).map(|(x, y)| FaceSlot { lamp: want.lamp, face: want.face, x, y, level: level as u8 }))
+    }
+
     pub(super) fn pick(&mut self, eye: &Eye, lamps: impl Iterator<Item = FaceLamp>, budget: u32) {
         self.picks += 1;
         let top = self.region.top;
@@ -260,10 +264,8 @@ impl FaceBook {
             if spent + side * side > budget {
                 break;
             }
-            let Some((level, (x, y))) = (want.least..=want.level).rev().find_map(|level| Some((level, self.take(level, Sight::Seen, &mut waiting)?))) else { continue };
-            let side = DETAIL_UNIT << level;
-            spent += side * side;
-            let slot = FaceSlot { lamp: want.lamp, face: want.face, x, y, level: level as u8 };
+            let Some(slot) = self.square_for(want, Sight::Seen, &mut waiting) else { continue };
+            spent += slot.side() * slot.side();
             match self.held_mut(want.lamp, want.face) {
                 Some(held) => {
                     let smaller = std::mem::replace(&mut held.slot, slot);
@@ -294,11 +296,9 @@ impl FaceBook {
                 if spent + side * side > budget {
                     break;
                 }
-                let Some((level, (x, y))) = (want.least..=want.level).rev().find_map(|level| Some((level, self.take(level, Sight::Ahead, &mut waiting)?))) else { continue };
-                let side = DETAIL_UNIT << level;
-                spent += side * side;
+                let Some(slot) = self.square_for(want, Sight::Ahead, &mut waiting) else { continue };
+                spent += slot.side() * slot.side();
                 given += 1;
-                let slot = FaceSlot { lamp: want.lamp, face: want.face, x, y, level: level as u8 };
                 self.hold(Held { slot, wanted_at: picks, level: want.level, least: want.least, sight: Sight::Ahead });
             }
         }

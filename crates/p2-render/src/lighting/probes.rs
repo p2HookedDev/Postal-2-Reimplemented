@@ -52,8 +52,6 @@ pub(crate) struct ProbeJob {
     ready: Option<Option<ProbeBake>>,
 }
 
-pub(crate) type ProbePrebake = crate::lighting::lamps::Prebaked<i32, Option<ProbeBake>>;
-
 pub(crate) fn prebake(environment: &LightEnvironment, collision: &StaticCollision, world: &WorldTriangles, origin: Vec3, level: u8) -> Option<(i32, Option<ProbeBake>)> {
     probe_grid(level).map(|grid| (grid.columns, bake_map(environment, collision, world, origin, grid)))
 }

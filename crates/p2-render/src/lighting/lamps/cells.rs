@@ -65,30 +65,30 @@ impl PatchBox {
     }
 }
 
-struct Buckets {
+struct Buckets<T> {
     starts: Vec<u32>,
-    items: Vec<u32>,
+    items: Vec<T>,
 }
 
-impl Buckets {
-    fn of_pairs(buckets: usize, pairs: &[(u32, u32)]) -> Self {
+impl<T: Copy + Default> Buckets<T> {
+    fn of_pairs(buckets: usize, pairs: impl Iterator<Item = (u32, T)> + Clone) -> Self {
         let mut starts = vec![0u32; buckets + 1];
-        for &(bucket, _) in pairs {
+        for (bucket, _) in pairs.clone() {
             starts[bucket as usize + 1] += 1;
         }
         for bucket in 0..buckets {
             starts[bucket + 1] += starts[bucket];
         }
         let mut filled = starts.clone();
-        let mut items = vec![0u32; pairs.len()];
-        for &(bucket, item) in pairs {
+        let mut items = vec![T::default(); starts[buckets] as usize];
+        for (bucket, item) in pairs {
             items[filled[bucket as usize] as usize] = item;
             filled[bucket as usize] += 1;
         }
         Self { starts, items }
     }
 
-    fn of(&self, bucket: usize) -> &[u32] {
+    fn of(&self, bucket: usize) -> &[T] {
         &self.items[self.starts[bucket] as usize..self.starts[bucket + 1] as usize]
     }
 }
@@ -309,10 +309,11 @@ fn cell_box(corner: [f32; 3], side: f32) -> ([f32; 3], [f32; 3]) {
 
 fn box_reach(lamp: &CellLamp, cube: Option<&Cube>, low: [f32; 3], high: [f32; 3]) -> Reach {
     let nearest = |grown: f32| (0..3).map(|axis| (low[axis] - grown).max(-high[axis] - grown).max(0.0)).map(|gap| gap * gap).sum::<f32>().sqrt();
-    if nearest(0.0) >= lamp.radius {
+    let gap = nearest(0.0);
+    if gap >= lamp.radius {
         return Reach::Out;
     }
-    let light = lamp.most_light(low, high, nearest(0.0));
+    let light = lamp.most_light(low, high, gap);
     if light < DIM_SLACK * LAMP_SMALLEST {
         return Reach::Dark;
     }
@@ -326,7 +327,7 @@ fn box_reach(lamp: &CellLamp, cube: Option<&Cube>, low: [f32; 3], high: [f32; 3]
     if lights { Reach::Lit(light) } else { Reach::Dark }
 }
 
-fn lit_cells(grid: &LampCells, buckets: &Buckets, patches: &[PatchBox], lamp: &CellLamp, vertices: &[[f32; 3]]) -> (Vec<(u32, f32)>, u64, [f32; 6], Vec<u32>) {
+fn lit_cells(grid: &LampCells, buckets: &Buckets<u32>, patches: &[PatchBox], lamp: &CellLamp, vertices: &[[f32; 3]]) -> (Vec<(u32, f32)>, u64, [f32; 6], Vec<u32>) {
     let cube = lamp.face.map(|face| Cube::drawn(face as usize, lamp, vertices));
     let blocks = |axis: usize| {
         let cell = |at: f32| (((at - grid.origin[axis]) / grid.cell).floor().max(0.0) as u32).min(grid.dims[axis] - 1);
@@ -372,7 +373,7 @@ fn lit_cells(grid: &LampCells, buckets: &Buckets, patches: &[PatchBox], lamp: &C
     (lit, in_reach, cube.as_ref().map_or([1.0; 6], Cube::reach).map(|share| share * lamp.radius), near)
 }
 
-fn patch_buckets(grid: &LampCells, patches: &[PatchBox]) -> Buckets {
+fn patch_buckets(grid: &LampCells, patches: &[PatchBox]) -> Buckets<u32> {
     let mut pairs = Vec::new();
     'patches: for (index, patch) in patches.iter().enumerate() {
         let mut span = [(0, 0); 3];
@@ -392,7 +393,7 @@ fn patch_buckets(grid: &LampCells, patches: &[PatchBox]) -> Buckets {
             }
         }
     }
-    Buckets::of_pairs(grid.dims.iter().product::<u32>() as usize, &pairs)
+    Buckets::of_pairs(grid.dims.iter().product::<u32>() as usize, pairs.iter().copied())
 }
 
 pub(super) fn lamp_cells(vertices: &[[f32; 3]], lamps: &[CellLamp], patches: &[PatchBox], smallest_cell: f32) -> LampCells {
@@ -402,31 +403,17 @@ pub(super) fn lamp_cells(vertices: &[[f32; 3]], lamps: &[CellLamp], patches: &[P
     let mut grid = grid(lamps, smallest_cell);
     let buckets = patch_buckets(&grid, patches);
     let lit = super::on_threads(lamps.len(), |lamp| lit_cells(&grid, &buckets, patches, &lamps[lamp], vertices));
-    let cells = grid.dims.iter().product::<u32>() as usize;
-    let mut starts = vec![0u32; cells + 1];
-    for &(cell, _) in lit.iter().flat_map(|(cells, ..)| cells) {
-        starts[cell as usize + 1] += 1;
-    }
-    for cell in 0..cells {
-        starts[cell + 1] += starts[cell];
-    }
-    let mut filled = starts.clone();
-    let mut listed = vec![(0u32, 0.0f32); starts[cells] as usize];
-    for (lamp, (cells, ..)) in lit.iter().enumerate() {
-        for &(cell, light) in cells {
-            listed[filled[cell as usize] as usize] = (lamp as u32, light);
-            filled[cell as usize] += 1;
-        }
-    }
-    for cell in 0..cells {
-        listed[starts[cell] as usize..starts[cell + 1] as usize].sort_by(|a, b| b.1.total_cmp(&a.1));
+    let listed = lit.iter().enumerate().flat_map(|(lamp, (cells, ..))| cells.iter().map(move |&(cell, light)| (cell, (lamp as u32, light))));
+    let Buckets { starts, mut items } = Buckets::of_pairs(grid.dims.iter().product::<u32>() as usize, listed);
+    for cell in starts.windows(2) {
+        items[cell[0] as usize..cell[1] as usize].sort_by(|a, b| b.1.total_cmp(&a.1));
     }
     grid.in_reach = lit.iter().map(|(_, in_reach, ..)| in_reach).sum();
     grid.reach = lit.iter().map(|&(_, _, reach, _)| reach).collect();
     grid.starts = starts;
-    grid.lamps = listed.into_iter().map(|(lamp, _)| lamp).collect();
-    let pairs: Vec<(u32, u32)> = lit.iter().enumerate().flat_map(|(lamp, (.., lit_patches))| lit_patches.iter().map(move |&patch| (patch, lamp as u32))).collect();
-    let Buckets { starts, items } = Buckets::of_pairs(patches.len(), &pairs);
+    grid.lamps = items.into_iter().map(|(lamp, _)| lamp).collect();
+    let pairs = lit.iter().enumerate().flat_map(|(lamp, (.., lit_patches))| lit_patches.iter().map(move |&patch| (patch, lamp as u32)));
+    let Buckets { starts, items } = Buckets::of_pairs(patches.len(), pairs);
     grid.patch_starts = starts;
     grid.patch_lamps = items;
     grid

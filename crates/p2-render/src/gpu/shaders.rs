@@ -50,6 +50,7 @@ pub(crate) fn add_shaders<'a>(app: &mut App, names: impl IntoIterator<Item = &'a
 
 const PROJECTOR_FILE: &str = "projector.wesl";
 const SKY_VERTEX_FILE: &str = "sky_vertex.wesl";
+pub(crate) const GLOW_VERTEX_FILE: &str = "glow_vertex.wesl";
 const PROJECTOR_SHADER: Handle<Shader> = shader_handle(PROJECTOR_FILE);
 const SKY_VERTEX_SHADER: Handle<Shader> = shader_handle(SKY_VERTEX_FILE);
 
@@ -85,7 +86,7 @@ impl Plugin for ShaderLibraryPlugin {
             "sky_view.wesl",
             SKY_VERTEX_FILE,
             "mesh_vertex.wesl",
-            "glow_vertex.wesl",
+            GLOW_VERTEX_FILE,
             "glow.wesl",
             "liquid_look.wesl",
         ]);

@@ -14,7 +14,7 @@ use bevy::render::camera::ExtractedCamera;
 use bevy::render::extract_component::ExtractComponent;
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferId, CachedRenderPipelineId,
-    ColorTargetState, ColorWrites, FragmentState, PipelineCache, RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline,
+    ColorTargetState, ColorWrites, PipelineCache, RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline,
     SpecializedRenderPipelines, TextureFormat, TextureId, TextureSampleType, TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
@@ -34,13 +34,16 @@ use crate::gpu::stage_encoder::{AfterOpaque, StageEncoder};
 use crate::lighting::lamps::{Lamp, Placed, lamp_falloff};
 use crate::modern::linear_light;
 use crate::gpu::screen_pass::{
-    HalfThenFull, PassUniformOffset, PassUniforms, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, half_texture, prepare_pass_uniforms,
-    tag_pass_views,
+    HalfThenFull, PassUniformOffset, PassUniforms, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, half_texture, modern_level,
+    prepare_pass_uniforms, screen_pipeline, tag_pass_views,
 };
 use crate::gpu::shaders::{add_libraries, add_shaders};
 use crate::world::view::ShownScene;
 
-const LAMP_FOG_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("lamp_fog.wesl");
+const FILE: &str = "lamp_fog.wesl";
+const LAMP_FOG_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
+const LABEL: &str = "lamp_fog";
+const MARCH_LABEL: &str = "lamp_fog_march";
 const FOG_LAMPS: usize = 4;
 const STEPS: f32 = 16.0;
 const VIEW_REACH: f32 = 4096.0;
@@ -61,7 +64,7 @@ impl Plugin for LampFogPlugin {
             return;
         }
         add_libraries(app);
-        add_shaders(app, ["lamp_fog.wesl"]);
+        add_shaders(app, [FILE]);
         add_view_pass::<LampFog>(app);
         app.add_systems(PostUpdate, follow_lamp_fog_settings.after(TransformSystems::Propagate).after(CameraUpdateSystems).after(tag_pass_views));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -144,7 +147,7 @@ fn follow_lamp_fog_settings(
     lamps: Query<(&Transform, &Placed, &InheritedVisibility), With<Lamp>>,
     views: Query<(Entity, &Camera, &GlobalTransform, Has<PassView>, Option<&LampFog>), With<SceneView>>,
 ) {
-    let level = settings.as_ref().map_or(0, |settings| settings.modern_level(MODERN_VOLUMETRIC_FOG));
+    let level = modern_level(settings.as_deref(), MODERN_VOLUMETRIC_FOG);
     let (shown, collision) = scene;
     let model = collision.as_ref().and_then(|collision| collision.model());
     let sources: Vec<FogSource> = if level > 0 {
@@ -214,14 +217,14 @@ pub struct LampFogTexture(CachedTexture);
 
 fn init_lamp_fog_pipeline(mut commands: Commands, fullscreen: Res<FullscreenShader>) {
     let march = BindGroupLayoutDescriptor::new(
-        "lamp_fog_march",
+        MARCH_LABEL,
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
             (binding_types::texture_2d(TextureSampleType::Depth), binding_types::uniform_buffer::<LampFog>(true)),
         ),
     );
     let composite = BindGroupLayoutDescriptor::new(
-        "lamp_fog",
+        LABEL,
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
             (
@@ -242,13 +245,7 @@ impl SpecializedRenderPipeline for LampFogPipeline {
             FogStage::March => (&self.march, "march", ColorTargetState { format: MARCH_FORMAT, blend: None, write_mask: ColorWrites::ALL }),
             FogStage::Composite(format) => (&self.composite, "composite", ColorTargetState { format, blend: Some(ADD), write_mask: ColorWrites::COLOR }),
         };
-        RenderPipelineDescriptor {
-            label: Some(entry.into()),
-            layout: vec![layout.clone()],
-            vertex: self.fullscreen.to_vertex_state(),
-            fragment: Some(FragmentState { shader: LAMP_FOG_SHADER, entry_point: Some(entry.into()), targets: vec![Some(target)], ..Default::default() }),
-            ..Default::default()
-        }
+        screen_pipeline(entry, layout, &self.fullscreen, LAMP_FOG_SHADER, Some(entry), target)
     }
 }
 
@@ -269,7 +266,7 @@ fn prepare_pipelines(
 fn prepare_textures(mut commands: Commands, mut cache: ResMut<TextureCache>, render_device: Res<RenderDevice>, views: Query<(Entity, &ExtractedView), With<LampFog>>) {
     for (entity, view) in &views {
         let size = UVec2::new(view.viewport.z.div_ceil(2).max(1), view.viewport.w.div_ceil(2).max(1));
-        let texture = half_texture(&mut cache, &render_device, "lamp_fog_march", MARCH_FORMAT, size);
+        let texture = half_texture(&mut cache, &render_device, MARCH_LABEL, MARCH_FORMAT, size);
         commands.entity(entity).insert(LampFogTexture(texture));
     }
 }
@@ -299,21 +296,21 @@ fn draw_fog(
         return;
     };
     let march_group = march_groups.get_or_make(entity, (depth_texture, fogs), || {
-        ctx.render_device().create_bind_group("lamp_fog_march", &pipeline_cache.get_bind_group_layout(&pipeline.march), &BindGroupEntries::sequential((depth, uniform)))
+        ctx.render_device().create_bind_group(MARCH_LABEL, &pipeline_cache.get_bind_group_layout(&pipeline.march), &BindGroupEntries::sequential((depth, uniform)))
     });
     let composite_group = composite_groups.get_or_make(entity, (depth_texture, fogs, marched.0.default_view.id()), || {
         ctx.render_device().create_bind_group(
-            "lamp_fog",
+            LABEL,
             &pipeline_cache.get_bind_group_layout(&pipeline.composite),
             &BindGroupEntries::sequential((depth, uniform_again, &marched.0.default_view)),
         )
     });
     HalfThenFull {
-        span: "lamp_fog",
+        span: LABEL,
         half: &marched.0.default_view,
-        march: ScreenStep { label: "lamp_fog_march", pipeline: march, bind_group: march_group },
+        march: ScreenStep { label: MARCH_LABEL, pipeline: march, bind_group: march_group },
         march_blend_constant: None,
-        composite: ScreenStep { label: "lamp_fog", pipeline: composite, bind_group: composite_group },
+        composite: ScreenStep { label: LABEL, pipeline: composite, bind_group: composite_group },
         offset: offset.0,
     }
     .draw(&ctx, stage.encoder(ctx.render_device()), target, camera);

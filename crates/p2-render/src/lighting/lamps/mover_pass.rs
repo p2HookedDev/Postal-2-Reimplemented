@@ -13,7 +13,7 @@ use bevy::render::render_resource::binding_types::storage_buffer_read_only_sized
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer,
     BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, CommandEncoder, FragmentState, IndexFormat, LoadOp,
-    MultisampleState, Operations, PipelineCache, PrimitiveState, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor,
+    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor,
     ShaderStages, StoreOp, TextureFormat, VertexState,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
@@ -28,7 +28,8 @@ use super::cells::{HEADER_TEXELS, RECORD_TEXELS, TILE_GRID_FROM_END, TILES_FROM_
 use super::faces::DETAIL_UNIT;
 use super::movers::{Drawn, MOST_MOVER_TILES, MoverCaster, MoverTile, MoverTiles};
 
-pub(super) const MOVER_CASTER_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("mover_caster.wesl");
+pub(super) const FILE: &str = "mover_caster.wesl";
+const MOVER_CASTER_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 
 const CASTER_SIZE: u64 = 144;
 const JOINT_SIZE: u64 = 64;
@@ -153,9 +154,6 @@ pub(super) fn pipeline(
             targets: vec![Some(ColorTargetState { format: TextureFormat::R16Float, blend, write_mask: ColorWrites::ALL })],
             ..Default::default()
         }),
-        primitive: PrimitiveState::default(),
-        depth_stencil: None,
-        multisample: MultisampleState::default(),
         ..Default::default()
     })
 }

@@ -11,7 +11,7 @@ use bevy::render::camera::ExtractedCamera;
 use bevy::render::extract_component::ExtractComponent;
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferId, CachedRenderPipelineId,
-    ColorTargetState, ColorWrites, FragmentState, PipelineCache, RenderPipelineDescriptor, ShaderStages, SpecializedRenderPipeline, SpecializedRenderPipelines,
+    ColorTargetState, ColorWrites, PipelineCache, RenderPipelineDescriptor, ShaderStages, SpecializedRenderPipeline, SpecializedRenderPipelines,
     TextureFormat, TextureId, TextureSampleType, TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
@@ -24,10 +24,13 @@ use crate::world::components::SceneView;
 use p2_host::settings::{MODERN_BOUNCE_LIGHT, Settings};
 use crate::MainPassExtraSystems;
 use crate::gpu::stage_encoder::{AfterOpaque, StageEncoder};
-use crate::gpu::screen_pass::{HalfThenFull, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, half_texture, half_viewport, tag_pass_views};
+use crate::gpu::screen_pass::{HalfThenFull, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, half_texture, half_viewport, screen_pipeline, tag_pass_views};
 use crate::gpu::shaders::{add_libraries, add_shaders};
 
-const BOUNCE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("bounce.wesl");
+const FILE: &str = "bounce.wesl";
+const LABEL: &str = "bounce light";
+const GATHER_LABEL: &str = "bounce light gather";
+const BOUNCE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 const GATHERED_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const STRENGTH_PER_LEVEL: f32 = 0.05;
 
@@ -50,7 +53,7 @@ impl Plugin for BounceLightPlugin {
             return;
         }
         add_libraries(app);
-        add_shaders(app, ["bounce.wesl"]);
+        add_shaders(app, [FILE]);
         add_view_pass::<BounceLight>(app);
         app.add_systems(PostUpdate, follow_bounce_settings.after(tag_pass_views));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -95,7 +98,7 @@ pub struct BounceView {
 
 fn init_bounce_pipeline(mut commands: Commands, fullscreen: Res<FullscreenShader>) {
     let layout = BindGroupLayoutDescriptor::new(
-        "bounce light",
+        LABEL,
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
             (
@@ -117,18 +120,7 @@ impl SpecializedRenderPipeline for BouncePipeline {
             None => ("gather", GATHERED_FORMAT, SCALED),
             Some(format) => ("composite", format, ADD_BY_FRAME),
         };
-        RenderPipelineDescriptor {
-            label: Some("bounce light".into()),
-            layout: vec![self.layout.clone()],
-            vertex: self.fullscreen.to_vertex_state(),
-            fragment: Some(FragmentState {
-                shader: BOUNCE_SHADER,
-                entry_point: Some(entry.into()),
-                targets: vec![Some(ColorTargetState { format, blend: Some(blend), write_mask: ColorWrites::ALL })],
-                ..Default::default()
-            }),
-            ..Default::default()
-        }
+        screen_pipeline(LABEL, &self.layout, &self.fullscreen, BOUNCE_SHADER, Some(entry), ColorTargetState { format, blend: Some(blend), write_mask: ColorWrites::ALL })
     }
 }
 
@@ -145,7 +137,7 @@ fn prepare_bounce_views(
         let Some(size) = half_viewport(view) else {
             continue;
         };
-        let gathered = half_texture(&mut texture_cache, &render_device, "bounce light", GATHERED_FORMAT, size);
+        let gathered = half_texture(&mut texture_cache, &render_device, LABEL, GATHERED_FORMAT, size);
         let gather = pipelines.specialize(&pipeline_cache, &pipeline, None);
         let composite = pipelines.specialize(&pipeline_cache, &pipeline, Some(view.target_format));
         commands.entity(entity).insert(BounceView { gather, composite, gathered });
@@ -180,18 +172,18 @@ fn bounce(
     let device = ctx.render_device();
     let scene = target.main_texture_view();
     let from_scene = scene_groups.get_or_make(entity, (scene.id(), depth_texture, normals.id(), uniforms), || {
-        device.create_bind_group("bounce light gather", &layout, &BindGroupEntries::sequential((scene, depth, normals, uniform.clone())))
+        device.create_bind_group(GATHER_LABEL, &layout, &BindGroupEntries::sequential((scene, depth, normals, uniform.clone())))
     });
     let gathered = &prepared.gathered.default_view;
     let from_gathered = gathered_groups.get_or_make(entity, (gathered.id(), depth_texture, normals.id(), uniforms), || {
-        device.create_bind_group("bounce light", &layout, &BindGroupEntries::sequential((gathered, depth, normals, uniform)))
+        device.create_bind_group(LABEL, &layout, &BindGroupEntries::sequential((gathered, depth, normals, uniform)))
     });
     HalfThenFull {
         span: "bounce",
         half: gathered,
-        march: ScreenStep { label: "bounce light gather", pipeline: gather, bind_group: from_scene },
+        march: ScreenStep { label: GATHER_LABEL, pipeline: gather, bind_group: from_scene },
         march_blend_constant: Some(LinearRgba::rgb(light.0, light.0, light.0)),
-        composite: ScreenStep { label: "bounce light", pipeline: composite, bind_group: from_gathered },
+        composite: ScreenStep { label: LABEL, pipeline: composite, bind_group: from_gathered },
         offset: offset.offset,
     }
     .draw(&ctx, stage.encoder(ctx.render_device()), target, camera);

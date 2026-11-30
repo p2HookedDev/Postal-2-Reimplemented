@@ -13,15 +13,20 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
+use bevy::light::ShadowFilteringMethod;
 use bevy::shader::Shader;
 
 use super::atlas::{BookRecords, PlainTilesDrawn, record_timed};
 use super::cells::PatchBox;
 use super::grid::{LAMP_TEXEL, PATCH_TEXELS, ShadowSurface, Sides};
+use super::shadow_mask::{MASK_PASS_DEF, filter_def};
 use super::{LampAtlas, LampVisibility};
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
 
-pub(super) const VISIBILITY_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("lamp_visibility.wesl");
+pub(super) const FILE: &str = "lamp_visibility.wesl";
+const VISIBILITY_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
+const LABEL: &str = "lamp visibility";
+const EMPTY_LABEL: &str = "lamp visibility empty";
 const VISIBILITY_WIDTH: u32 = 4096;
 const MOST_VISIBILITY_BYTES: u64 = 64 << 20;
 pub const BLOCK_TEXELS: u32 = PATCH_TEXELS + 2;
@@ -151,9 +156,9 @@ pub(super) struct VisibilityCache {
 }
 
 fn queue_pipeline(cache: &PipelineCache) -> VisibilityPipeline {
-    let empty = BindGroupLayoutDescriptor::new("lamp visibility empty", &[]);
+    let empty = BindGroupLayoutDescriptor::new(EMPTY_LABEL, &[]);
     let layout = BindGroupLayoutDescriptor::new(
-        "lamp visibility",
+        LABEL,
         &BindGroupLayoutEntries::with_indices(
             ShaderStages::COMPUTE,
             (
@@ -166,10 +171,10 @@ fn queue_pipeline(cache: &PipelineCache) -> VisibilityPipeline {
         ),
     );
     let id = cache.queue_compute_pipeline(ComputePipelineDescriptor {
-        label: Some("lamp visibility".into()),
+        label: Some(LABEL.into()),
         layout: vec![empty.clone(), layout.clone()],
         shader: VISIBILITY_SHADER,
-        shader_defs: vec!["LAMP_MASK_PASS".into(), "SHADOW_FILTER_METHOD_HARDWARE_2X2".into()],
+        shader_defs: vec![MASK_PASS_DEF.into(), filter_def(ShadowFilteringMethod::Hardware2x2).into()],
         entry_point: Some("cache".into()),
         ..Default::default()
     });
@@ -211,9 +216,9 @@ pub(super) fn cache_lamp_visibility(
         return;
     };
     let batch = next_batch(state.done, visibility.jobs.len());
-    let empty = device.create_bind_group("lamp visibility empty", &cache.get_bind_group_layout(&pipeline.empty), &[]);
+    let empty = device.create_bind_group(EMPTY_LABEL, &cache.get_bind_group_layout(&pipeline.empty), &[]);
     let group = device.create_bind_group(
-        "lamp visibility",
+        LABEL,
         &cache.get_bind_group_layout(&pipeline.layout),
         &BindGroupEntries::with_indices((
             (0, BufferBinding { buffer: jobs, offset: batch.start as u64 * JOB_BYTES, size: None }),
@@ -225,7 +230,7 @@ pub(super) fn cache_lamp_visibility(
     );
     let [x, y, z] = dispatch_shape(batch.len() as u32);
     record_timed(&device, &mut stage, recorder.as_deref(), |encoder| {
-        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some("lamp visibility"), timestamp_writes: None });
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some(LABEL), timestamp_writes: None });
         pass.set_pipeline(compute);
         pass.set_bind_group(0, &empty, &[]);
         pass.set_bind_group(1, &group, &[]);

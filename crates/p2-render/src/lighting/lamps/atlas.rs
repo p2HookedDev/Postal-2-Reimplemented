@@ -31,7 +31,10 @@ use super::mover_pass::{NEAREST, pipeline, view_rows};
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
 use crate::world::level_collision::{GREY_ALBEDO, MaskedCaster, StaticCollision};
 
-pub(super) const ATLAS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("lamp_atlas.wesl");
+pub(super) const FILE: &str = "lamp_atlas.wesl";
+pub(super) const ATLAS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
+const LABEL: &str = "lamp atlas";
+const FACE_UNIFORM: Option<NonZero<u64>> = NonZero::new(80);
 
 /// Constants here mirror `lamp_shadow.wesl`; a tile's corner is stored in 8 bits an axis.
 pub(super) const ATLAS_UNITS: u32 = 128;
@@ -421,7 +424,7 @@ pub(super) struct AtlasDraw {
 fn atlas_pipelines(cache: &PipelineCache) -> AtlasPipelines {
     let faces = BindGroupLayoutDescriptor::new(
         "lamp_atlas",
-        &BindGroupLayoutEntries::single(ShaderStages::VERTEX_FRAGMENT, uniform_buffer_sized(true, NonZero::new(80))),
+        &BindGroupLayoutEntries::single(ShaderStages::VERTEX_FRAGMENT, uniform_buffer_sized(true, FACE_UNIFORM)),
     );
     let image = BindGroupLayoutDescriptor::new(
         "lamp_atlas_image",
@@ -431,7 +434,7 @@ fn atlas_pipelines(cache: &PipelineCache) -> AtlasPipelines {
     let solid = pipeline(
         cache,
         ATLAS_SHADER,
-        "lamp atlas",
+        LABEL,
         vec![faces.clone()],
         ["vertex", "fragment"],
         vec![VertexBufferLayout { array_stride: 12, step_mode: VertexStepMode::Vertex, attributes: vec![attribute(VertexFormat::Float32x3, 0, 0)] }],
@@ -501,7 +504,7 @@ pub(super) fn record_timed(device: &RenderDevice, stage: &mut StageEncoder<Prepa
 
 fn draw_tiles(encoder: &mut CommandEncoder, ready: &Ready, bake: &LampBake, load: LoadOp<wgpu_types::Color>, jobs: &[TileJob]) {
     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-        label: Some("lamp atlas"),
+        label: Some(LABEL),
         color_attachments: &[Some(RenderPassColorAttachment { view: &ready.target.texture_view, depth_slice: None, resolve_target: None, ops: Operations { load, store: StoreOp::Store } })],
         ..Default::default()
     });
@@ -617,6 +620,9 @@ pub(super) fn draw_lamp_atlas(
         return;
     };
     let key = (Arc::as_ptr(bake).addr(), image.id());
+    if state.drawn == Some(key) && state.detail == atlas.faces {
+        return;
+    }
     let unit = atlas.side / ATLAS_UNITS;
     let pipelines = state.pipelines.get_or_insert_with(|| atlas_pipelines(&cache));
     let (Some(solid), Some(masked), Some(clear), Some(target)) =
@@ -629,10 +635,9 @@ pub(super) fn draw_lamp_atlas(
         Some(device.create_bind_group(None, &cache.get_bind_group_layout(&pipelines.image), &BindGroupEntries::sequential((&image.texture_view, &image.sampler))))
     };
     let index_buffer = |indices: &[u32]| device.create_buffer_with_data(&BufferInitDescriptor { label: Some("lamp atlas indices"), contents: &index_bytes(indices), usage: BufferUsages::INDEX });
-    let face_layout = cache.get_bind_group_layout(&pipelines.faces);
     let faces = |label: &'static str, bytes: Vec<u8>| {
         let buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some(label), contents: if bytes.is_empty() { &[0; FACE_STRIDE as usize] } else { &bytes }, usage: BufferUsages::UNIFORM });
-        device.create_bind_group(None, &face_layout, &BindGroupEntries::single(BufferBinding { buffer: &buffer, offset: 0, size: NonZero::new(80) }))
+        device.create_bind_group(None, &cache.get_bind_group_layout(&pipelines.faces), &BindGroupEntries::single(BufferBinding { buffer: &buffer, offset: 0, size: FACE_UNIFORM }))
     };
     if state.drawn != Some(key) {
         state.waited += 1;
@@ -672,14 +677,10 @@ pub(super) fn draw_lamp_atlas(
         state.detail.clear();
         return;
     }
-    if state.detail == atlas.faces {
-        return;
-    }
     let (Some(buffers), Some(book)) = (state.buffers.as_mut(), atlas.book.as_ref().and_then(|book| images.get(book))) else { return };
-    let slot_key = |slot: &FaceSlot| (slot.lamp, slot.face, slot.x, slot.y, slot.level);
-    let (drawn, wanted): (FxHashSet<_>, FxHashSet<_>) = (state.detail.iter().map(slot_key).collect(), atlas.faces.iter().map(slot_key).collect());
-    let mut fresh: Vec<(usize, FaceSlot)> = atlas.faces.iter().filter(|&slot| !drawn.contains(&slot_key(slot))).filter_map(|&slot| Some((bake.draw_index.get(slot.lamp as usize).copied().flatten()?, slot))).collect();
-    let mut changed: Vec<u32> = state.detail.iter().filter(|&slot| !wanted.contains(&slot_key(slot))).chain(fresh.iter().map(|(_, slot)| slot)).map(|slot| slot.lamp).collect();
+    let (drawn, wanted): (FxHashSet<FaceSlot>, FxHashSet<FaceSlot>) = (state.detail.iter().copied().collect(), atlas.faces.iter().copied().collect());
+    let mut fresh: Vec<(usize, FaceSlot)> = atlas.faces.iter().filter(|&slot| !drawn.contains(slot)).filter_map(|&slot| Some((bake.draw_index.get(slot.lamp as usize).copied().flatten()?, slot))).collect();
+    let mut changed: Vec<u32> = state.detail.iter().filter(|&slot| !wanted.contains(slot)).chain(fresh.iter().map(|(_, slot)| slot)).map(|slot| slot.lamp).collect();
     changed.sort_unstable();
     changed.dedup();
     fresh.sort_by_key(|&(draw, _)| draw);

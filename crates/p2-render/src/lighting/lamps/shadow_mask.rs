@@ -28,12 +28,17 @@ use p2_host::settings::{MODERN_SHADOW_FILTER, Settings};
 
 use super::atlas::write_rows;
 use super::{AtlasSizeSystems, MaterialAtlas, MaterialSlot, follow_atlas};
+use crate::gpu::screen_pass::modern_level;
 use crate::gpu::shaders::{add_shaders};
 use crate::gpu::stage_encoder::{BeforeMain, BeforeMainPasses, StageEncoder};
 use crate::shadows::sun_levels::SunLevelAtlas;
 use crate::world::world_pass::WorldCamera;
 
-const MASK_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("lamp_mask.wesl");
+const FILE: &str = "lamp_mask.wesl";
+const MASK_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
+const LABEL: &str = "lamp shadow mask";
+const SUN_LABEL: &str = "lamp shadow mask sun";
+pub(super) const MASK_PASS_DEF: &str = "LAMP_MASK_PASS";
 const GROUP_SIDE: u32 = 8;
 const SUN_ROWS_FROM: u32 = 1;
 const SUN_PIXELS: u32 = 4;
@@ -69,14 +74,17 @@ struct MaskKey {
     softness: u8,
 }
 
+pub(super) fn filter_def(filter: ShadowFilteringMethod) -> &'static str {
+    match filter {
+        ShadowFilteringMethod::Hardware2x2 => "SHADOW_FILTER_METHOD_HARDWARE_2X2",
+        ShadowFilteringMethod::Gaussian => "SHADOW_FILTER_METHOD_GAUSSIAN",
+        ShadowFilteringMethod::Temporal => "SHADOW_FILTER_METHOD_TEMPORAL",
+    }
+}
+
 impl MaskKey {
     fn for_view(filter: Option<&ShadowFilteringMethod>, contact: bool, softness: u8) -> Self {
-        let filter = match filter.copied().unwrap_or_default() {
-            ShadowFilteringMethod::Hardware2x2 => "SHADOW_FILTER_METHOD_HARDWARE_2X2",
-            ShadowFilteringMethod::Gaussian => "SHADOW_FILTER_METHOD_GAUSSIAN",
-            ShadowFilteringMethod::Temporal => "SHADOW_FILTER_METHOD_TEMPORAL",
-        };
-        Self { filter, contact, softness }
+        Self { filter: filter_def(filter.copied().unwrap_or_default()), contact, softness }
     }
 
     fn softness_def(self) -> Option<&'static str> {
@@ -105,7 +113,7 @@ pub(super) fn build(app: &mut App) {
     app.add_systems(PostUpdate, (size_mask.after(CameraUpdateSystems).in_set(AtlasSizeSystems), follow_softness));
     follow_atlas::<ShadowMask>(app);
     app.add_plugins(ExtractResourcePlugin::<ShadowMask>::default());
-    add_shaders(app, ["lamp_mask.wesl"]);
+    add_shaders(app, [FILE]);
     let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
     render
         .add_systems(RenderStartup, init_mask_pipeline)
@@ -128,7 +136,7 @@ fn size_mask(mut mask: ResMut<ShadowMask>, cameras: Query<(&Camera, Has<NormalPr
 }
 
 fn follow_softness(settings: Option<Res<Settings>>, mut mask: ResMut<ShadowMask>) {
-    let softness = settings.map_or(0, |settings| settings.modern_level(MODERN_SHADOW_FILTER));
+    let softness = modern_level(settings.as_deref(), MODERN_SHADOW_FILTER);
     if mask.softness != softness {
         mask.softness = softness;
     }
@@ -146,7 +154,7 @@ fn mask_height(rows: u32) -> u32 {
 
 fn init_mask_pipeline(mut commands: Commands) {
     let layout = BindGroupLayoutDescriptor::new(
-        "lamp shadow mask",
+        LABEL,
         &BindGroupLayoutEntries::with_indices(
             ShaderStages::COMPUTE,
             (
@@ -159,7 +167,7 @@ fn init_mask_pipeline(mut commands: Commands) {
         ),
     );
     let sun = BindGroupLayoutDescriptor::new(
-        "lamp shadow mask sun",
+        SUN_LABEL,
         &BindGroupLayoutEntries::with_indices(
             ShaderStages::COMPUTE,
             (
@@ -172,7 +180,7 @@ fn init_mask_pipeline(mut commands: Commands) {
         ),
     );
     let sun_contact = BindGroupLayoutDescriptor::new(
-        "lamp shadow mask sun",
+        SUN_LABEL,
         &BindGroupLayoutEntries::with_indices(
             ShaderStages::COMPUTE,
             (
@@ -203,10 +211,10 @@ fn queue_mask_pipeline(
     for key in settings.chain(views.iter().map(|(filter, contact)| MaskKey::for_view(filter, contact, softness))) {
         pipelines.entry(key).or_insert_with(|| {
             cache.queue_compute_pipeline(ComputePipelineDescriptor {
-                label: Some("lamp shadow mask".into()),
+                label: Some(LABEL.into()),
                 layout: vec![if key.contact { sun_contact.clone() } else { sun.clone() }, layout.clone()],
                 shader: MASK_SHADER,
-                shader_defs: [Some("LAMP_MASK_PASS"), Some("DEPTH_PREPASS"), Some(key.filter), key.contact.then_some("CONTACT_SHADOWS"), key.softness_def()]
+                shader_defs: [Some(MASK_PASS_DEF), Some("DEPTH_PREPASS"), Some(key.filter), key.contact.then_some("CONTACT_SHADOWS"), key.softness_def()]
                     .into_iter()
                     .flatten()
                     .map(Into::into)
@@ -274,12 +282,12 @@ fn cast_shadows(
         let (cascades, depth) = (&depth_view(cascades, TextureViewDimension::D2Array), &depth_view(depth, TextureViewDimension::D2));
         let made = match contact {
             Some(((_, settings), _)) => device.create_bind_group(
-                "lamp shadow mask sun",
+                SUN_LABEL,
                 &cache.get_bind_group_layout(&pipeline.sun_contact),
                 &BindGroupEntries::with_indices(((0, uniform), (1, lights), (5, cascades), (6, comparison), (16, settings), (20, depth))),
             ),
             None => device.create_bind_group(
-                "lamp shadow mask sun",
+                SUN_LABEL,
                 &cache.get_bind_group_layout(&pipeline.sun),
                 &BindGroupEntries::with_indices(((0, uniform), (1, lights), (5, cascades), (6, comparison), (20, depth))),
             ),
@@ -289,7 +297,7 @@ fn cast_shadows(
     let texture_ids = (depth.id(), [normals.id(), target.texture_view.id(), levels.texture_view.id()]);
     if groups.textures.as_ref().is_none_or(|(held, _)| *held != texture_ids) {
         let made = ctx.render_device().create_bind_group(
-            "lamp shadow mask",
+            LABEL,
             &cache.get_bind_group_layout(&pipeline.layout),
             &BindGroupEntries::with_indices((
                 (0, &depth_view(depth, TextureViewDimension::D2)),
@@ -307,7 +315,7 @@ fn cast_shadows(
     let encoder = stage.encoder(ctx.render_device());
     let span = diagnostics.time_span(encoder, "lamp_shadow_mask");
     {
-        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some("lamp shadow mask"), timestamp_writes: None });
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some(LABEL), timestamp_writes: None });
         pass.set_pipeline(compute);
         pass.set_bind_group(0, sun, offsets);
         pass.set_bind_group(1, textures, &[]);

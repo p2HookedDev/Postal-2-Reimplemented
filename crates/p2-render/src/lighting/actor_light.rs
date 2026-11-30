@@ -313,7 +313,8 @@ impl HardwareLightUniform {
     }
 }
 
-const ACTOR_LIGHT_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("actor_light.wesl");
+const FILE: &str = "actor_light.wesl";
+const ACTOR_LIGHT_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 
 impl MaterialExtension for HardwareLighting {
     fn specialize(
@@ -342,7 +343,7 @@ pub const ATTRIBUTE_ZONE_TINT: MeshVertexAttribute = MeshVertexAttribute::new("P
 pub const GLOW_TAG_SHIFT: u32 = 16;
 const GLOW_MIDDLE: f32 = 0.1;
 const GLOW_SWING: f32 = 0.15;
-const GLOW_VERTEX_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("glow_vertex.wesl");
+const GLOW_VERTEX_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(crate::gpu::shaders::GLOW_VERTEX_FILE);
 const GLOW_LIFT: &str = "GLOW_LIFT";
 
 fn glow_tag(tag: u32, glow: Option<f32>) -> u32 {
@@ -393,7 +394,7 @@ pub struct ActorLightPlugin;
 
 impl Plugin for ActorLightPlugin {
     fn build(&self, app: &mut App) {
-        add_material::<ActorLitMaterial>(app, "actor_light.wesl");
+        add_material::<ActorLitMaterial>(app, FILE);
     }
 }
 
@@ -758,6 +759,7 @@ fn relight_vertices(lit: &ActorLit, frame: ActorPlace, target: &Handle<Mesh>, wo
 #[expect(clippy::too_many_arguments, reason = "the parts of one actor's light state and of the frame")]
 fn relight_tint(lit: &ActorLit, fade: &mut ActorLightFade, still: bool, mark: OverlayMark, frame: ActorPlace, steps: FadeSteps, world: &mut RelightWorld, assets: &mut ActorLightAssets, start: StartingMaterial) -> Option<Handle<ActorLitMaterial>> {
     let view_model = world.map_lights.filter(|_| mark != OverlayMark::Scene);
+    let lit_glow = shown_glow(frame.glow, world.level_time, world.settings);
     let target = match (fade.target, view_model) {
         (Some(target), _) if still => target,
         (_, Some(map)) => {
@@ -765,13 +767,13 @@ fn relight_tint(lit: &ActorLit, fade: &mut ActorLightFade, still: bool, mark: Ov
             match world.view_models.iter().find(|(at, _)| *at == key) {
                 Some(&(_, lighting)) => lighting,
                 None => {
-                    let lighting = view_model_lighting(world.environment, map, world.level, world.origin, frame.location, shown_glow(frame.glow, world.level_time, world.settings));
+                    let lighting = view_model_lighting(world.environment, map, world.level, world.origin, frame.location, lit_glow);
                     world.view_models.push((key, lighting));
                     lighting
                 }
             }
         }
-        _ => world.environment.skinned_lighting(world.model, frame.location, lit.radius, shown_glow(frame.glow, world.level_time, world.settings), lit.max_lights, world.origin),
+        _ => world.environment.skinned_lighting(world.model, frame.location, lit.radius, lit_glow, lit.max_lights, world.origin),
     };
     fade.target = Some(target);
     let (reach, glow, reach_arrived) = match view_model {
@@ -779,15 +781,15 @@ fn relight_tint(lit: &ActorLit, fade: &mut ActorLightFade, still: bool, mark: Ov
             let points = weapon_points(lit.bounds, frame.location, frame.rotation, lit.radius);
             let eye = world.eye.unwrap_or(frame.location);
             let target = weapon_reach(world.level, eye, &points);
-            let farthest = points.iter().map(|&point| (point - eye).dot(point - eye).sqrt()).fold(0.0, f32::max) + 1.0;
+            let farthest = points.iter().map(|&point| (point - eye).size()).fold(0.0, f32::max) + 1.0;
             let (eased, arrived) = ease_reach(fade.reach.unwrap_or(target), target, farthest, steps.reach);
             fade.reach = Some(eased);
-            (eased, shown_glow(frame.glow, world.level_time, world.settings).max(0.0), arrived)
+            (eased, lit_glow.max(0.0), arrived)
         }
         _ => {
             fade.reach = None;
             let modern_pulse = frame.glow == 255 && world.map_lights.is_some();
-            (WeaponReach::default(), if modern_pulse { shown_glow(frame.glow, world.level_time, world.settings).max(0.0) } else { 0.0 }, true)
+            (WeaponReach::default(), if modern_pulse { lit_glow.max(0.0) } else { 0.0 }, true)
         }
     };
     let marks = (mark as u32, reach_step(reach.reach), reach_step(reach.free), glow);
@@ -800,8 +802,8 @@ fn relight_tint(lit: &ActorLit, fade: &mut ActorLightFade, still: bool, mark: Ov
         fade.material = Some(handle.clone());
         return Some(handle);
     };
-    let drawn = assets.lit_materials.get(handle).map(|m| (m.extension.lighting, (m.extension.overlay, m.extension.reach, m.extension.free, m.extension.glow)));
-    let stepped = fade_step(drawn.map(|(lighting, _)| lighting), fade.shown, target, steps.light);
+    let drawn = assets.lit_materials.get(handle).map(|m| (&m.extension.lighting, (m.extension.overlay, m.extension.reach, m.extension.free, m.extension.glow)));
+    let stepped = fade_step(drawn.map(|(lighting, _)| lighting), fade.shown.as_ref(), &target, steps.light);
     fade.shown = Some(stepped.shown);
     if (stepped.write || drawn.is_some_and(|(_, drawn)| drawn != marks)) && let Some(mut material) = assets.lit_materials.get_mut(handle) {
         material.extension.lighting = stepped.shown;
@@ -828,10 +830,10 @@ struct LightFade {
     write: bool,
 }
 
-fn fade_step(drawn: Option<SkinnedLighting>, shown: Option<SkinnedLighting>, target: SkinnedLighting, step: f32) -> LightFade {
-    let lighting = shown.or(drawn).map_or(target, |shown| blend_lighting(&shown, &target, step));
-    let arrived = lighting == target;
-    let write = drawn.is_some_and(|drawn| if arrived { drawn != lighting } else { !looks_the_same(&drawn, &lighting) });
+fn fade_step(drawn: Option<&SkinnedLighting>, shown: Option<&SkinnedLighting>, target: &SkinnedLighting, step: f32) -> LightFade {
+    let lighting = shown.or(drawn).map_or(*target, |shown| blend_lighting(shown, target, step));
+    let arrived = lighting == *target;
+    let write = drawn.is_some_and(|drawn| if arrived { *drawn != lighting } else { !looks_the_same(drawn, &lighting) });
     LightFade { shown: lighting, arrived, write }
 }
 
