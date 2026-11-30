@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.5.0
+
+### New
+
+- Blood acts like a real liquid. It pools on the ground, spreads, runs down slopes and drips off edges.
+- Wounds spray blood, and blood splashes back when it hits the floor hard.
+- People leave bloody footprints after they walk through a pool.
+- Better mesh collision handling on decals, projectors and physics
+- Windows look like real glass, use SSR ( some of them, based on their material by look up )
+- Warp-zone portals show what is on the other side.
+- Improved shadowing, and shadow handling.
+- Lamp shadows are worked out once when a map loads, so maps with many lights keep their shadows without slowing down.
+
+### Improved
+
+- AI Behaviour is played out like in the retail game.
+- NPCs crouch and test what they can reach the way the original does.
+- Sound is closer to the original: pausing, sounds blocked by walls, how far ambient sounds carry, which sound plays first when many play at once, left-right panning and pitch shift on moving sounds.
+- Actors bump, touch and block each other by the original rules. Flying props push and hurt people.
+- NPC and physics prop shadow projection.
+- Ragdolls get a contact shadow, and NPC bodies keep their shadows further from the camera.
+- Pickups pulse like the original.
+- The gamma setting now covers the HUD and the menus.
+- Maps load faster: the terrain builds at the same time as the meshes and the people, and HUD pictures load in the background.
+- Changing maps keeps the HUD's fonts and pictures, so they do not load again.
+- Lamp light data saved to disk is about 30 times smaller (53 MB down to 1.7 MB).
+- The game leaves room for other programs: it uses half your CPU threads and slows to 30 frames a second when its window is not in front.
+- Many speed-ups in drawing, liquids, physics and scripts.
+
+### Fixed
+
+- Corpses no longer kick when something wakes them from rest.
+- Tiles and metal reflect again when Specular highlights is on.
+- The sky and unlit level parts no longer turn black.
+- Light no longer leaks through switched ceilings and floors, as it did in the hospital.
+- Shadow speckles on slopes, on terrain and on the held weapon are gone.
+- Projectors appear only once the game attaches them, as in the original.
+- No dark blob under lifts and doors.
+- No particle effects for characters that are already gone.
+- A map that fails to load returns you to the launcher instead of crashing.
+- Loading screens keep their last picture whole, and the game starts from black.
+
+### Other
+
+- The extra Contrast and Exposure sliders are gone; the original Video sliders do the job. Photo mode keeps its own.
+- The game is now a small program with its parts in separate files beside it.
+- The whole engine was cleaned up: less copied code, names written once instead of as loose text, and less work every frame.
+
 ## 0.3.0
 
 ### New
