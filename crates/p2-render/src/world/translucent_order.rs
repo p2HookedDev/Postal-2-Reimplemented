@@ -94,23 +94,33 @@ fn rank_sorted_nodes(
         .then(|| sections.iter().map(|(entity, node)| (entity, *node)).collect::<FxHashMap<Entity, SortedBspNode>>());
     let draws = (removed_draws.read().count() > 0 || !changed_draws.is_empty())
         .then(|| draws.iter().map(|(entity, draw)| (entity, *draw)).collect::<FxHashMap<Entity, TranslucentDraw>>());
+    if nodes.is_some() {
+        *cached = None;
+    }
     let kept = nodes.as_ref().unwrap_or(&order.nodes);
     let (ranks, sky_ranks): (FxHashMap<Entity, FxHashMap<usize, usize>>, Option<FxHashMap<usize, usize>>) = match level.model().filter(|_| !kept.is_empty()) {
         Some(model) => {
-            let wanted: FxHashSet<usize> = kept.values().map(|section| section.node).collect();
             let key = model.nodes.as_ptr() as usize;
-            if cached.as_ref().is_none_or(|(at, known)| *at != key || known.wanted != wanted) {
-                *cached = Some((key, WantedNodes::new(model, wanted)));
+            if cached.as_ref().is_none_or(|(at, _)| *at != key) {
+                *cached = Some((key, WantedNodes::new(model, kept.values().map(|section| section.node).collect())));
             }
             let Some((_, wanted)) = cached.as_ref() else { return };
             let rank = |eye: Vec3| -> FxHashMap<usize, usize> {
                 let eye = to_bevy((eye - shown.origin).to_array());
                 back_to_front(model, eye, wanted).into_iter().enumerate().map(|(rank, node)| (node, rank)).collect()
             };
+            let mut walked: Vec<(Vec3, FxHashMap<usize, usize>)> = Vec::new();
             let views = cameras
                 .iter()
                 .filter(|(_, camera, _, layers)| camera.is_active && layers.is_none_or(|layers| *layers != RenderLayers::none()))
-                .map(|(entity, _, transform, _)| (entity, rank(transform.translation())))
+                .map(|(entity, _, transform, _)| {
+                    let eye = transform.translation();
+                    let at = walked.iter().position(|(seen, _)| *seen == eye).unwrap_or_else(|| {
+                        walked.push((eye, rank(eye)));
+                        walked.len() - 1
+                    });
+                    (entity, walked[at].1.clone())
+                })
                 .collect();
             (views, shown.sky_place.map(|(eye, _)| rank(eye)))
         }

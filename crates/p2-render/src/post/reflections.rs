@@ -180,9 +180,10 @@ fn prepare_glass_copy(
     mut sampler: Local<Option<Sampler>>,
     views: Query<(Entity, &ExtractedCamera, &ExtractedView, &Msaa, Has<ScreenSpaceTransmission>, Has<Reflections>, Has<ViewTransmissionTexture>)>,
 ) {
+    let glass = ShaderDefVal::from(GLASS_MIRROR);
     for (entity, camera, view, msaa, copied, mirrored, held) in &views {
-        let drawn = phases.get(&view.retained_view_entity).is_some_and(|phase| phase.items.values().any(|item| draws_glass(&pipelines, item.pipeline)));
-        let Some(size) = camera.physical_target_size.filter(|_| copied && mirrored && drawn && msaa.samples() == 1) else {
+        let drawn = || phases.get(&view.retained_view_entity).is_some_and(|phase| phase.items.values().any(|item| draws_glass(&pipelines, item.pipeline, &glass)));
+        let Some(size) = camera.physical_target_size.filter(|_| copied && mirrored && msaa.samples() == 1 && drawn()) else {
             if held {
                 commands.entity(entity).remove::<ViewTransmissionTexture>();
             }
@@ -211,9 +212,9 @@ fn prepare_glass_copy(
 }
 
 
-fn draws_glass(pipelines: &PipelineCache, id: CachedRenderPipelineId) -> bool {
+fn draws_glass(pipelines: &PipelineCache, id: CachedRenderPipelineId, glass: &ShaderDefVal) -> bool {
     match pipelines.get_render_pipeline_state(id) {
-        CachedPipelineState::Ok(_) => pipelines.get_render_pipeline_descriptor(id).fragment.as_ref().is_some_and(|fragment| fragment.shader_defs.contains(&ShaderDefVal::from(GLASS_MIRROR))),
+        CachedPipelineState::Ok(_) => pipelines.get_render_pipeline_descriptor(id).fragment.as_ref().is_some_and(|fragment| fragment.shader_defs.contains(glass)),
         CachedPipelineState::Err(_) => false,
         _ => true,
     }
