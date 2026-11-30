@@ -8,7 +8,7 @@ use bevy::ecs::message::MessageWriter;
 use bevy::ecs::prelude::{Commands, Component, Query, Res, ResMut, Resource};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::schedule::common_conditions::resource_exists;
-use bevy::ecs::system::SystemParam;
+use bevy::ecs::system::{Local, SystemParam};
 use bevy::image::Image;
 use bevy::material::AlphaMode;
 use bevy::math::{Vec3, Vec4};
@@ -303,7 +303,7 @@ fn pour_of(actor: &DrawnActor) -> Option<(Liquid, Pour)> {
     Some((liquid, pour))
 }
 
-fn follow_air_lights(settings: Option<Res<Settings>>, drawn: Option<Res<DrawnParticles>>, lights: ParticleLights, mut air: ResMut<AirLiquids>) {
+fn follow_air_lights(settings: Option<Res<Settings>>, drawn: Option<Res<DrawnParticles>>, lights: ParticleLights, mut air: ResMut<AirLiquids>, mut live: Local<FxHashSet<u64>>) {
     let Some(drawn) = drawn else { return };
     let glow = lights.wanted(settings.as_deref());
     for actor in &drawn.actors {
@@ -316,7 +316,11 @@ fn follow_air_lights(settings: Option<Res<Settings>>, drawn: Option<Res<DrawnPar
         lights.follow(&mut source.light, actor, glow);
         source.shown = if glow.is_some() { source.light.header()[0] } else { Vec3::ONE };
     }
-    let live: FxHashSet<u64> = drawn.actors.iter().map(|actor| actor.parent.to_bits()).chain(air.drops.list.iter().map(|drop| drop.source)).collect();
+    if air.sources.is_empty() {
+        return;
+    }
+    live.clear();
+    live.extend(drawn.actors.iter().map(|actor| actor.parent.to_bits()).chain(air.drops.list.iter().map(|drop| drop.source)));
     air.sources.retain(|id, _| live.contains(id));
 }
 
