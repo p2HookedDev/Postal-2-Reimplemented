@@ -29,7 +29,8 @@ use bevy::transform::components::GlobalTransform;
 use crate::world::components::{SceneView, SunShadow};
 use crate::gpu::screen_pass::{PassUniformOffset, PassUniforms, ViewBindGroups, filtered_texture_and_sampler, follow_view_pass, prepare_pass_uniforms};
 use p2_host::settings::{
-    MODERN_CHROMATIC_ABERRATION, MODERN_CONTRAST, MODERN_EXPOSURE, MODERN_GOD_RAYS, MODERN_PHOTO_WARMTH, MODERN_SATURATION, MODERN_VIGNETTE, NEUTRAL_LEVEL, Settings,
+    MODERN_CHROMATIC_ABERRATION, MODERN_GOD_RAYS, MODERN_PHOTO_CONTRAST, MODERN_PHOTO_EXPOSURE, MODERN_PHOTO_WARMTH, MODERN_SATURATION, MODERN_VIGNETTE, NEUTRAL_LEVEL,
+    Settings,
 };
 use crate::gpu::shaders::{add_libraries, add_shaders};
 
@@ -103,6 +104,7 @@ fn follow_effects(
 ) {
     let level = |query: &str| f32::from(settings.modern_level(query));
     let around_neutral = |query: &str| level(query) - f32::from(NEUTRAL_LEVEL);
+    let photo_around = |query: &str| if settings.photo_active() { around_neutral(query) } else { 0.0 };
     let rays = level(MODERN_GOD_RAYS) * RAYS_PER_LEVEL;
     let sun = suns.iter().map(|(light, place)| (light.color.to_linear(), place)).find(|(color, _)| color.red + color.green + color.blue > 0.0);
     for (entity, camera, eye, projection, shown) in &views {
@@ -115,9 +117,9 @@ fn follow_effects(
             sun: Vec4::new(0.5, 0.5, 0.0, aspect),
             tint: Vec4::ONE,
             grade: Vec4::new(
-                (around_neutral(MODERN_EXPOSURE) * EXPOSURE_STOPS_PER_LEVEL).exp2(),
+                (photo_around(MODERN_PHOTO_EXPOSURE) * EXPOSURE_STOPS_PER_LEVEL).exp2(),
                 1.0 + around_neutral(MODERN_SATURATION) * SATURATION_PER_LEVEL,
-                1.0 + around_neutral(MODERN_CONTRAST) * CONTRAST_PER_LEVEL,
+                1.0 + photo_around(MODERN_PHOTO_CONTRAST) * CONTRAST_PER_LEVEL,
                 level(MODERN_VIGNETTE) * VIGNETTE_PER_LEVEL,
             ),
             lens: {
@@ -127,7 +129,7 @@ fn follow_effects(
                 };
                 Vec4::new(level(MODERN_CHROMATIC_ABERRATION) * FRINGE_PER_LEVEL, panini.x, panini.y, panini.z)
             },
-            balance: white_balance(if settings.photo_active() { around_neutral(MODERN_PHOTO_WARMTH) } else { 0.0 }).extend(1.0),
+            balance: white_balance(photo_around(MODERN_PHOTO_WARMTH)).extend(1.0),
         };
         if rays > 0.0
             && let Some((color, place)) = sun

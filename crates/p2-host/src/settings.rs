@@ -65,8 +65,6 @@ pub const QUERIES: &[&str] = &[
     MODERN_VIGNETTE,
     MODERN_CHROMATIC_ABERRATION,
     MODERN_SATURATION,
-    MODERN_CONTRAST,
-    MODERN_EXPOSURE,
     MODERN_REFLECTIONS,
     MODERN_REFLECTION_STRENGTH,
     MODERN_PARTICLE_LIGHT,
@@ -156,8 +154,6 @@ pub const MODERN_GOD_RAYS: &str = "ini:Engine.Engine.RenderDevice ModernGodRays"
 pub const MODERN_VIGNETTE: &str = "ini:Engine.Engine.RenderDevice ModernVignette";
 pub const MODERN_CHROMATIC_ABERRATION: &str = "ini:Engine.Engine.RenderDevice ModernChromaticAberration";
 pub const MODERN_SATURATION: &str = "ini:Engine.Engine.RenderDevice ModernSaturation";
-pub const MODERN_CONTRAST: &str = "ini:Engine.Engine.RenderDevice ModernContrast";
-pub const MODERN_EXPOSURE: &str = "ini:Engine.Engine.RenderDevice ModernExposure";
 pub const MODERN_REFLECTIONS: &str = "ini:Engine.Engine.RenderDevice ModernReflections";
 pub const MODERN_REFLECTION_STRENGTH: &str = "ini:Engine.Engine.RenderDevice ModernReflectionStrength";
 pub const MODERN_PARTICLE_LIGHT: &str = "ini:Engine.Engine.RenderDevice ModernParticleLight";
@@ -200,10 +196,8 @@ pub const MODERN_PHOTO_SHARPEN: &str = "ini:Engine.Engine.RenderDevice ModernPho
 pub const MODERN_PHOTO_WARMTH: &str = "ini:Engine.Engine.RenderDevice ModernPhotoWarmth";
 pub const MODERN_PHOTO_HIDE_PLAYER: &str = "ini:Engine.Engine.RenderDevice ModernPhotoHidePlayer";
 
-const PHOTO_TWINS: [(&str, &str); 8] = [
-    (MODERN_EXPOSURE, MODERN_PHOTO_EXPOSURE),
+const PHOTO_TWINS: [(&str, &str); 6] = [
     (MODERN_SATURATION, MODERN_PHOTO_SATURATION),
-    (MODERN_CONTRAST, MODERN_PHOTO_CONTRAST),
     (MODERN_VIGNETTE, MODERN_PHOTO_VIGNETTE),
     (MODERN_BLOOM, MODERN_PHOTO_BLOOM),
     (MODERN_GOD_RAYS, MODERN_PHOTO_GOD_RAYS),
@@ -215,7 +209,7 @@ const PHOTO_FOV_LEAST: u8 = 10;
 
 pub const NEUTRAL_LEVEL: u8 = 5;
 
-const LEVELS: [(&str, u8, u8); 57] = [
+const LEVELS: [(&str, u8, u8); 55] = [
     (MODERN_SHADOWS, 3, 4),
     (MODERN_SHADOW_DISTANCE, 4, 5),
     (MODERN_LAMP_SHADOWS, 3, 4),
@@ -229,8 +223,6 @@ const LEVELS: [(&str, u8, u8); 57] = [
     (MODERN_VIGNETTE, 2, 10),
     (MODERN_CHROMATIC_ABERRATION, 0, 10),
     (MODERN_SATURATION, NEUTRAL_LEVEL, 10),
-    (MODERN_CONTRAST, NEUTRAL_LEVEL, 10),
-    (MODERN_EXPOSURE, NEUTRAL_LEVEL, 10),
     (MODERN_REFLECTIONS, 2, 3),
     (MODERN_REFLECTION_STRENGTH, 10, 10),
     (MODERN_PARTICLE_LIGHT, 1, 1),
@@ -510,9 +502,9 @@ mod tests {
     #[test]
     fn modern_levels_read_numbers_with_the_high_preset_as_default() {
         let high = LEVELS.map(|(key, ..)| with("True", key, "").modern_level(key));
-        assert_eq!(high, [3, 4, 3, 1, 2, 2, 2, 5, 4, 5, 2, 0, 5, 5, 5, 2, 10, 1, 1, 5, 1, 1, 1, 1, 1, 0, 4, 1, 5, 5, 0, 0, 1, 6, 0, 0, 5, 1, 0, 0, 0, 0, 5, 5, 5, 2, 5, 5, 0, 4, 5, 0, 0, 1, 1, 1, 1]);
+        assert_eq!(high, [3, 4, 3, 1, 2, 2, 2, 5, 4, 5, 2, 0, 5, 2, 10, 1, 1, 5, 1, 1, 1, 1, 1, 0, 4, 1, 5, 5, 0, 0, 1, 6, 0, 0, 5, 1, 0, 0, 0, 0, 5, 5, 5, 2, 5, 5, 0, 4, 5, 0, 0, 1, 1, 1, 1]);
         let top = LEVELS.map(|(key, ..)| with("True", key, "99").modern_level(key));
-        assert_eq!(top, [4, 5, 4, 2, 3, 2, 2, 10, 10, 10, 10, 10, 10, 10, 10, 3, 10, 1, 1, 10, 1, 1, 2, 1, 1, 10, 10, 1, 10, 10, 0, 0, 1, 10, 0, 0, 10, 1, 1, 99, 36, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 3, 1, 1, 1, 1]);
+        assert_eq!(top, [4, 5, 4, 2, 3, 2, 2, 10, 10, 10, 10, 10, 10, 3, 10, 1, 1, 10, 1, 1, 2, 1, 1, 10, 10, 1, 10, 10, 0, 0, 1, 10, 0, 0, 10, 1, 1, 99, 36, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 3, 1, 1, 1, 1]);
         assert!(LEVELS.iter().all(|&(key, ..)| with("False", key, "1").modern_level(key) == 0));
         assert_eq!(with("True", MODERN_TEMPORAL_AA, "True").modern_level(MODERN_TEMPORAL_AA), 0);
         assert_eq!(with("True", MODERN_WOUNDS, "False").modern_level(MODERN_WOUNDS), 0);
@@ -540,14 +532,14 @@ mod tests {
     #[test]
     fn photo_rows_answer_for_the_picture_rows_only_while_open() {
         let rows = |settings: Settings| PHOTO_TWINS.map(|(row, _)| settings.modern_level(row));
-        assert_eq!(rows(photo("True", "0", "3", "7", "")), [3; 8]);
-        assert_eq!(rows(photo("True", "", "3", "7", "")), [3; 8]);
-        assert_eq!(rows(photo("True", "1", "3", "7", "")), [7; 8]);
-        assert_eq!(rows(photo("True", "1", "3", "0", "")), [0; 8]);
-        assert_eq!(rows(photo("True", "1", "3", "", "")), [3; 8]);
-        assert_eq!(rows(photo("False", "1", "3", "7", "")), [0; 8]);
+        assert_eq!(rows(photo("True", "0", "3", "7", "")), [3; 6]);
+        assert_eq!(rows(photo("True", "", "3", "7", "")), [3; 6]);
+        assert_eq!(rows(photo("True", "1", "3", "7", "")), [7; 6]);
+        assert_eq!(rows(photo("True", "1", "3", "0", "")), [0; 6]);
+        assert_eq!(rows(photo("True", "1", "3", "", "")), [3; 6]);
+        assert_eq!(rows(photo("False", "1", "3", "7", "")), [0; 6]);
         let open = photo("True", "1", "3", "7", "");
-        assert_eq!(PHOTO_TWINS.map(|(row, _)| open.text(row)), ["3"; 8]);
+        assert_eq!(PHOTO_TWINS.map(|(row, _)| open.text(row)), ["3"; 6]);
         assert_eq!(open.modern_level(MODERN_AO), 2);
     }
 

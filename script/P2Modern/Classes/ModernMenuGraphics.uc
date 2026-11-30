@@ -103,7 +103,7 @@ defaultproperties
 	Helps(1)="Sets the shadow, lighting and image rows at once; changing one makes it Custom."
 	Helps(2)="Sun and lamp shadows, shadow filter, light source size, contact shadows, ambient occlusion and indirect lighting."
 	Helps(3)="Antialiasing, bloom and sharpening."
-	Helps(4)="God rays, vignette, chromatic aberration, saturation, contrast and exposure."
+	Helps(4)="God rays, vignette, chromatic aberration and saturation."
 	Helps(5)="Bump mapping, specular highlights, tessellation and screen space reflections."
 	Helps(6)="Particle lighting, soft particles, drying blood, blood on bodies and puddles."
 	Helps(7)="HUD scaling, widescreen FOV, centred HUD, Panini projection and draw distance fade."

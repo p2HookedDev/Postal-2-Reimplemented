@@ -245,7 +245,9 @@ function ResetPicture()
 
 	for (i = 0; i < ArrayCount(PictureKeys); i++)
 	{
-		Value = ReadKey(PictureKeys[i]);
+		Value = "";
+		if (PictureKeys[i] != "")
+			Value = ReadKey(PictureKeys[i]);
 		if (Value == "")
 			Value = string(PictureHigh[i]);
 		WriteKey(PhotoKeys[i], string(Clamp(int(Value), 0, 10)));
@@ -633,9 +635,7 @@ defaultproperties
 	BarRatios(1)=1.85
 	BarRatios(2)=2.35
 
-	PictureKeys(0)="ModernExposure"
 	PictureKeys(1)="ModernSaturation"
-	PictureKeys(2)="ModernContrast"
 	PictureKeys(3)="ModernVignette"
 	PictureKeys(4)="ModernBloom"
 	PictureKeys(5)="ModernGodRays"
