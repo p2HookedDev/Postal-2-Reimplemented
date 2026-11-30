@@ -1,5 +1,7 @@
 use super::*;
 
+const IDLE_ANIMATION: &str = "idle";
+
 #[derive(Default)]
 pub(crate) struct PawnParts {
     pub(crate) followers: Vec<MovingModel<FollowActor>>,
@@ -26,7 +28,7 @@ pub(super) fn pawn_models(
             continue;
         };
         let mesh = Arc::new(mesh);
-        let animated = vm_animations.animate(animations, game, mesh_id, handles, &mesh, &["idle", "stand"]);
+        let animated = vm_animations.animate(animations, game, mesh_id, handles, &mesh, &[IDLE_ANIMATION, "stand"]);
         let pose = match &animated {
             Some((item, _)) => item.bone_pose(0.0),
             None => {
@@ -93,7 +95,7 @@ pub(super) fn pawn_models(
         let Some((mesh, mesh_id, sections, handles)) = skeletal_sections(game, t, texture, &mesh_path, &skins) else { continue };
         let mesh = Arc::new(mesh);
         let animated = vm_animations
-            .animate(animations, game, mesh_id, handles.clone(), &mesh, &["idle"])
+            .animate(animations, game, mesh_id, handles.clone(), &mesh, &[IDLE_ANIMATION])
             .map(|(item, _)| item)
             .unwrap_or_else(|| still_mesh(game.data(mesh_id).0, handles, &mesh));
         for (follow, bone, lighting) in followers {

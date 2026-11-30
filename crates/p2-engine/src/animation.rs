@@ -16,7 +16,7 @@ use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes, entity_aabb
 use bevy::mesh::{Mesh, Mesh3d};
 use bevy::time::Time;
 use p2_math::{Rotator, Vector};
-use p2_assets::pose::{blend_local, tween_pose};
+use p2_assets::pose::{blend_local, subtree, tween_pose};
 use p2_assets::{MeshAnimation, SkeletalMesh};
 use p2_bevy_assets::{bone_matrices, scaled_bone_matrices_into, to_bevy, unreal_mesh_matrix, unreal_to_bevy};
 use p2_vm::ObjectId;
@@ -264,12 +264,8 @@ impl AnimatedMesh {
     }
 
     pub fn bone_pose(&self, frame: f32) -> Vec<Mat4> {
-        self.pose_with(&self.animation, self.sequence, frame, &self.bone_map)
-    }
-
-    fn pose_with(&self, animation: &MeshAnimation, sequence: usize, frame: f32, bone_map: &[Option<usize>]) -> Vec<Mat4> {
         let mut local = Vec::new();
-        self.local_pose(animation, sequence, frame, bone_map, &mut local);
+        self.local_pose(&self.animation, self.sequence, frame, &self.bone_map, &mut local);
         bone_matrices(&self.parents, &local)
     }
 
@@ -306,12 +302,7 @@ impl AnimatedMesh {
         if let Some(inside) = self.subtrees.get(start) {
             return Arc::clone(inside);
         }
-        let root = self.bone_names.iter().position(|name| name == start).unwrap_or(0);
-        let mut inside = vec![false; self.mesh.bones.len()];
-        for (bone, b) in self.mesh.bones.iter().enumerate() {
-            inside[bone] = bone == root || (b.parent < bone && inside[b.parent]);
-        }
-        let inside: Arc<[bool]> = inside.into();
+        let inside: Arc<[bool]> = subtree(&self.parents, self.bone_names.iter().position(|name| name == start)).into();
         self.subtrees.insert(Arc::from(start), Arc::clone(&inside));
         inside
     }

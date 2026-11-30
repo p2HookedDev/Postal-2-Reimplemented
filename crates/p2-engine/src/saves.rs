@@ -10,8 +10,8 @@ pub fn save_dir() -> Option<PathBuf> {
     Some(p2_host::game_dir::config_folder()?.join("Save"))
 }
 
-fn save_file(slot: i32) -> Option<PathBuf> {
-    Some(save_dir()?.join(save_file_name(slot)))
+fn save_file(slot: i32) -> std::io::Result<PathBuf> {
+    Ok(save_dir().ok_or_else(|| std::io::Error::other("no config folder"))?.join(save_file_name(slot)))
 }
 
 pub fn load_slot(url: &str) -> Option<i32> {
@@ -23,13 +23,13 @@ pub fn load_slot(url: &str) -> Option<i32> {
 
 pub fn read(slot: i32) -> std::io::Result<Vec<u8>> {
     finish_writes();
-    std::fs::read(save_file(slot).ok_or_else(|| std::io::Error::other("no config folder"))?)
+    std::fs::read(save_file(slot)?)
 }
 
 pub fn saved_map(slot: i32) -> Option<String> {
     finish_writes();
     let mut start = Vec::new();
-    std::fs::File::open(save_file(slot)?).ok()?.take(4096).read_to_end(&mut start).ok()?;
+    std::fs::File::open(save_file(slot).ok()?).ok()?.take(4096).read_to_end(&mut start).ok()?;
     p2_vm::save_map(&start).ok()
 }
 
@@ -57,7 +57,7 @@ pub fn finish_writes() {
 
 fn write_now(slot: i32, save: &SaveGame) {
     let started = std::time::Instant::now();
-    let written = save_file(slot).ok_or_else(|| std::io::Error::other("no config folder")).and_then(|file| {
+    let written = save_file(slot).and_then(|file| {
         if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent)?;
         }

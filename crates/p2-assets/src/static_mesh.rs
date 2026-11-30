@@ -7,15 +7,22 @@ use crate::Error;
 use crate::read::{array, count, invalid, skip_array, skip_box, skip_lazy_array, skip_primitive, vec3};
 use crate::terrain::member;
 
+const MATERIAL: &str = "Material";
+const MATERIALS: &str = "Materials";
+const USE_SIMPLE_LINE_COLLISION: &str = "UseSimpleLineCollision";
+const USE_SIMPLE_BOX_COLLISION: &str = "UseSimpleBoxCollision";
+const USE_SIMPLE_KARMA_COLLISION: &str = "UseSimpleKarmaCollision";
+const USE_VERTEX_COLOR: &str = "UseVertexColor";
+
 static STATIC_MESH_LAYOUT: LazyLock<StructLayout> = LazyLock::new(|| {
     let field = |name: &str, ty| FieldLayout { name: Arc::from(name), array_dim: 1, flags: 0, ty };
-    let material = StructLayout::new("StaticMeshMaterial".to_owned(), vec![field("Material", Type::Object), field("EnableCollision", Type::Bool)], 0, None);
+    let material = StructLayout::new("StaticMeshMaterial".to_owned(), vec![field(MATERIAL, Type::Object), field("EnableCollision", Type::Bool)], 0, None);
     let properties = vec![
-        field("UseSimpleLineCollision", Type::Bool),
-        field("UseSimpleBoxCollision", Type::Bool),
-        field("UseSimpleKarmaCollision", Type::Bool),
-        field("UseVertexColor", Type::Bool),
-        field("Materials", Type::Array(Box::new(Type::Struct(Arc::new(material))))),
+        field(USE_SIMPLE_LINE_COLLISION, Type::Bool),
+        field(USE_SIMPLE_BOX_COLLISION, Type::Bool),
+        field(USE_SIMPLE_KARMA_COLLISION, Type::Bool),
+        field(USE_VERTEX_COLOR, Type::Bool),
+        field(MATERIALS, Type::Array(Box::new(Type::Struct(Arc::new(material))))),
     ];
     StructLayout::new("StaticMesh".to_owned(), properties, 0, None)
 });
@@ -58,10 +65,10 @@ pub fn read_static_mesh(pkg: &Package, file: &[u8], export: &Export) -> Result<S
         Some(&StoredValue::Bool(value)) => value,
         _ => default,
     };
-    let use_vertex_color = flag("UseVertexColor", false);
-    let use_simple_box_collision = flag("UseSimpleBoxCollision", true);
-    let use_simple_line_collision = flag("UseSimpleLineCollision", false);
-    let use_simple_karma_collision = flag("UseSimpleKarmaCollision", true);
+    let use_vertex_color = flag(USE_VERTEX_COLOR, false);
+    let use_simple_box_collision = flag(USE_SIMPLE_BOX_COLLISION, true);
+    let use_simple_line_collision = flag(USE_SIMPLE_LINE_COLLISION, false);
+    let use_simple_karma_collision = flag(USE_SIMPLE_KARMA_COLLISION, true);
 
     skip_primitive(r)?;
 
@@ -131,11 +138,11 @@ pub fn read_static_mesh(pkg: &Package, file: &[u8], export: &Export) -> Result<S
 pub fn read_static_mesh_materials(pkg: &Package, file: &[u8], export: &Export) -> Result<Vec<i32>, Error> {
     let mut r = pkg.export_reader(file, export)?;
     let properties = read_properties(pkg, &mut r, &STATIC_MESH_LAYOUT)?;
-    let Some(StoredValue::Array(materials)) = member(&properties, "Materials") else {
+    let Some(StoredValue::Array(materials)) = member(&properties, MATERIALS) else {
         return Ok(Vec::new());
     };
     let reference = |element: &StoredValue| match element {
-        StoredValue::Struct(members) => match member(members, "Material") {
+        StoredValue::Struct(members) => match member(members, MATERIAL) {
             Some(&StoredValue::Object(index)) => index,
             _ => 0,
         },

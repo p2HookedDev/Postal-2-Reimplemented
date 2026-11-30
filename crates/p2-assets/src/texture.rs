@@ -4,6 +4,8 @@ use p2_script::{Objects, Resolve, Source};
 use crate::Error;
 use crate::read::{count, lazy_bytes, unsigned};
 
+const MIP_SIZE: &str = "mip size";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextureFormat {
     P8,
@@ -225,8 +227,8 @@ pub fn read_palette(pkg: &Package, file: &[u8], export: &Export) -> Result<Vec<[
 
 fn read_mip(r: &mut Reader) -> Result<Mip, Error> {
     let data = lazy_bytes(r)?.to_vec();
-    let width = unsigned(r, "mip size")? as u32;
-    let height = unsigned(r, "mip size")? as u32;
+    let width = unsigned(r, MIP_SIZE)? as u32;
+    let height = unsigned(r, MIP_SIZE)? as u32;
     r.bytes(2)?;
     Ok(Mip { width, height, data })
 }

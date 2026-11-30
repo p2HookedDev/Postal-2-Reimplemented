@@ -1,5 +1,7 @@
 use crate::map::*;
 
+const HUD_PAINT: &str = "hud paint";
+
 pub(in crate::map) fn spawn_hud_camera(mut commands: Commands, mut egui_settings: ResMut<EguiGlobalSettings>) {
     egui_settings.auto_create_primary_context = false;
     commands.spawn((PrimaryEguiContext, p2_render::world::view::hud_camera()));
@@ -43,7 +45,7 @@ fn frame(session: &mut Session, ctx: &egui::Context, rect: egui::Rect, contexts:
         }
         paint_items(session, ctx, rect, &items, contexts, t);
         t.painter.paint_progress(ctx, rect, 1.0);
-        t.times.add("hud paint", started);
+        t.times.add(HUD_PAINT, started);
         return;
     }
     let items = t.play.world().map(PlayWorld::hud_items).unwrap_or_default();
@@ -65,7 +67,7 @@ fn frame(session: &mut Session, ctx: &egui::Context, rect: egui::Rect, contexts:
             t.hud.boot_cover = None;
         }
     }
-    t.times.add("hud paint", started);
+    t.times.add(HUD_PAINT, started);
     t.hud.last_hud = items;
 }
 

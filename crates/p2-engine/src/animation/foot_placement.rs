@@ -201,10 +201,9 @@ fn leg_rig(item: &AnimatedMesh) -> Option<Rig> {
         })
     };
     let legs = [leg(SIDES[0])?, leg(SIDES[1])?];
-    let bind_ankle = |leg: &Leg| item.inverse_bind.get(leg.foot).map(|inverse| inverse.inverse().w_axis.truncate());
-    let bind_ankles = [bind_ankle(&legs[0])?, bind_ankle(&legs[1])?];
-    let bind_hip = |leg: &Leg| item.inverse_bind.get(leg.thigh).map(|inverse| inverse.inverse().w_axis.truncate());
-    let bind_hips = [bind_hip(&legs[0])?, bind_hip(&legs[1])?];
+    let bind_origin = |bone: usize| item.inverse_bind.get(bone).map(|inverse| inverse.inverse().w_axis.truncate());
+    let bind_ankles = [bind_origin(legs[0].foot)?, bind_origin(legs[1].foot)?];
+    let bind_hips = [bind_origin(legs[0].thigh)?, bind_origin(legs[1].thigh)?];
     let upright = rotator_matrix(item.mesh.rot_origin) * Mat4::from_scale(Vec3::from_array(item.mesh.scale.into()));
     let height = |point: &[f32; 3]| upright.transform_point3(Vec3::from(*point)).z;
     let sole = item.mesh.positions.iter().min_by(|a, b| height(a).total_cmp(&height(b))).map(|point| Vec3::from(*point))?;

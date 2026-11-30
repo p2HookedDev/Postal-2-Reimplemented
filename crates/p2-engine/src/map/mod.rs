@@ -69,6 +69,8 @@ pub use scene::animate_mesh_with;
 use scene::{projector_tag, projector_transform, scene_preparer};
 pub use scene::projector_box;
 
+const P2_MODERN: &str = "P2Modern";
+
 pub struct MapPlugin;
 
 #[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -342,7 +344,7 @@ fn start_vm(
                 vm.add_config(name, ini);
             }
             for (retail, ours) in [("MenuOptions", "ModernMenuOptions"), ("MenuMain", "ModernMenuMain"), ("MenuGame", "ModernMenuGame")] {
-                if vm.redirect_class(("Shell", retail), ("P2Modern", ours)) {
+                if vm.redirect_class(("Shell", retail), (P2_MODERN, ours)) {
                     bevy::log::info!("modern menu: P2Modern.{ours} found, {retail} swapped");
                 } else {
                     bevy::log::info!("modern menu: P2Modern.{ours} not found, retail {retail}");
@@ -399,7 +401,7 @@ fn start_vm(
         }
     };
     progress.set(0.08);
-    if fresh && let Err(error) = vm.init_client().and_then(|()| vm.add_viewport_interaction("P2Modern", "ModernPhotoMode")) {
+    if fresh && let Err(error) = vm.init_client().and_then(|()| vm.add_viewport_interaction(P2_MODERN, "ModernPhotoMode")) {
         bevy::log::warn!("client: {error}");
     }
     let player = vm.login(options).unwrap_or_else(|error| {

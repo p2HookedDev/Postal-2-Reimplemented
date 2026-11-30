@@ -11,14 +11,15 @@ use p2_render::world::scene::ZoneFog;
 use p2_particles::{EmitterKind, EmitterProperties, EmitterSettings, PropertyValue};
 use p2_vm::{ERenderStyle, Kind, LoaderRef, ObjectId, Prop, Value, Vm};
 
+const TEXTURE_CLASS: &str = "Texture";
+
 pub fn antiportal_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<(String, MeshPlacement)> {
     if vm.draw_type_of(actor) != Some(EDrawType::AntiPortal) || vm.store.flag_of(actor, Prop::bHidden) || vm.store.is_deleted(actor) {
         return None;
     }
-    let Some(Value::Object(Some(volume))) = vm.store.get(actor, Prop::AntiPortal) else { return None };
-    let (location, rotation) = location_rotation(vm, actor);
-    let placement = MeshPlacement { location, rotation, scale: actor_scale(vm, actor), pre_pivot: vm.store.vector(actor, Prop::PrePivot) };
-    Some((vm.store.object(volume).path.clone(), placement))
+    let volume = object_path(vm, actor, Prop::AntiPortal)?;
+    let (location, rotation, scale, pre_pivot) = actor_placement(vm, actor);
+    Some((volume, MeshPlacement { location, rotation, scale, pre_pivot }))
 }
 
 pub const CORONA_SIZE: f32 = 1024.0;
@@ -41,10 +42,9 @@ fn corona_texture(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<ObjectId> 
     if !vm.store.flag_of(actor, Prop::bCorona) || !lit || vm.store.flag_of(actor, Prop::bDeleteMe) || vm.store.is_deleted(actor) {
         return None;
     }
-    let Some(Value::Array(skins)) = vm.store.get(actor, Prop::Skins) else { return None };
-    let Some(&Value::Object(Some(texture))) = skins.first() else { return None };
+    let texture = vm.store.objects_of(actor, Prop::Skins).next().flatten()?;
     // Textures are mostly stubs (known by reference, no class loaded): `is_a` alone rejected every corona.
-    if !vm.store.is_a(texture, "Texture") && !vm.stub_is_a(texture, "Texture") {
+    if !vm.store.is_a(texture, TEXTURE_CLASS) && !vm.stub_is_a(texture, TEXTURE_CLASS) {
         return None;
     }
     Some(texture)
@@ -56,22 +56,18 @@ pub fn is_corona(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> bool {
 
 pub fn corona_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<CoronaActor> {
     let texture = corona_texture(vm, actor)?;
-    let float = |property: Prop, default: f32| match vm.store.get(actor, property) {
-        Some(Value::Float(value)) => value,
-        _ => default,
-    };
     let (location, rotation) = location_rotation(vm, actor);
     Some(CoronaActor {
         object: actor,
         texture: vm.store.object(texture).path.clone(),
         location,
         rotation,
-        draw_scale: float(Prop::DrawScale, 1.0),
+        draw_scale: draw_scale(vm, actor),
         draw_scale3d: vm.store.vector(actor, Prop::DrawScale3D).into(),
         hue: vm.store.byte_of(actor, Prop::LightHue),
         saturation: vm.store.byte_of(actor, Prop::LightSaturation),
-        sizes: vm.store.is_a(actor, "Light").then(|| (float(Prop::MinCoronaSize, 0.0), float(Prop::MaxCoronaSize, 0.0))),
-        light_radius: float(Prop::LightRadius, 0.0),
+        sizes: vm.store.is_a(actor, "Light").then(|| (vm.store.float_of(actor, Prop::MinCoronaSize), vm.store.float_of(actor, Prop::MaxCoronaSize))),
+        light_radius: vm.store.float_of(actor, Prop::LightRadius),
     })
 }
 
@@ -100,11 +96,8 @@ pub fn actor_lighting(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> ActorLighting
     }
 }
 
-pub(crate) fn object_path(vm: &Vm<impl LoaderRef>, value: Option<&Value>) -> Option<String> {
-    match value {
-        Some(&Value::Object(Some(object))) => Some(vm.store.object(object).path.clone()),
-        _ => None,
-    }
+pub(crate) fn object_path(vm: &Vm<impl LoaderRef>, object: ObjectId, property: Prop) -> Option<String> {
+    vm.store.object_of(object, property).map(|found| vm.store.object(found).path.clone())
 }
 
 pub(crate) fn skin_paths(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vec<Option<String>> {
@@ -119,11 +112,15 @@ pub fn actor_look(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> u64 {
 }
 
 pub fn actor_scale(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vector {
-    let draw_scale = match vm.store.get(actor, Prop::DrawScale) {
+    let draw_scale = draw_scale(vm, actor);
+    vm.store.vector(actor, Prop::DrawScale3D).map(|s| s * draw_scale)
+}
+
+fn draw_scale(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> f32 {
+    match vm.store.get(actor, Prop::DrawScale) {
         Some(Value::Float(scale)) => scale,
         _ => 1.0,
-    };
-    vm.store.vector(actor, Prop::DrawScale3D).map(|s| s * draw_scale)
+    }
 }
 
 pub fn look_key<T: std::hash::Hash>(objects: impl IntoIterator<Item = Option<T>>, draw_type: u8, unlit: bool) -> u64 {
@@ -158,7 +155,7 @@ fn drawn_mesh(vm: &Vm<impl LoaderRef>, actor: ObjectId, draw_type: EDrawType, me
     if vm.draw_type_of(actor) != Some(draw_type) || vm.store.is_deleted(actor) {
         return None;
     }
-    object_path(vm, vm.store.get(actor, mesh).as_ref())
+    object_path(vm, actor, mesh)
 }
 
 fn actor_placement(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> (Vector, Rotator, Vector, Vector) {
@@ -221,13 +218,10 @@ pub fn mesh_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<MeshActor>
         rotation,
         scale,
         pre_pivot,
-        instance: object_path(vm, vm.store.get(actor, Prop::StaticMeshInstance).as_ref()),
+        instance: object_path(vm, actor, Prop::StaticMeshInstance),
         lighting: actor_lighting(vm, actor),
         blocks: vm.store.flag_of(actor, Prop::bCollideActors) && vm.store.flag_of(actor, Prop::bBlockActors),
-        forced_zone_tag: match vm.store.get(actor, Prop::ForcedVisibilityZoneTag) {
-            Some(Value::Name(tag)) if tag != p2_vm::NameId::NONE => Some(tag),
-            _ => None,
-        },
+        forced_zone_tag: Some(vm.store.name_of(actor, Prop::ForcedVisibilityZoneTag)).filter(|&tag| tag != p2_vm::NameId::NONE),
         skins: skin_paths(vm, actor),
         object: actor,
         movable: !vm.store.flag_of(actor, Prop::bStatic),
@@ -248,10 +242,10 @@ pub fn sprite_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<SpriteAc
     if vm.draw_type_of(actor) != Some(EDrawType::Sprite) || vm.store.is_deleted(actor) || (vm.store.flag_of(actor, Prop::bHidden) && vm.store.flag_of(actor, Prop::bStatic)) {
         return None;
     }
-    let Some(Value::Object(Some(texture))) = vm.store.get(actor, Prop::Texture) else { return None };
+    let texture = object_path(vm, actor, Prop::Texture)?;
     Some(SpriteActor {
         object: actor,
-        texture: vm.store.object(texture).path.clone(),
+        texture,
         location: vm.store.location(actor),
         scale: actor_scale(vm, actor),
         style: ERenderStyle::from_byte(match vm.store.get(actor, Prop::Style) {
@@ -287,14 +281,7 @@ pub fn light_values(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> MeshLight {
         cone: vm.store.byte_of(actor, Prop::LightCone),
         dynamic: vm.store.flag_of(actor, Prop::bDynamicLight),
         special_lit: vm.store.flag_of(actor, Prop::bSpecialLit),
-        corona: if is_corona(vm, actor) {
-            CORONA_SIZE * match vm.store.get(actor, Prop::DrawScale) {
-                Some(Value::Float(scale)) => scale,
-                _ => 1.0,
-            }
-        } else {
-            0.0
-        },
+        corona: if is_corona(vm, actor) { CORONA_SIZE * draw_scale(vm, actor) } else { 0.0 },
     }
 }
 
@@ -352,28 +339,12 @@ pub struct EmitterActor {
 }
 
 pub fn emitter_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<EmitterActor> {
-    let emitters = emitter_objects(vm, actor);
-    if emitters.is_empty() || vm.store.is_deleted(actor) {
+    let objects = emitter_objects(vm, actor);
+    if objects.is_empty() || vm.store.is_deleted(actor) {
         return None;
     }
-    let objects = emitters.clone();
-    let meshes = emitters
-        .iter()
-        .map(|&emitter| match vm.store.get(emitter, Prop::StaticMesh) {
-            Some(Value::Object(Some(mesh))) => Some(vm.store.object(mesh).path.clone()),
-            _ => None,
-        })
-        .collect();
-    let emitters = emitters
-        .into_iter()
-        .map(|emitter| {
-            let texture = match vm.store.get(emitter, Prop::Texture) {
-                Some(Value::Object(Some(texture))) => Some(vm.store.object(texture).path.clone()),
-                _ => None,
-            };
-            (emitter_properties(vm, emitter), texture)
-        })
-        .collect();
+    let meshes = objects.iter().map(|&emitter| object_path(vm, emitter, Prop::StaticMesh)).collect();
+    let emitters = objects.iter().map(|&emitter| (emitter_properties(vm, emitter), object_path(vm, emitter, Prop::Texture))).collect();
     let settings = vm.read_ordered(actor, "EmitterSettings", |get| {
         EmitterSettings::from_lookup(|name: &str| get(name).as_ref().map(property_value))
     });
@@ -383,35 +354,24 @@ pub fn emitter_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Emitter
 }
 
 fn liquid_role(is_a: impl Fn(Kind) -> bool) -> Option<LiquidRole> {
-    Some(if is_a(Kind::FluidPuddle) {
-        LiquidRole::Puddle
-    } else if is_a(Kind::FluidFlowTrail) {
-        LiquidRole::Flow
-    } else if is_a(Kind::FluidTrail) || is_a(Kind::FluidDripTrail) {
-        LiquidRole::Trail
-    } else if is_a(Kind::FluidDripFeeder) {
-        LiquidRole::Drip
-    } else if is_a(Kind::FluidFeeder) {
-        LiquidRole::Stream
-    } else if is_a(Kind::FluidSplashEmitter) {
-        LiquidRole::Splash
-    } else {
-        return None;
-    })
+    [
+        (Kind::FluidPuddle, LiquidRole::Puddle),
+        (Kind::FluidFlowTrail, LiquidRole::Flow),
+        (Kind::FluidTrail, LiquidRole::Trail),
+        (Kind::FluidDripTrail, LiquidRole::Trail),
+        (Kind::FluidDripFeeder, LiquidRole::Drip),
+        (Kind::FluidFeeder, LiquidRole::Stream),
+        (Kind::FluidSplashEmitter, LiquidRole::Splash),
+    ]
+    .into_iter()
+    .find_map(|(kind, role)| is_a(kind).then_some(role))
 }
 
 pub fn emitter_properties(vm: &Vm<impl LoaderRef>, emitter: ObjectId) -> EmitterProperties {
-    let kind = if vm.store.is_a(emitter, "StripEmitter") {
-        EmitterKind::Strip
-    } else if vm.store.is_a(emitter, "SuperSpriteEmitter") {
-        EmitterKind::SuperSprite
-    } else if vm.store.is_a(emitter, "MeshEmitter") {
-        EmitterKind::Mesh
-    } else if vm.store.is_a(emitter, "BeamEmitter") {
-        EmitterKind::Beam
-    } else {
-        EmitterKind::Sprite
-    };
+    let kind = [("StripEmitter", EmitterKind::Strip), ("SuperSpriteEmitter", EmitterKind::SuperSprite), ("MeshEmitter", EmitterKind::Mesh), ("BeamEmitter", EmitterKind::Beam)]
+        .into_iter()
+        .find_map(|(class, kind)| vm.store.is_a(emitter, class).then_some(kind))
+        .unwrap_or(EmitterKind::Sprite);
     let properties = vm.read_ordered(emitter, "EmitterProperties", |get| {
         EmitterProperties::from_lookup(|name: &str| get(name).as_ref().map(property_value))
     });
@@ -484,23 +444,20 @@ pub const PROJECT_ACTOR: u8 = 8;
 pub const PROJECT_ON_UNLIT: u8 = 16;
 
 pub fn projector_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<ProjectorActor> {
-    let Some(Value::Object(Some(texture))) = vm.store.get(actor, Prop::ProjTexture) else { return None };
     if !vm.store.is_a(actor, Kind::Projector) || vm.store.is_deleted(actor) {
         return None;
     }
+    let texture = object_path(vm, actor, Prop::ProjTexture)?;
     let int = |property: Prop, default: i32| match vm.store.get(actor, property) {
         Some(Value::Int(value)) => value,
         _ => default,
     };
     let (location, rotation) = location_rotation(vm, actor);
     Some(ProjectorActor {
-        texture: vm.store.object(texture).path.clone(),
+        texture,
         location,
         rotation,
-        draw_scale: match vm.store.get(actor, Prop::DrawScale) {
-            Some(Value::Float(scale)) => scale,
-            _ => 1.0,
-        },
+        draw_scale: draw_scale(vm, actor),
         max_trace: int(Prop::MaxTraceDistance, 1000) as f32,
         fov: int(Prop::FOV, 0),
         life: match vm.store.float_of(actor, Prop::LifeSpan) {
@@ -528,7 +485,7 @@ pub fn projector_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Proje
             _ => default,
         })
         .fold(0, |bits, (_, _, bit)| bits | bit)),
-        tagged: matches!(vm.store.get(actor, Prop::ProjectTag), Some(Value::Name(tag)) if tag != p2_vm::NameId::NONE),
+        tagged: vm.store.name_of(actor, Prop::ProjectTag) != p2_vm::NameId::NONE,
         follows: vm.projector_follows(actor),
     })
 }

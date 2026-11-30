@@ -3,6 +3,20 @@ use p2_script::{ObjectProperties, Objects, Resolve, Source};
 
 use crate::Error;
 
+const MATERIAL: &str = "Material";
+const MATERIAL1: &str = "Material1";
+const MATERIAL2: &str = "Material2";
+const MASK: &str = "Mask";
+const COMBINE_OPERATION: &str = "CombineOperation";
+const COLOR: &str = "Color";
+const DETAIL: &str = "Detail";
+const DETAIL_SCALE: &str = "DetailScale";
+const DIFFUSE: &str = "Diffuse";
+const TWO_SIDED: &str = "TwoSided";
+const SELF_ILLUMINATION: &str = "SelfIllumination";
+const U_OFFSET: &str = "UOffset";
+const V_OFFSET: &str = "VOffset";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BaseTexture {
     Texture(i32),
@@ -314,11 +328,11 @@ pub fn read_combiner<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src:
     let reference = |name| object.object_in(name, src.package).unwrap_or(0);
     let modulate = if object.bool("Modulate4X") { 4 } else if object.bool("Modulate2X") { 2 } else { 1 };
     Ok(Combiner {
-        material1: reference("Material1"),
-        material2: reference("Material2"),
-        mask: reference("Mask"),
+        material1: reference(MATERIAL1),
+        material2: reference(MATERIAL2),
+        mask: reference(MASK),
         ops: CombineOps {
-            color: ColorOperation::from_byte(object.byte("CombineOperation")),
+            color: ColorOperation::from_byte(object.byte(COMBINE_OPERATION)),
             alpha: AlphaOperation::from_byte(object.byte("AlphaOperation")),
             invert_mask: object.bool("InvertMask"),
             modulate,
@@ -421,7 +435,7 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
                 return Ok(BaseTexture::Texture(current));
             }
             MaterialClass::ConstantColor => {
-                state.multiply_color(object.color("Color"));
+                state.multiply_color(object.color(COLOR));
                 return Ok(BaseTexture::Color);
             }
             MaterialClass::VertexColor => return Ok(BaseTexture::Color),
@@ -430,16 +444,16 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
             MaterialClass::ColorModifier => {
                 state.two_sided |= object.bool("RenderTwoSided");
                 state.color_blend |= object.bool("AlphaBlend");
-                state.multiply_color(object.color("Color"));
-                &["Material"]
+                state.multiply_color(object.color(COLOR));
+                &[MATERIAL]
             }
-            MaterialClass::Combiner => match ColorOperation::from_byte(object.byte("CombineOperation")) {
-                ColorOperation::Material2 => &["Material2", "Material1"],
-                ColorOperation::Mask => &["Mask", "Material1"],
-                _ => &["Material1", "Material2"],
+            MaterialClass::Combiner => match ColorOperation::from_byte(object.byte(COMBINE_OPERATION)) {
+                ColorOperation::Material2 => &[MATERIAL2, MATERIAL1],
+                ColorOperation::Mask => &[MASK, MATERIAL1],
+                _ => &[MATERIAL1, MATERIAL2],
             },
             MaterialClass::WetTexture => &["SourceTexture"],
-            MaterialClass::MaterialSwitch | MaterialClass::Modifier => &["Material"],
+            MaterialClass::MaterialSwitch | MaterialClass::Modifier => &[MATERIAL],
             MaterialClass::TexPanner
             | MaterialClass::TexRotator
             | MaterialClass::TexOscillator
@@ -448,7 +462,7 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
             | MaterialClass::TexCoordSource
             | MaterialClass::OtherTexModifier => {
                 tex_modifier(class, &object, state);
-                &["Material"]
+                &[MATERIAL]
             }
         };
         // A class default would index the class's package; material classes are not known to set one (unverified).
@@ -459,10 +473,10 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
 
 fn texture_state(object: &ObjectProperties, pkg: &Package, state: &mut RenderState) {
     let flag = |name| object.bool(name);
-    let detail = object.object_in("Detail", pkg).unwrap_or(0);
+    let detail = object.object_in(DETAIL, pkg).unwrap_or(0);
     state.two_sided |= flag("bTwoSided");
     if detail != 0 {
-        state.detail.get_or_insert(DetailLayer { material: detail, scale: object.float("DetailScale") });
+        state.detail.get_or_insert(DetailLayer { material: detail, scale: object.float(DETAIL_SCALE) });
     }
     state.blending.get_or_insert(if flag("bAlphaTexture") {
         Blending::Alpha
@@ -475,23 +489,22 @@ fn texture_state(object: &ObjectProperties, pkg: &Package, state: &mut RenderSta
 }
 
 fn shader(object: &ObjectProperties, pkg: &Package, state: &mut RenderState) -> &'static [&'static str] {
-    let byte = |name| object.byte(name);
     let reference = |name| object.object_in(name, pkg).unwrap_or(0);
-    state.two_sided |= object.bool("TwoSided");
-    if reference("Detail") != 0 {
-        state.detail.get_or_insert(DetailLayer { material: reference("Detail"), scale: object.float("DetailScale") });
+    let (diffuse, detail, specular, opacity) = (reference(DIFFUSE), reference(DETAIL), reference("Specular"), reference("Opacity"));
+    state.two_sided |= object.bool(TWO_SIDED);
+    if detail != 0 {
+        state.detail.get_or_insert(DetailLayer { material: detail, scale: object.float(DETAIL_SCALE) });
     }
-    if reference("Specular") != 0 {
+    if specular != 0 {
         let mask = reference("SpecularityMask");
-        state.specular.get_or_insert(SpecularLayer { material: reference("Specular"), mask, mask_is_diffuse: mask != 0 && mask == reference("Diffuse") });
+        state.specular.get_or_insert(SpecularLayer { material: specular, mask, mask_is_diffuse: mask != 0 && mask == diffuse });
     }
-    let opacity = reference("Opacity") != 0;
-    if opacity && reference("Opacity") != reference("Diffuse") && state.opacity.is_none() {
-        state.opacity = Some(reference("Opacity"));
+    if opacity != 0 && opacity != diffuse {
+        state.opacity.get_or_insert(opacity);
     }
-    let output = OutputBlending::from_byte(byte("OutputBlending"));
+    let output = OutputBlending::from_byte(object.byte("OutputBlending"));
     let blending = match output {
-        OutputBlending::Normal if opacity => Blending::Alpha,
+        OutputBlending::Normal if opacity != 0 => Blending::Alpha,
         OutputBlending::Normal => Blending::Opaque,
         OutputBlending::Masked => Blending::Masked,
         OutputBlending::Modulate | OutputBlending::Darken => Blending::Modulate,
@@ -502,35 +515,35 @@ fn shader(object: &ObjectProperties, pkg: &Package, state: &mut RenderState) -> 
         state.blending = Some(blending);
         state.darken = output == OutputBlending::Darken;
     }
-    let (glow, mask) = (reference("SelfIllumination"), reference("SelfIlluminationMask"));
+    let (glow, mask) = (reference(SELF_ILLUMINATION), reference("SelfIlluminationMask"));
     if glow != 0 && mask == 0 {
         state.unlit = true;
-        &["SelfIllumination"]
+        &[SELF_ILLUMINATION]
     } else {
-        if glow != 0 && reference("Diffuse") != 0 {
+        if glow != 0 && diffuse != 0 {
             state.glow.get_or_insert(GlowLayer { material: glow, mask });
         }
-        &["Diffuse", "SelfIllumination"]
+        &[DIFFUSE, SELF_ILLUMINATION]
     }
 }
 
 fn final_blend(object: &ObjectProperties, state: &mut RenderState) -> &'static [&'static str] {
-    let (flag, byte) = (|name| object.bool(name), |name| object.byte(name));
-    state.two_sided |= flag("TwoSided");
-    if flag("AlphaTest") {
-        state.alpha_ref.get_or_insert(byte("AlphaRef"));
+    let alpha_ref = object.bool("AlphaTest").then(|| object.byte("AlphaRef"));
+    state.two_sided |= object.bool(TWO_SIDED);
+    if let Some(alpha_ref) = alpha_ref {
+        state.alpha_ref.get_or_insert(alpha_ref);
     }
-    let frame_buffer = FrameBufferBlending::from_byte(byte("FrameBufferBlending"));
-    state.final_blend = Some(FinalBlend { blending: frame_buffer, alpha_ref: flag("AlphaTest").then(|| byte("AlphaRef")) });
+    let frame_buffer = FrameBufferBlending::from_byte(object.byte("FrameBufferBlending"));
+    state.final_blend = Some(FinalBlend { blending: frame_buffer, alpha_ref });
     state.blending.get_or_insert(match frame_buffer {
-        FrameBufferBlending::Overwrite if flag("AlphaTest") => Blending::Masked,
+        FrameBufferBlending::Overwrite if alpha_ref.is_some() => Blending::Masked,
         FrameBufferBlending::Overwrite => Blending::Opaque,
         FrameBufferBlending::Modulate | FrameBufferBlending::Darken => Blending::Modulate,
         FrameBufferBlending::AlphaBlend | FrameBufferBlending::AlphaModulate => Blending::Alpha,
         FrameBufferBlending::Translucent | FrameBufferBlending::Brighten => Blending::Additive,
         FrameBufferBlending::Invisible => Blending::Invisible,
     });
-    &["Material"]
+    &[MATERIAL]
 }
 
 fn tex_modifier(class: MaterialClass, object: &ObjectProperties, state: &mut RenderState) {
@@ -549,7 +562,7 @@ fn tex_modifier(class: MaterialClass, object: &ObjectProperties, state: &mut Ren
             state.uv.push(UvModifier::Panner { direction, rate: float("PanRate") });
         }
         MaterialClass::TexRotator => {
-            let offset = [float("UOffset"), float("VOffset")];
+            let offset = [float(U_OFFSET), float(V_OFFSET)];
             let rotation = object.rotator("Rotation");
             let constant = byte("TexRotationType") == 1;
             state.uv.push(UvModifier::Rotator { rotation, constant, offset });
@@ -560,7 +573,7 @@ fn tex_modifier(class: MaterialClass, object: &ObjectProperties, state: &mut Ren
                 phase: [float("UOscillationPhase"), float("VOscillationPhase")],
                 amplitude: [float("UOscillationAmplitude"), float("VOscillationAmplitude")],
                 kind: [byte("UOscillationType"), byte("VOscillationType")].map(OscillationType::from_byte),
-                offset: [float("UOffset"), float("VOffset")],
+                offset: [float(U_OFFSET), float(V_OFFSET)],
             });
         }
         MaterialClass::TexEnvMap => {
@@ -568,7 +581,7 @@ fn tex_modifier(class: MaterialClass, object: &ObjectProperties, state: &mut Ren
         }
         MaterialClass::TexScaler => {
             let scale = [float("UScale"), float("VScale")];
-            let offset = [float("UOffset"), float("VOffset")];
+            let offset = [float(U_OFFSET), float(V_OFFSET)];
             state.uv.push(UvModifier::Scaler { scale, offset });
         }
         _ => {}

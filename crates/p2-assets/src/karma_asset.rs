@@ -1,5 +1,12 @@
 use crate::Error;
 
+const ID: &str = "id";
+const TYPE: &str = "type";
+const TM: &str = "TM";
+const PART1: &str = "part1";
+const PART2: &str = "part2";
+const RADIUS: &str = "RADIUS";
+
 /// One `ASSET` of a `.ka` file. Lengths are asset units: Unreal units × `scale`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KarmaAsset {
@@ -111,7 +118,7 @@ fn ka(message: impl Into<String>) -> Error {
 fn asset(e: &Element) -> Result<KarmaAsset, Error> {
     let attribute_float = |name: &str, default: f32| e.attribute(name).map_or(Ok(default), |v| number(v, name));
     let mut asset = KarmaAsset {
-        id: e.required("id")?.to_owned(),
+        id: e.required(ID)?.to_owned(),
         scale: attribute_float("scale", 1.0)?,
         mass_scale: attribute_float("mass_scale", 1.0)?,
         geometries: Vec::new(),
@@ -125,13 +132,13 @@ fn asset(e: &Element) -> Result<KarmaAsset, Error> {
             "GEOMETRY" => asset.geometries.push(geometry(child)?),
             "MODEL" => asset.models.push(model(child)?),
             "PART" => asset.parts.push(KaPart {
-                id: child.required("id")?.to_owned(),
+                id: child.required(ID)?.to_owned(),
                 model: child.required("model")?.to_owned(),
                 parent: child.attribute("parent").map(str::to_owned),
-                tm: child.floats("TM")?,
+                tm: child.floats(TM)?,
             }),
             "JOINT" => asset.joints.push(joint(child)?),
-            "NO_COLLISION" => asset.no_collision.push([child.required("part1")?.to_owned(), child.required("part2")?.to_owned()]),
+            "NO_COLLISION" => asset.no_collision.push([child.required(PART1)?.to_owned(), child.required(PART2)?.to_owned()]),
             _ => {}
         }
     }
@@ -144,19 +151,19 @@ fn geometry(e: &Element) -> Result<KaGeometry, Error> {
         .iter()
         .filter(|c| c.name == "PRIMITIVE")
         .map(|p| {
-            let shape = match p.required("type")? {
-                "sphyl" => KaShape::Sphyl { radius: p.float("RADIUS")?, height: p.float("HEIGHT")? },
-                "sphere" => KaShape::Sphere { radius: p.float("RADIUS")? },
+            let shape = match p.required(TYPE)? {
+                "sphyl" => KaShape::Sphyl { radius: p.float(RADIUS)?, height: p.float("HEIGHT")? },
+                "sphere" => KaShape::Sphere { radius: p.float(RADIUS)? },
                 other => KaShape::Other(other.to_owned()),
             };
-            Ok(KaPrimitive { shape, tm: p.floats("TM")? })
+            Ok(KaPrimitive { shape, tm: p.floats(TM)? })
         })
         .collect::<Result<_, Error>>()?;
-    Ok(KaGeometry { id: e.required("id")?.to_owned(), primitives })
+    Ok(KaGeometry { id: e.required(ID)?.to_owned(), primitives })
 }
 
 fn model(e: &Element) -> Result<KaModel, Error> {
-    let kind = e.required("type")?;
+    let kind = e.required(TYPE)?;
     let (dynamic, collides) = match kind {
         "dynamics_only" => (true, false),
         "dynamics_and_geometry" => (true, true),
@@ -164,9 +171,9 @@ fn model(e: &Element) -> Result<KaModel, Error> {
         other => return Err(ka(format!("model type {other}"))),
     };
     let dynamics = e.child("DYNAMICS");
-    let float = |name: &str, default: f32| dynamics.map_or(Ok(default), |d| d.child(name).map_or(Ok(default), |_| d.float(name)));
+    let float = |name: &str, default: f32| dynamics.and_then(|d| d.child(name)).map_or(Ok(default), |child| number(child.text, name));
     Ok(KaModel {
-        id: e.required("id")?.to_owned(),
+        id: e.required(ID)?.to_owned(),
         dynamic,
         collides,
         geometry: e.attribute("geometry").map(str::to_owned),
@@ -196,7 +203,7 @@ fn twist_type(e: &Element) -> Result<KaTwistType, Error> {
 }
 
 fn joint(e: &Element) -> Result<KaJoint, Error> {
-    let kind = match e.required("type")? {
+    let kind = match e.required(TYPE)? {
         "hinge" => KaJointKind::Hinge {
             high: e.float("HIGH_LIMIT")?,
             low: e.float("LOW_LIMIT")?,
@@ -217,8 +224,8 @@ fn joint(e: &Element) -> Result<KaJoint, Error> {
         other => KaJointKind::Other(other.to_owned()),
     };
     Ok(KaJoint {
-        id: e.required("id")?.to_owned(),
-        parts: [e.required("part1")?.to_owned(), e.required("part2")?.to_owned()],
+        id: e.required(ID)?.to_owned(),
+        parts: [e.required(PART1)?.to_owned(), e.required(PART2)?.to_owned()],
         kind,
         positions: [e.floats("POS1")?, e.floats("POS2")?],
         primary_axes: [e.floats("PRIMARY_AXIS1")?, e.floats("PRIMARY_AXIS2")?],
@@ -285,29 +292,21 @@ fn parse(text: &str) -> Result<Vec<Element<'_>>, Error> {
         let close = rest.find('>').ok_or_else(|| ka(format!("unclosed tag at byte {}", at(rest))))?;
         let tag = &rest[1..close];
         rest = &rest[close + 1..];
-        if let Some(name) = tag.strip_prefix('/') {
+        let element = if let Some(name) = tag.strip_prefix('/') {
             let element = stack.pop().ok_or_else(|| ka(format!("stray </{name}>")))?;
             if element.name != name.trim() {
                 return Err(ka(format!("<{}> closed by </{name}>", element.name)));
             }
-            match stack.last_mut() {
-                Some(parent) => parent.children.push(element),
-                None => top.push(element),
-            }
-            continue;
-        }
-        let (tag, empty) = match tag.strip_suffix('/') {
-            Some(tag) => (tag, true),
-            None => (tag, false),
-        };
-        let element = start_tag(tag)?;
-        if empty {
-            match stack.last_mut() {
-                Some(parent) => parent.children.push(element),
-                None => top.push(element),
-            }
+            element
+        } else if let Some(tag) = tag.strip_suffix('/') {
+            start_tag(tag)?
         } else {
-            stack.push(element);
+            stack.push(start_tag(tag)?);
+            continue;
+        };
+        match stack.last_mut() {
+            Some(parent) => parent.children.push(element),
+            None => top.push(element),
         }
     }
     match stack.last() {

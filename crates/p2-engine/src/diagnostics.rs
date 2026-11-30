@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -34,6 +33,7 @@ use bevy::log::tracing_subscriber::layer::Context;
 use bevy::time::{Real, Time};
 use bevy::transform::components::Transform;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
+use rustc_hash::FxHashMap;
 
 use p2_host::settings::{
     MODERN_ANTI_ALIASING, MODERN_AO, MODERN_BLOOM, MODERN_CONTACT_SHADOWS, MODERN_INDIRECT, MODERN_LAMP_SHADOWS, MODERN_RELIEF, MODERN_SHADOW_DISTANCE, MODERN_SHADOWS,
@@ -63,7 +63,7 @@ const RECENT: usize = 20;
 #[derive(Default)]
 struct Lines {
     lines: Vec<(String, u32)>,
-    index: HashMap<String, usize>,
+    index: FxHashMap<String, usize>,
     dropped: u32,
     pending: Vec<String>,
 }

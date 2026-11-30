@@ -93,7 +93,7 @@ impl Simulation {
 
     pub(in crate::play) fn actor_mesh(&self, actor: ObjectId) -> Option<CanvasMesh> {
         let vm = &self.vm;
-        let path = object_path(vm, vm.store.get(actor, Prop::Mesh).as_ref())?;
+        let path = object_path(vm, actor, Prop::Mesh)?;
         let skins = skin_paths(vm, actor);
         let scale = actor_scale(vm, actor);
         let follow = FollowActor { actor, scale, pre_pivot: vm.store.vector(actor, Prop::PrePivot), skeletal: None };

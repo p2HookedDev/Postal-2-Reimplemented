@@ -2,8 +2,9 @@ use p2_math::Vector;
 use p2_package::{Export, Package, Reader};
 
 use crate::read::{array, count, f32s, invalid, lazy_bytes, skip_primitive, unsigned, vec3, vec4};
-use crate::texture::rgba_pixels;
 use crate::{Error, Mip, Texture, TextureFormat};
+
+const INDEX: &str = "index";
 
 const MIN_VERSION: u16 = 116;
 
@@ -279,16 +280,6 @@ impl LightMapTexture {
 }
 
 impl Model {
-    pub fn light_map_atlases(&self) -> Vec<Option<(u32, u32, Vec<[u8; 4]>)>> {
-        self.light_map_textures
-            .iter()
-            .map(|atlas| {
-                let (format, width, height) = atlas.header()?;
-                rgba_pixels(format, width, height, &atlas.data[0], None)
-            })
-            .collect()
-    }
-
     pub fn light_map_uvs(&self, polygon: &ModelPolygon) -> Option<(usize, Vec<[f32; 2]>)> {
         let node = self.nodes.get(polygon.node)?;
         if node.section.and_then(|section| self.sections.get(section)).is_some_and(|section| section.poly_flags & poly_flags::UNLIT != 0) {
@@ -544,7 +535,7 @@ fn read_box(r: &mut Reader) -> Result<Aabb, Error> {
 
 fn index(r: &mut Reader) -> Result<usize, Error> {
     let offset = r.pos();
-    usize::try_from(r.compact()?).map_err(|_| invalid("index", offset))
+    usize::try_from(r.compact()?).map_err(|_| invalid(INDEX, offset))
 }
 
 fn optional(r: &mut Reader) -> Result<Option<usize>, Error> {
@@ -560,7 +551,7 @@ fn optional_int(r: &mut Reader) -> Result<Option<usize>, Error> {
 fn to_optional(value: i32, offset: usize) -> Result<Option<usize>, Error> {
     match value {
         -1 => Ok(None),
-        v => usize::try_from(v).map(Some).map_err(|_| invalid("index", offset)),
+        v => usize::try_from(v).map(Some).map_err(|_| invalid(INDEX, offset)),
     }
 }
 

@@ -2,6 +2,8 @@ use p2_package::Reader;
 
 use crate::Error;
 
+const LAZY_ARRAY_SKIP_OFFSET: &str = "lazy array skip offset";
+
 const BOX_SIZE: usize = 25;
 
 pub(crate) fn count(r: &mut Reader) -> Result<usize, Error> {
@@ -56,7 +58,7 @@ pub(crate) fn skip_primitive(r: &mut Reader) -> Result<(), Error> {
 
 fn lazy_skip(r: &mut Reader) -> Result<(usize, usize), Error> {
     let offset = r.pos();
-    Ok((unsigned(r, "lazy array skip offset")?, offset))
+    Ok((unsigned(r, LAZY_ARRAY_SKIP_OFFSET)?, offset))
 }
 
 pub(crate) fn skip_lazy_array(r: &mut Reader) -> Result<(), Error> {
@@ -84,7 +86,7 @@ pub(crate) fn lazy_bytes<'a>(r: &mut Reader<'a>) -> Result<&'a [u8], Error> {
 /// The skip offset lies past the array: a backward jump would let a counted loop read the same bytes forever.
 fn seek_forward(r: &mut Reader, skip: usize, offset: usize) -> Result<(), Error> {
     if skip < r.pos() {
-        return Err(invalid("lazy array skip offset", offset));
+        return Err(invalid(LAZY_ARRAY_SKIP_OFFSET, offset));
     }
     Ok(r.seek(skip)?)
 }

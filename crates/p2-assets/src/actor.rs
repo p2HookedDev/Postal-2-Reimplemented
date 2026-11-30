@@ -4,6 +4,9 @@ use p2_script::{Objects, Resolve, Source};
 
 use crate::Error;
 
+const LOCATION: &str = "Location";
+const ROTATION: &str = "Rotation";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum EDrawType {
@@ -54,8 +57,8 @@ pub fn read_mesh_actor<'a, R: Resolve + ?Sized>(
     Ok(Some(MeshActor {
         static_mesh,
         mesh_package,
-        location: object.vector("Location").into(),
-        rotation: object.rotator("Rotation").into(),
+        location: object.vector(LOCATION).into(),
+        rotation: object.rotator(ROTATION).into(),
         scale: Vector::from(object.vector("DrawScale3D")) * draw_scale,
         pre_pivot: object.vector("PrePivot").into(),
         instance,
@@ -64,9 +67,9 @@ pub fn read_mesh_actor<'a, R: Resolve + ?Sized>(
 }
 
 pub fn read_actor_location<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src: Source<'a>, export: usize) -> Result<Vector, Error> {
-    Ok(objects.read(src, export)?.vector("Location").into())
+    Ok(objects.read(src, export)?.vector(LOCATION).into())
 }
 
 pub fn read_actor_rotation<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src: Source<'a>, export: usize) -> Result<Rotator, Error> {
-    Ok(objects.read(src, export)?.rotator("Rotation").into())
+    Ok(objects.read(src, export)?.rotator(ROTATION).into())
 }

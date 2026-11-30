@@ -6,6 +6,8 @@ use crate::Error;
 use crate::read::{array, invalid, skip_array, vec3};
 use crate::terrain_deco::{DecoLayer, read_deco_layer};
 
+const DECO_LAYERS: &str = "decolayers";
+
 #[derive(Debug, Clone)]
 pub struct Terrain {
     pub width: usize,
@@ -196,10 +198,10 @@ pub fn read_terrain(pkg: &Package, file: &[u8], export: &Export, layout: &Struct
             ("terrainmap", &StoredValue::Object(map)) => heightmap = map,
             ("terrainsectorsize", &StoredValue::Int(size)) => sector_size = usize::try_from(size).unwrap_or(0),
             ("inverted", &StoredValue::Bool(value)) => inverted = value,
-            ("decolayers", StoredValue::Array(values)) => {
+            (DECO_LAYERS, StoredValue::Array(values)) => {
                 deco_layers = values.iter().filter_map(|v| if let StoredValue::Struct(m) = v { Some(read_deco_layer(m)) } else { None }).collect();
             }
-            ("decolayers", StoredValue::Struct(members)) if (property.array_index as usize) < MAX_LAYER_TAGS => {
+            (DECO_LAYERS, StoredValue::Struct(members)) if (property.array_index as usize) < MAX_LAYER_TAGS => {
                 *element(&mut deco_layers, property.array_index as usize) = read_deco_layer(members);
             }
             ("terrainscale", value) => scale = floats(Some(value), ["X", "Y", "Z"], 64.0).into(),
