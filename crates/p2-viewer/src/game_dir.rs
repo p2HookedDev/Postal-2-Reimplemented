@@ -12,10 +12,10 @@ use p2_host::game_dir_form::GameDirForm;
 use p2_host::game_dir::save_game_dir;
 use p2_engine::map::{Hud, Particles, SpawnedActors};
 
-pub struct GameDirPlugin;
+pub(crate) struct GameDirPlugin;
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub enum GameDirSystems {
+pub(crate) enum GameDirSystems {
     Ui,
 }
 

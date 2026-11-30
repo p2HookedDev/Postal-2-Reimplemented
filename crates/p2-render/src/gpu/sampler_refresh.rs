@@ -21,7 +21,7 @@ use crate::world::mesh_light::MeshLitMaterial;
 use crate::effects::particle_material::ParticleMaterial;
 use crate::world::terrain_material::TerrainMaterial;
 
-pub struct SamplerRefreshPlugin;
+pub(crate) struct SamplerRefreshPlugin;
 
 impl Plugin for SamplerRefreshPlugin {
     fn build(&self, app: &mut App) {

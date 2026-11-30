@@ -4,7 +4,7 @@ use p2_math::Vector;
 
 const HALF_HEIGHT: f32 = 72.0;
 const RADIUS: f32 = 28.0;
-pub const EYE_HEIGHT: f32 = 60.0;
+pub(crate) const EYE_HEIGHT: f32 = 60.0;
 const SPEED: f32 = 440.0;
 const GRAVITY: f32 = 950.0;
 const JUMP_SPEED: f32 = 400.0;
@@ -13,7 +13,7 @@ const MAX_FALL_SPEED: f32 = 4000.0;
 const MIN_FLOOR_NORMAL: f32 = 0.7;
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Body {
+pub(crate) struct Body {
     pub center: Vector,
     pub fall_speed: f32,
     pub grounded: bool,
@@ -30,7 +30,7 @@ fn sweep(world: &StaticCollision, start: Vector, end: Vector) -> Option<Hit> {
     bsp.into_iter().chain(terrain).chain(mesh).min_by(|a, b| a.time.total_cmp(&b.time))
 }
 
-pub fn step(world: &StaticCollision, body: &mut Body, wish: [f32; 2], speed: f32, jump: bool, delta: f32) {
+pub(crate) fn step(world: &StaticCollision, body: &mut Body, wish: [f32; 2], speed: f32, jump: bool, delta: f32) {
     let mut motion = Vector::new(wish[0] * SPEED * speed * delta, wish[1] * SPEED * speed * delta, 0.0);
     for _ in 0..2 {
         if motion.x == 0.0 && motion.y == 0.0 {

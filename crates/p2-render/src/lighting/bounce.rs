@@ -44,7 +44,7 @@ const ADD_BY_FRAME: BlendState = BlendState {
     alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
 };
 
-pub struct BounceLightPlugin;
+pub(crate) struct BounceLightPlugin;
 
 impl Plugin for BounceLightPlugin {
     fn build(&self, app: &mut App) {
@@ -70,7 +70,7 @@ impl Plugin for BounceLightPlugin {
 #[derive(Component, Debug, Clone, Copy, PartialEq, ExtractComponent)]
 #[extract_app(RenderApp)]
 #[extract_component_sync_target((Self, BounceView))]
-pub struct BounceLight(f32);
+pub(crate) struct BounceLight(f32);
 
 fn strength(level: u8) -> Option<f32> {
     (level > 0).then(|| f32::from(level) * STRENGTH_PER_LEVEL)
@@ -84,13 +84,13 @@ fn follow_bounce_settings(mut commands: Commands, settings: Option<Res<Settings>
 }
 
 #[derive(Resource)]
-pub struct BouncePipeline {
+pub(crate) struct BouncePipeline {
     layout: BindGroupLayoutDescriptor,
     fullscreen: FullscreenShader,
 }
 
 #[derive(Component)]
-pub struct BounceView {
+pub(crate) struct BounceView {
     gather: CachedRenderPipelineId,
     composite: CachedRenderPipelineId,
     gathered: CachedTexture,

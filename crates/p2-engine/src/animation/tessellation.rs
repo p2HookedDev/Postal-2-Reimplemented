@@ -9,7 +9,7 @@ use p2_render::world::level::skeletal_draw_meshes;
 
 use super::Animated;
 
-pub struct TessellationPlugin;
+pub(super) struct TessellationPlugin;
 
 impl Plugin for TessellationPlugin {
     fn build(&self, app: &mut App) {

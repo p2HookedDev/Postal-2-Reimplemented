@@ -21,11 +21,11 @@ fn actor_standard(section: &SectionView, lights: SceneLights) -> StandardMateria
     }
 }
 
-pub fn alpha_key(mode: AlphaMode) -> (std::mem::Discriminant<AlphaMode>, u32) {
+pub(crate) fn alpha_key(mode: AlphaMode) -> (std::mem::Discriminant<AlphaMode>, u32) {
     (std::mem::discriminant(&mode), if let AlphaMode::Mask(cutoff) = mode { cutoff.to_bits() } else { 0 })
 }
 
-pub fn cull_for(two_sided: bool) -> Option<Face> {
+pub(crate) fn cull_for(two_sided: bool) -> Option<Face> {
     if two_sided { None } else { Some(Face::Back) }
 }
 

@@ -18,7 +18,7 @@ pub struct TerrainSector {
     pub max: Vector,
 }
 
-pub fn reaches_box(light: &MeshLight, min: Vector, max: Vector) -> bool {
+pub(crate) fn reaches_box(light: &MeshLight, min: Vector, max: Vector) -> bool {
     if light.effect == LightEffect::Sunlight {
         return true;
     }
@@ -26,7 +26,7 @@ pub fn reaches_box(light: &MeshLight, min: Vector, max: Vector) -> bool {
     distance_squared <= light.world_radius().powi(2)
 }
 
-pub fn lit_colors(baked: &[[f32; 4]], positions: &[[f32; 3]], normals: &[[f32; 3]], lights: &[(&MeshLight, [f32; 3])], out: &mut Vec<[f32; 4]>) {
+pub(crate) fn lit_colors(baked: &[[f32; 4]], positions: &[[f32; 3]], normals: &[[f32; 3]], lights: &[(&MeshLight, [f32; 3])], out: &mut Vec<[f32; 4]>) {
     out.clear();
     out.extend(baked.iter().zip(positions).zip(normals).map(|((&[r, g, b, a], &position), &normal)| {
         let mut color = [r, g, b];

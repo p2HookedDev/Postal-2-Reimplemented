@@ -171,17 +171,17 @@ impl<L: LoaderRef> Vm<L> {
 }
 
 pub(crate) mod trace {
-    pub const PAWNS: u32 = 0x1;
-    pub const MOVERS: u32 = 0x2;
-    pub const LEVEL: u32 = 0x4;
-    pub const VOLUMES: u32 = 0x8;
-    pub const OTHERS: u32 = 0x10;
-    pub const ONLY_PROJ_ACTOR: u32 = 0x20;
-    pub const BLOCKING: u32 = 0x40;
-    pub const LEVEL_GEOMETRY: u32 = 0x80;
-    pub const WORLD: u32 = MOVERS | LEVEL | LEVEL_GEOMETRY;
-    pub const PROJ_TARGETS: u32 = 0xbf;
-    pub const ALL_COLLIDING: u32 = 0x9f;
+    pub(crate) const PAWNS: u32 = 0x1;
+    pub(crate) const MOVERS: u32 = 0x2;
+    pub(crate) const LEVEL: u32 = 0x4;
+    pub(crate) const VOLUMES: u32 = 0x8;
+    pub(crate) const OTHERS: u32 = 0x10;
+    pub(crate) const ONLY_PROJ_ACTOR: u32 = 0x20;
+    pub(crate) const BLOCKING: u32 = 0x40;
+    pub(crate) const LEVEL_GEOMETRY: u32 = 0x80;
+    pub(crate) const WORLD: u32 = MOVERS | LEVEL | LEVEL_GEOMETRY;
+    pub(crate) const PROJ_TARGETS: u32 = 0xbf;
+    pub(crate) const ALL_COLLIDING: u32 = 0x9f;
 }
 
 fn face_along(positions: &[[f32; 3]], triangles: &mut [[u32; 3]], normal: Vector) {

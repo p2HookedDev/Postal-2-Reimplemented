@@ -16,7 +16,7 @@ use crate::world::view::SceneViewSystems;
 use crate::post::photo::follow_photo_lens;
 use crate::modern::ModernGraphicsSystems;
 
-pub struct TemporalAaPlugin;
+pub(crate) struct TemporalAaPlugin;
 
 impl Plugin for TemporalAaPlugin {
     fn build(&self, app: &mut App) {

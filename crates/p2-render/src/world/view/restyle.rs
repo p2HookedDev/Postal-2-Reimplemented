@@ -2,7 +2,7 @@ use super::*;
 use std::collections::HashSet;
 use bevy::asset::AssetId;
 
-pub struct SwitchedLook {
+pub(crate) struct SwitchedLook {
     pub was: SectionView,
     pub now: SectionView,
     pub size: [f32; 2],
@@ -19,7 +19,7 @@ pub(super) fn surface_two_sided(drawn: bool, was: bool, now: bool) -> bool {
     now || (drawn && !was)
 }
 
-pub fn restyle_switched(world: &mut bevy::ecs::world::World, looks: &HashMap<AssetId<Image>, SwitchedLook>) {
+pub(crate) fn restyle_switched(world: &mut bevy::ecs::world::World, looks: &HashMap<AssetId<Image>, SwitchedLook>) {
     let mut restyled = restyle::<StandardMaterial>(world, looks, |m| m, |m| m, |_, _| {}, SectionMaterial::Standard);
     restyled.extend(restyle::<SkyStandardMaterial>(world, looks, |m| &m.base, |m| &mut m.base, |_, _| {}, SectionMaterial::SkyStandard));
     restyled.extend(restyle::<LightmappedMaterial>(
@@ -96,7 +96,7 @@ fn restyle<M: bevy::asset::Asset>(
     restyled
 }
 
-pub fn rebind_materials(world: &mut bevy::ecs::world::World, images: &HashSet<AssetId<Image>>) {
+pub(crate) fn rebind_materials(world: &mut bevy::ecs::world::World, images: &HashSet<AssetId<Image>>) {
     touch_drawing::<StandardMaterial>(world, images, |material| material);
     touch_drawing::<SkyStandardMaterial>(world, images, |material| &material.base);
     touch_drawing::<MeshLitMaterial>(world, images, |material| &material.base);

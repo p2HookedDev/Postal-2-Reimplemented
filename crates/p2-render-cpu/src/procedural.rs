@@ -16,7 +16,7 @@ fn damp(sum: i32) -> u8 {
 }
 
 #[derive(Debug, Clone)]
-pub struct WaterSim {
+pub(crate) struct WaterSim {
     w: usize,
     h: usize,
     u: usize,
@@ -95,7 +95,7 @@ enum Step {
 }
 
 impl WaterSim {
-    pub fn new(width: u32, height: u32, params: &WetParams) -> Option<Self> {
+    pub(crate) fn new(width: u32, height: u32, params: &WetParams) -> Option<Self> {
         let valid = |n: u32| n >= 8 && n.is_power_of_two();
         if !valid(width) || !valid(height) {
             return None;
@@ -116,7 +116,7 @@ impl WaterSim {
         })
     }
 
-    pub fn displacement(&self) -> &[u8] {
+    pub(crate) fn displacement(&self) -> &[u8] {
         &self.displacement
     }
 
@@ -147,7 +147,7 @@ impl WaterSim {
         self.waves[y * self.u + self.w + x] = b;
     }
 
-    pub fn step(&mut self) {
+    pub(crate) fn step(&mut self) {
         self.redraw_drops();
         self.parity = self.parity.wrapping_add(1);
         let even = self.parity & 1 == 0;

@@ -26,10 +26,10 @@ const WALK_BOOST: f32 = 2.0;
 const FLY_BOOST: f32 = 4.0;
 const MAX_WALK_DELTA: f32 = 0.1;
 
-pub struct ViewerControlsPlugin;
+pub(crate) struct ViewerControlsPlugin;
 
 #[derive(Resource, Default)]
-pub struct OrbitRadius(pub f32);
+pub(crate) struct OrbitRadius(pub f32);
 
 #[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 struct ViewerControlSystems;
@@ -55,7 +55,7 @@ fn headlight(mut commands: Commands, cameras: Query<Entity, Added<SceneView>>) {
 }
 
 #[derive(Resource, Default)]
-pub struct ViewerInput {
+pub(crate) struct ViewerInput {
     pub hovered: bool,
     pub keyboard: bool,
 }

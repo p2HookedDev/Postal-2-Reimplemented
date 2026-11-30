@@ -32,12 +32,12 @@ use bevy::shader::Shader;
 use crate::world::components::SceneView;
 use p2_host::settings::Settings;
 
-pub fn modern_level(settings: Option<&Settings>, name: &str) -> u8 {
+pub(crate) fn modern_level(settings: Option<&Settings>, name: &str) -> u8 {
     settings.map_or(0, |settings| settings.modern_level(name))
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
-pub struct PassView;
+pub(crate) struct PassView;
 
 struct PassViewPlugin;
 
@@ -47,21 +47,21 @@ impl Plugin for PassViewPlugin {
     }
 }
 
-pub fn add_view_pass<T: ExtractComponent<RenderApp>>(app: &mut App) {
+pub(crate) fn add_view_pass<T: ExtractComponent<RenderApp>>(app: &mut App) {
     if !app.is_plugin_added::<PassViewPlugin>() {
         app.add_plugins(PassViewPlugin);
     }
     app.add_plugins(ExtractComponentPlugin::<T>::default());
 }
 
-pub fn tag_pass_views(mut commands: Commands, views: Query<(Entity, &Camera, &Msaa, Has<DepthPrepass>, Option<&PassView>), With<SceneView>>) {
+pub(crate) fn tag_pass_views(mut commands: Commands, views: Query<(Entity, &Camera, &Msaa, Has<DepthPrepass>, Option<&PassView>), With<SceneView>>) {
     for (entity, camera, msaa, depth, tagged) in &views {
         let drawn_in = camera.is_active && matches!(msaa, Msaa::Off) && depth;
         follow_view_pass(commands.entity(entity), tagged, drawn_in.then_some(PassView));
     }
 }
 
-pub fn follow_view_pass<T: Component + PartialEq>(mut view: EntityCommands, shown: Option<&T>, wanted: Option<T>) {
+pub(crate) fn follow_view_pass<T: Component + PartialEq>(mut view: EntityCommands, shown: Option<&T>, wanted: Option<T>) {
     match wanted {
         Some(wanted) if shown != Some(&wanted) => {
             view.insert(wanted);
@@ -79,7 +79,7 @@ pub(crate) fn shader_bytes<T: ShaderType + WriteInto + ?Sized>(value: &T) -> Vec
 }
 
 #[derive(Resource)]
-pub struct PassUniforms<T: ShaderType + WriteInto + Send + Sync + 'static>(pub DynamicUniformBuffer<T>);
+pub(crate) struct PassUniforms<T: ShaderType + WriteInto + Send + Sync + 'static>(pub DynamicUniformBuffer<T>);
 
 impl<T: ShaderType + WriteInto + Send + Sync + 'static> Default for PassUniforms<T> {
     fn default() -> Self {
@@ -88,9 +88,9 @@ impl<T: ShaderType + WriteInto + Send + Sync + 'static> Default for PassUniforms
 }
 
 #[derive(Component)]
-pub struct PassUniformOffset<T: Send + Sync + 'static>(pub u32, PhantomData<fn() -> T>);
+pub(crate) struct PassUniformOffset<T: Send + Sync + 'static>(pub u32, PhantomData<fn() -> T>);
 
-pub fn prepare_pass_uniforms<T: Component + ShaderType + WriteInto>(
+pub(crate) fn prepare_pass_uniforms<T: Component + ShaderType + WriteInto>(
     mut commands: Commands,
     views: Query<(Entity, &T), With<ExtractedView>>,
     mut buffer: ResMut<PassUniforms<T>>,
@@ -107,9 +107,9 @@ pub fn prepare_pass_uniforms<T: Component + ShaderType + WriteInto>(
 }
 
 #[derive(Component)]
-pub struct PassPipelineId<T: Send + Sync + 'static>(pub CachedRenderPipelineId, PhantomData<fn() -> T>);
+pub(crate) struct PassPipelineId<T: Send + Sync + 'static>(pub CachedRenderPipelineId, PhantomData<fn() -> T>);
 
-pub fn prepare_pass_pipelines<T: Component, P: Resource + SpecializedRenderPipeline<Key = TextureFormat>>(
+pub(crate) fn prepare_pass_pipelines<T: Component, P: Resource + SpecializedRenderPipeline<Key = TextureFormat>>(
     mut commands: Commands,
     pipeline_cache: Res<PipelineCache>,
     mut pipelines: ResMut<SpecializedRenderPipelines<P>>,
@@ -122,7 +122,7 @@ pub fn prepare_pass_pipelines<T: Component, P: Resource + SpecializedRenderPipel
     }
 }
 
-pub fn screen_pipeline(
+pub(crate) fn screen_pipeline(
     label: &'static str,
     layout: &BindGroupLayoutDescriptor,
     fullscreen: &FullscreenShader,
@@ -140,7 +140,7 @@ pub fn screen_pipeline(
 }
 
 /// The depth prepass goes in `K` by its texture's id, as Bevy makes a new view of it every frame.
-pub struct ViewBindGroups<K>(EntityHashMap<Option<(K, BindGroup)>>);
+pub(crate) struct ViewBindGroups<K>(EntityHashMap<Option<(K, BindGroup)>>);
 
 impl<K> Default for ViewBindGroups<K> {
     fn default() -> Self {
@@ -149,7 +149,7 @@ impl<K> Default for ViewBindGroups<K> {
 }
 
 impl<K: PartialEq> ViewBindGroups<K> {
-    pub fn get_or_make(&mut self, view: Entity, key: K, make: impl FnOnce() -> BindGroup) -> &BindGroup {
+    pub(crate) fn get_or_make(&mut self, view: Entity, key: K, make: impl FnOnce() -> BindGroup) -> &BindGroup {
         let cached = self.0.entry(view).or_default();
         if cached.as_ref().is_some_and(|(held, _)| *held != key) {
             *cached = None;
@@ -168,7 +168,7 @@ pub(crate) fn half_viewport(view: &ExtractedView) -> Option<UVec2> {
     (size.min_element() > 0).then(|| half_size(size))
 }
 
-pub fn half_texture(cache: &mut TextureCache, render_device: &RenderDevice, label: &'static str, format: TextureFormat, size: UVec2) -> CachedTexture {
+pub(crate) fn half_texture(cache: &mut TextureCache, render_device: &RenderDevice, label: &'static str, format: TextureFormat, size: UVec2) -> CachedTexture {
     cache.get(
         render_device,
         TextureDescriptor {
@@ -184,14 +184,14 @@ pub fn half_texture(cache: &mut TextureCache, render_device: &RenderDevice, labe
     )
 }
 
-pub struct ScreenStep<'a> {
+pub(crate) struct ScreenStep<'a> {
     pub label: &'static str,
     pub pipeline: &'a RenderPipeline,
     pub bind_group: &'a BindGroup,
 }
 
 impl ScreenStep<'_> {
-    pub fn draw_into(self, ctx: &mut RenderContext<'_, '_>, view: &TextureView, offset: u32) {
+    pub(crate) fn draw_into(self, ctx: &mut RenderContext<'_, '_>, view: &TextureView, offset: u32) {
         let diagnostics = ctx.diagnostic_recorder();
         let diagnostics = diagnostics.as_deref();
         let span = diagnostics.time_span(ctx.command_encoder(), self.label);
@@ -212,7 +212,7 @@ impl ScreenStep<'_> {
     }
 }
 
-pub struct HalfThenFull<'a> {
+pub(crate) struct HalfThenFull<'a> {
     pub span: &'static str,
     pub half: &'a TextureView,
     pub march: ScreenStep<'a>,
@@ -222,7 +222,7 @@ pub struct HalfThenFull<'a> {
 }
 
 impl HalfThenFull<'_> {
-    pub fn draw(self, ctx: &RenderContext<'_, '_>, encoder: &mut CommandEncoder, target: &ViewTarget, camera: &ExtractedCamera) {
+    pub(crate) fn draw(self, ctx: &RenderContext<'_, '_>, encoder: &mut CommandEncoder, target: &ViewTarget, camera: &ExtractedCamera) {
         let diagnostics = ctx.diagnostic_recorder();
         let diagnostics = diagnostics.as_deref();
         let span = diagnostics.time_span(encoder, self.span);

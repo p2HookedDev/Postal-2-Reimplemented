@@ -12,7 +12,7 @@ const SETTINGS: &str = "settings";
 const USER: &str = "user";
 pub const VIEWPORT_MANAGER: &str = "ini:Engine.Engine.ViewportManager";
 pub const RENDER_DEVICE: &str = "ini:Engine.Engine.RenderDevice";
-pub(crate) const NONE_TEXT: &str = "None";
+pub(crate) const NONE_TEXT: &str = p2_package::NAME_NONE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowRequest {

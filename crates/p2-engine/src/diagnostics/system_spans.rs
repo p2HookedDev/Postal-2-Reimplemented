@@ -11,7 +11,7 @@ use bevy::log::tracing_subscriber::registry::LookupSpan;
 use rustc_hash::FxHashMap;
 
 #[derive(Resource, Clone, Default)]
-pub struct SystemSpans(Arc<Mutex<FxHashMap<Arc<str>, [f64; 3]>>>);
+pub(super) struct SystemSpans(Arc<Mutex<FxHashMap<Arc<str>, [f64; 3]>>>);
 
 #[derive(Default)]
 pub(super) struct SpanSecond {

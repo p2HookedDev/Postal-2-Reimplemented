@@ -55,7 +55,7 @@ const ADD: BlendState = BlendState {
     alpha: BlendComponent::REPLACE,
 };
 
-pub struct LampFogPlugin;
+pub(crate) struct LampFogPlugin;
 
 impl Plugin for LampFogPlugin {
     fn build(&self, app: &mut App) {
@@ -81,7 +81,7 @@ impl Plugin for LampFogPlugin {
 }
 
 #[derive(ShaderType, Debug, Clone, Copy, PartialEq, Default)]
-pub struct FogLamp {
+pub(crate) struct FogLamp {
     place: Vec4,
     color: Vec4,
     along: Vec4,
@@ -91,7 +91,7 @@ pub struct FogLamp {
 #[derive(Component, ShaderType, Debug, Clone, Copy, PartialEq, ExtractComponent)]
 #[extract_app(RenderApp)]
 #[extract_component_sync_target((Self, LampFogPipelineIds, PassUniformOffset<Self>, LampFogTexture))]
-pub struct LampFog {
+pub(crate) struct LampFog {
     view_from_clip: Mat4,
     lamps: [FogLamp; FOG_LAMPS],
     look: Vec4,
@@ -194,26 +194,26 @@ fn follow_lamp_fog_settings(
 }
 
 #[derive(Resource)]
-pub struct LampFogPipeline {
+pub(crate) struct LampFogPipeline {
     march: BindGroupLayoutDescriptor,
     composite: BindGroupLayoutDescriptor,
     fullscreen: FullscreenShader,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FogStage {
+pub(crate) enum FogStage {
     March,
     Composite(TextureFormat),
 }
 
 #[derive(Component)]
-pub struct LampFogPipelineIds {
+pub(crate) struct LampFogPipelineIds {
     march: CachedRenderPipelineId,
     composite: CachedRenderPipelineId,
 }
 
 #[derive(Component)]
-pub struct LampFogTexture(CachedTexture);
+pub(crate) struct LampFogTexture(CachedTexture);
 
 fn init_lamp_fog_pipeline(mut commands: Commands, fullscreen: Res<FullscreenShader>) {
     let march = BindGroupLayoutDescriptor::new(

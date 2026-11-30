@@ -3,7 +3,7 @@ use crate::native_id::Native;
 use crate::{Error, LoaderRef, NameId, ObjectId, Prop, Value, Vm};
 use super::{bool_arg, float_arg, int_arg, is_struct_value, name_arg, object_arg, set_out, str_arg};
 
-const CLASS: &str = "Class";
+const CLASS: &str = p2_package::NAME_CLASS;
 
 pub(super) fn text_native(native: Native, args: &mut [Value]) -> Result<Option<Value>, Error> {
     let value = match native {

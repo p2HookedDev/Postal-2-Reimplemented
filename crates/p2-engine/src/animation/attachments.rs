@@ -4,7 +4,7 @@ use bevy::camera::visibility::RenderLayers;
 use p2_render::world::components::{CanvasDrawn, UNSEEN_LAYER};
 use crate::play::{BoneFrame, axes_matrix};
 
-pub fn follow_transform(follow: &FollowBone, body: Mat4, bone: Mat4) -> Transform {
+pub(crate) fn follow_transform(follow: &FollowBone, body: Mat4, bone: Mat4) -> Transform {
     follow_transform_at(follow, follow_frame(follow, body, bone))
 }
 

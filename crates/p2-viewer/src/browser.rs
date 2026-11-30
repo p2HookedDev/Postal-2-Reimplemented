@@ -52,10 +52,10 @@ fn loop_browsed_meshes(time: Res<Time>, animated: Res<Animated>, mut meshes: Res
 
 const EXTENSIONS: &[&str] = &["u", "utx", "usx", "ukx", MAP_EXTENSION, "uax"];
 
-pub struct AssetBrowserPlugin;
+pub(crate) struct AssetBrowserPlugin;
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AssetBrowserSystems {
+pub(crate) enum AssetBrowserSystems {
     Ui,
 }
 
@@ -106,7 +106,7 @@ impl Kind {
 }
 
 #[derive(Resource)]
-pub struct Browser {
+pub(crate) struct Browser {
     root: PathBuf,
     packages: Vec<String>,
     package_filter: String,
@@ -163,7 +163,7 @@ struct Targets<'w, 's> {
 }
 
 impl Browser {
-    pub fn new(root: PathBuf, start_package: Option<&str>, start_asset: Option<String>) -> std::io::Result<(Self, Session)> {
+    pub(crate) fn new(root: PathBuf, start_package: Option<&str>, start_asset: Option<String>) -> std::io::Result<(Self, Session)> {
         let mut packages = Vec::new();
         collect_packages(&root, &root, &mut packages)?;
         packages.sort_by_key(|p| p.to_lowercase());

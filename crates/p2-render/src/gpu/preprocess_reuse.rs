@@ -19,7 +19,7 @@ use bevy::render::render_resource::Buffer;
 use bevy::render::view::{ExtractedView, NoIndirectDrawing, RenderVisibilityRanges, ViewUniforms};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
-pub struct PreprocessReusePlugin;
+pub(crate) struct PreprocessReusePlugin;
 
 impl Plugin for PreprocessReusePlugin {
     fn build(&self, _app: &mut App) {}

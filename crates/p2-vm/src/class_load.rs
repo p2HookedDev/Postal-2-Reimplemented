@@ -7,8 +7,8 @@ use crate::{
     lowercase_index, memory, props, set_element, zero_slot,
 };
 
-pub(crate) const CLASS: &str = "Class";
-const CLASS_PROPERTY: &str = "Class";
+pub(crate) const CLASS: &str = p2_package::NAME_CLASS;
+const CLASS_PROPERTY: &str = p2_package::NAME_CLASS;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn load_class(&mut self, package: PackageId, export: usize) -> Result<ClassId, Error> {
@@ -52,7 +52,7 @@ impl<L: LoaderRef> Vm<L> {
         self.apply(source.package, package, &layout, mem_layout, &mut defaults, tags.values);
         let class_path = format!("{}.{}", loaded.name, source.package.name(entry.object_name));
         let config_file = match source.package.name(class.config_name) {
-            "" | "None" => "System".to_owned(),
+            "" | p2_package::NAME_NONE => "System".to_owned(),
             name => name.to_owned(),
         };
         self.load_config(class.flags, &config_file, &class_path, super_class, &layout, mem_layout, &mut defaults);

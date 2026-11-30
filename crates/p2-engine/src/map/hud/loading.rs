@@ -9,7 +9,7 @@ use p2_render::hud::canvas::ProgressBar;
 
 const BAR_MATERIAL: &str = "ProgressBarFinal";
 
-pub fn read_progress_bar(game: &mut Game, entry: PackageId) -> Option<(ProgressBar, Image)> {
+pub(crate) fn read_progress_bar(game: &mut Game, entry: PackageId) -> Option<(ProgressBar, Image)> {
     let (view, rotation, polygon) = {
         let (pkg, data) = game.data(entry);
         let class = |i: usize| pkg.object_name(pkg.exports[i].class_index);

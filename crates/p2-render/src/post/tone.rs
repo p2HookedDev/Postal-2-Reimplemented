@@ -39,7 +39,7 @@ const FILE: &str = "tone.wesl";
 const LABEL: &str = "tone";
 const TONE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 
-pub struct TonePlugin;
+pub(crate) struct TonePlugin;
 
 impl Plugin for TonePlugin {
     fn build(&self, app: &mut App) {
@@ -66,7 +66,7 @@ impl Plugin for TonePlugin {
 #[derive(Component, ShaderType, Debug, Clone, Copy, PartialEq, ExtractComponent)]
 #[extract_app(RenderApp)]
 #[extract_component_sync_target((Self, PassPipelineId<Self>, PassUniformOffset<Self>))]
-pub struct ToneEffects {
+pub(crate) struct ToneEffects {
     sun: Vec4,
     tint: Vec4,
     grade: Vec4,
@@ -147,7 +147,7 @@ fn follow_effects(
 }
 
 #[derive(Resource)]
-pub struct TonePipeline {
+pub(crate) struct TonePipeline {
     layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     fullscreen: FullscreenShader,

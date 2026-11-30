@@ -70,7 +70,7 @@ impl Shown {
         self.places.shown(actor, now, self.glide)
     }
 
-    pub fn channel_time(&self, actor: ObjectId, index: usize, channel: &ChannelPose) -> f32 {
+    pub(crate) fn channel_time(&self, actor: ObjectId, index: usize, channel: &ChannelPose) -> f32 {
         glided_time(self.pose_from.get(&actor).and_then(|from| from.get(index)), ChannelTime::of(channel), self.glide)
     }
 

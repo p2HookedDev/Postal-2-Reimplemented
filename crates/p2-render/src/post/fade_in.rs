@@ -14,9 +14,9 @@ const MAX_EYE_OFFSET: f32 = 96.0;
 const EYE_OFFSET_STEP: f32 = 16.0;
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct FadeInSystems;
+pub(crate) struct FadeInSystems;
 
-pub struct FadeInPlugin;
+pub(crate) struct FadeInPlugin;
 
 impl Plugin for FadeInPlugin {
     fn build(&self, app: &mut App) {

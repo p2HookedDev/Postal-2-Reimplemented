@@ -1,9 +1,9 @@
 /// Must match `lamp_shadow.wesl`.
-pub const LAMP_SOURCE_SHARE: f32 = 0.08;
+pub(crate) const LAMP_SOURCE_SHARE: f32 = 0.08;
 const CORONA_SHARE: f32 = 0.05;
 const LARGEST_SHARE: f32 = 0.25;
 
-pub fn lamp_size(radius: f32, corona: Option<f32>, fixture: Option<f32>) -> f32 {
+pub(crate) fn lamp_size(radius: f32, corona: Option<f32>, fixture: Option<f32>) -> f32 {
     let size = match (fixture, corona) {
         (Some(fixture), _) if fixture > 0.0 => fixture,
         (_, Some(corona)) if corona > 0.0 => corona * CORONA_SHARE,

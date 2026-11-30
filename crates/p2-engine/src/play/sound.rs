@@ -8,10 +8,10 @@ mod panned;
 use occlusion::{Muffling, ZoneSteps};
 use panned::{Pan, PannedSound};
 
-pub struct SoundPlugin;
+pub(super) struct SoundPlugin;
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub enum SoundSystems {
+pub(super) enum SoundSystems {
     Stop,
     Start,
     Mix,

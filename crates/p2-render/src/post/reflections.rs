@@ -51,7 +51,7 @@ const STEPS_AT_ONE_PIXEL: f32 = 48.0;
 /// Matches the array in `reflections.wesl`.
 const MAX_PUDDLES: usize = 16;
 
-pub struct ReflectionsPlugin;
+pub(crate) struct ReflectionsPlugin;
 
 impl Plugin for ReflectionsPlugin {
     fn build(&self, app: &mut App) {
@@ -89,12 +89,12 @@ impl Plugin for ReflectionsPlugin {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum LayersHeld {
+pub(crate) enum LayersHeld {
     Alone,
     InActorShading,
 }
 
-pub fn write_class_in_prepass(descriptor: &mut RenderPipelineDescriptor, held: LayersHeld) {
+pub(crate) fn write_class_in_prepass(descriptor: &mut RenderPipelineDescriptor, held: LayersHeld) {
     let Some(fragment) = descriptor.fragment.as_mut() else {
         return;
     };
@@ -110,7 +110,7 @@ pub fn write_class_in_prepass(descriptor: &mut RenderPipelineDescriptor, held: L
 #[derive(Component, ShaderType, Debug, Clone, Copy, PartialEq, ExtractComponent)]
 #[extract_app(RenderApp)]
 #[extract_component_sync_target((Self, PassPipelineId<Self>, PassUniformOffset<Self>))]
-pub struct Reflections {
+pub(crate) struct Reflections {
     clip_from_view: Mat4,
     view_from_clip: Mat4,
     view_from_world: Mat4,
@@ -233,7 +233,7 @@ fn copy_glass_frame(view: ViewQuery<(&ExtractedCamera, &ViewTarget, &ViewTransmi
 }
 
 #[derive(Resource)]
-pub struct ReflectionsPipeline {
+pub(crate) struct ReflectionsPipeline {
     layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     fullscreen: FullscreenShader,

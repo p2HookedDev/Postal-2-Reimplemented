@@ -43,7 +43,7 @@ use crate::world::view::HudCamera;
 const SLOT_SUBVIEWS: u32 = 64;
 const LABEL: &str = "hud_slot_pass";
 
-pub struct SlotPassPlugin;
+pub(crate) struct SlotPassPlugin;
 
 impl Plugin for SlotPassPlugin {
     fn build(&self, app: &mut App) {

@@ -90,7 +90,7 @@ impl LightEffect {
 }
 
 pub const MAX_HARDWARE_LIGHTS: usize = 8;
-pub const SUN_DISTANCE: f32 = 65536.0;
+pub(crate) const SUN_DISTANCE: f32 = 65536.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeshLight {
@@ -168,7 +168,7 @@ fn pulse_angle(time: f32, divisor: i32, phase: u8) -> i32 {
     truncate(time * 35.0 * 65536.0 / divisor as f32 + (i32::from(phase) << 8) as f32)
 }
 
-pub fn light_type_scale(light_type: LightType, period: u8, phase: u8, time: f32, rand: f32, strobe: bool) -> f32 {
+pub(crate) fn light_type_scale(light_type: LightType, period: u8, phase: u8, time: f32, rand: f32, strobe: bool) -> f32 {
     let pulse = |amplitude: f32, base: f32| {
         let s = f64::from(sin_tab(pulse_angle(time, i32::from(period.max(1)), phase)));
         (s * f64::from(amplitude) + f64::from(base)) as f32
@@ -240,7 +240,7 @@ impl MeshLight {
     }
 }
 
-pub fn light_world_radius(radius: f32) -> f32 {
+pub(crate) fn light_world_radius(radius: f32) -> f32 {
     25.0 * (radius as i32 + 1) as f32
 }
 

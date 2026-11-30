@@ -11,7 +11,7 @@ use crate::world::components::OVERLAY_LAYERS;
 use crate::world::view::OverlayCamera;
 use crate::world::world_pass::WorldCamera;
 
-pub struct OverlaySunPlugin;
+pub(crate) struct OverlaySunPlugin;
 
 impl Plugin for OverlaySunPlugin {
     fn build(&self, app: &mut App) {

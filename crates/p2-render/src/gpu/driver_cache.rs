@@ -23,7 +23,7 @@ struct DriverCache {
     saved: Option<Instant>,
 }
 
-pub struct DriverCachePlugin;
+pub(crate) struct DriverCachePlugin;
 
 impl Plugin for DriverCachePlugin {
     fn build(&self, app: &mut App) {
