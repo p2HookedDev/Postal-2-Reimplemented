@@ -1,7 +1,7 @@
 use super::*;
 use super::cull::cull_world;
 use super::draw::{draw_bucket, material_group};
-use super::queue::{shadow_pipelines, with_buckets};
+use super::queue::{first_bucket, shadow_pipelines, with_buckets};
 use bevy::camera::Exposure;
 use bevy::diagnostic::FrameCount;
 use bevy::pbr::PrepassViewBindGroup;
@@ -23,6 +23,7 @@ const CASTER_STRIDE: u64 = 256;
 const CASTER_SIZE: u64 = 144;
 const LEVEL_LIGHT_KEY: MeshPipelineKey = MeshPipelineKey::DEPTH_PREPASS.union(MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC).union(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO);
 const EMULATION: &str = "UNCLIPPED_DEPTH_ORTHO_EMULATION";
+const COPY_LABEL: &str = "sun level copy";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Cut {
@@ -40,7 +41,7 @@ pub(super) struct LevelDraw {
 pub(super) fn queue_level(world: &mut World) {
     let drawing = world.get_resource::<SunLevelFrame>().is_some_and(|frame| frame.drawing.is_some());
     let casts = world.get_resource::<WorldCasts>().is_some_and(|casts| casts.0);
-    let first = world.resource::<WorldPass>().built.as_ref().and_then(|built| built.buckets.first()).map(|bucket| bucket.entity);
+    let first = first_bucket(world);
     if !drawing || !casts || first.is_none() || world.resource::<WorldPass>().level.pipelines_for == first {
         return;
     }
@@ -100,7 +101,7 @@ fn prop_pipeline(cache: &PipelineCache, layouts: &Layouts, layout: &MeshVertexBu
 fn copy_pipeline(cache: &PipelineCache, layouts: &Layouts, format: TextureFormat) -> CachedRenderPipelineId {
     let entry = if format == TextureFormat::R32Float { "copy_fragment" } else { "copy_fragment_packed" };
     cache.queue_render_pipeline(RenderPipelineDescriptor {
-        label: Some("sun level copy".into()),
+        label: Some(COPY_LABEL.into()),
         layout: vec![layouts.copy.clone()],
         vertex: VertexState { shader: LEVEL_CASTER_SHADER, entry_point: Some("copy_vertex".into()), ..Default::default() },
         fragment: Some(FragmentState {
@@ -261,16 +262,12 @@ fn draw_level(sources: LevelSources, context: &mut RenderContext<'_, '_>) {
         Some((made, id)) if made == format => id,
         _ => state.copy.insert((format, copy_pipeline(&cache, layouts, format))).1,
     };
-    if waiting && let Some(stale) = &bindings.stale {
+    let copy = cache.get_render_pipeline(copy_id);
+    if (waiting || copy.is_none()) && let Some(stale) = &bindings.stale {
         stale.mark();
     }
-    let Some(copy) = cache.get_render_pipeline(copy_id) else {
-        if let Some(stale) = &bindings.stale {
-            stale.mark();
-        }
-        return;
-    };
-    let copy_group = device.create_bind_group("sun level copy", &cache.get_bind_group_layout(&layouts.copy), &BindGroupEntries::with_indices(((1, scratch),)));
+    let Some(copy) = copy else { return };
+    let copy_group = device.create_bind_group(COPY_LABEL, &cache.get_bind_group_layout(&layouts.copy), &BindGroupEntries::with_indices(((1, scratch),)));
 
     let encoder = context.command_encoder();
     {
@@ -314,7 +311,7 @@ fn draw_level(sources: LevelSources, context: &mut RenderContext<'_, '_>) {
 
 fn copy_to_tile(encoder: &mut CommandEncoder, device: &RenderDevice, atlas: &TextureView, (copy, group): (&RenderPipeline, &BindGroup), [x, y]: [u32; 2], size: u32) {
     let raw = encoder.begin_render_pass(&RenderPassDescriptor {
-        label: Some("sun level copy"),
+        label: Some(COPY_LABEL),
         color_attachments: &[Some(RenderPassColorAttachment { view: atlas, depth_slice: None, resolve_target: None, ops: Operations { load: LoadOp::Load, store: StoreOp::Store } })],
         ..Default::default()
     });

@@ -85,7 +85,7 @@ pub(super) fn cull_world(pass: &WorldPass, cache: &PipelineCache, context: &mut 
     let span = bevy::render::diagnostic::RecordDiagnostics::time_span(&diagnostics, context.command_encoder(), "world_cull");
     let encoder = context.command_encoder();
     encoder.clear_buffer(&built.counts, 0, None);
-    let mut compute = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some("world cull"), timestamp_writes: None });
+    let mut compute = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some(CULL_LABEL), timestamp_writes: None });
     compute.set_pipeline(pipeline);
     let groups = built.chunk_count.div_ceil(WORKGROUP);
     for slot in 0..built.live_views {

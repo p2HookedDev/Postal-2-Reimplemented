@@ -14,7 +14,8 @@ use crate::gpu::shaders::{add_shaders, shader_handle};
 use crate::world::components::WARP_LAYER;
 use super::zone_culling::walk_view;
 
-const WARP_SHADER: Handle<Shader> = shader_handle("warp_portal.wesl");
+const WARP_FILE: &str = "warp_portal.wesl";
+const WARP_SHADER: Handle<Shader> = shader_handle(WARP_FILE);
 
 pub struct WarpView {
     pub this_side: [Vector; 4],
@@ -89,7 +90,7 @@ impl Plugin for WarpPortalPlugin {
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
-        add_shaders(app, ["warp_portal.wesl"]);
+        add_shaders(app, [WARP_FILE]);
         app.add_plugins((MaterialPlugin::<WarpMaterial>::default(), ExtractComponentPlugin::<WarpCamera>::default()));
     }
 }
@@ -104,12 +105,7 @@ fn warp_camera(image: Handle<Image>) -> impl Bundle {
         Transform::default(),
         RenderLayers::layer(0),
         crate::world::world_pass::WorldCamera,
-        ClusterConfig::FixedZ {
-            total: 1536,
-            z_slices: 16,
-            z_config: ClusterZConfig { first_slice_depth: 100.0, ..Default::default() },
-            dynamic_resizing: true,
-        },
+        world_clusters(),
         DistanceFog { color: Color::NONE, ..Default::default() },
         AmbientLight { affects_lightmapped_meshes: false, ..Default::default() },
         WarpCamera(image),

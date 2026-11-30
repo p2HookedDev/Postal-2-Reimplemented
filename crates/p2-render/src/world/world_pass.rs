@@ -91,7 +91,9 @@ const CHUNK_SIZE: u64 = 80;
 const CHUNK_FIRST_INDEX_AT: u64 = 32;
 const CHUNK_BASE_VERTEX_AT: u64 = 40;
 
-const CULL_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("world_cull.wesl");
+const CULL_FILE: &str = "world_cull.wesl";
+const CULL_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(CULL_FILE);
+const CULL_LABEL: &str = "world cull";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Chunk {
@@ -271,7 +273,6 @@ struct Bucket {
     slabs: MeshSlabs,
     index_format: IndexFormat,
     mask: bool,
-    lightmapped: bool,
     casts: bool,
     first_draw: u32,
     draws: u32,
@@ -318,7 +319,7 @@ impl Plugin for WorldPassPlugin {
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
-        add_shaders(app, ["world_cull.wesl"]);
+        add_shaders(app, [CULL_FILE]);
         app.add_plugins((
             ExtractResourcePlugin::<WorldDraws>::default(),
             ExtractResourcePlugin::<WorldSeenZones>::default(),

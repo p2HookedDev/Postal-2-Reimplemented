@@ -149,7 +149,7 @@ fn zone_visibility(
         {
             flips.push((root, casts_unseen));
         }
-        if drawn && !seen {
+        if casts_unseen {
             only_shadows.scope(|roots| roots.push(root));
         }
         visibility.set_if_neq(if drawn { Visibility::Inherited } else { Visibility::Hidden });

@@ -18,7 +18,7 @@ fn waiting_for(world: &World, draws: &WorldDraws) -> String {
     )
 }
 
-pub(super) fn build(world: &mut World, draws: &WorldDraws) -> Option<Built> {
+pub(super) fn build(world: &World, draws: &WorldDraws) -> Option<Built> {
     let meshes = world.resource::<RenderAssets<RenderMesh>>();
     let allocator = world.resource::<MeshAllocator>();
     let materials = world.resource::<ErasedRenderAssets<PreparedMaterial>>();
@@ -82,13 +82,12 @@ pub(super) fn build(world: &mut World, draws: &WorldDraws) -> Option<Built> {
                 type_id: section.material.type_id(),
                 mesh: section.mesh,
                 layout: mesh.layout.clone(),
-                mesh_bits: MeshPipelineKey::from_bits_retain(mesh.key_bits.bits()),
+                mesh_bits: MeshPipelineKey::from_bits_retain(mesh.key_bits.bits()) | if lightmap_slab.is_some() { MeshPipelineKey::LIGHTMAPPED } else { MeshPipelineKey::empty() },
                 properties: material.properties.clone(),
                 group: material.binding.group,
                 slabs,
                 index_format,
                 mask,
-                lightmapped: lightmap_slab.is_some(),
                 casts: false,
                 first_draw: 0,
                 draws: 0,

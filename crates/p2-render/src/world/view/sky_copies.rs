@@ -167,8 +167,8 @@ pub(super) fn follow_sky_material<M: SkyLook>(
             })
             .collect()
     };
-    let wanted: Vec<(Entity, Option<AssetId<M>>, Option<Handle<M::Sky>>)> =
-        copies.iter().map(|(copy, original, now)| (copy, originals.get(original.0).ok().map(|material| material.id()), now.map(|now| now.0.clone()))).collect();
+    let wanted: Vec<(Entity, Option<AssetId<M>>, Option<AssetId<M::Sky>>)> =
+        copies.iter().map(|(copy, original, now)| (copy, originals.get(original.0).ok().map(|material| material.id()), now.map(|now| now.0.id()))).collect();
     let fresh: Vec<(AssetId<M>, M::Sky)> = {
         let Some(looks) = stores.p0() else { return };
         wanted
@@ -188,7 +188,7 @@ pub(super) fn follow_sky_material<M: SkyLook>(
     }
     for (copy, original, now) in wanted {
         match original.and_then(|id| twins.get(&id)) {
-            Some(sky) if now.as_ref() != Some(sky) => {
+            Some(sky) if now != Some(sky.id()) => {
                 commands.entity(copy).insert(MeshMaterial3d(sky.clone()));
             }
             None if now.is_some() => {

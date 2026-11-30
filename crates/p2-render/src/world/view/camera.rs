@@ -81,9 +81,10 @@ fn place_overlay_cameras(
     mut overlays: Query<(&mut Camera, &mut Transform, &mut Projection, &mut RenderLayers, &OverlayCamera, Has<HudCamera>), Without<SceneView>>,
 ) {
     let viewport = view.bevy_viewport();
+    let view_fov = view.view_fov(&facts);
     let view_transform = look.0.or_else(|| cameras.iter().next().map(|(transform, _)| *transform));
     let world_drawn = cameras.iter().any(|(_, camera)| camera.is_active);
-    let fov_of = |slot: usize| hud.overlays.get(slot).map(|start| start.fov).filter(|&fov| fov > 0.0).unwrap_or(view.view_fov(&facts));
+    let fov_of = |slot: usize| hud.overlays.get(slot).map(|start| start.fov).filter(|&fov| fov > 0.0).unwrap_or(view_fov);
     let shown = hud.overlays.len().min(OVERLAY_LAYERS.len());
     let hud_size = overlays.iter().find(|&(.., is_hud)| is_hud).and_then(|(camera, ..)| camera.physical_target_size());
     let routes = overlay_routes(shown, view.canvas_below, hud_may_carry(viewport.as_ref(), hud_size));
@@ -92,7 +93,7 @@ fn place_overlay_cameras(
     for (mut camera, mut transform, mut projection, mut layers, OverlayCamera(slot), is_hud) in &mut overlays {
         let routed: Vec<usize> = (0..shown).filter(|&other| routes[other] == *slot).collect();
         // The HUD takes the widest carried FOV so frustum culling keeps every slot it draws.
-        view.set_fov(&mut projection, routed.iter().map(|&other| fov_of(other)).reduce(f32::max).unwrap_or(view.view_fov(&facts)));
+        view.set_fov(&mut projection, routed.iter().map(|&other| fov_of(other)).reduce(f32::max).unwrap_or(view_fov));
         if is_hud {
             // The HUD follows the world camera, which turns on a frame after the viewport, so it never loads a stale frame.
             set_hud_output(&mut camera, world_drawn);

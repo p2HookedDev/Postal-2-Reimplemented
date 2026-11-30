@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn cull_pipeline(cache: &PipelineCache) -> (BindGroupLayoutDescriptor, CachedComputePipelineId) {
     let layout = BindGroupLayoutDescriptor::new(
-        "world cull",
+        CULL_LABEL,
         &BindGroupLayoutEntries::sequential(
             ShaderStages::COMPUTE,
             (
@@ -15,7 +15,7 @@ pub(super) fn cull_pipeline(cache: &PipelineCache) -> (BindGroupLayoutDescriptor
         ),
     );
     let pipeline = cache.queue_compute_pipeline(ComputePipelineDescriptor {
-        label: Some("world cull".into()),
+        label: Some(CULL_LABEL.into()),
         layout: vec![layout.clone()],
         shader: CULL_SHADER,
         ..Default::default()
@@ -137,7 +137,7 @@ pub(super) fn cull_buffers(world: &World, layout: &BindGroupLayoutDescriptor, ch
     let views = empty("world cull views", MAX_VIEWS as u64 * VIEW_STRIDE, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
     let view_binding = BindingResource::Buffer(bevy::render::render_resource::BufferBinding { buffer: &views, offset: 0, size: NonZero::new(VIEW_SIZE) });
     let group = device.create_bind_group(
-        "world cull",
+        CULL_LABEL,
         &world.resource::<PipelineCache>().get_bind_group_layout(layout),
         &BindGroupEntries::sequential((chunks.as_entire_binding(), firsts.as_entire_binding(), args.as_entire_binding(), counts.as_entire_binding(), view_binding)),
     );

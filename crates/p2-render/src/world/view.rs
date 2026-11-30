@@ -148,25 +148,13 @@ impl Plugin for MainViewPlugin {
     }
 }
 
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub struct MainView {
     pub viewport: Option<(UVec2, UVec2)>,
     pub occlusion_culling: bool,
     pub(crate) canvas_layers: Vec<Entity>,
     pub(crate) canvas_below: [bool; OVERLAY_LAYERS.len()],
     pub modern: crate::world::modern_view::ModernView,
-}
-
-impl Default for MainView {
-    fn default() -> Self {
-        Self {
-            viewport: None,
-            occlusion_culling: false,
-            canvas_layers: Vec::new(),
-            canvas_below: [false; OVERLAY_LAYERS.len()],
-            modern: Default::default(),
-        }
-    }
 }
 
 /// GPU clustering fills decal lists in a changing order, so overlaps flicker; CPU clustering keeps it fixed.
@@ -279,6 +267,10 @@ fn hud_alone() -> (ClearColorConfig, bevy::camera::CameraOutputMode) {
     (ClearColorConfig::Custom(Color::NONE), output)
 }
 
+fn world_clusters() -> ClusterConfig {
+    ClusterConfig::FixedZ { total: 1536, z_slices: 16, z_config: ClusterZConfig { first_slice_depth: 100.0, ..Default::default() }, dynamic_resizing: true }
+}
+
 #[derive(Resource)]
 struct MissingTextureMaterial(Handle<StandardMaterial>);
 
@@ -299,12 +291,7 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>
         crate::world::world_pass::WorldCamera,
         // Bevy 0.20's sun cascades miss their camera for fade-in ranges and fall back to this origin.
         ShadowLodOrigin,
-        ClusterConfig::FixedZ {
-            total: 1536,
-            z_slices: 16,
-            z_config: ClusterZConfig { first_slice_depth: 100.0, ..Default::default() },
-            dynamic_resizing: true,
-        },
+        world_clusters(),
         DistanceFog { color: Color::NONE, ..Default::default() },
         AmbientLight { affects_lightmapped_meshes: false, ..Default::default() },
     ));

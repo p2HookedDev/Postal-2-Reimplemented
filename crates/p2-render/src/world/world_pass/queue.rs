@@ -21,6 +21,10 @@ pub(super) fn with_buckets<R>(world: &mut World, work: impl FnOnce(&mut World, &
     Some(result)
 }
 
+pub(super) fn first_bucket(world: &World) -> Option<Entity> {
+    world.resource::<WorldPass>().built.as_ref().and_then(|built| built.buckets.first()).map(|bucket| bucket.entity)
+}
+
 fn queue_main(world: &mut World, buckets: &[Bucket], view: RetainedViewEntity, view_key: MeshPipelineKey) {
     let msaa = Msaa::from_samples(view_key.msaa_samples());
     let draw_opaque = world.resource::<DrawFunctions<Opaque3d>>().read().id::<DrawWorld>();
@@ -28,10 +32,7 @@ fn queue_main(world: &mut World, buckets: &[Bucket], view: RetainedViewEntity, v
     let mut opaque = Vec::new();
     let mut masked = Vec::new();
     for (index, bucket) in buckets.iter().enumerate() {
-        let mut mesh_key = view_key | bucket.mesh_bits | bucket.properties.mesh_pipeline_key_bits.downcast::<MeshPipelineKey>() | alpha_mode_pipeline_key(bucket.properties.alpha_mode, &msaa);
-        if bucket.lightmapped {
-            mesh_key |= MeshPipelineKey::LIGHTMAPPED;
-        }
+        let mesh_key = view_key | bucket.mesh_bits | bucket.properties.mesh_pipeline_key_bits.downcast::<MeshPipelineKey>() | alpha_mode_pipeline_key(bucket.properties.alpha_mode, &msaa);
         let Some(specialize) = bucket.properties.base_specialize else { continue };
         match specialize(world, erased_key(bucket, mesh_key), &bucket.layout, &bucket.properties) {
             Ok(pipeline) if bucket.mask => masked.push((index, pipeline)),
@@ -74,9 +75,6 @@ fn queue_prepass(world: &mut World, buckets: &[Bucket], view: RetainedViewEntity
             continue;
         }
         let mut mesh_key = view_key | bucket.mesh_bits | alpha_mode_pipeline_key(bucket.properties.alpha_mode, &msaa);
-        if bucket.lightmapped {
-            mesh_key |= MeshPipelineKey::LIGHTMAPPED;
-        }
         if prepass_reads_material(&bucket.properties) {
             mesh_key |= MeshPipelineKey::PREPASS_READS_MATERIAL;
         }
@@ -118,9 +116,6 @@ pub(super) fn shadow_pipelines(world: &mut World, buckets: &[Bucket], light_key:
             continue;
         }
         let mut mesh_key = light_key | bucket.mesh_bits;
-        if bucket.lightmapped {
-            mesh_key |= MeshPipelineKey::LIGHTMAPPED;
-        }
         if bucket.mask {
             mesh_key |= MeshPipelineKey::MAY_DISCARD;
         }
@@ -147,7 +142,6 @@ pub(super) fn queue_world(
     world: &mut World,
     cameras: &mut QueryState<(&ExtractedView, Option<&Msaa>), With<WorldCamera>>,
 ) {
-    let first_bucket = |world: &World| world.resource::<WorldPass>().built.as_ref().and_then(|built| built.buckets.first()).map(|bucket| bucket.entity);
     let before = first_bucket(world);
     rebuild_if_stale(world);
     if first_bucket(world) != before {
