@@ -9,24 +9,28 @@ use super::trace;
 
 const OWNER_CHAIN: usize = 64;
 
+fn earliest(a: &(Option<ObjectId>, Hit), b: &(Option<ObjectId>, Hit)) -> std::cmp::Ordering {
+    a.1.time.total_cmp(&b.1.time)
+}
+
 impl<L: LoaderRef> Vm<L> {
     pub fn trace_world(&self, start: Vector, end: Vector, extent: Vector) -> Option<Hit> {
         self.trace_world_actor(start, end, extent).map(|(_, hit)| hit)
     }
 
     pub(crate) fn trace_world_actor(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit)> {
-        let earliest = |a: &(Option<ObjectId>, Hit), b: &(Option<ObjectId>, Hit)| a.1.time.total_cmp(&b.1.time);
-        let world = &self.world;
-        let length = (end - start).size();
         if extent != Vector::ZERO {
             let bsp = self.trace_bsp(start, end, extent).map(|hit| (self.level, hit));
             return bsp.into_iter().chain(self.trace_boxes(start, end, extent)).min_by(earliest);
         }
+        let world = &self.world;
+        let length = (end - start).size();
         let bsp = world.model.as_ref().and_then(|model| line_check(model, start, end)).map(|hit| pull_back(start, end, hit, 0.5));
         let terrain = world.terrains.iter().filter_map(|t| terrain_line_check(t, start, end, Sides::FrontOnly)).map(|hit| pull_back(start, end, hit, 0.5));
         let level = bsp.into_iter().chain(terrain).map(|hit| (self.level, hit));
-        let mesh = self
-            .with_near_lines(start, end, |near| {
+        let mesh = world
+            .line_grid
+            .with_near(start, end, 0.0, |near| {
                 let (hit, index, _) = mesh_line_check_at(near.iter().map(|&i| &*world.lines[i].shape), start, end)?;
                 Some((world.lines[*near.get(index)?].actor, hit))
             })
@@ -37,9 +41,8 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn trace_boxes(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit)> {
         let world = &self.world;
         let length = (end - start).size();
-        let earliest = |a: &(Option<ObjectId>, Hit), b: &(Option<ObjectId>, Hit)| a.1.time.total_cmp(&b.1.time);
         let terrain = world.terrains.iter().filter_map(|t| terrain_box_check(t, start, end, extent)).map(|hit| (self.level, pull_back(start, end, hit, 0.5)));
-        let shape = self.with_near_boxes(start, end, extent, |near| {
+        let shape = world.box_grid.with_near(start, end, extent.x.max(extent.y), |near| {
             near.iter()
                 .map(|&i| &world.boxes[i])
                 .filter_map(|w| {
@@ -57,7 +60,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn world_encroached(&self, location: Vector, extent: Vector) -> bool {
         let bsp = self.world.model.as_ref().is_some_and(|model| p2_collision::point_check(model, &self.world.hulls, location, extent).is_some());
-        bsp || self.with_near_boxes(location, location, extent, |near| {
+        bsp || self.world.box_grid.with_near(location, location, extent.x.max(extent.y), |near| {
             p2_collision::mesh_box_overlaps(near.iter().map(|&i| &*self.world.boxes[i].shape), location, extent)
         })
     }
@@ -65,16 +68,8 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn trace_lines(&self, start: Vector, end: Vector) -> Option<Hit> {
         let world = &self.world;
         let terrain = world.terrains.iter().filter_map(|t| terrain_line_check(t, start, end, Sides::FrontOnly));
-        let mesh = self.with_near_lines(start, end, |near| mesh_line_check(near.iter().map(|&i| &*world.lines[i].shape), start, end));
+        let mesh = world.line_grid.with_near(start, end, 0.0, |near| mesh_line_check(near.iter().map(|&i| &*world.lines[i].shape), start, end));
         terrain.chain(mesh).min_by(|a, b| a.time.total_cmp(&b.time))
-    }
-
-    fn with_near_boxes<R>(&self, start: Vector, end: Vector, extent: Vector, f: impl FnOnce(&[usize]) -> R) -> R {
-        self.world.box_grid.with_near(start, end, extent.x.max(extent.y), f)
-    }
-
-    fn with_near_lines<R>(&self, start: Vector, end: Vector, f: impl FnOnce(&[usize]) -> R) -> R {
-        self.world.line_grid.with_near(start, end, 0.0, f)
     }
 
     pub(crate) fn owner_chain(&self, actor: ObjectId) -> impl Iterator<Item = ObjectId> {

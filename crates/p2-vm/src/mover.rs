@@ -17,7 +17,7 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         let start = self.store.vec3_of(mover, Prop::Location);
-        let key = self.store.get(mover, Prop::KeyNum).map_or(0, |k| int(&k).clamp(0, KEY_COUNT as i32) as usize);
+        let key = self.store.int_of(mover, Prop::KeyNum).clamp(0, KEY_COUNT as i32) as usize;
         let mut left = delta;
         while left > 0.0 && self.store.flag_of(mover, Prop::bInterpolating) {
             let alpha = self.store.float_of(mover, Prop::PhysAlpha);
@@ -28,9 +28,10 @@ impl<L: LoaderRef> Vm<L> {
             } else {
                 left = 0.0;
             }
-            let eased = match self.store.get(mover, Prop::MoverGlideType) {
-                Some(Value::Byte(MV_GLIDE_BY_TIME)) => 3.0 * new_alpha * new_alpha - 2.0 * new_alpha * new_alpha * new_alpha,
-                _ => new_alpha,
+            let eased = if self.store.byte_of(mover, Prop::MoverGlideType) == MV_GLIDE_BY_TIME {
+                3.0 * new_alpha * new_alpha - 2.0 * new_alpha * new_alpha * new_alpha
+            } else {
+                new_alpha
             };
             let target: Vector = self.key_members(mover, Prop::KeyPos, key).map_or(Vector::ZERO, |members| members.map(|m| float(&m)).into());
             let (base, old) = (self.store.vec3_of(mover, Prop::BasePos), self.store.vec3_of(mover, Prop::OldPos));

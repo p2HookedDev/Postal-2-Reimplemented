@@ -2,6 +2,20 @@ use crate::native_id::Native;
 use crate::{Error, HostCommand, LoaderRef, ObjectId, Prop, Value, Vm};
 use super::{bool_arg, int_arg, milliseconds_since_2000, str_arg};
 
+const SET_RES: &str = "setres ";
+const CINEMATICS: &str = "cinematics";
+const CINEMATICS_RATIO: &str = "cinematicsratio";
+const SET_MOUSE: &str = "setmouse ";
+const GET_FILE_TIME_STR: &str = "getfiletimestr ";
+const FIRST_RUN: &str = "FirstRun";
+const NET_SPEED: &str = "netspeed ";
+const SHOW_MOUSE: &str = "showmouse";
+const SAVE_GAME: &str = "savegame ";
+const CHECK_SAVE_GAME: &str = "checksavegame ";
+const IS_KEY_BIND: &str = "iskeybind ";
+const SET: &str = "set ";
+const GET: &str = "get ";
+
 const SOCIAL_URLS: [&str; 3] = ["https://www.facebook.com/rwsstudiosllc", "https://twitter.com/RWSstudios", "http://www.runningwithscissors.com/"];
 
 pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
@@ -91,8 +105,8 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
             vm.request_window(None, fullscreen);
             String::new()
         }
-        lower if lower.starts_with("setres ") => {
-            vm.set_res(&command["setres ".len()..]);
+        lower if lower.starts_with(SET_RES) => {
+            vm.set_res(&command[SET_RES.len()..]);
             String::new()
         }
         lower if lower.starts_with("setrenderdeviceogl ") => String::new(),
@@ -101,31 +115,31 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
             vm.set_command(&format!("{} {name} {value}", crate::VIEWPORT_MANAGER));
             String::new()
         }
-        lower if lower == "cinematics" || lower.starts_with("cinematics ") => {
-            let arg = lower["cinematics".len()..].trim();
+        lower if lower.split(' ').next() == Some(CINEMATICS) => {
+            let arg = lower[CINEMATICS.len()..].trim();
             let on = &mut vm.host.client.cinematics;
             *on = if arg.is_empty() { !*on } else { arg.parse::<f64>().map_or(0, |v| v as i32) != 0 };
             String::new()
         }
-        lower if lower == "cinematicsratio" || lower.starts_with("cinematicsratio ") => {
-            vm.host.client.cinematics_ratio = Some(lower["cinematicsratio".len()..].trim().parse().unwrap_or(0.0));
+        lower if lower.split(' ').next() == Some(CINEMATICS_RATIO) => {
+            vm.host.client.cinematics_ratio = Some(lower[CINEMATICS_RATIO.len()..].trim().parse().unwrap_or(0.0));
             String::new()
         }
-        lower if lower.starts_with("setmouse ") => {
-            let mut numbers = lower["setmouse ".len()..].split_whitespace().map(|n| n.parse().unwrap_or(0));
+        lower if lower.starts_with(SET_MOUSE) => {
+            let mut numbers = lower[SET_MOUSE.len()..].split_whitespace().map(|n| n.parse().unwrap_or(0));
             vm.host.commands.push(HostCommand::SetMouse([numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)]));
             String::new()
         }
         lower if lower.starts_with("getsupportedresolution") => vm.supported_resolution(lower),
-        lower if lower.starts_with("getfiletimestr ") => vm.file_time_text(command["getfiletimestr ".len()..].trim()),
+        lower if lower.starts_with(GET_FILE_TIME_STR) => vm.file_time_text(command[GET_FILE_TIME_STR.len()..].trim()),
         "menucancel" => String::new(),
         lower if lower.starts_with("toggleime") => String::new(),
         "resetfirstrun" => {
-            vm.save_setting("FirstRun", "FirstRun", "0");
+            vm.save_setting(FIRST_RUN, FIRST_RUN, "0");
             String::new()
         }
-        lower if lower.starts_with("netspeed ") => {
-            let speed: i32 = lower["netspeed ".len()..].trim().parse().unwrap_or(0);
+        lower if lower.starts_with(NET_SPEED) => {
+            let speed: i32 = lower[NET_SPEED.len()..].trim().parse().unwrap_or(0);
             vm.set_command(&format!("Engine.Player ConfiguredInternetSpeed {speed}"));
             String::new()
         }
@@ -133,9 +147,9 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
             vm.host.commands.push(HostCommand::Travel("Entry".to_owned()));
             String::new()
         }
-        "showmouse" | "hidemouse" => {
+        SHOW_MOUSE | "hidemouse" => {
             if let Some(viewport) = vm.viewport() {
-                vm.store.set(viewport, Prop::bShowWindowsMouse, Value::Bool(command.eq_ignore_ascii_case("showmouse")));
+                vm.store.set(viewport, Prop::bShowWindowsMouse, Value::Bool(command.eq_ignore_ascii_case(SHOW_MOUSE)));
             }
             String::new()
         }
@@ -151,24 +165,24 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
             vm.host.commands.push(HostCommand::Travel(command.split_once(' ').map_or("", |(_, url)| url).trim().to_owned()));
             String::new()
         }
-        lower if lower.starts_with("savegame ") => {
-            let saved = match lower["savegame ".len()..].trim().parse() {
+        lower if lower.starts_with(SAVE_GAME) => {
+            let saved = match lower[SAVE_GAME.len()..].trim().parse() {
                 Ok(slot) => vm.save_game(slot)?,
                 Err(_) => false,
             };
             (if saved { "1" } else { "0" }).to_owned()
         }
-        lower if lower.starts_with("checksavegame ") => {
-            let found = lower["checksavegame ".len()..].trim().parse().is_ok_and(|slot| vm.save_exists(slot));
+        lower if lower.starts_with(CHECK_SAVE_GAME) => {
+            let found = lower[CHECK_SAVE_GAME.len()..].trim().parse().is_ok_and(|slot| vm.save_exists(slot));
             (if found { "1" } else { "0" }).to_owned()
         }
         "getgmtime" => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs()).to_string(),
-        lower if lower.starts_with("iskeybind ") => (if vm.is_key_bound(&command["iskeybind ".len()..]) { "1" } else { "0" }).to_owned(),
-        lower if lower.starts_with("set ") => {
-            vm.set_command(&command["set ".len()..]);
+        lower if lower.starts_with(IS_KEY_BIND) => (if vm.is_key_bound(&command[IS_KEY_BIND.len()..]) { "1" } else { "0" }).to_owned(),
+        lower if lower.starts_with(SET) => {
+            vm.set_command(&command[SET.len()..]);
             String::new()
         }
-        lower if lower.starts_with("get ") => vm.get_command(&command["get ".len()..])?,
+        lower if lower.starts_with(GET) => vm.get_command(&command[GET.len()..])?,
         _ => {
             if !vm.player_console_exec(command)? {
                 vm.diagnostics.log.push(format!("ConsoleCommand: {command}"));

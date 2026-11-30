@@ -6,6 +6,10 @@ use crate::native_id::Native;
 use crate::natives::{bool_arg, float_arg, given, int_arg, object_arg, optional_float, rot3, set_out, text_arg, vec3};
 use crate::{Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, ParticleCommand, Prop, Value, Vm};
 
+const ENGINE: &str = "Engine";
+const MOVIE_CLASS: &str = "Movie";
+const MOVIE_PROPERTY: &str = "Movie";
+
 const MAX_BONE_CONTROLS: usize = 256;
 const MAX_SPAWN: i32 = 1024;
 const MAX_QUEUED: usize = 256;
@@ -239,13 +243,13 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn construct_hud_movies(&mut self, hud: ObjectId) -> Result<(), Error> {
-        let movie_class = self.find_class("Engine", "Movie")?;
-        let texture_class = self.find_class("Engine", "MovieTexture")?;
+        let movie_class = self.find_class(ENGINE, MOVIE_CLASS)?;
+        let texture_class = self.find_class(ENGINE, "MovieTexture")?;
         let movie = self.new_object(movie_class, None);
-        self.store.set(hud, "Movie", Value::Object(Some(movie)));
+        self.store.set(hud, MOVIE_PROPERTY, Value::Object(Some(movie)));
         let texture = self.new_object(texture_class, None);
         let texture_movie = self.new_object(movie_class, None);
-        self.store.set(texture, "Movie", Value::Object(Some(texture_movie)));
+        self.store.set(texture, MOVIE_PROPERTY, Value::Object(Some(texture_movie)));
         self.store.set(hud, "TextureMovie", Value::Object(Some(texture)));
         Ok(())
     }
@@ -454,12 +458,12 @@ impl<L: LoaderRef> Vm<L> {
             Native::GetWidth => Value::Int(self.actor_fx.movies.get(&this).map_or(0, |m| m.width)),
             Native::GetHeight => Value::Int(self.actor_fx.movies.get(&this).map_or(0, |m| m.height)),
             Native::InitializeMovie => {
-                let movie = match self.store.get(this, "Movie") {
+                let movie = match self.store.get(this, MOVIE_PROPERTY) {
                     Some(Value::Object(Some(movie))) => movie,
                     _ => {
-                        let class = self.find_class("Engine", "Movie")?;
+                        let class = self.find_class(ENGINE, MOVIE_CLASS)?;
                         let movie = self.new_object(class, None);
-                        self.store.set(this, "Movie", Value::Object(Some(movie)));
+                        self.store.set(this, MOVIE_PROPERTY, Value::Object(Some(movie)));
                         movie
                     }
                 };

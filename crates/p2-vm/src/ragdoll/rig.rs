@@ -22,22 +22,20 @@ pub(super) fn build(asset: &KarmaAsset, mesh: &PosedMesh, frames: &[Frame], velo
     let unreal = |v: Vector| v.map(|c| c * to_unreal);
     let mut parts = Vec::new();
     let mut part_of_bone = vec![None; mesh.names.len()];
-    let mut part_names: Vec<&str> = Vec::new();
+    let mut part_bones: Vec<(&str, usize)> = Vec::new();
+    let any_cut = cut.contains(&true);
+    let dynamic = |name: &str| {
+        let part = asset.parts.iter().find(|p| p.id.eq_ignore_ascii_case(name))?;
+        Some((part, asset.models.iter().find(|m| m.id == part.model).filter(|m| m.dynamic)?))
+    };
     let bodied = |name: &str| {
-        mesh.names.iter().position(|n| n.eq_ignore_ascii_case(name)).is_some_and(|bone| !cut.get(bone).copied().unwrap_or(false))
-            && asset
-                .parts
-                .iter()
-                .find(|p| p.id.eq_ignore_ascii_case(name))
-                .and_then(|p| asset.models.iter().find(|m| m.id == p.model))
-                .is_some_and(|m| m.dynamic)
+        mesh.names.iter().position(|n| n.eq_ignore_ascii_case(name)).is_some_and(|bone| !cut.get(bone).copied().unwrap_or(false)) && dynamic(name).is_some()
     };
     for (bone, name) in mesh.names.iter().enumerate() {
         if cut.get(bone).copied().unwrap_or(false) {
             continue;
         }
-        let Some(part) = asset.parts.iter().find(|p| p.id.eq_ignore_ascii_case(name)) else { continue };
-        let Some(model) = asset.models.iter().find(|m| m.id == part.model).filter(|m| m.dynamic) else { continue };
+        let Some((part, model)) = dynamic(name) else { continue };
         let geometry = model.geometry.as_ref().filter(|_| model.collides).and_then(|g| asset.geometries.iter().find(|x| x.id == *g));
         let shapes = geometry.map_or_else(Vec::new, |g| {
             g.primitives
@@ -62,14 +60,14 @@ pub(super) fn build(asset: &KarmaAsset, mesh: &PosedMesh, frames: &[Frame], velo
                 (a.eq_ignore_ascii_case(&part.id) && bodied(b)) || (b.eq_ignore_ascii_case(&part.id) && bodied(a))
             })
         };
-        if shapes.is_empty() && cut.contains(&true) && !jointed() {
+        if shapes.is_empty() && any_cut && !jointed() {
             continue;
         }
         let frame = &frames[bone];
         let file_inertia = [model.inertia[0], model.inertia[3], model.inertia[5]].map(|i| i * asset.mass_scale * to_unreal * to_unreal).into();
         let inertia = p2_physics::shapes_inertia(&shapes, model.mass * asset.mass_scale).unwrap_or(file_inertia);
         part_of_bone[bone] = Some(parts.len());
-        part_names.push(&part.id);
+        part_bones.push((part.id.as_str(), bone));
         parts.push(PartParams {
             shapes,
             location: frame.origin.into(),
@@ -80,11 +78,10 @@ pub(super) fn build(asset: &KarmaAsset, mesh: &PosedMesh, frames: &[Frame], velo
             velocity,
         });
     }
-    if parts.is_empty() || (parts.len() < 2 && cut.contains(&true)) {
+    if parts.is_empty() || (parts.len() < 2 && any_cut) {
         return None;
     }
-    let part_index = |name: &str| part_names.iter().position(|p| p.eq_ignore_ascii_case(name));
-    let bone_of = |part: usize| part_of_bone.iter().position(|&p| p == Some(part));
+    let part_index = |name: &str| part_bones.iter().position(|(p, _)| p.eq_ignore_ascii_case(name)).map(|part| (part, part_bones[part].1));
     let unit = |bone: usize| {
         let axes = orthonormal(frames[bone].axes.map(Vector::from)).map(<[f32; 3]>::from);
         Frame { axes, origin: frames[bone].origin }
@@ -92,8 +89,7 @@ pub(super) fn build(asset: &KarmaAsset, mesh: &PosedMesh, frames: &[Frame], velo
     let mut joints = Vec::new();
     let mut tracked = Vec::new();
     for joint in &asset.joints {
-        let (Some(child), Some(parent)) = (part_index(&joint.parts[0]), part_index(&joint.parts[1])) else { continue };
-        let (Some(child_bone), Some(parent_bone)) = (bone_of(child), bone_of(parent)) else { continue };
+        let (Some((child, child_bone)), Some((parent, parent_bone))) = (part_index(&joint.parts[0]), part_index(&joint.parts[1])) else { continue };
         let limit = match joint.kind {
             KaJointKind::Hinge { low, high, limited, .. } => JointLimit::Hinge(limited.then_some([low, high])),
             // Cone half angle X about the third axis, Y about the orthogonal axis (unverified); a slot limits X only.

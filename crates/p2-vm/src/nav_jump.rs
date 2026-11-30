@@ -34,9 +34,9 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn find_best_jump(&mut self, pawn: ObjectId, from: Vector, target: Vector) -> (Vector, bool) {
-        let ground_speed = self.store.float_of(pawn, "GroundSpeed");
+        let ground_speed = self.store.float_of(pawn, Prop::GroundSpeed);
         let gravity_z = self.air_at(from).gravity.z;
-        let velocity = suggest_jump_velocity(target - from, ground_speed, 0.0, self.store.float_of(pawn, "JumpZ"), ground_speed, gravity_z);
+        let velocity = suggest_jump_velocity(target - from, ground_speed, 0.0, self.store.float_of(pawn, Prop::JumpZ), ground_speed, gravity_z);
         let at = self.jump_landing(pawn, from, velocity);
         if at == from || (!self.store.flag_of(pawn, Prop::bCanSwim) && self.water_at(at)) {
             return (at, false);

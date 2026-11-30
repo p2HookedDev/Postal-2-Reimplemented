@@ -7,7 +7,7 @@ use p2_package::PackageId;
 
 use rustc_hash::FxHashMap;
 
-use crate::{LoaderRef, ObjectId, Prop, Value, Vm};
+use crate::{LoaderRef, ObjectId, Prop, Vm};
 
 mod build;
 mod tracing;
@@ -147,14 +147,10 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn drag_actors(&self) -> Vec<(Vector, Vector, f32, f32)> {
         const FT_DRAG_ALONG: u8 = 1;
-        let float = |actor, name: Prop| match self.store.get(actor, name) {
-            Some(Value::Float(value)) => value,
-            _ => 0.0,
-        };
         self.actors()
-            .filter(|&actor| !self.store.is_deleted(actor) && self.store.get(actor, Prop::ForceType) == Some(Value::Byte(FT_DRAG_ALONG)))
-            .filter(|&actor| float(actor, Prop::ForceRadius) != 0.0)
-            .map(|actor| (self.store.location(actor), self.velocity(actor), float(actor, Prop::ForceRadius), float(actor, Prop::ForceScale)))
+            .filter(|&actor| !self.store.is_deleted(actor) && self.store.byte_of(actor, Prop::ForceType) == FT_DRAG_ALONG)
+            .filter(|&actor| self.store.float_of(actor, Prop::ForceRadius) != 0.0)
+            .map(|actor| (self.store.location(actor), self.velocity(actor), self.store.float_of(actor, Prop::ForceRadius), self.store.float_of(actor, Prop::ForceScale)))
             .collect()
     }
 

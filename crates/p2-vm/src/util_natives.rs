@@ -11,6 +11,12 @@ use crate::interp::float;
 use crate::natives::{bool_arg, float_arg, int_arg, set_out, text_arg};
 use crate::{Error, LoaderRef, NameId, ObjectId, Prop, Value, Vm};
 
+const INTERNATIONAL: &str = "int";
+const ENGINE_SECTION: &str = "Engine.Engine";
+const LANGUAGE_KEY: &str = "Language";
+const MAP_FILE_SUFFIX: &str = ".fuk";
+const ACTOR_ID: &str = "ActorID";
+
 static INI_CACHE: Mutex<BTreeMap<PathBuf, Option<Arc<Ini>>>> = Mutex::new(BTreeMap::new());
 static REGISTRY_CACHE: Mutex<BTreeMap<(PathBuf, String), Arc<[RegistryEntry]>>> = Mutex::new(BTreeMap::new());
 static CLIPBOARD: Mutex<String> = Mutex::new(String::new());
@@ -128,7 +134,7 @@ fn registry(dir: &Path, language: &str) -> Arc<[RegistryEntry]> {
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("int") || e.eq_ignore_ascii_case(language)))
+        .filter(|path| path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(INTERNATIONAL) || e.eq_ignore_ascii_case(language)))
         .collect();
     paths.sort_by_cached_key(|path| path.file_name().map(std::ffi::OsStr::to_ascii_lowercase));
     let mut entries = Vec::new();
@@ -213,7 +219,7 @@ impl<L: LoaderRef> Vm<L> {
             Native::GetLanguage => Value::Str(self.language().into()),
             Native::GetDisplayLanguage => Value::Str(text_arg(args, 0).into()),
             Native::SetLanguage => {
-                self.save_setting("Engine.Engine", "Language", &text_arg(args, 0));
+                self.save_setting(ENGINE_SECTION, LANGUAGE_KEY, &text_arg(args, 0));
                 Value::Bool(true)
             }
             Native::InterpCurveEval => Value::Float(eval_curve(&curve_points(args.first()), float_arg(args, 1))),
@@ -277,8 +283,8 @@ impl<L: LoaderRef> Vm<L> {
             Native::GetMapName => Value::Str(self.get_map_name(&text_arg(args, 0), &text_arg(args, 1), int_arg(args, 2)).into()),
             Native::DoesMapExist => {
                 let wanted = text_arg(args, 0);
-                let at = wanted.len().wrapping_sub(".fuk".len());
-                let wanted = if wanted.get(at..).is_some_and(|end| end.eq_ignore_ascii_case(".fuk")) { &wanted[..at] } else { wanted.as_str() };
+                let at = wanted.len().wrapping_sub(MAP_FILE_SUFFIX.len());
+                let wanted = if wanted.get(at..).is_some_and(|end| end.eq_ignore_ascii_case(MAP_FILE_SUFFIX)) { &wanted[..at] } else { wanted.as_str() };
                 Value::Bool(self.map_stems().iter().any(|stem| stem.eq_ignore_ascii_case(wanted)))
             }
             Native::GetAddressURL | Native::GetNetworkNumber => Value::Str(String::new().into()),
@@ -345,13 +351,13 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn language(&self) -> String {
-        self.config_value("Engine.Engine", "Language").filter(|l| !l.is_empty()).unwrap_or_else(|| "int".to_owned())
+        self.config_value(ENGINE_SECTION, LANGUAGE_KEY).filter(|l| !l.is_empty()).unwrap_or_else(|| INTERNATIONAL.to_owned())
     }
 
     fn localize(&self, section: &str, key: &str, package: &str) -> String {
         let language = self.language();
         if let Some(dir) = self.system_dir() {
-            for extension in [language.as_str(), "int"] {
+            for extension in [language.as_str(), INTERNATIONAL] {
                 if let Some(value) = load_ini(&dir.join(format!("{package}.{extension}"))).and_then(|ini| ini.get(section, key).map(|v| unquote(v).to_owned())) {
                     return value;
                 }
@@ -426,9 +432,9 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn subtitle_actor_index(&self, manager: ObjectId, actor: ObjectId) -> i32 {
-        let Some(Value::Name(id)) = self.store.get(actor, "ActorID") else { return -1 };
+        let Some(Value::Name(id)) = self.store.get(actor, ACTOR_ID) else { return -1 };
         let Some(class) = self.store.object(manager).class else { return -1 };
-        let Some(index) = self.store.class(class).layout.properties.iter().rposition(|p| p.name.eq_ignore_ascii_case("ActorID")) else { return -1 };
+        let Some(index) = self.store.class(class).layout.properties.iter().rposition(|p| p.name.eq_ignore_ascii_case(ACTOR_ID)) else { return -1 };
         if id == NameId::NONE {
             return -1;
         }

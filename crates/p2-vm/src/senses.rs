@@ -67,9 +67,9 @@ impl<L: LoaderRef> Vm<L> {
             self.store.set(instigator, loud, Value::Float(loudness));
         }
         let everyone = self.is_player(instigator) || self.store.object_of(controller, Prop::Enemy).is_some_and(|enemy| self.is_player(enemy));
-        let tag = self.store.get(actor, Prop::Tag);
+        let tag = self.store.name_of(actor, Prop::Tag);
         for listener in self.controllers() {
-            if self.store.object_of(listener, Prop::Pawn) == Some(instigator) || (!everyone && self.store.get(listener, Prop::Tag) != tag) {
+            if self.store.object_of(listener, Prop::Pawn) == Some(instigator) || (!everyone && self.store.name_of(listener, Prop::Tag) != tag) {
                 continue;
             }
             if !self.is_probing(listener, EProbe::HearNoise as u32)? {
@@ -139,10 +139,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn region_zone(&self, actor: ObjectId) -> Option<ObjectId> {
-        match self.store.get_path(actor, &["Region", "Zone"]) {
-            Some(Value::Object(zone)) => zone,
-            _ => None,
-        }
+        self.region_of(actor).and_then(|(zone, _, _)| zone)
     }
 
     pub(crate) fn line_of_sight_to(&mut self, controller: ObjectId, other: ObjectId, check: SightCheck) -> bool {
@@ -267,7 +264,7 @@ impl<L: LoaderRef> Vm<L> {
         if self.sight_paused() {
             return Ok(());
         }
-        let dilation = self.level.map_or(1.0, |level| self.store.float_of(level, Prop::TimeDilation));
+        let dilation = self.time_dilation();
         let seconds = if dilation > 0.0 { delta / dilation } else { delta };
         let counter = self.store.float_of(controller, Prop::SightCounter);
         let counter = if counter < 0.0 { counter + SIGHT_IDLE_SECONDS } else { counter };

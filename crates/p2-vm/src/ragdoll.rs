@@ -144,10 +144,6 @@ impl<L: LoaderRef> Vm<L> {
         Some(scaled.into())
     }
 
-    fn bone_scale_factors(&self, actor: ObjectId, mesh: &PosedMesh) -> Option<Vec<f32>> {
-        self.scales_on_mesh(&self.bone_scales(actor).collect::<Vec<_>>(), mesh)
-    }
-
     fn scales_on_mesh(&self, scales: &[(NameId, f32)], mesh: &PosedMesh) -> Option<Vec<f32>> {
         let scales: Vec<(String, f32)> = scales.iter().map(|&(bone, scale)| (self.store.name(bone).to_ascii_lowercase(), scale)).collect();
         (!scales.is_empty()).then(|| mesh.names.iter().map(|name| scales.iter().filter(|(n, _)| n == name).map(|(_, s)| s).product()).collect())

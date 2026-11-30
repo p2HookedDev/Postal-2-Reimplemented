@@ -3,6 +3,8 @@ use crate::native_id::Native;
 use crate::{Error, LoaderRef, NameId, ObjectId, Prop, Value, Vm};
 use super::{bool_arg, float_arg, int_arg, is_struct_value, name_arg, object_arg, set_out, str_arg};
 
+const CLASS: &str = "Class";
+
 pub(super) fn text_native(native: Native, args: &mut [Value]) -> Result<Option<Value>, Error> {
     let value = match native {
         Native::SplitString => {
@@ -110,13 +112,13 @@ pub(super) fn reflect_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this:
                 name => name,
             };
             let class_name = object_arg(args, 1).map(|class| vm.store.name(vm.store.object(class).name).to_owned()).unwrap_or_default();
-            if class_name.eq_ignore_ascii_case("Class") {
+            if class_name.eq_ignore_ascii_case(CLASS) {
                 let package = if path.contains('.') { None } else { vm.class_package(&path) };
                 let path = match package {
                     Some(package) => format!("{package}.{path}"),
                     None => path,
                 };
-                let stub = vm.stub(&path, "Class");
+                let stub = vm.stub(&path, CLASS);
                 match vm.class_of_object(stub)? {
                     Some(_) => Value::Object(Some(stub)),
                     None => {

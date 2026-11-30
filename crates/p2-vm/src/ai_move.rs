@@ -42,7 +42,7 @@ impl LatentMove {
 
 impl<L: LoaderRef> Vm<L> {
     #[expect(clippy::too_many_lines, reason = "one dispatch over the movement natives; each arm is short")]
-    pub(crate) fn move_native(&mut self, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
+    pub(crate) fn move_native(&mut self, native: Native, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
         let Some(this) = this else { return Ok(None) };
         if native == Native::ReachedDestination {
             let goal = object_arg(args, 0);
@@ -89,20 +89,15 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 self.store.set(this, Prop::bAdvancedTactics, Value::Bool(false));
                 self.start_move(this, pawn, destination);
-                if radius_version {
-                    self.move_toward_with_radius(pawn, destination, None, radius)?;
-                    self.latent_wait(LatentMove::MoveToWithRadius);
-                } else {
-                    self.move_toward(pawn, destination, None)?;
-                    self.latent_wait(LatentMove::MoveTo);
-                }
+                self.move_toward(pawn, destination, None, radius_version.then_some(radius))?;
+                self.latent_wait(if radius_version { LatentMove::MoveToWithRadius } else { LatentMove::MoveTo });
             }
             Native::MoveToward | Native::MoveTowardWithRadius => {
                 let (Some(target), Some(pawn)) = (object_arg(args, 0), pawn) else { return Ok(None) };
                 let radius_version = native == Native::MoveTowardWithRadius;
                 let focus = if given(args, 1) { object_arg(args, 1) } else { Some(target) };
                 let first = usize::from(radius_version);
-                let radius = if radius_version { optional_float(args, 2, 50.0) } else { 0.0 };
+                let radius = if radius_version { optional_float(args, 2, DEFAULT_TARGET_RADIUS) } else { 0.0 };
                 let speed = optional_float(args, 2 + first, 1.0);
                 let offset = optional_float(args, 3 + first, 0.0);
                 let strafing = bool_arg(args, 4 + first);
@@ -148,11 +143,7 @@ impl<L: LoaderRef> Vm<L> {
                 self.store.set(pawn, Prop::DestinationOffset, Value::Float(destination_offset));
                 self.store.set(pawn, Prop::NextPathRadius, Value::Float(0.0));
                 if !self.store.flag_of(this, Prop::bPreparingMove) {
-                    if radius_version {
-                        self.move_toward_with_radius(pawn, destination, Some(target), radius)?;
-                    } else {
-                        self.move_toward(pawn, destination, Some(target))?;
-                    }
+                    self.move_toward(pawn, destination, Some(target), radius_version.then_some(radius))?;
                 }
                 self.latent_wait(if radius_version { LatentMove::MoveTowardWithRadius } else { LatentMove::MoveToward });
             }
@@ -351,11 +342,8 @@ impl<L: LoaderRef> Vm<L> {
         match action {
             LatentMove::MoveTo | LatentMove::MoveToWithRadius => {
                 let Some(pawn) = pawn.filter(|_| !timed_out) else { return Ok(true) };
-                let radius = self.store.float_of(controller, Prop::TargetRadius);
-                let step = |vm: &mut Self, to: Vector| match action {
-                    LatentMove::MoveTo => vm.move_toward(pawn, to, None),
-                    _ => vm.move_toward_with_radius(pawn, to, None, radius),
-                };
+                let radius = (action == LatentMove::MoveToWithRadius).then(|| self.store.float_of(controller, Prop::TargetRadius));
+                let step = |vm: &mut Self, to: Vector| vm.move_toward(pawn, to, None, radius);
                 if self.poll_adjust(controller, step)? {
                     return Ok(false);
                 }
@@ -370,11 +358,8 @@ impl<L: LoaderRef> Vm<L> {
                 if self.store.flag_of(controller, Prop::bPreparingMove) {
                     return Ok(false);
                 }
-                let radius = self.store.float_of(controller, Prop::TargetRadius);
-                let step = |vm: &mut Self, to: Vector| match action {
-                    LatentMove::MoveToward => vm.move_toward(pawn, to, Some(target)),
-                    _ => vm.move_toward_with_radius(pawn, to, Some(target), radius),
-                };
+                let radius = (action == LatentMove::MoveTowardWithRadius).then(|| self.store.float_of(controller, Prop::TargetRadius));
+                let step = |vm: &mut Self, to: Vector| vm.move_toward(pawn, to, Some(target), radius);
                 if self.poll_adjust(controller, step)? {
                     return Ok(false);
                 }
@@ -426,15 +411,7 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    pub(crate) fn move_toward(&mut self, pawn: ObjectId, destination: Vector, goal: Option<ObjectId>) -> Result<bool, Error> {
-        self.move_toward_with(pawn, destination, goal, None)
-    }
-
-    pub(crate) fn move_toward_with_radius(&mut self, pawn: ObjectId, destination: Vector, goal: Option<ObjectId>, radius: f32) -> Result<bool, Error> {
-        self.move_toward_with(pawn, destination, goal, Some(radius))
-    }
-
-    fn move_toward_with(&mut self, pawn: ObjectId, destination: Vector, goal: Option<ObjectId>, radius: Option<f32>) -> Result<bool, Error> {
+    fn move_toward(&mut self, pawn: ObjectId, destination: Vector, goal: Option<ObjectId>, radius: Option<f32>) -> Result<bool, Error> {
         let Some(controller) = self.store.object_of(pawn, Prop::Controller) else { return Ok(false) };
         let goal = if self.store.flag_of(controller, Prop::bAdjusting) { None } else { goal };
         let location = self.store.vector(pawn, Prop::Location);

@@ -88,10 +88,7 @@ impl<L: LoaderRef> Vm<L> {
             if !self.store.flag_of(pawn, Prop::bJustTeleported) {
                 let VolumeProps { terminal_velocity: terminal, zone_velocity, .. } = self.volume(pawn);
                 let moved = ((self.store.vector(pawn, Prop::Location) - old_location) * (1.0 / tick)) - zone_velocity;
-                let mut velocity = moved;
-                if moved[2] < old_velocity[2] || old_velocity[2] >= 0.0 {
-                    velocity = (moved * 2.0) - old_velocity;
-                }
+                let mut velocity = if moved[2] < old_velocity[2] || old_velocity[2] >= 0.0 { (moved * 2.0) - old_velocity } else { moved };
                 if velocity.dot(velocity) > terminal * terminal {
                     velocity = velocity.safe_normal() * terminal;
                 }

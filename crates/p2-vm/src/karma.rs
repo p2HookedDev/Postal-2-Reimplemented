@@ -195,7 +195,6 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         let max_speed = self.store.get(actor, Prop::KarmaMaxSpeed).as_ref().map_or(2500.0, float);
-        let Some(world) = self.karma.world.as_mut() else { return Ok(()) };
         world.limit_speed(id, max_speed);
         let (Some((location, quat)), Some(velocity)) = (world.pose(id), world.velocity(id)) else { return Ok(()) };
         let rotation = quat_to_rotator(quat);

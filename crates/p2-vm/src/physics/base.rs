@@ -118,7 +118,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn on_bone(&self, actor: ObjectId) -> bool {
-        matches!(self.store.get(actor, Prop::AttachmentBone), Some(Value::Name(bone)) if bone != crate::NameId::NONE)
+        self.store.name_of(actor, Prop::AttachmentBone) != crate::NameId::NONE
     }
 
     pub(crate) fn set_physics(&mut self, actor: ObjectId, physics: EPhysics, floor: Option<(Option<ObjectId>, Vector)>) -> Result<(), Error> {

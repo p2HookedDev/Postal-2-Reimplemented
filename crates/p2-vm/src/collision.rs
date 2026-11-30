@@ -312,22 +312,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn shapes_overlap(&mut self, a: ObjectId, b: ObjectId) -> bool {
-        let projector = |vm: &Self, actor: ObjectId| vm.store.is_a(actor, Kind::Projector);
-        let tested = if projector(self, a) {
-            Some((a, b))
-        } else if projector(self, b) {
-            Some((b, a))
-        } else if self.volume_or_fluid(a) {
-            Some((a, b))
-        } else if self.volume_or_fluid(b) {
-            Some((b, a))
-        } else if self.is_encroacher(a) {
-            Some((a, b))
-        } else if self.is_encroacher(b) {
-            Some((b, a))
-        } else {
-            None
-        };
+        let tests: [fn(&Self, ObjectId) -> bool; 3] = [|vm, actor| vm.store.is_a(actor, Kind::Projector), Self::volume_or_fluid, Self::is_encroacher];
+        let tested = tests.into_iter().find_map(|test| if test(self, a) { Some((a, b)) } else { test(self, b).then_some((b, a)) });
         let Some((primitive, other)) = tested else { return self.cylinders_overlap(a, b) };
         let (center, extent) = self.encroach_box(other);
         self.primitive_meets_box(primitive, center, extent)
@@ -402,17 +388,13 @@ impl<L: LoaderRef> Vm<L> {
         if u <= 0 || v <= 0 {
             return None;
         }
-        let int = |vm: &Self, name: Prop| match vm.store.get(projector, name) {
-            Some(crate::Value::Int(value)) => value,
-            _ => 0,
-        };
         let shape = crate::projector::ProjectorShape {
             location: self.store.vector(projector, Prop::Location),
             rotation: self.store.rotator_of(projector, Prop::Rotation),
             texels: [u as f32, v as f32],
             draw_scale: self.store.float_of(projector, Prop::DrawScale),
-            fov: int(self, Prop::FOV),
-            max_trace_distance: int(self, Prop::MaxTraceDistance),
+            fov: self.store.int_of(projector, Prop::FOV),
+            max_trace_distance: self.store.int_of(projector, Prop::MaxTraceDistance),
             rotating: self.store.physics_of(projector) == Some(EPhysics::Rotating),
         };
         Some(crate::projector::frustum(&shape))

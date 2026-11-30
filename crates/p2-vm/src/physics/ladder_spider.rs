@@ -1,6 +1,6 @@
 use p2_math::Vector;
 use crate::enums::EPhysics;
-use crate::physics::{Bases, MAX_ITERATIONS, MAX_STEP_HEIGHT, MAX_SUBSTEP, MoveHit, STEP_AGAIN_SQUARED, Sweep, SweepAgainst, gravity_direction, nearly_zero, two_wall_adjust};
+use crate::physics::{Bases, MAX_ITERATIONS, MAX_STEP_HEIGHT, MAX_SUBSTEP, MoveHit, STEP_AGAIN_SQUARED, Sweep, SweepAgainst, gravity_direction, nearly_zero, turned_velocity, two_wall_adjust};
 use crate::{Error, LoaderRef, ObjectId, Prop, Value, Vm};
 
 const SPIDER_FLOOR_CHECK: f32 = MAX_STEP_HEIGHT + 2.0;
@@ -137,13 +137,12 @@ impl<L: LoaderRef> Vm<L> {
             }
         } else {
             let accel_dir = acceleration.safe_normal();
-            let speed = velocity.size();
             let accel_rate = self.store.float_of(pawn, Prop::AccelRate);
             if acceleration.dot(acceleration) > accel_rate * accel_rate {
                 acceleration = accel_dir * accel_rate;
                 self.set_vector(pawn, Prop::Acceleration, acceleration);
             }
-            velocity = velocity - ((velocity - (accel_dir * speed)) * (delta * friction));
+            velocity = turned_velocity(velocity, accel_dir, delta, friction);
         }
         velocity += acceleration * delta;
         let floor = self.store.vector(pawn, Prop::Floor);
@@ -218,9 +217,9 @@ impl<L: LoaderRef> Vm<L> {
 
     fn find_new_floor(&mut self, pawn: ObjectId, delta: f32, iterations: u32) -> Result<bool, Error> {
         let location = self.store.vector(pawn, Prop::Location);
-        let extent = [self.store.float_of(pawn, Prop::CollisionRadius), self.store.float_of(pawn, Prop::CollisionRadius), self.store.float_of(pawn, Prop::CollisionHeight)];
+        let (radius, height) = self.store.collision_size(pawn);
         for direction in FLOOR_DIRECTIONS {
-            if let Some(hit) = self.trace_world(location, location - (direction * MAX_STEP_HEIGHT), extent.into()) {
+            if let Some(hit) = self.trace_world(location, location - (direction * MAX_STEP_HEIGHT), [radius, radius, height].into()) {
                 let level = self.level;
                 self.set_base(pawn, level, hit.normal)?;
                 return Ok(true);

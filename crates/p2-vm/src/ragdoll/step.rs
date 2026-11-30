@@ -37,15 +37,10 @@ impl<L: LoaderRef> Vm<L> {
             let corpse = if self.store.is_deleted(actor) { Corpse::Gone } else { Corpse::Kept };
             self.end_ragdoll(actor, corpse);
         }
-        let ragdolls = &self.karma.ragdolls;
-        let destroyed: Vec<ObjectId> =
-            ragdolls.kept.keys().chain(&ragdolls.frozen).chain(&ragdolls.failed).copied().filter(|&a| self.store.is_deleted(a)).collect();
-        for actor in destroyed {
-            let ragdolls = &mut self.karma.ragdolls;
-            ragdolls.kept.remove(&actor);
-            ragdolls.frozen.remove(&actor);
-            ragdolls.failed.remove(&actor);
-        }
+        let (store, ragdolls) = (&self.store, &mut self.karma.ragdolls);
+        ragdolls.kept.retain(|&a, _| !store.is_deleted(a));
+        ragdolls.frozen.retain(|&a| !store.is_deleted(a));
+        ragdolls.failed.retain(|&a| !store.is_deleted(a));
         let ragdolls = &self.karma.ragdolls;
         let wanted: Vec<ObjectId> = actors
             .into_iter()
@@ -129,32 +124,27 @@ impl<L: LoaderRef> Vm<L> {
         ragdoll.fresh = false;
         ragdoll.ticks += 1;
         let asleep = ragdoll.all.iter().all(|&id| world.is_sleeping(id));
-        if asleep && ragdoll.posed_asleep.is_some() {
+        if asleep && let Some(torn) = ragdoll.posed_asleep {
             let root = ragdoll.bodies.iter().flatten().next().copied()?;
-            return Some(((world.pose(root)?.0), [0.0; 3].into(), ragdoll.posed_asleep.unwrap_or(false)));
+            return Some(((world.pose(root)?.0), [0.0; 3].into(), torn));
         }
         for &id in ragdoll.all.iter() {
             world.limit_speed(id, MAX_SPEED);
         }
-        let (mesh, scale) = (ragdoll.mesh.clone(), ragdoll.scale);
+        let (mesh, scale) = (&ragdoll.mesh, ragdoll.scale);
         let root = ragdoll.root_offset.and_then(|(anchor, offset)| {
             let (location, rotation) = world.pose(ragdoll.bodies[anchor]?)?;
             Some(Frame::from_quat(rotation, scale, location.into()).then(&offset))
         });
         let frames = Arc::make_mut(&mut ragdoll.frames);
         for bone in 0..frames.len() {
-            let frame = match ragdoll.bodies[bone].and_then(|id| world.pose(id)) {
+            frames[bone] = match ragdoll.bodies[bone].and_then(|id| world.pose(id)) {
                 Some((location, rotation)) => Frame::from_quat(rotation, scale, location.into()),
-                None => {
-                    let parent = mesh.parents.get(bone).copied().filter(|&p| p < bone);
-                    let local = mesh.reference.get(bone).copied().unwrap_or(Frame::IDENTITY);
-                    match parent {
-                        Some(parent) => frames[parent].then(&local),
-                        None => root.unwrap_or(frames[bone]),
-                    }
-                }
+                None => match mesh.parents.get(bone).copied().filter(|&p| p < bone) {
+                    Some(parent) => frames[parent].then(&mesh.reference.get(bone).copied().unwrap_or(Frame::IDENTITY)),
+                    None => root.unwrap_or(frames[bone]),
+                },
             };
-            frames[bone] = frame;
         }
         let unit = |frame: &Frame| Frame { axes: frame.axes.map(|a| a.map(|c| c / scale)), origin: frame.origin };
         let torn = ragdoll.joints.iter().any(|joint| {
@@ -176,29 +166,25 @@ impl<L: LoaderRef> Vm<L> {
             self.karma.ragdolls.failed.insert(actor);
             return;
         };
-        let skeleton = match self.store.get(params, Prop::KSkeleton) {
-            Some(Value::Name(name)) => self.store.name(name).to_ascii_lowercase(),
-            _ => String::new(),
-        };
+        let skeleton = self.store.name(self.store.name_of(params, Prop::KSkeleton)).to_ascii_lowercase();
         let asset = self.karma_assets().get(&skeleton).cloned();
         let (Some(asset), Some((mesh, animated))) = (asset, self.world_bone_frames(actor)) else {
             self.diagnostics.log.push("(Karma): KInitSkeletonKarma: Asset not found.".to_owned());
             self.karma.ragdolls.failed.insert(actor);
             return;
         };
+        let own = self.scales_on_mesh(&self.bone_scales(actor).collect::<Vec<_>>(), &mesh);
         let frames: Arc<[Frame]> = match pose.filter(|pose| pose.len() == animated.len()) {
             Some(mut pose) => {
-                if let Some(own) = self.bone_scale_factors(actor, &mesh) {
-                    scale_frames(&mut pose, &own, &mesh.parents);
+                if let Some(own) = &own {
+                    scale_frames(&mut pose, own, &mesh.parents);
                 }
                 pose.into()
             }
             None => animated,
         };
-        let own = self.bone_scale_factors(actor, &mesh);
         let cut = cut_of(own.as_deref(), &mesh.parents);
-        let k = |name: Prop, default: f32| self.store.get(params, name).as_ref().map_or(default, crate::interp::float);
-        let (linear_damping, angular_damping) = (k(Prop::KLinearDamping, 0.2), k(Prop::KAngularDamping, 0.2));
+        let (linear_damping, angular_damping) = (self.store.float_of(params, Prop::KLinearDamping), self.store.float_of(params, Prop::KAngularDamping));
         // No `KRestitution`: it made corpses hop.
         let (friction, restitution) = (CORPSE_FRICTION, 0.0);
         let asleep = !self.store.flag_of(params, Prop::KStartEnabled);
@@ -226,7 +212,7 @@ impl<L: LoaderRef> Vm<L> {
             Ragdoll { bodies, all: all.into(), joints: built.joints, mesh, scale, frames, fresh: true, ticks: 0, posed_asleep: None, parts, scales: ResolvedScales::default(), cut_refused: false, root_offset };
         self.karma.ragdolls.live.insert(actor, ragdoll);
         self.karma.ragdolls.kept.remove(&actor);
-        for (property, value) in [("bCollideActors", true), ("bBlockActors", false), ("bBlockPlayers", false), ("bCollideWorld", false), ("bProjTarget", true)] {
+        for (property, value) in [(Prop::bCollideActors, true), (Prop::bBlockActors, false), (Prop::bBlockPlayers, false), (Prop::bCollideWorld, false), (Prop::bProjTarget, true)] {
             self.store.set(actor, property, Value::Bool(value));
         }
         self.relocate(actor);

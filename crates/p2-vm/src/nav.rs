@@ -6,10 +6,12 @@ use rustc_hash::FxHashMap;
 use crate::enums::{EPhysics, EProbe};
 use crate::native_id::Native;
 use crate::Prop;
-use crate::interp::{float, int};
+use crate::interp::float;
 use crate::natives::{bool_arg, float_arg, given, object_arg, vec3};
 use crate::physics::{MAX_STEP_HEIGHT, MIN_FLOOR_Z, MoveHit, Sweep, SweepAgainst};
 use crate::{ClassNames, Error, Kind, LoaderRef, ObjectId, ObjectStore, Value, Vm};
+
+const LADDER_VOLUME: &str = "LadderVolume";
 
 const UNVISITED: i32 = 10_000_000;
 const ANCHOR_DISTANCE_SQUARED: i32 = 1_440_000;
@@ -181,7 +183,7 @@ impl Graph {
         } else {
             (0..self.nodes.len()).filter_map(anchor).collect()
         };
-        near.sort();
+        near.sort_unstable();
         near.into_iter().map(|(_, i)| i).collect()
     }
 
@@ -232,15 +234,14 @@ fn read_graph(store: &ObjectStore, level: Option<ObjectId>) -> Graph {
                 .filter_map(|v| if let &Value::Object(Some(spec)) = v { Some(spec) } else { None })
                 .filter_map(|spec| {
                     let end = *graph.index.get(&store.object_of(spec, Prop::End)?)?;
-                    let number = |name: &str| store.get(spec, name).as_ref().map_or(0, int);
                     Some(Spec {
                         object: spec,
                         end,
-                        distance: number("Distance"),
-                        radius: number("CollisionRadius"),
-                        height: number("CollisionHeight"),
-                        flags: number("reachFlags"),
-                        max_landing: number("MaxLandingVelocity"),
+                        distance: store.int_of(spec, "Distance"),
+                        radius: store.int_of(spec, Prop::CollisionRadius),
+                        height: store.int_of(spec, Prop::CollisionHeight),
+                        flags: store.int_of(spec, Prop::reachFlags),
+                        max_landing: store.int_of(spec, Prop::MaxLandingVelocity),
                         forced: store.flag_of(spec, Prop::bForced),
                     })
                 })
@@ -335,11 +336,7 @@ fn hurt_by_volume(store: &ObjectStore, pawn: ObjectId, actor: ObjectId) -> bool 
 
 impl<L: LoaderRef> Vm<L> {
     fn graph(&mut self) -> &Graph {
-        if self.nav_graph.is_none() {
-            let graph = read_graph(&self.store, self.level);
-            self.nav_graph = Some(graph);
-        }
-        self.nav_graph.get_or_insert_with(Graph::default)
+        self.nav_graph.get_or_insert_with(|| read_graph(&self.store, self.level))
     }
 
     pub(crate) fn nav_native(&mut self, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
@@ -701,21 +698,18 @@ impl<L: LoaderRef> Vm<L> {
 
     fn find_end_anchor(&mut self, pawn: ObjectId, goal: Option<ObjectId>, goal_location: Vector) -> Option<usize> {
         let height = self.store.float_of(pawn, Prop::CollisionHeight);
+        let goal_top = Vector::new(goal_location.x, goal_location.y, goal_location.z + goal.map_or(0.0, |g| self.store.float_of(g, Prop::CollisionHeight)));
+        let target = goal.map_or(goal_location, |goal| self.store.vector(goal, Prop::Location));
         for candidate in self.nav_graph.as_ref().map_or_else(Vec::new, |graph| graph.nodes_near(&self.store, goal_location)) {
             let node = &self.graph().nodes[candidate];
             let (node_location, node_height) = (node.location, node.height);
-            let goal_top = [goal_location[0], goal_location[1], goal_location[2] + goal.map_or(0.0, |g| self.store.float_of(g, Prop::CollisionHeight))];
             let visible = self.trace_world(goal_location, node_location, Vector::ZERO).is_none()
-                || self.trace_world(goal_top.into(), Vector::new(node_location.x, node_location.y, node_location.z + node_height), Vector::ZERO).is_none();
+                || self.trace_world(goal_top, Vector::new(node_location.x, node_location.y, node_location.z + node_height), Vector::ZERO).is_none();
             if !visible {
                 continue;
             }
             let standing = [node_location.x, node_location.y, node_location.z + height - node_height];
-            let reachable = match goal {
-                Some(goal) => self.walk_reachable(pawn, standing.into(), self.store.vector(goal, Prop::Location), Some(goal)),
-                None => self.walk_reachable(pawn, standing.into(), goal_location, None),
-            };
-            if reachable {
+            if self.walk_reachable(pawn, standing.into(), target, goal) {
                 return Some(candidate);
             }
         }
@@ -838,7 +832,7 @@ impl<L: LoaderRef> Vm<L> {
         if volume.is_some_and(|volume| self.store.flag_of(volume, Prop::bWaterVolume)) {
             return self.medium_reachable(pawn, from, to, goal, HAND_OFFS, Medium::Water);
         }
-        if volume.is_some_and(|volume| self.store.is_a(volume, "LadderVolume")) {
+        if volume.is_some_and(|volume| self.store.is_a(volume, LADDER_VOLUME)) {
             return self.ladder_reachable(pawn, from, to, goal);
         }
         match self.store.physics_of(pawn) {
@@ -1014,7 +1008,7 @@ impl<L: LoaderRef> Vm<L> {
                 if volume.is_some_and(|volume| self.store.flag_of(volume, Prop::bWaterVolume)) {
                     break 'walk if self.store.flag_of(pawn, Prop::bCanSwim) { self.medium_reachable(pawn, location, to, goal, HAND_OFFS, Medium::Water) } else { answer.unwrap_or(false) };
                 }
-                if let Some(ladder) = volume.filter(|&volume| self.store.flag_of(pawn, Prop::bCanClimbLadders) && self.store.is_a(volume, "LadderVolume"))
+                if let Some(ladder) = volume.filter(|&volume| self.store.flag_of(pawn, Prop::bCanClimbLadders) && self.store.is_a(volume, LADDER_VOLUME))
                     && let Some(goal) = goal.filter(|&goal| self.store.object_of(goal, Prop::PhysicsVolume) == Some(ladder))
                 {
                     let reach = height.max(self.store.float_of(goal, Prop::CollisionHeight));

@@ -35,8 +35,8 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn physics_volume_at(&mut self, point: Vector, touching: Option<ObjectId>) -> Result<Option<ObjectId>, Error> {
         let Some(default) = self.default_physics_volume()? else { return Ok(None) };
-        let default = (default, self.priority(default));
-        let candidate = |vm: &Self, v: ObjectId| (!vm.store.is_deleted(v) && vm.store.is_a(v, Kind::PhysicsVolume)).then(|| vm.priority(v));
+        let default = (default, self.store.int_of(default, Prop::Priority));
+        let candidate = |vm: &Self, v: ObjectId| (!vm.store.is_deleted(v) && vm.store.is_a(v, Kind::PhysicsVolume)).then(|| vm.store.int_of(v, Prop::Priority));
         if let Some(actor) = touching {
             let touched = self.store.object_list(actor, Prop::Touching);
             return Ok(Some(highest_priority(self, default, touched, candidate, |vm, v| vm.encompasses(v, point))));
@@ -85,13 +85,6 @@ impl<L: LoaderRef> Vm<L> {
         }
         self.world.primitives.volume_table = table;
         self.world.primitives.volume_table_frame = Some(frame);
-    }
-
-    fn priority(&self, volume: ObjectId) -> i32 {
-        match self.store.get(volume, Prop::Priority) {
-            Some(Value::Int(priority)) => priority,
-            _ => 0,
-        }
     }
 
     pub fn encompasses(&mut self, volume: ObjectId, point: Vector) -> bool {
@@ -491,7 +484,7 @@ mod tests {
             for beyond in [low[c] - 0.01, high[c] + 0.01] {
                 let mut point = middle;
                 point[c] = beyond;
-                let local = p2_collision::world_to_local(point.into(), location, &axes.map(Vector::from), scale, pre_pivot).unwrap_or([f32::NAN; 3].into());
+                let local = p2_collision::world_to_local(point.into(), location, &axes, scale, pre_pivot).unwrap_or([f32::NAN; 3].into());
                 assert!((0..3).any(|k| local[k] < min[k] || local[k] > max[k]), "{point:?} -> {local:?} in the local box");
             }
         }

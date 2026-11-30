@@ -1,6 +1,7 @@
 use p2_physics::{Hit, Throw};
 use crate::native_id::Native;
 use crate::karma::IMPULSE_SCALE;
+use crate::natives::{float_arg, object_arg};
 use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm, Prop};
 use super::{AIR_THROW, Corpse, HIT_TICKS, MELEE_THROW, SHOT_THROW, SeenHit};
 
@@ -70,11 +71,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn hit_seen(&mut self, victim: ObjectId, args: &[Value]) {
-        let damage = args.first().map_or(0.0, crate::interp::float);
-        let instigator = match args.get(1) {
-            Some(&Value::Object(Some(by))) => Some(by),
-            _ => None,
-        };
+        let damage = float_arg(args, 0);
+        let instigator = object_arg(args, 1);
         let (at, momentum) = (crate::natives::vec3(args.get(2)), crate::natives::vec3(args.get(3)));
         let repeat = self.actor_fx.person_hits.iter().any(|hit| hit.person == victim && hit.at == at);
         if !repeat && self.store.is_a(victim, crate::Kind::Pawn) && self.actor_fx.person_hits.len() < MOST_KEPT_HITS {
@@ -82,10 +80,7 @@ impl<L: LoaderRef> Vm<L> {
             self.actor_fx.person_hits.push(crate::PersonHit { person: victim, at, momentum, damage, alive, headshot: false });
         }
         let length = momentum.size();
-        let throw = match args.get(4) {
-            Some(&Value::Object(Some(class))) if length > 0.0 => self.throw_of(class, instigator),
-            _ => None,
-        };
+        let throw = object_arg(args, 4).filter(|_| length > 0.0).and_then(|class| self.throw_of(class, instigator));
         let dir = if length > 0.0 { momentum.map(|c| c / length) } else { [0.0; 3].into() };
         let hit = Hit { impulse: [0.0; 3].into(), body: None, damage, throw, at, dir };
         let ragdolls = &mut self.karma.ragdolls;
