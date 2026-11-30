@@ -107,10 +107,11 @@ fn publish_liquid_movers(
     let eye = eyes.iter().next().map_or(Vec3::ZERO, GlobalTransform::translation);
     near.clear();
     for (actor, list) in &poses.joints {
-        let Some(names) = poses.names.get(actor) else { continue };
+        let Some(parts) = poses.liquid_parts.get(actor) else { continue };
         let body = body_of(*actor);
         for &(bone, entity) in list {
-            let (Some((radius, part)), Ok((local, global, section))) = (names.get(bone).and_then(|name| liquid_mover_part(name)), joints.get(entity)) else { continue };
+            let Some(&Some((radius, part))) = parts.get(bone) else { continue };
+            let Ok((local, global, section)) = joints.get(entity) else { continue };
             let Ok((shown, false)) = sections.get(section.parent()) else { continue };
             let seen = *shown != Visibility::Hidden;
             if local.scale.min_element() < CUT_SCALE || (!seen && part != MoverPart::Pelvis) {
@@ -156,6 +157,7 @@ struct Poses {
     bones: FxHashMap<ObjectId, Vec<Mat4>>,
     changed: FxHashSet<ObjectId>,
     names: FxHashMap<ObjectId, Arc<[String]>>,
+    liquid_parts: FxHashMap<ObjectId, Arc<[Option<(f32, MoverPart)>]>>,
     aliases: FxHashMap<ObjectId, Arc<[(String, usize, Mat4)]>>,
     joints: FxHashMap<ObjectId, Vec<(usize, Entity)>>,
     slots: FxHashMap<ObjectId, Vec<(p2_vm::NameId, usize, Mat4)>>,
@@ -167,12 +169,14 @@ struct Poses {
 impl Poses {
     fn note(&mut self, actor: ObjectId, item: &AnimatedMesh) {
         self.names.entry(actor).or_insert_with(|| Arc::clone(&item.bone_names));
+        self.liquid_parts.entry(actor).or_insert_with(|| Arc::clone(&item.liquid_parts));
         self.aliases.entry(actor).or_insert_with(|| Arc::clone(&item.aliases));
     }
 
     fn forget(&mut self, actor: ObjectId) {
         self.bones.remove(&actor);
         self.names.remove(&actor);
+        self.liquid_parts.remove(&actor);
         self.aliases.remove(&actor);
         self.joints.remove(&actor);
         self.slots.remove(&actor);
@@ -191,6 +195,7 @@ pub struct AnimatedMesh {
     pub actor: Option<ObjectId>,
     parents: Arc<[usize]>,
     bone_names: Arc<[String]>,
+    liquid_parts: Arc<[Option<(f32, MoverPart)>]>,
     aliases: Arc<[(String, usize, Mat4)]>,
     vm_bone_maps: FxHashMap<Arc<str>, Arc<[Option<usize>]>>,
     subtrees: FxHashMap<Arc<str>, Arc<[bool]>>,
@@ -218,6 +223,7 @@ impl AnimatedMesh {
         let parents: Arc<[usize]> = mesh.bones.iter().map(|b| b.parent).collect();
         let local: Vec<_> = mesh.bones.iter().map(|b| (b.orientation, b.position)).collect();
         let inverse_bind = bone_matrices(&parents, &local).iter().map(Mat4::inverse).collect();
+        let liquid_parts = bone_names.iter().map(|name| liquid_mover_part(name)).collect();
         Self {
             meshes,
             mesh,
@@ -228,6 +234,7 @@ impl AnimatedMesh {
             actor: None,
             parents,
             bone_names,
+            liquid_parts,
             aliases: Arc::new([]),
             vm_bone_maps: FxHashMap::default(),
             subtrees: FxHashMap::default(),
@@ -492,6 +499,7 @@ fn animate(
     if scratch.generation != play.generation() {
         scratch.generation = play.generation();
         poses.names.clear();
+        poses.liquid_parts.clear();
         poses.aliases.clear();
         let live: FxHashSet<ObjectId> = animated.0.iter().filter_map(|item| item.actor).collect();
         poses.bones.retain(|actor, _| live.contains(actor));
