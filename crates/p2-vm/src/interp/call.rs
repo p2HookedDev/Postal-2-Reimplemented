@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use p2_script::{Callee, Expr};
 use crate::{ClassId, Error, ObjectId, LoaderRef, Value, Vm};
-use p2_script::flags::CPF_OUT_PARM;
 use super::{
     Frame, Function, Place, SITE_FUNCTION_MASK, Target, is_place, linked, set_link, site_key, truthy,
 };
@@ -33,11 +32,9 @@ impl<L: LoaderRef> Vm<L> {
             }
         {
             let key = (self.store.object(target).class_name, frame.function.package, name);
-            if !self.script.lookups.stub_calls.contains_key(&key) {
-                let text = format!("call on stub: {}.{}", self.store.name(key.0), self.loader.package(key.1).package.name(name));
-                self.script.lookups.stub_calls.insert(key, text);
-            }
-            let text = &self.script.lookups.stub_calls[&key];
+            let text = &*self.script.lookups.stub_calls.entry(key).or_insert_with(|| {
+                format!("call on stub: {}.{}", self.store.name(key.0), self.loader.package(key.1).package.name(name))
+            });
             match self.diagnostics.missing_natives.get_mut(text) {
                 Some(count) => *count += 1,
                 None => {
@@ -72,7 +69,6 @@ impl<L: LoaderRef> Vm<L> {
             return self.call(function, context, class, [Value::Bool(first), second]);
         }
 
-        let is_out = |param: usize| function.layout.properties[param].flags & CPF_OUT_PARM != 0;
         if let Some(op) = function.fast
             && args.len() == function.params.len()
             && args.len() <= 3
@@ -83,16 +79,12 @@ impl<L: LoaderRef> Vm<L> {
             for (position, arg) in args.iter().enumerate() {
                 values[position] = match arg {
                     Expr::Nothing => Value::Map,
-                    arg if position == 0 && is_out(function.params[0]) && is_place(arg) => match self.place(frame, arg, this)? {
-                        Target::Place(place) => {
-                            if self.readable(frame, &place) {
-                                out = Some(place);
-                            }
-                            self.read_place(frame, &place)
-                        }
-                        Target::Constant(value) => value,
-                        Target::Nowhere => Value::Int(0),
-                    },
+                    arg if position == 0 && function.is_out(function.params[0]) && is_place(arg) => {
+                        let target = self.place(frame, arg, this)?;
+                        let (value, place) = self.out_arg(frame, target);
+                        out = place;
+                        value
+                    }
                     arg => self.eval(frame, arg, this)?,
                 };
             }
@@ -119,19 +111,16 @@ impl<L: LoaderRef> Vm<L> {
         let mut values = self.take_args();
         let mut outs = self.script.out_pool.pop().unwrap_or_default();
         for (position, (arg, &param)) in args.iter().zip(&function.params).enumerate() {
-            let out = is_out(param);
             values.push(match arg {
                 Expr::Nothing => Value::Map,
-                arg if out && is_place(arg) => match self.place(frame, arg, this)? {
-                    Target::Place(place) => {
-                        if self.readable(frame, &place) {
-                            outs.push((position, place));
-                        }
-                        self.read_place(frame, &place)
+                arg if function.is_out(param) && is_place(arg) => {
+                    let target = self.place(frame, arg, this)?;
+                    let (value, place) = self.out_arg(frame, target);
+                    if let Some(place) = place {
+                        outs.push((position, place));
                     }
-                    Target::Constant(value) => value,
-                    Target::Nowhere => Value::Int(0),
-                },
+                    value
+                }
                 arg => self.eval(frame, arg, this)?,
             });
         }
@@ -170,8 +159,7 @@ impl<L: LoaderRef> Vm<L> {
         let mut locals = self.take_locals(function.mem);
         let mut outs = self.script.out_pool.pop().unwrap_or_default();
         for (position, &param) in function.params.iter().take(count).enumerate() {
-            let out = function.layout.properties[param].flags & CPF_OUT_PARM != 0;
-            let Some((value, place)) = arg(self, frame, position, out)? else { continue };
+            let Some((value, place)) = arg(self, frame, position, function.is_out(param))? else { continue };
             if let Some(place) = place {
                 outs.push((param, place));
             }
@@ -211,7 +199,7 @@ impl<L: LoaderRef> Vm<L> {
                 if let Some(function) = linked(frame, link).and_then(|index| self.table_function(index)) {
                     return Ok(function);
                 }
-                let (package, export) = self.native_function(index).ok_or(Error::UnknownNative(format!("index {index}")))?;
+                let (package, export) = self.native_function(index).ok_or_else(|| Error::UnknownNative(format!("index {index}")))?;
                 let function = self.load_function(package, export)?;
                 set_link(frame, link, u64::from(function.index));
                 Ok(function)
@@ -245,7 +233,7 @@ impl<L: LoaderRef> Vm<L> {
                 let (package, export) = self
                     .loader
                     .loaded_export(package, reference)
-                    .ok_or(Error::Unsupported(format!("function reference {reference}")))?;
+                    .ok_or_else(|| Error::Unsupported(format!("function reference {reference}")))?;
                 let function = self.load_function(package, export)?;
                 set_link(frame, link, u64::from(function.index));
                 Ok(function)

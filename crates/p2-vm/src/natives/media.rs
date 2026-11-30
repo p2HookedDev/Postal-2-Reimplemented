@@ -1,6 +1,6 @@
 use crate::native_id::Native;
 use crate::{Error, HostCommand, LoaderRef, MusicCommand, ObjectId, PlayedSound, Prop, ProjectorEvent, Value, Vm};
-use super::{AUDIO_DEFAULT_RADIUS, bool_arg, float_arg, given, int_arg, object_arg, optional_float, str_arg};
+use super::{AUDIO_DEFAULT_RADIUS, bool_arg, float_arg, given, int_arg, object_arg, optional_float, str_arg, text_arg};
 
 pub(super) fn sound_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
     let value = match native {
@@ -66,8 +66,8 @@ pub(super) fn presentation_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, 
 
 fn play_sound<L: LoaderRef>(vm: &mut Vm<L>, this: Option<ObjectId>, args: &[Value]) {
     let Some(&Value::Object(Some(sound))) = args.first() else { return };
-    let volume = (if given(args, 2) { float_arg(args, 2) } else { actor_float(vm, this, Prop::TransientSoundVolume) } * vm.sound_volume()).clamp(0.0, 1.0);
-    let radius = match if given(args, 4) { float_arg(args, 4) } else { actor_float(vm, this, Prop::TransientSoundRadius) } {
+    let volume = (optional_float(args, 2, actor_float(vm, this, Prop::TransientSoundVolume)) * vm.sound_volume()).clamp(0.0, 1.0);
+    let radius = match optional_float(args, 4, actor_float(vm, this, Prop::TransientSoundRadius)) {
         0.0 => AUDIO_DEFAULT_RADIUS,
         radius => radius,
     };
@@ -87,20 +87,16 @@ fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectI
     let attenuate = native == Native::PlayMusicAttenuate;
     let override_volume = float_arg(args, if attenuate { 5 } else { 2 });
     let music_volume = if override_volume > 0.0 { override_volume } else { vm.music_volume() };
-    let volume = if attenuate { (if given(args, 2) { float_arg(args, 2) } else { actor_float(vm, this, Prop::TransientSoundVolume) }) * music_volume } else { music_volume };
+    let volume = if attenuate { optional_float(args, 2, actor_float(vm, this, Prop::TransientSoundVolume)) * music_volume } else { music_volume };
     let volume = volume.clamp(0.0, 1.0);
     if volume == 0.0 {
         return Value::Int(0);
     }
     vm.host.music_handle += 1;
-    let radius = if attenuate { if given(args, 3) { float_arg(args, 3) } else { actor_float(vm, this, Prop::TransientSoundRadius) } } else { 0.0 };
-    let song = match args.first() {
-        Some(Value::Str(song)) => song.to_string(),
-        _ => String::new(),
-    };
+    let radius = if attenuate { optional_float(args, 3, actor_float(vm, this, Prop::TransientSoundRadius)) } else { 0.0 };
     let play = MusicCommand::Play {
         handle: vm.host.music_handle,
-        song,
+        song: text_arg(args, 0),
         actor: this.filter(|_| attenuate),
         fade_in: float_arg(args, 1),
         volume,

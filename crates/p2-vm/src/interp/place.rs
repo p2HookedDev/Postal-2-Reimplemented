@@ -151,9 +151,9 @@ impl<L: LoaderRef> Vm<L> {
                 let index = match linked(frame, link) {
                     Some(index) => index as usize,
                     None => {
-                        let name = property_name(self, *reference);
-                        let index = frame.function.layout.properties.iter().position(|p| p.name.eq_ignore_ascii_case(&name));
-                        let index = index.ok_or(Error::Unsupported(format!("local {name}")))?;
+                        let name = self.loader.package(package).package.object_name(*reference).unwrap_or("");
+                        let index = frame.function.layout.properties.iter().position(|p| p.name.eq_ignore_ascii_case(name));
+                        let index = index.ok_or_else(|| Error::Unsupported(format!("local {name}")))?;
                         set_link(frame, link, index as u64);
                         index
                     }

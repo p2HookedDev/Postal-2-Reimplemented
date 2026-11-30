@@ -1,7 +1,7 @@
 use p2_math::Vector;
 use crate::native_id::Native;
 use crate::{Error, LoaderRef, NameId, ObjectId, Prop, Value, Vm};
-use super::{bool_arg, float_arg, int_arg, is_struct_value, name_arg, object_arg, str_arg};
+use super::{bool_arg, float_arg, int_arg, is_struct_value, name_arg, object_arg, set_out, str_arg};
 
 pub(super) fn text_native(native: Native, args: &mut [Value]) -> Result<Option<Value>, Error> {
     let value = match native {
@@ -9,9 +9,7 @@ pub(super) fn text_native(native: Native, args: &mut [Value]) -> Result<Option<V
             let (text, delim) = (str_arg(args, 0), str_arg(args, 1));
             let pieces: Vec<Value> = if delim.is_empty() { vec![Value::Str(text.into())] } else { text.split(delim).map(|p| Value::Str(p.into())).collect() };
             let count = pieces.len() as i32;
-            if let Some(slot) = args.get_mut(2) {
-                *slot = Value::Array(pieces);
-            }
+            set_out(args, 2, Value::Array(pieces));
             Value::Int(count)
         }
         Native::SplitStringSingle => {
@@ -20,9 +18,7 @@ pub(super) fn text_native(native: Native, args: &mut [Value]) -> Result<Option<V
                 Some((head, rest)) => {
                     let (head, rest) = (head.to_owned(), rest.to_owned());
                     args[0] = Value::Str(rest.into());
-                    if let Some(slot) = args.get_mut(2) {
-                        *slot = Value::Str(head.into());
-                    }
+                    set_out(args, 2, Value::Str(head.into()));
                     Value::Bool(true)
                 }
                 None => Value::Bool(false),
@@ -113,14 +109,12 @@ pub(super) fn reflect_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this:
                 name if name.len() > 4 && name.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("ini:")) => vm.ini_name(&name[4..]).unwrap_or(name),
                 name => name,
             };
-            let class_name = match args.get(1) {
-                Some(&Value::Object(Some(class))) => vm.store.name(vm.store.object(class).name).to_owned(),
-                _ => String::new(),
-            };
+            let class_name = object_arg(args, 1).map(|class| vm.store.name(vm.store.object(class).name).to_owned()).unwrap_or_default();
             if class_name.eq_ignore_ascii_case("Class") {
-                let path = match path.contains('.') {
-                    true => path,
-                    false => vm.class_package(&path).map_or(path.clone(), |package| format!("{package}.{path}")),
+                let package = if path.contains('.') { None } else { vm.class_package(&path) };
+                let path = match package {
+                    Some(package) => format!("{package}.{path}"),
+                    None => path,
                 };
                 let stub = vm.stub(&path, "Class");
                 match vm.class_of_object(stub)? {
@@ -233,10 +227,7 @@ pub(super) fn lifetime_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this
                 _ => None,
             };
             let Some(class) = class else { return Ok(Some(Value::Object(None))) };
-            let owner = match args.get(1) {
-                Some(&Value::Object(owner)) => owner,
-                _ => None,
-            };
+            let owner = object_arg(args, 1);
             let placement = [(3, Prop::Location), (4, Prop::Rotation)].map(|(index, property)| match args.get(index) {
                 Some(value) if is_struct_value(value) => Some(value.clone()),
                 _ => this.and_then(|this| vm.store.get(this, property)),

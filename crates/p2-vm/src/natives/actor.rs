@@ -21,10 +21,7 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, thi
         }
         Native::SetBase => {
             let Some(this) = this else { return Ok(Some(Value::Bool(false))) };
-            let base = match args.first() {
-                Some(&Value::Object(base)) => base,
-                _ => None,
-            };
+            let base = object_arg(args, 0);
             let floor = match args.get(1) {
                 Some(value) if is_struct_value(value) => vec3(Some(value)),
                 _ => [0.0, 0.0, 1.0].into(),
@@ -34,11 +31,7 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, thi
         }
         Native::SetOwner => {
             let Some(this) = this else { return Ok(Some(Value::Bool(false))) };
-            let owner = match args.first() {
-                Some(&Value::Object(owner)) => owner,
-                _ => None,
-            };
-            vm.set_owner(this, owner)?;
+            vm.set_owner(this, object_arg(args, 0))?;
             Value::Bool(true)
         }
         Native::SetCollision | Native::SetCollisionSize | Native::SetDrawScale | Native::SetDrawScale3D | Native::SetStaticMesh | Native::SetDrawType

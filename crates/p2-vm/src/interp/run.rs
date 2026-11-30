@@ -2,10 +2,10 @@ use std::sync::Arc;
 use crate::memory::{LayoutId, Mem};
 use crate::script_hooks::ScriptHook;
 use crate::{ClassId, Error, ObjectId, LoaderRef, Value, Vm, natives, zero_slot};
-use p2_script::flags::{CPF_OUT_PARM, FUNC_LATENT, FUNC_SINGULAR};
+use p2_script::flags::{FUNC_LATENT, FUNC_SINGULAR};
 use super::{
     ARG_POOL, FRAME_POOL, Flow, Frame, Function, MAX_SCRIPT_DEPTH, Place,
-    RECURSION_CHAIN, RUNAWAY,
+    RECURSION_CHAIN, RUNAWAY, statement_at,
 };
 
 impl<L: LoaderRef> Vm<L> {
@@ -226,9 +226,8 @@ impl<L: LoaderRef> Vm<L> {
         }
         let (value, locals) = self.interpret(function, this, class, locals)?;
         let fields = &self.store.memory.get(function.mem).fields;
-        args.extend(function.params.iter().map(|&index| match function.layout.properties[index].flags & CPF_OUT_PARM {
-            0 => Value::Map,
-            _ => self.store.memory.read_field(&fields[index], &locals),
+        args.extend(function.params.iter().map(|&index| {
+            if function.is_out(index) { self.store.memory.read_field(&fields[index], &locals) } else { Value::Map }
         }));
         self.give_locals(locals);
         Ok((value, args))
@@ -257,13 +256,7 @@ impl<L: LoaderRef> Vm<L> {
             match flow {
                 Flow::Next => pc += 1,
                 Flow::Goto(index) => pc = index,
-                Flow::Jump(offset) => {
-                    pc = frame
-                        .function
-                        .statements
-                        .binary_search_by_key(&u32::from(offset), |s| s.offset)
-                        .map_err(|_| Error::BadJump(offset))?;
-                }
+                Flow::Jump(offset) => pc = statement_at(&frame.function.statements, offset)?,
                 Flow::Return(value) => {
                     let value = value.or_else(|| self.return_slot(&frame));
                     return Ok((value, frame.locals));
@@ -280,7 +273,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn state_frame(&mut self, code: &Arc<Function>, object: ObjectId) -> Result<Frame, Error> {
-        let class = self.store.object(object).class.ok_or(Error::Unsupported("state code of a stub".to_owned()))?;
+        let class = self.store.object(object).class.ok_or_else(|| Error::Unsupported("state code of a stub".to_owned()))?;
         let locals = self.take_locals(code.mem);
         Ok(Frame { function: Arc::clone(code), this: Some(object), class, locals, switch: None, iterators: Vec::new() })
     }

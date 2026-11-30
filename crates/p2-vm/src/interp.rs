@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use p2_package::PackageId;
-use p2_script::flags::FUNC_NATIVE;
+use p2_script::flags::{CPF_OUT_PARM, FUNC_NATIVE};
 use p2_script::{Expr, Statement, StructLayout};
 
 use p2_math::{Rotator, Vector};
@@ -100,6 +100,14 @@ impl Function {
     fn is_logical(&self) -> bool {
         matches!(self.native_id, Some(crate::native_id::Native::AndAnd_BoolBool | crate::native_id::Native::OrOr_BoolBool))
     }
+
+    fn is_out(&self, param: usize) -> bool {
+        self.layout.properties[param].flags & CPF_OUT_PARM != 0
+    }
+}
+
+fn statement_at(statements: &[Statement], offset: u16) -> Result<usize, Error> {
+    statements.binary_search_by_key(&u32::from(offset), |s| s.offset).map_err(|_| Error::BadJump(offset))
 }
 
 const FRAME_POOL: usize = 256;

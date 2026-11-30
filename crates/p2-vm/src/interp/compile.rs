@@ -1,12 +1,11 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use p2_math::{Rotator, Vector};
-use p2_script::flags::CPF_OUT_PARM;
 use p2_script::{Callee, Expr, Statement};
 
 use super::{
     Flow, Frame, Function, Place, PrimCast, Target, case_matches, cast, int, is_place, linked, member_of_link,
-    truthy, unlink,
+    statement_at, truthy, unlink,
 };
 use crate::profiling::Work;
 use crate::native_id::Native;
@@ -114,7 +113,7 @@ struct JumpTo {
 
 impl JumpTo {
     fn new(statements: &[Statement], offset: u16) -> Self {
-        Self { offset, index: statements.binary_search_by_key(&u32::from(offset), |s| s.offset).ok() }
+        Self { offset, index: statement_at(statements, offset).ok() }
     }
 
     fn flow(self) -> Flow {
@@ -313,13 +312,11 @@ impl<L: LoaderRef> Code<L> {
                     })
                 })
             }
-            Expr::StructCmpEq { left, right, .. } => {
-                let (left, right) = (self.expr(left), self.expr(right));
-                expr_fn(move |code, vm, frame, context| Ok(Value::Bool(super::same_value(&code.eval(left, vm, frame, context)?, &code.eval(right, vm, frame, context)?))))
-            }
-            Expr::StructCmpNe { left, right, .. } => {
-                let (left, right) = (self.expr(left), self.expr(right));
-                expr_fn(move |code, vm, frame, context| Ok(Value::Bool(!super::same_value(&code.eval(left, vm, frame, context)?, &code.eval(right, vm, frame, context)?))))
+            Expr::StructCmpEq { left, right, .. } | Expr::StructCmpNe { left, right, .. } => {
+                let (left, right, equal) = (self.expr(left), self.expr(right), matches!(expr, Expr::StructCmpEq { .. }));
+                expr_fn(move |code, vm, frame, context| {
+                    Ok(Value::Bool(super::same_value(&code.eval(left, vm, frame, context)?, &code.eval(right, vm, frame, context)?) == equal))
+                })
             }
             Expr::Context { object, member, .. } | Expr::ClassContext { object, member, .. } => {
                 let (object, member) = (self.expr(object), self.expr(member));
@@ -578,10 +575,9 @@ impl<L: LoaderRef> Code<L> {
         let mut values = vm.take_args();
         let mut outs = vm.script.out_pool.pop().unwrap_or_default();
         for (position, (arg, &param)) in site.args.iter().zip(&function.params).enumerate() {
-            let out = function.layout.properties[param].flags & CPF_OUT_PARM != 0;
             values.push(match (arg.value, arg.place) {
                 (None, _) => Value::Map,
-                (Some(_), Some(place)) if out => {
+                (Some(_), Some(place)) if function.is_out(param) => {
                     let target = self.place_at(place, vm, frame, this)?;
                     let (value, place) = vm.out_arg(frame, target);
                     if let Some(place) = place {
@@ -606,7 +602,7 @@ impl<L: LoaderRef> Code<L> {
 }
 
 fn first_is_out(function: &Function) -> bool {
-    function.params.first().is_some_and(|&param| function.layout.properties[param].flags & CPF_OUT_PARM != 0)
+    function.params.first().is_some_and(|&param| function.is_out(param))
 }
 
 impl<L: LoaderRef> Vm<L> {

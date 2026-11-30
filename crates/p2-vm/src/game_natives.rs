@@ -1,7 +1,7 @@
 use p2_math::Vector;
 use p2_package::MAP_EXTENSION;
 use crate::native_id::Native;
-use crate::natives::{float_arg, str_arg, vec3};
+use crate::natives::{float_arg, int_arg, set_out, str_arg, vec3};
 
 use crate::{Error, HostCommand, Kind, LoaderRef, ObjectId, Prop, Value, Vm};
 
@@ -34,17 +34,12 @@ impl<L: LoaderRef> Vm<L> {
         Ok(Some(match native {
             Native::SafeToGoIntoStasis => Value::Bool(this.is_none_or(|this| self.safe_to_go_into_stasis(this, float_arg(args, 0)))),
             Native::GetGameMap => {
-                let dir = args.get(2).map_or(0, crate::interp::int);
-                Value::Str(game_map(&self.map_files(), str_arg(args, 0), str_arg(args, 1), dir).into())
+                Value::Str(game_map(&self.map_files(), str_arg(args, 0), str_arg(args, 1), int_arg(args, 2)).into())
             }
             Native::PointToLineDist => {
                 let Some((distance, u)) = point_to_line_dist(v(0), v(1), v(2)) else { return Ok(Some(Value::Bool(false))) };
-                if let Some(out) = args.get_mut(3) {
-                    *out = Value::Float(distance);
-                }
-                if let Some(out) = args.get_mut(4) {
-                    *out = Value::Float(u);
-                }
+                set_out(args, 3, Value::Float(distance));
+                set_out(args, 4, Value::Float(u));
                 Value::Bool(true)
             }
             Native::VectorsInFuzz => Value::Bool(vectors_in_fuzz(v(0), v(1), float_arg(args, 2))),
@@ -75,8 +70,8 @@ impl<L: LoaderRef> Vm<L> {
             Native::ForceSpawn => {
                 let offset = self.store.vector(emitter, Prop::StartLocationOffset);
                 self.host.commands.push(HostCommand::Particle(ParticleCommand::Spawn { emitter, offset, line: None }));
-                let max = self.store.get(emitter, Prop::MaxParticles).as_ref().map_or(0, crate::interp::int);
-                let active = self.store.get(emitter, Prop::ActiveParticles).as_ref().map_or(0, crate::interp::int);
+                let max = self.store.int_of(emitter, Prop::MaxParticles);
+                let active = self.store.int_of(emitter, Prop::ActiveParticles);
                 if max > 0 {
                     self.store.set(emitter, Prop::ActiveParticles, Value::Int((active + 1).min(max)));
                 }
@@ -106,8 +101,8 @@ impl<L: LoaderRef> Vm<L> {
     fn spawn_particle_length(&mut self, emitter: ObjectId, start: Vector, end: Vector, size_step: f32) {
         let length = end - start;
         let step = (if length.size_squared() < 1e-8 { length } else { length.safe_normal() }) * size_step;
-        let max = self.store.get(emitter, Prop::MaxParticles).as_ref().map_or(0, crate::interp::int);
-        let mut active = self.store.get(emitter, Prop::ActiveParticles).as_ref().map_or(0, crate::interp::int);
+        let max = self.store.int_of(emitter, Prop::MaxParticles);
+        let mut active = self.store.int_of(emitter, Prop::ActiveParticles);
         let mut offset = Vector::ZERO;
         let mut spawned = 0;
         while spawned < LENGTH_SPAWN_LIMIT && max > 0 && (offset - length).size() > size_step {

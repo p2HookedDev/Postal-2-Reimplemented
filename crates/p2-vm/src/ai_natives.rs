@@ -111,7 +111,7 @@ impl<L: LoaderRef> Vm<L> {
         best
     }
 
-    fn assisted_aim_target(&mut self, weapon: ObjectId, start: Vector) -> Option<ObjectId> {
+    fn assisted_aim_target(&self, weapon: ObjectId, start: Vector) -> Option<ObjectId> {
         let level = self.level?;
         let auto_aim = self.store.object_of(level, Prop::Game).map_or(1.0, |game| self.store.float_of(game, Prop::AutoAim));
         let assist = 1.0 - auto_aim;
@@ -122,8 +122,7 @@ impl<L: LoaderRef> Vm<L> {
             None => self.store.rotator_of(instigator, Prop::Rotation),
         };
         let now = self.store.float_of(level, Prop::TimeSeconds);
-        let pawns: Vec<ObjectId> = self.object_ids().filter(|&o| self.store.is_a(o, Kind::Pawn)).collect();
-        pawns.into_iter().find(|&pawn| {
+        self.object_ids().filter(|&o| self.store.is_a(o, Kind::Pawn)).find(|&pawn| {
             if now - self.store.float_of(pawn, Prop::LastRenderTime) >= AIM_RENDERED_SECONDS || !matches!(self.store.get(pawn, Prop::Health), Some(Value::Int(health)) if health > 0) {
                 return false;
             }

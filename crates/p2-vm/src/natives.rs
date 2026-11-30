@@ -24,11 +24,9 @@ pub const AUDIO_DEFAULT_RADIUS: f32 = 80.0;
 
 pub(crate) fn call<L: LoaderRef>(vm: &mut Vm<L>, name: &str, native: Option<Native>, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
     let Some(native) = native else { return Err(Error::UnknownNative(name.to_owned())) };
-    if let Some(value) = crate::operators::operate(native, args) {
-        return Ok(Some(value));
-    }
     match native.group() {
-        NativeGroup::Operator | NativeGroup::Iterator => Err(Error::UnknownNative(name.to_owned())),
+        NativeGroup::Operator => crate::operators::operate(native, args).map(Some).ok_or_else(|| Error::UnknownNative(name.to_owned())),
+        NativeGroup::Iterator => Err(Error::UnknownNative(name.to_owned())),
         NativeGroup::Text => text_native(native, args),
         NativeGroup::Random => random_native(vm, native, args),
         NativeGroup::Reflect => reflect_native(vm, native, this, args),
@@ -177,6 +175,12 @@ pub(crate) fn object_arg(args: &[Value], n: usize) -> Option<ObjectId> {
     }
 }
 
+pub(crate) fn set_out(args: &mut [Value], n: usize, value: Value) {
+    if let Some(out) = args.get_mut(n) {
+        *out = value;
+    }
+}
+
 pub(crate) fn given(args: &[Value], n: usize) -> bool {
     !matches!(args.get(n), None | Some(Value::Map))
 }
@@ -259,11 +263,11 @@ pub(crate) fn update_time<L: LoaderRef>(vm: &mut Vm<L>, level: ObjectId) {
 }
 
 fn milliseconds_since_2000<L: LoaderRef>(vm: &mut Vm<L>, level: Option<ObjectId>) -> [f32; 3] {
+    const DAY: f64 = 86_400.0;
     let [year, month, _, day, hour, minute, second, millisecond] = system_time();
     if let Some(level) = level {
         update_time(vm, level);
     }
-    const DAY: f64 = 86_400.0;
     let years = year - 2000;
     let mut total = f64::from(day) * DAY + f64::from(hour) * 3600.0 + f64::from(minute) * 60.0 + f64::from(second) + f64::from(millisecond) / 1000.0;
     for m in 1..=month {

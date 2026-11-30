@@ -7,12 +7,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::config::{tuple_fields, unquote};
 use crate::native_id::Native;
-use crate::interp::{float, int, truthy};
-use crate::natives::text_arg;
+use crate::interp::float;
+use crate::natives::{bool_arg, float_arg, int_arg, set_out, text_arg};
 use crate::{Error, LoaderRef, NameId, ObjectId, Prop, Value, Vm};
 
 static INI_CACHE: Mutex<BTreeMap<PathBuf, Option<Arc<Ini>>>> = Mutex::new(BTreeMap::new());
-static REGISTRY_CACHE: Mutex<BTreeMap<(PathBuf, String), Arc<Vec<RegistryEntry>>>> = Mutex::new(BTreeMap::new());
+static REGISTRY_CACHE: Mutex<BTreeMap<(PathBuf, String), Arc<[RegistryEntry]>>> = Mutex::new(BTreeMap::new());
 static CLIPBOARD: Mutex<String> = Mutex::new(String::new());
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -21,12 +21,6 @@ struct RegistryEntry {
     class: String,
     meta_class: String,
     description: String,
-}
-
-fn set_out(args: &mut [Value], n: usize, value: Value) {
-    if let Some(out) = args.get_mut(n) {
-        *out = value;
-    }
 }
 
 fn decode(bytes: &[u8]) -> String {
@@ -122,7 +116,7 @@ fn next_skin<'a>(names: impl Iterator<Item = &'a str>, prefix: &str, current: &s
     if take_next { first } else { last }
 }
 
-fn registry(dir: &Path, language: &str) -> Arc<Vec<RegistryEntry>> {
+fn registry(dir: &Path, language: &str) -> Arc<[RegistryEntry]> {
     let key = (dir.to_path_buf(), language.to_owned());
     if let Ok(cache) = REGISTRY_CACHE.lock()
         && let Some(entries) = cache.get(&key)
@@ -143,7 +137,7 @@ fn registry(dir: &Path, language: &str) -> Arc<Vec<RegistryEntry>> {
             entries.extend(ini.get_all("Public", "Object").map(registry_entry));
         }
     }
-    let entries = Arc::new(entries);
+    let entries: Arc<[RegistryEntry]> = entries.into();
     if let Ok(mut cache) = REGISTRY_CACHE.lock() {
         cache.insert(key, entries.clone());
     }
@@ -214,7 +208,7 @@ impl<L: LoaderRef> Vm<L> {
     #[expect(clippy::unnecessary_wraps, reason = "every native dispatcher has this shape: `natives::call` returns its result")]
     pub(crate) fn util_native(&mut self, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
         let value = match native {
-            Native::Floor => Value::Float(args.first().map_or(0.0, float).floor()),
+            Native::Floor => Value::Float(float_arg(args, 0).floor()),
             Native::Localize => Value::Str(self.localize(&text_arg(args, 0), &text_arg(args, 1), &text_arg(args, 2)).into()),
             Native::GetLanguage => Value::Str(self.language().into()),
             Native::GetDisplayLanguage => Value::Str(text_arg(args, 0).into()),
@@ -222,7 +216,7 @@ impl<L: LoaderRef> Vm<L> {
                 self.save_setting("Engine.Engine", "Language", &text_arg(args, 0));
                 Value::Bool(true)
             }
-            Native::InterpCurveEval => Value::Float(eval_curve(&curve_points(args.first()), args.get(1).map_or(0.0, float))),
+            Native::InterpCurveEval => Value::Float(eval_curve(&curve_points(args.first()), float_arg(args, 1))),
             Native::LoadFileToString => {
                 let loaded = std::fs::read(self.read_path(&text_arg(args, 1))).ok().map(|bytes| decode(&bytes));
                 let found = loaded.is_some();
@@ -235,7 +229,7 @@ impl<L: LoaderRef> Vm<L> {
             Native::FindFiles => {
                 let pattern = text_arg(args, 0).replace('\\', "/");
                 let (folder, file_pattern) = pattern.rsplit_once('/').unwrap_or((".", &pattern));
-                let (files, dirs) = (args.get(1).is_some_and(truthy), args.get(2).is_some_and(truthy));
+                let (files, dirs) = (bool_arg(args, 1), bool_arg(args, 2));
                 let folders = [data_path(self.options.data_dir.as_deref(), folder), Some(self.resolve_path(folder))];
                 let mut names: Vec<String> = folders
                     .into_iter()
@@ -280,7 +274,7 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             Native::GetURLMap | Native::GetMapFileName => Value::Str(self.map_name.clone().into()),
-            Native::GetMapName => Value::Str(self.get_map_name(&text_arg(args, 0), &text_arg(args, 1), args.get(2).map_or(0, int)).into()),
+            Native::GetMapName => Value::Str(self.get_map_name(&text_arg(args, 0), &text_arg(args, 1), int_arg(args, 2)).into()),
             Native::DoesMapExist => {
                 let wanted = text_arg(args, 0);
                 let at = wanted.len().wrapping_sub(".fuk".len());
@@ -291,26 +285,26 @@ impl<L: LoaderRef> Vm<L> {
             Native::GetPlayerNetworkAddress => Value::Str("127.0.0.1".into()),
             Native::GetDefaultURL => Value::Str(self.config_value("URL", &text_arg(args, 0)).unwrap_or_default().into()),
             Native::UpdateURL => {
-                if args.get(2).is_some_and(truthy) {
+                if bool_arg(args, 2) {
                     self.save_setting("DefaultPlayer", &text_arg(args, 0), &text_arg(args, 1));
                 }
                 return Ok(None);
             }
-            Native::GetNextInt => Value::Str(self.registry_entry(&text_arg(args, 0), args.get(1).map_or(0, int)).map(|e| e.name).unwrap_or_default().into()),
+            Native::GetNextInt => Value::Str(self.registry_entry(&text_arg(args, 0), int_arg(args, 1)).map(|e| e.name).unwrap_or_default().into()),
             Native::GetNextIntDesc => {
-                let entry = self.registry_entry(&text_arg(args, 0), args.get(1).map_or(0, int)).unwrap_or_default();
+                let entry = self.registry_entry(&text_arg(args, 0), int_arg(args, 1)).unwrap_or_default();
                 set_out(args, 2, Value::Str(entry.name.into()));
                 set_out(args, 3, Value::Str(entry.description.into()));
                 return Ok(None);
             }
             Native::GetNextSkin => {
-                let entry = self.next_skin_entry(&text_arg(args, 0), &text_arg(args, 1), args.get(2).map_or(0, int)).unwrap_or_default();
+                let entry = self.next_skin_entry(&text_arg(args, 0), &text_arg(args, 1), int_arg(args, 2)).unwrap_or_default();
                 set_out(args, 3, Value::Str(entry.name.into()));
                 set_out(args, 4, Value::Str(entry.description.into()));
                 return Ok(None);
             }
             Native::ParseKillMessage => Value::Str(parse_kill_message(&text_arg(args, 0), &text_arg(args, 1), &text_arg(args, 2)).into()),
-            Native::DeleteSave => Value::Bool(self.delete_save(args.first().map_or(0, int))),
+            Native::DeleteSave => Value::Bool(self.delete_save(int_arg(args, 0))),
             Native::IsSteamDeck | Native::IsWorkshopBuild | Native::SteamGetAchievement | Native::LaunchDLC => Value::Bool(false),
             Native::SteamGetStatFloat => Value::Float(0.0),
             Native::SteamGetStatInt => Value::Int(0),

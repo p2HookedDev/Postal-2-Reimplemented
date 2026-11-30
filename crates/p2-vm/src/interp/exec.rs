@@ -3,7 +3,7 @@ use p2_script::{Callee, Expr};
 use crate::Prop;
 use crate::native_id::Native;
 use crate::{Error, LoaderRef, Value, Vm, natives};
-use super::{Flow, Frame, Iteration, ListWalk, StepResult, Target, compile, int, iterator_args, truthy, unlink};
+use super::{Flow, Frame, Iteration, ListWalk, StepResult, Target, compile, int, iterator_args, statement_at, truthy, unlink};
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn exec_statement(&mut self, frame: &mut Frame, compiled: &compile::Code<L>, pc: usize) -> Result<StepResult, Error> {
@@ -11,13 +11,7 @@ impl<L: LoaderRef> Vm<L> {
         Ok(match flow {
             Flow::Next => StepResult::Next,
             Flow::Goto(index) => StepResult::Goto(index),
-            Flow::Jump(offset) => StepResult::Goto(
-                frame
-                    .function
-                    .statements
-                    .binary_search_by_key(&u32::from(offset), |s| s.offset)
-                    .map_err(|_| Error::BadJump(offset))?,
-            ),
+            Flow::Jump(offset) => StepResult::Goto(statement_at(&frame.function.statements, offset)?),
             Flow::Return(_) => StepResult::End,
         })
     }

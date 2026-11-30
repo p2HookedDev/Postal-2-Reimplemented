@@ -3,8 +3,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::enums::{EPhysics, FluidType};
 use crate::native_id::Native;
-use crate::interp::{int, truthy};
-use crate::natives::{float_arg, given, int_arg, object_arg, optional_float, rot3, vec3};
+use crate::natives::{bool_arg, float_arg, given, int_arg, object_arg, optional_float, rot3, set_out, text_arg, vec3};
 use crate::{Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, ParticleCommand, Prop, Value, Vm};
 
 const MAX_BONE_CONTROLS: usize = 256;
@@ -288,7 +287,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             Native::SpawnParticle if self.store.is_a(this, self.script.lookups.class_names.particle_emitter) => {
                 let max = self.store.int_of(this, Prop::MaxParticles).clamp(0, MAX_SPAWN);
-                let amount = args.first().map_or(0, int).clamp(0, max);
+                let amount = int_arg(args, 0).clamp(0, max);
                 for _ in 0..amount {
                     self.host.commands.push(HostCommand::Particle(ParticleCommand::Spawn { emitter: this, offset: Vector::ZERO, line: None }));
                 }
@@ -305,12 +304,8 @@ impl<L: LoaderRef> Vm<L> {
             }
             Native::GetCameraLocation if self.store.is_a(this, self.script.lookups.class_names.canvas) => {
                 let (location, rotation) = self.camera();
-                if let Some(out) = args.get_mut(0) {
-                    *out = Value::Vector(location);
-                }
-                if let Some(out) = args.get_mut(1) {
-                    *out = Value::Rotator(rotation);
-                }
+                set_out(args, 0, Value::Vector(location));
+                set_out(args, 1, Value::Rotator(rotation));
                 return Ok(None);
             }
             Native::ScreenToWorld => {
@@ -404,9 +399,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             Native::KGetCOMOffset => {
                 let offset = self.actor_fx.com_offsets.get(&this).copied().unwrap_or_default();
-                if let Some(out) = args.get_mut(0) {
-                    *out = Value::Vector(offset);
-                }
+                set_out(args, 0, Value::Vector(offset));
             }
             Native::KSetInertiaTensor => {
                 self.actor_fx.inertia.insert(this, [vec3(args.first()), vec3(args.get(1))]);
@@ -414,16 +407,10 @@ impl<L: LoaderRef> Vm<L> {
             Native::KGetInertiaTensor => {
                 let tensor = self.actor_fx.inertia.get(&this).copied().unwrap_or_default();
                 for (n, row) in tensor.into_iter().enumerate() {
-                    if let Some(out) = args.get_mut(n) {
-                        *out = Value::Vector(row);
-                    }
+                    set_out(args, n, Value::Vector(row));
                 }
             }
-            Native::KGetConstraintForce | Native::KGetConstraintTorque => {
-                if let Some(out) = args.get_mut(0) {
-                    *out = Value::Vector(Vector::ZERO);
-                }
-            }
+            Native::KGetConstraintForce | Native::KGetConstraintTorque => set_out(args, 0, Value::Vector(Vector::ZERO)),
             Native::KUpdateConstraintParams => {}
             _ => return Err(Error::UnknownNative(format!("{native:?}"))),
         }
@@ -436,15 +423,11 @@ impl<L: LoaderRef> Vm<L> {
         }
         let value = match native {
             Native::Play => {
-                let file = match args.first() {
-                    Some(Value::Str(s)) => s.to_string(),
-                    _ => String::new(),
-                };
                 let previous = self.actor_fx.movies.get(&this).map_or((0, 0, 0), |m| (m.width, m.height, m.plays));
                 let state = MovieState {
-                    file,
-                    use_sound: args.get(1).is_some_and(truthy),
-                    looping: args.get(2).is_some_and(truthy),
+                    file: text_arg(args, 0),
+                    use_sound: bool_arg(args, 1),
+                    looping: bool_arg(args, 2),
                     playing: true,
                     paused: false,
                     width: previous.0,
@@ -463,8 +446,7 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             Native::Pause => {
-                let paused = args.first().is_some_and(truthy);
-                self.actor_fx.movies.entry(this).or_default().paused = paused;
+                self.actor_fx.movies.entry(this).or_default().paused = bool_arg(args, 0);
                 return Ok(None);
             }
             Native::IsPlaying => Value::Bool(self.actor_fx.movies.get(&this).is_some_and(|m| m.playing)),

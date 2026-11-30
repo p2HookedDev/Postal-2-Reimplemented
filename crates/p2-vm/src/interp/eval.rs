@@ -79,13 +79,9 @@ impl<L: LoaderRef> Vm<L> {
                 let value = self.eval(frame, value, context)?;
                 self.dynamic_cast(frame, link, *class, value)
             }
-            Expr::StructCmpEq { left, right, .. } => {
+            Expr::StructCmpEq { left, right, .. } | Expr::StructCmpNe { left, right, .. } => {
                 let left = self.eval(frame, left, context)?;
-                Value::Bool(same_value(&left, &self.eval(frame, right, context)?))
-            }
-            Expr::StructCmpNe { left, right, .. } => {
-                let left = self.eval(frame, left, context)?;
-                Value::Bool(!same_value(&left, &self.eval(frame, right, context)?))
+                Value::Bool(same_value(&left, &self.eval(frame, right, context)?) == matches!(expr, Expr::StructCmpEq { .. }))
             }
             Expr::Call { callee, args } => self.eval_call(frame, *callee, args, context, link)?.unwrap_or(Value::Int(0)),
             other => return Err(Error::Unsupported(format!("{other:?}").chars().take(60).collect())),
