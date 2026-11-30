@@ -14,7 +14,7 @@ use rustc_hash::FxHashSet;
 
 use super::drawn_pose::{Layer, apply_layers, base_pose, mesh_place, posed_origin, turn_about};
 use super::{Animated, AnimatedMesh, AnimationSystems, Poses, animate};
-use p2_host::settings::{MODERN_FOOT_PLACEMENT, modern_on, modern_turned_off};
+use p2_host::settings::{ModernLevel, modern_on, modern_turned_off};
 use p2_render::world::level_collision::{LevelCollision, StaticCollision};
 use crate::play::Play;
 
@@ -36,8 +36,8 @@ impl Plugin for FootPlacementPlugin {
         app.init_resource::<Feet>().add_systems(
             Update,
             (
-                place_feet.run_if(modern_on(MODERN_FOOT_PLACEMENT)),
-                (|mut feet: ResMut<Feet>, mut poses: ResMut<Poses>| feet.layer.drop_all(&mut poses)).run_if(modern_turned_off(MODERN_FOOT_PLACEMENT)),
+                place_feet.run_if(modern_on(ModernLevel::FootPlacement)),
+                (|mut feet: ResMut<Feet>, mut poses: ResMut<Poses>| feet.layer.drop_all(&mut poses)).run_if(modern_turned_off(ModernLevel::FootPlacement)),
             )
                 .after(animate)
                 .before(apply_layers)

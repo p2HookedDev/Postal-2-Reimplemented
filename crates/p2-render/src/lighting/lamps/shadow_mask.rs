@@ -24,7 +24,7 @@ use bevy::render::texture::{FallbackImage, GpuImage};
 use bevy::render::view::{Msaa, ViewUniform, ViewUniformOffset, ViewUniforms};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
-use p2_host::settings::{MODERN_SHADOW_FILTER, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 
 use super::atlas::write_rows;
 use super::{AtlasSizeSystems, MaterialAtlas, MaterialSlot, follow_atlas};
@@ -128,7 +128,7 @@ fn size_mask(mut mask: ResMut<ShadowMask>, cameras: Query<(&Camera, Has<NormalPr
 }
 
 fn follow_softness(settings: Option<Res<Settings>>, mut mask: ResMut<ShadowMask>) {
-    let softness = modern_level(settings.as_deref(), MODERN_SHADOW_FILTER);
+    let softness = modern_level(settings.as_deref(), ModernLevel::ShadowFilter);
     if mask.softness != softness {
         mask.softness = softness;
     }

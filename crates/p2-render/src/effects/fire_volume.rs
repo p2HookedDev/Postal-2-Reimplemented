@@ -24,7 +24,7 @@ use bevy::transform::components::GlobalTransform;
 use rustc_hash::FxHashSet;
 
 use crate::world::components::SceneView;
-use p2_host::settings::{MODERN_FIRE_VOLUMES, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use crate::MainPassExtraSystems;
 use crate::gpu::stage_encoder::{AfterOpaque, StageEncoder};
 use crate::world::frame_facts::FrameFacts;
@@ -116,7 +116,7 @@ fn follow_fires(
     mut hidden: ResMut<VolumeFires>,
     views: Query<(Entity, &GlobalTransform, Has<PassView>, Option<&FireVolumes>), With<SceneView>>,
 ) {
-    let wanted = quality(modern_level(settings.as_deref(), MODERN_FIRE_VOLUMES));
+    let wanted = quality(modern_level(settings.as_deref(), ModernLevel::FireVolumes));
     let eye = views.iter().find(|&(_, _, drawn_in, _)| drawn_in).map(|(_, at, ..)| at.translation()).filter(|_| wanted.is_some());
     let origin = facts.in_play.then_some(facts.origin);
     let volumes = match (draws.as_deref(), drawn.as_deref(), eye, origin) {

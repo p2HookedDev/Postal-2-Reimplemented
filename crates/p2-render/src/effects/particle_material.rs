@@ -20,7 +20,7 @@ use bevy::shader::{Shader, ShaderRef};
 use p2_particles::{DirectionUsage, DrawStyle};
 use p2_vm::ERenderStyle;
 
-use p2_host::settings::{MODERN_PARTICLE_LIGHT, MODERN_SOFT_PARTICLES, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use crate::gpu::shaders::{add_libraries, add_shaders};
 use crate::lighting::lamps::material_added;
 use crate::shadows::sun_levels::SunLevelAtlas;
@@ -131,7 +131,7 @@ fn follow_modern_levels(
     let added: Vec<AssetId<ParticleMaterial>> = events.as_deref().map_or_else(Vec::new, |events| {
         cursor.read(events).filter_map(|event| match *event { AssetEvent::Added { id } => Some(id), _ => None }).collect()
     });
-    let (soft_level, light_level) = (settings.modern_level(MODERN_SOFT_PARTICLES), settings.modern_level(MODERN_PARTICLE_LIGHT));
+    let (soft_level, light_level) = (settings.modern_level(ModernLevel::SoftParticles), settings.modern_level(ModernLevel::ParticleLight));
     let wanted = |material: &ParticleMaterial| modern_params(soft_level, light_level, material);
     let stale = |material: &ParticleMaterial| {
         let (soft, lit) = wanted(material);

@@ -13,7 +13,7 @@ use bevy::math::{Mat3, Quat, Vec3};
 use bevy::render::RenderApp;
 use bevy::transform::components::{GlobalTransform, Transform};
 use p2_host::frame_times::FrameTimes;
-use p2_host::settings::{MODERN_DECAL_AGING, MODERN_GORE, MODERN_LIQUIDS, NORMAL_FLUID_DETAIL, Settings};
+use p2_host::settings::{NORMAL_FLUID_DETAIL, ModernLevel, Settings};
 
 use super::air_draw::AirLiquids;
 use super::drops::SplatLanding;
@@ -152,7 +152,7 @@ fn lay_chunk_splats(
     let _span = times.as_deref_mut().map(|times| times.span("liquids: chunk splats"));
     let landings: Vec<SplatLanding> = air.map(|mut air| std::mem::take(&mut air.drops.splats)).unwrap_or_default();
     let settings = settings.as_deref();
-    let on = facts.in_play && [MODERN_LIQUIDS, MODERN_GORE].iter().all(|&name| modern_level(settings, name) > 0);
+    let on = facts.in_play && [ModernLevel::Liquids, ModernLevel::Gore].iter().all(|&name| modern_level(settings, name) > 0);
     if !on || collision.as_ref().is_some_and(DetectChanges::is_changed) {
         splats.clear(&mut commands);
     }
@@ -164,7 +164,7 @@ fn lay_chunk_splats(
     for ended in splats.age(facts.step(), life) {
         despawn(&mut commands, ended);
     }
-    if modern_level(settings, MODERN_DECAL_AGING) > 0 {
+    if modern_level(settings, ModernLevel::DecalAging) > 0 {
         for splat in &splats.list {
             let tag = aged_tag(splat.tag, 1.0, (splat.age - (life - FADE)) / FADE, Some(splat.age));
             if let Ok(mut decal) = decals.get_mut(splat.decal)

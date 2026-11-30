@@ -2,7 +2,7 @@ use bevy::ecs::prelude::{Local, Res, ResMut, Resource};
 use p2_math::Vector;
 use p2_render_cpu::{LightEffect, LightType, LightClock, MeshLight};
 
-use p2_host::settings::{MODERN_FIRE_LIGHT, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use crate::world::frame_facts::{FrameFacts, Glow, GlowSource, ScriptLight};
 
 const FIRE_HUE: u8 = 15;
@@ -57,7 +57,7 @@ fn flash(glow: &GlowSource) -> Option<MeshLight> {
 pub(crate) fn light_glows(facts: Res<FrameFacts>, settings: Option<Res<Settings>>, mut glow_lights: ResMut<GlowLights>, mut made: Local<(LightClock, Vec<MeshLight>)>) {
     let (clock, lights) = &mut *made;
     lights.clear();
-    if settings.is_some_and(|settings| settings.modern_level(MODERN_FIRE_LIGHT) > 0) {
+    if settings.is_some_and(|settings| settings.modern_level(ModernLevel::FireLight) > 0) {
         for glow in &facts.glows {
             let Glow::Fire { life_left } = glow.kind else { continue };
             let fade = if life_left > 0.0 { (life_left / FIRE_FADE_SECONDS).min(1.0) } else { 1.0 };

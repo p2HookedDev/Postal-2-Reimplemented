@@ -6,7 +6,7 @@ use bevy::pbr::StandardMaterial;
 use super::*;
 use crate::world::view::SKY_LAYER;
 use p2_render_cpu::LightEffect;
-use p2_host::settings::{MODERN_GRAPHICS, MODERN_REFLECTION_STRENGTH, MODERN_REFLECTIONS};
+use p2_host::settings::{MODERN_GRAPHICS, MODERN_LAMP_SHADOWS, MODERN_REFLECTION_STRENGTH, MODERN_REFLECTIONS, MODERN_SHADOWS};
 use crate::lighting::actor_light::LightEnvironment;
 use crate::world::blended::TerrainLayer;
 use crate::world::terrain_material::TerrainLayers;

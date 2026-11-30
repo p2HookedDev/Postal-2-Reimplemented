@@ -11,7 +11,7 @@ use bevy::render::RenderApp;
 use bevy::render::extract_resource::ExtractResourcePlugin;
 use p2_bevy_assets::to_bevy;
 use p2_host::frame_times::FrameTimes;
-use p2_host::settings::{MODERN_LIQUIDS, NORMAL_FLUID_DETAIL, Settings};
+use p2_host::settings::{NORMAL_FLUID_DETAIL, ModernLevel, Settings};
 use p2_math::Vector;
 use p2_particles::SpriteParticle;
 use p2_vm::{FluidHit, FluidType};
@@ -130,7 +130,7 @@ pub(super) fn step_liquids(
     mut times: Option<ResMut<FrameTimes>>,
 ) {
     let started = Instant::now();
-    let level = modern_level(settings.as_deref(), MODERN_LIQUIDS);
+    let level = modern_level(settings.as_deref(), ModernLevel::Liquids);
     let new_level = collision.as_ref().is_some_and(DetectChanges::is_changed);
     let wanted = if level == 0 || !facts.in_play { 0 } else { capacity(level) };
     if new_level || wanted != frame.capacity {

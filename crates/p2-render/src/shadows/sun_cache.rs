@@ -22,7 +22,7 @@ use bevy::time::{Real, Time};
 use bevy::transform::components::{GlobalTransform, Transform};
 
 use crate::world::components::{STATIC_CASTER_LAYER, SceneView, SunShadow};
-use p2_host::settings::{MODERN_SHADOW_DISTANCE, MODERN_SHADOWS, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use crate::modern::{StillProp, shadow_reach, sun_quality};
 use crate::world::world_pass::StaticShadowsStale;
 use crate::shadows::sun_levels::{SunLevelFrame, SunLevelKind, SunLevelRecord, SunLevelsPlugin, follow_level_atlas};
@@ -75,8 +75,8 @@ impl CachedSunLevel {
 }
 
 fn level_half_widths(settings: &Settings) -> impl Iterator<Item = f32> {
-    let outermost = shadow_reach(settings.modern_level(MODERN_SHADOW_DISTANCE));
-    std::iter::successors(Some(outermost), |width| Some(width / 4.0)).take(sun_quality(settings.modern_level(MODERN_SHADOWS)).1)
+    let outermost = shadow_reach(settings.modern_level(ModernLevel::ShadowDistance));
+    std::iter::successors(Some(outermost), |width| Some(width / 4.0)).take(sun_quality(settings.modern_level(ModernLevel::Shadows)).1)
 }
 
 fn snapped(eye: Vec3, half_width: f32) -> Vec3 {
@@ -283,6 +283,7 @@ impl Plugin for SunCachePlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use p2_host::settings::{MODERN_SHADOW_DISTANCE, MODERN_SHADOWS};
 
     #[test]
     fn redraws_merge_but_a_lost_texture_goes_at_once() {

@@ -11,7 +11,7 @@ use bevy::post_process::motion_blur::MotionBlur;
 use bevy::render::camera::TemporalJitter;
 
 use crate::world::components::SceneView;
-use p2_host::settings::{MODERN_TEMPORAL_AA, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use crate::world::view::SceneViewSystems;
 use crate::post::photo::follow_photo_lens;
 use crate::modern::ModernGraphicsSystems;
@@ -40,7 +40,7 @@ fn follow_temporal_aa(
     >,
     mut last: Local<Option<(Vec3, Quat)>>,
 ) {
-    let wanted = settings.is_some_and(|settings| settings.modern_level(MODERN_TEMPORAL_AA) > 0);
+    let wanted = settings.is_some_and(|settings| settings.modern_level(ModernLevel::TemporalAa) > 0);
     for (entity, camera, view, taa, depth, motion, blur) in &mut cameras {
         if motion != (wanted || blur) {
             if motion {

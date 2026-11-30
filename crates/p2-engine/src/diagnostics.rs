@@ -35,10 +35,7 @@ use bevy::transform::components::Transform;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use rustc_hash::FxHashMap;
 
-use p2_host::settings::{
-    MODERN_ANTI_ALIASING, MODERN_AO, MODERN_BLOOM, MODERN_CONTACT_SHADOWS, MODERN_INDIRECT, MODERN_LAMP_SHADOWS, MODERN_RELIEF, MODERN_SHADOW_DISTANCE, MODERN_SHADOWS,
-    MODERN_SHARPEN, MODERN_SPECULAR, Settings,
-};
+use p2_host::settings::{MODERN_RELIEF, MODERN_SPECULAR, ModernLevel, Settings};
 use crate::map::{Particles, Session};
 use p2_host::frame_times::{FrameTimes, VmProfile};
 use p2_render::world::components::{FollowActor, FollowBone};

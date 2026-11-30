@@ -25,7 +25,7 @@ use crate::lighting::bsp_light::FrameLights;
 use crate::world::frame_facts::FrameFacts;
 use crate::lighting::glow_lights::GlowLights;
 use p2_host::frame_times::{FrameTimes, MeshWrite, mesh_written};
-use p2_host::settings::{MODERN_LIQUID_FLOW, MODERN_LIQUIDS, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use bounds::apply_bounds;
 use fire::is_fire;
 use light::{ActorLight, ParticleLights};
@@ -105,8 +105,8 @@ pub fn draw_particles(
         draws.add_mesh_emitter(look, &mut assets);
     }
     draws.actors.retain(|parent, _| parents.contains(*parent));
-    let flow = settings.as_deref().is_some_and(|settings| settings.modern_level(MODERN_LIQUID_FLOW) > 0);
-    let liquids = settings.as_deref().is_some_and(|settings| settings.modern_level(MODERN_LIQUIDS) > 0);
+    let flow = settings.as_deref().is_some_and(|settings| settings.modern_level(ModernLevel::LiquidFlow) > 0);
+    let liquids = settings.as_deref().is_some_and(|settings| settings.modern_level(ModernLevel::Liquids) > 0);
     let lit_by = lights.wanted(settings.as_deref());
     let mut records = std::mem::take(&mut draws.records);
     records.clear();

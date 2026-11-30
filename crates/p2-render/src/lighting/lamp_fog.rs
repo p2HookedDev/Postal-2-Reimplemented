@@ -27,7 +27,7 @@ use bevy::transform::components::{GlobalTransform, Transform};
 use p2_assets::Model;
 
 use crate::world::components::SceneView;
-use p2_host::settings::{MODERN_VOLUMETRIC_FOG, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use crate::world::level_collision::LevelCollision;
 use crate::MainPassExtraSystems;
 use crate::gpu::stage_encoder::{AfterOpaque, StageEncoder};
@@ -147,7 +147,7 @@ fn follow_lamp_fog_settings(
     lamps: Query<(&Transform, &Placed, &InheritedVisibility), With<Lamp>>,
     views: Query<(Entity, &Camera, &GlobalTransform, Has<PassView>, Option<&LampFog>), With<SceneView>>,
 ) {
-    let level = modern_level(settings.as_deref(), MODERN_VOLUMETRIC_FOG);
+    let level = modern_level(settings.as_deref(), ModernLevel::VolumetricFog);
     let (shown, collision) = scene;
     let model = collision.as_ref().and_then(|collision| collision.model());
     let sources: Vec<FogSource> = if level > 0 {

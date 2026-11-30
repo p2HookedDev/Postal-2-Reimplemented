@@ -8,7 +8,7 @@ use bevy::post_process::dof::{DepthOfField, DepthOfFieldMode};
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 
 use crate::world::components::SceneView;
-use p2_host::settings::{MODERN_PHOTO_BLUR, MODERN_PHOTO_FOCUS, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 
 const NEAREST_FOCUS: f32 = 32.0;
 const UNITS_PER_METER: f32 = 50.0;
@@ -31,11 +31,11 @@ pub(crate) fn focus_distance(level: u8) -> f32 {
 }
 
 pub(crate) fn photo_lens(settings: &Settings) -> Option<DepthOfField> {
-    let focus = settings.modern_level(MODERN_PHOTO_FOCUS);
+    let focus = settings.modern_level(ModernLevel::PhotoFocus);
     if focus == 0 || !settings.photo_active() {
         return None;
     }
-    let blur = settings.modern_level(MODERN_PHOTO_BLUR);
+    let blur = settings.modern_level(ModernLevel::PhotoBlur);
     (blur > 0).then(|| {
         let default = DepthOfField::default();
         DepthOfField {
@@ -80,7 +80,7 @@ fn take_screenshot(mut commands: Commands, mut requests: MessageReader<Screensho
 #[cfg(test)]
 mod tests {
     use super::*;
-    use p2_host::settings::{MODERN_GRAPHICS, MODERN_PHOTO_ACTIVE};
+    use p2_host::settings::{MODERN_GRAPHICS, MODERN_PHOTO_ACTIVE, MODERN_PHOTO_BLUR, MODERN_PHOTO_FOCUS};
 
     #[test]
     fn focus_doubles_every_four_levels() {

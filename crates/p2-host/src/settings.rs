@@ -196,76 +196,197 @@ pub const MODERN_PHOTO_SHARPEN: &str = "ini:Engine.Engine.RenderDevice ModernPho
 pub const MODERN_PHOTO_WARMTH: &str = "ini:Engine.Engine.RenderDevice ModernPhotoWarmth";
 pub const MODERN_PHOTO_HIDE_PLAYER: &str = "ini:Engine.Engine.RenderDevice ModernPhotoHidePlayer";
 
-const PHOTO_TWINS: [(&str, &str); 6] = [
-    (MODERN_SATURATION, MODERN_PHOTO_SATURATION),
-    (MODERN_VIGNETTE, MODERN_PHOTO_VIGNETTE),
-    (MODERN_BLOOM, MODERN_PHOTO_BLOOM),
-    (MODERN_GOD_RAYS, MODERN_PHOTO_GOD_RAYS),
-    (MODERN_CHROMATIC_ABERRATION, MODERN_PHOTO_FRINGE),
-    (MODERN_SHARPEN, MODERN_PHOTO_SHARPEN),
+const PHOTO_TWINS: [(ModernLevel, ModernLevel); 6] = [
+    (ModernLevel::Saturation, ModernLevel::PhotoSaturation),
+    (ModernLevel::Vignette, ModernLevel::PhotoVignette),
+    (ModernLevel::Bloom, ModernLevel::PhotoBloom),
+    (ModernLevel::GodRays, ModernLevel::PhotoGodRays),
+    (ModernLevel::ChromaticAberration, ModernLevel::PhotoFringe),
+    (ModernLevel::Sharpen, ModernLevel::PhotoSharpen),
 ];
 
 const PHOTO_FOV_LEAST: u8 = 10;
 
 pub const NEUTRAL_LEVEL: u8 = 5;
 
-const LEVELS: [(&str, u8, u8); 55] = [
-    (MODERN_SHADOWS, 3, 4),
-    (MODERN_SHADOW_DISTANCE, 4, 5),
-    (MODERN_LAMP_SHADOWS, 3, 4),
-    (MODERN_CONTACT_SHADOWS, 1, 2),
-    (MODERN_AO, 2, 3),
-    (MODERN_INDIRECT, 2, 2),
-    (MODERN_ANTI_ALIASING, 2, 2),
-    (MODERN_BLOOM, 5, 10),
-    (MODERN_SHARPEN, 4, 10),
-    (MODERN_GOD_RAYS, 5, 10),
-    (MODERN_VIGNETTE, 2, 10),
-    (MODERN_CHROMATIC_ABERRATION, 0, 10),
-    (MODERN_SATURATION, NEUTRAL_LEVEL, 10),
-    (MODERN_REFLECTIONS, 2, 3),
-    (MODERN_REFLECTION_STRENGTH, 10, 10),
-    (MODERN_PARTICLE_LIGHT, 1, 1),
-    (MODERN_FIRE_LIGHT, 1, 1),
-    (MODERN_SOFT_PARTICLES, 5, 10),
-    (MODERN_DECAL_AGING, 1, 1),
-    (MODERN_WOUNDS, 1, 1),
-    (MODERN_SHARP_HUD, 1, 2),
-    (MODERN_WIDE_VIEW, 1, 1),
-    (MODERN_HUD_SAFE_AREA, 1, 1),
-    (MODERN_PANINI, 0, 10),
-    (MODERN_FADE_IN, 4, 10),
-    (MODERN_FOOT_PLACEMENT, 1, 1),
-    (MODERN_HIT_REACTIONS, 5, 10),
-    (MODERN_LAMP_SIZE, 5, 10),
-    (MODERN_TEMPORAL_AA, 0, 0),
-    (MODERN_BOUNCE_LIGHT, 0, 0),
-    (MODERN_LIQUID_FLOW, 1, 1),
-    (MODERN_LIQUIDS, 6, 10),
-    (MODERN_FIRE_VOLUMES, 0, 0),
-    (MODERN_VOLUMETRIC_FOG, 0, 0),
-    (MODERN_GPU_PARTICLES, 5, 10),
-    (MODERN_TESSELLATION, 1, 1),
-    (MODERN_PHOTO_ACTIVE, 0, 1),
-    (MODERN_PHOTO_FOV, 0, 150),
-    (MODERN_PHOTO_FOCUS, 0, 36),
-    (MODERN_PHOTO_BLUR, 0, 10),
-    (MODERN_PHOTO_EXPOSURE, NEUTRAL_LEVEL, 10),
-    (MODERN_PHOTO_SATURATION, NEUTRAL_LEVEL, 10),
-    (MODERN_PHOTO_CONTRAST, NEUTRAL_LEVEL, 10),
-    (MODERN_PHOTO_VIGNETTE, 2, 10),
-    (MODERN_PHOTO_BLOOM, 5, 10),
-    (MODERN_PHOTO_GOD_RAYS, 5, 10),
-    (MODERN_PHOTO_FRINGE, 0, 10),
-    (MODERN_PHOTO_SHARPEN, 4, 10),
-    (MODERN_PHOTO_WARMTH, NEUTRAL_LEVEL, 10),
-    (MODERN_PHOTO_HIDE_PLAYER, 0, 1),
-    (MODERN_SHADOW_FILTER, 0, 3),
-    (MODERN_PICKUP_GLOW, 1, 1),
-    (MODERN_SCREEN_BLOOD, 1, 1),
-    (MODERN_GORE, 1, 1),
-    (MODERN_INJURIES, 1, 1),
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModernLevel {
+    Shadows,
+    ShadowDistance,
+    LampShadows,
+    ContactShadows,
+    Ao,
+    Indirect,
+    AntiAliasing,
+    Bloom,
+    Sharpen,
+    GodRays,
+    Vignette,
+    ChromaticAberration,
+    Saturation,
+    Reflections,
+    ReflectionStrength,
+    ParticleLight,
+    FireLight,
+    SoftParticles,
+    DecalAging,
+    Wounds,
+    SharpHud,
+    WideView,
+    HudSafeArea,
+    Panini,
+    FadeIn,
+    FootPlacement,
+    HitReactions,
+    LampSize,
+    TemporalAa,
+    BounceLight,
+    LiquidFlow,
+    Liquids,
+    FireVolumes,
+    VolumetricFog,
+    GpuParticles,
+    Tessellation,
+    PhotoActive,
+    PhotoFov,
+    PhotoFocus,
+    PhotoBlur,
+    PhotoExposure,
+    PhotoSaturation,
+    PhotoContrast,
+    PhotoVignette,
+    PhotoBloom,
+    PhotoGodRays,
+    PhotoFringe,
+    PhotoSharpen,
+    PhotoWarmth,
+    PhotoHidePlayer,
+    ShadowFilter,
+    PickupGlow,
+    ScreenBlood,
+    Gore,
+    Injuries,
+}
+
+impl ModernLevel {
+    pub const ALL: [Self; 55] = [
+        Self::Shadows,
+        Self::ShadowDistance,
+        Self::LampShadows,
+        Self::ContactShadows,
+        Self::Ao,
+        Self::Indirect,
+        Self::AntiAliasing,
+        Self::Bloom,
+        Self::Sharpen,
+        Self::GodRays,
+        Self::Vignette,
+        Self::ChromaticAberration,
+        Self::Saturation,
+        Self::Reflections,
+        Self::ReflectionStrength,
+        Self::ParticleLight,
+        Self::FireLight,
+        Self::SoftParticles,
+        Self::DecalAging,
+        Self::Wounds,
+        Self::SharpHud,
+        Self::WideView,
+        Self::HudSafeArea,
+        Self::Panini,
+        Self::FadeIn,
+        Self::FootPlacement,
+        Self::HitReactions,
+        Self::LampSize,
+        Self::TemporalAa,
+        Self::BounceLight,
+        Self::LiquidFlow,
+        Self::Liquids,
+        Self::FireVolumes,
+        Self::VolumetricFog,
+        Self::GpuParticles,
+        Self::Tessellation,
+        Self::PhotoActive,
+        Self::PhotoFov,
+        Self::PhotoFocus,
+        Self::PhotoBlur,
+        Self::PhotoExposure,
+        Self::PhotoSaturation,
+        Self::PhotoContrast,
+        Self::PhotoVignette,
+        Self::PhotoBloom,
+        Self::PhotoGodRays,
+        Self::PhotoFringe,
+        Self::PhotoSharpen,
+        Self::PhotoWarmth,
+        Self::PhotoHidePlayer,
+        Self::ShadowFilter,
+        Self::PickupGlow,
+        Self::ScreenBlood,
+        Self::Gore,
+        Self::Injuries,
+    ];
+
+    const fn row(self) -> (&'static str, u8, u8) {
+        match self {
+            Self::Shadows => (MODERN_SHADOWS, 3, 4),
+            Self::ShadowDistance => (MODERN_SHADOW_DISTANCE, 4, 5),
+            Self::LampShadows => (MODERN_LAMP_SHADOWS, 3, 4),
+            Self::ContactShadows => (MODERN_CONTACT_SHADOWS, 1, 2),
+            Self::Ao => (MODERN_AO, 2, 3),
+            Self::Indirect => (MODERN_INDIRECT, 2, 2),
+            Self::AntiAliasing => (MODERN_ANTI_ALIASING, 2, 2),
+            Self::Bloom => (MODERN_BLOOM, 5, 10),
+            Self::Sharpen => (MODERN_SHARPEN, 4, 10),
+            Self::GodRays => (MODERN_GOD_RAYS, 5, 10),
+            Self::Vignette => (MODERN_VIGNETTE, 2, 10),
+            Self::ChromaticAberration => (MODERN_CHROMATIC_ABERRATION, 0, 10),
+            Self::Saturation => (MODERN_SATURATION, NEUTRAL_LEVEL, 10),
+            Self::Reflections => (MODERN_REFLECTIONS, 2, 3),
+            Self::ReflectionStrength => (MODERN_REFLECTION_STRENGTH, 10, 10),
+            Self::ParticleLight => (MODERN_PARTICLE_LIGHT, 1, 1),
+            Self::FireLight => (MODERN_FIRE_LIGHT, 1, 1),
+            Self::SoftParticles => (MODERN_SOFT_PARTICLES, 5, 10),
+            Self::DecalAging => (MODERN_DECAL_AGING, 1, 1),
+            Self::Wounds => (MODERN_WOUNDS, 1, 1),
+            Self::SharpHud => (MODERN_SHARP_HUD, 1, 2),
+            Self::WideView => (MODERN_WIDE_VIEW, 1, 1),
+            Self::HudSafeArea => (MODERN_HUD_SAFE_AREA, 1, 1),
+            Self::Panini => (MODERN_PANINI, 0, 10),
+            Self::FadeIn => (MODERN_FADE_IN, 4, 10),
+            Self::FootPlacement => (MODERN_FOOT_PLACEMENT, 1, 1),
+            Self::HitReactions => (MODERN_HIT_REACTIONS, 5, 10),
+            Self::LampSize => (MODERN_LAMP_SIZE, 5, 10),
+            Self::TemporalAa => (MODERN_TEMPORAL_AA, 0, 0),
+            Self::BounceLight => (MODERN_BOUNCE_LIGHT, 0, 0),
+            Self::LiquidFlow => (MODERN_LIQUID_FLOW, 1, 1),
+            Self::Liquids => (MODERN_LIQUIDS, 6, 10),
+            Self::FireVolumes => (MODERN_FIRE_VOLUMES, 0, 0),
+            Self::VolumetricFog => (MODERN_VOLUMETRIC_FOG, 0, 0),
+            Self::GpuParticles => (MODERN_GPU_PARTICLES, 5, 10),
+            Self::Tessellation => (MODERN_TESSELLATION, 1, 1),
+            Self::PhotoActive => (MODERN_PHOTO_ACTIVE, 0, 1),
+            Self::PhotoFov => (MODERN_PHOTO_FOV, 0, 150),
+            Self::PhotoFocus => (MODERN_PHOTO_FOCUS, 0, 36),
+            Self::PhotoBlur => (MODERN_PHOTO_BLUR, 0, 10),
+            Self::PhotoExposure => (MODERN_PHOTO_EXPOSURE, NEUTRAL_LEVEL, 10),
+            Self::PhotoSaturation => (MODERN_PHOTO_SATURATION, NEUTRAL_LEVEL, 10),
+            Self::PhotoContrast => (MODERN_PHOTO_CONTRAST, NEUTRAL_LEVEL, 10),
+            Self::PhotoVignette => (MODERN_PHOTO_VIGNETTE, 2, 10),
+            Self::PhotoBloom => (MODERN_PHOTO_BLOOM, 5, 10),
+            Self::PhotoGodRays => (MODERN_PHOTO_GOD_RAYS, 5, 10),
+            Self::PhotoFringe => (MODERN_PHOTO_FRINGE, 0, 10),
+            Self::PhotoSharpen => (MODERN_PHOTO_SHARPEN, 4, 10),
+            Self::PhotoWarmth => (MODERN_PHOTO_WARMTH, NEUTRAL_LEVEL, 10),
+            Self::PhotoHidePlayer => (MODERN_PHOTO_HIDE_PLAYER, 0, 1),
+            Self::ShadowFilter => (MODERN_SHADOW_FILTER, 0, 3),
+            Self::PickupGlow => (MODERN_PICKUP_GLOW, 1, 1),
+            Self::ScreenBlood => (MODERN_SCREEN_BLOOD, 1, 1),
+            Self::Gore => (MODERN_GORE, 1, 1),
+            Self::Injuries => (MODERN_INJURIES, 1, 1),
+        }
+    }
+}
 
 
 #[derive(Debug, Clone, Default, PartialEq, bevy::ecs::resource::Resource)]
@@ -333,30 +454,29 @@ impl Settings {
     }
 
     pub fn material_level(&self) -> u8 {
-        if self.modern_level(MODERN_SPECULAR) > 0 { 8 } else { 0 }
+        0
     }
 
     pub fn photo_active(&self) -> bool {
-        self.modern_level(MODERN_PHOTO_ACTIVE) > 0
+        self.modern_level(ModernLevel::PhotoActive) > 0
     }
 
     pub fn photo_fov(&self) -> Option<u8> {
-        let degrees = self.modern_level(MODERN_PHOTO_FOV);
+        let degrees = self.modern_level(ModernLevel::PhotoFov);
         (degrees > 0 && self.photo_active()).then(|| degrees.max(PHOTO_FOV_LEAST))
     }
 
-    fn photo_twin(&self, query: &str) -> Option<&'static str> {
-        let &(_, twin) = PHOTO_TWINS.iter().find(|&&(row, _)| row == query)?;
-        (!self.text(twin).trim().is_empty() && self.photo_active()).then_some(twin)
+    fn photo_twin(&self, level: ModernLevel) -> Option<ModernLevel> {
+        let &(_, twin) = PHOTO_TWINS.iter().find(|&&(row, _)| row == level)?;
+        (!self.text(twin.row().0).trim().is_empty() && self.photo_active()).then_some(twin)
     }
 
-    pub fn modern_level(&self, query: &str) -> u8 {
-        let query = self.photo_twin(query).unwrap_or(query);
-        let Some(&(_, high, top)) = LEVELS.iter().find(|(key, ..)| *key == query) else { return 0 };
+    pub fn modern_level(&self, level: ModernLevel) -> u8 {
+        let (key, high, top) = self.photo_twin(level).unwrap_or(level).row();
         if !self.modern_graphics() {
             return 0;
         }
-        let text = self.text(query).trim();
+        let text = self.text(key).trim();
         match text.parse::<u8>() {
             _ if text.is_empty() => high,
             Ok(level) => level.min(top),
@@ -379,14 +499,14 @@ impl bevy::app::Plugin for DisplayPlugin {
 pub fn apply_texture_quality(settings: Res<Settings>) {
     p2_bevy_assets::set_texture_quality(settings.texture_quality());
     p2_bevy_assets::set_terrain_detail(settings.terrain_detail());
-    p2_bevy_assets::set_character_smoothing(settings.modern_level(MODERN_TESSELLATION));
+    p2_bevy_assets::set_character_smoothing(settings.modern_level(ModernLevel::Tessellation));
 }
 
-pub fn modern_on(key: &'static str) -> impl FnMut(Option<Res<Settings>>) -> bool {
+pub fn modern_on(key: ModernLevel) -> impl FnMut(Option<Res<Settings>>) -> bool {
     move |settings: Option<Res<Settings>>| settings.is_some_and(|settings| settings.modern_level(key) > 0)
 }
 
-pub fn modern_turned_off(key: &'static str) -> impl FnMut(Option<Res<Settings>>, Local<bool>) -> bool {
+pub fn modern_turned_off(key: ModernLevel) -> impl FnMut(Option<Res<Settings>>, Local<bool>) -> bool {
     move |settings: Option<Res<Settings>>, mut was_on: Local<bool>| {
         let on = settings.is_some_and(|settings| settings.modern_level(key) > 0);
         std::mem::replace(&mut *was_on, on) && !on
@@ -411,8 +531,8 @@ mod tests {
         app.init_resource::<Ran>().add_systems(
             bevy::app::Update,
             (
-                (|mut ran: ResMut<Ran>| ran.work += 1).run_if(modern_on(MODERN_WOUNDS)),
-                (|mut ran: ResMut<Ran>| ran.undo += 1).run_if(modern_turned_off(MODERN_WOUNDS)),
+                (|mut ran: ResMut<Ran>| ran.work += 1).run_if(modern_on(ModernLevel::Wounds)),
+                (|mut ran: ResMut<Ran>| ran.undo += 1).run_if(modern_turned_off(ModernLevel::Wounds)),
             ),
         );
         let ran = |app: &bevy::app::App| {
@@ -421,18 +541,18 @@ mod tests {
         };
         app.update();
         assert_eq!(ran(&app), (0, 0));
-        app.insert_resource(with("True", MODERN_WOUNDS, "1"));
+        app.insert_resource(with("True", ModernLevel::Wounds, "1"));
         app.update();
         app.update();
         assert_eq!(ran(&app), (2, 0));
-        app.insert_resource(with("True", MODERN_WOUNDS, "0"));
+        app.insert_resource(with("True", ModernLevel::Wounds, "0"));
         app.update();
         app.update();
         assert_eq!(ran(&app), (2, 1));
-        app.insert_resource(with("False", MODERN_WOUNDS, "1"));
+        app.insert_resource(with("False", ModernLevel::Wounds, "1"));
         app.update();
         assert_eq!(ran(&app), (2, 1));
-        app.insert_resource(with("True", MODERN_WOUNDS, "1"));
+        app.insert_resource(with("True", ModernLevel::Wounds, "1"));
         app.update();
         app.world_mut().remove_resource::<Settings>();
         app.update();
@@ -491,31 +611,30 @@ mod tests {
         }
     }
 
-    fn with(master: &str, key: &'static str, value: &str) -> Settings {
+    fn with(master: &str, level: ModernLevel, value: &str) -> Settings {
         Settings::read(|query| match query {
             MODERN_GRAPHICS => master.to_owned(),
-            query if query == key => value.to_owned(),
+            query if query == level.row().0 => value.to_owned(),
             _ => String::new(),
         })
     }
 
     #[test]
     fn modern_levels_read_numbers_with_the_high_preset_as_default() {
-        let high = LEVELS.map(|(key, ..)| with("True", key, "").modern_level(key));
+        let high = ModernLevel::ALL.map(|level| with("True", level, "").modern_level(level));
         assert_eq!(high, [3, 4, 3, 1, 2, 2, 2, 5, 4, 5, 2, 0, 5, 2, 10, 1, 1, 5, 1, 1, 1, 1, 1, 0, 4, 1, 5, 5, 0, 0, 1, 6, 0, 0, 5, 1, 0, 0, 0, 0, 5, 5, 5, 2, 5, 5, 0, 4, 5, 0, 0, 1, 1, 1, 1]);
-        let top = LEVELS.map(|(key, ..)| with("True", key, "99").modern_level(key));
+        let top = ModernLevel::ALL.map(|level| with("True", level, "99").modern_level(level));
         assert_eq!(top, [4, 5, 4, 2, 3, 2, 2, 10, 10, 10, 10, 10, 10, 3, 10, 1, 1, 10, 1, 1, 2, 1, 1, 10, 10, 1, 10, 10, 0, 0, 1, 10, 0, 0, 10, 1, 1, 99, 36, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 3, 1, 1, 1, 1]);
-        assert!(LEVELS.iter().all(|&(key, ..)| with("False", key, "1").modern_level(key) == 0));
-        assert_eq!(with("True", MODERN_TEMPORAL_AA, "True").modern_level(MODERN_TEMPORAL_AA), 0);
-        assert_eq!(with("True", MODERN_WOUNDS, "False").modern_level(MODERN_WOUNDS), 0);
-        assert_eq!(with("True", MODERN_BLOOM, "7").modern_level(MODERN_BLOOM), 7);
-        assert_eq!(with("True", MODERN_BLOOM, "0").modern_level(MODERN_BLOOM), 0);
-        assert_eq!(with("True", MODERN_BLOOM, "40").modern_level(MODERN_BLOOM), 10);
-        assert_eq!(with("True", MODERN_CONTACT_SHADOWS, "9").modern_level(MODERN_CONTACT_SHADOWS), 2);
-        assert_eq!(with("True", MODERN_AO, "True").modern_level(MODERN_AO), 2);
-        assert_eq!(with("True", MODERN_AO, "False").modern_level(MODERN_AO), 0);
-        assert_eq!(with("True", MODERN_CONTACT_SHADOWS, "True").modern_level(MODERN_CONTACT_SHADOWS), 1);
-        assert_eq!(with("True", MODERN_RELIEF, "3").modern_level(MODERN_RELIEF), 0);
+        assert!(ModernLevel::ALL.iter().all(|&level| with("False", level, "1").modern_level(level) == 0));
+        assert_eq!(with("True", ModernLevel::TemporalAa, "True").modern_level(ModernLevel::TemporalAa), 0);
+        assert_eq!(with("True", ModernLevel::Wounds, "False").modern_level(ModernLevel::Wounds), 0);
+        assert_eq!(with("True", ModernLevel::Bloom, "7").modern_level(ModernLevel::Bloom), 7);
+        assert_eq!(with("True", ModernLevel::Bloom, "0").modern_level(ModernLevel::Bloom), 0);
+        assert_eq!(with("True", ModernLevel::Bloom, "40").modern_level(ModernLevel::Bloom), 10);
+        assert_eq!(with("True", ModernLevel::ContactShadows, "9").modern_level(ModernLevel::ContactShadows), 2);
+        assert_eq!(with("True", ModernLevel::Ao, "True").modern_level(ModernLevel::Ao), 2);
+        assert_eq!(with("True", ModernLevel::Ao, "False").modern_level(ModernLevel::Ao), 0);
+        assert_eq!(with("True", ModernLevel::ContactShadows, "True").modern_level(ModernLevel::ContactShadows), 1);
     }
 
     fn photo(master: &str, active: &str, row: &str, twin: &str, fov: &str) -> Settings {
@@ -523,8 +642,8 @@ mod tests {
             MODERN_GRAPHICS => master.to_owned(),
             MODERN_PHOTO_ACTIVE => active.to_owned(),
             MODERN_PHOTO_FOV => fov.to_owned(),
-            query if PHOTO_TWINS.iter().any(|&(key, _)| key == query) => row.to_owned(),
-            query if PHOTO_TWINS.iter().any(|&(_, key)| key == query) => twin.to_owned(),
+            query if PHOTO_TWINS.iter().any(|&(key, _)| key.row().0 == query) => row.to_owned(),
+            query if PHOTO_TWINS.iter().any(|&(_, key)| key.row().0 == query) => twin.to_owned(),
             _ => String::new(),
         })
     }
@@ -539,8 +658,8 @@ mod tests {
         assert_eq!(rows(photo("True", "1", "3", "", "")), [3; 6]);
         assert_eq!(rows(photo("False", "1", "3", "7", "")), [0; 6]);
         let open = photo("True", "1", "3", "7", "");
-        assert_eq!(PHOTO_TWINS.map(|(row, _)| open.text(row)), ["3"; 6]);
-        assert_eq!(open.modern_level(MODERN_AO), 2);
+        assert_eq!(PHOTO_TWINS.map(|(level, _)| open.text(level.row().0)), ["3"; 6]);
+        assert_eq!(open.modern_level(ModernLevel::Ao), 2);
     }
 
     #[test]

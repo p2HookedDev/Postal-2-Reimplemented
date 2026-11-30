@@ -6,7 +6,7 @@ use p2_bevy_assets::to_bevy;
 use p2_math::Vector;
 
 use super::sprites::{emitter_light, glow_at, lamps_shown};
-use p2_host::settings::{MODERN_FIRE_LIGHT, MODERN_PARTICLE_LIGHT, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use crate::world::level_collision::LevelCollision;
 use crate::lighting::bsp_light::DynamicLightList;
 use crate::world::frame_facts::FrameFacts;
@@ -55,8 +55,8 @@ pub struct ParticleLights<'w, 's> {
 
 impl ParticleLights<'_, '_> {
     pub(crate) fn wanted(&self, settings: Option<&Settings>) -> Option<LitBy> {
-        (self.facts.in_play && modern_level(settings, MODERN_PARTICLE_LIGHT) > 0)
-            .then(|| if modern_level(settings, MODERN_FIRE_LIGHT) > 0 { LitBy::ScriptLightsToo } else { LitBy::Lamps })
+        (self.facts.in_play && modern_level(settings, ModernLevel::ParticleLight) > 0)
+            .then(|| if modern_level(settings, ModernLevel::FireLight) > 0 { LitBy::ScriptLightsToo } else { LitBy::Lamps })
     }
 
     pub(crate) fn follow(&self, light: &mut ActorLight, slot: &DrawnActor, glow: Option<LitBy>) {

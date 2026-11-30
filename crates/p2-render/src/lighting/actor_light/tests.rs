@@ -310,7 +310,7 @@ fn the_glow_tag_keeps_the_projector_bits_and_reads_back_in_the_shader() {
 
 #[test]
 fn the_modern_pickup_glow_option_drops_only_the_modern_pulse() {
-    use p2_host::settings::MODERN_GRAPHICS;
+    use p2_host::settings::{MODERN_GRAPHICS, MODERN_PICKUP_GLOW};
     let settings = |modern: &str, glow: &str| Settings::read(|query| match query {
         MODERN_GRAPHICS => modern.to_owned(),
         MODERN_PICKUP_GLOW => glow.to_owned(),

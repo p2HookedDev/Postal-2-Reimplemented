@@ -21,7 +21,7 @@ use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSy
 use bevy::shader::Shader;
 
 use crate::world::components::SceneView;
-use p2_host::settings::{MODERN_BOUNCE_LIGHT, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use crate::MainPassExtraSystems;
 use crate::gpu::stage_encoder::{AfterOpaque, StageEncoder};
 use crate::gpu::screen_pass::{HalfThenFull, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, half_texture, half_viewport, screen_pipeline, tag_pass_views};
@@ -77,7 +77,7 @@ fn strength(level: u8) -> Option<f32> {
 }
 
 fn follow_bounce_settings(mut commands: Commands, settings: Option<Res<Settings>>, views: Query<(Entity, Has<PassView>, Option<&BounceLight>), With<SceneView>>) {
-    let wanted = strength(settings.as_ref().map_or(0, |settings| settings.modern_level(MODERN_BOUNCE_LIGHT)));
+    let wanted = strength(settings.as_ref().map_or(0, |settings| settings.modern_level(ModernLevel::BounceLight)));
     for (entity, drawn_in, shown) in &views {
         follow_view_pass(commands.entity(entity), shown, wanted.filter(|_| drawn_in).map(BounceLight));
     }

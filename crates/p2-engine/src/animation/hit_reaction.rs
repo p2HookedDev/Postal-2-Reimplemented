@@ -9,7 +9,7 @@ use p2_vm::{ObjectId, PersonHit};
 use super::drawn_pose::{Layer, apply_layers, base_pose, mesh_place, posed_origin, turn_about};
 use super::foot_placement::{Feet, SIDES, place_feet};
 use super::{Animated, AnimatedMesh, AnimationSystems, Poses, animate};
-use p2_host::settings::{MODERN_HIT_REACTIONS, Settings, modern_on, modern_turned_off};
+use p2_host::settings::{ModernLevel, Settings, modern_on, modern_turned_off};
 use crate::play::{Play, PlayWorld};
 
 const STIFFNESS: f32 = 256.0;
@@ -33,8 +33,8 @@ impl Plugin for HitReactionPlugin {
         app.init_resource::<Flinches>().add_systems(
             Update,
             (
-                flinch.run_if(modern_on(MODERN_HIT_REACTIONS)).after(place_feet),
-                (|mut flinches: ResMut<Flinches>, mut poses: ResMut<Poses>| flinches.layer.drop_all(&mut poses)).run_if(modern_turned_off(MODERN_HIT_REACTIONS)),
+                flinch.run_if(modern_on(ModernLevel::HitReactions)).after(place_feet),
+                (|mut flinches: ResMut<Flinches>, mut poses: ResMut<Poses>| flinches.layer.drop_all(&mut poses)).run_if(modern_turned_off(ModernLevel::HitReactions)),
             )
                 .after(animate)
                 .before(apply_layers)
@@ -123,7 +123,7 @@ fn flinch(
     if flinches.layer.people.is_empty() && world.person_hits().is_empty() {
         return;
     }
-    let strength = f32::from(settings.modern_level(MODERN_HIT_REACTIONS)) / 10.0;
+    let strength = f32::from(settings.modern_level(ModernLevel::HitReactions)) / 10.0;
     flinches.strength = strength;
     for hit in world.person_hits().iter().filter(|hit| hit.alive) {
         let Some(item) = animated.0.iter().find(|item| item.actor == Some(hit.person)) else { continue };

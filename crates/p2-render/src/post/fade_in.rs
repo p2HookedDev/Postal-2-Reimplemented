@@ -6,7 +6,7 @@ use bevy::ecs::entity::EntityHashSet;
 use bevy::prelude::*;
 
 use crate::world::components::ActorModel;
-use p2_host::settings::{MODERN_FADE_IN, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use crate::world::frame_facts::FrameFacts;
 
 const SHARE_PER_LEVEL: f32 = 0.025;
@@ -60,7 +60,7 @@ fn fade_by_cull_distance(
     added: Query<Entity, Added<ActorModel>>,
     mut last: Local<Option<(u8, u32, u32)>>,
 ) {
-    let level = settings.modern_level(MODERN_FADE_IN);
+    let level = settings.modern_level(ModernLevel::FadeIn);
     let eye_to_view_target = (facts.in_play && level > 0).then(|| facts.eye_to_view_target.unwrap_or(MAX_EYE_OFFSET));
     let Some(eye_offset) = eye_to_view_target.and_then(stepped_eye_offset) else {
         *last = None;
@@ -115,6 +115,7 @@ fn normals_for_the_dither(mut commands: Commands, faded: Query<(), With<Faded>>,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use p2_host::settings::MODERN_FADE_IN;
 
     #[test]
     fn the_band_ends_the_eyes_offset_past_the_cut() {

@@ -15,7 +15,7 @@ use p2_vm::ObjectId;
 use rustc_hash::FxHashMap;
 
 use crate::world::components::{FollowActor, MapScoped};
-use p2_host::settings::{MODERN_DECAL_AGING, MODERN_LIQUIDS, MODERN_WOUNDS, Settings, modern_on, modern_turned_off};
+use p2_host::settings::{ModernLevel, Settings, modern_on, modern_turned_off};
 use crate::world::frame_facts::FrameFacts;
 use crate::gpu::screen_pass::modern_level;
 
@@ -64,10 +64,10 @@ impl Plugin for WoundsPlugin {
         app.init_resource::<Wounds>().init_resource::<WoundSplats>().add_systems(
             PostUpdate,
             (
-                present_wounds.run_if(modern_on(MODERN_WOUNDS)).in_set(WoundsSystems),
-                drop_wounds.run_if(modern_turned_off(MODERN_WOUNDS)).in_set(WoundsSystems),
-                age_decals.run_if(modern_on(MODERN_DECAL_AGING)).in_set(WoundsSystems),
-                restore_decal_tags.run_if(modern_turned_off(MODERN_DECAL_AGING)).in_set(WoundsSystems),
+                present_wounds.run_if(modern_on(ModernLevel::Wounds)).in_set(WoundsSystems),
+                drop_wounds.run_if(modern_turned_off(ModernLevel::Wounds)).in_set(WoundsSystems),
+                age_decals.run_if(modern_on(ModernLevel::DecalAging)).in_set(WoundsSystems),
+                restore_decal_tags.run_if(modern_turned_off(ModernLevel::DecalAging)).in_set(WoundsSystems),
                 mark_blood_decals.in_set(WoundsSystems),
                 place_wounds.after(TransformSystems::Propagate).before(SimulationLightSystems::AssignLightsToClusters)),
         );
@@ -232,7 +232,7 @@ fn mark_blood_decals(
     mut marker: Local<Option<Handle<Image>>>,
     mut decals: Query<(&mut ClusteredDecal, Option<&DecalAge>)>,
 ) {
-    let on = modern_level(settings.as_deref(), MODERN_LIQUIDS) > 0;
+    let on = modern_level(settings.as_deref(), ModernLevel::Liquids) > 0;
     if on && marker.is_none() {
         let Some(images) = images.as_deref_mut() else { return };
         let flat = Image::new_fill(Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, TextureDimension::D2, &[128, 128, 255, 255], TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
@@ -251,6 +251,7 @@ fn mark_blood_decals(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use p2_host::settings::{MODERN_DECAL_AGING, MODERN_LIQUIDS};
     use crate::gpu::shaders::shader_const;
 
     #[test]
@@ -357,7 +358,7 @@ mod tests {
     fn a_frames_game_step_ages_a_decals_tag() {
         let mut app = App::new();
         let on = |query: &str| if [p2_host::settings::MODERN_GRAPHICS, MODERN_DECAL_AGING].contains(&query) { "1".to_owned() } else { String::new() };
-        app.insert_resource(Settings::read(on)).insert_resource(FrameFacts { game_step: 4.5, ..FrameFacts::default() }).add_systems(PostUpdate, age_decals.run_if(modern_on(MODERN_DECAL_AGING)));
+        app.insert_resource(Settings::read(on)).insert_resource(FrameFacts { game_step: 4.5, ..FrameFacts::default() }).add_systems(PostUpdate, age_decals.run_if(modern_on(ModernLevel::DecalAging)));
         let decal = app.world_mut().spawn((ClusteredDecal::default(), DecalAge::new(3, 5.0, "Effects.Scorch.BulletHole"))).id();
         app.update();
         assert_ne!(aged_tag(3, 5.0, 4.5, None), 3);

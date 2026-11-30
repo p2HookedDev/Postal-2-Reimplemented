@@ -19,7 +19,7 @@ use super::movers::{Drawn, MOST_MOVER_TILES, MoverCaster, MoverTile, MoverTiles,
 use super::tile_grid::tile_grid_rows;
 use super::{DetailSquares, Lamp, LampAtlas, MOVER_FADE_SECONDS, Placed, lamp_falloff, lamp_quality, scene_eye};
 use crate::world::components::{ActorModel, BaseModel, FollowActor, FollowBone, MOVER_LAYER, RESTING_PROP_LAYER, SceneView};
-use p2_host::settings::{MODERN_LAMP_SHADOWS, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use crate::world::level_collision::{LevelCollision, StaticCollision};
 use crate::modern::StillProp;
 use crate::world::view::ShownScene;
@@ -699,7 +699,7 @@ pub(super) fn pick_mover_tiles(
         state.recheck.clear();
     }
     let Some(book) = squares.book.as_mut() else { return empty(&mut out) };
-    let shadow_level = settings.modern_level(MODERN_LAMP_SHADOWS);
+    let shadow_level = settings.modern_level(ModernLevel::LampShadows);
     let Some(eye) = scene_eye(&cameras, lamp_quality(shadow_level).texel_pixels) else { return empty(&mut out) };
     let (now, dt) = (time.elapsed_secs(), time.delta_secs());
     let most_extras = match shadow_level {

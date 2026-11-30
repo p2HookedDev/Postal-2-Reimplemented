@@ -13,7 +13,7 @@ use bevy::light::{ClusteredDecal, SimulationLightSystems};
 use bevy::math::{Mat3, Quat, Vec3};
 use bevy::transform::components::{GlobalTransform, Transform};
 use p2_host::frame_times::FrameTimes;
-use p2_host::settings::{MODERN_LIQUIDS, NORMAL_FLUID_DETAIL, Settings};
+use p2_host::settings::{NORMAL_FLUID_DETAIL, ModernLevel, Settings};
 use p2_math::Vector;
 use p2_vm::FluidType;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -388,7 +388,7 @@ fn lay_prints(
 ) {
     let _span = times.as_deref_mut().map(|times| times.span(PRINTS_SPAN));
     let taken = if layer.taken.is_empty() { Vec::new() } else { std::mem::take(&mut layer.taken) };
-    let on = modern_level(settings.as_deref(), MODERN_LIQUIDS) > 0 && facts.in_play;
+    let on = modern_level(settings.as_deref(), ModernLevel::Liquids) > 0 && facts.in_play;
     if !on || collision.as_ref().is_some_and(DetectChanges::is_changed) {
         prints.clear(&mut commands);
     }

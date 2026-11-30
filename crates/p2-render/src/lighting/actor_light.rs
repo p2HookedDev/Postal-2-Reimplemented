@@ -25,7 +25,7 @@ use crate::world::frame_facts::FrameFacts;
 use crate::world::mesh_light::MeshLitMaterial;
 use crate::world::view::set_specular_uv;
 use crate::world::components::{CanvasDrawn, OVERLAY_LAYERS, OverlayLook, SceneView};
-use p2_host::settings::{MODERN_PICKUP_GLOW, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use crate::world::view::{MainView, ShownScene};
 use bevy::transform::components::Transform;
 use crate::world::scene::SectionView;
@@ -352,7 +352,7 @@ fn glow_tag(tag: u32, glow: Option<f32>) -> u32 {
 }
 
 fn pulse_dropped(settings: Option<&Settings>) -> bool {
-    settings.is_some_and(|settings| settings.modern_graphics() && settings.modern_level(MODERN_PICKUP_GLOW) == 0)
+    settings.is_some_and(|settings| settings.modern_graphics() && settings.modern_level(ModernLevel::PickupGlow) == 0)
 }
 
 fn shown_glow(glow: u8, level_time: f32, settings: Option<&Settings>) -> f32 {

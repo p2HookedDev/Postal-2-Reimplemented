@@ -8,7 +8,7 @@ use bevy::transform::components::Transform;
 use bevy::ecs::schedule::common_conditions::resource_exists;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, EguiUserTextures, egui};
 use p2_bevy_assets::to_bevy;
-use p2_host::settings::{MODERN_SCREEN_BLOOD, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use p2_vm::PersonHit;
 
 use crate::effects::particle_throw::{between, next_unit};
@@ -139,7 +139,7 @@ fn show_screen_blood(
     eyes: Query<&Transform, (With<SceneView>, Without<OverlayCamera>)>,
     mut blood: Local<ScreenBlood>,
 ) {
-    if modern_level(settings.as_deref(), MODERN_SCREEN_BLOOD) == 0 || !facts.in_play {
+    if modern_level(settings.as_deref(), ModernLevel::ScreenBlood) == 0 || !facts.in_play {
         blood.drops.clear();
         return;
     }

@@ -32,10 +32,7 @@ use p2_math::Vector;
 use p2_render_cpu::MeshLight;
 
 use crate::world::components::{CASTER_LAYER, CanvasDrawn, FollowActor, FollowBone, MOVER_LAYER, OVERLAY_LAYERS, RESTING_PROP_LAYER, STATIC_CASTER_LAYER, SUN_VIEW_LAYER, SceneView, SunShadow, UNSEEN_LAYER};
-use p2_host::settings::{
-    MODERN_ANTI_ALIASING, MODERN_AO, MODERN_BLOOM, MODERN_CONTACT_SHADOWS, MODERN_LAMP_SHADOWS, MODERN_LAMP_SIZE, MODERN_RELIEF, MODERN_SHADOW_DISTANCE, MODERN_SHADOWS,
-    MODERN_SHARPEN, MODERN_SPECULAR, MODERN_TEMPORAL_AA, Settings,
-};
+use p2_host::settings::{MODERN_RELIEF, MODERN_SPECULAR, ModernLevel, Settings};
 use crate::world::material_class::level_bits;
 use crate::world::level_collision::LevelCollision;
 use crate::world::view::{HudCamera, NoSunCast, OverlayCamera};
@@ -120,8 +117,7 @@ pub const NO_GLOSS: u8 = 4;
 pub const POOL_MIRROR: u16 = 1 << 11;
 
 fn mirror_bit(settings: &Settings) -> u16 {
-    use p2_host::settings::{MODERN_REFLECTION_STRENGTH, MODERN_REFLECTIONS};
-    let pass = crate::post::reflections::look(settings.modern_level(MODERN_REFLECTIONS), settings.modern_level(MODERN_REFLECTION_STRENGTH), 0);
+    let pass = crate::post::reflections::look(settings.modern_level(ModernLevel::Reflections), settings.modern_level(ModernLevel::ReflectionStrength), 0);
     if pass.is_some() { POOL_MIRROR } else { 0 }
 }
 
@@ -186,7 +182,7 @@ fn follow_flag<M: ModernFlagged>(
     let added: Vec<AssetId<M>> = events.as_deref().map_or_else(Vec::new, |events| {
         cursor.read(events).filter_map(|event| match *event { AssetEvent::Added { id } => Some(id), _ => None }).collect()
     });
-    let bits = u16::from(modern_flag(&settings)) | level_bits(settings.material_level(), settings.modern_level(MODERN_LAMP_SIZE)) | mirror_bit(&settings) | debug_view.flag_bits();
+    let bits = u16::from(modern_flag(&settings)) | level_bits(settings.material_level(), settings.modern_level(ModernLevel::LampSize)) | mirror_bit(&settings) | debug_view.flag_bits();
     let stale: Vec<_> = if settings.is_changed() || debug_view.is_changed() || materials.len() != *known {
         *known = materials.len();
         materials.iter().filter(|(_, material)| material.flag() != bits).map(|(id, _)| id).collect()
@@ -209,11 +205,11 @@ pub fn apply(
     mut cameras: Query<(Entity, &mut Camera, Has<SceneView>, Has<Hdr>, Has<OcclusionCulling>, Option<&RenderLayers>), With<Camera3d>>,
     huds: Query<(), With<HudCamera>>,
 ) {
-    let bloom_level = settings.modern_level(MODERN_BLOOM);
-    let sharpen = settings.modern_level(MODERN_SHARPEN);
-    let contact = settings.modern_level(MODERN_CONTACT_SHADOWS);
-    let ao = settings.modern_level(MODERN_AO);
-    let sun_level = settings.modern_level(MODERN_SHADOWS);
+    let bloom_level = settings.modern_level(ModernLevel::Bloom);
+    let sharpen = settings.modern_level(ModernLevel::Sharpen);
+    let contact = settings.modern_level(ModernLevel::ContactShadows);
+    let ao = settings.modern_level(ModernLevel::Ao);
+    let sun_level = settings.modern_level(ModernLevel::Shadows);
     commands.insert_resource(DirectionalLightShadowMap { size: sun_quality(sun_level).0 });
     commands.insert_resource(WorldCasts(sun_level > 0));
     for (entity, mut shown, view, hdr, culled, layers) in &mut cameras {
@@ -253,8 +249,8 @@ pub fn apply(
         } else {
             camera.remove::<ContrastAdaptiveSharpening>();
         }
-        let temporal = settings.modern_level(MODERN_TEMPORAL_AA) > 0;
-        match if temporal { 0 } else { settings.modern_level(MODERN_ANTI_ALIASING) } {
+        let temporal = settings.modern_level(ModernLevel::TemporalAa) > 0;
+        match if temporal { 0 } else { settings.modern_level(ModernLevel::AntiAliasing) } {
             1 => camera.remove::<Smaa>().insert(Fxaa::default()),
             2 => camera.remove::<Fxaa>().insert(Smaa { preset: SmaaPreset::High }),
             _ => camera.remove::<(Fxaa, Smaa)>(),
@@ -264,7 +260,7 @@ pub fn apply(
         } else {
             camera.remove::<ContactShadows>();
         }
-        let screen_reflections = settings.modern_level(p2_host::settings::MODERN_REFLECTIONS) > 0 || settings.modern_level(p2_host::settings::MODERN_BOUNCE_LIGHT) > 0;
+        let screen_reflections = settings.modern_level(ModernLevel::Reflections) > 0 || settings.modern_level(ModernLevel::BounceLight) > 0;
         if screen_reflections {
             camera.insert((DepthPrepass, NormalPrepass));
         }
@@ -275,8 +271,8 @@ pub fn apply(
         } else {
             camera.remove::<(ScreenSpaceAmbientOcclusion, NormalPrepass)>();
         }
-        let fire_volumes = settings.modern_level(p2_host::settings::MODERN_FIRE_VOLUMES) > 0;
-        let lamp_fog = settings.modern_level(p2_host::settings::MODERN_VOLUMETRIC_FOG) > 0;
+        let fire_volumes = settings.modern_level(ModernLevel::FireVolumes) > 0;
+        let lamp_fog = settings.modern_level(ModernLevel::VolumetricFog) > 0;
         if fire_volumes || lamp_fog {
             camera.insert(DepthPrepass);
         }
@@ -495,10 +491,10 @@ fn sun_shadows(
         return;
     };
     let sun = map.sun.as_ref();
-    let sun_level = settings.modern_level(MODERN_SHADOWS);
+    let sun_level = settings.modern_level(ModernLevel::Shadows);
     let place = sun_place(sun.map_or(NO_SUN_DIRECTION, |(_, hardware)| Vec3::from(p2_bevy_assets::to_bevy(hardware.direction))));
-    let wanted = sun_light(map.sun_color, sun_level > 0 && sun.is_some(), settings.modern_level(MODERN_CONTACT_SHADOWS) > 0);
-    let cascades = sun_cascades(settings.modern_level(MODERN_SHADOW_DISTANCE));
+    let wanted = sun_light(map.sun_color, sun_level > 0 && sun.is_some(), settings.modern_level(ModernLevel::ContactShadows) > 0);
+    let cascades = sun_cascades(settings.modern_level(ModernLevel::ShadowDistance));
     let mut found = false;
     for (entity, mut current, mut transform, mut config) in &mut suns {
         if std::mem::replace(&mut found, true) {
@@ -597,7 +593,7 @@ fn blend_light(shown: LinearRgba, target: LinearRgba, t: f32) -> LinearRgba {
 }
 
 fn casters_wanted(settings: &Settings) -> bool {
-    settings.modern_level(MODERN_SHADOWS) > 0 || settings.modern_level(MODERN_LAMP_SHADOWS) > 0
+    settings.modern_level(ModernLevel::Shadows) > 0 || settings.modern_level(ModernLevel::LampShadows) > 0
 }
 
 fn sun_casters(

@@ -38,7 +38,7 @@ use p2_assets::Model;
 use p2_render_cpu::{LightEffect, MeshLight};
 
 use crate::world::components::{MOVER_LAYER, RESTING_PROP_LAYER, SUN_VIEW_LAYER, SceneView};
-use p2_host::settings::{MODERN_LAMP_SHADOWS, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use crate::world::level_collision::{LevelCollision, StaticCollision};
 use crate::world::view::SeenWithin;
 use crate::world::scene::ZoneCulled;
@@ -290,7 +290,7 @@ static LOAD_LEVELS: AtomicU32 = AtomicU32::new(0);
 const LOAD_MODERN: u32 = 1 << 16;
 
 pub(crate) fn set_load_light_levels(settings: Res<Settings>) {
-    let levels = u32::from(settings.modern_level(MODERN_LAMP_SHADOWS)) | u32::from(settings.modern_level(p2_host::settings::MODERN_INDIRECT)) << 8;
+    let levels = u32::from(settings.modern_level(ModernLevel::LampShadows)) | u32::from(settings.modern_level(ModernLevel::Indirect)) << 8;
     LOAD_LEVELS.store(if settings.modern_graphics() { levels | LOAD_MODERN } else { 0 }, Ordering::Relaxed);
 }
 
@@ -398,7 +398,7 @@ fn follow_lamps(
     lamps: Query<Entity, With<Lamp>>,
 ) {
     let modern = settings.modern_graphics();
-    let quality = lamp_quality(settings.modern_level(MODERN_LAMP_SHADOWS));
+    let quality = lamp_quality(settings.modern_level(ModernLevel::LampShadows));
     let environment = shown.as_deref().and_then(|shown| shown.lighting.clone()).filter(|_| modern);
     let collision = level.as_ref().and_then(|level| level.0.clone());
     let key = environment.as_ref().zip(collision.as_ref()).map(|(environment, collision)| (Arc::as_ptr(environment).addr(), Arc::as_ptr(collision).addr(), quality.atlas_side));
@@ -640,7 +640,7 @@ fn pick_faces(
         return;
     }
     *frames = 0;
-    let quality = lamp_quality(settings.modern_level(MODERN_LAMP_SHADOWS));
+    let quality = lamp_quality(settings.modern_level(ModernLevel::LampShadows));
     let Some(eye) = scene_eye(&cameras, quality.texel_pixels) else { return };
     let Some(faces) = squares.book.as_mut() else { return };
     let unit = atlas.side / ATLAS_UNITS;

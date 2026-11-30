@@ -4,7 +4,7 @@ use bevy::ecs::prelude::{Res, ResMut};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::math::Vec3;
 use p2_host::frame_times::FrameTimes;
-use p2_host::settings::{MODERN_LIQUIDS, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 
 use super::{LiquidSpray, SprayForm};
 use super::air_draw::{AirLiquids, Shape};
@@ -56,7 +56,7 @@ impl Plugin for SprayPlugin {
 
 fn spray_liquids(settings: Option<Res<Settings>>, facts: Res<FrameFacts>, mut sprays: MessageReader<LiquidSpray>, air: Option<ResMut<AirLiquids>>, mut times: Option<ResMut<FrameTimes>>) {
     let _span = times.as_deref_mut().map(|times| times.span("liquids: spray"));
-    let level = modern_level(settings.as_deref(), MODERN_LIQUIDS);
+    let level = modern_level(settings.as_deref(), ModernLevel::Liquids);
     if level == 0 || !facts.in_play {
         sprays.clear();
         return;

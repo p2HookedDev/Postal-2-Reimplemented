@@ -28,7 +28,7 @@ use bevy::transform::TransformSystems;
 use bevy::transform::components::GlobalTransform;
 
 use crate::world::components::SceneView;
-use p2_host::settings::{MODERN_REFLECTION_STRENGTH, MODERN_REFLECTIONS, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use crate::effects::particle_frame::DrawnParticles;
 use crate::gpu::screen_pass::{
     PassPipelineId, PassUniformOffset, PassUniforms, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, modern_level, prepare_pass_pipelines,
@@ -143,8 +143,8 @@ fn follow_reflection_settings(
     views: Query<(Entity, &Camera, &GlobalTransform, Has<PassView>, Option<&Reflections>, Has<ScreenSpaceTransmission>), With<SceneView>>,
 ) {
     let wanted = look(
-        modern_level(settings.as_deref(), MODERN_REFLECTIONS),
-        modern_level(settings.as_deref(), MODERN_REFLECTION_STRENGTH),
+        modern_level(settings.as_deref(), ModernLevel::Reflections),
+        modern_level(settings.as_deref(), ModernLevel::ReflectionStrength),
         settings.as_deref().map_or(0, Settings::material_level),
     );
     let bound = settings.as_deref().is_some_and(Settings::modern_graphics);

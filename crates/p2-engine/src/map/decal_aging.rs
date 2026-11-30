@@ -6,7 +6,7 @@ use bevy::image::Image;
 use bevy::math::Vec2;
 
 use p2_assets::FinalBlend;
-use p2_host::settings::{MODERN_GORE, MODERN_LIQUIDS, MODERN_WOUNDS, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use crate::play::Play;
 use p2_render::effects::liquids::LiquidTextures;
 use p2_render::effects::wounds::{WoundSplats, WoundsSystems, present_wounds};
@@ -58,7 +58,7 @@ fn load_wound_splats(
     mut images: ResMut<Assets<Image>>,
     mut splats: ResMut<WoundSplats>,
 ) {
-    if !splats.0.is_empty() || settings.is_none_or(|settings| settings.modern_level(MODERN_WOUNDS) == 0 && settings.modern_level(MODERN_GORE) == 0) || play.world().is_none_or(|world| world.person_hits().is_empty()) {
+    if !splats.0.is_empty() || settings.is_none_or(|settings| settings.modern_level(ModernLevel::Wounds) == 0 && settings.modern_level(ModernLevel::Gore) == 0) || play.world().is_none_or(|world| world.person_hits().is_empty()) {
         return;
     }
     for name in WOUND_SPLATS {
@@ -76,7 +76,7 @@ fn load_liquid_textures(
     mut images: ResMut<Assets<Image>>,
     mut textures: ResMut<LiquidTextures>,
 ) {
-    if textures.puke_splat.is_some() || settings.is_none_or(|settings| settings.modern_level(MODERN_LIQUIDS) == 0) || play.world().is_none() {
+    if textures.puke_splat.is_some() || settings.is_none_or(|settings| settings.modern_level(ModernLevel::Liquids) == 0) || play.world().is_none() {
         return;
     }
     let mut image = |name: &str| decal_image(&mut session, &mut projectors, &mut images, name).map(|(image, ..)| image);

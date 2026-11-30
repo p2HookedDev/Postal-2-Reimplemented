@@ -12,7 +12,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
 use p2_math::Vector;
 
-use p2_host::settings::{MODERN_INDIRECT, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use crate::world::level_collision::{LevelCollision, StaticCollision};
 use crate::lighting::actor_light::LightEnvironment;
 use crate::lighting::lamps::atlas::{WorldTriangles, world_triangles};
@@ -88,7 +88,7 @@ fn bake_map(environment: &LightEnvironment, collision: &StaticCollision, world: 
 }
 
 pub(crate) fn follow_probes(settings: Res<Settings>, shown: Option<Res<ShownScene>>, level: Option<Res<LevelCollision>>, mut atlas: ResMut<ProbeAtlas>, mut job: Local<ProbeJob>, mut images: ResMut<Assets<Image>>) {
-    let grid = probe_grid(settings.modern_level(MODERN_INDIRECT)).filter(|_| settings.modern_graphics());
+    let grid = probe_grid(settings.modern_level(ModernLevel::Indirect)).filter(|_| settings.modern_graphics());
     let environment = shown.as_deref().and_then(|shown| shown.lighting.clone()).filter(|_| grid.is_some());
     let collision = level.as_ref().and_then(|level| level.0.clone());
     let key = environment.as_ref().zip(collision.as_ref()).zip(grid).map(|((environment, collision), grid)| (Arc::as_ptr(environment).addr(), Arc::as_ptr(collision).addr(), grid.columns));

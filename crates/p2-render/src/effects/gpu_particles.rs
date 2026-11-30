@@ -32,7 +32,7 @@ use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSy
 use bevy::shader::Shader;
 use bevy::time::Time;
 use p2_bevy_assets::to_bevy;
-use p2_host::settings::{MODERN_GORE, MODERN_GPU_PARTICLES, MODERN_PARTICLE_LIGHT, Settings, modern_on, modern_turned_off};
+use p2_host::settings::{ModernLevel, Settings, modern_on, modern_turned_off};
 
 use crate::MainPassExtraSystems;
 use crate::gpu::stage_encoder::{AfterOpaque, StageEncoder};
@@ -94,7 +94,7 @@ impl Plugin for GpuParticlesPlugin {
         app.init_resource::<Spawner>().init_resource::<PieceBirths>().add_systems(
             PostUpdate,
             (
-                (note_sources.run_if(modern_on(MODERN_GPU_PARTICLES)), (|mut spawner: ResMut<Spawner>| spawner.forget()).run_if(modern_turned_off(MODERN_GPU_PARTICLES)))
+                (note_sources.run_if(modern_on(ModernLevel::GpuParticles)), (|mut spawner: ResMut<Spawner>| spawner.forget()).run_if(modern_turned_off(ModernLevel::GpuParticles)))
                     .before(draw_particles),
                 push_from_person_hits.after(draw_particles),
                 throw_droplets.after(tag_pass_views),
@@ -185,12 +185,12 @@ fn throw_droplets(
     mut sprays: MessageWriter<LiquidSpray>,
     draws: Option<Res<ParticleDraws>>,
 ) {
-    let level = modern_level(settings.as_deref(), MODERN_GPU_PARTICLES);
+    let level = modern_level(settings.as_deref(), ModernLevel::GpuParticles);
     let any_view = level > 0 && views.iter().any(|(_, drawn_in, _)| drawn_in);
-    let lit = facts.in_play && modern_level(settings.as_deref(), MODERN_PARTICLE_LIGHT) > 0;
+    let lit = facts.in_play && modern_level(settings.as_deref(), ModernLevel::ParticleLight) > 0;
     let rooms = draws.as_deref().filter(|_| lit);
     let light_at = |parent: Entity| rooms.and_then(|draws| draws.light_of(parent)).map_or(UNLIT, |room| room.min(Vec3::splat(LIGHT_LIMIT)).extend(PUFF_SUN));
-    let gore = if modern_level(settings.as_deref(), MODERN_GORE) > 0 { Gore::Extra } else { Gore::Retail };
+    let gore = if modern_level(settings.as_deref(), ModernLevel::Gore) > 0 { Gore::Extra } else { Gore::Retail };
     let newborn = match drawn.as_deref() {
         Some(drawn) if any_view => spawner.throw(drawn, level, gore, facts.in_play.then_some(facts.origin), facts.game_step, &facts.person_hits, light_at, &mut births),
         _ => Vec::new(),

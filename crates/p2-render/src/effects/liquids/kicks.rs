@@ -10,7 +10,7 @@ use bevy::ecs::prelude::{Res, ResMut, Resource};
 use bevy::math::Vec3;
 use bevy::render::render_resource::ShaderType;
 use p2_host::frame_times::FrameTimes;
-use p2_host::settings::{MODERN_LIQUIDS, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use p2_math::Vector;
 use p2_vm::FluidType;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -469,7 +469,7 @@ pub fn body_kicks(movers: Res<LiquidMovers>, facts: Res<FrameFacts>, layer: Res<
 pub(super) fn splash_kicks(settings: Option<Res<Settings>>, facts: Res<FrameFacts>, mut layer: ResMut<LiquidLayer>, mut kicks: ResMut<Kicks>, air: Option<ResMut<AirLiquids>>, mut times: Option<ResMut<FrameTimes>>) {
     let _span = times.as_deref_mut().map(|times| times.span("liquids: splashes"));
     let probed = std::mem::take(&mut layer.probed);
-    let level = modern_level(settings.as_deref(), MODERN_LIQUIDS);
+    let level = modern_level(settings.as_deref(), ModernLevel::Liquids);
     if let Some(mut air) = air.filter(|_| level > 0 && facts.in_play) {
         kicks.splash(&probed, facts.origin, &mut air.drops, drop_cap(level));
     }

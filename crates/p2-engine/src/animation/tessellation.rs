@@ -4,7 +4,7 @@ use bevy::ecs::prelude::{Local, Res, ResMut};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::schedule::common_conditions::resource_exists_and_changed;
 use bevy::mesh::Mesh;
-use p2_host::settings::{MODERN_TESSELLATION, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use p2_render::world::level::skeletal_draw_meshes;
 
 use super::Animated;
@@ -18,7 +18,7 @@ impl Plugin for TessellationPlugin {
 }
 
 fn retessellate(settings: Res<Settings>, animated: Res<Animated>, mut meshes: ResMut<Assets<Mesh>>, mut last: Local<Option<u8>>) {
-    let level = settings.modern_level(MODERN_TESSELLATION);
+    let level = settings.modern_level(ModernLevel::Tessellation);
     if last.replace(level).is_none_or(|before| before == level) {
         return;
     }

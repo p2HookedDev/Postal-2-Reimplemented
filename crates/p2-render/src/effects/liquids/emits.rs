@@ -5,7 +5,7 @@ use bevy::ecs::prelude::{Res, ResMut};
 use bevy::math::Vec3;
 use p2_bevy_assets::to_bevy;
 use p2_host::frame_times::FrameTimes;
-use p2_host::settings::{MODERN_LIQUIDS, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use p2_math::Vector;
 use p2_vm::FluidType;
 
@@ -78,7 +78,7 @@ pub(super) fn throw_emits(
 ) {
     let _span = times.as_deref_mut().map(|times| times.span("liquids: emits"));
     let emitted = std::mem::take(&mut layer.emitted);
-    let level = modern_level(settings.as_deref(), MODERN_LIQUIDS);
+    let level = modern_level(settings.as_deref(), ModernLevel::Liquids);
     let Some(mut air) = air.filter(|_| level > 0 && facts.in_play && !emitted.is_empty()) else { return };
     let surfaces = collision.as_deref().and_then(|collision| collision.0.as_deref());
     let planes: Vec<PlaneTile> = layer.plane_tiles(facts.origin).collect();

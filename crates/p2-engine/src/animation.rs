@@ -29,7 +29,7 @@ use p2_render::world::view::{FollowActor, WarpCamera};
 use p2_render::world::world_pass::WorldCamera;
 use p2_render::world::scene::SkinJoint;
 use p2_host::frame_times::FrameTimes;
-use p2_host::settings::{MODERN_GORE, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use crate::play::{ActorPose, ChannelPose, Play, PlayWorld};
 use attachments::{follow_bones, place_attached};
 pub(crate) use attachments::{attached_transform, follow_transform};
@@ -123,7 +123,7 @@ fn publish_liquid_movers(
             near.push((at.distance_squared(eye), LiquidMover { key: key.finish(), body, at: Vector::from(to_bevy(at - facts.origin)), radius, seen, part }));
         }
     }
-    let gore = settings.is_some_and(|settings| settings.modern_level(MODERN_GORE) > 0);
+    let gore = settings.is_some_and(|settings| settings.modern_level(ModernLevel::Gore) > 0);
     for limb in play.world().filter(|_| gore).map_or(&[][..], |world| world.severed_limbs()) {
         let body = body_of(limb.actor);
         let at = Vec3::from(to_bevy(limb.at)) + facts.origin;

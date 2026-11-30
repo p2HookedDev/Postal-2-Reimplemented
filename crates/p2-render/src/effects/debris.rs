@@ -20,7 +20,7 @@ use bevy::shader::{Shader, ShaderRef};
 use bevy::time::Time;
 use bevy::transform::components::Transform;
 use p2_bevy_assets::{to_bevy, unreal_to_bevy};
-use p2_host::settings::{MODERN_GPU_PARTICLES, Settings, modern_on, modern_turned_off};
+use p2_host::settings::{ModernLevel, Settings, modern_on, modern_turned_off};
 use p2_math::Vector;
 use p2_physics::{BodyId, BodyParams, Contacts, Shape, World};
 use rustc_hash::FxHashMap;
@@ -83,7 +83,7 @@ impl Plugin for DebrisPlugin {
         app.init_resource::<PieceBirths>().insert_resource(debris).add_systems(
             PostUpdate,
             (
-                (start_pieces.run_if(modern_on(MODERN_GPU_PARTICLES)), (|mut debris: ResMut<Debris>| debris.clear()).run_if(modern_turned_off(MODERN_GPU_PARTICLES))),
+                (start_pieces.run_if(modern_on(ModernLevel::GpuParticles)), (|mut debris: ResMut<Debris>| debris.clear()).run_if(modern_turned_off(ModernLevel::GpuParticles))),
                 move_pieces,
             )
                 .chain().in_set(DebrisSystems).in_set(ParticleDrawSystems).after(GpuParticleSystems),
@@ -656,7 +656,7 @@ fn start_pieces(
     mut materials: ResMut<Assets<ExtendedMaterial<StandardMaterial, DebrisTint>>>,
     atlas: Option<Res<SunLevelAtlas>>,
 ) {
-    let setting = settings.modern_level(MODERN_GPU_PARTICLES);
+    let setting = settings.modern_level(ModernLevel::GpuParticles);
     let map = drawn.as_deref().map_or(0, |drawn| drawn.level);
     let debris = &mut *debris;
     if map != debris.map {

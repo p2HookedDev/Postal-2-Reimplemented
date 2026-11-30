@@ -30,10 +30,10 @@ use bevy::render::RenderApp;
 use bevy::shader::Shader;
 
 use crate::world::components::SceneView;
-use p2_host::settings::Settings;
+use p2_host::settings::{ModernLevel, Settings};
 
-pub(crate) fn modern_level(settings: Option<&Settings>, name: &str) -> u8 {
-    settings.map_or(0, |settings| settings.modern_level(name))
+pub(crate) fn modern_level(settings: Option<&Settings>, level: ModernLevel) -> u8 {
+    settings.map_or(0, |settings| settings.modern_level(level))
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]

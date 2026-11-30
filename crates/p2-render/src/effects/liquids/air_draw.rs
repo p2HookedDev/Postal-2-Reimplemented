@@ -23,7 +23,7 @@ use bevy::time::Time;
 use bevy::transform::TransformSystems;
 use bevy::transform::components::Transform;
 use p2_bevy_assets::to_bevy;
-use p2_host::settings::{MODERN_GPU_PARTICLES, MODERN_LIQUIDS, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use p2_host::frame_times::{FrameTimes, MeshWrite, mesh_written};
 use p2_math::Vector;
 use p2_vm::FluidType;
@@ -358,7 +358,7 @@ fn fly_liquids(
     mut times: Option<ResMut<FrameTimes>>,
 ) {
     let air_span = times.as_deref_mut().map(|times| times.span("liquids: air"));
-    let level = modern_level(inputs.settings.as_deref(), MODERN_LIQUIDS);
+    let level = modern_level(inputs.settings.as_deref(), ModernLevel::Liquids);
     let air = &mut *air;
     let Some(drawn) = inputs.drawn.as_deref().filter(|_| level > 0 && inputs.facts.in_play) else {
         air.drops.list.clear();
@@ -396,7 +396,7 @@ fn fly_liquids(
         }
     }
     drip(air, drawn, origin, seconds, cap, &hit);
-    if let Some(mut births) = births.filter(|_| modern_level(inputs.settings.as_deref(), MODERN_GPU_PARTICLES) > 0) {
+    if let Some(mut births) = births.filter(|_| modern_level(inputs.settings.as_deref(), ModernLevel::GpuParticles) > 0) {
         births.0.append(&mut chunks);
     }
     show_mesh(&mut assets, &mut commands, AirPass::Ribbon, ribbons);

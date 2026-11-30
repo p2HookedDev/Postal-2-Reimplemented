@@ -29,10 +29,7 @@ use crate::gpu::screen_pass::{
     PassPipelineId, PassUniformOffset, PassUniforms, ScreenStep, ViewBindGroups, filtered_texture_and_sampler, follow_view_pass, prepare_pass_pipelines, prepare_pass_uniforms,
     screen_pipeline,
 };
-use p2_host::settings::{
-    MODERN_CHROMATIC_ABERRATION, MODERN_GOD_RAYS, MODERN_PHOTO_CONTRAST, MODERN_PHOTO_EXPOSURE, MODERN_PHOTO_WARMTH, MODERN_SATURATION, MODERN_VIGNETTE, NEUTRAL_LEVEL,
-    Settings,
-};
+use p2_host::settings::{NEUTRAL_LEVEL, ModernLevel, Settings};
 use crate::gpu::shaders::{add_libraries, add_shaders};
 
 const FILE: &str = "tone.wesl";
@@ -105,10 +102,10 @@ fn follow_effects(
     views: Query<(Entity, &Camera, &GlobalTransform, &Projection, Option<&ToneEffects>), With<SceneView>>,
     suns: Query<(&DirectionalLight, &GlobalTransform), With<SunShadow>>,
 ) {
-    let level = |query: &str| f32::from(settings.modern_level(query));
-    let around_neutral = |query: &str| level(query) - f32::from(NEUTRAL_LEVEL);
-    let photo_around = |query: &str| if settings.photo_active() { around_neutral(query) } else { 0.0 };
-    let rays = level(MODERN_GOD_RAYS) * RAYS_PER_LEVEL;
+    let level = |query: ModernLevel| f32::from(settings.modern_level(query));
+    let around_neutral = |query: ModernLevel| level(query) - f32::from(NEUTRAL_LEVEL);
+    let photo_around = |query: ModernLevel| if settings.photo_active() { around_neutral(query) } else { 0.0 };
+    let rays = level(ModernLevel::GodRays) * RAYS_PER_LEVEL;
     let sun = suns.iter().map(|(light, place)| (light.color.to_linear(), place)).find(|(color, _)| color.red + color.green + color.blue > 0.0);
     for (entity, camera, eye, projection, shown) in &views {
         if !settings.modern_graphics() {
@@ -120,19 +117,19 @@ fn follow_effects(
             sun: Vec4::new(0.5, 0.5, 0.0, aspect),
             tint: Vec4::ONE,
             grade: Vec4::new(
-                (photo_around(MODERN_PHOTO_EXPOSURE) * EXPOSURE_STOPS_PER_LEVEL).exp2(),
-                1.0 + around_neutral(MODERN_SATURATION) * SATURATION_PER_LEVEL,
-                1.0 + photo_around(MODERN_PHOTO_CONTRAST) * CONTRAST_PER_LEVEL,
-                level(MODERN_VIGNETTE) * VIGNETTE_PER_LEVEL,
+                (photo_around(ModernLevel::PhotoExposure) * EXPOSURE_STOPS_PER_LEVEL).exp2(),
+                1.0 + around_neutral(ModernLevel::Saturation) * SATURATION_PER_LEVEL,
+                1.0 + photo_around(ModernLevel::PhotoContrast) * CONTRAST_PER_LEVEL,
+                level(ModernLevel::Vignette) * VIGNETTE_PER_LEVEL,
             ),
             lens: {
                 let panini = match projection {
-                    Projection::Perspective(perspective) => crate::world::modern_view::panini(settings.modern_level(p2_host::settings::MODERN_PANINI), perspective.fov, aspect),
+                    Projection::Perspective(perspective) => crate::world::modern_view::panini(settings.modern_level(ModernLevel::Panini), perspective.fov, aspect),
                     _ => Vec3::ZERO,
                 };
-                Vec4::new(level(MODERN_CHROMATIC_ABERRATION) * FRINGE_PER_LEVEL, panini.x, panini.y, panini.z)
+                Vec4::new(level(ModernLevel::ChromaticAberration) * FRINGE_PER_LEVEL, panini.x, panini.y, panini.z)
             },
-            balance: white_balance(photo_around(MODERN_PHOTO_WARMTH)).extend(1.0),
+            balance: white_balance(photo_around(ModernLevel::PhotoWarmth)).extend(1.0),
         };
         if rays > 0.0
             && let Some((color, place)) = sun
