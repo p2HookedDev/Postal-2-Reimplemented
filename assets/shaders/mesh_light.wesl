@@ -5,7 +5,7 @@ import bevy_pbr::{
         forward_io::{VertexOutput, FragmentOutput},
     },
 };
-import package::p2_render::projector::{cluster_ranges, decal_list, mesh_target, pool_at, pool_mirror, project, wet_color, wet_normal, NO_PROJECTORS};
+import package::p2_render::projector::{cluster_ranges, decal_list, mesh_target, no_pool, pool_at, pool_mirror, project, wet_color, wet_normal, NO_PROJECTORS};
 import package::p2_render::dynamic_light::dynamic_light;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
@@ -42,7 +42,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let darken = layers.blend.x != 0.0;
     let glass = is_modern(layers.detail.z) && sun_found(sun) && is_see_through(pbr_input.material.flags);
     pooled = pooled && !glass;
-    let pool = pool_at(pbr_input, decals, normal, select(mesh_target(in.instance_index), NO_PROJECTORS, glass), tone);
+    var pool = no_pool(normal);
+    if !darken {
+        pool = pool_at(pbr_input, decals, normal, select(mesh_target(in.instance_index), NO_PROJECTORS, glass), tone);
+    }
 @if(POOL_MIRROR)
     mirror = select(0.0, pool_mirror(pool), pooled);
     if is_modern(layers.detail.z) && sun_found(sun) {

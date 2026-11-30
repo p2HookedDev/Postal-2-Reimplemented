@@ -7,7 +7,7 @@ import bevy_pbr::{
         clustered_forward as clustering,
     },
 };
-import package::p2_render::projector::{cluster_ranges, decal_list, pool_at, pool_mirror, project, wet_color, NO_PROJECTORS, TARGET_BSP};
+import package::p2_render::projector::{cluster_ranges, decal_list, no_pool, pool_at, pool_mirror, project, wet_color, NO_PROJECTORS, TARGET_BSP};
 import package::p2_render::dynamic_light::LE_NON_INCIDENCE;
 import package::p2_render::layer_bindings::{apply_layers, base_tone, lit_color, post_lighting};
 import package::p2_render::material_layers::material_layers;
@@ -65,7 +65,10 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let darken = layers.blend.x != 0.0;
     let glass = modern && is_see_through(pbr_input.material.flags);
     let pooled = !darken && !glass;
-    let pool = pool_at(pbr_input, decals, normal, select(TARGET_BSP, NO_PROJECTORS, glass), base_tone(plain, pbr_input, color.rgb));
+    var pool = no_pool(normal);
+    if !darken {
+        pool = pool_at(pbr_input, decals, normal, select(TARGET_BSP, NO_PROJECTORS, glass), base_tone(plain, pbr_input, color.rgb));
+    }
     var surface: vec3<f32>;
     var alpha = color.a;
     if modern {
