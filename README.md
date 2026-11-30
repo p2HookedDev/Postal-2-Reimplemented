@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.5.0-blue" alt="Version 0.5.0">
+  <img src="https://img.shields.io/badge/version-0.5.1-blue" alt="Version 0.5.1">
   <img src="https://img.shields.io/badge/status-nearly%20complete-yellowgreen" alt="Status: nearly complete">
   <img src="https://img.shields.io/badge/rust-1.99.1-b7410e?logo=rust" alt="Rust 1.99.1">
   <img src="https://img.shields.io/badge/bevy-0.20-232326" alt="Bevy 0.20">
