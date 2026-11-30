@@ -19,7 +19,8 @@ use bevy::shader::Shader;
 use super::atlas::{BookRecords, PlainTilesDrawn, record_timed};
 use super::cells::PatchBox;
 use super::grid::{LAMP_TEXEL, PATCH_TEXELS, ShadowSurface, Sides};
-use super::shadow_mask::{MASK_PASS_DEF, filter_def};
+use super::shadow_mask::MASK_PASS_DEF;
+use crate::gpu::shaders::shadow_filter_def;
 use super::{LampAtlas, LampVisibility};
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
 
@@ -174,7 +175,7 @@ fn queue_pipeline(cache: &PipelineCache) -> VisibilityPipeline {
         label: Some(LABEL.into()),
         layout: vec![empty.clone(), layout.clone()],
         shader: VISIBILITY_SHADER,
-        shader_defs: vec![MASK_PASS_DEF.into(), filter_def(ShadowFilteringMethod::Hardware2x2).into()],
+        shader_defs: vec![MASK_PASS_DEF.into(), shadow_filter_def(ShadowFilteringMethod::Hardware2x2).into()],
         entry_point: Some("cache".into()),
         ..Default::default()
     });

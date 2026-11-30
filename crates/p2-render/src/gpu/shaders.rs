@@ -7,6 +7,7 @@ use bevy::render::RenderApp;
 use bevy::render::render_resource::{BlendComponent, BlendFactor, BlendOperation, RenderPipelineDescriptor};
 use bevy::render::renderer::RenderDevice;
 use bevy::render::settings::WgpuFeatures;
+use bevy::light::ShadowFilteringMethod;
 use bevy::shader::{Shader, ShaderDefVal};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
@@ -120,6 +121,14 @@ where
     add_libraries(app);
     add_shaders(app, [name]);
     app.add_plugins(MaterialPlugin::<M>::default());
+}
+
+pub(crate) fn shadow_filter_def(filter: ShadowFilteringMethod) -> &'static str {
+    match filter {
+        ShadowFilteringMethod::Hardware2x2 => "SHADOW_FILTER_METHOD_HARDWARE_2X2",
+        ShadowFilteringMethod::Gaussian => "SHADOW_FILTER_METHOD_GAUSSIAN",
+        ShadowFilteringMethod::Temporal => "SHADOW_FILTER_METHOD_TEMPORAL",
+    }
 }
 
 #[cfg(test)]

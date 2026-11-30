@@ -29,7 +29,7 @@ use p2_host::settings::{MODERN_SHADOW_FILTER, Settings};
 use super::atlas::write_rows;
 use super::{AtlasSizeSystems, MaterialAtlas, MaterialSlot, follow_atlas};
 use crate::gpu::screen_pass::modern_level;
-use crate::gpu::shaders::{add_shaders};
+use crate::gpu::shaders::{add_shaders, shadow_filter_def};
 use crate::gpu::stage_encoder::{BeforeMain, BeforeMainPasses, StageEncoder};
 use crate::shadows::sun_levels::SunLevelAtlas;
 use crate::world::world_pass::WorldCamera;
@@ -74,17 +74,9 @@ struct MaskKey {
     softness: u8,
 }
 
-pub(super) fn filter_def(filter: ShadowFilteringMethod) -> &'static str {
-    match filter {
-        ShadowFilteringMethod::Hardware2x2 => "SHADOW_FILTER_METHOD_HARDWARE_2X2",
-        ShadowFilteringMethod::Gaussian => "SHADOW_FILTER_METHOD_GAUSSIAN",
-        ShadowFilteringMethod::Temporal => "SHADOW_FILTER_METHOD_TEMPORAL",
-    }
-}
-
 impl MaskKey {
     fn for_view(filter: Option<&ShadowFilteringMethod>, contact: bool, softness: u8) -> Self {
-        Self { filter: filter_def(filter.copied().unwrap_or_default()), contact, softness }
+        Self { filter: shadow_filter_def(filter.copied().unwrap_or_default()), contact, softness }
     }
 
     fn softness_def(self) -> Option<&'static str> {

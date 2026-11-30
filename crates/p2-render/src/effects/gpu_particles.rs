@@ -46,7 +46,7 @@ use crate::effects::particle_frame::{Blast, DrawnParticles, push_from_person_hit
 use crate::effects::particle_material::PARTICLE_LEVELS;
 use crate::effects::particle_throw::{Gore, LONGEST_DROPLET_LIFE, Spawner};
 use crate::gpu::screen_pass::{PassView, ViewBindGroups, add_view_pass, follow_view_pass, modern_level, shader_bytes, tag_pass_views};
-use crate::gpu::shaders::{add_libraries, add_shaders};
+use crate::gpu::shaders::{add_libraries, add_shaders, shadow_filter_def};
 
 const FILE: &str = "gpu_particles.wesl";
 const LABEL: &str = "gpu particles";
@@ -261,10 +261,10 @@ struct DropletGroups {
     levels: ViewBindGroups<TextureViewId>,
 }
 
-fn filter_def(filter: Option<&ShadowFilteringMethod>) -> &'static str {
+fn droplet_filter(filter: Option<&ShadowFilteringMethod>) -> ShadowFilteringMethod {
     match filter.copied().unwrap_or_default() {
-        ShadowFilteringMethod::Hardware2x2 => "SHADOW_FILTER_METHOD_HARDWARE_2X2",
-        _ => "SHADOW_FILTER_METHOD_GAUSSIAN",
+        ShadowFilteringMethod::Hardware2x2 => ShadowFilteringMethod::Hardware2x2,
+        _ => ShadowFilteringMethod::Gaussian,
     }
 }
 
@@ -406,7 +406,7 @@ fn prepare_pools(
                 ..Default::default()
             }));
         }
-        let draw = pipelines.specialize(&cache, &pipeline, (view.target_format, filter_def(filter)));
+        let draw = pipelines.specialize(&cache, &pipeline, (view.target_format, shadow_filter_def(droplet_filter(filter))));
         let Some(mut pool) = pool.filter(|pool| pool.size == droplets.pool && pool.map == droplets.map) else {
             let buffer = device.create_buffer(&BufferDescriptor {
                 label: Some(LABEL),

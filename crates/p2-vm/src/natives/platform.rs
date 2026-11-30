@@ -87,7 +87,7 @@ const COMMANDS: [(&str, Form, Command); 38] = [
 ];
 
 /// The first entry that matches, in table order, and the text after its word (after the space for `Form::Args`).
-fn parse_command(command: &str) -> Option<(Command, &str)> {
+fn console_word(command: &str) -> Option<(Command, &str)> {
     let lower = command.to_ascii_lowercase();
     COMMANDS.iter().find_map(|&(word, form, parsed)| {
         let rest = lower.strip_prefix(word)?;
@@ -167,7 +167,7 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
     if let Some(answer) = vm.input_command(command) {
         return Ok((answer, true));
     }
-    let Some((parsed, rest)) = parse_command(command) else {
+    let Some((parsed, rest)) = console_word(command) else {
         if !vm.player_console_exec(command)? {
             vm.diagnostics.log.push(format!("ConsoleCommand: {command}"));
             return Ok((String::new(), false));
@@ -284,15 +284,15 @@ mod tests {
 
     #[test]
     fn console_words_match_whole_with_arguments_as_a_word_or_as_a_prefix() {
-        use super::{Command, parse_command};
-        assert_eq!(parse_command("GetPing"), Some((Command::Zero, "")));
-        assert_eq!(parse_command("getping now"), None);
-        assert_eq!(parse_command("SetRes 800x600w"), Some((Command::SetRes, "800x600w")));
-        assert_eq!(parse_command("setresx"), None);
-        assert_eq!(parse_command("Cinematics"), Some((Command::Cinematics, "")));
-        assert_eq!(parse_command("cinematicsratio 1.5"), Some((Command::CinematicsRatio, " 1.5")));
-        assert_eq!(parse_command("ToggleIMEnow"), Some((Command::Ignored, "now")));
-        assert_eq!(parse_command("set A B C"), Some((Command::Set, "A B C")));
+        use super::{Command, console_word};
+        assert_eq!(console_word("GetPing"), Some((Command::Zero, "")));
+        assert_eq!(console_word("getping now"), None);
+        assert_eq!(console_word("SetRes 800x600w"), Some((Command::SetRes, "800x600w")));
+        assert_eq!(console_word("setresx"), None);
+        assert_eq!(console_word("Cinematics"), Some((Command::Cinematics, "")));
+        assert_eq!(console_word("cinematicsratio 1.5"), Some((Command::CinematicsRatio, " 1.5")));
+        assert_eq!(console_word("ToggleIMEnow"), Some((Command::Ignored, "now")));
+        assert_eq!(console_word("set A B C"), Some((Command::Set, "A B C")));
     }
 
     #[test]
