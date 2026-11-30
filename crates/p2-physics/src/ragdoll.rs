@@ -90,7 +90,7 @@ fn stabilize(parts: &[PartParams], joints: &[JointParams]) -> Vec<(f32, p2_math:
     for joint in joints.iter().filter(|j| j.child < n && j.parent < n) {
         parent[joint.child].get_or_insert(joint.parent);
     }
-    let walks: Vec<(usize, usize, f32)> = (0..n)
+    let walks: Vec<(usize, f32)> = (0..n)
         .map(|mut i| {
             let (mut depth, mut ratio) = (0, 1.0);
             while let Some(p) = parent[i].filter(|_| depth < n) {
@@ -98,18 +98,18 @@ fn stabilize(parts: &[PartParams], joints: &[JointParams]) -> Vec<(f32, p2_math:
                 ratio *= if own.is_nan() { 1.0 } else { own.clamp(MASS_RATIO[0], MASS_RATIO[1]) };
                 (i, depth) = (p, depth + 1);
             }
-            (i, depth, ratio)
+            (i, ratio)
         })
         .collect();
     let (mut total, mut ratios) = (vec![0.0; n], vec![0.0; n]);
-    for (part, &(root, _, ratio)) in parts.iter().zip(&walks) {
+    for (part, &(root, ratio)) in parts.iter().zip(&walks) {
         total[root] += part.mass;
         ratios[root] += ratio;
     }
     let mut evened: Vec<(f32, p2_math::Vector)> = parts
         .iter()
         .zip(&walks)
-        .map(|(part, &(root, _, ratio))| {
+        .map(|(part, &(root, ratio))| {
             let mass = ratio * total[root] / ratios[root];
             let scale = mass / part.mass;
             let scale = if scale.is_finite() { scale } else { 1.0 };
@@ -228,19 +228,19 @@ impl World {
             let colliders = ragdoll.parts.iter().filter_map(|&part| self.bodies.get(part)).flat_map(|body| body.colliders().iter());
             colliders.filter_map(|&c| self.colliders.get(c)).map(Collider::compute_aabb).reduce(|a, b| a.merged(&b))
         };
-        let boxes: Vec<Option<Aabb>> = self.ragdolls.iter().enumerate().map(|(at, ragdoll)| (at == first || is_dormant(ragdoll)).then(|| part_boxes(ragdoll)).flatten()).collect();
-        let mut pile = vec![first];
+        let mut boxes: Vec<Option<Aabb>> = self.ragdolls.iter().enumerate().map(|(at, ragdoll)| (at == first || is_dormant(ragdoll)).then(|| part_boxes(ragdoll)).flatten()).collect();
+        let mut pile = vec![(first, boxes[first].take())];
         let mut next = 0;
-        while let Some(&at) = pile.get(next) {
+        while let Some(&(_, aabb)) = pile.get(next) {
             next += 1;
-            let Some(reach) = boxes[at].map(|aabb| aabb.loosened(PILE_REACH)) else { continue };
-            for (other, ragdoll) in self.ragdolls.iter().enumerate() {
-                if !pile.contains(&other) && is_dormant(ragdoll) && boxes[other].is_some_and(|aabb| aabb.intersects(&reach)) {
-                    pile.push(other);
+            let Some(reach) = aabb.map(|aabb| aabb.loosened(PILE_REACH)) else { continue };
+            for (other, slot) in boxes.iter_mut().enumerate() {
+                if slot.is_some_and(|aabb| aabb.intersects(&reach)) {
+                    pile.push((other, slot.take()));
                 }
             }
         }
-        pile.into_iter().flat_map(|ragdoll| &self.ragdolls[ragdoll].parts).copied().filter(|part| self.dormant.contains(part)).collect()
+        pile.into_iter().flat_map(|(ragdoll, _)| &self.ragdolls[ragdoll].parts).copied().filter(|part| self.dormant.contains(part)).collect()
     }
 
     fn ragdoll_body(&mut self, part: &PartParams, mass: f32, inertia: p2_math::Vector, params: &RagdollParams, activation: RigidBodyActivation) -> BodyId {
@@ -273,9 +273,8 @@ impl World {
         let frame = |anchor: p2_math::Vector, [primary, orthogonal]: [p2_math::Vector; 2]| {
             Pose::from_parts(to_rapier(anchor), axes_rotation(to_rapier(primary), to_rapier(orthogonal)))
         };
-        let build = |axes: JointAxesMask| {
-            GenericJointBuilder::new(axes).local_frame1(frame(joint.parent_anchor, joint.parent_axes)).local_frame2(frame(joint.child_anchor, joint.child_axes)).contacts_enabled(false)
-        };
+        let (parent_frame, child_frame) = (frame(joint.parent_anchor, joint.parent_axes), frame(joint.child_anchor, joint.child_axes));
+        let build = |axes: JointAxesMask| GenericJointBuilder::new(axes).local_frame1(parent_frame).local_frame2(child_frame).contacts_enabled(false);
         let locked = match joint.limit {
             JointLimit::Hinge(_) => JointAxesMask::LIN_AXES | JointAxesMask::ANG_Y | JointAxesMask::ANG_Z,
             JointLimit::Cone { .. } => JointAxesMask::LIN_AXES,
@@ -284,9 +283,7 @@ impl World {
         if let JointLimit::Cone { swing: Some(half_angles), .. } = joint.limit
             && half_angles.iter().all(|&a| a > 0.0)
         {
-            let parent_frame = frame(joint.parent_anchor, joint.parent_axes).rotation;
-            let child_frame = frame(joint.child_anchor, joint.child_axes).rotation;
-            self.cones.push(Cone { parent: parent.0, child: child.0, parent_frame, child_frame, half_angles });
+            self.cones.push(Cone { parent: parent.0, child: child.0, parent_frame: parent_frame.rotation, child_frame: child_frame.rotation, half_angles });
         }
         let limits = match joint.limit {
             JointLimit::Hinge(None) | JointLimit::Cone { swing: None, twist: None } => None,

@@ -17,34 +17,24 @@ impl FluidSurface {
         let (reach, scale) = if radius >= wide {
             (radius, strength)
         } else {
-            let total = self.pling_weight_total(position, wide);
+            let total = self.pling_cells(position, wide).fold(0.0, |total, (x, y)| total + self.pling_weight(x, y, position, wide));
             if total <= 0.0 {
                 return;
             }
             (wide, strength / total)
         };
-        let (x0, y0) = self.nearest_index(position.x - reach, position.y - reach);
-        let (x1, y1) = self.nearest_index(position.x + reach, position.y + reach);
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let weight = self.pling_weight(x, y, position, reach);
-                if weight > 0.0 {
-                    self.pling_vertex(x, y, weight * scale);
-                }
+        for (x, y) in self.pling_cells(position, reach) {
+            let weight = self.pling_weight(x, y, position, reach);
+            if weight > 0.0 {
+                self.pling_vertex(x, y, weight * scale);
             }
         }
     }
 
-    fn pling_weight_total(&self, position: Vector, reach: f32) -> f32 {
+    fn pling_cells(&self, position: Vector, reach: f32) -> impl Iterator<Item = (i32, i32)> + use<> {
         let (x0, y0) = self.nearest_index(position.x - reach, position.y - reach);
         let (x1, y1) = self.nearest_index(position.x + reach, position.y + reach);
-        let mut total = 0.0;
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                total += self.pling_weight(x, y, position, reach);
-            }
-        }
-        total
+        (y0..=y1).flat_map(move |y| (x0..=x1).map(move |x| (x, y)))
     }
 
     fn pling_weight(&self, x: i32, y: i32, position: Vector, reach: f32) -> f32 {

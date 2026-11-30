@@ -127,8 +127,8 @@ impl ParticleEmitter {
         lows.clear();
         lows.push(location);
         let mut noise = Vector::ZERO;
+        let keys = beam.use_low_scale.then_some(beam.low_scales.as_slice());
         for i in 1..low {
-            let keys = beam.use_low_scale.then_some(beam.low_scales.as_slice());
             // With the low scale on, retail draws from the high frequency range; we keep that.
             noise = point_noise(noise, &beam.low_noise, keys, scale_fraction(i, low, beam.low_scale_repeats), &beam.high_noise, rng);
             lows.push((location + (end * (i as f32 * low_step))) + noise);
@@ -142,8 +142,8 @@ impl ParticleEmitter {
         let step = 1.0 / (high - 1) as f32;
         let (mut along, mut segment) = (step, 0usize);
         let mut noise = Vector::ZERO;
+        let keys = beam.use_high_scale.then_some(beam.high_scales.as_slice());
         for (i, point) in points.iter_mut().enumerate().skip(1) {
-            let keys = beam.use_high_scale.then_some(beam.high_scales.as_slice());
             noise = point_noise(noise, &beam.high_noise, keys, scale_fraction(i, high, beam.high_scale_repeats), &beam.high_noise, rng);
             let t = (low - 1) as f32 * along;
             let (from, to) = (lows[segment.min(low - 1)], lows[(segment + 1).min(low - 1)]);

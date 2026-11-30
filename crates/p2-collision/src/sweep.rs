@@ -6,7 +6,8 @@ use crate::{Hit, MeshCollision};
 
 const UNITS: [Vector; 3] = [Vector::new(1.0, 0.0, 0.0), Vector::new(0.0, 1.0, 0.0), Vector::new(0.0, 0.0, 1.0)];
 
-fn triangle_axes(edges: [Vector; 3]) -> [Vector; 13] {
+fn triangle_axes([a, b, c]: [Vector; 3]) -> [Vector; 13] {
+    let edges = [b - a, c - b, a - c];
     let mut axes = [Vector::ZERO; 13];
     axes[..3].copy_from_slice(&UNITS);
     axes[3] = edges[0].cross(edges[1]);
@@ -20,10 +21,9 @@ fn triangle_axes(edges: [Vector; 3]) -> [Vector; 13] {
 
 fn box_triangle(start: Vector, delta: Vector, extent: Vector, tri: [[f32; 3]; 3]) -> Option<(f32, Vector)> {
     let [a, b, c] = tri.map(Vector::from);
-    let edges = [b - a, c - b, a - c];
     let (mut enter, mut exit) = (f32::NEG_INFINITY, f32::INFINITY);
     let mut normal = Vector::ZERO;
-    for axis in triangle_axes(edges) {
+    for axis in triangle_axes([a, b, c]) {
         let length_squared = axis.size_squared();
         if length_squared < 1e-12 {
             continue;
@@ -54,8 +54,7 @@ fn box_triangle(start: Vector, delta: Vector, extent: Vector, tri: [[f32; 3]; 3]
 
 pub fn box_overlaps_triangle(center: Vector, extent: Vector, tri: [[f32; 3]; 3]) -> bool {
     let tri = tri.map(Vector::from);
-    let edges = [tri[1] - tri[0], tri[2] - tri[1], tri[0] - tri[2]];
-    triangle_axes(edges).into_iter().all(|axis| {
+    triangle_axes(tri).into_iter().all(|axis| {
         let projected = tri.map(|p| axis.dot(p - center));
         let reach = extent.x * axis.x.abs() + extent.y * axis.y.abs() + extent.z * axis.z.abs();
         let low = projected.iter().copied().fold(f32::INFINITY, f32::min);

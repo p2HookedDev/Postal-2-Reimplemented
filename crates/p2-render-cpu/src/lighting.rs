@@ -484,20 +484,6 @@ pub fn hardware_ambient(ambient: [f32; 3]) -> [f32; 3] {
     ambient.map(|c| (c * 255.0).floor().clamp(0.0, 255.0) * 0.5)
 }
 
-/// Without a fitting instance the emissive part is black; the colour stream as diffuse is (unverified).
-pub fn static_mesh_colors(
-    mesh: &StaticMesh,
-    instance: Option<&StaticMeshInstance>,
-    lights: &[Option<MeshLight>],
-    placement: &MeshPlacement,
-    level_brightness: f32,
-    ambient: [f32; 3],
-    hardware: &[HardwareLight],
-) -> Vec<[u8; 4]> {
-    let ambient = hardware_ambient(ambient);
-    static_mesh_light(mesh, instance, lights, placement, level_brightness, hardware).iter().map(|vertex| vertex.with_ambient(ambient)).collect()
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VertexLight {
     pub rest: [f32; 3],
@@ -512,6 +498,7 @@ impl VertexLight {
     }
 }
 
+/// Without a fitting instance the emissive part is black; the colour stream as diffuse is (unverified).
 pub fn static_mesh_light(
     mesh: &StaticMesh,
     instance: Option<&StaticMeshInstance>,
@@ -550,6 +537,19 @@ pub fn static_mesh_light(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn static_mesh_colors(
+        mesh: &StaticMesh,
+        instance: Option<&StaticMeshInstance>,
+        lights: &[Option<MeshLight>],
+        placement: &MeshPlacement,
+        level_brightness: f32,
+        ambient: [f32; 3],
+        hardware: &[HardwareLight],
+    ) -> Vec<[u8; 4]> {
+        let ambient = hardware_ambient(ambient);
+        static_mesh_light(mesh, instance, lights, placement, level_brightness, hardware).iter().map(|vertex| vertex.with_ambient(ambient)).collect()
+    }
 
     #[test]
     fn hsv_white_and_red() {

@@ -91,11 +91,8 @@ impl AntiportalActor {
         Some(Self { faces, centre, zones: zones(min, max), min, max })
     }
 
-    fn occluder(&self, eye: Vector, planes: &mut Vec<Plane>) -> bool {
+    fn occluder(&self, eye: Vector, planes: &mut Vec<Plane>) {
         let front = |face: &Face| plane_dot(&face.plane, eye) > 0.0;
-        if !self.faces.iter().any(front) {
-            return false;
-        }
         planes.extend(self.faces.iter().filter(|face| front(face)).map(|face| face.plane.flipped()));
         for face in self.faces.iter().filter(|face| front(face)) {
             for (i, (&a, neighbours)) in face.vertices.iter().zip(&face.neighbours).enumerate() {
@@ -108,7 +105,6 @@ impl AntiportalActor {
                 }
             }
         }
-        true
     }
 }
 
@@ -206,8 +202,8 @@ impl ZonePortals {
         queue.push_back((zone, 0));
         let mut opened = 1;
         while let Some((zone, i)) = queue.pop_front() {
-            let members = &self.members[usize::from(zone)];
             let here = usize::from(zone);
+            let (members, volume) = (&self.members[here], volumes[here][i].clone());
             for &index in &members.antiportals {
                 if antiportals_used[index] {
                     continue;
@@ -217,7 +213,7 @@ impl ZonePortals {
                 if near != zone || side.abs() < IN_PORTAL || (side < 0.0 && !anti.two_sided) {
                     continue;
                 }
-                if !touches(&planes[volumes[here][i].clone()], anti.min, anti.max) {
+                if !touches(&planes[volume.clone()], anti.min, anti.max) {
                     continue;
                 }
                 let start = planes.len();
@@ -230,12 +226,13 @@ impl ZonePortals {
             }
             for &index in &members.actors {
                 let actor = &self.actors[index];
-                if actors_used[index] || !touches(&planes[volumes[here][i].clone()], actor.min, actor.max) {
+                if actors_used[index] || !touches(&planes[volume.clone()], actor.min, actor.max) {
                     continue;
                 }
                 actors_used[index] = true;
                 let start = planes.len();
-                if actor.occluder(eye, planes) {
+                actor.occluder(eye, planes);
+                if planes.len() > start {
                     for &z in &actor.zones {
                         occluders[usize::from(z)].push(start..planes.len());
                     }
@@ -254,15 +251,14 @@ impl ZonePortals {
                 if hidden {
                     continue;
                 }
-                let volume = volumes[here][i].clone();
                 let seen_whole = side.abs() >= IN_PORTAL
                     && portal.polygon.iter().all(|&p| planes[volume.clone()].iter().all(|plane| plane_dot(plane, p) >= 0.0));
                 let start = planes.len();
                 let opens = if side.abs() < IN_PORTAL {
-                    planes.extend_from_within(volume);
+                    planes.extend_from_within(volume.clone());
                     true
                 } else {
-                    let clipped = clip(&portal.polygon, &planes[volume]);
+                    let clipped = clip(&portal.polygon, &planes[volume.clone()]);
                     through(eye, &clipped, &portal.plane, side, planes)
                 };
                 if !opens {

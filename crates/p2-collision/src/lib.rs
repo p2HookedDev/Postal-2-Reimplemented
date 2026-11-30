@@ -26,7 +26,7 @@ pub struct Hit {
 fn walk(model: &Model, point: Vector) -> impl Iterator<Item = (&BspNode, bool)> {
     let first = model.nodes.first().map(|n| (n, dot_plane(n.plane, point) >= 0.0));
     std::iter::successors(first, move |&(n, front)| {
-        let next = model.nodes.get(child(n, front)?)?;
+        let next = model.nodes.get(child(n, PlaneSide::of(front))?)?;
         Some((next, dot_plane(next.plane, point) >= 0.0))
     })
     .take(model.nodes.len())
@@ -60,11 +60,11 @@ pub fn box_leaves(model: &Model, min: Vector, max: Vector) -> Vec<usize> {
         visits += 1;
         let Some(n) = model.nodes.get(i) else { continue };
         let (dist, reach) = (dot_plane(n.plane, center), (0..3).map(|k| n.plane[k].abs() * extent[k]).sum::<f32>());
-        for (front, touches) in [(false, dist - reach < 0.0), (true, dist + reach >= 0.0)] {
-            match (touches, child(n, front)) {
+        for (side, touches) in [(PlaneSide::Back, dist - reach < 0.0), (PlaneSide::Front, dist + reach >= 0.0)] {
+            match (touches, child(n, side)) {
                 (false, _) => {}
                 (true, Some(child)) => stack.push(child),
-                (true, None) => leaves.extend(usize::try_from(n.leaves[usize::from(front)]).ok().filter(|&leaf| leaf < model.leaves.len())),
+                (true, None) => leaves.extend(usize::try_from(n.leaves[side as usize]).ok().filter(|&leaf| leaf < model.leaves.len())),
             }
         }
     }
@@ -89,13 +89,31 @@ pub fn line_check_node(model: &Model, start: Vector, end: Vector) -> Option<(Hit
     Some((Hit { time, location: start.lerp(end, time), normal: entry.normal }, entry.node))
 }
 
-fn child_outside(node: &BspNode, front: bool, outside: bool) -> bool {
-    let csg = node.num_vertices != 0 && node.node_flags & NOT_CSG == 0;
-    if front { outside || csg } else { outside && !csg }
+#[derive(Clone, Copy)]
+enum PlaneSide {
+    Back,
+    Front,
 }
 
-fn child(node: &BspNode, front: bool) -> Option<usize> {
-    if front { node.front } else { node.back }
+impl PlaneSide {
+    fn of(front: bool) -> Self {
+        if front { Self::Front } else { Self::Back }
+    }
+}
+
+fn child_outside(node: &BspNode, side: PlaneSide, outside: bool) -> bool {
+    let csg = node.num_vertices != 0 && node.node_flags & NOT_CSG == 0;
+    match side {
+        PlaneSide::Front => outside || csg,
+        PlaneSide::Back => outside && !csg,
+    }
+}
+
+fn child(node: &BspNode, side: PlaneSide) -> Option<usize> {
+    match side {
+        PlaneSide::Front => node.front,
+        PlaneSide::Back => node.back,
+    }
 }
 
 fn dot_plane(plane: [f32; 4], p: Vector) -> f32 {
@@ -118,25 +136,25 @@ struct Entry {
 fn check(model: &Model, index: usize, outside: bool, a: LinePoint, b: LinePoint, entry: Entry, depth: usize) -> Option<(f32, Entry)> {
     let node = model.nodes.get(index).filter(|_| depth > 0)?;
     let (da, db) = (dot_plane(node.plane, a.at), dot_plane(node.plane, b.at));
-    let descend = |front: bool, a: LinePoint, b: LinePoint, entry: Entry| {
-        let outside = child_outside(node, front, outside);
-        match child(node, front) {
+    let descend = |side: PlaneSide, a: LinePoint, b: LinePoint, entry: Entry| {
+        let outside = child_outside(node, side, outside);
+        match child(node, side) {
             Some(next) => check(model, next, outside, a, b, entry, depth - 1),
             None => (!outside).then_some((a.time, entry)),
         }
     };
     if da >= 0.0 && db >= 0.0 {
-        return descend(true, a, b, entry);
+        return descend(PlaneSide::Front, a, b, entry);
     }
     if da < 0.0 && db < 0.0 {
-        return descend(false, a, b, entry);
+        return descend(PlaneSide::Back, a, b, entry);
     }
     let t = da / (da - db);
     let mid = LinePoint { at: a.at.lerp(b.at, t), time: a.time + (b.time - a.time) * t };
     let near_front = da >= 0.0;
     let [x, y, z, _] = node.plane;
     let crossing = Entry { normal: if near_front { Vector::new(x, y, z) } else { Vector::new(-x, -y, -z) }, node: Some(index) };
-    descend(near_front, a, mid, entry).or_else(|| descend(!near_front, mid, b, crossing))
+    descend(PlaneSide::of(near_front), a, mid, entry).or_else(|| descend(PlaneSide::of(!near_front), mid, b, crossing))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

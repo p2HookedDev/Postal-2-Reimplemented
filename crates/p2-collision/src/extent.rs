@@ -2,7 +2,7 @@ use p2_assets::{BspNode, Model};
 
 use p2_math::Vector;
 
-use crate::{Hit, MAX_TREE_DEPTH, child, child_outside, dot_plane, line_check};
+use crate::{Hit, MAX_TREE_DEPTH, PlaneSide, child, child_outside, dot_plane, line_check};
 
 const MAX_HULL_PLANES: usize = 64;
 const HULL_FLIPPED: i32 = 0x4000_0000;
@@ -47,9 +47,9 @@ pub fn point_solid(model: &Model, point: Vector) -> bool {
     let mut node = Some(0);
     for _ in 0..model.nodes.len() {
         let Some(n) = node.and_then(|index| model.nodes.get(index)) else { break };
-        let front = dot_plane(n.plane, point) > 0.0;
-        outside = child_outside(n, front, outside);
-        node = child(n, front);
+        let side = PlaneSide::of(dot_plane(n.plane, point) > 0.0);
+        outside = child_outside(n, side, outside);
+        node = child(n, side);
     }
     !outside
 }
@@ -81,15 +81,16 @@ impl Sweep<'_> {
             let front = ds >= -r || de >= -r;
             let near_front = ds >= de;
             let (near, far) = if near_front { (front, back) } else { (back, front) };
+            let (near_side, far_side) = (PlaneSide::of(near_front), PlaneSide::of(!near_front));
             if near {
-                self.node(index, child(n, near_front), child_outside(n, near_front, outside), depth - 1);
+                self.node(index, child(n, near_side), child_outside(n, near_side, outside), depth - 1);
             }
             if !far {
                 return;
             }
             parent = index;
-            node = child(n, !near_front);
-            outside = child_outside(n, !near_front, outside);
+            node = child(n, far_side);
+            outside = child_outside(n, far_side, outside);
         }
         if outside {
             return;
@@ -160,11 +161,11 @@ impl Overlap<'_> {
             let r = radius(n.plane, self.walk);
             let d = dot_plane(n.plane, self.point);
             if d > -r {
-                free &= self.node(index, n.front, child_outside(n, true, outside), depth - 1);
+                free &= self.node(index, n.front, child_outside(n, PlaneSide::Front, outside), depth - 1);
             }
             parent = index;
             node = n.back;
-            outside = child_outside(n, false, outside);
+            outside = child_outside(n, PlaneSide::Back, outside);
             if d > r {
                 return free;
             }
@@ -174,7 +175,7 @@ impl Overlap<'_> {
         }
         let hulls = self.hulls;
         let blocked = hulls.planes(parent).is_some_and(|planes| planes.iter().all(|&plane| self.plane(plane)));
-        if blocked { false } else { free }
+        free && !blocked
     }
 
     fn plane(&mut self, plane: Plane) -> bool {

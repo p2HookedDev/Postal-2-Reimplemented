@@ -122,10 +122,9 @@ impl ParticleEmitter {
                 dead += 1;
                 continue;
             }
-            let mut moving = !p.stopped || relative;
+            let moving = !p.fresh && (!p.stopped || relative);
             if p.fresh {
                 p.fresh = false;
-                moving = false;
             } else {
                 p.time += dt;
             }
@@ -183,8 +182,8 @@ impl ParticleEmitter {
     }
 
     fn survives_hit(&mut self, index: usize, hit: CollisionHit, dt: f32, hits: &mut Vec<(CollisionHit, f32, usize)>, context: SpawnContext) -> bool {
+        let on_surface = hit.location + hit.normal * SURFACE_OFFSET;
         if self.props.spawn_from_other_emitter.is_some() && dt != 0.0 {
-            let on_surface = hit.location + hit.normal * SURFACE_OFFSET;
             let count = usize::try_from(self.props.spawn_amount).unwrap_or(0);
             hits.push((CollisionHit { location: on_surface, normal: hit.normal }, dt, count));
         }
@@ -204,7 +203,7 @@ impl ParticleEmitter {
                 p.spins_per_second *= self.props.rotation_damping_factor_range.rand(&mut *context.rng);
             }
             p.hit_count += 1;
-            p.location = hit.location + hit.normal * SURFACE_OFFSET;
+            p.location = on_surface;
             p.old_location = p.location;
         }
         true

@@ -46,8 +46,7 @@ impl World {
         if steps == 0 {
             return;
         }
-        let step = STEP;
-        self.parameters.dt = step;
+        self.parameters.dt = STEP;
         let moves: Vec<(RigidBodyHandle, Pose, Pose)> = self.moving.drain().filter_map(|(handle, to)| Some((handle, *self.bodies.get(handle)?.position(), to))).collect();
         self.wake_near_movers(&moves);
         for substep in 1..=steps {
@@ -75,7 +74,7 @@ impl World {
                 &self.hooks,
                 &self.hooks,
             );
-            self.hold_cones(step);
+            self.hold_cones(STEP);
             self.settle_ragdolls();
             let mut started = std::mem::take(&mut self.started);
             if let Ok(mut events) = self.hooks.started.lock() {
@@ -83,9 +82,9 @@ impl World {
             }
             for s in started.drain(..) {
                 let bodies = s.colliders.map(|c| self.colliders.get(c).and_then(Collider::parent));
+                let hard = (s.velocities[0] - s.velocities[1]).length() > ragdoll::SLEEP_SPEED;
                 for (this, other) in [(0, 1), (1, 0)] {
                     let awake = bodies[other].and_then(|h| self.bodies.get(h)).is_some_and(|b| b.is_dynamic() && !b.is_sleeping());
-                    let hard = (s.velocities[0] - s.velocities[1]).length() > ragdoll::SLEEP_SPEED;
                     if let Some(this) = bodies[this].filter(|h| awake && self.dormant.contains(h) && (hard || !self.is_ragdoll_part(*h))) {
                         self.wake(BodyId(this));
                     }

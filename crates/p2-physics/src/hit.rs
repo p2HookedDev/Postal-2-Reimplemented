@@ -58,7 +58,7 @@ impl World {
             return;
         }
         let j = to_rapier(hit.impulse);
-        let size = hit.throw.map_or(0.0, |t| hit_size(hit, &t));
+        let size = hit.throw.map_or(0.0, |t| (t.per_damage * hit.damage).max(0.0));
         let stock = hit.throw.is_none() || j.length() > size * total;
         let whole = match hit.throw {
             Some(throw) if !stock => self.throw_velocity(&parts, hit, &throw, size),
@@ -135,10 +135,6 @@ impl World {
         let nearest = (0..parts.len()).min_by(|&a, &b| distance(&parts[a]).total_cmp(&distance(&parts[b])))?;
         Some((nearest, parts[nearest].center))
     }
-}
-
-fn hit_size(hit: &Hit, throw: &Throw) -> f32 {
-    (throw.per_damage * hit.damage).max(0.0)
 }
 
 #[cfg(test)]
