@@ -2,19 +2,104 @@ use crate::native_id::Native;
 use crate::{Error, HostCommand, LoaderRef, ObjectId, Prop, Value, Vm};
 use super::{bool_arg, int_arg, milliseconds_since_2000, str_arg};
 
-const SET_RES: &str = "setres ";
-const CINEMATICS: &str = "cinematics";
-const CINEMATICS_RATIO: &str = "cinematicsratio";
-const SET_MOUSE: &str = "setmouse ";
-const GET_FILE_TIME_STR: &str = "getfiletimestr ";
 const FIRST_RUN: &str = "FirstRun";
-const NET_SPEED: &str = "netspeed ";
-const SHOW_MOUSE: &str = "showmouse";
-const SAVE_GAME: &str = "savegame ";
-const CHECK_SAVE_GAME: &str = "checksavegame ";
-const IS_KEY_BIND: &str = "iskeybind ";
-const SET: &str = "set ";
-const GET: &str = "get ";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Command {
+    Zero,
+    CurrentRes,
+    Fullscreen,
+    ColorDepth,
+    DisplayCount,
+    Ignored,
+    ToggleFullscreen,
+    FullscreenWindowed,
+    SetRes,
+    ViewportSetting,
+    Cinematics,
+    CinematicsRatio,
+    SetMouse,
+    SupportedResolution,
+    FileTime,
+    ResetFirstRun,
+    NetSpeed,
+    Disconnect,
+    ShowMouse,
+    HideMouse,
+    Shot,
+    Quit,
+    Open,
+    SaveGame,
+    CheckSaveGame,
+    GmTime,
+    IsKeyBind,
+    Set,
+    Get,
+}
+
+#[derive(Clone, Copy)]
+enum Form {
+    Whole,
+    Args,
+    Word,
+    Prefix,
+}
+
+const COMMANDS: [(&str, Form, Command); 38] = [
+    ("getping", Form::Whole, Command::Zero),
+    ("getcurrentdisplaynumber", Form::Whole, Command::Zero),
+    ("getrenderdeviceogl", Form::Whole, Command::Zero),
+    ("getcurrentres", Form::Whole, Command::CurrentRes),
+    ("getfullscreen", Form::Whole, Command::Fullscreen),
+    ("getcurrentcolordepth", Form::Whole, Command::ColorDepth),
+    ("getdisplaycount", Form::Whole, Command::DisplayCount),
+    ("flush", Form::Whole, Command::Ignored),
+    ("togglefullscreen", Form::Whole, Command::ToggleFullscreen),
+    ("setfullscreenwindowed", Form::Whole, Command::FullscreenWindowed),
+    ("setres", Form::Args, Command::SetRes),
+    ("setrenderdeviceogl", Form::Args, Command::Ignored),
+    ("brightness", Form::Args, Command::ViewportSetting),
+    ("contrast", Form::Args, Command::ViewportSetting),
+    ("gamma", Form::Args, Command::ViewportSetting),
+    ("cinematics", Form::Word, Command::Cinematics),
+    ("cinematicsratio", Form::Word, Command::CinematicsRatio),
+    ("setmouse", Form::Args, Command::SetMouse),
+    ("getsupportedresolution", Form::Prefix, Command::SupportedResolution),
+    ("getfiletimestr", Form::Args, Command::FileTime),
+    ("menucancel", Form::Whole, Command::Ignored),
+    ("toggleime", Form::Prefix, Command::Ignored),
+    ("resetfirstrun", Form::Whole, Command::ResetFirstRun),
+    ("netspeed", Form::Args, Command::NetSpeed),
+    ("disconnect", Form::Whole, Command::Disconnect),
+    ("showmouse", Form::Whole, Command::ShowMouse),
+    ("hidemouse", Form::Whole, Command::HideMouse),
+    ("shot", Form::Whole, Command::Shot),
+    ("exit", Form::Whole, Command::Quit),
+    ("quit", Form::Whole, Command::Quit),
+    ("open", Form::Args, Command::Open),
+    ("start", Form::Args, Command::Open),
+    ("savegame", Form::Args, Command::SaveGame),
+    ("checksavegame", Form::Args, Command::CheckSaveGame),
+    ("getgmtime", Form::Whole, Command::GmTime),
+    ("iskeybind", Form::Args, Command::IsKeyBind),
+    ("set", Form::Args, Command::Set),
+    ("get", Form::Args, Command::Get),
+];
+
+/// The first entry that matches, in table order, and the text after its word (after the space for `Form::Args`).
+fn parse_command(command: &str) -> Option<(Command, &str)> {
+    let lower = command.to_ascii_lowercase();
+    COMMANDS.iter().find_map(|&(word, form, parsed)| {
+        let rest = lower.strip_prefix(word)?;
+        let matched = match form {
+            Form::Whole => rest.is_empty(),
+            Form::Args => rest.starts_with(' '),
+            Form::Word => rest.is_empty() || rest.starts_with(' '),
+            Form::Prefix => true,
+        };
+        matched.then(|| (parsed, &command[word.len() + usize::from(matches!(form, Form::Args))..]))
+    })
+}
 
 const SOCIAL_URLS: [&str; 3] = ["https://www.facebook.com/rwsstudiosllc", "https://twitter.com/RWSstudios", "http://www.runningwithscissors.com/"];
 
@@ -82,114 +167,111 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
     if let Some(answer) = vm.input_command(command) {
         return Ok((answer, true));
     }
-    let answer = match command.to_ascii_lowercase().as_str() {
-        "getping" | "getcurrentdisplaynumber" | "getrenderdeviceogl" => "0".to_owned(),
-        "getcurrentres" => {
+    let Some((parsed, rest)) = parse_command(command) else {
+        if !vm.player_console_exec(command)? {
+            vm.diagnostics.log.push(format!("ConsoleCommand: {command}"));
+            return Ok((String::new(), false));
+        }
+        return Ok((String::new(), true));
+    };
+    let answer = match parsed {
+        Command::Zero => "0".to_owned(),
+        Command::CurrentRes => {
             let size = |property, default| match vm.media.canvas.object.and_then(|canvas| vm.store.get(canvas, property)) {
                 Some(Value::Int(size)) if size > 0 => size,
                 _ => default,
             };
             format!("{}x{}", size(Prop::SizeX, 1024), size(Prop::SizeY, 768))
         }
-        "getfullscreen" => (if vm.is_fullscreen() { "True" } else { "False" }).to_owned(),
-        "getcurrentcolordepth" => "32".to_owned(),
-        "getdisplaycount" => "1".to_owned(),
-        "flush" => String::new(),
-        "togglefullscreen" => {
+        Command::Fullscreen => (if vm.is_fullscreen() { "True" } else { "False" }).to_owned(),
+        Command::ColorDepth => "32".to_owned(),
+        Command::DisplayCount => "1".to_owned(),
+        Command::Ignored => String::new(),
+        Command::ToggleFullscreen => {
             let fullscreen = !vm.is_fullscreen();
             vm.request_window(None, fullscreen);
             String::new()
         }
-        "setfullscreenwindowed" => {
+        Command::FullscreenWindowed => {
             let fullscreen = vm.is_fullscreen();
             vm.request_window(None, fullscreen);
             String::new()
         }
-        lower if lower.starts_with(SET_RES) => {
-            vm.set_res(&command[SET_RES.len()..]);
+        Command::SetRes => {
+            vm.set_res(rest);
             String::new()
         }
-        lower if lower.starts_with("setrenderdeviceogl ") => String::new(),
-        lower if ["brightness ", "contrast ", "gamma "].iter().any(|p| lower.starts_with(p)) => {
+        Command::ViewportSetting => {
             let (name, value) = command.split_once(' ').unwrap_or_default();
             vm.set_command(&format!("{} {name} {value}", crate::VIEWPORT_MANAGER));
             String::new()
         }
-        lower if lower.split(' ').next() == Some(CINEMATICS) => {
-            let arg = lower[CINEMATICS.len()..].trim();
+        Command::Cinematics => {
+            let arg = rest.trim();
             let on = &mut vm.host.client.cinematics;
             *on = if arg.is_empty() { !*on } else { arg.parse::<f64>().map_or(0, |v| v as i32) != 0 };
             String::new()
         }
-        lower if lower.split(' ').next() == Some(CINEMATICS_RATIO) => {
-            vm.host.client.cinematics_ratio = Some(lower[CINEMATICS_RATIO.len()..].trim().parse().unwrap_or(0.0));
+        Command::CinematicsRatio => {
+            vm.host.client.cinematics_ratio = Some(rest.trim().parse().unwrap_or(0.0));
             String::new()
         }
-        lower if lower.starts_with(SET_MOUSE) => {
-            let mut numbers = lower[SET_MOUSE.len()..].split_whitespace().map(|n| n.parse().unwrap_or(0));
+        Command::SetMouse => {
+            let mut numbers = rest.split_whitespace().map(|n| n.parse().unwrap_or(0));
             vm.host.commands.push(HostCommand::SetMouse([numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)]));
             String::new()
         }
-        lower if lower.starts_with("getsupportedresolution") => vm.supported_resolution(lower),
-        lower if lower.starts_with(GET_FILE_TIME_STR) => vm.file_time_text(command[GET_FILE_TIME_STR.len()..].trim()),
-        "menucancel" => String::new(),
-        lower if lower.starts_with("toggleime") => String::new(),
-        "resetfirstrun" => {
+        Command::SupportedResolution => vm.supported_resolution(&command.to_ascii_lowercase()),
+        Command::FileTime => vm.file_time_text(rest.trim()),
+        Command::ResetFirstRun => {
             vm.save_setting(FIRST_RUN, FIRST_RUN, "0");
             String::new()
         }
-        lower if lower.starts_with(NET_SPEED) => {
-            let speed: i32 = lower[NET_SPEED.len()..].trim().parse().unwrap_or(0);
+        Command::NetSpeed => {
+            let speed: i32 = rest.trim().parse().unwrap_or(0);
             vm.set_command(&format!("Engine.Player ConfiguredInternetSpeed {speed}"));
             String::new()
         }
-        "disconnect" => {
+        Command::Disconnect => {
             vm.host.commands.push(HostCommand::Travel("Entry".to_owned()));
             String::new()
         }
-        SHOW_MOUSE | "hidemouse" => {
+        Command::ShowMouse | Command::HideMouse => {
             if let Some(viewport) = vm.viewport() {
-                vm.store.set(viewport, Prop::bShowWindowsMouse, Value::Bool(command.eq_ignore_ascii_case(SHOW_MOUSE)));
+                vm.store.set(viewport, Prop::bShowWindowsMouse, Value::Bool(parsed == Command::ShowMouse));
             }
             String::new()
         }
-        "shot" => {
+        Command::Shot => {
             vm.host.commands.push(HostCommand::Screenshot);
             String::new()
         }
-        "exit" | "quit" => {
+        Command::Quit => {
             vm.host.commands.push(HostCommand::Quit);
             String::new()
         }
-        lower if lower.starts_with("open ") || lower.starts_with("start ") => {
-            vm.host.commands.push(HostCommand::Travel(command.split_once(' ').map_or("", |(_, url)| url).trim().to_owned()));
+        Command::Open => {
+            vm.host.commands.push(HostCommand::Travel(rest.trim().to_owned()));
             String::new()
         }
-        lower if lower.starts_with(SAVE_GAME) => {
-            let saved = match lower[SAVE_GAME.len()..].trim().parse() {
+        Command::SaveGame => {
+            let saved = match rest.trim().parse() {
                 Ok(slot) => vm.save_game(slot)?,
                 Err(_) => false,
             };
             (if saved { "1" } else { "0" }).to_owned()
         }
-        lower if lower.starts_with(CHECK_SAVE_GAME) => {
-            let found = lower[CHECK_SAVE_GAME.len()..].trim().parse().is_ok_and(|slot| vm.save_exists(slot));
+        Command::CheckSaveGame => {
+            let found = rest.trim().parse().is_ok_and(|slot| vm.save_exists(slot));
             (if found { "1" } else { "0" }).to_owned()
         }
-        "getgmtime" => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs()).to_string(),
-        lower if lower.starts_with(IS_KEY_BIND) => (if vm.is_key_bound(&command[IS_KEY_BIND.len()..]) { "1" } else { "0" }).to_owned(),
-        lower if lower.starts_with(SET) => {
-            vm.set_command(&command[SET.len()..]);
+        Command::GmTime => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs()).to_string(),
+        Command::IsKeyBind => (if vm.is_key_bound(rest) { "1" } else { "0" }).to_owned(),
+        Command::Set => {
+            vm.set_command(rest);
             String::new()
         }
-        lower if lower.starts_with(GET) => vm.get_command(&command[GET.len()..])?,
-        _ => {
-            if !vm.player_console_exec(command)? {
-                vm.diagnostics.log.push(format!("ConsoleCommand: {command}"));
-                return Ok((String::new(), false));
-            }
-            String::new()
-        }
+        Command::Get => vm.get_command(rest)?,
     };
     Ok((answer, true))
 }
@@ -199,6 +281,19 @@ mod tests {
     use p2_package::Loader;
 
     use crate::{HostCommand, Value, Vm};
+
+    #[test]
+    fn console_words_match_whole_with_arguments_as_a_word_or_as_a_prefix() {
+        use super::{Command, parse_command};
+        assert_eq!(parse_command("GetPing"), Some((Command::Zero, "")));
+        assert_eq!(parse_command("getping now"), None);
+        assert_eq!(parse_command("SetRes 800x600w"), Some((Command::SetRes, "800x600w")));
+        assert_eq!(parse_command("setresx"), None);
+        assert_eq!(parse_command("Cinematics"), Some((Command::Cinematics, "")));
+        assert_eq!(parse_command("cinematicsratio 1.5"), Some((Command::CinematicsRatio, " 1.5")));
+        assert_eq!(parse_command("ToggleIMEnow"), Some((Command::Ignored, "now")));
+        assert_eq!(parse_command("set A B C"), Some((Command::Set, "A B C")));
+    }
 
     #[test]
     fn console_command_says_whether_it_ran() {

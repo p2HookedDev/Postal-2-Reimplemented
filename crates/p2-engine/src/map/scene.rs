@@ -82,26 +82,55 @@ fn warp_views(vm: &Vm<impl p2_vm::LoaderRef>, map: &str, model: &Model) -> Vec<p
 }
 
 pub(super) const SCENE_START: f32 = 0.1;
-const MAP_FILE_PHASE: &str = "map file";
-const HUD_PHASE: &str = "HUD";
-const ACTORS_PHASE: &str = "actors";
-const PROJECTORS_PHASE: &str = "projectors and meshes found";
-const STATIC_MESHES_PHASE: &str = "static meshes";
-const PAWNS_PHASE: &str = "pawns";
-const TERRAIN_PHASE: &str = "terrain, waited for";
-const REST_PHASE: &str = "rest";
-const BAKE_PHASE: &str = "lamps and probes";
-const SCENE_PHASES: [(&str, f32); 9] = [
-    (MAP_FILE_PHASE, 7.0),
-    (HUD_PHASE, 10.0),
-    (ACTORS_PHASE, 20.0),
-    (PROJECTORS_PHASE, 5.0),
-    (STATIC_MESHES_PHASE, 320.0),
-    (PAWNS_PHASE, 235.0),
-    (TERRAIN_PHASE, 150.0),
-    (REST_PHASE, 1.0),
-    (BAKE_PHASE, 2200.0),
-];
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScenePhase {
+    MapFile,
+    Hud,
+    Actors,
+    Projectors,
+    StaticMeshes,
+    Pawns,
+    Terrain,
+    BspAndHud,
+    Rest,
+    Bake,
+}
+
+impl ScenePhase {
+    const ALL: [Self; 10] =
+        [Self::MapFile, Self::Hud, Self::Actors, Self::Projectors, Self::StaticMeshes, Self::Pawns, Self::Terrain, Self::BspAndHud, Self::Rest, Self::Bake];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::MapFile => "map file",
+            Self::Hud => "HUD",
+            Self::Actors => "actors",
+            Self::Projectors => "projectors and meshes found",
+            Self::StaticMeshes => "static meshes",
+            Self::Pawns => "pawns",
+            Self::Terrain => "terrain, waited for",
+            Self::BspAndHud => "BSP and HUD, waited for",
+            Self::Rest => "rest",
+            Self::Bake => "lamps and probes",
+        }
+    }
+
+    /// The phase's share of the load bar: what it took on a typical map, in milliseconds.
+    fn typical_ms(self) -> f32 {
+        match self {
+            Self::MapFile => 7.0,
+            Self::Hud => 10.0,
+            Self::Actors => 20.0,
+            Self::Projectors => 5.0,
+            Self::StaticMeshes => 320.0,
+            Self::Pawns => 235.0,
+            Self::Terrain => 150.0,
+            Self::BspAndHud => 0.0,
+            Self::Rest => 1.0,
+            Self::Bake => 2200.0,
+        }
+    }
+}
 
 pub(super) fn scene_preparer(game: &Game, id: PackageId, package: &str, t: &SceneTargets) -> impl FnOnce(StartedVm, &LoadProgress) -> Result<PreparedScene, LoadError> + Send + 'static {
     let (game, package, assets) = (game.clone(), package.to_owned(), PendingAssets::new(&t.assets.meshes, &t.assets.images, &t.assets.bindposes));
@@ -220,13 +249,13 @@ impl PreparedScene {
         let (game, t) = (&mut built, &mut assets);
         let (clock, mut lap, mut times) = (std::time::Instant::now(), std::time::Instant::now(), Vec::new());
         let bakes = p2_render::lighting::lamps::bakes_at_load();
-        let weight = |name: &str| SCENE_PHASES.iter().find(|(phase, _)| *phase == name).map_or(0.0, |&(phase, ms)| if phase == BAKE_PHASE && !bakes { 0.0 } else { ms });
-        let total: f32 = SCENE_PHASES.iter().map(|(name, _)| weight(name)).sum();
+        let weight = |phase: ScenePhase| if phase == ScenePhase::Bake && !bakes { 0.0 } else { phase.typical_ms() };
+        let total: f32 = ScenePhase::ALL.into_iter().map(weight).sum();
         let mut done = 0.0;
-        let mut phase = |name: &str| {
-            times.push(format!("{name} {} ms", lap.elapsed().as_millis()));
+        let mut phase = |phase: ScenePhase| {
+            times.push(format!("{} {} ms", phase.label(), lap.elapsed().as_millis()));
             lap = std::time::Instant::now();
-            done += weight(name);
+            done += weight(phase);
             progress.set(SCENE_START + (1.0 - SCENE_START) * done / total);
         };
         game.adopt_loader(&started.loader);
@@ -234,7 +263,7 @@ impl PreparedScene {
         let loaded = map_loader.package(started.id);
         let (pkg, file) = (&loaded.package, &*loaded.data);
         let (name, model) = read_map_model(pkg, file, package)?;
-        phase(MAP_FILE_PHASE);
+        phase(ScenePhase::MapFile);
         let materials = Arc::new(MaterialCache::default());
         let mut texture = |game: &mut Game, t: &mut PendingAssets, package: PackageId, material: i32| materials.images(game, t, package, material);
 
@@ -243,7 +272,7 @@ impl PreparedScene {
         let sky_zone = sky_info.map(|(location, _)| p2_collision::point_zone(&model, location));
         let warps = warp_views(&started.vm, map_name, &model);
         let bsp = spawn_bsp_and_hud(game, t, &materials, model.clone(), sky_zone, id, HudAssets::wanted(&started.vm, painted))?;
-        phase(HUD_PHASE);
+        phase(ScenePhase::Hud);
 
         let mut placements: BTreeMap<((PackageId, i32), Vec<(PackageId, i32)>), Vec<MeshPlacing<Option<i32>>>> = BTreeMap::new();
         let mut missing = 0;
@@ -277,7 +306,7 @@ impl PreparedScene {
         for path in emitter_meshes {
             emitter_models.entry(spawned::static_model_key(path, &[])).or_insert_with(|| spawned::build_static_model(game, t, path, &[]));
         }
-        phase(ACTORS_PHASE);
+        phase(ScenePhase::Actors);
         let projector_count = projectors.len();
         let mut projector_images = FxHashMap::default();
         for projector in &projectors {
@@ -286,7 +315,7 @@ impl PreparedScene {
         let emitter_count = emitters.len();
         let antiportals = antiportal_actors(game, &model, &antiportal_paths);
         missing += resolve_mesh_paths(game, id, mesh_paths, &mut placements);
-        phase(PROJECTORS_PHASE);
+        phase(ScenePhase::Projectors);
 
         let zones = TerrainZones { model: &model, sky_zone, terrain_zones: &terrain_zones };
         let actors: usize = placements.values().map(Vec::len).sum();
@@ -304,15 +333,15 @@ impl PreparedScene {
             };
             let level = StaticLevel { pkg, file, model: &model, environment: &lights, sky_zone };
             let statics = static_models(game, t, &mut texture, &level, placements);
-            phase(STATIC_MESHES_PHASE);
+            phase(ScenePhase::StaticMeshes);
             let pawn_parts = pawn_models(game, t, &mut texture, &mut animations, &vm_animations, pawns, &attachments);
-            phase(PAWNS_PHASE);
+            phase(ScenePhase::Pawns);
             (terrain.join(), statics, pawn_parts)
         });
         let (terrain, terrain_assets) = terrain.map_err(|_| LoadError::Panicked { package: package.to_owned() })?;
         t.merge(terrain_assets);
         let TerrainParts { models: terrain_drawn, sky_models: terrain_sky, static_terrains, terrain_albedos, terrain_sectors, terrains, hidden_terrains, drawn_decorations } = terrain;
-        phase(TERRAIN_PHASE);
+        phase(ScenePhase::Terrain);
         let environment = Arc::new(lights.with_terrain(terrain_sectors));
         missing += static_missing;
         let StaticParts { models: static_drawn, sky_models: static_sky, mut followers, collisions, solid_meshes, lamp_casters, lamp_caster_albedos, lamp_masked, lit_actors, .. } = parts;
@@ -329,7 +358,7 @@ impl PreparedScene {
         sky_models.extend(terrain_sky);
         sky_models.extend(static_sky);
         lamp_masked_all.extend(lamp_masked);
-        phase("BSP and HUD, waited for");
+        phase(ScenePhase::BspAndHud);
         let switches = switched_images(game, &materials);
         mark_restyled(&mut models, switches.iter().map(|(_, switch)| switch));
         let blocking = collisions.len();
@@ -370,9 +399,9 @@ impl PreparedScene {
             shadow_surfaces,
             warps,
         };
-        phase(REST_PHASE);
+        phase(ScenePhase::Rest);
         let baked = bake_lamps(&mut scene);
-        phase(BAKE_PHASE);
+        phase(ScenePhase::Bake);
         match (times.last_mut(), baked) {
             (Some(field), Some(LoadBake::Baked { lamps, probes })) => *field = format!("lamps {} ms, probes {} ms", lamps.as_millis(), probes.as_millis()),
             (Some(field), Some(LoadBake::Cached)) => field.push_str(" from cache"),
