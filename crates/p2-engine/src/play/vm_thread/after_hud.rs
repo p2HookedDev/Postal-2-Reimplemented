@@ -7,7 +7,7 @@ impl Simulation {
             if vm.store.object(*switch).class.is_none() {
                 continue;
             }
-            let now = switch_material(vm, *switch);
+            let now = vm.store.object_of(*switch, Prop::Material);
             if *last != Some(now) {
                 *last = Some(now);
                 frame.material_switches.push((vm.store.object(*switch).path.clone(), now.map(|material| vm.store.object(material).path.clone())));
@@ -59,10 +59,7 @@ impl Simulation {
         if forces {
             frame.forces.extend(vm.drag_actors().into_iter().map(|(location, velocity, radius, scale)| ActorForce { location, velocity, radius, scale }));
         }
-        frame.fov = self.player.and_then(|player| match self.vm.store.get(player, Prop::FovAngle) {
-            Some(p2_vm::Value::Float(fov)) if fov > 0.0 => Some(fov),
-            _ => None,
-        });
+        frame.fov = self.player_fov();
         frame.overlay = self.screen_overlay();
         let vm = &self.vm;
         frame.movies.extend(vm.movie_textures().filter_map(|(texture, movie)| Some((vm.store.object(texture).path.clone(), movie, vm.movie(movie)?.clone()))));
@@ -81,6 +78,11 @@ impl Simulation {
         let target = self.view?.actor?;
         let volume = vm.store.object_of(target, if vm.store.is_a(target, Kind::Pawn) { Prop::HeadVolume } else { Prop::PhysicsVolume })?;
         crate::actors::zone_fog(vm, volume)
+    }
+
+    fn player_fov(&self) -> Option<f32> {
+        let fov = self.vm.store.float_of(self.player?, Prop::FovAngle);
+        (fov > 0.0).then_some(fov)
     }
 
     fn read_hud_actors(&mut self, frame: &mut VmFrame) {
@@ -174,10 +176,7 @@ impl Simulation {
         fluid_touchers(vm, &self.fluid_surfaces, &mut frame.fluid_touchers);
         if let Some(view) = self.view {
             let (eye, forward) = (view.location, view.rotation.vector());
-            let fov = self.player.and_then(|player| match self.vm.store.get(player, Prop::FovAngle) {
-                Some(p2_vm::Value::Float(fov)) if fov > 0.0 => Some(fov),
-                _ => None,
-            });
+            let fov = self.player_fov();
             let reach = (fov.unwrap_or(90.0).clamp(1.0, 170.0).to_radians() * 0.5).tan() * CORONA_CONE_WIDTH;
             let seen_zones = self.vm.zones_seen_from(eye);
             for &light in &self.corona_lights {
@@ -264,10 +263,7 @@ fn fluid_touchers(vm: &Vm<Arc<Loader>>, surfaces: &[ObjectId], touchers: &mut Ve
             .map(|actor| p2_particles::FluidToucher {
                 location: vm.store.location(actor),
                 velocity: vm.velocity(actor),
-                radius: match vm.store.get(actor, Prop::CollisionRadius) {
-                    Some(p2_vm::Value::Float(radius)) => radius,
-                    _ => 0.0,
-                },
+                radius: vm.store.float_of(actor, Prop::CollisionRadius),
             })
             .collect();
         if !disturbing.is_empty() {
@@ -277,10 +273,7 @@ fn fluid_touchers(vm: &Vm<Arc<Loader>>, surfaces: &[ObjectId], touchers: &mut Ve
 }
 
 fn level_time(vm: &Vm<Arc<Loader>>) -> f32 {
-    match vm.level().and_then(|level| vm.store.get(level, Prop::TimeSeconds)) {
-        Some(p2_vm::Value::Float(time)) => time,
-        _ => 0.0,
-    }
+    vm.level().map_or(0.0, |level| vm.store.float_of(level, Prop::TimeSeconds))
 }
 
 const CORONA_CONE_WIDTH: f32 = 2.0;

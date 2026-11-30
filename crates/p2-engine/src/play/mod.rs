@@ -225,7 +225,7 @@ impl LookAhead {
         if samples.len() < LOOK_SAMPLES {
             return 0.0;
         }
-        let mut sorted: Vec<f32> = samples.iter().copied().collect();
+        let mut sorted: [f32; LOOK_SAMPLES] = std::array::from_fn(|i| samples[i]);
         sorted.sort_by(f32::total_cmp);
         let median = sorted[LOOK_SAMPLES / 2];
         let agree = sorted.iter().filter(|&&sample| (sample - median).abs() <= median.abs() * LOOK_AGREEMENT).count();

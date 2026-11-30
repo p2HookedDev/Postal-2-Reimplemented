@@ -26,11 +26,7 @@ pub(super) fn pawn_models(
             continue;
         };
         let mesh = Arc::new(mesh);
-        let animated = {
-            let (pkg, data) = game.data(mesh_id);
-                let animations = animations.entry(mesh_id).or_insert_with(|| vm_animations.package(game.package_name(mesh_id), pkg, data));
-                animate_mesh_with(pkg, animations, handles.clone(), &mesh, &["idle", "stand"])
-        };
+        let animated = vm_animations.animate(animations, game, mesh_id, handles, &mesh, &["idle", "stand"]);
         let pose = match &animated {
             Some((item, _)) => item.bone_pose(0.0),
             None => {
@@ -96,11 +92,10 @@ pub(super) fn pawn_models(
     for ((mesh_path, skins), followers) in attached_instances {
         let Some((mesh, mesh_id, sections, handles)) = skeletal_sections(game, t, texture, &mesh_path, &skins) else { continue };
         let mesh = Arc::new(mesh);
-        let animated = {
-            let (pkg, data) = game.data(mesh_id);
-            let animations = animations.entry(mesh_id).or_insert_with(|| vm_animations.package(game.package_name(mesh_id), pkg, data));
-            animate_mesh_with(pkg, animations, handles.clone(), &mesh, &["idle"]).map(|(item, _)| item).unwrap_or_else(|| still_mesh(pkg, handles.clone(), &mesh))
-        };
+        let animated = vm_animations
+            .animate(animations, game, mesh_id, handles.clone(), &mesh, &["idle"])
+            .map(|(item, _)| item)
+            .unwrap_or_else(|| still_mesh(game.data(mesh_id).0, handles, &mesh));
         for (follow, bone, lighting) in followers {
             let mut item = animated.clone();
             item.actor = Some(follow.actor);

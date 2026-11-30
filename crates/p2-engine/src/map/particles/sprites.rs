@@ -29,7 +29,8 @@ pub(super) fn fill_draw_buffers(p: &ParticleActor, buffers: &mut DrawBuffers, sl
     slot.emitters.resize_with(p.draws.len(), Default::default);
     for (index, draw) in p.draws.iter().enumerate() {
         let DrawnEmitter { sprites, strip, beams, meshes, shape } = &mut slot.emitters[index];
-        if let Some(props) = p.simulation.emitters().get(index).map(|e| e.props()) {
+        let emitter = p.simulation.emitters().get(index);
+        if let Some(props) = emitter.map(|e| e.props()) {
             let facing = (props.use_direction_as != DirectionUsage::None).then(|| Vec3::from_array(props.real_projection_normal.into()).normalize_or_zero());
             *shape = EmitterShape { kind: props.kind, facing, beam_scale: [props.beam.u_scale, props.beam.v_scale], sheets: props.beam.sheets() };
         }
@@ -40,12 +41,11 @@ pub(super) fn fill_draw_buffers(p: &ParticleActor, buffers: &mut DrawBuffers, sl
             beams.clear();
             continue;
         }
-        match p.simulation.emitters().get(index).map(|e| e.props().kind) {
+        match emitter.map(|e| e.props().kind) {
             Some(EmitterKind::Strip) => p.simulation.strip_into(index, strip_order, strip),
             Some(EmitterKind::Mesh | EmitterKind::Beam) | None => {}
             Some(_) => {
                 let Turn { owner, shown, .. } = p.turn;
-                let emitter = p.simulation.emitters().get(index);
                 let drawn = |s: SpriteParticle| SpriteParticle { location: drawn_location(s.previous, s.location, shown), ..s };
                 sprites.extend(emitter.into_iter().flat_map(|e| e.sprites(owner, view)).map(drawn));
             }

@@ -20,6 +20,20 @@ impl VmAnimations {
             })
             .collect()
     }
+
+    pub(crate) fn animate(
+        &self,
+        cache: &mut HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>,
+        game: &Game,
+        mesh_id: PackageId,
+        handles: Vec<Handle<Mesh>>,
+        mesh: &Arc<SkeletalMesh>,
+        prefer: &[&str],
+    ) -> Option<(AnimatedMesh, String)> {
+        let (pkg, data) = game.data(mesh_id);
+        let animations = cache.entry(mesh_id).or_insert_with(|| self.package(game.package_name(mesh_id), pkg, data));
+        animate_mesh_with(pkg, animations, handles, mesh, prefer)
+    }
 }
 
 pub(super) fn still_mesh(pkg: &Package, handles: Vec<Handle<Mesh>>, mesh: &Arc<SkeletalMesh>) -> AnimatedMesh {

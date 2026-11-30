@@ -182,7 +182,7 @@ impl PlayWorld {
         let switches = vm
             .object_ids()
             .filter(|&object| is_switch(&vm, object))
-            .map(|object| (object, vm.store.object(object).class.map(|_| switch_material(&vm, object))))
+            .map(|object| (object, vm.store.object(object).class.map(|_| vm.store.object_of(object, Prop::Material))))
             .collect();
         let sim = Simulation {
             vm,

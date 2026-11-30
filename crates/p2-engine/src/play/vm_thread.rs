@@ -268,10 +268,3 @@ impl Worker {
 pub(super) fn is_switch(vm: &Vm<Arc<Loader>>, object: ObjectId) -> bool {
     vm.store.name(vm.store.object(object).class_name).eq_ignore_ascii_case("MaterialSwitch")
 }
-
-pub(super) fn switch_material(vm: &Vm<Arc<Loader>>, switch: ObjectId) -> Option<ObjectId> {
-    match vm.store.get(switch, Prop::Material) {
-        Some(p2_vm::Value::Object(material)) => material,
-        _ => None,
-    }
-}

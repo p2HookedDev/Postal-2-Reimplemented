@@ -95,7 +95,7 @@ pub(super) fn build_static_model<S: SceneAssets>(game: &mut Game, t: &mut S, pat
         (read_static_mesh(pkg, file, export).ok()?, read_static_mesh_materials(pkg, file, export).unwrap_or_default())
     };
     let refs: Vec<(PackageId, i32)> = (0..materials.len().max(skins.len()))
-        .map(|i| match skins.get(i).cloned().flatten().and_then(|path| game.export_by_path(&path)) {
+        .map(|i| match skins.get(i).and_then(Option::as_deref).and_then(|path| game.export_by_path(path)) {
             Some((package, export)) => (package, export_reference(export)),
             None => (mesh_id, materials.get(i).copied().unwrap_or(0)),
         })
@@ -122,11 +122,7 @@ fn build_skeletal_model(
 ) -> Option<SpawnModel> {
     let (mesh, mesh_id, sections, handles) = skeletal_sections(game, t, &mut material_images::<PendingAssets>, path, skins)?;
     let mesh = Arc::new(mesh);
-    let animated = {
-        let (pkg, data) = game.data(mesh_id);
-        let animations = animations.entry(mesh_id).or_insert_with(|| vm_animations.package(game.package_name(mesh_id), pkg, data));
-        animate_mesh_with(pkg, animations, handles, &mesh, &["idle"]).map(|(item, _)| item)
-    };
+    let animated = vm_animations.animate(animations, game, mesh_id, handles, &mesh, &["idle"]).map(|(item, _)| item);
     Some(SpawnModel::Skeletal { mesh, sections, animated })
 }
 

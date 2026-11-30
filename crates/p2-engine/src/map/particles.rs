@@ -311,11 +311,9 @@ fn update_particles(t: &mut ParticleParams) {
     t.drawn.blasts.clear();
     t.drawn.blasts.append(&mut t.particles.blasts);
     t.drawn.born_meshes.append(&mut t.particles.born_meshes);
-    let step = t.play.world_mut().map_or(0.0, PlayWorld::take_step);
-    if let Some(world) = t.play.world_mut() {
-        t.particles.apply_vm_changes(world);
-    }
     let Some(world) = t.play.world_mut() else { return };
+    let step = world.take_step();
+    t.particles.apply_vm_changes(world);
     let Some(camera) = t.view.cameras.iter().next() else { return };
     let view = camera_view(camera, world.origin());
     let eye = Vec3::from_array(view.location.into());
