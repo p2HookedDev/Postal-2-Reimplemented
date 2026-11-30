@@ -17,6 +17,7 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 
 use super::kicks::Kick;
+use super::drops::GRAVITY;
 use super::layer::{ADDS, FILM, LayerFrame, LayerSlot, LayerSource, REACH_WORDS, SIDE, SLOT_SIDE, STEP, TEXEL, TEXELS, WALL};
 use crate::gpu::screen_pass::shader_bytes;
 use crate::gpu::shaders::{add_shaders};
@@ -25,7 +26,6 @@ use crate::gpu::stage_encoder::{Prepared, StageEncoder};
 const LAYER_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("liquid_layer.wesl");
 /// Must match `@workgroup_size` in `liquid_layer.wesl`.
 const WORKGROUP: u32 = 8;
-const GRAVITY: f32 = 950.0;
 const DAMPING: f32 = 0.9;
 const WATER_BYTES: u64 = 8;
 const FLUX_BYTES: u64 = 8;
@@ -177,10 +177,6 @@ fn settled(frame: &LayerFrame, sent: &Sent) -> bool {
         && sent.active == frame.active
 }
 
-fn floor_bytes(floors: &[f32]) -> Vec<u8> {
-    floors.iter().flat_map(|z| z.to_le_bytes()).collect()
-}
-
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 fn step_layer(
     frame: Option<Res<LayerFrame>>,
@@ -223,18 +219,18 @@ fn step_layer(
     buffers.ran_with = None;
     let encoder = stage.encoder(&device);
     if !frame.cleared.is_empty() {
-        let walls = floor_bytes(&vec![WALL; TEXELS]);
+        let walls = vec![WALL; TEXELS];
         for &slot in &frame.cleared {
             let at = u64::from(slot) * TEXELS as u64;
             for water in &buffers.water {
                 encoder.clear_buffer(water, at * WATER_BYTES, Some(TEXELS as u64 * WATER_BYTES));
             }
             encoder.clear_buffer(&buffers.flux, at * FLUX_BYTES, Some(TEXELS as u64 * FLUX_BYTES));
-            queue.write_buffer(&buffers.floors, at * FLOOR_BYTES, &walls);
+            queue.write_buffer(&buffers.floors, at * FLOOR_BYTES, bytemuck::cast_slice(&walls));
         }
     }
     for (slot, floors) in &frame.floors {
-        queue.write_buffer(&buffers.floors, u64::from(*slot) * TEXELS as u64 * FLOOR_BYTES, &floor_bytes(floors));
+        queue.write_buffer(&buffers.floors, u64::from(*slot) * TEXELS as u64 * FLOOR_BYTES, bytemuck::cast_slice(floors));
     }
     let step = LayerStep { seconds: STEP, film: FILM, drying: FILM / frame.film_life, pull: GRAVITY * TEXEL, damping: DAMPING, seed: buffers.frames, elapsed: frame.steps as f32 * STEP, pad: 0.0 };
     queue.write_buffer(&buffers.step, 0, &shader_bytes(&step));

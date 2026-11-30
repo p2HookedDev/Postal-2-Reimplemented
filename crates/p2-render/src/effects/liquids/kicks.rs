@@ -105,7 +105,7 @@ const FALL_SPEED: f32 = 150.0;
 const FALL_REACH: f32 = 3.0;
 const FALL_PUSH: f32 = 0.5;
 const MOST_FALLS: usize = 4;
-const MOST_MOVE: f32 = 64.0;
+pub(super) const MOST_MOVE: f32 = 64.0;
 
 /// Must match `Kick` in `liquid_layer.wesl`.
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
@@ -277,7 +277,7 @@ impl Kicks {
             let key = mover.key;
             let Some((at, radius, was)) = step else { continue };
             let mut body = Body { at, mark: at, fell: false };
-            let touching = floor(at, radius + TOUCH).is_some_and(|z| (-radius..radius + TOUCH).contains(&(at.z - z)));
+            let touching = touched_floor(&floor, at, radius).is_some();
             let picking = touching && mover.part != MoverPart::Head && moving.contains(&mover.body);
             if let Some(&probe) = self.load_slots.get(&key).filter(|_| picking) {
                 self.picks.push(Blow { at, reach: radius, crater: radius, push: 0.0, way: [0.0; 2], born: now, wave: 0, probe, kind: PICK });
@@ -436,6 +436,10 @@ fn contact(mover: &LiquidMover, floor: impl Fn(Vector, f32) -> Option<f32>) -> O
         return Some((mover.at, mover.radius));
     }
     floor(mover.at, STAND_IN_REACH).filter(|&z| z <= mover.at.z).map(|z| (Vector::new(mover.at.x, mover.at.y, z + STAND_IN), STAND_IN))
+}
+
+pub(super) fn touched_floor(floor: impl Fn(Vector, f32) -> Option<f32>, at: Vector, radius: f32) -> Option<f32> {
+    floor(at, radius + TOUCH).filter(|&z| (-radius..radius + TOUCH).contains(&(at.z - z)))
 }
 
 fn give(frame: &mut LayerFrame, slot: u32, kicks: impl Iterator<Item = Kick>) {

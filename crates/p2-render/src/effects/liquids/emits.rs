@@ -1,4 +1,4 @@
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
 use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{Res, ResMut};
@@ -10,7 +10,7 @@ use p2_math::Vector;
 use p2_vm::FluidType;
 
 use super::air_draw::AirLiquids;
-use super::drops::Drop;
+use super::drops::{Drop, sphere_radius};
 use super::kicks::splashed;
 use super::layer::{EMIT_WORDS, LiquidLayer, PlaneTile, SIDE, Surfaces, TEXEL, WALL_FIT};
 use crate::effects::particle_throw::between;
@@ -60,7 +60,7 @@ impl Record {
     }
 
     fn radius(&self) -> f32 {
-        (3.0 * self.volume / (4.0 * PI)).cbrt().clamp(RADIUS[0], RADIUS[1])
+        sphere_radius(self.volume).clamp(RADIUS[0], RADIUS[1])
     }
 
     fn drop(&self, at: Vector, velocity: Vector, radius: f32, origin: Vec3) -> Drop {
@@ -79,7 +79,7 @@ pub(super) fn throw_emits(
     let _span = times.as_deref_mut().map(|times| times.span("liquids: emits"));
     let emitted = std::mem::take(&mut layer.emitted);
     let level = modern_level(settings.as_deref(), MODERN_LIQUIDS);
-    let Some(mut air) = air.filter(|_| level > 0 && facts.in_play) else { return };
+    let Some(mut air) = air.filter(|_| level > 0 && facts.in_play && !emitted.is_empty()) else { return };
     let surfaces = collision.as_deref().and_then(|collision| collision.0.as_deref());
     let planes: Vec<PlaneTile> = layer.plane_tiles(facts.origin).collect();
     for record in emitted.iter().map(Record::read) {
@@ -152,7 +152,7 @@ mod tests {
         let tile = PlaneTile { corner: Vector::new(100.0, 0.0, 50.0), along: Vector::new(0.0, 1.0, 0.0), across: Vector::new(0.0, 0.0, 1.0), normal: Vector::new(1.0, 0.0, 0.0), shift: 0.0, slot: 3 };
         let origin = Vec3::new(5.0, 6.0, 7.0);
         let record = Record::read(&[3, word(2 * SIDE + 10, DRIP, 0, 0), f32::from(FluidType::Urine as u8).to_bits(), 2.0_f32.to_bits()]);
-        let radius = (3.0 * 2.0 / (4.0 * PI)).cbrt();
+        let radius = sphere_radius(2.0);
         let out = Vec3::from(to_bevy(tile.normal));
         for (face, surfaces) in [(104.0, Some(&FaceAt(104.0))), (100.0 + WALL_FIT, None)] {
             let drop = plane_drop(&tile, &record, origin, surfaces);

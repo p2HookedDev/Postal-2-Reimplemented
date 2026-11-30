@@ -18,7 +18,7 @@ use p2_math::Vector;
 use p2_vm::FluidType;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::kicks::{Kicks, splashed};
+use super::kicks::{Kicks, MOST_MOVE, splashed, touched_floor};
 use super::layer::{Floor, LiquidLayer, fluid_life};
 use super::{LiquidMover, LiquidMovers, MoverPart, PlayerBob, Side};
 use crate::effects::wounds::aged_tag;
@@ -43,8 +43,6 @@ const BODY_LOAD: f32 = 160.0;
 const PRINT_SHARE: f32 = 0.25;
 const SMEAR_SHARE: f32 = 0.15;
 const LEAST_VOLUME: f32 = 0.3;
-/// Must match `TOUCH` in `kicks.rs`.
-const TOUCH: f32 = 8.0;
 const STANDING: f32 = 20.0;
 const TRACE_RISE: f32 = 8.0;
 const PLANT_SPEED: f32 = 40.0;
@@ -60,7 +58,6 @@ const PRINT_SIZE: [f32; 2] = [10.0, 24.0];
 const SOLE_SHARE: f32 = 0.65;
 const PRINT_AHEAD: f32 = 7.0;
 const DECAL_DEPTH: f32 = 8.0;
-const MOST_MOVE: f32 = 64.0;
 
 pub struct PrintsPlugin;
 
@@ -187,7 +184,7 @@ impl Prints {
             }
             self.bodies.insert(pelvis.body, body);
         }
-        let touching = |mover: &LiquidMover| floor(mover.at, mover.radius + TOUCH).filter(|&z| (-mover.radius..mover.radius + TOUCH).contains(&(mover.at.z - z)));
+        let touching = |mover: &LiquidMover| touched_floor(&floor, mover.at, mover.radius);
         let standing = |body: &Body| floor(body.at, HIDDEN_REACH).filter(|&z| z <= body.at.z).is_none_or(|z| body.at.z - z >= STANDING);
         let moved: Vec<_> = movers
             .iter()
@@ -226,7 +223,7 @@ impl Prints {
                         && let Some(z) = touching(mover)
                         && body.is_none_or(standing)
                     {
-                        let way = stride.filter(|[x, y]| x.hypot(*y) <= LONGEST_STRIDE).and_then(unit).or(body.and_then(|body| body.way)).or(unit(step)).unwrap_or([1.0, 0.0]);
+                        let way = stride.filter(|[x, y]| x.hypot(*y) <= LONGEST_STRIDE).and_then(unit).or(body.and_then(|body| body.way)).or_else(|| unit(step)).unwrap_or([1.0, 0.0]);
                         let middle = Vector::new(mover.at.x + way[0] * PRINT_AHEAD, mover.at.y + way[1] * PRINT_AHEAD, z);
                         if let Some(mark) = self.print(mover.key, middle, way, side) {
                             part.print = Some(Vector::new(mover.at.x, mover.at.y, z));
@@ -362,10 +359,6 @@ fn floor_or_trace(layer: impl Fn(Vector, f32) -> Option<f32>, level: Option<&imp
     move |at, reach| layer(at, reach).or_else(|| level?.floor_below(at + Vector::new(0.0, 0.0, TRACE_RISE), reach + TRACE_RISE))
 }
 
-fn print_life(settings: Option<&Settings>) -> f32 {
-    fluid_life(settings.map_or(NORMAL_FLUID_DETAIL, Settings::fluid_detail), PRINT_LIFE)
-}
-
 fn mark_transform(mark: &Mark, origin: Vec3) -> Transform {
     let way = Vec3::new(mark.way[0], 0.0, mark.way[1]);
     Transform::from_translation(Vec3::new(mark.at.x, mark.at.z, mark.at.y) + origin)
@@ -417,7 +410,7 @@ fn lay_prints(
 
 fn age_prints(settings: Option<Res<Settings>>, facts: Res<FrameFacts>, mut prints: ResMut<Prints>, mut decals: Query<&mut ClusteredDecal>, mut commands: Commands, mut times: Option<ResMut<FrameTimes>>) {
     let _span = times.as_deref_mut().map(|times| times.span("liquids: prints"));
-    let life = print_life(settings.as_deref());
+    let life = fluid_life(settings.as_deref().map_or(NORMAL_FLUID_DETAIL, Settings::fluid_detail), PRINT_LIFE);
     for ended in prints.age(facts.step(), life) {
         despawn(&mut commands, ended);
     }

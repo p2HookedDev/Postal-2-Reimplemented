@@ -411,9 +411,7 @@ fn fly_liquids(
     air.bodies.extend(inputs.movers.iter().flat_map(|movers| &movers.0).filter(|mover| mover.seen).map(|mover| (Vec3::from(to_bevy(mover.at)) + origin, mover.radius)));
     let mut landed = Vec::new();
     air.drops.step(seconds, hit, &air.bodies, &mut landed);
-    for landing in landed {
-        landings.write(landing);
-    }
+    landings.write_batch(landed);
     for down in std::mem::take(&mut air.drops.splashdowns) {
         let left = match air.sources.get_mut(&down.source) {
             Some(source) => splash(&mut source.spurt, &mut air.drops, &down, cap),

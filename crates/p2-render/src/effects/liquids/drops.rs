@@ -154,7 +154,7 @@ pub fn sphere_volume(radius: f32) -> f32 {
     4.0 / 3.0 * PI * radius.powi(3)
 }
 
-fn sphere_radius(volume: f32) -> f32 {
+pub(super) fn sphere_radius(volume: f32) -> f32 {
     (3.0 * volume / (4.0 * PI)).cbrt()
 }
 
