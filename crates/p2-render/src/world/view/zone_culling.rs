@@ -317,6 +317,8 @@ mod tests {
             terrains: Vec::new(),
             meshes: Vec::new(),
             mesh_set: p2_collision::MeshSet::default(),
+            solid_meshes: Vec::new(),
+            solid_set: p2_collision::MeshSet::default(),
             lamp_casters: Vec::new(),
             lamp_masked: Vec::new(),
             albedos: LevelAlbedos::default(),

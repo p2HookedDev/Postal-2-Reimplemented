@@ -125,6 +125,8 @@ fn render_with_faces(room: &Room) -> (Vec<u8>, bool) {
         terrains: Vec::new(),
         meshes: Vec::new(),
         mesh_set: MeshSet::default(),
+        solid_meshes: Vec::new(),
+        solid_set: MeshSet::default(),
         lamp_casters: room.casters.iter().map(|triangle| triangle.map(unreal)).collect(),
         lamp_masked: Vec::new(),
         albedos: LevelAlbedos::default(),

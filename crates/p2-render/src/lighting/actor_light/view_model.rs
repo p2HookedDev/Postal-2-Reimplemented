@@ -181,6 +181,8 @@ mod tests {
             hulls: BspHulls::default(),
             terrains: Vec::new(),
             mesh_set: MeshSet::new(&meshes),
+            solid_meshes: Vec::new(),
+            solid_set: MeshSet::default(),
             meshes,
             lamp_casters: Vec::new(),
             lamp_masked: Vec::new(),

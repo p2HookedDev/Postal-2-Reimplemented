@@ -45,6 +45,8 @@ fn light_at_the_eye() -> (SkinnedLighting, Arc<LightEnvironment>, StaticCollisio
         terrains: Vec::new(),
         meshes: Vec::new(),
         mesh_set: MeshSet::default(),
+        solid_meshes: Vec::new(),
+        solid_set: MeshSet::default(),
         lamp_casters: Vec::new(),
         lamp_masked: Vec::new(),
         albedos: LevelAlbedos::default(),

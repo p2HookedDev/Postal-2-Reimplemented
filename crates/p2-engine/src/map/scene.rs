@@ -307,7 +307,7 @@ impl PreparedScene {
         phase("terrain, waited for");
         let environment = Arc::new(lights.with_terrain(terrain_sectors));
         missing += static_missing;
-        let StaticParts { models: static_drawn, sky_models: static_sky, mut followers, collisions, lamp_casters, lamp_caster_albedos, lamp_masked, lit_actors, .. } = parts;
+        let StaticParts { models: static_drawn, sky_models: static_sky, mut followers, collisions, solid_meshes, lamp_casters, lamp_caster_albedos, lamp_masked, lit_actors, .. } = parts;
         followers.extend(pawn_parts.followers);
         let animated_meshes = pawn_parts.animated;
         let (attached, drawn_pawns, drawn_attachments) = (pawn_parts.attached, pawn_parts.drawn_pawns, pawn_parts.drawn_attachments);
@@ -347,6 +347,7 @@ impl PreparedScene {
                 model,
                 static_terrains,
                 collisions,
+                solid_meshes,
                 lamp_casters,
                 lamp_masked_all,
                 LevelAlbedos { bsp: material_albedos, casters: lamp_caster_albedos, terrains: terrain_albedos },

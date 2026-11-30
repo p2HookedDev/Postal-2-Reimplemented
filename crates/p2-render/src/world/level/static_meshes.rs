@@ -74,6 +74,7 @@ pub struct StaticParts {
     pub sky_models: Vec<ModelView>,
     pub followers: Vec<MovingModel<FollowActor>>,
     pub collisions: Vec<MeshCollision>,
+    pub solid_meshes: Vec<MeshCollision>,
     pub lamp_casters: Vec<[[f32; 3]; 3]>,
     pub lamp_caster_albedos: Vec<[f32; 3]>,
     pub lamp_masked: Vec<MaskedCaster>,
@@ -158,10 +159,17 @@ fn static_mesh_models(
                     parts.lamp_masked[index].triangles.extend(masked_triangles(section, &transform));
                 }
             }
+            let mut solid = Vec::new();
             for (index, triangle) in placed.triangles().iter().enumerate() {
                 let Some(view) = placed.slot(index).and_then(|slot| views.get(slot as usize)).filter(|view| view.alpha_mode == AlphaMode::Opaque) else { continue };
                 parts.lamp_casters.push(*triangle);
                 parts.lamp_caster_albedos.push(view.texture.as_ref().and_then(|image| t.albedo(image.id())).unwrap_or(GREY_ALBEDO));
+                if collision.is_none() {
+                    solid.push(*triangle);
+                }
+            }
+            if !solid.is_empty() {
+                parts.solid_meshes.push(MeshCollision::placed(solid, Vector::ZERO, Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO));
             }
         }
         parts.collisions.extend(collision);

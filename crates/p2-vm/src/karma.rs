@@ -10,7 +10,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use p2_math::{Rotator, Vector, quat_to_rotator, rotator_to_quat};
 use p2_math::matrix_to_quat;
-use crate::enums::EPhysics;
+use crate::enums::{EDrawType, EPhysics};
 use crate::native_id::Native;
 use crate::interp::float;
 use crate::natives::{bool_arg, float_arg, vec3};
@@ -276,12 +276,29 @@ impl<L: LoaderRef> Vm<L> {
         self.karma.world = Some(world);
         let models: Vec<ObjectId> = self
             .actors()
-            .filter(|&a| !self.store.is_deleted(a) && (self.store.is_a(a, crate::Kind::Mover) || self.store.flag_of(a, Prop::bBlockKarma)))
+            .filter(|&a| !self.store.is_deleted(a) && (self.store.is_a(a, crate::Kind::Mover) || self.store.flag_of(a, Prop::bBlockKarma) || self.karma_solid_mesh(a)))
             .collect();
         for actor in models {
             self.karma_update_model(actor);
         }
         self.profile_phase("load: karma world", phase);
+    }
+
+    fn karma_solid_mesh(&self, actor: ObjectId) -> bool {
+        self.store.flag_of(actor, Prop::bStatic)
+            && !self.store.flag_of(actor, Prop::bHidden)
+            && self.draw_type_of(actor) == Some(EDrawType::StaticMesh)
+            && self.store.object_of(actor, Prop::StaticMesh).is_some()
+    }
+
+    fn karma_solid_shapes(&mut self, actor: ObjectId) -> Option<(Vec<Shape>, Vector, [f32; 4])> {
+        let mesh = self.store.object_of(actor, Prop::StaticMesh).and_then(|mesh| self.karma_mesh(mesh))?;
+        if mesh.use_simple_collision && mesh.props.is_some() {
+            return self.karma_placed_shapes(actor, WithoutProps::Skip);
+        }
+        let placement = self.fill_shape(actor)?;
+        let triangles = self.placed_shape(actor, &placement)?.lines.triangles().to_vec();
+        (!triangles.is_empty()).then(|| (vec![Shape::Mesh(triangles)], Vector::ZERO, [0.0, 0.0, 0.0, 1.0]))
     }
 
     /// As retail any `bBlockKarma` actor has a Karma model, except that pawns get none here.
@@ -305,7 +322,8 @@ impl<L: LoaderRef> Vm<L> {
             }
             return;
         }
-        if !self.store.flag_of(actor, Prop::bBlockKarma) || matches!(self.store.physics_of(actor), Some(EPhysics::Karma | EPhysics::KarmaRagDoll)) {
+        let block = self.store.flag_of(actor, Prop::bBlockKarma);
+        if !(block || self.karma_solid_mesh(actor)) || matches!(self.store.physics_of(actor), Some(EPhysics::Karma | EPhysics::KarmaRagDoll)) {
             return;
         }
         let added: Vec<_> = if volume {
@@ -316,7 +334,8 @@ impl<L: LoaderRef> Vm<L> {
             if self.store.object_of(actor, Prop::StaticMesh).is_none() {
                 return;
             }
-            let Some((shapes, location, rotation)) = self.karma_placed_shapes(actor, WithoutProps::Skip) else { return };
+            let shapes = if block { self.karma_placed_shapes(actor, WithoutProps::Skip) } else { self.karma_solid_shapes(actor) };
+            let Some((shapes, location, rotation)) = shapes else { return };
             let Some(world) = &mut self.karma.world else { return };
             shapes.iter().map(|shape| world.add_static_shape(shape, location, rotation)).collect()
         };

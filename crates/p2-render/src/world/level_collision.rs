@@ -19,6 +19,8 @@ pub struct StaticCollision {
     pub terrains: Vec<Terrain>,
     pub meshes: Vec<MeshCollision>,
     pub mesh_set: MeshSet,
+    pub solid_meshes: Vec<MeshCollision>,
+    pub solid_set: MeshSet,
     pub lamp_casters: Vec<[[f32; 3]; 3]>,
     pub lamp_masked: Vec<MaskedCaster>,
     pub albedos: LevelAlbedos,
@@ -30,6 +32,11 @@ impl StaticCollision {
         let terrain = self.terrains.iter().filter_map(|t| terrain_line_check(t, start, end, Sides::Both));
         let mesh = self.mesh_set.line_check_at(&self.meshes, start, end).map(|(hit, ..)| hit);
         bsp.into_iter().chain(terrain).chain(mesh).min_by(|a, b| a.time.total_cmp(&b.time))
+    }
+
+    pub fn surface_hit(&self, start: Vector, end: Vector) -> Option<Hit> {
+        let solid = self.solid_set.line_check_at(&self.solid_meshes, start, end).map(|(hit, ..)| hit);
+        self.first_hit(start, end).into_iter().chain(solid).min_by(|a, b| a.time.total_cmp(&b.time))
     }
 
     pub fn light_passes(&self, from: Vector, to: Vector) -> bool {
@@ -269,6 +276,16 @@ mod tests {
         mesh.insert_indices(Indices::U16(vec![0, 2, 1]));
         let triangles = masked_triangles(&mesh, &Transform::from_xyz(10.0, 0.0, 0.0));
         assert_eq!(triangles, vec![[[10.0, 0.0, 0.0, 0.0, 0.0], [10.0, 1.0, 0.0, 0.0, 1.0], [11.0, 0.0, 0.0, 1.0, 0.0]]]);
+    }
+
+    #[test]
+    fn only_surface_hits_see_meshes_that_block_nothing() {
+        let slab = MeshCollision::placed([[[-50.0, -50.0, 5.0], [50.0, -50.0, 5.0], [0.0, 50.0, 5.0]]], Vector::ZERO, p2_math::Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO);
+        let level = crate::world::level::static_collision(Model::default(), Vec::new(), Vec::new(), vec![slab], Vec::new(), Vec::new(), LevelAlbedos::default());
+        let (from, to) = (Vector::new(0.0, 0.0, 20.0), Vector::new(0.0, 0.0, -20.0));
+        assert!(level.first_hit(from, to).is_none());
+        assert!(level.light_passes(from, to));
+        assert!(level.surface_hit(from, to).is_some_and(|hit| (hit.location.z - 5.0).abs() < 1e-3));
     }
 
     #[test]

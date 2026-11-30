@@ -297,6 +297,19 @@ mod tests {
     }
 
     #[test]
+    fn a_body_rests_on_a_static_triangle_mesh_given_in_world_space() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        let slab = Shape::Mesh(vec![[[-200.0, -200.0, 8.0], [200.0, -200.0, 8.0], [200.0, 200.0, 8.0]], [[-200.0, -200.0, 8.0], [200.0, 200.0, 8.0], [-200.0, 200.0, 8.0]]]);
+        world.add_static_shape(&slab, p2_math::Vector::ZERO, [0.0, 0.0, 0.0, 1.0]).unwrap();
+        let body = world.add_body(&crate_box([0.0, 0.0, 60.0].into()));
+        for _ in 0..240 {
+            world.step(STEP);
+        }
+        let z = world.pose(body).unwrap().0.z;
+        assert!((z - 24.0).abs() < 2.0, "{z}");
+    }
+
+    #[test]
     fn a_falling_body_moves_between_steps() {
         let mut world = World::new([0.0, 0.0, -950.0].into());
         let body = world.add_body(&crate_box([0.0, 0.0, 500.0].into()));

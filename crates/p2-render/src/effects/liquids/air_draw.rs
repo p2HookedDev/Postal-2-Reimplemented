@@ -382,7 +382,7 @@ fn fly_liquids(
     let level_collision = inputs.collision.as_deref().and_then(|collision| collision.0.as_deref());
     let hit = |from: Vec3, to: Vec3| {
         let unreal = |at: Vec3| Vector::from(to_bevy(at - origin));
-        let hit = level_collision?.first_hit(unreal(from), unreal(to))?;
+        let hit = level_collision?.surface_hit(unreal(from), unreal(to))?;
         Some((Vec3::from(to_bevy(hit.location)) + origin, Vec3::from(to_bevy(hit.normal)).normalize_or_zero()))
     };
     let mut ribbons = AirMesh::default();

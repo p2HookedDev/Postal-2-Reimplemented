@@ -158,6 +158,8 @@ fn floor_collision() -> StaticCollision {
         hulls: BspHulls::default(),
         terrains: Vec::new(),
         mesh_set: MeshSet::new(&meshes),
+        solid_meshes: Vec::new(),
+        solid_set: MeshSet::default(),
         meshes,
         lamp_casters: floor.to_vec(),
         lamp_masked: Vec::new(),

@@ -261,6 +261,8 @@ mod tests {
                 terrains: Vec::new(),
                 meshes: Vec::new(),
                 mesh_set: p2_collision::MeshSet::default(),
+                solid_meshes: Vec::new(),
+                solid_set: p2_collision::MeshSet::default(),
                 lamp_casters: Vec::new(),
                 lamp_masked: vec![MaskedCaster { image: Handle::default(), cutoff: 0.5, triangles: vec![[[0.0; 5], [1.0; 5], [2.0; 5]]] }],
                 albedos: LevelAlbedos::default(),

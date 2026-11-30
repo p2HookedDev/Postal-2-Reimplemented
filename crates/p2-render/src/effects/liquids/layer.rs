@@ -96,12 +96,12 @@ pub trait Floor {
 
 impl Floor for StaticCollision {
     fn floor_below(&self, from: Vector, reach: f32) -> Option<f32> {
-        let hit = self.first_hit(from, from - Vector::new(0.0, 0.0, reach))?;
+        let hit = self.surface_hit(from, from - Vector::new(0.0, 0.0, reach))?;
         (hit.time > 0.0 && hit.normal.z > FLOOR_LEAST).then_some(hit.location.z)
     }
 
     fn clear(&self, from: Vector, to: Vector) -> bool {
-        self.first_hit(from, to).is_none()
+        self.surface_hit(from, to).is_none()
     }
 }
 
@@ -111,7 +111,7 @@ pub trait Surfaces {
 
 impl Surfaces for StaticCollision {
     fn hit(&self, from: Vector, to: Vector) -> Option<(Vector, Vector)> {
-        self.first_hit(from, to).filter(|hit| hit.time > 0.0).map(|hit| (hit.location, hit.normal))
+        self.surface_hit(from, to).filter(|hit| hit.time > 0.0).map(|hit| (hit.location, hit.normal))
     }
 }
 
