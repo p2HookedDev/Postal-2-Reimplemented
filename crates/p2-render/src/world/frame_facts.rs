@@ -2,7 +2,7 @@ use bevy::ecs::prelude::Resource;
 use bevy::math::Vec3;
 use p2_math::{Rotator, Vector};
 use p2_render_cpu::LightEffect;
-use p2_vm::{FluidHit, HeadLoss, ObjectId, PersonHit};
+use p2_vm::{FluidHit, HeadLoss, ObjectId, PersonHit, SlotPlan};
 use rustc_hash::FxHashMap;
 use crate::world::scene::ZoneFog;
 
@@ -37,7 +37,7 @@ impl FrameFacts {
 
 #[derive(Resource, Default, Debug, Clone, PartialEq)]
 pub struct HudView {
-    pub overlays: Vec<f32>,
+    pub overlays: Vec<SlotPlan>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -320,3 +320,23 @@ fn a_zone_has_the_set_of_its_own_suns_without_the_special_ones() {
     assert_eq!(color(2), None);
     assert_eq!(color(3), None);
 }
+
+#[test]
+fn the_world_camera_skips_its_window_copy_only_while_a_hud_camera_finishes_the_frame() {
+    let output_of = |modern: &'static str, hud: Option<HudCamera>| {
+        let mut world = World::new();
+        world.insert_resource(Settings::read(move |query| if query == MODERN_GRAPHICS { modern.to_owned() } else { String::new() }));
+        let scene = world.spawn((Camera3d::default(), SceneView::default())).id();
+        if let Some(hud) = hud {
+            world.spawn((Camera3d::default(), hud));
+        }
+        world.run_system_once(apply).expect("runs");
+        let mode = world.get::<Camera>(scene).expect("spawned").output_mode;
+        (matches!(mode, CameraOutputMode::Skip), matches!(mode, CameraOutputMode::Write { blend_state: Some(_), .. }))
+    };
+    for modern in ["False", "True"] {
+        assert_eq!(output_of(modern, Some(HudCamera)), (true, false), "{modern}");
+    }
+    assert_eq!(output_of("True", None), (false, true));
+    assert_eq!(output_of("False", None), (false, false));
+}

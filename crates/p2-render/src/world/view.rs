@@ -252,7 +252,7 @@ pub struct MapModel;
 pub(crate) struct OverlayCamera(pub(crate) usize);
 
 #[derive(Component)]
-pub(crate) struct HudCamera;
+pub struct HudCamera;
 
 pub fn hud_camera() -> impl Bundle {
     let (clear_color, output_mode) = hud_alone();

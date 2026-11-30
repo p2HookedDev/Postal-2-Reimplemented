@@ -4274,6 +4274,7 @@ dependencies = [
  "bevy_egui",
  "bytemuck",
  "chrono",
+ "indexmap",
  "lz4_flex",
  "naga",
  "p2-assets",

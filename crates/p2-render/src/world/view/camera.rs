@@ -2,8 +2,9 @@ use super::*;
 use bevy::math::Mat4;
 use bevy::camera::visibility::RenderLayers;
 use crate::world::components::{OVERLAY_LAYERS, SUN_VIEW_LAYER};
-use crate::hud::overlay_route::overlay_routes;
-use bevy::camera::{CameraOutputMode, RenderTarget};
+use crate::hud::overlay_route::{CarriedSlot, HUD_SLOT, HudSlotPlan, overlay_routes};
+use bevy::camera::CameraOutputMode;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 
 pub fn view_rotation(rotation: Rotator) -> Quat {
     let matrix = rotator_matrix(rotation);
@@ -45,22 +46,27 @@ pub(super) struct ViewCameraPlugin;
 
 impl Plugin for ViewCameraPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, place_camera.in_set(SceneViewSystems::Place))
+        app.init_resource::<HudSlotPlan>()
+            .add_plugins(ExtractResourcePlugin::<HudSlotPlan>::default())
+            .add_systems(Update, place_camera.in_set(SceneViewSystems::Place))
             .add_systems(PostUpdate, show_canvas_layers.after(EguiPostUpdateSet::EndPass))
-            .add_systems(PostUpdate, place_overlay_cameras.in_set(SceneViewSystems::Overlays).before(CameraUpdateSystems).before(bevy::transform::TransformSystems::Propagate));
+            .add_systems(
+                PostUpdate,
+                // After the egui pass: routing reads this frame's 2D layers.
+                place_overlay_cameras.in_set(SceneViewSystems::Overlays).after(EguiPostUpdateSet::EndPass).before(CameraUpdateSystems).before(bevy::transform::TransformSystems::Propagate),
+            );
     }
 }
 
-pub(super) fn hud_may_carry(overlay_target: &RenderTarget, viewport: Option<&Viewport>, hud_size: Option<UVec2>) -> bool {
-    !matches!(overlay_target, RenderTarget::Image(_)) && viewport.is_some_and(|v| v.physical_position == UVec2::ZERO && Some(v.physical_size) == hud_size)
+pub(super) fn hud_may_carry(viewport: Option<&Viewport>, hud_size: Option<UVec2>) -> bool {
+    viewport.is_some_and(|v| v.physical_position == UVec2::ZERO && Some(v.physical_size) == hud_size)
 }
 
-fn set_hud_output(camera: &mut Mut<Camera>, routed: &[usize]) {
-    let carries = !routed.is_empty();
-    if matches!(camera.clear_color, ClearColorConfig::None) == carries {
+fn set_hud_output(camera: &mut Mut<Camera>, loads: bool) {
+    if matches!(camera.clear_color, ClearColorConfig::None) == loads {
         return;
     }
-    let (clear_color, output_mode) = if carries { (ClearColorConfig::None, CameraOutputMode::default()) } else { hud_alone() };
+    let (clear_color, output_mode) = if loads { (ClearColorConfig::None, CameraOutputMode::default()) } else { hud_alone() };
     camera.clear_color = clear_color;
     camera.output_mode = output_mode;
 }
@@ -70,21 +76,26 @@ fn place_overlay_cameras(
     hud: Res<HudView>,
     facts: Res<FrameFacts>,
     look: Res<crate::world::components::OverlayLook>,
-    cameras: Query<&Transform, (With<SceneView>, Without<OverlayCamera>)>,
-    mut overlays: Query<(&mut Camera, &mut Transform, &mut Projection, &mut RenderLayers, &OverlayCamera, &RenderTarget, Has<HudCamera>), Without<SceneView>>,
+    mut plan: ResMut<HudSlotPlan>,
+    cameras: Query<(&Transform, &Camera), (With<SceneView>, Without<OverlayCamera>)>,
+    mut overlays: Query<(&mut Camera, &mut Transform, &mut Projection, &mut RenderLayers, &OverlayCamera, Has<HudCamera>), Without<SceneView>>,
 ) {
     let viewport = view.bevy_viewport();
-    let view_transform = look.0.or_else(|| cameras.iter().next().copied());
-    let fov_of = |slot: usize| hud.overlays.get(slot).copied().filter(|&fov| fov > 0.0).unwrap_or(view.view_fov(&facts));
+    let view_transform = look.0.or_else(|| cameras.iter().next().map(|(transform, _)| *transform));
+    let world_drawn = cameras.iter().any(|(_, camera)| camera.is_active);
+    let fov_of = |slot: usize| hud.overlays.get(slot).map(|start| start.fov).filter(|&fov| fov > 0.0).unwrap_or(view.view_fov(&facts));
     let shown = hud.overlays.len().min(OVERLAY_LAYERS.len());
-    let overlay_target = overlays.iter().find(|(.., is_hud)| !is_hud).map(|(.., target, _)| target.clone());
-    let hud_size = overlays.iter().find(|(.., is_hud)| *is_hud).and_then(|(camera, ..)| camera.physical_target_size());
-    let routes = overlay_routes(shown, overlay_target.is_some_and(|target| hud_may_carry(&target, viewport.as_ref(), hud_size)));
-    for (mut camera, mut transform, mut projection, mut layers, OverlayCamera(slot), _, is_hud) in &mut overlays {
+    let hud_size = overlays.iter().find(|&(.., is_hud)| is_hud).and_then(|(camera, ..)| camera.physical_target_size());
+    let routes = overlay_routes(shown, view.canvas_below, hud_may_carry(viewport.as_ref(), hud_size));
+    let carried = hud.overlays.iter().enumerate().take(shown).filter(|&(slot, _)| routes[slot] == HUD_SLOT);
+    plan.set_if_neq(HudSlotPlan { carried: carried.map(|(slot, start)| CarriedSlot { slot, fov: view.vertical_fov(fov_of(slot)), clear_z: start.clear_z }).collect() });
+    for (mut camera, mut transform, mut projection, mut layers, OverlayCamera(slot), is_hud) in &mut overlays {
         let routed: Vec<usize> = (0..shown).filter(|&other| routes[other] == *slot).collect();
-        view.set_fov(&mut projection, routed.last().map_or(view.view_fov(&facts), |&last| fov_of(last)));
+        // The HUD takes the widest carried FOV so frustum culling keeps every slot it draws.
+        view.set_fov(&mut projection, routed.iter().map(|&other| fov_of(other)).reduce(f32::max).unwrap_or(view.view_fov(&facts)));
         if is_hud {
-            set_hud_output(&mut camera, &routed);
+            // The HUD follows the world camera, which turns on a frame after the viewport, so it never loads a stale frame.
+            set_hud_output(&mut camera, world_drawn);
         } else {
             set_camera(&mut camera, viewport.is_some() && !routed.is_empty(), viewport.as_ref());
         }
@@ -159,30 +170,26 @@ fn place_camera(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::camera::ImageRenderTarget;
     use bevy::ecs::world::World;
 
     #[test]
     fn the_hud_carries_only_where_the_overlay_would_draw_the_same_pixels() {
         let size = UVec2::new(1920, 1080);
         let full = Viewport { physical_size: size, ..Default::default() };
-        let window = RenderTarget::default();
-        assert!(hud_may_carry(&window, Some(&full), Some(size)));
-        let ramped = RenderTarget::Image(ImageRenderTarget { handle: Handle::default(), scale_factor: 1.0 });
-        assert!(!hud_may_carry(&ramped, Some(&full), Some(size)));
-        assert!(!hud_may_carry(&window, Some(&full), Some(UVec2::new(2560, 1080))));
-        assert!(!hud_may_carry(&window, Some(&Viewport { physical_position: UVec2::new(200, 0), ..full }), Some(size)));
-        assert!(!hud_may_carry(&window, None, Some(size)));
+        assert!(hud_may_carry(Some(&full), Some(size)));
+        assert!(!hud_may_carry(Some(&full), Some(UVec2::new(2560, 1080))));
+        assert!(!hud_may_carry(Some(&Viewport { physical_position: UVec2::new(200, 0), ..full }), Some(size)));
+        assert!(!hud_may_carry(None, Some(size)));
     }
 
     #[test]
-    fn the_hud_draws_on_the_frame_only_while_it_carries() {
+    fn the_hud_draws_on_the_frame_only_while_it_loads() {
         let mut world = World::new();
         let (clear_color, output_mode) = hud_alone();
         let hud = world.spawn(Camera { clear_color, output_mode, ..Default::default() }).id();
-        for (routed, loads) in [(&[0usize][..], true), (&[], false)] {
+        for loads in [true, false] {
             if let Some(mut camera) = world.get_mut::<Camera>(hud) {
-                set_hud_output(&mut camera, routed);
+                set_hud_output(&mut camera, loads);
             }
             let camera = world.get::<Camera>(hud).expect("spawned");
             assert_eq!(matches!(camera.clear_color, ClearColorConfig::None), loads);

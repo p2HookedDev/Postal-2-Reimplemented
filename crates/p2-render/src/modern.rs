@@ -38,7 +38,7 @@ use p2_host::settings::{
 };
 use crate::world::material_class::level_bits;
 use crate::world::level_collision::LevelCollision;
-use crate::world::view::{NoSunCast, OverlayCamera};
+use crate::world::view::{HudCamera, NoSunCast, OverlayCamera};
 use crate::lighting::actor_light::{ActorLitMaterial, HardwareLighting, SunSet, settle_step};
 use crate::world::blended::{OpaqueDecals, TerrainLayerMaterial};
 use crate::world::lightmapped::{BakedLight, LightmappedMaterial};
@@ -66,6 +66,7 @@ impl Plugin for ModernGraphicsPlugin {
         app.add_plugins(crate::lighting::probes::ProbesPlugin);
         app.add_plugins(SunCachePlugin);
         app.add_plugins(crate::hud::overlay_sun::OverlaySunPlugin);
+        app.add_plugins(crate::hud::slot_pass::SlotPassPlugin);
         app.add_systems(Update, crate::lighting::lamps::set_load_light_levels.run_if(resource_exists_and_changed::<Settings>));
         app.add_systems(
             Update,
@@ -206,6 +207,7 @@ pub fn apply(
     settings: Res<Settings>,
     mut commands: Commands,
     mut cameras: Query<(Entity, &mut Camera, Has<SceneView>, Has<Hdr>, Has<OcclusionCulling>, Option<&RenderLayers>), With<Camera3d>>,
+    huds: Query<(), With<HudCamera>>,
 ) {
     let bloom_level = settings.modern_level(MODERN_BLOOM);
     let sharpen = settings.modern_level(MODERN_SHARPEN);
@@ -228,12 +230,17 @@ pub fn apply(
         if !view {
             continue;
         }
-        let replaces = matches!(shown.output_mode, CameraOutputMode::Write { blend_state: Some(_), .. });
-        if replaces != settings.modern_graphics() {
-            shown.output_mode = if replaces {
-                CameraOutputMode::default()
-            } else {
+        // The HUD camera finishes every frame the world camera draws, so the world's own copy to the window is drawn over.
+        let skips = !huds.is_empty();
+        let replaces = !skips && settings.modern_graphics();
+        let output = (matches!(shown.output_mode, CameraOutputMode::Skip), matches!(shown.output_mode, CameraOutputMode::Write { blend_state: Some(_), .. }));
+        if output != (skips, replaces) {
+            shown.output_mode = if skips {
+                CameraOutputMode::Skip
+            } else if replaces {
                 CameraOutputMode::Write { blend_state: Some(BlendState::REPLACE), clear_color: ClearColorConfig::Custom(Color::BLACK) }
+            } else {
+                CameraOutputMode::default()
             };
         }
         if bloom_level > 0 {

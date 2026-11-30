@@ -34,14 +34,9 @@ impl Session {
         let calls = items.iter().filter(|item| matches!(item, CanvasItem::Actor { .. }));
         let drawn: Vec<(&CanvasItem, usize)> = calls.zip(p2_vm::call_slots(items)).filter(|&(_, slot)| slot < OVERLAY_LAYERS.len()).collect();
         if t.canvas.left.is_empty() || t.play.world().is_some_and(PlayWorld::presented) {
-            t.hud_view.overlays.clear();
-            for &(item, slot) in &drawn {
-                if let CanvasItem::Actor { fov, .. } = *item
-                    && slot == t.hud_view.overlays.len()
-                {
-                    t.hud_view.overlays.push(fov);
-                }
-            }
+            let mut plans = p2_vm::slot_plans(items);
+            plans.truncate(OVERLAY_LAYERS.len());
+            t.hud_view.overlays = plans;
         }
         self.show_canvas_actors(&drawn, t);
     }

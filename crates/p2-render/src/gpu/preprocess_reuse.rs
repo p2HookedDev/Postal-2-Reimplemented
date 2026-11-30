@@ -65,7 +65,7 @@ fn main_build_needed(
 
 #[expect(clippy::too_many_arguments, reason = "the condition reads every input of the system it guards")]
 fn preprocess_inputs_changed(
-    views: Query<(Entity, &ExtractedView)>,
+    views: Query<(Entity, &ExtractedView), Without<crate::hud::slot_pass::CarriedSlotView>>,
     pyramids: Query<(&ViewDepthPyramid, &PreviousViewUniformOffset)>,
     instances: Option<Res<BatchedInstanceBuffers<MeshUniform, MeshInputUniform>>>,
     indirect: Option<Res<IndirectParametersBuffers>>,

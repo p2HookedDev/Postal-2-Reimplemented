@@ -39,13 +39,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 }
 
 @group(0) @binding(0) var hud: texture_2d<f32>;
-@group(0) @binding(1) var hud_scene: texture_2d<f32>;
-@group(0) @binding(2) var<uniform> hud_params: Params;
+@group(0) @binding(1) var<uniform> hud_params: Params;
 
-// The HUD is premultiplied over the unramped frame first, so the whole screen takes the ramp once.
+// The HUD camera loads the finished frame while the world is shown, so the whole screen takes the ramp once.
 @fragment
 fn hud_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let at = vec2<i32>(in.position.xy);
-    let over = textureLoad(hud, at, 0);
-    return ramp(over.rgb + (1.0 - over.a) * textureLoad(hud_scene, at, 0).rgb, hud_params.ramp);
+    return ramp(textureLoad(hud, vec2<i32>(in.position.xy), 0).rgb, hud_params.ramp);
 }

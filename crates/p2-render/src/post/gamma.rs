@@ -17,15 +17,12 @@ use bevy::mesh::{Mesh, Mesh2d};
 use bevy::reflect::TypePath;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
-use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
     AsBindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FragmentState,
     Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline,
     SpecializedRenderPipelines, TextureFormat, TextureSampleType, TextureUsages, TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, ViewQuery};
-use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderRef};
@@ -60,7 +57,6 @@ impl Plugin for GammaPlugin {
             Material2dPlugin::<GammaMaterial>::default(),
             TonePlugin,
             ExtractComponentPlugin::<HudRamp>::default(),
-            ExtractResourcePlugin::<Gamma>::default(),
         ))
         .add_systems(Startup, setup)
         .add_systems(Update, apply.in_set(GammaSystems::Apply));
@@ -99,11 +95,7 @@ fn init_hud_ramp_pipeline(mut commands: Commands, fullscreen: Res<FullscreenShad
         "hud_ramp",
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
-            (
-                binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
-                binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
-                binding_types::uniform_buffer::<HudRamp>(true),
-            ),
+            (binding_types::texture_2d(TextureSampleType::Float { filterable: false }), binding_types::uniform_buffer::<HudRamp>(true)),
         ),
     );
     commands.insert_resource(HudRampPipeline { layout, fullscreen: fullscreen.clone() });
@@ -141,34 +133,24 @@ fn prepare_hud_ramp_pipelines(
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 fn draw_hud_ramp(
     view: ViewQuery<(&ViewTarget, &HudRampPipelineId, &PassUniformOffset<HudRamp>)>,
-    gamma: Option<Res<Gamma>>,
-    images: Res<RenderAssets<GpuImage>>,
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<HudRampPipeline>,
     buffer: Res<PassUniforms<HudRamp>>,
-    mut groups: Local<ViewBindGroups<(TextureViewId, TextureViewId, BufferId)>>,
+    mut groups: Local<ViewBindGroups<(TextureViewId, BufferId)>>,
     mut ctx: RenderContext,
 ) {
     let entity = view.entity();
     let (target, id, offset) = view.into_inner();
-    let (Some(render_pipeline), Some(scene), Some(uniform), Some(uniforms)) = (
-        pipeline_cache.get_render_pipeline(id.0),
-        gamma.as_deref().and_then(|gamma| images.get(&gamma.image)),
-        buffer.0.binding(),
-        buffer.0.buffer().map(|uniforms| uniforms.id()),
-    ) else {
+    let (Some(render_pipeline), Some(uniform), Some(uniforms)) =
+        (pipeline_cache.get_render_pipeline(id.0), buffer.0.binding(), buffer.0.buffer().map(|uniforms| uniforms.id()))
+    else {
         return;
     };
     let post = target.post_process_write();
-    let bind_group = groups.get_or_make(entity, (post.source.id(), scene.texture_view.id(), uniforms), || {
-        ctx.render_device().create_bind_group(
-            "hud_ramp",
-            &pipeline_cache.get_bind_group_layout(&pipeline.layout),
-            &BindGroupEntries::sequential((post.source, &scene.texture_view, uniform)),
-        )
+    let bind_group = groups.get_or_make(entity, (post.source.id(), uniforms), || {
+        ctx.render_device().create_bind_group("hud_ramp", &pipeline_cache.get_bind_group_layout(&pipeline.layout), &BindGroupEntries::sequential((post.source, uniform)))
     });
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -208,8 +190,7 @@ impl Material2d for GammaMaterial {
     }
 }
 
-#[derive(Resource, Clone, ExtractResource)]
-#[extract_app(RenderApp)]
+#[derive(Resource)]
 struct Gamma {
     image: Handle<Image>,
     material: Handle<GammaMaterial>,
@@ -255,7 +236,9 @@ fn apply(
     let g = g.max(0.01);
     let active = (b, c, g) != (0.5, 0.5, 1.0);
     let ramp = Vec4::new(b, c, g, 0.0);
-    if active {
+    // A HUD camera ramps the finished frame; only without one does the world draw into the ramp image.
+    let retarget = active && hud.is_empty();
+    if retarget {
         let size = Extent3d { width: window.physical_width().max(1), height: window.physical_height().max(1), depth_or_array_layers: 1 };
         if images.get(&gamma.image).is_some_and(|image| image.texture_descriptor.size != size)
             && let Some(mut image) = images.get_mut(&gamma.image)
@@ -269,10 +252,12 @@ fn apply(
         }
     }
     let scale_factor = window.scale_factor();
-    let wanted = active.then_some(&gamma.image);
+    let wanted = retarget.then_some(&gamma.image);
     for mut target in &mut cameras {
         let current = match &*target {
-            RenderTarget::Image(image) => Some((&image.handle, image.scale_factor)),
+            RenderTarget::Image(image) if image.handle == gamma.image => Some((&image.handle, image.scale_factor)),
+            // A camera drawing into its own image, such as a warp portal's, keeps it.
+            RenderTarget::Image(_) => continue,
             _ => None,
         };
         if current != wanted.map(|handle| (handle, scale_factor)) {
@@ -280,9 +265,9 @@ fn apply(
         }
     }
     if let Ok(mut camera) = ramp_camera.get_mut(gamma.camera)
-        && camera.is_active != active
+        && camera.is_active != retarget
     {
-        camera.is_active = active;
+        camera.is_active = retarget;
     }
     for (entity, shown) in &hud {
         follow_view_pass(commands.entity(entity), shown, active.then_some(HudRamp { ramp }));
@@ -298,7 +283,15 @@ mod tests {
     use crate::world::components::SceneView;
     use p2_host::settings::MODERN_GRAPHICS;
 
-    fn wired(modern: &str, brightness: &str) -> (Handle<Image>, [Option<Handle<Image>>; 3], Option<HudRamp>) {
+    struct Wired {
+        world: World,
+        ramped: Handle<Image>,
+        portal: Handle<Image>,
+        ramp_camera: Entity,
+        cameras: [Entity; 3],
+    }
+
+    fn wired(modern: &str, brightness: &str) -> Wired {
         let mut world = World::new();
         world.insert_resource(Settings::read(|query| match query {
             MODERN_GRAPHICS => modern.to_owned(),
@@ -307,36 +300,54 @@ mod tests {
         }));
         let mut images = Assets::<Image>::default();
         let ramped = images.add(Image::new_target_texture(1, 1, TextureFormat::Rgba8UnormSrgb, None));
+        let portal = images.add(Image::new_target_texture(1, 1, TextureFormat::Rgba8UnormSrgb, None));
         let mut materials = Assets::<GammaMaterial>::default();
         let material = materials.add(GammaMaterial { ramp: Vec4::new(0.5, 0.5, 1.0, 0.0), scene: ramped.clone() });
         world.insert_resource(images);
         world.insert_resource(materials);
-        let camera = world.spawn((Camera2d, Camera { is_active: false, ..Default::default() })).id();
-        world.insert_resource(Gamma { image: ramped.clone(), material, camera, ramp: None });
+        let ramp_camera = world.spawn((Camera2d, Camera { is_active: false, ..Default::default() })).id();
+        world.insert_resource(Gamma { image: ramped.clone(), material, camera: ramp_camera, ramp: None });
         world.spawn((Window::default(), PrimaryWindow));
+        let portal_target = RenderTarget::Image(ImageRenderTarget { handle: portal.clone(), scale_factor: 1.0 });
         let cameras = [
             world.spawn((Camera3d::default(), SceneView::default())).id(),
             world.spawn((Camera3d::default(), CanvasLayer(0))).id(),
-            world.spawn((Camera3d::default(), HudCamera)).id(),
+            world.spawn((Camera3d::default(), portal_target)).id(),
         ];
-        world.run_system_once(apply).expect("runs");
-        let targets = cameras.map(|camera| match world.get::<RenderTarget>(camera) {
-            Some(RenderTarget::Image(image)) => Some(image.handle.clone()),
-            _ => None,
-        });
-        let hud = world.get::<HudRamp>(cameras[2]).copied();
-        (ramped, targets, hud)
+        Wired { world, ramped, portal, ramp_camera, cameras }
+    }
+
+    impl Wired {
+        fn apply(&mut self) -> ([Option<Handle<Image>>; 3], bool) {
+            self.world.run_system_once(apply).expect("runs");
+            let targets = self.cameras.map(|camera| match self.world.get::<RenderTarget>(camera) {
+                Some(RenderTarget::Image(image)) => Some(image.handle.clone()),
+                _ => None,
+            });
+            (targets, self.world.get::<Camera>(self.ramp_camera).is_some_and(|camera| camera.is_active))
+        }
     }
 
     #[test]
-    fn world_cameras_draw_into_the_ramp_image_only_while_it_is_on_with_or_without_modern() {
+    fn the_hud_camera_ramps_the_finished_frame_so_no_camera_is_retargeted() {
         for modern in ["False", "True"] {
-            let (_, targets, hud) = wired(modern, "");
-            assert_eq!((targets, hud), ([None, None, None], None));
-            let (ramped, targets, hud) = wired(modern, "0.7");
-            assert_eq!(targets, [Some(ramped.clone()), Some(ramped), None]);
-            assert_eq!(hud, Some(HudRamp { ramp: Vec4::new(0.7, 0.5, 1.0, 0.0) }));
+            for (brightness, ramp) in [("", None), ("0.7", Some(HudRamp { ramp: Vec4::new(0.7, 0.5, 1.0, 0.0) }))] {
+                let mut wired = wired(modern, brightness);
+                let hud = wired.world.spawn((Camera3d::default(), HudCamera)).id();
+                let (targets, ramp_camera_on) = wired.apply();
+                assert_eq!((targets, ramp_camera_on), ([None, None, Some(wired.portal.clone())], false));
+                assert_eq!(wired.world.get::<HudRamp>(hud).copied(), ramp);
+            }
         }
+    }
+
+    #[test]
+    fn without_a_hud_camera_the_world_draws_into_the_ramp_image_only_while_it_is_on() {
+        let mut off = wired("True", "");
+        assert_eq!(off.apply(), ([None, None, Some(off.portal.clone())], false));
+        let mut on = wired("True", "0.7");
+        let ramped = Some(on.ramped.clone());
+        assert_eq!(on.apply(), ([ramped.clone(), ramped, Some(on.portal.clone())], true));
     }
 
     #[test]
