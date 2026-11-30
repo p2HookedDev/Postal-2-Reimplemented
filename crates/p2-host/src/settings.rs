@@ -454,7 +454,7 @@ impl Settings {
     }
 
     pub fn material_level(&self) -> u8 {
-        0
+        if self.modern_effect(MODERN_SPECULAR) { 8 } else { 0 }
     }
 
     pub fn photo_active(&self) -> bool {
@@ -609,6 +609,19 @@ mod tests {
             wanted[index] = false;
             assert_eq!(effects(&settings), wanted, "{key}");
         }
+    }
+
+    #[test]
+    fn the_specular_switch_turns_the_material_classes_on() {
+        let specular = |value: &str| {
+            Settings::read(|query| match query {
+                MODERN_GRAPHICS => "True".to_owned(),
+                MODERN_SPECULAR => value.to_owned(),
+                _ => String::new(),
+            })
+            .material_level()
+        };
+        assert_eq!((specular(""), specular("True"), specular("False")), (8, 8, 0));
     }
 
     fn with(master: &str, level: ModernLevel, value: &str) -> Settings {
