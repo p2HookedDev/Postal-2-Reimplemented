@@ -392,7 +392,7 @@ fn show_skeletal_mesh(open: &OpenPackage, index: usize, library: &mut Library, r
         .filter(|e| pkg.object_name(e.class_index) == Some("MeshAnimation"))
         .filter_map(|e| p2_assets::read_mesh_animation(pkg, &open.data, e).ok().map(std::sync::Arc::new))
         .collect();
-    let playing = match animate_mesh_with(pkg, &animations, handles, &std::sync::Arc::new(mesh.clone()), &["walk", "idle"]) {
+    let playing = match animate_mesh_with(pkg, &animations, handles, &std::sync::Arc::new(mesh), &["walk", "idle"]) {
         Some((item, sequence)) => {
             t.scene.animated.0.push(item);
             format!(", playing {sequence}")

@@ -24,6 +24,25 @@ fn level_model(pkg: &Package, data: &[u8]) -> anyhow::Result<Model> {
         .context("no BSP model in the package")
 }
 
+fn zone_actor<'a>(pkg: &'a Package, model: &Model, zone: usize) -> Option<&'a Export> {
+    let actor = usize::try_from(model.zones.get(zone)?.actor).ok()?;
+    pkg.exports.get(actor.checked_sub(1)?)
+}
+
+fn sky_zone_infos(pkg: &Package, model: &Model) -> Vec<u8> {
+    (0..=u8::MAX)
+        .filter(|&zone| zone_actor(pkg, model, usize::from(zone)).is_some_and(|export| p2_script::class_name(pkg, export) == "SkyZoneInfo"))
+        .collect()
+}
+
+fn centre(polygon: &ModelPolygon) -> Vector {
+    polygon.positions.iter().fold(Vector::ZERO, |sum, &p| sum + Vector::from(p)) / polygon.positions.len().max(1) as f32
+}
+
+fn stdin_numbers() -> impl Iterator<Item = std::io::Result<Vec<f32>>> {
+    std::io::stdin().lines().map(|line| Ok(line?.split_whitespace().filter_map(|part| part.parse().ok()).collect()))
+}
+
 fn ray_hits<'a>(polygons: &[&'a ModelPolygon], origin: Vector, direction: Vector) -> Vec<(f32, &'a ModelPolygon)> {
     let mut hits: Vec<_> = polygons
         .iter()
@@ -58,10 +77,7 @@ fn zone_survey(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Resu
     let model = level_model(pkg, data)?;
     let polygons = model.polygons();
     let front_zone = |polygon: &ModelPolygon| model.nodes[polygon.node].zones[1];
-    let actor = |zone: usize| {
-        let export = model.zones.get(zone).and_then(|zone| usize::try_from(zone.actor).ok()?.checked_sub(1)).and_then(|index| pkg.exports.get(index));
-        export.map_or("-", |export| pkg.name(export.object_name))
-    };
+    let actor = |zone: usize| zone_actor(pkg, &model, zone).map_or("-", |export| pkg.name(export.object_name));
     writeln!(out, "zone actor polygons backdrop portals min max")?;
     for zone in 0..=u8::MAX {
         let own: Vec<&ModelPolygon> = polygons.iter().filter(|polygon| front_zone(polygon) == zone).collect();
@@ -85,7 +101,7 @@ fn zone_survey(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Resu
     }
     writeln!(out, "portals: zones, centre")?;
     for polygon in polygons.iter().filter(|polygon| polygon.poly_flags & poly_flags::PORTAL != 0) {
-        let centre = polygon.positions.iter().fold(Vector::ZERO, |sum, &p| sum + Vector::from(p)) / polygon.positions.len().max(1) as f32;
+        let centre = centre(polygon);
         writeln!(out, "  {:?} {:.0} {:.0} {:.0}", model.nodes[polygon.node].zones, centre.x, centre.y, centre.z)?;
     }
 
@@ -94,8 +110,7 @@ fn zone_survey(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Resu
     let level: Vec<&ModelPolygon> = solid.iter().copied().filter(|polygon| polygon.poly_flags & poly_flags::FAKE_BACKDROP == 0).collect();
     let mut behind: BTreeMap<(u8, Option<u8>), (usize, f32)> = BTreeMap::new();
     for backdrop in solid.iter().filter(|polygon| polygon.poly_flags & poly_flags::FAKE_BACKDROP != 0) {
-        let centre = backdrop.positions.iter().fold(Vector::ZERO, |sum, &p| sum + Vector::from(p)) / backdrop.positions.len().max(1) as f32;
-        let hit = ray_hits(&level, centre, -Vector::from(backdrop.normal)).first().map(|&(distance, polygon)| (distance, front_zone(polygon)));
+        let hit = ray_hits(&level, centre(backdrop),-Vector::from(backdrop.normal)).first().map(|&(distance, polygon)| (distance, front_zone(polygon)));
         let entry = behind.entry((front_zone(backdrop), hit.map(|(_, zone)| zone))).or_insert((0, f32::MAX));
         entry.0 += 1;
         entry.1 = entry.1.min(hit.map_or(f32::MAX, |(distance, _)| distance));
@@ -105,9 +120,8 @@ fn zone_survey(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Resu
         writeln!(out, "  {key:?}: {count} {nearest:.0}")?;
     }
 
-    for line in std::io::stdin().lines() {
-        let numbers: Vec<f32> = line?.split_whitespace().filter_map(|part| part.parse().ok()).collect();
-        let [x, y, z] = numbers[..] else { continue };
+    for numbers in stdin_numbers() {
+        let [x, y, z] = numbers?[..] else { continue };
         let eye = Vector::new(x, y, z);
         let leaf = p2_collision::point_leaf(&model, eye).and_then(|leaf| model.leaves.get(leaf));
         writeln!(out, "eye {x} {y} {z}: zone {}, leaf's visible zones {:#018x}", p2_collision::point_zone(&model, eye), leaf.map_or(0, |leaf| leaf.visible_zones))?;
@@ -201,18 +215,10 @@ const EYE_HEIGHT: f32 = 40.0;
 const WALL_GAPS: [f32; 2] = [30.0, 4.0];
 
 fn node_locations(pkg: &Package, data: &[u8]) -> Vec<Vector> {
-    let nodes = pkg.exports.iter().filter(|export| matches!(p2_script::class_name(pkg, export), "PathNode" | "PlayerStart"));
-    nodes
-        .filter_map(|export| {
-            let object = pkg.read_object(data, export).ok()?;
-            object.properties.iter().find_map(|property| match &property.value {
-                TagValue::Struct { data, .. } if pkg.name(property.name) == "Location" => {
-                    let number = |at: usize| Some(f32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
-                    Some(Vector::new(number(0)?, number(4)?, number(8)?))
-                }
-                _ => None,
-            })
-        })
+    pkg.exports
+        .iter()
+        .filter(|export| matches!(p2_script::class_name(pkg, export), "PathNode" | "PlayerStart"))
+        .filter_map(|export| location_of(pkg, &pkg.read_object(data, export).ok()?))
         .collect()
 }
 
@@ -240,16 +246,11 @@ fn walk_check(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Resul
     let model = level_model(pkg, data)?;
     let portals = ZonePortals::new(&model, Vec::new());
     let polygons = model.polygons();
-    let sky_zones: Vec<usize> = (0..model.zones.len())
-        .filter(|&zone| {
-            let export = usize::try_from(model.zones[zone].actor).ok().and_then(|actor| pkg.exports.get(actor.checked_sub(1)?));
-            export.is_some_and(|export| p2_script::class_name(pkg, export) == "SkyZoneInfo")
-        })
-        .collect();
+    let sky_zones = sky_zone_infos(pkg, &model);
     let drawn: Vec<&ModelPolygon> = polygons
         .iter()
         .filter(|polygon| polygon.poly_flags & (poly_flags::INVISIBLE | poly_flags::PORTAL) == 0)
-        .filter(|polygon| !sky_zones.contains(&usize::from(model.nodes[polygon.node].zones[1])))
+        .filter(|polygon| !sky_zones.contains(&model.nodes[polygon.node].zones[1]))
         .collect();
     let nodes = node_locations(pkg, data);
     let step = nodes.len().div_ceil(WALK_EYES).max(1);
@@ -318,9 +319,8 @@ fn walk_check(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Resul
 
 fn light_reaches(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Result<()> {
     let model = level_model(pkg, data)?;
-    for line in std::io::stdin().lines() {
-        let numbers: Vec<f32> = line?.split_whitespace().filter_map(|part| part.parse().ok()).collect();
-        let [x, y, z, radius] = numbers[..] else { continue };
+    for numbers in stdin_numbers() {
+        let [x, y, z, radius] = numbers?[..] else { continue };
         let zones: Vec<String> = p2_collision::light_zones(&model, Vector::new(x, y, z), radius).iter().map(u8::to_string).collect();
         writeln!(out, "{x} {y} {z} {radius} {radius} {}", zones.join(","))?;
     }
@@ -356,13 +356,7 @@ fn location_of(pkg: &Package, object: &p2_package::ObjectData) -> Option<Vector>
 fn above_probe(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Result<()> {
     let model = level_model(pkg, data)?;
     let polygons = model.polygons();
-    let sky_zones: Vec<u8> = (0..model.zones.len())
-        .filter(|&zone| {
-            let export = usize::try_from(model.zones[zone].actor).ok().and_then(|actor| pkg.exports.get(actor.checked_sub(1)?));
-            export.is_some_and(|export| p2_script::class_name(pkg, export) == "SkyZoneInfo")
-        })
-        .filter_map(|zone| u8::try_from(zone).ok())
-        .collect();
+    let sky_zones = sky_zone_infos(pkg, &model);
     let sky_location = pkg
         .exports
         .iter()
@@ -380,9 +374,8 @@ fn above_probe(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Resu
             Some((export, object, location))
         })
         .collect();
-    for line in std::io::stdin().lines() {
-        let numbers: Vec<f32> = line?.split_whitespace().filter_map(|part| part.parse().ok()).collect();
-        let [x, y, z] = numbers[..] else { continue };
+    for numbers in stdin_numbers() {
+        let [x, y, z] = numbers?[..] else { continue };
         let eye = Vector::new(x, y, z);
         writeln!(out, "\npoint {x} {y} {z}: zone {}", p2_collision::point_zone(&model, eye))?;
         writeln!(out, "  BSP polygons over the point, lowest first: z range, normal z, flags, node zones, in sky, material")?;
