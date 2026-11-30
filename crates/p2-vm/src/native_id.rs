@@ -242,6 +242,7 @@ natives! {
     Sound: [
         PlaySound,
         PlayOwnedSound,
+        ClientHearSound,
         PlayMusicAttenuate,
         PlayMusic,
         StopAllMusic,
@@ -289,6 +290,12 @@ natives! {
         GetRenderBoundingSphere,
         GetBoneRotation,
         SetTwistLook,
+        GetRootLocation,
+        GetRootRotation,
+        GetRootLocationDelta,
+        GetRootRotationDelta,
+        LockRootMotion,
+        GetNotifyChannel,
     ],
     Presentation: [
         AbandonProjector,
@@ -331,6 +338,7 @@ natives! {
         PickWallAdjust,
         FindPathTowardNearest,
         MoveSmooth,
+        AutonomousPhysics,
         GetAssistedAimTarget,
         PickAnyTarget,
     ],

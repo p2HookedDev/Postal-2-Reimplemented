@@ -1,6 +1,7 @@
 use crate::math::{Rotator, Vector};
 use crate::props::{EmitterProperties, EmitterSettings};
 use crate::Rng;
+use p2_math::SRand;
 
 mod basefx;
 pub use basefx::StripPoint;
@@ -33,6 +34,16 @@ pub struct Owner {
 pub struct CollisionHit {
     pub location: Vector,
     pub normal: Vector,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HitSound {
+    pub emitter: usize,
+    pub sound: usize,
+    pub location: Vector,
+    pub volume: f32,
+    pub radius: f32,
+    pub pitch: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -121,6 +132,7 @@ pub struct ParticleEmitter {
     inactive_time: f32,
     beam_points: BeamPoints,
     spawned: u32,
+    collision_sound_index: i32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -162,5 +174,13 @@ pub struct Emitter {
     destroyed: bool,
     owner: Owner,
     forces: std::sync::Arc<[ActorForce]>,
-    hits: Vec<(CollisionHit, f32, usize)>,
+    hits: Hits,
+}
+
+#[derive(Debug, Clone)]
+struct Hits {
+    emitter: usize,
+    spawns: Vec<(CollisionHit, f32, usize)>,
+    sounds: Vec<HitSound>,
+    sound_rng: SRand,
 }

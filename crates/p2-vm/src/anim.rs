@@ -6,7 +6,7 @@ use p2_assets::pose::LocalBone;
 use p2_package::PackageId;
 use p2_script::{ScriptObject, read_export};
 
-use p2_math::Rotator;
+use p2_math::{Rotator, Vector};
 
 use crate::object_table::ObjectTable;
 use crate::{Error, LoaderRef, NameId, ObjectId, Vm, Prop};
@@ -15,6 +15,7 @@ mod natives;
 mod playback;
 mod notify;
 mod sequences;
+mod root;
 
 const MAX_CHANNEL: i32 = 256;
 const START_LOOP: f32 = 1e-4;
@@ -22,6 +23,7 @@ const START_ONCE: f32 = 1e-3;
 const MAX_PASSES: usize = 4;
 const MIN_SPEED_RATE: f32 = 0.3;
 const DEFAULT_SEQUENCE_RATE: f32 = 30.0;
+const MAX_BONE_CONTROLS: usize = 256;
 
 #[derive(Debug, Clone)]
 struct Sequence {
@@ -67,19 +69,60 @@ impl AnimChannel {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoneControl {
+    pub bone: NameId,
+    pub rotation: Rotator,
+    pub space: i32,
+    pub rotation_alpha: f32,
+    pub location: Vector,
+    pub location_alpha: f32,
+}
+
+impl BoneControl {
+    fn new(bone: NameId) -> Self {
+        Self { bone, rotation: Rotator::ZERO, space: 0, rotation_alpha: 0.0, location: Vector::ZERO, location_alpha: 0.0 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoneDirection {
+    pub bone: NameId,
+    pub turn: Rotator,
+    pub translation: Vector,
+    pub alpha: f32,
+}
+
+fn control_slot<T>(list: &mut Vec<T>, matches: impl Fn(&T) -> bool, new: impl FnOnce() -> T) -> Option<&mut T> {
+    if list.len() >= MAX_BONE_CONTROLS {
+        return None;
+    }
+    let at = match list.iter().position(matches) {
+        Some(at) => at,
+        None => {
+            list.push(new());
+            list.len() - 1
+        }
+    };
+    list.get_mut(at)
+}
+
 #[derive(Debug, Clone)]
 struct Instance {
     mesh: ObjectId,
     linked: Vec<ObjectId>,
     channels: Vec<AnimChannel>,
     bone_scales: Vec<(NameId, f32)>,
-    bone_turns: Vec<(NameId, Rotator)>,
+    bone_controls: Vec<BoneControl>,
+    bone_directions: Vec<BoneDirection>,
     rates: Vec<(NameId, f32)>,
+    notify_channel: i32,
+    root_lock: Option<root::RootLock>,
 }
 
 impl Instance {
     fn new(mesh: ObjectId) -> Self {
-        Self { mesh, linked: Vec::new(), channels: Vec::new(), bone_scales: Vec::new(), bone_turns: Vec::new(), rates: Vec::new() }
+        Self { mesh, linked: Vec::new(), channels: Vec::new(), bone_scales: Vec::new(), bone_controls: Vec::new(), bone_directions: Vec::new(), rates: Vec::new(), notify_channel: 0, root_lock: None }
     }
 }
 
@@ -122,8 +165,36 @@ impl<L: LoaderRef> Vm<L> {
         self.instance(actor).into_iter().flat_map(|instance| instance.bone_scales.iter().copied()).filter(|&(bone, _)| bone != NameId::NONE)
     }
 
-    pub fn bone_rotations(&self, actor: ObjectId) -> &[(NameId, Rotator)] {
-        self.instance(actor).map_or(&[], |instance| instance.bone_turns.as_slice())
+    pub fn bone_controls(&self, actor: ObjectId) -> impl Iterator<Item = &BoneControl> + '_ {
+        self.instance(actor).into_iter().flat_map(|instance| &instance.bone_controls).filter(|control| control.rotation_alpha > 0.0 || control.location_alpha > 0.0)
+    }
+
+    pub(crate) fn bone_directions(&self, actor: ObjectId) -> impl Iterator<Item = &BoneDirection> + '_ {
+        self.instance(actor).into_iter().flat_map(|instance| &instance.bone_directions).filter(|direction| direction.alpha > 0.0)
+    }
+
+    pub(crate) fn bone_control(&mut self, actor: ObjectId, bone: NameId) -> Option<&mut BoneControl> {
+        if !self.mesh_has_bone(actor, bone) {
+            return None;
+        }
+        control_slot(&mut self.instance_mut(actor)?.bone_controls, |control| control.bone == bone, || BoneControl::new(bone))
+    }
+
+    pub(crate) fn set_bone_rotation(&mut self, actor: ObjectId, bone: NameId, turn: Rotator, space: i32, alpha: f32) {
+        if let Some(entry) = self.bone_control(actor, bone) {
+            (entry.rotation, entry.space, entry.rotation_alpha) = (turn, space, alpha);
+        }
+    }
+
+    pub(crate) fn set_bone_direction(&mut self, actor: ObjectId, direction: BoneDirection) {
+        let bone = direction.bone;
+        if !self.mesh_has_bone(actor, bone) {
+            return;
+        }
+        let Some(instance) = self.instance_mut(actor) else { return };
+        if let Some(slot) = control_slot(&mut instance.bone_directions, |entry| entry.bone == bone, || direction.clone()) {
+            *slot = direction;
+        }
     }
 
     pub(crate) fn set_twist_look(&mut self, pawn: ObjectId, look: i32) {
@@ -131,13 +202,8 @@ impl<L: LoaderRef> Vm<L> {
             return;
         }
         let bones = [Prop::HeadBone, Prop::SpineBone1, Prop::SpineBone2].map(|p| self.store.name_of(pawn, p));
-        let Some(instance) = self.instance_mut(pawn) else { return };
         for (bone, share) in bones.into_iter().zip([-0.45, -0.35, -0.2]) {
-            let turn = [0, (f64::from(look) * share) as i32, 0];
-            match instance.bone_turns.iter_mut().find(|(b, _)| *b == bone) {
-                Some(slot) => slot.1 = turn.into(),
-                None => instance.bone_turns.push((bone, turn.into())),
-            }
+            self.set_bone_rotation(pawn, bone, [0, (f64::from(look) * share) as i32, 0].into(), 0, 1.0);
         }
     }
 
@@ -234,5 +300,23 @@ mod tests {
         let mut channel = AnimChannel { frame: 0.001, ..AnimChannel::default() };
         channel.begin_tween(Some(from));
         assert!(channel.tween_from.is_none());
+    }
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+
+    #[test]
+    fn twist_and_script_rotation_on_one_bone_share_one_entry() {
+        let bone = NameId(3);
+        let mut controls = Vec::new();
+        for (yaw, alpha) in [(-1200, 1.0), (3000, 0.5)] {
+            if let Some(entry) = control_slot(&mut controls, |control: &BoneControl| control.bone == bone, || BoneControl::new(bone)) {
+                (entry.rotation, entry.rotation_alpha) = (Rotator::from([0, yaw, 0]), alpha);
+            }
+        }
+        assert_eq!(controls.len(), 1);
+        assert_eq!((controls[0].rotation, controls[0].rotation_alpha), (Rotator::from([0, 3000, 0]), 0.5));
     }
 }

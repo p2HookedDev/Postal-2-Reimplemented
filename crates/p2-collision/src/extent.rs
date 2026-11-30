@@ -2,7 +2,7 @@ use p2_assets::{BspNode, Model};
 
 use p2_math::Vector;
 
-use crate::{Hit, MAX_TREE_DEPTH, PlaneSide, child, child_outside, dot_plane, line_check};
+use crate::{Hit, MAX_TREE_DEPTH, PlaneSide, child, child_outside, dot_plane, line_check, walk};
 
 const MAX_HULL_PLANES: usize = 64;
 const HULL_FLIPPED: i32 = 0x4000_0000;
@@ -43,15 +43,7 @@ pub fn point_check(model: &Model, hulls: &BspHulls, point: Vector, extent: Vecto
 }
 
 pub fn point_solid(model: &Model, point: Vector) -> bool {
-    let mut outside = model.root_outside;
-    let mut node = Some(0);
-    for _ in 0..model.nodes.len() {
-        let Some(n) = node.and_then(|index| model.nodes.get(index)) else { break };
-        let side = PlaneSide::of(dot_plane(n.plane, point) > 0.0);
-        outside = child_outside(n, side, outside);
-        node = child(n, side);
-    }
-    !outside
+    !walk(model, point).fold(model.root_outside, |outside, (n, front)| child_outside(n, PlaneSide::of(front), outside))
 }
 
 fn radius(plane: Plane, extent: Vector) -> f32 {
@@ -382,6 +374,14 @@ mod tests {
         assert_eq!(crate::box_zones(&model, v(0.0, 0.0, -10.0), v(5.0, 5.0, 10.0)), [1, 2]);
         model.nodes[0].leaves = [-1, 1];
         assert_eq!(crate::box_zones(&model, v(0.0, 0.0, -10.0), v(5.0, 5.0, 10.0)), [2]);
+    }
+
+    #[test]
+    fn a_point_on_a_plane_takes_its_front_side() {
+        let model = floor();
+        assert!(!point_solid(&model, v(0.0, 0.0, 0.0)));
+        assert!(!point_solid(&model, v(0.0, 0.0, 1.0)));
+        assert!(point_solid(&model, v(0.0, 0.0, -1.0)));
     }
 
     #[test]

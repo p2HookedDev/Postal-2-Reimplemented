@@ -1,7 +1,7 @@
 use bevy::camera::primitives::MeshAabb;
 use p2_math::Vector;
 use p2_particles::{CollisionHit, CoordinateSystem, DirectionUsage, EmitterKind, MeshParticle, Owner, RangeVector};
-use p2_vm::FluidType;
+use p2_vm::{ESoundOcclusion, FluidType, PlayedSound};
 
 use super::*;
 use super::fluids::camera_view;
@@ -395,6 +395,13 @@ fn update_particles(t: &mut ParticleParams) {
         let Turn { here, seen_box, .. } = p.turn;
         p.bounds = seen_box;
         apply_zone(&mut t.commands, p, (leaves, here));
+        if p.turn.step.is_some() {
+            for hit in p.simulation.hit_sounds() {
+                let Some(sound) = p.simulation.emitters()[hit.emitter].props().sounds[hit.sound].sound.clone() else { continue };
+                let played = PlayedSound { actor: None, sound, slot: 0, volume: hit.volume, radius: hit.radius, pitch: hit.pitch, attenuate: true, no_override: false, allow_pause: true, occlusion: ESoundOcclusion::Default, flashbang: None, location: Some(hit.location), max_priority: false };
+                world.play_sound(played);
+            }
+        }
     }
     if !removed.is_empty() {
         particles.index_particle_emitters();

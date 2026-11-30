@@ -346,7 +346,7 @@ pub fn emitter_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Emitter
     let meshes = objects.iter().map(|&emitter| object_path(vm, emitter, Prop::StaticMesh)).collect();
     let emitters = objects.iter().map(|&emitter| (emitter_properties(vm, emitter), object_path(vm, emitter, Prop::Texture))).collect();
     let settings = vm.read_ordered(actor, "EmitterSettings", |get| {
-        EmitterSettings::from_lookup(|name: &str| get(name).as_ref().map(property_value))
+        EmitterSettings::from_lookup(|name: &str| get(name).as_ref().map(|value| property_value(vm, value)))
     });
     let (radius, force) = (vm.store.float_of(actor, "ExplosionRadius"), vm.store.float_of(actor, "ExplosionMag"));
     let blast = (radius > 0.0 && force > 0.0).then_some((radius, force));
@@ -373,7 +373,7 @@ pub fn emitter_properties(vm: &Vm<impl LoaderRef>, emitter: ObjectId) -> Emitter
         .find_map(|(class, kind)| vm.store.is_a(emitter, class).then_some(kind))
         .unwrap_or(EmitterKind::Sprite);
     let properties = vm.read_ordered(emitter, "EmitterProperties", |get| {
-        EmitterProperties::from_lookup(|name: &str| get(name).as_ref().map(property_value))
+        EmitterProperties::from_lookup(|name: &str| get(name).as_ref().map(|value| property_value(vm, value)))
     });
     EmitterProperties { kind, ..properties }
 }
@@ -386,16 +386,17 @@ pub fn emitter_objects(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vec<ObjectId
     vm.store.objects_of(actor, Prop::Emitters).flatten().collect()
 }
 
-fn property_value(value: &Value) -> PropertyValue {
+fn property_value(vm: &Vm<impl LoaderRef>, value: &Value) -> PropertyValue {
     match value {
         &Value::Byte(v) => PropertyValue::Int(i32::from(v)),
         &Value::Int(v) => PropertyValue::Int(v),
         &Value::Bool(v) => PropertyValue::Bool(v),
         &Value::Float(v) => PropertyValue::Float(v),
-        Value::Struct(members) => PropertyValue::Struct(members.iter().map(property_value).collect()),
+        Value::Struct(members) => PropertyValue::Struct(members.iter().map(|member| property_value(vm, member)).collect()),
         &Value::Vector(v) => PropertyValue::Struct(<[f32; 3]>::from(v).map(PropertyValue::Float).to_vec()),
         &Value::Rotator(r) => PropertyValue::Struct(<[i32; 3]>::from(r).map(PropertyValue::Int).to_vec()),
-        Value::Array(items) => PropertyValue::Array(items.iter().map(property_value).collect()),
+        Value::Array(items) => PropertyValue::Array(items.iter().map(|item| property_value(vm, item)).collect()),
+        &Value::Object(object) => PropertyValue::Object(object.map(|object| vm.store.object(object).path.clone())),
         _ => PropertyValue::Int(0),
     }
 }

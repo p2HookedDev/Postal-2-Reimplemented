@@ -1,4 +1,4 @@
-use p2_math::{Rng, Rotator, Vector};
+use p2_math::{Rng, Rotator, SRand, Vector};
 use p2_script::{Properties, StoredValue};
 
 use crate::terrain::{Terrain, floats, member};
@@ -83,30 +83,20 @@ pub(crate) fn read_deco_layer(members: &Properties) -> DecoLayer {
     }
 }
 
-/// A 32-bit LCG as retail: the low 23 bits become the mantissa of a float in [1, 2), minus 1.
-struct SRand(u32);
+fn srand_range(rng: &mut SRand, [min, max]: [f32; 2]) -> f64 {
+    let r = rng.frand();
+    (f64::from(min) - f64::from(max)) * f64::from(r) + f64::from(max)
+}
 
-impl SRand {
-    fn next(&mut self) -> f32 {
-        self.0 = self.0.wrapping_mul(0x0bb3_8435).wrapping_add(0x3619_636b);
-        f32::from_bits(0x3f80_0000 | (self.0 & 0x007f_ffff)) - 1.0
+/// One draw per axis in the order Z, Y, X.
+fn srand_vector(rng: &mut SRand, ranges: &[[f32; 2]; 3]) -> [f32; 3] {
+    let mut out = [0.0; 3];
+    for axis in [2, 1, 0] {
+        let [min, max] = ranges[axis];
+        let r = rng.frand();
+        out[axis] = (f64::from(r) * f64::from(min - max) + f64::from(max)) as f32;
     }
-
-    fn range(&mut self, [min, max]: [f32; 2]) -> f64 {
-        let r = self.next();
-        (f64::from(min) - f64::from(max)) * f64::from(r) + f64::from(max)
-    }
-
-    /// One draw per axis in the order Z, Y, X.
-    fn range_vector(&mut self, ranges: &[[f32; 2]; 3]) -> [f32; 3] {
-        let mut out = [0.0; 3];
-        for axis in [2, 1, 0] {
-            let [min, max] = ranges[axis];
-            let r = self.next();
-            out[axis] = (f64::from(r) * f64::from(min - max) + f64::from(max)) as f32;
-        }
-        out
-    }
+    out
 }
 
 impl Terrain {
@@ -116,9 +106,9 @@ impl Terrain {
         if layer.static_mesh == 0 || layer.density_map == 0 || vertices.len() != hx * hy {
             return out;
         }
-        let mut placing = Placing { layer, vertices, maps, rng: SRand(0), crt: Rng::new(1) };
+        let mut placing = Placing { layer, vertices, maps, rng: SRand::new(0), crt: Rng::new(1) };
         for (index, [ox, oy, qx, qy]) in self.sectors().into_iter().enumerate() {
-            placing.rng = SRand(layer.seed.wrapping_add(index as i32) as u32);
+            placing.rng = SRand::new(layer.seed.wrapping_add(index as i32) as u32);
             for y in 0..qy {
                 for x in 0..qx {
                     let (gx, gy) = (ox + x, oy + y);
@@ -127,8 +117,8 @@ impl Terrain {
                     }
                     let alpha = maps.density.map_or(0, |map| sample(map, gx, gy, hx, hy)) as f32 / 255.0;
                     for _ in 0..layer.max_per_quad {
-                        let r = placing.rng.next();
-                        let density = (placing.rng.range(layer.density_multiplier) * f64::from(alpha)) as f32;
+                        let r = placing.rng.frand();
+                        let density = (srand_range(&mut placing.rng, layer.density_multiplier) * f64::from(alpha)) as f32;
                         if density <= r {
                             continue;
                         }
@@ -165,8 +155,8 @@ impl Placing<'_> {
         let (hx, hy) = (terrain.width, terrain.height);
         let v = |x: usize, y: usize| vertices.get(y * hx + x).copied().map(Vector::from);
         let (v00, v10, v01, v11) = (v(gx, gy)?, v(gx + 1, gy)?, v(gx, gy + 1)?, v(gx + 1, gy + 1)?);
-        let a = rng.next();
-        let b = rng.next();
+        let a = rng.frand();
+        let b = rng.frand();
         let (base, e1, e2, k1, k2) =
             if a > b { (v10, v00 - v10, v11 - v10, 1.0 - a, b) } else { (v01, v00 - v01, v11 - v01, a, 1.0 - b) };
         let location: [f32; 3] = std::array::from_fn(|i| (base[i] + e1[i] * k1) + e2[i] * k2);
@@ -182,7 +172,7 @@ impl Placing<'_> {
         let Rotator { pitch, yaw, roll } = Vector::from(up).rotation();
         let mut rotation = [pitch - 0x4000, yaw, roll];
 
-        let mut scale = rng.range_vector(&layer.scale_multiplier);
+        let mut scale = srand_vector(rng, &layer.scale_multiplier);
         if layer.random_yaw {
             rotation[1] += crt.rand() % 0x10000;
         }
@@ -230,24 +220,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn srand_is_mantissa_of_lcg() {
-        let mut rng = SRand(0);
-        assert_eq!(rng.next(), f32::from_bits(0x3f80_0000 | 0x19_636b) - 1.0);
-        let values: Vec<f32> = (0..1000).map(|_| rng.next()).collect();
-        assert!(values.iter().all(|v| (0.0..1.0).contains(v)));
-    }
-
-    #[test]
     fn upright_rotation_has_pitch_minus_one() {
         assert_eq!(Vector::new(0.0, 0.0, 1.0).rotation(), Rotator::new(16383, 0, 0));
     }
 
     #[test]
     fn range_vector_draws_z_first() {
-        let mut a = SRand(7);
-        let scale = a.range_vector(&[[1.0, 1.0], [2.0, 2.0], [0.0, 1.0]]);
-        let mut b = SRand(7);
-        let r = b.next();
+        let mut a = SRand::new(7);
+        let scale = srand_vector(&mut a, &[[1.0, 1.0], [2.0, 2.0], [0.0, 1.0]]);
+        let mut b = SRand::new(7);
+        let r = b.frand();
         assert_eq!(scale, [1.0, 2.0, 1.0 - r]);
     }
 }

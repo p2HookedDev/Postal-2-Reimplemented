@@ -128,30 +128,11 @@ impl<L: LoaderRef> Vm<L> {
             self.volume_moved(actor);
             return Ok(MoveHit::NONE);
         }
-        let (radius, height) = self.store.collision_size(actor);
-        let length = delta.size();
-        let direction = delta * (1.0 / length);
-        let test = delta + (direction * MOVE_TEST_ADJUST);
         let collides = self.store.flag_of(actor, Prop::bCollideActors);
         let world = self.store.flag_of(actor, Prop::bCollideWorld);
         let mut touches = Vec::new();
-        let mut hit = self.sweep(
-            actor,
-            Sweep { start, delta: test, radius, height },
-            SweepAgainst { world, actors: SweepActors::All, ignore_bases: bases == Bases::Ignore },
-            collides.then_some(&mut touches),
-        );
-        let mut moved = delta;
-        if hit.time < 1.0 {
-            let reach = (length + MOVE_TEST_ADJUST) * hit.time;
-            if reach <= MOVE_TEST_ADJUST {
-                moved = Vector::ZERO;
-                hit.time = 0.0;
-            } else {
-                moved = (test * hit.time) - (direction * MOVE_TEST_ADJUST);
-                hit.time = (reach - MOVE_TEST_ADJUST) / length;
-            }
-        }
+        let against = SweepAgainst { world, actors: SweepActors::All, ignore_bases: bases == Bases::Ignore };
+        let (moved, hit) = self.adjusted_sweep(actor, start, delta, against, collides.then_some(&mut touches));
         self.set_vector(actor, Prop::Location, start + moved);
         self.relocate(actor);
         let rotation = self.store.rotator_of(actor, Prop::Rotation);
@@ -186,6 +167,28 @@ impl<L: LoaderRef> Vm<L> {
         self.set_zone(actor, ZoneEvents::Sent, OldZone::Region)?;
         Ok(hit)
     }
+
+    pub(crate) fn adjusted_sweep(&mut self, actor: ObjectId, start: Vector, delta: Vector, against: SweepAgainst, touches: Option<&mut Vec<MoveHit>>) -> (Vector, MoveHit) {
+        let (radius, height) = self.store.collision_size(actor);
+        let test = delta + ((delta * (1.0 / delta.size())) * MOVE_TEST_ADJUST);
+        let hit = self.sweep(actor, Sweep { start, delta: test, radius, height }, against, touches);
+        let (moved, time) = pulled_back(delta, hit.time);
+        (moved, MoveHit { time, ..hit })
+    }
+}
+
+fn pulled_back(delta: Vector, test_time: f32) -> (Vector, f32) {
+    if test_time >= 1.0 {
+        return (delta, test_time);
+    }
+    let length = delta.size();
+    let direction = delta * (1.0 / length);
+    let reach = (length + MOVE_TEST_ADJUST) * test_time;
+    if reach <= MOVE_TEST_ADJUST {
+        return (Vector::ZERO, 0.0);
+    }
+    let test = delta + (direction * MOVE_TEST_ADJUST);
+    ((test * test_time) - (direction * MOVE_TEST_ADJUST), (reach - MOVE_TEST_ADJUST) / length)
 }
 
 #[cfg(test)]
@@ -202,5 +205,14 @@ mod tests {
                 assert_eq!(flags & (trace::ONLY_PROJ_ACTOR | trace::BLOCKING), 0);
             }
         }
+    }
+
+    #[test]
+    fn a_stop_inside_the_overshoot_is_pulled_back_and_counts_as_a_hit() {
+        let delta = Vector::new(10.0, 0.0, 0.0);
+        assert_eq!(pulled_back(delta, 1.0), (delta, 1.0));
+        let (moved, time) = pulled_back(delta, 11.0 / 12.0);
+        assert!((moved.x - 9.0).abs() < 1e-4 && (time - 0.9).abs() < 1e-4);
+        assert_eq!(pulled_back(delta, 2.0 / 12.0), (Vector::ZERO, 0.0));
     }
 }

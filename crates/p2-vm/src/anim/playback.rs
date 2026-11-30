@@ -46,6 +46,9 @@ impl<L: LoaderRef> Vm<L> {
                         }
                         remaining = leftover(remaining, new - time, new - old);
                         if let Some(notify) = notify {
+                            if let Some(instance) = self.media.anims.instances.get_mut(actor) {
+                                instance.notify_channel = index as i32;
+                            }
                             self.run_notify(actor, notify)?;
                         }
                         continue;

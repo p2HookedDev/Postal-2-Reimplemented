@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use p2_package::PackageId;
 use p2_script::read_properties;
+use crate::config::ConfigSection;
 use crate::object::Stamp;
 use crate::{ClassId, Error, LoaderRef, Object, ObjectId, Value, Vm, class_export_index, editor_only, interp, memory};
 
@@ -47,7 +48,12 @@ impl<L: LoaderRef> Vm<L> {
                 }
             },
         };
-        let object = Object::new(self.intern(&name), self.store.class(class).name, format!("Transient.{name}"), Some(class), self.store.class(class).defaults.clone());
+        let mut mem = self.store.class(class).defaults.clone();
+        if let Some(file) = self.store.class(class).per_object_config.clone() {
+            let (layout, mem_layout) = (Arc::clone(&self.store.class(class).layout), self.store.class(class).mem);
+            self.load_config(&file, ConfigSection::Object(&name), &layout, mem_layout, &mut mem);
+        }
+        let object = Object::new(self.intern(&name), self.store.class(class).name, format!("Transient.{name}"), Some(class), mem);
         let id = ObjectId(self.store.objects.len() as u32);
         self.store.objects.push(object);
         self.store.object_ids.insert(key, id);

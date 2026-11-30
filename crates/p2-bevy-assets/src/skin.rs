@@ -3,6 +3,7 @@ use bevy::math::{Mat4, Quat, Vec3};
 use bevy::mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues};
 use bevy::transform::components::Transform;
 use p2_assets::SkeletalMesh;
+use p2_assets::pose::{MeshDirection, direction_on};
 use crate::coords::{AXIS_SWAP, to_bevy, unreal_to_bevy};
 
 pub fn bone_matrices(parents: &[usize], local: &[([f32; 4], [f32; 3])]) -> Vec<Mat4> {
@@ -11,11 +12,11 @@ pub fn bone_matrices(parents: &[usize], local: &[([f32; 4], [f32; 3])]) -> Vec<M
 
 pub fn scaled_bone_matrices(parents: &[usize], local: &[([f32; 4], [f32; 3])], scale: impl Fn(usize) -> f32) -> Vec<Mat4> {
     let mut world = Vec::with_capacity(local.len());
-    scaled_bone_matrices_into(parents, local, scale, &mut world);
+    scaled_bone_matrices_into(parents, local, scale, &[], &mut world);
     world
 }
 
-pub fn scaled_bone_matrices_into(parents: &[usize], local: &[([f32; 4], [f32; 3])], scale: impl Fn(usize) -> f32, world: &mut Vec<Mat4>) {
+pub fn scaled_bone_matrices_into(parents: &[usize], local: &[([f32; 4], [f32; 3])], scale: impl Fn(usize) -> f32, directions: &[(usize, MeshDirection)], world: &mut Vec<Mat4>) {
     world.clear();
     for (bone, &([x, y, z, w], position)) in local.iter().enumerate() {
         let rotation = Quat::from_xyzw(x, y, z, w).normalize();
@@ -23,7 +24,13 @@ pub fn scaled_bone_matrices_into(parents: &[usize], local: &[([f32; 4], [f32; 3]
         let matrix = Mat4::from_scale_rotation_translation(Vec3::splat(scale(bone)), rotation, Vec3::from(position));
         let parent = parents.get(bone).copied().filter(|&p| p < bone).and_then(|p| world.get(p));
         let placed = parent.map_or(matrix, |parent| *parent * matrix);
-        world.push(placed);
+        world.push(match direction_on(directions, bone) {
+            Some(direction) => {
+                let [x, y, z] = direction.axes.map(|axis| Vec3::from(axis).extend(0.0));
+                Mat4::from_cols(x, y, z, placed.w_axis + Vec3::from(direction.offset).extend(0.0))
+            }
+            None => placed,
+        });
     }
 }
 

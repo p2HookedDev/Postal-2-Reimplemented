@@ -23,3 +23,4 @@ pub const FUNC_OPERATOR: u32 = 0x1000;
 pub const STATE_AUTO: u32 = 0x02;
 
 pub const CLASS_CONFIG: u32 = 0x4;
+pub const CLASS_PER_OBJECT_CONFIG: u32 = 0x400;

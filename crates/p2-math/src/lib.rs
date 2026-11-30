@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod rng;
-pub use rng::Rng;
+pub use rng::{Rng, SRand};
 
 /// Retail converts some radians to rotation units with 65535 units per turn, not 65536.
 pub const RETAIL_UNITS_PER_TURN: f32 = 65535.0;

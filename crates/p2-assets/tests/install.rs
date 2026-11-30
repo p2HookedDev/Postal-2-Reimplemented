@@ -285,7 +285,7 @@ fn karma_parts_are_bone_frames() {
         let names: Vec<String> = mesh.bones.iter().map(|b| pkg.name(b.name).to_ascii_lowercase()).collect();
         let parents: Vec<usize> = mesh.bones.iter().map(|b| b.parent).collect();
         let bind: Vec<_> = mesh.bones.iter().map(|b| (b.orientation, b.position)).collect();
-        let frames = p2_assets::pose::bone_frames(&parents, &bind, |_| 1.0);
+        let frames = p2_assets::pose::bone_frames(&parents, &bind, |_| 1.0, &[]);
         let bone = |part: &str| names.iter().position(|n| *n == part).unwrap_or_else(|| panic!("{file}: no bone {part}"));
         let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let (mut worst_position, mut worst_axis) = (0.0_f32, 1.0_f32);

@@ -85,6 +85,18 @@ impl RotationSource {
     pub(crate) const BY_INDEX: [Self; 4] = [Self::None, Self::Actor, Self::Offset, Self::Normal];
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollisionSound {
+    None,
+    LinearGlobal,
+    LinearLocal,
+    Random,
+}
+
+impl CollisionSound {
+    pub(crate) const BY_INDEX: [Self; 4] = [Self::None, Self::LinearGlobal, Self::LinearLocal, Self::Random];
+}
+
 impl VelocityDirection {
     pub(crate) const BY_INDEX: [Self; 4] = [Self::None, Self::StartPositionAndOwner, Self::OwnerAndStartPosition, Self::AddRadial];
 }

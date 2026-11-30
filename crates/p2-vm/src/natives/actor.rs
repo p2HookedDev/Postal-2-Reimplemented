@@ -140,6 +140,17 @@ pub(super) fn mesh_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Op
             }
             return Ok(None);
         }
+        Native::GetRootLocation | Native::GetRootRotation | Native::GetRootLocationDelta | Native::GetRootRotationDelta => match this {
+            Some(this) => vm.root_motion(native, this),
+            None => return Ok(None),
+        },
+        Native::LockRootMotion => {
+            if let Some(this) = this {
+                vm.lock_root_motion(this, int_arg(args, 0));
+            }
+            return Ok(None);
+        }
+        Native::GetNotifyChannel => Value::Int(this.map_or(0, |this| vm.notify_channel(this))),
         _ => return Err(Error::UnknownNative(format!("{native:?}"))),
     };
     Ok(Some(value))

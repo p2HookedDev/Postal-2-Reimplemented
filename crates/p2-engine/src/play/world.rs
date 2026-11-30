@@ -39,7 +39,9 @@ pub struct ActorPose {
     pub base: Option<ChannelPose>,
     pub blends: Vec<(ChannelPose, f32, Arc<str>)>,
     pub scales: Vec<(Arc<str>, f32)>,
-    pub turns: Vec<(Arc<str>, [i32; 3])>,
+    pub controls: Vec<(Arc<str>, p2_vm::BoneControl)>,
+    pub directions: Vec<(Arc<str>, p2_assets::pose::MeshDirection)>,
+    pub root_pin: Option<[f32; 3]>,
 }
 
 pub struct Spawned {
@@ -320,6 +322,7 @@ impl PlayWorld {
         frame.spawned.splice(0..0, old.spawned.drain(..));
         frame.projections.splice(0..0, old.projections.drain(..));
         frame.particles.splice(0..0, old.particles.drain(..));
+        frame.sounds.splice(0..0, old.sounds.drain(..));
         frame.plings.splice(0..0, old.plings.drain(..));
         frame.material_switches.splice(0..0, old.material_switches.drain(..));
         frame.emitter_changes.splice(0..0, old.emitter_changes.drain(..));

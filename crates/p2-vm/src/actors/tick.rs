@@ -1,3 +1,5 @@
+use p2_math::Vector;
+
 use crate::enums::{EPhysics, EProbe};
 use crate::{Error, Kind, ObjectId, LoaderRef, Prop, Value, Vm};
 use super::add_time;
@@ -186,5 +188,42 @@ impl<L: LoaderRef> Vm<L> {
             self.tick_actor(actor, delta)?;
         }
         Ok(())
+    }
+}
+
+const ACCELERATION_STEPS: f32 = 10.0;
+const ACCELERATION_STEP: f32 = 0.1;
+
+impl<L: LoaderRef> Vm<L> {
+    pub(crate) fn autonomous_physics(&mut self, actor: ObjectId, delta: f32) -> Result<(), Error> {
+        let acceleration = quantized_acceleration(self.store.vector(actor, Prop::Acceleration));
+        self.set_vector(actor, Prop::Acceleration, acceleration);
+        match self.store.physics_of(actor) {
+            Some(EPhysics::None) => Ok(()),
+            _ if self.store.is_a(actor, Kind::Pawn) => self.pawn_physics(actor, delta),
+            _ if self.store.is_a(actor, Kind::Mover) => {
+                self.mover_physics(actor, delta)?;
+                self.actor_rotation(actor, delta)
+            }
+            _ => {
+                self.actor_physics(actor, delta)?;
+                self.actor_rotation(actor, delta)
+            }
+        }
+    }
+}
+
+fn quantized_acceleration(acceleration: Vector) -> Vector {
+    [0, 1, 2].map(|i| (acceleration[i] * ACCELERATION_STEPS) as i32 as f32 * ACCELERATION_STEP).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autonomous_physics_truncates_acceleration_to_tenths() {
+        let rounded = quantized_acceleration([12.345, -0.07, -99.99].into());
+        assert_eq!([rounded[0], rounded[1], rounded[2]], [123.0 * ACCELERATION_STEP, 0.0, -999.0 * ACCELERATION_STEP]);
     }
 }

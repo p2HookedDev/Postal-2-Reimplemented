@@ -1,11 +1,12 @@
 use super::{
     ActorForce, Collide, Emitter, FirstUpdate, MeshParticle, Others, Owner, ParticleEmitter, SpawnContext,
-    SpriteParticle, View,
+    SpriteParticle, View, Hits, HitSound,
 };
 use super::spawn::spawn_hits;
 use crate::math::{Rotator, Vector};
 use crate::props::{EmitterProperties, EmitterSettings};
 use crate::Rng;
+use p2_math::SRand;
 
 impl Emitter {
     pub fn new(settings: EmitterSettings, emitters: Vec<EmitterProperties>, seed: u32) -> Self {
@@ -13,7 +14,7 @@ impl Emitter {
         let emitters = emitters.into_iter().map(|props| ParticleEmitter::new(props, &mut rng)).collect();
         let global_offset = settings.global_offset_range.rand(&mut rng);
         let time_till_reset = settings.time_till_reset_range.rand(&mut rng);
-        Self { settings, emitters, rng, global_offset, time_till_reset, destroyed: false, owner: Owner::default(), forces: std::sync::Arc::default(), hits: Vec::new() }
+        Self { settings, emitters, rng, global_offset, time_till_reset, destroyed: false, owner: Owner::default(), forces: std::sync::Arc::default(), hits: Hits { emitter: 0, spawns: Vec::new(), sounds: Vec::new(), sound_rng: SRand::new(seed) } }
     }
 
     pub fn emitters(&self) -> &[ParticleEmitter] {
@@ -57,8 +58,14 @@ impl Emitter {
         self.tick_colliding(dt, owner, &mut |_, _| None);
     }
 
+    /// The sounds the last tick's collisions played.
+    pub fn hit_sounds(&self) -> &[HitSound] {
+        &self.hits.sounds
+    }
+
     pub fn tick_colliding(&mut self, dt: f32, owner: Owner, collide: &mut Collide) {
         self.owner = owner;
+        self.hits.sounds.clear();
         if self.destroyed {
             return;
         }
@@ -82,7 +89,8 @@ impl Emitter {
             }
             e.global_offset = self.global_offset;
             let (ticks_per_second, warmup) = (e.props.warmup_ticks_per_second, e.props.relative_warmup_time);
-            self.hits.clear();
+            self.hits.spawns.clear();
+            self.hits.emitter = index;
             if !e.warmed_up && ticks_per_second != 0.0 && warmup != 0.0 {
                 let ticks = (e.props.lifetime_range.center() * warmup * ticks_per_second) as i32;
                 let step = 1.0 / ticks_per_second;
@@ -104,10 +112,10 @@ impl Emitter {
                         e.handle_actor_force(force, dt);
                     }
                 }
-                if !self.hits.is_empty() {
+                if !self.hits.spawns.is_empty() {
                     let scale = e.props.use_spawned_velocity_scale.then_some(e.props.spawned_velocity_scale_range);
                     let target = e.props.spawn_from_other_emitter.unwrap_or(0).min(count - 1);
-                    spawn_hits(&mut self.emitters, target, &self.hits, scale, &owner, &mut self.rng);
+                    spawn_hits(&mut self.emitters, target, &self.hits.spawns, scale, &owner, &mut self.rng);
                 }
             } else if e.props.auto_reset && !self.settings.auto_reset {
                 if e.time_till_reset - dt <= 0.0 {

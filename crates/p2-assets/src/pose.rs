@@ -63,14 +63,41 @@ impl Frame {
     }
 }
 
-pub fn bone_frames(parents: &[usize], local: &[LocalBone], scale: impl Fn(usize) -> f32) -> Vec<Frame> {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeshDirection {
+    pub axes: [[f32; 3]; 3],
+    pub offset: [f32; 3],
+}
+
+/// The mesh-space axes and position shift that give a bone the world orientation `turn` (scaled by `alpha`).
+pub fn mesh_direction(mesh_to_world: &Frame, turn: [i32; 3], translation: [f32; 3], alpha: f32) -> MeshDirection {
+    let turned = Frame::from_rotator(scaled_turn(turn, alpha));
+    // Through the transpose, not the inverse, then renormalized: the bone keeps no scale of its own.
+    let axes = turned.axes.map(|axis| Vector::from(mesh_to_world.axes.map(|column| Vector::from(column).dot(Vector::from(axis)))).safe_normal().into());
+    let offset = mesh_to_world.inverse().map_or([0.0; 3], |inverse| inverse.transform_vector(translation).map(|c| c * alpha));
+    MeshDirection { axes, offset }
+}
+
+pub fn direction_on(directions: &[(usize, MeshDirection)], bone: usize) -> Option<&MeshDirection> {
+    // Directions apply as a bone is chained to its parent, and the root has none.
+    if bone == 0 {
+        return None;
+    }
+    directions.iter().find_map(|(at, direction)| (*at == bone).then_some(direction))
+}
+
+pub fn bone_frames(parents: &[usize], local: &[LocalBone], scale: impl Fn(usize) -> f32, directions: &[(usize, MeshDirection)]) -> Vec<Frame> {
     let mut frames: Vec<Frame> = Vec::with_capacity(local.len());
     for (bone, &(q, position)) in local.iter().enumerate() {
         let q = normalize(q);
         let q = if bone == 0 { q } else { [-q[0], -q[1], -q[2], q[3]] };
         let frame = Frame::from_quat(q, scale(bone), position);
         let parent = parents.get(bone).copied().filter(|&p| p < bone).and_then(|p| frames.get(p));
-        frames.push(parent.map_or(frame, |parent| parent.then(&frame)));
+        let placed = parent.map_or(frame, |parent| parent.then(&frame));
+        frames.push(match direction_on(directions, bone) {
+            Some(direction) => Frame { axes: direction.axes, origin: [0, 1, 2].map(|i| placed.origin[i] + direction.offset[i]) },
+            None => placed,
+        });
     }
     frames
 }
@@ -142,6 +169,17 @@ pub fn turn_local(orientation: [f32; 4], turn: [i32; 3]) -> [f32; 4] {
     multiply(multiply(multiply(about(2, yaw), about(1, -pitch)), about(0, -roll)), normalize(orientation))
 }
 
+/// A bone controller on the local bone: the turn scaled by its alpha, then alpha x `shift` added; an alpha of 0 or less does nothing.
+pub fn controlled((orientation, position): LocalBone, turn: [i32; 3], turn_alpha: f32, shift: [f32; 3], shift_alpha: f32) -> LocalBone {
+    let orientation = if turn_alpha > 0.0 { turn_local(orientation, scaled_turn(turn, turn_alpha)) } else { orientation };
+    let position = if shift_alpha > 0.0 { [0, 1, 2].map(|i| shift_alpha * shift[i] + position[i]) } else { position };
+    (orientation, position)
+}
+
+fn scaled_turn(turn: [i32; 3], alpha: f32) -> [i32; 3] {
+    turn.map(|unit| (unit as f32 * alpha) as i32)
+}
+
 fn multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     let ([ax, ay, az, aw], [bx, by, bz, bw]) = (a, b);
     [
@@ -173,7 +211,7 @@ mod tests {
     fn child_follows_turned_root() {
         let half = std::f32::consts::FRAC_PI_4;
         let turn = [0.0, 0.0, half.sin(), half.cos()];
-        let frames = bone_frames(&[0, 0], &[(turn, [0.0; 3]), ([0.0, 0.0, 0.0, 1.0], [10.0, 0.0, 0.0])], |_| 1.0);
+        let frames = bone_frames(&[0, 0], &[(turn, [0.0; 3]), ([0.0, 0.0, 0.0, 1.0], [10.0, 0.0, 0.0])], |_| 1.0, &[]);
         assert!(close(frames[1].origin, [0.0, 10.0, 0.0]), "{:?}", frames[1]);
         assert!(close(frames[1].axes[0], [0.0, 1.0, 0.0]));
     }
@@ -191,11 +229,49 @@ mod tests {
     fn turned_bones_move_as_the_engine_turns_them() {
         let identity = [0.0, 0.0, 0.0, 1.0];
         let quarter = [0, 16384, 0];
-        let frames = bone_frames(&[0, 0], &[(turn_local(identity, quarter), [0.0; 3]), (identity, [10.0, 0.0, 0.0])], |_| 1.0);
+        let frames = bone_frames(&[0, 0], &[(turn_local(identity, quarter), [0.0; 3]), (identity, [10.0, 0.0, 0.0])], |_| 1.0, &[]);
         assert!(close(frames[1].origin, [0.0, 10.0, 0.0]), "{:?}", frames[1]);
-        let frames = bone_frames(&[0, 0], &[(identity, [0.0; 3]), (turn_local(identity, quarter), [10.0, 0.0, 0.0])], |_| 1.0);
+        let frames = bone_frames(&[0, 0], &[(identity, [0.0; 3]), (turn_local(identity, quarter), [10.0, 0.0, 0.0])], |_| 1.0, &[]);
         assert!(close(frames[1].origin, [10.0, 0.0, 0.0]), "{:?}", frames[1]);
         assert!(close(frames[1].axes[0], [0.0, -1.0, 0.0]), "{:?}", frames[1]);
+    }
+
+    #[test]
+    fn bone_controls_turn_and_shift_the_local_bone() {
+        let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
+        let bone = ([0.0, 0.0, 0.0, 1.0], [1.0, 2.0, 3.0]);
+        let control = |turn_alpha: f32, shift_alpha: f32| controlled(bone, [0, 16384, 0], turn_alpha, [4.0, 0.0, -2.0], shift_alpha);
+        let quarter = std::f32::consts::FRAC_PI_4;
+        let eighth = std::f32::consts::FRAC_PI_8;
+        let full = control(1.0, 0.0);
+        assert!(near(full.0, [0.0, 0.0, quarter.sin(), quarter.cos()]), "{full:?}");
+        assert_eq!(full.1, bone.1);
+        let half = control(0.5, 0.0);
+        assert!(near(half.0, [0.0, 0.0, eighth.sin(), eighth.cos()]), "{half:?}");
+        assert_eq!(control(0.0, 0.5), (bone.0, [3.0, 2.0, 2.0]));
+        assert_eq!(control(0.0, 0.0), bone);
+    }
+
+    #[test]
+    fn a_direction_gives_the_bone_its_world_turn_and_the_children_follow() {
+        let world = mesh_to_world(Vector::new(50.0, 0.0, 0.0), Rotator::new(0, 16384, 0), Vector::new(1.0, 1.0, 1.0), Vector::ZERO, Vector::new(2.0, 2.0, 2.0), Vector::ZERO, Rotator::ZERO);
+        let turn = [2000, -8192, 0];
+        let identity = [0.0, 0.0, 0.0, 1.0];
+        let local = [(identity, [0.0; 3]), (turn_local(identity, [0, 5000, 0]), [10.0, 0.0, 0.0]), (identity, [5.0, 0.0, 0.0])];
+        let plain = bone_frames(&[0, 0, 1], &local, |_| 1.0, &[]);
+        let frames = bone_frames(&[0, 0, 1], &local, |_| 1.0, &[(1, mesh_direction(&world, turn, [0.0, 0.0, 3.0], 1.0))]);
+        let placed = world.then(&frames[1]);
+        for (axis, expected) in placed.axes.iter().zip(Frame::from_rotator(turn).axes) {
+            assert!(close(axis.map(|c| c / 2.0), expected), "{placed:?}");
+        }
+        let unmoved = world.then(&plain[1]).origin;
+        assert!(close(placed.origin, [unmoved[0], unmoved[1], unmoved[2] + 3.0]), "{placed:?}");
+        assert!(close(frames[2].origin, frames[1].transform_point([5.0, 0.0, 0.0])), "{:?}", frames[2]);
+        for (axis, parent) in frames[2].axes.iter().zip(frames[1].axes) {
+            assert!(close(*axis, parent), "{:?}", frames[2]);
+        }
+        let rooted = bone_frames(&[0, 0, 1], &local, |_| 1.0, &[(0, mesh_direction(&world, turn, [0.0; 3], 1.0))]);
+        assert_eq!(rooted, plain);
     }
 
     #[test]

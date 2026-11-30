@@ -12,11 +12,11 @@ macro_rules! read {
 mod beam;
 pub use beam::{BeamEnd, BeamEndPoint, BeamScale, BeamProperties};
 mod emitter;
-pub use emitter::{ColorKey, SizeKey, EmitterProperties};
+pub use emitter::{ColorKey, SizeKey, EmitterProperties, ParticleSound};
 mod enums;
 pub use enums::{
     DrawStyle, CoordinateSystem, StartLocationShape, RotationSource, VelocityDirection, DirectionUsage, EmitterKind,
-    ShapeExtend,
+    ShapeExtend, CollisionSound,
 };
 mod lookup;
 #[cfg(test)]
@@ -30,6 +30,8 @@ pub enum PropertyValue {
     Float(f32),
     Struct(Vec<Self>),
     Array(Vec<Self>),
+    /// An object reference as the object's path.
+    Object(Option<String>),
 }
 
 impl PropertyValue {
@@ -54,6 +56,13 @@ impl PropertyValue {
         match *self {
             Self::Bool(v) => Some(v),
             Self::Int(v) => Some(v != 0),
+            _ => None,
+        }
+    }
+
+    fn object(&self) -> Option<&str> {
+        match self {
+            Self::Object(path) => path.as_deref(),
             _ => None,
         }
     }

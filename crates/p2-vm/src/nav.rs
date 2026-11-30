@@ -8,7 +8,7 @@ use crate::native_id::Native;
 use crate::Prop;
 use crate::interp::float;
 use crate::natives::{bool_arg, float_arg, given, object_arg, vec3};
-use crate::physics::{MAX_STEP_HEIGHT, MIN_FLOOR_Z, MoveHit, Sweep, SweepAgainst};
+use crate::physics::{MAX_STEP_HEIGHT, MIN_FLOOR_Z, MoveHit, Sweep, SweepAgainst, nearly_zero};
 use crate::{ClassNames, Error, Kind, LoaderRef, ObjectId, ObjectStore, Value, Vm};
 
 const LADDER_VOLUME: &str = "LadderVolume";
@@ -951,9 +951,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn test_move(&mut self, pawn: ObjectId, at: &mut Vector, delta: Vector) -> MoveHit {
-        let (radius, height) = self.store.collision_size(pawn);
-        let hit = self.sweep(pawn, Sweep { start: *at, delta, radius, height }, SweepAgainst::WORLD_AND_ACTORS_BUT_PAWNS, None);
-        *at += delta * hit.time;
+        if nearly_zero(delta) {
+            return MoveHit::NONE;
+        }
+        let (moved, hit) = self.adjusted_sweep(pawn, *at, delta, SweepAgainst::WORLD_AND_ACTORS_BUT_PAWNS, None);
+        *at += moved;
         hit
     }
 

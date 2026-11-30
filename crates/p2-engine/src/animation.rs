@@ -16,7 +16,7 @@ use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes, entity_aabb
 use bevy::mesh::{Mesh, Mesh3d};
 use bevy::time::Time;
 use p2_math::{Rotator, Vector};
-use p2_assets::pose::{blend_local, subtree, tween_pose};
+use p2_assets::pose::{MeshDirection, blend_local, controlled, subtree, tween_pose};
 use p2_assets::{MeshAnimation, SkeletalMesh};
 use p2_bevy_assets::{bone_matrices, scaled_bone_matrices_into, to_bevy, unreal_mesh_matrix, unreal_to_bevy};
 use p2_vm::ObjectId;
@@ -356,7 +356,7 @@ fn pose_mesh(item: &mut AnimatedMesh, work: &PoseWork, shown_times: &[f32], elap
             Some(pose)
         }
         PoseWork::Channels(actor_pose, from) => {
-            let ActorPose { scales, turns, .. } = actor_pose;
+            let ActorPose { scales, controls, directions, root_pin, .. } = actor_pose;
             let shown = |index: usize, channel: &ChannelPose| shown_times.get(from + index).copied().unwrap_or(channel.time);
             let mut key = FxHasher::default();
             for (index, (channel, alpha, bone)) in pose_channels(actor_pose).enumerate() {
@@ -364,7 +364,14 @@ fn pose_mesh(item: &mut AnimatedMesh, work: &PoseWork, shown_times: &[f32], elap
                 channel.tween.as_ref().map(|(from, weight)| (Arc::as_ptr(from).addr(), weight.to_bits())).hash(&mut key);
             }
             scales.iter().for_each(|(bone, scale)| (&**bone, scale.to_bits()).hash(&mut key));
-            turns.iter().for_each(|(bone, turn)| (&**bone, turn).hash(&mut key));
+            for (bone, control) in controls {
+                let location: [f32; 3] = control.location.into();
+                (&**bone, <[i32; 3]>::from(control.rotation), control.rotation_alpha.to_bits(), location.map(f32::to_bits), control.location_alpha.to_bits()).hash(&mut key);
+            }
+            for (bone, direction) in directions {
+                (&**bone, direction.axes.map(|axis| axis.map(f32::to_bits)), direction.offset.map(f32::to_bits)).hash(&mut key);
+            }
+            root_pin.map(|pin| pin.map(f32::to_bits)).hash(&mut key);
             let key = Some(key.finish());
             if key == item.last_pose {
                 return None;
@@ -394,17 +401,23 @@ fn pose_mesh(item: &mut AnimatedMesh, work: &PoseWork, shown_times: &[f32], elap
                     blend_local(&mut local, &channel_pose, alpha, &item.subtree(bone));
                 }
             }
+            if let Some(pin) = root_pin
+                && let Some(root) = local.first_mut()
+            {
+                root.1 = *pin;
+            }
             item.scale_bones(scales);
-            for (bone, turn) in turns {
+            for (bone, control) in controls {
                 if let Some(index) = item.bone_index(bone)
                     && let Some(posed) = local.get_mut(index)
                 {
-                    posed.0 = p2_assets::pose::turn_local(posed.0, *turn);
+                    *posed = controlled(*posed, control.rotation.into(), control.rotation_alpha, control.location.into(), control.location_alpha);
                 }
             }
+            let directions: Vec<(usize, MeshDirection)> = directions.iter().filter_map(|(bone, direction)| Some((item.bone_index(bone)?, *direction))).collect();
             let mut pose = std::mem::take(&mut item.spare_pose);
             let factors = &item.bone_scales;
-            scaled_bone_matrices_into(&item.parents, &local, |bone| factors.get(bone).copied().unwrap_or(1.0), &mut pose);
+            scaled_bone_matrices_into(&item.parents, &local, |bone| factors.get(bone).copied().unwrap_or(1.0), &directions, &mut pose);
             item.local_scratch = local;
             item.channel_scratch = channel_pose;
             Some(pose)
@@ -420,7 +433,7 @@ fn pose_mesh(item: &mut AnimatedMesh, work: &PoseWork, shown_times: &[f32], elap
             local.extend(item.mesh.bones.iter().map(|bone| (bone.orientation, bone.position)));
             let mut pose = std::mem::take(&mut item.spare_pose);
             let factors = &item.bone_scales;
-            scaled_bone_matrices_into(&item.parents, &local, |bone| factors.get(bone).copied().unwrap_or(1.0), &mut pose);
+            scaled_bone_matrices_into(&item.parents, &local, |bone| factors.get(bone).copied().unwrap_or(1.0), &[], &mut pose);
             item.local_scratch = local;
             Some(pose)
         }
@@ -429,7 +442,7 @@ fn pose_mesh(item: &mut AnimatedMesh, work: &PoseWork, shown_times: &[f32], elap
             let mut local = std::mem::take(&mut item.local_scratch);
             item.local_pose(&item.animation, item.sequence, frame, &item.bone_map, &mut local);
             let mut pose = std::mem::take(&mut item.spare_pose);
-            scaled_bone_matrices_into(&item.parents, &local, |_| 1.0, &mut pose);
+            scaled_bone_matrices_into(&item.parents, &local, |_| 1.0, &[], &mut pose);
             item.local_scratch = local;
             Some(pose)
         }
@@ -633,8 +646,15 @@ mod tests {
         let local = [([0.1, 0.2, 0.3, 0.927], [1.0, 2.0, 3.0]), ([0.0, 0.0, 0.383, 0.924], [10.0, 0.0, 0.0]), ([0.5, 0.0, 0.0, 0.866], [0.0, 5.0, 0.0])];
         let parents = [0, 0, 1];
         let matrices = bone_matrices(&parents, &local);
-        let frames = p2_assets::pose::bone_frames(&parents, &local, |_| 1.0);
+        let frames = p2_assets::pose::bone_frames(&parents, &local, |_| 1.0, &[]);
         for (matrix, frame) in matrices.iter().zip(&frames) {
+            assert!(matrix.abs_diff_eq(frame_matrix(frame), 1e-3), "{matrix} vs {:?}", frame_matrix(frame));
+        }
+        let directions = [(1, MeshDirection { axes: [[0.0, 0.6, 0.8], [0.0, -0.8, 0.6], [1.0, 0.0, 0.0]], offset: [1.0, -2.0, 3.0] })];
+        let mut directed = Vec::new();
+        scaled_bone_matrices_into(&parents, &local, |_| 1.0, &directions, &mut directed);
+        let frames = p2_assets::pose::bone_frames(&parents, &local, |_| 1.0, &directions);
+        for (matrix, frame) in directed.iter().zip(&frames) {
             assert!(matrix.abs_diff_eq(frame_matrix(frame), 1e-3), "{matrix} vs {:?}", frame_matrix(frame));
         }
     }

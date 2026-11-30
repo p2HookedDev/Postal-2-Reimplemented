@@ -173,7 +173,7 @@ fn rig_check(pkg: &Package, data: &[u8], asset_path: &Path, mesh_name: &str, out
     let mesh = p2_assets::read_skeletal_mesh(pkg, data, export)?;
     let parents: Vec<usize> = mesh.bones.iter().map(|bone| bone.parent).collect();
     let bind: Vec<LocalBone> = mesh.bones.iter().map(|bone| (bone.orientation, bone.position)).collect();
-    let frames = bone_frames(&parents, &bind, |_| 1.0);
+    let frames = bone_frames(&parents, &bind, |_| 1.0, &[]);
     let bone = |name: &str| mesh.bones.iter().position(|bone| pkg.name(bone.name).eq_ignore_ascii_case(name));
     writeln!(out, "mesh {mesh_name}: {} bones, scale {:?}, origin {:?}, rot origin {:?}", mesh.bones.len(), mesh.scale, mesh.origin, mesh.rot_origin)?;
     for asset in p2_assets::read_karma_assets(&text)? {

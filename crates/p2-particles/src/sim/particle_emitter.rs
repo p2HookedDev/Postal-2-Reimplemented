@@ -1,10 +1,10 @@
 use super::{
-    ActorForce, BeamPoints, Collide, CollisionHit, FirstUpdate, MAX_PARTICLE_SLOTS, Others, Owner, Particle,
-    ParticleEmitter, SURFACE_OFFSET, SpawnContext,
+    ActorForce, BeamPoints, Collide, CollisionHit, FirstUpdate, HitSound, Hits, MAX_PARTICLE_SLOTS, Others, Owner,
+    Particle, ParticleEmitter, SURFACE_OFFSET, SpawnContext,
 };
 use super::draw::{particle_color, size_scale};
 use crate::math::Vector;
-use crate::props::{CoordinateSystem, EmitterProperties};
+use crate::props::{CollisionSound, CoordinateSystem, EmitterProperties, Range};
 use crate::Rng;
 
 impl ParticleEmitter {
@@ -50,6 +50,7 @@ impl ParticleEmitter {
             inactive: false,
             inactive_time: 0.0,
             spawned: 0,
+            collision_sound_index: 0,
             warmed_up: false,
             other_index: 0,
             initial_delay: 0.0,
@@ -100,7 +101,7 @@ impl ParticleEmitter {
         self.time_till_reset = self.props.auto_reset_time_range.rand(rng);
     }
 
-    pub(super) fn update(&mut self, dt: f32, owner: &Owner, rng: &mut Rng, others: &Others, collide: &mut Collide, hits: &mut Vec<(CollisionHit, f32, usize)>) {
+    pub(super) fn update(&mut self, dt: f32, owner: &Owner, rng: &mut Rng, others: &Others, collide: &mut Collide, hits: &mut Hits) {
         let max = self.particles.len();
         let pps = if self.active_particles < max {
             if self.props.automatic_initial_spawning {
@@ -181,11 +182,12 @@ impl ParticleEmitter {
             (dead >= max || (self.active_particles == dead && pps == 0.0)) && !self.props.respawn_dead_particles;
     }
 
-    fn survives_hit(&mut self, index: usize, hit: CollisionHit, dt: f32, hits: &mut Vec<(CollisionHit, f32, usize)>, context: SpawnContext) -> bool {
+    fn survives_hit(&mut self, index: usize, hit: CollisionHit, dt: f32, hits: &mut Hits, context: SpawnContext) -> bool {
+        self.play_hit_sound(index, hit.location, hits, &mut *context.rng);
         let on_surface = hit.location + hit.normal * SURFACE_OFFSET;
         if self.props.spawn_from_other_emitter.is_some() && dt != 0.0 {
             let count = usize::try_from(self.props.spawn_amount).unwrap_or(0);
-            hits.push((CollisionHit { location: on_surface, normal: hit.normal }, dt, count));
+            hits.spawns.push((CollisionHit { location: on_surface, normal: hit.normal }, dt, count));
         }
         let last = self.props.use_max_collisions
             && self.particles[index].hit_count + 1 >= self.props.max_collisions.rand(&mut *context.rng).floor() as i32;
@@ -207,5 +209,116 @@ impl ParticleEmitter {
             p.old_location = p.location;
         }
         true
+    }
+
+    fn play_hit_sound(&mut self, index: usize, location: Vector, hits: &mut Hits, rng: &mut Rng) {
+        let base = match self.props.collision_sound {
+            CollisionSound::None => return,
+            CollisionSound::LinearGlobal => {
+                let next = self.collision_sound_index;
+                self.collision_sound_index = next.wrapping_add(1);
+                next
+            }
+            CollisionSound::LinearLocal => self.particles[index].hit_count,
+            // Retail draws no index here, so Random always plays the first sound of the index range.
+            CollisionSound::Random => 0,
+        };
+        let Some(slot) = sound_slot(base, self.props.collision_sound_index, self.props.sounds.len()) else { return };
+        let sound = &self.props.sounds[slot];
+        let gate = hits.sound_rng.frand();
+        if gate > sound.probability.rand(rng) * self.props.collision_sound_probability.rand(rng) {
+            return;
+        }
+        let pitch = sound.pitch.rand(rng);
+        let radius = sound.radius.rand(rng);
+        let volume = sound.volume.rand(rng);
+        hits.sounds.push(HitSound { emitter: hits.emitter, sound: slot, location, volume, radius, pitch });
+    }
+}
+
+fn sound_slot(base: i32, index: Range, count: usize) -> Option<usize> {
+    let count = i32::try_from(count).ok().filter(|&count| count > 0)?;
+    let size = index.max - index.min;
+    let divisor = if size == 0.0 { count } else { (size + 1.0) as i32 };
+    let slot = (base.checked_rem(divisor)? as f32 + index.min) as i32;
+    // Retail clamps to one past the last sound and reads beyond the array.
+    usize::try_from(slot.clamp(0, count - 1)).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::props::ParticleSound;
+    use p2_math::SRand;
+
+    fn emitter(mode: CollisionSound, index: Range, sounds: usize, chance: f32) -> ParticleEmitter {
+        let one = Range::new(1.0, 1.0);
+        let sound = ParticleSound { sound: None, radius: one, pitch: one, volume: one, probability: Range::new(chance, chance) };
+        let props = EmitterProperties { max_particles: 1, collision_sound: mode, collision_sound_index: index, collision_sound_probability: one, sounds: vec![sound; sounds], ..EmitterProperties::default() };
+        ParticleEmitter::new(props, &mut Rng::new(1))
+    }
+
+    fn hits() -> Hits {
+        Hits { emitter: 0, spawns: Vec::new(), sounds: Vec::new(), sound_rng: SRand::new(1) }
+    }
+
+    fn played(emitter: &mut ParticleEmitter, count: usize) -> Vec<usize> {
+        let (mut hits, mut rng) = (hits(), Rng::new(1));
+        for _ in 0..count {
+            emitter.play_hit_sound(0, Vector::ZERO, &mut hits, &mut rng);
+        }
+        hits.sounds.iter().map(|sound| sound.sound).collect()
+    }
+
+    #[test]
+    fn linear_global_steps_through_the_sounds() {
+        assert_eq!(played(&mut emitter(CollisionSound::LinearGlobal, Range::new(0.0, 0.0), 3, 1.0), 4), [0, 1, 2, 0]);
+    }
+
+    #[test]
+    fn linear_global_wraps_inside_the_index_range() {
+        assert_eq!(played(&mut emitter(CollisionSound::LinearGlobal, Range::new(1.0, 2.0), 4, 1.0), 3), [1, 2, 1]);
+    }
+
+    #[test]
+    fn linear_local_follows_the_hit_count() {
+        let mut e = emitter(CollisionSound::LinearLocal, Range::new(0.0, 0.0), 3, 1.0);
+        e.particles[0].hit_count = 2;
+        assert_eq!(played(&mut e, 1), [2]);
+    }
+
+    #[test]
+    fn random_plays_the_first_sound_of_the_range() {
+        assert_eq!(played(&mut emitter(CollisionSound::Random, Range::new(1.0, 1.0), 3, 1.0), 3), [1, 1, 1]);
+    }
+
+    #[test]
+    fn an_index_past_the_end_plays_the_last_sound() {
+        assert_eq!(played(&mut emitter(CollisionSound::Random, Range::new(5.0, 5.0), 3, 1.0), 1), [2]);
+    }
+
+    #[test]
+    fn no_mode_or_no_sounds_plays_nothing() {
+        assert!(played(&mut emitter(CollisionSound::None, Range::new(0.0, 0.0), 3, 1.0), 2).is_empty());
+        assert!(played(&mut emitter(CollisionSound::LinearGlobal, Range::new(0.0, 0.0), 0, 1.0), 2).is_empty());
+    }
+
+    #[test]
+    fn the_probability_gate_uses_both_chances() {
+        assert!(played(&mut emitter(CollisionSound::LinearGlobal, Range::new(0.0, 0.0), 1, 0.0), 20).is_empty());
+        assert_eq!(played(&mut emitter(CollisionSound::LinearGlobal, Range::new(0.0, 0.0), 1, 1.0), 20).len(), 20);
+    }
+
+    #[test]
+    fn a_played_sound_draws_pitch_radius_then_volume_after_both_chances() {
+        let mut e = emitter(CollisionSound::LinearGlobal, Range::new(0.0, 0.0), 1, 1.0);
+        let sound = &mut e.props.sounds[0];
+        (sound.pitch, sound.radius, sound.volume) = (Range::new(0.0, 1.0), Range::new(0.0, 2.0), Range::new(0.0, 4.0));
+        let (mut hits, mut rng) = (hits(), Rng::new(7));
+        e.play_hit_sound(0, Vector::ZERO, &mut hits, &mut rng);
+        let mut expected = Rng::new(7);
+        let draws: Vec<f32> = (0..5).map(|_| expected.frand()).collect();
+        let played = hits.sounds[0];
+        assert_eq!((played.pitch, played.radius, played.volume), (1.0 - draws[2], 2.0 - 2.0 * draws[3], 4.0 - 4.0 * draws[4]));
     }
 }

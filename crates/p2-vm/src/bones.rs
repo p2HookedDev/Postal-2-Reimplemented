@@ -2,14 +2,14 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use p2_assets::pose::{Frame, LocalBone, blend_local, bone_frames, channel_weight, mesh_to_world, subtree, turn_local, tween_pose};
+use p2_assets::pose::{Frame, LocalBone, MeshDirection, blend_local, bone_frames, channel_weight, controlled, mesh_direction, mesh_to_world, subtree, tween_pose};
 use p2_assets::{MeshAnimation, SkeletalMesh, read_mesh_animation, read_primitive_sphere, read_skeletal_mesh};
 
 use p2_math::{Rotator, Vector};
 use p2_package::{Loader, PackageId};
 
 use crate::enums::EDrawType;
-use crate::anim::AnimChannel;
+use crate::anim::{AnimChannel, BoneControl, BoneDirection};
 use crate::collision::Placement;
 use crate::object_table::ObjectTable;
 use crate::{LoaderRef, NameId, ObjectId, ObjectStore, Value, Vm, Prop};
@@ -59,7 +59,8 @@ struct PoseKey {
     mesh: ObjectId,
     channels: Vec<(NameId, NameId, Option<ObjectId>, [u32; 2], Option<usize>)>,
     scales: Vec<(NameId, u32)>,
-    turns: Vec<(NameId, Rotator)>,
+    controls: Vec<(NameId, [i32; 3], [u32; 5])>,
+    directions: Vec<(NameId, [i32; 3], [u32; 4])>,
     rotation: Rotator,
     placement: [[u32; 3]; 3],
 }
@@ -72,42 +73,56 @@ fn scale_key((bone, scale): (NameId, f32)) -> (NameId, u32) {
     (bone, scale.to_bits())
 }
 
+fn control_key(control: &BoneControl) -> (NameId, [i32; 3], [u32; 5]) {
+    let [x, y, z]: [f32; 3] = control.location.into();
+    (control.bone, control.rotation.into(), [control.rotation_alpha, x, y, z, control.location_alpha].map(f32::to_bits))
+}
+
+fn direction_key(direction: &BoneDirection) -> (NameId, [i32; 3], [u32; 4]) {
+    let [x, y, z]: [f32; 3] = direction.translation.into();
+    (direction.bone, direction.turn.into(), [x, y, z, direction.alpha].map(f32::to_bits))
+}
+
 fn placement_key(Placement { location, scale, pre_pivot, .. }: Placement) -> [[u32; 3]; 3] {
     [location, scale, pre_pivot].map(|v: Vector| <[f32; 3]>::from(v).map(f32::to_bits))
 }
 
 impl PoseKey {
-    fn new(
+    fn new<'a>(
         mesh: ObjectId,
         channels: &[(&AnimChannel, Option<ObjectId>)],
         scales: impl IntoIterator<Item = (NameId, f32)>,
-        turns: &[(NameId, Rotator)],
+        controls: impl IntoIterator<Item = &'a BoneControl>,
+        directions: impl IntoIterator<Item = &'a BoneDirection>,
         placement: Placement,
     ) -> Self {
         Self {
             mesh,
             channels: channels.iter().map(channel_key).collect(),
             scales: scales.into_iter().map(scale_key).collect(),
-            turns: turns.to_vec(),
+            controls: controls.into_iter().map(control_key).collect(),
+            directions: directions.into_iter().map(direction_key).collect(),
             rotation: placement.rotation,
             placement: placement_key(placement),
         }
     }
 
-    fn matches(
+    fn matches<'a>(
         &self,
         mesh: ObjectId,
         channels: &[(&AnimChannel, Option<ObjectId>)],
         scales: impl IntoIterator<Item = (NameId, f32)>,
-        turns: &[(NameId, Rotator)],
+        controls: impl IntoIterator<Item = &'a BoneControl>,
+        directions: impl IntoIterator<Item = &'a BoneDirection>,
         placement: Placement,
     ) -> bool {
         self.mesh == mesh
             && self.rotation == placement.rotation
             && self.placement == placement_key(placement)
-            && self.turns == turns
             && self.channels.iter().copied().eq(channels.iter().map(channel_key))
             && self.scales.iter().copied().eq(scales.into_iter().map(scale_key))
+            && self.controls.iter().copied().eq(controls.into_iter().map(control_key))
+            && self.directions.iter().copied().eq(directions.into_iter().map(direction_key))
     }
 }
 
@@ -133,6 +148,10 @@ fn transform_sphere(frame: &Frame, [x, y, z, radius]: [f32; 4]) -> [f32; 4] {
 const UNIT: Frame = Frame::IDENTITY;
 
 impl BoneData {
+    pub(crate) fn forget_pose(&mut self, actor: ObjectId) {
+        self.poses.remove(actor);
+    }
+
     fn keep_pose(&mut self, store: &ObjectStore, actor: ObjectId, key: PoseKey, frames: Arc<[Frame]>) {
         if self.poses.get(actor).is_none() && self.poses.count() >= POSE_CACHE_LIMIT {
             let mut poses = std::mem::take(&mut self.poses);
@@ -266,11 +285,11 @@ impl<L: LoaderRef> Vm<L> {
             }
             let placement = self.drawn_placement(actor);
             if let Some((kept, frames)) = self.media.bone_data.poses.get(actor).map(Box::as_ref)
-                && kept.matches(mesh_object, &channels, self.bone_scales(actor), self.bone_rotations(actor), placement)
+                && kept.matches(mesh_object, &channels, self.bone_scales(actor), self.bone_controls(actor), self.bone_directions(actor), placement)
             {
                 return Some((mesh, frames.clone()));
             }
-            PoseKey::new(mesh_object, &channels, self.bone_scales(actor), self.bone_rotations(actor), placement)
+            PoseKey::new(mesh_object, &channels, self.bone_scales(actor), self.bone_controls(actor), self.bone_directions(actor), placement)
         };
         let frames: Arc<[Frame]> = self.pose_world_bone_frames(actor, mesh_object, &mesh).into();
         self.media.bone_data.keep_pose(&self.store, actor, key, frames.clone());
@@ -319,17 +338,47 @@ impl<L: LoaderRef> Vm<L> {
 
     fn pose_world_bone_frames(&mut self, actor: ObjectId, mesh_object: ObjectId, mesh: &PosedMesh) -> Vec<Frame> {
         let mut local = self.local_bone_pose(actor, mesh_object, mesh).unwrap_or_else(|| mesh.mesh.bones.iter().map(|b| (b.orientation, b.position)).collect());
-        for (bone, turn) in self.bone_rotations(actor).to_vec() {
-            if let Some(index) = self.media.bone_data.mesh_bone(&self.store, mesh_object, mesh, bone) {
-                local[index].0 = turn_local(local[index].0, turn.into());
+        if let Some(pin) = self.root_pin(actor)
+            && let Some(root) = local.first_mut()
+        {
+            root.1 = pin;
+        }
+        let controls: Vec<BoneControl> = self.bone_controls(actor).cloned().collect();
+        for control in controls {
+            if let Some(index) = self.media.bone_data.mesh_bone(&self.store, mesh_object, mesh, control.bone) {
+                local[index] = controlled(local[index], control.rotation.into(), control.rotation_alpha, control.location.into(), control.location_alpha);
             }
         }
         let scales: Vec<(String, f32)> =
             self.bone_scales(actor).map(|(bone, scale)| (self.store.name(bone).to_ascii_lowercase(), scale)).collect();
         let scale = |bone: usize| scales.iter().filter(|(name, _)| *name == mesh.names[bone]).map(|(_, s)| s).product::<f32>();
-        let frames = bone_frames(&mesh.parents, &local, scale);
         let world = self.mesh_to_world(actor, mesh);
+        let directions: Vec<(usize, MeshDirection)> = self
+            .directions_in_mesh(actor, &world)
+            .into_iter()
+            .filter_map(|(bone, direction)| Some((self.media.bone_data.mesh_bone(&self.store, mesh_object, mesh, bone)?, direction)))
+            .collect();
+        let frames = bone_frames(&mesh.parents, &local, scale, &directions);
         frames.iter().map(|frame| world.then(frame)).collect()
+    }
+
+    pub fn mesh_directions(&mut self, actor: ObjectId) -> Vec<(NameId, MeshDirection)> {
+        if self.bone_directions(actor).next().is_none() {
+            return Vec::new();
+        }
+        let Some(mesh) = self.skeletal_mesh(actor).and_then(|mesh| self.posed_mesh(mesh)) else { return Vec::new() };
+        let world = self.mesh_to_world(actor, &mesh);
+        self.directions_in_mesh(actor, &world)
+    }
+
+    fn directions_in_mesh(&self, actor: ObjectId, world: &Frame) -> Vec<(NameId, MeshDirection)> {
+        self.bone_directions(actor).map(|direction| (direction.bone, mesh_direction(world, direction.turn.into(), direction.translation.into(), direction.alpha))).collect()
+    }
+
+    pub(crate) fn mesh_has_bone(&mut self, actor: ObjectId, bone: NameId) -> bool {
+        let Some(mesh_object) = self.store.object_of(actor, Prop::Mesh) else { return false };
+        let Some(mesh) = self.posed_mesh(mesh_object) else { return false };
+        self.media.bone_data.ref_bone(&self.store, mesh_object, &mesh, bone).is_some()
     }
 
     pub(crate) fn mesh_to_world(&self, actor: ObjectId, mesh: &PosedMesh) -> Frame {
@@ -426,7 +475,7 @@ pub(crate) fn reference_frame(bone: usize, q: [f32; 4], position: [f32; 3]) -> F
     Frame::from_quat(q.map(|c| c / length), 1.0, position)
 }
 
-fn normalized(v: Vector) -> Vector {
+pub(crate) fn normalized(v: Vector) -> Vector {
     let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     if length < 1e-8 { v } else { v.map(|c| c / length) }
 }
@@ -434,17 +483,18 @@ fn normalized(v: Vector) -> Vector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use p2_assets::pose::turn_local;
 
     fn key(frame: f32, location: f32, bone_scale: f32, animation: u32) -> PoseKey {
         turned_key(frame, location, bone_scale, animation, &[])
     }
 
-    fn turned_key(frame: f32, location: f32, bone_scale: f32, animation: u32, turns: &[(NameId, Rotator)]) -> PoseKey {
+    fn turned_key(frame: f32, location: f32, bone_scale: f32, animation: u32, controls: &[BoneControl]) -> PoseKey {
         let mut channel = AnimChannel::default();
         channel.sequence = NameId(1);
         channel.frame = frame;
         let placement = Placement { location: [location, 0.0, 0.0].into(), rotation: Rotator::default(), scale: [1.0; 3].into(), pre_pivot: Vector::default() };
-        PoseKey::new(ObjectId(7), &[(&channel, Some(ObjectId(animation)))], [(NameId(2), bone_scale)], turns, placement)
+        PoseKey::new(ObjectId(7), &[(&channel, Some(ObjectId(animation)))], [(NameId(2), bone_scale)], controls, [], placement)
     }
 
     #[test]
@@ -453,15 +503,15 @@ mod tests {
         channel.sequence = NameId(1);
         let placement = Placement { location: [10.0, 0.0, 0.0].into(), rotation: Rotator::default(), scale: [1.0; 3].into(), pre_pivot: Vector::default() };
         let kept = key(0.0, 10.0, 1.0, 8);
-        assert!(kept.matches(ObjectId(7), &[(&channel, Some(ObjectId(8)))], [(NameId(2), 1.0)], &[], placement));
-        assert!(!kept.matches(ObjectId(7), &[(&channel, Some(ObjectId(8)))], [(NameId(2), 2.0)], &[], placement));
-        assert!(!kept.matches(ObjectId(7), &[(&channel, Some(ObjectId(9)))], [(NameId(2), 1.0)], &[], placement));
-        assert!(!kept.matches(ObjectId(7), &[], [(NameId(2), 1.0)], &[], placement));
+        assert!(kept.matches(ObjectId(7), &[(&channel, Some(ObjectId(8)))], [(NameId(2), 1.0)], [], [], placement));
+        assert!(!kept.matches(ObjectId(7), &[(&channel, Some(ObjectId(8)))], [(NameId(2), 2.0)], [], [], placement));
+        assert!(!kept.matches(ObjectId(7), &[(&channel, Some(ObjectId(9)))], [(NameId(2), 1.0)], [], [], placement));
+        assert!(!kept.matches(ObjectId(7), &[], [(NameId(2), 1.0)], [], [], placement));
     }
 
     #[test]
-    fn pose_key_follows_bone_turns() {
-        let turn = |yaw: i32| [(NameId(3), Rotator::from([0, yaw, 0]))];
+    fn pose_key_follows_bone_controls() {
+        let turn = |yaw: i32| [BoneControl { bone: NameId(3), rotation: Rotator::from([0, yaw, 0]), space: 0, rotation_alpha: 1.0, location: Vector::ZERO, location_alpha: 0.0 }];
         assert_ne!(key(0.5, 10.0, 1.0, 8), turned_key(0.5, 10.0, 1.0, 8, &turn(-1200)));
         assert_ne!(turned_key(0.5, 10.0, 1.0, 8, &turn(-1200)), turned_key(0.5, 10.0, 1.0, 8, &turn(-1300)));
         assert_eq!(turned_key(0.5, 10.0, 1.0, 8, &turn(-1200)), turned_key(0.5, 10.0, 1.0, 8, &turn(-1200)));
@@ -471,10 +521,10 @@ mod tests {
     fn a_turn_changes_the_pose() {
         let identity = [0.0, 0.0, 0.0, 1.0];
         let local = [(identity, [0.0; 3]), (identity, [10.0, 0.0, 0.0]), (identity, [5.0, 0.0, 0.0])];
-        let plain = bone_frames(&[0, 0, 1], &local, |_| 1.0);
+        let plain = bone_frames(&[0, 0, 1], &local, |_| 1.0, &[]);
         let mut turned_local = local;
         turned_local[1].0 = turn_local(identity, [0, -1200, 0]);
-        let turned = bone_frames(&[0, 0, 1], &turned_local, |_| 1.0);
+        let turned = bone_frames(&[0, 0, 1], &turned_local, |_| 1.0, &[]);
         assert_eq!(plain[0], turned[0]);
         assert_eq!(plain[1].origin, turned[1].origin);
         assert_ne!(plain[2].origin, turned[2].origin);

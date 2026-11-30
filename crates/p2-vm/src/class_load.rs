@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use p2_package::{Package, PackageId, Reader};
 use rustc_hash::FxHashMap;
+use p2_script::flags::{CLASS_CONFIG, CLASS_PER_OBJECT_CONFIG};
 use p2_script::{ScriptObject, Source, StructLayout, Type, read_export, read_properties};
+use crate::config::ConfigSection;
 use crate::{
     Class, ClassId, Error, LoaderRef, MAX_CLASS_DEPTH, Object, ObjectId, Value, Vm, editor_only, lower_lookup,
     lowercase_index, memory, props, set_element, zero_slot,
@@ -55,7 +57,10 @@ impl<L: LoaderRef> Vm<L> {
             "" | p2_package::NAME_NONE => "System".to_owned(),
             name => name.to_owned(),
         };
-        self.load_config(class.flags, &config_file, &class_path, super_class, &layout, mem_layout, &mut defaults);
+        if class.flags & CLASS_CONFIG != 0 {
+            self.load_config(&config_file, ConfigSection::Class { path: &class_path, super_class }, &layout, mem_layout, &mut defaults);
+        }
+        let per_object_config = (class.flags & CLASS_PER_OBJECT_CONFIG != 0).then_some(config_file);
 
         let name = self.intern(source.package.name(entry.object_name));
         let class_object = self.stub(&class_path, CLASS);
@@ -86,6 +91,7 @@ impl<L: LoaderRef> Vm<L> {
             class_object: Some(class_object),
             name_slot,
             class_slot,
+            per_object_config,
         });
         self.store.class_ids.insert((package, export), id);
         self.store.class_by_name.entry(name).or_insert(id);

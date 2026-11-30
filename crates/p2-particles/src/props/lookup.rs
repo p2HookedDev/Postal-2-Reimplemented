@@ -1,5 +1,5 @@
 use crate::math::{Rotator, Vector};
-use super::{PropertyValue, DrawStyle, CoordinateSystem, StartLocationShape, RotationSource, VelocityDirection, DirectionUsage, ShapeExtend, BeamEnd, ColorKey, SizeKey, EmitterProperties};
+use super::{PropertyValue, DrawStyle, CoordinateSystem, StartLocationShape, RotationSource, VelocityDirection, DirectionUsage, ShapeExtend, BeamEnd, ColorKey, SizeKey, EmitterProperties, CollisionSound, ParticleSound};
 use super::beam::{beam_end_point, beam_scales};
 
 impl EmitterProperties {
@@ -104,6 +104,10 @@ impl EmitterProperties {
         read!(lookup, "SpawnAmount", p.spawn_amount, i);
         read!(lookup, "UseSpawnedVelocityScale", p.use_spawned_velocity_scale, b);
         read!(lookup, "SpawnedVelocityScaleRange", p.spawned_velocity_scale_range, rv);
+        read!(lookup, "CollisionSound", p.collision_sound, by_index(CollisionSound::BY_INDEX, CollisionSound::None));
+        read!(lookup, "CollisionSoundIndex", p.collision_sound_index, range);
+        read!(lookup, "CollisionSoundProbability", p.collision_sound_probability, range);
+        read!(lookup, "Sounds", p.sounds, particle_sounds);
         read!(lookup, "DampRotation", p.damp_rotation, b);
         read!(lookup, "RotationDampingFactorRange", p.rotation_damping_factor_range, rv);
         read!(lookup, "MinSquaredVelocity", p.min_squared_velocity, f);
@@ -137,6 +141,17 @@ impl EmitterProperties {
         read!(lookup, "NoiseDeterminesEndPoint", p.beam.noise_determines_end_point, b);
         p
     }
+}
+
+#[expect(clippy::unnecessary_wraps, reason = "the `read!` macro takes an `Option` from every reader")]
+fn particle_sounds(sounds: &PropertyValue) -> Option<Vec<ParticleSound>> {
+    let sound = |sound: &PropertyValue| {
+        let members = sound.members();
+        let range = |index: usize| members.get(index).and_then(PropertyValue::range).unwrap_or_default();
+        let path = members.first().and_then(PropertyValue::object).map(str::to_owned);
+        ParticleSound { sound: path, radius: range(1), pitch: range(2), volume: range(4), probability: range(5) }
+    };
+    Some(sounds.members().iter().map(sound).collect())
 }
 
 fn by_index<T: Copy, const N: usize>(table: [T; N], other: T) -> impl Fn(&PropertyValue) -> Option<T> {

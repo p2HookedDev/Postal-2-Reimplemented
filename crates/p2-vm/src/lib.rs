@@ -61,14 +61,14 @@ use std::sync::Arc;
 use p2_package::flags::{RF_LOAD_FOR_ANY, RF_LOAD_FOR_GAME};
 use p2_package::{Loader, Package, PackageId};
 use rustc_hash::{FxHashMap, FxHashSet};
-pub use actor_natives::{ActorFx, BoneControl, BoneDirection, FluidHit, FluidPling, HeadLoss, MovieState, NEAR_CLIPPING_PLANE, PersonHit};
+pub use actor_natives::{ActorFx, FluidHit, FluidPling, HeadLoss, MovieState, NEAR_CLIPPING_PLANE, PersonHit};
 pub use canvas::{CanvasItem, SlotPlan, call_slots, slot_plans};
 pub use enums::{ERenderStyle, ESoundOcclusion, FluidType};
 pub use input::{KeyChange, PlayerView};
 pub use config::{RENDER_DEVICE, VIEWPORT_MANAGER, WindowRequest, ini_truthy};
 use p2_script::{Layouts, StructLayout, Type};
 
-pub use anim::AnimChannel;
+pub use anim::{AnimChannel, BoneControl, BoneDirection};
 pub use bones::MeshAnimations;
 pub use game_natives::ParticleCommand;
 pub use natives::{AUDIO_DEFAULT_RADIUS, orthogonal_rotation};
@@ -176,6 +176,7 @@ pub struct Class {
     class_object: Option<ObjectId>,
     name_slot: Option<usize>,
     class_slot: Option<usize>,
+    per_object_config: Option<String>,
 }
 
 impl Class {
@@ -319,6 +320,7 @@ pub enum MusicCommand {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[expect(clippy::struct_excessive_bools, reason = "mirrors retail `PlaySound`'s independent flags")]
 pub struct PlayedSound {
     pub actor: Option<ObjectId>,
     pub sound: String,
@@ -331,6 +333,9 @@ pub struct PlayedSound {
     pub allow_pause: bool,
     pub occlusion: ESoundOcclusion,
     pub flashbang: Option<f32>,
+    /// Where the sound starts when no actor carries it.
+    pub location: Option<p2_math::Vector>,
+    pub max_priority: bool,
 }
 
 #[derive(Default)]

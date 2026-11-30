@@ -126,9 +126,11 @@ impl Simulation {
         #[expect(clippy::needless_collect, reason = "`lower_name` needs `self` mutably while the list borrows the VM")]
         let scales: Vec<_> = self.vm.bone_scales(actor).collect();
         let scales = scales.into_iter().map(|(bone, scale)| (self.lower_name(bone), scale)).collect();
-        let turns = self.vm.bone_rotations(actor).to_vec();
-        let turns = turns.into_iter().map(|(bone, turn)| (self.lower_name(bone), turn.into())).collect();
-        Some(ActorPose { base, blends, scales, turns })
+        #[expect(clippy::needless_collect, reason = "`lower_name` needs `self` mutably while the list borrows the VM")]
+        let controls: Vec<_> = self.vm.bone_controls(actor).cloned().collect();
+        let controls = controls.into_iter().map(|control| (self.lower_name(control.bone), control)).collect();
+        let directions = self.vm.mesh_directions(actor).into_iter().map(|(bone, direction)| (self.lower_name(bone), direction)).collect();
+        Some(ActorPose { base, blends, scales, controls, directions, root_pin: self.vm.root_pin(actor) })
     }
 
     pub(in crate::play) fn lower_name(&mut self, name: p2_vm::NameId) -> Arc<str> {

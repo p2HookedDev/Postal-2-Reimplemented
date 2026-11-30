@@ -79,7 +79,7 @@ impl Simulation {
         for command in commands {
             match command {
                 HostCommand::Sound(played) => {
-                    let position = at(played.actor);
+                    let position = played.location.or_else(|| at(played.actor));
                     frame.sounds.push((played, position));
                 }
                 HostCommand::Music(command) => {

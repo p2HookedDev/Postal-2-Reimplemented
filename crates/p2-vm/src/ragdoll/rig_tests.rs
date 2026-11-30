@@ -48,7 +48,7 @@ fn params(rig: &Rig, sequence: &str, fraction: f32, crouched: bool) -> Option<Ra
     let frames = rig.animation.sequences[index].num_frames.max(1) as f32;
     let pose = rig.animation.pose_at(index, fraction * frames);
     let local: Vec<LocalBone> = rig.tracks.iter().zip(&rig.mesh.mesh.bones).map(|(&track, bone)| track.and_then(|t| pose.get(t)).unwrap_or((bone.orientation, bone.position))).collect();
-    let bones = bone_frames(&rig.mesh.parents, &local, |_| 1.0);
+    let bones = bone_frames(&rig.mesh.parents, &local, |_| 1.0, &[]);
     let (height, pre_pivot) = if crouched { (CROUCH_HEIGHT, STANDING_HEIGHT - CROUCH_HEIGHT) } else { (STANDING_HEIGHT, 0.0) };
     let location: Vector = [0.0, 0.0, height + FLOOR_GAP].into();
     let world = mesh_to_world(location, p2_math::Rotator::default(), [1.0; 3].into(), [0.0, 0.0, pre_pivot].into(), rig.mesh.mesh.scale, rig.mesh.mesh.origin, rig.mesh.mesh.rot_origin);

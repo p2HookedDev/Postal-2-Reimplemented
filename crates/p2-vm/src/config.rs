@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use p2_package::Ini;
 use rustc_hash::FxHashMap;
-use p2_script::flags::{CLASS_CONFIG, CPF_CONFIG, CPF_GLOBAL_CONFIG};
+use p2_script::flags::{CPF_CONFIG, CPF_GLOBAL_CONFIG};
 use p2_script::{StructLayout, Type};
 
 use crate::{ClassId, HostCommand, LoaderRef, NameId, ObjectId, Value, Vm};
@@ -13,6 +13,12 @@ const USER: &str = "user";
 pub const VIEWPORT_MANAGER: &str = "ini:Engine.Engine.ViewportManager";
 pub const RENDER_DEVICE: &str = "ini:Engine.Engine.RenderDevice";
 pub(crate) const NONE_TEXT: &str = p2_package::NAME_NONE;
+
+#[derive(Clone, Copy)]
+pub(crate) enum ConfigSection<'a> {
+    Class { path: &'a str, super_class: Option<ClassId> },
+    Object(&'a str),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowRequest {
@@ -229,20 +235,7 @@ impl<L: LoaderRef> Vm<L> {
         format!("{}.{}", self.loader.package(class.package).name, self.store.name(class.name))
     }
 
-    #[expect(clippy::too_many_arguments, reason = "one call site in class loading; the values are its locals")]
-    pub(crate) fn load_config(
-        &mut self,
-        flags: u32,
-        file: &str,
-        section: &str,
-        super_class: Option<ClassId>,
-        layout: &StructLayout,
-        mem_layout: crate::memory::LayoutId,
-        defaults: &mut crate::memory::Mem,
-    ) {
-        if flags & CLASS_CONFIG == 0 {
-            return;
-        }
+    pub(crate) fn load_config(&mut self, file: &str, owner: ConfigSection, layout: &StructLayout, mem_layout: crate::memory::LayoutId, defaults: &mut crate::memory::Mem) {
         let empty = Ini::default();
         let file = self.host.configs.files.get(&file.to_ascii_lowercase()).unwrap_or(&empty);
         let settings = self.host.configs.files.get(SETTINGS).unwrap_or(&empty);
@@ -252,7 +245,10 @@ impl<L: LoaderRef> Vm<L> {
         };
         let mut found: Vec<(usize, Vec<String>)> = Vec::new();
         for (index, field) in layout.properties.iter().enumerate().filter(|(_, f)| f.flags & CPF_CONFIG != 0) {
-            let section = self.config_section(super_class, &field.name, field.flags, section);
+            let section = match owner {
+                ConfigSection::Class { path, super_class } => self.config_section(super_class, &field.name, field.flags, path),
+                ConfigSection::Object(name) => name.to_owned(),
+            };
             let section = section.as_str();
             if file.section(section).is_empty() && settings.section(section).is_empty() {
                 continue;
@@ -376,13 +372,18 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn save_config(&mut self, object: ObjectId, defaults: bool) {
         let Some(class) = self.store.object(object).class else { return };
         let own = self.full_class_name(class);
+        let per_object = !defaults && self.store.class(class).per_object_config.is_some();
+        let object_name = self.store.name(self.store.object(object).name).to_owned();
         let fields: Vec<_> = self
             .store.class(class)
             .layout
             .properties
             .iter()
             .filter(|f| f.flags & CPF_CONFIG != 0)
-            .map(|f| (f.name.to_string(), f.array_dim, f.ty.clone(), self.config_section(Some(class), &f.name, f.flags, &own)))
+            .map(|f| {
+                let section = if per_object { object_name.clone() } else { self.config_section(Some(class), &f.name, f.flags, &own) };
+                (f.name.to_string(), f.array_dim, f.ty.clone(), section)
+            })
             .collect();
         let configured: Vec<ClassId> = (0..self.store.classes.len())
             .map(|index| ClassId(index as u32))

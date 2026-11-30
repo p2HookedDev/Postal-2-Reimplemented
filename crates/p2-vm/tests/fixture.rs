@@ -2,7 +2,7 @@ mod common;
 
 use common::load_fixture;
 use p2_test_package::token::{INSTANCE_VARIABLE, INT_CONST, LET, LOCAL_VARIABLE, NOTHING, RETURN, STOP};
-use p2_script::flags::{CPF_OUT_PARM, CPF_PARM, CPF_RETURN_PARM};
+use p2_script::flags::{CLASS_CONFIG, CLASS_PER_OBJECT_CONFIG, CPF_CONFIG, CPF_OUT_PARM, CPF_PARM, CPF_RETURN_PARM};
 use p2_test_package::{PackageBuilder, Script};
 use p2_vm::{NameId, Value};
 
@@ -83,4 +83,23 @@ fn state_code_runs_on_tick_until_it_stops() {
     assert!(vm.store.set(object, "Count", Value::Int(8)));
     vm.tick(object, 0.1).unwrap();
     assert_eq!(vm.store.get(object, "Count"), Some(Value::Int(8)));
+}
+
+#[test]
+fn a_per_object_config_instance_reads_the_section_named_after_it() {
+    let mut package = PackageBuilder::new("Fixture");
+    let class = package.class("Browser", None);
+    package.class_flags(class, CLASS_CONFIG | CLASS_PER_OBJECT_CONFIG);
+    package.int_property(class, "Count", CPF_CONFIG);
+    package.default_int(class, "Count", 1);
+
+    let mut vm = load_fixture(&package, "per_object_config");
+    let mut system = p2_package::Ini::default();
+    system.set("Mine", "Count", "5");
+    vm.add_config("System", system);
+    let class = vm.find_class("Fixture", "Browser").unwrap();
+    let mine = vm.new_object(class, Some("Mine"));
+    let other = vm.new_object(class, Some("Other"));
+    assert_eq!(vm.store.get(mine, "Count"), Some(Value::Int(5)));
+    assert_eq!(vm.store.get(other, "Count"), Some(Value::Int(1)));
 }

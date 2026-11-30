@@ -539,6 +539,13 @@ fn play_zone_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut S
     }
 }
 
+impl PlayWorld {
+    pub(crate) fn play_sound(&mut self, played: PlayedSound) {
+        let at = played.location;
+        self.frame.sounds.push((played, at));
+    }
+}
+
 fn play_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut SoundBook, hearing: &mut Hearing) {
     let (camera, generation) = (hearing.camera, hearing.generation);
     book.voices.retain(|_, &mut entity| commands.get_entity(entity).is_ok());
@@ -570,7 +577,7 @@ fn play_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut SoundB
         let mode = if loaded.looping { PlaybackSettings::LOOP } else { PlaybackSettings::DESPAWN };
         let settings = mode.with_volume(Volume::Linear(played.volume * gain)).with_speed(pitch_factor(played.pitch));
         let distance = position.zip(world.view_target_location()).map(|(at, target)| (at - target).size());
-        let priority = sound_priority(played.volume, distance, radius, heard_at.is_none());
+        let priority = sound_priority(played.volume, distance, radius, heard_at.is_none()) + if played.max_priority { MAX_PRIORITY_BONUS } else { 0.0 };
         let channel = Channel { priority, looping: loaded.looping, generation, actor: played.actor.filter(|_| played.slot == SLOT_AMBIENT) };
         let pan = hearing.pan(heard_at);
         let player = hearing.panned(&loaded.bytes, &pan);
@@ -682,6 +689,7 @@ fn doppler_shift(velocity: p2_math::Vector, to_listener: p2_math::Vector) -> f32
 }
 
 pub(super) const AUDIO_MAX_RADIUS_MULTIPLIER: f32 = 100.0;
+const MAX_PRIORITY_BONUS: f32 = 9999.0;
 
 fn sound_priority(volume: f32, distance: Option<f32>, radius: f32, unpositioned: bool) -> f32 {
     let reach = distance.map_or(1.0, |distance| (1.0 - (distance / (AUDIO_MAX_RADIUS_MULTIPLIER * radius)).powi(2)).clamp(0.01, 1.0));

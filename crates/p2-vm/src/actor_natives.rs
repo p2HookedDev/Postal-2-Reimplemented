@@ -3,14 +3,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::enums::{EPhysics, FluidType};
 use crate::native_id::Native;
-use crate::natives::{bool_arg, float_arg, given, int_arg, object_arg, optional_float, rot3, set_out, text_arg, vec3};
-use crate::{Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, ParticleCommand, Prop, Value, Vm};
+use crate::natives::{bool_arg, float_arg, given, int_arg, name_arg, object_arg, optional_float, rot3, set_out, text_arg, vec3};
+use crate::{BoneDirection, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, ParticleCommand, Prop, Value, Vm};
 
 const ENGINE: &str = "Engine";
 const MOVIE_CLASS: &str = "Movie";
 const MOVIE_PROPERTY: &str = "Movie";
 
-const MAX_BONE_CONTROLS: usize = 256;
 const MAX_SPAWN: i32 = 1024;
 const MAX_QUEUED: usize = 256;
 
@@ -19,36 +18,6 @@ fn queue<T>(queue: &mut Vec<T>, item: T) {
         queue.remove(0);
     }
     queue.push(item);
-}
-
-fn control_slot<T>(list: &mut Vec<T>, matches: impl Fn(&T) -> bool, new: impl FnOnce() -> T) -> Option<&mut T> {
-    let at = match list.iter().position(matches) {
-        Some(at) => at,
-        None if list.len() < MAX_BONE_CONTROLS => {
-            list.push(new());
-            list.len() - 1
-        }
-        None => return None,
-    };
-    list.get_mut(at)
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct BoneControl {
-    pub bone: NameId,
-    pub rotation: Rotator,
-    pub space: i32,
-    pub rotation_alpha: f32,
-    pub location: Vector,
-    pub location_alpha: f32,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct BoneDirection {
-    pub bone: NameId,
-    pub turn: Rotator,
-    pub translation: Vector,
-    pub alpha: f32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -109,8 +78,6 @@ const HEAD_BONE: &str = "male01 head";
 
 #[derive(Debug, Default)]
 pub struct ActorFx {
-    controls: FxHashMap<ObjectId, Vec<BoneControl>>,
-    directions: FxHashMap<ObjectId, Vec<BoneDirection>>,
     projected: Vec<(ObjectId, ObjectId)>,
     projected_sent: FxHashSet<ObjectId>,
     following: FxHashMap<ObjectId, ObjectId>,
@@ -127,8 +94,6 @@ pub struct ActorFx {
 
 impl ActorFx {
     pub(crate) fn forget(&mut self, gone: &FxHashSet<ObjectId>) {
-        self.controls.retain(|id, _| !gone.contains(id));
-        self.directions.retain(|id, _| !gone.contains(id));
         self.projected.retain(|(projector, actor)| !gone.contains(projector) && !gone.contains(actor));
         self.following.retain(|projector, actor| !gone.contains(projector) && !gone.contains(actor));
         self.movies.retain(|id, _| !gone.contains(id));
@@ -323,7 +288,7 @@ impl<L: LoaderRef> Vm<L> {
                 if let Some(sound) = object_arg(args, 0) {
                     let volume = self.sound_volume().clamp(0.0, 1.0);
                     let sound = self.store.object(sound).path.clone();
-                    let played = crate::PlayedSound { actor: Some(this), sound, slot: 0, volume, radius: crate::natives::AUDIO_DEFAULT_RADIUS, pitch: 1.0, attenuate: false, no_override: false, allow_pause: true, occlusion: crate::ESoundOcclusion::None, flashbang: Some(float_arg(args, 1).max(0.0)) };
+                    let played = crate::PlayedSound { actor: Some(this), sound, slot: 0, volume, radius: crate::natives::AUDIO_DEFAULT_RADIUS, pitch: 1.0, attenuate: false, no_override: false, allow_pause: true, occlusion: crate::ESoundOcclusion::None, flashbang: Some(float_arg(args, 1).max(0.0)), location: None, max_priority: false };
                     self.subtitle_insert_sound(played.actor, &played.sound);
                     self.host.commands.push(HostCommand::Sound(played));
                 }
@@ -341,14 +306,12 @@ impl<L: LoaderRef> Vm<L> {
             Native::SetBoneRotation => {
                 let turn = if given(args, 1) { rot3(args.get(1)) } else { Rotator::ZERO };
                 let (space, alpha) = (int_arg(args, 2), optional_float(args, 3, 1.0));
-                if let Some(entry) = self.bone_control(this, args.first()) {
-                    (entry.rotation, entry.space, entry.rotation_alpha) = (turn, space, alpha);
-                }
+                self.set_bone_rotation(this, name_arg(args, 0), turn, space, alpha);
             }
             Native::SetBoneLocation => {
                 let location = if given(args, 1) { vec3(args.get(1)) } else { Vector::ZERO };
                 let alpha = optional_float(args, 2, 0.0);
-                if let Some(entry) = self.bone_control(this, args.first()) {
+                if let Some(entry) = self.bone_control(this, name_arg(args, 0)) {
                     (entry.location, entry.location_alpha) = (location, alpha);
                 }
             }
@@ -356,13 +319,7 @@ impl<L: LoaderRef> Vm<L> {
                 let turn = rot3(args.get(1));
                 let translation = if given(args, 2) { vec3(args.get(2)) } else { Vector::ZERO };
                 let alpha = optional_float(args, 3, 1.0);
-                if let Some(bone) = self.skeleton_bone(this, args.first()) {
-                    let list = self.actor_fx.directions.entry(this).or_default();
-                    let entry = BoneDirection { bone, turn, translation, alpha };
-                    if let Some(slot) = control_slot(list, |d| d.bone == bone, || entry.clone()) {
-                        *slot = entry;
-                    }
-                }
+                self.set_bone_direction(this, BoneDirection { bone: name_arg(args, 0), turn, translation, alpha });
             }
             _ => return Err(Error::UnknownNative(format!("{native:?}"))),
         }
@@ -482,20 +439,6 @@ impl<L: LoaderRef> Vm<L> {
             Ok(Some(view)) => (view.location, view.rotation),
             _ => (Vector::ZERO, [0; 3].into()),
         }
-    }
-
-    fn skeleton_bone(&mut self, actor: ObjectId, bone: Option<&Value>) -> Option<NameId> {
-        let Some(&Value::Name(bone)) = bone else { return None };
-        let mesh = self.store.object_of(actor, Prop::Mesh)?;
-        let mesh = self.posed_mesh(mesh)?;
-        let wanted = self.store.name(bone).to_ascii_lowercase();
-        mesh.match_ref_bone(&wanted).map(|_| bone)
-    }
-
-    fn bone_control(&mut self, actor: ObjectId, bone: Option<&Value>) -> Option<&mut BoneControl> {
-        let bone = self.skeleton_bone(actor, bone)?;
-        let list = self.actor_fx.controls.entry(actor).or_default();
-        control_slot(list, |c| c.bone == bone, || BoneControl { bone, rotation: [0; 3].into(), space: 0, rotation_alpha: 0.0, location: Vector::ZERO, location_alpha: 0.0 })
     }
 }
 

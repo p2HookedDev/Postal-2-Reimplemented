@@ -39,6 +39,10 @@ impl<L: LoaderRef> Vm<L> {
                 Value::Object(self.find_path_toward_nearest(this, class)?)
             }
             Native::MoveSmooth => Value::Bool(self.move_smooth(this, vec3(args.first()))?),
+            Native::AutonomousPhysics => {
+                self.autonomous_physics(this, float_arg(args, 0))?;
+                return Ok(None);
+            }
             Native::GetAssistedAimTarget => Value::Object(self.assisted_aim_target(this, vec3(args.first()))),
             Native::PickAnyTarget => Value::Object(self.pick_any_target(this, args)),
             _ => return Err(Error::UnknownNative(format!("{native:?}"))),

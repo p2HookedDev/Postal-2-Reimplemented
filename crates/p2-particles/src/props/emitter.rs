@@ -1,5 +1,5 @@
 use crate::math::{Rotator, Vector};
-use super::{Range, RangeVector, DrawStyle, CoordinateSystem, StartLocationShape, RotationSource, VelocityDirection, DirectionUsage, EmitterKind, ShapeExtend, BeamProperties};
+use super::{Range, RangeVector, CollisionSound, DrawStyle, CoordinateSystem, StartLocationShape, RotationSource, VelocityDirection, DirectionUsage, EmitterKind, ShapeExtend, BeamProperties};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColorKey {
@@ -11,6 +11,15 @@ pub struct ColorKey {
 pub struct SizeKey {
     pub time: f32,
     pub size: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParticleSound {
+    pub sound: Option<String>,
+    pub radius: Range,
+    pub pitch: Range,
+    pub volume: Range,
+    pub probability: Range,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -93,6 +102,10 @@ pub struct EmitterProperties {
     pub spawn_amount: i32,
     pub use_spawned_velocity_scale: bool,
     pub spawned_velocity_scale_range: RangeVector,
+    pub collision_sound: CollisionSound,
+    pub collision_sound_index: Range,
+    pub collision_sound_probability: Range,
+    pub sounds: Vec<ParticleSound>,
     pub damp_rotation: bool,
     pub rotation_damping_factor_range: RangeVector,
     pub min_squared_velocity: f32,
@@ -204,6 +217,10 @@ impl Default for EmitterProperties {
             spawn_amount: 0,
             use_spawned_velocity_scale: false,
             spawned_velocity_scale_range: zero,
+            collision_sound: CollisionSound::None,
+            collision_sound_index: Range::new(0.0, 0.0),
+            collision_sound_probability: Range::new(0.0, 0.0),
+            sounds: Vec::new(),
             damp_rotation: false,
             rotation_damping_factor_range: zero,
             min_squared_velocity: 0.0,
