@@ -198,8 +198,10 @@ fn cascade_shadow(atlas: LevelAtlas, shade: ShadowSource, position: vec3<f32>, n
     let texel_world = shade.texel_world;
     let margin = texel_world * SHADOW_BIAS * (1.0 + 0.5 * tilt);
     let moved = vec4(position + normal * (min(texel_world * SHADOW_NORMAL_OFFSET, SHADOW_NORMAL_OFFSET_MOST) * lookup.offset) + to_sun * (margin * lookup.offset), 1.0);
-    var local = level_local(shade.record, moved);
-    if !shade.level {
+    var local: vec4<f32>;
+    if shade.level {
+        local = level_local(shade.record, moved);
+    } else {
         local = shadows::world_to_directional_light_local(shade.sun, shade.cascade, moved);
     }
     if local.w == 0.0 {
