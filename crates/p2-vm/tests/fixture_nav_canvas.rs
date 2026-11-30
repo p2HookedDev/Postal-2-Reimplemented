@@ -55,8 +55,10 @@ fn graph_package() -> PackageBuilder {
     let navigation_point = package.class("NavigationPoint", Some(actor));
     package.property(navigation_point, "nextNavigationPoint", PropertyType::Object, 0);
     package.array_property(navigation_point, "PathList", PropertyType::Object, 0);
+    package.property(navigation_point, "bEndPoint", PropertyType::Bool, 0);
     package.property(navigation_point, "bBlocked", PropertyType::Bool, 0);
     package.property(navigation_point, "ExtraCost", PropertyType::Int, 0);
+    package.property(navigation_point, "cost", PropertyType::Int, 0);
 
     let path_node = package.class("PathNode", Some(navigation_point));
     package.property(path_node, "NextNode", PropertyType::Object, 0);
@@ -258,14 +260,14 @@ fn a_spec_the_pawn_cannot_use_is_not_taken() {
 }
 
 #[test]
-fn a_goal_with_no_way_there_gives_no_path() {
+fn a_goal_with_no_way_there_gives_no_path_and_routes_to_the_start() {
     let mut graph = graph("nav-unreachable", CHAIN_A, &[CHAIN_A, CHAIN_C], &[]);
-    let goal = graph.nodes[1];
+    let [start, goal] = graph.nodes[..] else { panic!("two nodes") };
 
     assert_eq!(graph.path_toward(goal), Some(Value::Object(None)));
 
-    assert!(graph.route().is_empty());
-    assert_eq!(graph.vm.store.get(graph.controller, "RouteGoal"), Some(Value::Object(None)));
+    assert_eq!(graph.route(), [start]);
+    assert_eq!(graph.vm.store.get(graph.controller, "RouteGoal"), Some(Value::Object(Some(start))));
 }
 
 #[test]
@@ -350,9 +352,9 @@ fn a_random_destination_is_a_node_of_the_graph() {
 }
 
 #[test]
-fn a_flying_pawn_reaches_an_actor_within_a_thousand_units() {
-    let near = Vector::new(900.0, 0.0, 0.0);
-    let far = Vector::new(1100.0, 0.0, 0.0);
+fn a_flying_pawn_reaches_an_actor_within_twelve_hundred_units() {
+    let near = Vector::new(1100.0, 0.0, 0.0);
+    let far = Vector::new(1300.0, 0.0, 0.0);
     let mut graph = graph("nav-actor-reach", CHAIN_A, &[near, far], &[]);
     let [near, far] = graph.nodes[..] else { panic!("two nodes") };
 
@@ -381,8 +383,8 @@ fn a_walking_pawn_reaches_another_pawn_in_melee_range_but_walks_nowhere_without_
 #[test]
 fn a_flying_pawn_reaches_a_point_by_its_flat_distance() {
     let mut graph = chain("nav-point-fly", CHAIN_A);
-    assert_eq!(graph.native("pointReachable", Value::Vector(Vector::new(900.0, 0.0, 0.0))), Some(Value::Bool(true)));
-    assert_eq!(graph.native("pointReachable", Value::Vector(Vector::new(1100.0, 0.0, 0.0))), Some(Value::Bool(false)));
+    assert_eq!(graph.native("pointReachable", Value::Vector(Vector::new(1100.0, 0.0, 0.0))), Some(Value::Bool(true)));
+    assert_eq!(graph.native("pointReachable", Value::Vector(Vector::new(1300.0, 0.0, 0.0))), Some(Value::Bool(false)));
     assert_eq!(graph.native("pointReachable", Value::Vector(Vector::new(0.0, 0.0, 5000.0))), Some(Value::Bool(true)));
 }
 
