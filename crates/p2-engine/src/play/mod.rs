@@ -545,9 +545,10 @@ fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_fa
     facts.origin = world.origin();
     facts.cutscene = world.cutscene();
     facts.eye_to_view_target = world.eye_to_view_target();
-    culls.clear();
-    culls.extend(world.actors.iter().filter(|(_, frame)| frame.cull_distance > 0.0).map(|(&actor, frame)| (actor, frame.cull_distance)));
-    if *culls != facts.cull_distances {
+    let culled = || world.actors.iter().filter(|(_, frame)| frame.cull_distance > 0.0);
+    if culled().count() != facts.cull_distances.len() || culled().any(|(actor, frame)| facts.cull_distances.get(actor) != Some(&frame.cull_distance)) {
+        culls.clear();
+        culls.extend(culled().map(|(&actor, frame)| (actor, frame.cull_distance)));
         std::mem::swap(&mut *culls, &mut facts.cull_distances);
         facts.cull_version = facts.cull_version.wrapping_add(1);
     }
