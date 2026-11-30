@@ -132,7 +132,7 @@ impl World {
             .bodies
             .iter()
             .filter(|&(handle, body)| self.dormant.contains(&handle) || (body.is_dynamic() && body.is_sleeping()))
-            .filter(|(_, body)| body.colliders().iter().filter_map(|&c| colliders.get(c)).any(|c| reach.iter().any(|r| r.intersects(&c.compute_aabb()))))
+            .filter(|(_, body)| body.colliders().iter().filter_map(|&c| colliders.get(c)).map(Collider::compute_aabb).any(|aabb| reach.iter().any(|r| r.intersects(&aabb))))
             .map(|(handle, _)| handle)
             .collect();
         for handle in near {

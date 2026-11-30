@@ -228,7 +228,7 @@ impl World {
             let colliders = ragdoll.parts.iter().filter_map(|&part| self.bodies.get(part)).flat_map(|body| body.colliders().iter());
             colliders.filter_map(|&c| self.colliders.get(c)).map(Collider::compute_aabb).reduce(|a, b| a.merged(&b))
         };
-        let boxes: Vec<Option<Aabb>> = self.ragdolls.iter().map(part_boxes).collect();
+        let boxes: Vec<Option<Aabb>> = self.ragdolls.iter().enumerate().map(|(at, ragdoll)| (at == first || is_dormant(ragdoll)).then(|| part_boxes(ragdoll)).flatten()).collect();
         let mut pile = vec![first];
         let mut next = 0;
         while let Some(&at) = pile.get(next) {
