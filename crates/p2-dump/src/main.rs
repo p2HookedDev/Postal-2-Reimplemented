@@ -12,6 +12,8 @@ use p2_package::{Export, MAP_EXTENSION, Package, TagValue};
 use p2_render_cpu::{Plane, VisibleZones, ZonePortals};
 use p2_script::{NativeName, ScriptObject, decode_script, disassemble, native_names, read_export};
 
+const SKY_ZONE_INFO: &str = "SkyZoneInfo";
+
 const USAGE: &str = "usage: p2-dump <package> [--props | --code | --reach | --zones | --walk | --above | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders";
 
 
@@ -31,7 +33,7 @@ fn zone_actor<'a>(pkg: &'a Package, model: &Model, zone: usize) -> Option<&'a Ex
 
 fn sky_zone_infos(pkg: &Package, model: &Model) -> Vec<u8> {
     (0..=u8::MAX)
-        .filter(|&zone| zone_actor(pkg, model, usize::from(zone)).is_some_and(|export| p2_script::class_name(pkg, export) == "SkyZoneInfo"))
+        .filter(|&zone| zone_actor(pkg, model, usize::from(zone)).is_some_and(|export| p2_script::class_name(pkg, export) == SKY_ZONE_INFO))
         .collect()
 }
 
@@ -360,7 +362,7 @@ fn above_probe(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Resu
     let sky_location = pkg
         .exports
         .iter()
-        .filter(|export| p2_script::class_name(pkg, export) == "SkyZoneInfo")
+        .filter(|export| p2_script::class_name(pkg, export) == SKY_ZONE_INFO)
         .find_map(|export| location_of(pkg, &pkg.read_object(data, export).ok()?));
     let sky_zone = sky_location.map(|location| p2_collision::point_zone(&model, location));
     writeln!(out, "{} zones; SkyZoneInfo zones {sky_zones:?}; SkyZoneInfo at {sky_location:?} lies in zone {sky_zone:?}", model.zones.len())?;
