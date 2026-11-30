@@ -8,7 +8,7 @@ pub mod object;
 pub mod value;
 mod visit;
 
-use p2_package::{Export, Package, Reader};
+use p2_package::{Export, NAME_CLASS, Package, Reader};
 
 use flags::{CPF_COMMENT_STRING, CPF_NET, FUNC_NET};
 
@@ -179,18 +179,24 @@ impl ScriptObject {
 
 pub fn class_name<'p>(pkg: &'p Package, export: &Export) -> &'p str {
     match export.class_index {
-        0 => "Class",
+        0 => NAME_CLASS,
         index => pkg.object_name(index).unwrap_or(""),
     }
 }
 
 pub fn read_export(pkg: &Package, file: &[u8], index: usize) -> Result<Option<ScriptObject>, Error> {
-    let Some(export) = pkg.exports.get(index) else {
-        return Err(Error::WrongKind { export: index, expected: "export" });
-    };
+    let export = export_at(pkg, index)?;
     let Some(definition) = Definition::from_class_name(class_name(pkg, export)) else {
         return Ok(None);
     };
+    read_definition(pkg, file, export, definition).map(Some)
+}
+
+pub(crate) fn export_at(pkg: &Package, index: usize) -> Result<&Export, Error> {
+    pkg.exports.get(index).ok_or(Error::WrongKind { export: index, expected: "export" })
+}
+
+fn read_definition(pkg: &Package, file: &[u8], export: &Export, definition: Definition) -> Result<ScriptObject, Error> {
     let mut r = pkg.native_reader(file, export)?;
     let object = match definition {
         Definition::Class => ScriptObject::Class(read_class(pkg, &mut r)?),
@@ -206,21 +212,21 @@ pub fn read_export(pkg: &Package, file: &[u8], index: usize) -> Result<Option<Sc
         let offset = r.pos();
         return Err(Error::Trailing { left: r.rest().len(), offset });
     }
-    Ok(Some(object))
+    Ok(object)
 }
 
 pub(crate) fn read_child(pkg: &Package, file: &[u8], index: usize) -> Result<(i32, Option<Property>), Error> {
-    let Some(export) = pkg.exports.get(index) else {
-        return Err(Error::WrongKind { export: index, expected: "export" });
+    let export = export_at(pkg, index)?;
+    let Some(definition) = Definition::from_class_name(class_name(pkg, export)) else {
+        return Ok((0, None));
     };
-    let definition = Definition::from_class_name(class_name(pkg, export));
-    if matches!(definition, Some(Definition::Class | Definition::Struct | Definition::State | Definition::Function)) {
+    if matches!(definition, Definition::Class | Definition::Struct | Definition::State | Definition::Function) {
         let mut r = pkg.native_reader(file, export)?;
         return Ok((read_field(&mut r)?.next, None));
     }
-    match read_export(pkg, file, index)? {
-        Some(ScriptObject::Property(property)) => Ok((property.field.next, Some(property))),
-        object => Ok((object.as_ref().and_then(ScriptObject::field).map_or(0, |f| f.next), None)),
+    match read_definition(pkg, file, export, definition)? {
+        ScriptObject::Property(property) => Ok((property.field.next, Some(property))),
+        object => Ok((object.field().map_or(0, |f| f.next), None)),
     }
 }
 
@@ -255,7 +261,7 @@ enum PropertyClass {
 }
 
 const DEFINITIONS: [(&str, Definition); 21] = [
-    ("Class", Definition::Class),
+    (NAME_CLASS, Definition::Class),
     ("Struct", Definition::Struct),
     ("State", Definition::State),
     ("Function", Definition::Function),
@@ -298,9 +304,7 @@ fn read_struct(pkg: &Package, r: &mut Reader) -> Result<Struct, Error> {
     let script_size = r.u32()?;
     let start = r.pos();
     bytecode::skip_script(pkg, r, script_size)?;
-    let end = r.pos();
-    r.seek(start)?;
-    let script = r.bytes(end - start)?.to_vec();
+    let script = r.read_since(start)?.to_vec();
     Ok(Struct { field, script_text, children, friendly_name, line, text_pos, script_size, script })
 }
 
@@ -317,8 +321,8 @@ fn read_state(pkg: &Package, r: &mut Reader) -> Result<State, Error> {
     let base = read_struct(pkg, r)?;
     Ok(State {
         base,
-        probe_mask: u64::from_le_bytes(r.array()?),
-        ignore_mask: u64::from_le_bytes(r.array()?),
+        probe_mask: r.u64()?,
+        ignore_mask: r.u64()?,
         label_table_offset: r.u16()?,
         flags: r.u32()?,
     })

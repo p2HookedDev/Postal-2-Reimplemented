@@ -250,16 +250,10 @@ impl<'a, B: Build> Decoder<'_, '_, 'a, B> {
         Ok(self.expr()?.1)
     }
 
-    fn read_since(&mut self, start: usize) -> Result<&'a [u8], Error> {
-        let end = self.r.pos();
-        self.r.seek(start)?;
-        Ok(self.r.bytes(end - start)?)
-    }
-
     fn c_string(&mut self) -> Result<&'a [u8], Error> {
         let start = self.r.pos();
         while self.byte()? != 0 {}
-        let text = self.read_since(start)?;
+        let text = self.r.read_since(start)?;
         Ok(text.strip_suffix(&[0]).unwrap_or(text))
     }
 

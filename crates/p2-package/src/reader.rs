@@ -36,6 +36,12 @@ impl<'a> Reader<'a> {
         Ok(Reader { data: &self.data[..self.pos], pos: start })
     }
 
+    pub fn read_since(&mut self, start: usize) -> Result<&'a [u8], Error> {
+        let end = self.pos;
+        self.seek(start)?;
+        self.bytes(end - start)
+    }
+
     pub fn rest(&mut self) -> &'a [u8] {
         let rest = &self.data[self.pos..];
         self.pos = self.data.len();

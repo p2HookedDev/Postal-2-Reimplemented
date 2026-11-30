@@ -1,6 +1,6 @@
 use crate::flags::RF_HAS_STACK;
 use crate::reader::Reader;
-use crate::{Error, Export, Package, name_ref};
+use crate::{Error, Export, NAME_NONE, Package, name_ref};
 
 pub mod tag {
     pub const BYTE: u8 = 1;
@@ -123,7 +123,7 @@ impl Package {
 
     pub fn read_tag(&self, r: &mut Reader) -> Result<Option<PropertyTag>, Error> {
         let name = self.read_name(r)?;
-        if self.name(name).eq_ignore_ascii_case("None") {
+        if self.name(name).eq_ignore_ascii_case(NAME_NONE) {
             return Ok(None);
         }
         // Bits 0-3 type, 4-6 size code, 7 array index follows (for bools: the value).

@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::caseless::{Caseless, Text, caseless_cmp};
 use crate::flags::RF_PUBLIC;
-use crate::{Error, Export, Ini, Package, split_path};
+use crate::{Error, Export, Ini, NAME_CLASS, NAME_CORE, NAME_PACKAGE, Package, split_path};
 
 const MAX_IMPORT_DEPTH: usize = 64;
 
@@ -98,11 +98,8 @@ impl Loader {
     }
 
     pub fn open_with(system_dir: &Path, extra: &[String]) -> Result<Self, ResolveError> {
-        let ini = ["Postal2.ini", "Default.ini"]
-            .iter()
-            .map(|name| system_dir.join(name))
-            .find(|path| path.is_file())
-            .unwrap_or_else(|| system_dir.join("Default.ini"));
+        let postal2 = system_dir.join("Postal2.ini");
+        let ini = if postal2.is_file() { postal2 } else { system_dir.join("Default.ini") };
         let text = std::fs::read(&ini).map_err(|source| ResolveError::Io { path: ini, source })?;
         let mut paths = search_paths(&String::from_utf8_lossy(&text));
         paths.extend_from_slice(extra);
@@ -185,11 +182,8 @@ impl Loader {
     pub fn resolve(&mut self, id: PackageId, reference: i32) -> Result<Option<Resolved>, ResolveError> {
         match reference {
             0 => Ok(None),
-            1.. if (reference as usize) <= self.package(id).package.exports.len() => {
-                Ok(Some(Resolved { package: id, export: Some(reference as usize - 1) }))
-            }
             ..0 => self.resolve_import(id, reference.unsigned_abs() as usize - 1).map(Some),
-            _ => Err(ResolveError::BadReference(reference)),
+            1.. => self.resolve_loaded(id, reference).map(Some).ok_or(ResolveError::BadReference(reference)),
         }
     }
 
@@ -245,7 +239,7 @@ impl Loader {
         let pkg = &loaded.package;
         let (outers, name) = split_path(rest);
         let of_class = |index: &usize| {
-            class.is_none_or(|class| pkg.object_name(pkg.exports[*index].class_index).unwrap_or("Class").eq_ignore_ascii_case(class))
+            class.is_none_or(|class| pkg.object_name(pkg.exports[*index].class_index).unwrap_or(NAME_CLASS).eq_ignore_ascii_case(class))
         };
         let candidates = loaded.exports_by_name.get(pkg, name).iter().copied().filter(of_class);
         pkg.export_among(candidates, outers).map(|index| (id, index))
@@ -361,7 +355,7 @@ impl Loader {
         let class_package = pkg.name(import.class_package);
 
         let outer = match import.package_index {
-            0 if class_name.eq_ignore_ascii_case("Package") && class_package.eq_ignore_ascii_case("Core") => {
+            0 if class_name.eq_ignore_ascii_case(NAME_PACKAGE) && class_package.eq_ignore_ascii_case(NAME_CORE) => {
                 let package = self.loaded_id(object_name).ok_or_else(|| ResolveError::PackageNotFound(object_name.to_owned()))?;
                 return Ok(Resolved { package, export: None });
             }
@@ -372,7 +366,7 @@ impl Loader {
         let source = self.package(outer.package);
         let found = source.find_export(object_name, class_name, class_package, outer.export);
         let class = || format!("{class_package}.{class_name}");
-        let path = || import_path(&self.package(id).package, index);
+        let path = || import_path(pkg, index);
         match found {
             Some(export) if source.package.exports[export].object_flags & RF_PUBLIC != 0 => {
                 Ok(Resolved { package: outer.package, export: Some(export) })
@@ -402,7 +396,7 @@ impl LoadedPackage {
     fn export_class(&self, export: &Export) -> (&str, &str) {
         let pkg = &self.package;
         match export.class_index {
-            0 => ("Class", "Core"),
+            0 => (NAME_CLASS, NAME_CORE),
             1.. => (pkg.object_name(export.class_index).unwrap_or(""), &self.name),
             n => {
                 let class_package = pkg

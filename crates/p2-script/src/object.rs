@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap;
 
 use crate::layout::{LayoutCache, Layouts, Resolve, Source, layout_key, reference};
 use crate::value::{Properties, StoredValue, read_properties};
-use crate::Error;
+use crate::{Error, export_at};
 
 #[derive(Debug, Clone)]
 pub struct Layer<'a> {
@@ -123,9 +123,7 @@ impl<'a, R: Resolve + ?Sized> Objects<'a, R> {
     }
 
     pub fn read(&mut self, src: Source<'a>, export: usize) -> Result<ObjectProperties<'a>, Error> {
-        let Some(entry) = src.package.exports.get(export) else {
-            return Err(Error::WrongKind { export, expected: "export" });
-        };
+        let entry = export_at(src.package, export)?;
         let (class_src, class_export) = reference(self.resolver, src, entry.class_index)?;
         let defaults = self.defaults(class_src, class_export)?;
         let layout = self.layouts.layout(class_src, class_export)?;

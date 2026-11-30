@@ -13,6 +13,10 @@ pub use resolve::{ExportsByName, LoadedPackage, Loader, PackageId, ResolveError,
 
 pub const PACKAGE_TAG: u32 = 0x9e2a_83c1;
 pub const MAP_EXTENSION: &str = "fuk";
+pub const NAME_NONE: &str = "None";
+pub const NAME_CORE: &str = "Core";
+pub const NAME_CLASS: &str = "Class";
+pub const NAME_PACKAGE: &str = "Package";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

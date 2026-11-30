@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use p2_package::PACKAGE_TAG;
+use p2_package::{NAME_CLASS, NAME_CORE, NAME_NONE, NAME_PACKAGE, PACKAGE_TAG};
 use p2_package::flags::RF_PUBLIC;
 
 pub mod token {
@@ -127,9 +127,9 @@ pub struct PackageBuilder {
 
 impl PackageBuilder {
     pub fn new(name: &str) -> Self {
-        let mut package = Self { file_name: name.to_owned(), names: vec!["None".to_owned()], imports: Vec::new(), exports: Vec::new() };
-        let core = package.name("Core");
-        let class_name = package.name("Package");
+        let mut package = Self { file_name: name.to_owned(), names: vec![NAME_NONE.to_owned()], imports: Vec::new(), exports: Vec::new() };
+        let core = package.name(NAME_CORE);
+        let class_name = package.name(NAME_PACKAGE);
         package.imports.push(Import { class_package: core, class_name, outer: 0, name: core });
         package
     }
@@ -280,8 +280,8 @@ impl PackageBuilder {
     fn core_class(&mut self, class: &str) -> i32 {
         let name = self.name(class);
         let index = self.imports.iter().position(|import| import.name == name).unwrap_or_else(|| {
-            let class_package = self.name("Core");
-            let class_name = self.name("Class");
+            let class_package = self.name(NAME_CORE);
+            let class_name = self.name(NAME_CLASS);
             self.imports.push(Import { class_package, class_name, outer: -1, name });
             self.imports.len() - 1
         });

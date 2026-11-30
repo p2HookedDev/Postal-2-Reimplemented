@@ -1,18 +1,21 @@
-use std::collections::HashMap;
 use std::fmt::Write as _;
+
+use rustc_hash::FxHashMap;
+
+use crate::caseless::{Caseless, Text};
 
 #[derive(Debug, Clone, Default)]
 pub struct Ini {
-    sections: HashMap<String, Vec<(String, String)>>,
+    sections: FxHashMap<Caseless, Vec<(String, String)>>,
 }
 
 impl Ini {
     pub fn parse(text: &str) -> Self {
-        let mut sections: HashMap<String, Vec<(String, String)>> = HashMap::new();
-        let mut current: Option<String> = None;
+        let mut sections: FxHashMap<Caseless, Vec<(String, String)>> = FxHashMap::default();
+        let mut current: Option<Caseless> = None;
         for line in text.lines().map(str::trim) {
             if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-                let name = name.trim().to_ascii_lowercase();
+                let name = Caseless(name.trim().to_ascii_lowercase().into());
                 sections.entry(name.clone()).or_default();
                 current = Some(name);
             } else if let (Some(section), Some((key, value))) = (&current, line.split_once('='))
@@ -47,21 +50,16 @@ impl Ini {
     }
 
     pub fn get_all<'a>(&'a self, section: &str, key: &str) -> impl Iterator<Item = &'a str> + use<'a> {
-        let key = key.to_ascii_lowercase();
-        self.sections
-            .get(&section.to_ascii_lowercase())
-            .into_iter()
-            .flatten()
-            .filter(move |(k, _)| k.eq_ignore_ascii_case(&key))
-            .map(|(_, v)| v.as_str())
+        let key = key.to_owned();
+        self.section(section).iter().filter(move |(k, _)| k.eq_ignore_ascii_case(&key)).map(|(_, v)| v.as_str())
     }
 
     pub fn section(&self, section: &str) -> &[(String, String)] {
-        self.sections.get(&section.to_ascii_lowercase()).map_or(&[], Vec::as_slice)
+        self.sections.get(&section as &dyn Text).map_or(&[], Vec::as_slice)
     }
 
     pub fn set(&mut self, section: &str, key: &str, value: &str) {
-        let entries = self.sections.entry(section.to_ascii_lowercase()).or_default();
+        let entries = self.sections.entry(Caseless(section.to_ascii_lowercase().into())).or_default();
         let mut seen = false;
         entries.retain_mut(|(k, v)| {
             if !k.eq_ignore_ascii_case(key) {
@@ -76,7 +74,7 @@ impl Ini {
     }
 
     pub fn set_all(&mut self, section: &str, key: &str, values: &[String]) {
-        let entries = self.sections.entry(section.to_ascii_lowercase()).or_default();
+        let entries = self.sections.entry(Caseless(section.to_ascii_lowercase().into())).or_default();
         let at = entries.iter().position(|(k, _)| k.eq_ignore_ascii_case(key)).unwrap_or(entries.len());
         entries.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
         let at = at.min(entries.len());
@@ -84,12 +82,12 @@ impl Ini {
     }
 
     pub fn to_text(&self) -> String {
-        let mut names: Vec<&String> = self.sections.keys().collect();
+        let mut names: Vec<&str> = self.sections.keys().map(|key| &*key.0).collect();
         names.sort();
         let mut text = String::new();
         for name in names {
             let _ = writeln!(text, "[{name}]");
-            for (key, value) in &self.sections[name] {
+            for (key, value) in &self.sections[&name as &dyn Text] {
                 let _ = writeln!(text, "{key}={value}");
             }
             text.push('\n');

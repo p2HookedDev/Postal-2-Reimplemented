@@ -1,3 +1,5 @@
+use p2_package::NAME_NONE;
+
 use super::*;
 
 impl<'a, B: Build> Decoder<'_, '_, 'a, B> {
@@ -182,7 +184,7 @@ impl<'a, B: Build> Decoder<'_, '_, 'a, B> {
                 loop {
                     let name = self.name()?;
                     let code = self.int()?;
-                    if self.pkg.name(name).eq_ignore_ascii_case("None") {
+                    if self.pkg.name(name).eq_ignore_ascii_case(NAME_NONE) {
                         break B::node(|| Expr::LabelTable(labels));
                     }
                     labels.push((name, code));
@@ -242,7 +244,7 @@ impl<'a, B: Build> Decoder<'_, '_, 'a, B> {
             0x34 => {
                 let start = self.r.pos();
                 while self.word()? >> 8 != 0 {}
-                let bytes = self.read_since(start)?;
+                let bytes = self.r.read_since(start)?;
                 B::node(|| {
                     let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|&unit| u16::from_le_bytes(unit)).collect();
                     let text = match units.split_last() {
