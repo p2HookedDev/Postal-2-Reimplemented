@@ -1,3 +1,5 @@
+import package::p2_render::noise::{pcg, shape_noise, unit_of};
+
 const SIDE: i32 = 128;
 const TEXELS: u32 = 16384u;
 const APRON: i32 = 2;
@@ -161,20 +163,6 @@ fn cover_of(radius: f32, rel: vec2<f32>) -> f32 {
     return saturate(radius - length(rel) + 0.5);
 }
 
-fn lattice_of(c: vec2<i32>) -> f32 {
-    return unit_of(pcg(bitcast<u32>(c.x) ^ pcg(bitcast<u32>(c.y))));
-}
-
-fn shape_noise(p: vec2<f32>) -> f32 {
-    let cell = floor(p);
-    let c = vec2<i32>(cell);
-    let f = p - cell;
-    let t = f * f * (3.0 - 2.0 * f);
-    let low = mix(lattice_of(c), lattice_of(c + vec2(1, 0)), t.x);
-    let high = mix(lattice_of(c + vec2(0, 1)), lattice_of(c + vec2(1, 1)), t.x);
-    return mix(low, high, t.y);
-}
-
 fn outline_of(source: Source, rel: vec2<f32>) -> f32 {
     let way = rel / max(length(rel), 1e-3);
     let s = vec2(unit_of(pcg(source.seed)), unit_of(pcg(source.seed ^ 0x68e31da4u))) * 256.0;
@@ -226,16 +214,6 @@ fn fire_of(w: vec2<f32>) -> vec2<f32> {
 
 fn burns(kind: f32) -> bool {
     return kind == GAS || kind == NAPALM;
-}
-
-fn pcg(v: u32) -> u32 {
-    let s = v * 747796405u + 2891336453u;
-    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
-    return (w >> 22u) ^ w;
-}
-
-fn unit_of(h: u32) -> f32 {
-    return f32(h >> 8u) / 16777216.0;
 }
 
 fn share_of(w: vec2<f32>) -> f32 {

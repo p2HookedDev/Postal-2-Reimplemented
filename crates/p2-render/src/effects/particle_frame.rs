@@ -35,16 +35,13 @@ pub const SHOT_PUSH: (f32, f32) = (48.0, 450.0);
 pub(crate) fn push_from_person_hits(facts: Res<FrameFacts>, drawn: Option<ResMut<DrawnParticles>>, mut pushed: Local<Vec<[u32; 3]>>) {
     let Some(mut drawn) = drawn else { return };
     let hits: Vec<_> = facts.person_hits.iter().filter(|hit| hit.damage > 0.0).collect();
-    let fresh: Vec<_> = hits.iter().filter(|hit| !pushed.contains(&<[f32; 3]>::from(hit.at).map(f32::to_bits))).collect();
-    if !fresh.is_empty() {
-        let drawn = &mut *drawn;
-        for hit in fresh {
-            let way = if hit.momentum.size() > 1e-3 { hit.momentum / hit.momentum.size() } else { Vector::ZERO };
-            let (radius, push) = SHOT_PUSH;
-            match drawn.blasts.iter_mut().find(|blast| (blast.at - hit.at).size() < blast.radius.max(radius)) {
-                Some(blast) => blast.way = way,
-                None => drawn.blasts.push(Blast { at: hit.at, radius, push, way }),
-            }
+    for hit in hits.iter().filter(|hit| !pushed.contains(&<[f32; 3]>::from(hit.at).map(f32::to_bits))) {
+        let way = if hit.momentum.size() > 1e-3 { hit.momentum / hit.momentum.size() } else { Vector::ZERO };
+        let (radius, push) = SHOT_PUSH;
+        let blasts = &mut drawn.blasts;
+        match blasts.iter_mut().find(|blast| (blast.at - hit.at).size() < blast.radius.max(radius)) {
+            Some(blast) => blast.way = way,
+            None => blasts.push(Blast { at: hit.at, radius, push, way }),
         }
     }
     pushed.clear();

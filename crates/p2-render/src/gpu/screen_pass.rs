@@ -1,8 +1,10 @@
 use std::marker::PhantomData;
 
 use bevy::app::{App, Plugin, PostUpdate};
+use bevy::asset::Handle;
 use bevy::camera::Camera;
 use bevy::color::LinearRgba;
+use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::ecs::entity::{Entity, EntityHashMap};
 use bevy::ecs::prelude::{Commands, Component, Has, Query, Res, ResMut, Resource, With};
@@ -15,8 +17,9 @@ use bevy::render::render_resource::encase::internal::WriteInto;
 use bevy::render::render_resource::binding_types;
 use bevy::render::render_resource::{BindGroupLayoutEntryBuilder, SamplerBindingType, TextureSampleType};
 use bevy::render::render_resource::{
-    BindGroup, CommandEncoder, DynamicUniformBuffer, Extent3d, Operations, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, ShaderType, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureUsages, TextureView,
+    BindGroup, BindGroupLayoutDescriptor, CachedRenderPipelineId, ColorTargetState, CommandEncoder, DynamicUniformBuffer, Extent3d, FragmentState, Operations,
+    PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, ShaderType, SpecializedRenderPipeline,
+    SpecializedRenderPipelines, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
 };
 use bevy::render::render_phase::TrackedRenderPass;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
@@ -24,6 +27,7 @@ use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::view::{ExtractedView, Msaa, ViewTarget};
 use bevy::render::RenderApp;
+use bevy::shader::Shader;
 
 use crate::world::components::SceneView;
 use p2_host::settings::Settings;
@@ -102,6 +106,39 @@ pub fn prepare_pass_uniforms<T: Component + ShaderType + WriteInto>(
     }
 }
 
+#[derive(Component)]
+pub struct PassPipelineId<T: Send + Sync + 'static>(pub CachedRenderPipelineId, PhantomData<fn() -> T>);
+
+pub fn prepare_pass_pipelines<T: Component, P: Resource + SpecializedRenderPipeline<Key = TextureFormat>>(
+    mut commands: Commands,
+    pipeline_cache: Res<PipelineCache>,
+    mut pipelines: ResMut<SpecializedRenderPipelines<P>>,
+    pipeline: Res<P>,
+    views: Query<(Entity, &ExtractedView), With<T>>,
+) {
+    for (entity, view) in &views {
+        let id = pipelines.specialize(&pipeline_cache, &pipeline, view.target_format);
+        commands.entity(entity).insert(PassPipelineId::<T>(id, PhantomData));
+    }
+}
+
+pub fn screen_pipeline(
+    label: &'static str,
+    layout: &BindGroupLayoutDescriptor,
+    fullscreen: &FullscreenShader,
+    shader: Handle<Shader>,
+    entry_point: Option<&'static str>,
+    target: ColorTargetState,
+) -> RenderPipelineDescriptor {
+    RenderPipelineDescriptor {
+        label: Some(label.into()),
+        layout: vec![layout.clone()],
+        vertex: fullscreen.to_vertex_state(),
+        fragment: Some(FragmentState { shader, entry_point: entry_point.map(Into::into), targets: vec![Some(target)], ..Default::default() }),
+        ..Default::default()
+    }
+}
+
 /// The depth prepass goes in `K` by its texture's id, as Bevy makes a new view of it every frame.
 pub struct ViewBindGroups<K>(EntityHashMap<Option<(K, BindGroup)>>);
 
@@ -151,6 +188,28 @@ pub struct ScreenStep<'a> {
     pub label: &'static str,
     pub pipeline: &'a RenderPipeline,
     pub bind_group: &'a BindGroup,
+}
+
+impl ScreenStep<'_> {
+    pub fn draw_into(self, ctx: &mut RenderContext<'_, '_>, view: &TextureView, offset: u32) {
+        let diagnostics = ctx.diagnostic_recorder();
+        let diagnostics = diagnostics.as_deref();
+        let span = diagnostics.time_span(ctx.command_encoder(), self.label);
+        {
+            let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+                label: Some(self.label),
+                color_attachments: &[Some(RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_render_pipeline(self.pipeline);
+            pass.set_bind_group(0, self.bind_group, &[offset]);
+            pass.draw(0..3, 0..1);
+        }
+        span.end(ctx.command_encoder());
+    }
 }
 
 pub struct HalfThenFull<'a> {

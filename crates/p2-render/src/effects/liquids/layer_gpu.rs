@@ -23,7 +23,13 @@ use crate::gpu::screen_pass::shader_bytes;
 use crate::gpu::shaders::{add_shaders};
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
 
-const LAYER_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("liquid_layer.wesl");
+const FILE: &str = "liquid_layer.wesl";
+const LABEL: &str = "liquid layer";
+const SLOTS_LABEL: &str = "liquid slots";
+const ACTIVE_LABEL: &str = "liquid active";
+const SOURCES_LABEL: &str = "liquid sources";
+const KICKS_LABEL: &str = "liquid kicks";
+const LAYER_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 /// Must match `@workgroup_size` in `liquid_layer.wesl`.
 const WORKGROUP: u32 = 8;
 const DAMPING: f32 = 0.9;
@@ -54,7 +60,7 @@ impl Plugin for LayerGpuPlugin {
             return;
         }
         crate::gpu::stage_encoder::build(app);
-        add_shaders(app, ["liquid_layer.wesl"]);
+        add_shaders(app, [FILE]);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -101,7 +107,7 @@ struct LayerState(Option<LayerBuffers>);
 
 fn init_layer(mut commands: Commands) {
     let layout = BindGroupLayoutDescriptor::new(
-        "liquid layer",
+        LABEL,
         &BindGroupLayoutEntries::sequential(
             ShaderStages::COMPUTE,
             (
@@ -138,11 +144,11 @@ fn new_buffers(device: &RenderDevice, capacity: u32, level: u32, frames: u32) ->
         floors: buffer(device, "liquid floors", texels * FLOOR_BYTES, storage),
         held: buffer(device, "liquid held", texels * HELD_BYTES, storage),
         step: buffer(device, "liquid step", LayerStep::min_size().get(), BufferUsages::UNIFORM),
-        slots: buffer(device, "liquid slots", 0, storage),
-        active: buffer(device, "liquid active", 0, storage),
+        slots: buffer(device, SLOTS_LABEL, 0, storage),
+        active: buffer(device, ACTIVE_LABEL, 0, storage),
         // A bound array must still hold one element, or validation stops the frame.
-        sources: buffer(device, "liquid sources", LayerSource::min_size().get(), storage),
-        kicks: buffer(device, "liquid kicks", Kick::min_size().get(), storage),
+        sources: buffer(device, SOURCES_LABEL, LayerSource::min_size().get(), storage),
+        kicks: buffer(device, KICKS_LABEL, Kick::min_size().get(), storage),
         spare_reach: buffer(device, "liquid reach", u64::from(REACH_WORDS) * REACH_BYTES, storage),
         current: 0,
         frames,
@@ -234,10 +240,10 @@ fn step_layer(
     }
     let step = LayerStep { seconds: STEP, film: FILM, drying: FILM / frame.film_life, pull: GRAVITY * TEXEL, damping: DAMPING, seed: buffers.frames, elapsed: frame.steps as f32 * STEP, pad: 0.0 };
     queue.write_buffer(&buffers.step, 0, &shader_bytes(&step));
-    fill(&device, &queue, &mut buffers.slots, "liquid slots", &mut buffers.sent.slots, &frame.slots);
-    fill(&device, &queue, &mut buffers.active, "liquid active", &mut buffers.sent.active, &frame.active);
-    fill(&device, &queue, &mut buffers.sources, "liquid sources", &mut buffers.sent.sources, &frame.sources);
-    fill(&device, &queue, &mut buffers.kicks, "liquid kicks", &mut buffers.sent.kicks, &frame.kicks);
+    fill(&device, &queue, &mut buffers.slots, SLOTS_LABEL, &mut buffers.sent.slots, &frame.slots);
+    fill(&device, &queue, &mut buffers.active, ACTIVE_LABEL, &mut buffers.sent.active, &frame.active);
+    fill(&device, &queue, &mut buffers.sources, SOURCES_LABEL, &mut buffers.sent.sources, &frame.sources);
+    fill(&device, &queue, &mut buffers.kicks, KICKS_LABEL, &mut buffers.sent.kicks, &frame.kicks);
     let ready = pipelines.entries.and_then(|entries| {
         let [hold, pipes, level, publish, kick, emit] = entries.map(|id| cache.get_compute_pipeline(id));
         Some([hold?, pipes?, level?, publish?, kick?, emit?])
@@ -250,7 +256,7 @@ fn step_layer(
         let layout = cache.get_bind_group_layout(&pipelines.layout);
         let group = |read: usize| {
             device.create_bind_group(
-                "liquid layer",
+                LABEL,
                 &layout,
                 &BindGroupEntries::sequential((
                     buffers.step.as_entire_binding(),
@@ -278,7 +284,7 @@ fn step_layer(
     encoder.clear_buffer(&reach, 0, None);
     let mut current = buffers.current;
     {
-        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some("liquid layer"), timestamp_writes: None });
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some(LABEL), timestamp_writes: None });
         if frame.kicks.iter().any(|blast| blast.wave != 0) {
             pass.set_bind_group(0, &groups[current], &[]);
             pass.set_pipeline(kick);

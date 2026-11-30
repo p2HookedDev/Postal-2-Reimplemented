@@ -28,6 +28,7 @@ import package::p2_render::sun_shadow::ROOFED_SKY;
 import package::p2_render::projector::{Pool, no_pool, pool_blood, wet_color, wet_normal};
 @if(BINDLESS)
 import bevy_pbr::render::{pbr_bindings::material_indices, mesh_bindings::mesh};
+import package::p2_render::room_glint::glint_room;
 
 fn material_levels(in: VertexOutput) -> LevelSource {
 @if(BINDLESS) {
@@ -62,19 +63,7 @@ const DEBUG_GREY: f32 = 0.5;
 const POOL_REFLECTANCE: f32 = 0.02;
 const POOL_LEAST_ROUGHNESS: f32 = 0.06;
 const POOL_SHINE_LIMIT: f32 = 16.0;
-const ROOM_KEY: vec3<f32> = vec3(-0.4, 0.6, 0.693);
-const ROOM_FILL: vec3<f32> = vec3(0.6, 0.25, 0.76);
-const ROOM_TOP: vec3<f32> = vec3(0.16, 0.95, -0.27);
-const ROOM_FILL_SHARE: f32 = 0.35;
-const ROOM_TOP_SHARE: f32 = 0.6;
-const ROOM_SHARP: f32 = 48.0;
 const POOL_ROOM: f32 = 1.5;
-
-fn glint_room(r: vec3<f32>, a2: f32) -> f32 {
-    let sharp = ROOM_SHARP / (1.0 + 2.0 * ROOM_SHARP * a2);
-    let lamps = exp(sharp * (dot(r, ROOM_KEY) - 1.0)) + ROOM_FILL_SHARE * exp(sharp * (dot(r, ROOM_FILL) - 1.0)) + ROOM_TOP_SHARE * exp(sharp * (dot(r, ROOM_TOP) - 1.0));
-    return lamps * (sharp / ROOM_SHARP);
-}
 
 fn pooled_surface(surface: vec3<f32>, pool: Pool) -> vec3<f32> {
     let wet = pool.wet;

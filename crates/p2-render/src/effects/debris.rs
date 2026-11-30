@@ -37,7 +37,8 @@ use crate::shadows::sun_levels::SunLevelAtlas;
 
 const PIECES_PER_LEVEL: usize = 64;
 const SLOTS: usize = 2 * 10 * PIECES_PER_LEVEL;
-const DEBRIS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("debris.wesl");
+const FILE: &str = "debris.wesl";
+const DEBRIS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 const DEBRIS_TINTS: Handle<ShaderBuffer> = uuid_handle!("e5a03f81-7b6c-4d29-9e14-c83f20a6d7b5");
 const BREAK_SHARE: usize = 4;
 const WORLDS: usize = 8;
@@ -75,7 +76,7 @@ impl Plugin for DebrisPlugin {
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
-        add_shaders(app, ["debris.wesl"]);
+        add_shaders(app, [FILE]);
         let mut debris = Debris::default();
         debris.loose.tints.upload(&mut app.world_mut().resource_mut::<Assets<ShaderBuffer>>());
         app.add_plugins(MaterialPlugin::<ExtendedMaterial<StandardMaterial, DebrisTint>>::default());
@@ -297,7 +298,7 @@ impl Loose {
 
     fn retire_a_world(&mut self) {
         let flying = |id: u32| self.lying.iter().flat_map(|group| &group.pieces).any(|piece| in_world(piece.body, id));
-        let Some(id) = self.worlds.iter().map(|place| place.id).find(|&id| !flying(id)).or(self.worlds.first().map(|place| place.id)) else { return };
+        let Some(id) = self.worlds.iter().map(|place| place.id).find(|&id| !flying(id)).or_else(|| self.worlds.first().map(|place| place.id)) else { return };
         for group in self.lying.iter_mut().chain(&mut self.sparks) {
             for piece in group.pieces.extract_if(.., |piece| in_world(piece.body, id)) {
                 self.gone.push(piece.entity);

@@ -8,33 +8,36 @@ use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::core_pipeline::tonemapping::tonemapping;
 use bevy::ecs::entity::Entity;
-use bevy::ecs::prelude::{Commands, Component, Local, Query, Res, ResMut, Resource, With};
+use bevy::ecs::prelude::{Commands, Component, Local, Query, Res, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::light::DirectionalLight;
 use bevy::math::{Mat4, Vec2, Vec3, Vec4};
-use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState,
-    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerDescriptor, ShaderStages, ShaderType,
-    SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat, TextureViewId, binding_types,
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, ColorTargetState, ColorWrites, FilterMode, PipelineCache, RenderPipelineDescriptor,
+    Sampler, SamplerDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat, TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
-use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::view::ViewTarget;
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 use bevy::transform::TransformSystems;
 use bevy::transform::components::GlobalTransform;
 
 use crate::world::components::{SceneView, SunShadow};
-use crate::gpu::screen_pass::{PassUniformOffset, PassUniforms, ViewBindGroups, filtered_texture_and_sampler, follow_view_pass, prepare_pass_uniforms};
+use crate::gpu::screen_pass::{
+    PassPipelineId, PassUniformOffset, PassUniforms, ScreenStep, ViewBindGroups, filtered_texture_and_sampler, follow_view_pass, prepare_pass_pipelines, prepare_pass_uniforms,
+    screen_pipeline,
+};
 use p2_host::settings::{
     MODERN_CHROMATIC_ABERRATION, MODERN_GOD_RAYS, MODERN_PHOTO_CONTRAST, MODERN_PHOTO_EXPOSURE, MODERN_PHOTO_WARMTH, MODERN_SATURATION, MODERN_VIGNETTE, NEUTRAL_LEVEL,
     Settings,
 };
 use crate::gpu::shaders::{add_libraries, add_shaders};
 
-const TONE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("tone.wesl");
+const FILE: &str = "tone.wesl";
+const LABEL: &str = "tone";
+const TONE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 
 pub struct TonePlugin;
 
@@ -44,7 +47,7 @@ impl Plugin for TonePlugin {
             return;
         }
         add_libraries(app);
-        add_shaders(app, ["tone.wesl"]);
+        add_shaders(app, [FILE]);
         app.add_plugins(ExtractComponentPlugin::<ToneEffects>::default())
             .add_systems(PostUpdate, follow_effects.after(TransformSystems::Propagate).after(CameraUpdateSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -54,7 +57,7 @@ impl Plugin for TonePlugin {
             .init_gpu_resource::<PassUniforms<ToneEffects>>()
             .init_gpu_resource::<SpecializedRenderPipelines<TonePipeline>>()
             .add_systems(RenderStartup, init_tone_pipeline)
-            .add_systems(Render, prepare_tone_pipelines.in_set(RenderSystems::Prepare))
+            .add_systems(Render, prepare_pass_pipelines::<ToneEffects, TonePipeline>.in_set(RenderSystems::Prepare))
             .add_systems(Render, prepare_pass_uniforms::<ToneEffects>.in_set(RenderSystems::PrepareResources))
             .add_systems(Core3d, draw_tone.in_set(Core3dSystems::PostProcess).after(tonemapping).before(fxaa).before(smaa).before(cas));
     }
@@ -62,7 +65,7 @@ impl Plugin for TonePlugin {
 
 #[derive(Component, ShaderType, Debug, Clone, Copy, PartialEq, ExtractComponent)]
 #[extract_app(RenderApp)]
-#[extract_component_sync_target((Self, TonePipelineId, PassUniformOffset<Self>))]
+#[extract_component_sync_target((Self, PassPipelineId<Self>, PassUniformOffset<Self>))]
 pub struct ToneEffects {
     sun: Vec4,
     tint: Vec4,
@@ -150,16 +153,13 @@ pub struct TonePipeline {
     fullscreen: FullscreenShader,
 }
 
-#[derive(Component)]
-pub struct TonePipelineId(CachedRenderPipelineId);
-
 fn init_tone_pipeline(mut commands: Commands, render_device: Res<RenderDevice>, fullscreen: Res<FullscreenShader>) {
     let (sampled, filtering) = filtered_texture_and_sampler();
     let layout = BindGroupLayoutDescriptor::new(
-        "tone",
+        LABEL,
         &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (sampled, filtering, binding_types::uniform_buffer::<ToneEffects>(true))),
     );
-    let sampler = render_device.create_sampler(&SamplerDescriptor { label: "tone".into(), mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..Default::default() });
+    let sampler = render_device.create_sampler(&SamplerDescriptor { label: LABEL.into(), mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..Default::default() });
     commands.insert_resource(TonePipeline { layout, sampler, fullscreen: fullscreen.clone() });
 }
 
@@ -167,35 +167,12 @@ impl SpecializedRenderPipeline for TonePipeline {
     type Key = TextureFormat;
 
     fn specialize(&self, format: TextureFormat) -> RenderPipelineDescriptor {
-        RenderPipelineDescriptor {
-            label: Some("tone".into()),
-            layout: vec![self.layout.clone()],
-            vertex: self.fullscreen.to_vertex_state(),
-            fragment: Some(FragmentState {
-                shader: TONE_SHADER,
-                targets: vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })],
-                ..Default::default()
-            }),
-            ..Default::default()
-        }
-    }
-}
-
-fn prepare_tone_pipelines(
-    mut commands: Commands,
-    pipeline_cache: Res<PipelineCache>,
-    mut pipelines: ResMut<SpecializedRenderPipelines<TonePipeline>>,
-    pipeline: Res<TonePipeline>,
-    views: Query<(Entity, &ExtractedView), With<ToneEffects>>,
-) {
-    for (entity, view) in &views {
-        let id = pipelines.specialize(&pipeline_cache, &pipeline, view.target_format);
-        commands.entity(entity).insert(TonePipelineId(id));
+        screen_pipeline(LABEL, &self.layout, &self.fullscreen, TONE_SHADER, None, ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })
     }
 }
 
 fn draw_tone(
-    view: ViewQuery<(&ViewTarget, &TonePipelineId, &PassUniformOffset<ToneEffects>)>,
+    view: ViewQuery<(&ViewTarget, &PassPipelineId<ToneEffects>, &PassUniformOffset<ToneEffects>)>,
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<TonePipeline>,
     buffer: Res<PassUniforms<ToneEffects>>,
@@ -212,28 +189,12 @@ fn draw_tone(
     let post = target.post_process_write();
     let bind_group = groups.get_or_make(entity, (post.source.id(), uniforms), || {
         ctx.render_device().create_bind_group(
-            "tone",
+            LABEL,
             &pipeline_cache.get_bind_group_layout(&pipeline.layout),
             &BindGroupEntries::sequential((post.source, &pipeline.sampler, uniform)),
         )
     });
-    let diagnostics = ctx.diagnostic_recorder();
-    let diagnostics = diagnostics.as_deref();
-    let span = diagnostics.time_span(ctx.command_encoder(), "tone");
-    {
-        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
-            label: Some("tone"),
-            color_attachments: &[Some(RenderPassColorAttachment { view: post.destination, depth_slice: None, resolve_target: None, ops: Operations::default() })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_render_pipeline(render_pipeline);
-        pass.set_bind_group(0, bind_group, &[offset.0]);
-        pass.draw(0..3, 0..1);
-    }
-    span.end(ctx.command_encoder());
+    ScreenStep { label: LABEL, pipeline: render_pipeline, bind_group }.draw_into(&mut ctx, post.destination, offset.0);
 }
 
 #[cfg(test)]

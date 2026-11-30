@@ -26,6 +26,7 @@ use crate::gpu::screen_pass::modern_level;
 use crate::world::frame_facts::FrameFacts;
 use crate::world::level_collision::LevelCollision;
 
+const PRINTS_SPAN: &str = "liquids: prints";
 /// Projector bit 31 on BSP, terrain and static meshes (bits 16-18); other bits must match `projector.wesl`.
 const PRINT_TAG: u32 = 1 << 31 | 0x7_0000;
 const PRINT_LEFT: u32 = 0x100;
@@ -385,7 +386,7 @@ fn lay_prints(
     mut commands: Commands,
     mut times: Option<ResMut<FrameTimes>>,
 ) {
-    let _span = times.as_deref_mut().map(|times| times.span("liquids: prints"));
+    let _span = times.as_deref_mut().map(|times| times.span(PRINTS_SPAN));
     let taken = if layer.taken.is_empty() { Vec::new() } else { std::mem::take(&mut layer.taken) };
     let on = modern_level(settings.as_deref(), MODERN_LIQUIDS) > 0 && facts.in_play;
     if !on || collision.as_ref().is_some_and(DetectChanges::is_changed) {
@@ -409,7 +410,7 @@ fn lay_prints(
 }
 
 fn age_prints(settings: Option<Res<Settings>>, facts: Res<FrameFacts>, mut prints: ResMut<Prints>, mut decals: Query<&mut ClusteredDecal>, mut commands: Commands, mut times: Option<ResMut<FrameTimes>>) {
-    let _span = times.as_deref_mut().map(|times| times.span("liquids: prints"));
+    let _span = times.as_deref_mut().map(|times| times.span(PRINTS_SPAN));
     let life = fluid_life(settings.as_deref().map_or(NORMAL_FLUID_DETAIL, Settings::fluid_detail), PRINT_LIFE);
     for ended in prints.age(facts.step(), life) {
         despawn(&mut commands, ended);

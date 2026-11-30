@@ -107,7 +107,7 @@ const PIECE_WORDS: [(&str, Throws); 6] = [
     ("glassshards", Throws::Pieces(PieceKind::Flat)),
     ("plywoodparts", Throws::Pieces(PieceKind::Flat)),
     ("skullchunks", Throws::Pieces(PieceKind::Lump)),
-    ("brainchunks", Throws::Pieces(PieceKind::Lump)),
+    (BRAIN_WORD, Throws::Pieces(PieceKind::Lump)),
     ("chunk", Throws::Droplets),
     ("concrete", Throws::Droplets),
 ];

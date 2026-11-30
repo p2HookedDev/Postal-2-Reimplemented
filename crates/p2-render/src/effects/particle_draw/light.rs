@@ -13,6 +13,7 @@ use crate::world::frame_facts::FrameFacts;
 use crate::lighting::lamps::{Lamp, Placed, lamp_sum};
 use crate::effects::particle_frame::DrawnActor;
 use crate::world::view::ShownScene;
+use crate::gpu::screen_pass::modern_level;
 
 const LAMP_RECHECK_UNITS: f32 = 16.0;
 const LAMP_RECHECK_FRAMES: u8 = 30;
@@ -54,8 +55,8 @@ pub struct ParticleLights<'w, 's> {
 
 impl ParticleLights<'_, '_> {
     pub(crate) fn wanted(&self, settings: Option<&Settings>) -> Option<LitBy> {
-        let level = |name: &str| settings.map_or(0, |settings| settings.modern_level(name));
-        (self.facts.in_play && level(MODERN_PARTICLE_LIGHT) > 0).then(|| if level(MODERN_FIRE_LIGHT) > 0 { LitBy::ScriptLightsToo } else { LitBy::Lamps })
+        (self.facts.in_play && modern_level(settings, MODERN_PARTICLE_LIGHT) > 0)
+            .then(|| if modern_level(settings, MODERN_FIRE_LIGHT) > 0 { LitBy::ScriptLightsToo } else { LitBy::Lamps })
     }
 
     pub(crate) fn follow(&self, light: &mut ActorLight, slot: &DrawnActor, glow: Option<LitBy>) {

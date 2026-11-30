@@ -16,7 +16,7 @@ use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{
     AddressMode, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferId,
     CachedComputePipelineId, CachedRenderPipelineId, ColorTargetState, ColorWrites, ComputePassDescriptor, ComputePipelineDescriptor, Extent3d, FilterMode,
-    FragmentState, PipelineCache, RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerDescriptor, ShaderStages, ShaderType,
+    PipelineCache, RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerDescriptor, ShaderStages, ShaderType,
     SpecializedRenderPipeline, SpecializedRenderPipelines, StorageTextureAccess, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureId,
     TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, TextureViewId, binding_types,
 };
@@ -27,10 +27,15 @@ use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 
-use crate::gpu::screen_pass::{PassUniforms, ViewBindGroups, filtered_texture_and_sampler};
+use crate::gpu::screen_pass::{PassUniforms, ViewBindGroups, filtered_texture_and_sampler, screen_pipeline};
 use crate::gpu::shaders::{add_shaders};
 
-const BLOOM_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("modern_bloom.wesl");
+const FILE: &str = "modern_bloom.wesl";
+const LABEL: &str = "bloom";
+const DOWNSAMPLE_LABEL: &str = "bloom downsample";
+const UPSAMPLE_LABEL: &str = "bloom upsample";
+const COMPOSITE_LABEL: &str = "bloom composite";
+const BLOOM_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 /// Bevy's `Rg11b10Ufloat` cannot be a storage texture.
 const BLOOM_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const MAX_MIP_DIMENSION: u32 = 512;
@@ -53,7 +58,7 @@ impl Plugin for ModernBloomPlugin {
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
-        add_shaders(app, ["modern_bloom.wesl"]);
+        add_shaders(app, [FILE]);
         app.add_plugins(ExtractComponentPlugin::<ModernBloom>::default());
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -130,15 +135,15 @@ fn init_bloom_pipeline(mut commands: Commands, render_device: Res<RenderDevice>,
     let step = || binding_types::uniform_buffer::<BloomStep>(true);
     let written = || binding_types::texture_storage_2d(BLOOM_FORMAT, StorageTextureAccess::WriteOnly);
     let down_layout =
-        BindGroupLayoutDescriptor::new("bloom downsample", &BindGroupLayoutEntries::sequential(ShaderStages::COMPUTE, (sampled, filtering, step(), written())));
+        BindGroupLayoutDescriptor::new(DOWNSAMPLE_LABEL, &BindGroupLayoutEntries::sequential(ShaderStages::COMPUTE, (sampled, filtering, step(), written())));
     let up_layout = BindGroupLayoutDescriptor::new(
-        "bloom upsample",
+        UPSAMPLE_LABEL,
         &BindGroupLayoutEntries::sequential(
             ShaderStages::COMPUTE,
             (sampled, filtering, step(), written(), binding_types::texture_2d(TextureSampleType::Float { filterable: false })),
         ),
     );
-    let composite_layout = BindGroupLayoutDescriptor::new("bloom composite", &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (sampled, filtering, step())));
+    let composite_layout = BindGroupLayoutDescriptor::new(COMPOSITE_LABEL, &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (sampled, filtering, step())));
     let sampler = render_device.create_sampler(&SamplerDescriptor {
         min_filter: FilterMode::Linear,
         mag_filter: FilterMode::Linear,
@@ -163,18 +168,7 @@ impl SpecializedRenderPipeline for BloomPipeline {
     type Key = TextureFormat;
 
     fn specialize(&self, format: TextureFormat) -> RenderPipelineDescriptor {
-        RenderPipelineDescriptor {
-            label: Some("bloom composite".into()),
-            layout: vec![self.composite_layout.clone()],
-            vertex: self.fullscreen.to_vertex_state(),
-            fragment: Some(FragmentState {
-                shader: BLOOM_SHADER,
-                entry_point: Some("composite".into()),
-                targets: vec![Some(ColorTargetState { format, blend: Some(ADD_KEEP_ALPHA), write_mask: ColorWrites::ALL })],
-                ..Default::default()
-            }),
-            ..Default::default()
-        }
+        screen_pipeline(COMPOSITE_LABEL, &self.composite_layout, &self.fullscreen, BLOOM_SHADER, Some("composite"), ColorTargetState { format, blend: Some(ADD_KEEP_ALPHA), write_mask: ColorWrites::ALL })
     }
 }
 
@@ -222,7 +216,7 @@ fn prepare_bloom_views(
         let texture = texture_cache.get(
             &render_device,
             TextureDescriptor {
-                label: Some("bloom"),
+                label: Some(LABEL),
                 size: Extent3d { width: texture_size.x, height: texture_size.y, depth_or_array_layers: 2 },
                 mip_level_count: MIP_COUNT,
                 sample_count: 1,
@@ -276,21 +270,21 @@ fn prepare_bloom_chains(
             .iter()
             .zip(down_views.iter().skip(1))
             .map(|(input, output)| {
-                render_device.create_bind_group("bloom downsample", &down_layout, &BindGroupEntries::sequential((input, &pipeline.sampler, uniform.clone(), output)))
+                render_device.create_bind_group(DOWNSAMPLE_LABEL, &down_layout, &BindGroupEntries::sequential((input, &pipeline.sampler, uniform.clone(), output)))
             })
             .collect();
         let up_layout = pipeline_cache.get_bind_group_layout(&pipeline.up_layout);
         let mut up = Vec::with_capacity(up_views.len());
         for (output, base) in up_views.iter().zip(&down_views).rev() {
             up.push(render_device.create_bind_group(
-                "bloom upsample",
+                UPSAMPLE_LABEL,
                 &up_layout,
                 &BindGroupEntries::sequential((source, &pipeline.sampler, uniform.clone(), output, base)),
             ));
             source = output;
         }
         let composite = render_device.create_bind_group(
-            "bloom composite",
+            COMPOSITE_LABEL,
             &pipeline_cache.get_bind_group_layout(&pipeline.composite_layout),
             &BindGroupEntries::sequential((top, &pipeline.sampler, uniform.clone())),
         );
@@ -331,9 +325,9 @@ fn draw_bloom(
     let ups = chain.up.iter().zip(upper_offsets.into_iter().rev()).zip((0..MIP_COUNT - 1).rev()).map(|((group, offset), mip)| (up, group, offset, mip));
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
-    let span = diagnostics.time_span(ctx.command_encoder(), "bloom");
+    let span = diagnostics.time_span(ctx.command_encoder(), LABEL);
     {
-        let mut pass = ctx.command_encoder().begin_compute_pass(&ComputePassDescriptor { label: Some("bloom"), timestamp_writes: None });
+        let mut pass = ctx.command_encoder().begin_compute_pass(&ComputePassDescriptor { label: Some(LABEL), timestamp_writes: None });
         for (compute, group, offset, mip) in std::iter::once((first, from_scene, frame_offset, 0)).chain(downs).chain(ups) {
             let groups = ((prepared.size >> mip).max(UVec2::ONE) + UVec2::splat(WORKGROUP - 1)) / WORKGROUP;
             pass.set_pipeline(compute);
@@ -343,7 +337,7 @@ fn draw_bloom(
     }
     {
         let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
-            label: Some("bloom composite"),
+            label: Some(COMPOSITE_LABEL),
             color_attachments: &[Some(target.get_unsampled_color_attachment())],
             depth_stencil_attachment: None,
             timestamp_writes: None,

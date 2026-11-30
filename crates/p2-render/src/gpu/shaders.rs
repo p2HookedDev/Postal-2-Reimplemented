@@ -17,7 +17,8 @@ fn beside_exe(folder: &str, in_repo: &str) -> PathBuf {
     beside.filter(|dir| dir.is_dir()).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(in_repo))
 }
 
-static SHADER_DIR: LazyLock<PathBuf> = LazyLock::new(|| beside_exe("assets/shaders", "assets/shaders"));
+const SHADERS_FOLDER: &str = "assets/shaders";
+static SHADER_DIR: LazyLock<PathBuf> = LazyLock::new(|| beside_exe(SHADERS_FOLDER, SHADERS_FOLDER));
 
 pub(crate) const fn shader_handle(name: &str) -> Handle<Shader> {
     let (bytes, mut hash, mut i) = (name.as_bytes(), 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128, 0);
@@ -47,8 +48,10 @@ pub(crate) fn add_shaders<'a>(app: &mut App, names: impl IntoIterator<Item = &'a
     }
 }
 
-const PROJECTOR_SHADER: Handle<Shader> = shader_handle("projector.wesl");
-const SKY_VERTEX_SHADER: Handle<Shader> = shader_handle("sky_vertex.wesl");
+const PROJECTOR_FILE: &str = "projector.wesl";
+const SKY_VERTEX_FILE: &str = "sky_vertex.wesl";
+const PROJECTOR_SHADER: Handle<Shader> = shader_handle(PROJECTOR_FILE);
+const SKY_VERTEX_SHADER: Handle<Shader> = shader_handle(SKY_VERTEX_FILE);
 
 pub(crate) struct ShaderLibraryPlugin;
 
@@ -69,7 +72,9 @@ impl Plugin for ShaderLibraryPlugin {
             "reflections_prepass.wesl",
             "probes.wesl",
             "color.wesl",
-            "projector.wesl",
+            "noise.wesl",
+            "room_glint.wesl",
+            PROJECTOR_FILE,
             "tone_curve.wesl",
             "screen_pass.wesl",
             "surface.wesl",
@@ -78,7 +83,7 @@ impl Plugin for ShaderLibraryPlugin {
             "depth_surface.wesl",
             "sun_levels.wesl",
             "sky_view.wesl",
-            "sky_vertex.wesl",
+            SKY_VERTEX_FILE,
             "mesh_vertex.wesl",
             "glow_vertex.wesl",
             "glow.wesl",

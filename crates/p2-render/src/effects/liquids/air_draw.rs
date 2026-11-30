@@ -43,17 +43,18 @@ use crate::effects::particle_draw::light::{ActorLight, ParticleLights};
 use crate::effects::particle_draw::sprites::{grid_capacity, sprite_grid, upload_records};
 use crate::effects::particle_draw::{ParticleDrawSystems, draw_particles};
 use crate::effects::particle_frame::{DrawnActor, DrawnParticles, Liquid, LiquidRole, Pour};
+use crate::effects::particle_material::PARTICLE_LEVELS;
 use crate::gpu::screen_pass::modern_level;
 use crate::gpu::shaders::{add_libraries, add_shaders};
 use crate::shadows::sun_levels::SunLevelAtlas;
 
-const RIBBON_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("liquid_ribbon.wesl");
-const DROPS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("liquid_drops.wesl");
+const RIBBON_FILE: &str = "liquid_ribbon.wesl";
+const DROPS_FILE: &str = "liquid_drops.wesl";
+const RIBBON_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(RIBBON_FILE);
+const DROPS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(DROPS_FILE);
 const AIR_DROPS: Handle<ShaderBuffer> = uuid_handle!("e5a1c3d7-2b94-4f60-8d1e-7c3f95a0b2e8");
 /// Must match `DropRecord` in `liquid_drops.wesl`; the first record is a header with the count as a float in word 3.
 pub(super) const DROP_WORDS: usize = 16;
-/// `sun_levels.wesl` reads the material's bindings 5 and 6.
-const PARTICLE_LEVELS: &str = "P2_PARTICLE_LEVELS";
 // A sheet's record carries its axis in its speed, so the speed it records never reaches zero.
 const SHEET_LEAST_SPEED: f32 = 1e-3;
 const SHUTTER: f32 = 1.0 / 60.0;
@@ -81,13 +82,7 @@ impl Plugin for AirLiquidsPlugin {
             return;
         }
         add_libraries(app);
-        add_shaders(
-            app,
-            [
-                "liquid_ribbon.wesl",
-                "liquid_drops.wesl",
-            ],
-        );
+        add_shaders(app, [RIBBON_FILE, DROPS_FILE]);
         let drops = ShaderBuffer::new(vec![[0u32; DROP_WORDS]], RenderAssetUsages::default());
         if let Err(error) = app.world_mut().resource_mut::<Assets<ShaderBuffer>>().insert(AIR_DROPS.id(), drops) {
             bevy::log::error!("liquid drop buffer: {error}");

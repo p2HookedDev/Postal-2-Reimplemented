@@ -10,9 +10,9 @@ use bevy::math::{Vec3, Vec4};
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::extract_component::ExtractComponent;
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer, BufferId,
-    BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, FragmentState, PipelineCache, RenderPipelineDescriptor,
-    ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat, TextureId, TextureSampleType, TextureViewId, binding_types,
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferId, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState,
+    ColorWrites, PipelineCache, RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat, TextureId,
+    TextureSampleType, TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::texture::{CachedTexture, TextureCache};
@@ -30,22 +30,21 @@ use crate::gpu::stage_encoder::{AfterOpaque, StageEncoder};
 use crate::world::frame_facts::FrameFacts;
 use crate::effects::particle_draw::ParticleDraws;
 use crate::effects::particle_frame::DrawnParticles;
+use crate::effects::gpu_particles::OVER;
 use crate::gpu::screen_pass::{
-    HalfThenFull, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, half_texture, half_viewport, modern_level, shader_bytes,
+    HalfThenFull, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, half_texture, half_viewport, modern_level, screen_pipeline, shader_bytes,
     tag_pass_views,
 };
 use crate::gpu::shaders::{add_libraries, add_shaders};
 
-const FIRE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("fire_volume.wesl");
+const FILE: &str = "fire_volume.wesl";
+const LABEL: &str = "fire volume";
+const MARCH_LABEL: &str = "fire volume march";
+const FIRE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 const MARCHED_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// Matches `MAX_VOLUMES` in `fire_volume.wesl`.
 const MAX_VOLUMES: usize = 8;
 const REACH: f32 = 2048.0;
-
-const OVER: BlendState = BlendState {
-    color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add },
-    alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
-};
 
 pub struct FireVolumePlugin;
 
@@ -59,7 +58,7 @@ impl Plugin for FireVolumePlugin {
             return;
         }
         add_libraries(app);
-        add_shaders(app, ["fire_volume.wesl"]);
+        add_shaders(app, [FILE]);
         add_view_pass::<FireVolumes>(app);
         app.init_resource::<VolumeFires>().add_systems(PostUpdate, follow_fires.after(tag_pass_views).in_set(FireVolumeSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -181,7 +180,7 @@ pub struct FireView {
 
 fn init_fire_pipeline(mut commands: Commands, fullscreen: Res<FullscreenShader>) {
     let layout = BindGroupLayoutDescriptor::new(
-        "fire volume",
+        LABEL,
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
             (
@@ -203,18 +202,7 @@ impl SpecializedRenderPipeline for FirePipeline {
             None => ("march", MARCHED_FORMAT, None),
             Some(format) => ("composite", format, Some(OVER)),
         };
-        RenderPipelineDescriptor {
-            label: Some("fire volume".into()),
-            layout: vec![self.layout.clone()],
-            vertex: self.fullscreen.to_vertex_state(),
-            fragment: Some(FragmentState {
-                shader: FIRE_SHADER,
-                entry_point: Some(entry.into()),
-                targets: vec![Some(ColorTargetState { format, blend, write_mask: ColorWrites::ALL })],
-                ..Default::default()
-            }),
-            ..Default::default()
-        }
+        screen_pipeline(LABEL, &self.layout, &self.fullscreen, FIRE_SHADER, Some(entry), ColorTargetState { format, blend, write_mask: ColorWrites::ALL })
     }
 }
 
@@ -238,7 +226,7 @@ fn prepare_fire_views(
         let Some(size) = half_viewport(view) else {
             continue;
         };
-        let marched = half_texture(&mut texture_cache, &render_device, "fire volume", MARCHED_FORMAT, size);
+        let marched = half_texture(&mut texture_cache, &render_device, LABEL, MARCHED_FORMAT, size);
         let bytes = shader_bytes(&fires_of(fires));
         let fires = match prepared {
             Some(prepared) => {
@@ -285,18 +273,18 @@ fn fire_volume(
     let device = ctx.render_device();
     let scene = target.main_texture_view();
     let from_scene = scene_groups.get_or_make(entity, (scene.id(), depth_texture, uniforms, prepared.fires.id()), || {
-        device.create_bind_group("fire volume march", &layout, &BindGroupEntries::sequential((scene, depth, uniform.clone(), prepared.fires.as_entire_binding())))
+        device.create_bind_group(MARCH_LABEL, &layout, &BindGroupEntries::sequential((scene, depth, uniform.clone(), prepared.fires.as_entire_binding())))
     });
     let marched = &prepared.marched.default_view;
     let from_marched = marched_groups.get_or_make(entity, (marched.id(), depth_texture, uniforms, prepared.fires.id()), || {
-        device.create_bind_group("fire volume", &layout, &BindGroupEntries::sequential((marched, depth, uniform, prepared.fires.as_entire_binding())))
+        device.create_bind_group(LABEL, &layout, &BindGroupEntries::sequential((marched, depth, uniform, prepared.fires.as_entire_binding())))
     });
     HalfThenFull {
         span: "fire_volume",
         half: marched,
-        march: ScreenStep { label: "fire volume march", pipeline: march, bind_group: from_scene },
+        march: ScreenStep { label: MARCH_LABEL, pipeline: march, bind_group: from_scene },
         march_blend_constant: None,
-        composite: ScreenStep { label: "fire volume", pipeline: composite, bind_group: from_marched },
+        composite: ScreenStep { label: LABEL, pipeline: composite, bind_group: from_marched },
         offset: offset.offset,
     }
     .draw(&ctx, stage.encoder(ctx.render_device()), target, camera);

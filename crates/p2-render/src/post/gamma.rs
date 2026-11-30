@@ -15,15 +15,14 @@ use bevy::math::Vec4;
 use bevy::shape::Rectangle;
 use bevy::mesh::{Mesh, Mesh2d};
 use bevy::reflect::TypePath;
-use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{
-    AsBindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FragmentState,
-    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline,
-    SpecializedRenderPipelines, TextureFormat, TextureSampleType, TextureUsages, TextureViewId, binding_types,
+    AsBindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, ColorTargetState, ColorWrites, Extent3d, PipelineCache,
+    RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat, TextureSampleType, TextureUsages,
+    TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, ViewQuery};
-use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::view::ViewTarget;
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderRef};
 use bevy::sprite_render::{Material2d, Material2dPlugin, MeshMaterial2d};
@@ -34,10 +33,14 @@ use p2_host::settings::{BRIGHTNESS, CONTRAST, GAMMA, Settings};
 use crate::world::components::CanvasLayer;
 use crate::post::tone::TonePlugin;
 use crate::world::view::HudCamera;
-use crate::gpu::screen_pass::{PassUniformOffset, PassUniforms, ViewBindGroups, follow_view_pass, prepare_pass_uniforms};
+use crate::gpu::screen_pass::{
+    PassPipelineId, PassUniformOffset, PassUniforms, ScreenStep, ViewBindGroups, follow_view_pass, prepare_pass_pipelines, prepare_pass_uniforms, screen_pipeline,
+};
 use crate::gpu::shaders::{add_shaders};
 
-const GAMMA_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("gamma.wgsl");
+const FILE: &str = "gamma.wgsl";
+const LABEL: &str = "hud_ramp";
+const GAMMA_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 const GAMMA_LAYER: usize = 3;
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -52,7 +55,7 @@ impl Plugin for GammaPlugin {
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
-        add_shaders(app, ["gamma.wgsl"]);
+        add_shaders(app, [FILE]);
         app.add_plugins((
             Material2dPlugin::<GammaMaterial>::default(),
             TonePlugin,
@@ -67,7 +70,7 @@ impl Plugin for GammaPlugin {
             .init_gpu_resource::<PassUniforms<HudRamp>>()
             .init_gpu_resource::<SpecializedRenderPipelines<HudRampPipeline>>()
             .add_systems(RenderStartup, init_hud_ramp_pipeline)
-            .add_systems(Render, prepare_hud_ramp_pipelines.in_set(RenderSystems::Prepare))
+            .add_systems(Render, prepare_pass_pipelines::<HudRamp, HudRampPipeline>.in_set(RenderSystems::Prepare))
             .add_systems(Render, prepare_pass_uniforms::<HudRamp>.in_set(RenderSystems::PrepareResources))
             .add_systems(Core3d, draw_hud_ramp.after(egui_pass).before(upscaling));
     }
@@ -76,7 +79,7 @@ impl Plugin for GammaPlugin {
 
 #[derive(Component, ShaderType, Debug, Clone, Copy, PartialEq, ExtractComponent)]
 #[extract_app(RenderApp)]
-#[extract_component_sync_target((Self, HudRampPipelineId, PassUniformOffset<Self>))]
+#[extract_component_sync_target((Self, PassPipelineId<Self>, PassUniformOffset<Self>))]
 struct HudRamp {
     ramp: Vec4,
 }
@@ -87,12 +90,9 @@ struct HudRampPipeline {
     fullscreen: FullscreenShader,
 }
 
-#[derive(Component)]
-struct HudRampPipelineId(CachedRenderPipelineId);
-
 fn init_hud_ramp_pipeline(mut commands: Commands, fullscreen: Res<FullscreenShader>) {
     let layout = BindGroupLayoutDescriptor::new(
-        "hud_ramp",
+        LABEL,
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
             (binding_types::texture_2d(TextureSampleType::Float { filterable: false }), binding_types::uniform_buffer::<HudRamp>(true)),
@@ -105,36 +105,12 @@ impl SpecializedRenderPipeline for HudRampPipeline {
     type Key = TextureFormat;
 
     fn specialize(&self, format: TextureFormat) -> RenderPipelineDescriptor {
-        RenderPipelineDescriptor {
-            label: Some("hud_ramp".into()),
-            layout: vec![self.layout.clone()],
-            vertex: self.fullscreen.to_vertex_state(),
-            fragment: Some(FragmentState {
-                shader: GAMMA_SHADER,
-                entry_point: Some("hud_fragment".into()),
-                targets: vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })],
-                ..Default::default()
-            }),
-            ..Default::default()
-        }
-    }
-}
-
-fn prepare_hud_ramp_pipelines(
-    mut commands: Commands,
-    pipeline_cache: Res<PipelineCache>,
-    mut pipelines: ResMut<SpecializedRenderPipelines<HudRampPipeline>>,
-    pipeline: Res<HudRampPipeline>,
-    views: Query<(Entity, &ExtractedView), With<HudRamp>>,
-) {
-    for (entity, view) in &views {
-        let id = pipelines.specialize(&pipeline_cache, &pipeline, view.target_format);
-        commands.entity(entity).insert(HudRampPipelineId(id));
+        screen_pipeline(LABEL, &self.layout, &self.fullscreen, GAMMA_SHADER, Some("hud_fragment"), ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })
     }
 }
 
 fn draw_hud_ramp(
-    view: ViewQuery<(&ViewTarget, &HudRampPipelineId, &PassUniformOffset<HudRamp>)>,
+    view: ViewQuery<(&ViewTarget, &PassPipelineId<HudRamp>, &PassUniformOffset<HudRamp>)>,
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<HudRampPipeline>,
     buffer: Res<PassUniforms<HudRamp>>,
@@ -150,25 +126,9 @@ fn draw_hud_ramp(
     };
     let post = target.post_process_write();
     let bind_group = groups.get_or_make(entity, (post.source.id(), uniforms), || {
-        ctx.render_device().create_bind_group("hud_ramp", &pipeline_cache.get_bind_group_layout(&pipeline.layout), &BindGroupEntries::sequential((post.source, uniform)))
+        ctx.render_device().create_bind_group(LABEL, &pipeline_cache.get_bind_group_layout(&pipeline.layout), &BindGroupEntries::sequential((post.source, uniform)))
     });
-    let diagnostics = ctx.diagnostic_recorder();
-    let diagnostics = diagnostics.as_deref();
-    let span = diagnostics.time_span(ctx.command_encoder(), "hud_ramp");
-    {
-        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
-            label: Some("hud_ramp"),
-            color_attachments: &[Some(RenderPassColorAttachment { view: post.destination, depth_slice: None, resolve_target: None, ops: Operations::default() })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_render_pipeline(render_pipeline);
-        pass.set_bind_group(0, bind_group, &[offset.0]);
-        pass.draw(0..3, 0..1);
-    }
-    span.end(ctx.command_encoder());
+    ScreenStep { label: LABEL, pipeline: render_pipeline, bind_group }.draw_into(&mut ctx, post.destination, offset.0);
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]

@@ -12,14 +12,12 @@ use bevy::image::ToExtents;
 use bevy::math::{Mat4, URect, UVec2, Vec4};
 use bevy::pbr::{ScreenSpaceTransmission, ScreenSpaceTransmissionQuality, ViewTransmissionTexture};
 use bevy::render::camera::ExtractedCamera;
-use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::ExtractComponent;
 use bevy::render::render_phase::ViewSortedRenderPhases;
 use bevy::render::render_resource::{
     AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, CachedPipelineState, CachedRenderPipelineId, ColorTargetState, ColorWrites,
-    FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType,
-    SamplerDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureDescriptor, TextureDimension, TextureFormat, TextureId,
-    TextureSampleType, TextureUsages, TextureViewId, binding_types,
+    FilterMode, PipelineCache, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline,
+    SpecializedRenderPipelines, TextureDescriptor, TextureDimension, TextureFormat, TextureId, TextureSampleType, TextureUsages, TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::TextureCache;
@@ -32,13 +30,19 @@ use bevy::transform::components::GlobalTransform;
 use crate::world::components::SceneView;
 use p2_host::settings::{MODERN_REFLECTION_STRENGTH, MODERN_REFLECTIONS, Settings};
 use crate::effects::particle_frame::DrawnParticles;
-use crate::gpu::screen_pass::{PassUniformOffset, PassUniforms, PassView, ViewBindGroups, add_view_pass, follow_view_pass, modern_level, prepare_pass_uniforms, tag_pass_views};
+use crate::gpu::screen_pass::{
+    PassPipelineId, PassUniformOffset, PassUniforms, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, modern_level, prepare_pass_pipelines,
+    prepare_pass_uniforms, screen_pipeline, tag_pass_views,
+};
 use crate::gpu::shaders::{GLASS_MIRROR, add_libraries, add_shaders};
 use crate::gpu::stage_encoder::{AfterOpaque, StageEncoder, submit_stage};
 use crate::MainPassExtraSystems;
 use crate::world::view::ShownScene;
 
-const REFLECTIONS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("reflections.wesl");
+const REFLECTIONS_FILE: &str = "reflections.wesl";
+const LABEL: &str = "reflections";
+const MIRROR_COPY_LABEL: &str = "glass_mirror_copy";
+const REFLECTIONS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(REFLECTIONS_FILE);
 pub(crate) const CLASS_PREPASS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("reflections_prepass.wesl");
 const WHOLE_MARCH_LEVEL: u8 = 2;
 const EVERY_PIXEL_LEVEL: u8 = 3;
@@ -56,7 +60,7 @@ impl Plugin for ReflectionsPlugin {
         }
         crate::gpu::stage_encoder::build(app);
         add_libraries(app);
-        add_shaders(app, ["reflections.wesl"]);
+        add_shaders(app, [REFLECTIONS_FILE]);
         add_view_pass::<Reflections>(app);
         app.add_systems(PostUpdate, follow_reflection_settings.after(TransformSystems::Propagate).after(CameraUpdateSystems).after(tag_pass_views));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -66,7 +70,7 @@ impl Plugin for ReflectionsPlugin {
             .init_gpu_resource::<PassUniforms<Reflections>>()
             .init_gpu_resource::<SpecializedRenderPipelines<ReflectionsPipeline>>()
             .add_systems(RenderStartup, init_reflections_pipeline)
-            .add_systems(Render, prepare_reflections_pipelines.in_set(RenderSystems::Prepare))
+            .add_systems(Render, prepare_pass_pipelines::<Reflections, ReflectionsPipeline>.in_set(RenderSystems::Prepare))
             .add_systems(Render, (prepare_pass_uniforms::<Reflections>, prepare_glass_copy).in_set(RenderSystems::PrepareResources))
             .add_systems(
                 Core3d,
@@ -105,7 +109,7 @@ pub fn write_class_in_prepass(descriptor: &mut RenderPipelineDescriptor, held: L
 
 #[derive(Component, ShaderType, Debug, Clone, Copy, PartialEq, ExtractComponent)]
 #[extract_app(RenderApp)]
-#[extract_component_sync_target((Self, ReflectionsPipelineId, PassUniformOffset<Self>))]
+#[extract_component_sync_target((Self, PassPipelineId<Self>, PassUniformOffset<Self>))]
 pub struct Reflections {
     clip_from_view: Mat4,
     view_from_clip: Mat4,
@@ -192,7 +196,7 @@ fn prepare_glass_copy(
         let copy = textures.get(
             &render_device,
             TextureDescriptor {
-                label: Some("glass_mirror_copy"),
+                label: Some(MIRROR_COPY_LABEL),
                 size: size.to_extents(),
                 mip_level_count: 1,
                 sample_count: 1,
@@ -204,7 +208,7 @@ fn prepare_glass_copy(
         );
         let sampler = sampler
             .get_or_insert_with(|| {
-                render_device.create_sampler(&SamplerDescriptor { label: "glass_mirror_copy".into(), mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..Default::default() })
+                render_device.create_sampler(&SamplerDescriptor { label: MIRROR_COPY_LABEL.into(), mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..Default::default() })
             })
             .clone();
         commands.entity(entity).insert(ViewTransmissionTexture { texture: copy.texture, view: copy.default_view, sampler });
@@ -235,12 +239,9 @@ pub struct ReflectionsPipeline {
     fullscreen: FullscreenShader,
 }
 
-#[derive(Component)]
-pub struct ReflectionsPipelineId(CachedRenderPipelineId);
-
 fn init_reflections_pipeline(mut commands: Commands, render_device: Res<RenderDevice>, fullscreen: Res<FullscreenShader>) {
     let layout = BindGroupLayoutDescriptor::new(
-        "reflections",
+        LABEL,
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
             (
@@ -253,7 +254,7 @@ fn init_reflections_pipeline(mut commands: Commands, render_device: Res<RenderDe
         ),
     );
     let sampler = render_device.create_sampler(&SamplerDescriptor {
-        label: "reflections".into(),
+        label: LABEL.into(),
         address_mode_u: AddressMode::ClampToEdge,
         address_mode_v: AddressMode::ClampToEdge,
         mag_filter: FilterMode::Linear,
@@ -267,35 +268,12 @@ impl SpecializedRenderPipeline for ReflectionsPipeline {
     type Key = TextureFormat;
 
     fn specialize(&self, format: TextureFormat) -> RenderPipelineDescriptor {
-        RenderPipelineDescriptor {
-            label: Some("reflections".into()),
-            layout: vec![self.layout.clone()],
-            vertex: self.fullscreen.to_vertex_state(),
-            fragment: Some(FragmentState {
-                shader: REFLECTIONS_SHADER,
-                targets: vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })],
-                ..Default::default()
-            }),
-            ..Default::default()
-        }
-    }
-}
-
-fn prepare_reflections_pipelines(
-    mut commands: Commands,
-    pipeline_cache: Res<PipelineCache>,
-    mut pipelines: ResMut<SpecializedRenderPipelines<ReflectionsPipeline>>,
-    pipeline: Res<ReflectionsPipeline>,
-    views: Query<(Entity, &ExtractedView), With<Reflections>>,
-) {
-    for (entity, view) in &views {
-        let id = pipelines.specialize(&pipeline_cache, &pipeline, view.target_format);
-        commands.entity(entity).insert(ReflectionsPipelineId(id));
+        screen_pipeline(LABEL, &self.layout, &self.fullscreen, REFLECTIONS_SHADER, None, ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })
     }
 }
 
 fn reflect(
-    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &ReflectionsPipelineId, &PassUniformOffset<Reflections>)>,
+    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &PassPipelineId<Reflections>, &PassUniformOffset<Reflections>)>,
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<ReflectionsPipeline>,
     buffer: Res<PassUniforms<Reflections>>,
@@ -317,33 +295,18 @@ fn reflect(
     let post = target.post_process_write();
     let bind_group = groups.get_or_make(entity, (post.source.id(), depth_texture, normals.id(), uniforms), || {
         ctx.render_device().create_bind_group(
-            "reflections",
+            LABEL,
             &pipeline_cache.get_bind_group_layout(&pipeline.layout),
             &BindGroupEntries::sequential((post.source, &pipeline.sampler, depth, normals, uniform)),
         )
     });
-    let diagnostics = ctx.diagnostic_recorder();
-    let diagnostics = diagnostics.as_deref();
-    let span = diagnostics.time_span(ctx.command_encoder(), "reflections");
-    {
-        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
-            label: Some("reflections"),
-            color_attachments: &[Some(RenderPassColorAttachment { view: post.destination, depth_slice: None, resolve_target: None, ops: Operations::default() })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_render_pipeline(render_pipeline);
-        pass.set_bind_group(0, bind_group, &[offset.0]);
-        pass.draw(0..3, 0..1);
-    }
-    span.end(ctx.command_encoder());
+    ScreenStep { label: LABEL, pipeline: render_pipeline, bind_group }.draw_into(&mut ctx, post.destination, offset.0);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::render::render_resource::FragmentState;
 
     #[test]
     fn the_pass_reads_the_pool_records_and_the_default_surface_as_the_lit_shaders_write_them() {

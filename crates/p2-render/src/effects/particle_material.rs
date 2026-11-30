@@ -25,7 +25,8 @@ use crate::gpu::shaders::{add_libraries, add_shaders};
 use crate::lighting::lamps::material_added;
 use crate::shadows::sun_levels::SunLevelAtlas;
 
-const PARTICLE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("particle.wesl");
+const FILE: &str = "particle.wesl";
+const PARTICLE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 
 /// Per emitter a header holding its sprite count, then one `sprite_record` each; the header's index is its `MeshTag`.
 pub(crate) const PARTICLE_SPRITES: Handle<ShaderBuffer> = uuid_handle!("3b8e5f1a-74c2-4d09-b6e1-9a0c2f7d4e53");
@@ -34,7 +35,8 @@ pub(crate) const CORONA_COLORS: Handle<ShaderBuffer> = uuid_handle!("9d41c7e2-5b
 
 pub(crate) const RECORD_WORDS: usize = 20;
 
-const PARTICLE_LEVELS: &str = "P2_PARTICLE_LEVELS";
+/// `sun_levels.wesl` reads the material's bindings 5 and 6.
+pub(crate) const PARTICLE_LEVELS: &str = "P2_PARTICLE_LEVELS";
 
 pub struct ParticlePlugin;
 
@@ -45,7 +47,7 @@ impl Plugin for ParticlePlugin {
             return;
         }
         add_libraries(app);
-        add_shaders(app, ["particle.wesl"]);
+        add_shaders(app, [FILE]);
         let sprites = ShaderBuffer::new(vec![[0u32; RECORD_WORDS]], RenderAssetUsages::default());
         if let Err(error) = app.world_mut().resource_mut::<Assets<ShaderBuffer>>().insert(PARTICLE_SPRITES.id(), sprites) {
             bevy::log::error!("particle sprite buffer: {error}");

@@ -9,6 +9,7 @@ import bevy_pbr::render::{
 import bevy_pbr::decal::clustered::get_view_z;
 import package::p2_render::color::{BLOOD_BODY, BLOOD_SIGMA, blood_body, to_display, to_linear};
 import package::p2_render::lamp_shadow::{BOOK_WIDTH, Book, DECAL_BINS_FROM_END, book_of, book_texel};
+import package::p2_render::noise::{pcg, shape_noise};
 
 @if(HALF_FLOATS) enable f16;
 @if(HALF_FLOATS) alias half = f16;
@@ -870,31 +871,6 @@ fn flow_ripple(world: vec3<f32>, way: vec3<f32>, speed: f32, across: vec3<f32>, 
 fn over_pool(pool: Pool, top: Pool) -> Pool {
     let over = top.wet / (top.wet + pool.wet);
     return Pool(pool.through * top.through, mix(pool.color + pool.through * top.color, top.color + top.through * pool.color, over), 1.0 - (1.0 - pool.wet) * (1.0 - top.wet), normalize(mix(pool.normal, top.normal, over)), mix(pool.roughness, top.roughness, over), mix(pool.sheen, top.sheen, over), mix(pool.tint, top.tint, over), max(pool.glow, top.glow), max(pool.soak, top.soak), pool.grain);
-}
-
-// Copies of `liquid_layer.wesl`'s, so a run shows exactly where the layer's lip lets liquid spill.
-fn pcg(v: u32) -> u32 {
-    let s = v * 747796405u + 2891336453u;
-    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
-    return (w >> 22u) ^ w;
-}
-
-fn unit_of(h: u32) -> f32 {
-    return f32(h >> 8u) / 16777216.0;
-}
-
-fn lattice_of(c: vec2<i32>) -> f32 {
-    return unit_of(pcg(bitcast<u32>(c.x) ^ pcg(bitcast<u32>(c.y))));
-}
-
-fn shape_noise(p: vec2<f32>) -> f32 {
-    let cell = floor(p);
-    let c = vec2<i32>(cell);
-    let f = p - cell;
-    let t = f * f * (3.0 - 2.0 * f);
-    let low = mix(lattice_of(c), lattice_of(c + vec2(1, 0)), t.x);
-    let high = mix(lattice_of(c + vec2(0, 1)), lattice_of(c + vec2(1, 1)), t.x);
-    return mix(low, high, t.y);
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)

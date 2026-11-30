@@ -43,11 +43,18 @@ use crate::effects::liquids::LiquidSpray;
 use crate::effects::particle_draw::{ParticleDrawSystems, ParticleDraws, draw_particles};
 use crate::shadows::sun_levels::SunLevelAtlas;
 use crate::effects::particle_frame::{Blast, DrawnParticles, push_from_person_hits};
+use crate::effects::particle_material::PARTICLE_LEVELS;
 use crate::effects::particle_throw::{Gore, LONGEST_DROPLET_LIFE, Spawner};
 use crate::gpu::screen_pass::{PassView, ViewBindGroups, add_view_pass, follow_view_pass, modern_level, shader_bytes, tag_pass_views};
 use crate::gpu::shaders::{add_libraries, add_shaders};
 
-const DROPLET_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("gpu_particles.wesl");
+const FILE: &str = "gpu_particles.wesl";
+const LABEL: &str = "gpu particles";
+const STEP_LABEL: &str = "gpu particles step";
+const SUN_LABEL: &str = "gpu particles sun";
+const SUN_LEVELS_LABEL: &str = "gpu particles sun levels";
+const NONE_LABEL: &str = "gpu particles none";
+const DROPLET_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 /// Constants here mirror `gpu_particles.wesl`.
 pub(crate) const TEXTURE_SLOTS: usize = 8;
 const DROPLET_BYTES: u64 = Droplet::SHADER_SIZE.get();
@@ -58,7 +65,6 @@ const WORKGROUP: u32 = 64;
 const PUFF_SUN: f32 = 0.5;
 const LIGHT_LIMIT: f32 = 2.0;
 pub(crate) const UNLIT: Vec4 = Vec4::new(1.0, 1.0, 1.0, 0.0);
-const PARTICLE_LEVELS: &str = "P2_PARTICLE_LEVELS";
 pub(crate) const STREAK: f32 = 1.0;
 pub(crate) const MIST: f32 = 2.0;
 pub(crate) const UNPUSHED: f32 = 1.0;
@@ -82,7 +88,7 @@ impl Plugin for GpuParticlesPlugin {
             return;
         }
         add_libraries(app);
-        add_shaders(app, ["gpu_particles.wesl"]);
+        add_shaders(app, [FILE]);
         add_view_pass::<GpuDroplets>(app);
         app.add_message::<LiquidSpray>();
         app.init_resource::<Spawner>().init_resource::<PieceBirths>().add_systems(
@@ -298,7 +304,7 @@ impl Lives {
 
 fn init_droplet_pipeline(mut commands: Commands, device: Res<RenderDevice>) {
     let sun_layout = BindGroupLayoutDescriptor::new(
-        "gpu particles sun",
+        SUN_LABEL,
         &BindGroupLayoutEntries::with_indices(
             ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
             (
@@ -311,7 +317,7 @@ fn init_droplet_pipeline(mut commands: Commands, device: Res<RenderDevice>) {
         ),
     );
     let simulate_layout = BindGroupLayoutDescriptor::new(
-        "gpu particles step",
+        STEP_LABEL,
         &BindGroupLayoutEntries::with_indices(
             ShaderStages::COMPUTE,
             (
@@ -321,16 +327,16 @@ fn init_droplet_pipeline(mut commands: Commands, device: Res<RenderDevice>) {
             ),
         ),
     );
-    let none_layout = BindGroupLayoutDescriptor::new("gpu particles none", &[]);
+    let none_layout = BindGroupLayoutDescriptor::new(NONE_LABEL, &[]);
     let levels_layout = BindGroupLayoutDescriptor::new(
-        "gpu particles sun levels",
+        SUN_LEVELS_LABEL,
         &BindGroupLayoutEntries::with_indices(
             ShaderStages::FRAGMENT,
             ((5, binding_types::texture_2d(TextureSampleType::Float { filterable: true })), (6, binding_types::sampler(SamplerBindingType::Filtering))),
         ),
     );
     let draw_layout = BindGroupLayoutDescriptor::new(
-        "gpu particles",
+        LABEL,
         &BindGroupLayoutEntries::with_indices(
             ShaderStages::VERTEX_FRAGMENT,
             (
@@ -349,7 +355,7 @@ fn init_droplet_pipeline(mut commands: Commands, device: Res<RenderDevice>) {
         ),
     );
     let sampler = device.create_sampler(&SamplerDescriptor {
-        label: "gpu particles".into(),
+        label: LABEL.into(),
         address_mode_u: AddressMode::ClampToEdge,
         address_mode_v: AddressMode::ClampToEdge,
         mag_filter: FilterMode::Linear,
@@ -365,7 +371,7 @@ impl SpecializedRenderPipeline for DropletPipeline {
     fn specialize(&self, (format, filter): Self::Key) -> RenderPipelineDescriptor {
         let shader_defs = vec![PARTICLE_LEVELS.into(), filter.into()];
         RenderPipelineDescriptor {
-            label: Some("gpu particles".into()),
+            label: Some(LABEL.into()),
             layout: vec![self.sun_layout.clone(), self.draw_layout.clone(), self.none_layout.clone(), self.levels_layout.clone()],
             vertex: VertexState { shader: DROPLET_SHADER, entry_point: Some("vertex".into()), shader_defs: shader_defs.clone(), ..Default::default() },
             fragment: Some(FragmentState {
@@ -392,7 +398,7 @@ fn prepare_pools(
     for (entity, view, droplets, pool, filter) in &mut views {
         if pipeline.simulate.is_none() {
             pipeline.simulate = Some(cache.queue_compute_pipeline(ComputePipelineDescriptor {
-                label: Some("gpu particles step".into()),
+                label: Some(STEP_LABEL.into()),
                 layout: vec![pipeline.sun_layout.clone(), pipeline.simulate_layout.clone()],
                 shader: DROPLET_SHADER,
                 shader_defs: vec![PARTICLE_LEVELS.into()],
@@ -403,7 +409,7 @@ fn prepare_pools(
         let draw = pipelines.specialize(&cache, &pipeline, (view.target_format, filter_def(filter)));
         let Some(mut pool) = pool.filter(|pool| pool.size == droplets.pool && pool.map == droplets.map) else {
             let buffer = device.create_buffer(&BufferDescriptor {
-                label: Some("gpu particles"),
+                label: Some(LABEL),
                 size: u64::from(droplets.pool) * DROPLET_BYTES,
                 usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
@@ -469,29 +475,29 @@ fn gpu_particles(
     let DropletGroups { sun, stepped, shown, none, levels } = &mut *groups;
     let sun = sun.get_or_make(entity, (cascades.id(), [uniforms, lights_buffer, globals_buffer]), || {
         device.create_bind_group(
-            "gpu particles sun",
+            SUN_LABEL,
             &cache.get_bind_group_layout(&pipeline.sun_layout),
             &BindGroupEntries::with_indices(((0, uniform), (1, lights), (5, cascades), (6, &shadow_samplers.directional_light_comparison_sampler), (11, globals_binding))),
         )
     });
     let stepped = stepped.get_or_make(entity, (pool.buffer.id(), depth_texture, pool.frame.id()), || {
         device.create_bind_group(
-            "gpu particles step",
+            STEP_LABEL,
             &cache.get_bind_group_layout(&pipeline.simulate_layout),
             &BindGroupEntries::with_indices(((0, pool.buffer.as_entire_binding()), (1, depth), (3, pool.frame.as_entire_binding()))),
         )
     });
-    let none = none.get_or_make(entity, (), || device.create_bind_group("gpu particles none", &cache.get_bind_group_layout(&pipeline.none_layout), &[]));
+    let none = none.get_or_make(entity, (), || device.create_bind_group(NONE_LABEL, &cache.get_bind_group_layout(&pipeline.none_layout), &[]));
     let levels = levels.get_or_make(entity, atlas.texture_view.id(), || {
         device.create_bind_group(
-            "gpu particles sun levels",
+            SUN_LEVELS_LABEL,
             &cache.get_bind_group_layout(&pipeline.levels_layout),
             &BindGroupEntries::with_indices(((5, &atlas.texture_view), (6, &atlas.sampler))),
         )
     });
     let shown = shown.get_or_make(entity, (depth_texture, pool.buffer.id(), std::array::from_fn(|slot| texture(slot).id())), || {
         device.create_bind_group(
-            "gpu particles",
+            LABEL,
             &cache.get_bind_group_layout(&pipeline.draw_layout),
             &BindGroupEntries::with_indices((
                 (1, depth),
@@ -511,14 +517,14 @@ fn gpu_particles(
     let offsets = [offset.offset, lights_offset.offset];
     let encoder = stage.encoder(device);
     {
-        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some("gpu particles step"), timestamp_writes: None });
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some(STEP_LABEL), timestamp_writes: None });
         pass.set_pipeline(simulate);
         pass.set_bind_group(0, sun, &offsets);
         pass.set_bind_group(1, stepped, &[]);
         pass.dispatch_workgroups(live.div_ceil(WORKGROUP), 1, 1);
     }
     let mut pass = TrackedRenderPass::new(device, encoder.begin_render_pass(&RenderPassDescriptor {
-        label: Some("gpu particles"),
+        label: Some(LABEL),
         color_attachments: &[Some(target.get_color_attachment())],
         depth_stencil_attachment: None,
         timestamp_writes: None,

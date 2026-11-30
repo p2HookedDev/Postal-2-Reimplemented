@@ -1,6 +1,8 @@
 import package::p2_render::color::{BLOOD_BODY, BLOOD_SIGMA, blood_body, to_display, to_linear};
 import package::p2_render::sun_shadow::{sun_index, sun_map_visibility};
 import package::p2_render::sun_levels::LevelSource;
+import package::p2_render::noise::pcg;
+import package::p2_render::room_glint::glint_room;
 import bevy_pbr::render::{
     mesh_view_bindings::{view, lights, globals},
     view_transformations::depth_ndc_to_view_z,
@@ -94,12 +96,6 @@ const BLOOD_SHEEN: vec3<f32> = vec3(1.0, 0.6, 0.55);
 const BLOOD_LIGHT_LIMIT: f32 = 1.5;
 const BLOOD_LEAST_ROUGHNESS: f32 = 0.22;
 const BLOOD_SPECULAR_LIMIT: f32 = 0.5;
-const ROOM_KEY: vec3<f32> = vec3(-0.4, 0.6, 0.693);
-const ROOM_FILL: vec3<f32> = vec3(0.6, 0.25, 0.76);
-const ROOM_TOP: vec3<f32> = vec3(0.16, 0.95, -0.27);
-const ROOM_FILL_SHARE: f32 = 0.35;
-const ROOM_TOP_SHARE: f32 = 0.6;
-const ROOM_SHARP: f32 = 48.0;
 const BLOOD_ROOM_GLINT: f32 = 3.0;
 const KEY: vec3<f32> = vec3(0.32, 0.9, 0.3);
 const KEY_GLINT: f32 = 0.25;
@@ -117,12 +113,6 @@ const SOFT_UNITS: f32 = 2.0;
 
 fn optics_of(kind: f32) -> Optics {
     return OPTICS[min(u32(kind + 0.5), KINDS - 1u)];
-}
-
-fn pcg(n: u32) -> u32 {
-    let state = n * 747796405u + 2891336453u;
-    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
 }
 
 fn hash1(x: f32) -> f32 {
@@ -199,12 +189,6 @@ fn scene_fade(frag_coord: vec4<f32>) -> f32 {
 
 fn ggx(n_dot_h: f32, a2: f32) -> f32 {
     return a2 / (PI * pow(n_dot_h * n_dot_h * (a2 - 1.0) + 1.0, 2.0));
-}
-
-fn glint_room(r: vec3<f32>, a2: f32) -> f32 {
-    let sharp = ROOM_SHARP / (1.0 + 2.0 * ROOM_SHARP * a2);
-    let lamps = exp(sharp * (dot(r, ROOM_KEY) - 1.0)) + ROOM_FILL_SHARE * exp(sharp * (dot(r, ROOM_FILL) - 1.0)) + ROOM_TOP_SHARE * exp(sharp * (dot(r, ROOM_TOP) - 1.0));
-    return lamps * (sharp / ROOM_SHARP);
 }
 
 fn air_shade(world: vec3<f32>, n: vec3<f32>, thickness: f32, look: vec4<f32>, emitter: vec3<f32>, frag_coord: vec4<f32>, cover: f32, burning: f32, surface: Surface) -> vec4<f32> {
