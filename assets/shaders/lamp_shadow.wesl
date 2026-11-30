@@ -312,9 +312,8 @@ struct LampAt {
     share: f32,
 }
 
-fn lamp_at(book: Book, list: vec2<u32>, i: u32, position: vec3<f32>, normal: vec3<f32>, eye_at: vec3<f32>, slack: f32) -> LampAt {
+fn lamp_at(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, eye_at: vec3<f32>, slack: f32) -> LampAt {
     var at = LampAt(0u, vec3(0.0), 0.0, 1.0, 0.0, vec3(0.0), 0.0, 0.0, vec4(0.0), vec3(0.0), 0.0);
-    let lamp = u32(book_texel(book, list.x + i / 4u)[i % 4u]);
     at.record = BOOK_HEADER + lamp * BOOK_RECORD;
     let place = book_texel(book, at.record);
     at.position = place.xyz;
@@ -570,6 +569,8 @@ fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: 
     }
 @if(CACHED_LAMPS)
     var four = vec4(1.0);
+    var id_group = 0xffffffffu;
+    var ids = vec4(0.0);
     for (var i = 0u; i < list.y; i++) {
         var visible = 1.0;
 @if(CACHED_LAMPS) {
@@ -583,7 +584,11 @@ fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: 
             }
         }
 }
-        let lamp = lamp_at(book, list, i, position, normal, view.world_position.xyz, 0.0);
+        if i / 4u != id_group {
+            id_group = i / 4u;
+            ids = book_texel(book, list.x + id_group);
+        }
+        let lamp = lamp_at(book, u32(ids[i % 4u]), position, normal, view.world_position.xyz, 0.0);
         if lamp.share < LAMP_SMALLEST {
             continue;
         }
