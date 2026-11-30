@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.5.1
+
+### New
+
+- Sparks, shell casings and other effects make a sound when they hit something, like in the original game.
+- Mods can turn, move and aim single bones of a character, and use root motion in animations, as the original engine allowed.
+
+### Improved
+
+- The script engine is complete: every engine function the game's scripts call is now in.
+- NPCs check where they can walk exactly the way the original does.
+- Settings that belong to a single object are saved and loaded for that object, as in the original.
+
+### Fixed
+
+- A point lying exactly on a wall or floor no longer counts as inside it.
+
+### Other
+
+- The download is smaller: it no longer includes debug files.
+- The README now lists the features, platforms and system requirements. Linux and macOS support is coming soon.
+
 ## 0.5.0
 
 ### New
