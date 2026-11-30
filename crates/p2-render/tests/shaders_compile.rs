@@ -99,6 +99,7 @@ fn registry() -> Option<PathBuf> {
 
 struct Sources {
     registry: PathBuf,
+    vendor: PathBuf,
     ours: PathBuf,
 }
 
@@ -111,7 +112,10 @@ impl wesl::Resolver for Sources {
                 if package == "constants" && path.components.is_empty() {
                     return Ok(Cow::Borrowed(CONSTANTS));
                 }
-                self.registry.join(format!("{package}-{BEVY}")).join("src").join(path.components.join("/"))
+                // A crate patched from vendor/ is never fetched into the registry.
+                let vendored = self.vendor.join(package).join("src");
+                let root = if vendored.is_dir() { vendored } else { self.registry.join(format!("{package}-{BEVY}")).join("src") };
+                root.join(path.components.join("/"))
             }
             PathOrigin::Absolute => match path.components.split_first() {
                 Some((first, rest)) if first == "p2_render" => self.ours.join(rest.join("/")),
@@ -160,7 +164,8 @@ fn engine_shaders_compose_and_validate() {
         eprintln!("skipped: bevy_pbr-{BEVY} not in the cargo registry");
         return;
     };
-    let sources = Sources { registry, ours: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/shaders") };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let sources = Sources { registry, vendor: root.join("vendor"), ours: root.join("assets/shaders") };
     let feature_sets: [&[&str]; 9] = [
         &[],
         &["BINDLESS"],
