@@ -129,7 +129,7 @@ impl<L: LoaderRef> Vm<L> {
         let step = delta / self.store.float_of(pawn, Prop::BlendChangeTime);
         if self.store.flag_of(pawn, Prop::bTearOff) {
             if !self.store.flag_of(pawn, Prop::bPlayedDeath) {
-                let args = ["HitDamageType", "TakeHitLocation"].map(|p| self.store.get(pawn, p).unwrap_or(Value::Object(None)));
+                let args = [Prop::HitDamageType, Prop::TakeHitLocation].map(|p| self.store.get(pawn, p).unwrap_or(Value::Object(None)));
                 self.event(pawn, crate::states::Event::PlayDying, args.to_vec())?;
             }
             self.zero_movement_alpha(pawn, RIGHT_TURN_CHANNEL, END_CHANNEL, step);

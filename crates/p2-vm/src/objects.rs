@@ -85,7 +85,7 @@ impl<L: LoaderRef> Vm<L> {
             return class_object;
         }
         let class_path = format!("{}.{}", self.loader.package(self.store.class(class).package).name, self.store.name(self.store.class(class).name));
-        let class_object = self.stub(&class_path, "Class");
+        let class_object = self.stub(&class_path, crate::class_load::CLASS);
         self.store.classes[class.0 as usize].class_object = Some(class_object);
         class_object
     }

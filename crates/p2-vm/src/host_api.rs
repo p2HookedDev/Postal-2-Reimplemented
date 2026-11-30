@@ -1,7 +1,7 @@
 use p2_package::{Loader, Package};
 use p2_script::{Objects, Source};
 use crate::{
-    ClassId, Error, LoaderRef, ObjectId, PropertyBlock, PropertyName, Slot, Value, Vm, interp, native_id, natives,
+    ClassId, Error, LoaderRef, ObjectId, PropertyBlock, Slot, Value, Vm, interp, native_id, natives,
     props,
 };
 
@@ -26,11 +26,6 @@ impl<L: LoaderRef> Vm<L> {
         result
     }
 
-    #[inline]
-    pub(crate) fn members<const N: usize>(&self, object: ObjectId, property: impl PropertyName) -> Option<[Value; N]> {
-        self.store.members::<N>(object, property)
-    }
-
     pub fn property_block(&self, object: ObjectId) -> &PropertyBlock {
         self.store.object(object).mem()
     }
@@ -47,7 +42,7 @@ impl<L: LoaderRef> Vm<L> {
             .flatten();
         Some(by_class.or_else(|| self.loader.loaded_export_by_path(path)).map(|(id, export)| {
             let pkg = &self.loader.package(id).package;
-            pkg.object_name(pkg.exports[export].class_index).unwrap_or("Class").to_owned()
+            pkg.object_name(pkg.exports[export].class_index).unwrap_or(crate::class_load::CLASS).to_owned()
         }))
     }
 
@@ -99,7 +94,7 @@ impl<L: LoaderRef> Vm<L> {
                 let loaded = self.loader.package(package);
                 duration(&loaded.package, &loaded.data, export)
             }
-            None => self.side_sound_duration(&path),
+            None => self.side_export(&path).and_then(|(side, export)| duration(&side.package, &side.data, export)),
         };
         self.media.sound_durations.insert(sound, found);
         self.profile_phase("load: sound duration", phase);

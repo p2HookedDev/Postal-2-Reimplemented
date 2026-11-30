@@ -152,15 +152,9 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn input_command(&mut self, command: &str) -> Option<String> {
-        const VERBS: [&str; 10] =
-            ["KEYNAME", "KEYNO", "KEYBINDING", "BINDING2KEYSTR", "BINDING2KEYVAL", "FINDAXIS", "MOVEBIND", "LOOKBIND", "ISKEYDOWN", "MENUEXCLUSIVEMODE"];
-        let (verb, rest) = command.trim().split_once(char::is_whitespace).unwrap_or((command.trim(), ""));
-        if !VERBS.iter().any(|v| v.eq_ignore_ascii_case(verb)) {
-            return None;
-        }
+        let (verb, rest) = input_verb(command)?;
         self.load_keys();
         let keys = self.host.client.keys.clone().unwrap_or_default();
-        let rest = rest.trim();
         let commands = |vm: &Self, key: &str| -> Vec<String> {
             vm.key_binding(&key.to_ascii_lowercase()).map(|b| b.split('|').map(|c| c.trim().to_ascii_uppercase()).collect()).unwrap_or_default()
         };
@@ -170,49 +164,48 @@ impl<L: LoaderRef> Vm<L> {
         let quoted = |rest: &str| -> (String, usize) {
             let (text, tail) = match rest.strip_prefix('"').and_then(|r| r.split_once('"')) {
                 Some((text, tail)) => (text.to_owned(), tail),
-                None => rest.split_once(char::is_whitespace).map_or((rest.to_owned(), ""), |(a, b)| (a.to_owned(), b)),
+                None => rest.split_once(char::is_whitespace).map_or_else(|| (rest.to_owned(), ""), |(a, b)| (a.to_owned(), b)),
             };
             (text, tail.trim().parse().unwrap_or(0))
         };
-        Some(match verb.to_ascii_uppercase().as_str() {
-            "KEYNAME" => keys.get(rest.parse::<usize>().ok()?).cloned().unwrap_or_default(),
-            "KEYNO" => self.input_key(rest).map_or(String::new(), |k| k.to_string()),
-            "KEYBINDING" => self.key_binding(&rest.to_ascii_lowercase()).unwrap_or_default().to_owned(),
-            "ISKEYDOWN" => {
+        Some(match verb {
+            InputVerb::KeyName => keys.get(rest.parse::<usize>().ok()?).cloned().unwrap_or_default(),
+            InputVerb::KeyNo => self.input_key(rest).map_or(String::new(), |k| k.to_string()),
+            InputVerb::KeyBinding => self.key_binding(&rest.to_ascii_lowercase()).unwrap_or_default().to_owned(),
+            InputVerb::IsKeyDown => {
                 let down = keys.get(rest.parse::<usize>().unwrap_or(0)).is_some_and(|key| self.key_down(key));
                 (if down { "1" } else { "0" }).to_owned()
             }
-            "MENUEXCLUSIVEMODE" => match rest.split_whitespace().next() {
+            InputVerb::MenuExclusiveMode => match rest.split_whitespace().next() {
                 Some(number) => {
                     self.host.client.menu_exclusive = number.parse().unwrap_or(0);
                     "1".to_owned()
                 }
                 None => "0".to_owned(),
             },
-            "BINDING2KEYSTR" | "BINDING2KEYVAL" => {
+            InputVerb::Binding2KeyStr | InputVerb::Binding2KeyVal => {
                 let (wanted, n) = quoted(rest);
                 let wanted = wanted.to_ascii_uppercase();
                 let found = nth(self, n, &|c| c == wanted);
-                match (verb.eq_ignore_ascii_case("BINDING2KEYVAL"), found) {
-                    (true, Some((i, _))) => i.to_string(),
-                    (true, None) => "0".to_owned(),
-                    (false, found) => found.map(|(_, key)| key).unwrap_or_default(),
+                match (verb, found) {
+                    (InputVerb::Binding2KeyVal, Some((i, _))) => i.to_string(),
+                    (InputVerb::Binding2KeyVal, None) => "0".to_owned(),
+                    (_, found) => found.map(|(_, key)| key).unwrap_or_default(),
                 }
             }
-            "FINDAXIS" => {
+            InputVerb::FindAxis => {
                 let (axis, n) = quoted(rest);
                 let prefix = format!("AXIS {}", axis.to_ascii_uppercase());
                 nth(self, n, &|c| c.starts_with(&prefix)).map(|(i, _)| i.to_string()).unwrap_or_default()
             }
-            "MOVEBIND" | "LOOKBIND" => {
+            InputVerb::MoveBind | InputVerb::LookBind => {
                 const MOVE: [&str; 6] = ["MOVEFORWARD", "MOVEBACKWARD", "STRAFELEFT", "STRAFERIGHT", "AXIS ABASEY", "AXIS ASTRAFE"];
                 const LOOK: [&str; 8] =
                     ["LOOKUP", "LOOKDOWN", "TURNLEFT", "TURNRIGHT", "AXIS AMOUSEX", "AXIS AMOUSEY", "AXIS ALOOKUP", "AXIS ABASEX"];
-                let list: &[&str] = if verb.eq_ignore_ascii_case("MOVEBIND") { &MOVE } else { &LOOK };
+                let list: &[&str] = if verb == InputVerb::MoveBind { &MOVE } else { &LOOK };
                 let n = rest.parse().unwrap_or(0);
                 nth(self, n, &|c| list.iter().any(|w| c.starts_with(w))).map(|(_, key)| key).unwrap_or_default()
             }
-            _ => return None,
         })
     }
 
@@ -262,11 +255,53 @@ pub enum InteractionOrder {
     LocalFirst,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputVerb {
+    KeyName,
+    KeyNo,
+    KeyBinding,
+    Binding2KeyStr,
+    Binding2KeyVal,
+    FindAxis,
+    MoveBind,
+    LookBind,
+    IsKeyDown,
+    MenuExclusiveMode,
+}
+
+const INPUT_VERBS: [(&str, InputVerb); 10] = [
+    ("KEYNAME", InputVerb::KeyName),
+    ("KEYNO", InputVerb::KeyNo),
+    ("KEYBINDING", InputVerb::KeyBinding),
+    ("BINDING2KEYSTR", InputVerb::Binding2KeyStr),
+    ("BINDING2KEYVAL", InputVerb::Binding2KeyVal),
+    ("FINDAXIS", InputVerb::FindAxis),
+    ("MOVEBIND", InputVerb::MoveBind),
+    ("LOOKBIND", InputVerb::LookBind),
+    ("ISKEYDOWN", InputVerb::IsKeyDown),
+    ("MENUEXCLUSIVEMODE", InputVerb::MenuExclusiveMode),
+];
+
+fn input_verb(command: &str) -> Option<(InputVerb, &str)> {
+    let command = command.trim();
+    let (verb, rest) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
+    INPUT_VERBS.iter().find(|(word, _)| word.eq_ignore_ascii_case(verb)).map(|&(_, parsed)| (parsed, rest.trim()))
+}
+
 #[cfg(test)]
 mod tests {
     use p2_package::Loader;
 
     use crate::{Value, Vm};
+
+    #[test]
+    fn input_verbs_match_the_whole_first_word_in_any_case() {
+        use super::{InputVerb, input_verb};
+        assert_eq!(input_verb("  keyname 5 "), Some((InputVerb::KeyName, "5")));
+        assert_eq!(input_verb("BINDING2KEYVAL \"Fire\" 1"), Some((InputVerb::Binding2KeyVal, "\"Fire\" 1")));
+        assert_eq!(input_verb("MoveBind"), Some((InputVerb::MoveBind, "")));
+        assert_eq!(input_verb("KEYNAMES 5"), None);
+    }
 
     #[test]
     fn cinematics_command() {

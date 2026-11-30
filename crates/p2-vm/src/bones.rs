@@ -49,6 +49,9 @@ pub(crate) struct BoneData {
 }
 
 const POSE_CACHE_LIMIT: usize = 256;
+pub(crate) const MESH_ANIMATION: &str = "MeshAnimation";
+pub(crate) const SKELETAL_MESH: &str = "SkeletalMesh";
+pub(crate) const STATIC_MESH: &str = "StaticMesh";
 
 /// Floats compare by bits, so `-0.0` and `0.0` differ and a NaN matches itself.
 #[derive(Debug, PartialEq, Eq)]
@@ -182,7 +185,7 @@ impl BoneData {
     }
 
     fn read_posed_mesh(&mut self, store: &ObjectStore, loader: &Loader, mesh: ObjectId) -> Option<Arc<PosedMesh>> {
-        let read = loader.loaded_export_by_path_of_class(&store.object(mesh).path, "SkeletalMesh").and_then(|(id, export)| {
+        let read = loader.loaded_export_by_path_of_class(&store.object(mesh).path, SKELETAL_MESH).and_then(|(id, export)| {
             let loaded = loader.package(id);
             let mesh = read_skeletal_mesh(&loaded.package, &loaded.data, &loaded.package.exports[export]).ok()?;
             let names = mesh.bones.iter().map(|b| loaded.package.name(b.name).to_ascii_lowercase()).collect();
@@ -202,7 +205,7 @@ impl BoneData {
             .filter_map(|name| loader.loaded_id(name))
             .flat_map(|id| {
                 let pkg = &loader.package(id).package;
-                (0..pkg.exports.len()).filter(move |&e| pkg.object_name(pkg.exports[e].class_index) == Some("MeshAnimation")).map(move |e| (id, e))
+                (0..pkg.exports.len()).filter(move |&e| pkg.object_name(pkg.exports[e].class_index) == Some(MESH_ANIMATION)).map(move |e| (id, e))
             })
             .filter(|key| !self.parsed.0.contains_key(key))
             .collect();
@@ -348,11 +351,11 @@ impl<L: LoaderRef> Vm<L> {
         let draw_type = self.draw_type_of(actor);
         let skeletal = if draw_type == Some(EDrawType::Mesh) { self.skeletal_mesh(actor).and_then(|mesh| Some((mesh, self.posed_mesh(mesh)?))) } else { None };
         let (frame, saved) = if let Some((mesh, posed)) = skeletal {
-            (self.mesh_to_world(actor, &posed), self.media.bone_data.saved_sphere(&self.store, &self.loader, mesh, "SkeletalMesh"))
+            (self.mesh_to_world(actor, &posed), self.media.bone_data.saved_sphere(&self.store, &self.loader, mesh, SKELETAL_MESH))
         } else if draw_type == Some(EDrawType::StaticMesh)
             && let Some(mesh) = self.store.object_of(actor, Prop::StaticMesh)
         {
-            (local_to_world, self.media.bone_data.saved_sphere(&self.store, &self.loader, mesh, "StaticMesh"))
+            (local_to_world, self.media.bone_data.saved_sphere(&self.store, &self.loader, mesh, STATIC_MESH))
         } else {
             (local_to_world, None)
         };
@@ -379,7 +382,7 @@ impl<L: LoaderRef> Vm<L> {
             return found.clone();
         }
         let loader = self.loader.clone();
-        let read = loader.loaded_export_by_path_of_class(&self.store.object(animation).path, "MeshAnimation").and_then(|(id, export)| {
+        let read = loader.loaded_export_by_path_of_class(&self.store.object(animation).path, MESH_ANIMATION).and_then(|(id, export)| {
             let parsed = self.mesh_animation_at(id, export)?;
             let pkg = &loader.package(id).package;
             let bones = parsed.bones.iter().map(|b| pkg.name(b.name).to_ascii_lowercase()).collect();
@@ -407,7 +410,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn mesh_animation(&mut self, animation: ObjectId) -> Option<Arc<MeshAnimation>> {
-        let (package, export) = self.loader.loaded_export_by_path_of_class(&self.store.object(animation).path, "MeshAnimation")?;
+        let (package, export) = self.loader.loaded_export_by_path_of_class(&self.store.object(animation).path, MESH_ANIMATION)?;
         self.mesh_animation_at(package, export)
     }
 

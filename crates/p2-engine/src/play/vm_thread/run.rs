@@ -45,7 +45,7 @@ impl Simulation {
                 bevy::log::warn!("{actor:?}: {error}");
             }
         }
-        if playing && let Err(error) = job.key_events.iter().try_for_each(|&(key, pressed)| self.vm.key_event(key, pressed)).and_then(|()| self.vm.player_input(&job.held, job.mouse)) {
+        if playing && let Err(error) = job.key_events.iter().try_for_each(|&(key, pressed)| self.vm.key_event(key, if pressed { p2_vm::KeyChange::Press } else { p2_vm::KeyChange::Release })).and_then(|()| self.vm.player_input(&job.held, job.mouse)) {
             bevy::log::warn!("input: {error}");
         }
         let errors = self.vm.tick_level(job.step);

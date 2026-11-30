@@ -34,11 +34,6 @@ impl<L: LoaderRef> Vm<L> {
         let export = side.by_name.export_by_path(&side.package, rest)?;
         Some((Arc::clone(side), export))
     }
-
-    pub(crate) fn side_sound_duration(&mut self, path: &str) -> Option<f32> {
-        let (side, export) = self.side_export(path)?;
-        p2_assets::read_sound_duration(&side.package, &side.data, &side.package.exports[export]).ok()?
-    }
 }
 
 #[cfg(test)]

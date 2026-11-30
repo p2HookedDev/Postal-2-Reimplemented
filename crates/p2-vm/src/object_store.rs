@@ -338,7 +338,7 @@ impl ObjectStore {
     }
 
     pub fn rotator_of(&self, object: ObjectId, property: impl PropertyName) -> Rotator {
-        self.members::<3>(object, property).map_or([0; 3].into(), |members| members.map(|m| int(&m)).into())
+        self.members::<3>(object, property).map_or(Rotator::ZERO, |members| members.map(|m| int(&m)).into())
     }
 
     pub(crate) fn set_vector(&mut self, object: ObjectId, property: impl PropertyName, value: Vector) {
@@ -365,7 +365,7 @@ impl ObjectStore {
 
     #[inline]
     pub fn rotation(&self, actor: ObjectId) -> Rotator {
-        self.member_words::<3>(actor, Prop::Rotation).map_or([0; 3].into(), |members| {
+        self.member_words::<3>(actor, Prop::Rotation).map_or(Rotator::ZERO, |members| {
             members.map(|m| match m {
                 (word, memory::Shape::Int) => word as i32,
                 _ => 0,

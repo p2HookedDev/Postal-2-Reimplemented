@@ -14,6 +14,9 @@ const BLEED_TICKS: u8 = 5;
 const BLEED_PERIOD: f32 = 1.0;
 const SAME_FLOOR: f32 = 35.0;
 const EST_ICE: u8 = 7;
+const DEATH_CRAWL_AWAY: &str = "DoDeathCrawlAway";
+const MODERN_INJURIES: &str = "ModernInjuries";
+const BLOOD_MAKING_DAMAGE: &str = "BloodMakingDamage";
 
 #[derive(Default)]
 pub(crate) struct Injuries {
@@ -89,14 +92,14 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.is_deleted(victim) || !self.store.is_a(victim, Kind::Pawn) || self.store.int_of(victim, Prop::Health) <= 0 {
             return Ok(());
         }
-        let Some(controller) = self.store.object_of(victim, Prop::Controller).filter(|&c| self.store.is_a(c, "PersonController")) else { return Ok(()) };
+        let Some(controller) = self.store.object_of(victim, Prop::Controller).filter(|&c| self.store.is_a(c, Kind::PersonController)) else { return Ok(()) };
         let can_fall = self.store.physics_of(victim) == Some(EPhysics::Walking)
-            && !self.store.flag_of(victim, "bWantsToDeathCrawl")
-            && !self.store.flag_of(victim, "bIsDeathCrawling");
+            && !self.store.flag_of(victim, Prop::bWantsToDeathCrawl)
+            && !self.store.flag_of(victim, Prop::bIsDeathCrawling);
         if can_fall && self.store.flag_of(victim, "bMissingLegParts") {
-            return self.event(controller, "DoDeathCrawlAway", [Value::Bool(true)]);
+            return self.event(controller, DEATH_CRAWL_AWAY, [Value::Bool(true)]);
         }
-        if self.store.flag_of(victim, "bNoDismemberment") || self.store.flag_of(victim, "bPersistent") || !self.modern_setting("ModernInjuries") {
+        if self.store.flag_of(victim, "bNoDismemberment") || self.store.flag_of(victim, "bPersistent") || !self.modern_setting(MODERN_INJURIES) {
             return Ok(());
         }
         let damage = args.first().map_or(0, crate::interp::int);
@@ -109,7 +112,7 @@ impl<L: LoaderRef> Vm<L> {
         };
         match reaction(damage, wound, armed, can_fall && low) {
             Some(Reaction::Disarm) => self.event(controller, "ThrowWeapon", Vec::new())?,
-            Some(Reaction::Fall) => self.event(controller, "DoDeathCrawlAway", [Value::Bool(true)])?,
+            Some(Reaction::Fall) => self.event(controller, DEATH_CRAWL_AWAY, [Value::Bool(true)])?,
             None => {}
         }
         if low && !self.injuries.bleeds.iter().any(|bleed| bleed.victim == victim) && self.bleeding_hit(victim, args.get(4))? {
@@ -134,7 +137,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn bleeding_hit(&mut self, victim: ObjectId, damage_type: Option<&Value>) -> Result<bool, Error> {
         let Some(&Value::Object(Some(damage_class))) = damage_type else { return Ok(false) };
-        if self.store.flag_of(victim, "bIsAutomaton") || !self.class_of_object(damage_class)?.is_some_and(|class| self.class_is_a(class, "BloodMakingDamage")) {
+        if self.store.flag_of(victim, "bIsAutomaton") || !self.class_of_object(damage_class)?.is_some_and(|class| self.class_is_a(class, BLOOD_MAKING_DAMAGE)) {
             return Ok(false);
         }
         self.blood_mode()
@@ -149,7 +152,7 @@ impl<L: LoaderRef> Vm<L> {
         let due: Vec<(ObjectId, Option<ObjectId>, Vector)> =
             self.injuries.bleeds.iter_mut().filter_map(|bleed| bleed.due(delta).then_some((bleed.victim, bleed.instigator, bleed.momentum))).collect();
         if !due.is_empty() {
-            let Ok(bleeding) = self.find_class("BaseFX", "BloodMakingDamage") else {
+            let Ok(bleeding) = self.find_class("BaseFX", BLOOD_MAKING_DAMAGE) else {
                 self.injuries.bleeds.clear();
                 return Ok(());
             };
@@ -172,7 +175,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn ground_grip(&mut self, pawn: ObjectId, surface: &Value) -> Result<(), Error> {
-        if crate::interp::int(surface) == i32::from(EST_ICE) || !self.is_player(pawn) || !self.modern_setting("ModernInjuries") || !self.in_fresh_blood(pawn) {
+        if crate::interp::int(surface) == i32::from(EST_ICE) || !self.is_player(pawn) || !self.modern_setting(MODERN_INJURIES) || !self.in_fresh_blood(pawn) {
             return Ok(());
         }
         self.event(pawn, "SetGroundSpeedOn", [Value::Byte(EST_ICE)])
@@ -180,7 +183,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn in_fresh_blood(&self, pawn: ObjectId) -> bool {
         let feet = self.store.vector(pawn, Prop::Location) - Vector::new(0.0, 0.0, self.store.float_of(pawn, Prop::CollisionHeight));
-        self.actors().filter(|&actor| self.store.is_a(actor, Kind::FluidPuddle) && self.store.is_a(actor, "BloodPuddle")).any(|puddle| {
+        self.actors().filter(|&actor| self.store.is_a(actor, Kind::FluidPuddle) && self.store.is_a(actor, Kind::BloodPuddle)).any(|puddle| {
             !self.store.is_deleted(puddle)
                 && !self.store.flag_of(puddle, "bStoppedOnce")
                 && stands_in(feet, self.store.vector(puddle, Prop::Location), self.store.float_of(puddle, "UseColRadius"))

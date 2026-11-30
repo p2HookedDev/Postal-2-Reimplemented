@@ -64,7 +64,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub use actor_natives::{ActorFx, BoneControl, BoneDirection, FluidHit, FluidPling, HeadLoss, MovieState, NEAR_CLIPPING_PLANE, PersonHit};
 pub use canvas::{CanvasItem, SlotPlan, call_slots, slot_plans};
 pub use enums::{ERenderStyle, ESoundOcclusion, FluidType};
-pub use input::PlayerView;
+pub use input::{KeyChange, PlayerView};
 pub use config::{RENDER_DEVICE, VIEWPORT_MANAGER, WindowRequest, ini_truthy};
 use p2_script::{Layouts, StructLayout, Type};
 
@@ -447,16 +447,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn intern(&mut self, name: &str) -> NameId {
-        let mut lower = [0u8; 64];
-        let found = match lower.get_mut(..name.len()) {
-            Some(lower) => {
-                lower.copy_from_slice(name.as_bytes());
-                lower.make_ascii_lowercase();
-                std::str::from_utf8(lower).ok().and_then(|lower| self.store.name_ids.get(lower))
-            }
-            None => self.store.name_ids.get(&name.to_ascii_lowercase()),
-        };
-        if let Some(&id) = found {
+        if let Some(id) = lower_lookup(&self.store.name_ids, name) {
             return id;
         }
         let id = NameId(self.store.names.len() as u32);
@@ -488,7 +479,7 @@ fn lowercase_index(layout: &StructLayout) -> FxHashMap<String, usize> {
     index
 }
 
-fn lower_lookup(index: &FxHashMap<String, usize>, name: &str) -> Option<usize> {
+fn lower_lookup<T: Copy>(index: &FxHashMap<String, T>, name: &str) -> Option<T> {
     let mut lower = [0u8; 64];
     match lower.get_mut(..name.len()) {
         Some(lower) => {

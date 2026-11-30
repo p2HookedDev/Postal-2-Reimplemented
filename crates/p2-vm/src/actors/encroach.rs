@@ -88,14 +88,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn cylinders_overlap(&self, a: ObjectId, b: ObjectId) -> bool {
-        let float = |object: ObjectId, name: Prop| self.store.float_of(object, name);
-        let (here, there) = (self.store.vector(a, Prop::Location), self.store.vector(b, Prop::Location));
-        cylinders_meet(
-            here,
-            there,
-            float(a, Prop::CollisionRadius) + float(b, Prop::CollisionRadius),
-            float(a, Prop::CollisionHeight) + float(b, Prop::CollisionHeight),
-        )
+        let ((radius_a, height_a), (radius_b, height_b)) = (self.store.collision_size(a), self.store.collision_size(b));
+        cylinders_meet(self.store.vector(a, Prop::Location), self.store.vector(b, Prop::Location), radius_a + radius_b, height_a + height_b)
     }
 
     pub(crate) fn far_move_actor(&mut self, actor: ObjectId, location: Vector, encroachment: Encroachment) -> Result<bool, Error> {

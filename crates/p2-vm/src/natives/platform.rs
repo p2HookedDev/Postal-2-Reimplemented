@@ -271,7 +271,7 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
             vm.set_command(rest);
             String::new()
         }
-        Command::Get => vm.get_command(rest)?,
+        Command::Get => vm.get_command(rest),
     };
     Ok((answer, true))
 }

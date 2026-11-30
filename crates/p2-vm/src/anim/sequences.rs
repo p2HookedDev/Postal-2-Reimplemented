@@ -3,6 +3,9 @@ use p2_assets::read_skeletal_mesh;
 use crate::{LoaderRef, NameId, ObjectId, Vm, Prop};
 use super::Sequence;
 
+const SKELETAL_MESH: &str = "SkeletalMesh";
+const MESH_ANIMATION: &str = "MeshAnimation";
+
 impl<L: LoaderRef> Vm<L> {
     pub(super) fn find_sequence_with<T>(&mut self, actor: ObjectId, name: NameId, read: impl Fn(&Sequence) -> T) -> Option<(usize, T)> {
         let instance = self.instance_mut(actor)?;
@@ -26,11 +29,11 @@ impl<L: LoaderRef> Vm<L> {
         }
         let phase = self.profile_start();
         let (loader, path) = (self.loader.clone(), self.store.object(animation).path.clone());
-        let read = loader.loaded_export_by_path_of_class(&path, "MeshAnimation").and_then(|(id, export)| {
+        let read = loader.loaded_export_by_path_of_class(&path, MESH_ANIMATION).and_then(|(id, export)| {
             let loaded = loader.package(id);
             let pkg = &loaded.package;
             let entry = pkg.exports.get(export)?;
-            if !pkg.object_name(entry.class_index).is_some_and(|c| c.eq_ignore_ascii_case("MeshAnimation")) {
+            if !pkg.object_name(entry.class_index).is_some_and(|c| c.eq_ignore_ascii_case(MESH_ANIMATION)) {
                 return None;
             }
             let animation = self.mesh_animation_at(id, export)?;
@@ -63,7 +66,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let phase = self.profile_start();
         let (loader, path) = (self.loader.clone(), self.store.object(mesh).path.clone());
-        let found = loader.loaded_export_by_path_of_class(&path, "SkeletalMesh").and_then(|(id, export)| {
+        let found = loader.loaded_export_by_path_of_class(&path, SKELETAL_MESH).and_then(|(id, export)| {
             let loaded = loader.package(id);
             let entry = loaded.package.exports.get(export)?;
             let skeletal = read_skeletal_mesh(&loaded.package, &loaded.data, entry).ok()?;
@@ -98,11 +101,11 @@ impl<L: LoaderRef> Vm<L> {
 
     fn is_skeletal_mesh(&self, mesh: ObjectId) -> bool {
         let object = self.store.object(mesh);
-        if self.store.name(object.class_name).eq_ignore_ascii_case("SkeletalMesh") {
+        if self.store.name(object.class_name).eq_ignore_ascii_case(SKELETAL_MESH) {
             return true;
         }
         let general = ["Mesh", "LodMesh", "Primitive"].iter().any(|c| self.store.name(object.class_name).eq_ignore_ascii_case(c));
-        general && self.loader.loaded_export_by_path_of_class(&object.path, "SkeletalMesh").is_some()
+        general && self.loader.loaded_export_by_path_of_class(&object.path, SKELETAL_MESH).is_some()
     }
 
     pub(crate) fn has_animation(&self, actor: ObjectId) -> bool {

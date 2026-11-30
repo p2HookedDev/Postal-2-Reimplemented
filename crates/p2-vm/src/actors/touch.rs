@@ -37,13 +37,12 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn touched_now(&mut self, actor: ObjectId, now: &mut Vec<ObjectId>) {
-        let flag = |vm: &Self, object: ObjectId, name: Prop| vm.store.flag_of(object, name);
-        if !flag(self, actor, Prop::bCollideActors) || self.store.is_deleted(actor) {
+        if !self.store.flag_of(actor, Prop::bCollideActors) || self.store.is_deleted(actor) {
             return;
         }
         let at = self.store.vector(actor, Prop::Location);
         let (radius, height) = self.store.collision_size(actor);
-        let blocks = flag(self, actor, Prop::bBlockActors);
+        let blocks = self.store.flag_of(actor, Prop::bBlockActors);
         let side = self.overlap_side(actor);
         let by_primitive = self.overlaps_by_primitive(actor);
         let cylinders = |vm: &Self, other: ObjectId| {
@@ -54,8 +53,8 @@ impl<L: LoaderRef> Vm<L> {
             other != actor
                 && !vm.store.is_deleted(other)
                 && vm.store.is_a(other, Kind::Actor)
-                && flag(vm, other, Prop::bCollideActors)
-                && !(blocks && flag(vm, other, Prop::bBlockActors))
+                && vm.store.flag_of(other, Prop::bCollideActors)
+                && !(blocks && vm.store.flag_of(other, Prop::bBlockActors))
                 && (by_primitive || cylinders(vm, other) || vm.overlaps_by_primitive(other))
                 && vm.may_overlap_from(side, actor, other)
         };

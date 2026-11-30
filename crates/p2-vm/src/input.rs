@@ -31,9 +31,36 @@ enum Action {
     Axis,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyChange {
+    Press,
+    Release,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ByteKind {
+    Button,
+    Pulse,
+    Toggle,
+    Count,
+}
+
+impl ByteKind {
+    const ALL: [Self; 4] = [Self::Button, Self::Pulse, Self::Toggle, Self::Count];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Button => "BUTTON",
+            Self::Pulse => "PULSE",
+            Self::Toggle => "TOGGLE",
+            Self::Count => "COUNT",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum InputCommand {
-    Byte { kind: &'static str, name: Box<str> },
+    Byte { kind: ByteKind, name: Box<str> },
     Axis { name: Box<str>, speed: f32, invert: f32, joystick: bool },
     Word(Box<str>),
 }
@@ -42,7 +69,7 @@ impl InputCommand {
     fn parse(command: &str) -> Self {
         let (word, rest) = split_word(command);
         let (name, _) = split_word(rest);
-        if let Some(kind) = ["BUTTON", "PULSE", "TOGGLE", "COUNT"].into_iter().find(|kind| word.eq_ignore_ascii_case(kind)) {
+        if let Some(kind) = ByteKind::ALL.into_iter().find(|kind| word.eq_ignore_ascii_case(kind.label())) {
             return Self::Byte { kind, name: name.into() };
         }
         if word.eq_ignore_ascii_case("AXIS") {
@@ -106,7 +133,7 @@ impl Input {
                         _ => {}
                     }
                 }
-                if !command.is_empty() && !alias.is_empty() && !alias.eq_ignore_ascii_case("None") {
+                if !command.is_empty() && !alias.is_empty() && !alias.eq_ignore_ascii_case(crate::config::NONE_TEXT) {
                     self.aliases.push((alias, Arc::new(BoundCommands::parse(&command))));
                 }
             } else if !value.is_empty() {
@@ -228,10 +255,10 @@ impl<L: LoaderRef> Vm<L> {
             .map(|(_, key)| Arc::from(key.to_ascii_lowercase()))
             .collect();
         for key in released {
-            self.key_event(&key, false)?;
+            self.key_event(&key, KeyChange::Release)?;
         }
         for key in pressed {
-            self.key_event(&key, true)?;
+            self.key_event(&key, KeyChange::Press)?;
         }
         for (axis, value) in [("mousex", mouse[0]), ("mousey", mouse[1])] {
             if value != 0.0 {
@@ -241,14 +268,14 @@ impl<L: LoaderRef> Vm<L> {
         Ok(())
     }
 
-    pub fn key_event(&mut self, key: &str, pressed: bool) -> Result<(), Error> {
+    pub fn key_event(&mut self, key: &str, change: KeyChange) -> Result<(), Error> {
         let key: Arc<str> = Arc::from(key.to_ascii_lowercase());
-        match (pressed, self.key_down(&key)) {
-            (true, false) => {
+        match (change, self.key_down(&key)) {
+            (KeyChange::Press, false) => {
                 self.host.input.held.push(Arc::clone(&key));
                 self.input_event(&key, Action::Press, 0.0)
             }
-            (false, true) => {
+            (KeyChange::Release, true) => {
                 self.host.input.held.retain(|k| *k != key);
                 self.input_event(&key, Action::Release, 0.0)
             }
@@ -345,7 +372,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn viewport_exec(&mut self, controller: ObjectId, command: &str, action: Action, delta: f32) -> Result<bool, Error> {
-        if self.input_exec(controller, command, action, delta)? {
+        if self.run_input_command(controller, command, &InputCommand::parse(command), action, delta)? {
             return Ok(true);
         }
         let object = |vm: &Self, of: Option<ObjectId>, name: Prop| of.and_then(|o| vm.store.object_of(o, name));
@@ -374,25 +401,21 @@ impl<L: LoaderRef> Vm<L> {
         self.viewport_exec(player, command, Action::Press, 0.0)
     }
 
-    fn input_exec(&mut self, controller: ObjectId, command: &str, action: Action, delta: f32) -> Result<bool, Error> {
-        self.run_input_command(controller, command, &InputCommand::parse(command), action, delta)
-    }
-
     fn run_input_command(&mut self, controller: ObjectId, command: &str, input: &InputCommand, action: Action, delta: f32) -> Result<bool, Error> {
         match *input {
             InputCommand::Byte { kind, ref name } => {
-                let pawn = self.store.object_of(controller, Prop::Pawn).filter(|_| matches!(kind, "BUTTON" | "PULSE"));
+                let pawn = self.store.object_of(controller, Prop::Pawn).filter(|_| matches!(kind, ByteKind::Button | ByteKind::Pulse));
                 let found = [Some(controller), pawn].into_iter().flatten().find_map(|o| self.input_slot(o, name, &Type::Byte).map(|i| (o, i)));
                 let Some((object, index)) = found else {
-                    self.diagnostics.log.push(format!("{command} Bad {kind} command"));
+                    self.diagnostics.log.push(format!("{command} Bad {} command", kind.label()));
                     return Ok(true);
                 };
                 let Some(Value::Byte(value)) = self.store.property_at(object, index) else { return Ok(true) };
                 let new = match (kind, action) {
-                    ("BUTTON" | "PULSE", Action::Press) => Some(1),
-                    ("BUTTON", Action::Release) if value != 0 => Some(0),
-                    ("TOGGLE", Action::Press) => Some(value ^ 0x80),
-                    ("COUNT", _) => Some(value.wrapping_add(1)),
+                    (ByteKind::Button | ByteKind::Pulse, Action::Press) => Some(1),
+                    (ByteKind::Button, Action::Release) if value != 0 => Some(0),
+                    (ByteKind::Toggle, Action::Press) => Some(value ^ 0x80),
+                    (ByteKind::Count, _) => Some(value.wrapping_add(1)),
                     _ => None,
                 };
                 if let Some(new) = new {
@@ -546,7 +569,7 @@ mod tests {
         assert_eq!(parse_option(" aStrafe SPEEDBASE=4.00 DEADZONE=0.10", "SPEEDBASE="), Some(4.0));
         assert_eq!(parse_option(" aBaseY  speed=+1200.0", "SPEED="), Some(1200.0));
         assert_eq!(InputCommand::parse("Axis aBaseY  Speed=+1200.0 Invert=-1"), InputCommand::Axis { name: "aBaseY".into(), speed: 1200.0, invert: -1.0, joystick: false });
-        assert_eq!(InputCommand::parse("button bFire"), InputCommand::Byte { kind: "BUTTON", name: "bFire".into() });
+        assert_eq!(InputCommand::parse("button bFire"), InputCommand::Byte { kind: ByteKind::Button, name: "bFire".into() });
         assert_eq!(InputCommand::parse("MoveForward"), InputCommand::Word("MoveForward".into()));
     }
 

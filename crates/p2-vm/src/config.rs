@@ -9,8 +9,10 @@ use p2_script::{StructLayout, Type};
 use crate::{ClassId, HostCommand, LoaderRef, NameId, ObjectId, Value, Vm};
 
 const SETTINGS: &str = "settings";
+const USER: &str = "user";
 pub const VIEWPORT_MANAGER: &str = "ini:Engine.Engine.ViewportManager";
 pub const RENDER_DEVICE: &str = "ini:Engine.Engine.RenderDevice";
+pub(crate) const NONE_TEXT: &str = "None";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowRequest {
@@ -46,7 +48,7 @@ impl Default for AudioSettings {
 
 impl<L: LoaderRef> Vm<L> {
     pub fn add_config(&mut self, name: &str, ini: Ini) {
-        if name.eq_ignore_ascii_case("User") {
+        if name.eq_ignore_ascii_case(USER) {
             self.host.input.bind(&ini);
         }
         self.host.configs.files.insert(name.to_ascii_lowercase(), ini);
@@ -77,7 +79,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn add_default_player_options(&self, url: &mut crate::TravelUrl) {
         let files = &self.host.configs.files;
-        for ini in [SETTINGS, "user"].into_iter().filter_map(|name| files.get(name)) {
+        for ini in [SETTINGS, USER].into_iter().filter_map(|name| files.get(name)) {
             for (key, value) in ini.section("DefaultPlayer") {
                 let set = url.options.iter().any(|option| option.split('=').next().is_some_and(|k| k.trim().eq_ignore_ascii_case(key)));
                 if !set {
@@ -115,13 +117,13 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    pub fn get_command(&mut self, query: &str) -> Result<String, crate::Error> {
-        let Some((path, property)) = query.trim().split_once(' ') else { return Ok(String::new()) };
+    pub fn get_command(&mut self, query: &str) -> String {
+        let Some((path, property)) = query.trim().split_once(' ') else { return String::new() };
         let (path, property) = (self.command_class_path(path), property.trim());
-        let Some((package, class)) = path.split_once('.') else { return Ok(String::new()) };
+        let Some((package, class)) = path.split_once('.') else { return String::new() };
         match self.find_class(package, class) {
-            Ok(class) => Ok(self.store.default_value(class, property).map_or_else(String::new, |value| self.value_text(&value))),
-            Err(_) => Ok(self.config_value(&path, property).unwrap_or_default()),
+            Ok(class) => self.store.default_value(class, property).map_or_else(String::new, |value| self.value_text(&value)),
+            Err(_) => self.config_value(&path, property).unwrap_or_default(),
         }
     }
 
@@ -133,7 +135,7 @@ impl<L: LoaderRef> Vm<L> {
             Value::Byte(value) => value.to_string(),
             Value::Str(value) => value.to_string(),
             &Value::Name(name) => self.store.name(name).to_owned(),
-            &Value::Object(object) => object.map_or_else(|| "None".to_owned(), |o| self.store.object(o).path.clone()),
+            &Value::Object(object) => object.map_or_else(|| NONE_TEXT.to_owned(), |o| self.store.object(o).path.clone()),
             _ => String::new(),
         }
     }
@@ -219,10 +221,12 @@ impl<L: LoaderRef> Vm<L> {
             }
             class = self.store.class(id).super_class;
         }
-        owner.map_or_else(
-            || section.to_owned(),
-            |id| format!("{}.{}", self.loader.clone().package(self.store.class(id).package).name, self.store.name(self.store.class(id).name)),
-        )
+        owner.map_or_else(|| section.to_owned(), |id| self.full_class_name(id))
+    }
+
+    pub(crate) fn full_class_name(&self, class: ClassId) -> String {
+        let class = self.store.class(class);
+        format!("{}.{}", self.loader.package(class.package).name, self.store.name(class.name))
     }
 
     #[expect(clippy::too_many_arguments, reason = "one call site in class loading; the values are its locals")]
@@ -318,11 +322,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn viewport_setting(&mut self, key: &str) -> String {
-        self.get_command(&format!("{VIEWPORT_MANAGER} {key}")).unwrap_or_default()
+        self.get_command(&format!("{VIEWPORT_MANAGER} {key}"))
     }
 
     pub(crate) fn modern_setting(&mut self, key: &str) -> bool {
-        let mut setting = |key: &str| self.get_command(&format!("{RENDER_DEVICE} {key}")).unwrap_or_default();
+        let mut setting = |key: &str| self.get_command(&format!("{RENDER_DEVICE} {key}"));
         let (graphics, own) = (setting("ModernGraphics"), setting(key));
         let own = own.trim();
         ini_truthy(graphics.trim()) && (own.is_empty() || own.parse::<u8>().map_or_else(|_| ini_truthy(own), |level| level > 0))
@@ -371,8 +375,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn save_config(&mut self, object: ObjectId, defaults: bool) {
         let Some(class) = self.store.object(object).class else { return };
-        let package = self.loader.clone().package(self.store.class(class).package).name.clone();
-        let own = format!("{package}.{}", self.store.name(self.store.class(class).name));
+        let own = self.full_class_name(class);
         let fields: Vec<_> = self
             .store.class(class)
             .layout
@@ -423,8 +426,7 @@ impl<L: LoaderRef> Vm<L> {
                 continue;
             };
             let flags = self.store.class(class).layout.properties[field].flags;
-            let package = self.loader.clone().package(self.store.class(class).package).name.clone();
-            let own = format!("{package}.{}", self.store.name(self.store.class(class).name));
+            let own = self.full_class_name(class);
             if !self.config_section(Some(class), name, flags, &own).eq_ignore_ascii_case(section) {
                 continue;
             }
@@ -448,7 +450,7 @@ impl<L: LoaderRef> Vm<L> {
             Type::Name => Value::Name(self.intern(text.trim_matches('"'))),
             Type::Object | Type::Class => {
                 let (written, path) = text.split_once('\'').map_or(("", text), |(class, rest)| (class, rest.trim_end_matches('\'')));
-                if path.eq_ignore_ascii_case("None") {
+                if path.eq_ignore_ascii_case(NONE_TEXT) {
                     Value::Object(None)
                 } else {
                     let class = match ty {

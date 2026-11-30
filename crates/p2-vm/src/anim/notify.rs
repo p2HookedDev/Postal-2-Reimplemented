@@ -27,10 +27,6 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(super) fn run_notify(&mut self, owner: ObjectId, notify: ObjectId) -> Result<(), Error> {
-        let name_of = |vm: &Self, property: Prop| match vm.store.get(notify, property) {
-            Some(Value::Name(name)) => name,
-            _ => NameId::NONE,
-        };
         let names = &self.script.lookups.class_names;
         let (scripted, script, sound, destroy_effect, effect) =
             (names.anim_notify_scripted, names.anim_notify_script, names.anim_notify_sound, names.anim_notify_destroy_effect, names.anim_notify_effect);
@@ -38,7 +34,7 @@ impl<L: LoaderRef> Vm<L> {
             return self.event(notify, crate::states::Event::Notify, [Value::Object(Some(owner))]);
         }
         if self.store.is_a(notify, script) {
-            let function = name_of(self, Prop::NotifyName);
+            let function = self.store.name_of(notify, Prop::NotifyName);
             if function != NameId::NONE {
                 let function = self.store.name(function).to_owned();
                 self.event(owner, function.as_str(), Vec::new())?;
@@ -59,7 +55,7 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         if self.store.is_a(notify, destroy_effect) {
-            let tag = name_of(self, Prop::DestroyTag);
+            let tag = self.store.name_of(notify, Prop::DestroyTag);
             if tag == NameId::NONE {
                 return Ok(());
             }
@@ -77,7 +73,7 @@ impl<L: LoaderRef> Vm<L> {
             let Some(class) = self.class_of_object(class)? else { return Ok(()) };
             let (location, rotation) = (self.store.vector(owner, Prop::Location), self.store.rotator_of(owner, Prop::Rotation));
             let (offset, turn) = (self.store.vector(notify, Prop::OffsetLocation), self.store.rotator_of(notify, Prop::OffsetRotation));
-            let bone = name_of(self, Prop::Bone);
+            let bone = self.store.name_of(notify, Prop::Bone);
             let attach = bone != NameId::NONE && self.store.flag_of(notify, Prop::Attach);
             let (at, facing) = if attach {
                 (location, rotation)
@@ -85,11 +81,11 @@ impl<L: LoaderRef> Vm<L> {
                 ((location + rotation.rotate(offset)), [0, 1, 2].map(|i| rotation[i].wrapping_add(turn[i])).into())
             };
             let Some(effect) = self.spawn(class, Some(owner), [Some(Value::Vector(at)), Some(Value::Rotator(facing))])? else { return Ok(()) };
-            let tag = name_of(self, Prop::Tag);
+            let tag = self.store.name_of(notify, Prop::Tag);
             if tag != NameId::NONE {
                 self.store.set(effect, Prop::Tag, Value::Name(tag));
             }
-            for property in ["DrawScale", "DrawScale3D"] {
+            for property in [Prop::DrawScale, Prop::DrawScale3D] {
                 if let Some(value) = self.store.get(notify, property) {
                     self.store.set(effect, property, value);
                 }

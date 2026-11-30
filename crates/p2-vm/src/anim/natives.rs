@@ -1,5 +1,5 @@
 use crate::native_id::Native;
-use crate::natives::{int_arg, name_arg, optional_float};
+use crate::natives::{bool_arg, int_arg, name_arg, object_arg, optional_float};
 use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm};
 use super::{Playback, channel_animating};
 
@@ -66,7 +66,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             Native::FreezeAnimAt => return Ok(None),
             Native::LinkSkelAnim => {
-                if let (Some(&Value::Object(Some(animation))), Some(instance)) = (args.first(), self.instance_mut(this))
+                if let (Some(animation), Some(instance)) = (object_arg(args, 0), self.instance_mut(this))
                     && !instance.linked.contains(&animation)
                 {
                     instance.linked.push(animation);
@@ -74,13 +74,10 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 return Ok(None);
             }
-            Native::GetDefaultAnim => Value::Object(match args.first() {
-                Some(&Value::Object(Some(mesh))) => self.default_anim(mesh),
-                _ => None,
-            }),
+            Native::GetDefaultAnim => Value::Object(object_arg(args, 0).and_then(|mesh| self.default_anim(mesh))),
             Native::AnimBlendParams => {
                 let stage = int_arg(args, 0);
-                let (alpha, bone, global) = (optional_float(args, 1, 0.0), name_arg(args, 4), args.get(5).is_some_and(crate::interp::truthy));
+                let (alpha, bone, global) = (optional_float(args, 1, 0.0), name_arg(args, 4), bool_arg(args, 5));
                 let (blend_in, blend_out) = (optional_float(args, 2, 0.0).min(1.0), optional_float(args, 3, 0.0).min(1.0));
                 if stage == 0 {
                     self.diagnostics.log.push("Warning: attempt to set blending parameters for base stage".to_owned());

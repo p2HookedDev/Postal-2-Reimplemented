@@ -36,9 +36,8 @@ struct HurtOptions<'a> {
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn hurt_radius_native(&mut self, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
         let Some(this) = this else { return Ok(None) };
-        let mut options = HurtOptions::default();
-        if native == Native::HurtRadiusEX {
-            options = HurtOptions {
+        let options = if native == Native::HurtRadiusEX {
+            HurtOptions {
                 no_scale: bool_arg(args, 5),
                 round_up_if: float_arg(args, 6),
                 stop_at_wall: bool_arg(args, 7),
@@ -51,8 +50,10 @@ impl<L: LoaderRef> Vm<L> {
                     _ => "",
                 },
                 instigator_radius: float_arg(args, 14),
-            };
-        }
+            }
+        } else {
+            HurtOptions::default()
+        };
         let damage_type = args.get(2).cloned().unwrap_or(Value::Object(None));
         let (hit, matched) = self.hurt_radius(this, RadiusDamage { amount: float_arg(args, 0), radius: float_arg(args, 1), damage_type, momentum: float_arg(args, 3), centre: vec3(args.get(4)) }, &options)?;
         if native == Native::HurtRadiusEX {
@@ -101,16 +102,17 @@ impl<L: LoaderRef> Vm<L> {
                     continue;
                 }
             }
-            let mut reach = radius;
-            if options.instigator_radius > 0.0 {
+            let reach = if options.instigator_radius > 0.0 {
                 if Some(victim) == instigator {
                     let distance = (self.store.vector(this, Prop::Location) - at).size();
                     if distance > options.instigator_radius - self.store.float_of(victim, Prop::CollisionRadius) {
                         continue;
                     }
                 }
-                reach = options.instigator_radius;
-            }
+                options.instigator_radius
+            } else {
+                radius
+            };
             let offset = at - centre;
             let distance = offset.size().max(1.0);
             let direction = offset * (1.0 / distance);

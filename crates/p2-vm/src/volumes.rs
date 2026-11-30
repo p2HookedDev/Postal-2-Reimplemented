@@ -174,7 +174,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn region_of(&self, actor: ObjectId) -> Option<(Option<ObjectId>, i32, u8)> {
-        match self.members::<3>(actor, Prop::Region)? {
+        match self.store.members::<3>(actor, Prop::Region)? {
             [Value::Object(zone), Value::Int(leaf), Value::Byte(number)] => Some((zone, leaf, number)),
             _ => None,
         }

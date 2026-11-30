@@ -23,6 +23,7 @@ const HARD_HIT: f32 = 150.0;
 const SPLAT: f32 = 700.0;
 const SPLAT_TICKS: u64 = 12;
 const ASLEEP_TOLD: u8 = 8;
+const MODERN_GORE: &str = "ModernGore";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SeveredLimb {
@@ -62,10 +63,6 @@ impl Limbs {
     pub(crate) fn drives(&self, actor: ObjectId) -> bool {
         self.live.contains_key(&actor)
     }
-}
-
-fn length(v: Vector) -> f32 {
-    v.size()
 }
 
 impl<L: LoaderRef> Vm<L> {
@@ -157,7 +154,7 @@ impl<L: LoaderRef> Vm<L> {
     fn limb_moved(&mut self, actor: ObjectId, location: Vector, rotation: Rotator, after: Vector, asleep: bool, gravity: Vector) -> Result<(), Error> {
         if let Some(limb) = self.karma.limbs.live.get(&actor) {
             let (velocity, at) = (self.store.vector(actor, Prop::Velocity), self.store.vector(actor, Prop::Location));
-            if length([0, 1, 2].map(|i| velocity[i] - limb.wrote[i]).into()) > SCRIPT_WROTE || length([0, 1, 2].map(|i| at[i] - limb.at[i]).into()) > STRAY {
+            if (velocity - limb.wrote).size() > SCRIPT_WROTE || (at - limb.at).size() > STRAY {
                 return Ok(());
             }
         }
@@ -167,7 +164,7 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(());
             }
         }
-        if length([0, 1, 2].map(|i| location[i] - self.store.vector(actor, Prop::Location)[i]).into()) > 0.1 {
+        if (location - self.store.vector(actor, Prop::Location)).size() > 0.1 {
             self.count(Work::LimbMoved);
         }
         self.store.set(actor, Prop::bCollideWorld, Value::Bool(false));
@@ -186,8 +183,8 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         let step = self.karma.limbs.step;
-        let jolt: Vector = [0, 1, 2].map(|i| after[i] - before[i] - gravity[i] * step).into();
-        let jolt_speed = length(jolt);
+        let jolt = after - before - gravity * step;
+        let jolt_speed = jolt.size();
         let mut wrote = after;
         if asleep || jolt_speed > IMPACT {
             let normal = if asleep || jolt_speed <= 0.0 { Vector::new(0.0, 0.0, 1.0) } else { jolt.map(|c| c / jolt_speed) };
@@ -200,7 +197,7 @@ impl<L: LoaderRef> Vm<L> {
                 splat
             });
             let heard = if splat { SPLAT } else { HEARD };
-            let speed = length(before);
+            let speed = before.size();
             let incoming = if asleep {
                 Vector::ZERO
             } else if speed < heard && speed > 1.0 {
@@ -260,7 +257,7 @@ impl<L: LoaderRef> Vm<L> {
         if new.is_empty() {
             return Ok(());
         }
-        let extra_gore = self.modern_setting("ModernGore");
+        let extra_gore = self.modern_setting(MODERN_GORE);
         for other in new {
             let blocked = self.is_blocked_by(actor, other);
             if !blocked && !(extra_gore && self.store.int_of(other, Prop::Health) > 0) {
@@ -282,7 +279,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn mark_settled_limb(&mut self, actor: ObjectId) -> Result<(), Error> {
         let first = self.karma.limbs.live.get_mut(&actor).is_some_and(|limb| !std::mem::replace(&mut limb.marked, true));
-        if !first || !self.store.is_a(actor, self.script.lookups.class_names.limb) || !self.modern_setting("ModernGore") {
+        if !first || !self.store.is_a(actor, self.script.lookups.class_names.limb) || !self.modern_setting(MODERN_GORE) {
             return Ok(());
         }
         let Ok(marker) = self.find_class("Postal2Game", "DeadHeadMarker") else { return Ok(()) };
@@ -329,12 +326,12 @@ impl<L: LoaderRef> Vm<L> {
         let (id, wrote, at) = (limb.id, limb.wrote, limb.at);
         limb.before = wrote;
         let velocity = self.store.vector(actor, Prop::Velocity);
-        if length([0, 1, 2].map(|i| velocity[i] - wrote[i]).into()) > SCRIPT_WROTE {
+        if (velocity - wrote).size() > SCRIPT_WROTE {
             self.count(Work::LimbThrown);
             self.take_limb_motion(actor);
         }
         let location = self.store.vector(actor, Prop::Location);
-        if length([0, 1, 2].map(|i| location[i] - at[i]).into()) > STRAY {
+        if (location - at).size() > STRAY {
             let quat = rotator_to_quat(self.store.rotator_of(actor, Prop::Rotation));
             if let Some(world) = &mut self.karma.world {
                 world.set_pose(id, location, quat);

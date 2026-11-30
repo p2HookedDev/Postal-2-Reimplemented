@@ -167,9 +167,8 @@ impl<L: LoaderRef> Vm<L> {
         if !self.hash.built {
             let phase = self.profile_start();
             let mut hash = CollisionHash::default();
-            let actors: Vec<ObjectId> = self.actors().collect();
-            let read: Vec<_> = actors.iter().map(|&actor| self.hash_read(actor)).collect();
-            self.count_n(Work::HashActor, actors.len());
+            let read: Vec<_> = self.actors().map(|actor| self.hash_read(actor)).collect();
+            self.count_n(Work::HashActor, read.len());
             for (actor, location, reach) in read.into_iter().flatten() {
                 self.count(Work::HashEntry);
                 let radius = reach.unwrap_or_else(|| self.collision_reach(actor));

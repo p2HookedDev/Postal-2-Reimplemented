@@ -6,7 +6,7 @@ use p2_host::settings::{MODERN_PHOTO_ACTIVE, MODERN_PHOTO_HIDE_PLAYER};
 use p2_render::post::photo::ScreenshotRequest;
 
 pub(crate) fn photo_active<L: LoaderRef>(vm: &mut Vm<L>) -> bool {
-    vm.get_command(MODERN_PHOTO_ACTIVE).is_ok_and(|value| ini_truthy(&value))
+    ini_truthy(&vm.get_command(MODERN_PHOTO_ACTIVE))
 }
 
 pub(crate) fn clear_photo_active<L: LoaderRef>(vm: &mut Vm<L>) {
@@ -16,7 +16,7 @@ pub(crate) fn clear_photo_active<L: LoaderRef>(vm: &mut Vm<L>) {
 }
 
 pub(crate) fn photo_hidden_pawn<L: LoaderRef>(vm: &mut Vm<L>) -> Option<ObjectId> {
-    if !photo_active(vm) || !vm.get_command(MODERN_PHOTO_HIDE_PLAYER).is_ok_and(|value| ini_truthy(&value)) {
+    if !photo_active(vm) || !ini_truthy(&vm.get_command(MODERN_PHOTO_HIDE_PLAYER)) {
         return None;
     }
     vm.store.object_of(vm.player()?, Prop::Pawn)

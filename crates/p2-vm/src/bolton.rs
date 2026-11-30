@@ -16,6 +16,7 @@ const THROW_MAX: f32 = 1500.0;
 const DEATH_BACK: f32 = 120.0;
 const LEVEL_ONLY: f32 = 0.3;
 const LIMB_MASS: f32 = 90.0;
+const BOLTONS: &str = "boltons";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BoltonHook {
@@ -84,7 +85,7 @@ impl<L: LoaderRef> Vm<L> {
             BoltonHook::DestroyHeadBoltons => {
                 self.head_lost(this);
                 let Some((pawn, throw)) = self.karma.boltons.losing.filter(|&(pawn, _)| pawn == this) else { return Ok(()) };
-                let velocity = match (throw, self.store.object_of(pawn, "MyHead")) {
+                let velocity = match (throw, self.store.object_of(pawn, Prop::MyHead)) {
                     (Throw::Momentum(momentum), _) => momentum,
                     (Throw::HeadVelocity, Some(head)) => clamp_throw(self.store.vector(head, Prop::Velocity)),
                     (Throw::HeadVelocity, None) => return Ok(()),
@@ -115,12 +116,12 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn throw_head_boltons(&mut self, pawn: ObjectId, velocity: Vector) -> Result<(), Error> {
-        let (Some(head), Some([part_member, head_member])) = (self.store.object_of(pawn, "MyHead"), self.bolton_members(pawn)) else {
+        let (Some(head), Some([part_member, head_member])) = (self.store.object_of(pawn, Prop::MyHead), self.bolton_members(pawn)) else {
             return Ok(());
         };
         let life = self.bolton_life();
         for i in 0..SLOTS {
-            let Some(Value::Struct(mut slot)) = self.store.element_of(pawn, "boltons", i) else { continue };
+            let Some(Value::Struct(mut slot)) = self.store.element_of(pawn, BOLTONS, i) else { continue };
             let (Some(&Value::Object(Some(part))), Some(Value::Bool(true))) = (slot.get(part_member), slot.get(head_member)) else { continue };
             if self.draw_type_of(part) != Some(EDrawType::StaticMesh) || self.store.object_of(part, Prop::StaticMesh).is_none() {
                 continue;
@@ -129,14 +130,14 @@ impl<L: LoaderRef> Vm<L> {
             self.event(part, crate::states::Event::GiveMomentum, [Value::Vector(velocity)])?;
             self.store.set(part, Prop::LifeSpan, Value::Float(life));
             slot[part_member] = Value::Object(None);
-            self.store.set_element(pawn, "boltons", i, Value::Struct(slot));
+            self.store.set_element(pawn, BOLTONS, i, Value::Struct(slot));
         }
         Ok(())
     }
 
     fn bolton_members(&self, pawn: ObjectId) -> Option<[usize; 2]> {
         let class = self.store.object(pawn).class?;
-        let index = self.store.property_index(class, "boltons")?;
+        let index = self.store.property_index(class, BOLTONS)?;
         let Type::Struct(layout) = &self.store.class(class).layout.properties[index].ty else { return None };
         let member = |name: &str| layout.properties.iter().position(|p| p.name.eq_ignore_ascii_case(name));
         Some([member("part")?, member("bAttachToHead")?])

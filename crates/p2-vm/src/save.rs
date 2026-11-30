@@ -275,10 +275,9 @@ impl<L: LoaderRef> Vm<L> {
                 finish_interpolation: reference(self, s.finish_interpolation),
                 latent_move: s.latent_move,
             });
-            let class = self.store.class(class);
             objects.push(SavedObject {
                 path: self.store.object(o).path.clone(),
-                class: format!("{}.{}", self.loader.package(class.package).name, self.store.name(class.name)),
+                class: self.full_class_name(class),
                 mem,
                 state,
                 probes_disabled: self.script.states.probes_disabled.get(&o).copied().unwrap_or(0),
@@ -289,7 +288,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn restore(&mut self, map: p2_package::PackageId, save: &SaveGame) -> Result<(), Error> {
         let map_actors = self.load_level(map)?;
-        let level = self.level.ok_or(Error::Unsupported("map without a LevelInfo".to_owned()))?;
+        let level = self.level.ok_or_else(|| Error::Unsupported("map without a LevelInfo".to_owned()))?;
         crate::natives::update_time(self, level);
         self.travelling = Default::default();
         let map_prefix = format!("{}.", self.map_name.to_ascii_lowercase());
@@ -367,8 +366,8 @@ impl<L: LoaderRef> Vm<L> {
             && let Some(game) = self.level.and_then(|level| self.store.object_of(level, Prop::Game))
             && let Some(class) = self.store.object(game).class
         {
-            let class = self.store.class(class);
-            self.url_options.push(format!("Game={}.{}", self.loader.package(class.package).name, self.store.name(class.name)));
+            let option = format!("Game={}", self.full_class_name(class));
+            self.url_options.push(option);
         }
         Ok(())
     }

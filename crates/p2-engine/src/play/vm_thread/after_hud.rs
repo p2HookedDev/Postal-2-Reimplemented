@@ -248,7 +248,7 @@ impl Simulation {
         }
         if changed.is_some() || !std::mem::replace(&mut self.settings_sent, true) {
             let vm = &mut self.vm;
-            frame.settings = Some(p2_host::settings::Settings::read(|query| vm.get_command(query).unwrap_or_default()));
+            frame.settings = Some(p2_host::settings::Settings::read(|query| vm.get_command(query)));
         }
     }
 }

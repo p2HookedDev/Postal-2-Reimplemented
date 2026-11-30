@@ -7,6 +7,9 @@ use crate::{
     lowercase_index, memory, props, set_element, zero_slot,
 };
 
+pub(crate) const CLASS: &str = "Class";
+const CLASS_PROPERTY: &str = "Class";
+
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn load_class(&mut self, package: PackageId, export: usize) -> Result<ClassId, Error> {
         self.load_class_at(package, export, 0)
@@ -18,12 +21,13 @@ impl<L: LoaderRef> Vm<L> {
         }
         let loader = self.loader.clone();
         let loaded = loader.package(package);
+        let not_found = || Error::ClassNotFound(loaded.package.name(loaded.package.exports[export].object_name).to_owned());
         if depth >= MAX_CLASS_DEPTH {
-            return Err(Error::ClassNotFound(loaded.package.name(loaded.package.exports[export].object_name).to_owned()));
+            return Err(not_found());
         }
         let source = Source { package: &loaded.package, data: &loaded.data };
         let Some(ScriptObject::Class(class)) = read_export(source.package, source.data, export)? else {
-            return Err(Error::ClassNotFound(loaded.package.name(loaded.package.exports[export].object_name).to_owned()));
+            return Err(not_found());
         };
         let super_class = match self.loader.loaded_export(package, class.base.base.field.super_field) {
             Some((super_package, super_export)) => Some(self.load_class_at(super_package, super_export, depth + 1)?),
@@ -54,7 +58,7 @@ impl<L: LoaderRef> Vm<L> {
         self.load_config(class.flags, &config_file, &class_path, super_class, &layout, mem_layout, &mut defaults);
 
         let name = self.intern(source.package.name(entry.object_name));
-        let class_object = self.stub(&class_path, "Class");
+        let class_object = self.stub(&class_path, CLASS);
         let id = ClassId(self.store.classes.len() as u32);
         let mut index = FxHashMap::default();
         for (i, field) in layout.properties.iter().enumerate() {
@@ -67,7 +71,7 @@ impl<L: LoaderRef> Vm<L> {
         let lower_index = std::sync::OnceLock::from(lower);
         let mem = mem_layout;
         let last_named = |name: &str| layout.properties.iter().rposition(|p| p.name.eq_ignore_ascii_case(name));
-        let (name_slot, class_slot) = (last_named("Name"), last_named("Class"));
+        let (name_slot, class_slot) = (last_named("Name"), last_named(CLASS_PROPERTY));
         self.store.classes.push(Class {
             name,
             package,
@@ -85,7 +89,7 @@ impl<L: LoaderRef> Vm<L> {
         });
         self.store.class_ids.insert((package, export), id);
         self.store.class_by_name.entry(name).or_insert(id);
-        if let Some(index) = self.store.property_index(id, "Class") {
+        if let Some(index) = self.store.property_index(id, CLASS_PROPERTY) {
             let field = self.store.memory.get(mem).fields[index];
             self.store.memory.write_field(&field, &mut self.store.classes[id.0 as usize].defaults, Value::Object(Some(class_object)));
         }
@@ -182,7 +186,7 @@ impl<L: LoaderRef> Vm<L> {
         let class_name = match reference {
             ..0 => pkg.name(pkg.imports.get(reference.unsigned_abs() as usize - 1)?.class_name),
             _ => match pkg.exports.get(reference as usize - 1)?.class_index {
-                0 => "Class",
+                0 => CLASS,
                 class => pkg.object_name(class)?,
             },
         };
@@ -207,6 +211,6 @@ impl<L: LoaderRef> Vm<L> {
         let class_index = self.loader.package(package).package.exports[export].class_index;
         let Some((class_package, class_export)) = self.loader.loaded_export(package, class_index) else { return false };
         let Ok(class) = self.load_class(class_package, class_export) else { return false };
-        !["Actor", "Material", "Sound", "Font", "Palette", "MeshAnimation"].iter().any(|skip| self.class_is_a(class, skip))
+        !["Actor", "Material", "Sound", "Font", "Palette", crate::bones::MESH_ANIMATION].iter().any(|skip| self.class_is_a(class, skip))
     }
 }

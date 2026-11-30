@@ -3,10 +3,12 @@ use crate::volumes::{OldZone, ZoneEvents};
 use crate::{ClassId, Error, HostCommand, InteractionOrder, Kind, ObjectId, LoaderRef, Prop, Value, Vm};
 use super::{MAX_TICK, MIN_TICK, add_time};
 
+const INTERACTIONS: &str = "interactions";
+
 impl<L: LoaderRef> Vm<L> {
     pub fn login(&mut self, options: &str) -> Result<Option<(ObjectId, Option<ObjectId>)>, Error> {
         let Some(level) = self.level() else { return Ok(None) };
-        let Some(Value::Object(Some(game))) = self.store.get(level, Prop::Game) else { return Ok(None) };
+        let Some(game) = self.store.object_of(level, Prop::Game) else { return Ok(None) };
         let Some(class) = self.store.object(game).class else { return Ok(None) };
         let Some(login) = self.find_object_function(game, "Login")? else { return Ok(None) };
         let mut url = crate::travel::TravelUrl::parse(options);
@@ -17,10 +19,7 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(post_login) = self.find_object_function(game, "PostLogin")? {
             self.call(&post_login, Some(game), class, vec![Value::Object(Some(player))])?;
         }
-        let pawn = match self.store.get(player, Prop::Pawn) {
-            Some(Value::Object(pawn)) => pawn,
-            _ => None,
-        };
+        let pawn = self.store.object_of(player, Prop::Pawn);
         if let Some(pawn) = pawn {
             let mut accepted = vec![player, pawn];
             accepted.extend(self.arrive(pawn)?);
@@ -61,7 +60,7 @@ impl<L: LoaderRef> Vm<L> {
         options: &str,
     ) -> Result<Vec<(String, &'static str, Error)>, Error> {
         let actors = self.load_level(map)?;
-        let level = self.level.ok_or(Error::Unsupported("map without a LevelInfo".to_owned()))?;
+        let level = self.level.ok_or_else(|| Error::Unsupported("map without a LevelInfo".to_owned()))?;
         self.url_options = crate::TravelUrl::parse(options).options;
         crate::natives::update_time(self, level);
         let default_volume = self.default_physics_volume()?;
@@ -77,7 +76,7 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(game) = game
             && let Err(e) = self.event(game, Event::InitGame, [Value::Str(options.into()), Value::Str(String::new().into())])
         {
-            errors.push((self.store.object(game).path.clone(), "InitGame", e));
+            errors.push((self.store.object(game).path.clone(), EVENT_NAMES[Event::InitGame as usize], e));
         }
         for event in [Event::PreBeginPlay, Event::BeginPlay, Event::PostBeginPlay, Event::SetInitialState] {
             let post_begin_play = matches!(event, Event::PostBeginPlay);
@@ -113,7 +112,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn paused(&self) -> bool {
-        self.level.is_some_and(|level| matches!(self.store.get(level, Prop::Pauser), Some(Value::Object(Some(_)))))
+        self.level.is_some_and(|level| self.store.object_of(level, Prop::Pauser).is_some())
     }
 
     pub fn tick_level(&mut self, real: f32) -> Vec<(String, Error)> {
@@ -173,9 +172,9 @@ impl<L: LoaderRef> Vm<L> {
         }
         let phase = self.profile_start();
         if let Err(e) = self.process_interactions("Process_Tick", Value::Float(delta), InteractionOrder::GlobalFirst) {
-            errors.push(("interactions".to_owned(), e));
+            errors.push((INTERACTIONS.to_owned(), e));
         }
-        self.profile_phase("interactions", phase);
+        self.profile_phase(INTERACTIONS, phase);
         errors
     }
 

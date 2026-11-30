@@ -55,7 +55,7 @@ impl<L: LoaderRef> Vm<L> {
         let mut extent = Vector::new(radius, radius, height);
         if extent == Vector::ZERO
             && let Some(mesh) = self.store.object_of(actor, Prop::StaticMesh)
-            && let Some((bounds, sphere)) = self.saved_bounds(mesh, "StaticMesh")
+            && let Some((bounds, sphere)) = self.saved_bounds(mesh, crate::bones::STATIC_MESH)
         {
             extent = Vector::new(sphere[3], sphere[3], (bounds[5] - bounds[2]) * 0.5);
         }

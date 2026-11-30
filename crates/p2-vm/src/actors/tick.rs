@@ -41,13 +41,9 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.is_deleted(actor) {
             return Ok(());
         }
-        if let Some(Value::Float(rate)) = self.store.get(actor, Prop::TimerRate)
-            && rate > 0.0
-        {
-            let counter = match self.store.get(actor, Prop::TimerCounter) {
-                Some(Value::Float(counter)) => counter + delta,
-                _ => delta,
-            };
+        let rate = self.store.float_of(actor, Prop::TimerRate);
+        if rate > 0.0 {
+            let counter = self.store.float_of(actor, Prop::TimerCounter) + delta;
             if counter >= rate {
                 if self.store.flag_of(actor, Prop::bTimerLoop) {
                     self.store.set(actor, Prop::TimerCounter, Value::Float(counter - rate));

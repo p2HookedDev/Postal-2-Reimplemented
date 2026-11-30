@@ -37,7 +37,11 @@ impl TravelUrl {
     }
 
     pub fn options_text(&self) -> String {
-        self.options.iter().map(|option| format!("?{option}")).collect()
+        self.options.iter().fold(String::new(), |mut text, option| {
+            text.push('?');
+            text.push_str(option);
+            text
+        })
     }
 
     pub fn text(&self) -> String {

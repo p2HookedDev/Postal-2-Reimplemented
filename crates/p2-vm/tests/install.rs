@@ -668,7 +668,7 @@ fn config_values_reach_class_defaults() {
     }
     let client = system.get("Engine.Engine", "ViewportManager").unwrap();
     let fullscreen = system.get(client, "StartupFullscreen").unwrap();
-    assert_eq!(vm.get_command("ini:Engine.Engine.ViewportManager StartupFullscreen").unwrap(), fullscreen);
+    assert_eq!(vm.get_command("ini:Engine.Engine.ViewportManager StartupFullscreen"), fullscreen);
     let gri = vm.find_class("Engine", "GameReplicationInfo").unwrap();
     let server = system.get("Engine.GameReplicationInfo", "ServerName").unwrap().to_owned();
     assert_eq!(vm.store.default_value(gri, "ServerName"), Some(Value::Str(server.into())));
