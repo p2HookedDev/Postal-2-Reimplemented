@@ -10,70 +10,76 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/status-in%20development-orange" alt="Status: in development">
+  <img src="https://img.shields.io/badge/version-0.5.0-blue" alt="Version 0.5.0">
+  <img src="https://img.shields.io/badge/status-nearly%20complete-yellowgreen" alt="Status: nearly complete">
   <img src="https://img.shields.io/badge/rust-1.99.1-b7410e?logo=rust" alt="Rust 1.99.1">
   <img src="https://img.shields.io/badge/bevy-0.20-232326" alt="Bevy 0.20">
-  <img src="https://img.shields.io/badge/platform-Windows-0078d6" alt="Platform: Windows">
+  <img src="https://img.shields.io/badge/renderer-Vulkan-a41e22?logo=vulkan" alt="Renderer: Vulkan">
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Windows-supported-0078d6?logo=windows" alt="Windows: supported">
+  <img src="https://img.shields.io/badge/Linux-coming%20soon-lightgrey?logo=linux" alt="Linux: coming soon">
+  <img src="https://img.shields.io/badge/macOS-coming%20soon-lightgrey?logo=apple" alt="macOS: coming soon">
 </p>
 
 > **No game files are included.** You need your own copy of POSTAL 2 (Steam or GOG).
 >
-> The game starts and plays, but it is not finished. Expect bugs.
+> The game can be played from start to finish. Some polish is still in progress.
 
 ## Motivation
 
 POSTAL 2 came out in 2003 on Unreal Engine 2 with Karma physics. It deserves to keep running well on modern machines.
 
-This project keeps the game and replaces the engine under it: a new script VM, a new renderer and new physics. The aim
-is the same game on a modern engine, not a copy of a 2003 one.
-
-- **The shipped game defines what happens.** Rules, events and visible results should match it. A known difference is a bug.
-- **How it happens is ours.** Internals are free to be faster and simpler, as long as scripts and players notice no loss.
-- **Performance is a feature.** The engine should beat the original, then leave room for modern rendering.
+This project keeps the game and replaces the engine under it: a new script engine, a new renderer and new physics. The
+game plays the same; the engine under it is new, faster and fixed.
 
 ## Features
 
-The list below is implemented. Some of it still awaits a full check in the game.
+- **Your game, as it is:** runs straight from your POSTAL 2 install. Nothing is converted, and the original stays
+  untouched.
+- **Plays like the original:** the game's own scripts run as they did, so weapons, AI, physics and events behave the same.
+- **64-bit:** no more 32-bit memory limits.
+- **Fixed crashes:** crashes, hangs and broken edge cases of the original game are fixed.
+- **Modern screens:** any resolution, widescreen and ultrawide.
+- **High frame rates:** drawing is no longer tied to the game's tick rate.
+- **New physics:** ragdolls and props rebuilt on [Rapier](https://rapier.rs). Bodies settle and rest on every visible
+  surface.
+- **Liquid blood:** blood pools, spreads, runs down slopes, drips off edges and leaves footprints.
+- **Optional modern graphics:** reflections, real glass, better shadows, ambient occlusion, bloom, anti-aliasing and
+  more, each with its own quality setting. The original look stays the default.
+- **Photo mode:** with its own camera and image controls.
+- **Easy start:** a launcher finds your Steam or GOG install. Settings and saves are kept outside the game folder.
 
-**Game data**
+## Platforms
 
-- Reads packages, maps, textures, meshes, sounds and animations directly from your install
-- Launcher that finds your install, or lets you pick the folder
+| Platform                  | State       |
+| ------------------------- | ----------- |
+| Windows 10 and 11, 64-bit | Supported   |
+| Linux, 64-bit             | Coming soon |
+| macOS                     | Coming soon |
 
-**UnrealScript**
+## System requirements
 
-- VM that runs the game's compiled scripts, with an interpreter and a closure compiler
-- Engine natives, script states, latent actions and config files
+Minimum:
 
-**World and gameplay**
-
-- Actor world: pawn physics, projectiles, movers, volumes, level travel
-- AI: path finding, movement, sight and hearing
-- Skeletal animation with blending, facial animation, Matinee scenes and limb and head damage
-- Save games, stored outside the install
-
-**Physics**
-
-- Karma actors and ragdolls, rebuilt on [Rapier](https://rapier.rs)
-
-**Rendering and sound**
-
-- BSP with lightmaps, static and skeletal meshes, terrain, zone portal visibility, warp zone portals
-- Particles, coronas, fluids, projectors, HUD canvas
-- RoQ movies, positional sound and music
-- Optional Modern Graphics menu, from our own script package `script/P2Modern`
-
-**Tools**
-
-- `p2-viewer` browses the install's packages and previews their assets
-- `p2-dump` prints package tables
+- Windows 10 or 11, 64-bit
+- A graphics card with Vulkan support and 6 GB of video memory
+- 8 GB of RAM
+- A CPU with 4 threads
+- POSTAL 2 installed (Steam or GOG)
 
 ## Build and run
 
-A prebuilt Windows build of each version is on the repository's Releases page: unzip it and run
-`Postal2Reimplemented.exe`. To build from source you need:
+### Download
 
-- Windows (developed on Windows 10)
+Each version has a Windows build on the repository's Releases page. Unzip it anywhere and run
+`Postal2Reimplemented.exe`. A launcher opens and finds your install, or asks for the folder.
+
+### From source
+
+You need:
+
 - [rustup](https://rustup.rs); `rust-toolchain.toml` selects the Rust version
 - Visual Studio Build Tools with the C++ workload
 - POSTAL 2 installed
@@ -87,9 +93,7 @@ cd Postal-2-Reimplemented
 cargo run -p p2-game
 ```
 
-The first build takes a while. A launcher opens and finds your install, or asks for the folder.
-
-An optional argument names the start map:
+The first build takes a while. An optional argument names the start map:
 
 ```
 cargo run -p p2-game -- Church
@@ -115,45 +119,26 @@ Tests that need game data read the install path from the environment variable `P
 
 ## Progress
 
-| Milestone       | State                                                     |
-| --------------- | --------------------------------------------------------- |
-| Package reader  | Done                                                      |
-| Asset viewer    | Done                                                      |
-| Map rendering   | Nearly done: dynamic lights remain                        |
-| UnrealScript VM | Runs the game; natives still being filled in              |
-| Playable        | In progress: the game plays, polish and checks remain     |
-| Full game       | In progress: physics, AI and saves work, mods not started |
+| Milestone       | State       |
+| --------------- | ----------- |
+| Package reader  | Done        |
+| Asset viewer    | Done        |
+| UnrealScript VM | Done        |
+| Map rendering   | Nearly done |
+| Playable        | Nearly done |
+| Full game       | Nearly done |
 
-## To do
+## Coming soon
 
-- [ ] Play through the whole game and fix what it finds
-- [ ] Finish dynamic and animated lights
-- [x] Draw warp zone portals
-- [x] Zone and volume ambient sounds
-- [ ] Zone fog on the play camera, player shadows, dynamic weapon lights, widescreen HUD stretch
-- [x] Apply texture detail and filter changes without a map change
-- [ ] Reduce hitches from spawns and piles of ragdolls
-- [ ] Mod compatibility
-
-## Plans
-
-1. **Release readiness:** match the shipped game and close the gaps above.
-2. **Faster core:** a flat script execution form in the VM, cheaper casts and calls, and our own GPU skinning.
-3. **Modern rendering:** new rendering techniques on top of the same game, once the game itself is right.
-
-## Known issues
-
-- The rendering features listed under To do are missing.
-- Frame rate drops when many ragdolls pile up, and many spawns at once can cause a brief hitch.
-- Particles may flicker or cut off at some camera angles.
-- Corpses and physics props after loading a save are not fully checked.
-- Mods are not supported yet.
-- Windows only.
+- Mod support
+- Linux
+- macOS
 
 ## AI disclosure
 
 AI tools are used throughout this project. They do the reverse engineering of the shipped game: reading its DLLs and
-working out what each system does. Large portion was written by hand, but using AI assistance, helping on finding bugs, cleaning up code.
+working out what each system does. A large part of the code was written by hand, with AI assistance for finding bugs
+and cleaning up code.
 
 ## Rules for changes
 
