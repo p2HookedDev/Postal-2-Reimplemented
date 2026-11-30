@@ -243,6 +243,8 @@ pub struct RenderMultidrawableBatchSetGpuBuffers {
     /// A temporary buffer used to store intermediate sums during the uniform
     /// allocation phase.
     pub fan_buffer: UninitBufferVec<u32>,
+
+    pub(crate) dirty: bool,
 }
 
 impl RenderMultidrawableBatchSetGpuBuffers {
@@ -263,6 +265,7 @@ impl RenderMultidrawableBatchSetGpuBuffers {
             bin_metadata_buffer,
             bin_index_to_bin_metadata_index_buffer,
             fan_buffer,
+            dirty: true,
         }
     }
 
@@ -275,6 +278,7 @@ impl RenderMultidrawableBatchSetGpuBuffers {
         input_uniform_index: InputUniformIndex,
         bin_index: RenderBinIndex,
     ) -> RenderBinnedMeshInstanceIndex {
+        self.dirty = true;
         // Create a `GpuRenderBinnedMeshInstance`.
         let gpu_render_bin_entry = GpuRenderBinnedMeshInstance {
             input_uniform_index: input_uniform_index.0,
@@ -337,6 +341,7 @@ impl RenderMultidrawableBatchSetGpuBuffers {
         bin_index: RenderBinIndex,
         entity_to_remove: MainEntity,
     ) -> RenderMultidrawableBatchSetGpuInstanceRemovalResult {
+        self.dirty = true;
         // Remove the entity from the `entity_to_binned_mesh_instance_index`
         // map.
         let removed_instance_index = bin
@@ -659,6 +664,7 @@ where
 
     /// Allocates an indirect parameters slot for a new bin.
     fn allocate_bin_metadata(&mut self, bin_index: RenderBinIndex) {
+        self.gpu_buffers.dirty = true;
         // Indirect parameters must be tightly packed, so we always add one to
         // the end of the list. Record the bin index for the new indirect
         // parameters offset.
@@ -697,6 +703,7 @@ where
         }
 
         // Remove the bin.
+        self.gpu_buffers.dirty = true;
         self.bin_key_to_bin_index.remove(bin_key);
         self.bin_free_list.push(bin_index);
         self.bins[bin_index.0 as usize] = None;
