@@ -65,31 +65,45 @@ impl PatchBox {
     }
 }
 
-struct Buckets<T> {
-    starts: Vec<u32>,
-    items: Vec<T>,
+/// A counting sort: the items of each bucket lie together, in the order the pairs came.
+#[derive(Default)]
+pub(super) struct Buckets<T> {
+    pub(super) starts: Vec<u32>,
+    pub(super) items: Vec<T>,
+    filled: Vec<u32>,
 }
 
 impl<T: Copy + Default> Buckets<T> {
-    fn of_pairs(buckets: usize, pairs: impl Iterator<Item = (u32, T)> + Clone) -> Self {
-        let mut starts = vec![0u32; buckets + 1];
-        for (bucket, _) in pairs.clone() {
-            starts[bucket as usize + 1] += 1;
-        }
-        for bucket in 0..buckets {
-            starts[bucket + 1] += starts[bucket];
-        }
-        let mut filled = starts.clone();
-        let mut items = vec![T::default(); starts[buckets] as usize];
-        for (bucket, item) in pairs {
-            items[filled[bucket as usize] as usize] = item;
-            filled[bucket as usize] += 1;
-        }
-        Self { starts, items }
+    pub(super) fn of_pairs(buckets: usize, pairs: impl Iterator<Item = (u32, T)> + Clone) -> Self {
+        let mut sorted = Self { starts: Vec::new(), items: Vec::new(), filled: Vec::new() };
+        sorted.fill(buckets, pairs);
+        sorted
     }
 
-    fn of(&self, bucket: usize) -> &[T] {
-        &self.items[self.starts[bucket] as usize..self.starts[bucket + 1] as usize]
+    pub(super) fn fill(&mut self, buckets: usize, pairs: impl Iterator<Item = (u32, T)> + Clone) {
+        self.starts.clear();
+        self.starts.resize(buckets + 1, 0);
+        for (bucket, _) in pairs.clone() {
+            self.starts[bucket as usize + 1] += 1;
+        }
+        for bucket in 0..buckets {
+            self.starts[bucket + 1] += self.starts[bucket];
+        }
+        self.filled.clone_from(&self.starts);
+        self.items.clear();
+        self.items.resize(self.starts[buckets] as usize, T::default());
+        for (bucket, item) in pairs {
+            let slot = &mut self.filled[bucket as usize];
+            self.items[*slot as usize] = item;
+            *slot += 1;
+        }
+    }
+
+    pub(super) fn of(&self, bucket: usize) -> &[T] {
+        match (self.starts.get(bucket), self.starts.get(bucket + 1)) {
+            (Some(&start), Some(&end)) => &self.items[start as usize..end as usize],
+            _ => &[],
+        }
     }
 }
 
@@ -404,7 +418,7 @@ pub(super) fn lamp_cells(vertices: &[[f32; 3]], lamps: &[CellLamp], patches: &[P
     let buckets = patch_buckets(&grid, patches);
     let lit = super::on_threads(lamps.len(), |lamp| lit_cells(&grid, &buckets, patches, &lamps[lamp], vertices));
     let listed = lit.iter().enumerate().flat_map(|(lamp, (cells, ..))| cells.iter().map(move |&(cell, light)| (cell, (lamp as u32, light))));
-    let Buckets { starts, mut items } = Buckets::of_pairs(grid.dims.iter().product::<u32>() as usize, listed);
+    let Buckets { starts, mut items, .. } = Buckets::of_pairs(grid.dims.iter().product::<u32>() as usize, listed);
     for cell in starts.windows(2) {
         items[cell[0] as usize..cell[1] as usize].sort_by(|a, b| b.1.total_cmp(&a.1));
     }
@@ -413,7 +427,7 @@ pub(super) fn lamp_cells(vertices: &[[f32; 3]], lamps: &[CellLamp], patches: &[P
     grid.starts = starts;
     grid.lamps = items.into_iter().map(|(lamp, _)| lamp).collect();
     let pairs = lit.iter().enumerate().flat_map(|(lamp, (.., lit_patches))| lit_patches.iter().map(move |&patch| (patch, lamp as u32)));
-    let Buckets { starts, items } = Buckets::of_pairs(patches.len(), pairs);
+    let Buckets { starts, items, .. } = Buckets::of_pairs(patches.len(), pairs);
     grid.patch_starts = starts;
     grid.patch_lamps = items;
     grid

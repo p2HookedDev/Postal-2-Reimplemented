@@ -1,6 +1,6 @@
 use bevy::math::{Vec2, Vec3};
 
-use super::cells::{BOOK_WIDTH, TILE_GRID_FROM_END, TILES_FROM_END};
+use super::cells::{BOOK_WIDTH, Buckets, TILE_GRID_FROM_END, TILES_FROM_END};
 use super::movers::{MOST_MOVER_TILES, MoverTile};
 
 /// Constants here mirror `lamp_shadow.wesl`.
@@ -29,21 +29,12 @@ pub(super) fn tile_grid_rows(eye: Vec3, tiles: &[MoverTile], rows: &mut Vec<[f32
     rows.resize(GRID_TEXELS, [0.0; 4]);
     rows[0] = [low.x, low.y, COLUMN_UNITS, 1.0];
     let crossed = crossed_columns(low, tiles);
-    let mut starts = vec![0u32; GRID_SIDE * GRID_SIDE + 1];
-    for &(column, _) in &crossed {
-        starts[column + 1] += 1;
-    }
-    for column in 1..starts.len() {
-        starts[column] += starts[column - 1];
-    }
     let fits = crossed.len() <= MOST_NAMES;
-    let mut next = starts.clone();
-    for &(column, index) in crossed.iter().filter(|_| fits) {
-        let slot = next[column] as usize;
-        next[column] += 1;
+    let columns = Buckets::of_pairs(GRID_SIDE * GRID_SIDE, crossed.iter().map(|&(column, index)| (column as u32, index)));
+    for (slot, &index) in columns.items.iter().enumerate().filter(|_| fits) {
         rows[NAMES_FROM + slot / 4][slot % 4] = index as f32;
     }
-    for (column, ends) in starts.windows(2).enumerate().filter(|(_, ends)| ends[1] > ends[0]) {
+    for (column, ends) in columns.starts.windows(2).enumerate().filter(|(_, ends)| ends[1] > ends[0]) {
         let pair = &mut rows[1 + column / 2][2 * (column % 2)..][..2];
         pair.copy_from_slice(&if fits { [ends[0] as f32, (ends[1] - ends[0]) as f32] } else { [0.0, TEST_ALL] });
     }

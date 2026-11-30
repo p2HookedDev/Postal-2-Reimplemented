@@ -13,6 +13,7 @@ use bevy::transform::components::{GlobalTransform, Transform};
 use p2_math::Vector;
 use rustc_hash::FxHashMap;
 
+use super::cells::Buckets;
 use super::faces::{DETAIL_UNIT, FINEST_TEXEL, FaceBook};
 use super::movers::{Drawn, MOST_MOVER_TILES, MoverCaster, MoverTile, MoverTiles, TILE_MARGIN, WIDEST_TILE};
 use super::tile_grid::tile_grid_rows;
@@ -129,9 +130,7 @@ struct LampGrid {
     side: f32,
     across: usize,
     down: usize,
-    starts: Vec<u32>,
-    listed: Vec<u32>,
-    next_slot: Vec<u32>,
+    columns: Buckets<u32>,
 }
 
 impl LampGrid {
@@ -155,40 +154,19 @@ impl LampGrid {
         let size = (high - low).max(Vec2::ZERO);
         self.side = LAMP_COLUMN.max(size.max_element() / LAMP_COLUMNS_MOST);
         (self.across, self.down) = ((size.x / self.side) as usize + 1, (size.y / self.side) as usize + 1);
-        self.starts.clear();
-        self.starts.resize(self.across * self.down + 1, 0);
-        for lamp in lamps {
-            let (xs, zs) = self.reach(lamp);
-            for z in zs {
-                for x in xs.clone() {
-                    self.starts[z * self.across + x + 1] += 1;
-                }
-            }
-        }
-        for column in 1..self.starts.len() {
-            self.starts[column] += self.starts[column - 1];
-        }
-        self.listed.clear();
-        self.listed.resize(self.starts.last().map_or(0, |&total| total as usize), 0);
-        self.next_slot.clone_from(&self.starts);
-        for (index, lamp) in lamps.iter().enumerate() {
-            let (xs, zs) = self.reach(lamp);
-            for z in zs {
-                for x in xs.clone() {
-                    let slot = &mut self.next_slot[z * self.across + x];
-                    self.listed[*slot as usize] = index as u32;
-                    *slot += 1;
-                }
-            }
-        }
+        let mut columns = std::mem::take(&mut self.columns);
+        let grid = &*self;
+        let pairs = lamps.iter().enumerate().flat_map(|(index, lamp)| {
+            let (xs, zs) = grid.reach(lamp);
+            zs.flat_map(move |z| xs.clone().map(move |x| ((z * grid.across + x) as u32, index as u32)))
+        });
+        columns.fill(self.across * self.down, pairs);
+        self.columns = columns;
     }
 
     fn near(&self, middle: Vec3) -> &[u32] {
         let column = self.column(middle.z, self.low.y, self.down) * self.across + self.column(middle.x, self.low.x, self.across);
-        match (self.starts.get(column), self.starts.get(column + 1)) {
-            (Some(&start), Some(&end)) => &self.listed[start as usize..end as usize],
-            _ => &[],
-        }
+        self.columns.of(column)
     }
 }
 
