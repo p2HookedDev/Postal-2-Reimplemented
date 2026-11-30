@@ -58,7 +58,7 @@ The list below is implemented. Some of it still awaits a full check in the game.
 
 **Rendering and sound**
 
-- BSP with lightmaps, static and skeletal meshes, terrain, zone portal visibility
+- BSP with lightmaps, static and skeletal meshes, terrain, zone portal visibility, warp zone portals
 - Particles, coronas, fluids, projectors, HUD canvas
 - RoQ movies, positional sound and music
 - Optional Modern Graphics menu, from our own script package `script/P2Modern`
@@ -70,7 +70,8 @@ The list below is implemented. Some of it still awaits a full check in the game.
 
 ## Build and run
 
-You need:
+A prebuilt Windows build of each version is on the repository's Releases page: unzip it and run
+`Postal2Reimplemented.exe`. To build from source you need:
 
 - Windows (developed on Windows 10)
 - [rustup](https://rustup.rs); `rust-toolchain.toml` selects the Rust version
@@ -127,10 +128,10 @@ Tests that need game data read the install path from the environment variable `P
 
 - [ ] Play through the whole game and fix what it finds
 - [ ] Finish dynamic and animated lights
-- [ ] Draw warp zone portals
-- [ ] Zone and volume ambient sounds
+- [x] Draw warp zone portals
+- [x] Zone and volume ambient sounds
 - [ ] Zone fog on the play camera, player shadows, dynamic weapon lights, widescreen HUD stretch
-- [ ] Apply texture detail and filter changes without a map change
+- [x] Apply texture detail and filter changes without a map change
 - [ ] Reduce hitches from spawns and piles of ragdolls
 - [ ] Mod compatibility
 
@@ -142,9 +143,7 @@ Tests that need game data read the install path from the environment variable `P
 
 ## Known issues
 
-- Warp zone portals are not drawn yet.
-- Texture detail and filter changes apply from the next map.
-- Zone ambient sounds are missing, and so are the rendering features listed under To do.
+- The rendering features listed under To do are missing.
 - Frame rate drops when many ragdolls pile up, and many spawns at once can cause a brief hitch.
 - Particles may flicker or cut off at some camera angles.
 - Corpses and physics props after loading a save are not fully checked.
@@ -159,7 +158,7 @@ working out what each system does. Large portion was written by hand, but using 
 ## Rules for changes
 
 Never commit game files (packages, maps, textures, sounds, binaries) or decompiled code. Assets load from the install at
-run time. Notes on the original engine describe behaviour and layouts in our own words.
+run time.
 
 ## License
 

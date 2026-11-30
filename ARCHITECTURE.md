@@ -29,10 +29,11 @@ everywhere.
 ```
 L0 maths       p2-math
 L1 formats     p2-package -> p2-script -> p2-assets
-L2 algorithms  p2-collision -> p2-render-cpu -> p2-bake, p2-physics, p2-particles, p2-movie
+L2 algorithms  p2-collision -> p2-render-cpu -> p2-physics, p2-particles, p2-movie
 L3 runtime     p2-vm
-L4 adapters    p2-bevy-assets -> p2-engine
+L4 adapters    p2-bevy-assets -> p2-host -> p2-render -> p2-engine
 L5 binaries    p2-game, p2-viewer, p2-dump
+game DLLs      p2-dylib-core -> p2-dylib-render -> p2-dylib-engine
 test support   p2-test-package (a dev-dependency only)
 ```
 An arrow is a chain inside a layer: the crate on the right may use the ones on its left.
@@ -45,8 +46,6 @@ An arrow is a chain inside a layer: the crate on the right may use the ones on i
 - `p2-collision`: level BSP queries (point, line, extent) and triangle sweeps; `tree` is a bounding-box tree over a
   placed mesh's triangles, built at load, that narrows box queries.
 - `p2-render-cpu`: CPU side of rendering: static-mesh lighting, zone portal visibility, procedural textures.
-- `p2-bake`: relights a map's BSP light maps from its own lights (soft shadows, one bounce, occlusion) and caches
-  them; used while the modern "Relit world" option is on.
 - `p2-physics`: rigid bodies and ragdolls for Karma actors, on the Rapier crate. It steps in fixed steps of 1/60 s
   and gives poses between steps.
 - `p2-particles`: `Emitter` particle simulation as retail's `Engine.dll` runs it.
@@ -54,11 +53,20 @@ An arrow is a chain inside a layer: the crate on the right may use the ones on i
 - `p2-vm`: the UnrealScript runtime (interpreter, closure compiler, object memory, natives) and the actor world it
   drives (actor ticks, pawn physics, volumes, AI, animation, Karma glue, HUD canvas, travel, save games). One `Vm`
   type today; see "Known debt".
-- `p2-bevy-assets`: p2-assets types into Bevy assets (meshes, images).
-- `p2-engine`: the Bevy host: package library, map scenes, materials and shaders, lights, cameras, the VM thread and
-  play loop, sound, finding the install, save files. A binary adds it as one plugin group, `P2EnginePlugins`.
+- `p2-bevy-assets`: p2-assets types into Bevy assets (meshes, images), and `library`: the opened packages, their
+  textures and materials as images, with the plain types the renderer reads (`WetSource`, the specular types,
+  `MaterialClass`). It names neither the host nor the VM.
+- `p2-host`: the machine and the process: finding the install, the settings file and `Settings`, the window, the
+  frame's timers.
+- `p2-render`: everything that draws: materials and shaders, lights, shadows, cameras, the scene's description. It
+  knows the game only through what the game publishes to it each frame, and cannot name `p2-engine`.
+- `p2-engine`: the game on Bevy: package library, map scenes, the VM thread and play loop, animation, sound, save
+  files. A binary adds all three as one plugin group, `P2EnginePlugins`.
 - `p2-game`: the game binary (launcher, input, Vulkan only). `p2-viewer`: the asset browser. `p2-dump`: package
   table dumper.
+- `p2-dylib-core`, `p2-dylib-render`, `p2-dylib-engine`: the game's three DLLs; each only re-exports its layer (the
+  crates without Bevy; `p2-bevy-assets`, `p2-host` and `p2-render`; `p2-engine`). Bevy ships beside them as its own
+  DLL, and the exe `Postal2Reimplemented.exe` holds only `p2-game`.
 - `p2-test-package`: writes small real `.u` packages from declarations in test code, so tests run the normal load
   path without the game install.
 
@@ -76,8 +84,9 @@ An arrow is a chain inside a layer: the crate on the right may use the ones on i
 - Each object keeps a stamp of its last write. After a tick the host reads again only the actors that were written,
   so idle actors cost almost nothing.
 - HUD scripts run at most about 60 times a second, unless a menu or the mouse cursor is shown.
-- The game tick on the main thread is three systems: gather the input, hand off to the game, place the view. The
-  present step after it is seven ordered systems (actors, particles, projectors, material switches, HUD and others).
+- The game tick on the main thread is eight chained systems: gather the input, hand off to the game, publish the
+  frame's facts and zone fog, look ahead, publish lights and actor frames, move what follows actors. The present
+  step after it is seven ordered systems (actors, particles, projectors, material switches, HUD and others).
 
 ## p2-vm modules
 - Script runtime: `interp` (+ `interp/compile`, `call`, `eval`, `exec`, `lookup`, `place`, `run`), `memory`,
@@ -89,31 +98,51 @@ An arrow is a chain inside a layer: the crate on the right may use the ones on i
 - Actor world: `actors` (+ `tick`, `touch`, `encroach`, `lifecycle`, `level`), `world`, `hash`, `collision`,
   `find_spot`, `volumes`, `deco_list` (decorations a volume spawns), `travel`, `props`, `save` (save games).
 - Physics: `physics` (+ `walking`, `falling`, `fly_swim`, `ladder_spider`, `root_motion`, `sweep` and others),
-  `projectile`, `mover`, `karma`, `ragdoll`, `limbs`, `bolton` (hats and caps that come off), `bullet_hole`.
+  `projectile`, `mover`, `karma`, `ragdoll`, `limbs`, `injuries` (injury reactions), `bolton` (hats and caps that come
+  off), `bullet_hole`.
 - AI: `ai_natives`, `ai_move`, `movement_natives` (movement natives of `Controller` and `PlayerController`), `nav`,
   `nav_jump` (the jump reach test), `senses`.
 - Media and presentation: `anim`, `pawn_anim`, `bones`, `matinee`, `canvas`, `projector`, `actor_natives`,
   `game_natives`, `damage`.
 - Host side: `client`, `input`, `host_api` (what the host may read); diagnostics: `profiling`.
 
-## p2-engine areas
-- Plugins: `P2EnginePlugins` adds, in order, `FrameOrderPlugin`, `RetailRenderPlugin`, `MeshViewPlugin`,
-  `DisplayPlugin`, `GammaPlugin`, `ModernGraphicsPlugin`, `AnimationPlugin`, `PlayPlugin`, `MapPlugin`. The viewer
-  turns off the display, gamma and modern graphics plugins.
-- Assets and settings: `library`, `loading`, `actors`, `display`, `game_dir`, `diagnostics`.
-- Install and saves: `install` (finds and checks the player's install), `game_dir_form` (the folder form the launcher
-  and the viewer share), `saves` (save files on disk).
-- Shared data: `components` (render layers, follow / canvas / view components), `shown_scene`, `level_collision`.
+## p2-host, p2-render and p2-engine areas
+The three were one crate until 2026-11-16. A crate names only the ones before it, and no crate re-exports
+another: a type is named by its own crate.
+- Plugins: `P2EnginePlugins` (in `p2-engine`) adds, in order, `FrameOrderPlugin`, the renderer's group
+  `P2RenderPlugins` (`RetailRenderPlugin`, `RetailLightPlugin`, `MainViewPlugin`, `GammaPlugin`, `ModernGraphicsPlugin`,
+  `WoundsPlugin`), `DisplayPlugin`, `AnimationPlugin`, `PlayPlugin`, `MapPlugin`. The viewer turns off the display, gamma
+  and modern graphics plugins.
+- `p2-host`: `install` (finds and checks the player's install), `game_dir`, `game_dir_form` (the folder form the
+  launcher and the viewer share), `settings` (the settings file, `Settings`,
+  `DisplayPlugin`), `window` (window mode, vsync, video modes), `frame_times`.
+- `p2-engine`, lowest module first, a module names only the ones before it:
+  `saves` (save files on disk), `actors` (reads of the VM), `emitter_changes`, `play/`, `animation`, `map/`,
+  `diagnostics` (the report).
 - Scene: `map/` (`load` = map loads as a plugin, `scene` = scene build, spawned models, particles, sprites, coronas,
-  fluids, movies, HUD), `emitter_changes`. Each of these keeps its state in its own resource. Entities made for a map
-  carry a marker and are despawned by it when the map is left.
-- Rendering, `render/`: materials and their shaders (`lightmapped`, `mesh_light`, `blended`, `actor_light`,
+  fluids, movies, HUD). Each of these keeps its state in its own resource. Entities made for a map carry a marker
+  and are despawned by it when the map is left.
+- `p2-render` top modules: `world`, `lighting`, `shadows`, `effects`, `post`, `hud`, `gpu`, `modern`, `asset_churn`; the
+  modules below sit inside them. Shared data: `components` (render layers, follow / canvas / view components),
+  `level_collision`.
+- `p2-render` `level`: the builders of the static world (BSP, terrain, static meshes, their materials and
+  collision). They never touch the VM; the game's `PreparedScene::build` calls them on the map's load thread.
+  The renderer's six core plugins are the group `P2RenderPlugins`.
+- `p2-render`, the rest: materials and their shaders (`lightmapped`, `mesh_light`, `blended`, `actor_light`,
   `terrain_material`, `particle_material`, `shader_layers` with the `layered_extension!` macro, `shaders` with the
   `ShaderLibraryPlugin`), lights (`bsp_light` = the frame's dynamic lights, `terrain_light`), `world_pass` (the
   static world drawn from one table and culled on the GPU), `translucent_order` (retail's back-to-front list for
-  see-through draws), `sampler_refresh` (texture settings act at once), the sun mask (`sun_mask`), `gamma`, `wet`,
-  `modern` (optional modern graphics).
-- View: `mesh_view` (cameras, sky, fog, zone culling, scene swap), `animation` (poses and things attached to bones).
+  see-through draws), `sampler_refresh` (texture settings act at once), `shadows`, `gamma`, `wet`,
+  `modern` (optional modern graphics). Since 2026-11-16 also: `surface.wesl` (what a lit surface does with its
+  light; the lit, particle, debris and liquid shaders call it),
+  `frame_facts` and `glow_lights` (what the game told the view each frame, and
+  the fire and flash lights made from it: drawing code cannot read `Play`, the crate boundary holds that), `particle_frame`
+  (the hand-over the particle simulation fills in place), `scene` (the description of a scene: `Scene`, `ModelView`,
+  `SectionView`, `SceneChange`) and `view` (cameras, sky, fog, zone culling, scene swap, `ShownScene`; its plugin
+  is `MainViewPlugin`, its sets `MainViewSystems` and `SceneViewSystems`).
+- Order: `p2-engine`'s `lib.rs` `FrameOrderPlugin` is the one place where an order between two plugins' sets is
+  written.
+- `animation`: poses and things attached to bones.
 - Play: `play/` (`vm_thread` = the VM thread and what the host reads from it, `world` = hand-off, tick clock,
   `Shown` and `Places`, `sound` = its own plugin, music).
 
@@ -121,8 +150,10 @@ An arrow is a chain inside a layer: the crate on the right may use the ones on i
 - `Vm` groups its state in sub-structs (`store`: names, objects, classes; `script`: memory, functions, lookups,
   states; `media`; `host`; `diagnostics`; `options`) but its methods still live on `Vm` across most modules: moving
   single-subsystem methods onto their struct is still to do.
-- Inside p2-engine the modules are meant to form layers, lowest first: `render`, `play`, `mesh_view`, `map`. Three
-  imports still point upward into `mesh_view`: `render::actor_light` (`set_specular_uv`), `render::world_pass`
-  (`SectionMaterial`) and `play` (`ShadowOnly`).
+- `p2-render` still depends on `p2-vm`, for a small set of names (`ObjectId`, `PersonHit`, `ERenderStyle`,
+  `FluidType`, `NEAR_CLIPPING_PLANE` and a few more); an actor key of the renderer's own, and those types moved
+  below `p2-vm`, would end it. `StaticCollision` sits in `p2-render`
+  because it holds Bevy handles for the albedos; its collision half belongs in `p2-collision`. 58 items of the
+  renderer became `pub` for the game side at the split: that surface should shrink.
 - The move to one plugin per feature is not finished: its last stage is still to do.
 
