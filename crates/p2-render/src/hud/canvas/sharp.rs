@@ -25,9 +25,7 @@ impl NearestImages {
         self.0.insert(id, (found, kept));
         found
     }
-}
 
-impl NearestImages {
     pub(super) fn text_page(&mut self, id: egui::TextureId, factor: f32, sources: &[Handle<Image>], contexts: &mut EguiContexts, images: &mut Assets<Image>) -> egui::TextureId {
         self.1.page(id, factor, sources, contexts, images).unwrap_or(id)
     }

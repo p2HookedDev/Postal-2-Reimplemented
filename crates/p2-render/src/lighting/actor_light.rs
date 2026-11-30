@@ -31,7 +31,7 @@ use bevy::transform::components::Transform;
 use crate::world::scene::SectionView;
 use crate::world::level_collision::{LevelCollision, StaticCollision};
 use crate::world::shader_layers::{Layers, ShaderLayers};
-use crate::gpu::shaders::add_material;
+use crate::gpu::shaders::{ShaderDef, add_material};
 
 use p2_render_cpu::MAX_HARDWARE_LIGHTS;
 use crate::gpu::shaders::SkyKey;
@@ -368,7 +368,7 @@ fn glow_vertices(light: &[VertexLight], [zr, zg, zb]: [f32; 3]) -> VertexColors 
 }
 
 pub(crate) fn glow_vertex(descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef) {
-    let main = !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE"));
+    let main = !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from(ShaderDef::PrepassPipeline));
     let Ok(zone_tint) = layout.0.get_layout(&[ATTRIBUTE_ZONE_TINT.at_shader_location(8)]) else { return };
     let Some(buffer) = descriptor.vertex.buffers.first_mut().filter(|_| main && layout.0.contains(Mesh::ATTRIBUTE_COLOR)) else { return };
     buffer.attributes.extend(zone_tint.attributes);

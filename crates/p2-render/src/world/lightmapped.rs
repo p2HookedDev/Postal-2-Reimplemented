@@ -15,7 +15,8 @@ crate::world::shader_layers::layered_extension!(
     BakedLight
 );
 
-const LIGHTMAPPED_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("lightmapped.wesl");
+const LIGHTMAPPED_FILE: &str = "lightmapped.wesl";
+const LIGHTMAPPED_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(LIGHTMAPPED_FILE);
 
 impl MaterialExtension for BakedLight {
     fn specialize(
@@ -56,6 +57,6 @@ pub struct LightmappedPlugin;
 
 impl Plugin for LightmappedPlugin {
     fn build(&self, app: &mut App) {
-        add_material::<LightmappedMaterial>(app, "lightmapped.wesl");
+        add_material::<LightmappedMaterial>(app, LIGHTMAPPED_FILE);
     }
 }

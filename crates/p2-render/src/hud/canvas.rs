@@ -92,7 +92,7 @@ impl CanvasPainter {
     pub fn paint_progress(&self, ctx: &egui::Context, rect: egui::Rect, progress: f32) {
         if let Some((bar, texture)) = &self.progress {
             let shapes = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, "progress".into())).with_clip_rect(rect);
-            shapes.add(bar.mesh(rect, progress.min(0.99), *texture));
+            shapes.add(bar.mesh(rect, progress, *texture));
         }
     }
 

@@ -15,7 +15,8 @@ crate::world::shader_layers::layered_extension!(
     DynamicLit
 );
 
-const MESH_LIGHT_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("mesh_light.wesl");
+const MESH_LIGHT_FILE: &str = "mesh_light.wesl";
+const MESH_LIGHT_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(MESH_LIGHT_FILE);
 
 impl MaterialExtension for DynamicLit {
     fn specialize(
@@ -46,6 +47,6 @@ pub struct MeshLightPlugin;
 
 impl Plugin for MeshLightPlugin {
     fn build(&self, app: &mut App) {
-        add_material::<MeshLitMaterial>(app, "mesh_light.wesl");
+        add_material::<MeshLitMaterial>(app, MESH_LIGHT_FILE);
     }
 }

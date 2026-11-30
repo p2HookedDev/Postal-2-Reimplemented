@@ -15,6 +15,12 @@ pub enum SectionChunks {
     Chunked,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Skinning {
+    Gpu,
+    Cpu,
+}
+
 pub fn sections_of_static_mesh<S: SceneAssets>(mesh: &StaticMesh, t: &mut S, chunks: SectionChunks, mut texture: impl FnMut(&mut S, usize) -> Option<MaterialImages>) -> Vec<SectionView> {
     static_mesh_to_meshes(mesh)
         .into_iter()
@@ -35,6 +41,8 @@ pub(super) fn use_uv_stream(section: &mut Mesh, mesh: &StaticMesh, found: Option
     }
 }
 
+const SKELETAL_MESH: &str = "SkeletalMesh";
+
 pub fn skeletal_sections<S: SceneAssets>(
     game: &mut Game,
     t: &mut S,
@@ -42,13 +50,13 @@ pub fn skeletal_sections<S: SceneAssets>(
     path: &str,
     skins: &[Option<String>],
 ) -> Option<(SkeletalMesh, PackageId, Vec<SectionView>, Vec<Handle<Mesh>>)> {
-    let (mesh_id, mesh_export) = game.export_by_path_of_class(path, "SkeletalMesh")?;
+    let (mesh_id, mesh_export) = game.export_by_path_of_class(path, SKELETAL_MESH)?;
     let mesh = {
         let (pkg, file) = game.data(mesh_id);
         let export = &pkg.exports[mesh_export];
-        (pkg.object_name(export.class_index) == Some("SkeletalMesh")).then(|| read_skeletal_mesh(pkg, file, export).ok()).flatten()?
+        (pkg.object_name(export.class_index) == Some(SKELETAL_MESH)).then(|| read_skeletal_mesh(pkg, file, export).ok()).flatten()?
     };
-    let (sections, handles) = skeletal_mesh_sections(game, t, texture, &mesh, mesh_id, skins, true);
+    let (sections, handles) = skeletal_mesh_sections(game, t, texture, &mesh, mesh_id, skins, Skinning::Gpu);
     Some((mesh, mesh_id, sections, handles))
 }
 
@@ -66,10 +74,10 @@ pub fn skeletal_mesh_sections<S: SceneAssets>(
     mesh: &SkeletalMesh,
     mesh_id: PackageId,
     skins: &[Option<String>],
-    gpu_skin: bool,
+    skinning: Skinning,
 ) -> (Vec<SectionView>, Vec<Handle<Mesh>>) {
     let mut handles = Vec::new();
-    let gpu_skin = (gpu_skin && mesh.bones.len() <= MAX_JOINTS).then(|| {
+    let gpu_skin = (skinning == Skinning::Gpu && mesh.bones.len() <= MAX_JOINTS).then(|| {
         let (inverse, bind) = skin_bind(mesh);
         Skin { inverse_bindposes: t.add_bindposes(SkinnedMeshInverseBindposes::from(inverse)), bind: bind.into() }
     });

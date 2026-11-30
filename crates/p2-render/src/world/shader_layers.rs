@@ -4,7 +4,7 @@ use bevy::material::AlphaMode;
 use bevy::math::Vec4;
 use bevy::pbr::StandardMaterial;
 use bevy::reflect::Reflect;
-use p2_assets::UvModifier;
+use p2_assets::{RenderState, UvModifier};
 use p2_bevy_assets::library::{SpecularCoords, SpecularParams};
 use bevy::render::render_resource::ShaderType;
 
@@ -60,6 +60,11 @@ impl Layers {
         };
         let specular_uv = if flat_specular.is_some() { specular_uv } else { Vec::new() };
         Self { detail, specular, flat_specular, params, premultiplied, specular_uv }
+    }
+
+    pub fn for_state(detail: Option<Handle<Image>>, specular: Option<(Handle<Image>, SpecularParams)>, state: &RenderState) -> Self {
+        let premultiplied = state.opacity.is_some() && (state.glow.is_some() || state.specular.is_some());
+        Self::new(detail, state.detail.as_ref().map_or(0.0, |detail| detail.scale), specular, state.specular_uv.clone(), premultiplied)
     }
 
     pub fn darkening(mut self) -> Self {

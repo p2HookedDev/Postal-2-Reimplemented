@@ -27,7 +27,7 @@ use p2_bevy_assets::library::Library;
 use p2_engine::map::{
     CanvasArea, MapSystems, SceneTargets, Session, animate_mesh_with, travel_package,
 };
-use p2_render::world::level::{SectionChunks, material_images, sections_of_static_mesh, skeletal_mesh_sections};
+use p2_render::world::level::{SectionChunks, Skinning, material_images, sections_of_static_mesh, skeletal_mesh_sections};
 use p2_render::world::scene::{ModelView, Scene, SectionView};
 use p2_engine::play::PlayWorld;
 
@@ -386,7 +386,7 @@ fn show_skeletal_mesh(open: &OpenPackage, index: usize, library: &mut Library, r
     let mut handles = Vec::new();
     let mut sections = Vec::new();
     if let Ok((game, id)) = library.open(root, path) {
-        (sections, handles) = skeletal_mesh_sections(game, &mut t.scene.assets, &mut material_images, &mesh, id, &[], false);
+        (sections, handles) = skeletal_mesh_sections(game, &mut t.scene.assets, &mut material_images, &mesh, id, &[], Skinning::Cpu);
     }
     let animations: Vec<_> = (pkg.exports.iter())
         .filter(|e| pkg.object_name(e.class_index) == Some("MeshAnimation"))

@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bevy::asset::{AssetHandleProvider, AssetId, Assets, Handle};
@@ -8,6 +7,7 @@ use bevy::mesh::Mesh;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use p2_assets::Blending;
 use p2_bevy_assets::library::{Game, export_reference};
+use rustc_hash::FxHashMap;
 
 use crate::effects::wet::WetTextures;
 
@@ -24,10 +24,10 @@ pub struct PendingAssets {
     bindpose_ids: AssetHandleProvider,
     pub(super) meshes: Vec<(Handle<Mesh>, Mesh)>,
     pub(super) images: Vec<(Handle<Image>, Image)>,
-    image_sizes: Arc<Mutex<HashMap<AssetId<Image>, UVec2>>>,
+    image_sizes: Arc<Mutex<FxHashMap<AssetId<Image>, UVec2>>>,
     bindposes: Vec<(Handle<SkinnedMeshInverseBindposes>, SkinnedMeshInverseBindposes)>,
     pub wet: Vec<(AssetId<Image>, p2_bevy_assets::library::WetSource)>,
-    albedos: Arc<Mutex<HashMap<AssetId<Image>, [f32; 3]>>>,
+    albedos: Arc<Mutex<FxHashMap<AssetId<Image>, [f32; 3]>>>,
 }
 
 impl PendingAssets {

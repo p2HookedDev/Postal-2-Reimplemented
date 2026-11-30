@@ -6,7 +6,7 @@ use bevy::image::Image;
 use bevy::light::ClusteredDecal;
 use bevy::mesh::Mesh;
 use bevy::time::{Real, Time};
-use p2_host::frame_times::{MESH_WRITERS, MESH_WRITES};
+use p2_host::frame_times::{MESH_WRITES, MeshWrite};
 
 use crate::lighting::actor_light::ActorLitMaterial;
 use crate::world::blended::TerrainLayerMaterial;
@@ -59,10 +59,9 @@ fn log_asset_churn(
         terrain_layers.map_or(0, |store| store.len()),
         decals.iter().count()
     );
-    let by: Vec<String> = MESH_WRITERS
+    let by: Vec<String> = MeshWrite::ALL
         .iter()
-        .zip(&MESH_WRITES)
-        .map(|(name, count)| format!("{name} {}", (count.swap(0, std::sync::atomic::Ordering::Relaxed) as f32 * per_second) as u32))
+        .map(|&writer| format!("{} {}", writer.label(), (MESH_WRITES[writer as usize].swap(0, std::sync::atomic::Ordering::Relaxed) as f32 * per_second) as u32))
         .collect();
     bevy::log::info!("mesh writes a second by writer: {}", by.join(", "));
 }

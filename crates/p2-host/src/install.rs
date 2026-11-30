@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use p2_bevy_assets::library::{PARADISE_LOST_FOLDER, SYSTEM_FOLDER};
+
 const REQUIRED: &[&[&str]] = &[&["Core.u"], &["Engine.u"], &["Postal2.ini", "Default.ini"]];
 
 const STEAM_APP_ID: u32 = 223470;
@@ -41,19 +43,19 @@ pub fn validate(dir: &Path) -> Result<InstallInfo, InstallError> {
 }
 
 fn missing_file(dir: &Path) -> Option<&'static str> {
-    let system = dir.join("System");
+    let system = dir.join(SYSTEM_FOLDER);
     REQUIRED.iter().find(|names| !names.iter().any(|name| system.join(name).is_file())).map(|names| names[0])
 }
 
 impl InstallInfo {
     fn read(dir: &Path) -> Self {
-        let system = dir.join("System");
+        let system = dir.join(SYSTEM_FOLDER);
         let version = fs::read(system.join("Version.ini")).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
         Self {
             dir: dir.to_path_buf(),
             installed_type: ini_value(&version, "InstalledType"),
             installed_version: ini_value(&version, "InstalledVersion"),
-            paradise_lost: dir.join("Paradise Lost").is_dir(),
+            paradise_lost: dir.join(PARADISE_LOST_FOLDER).is_dir(),
         }
     }
 

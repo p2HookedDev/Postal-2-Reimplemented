@@ -99,7 +99,7 @@ impl Plugin for ShaderLibraryPlugin {
         }
         let half_floats = app.world().get_resource::<RenderDevice>().is_some_and(|device| device.features().contains(WgpuFeatures::SHADER_F16));
         if let Some(mut projector) = app.world_mut().resource_mut::<Assets<Shader>>().get_mut(PROJECTOR_SHADER.id()) {
-            projector.shader_defs.push(ShaderDefVal::Bool("HALF_FLOATS".into(), half_floats));
+            projector.shader_defs.push(ShaderDefVal::Bool(ShaderDef::HalfFloats.name().into(), half_floats));
         }
     }
 }
@@ -144,6 +144,43 @@ pub(crate) fn shader_const(source: &str, name: &str) -> f64 {
     parsed.unwrap_or_else(|| panic!("const {name} = {value} is not a number"))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ShaderDef {
+    PrepassPipeline,
+    Bindless,
+    DistanceFog,
+    HalfFloats,
+    SkyView,
+    SeeThrough,
+    PoolMirror,
+    GlassMirror,
+    ScreenSun,
+    CachedLamps,
+}
+
+impl ShaderDef {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::PrepassPipeline => "PREPASS_PIPELINE",
+            Self::Bindless => "BINDLESS",
+            Self::DistanceFog => "DISTANCE_FOG",
+            Self::HalfFloats => "HALF_FLOATS",
+            Self::SkyView => "SKY_VIEW",
+            Self::SeeThrough => "P2_SEE_THROUGH",
+            Self::PoolMirror => "POOL_MIRROR",
+            Self::GlassMirror => "GLASS_MIRROR",
+            Self::ScreenSun => "SCREEN_SUN",
+            Self::CachedLamps => "CACHED_LAMPS",
+        }
+    }
+}
+
+impl From<ShaderDef> for ShaderDefVal {
+    fn from(def: ShaderDef) -> Self {
+        def.name().into()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SkyKey {
     pub sky: bool,
@@ -165,17 +202,17 @@ pub(crate) fn mark_sky(descriptor: &mut RenderPipelineDescriptor, key: SkyKey) {
 }
 
 pub(crate) fn sky_vertex(descriptor: &mut RenderPipelineDescriptor) {
-    let prepass = descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE"));
+    let prepass = descriptor.vertex.shader_defs.contains(&ShaderDefVal::from(ShaderDef::PrepassPipeline));
     descriptor.vertex.shader = SKY_VERTEX_SHADER;
     descriptor.vertex.entry_point = Some(if prepass { "prepass_vertex" } else { "vertex" }.into());
     sky_view_defs(descriptor);
 }
 
 pub(crate) fn sky_view_defs(descriptor: &mut RenderPipelineDescriptor) {
-    descriptor.vertex.shader_defs.push("SKY_VIEW".into());
+    descriptor.vertex.shader_defs.push(ShaderDef::SkyView.into());
     if let Some(fragment) = descriptor.fragment.as_mut() {
-        fragment.shader_defs.retain(|def| !matches!(def, ShaderDefVal::Bool(name, _) if name == "DISTANCE_FOG"));
-        fragment.shader_defs.push("SKY_VIEW".into());
+        fragment.shader_defs.retain(|def| !matches!(def, ShaderDefVal::Bool(name, _) if name == ShaderDef::DistanceFog.name()));
+        fragment.shader_defs.push(ShaderDef::SkyView.into());
     }
 }
 
@@ -190,7 +227,7 @@ pub(crate) fn mark_see_through(descriptor: &mut RenderPipelineDescriptor, key: M
     if key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == MeshPipelineKey::BLEND_ALPHA
         && let Some(fragment) = descriptor.fragment.as_mut()
     {
-        fragment.shader_defs.push("P2_SEE_THROUGH".into());
+        fragment.shader_defs.push(ShaderDef::SeeThrough.into());
     }
 }
 
@@ -201,11 +238,9 @@ pub(crate) fn mark_pool_mirror(descriptor: &mut RenderPipelineDescriptor, mesh_k
         && mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == MeshPipelineKey::BLEND_OPAQUE
         && let Some(fragment) = descriptor.fragment.as_mut()
     {
-        fragment.shader_defs.push("POOL_MIRROR".into());
+        fragment.shader_defs.push(ShaderDef::PoolMirror.into());
     }
 }
-
-pub(crate) const GLASS_MIRROR: &str = "GLASS_MIRROR";
 
 /// Glass blends minus the frame's alpha squared; the negative alpha tells the reflections pass to skip the pixel.
 pub(crate) fn mark_glass_mirror(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey) {
@@ -219,9 +254,9 @@ pub(crate) fn mark_glass_mirror(descriptor: &mut RenderPipelineDescriptor, mesh_
     let Some(fragment) = descriptor.fragment.as_mut().filter(|_| wanted) else {
         return;
     };
-    fragment.shader_defs.push(GLASS_MIRROR.into());
+    fragment.shader_defs.push(ShaderDef::GlassMirror.into());
     if premultiplied {
-        fragment.shader_defs.push("P2_SEE_THROUGH".into());
+        fragment.shader_defs.push(ShaderDef::SeeThrough.into());
     }
     if let Some(blend) = fragment.targets.first_mut().and_then(|target| target.as_mut()).and_then(|target| target.blend.as_mut()) {
         blend.alpha = BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::DstAlpha, operation: BlendOperation::Subtract };
@@ -229,7 +264,7 @@ pub(crate) fn mark_glass_mirror(descriptor: &mut RenderPipelineDescriptor, mesh_
 }
 
 fn over_prepass(descriptor: &RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey) -> bool {
-    let main = !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE"));
+    let main = !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from(ShaderDef::PrepassPipeline));
     let opaque = mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == MeshPipelineKey::BLEND_OPAQUE;
     main && opaque && !key.sky && mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS)
 }
@@ -248,20 +283,20 @@ pub(crate) fn mark_screen_sun(descriptor: &mut RenderPipelineDescriptor, mesh_ke
     if screen
         && over_prepass(descriptor, mesh_key, key)
         && let Some(fragment) = descriptor.fragment.as_mut()
-        && fragment.shader_defs.contains(&ShaderDefVal::from("BINDLESS"))
+        && fragment.shader_defs.contains(&ShaderDefVal::from(ShaderDef::Bindless))
     {
-        fragment.shader_defs.push("SCREEN_SUN".into());
+        fragment.shader_defs.push(ShaderDef::ScreenSun.into());
     }
 }
 
 pub(crate) fn mark_cached_lamps(descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef) {
-    let main = !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE"));
+    let main = !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from(ShaderDef::PrepassPipeline));
     if main
         && layout.0.contains(Mesh::ATTRIBUTE_COLOR)
         && let Some(fragment) = descriptor.fragment.as_mut()
-        && fragment.shader_defs.contains(&ShaderDefVal::from("BINDLESS"))
+        && fragment.shader_defs.contains(&ShaderDefVal::from(ShaderDef::Bindless))
     {
-        fragment.shader_defs.push("CACHED_LAMPS".into());
+        fragment.shader_defs.push(ShaderDef::CachedLamps.into());
     }
 }
 

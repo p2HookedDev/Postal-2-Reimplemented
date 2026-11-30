@@ -41,6 +41,7 @@ use crate::hud::overlay_route::{HudSlotPlan, slot_of_layers};
 use crate::world::view::HudCamera;
 
 const SLOT_SUBVIEWS: u32 = 64;
+const LABEL: &str = "hud_slot_pass";
 
 pub struct SlotPassPlugin;
 
@@ -301,14 +302,14 @@ fn draw_carried_slots(
             ops.load = LoadOp::Clear(0.0);
         }
         let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
-            label: Some("hud_slot_pass"),
+            label: Some(LABEL),
             color_attachments: &[Some(target.get_color_attachment())],
             depth_stencil_attachment: Some(depth_attachment),
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        let span = diagnostics.pass_span(&mut pass, "hud_slot_pass");
+        let span = diagnostics.pass_span(&mut pass, LABEL);
         if let Some(viewport) = &camera.viewport {
             pass.set_camera_viewport(viewport);
         }

@@ -5,6 +5,7 @@ use bevy::math::{UVec2, Vec2, Vec3};
 use bevy_egui::egui;
 
 use p2_host::settings::{MODERN_HUD_SAFE_AREA, MODERN_SHARP_HUD, MODERN_WIDE_VIEW, Settings};
+use crate::gpu::screen_pass::modern_level;
 use crate::world::view::{MainView, SceneViewSystems};
 use crate::world::frame_facts::FrameFacts;
 
@@ -32,14 +33,14 @@ impl Plugin for ModernViewPlugin {
 
 fn follow_settings(settings: Option<Res<Settings>>, facts: Res<FrameFacts>, view: Option<ResMut<MainView>>) {
     let Some(mut view) = view else { return };
-    let level = |name: &str| settings.as_ref().map_or(0, |settings| settings.modern_level(name));
-    let wide = level(MODERN_WIDE_VIEW) > 0;
+    let wide = modern_level(settings.as_deref(), MODERN_WIDE_VIEW) > 0;
+    let sharp = modern_level(settings.as_deref(), MODERN_SHARP_HUD);
     let wanted = ModernView {
         wide,
         bars: wide && facts.cutscene,
-        safe_area: level(MODERN_HUD_SAFE_AREA) > 0,
-        sharp_hud: level(MODERN_SHARP_HUD) > 0,
-        sharp_text: level(MODERN_SHARP_HUD) > 1,
+        safe_area: modern_level(settings.as_deref(), MODERN_HUD_SAFE_AREA) > 0,
+        sharp_hud: sharp > 0,
+        sharp_text: sharp > 1,
         photo_fov: settings.as_deref().and_then(Settings::photo_fov),
     };
     if view.modern != wanted {

@@ -61,7 +61,12 @@ impl FrameTimes {
         }
         let mut sorted: Vec<(String, Duration)> = profile.drain().collect();
         for (part, time) in &sorted {
-            *self.vm_parts.entry(part.clone()).or_default() += *time;
+            match self.vm_parts.get_mut(part) {
+                Some(total) => *total += *time,
+                None => {
+                    self.vm_parts.insert(part.clone(), *time);
+                }
+            }
         }
         sorted.sort_by(|(a, a_time), (b, b_time)| b_time.cmp(a_time).then_with(|| a.cmp(b)));
         self.current.profile = sorted;
@@ -115,8 +120,23 @@ pub enum MeshWrite {
     AirLiquid,
 }
 
-pub const MESH_WRITERS: [&str; 7] = ["strips", "beams", "sprite grids", "fluids", "actor vertex light", "terrain light", "liquids in the air"];
-pub static MESH_WRITES: [std::sync::atomic::AtomicU32; 7] = [const { std::sync::atomic::AtomicU32::new(0) }; 7];
+impl MeshWrite {
+    pub const ALL: [Self; 7] = [Self::Strip, Self::Beam, Self::SpriteGrid, Self::Fluid, Self::ActorLight, Self::TerrainLight, Self::AirLiquid];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Strip => "strips",
+            Self::Beam => "beams",
+            Self::SpriteGrid => "sprite grids",
+            Self::Fluid => "fluids",
+            Self::ActorLight => "actor vertex light",
+            Self::TerrainLight => "terrain light",
+            Self::AirLiquid => "liquids in the air",
+        }
+    }
+}
+
+pub static MESH_WRITES: [std::sync::atomic::AtomicU32; MeshWrite::ALL.len()] = [const { std::sync::atomic::AtomicU32::new(0) }; MeshWrite::ALL.len()];
 
 pub fn mesh_written(by: MeshWrite) {
     MESH_WRITES[by as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);

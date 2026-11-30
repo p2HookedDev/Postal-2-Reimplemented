@@ -248,19 +248,17 @@ pub fn apply(
         } else {
             camera.remove::<ModernBloom>();
         }
-        let mut post = commands.entity(entity);
         if sharpen > 0 {
-            post.insert(ContrastAdaptiveSharpening { sharpening_strength: f32::from(sharpen) / 10.0, ..ContrastAdaptiveSharpening::default() });
+            camera.insert(ContrastAdaptiveSharpening { sharpening_strength: f32::from(sharpen) / 10.0, ..ContrastAdaptiveSharpening::default() });
         } else {
-            post.remove::<ContrastAdaptiveSharpening>();
+            camera.remove::<ContrastAdaptiveSharpening>();
         }
         let temporal = settings.modern_level(MODERN_TEMPORAL_AA) > 0;
         match if temporal { 0 } else { settings.modern_level(MODERN_ANTI_ALIASING) } {
-            1 => post.remove::<Smaa>().insert(Fxaa::default()),
-            2 => post.remove::<Fxaa>().insert(Smaa { preset: SmaaPreset::High }),
-            _ => post.remove::<(Fxaa, Smaa)>(),
+            1 => camera.remove::<Smaa>().insert(Fxaa::default()),
+            2 => camera.remove::<Fxaa>().insert(Smaa { preset: SmaaPreset::High }),
+            _ => camera.remove::<(Fxaa, Smaa)>(),
         };
-        let mut camera = commands.entity(entity);
         if contact > 0 {
             camera.insert(sun_contact_shadows(contact));
         } else {
@@ -638,10 +636,10 @@ fn sun_casters(
             let still = entity.get::<StillProp>().is_some_and(|still| still.0);
             let mover = (entity.contains::<FollowActor>() || entity.contains::<FollowBone>()) && !still;
             let cast = caster_layers(&current, casts, mover);
-            let resting = still && cast.intersects(&RenderLayers::layer(STATIC_CASTER_LAYER));
+            let cached = RenderLayers::layer(STATIC_CASTER_LAYER);
+            let resting = still && cast.intersects(&cached);
             let wanted = if resting { cast.with(RESTING_PROP_LAYER) } else { cast.without(RESTING_PROP_LAYER) };
             if wanted != current {
-                let cached = RenderLayers::layer(STATIC_CASTER_LAYER);
                 if wanted.intersects(&cached) != current.intersects(&cached) {
                     stale.mark_near();
                 }

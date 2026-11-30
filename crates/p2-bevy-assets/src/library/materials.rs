@@ -146,9 +146,8 @@ impl Game {
             let faces = self.with_objects(id, |objects, source| read_cubemap_faces(objects, source, export).ok())?;
             let mut decoded = Vec::new();
             for face in faces {
-                let (face_id, face_export) = self.export_of(id, face)?;
-                let (texture, palette) = self.texture_at(face_id, face_export)?;
-                let mut face = p2_assets::texture_rgba(&texture, palette.as_deref())?;
+                let face = self.export_of(id, face)?;
+                let mut face = self.rgba_at(face)?;
                 if let Some(tint) = specular.tint {
                     tint_texels(&mut face.2, tint);
                 }
@@ -181,11 +180,7 @@ impl Game {
 
     fn glow_bake(&mut self, source: TextureSource) -> Option<(Image, Image)> {
         let [glow, mask] = source.glow?;
-        let mut rgba = |(id, export): (PackageId, usize)| {
-            let (texture, palette) = self.texture_at(id, export)?;
-            p2_assets::texture_rgba(&texture, palette.as_deref())
-        };
-        let (diffuse, glow, mask) = (rgba(source.texture?)?, rgba(glow)?, rgba(mask)?);
+        let (diffuse, glow, mask) = (self.rgba_at(source.texture?)?, self.rgba_at(glow)?, self.rgba_at(mask)?);
         Some(texture_glow(view(&diffuse), view(&glow), view(&mask)))
     }
 
@@ -207,13 +202,9 @@ impl Game {
     }
 
     fn combined_image(&mut self, combine: CombineSource) -> Option<Image> {
-        let mut rgba = |(id, export): (PackageId, usize)| {
-            let (texture, palette) = self.texture_at(id, export)?;
-            p2_assets::texture_rgba(&texture, palette.as_deref())
-        };
-        let (material1, material2) = (rgba(combine.material1)?, rgba(combine.material2)?);
+        let (material1, material2) = (self.rgba_at(combine.material1)?, self.rgba_at(combine.material2)?);
         let mask = match combine.mask {
-            Some(mask) => Some(rgba(mask)?),
+            Some(mask) => Some(self.rgba_at(mask)?),
             None => None,
         };
         Some(texture_combined(&combine.ops, view(&material1), view(&material2), mask.as_ref().map(view)))
@@ -302,6 +293,11 @@ impl Game {
         Some((texture, palette))
     }
 
+    fn rgba_at(&mut self, (id, export): (PackageId, usize)) -> Option<(u32, u32, Vec<[u8; 4]>)> {
+        let (texture, palette) = self.texture_at(id, export)?;
+        p2_assets::texture_rgba(&texture, palette.as_deref())
+    }
+
     fn base_texture_export(
         &mut self,
         mut id: PackageId,
@@ -333,7 +329,7 @@ impl Game {
                 BaseTexture::None if state.blending == Some(Blending::Invisible) => return walk(None, None),
                 BaseTexture::None => return None,
                 BaseTexture::Import(import) => {
-                    (id, material) = self.export_of(id, import).map(|(id, e)| (id, e as i32 + 1))?;
+                    (id, material) = self.export_of(id, import).map(|(id, e)| (id, export_reference(e)))?;
                 }
             }
         }

@@ -96,7 +96,7 @@ pub fn bsp_models(
         None => [0.0; 4],
     };
     let (mut textured, mut lit) = (0, 0);
-    let mut drawn = Vec::new();
+    let (mut models, mut sky_models) = (Vec::new(), Vec::new());
     let mut masked_casters = Vec::new();
     let mut material_albedos = FxHashMap::default();
     for (BspKey { in_sky, material, atlas, flags, zones, .. }, polygons) in groups {
@@ -142,10 +142,9 @@ pub fn bsp_models(
             let chunks = if flags & poly_flags::TRANSLUCENT == 0 { crate::world::world_pass::chunks_of(&mut mesh) } else { None };
             let section = SectionView::textured(t.add_mesh(mesh), found.clone());
             let section = SectionView { no_scene_lights: true, lightmap: lightmap.clone().filter(|_| !section.fullbright), chunks, bsp_node, ..section };
-            drawn.push((in_sky, ModelView { sections: vec![section], instances: vec![Transform::IDENTITY], zone, casts: !in_sky }));
+            let drawn_by = if in_sky { &mut sky_models } else { &mut models };
+            drawn_by.push(ModelView { sections: vec![section], instances: vec![Transform::IDENTITY], zone, casts: !in_sky });
         }
     }
-    let (sky_bsp, bsp): (Vec<_>, Vec<_>) = drawn.into_iter().partition(|(in_sky, _)| *in_sky);
-    let strip = |models: Vec<(bool, ModelView)>| models.into_iter().map(|(_, model)| model).collect::<Vec<_>>();
-    BspParts { models: strip(bsp), sky_models: strip(sky_bsp), textured, lit, min, max, atlases, masked_casters, material_albedos, shadow_surfaces: surfaces.into() }
+    BspParts { models, sky_models, textured, lit, min, max, atlases, masked_casters, material_albedos, shadow_surfaces: surfaces.into() }
 }

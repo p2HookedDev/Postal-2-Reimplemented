@@ -1,5 +1,4 @@
-use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasher, Hash};
+use std::hash::Hash;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use bevy::asset::{AssetId, Handle};
@@ -8,7 +7,7 @@ use bevy::math::Vec2;
 use p2_assets::{FinalBlend, RenderState};
 use p2_bevy_assets::library::{Game, SourceLayers, export_reference, SpecularMask, SpecularSource, TextureDecode, TextureSource, specular_params};
 use p2_package::PackageId;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{PendingAssets, SceneAssets};
 use crate::world::level_collision::mean_albedo;
@@ -16,13 +15,13 @@ use crate::world::scene::{MaterialImages, ModelView, WorldPassUse};
 
 #[derive(Default)]
 pub struct MaterialCache {
-    cache: Mutex<HashMap<(PackageId, i32), Arc<OnceLock<Option<MaterialImages>>>>>,
-    images: Mutex<HashMap<TextureSource, Arc<OnceLock<Option<MaterialImages>>>>>,
+    cache: Mutex<FxHashMap<(PackageId, i32), Arc<OnceLock<Option<MaterialImages>>>>>,
+    images: Mutex<FxHashMap<TextureSource, Arc<OnceLock<Option<MaterialImages>>>>>,
     details: Mutex<FxHashMap<(PackageId, usize), Arc<OnceLock<Option<Handle<Image>>>>>>,
     speculars: Mutex<FxHashMap<SpecularSource, Arc<OnceLock<Option<Handle<Image>>>>>>,
 }
 
-fn entry_cell<K: Hash + Eq, V, S: BuildHasher>(map: &Mutex<HashMap<K, Arc<OnceLock<V>>, S>>, key: K) -> Arc<OnceLock<V>> {
+fn entry_cell<K: Hash + Eq, V>(map: &Mutex<FxHashMap<K, Arc<OnceLock<V>>>>, key: K) -> Arc<OnceLock<V>> {
     Arc::clone(map.lock().unwrap_or_else(PoisonError::into_inner).entry(key).or_default())
 }
 
@@ -100,7 +99,7 @@ pub fn switched_images(game: &mut Game, materials: &MaterialCache) -> Vec<((Pack
 }
 
 pub fn mark_restyled<'a>(models: &mut [ModelView], switches: impl Iterator<Item = &'a SwitchImage>) {
-    let restyled: HashSet<AssetId<Image>> = switches.filter(|switch| switch.whole).map(|switch| switch.image).collect();
+    let restyled: FxHashSet<AssetId<Image>> = switches.filter(|switch| switch.whole).map(|switch| switch.image).collect();
     for section in models.iter_mut().flat_map(|model| &mut model.sections) {
         if section.texture.as_ref().is_some_and(|texture| restyled.contains(&texture.id())) {
             section.world_pass = WorldPassUse::CastOnly;

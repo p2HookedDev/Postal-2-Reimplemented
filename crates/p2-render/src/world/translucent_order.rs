@@ -269,7 +269,7 @@ fn order_phase(
             TransparentSortingInfo3d::Sorted { mesh_center, depth_bias } => {
                 TransparentSortingInfo3d::Sorted { mesh_center: center_now(key.1).unwrap_or(mesh_center), depth_bias }
             }
-            other => other,
+            TransparentSortingInfo3d::AlwaysOnTop => TransparentSortingInfo3d::AlwaysOnTop,
         };
         side.push((key, sorting));
     }

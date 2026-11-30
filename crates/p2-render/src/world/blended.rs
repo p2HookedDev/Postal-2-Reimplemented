@@ -10,7 +10,7 @@ use bevy::shader::{Shader, ShaderRef};
 
 use crate::world::shader_layers::{Layers, ShaderLayers};
 use crate::gpu::shaders::{SkyKey, add_shaders};
-use crate::world::terrain_material::TerrainMaterial;
+use crate::world::terrain_material::{TERRAIN_FILE, TerrainMaterial};
 
 pub type BlendedMaterial = ExtendedMaterial<StandardMaterial, OpaqueDecals>;
 
@@ -19,7 +19,8 @@ crate::world::shader_layers::layered_extension!(
     OpaqueDecals
 );
 
-const BLENDED_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("blended.wesl");
+const BLENDED_FILE: &str = "blended.wesl";
+const BLENDED_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(BLENDED_FILE);
 
 impl MaterialExtension for OpaqueDecals {
     fn fragment_shader() -> ShaderRef {
@@ -97,7 +98,8 @@ impl From<&TerrainLayer> for SkyKey {
     }
 }
 
-const TERRAIN_LAYER_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("terrain_layer.wesl");
+const TERRAIN_LAYER_FILE: &str = "terrain_layer.wesl";
+const TERRAIN_LAYER_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(TERRAIN_LAYER_FILE);
 
 impl MaterialExtension for TerrainLayer {
     fn fragment_shader() -> ShaderRef {
@@ -138,7 +140,7 @@ impl Plugin for BlendedPlugin {
             return;
         }
         crate::gpu::shaders::add_libraries(app);
-        add_shaders(app, ["terrain.wesl", "blended.wesl", "terrain_layer.wesl"]);
+        add_shaders(app, [TERRAIN_FILE, BLENDED_FILE, TERRAIN_LAYER_FILE]);
         app.add_plugins((
             MaterialPlugin::<TerrainMaterial>::default(),
             MaterialPlugin::<BlendedMaterial>::default(),

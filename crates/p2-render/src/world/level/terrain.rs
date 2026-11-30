@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use bevy::asset::Handle;
 use bevy::image::Image;
 use bevy::material::AlphaMode;
@@ -9,6 +8,7 @@ use p2_bevy_assets::{alpha_map_image, modulate_2x, terrain_layer_mesh, unreal_tr
 use p2_bevy_assets::library::Game;
 use p2_math::Vector;
 use p2_package::PackageId;
+use rustc_hash::FxHashMap;
 use super::{PendingAssets, SceneAssets, SectionChunks, sections_of_static_mesh};
 use super::static_meshes::grid_cell;
 use crate::lighting::actor_light::keep_for_relighting;
@@ -57,9 +57,7 @@ fn terrain_layers(
             continue;
         };
         let Some(MaterialImages { image, glow, detail, specular, state }) = texture(game, t, id, layer.texture) else { continue };
-        let premultiplied = state.opacity.is_some() && (state.glow.is_some() || state.specular.is_some());
-        let scale = state.detail.map_or(0.0, |detail| detail.scale);
-        let shader_layers = crate::world::shader_layers::Layers::new(detail, scale, specular, state.specular_uv, premultiplied);
+        let shader_layers = crate::world::shader_layers::Layers::for_state(detail, specular, &state);
         let (w, h) = (width as usize, height as usize);
         let per_vertex = surface
             .alpha_uvs
@@ -90,27 +88,17 @@ fn sector_sections(
         layer.glow.is_some() || shader.detail.is_some() || shader.specular.is_some() || shader.flat_specular.is_some()
     });
     let mut handles = Vec::new();
-    let sector_vertices = p2_bevy_assets::SectorVertices::new(triangles, terrain.vertices.len());
-    let sections: Vec<SectionView> = if crate::world::terrain_material::one_pass(drawn.len(), shader_layers) {
-        let mut mesh = terrain_layer_mesh(&terrain.vertices, normals, &sector_vertices, &[], alpha_uvs, lighting, None);
+    let mut section = |t: &mut PendingAssets, mut mesh: Mesh, alpha_mode: AlphaMode, texture: &Handle<Image>| {
         if !in_sky {
             keep_for_relighting(&mut mesh);
         }
-        let chunks = crate::world::world_pass::chunks_of(&mut mesh);
+        let chunks = if alpha_mode == AlphaMode::Opaque { crate::world::world_pass::chunks_of(&mut mesh) } else { None };
         let mesh = t.add_mesh(mesh);
         handles.push(mesh.clone());
-        let terrain_layers = drawn
-            .iter()
-            .map(|layer| crate::world::terrain_material::TerrainPassLayer {
-                texture: layer.image.clone(),
-                alpha_map: layer.alpha_map.clone(),
-                matrix: layer.matrix,
-            })
-            .collect();
-        vec![SectionView {
+        SectionView {
             mesh,
-            texture: Some(drawn[0].image.clone()),
-            alpha_mode: AlphaMode::Opaque,
+            texture: Some(texture.clone()),
+            alpha_mode,
             no_scene_lights: true,
             fullbright: false,
             glow: None,
@@ -121,45 +109,39 @@ fn sector_sections(
             skin: None,
             tint: [1.0; 4],
             alpha_map: None,
-            terrain: terrain_layers,
+            terrain: Vec::new(),
             chunks,
             world_pass: crate::world::scene::WorldPassUse::Drawn,
             bsp_node: None,
             terrain_layer: None,
-        }]
+        }
+    };
+    let sector_vertices = p2_bevy_assets::SectorVertices::new(triangles, terrain.vertices.len());
+    let sections: Vec<SectionView> = if crate::world::terrain_material::one_pass(drawn.len(), shader_layers) {
+        let mesh = terrain_layer_mesh(&terrain.vertices, normals, &sector_vertices, &[], alpha_uvs, lighting, None);
+        let terrain_layers = drawn
+            .iter()
+            .map(|layer| crate::world::terrain_material::TerrainPassLayer {
+                texture: layer.image.clone(),
+                alpha_map: layer.alpha_map.clone(),
+                matrix: layer.matrix,
+            })
+            .collect();
+        vec![SectionView { terrain: terrain_layers, ..section(t, mesh, AlphaMode::Opaque, &drawn[0].image) }]
     } else {
         let mut first = true;
         drawn
             .iter()
             .map(|layer| {
                 let opaque = std::mem::take(&mut first);
-                let mut mesh =
+                let mesh =
                     terrain_layer_mesh(&terrain.vertices, normals, &sector_vertices, &layer.uvs, alpha_uvs, lighting, Some(layer.alpha.as_slice()));
-                if !in_sky {
-                    keep_for_relighting(&mut mesh);
-                }
-                let chunks = if opaque { crate::world::world_pass::chunks_of(&mut mesh) } else { None };
-                let mesh = t.add_mesh(mesh);
-                handles.push(mesh.clone());
                 SectionView {
-                    mesh,
-                    texture: Some(layer.image.clone()),
-                    alpha_mode: if opaque { AlphaMode::Opaque } else { AlphaMode::Blend },
-                    no_scene_lights: true,
-                    fullbright: false,
                     glow: layer.glow.clone(),
                     layers: layer.shader_layers.clone(),
-                    lightmap: None,
-                    two_sided: false,
-                    uv: Vec::new(),
-                    skin: None,
-                    tint: [1.0; 4],
                     alpha_map: Some(layer.alpha_map.clone()),
-                    terrain: Vec::new(),
-                    chunks,
-                    world_pass: crate::world::scene::WorldPassUse::Drawn,
-                    bsp_node: None,
                     terrain_layer: (!opaque).then_some(layer.index as u32),
+                    ..section(t, mesh, if opaque { AlphaMode::Opaque } else { AlphaMode::Blend }, &layer.image)
                 }
             })
             .collect()
@@ -183,7 +165,7 @@ fn decoration_models(
     };
     let sections = sections_of_static_mesh(&mesh, t, SectionChunks::Chunked, |t, i| texture(game, t, mesh_id, *materials.get(i)?));
     let radius = mesh.positions.iter().map(|&p| Vector::from(p).size_squared()).fold(0.0_f32, f32::max).sqrt();
-    let mut by_color: HashMap<([u8; 3], [i32; 2]), (Vec<Transform>, [f32; 3], [f32; 3])> = HashMap::new();
+    let mut by_color: FxHashMap<([u8; 3], [i32; 2]), (Vec<Transform>, [f32; 3], [f32; 3])> = FxHashMap::default();
     for d in &placements {
         let color = [0, 1, 2].map(|i| ((u16::from(d.color[i]) + 4) / 8 * 8).min(255) as u8);
         let (location, scale) = (<[f32; 3]>::from(d.location), <[f32; 3]>::from(d.scale));

@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -9,9 +8,12 @@ use p2_render_cpu::{WetSim};
 use crate::{alpha_on_black_image, cube_image, Compression, texture_combined, texture_glow, texture_image, texture_to_image, texture_to_ui_image, texture_with_constant_alpha, texture_with_opacity};
 use p2_package::{Loader, Package, PackageId, ResolveError, Resolved};
 use p2_script::{LayoutCache, Objects, Source};
+use rustc_hash::FxHashMap;
 mod materials;
 
 const MAX_HOPS: usize = 16;
+pub const SYSTEM_FOLDER: &str = "System";
+pub const PARADISE_LOST_FOLDER: &str = "Paradise Lost";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TextureDecode {
@@ -20,7 +22,7 @@ pub enum TextureDecode {
 }
 
 pub struct Library {
-    games: HashMap<PathBuf, Game>,
+    games: FxHashMap<PathBuf, Game>,
     config_folder: Option<PathBuf>,
 }
 
@@ -194,15 +196,15 @@ pub fn export_reference(export: usize) -> i32 {
 
 impl Library {
     pub fn new(config_folder: Option<PathBuf>) -> Self {
-        Self { games: HashMap::new(), config_folder }
+        Self { games: FxHashMap::default(), config_folder }
     }
 
     pub fn system_of(root: &Path, package: &str) -> PathBuf {
-        let pl_system = root.join("Paradise Lost").join("System");
+        let pl_system = root.join(PARADISE_LOST_FOLDER).join(SYSTEM_FOLDER);
         if package.to_lowercase().starts_with("paradise lost\\") && pl_system.is_dir() {
             pl_system
         } else {
-            root.join("System")
+            root.join(SYSTEM_FOLDER)
         }
     }
 
@@ -215,7 +217,7 @@ impl Library {
         let game = match self.games.entry(system.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(Game { loader: Game::script_loader(&system, self.config_folder.clone())?, system: system.clone(), layouts: LayoutCache::default() })
+                entry.insert(Game { loader: Game::script_loader(&system, self.config_folder.clone())?, system, layouts: LayoutCache::default() })
             }
         };
 

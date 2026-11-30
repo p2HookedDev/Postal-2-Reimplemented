@@ -110,13 +110,11 @@ pub fn skeletal_mesh_to_meshes(mesh: &SkeletalMesh, gpu_skin: bool) -> Vec<(Mesh
             out.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions.clone());
             out.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals.clone());
             out.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs.clone());
+            out.insert_indices(Indices::U16(indices));
             // Only for meshes drawn with a `SkinnedMesh`: Bevy draws any mesh with joints as skinned.
             if gpu_skin {
                 out.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(joints.clone()));
                 out.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights.clone());
-            }
-            out.insert_indices(Indices::U16(indices));
-            if gpu_skin {
                 let _ = out.generate_skinned_mesh_bounds();
             }
             (out, section.material)

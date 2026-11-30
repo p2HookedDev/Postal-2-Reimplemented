@@ -145,7 +145,8 @@ impl From<&TerrainLayers> for TerrainParams {
     }
 }
 
-pub(crate) const TERRAIN_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("terrain.wesl");
+pub(crate) const TERRAIN_FILE: &str = "terrain.wesl";
+const TERRAIN_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(TERRAIN_FILE);
 
 impl MaterialExtension for TerrainLayers {
     fn specialize(

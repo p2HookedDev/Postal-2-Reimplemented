@@ -13,7 +13,7 @@ use crate::world::view::{SwitchedLook, rebind_materials, restyle_switched};
 
 #[derive(Resource, Default)]
 pub struct MaterialSwitches {
-    images: HashMap<(PackageId, usize), Vec<SwitchImage>>,
+    images: FxHashMap<(PackageId, usize), Vec<SwitchImage>>,
     targets: FxHashMap<(PackageId, usize), Option<SwitchTarget>>,
 }
 

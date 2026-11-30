@@ -34,7 +34,7 @@ use crate::gpu::screen_pass::{
     PassPipelineId, PassUniformOffset, PassUniforms, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, modern_level, prepare_pass_pipelines,
     prepare_pass_uniforms, screen_pipeline, tag_pass_views,
 };
-use crate::gpu::shaders::{GLASS_MIRROR, add_libraries, add_shaders};
+use crate::gpu::shaders::{ShaderDef, add_libraries, add_shaders};
 use crate::gpu::stage_encoder::{AfterOpaque, StageEncoder, submit_stage};
 use crate::MainPassExtraSystems;
 use crate::world::view::ShownScene;
@@ -184,7 +184,7 @@ fn prepare_glass_copy(
     mut sampler: Local<Option<Sampler>>,
     views: Query<(Entity, &ExtractedCamera, &ExtractedView, &Msaa, Has<ScreenSpaceTransmission>, Has<Reflections>, Has<ViewTransmissionTexture>)>,
 ) {
-    let glass = ShaderDefVal::from(GLASS_MIRROR);
+    let glass = ShaderDefVal::from(ShaderDef::GlassMirror);
     for (entity, camera, view, msaa, copied, mirrored, held) in &views {
         let drawn = || phases.get(&view.retained_view_entity).is_some_and(|phase| phase.items.values().any(|item| draws_glass(&pipelines, item.pipeline, &glass)));
         let Some(size) = camera.physical_target_size.filter(|_| copied && mirrored && msaa.samples() == 1 && drawn()) else {

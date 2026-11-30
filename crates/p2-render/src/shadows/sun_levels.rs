@@ -23,10 +23,11 @@ use crate::lighting::lamps::{MaterialAtlas, MaterialSlot, follow_atlas};
 use crate::world::lightmapped::BakedLight;
 use crate::world::mesh_light::DynamicLit;
 use crate::modern::StillProp;
-use crate::gpu::shaders::{add_shaders};
+use crate::gpu::shaders::{add_shaders, shader_handle};
 use crate::shadows::sun_cache::SunCacheStale;
 
-pub(crate) const LEVEL_CASTER_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("level_caster.wesl");
+const LEVEL_CASTER_FILE: &str = "level_caster.wesl";
+pub(crate) const LEVEL_CASTER_SHADER: Handle<Shader> = shader_handle(LEVEL_CASTER_FILE);
 
 pub const HEADER_TEXELS: usize = 1;
 /// Matrix in texels 0 to 15 by rows, texel size 16, kind 17, direction to the light 18 to 20, tile corner 21 and
@@ -129,7 +130,7 @@ impl MaterialAtlas for SunLevelAtlas {
     const SLOT: MaterialSlot = MaterialSlot::DepthMap;
 
     fn wanted(&self) -> Option<Handle<Image>> {
-        self.image.as_ref().cloned()
+        self.image.clone()
     }
 }
 
@@ -190,7 +191,7 @@ impl Plugin for SunLevelsPlugin {
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
-        add_shaders(app, ["level_caster.wesl"]);
+        add_shaders(app, [LEVEL_CASTER_FILE]);
         app.add_plugins((ExtractResourcePlugin::<SunLevelFrame>::default(), ExtractResourcePlugin::<SunLevelAtlas>::default()));
         follow_atlas::<SunLevelAtlas>(app);
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
