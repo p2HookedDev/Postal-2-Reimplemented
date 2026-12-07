@@ -46,6 +46,7 @@ work! {
     TraceActorsMicros = "trace actors us",
     TraceCandidate = "trace candidate",
     TraceRagdoll = "trace ragdoll",
+    ShapePlaced = "collision shapes placed",
     KarmaStepMicros = "karma step us",
     LimbFlying = "limbs flying",
     LimbMade = "limb bodies made",

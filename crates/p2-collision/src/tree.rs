@@ -16,17 +16,20 @@ struct Node {
     count: u32,
 }
 
-impl Node {
-    fn entry(&self, start: Vector, inverse: [f32; 3], limit: f32) -> Option<f32> {
-        let (mut enter, mut exit) = (0.0_f32, limit);
-        for i in 0..3 {
-            let a = (self.bounds.min[i] - SEGMENT_MARGIN - start[i]) * inverse[i];
-            let b = (self.bounds.max[i] + SEGMENT_MARGIN - start[i]) * inverse[i];
-            enter = enter.max(a.min(b));
-            exit = exit.min(a.max(b));
-        }
-        (enter <= exit).then_some(enter)
+fn box_entry(bounds: Bounds, start: Vector, inverse: [f32; 3], limit: f32) -> Option<f32> {
+    let (mut enter, mut exit) = (0.0_f32, limit);
+    for i in 0..3 {
+        let a = (bounds.min[i] - SEGMENT_MARGIN - start[i]) * inverse[i];
+        let b = (bounds.max[i] + SEGMENT_MARGIN - start[i]) * inverse[i];
+        enter = enter.max(a.min(b));
+        exit = exit.min(a.max(b));
     }
+    (enter <= exit).then_some(enter)
+}
+
+pub fn segment_near_box(start: Vector, end: Vector, min: Vector, max: Vector) -> bool {
+    let inverse = [0, 1, 2].map(|i| 1.0 / (end[i] - start[i]));
+    min[0] <= max[0] && box_entry(Bounds { min, max }, start, inverse, 1.0).is_some()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -43,6 +46,19 @@ impl TriangleTree {
             tree.build(&boxes, 0, triangles.len(), 0);
         }
         tree
+    }
+
+    /// Fits every box to the triangles again, children before parents (a child always follows its parent).
+    pub(crate) fn refit<const CORNERS: usize>(&mut self, triangles: &[[[f32; 3]; CORNERS]]) {
+        for index in (0..self.nodes.len()).rev() {
+            let Node { first, count, .. } = self.nodes[index];
+            self.nodes[index].bounds = if count == 0 {
+                self.nodes[index + 1].bounds.union(self.nodes[first as usize].bounds)
+            } else {
+                let leaf = &self.order[first as usize..(first + count) as usize];
+                leaf.iter().fold(Bounds::EMPTY, |all, &triangle| all.union(Bounds::from_points(triangles[triangle as usize].iter().map(|&corner| Vector::from(corner)))))
+            };
+        }
     }
 
     pub(crate) fn root_box(&self) -> Option<Bounds> {
@@ -97,7 +113,7 @@ impl TriangleTree {
     /// As `along`, but each triangle comes as its place in `order`, for a caller that keeps its triangles in walk order.
     pub fn along_slots(&self, start: Vector, end: Vector, mut limit: f32, mut visit: impl FnMut(usize) -> f32) {
         let inverse = [0, 1, 2].map(|i| 1.0 / (end[i] - start[i]));
-        let entry = |node: u32, limit: f32| self.nodes[node as usize].entry(start, inverse, limit).map(|time| (node, time));
+        let entry = |node: u32, limit: f32| box_entry(self.nodes[node as usize].bounds, start, inverse, limit).map(|time| (node, time));
         if self.nodes.is_empty() {
             return;
         }
@@ -243,5 +259,16 @@ mod tests {
         assert!(!visits(&tree, Vector::new(150.0, 150.0, 0.0), Vector::new(250.0, 150.0, 0.0), 1.0).is_empty());
         assert!(TriangleTree::new::<3>(&[]).nodes.is_empty());
         assert!(visits(&TriangleTree::new::<3>(&[]), Vector::ZERO, Vector::new(1.0, 1.0, 1.0), 1.0).is_empty());
+    }
+
+    #[test]
+    fn a_segment_meets_a_box_it_passes_within_a_unit_of() {
+        let (min, max) = (Vector::new(0.0, 0.0, 0.0), Vector::new(10.0, 10.0, 10.0));
+        assert!(segment_near_box(Vector::new(-5.0, 5.0, 5.0), Vector::new(15.0, 5.0, 5.0), min, max));
+        assert!(segment_near_box(Vector::new(-5.0, 10.5, 5.0), Vector::new(15.0, 10.5, 5.0), min, max));
+        assert!(!segment_near_box(Vector::new(-5.0, 12.0, 5.0), Vector::new(15.0, 12.0, 5.0), min, max));
+        assert!(!segment_near_box(Vector::new(-20.0, 5.0, 5.0), Vector::new(-5.0, 5.0, 5.0), min, max));
+        assert!(segment_near_box(Vector::new(5.0, 5.0, 5.0), Vector::new(5.0, 5.0, 5.0), min, max));
+        assert!(!segment_near_box(Vector::new(-5.0, 5.0, 5.0), Vector::new(15.0, 5.0, 5.0), Bounds::EMPTY.min, Bounds::EMPTY.max));
     }
 }

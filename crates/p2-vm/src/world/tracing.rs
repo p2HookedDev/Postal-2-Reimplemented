@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use p2_assets::read_static_mesh_materials;
-use p2_collision::{Hit, Primitive, Sides, box_check, line_check, line_check_node, mesh_box_check, mesh_line_check, mesh_line_check_at, pull_back, pull_back_units, segment_cylinder, terrain_box_check, terrain_line_check};
+use p2_collision::{Hit, Primitive, Sides, box_check, line_check_node, mesh_box_check, mesh_line_check, mesh_line_check_at, pull_back, pull_back_units, segment_cylinder, segment_near_box, terrain_box_check, terrain_line_check};
 use p2_math::Vector;
 use crate::native_id::Native;
 use crate::natives::vector_arg;
@@ -13,29 +13,36 @@ fn earliest(a: &(Option<ObjectId>, Hit), b: &(Option<ObjectId>, Hit)) -> std::cm
     a.1.time.total_cmp(&b.1.time)
 }
 
+fn keep_earliest(best: &mut Option<(Option<ObjectId>, Hit)>, actor: Option<ObjectId>, hit: Hit) -> bool {
+    if best.as_ref().is_none_or(|(_, b)| hit.time.total_cmp(&b.time).is_lt()) {
+        *best = Some((actor, hit));
+    }
+    false
+}
+
 impl<L: LoaderRef> Vm<L> {
     pub fn trace_world(&self, start: Vector, end: Vector, extent: Vector) -> Option<Hit> {
-        self.trace_world_actor(start, end, extent).map(|(_, hit)| hit)
+        self.trace_world_actor(start, end, extent).map(|(_, hit, _)| hit)
     }
 
-    pub(crate) fn trace_world_actor(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit)> {
+    /// The first world hit, its actor (the level for BSP and terrain) and, for a line on the BSP, the node it hit.
+    pub(crate) fn trace_world_actor(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit, Option<usize>)> {
         if extent != Vector::ZERO {
             let bsp = self.trace_bsp(start, end, extent).map(|hit| (self.level, hit));
-            return bsp.into_iter().chain(self.trace_boxes(start, end, extent)).min_by(earliest);
+            return bsp.into_iter().chain(self.trace_boxes(start, end, extent)).min_by(earliest).map(|(actor, hit)| (actor, hit, None));
         }
         let world = &self.world;
         let length = (end - start).size();
-        let bsp = world.model.as_ref().and_then(|model| line_check(model, start, end)).map(|hit| pull_back(start, end, hit, 0.5));
-        let terrain = world.terrains.iter().filter_map(|t| terrain_line_check(t, start, end, Sides::FrontOnly)).map(|hit| pull_back(start, end, hit, 0.5));
-        let level = bsp.into_iter().chain(terrain).map(|hit| (self.level, hit));
+        let bsp = world.model.as_ref().and_then(|model| line_check_node(model, start, end)).map(|(hit, node)| (self.level, pull_back(start, end, hit, 0.5), node));
+        let terrain = world.terrains.iter().filter_map(|t| terrain_line_check(t, start, end, Sides::FrontOnly)).map(|hit| (self.level, pull_back(start, end, hit, 0.5), None));
         let mesh = world
             .line_grid
             .with_near(start, end, 0.0, |near| {
                 let (hit, index, _) = mesh_line_check_at(near.iter().map(|&i| &*world.lines[i].shape), start, end)?;
                 Some((world.lines[*near.get(index)?].actor, hit))
             })
-            .map(|(actor, hit)| (Some(actor), pull_back(start, end, hit, pull_back_units(Primitive::StaticMesh, length))));
-        level.chain(mesh).min_by(earliest)
+            .map(|(actor, hit)| (Some(actor), pull_back(start, end, hit, pull_back_units(Primitive::StaticMesh, length)), None));
+        bsp.into_iter().chain(terrain).chain(mesh).min_by(|a, b| a.1.time.total_cmp(&b.1.time))
     }
 
     pub(crate) fn trace_boxes(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit)> {
@@ -122,13 +129,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn first_hit(&mut self, start: Vector, end: Vector, extent: Vector, source: Option<ObjectId>, flags: u32) -> Option<(Option<ObjectId>, Hit)> {
-        let mut best: Option<(Option<ObjectId>, Hit)> = None;
-        self.line_check_each(start, end, extent, source, flags, |actor, hit| {
-            if best.as_ref().is_none_or(|(_, b)| hit.time.total_cmp(&b.time).is_lt()) {
-                best = Some((actor, hit));
-            }
-            false
-        });
+        let mut best = None;
+        self.line_check_each(start, end, extent, source, flags, |actor, hit| keep_earliest(&mut best, actor, hit));
         best
     }
 
@@ -180,7 +182,7 @@ impl<L: LoaderRef> Vm<L> {
         source: Option<ObjectId>,
         flags: u32,
         mut visit: impl FnMut(Option<ObjectId>, Hit) -> bool,
-    ) {
+    ) -> Option<usize> {
         let mut reach = 1.0;
         let timed = self.diagnostics.count_work.then(std::time::Instant::now);
         self.count(crate::profiling::Work::Trace);
@@ -189,14 +191,15 @@ impl<L: LoaderRef> Vm<L> {
             self.count_n(crate::profiling::Work::TraceWorldMicros, started.elapsed().as_micros() as usize);
             std::time::Instant::now()
         });
-        if let Some((actor, hit)) = level_hit {
+        let node = level_hit.and_then(|(.., node)| node);
+        if let Some((actor, hit, _)) = level_hit {
             reach = hit.time;
             if visit(actor, hit) {
-                return;
+                return node;
             }
         }
         if flags & (trace::PAWNS | trace::MOVERS | trace::VOLUMES | trace::OTHERS | trace::LEVEL_GEOMETRY) == 0 {
-            return;
+            return node;
         }
         let zero_extent = extent == Vector::ZERO;
         let blocks_traces = if zero_extent { Prop::bBlockZeroExtentTraces } else { Prop::bBlockNonZeroExtentTraces };
@@ -225,11 +228,14 @@ impl<L: LoaderRef> Vm<L> {
             }
             let hit = if let Some(hit) = ragdoll {
                 hit
-            } else if let Some(shape) = self.fill_shape(actor).and_then(|placement| self.placed_shape(actor, &placement)) {
-                let primitive = if shape.model { Primitive::Brush } else { Primitive::StaticMesh };
-                let units = if zero_extent && shape.model { 0.5 } else { pull_back_units(primitive, length) };
-                if zero_extent { mesh_line_check([&*shape.lines], start, end) } else { mesh_box_check([&*shape.boxes], start, end, extent) }
-                    .map(|hit| pull_back(start, end, hit, units))
+            } else if let Some((min, max)) = self.shape_reach(actor) {
+                let near = segment_near_box(start, end, min - extent, max + extent);
+                near.then(|| self.fill_shape(actor).and_then(|placement| self.placed_shape(actor, &placement))).flatten().and_then(|shape| {
+                    let primitive = if shape.model { Primitive::Brush } else { Primitive::StaticMesh };
+                    let units = if zero_extent && shape.model { 0.5 } else { pull_back_units(primitive, length) };
+                    if zero_extent { mesh_line_check([&*shape.lines], start, end) } else { mesh_box_check([&*shape.boxes], start, end, extent) }
+                        .map(|hit| pull_back(start, end, hit, units))
+                })
             } else if self.store.is_a(actor, self.script.lookups.class_names.fluid_surface_info) {
                 let height = self.store.vector(actor, Prop::Location)[2];
                 crate::collision::fluid_line_check(self.fluid_bounds(actor), height, start, end, extent)
@@ -248,6 +254,7 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(started) = timed {
             self.count_n(crate::profiling::Work::TraceActorsMicros, started.elapsed().as_micros() as usize);
         }
+        node
     }
 
     #[expect(clippy::unnecessary_wraps, reason = "every native dispatcher has this shape: `natives::call` returns its result")]
@@ -266,7 +273,9 @@ impl<L: LoaderRef> Vm<L> {
         };
         let extent = vector_arg(args, 5).unwrap_or(Vector::ZERO);
         let flags = if actors { trace::PROJ_TARGETS } else { trace::WORLD };
-        let Some((actor, hit)) = self.first_hit(start, end, extent, this, flags) else {
+        let mut first = None;
+        let node = self.line_check_each(start, end, extent, this, flags, |actor, hit| keep_earliest(&mut first, actor, hit));
+        let Some((actor, hit)) = first else {
             // A miss still writes the zeroed result: scripts keeping `HitLocation` see (0, 0, 0), not the previous hit.
             for slot in args.iter_mut().take(2) {
                 *slot = Value::Vector(Vector::ZERO);
@@ -283,16 +292,15 @@ impl<L: LoaderRef> Vm<L> {
             *slot = Value::Vector(hit.normal);
         }
         if matches!(args.get(6), Some(Value::Object(_))) {
-            let material = if extent == Vector::ZERO { self.hit_material(actor, start, end, &hit) } else { None };
+            let material = if extent == Vector::ZERO { self.hit_material(actor, start, end, node) } else { None };
             args[6] = Value::Object(material);
         }
         Ok(Some(Value::Object(actor)))
     }
 
-    fn hit_material(&mut self, actor: Option<ObjectId>, start: Vector, end: Vector, hit: &Hit) -> Option<ObjectId> {
+    fn hit_material(&mut self, actor: Option<ObjectId>, start: Vector, end: Vector, node: Option<usize>) -> Option<ObjectId> {
         if actor.is_some() && actor == self.level {
             let model = self.world.model.as_ref()?;
-            let (_, node) = line_check_node(model, start, end).filter(|(bsp, _)| bsp.time <= hit.time)?;
             let material = model.surfaces.get(model.nodes.get(node?)?.surface)?.material;
             let map = self.world.map?;
             let loader = self.loader.clone();

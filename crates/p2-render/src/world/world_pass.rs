@@ -57,6 +57,8 @@ use bevy::render::view::{ExtractedView, Msaa, RetainedViewEntity};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use bevy::shader::Shader;
 
+use p2_render_cpu::{Plane, VisibleZones};
+
 use crate::world::view::SectionMaterial;
 use crate::gpu::shaders::{add_shaders};
 mod buffers;
@@ -68,7 +70,7 @@ mod level;
 use bevy::render::render_resource::CachedRenderPipelineId;
 use crate::shadows::sun_levels::SunLevelFrame;
 use buffers::{
-    casts_shadow, chunk_table, cull_buffers, cull_pipeline, lightmap_arrays_usable, lightmap_slots, mesh_bind_groups,
+    CullBuffers, casts_shadow, chunk_table, cull_buffers, cull_pipeline, lightmap_arrays_usable, lightmap_slots, mesh_bind_groups,
     prepass_reads_material, push_u32s, section_uniform,
 };
 use build::{extract_modified_meshes, rebuild_if_stale};
@@ -90,6 +92,10 @@ const WAIT_LOG_FRAMES: u32 = 300;
 const CHUNK_SIZE: u64 = 80;
 const CHUNK_FIRST_INDEX_AT: u64 = 32;
 const CHUNK_BASE_VERTEX_AT: u64 = 40;
+
+const ZONE_COUNT: usize = 256;
+const MAX_ZONE_SETS: usize = 4096;
+const MAX_ZONE_PLANES: usize = 16384;
 
 const CULL_FILE: &str = "world_cull.wesl";
 const CULL_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(CULL_FILE);
@@ -159,6 +165,46 @@ pub struct WorldSeenZones(pub [u32; 8]);
 impl Default for WorldSeenZones {
     fn default() -> Self {
         Self([u32::MAX; 8])
+    }
+}
+
+/// A plane keeps world points with `xyz · p + w >= 0`; empty means no walk, every reached zone seen whole.
+#[derive(Resource, Clone, Default, PartialEq, ExtractResource)]
+#[extract_app(RenderApp)]
+pub struct WorldZoneVolumes {
+    pub sets: Vec<[u32; 4]>,
+    pub planes: Vec<Vec4>,
+}
+
+impl WorldZoneVolumes {
+    pub fn of(walk: &VisibleZones, origin: Vec3) -> Self {
+        walk.zone_sets().map_or_else(Self::default, |(planes, volumes, occluders)| Self::from_sets(planes, volumes, occluders, origin))
+    }
+
+    fn from_sets(planes: &[Plane], volumes: &[Vec<std::ops::Range<usize>>], occluders: &[Vec<std::ops::Range<usize>>], origin: Vec3) -> Self {
+        let set_count: usize = volumes.iter().chain(occluders).map(Vec::len).sum();
+        if ZONE_COUNT + set_count > MAX_ZONE_SETS || planes.len() > MAX_ZONE_PLANES {
+            return Self::default();
+        }
+        let mut sets = vec![[0; 4]; ZONE_COUNT];
+        let push = |sets: &mut Vec<[u32; 4]>, ranges: Option<&Vec<std::ops::Range<usize>>>| {
+            let (first, ranges) = (sets.len() as u32, ranges.map_or(&[][..], Vec::as_slice));
+            sets.extend(ranges.iter().map(|range| [range.start as u32, range.len() as u32, 0, 0]));
+            [first, ranges.len() as u32]
+        };
+        for zone in 0..ZONE_COUNT {
+            let [first_volume, volume_count] = push(&mut sets, volumes.get(zone));
+            let [first_occluder, occluder_count] = push(&mut sets, occluders.get(zone));
+            sets[zone] = [first_volume, volume_count, first_occluder, occluder_count];
+        }
+        let planes = planes
+            .iter()
+            .map(|plane| {
+                let normal = Vec3::from(p2_bevy_assets::to_bevy(plane.normal));
+                normal.extend(-plane.d - normal.dot(origin))
+            })
+            .collect();
+        Self { sets, planes }
     }
 }
 
@@ -288,6 +334,8 @@ struct Built {
     args: Buffer,
     counts: Buffer,
     views: Buffer,
+    zone_sets: Buffer,
+    zone_planes: Buffer,
     cull_group: BindGroup,
     mesh_groups: Vec<BindGroup>,
     materials: Vec<(UntypedAssetId, MaterialBindingId, Arc<MaterialProperties>)>,
@@ -315,7 +363,7 @@ pub struct WorldPassPlugin;
 
 impl Plugin for WorldPassPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<WorldDraws>().init_resource::<WorldAssets>().init_resource::<WorldSeenZones>().init_resource::<WorldCasts>();
+        app.init_resource::<WorldDraws>().init_resource::<WorldAssets>().init_resource::<WorldSeenZones>().init_resource::<WorldZoneVolumes>().init_resource::<WorldCasts>();
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
@@ -323,6 +371,7 @@ impl Plugin for WorldPassPlugin {
         app.add_plugins((
             ExtractResourcePlugin::<WorldDraws>::default(),
             ExtractResourcePlugin::<WorldSeenZones>::default(),
+            ExtractResourcePlugin::<WorldZoneVolumes>::default(),
             ExtractResourcePlugin::<WorldCasts>::default(),
             ExtractComponentPlugin::<WorldCamera>::default(),
         ));
@@ -400,5 +449,32 @@ mod tests {
         assert!(seen(Vec3::new(0.0, 0.0, -100_000.0)));
         assert!(!seen(Vec3::new(0.0, 0.0, 100.0)));
         assert!(!seen(Vec3::new(1000.0, 0.0, -100.0)));
+    }
+
+    #[test]
+    fn zone_volumes_lay_out_by_zone_and_move_to_world_space() {
+        let plane = Plane::from([0.0, 0.0, 1.0, 10.0]);
+        let origin = Vec3::new(5.0, 7.0, 9.0);
+        let mut volumes = vec![Vec::new(); 2];
+        volumes[1].push(0..1);
+        let occluders = vec![std::iter::once(0..2).collect()];
+        let out = WorldZoneVolumes::from_sets(&[plane, plane], &volumes, &occluders, origin);
+        let first = ZONE_COUNT as u32;
+        assert_eq!(out.sets[0], [first, 0, first, 1]);
+        assert_eq!(out.sets[1], [first + 1, 1, first + 2, 0]);
+        assert_eq!(out.sets[ZONE_COUNT], [0, 2, 0, 0]);
+        assert_eq!(out.sets[ZONE_COUNT + 1], [0, 1, 0, 0]);
+        let inside = |walk: Vec3| out.planes[0].truncate().dot(Vec3::from(p2_bevy_assets::to_bevy(walk)) + origin) + out.planes[0].w;
+        assert_eq!(inside(Vec3::new(3.0, 4.0, 10.0)), 0.0);
+        assert!(inside(Vec3::new(0.0, 0.0, 11.0)) > 0.0);
+        assert!(inside(Vec3::new(0.0, 0.0, 9.0)) < 0.0);
+    }
+
+    #[test]
+    fn zone_volumes_over_the_caps_are_left_out() {
+        let planes = vec![Plane::from([1.0, 0.0, 0.0, 0.0]); MAX_ZONE_PLANES + 1];
+        assert!(WorldZoneVolumes::from_sets(&planes, &[std::iter::once(0..1).collect()], &[], Vec3::ZERO).sets.is_empty());
+        let sets = vec![vec![0..1; MAX_ZONE_SETS]];
+        assert!(WorldZoneVolumes::from_sets(&planes[..1], &sets, &[], Vec3::ZERO).sets.is_empty());
     }
 }

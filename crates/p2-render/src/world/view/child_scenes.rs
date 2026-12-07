@@ -73,7 +73,7 @@ pub struct ChildScene {
 pub struct ChildCamera(pub Handle<Image>);
 
 #[derive(Resource, Default)]
-pub(super) struct ChildSight(pub(super) Vec<Entity>);
+pub(crate) struct ChildSight(pub(crate) Vec<Entity>);
 
 #[derive(Resource, Default)]
 struct ChildCameras(Vec<Entity>);

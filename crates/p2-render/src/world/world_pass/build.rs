@@ -119,7 +119,8 @@ pub(super) fn build(world: &World, draws: &WorldDraws) -> Option<Built> {
     instances.write_buffer(device, queue);
     let model = instances.binding()?;
 
-    let (chunks, args, counts, views, cull_group) = cull_buffers(world, &cull_layout, &chunk_bytes, &firsts, u64::from(next_draw), buckets.len() as u64);
+    let CullBuffers { chunks, args, counts, views, zone_sets, zone_planes, group: cull_group } =
+        cull_buffers(world, &cull_layout, &chunk_bytes, &firsts, u64::from(next_draw), buckets.len() as u64);
 
     let mesh_groups = mesh_bind_groups(world, &model, &mesh_group_keys, &images_by_slot, slab_size);
     let metadata_buffers = mesh_group_keys.iter().filter_map(|(slab, _)| *slab).filter_map(|slab| Some((slab, allocator.buffer_for_slab(slab)?.id()))).collect();
@@ -135,6 +136,8 @@ pub(super) fn build(world: &World, draws: &WorldDraws) -> Option<Built> {
         args,
         counts,
         views,
+        zone_sets,
+        zone_planes,
         cull_group,
         mesh_groups,
         materials,

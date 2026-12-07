@@ -382,3 +382,26 @@ fn church_blockers_stop_the_player() {
     assert!(sweeps > 200 && walks > 10, "{sweeps} sweeps, {walks} walks");
     assert!(through * 200 <= sweeps && entered == 0, "{through} of {sweeps} sweeps passed through, {entered} of {walks} walks entered");
 }
+
+#[test]
+fn a_trace_at_level_geometry_reports_its_surface_material() {
+    let Some(dir) = game_dir() else { return };
+    let (loader, id) = load(&dir, "Hospital");
+    let (mut vm, _, pawn) = start_single_player(&dir, &loader, id);
+    let pawn = pawn.expect("no pawn");
+    let eye = vector(&vm, pawn, "Location");
+    let (mut level_hits, mut with_material) = (0, 0);
+    for heading in 0..16 {
+        let angle = heading as f32 * std::f32::consts::TAU / 16.0;
+        let end = [eye[0] + 4000.0 * angle.cos(), eye[1] + 4000.0 * angle.sin(), eye[2] - 100.0];
+        let zero = Value::Vector([0.0; 3].into());
+        let mut args = [zero.clone(), zero.clone(), Value::Vector(end.into()), Value::Vector(eye.into()), Value::Bool(false), zero, Value::Object(None)];
+        let Ok(Some(Value::Object(Some(hit)))) = vm.call_native("Trace", Some(pawn), &mut args) else { continue };
+        if vm.store.is_a(hit, "LevelInfo") {
+            level_hits += 1;
+            with_material += usize::from(matches!(args[6], Value::Object(Some(material)) if vm.store.is_a(material, "Material")));
+        }
+    }
+    eprintln!("Hospital: {level_hits} of 16 traces hit the level, {with_material} with a material");
+    assert!(level_hits >= 8 && with_material == level_hits, "{with_material} of {level_hits} level hits had a material");
+}

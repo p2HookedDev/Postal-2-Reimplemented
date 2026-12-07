@@ -2,7 +2,7 @@ use super::*;
 
 pub struct StageTimingPlugin;
 
-const MAIN_STAGES: [&str; 7] = ["present", "transforms", "bounds and frusta", "camera culling", "clusters", "cascades and frusta", "light visibility"];
+const MAIN_STAGES: [&str; 8] = ["present", "HUD and menus pass", "transforms", "bounds and frusta", "camera culling", "clusters", "cascades and frusta", "light visibility"];
 const UPDATE_STAGES: [&str; 2] = ["whole update", "wait for render thread and extract"];
 const RENDER_STAGES: [&str; 8] = ["wait for main and extract", "assets and views", "specialize", "views and the wait for a frame", "queue", "sort and prepare", "bind groups", "render"];
 const GRAPH_STAGES: [&str; 5] = ["all cameras", "finish encoders", "submit", "gpu timers", "last submit and present"];
@@ -317,6 +317,7 @@ impl Plugin for StageTimingPlugin {
         use crate::play::PlaySystems;
         use p2_render::world::view::SceneViewSystems;
         use bevy::render::RenderSystems as Stage;
+        use bevy_egui::EguiPostUpdateSet;
         let clocks = StageClocks::default();
         let render_clock = Clock::<RENDER_CLOCK>(clocks.render.clone());
         let graph_clock = Clock::<GRAPH_CLOCK>(clocks.graph.clone());
@@ -338,13 +339,14 @@ impl Plugin for StageTimingPlugin {
             PostUpdate,
             (
                 mark::<MAIN_CLOCK, -1>.before(PlaySystems::Present),
-                mark::<MAIN_CLOCK, 0>.after(PlaySystems::Present).after(SceneViewSystems::Overlays).before(TransformSystems::Propagate),
-                mark::<MAIN_CLOCK, 1>.after(TransformSystems::Propagate).before(Visibility::CalculateBounds).before(Visibility::UpdateFrusta).before(Visibility::VisibilityPropagate),
-                mark::<MAIN_CLOCK, 2>.after(Visibility::CalculateBounds).after(Visibility::UpdateFrusta).after(Visibility::VisibilityPropagate).before(Visibility::CheckVisibility),
-                mark::<MAIN_CLOCK, 3>.after(Visibility::CheckVisibility).after(CameraUpdateSystems).before(Light::AssignLightsToClusters),
-                mark::<MAIN_CLOCK, 4>.after(Light::AssignLightsToClusters).before(Light::UpdateDirectionalLightCascades),
-                mark::<MAIN_CLOCK, 5>.after(Light::UpdateLightFrusta).before(Light::CheckLightVisibility),
-                mark::<MAIN_CLOCK, 6>.after(Light::CheckLightVisibility),
+                mark::<MAIN_CLOCK, 0>.after(PlaySystems::Present).before(EguiPostUpdateSet::EndPass),
+                mark::<MAIN_CLOCK, 1>.after(EguiPostUpdateSet::EndPass).after(SceneViewSystems::Overlays).before(TransformSystems::Propagate),
+                mark::<MAIN_CLOCK, 2>.after(TransformSystems::Propagate).before(Visibility::CalculateBounds).before(Visibility::UpdateFrusta).before(Visibility::VisibilityPropagate),
+                mark::<MAIN_CLOCK, 3>.after(Visibility::CalculateBounds).after(Visibility::UpdateFrusta).after(Visibility::VisibilityPropagate).before(Visibility::CheckVisibility),
+                mark::<MAIN_CLOCK, 4>.after(Visibility::CheckVisibility).after(CameraUpdateSystems).before(Light::AssignLightsToClusters),
+                mark::<MAIN_CLOCK, 5>.after(Light::AssignLightsToClusters).before(Light::UpdateDirectionalLightCascades),
+                mark::<MAIN_CLOCK, 6>.after(Light::UpdateLightFrusta).before(Light::CheckLightVisibility),
+                mark::<MAIN_CLOCK, 7>.after(Light::CheckLightVisibility),
             ),
         );
         let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) else { return };

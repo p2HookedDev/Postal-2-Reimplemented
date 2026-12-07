@@ -347,7 +347,12 @@ struct WalkTally {
     unreached: usize,
     outside_volume: usize,
     examples: BTreeMap<(u8, u8), (usize, String)>,
+    outside_examples: Vec<String>,
+    reached_triangles: usize,
+    volume_triangles: usize,
 }
+
+const OUTSIDE_EXAMPLES: usize = 4;
 
 fn walk_check(pkg: &Package, data: &[u8], loader: &Loader, out: &mut impl Write) -> anyhow::Result<()> {
     let model = level_model(pkg, data)?;
@@ -383,7 +388,25 @@ fn walk_check(pkg: &Package, data: &[u8], loader: &Loader, out: &mut impl Write)
             }
             for forward in headings {
                 let right = forward.cross(level);
-                portals.visible(eye, zone, &view_sides(eye, forward, right, level), &mut seen);
+                let sides = view_sides(eye, forward, right, level);
+                portals.visible(eye, zone, &sides, &mut seen);
+                if kind == 0 {
+                    for polygon in &drawn {
+                        let node = &model.nodes[polygon.node];
+                        let zones = if polygon.poly_flags & poly_flags::TWO_SIDED == 0 { [node.zones[1]; 2] } else { node.zones };
+                        let points = polygon.positions.iter().map(|&p| Vector::from(p));
+                        let Bounds { min, max } = Bounds::from_points(points);
+                        let triangles = polygon.positions.len().saturating_sub(2);
+                        let framed = sides.iter().all(|plane| plane.distance([0, 1, 2].map(|k| if plane.normal[k] >= 0.0 { max[k] } else { min[k] }).into()) >= 0.0);
+                        if framed && zones.iter().any(|&z| seen.reached(z)) {
+                            tally.reached_triangles += triangles;
+                            let slack = Vector::new(1.0, 1.0, 1.0);
+                            if zones.iter().any(|&z| seen.sees(z, min - slack, max + slack)) {
+                                tally.volume_triangles += triangles;
+                            }
+                        }
+                    }
+                }
                 if seen.capped() {
                     tally.capped += 1;
                     tally.capped_example.get_or_insert_with(|| format!("eye {:.0} {:.0} {:.0} in zone {zone} looking {:.0} {:.0}", eye.x, eye.y, eye.z, forward.x, forward.y));
@@ -404,6 +427,13 @@ fn walk_check(pkg: &Package, data: &[u8], loader: &Loader, out: &mut impl Write)
                                 tally.examples.entry((zone, zones[0])).or_insert((0, example)).0 += 1;
                             } else if !zones.iter().any(|&z| seen.sees(z, at, at)) {
                                 tally.outside_volume += 1;
+                                if tally.outside_examples.len() < OUTSIDE_EXAMPLES {
+                                    tally.outside_examples.push(format!(
+                                        "eye {:.1} {:.1} {:.1} in zone {zone} looking {:.3} {:.3} {:.3} (view {:.0} {:.0}), polygon zones {zones:?} flags {:#x} at {distance:.1}, margins by volume {:?}",
+                                        eye.x, eye.y, eye.z, direction.x, direction.y, direction.z, forward.x, forward.y, polygon.poly_flags,
+                                        seen.volume_margins(zones[0], at)
+                                    ));
+                                }
                             }
                         }
                         if polygon.poly_flags & (poly_flags::MASKED | poly_flags::TRANSLUCENT) == 0 {
@@ -421,8 +451,20 @@ fn walk_check(pkg: &Package, data: &[u8], loader: &Loader, out: &mut impl Write)
             "{name}: {} eyes ({} in zone 0, all seen), {} rays; walks past the cap (all seen): {}; a polygon in sight of a zone the walk did not reach: {}; reached but outside its volumes: {}",
             tally.eyes, tally.outside, tally.rays, tally.capped, tally.unreached, tally.outside_volume
         )?;
+        if tally.reached_triangles > 0 {
+            writeln!(
+                out,
+                "  BSP triangles a view draws, summed: {} in the frustum and a reached zone, {} also in a view volume ({:.1}%)",
+                tally.reached_triangles,
+                tally.volume_triangles,
+                100.0 * tally.volume_triangles as f64 / tally.reached_triangles as f64
+            )?;
+        }
         if let Some(example) = &tally.capped_example {
             writeln!(out, "  first capped walk: {example}")?;
+        }
+        for example in &tally.outside_examples {
+            writeln!(out, "  outside its volumes: {example}")?;
         }
         for ((from, to), (count, example)) in &tally.examples {
             writeln!(out, "  eye zone {from}, polygon zone {to}: {count}, first: {example}")?;

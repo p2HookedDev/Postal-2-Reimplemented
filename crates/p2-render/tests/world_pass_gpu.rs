@@ -9,7 +9,7 @@ use bevy::color::Color;
 use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::ecs::observer::On;
 use bevy::image::Image;
-use bevy::math::{Affine3A, Vec3};
+use bevy::math::{Affine3A, Vec3, Vec4};
 use bevy::mesh::Mesh;
 use bevy::pbr::StandardMaterial;
 use bevy::prelude::Transform;
@@ -17,7 +17,7 @@ use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::view::{DebandDither, Msaa, Tonemapping};
 use p2_render::world::lightmapped::{BakedLight, LightmappedMaterial};
-use p2_render::world::world_pass::{WorldCamera, WorldDraws, WorldPassPlugin, WorldSeenZones, WorldSection, chunks_of};
+use p2_render::world::world_pass::{WorldCamera, WorldDraws, WorldPassPlugin, WorldSeenZones, WorldSection, WorldZoneVolumes, chunks_of};
 
 const SIZE: u32 = 64;
 const CLEAR: u8 = 43;
@@ -213,6 +213,35 @@ fn a_section_shows_only_while_its_zone_is_seen() {
     *scene.app.world_mut().resource_mut::<WorldSeenZones>() = WorldSeenZones(seen);
     let frame = run_until(&mut scene, |pixel: &dyn Fn(u32, u32) -> [u8; 4]| pixel(SIZE / 2, SIZE / 2)[0] == CLEAR);
     assert!(frame.is_some(), "the section stayed with its zone unseen");
+}
+
+fn zone_40_volumes(volume: Vec4, occluder: Option<Vec4>) -> WorldZoneVolumes {
+    let mut sets = vec![[0; 4]; 256];
+    sets[40] = [256, 1, 257, u32::from(occluder.is_some())];
+    sets.extend([[0, 1, 0, 0], [1, 1, 0, 0]]);
+    WorldZoneVolumes { sets, planes: [Some(volume), occluder].into_iter().flatten().collect() }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_section_shows_only_while_a_view_volume_of_its_zone_holds_it() {
+    let mut scene = scene(false);
+    let (mesh, chunks) = add_quad(&mut scene, 5.0);
+    let material = red_material(&mut scene);
+    let section = WorldSection { mesh: mesh.id(), material: material.id().untyped(), world_from_local: Affine3A::IDENTITY, lightmap: None, chunks, casts: true, drawn: true, zones: Some(vec![40]) };
+    show(&mut scene, vec![section]);
+    let red: fn(&dyn Fn(u32, u32) -> [u8; 4]) -> bool = |pixel| pixel(SIZE / 2, SIZE / 2)[0] > 200;
+    let cleared: fn(&dyn Fn(u32, u32) -> [u8; 4]) -> bool = |pixel| pixel(SIZE / 2, SIZE / 2)[0] == CLEAR;
+    let cases = [
+        (Vec4::new(0.0, 0.0, 1.0, -0.5), None, true, "a quad within a unit of its volume was culled"),
+        (Vec4::new(0.0, 0.0, 1.0, -5.0), None, false, "a quad outside every volume of its zone stayed"),
+        (Vec4::new(0.0, 0.0, 1.0, 0.0), Some(Vec4::new(0.0, 0.0, 1.0, 3.0)), false, "a quad wholly inside an occluder stayed"),
+        (Vec4::new(0.0, 0.0, 1.0, 0.0), Some(Vec4::new(0.0, 0.0, 1.0, -0.5)), true, "a quad only partly inside an occluder was culled"),
+    ];
+    for (volume, occluder, shown, failure) in cases {
+        *scene.app.world_mut().resource_mut::<WorldZoneVolumes>() = zone_40_volumes(volume, occluder);
+        assert!(run_until(&mut scene, if shown { red } else { cleared }).is_some(), "{failure}");
+    }
 }
 
 #[test]

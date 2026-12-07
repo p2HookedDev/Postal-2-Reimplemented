@@ -571,6 +571,73 @@ mod monday {
         Some((frame, drew))
     }
 
+    /// Views of `map` from its player start and from 30 units short of the wall ahead, at eight headings, the game
+    /// paused; each drawn with the main view's view volume test and without it, and whether the test had volumes.
+    pub(crate) fn volume_cull_pairs(size: UVec2, map: &str) -> Option<Vec<(String, Vec<u8>, Vec<u8>, bool)>> {
+        use bevy::ecs::change_detection::DetectChangesMut;
+        use bevy::ecs::prelude::{Query, With};
+        use bevy::math::Vec3;
+        use p2_math::Vector;
+        use p2_render::world::level_collision::LevelCollision;
+        use p2_render::world::view::{SceneViewSystems, ShownScene};
+        use p2_render::world::world_pass::WorldZoneVolumes;
+        let (mut app, target) = host_map(size, p2_host::settings::Settings::default(), (), Path::new("Maps").join(map))?;
+        let shot: Arc<Mutex<Option<(Transform, bool)>>> = Arc::new(Mutex::new(None));
+        let placing = shot.clone();
+        let place = move |mut eyes: Query<&mut Transform, With<SceneView>>| {
+            if let Some((placed, _)) = *placing.lock().expect("lock") {
+                eyes.iter_mut().for_each(|mut eye| *eye = placed);
+            }
+        };
+        let dropping = shot.clone();
+        let drop_volumes = move |mut volumes: ResMut<WorldZoneVolumes>| {
+            if dropping.lock().expect("lock").is_some_and(|(_, without)| without) {
+                volumes.set_if_neq(WorldZoneVolumes::default());
+            }
+        };
+        app.add_systems(Update, (place.after(SceneViewSystems::Place).before(SceneViewSystems::Fog), drop_volumes.after(SceneViewSystems::Zones)));
+        let latest = Arc::new(Mutex::new(Vec::new()));
+        let store = latest.clone();
+        app.world_mut().spawn(Readback::texture(target.clone())).observe(move |event: On<ReadbackComplete>| {
+            store.lock().expect("lock").clone_from(&event.data);
+        });
+        first_frame(&mut app, &target);
+        for _ in 0..240 {
+            app.update();
+        }
+        set_paused(&mut app, true)?;
+        let world = app.world_mut();
+        let start = world.query_filtered::<&Transform, With<SceneView>>().iter(world).next().copied()?;
+        let origin = world.resource::<ShownScene>().origin;
+        let collision = world.resource::<LevelCollision>().0.clone()?;
+        let unreal = |at: Vec3| Vector::from(p2_bevy_assets::to_bevy(at - origin));
+        let mut eyes = Vec::new();
+        for heading in 0..8 {
+            let turn = heading as f32 * std::f32::consts::FRAC_PI_4;
+            let ahead = Vec3::new(turn.cos(), 0.0, turn.sin());
+            eyes.push((format!("{heading} at the start"), start.translation, ahead));
+            let wall = collision.first_hit(unreal(start.translation), unreal(start.translation + ahead * 4000.0)).map(|hit| Vec3::from(p2_bevy_assets::to_bevy(hit.location)) + origin);
+            if let Some(wall) = wall.filter(|wall| wall.distance(start.translation) > 60.0) {
+                eyes.push((format!("{heading} 30 from the wall"), wall - ahead * 30.0, ahead));
+            }
+        }
+        let mut pairs = Vec::new();
+        for (name, at, ahead) in eyes {
+            let mut pictures = Vec::new();
+            for without in [false, true] {
+                *shot.lock().expect("lock") = Some((Transform::from_translation(at).looking_to(ahead, Vec3::Y), without));
+                for _ in 0..16 {
+                    app.update();
+                }
+                pictures.push((latest.lock().expect("lock").clone(), !app.world().resource::<WorldZoneVolumes>().sets.is_empty()));
+            }
+            let (without, _) = pictures.pop()?;
+            let (with, tested) = pictures.pop()?;
+            pairs.push((name, with, without, tested));
+        }
+        Some(pairs)
+    }
+
     pub(crate) struct Sample {
         pub frame: usize,
         pub picture: Option<Vec<u8>>,
@@ -794,6 +861,28 @@ mod monday {
 }
 
 #[test]
+#[ignore = "needs a GPU"]
+fn the_stage_marks_fit_the_game_schedule() {
+    let mut app = App::new();
+    common::headless_renderer(&mut app);
+    app.add_plugins((
+        bevy_egui::EguiPlugin::default(),
+        p2_render::P2RenderPlugins.build().disable::<p2_render::post::gamma::GammaPlugin>().disable::<p2_render::modern::ModernGraphicsPlugin>(),
+        p2_engine::play::PlayPlugin,
+        p2_engine::animation::AnimationPlugin,
+        p2_engine::FrameOrderPlugin,
+        p2_engine::map::MapPresentPlugin,
+        p2_engine::diagnostics::StageTimingPlugin,
+    ))
+    .insert_resource(p2_host::settings::Settings::default());
+    app.finish();
+    app.cleanup();
+    for _ in 0..3 {
+        app.update();
+    }
+}
+
+#[test]
 #[ignore = "needs a GPU and the game"]
 fn monday_still_view_does_not_flicker() {
     let mut counts = Vec::new();
@@ -880,6 +969,28 @@ fn child_scene_pictures() {
         std::fs::write(&path, &frame).expect("the picture written");
         eprintln!("PICTURE {} {}x{}", path.display(), size.x, size.y);
         assert!(drew, "no child scene camera drew for {name}");
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU and the game; writes the most differing pair to look at"]
+fn volume_cull_hides_only_hidden_things() {
+    let size = bevy::math::UVec2::new(monday::W, monday::H);
+    let pixels = (size.x * size.y) as usize;
+    for map in ["Hospital.fuk", "Greenbelt1.fuk", "suburbs-3.fuk", "DogPound.fuk"] {
+        let Some(pairs) = monday::volume_cull_pairs(size, map) else { return };
+        let counts: Vec<(usize, &str)> = pairs.iter().map(|(name, with, without, _)| ((0..pixels).filter(|&i| monday::differs(with, without, i, 24)).count(), name.as_str())).collect();
+        let tested = pairs.iter().filter(|pair| pair.3).count();
+        eprintln!("VOLUME CULL {map}: {} views, {tested} with view volumes, differing pixels {counts:?}", pairs.len());
+        assert!(tested > 0, "{map}: no view had view volumes to test");
+        if let Some((_, with, without, _)) = pairs.iter().max_by_key(|(_, with, without, _)| (0..pixels).filter(|&i| monday::differs(with, without, i, 24)).count()) {
+            for (side, frame) in [("with", with), ("without", without)] {
+                let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("volume_cull_{map}_{side}.rgba"));
+                std::fs::write(&path, frame).expect("the picture written");
+                eprintln!("PICTURE {} {}x{}", path.display(), size.x, size.y);
+            }
+        }
+        assert!(counts.iter().all(|&(n, _)| n < pixels / 400), "{map}: {counts:?}");
     }
 }
 

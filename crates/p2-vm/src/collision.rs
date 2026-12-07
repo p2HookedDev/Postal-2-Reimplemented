@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap;
 use p2_assets::{Model, read_model, read_static_mesh};
 use p2_collision::{BspHulls, Hit, MeshCollision, model_triangles, static_mesh_collision};
 
-use p2_math::{HEX_ROW_SPACING, Rotator, Vector};
+use p2_math::{Bounds, HEX_ROW_SPACING, Rotator, Vector};
 use crate::enums::EPhysics;
 use crate::object_table::ObjectTable;
 use crate::{Kind, LoaderRef, ObjectId, Prop, Vm};
@@ -18,19 +18,27 @@ struct LocalShape {
     box_slots: Arc<[u32]>,
     line_slots: Arc<[u32]>,
     box_bounds: Option<([f32; 3], [f32; 3])>,
+    box_and_line_bounds: Option<([f32; 3], [f32; 3])>,
+}
+
+fn bounds_of<'a>(triangles: impl IntoIterator<Item = &'a [[f32; 3]; 3]>) -> Option<([f32; 3], [f32; 3])> {
+    triangles.into_iter().flatten().fold(None, |bounds: Option<([f32; 3], [f32; 3])>, &p| {
+        let (min, max) = bounds.unwrap_or((p, p));
+        Some(([0, 1, 2].map(|i| min[i].min(p[i])), [0, 1, 2].map(|i| max[i].max(p[i]))))
+    })
 }
 
 impl LocalShape {
     fn new(boxes: Triangles, lines: Option<Triangles>, box_slots: Arc<[u32]>, line_slots: Arc<[u32]>) -> Self {
-        let box_bounds = boxes.iter().flatten().fold(None, |bounds: Option<([f32; 3], [f32; 3])>, &p| {
-            let (min, max) = bounds.unwrap_or((p, p));
-            Some(([0, 1, 2].map(|i| min[i].min(p[i])), [0, 1, 2].map(|i| max[i].max(p[i]))))
-        });
-        Self { boxes, lines, box_slots, line_slots, box_bounds }
+        let box_bounds = bounds_of(&boxes);
+        let box_and_line_bounds = bounds_of(boxes.iter().chain(lines.iter().flatten()));
+        Self { boxes, lines, box_slots, line_slots, box_bounds, box_and_line_bounds }
     }
 }
 
 const BOXES_AT_ONCE: usize = 4;
+/// Grows a shape's box found from its local corners, against rounding between the corners and the placed triangles.
+const REACH_SLACK: f32 = 1.0;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Placement {
@@ -55,6 +63,7 @@ pub(crate) struct PlacedShape {
     pub boxes: Arc<MeshCollision>,
     pub lines: Arc<MeshCollision>,
     pub model: bool,
+    local: Arc<LocalShape>,
 }
 
 #[derive(Default)]
@@ -77,13 +86,23 @@ impl<L: LoaderRef> Vm<L> {
             return Some(placement);
         }
         let local = self.local_shape(primitive, brush)?;
+        self.count(crate::profiling::Work::ShapePlaced);
         let phase = self.profile_start();
-        let place = |triangles: &Triangles, slots: &Arc<[u32]>| {
-            Arc::new(MeshCollision::placed(triangles, placement.location, placement.rotation, placement.scale, placement.pre_pivot).with_slots(slots.clone()))
+        let before = self.world.primitives.placed.remove(actor).map(|(_, shape)| shape).filter(|shape| Arc::ptr_eq(&shape.local, &local));
+        let (old_boxes, old_lines) = match before {
+            Some(PlacedShape { boxes, lines, .. }) => (Some(boxes), local.lines.is_some().then_some(lines)),
+            None => (None, None),
         };
-        let boxes = place(&local.boxes, &local.box_slots);
-        let lines = local.lines.as_ref().map_or_else(|| boxes.clone(), |lines| place(lines, &local.line_slots));
-        let shape = PlacedShape { boxes, lines, model: brush };
+        let place = |triangles: &Triangles, slots: &Arc<[u32]>, old: Option<Arc<MeshCollision>>| match old {
+            Some(mut shape) => {
+                Arc::make_mut(&mut shape).place_again(triangles, placement.location, placement.rotation, placement.scale, placement.pre_pivot);
+                shape
+            }
+            None => Arc::new(MeshCollision::placed(triangles, placement.location, placement.rotation, placement.scale, placement.pre_pivot).with_slots(slots.clone())),
+        };
+        let boxes = place(&local.boxes, &local.box_slots, old_boxes);
+        let lines = local.lines.as_ref().map_or_else(|| boxes.clone(), |lines| place(lines, &local.line_slots, old_lines));
+        let shape = PlacedShape { boxes, lines, model: brush, local };
         self.world.primitives.placed.insert(actor, (placement, shape));
         if phase.is_some() {
             let class = self.store.names[self.store.object(actor).class_name.0 as usize].as_str();
@@ -119,6 +138,24 @@ impl<L: LoaderRef> Vm<L> {
             self.world.primitives.bounds.insert(actor, (placement, bounds));
         }
         self.profile_phase("collision boxes of moved shapes, at once", phase);
+    }
+
+    /// A box holding the actor's placed collision shape, found without placing it; empty for a shape without triangles.
+    pub(crate) fn shape_reach(&mut self, actor: ObjectId) -> Option<(Vector, Vector)> {
+        let (primitive, brush, placement) = self.primitive_placement(actor)?;
+        if let Some(shape) = self.placed_shape(actor, &placement) {
+            let [(a, b), (c, d)] = [shape.boxes.bounds(), shape.lines.bounds()];
+            let Bounds { min, max } = Bounds { min: a, max: b }.union(Bounds { min: c, max: d });
+            return Some((min, max));
+        }
+        let Some((min, max)) = self.local_shape(primitive, brush)?.box_and_line_bounds else { return Some((Bounds::EMPTY.min, Bounds::EMPTY.max)) };
+        let (min, max) = MeshCollision::placed_box(min, max, placement.location, placement.rotation, placement.scale, placement.pre_pivot);
+        Some((min - Vector::new(REACH_SLACK, REACH_SLACK, REACH_SLACK), max + Vector::new(REACH_SLACK, REACH_SLACK, REACH_SLACK)))
+    }
+
+    /// True when the actor has a collision shape and its box misses the box at `center`, so no triangle can meet it.
+    pub(crate) fn reach_misses_box(&mut self, actor: ObjectId, center: Vector, extent: Vector) -> bool {
+        self.shape_reach(actor).is_some_and(|(min, max)| !Bounds { min, max }.overlaps(Bounds { min: center - extent, max: center + extent }))
     }
 
     pub(crate) fn placed_bounds(&mut self, actor: ObjectId) -> Option<(Vector, Vector)> {
@@ -371,6 +408,9 @@ impl<L: LoaderRef> Vm<L> {
             let Some(local) = p2_collision::world_to_local(center, location, &axes, scale, pre_pivot) else { return false };
             let hulls = self.world.primitives.hulls.entry(model).or_insert_with(|| BspHulls::new(&brush));
             return p2_collision::point_check(&brush, hulls, local, local_extent(extent, &axes, scale)).is_some();
+        }
+        if self.reach_misses_box(actor, center, extent) {
+            return false;
         }
         match self.fill_shape(actor).and_then(|placement| self.placed_shape(actor, &placement)) {
             Some(shape) => p2_collision::mesh_box_overlaps([&*shape.boxes], center, extent),

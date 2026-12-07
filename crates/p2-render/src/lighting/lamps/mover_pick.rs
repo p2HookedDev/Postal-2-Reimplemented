@@ -1,10 +1,11 @@
 use std::ops::Range;
 
 use bevy::asset::{AssetEvent, AssetId, Assets};
-use bevy::camera::primitives::Aabb;
+use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::camera::visibility::{InheritedVisibility, RenderLayers, Visibility};
 use bevy::camera::{Camera, Projection};
 use bevy::ecs::prelude::{Added, Changed, ChildOf, Children, DetectChanges, DetectChangesMut, Entity, Local, MessageReader, Or, Query, Ref, RemovedComponents, Res, ResMut, With};
+use p2_host::trace_sink;
 use bevy::math::{Mat4, Vec2, Vec3};
 use bevy::mesh::{Mesh, Mesh3d};
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
@@ -24,7 +25,8 @@ use std::time::Instant;
 use p2_math::Bounds;
 use crate::world::level_collision::{LevelCollision, StaticCollision};
 use crate::modern::StillProp;
-use crate::world::view::ShownScene;
+use crate::world::view::{ChildSight, ShownScene};
+use crate::world::world_pass::WorldSeenZones;
 
 const MOVER_REACH: f32 = 4096.0;
 const MOST_MOVERS: usize = 256;
@@ -40,6 +42,10 @@ const KEEP_EXTRA: f32 = 0.15;
 const MOST_EXTRAS: usize = 2;
 const GROW_SECONDS: f32 = 0.25;
 const SHRINK_SECONDS: f32 = 2.0;
+const SIGHT_HOLD_SECONDS: f32 = 0.5;
+const SHADOW_MOVERS: &str = "lamp shadow movers";
+const SHADOW_TILES: &str = "lamp shadow tiles";
+const SHADOW_CASTERS: &str = "lamp shadow casters";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Lit {
@@ -98,13 +104,89 @@ struct HeldTile {
     last: Option<(Square, Vec3, f32)>,
 }
 
+struct ShadowReach {
+    within: (Vec3, Vec3),
+    lamps: Vec<u32>,
+    lamps_made: u32,
+    min: Vec3,
+    max: Vec3,
+    zones: Vec<u8>,
+}
+
+struct Sight<'a> {
+    frustum: Option<Frustum>,
+    seen_zones: [u32; 8],
+    level: Option<(&'a StaticCollision, Vec3)>,
+}
+
+impl<'a> Sight<'a> {
+    fn new(eye: Option<(&Transform, &Projection)>, child_sight: Option<&ChildSight>, seen: Option<&WorldSeenZones>, level: Option<(&'a StaticCollision, Vec3)>) -> Self {
+        let showing_child_scene = child_sight.is_some_and(|sight| !sight.0.is_empty());
+        let frustum = eye.filter(|_| !showing_child_scene).map(|(transform, projection)| projection.compute_frustum(&GlobalTransform::from(*transform)));
+        Self { frustum, seen_zones: seen.map_or(WorldSeenZones::default().0, |seen| seen.0), level }
+    }
+
+    fn sees(&self, reach: &ShadowReach) -> bool {
+        let framed = self.frustum.as_ref().is_none_or(|frustum| frustum.intersects_obb_identity(&Aabb::from_min_max(reach.min, reach.max)));
+        let zoned = reach.zones.is_empty() || reach.zones.iter().any(|&zone| self.seen_zones[usize::from(zone >> 5)] & (1 << (zone & 31)) != 0);
+        framed && zoned
+    }
+}
+
+fn shadow_box(min: Vec3, max: Vec3, lamps: impl Iterator<Item = (Vec3, f32)>) -> (Vec3, Vec3) {
+    let corners: [Vec3; 8] = std::array::from_fn(|i| Vec3::new([min.x, max.x][i & 1], [min.y, max.y][(i >> 1) & 1], [min.z, max.z][i >> 2]));
+    let (middle, radius) = ((min + max) * 0.5, (max - min).length() * 0.5);
+    let (mut low, mut high) = (min, max);
+    for (at, range) in lamps {
+        let distance = middle.distance(at);
+        if distance <= radius {
+            (low, high) = (low.min(at - range), high.max(at + range));
+            continue;
+        }
+        let bulge = range * (1.0 - (1.0 - (radius / distance).powi(2)).sqrt());
+        for corner in corners {
+            let away = corner - at;
+            let length = away.length();
+            if length < range {
+                let end = at + away * (range / length);
+                (low, high) = (low.min(end - bulge), high.max(end + bulge));
+            }
+        }
+    }
+    (low, high)
+}
+
+fn count_shadows(movers: usize, held: &MoverTiles) {
+    trace_sink::counter(SHADOW_MOVERS, movers as f64);
+    trace_sink::counter(SHADOW_TILES, held.tiles.len() as f64);
+    trace_sink::counter(SHADOW_CASTERS, held.casters.len() as f64);
+}
+
+fn reach_zones(level: &StaticCollision, origin: Vec3, min: Vec3, max: Vec3) -> Vec<u8> {
+    let [a, b] = [min, max].map(|at| p2_bevy_assets::scene_to_unreal(at, origin));
+    let low = p2_math::Vector { x: a.x.min(b.x), y: a.y.min(b.y), z: a.z.min(b.z) };
+    let high = p2_math::Vector { x: a.x.max(b.x), y: a.y.max(b.y), z: a.z.max(b.z) };
+    p2_collision::box_zones(&level.model, low, high)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Pick {
+    #[default]
+    Away,
+    Unseen,
+    Near,
+}
+
 #[derive(Default)]
 struct MoverState {
     primary: Primary,
     extras: [Option<u32>; MOST_EXTRAS],
     walls: [Option<WallCheck>; WALL_SLOTS],
     tiles: Vec<HeldTile>,
-    near: bool,
+    pick: Pick,
+    last_pick: Pick,
+    unseen: f32,
+    reach: Option<ShadowReach>,
     resting: bool,
     eye_distance: f32,
     scored: Vec<(u32, Lit)>,
@@ -377,6 +459,23 @@ fn skin_joints(
 }
 
 impl MoverState {
+    fn in_sight(&mut self, bounds: &MoverBox, lamps_made: u32, sight: &Sight, dt: f32) -> bool {
+        let [low, high] = [bounds.bounds.min, bounds.bounds.max].map(|v| Vec3::from_array(v.into()));
+        let lamps = self.scored.iter().map(|(_, lit)| lit.lamp);
+        let fresh = self.reach.as_ref().is_some_and(|reach| {
+            reach.lamps_made == lamps_made && reach.within.0.cmple(low).all() && high.cmple(reach.within.1).all() && reach.lamps.iter().copied().eq(lamps.clone())
+        });
+        if !fresh {
+            let within = (low - RECHECK_UNITS, high + RECHECK_UNITS);
+            let (min, max) = shadow_box(within.0, within.1, self.scored.iter().map(|(_, lit)| (lit.at, lit.range)));
+            let zones = sight.level.map(|(level, origin)| reach_zones(level, origin, min, max)).unwrap_or_default();
+            self.reach = Some(ShadowReach { within, lamps: lamps.collect(), lamps_made, min, max, zones });
+        }
+        let seen = self.reach.as_ref().is_some_and(|reach| sight.sees(reach));
+        self.unseen = if seen { 0.0 } else { self.unseen + dt };
+        self.unseen < SIGHT_HOLD_SECONDS
+    }
+
     fn lamp_clear(&mut self, lamp: &Lit, middle: Vec3, now: f32, level: Option<(&StaticCollision, Vec3)>) -> bool {
         let age = |check: &Option<WallCheck>| check.map_or(f32::MIN, |check| check.at);
         let slot = self.walls.iter().position(|check| check.is_some_and(|check| check.lamp == lamp.lamp))
@@ -437,20 +536,23 @@ impl PickState {
         }
     }
 
-    fn choose_lamps(&mut self, eye: Vec3, now: f32, dt: f32, walls: Option<(&StaticCollision, Vec3)>, most_extras: usize) {
+    fn choose_lamps(&mut self, eye: Vec3, now: f32, dt: f32, sight: &Sight, most_extras: usize) {
         self.near.clear();
         self.near.extend(self.bounds.iter().map(|(&root, bounds)| (bounds.sphere().0.distance(eye), root)).filter(|&(distance, _)| distance <= MOVER_REACH));
         self.near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        self.near.truncate(MOST_MOVERS);
 
         for mover in self.movers.values_mut() {
-            mover.near = false;
+            mover.last_pick = std::mem::take(&mut mover.pick);
         }
+        let mut kept = 0;
         for &(_, root) in &self.near {
+            if kept == MOST_MOVERS {
+                break;
+            }
             let Some(bounds) = self.bounds.get(&root) else { continue };
             let middle = bounds.sphere().0;
             let mover = self.movers.entry(root).or_default();
-            mover.near = true;
+            mover.pick = Pick::Unseen;
             let scored_for = Some((middle.to_array().map(f32::to_bits), self.lamps_made));
             if mover.scored_for != scored_for {
                 mover.scored_for = scored_for;
@@ -462,11 +564,17 @@ impl PickState {
                 }));
                 mover.scored.sort_unstable_by(|(_, a), (_, b)| by_score(a, b));
             }
+            if !mover.in_sight(bounds, self.lamps_made, sight, dt) {
+                continue;
+            }
+            let back = mover.last_pick == Pick::Unseen;
+            mover.pick = Pick::Near;
+            kept += 1;
             self.scored.clear();
             self.scored.extend(mover.scored.iter().filter(|(index, _)| self.shown.get(*index as usize).is_some_and(|&shown| shown)).map(|&(_, lit)| lit));
             let mut walled = false;
             for lamp in self.scored.iter_mut().take(WALL_CHECKED) {
-                if !mover.lamp_clear(lamp, middle, now, walls) {
+                if !mover.lamp_clear(lamp, middle, now, sight.level) {
                     lamp.score = 0.0;
                     walled = true;
                 }
@@ -489,7 +597,8 @@ impl PickState {
                     continue;
                 }
                 let Some(lit) = self.scored.iter().find(|lit| lit.lamp == lamp) else { continue };
-                mover.tiles.push(HeldTile { lamp, lamp_at: lit.at, lamp_radius: lit.range, axis: Vec3::NEG_Y, tan_half: 0.0, near: 0.0, hold: LevelHold::default(), square: None, fade: 0.0, fading: Fading::In, last: None });
+                let fade = if back { 1.0 } else { 0.0 };
+                mover.tiles.push(HeldTile { lamp, lamp_at: lit.at, lamp_radius: lit.range, axis: Vec3::NEG_Y, tan_half: 0.0, near: 0.0, hold: LevelHold::default(), square: None, fade, fading: Fading::In, last: None });
             }
         }
     }
@@ -505,9 +614,10 @@ impl PickState {
                 mover.tiles.clear();
                 continue;
             };
-            if !mover.near {
+            if mover.pick != Pick::Near {
                 (mover.primary, mover.extras) = (Primary::default(), [None; MOST_EXTRAS]);
-                mover.tiles.iter_mut().for_each(|tile| tile.fading = Fading::Out);
+                let fade_from = if mover.pick == Pick::Unseen { 0.0 } else { 1.0 };
+                mover.tiles.iter_mut().for_each(|tile| (tile.fading, tile.fade) = (Fading::Out, tile.fade.min(fade_from)));
             }
             let (middle, radius) = bounds.sphere();
             mover.resting = bounds.resting;
@@ -536,7 +646,7 @@ impl PickState {
                 !ended
             });
         }
-        self.movers.retain(|_, mover| mover.near || !mover.tiles.is_empty());
+        self.movers.retain(|_, mover| mover.pick != Pick::Away || !mover.tiles.is_empty());
         squares_changed
     }
 
@@ -580,7 +690,7 @@ fn empty(out: &mut ResMut<MoverTiles>) {
 /// Runs after `pick_faces`: a mover's tile may take a square from a face, which asks again at its next pick.
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 pub(super) fn pick_mover_tiles(
-    (time, mut times): (Res<Time>, Option<ResMut<FrameTimes>>),
+    (time, mut times, seen_zones, child_sight): (Res<Time>, Option<ResMut<FrameTimes>>, Option<Res<WorldSeenZones>>, Option<Res<ChildSight>>),
     settings: Res<Settings>,
     mut state: Local<PickState>,
     mut squares: ResMut<DetailSquares>,
@@ -720,8 +830,9 @@ pub(super) fn pick_mover_tiles(
     };
     let finest = usize::min(if shadow_level >= 4 { 3 } else { 2 }, book.top_level());
     let walls = level.as_deref().and_then(|level| level.0.as_deref()).zip(shown.as_deref().map(|shown| shown.origin));
+    let sight = Sight::new(cameras.iter().next().map(|(transform, projection, _)| (transform, projection)), child_sight.as_deref(), seen_zones.as_deref(), walls);
 
-    state.choose_lamps(eye.at, now, dt, walls, most_extras);
+    state.choose_lamps(eye.at, now, dt, &sight, most_extras);
     timed("mover tiles: lamps");
     if state.place_tiles(book, eye.at, eye.texel_spread, finest, dt) {
         let slots = book.slots();
@@ -755,6 +866,7 @@ pub(super) fn pick_mover_tiles(
         take_if_new(&mut held.casters, &mut next.casters, |a, b| caster_key(a) == caster_key(b)),
         take_if_new(&mut held.joints, &mut next.joints, |a, b| a.to_cols_array().map(f32::to_bits) == b.to_cols_array().map(f32::to_bits)),
     ];
+    count_shadows(state.numbers.len(), held);
     if changed.into_iter().any(|changed| changed) {
         out.set_changed();
     }
@@ -854,18 +966,19 @@ mod tests {
         };
         place(&mut state, still, Vec3::new(100.0, 0.0, 0.0));
         place(&mut state, moving, Vec3::new(1200.0, 0.0, 0.0));
-        state.choose_lamps(Vec3::ZERO, 0.0, 0.016, None, MOST_EXTRAS);
+        let all = Sight { frustum: None, seen_zones: WorldSeenZones::default().0, level: None };
+        state.choose_lamps(Vec3::ZERO, 0.0, 0.016, &all, MOST_EXTRAS);
         let made = |state: &PickState, mover: Entity| state.movers[&mover].scored_for;
         let still_made = made(&state, still);
         place(&mut state, moving, Vec3::new(400.0, 0.0, 0.0));
-        state.choose_lamps(Vec3::ZERO, 0.016, 0.016, None, MOST_EXTRAS);
+        state.choose_lamps(Vec3::ZERO, 0.016, 0.016, &all, MOST_EXTRAS);
         assert_eq!(made(&state, still), still_made);
         let held = |state: &PickState, mover: Entity| state.movers[&mover].scored.iter().map(|&(_, lit)| lit).collect::<Vec<Lit>>();
         assert_eq!(held(&state, moving), brute(&state.lamps, Vec3::new(400.0, 0.0, 0.0)));
         state.lamps.truncate(2);
         state.lamp_grid.build(&state.lamps);
         state.lamps_made += 1;
-        state.choose_lamps(Vec3::ZERO, 0.032, 0.016, None, MOST_EXTRAS);
+        state.choose_lamps(Vec3::ZERO, 0.032, 0.016, &all, MOST_EXTRAS);
         assert_ne!(made(&state, still), still_made);
         for (mover, middle) in [(still, Vec3::new(100.0, 0.0, 0.0)), (moving, Vec3::new(400.0, 0.0, 0.0))] {
             assert_eq!(held(&state, mover), brute(&state.lamps, middle));
@@ -1019,5 +1132,58 @@ mod tests {
             taken += 1;
         }
         assert_eq!(taken, 63);
+    }
+
+    fn lit_from(at: Vec3, range: f32) -> (u32, Lit) {
+        (0, Lit { lamp: 0, at, range, strength: 1.0, spot: None, score: 1.0 })
+    }
+
+    fn mover_at(at: Vec3) -> MoverBox {
+        MoverBox { bounds: Bounds { min: (at - Vec3::splat(10.0)).to_array().into(), max: (at + Vec3::splat(10.0)).to_array().into() }, resting: false }
+    }
+
+    #[test]
+    fn a_shadow_box_reaches_from_the_mover_away_from_its_lamp() {
+        let (low, high) = shadow_box(Vec3::splat(-10.0), Vec3::splat(10.0), [(Vec3::new(0.0, 100.0, 0.0), 300.0)].into_iter());
+        assert!(low.y < -150.0 && high.y >= 10.0, "{low} {high}");
+        assert!(high.y < 100.0);
+        let (low, high) = shadow_box(Vec3::splat(-10.0), Vec3::splat(10.0), [(Vec3::ZERO, 300.0)].into_iter());
+        assert_eq!((low, high), (Vec3::splat(-300.0), Vec3::splat(300.0)));
+    }
+
+    #[test]
+    fn a_mover_out_of_view_is_kept_while_its_shadow_falls_in_view() {
+        let eye = Transform::from_xyz(0.0, 0.0, 500.0);
+        let lens = Projection::Perspective(bevy::camera::PerspectiveProjection { fov: std::f32::consts::FRAC_PI_2, aspect_ratio: 1.0, ..Default::default() });
+        let sight = Sight::new(Some((&eye, &lens)), None, None, None);
+        let box_at = mover_at(Vec3::new(700.0, 0.0, 0.0));
+        let mut toward_view = MoverState { scored: vec![lit_from(Vec3::new(1000.0, 0.0, 0.0), 2000.0)], ..MoverState::default() };
+        assert!(toward_view.in_sight(&box_at, 0, &sight, 1.0));
+        let mut away = MoverState { scored: vec![lit_from(Vec3::ZERO, 1000.0)], ..MoverState::default() };
+        assert!(away.in_sight(&box_at, 0, &sight, 0.1));
+        assert!(!away.in_sight(&box_at, 0, &sight, SIGHT_HOLD_SECONDS));
+    }
+
+    #[test]
+    fn a_shadow_only_in_unseen_zones_is_not_in_sight() {
+        let reach = ShadowReach { within: (Vec3::ZERO, Vec3::ZERO), lamps: Vec::new(), lamps_made: 0, min: Vec3::splat(-1.0), max: Vec3::ONE, zones: vec![3, 40] };
+        let mut seen_zones = [0; 8];
+        let sight = |seen_zones| Sight { frustum: None, seen_zones, level: None };
+        assert!(!sight(seen_zones).sees(&reach));
+        seen_zones[1] = 1 << 8;
+        assert!(sight(seen_zones).sees(&reach));
+    }
+
+    #[test]
+    fn a_mover_whose_box_grows_in_place_is_given_a_new_reach() {
+        let sight = Sight { frustum: None, seen_zones: WorldSeenZones::default().0, level: None };
+        let mut mover = MoverState { scored: vec![lit_from(Vec3::new(0.0, 300.0, 0.0), 1000.0)], ..MoverState::default() };
+        mover.in_sight(&mover_at(Vec3::ZERO), 0, &sight, 0.0);
+        let low_before = mover.reach.as_ref().map(|reach| reach.min);
+        let grown = MoverBox { bounds: Bounds { min: [-200.0, -10.0, -10.0].into(), max: [200.0, 10.0, 10.0].into() }, resting: false };
+        mover.in_sight(&grown, 0, &sight, 0.0);
+        let reach = mover.reach.as_ref().expect("a reach");
+        assert!(reach.within.0.x <= -200.0 && reach.within.1.x >= 200.0);
+        assert_ne!(Some(reach.min), low_before);
     }
 }

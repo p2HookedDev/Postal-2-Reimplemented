@@ -169,7 +169,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let ahead = flat * (1.0 / distance);
         let goal = self.store.object_of(controller, Prop::MoveTarget).and_then(|t| self.level_geometry(t));
-        let blocker = |vm: &Self, from: Vector| vm.trace_world_actor(from, destination, Vector::ZERO).and_then(|(actor, _)| actor.or(vm.level));
+        let blocker = |vm: &Self, from: Vector| vm.trace_world_actor(from, destination, Vector::ZERO).and_then(|(actor, ..)| actor.or(vm.level));
         let mut step = radius * WALL_STEP_FACTOR + WALL_STEP_BASE;
         if blocker(self, view) != goal {
             step += radius;
@@ -226,7 +226,7 @@ impl<L: LoaderRef> Vm<L> {
         let flat = Vector::new(to.x, to.y, 0.0);
         let extent = Vector::new(radius, radius, height);
         let goal = self.store.object_of(controller, Prop::MoveTarget).and_then(|t| self.level_geometry(t));
-        let blocker = |from: Vector| self.trace_world_actor(from, destination, Vector::ZERO).and_then(|(actor, _)| actor.or(self.level));
+        let blocker = |from: Vector| self.trace_world_actor(from, destination, Vector::ZERO).and_then(|(actor, ..)| actor.or(self.level));
         let clear = |step: Vector, probe: Vector| {
             self.trace_world(location, location + step, extent).is_none() && self.trace_world(location + step, location + step + probe, extent).is_none()
         };

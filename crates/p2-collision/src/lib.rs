@@ -11,7 +11,7 @@ mod tree;
 pub use extent::{BspHulls, box_check, point_check, point_solid};
 pub use reach::{light_zones, zone_hops};
 pub use primitive::{Primitive, pull_back, pull_back_units, segment_cylinder, world_to_local};
-pub use tree::TriangleTree;
+pub use tree::{TriangleTree, segment_near_box};
 pub use sweep::{box_overlaps_triangle, mesh_box_check, mesh_box_overlaps, terrain_box_check, triangle_reaches};
 const NOT_CSG: u8 = 0x21;
 const MAX_TREE_DEPTH: usize = 2048;
@@ -335,6 +335,27 @@ impl MeshCollision {
         Self { triangles, tree, slots: std::sync::Arc::default() }
     }
 
+    /// Only the boxes are refitted; ties go to the lower triangle, so a walk still finds the same hit.
+    pub fn place_again(&mut self, local: impl AsRef<[[[f32; 3]; 3]]>, location: Vector, rotation: Rotator, scale: Vector, pre_pivot: Vector) {
+        let local = local.as_ref();
+        if local.len() != self.triangles.len() {
+            *self = Self::placed(local, location, rotation, scale, pre_pivot);
+            return;
+        }
+        let world = to_world(location, rotation, scale, pre_pivot);
+        for (placed, triangle) in self.triangles.iter_mut().zip(local) {
+            *placed = triangle.map(&world);
+        }
+        self.tree.refit(&self.triangles);
+    }
+
+    pub fn placed_box(min: [f32; 3], max: [f32; 3], location: Vector, rotation: Rotator, scale: Vector, pre_pivot: Vector) -> (Vector, Vector) {
+        let world = to_world(location, rotation, scale, pre_pivot);
+        let corners = (0..8).map(|i: usize| Vector::from(world([0, 1, 2].map(|axis| if i >> axis & 1 == 0 { min[axis] } else { max[axis] }))));
+        let Bounds { min, max } = Bounds::from_points(corners);
+        (min, max)
+    }
+
     pub fn placed_bounds(local: impl AsRef<[[[f32; 3]; 3]]>, location: Vector, rotation: Rotator, scale: Vector, pre_pivot: Vector) -> (Vector, Vector) {
         let world = to_world(location, rotation, scale, pre_pivot);
         let Bounds { min, max } = Bounds::from_points(local.as_ref().iter().flatten().map(|&p| Vector::from(world(p))));
@@ -547,6 +568,25 @@ pub(crate) mod tests {
                     _ => panic!("{start:?} -> {end:?}: walk {walk:?}, scan {scan:?}"),
                 }
             }
+        }
+        assert!(hits > 100, "{hits} hits");
+    }
+
+    #[test]
+    fn a_shape_placed_again_finds_what_a_new_one_finds() {
+        let (one, local) = (Vector::new(1.0, 1.0, 1.0), test_mesh_triangles());
+        let (location, rotation, extent) = (Vector::new(30.0, -20.0, 10.0), Rotator::new(1500, 6000, -900), Vector::new(8.0, 8.0, 12.0));
+        let mut moved = MeshCollision::placed(&local, Vector::ZERO, Rotator::ZERO, one, Vector::ZERO);
+        moved.place_again(&local, location, rotation, one, Vector::ZERO);
+        let fresh = MeshCollision::placed(&local, location, rotation, one, Vector::ZERO);
+        assert_eq!(moved.triangles(), fresh.triangles());
+        assert_eq!(moved.bounds(), fresh.bounds());
+        let mut hits = 0;
+        for (start, end) in test_segments(2000) {
+            let line = mesh_line_check_at([&moved], start, end);
+            assert_eq!(line, mesh_line_check_at([&fresh], start, end), "{start:?} -> {end:?}");
+            assert_eq!(mesh_box_check([&moved], start, end, extent), mesh_box_check([&fresh], start, end, extent), "{start:?} -> {end:?}");
+            hits += usize::from(line.is_some());
         }
         assert!(hits > 100, "{hits} hits");
     }

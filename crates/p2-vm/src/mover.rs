@@ -128,8 +128,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn encroached_blockers(&mut self, mover: ObjectId) -> Vec<ObjectId> {
-        let Some(shape) = self.fill_shape(mover).and_then(|placement| self.placed_shape(mover, &placement)) else { return Vec::new() };
-        let (min, max) = shape.boxes.bounds();
+        let Some((min, max)) = self.shape_reach(mover) else { return Vec::new() };
         let mut found = Vec::new();
         let nearby = self.colliders_near([min[0], min[1]], [max[0], max[1]], 0.0);
         let blocking = self.blocking(mover);
@@ -151,9 +150,13 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn primitive_overlaps(&mut self, mover: ObjectId, other: ObjectId) -> bool {
-        let Some(shape) = self.fill_shape(mover).and_then(|placement| self.placed_shape(mover, &placement)) else { return false };
         let (radius, height) = self.store.collision_size(other);
-        mesh_box_overlaps([&*shape.boxes], self.store.vector(other, Prop::Location), [radius, radius, height].into())
+        let (center, extent) = (self.store.vector(other, Prop::Location), Vector::new(radius, radius, height));
+        if self.reach_misses_box(mover, center, extent) {
+            return false;
+        }
+        let Some(shape) = self.fill_shape(mover).and_then(|placement| self.placed_shape(mover, &placement)) else { return false };
+        mesh_box_overlaps([&*shape.boxes], center, extent)
     }
 
     fn posed<T>(&mut self, mover: ObjectId, location: Vector, rotation: Rotator, f: impl FnOnce(&mut Self) -> T) -> T {

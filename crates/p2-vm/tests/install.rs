@@ -1896,3 +1896,28 @@ fn start_map_scene_timeline() {
         }
     }
 }
+
+#[test]
+fn church_karma_props_place_few_collision_shapes() {
+    let Some(mut loader) = loader() else { return };
+    let map = loader.load("Church").unwrap();
+    loader.load_imports(map).unwrap();
+    let mut vm = Vm::new(&loader);
+    let game_class = vm.find_class("GameTypes", "AWPGameInfo").unwrap();
+    assert!(vm.begin_play(map, game_class, "").unwrap().is_empty());
+    assert!(vm.tick_level(0.05).is_empty());
+    let props: Vec<ObjectId> = vm.karma_actors().collect();
+    for &prop in &props {
+        vm.call_native("KWake", Some(prop), &mut []).unwrap();
+    }
+    vm.diagnostics.count_work = true;
+    vm.take_work_counts();
+    for _ in 0..100 {
+        assert!(vm.tick_level(0.05).is_empty());
+    }
+    let counts = vm.take_work_counts();
+    let count = |name: &str| counts.iter().find(|(n, _)| *n == name).map_or(0, |&(_, c)| c);
+    let placed = count("collision shapes placed");
+    eprintln!("Church: {} Karma bodies woken, 100 ticks: {placed} collision shapes placed", props.len());
+    assert!(props.len() > 40 && placed < props.len() as u64, "{placed} shapes placed for {} bodies", props.len());
+}

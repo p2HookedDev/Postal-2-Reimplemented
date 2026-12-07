@@ -2,15 +2,22 @@ use super::*;
 use super::sky_copies::InSky;
 use super::child_scenes::{ChildSight, MAX_CHILD_SCENES, far_walk_view, shows_to};
 
+use bevy::camera::visibility::ViewVisibility;
+use bevy::light::ClusteredDecal;
 use p2_host::trace_sink::{self, NoteKind};
 
+use crate::world::world_pass::WorldZoneVolumes;
+
 const PORTAL_VOLUMES: &str = "portal volumes";
+const DECALS_IN_VIEW: &str = "decals in view";
+const DECAL_SLACK: f32 = 32.0;
+const CHILD_SCENE_SLACK: f32 = 1.0;
 
 pub(super) struct ZoneCullingPlugin;
 
 impl Plugin for ZoneCullingPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ShadowOnly>().add_systems(Update, (follower_zones, layers_by_zone, zone_visibility, attachments_with_their_base).chain().in_set(SceneViewSystems::Zones));
+        app.init_resource::<ShadowOnly>().add_systems(Update, (follower_zones, decal_zones, layers_by_zone, zone_visibility, attachments_with_their_base).chain().in_set(SceneViewSystems::Zones));
     }
 }
 
@@ -52,6 +59,42 @@ pub(super) fn follower_zones(
     }
 }
 
+fn decal_zones(
+    mut commands: Commands,
+    shown: Res<ShownScene>,
+    collision: Res<LevelCollision>,
+    mut decals: Query<(Entity, &Transform, Option<&Children>, Option<&mut ZoneCulled>), (With<ClusteredDecal>, Without<ChildOf>, Or<(Changed<Transform>, Without<ZoneCulled>)>)>,
+    pieces: Query<&Transform, (With<ClusteredDecal>, With<ChildOf>)>,
+    in_view: Query<&ViewVisibility, With<ClusteredDecal>>,
+) {
+    if trace_sink::is_collecting() {
+        trace_sink::counter(DECALS_IN_VIEW, in_view.iter().filter(|seen| seen.get()).count() as f64);
+    }
+    let Some(model) = collision.model().filter(|model| !model.leaves.is_empty()) else { return };
+    let origin = shown.origin;
+    for (entity, placed, children, culled) in &mut decals {
+        let boxes = std::iter::once(*placed).chain(children.into_iter().flatten().filter_map(|&child| pieces.get(child).ok()).map(|piece| placed.mul_transform(*piece)));
+        let corners = boxes.flat_map(|placed| {
+            (0..8).map(move |i| {
+                let sign = Vec3::new([-0.5, 0.5][i & 1], [-0.5, 0.5][(i >> 1) & 1], [-0.5, 0.5][i >> 2]);
+                to_bevy(placed.transform_point(sign) - origin)
+            })
+        });
+        let Some((min, max)) = points_box(corners) else { continue };
+        if culled.as_ref().is_some_and(|held| (0..3).all(|k| held.min[k] <= min[k] && max[k] <= held.max[k])) {
+            continue;
+        }
+        let (min, max) = (min.map(|v| v - DECAL_SLACK), max.map(|v| v + DECAL_SLACK));
+        let zone = ZoneCulled { zones: p2_collision::box_zones(model, min.into(), max.into()), min, max, only_from: None };
+        match culled {
+            Some(mut culled) => *culled = zone,
+            None => {
+                commands.entity(entity).insert(zone);
+            }
+        }
+    }
+}
+
 // No near plane: it would clip away a portal closer to the eye than that plane, and lose the zone behind.
 pub(super) fn walk_view(transform: &Transform, projection: &Projection, origin: Vec3) -> Vec<Plane> {
     let frustum = projection.compute_frustum(&GlobalTransform::from(*transform));
@@ -79,10 +122,11 @@ fn zone_visibility(
     mut world_seen: ResMut<WorldSeenZones>,
     mut walk: bevy::ecs::system::Local<VisibleZones>,
     mut only_shadows: bevy::ecs::system::Local<bevy::utils::Parallel<Vec<Entity>>>,
-    (scenes, mut child_sight, mut far_walks): (
+    (scenes, mut child_sight, mut far_walks, mut zone_volumes): (
         Query<(Entity, &ChildScene)>,
         Option<ResMut<ChildSight>>,
         bevy::ecs::system::Local<Vec<VisibleZones>>,
+        Option<ResMut<WorldZoneVolumes>>,
     ),
 ) {
     shadow_only.0.clear();
@@ -103,6 +147,9 @@ fn zone_visibility(
         _ => &all,
     };
     trace_sink::counter(PORTAL_VOLUMES, seen.opened() as f64);
+    if let Some(volumes) = zone_volumes.as_mut() {
+        volumes.set_if_neq(WorldZoneVolumes::of(seen, shown.origin));
+    }
     if seen.capped() {
         bevy::log::warn_once!("portal walk passed its cap: no zone culling at such views");
         if let (Some(eye), Some(zone)) = (eye_seen, view_zone) {
@@ -119,7 +166,11 @@ fn zone_visibility(
             let frustum = projection.compute_frustum(&GlobalTransform::from(*transform));
             let mut nearest: Vec<(f32, Entity)> = scenes
                 .iter()
-                .filter(|(_, scene)| seen.reached(scene.zone) && shows_to(scene, transform, shown.origin) && frustum.intersects_obb_identity(&Aabb::from_min_max(scene.min, scene.max)))
+                .filter(|(_, scene)| {
+                    let Some((min, max)) = points_box([scene.min, scene.max].map(|corner| to_bevy(corner - shown.origin))) else { return false };
+                    let (min, max) = (min.map(|v| v - CHILD_SCENE_SLACK), max.map(|v| v + CHILD_SCENE_SLACK));
+                    seen.sees(scene.zone, min.into(), max.into()) && shows_to(scene, transform, shown.origin) && frustum.intersects_obb_identity(&Aabb::from_min_max(scene.min, scene.max))
+                })
                 .map(|(entity, scene)| (transform.translation.distance_squared((scene.min + scene.max) / 2.0), entity))
                 .collect();
             nearest.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
@@ -320,10 +371,8 @@ mod tests {
         assert!(!in_reach([0.0; 3], &zone, 99.0));
     }
 
-    #[test]
-    fn a_box_moving_within_its_zones_leaves_them_unchanged() {
+    fn two_zone_collision() -> LevelCollision {
         use crate::world::level_collision::{LevelAlbedos, StaticCollision};
-        let mut app = App::new();
         let model = two_zone_model();
         let collision = StaticCollision {
             hulls: p2_collision::BspHulls::new(&model),
@@ -337,7 +386,13 @@ mod tests {
             lamp_masked: Vec::new(),
             albedos: LevelAlbedos::default(),
         };
-        app.insert_resource(LevelCollision(Some(Arc::new(collision))));
+        LevelCollision(Some(Arc::new(collision)))
+    }
+
+    #[test]
+    fn a_box_moving_within_its_zones_leaves_them_unchanged() {
+        let mut app = App::new();
+        app.insert_resource(two_zone_collision());
         app.add_systems(Update, follower_zones);
         let follow = FollowActor { actor: ObjectId::from_index(1), scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
         let root = app.world_mut().spawn(ActorModel(follow.actor)).id();
@@ -360,5 +415,40 @@ mod tests {
         assert_ne!(after.map(|(_, max)| max), before.map(|(_, max)| max), "the box follows");
         move_to(&mut app, -50.0);
         assert_ne!(changed(&app), first);
+    }
+
+    #[test]
+    fn a_decal_takes_the_zones_of_its_grown_box_and_keeps_them_while_inside_it() {
+        let mut app = App::new();
+        app.insert_resource(two_zone_collision()).insert_resource(ShownScene::default()).add_systems(Update, decal_zones);
+        let decal = app.world_mut().spawn((ClusteredDecal::default(), Transform::from_xyz(0.0, 200.0, 0.0).with_scale(Vec3::splat(20.0)))).id();
+        let place = |app: &mut App, y: f32| {
+            if let Some(mut transform) = app.world_mut().get_mut::<Transform>(decal) {
+                transform.translation.y = y;
+            }
+            app.update();
+        };
+        let held = |app: &App| app.world().get::<ZoneCulled>(decal).map(|zone| (zone.zones.clone(), zone.min));
+        app.update();
+        let first = held(&app).expect("the decal is zoned");
+        assert_eq!(first.0.len(), 1);
+        place(&mut app, 220.0);
+        assert_eq!(held(&app), Some(first.clone()));
+        place(&mut app, -200.0);
+        let below = held(&app).expect("still zoned");
+        assert_eq!(below.0.len(), 1);
+        assert_ne!(below.0, first.0);
+        place(&mut app, 0.0);
+        assert_eq!(held(&app).map(|(zones, _)| zones.len()), Some(2));
+    }
+
+    #[test]
+    fn a_projectors_pieces_widen_its_zones() {
+        let mut app = App::new();
+        app.insert_resource(two_zone_collision()).insert_resource(ShownScene::default()).add_systems(Update, decal_zones);
+        let projector = app.world_mut().spawn((ClusteredDecal::default(), Transform::from_xyz(0.0, 200.0, 0.0).with_scale(Vec3::splat(20.0)))).id();
+        app.world_mut().spawn((ClusteredDecal::default(), Transform::from_xyz(0.0, -20.0, 0.0), ChildOf(projector)));
+        app.update();
+        assert_eq!(app.world().get::<ZoneCulled>(projector).map(|zone| zone.zones.len()), Some(2));
     }
 }

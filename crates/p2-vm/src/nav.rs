@@ -773,7 +773,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         if sight == LineOfSight::Unknown {
             let eyes = [location[0], location[1], location[2] + self.store.float_of(pawn, Prop::EyeHeight)];
-            if self.trace_world_actor(eyes.into(), there, Vector::ZERO).is_some_and(|(actor, _)| actor != Some(target)) {
+            if self.trace_world_actor(eyes.into(), there, Vector::ZERO).is_some_and(|(actor, ..)| actor != Some(target)) {
                 return false;
             }
         }

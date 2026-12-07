@@ -62,6 +62,7 @@ impl AntiportalActor {
                 let plane = Plane { normal, d: normal.dot(vertices[0]) };
                 (if plane.distance(centre) > 0.0 { plane.flipped() } else { plane }, vertices)
             })
+            .filter(|(plane, _)| plane.normal != Vector::ZERO)
             .collect();
         let near = |a: Vector, b: Vector| (0..3).all(|k| (a[k] - b[k]).abs() < 0.5);
         let sharing = |a: Vector, b: Vector| -> Vec<usize> {
@@ -75,19 +76,36 @@ impl AntiportalActor {
         Some(Self { faces, centre, zones: zones(min, max), min, max })
     }
 
-    fn occluder(&self, eye: Vector, planes: &mut Vec<Plane>) {
+    /// Inside the volume stays seen: a mapper's volume can stand a few units proud of the wall it hides behind.
+    fn occluders(&self, eye: Vector, planes: &mut Vec<Plane>, mut each: impl FnMut(Range<usize>)) {
         let front = |face: &Face| face.plane.distance(eye) > 0.0;
-        planes.extend(self.faces.iter().filter(|face| front(face)).map(|face| face.plane.flipped()));
-        for face in self.faces.iter().filter(|face| front(face)) {
+        let silhouette = planes.len();
+        for (index, face) in self.faces.iter().enumerate().filter(|(_, face)| front(face)) {
             for (i, (&a, neighbours)) in face.vertices.iter().zip(&face.neighbours).enumerate() {
                 let b = face.vertices[(i + 1) % face.vertices.len()];
-                let behind = neighbours.iter().any(|&g| !front(&self.faces[g]));
+                let mut others = neighbours.iter().filter(|&&g| g != index).peekable();
+                let open = others.peek().is_none();
                 let normal = (a - eye).cross(b - eye).safe_normal();
-                if behind && normal != Vector::ZERO {
+                if (open || others.any(|&g| !front(&self.faces[g]))) && normal != Vector::ZERO {
                     let plane = Plane { normal, d: normal.dot(eye) };
                     planes.push(if plane.distance(self.centre) >= 0.0 { plane } else { plane.flipped() });
                 }
             }
+        }
+        let sides = silhouette..planes.len();
+        if sides.is_empty() {
+            return;
+        }
+        for (n, face) in self.faces.iter().filter(|face| !front(face)).enumerate() {
+            let start = if n == 0 {
+                silhouette
+            } else {
+                let start = planes.len();
+                planes.extend_from_within(sides.clone());
+                start
+            };
+            planes.push(face.plane);
+            each(start..planes.len());
         }
     }
 }
@@ -216,13 +234,11 @@ impl ZonePortals {
                     continue;
                 }
                 actors_used[index] = true;
-                let start = planes.len();
-                actor.occluder(eye, planes);
-                if planes.len() > start {
+                actor.occluders(eye, planes, |occluder| {
                     for &z in &actor.zones {
-                        occluders[usize::from(z)].push(start..planes.len());
+                        occluders[usize::from(z)].push(occluder.clone());
                     }
-                }
+                });
             }
             for &index in &members.portals {
                 let (portal, side) = (&self.portals[index], portal_sides[index]);
@@ -300,6 +316,18 @@ impl VisibleZones {
 
     pub fn reached(&self, zone: u8) -> bool {
         !self.walked || self.volumes.get(usize::from(zone)).is_some_and(|volume| !volume.is_empty())
+    }
+
+    #[expect(clippy::type_complexity, reason = "the walk's own layout, read as it is")]
+    pub fn zone_sets(&self) -> Option<(&[Plane], &[Vec<Range<usize>>], &[Vec<Range<usize>>])> {
+        self.walked.then_some((self.planes.as_slice(), self.volumes.as_slice(), self.occluders.as_slice()))
+    }
+
+    /// For each view volume of `zone`: how far `point` lies inside its nearest plane (negative: outside), and its
+    /// plane count. For checking the walk against sight lines.
+    pub fn volume_margins(&self, zone: u8, point: Vector) -> Vec<(f32, usize)> {
+        let volumes = self.volumes.get(usize::from(zone)).map_or(&[][..], Vec::as_slice);
+        volumes.iter().map(|volume| (self.planes[volume.clone()].iter().map(|plane| plane.distance(point)).fold(f32::INFINITY, f32::min), volume.len())).collect()
     }
 
     pub fn sees(&self, zone: u8, min: Vector, max: Vector) -> bool {
@@ -456,6 +484,41 @@ mod tests {
         assert!(seen.sees(1, [-0.4, 9.0, -0.5].into(), [-0.2, 10.0, 0.5].into()));
         assert!(seen.sees(1, [-6.0, -0.5, -0.5].into(), [-0.2, 0.5, 0.5].into()));
         assert!(walk(&portals, [-2.5, 0.0, 0.0], 1, &[]).reached(2));
+    }
+
+    #[test]
+    fn what_lies_inside_an_antiportal_actor_stays_seen() {
+        let placement = MeshPlacement { location: [-2.5, 0.0, 0.0].into(), rotation: [0; 3].into(), scale: [2.0; 3].into(), pre_pivot: [0.0; 3].into() };
+        let actor = AntiportalActor::new(&cube(), &placement, |_, _| vec![1]).unwrap();
+        let portals = ZonePortals::indexed(vec![door()], Vec::new(), vec![actor]);
+        let seen = walk(&portals, [-10.0, 0.0, 0.0], 1, &[]);
+        assert!(seen.sees(1, [-4.0, -0.5, -0.5].into(), [-4.0, 0.5, 0.5].into()));
+        assert!(seen.sees(1, [-1.0, -0.5, -0.5].into(), [-0.8, 0.5, 0.5].into()));
+        assert!(!seen.sees(1, [-0.4, 0.5, -0.5].into(), [-0.2, 0.8, 0.5].into()));
+    }
+
+    #[test]
+    fn a_flat_face_of_an_antiportal_actor_hides_nothing() {
+        let mut volume = cube();
+        volume.faces.push(p2_assets::ConvexFace { plane: [0.0; 4], vertices: vec![[-1.0, -1.0, -1.0], [0.0, -1.0, -1.0], [1.0, -1.0, -1.0]] });
+        let placement = MeshPlacement { location: [-2.5, 0.0, 0.0].into(), rotation: [0; 3].into(), scale: [2.0; 3].into(), pre_pivot: [0.0; 3].into() };
+        let actor = AntiportalActor::new(&volume, &placement, |_, _| vec![1]).unwrap();
+        let portals = ZonePortals::indexed(vec![door()], Vec::new(), vec![actor]);
+        let seen = walk(&portals, [-10.0, 0.0, 0.0], 1, &[]);
+        assert!(seen.sees(1, [-8.0, -0.1, -0.1].into(), [-7.0, 0.1, 0.1].into()));
+        assert!(!seen.sees(1, [-0.4, -0.5, -0.5].into(), [-0.2, 0.5, 0.5].into()));
+    }
+
+    #[test]
+    fn an_antiportal_actor_with_an_open_edge_hides_no_more_than_its_cone() {
+        let mut volume = cube();
+        volume.faces.retain(|face| face.plane[1] <= 0.0);
+        let placement = MeshPlacement { location: [-2.5, 0.0, 0.0].into(), rotation: [0; 3].into(), scale: [2.0; 3].into(), pre_pivot: [0.0; 3].into() };
+        let actor = AntiportalActor::new(&volume, &placement, |_, _| vec![1]).unwrap();
+        let portals = ZonePortals::indexed(vec![door()], Vec::new(), vec![actor]);
+        let seen = walk(&portals, [-10.0, 0.0, 0.0], 1, &[]);
+        assert!(!seen.sees(1, [-0.4, -0.5, -0.5].into(), [-0.2, 0.5, 0.5].into()));
+        assert!(seen.sees(1, [-0.4, 9.0, -0.5].into(), [-0.2, 10.0, 0.5].into()));
     }
 
     fn wall(y: f32, half: f32) -> Antiportal {

@@ -11,6 +11,8 @@ pub(super) fn cull_pipeline(cache: &PipelineCache) -> (BindGroupLayoutDescriptor
                 storage_buffer_sized(false, None),
                 storage_buffer_sized(false, None),
                 uniform_buffer_sized(true, NonZero::new(VIEW_SIZE)),
+                storage_buffer_read_only_sized(false, None),
+                storage_buffer_read_only_sized(false, None),
             ),
         ),
     );
@@ -119,7 +121,17 @@ pub(super) fn chunk_table(
     Some((chunk_bytes, firsts, next_draw))
 }
 
-pub(super) fn cull_buffers(world: &World, layout: &BindGroupLayoutDescriptor, chunk_bytes: &[u8], firsts: &[u32], draws: u64, buckets: u64) -> (Buffer, Buffer, Buffer, Buffer, BindGroup) {
+pub(super) struct CullBuffers {
+    pub chunks: Buffer,
+    pub args: Buffer,
+    pub counts: Buffer,
+    pub views: Buffer,
+    pub zone_sets: Buffer,
+    pub zone_planes: Buffer,
+    pub group: BindGroup,
+}
+
+pub(super) fn cull_buffers(world: &World, layout: &BindGroupLayoutDescriptor, chunk_bytes: &[u8], firsts: &[u32], draws: u64, buckets: u64) -> CullBuffers {
     let device = world.resource::<RenderDevice>();
     let queue = world.resource::<RenderQueue>();
     let empty = |label: &'static str, size: u64, usage: BufferUsages| device.create_buffer(&BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
@@ -136,12 +148,22 @@ pub(super) fn cull_buffers(world: &World, layout: &BindGroupLayoutDescriptor, ch
     let counts = empty("world draw counts", MAX_VIEWS as u64 * buckets * COUNT_SIZE, BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST);
     let views = empty("world cull views", MAX_VIEWS as u64 * VIEW_STRIDE, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
     let view_binding = BindingResource::Buffer(bevy::render::render_resource::BufferBinding { buffer: &views, offset: 0, size: NonZero::new(VIEW_SIZE) });
+    let zone_sets = empty("world zone sets", (MAX_ZONE_SETS * 16) as u64, BufferUsages::STORAGE | BufferUsages::COPY_DST);
+    let zone_planes = empty("world zone planes", (MAX_ZONE_PLANES * 16) as u64, BufferUsages::STORAGE | BufferUsages::COPY_DST);
     let group = device.create_bind_group(
         CULL_LABEL,
         &world.resource::<PipelineCache>().get_bind_group_layout(layout),
-        &BindGroupEntries::sequential((chunks.as_entire_binding(), firsts.as_entire_binding(), args.as_entire_binding(), counts.as_entire_binding(), view_binding)),
+        &BindGroupEntries::sequential((
+            chunks.as_entire_binding(),
+            firsts.as_entire_binding(),
+            args.as_entire_binding(),
+            counts.as_entire_binding(),
+            view_binding,
+            zone_sets.as_entire_binding(),
+            zone_planes.as_entire_binding(),
+        )),
     );
-    (chunks, args, counts, views, group)
+    CullBuffers { chunks, args, counts, views, zone_sets, zone_planes, group }
 }
 
 pub(super) fn mesh_bind_groups(
