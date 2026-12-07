@@ -13,7 +13,7 @@ use rustc_hash::FxHashMap;
 use bevy::app::{App, Plugin, PostUpdate, Startup, Update};
 use bevy::asset::{Assets, Handle, UntypedAssetId};
 use bevy::camera::visibility::{RenderLayers, Visibility};
-use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
+use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::render::occlusion_culling::OcclusionCulling;
 use bevy::camera::{
     Camera, Camera3d, CameraUpdateSystems, ClearColorConfig, Exposure, PerspectiveProjection, Projection, ShadowLodOrigin, Viewport,

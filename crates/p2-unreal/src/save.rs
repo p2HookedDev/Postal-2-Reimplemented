@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::object::Stamp;
 use crate::ai_move::LatentMove;
 use crate::memory::{self, Mem, Shape};
+use crate::objects::TRANSIENT;
 use crate::states::ObjectState;
 use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
 use p2_script::flags::CPF_TRANSIENT;
@@ -11,7 +12,6 @@ use crate::classes;
 
 const MAGIC: &[u8; 8] = b"P2RSAVE\0";
 const VERSION: u32 = 3;
-const TRANSIENT: &str = "Transient.";
 
 pub fn save_file_name(slot: i32) -> String {
     format!("Save{slot}.p2save")

@@ -7,13 +7,16 @@ struct Shafts {
 @group(0) @binding(0) var picture: texture_2d<f32>;
 @group(0) @binding(1) var picture_sampler: sampler;
 @group(0) @binding(2) var<uniform> shafts: Shafts;
+@group(0) @binding(3) var depth: texture_depth_2d;
 
 const BLOCK: i32 = 4;
 const TAPS: i32 = 24;
-const LENGTH: f32 = 0.85;
+const LENGTH: f32 = 1.0;
 const COARSE_DECAY: f32 = 0.97;
-const SOURCE_REACH: f32 = 0.45;
+const SOURCE_REACH: f32 = 0.6;
 const BRIGHTEST: f32 = 2.0;
+// Sky depth sits under 2^-24 (`sky_view.wesl`); a level surface 5,000,000 units away stays above 2^-20.
+const SKY_DEPTH_BELOW: f32 = 9.5367431640625e-7;
 
 struct FullscreenOutput {
     @builtin(position) position: vec4<f32>,
@@ -24,7 +27,7 @@ fn across(offset: vec2<f32>) -> f32 {
     return length(offset * vec2(shafts.sun.w, 1.0));
 }
 
-// The frame's alpha is 0 on the sky and 1 on the world.
+// The sky is found by depth: frame alpha does not survive every pass before this one (photo blur writes 1).
 @fragment
 fn source(in: FullscreenOutput) -> @location(0) vec4<f32> {
     let near = saturate(1.0 - across(shafts.sun.xy - in.uv) / SOURCE_REACH);
@@ -37,8 +40,10 @@ fn source(in: FullscreenOutput) -> @location(0) vec4<f32> {
     var sky = vec3(0.0);
     for (var y = 0; y < BLOCK; y++) {
         for (var x = 0; x < BLOCK; x++) {
-            let tap = textureLoad(picture, min(corner + vec2(x, y), last), 0);
-            sky += min(tap.rgb, vec3(BRIGHTEST)) * (1.0 - tap.a);
+            let at = min(corner + vec2(x, y), last);
+            if textureLoad(depth, at, 0) < SKY_DEPTH_BELOW {
+                sky += min(textureLoad(picture, at, 0).rgb, vec3(BRIGHTEST));
+            }
         }
     }
     return vec4(sky * weight, 1.0);

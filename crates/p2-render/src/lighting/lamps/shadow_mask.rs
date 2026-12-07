@@ -131,15 +131,6 @@ impl MaskKey {
     fn for_view(filter: Option<&ShadowFilteringMethod>, contact: bool, softness: u8) -> Self {
         Self { filter: shadow_filter_def(filter.copied().unwrap_or_default()), contact, softness }
     }
-
-    fn softness_def(self) -> Option<&'static str> {
-        match self.softness {
-            0 => None,
-            1 => Some("SHADOW_SOFT"),
-            2 => Some("SHADOW_SOFTER"),
-            _ => Some("SHADOW_CONTACT_HARDENING"),
-        }
-    }
 }
 
 #[derive(Default)]
@@ -338,7 +329,7 @@ fn queue_mask_pipeline(
                 label: Some(LABEL.into()),
                 layout: vec![if key.contact { sun_contact.clone() } else { sun.clone() }, layout.clone()],
                 shader: MASK_SHADER,
-                shader_defs: [Some(MASK_PASS_DEF), Some("DEPTH_PREPASS"), Some(key.filter), key.contact.then_some("CONTACT_SHADOWS"), key.softness_def()]
+                shader_defs: [Some(MASK_PASS_DEF), Some("DEPTH_PREPASS"), Some(key.filter), key.contact.then_some("CONTACT_SHADOWS"), crate::gpu::shaders::shadow_softness_def(key.softness).map(crate::gpu::shaders::ShaderDef::name)]
                     .into_iter()
                     .flatten()
                     .map(Into::into)

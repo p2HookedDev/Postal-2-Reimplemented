@@ -2,7 +2,7 @@ use p2_math::{QUARTER_TURN, Rotator, Vector, table_sin};
 use crate::native_id::group;
 use crate::interp::{float, int};
 use crate::native_id::{Native, NativeGroup};
-use crate::natives::{bool_arg, float_arg, int_arg, name_arg, object_arg, orthogonal_rotation, rot3, vec3};
+use crate::natives::{bool_arg, built_text, float_arg, int_arg, name_arg, object_arg, orthogonal_rotation, rot3, vec3};
 use crate::Value;
 
 pub(crate) fn operate(native: Native, args: &mut [Value]) -> Option<Value> {
@@ -188,7 +188,7 @@ fn assignment(native: group::Assignment, args: &mut [Value]) -> Option<Value> {
         group::Assignment::ConcatEqual_StrStr | group::Assignment::AtEqual_StrStr => {
             let (Value::Str(a), Value::Str(b)) = (&*left, &*right) else { return None };
             let separator = if native == group::Assignment::AtEqual_StrStr { " " } else { "" };
-            Value::Str([&**a, separator, &**b].concat().into())
+            Value::Str(built_text(|text| text.extend([&**a, separator, &**b])))
         }
     };
     *left = result.clone();
@@ -334,6 +334,22 @@ mod tests {
         let mut args = [Value::Str("fAT".into()), Value::Str("Fat".into())];
         assert_eq!(operate(Native::ComplementEqual_StrStr, &mut args), Some(Value::Bool(true)));
         assert_eq!(operate(Native::SplitString, &mut args), None);
+    }
+
+    #[test]
+    fn text_natives_read_up_to_a_nul_alike_for_ascii_and_wider_text() {
+        for first in ["a", "Ä"] {
+            let source = Value::Str(format!("{first}b\0cd").into());
+            let call = |native: Native, rest: &[Value]| operate(native, &mut [[source.clone()].as_slice(), rest].concat());
+            let string = |text: &str| Some(Value::Str(text.into()));
+            assert_eq!(call(Native::Mid, &[Value::Int(1), Value::Int(4)]), string("b\0\0\0"));
+            assert_eq!(call(Native::Left, &[Value::Int(4)]), string(&format!("{first}b\0\0")));
+            assert_eq!(call(Native::Right, &[Value::Int(4)]), string("b"));
+            assert_eq!(call(Native::InStr, &[Value::Str("c".into())]), Some(Value::Int(-1)));
+            assert_eq!(call(Native::InStr, &[Value::Str("b".into())]), Some(Value::Int(1)));
+            assert_eq!(call(Native::Len, &[]), Some(Value::Int(5)));
+            assert_eq!(call(Native::Caps, &[]), string(&format!("{}B", first.to_uppercase())));
+        }
     }
 
     #[test]

@@ -130,11 +130,11 @@ fn viewport_in_frame(viewport: URect, target: UVec2) -> (Vec4, Vec4) {
     (Vec4::new(corner.x, corner.y, size.x, size.y), Vec4::new(-corner.x / size.x, -corner.y / size.y, 1.0 / size.x, 1.0 / size.y))
 }
 
-pub(crate) fn look(level: u8, strength: u8, materials: u8) -> Option<Vec4> {
+pub(crate) fn look(level: u8, strength: u8) -> Option<Vec4> {
     (level > 0 && strength > 0).then(|| {
         let stride = if level >= EVERY_PIXEL_LEVEL { 1.0 } else { 2.0 };
         let steps = STEPS_AT_ONE_PIXEL / stride / if level >= WHOLE_MARCH_LEVEL { 1.0 } else { 2.0 };
-        Vec4::new((f32::from(strength) / FULL_STRENGTH).min(1.0), stride, steps, f32::from(materials))
+        Vec4::new((f32::from(strength) / FULL_STRENGTH).min(1.0), stride, steps, 0.0)
     })
 }
 
@@ -148,7 +148,6 @@ fn follow_reflection_settings(
     let wanted = look(
         modern_level(settings.as_deref(), ModernLevel::Reflections),
         modern_level(settings.as_deref(), ModernLevel::ReflectionStrength),
-        settings.as_deref().map_or(0, Settings::material_level),
     );
     let bound = settings.as_deref().is_some_and(Settings::modern_graphics);
     for (entity, camera, place, drawn_in, shown, copied) in &views {
@@ -367,20 +366,19 @@ mod tests {
     use bevy::render::render_resource::FragmentState;
 
     #[test]
-    fn the_pass_reads_the_pool_records_and_the_default_surface_as_the_lit_shaders_write_them() {
+    fn the_pass_reads_the_pool_records_as_the_lit_shaders_write_them() {
         use crate::gpu::shaders::shader_const;
         let pass = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/reflections.wesl"));
         assert_eq!(shader_const(pass, "BLOOD_RECORD"), shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/projector.wesl")), "BLOOD_RECORD"));
-        assert_eq!(shader_const(pass, "DEFAULT_ROUGHNESS"), shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/modern.wesl")), "DEFAULT_ROUGHNESS"));
     }
 
     #[test]
     fn levels_pick_the_march() {
-        assert_eq!(look(0, 5, 5), None);
-        assert_eq!(look(2, 0, 5), None);
-        let (short, strided, full) = (look(1, 5, 5).expect("a short march"), look(2, 5, 5).expect("a stride of two"), look(3, 10, 0).expect("every pixel"));
-        assert_eq!((strided.x, strided.y, strided.w), (0.5, 2.0, 5.0));
-        assert_eq!((full.x, full.y, full.w), (1.0, 1.0, 0.0));
+        assert_eq!(look(0, 5), None);
+        assert_eq!(look(2, 0), None);
+        let (short, strided, full) = (look(1, 5).expect("a short march"), look(2, 5).expect("a stride of two"), look(3, 10).expect("every pixel"));
+        assert_eq!((strided.x, strided.y), (0.5, 2.0));
+        assert_eq!((full.x, full.y), (1.0, 1.0));
         assert!(0.0 < short.z && short.z < strided.z && strided.z < full.z);
     }
 

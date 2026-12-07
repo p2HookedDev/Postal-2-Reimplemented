@@ -84,9 +84,9 @@ pub(crate) fn white_balance(warmth: f32) -> Vec3 {
     gains / gains.dot(LUMINANCE)
 }
 
-const RAYS_PER_LEVEL: f32 = 0.08;
-const VIGNETTE_PER_LEVEL: f32 = 0.05;
-const FRINGE_PER_LEVEL: f32 = 0.0005;
+const RAYS_PER_LEVEL: f32 = 0.108;
+const VIGNETTE_PER_LEVEL: f32 = 0.08;
+const FRINGE_PER_LEVEL: f32 = 0.0008;
 const SATURATION_PER_LEVEL: f32 = 0.1;
 const CONTRAST_PER_LEVEL: f32 = 0.05;
 const EXPOSURE_STOPS_PER_LEVEL: f32 = 0.2;

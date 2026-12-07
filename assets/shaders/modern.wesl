@@ -214,7 +214,7 @@ fn modern_glass(color: vec4<f32>, position: vec3<f32>, normal: vec3<f32>, seen: 
     return vec4((matte * color.a + highlight) / max(alpha, 1e-4), alpha);
 }
 
-// The sun rays read the frame's alpha: sky stores 0, world 1.
+// Bounce light reads the frame's alpha: sky stores 0, world 1.
 fn sky_view() -> bool {
 @if(SKY_VIEW)
     return true;

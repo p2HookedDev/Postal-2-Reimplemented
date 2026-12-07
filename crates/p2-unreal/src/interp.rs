@@ -1,3 +1,4 @@
+use std::fmt::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -431,11 +432,15 @@ fn cast<L: LoaderRef>(vm: &Vm<L>, to: PrimCast, value: Value) -> Result<Value, E
         (PrimCast::ToBool, Value::Str(s)) => Value::Bool(s.eq_ignore_ascii_case("true") || s.parse::<i32>().is_ok_and(|v| v != 0)),
         (PrimCast::ToBool, Value::Name(n)) => Value::Bool(*n != NameId::NONE),
         (PrimCast::ToBool, _) => Value::Bool(truthy(&value)),
-        (PrimCast::ToStr | PrimCast::VectorToStr, Value::Float(v)) => Value::Str(format!("{v:.2}").into()),
+        (PrimCast::ToStr | PrimCast::VectorToStr, Value::Float(v)) => Value::Str(natives::built_text(|text| {
+            let _ = write!(text, "{v:.2}");
+        })),
         (PrimCast::ToStr | PrimCast::VectorToStr, Value::Bool(v)) => Value::Str(if *v { "True" } else { "False" }.into()),
         (PrimCast::ToStr | PrimCast::VectorToStr, Value::Name(n)) => Value::Str(vm.store.name(*n).into()),
-        (PrimCast::ToStr | PrimCast::VectorToStr, Value::Object(o)) => Value::Str(o.map_or(p2_package::NAME_NONE.into(), |o| vm.store.object(o).path.clone()).into()),
-        (PrimCast::ToStr | PrimCast::ToStrOr(_) | PrimCast::VectorToStr, _) => Value::Str(int(&value).to_string().into()),
+        (PrimCast::ToStr | PrimCast::VectorToStr, Value::Object(o)) => Value::Str(o.map_or(p2_package::NAME_NONE.into(), |o| vm.store.object(o).path.as_str().into())),
+        (PrimCast::ToStr | PrimCast::ToStrOr(_) | PrimCast::VectorToStr, _) => Value::Str(natives::built_text(|text| {
+            let _ = write!(text, "{}", int(&value));
+        })),
         (PrimCast::StringToVector | PrimCast::StringToRotator, _) => return Err(Error::Unsupported(format!("cast {to:?}"))),
         (PrimCast::Unknown(kind), _) => return Err(Error::Unsupported(format!("cast {kind:#x}"))),
     })

@@ -5,6 +5,8 @@ use crate::config::ConfigSection;
 use crate::object::Stamp;
 use crate::{ClassId, Error, LoaderRef, Object, ObjectId, Value, Vm, class_export_index, editor_only, interp, memory};
 
+pub(crate) const TRANSIENT: &str = "Transient.";
+
 impl<L: LoaderRef> Vm<L> {
     pub fn find_class(&mut self, package: &str, name: &str) -> Result<ClassId, Error> {
         let id = self.loader.loaded_id(package).ok_or_else(|| Error::PackageNotLoaded(package.to_owned()))?;
@@ -39,24 +41,29 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn new_object(&mut self, class: ClassId, name: Option<&str>) -> ObjectId {
-        let (name, key) = match name {
-            Some(name) => (name.to_owned(), format!("transient.{name}").to_ascii_lowercase()),
+        let keyed = |path: String| {
+            let key = path.to_ascii_lowercase();
+            (path, key)
+        };
+        let (path, key) = match name {
+            Some(name) => keyed(format!("{TRANSIENT}{name}")),
             None => loop {
                 let counter = self.store.name_counters.entry(class).or_insert(0);
-                let candidate = format!("{}{counter}", self.store.names[self.store.classes[class.0 as usize].name.0 as usize]);
+                let (path, key) = keyed(format!("{TRANSIENT}{}{counter}", self.store.names[self.store.classes[class.0 as usize].name.0 as usize]));
                 *counter += 1;
-                let key = format!("transient.{candidate}").to_ascii_lowercase();
                 if !self.store.object_ids.contains_key(&key) {
-                    break (candidate, key);
+                    break (path, key);
                 }
             },
         };
+        let name = &path[TRANSIENT.len()..];
         let mut mem = self.store.class(class).defaults.clone();
         if let Some(file) = self.store.class(class).per_object_config.clone() {
             let (layout, mem_layout) = (Arc::clone(&self.store.class(class).layout), self.store.class(class).mem);
-            self.load_config(&file, ConfigSection::Object(&name), &layout, mem_layout, &mut mem);
+            self.load_config(&file, ConfigSection::Object(name), &layout, mem_layout, &mut mem);
         }
-        let object = Object::new(self.intern(&name), self.store.class(class).name, format!("Transient.{name}"), Some(class), mem);
+        let name = self.intern(name);
+        let object = Object::new(name, self.store.class(class).name, path, Some(class), mem);
         let id = ObjectId(self.store.objects.len() as u32);
         self.store.objects.push(object);
         self.store.object_ids.insert(key, id);

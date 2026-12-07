@@ -1,3 +1,8 @@
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::ops::Range;
+use std::sync::Arc;
+
 use p2_math::Vector;
 use crate::native_id::group;
 use crate::{Error, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
@@ -37,8 +42,8 @@ pub(super) fn text_native(native: group::Text, args: &mut [Value]) -> Value {
 
 pub(crate) fn pure_text(native: group::PureText, args: &[Value]) -> Value {
     match native {
-        group::PureText::Concat_StrStr => Value::Str([str_arg(args, 0), str_arg(args, 1)].concat().into()),
-        group::PureText::At_StrStr => Value::Str([str_arg(args, 0), " ", str_arg(args, 1)].concat().into()),
+        group::PureText::Concat_StrStr => Value::Str(built_text(|text| text.extend([str_arg(args, 0), str_arg(args, 1)]))),
+        group::PureText::At_StrStr => Value::Str(built_text(|text| text.extend([str_arg(args, 0), " ", str_arg(args, 1)]))),
         group::PureText::EqualEqual_StrStr => Value::Bool(str_order(args).is_eq()),
         group::PureText::NotEqual_StrStr => Value::Bool(str_order(args).is_ne()),
         group::PureText::Less_StrStr => Value::Bool(str_order(args).is_lt()),
@@ -46,25 +51,31 @@ pub(crate) fn pure_text(native: group::PureText, args: &[Value]) -> Value {
         group::PureText::LessEqual_StrStr => Value::Bool(str_order(args).is_le()),
         group::PureText::GreaterEqual_StrStr => Value::Bool(str_order(args).is_ge()),
         group::PureText::ComplementEqual_StrStr => Value::Bool(units(str_arg(args, 0)).map(ascii_lower).eq(units(str_arg(args, 1)).map(ascii_lower))),
-        group::PureText::Len => Value::Int(str_arg(args, 0).encode_utf16().count() as i32),
-        group::PureText::Caps => Value::Str(before_nul(str_arg(args, 0)).to_ascii_uppercase().into()),
+        group::PureText::Len => {
+            let text = str_arg(args, 0);
+            Value::Int((if text.is_ascii() { text.len() } else { text.encode_utf16().count() }) as i32)
+        }
+        group::PureText::Caps => Value::Str(built_text(|text| {
+            text.push_str(before_nul(str_arg(args, 0)));
+            text.make_ascii_uppercase();
+        })),
         group::PureText::Left => {
-            let text: Vec<u16> = str_arg(args, 0).encode_utf16().collect();
-            Value::Str(counted_copy(&text[..(int_arg(args, 1).max(0) as usize).min(text.len())]).into())
+            let text = Units::of(str_arg(args, 0));
+            Value::Str(text.copy(0..(int_arg(args, 1).max(0) as usize).min(text.len()), Fill::Counted))
         }
         group::PureText::Right => {
-            let text: Vec<u16> = str_arg(args, 0).encode_utf16().collect();
-            Value::Str(String::from_utf16_lossy(until_nul(&text[text.len().saturating_sub(int_arg(args, 1).max(0) as usize)..])).into())
+            let text = Units::of(str_arg(args, 0));
+            Value::Str(text.copy(text.len().saturating_sub(int_arg(args, 1).max(0) as usize)..text.len(), Fill::AtNul))
         }
         group::PureText::Mid => {
-            let text: Vec<u16> = str_arg(args, 0).encode_utf16().collect();
+            let text = Units::of(str_arg(args, 0));
             let len = text.len() as u32;
             // Retail clamps as unsigned: a negative start gives "", a start plus count below zero reads to the end.
             let start = int_arg(args, 1) as u32;
             let end = start.wrapping_add((if given(args, 2) { int_arg(args, 2) } else { MID_DEFAULT_COUNT }) as u32);
             let from = start.min(len);
             let to = if end < from { from } else { end.min(len) };
-            Value::Str(counted_copy(&text[from as usize..to as usize]).into())
+            Value::Str(text.copy(from as usize..to as usize, Fill::Counted))
         }
         group::PureText::Asc => Value::Int(str_arg(args, 0).encode_utf16().next().map_or(0, i32::from)),
         group::PureText::Chr => Value::Str(match int_arg(args, 0) as u16 {
@@ -72,8 +83,75 @@ pub(crate) fn pure_text(native: group::PureText, args: &[Value]) -> Value {
             unit => char::from_u32(u32::from(unit)).unwrap_or(char::REPLACEMENT_CHARACTER).to_string(),
         }.into()),
         group::PureText::InStr => {
-            let (text, wanted): (Vec<u16>, Vec<u16>) = (units(str_arg(args, 0)).collect(), units(str_arg(args, 1)).collect());
-            Value::Int(if wanted.is_empty() { 0 } else { text.windows(wanted.len()).position(|at| at == wanted).map_or(-1, |at| at as i32) })
+            let (text, wanted) = (str_arg(args, 0), str_arg(args, 1));
+            Value::Int(if text.is_ascii() && wanted.is_ascii() {
+                first_at(before_nul(text).as_bytes(), before_nul(wanted).as_bytes())
+            } else {
+                first_at(&units(text).collect::<Vec<_>>(), &units(wanted).collect::<Vec<_>>())
+            })
+        }
+    }
+}
+
+thread_local! {
+    static TEXT: Cell<String> = const { Cell::new(String::new()) };
+}
+
+pub(crate) fn built_text(build: impl FnOnce(&mut String)) -> Arc<str> {
+    let mut text = TEXT.take();
+    text.clear();
+    build(&mut text);
+    let built = Arc::from(text.as_str());
+    TEXT.set(text);
+    built
+}
+
+fn first_at<T: PartialEq>(text: &[T], wanted: &[T]) -> i32 {
+    if wanted.is_empty() { 0 } else { text.windows(wanted.len()).position(|at| at == wanted).map_or(-1, |at| at as i32) }
+}
+
+#[derive(Clone, Copy)]
+enum Fill {
+    /// Retail's counted copy: the units after a NUL become NULs, so the copy keeps its length.
+    Counted,
+    AtNul,
+}
+
+enum Units<'a> {
+    Ascii(&'a str),
+    Wide(Vec<u16>),
+}
+
+impl<'a> Units<'a> {
+    fn of(text: &'a str) -> Self {
+        if text.is_ascii() { Self::Ascii(text) } else { Self::Wide(text.encode_utf16().collect()) }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Ascii(text) => text.len(),
+            Self::Wide(units) => units.len(),
+        }
+    }
+
+    fn copy(&self, range: Range<usize>, fill: Fill) -> Arc<str> {
+        let width = range.len();
+        let (copied, kept) = match self {
+            Self::Ascii(text) => {
+                let copied = before_nul(&text[range]);
+                (Cow::Borrowed(copied), copied.len())
+            }
+            Self::Wide(units) => {
+                let copied = until_nul(&units[range]);
+                (Cow::Owned(String::from_utf16_lossy(copied)), copied.len())
+            }
+        };
+        match fill {
+            Fill::Counted if kept < width => built_text(|text| {
+                text.push_str(&copied);
+                text.extend(std::iter::repeat_n('\0', width - kept));
+            }),
+            Fill::Counted | Fill::AtNul => Arc::from(&*copied),
         }
     }
 }
@@ -84,14 +162,6 @@ fn before_nul(text: &str) -> &str {
 
 fn until_nul(units: &[u16]) -> &[u16] {
     &units[..units.iter().position(|&unit| unit == 0).unwrap_or(units.len())]
-}
-
-/// A counted copy stops at a NUL and fills the rest of the count with NULs, as retail's does.
-fn counted_copy(units: &[u16]) -> String {
-    let copied = until_nul(units);
-    let mut copy = String::from_utf16_lossy(copied);
-    copy.extend(std::iter::repeat_n('\0', units.len() - copied.len()));
-    copy
 }
 
 fn units(text: &str) -> impl Iterator<Item = u16> {
@@ -420,11 +490,11 @@ mod tests {
         assert_eq!(cmp(group::PureText::ComplementEqual_StrStr, "\u{c9}", "\u{e9}"), Value::Bool(false));
     }
 
-    fn load(packages: &[PackageBuilder], dir: &str) -> Vm<std::sync::Arc<p2_package::Loader>> {
+    fn load(packages: &[PackageBuilder], dir: &str) -> Vm<Arc<p2_package::Loader>> {
         let dirs: Vec<_> = packages.iter().map(|package| package.write_to_temp(dir).unwrap()).collect();
         let mut loader = p2_package::Loader::new(&dirs[0], &["*.u".into()]).unwrap();
         loader.load_scripts().unwrap();
-        Vm::new(std::sync::Arc::new(loader))
+        Vm::new(Arc::new(loader))
     }
 
     #[test]

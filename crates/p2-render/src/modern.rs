@@ -120,7 +120,7 @@ pub const NO_GLOSS: u8 = 4;
 pub const POOL_MIRROR: u16 = 1 << 11;
 
 fn mirror_bit(settings: &Settings) -> u16 {
-    let pass = crate::post::reflections::look(settings.modern_level(ModernLevel::Reflections), settings.modern_level(ModernLevel::ReflectionStrength), 0);
+    let pass = crate::post::reflections::look(settings.modern_level(ModernLevel::Reflections), settings.modern_level(ModernLevel::ReflectionStrength));
     if pass.is_some() { POOL_MIRROR } else { 0 }
 }
 
@@ -140,21 +140,31 @@ pub fn modern_flag(settings: &Settings) -> u8 {
     MODERN_ON | off(settings.modern_effect(MODERN_RELIEF), NO_RELIEF) | off(settings.modern_effect(MODERN_SPECULAR), NO_GLOSS)
 }
 
+const SHADOW_SOFTNESS_SHIFT: u32 = 16;
+
+fn shadow_softness_bits(level: u8) -> u32 {
+    u32::from(level.min(3)) << SHADOW_SOFTNESS_SHIFT
+}
+
+pub(crate) fn shadow_softness(flag: u32) -> u8 {
+    ((flag >> SHADOW_SOFTNESS_SHIFT) & 3) as u8
+}
+
 trait ModernFlagged: Asset {
     const KIND: &'static str;
-    fn flag(&self) -> u16;
-    fn set_flag(&mut self, flag: u16);
+    fn flag(&self) -> u32;
+    fn set_flag(&mut self, flag: u32);
 }
 
 macro_rules! layers_flag {
     ($material:ty, $kind:literal) => {
         impl ModernFlagged for $material {
             const KIND: &'static str = $kind;
-            fn flag(&self) -> u16 {
-                self.extension.layers.detail.z.round() as u16
+            fn flag(&self) -> u32 {
+                self.extension.layers.detail.z.round() as u32
             }
-            fn set_flag(&mut self, flag: u16) {
-                self.extension.layers.detail.z = f32::from(flag);
+            fn set_flag(&mut self, flag: u32) {
+                self.extension.layers.detail.z = flag as f32;
             }
         }
     };
@@ -166,11 +176,11 @@ layers_flag!(TerrainLayerMaterial, "terrain layer");
 
 impl ModernFlagged for TerrainMaterial {
     const KIND: &'static str = "terrain";
-    fn flag(&self) -> u16 {
-        u16::try_from(self.extension.params.count.y).unwrap_or(u16::MAX)
+    fn flag(&self) -> u32 {
+        self.extension.params.count.y
     }
-    fn set_flag(&mut self, flag: u16) {
-        self.extension.params.count.y = u32::from(flag);
+    fn set_flag(&mut self, flag: u32) {
+        self.extension.params.count.y = flag;
     }
 }
 
@@ -185,7 +195,8 @@ fn follow_flag<M: ModernFlagged>(
     let added: Vec<AssetId<M>> = events.as_deref().map_or_else(Vec::new, |events| {
         cursor.read(events).filter_map(|event| match *event { AssetEvent::Added { id } => Some(id), _ => None }).collect()
     });
-    let bits = u16::from(modern_flag(&settings)) | level_bits(settings.material_level(), settings.modern_level(ModernLevel::LampSize)) | mirror_bit(&settings) | debug_view.flag_bits();
+    let bits = u32::from(u16::from(modern_flag(&settings)) | level_bits(settings.material_level(), settings.modern_level(ModernLevel::LampSize)) | mirror_bit(&settings) | debug_view.flag_bits())
+        | shadow_softness_bits(settings.modern_level(ModernLevel::ShadowFilter));
     let stale: Vec<_> = if settings.is_changed() || debug_view.is_changed() || materials.len() != *known {
         *known = materials.len();
         materials.iter().filter(|(_, material)| material.flag() != bits).map(|(id, _)| id).collect()
@@ -263,8 +274,9 @@ pub fn apply(
         } else {
             camera.remove::<ContactShadows>();
         }
-        let screen_reflections = settings.modern_level(ModernLevel::Reflections) > 0 || crate::lighting::bounce::strength(settings.modern_level(ModernLevel::Indirect)).is_some();
-        if screen_reflections || ao > 0 {
+        let indirect = settings.modern_level(ModernLevel::Indirect);
+        let reads_normals = settings.modern_level(ModernLevel::Reflections) > 0 || crate::lighting::bounce::strength(indirect).is_some() || crate::lighting::lamps::sky_light_on(indirect);
+        if reads_normals || ao > 0 {
             camera.insert((DepthPrepass, NormalPrepass)).remove::<ScreenSpaceAmbientOcclusion>();
         } else {
             camera.remove::<(ScreenSpaceAmbientOcclusion, NormalPrepass)>();
@@ -279,16 +291,18 @@ pub fn apply(
     }
 }
 
-const BLOOM_PER_LEVEL: f32 = 0.02;
+const BLOOM_PER_LEVEL: f32 = 0.03;
+const BLOOM_BOOST_PER_LEVEL: f32 = 0.06;
+const BLOOM_THRESHOLD: (f32, f32) = (0.9, 0.3);
 
 pub fn bloom(level: u8) -> ModernBloom {
     ModernBloom {
         intensity: f32::from(level) * BLOOM_PER_LEVEL,
-        low_frequency_boost: 0.7,
+        low_frequency_boost: f32::from(level) * BLOOM_BOOST_PER_LEVEL,
         low_frequency_boost_curvature: 0.95,
         high_pass_frequency: 1.0,
-        threshold: 0.35,
-        threshold_softness: 1.0,
+        threshold: BLOOM_THRESHOLD.0,
+        threshold_softness: BLOOM_THRESHOLD.1,
     }
 }
 

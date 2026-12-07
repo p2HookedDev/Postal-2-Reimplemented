@@ -61,7 +61,7 @@ impl Plugin for CoronaPassPlugin {
             .init_gpu_resource::<SpecializedRenderPipelines<CoronaPipeline>>()
             .add_systems(RenderStartup, init_corona_pipeline)
             .add_systems(Render, prepare_canvas.in_set(RenderSystems::PrepareResources))
-            .add_systems(Core3d, add_coronas.in_set(Core3dSystems::PostProcess).after(tonemapping).before(draw_tone));
+            .add_systems(Core3d, add_coronas.in_set(Core3dSystems::PostProcess).after(tonemapping).after(crate::post::sun_shafts::draw_sun_shafts).before(draw_tone));
     }
 }
 

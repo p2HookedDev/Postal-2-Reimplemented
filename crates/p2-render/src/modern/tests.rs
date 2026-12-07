@@ -70,8 +70,8 @@ fn every_material_gets_the_flag_once() {
     let level = world.resource::<Settings>().material_level();
     assert!(bits & MODERN_ON != 0);
     let materials = world.resource::<Assets<LightmappedMaterial>>();
-    assert!(ids.iter().all(|id| materials.get(id).is_some_and(|material| material.flag() & 7 == u16::from(bits))));
-    assert!(ids.iter().all(|id| materials.get(id).is_some_and(|material| crate::world::material_class::levels_of(material.flag()).0 == level)));
+    assert!(ids.iter().all(|id| materials.get(id).is_some_and(|material| material.flag() & 7 == u32::from(bits))));
+    assert!(ids.iter().all(|id| materials.get(id).is_some_and(|material| crate::world::material_class::levels_of(material.flag() as u16).0 == level)));
 }
 
 #[test]
@@ -123,7 +123,8 @@ fn the_modern_flag_holds_each_effect_and_round_trips() {
 
 #[test]
 fn view_effects_scale_with_their_levels() {
-    assert!((bloom(5).intensity - 0.1).abs() < 1e-6 && (bloom(10).intensity - 0.2).abs() < 1e-6);
+    let total = |level| bloom(level).intensity + bloom(level).low_frequency_boost;
+    assert!((total(10) - 0.9).abs() < 1e-6 && (total(5) - 0.45).abs() < 1e-6);
     assert_eq!([1, 2].map(|level| sun_contact_shadows(level).linear_steps), [8, 16]);
 }
 

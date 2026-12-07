@@ -36,18 +36,6 @@ struct FullscreenOutput {
     @location(0) uv: vec2<f32>,
 }
 
-// The default class's roughness and reflectance, and the materials level that reaches a class. Match
-// `modern.wesl` and `modern_base.wesl`.
-const DEFAULT_ROUGHNESS: f32 = 0.7;
-const DEFAULT_REFLECTANCE: f32 = 0.04;
-const MATERIALS_TOP: f32 = 10.0;
-
-fn surface_of_code(code: u32) -> vec3<f32> {
-    let scale = min(reflections.look.w / MATERIALS_TOP, 1.0);
-    let picked = class_surface(code);
-    return vec3(mix(DEFAULT_ROUGHNESS, picked.x, scale), mix(DEFAULT_REFLECTANCE, picked.y, scale), picked.z * scale);
-}
-
 fn class_surface(code: u32) -> vec3<f32> {
     switch code {
         case 0u: {
@@ -204,10 +192,11 @@ fn spot_at(texel: vec2<i32>, viewport: vec4<f32>) -> Spot {
         return unmarked_spot(here, here);
     }
     let shown = vec4(here.rgb, 1.0);
+    // Kept as drawn: the sky keeps its alpha 0 although its depth is above 0.
     if here.a < 1.0 - LEAST_RECORD {
-        return unmarked_spot(here, shown);
+        return unmarked_spot(here, here);
     }
-    var surface = surface_of_code(u32(round(packed.a * 3.0)));
+    var surface = class_surface(u32(round(packed.a * 3.0)));
     let record = here.a - 1.0;
     let blood = record > BLOOD_RECORD - 0.5;
     let gloss = select(record, record - BLOOD_RECORD, blood);

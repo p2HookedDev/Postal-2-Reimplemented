@@ -237,13 +237,11 @@ impl Picture {
         self.image
     }
 
-    /// An animated image keeps its data in main memory, where the animation rewrites it, and drops `COPY_DST`:
-    /// with it Bevy rewrites only mip 0 of the old texture, so the smaller mips would keep the first picture.
+    /// An animated image keeps its data in main memory, where the animation rewrites it.
     fn new(mut image: Image, animation: Option<impl Into<ImageAnimation>>) -> Self {
         let animation = animation.map(Into::into);
         if animation.is_some() {
             image.asset_usage = bevy::asset::RenderAssetUsages::all();
-            image.texture_descriptor.usage.remove(bevy::render::render_resource::TextureUsages::COPY_DST);
         }
         Self { image, animation }
     }

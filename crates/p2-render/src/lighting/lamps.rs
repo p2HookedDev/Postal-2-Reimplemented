@@ -11,6 +11,7 @@ mod screen_ao;
 mod shadow_mask;
 mod sky;
 mod sky_light;
+pub(crate) use sky_light::sky_light_on;
 mod direction_cells;
 pub mod visibility;
 

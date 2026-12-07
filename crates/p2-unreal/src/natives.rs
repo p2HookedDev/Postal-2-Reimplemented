@@ -16,6 +16,7 @@ use crate::natives::script::state_native;
 use crate::natives::script::text_native;
 use crate::classes;
 pub(crate) use crate::natives::script::pure_text;
+pub(crate) use crate::natives::script::built_text;
 
 mod actor;
 mod media;

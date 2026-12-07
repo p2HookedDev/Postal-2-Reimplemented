@@ -84,10 +84,14 @@ fn follow_sky_light_settings(
     views: Query<(Entity, Has<PassView>, Option<&SkyLight>), With<SceneView>>,
 ) {
     let map = scene.as_deref().and_then(|scene| scene.lighting.as_ref()).map_or(0, |lighting| Arc::as_ptr(lighting).addr());
-    let wanted = (modern_level(settings.as_deref(), ModernLevel::Indirect) >= SKY_LEVEL).then_some(SkyLight { map });
+    let wanted = sky_light_on(modern_level(settings.as_deref(), ModernLevel::Indirect)).then_some(SkyLight { map });
     for (entity, drawn_in, shown) in &views {
         follow_view_pass(commands.entity(entity), shown, wanted.filter(|_| drawn_in));
     }
+}
+
+pub(crate) fn sky_light_on(indirect: u8) -> bool {
+    indirect >= SKY_LEVEL
 }
 
 #[derive(ShaderType)]
