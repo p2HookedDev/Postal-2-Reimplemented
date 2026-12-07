@@ -428,7 +428,7 @@ fn age_prints(settings: Option<Res<Settings>>, facts: Res<FrameFacts>, mut print
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::effects::wounds::{DRY_SHIFT, FADE_SHIFT};
+    use crate::effects::decal_tag::{DRY_SHIFT, FADE_SHIFT};
     use crate::gpu::shaders::shader_const;
 
     const TICK: f32 = 0.1;

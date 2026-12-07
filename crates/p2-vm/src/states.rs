@@ -492,10 +492,13 @@ impl<L: LoaderRef> Vm<L> {
         }
         let text = self.store.name(name).to_owned();
         let mut found = None;
-        let mut current = Some(class);
-        while let (None, Some(class)) = (found, current) {
-            found = self.find_child(self.store.class(class).package, self.store.class(class).export, &text, true)?;
-            current = self.store.class(class).super_class;
+        let mut next = Some(class);
+        while let Some(of) = next {
+            next = self.store.class(of).super_class;
+            found = self.find_child(self.store.class(of).package, self.store.class(of).export, &text, true)?;
+            if found.is_some() {
+                break;
+            }
         }
         self.script.lookups.class_states.insert((class, name), found);
         Ok(found)
@@ -506,8 +509,9 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(found);
         }
         let mut found = None;
-        let mut current = Some(class);
-        'chain: while let Some(of) = current {
+        let mut next = Some(class);
+        'chain: while let Some(of) = next {
+            next = self.store.class(of).super_class;
             let (package, export) = (self.store.class(of).package, self.store.class(of).export);
             let states: Vec<(String, (PackageId, usize))> = self
                 .children_of(package, export)?
@@ -524,7 +528,6 @@ impl<L: LoaderRef> Vm<L> {
                     break 'chain;
                 }
             }
-            current = self.store.class(of).super_class;
         }
         self.script.lookups.auto_states.insert(class, found);
         Ok(found)

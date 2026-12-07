@@ -1,7 +1,9 @@
 use bevy::math::Vec3;
+use p2_math::{Bounds, Vector};
 
 use super::atlas::{FACE_AXES, GUARD_TEXELS, NEAR};
 use super::grid::Sides;
+use super::{lamp_radial, spot_cone};
 
 const MOST_CELLS: u64 = 1 << 22;
 /// The shader takes a cell's place apart from 10 bits an axis.
@@ -34,8 +36,7 @@ impl<'a> CellLamp<'a> {
     }
 
     fn most_light(&self, low: [f32; 3], high: [f32; 3], nearest: f32) -> f32 {
-        let x = (nearest / self.radius).min(1.0);
-        let falloff = 1.0 - x * x * (3.0 - 2.0 * x);
+        let falloff = lamp_radial((nearest / self.radius).min(1.0));
         let cone = self.spot.map_or(1.0, |(along, scale, offset)| {
             let (low, high) = (Vec3::from(low), Vec3::from(high));
             let middle = 0.5 * (low + high);
@@ -44,8 +45,7 @@ impl<'a> CellLamp<'a> {
                 return 1.0;
             }
             let off = (Vec3::from(along).dot(middle) / far).clamp(-1.0, 1.0).acos() - (around / far).asin();
-            let share = (off.max(0.0).cos() * scale + offset).clamp(0.0, 1.0);
-            share * share
+            spot_cone(off.max(0.0).cos() * scale + offset)
         });
         self.strength * falloff * cone
     }
@@ -66,7 +66,7 @@ impl PatchBox {
 }
 
 /// A counting sort: the items of each bucket lie together, in the order the pairs came.
-#[derive(Default)]
+#[derive(Default, Debug, PartialEq)]
 pub(super) struct Buckets<T> {
     pub(super) starts: Vec<u32>,
     pub(super) items: Vec<T>,
@@ -112,41 +112,28 @@ pub(super) struct LampCells {
     pub origin: [f32; 3],
     pub cell: f32,
     pub dims: [u32; 3],
-    pub starts: Vec<u32>,
-    pub lamps: Vec<u32>,
+    pub lamps: Buckets<u32>,
     pub in_reach: u64,
     pub reach: Vec<[f32; 6]>,
-    pub patch_starts: Vec<u32>,
-    pub patch_lamps: Vec<u32>,
+    pub patch_lamps: Buckets<u32>,
 }
 
 impl LampCells {
-    pub(super) fn of(&self, cell: usize) -> &[u32] {
-        &self.lamps[self.starts[cell] as usize..self.starts[cell + 1] as usize]
-    }
-
-    pub(super) fn patch_of(&self, patch: usize) -> &[u32] {
-        &self.patch_lamps[self.patch_starts[patch] as usize..self.patch_starts[patch + 1] as usize]
-    }
-
     fn index(&self, [x, y, z]: [u32; 3]) -> usize {
         ((z * self.dims[1] + y) * self.dims[0] + x) as usize
     }
 }
 
 fn grid(lamps: &[CellLamp], smallest_cell: f32) -> LampCells {
-    let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
-    for lamp in lamps {
-        for axis in 0..3 {
-            low[axis] = low[axis].min(lamp.position[axis] - lamp.radius);
-            high[axis] = high[axis].max(lamp.position[axis] + lamp.radius);
-        }
-    }
+    let Bounds { min: low, max: high } = lamps.iter().fold(Bounds::EMPTY, |bounds, lamp| {
+        let at = Vector::from(lamp.position);
+        bounds.union(Bounds { min: at.map(|c| c - lamp.radius), max: at.map(|c| c + lamp.radius) })
+    });
     let mut cell = smallest_cell;
     loop {
         let dims: [u32; 3] = std::array::from_fn(|axis| ((high[axis] - low[axis]) / cell).ceil().max(1.0) as u32);
         if dims.iter().all(|&side| side <= MOST_CELLS_AN_AXIS) && dims.iter().map(|&side| u64::from(side)).product::<u64>() <= MOST_CELLS {
-            return LampCells { origin: low, cell, dims, ..LampCells::default() };
+            return LampCells { origin: low.into(), cell, dims, ..LampCells::default() };
         }
         cell *= 2.0;
     }
@@ -412,7 +399,7 @@ fn patch_buckets(grid: &LampCells, patches: &[PatchBox]) -> Buckets<u32> {
 
 pub(super) fn lamp_cells(vertices: &[[f32; 3]], lamps: &[CellLamp], patches: &[PatchBox], smallest_cell: f32) -> LampCells {
     if lamps.is_empty() {
-        return LampCells { patch_starts: vec![0; patches.len() + 1], ..LampCells::default() };
+        return LampCells { patch_lamps: Buckets { starts: vec![0; patches.len() + 1], ..Buckets::default() }, ..LampCells::default() };
     }
     let mut grid = grid(lamps, smallest_cell);
     let buckets = patch_buckets(&grid, patches);
@@ -424,12 +411,9 @@ pub(super) fn lamp_cells(vertices: &[[f32; 3]], lamps: &[CellLamp], patches: &[P
     }
     grid.in_reach = lit.iter().map(|(_, in_reach, ..)| in_reach).sum();
     grid.reach = lit.iter().map(|&(_, _, reach, _)| reach).collect();
-    grid.starts = starts;
-    grid.lamps = items.into_iter().map(|(lamp, _)| lamp).collect();
+    grid.lamps = Buckets { starts, items: items.into_iter().map(|(lamp, _)| lamp).collect(), ..Buckets::default() };
     let pairs = lit.iter().enumerate().flat_map(|(lamp, (.., lit_patches))| lit_patches.iter().map(move |&patch| (patch, lamp as u32)));
-    let Buckets { starts, items, .. } = Buckets::of_pairs(patches.len(), pairs);
-    grid.patch_starts = starts;
-    grid.patch_lamps = items;
+    grid.patch_lamps = Buckets::of_pairs(patches.len(), pairs);
     grid
 }
 
@@ -440,29 +424,38 @@ pub(super) const TILE_GRID_FROM_END: u32 = 18;
 pub(super) const TILES_FROM_END: u32 = 1;
 pub(super) const DECAL_BIN_ROWS: u32 = 257;
 pub(super) const DECAL_BINS_FROM_END: u32 = TILE_GRID_FROM_END + DECAL_BIN_ROWS;
+/// Under 2^24, so every offset the book stores as f32 is exact.
 const MOST_BOOK_TEXELS: usize = (1 << 24) - DECAL_BINS_FROM_END as usize * BOOK_WIDTH;
 
-pub(super) fn book_texels(cells: &LampCells, records: &[[[f32; 4]; RECORD_TEXELS]], surfaces: &[[u32; 3]], blocks: &[[u32; 2]]) -> Vec<[f32; 4]> {
-    let surfaces_start = HEADER_TEXELS + records.len() * RECORD_TEXELS;
-    let patches_start = surfaces_start + surfaces.len();
-    let patch_count = cells.patch_starts.len().saturating_sub(1);
-    let cell_count = cells.starts.len().saturating_sub(1);
-    let [x, y, z] = cells.origin;
-    let mut texels = vec![[x, y, z, cells.cell], [cells.dims[0] as f32, cells.dims[1] as f32, cells.dims[2] as f32, 0.0], [surfaces_start as f32, patches_start as f32, 0.0, 0.0]];
-    texels.extend(records.iter().flatten());
-    texels.extend(surfaces.iter().map(|&[first, across, two_sided]| [first as f32, across as f32, two_sided as f32, 0.0]));
+fn list_patch_lamps(texels: &mut Vec<[f32; 4]>, patch_lamps: &Buckets<u32>, blocks: &[[u32; 2]], most: usize) {
+    let patches_start = texels.len();
+    let patch_count = patch_lamps.starts.len().saturating_sub(1);
     texels.resize(patches_start + patch_count, [0.0; 4]);
     for patch in 0..patch_count {
-        let lamps = cells.patch_of(patch);
+        let mut lamps = patch_lamps.of(patch);
+        if texels.len() + lamps.len().div_ceil(4) > most {
+            lamps = &[];
+        }
         let [x, y] = blocks.get(patch).copied().unwrap_or_default();
         texels[patches_start + patch] = [x as f32, y as f32, lamps.len().div_ceil(4) as f32, texels.len() as f32];
         texels.extend(lamps.chunks(4).map(|four| std::array::from_fn(|at| four.get(at).map_or(-1.0, |&lamp| lamp as f32))));
     }
+}
+
+pub(super) fn book_texels(cells: &LampCells, records: &[[[f32; 4]; RECORD_TEXELS]], surfaces: &[[u32; 3]], blocks: &[[u32; 2]]) -> Vec<[f32; 4]> {
+    let surfaces_start = HEADER_TEXELS + records.len() * RECORD_TEXELS;
+    let patches_start = surfaces_start + surfaces.len();
+    let cell_count = cells.lamps.starts.len().saturating_sub(1);
+    let [x, y, z] = cells.origin;
+    let mut texels = vec![[x, y, z, cells.cell], [cells.dims[0] as f32, cells.dims[1] as f32, cells.dims[2] as f32, 0.0], [surfaces_start as f32, patches_start as f32, 0.0, 0.0]];
+    texels.extend(records.iter().flatten());
+    texels.extend(surfaces.iter().map(|&[first, across, two_sided]| [first as f32, across as f32, two_sided as f32, 0.0]));
+    list_patch_lamps(&mut texels, &cells.patch_lamps, blocks, MOST_BOOK_TEXELS.saturating_sub(cell_count));
     let cells_start = texels.len();
     texels[1][3] = cells_start as f32;
     texels.resize(cells_start + cell_count, [0.0; 4]);
     for cell in 0..cell_count {
-        let lamps = cells.of(cell);
+        let lamps = cells.lamps.of(cell);
         if lamps.is_empty() || texels.len() + lamps.len().div_ceil(4) > MOST_BOOK_TEXELS {
             continue;
         }
@@ -510,27 +503,27 @@ mod tests {
     fn a_lamp_in_the_open_is_listed_in_every_cell_it_reaches_and_no_other() {
         let cells = cells_of(&[], Some(64));
         assert_eq!(cells.dims, [16, 16, 16]);
-        assert_eq!(cells.of(cell_at(&cells, [10.0, 10.0, 10.0])), [0]);
-        assert_eq!(cells.of(cell_at(&cells, [900.0, 10.0, 10.0])), [0]);
-        assert!(cells.of(cell_at(&cells, [900.0, 900.0, 900.0])).is_empty());
+        assert_eq!(cells.lamps.of(cell_at(&cells, [10.0, 10.0, 10.0])), [0]);
+        assert_eq!(cells.lamps.of(cell_at(&cells, [900.0, 10.0, 10.0])), [0]);
+        assert!(cells.lamps.of(cell_at(&cells, [900.0, 900.0, 900.0])).is_empty());
     }
 
     #[test]
     fn a_cell_lists_its_strongest_lamp_first() {
         let lamp = |x: f32, strength: f32| CellLamp { position: [x, 0.0, 0.0], radius: 1000.0, face: None, casters: &[], strength, spot: None };
         let cells = lamp_cells(&[], &[lamp(0.0, 0.5), lamp(0.0, 2.0), lamp(800.0, 1.0)], &[], 128.0);
-        assert_eq!(cells.of(cell_at(&cells, [10.0, 10.0, 10.0])), [1, 0, 2]);
-        assert_eq!(cells.of(cell_at(&cells, [790.0, 10.0, 10.0])), [2, 1, 0]);
+        assert_eq!(cells.lamps.of(cell_at(&cells, [10.0, 10.0, 10.0])), [1, 0, 2]);
+        assert_eq!(cells.lamps.of(cell_at(&cells, [790.0, 10.0, 10.0])), [2, 1, 0]);
     }
 
     #[test]
     fn a_wall_takes_the_lamp_off_the_cells_behind_it_and_keeps_those_before_and_across_it() {
         let cells = cells_of(&wall(300.0), Some(64));
-        assert_eq!(cells.of(cell_at(&cells, [200.0, 10.0, 10.0])), [0]);
-        assert_eq!(cells.of(cell_at(&cells, [300.0, 10.0, 10.0])), [0]);
-        assert_eq!(cells.of(cell_at(&cells, [-900.0, 10.0, 10.0])), [0]);
+        assert_eq!(cells.lamps.of(cell_at(&cells, [200.0, 10.0, 10.0])), [0]);
+        assert_eq!(cells.lamps.of(cell_at(&cells, [300.0, 10.0, 10.0])), [0]);
+        assert_eq!(cells.lamps.of(cell_at(&cells, [-900.0, 10.0, 10.0])), [0]);
         for behind in [[600.0, 10.0, 10.0], [900.0, 10.0, 10.0], [800.0, 300.0, -300.0]] {
-            assert!(cells.of(cell_at(&cells, behind)).is_empty(), "{behind:?}");
+            assert!(cells.lamps.of(cell_at(&cells, behind)).is_empty(), "{behind:?}");
         }
     }
 
@@ -541,8 +534,8 @@ mod tests {
             vertices.extend([[300.0, y0, z0], [300.0, y1, z0], [300.0, y1, z1], [300.0, y0, z0], [300.0, y1, z1], [300.0, y0, z1]]);
         }
         let cells = cells_of(&vertices, Some(64));
-        assert_eq!(cells.of(cell_at(&cells, [800.0, 10.0, 10.0])), [0]);
-        assert!(cells.of(cell_at(&cells, [800.0, 600.0, 10.0])).is_empty());
+        assert_eq!(cells.lamps.of(cell_at(&cells, [800.0, 10.0, 10.0])), [0]);
+        assert!(cells.lamps.of(cell_at(&cells, [800.0, 600.0, 10.0])).is_empty());
     }
 
     #[test]
@@ -564,8 +557,8 @@ mod tests {
                 }
             }
         }
-        let listed: Vec<usize> = (0..cells.starts.len() - 1).filter(|&cell| !cells.of(cell).is_empty()).collect();
-        assert!(alone.len() > 100 && alone.len() < cells.starts.len() - 100, "{}", alone.len());
+        let listed: Vec<usize> = (0..cells.lamps.starts.len() - 1).filter(|&cell| !cells.lamps.of(cell).is_empty()).collect();
+        assert!(alone.len() > 100 && alone.len() < cells.lamps.starts.len() - 100, "{}", alone.len());
         assert_eq!(listed, alone);
     }
 
@@ -600,10 +593,10 @@ mod tests {
             let lamp = CellLamp::of(&record, None, &[]);
             let cells = lamp_cells(&[], std::slice::from_ref(&lamp), &[], 128.0);
             let (mut listed, mut dropped) = (0, 0);
-            for index in 0..cells.starts.len() - 1 {
+            for index in 0..cells.lamps.starts.len() - 1 {
                 let at = [index as u32 % cells.dims[0], index as u32 / cells.dims[0] % cells.dims[1], index as u32 / (cells.dims[0] * cells.dims[1])];
                 let corner = Vec3::from(std::array::from_fn(|axis| cells.origin[axis] + at[axis] as f32 * cells.cell));
-                if !cells.of(index).is_empty() {
+                if !cells.lamps.of(index).is_empty() {
                     listed += 1;
                     continue;
                 }
@@ -622,7 +615,7 @@ mod tests {
     #[test]
     fn a_lamp_without_a_tile_lights_through_walls() {
         let cells = cells_of(&wall(300.0), None);
-        assert_eq!(cells.of(cell_at(&cells, [900.0, 10.0, 10.0])), [0]);
+        assert_eq!(cells.lamps.of(cell_at(&cells, [900.0, 10.0, 10.0])), [0]);
     }
 
     #[test]
@@ -653,8 +646,16 @@ mod tests {
     }
 
     #[test]
+    fn the_grid_starts_at_the_lowest_reach_of_its_lamps() {
+        let lamp = |position: [f32; 3], radius: f32| CellLamp { position, radius, face: None, casters: &[], strength: 1.0, spot: None };
+        let cells = grid(&[lamp([0.0, 50.0, -10.0], 100.0), lamp([300.0, 0.0, 0.0], 20.0)], 128.0);
+        assert_eq!(cells.origin, [-100.0, -50.0, -110.0]);
+        assert_eq!(cells.dims, [4, 2, 2]);
+    }
+
+    #[test]
     fn the_book_points_each_lit_cell_at_its_lamps_four_a_texel() {
-        let cells = LampCells { origin: [1.0, 2.0, 3.0], cell: 128.0, dims: [2, 1, 1], starts: vec![0, 0, 5], lamps: vec![0, 1, 1, 0, 1], in_reach: 5, reach: Vec::new(), ..LampCells::default() };
+        let cells = LampCells { origin: [1.0, 2.0, 3.0], cell: 128.0, dims: [2, 1, 1], lamps: Buckets { starts: vec![0, 0, 5], items: vec![0, 1, 1, 0, 1], ..Buckets::default() }, in_reach: 5, reach: Vec::new(), ..LampCells::default() };
         let texels = book_texels(&cells, &[[[7.0; 4]; RECORD_TEXELS], [[9.0; 4]; RECORD_TEXELS]], &[], &[]);
         let cells_start = HEADER_TEXELS + 2 * RECORD_TEXELS;
         assert_eq!(texels[..2], [[1.0, 2.0, 3.0, 128.0], [2.0, 1.0, 1.0, cells_start as f32]]);
@@ -666,7 +667,7 @@ mod tests {
 
     #[test]
     fn the_book_lists_each_patch_lamps_four_a_texel_before_the_cells() {
-        let cells = LampCells { dims: [1, 1, 1], starts: vec![0, 0], patch_starts: vec![0, 0, 5], patch_lamps: vec![0, 1, 2, 3, 4], ..LampCells::default() };
+        let cells = LampCells { dims: [1, 1, 1], lamps: Buckets { starts: vec![0, 0], ..Buckets::default() }, patch_lamps: Buckets { starts: vec![0, 0, 5], items: vec![0, 1, 2, 3, 4], ..Buckets::default() }, ..LampCells::default() };
         let texels = book_texels(&cells, &[[[7.0; 4]; RECORD_TEXELS]], &[[0, 2, 0]], &[[0, 0], [36, 18]]);
         let surfaces_start = HEADER_TEXELS + RECORD_TEXELS;
         let patches_start = surfaces_start + 1;
@@ -679,6 +680,14 @@ mod tests {
         assert_eq!(texels.len(), lists + 3);
     }
 
+    #[test]
+    fn a_patch_list_that_would_pass_the_cap_is_left_empty() {
+        let patch_lamps = Buckets { starts: vec![0, 5, 8], items: (0..8).collect(), ..Buckets::default() };
+        let mut texels = vec![[9.0; 4]];
+        list_patch_lamps(&mut texels, &patch_lamps, &[[1, 2], [3, 4]], 5);
+        assert_eq!(texels, [[9.0; 4], [1.0, 2.0, 2.0, 3.0], [3.0, 4.0, 0.0, 5.0], [0.0, 1.0, 2.0, 3.0], [4.0, -1.0, -1.0, -1.0]]);
+    }
+
     fn patch(center: [f32; 3], normal: [f32; 3], sides: Sides) -> PatchBox {
         let half = [16.0, 144.0, 144.0];
         PatchBox { low: std::array::from_fn(|axis| center[axis] - half[axis]), high: std::array::from_fn(|axis| center[axis] + half[axis]), normal, sides }
@@ -687,8 +696,8 @@ mod tests {
     fn lit_patches(vertices: &[[f32; 3]], patches: &[PatchBox]) -> Vec<usize> {
         let casters: Vec<u32> = (0..vertices.len() as u32).collect();
         let cells = lamp_cells(vertices, &[CellLamp { position: [0.0; 3], radius: 2000.0, face: Some(64), casters: &casters, strength: 1.0, spot: None }], patches, 128.0);
-        assert_eq!(cells.patch_starts.len(), patches.len() + 1);
-        (0..patches.len()).filter(|&patch| cells.patch_of(patch) == [0]).collect()
+        assert_eq!(cells.patch_lamps.starts.len(), patches.len() + 1);
+        (0..patches.len()).filter(|&patch| cells.patch_lamps.of(patch) == [0]).collect()
     }
 
     const TOWARD: [f32; 3] = [-1.0, 0.0, 0.0];

@@ -79,7 +79,7 @@ properties!(
     Bone, StaticMeshInstance, AntiPortal,
     Texture,
     Actions, StartControlPoint, EndControlPoint, FluidXSize, FluidYSize, FluidGridSpacing, FluidGridType, ProjTexture, FOV, MaxTraceDistance,
-    Material,
+    Material, Material1, Material2, Diffuse, SelfIllumination,
     ForcedVisibilityZoneTag, bAcceptsProjectors, AmbientHue, AmbientSaturation, AmbientBrightness, bDistanceFog,
     DistanceFogColor, DistanceFogStart, DistanceFogEnd, FrameBufferBlendingOp, MaterialBlendingOp, bProjectBSP,
     bProjectTerrain, bProjectStaticMesh, bProjectActor, bProjectOnUnlit, ProjectTag, bDisturbFluidSurface, SkyZone,
@@ -93,6 +93,7 @@ properties!(
     bAdjustFromWalls, SerpentineDir, MyDoor, Follower, bNoJumpAdjust, JumpZ, reachFlags, MaxLandingVelocity, Start,
     MonitoredPawn, MonitorStartLoc, MonitorMaxDistSq, Stimulus, bPropagatesSound, bMuffledHearing, bAroundCornerHearing,
     markedWarpZone, MyHead, HitDamageType, TakeHitLocation,
+    ExplosionRadius, ExplosionMag, UseLife,
 );
 
 pub(crate) const DRAWN: &[Prop] = &[
@@ -119,7 +120,8 @@ kinds!(
     SceneManager, FPSPawn, NavigationPoint, AIController, Decoration, LevelInfo, KarmaParamsSkel, PhysicsVolume,
     FluidPuddle, FluidTrail, FluidFlowTrail, FluidDripTrail, FluidFeeder, FluidDripFeeder, FluidSplashEmitter, Emitter, Projector, Movie, CameraTitle, FireEmitter, XMuzzleFlashEmitter, MuzzleFlashAttachment,
     ActionMoveCamera, SubActionOrientation, SubActionFade, SubActionFOV, SubActionSceneSpeed, SubActionGameSpeed, SubActionCameraShake, SubActionTrigger, SubActionCameraEffect, SubActionTitle, SubActionSceneProps, Door, Pickup,
-    PersonController, BloodPuddle,
+    PersonController, BloodPuddle, Modifier, Shader, Combiner, MaterialSwitch, FluidSurfaceInfo,
+    Light, HUD, StripEmitter, SuperSpriteEmitter, MeshEmitter, BeamEmitter,
 );
 
 #[derive(Debug, Default)]

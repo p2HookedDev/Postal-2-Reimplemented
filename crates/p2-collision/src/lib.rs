@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use p2_assets::{BspNode, Model, StaticMesh, Terrain, poly_flags};
-use p2_math::{Rotator, Vector};
+use p2_math::{Bounds, Plane, Rotator, Vector};
 
 mod extent;
 mod primitive;
@@ -24,10 +24,10 @@ pub struct Hit {
 }
 
 fn walk(model: &Model, point: Vector) -> impl Iterator<Item = (&BspNode, bool)> {
-    let first = model.nodes.first().map(|n| (n, dot_plane(n.plane, point) >= 0.0));
+    let first = model.nodes.first().map(|n| (n, Plane::from(n.plane).distance(point) >= 0.0));
     std::iter::successors(first, move |&(n, front)| {
         let next = model.nodes.get(child(n, PlaneSide::of(front))?)?;
-        Some((next, dot_plane(next.plane, point) >= 0.0))
+        Some((next, Plane::from(next.plane).distance(point) >= 0.0))
     })
     .take(model.nodes.len())
 }
@@ -59,7 +59,8 @@ pub fn box_leaves(model: &Model, min: Vector, max: Vector) -> Vec<usize> {
     while let Some(i) = stack.pop().filter(|_| visits < model.nodes.len()) {
         visits += 1;
         let Some(n) = model.nodes.get(i) else { continue };
-        let (dist, reach) = (dot_plane(n.plane, center), (0..3).map(|k| n.plane[k].abs() * extent[k]).sum::<f32>());
+        let plane = Plane::from(n.plane);
+        let (dist, reach) = (plane.distance(center), extent_reach(plane.normal, extent));
         for (side, touches) in [(PlaneSide::Back, dist - reach < 0.0), (PlaneSide::Front, dist + reach >= 0.0)] {
             match (touches, child(n, side)) {
                 (false, _) => {}
@@ -69,6 +70,10 @@ pub fn box_leaves(model: &Model, min: Vector, max: Vector) -> Vec<usize> {
         }
     }
     leaves
+}
+
+fn extent_reach(normal: Vector, extent: Vector) -> f32 {
+    extent.x * normal.x.abs() + extent.y * normal.y.abs() + extent.z * normal.z.abs()
 }
 
 pub fn is_sky(model: &Model, node: usize) -> bool {
@@ -116,11 +121,6 @@ fn child(node: &BspNode, side: PlaneSide) -> Option<usize> {
     }
 }
 
-fn dot_plane(plane: [f32; 4], p: Vector) -> f32 {
-    let [x, y, z, w] = plane;
-    x * p.x + y * p.y + z * p.z - w
-}
-
 #[derive(Clone, Copy)]
 struct LinePoint {
     at: Vector,
@@ -135,7 +135,7 @@ struct Entry {
 
 fn check(model: &Model, index: usize, outside: bool, a: LinePoint, b: LinePoint, entry: Entry, depth: usize) -> Option<(f32, Entry)> {
     let node = model.nodes.get(index).filter(|_| depth > 0)?;
-    let (da, db) = (dot_plane(node.plane, a.at), dot_plane(node.plane, b.at));
+    let (da, db) = (Plane::from(node.plane).distance(a.at), Plane::from(node.plane).distance(b.at));
     let descend = |side: PlaneSide, a: LinePoint, b: LinePoint, entry: Entry| {
         let outside = child_outside(node, side, outside);
         match child(node, side) {
@@ -337,11 +337,8 @@ impl MeshCollision {
 
     pub fn placed_bounds(local: impl AsRef<[[[f32; 3]; 3]]>, location: Vector, rotation: Rotator, scale: Vector, pre_pivot: Vector) -> (Vector, Vector) {
         let world = to_world(location, rotation, scale, pre_pivot);
-        let (min, max) = local.as_ref().iter().flatten().fold(([f32::MAX; 3], [f32::MIN; 3]), |(min, max), &p| {
-            let p = world(p);
-            ([0, 1, 2].map(|i| min[i].min(p[i])), [0, 1, 2].map(|i| max[i].max(p[i])))
-        });
-        (min.into(), max.into())
+        let Bounds { min, max } = Bounds::from_points(local.as_ref().iter().flatten().map(|&p| Vector::from(world(p))));
+        (min, max)
     }
 
     pub fn triangles(&self) -> &[[[f32; 3]; 3]] {
@@ -349,12 +346,12 @@ impl MeshCollision {
     }
 
     pub fn bounds(&self) -> (Vector, Vector) {
-        self.tree.root_box().map_or((Vector::new(f32::MAX, f32::MAX, f32::MAX), Vector::new(f32::MIN, f32::MIN, f32::MIN)), |(min, max)| (min.into(), max.into()))
+        let Bounds { min, max } = self.tree.root_box().unwrap_or(Bounds::EMPTY);
+        (min, max)
     }
 
     fn touches(&self, min: Vector, max: Vector) -> bool {
-        let (low, high) = self.bounds();
-        (0..3).all(|i| low[i] <= max[i] && high[i] >= min[i])
+        self.tree.root_box().unwrap_or(Bounds::EMPTY).overlaps(Bounds { min, max })
     }
 }
 

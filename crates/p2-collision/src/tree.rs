@@ -1,4 +1,4 @@
-use p2_math::Vector;
+use p2_math::{Bounds, Vector};
 
 const LEAF_TRIANGLES: usize = 8;
 
@@ -6,8 +6,7 @@ const SEGMENT_MARGIN: f32 = 1.0;
 
 #[derive(Debug, Clone, Copy)]
 struct Node {
-    min: [f32; 3],
-    max: [f32; 3],
+    bounds: Bounds,
     first: u32,
     count: u32,
 }
@@ -16,8 +15,8 @@ impl Node {
     fn entry(&self, start: Vector, inverse: [f32; 3], limit: f32) -> Option<f32> {
         let (mut enter, mut exit) = (0.0_f32, limit);
         for i in 0..3 {
-            let a = (self.min[i] - SEGMENT_MARGIN - start[i]) * inverse[i];
-            let b = (self.max[i] + SEGMENT_MARGIN - start[i]) * inverse[i];
+            let a = (self.bounds.min[i] - SEGMENT_MARGIN - start[i]) * inverse[i];
+            let b = (self.bounds.max[i] + SEGMENT_MARGIN - start[i]) * inverse[i];
             enter = enter.max(a.min(b));
             exit = exit.min(a.max(b));
         }
@@ -41,8 +40,8 @@ impl TriangleTree {
         tree
     }
 
-    pub(crate) fn root_box(&self) -> Option<([f32; 3], [f32; 3])> {
-        self.nodes.first().map(|root| (root.min, root.max))
+    pub(crate) fn root_box(&self) -> Option<Bounds> {
+        self.nodes.first().map(|root| root.bounds)
     }
 
     fn build<const CORNERS: usize>(&mut self, triangles: &[[[f32; 3]; CORNERS]], middles: &[[f32; 3]], first: usize, count: usize) {
@@ -56,7 +55,7 @@ impl TriangleTree {
             }
         }
         let index = self.nodes.len();
-        self.nodes.push(Node { min, max, first: first as u32, count: count as u32 });
+        self.nodes.push(Node { bounds: Bounds { min: min.into(), max: max.into() }, first: first as u32, count: count as u32 });
         if count <= LEAF_TRIANGLES {
             return;
         }
@@ -77,7 +76,7 @@ impl TriangleTree {
             top -= 1;
             let index = stack[top];
             let node = &self.nodes[index as usize];
-            if !(0..3).all(|i| node.min[i] <= max[i] && node.max[i] >= min[i]) {
+            if !node.bounds.overlaps(Bounds { min, max }) {
                 continue;
             }
             if node.count == 0 {

@@ -7,7 +7,7 @@ use bevy::math::{UVec2, Vec3};
 use bevy::mesh::Mesh;
 use bevy::transform::components::Transform;
 use p2_assets::{Blending, Model, ModelPolygon, poly_flags};
-use p2_bevy_assets::{model_polygons_to_mesh, texture_to_image, to_bevy};
+use p2_bevy_assets::{TextureDecode, model_polygons_to_mesh, texture_image, to_bevy};
 use p2_bevy_assets::library::Game;
 use p2_package::PackageId;
 use rustc_hash::FxHashMap;
@@ -79,7 +79,7 @@ pub fn bsp_models(
     let atlases: Vec<Option<Handle<Image>>> = model
         .light_map_textures
         .iter()
-        .map(|atlas| atlas.texture().and_then(|texture| texture_to_image(&texture, None)))
+        .map(|atlas| atlas.texture().and_then(|texture| texture_image(&texture, None, TextureDecode::Keep)))
         .map(|image| image.map(|image| t.add_image(image)))
         .collect();
     let points =

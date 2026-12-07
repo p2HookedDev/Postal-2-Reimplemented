@@ -92,7 +92,7 @@ impl<L: LoaderRef> Vm<L> {
         let items = match iterated {
             Ok(items) => items,
             Err(Error::UnknownNative(name)) => {
-                *self.diagnostics.missing_natives.entry(name).or_insert(0) += 1;
+                self.diagnostics.missing_native(&name);
                 Vec::new()
             }
             Err(e) => return Err(e),

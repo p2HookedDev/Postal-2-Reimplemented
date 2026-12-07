@@ -1,7 +1,7 @@
 use std::ops::Deref;
 use std::sync::Arc;
 
-use p2_package::{Loader, Package, import_path, tag};
+use p2_package::{Caseless, Loader, Package, TagKind, Text, import_path};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::flags::{CPF_NATIVE, CPF_TRANSIENT};
@@ -39,7 +39,7 @@ pub struct StructLayout {
     pub super_field: i32,
     pub defaults_offset: Option<usize>,
     pub(crate) binary: bool,
-    first_by_name: FxHashMap<u64, u32>,
+    first_by_name: FxHashMap<Caseless, u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -70,20 +70,20 @@ pub enum Type {
 
 impl Type {
     /// `None` for delegates, whose tag id depends on a runtime name index (unverified).
-    pub fn id(&self) -> Option<u8> {
+    pub fn id(&self) -> Option<TagKind> {
         Some(match self {
-            Self::Byte => tag::BYTE,
-            Self::Int => tag::INT,
-            Self::Bool => tag::BOOL,
-            Self::Float => tag::FLOAT,
-            Self::Object | Self::Class => tag::OBJECT,
-            Self::Name => tag::NAME,
-            Self::String => tag::STRING,
-            Self::Array(_) => tag::ARRAY,
-            Self::Struct(_) => tag::STRUCT,
-            Self::Str => tag::STR,
-            Self::Map => tag::MAP,
-            Self::FixedArray(..) => tag::FIXED_ARRAY,
+            Self::Byte => TagKind::Byte,
+            Self::Int => TagKind::Int,
+            Self::Bool => TagKind::Bool,
+            Self::Float => TagKind::Float,
+            Self::Object | Self::Class => TagKind::Object,
+            Self::Name => TagKind::Name,
+            Self::String => TagKind::String,
+            Self::Array(_) => TagKind::Array,
+            Self::Struct(_) => TagKind::Struct,
+            Self::Str => TagKind::Str,
+            Self::Map => TagKind::Map,
+            Self::FixedArray(..) => TagKind::FixedArray,
             Self::Delegate => return None,
         })
     }
@@ -99,23 +99,15 @@ impl StructLayout {
     pub fn new(name: String, properties: Vec<FieldLayout>, super_field: i32, defaults_offset: Option<usize>) -> Self {
         let mut first_by_name = FxHashMap::with_capacity_and_hasher(properties.len(), FxBuildHasher);
         for (index, property) in properties.iter().enumerate() {
-            first_by_name.entry(name_hash(&property.name)).or_insert(index as u32);
+            first_by_name.entry(Caseless(Box::from(&*property.name))).or_insert(index as u32);
         }
         let binary = BINARY_STRUCTS.iter().any(|s| s.eq_ignore_ascii_case(&name));
         Self { name, properties, super_field, defaults_offset, binary, first_by_name }
     }
 
     pub fn find(&self, name: &str) -> Option<&FieldLayout> {
-        let first = &self.properties[*self.first_by_name.get(&name_hash(name))? as usize];
-        if first.name.eq_ignore_ascii_case(name) {
-            return Some(first);
-        }
-        self.properties.iter().find(|p| p.name.eq_ignore_ascii_case(name))
+        self.first_by_name.get(&name as &dyn Text).map(|&index| &self.properties[index as usize])
     }
-}
-
-fn name_hash(name: &str) -> u64 {
-    name.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte.to_ascii_lowercase())).wrapping_mul(0x0100_0000_01b3))
 }
 
 #[derive(Default, Clone)]

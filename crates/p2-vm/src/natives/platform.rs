@@ -158,7 +158,7 @@ pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this
             vm.diagnostics.log.push(str_arg(args, 0).to_owned());
             return Ok(None);
         }
-        _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+        _ => return Err(Error::unknown_native(native)),
     };
     Ok(Some(value))
 }
@@ -177,8 +177,8 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
     let answer = match parsed {
         Command::Zero => "0".to_owned(),
         Command::CurrentRes => {
-            let size = |property, default| match vm.media.canvas.object.and_then(|canvas| vm.store.get(canvas, property)) {
-                Some(Value::Int(size)) if size > 0 => size,
+            let size = |property, default| match vm.media.canvas.object.map_or(0, |canvas| vm.store.int_or(canvas, property, 0)) {
+                size if size > 0 => size,
                 _ => default,
             };
             format!("{}x{}", size(Prop::SizeX, 1024), size(Prop::SizeY, 768))

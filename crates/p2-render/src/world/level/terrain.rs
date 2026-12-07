@@ -3,7 +3,7 @@ use bevy::image::Image;
 use bevy::material::AlphaMode;
 use bevy::mesh::Mesh;
 use bevy::transform::components::Transform;
-use p2_assets::{DecoMaps, Model, TexelMap, read_static_mesh, read_static_mesh_materials, texture_alpha, texture_bgra, texture_heights};
+use p2_assets::{DecoMaps, Model, TexelMap, read_static_mesh, read_static_mesh_materials, layer_alpha, texture_bgra, texture_heights};
 use p2_bevy_assets::{alpha_map_image, modulate_2x, terrain_layer_mesh, unreal_transform};
 use p2_bevy_assets::library::Game;
 use p2_math::Vector;
@@ -53,7 +53,7 @@ fn terrain_layers(
             break;
         }
         let map = game.texture(id, layer.alpha_map);
-        let Some((width, height, alpha)) = map.and_then(|(texture, palette)| texture_alpha(&texture, palette.as_deref())) else {
+        let Some((width, height, alpha)) = map.and_then(|parsed| layer_alpha(&parsed.texture, parsed.palette.as_deref())) else {
             continue;
         };
         let Some(found) = cache.images(game, t, id, layer.texture) else { continue };
@@ -223,7 +223,7 @@ pub fn terrain_models(
     let mut terrain_sectors = Vec::new();
     for mut terrain in terrain_infos {
         let heights =
-            game.texture(id, terrain.heightmap).and_then(|(texture, _)| texture_heights(&texture));
+            game.texture(id, terrain.heightmap).and_then(|parsed| texture_heights(&parsed.texture));
         if let Some((width, height, heights)) = heights
             && (width as usize, height as usize) == (terrain.width, terrain.height)
         {
@@ -244,9 +244,9 @@ pub fn terrain_models(
         }
         for layer in terrain.deco_layers.iter().filter(|layer| layer.show_on_terrain) {
             let mut map = |reference: i32| (reference != 0).then(|| game.texture(id, reference)).flatten();
-            let density = map(layer.density_map).and_then(|(texture, palette)| texture_alpha(&texture, palette.as_deref()));
-            let scale = map(layer.scale_map).and_then(|(texture, _)| texture_bgra(&texture));
-            let color = map(layer.color_map).and_then(|(texture, _)| texture_bgra(&texture));
+            let density = map(layer.density_map).and_then(|parsed| layer_alpha(&parsed.texture, parsed.palette.as_deref()));
+            let scale = map(layer.scale_map).and_then(|parsed| texture_bgra(&parsed.texture));
+            let color = map(layer.color_map).and_then(|parsed| texture_bgra(&parsed.texture));
             let maps = DecoMaps {
                 density: density.as_ref().map(|(w, h, texels)| TexelMap { width: *w as usize, height: *h as usize, texels }),
                 scale: scale.as_ref().map(|(w, h, texels)| TexelMap { width: *w as usize, height: *h as usize, texels }),

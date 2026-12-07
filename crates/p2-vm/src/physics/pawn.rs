@@ -185,21 +185,13 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.object(pawn).class.is_none() || (self.store.is_a(pawn, Kind::FPSPawn) && self.store.flag_of(pawn, Prop::bIsDeathCrawling)) {
             return Ok(());
         }
-        let standing = self.default_collision_size(pawn);
-        let adjust = standing.1 - self.store.float_of(pawn, Prop::CollisionHeight);
-        self.set_collision_size(pawn, standing);
-        let raised = self.store.vector(pawn, Prop::Location) + Vector::new(0.0, 0.0, adjust);
-        if self.blocked_at(pawn, raised) || !self.far_move_actor(pawn, raised, crate::Encroachment::Checked)? {
-            let crouched = self.crouch_size(pawn);
-            self.set_collision_size(pawn, crouched);
-            return Ok(());
-        }
+        let Some(adjust) = self.raise_to_standing(pawn, |vm| vm.crouch_size(pawn))? else { return Ok(()) };
         self.set_vector(pawn, Prop::PrePivot, Vector::ZERO);
         self.store.set(pawn, Prop::bIsCrouched, Value::Bool(false));
         self.event(pawn, crate::states::Event::EndCrouch, [Value::Float(adjust)])
     }
 
-    fn crouch_size(&self, pawn: ObjectId) -> (f32, f32) {
+    pub(crate) fn crouch_size(&self, pawn: ObjectId) -> (f32, f32) {
         (self.store.float_of(pawn, Prop::CrouchRadius), self.store.float_of(pawn, Prop::CrouchHeight))
     }
 
@@ -234,19 +226,26 @@ impl<L: LoaderRef> Vm<L> {
         Ok(Some(adjust))
     }
 
+    /// `fallback` is read after the failed move, as the move may run script.
+    fn raise_to_standing(&mut self, pawn: ObjectId, fallback: impl FnOnce(&Self) -> (f32, f32)) -> Result<Option<f32>, Error> {
+        let standing = self.default_collision_size(pawn);
+        let adjust = standing.1 - self.store.float_of(pawn, Prop::CollisionHeight);
+        self.set_collision_size(pawn, standing);
+        let raised = self.store.vector(pawn, Prop::Location) + Vector::new(0.0, 0.0, adjust);
+        if self.blocked_at(pawn, raised) || !self.far_move_actor(pawn, raised, crate::Encroachment::Checked)? {
+            let size = fallback(self);
+            self.set_collision_size(pawn, size);
+            return Ok(None);
+        }
+        Ok(Some(adjust))
+    }
+
     fn end_death_crawl(&mut self, pawn: ObjectId) -> Result<(), Error> {
         if self.store.flag_of(pawn, Prop::bIsCrouched) {
             return Ok(());
         }
         let crawl = self.store.collision_size(pawn);
-        let standing = self.default_collision_size(pawn);
-        let adjust = standing.1 - crawl.1;
-        self.set_collision_size(pawn, standing);
-        let raised = self.store.vector(pawn, Prop::Location) + Vector::new(0.0, 0.0, adjust);
-        if self.blocked_at(pawn, raised) || !self.far_move_actor(pawn, raised, crate::Encroachment::Checked)? {
-            self.set_collision_size(pawn, crawl);
-            return Ok(());
-        }
+        let Some(adjust) = self.raise_to_standing(pawn, |_| crawl)? else { return Ok(()) };
         self.store.set(pawn, Prop::bIsDeathCrawling, Value::Bool(false));
         self.set_vector(pawn, Prop::PrePivot, Vector::ZERO);
         self.event(pawn, crate::states::Event::EndDeathCrawl, [Value::Float(adjust)])
@@ -258,7 +257,7 @@ impl<L: LoaderRef> Vm<L> {
         (default(Prop::CollisionRadius), default(Prop::CollisionHeight))
     }
 
-    fn set_collision_size(&mut self, pawn: ObjectId, (radius, height): (f32, f32)) {
+    pub(crate) fn set_collision_size(&mut self, pawn: ObjectId, (radius, height): (f32, f32)) {
         self.store.set(pawn, Prop::CollisionRadius, Value::Float(radius));
         self.store.set(pawn, Prop::CollisionHeight, Value::Float(height));
     }

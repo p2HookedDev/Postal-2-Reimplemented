@@ -13,13 +13,13 @@ use bevy::render::renderer::RenderDevice;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::transform::components::Transform;
 use bevy::window::{PrimaryWindow, Window};
-use p2_bevy_assets::to_bevy;
+use p2_bevy_assets::{from_bevy, scene_to_unreal};
 use p2_host::settings::Settings;
 use p2_render::post::debug_view::DebugView;
 use p2_render::world::view::{SceneView, ShownScene};
 
 use super::stage_timing::settings_line;
-use super::{DiagnosticsLog, Overlay, file_path, state_kind};
+use super::{DiagnosticsLog, OverlayPanel, file_path, state_kind};
 use crate::map::Session;
 use crate::play::Play;
 
@@ -58,7 +58,7 @@ pub(super) struct ReportSources<'w, 's> {
 
 pub(super) fn advance_dump(
     mut dump: ResMut<Dump>,
-    mut overlay: ResMut<Overlay>,
+    mut overlay: ResMut<OverlayPanel>,
     mut view: Option<ResMut<DebugView>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     log: Res<DiagnosticsLog>,
@@ -167,10 +167,10 @@ impl ReportSources<'_, '_> {
         }
         let origin = self.shown.as_ref().map_or(Vec3::ZERO, |shown| shown.origin);
         let camera = self.cameras.iter().next();
-        let eye = camera.map(|(view, _)| Vec3::from(to_bevy(view.position - origin)));
+        let eye = camera.map(|(view, _)| Vec3::from_array(scene_to_unreal(view.position, origin).into()));
         match camera {
             Some((view, transform)) => {
-                let forward = Vec3::from(to_bevy(view.rotation * Vec3::NEG_Z));
+                let forward = Vec3::from(from_bevy(view.rotation * Vec3::NEG_Z));
                 writeln!(text, "camera bevy: position {}, rotation {}; transform translation {}, rotation {}", view.position, view.rotation, transform.translation, transform.rotation)?;
                 writeln!(text, "camera unreal: location {}, forward {forward}", eye.unwrap_or_default())?;
             }

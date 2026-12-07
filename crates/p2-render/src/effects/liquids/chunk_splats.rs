@@ -203,7 +203,7 @@ fn lay_chunk_splats(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::effects::wounds::{DRY_SHIFT, FADE_SHIFT};
+    use crate::effects::decal_tag::{DRY_SHIFT, FADE_SHIFT};
 
     const TAG: u32 = SPLAT_TAG | 2;
 

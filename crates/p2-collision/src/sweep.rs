@@ -2,7 +2,7 @@ use p2_assets::Terrain;
 
 use p2_math::Vector;
 
-use crate::{Hit, MeshCollision};
+use crate::{Hit, MeshCollision, extent_reach};
 
 const UNITS: [Vector; 3] = [Vector::new(1.0, 0.0, 0.0), Vector::new(0.0, 1.0, 0.0), Vector::new(0.0, 0.0, 1.0)];
 
@@ -29,7 +29,7 @@ fn box_triangle(start: Vector, delta: Vector, extent: Vector, tri: [[f32; 3]; 3]
             continue;
         }
         let projected = [a, b, c].map(|p| axis.dot(p - start));
-        let reach = extent.x * axis.x.abs() + extent.y * axis.y.abs() + extent.z * axis.z.abs();
+        let reach = extent_reach(axis, extent);
         let low = projected.iter().copied().fold(f32::INFINITY, f32::min) - reach;
         let high = projected.iter().copied().fold(f32::NEG_INFINITY, f32::max) + reach;
         let speed = axis.dot(delta);
@@ -56,7 +56,7 @@ pub fn box_overlaps_triangle(center: Vector, extent: Vector, tri: [[f32; 3]; 3])
     let tri = tri.map(Vector::from);
     triangle_axes(tri).into_iter().all(|axis| {
         let projected = tri.map(|p| axis.dot(p - center));
-        let reach = extent.x * axis.x.abs() + extent.y * axis.y.abs() + extent.z * axis.z.abs();
+        let reach = extent_reach(axis, extent);
         let low = projected.iter().copied().fold(f32::INFINITY, f32::min);
         let high = projected.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         low <= reach && high >= -reach

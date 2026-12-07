@@ -2,7 +2,7 @@ mod common;
 
 use common::load_fixture;
 use p2_math::{Rotator, Vector};
-use p2_test_package::token::{CONTEXT, INSTANCE_VARIABLE, INT_CONST, LET, LOCAL_VARIABLE, NOTHING, RETURN};
+use p2_test_package::token::Token;
 use p2_script::flags::CPF_PARM;
 use p2_test_package::{DefaultValue, PackageBuilder, PropertyType, Script};
 use p2_vm::Value;
@@ -121,11 +121,11 @@ fn tick_level_runs_tick_events_in_spawn_order_with_the_clamped_delta() {
     package.probe(ticker, PROBE_TICK);
     let tick = package.function(ticker, "Tick", 0);
     let delta = package.property(tick, "DeltaTime", PropertyType::Float, CPF_PARM);
-    let see_partner = Script::new().token(LET).token(INSTANCE_VARIABLE).object(seen).token(CONTEXT).token(INSTANCE_VARIABLE).object(partner);
-    let context_skip_and_size = see_partner.token(0).token(0).token(0);
-    let set_mark = context_skip_and_size.token(INSTANCE_VARIABLE).object(mark).token(LET).token(INSTANCE_VARIABLE).object(mark).token(INT_CONST).int(1);
-    let keep_delta = set_mark.token(LET).token(INSTANCE_VARIABLE).object(last_delta).token(LOCAL_VARIABLE).object(delta);
-    package.script(tick, keep_delta.token(RETURN).token(NOTHING));
+    let see_partner = Script::new().token(Token::Let).token(Token::InstanceVariable).object(seen).token(Token::Context).token(Token::InstanceVariable).object(partner);
+    let context_skip_and_size = see_partner.byte(0).byte(0).byte(0);
+    let set_mark = context_skip_and_size.token(Token::InstanceVariable).object(mark).token(Token::Let).token(Token::InstanceVariable).object(mark).token(Token::IntConst).int(1);
+    let keep_delta = set_mark.token(Token::Let).token(Token::InstanceVariable).object(last_delta).token(Token::LocalVariable).object(delta);
+    package.script(tick, keep_delta.token(Token::Return).token(Token::Nothing));
 
     let mut vm = load_fixture(&package, "actors-tick-level");
     let class = vm.find_class("Fixture", "Ticker").unwrap();

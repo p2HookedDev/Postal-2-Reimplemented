@@ -43,13 +43,13 @@ use crate::world::level_collision::{LevelCollision, StaticCollision};
 use crate::world::view::SeenWithin;
 use crate::world::scene::ZoneCulled;
 use crate::lighting::actor_light::{HardwareLighting, LightEnvironment, reaches_sky};
-use crate::world::blended::{OpaqueDecals, TerrainLayer};
+use crate::world::blended::OpaqueDecals;
 use crate::lighting::bsp_light::{gpu_light, place};
 use crate::world::lightmapped::BakedLight;
 use crate::world::mesh_light::DynamicLit;
 use crate::modern::linear_light;
 use crate::gpu::shaders::{add_shaders};
-use crate::world::terrain_material::TerrainLayers;
+use crate::world::terrain_material::{TerrainLayer, TerrainLayers};
 use crate::world::view::ShownScene;
 use atlas::{ATLAS_UNITS, BookRecords, LampBake, PlainTilesDrawn, UNMAPPED, bytes_of, draw_lamp_atlas, lamp_bake, new_atlas, world_masked, world_triangles};
 use cells::{BOOK_WIDTH, CellLamp, DECAL_BINS_FROM_END, PatchBox, RECORD_TEXELS, book_texels, lamp_cells};
@@ -102,7 +102,7 @@ fn lamp_record(light: &MeshLight, level_brightness: f32, origin: Vec3, tile: u32
     [[at.x, at.y, at.z, -light.world_radius()], look, [along.x, along.y, scale.copysign(along.z), -light.cone_sine() * scale], [0.0; 4], [0.0; 4], [0.0; 4], size]
 }
 
-fn scene_place(light: &MeshLight, origin: Vec3) -> (Vec3, Option<Vec3>) {
+pub(crate) fn scene_place(light: &MeshLight, origin: Vec3) -> (Vec3, Option<Vec3>) {
     let spot = matches!(light.effect, LightEffect::StaticSpot | LightEffect::Spotlight).then(|| Vec3::from(p2_bevy_assets::to_bevy(light.rotation.vector())).normalize_or_zero());
     (Vec3::from(p2_bevy_assets::to_bevy(light.location)) + origin, spot)
 }
@@ -158,6 +158,15 @@ pub(crate) struct Placed {
     reach: [f32; 6],
 }
 
+fn lamp_radial(x: f32) -> f32 {
+    1.0 - x * x * (3.0 - 2.0 * x)
+}
+
+fn spot_cone(share: f32) -> f32 {
+    let share = share.clamp(0.0, 1.0);
+    share * share
+}
+
 pub(crate) fn lamp_falloff(lamp_at: Vec3, range: f32, spot: Option<(Vec3, f32)>, point: Vec3) -> f32 {
     let to_point = point - lamp_at;
     let squared = to_point.length_squared();
@@ -165,11 +174,8 @@ pub(crate) fn lamp_falloff(lamp_at: Vec3, range: f32, spot: Option<(Vec3, f32)>,
         return 0.0;
     }
     let x = squared.sqrt() / range;
-    let cone = spot.map_or(1.0, |(along, cos)| {
-        let share = ((along.dot(to_point.normalize_or_zero()) - cos) / (1.0 - cos).max(1e-4)).clamp(0.0, 1.0);
-        share * share
-    });
-    (1.0 - x * x * (3.0 - 2.0 * x)) * cone
+    let cone = spot.map_or(1.0, |(along, cos)| spot_cone((along.dot(to_point.normalize_or_zero()) - cos) / (1.0 - cos).max(1e-4)));
+    lamp_radial(x) * cone
 }
 
 pub(crate) fn lamp_sum<'a>(lamps: impl IntoIterator<Item = (Vec3, &'a Placed)>, point: Vec3, reaches: impl Fn(Vec3) -> bool) -> Vec3 {
@@ -252,15 +258,15 @@ fn lamp_job(environment: &LightEnvironment, collision: &StaticCollision, triangl
         let boxes: Vec<PatchBox> = patches.iter().map(|&(surface, corner)| patch_box(&surfaces[surface as usize], corner)).collect();
         lamp_cells(bake.as_ref().map_or(&[], |bake| &bake.vertices), &cell_lamps, &boxes, if side > 0 { SHADOWED_CELL } else { UNSHADOWED_CELL })
     };
-    let groups: Vec<u32> = (0..patches.len()).map(|patch| cells.patch_of(patch).len().div_ceil(4) as u32).collect();
+    let groups: Vec<u32> = (0..patches.len()).map(|patch| cells.patch_lamps.of(patch).len().div_ceil(4) as u32).collect();
     let packed = pack_blocks(&groups);
-    let lit = cells.starts.windows(2).filter(|pair| pair[1] > pair[0]).count().max(1);
+    let lit = cells.lamps.starts.windows(2).filter(|pair| pair[1] > pair[0]).count().max(1);
     let atlas_height = bake.as_ref().map_or(0, |bake| bake.atlas_height(side));
     let listed = format!(
         "cells of {} units, {:.1} lamps a lit cell, {} of the {} lamp and cell pairs in reach kept; {} patches, {} visibility blocks, {}; shadow atlas {:.1} MB",
         cells.cell,
-        cells.lamps.len() as f32 / lit as f32,
-        cells.lamps.len(),
+        cells.lamps.items.len() as f32 / lit as f32,
+        cells.lamps.items.len(),
         cells.in_reach,
         patches.len(),
         groups.iter().sum::<u32>(),
@@ -445,10 +451,10 @@ fn follow_lamps(
         let cancel = Arc::new(AtomicBool::new(false));
         let solid = {
             let (collision, cancel) = (collision.clone(), cancel.clone());
-            move |at: Vec3| cancel.load(Ordering::Relaxed) || p2_collision::point_solid(&collision.model, p2_bevy_assets::to_bevy(at).into())
+            move |at: Vec3| cancel.load(Ordering::Relaxed) || p2_collision::point_solid(&collision.model, p2_bevy_assets::from_bevy(at).into())
         };
         let (keyed, stopped) = (collision.clone(), cancel.clone());
-        let open = move |from: Vec3, way: Vec3| reaches_sky(&collision, p2_bevy_assets::to_bevy(from).into(), p2_bevy_assets::to_bevy(way).into());
+        let open = move |from: Vec3, way: Vec3| reaches_sky(&collision, p2_bevy_assets::from_bevy(from).into(), p2_bevy_assets::from_bevy(way).into());
         let traced = move || {
             let place = bake_cache::folder().zip(bake_cache::exe_stamp()).map(|(folder, stamp)| (folder, bake_cache::sky_key(&keyed, &surfaces, &patches, stamp)));
             if let Some(cached) = place.as_ref().and_then(|(folder, key)| bake_cache::load::<SkyBake>(folder, *key)) {
@@ -490,6 +496,28 @@ fn follow_lamps(
 
 pub(crate) fn material_added<A: Asset>(events: Option<&Messages<AssetEvent<A>>>, cursor: &mut MessageCursor<AssetEvent<A>>) -> bool {
     events.is_some_and(|events| cursor.read(events).fold(false, |added, event| added | matches!(event, AssetEvent::Added { .. })))
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct AddedMaterials<'w, 's, A: Asset> {
+    events: Option<Res<'w, Messages<AssetEvent<A>>>>,
+    cursor: Local<'s, MessageCursor<AssetEvent<A>>>,
+    known: Local<'s, usize>,
+}
+
+impl<A: Asset> AddedMaterials<'_, '_, A> {
+    pub(crate) fn refresh(&mut self, changed: bool, materials: &mut ResMut<Assets<A>>, stale: impl Fn(&A) -> bool, rewrite: impl Fn(&mut A)) {
+        if !changed && materials.len() == *self.known && !material_added(self.events.as_deref(), &mut self.cursor) {
+            return;
+        }
+        *self.known = materials.len();
+        let ids: Vec<_> = materials.iter().filter(|&(_, material)| stale(material)).map(|(id, _)| id).collect();
+        for id in ids {
+            if let Some(mut material) = materials.get_mut(id) {
+                rewrite(&mut *material);
+            }
+        }
+    }
 }
 
 /// Our shaders replace Bevy's lighting, the only reader of these slots, so the atlas needs no new binding.
@@ -571,24 +599,13 @@ impl MaterialAtlas for LampSky {
 fn follow_atlas_binding<A: MaterialAtlas, E: MaterialExtension>(
     atlas: Res<A>,
     materials: Option<ResMut<Assets<ExtendedMaterial<StandardMaterial, E>>>>,
-    events: Option<Res<Messages<AssetEvent<ExtendedMaterial<StandardMaterial, E>>>>>,
-    mut cursor: Local<MessageCursor<AssetEvent<ExtendedMaterial<StandardMaterial, E>>>>,
-    mut known: Local<usize>,
+    mut added: AddedMaterials<ExtendedMaterial<StandardMaterial, E>>,
     mut bound: Local<Option<Handle<Image>>>,
 ) {
     let moved = atlas.is_changed() && atlas.wanted() != *bound;
     let Some(mut materials) = materials else { return };
-    if !moved && materials.len() == *known && !material_added(events.as_deref(), &mut cursor) {
-        return;
-    }
-    *known = materials.len();
     let wanted = atlas.wanted();
-    let stale: Vec<_> = materials.iter().filter(|(_, material)| A::SLOT.of(&material.base) != wanted.as_ref()).map(|(id, _)| id).collect();
-    for id in stale {
-        if let Some(mut material) = materials.get_mut(id) {
-            A::SLOT.of_mut(&mut material.base).clone_from(&wanted);
-        }
-    }
+    added.refresh(moved, &mut materials, |material| A::SLOT.of(&material.base) != wanted.as_ref(), |material| A::SLOT.of_mut(&mut material.base).clone_from(&wanted));
     *bound = wanted;
 }
 
@@ -660,7 +677,7 @@ fn pick_faces(
                 });
             *portals = (key, middles.collect());
         }
-        let own = p2_collision::point_zone(model, p2_bevy_assets::to_bevy(eye.at - scene.origin).into());
+        let own = p2_collision::point_zone(model, p2_bevy_assets::scene_to_unreal(eye.at, scene.origin));
         if own != 0 {
             doors.extend(portals.1.iter().filter_map(|&([a, b], middle)| {
                 let other = if a == own { b } else if b == own { a } else { return None };
@@ -743,6 +760,18 @@ mod tests {
         assert_eq!(lamp_sum(lamps.iter().copied(), Vec3::new(0.0, 0.0, 300.0), open), Vec3::ZERO);
         let walled = lamp_sum(lamps.iter().copied(), Vec3::new(0.0, 50.0, 0.0), |at: Vec3| at != Vec3::ZERO);
         assert!((walled - Vec3::new(0.0, 0.5, 0.0)).length() < 1e-6, "{walled}");
+    }
+
+    #[test]
+    fn a_lamp_falls_off_as_half_the_retail_point_light_curve() {
+        let light = MeshLight { radius: 7.0, ..MeshLight::default() };
+        let range = light.world_radius();
+        for step in 1..10 {
+            let distance = range * step as f32 / 10.0;
+            let retail = light.sample_intensity(p2_math::Vector::new(distance, 0.0, 0.0), p2_math::Vector::new(-1.0, 0.0, 0.0));
+            let lamp = lamp_falloff(Vec3::ZERO, range, None, Vec3::new(distance, 0.0, 0.0));
+            assert!((2.0 * lamp - retail).abs() < 1e-5, "{distance}: {lamp} {retail}");
+        }
     }
 
     #[test]

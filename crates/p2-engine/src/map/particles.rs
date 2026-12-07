@@ -150,7 +150,7 @@ impl Session {
                         Some(_) => {}
                         None => {
                             if !t.spawned.spawn_builds.iter().any(|build| build.key == key) {
-                                let build = ModelBuild::start_static(game, t.assets, key.clone(), path);
+                                let build = ModelBuild::start(game, t.assets, &self.vm_animations, &self.animations, key.clone());
                                 t.spawned.spawn_builds.push(build);
                             }
                             pending_model = Some(key);
@@ -275,7 +275,7 @@ impl Particles {
     }
 }
 
-fn emitter_turn(place: Option<(Vector, p2_math::Rotator)>, actor: &crate::play::ActorFrame, step: f32, shown: f32) -> Turn {
+fn emitter_turn(place: Option<(Vector, p2_math::Rotator)>, actor: &crate::play::ActorSnapshot, step: f32, shown: f32) -> Turn {
     let (location, rotation) = place.unwrap_or_default();
     Turn {
         owner: Owner { location, rotation, velocity: actor.velocity },

@@ -32,7 +32,6 @@ impl PosedMesh {
 pub(crate) struct PosedAnimation {
     animation: Arc<MeshAnimation>,
     bones: Vec<String>,
-    sequences: Vec<String>,
 }
 
 #[derive(Default)]
@@ -42,7 +41,6 @@ pub(crate) struct BoneData {
     pub(crate) parsed: MeshAnimations,
     poses: ObjectTable<Box<(PoseKey, Arc<[Frame]>)>>,
     bone_maps: FxHashMap<(ObjectId, ObjectId), Arc<[Option<usize>]>>,
-    sequences: FxHashMap<(ObjectId, NameId), Option<usize>>,
     mesh_bones: FxHashMap<(ObjectId, NameId), Option<usize>>,
     ref_bones: FxHashMap<(ObjectId, NameId), Option<usize>>,
     spheres: FxHashMap<(ObjectId, &'static str), [f32; 4]>,
@@ -52,6 +50,7 @@ const POSE_CACHE_LIMIT: usize = 256;
 pub(crate) const MESH_ANIMATION: &str = "MeshAnimation";
 pub(crate) const SKELETAL_MESH: &str = "SkeletalMesh";
 pub(crate) const STATIC_MESH: &str = "StaticMesh";
+pub(crate) const MODEL: &str = "Model";
 
 /// Floats compare by bits, so `-0.0` and `0.0` differ and a NaN matches itself.
 #[derive(Debug, PartialEq, Eq)]
@@ -172,13 +171,6 @@ impl BoneData {
         *self.mesh_bones.entry((mesh_object, bone)).or_insert_with(|| {
             let name = store.name(bone).to_ascii_lowercase();
             mesh.names.iter().position(|n| *n == name)
-        })
-    }
-
-    fn sequence_index(&mut self, store: &ObjectStore, animation_object: ObjectId, animation: &PosedAnimation, sequence: NameId) -> Option<usize> {
-        *self.sequences.entry((animation_object, sequence)).or_insert_with(|| {
-            let name = store.name(sequence).to_ascii_lowercase();
-            animation.sequences.iter().position(|s| *s == name)
         })
     }
 
@@ -312,7 +304,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             let Some(animation_object) = animation else { continue };
             let Some(animation) = self.posed_animation(animation_object) else { continue };
-            let Some(sequence) = self.media.bone_data.sequence_index(&self.store, animation_object, &animation, state.sequence) else { continue };
+            let Some(sequence) = self.sequence_index(animation_object, state.sequence) else { continue };
             let frames = animation.animation.sequences[sequence].num_frames.max(1) as f32;
             let pose = animation.animation.pose_at(sequence, state.frame.max(0.0) * frames);
             let tracks = self.media.bone_data.bone_map(mesh_object, mesh, animation_object, &animation);
@@ -435,8 +427,7 @@ impl<L: LoaderRef> Vm<L> {
             let parsed = self.mesh_animation_at(id, export)?;
             let pkg = &loader.package(id).package;
             let bones = parsed.bones.iter().map(|b| pkg.name(b.name).to_ascii_lowercase()).collect();
-            let sequences = parsed.sequences.iter().map(|s| pkg.name(s.name).to_ascii_lowercase()).collect();
-            Some(Arc::new(PosedAnimation { animation: parsed, bones, sequences }))
+            Some(Arc::new(PosedAnimation { animation: parsed, bones }))
         });
         self.media.bone_data.animations.insert(animation, read.clone());
         read

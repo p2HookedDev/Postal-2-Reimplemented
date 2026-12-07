@@ -1,29 +1,29 @@
 use super::*;
-
-pub(super) const PROJECTOR_TAG: u32 = 1 << 31;
-
-pub(super) const ALPHA_TEST_TAG: u32 = 1 << 21;
-pub(super) const TAGGED_TAG: u32 = 1 << 30;
-
-const FB_MODULATE: u8 = 1;
-const FB_ALPHA_BLEND: u8 = 2;
-const FB_TRANSLUCENT: u8 = 4;
+use p2_render::effects::decal_tag::{ALPHA_REF_SHIFT, ALPHA_TEST, MATERIAL_BLENDING_SHIFT, PROJECTOR, TAGGED, TARGETS_SHIFT};
 
 pub(crate) fn projector_tag(projector: &ProjectorActor, final_blend: Option<FinalBlend>) -> u32 {
     let (blending, alpha_ref) = match final_blend {
-        Some(inner) if projector.material_blending == ProjectorBlending::None => (inner.blending.byte(), inner.alpha_ref),
-        _ => (match projector.blending { ProjectorBlending::AlphaBlend => FB_ALPHA_BLEND, ProjectorBlending::Add => FB_TRANSLUCENT, _ => FB_MODULATE }, None),
+        Some(inner) if projector.material_blending == ProjectorBlending::None => (inner.blending, inner.alpha_ref),
+        _ => {
+            let blending = match projector.blending {
+                ProjectorBlending::AlphaBlend => FrameBufferBlending::AlphaBlend,
+                ProjectorBlending::Add => FrameBufferBlending::Translucent,
+                _ => FrameBufferBlending::Modulate,
+            };
+            (blending, None)
+        }
     };
-    let tagged = if projector.tagged { TAGGED_TAG } else { 0 };
-    PROJECTOR_TAG | tagged | blend_bits(blending, alpha_ref) | u32::from(projector.targets.0) << 16 | u32::from(projector.material_blending as u8) << 8
+    let blending = blending.byte();
+    let tagged = if projector.tagged { TAGGED } else { 0 };
+    PROJECTOR | tagged | blend_bits(blending, alpha_ref) | u32::from(projector.targets.0) << TARGETS_SHIFT | u32::from(projector.material_blending as u8) << MATERIAL_BLENDING_SHIFT
 }
 
 fn blend_bits(blending: u8, alpha_ref: Option<u8>) -> u32 {
-    alpha_ref.map_or(0, |alpha_ref| ALPHA_TEST_TAG | u32::from(alpha_ref) << 22) | u32::from(blending)
+    alpha_ref.map_or(0, |alpha_ref| ALPHA_TEST | u32::from(alpha_ref) << ALPHA_REF_SHIFT) | u32::from(blending)
 }
 
 pub(crate) fn plain_projector_blend(final_blend: Option<FinalBlend>) -> u32 {
-    final_blend.map_or(u32::from(FB_MODULATE), |inner| blend_bits(inner.blending.byte(), inner.alpha_ref))
+    final_blend.map_or(u32::from(FrameBufferBlending::Modulate.byte()), |inner| blend_bits(inner.blending.byte(), inner.alpha_ref))
 }
 
 pub(crate) fn projector_transform(projector: &ProjectorActor, texels: Vec2) -> Transform {
@@ -33,7 +33,7 @@ pub(crate) fn projector_transform(projector: &ProjectorActor, texels: Vec2) -> T
         texels: texels.to_array(),
         draw_scale: projector.draw_scale,
         fov: projector.fov,
-        max_trace_distance: projector.max_trace as i32,
+        max_trace_distance: projector.max_trace,
         rotating: false,
     });
     let [x, y, z] = projector.rotation.axes();
@@ -51,6 +51,5 @@ pub fn projector_box(location: Vector, rotation: Rotator, side: f32, trace: f32)
     let depth = trace + DECAL_BACK_REACH;
     let center = Vec3::from_array(location.into()) + x * (trace - DECAL_BACK_REACH) / 2.0;
     let matrix = Mat4::from_cols((y * side).extend(0.0), (z * side).extend(0.0), (-x * depth).extend(0.0), center.extend(1.0));
-    let swap = Mat4::from_cols(Vec4::X, Vec4::Z, Vec4::Y, Vec4::W);
-    Transform::from_matrix(swap * matrix)
+    Transform::from_matrix(p2_bevy_assets::AXIS_SWAP * matrix)
 }

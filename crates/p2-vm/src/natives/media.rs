@@ -1,6 +1,6 @@
 use crate::native_id::Native;
 use crate::{Error, HostCommand, LoaderRef, MusicCommand, ObjectId, PlayedSound, Prop, ProjectorEvent, Value, Vm};
-use super::{AUDIO_DEFAULT_RADIUS, bool_arg, float_arg, given, int_arg, object_arg, optional_float, str_arg, text_arg, vec3};
+use super::{AUDIO_DEFAULT_RADIUS, bool_arg, float_arg, given, int_arg, object_arg, optional_bool, optional_float, str_arg, text_arg, vec3};
 
 pub(super) fn sound_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
     let value = match native {
@@ -27,7 +27,7 @@ pub(super) fn sound_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: O
             let duration = object_arg(args, 0).and_then(|sound| vm.sound_duration(sound)).unwrap_or(0.0);
             Value::Float(duration)
         }
-        _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+        _ => return Err(Error::unknown_native(native)),
     };
     Ok(Some(value))
 }
@@ -63,7 +63,7 @@ pub(super) fn presentation_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, 
             return Ok(None);
         }
         Native::GetTotalSceneTime => Value::Float(this.map_or(0.0, |this| vm.total_scene_time(this))),
-        _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+        _ => return Err(Error::unknown_native(native)),
     };
     Ok(Some(value))
 }
@@ -75,14 +75,11 @@ fn play_sound<L: LoaderRef>(vm: &mut Vm<L>, this: Option<ObjectId>, args: &[Valu
         0.0 => AUDIO_DEFAULT_RADIUS,
         radius => radius,
     };
-    let dilation = match vm.level().and_then(|level| vm.store.get(level, Prop::TimeDilation)) {
-        Some(Value::Float(dilation)) => dilation,
-        _ => 1.0,
-    };
+    let dilation = vm.level().map_or(1.0, |level| vm.store.float_or(level, Prop::TimeDilation, 1.0));
     let pitch = optional_float(args, 5, 1.0) * dilation;
     let slot = if given(args, 1) { int_arg(args, 1) as u8 } else { 1 };
-    let attenuate = !given(args, 6) || bool_arg(args, 6);
-    let played = PlayedSound { actor: this, sound: vm.store.object(sound).path.clone(), slot, volume, radius, pitch, attenuate, no_override: given(args, 3) && bool_arg(args, 3), allow_pause: !given(args, 7) || bool_arg(args, 7), occlusion: crate::ESoundOcclusion::of(vm, this), flashbang: None, location: None, max_priority: false };
+    let attenuate = optional_bool(args, 6).unwrap_or(true);
+    let played = PlayedSound { actor: this, sound: vm.store.object(sound).path.clone(), slot, volume, radius, pitch, attenuate, no_override: optional_bool(args, 3).unwrap_or(false), allow_pause: optional_bool(args, 7).unwrap_or(true), occlusion: crate::ESoundOcclusion::of(vm, this), flashbang: None, location: None, max_priority: false };
     vm.subtitle_insert_sound(played.actor, &played.sound);
     vm.host.commands.push(HostCommand::Sound(played));
 }
@@ -107,11 +104,11 @@ fn client_hear_sound<L: LoaderRef>(vm: &mut Vm<L>, this: Option<ObjectId>, args:
         pitch: parameters[2],
         attenuate: !unpositioned,
         no_override,
-        allow_pause: !given(args, 6) || bool_arg(args, 6),
+        allow_pause: optional_bool(args, 6).unwrap_or(true),
         occlusion: crate::ESoundOcclusion::of(vm, actor),
         flashbang: None,
         location: Some(vec3(args.get(3))),
-        max_priority: given(args, 7) && bool_arg(args, 7),
+        max_priority: optional_bool(args, 7).unwrap_or(false),
     };
     vm.host.commands.push(HostCommand::Sound(played));
 }
@@ -137,9 +134,9 @@ fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectI
         actor: this.filter(|_| attenuate),
         fade_in: float_arg(args, 1),
         volume,
-        radius: if attenuate && radius <= 0.0 { 80.0 } else { radius },
+        radius: if attenuate && radius <= 0.0 { AUDIO_DEFAULT_RADIUS } else { radius },
         pitch: if attenuate && given(args, 4) { float_arg(args, 4) } else { 1.0 },
-        legacy: !given(args, 7) || bool_arg(args, 7),
+        legacy: optional_bool(args, 7).unwrap_or(true),
     };
     vm.host.commands.push(HostCommand::Music(play));
     Value::Int(vm.host.music_handle)

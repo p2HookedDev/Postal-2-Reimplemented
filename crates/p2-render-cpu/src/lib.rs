@@ -13,5 +13,5 @@ pub use lighting::{LightEffect, LightType, MAX_HARDWARE_LIGHTS,
     VertexLight, needs_relight, static_mesh_light, static_mesh_lighting,
 };
 pub use flipbook::FlipbookClock;
-pub use procedural::WetSim;
+pub use procedural::{WetClock, WetSim};
 pub use zones::{AntiportalActor, Plane, VisibleZones, ZonePortals};

@@ -24,12 +24,12 @@ use bevy::render::view::{DebandDither, Msaa, Tonemapping};
 use p2_host::settings::{MODERN_GRAPHICS, Settings};
 use p2_render::world::view::{CASTER_LAYER, SUN_VIEW_LAYER};
 use p2_render::lighting::actor_light::{ActorLightPlugin, ActorLitMaterial, HardwareLightUniform, HardwareLighting, SkinnedLighting};
-use p2_render::world::blended::{BlendedMaterial, BlendedPlugin, OpaqueDecals, TerrainLayer, TerrainLayerMaterial};
+use p2_render::world::blended::{BlendedMaterial, BlendedPlugin, OpaqueDecals};
 use p2_render::lighting::bsp_light::DynamicLight;
 use p2_render::world::lightmapped::{BakedLight, LightmappedMaterial, LightmappedPlugin};
 use p2_render::world::mesh_light::{DynamicLit, MeshLightPlugin, MeshLitMaterial};
 use p2_render::effects::particle_material::{ParticleMaterial, ParticlePlugin};
-use p2_render::world::terrain_material::{MAX_LAYERS, TerrainLayers, TerrainMaterial, TerrainParams};
+use p2_render::world::terrain_material::{MAX_LAYERS, TerrainLayer, TerrainLayerMaterial, TerrainLayers, TerrainMaterial, TerrainParams};
 
 const SIZE: u32 = 64;
 const CLEAR: [u8; 3] = [43, 44, 47];

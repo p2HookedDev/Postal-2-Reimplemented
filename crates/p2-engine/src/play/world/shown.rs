@@ -31,7 +31,7 @@ impl Shown {
         self.glide = self.clock.frame(real_delta);
     }
 
-    pub(super) fn tick(&mut self, old: &VmFrame, new: &VmFrame, actors: &FxHashMap<ObjectId, ActorFrame>, landed: &mut FxHashSet<ObjectId>) {
+    pub(super) fn tick(&mut self, old: &VmFrame, new: &VmFrame, actors: &FxHashMap<ObjectId, ActorSnapshot>, landed: &mut FxHashSet<ObjectId>) {
         let glide = self.glide;
         self.places.tick(glide, actors, landed);
         let shown = old.view.map(|view| (self.view((view.location, view.rotation)), (view.location, view.rotation)));
@@ -66,7 +66,7 @@ impl Shown {
         self.view_from.map_or(to, |[from, mid]| self.glide.pick(from, mid, to, glided))
     }
 
-    pub(super) fn actor_place(&self, actor: ObjectId, now: &ActorFrame) -> Option<(Vector, Rotator)> {
+    pub(super) fn actor_place(&self, actor: ObjectId, now: &ActorSnapshot) -> Option<(Vector, Rotator)> {
         self.places.shown(actor, now, self.glide)
     }
 
@@ -89,7 +89,7 @@ mod tests {
         let view = |x: f32| p2_vm::PlayerView { actor: None, location: [x, 0.0, 0.0].into(), rotation: [0; 3].into(), behind: false, interpolating: false, bob_time: 0.0 };
         let (old, new) = (VmFrame { view: Some(view(0.0)), ..VmFrame::default() }, VmFrame { view: Some(view(10.0)), ..VmFrame::default() });
         let mover = ObjectId::from_index(1);
-        let (before, now) = (ActorFrame::kept_at([0.0; 3], None), ActorFrame::kept_at([10.0, 0.0, 0.0], None));
+        let (before, now) = (ActorSnapshot::kept_at([0.0; 3], None), ActorSnapshot::kept_at([10.0, 0.0, 0.0], None));
         let mut shown = Shown::default();
         shown.tick(&old, &new, &FxHashMap::default(), &mut FxHashSet::default());
         shown.places.changed(mover, Some(&before), &now);

@@ -1,12 +1,12 @@
 use p2_assets::Blending;
 use bevy::app::{App, Plugin, PostUpdate};
-use bevy::asset::{Asset, AssetApp, AssetEvent, AssetEventSystems, AssetId, Assets, Handle, RenderAssetUsages, uuid_handle};
+use bevy::asset::{Asset, AssetApp, AssetEventSystems, AssetId, Assets, Handle, RenderAssetUsages, uuid_handle};
 use bevy::ecs::change_detection::DetectChanges;
-use bevy::ecs::message::{MessageCursor, Messages};
-use bevy::ecs::prelude::{Local, Res, ResMut};
+use bevy::ecs::prelude::{Res, ResMut, Resource};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::image::Image;
 use bevy::material::AlphaMode;
+use bevy::math::Vec4;
 use bevy::mesh::{Mesh, MeshVertexBufferLayoutRef};
 use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin};
 use bevy::reflect::TypePath;
@@ -17,13 +17,18 @@ use bevy::render::render_resource::{
 };
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderRef};
-use p2_particles::{DirectionUsage, DrawStyle};
+use p2_particles::{DirectionUsage, DrawStyle, EmitterProperties};
 use p2_vm::ERenderStyle;
+use rustc_hash::FxHashMap;
 
 use p2_host::settings::{ModernLevel, Settings};
-use crate::gpu::shaders::{add_libraries, add_shaders};
-use crate::lighting::lamps::material_added;
+use crate::effects::particle_draw::ParticleDrawSystems;
+use crate::effects::particle_frame::DrawnParticles;
+use crate::gpu::shaders::{add_libraries, add_shaders, stage_defs};
+use crate::lighting::lamps::AddedMaterials;
 use crate::shadows::sun_levels::SunLevelAtlas;
+use crate::world::scene::SectionView;
+use crate::world::view::{AnimatedMaterials, SectionMaterial, cull_for};
 
 const FILE: &str = "particle.wesl";
 const PARTICLE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
@@ -42,6 +47,7 @@ pub struct ParticlePlugin;
 
 impl Plugin for ParticlePlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<ParticleMaterials>().add_systems(PostUpdate, forget_particle_materials.before(ParticleDrawSystems));
         if app.get_sub_app(RenderApp).is_none() {
             app.init_asset::<ParticleMaterial>();
             return;
@@ -57,24 +63,9 @@ impl Plugin for ParticlePlugin {
     }
 }
 
-fn follow_sun_levels(
-    atlas: Option<Res<SunLevelAtlas>>,
-    events: Option<Res<Messages<AssetEvent<ParticleMaterial>>>>,
-    mut cursor: Local<MessageCursor<AssetEvent<ParticleMaterial>>>,
-    mut known: Local<usize>,
-    mut materials: ResMut<Assets<ParticleMaterial>>,
-) {
+fn follow_sun_levels(atlas: Option<Res<SunLevelAtlas>>, mut added: AddedMaterials<ParticleMaterial>, mut materials: ResMut<Assets<ParticleMaterial>>) {
     let Some(atlas) = atlas else { return };
-    if !atlas.is_changed() && materials.len() == *known && !material_added(events.as_deref(), &mut cursor) {
-        return;
-    }
-    *known = materials.len();
-    let stale: Vec<_> = materials.iter().filter(|(_, material)| material.sun_levels != atlas.image).map(|(id, _)| id).collect();
-    for id in stale {
-        if let Some(mut material) = materials.get_mut(id) {
-            material.sun_levels.clone_from(&atlas.image);
-        }
-    }
+    added.refresh(atlas.is_changed(), &mut materials, |material| material.sun_levels != atlas.image, |material| material.sun_levels.clone_from(&atlas.image));
 }
 
 const SOFT_UNITS_PER_LEVEL: f32 = 6.0;
@@ -121,33 +112,14 @@ pub(crate) fn sprite_light(style: DrawStyle, texture: &str, usage: DirectionUsag
     }
 }
 
-fn follow_modern_levels(
-    settings: Res<Settings>,
-    events: Option<Res<Messages<AssetEvent<ParticleMaterial>>>>,
-    mut cursor: Local<MessageCursor<AssetEvent<ParticleMaterial>>>,
-    mut known: Local<usize>,
-    mut materials: ResMut<Assets<ParticleMaterial>>,
-) {
-    let added: Vec<AssetId<ParticleMaterial>> = events.as_deref().map_or_else(Vec::new, |events| {
-        cursor.read(events).filter_map(|event| match *event { AssetEvent::Added { id } => Some(id), _ => None }).collect()
-    });
+fn follow_modern_levels(settings: Res<Settings>, mut added: AddedMaterials<ParticleMaterial>, mut materials: ResMut<Assets<ParticleMaterial>>) {
     let (soft_level, light_level) = (settings.modern_level(ModernLevel::SoftParticles), settings.modern_level(ModernLevel::ParticleLight));
     let wanted = |material: &ParticleMaterial| modern_params(soft_level, light_level, material);
     let stale = |material: &ParticleMaterial| {
         let (soft, lit) = wanted(material);
         (soft.to_bits(), lit) != (material.params.soft.to_bits(), material.params.lit)
     };
-    let ids: Vec<_> = if settings.is_changed() || materials.len() != *known {
-        *known = materials.len();
-        materials.iter().filter(|(_, material)| stale(material)).map(|(id, _)| id).collect()
-    } else {
-        added.into_iter().filter(|&id| materials.get(id).is_some_and(stale)).collect()
-    };
-    for id in ids {
-        if let Some(mut material) = materials.get_mut(id) {
-            (material.params.soft, material.params.lit) = wanted(&material);
-        }
-    }
+    added.refresh(settings.is_changed(), &mut materials, stale, |material| (material.params.soft, material.params.lit) = wanted(&*material));
 }
 
 #[derive(ShaderType, Debug, Clone, Copy, PartialEq)]
@@ -159,6 +131,15 @@ pub struct ParticleParams {
     pub fogged: u32,
     pub soft: f32,
     pub lit: u32,
+    pub uv: [Vec4; 2],
+}
+
+const UV_IDENTITY: [Vec4; 2] = [Vec4::X, Vec4::Y];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ParticleShape {
+    Sprites,
+    MeshSection { two_sided: bool },
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
@@ -179,16 +160,19 @@ pub struct ParticleMaterial {
     pub soft_edge: bool,
     pub light: SpriteLight,
     pub sky: bool,
+    pub shape: ParticleShape,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SharedParticleKey {
     texture: AssetId<Image>,
+    sprites: AssetId<ShaderBuffer>,
     params: [u32; 5],
     no_depth: bool,
     soft_edge: bool,
     light: SpriteLight,
     sky: bool,
+    shape: ParticleShape,
 }
 
 impl ParticleMaterial {
@@ -196,15 +180,17 @@ impl ParticleMaterial {
         let ParticleParams { style, alpha_ref, alpha_test, blend_frames, fogged, .. } = self.params;
         SharedParticleKey {
             texture: self.texture.id(),
+            sprites: self.sprites.id(),
             params: [style, alpha_ref.to_bits(), alpha_test, blend_frames, fogged],
             no_depth: self.no_depth,
             soft_edge: self.soft_edge,
             light: self.light,
             sky: self.sky,
+            shape: self.shape,
         }
     }
 
-    pub fn new(texture: Handle<Image>, props: &p2_particles::EmitterProperties) -> Self {
+    pub fn new(texture: Handle<Image>, props: &EmitterProperties) -> Self {
         let blend = props.blend_between_subdivisions && !props.use_random_subdivision;
         let params = ParticleParams {
             style: props.draw_style as u32,
@@ -214,9 +200,10 @@ impl ParticleMaterial {
             fogged: u32::from(!props.disable_fogging),
             soft: 0.0,
             lit: 0,
+            uv: UV_IDENTITY,
         };
         let soft_edge = props.use_direction_as == DirectionUsage::None && props.draw_style != DrawStyle::Regular;
-        Self { texture, params, sprites: PARTICLE_SPRITES, sun_levels: None, style: props.draw_style, no_depth: false, soft_edge, light: sprite_light(props.draw_style, "", props.use_direction_as), sky: false }
+        Self { texture, params, sprites: PARTICLE_SPRITES, sun_levels: None, style: props.draw_style, no_depth: false, soft_edge, light: sprite_light(props.draw_style, "", props.use_direction_as), sky: false, shape: ParticleShape::Sprites }
     }
 
     pub(crate) fn sprite(texture: Handle<Image>, blend: SpriteBlend) -> Self {
@@ -227,8 +214,8 @@ impl ParticleMaterial {
             SpriteBlend::Translucent => (DrawStyle::Translucent, 0.0, 0),
             SpriteBlend::Modulated => (DrawStyle::Modulated, 0.0, 0),
         };
-        let params = ParticleParams { style: style as u32, alpha_ref, alpha_test, blend_frames: 0, fogged: 1, soft: 0.0, lit: 0 };
-        Self { texture, params, sprites: PARTICLE_SPRITES, sun_levels: None, style, no_depth: false, soft_edge: false, light: SpriteLight::SelfLit, sky: false }
+        let params = ParticleParams { style: style as u32, alpha_ref, alpha_test, blend_frames: 0, fogged: 1, soft: 0.0, lit: 0, uv: UV_IDENTITY };
+        Self { texture, params, sprites: PARTICLE_SPRITES, sun_levels: None, style, no_depth: false, soft_edge: false, light: SpriteLight::SelfLit, sky: false, shape: ParticleShape::Sprites }
     }
 
     pub fn corona(texture: Handle<Image>) -> Self {
@@ -237,6 +224,44 @@ impl ParticleMaterial {
         material.no_depth = true;
         material.sprites = CORONA_COLORS;
         material
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct ParticleMaterials {
+    level: u32,
+    shared: FxHashMap<SharedParticleKey, Handle<ParticleMaterial>>,
+    sections: FxHashMap<(String, SharedParticleKey), Handle<ParticleMaterial>>,
+}
+
+impl ParticleMaterials {
+    pub(crate) fn get_or_add(&mut self, assets: &mut Assets<ParticleMaterial>, material: ParticleMaterial) -> Handle<ParticleMaterial> {
+        self.shared.entry(material.shared_key()).or_insert_with(|| assets.add(material)).clone()
+    }
+
+    pub(crate) fn section(&mut self, assets: &mut Assets<ParticleMaterial>, animated: &mut AnimatedMaterials, section: &SectionView, props: &EmitterProperties) -> SectionMaterial {
+        let mut material = ParticleMaterial::new(section.texture.clone().unwrap_or_default(), props);
+        material.params.blend_frames = 0;
+        material.soft_edge = false;
+        material.light = SpriteLight::SelfLit;
+        material.shape = ParticleShape::MeshSection { two_sided: section.two_sided || props.render_two_sided };
+        let key = (section.material_key(), material.shared_key());
+        let handle = self.sections.entry(key).or_insert_with(|| {
+            let handle = assets.add(material);
+            animated.watch(&SectionMaterial::Particle(handle.clone()), section, section.texture.as_ref().map(Handle::id));
+            handle
+        });
+        SectionMaterial::Particle(handle.clone())
+    }
+}
+
+fn forget_particle_materials(drawn: Option<Res<DrawnParticles>>, mut cache: ResMut<ParticleMaterials>) {
+    if let Some(drawn) = drawn
+        && cache.level != drawn.level
+    {
+        cache.level = drawn.level;
+        cache.shared.clear();
+        cache.sections.clear();
     }
 }
 
@@ -271,11 +296,12 @@ pub struct ParticleKey {
     no_depth: bool,
     tagged_color: bool,
     sky: bool,
+    shape: ParticleShape,
 }
 
 impl From<&ParticleMaterial> for ParticleKey {
     fn from(material: &ParticleMaterial) -> Self {
-        Self { style: material.style, no_depth: material.no_depth, tagged_color: material.sprites.id() == CORONA_COLORS.id(), sky: material.sky }
+        Self { style: material.style, no_depth: material.no_depth, tagged_color: material.sprites.id() == CORONA_COLORS.id(), sky: material.sky, shape: material.shape }
     }
 }
 
@@ -306,13 +332,18 @@ impl Material for ParticleMaterial {
         layout: &MeshVertexBufferLayoutRef,
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        descriptor.primitive.cull_mode = None;
-        descriptor.vertex.shader_defs.push(PARTICLE_LEVELS.into());
-        if let Some(fragment) = descriptor.fragment.as_mut() {
-            fragment.shader_defs.push(PARTICLE_LEVELS.into());
-        }
-        if !layout.0.contains(Mesh::ATTRIBUTE_COLOR) {
-            descriptor.vertex.shader_defs.push("PARTICLE_INSTANCES".into());
+        stage_defs(descriptor, PARTICLE_LEVELS.into());
+        match key.bind_group_data.shape {
+            ParticleShape::Sprites => {
+                descriptor.primitive.cull_mode = None;
+                if !layout.0.contains(Mesh::ATTRIBUTE_COLOR) {
+                    descriptor.vertex.shader_defs.push("PARTICLE_INSTANCES".into());
+                }
+            }
+            ParticleShape::MeshSection { two_sided } => {
+                descriptor.primitive.cull_mode = cull_for(two_sided);
+                descriptor.vertex.shader_defs.push("PARTICLE_MESH".into());
+            }
         }
         if key.bind_group_data.tagged_color {
             descriptor.vertex.shader_defs.push("TAGGED_COLOR".into());

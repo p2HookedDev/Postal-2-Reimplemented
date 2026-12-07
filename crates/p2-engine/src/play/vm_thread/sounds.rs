@@ -57,7 +57,7 @@ impl Simulation {
 
     fn send_sound_files(&mut self, frame: &mut VmFrame, ambient_paths: &[Arc<str>]) {
         let mut named: Vec<String> = Vec::new();
-        let paths = frame
+        let paths = frame.kept
             .sounds
             .iter()
             .map(|(played, _)| played.sound.as_str())

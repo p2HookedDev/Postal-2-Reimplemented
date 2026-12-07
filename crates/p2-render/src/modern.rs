@@ -37,7 +37,7 @@ use crate::world::material_class::level_bits;
 use crate::world::level_collision::LevelCollision;
 use crate::world::view::{HudCamera, NoSunCast, OverlayCamera};
 use crate::lighting::actor_light::{ActorLitMaterial, HardwareLighting, SunSet, settle_step};
-use crate::world::blended::{OpaqueDecals, TerrainLayerMaterial};
+use crate::world::blended::OpaqueDecals;
 use crate::world::lightmapped::{BakedLight, LightmappedMaterial};
 use crate::lighting::map_lights::{MapLights, follow_map_lights};
 use crate::post::modern_bloom::ModernBloom;
@@ -45,7 +45,7 @@ use bevy::render::render_resource::BlendState;
 use crate::world::mesh_light::{DynamicLit, MeshLitMaterial};
 use crate::effects::particle_material::ParticleMaterial;
 use crate::shadows::sun_cache::{SunCachePlugin, SunCacheStale, follow_sun};
-use crate::world::terrain_material::TerrainMaterial;
+use crate::world::terrain_material::{TerrainLayerMaterial, TerrainMaterial};
 use crate::world::world_pass::WorldCasts;
 use crate::world::view::ShownScene;
 
@@ -387,7 +387,7 @@ fn sun_light(color: [f32; 3], shadows: bool, contact: bool) -> DirectionalLight 
     }
 }
 
-/// Light colours are stored in display space and doubled when drawn, so linear light is that doubled, squared.
+/// Squared, not `display_to_linear`: the sun's brightness was tuned on this curve.
 pub(crate) fn linear_light(color: [f32; 3]) -> [f32; 3] {
     color.map(|channel| 4.0 * channel * channel)
 }

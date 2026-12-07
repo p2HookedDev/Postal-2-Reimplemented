@@ -45,7 +45,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             Native::GetAssistedAimTarget => Value::Object(self.assisted_aim_target(this, vec3(args.first()))),
             Native::PickAnyTarget => Value::Object(self.pick_any_target(this, args)),
-            _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+            _ => return Err(Error::unknown_native(native)),
         }))
     }
 

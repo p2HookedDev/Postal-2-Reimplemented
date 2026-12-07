@@ -281,7 +281,7 @@ fn sound_things_by_declaration() {
         let mut r = pkg.export_reader(&map.data, export).unwrap();
         while let Some(tag) = pkg.read_tag(&mut r).unwrap() {
             if pkg.name(tag.name) != "Settings" {
-                r.bytes(if tag.kind == 3 { 0 } else { tag.size }).unwrap();
+                r.bytes(if tag.kind == Some(p2_package::TagKind::Bool) { 0 } else { tag.size }).unwrap();
                 continue;
             }
             let start = r.pos();

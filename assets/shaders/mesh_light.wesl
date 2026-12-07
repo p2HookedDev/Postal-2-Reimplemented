@@ -10,9 +10,8 @@ import package::p2_render::dynamic_light::dynamic_light;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 import package::p2_render::modern::{is_modern, is_see_through};
-import package::p2_render::relief::base_relief;
 import package::p2_render::sun_shadow::{sun_found, sun_index, world_lookup};
-import package::p2_render::surface::{modern_light, pooled_unlit, shade_surface};
+import package::p2_render::surface::{modern_light, modern_surface, pooled_unlit};
 import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::layer_bindings::{apply_layers, base_tone, combined_base, lit_color, post_lighting};
 import package::p2_render::material_layers::material_layers;
@@ -52,11 +51,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(POOL_MIRROR)
     mirror = select(0.0, pool_mirror(pool), pooled);
     if is_modern(layers.detail.z) && sun_found(sun) {
-        let bumped = base_relief(in, pbr_input, normal, layers.detail.z);
-        var incoming = modern_light(in, pbr_input, sun, normal, bumped, normal, layers.detail.z, layers.blend, darken, pool, world_lookup());
+        var glow = vec3(0.0);
 @if(GLOW_LIFT)
-        incoming.glow = vec3(max(tag_glow(in.instance_index), 0.0));
-        color = shade_surface(incoming, layers, color, bumped, darken, is_see_through(pbr_input.material.flags), dynamic_light(pbr_input.world_position, normal, ranges));
+        glow = vec3(max(tag_glow(in.instance_index), 0.0));
+        color = modern_surface(in, pbr_input, sun, normal, layers, color, darken, is_see_through(pbr_input.material.flags), pool, glow, dynamic_light(pbr_input.world_position, normal, ranges));
     } else {
         let dynamic = dynamic_light(pbr_input.world_position, normal, ranges);
         if any(dynamic > vec3(0.0)) {

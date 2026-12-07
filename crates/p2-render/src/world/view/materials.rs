@@ -1,4 +1,10 @@
 use super::*;
+use super::animated_materials::{Moving, MovingParts, write_moving};
+use bevy::asset::AssetId;
+use crate::lighting::actor_light::ActorLitMaterial;
+use crate::effects::particle_material::ParticleMaterial;
+
+const ROUGHNESS: f32 = 0.8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SceneLights {
@@ -6,7 +12,7 @@ enum SceneLights {
     Ignored,
 }
 
-fn actor_standard(section: &SectionView, lights: SceneLights) -> StandardMaterial {
+fn section_standard(section: &SectionView, lights: SceneLights) -> StandardMaterial {
     let [r, g, b, a] = section.tint;
     StandardMaterial {
         base_color: Color::linear_rgba(r, g, b, a),
@@ -29,7 +35,7 @@ pub(crate) fn cull_for(two_sided: bool) -> Option<Face> {
     if two_sided { None } else { Some(Face::Back) }
 }
 
-pub(crate) fn image_size(images: &Assets<Image>, image: impl Into<bevy::asset::AssetId<Image>>) -> [f32; 2] {
+pub(crate) fn image_size(images: &Assets<Image>, image: impl Into<AssetId<Image>>) -> [f32; 2] {
     images.get(image).map_or([1.0, 1.0], |image| image.size().as_vec2().to_array())
 }
 
@@ -64,14 +70,14 @@ pub struct ActorMaterials<'w> {
 impl ActorMaterials<'_> {
     pub fn material(&mut self, look: ActorLook, section: &SectionView) -> SectionMaterial {
         match look {
-            ActorLook::Spawned => self.cached(look, section, || actor_standard(section, SceneLights::Ignored)),
+            ActorLook::Spawned => self.cached(look, section, || section_standard(section, SceneLights::Ignored)),
             ActorLook::Canvas => {
-                let material = SectionMaterial::Standard(self.materials.add(actor_standard(section, SceneLights::Ignored)));
+                let material = SectionMaterial::Standard(self.materials.add(section_standard(section, SceneLights::Ignored)));
                 self.watched(section, material)
             }
-            ActorLook::Follower => self.cached(look, section, || StandardMaterial { perceptual_roughness: 0.8, ..actor_standard(section, if section.no_scene_lights { SceneLights::Ignored } else { SceneLights::Used }) }),
+            ActorLook::Follower => self.cached(look, section, || StandardMaterial { perceptual_roughness: ROUGHNESS, ..section_standard(section, if section.no_scene_lights { SceneLights::Ignored } else { SceneLights::Used }) }),
             ActorLook::Fluid => {
-                let material = section_material(section, actor_standard(section, SceneLights::Ignored), &mut self.materials, &mut self.mesh_lit);
+                let material = section_material(section, section_standard(section, SceneLights::Ignored), &mut self.materials, &mut self.mesh_lit);
                 self.watched(section, material)
             }
         }
@@ -105,45 +111,88 @@ impl ActorMaterials<'_> {
     }
 }
 
-#[derive(Clone, PartialEq)]
-pub enum SectionMaterial {
-    Standard(Handle<StandardMaterial>),
-    SkyStandard(Handle<SkyStandardMaterial>),
-    Blended(Handle<BlendedMaterial>),
-    Terrain(Handle<TerrainLayerMaterial>),
-    TerrainPass(Handle<TerrainMaterial>),
-    Lightmapped(Handle<LightmappedMaterial>),
-    MeshLit(Handle<MeshLitMaterial>),
+macro_rules! material_kinds {
+    (
+        sections { $($kind:ident($store:ident): $material:ty),+ $(,)? }
+        relit_actors { $($relit:ident($relit_store:ident): $relit_material:ty),+ $(,)? }
+    ) => {
+        #[derive(Clone, PartialEq)]
+        pub enum SectionMaterial {
+            $($kind(Handle<$material>),)+
+        }
+
+        /// A drawn material's id in its own store, so the animation writes it without guessing its type.
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum MaterialId {
+            $($kind(AssetId<$material>),)+
+            $($relit(AssetId<$relit_material>),)+
+        }
+
+        impl From<&SectionMaterial> for MaterialId {
+            fn from(material: &SectionMaterial) -> Self {
+                match material {
+                    $(SectionMaterial::$kind(handle) => Self::$kind(handle.id()),)+
+                }
+            }
+        }
+
+        impl SectionMaterial {
+            pub(crate) fn runs_stages(&self) -> bool {
+                match self {
+                    $(Self::$kind(_) => <$material as MovingParts>::LAYERS.is_some(),)+
+                }
+            }
+
+            pub(crate) fn moves_base(&self) -> bool {
+                match self {
+                    $(Self::$kind(_) => <$material as MovingParts>::BASE.is_some() || <$material as MovingParts>::BASE_ROWS.is_some(),)+
+                }
+            }
+
+            pub(crate) fn id(&self) -> UntypedAssetId {
+                match self {
+                    $(Self::$kind(material) => material.id().untyped(),)+
+                }
+            }
+
+            pub fn insert(&self, entity: &mut EntityCommands) {
+                match self {
+                    $(Self::$kind(material) => entity.insert(MeshMaterial3d(material.clone())),)+
+                };
+            }
+        }
+
+        #[derive(SystemParam)]
+        pub(super) struct MaterialStores<'w> {
+            $($store: ResMut<'w, Assets<$material>>,)+
+            $($relit_store: ResMut<'w, Assets<$relit_material>>,)+
+        }
+
+        impl MaterialStores<'_> {
+            /// False once the material is gone.
+            pub(super) fn write(&mut self, material: MaterialId, moving: &Moving, seconds: f64, images: &Assets<Image>) -> bool {
+                match material {
+                    $(MaterialId::$kind(id) => write_moving(&mut self.$store, id, moving, seconds, images),)+
+                    $(MaterialId::$relit(id) => write_moving(&mut self.$relit_store, id, moving, seconds, images),)+
+                }
+            }
+        }
+    };
 }
 
-impl SectionMaterial {
-    /// Only the materials whose base half went through `Layers::lit` run a Combiner's stages; the others draw the bake.
-    pub(crate) fn runs_stages(&self) -> bool {
-        matches!(self, Self::Terrain(_) | Self::Lightmapped(_) | Self::MeshLit(_) | Self::Blended(_))
+material_kinds! {
+    sections {
+        Standard(standard): StandardMaterial,
+        SkyStandard(sky_standard): SkyStandardMaterial,
+        Blended(blended): BlendedMaterial,
+        Terrain(terrain_layers): TerrainLayerMaterial,
+        TerrainPass(terrain_passes): TerrainMaterial,
+        Lightmapped(lightmapped): LightmappedMaterial,
+        MeshLit(mesh_lit): MeshLitMaterial,
+        Particle(particles): ParticleMaterial,
     }
-
-    pub(crate) fn id(&self) -> UntypedAssetId {
-        match self {
-            Self::Standard(material) => material.id().untyped(),
-            Self::SkyStandard(material) => material.id().untyped(),
-            Self::Blended(material) => material.id().untyped(),
-            Self::Terrain(material) => material.id().untyped(),
-            Self::TerrainPass(material) => material.id().untyped(),
-            Self::Lightmapped(material) => material.id().untyped(),
-            Self::MeshLit(material) => material.id().untyped(),
-        }
-    }
-
-    pub fn insert(&self, entity: &mut EntityCommands) {
-        match self {
-            Self::Standard(material) => entity.insert(MeshMaterial3d(material.clone())),
-            Self::SkyStandard(material) => entity.insert(MeshMaterial3d(material.clone())),
-            Self::Blended(material) => entity.insert(MeshMaterial3d(material.clone())),
-            Self::Terrain(material) => entity.insert(MeshMaterial3d(material.clone())),
-            Self::TerrainPass(material) => entity.insert(MeshMaterial3d(material.clone())),
-            Self::Lightmapped(material) => entity.insert(MeshMaterial3d(material.clone())),
-            Self::MeshLit(material) => entity.insert(MeshMaterial3d(material.clone())),
-        };
+    relit_actors {
+        ActorLit(actor_lit): ActorLitMaterial,
     }
 }
 
@@ -189,20 +238,12 @@ pub(super) fn scene_section_material(
     if let Some(material) = cache.get(&key) {
         return material.clone();
     }
-    let [r, g, b, a] = section.tint;
+    let lights = if section.no_scene_lights && section.lightmap.is_none() { SceneLights::Ignored } else { SceneLights::Used };
     let standard = StandardMaterial {
-        base_color: Color::linear_rgba(r, g, b, a),
-        base_color_texture: Some(texture.clone()),
-        emissive: section.emissive(),
-        emissive_texture: section.glow.clone(),
-        alpha_mode: section.alpha_mode,
-        perceptual_roughness: 0.8,
-        unlit: section.no_scene_lights && section.lightmap.is_none(),
+        perceptual_roughness: ROUGHNESS,
         reflectance: if section.lightmap.is_some() { 0.0 } else { 0.5 },
         lightmap_exposure: MODULATE_2X / Exposure::default().exposure(),
-        cull_mode: cull_for(section.two_sided),
-        double_sided: section.two_sided,
-        ..Default::default()
+        ..section_standard(section, lights)
     };
     let material = if !section.terrain.is_empty() {
         let base = StandardMaterial { base_color_texture: None, ..standard };

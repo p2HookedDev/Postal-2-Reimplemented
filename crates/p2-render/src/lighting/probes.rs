@@ -81,7 +81,7 @@ fn bake_map(environment: &LightEnvironment, collision: &StaticCollision, world: 
         zone_ambients: &environment.zone_ambients,
     };
     let solid = |point: Vec3| {
-        let at = Vector::from(p2_bevy_assets::to_bevy((point - origin).to_array()));
+        let at = p2_bevy_assets::scene_to_unreal(point, origin);
         p2_collision::line_check(&collision.model, at, Vector::new(at.x, at.y, at.z + 1.0)).is_some_and(|hit| hit.time == 0.0)
     };
     bake_probes(&world, grid, solid)

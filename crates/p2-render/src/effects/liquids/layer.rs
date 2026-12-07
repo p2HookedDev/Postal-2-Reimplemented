@@ -584,7 +584,7 @@ fn decal_transform(key: TileKey, [lo, hi]: [f32; 2], origin: Vec3) -> Transform 
 }
 
 fn plane_decal_transform(key: PlaneKey, origin: Vec3) -> Transform {
-    let bevy = |v: Vector| Vec3::new(v.x, v.z, v.y);
+    let bevy = |v: Vector| Vec3::from(p2_bevy_assets::to_bevy(v));
     let middle = key.corner() + (key.along() + key.across()) * (TILE * 0.5);
     Transform::from_translation(bevy(middle) + origin)
         .with_rotation(Quat::from_mat3(&Mat3::from_cols(bevy(key.along()), -bevy(key.across()), bevy(key.normal()))))

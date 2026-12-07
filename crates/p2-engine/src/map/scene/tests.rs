@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 
-use p2_assets::{Blending, MeshActor, read_mesh_actor, read_model, read_static_mesh_instance, read_texture, texture_rgba};
+use p2_assets::{Blending, MeshActor, mip_rgba, read_mesh_actor, read_model, read_static_mesh_instance, read_texture};
 use p2_script::{Objects, Source};
 use p2_render_cpu::{MeshLight, instance_fits};
-use p2_package::TagValue;
+use p2_bevy_assets::TextureDecode;
 
 use super::*;
-use super::projectors::{ALPHA_TEST_TAG, PROJECTOR_TAG, TAGGED_TAG};
+use p2_render::effects::decal_tag::{ALPHA_TEST, PROJECTOR, TAGGED};
 use p2_render::lighting::actor_light::mesh_sphere;
 
 fn mesh_placement(loader: &Loader, actor: &MeshActor) -> ((PackageId, i32), MeshPlacement) {
@@ -41,7 +41,7 @@ fn splat_textures_survey() {
             eprintln!("{path}: not found");
             continue;
         };
-        let texture = game.material_texture_rgba(package, export_reference(export)).expect("texture");
+        let texture = game.material_texture(package, export_reference(export), TextureDecode::Rgba).expect("texture");
         let data = texture.picture.image().data.clone().unwrap_or_default();
         let size = texture.picture.image().texture_descriptor.size;
         let texels = (size.width * size.height) as usize;
@@ -64,44 +64,42 @@ fn splat_textures_survey() {
     }
 }
 
-fn saved_light(pkg: &Package, data: &[u8], reference: i32) -> Option<MeshLight> {
-    let export = pkg.exports.get(usize::try_from(reference - 1).ok()?)?;
-    if pkg.object_name(export.class_index) != Some("Light") {
+fn saved_light<'a>(objects: &mut Objects<'a, Loader>, src: Source<'a>, reference: i32) -> Option<MeshLight> {
+    let index = usize::try_from(reference - 1).ok()?;
+    let export = src.package.exports.get(index)?;
+    if src.package.object_name(export.class_index) != Some("Light") {
         return None;
     }
-    let object = pkg.read_object(data, export).ok()?;
-    let mut light = MeshLight::default();
-    for property in &object.properties {
-        match (pkg.name(property.name), &property.value) {
-            ("Location", TagValue::Struct { data, .. }) => {
-                light.location = [0, 4, 8].map(|at| f32::from_le_bytes(data[at..at + 4].try_into().unwrap())).into();
-            }
-            ("Rotation", TagValue::Struct { data, .. }) => {
-                light.rotation = [0, 4, 8].map(|at| i32::from_le_bytes(data[at..at + 4].try_into().unwrap())).into();
-            }
-            ("LightType", &TagValue::Byte(v)) => light.light_type = p2_render_cpu::LightType::from_byte(v),
-            ("LightPeriod", &TagValue::Byte(v)) => light.period = v,
-            ("LightPhase", &TagValue::Byte(v)) => light.phase = v,
-            ("LightEffect", &TagValue::Byte(v)) => light.effect = p2_render_cpu::LightEffect::from_byte(v),
-            ("LightBrightness", &TagValue::Float(v)) => light.brightness = v,
-            ("LightHue", &TagValue::Byte(v)) => light.hue = v,
-            ("LightSaturation", &TagValue::Byte(v)) => light.saturation = v,
-            ("LightRadius", &TagValue::Float(v)) => light.radius = v,
-            ("LightCone", &TagValue::Byte(v)) => light.cone = v,
-            ("bDynamicLight", &TagValue::Bool(v)) => light.dynamic = v,
-            _ => {}
-        }
-    }
-    Some(light)
+    let object = objects.read(src, index).ok()?;
+    Some(MeshLight {
+        location: object.vector("Location").into(),
+        rotation: object.rotator("Rotation").into(),
+        light_type: p2_render_cpu::LightType::from_byte(object.byte("LightType")),
+        period: object.byte("LightPeriod"),
+        phase: object.byte("LightPhase"),
+        effect: p2_render_cpu::LightEffect::from_byte(object.byte("LightEffect")),
+        brightness: object.float("LightBrightness"),
+        hue: object.byte("LightHue"),
+        saturation: object.byte("LightSaturation"),
+        radius: object.float("LightRadius"),
+        cone: object.byte("LightCone"),
+        dynamic: object.bool("bDynamicLight"),
+        ..MeshLight::default()
+    })
 }
 
-fn saved_ambient(pkg: &Package, data: &[u8], export: &p2_package::Export) -> [f32; 3] {
-    let object = pkg.read_object(data, export).unwrap();
-    let byte = |name, default| match object.property(pkg, name) {
-        Some(&TagValue::Byte(v)) => v,
-        _ => default,
-    };
-    p2_render_cpu::hsv_color(byte("AmbientHue", 0), byte("AmbientSaturation", 255), byte("AmbientBrightness", 0))
+fn saved_ambient<'a>(objects: &mut Objects<'a, Loader>, src: Source<'a>, zone_actor: i32, info: usize) -> [f32; 3] {
+    let export = usize::try_from(zone_actor - 1).ok().filter(|&index| index < src.package.exports.len()).unwrap_or(info);
+    let object = objects.read(src, export).unwrap();
+    p2_render_cpu::hsv_color(object.byte("AmbientHue"), object.byte("AmbientSaturation"), object.byte("AmbientBrightness"))
+}
+
+fn saved_environment(loader: &Loader, src: Source<'_>, model: &Model) -> LightEnvironment {
+    let mut objects = Objects::new(loader);
+    let info = src.package.exports.iter().position(|e| src.package.object_name(e.class_index) == Some("LevelInfo")).unwrap();
+    let zone_ambients = model.zones.iter().map(|zone| saved_ambient(&mut objects, src, zone.actor, info)).collect();
+    let lights = (1..=src.package.exports.len() as i32).filter_map(|r| saved_light(&mut objects, src, r).map(|l| (r, l))).collect();
+    LightEnvironment::new(lights, zone_ambients, 1.0)
 }
 
 #[test]
@@ -115,14 +113,7 @@ fn suburbs3_static_meshes_not_black() {
         let level = pkg.exports.iter().find(|e| pkg.object_name(e.class_index) == Some("Level")).unwrap();
         let level = read_level(pkg, data, level).unwrap();
         let model = read_model(pkg, data, &pkg.exports[level.model as usize - 1]).unwrap();
-        let info = pkg.exports.iter().find(|e| pkg.object_name(e.class_index) == Some("LevelInfo")).unwrap();
-        let zone_ambients = model
-            .zones
-            .iter()
-            .map(|zone| saved_ambient(pkg, data, pkg.exports.get(usize::try_from(zone.actor - 1).ok().unwrap_or(usize::MAX)).unwrap_or(info)))
-            .collect();
-        let lights = (1..=pkg.exports.len() as i32).filter_map(|r| saved_light(pkg, data, r).map(|l| (r, l))).collect();
-        (LightEnvironment::new(lights, zone_ambients, 1.0), model)
+        (saved_environment(&loader, Source { package: pkg, data }, &model), model)
     };
     let (mut lit, mut relit, mut black_before, mut black_after, mut dark_zone) = (0, 0, 0, 0, 0);
     let mean = |colors: &[[u8; 4]], scale: f32| {
@@ -183,7 +174,7 @@ fn suburbs3_brightness_balance() {
         let level = pkg.exports.iter().find(|e| pkg.object_name(e.class_index) == Some("Level")).unwrap();
         let level = read_level(pkg, data, level).unwrap();
         let model = read_model(pkg, data, &pkg.exports[level.model as usize - 1]).unwrap();
-        let atlases: Vec<_> = model.light_map_textures.iter().map(|a| a.texture().and_then(|t| texture_rgba(&t, None))).collect();
+        let atlases: Vec<_> = model.light_map_textures.iter().map(|a| a.texture().and_then(|t| mip_rgba(&t, 0, None))).collect();
         let mut texels = Vec::new();
         for polygon in model.polygons() {
             let Some((atlas, uvs)) = model.light_map_uvs(&polygon) else { continue };
@@ -199,12 +190,7 @@ fn suburbs3_brightness_balance() {
                 read_terrain(pkg, data, export, &layout).unwrap().vertex_colors
             })
             .collect();
-        let info = pkg.exports.iter().find(|e| pkg.object_name(e.class_index) == Some("LevelInfo")).unwrap();
-        let zone_ambients = (model.zones.iter())
-            .map(|zone| saved_ambient(pkg, data, pkg.exports.get(usize::try_from(zone.actor - 1).ok().unwrap_or(usize::MAX)).unwrap_or(info)))
-            .collect();
-        let lights = (1..=pkg.exports.len() as i32).filter_map(|r| saved_light(pkg, data, r).map(|l| (r, l))).collect();
-        let environment = LightEnvironment::new(lights, zone_ambients, 1.0);
+        let environment = saved_environment(&loader, Source { package: pkg, data }, &model);
         (model, environment, pkg.exports.len(), mean_shown(&texels), mean_shown(&terrain))
     };
     let (mut lit, mut lit_sum, mut ambient_only, mut ambient_sum) = (0, 0.0, 0, 0.0);
@@ -255,12 +241,7 @@ fn props_without_baked_light_not_black() {
             let level = pkg.exports.iter().find(|e| pkg.object_name(e.class_index) == Some("Level")).unwrap();
             let level = read_level(pkg, data, level).unwrap();
             let model = read_model(pkg, data, &pkg.exports[level.model as usize - 1]).unwrap();
-            let info = pkg.exports.iter().find(|e| pkg.object_name(e.class_index) == Some("LevelInfo")).unwrap();
-            let zone_ambients = (model.zones.iter())
-                .map(|zone| saved_ambient(pkg, data, pkg.exports.get(usize::try_from(zone.actor - 1).ok().unwrap_or(usize::MAX)).unwrap_or(info)))
-                .collect();
-            let lights = (1..=pkg.exports.len() as i32).filter_map(|r| saved_light(pkg, data, r).map(|l| (r, l))).collect();
-            (LightEnvironment::new(lights, zone_ambients, 1.0), model)
+            (saved_environment(&loader, Source { package: pkg, data }, &model), model)
         };
         let shown = |colors: &[[u8; 4]]| {
             colors.iter().map(|c| c[..3].iter().map(|&b| (2.0 * f32::from(b)).min(255.0)).sum::<f32>() / 3.0).sum::<f32>()
@@ -343,13 +324,13 @@ fn window_alpha_from_opacity_mask() {
     let map = Path::new("Maps").join("Suburbs-3.fuk").display().to_string();
     let (game, _) = library.open(&root, &map).unwrap();
     let (package, export) = game.export_by_path("P2R_Tex_D.window_house_innertrans").expect("window shader");
-    let drawn = game.material_texture(package, export_reference(export)).expect("window texture");
+    let drawn = game.material_texture(package, export_reference(export), TextureDecode::Keep).expect("window texture");
     assert_eq!(drawn.state.blending, Some(Blending::Alpha));
     let decoded = |game: &mut Game, path: &str| {
         let (package, export) = game.export_by_path(path).unwrap();
         let (package, data) = game.data(package);
         let source = Source { package, data };
-        texture_rgba(&read_texture(&mut game.objects(), source, export).unwrap(), None).unwrap()
+        mip_rgba(&read_texture(&mut game.objects(), source, export).unwrap(), 0, None).unwrap()
     };
     let (width, height, diffuse) = decoded(game, "STV-3.window-house");
     let (_, _, mask) = decoded(game, "P2R_Tex_D.window_house_innermask");
@@ -369,7 +350,7 @@ fn projector_tag_takes_the_innermost_final_blend() {
         location: Vector::default(),
         rotation: Rotator::default(),
         draw_scale: 1.0,
-        max_trace: 100.0,
+        max_trace: 100,
         fov: 0,
         blending: ProjectorBlending::Add,
         material_blending,
@@ -378,11 +359,11 @@ fn projector_tag_takes_the_innermost_final_blend() {
         follows: None,
         life: 0.0,
     };
-    let splat = Some(FinalBlend { blending: p2_assets::FrameBufferBlending::AlphaBlend, alpha_ref: Some(10) });
-    assert_eq!(projector_tag(&projector(ProjectorBlending::None), splat), PROJECTOR_TAG | ALPHA_TEST_TAG | 10 << 22 | 2);
-    assert_eq!(projector_tag(&projector(ProjectorBlending::Modulate), splat), PROJECTOR_TAG | 1 << 8 | 4);
-    assert_eq!(projector_tag(&projector(ProjectorBlending::None), None), PROJECTOR_TAG | 4);
-    assert_eq!(projector_tag(&ProjectorActor { tagged: true, ..projector(ProjectorBlending::None) }, None), PROJECTOR_TAG | TAGGED_TAG | 4);
+    let splat = Some(FinalBlend { blending: FrameBufferBlending::AlphaBlend, alpha_ref: Some(10) });
+    assert_eq!(projector_tag(&projector(ProjectorBlending::None), splat), PROJECTOR | ALPHA_TEST | 10 << 22 | 2);
+    assert_eq!(projector_tag(&projector(ProjectorBlending::Modulate), splat), PROJECTOR | 1 << 8 | 4);
+    assert_eq!(projector_tag(&projector(ProjectorBlending::None), None), PROJECTOR | 4);
+    assert_eq!(projector_tag(&ProjectorActor { tagged: true, ..projector(ProjectorBlending::None) }, None), PROJECTOR | TAGGED | 4);
 }
 
 #[test]
@@ -392,6 +373,6 @@ fn textureless_invisible_shader_hides_its_section() {
     let map = Path::new("Maps").join("Suburbs-3.fuk").display().to_string();
     let (game, _) = library.open(&root, &map).unwrap();
     let (package, export) = game.export_by_path("P2R_Tex_D.Weapons.fake").expect("protest sign's invisible shader");
-    let drawn = game.material_texture(package, export_reference(export)).expect("invisible section");
+    let drawn = game.material_texture(package, export_reference(export), TextureDecode::Keep).expect("invisible section");
     assert_eq!(drawn.state.blending, Some(Blending::Invisible));
 }

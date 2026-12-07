@@ -1,10 +1,8 @@
 use std::sync::Arc;
 use p2_assets::read_skeletal_mesh;
 use crate::{LoaderRef, NameId, ObjectId, Vm, Prop};
+use crate::bones::{MESH_ANIMATION, SKELETAL_MESH};
 use super::Sequence;
-
-const SKELETAL_MESH: &str = "SkeletalMesh";
-const MESH_ANIMATION: &str = "MeshAnimation";
 
 impl<L: LoaderRef> Vm<L> {
     pub(super) fn find_sequence_with<T>(&mut self, actor: ObjectId, name: NameId, read: impl Fn(&Sequence) -> T) -> Option<(usize, T)> {
@@ -21,6 +19,10 @@ impl<L: LoaderRef> Vm<L> {
             let sequences = self.sequences(animation)?;
             sequences.iter().find(|s| s.name == name).map(|s| (index, read(s)))
         })
+    }
+
+    pub(crate) fn sequence_index(&mut self, animation: ObjectId, name: NameId) -> Option<usize> {
+        self.sequences(animation)?.iter().position(|s| s.name == name)
     }
 
     pub(super) fn sequences(&mut self, animation: ObjectId) -> Option<Arc<[Sequence]>> {

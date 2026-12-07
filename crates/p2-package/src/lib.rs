@@ -5,8 +5,9 @@ mod object;
 mod reader;
 mod resolve;
 
+pub use caseless::{Caseless, Text};
 pub use ini::Ini;
-pub use object::{ObjectData, Property, PropertyTag, TagValue, tag};
+pub use object::{ObjectData, Property, PropertyTag, TAG_FIXED_SIZES, TAG_SIZE_IN_U8, TagKind, TagValue};
 pub use reader::Reader;
 pub use memmap2::Mmap;
 pub use resolve::{ExportsByName, LoadedPackage, Loader, PackageId, ResolveError, Resolved, import_path, map_file, search_paths};

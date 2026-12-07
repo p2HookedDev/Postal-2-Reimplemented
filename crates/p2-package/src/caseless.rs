@@ -3,9 +3,10 @@ use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 
 #[derive(Debug, Clone)]
-pub(crate) struct Caseless(pub(crate) Box<str>);
+pub struct Caseless(pub Box<str>);
 
-pub(crate) trait Text {
+/// Looks up a `Caseless` key by `&str` without allocating: `map.get(&name as &dyn Text)`.
+pub trait Text {
     fn text(&self) -> &str;
 }
 

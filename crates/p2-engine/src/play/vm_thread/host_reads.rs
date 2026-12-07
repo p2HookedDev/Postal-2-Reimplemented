@@ -1,16 +1,16 @@
 use super::*;
 
 impl Simulation {
-    pub(in crate::play) fn begin_reads(&mut self) {
+    pub(in crate::play) fn begin_reads(&mut self, photo: photo::PhotoMode) {
         self.mark = self.vm.store.stamp();
         self.vm.store.next_stamp();
         self.time_dilation = self.vm.time_dilation().to_bits();
         self.cull_volume = self.vm.set_cull_view(self.view.and_then(|view| view.actor));
-        let hidden_pawn = photo::photo_hidden_pawn(&mut self.vm);
+        let hidden_pawn = photo.hidden_pawn(&self.vm);
         self.view_key = ViewKey { viewed: self.view.and_then(|view| view.actor), behind: self.view.is_some_and(|view| view.behind), hidden_pawn, ..self.view_key };
     }
 
-    pub(in crate::play) fn pass_actor(&mut self, actor: ObjectId, changes: &mut Vec<(ObjectId, ActorFrame)>, restyled: &mut Vec<Spawned>) {
+    pub(in crate::play) fn pass_actor(&mut self, actor: ObjectId, changes: &mut Vec<(ObjectId, ActorSnapshot)>, restyled: &mut Vec<Spawned>) {
         let (vm, store) = (&self.vm, &self.vm.store);
         let (time_dilation, view_key, cull_volume) = (self.time_dilation, self.view_key, self.cull_volume);
         let undrawn = |sent: &Sent| {
@@ -72,7 +72,7 @@ impl Simulation {
     pub(in crate::play) fn draw_hud(&mut self, frame: &mut VmFrame, canvas: HudCanvas, step: f32) {
         self.hud_age += step;
         let due = self.hud_age >= HUD_PERIOD || frame.pointer != Pointer::Captured || self.hud_canvas != canvas || self.hud_kept.is_empty();
-        if due && frame.travel.is_none() {
+        if due && frame.kept.travel.is_none() {
             self.hud_age = 0.0;
             self.hud_canvas = canvas;
             self.hud_kept = self.hud(canvas).into();
@@ -166,9 +166,9 @@ fn hangs_on(vm: &Vm<Arc<Loader>>, actor: ObjectId, pawn: ObjectId) -> bool {
     actor == pawn || vm.store.object_of(actor, Prop::Base) == Some(pawn) || vm.view_chain(actor).any(|other| other == pawn)
 }
 
-fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_vm::PlayerView>, hud_drawn: &[ObjectId], names: &mut FxHashMap<p2_vm::NameId, Arc<str>>) -> ActorFrame {
+fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_vm::PlayerView>, hud_drawn: &[ObjectId], names: &mut FxHashMap<p2_vm::NameId, Arc<str>>) -> ActorSnapshot {
     let (location, rotation) = location_rotation(vm, actor);
-    ActorFrame {
+    ActorSnapshot {
         location,
         rotation,
         scale: actor_scale(vm, actor),

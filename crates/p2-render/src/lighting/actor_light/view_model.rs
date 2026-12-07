@@ -5,15 +5,11 @@ use p2_collision::{Sides, terrain_line_check};
 use p2_math::{Rotator, Vector};
 use p2_render_cpu::{LightEffect, MAX_HARDWARE_LIGHTS, MeshLight};
 
-use super::{HardwareLightUniform, LightEnvironment, SkinnedLighting};
+use super::{HardwareLightUniform, LightEnvironment, LightKind, SkinnedLighting};
 use crate::world::level_collision::StaticCollision;
-use crate::lighting::lamps::is_lamp;
+use crate::lighting::lamps::{is_lamp, lamp_falloff, scene_place};
 use crate::lighting::map_lights::MapLights;
 use crate::modern::linear_light;
-
-const SUN_KIND: u32 = 2;
-const LAMP_KIND: u32 = 3;
-const FILL_KIND: u32 = 4;
 
 const SUN_TRACE: f32 = 200_000.0;
 const SUN_SPREAD: f32 = 24.0;
@@ -52,14 +48,15 @@ fn reaches_lamp(level: &StaticCollision, eye: Vector, lamp: Vector) -> bool {
 
 fn nearest_lamps<'a>(environment: &'a LightEnvironment, level: &StaticCollision, eye: Vector) -> Vec<&'a MeshLight> {
     let brightness = environment.level_brightness;
+    let seen_from = Vec3::from(to_bevy(eye));
     let mut lamps: Vec<(f32, &MeshLight)> = environment
         .lights
         .values()
         .filter(|light| is_lamp(light))
         .filter_map(|light| {
-            let to_light = light.location - eye;
-            let toward = to_light / to_light.size().max(1.0);
-            let strength = light.sample_intensity(eye, toward) * light.color(brightness).iter().sum::<f32>();
+            let (at, along) = scene_place(light, Vec3::ZERO);
+            let falloff = lamp_falloff(at, light.world_radius(), along.map(|along| (along, light.cone_sine())), seen_from);
+            let strength = falloff * linear_light(light.color(brightness)).iter().sum::<f32>();
             (strength > 0.0).then_some((strength, light))
         })
         .collect();
@@ -121,7 +118,7 @@ pub fn view_model_lighting(environment: &LightEnvironment, map: &MapLights, leve
         let [r, g, b] = map.sun_color;
         HardwareLightUniform {
             direction: Vec3::from(to_bevy(hardware.direction)),
-            kind: SUN_KIND,
+            kind: LightKind::Sun as u32,
             color: Vec4::new(r, g, b, sun_share(level, eye, -hardware.direction)),
             attenuation: Vec4::new(sun_share(level, eye, Vector::new(0.0, 0.0, 1.0)), 0.0, 0.0, 0.0),
             ..Default::default()
@@ -129,7 +126,7 @@ pub fn view_model_lighting(environment: &LightEnvironment, map: &MapLights, leve
     });
     let fills = map.fills.iter().map(|&(direction, [r, g, b])| HardwareLightUniform {
         direction,
-        kind: FILL_KIND,
+        kind: LightKind::Fill as u32,
         color: Vec4::new(r, g, b, 0.0),
         ..Default::default()
     });
@@ -139,7 +136,7 @@ pub fn view_model_lighting(environment: &LightEnvironment, map: &MapLights, leve
         HardwareLightUniform {
             position: (Vec3::from(to_bevy(lamp.location)) + origin).extend(lamp.world_radius()),
             direction: Vec3::from(to_bevy(lamp.rotation.vector())),
-            kind: LAMP_KIND,
+            kind: LightKind::Lamp as u32,
             color: Vec4::new(r, g, b, 0.0),
             attenuation: Vec4::new(lamp.cone_sine(), f32::from(u8::from(spot)), (lamp.world_radius() * LAMP_SOURCE_SHARE).max(1.0), 0.0),
         }
@@ -162,8 +159,8 @@ mod tests {
     #[test]
     fn the_shader_tells_the_light_kinds_by_the_same_numbers() {
         let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/actor_light.wesl"));
-        for (name, kind) in [("SUN_KIND", SUN_KIND), ("LAMP_KIND", LAMP_KIND), ("FILL_KIND", FILL_KIND)] {
-            assert_eq!(shader_const(shader, name), f64::from(kind), "{name}");
+        for (name, kind) in [("SPOT_KIND", LightKind::Spot), ("SUN_KIND", LightKind::Sun), ("LAMP_KIND", LightKind::Lamp), ("FILL_KIND", LightKind::Fill)] {
+            assert_eq!(shader_const(shader, name), f64::from(kind as u32), "{name}");
         }
     }
     use p2_assets::Model;
@@ -216,7 +213,7 @@ mod tests {
         let special = MeshLight { special_lit: true, ..lamp(Vector::new(120.0, 0.0, 0.0)) };
         let environment = environment(vec![fill, lamp(Vector::new(100.0, 0.0, 0.0)), lamp(Vector::new(5000.0, 0.0, 0.0)), special]);
         let lighting = view_model_lighting(&environment, &MapLights::new(&environment), &level(Vec::new()), Vec3::ZERO, Vector::ZERO, 0.0);
-        assert_eq!(kinds(&lighting), [SUN_KIND, FILL_KIND, LAMP_KIND]);
+        assert_eq!(kinds(&lighting), [LightKind::Sun, LightKind::Fill, LightKind::Lamp].map(|kind| kind as u32));
         assert_eq!(lighting.ambient, Vec3::new(0.1, 0.2, 0.3));
         let sun = lighting.lights[0];
         assert_eq!((sun.color.w, sun.attenuation.x), (1.0, 1.0));
@@ -229,7 +226,7 @@ mod tests {
     fn a_roof_takes_the_sun_the_sky_and_the_lamps_above_it() {
         let environment = environment(vec![lamp(Vector::new(0.0, 0.0, 200.0)), lamp(Vector::new(0.0, 0.0, 50.0))]);
         let lighting = view_model_lighting(&environment, &MapLights::new(&environment), &level(vec![roof()]), Vec3::ZERO, Vector::ZERO, 0.0);
-        assert_eq!(kinds(&lighting), [SUN_KIND, LAMP_KIND]);
+        assert_eq!(kinds(&lighting), [LightKind::Sun, LightKind::Lamp].map(|kind| kind as u32));
         assert_eq!((lighting.lights[0].color.w, lighting.lights[0].attenuation.x), (0.0, 0.0));
         assert_eq!(lighting.lights[1].position.y, 50.0);
     }

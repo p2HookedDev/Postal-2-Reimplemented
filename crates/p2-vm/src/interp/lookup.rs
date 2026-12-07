@@ -25,13 +25,13 @@ impl<L: LoaderRef> Vm<L> {
 
     fn search_function(&mut self, class: ClassId, name: &str) -> Result<Option<Arc<Function>>, Error> {
         self.count(crate::profiling::Work::FunctionSearch);
-        let mut current = Some(class);
-        while let Some(class) = current {
+        let mut next = Some(class);
+        while let Some(class) = next {
+            next = self.store.class(class).super_class;
             let (package, export) = (self.store.class(class).package, self.store.class(class).export);
             if let Some((package, export)) = self.find_child(package, export, name, false)? {
                 return self.load_function(package, export).map(Some);
             }
-            current = self.store.class(class).super_class;
         }
         Ok(None)
     }

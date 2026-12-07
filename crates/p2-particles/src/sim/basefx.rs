@@ -1,6 +1,7 @@
 use super::Emitter;
 use crate::Rng;
 use crate::math::{Vector, vrand};
+use p2_math::Bounds;
 use crate::props::{EmitterKind, EmitterProperties, ShapeExtend, StartLocationShape};
 
 /// The full turn of the circle start shape: 6.28, as retail.
@@ -112,16 +113,13 @@ impl Emitter {
                 grow(&mut bounds, world(p.location), reach);
             }
         }
-        bounds
+        bounds.map(|Bounds { min, max }| (min, max))
     }
 }
 
-fn grow(bounds: &mut Option<(Vector, Vector)>, at: Vector, reach: f32) {
-    let (min, max) = bounds.get_or_insert((at, at));
-    for axis in 0..3 {
-        min[axis] = min[axis].min(at[axis] - reach);
-        max[axis] = max[axis].max(at[axis] + reach);
-    }
+fn grow(bounds: &mut Option<Bounds>, at: Vector, reach: f32) {
+    let (start, reach) = (bounds.unwrap_or(Bounds { min: at, max: at }), Vector::new(reach, reach, reach));
+    *bounds = Some(start.union(Bounds { min: at - reach, max: at + reach }));
 }
 
 #[cfg(test)]

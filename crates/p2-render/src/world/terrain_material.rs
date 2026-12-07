@@ -7,7 +7,8 @@ use bevy::reflect::Reflect;
 use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
 use bevy::shader::{Shader, ShaderRef};
 
-use crate::gpu::shaders::SkyKey;
+use crate::gpu::shaders::{Mark, SkyKey, apply_marks, is_alpha_blend, keep_destination_alpha};
+use crate::world::shader_layers::{Layers, ShaderLayers};
 
 pub const MAX_LAYERS: usize = 8;
 
@@ -26,7 +27,7 @@ pub(crate) fn one_pass(layers: usize, shader_layers: bool) -> bool {
 
 pub fn bevy_uv_rows(matrix: &[[f32; 4]; 4], center: Vec3) -> [Vec4; 2] {
     [0, 1].map(|c| {
-        let row = Vec3::new(matrix[0][c], matrix[2][c], matrix[1][c]);
+        let row = Vec3::from(p2_bevy_assets::to_bevy([matrix[0][c], matrix[1][c], matrix[2][c]]));
         row.extend(matrix[3][c] + row.dot(center))
     })
 }
@@ -135,7 +136,7 @@ impl TerrainLayers {
 
 impl From<&TerrainLayers> for SkyKey {
     fn from(extension: &TerrainLayers) -> Self {
-        Self { sky: extension.sky, mirror: crate::modern::pool_mirror_on(extension.params.count.y), light: crate::modern::light_source(extension.params.count.y), glass: false }
+        Self::of_modern_flag(extension.sky, extension.params.count.y)
     }
 }
 
@@ -155,16 +156,67 @@ impl MaterialExtension for TerrainLayers {
         _layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        crate::gpu::shaders::unmark_normal_map(descriptor);
-        crate::gpu::shaders::cast_both_sides(descriptor, key.mesh_key);
-        crate::gpu::shaders::mark_pool_mirror(descriptor, key.mesh_key, key.bind_group_data);
-        crate::gpu::shaders::mark_screen_sun(descriptor, key.mesh_key, key.bind_group_data);
-        crate::gpu::shaders::mark_sky(descriptor, key.bind_group_data);
+        apply_marks(descriptor, key.mesh_key, key.bind_group_data, Mark::TERRAIN);
         Ok(())
     }
 
     fn fragment_shader() -> ShaderRef {
         ShaderRef::Handle(TERRAIN_SHADER)
+    }
+}
+
+pub type TerrainLayerMaterial = ExtendedMaterial<StandardMaterial, TerrainLayer>;
+
+crate::world::shader_layers::layered_material!(
+    #[data(100, ShaderLayers, binding_array(107))]
+    TerrainLayer {
+        pub layers: ShaderLayers,
+        #[texture(109)]
+        #[sampler(110)]
+        pub alpha_map: Option<Handle<Image>>,
+    }
+);
+
+impl TerrainLayer {
+    pub fn new(alpha_map: Handle<Image>, layers: &Layers) -> Self {
+        Self { layers: layers.params, alpha_map: Some(alpha_map), ..Self::default() }.with_images(layers)
+    }
+}
+
+impl From<&TerrainLayer> for ShaderLayers {
+    fn from(extension: &TerrainLayer) -> Self {
+        extension.layers
+    }
+}
+
+impl From<&TerrainLayer> for SkyKey {
+    fn from(extension: &TerrainLayer) -> Self {
+        Self::of_layers(extension.sky, &extension.layers)
+    }
+}
+
+pub(crate) const TERRAIN_LAYER_FILE: &str = "terrain_layer.wesl";
+const TERRAIN_LAYER_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(TERRAIN_LAYER_FILE);
+
+impl MaterialExtension for TerrainLayer {
+    fn fragment_shader() -> ShaderRef {
+        ShaderRef::Handle(TERRAIN_LAYER_SHADER)
+    }
+
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader_defs.push("TERRAIN_LAYER".into());
+        }
+        apply_marks(descriptor, key.mesh_key, key.bind_group_data, Mark::TERRAIN_LAYER);
+        if key.bind_group_data.mirror && is_alpha_blend(key.mesh_key) {
+            keep_destination_alpha(descriptor);
+        }
+        Ok(())
     }
 }
 

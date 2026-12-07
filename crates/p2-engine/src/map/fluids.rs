@@ -127,7 +127,7 @@ impl Session {
                 ..MaterialImages::default()
             };
             let shown = if fluid.hidden { Visibility::Hidden } else { Visibility::Inherited };
-            let parent = t.commands.spawn((MapScoped, ActorModel(fluid.object), Transform::from_translation(origin), Visibility::default())).id();
+            let parent = spawn_actor_root(&mut t.commands, fluid.object, origin);
             let drawn = FluidDrawn { images, vertices: fluid.surface.vertices(), indices: fluid.surface.indices(), seconds: 0.0 };
             let entity = t.commands.spawn((drawn, Transform::default(), shown, ChildOf(parent))).id();
             t.fluids.0.push(FluidShown { object: fluid.object, surface: fluid.surface, entity, bounds: fluid.bounds, shown: !fluid.hidden, since_drawn: 0.0, seconds: 0.0 });

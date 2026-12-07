@@ -101,7 +101,7 @@ impl Loader {
         let postal2 = system_dir.join("Postal2.ini");
         let ini = if postal2.is_file() { postal2 } else { system_dir.join("Default.ini") };
         let text = std::fs::read(&ini).map_err(|source| ResolveError::Io { path: ini, source })?;
-        let mut paths = search_paths(&String::from_utf8_lossy(&text));
+        let mut paths = search_paths(&crate::ini::ini_text(&text));
         paths.extend_from_slice(extra);
         Self::new(system_dir, &paths)
     }

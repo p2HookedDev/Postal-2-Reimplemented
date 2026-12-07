@@ -18,13 +18,11 @@ use crate::world::components::{FollowActor, MapScoped};
 use p2_host::settings::{ModernLevel, Settings, modern_on, modern_turned_off};
 use crate::world::frame_facts::FrameFacts;
 use crate::gpu::screen_pass::modern_level;
+use crate::effects::decal_tag::{DRY_SHIFT, FADE_SHIFT, PROJECTOR, TARGET_ACTOR, WOUND};
 
-/// Blood drying in projector tag bits 3..7 (the blend keeps bits 0..3); must match `projector.wesl`.
-pub(crate) const DRY_SHIFT: u32 = 3;
 const DRY_STEPS: f32 = 15.0;
 const DRYING_SECONDS: f32 = 20.0;
-/// Projector bit 31, actors bit 19, wound bit 15: also bodies refusing game projectors, front faces only.
-const WOUND_TAG: u32 = 1 << 31 | 1 << 19 | 1 << 15;
+const WOUND_TAG: u32 = PROJECTOR | TARGET_ACTOR | WOUND;
 const SPLAT_BLEND: u32 = 0x7 | 0x300 | 0x3fe0_0000;
 const WOUNDS_PER_BODY: usize = 8;
 const WOUND_SIZE: f32 = 12.0;
@@ -37,8 +35,6 @@ fn dryness(age: f32) -> f32 {
     1.0 - (-age.max(0.0) / DRYING_SECONDS).exp()
 }
 
-// Fading in projector tag bits 10..15 (blend keeps 8..10, bit 15 marks a wound); must match the shader.
-pub(crate) const FADE_SHIFT: u32 = 10;
 const FADE_STEPS: f32 = 31.0;
 
 fn fade(life: f32, age: f32) -> f32 {

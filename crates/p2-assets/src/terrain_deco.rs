@@ -2,6 +2,7 @@ use p2_math::{Rng, Rotator, SRand, Vector};
 use p2_script::{Properties, StoredValue};
 
 use crate::terrain::{Terrain, floats, member};
+use crate::texture::{TexelMap, sample_nearest};
 
 #[derive(Debug, Clone, Default)]
 #[expect(clippy::struct_excessive_bools, reason = "the bools mirror the int flags of the retail script struct")]
@@ -22,13 +23,6 @@ pub struct DecoLayer {
     pub lit_directional: bool,
     pub disregard_terrain_lighting: bool,
     pub random_yaw: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct TexelMap<'a, T> {
-    pub width: usize,
-    pub height: usize,
-    pub texels: &'a [T],
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -115,7 +109,7 @@ impl Terrain {
                     if !layer.show_on_invisible_terrain && !self.quad_visible(gx, gy) {
                         continue;
                     }
-                    let alpha = maps.density.map_or(0, |map| sample(map, gx, gy, hx, hy)) as f32 / 255.0;
+                    let alpha = maps.density.map_or(0, |map| sample_nearest(map, [gx, gy], [hx, hy])) as f32 / 255.0;
                     for _ in 0..layer.max_per_quad {
                         let r = placing.rng.frand();
                         let density = (srand_range(&mut placing.rng, layer.density_multiplier) * f64::from(alpha)) as f32;
@@ -177,7 +171,7 @@ impl Placing<'_> {
             rotation[1] += crt.rand() % 0x10000;
         }
         if layer.scale_map != 0 {
-            let [b, g, r, _] = maps.scale.map_or([0; 4], |map| sample(map, gx, gy, hx, hy));
+            let [b, g, r, _] = maps.scale.map_or([0; 4], |map| sample_nearest(map, [gx, gy], [hx, hy]));
             for (s, c) in scale.iter_mut().zip([r, g, b]) {
                 *s *= f32::from(c) / 255.0;
             }
@@ -188,21 +182,13 @@ impl Placing<'_> {
             None => [255; 4],
         };
         if layer.color_map != 0 {
-            let [b, g, r, _] = maps.color.map_or([0; 4], |map| sample(map, gx, gy, hx, hy));
+            let [b, g, r, _] = maps.color.map_or([0; 4], |map| sample_nearest(map, [gx, gy], [hx, hy]));
             for (channel, c) in color.iter_mut().zip([r, g, b]) {
                 *channel = (f32::from(*channel) * (f32::from(c) / 255.0)) as i32 as u8;
             }
         }
         Some(Decoration { location: location.into(), rotation: rotation.into(), scale: scale.into(), color })
     }
-}
-
-fn sample<T: Copy + Default>(map: TexelMap<T>, x: usize, y: usize, hx: usize, hy: usize) -> T {
-    let (u, v) = (map.width * x / hx.max(1), map.height * y / hy.max(1));
-    if u >= map.width || v >= map.height {
-        return T::default();
-    }
-    map.texels.get(v * map.width + u).copied().unwrap_or_default()
 }
 
 fn safe_normal(v: [f32; 3]) -> [f32; 3] {

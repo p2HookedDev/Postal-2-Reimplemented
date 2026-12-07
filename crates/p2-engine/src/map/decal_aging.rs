@@ -14,7 +14,6 @@ use p2_render::effects::wounds::{WoundSplats, WoundsSystems, present_wounds};
 use super::MapSystems;
 use super::scene::plain_projector_blend;
 use p2_render::effects::animated_images::AnimatedImages;
-use p2_render::world::level::projector_image;
 
 pub(super) struct DecalAgingPlugin;
 
@@ -43,12 +42,8 @@ const PUKE_POUR: &str = "nathans.Skins.pukepour";
 const PUKE_SPLASH: &str = "nathans.Skins.pukesplash";
 
 fn decal_image(session: &mut super::Session, projectors: &mut super::Projectors, (images, animated): (&mut Assets<Image>, &mut AnimatedImages), name: &str) -> Option<(Handle<Image>, Vec2, Option<FinalBlend>)> {
-    if let Some(found) = projectors.decal_images.get(name) {
-        return found.clone();
-    }
-    let found = super::open_game(&mut session.library, session.map_system.as_deref()).and_then(|game| projector_image(game, |picture| animated.add_picture(images, picture), name));
-    projectors.decal_images.insert(name.into(), found.clone());
-    found
+    let game = super::open_game(&mut session.library, session.map_system.as_deref());
+    super::cached_projector_image(&mut projectors.decal_images, game, |picture| animated.add_picture(images, picture), name)
 }
 
 fn load_wound_splats(

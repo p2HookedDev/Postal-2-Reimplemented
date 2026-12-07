@@ -391,7 +391,7 @@ impl<L: LoaderRef> Vm<L> {
                 build_node_lists(&mut self.store, &self.script.lookups.class_names, this, native == Native::BuildHomeNodeLists);
                 return Ok(None);
             }
-            _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+            _ => return Err(Error::unknown_native(native)),
         }))
     }
 
@@ -493,7 +493,7 @@ impl<L: LoaderRef> Vm<L> {
     fn breadth_path_to(&mut self, graph: &mut Graph, pawn: ObjectId, start: usize, start_weight: i32, evaluator: Evaluator) -> Result<Searched, Error> {
         let can_crouch = self.store.flag_of(pawn, Prop::bCanCrouch);
         let (radius, height) = match can_crouch {
-            true => (self.store.float_of(pawn, Prop::CrouchRadius), self.store.float_of(pawn, Prop::CrouchHeight)),
+            true => self.crouch_size(pawn),
             false => self.store.collision_size(pawn),
         };
         let (radius, height) = (radius as i32, height as i32);
@@ -813,17 +813,13 @@ impl<L: LoaderRef> Vm<L> {
     fn reachable(&mut self, pawn: ObjectId, from: Vector, to: Vector, goal: Option<ObjectId>) -> bool {
         let crouches = self.store.flag_of(pawn, Prop::bCanCrouch) && !self.store.flag_of(pawn, Prop::bIsCrouched) && !self.store.is_a(pawn, "FPSPawn");
         let standing = self.store.collision_size(pawn);
-        let crouched = (self.store.float_of(pawn, Prop::CrouchRadius), self.store.float_of(pawn, Prop::CrouchHeight));
+        let crouched = self.crouch_size(pawn);
         if !crouches || standing == crouched {
             return self.physics_reachable(pawn, from, to, goal);
         }
-        let resize = |store: &mut ObjectStore, (radius, height): (f32, f32)| {
-            store.set(pawn, Prop::CollisionRadius, Value::Float(radius));
-            store.set(pawn, Prop::CollisionHeight, Value::Float(height));
-        };
-        resize(&mut self.store, crouched);
+        self.set_collision_size(pawn, crouched);
         let reached = self.physics_reachable(pawn, from - Vector::new(0.0, 0.0, standing.1 - crouched.1), to, goal);
-        resize(&mut self.store, standing);
+        self.set_collision_size(pawn, standing);
         reached
     }
 

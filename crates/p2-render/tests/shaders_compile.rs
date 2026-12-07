@@ -6,7 +6,7 @@ use wesl::{CompileOptions, Feature};
 
 const BEVY: &str = "0.20.0";
 
-const ENTRIES: [(&str, &[&str]); 68] = [
+const ENTRIES: [(&str, &[&str]); 69] = [
     ("particle", &["P2_PARTICLE_LEVELS", "SKY_VIEW"]),
     ("actor_light", &["SKY_VIEW"]),
     ("sun_levels", &[]),
@@ -53,6 +53,7 @@ const ENTRIES: [(&str, &[&str]); 68] = [
     ("debris", &[]),
     ("debris", &["SHADOW_FILTER_METHOD_GAUSSIAN"]),
     ("particle", &["P2_PARTICLE_LEVELS"]),
+    ("particle", &["PARTICLE_MESH", "P2_PARTICLE_LEVELS"]),
     ("tone", &[]),
     ("reflections", &[]),
     ("lamp_fog", &[]),

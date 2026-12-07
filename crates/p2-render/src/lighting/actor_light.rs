@@ -13,7 +13,7 @@ use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, Mater
 use bevy::reflect::Reflect;
 use bevy::render::render_resource::{RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
 use bevy::shader::{Shader, ShaderDefVal, ShaderRef};
-use p2_math::{Rotator, Vector};
+use p2_math::{Bounds, Rotator, Vector};
 use p2_assets::{Model, SkeletalMesh, StaticMesh, StaticMeshInstance};
 use p2_render_cpu::{HardwareKind, HardwareLight, LightEffect, MeshLight, MeshPlacement, VertexLight, Walls, actor_ambient, ambient_glow, hardware_ambient, leaf_lights, leaves_ambient, relevant_lights, static_mesh_light};
 use p2_bevy_assets::{lighting_colors, set_vertex_colors, to_bevy, unreal_mesh_matrix};
@@ -30,7 +30,7 @@ use bevy::transform::components::Transform;
 use crate::world::scene::SectionView;
 use crate::world::level_collision::{LevelCollision, StaticCollision};
 use crate::world::shader_layers::{Layers, ShaderLayers};
-use crate::gpu::shaders::{ShaderDef, add_material};
+use crate::gpu::shaders::{Mark, ShaderDef, add_material, apply_marks};
 
 use p2_render_cpu::MAX_HARDWARE_LIGHTS;
 use crate::gpu::shaders::SkyKey;
@@ -98,11 +98,9 @@ pub fn points_sphere(points: &[[f32; 3]]) -> ([f32; 3], f32) {
     if points.is_empty() {
         return ([0.0; 3], 0.0);
     }
-    let (lo, hi) = points.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| {
-        ([0, 1, 2].map(|i| lo[i].min(p[i])), [0, 1, 2].map(|i| hi[i].max(p[i])))
-    });
-    let center = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
-    let half = [0, 1, 2].map(|i| (hi[i] - lo[i]) / 2.0);
+    let Bounds { min, max } = Bounds::from_points(points.iter().map(|&p| Vector::from(p)));
+    let center = [0, 1, 2].map(|i| (min[i] + max[i]) / 2.0);
+    let half = [0, 1, 2].map(|i| (max[i] - min[i]) / 2.0);
     (center, (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt())
 }
 
@@ -216,7 +214,7 @@ crate::world::shader_layers::layered_material!(
 
 impl From<&HardwareLighting> for SkyKey {
     fn from(extension: &HardwareLighting) -> Self {
-        Self { sky: extension.sky, mirror: crate::modern::pool_mirror_on(extension.layers.detail.z as u32), light: crate::modern::light_source(extension.layers.detail.z as u32), glass: false }
+        Self::of_layers(extension.sky, &extension.layers)
     }
 }
 
@@ -281,19 +279,29 @@ pub struct HardwareLightUniform {
     pub attenuation: Vec4,
 }
 
+#[derive(Clone, Copy)]
+#[repr(u32)]
+enum LightKind {
+    Point = 0,
+    Spot = 1,
+    Sun = 2,
+    Lamp = 3,
+    Fill = 4,
+}
+
 impl HardwareLightUniform {
     fn new(light: &HardwareLight, origin: Vec3) -> Self {
         let kind = match light.kind {
-            HardwareKind::Point => 0,
-            HardwareKind::Spot => 1,
-            HardwareKind::Directional => 2,
+            HardwareKind::Point => LightKind::Point,
+            HardwareKind::Spot => LightKind::Spot,
+            HardwareKind::Directional => LightKind::Sun,
         };
         let position = Vec3::from(to_bevy(light.position)) + origin;
         let [r, g, b] = light.color;
         Self {
             position: position.extend(light.range),
             direction: Vec3::from(to_bevy(light.direction)),
-            kind,
+            kind: kind as u32,
             color: Vec4::new(r, g, b, 0.0),
             attenuation: Vec4::new(light.attenuation[0], light.attenuation[1], 0.0, 0.0),
         }
@@ -310,12 +318,7 @@ impl MaterialExtension for HardwareLighting {
         _layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        crate::gpu::shaders::unmark_normal_map(descriptor);
-        crate::gpu::shaders::cast_both_sides(descriptor, key.mesh_key);
-        crate::post::reflections::write_class_in_prepass(descriptor, crate::post::reflections::LayersHeld::InActorShading);
-        crate::gpu::shaders::mark_pool_mirror(descriptor, key.mesh_key, key.bind_group_data);
-        crate::gpu::shaders::test_depth_early(descriptor, key.mesh_key, key.bind_group_data);
-        crate::gpu::shaders::mark_sky(descriptor, key.bind_group_data);
+        apply_marks(descriptor, key.mesh_key, key.bind_group_data, Mark::ACTOR);
         Ok(())
     }
 
@@ -381,7 +384,7 @@ pub struct ActorLightPlugin;
 
 impl Plugin for ActorLightPlugin {
     fn build(&self, app: &mut App) {
-        add_material::<ActorLitMaterial>(app, FILE);
+        add_material::<ActorLitMaterial>(app, Some(FILE));
     }
 }
 
@@ -631,7 +634,7 @@ pub(crate) fn light_actors(
         .as_deref()
         .and_then(|look| look.0)
         .or_else(|| cameras.iter().next().copied())
-        .map(|view| Vector::from(to_bevy((view.translation - origin).to_array())));
+        .map(|view| p2_bevy_assets::scene_to_unreal(view.translation, origin));
     let mut world = RelightWorld { environment, level, model: &level.model, origin, map_lights, view_models, eye, level_time: frames.facts.level_time, settings: frames.settings.as_deref() };
     let canvas_below = frames.view.as_deref().map_or([false; OVERLAY_LAYERS.len()], |view| view.canvas_below);
     if !canvases.is_empty() {

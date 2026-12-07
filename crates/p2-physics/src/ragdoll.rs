@@ -215,6 +215,13 @@ impl World {
         }
     }
 
+    pub(crate) fn forget_ragdoll_part(&mut self, handle: RigidBodyHandle) {
+        for ragdoll in &mut self.ragdolls {
+            ragdoll.parts.retain(|&part| part != handle);
+        }
+        self.ragdolls.retain(|ragdoll| !ragdoll.parts.is_empty());
+    }
+
     pub(crate) fn is_ragdoll_part(&self, handle: RigidBodyHandle) -> bool {
         self.ragdolls.iter().any(|ragdoll| ragdoll.parts.contains(&handle))
     }
@@ -495,6 +502,21 @@ mod tests {
             assert!((3.0..12.0).contains(&z), "part at height {z}");
         }
         assert!(slept.is_some_and(|f| f < 240), "slept at frame {slept:?}");
+    }
+
+    #[test]
+    fn a_removed_body_leaves_its_ragdoll() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        let cone = JointLimit::Cone { swing: Some([0.7, 0.7]), twist: Some(0.3) };
+        let mut bodies = world.add_ragdoll(&chain(150.0, cone, [0.0; 3].into()));
+        let removed = bodies.pop().unwrap();
+        world.remove_body(removed);
+        assert!(!world.is_ragdoll_part(removed.0));
+        assert!(bodies.iter().all(|b| world.is_ragdoll_part(b.0)));
+        for b in bodies {
+            world.remove_body(b);
+        }
+        assert!(world.ragdolls.is_empty());
     }
 
     #[test]

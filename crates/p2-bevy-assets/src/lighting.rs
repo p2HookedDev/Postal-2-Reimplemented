@@ -5,7 +5,7 @@ pub const MODULATE_2X: f32 = 4.594_794;
 
 pub fn modulate_2x(byte: u8) -> f32 {
     static TABLE: std::sync::LazyLock<[f32; 256]> =
-        std::sync::LazyLock::new(|| std::array::from_fn(|byte| (2.0 * byte as f32 / 255.0).powf(2.2)));
+        std::sync::LazyLock::new(|| std::array::from_fn(|byte| p2_math::display_to_linear(2.0 * byte as f32 / 255.0)));
     TABLE[usize::from(byte)]
 }
 

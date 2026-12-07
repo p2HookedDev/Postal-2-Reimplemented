@@ -4,11 +4,13 @@ use p2_assets::{ElemTm, KMeshProps};
 
 use p2_physics::Shape;
 
+use crate::collision::{Placement, box_corners};
+
 const ME_TO_UNREAL: f32 = p2_physics::UNITS_PER_METER;
 const CYLINDER_SIDES: usize = 12;
 
-pub(crate) fn mesh_shapes(props: Option<&KMeshProps>, bounds: (p2_math::Vector, p2_math::Vector), scale: p2_math::Vector, pre_pivot: p2_math::Vector) -> Vec<Shape> {
-    let place = |p: p2_math::Vector| [0, 1, 2].map(|i| (p[i] - pre_pivot[i]) * scale[i]);
+pub(crate) fn mesh_shapes(props: Option<&KMeshProps>, bounds: (p2_math::Vector, p2_math::Vector), placement: &Placement) -> Vec<Shape> {
+    let place = |p: p2_math::Vector| placement.in_body(p.into());
     let (min, max) = bounds;
     let Some(props) = props else {
         return vec![Shape::Hull(box_corners(min, max).map(place).to_vec())];
@@ -17,7 +19,7 @@ pub(crate) fn mesh_shapes(props: Option<&KMeshProps>, bounds: (p2_math::Vector, 
     let geom = &props.geom;
     let mut shapes = Vec::new();
     for sphere in &geom.spheres {
-        let largest = <[f32; 3]>::from(scale).iter().fold(0.0_f32, |a, s| a.max(s.abs()));
+        let largest = <[f32; 3]>::from(placement.scale).iter().fold(0.0_f32, |a, s| a.max(s.abs()));
         shapes.push(Shape::Sphere((place(element(&sphere.tm, [0.0; 3].into()).into())).into(), sphere.radius * ME_TO_UNREAL * largest));
     }
     for b in &geom.boxes {
@@ -42,10 +44,6 @@ pub(crate) fn mesh_shapes(props: Option<&KMeshProps>, bounds: (p2_math::Vector, 
     shapes
 }
 
-fn box_corners(min: p2_math::Vector, max: p2_math::Vector) -> [p2_math::Vector; 8] {
-    std::array::from_fn(|i| [0, 1, 2].map(|axis| if i >> axis & 1 == 0 { min[axis] } else { max[axis] }).into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -58,7 +56,8 @@ mod tests {
 
     #[test]
     fn a_mesh_without_props_is_its_box() {
-        let shapes = mesh_shapes(None, ([-1.0; 3].into(), [1.0; 3].into()), [2.0, 2.0, 2.0].into(), [1.0, 0.0, 0.0].into());
+        let placement = Placement { location: p2_math::Vector::ZERO, rotation: p2_math::Rotator::ZERO, scale: [2.0, 2.0, 2.0].into(), pre_pivot: [1.0, 0.0, 0.0].into() };
+        let shapes = mesh_shapes(None, ([-1.0; 3].into(), [1.0; 3].into()), &placement);
         let [Shape::Hull(points)] = shapes.as_slice() else { panic!("one hull") };
         assert!(points.contains(&[-4.0, -2.0, -2.0]) && points.contains(&[0.0, 2.0, 2.0]));
     }

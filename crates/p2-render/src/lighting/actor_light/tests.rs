@@ -62,6 +62,12 @@ fn identical_lighting_unchanged() {
 }
 
 #[test]
+fn a_point_sphere_is_centred_on_the_points_box_and_reaches_its_corners() {
+    assert_eq!(points_sphere(&[[-1.0, 6.0, 2.0], [3.0, 0.0, 14.0], [1.0, 3.0, 8.0]]), ([1.0, 3.0, 8.0], 7.0));
+    assert_eq!(points_sphere(&[]), ([0.0; 3], 0.0));
+}
+
+#[test]
 fn blend_converges_to_target() {
     let (mut shown, target) = (lighting(0.1, &[light(0.0, 0.2)]), lighting(0.6, &[light(3.0, 0.9)]));
     let next = blend_lighting(&shown, &target, 0.5);

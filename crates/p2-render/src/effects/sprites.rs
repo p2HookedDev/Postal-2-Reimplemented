@@ -2,7 +2,7 @@
 
 use bevy::app::{App, Plugin, Update};
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
-use bevy::ecs::prelude::{Add, Commands, Component, On, Query, Res, ResMut, Resource};
+use bevy::ecs::prelude::{Add, Commands, Component, On, Query, ResMut};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::system::Local;
 use bevy::image::Image;
@@ -13,10 +13,8 @@ use bevy::transform::components::Transform;
 use p2_assets::Blending;
 use p2_math::Vector;
 use p2_vm::ERenderStyle;
-use rustc_hash::FxHashMap;
 use crate::world::components::{FollowActor, SceneView};
-use crate::effects::particle_frame::DrawnParticles;
-use crate::effects::particle_material::{ParticleMaterial, SharedParticleKey, sprite_blend};
+use crate::effects::particle_material::{ParticleMaterial, ParticleMaterials, sprite_blend};
 
 #[derive(Component, Clone)]
 pub struct SpriteLook {
@@ -31,15 +29,9 @@ pub struct SpriteSystems;
 
 pub struct SpritePlugin;
 
-#[derive(Resource, Default)]
-struct SpriteMaterials {
-    level: u32,
-    materials: FxHashMap<SharedParticleKey, Handle<ParticleMaterial>>,
-}
-
 impl Plugin for SpritePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SpriteMaterials>().add_observer(add_sprite_quad).add_systems(Update, (face_sprites, forget_sprite_materials).in_set(SpriteSystems));
+        app.init_resource::<ParticleMaterials>().add_observer(add_sprite_quad).add_systems(Update, face_sprites.in_set(SpriteSystems));
     }
 }
 
@@ -49,24 +41,14 @@ fn add_sprite_quad(
     looks: Query<&SpriteLook>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ParticleMaterial>>,
-    mut cache: ResMut<SpriteMaterials>,
+    mut shared: ResMut<ParticleMaterials>,
     mut quad: Local<Option<Handle<Mesh>>>,
 ) {
     let entity = add.event().entity;
     let Ok(look) = looks.get(entity) else { return };
     let quad = quad.get_or_insert_with(|| meshes.add(sprite_quad())).clone();
-    let material = ParticleMaterial::sprite(look.image.clone(), sprite_blend(look.blending, look.style));
-    let material = cache.materials.entry(material.shared_key()).or_insert_with(|| materials.add(material)).clone();
+    let material = shared.get_or_add(&mut materials, ParticleMaterial::sprite(look.image.clone(), sprite_blend(look.blending, look.style)));
     commands.entity(entity).insert((Mesh3d(quad), MeshMaterial3d(material)));
-}
-
-fn forget_sprite_materials(drawn: Option<Res<DrawnParticles>>, mut cache: ResMut<SpriteMaterials>) {
-    if let Some(drawn) = drawn
-        && cache.level != drawn.level
-    {
-        cache.level = drawn.level;
-        cache.materials.clear();
-    }
 }
 
 /// Corners are `Location +/- X +/- Y`; which camera axis is up is (unverified).

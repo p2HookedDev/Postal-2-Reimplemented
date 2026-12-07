@@ -20,7 +20,7 @@ impl<L: LoaderRef> Vm<L> {
                 if remaining <= 0.0 || self.store.is_deleted(actor) || !self.is_animating(actor, index as i32) {
                     break;
                 }
-                let velocity = self.store.vec3_of(actor, Prop::Velocity);
+                let velocity = self.store.vector(actor, Prop::Velocity);
                 let Some(state) = self.channel_mut(actor, index as i32) else { break };
                 let old = state.frame;
                 let notify_disabled = state.notify_disabled;
@@ -115,7 +115,7 @@ impl<L: LoaderRef> Vm<L> {
             return false;
         };
         let animating = self.is_animating(actor, channel);
-        let velocity = self.store.vec3_of(actor, Prop::Velocity);
+        let velocity = self.store.vector(actor, Prop::Velocity);
         let keeps_looping = looping && animating && self.channel(actor, channel).is_some_and(|state| state.looping && state.sequence == sequence);
         let from = if !keeps_looping && (tween > 0.0 || tween == -1.0 || frames <= 1.0) { self.kept_pose(actor) } else { None };
         let Some(state) = self.valid_channel(actor, channel) else { return false };

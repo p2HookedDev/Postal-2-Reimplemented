@@ -6,7 +6,6 @@ use rustc_hash::FxHashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::enums::EPhysics;
-use crate::interp::{float, int};
 use crate::object::{Span, Stamp};
 use crate::props::DRAWN;
 use crate::{Class, ClassId, ClassName, NameId, Object, ObjectId, Prop, PropertyName, Value, actors, lower_lookup, lowercase_index, memory, profiling};
@@ -337,8 +336,41 @@ impl ObjectStore {
         }
     }
 
+    pub fn byte_or(&self, object: ObjectId, property: impl PropertyName, default: u8) -> u8 {
+        match self.word(object, property) {
+            Some((word, memory::Shape::Byte)) => word as u8,
+            _ => default,
+        }
+    }
+
+    pub fn int_or(&self, object: ObjectId, property: impl PropertyName, default: i32) -> i32 {
+        match self.word(object, property) {
+            Some((word, memory::Shape::Int)) => word as i32,
+            _ => default,
+        }
+    }
+
+    pub fn float_or(&self, object: ObjectId, property: impl PropertyName, default: f32) -> f32 {
+        match self.word(object, property) {
+            Some((word, memory::Shape::Float)) => f32::from_bits(word),
+            _ => default,
+        }
+    }
+
+    pub fn flag_or(&self, object: ObjectId, property: impl PropertyName, default: bool) -> bool {
+        match self.word(object, property) {
+            Some((word, memory::Shape::Bool)) => word != 0,
+            _ => default,
+        }
+    }
+
     pub fn rotator_of(&self, object: ObjectId, property: impl PropertyName) -> Rotator {
-        self.members::<3>(object, property).map_or(Rotator::ZERO, |members| members.map(|m| int(&m)).into())
+        self.member_words::<3>(object, property).map_or(Rotator::ZERO, |members| {
+            members.map(|m| match m {
+                (word, memory::Shape::Int) => word as i32,
+                _ => 0,
+            }).into()
+        })
     }
 
     pub(crate) fn set_vector(&mut self, object: ObjectId, property: impl PropertyName, value: Vector) {
@@ -354,10 +386,6 @@ impl ObjectStore {
         })
     }
 
-    pub(crate) fn vec3_of(&self, object: ObjectId, property: impl PropertyName) -> Vector {
-        self.members::<3>(object, property).map_or(Vector::ZERO, |members| members.map(|m| float(&m)).into())
-    }
-
     #[inline]
     pub fn location(&self, actor: ObjectId) -> Vector {
         self.vector(actor, Prop::Location)
@@ -365,28 +393,22 @@ impl ObjectStore {
 
     #[inline]
     pub fn rotation(&self, actor: ObjectId) -> Rotator {
-        self.member_words::<3>(actor, Prop::Rotation).map_or(Rotator::ZERO, |members| {
-            members.map(|m| match m {
-                (word, memory::Shape::Int) => word as i32,
-                _ => 0,
-            }).into()
-        })
+        self.rotator_of(actor, Prop::Rotation)
     }
 
     pub fn is_a(&self, object: ObjectId, class_name: impl ClassName) -> bool {
         self.object(object).class.is_some_and(|class| class_name.is_base_of(self, class))
     }
 
+    pub(crate) fn ancestors(&self, class: ClassId) -> impl Iterator<Item = ClassId> {
+        std::iter::successors(Some(class), move |&class| self.class(class).super_class)
+    }
+
     pub(crate) fn class_has_name(&self, class: ClassId, name: NameId) -> bool {
-        let mut current = Some(class);
-        while let Some(class) = current {
+        self.ancestors(class).any(|class| {
             self.count(profiling::Work::ClassTestStep);
-            if self.class(class).name == name {
-                return true;
-            }
-            current = self.class(class).super_class;
-        }
-        false
+            self.class(class).name == name
+        })
     }
 
     pub(crate) fn class_is_named(&self, class: ClassId, class_name: &str) -> bool {
@@ -394,15 +416,10 @@ impl ObjectStore {
         if class_name.eq_ignore_ascii_case("Actor") {
             return self.class(class).is_actor();
         }
-        let mut current = Some(class);
-        while let Some(class) = current {
+        self.ancestors(class).any(|class| {
             self.count(profiling::Work::ClassTestStep);
-            if self.name(self.class(class).name).eq_ignore_ascii_case(class_name) {
-                return true;
-            }
-            current = self.class(class).super_class;
-        }
-        false
+            self.name(self.class(class).name).eq_ignore_ascii_case(class_name)
+        })
     }
 
     #[inline]
@@ -479,7 +496,7 @@ pub(crate) mod tests {
     #[should_panic(expected = "not on the drawn list")]
     fn a_host_read_off_the_drawn_list_fails_in_debug_builds() {
         let (vm, actor) = actor_vm("drawn-stamp-guard");
-        vm.store.reading_drawn(|| vm.store.location(actor));
+        vm.store.reading_drawn(|| vm.store.vector(actor, Prop::Location));
         vm.store.reading_drawn(|| vm.store.float_of(actor, Prop::TimerCounter));
     }
 }

@@ -16,7 +16,8 @@ import bevy_pbr::{
     },
     ssr::raymarch,
 };
-import package::p2_render::sun_shadow::{ShadowLookup, sun_faced, sun_seen_from, sun_visibility};
+import package::p2_render::sun_shadow::{ShadowLookup, sun_faced, sun_seen_from, sun_visibility, world_lookup};
+import package::p2_render::relief::base_relief;
 import package::p2_render::sun_levels::LevelSource;
 import package::p2_render::lamp_shadow::lamp_light;
 @if(SCREEN_SUN)
@@ -119,6 +120,13 @@ fn shade_surface(incoming: ModernLight, layers: ShaderLayers, color: vec4<f32>, 
     let wet = wet_color(color.rgb, incoming.pool);
     let lit = pooled_surface_lit(select(wet, vec3(1.0), darken), incoming.position, wet_normal(normal, incoming.pool), incoming);
     return vec4(add_dynamic(layers, lit, wet, darken, dynamic), color.a);
+}
+
+fn modern_surface(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, layers: ShaderLayers, color: vec4<f32>, darken: bool, see_through: bool, pool: Pool, glow: vec3<f32>, dynamic: vec3<f32>) -> vec4<f32> {
+    let bumped = base_relief(in, pbr_input, normal, layers.detail.z);
+    var incoming = modern_light(in, pbr_input, sun, normal, bumped, normal, layers.detail.z, layers.blend, darken, pool, world_lookup());
+    incoming.glow = glow;
+    return shade_surface(incoming, layers, color, bumped, darken, see_through, dynamic);
 }
 
 const GLASS_STEPS: u32 = 24u;

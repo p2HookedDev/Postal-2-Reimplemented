@@ -2,7 +2,7 @@ use super::*;
 
 impl Simulation {
     fn pass_switches(vm: &Vm<Arc<Loader>>, switches: &mut Vec<(ObjectId, Option<Option<ObjectId>>)>, new: &[ObjectId], frame: &mut VmFrame) {
-        switches.extend(new.iter().filter(|&&object| is_switch(vm, object)).map(|&object| (object, None)));
+        switches.extend(new.iter().filter(|&&object| vm.store.is_a(object, Kind::MaterialSwitch)).map(|&object| (object, None)));
         for (switch, last) in switches {
             if vm.store.object(*switch).class.is_none() {
                 continue;
@@ -10,7 +10,7 @@ impl Simulation {
             let now = vm.store.object_of(*switch, Prop::Material);
             if *last != Some(now) {
                 *last = Some(now);
-                frame.material_switches.push((vm.store.object(*switch).path.clone(), now.map(|material| vm.store.object(material).path.clone())));
+                frame.kept.material_switches.push((vm.store.object(*switch).path.clone(), now.map(|material| vm.store.object(material).path.clone())));
             }
         }
     }
@@ -28,10 +28,10 @@ impl Simulation {
         );
     }
 
-    pub(in crate::play) fn read_after_hud(&mut self, frame: &mut VmFrame, watched: &[ObjectId], forces: bool) {
+    pub(in crate::play) fn read_after_hud(&mut self, frame: &mut VmFrame, watched: &[ObjectId], forces: bool, photo: photo::PhotoMode) {
         let mut started = Instant::now();
         let mut part = |frame: &mut VmFrame, name: &'static str| frame.times.push((name, std::mem::replace(&mut started, Instant::now()).elapsed()));
-        self.begin_reads();
+        self.begin_reads(photo);
         self.read_hud_actors(frame);
         let new: Vec<ObjectId> = self.vm.object_ids().skip(self.seen).collect();
         self.seen += new.len();
@@ -39,10 +39,10 @@ impl Simulation {
         part(frame, "after hud: hud actors and spawned");
         for index in 0..self.hud_drawn.len() {
             let actor = self.hud_drawn[index];
-            self.pass_actor(actor, &mut frame.actor_changes, &mut frame.spawned);
+            self.pass_actor(actor, &mut frame.actor_changes, &mut frame.kept.spawned);
         }
         for &actor in watched.iter().chain(&new) {
-            self.pass_actor(actor, &mut frame.actor_changes, &mut frame.spawned);
+            self.pass_actor(actor, &mut frame.actor_changes, &mut frame.kept.spawned);
         }
         part(frame, "after hud: watched actors");
         self.update_tracked_lists(frame, &new);
@@ -54,7 +54,7 @@ impl Simulation {
         self.take_host_commands(frame);
         part(frame, "after hud: host commands");
         let vm = &self.vm;
-        frame.emitter_changes = self.emitter_values.changes(vm, watched, self.mark);
+        frame.kept.emitter_changes = self.emitter_values.changes(vm, watched, self.mark);
         part(frame, "after hud: emitter changes");
         if forces {
             frame.forces.extend(vm.drag_actors().into_iter().map(|(location, velocity, radius, scale)| ActorForce { location, velocity, radius, scale }));
@@ -144,7 +144,7 @@ impl Simulation {
                 }
             }
         }
-        frame.spawned.extend(
+        frame.kept.spawned.extend(
             new.iter()
                 .filter(|&&actor| self.vm.store.is_a(actor, Kind::Actor))
                 .map(|&actor| Spawned {
@@ -163,15 +163,11 @@ impl Simulation {
     fn update_tracked_lists(&mut self, frame: &mut VmFrame, new: &[ObjectId]) {
         let vm = &self.vm;
         let destroyed = |actor: ObjectId| vm.store.is_deleted(actor);
-        track(
-            &mut self.lights,
-            new,
-            |actor| vm.store.flag_of(actor, Prop::bDynamicLight) || crate::actors::mesh_light(vm, actor).is_some(),
-            destroyed,
-        );
+        track(&mut self.lights, new, |actor| vm.store.flag_of(actor, Prop::bDynamicLight), destroyed);
         track(&mut self.glows, new, |actor| glows(vm, actor), destroyed);
         track(&mut self.volumes, new, |actor| vm.store.is_a(actor, Kind::Volume), destroyed);
         track(&mut self.corona_lights, new, |actor| crate::actors::is_corona(vm, actor), destroyed);
+        track(&mut self.fluid_surfaces, new, |actor| vm.store.is_a(actor, Kind::FluidSurfaceInfo), destroyed);
         Self::pass_switches(vm, &mut self.switches, new, frame);
         fluid_touchers(vm, &self.fluid_surfaces, &mut frame.fluid_touchers);
         if let Some(view) = self.view {
@@ -207,26 +203,26 @@ impl Simulation {
                 )
             })
             .collect();
-        frame.plings.append(&mut self.vm.actor_fx.plings);
+        frame.kept.plings.append(&mut self.vm.actor_fx.plings);
         frame.person_hits.append(&mut self.vm.actor_fx.person_hits);
         frame.heads_lost.append(&mut self.vm.actor_fx.heads_lost);
         frame.severed_limbs.extend(self.vm.severed_limbs());
         frame.fluid_hits.append(&mut self.vm.actor_fx.fluid_hits);
-        frame.projector_actors = self.vm.projector_actors();
+        frame.kept.projector_actors = self.vm.projector_actors();
         let vm = &self.vm;
         for command in commands {
             match command {
-                HostCommand::Projector(event) => frame.projections.push(match event {
+                HostCommand::Projector(event) => frame.kept.projections.push(match event {
                     ProjectorEvent::Attach(actor) => (event, projector_actor(vm, actor)),
                     ProjectorEvent::Detach(_) => (event, None),
                 }),
-                HostCommand::Particle(command) => frame.particles.push(command.with_properties(|emitter| emitter_properties(vm, emitter))),
-                HostCommand::Window(request) => frame.window = Some(request),
+                HostCommand::Particle(command) => frame.kept.particles.push(command.with_properties(|emitter| emitter_properties(vm, emitter))),
+                HostCommand::Window(request) => frame.kept.window = Some(request),
                 HostCommand::Quit => self.quit = true,
-                HostCommand::SetMouse([x, y]) => frame.set_mouse = Some([x as f32, y as f32]),
+                HostCommand::SetMouse([x, y]) => frame.kept.set_mouse = Some([x as f32, y as f32]),
                 HostCommand::SaveGame { slot, save } => crate::saves::write(slot, save),
                 HostCommand::OpenUrl(url) => open_url(&url),
-                HostCommand::Screenshot => frame.screenshot = true,
+                HostCommand::Screenshot => frame.kept.screenshot = true,
                 _ => {}
             }
         }
@@ -237,7 +233,7 @@ impl Simulation {
         let fog_of = |actor: &Option<ObjectId>| actor.and_then(|actor| crate::actors::zone_fog(vm, actor));
         if !self.zone_actors.iter().map(fog_of).eq(self.zone_fogs_sent.iter().copied()) {
             self.zone_fogs_sent = self.zone_actors.iter().map(fog_of).collect();
-            frame.zone_fogs = Some(self.zone_fogs_sent.clone());
+            frame.kept.zone_fogs = Some(self.zone_fogs_sent.clone());
         }
     }
 
@@ -248,7 +244,7 @@ impl Simulation {
         }
         if changed.is_some() || !std::mem::replace(&mut self.settings_sent, true) {
             let vm = &mut self.vm;
-            frame.settings = Some(p2_host::settings::Settings::read(|query| vm.get_command(query)));
+            frame.kept.settings = Some(p2_host::settings::Settings::read(|query| vm.get_command(query)));
         }
     }
 }

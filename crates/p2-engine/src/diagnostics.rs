@@ -231,7 +231,7 @@ pub struct DiagnosticsPlugin;
 impl Plugin for DiagnosticsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DiagnosticsLog>()
-            .init_resource::<Overlay>()
+            .init_resource::<OverlayPanel>()
             .init_resource::<Dump>()
             .add_systems(Update, (log_state, write_file, dump::advance_dump))
             .add_systems(Last, flush_on_exit)
@@ -240,31 +240,49 @@ impl Plugin for DiagnosticsPlugin {
 }
 
 #[derive(Resource, Default)]
-struct Overlay {
+struct OverlayPanel {
     open: bool,
     summary: String,
 }
 
-fn log_state(session: Option<ResMut<Session>>, play: Res<Play>, mut last: Local<(&'static str, String)>) {
-    let Some(mut session) = session else { return };
-    let session = session.bypass_change_detection();
+fn log_state(session: Option<Res<Session>>, play: Res<Play>, mut last: Local<(Option<StateKind>, String)>) {
+    let Some(session) = session else { return };
     let map = session.map().unwrap_or("none");
-    let kind = state_kind(session, &play);
-    if last.0 != kind || last.1 != map {
-        let state = if kind == "loading" { format!("loading (leaving map {map})") } else { format!("{kind}, map {map}") };
+    let kind = state_kind(&session, &play);
+    if last.0 != Some(kind) || last.1 != map {
+        let state = if kind == StateKind::Loading { format!("{kind} (leaving map {map})") } else { format!("{kind}, map {map}") };
         bevy::log::info!(target: "diagnostics", "state {state}");
-        *last = (kind, map.to_owned());
+        *last = (Some(kind), map.to_owned());
     }
 }
 
-fn state_kind(session: &Session, play: &Play) -> &'static str {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StateKind {
+    Loading,
+    NotPlaying,
+    Menu,
+    Playing,
+}
+
+impl std::fmt::Display for StateKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Loading => "loading",
+            Self::NotPlaying => "not playing",
+            Self::Menu => "menu",
+            Self::Playing => "playing",
+        })
+    }
+}
+
+fn state_kind(session: &Session, play: &Play) -> StateKind {
     if session.loading().is_some() {
-        return "loading";
+        return StateKind::Loading;
     }
     match play.world() {
-        None => "not playing",
-        Some(world) if world.shows_mouse() => "menu",
-        Some(_) => "playing",
+        None => StateKind::NotPlaying,
+        Some(world) if world.shows_mouse() => StateKind::Menu,
+        Some(_) => StateKind::Playing,
     }
 }
 
@@ -278,7 +296,7 @@ fn write_file(
     time: Res<Time<Real>>,
     log: Res<DiagnosticsLog>,
     particles: Option<Res<Particles>>,
-    mut overlay: ResMut<Overlay>,
+    mut overlay: ResMut<OverlayPanel>,
     mut since: Local<Option<(f32, u32)>>,
     mut file: Local<Option<std::fs::File>>,
 ) {
@@ -311,7 +329,7 @@ fn write_file(
 fn overlay(
     mut contexts: EguiContexts,
     keys: Res<ButtonInput<KeyCode>>,
-    mut overlay: ResMut<Overlay>,
+    mut overlay: ResMut<OverlayPanel>,
     (log, particles): (Res<DiagnosticsLog>, Option<Res<Particles>>),
     (play, mut times): (Res<Play>, ResMut<FrameTimes>),
     cameras: Query<&Transform, With<SceneView>>,

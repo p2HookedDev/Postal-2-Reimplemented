@@ -6,7 +6,7 @@ impl PlayWorld {
     }
 
     pub(in crate::play) fn level_position(&self, position: Vec3) -> Vector {
-        Vector::from(to_bevy(position - self.origin))
+        p2_bevy_assets::scene_to_unreal(position, self.origin)
     }
 }
 

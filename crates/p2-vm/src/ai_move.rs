@@ -174,7 +174,7 @@ impl<L: LoaderRef> Vm<L> {
                     self.latent_wait(LatentMove::WaitForLanding);
                 }
             }
-            _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+            _ => return Err(Error::unknown_native(native)),
         }
         Ok(None)
     }

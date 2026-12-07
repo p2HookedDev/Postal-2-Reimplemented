@@ -56,11 +56,12 @@ use p2_bevy_assets::{MODULATE_2X, rotator_matrix, to_bevy};
 
 use crate::lighting::actor_light::{ActorLit, settle_step};
 use crate::world::components::FollowBone;
-use crate::world::blended::{BlendedMaterial, OpaqueDecals, SkyStandard, SkyStandardMaterial, TerrainLayer, TerrainLayerMaterial};
+use crate::world::blended::{BlendedMaterial, OpaqueDecals};
+use crate::world::sky_standard::{SkyStandard, SkyStandardMaterial};
 use crate::world::lightmapped::{BakedLight, LightmappedMaterial};
 use crate::world::mesh_light::{DynamicLit, MeshLitMaterial};
 use crate::world::shader_layers::{Layers, ShaderLayers, Staged, uv_rows};
-use crate::world::terrain_material::{TerrainLayers, TerrainMaterial};
+use crate::world::terrain_material::{TerrainLayer, TerrainLayerMaterial, TerrainLayers, TerrainMaterial};
 use p2_host::settings::Settings;
 use p2_render_cpu::{Plane, VisibleZones, ZonePortals};
 use p2_vm::ObjectId;
@@ -87,7 +88,7 @@ pub use camera::view_rotation;
 use p2_vm::NEAR_CLIPPING_PLANE;
 use animated_materials::animate_materials;
 pub use animated_materials::AnimatedMaterials;
-pub(crate) use animated_materials::MaterialId;
+pub(crate) use materials::MaterialId;
 pub(crate) use restyle::{SwitchedLook, restyle_switched};
 pub(crate) use restyle::rebind_materials;
 #[cfg(test)]

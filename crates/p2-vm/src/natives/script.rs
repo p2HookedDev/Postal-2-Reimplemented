@@ -26,7 +26,7 @@ pub(super) fn text_native(native: Native, args: &mut [Value]) -> Result<Option<V
                 None => Value::Bool(false),
             }
         }
-        _ => return pure_text(native, args).map(Some).ok_or_else(|| Error::UnknownNative(format!("{native:?}"))),
+        _ => return pure_text(native, args).map(Some).ok_or_else(|| Error::unknown_native(native)),
     };
     Ok(Some(value))
 }
@@ -84,7 +84,7 @@ pub(super) fn random_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, args: 
                 break Value::Vector(v * (1.0 / (f64::from(size_squared).sqrt() as f32)));
             }
         },
-        _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+        _ => return Err(Error::unknown_native(native)),
     };
     Ok(Some(value))
 }
@@ -157,7 +157,7 @@ pub(super) fn reflect_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this:
                 _ => false,
             })
         }
-        _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+        _ => return Err(Error::unknown_native(native)),
     };
     Ok(Some(value))
 }
@@ -212,7 +212,7 @@ pub(super) fn state_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: O
             }
             return Ok(None);
         }
-        _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+        _ => return Err(Error::unknown_native(native)),
     };
     Ok(Some(value))
 }
@@ -241,7 +241,7 @@ pub(super) fn lifetime_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this
             }
             Value::Object(actor)
         }
-        _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+        _ => return Err(Error::unknown_native(native)),
     };
     Ok(Some(value))
 }

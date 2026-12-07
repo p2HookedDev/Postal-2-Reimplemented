@@ -315,7 +315,7 @@ impl<L: LoaderRef> Vm<L> {
         let (package, materials) = match self.world.mesh_materials.get(&mesh) {
             Some(known) => known.clone()?,
             None => {
-                let read = loader.loaded_export_by_path_of_class(&self.store.object(mesh).path, "StaticMesh").and_then(|(package, export)| {
+                let read = loader.loaded_export_by_path_of_class(&self.store.object(mesh).path, crate::bones::STATIC_MESH).and_then(|(package, export)| {
                     let source = loader.package(package);
                     let materials = read_static_mesh_materials(&source.package, &source.data, &source.package.exports[export]).ok()?;
                     Some((package, Arc::<[i32]>::from(materials)))

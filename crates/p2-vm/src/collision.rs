@@ -46,6 +46,10 @@ impl Placement {
     }
 }
 
+pub(crate) fn box_corners(min: Vector, max: Vector) -> [Vector; 8] {
+    std::array::from_fn(|i| [0, 1, 2].map(|axis| if i >> axis & 1 == 0 { min[axis] } else { max[axis] }).into())
+}
+
 #[derive(Clone)]
 pub(crate) struct PlacedShape {
     pub boxes: Arc<MeshCollision>,
@@ -188,8 +192,9 @@ impl<L: LoaderRef> Vm<L> {
         let radius = self.store.float_of(actor, Prop::CollisionRadius);
         let Some((primitive, brush, placement)) = self.primitive_placement(actor) else { return self.reach_of(actor, None) };
         let Some((min, max)) = self.local_shape(primitive, brush).and_then(|local| local.box_bounds) else { return radius };
-        let farthest = (0..8)
-            .map(|corner| placement.in_body([0, 1, 2].map(|i| if corner >> i & 1 == 0 { min[i] } else { max[i] })))
+        let farthest = box_corners(min.into(), max.into())
+            .into_iter()
+            .map(|corner| placement.in_body(corner.into()))
             .map(|p| p.iter().map(|c| c * c).sum::<f32>())
             .fold(0.0, f32::max)
             .sqrt();
@@ -225,7 +230,7 @@ impl<L: LoaderRef> Vm<L> {
             return found.clone();
         }
         let loader = self.loader.clone();
-        let read = loader.loaded_export_by_path_of_class(&self.store.object(model).path, "Model").and_then(|(package, export)| {
+        let read = loader.loaded_export_by_path_of_class(&self.store.object(model).path, crate::bones::MODEL).and_then(|(package, export)| {
             let source = loader.package(package);
             read_model(&source.package, &source.data, &source.package.exports[export]).ok().map(Arc::new)
         });
@@ -243,7 +248,7 @@ impl<L: LoaderRef> Vm<L> {
         } else {
             let loader = self.loader.clone();
             let path = &self.store.object(primitive).path;
-            loader.loaded_export_by_path_of_class(path, "StaticMesh").and_then(|(package, export)| {
+            loader.loaded_export_by_path_of_class(path, crate::bones::STATIC_MESH).and_then(|(package, export)| {
                 let source = loader.package(package);
                 let mesh = read_static_mesh(&source.package, &source.data, &source.package.exports[export]).ok()?;
                 let collision_model = loader.resolve_loaded(package, mesh.collision_model).and_then(|found| {
@@ -383,8 +388,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn projector_frustum(&mut self, projector: ObjectId, texture: ObjectId) -> Option<crate::projector::Frustum> {
-        let base = self.base_texture(texture);
-        let [u, v] = self.texture_size(base);
+        let [u, v] = self.material_size(texture, 0);
         if u <= 0 || v <= 0 {
             return None;
         }
@@ -400,17 +404,25 @@ impl<L: LoaderRef> Vm<L> {
         Some(crate::projector::frustum(&shape))
     }
 
-    fn base_texture(&mut self, mut material: ObjectId) -> ObjectId {
-        for _ in 0..MAX_MATERIAL_DEPTH {
-            self.load_stub(material);
-            let Some(next) = MATERIAL_SOURCES.iter().find(|(class, _)| self.store.is_a(material, *class)).and_then(|&(_, source)| self.store.object_of(material, source)) else { break };
-            material = next;
+    fn material_size(&mut self, material: ObjectId, depth: usize) -> [i32; 2] {
+        if depth == MAX_MATERIAL_DEPTH {
+            return [0, 0];
         }
-        material
+        self.load_stub(material);
+        let size_of = |vm: &mut Self, property: Prop| vm.store.object_of(material, property).map(|next| vm.material_size(next, depth + 1));
+        if self.store.is_a(material, Kind::Shader) {
+            size_of(self, Prop::Diffuse).or_else(|| size_of(self, Prop::SelfIllumination)).unwrap_or([0, 0])
+        } else if self.store.is_a(material, Kind::Combiner) {
+            let [one, two] = [Prop::Material1, Prop::Material2].map(|property| size_of(self, property).unwrap_or([0, 0]));
+            [one[0].max(two[0]), one[1].max(two[1])]
+        } else if self.store.is_a(material, Kind::Modifier) {
+            size_of(self, Prop::Material).unwrap_or([0, 0])
+        } else {
+            self.texture_size(material)
+        }
     }
 }
 
-const MATERIAL_SOURCES: [(&str, &str); 3] = [("Modifier", "Material"), ("Shader", "Diffuse"), ("Combiner", "Material1")];
 const MAX_MATERIAL_DEPTH: usize = 8;
 
 fn cylinder_meets_box(at: Vector, radius: f32, height: f32, center: Vector, extent: Vector) -> bool {

@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod retail_enum;
 mod rng;
 pub use rng::{Rng, SRand};
 
@@ -82,6 +83,13 @@ fn quat_rotate([qx, qy, qz, w]: [f32; 4], v: Vector) -> Vector {
     let t = u.cross(v) * 2.0;
     let ut = u.cross(t);
     v + t * w + ut
+}
+
+pub const DISPLAY_GAMMA: f32 = 2.2;
+
+#[inline]
+pub fn display_to_linear(display: f32) -> f32 {
+    display.powf(DISPLAY_GAMMA)
 }
 
 #[inline]
@@ -399,9 +407,91 @@ impl From<Rotator> for [i32; 3] {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bounds {
+    pub min: Vector,
+    pub max: Vector,
+}
+
+impl Bounds {
+    pub const EMPTY: Self = Self { min: Vector::new(f32::MAX, f32::MAX, f32::MAX), max: Vector::new(f32::MIN, f32::MIN, f32::MIN) };
+
+    #[inline]
+    pub fn from_points(points: impl IntoIterator<Item = Vector>) -> Self {
+        let mut bounds = Self::EMPTY;
+        for p in points {
+            bounds.grow(p);
+        }
+        bounds
+    }
+
+    #[inline]
+    pub fn grow(&mut self, p: Vector) {
+        *self = self.union(Self { min: p, max: p });
+    }
+
+    #[inline]
+    pub fn union(mut self, other: Self) -> Self {
+        for i in 0..3 {
+            self.min[i] = self.min[i].min(other.min[i]);
+            self.max[i] = self.max[i].max(other.max[i]);
+        }
+        self
+    }
+
+    #[inline]
+    pub fn overlaps(self, other: Self) -> bool {
+        (0..3).all(|i| self.min[i] <= other.max[i] && self.max[i] >= other.min[i])
+    }
+}
+
+/// The points with `normal · p == d`; `distance` is positive on the side the normal faces.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Plane {
+    pub normal: Vector,
+    pub d: f32,
+}
+
+impl Plane {
+    #[inline]
+    pub fn distance(self, p: Vector) -> f32 {
+        self.normal.dot(p) - self.d
+    }
+
+    #[inline]
+    pub fn flipped(self) -> Self {
+        Self { normal: self.normal * -1.0, d: -self.d }
+    }
+}
+
+impl From<[f32; 4]> for Plane {
+    #[inline]
+    fn from([x, y, z, d]: [f32; 4]) -> Self {
+        Self { normal: Vector::new(x, y, z), d }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounds_fold_join_and_overlap() {
+        let b = Bounds::from_points([Vector::new(1.0, -2.0, 3.0), Vector::new(-1.0, 4.0, 0.5)]);
+        assert_eq!(b, Bounds { min: Vector::new(-1.0, -2.0, 0.5), max: Vector::new(1.0, 4.0, 3.0) });
+        assert_eq!(Bounds::from_points(std::iter::empty()), Bounds::EMPTY);
+        let touching = Bounds { min: Vector::new(1.0, 0.0, 0.0), max: Vector::new(3.0, 1.0, 1.0) };
+        let apart = Bounds { min: Vector::new(1.5, 0.0, 0.0), max: Vector::new(3.0, 1.0, 1.0) };
+        assert!(b.overlaps(touching) && touching.overlaps(b));
+        assert!(!b.overlaps(apart) && !Bounds::EMPTY.overlaps(b));
+        assert_eq!(b.union(apart), Bounds { min: Vector::new(-1.0, -2.0, 0.0), max: Vector::new(3.0, 4.0, 3.0) });
+    }
+
+    #[test]
+    fn plane_distance_is_signed() {
+        let (plane, p) = (Plane::from([0.0, 0.0, 1.0, 2.0]), Vector::new(5.0, -3.0, 5.0));
+        assert_eq!((plane.distance(p), plane.flipped().distance(p)), (3.0, -3.0));
+    }
 
     fn near(a: Vector, b: Vector) -> bool {
         (0..3).all(|i| (a[i] - b[i]).abs() < 1e-5)

@@ -17,7 +17,7 @@ pub(crate) use tick_clock::TickClock;
 pub(super) use tick_clock::Glide;
 
 #[derive(Clone, PartialEq)]
-pub struct ActorFrame {
+pub struct ActorSnapshot {
     pub(in crate::play) location: Vector,
     pub(in crate::play) rotation: Rotator,
     pub scale: Vector,
@@ -55,7 +55,7 @@ pub struct Spawned {
 }
 
 #[cfg(test)]
-impl ActorFrame {
+impl ActorSnapshot {
     pub(crate) fn kept_at(location: [f32; 3], on: Option<ObjectId>) -> Self {
         let attachment = on.map(|base| BoneAttachment {
             base,
@@ -86,7 +86,7 @@ impl ActorFrame {
 
 #[cfg(test)]
 impl PlayWorld {
-    pub(crate) fn with_actors(actors: impl IntoIterator<Item = (ObjectId, ActorFrame)>) -> Self {
+    pub(crate) fn with_actors(actors: impl IntoIterator<Item = (ObjectId, ActorSnapshot)>) -> Self {
         let loader = Arc::new(Loader::new(&std::env::temp_dir(), &[]).expect("an empty folder loads"));
         let mut world = Self::new(Vm::new(Arc::clone(&loader)), loader, Vec3::ZERO, None, Vec::new(), PathBuf::new());
         world.actors.extend(actors);
@@ -111,7 +111,7 @@ pub struct PlayWorld {
     pub(super) presented: bool,
     pub(super) reveal: Option<RevealHold>,
     pub(super) spare: Option<VmFrame>,
-    pub(super) actors: FxHashMap<ObjectId, ActorFrame>,
+    pub(super) actors: FxHashMap<ObjectId, ActorSnapshot>,
     pub(super) changed: FxHashSet<ObjectId>,
     pub(crate) shown: Shown,
     pub(super) attached: FxHashSet<ObjectId>,
@@ -176,14 +176,14 @@ impl PlayWorld {
     ) -> Self {
         let (player, player_pawn) = (player.map(|(controller, _)| controller), player.and_then(|(_, pawn)| pawn));
         let seen = vm.object_ids().count();
-        let lights = vm.object_ids().filter(|&actor| crate::actors::mesh_light(&vm, actor).is_some_and(|light| light.dynamic)).collect();
-        let fluid_surfaces = vm.actors().filter(|&actor| vm.store.is_a(actor, "FluidSurfaceInfo") && !vm.store.is_deleted(actor)).collect();
+        let lights = vm.object_ids().filter(|&actor| vm.store.flag_of(actor, Prop::bDynamicLight)).collect();
+        let fluid_surfaces = vm.actors().filter(|&actor| vm.store.is_a(actor, Kind::FluidSurfaceInfo) && !vm.store.is_deleted(actor)).collect();
         let glows = vm.object_ids().filter(|&actor| glows(&vm, actor)).collect();
         let corona_lights = vm.object_ids().filter(|&actor| crate::actors::is_corona(&vm, actor)).collect();
         let volumes = vm.actors().filter(|&actor| vm.store.is_a(actor, Kind::Volume) && !vm.store.is_deleted(actor)).collect();
         let switches = vm
             .object_ids()
-            .filter(|&object| is_switch(&vm, object))
+            .filter(|&object| vm.store.is_a(object, Kind::MaterialSwitch))
             .map(|object| (object, vm.store.object(object).class.map(|_| vm.store.object_of(object, Prop::Material))))
             .collect();
         let sim = Simulation {
@@ -316,32 +316,7 @@ impl PlayWorld {
         let Some(mut frame) = self.ready.take() else { return false };
         self.shown.tick(&self.frame, &frame, &self.actors, &mut self.changed);
         let mut old = std::mem::take(&mut self.frame);
-        if frame.travel.is_none() {
-            frame.travel = old.travel.take();
-        }
-        frame.spawned.splice(0..0, old.spawned.drain(..));
-        frame.projections.splice(0..0, old.projections.drain(..));
-        frame.particles.splice(0..0, old.particles.drain(..));
-        frame.sounds.splice(0..0, old.sounds.drain(..));
-        frame.plings.splice(0..0, old.plings.drain(..));
-        frame.material_switches.splice(0..0, old.material_switches.drain(..));
-        frame.emitter_changes.splice(0..0, old.emitter_changes.drain(..));
-        if frame.window.is_none() {
-            frame.window = old.window.take();
-        }
-        if frame.projector_actors.is_none() {
-            frame.projector_actors = old.projector_actors.take();
-        }
-        if frame.settings.is_none() {
-            frame.settings = old.settings.take();
-        }
-        if frame.zone_fogs.is_none() {
-            frame.zone_fogs = old.zone_fogs.take();
-        }
-        if frame.set_mouse.is_none() {
-            frame.set_mouse = old.set_mouse.take();
-        }
-        frame.screenshot |= old.screenshot;
+        frame.kept.carry_from(&mut old.kept);
         for (actor, now) in frame.actor_changes.drain(..) {
             self.changed.insert(actor);
             self.shown.places.changed(actor, self.actors.get(&actor), &now);
@@ -379,7 +354,7 @@ impl PlayWorld {
         &self.loader
     }
 
-    pub fn actor(&self, actor: ObjectId) -> Option<&ActorFrame> {
+    pub fn actor(&self, actor: ObjectId) -> Option<&ActorSnapshot> {
         self.actors.get(&actor)
     }
 

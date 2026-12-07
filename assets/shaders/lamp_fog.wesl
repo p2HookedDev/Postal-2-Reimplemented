@@ -1,4 +1,5 @@
 import package::p2_render::screen_pass::{pattern, texel_at, view_at};
+import package::p2_render::lamp_falloff::{lamp_radial, spot_cone};
 
 struct FogLamp {
     place: vec4<f32>,
@@ -48,10 +49,9 @@ fn lamp_glow(lamp: FogLamp, p: vec3<f32>) -> vec3<f32> {
     let x = d / reach;
     var cone = 1.0;
     if lamp.color.w >= -1.0 {
-        let share = saturate((dot(lamp.along.xyz, to_point / max(d, 1e-4)) - lamp.color.w) / max(1.0 - lamp.color.w, 1e-4));
-        cone = share * share;
+        cone = spot_cone((dot(lamp.along.xyz, to_point / max(d, 1e-4)) - lamp.color.w) / max(1.0 - lamp.color.w, 1e-4));
     }
-    return lamp.color.rgb * ((1.0 - x * x * (3.0 - 2.0 * x)) * cone);
+    return lamp.color.rgb * (lamp_radial(x, x * x) * cone);
 }
 
 @fragment

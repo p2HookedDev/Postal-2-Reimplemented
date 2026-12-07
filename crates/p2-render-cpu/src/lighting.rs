@@ -582,6 +582,24 @@ mod tests {
     }
 
     #[test]
+    fn the_dynamic_light_shader_computes_the_retail_falloff() {
+        let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/dynamic_light.wesl"));
+        assert!(shader.contains("return 2.0 * facing / max(distance, 1e-6) * (2.0 * a * a * a - 3.0 * a * a + 1.0);"));
+        let light = MeshLight { radius: 7.0, ..MeshLight::default() };
+        let radius = light.world_radius();
+        let normal = Vector::new(-0.6, 0.8, 0.0);
+        for step in 1..10 {
+            let position = light.location + Vector::new(radius * step as f32 / 10.0, 0.0, 0.0);
+            let to_light = light.location - position;
+            let (distance, facing) = (to_light.dot(to_light).sqrt(), to_light.dot(normal));
+            let a = distance / radius;
+            let on_gpu = 2.0 * facing / distance.max(1e-6) * (2.0 * a * a * a - 3.0 * a * a + 1.0);
+            let cpu = light.sample_intensity(position, normal);
+            assert!((cpu - on_gpu).abs() < 1e-5, "{distance}: {cpu} {on_gpu}");
+        }
+    }
+
+    #[test]
     fn lighting_follows_visibility_bits() {
         let mesh = StaticMesh {
             physics_props: 0,

@@ -48,7 +48,7 @@ pub(crate) fn follow_map_lights(
     match (environment, lights) {
         (Some(environment), Some(lights)) if lights.is_for(environment) => {
             let eye = shown.zip(level.model()).zip(views.iter().next());
-            let zone = eye.map(|((shown, model), view)| p2_collision::point_zone(model, p2_bevy_assets::to_bevy(view.position - shown.origin).into()));
+            let zone = eye.map(|((shown, model), view)| p2_collision::point_zone(model, p2_bevy_assets::scene_to_unreal(view.position, shown.origin)));
             if lights.zone != zone
                 && let Some(zone) = zone
                 && let Some(set) = environment.zone_sun_set(zone)

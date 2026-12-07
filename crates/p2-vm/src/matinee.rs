@@ -137,10 +137,10 @@ impl<L: LoaderRef> Vm<L> {
     fn path_samples(&mut self, scene: ObjectId, from: ObjectId) -> Vec<Vector> {
         let Some(to) = self.next_action(scene, from).filter(|&to| to != from) else { return Vec::new() };
         let (Some(start), Some(end)) = (self.store.object_of(from, Prop::IntPoint), self.store.object_of(to, Prop::IntPoint)) else { return Vec::new() };
-        let (p0, p3) = (self.store.vec3_of(start, Prop::Location), self.store.vec3_of(end, Prop::Location));
+        let (p0, p3) = (self.store.vector(start, Prop::Location), self.store.vector(end, Prop::Location));
         let bezier_style = self.store.is_a(to, Kind::ActionMoveCamera) && self.store.byte_of(to, Prop::PathStyle) != 0;
         let (p1, p2) = if bezier_style {
-            ((p0 + self.store.vec3_of(from, Prop::StartControlPoint)), (p3 + self.store.vec3_of(to, Prop::EndControlPoint)))
+            ((p0 + self.store.vector(from, Prop::StartControlPoint)), (p3 + self.store.vector(to, Prop::EndControlPoint)))
         } else {
             let difference = p3 - p0;
             let length = difference.size();
@@ -274,10 +274,10 @@ impl<L: LoaderRef> Vm<L> {
         let pct = self.store.float_of(scene, Prop::CurrentTime) / total;
         self.store.set(scene, Prop::PctSceneComplete, Value::Float(pct));
         if pct <= 1.0 {
-            let before = self.store.vec3_of(viewer, Prop::Location);
+            let before = self.store.vector(viewer, Prop::Location);
             self.update_viewer(scene, viewer, pct)?;
             if delta > 0.0 {
-                let after = self.store.vec3_of(viewer, Prop::Location);
+                let after = self.store.vector(viewer, Prop::Location);
                 self.set_vector(viewer, Prop::Velocity, (after - before) * (1.0 / delta));
             }
             let Some(level) = self.level() else { return Ok(()) };
@@ -394,7 +394,7 @@ impl<L: LoaderRef> Vm<L> {
         let samples = self.vectors_in(action, Prop::SampleLocations);
         if samples.is_empty() {
             let first = self.store.object_list(scene, Prop::Actions).first().and_then(|&first| self.store.object_of(first, Prop::IntPoint));
-            return first.map_or(Vector::ZERO, |point| self.store.vec3_of(point, Prop::Location));
+            return first.map_or(Vector::ZERO, |point| self.store.vector(point, Prop::Location));
         }
         let position = (samples.len() - 1) as f32 * along;
         let index = position as usize;
@@ -437,7 +437,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             (Some(ECamOrientation::LookAtActor), _) => {
                 if let Some(Value::Object(Some(look_at))) = self.store.get_path(scene, &LOOK_AT) {
-                    target = rotation(self.store.vec3_of(look_at, Prop::Location) - location);
+                    target = rotation(self.store.vector(look_at, Prop::Location) - location);
                 }
             }
             (Some(ECamOrientation::Interpolate), Some(action)) => {
@@ -451,7 +451,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let alpha = self.float_at(scene, &Interpolator::Value.path());
         let start = vec3(self.store.get_path(scene, &STARTING_ROTATION));
-        let shake = self.store.vec3_of(scene, Prop::CameraShake);
+        let shake = self.store.vector(scene, Prop::CameraShake);
         let reverse = ["bReversePitch", "bReverseYaw", "bReverseRoll"].map(|flag| self.store.get_path(scene, &[CAM_ORIENTATION, flag]).is_some_and(|v| int(&v) != 0));
         [0, 1, 2].map(|i| {
             let mut difference = target[i] - start[i];
@@ -477,7 +477,7 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         let action = self.store.object_of(scene, Prop::CurrentAction);
-        let (location, current) = (self.store.vec3_of(viewer, Prop::Location), self.store.rotator_of(viewer, Prop::Rotation));
+        let (location, current) = (self.store.vector(viewer, Prop::Location), self.store.rotator_of(viewer, Prop::Rotation));
         let rotation = self.scene_rotation(scene, location, current, action, pct);
         self.store.set(viewer, Prop::Rotation, Value::Rotator(rotation));
         Ok(())
@@ -550,7 +550,7 @@ impl<L: LoaderRef> Vm<L> {
         } else if self.store.is_a(sub_action, Kind::SubActionCameraShake) {
             let shake = AXES.map(|axis| (self.float_at(sub_action, &["Shake", axis, RANGE_MIN]), self.float_at(sub_action, &["Shake", axis, RANGE_MAX])));
             let offset = shake.map(|(min, max)| min + (max - min) * self.rng.frand());
-            let total = self.store.vec3_of(scene, Prop::CameraShake) + offset.into();
+            let total = self.store.vector(scene, Prop::CameraShake) + offset.into();
             self.set_vector(scene, Prop::CameraShake, total);
         } else if self.store.is_a(sub_action, Kind::SubActionTrigger) {
             let event = self.store.get(sub_action, Prop::EventName).unwrap_or(Value::Name(NameId::NONE));
@@ -631,7 +631,7 @@ impl<L: LoaderRef> Vm<L> {
             .collect();
         ScreenOverlay {
             flash_scale: self.float_at(controller, &FLASH_SCALE),
-            flash_fog: self.store.vec3_of(controller, Prop::FlashFog).into(),
+            flash_fog: self.store.vector(controller, Prop::FlashFog).into(),
             titles,
         }
     }

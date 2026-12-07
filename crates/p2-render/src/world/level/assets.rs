@@ -6,6 +6,7 @@ use bevy::math::UVec2;
 use bevy::mesh::Mesh;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use p2_assets::Blending;
+use p2_bevy_assets::TextureDecode;
 use p2_bevy_assets::library::{Game, ImageAnimation, Picture, export_reference};
 use rustc_hash::FxHashMap;
 
@@ -137,7 +138,7 @@ pub struct ActorTexture {
 impl ActorTexture {
     pub fn read(game: &mut Game, path: &str, add: impl FnOnce(Picture) -> Handle<Image>) -> Option<Self> {
         let (package, export) = game.export_by_path(path)?;
-        let texture = game.material_texture(package, export_reference(export))?;
+        let texture = game.material_texture(package, export_reference(export), TextureDecode::Keep)?;
         let (texels, blending) = (texture.picture.image().size().x as f32, texture.state.blending);
         Some(Self { image: add(texture.picture), texels, blending })
     }

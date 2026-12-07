@@ -13,55 +13,94 @@ pub struct VmFrame {
     pub(super) step: f32,
     pub(super) view: Option<p2_vm::PlayerView>,
     pub(super) hud_view: Option<p2_vm::PlayerView>,
-    pub(super) sounds: Vec<(PlayedSound, Option<Vector>)>,
+    pub(super) kept: Kept,
     pub(super) sound_files: Vec<(String, Option<p2_assets::Sound>)>,
     pub(super) ambients: Vec<(ObjectId, crate::actors::AmbientActor, Arc<str>)>,
     pub(super) zone_sounds: Option<Vec<ZoneSound>>,
-    pub(super) zone_fogs: Option<Vec<Option<p2_render::world::scene::ZoneFog>>>,
     pub(super) volume_fog: Option<p2_render::world::scene::ZoneFog>,
     pub(super) audio_channels: usize,
     pub(super) music: Vec<(MusicCommand, Option<Vector>, Option<Arc<[u8]>>)>,
-    pub(super) actor_changes: Vec<(ObjectId, ActorFrame)>,
+    pub(super) actor_changes: Vec<(ObjectId, ActorSnapshot)>,
     pub(super) poses: FxHashMap<ObjectId, Option<ActorPose>>,
     pub(super) ragdolls: FxHashMap<ObjectId, Vec<p2_assets::pose::Frame>>,
     pub(super) pointer: Pointer,
-    pub(super) travel: Option<String>,
     pub(super) hud: Arc<[CanvasItem]>,
     pub(super) canvas_models: Vec<(ObjectId, CanvasModel)>,
-    pub(super) spawned: Vec<Spawned>,
-    pub(super) projections: Vec<(ProjectorEvent, Option<ProjectorActor>)>,
-    pub(super) projector_actors: Option<FxHashSet<ObjectId>>,
-    pub(super) particles: Vec<ParticleCommand<EmitterProperties>>,
     pub(super) forces: Vec<ActorForce>,
-    pub(super) emitter_changes: Vec<(ObjectId, EmitterProperties)>,
     pub(super) dynamic_lights: Vec<p2_render_cpu::MeshLight>,
     pub(super) glows: Vec<p2_render::world::frame_facts::GlowSource>,
     pub(super) level_time: f32,
-    pub(super) plings: Vec<p2_vm::FluidPling>,
     pub(super) person_hits: Vec<p2_vm::PersonHit>,
     pub(super) heads_lost: Vec<p2_vm::HeadLoss>,
     pub(super) severed_limbs: Vec<p2_vm::SeveredLimb>,
     pub(super) fluid_hits: Vec<p2_vm::FluidHit>,
     pub(super) fluid_touchers: Vec<(ObjectId, Vec<p2_particles::FluidToucher>)>,
     pub(super) corona_blocked: Vec<ObjectId>,
-    pub(super) material_switches: Vec<(String, Option<String>)>,
     pub(super) fov: Option<f32>,
     pub(super) overlay: Option<Overlay>,
     pub(super) movies: Vec<(String, ObjectId, p2_vm::MovieState)>,
     pub(super) paused: bool,
     pub(super) time_dilation: f32,
     pub(super) quit: bool,
-    pub(super) window: Option<p2_vm::WindowRequest>,
-    pub(super) settings: Option<p2_host::settings::Settings>,
-    pub(super) set_mouse: Option<[f32; 2]>,
-    pub(super) screenshot: bool,
     pub(super) times: Vec<(&'static str, Duration)>,
     pub(super) profile: FxHashMap<String, Duration>,
     pub(super) job_buffers: JobBuffers,
 }
 
+/// What the host takes at its own pace: a newer frame keeps what is still untaken from the frame before it.
+#[derive(Default)]
+pub(super) struct Kept {
+    pub(super) travel: Option<String>,
+    pub(super) spawned: Vec<Spawned>,
+    pub(super) projections: Vec<(ProjectorEvent, Option<ProjectorActor>)>,
+    pub(super) particles: Vec<ParticleCommand<EmitterProperties>>,
+    pub(super) sounds: Vec<(PlayedSound, Option<Vector>)>,
+    pub(super) plings: Vec<p2_vm::FluidPling>,
+    pub(super) material_switches: Vec<(String, Option<String>)>,
+    pub(super) emitter_changes: Vec<(ObjectId, EmitterProperties)>,
+    pub(super) window: Option<p2_vm::WindowRequest>,
+    pub(super) projector_actors: Option<FxHashSet<ObjectId>>,
+    pub(super) settings: Option<p2_host::settings::Settings>,
+    pub(super) zone_fogs: Option<Vec<Option<p2_render::world::scene::ZoneFog>>>,
+    pub(super) set_mouse: Option<[f32; 2]>,
+    pub(super) screenshot: bool,
+}
+
+impl Kept {
+    fn clear(&mut self) {
+        let Self { travel, spawned, projections, particles, sounds, plings, material_switches, emitter_changes, window, projector_actors, settings, zone_fogs, set_mouse, screenshot } = self;
+        spawned.clear();
+        projections.clear();
+        particles.clear();
+        sounds.clear();
+        plings.clear();
+        material_switches.clear();
+        emitter_changes.clear();
+        (*travel, *window, *projector_actors, *settings, *zone_fogs, *set_mouse, *screenshot) = (None, None, None, None, None, None, false);
+    }
+
+    pub(super) fn carry_from(&mut self, old: &mut Self) {
+        // No `..`: a new field fails to compile here until it says how it carries.
+        let Self { travel, spawned, projections, particles, sounds, plings, material_switches, emitter_changes, window, projector_actors, settings, zone_fogs, set_mouse, screenshot } = old;
+        self.travel = self.travel.take().or_else(|| travel.take());
+        self.spawned.splice(0..0, spawned.drain(..));
+        self.projections.splice(0..0, projections.drain(..));
+        self.particles.splice(0..0, particles.drain(..));
+        self.sounds.splice(0..0, sounds.drain(..));
+        self.plings.splice(0..0, plings.drain(..));
+        self.material_switches.splice(0..0, material_switches.drain(..));
+        self.emitter_changes.splice(0..0, emitter_changes.drain(..));
+        self.window = self.window.take().or_else(|| window.take());
+        self.projector_actors = self.projector_actors.take().or_else(|| projector_actors.take());
+        self.settings = self.settings.take().or_else(|| settings.take());
+        self.zone_fogs = self.zone_fogs.take().or_else(|| zone_fogs.take());
+        self.set_mouse = self.set_mouse.take().or_else(|| set_mouse.take());
+        self.screenshot |= *screenshot;
+    }
+}
+
 pub(super) struct Sent {
-    pub(super) frame: ActorFrame,
+    pub(super) frame: ActorSnapshot,
     pub(super) read_at: u64,
     pub(super) steady: bool,
     pub(super) view: ViewKey,
@@ -122,7 +161,6 @@ pub(super) const HUD_PERIOD: f32 = 1.0 / 61.0;
 
 impl VmFrame {
     pub(super) fn recycle(mut self, step: f32) -> Self {
-        self.sounds.clear();
         self.sound_files.clear();
         self.ambients.clear();
         self.music.clear();
@@ -131,16 +169,9 @@ impl VmFrame {
         self.ragdolls.clear();
         self.hud = Arc::default();
         self.canvas_models.clear();
-        self.spawned.clear();
-        self.projections.clear();
-        self.projector_actors = None;
-        self.particles.clear();
         self.forces.clear();
-        self.emitter_changes.clear();
         self.dynamic_lights.clear();
         self.glows.clear();
-        self.material_switches.clear();
-        self.plings.clear();
         self.person_hits.clear();
         self.heads_lost.clear();
         self.severed_limbs.clear();
@@ -150,7 +181,8 @@ impl VmFrame {
         self.movies.clear();
         self.times.clear();
         self.profile.clear();
-        Self { step, view: None, hud_view: None, zone_sounds: None, zone_fogs: None, pointer: Pointer::Captured, travel: None, fov: None, overlay: None, quit: false, window: None, settings: None, set_mouse: None, screenshot: false, ..self }
+        self.kept.clear();
+        Self { step, view: None, hud_view: None, zone_sounds: None, pointer: Pointer::Captured, fov: None, overlay: None, quit: false, ..self }
     }
 }
 
@@ -265,6 +297,3 @@ impl Worker {
     }
 }
 
-pub(super) fn is_switch(vm: &Vm<Arc<Loader>>, object: ObjectId) -> bool {
-    vm.store.name(vm.store.object(object).class_name).eq_ignore_ascii_case("MaterialSwitch")
-}

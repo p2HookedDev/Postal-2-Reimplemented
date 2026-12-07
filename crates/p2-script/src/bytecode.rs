@@ -3,11 +3,10 @@ use std::marker::PhantomData;
 use p2_package::{Package, Reader};
 
 use crate::Error;
+use crate::token::Token;
 
 mod tokens;
 
-const END_FUNCTION_PARMS: u8 = 0x16;
-const DEBUG_INFO: u8 = 0x42;
 const DEBUG_INFO_VERSION: i32 = 100;
 const MAX_EXPR_DEPTH: usize = 512;
 
@@ -262,13 +261,13 @@ impl<'a, B: Build> Decoder<'_, '_, 'a, B> {
         let mut args = Vec::new();
         loop {
             match self.expr()? {
-                (END_FUNCTION_PARMS, _) => break,
+                (byte, _) if byte == Token::EndFunctionParms as u8 => break,
                 (_, arg) => args.push(arg),
             }
         }
         if !is_delegate && self.code < self.size {
             let pos = self.r.pos();
-            let version = if self.r.u8()? == DEBUG_INFO { self.r.i32()? } else { -1 };
+            let version = if self.r.u8()? == Token::DebugInfo as u8 { self.r.i32()? } else { -1 };
             self.r.seek(pos)?;
             if version == DEBUG_INFO_VERSION {
                 self.expr()?;

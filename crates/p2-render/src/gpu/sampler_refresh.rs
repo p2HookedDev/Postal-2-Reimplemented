@@ -15,11 +15,11 @@ use p2_bevy_assets::TextureQuality;
 
 use p2_host::settings::Settings;
 use crate::lighting::actor_light::ActorLitMaterial;
-use crate::world::blended::{BlendedMaterial, TerrainLayerMaterial};
+use crate::world::blended::BlendedMaterial;
 use crate::world::lightmapped::LightmappedMaterial;
 use crate::world::mesh_light::MeshLitMaterial;
 use crate::effects::particle_material::ParticleMaterial;
-use crate::world::terrain_material::TerrainMaterial;
+use crate::world::terrain_material::{TerrainLayerMaterial, TerrainMaterial};
 
 pub(crate) struct SamplerRefreshPlugin;
 

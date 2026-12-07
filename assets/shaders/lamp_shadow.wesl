@@ -1,6 +1,7 @@
 import package::p2_render::modern_base::{LUMINANCE, LampLight, fresnel_five, ggx, modern_bits, to_eye};
 import package::p2_render::sun_shadow::{SHADOW_BIAS, SHADOW_NORMAL_OFFSET, SOFT_EDGE_UNITS, SUN_FACING_FADE, ShadowLookup, disk_turn, held_lookup, vogel_tap};
 import package::p2_render::probes::read_probes;
+import package::p2_render::lamp_falloff::{lamp_radial, spot_cone};
 import bevy_pbr::render::{
     forward_io::VertexOutput,
     mesh_view_bindings::view,
@@ -339,8 +340,7 @@ fn lamp_at(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, eye_at
     if place.w < 0.0 {
         let spot = book_texel(book, at.record + 2u);
         let along = vec3(spot.xy, sqrt(max(0.0, 1.0 - dot(spot.xy, spot.xy))) * sign(spot.z));
-        let share = saturate(dot(-along, at.to_lamp) * abs(spot.z) + spot.w);
-        cone = share * share;
+        cone = spot_cone(dot(-along, at.to_lamp) * abs(spot.z) + spot.w);
     }
     at.cone = cone * fade;
     at.look = book_texel(book, at.record + 1u);
@@ -631,8 +631,7 @@ fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: 
 }
 
 fn lamp_shown(color: vec3<f32>, x2: f32, cone: f32) -> vec3<f32> {
-    let x = sqrt(x2);
-    return sqrt(color) * ((1.0 - x2 * (3.0 - 2.0 * x)) * cone);
+    return sqrt(color) * (lamp_radial(sqrt(x2), x2) * cone);
 }
 
 fn add_lamp(sum: ptr<function, LampLight>, shown: vec3<f32>, color: vec3<f32>, x2: f32, cone: f32, shadow: f32, facing: f32, to_lamp: vec3<f32>, normal: vec3<f32>, eye: vec3<f32>, gloss: bool, a: f32) {

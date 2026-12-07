@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
-use p2_package::tag::{ARRAY as TAG_ARRAY, BYTE as TAG_BYTE, STRING as TAG_STRING};
-use p2_package::{Package, PropertyTag, Reader};
+use p2_package::{Package, PropertyTag, Reader, TagKind};
 
 use crate::Error;
 use crate::layout::{FieldLayout, StructLayout, Type};
@@ -54,7 +53,14 @@ pub fn read_properties(pkg: &Package, r: &mut Reader, layout: &StructLayout) -> 
     while let Some(tag) = pkg.read_tag(r)? {
         let skip = match layout.find(pkg.name(tag.name)) {
             None => Some(SkipReason::Unknown),
-            Some(field) => read_tagged(pkg, r, &tag, field, &mut out.values)?,
+            Some(field) => {
+                let end = r.pos() + tag.size;
+                let skip = read_tagged(pkg, r, &tag, field, &mut out.values)?;
+                if skip.is_none() && tag.size > 0 {
+                    r.seek(end)?;
+                }
+                skip
+            }
         };
         if let Some(reason) = skip {
             r.bytes(tag.size)?;
@@ -75,7 +81,7 @@ fn read_tagged(
         values.push(PropertyValue { name: field.name.clone(), array_index, value });
     };
 
-    if tag.kind == TAG_STRING && matches!(field.ty, Type::Str) {
+    if tag.kind == Some(TagKind::String) && matches!(field.ty, Type::Str) {
         let limit = if tag.size == 0 { 254 } else { tag.size };
         let mut text = String::new();
         for _ in 0..limit {
@@ -88,17 +94,17 @@ fn read_tagged(
         return Ok(None);
     }
     if let Type::Array(inner) = &field.ty
-        && tag.kind != TAG_ARRAY
-        && inner.id() == Some(tag.kind)
+        && tag.kind != Some(TagKind::Array)
+        && inner.id().is_some_and(|id| tag.kind == Some(id))
     {
         push(tag.array_index, read_tag_value(pkg, r, tag, inner)?);
         return Ok(None);
     }
-    if tag.kind == TAG_BYTE && matches!(field.ty, Type::Float) {
+    if tag.kind == Some(TagKind::Byte) && matches!(field.ty, Type::Float) {
         push(tag.array_index, StoredValue::Float(f32::from(r.u8()?)));
         return Ok(None);
     }
-    if field.ty.id().is_some_and(|id| id != tag.kind) {
+    if field.ty.id().is_some_and(|id| tag.kind != Some(id)) {
         return Ok(Some(SkipReason::TypeMismatch));
     }
     if tag.array_index >= field.array_dim {

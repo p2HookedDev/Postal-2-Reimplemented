@@ -9,5 +9,6 @@ pub mod fluids;
 pub mod liquids;
 pub mod sprites;
 pub mod wounds;
+pub mod decal_tag;
 pub mod animated_images;
 pub mod screen_blood;

@@ -44,7 +44,8 @@ impl ParticleEmitter {
             self.spawn_particle(self.particle_index, first - k as f32 * interval, FirstUpdate::Skip, None, SpawnContext { owner, rng: &mut *rng, others });
             self.advance_slot();
         }
-        total - whole
+        // An infinite rate fills the pool at once; inf - inf would leave a NaN fraction that blocks every later spawn.
+        if total.is_finite() { total - whole } else { 0.0 }
     }
 
     pub(super) fn spawn_particle(&mut self, index: usize, time: f32, first_update: FirstUpdate, at: Option<Vector>, context: SpawnContext) {

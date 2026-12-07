@@ -321,4 +321,17 @@ mod tests {
         let played = hits.sounds[0];
         assert_eq!((played.pitch, played.radius, played.volume), (1.0 - draws[2], 2.0 - 2.0 * draws[3], 4.0 - 4.0 * draws[4]));
     }
+
+    #[test]
+    fn a_lifetime_centred_on_zero_fills_the_pool_and_leaves_a_clean_fraction() {
+        let props = EmitterProperties { max_particles: 4, automatic_initial_spawning: true, lifetime_range: Range::new(-1.0, 1.0), ..EmitterProperties::default() };
+        let mut e = ParticleEmitter::new(props, &mut Rng::new(1));
+        let (owner, mut rng, others) = (Owner::default(), Rng::new(1), Others { before: &[], after: &[] });
+        let rate = 4.0 / e.props.lifetime_range.center();
+        assert_eq!(e.spawn_particles(0.0, rate, 0.0, &owner, &mut rng, &others), 0.0);
+        assert_eq!(e.active_particles, 0);
+        assert_eq!(e.spawn_particles(0.0, rate, 0.1, &owner, &mut rng, &others), 0.0);
+        assert_eq!(e.active_particles, 4);
+        assert_eq!(e.spawn_particles(0.25, 10.0, 0.25, &owner, &mut rng, &others), 0.75);
+    }
 }

@@ -69,6 +69,10 @@ impl<'a> ObjectProperties<'a> {
         self.object(name).filter(|&(found, _)| std::ptr::eq(found, package)).map(|(_, reference)| reference)
     }
 
+    pub fn reference_in(&self, name: &str, package: &Package) -> i32 {
+        self.object_in(name, package).unwrap_or(0)
+    }
+
     pub fn vector(&self, name: &str) -> [f32; 3] {
         self.members(name, ["X", "Y", "Z"], |value| match *value {
             StoredValue::Float(value) => Some(value),

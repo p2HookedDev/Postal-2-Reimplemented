@@ -77,9 +77,7 @@ impl World {
             self.hold_cones(STEP);
             self.settle_ragdolls();
             let mut started = std::mem::take(&mut self.started);
-            if let Ok(mut events) = self.hooks.started.lock() {
-                std::mem::swap(&mut *events, &mut started);
-            }
+            std::mem::swap(&mut *self.hooks.started.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &mut started);
             for s in started.drain(..) {
                 let bodies = s.colliders.map(|c| self.colliders.get(c).and_then(Collider::parent));
                 let hard = (s.velocities[0] - s.velocities[1]).length() > ragdoll::SLEEP_SPEED;

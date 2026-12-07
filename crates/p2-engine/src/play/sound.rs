@@ -94,21 +94,19 @@ fn start_sounds(
     cameras: Query<&Transform, With<SceneView>>,
 ) {
     let generation = play.generation;
-    let eye = cameras.iter().next().copied().unwrap_or_default();
     if book.generation != generation {
         *book = SoundBook { generation, ..Default::default() };
     }
     let Some(world) = play.world.as_mut().filter(|world| world.fresh) else { return };
-    let camera = cameras.iter().next().map(|camera| camera.translation);
+    let eye = cameras.iter().next().copied();
     let level = collision.as_ref().and_then(|collision| collision.0.as_deref()).zip(world.view_location());
-    let mut hearing = Hearing { camera, eye, level, steps: &mut steps, generation, panned: &mut panned };
+    let mut hearing = Hearing { eye, level, steps: &mut steps, generation, panned: &mut panned };
     apply_music_commands(&mut commands, world, &mut book, &mut sources, &mut hearing);
     play_world_sounds(&mut commands, world, &mut book, &mut sources, hearing);
 }
 
 struct Hearing<'a> {
-    camera: Option<Vec3>,
-    eye: Transform,
+    eye: Option<Transform>,
     level: Option<(&'a StaticCollision, p2_math::Vector)>,
     steps: &'a mut ZoneSteps,
     generation: u64,
@@ -118,8 +116,8 @@ struct Hearing<'a> {
 impl Hearing<'_> {
     fn pan(&self, at: Option<Vec3>) -> Pan {
         let pan = Pan::default();
-        if let (Some(at), Some(_)) = (at, self.camera) {
-            pan.set(side_of(&self.eye, at));
+        if let (Some(at), Some(eye)) = (at, &self.eye) {
+            pan.set(side_of(eye, at));
         }
         pan
     }
@@ -271,7 +269,7 @@ fn sound_limits(
             if flashbang { sink.pause() } else { sink.play() }
         }
         if flashbang {
-            for (entity, ..) in channels.iter().filter(|(.., ambient)| !ambient) {
+            for (entity, ..) in channels.iter().filter(|(.., song)| !song) {
                 commands.entity(entity).despawn();
             }
             return;
@@ -388,7 +386,7 @@ fn stop_old_songs(mut commands: Commands, play: Res<Play>, songs: Query<(Entity,
 }
 
 fn apply_music_commands(commands: &mut Commands, world: &mut PlayWorld, book: &mut SoundBook, sources: &mut Assets<AudioSource>, hearing: &mut Hearing) {
-    let (camera, generation) = (hearing.camera, hearing.generation);
+    let (camera, generation) = (hearing.eye.map(|eye| eye.translation), hearing.generation);
     for (command, position, song) in std::mem::take(&mut world.frame.music) {
         match command {
             MusicCommand::Play { handle, actor, volume, radius, pitch, fade_in, legacy, .. } => {
@@ -416,7 +414,9 @@ fn apply_music_commands(commands: &mut Commands, world: &mut PlayWorld, book: &m
                     }
                     None => commands.spawn((AudioPlayer::new(sources.add(AudioSource { bytes })), settings, Song(generation), BaseVolume(volume * gain))).id(),
                 };
-                book.songs.insert(handle, entity);
+                if let Some(old) = book.songs.insert(handle, entity) {
+                    stop_fading(commands, old, 0.0);
+                }
             }
             MusicCommand::StopAll { fade_out } => {
                 for (_, entity) in book.songs.drain() {
@@ -542,14 +542,14 @@ fn play_zone_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut S
 impl PlayWorld {
     pub(crate) fn play_sound(&mut self, played: PlayedSound) {
         let at = played.location;
-        self.frame.sounds.push((played, at));
+        self.frame.kept.sounds.push((played, at));
     }
 }
 
 fn play_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut SoundBook, hearing: &mut Hearing) {
-    let (camera, generation) = (hearing.camera, hearing.generation);
+    let (camera, generation) = (hearing.eye.map(|eye| eye.translation), hearing.generation);
     book.voices.retain(|_, &mut entity| commands.get_entity(entity).is_ok());
-    for (played, position) in std::mem::take(&mut world.frame.sounds) {
+    for (played, position) in std::mem::take(&mut world.frame.kept.sounds) {
         if played.flashbang.is_none() && book.flashbang_playing(world.seconds) {
             continue;
         }

@@ -60,11 +60,13 @@ fn begin_loads(
     let Some(LoadMap { package, url }) = loads.read().last().cloned() else { return };
     match session.begin_load(&package, url, &mut t) {
         Ok(()) => next.set(MapState::Loading),
-        Err(error) => {
-            failed.write(MapFailed(format!("{package} could not be loaded: {error}")));
-            next.set(MapState::Empty);
-        }
+        Err(error) => fail_load(&mut failed, &mut next, &package, error),
     }
+}
+
+fn fail_load(failed: &mut MessageWriter<MapFailed>, next: &mut NextState<MapState>, package: &str, error: LoadError) {
+    failed.write(MapFailed(format!("{package} could not be loaded: {error}")));
+    next.set(MapState::Empty);
 }
 
 fn finish_loads(mut session: ResMut<Session>, mut t: SceneTargets, mut next: ResMut<NextState<MapState>>, mut failed: MessageWriter<MapFailed>) {
@@ -77,10 +79,7 @@ fn finish_loads(mut session: ResMut<Session>, mut t: SceneTargets, mut next: Res
             }
             next.set(MapState::Shown);
         }
-        Some(Err(error)) => {
-            failed.write(MapFailed(format!("{package} could not be loaded: {error}")));
-            next.set(MapState::Empty);
-        }
+        Some(Err(error)) => fail_load(&mut failed, &mut next, &package, error),
     }
 }
 

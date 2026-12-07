@@ -329,9 +329,9 @@ fn box_holds(bounds: Option<(Vector, Vector)>, point: Vector) -> bool {
 }
 
 fn world_box(local: (Vector, Vector), placement: Placement, axes: &[Vector; 3]) -> (Vector, Vector) {
-    let Placement { location, scale, pre_pivot, .. } = placement;
+    let Placement { location, scale, .. } = placement;
     let (min, max) = local;
-    let centre = [0, 1, 2].map(|k| ((min[k] + max[k]) * 0.5 - pre_pivot[k]) * scale[k]);
+    let centre = placement.in_body([0, 1, 2].map(|k| (min[k] + max[k]) * 0.5));
     let half = [0, 1, 2].map(|k| ((max[k] - min[k]) * 0.5 * scale[k]).abs());
     let centre = [0, 1, 2].map(|c| location[c] + (0..3).map(|k| centre[k] * axes[k][c]).sum::<f32>());
     let half = [0, 1, 2].map(|c| (0..3).map(|k| half[k] * axes[k][c].abs()).sum::<f32>());

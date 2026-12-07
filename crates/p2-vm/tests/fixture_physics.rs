@@ -5,7 +5,7 @@ use std::sync::Arc;
 use common::load_fixture;
 use p2_math::Vector;
 use p2_package::Loader;
-use p2_test_package::token::{INSTANCE_VARIABLE, LET, LOCAL_VARIABLE, NOTHING, RETURN};
+use p2_test_package::token::Token;
 use p2_script::flags::CPF_PARM;
 use p2_test_package::{DefaultValue, PackageBuilder, PropertyType, Script};
 use p2_vm::{ObjectId, Value, Vm};
@@ -72,15 +72,15 @@ fn pawn_and_blocker(dir: &str, pawn_at: Vector, blocker_at: Vector, [radius, hei
 
     let landed = package.function(pawn, "Landed", 0);
     let normal = package.property(landed, "HitNormal", PropertyType::Struct(vector), CPF_PARM);
-    let keep_normal = Script::new().token(LET).token(INSTANCE_VARIABLE).object(landed_normal).token(LOCAL_VARIABLE).object(normal);
-    package.script(landed, keep_normal.token(RETURN).token(NOTHING));
+    let keep_normal = Script::new().token(Token::Let).token(Token::InstanceVariable).object(landed_normal).token(Token::LocalVariable).object(normal);
+    package.script(landed, keep_normal.token(Token::Return).token(Token::Nothing));
 
     let hit_wall = package.function(pawn, "HitWall", 0);
     let normal = package.property(hit_wall, "HitNormal", PropertyType::Struct(vector), CPF_PARM);
     let wall = package.property(hit_wall, "Wall", PropertyType::Object, CPF_PARM);
-    let keep_normal = Script::new().token(LET).token(INSTANCE_VARIABLE).object(wall_normal).token(LOCAL_VARIABLE).object(normal);
-    let keep_wall = keep_normal.token(LET).token(INSTANCE_VARIABLE).object(wall_actor).token(LOCAL_VARIABLE).object(wall);
-    package.script(hit_wall, keep_wall.token(RETURN).token(NOTHING));
+    let keep_normal = Script::new().token(Token::Let).token(Token::InstanceVariable).object(wall_normal).token(Token::LocalVariable).object(normal);
+    let keep_wall = keep_normal.token(Token::Let).token(Token::InstanceVariable).object(wall_actor).token(Token::LocalVariable).object(wall);
+    package.script(hit_wall, keep_wall.token(Token::Return).token(Token::Nothing));
 
     let mut vm = load_fixture(&package, dir);
     let class = vm.find_class("Fixture", "Blocker").unwrap();
@@ -117,8 +117,8 @@ fn level_and_tickers(dir: &str, dilation: f32) -> (Vm<Arc<Loader>>, ObjectId, Ob
     package.probe(ticker, PROBE_TICK);
     let tick = package.function(ticker, "Tick", 0);
     let delta = package.property(tick, "DeltaTime", PropertyType::Float, CPF_PARM);
-    let keep_delta = Script::new().token(LET).token(INSTANCE_VARIABLE).object(last_delta).token(LOCAL_VARIABLE).object(delta);
-    package.script(tick, keep_delta.token(RETURN).token(NOTHING));
+    let keep_delta = Script::new().token(Token::Let).token(Token::InstanceVariable).object(last_delta).token(Token::LocalVariable).object(delta);
+    package.script(tick, keep_delta.token(Token::Return).token(Token::Nothing));
 
     let mut vm = load_fixture(&package, dir);
     let class = vm.find_class("Fixture", "LevelInfo").unwrap();

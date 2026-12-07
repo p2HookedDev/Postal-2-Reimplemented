@@ -4,19 +4,11 @@
 
 use std::path::PathBuf;
 
-use p2_package::{NAME_CLASS, NAME_CORE, NAME_NONE, NAME_PACKAGE, PACKAGE_TAG};
+use p2_package::{NAME_CLASS, NAME_CORE, NAME_NONE, NAME_PACKAGE, PACKAGE_TAG, TAG_FIXED_SIZES, TAG_SIZE_IN_U8, TagKind};
 use p2_package::flags::RF_PUBLIC;
-
-pub mod token {
-    pub const LOCAL_VARIABLE: u8 = 0x00;
-    pub const INSTANCE_VARIABLE: u8 = 0x01;
-    pub const RETURN: u8 = 0x04;
-    pub const STOP: u8 = 0x08;
-    pub const NOTHING: u8 = 0x0b;
-    pub const LET: u8 = 0x0f;
-    pub const CONTEXT: u8 = 0x19;
-    pub const INT_CONST: u8 = 0x1d;
-}
+use p2_script::property_class_name;
+use p2_script::token::Token;
+pub use p2_script::token;
 
 const VERSION: u16 = 118;
 const LICENSEE: u16 = 2;
@@ -36,8 +28,12 @@ impl Script {
         Self::default()
     }
 
-    pub fn token(mut self, token: u8) -> Self {
-        self.bytes.push(token);
+    pub fn token(self, token: Token) -> Self {
+        self.byte(token as u8)
+    }
+
+    pub fn byte(mut self, value: u8) -> Self {
+        self.bytes.push(value);
         self.size += 1;
         self
     }
@@ -56,7 +52,7 @@ impl Script {
 
     pub fn label_table(mut self, labels: &[(usize, u32)]) -> Self {
         self.label_table = self.size as u16;
-        self.bytes.push(0x0c);
+        self.bytes.push(Token::LabelTable as u8);
         self.size += 1;
         for &(name, offset) in labels {
             compact(&mut self.bytes, name as i32);
@@ -155,16 +151,16 @@ impl PackageBuilder {
     }
 
     pub fn property(&mut self, owner: i32, name: &str, ty: PropertyType, flags: u32) -> i32 {
-        let (class, reference) = match ty {
-            PropertyType::Int => ("IntProperty", None),
-            PropertyType::Float => ("FloatProperty", None),
-            PropertyType::Byte => ("ByteProperty", Some(NONE)),
-            PropertyType::Bool => ("BoolProperty", None),
-            PropertyType::Name => ("NameProperty", None),
-            PropertyType::Object => ("ObjectProperty", Some(NONE)),
-            PropertyType::Struct(reference) => ("StructProperty", Some(reference)),
+        let (kind, reference) = match ty {
+            PropertyType::Int => (TagKind::Int, None),
+            PropertyType::Float => (TagKind::Float, None),
+            PropertyType::Byte => (TagKind::Byte, Some(NONE)),
+            PropertyType::Bool => (TagKind::Bool, None),
+            PropertyType::Name => (TagKind::Name, None),
+            PropertyType::Object => (TagKind::Object, Some(NONE)),
+            PropertyType::Struct(reference) => (TagKind::Struct, Some(reference)),
         };
-        let class = self.core_class(class);
+        let class = self.core_class(property_class_name(Some(kind)));
         self.declare(class, 0, owner, name, Kind::Property { flags, reference })
     }
 
@@ -186,24 +182,24 @@ impl PackageBuilder {
         let mut tag = Vec::new();
         match value {
             DefaultValue::Int(value) => {
-                tag.push(0x22);
+                tag.push(TagKind::Int.info(size_code(4)));
                 tag.extend(value.to_le_bytes());
             }
             DefaultValue::Float(value) => {
-                tag.push(0x24);
+                tag.push(TagKind::Float.info(size_code(4)));
                 tag.extend(value.to_le_bytes());
             }
-            DefaultValue::Byte(value) => tag.extend([0x01, value]),
-            DefaultValue::Bool(value) => tag.extend([if value { 0xd3 } else { 0x53 }, 0]),
-            DefaultValue::Name(value) => sized_tag(&mut tag, 0x56, value as i32),
-            DefaultValue::Object(value) => sized_tag(&mut tag, 0x55, value),
+            DefaultValue::Byte(value) => tag.extend([TagKind::Byte.info(size_code(1)), value]),
+            DefaultValue::Bool(value) => tag.extend([TagKind::bool_info(TAG_SIZE_IN_U8, value), 0]),
+            DefaultValue::Name(value) => sized_tag(&mut tag, TagKind::Name, value as i32),
+            DefaultValue::Object(value) => sized_tag(&mut tag, TagKind::Object, value),
             DefaultValue::Vector(values) => {
-                tag.push(0x3a);
+                tag.push(TagKind::Struct.info(size_code(12)));
                 compact(&mut tag, self.name("Vector") as i32);
                 tag.extend(values.into_iter().flat_map(f32::to_le_bytes));
             }
             DefaultValue::Rotator(values) => {
-                tag.push(0x3a);
+                tag.push(TagKind::Struct.info(size_code(12)));
                 compact(&mut tag, self.name("Rotator") as i32);
                 tag.extend(values.into_iter().flat_map(i32::to_le_bytes));
             }
@@ -310,7 +306,7 @@ impl PackageBuilder {
     }
 
     pub fn array_property(&mut self, owner: i32, name: &str, element: PropertyType, flags: u32) -> i32 {
-        let class = self.core_class("ArrayProperty");
+        let class = self.core_class(property_class_name(Some(TagKind::Array)));
         let array = self.declare(class, 0, owner, name, Kind::Property { flags, reference: Some(NONE) });
         let inner = self.property(array, name, element, 0);
         self.exports[array as usize - 1].kind = Kind::Property { flags, reference: Some(inner) };
@@ -397,11 +393,15 @@ fn compact(out: &mut Vec<u8>, value: i32) {
     }
 }
 
-fn sized_tag(out: &mut Vec<u8>, info: u8, value: i32) {
+fn sized_tag(out: &mut Vec<u8>, kind: TagKind, value: i32) {
     let mut bytes = Vec::new();
     compact(&mut bytes, value);
-    out.extend([info, bytes.len() as u8]);
+    out.extend([kind.info(TAG_SIZE_IN_U8), bytes.len() as u8]);
     out.append(&mut bytes);
+}
+
+fn size_code(size: usize) -> u8 {
+    TAG_FIXED_SIZES.iter().position(|&fixed| fixed == size).map_or(TAG_SIZE_IN_U8, |code| code as u8)
 }
 
 fn fstring(out: &mut Vec<u8>, text: &str) {
@@ -435,7 +435,7 @@ mod tests {
         let derived = builder.class("Derived", Some(base));
         let count = builder.int_property(derived, "Count", 0);
         let function = builder.function(derived, "Run", 0);
-        builder.script(function, Script::new().token(token::LET).token(token::INSTANCE_VARIABLE).object(count).token(token::INT_CONST).int(1));
+        builder.script(function, Script::new().token(Token::Let).token(Token::InstanceVariable).object(count).token(Token::IntConst).int(1));
         builder.default_int(derived, "Count", 3);
         let bytes = builder.bytes();
 

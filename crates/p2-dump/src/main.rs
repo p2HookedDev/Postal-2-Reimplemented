@@ -2,17 +2,22 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use p2_assets::pose::{Frame, LocalBone, bone_frames};
 use p2_assets::{Model, ModelPolygon, poly_flags};
-use p2_math::Vector;
-use p2_package::{Export, MAP_EXTENSION, Package, TagValue};
+use p2_math::{Bounds, Vector};
+use p2_package::{Export, Loader, MAP_EXTENSION, Package, TagValue};
 use p2_render_cpu::{Plane, VisibleZones, ZonePortals};
-use p2_script::{NativeName, ScriptObject, decode_script, disassemble, native_names, read_export};
+use p2_script::{
+    NativeName, ObjectProperties, Objects, ScriptObject, Source, StoredValue, decode_script, disassemble, native_names, read_export,
+};
+
+const SYSTEM_FOLDER: &str = "System";
 
 const SKY_ZONE_INFO: &str = "SkyZoneInfo";
+const LOCATION: &str = "Location";
 
 const USAGE: &str = "usage: p2-dump <package> [--props | --code | --reach | --zones | --walk | --above | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners";
 
@@ -117,9 +122,8 @@ fn zone_survey(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Resu
             continue;
         }
         let count = |flag: u32| own.iter().filter(|polygon| polygon.poly_flags & flag != 0).count();
-        let (min, max) = own.iter().flat_map(|polygon| &polygon.positions).fold(([f32::MAX; 3], [f32::MIN; 3]), |(min, max), p| {
-            ([0, 1, 2].map(|k| min[k].min(p[k])), [0, 1, 2].map(|k| max[k].max(p[k])))
-        });
+        let bounds = Bounds::from_points(own.iter().flat_map(|polygon| &polygon.positions).map(|&p| Vector::from(p)));
+        let (min, max) = (<[f32; 3]>::from(bounds.min), <[f32; 3]>::from(bounds.max));
         writeln!(
             out,
             "{zone} {} {} {} {} {:.0?} {:.0?}",
@@ -246,11 +250,11 @@ const WALK_RAYS: i32 = 8;
 const EYE_HEIGHT: f32 = 40.0;
 const WALL_GAPS: [f32; 2] = [30.0, 4.0];
 
-fn node_locations(pkg: &Package, data: &[u8]) -> Vec<Vector> {
-    pkg.exports
-        .iter()
-        .filter(|export| matches!(p2_script::class_name(pkg, export), "PathNode" | "PlayerStart"))
-        .filter_map(|export| location_of(pkg, &pkg.read_object(data, export).ok()?))
+fn node_locations(pkg: &Package, data: &[u8], loader: &Loader) -> Vec<Vector> {
+    let mut objects = Objects::new(loader);
+    (pkg.exports.iter().enumerate())
+        .filter(|(_, export)| matches!(p2_script::class_name(pkg, export), "PathNode" | "PlayerStart"))
+        .filter_map(|(index, _)| location_of(&objects.read(Source { package: pkg, data }, index).ok()?))
         .collect()
 }
 
@@ -274,7 +278,7 @@ struct WalkTally {
     examples: BTreeMap<(u8, u8), (usize, String)>,
 }
 
-fn walk_check(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Result<()> {
+fn walk_check(pkg: &Package, data: &[u8], loader: &Loader, out: &mut impl Write) -> anyhow::Result<()> {
     let model = level_model(pkg, data)?;
     let portals = ZonePortals::new(&model, Vec::new());
     let polygons = model.polygons();
@@ -284,7 +288,7 @@ fn walk_check(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Resul
         .filter(|polygon| polygon.poly_flags & (poly_flags::INVISIBLE | poly_flags::PORTAL) == 0)
         .filter(|polygon| !sky_zones.contains(&model.nodes[polygon.node].zones[1]))
         .collect();
-    let nodes = node_locations(pkg, data);
+    let nodes = node_locations(pkg, data, loader);
     let step = nodes.len().div_ceil(WALK_EYES).max(1);
     let level = Vector::new(0.0, 0.0, 1.0);
     let headings = [Vector::new(1.0, 0.0, 0.0), Vector::new(0.0, 1.0, 0.0), Vector::new(-1.0, 0.0, 0.0), Vector::new(0.0, -1.0, 0.0)];
@@ -375,34 +379,26 @@ const ABOVE_MESH_PROPS: [&str; 12] = [
     "bShadowCast",
 ];
 
-fn location_of(pkg: &Package, object: &p2_package::ObjectData) -> Option<Vector> {
-    object.properties.iter().find_map(|property| match &property.value {
-        TagValue::Struct { data, .. } if pkg.name(property.name) == "Location" => {
-            let number = |at: usize| Some(f32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
-            Some(Vector::new(number(0)?, number(4)?, number(8)?))
-        }
-        _ => None,
-    })
+fn location_of(object: &ObjectProperties<'_>) -> Option<Vector> {
+    object.get(LOCATION, 0).is_some().then(|| Vector::from(object.vector(LOCATION)))
 }
 
-fn above_probe(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Result<()> {
+fn above_probe(pkg: &Package, data: &[u8], loader: &Loader, out: &mut impl Write) -> anyhow::Result<()> {
     let model = level_model(pkg, data)?;
     let polygons = model.polygons();
     let sky_zones = sky_zone_infos(pkg, &model);
-    let sky_location = pkg
-        .exports
-        .iter()
-        .filter(|export| p2_script::class_name(pkg, export) == SKY_ZONE_INFO)
-        .find_map(|export| location_of(pkg, &pkg.read_object(data, export).ok()?));
+    let mut objects = Objects::new(loader);
+    let src = Source { package: pkg, data };
+    let sky_location = (pkg.exports.iter().enumerate())
+        .filter(|(_, export)| p2_script::class_name(pkg, export) == SKY_ZONE_INFO)
+        .find_map(|(index, _)| location_of(&objects.read(src, index).ok()?));
     let sky_zone = sky_location.map(|location| p2_collision::point_zone(&model, location));
     writeln!(out, "{} zones; SkyZoneInfo zones {sky_zones:?}; SkyZoneInfo at {sky_location:?} lies in zone {sky_zone:?}", model.zones.len())?;
-    let meshes: Vec<(&Export, p2_package::ObjectData, Vector)> = pkg
-        .exports
-        .iter()
-        .filter_map(|export| {
-            let object = pkg.read_object(data, export).ok()?;
-            object.properties.iter().any(|property| pkg.name(property.name) == "StaticMesh").then_some(())?;
-            let location = location_of(pkg, &object)?;
+    let meshes: Vec<(&Export, ObjectProperties<'_>, Vector)> = (pkg.exports.iter().enumerate())
+        .filter_map(|(index, export)| {
+            let object = objects.read(src, index).ok()?;
+            object.saved.properties.values.iter().any(|property| &*property.name == "StaticMesh").then_some(())?;
+            let location = location_of(&object)?;
             Some((export, object, location))
         })
         .collect();
@@ -439,14 +435,20 @@ fn above_probe(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Resu
                 continue;
             }
             write!(out, "    {} {} at {:.0} {:.0} {:.0}:", p2_script::class_name(pkg, export), pkg.name(export.object_name), location.x, location.y, location.z)?;
-            for property in object.properties.iter().filter(|property| ABOVE_MESH_PROPS.contains(&pkg.name(property.name))) {
+            for property in object.saved.properties.values.iter().filter(|property| ABOVE_MESH_PROPS.contains(&&*property.name)) {
                 let value = match &property.value {
-                    TagValue::Object(index) => pkg.object_name(*index).unwrap_or("-").to_string(),
-                    TagValue::Name(name) => pkg.name(*name).to_string(),
-                    TagValue::Struct { data, .. } => format!("{:?}", data.as_chunks::<4>().0.iter().map(|&c| f32::from_le_bytes(c)).collect::<Vec<_>>()),
+                    StoredValue::Object(index) => pkg.object_name(*index).unwrap_or("-").to_string(),
+                    StoredValue::Name(name) => pkg.name(*name).to_string(),
+                    StoredValue::Struct(members) => {
+                        let floats = members.values.iter().filter_map(|member| match member.value {
+                            StoredValue::Float(value) => Some(value),
+                            _ => None,
+                        });
+                        format!("{:?}", floats.collect::<Vec<_>>())
+                    }
                     other => format!("{other:?}"),
                 };
-                write!(out, " {}={value}", pkg.name(property.name))?;
+                write!(out, " {}={value}", property.name)?;
             }
             writeln!(out)?;
         }
@@ -461,19 +463,20 @@ fn main() -> anyhow::Result<()> {
     let mode = mode.as_ref().and_then(|m| m.to_str());
     let mut out = BufWriter::new(std::io::stdout().lock());
     match mode {
-        Some("--shaders") => return shader_census(Path::new(&path), &mut out),
-        Some("--combiners") => return combiner_census(Path::new(&path), &mut out),
+        Some("--shaders") => return shader_census(Path::new(&path), &script_loader(Path::new(&path))?, &mut out),
+        Some("--combiners") => return combiner_census(Path::new(&path), &script_loader(Path::new(&path))?, &mut out),
         _ => {}
     }
     let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
     let pkg = Package::parse(&data).with_context(|| format!("parsing {}", path.display()))?;
+    let folder_loader = || script_loader(Path::new(&path).parent().unwrap_or(Path::new(".")));
     match mode {
         None => dump(&pkg, &mut out)?,
         Some("--props") => dump_properties(&pkg, &data, &mut out)?,
         Some("--reach") => light_reaches(&pkg, &data, &mut out)?,
         Some("--zones") => zone_survey(&pkg, &data, &mut out)?,
-        Some("--walk") => walk_check(&pkg, &data, &mut out)?,
-        Some("--above") => above_probe(&pkg, &data, &mut out)?,
+        Some("--walk") => walk_check(&pkg, &data, &folder_loader()?, &mut out)?,
+        Some("--above") => above_probe(&pkg, &data, &folder_loader()?, &mut out)?,
         Some("--rig") => {
             let (asset, mesh) = (args.next().context(USAGE)?, args.next().context(USAGE)?);
             rig_check(&pkg, &data, Path::new(&asset), &mesh.to_string_lossy(), &mut out)?;
@@ -484,9 +487,20 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn system_near(dir: &Path) -> Option<PathBuf> {
+    [dir.to_path_buf(), dir.join("..").join(SYSTEM_FOLDER), dir.join(SYSTEM_FOLDER)].into_iter().find(|d| d.join("Core.u").is_file())
+}
+
+fn script_loader(dir: &Path) -> anyhow::Result<Loader> {
+    let system = system_near(dir).with_context(|| format!("no System folder with Core.u near {}", dir.display()))?;
+    let mut loader = Loader::open(&system)?;
+    loader.load_scripts()?;
+    Ok(loader)
+}
+
 fn natives_near(path: &Path) -> HashMap<u16, NativeName> {
     let dir = path.parent().unwrap_or(Path::new("."));
-    let system = [dir.to_path_buf(), dir.join("..").join("System")].into_iter().find(|d| d.join("Core.u").is_file());
+    let system = system_near(dir);
     let mut natives = HashMap::new();
     let Some(entries) = system.and_then(|system| std::fs::read_dir(system).ok()) else { return natives };
     for path in entries.flatten().map(|e| e.path()) {
@@ -558,7 +572,7 @@ fn dump_properties(pkg: &Package, data: &[u8], out: &mut impl Write) -> std::io:
     out.flush()
 }
 
-fn shader_census(dir: &Path, out: &mut impl Write) -> anyhow::Result<()> {
+fn shader_census(dir: &Path, loader: &Loader, out: &mut impl Write) -> anyhow::Result<()> {
     let mut forms: HashMap<String, usize> = HashMap::new();
     let mut multi_pass = Vec::new();
     let (mut skipped_packages, mut skipped_shaders) = (0usize, 0usize);
@@ -568,8 +582,9 @@ fn shader_census(dir: &Path, out: &mut impl Write) -> anyhow::Result<()> {
             skipped_packages += 1;
             continue;
         };
-        for exp in pkg.exports.iter().filter(|e| e.serial_size > 0 && object_name(&pkg, e.class_index) == "Shader") {
-            let Some((form, several_passes)) = shader_form(&pkg, &data, exp) else {
+        let mut objects = Objects::new(loader);
+        for (index, exp) in pkg.exports.iter().enumerate().filter(|(_, e)| e.serial_size > 0 && object_name(&pkg, e.class_index) == "Shader") {
+            let Some((form, several_passes)) = shader_form(&mut objects, Source { package: &pkg, data: &data }, index) else {
                 skipped_shaders += 1;
                 continue;
             };
@@ -596,45 +611,38 @@ fn shader_census(dir: &Path, out: &mut impl Write) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn shader_form(pkg: &Package, data: &[u8], exp: &Export) -> Option<(String, bool)> {
-    let object = pkg.read_object(data, exp).ok()?;
-    let property = |name: &str| object.properties.iter().find(|p| pkg.name(p.name) == name).map(|p| &p.value);
-    let reference = |name| match property(name) {
-        Some(TagValue::Object(index)) => *index,
-        _ => 0,
-    };
-    let (diffuse, opacity) = (reference("Diffuse"), reference("Opacity"));
-    let (glow, glow_mask) = (reference("SelfIllumination"), reference("SelfIlluminationMask"));
-    let (specular, mask) = (reference("Specular"), reference("SpecularityMask"));
+fn shader_form<'a>(objects: &mut Objects<'a, Loader>, src: Source<'a>, index: usize) -> Option<(String, bool)> {
+    let object = objects.read(src, index).ok()?;
+    let (diffuse, opacity) = (object.reference_in("Diffuse", src.package), object.reference_in("Opacity", src.package));
+    let (glow, glow_mask) = (object.reference_in("SelfIllumination", src.package), object.reference_in("SelfIlluminationMask", src.package));
+    let (specular, mask) = (object.reference_in("Specular", src.package), object.reference_in("SpecularityMask", src.package));
     let opacity_form = match opacity {
         0 => "none".to_owned(),
         _ if opacity == diffuse => "diffuse".to_owned(),
-        _ => material_chain(pkg, data, opacity),
+        _ => material_chain(objects, src, opacity),
     };
     let glow_form = match (glow, glow_mask) {
         (0, _) => "none".to_owned(),
         (_, 0) => "unlit".to_owned(),
         _ if glow_mask == glow => "own-alpha".to_owned(),
-        _ => format!("masked:{}", material_chain(pkg, data, glow_mask)),
+        _ => format!("masked:{}", material_chain(objects, src, glow_mask)),
     };
     let mask_form = match mask {
         0 => "none".to_owned(),
         _ if mask == diffuse => "diffuse".to_owned(),
-        _ => material_chain(pkg, data, mask),
+        _ => material_chain(objects, src, mask),
     };
-    let blending = match property("OutputBlending") {
-        Some(TagValue::Byte(b)) => *b,
-        _ => 0,
-    };
+    let blending = object.byte("OutputBlending");
     let form = format!(
         "opacity={opacity_form} glow={glow_form} specular={} mask={mask_form} blend={blending}",
-        material_chain(pkg, data, specular)
+        material_chain(objects, src, specular)
     );
     let several_passes = opacity != 0 && opacity != diffuse && ((glow != 0 && glow_mask != 0) || specular != 0);
     Some((form, several_passes))
 }
 
-fn material_chain(pkg: &Package, data: &[u8], mut index: i32) -> String {
+fn material_chain<'a>(objects: &mut Objects<'a, Loader>, src: Source<'a>, mut index: i32) -> String {
+    let pkg = src.package;
     let mut classes = Vec::new();
     for _ in 0..8 {
         if index == 0 {
@@ -647,13 +655,7 @@ fn material_chain(pkg: &Package, data: &[u8], mut index: i32) -> String {
         };
         let Some(exp) = pkg.exports.get(slot - 1) else { break };
         classes.push(object_name(pkg, exp.class_index).to_owned());
-        let material = pkg.read_object(data, exp).ok().and_then(|object| {
-            object.properties.iter().find(|p| pkg.name(p.name) == MATERIAL).and_then(|p| match p.value {
-                TagValue::Object(next) => Some(next),
-                _ => None,
-            })
-        });
-        match material {
+        match objects.read(src, slot - 1).ok().and_then(|object| object.object_in(MATERIAL, pkg)) {
             Some(next) => index = next,
             None => break,
         }
@@ -661,7 +663,7 @@ fn material_chain(pkg: &Package, data: &[u8], mut index: i32) -> String {
     if classes.is_empty() { "-".to_owned() } else { classes.join(">") }
 }
 
-fn package_files(dir: &Path) -> anyhow::Result<Vec<std::path::PathBuf>> {
+fn package_files(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(dir) = dirs.pop() {
@@ -694,13 +696,13 @@ fn import_root(pkg: &Package, mut index: usize) -> Option<&str> {
 }
 
 struct Packages {
-    paths: HashMap<String, Vec<std::path::PathBuf>>,
-    loaded: HashMap<std::path::PathBuf, Option<(Vec<u8>, Package)>>,
+    paths: HashMap<String, Vec<PathBuf>>,
+    loaded: HashMap<PathBuf, Option<(Vec<u8>, Package)>>,
 }
 
 impl Packages {
-    fn new(files: &[std::path::PathBuf]) -> Self {
-        let mut paths: HashMap<String, Vec<std::path::PathBuf>> = HashMap::new();
+    fn new(files: &[PathBuf]) -> Self {
+        let mut paths: HashMap<String, Vec<PathBuf>> = HashMap::new();
         for path in files {
             paths.entry(file_stem(path)).or_default().push(path.clone());
         }
@@ -714,7 +716,7 @@ impl Packages {
             .as_ref()
     }
 
-    fn find_export(&mut self, stem: &str, name: &str) -> Option<(std::path::PathBuf, i32)> {
+    fn find_export(&mut self, stem: &str, name: &str) -> Option<(PathBuf, i32)> {
         for path in self.paths.get(stem).cloned().unwrap_or_default() {
             let Some((_, pkg)) = self.load(&path) else { continue };
             let found = pkg.exports.iter().position(|e| e.serial_size > 0 && pkg.name(e.object_name).eq_ignore_ascii_case(name));
@@ -725,7 +727,7 @@ impl Packages {
         None
     }
 
-    fn chain(&mut self, mut path: std::path::PathBuf, mut index: i32) -> String {
+    fn chain(&mut self, loader: &Loader, mut path: PathBuf, mut index: i32) -> String {
         let mut classes = Vec::new();
         for _ in 0..16 {
             if index == 0 {
@@ -747,19 +749,11 @@ impl Packages {
                 continue;
             };
             let Some(exp) = pkg.exports.get(slot - 1) else { break };
-            let object = pkg.read_object(data, exp).ok();
-            let flag = |name: &str| {
-                object.as_ref().is_some_and(|o| o.properties.iter().any(|p| pkg.name(p.name) == name && matches!(p.value, TagValue::Bool(true))))
-            };
+            let object = Objects::new(loader).read(Source { package: pkg, data }, slot - 1).ok();
+            let flag = |name| object.as_ref().is_some_and(|object| object.bool(name));
             let blend = if flag("bAlphaTexture") { "(alpha)" } else if flag("bMasked") { "(masked)" } else { "" };
             classes.push(format!("{}{blend}", object_name(pkg, exp.class_index)));
-            let next = object.as_ref().and_then(|object| {
-                object.properties.iter().find(|p| pkg.name(p.name) == MATERIAL).and_then(|p| match p.value {
-                    TagValue::Object(next) => Some(next),
-                    _ => None,
-                })
-            });
-            match next {
+            match object.and_then(|object| object.object_in(MATERIAL, pkg)) {
                 Some(next) => index = next,
                 None => break,
             }
@@ -806,7 +800,7 @@ fn combiner_retail(chains: [&str; 3], mask_is: MaskIs, color: u8, alpha: u8) -> 
     if notes.is_empty() { "ok".to_owned() } else { notes.join("; ") }
 }
 
-fn combiner_census(dir: &Path, out: &mut impl Write) -> anyhow::Result<()> {
+fn combiner_census(dir: &Path, loader: &Loader, out: &mut impl Write) -> anyhow::Result<()> {
     struct Found {
         file: String,
         line: String,
@@ -824,47 +818,39 @@ fn combiner_census(dir: &Path, out: &mut impl Write) -> anyhow::Result<()> {
         if !pkg.exports.iter().any(is_combiner) {
             continue;
         }
+        let src = Source { package: &pkg, data: &data };
+        let mut objects = Objects::new(loader);
         let mut references: Vec<(usize, String, i32)> = Vec::new();
-        for (index, exp) in pkg.exports.iter().enumerate().filter(|(_, e)| e.serial_size > 0) {
-            let Ok(object) = pkg.read_object(&data, exp) else { continue };
-            for p in &object.properties {
-                if let TagValue::Object(target) = p.value
+        for (index, _) in pkg.exports.iter().enumerate().filter(|(_, e)| e.serial_size > 0) {
+            let Ok(object) = objects.read(src, index) else { continue };
+            for p in &object.saved.properties.values {
+                if let StoredValue::Object(target) = p.value
                     && target > 0
                 {
-                    references.push((index, pkg.name(p.name).to_owned(), target));
+                    references.push((index, p.name.to_string(), target));
                 }
             }
         }
         let stem = file_stem(path);
         for (index, exp) in pkg.exports.iter().enumerate().filter(|(_, e)| is_combiner(e)) {
-            let Ok(object) = pkg.read_object(&data, exp) else { continue };
-            let property = |name: &str| object.properties.iter().find(|p| pkg.name(p.name) == name).map(|p| &p.value);
-            let reference = |name| match property(name) {
-                Some(TagValue::Object(index)) => *index,
-                _ => 0,
-            };
-            let byte = |name| match property(name) {
-                Some(TagValue::Byte(b)) => *b,
-                _ => 0,
-            };
-            let flag = |name| matches!(property(name), Some(TagValue::Bool(true)));
-            let (m1, m2, mask) = (reference("Material1"), reference("Material2"), reference("Mask"));
-            let (color, alpha) = (byte("CombineOperation"), byte("AlphaOperation"));
+            let Ok(object) = objects.read(src, index) else { continue };
+            let (m1, m2, mask) = (object.reference_in("Material1", &pkg), object.reference_in("Material2", &pkg), object.reference_in("Mask", &pkg));
+            let (color, alpha) = (object.byte("CombineOperation"), object.byte("AlphaOperation"));
             let mask_is = match mask {
                 0 => MaskIs::None,
                 _ if mask == m1 => MaskIs::Material1,
                 _ if mask == m2 => MaskIs::Material2,
                 _ => MaskIs::Other,
             };
-            let chains = [m1, m2, mask].map(|reference| packages.chain(path.clone(), reference));
+            let chains = [m1, m2, mask].map(|reference| packages.chain(loader, path.clone(), reference));
             let uv = |chain: &str| chain.split('>').any(|c| MODIFIER_CLASSES[UV_MODIFIERS_FROM..].contains(&c));
             let animated: Vec<&str> = COMBINER_INPUTS.into_iter().zip(&chains).filter(|(_, c)| uv(c)).map(|(n, _)| n).collect();
             let retail = combiner_retail([&chains[0], &chains[1], &chains[2]], mask_is, color, alpha);
             let name = pkg.name(exp.object_name).to_owned();
             let line = format!(
                 "{stem}.{name}\top={color} alpha={alpha} invert={} mod={}\tM1={} {}\tM2={} {}\tmask={} {} {}\tuv=[{}]\tretail: {retail}",
-                u8::from(flag("InvertMask")),
-                if flag("Modulate4X") { 4 } else if flag("Modulate2X") { 2 } else { 1 },
+                u8::from(object.bool("InvertMask")),
+                if object.bool("Modulate4X") { 4 } else if object.bool("Modulate2X") { 2 } else { 1 },
                 chains[0], object_name(&pkg, m1), chains[1], object_name(&pkg, m2), mask_is.label(), chains[2], object_name(&pkg, mask),
                 animated.join(","),
             );

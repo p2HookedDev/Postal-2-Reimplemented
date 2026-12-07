@@ -7,12 +7,11 @@ use rustc_hash::FxHashMap;
 pub(super) struct NearestImages(FxHashMap<egui::TextureId, (egui::TextureId, Option<Handle<Image>>)>, super::distance::DistancePages);
 
 impl NearestImages {
-    pub(super) fn texture(&mut self, id: egui::TextureId, sources: &[Handle<Image>], contexts: &mut EguiContexts, images: &mut Assets<Image>) -> egui::TextureId {
+    pub(super) fn texture(&mut self, id: egui::TextureId, sources: &FxHashMap<egui::TextureId, Handle<Image>>, contexts: &mut EguiContexts, images: &mut Assets<Image>) -> egui::TextureId {
         if let Some((found, _)) = self.0.get(&id) {
             return *found;
         }
-        let source = source_of(id, sources, contexts);
-        let copy = source.and_then(|handle| images.get(handle)).filter(|image| image.data.is_some()).cloned();
+        let copy = sources.get(&id).and_then(|handle| images.get(handle)).filter(|image| image.data.is_some()).cloned();
         let (found, kept) = match copy {
             Some(mut image) => {
                 let sampler = image.sampler.get_or_init_descriptor();
@@ -26,13 +25,14 @@ impl NearestImages {
         found
     }
 
-    pub(super) fn text_page(&mut self, id: egui::TextureId, factor: f32, sources: &[Handle<Image>], contexts: &mut EguiContexts, images: &mut Assets<Image>) -> egui::TextureId {
+    pub(super) fn text_page(&mut self, id: egui::TextureId, factor: f32, sources: &FxHashMap<egui::TextureId, Handle<Image>>, contexts: &mut EguiContexts, images: &mut Assets<Image>) -> egui::TextureId {
         self.1.page(id, factor, sources, contexts, images).unwrap_or(id)
     }
-}
 
-pub(super) fn source_of<'a>(id: egui::TextureId, sources: &'a [Handle<Image>], contexts: &EguiContexts) -> Option<&'a Handle<Image>> {
-    sources.iter().find(|handle| contexts.image_id(handle.id()) == Some(id))
+    pub(super) fn forget(&mut self, gone: &[egui::TextureId]) {
+        self.0.retain(|id, _| !gone.contains(id));
+        self.1.forget(gone);
+    }
 }
 
 pub(super) fn whole_per_texel(pixels: f32, texels: f32) -> bool {

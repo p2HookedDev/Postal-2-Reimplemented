@@ -1,4 +1,4 @@
-//! A point light's `radius` carries its `LightEffect`.
+//! A point light's `shadow_depth_bias` carries its `LightEffect`: these lights cast no shadow maps.
 
 use p2_render_cpu::LightEffect;
 use bevy::color::{Color, LinearRgba};
@@ -45,7 +45,7 @@ pub(crate) fn gpu_light(light: &MeshLight, level_brightness: f32) -> Option<Bevy
             color,
             intensity,
             range,
-            radius: f32::from(effect as u8),
+            shadow_depth_bias: f32::from(effect as u8),
             shadow_maps_enabled: false,
             contact_shadows_enabled: false,
             affects_lightmapped_mesh_diffuse: false,
@@ -121,7 +121,7 @@ pub(crate) fn dynamic_lights(
         transform.set_if_neq(place(light, &gpu, shown.origin));
         match (gpu, point, spot) {
             (BevyLight::Point(new), Some(mut point), _) => {
-                if (point.color, point.range, point.radius) != (new.color, new.range, new.radius) {
+                if (point.color, point.range, point.shadow_depth_bias) != (new.color, new.range, new.shadow_depth_bias) {
                     *point = new;
                 }
             }
@@ -161,7 +161,7 @@ mod tests {
         let light = MeshLight { radius: 3.0, brightness: 255.0, dynamic: true, effect: LightEffect::NonIncidence, ..MeshLight::default() };
         let Some(BevyLight::Point(point)) = gpu_light(&light, 1.0) else { panic!("not a point light") };
         assert_eq!(point.range, 100.0);
-        assert_eq!(point.radius, 13.0);
+        assert_eq!((point.radius, point.shadow_depth_bias), (0.0, 13.0));
         let [r, g, b] = light.color(1.0);
         assert_eq!(point.color, Color::LinearRgba(LinearRgba::rgb(r, g, b)));
         assert!(!point.shadow_maps_enabled);
@@ -176,5 +176,13 @@ mod tests {
             assert!((spot.outer_angle.cos() - 0.75).abs() < 1e-6);
         }
         assert!(gpu_light(&light(LightEffect::Sunlight), 1.0).is_none());
+    }
+
+    #[test]
+    fn the_shaders_name_each_light_effect_by_its_retail_id() {
+        let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/dynamic_light.wesl"));
+        for (name, effect) in [("LE_NONE", LightEffect::None), ("LE_NON_INCIDENCE", LightEffect::NonIncidence), ("LE_CYLINDER", LightEffect::Cylinder)] {
+            assert_eq!(crate::gpu::shaders::shader_const(shader, name), f64::from(effect as u8), "{name}");
+        }
     }
 }

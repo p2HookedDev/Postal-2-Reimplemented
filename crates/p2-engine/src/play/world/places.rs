@@ -31,7 +31,7 @@ pub(crate) struct Places {
 }
 
 impl Places {
-    pub(super) fn tick(&mut self, glide: Glide, actors: &FxHashMap<ObjectId, ActorFrame>, landed: &mut FxHashSet<ObjectId>) {
+    pub(super) fn tick(&mut self, glide: Glide, actors: &FxHashMap<ObjectId, ActorSnapshot>, landed: &mut FxHashSet<ObjectId>) {
         self.gliding.retain(|actor, [from, mid]| {
             let on_its_way = actors.get(actor).filter(|_| glide.to_newest < 1.0);
             let kept = on_its_way.is_some_and(|to| {
@@ -47,7 +47,7 @@ impl Places {
         });
     }
 
-    pub(super) fn changed(&mut self, actor: ObjectId, before: Option<&ActorFrame>, now: &ActorFrame) {
+    pub(super) fn changed(&mut self, actor: ObjectId, before: Option<&ActorSnapshot>, now: &ActorSnapshot) {
         if let Some(before) = before {
             if now.gone || (now.location - before.location).size() > GLIDE_REACH {
                 self.gliding.remove(&actor);
@@ -66,7 +66,7 @@ impl Places {
         self.gliding.contains_key(&actor)
     }
 
-    pub(in crate::play) fn shown(&self, actor: ObjectId, now: &ActorFrame, glide: Glide) -> Option<(Vector, Rotator)> {
+    pub(in crate::play) fn shown(&self, actor: ObjectId, now: &ActorSnapshot, glide: Glide) -> Option<(Vector, Rotator)> {
         if now.attachment.is_some() {
             return self.on_bone(actor);
         }
@@ -74,7 +74,7 @@ impl Places {
         Some(self.gliding.get(&actor).map_or(to, |&[from, mid]| glide.pick(from, mid, to, glided)))
     }
 
-    pub(in crate::play) fn newest(&self, actor: ObjectId, now: &ActorFrame) -> Option<(Vector, Rotator)> {
+    pub(in crate::play) fn newest(&self, actor: ObjectId, now: &ActorSnapshot) -> Option<(Vector, Rotator)> {
         if now.attachment.is_some() { self.on_bone(actor) } else { Some((now.location, now.rotation)) }
     }
 
@@ -118,7 +118,7 @@ mod tests {
     fn a_thing_on_a_bone_is_never_drawn_where_the_game_keeps_it() {
         let (flash, weapon) = (id(1), id(2));
         let spawned_at = [5.0, 0.0, 0.0];
-        let now = ActorFrame::kept_at(spawned_at, Some(weapon));
+        let now = ActorSnapshot::kept_at(spawned_at, Some(weapon));
         let mut places = Places::default();
         places.changed(flash, None, &now);
         assert_eq!(places.shown(flash, &now, NEWEST), None);
@@ -132,7 +132,7 @@ mod tests {
     #[test]
     fn a_bone_place_stands_after_the_game_was_told_it() {
         let (flash, weapon) = (id(1), id(2));
-        let now = ActorFrame::kept_at([5.0, 0.0, 0.0], Some(weapon));
+        let now = ActorSnapshot::kept_at([5.0, 0.0, 0.0], Some(weapon));
         let mut places = Places::default();
         places.put_on_bone(flash, weapon, bone_frame([5.0, 0.0, 98.0]), bone_frame([5.0, 0.0, 98.0]));
         let (seen, mut told) = (FxHashSet::from_iter([weapon]), Vec::new());
@@ -161,22 +161,22 @@ mod tests {
     #[test]
     fn off_its_bone_gone_or_on_another_base_the_bone_place_is_dropped() {
         let (hat, head, other) = (id(1), id(2), id(3));
-        let worn = ActorFrame::kept_at([0.0; 3], Some(head));
+        let worn = ActorSnapshot::kept_at([0.0; 3], Some(head));
         let mut places = Places::default();
         places.put_on_bone(hat, head, bone_frame([0.0, 0.0, 70.0]), bone_frame([0.0, 0.0, 70.0]));
-        let moved = ActorFrame::kept_at([1.0, 0.0, 0.0], Some(head));
+        let moved = ActorSnapshot::kept_at([1.0, 0.0, 0.0], Some(head));
         places.changed(hat, Some(&worn), &moved);
         assert!(places.shown(hat, &moved, NEWEST).is_some());
-        let elsewhere = ActorFrame::kept_at([1.0, 0.0, 0.0], Some(other));
+        let elsewhere = ActorSnapshot::kept_at([1.0, 0.0, 0.0], Some(other));
         places.changed(hat, Some(&moved), &elsewhere);
         assert_eq!(places.shown(hat, &elsewhere, NEWEST), None);
         places.put_on_bone(hat, other, bone_frame([0.0, 0.0, 70.0]), bone_frame([0.0, 0.0, 70.0]));
-        let fallen = ActorFrame::kept_at([9.0, 0.0, 0.0], None);
+        let fallen = ActorSnapshot::kept_at([9.0, 0.0, 0.0], None);
         places.changed(hat, Some(&elsewhere), &fallen);
         assert_eq!(places.shown(hat, &fallen, NEWEST).map(|(location, _)| location), Some(Vector::from([9.0, 0.0, 0.0])));
         assert_eq!(places.bone_frame(hat).map(|frame| frame.location), None);
         places.put_on_bone(hat, head, bone_frame([0.0; 3]), bone_frame([0.0; 3]));
-        let destroyed = ActorFrame { gone: true, ..ActorFrame::kept_at([0.0; 3], Some(head)) };
+        let destroyed = ActorSnapshot { gone: true, ..ActorSnapshot::kept_at([0.0; 3], Some(head)) };
         places.changed(hat, Some(&worn), &destroyed);
         assert_eq!(places.bone_frame(hat).map(|frame| frame.location), None);
     }
@@ -184,7 +184,7 @@ mod tests {
     #[test]
     fn an_actor_on_no_bone_is_drawn_on_its_way_between_the_ticks() {
         let mover = id(1);
-        let (before, now) = (ActorFrame::kept_at([0.0; 3], None), ActorFrame::kept_at([10.0, 0.0, 0.0], None));
+        let (before, now) = (ActorSnapshot::kept_at([0.0; 3], None), ActorSnapshot::kept_at([10.0, 0.0, 0.0], None));
         let mut places = Places::default();
         places.changed(mover, Some(&before), &now);
         assert!(places.glides(mover));
@@ -196,7 +196,7 @@ mod tests {
     #[test]
     fn an_actor_whose_glide_ends_at_a_tick_is_named_to_be_placed_once_more() {
         let mover = id(1);
-        let (before, now) = (ActorFrame::kept_at([0.0; 3], None), ActorFrame::kept_at([10.0, 0.0, 0.0], None));
+        let (before, now) = (ActorSnapshot::kept_at([0.0; 3], None), ActorSnapshot::kept_at([10.0, 0.0, 0.0], None));
         let mut places = Places::default();
         places.changed(mover, Some(&before), &now);
         let (actors, mut landed) = (FxHashMap::from_iter([(mover, now)]), FxHashSet::default());

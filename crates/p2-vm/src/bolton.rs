@@ -152,8 +152,7 @@ impl<L: LoaderRef> Vm<L> {
         for (property, value) in [(Prop::bCollideActors, true), (Prop::bBlockActors, false), (Prop::bBlockPlayers, false), (Prop::bProjTarget, true)] {
             self.store.set(actor, property, Value::Bool(value));
         }
-        self.store.set(actor, Prop::CollisionRadius, Value::Float(radius));
-        self.store.set(actor, Prop::CollisionHeight, Value::Float(height));
+        self.set_collision_size(actor, (radius, height));
         self.relocate(actor);
         if self.karma.boltons.bodies.contains(&actor) {
             return;

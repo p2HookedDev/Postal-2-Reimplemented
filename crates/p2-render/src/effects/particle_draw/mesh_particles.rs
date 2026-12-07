@@ -1,4 +1,4 @@
-use bevy::asset::{Assets, Handle};
+use bevy::asset::Handle;
 use bevy::camera::visibility::Visibility;
 use bevy::ecs::change_detection::DetectChangesMut;
 use bevy::ecs::entity::Entity;
@@ -6,10 +6,10 @@ use bevy::ecs::prelude::{ChildOf, Commands, Component, Query, With, Without};
 use bevy::material::AlphaMode;
 use bevy::math::{Mat4, Vec3};
 use bevy::mesh::{Mesh, Mesh3d};
-use bevy::pbr::{MeshMaterial3d, StandardMaterial};
+use bevy::pbr::StandardMaterial;
 use bevy::transform::components::Transform;
 use p2_bevy_assets::{rotator_matrix, unreal_to_bevy};
-use p2_particles::{DrawStyle, EmitterProperties, MeshParticle};
+use p2_particles::{EmitterProperties, MeshParticle};
 use rustc_hash::FxHashMap;
 
 use crate::world::components::OverlaySlot;
@@ -17,7 +17,8 @@ use crate::lighting::lamps::Lamp;
 use crate::effects::particle_frame::DrawnActor;
 use crate::world::scene::SectionView;
 use crate::world::translucent_order::TranslucentDraw;
-use crate::world::view::{alpha_key, cull_for};
+use crate::world::view::{SectionMaterial, alpha_key, cull_for};
+use super::ParticleAssets;
 
 #[derive(Component)]
 pub struct PoolSlot;
@@ -30,18 +31,9 @@ pub(super) struct PoolMaterialKey {
 }
 
 pub(super) struct MeshPool {
-    sections: Vec<(Handle<Mesh>, Handle<StandardMaterial>)>,
+    sections: Vec<(Handle<Mesh>, SectionMaterial)>,
     slots: Vec<Vec<Entity>>,
     shown: usize,
-}
-
-fn standard_alpha(style: DrawStyle) -> AlphaMode {
-    match style {
-        DrawStyle::AlphaBlend => AlphaMode::Blend,
-        DrawStyle::Modulated | DrawStyle::Darken => AlphaMode::Multiply,
-        DrawStyle::Regular => AlphaMode::Mask(0.5),
-        DrawStyle::Translucent | DrawStyle::AlphaModulate | DrawStyle::Brighten => AlphaMode::Add,
-    }
 }
 
 fn mesh_transform(particle: &MeshParticle) -> Transform {
@@ -50,28 +42,26 @@ fn mesh_transform(particle: &MeshParticle) -> Transform {
 }
 
 impl MeshPool {
-    pub(super) fn new(
-        sections: &[SectionView],
-        props: &EmitterProperties,
-        (materials, animated): (&mut Assets<StandardMaterial>, &mut crate::world::view::AnimatedMaterials),
-        shared: &mut FxHashMap<PoolMaterialKey, Handle<StandardMaterial>>,
-    ) -> Self {
+    pub(super) fn new(sections: &[SectionView], props: &EmitterProperties, assets: &mut ParticleAssets, own: &mut FxHashMap<PoolMaterialKey, SectionMaterial>) -> Self {
         let sections = sections
             .iter()
             .map(|section| {
+                if !props.use_mesh_blend_mode {
+                    return (section.mesh.clone(), assets.shared.section(&mut assets.materials, &mut assets.animated, section, props));
+                }
                 let two_sided = section.two_sided || props.render_two_sided;
-                let alpha_mode = if props.use_mesh_blend_mode { section.alpha_mode } else { standard_alpha(props.draw_style) };
+                let alpha_mode = section.alpha_mode;
                 let key = PoolMaterialKey { material: section.material_key(), alpha: alpha_key(alpha_mode), two_sided };
-                let material = shared.entry(key).or_insert_with(|| {
-                    let material = materials.add(StandardMaterial {
+                let material = own.entry(key).or_insert_with(|| {
+                    let material = SectionMaterial::Standard(assets.standard_materials.add(StandardMaterial {
                         base_color_texture: section.texture.clone(),
                         alpha_mode,
                         unlit: true,
                         double_sided: two_sided,
                         cull_mode: cull_for(two_sided),
                         ..Default::default()
-                    });
-                    animated.watch(&crate::world::view::SectionMaterial::Standard(material.clone()), section, section.texture.as_ref().map(Handle::id));
+                    }));
+                    assets.animated.watch(&material, section, section.texture.as_ref().map(Handle::id));
                     material
                 });
                 (section.mesh.clone(), material.clone())
@@ -91,8 +81,10 @@ impl MeshPool {
             let at = particles.get(self.slots.len()).map_or_else(Transform::default, mesh_transform);
             let slot: Vec<Entity> = (self.sections.iter())
                 .map(|(mesh, material)| {
-                    let section = (Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), at, Visibility::Hidden, PoolSlot);
-                    commands.spawn((section, layer, TranslucentDraw::Part { actor: actor.parent, order }, ChildOf(actor.parent))).id()
+                    let section = (Mesh3d(mesh.clone()), at, Visibility::Hidden, PoolSlot);
+                    let mut entity = commands.spawn((section, layer, TranslucentDraw::Part { actor: actor.parent, order }, ChildOf(actor.parent)));
+                    material.insert(&mut entity);
+                    entity.id()
                 })
                 .collect();
             self.slots.push(slot);

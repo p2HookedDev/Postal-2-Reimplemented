@@ -85,7 +85,7 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, thi
             }
             return Ok(None);
         }
-        _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+        _ => return Err(Error::unknown_native(native)),
     };
     Ok(Some(value))
 }
@@ -109,13 +109,13 @@ pub(super) fn sense_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: O
         Native::PlayerCanSeeMe => Value::Bool(this.is_some_and(|this| vm.player_can_see_me(this))),
         Native::Encompasses => Value::Bool(match (this, object_arg(args, 0)) {
             (Some(this), Some(other)) => {
-                let location = vm.store.vec3_of(other, Prop::Location);
+                let location = vm.store.vector(other, Prop::Location);
                 vm.encompasses(this, location)
             }
             _ => false,
         }),
         Native::PickTarget => Value::Object(this.and_then(|this| vm.pick_target(this, args))),
-        _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+        _ => return Err(Error::unknown_native(native)),
     };
     Ok(Some(value))
 }
@@ -151,7 +151,7 @@ pub(super) fn mesh_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Op
             return Ok(None);
         }
         Native::GetNotifyChannel => Value::Int(this.map_or(0, |this| vm.notify_channel(this))),
-        _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+        _ => return Err(Error::unknown_native(native)),
     };
     Ok(Some(value))
 }

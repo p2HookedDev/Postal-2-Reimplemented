@@ -15,6 +15,23 @@ struct StageClock {
     frames: u32,
 }
 
+#[derive(Clone, Copy, Default)]
+struct DrawGroups {
+    opaque: usize,
+    masked: usize,
+    prepass: usize,
+    masked_prepass: usize,
+    shadow: usize,
+    blended: usize,
+    views: usize,
+    shadow_views_drawing: usize,
+    command_buffers: usize,
+    textures: usize,
+    buffers: usize,
+    bind_groups: usize,
+    texture_views: usize,
+}
+
 #[derive(Resource, Clone, Default)]
 struct StageClocks {
     main: Arc<Mutex<StageClock>>,
@@ -22,20 +39,20 @@ struct StageClocks {
     render: Arc<Mutex<StageClock>>,
     graph: Arc<Mutex<StageClock>>,
     passes: Arc<Mutex<StageClock>>,
-    draw_groups: Arc<Mutex<[usize; 13]>>,
+    draw_groups: Arc<Mutex<DrawGroups>>,
 }
 
-#[derive(Resource, Clone, Default)]
-struct RenderStageClock(Arc<Mutex<StageClock>>);
+const MAIN_CLOCK: u8 = 0;
+const UPDATE_CLOCK: u8 = 1;
+const RENDER_CLOCK: u8 = 2;
+const GRAPH_CLOCK: u8 = 3;
+const PASS_CLOCK: u8 = 4;
+
+#[derive(Resource)]
+struct Clock<const WHICH: u8>(Arc<Mutex<StageClock>>);
 
 #[derive(Resource, Clone, Default)]
-struct RenderGraphClock(Arc<Mutex<StageClock>>);
-
-#[derive(Resource, Clone, Default)]
-struct RenderPassClock(Arc<Mutex<StageClock>>);
-
-#[derive(Resource, Clone, Default)]
-struct RenderDrawGroups(Arc<Mutex<[usize; 13]>>);
+struct RenderDrawGroups(Arc<Mutex<DrawGroups>>);
 
 fn tick(clock: &Mutex<StageClock>, stage: Option<usize>) {
     let mut clock = clock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -52,23 +69,7 @@ fn tick(clock: &Mutex<StageClock>, stage: Option<usize>) {
     }
 }
 
-fn main_mark<const STAGE: i32>(clocks: Res<StageClocks>) {
-    tick(&clocks.main, usize::try_from(STAGE).ok());
-}
-
-fn update_mark<const STAGE: i32>(clocks: Res<StageClocks>) {
-    tick(&clocks.update, usize::try_from(STAGE).ok());
-}
-
-fn render_mark<const STAGE: i32>(clock: Res<RenderStageClock>) {
-    tick(&clock.0, usize::try_from(STAGE).ok());
-}
-
-fn graph_mark<const STAGE: i32>(clock: Res<RenderGraphClock>) {
-    tick(&clock.0, usize::try_from(STAGE).ok());
-}
-
-fn pass_mark<const STAGE: i32>(clock: Res<RenderPassClock>) {
+fn mark<const WHICH: u8, const STAGE: i32>(clock: Res<Clock<WHICH>>) {
     tick(&clock.0, usize::try_from(STAGE).ok());
 }
 
@@ -89,27 +90,25 @@ fn count_draw_groups(
     (instance, mut frames): (Res<RenderInstance>, Local<u32>),
 ) {
     let mut groups = groups.0.lock().unwrap_or_else(PoisonError::into_inner);
-    groups[..8].copy_from_slice(&[
-        binned(&opaque),
-        binned(&masked),
-        binned(&prepass),
-        binned(&masked_prepass),
-        binned(&shadow),
-        blended.values().map(|phase| phase.items.len()).sum(),
-        views.iter().len(),
-        shadow.values().filter(|phase| !phase.is_empty()).count(),
-    ]);
+    groups.opaque = binned(&opaque);
+    groups.masked = binned(&masked);
+    groups.prepass = binned(&prepass);
+    groups.masked_prepass = binned(&masked_prepass);
+    groups.shadow = binned(&shadow);
+    groups.blended = blended.values().map(|phase| phase.items.len()).sum();
+    groups.views = views.iter().len();
+    groups.shadow_views_drawing = shadow.values().filter(|phase| !phase.is_empty()).count();
     *frames = frames.wrapping_add(1);
     if *frames % 30 == 1
         && let Some(report) = instance.generate_report()
     {
         let hub = &report.hub;
-        groups[9..].copy_from_slice(&[&hub.textures, &hub.buffers, &hub.bind_groups, &hub.texture_views].map(|kind| kind.num_allocated));
+        [groups.textures, groups.buffers, groups.bind_groups, groups.texture_views] = [&hub.textures, &hub.buffers, &hub.bind_groups, &hub.texture_views].map(|kind| kind.num_allocated);
     }
 }
 
 fn finish_encoders(groups: Res<RenderDrawGroups>, mut pending: ResMut<bevy::render::renderer::PendingCommandBuffers>) {
-    groups.0.lock().unwrap_or_else(PoisonError::into_inner)[8] = pending.len();
+    groups.0.lock().unwrap_or_else(PoisonError::into_inner).command_buffers = pending.len();
     let finished: Vec<_> = pending.finish().collect();
     pending.push(finished);
 }
@@ -252,7 +251,7 @@ fn log_scene_counts(
     *since = 0.0;
     let shown = |visible: &ViewVisibility| visible.get();
     let window = windows.iter().next().map_or([0, 0], |window| [window.physical_width(), window.physical_height()]);
-    let [opaque, masked, prepass, masked_prepass, shadow, blended, views, shadow_views_drawing, command_buffers, textures, buffers, bind_groups, texture_views] = *clocks.draw_groups.lock().unwrap_or_else(PoisonError::into_inner);
+    let DrawGroups { opaque, masked, prepass, masked_prepass, shadow, blended, views, shadow_views_drawing, command_buffers, textures, buffers, bind_groups, texture_views } = *clocks.draw_groups.lock().unwrap_or_else(PoisonError::into_inner);
     let movers = meshes.iter().filter(|(_, actor, bone)| *actor || *bone);
     let (tiles, most_tiles) = tiles.map_or((0, 0), |tiles| tiles.counts());
     let (movers_all, movers_shown) = movers.fold((0, 0), |(all, on), (visible, ..)| (all + 1, on + usize::from(shown(visible))));
@@ -309,10 +308,12 @@ impl Plugin for StageTimingPlugin {
         use p2_render::world::view::SceneViewSystems;
         use bevy::render::RenderSystems as Stage;
         let clocks = StageClocks::default();
-        let render_clock = RenderStageClock(clocks.render.clone());
-        let graph_clock = RenderGraphClock(clocks.graph.clone());
-        let pass_clock = RenderPassClock(clocks.passes.clone());
+        let render_clock = Clock::<RENDER_CLOCK>(clocks.render.clone());
+        let graph_clock = Clock::<GRAPH_CLOCK>(clocks.graph.clone());
+        let pass_clock = Clock::<PASS_CLOCK>(clocks.passes.clone());
         let draw_groups = RenderDrawGroups(clocks.draw_groups.clone());
+        app.insert_resource(Clock::<MAIN_CLOCK>(clocks.main.clone()));
+        app.insert_resource(Clock::<UPDATE_CLOCK>(clocks.update.clone()));
         app.insert_resource(clocks);
         #[cfg(feature = "gpu-timers")]
         app.add_plugins(RenderDiagnosticsPlugin).add_systems(Update, log_gpu_timing);
@@ -321,19 +322,19 @@ impl Plugin for StageTimingPlugin {
         {
             app.world_mut().get_resource_or_init::<FrameTimes>().vm_profile = VmProfile::TickByClass;
         }
-        app.add_systems(First, update_mark::<1>);
-        app.add_systems(Last, update_mark::<0>);
+        app.add_systems(First, mark::<UPDATE_CLOCK, 1>);
+        app.add_systems(Last, mark::<UPDATE_CLOCK, 0>);
         app.add_systems(
             PostUpdate,
             (
-                main_mark::<-1>.before(PlaySystems::Present),
-                main_mark::<0>.after(PlaySystems::Present).after(SceneViewSystems::Overlays).before(TransformSystems::Propagate),
-                main_mark::<1>.after(TransformSystems::Propagate).before(Visibility::CalculateBounds).before(Visibility::UpdateFrusta).before(Visibility::VisibilityPropagate),
-                main_mark::<2>.after(Visibility::CalculateBounds).after(Visibility::UpdateFrusta).after(Visibility::VisibilityPropagate).before(Visibility::CheckVisibility),
-                main_mark::<3>.after(Visibility::CheckVisibility).after(CameraUpdateSystems).before(Light::AssignLightsToClusters),
-                main_mark::<4>.after(Light::AssignLightsToClusters).before(Light::UpdateDirectionalLightCascades),
-                main_mark::<5>.after(Light::UpdateLightFrusta).before(Light::CheckLightVisibility),
-                main_mark::<6>.after(Light::CheckLightVisibility),
+                mark::<MAIN_CLOCK, -1>.before(PlaySystems::Present),
+                mark::<MAIN_CLOCK, 0>.after(PlaySystems::Present).after(SceneViewSystems::Overlays).before(TransformSystems::Propagate),
+                mark::<MAIN_CLOCK, 1>.after(TransformSystems::Propagate).before(Visibility::CalculateBounds).before(Visibility::UpdateFrusta).before(Visibility::VisibilityPropagate),
+                mark::<MAIN_CLOCK, 2>.after(Visibility::CalculateBounds).after(Visibility::UpdateFrusta).after(Visibility::VisibilityPropagate).before(Visibility::CheckVisibility),
+                mark::<MAIN_CLOCK, 3>.after(Visibility::CheckVisibility).after(CameraUpdateSystems).before(Light::AssignLightsToClusters),
+                mark::<MAIN_CLOCK, 4>.after(Light::AssignLightsToClusters).before(Light::UpdateDirectionalLightCascades),
+                mark::<MAIN_CLOCK, 5>.after(Light::UpdateLightFrusta).before(Light::CheckLightVisibility),
+                mark::<MAIN_CLOCK, 6>.after(Light::CheckLightVisibility),
             ),
         );
         let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) else { return };
@@ -345,34 +346,34 @@ impl Plugin for StageTimingPlugin {
         render.add_systems(
             RenderGraph,
             (
-                graph_mark::<-1>.before(RenderGraphSystems::Begin),
-                (graph_mark::<0>, finish_encoders, graph_mark::<1>).chain().after(RenderGraphSystems::Render).before(RenderGraphSystems::Submit),
-                graph_mark::<2>.after(RenderGraphSystems::Submit).before(RenderGraphSystems::Finish),
-                graph_mark::<3>.after(RenderGraphSystems::Finish),
+                mark::<GRAPH_CLOCK, -1>.before(RenderGraphSystems::Begin),
+                (mark::<GRAPH_CLOCK, 0>, finish_encoders, mark::<GRAPH_CLOCK, 1>).chain().after(RenderGraphSystems::Render).before(RenderGraphSystems::Submit),
+                mark::<GRAPH_CLOCK, 2>.after(RenderGraphSystems::Submit).before(RenderGraphSystems::Finish),
+                mark::<GRAPH_CLOCK, 3>.after(RenderGraphSystems::Finish),
             ),
         );
         render.add_systems(
             Core3d,
             (
-                pass_mark::<-1>.before(Core3dSystems::Prepass),
-                pass_mark::<0>.after(Core3dSystems::Prepass).before(Core3dSystems::MainPass),
-                pass_mark::<1>.after(Core3dSystems::MainPass).before(Core3dSystems::EarlyPostProcess),
-                pass_mark::<2>.after(Core3dSystems::PostProcess),
+                mark::<PASS_CLOCK, -1>.before(Core3dSystems::Prepass),
+                mark::<PASS_CLOCK, 0>.after(Core3dSystems::Prepass).before(Core3dSystems::MainPass),
+                mark::<PASS_CLOCK, 1>.after(Core3dSystems::MainPass).before(Core3dSystems::EarlyPostProcess),
+                mark::<PASS_CLOCK, 2>.after(Core3dSystems::PostProcess),
             ),
         );
         render.add_systems(
             bevy::render::Render,
             (
-                render_mark::<0>.before(Stage::ExtractCommands),
-                render_mark::<1>.after(Stage::CreateViews).before(Stage::Specialize),
-                render_mark::<2>.after(Stage::Specialize).before(Stage::PrepareViews),
-                render_mark::<3>.after(Stage::PrepareViews).before(Stage::Queue),
-                render_mark::<4>.after(Stage::QueueSweep).before(Stage::PhaseSort),
-                render_mark::<5>.after(Stage::PrepareResourcesFlush).before(Stage::PrepareBindGroups),
-                render_mark::<6>.after(Stage::PrepareBindGroups).before(Stage::Render),
-                render_mark::<7>.after(Stage::Render).before(Stage::Cleanup),
-                graph_mark::<4>.after(Stage::Render).before(Stage::Cleanup),
-                render_mark::<-1>.after(Stage::PostCleanup),
+                mark::<RENDER_CLOCK, 0>.before(Stage::ExtractCommands),
+                mark::<RENDER_CLOCK, 1>.after(Stage::CreateViews).before(Stage::Specialize),
+                mark::<RENDER_CLOCK, 2>.after(Stage::Specialize).before(Stage::PrepareViews),
+                mark::<RENDER_CLOCK, 3>.after(Stage::PrepareViews).before(Stage::Queue),
+                mark::<RENDER_CLOCK, 4>.after(Stage::QueueSweep).before(Stage::PhaseSort),
+                mark::<RENDER_CLOCK, 5>.after(Stage::PrepareResourcesFlush).before(Stage::PrepareBindGroups),
+                mark::<RENDER_CLOCK, 6>.after(Stage::PrepareBindGroups).before(Stage::Render),
+                mark::<RENDER_CLOCK, 7>.after(Stage::Render).before(Stage::Cleanup),
+                mark::<GRAPH_CLOCK, 4>.after(Stage::Render).before(Stage::Cleanup),
+                mark::<RENDER_CLOCK, -1>.after(Stage::PostCleanup),
             ),
         );
     }

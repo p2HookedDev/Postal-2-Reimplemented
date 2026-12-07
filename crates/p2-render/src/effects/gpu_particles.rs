@@ -407,20 +407,23 @@ fn prepare_pools(
             }));
         }
         let draw = pipelines.specialize(&cache, &pipeline, (view.target_format, shadow_filter_def(droplet_filter(filter))));
-        let Some(mut pool) = pool.filter(|pool| pool.size == droplets.pool && pool.map == droplets.map) else {
-            let buffer = device.create_buffer(&BufferDescriptor {
-                label: Some(LABEL),
-                size: u64::from(droplets.pool) * DROPLET_BYTES,
-                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let frame = device.create_buffer_with_data(&BufferInitDescriptor {
-                label: Some("gpu particles frame"),
-                contents: &frame_bytes(droplets.seconds, (0, 0), &droplets.pushes),
-                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            });
-            commands.entity(entity).insert(DropletPool { buffer, frame, draw, size: droplets.pool, map: droplets.map, cursor: 0, lives: Lives::default(), span: (0, 0) });
-            continue;
+        let mut created = None;
+        let pool = match pool.filter(|pool| pool.size == droplets.pool && pool.map == droplets.map) {
+            Some(pool) => pool.into_inner(),
+            None => {
+                let buffer = device.create_buffer(&BufferDescriptor {
+                    label: Some(LABEL),
+                    size: u64::from(droplets.pool) * DROPLET_BYTES,
+                    usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let frame = device.create_buffer_with_data(&BufferInitDescriptor {
+                    label: Some("gpu particles frame"),
+                    contents: &frame_bytes(droplets.seconds, (0, 0), &droplets.pushes),
+                    usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                });
+                created.insert(DropletPool { buffer, frame, draw, size: droplets.pool, map: droplets.map, cursor: 0, lives: Lives::default(), span: (0, 0) })
+            }
         };
         let bytes = shader_bytes(droplets.newborn.as_slice());
         let (writes, cursor) = ring_writes(pool.cursor, pool.size, droplets.newborn.len());
@@ -434,6 +437,9 @@ fn prepare_pools(
         let live = pool.lives.live(pool.size);
         (pool.cursor, pool.draw, pool.span) = (cursor, draw, ((cursor + pool.size - live) % pool.size.max(1), live));
         queue.write_buffer(&pool.frame, 0, &frame_bytes(droplets.seconds, pool.span, &droplets.pushes));
+        if let Some(pool) = created {
+            commands.entity(entity).insert(pool);
+        }
     }
 }
 

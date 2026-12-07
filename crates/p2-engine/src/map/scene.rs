@@ -8,7 +8,7 @@ use p2_render::world::level::{
 };
 use p2_render::lighting::lamps::LoadBake;
 use p2_render::world::level_collision::LevelAlbedos;
-use p2_assets::FinalBlend;
+use p2_assets::{FinalBlend, FrameBufferBlending};
 use p2_math::{Rotator, Vector};
 mod mesh_sections;
 mod projectors;
@@ -308,7 +308,7 @@ impl PreparedScene {
         let projector_count = projectors.len();
         let mut projector_images = FxHashMap::default();
         for projector in &projectors {
-            projector_images.entry(projector.texture.clone()).or_insert_with(|| projector_image(game, |picture| t.add_picture(picture), &projector.texture));
+            cached_projector_image(&mut projector_images, Some(&mut *game), |picture| t.add_picture(picture), &projector.texture);
         }
         let emitter_count = emitters.len();
         let antiportals = antiportal_actors(game, &model, &antiportal_paths);

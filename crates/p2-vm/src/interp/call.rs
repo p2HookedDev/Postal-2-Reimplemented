@@ -35,12 +35,7 @@ impl<L: LoaderRef> Vm<L> {
             let text = &*self.script.lookups.stub_calls.entry(key).or_insert_with(|| {
                 format!("call on stub: {}.{}", self.store.name(key.0), self.loader.package(key.1).package.name(name))
             });
-            match self.diagnostics.missing_natives.get_mut(text) {
-                Some(count) => *count += 1,
-                None => {
-                    self.diagnostics.missing_natives.insert(text.clone(), 1);
-                }
-            }
+            self.diagnostics.missing_native(text);
             return true;
         }
         false

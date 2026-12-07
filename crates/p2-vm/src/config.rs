@@ -219,14 +219,9 @@ impl<L: LoaderRef> Vm<L> {
         if flags & CPF_GLOBAL_CONFIG == 0 {
             return section.to_owned();
         }
-        let mut owner = None;
-        let mut class = from;
-        while let Some(id) = class {
-            if self.store.class(id).layout.properties.iter().any(|f| f.name.eq_ignore_ascii_case(name)) {
-                owner = Some(id);
-            }
-            class = self.store.class(id).super_class;
-        }
+        let owner = from.and_then(|from| {
+            self.store.ancestors(from).filter(|&id| self.store.class(id).layout.properties.iter().any(|f| f.name.eq_ignore_ascii_case(name))).last()
+        });
         owner.map_or_else(|| section.to_owned(), |id| self.full_class_name(id))
     }
 

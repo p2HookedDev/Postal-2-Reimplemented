@@ -2,7 +2,7 @@ use p2_assets::{BspNode, Model};
 
 use p2_math::Vector;
 
-use crate::{Hit, MAX_TREE_DEPTH, PlaneSide, child, child_outside, dot_plane, line_check, walk};
+use crate::{Hit, MAX_TREE_DEPTH, PlaneSide, child, child_outside, line_check, walk};
 
 const MAX_HULL_PLANES: usize = 64;
 const HULL_FLIPPED: i32 = 0x4000_0000;
@@ -46,6 +46,7 @@ pub fn point_solid(model: &Model, point: Vector) -> bool {
     !walk(model, point).fold(model.root_outside, |outside, (n, front)| child_outside(n, PlaneSide::of(front), outside))
 }
 
+// Not `extent_reach`: the magnitude of each product stays positive for a negative extent.
 fn radius(plane: Plane, extent: Vector) -> f32 {
     (plane[0] * extent[0]).abs() + (plane[1] * extent[1]).abs() + (plane[2] * extent[2]).abs()
 }
@@ -68,7 +69,7 @@ impl Sweep<'_> {
             let Some(n) = model.nodes.get(index).filter(|_| self.steps > 0 && depth > 0) else { return };
             self.steps -= 1;
             let r = radius(n.plane, self.walk);
-            let (ds, de) = (dot_plane(n.plane, self.start), dot_plane(n.plane, self.end));
+            let (ds, de) = (p2_math::Plane::from(n.plane).distance(self.start), p2_math::Plane::from(n.plane).distance(self.end));
             let back = ds <= r || de <= r;
             let front = ds >= -r || de >= -r;
             let near_front = ds >= de;
@@ -109,7 +110,7 @@ struct Clip {
 impl Clip {
     fn plane(&mut self, plane: Plane, start: Vector, end: Vector, extent: Vector) -> bool {
         let r = radius(plane, extent);
-        let (d1, d2) = (dot_plane(plane, start), dot_plane(plane, end));
+        let (d1, d2) = (p2_math::Plane::from(plane).distance(start), p2_math::Plane::from(plane).distance(end));
         let mut num = d1 - r;
         if d1 > d2 && num >= -r && num < 0.0 {
             num = 0.0;
@@ -151,7 +152,7 @@ impl Overlap<'_> {
             let Some(n) = model.nodes.get(index).filter(|_| self.steps > 0 && depth > 0) else { return free };
             self.steps -= 1;
             let r = radius(n.plane, self.walk);
-            let d = dot_plane(n.plane, self.point);
+            let d = p2_math::Plane::from(n.plane).distance(self.point);
             if d > -r {
                 free &= self.node(index, n.front, child_outside(n, PlaneSide::Front, outside), depth - 1);
             }
@@ -172,7 +173,7 @@ impl Overlap<'_> {
 
     fn plane(&mut self, plane: Plane) -> bool {
         let r = radius(plane, self.extent);
-        let d = dot_plane(plane, self.point);
+        let d = p2_math::Plane::from(plane).distance(self.point);
         if d > 0.0 && d < self.nearest && d < r {
             self.nearest = d;
             let push = (r - d) * 1.02;
@@ -214,9 +215,10 @@ fn hull_planes(model: &Model, node: &BspNode, planes: &mut Vec<Plane>, signs: &m
     const EPS: f64 = 0.1;
     let first = node.collision_bound?;
     let list = model.leaf_hulls.get(first..)?;
+    let end = list.iter().position(|&e| e == -1)?;
     planes.clear();
     signs.clear();
-    for &entry in list.iter().take_while(|&&e| e != -1).take(MAX_HULL_PLANES) {
+    for &entry in list[..end].iter().take(MAX_HULL_PLANES) {
         let index = usize::try_from(entry & !HULL_FLIPPED).ok()?;
         let mut plane = model.nodes.get(index)?.plane;
         if entry & HULL_FLIPPED != 0 {
@@ -235,7 +237,7 @@ fn hull_planes(model: &Model, node: &BspNode, planes: &mut Vec<Plane>, signs: &m
         planes.push(plane);
     }
     let count = planes.len();
-    let bounds = list.get(count + 1..count + 7)?;
+    let bounds = list.get(end + 1..end + 7)?;
     let float = |i: usize| f64::from(f32::from_bits(bounds[i] as u32));
     let (min, max) = ([float(0), float(1), float(2)], [float(3), float(4), float(5)]);
     planes.extend([

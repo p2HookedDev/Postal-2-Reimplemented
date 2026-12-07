@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 
 use rustc_hash::FxHashMap;
@@ -7,29 +8,40 @@ use crate::caseless::{Caseless, Text};
 #[derive(Debug, Clone, Default)]
 pub struct Ini {
     sections: FxHashMap<Caseless, Vec<(String, String)>>,
+    order: Vec<Caseless>,
 }
 
 impl Ini {
     pub fn parse(text: &str) -> Self {
-        let mut sections: FxHashMap<Caseless, Vec<(String, String)>> = FxHashMap::default();
-        let mut current: Option<Caseless> = None;
+        let mut ini = Self::default();
+        let mut current: Option<&str> = None;
         for line in text.lines().map(str::trim) {
             if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-                let name = Caseless(name.trim().to_ascii_lowercase().into());
-                sections.entry(name.clone()).or_default();
+                let name = name.trim();
+                ini.entries_mut(name);
                 current = Some(name);
-            } else if let (Some(section), Some((key, value))) = (&current, line.split_once('='))
+            } else if let (Some(section), Some((key, value))) = (current, line.split_once('='))
                 && !line.starts_with(';')
-                && let Some(entries) = sections.get_mut(section)
+                && let Some(entries) = ini.sections.get_mut(&section as &dyn Text)
             {
                 entries.push((key.trim().to_owned(), value.trim().to_owned()));
             }
         }
-        Self { sections }
+        ini
+    }
+
+    fn entries_mut(&mut self, section: &str) -> &mut Vec<(String, String)> {
+        match self.sections.entry(Caseless(section.into())) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                self.order.push(entry.key().clone());
+                entry.insert(Vec::new())
+            }
+        }
     }
 
     pub fn read(path: impl AsRef<std::path::Path>) -> std::io::Result<Self> {
-        Ok(Self::parse(&String::from_utf8_lossy(&std::fs::read(path)?)))
+        Ok(Self::from_bytes(&std::fs::read(path)?))
     }
 
     pub fn get(&self, section: &str, key: &str) -> Option<&str> {
@@ -37,16 +49,7 @@ impl Ini {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Self {
-        let utf16 = |unit: fn([u8; 2]) -> u16| {
-            let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|pair| unit(*pair)).collect();
-            String::from_utf16_lossy(&units)
-        };
-        match bytes {
-            [0xFF, 0xFE, ..] => Self::parse(&utf16(u16::from_le_bytes)),
-            [0xFE, 0xFF, ..] => Self::parse(&utf16(u16::from_be_bytes)),
-            [0xEF, 0xBB, 0xBF, rest @ ..] => Self::parse(&String::from_utf8_lossy(rest)),
-            _ => Self::parse(&String::from_utf8_lossy(bytes)),
-        }
+        Self::parse(&ini_text(bytes))
     }
 
     pub fn get_all<'a>(&'a self, section: &str, key: &str) -> impl Iterator<Item = &'a str> + use<'a> {
@@ -59,7 +62,7 @@ impl Ini {
     }
 
     pub fn set(&mut self, section: &str, key: &str, value: &str) {
-        let entries = self.sections.entry(Caseless(section.to_ascii_lowercase().into())).or_default();
+        let entries = self.entries_mut(section);
         let mut seen = false;
         entries.retain_mut(|(k, v)| {
             if !k.eq_ignore_ascii_case(key) {
@@ -74,7 +77,7 @@ impl Ini {
     }
 
     pub fn set_all(&mut self, section: &str, key: &str, values: &[String]) {
-        let entries = self.sections.entry(Caseless(section.to_ascii_lowercase().into())).or_default();
+        let entries = self.entries_mut(section);
         let at = entries.iter().position(|(k, _)| k.eq_ignore_ascii_case(key)).unwrap_or(entries.len());
         entries.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
         let at = at.min(entries.len());
@@ -82,17 +85,28 @@ impl Ini {
     }
 
     pub fn to_text(&self) -> String {
-        let mut names: Vec<&str> = self.sections.keys().map(|key| &*key.0).collect();
-        names.sort();
         let mut text = String::new();
-        for name in names {
-            let _ = writeln!(text, "[{name}]");
-            for (key, value) in &self.sections[&name as &dyn Text] {
+        for name in &self.order {
+            let _ = writeln!(text, "[{}]", name.0);
+            for (key, value) in &self.sections[name] {
                 let _ = writeln!(text, "{key}={value}");
             }
             text.push('\n');
         }
         text
+    }
+}
+
+pub(crate) fn ini_text(bytes: &[u8]) -> String {
+    let utf16 = |unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|pair| unit(*pair)).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xFF, 0xFE, ..] => utf16(u16::from_le_bytes),
+        [0xFE, 0xFF, ..] => utf16(u16::from_be_bytes),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
     }
 }
 
@@ -119,6 +133,19 @@ mod tests {
         assert_eq!(ini.get_all("A", "x").collect::<Vec<_>>(), ["9"]);
         let again = Ini::parse(&ini.to_text());
         assert_eq!((again.get("A", "y"), again.get("b", "Z")), (Some("2"), Some("True")));
+    }
+
+    #[test]
+    fn save_keeps_section_spelling_order_and_other_lines() {
+        let text = "[URL]\nProtocol=unreal\nPort=7777\n\n[Engine.Engine]\nRenderDevice=D3DDrv.D3DRenderDevice\nAudioDevice=ALAudio.ALAudioSubsystem\n\n\
+                    [Core.System]\nPaths=../System/*.u\nPaths=../Maps/*.fuk\n\n";
+        let mut ini = Ini::parse(text);
+        ini.set("engine.engine", "renderdevice", "Other");
+        let saved = text.replace("D3DDrv.D3DRenderDevice", "Other");
+        assert_eq!(ini.to_text(), saved);
+        ini.set("CORE.SYSTEM", "Suppress", "DevLoad");
+        ini.set("New", "a", "1");
+        assert_eq!(ini.to_text(), format!("{}\nSuppress=DevLoad\n\n[New]\na=1\n\n", saved.trim_end()));
     }
 
     #[test]

@@ -114,7 +114,7 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 return Ok(None);
             }
-            _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+            _ => return Err(Error::unknown_native(native)),
         }))
     }
 }

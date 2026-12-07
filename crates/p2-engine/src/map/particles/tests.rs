@@ -54,7 +54,7 @@ fn sprites_stand_at_the_time_the_world_is_shown_at() {
 #[test]
 fn an_emitter_on_a_bone_is_never_drawn_or_stepped_where_the_game_keeps_its_actor() {
     let kept_at = [5.0, 0.0, 0.0];
-    let flash = crate::play::ActorFrame::kept_at(kept_at, Some(ObjectId::from_index(2)));
+    let flash = crate::play::ActorSnapshot::kept_at(kept_at, Some(ObjectId::from_index(2)));
     let tick = 1.0 / 120.0;
     let unplaced = emitter_turn(None, &flash, tick, 1.0);
     assert!(unplaced.hidden);
@@ -79,7 +79,7 @@ fn the_particle_step_never_draws_or_steps_a_flash_on_a_weapon_where_the_game_kee
     app.init_resource::<Hud>().init_resource::<LevelCollision>().init_resource::<FrameTimes>().init_resource::<Assets<Mesh>>();
     app.init_resource::<DrawnParticles>().init_resource::<p2_render::world::view::AnimatedMaterials>();
     let mut play = Play::default();
-    play.set(Some(PlayWorld::with_actors([(flash, crate::play::ActorFrame::kept_at(kept_at, Some(weapon)))])));
+    play.set(Some(PlayWorld::with_actors([(flash, crate::play::ActorSnapshot::kept_at(kept_at, Some(weapon)))])));
     app.insert_resource(play);
     let parent = app.world_mut().spawn(Transform::default()).id();
     app.world_mut().spawn((Transform::default(), SceneView::default()));
@@ -143,7 +143,7 @@ fn sprite_emitter_app() -> bevy::app::App {
     app.init_resource::<Hud>().init_resource::<LevelCollision>().init_resource::<FrameTimes>().init_resource::<Assets<Mesh>>();
     app.init_resource::<DrawnParticles>().init_resource::<p2_render::world::view::AnimatedMaterials>();
     let mut play = Play::default();
-    play.set(Some(PlayWorld::with_actors([(actor, crate::play::ActorFrame::kept_at([0.0; 3], None))])));
+    play.set(Some(PlayWorld::with_actors([(actor, crate::play::ActorSnapshot::kept_at([0.0; 3], None))])));
     app.insert_resource(play);
     let parent = app.world_mut().spawn(Transform::default()).id();
     app.world_mut().spawn((Transform::default(), SceneView::default()));

@@ -172,7 +172,7 @@ fn follow_lamp_fog_settings(
         let world_from_view = place.to_matrix();
         let eye = world_from_view.w_axis.truncate();
         let picked = if drawn_in { pick_lamps(&sources, eye, -world_from_view.z_axis.truncate().normalize_or_zero()) } else { Vec::new() };
-        let zone = model.zip(shown.as_ref()).map(|(model, shown)| p2_collision::point_zone(model, p2_bevy_assets::to_bevy(eye - shown.origin).into()));
+        let zone = model.zip(shown.as_ref()).map(|(model, shown)| p2_collision::point_zone(model, p2_bevy_assets::scene_to_unreal(eye, shown.origin)));
         let open = zone.is_some_and(|zone| open_zones.1.get(usize::from(zone)).copied().unwrap_or(false));
         let density = fog_density(level, open, sun.unwrap_or(0.0), picked.iter().map(|source| source.color.element_sum()).reduce(f32::max));
         if density <= 0.0 {

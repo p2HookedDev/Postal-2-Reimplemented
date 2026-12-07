@@ -4,7 +4,7 @@ use common::game_dir;
 
 use bevy::math::{Mat4, Vec3};
 use p2_assets::{SkeletalMesh, read_skeletal_mesh};
-use p2_bevy_assets::{bone_matrices, rotator_matrix, to_bevy, unreal_mesh_matrix, unreal_mesh_transform};
+use p2_bevy_assets::{bone_matrices, rotator_matrix, to_bevy, unreal_mesh_matrix, unreal_to_bevy};
 use p2_engine::actors::skeletal_actor;
 use p2_engine::animation::attachment_frame;
 use p2_package::Loader;
@@ -34,7 +34,7 @@ fn church_pawns_stand_on_floors() {
         let loaded = loader.package(package);
         let Ok(mesh) = read_skeletal_mesh(&loaded.package, &loaded.data, &loaded.package.exports[export]) else { continue };
         let transform =
-            unreal_mesh_transform(actor.location, actor.rotation, actor.scale, actor.pre_pivot, mesh.scale, mesh.origin, mesh.rot_origin);
+            unreal_to_bevy(unreal_mesh_matrix(actor.location, rotator_matrix(actor.rotation), actor.scale, actor.pre_pivot, mesh.scale, mesh.origin, mesh.rot_origin));
         let heights: Vec<f32> = mesh.positions.iter().map(|&p| transform.transform_point(Vec3::from(to_bevy(p))).y).collect();
         let low = heights.iter().copied().fold(f32::MAX, f32::min);
         checked += 1;

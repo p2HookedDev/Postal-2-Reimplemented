@@ -7,7 +7,7 @@ use bevy::shader::{Shader, ShaderDefVal, ShaderRef};
 
 use crate::world::shader_layers::ShaderLayers;
 use crate::gpu::shaders::add_material;
-use crate::gpu::shaders::{LightSource, SkyKey};
+use crate::gpu::shaders::{LightSource, Mark, SkyKey, apply_marks};
 
 pub type LightmappedMaterial = ExtendedMaterial<StandardMaterial, BakedLight>;
 
@@ -25,15 +25,7 @@ impl MaterialExtension for BakedLight {
         layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        crate::gpu::shaders::unmark_normal_map(descriptor);
-        crate::gpu::shaders::cast_both_sides(descriptor, key.mesh_key);
-        crate::gpu::shaders::mark_see_through(descriptor, key.mesh_key);
-        crate::gpu::shaders::mark_pool_mirror(descriptor, key.mesh_key, key.bind_group_data);
-        crate::gpu::shaders::mark_glass_mirror(descriptor, key.mesh_key, key.bind_group_data);
-        crate::gpu::shaders::test_depth_early(descriptor, key.mesh_key, key.bind_group_data);
-        crate::gpu::shaders::mark_screen_sun(descriptor, key.mesh_key, key.bind_group_data);
-        crate::post::reflections::write_class_in_prepass(descriptor, crate::post::reflections::LayersHeld::Alone);
-        crate::gpu::shaders::mark_sky(descriptor, key.bind_group_data);
+        apply_marks(descriptor, key.mesh_key, key.bind_group_data, Mark::WORLD);
         let modern = key.bind_group_data.light == LightSource::Modern;
         if modern {
             crate::gpu::shaders::mark_cached_lamps(descriptor, layout);
@@ -57,6 +49,6 @@ pub struct LightmappedPlugin;
 
 impl Plugin for LightmappedPlugin {
     fn build(&self, app: &mut App) {
-        add_material::<LightmappedMaterial>(app, LIGHTMAPPED_FILE);
+        add_material::<LightmappedMaterial>(app, Some(LIGHTMAPPED_FILE));
     }
 }

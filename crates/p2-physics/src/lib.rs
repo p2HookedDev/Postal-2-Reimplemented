@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use rapier3d::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -141,9 +141,7 @@ impl EventHandler for Hooks {
         };
         let colliders = [pair.collider1, pair.collider2];
         let velocities = colliders.map(velocity);
-        if let Ok(mut started) = self.started.lock() {
-            started.push(Started { colliders, point, normal: manifold.data.normal, velocities });
-        }
+        self.started.lock().unwrap_or_else(PoisonError::into_inner).push(Started { colliders, point, normal: manifold.data.normal, velocities });
     }
 
     fn handle_contact_force_event(&self, _: Real, _: &RigidBodySet, _: &ColliderSet, _: &ContactPair, _: Real) {}

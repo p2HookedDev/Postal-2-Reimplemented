@@ -2,23 +2,63 @@ use crate::flags::RF_HAS_STACK;
 use crate::reader::Reader;
 use crate::{Error, Export, NAME_NONE, Package, name_ref};
 
-pub mod tag {
-    pub const BYTE: u8 = 1;
-    pub const INT: u8 = 2;
-    pub const BOOL: u8 = 3;
-    pub const FLOAT: u8 = 4;
-    pub const OBJECT: u8 = 5;
-    pub const NAME: u8 = 6;
-    pub const STRING: u8 = 7;
-    pub const CLASS: u8 = 8;
-    pub const ARRAY: u8 = 9;
-    pub const STRUCT: u8 = 10;
-    pub const STR: u8 = 13;
-    pub const MAP: u8 = 14;
-    pub const FIXED_ARRAY: u8 = 15;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TagKind {
+    Byte = 1,
+    Int = 2,
+    Bool = 3,
+    Float = 4,
+    Object = 5,
+    Name = 6,
+    String = 7,
+    Class = 8,
+    Array = 9,
+    Struct = 10,
+    Str = 13,
+    Map = 14,
+    FixedArray = 15,
 }
 
-use tag::{BOOL, STRUCT};
+impl TagKind {
+    pub const ALL: [Self; 13] = [
+        Self::Byte,
+        Self::Int,
+        Self::Bool,
+        Self::Float,
+        Self::Object,
+        Self::Name,
+        Self::String,
+        Self::Class,
+        Self::Array,
+        Self::Struct,
+        Self::Str,
+        Self::Map,
+        Self::FixedArray,
+    ];
+
+    pub fn from_byte(byte: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|&kind| kind as u8 == byte)
+    }
+
+    pub fn info(self, size_code: u8) -> u8 {
+        self as u8 | size_code << INFO_SIZE_SHIFT
+    }
+
+    /// A bool tag's info byte: the high bit holds the value instead of marking an array index.
+    pub fn bool_info(size_code: u8, value: bool) -> u8 {
+        Self::Bool.info(size_code) | if value { INFO_FLAG } else { 0 }
+    }
+}
+
+/// Size codes 0-4 of a tag; codes 5, 6 and 7 mean the size follows the info byte as a u8, u16 or u32.
+pub const TAG_FIXED_SIZES: [usize; 5] = [1, 2, 4, 12, 16];
+pub const TAG_SIZE_IN_U8: u8 = 5;
+const TAG_SIZE_IN_U16: u8 = 6;
+const INFO_KIND: u8 = 0x0f;
+const INFO_SIZE_SHIFT: u8 = 4;
+const INFO_SIZE: u8 = 0x07;
+const INFO_FLAG: u8 = 0x80;
 
 #[derive(Debug, Clone)]
 pub struct Property {
@@ -37,13 +77,13 @@ pub enum TagValue {
     Name(usize),
     Str(String),
     Struct { name: usize, data: Vec<u8> },
-    Other { kind: u8, data: Vec<u8> },
+    Other { kind: Option<TagKind>, data: Vec<u8> },
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct PropertyTag {
     pub name: usize,
-    pub kind: u8,
+    pub kind: Option<TagKind>,
     pub struct_name: Option<usize>,
     pub size: usize,
     pub array_index: u32,
@@ -81,7 +121,7 @@ impl Package {
         let mut r = self.export_reader(file, export)?;
         if export.class_index != 0 {
             while let Some(property) = self.read_tag(&mut r)? {
-                if property.kind != BOOL {
+                if property.kind != Some(TagKind::Bool) {
                     r.bytes(property.size)?;
                 }
             }
@@ -126,23 +166,21 @@ impl Package {
         if self.name(name).eq_ignore_ascii_case(NAME_NONE) {
             return Ok(None);
         }
-        // Bits 0-3 type, 4-6 size code, 7 array index follows (for bools: the value).
         let info = r.u8()?;
-        let kind = info & 0x0f;
-        let struct_name = if kind == STRUCT { Some(self.read_name(r)?) } else { None };
-        let size = match (info >> 4) & 0x07 {
-            0 => 1,
-            1 => 2,
-            2 => 4,
-            3 => 12,
-            4 => 16,
-            5 => usize::from(r.u8()?),
-            6 => usize::from(r.u16()?),
-            _ => r.u32()? as usize,
+        let kind = TagKind::from_byte(info & INFO_KIND);
+        let is_bool = kind == Some(TagKind::Bool);
+        let struct_name = if kind == Some(TagKind::Struct) { Some(self.read_name(r)?) } else { None };
+        let size = match (info >> INFO_SIZE_SHIFT) & INFO_SIZE {
+            TAG_SIZE_IN_U8 => usize::from(r.u8()?),
+            TAG_SIZE_IN_U16 => usize::from(r.u16()?),
+            code => match TAG_FIXED_SIZES.get(usize::from(code)) {
+                Some(&size) => size,
+                None => r.u32()? as usize,
+            },
         };
-        let has_array_index = info & 0x80 != 0 && kind != BOOL;
-        let array_index = if has_array_index { read_array_index(r)? } else { 0 };
-        let bool_value = kind == BOOL && info & 0x80 != 0;
+        let flag = info & INFO_FLAG != 0;
+        let array_index = if flag && !is_bool { read_array_index(r)? } else { 0 };
+        let bool_value = is_bool && flag;
         Ok(Some(PropertyTag { name, kind, struct_name, size, array_index, bool_value }))
     }
 
@@ -151,20 +189,20 @@ impl Package {
             return Ok(None);
         };
 
-        if kind == BOOL {
+        if kind == Some(TagKind::Bool) {
             return Ok(Some(Property { name, array_index, value: TagValue::Bool(bool_value) }));
         }
 
         let offset = r.pos();
         let mut v = r.sub(size)?;
         let value = match kind {
-            tag::BYTE => TagValue::Byte(v.u8()?),
-            tag::INT => TagValue::Int(v.i32()?),
-            tag::FLOAT => TagValue::Float(v.f32()?),
-            tag::OBJECT | tag::CLASS => TagValue::Object(v.compact()?),
-            tag::NAME => TagValue::Name(self.read_name(&mut v)?),
-            tag::STR => TagValue::Str(v.fstring()?),
-            STRUCT => TagValue::Struct { name: struct_name.unwrap_or_default(), data: v.rest().to_vec() },
+            Some(TagKind::Byte) => TagValue::Byte(v.u8()?),
+            Some(TagKind::Int) => TagValue::Int(v.i32()?),
+            Some(TagKind::Float) => TagValue::Float(v.f32()?),
+            Some(TagKind::Object | TagKind::Class) => TagValue::Object(v.compact()?),
+            Some(TagKind::Name) => TagValue::Name(self.read_name(&mut v)?),
+            Some(TagKind::Str) => TagValue::Str(v.fstring()?),
+            Some(TagKind::Struct) => TagValue::Struct { name: struct_name.unwrap_or_default(), data: v.rest().to_vec() },
             _ => TagValue::Other { kind, data: v.rest().to_vec() },
         };
         if !v.at_end() {

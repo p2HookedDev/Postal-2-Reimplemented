@@ -6,7 +6,7 @@ const FLOOR_TRACE: f32 = 524_288.0;
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn spawn_deco_list(&mut self, volume: ObjectId) -> Result<(), Error> {
         let Some(list) = self.store.object_of(volume, "DecoList") else { return Ok(()) };
-        let Some(([x0, y0, z0, x1, y1, z1], _)) = self.store.object_of(volume, Prop::Brush).and_then(|brush| self.saved_bounds(brush, "Model")) else {
+        let Some(([x0, y0, z0, x1, y1, z1], _)) = self.store.object_of(volume, Prop::Brush).and_then(|brush| self.saved_bounds(brush, crate::bones::MODEL)) else {
             return Ok(());
         };
         let placement = self.placement(volume);

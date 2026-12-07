@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use bevy::image::Image;
 use p2_assets::combiner::StageProgram;
 use p2_assets::{BaseTexture, Blending, CombineOps, MaterialWalk, Mip, RenderState, Texture, TextureAnimation, TextureFormat, UvModifier, base_texture, read_combiner, read_cubemap_faces, read_palette, read_texture, read_wet_params};
-use p2_render_cpu::{FlipbookClock, WetSim};
-use crate::{alpha_on_black_image, cube_image, Compression, texture_combined, texture_glow, texture_image, texture_to_image, texture_to_ui_image, texture_with_constant_alpha, texture_with_opacity};
+use p2_render_cpu::{FlipbookClock, WetClock, WetSim};
+use crate::{alpha_on_black_image, cube_image, TextureDecode, texture_combined, texture_glow, texture_image, texture_to_ui_image, texture_with_constant_alpha, texture_with_opacity};
 use p2_package::{Loader, Package, PackageId, ResolveError, Resolved};
 use p2_script::{LayoutCache, Objects, Source};
 use rustc_hash::FxHashMap;
@@ -17,13 +17,6 @@ pub use combiner::{StageInput, StagePicture};
 const MAX_HOPS: usize = 16;
 pub const SYSTEM_FOLDER: &str = "System";
 pub const PARADISE_LOST_FOLDER: &str = "Paradise Lost";
-const WET_STEPS_PER_SECOND: f32 = 30.0;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum TextureDecode {
-    Keep,
-    Rgba,
-}
 
 pub struct Library {
     games: FxHashMap<PathBuf, Game>,
@@ -37,6 +30,7 @@ pub struct Game {
     /// Safe to keep: the loader never drops a package, so no address in its keys is reused.
     layouts: LayoutCache,
     stage_programs: FxHashMap<(PackageId, usize), Option<StageProgram<StageInput>>>,
+    textures: FxHashMap<(PackageId, usize), Arc<ParsedTexture>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -164,7 +158,12 @@ pub struct WetSource {
     sim: WetSim,
     texture: Texture,
     palette: Vec<[u8; 4]>,
-    pending: f32,
+    clock: WetClock,
+}
+
+pub struct ParsedTexture {
+    pub texture: Texture,
+    pub palette: Option<Vec<[u8; 4]>>,
 }
 
 pub struct Flipbook {
@@ -188,14 +187,11 @@ impl ImageAnimation {
     pub fn tick(&mut self, seconds: f32) -> bool {
         match self {
             Self::Wet(wet) => {
-                let step = 1.0 / WET_STEPS_PER_SECOND;
-                wet.pending = (wet.pending + seconds).min(step * 2.0);
-                if wet.pending < step {
-                    return false;
+                let due = wet.clock.tick(seconds);
+                if due {
+                    wet.sim.step();
                 }
-                wet.pending -= step;
-                wet.sim.step();
-                true
+                due
             }
             Self::Flipbook(flipbook) => flipbook.clock.tick(seconds),
         }
@@ -315,6 +311,10 @@ pub fn export_reference(export: usize) -> i32 {
     export as i32 + 1
 }
 
+fn export_index(reference: i32) -> Option<usize> {
+    usize::try_from(reference).ok()?.checked_sub(1)
+}
+
 impl Library {
     pub fn new(config_folder: Option<PathBuf>) -> Self {
         Self { games: FxHashMap::default(), config_folder }
@@ -338,7 +338,7 @@ impl Library {
         let game = match self.games.entry(system.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(Game { loader: Game::script_loader(&system, self.config_folder.clone())?, system, layouts: LayoutCache::default(), stage_programs: FxHashMap::default() })
+                entry.insert(Game { loader: Game::script_loader(&system, self.config_folder.clone())?, system, layouts: LayoutCache::default(), stage_programs: FxHashMap::default(), textures: FxHashMap::default() })
             }
         };
 
@@ -376,6 +376,10 @@ impl Game {
 
     pub fn adopt(&mut self, clone: &Self) {
         self.loader.adopt(&clone.loader);
+    }
+
+    pub fn forget_textures(&mut self) {
+        self.textures.clear();
     }
 
     pub fn frozen_clone(&self) -> Self {

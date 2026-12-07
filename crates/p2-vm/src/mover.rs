@@ -16,7 +16,7 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.physics_of(mover) != Some(EPhysics::MovingBrush) {
             return Ok(());
         }
-        let start = self.store.vec3_of(mover, Prop::Location);
+        let start = self.store.vector(mover, Prop::Location);
         let key = self.store.int_of(mover, Prop::KeyNum).clamp(0, KEY_COUNT as i32) as usize;
         let mut left = delta;
         while left > 0.0 && self.store.flag_of(mover, Prop::bInterpolating) {
@@ -34,7 +34,7 @@ impl<L: LoaderRef> Vm<L> {
                 new_alpha
             };
             let target: Vector = self.key_members(mover, Prop::KeyPos, key).map_or(Vector::ZERO, |members| members.map(|m| float(&m)).into());
-            let (base, old) = (self.store.vec3_of(mover, Prop::BasePos), self.store.vec3_of(mover, Prop::OldPos));
+            let (base, old) = (self.store.vector(mover, Prop::BasePos), self.store.vector(mover, Prop::OldPos));
             let location = [0, 1, 2].map(|i| old[i] + (base[i] + target[i] - old[i]) * eased);
             let target: Rotator = self.key_members(mover, Prop::KeyRot, key).map_or(Rotator::new(0, 0, 0), |members| members.map(|m| int(&m)).into());
             let (base, old) = (self.store.rotator_of(mover, Prop::BaseRot), self.store.rotator_of(mover, Prop::OldRot));
@@ -63,7 +63,7 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         if delta > 0.0 {
-            let end = self.store.vec3_of(mover, Prop::Location);
+            let end = self.store.vector(mover, Prop::Location);
             self.store.set(mover, Prop::Velocity, Value::Vector([0, 1, 2].map(|i| (end[i] - start[i]) / delta).into()));
         }
         Ok(())

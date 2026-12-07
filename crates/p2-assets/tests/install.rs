@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use p2_assets::{
     BaseTexture, MaterialWalk, Model, RenderState, TextureFormat, base_texture, fan_triangles, read_convex_volume, read_level, read_model, read_palette, read_polys,
     read_karma_assets, read_kmesh_props, read_mesh_actor, read_mesh_animation, read_primitive_sphere, read_skeletal_mesh, read_static_mesh, read_static_mesh_instance, read_static_mesh_materials, read_sound,
-    read_terrain, read_texture, texture_heights, DecoMaps, TexelMap, Texture, texture_alpha, texture_bgra,
+    read_terrain, read_texture, texture_heights, DecoMaps, TexelMap, Texture, layer_alpha, texture_bgra,
 };
 use p2_package::{Export, LoadedPackage, Loader, Package, PackageId};
 use p2_script::{Layouts, Objects, Source};
@@ -913,7 +913,7 @@ fn every_terrain_decorations() {
             let mut counts = Vec::new();
             for layer in &terrain.deco_layers {
                 layers += 1;
-                let density = load_texture(loader, id, layer.density_map).and_then(|(t, p)| texture_alpha(&t, p.as_deref()));
+                let density = load_texture(loader, id, layer.density_map).and_then(|(t, p)| layer_alpha(&t, p.as_deref()));
                 let scale = load_texture(loader, id, layer.scale_map).and_then(|(t, _)| texture_bgra(&t));
                 let color = load_texture(loader, id, layer.color_map).and_then(|(t, _)| texture_bgra(&t));
                 let maps = DecoMaps {

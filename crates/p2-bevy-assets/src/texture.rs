@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{Image, ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
-use p2_assets::{Texture, TextureFormat};
+use p2_assets::{TexelMap, Texture, TextureFormat, sample_nearest};
 use wgpu_types::{Extent3d, TextureDimension, TextureFormat as GpuFormat};
 use crate::quality::texture_quality;
 
@@ -11,19 +11,14 @@ pub fn set_block_compression(supported: bool) {
     BLOCK_COMPRESSION.store(supported, Ordering::Relaxed);
 }
 
-pub fn texture_to_image(texture: &Texture, palette: Option<&[[u8; 4]]>) -> Option<Image> {
-    let compression = if BLOCK_COMPRESSION.load(Ordering::Relaxed) { Compression::Block } else { Compression::Off };
-    texture_image(texture, palette, compression)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Compression {
-    Off,
-    Block,
+pub enum TextureDecode {
+    Keep,
+    Rgba,
 }
 
-pub fn texture_image(texture: &Texture, palette: Option<&[[u8; 4]]>, compression: Compression) -> Option<Image> {
-    let compressed = compression == Compression::Block;
+pub fn texture_image(texture: &Texture, palette: Option<&[[u8; 4]]>, decode: TextureDecode) -> Option<Image> {
+    let compressed = decode == TextureDecode::Keep && BLOCK_COMPRESSION.load(Ordering::Relaxed);
     let base = texture.mips.first()?;
     let (format, block) = match texture.format {
         TextureFormat::Dxt1 if compressed => (GpuFormat::Bc1RgbaUnormSrgb, 4),
@@ -31,16 +26,11 @@ pub fn texture_image(texture: &Texture, palette: Option<&[[u8; 4]]>, compression
         TextureFormat::Dxt5 if compressed => (GpuFormat::Bc3RgbaUnormSrgb, 4),
         TextureFormat::Dxt1 | TextureFormat::Dxt3 | TextureFormat::Dxt5 => (GpuFormat::Rgba8UnormSrgb, 4),
         TextureFormat::Rgba8 => (GpuFormat::Bgra8UnormSrgb, 1),
-        TextureFormat::P8 | TextureFormat::G16 => (GpuFormat::Rgba8UnormSrgb, 1),
-        _ => return None,
+        _ => (GpuFormat::Rgba8UnormSrgb, 1),
     };
     if base.width % block != 0 || base.height % block != 0 {
         return None;
     }
-    let palette = match texture.format {
-        TextureFormat::P8 => palette?,
-        _ => &[],
-    };
 
     let passthrough = match texture.format {
         TextureFormat::Rgba8 => true,
@@ -52,13 +42,14 @@ pub fn texture_image(texture: &Texture, palette: Option<&[[u8; 4]]>, compression
     let mut levels = 0;
     for (level, mip) in mips.enumerate() {
         let expected = ((base.width >> level).max(1), (base.height >> level).max(1));
-        if mip.data.is_empty() || (mip.width, mip.height) != expected || mip.data.len() < texture.format.mip_bytes(mip.width, mip.height) {
+        let bytes = texture.format.mip_bytes(mip.width, mip.height);
+        if mip.data.is_empty() || (mip.width, mip.height) != expected || mip.data.len() < bytes {
             break;
         }
         if passthrough {
-            data.extend_from_slice(&mip.data);
+            data.extend_from_slice(&mip.data[..bytes]);
         } else {
-            let Some((_, _, texels)) = p2_assets::mip_rgba(texture, level, Some(palette)) else { break };
+            let Some((_, _, texels)) = p2_assets::mip_rgba(texture, level, palette) else { break };
             data.extend(texels.iter().flatten());
         }
         levels += 1;
@@ -85,14 +76,18 @@ pub fn texture_with_opacity(
     opacity: &Texture,
     opacity_palette: Option<&[[u8; 4]]>,
 ) -> Option<Image> {
-    let (width, height, mut texels) = p2_assets::texture_rgba(texture, palette)?;
-    let (mask_width, mask_height, mask) = p2_assets::texture_rgba(opacity, opacity_palette)?;
+    let (width, height, mut texels) = p2_assets::mip_rgba(texture, 0, palette)?;
+    let (mask_width, mask_height, mask) = p2_assets::mip_rgba(opacity, 0, opacity_palette)?;
+    let mask = TexelMap::from((mask_width, mask_height, mask.as_slice()));
+    let over = [width as usize, height as usize];
     for (index, texel) in texels.iter_mut().enumerate() {
-        let (x, y) = (index as u32 % width, index as u32 / width);
-        let (mx, my) = (x * mask_width / width, y * mask_height / height);
-        texel[3] = mask[(my * mask_width + mx) as usize][3];
+        texel[3] = sample_nearest(mask, [index % over[0], index / over[0]], over)[3];
     }
     Some(rgba_image(width, height, texels))
+}
+
+fn largest<const N: usize>(maps: [(u32, u32, &[[u8; 4]]); N]) -> (u32, u32) {
+    maps.into_iter().map(|(w, h, _)| (w, h)).reduce(|best, size| if size.0 * size.1 > best.0 * best.1 { size } else { best }).unwrap_or((1, 1))
 }
 
 pub fn texture_combined(
@@ -101,19 +96,21 @@ pub fn texture_combined(
     material2: (u32, u32, &[[u8; 4]]),
     mask: Option<(u32, u32, &[[u8; 4]])>,
 ) -> Image {
-    let (width, height) = if material2.0 * material2.1 > material1.0 * material1.1 { (material2.0, material2.1) } else { (material1.0, material1.1) };
-    let at = |(w, h, texels): (u32, u32, &[[u8; 4]]), x: u32, y: u32| texels[((y * h / height) * w + x * w / width) as usize];
-    let texels = (0..width * height)
+    let (width, height) = largest([material1, material2]);
+    let over = [width as usize, height as usize];
+    let [material1, material2] = [material1, material2].map(TexelMap::from);
+    let mask = mask.map(TexelMap::from);
+    let texels = (0..over[0] * over[1])
         .map(|i| {
-            let (x, y) = (i % width, i / width);
-            ops.texel(at(material1, x, y), at(material2, x, y), mask.map(|m| at(m, x, y)))
+            let at = [i % over[0], i / over[0]];
+            ops.texel(sample_nearest(material1, at, over), sample_nearest(material2, at, over), mask.map(|m| sample_nearest(m, at, over)))
         })
         .collect();
     rgba_image(width, height, texels)
 }
 
 pub fn texture_with_constant_alpha(texture: &Texture, palette: Option<&[[u8; 4]]>, alpha: u8) -> Option<Image> {
-    let (width, height, mut texels) = p2_assets::texture_rgba(texture, palette)?;
+    let (width, height, mut texels) = p2_assets::mip_rgba(texture, 0, palette)?;
     for texel in &mut texels {
         texel[3] = alpha;
     }
@@ -121,7 +118,7 @@ pub fn texture_with_constant_alpha(texture: &Texture, palette: Option<&[[u8; 4]]
 }
 
 pub fn alpha_on_black_image(texture: &Texture, palette: Option<&[[u8; 4]]>) -> Option<Image> {
-    let (width, height, mut texels) = p2_assets::texture_rgba(texture, palette)?;
+    let (width, height, mut texels) = p2_assets::mip_rgba(texture, 0, palette)?;
     for texel in &mut texels {
         *texel = [0, 0, 0, texel[3]];
     }
@@ -129,12 +126,13 @@ pub fn alpha_on_black_image(texture: &Texture, palette: Option<&[[u8; 4]]>) -> O
 }
 
 pub fn texture_glow(diffuse: (u32, u32, &[[u8; 4]]), glow: (u32, u32, &[[u8; 4]]), mask: (u32, u32, &[[u8; 4]])) -> (Image, Image) {
-    let (width, height) = [diffuse, glow, mask].into_iter().map(|(w, h, _)| (w, h)).max_by_key(|&(w, h)| w * h).unwrap_or((1, 1));
-    let at = |(w, h, texels): (u32, u32, &[[u8; 4]]), x: u32, y: u32| texels[((y * h / height) * w + x * w / width) as usize];
-    let (base, lit): (Vec<_>, Vec<_>) = (0..width * height)
+    let (width, height) = largest([mask, glow, diffuse]);
+    let over = [width as usize, height as usize];
+    let [diffuse, glow, mask] = [diffuse, glow, mask].map(TexelMap::from);
+    let (base, lit): (Vec<_>, Vec<_>) = (0..over[0] * over[1])
         .map(|i| {
-            let (x, y) = (i % width, i / width);
-            glow_texel(at(diffuse, x, y), at(glow, x, y), at(mask, x, y)[3])
+            let at = [i % over[0], i / over[0]];
+            glow_texel(sample_nearest(diffuse, at, over), sample_nearest(glow, at, over), sample_nearest(mask, at, over)[3])
         })
         .unzip();
     (rgba_image(width, height, base), rgba_image(width, height, lit))
@@ -149,11 +147,11 @@ fn glow_texel(diffuse: [u8; 4], glow: [u8; 4], m: u8) -> ([u8; 4], [u8; 4]) {
 
 pub fn cube_image(faces: [(u32, u32, &[[u8; 4]]); 6]) -> Image {
     let (width, height) = (faces[0].0.max(1), faces[0].1.max(1));
+    let over = [width as usize, height as usize];
     let mut data = Vec::with_capacity((width * height * 24) as usize);
-    for (w, h, texels) in faces {
-        for i in 0..width * height {
-            let (x, y) = (i % width, i / width);
-            data.extend(texels.get(((y * h / height) * w + x * w / width) as usize).copied().unwrap_or([0; 4]));
+    for face in faces.map(TexelMap::from) {
+        for i in 0..over[0] * over[1] {
+            data.extend(sample_nearest(face, [i % over[0], i / over[0]], over));
         }
     }
     let mut image = image_2d([width, height, 6], GpuFormat::Rgba8UnormSrgb, (data, 1), ImageSampler::Descriptor(ImageSamplerDescriptor::linear()));
@@ -191,7 +189,7 @@ pub(crate) fn with_mips<const N: usize>(width: u32, height: u32, mut texels: Vec
 }
 
 pub fn texture_to_ui_image(texture: &Texture, palette: Option<&[[u8; 4]]>, additive: bool) -> Option<Image> {
-    let (width, height, texels) = p2_assets::texture_rgba(texture, palette)?;
+    let (width, height, texels) = p2_assets::mip_rgba(texture, 0, palette)?;
     let texels = texels
         .iter()
         .map(|&[r, g, b, a]| {
@@ -271,10 +269,25 @@ mod tests {
             lod_set: 0,
             animation: None,
         };
-        let image = texture_to_image(&texture, Some(&palette)).unwrap();
+        let image = texture_image(&texture, Some(&palette), TextureDecode::Keep).unwrap();
         assert_eq!(image.texture_descriptor.mip_level_count, 2);
         assert_eq!(image.data.unwrap(), [10, 20, 30, 255, 0, 0, 0, 0, 10, 20, 30, 255]);
-        assert!(texture_to_image(&texture, None).is_none());
+        assert!(texture_image(&texture, None, TextureDecode::Keep).is_none());
+    }
+
+    #[test]
+    fn l8_decodes_to_grey() {
+        let texture = Texture { format: TextureFormat::L8, palette: None, mips: vec![mip(2, 1, vec![10, 200]), mip(1, 1, vec![50])], masked: false, clamp: [false; 2], lod_set: 0, animation: None };
+        let image = texture_image(&texture, None, TextureDecode::Keep).unwrap();
+        assert_eq!(image.texture_descriptor.format, GpuFormat::Rgba8UnormSrgb);
+        assert_eq!(image.texture_descriptor.mip_level_count, 2);
+        assert_eq!(image.data.unwrap(), [10, 10, 10, 255, 200, 200, 200, 255, 50, 50, 50, 255]);
+    }
+
+    #[test]
+    fn passthrough_copies_only_the_mip_size() {
+        let texture = Texture { format: TextureFormat::Rgba8, palette: None, mips: vec![mip(2, 1, vec![1; 12]), mip(1, 1, vec![2; 4])], masked: false, clamp: [false; 2], lod_set: 0, animation: None };
+        assert_eq!(texture_image(&texture, None, TextureDecode::Rgba).unwrap().data.unwrap(), [vec![1; 8], vec![2; 4]].concat());
     }
 
     #[test]
@@ -288,7 +301,7 @@ mod tests {
             lod_set: 0,
             animation: None,
         };
-        let image = texture_to_image(&texture, None).unwrap();
+        let image = texture_image(&texture, None, TextureDecode::Keep).unwrap();
         assert_eq!(image.texture_descriptor.mip_level_count, 2);
         assert_eq!(image.data.unwrap().len(), 40);
     }
@@ -305,7 +318,7 @@ mod tests {
             lod_set: 0,
             animation: None,
         };
-        let image = texture_image(&texture, None, Compression::Off).unwrap();
+        let image = texture_image(&texture, None, TextureDecode::Rgba).unwrap();
         assert_eq!(image.texture_descriptor.format, GpuFormat::Rgba8UnormSrgb);
         assert_eq!(image.texture_descriptor.mip_level_count, 4);
         let data = image.data.unwrap();
@@ -326,7 +339,7 @@ mod tests {
     #[test]
     fn dxt_needs_whole_blocks() {
         let texture = Texture { format: TextureFormat::Dxt1, palette: None, mips: vec![mip(2, 2, vec![0; 8])], masked: false, clamp: [false; 2], lod_set: 0, animation: None };
-        assert!(texture_to_image(&texture, None).is_none());
+        assert!(texture_image(&texture, None, TextureDecode::Keep).is_none());
     }
 
     #[test]

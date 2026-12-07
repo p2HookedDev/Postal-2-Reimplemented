@@ -143,6 +143,15 @@ pub fn tween_pose(from: &[LocalBone], pose: &mut [LocalBone], weight: f32) {
     }
 }
 
+/// Every actor but a skeletal mesh: the pre-pivot comes off in local space, before the scale and turn.
+pub fn actor_to_world(location: Vector, rotation: Rotator, scale: Vector, pre_pivot: Vector) -> Frame {
+    let [x, y, z] = rotation.axes();
+    let (x, y, z) = (x * scale.x, y * scale.y, z * scale.z);
+    let origin = location - (x * pre_pivot.x + y * pre_pivot.y + z * pre_pivot.z);
+    Frame { axes: [x.into(), y.into(), z.into()], origin: origin.into() }
+}
+
+/// Skeletal meshes, with their own origin and turn: the pre-pivot is added in world space, unturned.
 pub fn mesh_to_world(
     location: Vector,
     rotation: Rotator,
@@ -160,7 +169,7 @@ pub fn mesh_to_world(
 }
 
 pub fn turn_local(orientation: [f32; 4], turn: [i32; 3]) -> [f32; 4] {
-    let [pitch, yaw, roll] = turn.map(|u| u as f32 * std::f32::consts::PI / 65536.0);
+    let [pitch, yaw, roll] = turn.map(|u| p2_math::radians(u) / 2.0);
     let about = |axis: usize, half: f32| {
         let mut q = [0.0, 0.0, 0.0, half.cos()];
         q[axis] = half.sin();
@@ -234,6 +243,13 @@ mod tests {
         let frames = bone_frames(&[0, 0], &[(identity, [0.0; 3]), (turn_local(identity, quarter), [10.0, 0.0, 0.0])], |_| 1.0, &[]);
         assert!(close(frames[1].origin, [10.0, 0.0, 0.0]), "{:?}", frames[1]);
         assert!(close(frames[1].axes[0], [0.0, -1.0, 0.0]), "{:?}", frames[1]);
+    }
+
+    #[test]
+    fn half_turn_angles_keep_the_old_bits() {
+        for u in [i32::MIN, i32::MAX, -65536, 65535, 65536].into_iter().chain((-140_000..=140_000).step_by(37)) {
+            assert_eq!((p2_math::radians(u) / 2.0).to_bits(), (u as f32 * std::f32::consts::PI / 65536.0).to_bits(), "{u}");
+        }
     }
 
     #[test]

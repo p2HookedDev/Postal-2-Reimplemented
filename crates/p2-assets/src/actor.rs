@@ -53,7 +53,7 @@ pub fn read_mesh_actor<'a, R: Resolve + ?Sized>(
         return Ok(None);
     }
     let draw_scale = object.float("DrawScale");
-    let instance = object.object_in("StaticMeshInstance", src.package).unwrap_or(0);
+    let instance = object.reference_in("StaticMeshInstance", src.package);
     Ok(Some(MeshActor {
         static_mesh,
         mesh_package,

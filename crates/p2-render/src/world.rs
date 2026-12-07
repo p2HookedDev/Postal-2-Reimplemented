@@ -6,6 +6,7 @@ pub mod lightmapped;
 pub mod mesh_light;
 pub mod material_class;
 pub mod shader_layers;
+pub mod sky_standard;
 pub mod terrain_material;
 pub mod translucent_order;
 pub mod world_pass;

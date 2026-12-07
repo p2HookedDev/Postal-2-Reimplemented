@@ -48,6 +48,12 @@ pub struct BspNode {
     pub light_map: Option<usize>,
 }
 
+impl BspNode {
+    pub fn is_portal(&self, surfaces: &[BspSurface]) -> bool {
+        self.zones[0] != self.zones[1] && surfaces.get(self.surface).is_some_and(|surface| surface.poly_flags & poly_flags::PORTAL != 0)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct BspSurface {
     pub material: i32,

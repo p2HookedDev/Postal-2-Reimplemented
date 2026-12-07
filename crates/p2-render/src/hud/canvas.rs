@@ -64,21 +64,38 @@ pub struct CanvasPainter {
     textures: FxHashMap<String, Option<(egui::TextureId, egui::Vec2)>>,
     fonts: FxHashMap<String, Option<PaintedFont>>,
     /// egui holds these images weakly and forgets each once its handle goes.
-    images: Vec<Handle<Image>>,
+    images: FxHashMap<egui::TextureId, Handle<Image>>,
     nearest: sharp::NearestImages,
     progress: Option<(ProgressBar, egui::TextureId)>,
 }
 
-fn registered(kept: &mut Vec<Handle<Image>>, image: Handle<Image>, contexts: &mut EguiContexts) -> egui::TextureId {
+fn registered(kept: &mut FxHashMap<egui::TextureId, Handle<Image>>, image: Handle<Image>, contexts: &mut EguiContexts) -> egui::TextureId {
     let id = contexts.add_image(EguiTextureHandle::Weak(image.id()));
-    kept.push(image);
+    kept.insert(id, image);
     id
 }
 
 impl CanvasPainter {
     pub fn forget_map(&mut self, map: &str) {
-        self.textures.retain(|path, painted| painted.is_some() && !in_package(path, map));
-        self.fonts.retain(|path, painted| painted.is_some() && !in_package(path, map));
+        let mut gone = Vec::new();
+        self.textures.retain(|path, painted| {
+            let keep = painted.is_some() && !in_package(path, map);
+            if let (false, Some((id, _))) = (keep, *painted) {
+                gone.push(id);
+            }
+            keep
+        });
+        self.fonts.retain(|path, painted| {
+            let keep = painted.is_some() && !in_package(path, map);
+            if !keep {
+                gone.extend(painted.iter().flat_map(|font| font.pages.iter().flatten().map(|&(id, _)| id)));
+            }
+            keep
+        });
+        for id in &gone {
+            self.images.remove(id);
+        }
+        self.nearest.forget(&gone);
     }
 
     pub fn painted(&self) -> std::collections::HashSet<String> {
@@ -101,8 +118,8 @@ impl CanvasPainter {
         let shapes = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, "matinee".into())).with_clip_rect(rect);
         let cover = (1.0 - scale).clamp(0.0, 1.0);
         if cover > 0.0 {
-            let [r, g, b] = fog.map(|c| (c.clamp(0.0, 1.0) * 255.0) as u8);
-            shapes.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(r, g, b, (cover * 255.0) as u8));
+            let [r, g, b] = fog.map(p2_math::color_byte);
+            shapes.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(r, g, b, p2_math::color_byte(cover)));
         }
         for OverlayTitle { material, color: [r, g, b, a], size, at: [x, y], alpha } in titles {
             let Some((id, texels)) = self.texture(&material, source, stores) else { continue };

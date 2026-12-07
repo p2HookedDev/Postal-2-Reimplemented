@@ -3,7 +3,7 @@ mod common;
 use common::game_dir;
 use std::collections::BTreeMap;
 
-use p2_assets::{read_palette, read_texture, texture_rgba};
+use p2_assets::{mip_rgba, read_palette, read_texture};
 use p2_package::{Loader, Package, PackageId, Resolved, TagValue};
 use p2_script::{Objects, Source};
 
@@ -97,7 +97,7 @@ fn texture_alpha_share(loader: &mut Loader, package: PackageId, reference: i32) 
         }
         _ => None,
     });
-    let (_, _, texels) = texture_rgba(&texture, palette.as_deref())?;
+    let (_, _, texels) = mip_rgba(&texture, 0, palette.as_deref())?;
     let (mut light, mut faded) = (0.0f64, 0.0f64);
     for [r, g, b, a] in texels {
         let c = f64::from(u16::from(r) + u16::from(g) + u16::from(b));

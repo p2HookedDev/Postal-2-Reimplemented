@@ -8,7 +8,7 @@ use bevy::ecs::prelude::{AnyOf, ChildOf, Commands, Entity, Has, Query, Res, ResM
 use bevy::ecs::system::SystemParam;
 use bevy::image::Image;
 use bevy::light::ClusteredDecal;
-use bevy::math::{Mat4, UVec2, Vec2, Vec3, Vec4};
+use bevy::math::{Mat4, UVec2, Vec2, Vec3};
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::mesh::{Mesh, MeshTag};
 use bevy::transform::components::Transform;
@@ -32,7 +32,7 @@ use crate::actors::{
 use crate::animation::{Animated, AnimatedMesh};
 use p2_render::world::components::FollowBone;
 use p2_render::world::components::{LeftCanvasActor, MapScoped};
-use p2_bevy_assets::library::{Game, Library, LoadError, LoadProgress, export_reference};
+use p2_bevy_assets::library::{Game, Library, LoadError, LoadProgress, Picture, export_reference};
 use hud::loading::read_progress_bar;
 use p2_render::world::view::{ActorLook, ActorMaterials, ActorModel, CanvasDrawn, FollowActor, MainView, MapModel, OverlaySlot, SceneView, OVERLAY_LAYERS, spawn_actor_sections};
 use p2_render::world::scene::{MovingModel, Scene, SectionView, Sky, LayeredByZone, ZoneCulled};
@@ -186,7 +186,7 @@ impl SceneAssets for AssetStores<'_> {
         self.images.add(image)
     }
 
-    fn add_picture(&mut self, picture: p2_bevy_assets::library::Picture) -> Handle<Image> {
+    fn add_picture(&mut self, picture: Picture) -> Handle<Image> {
         self.animated.add_picture(&mut self.images, picture)
     }
 
@@ -431,6 +431,30 @@ fn open_game<'a>(library: &'a mut Library, system: Option<&Path>) -> Option<&'a 
     library.game(system?)
 }
 
+const IDLE_ANIMATION: &str = "idle";
+
+fn cached_projector_image(
+    cache: &mut FxHashMap<String, Option<(Handle<Image>, Vec2, Option<p2_assets::FinalBlend>)>>,
+    game: Option<&mut Game>,
+    add: impl FnOnce(Picture) -> Handle<Image>,
+    name: &str,
+) -> Option<(Handle<Image>, Vec2, Option<p2_assets::FinalBlend>)> {
+    if let Some(found) = cache.get(name) {
+        return found.clone();
+    }
+    let found = game.and_then(|game| projector_image(game, add, name));
+    cache.insert(name.to_owned(), found.clone());
+    found
+}
+
+fn spawn_actor_root(commands: &mut Commands, actor: ObjectId, origin: Vec3) -> Entity {
+    commands.spawn((MapScoped, ActorModel(actor), Transform::from_translation(origin), Visibility::default())).id()
+}
+
+fn shown_place(play: &Play, actor: ObjectId) -> Option<(bool, (p2_math::Vector, p2_math::Rotator))> {
+    play.world().and_then(|world| Some((world.actor(actor).is_some_and(|f| f.gone || f.hidden), world.tick_place(actor)?)))
+}
+
 fn map_name(package: &str) -> &str {
     Path::new(package).file_stem().and_then(|s| s.to_str()).unwrap_or_default()
 }
@@ -459,6 +483,9 @@ impl Session {
         let map = self.map.take();
         if let Some(map) = map.as_deref() {
             t.painter.forget_map(map_name(map));
+        }
+        if let Some(game) = open_game(&mut self.library, self.map_system.as_deref()) {
+            game.forget_textures();
         }
         self.map_system = None;
         t.hud.leave_map(map.as_deref().map(map_name), &mut t.commands);

@@ -164,7 +164,7 @@ impl Session {
         let mesh = Arc::new(mesh);
         bevy::log::info!("HUD actor {actor:?}: {path}, {} sections, overlay slot {slot}", sections.len());
         let follow = FollowActor { skeletal: Some((mesh.scale, mesh.origin, mesh.rot_origin)), ..follow };
-        let posed = self.vm_animations.animate(&mut self.animations, game, mesh_id, handles, &mesh, &["idle"]);
+        let posed = self.vm_animations.animate(&mut self.animations, game, mesh_id, handles, &mesh, &[IDLE_ANIMATION]);
         if let Some((mut item, _)) = posed {
             item.actor = Some(actor);
             if let Some(joints) = t.play.world().and_then(|world| crate::animation::first_joints(&mut item, world)) {

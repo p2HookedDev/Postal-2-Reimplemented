@@ -15,7 +15,7 @@ use bevy::time::Time;
 use bevy::transform::components::Transform;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, EguiTextureHandle, egui};
 use p2_assets::{read_palette, read_skeletal_mesh, read_sound, read_static_mesh, read_static_mesh_materials, read_texture};
-use p2_bevy_assets::{skin_points, texture_to_image, to_bevy, unreal_mesh_transform};
+use p2_bevy_assets::{TextureDecode, rotator_matrix, skin_points, texture_image, to_bevy, unreal_mesh_matrix, unreal_to_bevy};
 use p2_package::{MAP_EXTENSION, Package};
 use p2_script::Source;
 
@@ -320,7 +320,7 @@ fn show_texture(open: &OpenPackage, index: usize, library: &mut Library, root: &
         }
         None => format!("{name}: no mips"),
     };
-    match texture_to_image(&texture, palette.as_deref()) {
+    match texture_image(&texture, palette.as_deref(), TextureDecode::Keep) {
         Some(image) => {
             let extent = image.texture_descriptor.size;
             let image = t.scene.assets.images.add(image);
@@ -379,7 +379,7 @@ fn show_skeletal_mesh(open: &OpenPackage, index: usize, library: &mut Library, r
         mesh.sections.len(),
         mesh.bones.len()
     );
-    let placement = unreal_mesh_transform([0.0; 3].into(), [0; 3].into(), [1.0; 3].into(), [0.0; 3].into(), mesh.scale, mesh.origin, mesh.rot_origin);
+    let placement = unreal_to_bevy(unreal_mesh_matrix([0.0; 3].into(), rotator_matrix([0; 3].into()), [1.0; 3].into(), [0.0; 3].into(), mesh.scale, mesh.origin, mesh.rot_origin));
     let (min, max) = bounds(mesh.positions.iter().map(|&p| placement.transform_point(Vec3::from(to_bevy(p)))));
     if mesh.positions.is_empty() {
         return Ok(status);

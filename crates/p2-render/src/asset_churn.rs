@@ -9,9 +9,8 @@ use bevy::time::{Real, Time};
 use p2_host::frame_times::{MESH_WRITES, MeshWrite};
 
 use crate::lighting::actor_light::ActorLitMaterial;
-use crate::world::blended::TerrainLayerMaterial;
 use crate::world::mesh_light::MeshLitMaterial;
-use crate::world::terrain_material::TerrainMaterial;
+use crate::world::terrain_material::{TerrainLayerMaterial, TerrainMaterial};
 
 pub struct AssetChurnPlugin;
 

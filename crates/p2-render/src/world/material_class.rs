@@ -1,17 +1,16 @@
-use p2_bevy_assets::material_class::MaterialClass;
+use p2_assets::SurfaceClass;
 
 use crate::world::shader_layers::ShaderLayers;
 
 /// `blend` holds the class: y its index, z roughness, w reflectance; z 0 marks a material made before classes.
-pub fn with_class(mut layers: ShaderLayers, class: MaterialClass) -> ShaderLayers {
+pub fn with_class(mut layers: ShaderLayers, class: SurfaceClass) -> ShaderLayers {
     layers.blend.y = f32::from(class as u8);
-    layers.blend.z = class.roughness();
-    layers.blend.w = class.reflectance();
+    (layers.blend.z, layers.blend.w) = class.roughness_and_reflectance();
     layers
 }
 
-pub fn class_of(layers: &ShaderLayers) -> MaterialClass {
-    MaterialClass::from_index(layers.blend.y)
+pub fn class_of(layers: &ShaderLayers) -> SurfaceClass {
+    SurfaceClass::from_index(layers.blend.y)
 }
 
 /// The modern flag: three effect bits, the materials level in bits 3 to 6, the lamp size level in 7 to 10.
@@ -32,13 +31,13 @@ mod tests {
 
     #[test]
     fn the_class_round_trips_through_the_layers() {
-        for class in MaterialClass::ALL {
+        for class in SurfaceClass::ALL {
             let layers = with_class(ShaderLayers::default(), class);
             assert_eq!(class_of(&layers), class);
-            assert_eq!((layers.blend.z, layers.blend.w), (class.roughness(), class.reflectance()));
+            assert_eq!((layers.blend.z, layers.blend.w), class.roughness_and_reflectance());
             assert!(layers.blend.z > 0.0);
         }
-        assert_eq!(class_of(&ShaderLayers::default()), MaterialClass::Default);
+        assert_eq!(class_of(&ShaderLayers::default()), SurfaceClass::Default);
     }
 
     #[test]

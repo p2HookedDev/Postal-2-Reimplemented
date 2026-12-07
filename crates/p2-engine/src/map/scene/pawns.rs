@@ -1,7 +1,5 @@
 use super::*;
 
-const IDLE_ANIMATION: &str = "idle";
-
 #[derive(Default)]
 pub(crate) struct PawnParts {
     pub(crate) followers: Vec<MovingModel<FollowActor>>,

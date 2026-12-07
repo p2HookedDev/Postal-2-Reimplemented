@@ -5,10 +5,11 @@ pub mod disasm;
 pub mod flags;
 pub mod layout;
 pub mod object;
+pub mod token;
 pub mod value;
 mod visit;
 
-use p2_package::{Export, NAME_CLASS, Package, Reader};
+use p2_package::{Export, NAME_CLASS, Package, Reader, TagKind};
 
 use flags::{CPF_COMMENT_STRING, CPF_NET, FUNC_NET};
 
@@ -239,28 +240,10 @@ enum Definition {
     Enum,
     Const,
     TextBuffer,
-    Property(PropertyClass),
+    Property(Option<TagKind>),
 }
 
-#[derive(Clone, Copy)]
-enum PropertyClass {
-    Byte,
-    Int,
-    Bool,
-    Float,
-    Object,
-    Class,
-    Name,
-    Str,
-    String,
-    Array,
-    Struct,
-    Map,
-    FixedArray,
-    Delegate,
-}
-
-const DEFINITIONS: [(&str, Definition); 21] = [
+const DEFINITIONS: [(&str, Definition); 7] = [
     (NAME_CLASS, Definition::Class),
     ("Struct", Definition::Struct),
     ("State", Definition::State),
@@ -268,25 +251,34 @@ const DEFINITIONS: [(&str, Definition); 21] = [
     ("Enum", Definition::Enum),
     ("Const", Definition::Const),
     ("TextBuffer", Definition::TextBuffer),
-    ("ByteProperty", Definition::Property(PropertyClass::Byte)),
-    ("IntProperty", Definition::Property(PropertyClass::Int)),
-    ("BoolProperty", Definition::Property(PropertyClass::Bool)),
-    ("FloatProperty", Definition::Property(PropertyClass::Float)),
-    ("ObjectProperty", Definition::Property(PropertyClass::Object)),
-    ("ClassProperty", Definition::Property(PropertyClass::Class)),
-    ("NameProperty", Definition::Property(PropertyClass::Name)),
-    ("StrProperty", Definition::Property(PropertyClass::Str)),
-    ("StringProperty", Definition::Property(PropertyClass::String)),
-    ("ArrayProperty", Definition::Property(PropertyClass::Array)),
-    ("StructProperty", Definition::Property(PropertyClass::Struct)),
-    ("MapProperty", Definition::Property(PropertyClass::Map)),
-    ("FixedArrayProperty", Definition::Property(PropertyClass::FixedArray)),
-    ("DelegateProperty", Definition::Property(PropertyClass::Delegate)),
 ];
+
+/// `None` is a delegate, whose tag has no fixed kind (unverified).
+pub fn property_class_name(kind: Option<TagKind>) -> &'static str {
+    match kind {
+        Some(TagKind::Byte) => "ByteProperty",
+        Some(TagKind::Int) => "IntProperty",
+        Some(TagKind::Bool) => "BoolProperty",
+        Some(TagKind::Float) => "FloatProperty",
+        Some(TagKind::Object) => "ObjectProperty",
+        Some(TagKind::Class) => "ClassProperty",
+        Some(TagKind::Name) => "NameProperty",
+        Some(TagKind::Str) => "StrProperty",
+        Some(TagKind::String) => "StringProperty",
+        Some(TagKind::Array) => "ArrayProperty",
+        Some(TagKind::Struct) => "StructProperty",
+        Some(TagKind::Map) => "MapProperty",
+        Some(TagKind::FixedArray) => "FixedArrayProperty",
+        None => "DelegateProperty",
+    }
+}
 
 impl Definition {
     fn from_class_name(name: &str) -> Option<Self> {
-        DEFINITIONS.iter().find(|(class, _)| class.eq_ignore_ascii_case(name)).map(|&(_, definition)| definition)
+        let property = TagKind::ALL.into_iter().map(Some).chain([None]).find(|&kind| property_class_name(kind).eq_ignore_ascii_case(name));
+        property.map(Self::Property).or_else(|| {
+            DEFINITIONS.iter().find(|(class, _)| class.eq_ignore_ascii_case(name)).map(|&(_, definition)| definition)
+        })
     }
 }
 
@@ -354,7 +346,7 @@ fn read_class(pkg: &Package, r: &mut Reader) -> Result<Class, Error> {
     })
 }
 
-fn read_property(pkg: &Package, r: &mut Reader, class: PropertyClass) -> Result<Property, Error> {
+fn read_property(pkg: &Package, r: &mut Reader, class: Option<TagKind>) -> Result<Property, Error> {
     let field = read_field(r)?;
     let array_dim = r.i32()?;
     let flags = r.u32()?;
@@ -362,20 +354,20 @@ fn read_property(pkg: &Package, r: &mut Reader, class: PropertyClass) -> Result<
     let rep_offset = if flags & CPF_NET != 0 { Some(r.u16()?) } else { None };
     let comment = if flags & CPF_COMMENT_STRING != 0 { Some(r.fstring()?) } else { None };
     let kind = match class {
-        PropertyClass::Byte => PropertyKind::Byte { enum_: r.compact()? },
-        PropertyClass::Int => PropertyKind::Int,
-        PropertyClass::Bool => PropertyKind::Bool,
-        PropertyClass::Float => PropertyKind::Float,
-        PropertyClass::Object => PropertyKind::Object { class: r.compact()? },
-        PropertyClass::Class => PropertyKind::Class { class: r.compact()?, meta_class: r.compact()? },
-        PropertyClass::Name => PropertyKind::Name,
-        PropertyClass::Str => PropertyKind::Str,
-        PropertyClass::String => PropertyKind::String,
-        PropertyClass::Array => PropertyKind::Array { inner: r.compact()? },
-        PropertyClass::Struct => PropertyKind::Struct { struct_: r.compact()? },
-        PropertyClass::Map => PropertyKind::Map { key: r.compact()?, value: r.compact()? },
-        PropertyClass::FixedArray => PropertyKind::FixedArray { inner: r.compact()?, count: r.i32()? },
-        PropertyClass::Delegate => PropertyKind::Delegate { function: r.compact()? },
+        Some(TagKind::Byte) => PropertyKind::Byte { enum_: r.compact()? },
+        Some(TagKind::Int) => PropertyKind::Int,
+        Some(TagKind::Bool) => PropertyKind::Bool,
+        Some(TagKind::Float) => PropertyKind::Float,
+        Some(TagKind::Object) => PropertyKind::Object { class: r.compact()? },
+        Some(TagKind::Class) => PropertyKind::Class { class: r.compact()?, meta_class: r.compact()? },
+        Some(TagKind::Name) => PropertyKind::Name,
+        Some(TagKind::Str) => PropertyKind::Str,
+        Some(TagKind::String) => PropertyKind::String,
+        Some(TagKind::Array) => PropertyKind::Array { inner: r.compact()? },
+        Some(TagKind::Struct) => PropertyKind::Struct { struct_: r.compact()? },
+        Some(TagKind::Map) => PropertyKind::Map { key: r.compact()?, value: r.compact()? },
+        Some(TagKind::FixedArray) => PropertyKind::FixedArray { inner: r.compact()?, count: r.i32()? },
+        None => PropertyKind::Delegate { function: r.compact()? },
     };
     Ok(Property { field, array_dim, flags, category, rep_offset, comment, kind })
 }

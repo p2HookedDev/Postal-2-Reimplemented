@@ -1,7 +1,7 @@
 
 use bevy::math::{IVec3, Vec3};
 use p2_assets::Model;
-use p2_math::Vector;
+use p2_math::{Vector, color_byte};
 use p2_render_cpu::MeshLight;
 use rustc_hash::FxHashMap;
 
@@ -202,8 +202,7 @@ fn light_at(world: &ProbeWorld, bvh: &Bvh, bins: &LampBins, point: Vec3, normal:
             light += Vec3::from(color) * facing;
         }
     }
-    let unreal = |at: Vec3| Vector::from(p2_bevy_assets::to_bevy(at.to_array()));
-    let (at, facing) = (unreal(point - world.origin), unreal(normal));
+    let (at, facing) = (p2_bevy_assets::scene_to_unreal(point, world.origin), Vector::from(p2_bevy_assets::from_bevy(normal)));
     for &index in bins.at(point) {
         let lamp = &world.lamps[index as usize];
         let shown = lamp.sample_intensity(at, facing);
@@ -216,7 +215,7 @@ fn light_at(world: &ProbeWorld, bvh: &Bvh, bins: &LampBins, point: Vec3, normal:
 }
 
 fn ambient_at(world: &ProbeWorld, point: Vec3) -> Vec3 {
-    let at = Vector::from(p2_bevy_assets::to_bevy((point - world.origin).to_array()));
+    let at = p2_bevy_assets::scene_to_unreal(point, world.origin);
     let zone = p2_collision::point_zone(world.model, at);
     Vec3::from(world.zone_ambients.get(usize::from(zone)).copied().unwrap_or_default())
 }
@@ -273,19 +272,15 @@ fn fill_closed(probes: &mut [(IVec3, Probe)]) {
     }
 }
 
-fn byte(value: f32) -> u8 {
-    (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
-}
-
 fn write_probe(pixels: &mut [u8], grid: ProbeGrid, cell: IVec3, probe: &Probe) {
     let (width, _) = grid.atlas_size();
     let layer = cell.y.rem_euclid(grid.layers()) as usize;
     let tile = (layer % TILES_WIDE * grid.tile(), layer / TILES_WIDE * grid.tile());
     let (x, z) = (cell.x.rem_euclid(grid.columns) as usize, cell.z.rem_euclid(grid.columns) as usize);
-    let shown = |channel: f32| byte(channel.max(0.0).sqrt() / BOUNCE_RANGE);
-    let way = |channel: f32| byte(channel * 0.5 + 0.5);
+    let shown = |channel: f32| color_byte(channel.max(0.0).sqrt() / BOUNCE_RANGE);
+    let way = |channel: f32| color_byte(channel * 0.5 + 0.5);
     let bounce = [shown(probe.bounce.x), shown(probe.bounce.y), shown(probe.bounce.z), 255];
-    let sky = [byte(probe.sky), way(probe.sky_way.x), way(probe.sky_way.y), way(probe.sky_way.z)];
+    let sky = [color_byte(probe.sky), way(probe.sky_way.x), way(probe.sky_way.y), way(probe.sky_way.z)];
     let repeats = |at: usize| [Some(at + 1), (at == 0).then_some(grid.columns as usize + 1)];
     for column in repeats(x).into_iter().flatten() {
         for line in repeats(z).into_iter().flatten() {
@@ -437,7 +432,7 @@ mod tests {
         let mut pixels = vec![0; width * height * 4];
         write_probe(&mut pixels, FINE, IVec3::ZERO, &Probe { bounce: front, ..Probe::default() });
         let at = (width + 1) * 4;
-        assert_eq!(pixels[at..at + 3], bright.to_array().map(|a| byte(a / BOUNCE_RANGE)));
+        assert_eq!(pixels[at..at + 3], bright.to_array().map(|a| color_byte(a / BOUNCE_RANGE)));
     }
 
     #[test]

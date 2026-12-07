@@ -20,7 +20,7 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
 use bevy::shader::Shader;
 use p2_assets::{Terrain, fan_triangles, poly_flags};
-use p2_math::Vector;
+use p2_math::{Bounds, Vector};
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 
@@ -122,12 +122,12 @@ pub(crate) fn terrain_triangles(terrain: &Terrain) -> impl Iterator<Item = [[f32
     })
 }
 
-fn point_bounds<const N: usize>(points: impl IntoIterator<Item = [f32; N]>) -> ([f32; 3], [f32; 3]) {
-    points.into_iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(low, high), point| ([0, 1, 2].map(|a| low[a].min(point[a])), [0, 1, 2].map(|a| high[a].max(point[a]))))
+fn point_bounds<const N: usize>(points: impl IntoIterator<Item = [f32; N]>) -> Bounds {
+    Bounds::from_points(points.into_iter().map(|p| Vector::new(p[0], p[1], p[2])))
 }
 
-fn box_near_sphere((low, high): ([f32; 3], [f32; 3]), center: [f32; 3], radius: f32) -> bool {
-    let gap: f32 = (0..3).map(|axis| (low[axis] - center[axis]).max(center[axis] - high[axis]).max(0.0).powi(2)).sum();
+fn box_near_sphere(Bounds { min, max }: Bounds, center: [f32; 3], radius: f32) -> bool {
+    let gap: f32 = (0..3).map(|axis| (min[axis] - center[axis]).max(center[axis] - max[axis]).max(0.0).powi(2)).sum();
     gap <= radius * radius
 }
 
@@ -677,6 +677,11 @@ pub(super) fn draw_lamp_atlas(
         state.detail.clear();
         return;
     }
+    let late_image = state.buffers.as_ref().is_some_and(|buffers| buffers.image_groups.iter().zip(&bake.masked_images).any(|(made, image)| made.is_none() && images.get(image).is_some()));
+    if late_image {
+        (state.drawn, state.waited) = (None, ATLAS_WAIT_FRAMES);
+        return;
+    }
     let (Some(buffers), Some(book)) = (state.buffers.as_mut(), atlas.book.as_ref().and_then(|book| images.get(book))) else { return };
     let (drawn, wanted): (FxHashSet<FaceSlot>, FxHashSet<FaceSlot>) = (state.detail.iter().copied().collect(), atlas.faces.iter().copied().collect());
     let mut fresh: Vec<(usize, FaceSlot)> = atlas.faces.iter().filter(|&slot| !drawn.contains(slot)).filter_map(|&slot| Some((bake.draw_index.get(slot.lamp as usize).copied().flatten()?, slot))).collect();
@@ -709,9 +714,6 @@ pub(super) fn draw_lamp_atlas(
         })
         .collect();
     if !jobs.is_empty() {
-        for (made, image) in buffers.image_groups.iter_mut().zip(&bake.masked_images).filter(|(made, _)| made.is_none()) {
-            *made = image_group(image);
-        }
         let ready = Ready { solid, masked, clear, target, buffers };
         record_timed(&device, &mut stage, recorder.as_deref(), |encoder| draw_tiles(encoder, &ready, bake, LoadOp::Load, &jobs));
     }
@@ -735,6 +737,15 @@ mod tests {
         assert_eq!(shader_const(shader, "ATLAS_UNITS"), f64::from(ATLAS_UNITS));
         assert_eq!(shader_const(shader, "ATLAS_GUARD") as f32, GUARD_TEXELS);
         assert_eq!(shader_const(shader, "ATLAS_UNMAPPED"), f64::from(UNMAPPED_LEVEL));
+    }
+
+    #[test]
+    fn a_box_is_near_a_sphere_only_within_its_radius() {
+        let held = point_bounds([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 5.0]]);
+        assert_eq!(held, Bounds { min: Vector::new(0.0, 0.0, 0.0), max: Vector::new(10.0, 10.0, 5.0) });
+        assert!(box_near_sphere(held, [13.0, 5.0, 2.0], 3.0));
+        assert!(!box_near_sphere(held, [13.0, 14.0, 2.0], 3.0));
+        assert_eq!(point_bounds([[1.0, 2.0, 3.0, 9.0, 9.0]]), Bounds { min: Vector::new(1.0, 2.0, 3.0), max: Vector::new(1.0, 2.0, 3.0) });
     }
 
     #[test]

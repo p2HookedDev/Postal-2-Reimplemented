@@ -101,6 +101,7 @@ impl World {
         self.hooks.level_only.remove(&id.0);
         self.hooks.movers.remove(&id.0);
         self.moving.remove(&id.0);
+        self.forget_ragdoll_part(id.0);
         self.take_out_body(id);
     }
 

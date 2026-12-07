@@ -15,11 +15,24 @@ pub(crate) fn clear_photo_active<L: LoaderRef>(vm: &mut Vm<L>) {
     }
 }
 
-pub(crate) fn photo_hidden_pawn<L: LoaderRef>(vm: &mut Vm<L>) -> Option<ObjectId> {
-    if !photo_active(vm) || !ini_truthy(&vm.get_command(MODERN_PHOTO_HIDE_PLAYER)) {
-        return None;
+#[derive(Clone, Copy)]
+pub(super) struct PhotoMode {
+    pub(super) active: bool,
+    hide_player: bool,
+}
+
+impl PhotoMode {
+    pub(super) fn read<L: LoaderRef>(vm: &mut Vm<L>) -> Self {
+        let active = photo_active(vm);
+        Self { active, hide_player: active && ini_truthy(&vm.get_command(MODERN_PHOTO_HIDE_PLAYER)) }
     }
-    vm.store.object_of(vm.player()?, Prop::Pawn)
+
+    pub(super) fn hidden_pawn<L: LoaderRef>(self, vm: &Vm<L>) -> Option<ObjectId> {
+        if !self.hide_player {
+            return None;
+        }
+        vm.store.object_of(vm.player()?, Prop::Pawn)
+    }
 }
 
 pub(super) fn request_screenshot(mut play: ResMut<Play>, mut shots: MessageWriter<ScreenshotRequest>) {

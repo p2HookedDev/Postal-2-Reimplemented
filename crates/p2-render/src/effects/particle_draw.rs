@@ -17,7 +17,7 @@ use p2_particles::{EmitterKind, StripPoint};
 use rustc_hash::FxHashMap;
 
 use crate::effects::particle_frame::{DrawnActor, DrawnEmitter, DrawnParticles, EmitterLook, EmitterShape, MeshEmitterLook};
-use crate::effects::particle_material::{PARTICLE_SPRITES, ParticleMaterial, RECORD_WORDS, SharedParticleKey, sprite_light};
+use crate::effects::particle_material::{PARTICLE_SPRITES, ParticleMaterial, ParticleMaterials, RECORD_WORDS, sprite_light};
 use crate::world::translucent_order::TranslucentDraw;
 use crate::world::components::OverlaySlot;
 use crate::effects::fire_volume::VolumeFires;
@@ -56,8 +56,7 @@ impl Plugin for ParticleDrawPlugin {
 pub struct ParticleDraws {
     pub(crate) actors: FxHashMap<Entity, ActorDraw>,
     pub records: Vec<[u32; RECORD_WORDS]>,
-    materials: FxHashMap<SharedParticleKey, Handle<ParticleMaterial>>,
-    pool_materials: FxHashMap<PoolMaterialKey, Handle<StandardMaterial>>,
+    pool_materials: FxHashMap<PoolMaterialKey, crate::world::view::SectionMaterial>,
     level: u32,
 }
 
@@ -73,6 +72,7 @@ pub(crate) struct ActorDraw {
 pub struct ParticleAssets<'w> {
     meshes: ResMut<'w, Assets<Mesh>>,
     materials: ResMut<'w, Assets<ParticleMaterial>>,
+    shared: ResMut<'w, ParticleMaterials>,
     standard_materials: ResMut<'w, Assets<StandardMaterial>>,
     animated: ResMut<'w, crate::world::view::AnimatedMaterials>,
     sprite_buffers: Option<ResMut<'w, Assets<ShaderBuffer>>>,
@@ -96,7 +96,6 @@ pub fn draw_particles(
     if draws.level != drawn.level {
         draws.level = drawn.level;
         draws.actors.clear();
-        draws.materials.clear();
         draws.pool_materials.clear();
     }
     for look in drawn.born.drain(..).filter(|look| parents.contains(look.parent)) {
@@ -167,7 +166,7 @@ impl ParticleDraws {
             material.params.fogged = 0;
         }
         let part = TranslucentDraw::Part { actor: parent, order };
-        let material = self.materials.entry(material.shared_key()).or_insert_with(|| assets.materials.add(material)).clone();
+        let material = assets.shared.get_or_add(&mut assets.materials, material);
         let entity = commands.spawn((model, MeshMaterial3d(material), part)).id();
         *self.emitter(parent, order) = EmitterDraw {
             mesh: Some(EmitterMesh { entity, mesh, shown: false, strip_key: None, written: false }),
@@ -179,7 +178,7 @@ impl ParticleDraws {
 
     fn add_mesh_emitter(&mut self, look: MeshEmitterLook, assets: &mut ParticleAssets) {
         let MeshEmitterLook { parent, order, sections, props } = look;
-        let pool = MeshPool::new(&sections, &props, (&mut assets.standard_materials, &mut assets.animated), &mut self.pool_materials);
+        let pool = MeshPool::new(&sections, &props, assets, &mut self.pool_materials);
         self.emitter(parent, order).pool = Some(pool);
     }
 
@@ -293,7 +292,7 @@ fn fill_emitter_meshes(writes: &mut MeshWrites, actor: &mut ActorDraw, slot: &Dr
 }
 
 pub fn init_drawing_resources(app: &mut App) {
-    app.init_resource::<DrawnParticles>().init_resource::<ParticleDraws>().init_resource::<FrameTimes>();
+    app.init_resource::<DrawnParticles>().init_resource::<ParticleDraws>().init_resource::<ParticleMaterials>().init_resource::<FrameTimes>();
     app.init_resource::<FrameFacts>().init_resource::<FrameLights>().init_resource::<GlowLights>();
     app.init_resource::<Assets<Mesh>>().init_resource::<Assets<ParticleMaterial>>().init_resource::<Assets<StandardMaterial>>().init_resource::<crate::world::view::AnimatedMaterials>();
 }
@@ -346,5 +345,30 @@ mod tests {
         };
         assert_eq!(shown_and_hidden(3), (3, 0));
         assert_eq!(shown_and_hidden(1), (1, 2));
+    }
+
+    #[test]
+    fn a_mesh_emitter_off_its_mesh_blend_mode_blends_each_section_as_a_sprite_of_its_style() {
+        use crate::effects::particle_material::{ParticleShape, particle_blend};
+        use p2_particles::{DrawStyle, EmitterProperties};
+        let mut app = App::new();
+        init_drawing_resources(&mut app);
+        app.add_systems(Update, draw_particles);
+        let parent = app.world_mut().spawn(Transform::default()).id();
+        let sections = vec![crate::world::scene::SectionView::textured(Handle::default(), None)];
+        let props = || EmitterProperties { use_mesh_blend_mode: false, draw_style: DrawStyle::Darken, ..EmitterProperties::default() };
+        app.world_mut().resource_mut::<DrawnParticles>().born_meshes.push(MeshEmitterLook { parent, order: 0, sections, props: props() });
+        let particle = p2_particles::MeshParticle { location: [0.0; 3].into(), spin: [0; 3].into(), frame: [0; 3].into(), size: [1.0; 3].into(), color: [255; 4] };
+        app.world_mut().resource_mut::<DrawnParticles>().actors = vec![DrawnActor { parent, emitters: vec![DrawnEmitter { meshes: vec![particle], ..Default::default() }], ..Default::default() }];
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.query_filtered::<(), (With<PoolSlot>, With<MeshMaterial3d<StandardMaterial>>)>().iter(world).count(), 0);
+        let drawn: Vec<_> = world.query_filtered::<&MeshMaterial3d<ParticleMaterial>, With<PoolSlot>>().iter(world).map(|material| material.0.clone()).collect();
+        let [drawn] = drawn.as_slice() else { panic!("one section slot, drawn as a particle") };
+        let Some(section) = world.resource::<Assets<ParticleMaterial>>().get(drawn) else { panic!("its material") };
+        let sprite = ParticleMaterial::new(Handle::default(), &props());
+        assert_eq!(particle_blend(section.style), particle_blend(sprite.style));
+        assert_eq!(section.params.style, sprite.params.style);
+        assert!(matches!(section.shape, ParticleShape::MeshSection { .. }));
     }
 }

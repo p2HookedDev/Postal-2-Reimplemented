@@ -27,6 +27,7 @@ struct Params {
     fogged: u32,
     soft: f32,
     lit: u32,
+    uv: array<vec4<f32>, 2>,
 }
 
 @group(3) @binding(0) var particle_texture: texture_2d<f32>;
@@ -58,7 +59,7 @@ struct VertexOutput {
     @location(9) normal: vec3<f32>,
 }
 
-@if(!PARTICLE_INSTANCES)
+@if(!PARTICLE_INSTANCES && !PARTICLE_MESH)
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
     @location(0) position: vec3<f32>,
@@ -67,7 +68,7 @@ struct Vertex {
     @location(5) color: vec4<f32>,
 }
 
-@if(!PARTICLE_INSTANCES)
+@if(!PARTICLE_INSTANCES && !PARTICLE_MESH)
 @vertex
 fn vertex(vertex: Vertex) -> VertexOutput {
     var out: VertexOutput;
@@ -82,6 +83,30 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     @if(TAGGED_COLOR) {
         out.color = vertex.color * vec4(sprites[get_tag(vertex.instance_index)].center, 1.0);
     }
+    out.light = vec3(-1.0);
+    return out;
+}
+
+@if(PARTICLE_MESH)
+struct Vertex {
+    @builtin(instance_index) instance_index: u32,
+    @location(0) position: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+}
+
+@if(PARTICLE_MESH)
+@vertex
+fn vertex(vertex: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    out.world_position = get_world_from_local(vertex.instance_index) * vec4(vertex.position, 1.0);
+    out.position = position_world_to_clip(out.world_position.xyz);
+    @if(SKY_VIEW) {
+        out.position = sky_clip(out.position);
+    }
+    let uv = vec3(vertex.uv, 1.0);
+    out.uv = vec2(dot(params.uv[0].xyz, uv), dot(params.uv[1].xyz, uv));
+    out.uv_b = out.uv;
+    out.color = vec4(1.0);
     out.light = vec3(-1.0);
     return out;
 }

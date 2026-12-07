@@ -5,8 +5,6 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy_egui::{EguiContexts, EguiTextureHandle, egui};
 use rustc_hash::FxHashMap;
 
-use super::sharp::source_of;
-
 const STEPS_PER_PIXEL: f32 = 4.0;
 const LARGEST_PAGE: u32 = 4096;
 const INSIDE_FROM: u8 = 128;
@@ -19,16 +17,21 @@ pub(super) struct DistancePages {
 }
 
 impl DistancePages {
-    pub(super) fn page(&mut self, id: egui::TextureId, factor: f32, sources: &[Handle<Image>], contexts: &mut EguiContexts, images: &mut Assets<Image>) -> Option<egui::TextureId> {
+    pub(super) fn page(&mut self, id: egui::TextureId, factor: f32, sources: &FxHashMap<egui::TextureId, Handle<Image>>, contexts: &mut EguiContexts, images: &mut Assets<Image>) -> Option<egui::TextureId> {
         let steps = (factor * STEPS_PER_PIXEL).round() as u32;
         if let Some((found, _)) = self.sized.get(&(id, steps)) {
             return *found;
         }
-        let made = self.redrawn(id, steps as f32 / STEPS_PER_PIXEL, source_of(id, sources, contexts), images);
+        let made = self.redrawn(id, steps as f32 / STEPS_PER_PIXEL, sources.get(&id), images);
         let handle = made.map(|image| images.add(image));
         let found = handle.as_ref().map(|handle| contexts.add_image(EguiTextureHandle::Weak(handle.id())));
         self.sized.insert((id, steps), (found, handle));
         found
+    }
+
+    pub(super) fn forget(&mut self, gone: &[egui::TextureId]) {
+        self.fields.retain(|id, _| !gone.contains(id));
+        self.sized.retain(|(id, _), _| !gone.contains(id));
     }
 
     fn redrawn(&mut self, id: egui::TextureId, factor: f32, source: Option<&Handle<Image>>, images: &Assets<Image>) -> Option<Image> {

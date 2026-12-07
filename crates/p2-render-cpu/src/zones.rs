@@ -4,25 +4,8 @@ use std::ops::Range;
 use p2_assets::{BspNode, ConvexVolume, Model, poly_flags};
 
 use crate::MeshPlacement;
-use p2_math::Vector;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Plane {
-    pub normal: Vector,
-    pub d: f32,
-}
-
-impl Plane {
-    fn flipped(self) -> Self {
-        Self { normal: self.normal * -1.0, d: -self.d }
-    }
-}
-
-impl From<[f32; 4]> for Plane {
-    fn from([x, y, z, d]: [f32; 4]) -> Self {
-        Self { normal: Vector::new(x, y, z), d }
-    }
-}
+pub use p2_math::Plane;
+use p2_math::{Bounds, Vector};
 
 const MAX_VOLUMES: usize = 512;
 
@@ -67,7 +50,7 @@ impl AntiportalActor {
             return None;
         }
         let centre = points().fold(Vector::ZERO, |sum, &p| sum + p) * (1.0 / count as f32);
-        let (min, max) = bounding_box(points());
+        let Bounds { min, max } = Bounds::from_points(points().copied());
         let faces: Vec<(Plane, Vec<Vector>)> = faces
             .into_iter()
             .filter(|vertices| vertices.len() >= 3)
@@ -76,7 +59,7 @@ impl AntiportalActor {
                     sum + vertices[i].cross(vertices[(i + 1) % vertices.len()])
                 }).safe_normal();
                 let plane = Plane { normal, d: normal.dot(vertices[0]) };
-                (if plane_dot(&plane, centre) > 0.0 { plane.flipped() } else { plane }, vertices)
+                (if plane.distance(centre) > 0.0 { plane.flipped() } else { plane }, vertices)
             })
             .collect();
         let near = |a: Vector, b: Vector| (0..3).all(|k| (a[k] - b[k]).abs() < 0.5);
@@ -92,7 +75,7 @@ impl AntiportalActor {
     }
 
     fn occluder(&self, eye: Vector, planes: &mut Vec<Plane>) {
-        let front = |face: &Face| plane_dot(&face.plane, eye) > 0.0;
+        let front = |face: &Face| face.plane.distance(eye) > 0.0;
         planes.extend(self.faces.iter().filter(|face| front(face)).map(|face| face.plane.flipped()));
         for face in self.faces.iter().filter(|face| front(face)) {
             for (i, (&a, neighbours)) in face.vertices.iter().zip(&face.neighbours).enumerate() {
@@ -101,7 +84,7 @@ impl AntiportalActor {
                 let normal = (a - eye).cross(b - eye).safe_normal();
                 if behind && normal != Vector::ZERO {
                     let plane = Plane { normal, d: normal.dot(eye) };
-                    planes.push(if plane_dot(&plane, self.centre) >= 0.0 { plane } else { plane.flipped() });
+                    planes.push(if plane.distance(self.centre) >= 0.0 { plane } else { plane.flipped() });
                 }
             }
         }
@@ -134,7 +117,7 @@ impl ZonePortals {
             model
                 .nodes
                 .iter()
-                .filter(|node| node.zones[0] != node.zones[1] && flags(node) & poly_flags::PORTAL != 0)
+                .filter(|node| node.is_portal(&model.surfaces))
                 .filter_map(|node| Some((node.surface, node.zones, node.plane, polygon(node)?))),
         );
         let mut fragments: BTreeMap<usize, (&BspNode, Vec<Vector>)> = BTreeMap::new();
@@ -147,7 +130,7 @@ impl ZonePortals {
             .into_values()
             .filter_map(|(node, points)| {
                 let polygon = hull(&points, node.plane.into());
-                let (min, max) = bounding_box(polygon.iter());
+                let Bounds { min, max } = Bounds::from_points(polygon.iter().copied());
                 let two_sided = flags(node) & poly_flags::TWO_SIDED != 0;
                 (polygon.len() >= 3).then_some(Antiportal { polygon, plane: node.plane.into(), zones: node.zones, two_sided, min, max })
             })
@@ -193,9 +176,9 @@ impl ZonePortals {
         actors_used.clear();
         actors_used.resize(self.actors.len(), false);
         antiportal_sides.clear();
-        antiportal_sides.extend(self.antiportals.iter().map(|anti| plane_dot(&anti.plane, eye)));
+        antiportal_sides.extend(self.antiportals.iter().map(|anti| anti.plane.distance(eye)));
         portal_sides.clear();
-        portal_sides.extend(self.portals.iter().map(|portal| plane_dot(&portal.plane, eye)));
+        portal_sides.extend(self.portals.iter().map(|portal| portal.plane.distance(eye)));
         whole.clear();
         whole.resize(self.portals.len(), false);
         queue.clear();
@@ -247,12 +230,12 @@ impl ZonePortals {
                 }
                 let hidden = occluders[here]
                     .iter()
-                    .any(|o| portal.polygon.iter().all(|&p| planes[o.clone()].iter().all(|plane| plane_dot(plane, p) >= 0.0)));
+                    .any(|o| portal.polygon.iter().all(|&p| planes[o.clone()].iter().all(|plane| plane.distance(p) >= 0.0)));
                 if hidden {
                     continue;
                 }
                 let seen_whole = side.abs() >= IN_PORTAL
-                    && portal.polygon.iter().all(|&p| planes[volume.clone()].iter().all(|plane| plane_dot(plane, p) >= 0.0));
+                    && portal.polygon.iter().all(|&p| planes[volume.clone()].iter().all(|plane| plane.distance(p) >= 0.0));
                 let start = planes.len();
                 let opens = if side.abs() < IN_PORTAL {
                     planes.extend_from_within(volume.clone());
@@ -311,7 +294,7 @@ impl VisibleZones {
             && !self.occluders[zone].iter().any(|occluder| {
                 self.planes[occluder.clone()].iter().all(|plane| {
                     let corner = [0, 1, 2].map(|k| if plane.normal[k] >= 0.0 { min[k] } else { max[k] }).into();
-                    plane_dot(plane, corner) >= 0.0
+                    plane.distance(corner) >= 0.0
                 })
             })
     }
@@ -320,17 +303,8 @@ impl VisibleZones {
 fn touches(volume: &[Plane], min: Vector, max: Vector) -> bool {
     volume.iter().all(|plane| {
         let corner = [0, 1, 2].map(|k| if plane.normal[k] >= 0.0 { max[k] } else { min[k] }).into();
-        plane_dot(plane, corner) >= 0.0
+        plane.distance(corner) >= 0.0
     })
-}
-
-fn plane_dot(plane: &Plane, p: Vector) -> f32 {
-    plane.normal.dot(p) - plane.d
-}
-
-fn bounding_box<'a>(points: impl Iterator<Item = &'a Vector>) -> (Vector, Vector) {
-    let (min, max) = points.fold(([f32::MAX; 3], [f32::MIN; 3]), |(min, max), p| ([0, 1, 2].map(|k| min[k].min(p[k])), [0, 1, 2].map(|k| max[k].max(p[k]))));
-    (min.into(), max.into())
 }
 
 fn portal_hulls(fragments: impl IntoIterator<Item = (usize, [u8; 2], [f32; 4], Vec<Vector>)>) -> Vec<Portal> {
@@ -385,7 +359,7 @@ fn clip(polygon: &[Vector], planes: &[Plane]) -> Vec<Vector> {
         let input = std::mem::take(&mut out);
         for (i, &a) in input.iter().enumerate() {
             let b = input[(i + 1) % input.len()];
-            let (da, db) = (plane_dot(plane, a), plane_dot(plane, b));
+            let (da, db) = (plane.distance(a), plane.distance(b));
             if da >= 0.0 {
                 out.push(a);
             }

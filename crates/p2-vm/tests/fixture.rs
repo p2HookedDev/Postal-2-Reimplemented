@@ -1,7 +1,7 @@
 mod common;
 
 use common::load_fixture;
-use p2_test_package::token::{INSTANCE_VARIABLE, INT_CONST, LET, LOCAL_VARIABLE, NOTHING, RETURN, STOP};
+use p2_test_package::token::Token;
 use p2_script::flags::{CLASS_CONFIG, CLASS_PER_OBJECT_CONFIG, CPF_CONFIG, CPF_OUT_PARM, CPF_PARM, CPF_RETURN_PARM};
 use p2_test_package::{PackageBuilder, Script};
 use p2_vm::{NameId, Value};
@@ -43,11 +43,11 @@ fn functions_return_a_constant_and_set_a_property() {
     let count = package.int_property(class, "Count", 0);
     let answer = package.function(class, "Answer", 0);
     package.int_property(answer, "ReturnValue", CPF_PARM | CPF_OUT_PARM | CPF_RETURN_PARM);
-    package.script(answer, Script::new().token(RETURN).token(INT_CONST).int(42).token(RETURN).token(NOTHING));
+    package.script(answer, Script::new().token(Token::Return).token(Token::IntConst).int(42).token(Token::Return).token(Token::Nothing));
     let set_count = package.function(class, "SetCount", 0);
     let new_count = package.int_property(set_count, "NewCount", CPF_PARM);
-    let assign = Script::new().token(LET).token(INSTANCE_VARIABLE).object(count).token(LOCAL_VARIABLE).object(new_count);
-    package.script(set_count, assign.token(RETURN).token(NOTHING));
+    let assign = Script::new().token(Token::Let).token(Token::InstanceVariable).object(count).token(Token::LocalVariable).object(new_count);
+    package.script(set_count, assign.token(Token::Return).token(Token::Nothing));
 
     let mut vm = load_fixture(&package, "functions");
     let class = vm.find_class("Fixture", "Counter").unwrap();
@@ -67,7 +67,7 @@ fn state_code_runs_on_tick_until_it_stops() {
     package.default_int(class, "Count", 1);
     let state = package.state(class, "Active");
     let begin = package.name("Begin");
-    let code = Script::new().token(LET).token(INSTANCE_VARIABLE).object(count).token(INT_CONST).int(6).token(STOP);
+    let code = Script::new().token(Token::Let).token(Token::InstanceVariable).object(count).token(Token::IntConst).int(6).token(Token::Stop);
     package.script(state, code.label_table(&[(begin, 0)]));
 
     let mut vm = load_fixture(&package, "state-code");

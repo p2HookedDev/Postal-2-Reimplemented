@@ -5,6 +5,7 @@ import bevy_pbr::render::{
 };
 import package::p2_render::relief::{Relief, highlight};
 
+const LE_NONE: u32 = 0u;
 const LE_NON_INCIDENCE: u32 = 13u;
 const LE_CYLINDER: u32 = 17u;
 
@@ -15,7 +16,7 @@ fn sample_intensity(light_id: u32, position: vec3<f32>, normal: vec3<f32>) -> f3
     let distance = length(to_light);
     let facing = dot(to_light, normal);
     if (light.flags & POINT_LIGHT_FLAGS_SPOT_LIGHT_BIT) == 0u {
-        let effect = u32(light.position_radius.w + 0.5);
+        let effect = u32(light.shadow_depth_bias + 0.5);
         if effect == LE_NON_INCIDENCE {
             return select(0.0, sqrt(1.02 - distance / radius) * 2.0, facing > 0.0 && distance < radius);
         }

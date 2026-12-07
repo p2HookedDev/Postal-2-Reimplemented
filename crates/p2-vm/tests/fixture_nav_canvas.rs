@@ -6,7 +6,7 @@ use common::load_fixture;
 use p2_math::{Rotator, Vector};
 use p2_package::Loader;
 use p2_script::flags::{CPF_PARM, FUNC_NATIVE};
-use p2_test_package::token::{CONTEXT, INSTANCE_VARIABLE, LOCAL_VARIABLE, NOTHING, RETURN};
+use p2_test_package::token::Token;
 use p2_test_package::{DefaultValue, PackageBuilder, PropertyType, Script};
 use p2_vm::{CanvasItem, ObjectId, Value, Vm};
 
@@ -29,10 +29,6 @@ const FORK_SHORT: Vector = Vector::new(100.0, 100.0, 0.0);
 const FORK_LONG: Vector = Vector::new(50.0, -50.0, 0.0);
 const FORK_GOAL: Vector = Vector::new(200.0, 0.0, 0.0);
 const FORK_EDGES: [(usize, usize, i32, i32); 4] = [(0, 1, 100, 100), (1, 3, 100, 70), (0, 2, 50, 100), (2, 3, 400, 90)];
-
-const END_FUNCTION_PARMS: u8 = 0x16;
-const FINAL_FUNCTION: u8 = 0x1c;
-const FLOAT_CONST: u8 = 0x1e;
 
 fn declare_vector(package: &mut PackageBuilder) -> i32 {
     let vector = package.struct_type("Vector");
@@ -513,22 +509,22 @@ fn hud_package() -> (PackageBuilder, HudRefs) {
 }
 
 fn call_on_canvas(refs: &HudRefs, function: i32) -> Script {
-    Script::new().token(CONTEXT).token(LOCAL_VARIABLE).object(refs.canvas_param).token(0).token(0).token(0).token(FINAL_FUNCTION).object(function)
+    Script::new().token(Token::Context).token(Token::LocalVariable).object(refs.canvas_param).byte(0).byte(0).byte(0).token(Token::FinalFunction).object(function)
 }
 
 fn float_consts(mut script: Script, values: &[f32]) -> Script {
     for value in values {
-        script = script.token(FLOAT_CONST).int(value.to_bits() as i32);
+        script = script.token(Token::FloatConst).int(value.to_bits() as i32);
     }
     script
 }
 
 fn end_call(script: Script) -> Script {
-    script.token(END_FUNCTION_PARMS).token(RETURN).token(NOTHING)
+    script.token(Token::EndFunctionParms).token(Token::Return).token(Token::Nothing)
 }
 
 fn tile_script(refs: &HudRefs, function: i32, floats: [f32; 6]) -> Script {
-    let material = call_on_canvas(refs, function).token(INSTANCE_VARIABLE).object(refs.material);
+    let material = call_on_canvas(refs, function).token(Token::InstanceVariable).object(refs.material);
     end_call(float_consts(material, &floats))
 }
 
@@ -627,11 +623,11 @@ fn draw_tile_clipped_from_a_hud_cuts_the_tile_at_the_clip_edge() {
 fn draw_actor_from_a_hud_records_the_actor_as_placed_at_the_call() {
     let mut hud = hud_with("canvas-actor", |refs| {
         let args = call_on_canvas(refs, refs.draw_actor)
-            .token(INSTANCE_VARIABLE)
+            .token(Token::InstanceVariable)
             .object(refs.shown)
-            .token(INSTANCE_VARIABLE)
+            .token(Token::InstanceVariable)
             .object(refs.wireframe)
-            .token(INSTANCE_VARIABLE)
+            .token(Token::InstanceVariable)
             .object(refs.clear_z);
         end_call(float_consts(args, &[90.0]))
     });

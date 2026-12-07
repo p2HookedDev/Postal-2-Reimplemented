@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use p2_assets::{BspNode, Model, poly_flags};
+use p2_assets::Model;
 use p2_math::Vector;
 
 use crate::{point_solid, point_zone};
@@ -16,7 +16,7 @@ pub fn light_zones(model: &Model, start: Vector, radius: f32) -> Vec<u8> {
     let near_portals: Vec<[u8; 2]> = model
         .nodes
         .iter()
-        .filter(|node| is_portal(model, node))
+        .filter(|node| node.is_portal(&model.surfaces))
         .filter(|node| {
             let corners = model.verts.iter().skip(node.vert_pool).take(usize::from(node.num_vertices)).filter_map(|vert| model.points.get(vert.point));
             let (sum, count) = corners.clone().fold((Vector::default(), 0.0), |(sum, count), &corner| (sum + Vector::from(corner), count + 1.0));
@@ -49,12 +49,8 @@ pub fn light_zones(model: &Model, start: Vector, radius: f32) -> Vec<u8> {
     zones
 }
 
-fn is_portal(model: &Model, node: &BspNode) -> bool {
-    node.zones[0] != node.zones[1] && model.surfaces.get(node.surface).is_some_and(|surface| surface.poly_flags & poly_flags::PORTAL != 0)
-}
-
 pub fn zone_hops(model: &Model) -> Vec<u8> {
-    hops_between(model.zones.len().max(1), model.nodes.iter().filter(|node| is_portal(model, node)).map(|node| node.zones))
+    hops_between(model.zones.len().max(1), model.nodes.iter().filter(|node| node.is_portal(&model.surfaces)).map(|node| node.zones))
 }
 
 fn hops_between(count: usize, portals: impl Iterator<Item = [u8; 2]>) -> Vec<u8> {

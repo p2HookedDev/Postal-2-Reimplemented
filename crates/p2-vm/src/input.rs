@@ -214,7 +214,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn beyond_cull_distance(&self, actor: ObjectId, view_target: Option<ObjectId>) -> bool {
         let limit = self.store.float_of(actor, Prop::CullDistance);
-        view_target.filter(|_| limit != 0.0).is_some_and(|target| cut_by_distance(limit, (self.store.location(actor) - self.store.location(target)).size()))
+        view_target.filter(|_| limit != 0.0).is_some_and(|target| cut_by_distance(limit, (self.store.vector(actor, Prop::Location) - self.store.vector(target, Prop::Location)).size()))
     }
 
     pub fn set_cull_view(&mut self, view_target: Option<ObjectId>) -> Option<ObjectId> {

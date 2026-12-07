@@ -15,6 +15,7 @@ import package::p2_render::modern::{
 import package::p2_render::modern_base::to_eye;
 import package::p2_render::sun_shadow::{ROOFED_SKY, SKY_FACING_FADE, SUN_FACING_FADE, ShadowLookup, sun_found, sun_index, world_lookup};
 import package::p2_render::lamp_shadow::{add_lamp, lamp_shown, no_lamps};
+import package::p2_render::lamp_falloff::spot_cone;
 import package::p2_render::surface::{add_dynamic, material_sun_visibility, modern_light, shade_surface};
 import package::p2_render::layer_bindings::{apply_layers, combined_base, lit_color, post_lighting};
 import package::p2_render::layer_types::{ActorShading, HardwareLight, Lighting, ShaderLayers};
@@ -27,9 +28,12 @@ import package::p2_render::layer_bindings::indices;
 @else
 @group(3) @binding(100) var<uniform> shading_data: ActorShading;
 
+const SPOT_KIND: u32 = 1u;
 const SUN_KIND: u32 = 2u;
 const LAMP_KIND: u32 = 3u;
 const FILL_KIND: u32 = 4u;
+// A spot shades a fixed 45 degree cone, not its own (unverified).
+const SPOT_CONE_COS: f32 = 0.70710678;
 const OVERLAY_WORLD_LIT: u32 = 2u;
 const POKE_SPAN: f32 = 16.0;
 const FREE_EYE_MARGIN: f32 = 0.5;
@@ -81,8 +85,7 @@ fn overlay_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, ao:
             }
             var cone = 1.0;
             if light.attenuation.y > 0.5 {
-                let share = saturate((dot(light.direction, -to_lamp) - light.attenuation.x) / max(1.0 - light.attenuation.x, 1e-4));
-                cone = share * share;
+                cone = spot_cone((dot(light.direction, -to_lamp) - light.attenuation.x) / max(1.0 - light.attenuation.x, 1e-4));
             }
             let a = saturate(surface.x * surface.x + light.attenuation.z / (2.0 * distance_to));
             add_lamp(&lamps, lamp_shown(light.color.rgb, x2, cone), light.color.rgb, x2, cone, saturate(facing / SUN_FACING_FADE), facing, to_lamp, normal, eye, gloss, a);
@@ -100,7 +103,7 @@ fn light_at(light: HardwareLight, position: vec3<f32>, normal: vec3<f32>) -> vec
     if kind >= LAMP_KIND {
         return vec3(0.0);
     }
-    if kind == 2u {
+    if kind == SUN_KIND {
         return light.color.rgb * max(dot(normal, -light.direction), 0.0);
     }
     let to_light = light.position.xyz - position;
@@ -109,7 +112,7 @@ fn light_at(light: HardwareLight, position: vec3<f32>, normal: vec3<f32>) -> vec
         return vec3(0.0);
     }
     let l = to_light / distance;
-    if kind == 1u && -dot(l, light.direction) <= 0.70710678 {
+    if kind == SPOT_KIND && -dot(l, light.direction) <= SPOT_CONE_COS {
         return vec3(0.0);
     }
     let falloff = max(light.attenuation.x + light.attenuation.y * distance, 1e-6);
@@ -193,13 +196,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         for (var i = 0u; i < count; i++) {
             var one = light_at((*lighting).lights[i], in.world_position.xyz, normal);
             let kind = (*lighting).lights[i].kind;
-            if kind == 2u {
+            if kind == SUN_KIND {
                 one *= actor_sun(sun, dot(normal, -(*lighting).lights[i].direction));
             }
             light += one * direct_ao;
             if glossy && any(one > vec3(0.0)) {
                 var to_light = -(*lighting).lights[i].direction;
-                if kind != 2u {
+                if kind != SUN_KIND {
                     to_light = normalize((*lighting).lights[i].position.xyz - in.world_position.xyz);
                 }
                 shine += actor_highlight(one, normal, to_light, eye);

@@ -639,7 +639,7 @@ fn spark_transform(piece: &Piece, eye: Vec3, origin: Vec3) -> Transform {
 fn spark_color(tint: Vec3, age: f32) -> Color {
     let late = ((age - 0.5) * 2.0).clamp(0.0, 1.0);
     let fade = 1.0 - late * late * (3.0 - 2.0 * late);
-    let [r, g, b] = (tint.powf(2.2) * Vec3::ONE.lerp(EMBER, age.clamp(0.0, 1.0)) * fade).to_array();
+    let [r, g, b] = (tint.map(p2_math::display_to_linear) * Vec3::ONE.lerp(EMBER, age.clamp(0.0, 1.0)) * fade).to_array();
     Color::linear_rgb(r, g, b)
 }
 

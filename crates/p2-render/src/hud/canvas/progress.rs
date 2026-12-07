@@ -15,7 +15,7 @@ pub struct ProgressBar {
 impl ProgressBar {
     pub fn mesh(&self, rect: egui::Rect, progress: f32, texture: egui::TextureId) -> egui::Mesh {
         let scale = rect.height() * 4.0 / 3.0 / 2.0 / (FOV.to_radians() / 2.0).tan();
-        let m = uv_matrix(&self.uv, progress.min(MAX_PROGRESS), self.size);
+        let m = uv_matrix(&self.uv, f64::from(progress.min(MAX_PROGRESS)), self.size);
         let mut mesh = egui::Mesh::with_texture(texture);
         for (corner, uv) in self.corners.iter().zip(&self.uvs) {
             let z = corner[2].max(1.0);

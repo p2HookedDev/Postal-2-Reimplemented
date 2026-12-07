@@ -234,7 +234,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn actor_native(&mut self, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
         let Some(this) = this else { return Ok(None) };
-        let unknown = || Error::UnknownNative(format!("{native:?}"));
+        let unknown = || Error::unknown_native(native);
         let value = match native {
             Native::AttachActor if self.store.is_a(this, Kind::Projector) => {
                 if let Some(actor) = object_arg(args, 0)
@@ -321,7 +321,7 @@ impl<L: LoaderRef> Vm<L> {
                 let alpha = optional_float(args, 3, 1.0);
                 self.set_bone_direction(this, BoneDirection { bone: name_arg(args, 0), turn, translation, alpha });
             }
-            _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+            _ => return Err(Error::unknown_native(native)),
         }
         Ok(None)
     }
@@ -348,7 +348,7 @@ impl<L: LoaderRef> Vm<L> {
                 list.retain(|&(d, m)| !(distance.is_none_or(|x| x == d) && (mesh.is_none() || m == mesh)));
                 Value::Int((before - list.len()) as i32)
             }
-            _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+            _ => return Err(Error::unknown_native(native)),
         };
         Ok(Some(value))
     }
@@ -373,14 +373,14 @@ impl<L: LoaderRef> Vm<L> {
             }
             Native::KGetConstraintForce | Native::KGetConstraintTorque => set_out(args, 0, Value::Vector(Vector::ZERO)),
             Native::KUpdateConstraintParams => {}
-            _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+            _ => return Err(Error::unknown_native(native)),
         }
         Ok(None)
     }
 
     pub(crate) fn movie_native(&mut self, native: Native, this: ObjectId, args: &[Value]) -> Result<Option<Value>, Error> {
         if native != Native::InitializeMovie && !self.store.is_a(this, Kind::Movie) {
-            return Err(Error::UnknownNative(format!("{native:?}")));
+            return Err(Error::unknown_native(native));
         }
         let value = match native {
             Native::Play => {
@@ -429,7 +429,7 @@ impl<L: LoaderRef> Vm<L> {
                 self.actor_fx.movie_textures.insert(this, movie);
                 return Ok(None);
             }
-            _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+            _ => return Err(Error::unknown_native(native)),
         };
         Ok(Some(value))
     }

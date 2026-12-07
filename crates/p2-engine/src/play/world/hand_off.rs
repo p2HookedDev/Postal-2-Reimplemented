@@ -2,7 +2,7 @@ use super::*;
 
 impl PlayWorld {
     pub fn take_spawned(&mut self) -> Vec<Spawned> {
-        std::mem::take(&mut self.frame.spawned)
+        std::mem::take(&mut self.frame.kept.spawned)
     }
 
     pub fn is_gone(&self, actor: ObjectId) -> bool {
@@ -38,7 +38,7 @@ impl PlayWorld {
     }
 
     pub fn take_particle_commands(&mut self) -> Vec<ParticleCommand<EmitterProperties>> {
-        std::mem::take(&mut self.frame.particles)
+        std::mem::take(&mut self.frame.kept.particles)
     }
 
     pub fn step(&self) -> f32 {
@@ -62,7 +62,7 @@ impl PlayWorld {
     }
 
     pub fn severed_limbs(&self) -> &[p2_vm::SeveredLimb] {
-        &self.frame.severed_limbs
+        if self.fresh { &self.frame.severed_limbs } else { &[] }
     }
 
     pub fn fluid_hits(&self) -> &[p2_vm::FluidHit] {
@@ -70,7 +70,7 @@ impl PlayWorld {
     }
 
     pub fn take_plings(&mut self) -> Vec<p2_vm::FluidPling> {
-        std::mem::take(&mut self.frame.plings)
+        std::mem::take(&mut self.frame.kept.plings)
     }
 
     pub fn fluid_touchers(&self, surface: ObjectId) -> &[p2_particles::FluidToucher] {
@@ -82,11 +82,11 @@ impl PlayWorld {
     }
 
     pub fn take_material_switches(&mut self) -> Vec<(String, Option<String>)> {
-        std::mem::take(&mut self.frame.material_switches)
+        std::mem::take(&mut self.frame.kept.material_switches)
     }
 
     pub fn take_emitter_changes(&mut self) -> Vec<(ObjectId, EmitterProperties)> {
-        std::mem::take(&mut self.frame.emitter_changes)
+        std::mem::take(&mut self.frame.kept.emitter_changes)
     }
 
     pub fn screen_overlay(&self) -> Option<Overlay> {
@@ -94,11 +94,11 @@ impl PlayWorld {
     }
 
     pub fn take_set_mouse(&mut self) -> Option<[f32; 2]> {
-        self.frame.set_mouse.take()
+        self.frame.kept.set_mouse.take()
     }
 
     pub fn take_screenshot(&mut self) -> bool {
-        std::mem::take(&mut self.frame.screenshot)
+        std::mem::take(&mut self.frame.kept.screenshot)
     }
 
     pub fn wants_quit(&self) -> bool {
@@ -110,11 +110,11 @@ impl PlayWorld {
     }
 
     pub fn take_zone_fogs(&mut self) -> Option<Vec<Option<p2_render::world::scene::ZoneFog>>> {
-        self.frame.zone_fogs.take()
+        self.frame.kept.zone_fogs.take()
     }
 
     pub fn take_display(&mut self) -> (Option<p2_vm::WindowRequest>, Option<p2_host::settings::Settings>) {
-        (self.frame.window.take(), self.frame.settings.take())
+        (self.frame.kept.window.take(), self.frame.kept.settings.take())
     }
 
     pub fn shows_mouse(&self) -> bool {
@@ -132,15 +132,15 @@ impl PlayWorld {
     }
 
     pub fn take_projections(&mut self) -> Vec<(ProjectorEvent, Option<ProjectorActor>)> {
-        std::mem::take(&mut self.frame.projections)
+        std::mem::take(&mut self.frame.kept.projections)
     }
 
     pub fn take_projector_actors(&mut self) -> Option<FxHashSet<ObjectId>> {
-        self.frame.projector_actors.take()
+        self.frame.kept.projector_actors.take()
     }
 
     pub fn take_travel(&mut self) -> Option<String> {
-        self.frame.travel.take()
+        self.frame.kept.travel.take()
     }
 
     pub fn presented(&self) -> bool {

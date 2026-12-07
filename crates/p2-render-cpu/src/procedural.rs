@@ -1,6 +1,7 @@
 use p2_assets::{Mip, WaterDrop, WetParams};
 
 const LEVEL: u8 = 0x80;
+const WET_STEPS_PER_SECOND: f32 = 30.0;
 
 fn sine_table() -> [u8; 256] {
     std::array::from_fn(|i| {
@@ -344,12 +345,39 @@ impl WetSim {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct WetClock {
+    pending: f32,
+}
+
+impl WetClock {
+    pub fn tick(&mut self, seconds: f32) -> bool {
+        let step = 1.0 / WET_STEPS_PER_SECOND;
+        self.pending = (self.pending + seconds).min(step * 2.0);
+        if self.pending < step {
+            return false;
+        }
+        self.pending -= step;
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn params(drops: Vec<WaterDrop>) -> WetParams {
         WetParams { wave_amp: 128, drops }
+    }
+
+    #[test]
+    fn the_wet_clock_steps_thirty_times_a_second_and_owes_at_most_one_step() {
+        let mut clock = WetClock::default();
+        assert!(!clock.tick(0.02));
+        assert!(clock.tick(0.02));
+        assert!(clock.tick(1.0));
+        assert!(clock.tick(0.0));
+        assert!(!clock.tick(0.0));
     }
 
     #[test]

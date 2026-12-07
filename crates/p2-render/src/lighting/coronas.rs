@@ -1,5 +1,5 @@
 use bevy::app::{App, Plugin, Update};
-use bevy::asset::{AssetId, Assets, Handle};
+use bevy::asset::{Assets, Handle};
 use bevy::camera::visibility::{NoFrustumCulling, Visibility};
 use bevy::ecs::change_detection::DetectChangesMut;
 use bevy::ecs::entity::EntityHashMap;
@@ -16,11 +16,9 @@ use bevy::transform::components::Transform;
 use p2_bevy_assets::{to_bevy, unreal_transform};
 use p2_math::{Rotator, Vector};
 use p2_render_cpu::corona::{Coronas, corona_color, fade_delta, non_square, non_square_scale, size_factor, within_light_radius};
-use rustc_hash::FxHashMap;
 use crate::world::components::SceneView;
 use crate::world::level_collision::LevelCollision;
-use crate::effects::particle_frame::DrawnParticles;
-use crate::effects::particle_material::{CORONA_COLORS, ParticleMaterial, RECORD_WORDS};
+use crate::effects::particle_material::{CORONA_COLORS, ParticleMaterial, ParticleMaterials, RECORD_WORDS};
 use crate::world::scene::{LayeredByZone, ZoneCulled};
 use crate::gpu::slot_buffer::SlotBuffer;
 use crate::effects::sprites::sprite_quad;
@@ -51,12 +49,6 @@ pub struct CoronaPlace {
 #[derive(Component)]
 struct CoronaColor([f32; 3]);
 
-#[derive(Resource, Default)]
-struct CoronaMaterials {
-    level: u32,
-    materials: FxHashMap<AssetId<Image>, Handle<ParticleMaterial>>,
-}
-
 const MIN_COLOR_SLOTS: usize = 16;
 
 #[derive(Resource)]
@@ -79,12 +71,12 @@ impl Plugin for CoronaPlugin {
         if let Some(mut buffers) = app.world_mut().get_resource_mut::<Assets<ShaderBuffer>>() {
             colors.0.upload(&mut buffers);
         }
-        app.init_resource::<CoronaMaterials>()
+        app.init_resource::<ParticleMaterials>()
             .insert_resource(colors)
             .add_observer(add_corona_quad)
             .add_observer(free_corona_slot)
             .configure_sets(Update, CoronaSystems.after(crate::effects::sprites::SpriteSystems))
-            .add_systems(Update, (draw_coronas, forget_corona_materials).in_set(CoronaSystems));
+            .add_systems(Update, draw_coronas.in_set(CoronaSystems));
     }
 }
 
@@ -95,14 +87,14 @@ fn add_corona_quad(
     looks: Query<&CoronaLook>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ParticleMaterial>>,
-    mut cache: ResMut<CoronaMaterials>,
+    mut shared: ResMut<ParticleMaterials>,
     mut colors: ResMut<CoronaColors>,
     mut quad: Local<Option<Handle<Mesh>>>,
 ) {
     let entity = add.event().entity;
     let Ok(look) = looks.get(entity) else { return };
     let quad = quad.get_or_insert_with(|| meshes.add(sprite_quad())).clone();
-    let material = cache.materials.entry(look.image.id()).or_insert_with(|| materials.add(ParticleMaterial::corona(look.image.clone()))).clone();
+    let material = shared.get_or_add(&mut materials, ParticleMaterial::corona(look.image.clone()));
     let slot = colors.0.take();
     colors.0.set(slot, color_record([1.0; 3]));
     let tag = MeshTag::new(slot);
@@ -112,15 +104,6 @@ fn add_corona_quad(
 fn free_corona_slot(remove: On<Remove<CoronaLook>>, tags: Query<&MeshTag>, mut colors: ResMut<CoronaColors>) {
     if let Ok(tag) = tags.get(remove.event().entity) {
         colors.0.free(tag.value);
-    }
-}
-
-fn forget_corona_materials(drawn: Option<Res<DrawnParticles>>, mut cache: ResMut<CoronaMaterials>) {
-    if let Some(drawn) = drawn
-        && cache.level != drawn.level
-    {
-        cache.level = drawn.level;
-        cache.materials.clear();
     }
 }
 

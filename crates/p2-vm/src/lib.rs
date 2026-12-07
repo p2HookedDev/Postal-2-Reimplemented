@@ -110,6 +110,12 @@ pub enum Error {
     Recursion { calls: u32, chain: Vec<String> },
 }
 
+impl Error {
+    pub(crate) fn unknown_native(native: native_id::Native) -> Self {
+        Self::UnknownNative(format!("{native:?}"))
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct NameId(u32);
 
@@ -210,6 +216,17 @@ pub struct Diagnostics {
     pub tick_profile: Option<FxHashMap<String, std::time::Duration>>,
     pub count_work: bool,
     pub(crate) function_profile: Option<profiling::FunctionProfile>,
+}
+
+impl Diagnostics {
+    pub(crate) fn missing_native(&mut self, name: &str) {
+        match self.missing_natives.get_mut(name) {
+            Some(count) => *count += 1,
+            None => {
+                self.missing_natives.insert(name.to_owned(), 1);
+            }
+        }
+    }
 }
 
 #[derive(Default)]

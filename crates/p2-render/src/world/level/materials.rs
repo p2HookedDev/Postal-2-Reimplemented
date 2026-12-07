@@ -5,7 +5,8 @@ use bevy::asset::{AssetId, Handle};
 use bevy::image::Image;
 use bevy::math::Vec2;
 use p2_assets::{FinalBlend, RenderState};
-use p2_bevy_assets::library::{Game, Picture, SourceLayers, export_reference, SpecularMask, SpecularSource, StagePicture, TextureDecode, TextureSource, specular_params};
+use p2_bevy_assets::library::{Game, Picture, SourceLayers, export_reference, SpecularMask, SpecularSource, StagePicture, TextureSource, specular_params};
+use p2_bevy_assets::TextureDecode;
 use p2_package::PackageId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -92,7 +93,7 @@ impl MaterialCache {
 
 pub fn projector_image(game: &mut Game, add: impl FnOnce(Picture) -> Handle<Image>, texture: &str) -> Option<(Handle<Image>, Vec2, Option<FinalBlend>)> {
     let (package, export) = game.export_by_path(texture)?;
-    let texture = game.material_texture(package, export_reference(export))?;
+    let texture = game.material_texture(package, export_reference(export), TextureDecode::Keep)?;
     let size = texture.picture.image().size().as_vec2();
     Some((add(texture.picture), size, texture.state.final_blend))
 }

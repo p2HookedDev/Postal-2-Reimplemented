@@ -6,6 +6,8 @@ pub(super) mod loading;
 use p2_render::hud::canvas::{CanvasFont, CanvasImage, CanvasSource};
 
 const FIRST_READS: [std::time::Duration; 2] = [std::time::Duration::from_millis(1), std::time::Duration::from_millis(8)];
+const FONT_CLASS: &str = "Font";
+const CLASS_CLASS: &str = "Class";
 
 #[derive(Resource, Default)]
 pub struct Hud {
@@ -86,16 +88,16 @@ impl HudAssets {
 
     pub(super) fn wanted(vm: &Vm<Arc<Loader>>, painted: &HashSet<String>) -> HudWanted {
         let mut found = Vec::new();
-        for hud in vm.actors().filter(|&actor| vm.store.is_a(actor, "HUD")) {
+        for hud in vm.actors().filter(|&actor| vm.store.is_a(actor, Kind::HUD)) {
             for value in vm.store.properties(hud) {
                 object_refs(&value, &mut found);
             }
         }
-        let is_font = |id: ObjectId| vm.store.name(vm.store.object(id).class_name).eq_ignore_ascii_case("Font");
+        let is_font = |id: ObjectId| vm.store.name(vm.store.object(id).class_name).eq_ignore_ascii_case(FONT_CLASS);
         let unpainted = |path: &&str| !painted.contains(*path);
         let materials: HashSet<&str> = found
             .into_iter()
-            .filter(|&id| vm.store.object(id).class.is_none() && !is_font(id) && !vm.store.name(vm.store.object(id).class_name).eq_ignore_ascii_case("Class"))
+            .filter(|&id| vm.store.object(id).class.is_none() && !is_font(id) && !vm.store.name(vm.store.object(id).class_name).eq_ignore_ascii_case(CLASS_CLASS))
             .map(|id| vm.store.object(id).path.as_str())
             .filter(unpainted)
             .collect();

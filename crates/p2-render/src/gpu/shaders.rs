@@ -13,6 +13,9 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use crate::post::reflections::{LayersHeld, write_class_in_prepass};
+use crate::world::shader_layers::ShaderLayers;
+
 fn beside_exe(folder: &str, in_repo: &str) -> PathBuf {
     let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(folder)));
     beside.filter(|dir| dir.is_dir()).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(in_repo))
@@ -71,6 +74,7 @@ impl Plugin for ShaderLibraryPlugin {
             "relief.wesl",
             "sun_shadow.wesl",
             "lamp_shadow.wesl",
+            "lamp_falloff.wesl",
             "reflections_prepass.wesl",
             "probes.wesl",
             "color.wesl",
@@ -110,7 +114,7 @@ pub(crate) fn add_libraries(app: &mut App) {
     }
 }
 
-pub(crate) fn add_material<M: Material>(app: &mut App, name: &str)
+pub(crate) fn add_material<M: Material>(app: &mut App, file: Option<&str>)
 where
     MaterialPlugin<M>: Plugin,
 {
@@ -119,7 +123,7 @@ where
         return;
     }
     add_libraries(app);
-    add_shaders(app, [name]);
+    add_shaders(app, file);
     app.add_plugins(MaterialPlugin::<M>::default());
 }
 
@@ -189,13 +193,81 @@ pub struct SkyKey {
     pub glass: bool,
 }
 
+impl SkyKey {
+    pub(crate) fn of_modern_flag(sky: bool, modern_flag: u32) -> Self {
+        Self { sky, mirror: crate::modern::pool_mirror_on(modern_flag), light: crate::modern::light_source(modern_flag), glass: false }
+    }
+
+    pub(crate) fn of_layers(sky: bool, layers: &ShaderLayers) -> Self {
+        Self::of_modern_flag(sky, layers.detail.z as u32)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum LightSource {
     Retail,
     Modern,
 }
 
-pub(crate) fn mark_sky(descriptor: &mut RenderPipelineDescriptor, key: SkyKey) {
+#[derive(Clone, Copy)]
+pub(crate) enum Mark {
+    NoNormalMap,
+    BothSides,
+    SeeThrough,
+    PoolMirror,
+    GlassMirror,
+    EarlyDepth,
+    ScreenSun,
+    Class(LayersHeld),
+    Sky,
+}
+
+impl Mark {
+    pub(crate) const WORLD: &'static [Self] = &[
+        Self::NoNormalMap,
+        Self::BothSides,
+        Self::SeeThrough,
+        Self::PoolMirror,
+        Self::GlassMirror,
+        Self::EarlyDepth,
+        Self::ScreenSun,
+        Self::Class(LayersHeld::Alone),
+        Self::Sky,
+    ];
+    pub(crate) const ACTOR: &'static [Self] =
+        &[Self::NoNormalMap, Self::BothSides, Self::Class(LayersHeld::InActorShading), Self::PoolMirror, Self::EarlyDepth, Self::Sky];
+    pub(crate) const TERRAIN: &'static [Self] = &[Self::NoNormalMap, Self::BothSides, Self::PoolMirror, Self::ScreenSun, Self::Sky];
+    pub(crate) const TERRAIN_LAYER: &'static [Self] = &[Self::NoNormalMap, Self::PoolMirror, Self::Sky];
+    pub(crate) const DECALS: &'static [Self] = &[Self::NoNormalMap, Self::Sky];
+}
+
+pub(crate) fn apply_marks(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey, marks: &[Mark]) {
+    for &mark in marks {
+        match mark {
+            Mark::NoNormalMap => unmark_normal_map(descriptor),
+            Mark::BothSides => cast_both_sides(descriptor, mesh_key),
+            Mark::SeeThrough => mark_see_through(descriptor, mesh_key),
+            Mark::PoolMirror => mark_pool_mirror(descriptor, mesh_key, key),
+            Mark::GlassMirror => mark_glass_mirror(descriptor, mesh_key, key),
+            Mark::EarlyDepth => test_depth_early(descriptor, mesh_key, key),
+            Mark::ScreenSun => mark_screen_sun(descriptor, mesh_key, key),
+            Mark::Class(held) => write_class_in_prepass(descriptor, held),
+            Mark::Sky => mark_sky(descriptor, key),
+        }
+    }
+}
+
+pub(crate) fn is_alpha_blend(mesh_key: MeshPipelineKey) -> bool {
+    mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == MeshPipelineKey::BLEND_ALPHA
+}
+
+pub(crate) fn keep_destination_alpha(descriptor: &mut RenderPipelineDescriptor) {
+    if let Some(blend) = descriptor.fragment.as_mut().and_then(|fragment| fragment.targets.first_mut()).and_then(|target| target.as_mut()).and_then(|target| target.blend.as_mut()) {
+        blend.alpha = BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add };
+    }
+}
+
+fn mark_sky(descriptor: &mut RenderPipelineDescriptor, key: SkyKey) {
     if key.sky {
         sky_vertex(descriptor);
     }
@@ -208,6 +280,13 @@ pub(crate) fn sky_vertex(descriptor: &mut RenderPipelineDescriptor) {
     sky_view_defs(descriptor);
 }
 
+pub(crate) fn stage_defs(descriptor: &mut RenderPipelineDescriptor, def: ShaderDefVal) {
+    descriptor.vertex.shader_defs.push(def.clone());
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        fragment.shader_defs.push(def);
+    }
+}
+
 pub(crate) fn sky_view_defs(descriptor: &mut RenderPipelineDescriptor) {
     descriptor.vertex.shader_defs.push(ShaderDef::SkyView.into());
     if let Some(fragment) = descriptor.fragment.as_mut() {
@@ -217,21 +296,21 @@ pub(crate) fn sky_view_defs(descriptor: &mut RenderPipelineDescriptor) {
 }
 
 /// The normal map slot holds lamp screen shadows; Bevy's def for one would stop back faces flipping normals.
-pub(crate) fn unmark_normal_map(descriptor: &mut RenderPipelineDescriptor) {
+fn unmark_normal_map(descriptor: &mut RenderPipelineDescriptor) {
     if let Some(fragment) = descriptor.fragment.as_mut() {
         fragment.shader_defs.retain(|def| !matches!(def, ShaderDefVal::Bool(name, _) if name.starts_with("STANDARD_MATERIAL_NORMAL_MAP")));
     }
 }
 
-pub(crate) fn mark_see_through(descriptor: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {
-    if key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == MeshPipelineKey::BLEND_ALPHA
+fn mark_see_through(descriptor: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {
+    if is_alpha_blend(key)
         && let Some(fragment) = descriptor.fragment.as_mut()
     {
         fragment.shader_defs.push(ShaderDef::SeeThrough.into());
     }
 }
 
-pub(crate) fn mark_pool_mirror(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey) {
+fn mark_pool_mirror(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey) {
     if key.mirror
         && !key.sky
         && mesh_key.msaa_samples() == 1
@@ -243,7 +322,7 @@ pub(crate) fn mark_pool_mirror(descriptor: &mut RenderPipelineDescriptor, mesh_k
 }
 
 /// Glass blends minus the frame's alpha squared; the negative alpha tells the reflections pass to skip the pixel.
-pub(crate) fn mark_glass_mirror(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey) {
+fn mark_glass_mirror(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey) {
     let blend = mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS);
     let premultiplied = blend == MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA;
     let wanted = key.glass
@@ -269,7 +348,7 @@ fn over_prepass(descriptor: &RenderPipelineDescriptor, mesh_key: MeshPipelineKey
     main && opaque && !key.sky && mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS)
 }
 
-pub(crate) fn test_depth_early(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey) {
+fn test_depth_early(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey) {
     let discards = mesh_key.intersects(MeshPipelineKey::MAY_DISCARD | MeshPipelineKey::VISIBILITY_RANGE_DITHER);
     if discards && over_prepass(descriptor, mesh_key, key)
         && let Some(depth) = descriptor.depth_stencil.as_mut()
@@ -278,7 +357,7 @@ pub(crate) fn test_depth_early(descriptor: &mut RenderPipelineDescriptor, mesh_k
     }
 }
 
-pub(crate) fn mark_screen_sun(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey) {
+fn mark_screen_sun(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey) {
     let screen = mesh_key.contains(MeshPipelineKey::NORMAL_PREPASS) && mesh_key.msaa_samples() == 1;
     if screen
         && over_prepass(descriptor, mesh_key, key)
@@ -301,7 +380,7 @@ pub(crate) fn mark_cached_lamps(descriptor: &mut RenderPipelineDescriptor, layou
 }
 
 /// A level's faces look inward, so from the sun a sealed room's roof is a back face.
-pub(crate) fn cast_both_sides(descriptor: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {
+fn cast_both_sides(descriptor: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {
     if key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO) {
         descriptor.primitive.cull_mode = None;
     }
@@ -377,7 +456,7 @@ mod tests {
 
     #[test]
     fn the_shaders_know_glass_by_its_class_number() {
-        let glass = p2_bevy_assets::material_class::MaterialClass::TileOrGlass as u8;
+        let glass = p2_assets::SurfaceClass::TileOrGlass as u8;
         assert_eq!(shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/modern.wesl")), "GLASS_CLASS"), f64::from(glass));
     }
 

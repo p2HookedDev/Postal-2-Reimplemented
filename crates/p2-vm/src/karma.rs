@@ -475,7 +475,7 @@ impl<L: LoaderRef> Vm<L> {
         let shapes = if let Some(mesh) = self.store.object_of(actor, Prop::StaticMesh) {
             let mesh = self.karma_mesh(mesh)?;
             match (mesh.use_simple_collision, &mesh.props) {
-                (true, Some(props)) => shapes::mesh_shapes(Some(props), (mesh.min, mesh.max), placement.scale, placement.pre_pivot),
+                (true, Some(props)) => shapes::mesh_shapes(Some(props), (mesh.min, mesh.max), &placement),
                 (true, None) if without_props == WithoutProps::Skip => return None,
                 _ => vec![Shape::Hull(mesh.points.iter().map(place).collect())],
             }
@@ -493,7 +493,7 @@ impl<L: LoaderRef> Vm<L> {
             let (r, h) = self.store.collision_size(actor);
             return vec![Shape::Box([r.max(1.0), r.max(1.0), h.max(1.0)].into())];
         };
-        shapes::mesh_shapes(mesh.props.as_ref(), (mesh.min, mesh.max), placement.scale, placement.pre_pivot)
+        shapes::mesh_shapes(mesh.props.as_ref(), (mesh.min, mesh.max), &placement)
     }
 
     pub(crate) fn karma_mesh(&mut self, mesh: ObjectId) -> Option<Arc<MeshShape>> {
@@ -516,7 +516,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             (!m.positions.is_empty()).then(|| Arc::new(MeshShape { props, use_simple_collision: m.use_simple_karma_collision, min: min.into(), max: max.into(), points: m.positions }))
         };
-        let shape = match self.loader.loaded_export_by_path_of_class(&path, "StaticMesh") {
+        let shape = match self.loader.loaded_export_by_path_of_class(&path, crate::bones::STATIC_MESH) {
             Some((package, export)) => {
                 let loaded = self.loader.package(package);
                 read(&loaded.package, &loaded.data, export)
@@ -632,7 +632,7 @@ impl<L: LoaderRef> Vm<L> {
                 set_param(self, Prop::bKAllowRotate, Value::Bool(allow));
                 None
             }
-            _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+            _ => return Err(Error::unknown_native(native)),
         };
         Ok(value)
     }

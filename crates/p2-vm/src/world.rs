@@ -150,7 +150,7 @@ impl<L: LoaderRef> Vm<L> {
         self.actors()
             .filter(|&actor| !self.store.is_deleted(actor) && self.store.byte_of(actor, Prop::ForceType) == FT_DRAG_ALONG)
             .filter(|&actor| self.store.float_of(actor, Prop::ForceRadius) != 0.0)
-            .map(|actor| (self.store.location(actor), self.velocity(actor), self.store.float_of(actor, Prop::ForceRadius), self.store.float_of(actor, Prop::ForceScale)))
+            .map(|actor| (self.store.vector(actor, Prop::Location), self.velocity(actor), self.store.float_of(actor, Prop::ForceRadius), self.store.float_of(actor, Prop::ForceScale)))
             .collect()
     }
 

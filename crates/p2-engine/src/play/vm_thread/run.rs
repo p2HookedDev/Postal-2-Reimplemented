@@ -80,7 +80,7 @@ impl Simulation {
             match command {
                 HostCommand::Sound(played) => {
                     let position = played.location.or_else(|| at(played.actor));
-                    frame.sounds.push((played, position));
+                    frame.kept.sounds.push((played, position));
                 }
                 HostCommand::Music(command) => {
                     let (actor, song) = match &command {
@@ -93,8 +93,8 @@ impl Simulation {
             }
         }
         // Unmarked actors put POSTAL 2's pawns into stasis; photo mode's free camera marks nothing so it wakes no one.
-        let photo = photo::photo_active(&mut self.vm);
-        for &actor in job.visible.iter().filter(|_| !photo) {
+        let photo = photo::PhotoMode::read(&mut self.vm);
+        for &actor in job.visible.iter().filter(|_| !photo.active) {
             if let Err(error) = self.vm.mark_rendered(actor) {
                 bevy::log::warn!("{actor:?}: {error}");
             }
@@ -104,13 +104,13 @@ impl Simulation {
         }
         frame.times.push(("vm view", started.elapsed()));
         let started = Instant::now();
-        self.begin_reads();
+        self.begin_reads(photo);
         let followed = &job.followed;
         let mut recent = std::mem::take(&mut self.recent_read);
         recent.clear();
         recent.extend(self.recent.iter().flatten().copied().filter(|actor| !followed.contains(actor)));
         for &actor in followed.iter().chain(&recent) {
-            self.pass_actor(actor, &mut frame.actor_changes, &mut frame.spawned);
+            self.pass_actor(actor, &mut frame.actor_changes, &mut frame.kept.spawned);
         }
         frame.times.push(("vm read actors", started.elapsed()));
         let started = Instant::now();
@@ -134,7 +134,7 @@ impl Simulation {
         {
             bevy::log::warn!("typed: {error}");
         }
-        frame.travel = self
+        frame.kept.travel = self
             .vm
             .take_commands(|command| matches!(command, HostCommand::Travel(_)))
             .filter_map(|command| if let HostCommand::Travel(url) = command { Some(url) } else { None })
@@ -143,7 +143,7 @@ impl Simulation {
         self.draw_hud(&mut frame, job.canvas, job.step);
         frame.times.push(("hud scripts", started.elapsed()));
         let started = Instant::now();
-        self.read_after_hud(&mut frame, &job.watched, job.forces);
+        self.read_after_hud(&mut frame, &job.watched, job.forces, photo);
         frame.times.push(("vm read after hud", started.elapsed()));
         frame.profile = self.vm.diagnostics.tick_profile.take().unwrap_or_default();
         let vm_time = frame.times.iter().filter(|(name, _)| !name.starts_with("after hud: ")).map(|(_, time)| *time).sum();

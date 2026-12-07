@@ -86,7 +86,7 @@ pub struct Staged {
     pub tint: [f32; 4],
 }
 
-pub fn uv_rows(modifiers: &[UvModifier], seconds: f32, size: [f32; 2]) -> (Vec4, Vec4) {
+pub fn uv_rows(modifiers: &[UvModifier], seconds: f64, size: [f32; 2]) -> (Vec4, Vec4) {
     let [[a, b, c], [d, e, f]] = uv_matrix(modifiers, seconds, size);
     (Vec4::new(a, b, c, 0.0), Vec4::new(d, e, f, 0.0))
 }
@@ -96,7 +96,7 @@ fn arg_code(arg: Arg) -> u32 {
 }
 
 impl Staged {
-    pub fn rows(&self, slot: &StageSlot, seconds: f32) -> (Vec4, Vec4) {
+    pub fn rows(&self, slot: &StageSlot, seconds: f64) -> (Vec4, Vec4) {
         let modifiers: Vec<UvModifier> = self.outer_uv.iter().chain(&slot.uv).copied().collect();
         uv_rows(&modifiers, seconds, slot.size)
     }
@@ -295,9 +295,9 @@ macro_rules! layered_extension {
 
         impl From<&$name> for SkyKey {
             fn from(extension: &$name) -> Self {
-                let mirror = crate::modern::pool_mirror_on(extension.layers.detail.z as u32);
-                let glass = mirror && crate::world::material_class::class_of(&extension.layers) == p2_bevy_assets::material_class::MaterialClass::TileOrGlass;
-                Self { sky: extension.sky, mirror, light: crate::modern::light_source(extension.layers.detail.z as u32), glass }
+                let key @ Self { mirror, .. } = Self::of_layers(extension.sky, &extension.layers);
+                let glass = mirror && crate::world::material_class::class_of(&extension.layers) == p2_assets::SurfaceClass::TileOrGlass;
+                Self { glass, ..key }
             }
         }
 

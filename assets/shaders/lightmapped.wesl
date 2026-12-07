@@ -8,22 +8,22 @@ import bevy_pbr::{
     },
 };
 import package::p2_render::projector::{cluster_ranges, decal_list, no_pool, pool_at, pool_mirror, project, wet_color, NO_PROJECTORS, TARGET_BSP};
-import package::p2_render::dynamic_light::LE_NON_INCIDENCE;
+import package::p2_render::dynamic_light::{LE_NONE, LE_NON_INCIDENCE};
 import package::p2_render::layer_bindings::{apply_layers, base_tone, combined_base, lit_color, post_lighting};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::modern::{is_modern, is_see_through, with_light};
-import package::p2_render::relief::base_relief;
-import package::p2_render::sun_shadow::{sun_found, sun_index, world_lookup};
-import package::p2_render::surface::{modern_light, shade_surface};
+import package::p2_render::sun_shadow::{sun_found, sun_index};
+import package::p2_render::surface::modern_surface;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
-const LE_NONE: u32 = 0u;
+// Retail's 64-texel attenuation texture maps the light's circle to 32 texels, zero at 30.5 from its centre.
+const ATTENUATION_SCALE: f32 = 32.0 / 30.5;
 
 fn light_pass(light_id: u32, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     let light = clustered_lights.data[light_id];
-    let effect = u32(light.position_radius.w + 0.5);
+    let effect = u32(light.shadow_depth_bias + 0.5);
     if effect != LE_NONE && effect != LE_NON_INCIDENCE {
         return vec3(0.0);
     }
@@ -36,7 +36,7 @@ fn light_pass(light_id: u32, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32
     let color = min(light.color_inverse_square_range.rgb * sqrt(1.0 - abs(h) / radius), vec3(1.0));
     let circle = sqrt(radius * radius - h * h);
     let rho = length(to_point - h * normal);
-    return color * max(1.0 - (32.0 / 30.5) * rho / circle, 0.0);
+    return color * max(1.0 - ATTENUATION_SCALE * rho / circle, 0.0);
 }
 
 @fragment
@@ -73,9 +73,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     var surface: vec3<f32>;
     var alpha = color.a;
     if modern {
-        let bumped = base_relief(plain, pbr_input, normal, layers.detail.z);
-        let incoming = modern_light(vertex_output, pbr_input, sun, normal, bumped, normal, layers.detail.z, layers.blend, darken, pool, world_lookup());
-        let shaded = shade_surface(incoming, layers, color, bumped, darken, is_see_through(pbr_input.material.flags), vec3(0.0));
+        let shaded = modern_surface(vertex_output, pbr_input, sun, normal, layers, color, darken, is_see_through(pbr_input.material.flags), pool, vec3(0.0), vec3(0.0));
         surface = shaded.rgb;
         alpha = shaded.a;
     } else {

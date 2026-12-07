@@ -76,8 +76,9 @@ fn fill_fluid(mesh: &mut Mesh, vertices: &[FluidVertex], indices: &[u32]) {
     mesh.insert_indices(Indices::U32(indices));
 }
 
-fn refill_fluid(mesh: &mut Mesh, vertices: &[FluidVertex]) {
-    if vertices.is_empty() || mesh.count_vertices() != vertices.len() {
+fn refill_fluid(mesh: &mut Mesh, vertices: &[FluidVertex], indices: &[u32]) {
+    if mesh.count_vertices() != vertices.len() {
+        fill_fluid(mesh, vertices, indices);
         return;
     }
     if let Some(VertexAttributeValues::Float32x3(positions)) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION) {
@@ -96,7 +97,7 @@ fn refill_fluids(changed: Query<(&FluidDrawn, &FluidDraw), Changed<FluidDrawn>>,
     for (fluid, draw) in &changed {
         if let Some(mut mesh) = meshes.get_mut(&draw.mesh) {
             p2_host::frame_times::mesh_written(p2_host::frame_times::MeshWrite::Fluid);
-            refill_fluid(&mut mesh, &fluid.vertices);
+            refill_fluid(&mut mesh, &fluid.vertices, &fluid.indices);
         }
     }
 }

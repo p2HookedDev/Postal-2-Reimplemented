@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use bevy::asset::{Assets, Handle};
 use bevy::ecs::prelude::{Commands, Resource};
 use bevy::image::Image;
-use p2_bevy_assets::library::{Game, SourceLayers, TextureDecode, export_reference};
+use p2_bevy_assets::TextureDecode;
+use p2_bevy_assets::library::{Game, SourceLayers, export_reference};
 use p2_package::PackageId;
 use rustc_hash::FxHashMap;
 

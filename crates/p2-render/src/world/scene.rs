@@ -14,6 +14,7 @@ use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::mesh::Mesh;
 use bevy::transform::components::Transform;
 use p2_assets::{Blending, RenderState, UvModifier};
+use p2_math::Bounds;
 
 use crate::lighting::actor_light::{ActorLit, LightEnvironment};
 use crate::world::components::FollowBone;
@@ -22,7 +23,6 @@ use crate::world::terrain_material::TerrainPassLayer;
 use p2_render_cpu::AntiportalActor;
 use p2_vm::ObjectId;
 use crate::world::material_class::with_class;
-use p2_bevy_assets::material_class::MaterialClass;
 
 pub struct ModelView {
     pub sections: Vec<SectionView>,
@@ -161,7 +161,7 @@ impl MaterialImages {
 }
 
 fn linear_tint(color: Option<[u8; 4]>) -> [f32; 4] {
-    color.map_or([1.0; 4], |color| color.map(|c| (f32::from(c) / 255.0).powf(2.2)))
+    color.map_or([1.0; 4], |color| color.map(|c| p2_math::display_to_linear(f32::from(c) / 255.0)))
 }
 
 impl SectionView {
@@ -169,7 +169,7 @@ impl SectionView {
         let state = found.as_ref().map(|found| found.state.clone()).unwrap_or_default();
         let alpha_mode = alpha_mode(&state);
         let mut layers = found.as_ref().map_or_else(|| Layers::for_state(None, None, &state), MaterialImages::layers);
-        layers.params = with_class(layers.params, MaterialClass::from_index(f32::from(state.class)));
+        layers.params = with_class(layers.params, state.class);
         Self {
             mesh,
             glow: found.as_ref().and_then(|found| found.glow.clone()),
@@ -221,7 +221,8 @@ pub struct SkinJoint {
 }
 
 pub fn merged_box((min, max): ([f32; 3], [f32; 3]), (low, high): ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
-    ([0, 1, 2].map(|k| min[k].min(low[k])), [0, 1, 2].map(|k| max[k].max(high[k])))
+    let merged = Bounds { min: min.into(), max: max.into() }.union(Bounds { min: low.into(), max: high.into() });
+    (merged.min.into(), merged.max.into())
 }
 
 pub(crate) fn points_box(points: impl IntoIterator<Item = [f32; 3]>) -> Option<([f32; 3], [f32; 3])> {
@@ -244,5 +245,12 @@ mod tests {
         assert_eq!(sky_and_world(&[1], Some(54)), (false, true));
         assert_eq!(sky_and_world(&[], Some(54)), (false, true));
         assert_eq!(sky_and_world(&[1], None), (false, true));
+    }
+
+    #[test]
+    fn a_box_of_points_holds_every_point() {
+        assert_eq!(points_box([[1.0, -2.0, 3.0], [-1.0, 4.0, 0.5]]), Some(([-1.0, -2.0, 0.5], [1.0, 4.0, 3.0])));
+        assert_eq!(points_box(std::iter::empty()), None);
+        assert_eq!(merged_box(([0.0; 3], [1.0; 3]), ([-1.0, 2.0, 0.5], [0.5, 3.0, 0.5])), ([-1.0, 0.0, 0.0], [1.0, 3.0, 1.0]));
     }
 }

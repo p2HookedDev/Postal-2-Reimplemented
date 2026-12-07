@@ -45,7 +45,7 @@ use crate::effects::particle_draw::{ParticleDrawSystems, draw_particles};
 use crate::effects::particle_frame::{DrawnActor, DrawnParticles, Liquid, LiquidRole, Pour};
 use crate::effects::particle_material::PARTICLE_LEVELS;
 use crate::gpu::screen_pass::modern_level;
-use crate::gpu::shaders::{add_libraries, add_shaders};
+use crate::gpu::shaders::{add_libraries, add_shaders, stage_defs};
 use crate::shadows::sun_levels::SunLevelAtlas;
 
 const RIBBON_FILE: &str = "liquid_ribbon.wesl";
@@ -167,13 +167,10 @@ impl Material for LiquidAirMaterial {
         ];
         let attributes: &[_] = if key.bind_group_data == AirPass::Drops { &grid } else { &vertices };
         descriptor.vertex.buffers = vec![layout.0.get_layout(attributes)?];
-        descriptor.vertex.shader_defs.push(PARTICLE_LEVELS.into());
+        stage_defs(descriptor, PARTICLE_LEVELS.into());
         if key.bind_group_data == AirPass::Ribbon {
             descriptor.vertex.shader = RIBBON_SHADER;
-        }
-        if let Some(fragment) = descriptor.fragment.as_mut() {
-            fragment.shader_defs.push(PARTICLE_LEVELS.into());
-            if key.bind_group_data == AirPass::Ribbon {
+            if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader = RIBBON_SHADER;
             }
         }

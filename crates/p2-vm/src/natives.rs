@@ -95,7 +95,7 @@ pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option
     let radius = args.get(1).map_or(0.0, float);
     let centre = |vm: &Vm<L>| match args.get(2) {
         Some(location) if is_struct_value(location) => vec3(Some(location)),
-        _ => vec3(this.and_then(|this| vm.store.get(this, Prop::Location))),
+        _ => this.map_or(Vector::ZERO, |this| vm.store.vector(this, Prop::Location)),
     };
     let within = |store: &ObjectStore, centre: Vector, object: ObjectId| {
         let at = store.vector(object, Prop::Location);
@@ -123,7 +123,7 @@ pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option
             let centre = centre(vm);
             objects(&vm.store, &mut vm.script.lookups, &|object| {
                 let radius = radius + vm.store.float_of(object, Prop::CollisionRadius);
-                let at = vm.store.vec3_of(object, Prop::Location);
+                let at = vm.store.vector(object, Prop::Location);
                 (0..3).map(|i| (at[i] - centre[i]).powi(2)).sum::<f32>() < radius * radius
             })
         }
@@ -150,7 +150,7 @@ pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option
             items
         }
         Native::TraceActors => vm.trace_actors_items(this, args),
-        _ => return Err(Error::UnknownNative(format!("{native:?}"))),
+        _ => return Err(Error::unknown_native(native)),
     };
     Ok(items)
 }
@@ -187,6 +187,10 @@ pub(crate) fn given(args: &[Value], n: usize) -> bool {
 
 pub(crate) fn optional_float(args: &[Value], n: usize, default: f32) -> f32 {
     if given(args, n) { float_arg(args, n) } else { default }
+}
+
+pub(crate) fn optional_bool(args: &[Value], n: usize) -> Option<bool> {
+    given(args, n).then(|| bool_arg(args, n))
 }
 
 pub(crate) fn bool_arg(args: &[Value], n: usize) -> bool {
@@ -263,14 +267,17 @@ pub(crate) fn update_time<L: LoaderRef>(vm: &mut Vm<L>, level: ObjectId) {
 }
 
 fn milliseconds_since_2000<L: LoaderRef>(vm: &mut Vm<L>, level: Option<ObjectId>) -> [f32; 3] {
-    const DAY: f64 = 86_400.0;
-    let [year, month, _, day, hour, minute, second, millisecond] = system_time();
     if let Some(level) = level {
         update_time(vm, level);
     }
+    since_2000(system_time())
+}
+
+fn since_2000([year, month, _, day, hour, minute, second, millisecond]: [i32; 8]) -> [f32; 3] {
+    const DAY: f64 = 86_400.0;
     let years = year - 2000;
-    let mut total = f64::from(day) * DAY + f64::from(hour) * 3600.0 + f64::from(minute) * 60.0 + f64::from(second) + f64::from(millisecond) / 1000.0;
-    for m in 1..=month {
+    let mut total = f64::from(day - 1) * DAY + f64::from(hour) * 3600.0 + f64::from(minute) * 60.0 + f64::from(second) + f64::from(millisecond) / 1000.0;
+    for m in 1..month {
         total += DAY * match m {
             4 | 6 | 9 | 11 => 30.0,
             2 if years % 4 == 0 => 29.0,
@@ -278,7 +285,7 @@ fn milliseconds_since_2000<L: LoaderRef>(vm: &mut Vm<L>, level: Option<ObjectId>
             _ => 31.0,
         };
     }
-    for y in 1..=years {
+    for y in 0..years {
         total += DAY * if y % 4 == 0 { 366.0 } else { 365.0 };
     }
     let whole_days = (total / DAY) as i32;
@@ -296,6 +303,15 @@ pub fn orthogonal_rotation(x: Vector, y: Vector, z: Vector) -> Rotator {
 
 #[cfg(test)]
 mod route_tests {
+    #[test]
+    fn the_clock_since_2000_moves_one_day_across_a_month_end() {
+        let at = |year, month, day| since_2000([year, month, 0, day, 12, 0, 0, 0])[0];
+        assert_eq!(at(2000, 1, 1), 0.0);
+        assert_eq!(at(2024, 2, 1) - at(2024, 1, 31), 1.0);
+        assert_eq!(at(2024, 3, 1) - at(2024, 2, 29), 1.0);
+        assert_eq!(at(2025, 1, 1) - at(2024, 12, 31), 1.0);
+    }
+
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use p2_package::Loader;

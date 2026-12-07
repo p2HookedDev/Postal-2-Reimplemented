@@ -289,7 +289,7 @@ fn draw_carried_slots(
     let view_entity = view.entity();
     let (camera, extracted, target, depth, carried) = view.into_inner();
     let Some(phase) = phases.get(&extracted.retained_view_entity) else { return };
-    let group_of = |index: usize| carried.0[phase.items[index].order.0].group;
+    let group_of = |index: usize| carried.0.get(phase.items[index].order.0).map(|view| view.group);
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let count = phase.items.len();

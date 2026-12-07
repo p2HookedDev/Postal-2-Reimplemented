@@ -386,14 +386,14 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
         job = Some(next_job(world, drawn, &input, &mut play.backlog, &times, step, canvas));
     }
     if inline
-        && world.frame.travel.is_none()
+        && world.frame.kept.travel.is_none()
         && let Some(job) = job.take()
     {
         world.start(job, JobThread::Main);
     }
     let new = world.present();
     world.fresh = new;
-    if world.frame.travel.is_none()
+    if world.frame.kept.travel.is_none()
         && let Some(job) = job
     {
         world.start(job, JobThread::Worker);

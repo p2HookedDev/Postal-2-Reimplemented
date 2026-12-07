@@ -10,7 +10,6 @@ use bevy::mesh::{Mesh, Mesh3d};
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::time::Time;
 use bevy::transform::components::{GlobalTransform, Transform};
-use p2_math::Vector;
 use rustc_hash::FxHashMap;
 
 use super::cells::Buckets;
@@ -20,6 +19,7 @@ use super::tile_grid::tile_grid_rows;
 use super::{DetailSquares, Lamp, LampAtlas, MOVER_FADE_SECONDS, Placed, lamp_falloff, lamp_quality, scene_eye};
 use crate::world::components::{ActorModel, BaseModel, FollowActor, FollowBone, MOVER_LAYER, RESTING_PROP_LAYER, SceneView};
 use p2_host::settings::{ModernLevel, Settings};
+use p2_math::Bounds;
 use crate::world::level_collision::{LevelCollision, StaticCollision};
 use crate::modern::StillProp;
 use crate::world::view::ShownScene;
@@ -109,15 +109,15 @@ struct MoverState {
     scored_for: Option<([u32; 3], u32)>,
 }
 
-struct Bounds {
-    min: Vec3,
-    max: Vec3,
+struct MoverBox {
+    bounds: Bounds,
     resting: bool,
 }
 
-impl Bounds {
+impl MoverBox {
     fn sphere(&self) -> (Vec3, f32) {
-        ((self.min + self.max) * 0.5, (self.max - self.min).length() * 0.5)
+        let [min, max] = [self.bounds.min, self.bounds.max].map(|v| Vec3::from_array(v.into()));
+        ((min + max) * 0.5, (max - min).length() * 0.5)
     }
 }
 
@@ -174,7 +174,7 @@ impl LampGrid {
 pub(super) struct PickState {
     made: u32,
     movers: FxHashMap<Entity, MoverState>,
-    bounds: FxHashMap<Entity, Bounds>,
+    bounds: FxHashMap<Entity, MoverBox>,
     near: Vec<(f32, Entity)>,
     mapped: bool,
     root_of: FxHashMap<Entity, Entity>,
@@ -311,12 +311,11 @@ fn world_min_max(aabb: &Aabb, placed: &GlobalTransform) -> (Vec3, Vec3) {
 
 fn lamp_reaches(level: &StaticCollision, origin: Vec3, lamp_at: Vec3, middle: Vec3) -> bool {
     let model = &level.model;
-    let unreal = |at: Vec3| Vector::from(p2_bevy_assets::to_bevy(at - origin));
-    let from = unreal(middle);
+    let from = p2_bevy_assets::scene_to_unreal(middle, origin);
     if p2_collision::point_leaf(model, from).is_none() {
         return true;
     }
-    let to_lamp = unreal(lamp_at) - from;
+    let to_lamp = p2_bevy_assets::scene_to_unreal(lamp_at, origin) - from;
     let distance = to_lamp.dot(to_lamp).sqrt();
     if distance <= LAMP_CLEARANCE {
         return true;
@@ -420,7 +419,7 @@ impl PickState {
                 .reduce(|(min, max, resting), (more_min, more_max, more_resting)| (min.min(more_min), max.max(more_max), resting & more_resting));
             match merged {
                 Some((min, max, resting)) => {
-                    self.bounds.insert(root, Bounds { min, max, resting });
+                    self.bounds.insert(root, MoverBox { bounds: Bounds { min: min.to_array().into(), max: max.to_array().into() }, resting });
                 }
                 None => {
                     self.bounds.remove(&root);
@@ -817,7 +816,7 @@ mod tests {
         state.lamp_grid.build(&state.lamps);
         let (still, moving) = (Entity::from_raw_u32(1).unwrap(), Entity::from_raw_u32(2).unwrap());
         let place = |state: &mut PickState, mover: Entity, at: Vec3| {
-            state.bounds.insert(mover, Bounds { min: at - Vec3::splat(20.0), max: at + Vec3::splat(20.0), resting: false });
+            state.bounds.insert(mover, MoverBox { bounds: Bounds { min: (at - Vec3::splat(20.0)).to_array().into(), max: (at + Vec3::splat(20.0)).to_array().into() }, resting: false });
         };
         place(&mut state, still, Vec3::new(100.0, 0.0, 0.0));
         place(&mut state, moving, Vec3::new(1200.0, 0.0, 0.0));
@@ -852,8 +851,8 @@ mod tests {
             fresh.recast(|entity| meshes.get(&entity).copied());
             fresh.bounds
         };
-        let same = |kept: &FxHashMap<Entity, Bounds>, fresh: &FxHashMap<Entity, Bounds>| {
-            kept.len() == fresh.len() && kept.iter().all(|(root, a)| fresh.get(root).is_some_and(|b| (a.min, a.max, a.resting) == (b.min, b.max, b.resting)))
+        let same = |kept: &FxHashMap<Entity, MoverBox>, fresh: &FxHashMap<Entity, MoverBox>| {
+            kept.len() == fresh.len() && kept.iter().all(|(root, a)| fresh.get(root).is_some_and(|b| (a.bounds, a.resting) == (b.bounds, b.resting)))
         };
         let mut state = PickState::default();
         state.recheck.extend(&all);

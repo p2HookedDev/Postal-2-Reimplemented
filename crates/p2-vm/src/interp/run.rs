@@ -1,5 +1,6 @@
 use std::sync::Arc;
-use crate::memory::{LayoutId, Mem};
+use p2_script::Type;
+use crate::memory::{LayoutId, Mem, StructKind};
 use crate::script_hooks::ScriptHook;
 use crate::{ClassId, Error, ObjectId, LoaderRef, Value, Vm, natives, zero_slot};
 use p2_script::flags::{FUNC_LATENT, FUNC_SINGULAR};
@@ -7,6 +8,41 @@ use super::{
     ARG_POOL, FRAME_POOL, Flow, Frame, Function, MAX_SCRIPT_DEPTH, Place,
     RECURSION_CHAIN, RUNAWAY, statement_at,
 };
+
+#[derive(Clone, Copy)]
+enum Slot {
+    Any,
+    Number,
+    Object,
+    Vector,
+}
+
+impl Slot {
+    fn fits(self, ty: &Type) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Number => matches!(ty, Type::Byte | Type::Int | Type::Float),
+            Self::Object => matches!(ty, Type::Object | Type::Class),
+            Self::Vector => matches!(ty, Type::Struct(layout) if matches!(StructKind::of(layout), StructKind::Vector)),
+        }
+    }
+}
+
+const TAKE_DAMAGE: [Slot; 5] = [Slot::Number, Slot::Object, Slot::Vector, Slot::Vector, Slot::Object];
+const TRACE_HIT: [Slot; 4] = [Slot::Object, Slot::Object, Slot::Vector, Slot::Vector];
+const FLUID_HIT: [Slot; 6] = [Slot::Any, Slot::Any, Slot::Any, Slot::Vector, Slot::Vector, Slot::Number];
+const BODY_LOCATION: [Slot; 6] = [Slot::Any, Slot::Any, Slot::Vector, Slot::Any, Slot::Any, Slot::Any];
+const GROUND_SPEED: [Slot; 1] = [Slot::Number];
+
+// A function named like a hook but declared with other parameters gets no hook.
+fn hook_params<const N: usize>(function: &Function, hook: ScriptHook, slots: [Slot; N]) -> Option<[usize; N]> {
+    if function.hook != Some(hook) {
+        return None;
+    }
+    let params: [usize; N] = function.params.get(..N)?.try_into().ok()?;
+    let layout = &function.layout.properties;
+    params.iter().zip(slots).all(|(&index, slot)| layout.get(index).is_some_and(|field| slot.fits(&field.ty))).then_some(params)
+}
 
 impl<L: LoaderRef> Vm<L> {
     pub fn call(
@@ -125,35 +161,37 @@ impl<L: LoaderRef> Vm<L> {
             self.bolton_before(hook, object, momentum)?;
         }
         let mut struck = None;
-        if function.hook == Some(ScriptHook::TakeDamage) && let Some(victim) = this {
-            let mut values = [Value::Map, Value::Map, Value::Map, Value::Map, Value::Map];
-            let mut count = 0;
-            for (k, &index) in function.params.iter().take(5).enumerate() {
-                values[k] = hit_arg(&*self, &args, k, index);
-                count = k + 1;
+        if let Some(victim) = this
+            && let Some(params) = hook_params(function, ScriptHook::TakeDamage, TAKE_DAMAGE)
+        {
+            let values: [Value; 5] = std::array::from_fn(|k| hit_arg(&*self, &args, k, params[k]));
+            // A TakeDamage that calls Super is one hit: only the outermost level reports it.
+            if !self.injuries.struck.contains(&victim) {
+                self.hit_seen(victim, &values);
+                self.bolton_struck(victim, &values)?;
             }
-            self.hit_seen(victim, &values[..count]);
-            self.bolton_struck(victim, &values[..count])?;
             self.injuries.struck.push(victim);
-            struck = Some((victim, values, count));
+            struck = Some((victim, values));
         }
-        if function.hook == Some(ScriptHook::ProcessTraceHit) {
-            let hit = std::array::from_fn(|k| hit_arg(&*self, &args, k, function.params[k]));
+        if let Some(params) = hook_params(function, ScriptHook::ProcessTraceHit, TRACE_HIT) {
+            let hit = std::array::from_fn(|k| hit_arg(&*self, &args, k, params[k]));
             self.bullet_hole(function, hit)?;
         }
-        if function.hook == Some(ScriptHook::FluidHit) && let Some(feeder) = this {
-            let hit: [Value; 6] = std::array::from_fn(|k| hit_arg(&*self, &args, k, function.params[k]));
+        if let Some(feeder) = this
+            && let Some(params) = hook_params(function, ScriptHook::FluidHit, FLUID_HIT)
+        {
+            let hit: [Value; 6] = std::array::from_fn(|k| hit_arg(&*self, &args, k, params[k]));
             self.fluid_hit_seen(feeder, &hit);
         }
-        let body_at = (function.hook == Some(ScriptHook::BodyLocation)).then(|| hit_arg(&*self, &args, 2, function.params[2]));
-        let surface = (function.hook == Some(ScriptHook::GroundSpeed)).then(|| hit_arg(&*self, &args, 0, function.params[0]));
+        let body_at = hook_params(function, ScriptHook::BodyLocation, BODY_LOCATION).map(|params| (hit_arg(&*self, &args, 2, params[2]), params[5]));
+        let surface = hook_params(function, ScriptHook::GroundSpeed, GROUND_SPEED).map(|[param]| hit_arg(&*self, &args, 0, param));
         self.script.script_depth += 1;
         let started = self.function_enter();
         let mut result = run(self, function, this, class, args);
         self.function_exit(function, started);
         self.script.script_depth -= 1;
-        if let (Some(at), Some(victim), Ok((_, after))) = (&body_at, this, &result)
-            && crate::interp::truthy(&hit_arg(&*self, after, 5, function.params[5]))
+        if let (Some((at, headshot)), Some(victim), Ok((_, after))) = (&body_at, this, &result)
+            && crate::interp::truthy(&hit_arg(&*self, after, 5, *headshot))
         {
             self.headshot_seen(victim, natives::vec3(Some(at)));
         }
@@ -166,11 +204,11 @@ impl<L: LoaderRef> Vm<L> {
         {
             result = Err(e);
         }
-        if let Some((victim, values, count)) = struck {
+        if let Some((victim, values)) = struck {
             self.injuries.struck.pop();
             if result.is_ok()
                 && !self.injuries.struck.contains(&victim)
-                && let Err(e) = self.injury_after_hit(victim, &values[..count])
+                && let Err(e) = self.injury_after_hit(victim, &values)
             {
                 result = Err(e);
             }
@@ -205,7 +243,7 @@ impl<L: LoaderRef> Vm<L> {
             let value = match natives::call(self, &function.object_name, function.native_id, this, &mut args) {
                 Ok(value) => value,
                 Err(Error::UnknownNative(name)) => {
-                    *self.diagnostics.missing_natives.entry(name).or_insert(0) += 1;
+                    self.diagnostics.missing_native(&name);
                     if function.flags & FUNC_LATENT != 0 {
                         self.script.latent.sleep = Some(0.0);
                     }

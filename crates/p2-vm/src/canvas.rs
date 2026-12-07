@@ -220,7 +220,7 @@ impl Canvas {
                     let fov = args.get(3).map_or(0.0, float);
                     let draw_scale = store.float_of(actor, Prop::DrawScale);
                     let scale = store.vector(actor, Prop::DrawScale3D).map(|s| s * draw_scale);
-                    let (location, rotation) = (store.location(actor), store.rotation(actor));
+                    let (location, rotation) = (store.vector(actor, Prop::Location), store.rotator_of(actor, Prop::Rotation));
                     self.items.push(CanvasItem::Actor { actor, clear_z, fov, location, rotation, scale });
                 } else if clears {
                     self.clear_next = true;

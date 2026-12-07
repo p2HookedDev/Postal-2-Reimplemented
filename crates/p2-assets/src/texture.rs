@@ -90,8 +90,33 @@ pub fn read_texture<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src: 
     Ok(Texture { format, palette, mips, masked, clamp, lod_set, animation })
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct TexelMap<'a, T> {
+    pub width: usize,
+    pub height: usize,
+    pub texels: &'a [T],
+}
+
+impl<'a, T> From<(u32, u32, &'a [T])> for TexelMap<'a, T> {
+    fn from((width, height, texels): (u32, u32, &'a [T])) -> Self {
+        Self { width: width as usize, height: height as usize, texels }
+    }
+}
+
+pub fn sample_nearest<T: Copy + Default>(map: TexelMap<T>, [x, y]: [usize; 2], over: [usize; 2]) -> T {
+    let (u, v) = (map.width * x / over[0].max(1), map.height * y / over[1].max(1));
+    if u >= map.width || v >= map.height {
+        return T::default();
+    }
+    map.texels.get(v * map.width + u).copied().unwrap_or_default()
+}
+
+fn filled_mip(texture: &Texture, level: usize) -> Option<&Mip> {
+    texture.mips.get(level).filter(|mip| !mip.data.is_empty())
+}
+
 pub fn texture_heights(texture: &Texture) -> Option<(u32, u32, Vec<u16>)> {
-    let mip = texture.mips.first().filter(|mip| !mip.data.is_empty())?;
+    let mip = filled_mip(texture, 0)?;
     let heights = match texture.format {
         TextureFormat::G16 => mip.data.as_chunks::<2>().0.iter().map(|&pair| u16::from_le_bytes(pair)).collect(),
         TextureFormat::P8 => mip.data.iter().map(|&index| u16::from(index) << 8).collect(),
@@ -100,8 +125,9 @@ pub fn texture_heights(texture: &Texture) -> Option<(u32, u32, Vec<u16>)> {
     Some((mip.width, mip.height, heights))
 }
 
-pub fn texture_alpha(texture: &Texture, palette: Option<&[[u8; 4]]>) -> Option<(u32, u32, Vec<u8>)> {
-    let mip = texture.mips.first().filter(|mip| !mip.data.is_empty())?;
+/// Terrain layer alpha as retail reads it: an L8 byte, a P8 palette red, an RGBA8 alpha; never the masked flag.
+pub fn layer_alpha(texture: &Texture, palette: Option<&[[u8; 4]]>) -> Option<(u32, u32, Vec<u8>)> {
+    let mip = filled_mip(texture, 0)?;
     let alpha = match texture.format {
         TextureFormat::Rgba8 => mip.data.as_chunks::<4>().0.iter().map(|texel| texel[3]).collect(),
         TextureFormat::P8 => {
@@ -115,16 +141,12 @@ pub fn texture_alpha(texture: &Texture, palette: Option<&[[u8; 4]]>) -> Option<(
 }
 
 pub fn texture_bgra(texture: &Texture) -> Option<(u32, u32, Vec<[u8; 4]>)> {
-    let mip = texture.mips.first().filter(|mip| !mip.data.is_empty() && texture.format == TextureFormat::Rgba8)?;
+    let mip = filled_mip(texture, 0).filter(|_| texture.format == TextureFormat::Rgba8)?;
     Some((mip.width, mip.height, mip.data.as_chunks::<4>().0.to_vec()))
 }
 
-pub fn texture_rgba(texture: &Texture, palette: Option<&[[u8; 4]]>) -> Option<(u32, u32, Vec<[u8; 4]>)> {
-    mip_rgba(texture, 0, palette)
-}
-
 pub fn mip_rgba(texture: &Texture, level: usize, palette: Option<&[[u8; 4]]>) -> Option<(u32, u32, Vec<[u8; 4]>)> {
-    let mip = texture.mips.get(level).filter(|mip| !mip.data.is_empty())?;
+    let mip = filled_mip(texture, level)?;
     let palette = palette.map(|palette| {
         let mut table: [[u8; 4]; 256] = std::array::from_fn(|i| palette.get(i).copied().unwrap_or_default());
         if texture.masked {
@@ -266,12 +288,12 @@ mod dxt_tests {
 
     #[test]
     fn dxt1_end_points_and_transparent_index() {
-        let (_, _, texels) = texture_rgba(&texture(TextureFormat::Dxt1, COLOR.to_vec()), None).unwrap();
+        let (_, _, texels) = mip_rgba(&texture(TextureFormat::Dxt1, COLOR.to_vec()), 0, None).unwrap();
         assert_eq!(texels[0], [255, 0, 0, 255]);
         assert_eq!(texels[1], [0, 0, 255, 255]);
         assert_eq!(texels[3], [85, 0, 170, 255]);
         let swapped = [0x1f, 0x00, 0x00, 0xf8, 0b1100_0000, 0, 0, 0];
-        let (_, _, texels) = texture_rgba(&texture(TextureFormat::Dxt1, swapped.to_vec()), None).unwrap();
+        let (_, _, texels) = mip_rgba(&texture(TextureFormat::Dxt1, swapped.to_vec()), 0, None).unwrap();
         assert_eq!(texels[3], [0; 4]);
     }
 
@@ -279,11 +301,11 @@ mod dxt_tests {
     fn dxt3_and_dxt5_alpha() {
         let mut dxt3 = vec![0x0f, 0xf0, 0, 0, 0, 0, 0, 0];
         dxt3.extend(COLOR);
-        let (_, _, texels) = texture_rgba(&texture(TextureFormat::Dxt3, dxt3), None).unwrap();
+        let (_, _, texels) = mip_rgba(&texture(TextureFormat::Dxt3, dxt3), 0, None).unwrap();
         assert_eq!([texels[0][3], texels[1][3], texels[3][3]], [255, 0, 255]);
         let mut dxt5 = vec![255, 0, 0b0000_1000, 0, 0, 0, 0, 0];
         dxt5.extend(COLOR);
-        let (_, _, texels) = texture_rgba(&texture(TextureFormat::Dxt5, dxt5), None).unwrap();
+        let (_, _, texels) = mip_rgba(&texture(TextureFormat::Dxt5, dxt5), 0, None).unwrap();
         assert_eq!([texels[0][3], texels[1][3]], [255, 0]);
     }
 
@@ -292,7 +314,7 @@ mod dxt_tests {
         let mut t = texture(TextureFormat::Dxt1, COLOR.to_vec());
         for size in [65536, u32::MAX] {
             (t.mips[0].width, t.mips[0].height) = (size, size);
-            assert!(texture_rgba(&t, None).is_none());
+            assert!(mip_rgba(&t, 0, None).is_none());
         }
     }
 
@@ -301,7 +323,7 @@ mod dxt_tests {
         let mut t = texture(TextureFormat::P8, vec![0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
         t.masked = true;
         let palette = [[10, 20, 30, 255], [40, 50, 60, 255]];
-        let (_, _, texels) = texture_rgba(&t, Some(&palette)).unwrap();
+        let (_, _, texels) = mip_rgba(&t, 0, Some(&palette)).unwrap();
         assert_eq!((texels[0], texels[1]), ([0; 4], [40, 50, 60, 255]));
     }
 }

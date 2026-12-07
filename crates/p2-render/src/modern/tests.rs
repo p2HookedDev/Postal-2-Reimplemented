@@ -8,8 +8,7 @@ use crate::world::view::SKY_LAYER;
 use p2_render_cpu::LightEffect;
 use p2_host::settings::{MODERN_GRAPHICS, MODERN_LAMP_SHADOWS, MODERN_REFLECTION_STRENGTH, MODERN_REFLECTIONS, MODERN_SHADOWS};
 use crate::lighting::actor_light::LightEnvironment;
-use crate::world::blended::TerrainLayer;
-use crate::world::terrain_material::TerrainLayers;
+use crate::world::terrain_material::{TerrainLayer, TerrainLayers};
 
 #[test]
 fn every_material_kind_follows_the_setting() {
@@ -339,4 +338,10 @@ fn the_world_camera_skips_its_window_copy_only_while_a_hud_camera_finishes_the_f
     }
     assert_eq!(output_of("True", None), (false, true));
     assert_eq!(output_of("False", None), (false, false));
+}
+
+#[test]
+fn the_shaders_use_the_display_curve_of_the_cpu() {
+    let color = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/color.wesl"));
+    assert_eq!(crate::gpu::shaders::shader_const(color, "DISPLAY_GAMMA") as f32, p2_math::DISPLAY_GAMMA);
 }
