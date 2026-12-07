@@ -60,9 +60,9 @@ pub(super) fn follow_bones(
             }
         }
         let Some(&bone) = poses.bones.get(&follow.base).and_then(|pose| pose.get(follow.bone)) else { continue };
-        let placed = base.zip(world.as_deref().and_then(|world| world.place(follow.base)));
+        let placed = base.and(world.as_deref()).and_then(|world| Some((world.natives.read(follow.base, p2_vm::classes::Actor::PrePivot), world.place(follow.base)?)));
         let body = placed
-            .and_then(|(base, (location, rotation))| FollowActor { pre_pivot: base.pre_pivot, ..follow.base_follow }.mesh_matrix(location, rotation))
+            .and_then(|(pre_pivot, (location, rotation))| FollowActor { pre_pivot, ..follow.base_follow }.mesh_matrix(location, rotation))
             .unwrap_or(follow.body);
         let frame = follow_frame(&follow, body, bone);
         if let Some(world) = world {

@@ -1,12 +1,12 @@
 use p2_math::Vector;
 use crate::native_id::Native;
-use crate::Prop;
 use crate::enums::ENetRole;
 use crate::interp::float;
 use crate::natives::{bool_arg, float_arg, object_arg, vec3};
 
 use crate::world::trace;
 use crate::{Error, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
+use crate::classes;
 
 const PICK_TARGET_RANGE_SQUARED: f32 = 16_000_000.0;
 const MAX_CONTROLLERS: u32 = 10_000;
@@ -68,7 +68,7 @@ impl<L: LoaderRef> Vm<L> {
     /// As retail, an instigator radius is every victim's radius, despite the script comment.
     fn hurt_radius(&mut self, this: ObjectId, hurt: RadiusDamage, options: &HurtOptions<'_>) -> Result<(i32, bool), Error> {
         let RadiusDamage { amount, radius, damage_type, momentum, centre } = hurt;
-        let instigator = self.store.object_of(this, Prop::Instigator);
+        let instigator = self.store.object_of(this, classes::Actor::Instigator);
         let of_target_class = |vm: &Self, victim: ObjectId| match options.target_class {
             Some(class) => vm.store.is_a(victim, class),
             None => vm.store.is_a(victim, Kind::Actor),
@@ -81,31 +81,31 @@ impl<L: LoaderRef> Vm<L> {
             .colliders_near([centre[0], centre[1]], [centre[0], centre[1]], radius)
             .into_iter()
             .map(|e| e.actor)
-            .filter(|&o| self.store.flag_of(o, Prop::bCollideActors) && (self.store.vector(o, Prop::Location) - centre).size() < radius)
+            .filter(|&o| self.store.flag_of(o, classes::Actor::bCollideActors) && (self.store.vector(o, classes::Actor::Location) - centre).size() < radius)
             .collect();
         let (mut live_pawns, mut matched) = (0, false);
         for victim in candidates {
             if self.store.is_deleted(victim)
                 || !of_target_class(self, victim)
                 || victim == this
-                || ENetRole::from_byte(self.store.byte_of(victim, Prop::Role)) != Some(ENetRole::Authority)
-                || self.store.flag_of(victim, Prop::bHidden)
+                || ENetRole::from_byte(self.store.byte_of(victim, classes::Actor::Role)) != Some(ENetRole::Authority)
+                || self.store.flag_of(victim, classes::Actor::bHidden)
                 || (options.ignore_instigator && Some(victim) == instigator)
                 || Some(victim) == options.ignore
             {
                 continue;
             }
-            let at = self.store.vector(victim, Prop::Location);
+            let at = self.store.vector(victim, classes::Actor::Location);
             if options.stop_at_wall && self.is_player(victim) {
-                let from = self.store.vector(this, Prop::Location);
+                let from = self.store.vector(this, classes::Actor::Location);
                 if self.any_hit(from, at, [0.0; 3].into(), Some(this), trace::WORLD) {
                     continue;
                 }
             }
             let reach = if options.instigator_radius > 0.0 {
                 if Some(victim) == instigator {
-                    let distance = (self.store.vector(this, Prop::Location) - at).size();
-                    if distance > options.instigator_radius - self.store.float_of(victim, Prop::CollisionRadius) {
+                    let distance = (self.store.vector(this, classes::Actor::Location) - at).size();
+                    if distance > options.instigator_radius - self.store.float_of(victim, classes::Actor::CollisionRadius) {
                         continue;
                     }
                 }
@@ -116,7 +116,7 @@ impl<L: LoaderRef> Vm<L> {
             let offset = at - centre;
             let distance = offset.size().max(1.0);
             let direction = offset * (1.0 / distance);
-            let share = if options.no_scale { 1.0 } else { 1.0 - ((distance - self.store.float_of(victim, Prop::CollisionRadius)) / reach).max(0.0) };
+            let share = if options.no_scale { 1.0 } else { 1.0 - ((distance - self.store.float_of(victim, classes::Actor::CollisionRadius)) / reach).max(0.0) };
             let mut damage = share * amount;
             let mut push = direction * (share * momentum);
             if options.explosion && direction[2] > 0.0 {
@@ -131,10 +131,10 @@ impl<L: LoaderRef> Vm<L> {
             } else {
                 damage = 1.0;
             }
-            if self.store.is_a(victim, Kind::Pawn) && self.store.float_of(victim, Prop::Health) > 0.0 {
+            if self.store.is_a(victim, Kind::Pawn) && self.store.float_of(victim, classes::Pawn::Health) > 0.0 {
                 live_pawns += 1;
             }
-            let half = 0.5 * (self.store.float_of(victim, Prop::CollisionHeight) + self.store.float_of(victim, Prop::CollisionRadius));
+            let half = 0.5 * (self.store.float_of(victim, classes::Actor::CollisionHeight) + self.store.float_of(victim, classes::Actor::CollisionRadius));
             let hit = at - (direction * half);
             let args = [Value::Int((damage as i32).max(1)), Value::Object(instigator), Value::Vector(hit), Value::Vector(push), damage_type.clone()];
             self.event(victim, crate::states::Event::TakeDamage, args)?;
@@ -154,28 +154,28 @@ impl<L: LoaderRef> Vm<L> {
         let (fire_dir, start) = (vec3(args.get(2)), vec3(args.get(3)));
         let min_aim = best_aim * 3.0 - 2.0;
         let flat = Vector::new(fire_dir[0], fire_dir[1], 0.0).safe_normal();
-        let own_pawn = self.store.object_of(this, Prop::Pawn);
+        let own_pawn = self.store.object_of(this, classes::Controller::Pawn);
         let eyes = |vm: &Self, pawn: ObjectId| {
-            let at = vm.store.vector(pawn, Prop::Location);
-            Vector::new(at[0], at[1], at[2] + vm.store.float_of(pawn, Prop::EyeHeight))
+            let at = vm.store.vector(pawn, classes::Actor::Location);
+            Vector::new(at[0], at[1], at[2] + vm.store.float_of(pawn, classes::Pawn::EyeHeight))
         };
-        let zoomed = self.store.is_a(this, Kind::PlayerController) && self.store.float_of(this, Prop::FovAngle) != self.store.float_of(this, Prop::DefaultFOV);
-        let team_game = self.level.and_then(|l| self.store.object_of(l, Prop::Game)).is_some_and(|g| self.store.flag_of(g, Prop::bTeamGame));
-        let team = |vm: &Self, c: ObjectId| vm.store.object_of(c, Prop::PlayerReplicationInfo).map(|pri| vm.store.object_of(pri, Prop::Team));
+        let zoomed = self.store.is_a(this, Kind::PlayerController) && self.store.float_of(this, classes::Controller::FovAngle) != self.store.float_of(this, classes::PlayerController::DefaultFOV);
+        let team_game = self.level.and_then(|l| self.store.object_of(l, classes::LevelInfo::Game)).is_some_and(|g| self.store.flag_of(g, classes::GameInfo::bTeamGame));
+        let team = |vm: &Self, c: ObjectId| vm.store.object_of(c, classes::Controller::PlayerReplicationInfo).map(|pri| vm.store.object_of(pri, classes::PlayerReplicationInfo::Team));
         let mut strong: Vec<(ObjectId, f32, f32)> = Vec::new();
         let mut weak: Vec<(ObjectId, f32)> = Vec::new();
-        let mut next = self.level.and_then(|l| self.store.object_of(l, Prop::ControllerList));
+        let mut next = self.level.and_then(|l| self.store.object_of(l, classes::LevelInfo::ControllerList));
         for _ in 0..MAX_CONTROLLERS {
             let Some(controller) = next else { break };
-            next = self.store.object_of(controller, Prop::nextController);
-            let Some(pawn) = self.store.object_of(controller, Prop::Pawn) else { continue };
-            if controller == this || self.store.float_of(pawn, Prop::Health) <= 0.0 || !self.store.flag_of(pawn, Prop::bProjTarget) {
+            next = self.store.object_of(controller, classes::Controller::nextController);
+            let Some(pawn) = self.store.object_of(controller, classes::Controller::Pawn) else { continue };
+            if controller == this || self.store.float_of(pawn, classes::Pawn::Health) <= 0.0 || !self.store.flag_of(pawn, classes::Actor::bProjTarget) {
                 continue;
             }
             if team_game && let (Some(ours), Some(theirs)) = (team(self, this), team(self, controller)) && ours == theirs {
                 continue;
             }
-            let delta = self.store.vector(pawn, Prop::Location) - start;
+            let delta = self.store.vector(pawn, classes::Actor::Location) - start;
             let aim = fire_dir.dot(delta);
             let distance_squared = delta.dot(delta);
             if aim <= 0.0 || !(distance_squared < PICK_TARGET_RANGE_SQUARED || zoomed) {
@@ -192,7 +192,7 @@ impl<L: LoaderRef> Vm<L> {
         let visible = |vm: &mut Self, pawn: ObjectId| {
             own_pawn.is_some_and(|own| {
                 let mine = eyes(vm, own);
-                !vm.any_hit(vm.store.vector(pawn, Prop::Location), mine, [0.0; 3].into(), Some(this), trace::WORLD)
+                !vm.any_hit(vm.store.vector(pawn, classes::Actor::Location), mine, [0.0; 3].into(), Some(this), trace::WORLD)
                     || !vm.any_hit(eyes(vm, pawn), mine, [0.0; 3].into(), Some(this), trace::WORLD)
             })
         };

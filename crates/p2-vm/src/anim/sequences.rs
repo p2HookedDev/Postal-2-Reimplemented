@@ -1,8 +1,9 @@
 use std::sync::Arc;
 use p2_assets::read_skeletal_mesh;
-use crate::{LoaderRef, NameId, ObjectId, Vm, Prop};
+use crate::{LoaderRef, NameId, ObjectId, Vm};
 use crate::bones::{MESH_ANIMATION, SKELETAL_MESH};
 use super::Sequence;
+use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
     pub(super) fn find_sequence_with<T>(&mut self, actor: ObjectId, name: NameId, read: impl Fn(&Sequence) -> T) -> Option<(usize, T)> {
@@ -80,7 +81,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn skeletal_mesh(&self, actor: ObjectId) -> Option<ObjectId> {
-        let mesh = self.store.object_of(actor, Prop::Mesh)?;
+        let mesh = self.store.object_of(actor, classes::Actor::Mesh)?;
         let skeletal = match self.media.anims.skeletal_meshes.get(&mesh) {
             Some(&known) => known,
             None => self.is_skeletal_mesh(mesh),
@@ -89,7 +90,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(super) fn skeletal_mesh_kept(&mut self, actor: ObjectId) -> Option<ObjectId> {
-        let mesh = self.store.object_of(actor, Prop::Mesh)?;
+        let mesh = self.store.object_of(actor, classes::Actor::Mesh)?;
         let skeletal = match self.media.anims.skeletal_meshes.get(&mesh) {
             Some(&known) => known,
             None => {

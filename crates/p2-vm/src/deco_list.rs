@@ -1,12 +1,13 @@
 use p2_math::{Rotator, Vector};
-use crate::{Encroachment, Error, LoaderRef, ObjectId, Prop, Value, Vm};
+use crate::{Encroachment, Error, LoaderRef, ObjectId, Value, Vm};
+use crate::classes;
 
 const FLOOR_TRACE: f32 = 524_288.0;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn spawn_deco_list(&mut self, volume: ObjectId) -> Result<(), Error> {
-        let Some(list) = self.store.object_of(volume, "DecoList") else { return Ok(()) };
-        let Some(([x0, y0, z0, x1, y1, z1], _)) = self.store.object_of(volume, Prop::Brush).and_then(|brush| self.saved_bounds(brush, crate::bones::MODEL)) else {
+        let Some(list) = self.store.object_of(volume, classes::Volume::DecoList) else { return Ok(()) };
+        let Some(([x0, y0, z0, x1, y1, z1], _)) = self.store.object_of(volume, classes::Actor::Brush).and_then(|brush| self.saved_bounds(brush, crate::bones::MODEL)) else {
             return Ok(());
         };
         let placement = self.placement(volume);
@@ -27,22 +28,22 @@ impl<L: LoaderRef> Vm<L> {
                 let x = in_range(self.rng.frand(), [-extent.x, extent.x]);
                 let placed = [Some(Value::Vector(to_world(Vector::new(x, y, z)))), Some(Value::Rotator(Rotator::default()))];
                 let Some(actor) = self.spawn_actor(class, None, None, placed)? else { continue };
-                self.store.set(actor, Prop::StaticMesh, Value::Object(*mesh));
+                self.store.set(actor, classes::Actor::StaticMesh, Value::Object(*mesh));
                 if !self.drop_to_floor(actor, set(align))? {
                     self.destroy(actor)?;
                     continue;
                 }
-                let mut rotation = self.store.rotator_of(actor, Prop::Rotation);
+                let mut rotation = self.store.rotator_of(actor, classes::Actor::Rotation);
                 for (flag, axis) in [(pitch, &mut rotation.pitch), (yaw, &mut rotation.yaw), (roll, &mut rotation.roll)] {
                     if set(flag) {
                         *axis = axis.wrapping_add(self.rng.rand());
                     }
                 }
-                self.store.set(actor, Prop::Rotation, Value::Rotator(rotation));
+                self.store.set(actor, classes::Actor::Rotation, Value::Rotator(rotation));
                 let scale = range(draw_scale);
                 if scale != [0.0, 0.0] {
                     let scale = in_range(self.rng.frand(), scale);
-                    self.store.set(actor, Prop::DrawScale, Value::Float(scale));
+                    self.store.set(actor, classes::Actor::DrawScale, Value::Float(scale));
                     self.relocate(actor);
                 }
             }
@@ -54,12 +55,12 @@ impl<L: LoaderRef> Vm<L> {
         let (radius, height) = self.store.collision_size(actor);
         let mut extent = Vector::new(radius, radius, height);
         if extent == Vector::ZERO
-            && let Some(mesh) = self.store.object_of(actor, Prop::StaticMesh)
+            && let Some(mesh) = self.store.object_of(actor, classes::Actor::StaticMesh)
             && let Some((bounds, sphere)) = self.saved_bounds(mesh, crate::bones::STATIC_MESH)
         {
             extent = Vector::new(sphere[3], sphere[3], (bounds[5] - bounds[2]) * 0.5);
         }
-        let start = self.store.vector(actor, Prop::Location);
+        let start = self.store.vector(actor, classes::Actor::Location);
         let end = start - Vector::new(0.0, 0.0, FLOOR_TRACE);
         let Some(hit) = self.trace_world(start, end, extent) else { return Ok(false) };
         let on_level = self.trace_bsp(start, end, extent).is_some_and(|bsp| bsp.time <= hit.time);
@@ -70,7 +71,7 @@ impl<L: LoaderRef> Vm<L> {
         if align {
             let mut rotation = hit.normal.rotation();
             rotation.pitch -= 16384;
-            self.store.set(actor, Prop::Rotation, Value::Rotator(rotation));
+            self.store.set(actor, classes::Actor::Rotation, Value::Rotator(rotation));
         }
         Ok(true)
     }

@@ -2,8 +2,9 @@ use p2_collision::{Primitive, mesh_box_check, pull_back_units, segment_cylinder}
 use p2_math::Vector;
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::world::trace;
-use crate::{Error, Kind, LoaderRef, ObjectId, Prop, Vm};
+use crate::{Error, Kind, LoaderRef, ObjectId, Vm};
 use super::{Bases, CYLINDER_PULL_BACK, MOVE_TEST_ADJUST, MoveHit, Sweep, SweepActors, SweepAgainst, nearly_zero};
+use crate::classes;
 
 const WALL_NORMAL_Z: f32 = 0.7;
 
@@ -42,11 +43,11 @@ impl<L: LoaderRef> Vm<L> {
         if let Some((actor, hit)) = boxes {
             consider(hit.time, hit.normal, actor);
         }
-        let mut flags = move_trace_flags(self.store.flag_of(mover, Prop::bCollideActors), world);
+        let mut flags = move_trace_flags(self.store.flag_of(mover, classes::Actor::bCollideActors), world);
         if actors == SweepActors::AllButPawns {
             flags &= !trace::PAWNS;
         }
-        let blocks_traces = if extent == Vector::ZERO { Prop::bBlockZeroExtentTraces } else { Prop::bBlockNonZeroExtentTraces };
+        let blocks_traces = if extent == Vector::ZERO { classes::Actor::bBlockZeroExtentTraces } else { classes::Actor::bBlockNonZeroExtentTraces };
         if actors != SweepActors::None && flags != 0 {
             let (low, high) = ([0, 1, 2].map(|i| start[i].min(end[i])), [0, 1, 2].map(|i| start[i].max(end[i])));
             let nearby = self.colliders_near([low[0], low[1]], [high[0], high[1]], radius);
@@ -63,9 +64,9 @@ impl<L: LoaderRef> Vm<L> {
                     let grow = Vector::new(radius + 1.0, radius + 1.0, height + 1.0);
                     (min - grow, max + grow)
                 } else {
-                    let centre = self.store.vector(other, Prop::Location);
-                    let r = radius + self.store.float_of(other, Prop::CollisionRadius) + 1.0;
-                    let h = height + self.store.float_of(other, Prop::CollisionHeight) + 1.0;
+                    let centre = self.store.vector(other, classes::Actor::Location);
+                    let r = radius + self.store.float_of(other, classes::Actor::CollisionRadius) + 1.0;
+                    let h = height + self.store.float_of(other, classes::Actor::CollisionHeight) + 1.0;
                     let grow = Vector::new(r, r, h);
                     (centre - grow, centre + grow)
                 };
@@ -75,7 +76,7 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 if self.in_owner_chain(mover, other)
                     || self.store.is_deleted(other)
-                    || !self.store.flag_of(other, Prop::bCollideActors)
+                    || !self.store.flag_of(other, classes::Actor::bCollideActors)
                     || !self.store.flag_of(other, blocks_traces)
                     || !self.should_trace(other, Some(mover), flags)
                     || (ignore_bases && self.is_based_on(mover, other))
@@ -96,8 +97,8 @@ impl<L: LoaderRef> Vm<L> {
                     let back = pull_back_units(primitive, length) / length;
                     mesh_box_check([&*shape.boxes], start, end, extent).map(|hit| ((hit.time - back).clamp(0.0, 1.0), hit.normal))
                 } else {
-                    let centre = self.store.vector(other, Prop::Location);
-                    let (r, h) = (radius + self.store.float_of(other, Prop::CollisionRadius), height + self.store.float_of(other, Prop::CollisionHeight));
+                    let centre = self.store.vector(other, classes::Actor::Location);
+                    let (r, h) = (radius + self.store.float_of(other, classes::Actor::CollisionRadius), height + self.store.float_of(other, classes::Actor::CollisionHeight));
                     segment_cylinder(start, end, centre, r, h).map(|hit| ((hit.time - CYLINDER_PULL_BACK).max(0.0), hit.normal))
                 };
                 let Some((time, normal)) = hit else { continue };
@@ -120,21 +121,21 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn move_actor(&mut self, actor: ObjectId, delta: Vector, bases: Bases) -> Result<MoveHit, Error> {
-        let start = self.store.vector(actor, Prop::Location);
+        let start = self.store.vector(actor, classes::Actor::Location);
         if nearly_zero(delta) {
-            self.set_vector(actor, Prop::Location, start + delta);
+            self.set_vector(actor, classes::Actor::Location, start + delta);
             self.relocate(actor);
             self.volume_moved(actor);
             return Ok(MoveHit::NONE);
         }
-        let collides = self.store.flag_of(actor, Prop::bCollideActors);
-        let world = self.store.flag_of(actor, Prop::bCollideWorld);
+        let collides = self.store.flag_of(actor, classes::Actor::bCollideActors);
+        let world = self.store.flag_of(actor, classes::Actor::bCollideWorld);
         let mut touches = Vec::new();
         let against = SweepAgainst { world, actors: SweepActors::All, ignore_bases: bases == Bases::Ignore };
         let (moved, hit) = self.adjusted_sweep(actor, start, delta, against, collides.then_some(&mut touches));
-        self.set_vector(actor, Prop::Location, start + moved);
+        self.set_vector(actor, classes::Actor::Location, start + moved);
         self.relocate(actor);
-        let rotation = self.store.rotator_of(actor, Prop::Rotation);
+        let rotation = self.store.rotator_of(actor, classes::Actor::Rotation);
         if !self.carry_attached(actor, start, moved, rotation, rotation)? {
             return Ok(MoveHit { time: 0.0, ..hit });
         }
@@ -142,7 +143,7 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(other) = hit.actor
             && !self.is_based_on(actor, other)
         {
-            let world_geometry = Some(other) == self.level || self.store.flag_of(other, Prop::bWorldGeometry);
+            let world_geometry = Some(other) == self.level || self.store.flag_of(other, classes::Actor::bWorldGeometry);
             if !world_geometry {
                 self.notify_bump(other, actor)?;
             }

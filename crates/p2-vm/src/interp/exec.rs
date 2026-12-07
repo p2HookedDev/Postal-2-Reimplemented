@@ -1,9 +1,9 @@
 use std::sync::Arc;
 use p2_script::{Callee, Expr};
-use crate::Prop;
 use crate::native_id::Native;
 use crate::{Error, LoaderRef, Value, Vm, natives};
 use super::{Flow, Frame, Iteration, ListWalk, StepResult, Target, compile, int, iterator_args, statement_at, truthy, unlink};
+use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn exec_statement(&mut self, frame: &mut Frame, compiled: &compile::Code<L>, pc: usize) -> Result<StepResult, Error> {
@@ -108,7 +108,7 @@ impl<L: LoaderRef> Vm<L> {
                 && let Some(target) = target
             {
                 values.truncate(2);
-                values.push(Value::Vector(self.store.vector(target, Prop::Location)));
+                values.push(Value::Vector(self.store.vector(target, classes::Actor::Location)));
             }
             ListWalk { native, target, args: values, first_new }
         });

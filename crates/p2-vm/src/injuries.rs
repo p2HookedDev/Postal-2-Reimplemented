@@ -4,7 +4,8 @@ use p2_math::Vector;
 
 use crate::enums::EPhysics;
 use crate::natives::vec3;
-use crate::{Error, Kind, LoaderRef, ObjectId, Prop, Value, Vm};
+use crate::{Error, Kind, LoaderRef, ObjectId, Value, Vm};
+use crate::classes;
 
 const FIRST_LEG_JOINT: usize = 4;
 const STRONG_HIT: i32 = 18;
@@ -88,22 +89,22 @@ fn stands_in(feet: Vector, puddle: Vector, radius: f32) -> bool {
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn injury_after_hit(&mut self, victim: ObjectId, args: &[Value]) -> Result<(), Error> {
-        if self.store.is_deleted(victim) || !self.store.is_a(victim, Kind::Pawn) || self.store.int_of(victim, Prop::Health) <= 0 {
+        if self.store.is_deleted(victim) || !self.store.is_a(victim, Kind::Pawn) || self.store.int_of(victim, classes::Pawn::Health) <= 0 {
             return Ok(());
         }
-        let Some(controller) = self.store.object_of(victim, Prop::Controller).filter(|&c| self.store.is_a(c, Kind::PersonController)) else { return Ok(()) };
+        let Some(controller) = self.store.object_of(victim, classes::Pawn::Controller).filter(|&c| self.store.is_a(c, Kind::PersonController)) else { return Ok(()) };
         let can_fall = self.store.physics_of(victim) == Some(EPhysics::Walking)
-            && !self.store.flag_of(victim, Prop::bWantsToDeathCrawl)
-            && !self.store.flag_of(victim, Prop::bIsDeathCrawling);
+            && !self.store.flag_of(victim, classes::FPSPawn::bWantsToDeathCrawl)
+            && !self.store.flag_of(victim, classes::FPSPawn::bIsDeathCrawling);
         if can_fall && self.store.flag_of(victim, "bMissingLegParts") {
             return self.event(controller, DEATH_CRAWL_AWAY, [Value::Bool(true)]);
         }
-        if self.store.flag_of(victim, "bNoDismemberment") || self.store.flag_of(victim, "bPersistent") || !self.modern_setting(MODERN_INJURIES) {
+        if self.store.flag_of(victim, "bNoDismemberment") || self.store.flag_of(victim, classes::FPSPawn::bPersistent) || !self.modern_setting(MODERN_INJURIES) {
             return Ok(());
         }
         let damage = args.first().map_or(0, crate::interp::int);
-        let low = low_health(self.store.float_of(victim, Prop::Health), self.store.float_of(victim, "HealthMax"));
-        let (at, reach) = (vec3(args.get(2)), self.store.float_of(victim, Prop::CollisionRadius));
+        let low = low_health(self.store.float_of(victim, classes::Pawn::Health), self.store.float_of(victim, classes::FPSPawn::HealthMax));
+        let (at, reach) = (vec3(args.get(2)), self.store.float_of(victim, classes::Actor::CollisionRadius));
         let armed = self.store.flag_of(victim, "bHasViolentWeapon");
         let wound = || {
             let joints = self.sever_joints(victim);
@@ -147,7 +148,7 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         let store = &self.store;
-        self.injuries.bleeds.retain(|bleed| !store.is_deleted(bleed.victim) && store.int_of(bleed.victim, Prop::Health) > 0);
+        self.injuries.bleeds.retain(|bleed| !store.is_deleted(bleed.victim) && store.int_of(bleed.victim, classes::Pawn::Health) > 0);
         let due: Vec<(ObjectId, Vector)> = self.injuries.bleeds.iter_mut().filter_map(|bleed| bleed.due(delta).then_some((bleed.victim, bleed.momentum))).collect();
         for (victim, momentum) in due {
             if !self.store.is_deleted(victim) {
@@ -166,11 +167,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn in_fresh_blood(&self, pawn: ObjectId) -> bool {
-        let feet = self.store.vector(pawn, Prop::Location) - Vector::new(0.0, 0.0, self.store.float_of(pawn, Prop::CollisionHeight));
+        let feet = self.store.vector(pawn, classes::Actor::Location) - Vector::new(0.0, 0.0, self.store.float_of(pawn, classes::Actor::CollisionHeight));
         self.actors().filter(|&actor| self.store.is_a(actor, Kind::FluidPuddle) && self.store.is_a(actor, Kind::BloodPuddle)).any(|puddle| {
             !self.store.is_deleted(puddle)
-                && !self.store.flag_of(puddle, "bStoppedOnce")
-                && stands_in(feet, self.store.vector(puddle, Prop::Location), self.store.float_of(puddle, "UseColRadius"))
+                && !self.store.flag_of(puddle, classes::Fluid::bStoppedOnce)
+                && stands_in(feet, self.store.vector(puddle, classes::Actor::Location), self.store.float_of(puddle, classes::Fluid::UseColRadius))
         })
     }
 }

@@ -5,9 +5,9 @@ use p2_package::Package;
 use p2_script::{Expr, decode_script, read_export};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::native_reads::{NATIVE_READS, NativeRead};
+use crate::native::{NativeRead, ROWS};
 use crate::props::property_names;
-use crate::{ClassId, Kind, LoaderRef, ObjectId, Prop, PropertyName, Vm};
+use crate::{ClassId, LoaderRef, ObjectId, PropertyName, Vm};
 
 /// Packages with retail C++ behind them: a property one of their classes declares may be read by that code.
 const NATIVE_PACKAGES: [&str; 5] = ["Core", "Engine", "Fire", "FPSGame", "BaseFX"];
@@ -22,8 +22,8 @@ pub struct RetailGaps {
 
 #[derive(Debug, PartialEq)]
 pub struct GapUse {
-    pub class: Kind,
-    pub property: Prop,
+    pub class: &'static str,
+    pub property: &'static str,
     pub reader: &'static str,
     pub objects: usize,
 }
@@ -43,7 +43,7 @@ impl RetailGaps {
             self.unknown.len(),
             self.natives.len()
         )];
-        lines.extend(self.properties.iter().map(|gap| format!("  gap {:?}.{:?}: {} objects; retail: {}", gap.class, gap.property, gap.objects, gap.reader)));
+        lines.extend(self.properties.iter().map(|gap| format!("  gap {}.{}: {} objects; retail: {}", gap.class, gap.property, gap.objects, gap.reader)));
         lines.extend(self.unknown.iter().map(|used| format!("  unknown {}.{}: {} objects (check retail; scripts may read it)", used.class, used.property, used.objects)));
         lines.extend(self.natives.iter().map(|(name, calls)| format!("  native {name}: {calls} calls")));
         lines
@@ -62,14 +62,15 @@ impl<L: LoaderRef> Vm<L> {
         let mut gaps: BTreeMap<usize, GapUse> = BTreeMap::new();
         let mut declared: FxHashMap<ClassId, Vec<(String, Arc<str>)>> = FxHashMap::default();
         let mut unknown: BTreeMap<(String, String), usize> = BTreeMap::new();
+        let gap_rows: Vec<_> = ROWS.iter().enumerate().filter_map(|(row, &(field, read))| match read {
+            NativeRead::Gap(reader) => Some((row, field, reader)),
+            _ => None,
+        }).collect();
         for &object in objects {
             let Some(class) = self.store.object(object).class.filter(|_| !self.store.is_deleted(object)) else { continue };
-            for (row, &(kind, property, read)) in NATIVE_READS.iter().enumerate() {
-                if let NativeRead::Gap(reader) = read
-                    && self.store.is_a(object, kind)
-                    && self.set_by_level(object, class, property)
-                {
-                    gaps.entry(row).or_insert(GapUse { class: kind, property, reader, objects: 0 }).objects += 1;
+            for &(row, field, reader) in &gap_rows {
+                if self.store.is_a(object, field.class().name) && self.set_by_level(object, class, field) {
+                    gaps.entry(row).or_insert(GapUse { class: field.class().name, property: field.declared().name, reader, objects: 0 }).objects += 1;
                 }
             }
             let names = declared.entry(class).or_insert_with(|| self.native_declared(class, &known, &scripted));
@@ -122,7 +123,8 @@ impl<L: LoaderRef> Vm<L> {
 }
 
 /// Adds each (class, property) pair, lowercase, that the package's script code reads or writes.
-fn script_properties(pkg: &Package, data: &[u8], found: &mut FxHashSet<(String, String)>) {
+/// Every (class, property) a package's script code names, both lowercase.
+pub fn script_properties(pkg: &Package, data: &[u8], found: &mut impl Extend<(String, String)>) {
     let mut references = FxHashSet::default();
     for export in 0..pkg.exports.len() {
         let Ok(Some(object)) = read_export(pkg, data, export) else { continue };
@@ -155,7 +157,7 @@ mod tests {
     #[test]
     fn the_report_names_each_kind_of_gap_on_its_own_line() {
         let gaps = RetailGaps {
-            properties: vec![GapUse { class: Kind::Actor, property: Prop::bLightChanged, reader: "the draw", objects: 3 }],
+            properties: vec![GapUse { class: "Actor", property: "bLightChanged", reader: "the draw", objects: 3 }],
             unknown: vec![UnknownUse { class: "Mover".into(), property: "Thing".into(), objects: 2 }],
             natives: vec![("Foo".into(), 7)],
         };

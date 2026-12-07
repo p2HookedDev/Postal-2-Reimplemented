@@ -1,7 +1,7 @@
 use p2_math::{Rotator, Vector, units_truncated};
 use crate::interp::{float, int, truthy};
 use crate::native_id::{Native, NativeGroup};
-use crate::{Error, LoaderRef, Lookups, NameId, ObjectId, ObjectStore, Prop, Value, Vm};
+use crate::{Error, LoaderRef, Lookups, NameId, ObjectId, ObjectStore, Value, Vm};
 use crate::natives::actor::mesh_native;
 use crate::natives::actor::placement_native;
 use crate::natives::actor::sense_native;
@@ -13,6 +13,7 @@ use crate::natives::script::random_native;
 use crate::natives::script::reflect_native;
 use crate::natives::script::state_native;
 use crate::natives::script::text_native;
+use crate::classes;
 pub(crate) use crate::natives::script::pure_text;
 
 mod actor;
@@ -95,9 +96,9 @@ pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option
     let radius = args.get(1).map_or(0.0, float);
     let centre = |vm: &Vm<L>| match args.get(2) {
         Some(location) if is_struct_value(location) => vec3(Some(location)),
-        _ => this.map_or(Vector::ZERO, |this| vm.store.vector(this, Prop::Location)),
+        _ => this.map_or(Vector::ZERO, |this| vm.store.vector(this, classes::Actor::Location)),
     };
-    let within = |store: &ObjectStore, centre: Vector, object: ObjectId, radius: f32| (store.vector(object, Prop::Location) - centre).size_squared() < radius * radius;
+    let within = |store: &ObjectStore, centre: Vector, object: ObjectId, radius: f32| (store.vector(object, classes::Actor::Location) - centre).size_squared() < radius * radius;
     let items = match native {
         Native::AllActors | Native::DynamicActors | Native::AllObjects => {
             let tag = match args.get(1) {
@@ -105,20 +106,20 @@ pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option
                 _ => None,
             };
             let dynamic = (native == Native::DynamicActors).then(|| vm.dynamic_actors());
-            let keep = |object: ObjectId| tag.is_none_or(|tag| vm.store.name_of(object, Prop::Tag) == tag);
+            let keep = |object: ObjectId| tag.is_none_or(|tag| vm.store.name_of(object, classes::Actor::Tag) == tag);
             match dynamic {
                 Some(dynamic) => of_class(&vm.store, &mut vm.script.lookups, &mut dynamic.into_iter(), &keep),
                 None => objects(&vm.store, &mut vm.script.lookups, &keep),
             }
         }
         Native::TouchingActors => {
-            this.map_or_else(Vec::new, |this| vm.store.objects_of(this, Prop::Touching).flatten().filter(|&o| vm.store.is_a(o, class)).map(|o| Value::Object(Some(o))).collect())
+            this.map_or_else(Vec::new, |this| vm.store.objects_of(this, classes::Actor::Touching).flatten().filter(|&o| vm.store.is_a(o, class)).map(|o| Value::Object(Some(o))).collect())
         }
-        Native::ChildActors => objects(&vm.store, &mut vm.script.lookups, &|object| this.is_some() && vm.store.get(object, Prop::Owner) == Some(Value::Object(this))),
-        Native::BasedActors => objects(&vm.store, &mut vm.script.lookups, &|object| this.is_some() && vm.store.get(object, Prop::Base) == Some(Value::Object(this))),
+        Native::ChildActors => objects(&vm.store, &mut vm.script.lookups, &|object| this.is_some() && vm.store.get(object, classes::Actor::Owner) == Some(Value::Object(this))),
+        Native::BasedActors => objects(&vm.store, &mut vm.script.lookups, &|object| this.is_some() && vm.store.get(object, classes::Actor::Base) == Some(Value::Object(this))),
         Native::RadiusActors => {
             let centre = centre(vm);
-            objects(&vm.store, &mut vm.script.lookups, &|object| within(&vm.store, centre, object, radius + vm.store.float_of(object, Prop::CollisionRadius)))
+            objects(&vm.store, &mut vm.script.lookups, &|object| within(&vm.store, centre, object, radius + vm.store.float_of(object, classes::Actor::CollisionRadius)))
         }
         Native::CollidingActors | Native::VisibleCollidingActors => {
             let at = centre(vm);
@@ -126,7 +127,7 @@ pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option
             let visible = native == Native::VisibleCollidingActors;
             let ignore_hidden = visible && args.get(3).is_some_and(truthy);
             let mut items = of_class(&vm.store, &mut vm.script.lookups, &mut near.into_iter().map(|e| e.actor), &|object| {
-                vm.store.flag_of(object, Prop::bCollideActors) && !(ignore_hidden && vm.store.flag_of(object, Prop::bHidden)) && within(&vm.store, at, object, radius)
+                vm.store.flag_of(object, classes::Actor::bCollideActors) && !(ignore_hidden && vm.store.flag_of(object, classes::Actor::bHidden)) && within(&vm.store, at, object, radius)
             });
             if visible {
                 vm.keep_line_of_sight(this, at, &mut items);
@@ -136,8 +137,8 @@ pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option
         Native::VisibleActors => {
             let at = centre(vm);
             let mut items = objects(&vm.store, &mut vm.script.lookups, &|object| {
-                let offset = vm.store.vector(object, Prop::Location) - at;
-                !vm.store.flag_of(object, Prop::bHidden) && (radius == 0.0 || offset.dot(offset) < radius * radius)
+                let offset = vm.store.vector(object, classes::Actor::Location) - at;
+                !vm.store.flag_of(object, classes::Actor::bHidden) && (radius == 0.0 || offset.dot(offset) < radius * radius)
             });
             vm.keep_line_of_sight(this, at, &mut items);
             items
@@ -253,7 +254,7 @@ pub(crate) fn system_time() -> [i32; 8] {
 }
 
 pub(crate) fn update_time<L: LoaderRef>(vm: &mut Vm<L>, level: ObjectId) {
-    let properties = [Prop::Year, Prop::Month, Prop::DayOfWeek, Prop::Day, Prop::Hour, Prop::Minute, Prop::Second, Prop::Millisecond];
+    let properties = [classes::LevelInfo::Year, classes::LevelInfo::Month, classes::LevelInfo::DayOfWeek, classes::LevelInfo::Day, classes::LevelInfo::Hour, classes::LevelInfo::Minute, classes::LevelInfo::Second, classes::LevelInfo::Millisecond];
     for (property, value) in properties.into_iter().zip(system_time()) {
         vm.store.set(level, property, Value::Int(value));
     }

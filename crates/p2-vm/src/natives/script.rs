@@ -1,7 +1,8 @@
 use p2_math::Vector;
 use crate::native_id::Native;
-use crate::{Error, LoaderRef, NameId, ObjectId, Prop, Value, Vm};
+use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm};
 use super::{bool_arg, float_arg, int_arg, is_struct_value, name_arg, object_arg, set_out, str_arg};
+use crate::classes;
 
 const CLASS: &str = p2_package::NAME_CLASS;
 
@@ -188,9 +189,9 @@ pub(super) fn state_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: O
         }
         Native::SetTimer => {
             if let Some(this) = this {
-                vm.store.set(this, Prop::TimerRate, Value::Float(float_arg(args, 0)));
-                vm.store.set(this, Prop::TimerCounter, Value::Float(0.0));
-                vm.store.set(this, Prop::bTimerLoop, Value::Bool(bool_arg(args, 1)));
+                vm.store.set(this, classes::Actor::TimerRate, Value::Float(float_arg(args, 0)));
+                vm.store.set(this, classes::Actor::TimerCounter, Value::Float(0.0));
+                vm.store.set(this, classes::Actor::bTimerLoop, Value::Bool(bool_arg(args, 1)));
             }
             return Ok(None);
         }
@@ -230,14 +231,15 @@ pub(super) fn lifetime_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this
             };
             let Some(class) = class else { return Ok(Some(Value::Object(None))) };
             let owner = object_arg(args, 1);
-            let placement = [(3, Prop::Location), (4, Prop::Rotation)].map(|(index, property)| match args.get(index) {
-                Some(value) if is_struct_value(value) => Some(value.clone()),
-                _ => this.and_then(|this| vm.store.get(this, property)),
-            });
-            let instigator = this.and_then(|this| vm.store.object_of(this, Prop::Instigator));
+            let given = |index: usize| args.get(index).filter(|value| is_struct_value(value)).cloned();
+            let placement = [
+                given(3).or_else(|| this.and_then(|this| vm.store.get(this, classes::Actor::Location))),
+                given(4).or_else(|| this.and_then(|this| vm.store.get(this, classes::Actor::Rotation))),
+            ];
+            let instigator = this.and_then(|this| vm.store.object_of(this, classes::Actor::Instigator));
             let actor = vm.spawn_actor(class, owner, instigator, placement)?;
             if let (Some(actor), Some(tag @ Value::Name(_))) = (actor, args.get(2)) {
-                vm.store.set(actor, Prop::Tag, tag.clone());
+                vm.store.set(actor, classes::Actor::Tag, tag.clone());
             }
             Value::Object(actor)
         }

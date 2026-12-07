@@ -4,6 +4,7 @@ use crate::karma::IMPULSE_SCALE;
 use crate::natives::{float_arg, object_arg};
 use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm, Prop};
 use super::{AIR_THROW, Corpse, HIT_TICKS, MELEE_THROW, SHOT_THROW, SeenHit};
+use crate::classes;
 
 const MOST_KEPT_HITS: usize = 256;
 
@@ -82,7 +83,7 @@ impl<L: LoaderRef> Vm<L> {
         let (at, momentum) = (crate::natives::vec3(args.get(2)), crate::natives::vec3(args.get(3)));
         let repeat = self.actor_fx.person_hits.iter().any(|hit| hit.person == victim && hit.at == at);
         if !repeat && self.store.is_a(victim, crate::Kind::Pawn) && self.actor_fx.person_hits.len() < MOST_KEPT_HITS {
-            let alive = self.store.int_of(victim, Prop::Health) > 0;
+            let alive = self.store.int_of(victim, classes::Pawn::Health) > 0;
             self.actor_fx.person_hits.push(crate::PersonHit { person: victim, at, momentum, damage, alive, headshot: false });
         }
         let length = momentum.size();
@@ -114,7 +115,7 @@ impl<L: LoaderRef> Vm<L> {
             return Some(AIR_THROW);
         }
         let by = instigator?;
-        let melee_weapon = self.store.object_of(by, Prop::Weapon).is_some_and(|weapon| self.store.flag_of(weapon, Prop::bMeleeWeapon));
+        let melee_weapon = self.store.object_of(by, classes::Pawn::Weapon).is_some_and(|weapon| self.store.flag_of(weapon, classes::Weapon::bMeleeWeapon));
         Some(if self.store.default_flag(class, Prop::bMeleeDamage) || melee_weapon { MELEE_THROW } else { SHOT_THROW })
     }
 

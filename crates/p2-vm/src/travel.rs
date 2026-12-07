@@ -5,8 +5,8 @@ use p2_script::flags::CPF_TRAVEL;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::object::Stamp;
-use crate::Prop;
 use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, ObjectId, Value, Vm};
+use crate::classes;
 
 const DEFAULT_GAME: &str = "Engine.Engine.DefaultGame";
 
@@ -109,15 +109,15 @@ impl<L: LoaderRef> Vm<L> {
             self.event(player, crate::states::Event::PreClientTravel, Vec::new())?;
             self.travelling = Vec::new();
             if self.travel_items
-                && let Some(pawn) = self.store.object_of(player, Prop::Pawn)
+                && let Some(pawn) = self.store.object_of(player, classes::Controller::Pawn)
             {
                 let mut chain = vec![pawn];
-                let mut next = self.store.object_of(pawn, Prop::Inventory);
+                let mut next = self.store.object_of(pawn, classes::Actor::Inventory);
                 while let Some(item) = next.filter(|item| !chain.contains(item)) {
                     chain.push(item);
-                    next = self.store.object_of(item, Prop::Inventory);
+                    next = self.store.object_of(item, classes::Actor::Inventory);
                 }
-                chain.retain(|&a| !self.store.is_deleted(a) && (a == pawn || self.store.flag_of(a, Prop::bTravel)));
+                chain.retain(|&a| !self.store.is_deleted(a) && (a == pawn || self.store.flag_of(a, classes::Actor::bTravel)));
                 for actor in chain {
                     let Some(class) = self.store.object(actor).class else { continue };
                     let layout = &self.store.class(class).layout;
@@ -137,7 +137,7 @@ impl<L: LoaderRef> Vm<L> {
             .collect();
         let actors: FxHashSet<ObjectId> = gone.iter().copied().filter(|&o| self.store.is_a(o, Kind::Actor)).collect();
         for &actor in &actors {
-            self.store.set(actor, Prop::bDeleteMe, Value::Bool(true));
+            self.store.set(actor, classes::Actor::bDeleteMe, Value::Bool(true));
         }
         let is_gone = |o: ObjectId| actors.contains(&o);
         let stamp = self.store.stamp;
@@ -199,7 +199,7 @@ impl<L: LoaderRef> Vm<L> {
         let Some((first, items)) = travelling.split_first() else { return Ok(Vec::new()) };
         let mut map: FxHashMap<ObjectId, ObjectId> = FxHashMap::from_iter([(first.old, pawn)]);
         let mut targets = vec![(pawn, first)];
-        let placement = [self.store.get(pawn, Prop::Location), self.store.get(pawn, Prop::Rotation)];
+        let placement = [self.store.get(pawn, classes::Actor::Location), self.store.get(pawn, classes::Actor::Rotation)];
         for item in items {
             let Some(actor) = self.spawn(item.class, Some(pawn), placement.clone())? else { continue };
             map.insert(item.old, actor);

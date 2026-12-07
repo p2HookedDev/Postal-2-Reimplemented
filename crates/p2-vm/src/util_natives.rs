@@ -9,7 +9,8 @@ use crate::config::{tuple_fields, unquote};
 use crate::native_id::Native;
 use crate::interp::float;
 use crate::natives::{bool_arg, float_arg, int_arg, set_out, text_arg};
-use crate::{Error, LoaderRef, NameId, ObjectId, Prop, Value, Vm};
+use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm};
+use crate::classes;
 
 const INTERNATIONAL: &str = "int";
 const ENGINE_SECTION: &str = "Engine.Engine";
@@ -404,14 +405,14 @@ impl<L: LoaderRef> Vm<L> {
 
 impl<L: LoaderRef> Vm<L> {
     fn subtitle_manager(&self) -> Option<ObjectId> {
-        self.store.object_of(self.player()?, Prop::SubtitleManager)
+        self.store.object_of(self.player()?, classes::PlayerController::SubtitleManager)
     }
 
     fn subtitle_time(&self) -> f32 {
-        self.level.map_or(0.0, |level| self.store.float_of(level, Prop::TimeSeconds))
+        self.level.map_or(0.0, |level| self.store.float_of(level, classes::LevelInfo::TimeSeconds))
     }
 
-    fn subtitle_array(&self, manager: ObjectId, array: Prop) -> Vec<Value> {
+    fn subtitle_array(&self, manager: ObjectId, array: impl crate::PropertyName) -> Vec<Value> {
         match self.store.get(manager, array) {
             Some(Value::Array(items)) => items,
             _ => Vec::new(),
@@ -421,7 +422,7 @@ impl<L: LoaderRef> Vm<L> {
     fn subtitle_sound(&mut self, manager: ObjectId, sound: &str) -> Option<(usize, ObjectId)> {
         if self.media.subtitle_sounds.manager != Some(manager) {
             let mut by_path = FxHashMap::default();
-            for (index, entry) in self.subtitle_array(manager, Prop::SubSound).iter().enumerate() {
+            for (index, entry) in self.subtitle_array(manager, classes::SubtitleManager::SubSound).iter().enumerate() {
                 if let &Value::Object(Some(found)) = entry {
                     by_path.entry(self.store.object(found).path.to_ascii_lowercase()).or_insert((index, found));
                 }
@@ -448,33 +449,33 @@ impl<L: LoaderRef> Vm<L> {
         let Some(manager) = self.subtitle_manager() else { return };
         let now = self.subtitle_time();
         let subtitled = self.subtitle_sound(manager, sound);
-        let mut invalid = self.subtitle_array(manager, Prop::InvalidSounds);
+        let mut invalid = self.subtitle_array(manager, classes::SubtitleManager::InvalidSounds);
         let before = invalid.len();
         let mut added = false;
         if valid_sound(&mut invalid, subtitled.map(|(_, found)| found), now)
             && let Some((index, found)) = subtitled
         {
             added = true;
-            invalid.push(Value::Struct(vec![Value::Object(Some(found)), Value::Float(now + self.store.float_of(manager, Prop::InvalidTime))]));
+            invalid.push(Value::Struct(vec![Value::Object(Some(found)), Value::Float(now + self.store.float_of(manager, classes::SubtitleManager::InvalidTime))]));
             let actor_index = actor.map_or(-1, |actor| self.subtitle_actor_index(manager, actor));
-            let mut pending = self.subtitle_array(manager, Prop::PendingSounds);
+            let mut pending = self.subtitle_array(manager, classes::SubtitleManager::PendingSounds);
             let entry = Value::Struct(vec![Value::Object(Some(found)), Value::Object(actor), Value::Float(now + SUBTITLE_DELAY), Value::Int(index as i32), Value::Int(actor_index)]);
             insert_pending(&mut pending, actor, entry);
-            self.store.set(manager, Prop::PendingSounds, Value::Array(pending));
+            self.store.set(manager, classes::SubtitleManager::PendingSounds, Value::Array(pending));
         }
         if added || invalid.len() != before {
-            self.store.set(manager, Prop::InvalidSounds, Value::Array(invalid));
+            self.store.set(manager, classes::SubtitleManager::InvalidSounds, Value::Array(invalid));
         }
     }
 
     pub(crate) fn subtitle_tick(&mut self) -> Result<(), Error> {
         let (Some(manager), Some(player)) = (self.subtitle_manager(), self.player()) else { return Ok(()) };
-        let mut pending = self.subtitle_array(manager, Prop::PendingSounds);
+        let mut pending = self.subtitle_array(manager, classes::SubtitleManager::PendingSounds);
         let due = take_expired(&mut pending, 2, self.subtitle_time());
         if due.is_empty() {
             return Ok(());
         }
-        self.store.set(manager, Prop::PendingSounds, Value::Array(pending));
+        self.store.set(manager, classes::SubtitleManager::PendingSounds, Value::Array(pending));
         for entry in due {
             let member = |member| subtitle_member(&entry, member).cloned().unwrap_or(Value::Object(None));
             self.event(player, crate::states::Event::CallSubtitle, [member(0), member(3), member(4), member(1)])?;

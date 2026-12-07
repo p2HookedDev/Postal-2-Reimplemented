@@ -5,6 +5,7 @@ use crate::enums::{EPhysics, FluidType};
 use crate::native_id::Native;
 use crate::natives::{bool_arg, float_arg, given, int_arg, name_arg, object_arg, optional_float, rot3, set_out, text_arg, vec3};
 use crate::{BoneDirection, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, ParticleCommand, Prop, Value, Vm};
+use crate::classes;
 
 const ENGINE: &str = "Engine";
 const MOVIE_CLASS: &str = "Movie";
@@ -103,7 +104,7 @@ impl ActorFx {
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn fluid_hit_seen(&mut self, feeder: ObjectId, args: &[Value; 6]) {
-        let Some(kind) = FluidType::from_byte(self.store.byte_of(feeder, Prop::MyType)).filter(|_| self.actor_fx.fluid_hits.len() < MOST_KEPT_FLUID_HITS) else {
+        let Some(kind) = FluidType::from_byte(self.store.byte_of(feeder, classes::Fluid::MyType)).filter(|_| self.actor_fx.fluid_hits.len() < MOST_KEPT_FLUID_HITS) else {
             return;
         };
         let quantity = self.store.float_of(feeder, Prop::QuantityPerHit);
@@ -140,10 +141,10 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn attach_static_meshes(&mut self, projector: ObjectId) {
-        if self.store.get(projector, "bProjectStaticMesh") != Some(Value::Bool(true)) {
+        if self.store.get(projector, classes::Projector::bProjectStaticMesh) != Some(Value::Bool(true)) {
             return;
         }
-        let Some(texture) = self.store.object_of(projector, Prop::ProjTexture) else { return };
+        let Some(texture) = self.store.object_of(projector, classes::Projector::ProjTexture) else { return };
         let Some(frustum) = self.projector_frustum(projector, texture) else {
             self.diagnostics.log.push(format!("Projector texture {} has no size: it attaches to no actor", self.store.object(texture).path));
             return;
@@ -157,7 +158,7 @@ impl<L: LoaderRef> Vm<L> {
             Some(Value::Name(name)) => name,
             _ => NameId::NONE,
         };
-        let project_tag = name(self.store.get(projector, "ProjectTag"));
+        let project_tag = name(self.store.get(projector, classes::Projector::ProjectTag));
         let nearby = self.colliders_near(min, max, 0.0);
         let attached: Vec<ObjectId> = nearby
             .iter()
@@ -168,15 +169,15 @@ impl<L: LoaderRef> Vm<L> {
                     && !self.store.is_deleted(actor)
                     && attach_takes(
                         project_tag,
-                        self.store.get(actor, "bAcceptsProjectors") == Some(Value::Bool(true)) || self.moving_receiver(actor),
-                        name(self.store.get(actor, Prop::Tag)),
-                        self.store.object_of(actor, Prop::StaticMesh).is_some(),
+                        self.store.get(actor, classes::Actor::bAcceptsProjectors) == Some(Value::Bool(true)) || self.moving_receiver(actor),
+                        name(self.store.get(actor, classes::Actor::Tag)),
+                        self.store.object_of(actor, classes::Actor::StaticMesh).is_some(),
                     )
                     && self.shapes_overlap(projector, actor)
             })
             .collect();
         self.give_entries(nearby);
-        let location = self.store.vector(projector, Prop::Location);
+        let location = self.store.vector(projector, classes::Actor::Location);
         let follows = attached.iter().copied().find(|&actor| {
             self.moving_receiver(actor) && {
                 let (center, extent) = self.encroach_box(actor);
@@ -211,7 +212,7 @@ impl<L: LoaderRef> Vm<L> {
         let texture = self.new_object(texture_class, None);
         let texture_movie = self.new_object(movie_class, None);
         self.store.set(texture, MOVIE_PROPERTY, Value::Object(Some(texture_movie)));
-        self.store.set(hud, "TextureMovie", Value::Object(Some(texture)));
+        self.store.set(hud, classes::HUD::TextureMovie, Value::Object(Some(texture)));
         Ok(())
     }
 
@@ -251,15 +252,15 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             Native::SpawnParticle if self.store.is_a(this, self.script.lookups.class_names.particle_emitter) => {
-                let max = self.store.int_of(this, Prop::MaxParticles).clamp(0, MAX_SPAWN);
+                let max = self.store.int_of(this, classes::ParticleEmitter::MaxParticles).clamp(0, MAX_SPAWN);
                 let amount = int_arg(args, 0).clamp(0, max);
-                let offset = self.store.vector(this, Prop::StartLocationOffset);
+                let offset = self.store.vector(this, classes::ParticleEmitter::StartLocationOffset);
                 for _ in 0..amount {
                     self.host.commands.push(HostCommand::Particle(ParticleCommand::Spawn { emitter: this, offset, line: None }));
                 }
                 if amount > 0 {
-                    let active = self.store.int_of(this, Prop::ActiveParticles);
-                    self.store.set(this, Prop::ActiveParticles, Value::Int((active + amount).min(max)));
+                    let active = self.store.int_of(this, classes::ParticleEmitter::ActiveParticles);
+                    self.store.set(this, classes::ParticleEmitter::ActiveParticles, Value::Int((active + amount).min(max)));
                 }
                 return Ok(None);
             }
@@ -278,7 +279,7 @@ impl<L: LoaderRef> Vm<L> {
                 let Vector { x, y, .. } = vec3(args.first());
                 let (_, rotation) = self.camera();
                 let fov = self.player_fov().unwrap_or(crate::DEFAULT_FOV);
-                let (width, height) = self.media.canvas.object.map_or((0, 0), |c| (self.store.int_of(c, Prop::SizeX), self.store.int_of(c, Prop::SizeY)));
+                let (width, height) = self.media.canvas.object.map_or((0, 0), |c| (self.store.int_of(c, classes::Canvas::SizeX), self.store.int_of(c, classes::Canvas::SizeY)));
                 Value::Vector(screen_to_near_plane([x, y], [width as f32, height as f32], fov, rotation))
             }
             Native::PlayFlashbangSound => {
@@ -353,14 +354,14 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn karma_state_native(&mut self, native: Native, this: ObjectId, args: &mut [Value]) -> Result<Option<Value>, Error> {
         match native {
             Native::KSetCOMOffset | Native::KSetInertiaTensor => {
-                let Some(params) = self.store.object_of(this, Prop::KParams).filter(|&k| self.store.is_a(k, Kind::KarmaParamsRBFull)) else {
+                let Some(params) = self.store.object_of(this, classes::Actor::KParams).filter(|&k| self.store.is_a(k, Kind::KarmaParamsRBFull)) else {
                     return Ok(None);
                 };
                 if native == Native::KSetCOMOffset {
-                    self.store.set_vector(params, Prop::KCOMOffset, vec3(args.first()));
+                    self.store.set_vector(params, classes::KarmaParamsRBFull::KCOMOffset, vec3(args.first()));
                 } else {
                     for (i, x) in [vec3(args.first()), vec3(args.get(1))].into_iter().flat_map(<[f32; 3]>::from).enumerate() {
-                        self.store.set_element(params, Prop::KInertiaTensor, i, Value::Float(x));
+                        self.store.set_element(params, classes::KarmaParamsRBFull::KInertiaTensor, i, Value::Float(x));
                     }
                 }
                 self.karma_refresh_inertia(this);
@@ -545,7 +546,7 @@ mod tests {
             let class = vm.find_class("Fixture", name).unwrap();
             vm.new_object(class, None)
         });
-        vm.store.set(actor, Prop::DrawScale, Value::Float(2.0));
+        vm.store.set(actor, classes::Actor::DrawScale, Value::Float(2.0));
         (vm, actor, params, full)
     }
 
@@ -553,19 +554,19 @@ mod tests {
     fn k_set_com_offset_moves_an_rbfull_centre_of_mass_and_skips_plain_params() {
         let (mut vm, actor, plain, full) = karma_params_vm();
         let offset = Vector::new(1.0, -2.0, 0.5);
-        vm.store.set(actor, Prop::KParams, Value::Object(Some(full)));
+        vm.store.set(actor, classes::Actor::KParams, Value::Object(Some(full)));
         vm.karma_state_native(Native::KSetCOMOffset, actor, &mut [Value::Vector(offset)]).unwrap();
         let mut out = [Value::Vector(Vector::ZERO)];
         vm.karma_state_native(Native::KGetCOMOffset, actor, &mut out).unwrap();
         assert!(matches!(out[0], Value::Vector(v) if v == offset));
         assert_eq!(vm.karma_inertia(actor).1, offset * 2.0 * p2_physics::UNITS_PER_METER);
 
-        vm.store.set(actor, Prop::KParams, Value::Object(Some(plain)));
+        vm.store.set(actor, classes::Actor::KParams, Value::Object(Some(plain)));
         vm.karma_state_native(Native::KSetCOMOffset, actor, &mut [Value::Vector(Vector::new(9.0, 9.0, 9.0))]).unwrap();
         let mut untouched = [Value::Vector(Vector::ZERO)];
         vm.karma_state_native(Native::KGetCOMOffset, actor, &mut untouched).unwrap();
         assert!(matches!(untouched[0], Value::Vector(v) if v == Vector::ZERO));
-        assert_eq!(vm.store.vector(full, Prop::KCOMOffset), offset);
+        assert_eq!(vm.store.vector(full, classes::KarmaParamsRBFull::KCOMOffset), offset);
     }
 
     #[test]

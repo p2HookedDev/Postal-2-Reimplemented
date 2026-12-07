@@ -104,6 +104,7 @@ struct Declared {
     script: Script,
     defaults: Vec<(usize, Vec<u8>)>,
     probe_mask: u64,
+    object_flags: u32,
     kind: Kind,
 }
 
@@ -140,6 +141,10 @@ impl PackageBuilder {
 
     pub fn class(&mut self, name: &str, parent: Option<i32>) -> i32 {
         self.declare(0, parent.unwrap_or(0), 0, name, Kind::Class { flags: 0 })
+    }
+
+    pub fn object_flags(&mut self, export: i32, flags: u32) {
+        self.exports[export as usize - 1].object_flags |= flags;
     }
 
     pub fn class_flags(&mut self, class: i32, flags: u32) {
@@ -252,7 +257,7 @@ impl PackageBuilder {
             compact(&mut out, export.super_field);
             out.extend(export.outer.to_le_bytes());
             compact(&mut out, export.name as i32);
-            out.extend(RF_PUBLIC.to_le_bytes());
+            out.extend(export.object_flags.to_le_bytes());
             compact(&mut out, size as i32);
             compact(&mut out, offset as i32);
         }
@@ -269,7 +274,7 @@ impl PackageBuilder {
 
     fn declare(&mut self, class: i32, super_field: i32, outer: i32, name: &str, kind: Kind) -> i32 {
         let name = self.name(name);
-        self.exports.push(Declared { class, super_field, outer, name, children: Vec::new(), script: Script::new(), defaults: Vec::new(), probe_mask: 0, kind });
+        self.exports.push(Declared { class, super_field, outer, name, children: Vec::new(), script: Script::new(), defaults: Vec::new(), probe_mask: 0, object_flags: RF_PUBLIC, kind });
         let reference = self.exports.len() as i32;
         if outer != 0 {
             self.exports[outer as usize - 1].children.push(reference);

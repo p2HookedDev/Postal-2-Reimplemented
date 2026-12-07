@@ -22,6 +22,7 @@ pub use projectors::projector_box;
 pub(super) use projectors::{bsp_only, gradient_column, gradient_image, plain_projector_blend, projector_shape, projector_spans, projector_tag, texture_rgba};
 use pawns::pawn_models;
 use map_actors::{MapActors, read_map_actors, read_map_model};
+use p2_vm::classes;
 
 pub(crate) struct PreparedScene {
     emitter_models: HashMap<spawned::ModelKey, Option<spawned::SpawnModel>>,
@@ -47,7 +48,7 @@ pub(crate) struct PreparedScene {
 pub(super) fn sky_zone_info(vm: &Vm<impl p2_vm::LoaderRef>, map: &str) -> Option<(Vector, Rotator)> {
     let prefix = format!("{}.", map.to_ascii_lowercase());
     let live = || vm.actors().filter(|&o| !vm.store.is_deleted(o) && vm.store.object(o).path.to_ascii_lowercase().starts_with(&prefix));
-    let linked = live().filter(|&o| vm.store.is_a(o, Kind::LevelInfo)).find_map(|info| match vm.store.get(info, p2_vm::Prop::SkyZone) {
+    let linked = live().filter(|&o| vm.store.is_a(o, Kind::LevelInfo)).find_map(|info| match vm.store.get(info, classes::ZoneInfo::SkyZone) {
         Some(p2_vm::Value::Object(Some(sky))) => Some(sky),
         _ => None,
     });
@@ -67,18 +68,18 @@ fn child_views(vm: &Vm<impl p2_vm::LoaderRef>, map: &str, model: &Model) -> Vec<
     }
     let polygons = model.polygons();
     let shape = |polygon: &p2_assets::ModelPolygon| polygon.positions.iter().map(|&point| Vec3::from(to_bevy(point))).collect::<Vec<_>>();
-    let coords = |o: ObjectId| p2_vm::coords_of(vm.store.get(o, "WarpCoords").as_ref());
+    let coords = |o: ObjectId| p2_vm::coords_of(vm.store.get(o, classes::WarpZoneInfo::WarpCoords).as_ref());
     let zone_of = |o: ObjectId| p2_collision::point_zone(model, location_rotation(vm, o).0);
     let mut views: Vec<ChildView> = warps
         .iter()
         .filter_map(|&this| {
-            let other = vm.store.object_of(this, "OtherSideActor")?;
+            let other = vm.store.object_of(this, classes::WarpZoneInfo::OtherSideActor)?;
             let zone = zone_of(this);
             let portal = |polygon: &&p2_assets::ModelPolygon| {
                 polygon.poly_flags & poly_flags::PORTAL != 0
                     && model.nodes.get(polygon.node).is_some_and(|node| node.zones[0] != node.zones[1] && node.zones.contains(&zone))
             };
-            let far_zone = u8::try_from(vm.store.int_of(other, p2_vm::Prop::iWarpZone)).ok()?;
+            let far_zone = u8::try_from(vm.store.int_of(other, classes::WarpZoneInfo::iWarpZone)).ok()?;
             let polygons = polygons.iter().filter(portal).map(shape).collect();
             Some(ChildView { through: Through::Warp { this_side: coords(this), other_side: coords(other) }, zone, far_zone, polygons })
         })

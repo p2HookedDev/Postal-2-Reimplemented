@@ -5,7 +5,8 @@ use crate::bones::reference_frame;
 use crate::collision::Placement;
 use crate::native_id::Native;
 use crate::natives::orthogonal_rotation;
-use crate::{LoaderRef, ObjectId, Prop, Value, Vm};
+use crate::{LoaderRef, ObjectId, Value, Vm};
+use crate::classes;
 
 const RELOCK_MODE: i32 = 1;
 
@@ -48,7 +49,7 @@ impl RootLock {
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn lock_root_motion(&mut self, actor: ObjectId, mode: i32) {
-        let Some(mesh) = self.store.object_of(actor, Prop::Mesh).and_then(|mesh| self.posed_mesh(mesh)) else { return };
+        let Some(mesh) = self.store.object_of(actor, classes::Actor::Mesh).and_then(|mesh| self.posed_mesh(mesh)) else { return };
         let Placement { location, rotation, scale, pre_pivot } = self.drawn_placement(actor);
         let locked = mesh_to_world(location, rotation, scale, pre_pivot, mesh.mesh.scale, [0.0; 3].into(), mesh.mesh.rot_origin);
         let Some(root) = self.root_bone(actor) else { return };
@@ -96,7 +97,7 @@ impl<L: LoaderRef> Vm<L> {
         match self.kept_pose(actor) {
             Some(pose) => pose.first().copied(),
             None => {
-                let mesh = self.posed_mesh(self.store.object_of(actor, Prop::Mesh)?)?;
+                let mesh = self.posed_mesh(self.store.object_of(actor, classes::Actor::Mesh)?)?;
                 let bone = mesh.mesh.bones.first()?;
                 Some((bone.orientation, bone.position))
             }

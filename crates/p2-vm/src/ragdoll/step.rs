@@ -4,9 +4,10 @@ use p2_physics::RagdollParams;
 use p2_math::Vector;
 use crate::enums::EPhysics;
 use p2_math::matrix_to_quat;
-use crate::{Encroachment, Error, LoaderRef, ObjectId, Value, Vm, Prop, Kind};
+use crate::{Encroachment, Error, LoaderRef, ObjectId, Value, Vm, Kind};
 use super::{CORPSE_FRICTION, Corpse, MAX_JOINT_ERROR, MAX_SPEED, Ragdoll, ResolvedScales};
 use super::rig::{body_axes, build, cut_of, frame_scale, scale_frames};
+use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn ragdoll_physics_changed(&mut self, actor: ObjectId, old: Option<EPhysics>) {
@@ -104,9 +105,9 @@ impl<L: LoaderRef> Vm<L> {
         let actors: Vec<ObjectId> = self.karma.ragdolls.live.keys().copied().collect();
         for actor in actors {
             let Some((location, velocity, torn)) = self.pose_ragdoll(actor) else { continue };
-            self.set_vector(actor, Prop::Velocity, velocity);
-            self.store.set(actor, Prop::Rotation, Value::Rotator([0; 3].into()));
-            if self.store.vector(actor, Prop::Location) != location
+            self.set_vector(actor, classes::Actor::Velocity, velocity);
+            self.store.set(actor, classes::Actor::Rotation, Value::Rotator([0; 3].into()));
+            if self.store.vector(actor, classes::Actor::Location) != location
                 && let Err(e) = self.place_far_moved(actor, location, Encroachment::Ignored).and_then(|()| self.update_touching(actor)).and_then(|()| self.set_zone(actor, crate::volumes::ZoneEvents::Sent, crate::volumes::OldZone::Region))
             {
                 errors.push((self.store.object(actor).path.clone(), e));
@@ -160,13 +161,13 @@ impl<L: LoaderRef> Vm<L> {
 
     fn init_ragdoll(&mut self, actor: ObjectId, pose: Option<Vec<Frame>>) {
         let pose = pose.or_else(|| self.karma.ragdolls.kept.get(&actor).map(|(_, frames)| frames.to_vec()));
-        let params = self.store.object_of(actor, Prop::KParams).filter(|&k| self.store.is_a(k, Kind::KarmaParamsSkel));
+        let params = self.store.object_of(actor, classes::Actor::KParams).filter(|&k| self.store.is_a(k, Kind::KarmaParamsSkel));
         let Some(params) = params else {
             self.diagnostics.log.push("(Karma): KInitSkeletonKarma: No KParams, or KParams is not a KarmaParamsSkel.".to_owned());
             self.karma.ragdolls.failed.insert(actor);
             return;
         };
-        let skeleton = self.store.name(self.store.name_of(params, Prop::KSkeleton)).to_ascii_lowercase();
+        let skeleton = self.store.name(self.store.name_of(params, classes::KarmaParamsSkel::KSkeleton)).to_ascii_lowercase();
         let asset = self.karma_assets().get(&skeleton).cloned();
         let (Some(asset), Some((mesh, animated))) = (asset, self.world_bone_frames(actor)) else {
             self.diagnostics.log.push("(Karma): KInitSkeletonKarma: Asset not found.".to_owned());
@@ -184,11 +185,11 @@ impl<L: LoaderRef> Vm<L> {
             None => animated,
         };
         let cut = cut_of(own.as_deref(), &mesh.parents);
-        let (linear_damping, angular_damping) = (self.store.float_of(params, Prop::KLinearDamping), self.store.float_of(params, Prop::KAngularDamping));
+        let (linear_damping, angular_damping) = (self.store.float_of(params, classes::KarmaParams::KLinearDamping), self.store.float_of(params, classes::KarmaParams::KAngularDamping));
         // No `KRestitution`: it made corpses hop.
         let (friction, restitution) = (CORPSE_FRICTION, 0.0);
-        let asleep = !self.store.flag_of(params, Prop::KStartEnabled);
-        let velocity = self.store.vector(actor, Prop::Velocity);
+        let asleep = !self.store.flag_of(params, classes::KarmaParams::KStartEnabled);
+        let velocity = self.store.vector(actor, classes::Actor::Velocity);
         let Some(built) = build(&asset, &mesh, &frames, velocity, &cut) else {
             self.diagnostics.log.push(format!("(Karma): KInitSkeletonKarma: no part of {} fits a bone of {}", asset.id, self.store.object(actor).path));
             self.karma.ragdolls.failed.insert(actor);
@@ -212,7 +213,7 @@ impl<L: LoaderRef> Vm<L> {
             Ragdoll { bodies, all: all.into(), joints: built.joints, mesh, scale, frames, fresh: true, ticks: 0, posed_asleep: None, parts, scales: ResolvedScales::default(), cut_refused: false, root_offset };
         self.karma.ragdolls.live.insert(actor, ragdoll);
         self.karma.ragdolls.kept.remove(&actor);
-        for (property, value) in [(Prop::bCollideActors, true), (Prop::bBlockActors, false), (Prop::bBlockPlayers, false), (Prop::bCollideWorld, false), (Prop::bProjTarget, true)] {
+        for (property, value) in [(classes::Actor::bCollideActors, true), (classes::Actor::bBlockActors, false), (classes::Actor::bBlockPlayers, false), (classes::Actor::bCollideWorld, false), (classes::Actor::bProjTarget, true)] {
             self.store.set(actor, property, Value::Bool(value));
         }
         self.relocate(actor);

@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use crate::memory::{Field, Shape};
-use crate::native_reads::DRAWN;
+use crate::native::DRAWN;
 use crate::object::Span;
 use crate::{ClassId, NameId, ObjectStore};
 
@@ -157,7 +157,7 @@ impl Resolved {
             })
             .collect();
         let own = KIND_NAMES.iter().position(|k| k.eq_ignore_ascii_case(name)).map_or(0, |bit| 1 << bit);
-        let (drawn_words, drawn_heaps) = drawn_flags(&slots, fields);
+        let (drawn_words, drawn_heaps) = drawn_flags(&slot_of, fields);
         Self { slots, words, kinds: super_kinds | own, drawn_words, drawn_heaps }
     }
 
@@ -171,11 +171,11 @@ impl Resolved {
     }
 }
 
-fn drawn_flags(slots: &[u32], fields: &[Field]) -> (Box<[bool]>, Box<[bool]>) {
+fn drawn_flags(slot_of: &impl Fn(&str) -> Option<usize>, fields: &[Field]) -> (Box<[bool]>, Box<[bool]>) {
     let spans = || fields.iter().map(Span::of);
     let mut words = vec![false; spans().map(|s| s.word + s.words).max().unwrap_or(0) as usize];
     let mut heaps = vec![false; spans().map(|s| s.heap + s.heaps).max().unwrap_or(0) as usize];
-    for field in DRAWN.iter().filter_map(|&p| fields.get(slots[p as usize] as usize)) {
+    for field in DRAWN.iter().filter_map(|name| fields.get(slot_of(name)?)) {
         let span = Span::of(field);
         if let Some(flags) = words.get_mut(span.word as usize..(span.word + span.words) as usize) {
             flags.fill(true);
@@ -201,7 +201,7 @@ pub trait PropertyName: Copy {
     }
 
     #[doc(hidden)]
-    fn prop(self) -> Option<Prop> {
+    fn script_name(self) -> Option<&'static str> {
         None
     }
 
@@ -230,8 +230,8 @@ impl PropertyName for Prop {
         true
     }
 
-    fn prop(self) -> Option<Prop> {
-        Some(self)
+    fn script_name(self) -> Option<&'static str> {
+        Some(PROPERTY_NAMES[self as usize])
     }
 
     #[inline]

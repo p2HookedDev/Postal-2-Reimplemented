@@ -53,13 +53,13 @@ pub(super) fn apply_layers(feet: Res<Feet>, flinches: Res<Flinches>, mut poses: 
 }
 
 pub(super) fn mesh_place(world: &PlayWorld, item: &AnimatedMesh, actor: ObjectId) -> Option<Mat4> {
-    let frame = world.actor(actor).filter(|frame| frame.seen != Seen::Nowhere && !frame.gone)?;
+    world.actor(actor).filter(|frame| frame.seen != Seen::Nowhere && !frame.gone)?;
     if world.ragdolled(actor) || !matches!(world.pose(actor), Some(Some(_))) {
         return None;
     }
     let (location, rotation) = world.place(actor)?;
     let mesh = &item.mesh;
-    let follow = FollowActor { actor, scale: frame.scale, pre_pivot: frame.pre_pivot, skeletal: Some((mesh.scale, mesh.origin, mesh.rot_origin)) };
+    let follow = FollowActor { actor, scale: world.scale(actor), pre_pivot: world.natives.read(actor, p2_vm::classes::Actor::PrePivot), skeletal: Some((mesh.scale, mesh.origin, mesh.rot_origin)) };
     follow.mesh_matrix(location, rotation)
 }
 

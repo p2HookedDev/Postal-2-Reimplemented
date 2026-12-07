@@ -513,11 +513,13 @@ fn follow_actors(
                 commands.entity(entity).try_remove::<Mirrored>();
             }
         }
-        if follow.scale != actor.scale {
-            follow.scale = actor.scale;
+        let scale = world.scale(follow.actor);
+        if follow.scale != scale {
+            follow.scale = scale;
         }
-        if follow.pre_pivot != actor.pre_pivot {
-            follow.pre_pivot = actor.pre_pivot;
+        let pre_pivot = world.natives.read(follow.actor, p2_vm::classes::Actor::PrePivot);
+        if follow.pre_pivot != pre_pivot {
+            follow.pre_pivot = pre_pivot;
         }
         if let Some((location, rotation)) = if canvas_drawn { world.tick_place(follow.actor) } else { world.place(follow.actor) } {
             transform.set_if_neq(follow.transform(location, rotation));

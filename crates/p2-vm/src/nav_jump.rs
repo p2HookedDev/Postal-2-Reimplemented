@@ -2,7 +2,8 @@ use p2_math::Vector;
 use crate::movement_natives::suggest_jump_velocity;
 use crate::nav::{WALK_MIN_MOVE, WalkMove};
 use crate::physics::{DEFAULT_GRAVITY, MoveHit, two_wall_adjust};
-use crate::{LoaderRef, ObjectId, Prop, Vm};
+use crate::{LoaderRef, ObjectId, Vm};
+use crate::classes;
 
 const JUMP_UP_HEIGHT: f32 = 61.0;
 const JUMP_UP_DROP: f32 = 96.0;
@@ -34,11 +35,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn find_best_jump(&mut self, pawn: ObjectId, from: Vector, target: Vector) -> (Vector, bool) {
-        let ground_speed = self.store.float_of(pawn, Prop::GroundSpeed);
+        let ground_speed = self.store.float_of(pawn, classes::Pawn::GroundSpeed);
         let gravity_z = self.air_at(from).gravity.z;
-        let velocity = suggest_jump_velocity(target - from, ground_speed, 0.0, self.store.float_of(pawn, Prop::JumpZ), ground_speed, gravity_z);
+        let velocity = suggest_jump_velocity(target - from, ground_speed, 0.0, self.store.float_of(pawn, classes::Pawn::JumpZ), ground_speed, gravity_z);
         let at = self.jump_landing(pawn, from, velocity);
-        if at == from || (!self.store.flag_of(pawn, Prop::bCanSwim) && self.water_at(at)) {
+        if at == from || (!self.store.flag_of(pawn, classes::Pawn::bCanSwim) && self.water_at(at)) {
             return (at, false);
         }
         let flat = |v: Vector| Vector::new(v.x, v.y, 0.0).size();
@@ -46,7 +47,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn jump_landing(&mut self, pawn: ObjectId, from: Vector, mut velocity: Vector) -> Vector {
-        let max_fall = self.store.float_of(pawn, Prop::MaxFallSpeed);
+        let max_fall = self.store.float_of(pawn, classes::Pawn::MaxFallSpeed);
         let mut at = from;
         for _ in 0..LANDING_TICKS {
             let air = self.air_at(at);
@@ -89,9 +90,9 @@ impl<L: LoaderRef> Vm<L> {
     fn air_at(&mut self, point: Vector) -> Air {
         match self.physics_volume_at(point, None).ok().flatten() {
             Some(volume) => Air {
-                gravity: self.store.vector(volume, Prop::Gravity),
-                push: self.store.vector(volume, Prop::ZoneVelocity),
-                friction: if self.store.flag_of(volume, Prop::bWaterVolume) { self.store.float_of(volume, Prop::FluidFriction) } else { 0.0 },
+                gravity: self.store.vector(volume, classes::PhysicsVolume::Gravity),
+                push: self.store.vector(volume, classes::PhysicsVolume::ZoneVelocity),
+                friction: if self.store.flag_of(volume, classes::PhysicsVolume::bWaterVolume) { self.store.float_of(volume, classes::PhysicsVolume::FluidFriction) } else { 0.0 },
             },
             None => Air { gravity: DEFAULT_GRAVITY, push: Vector::ZERO, friction: 0.0 },
         }

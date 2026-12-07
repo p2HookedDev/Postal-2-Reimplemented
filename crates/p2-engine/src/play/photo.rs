@@ -1,9 +1,10 @@
 use bevy::ecs::prelude::{MessageWriter, ResMut};
-use p2_vm::{LoaderRef, ObjectId, Prop, Vm, ini_truthy};
+use p2_vm::{LoaderRef, ObjectId, Vm, ini_truthy};
 
 use super::{Play, PlayWorld};
 use p2_host::settings::{MODERN_PHOTO_ACTIVE, MODERN_PHOTO_HIDE_PLAYER};
 use p2_render::post::photo::ScreenshotRequest;
+use p2_vm::classes;
 
 pub(crate) fn photo_active<L: LoaderRef>(vm: &mut Vm<L>) -> bool {
     ini_truthy(&vm.get_command(MODERN_PHOTO_ACTIVE))
@@ -31,7 +32,7 @@ impl PhotoMode {
         if !self.hide_player {
             return None;
         }
-        vm.store.object_of(vm.player()?, Prop::Pawn)
+        vm.store.object_of(vm.player()?, classes::Controller::Pawn)
     }
 }
 

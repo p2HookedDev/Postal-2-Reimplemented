@@ -1,6 +1,7 @@
 use p2_package::PackageId;
 use crate::natives::AUDIO_DEFAULT_RADIUS;
 use crate::{Error, HostCommand, LoaderRef, NameId, ObjectId, PlayedSound, Value, Vm, Prop};
+use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
     pub(super) fn next_notify(&mut self, actor: ObjectId, animation: usize, sequence: NameId, old: f32, new: f32) -> Option<(f32, Option<ObjectId>)> {
@@ -38,7 +39,7 @@ impl<L: LoaderRef> Vm<L> {
             return self.event(notify, crate::states::Event::Notify, [Value::Object(Some(owner))]);
         }
         if self.store.is_a(notify, script) {
-            let function = self.store.name_of(notify, Prop::NotifyName);
+            let function = self.store.name_of(notify, classes::AnimNotify_Script::NotifyName);
             if function != NameId::NONE {
                 let function = self.store.name(function).to_owned();
                 self.event(owner, function.as_str(), Vec::new())?;
@@ -46,12 +47,12 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         if self.store.is_a(notify, sound) {
-            if let Some(sound) = self.store.object_of(notify, Prop::Sound) {
-                let radius = match self.store.int_of(notify, Prop::Radius) {
+            if let Some(sound) = self.store.object_of(notify, classes::AnimNotify_Sound::Sound) {
+                let radius = match self.store.int_of(notify, classes::AnimNotify_Sound::Radius) {
                     0 => AUDIO_DEFAULT_RADIUS,
                     radius => radius as f32,
                 };
-                let volume = (self.store.float_of(notify, Prop::Volume) * self.sound_volume()).clamp(0.0, 1.0);
+                let volume = (self.store.float_of(notify, classes::AnimNotify_Sound::Volume) * self.sound_volume()).clamp(0.0, 1.0);
                 let sound = self.store.object(sound).path.clone();
                 self.subtitle_insert_sound(Some(owner), &sound);
                 self.host.commands.push(HostCommand::Sound(PlayedSound { actor: Some(owner), sound, slot: 0, volume, radius, pitch: 1.0, attenuate: true, no_override: false, allow_pause: true, occlusion: crate::ESoundOcclusion::of(self, Some(owner)), flashbang: None, location: None, max_priority: false, in_scene: self.sound_in_scene(Some(owner)) }));
@@ -59,13 +60,13 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         if self.store.is_a(notify, destroy_effect) {
-            let tag = self.store.name_of(notify, Prop::DestroyTag);
+            let tag = self.store.name_of(notify, classes::AnimNotify_DestroyEffect::DestroyTag);
             if tag == NameId::NONE {
                 return Ok(());
             }
             let owned: Vec<ObjectId> = self
                 .actors()
-                .filter(|&a| !self.store.is_deleted(a) && self.store.object_of(a, Prop::Owner) == Some(owner) && self.store.get(a, Prop::Tag) == Some(Value::Name(tag)))
+                .filter(|&a| !self.store.is_deleted(a) && self.store.object_of(a, classes::Actor::Owner) == Some(owner) && self.store.get(a, classes::Actor::Tag) == Some(Value::Name(tag)))
                 .collect();
             for actor in owned.into_iter().rev() {
                 self.destroy(actor)?;
@@ -73,21 +74,21 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         if self.store.is_a(notify, effect) {
-            let Some(class) = self.store.object_of(notify, Prop::EffectClass) else { return Ok(()) };
+            let Some(class) = self.store.object_of(notify, classes::AnimNotify_Effect::EffectClass) else { return Ok(()) };
             let Some(class) = self.class_of_object(class)? else { return Ok(()) };
-            let (location, rotation) = (self.store.vector(owner, Prop::Location), self.store.rotator_of(owner, Prop::Rotation));
-            let (offset, turn) = (self.store.vector(notify, Prop::OffsetLocation), self.store.rotator_of(notify, Prop::OffsetRotation));
-            let bone = self.store.name_of(notify, Prop::Bone);
-            let attach = bone != NameId::NONE && self.store.flag_of(notify, Prop::Attach);
+            let (location, rotation) = (self.store.vector(owner, classes::Actor::Location), self.store.rotator_of(owner, classes::Actor::Rotation));
+            let (offset, turn) = (self.store.vector(notify, classes::AnimNotify_Effect::OffsetLocation), self.store.rotator_of(notify, classes::AnimNotify_Effect::OffsetRotation));
+            let bone = self.store.name_of(notify, classes::AnimNotify_Effect::Bone);
+            let attach = bone != NameId::NONE && self.store.flag_of(notify, classes::AnimNotify_Effect::Attach);
             let (at, facing) = if attach {
                 (location, rotation)
             } else {
                 ((location + rotation.rotate(offset)), [0, 1, 2].map(|i| rotation[i].wrapping_add(turn[i])).into())
             };
             let Some(effect) = self.spawn(class, Some(owner), [Some(Value::Vector(at)), Some(Value::Rotator(facing))])? else { return Ok(()) };
-            let tag = self.store.name_of(notify, Prop::Tag);
+            let tag = self.store.name_of(notify, classes::AnimNotify_Effect::Tag);
             if tag != NameId::NONE {
-                self.store.set(effect, Prop::Tag, Value::Name(tag));
+                self.store.set(effect, classes::Actor::Tag, Value::Name(tag));
             }
             for property in [Prop::DrawScale, Prop::DrawScale3D] {
                 if let Some(value) = self.store.get(notify, property) {
@@ -96,8 +97,8 @@ impl<L: LoaderRef> Vm<L> {
             }
             if attach {
                 self.call_native("AttachToBone", Some(owner), &mut [Value::Object(Some(effect)), Value::Name(bone)])?;
-                self.store.set(effect, Prop::RelativeLocation, Value::Vector(offset));
-                self.store.set(effect, Prop::RelativeRotation, Value::Rotator(turn));
+                self.store.set(effect, classes::Actor::RelativeLocation, Value::Vector(offset));
+                self.store.set(effect, classes::Actor::RelativeRotation, Value::Rotator(turn));
             }
         }
         Ok(())

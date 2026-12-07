@@ -4,7 +4,8 @@ use p2_assets::Model;
 
 use p2_math::{Rotator, Vector, unrotate_by};
 use crate::collision::Placement;
-use crate::{Error, Kind, LoaderRef, ObjectId, Prop, Value, Vm};
+use crate::{Error, Kind, LoaderRef, ObjectId, Value, Vm};
+use crate::classes;
 
 const DEFAULT_VOLUME_PRIORITY: i32 = -1_000_000;
 
@@ -23,22 +24,22 @@ pub(crate) enum OldZone {
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn default_physics_volume(&mut self) -> Result<Option<ObjectId>, Error> {
         let Some(level) = self.level else { return Ok(None) };
-        if let Some(volume) = self.store.object_of(level, Prop::PhysicsVolume) {
+        if let Some(volume) = self.store.object_of(level, classes::Actor::PhysicsVolume) {
             return Ok(Some(volume));
         }
         let Ok(class) = self.find_class("Engine", "DefaultPhysicsVolume") else { return Ok(None) };
         let Some(volume) = self.spawn_actor(class, None, None, [None, None])? else { return Ok(None) };
-        self.store.set(volume, Prop::Priority, Value::Int(DEFAULT_VOLUME_PRIORITY));
-        self.store.set(level, Prop::PhysicsVolume, Value::Object(Some(volume)));
+        self.store.set(volume, classes::PhysicsVolume::Priority, Value::Int(DEFAULT_VOLUME_PRIORITY));
+        self.store.set(level, classes::Actor::PhysicsVolume, Value::Object(Some(volume)));
         Ok(Some(volume))
     }
 
     pub(crate) fn physics_volume_at(&mut self, point: Vector, touching: Option<ObjectId>) -> Result<Option<ObjectId>, Error> {
         let Some(default) = self.default_physics_volume()? else { return Ok(None) };
-        let default = (default, self.store.int_of(default, Prop::Priority));
-        let candidate = |vm: &Self, v: ObjectId| (!vm.store.is_deleted(v) && vm.store.is_a(v, Kind::PhysicsVolume)).then(|| vm.store.int_of(v, Prop::Priority));
+        let default = (default, self.store.int_of(default, classes::PhysicsVolume::Priority));
+        let candidate = |vm: &Self, v: ObjectId| (!vm.store.is_deleted(v) && vm.store.is_a(v, Kind::PhysicsVolume)).then(|| vm.store.int_of(v, classes::PhysicsVolume::Priority));
         if let Some(actor) = touching {
-            let touched = self.store.object_list(actor, Prop::Touching);
+            let touched = self.store.object_list(actor, classes::Actor::Touching);
             return Ok(Some(highest_priority(self, default, touched, candidate, |vm, v| vm.encompasses(v, point))));
         }
         self.refresh_volume_table();
@@ -110,7 +111,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn check_volume_place(&mut self, volume: ObjectId, frame: u64) -> bool {
-        let Some(brush) = self.store.object_of(volume, Prop::Brush) else { return false };
+        let Some(brush) = self.store.object_of(volume, classes::Actor::Brush) else { return false };
         let placement = self.placement(volume);
         if let Some(place) = self.world.primitives.volumes.get_mut(&volume)
             && place.brush == brush
@@ -135,7 +136,7 @@ impl<L: LoaderRef> Vm<L> {
         let frame = self.world.frame;
         let linked = |vm: &Self, actor: ObjectId| !vm.store.is_deleted(actor) && !vm.store.is_a(actor, Kind::Volume) && !vm.store.is_a(actor, Kind::LevelInfo);
         let inside: Vec<(ObjectId, Vector)> =
-            actors.iter().copied().filter(|&actor| linked(self, actor) && self.store.flag_of(actor, Prop::bCollideActors)).map(|actor| (actor, self.store.vector(actor, Prop::Location))).collect();
+            actors.iter().copied().filter(|&actor| linked(self, actor) && self.store.flag_of(actor, classes::Actor::bCollideActors)).map(|actor| (actor, self.store.vector(actor, classes::Actor::Location))).collect();
         for &volume in actors {
             if self.store.is_deleted(volume) || !self.store.is_a(volume, Kind::Volume) || !self.check_volume_place(volume, frame) {
                 continue;
@@ -162,7 +163,7 @@ impl<L: LoaderRef> Vm<L> {
         let mut first: Option<(ObjectId, f32)> = None;
         for entry in &self.world.primitives.volume_table {
             let volume = entry.volume;
-            if self.store.is_deleted(volume) || !self.store.flag_of(volume, Prop::bWaterVolume) {
+            if self.store.is_deleted(volume) || !self.store.flag_of(volume, classes::PhysicsVolume::bWaterVolume) {
                 continue;
             }
             let Some(time) = self.world.primitives.volumes.get(&volume).and_then(|place| place.line_time(start, end)) else { continue };
@@ -174,7 +175,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn region_of(&self, actor: ObjectId) -> Option<(Option<ObjectId>, i32, u8)> {
-        match self.store.members::<3>(actor, Prop::Region)? {
+        match self.store.members::<3>(actor, classes::Actor::Region)? {
             [Value::Object(zone), Value::Int(leaf), Value::Byte(number)] => Some((zone, leaf, number)),
             _ => None,
         }
@@ -188,8 +189,8 @@ impl<L: LoaderRef> Vm<L> {
         if own_volume {
             self.volume_moved(actor);
         }
-        let touching = (self.store.flag_of(actor, Prop::bCollideActors) && events == ZoneEvents::Sent && zone_from == OldZone::Region).then_some(actor);
-        let location = self.store.vector(actor, Prop::Location);
+        let touching = (self.store.flag_of(actor, classes::Actor::bCollideActors) && events == ZoneEvents::Sent && zone_from == OldZone::Region).then_some(actor);
+        let location = self.store.vector(actor, classes::Actor::Location);
         let (zone, leaf, number) = self.region_at(location);
         let region = self.region_of(actor);
         let old_zone = if zone_from == OldZone::Level { self.level() } else { region.and_then(|(zone, _, _)| zone) };
@@ -201,35 +202,35 @@ impl<L: LoaderRef> Vm<L> {
             self.event(actor, crate::states::Event::ZoneChange, [Value::Object(zone)])?;
         }
         if zone_changed || region != Some((zone, leaf, number)) {
-            self.store.set(actor, Prop::Region, Value::Struct(vec![Value::Object(zone), Value::Int(leaf), Value::Byte(number)]));
+            self.store.set(actor, classes::Actor::Region, Value::Struct(vec![Value::Object(zone), Value::Int(leaf), Value::Byte(number)]));
         }
         if zone_changed && let Some(zone) = zone {
             self.event(zone, crate::states::Event::ActorEntered, [Value::Object(Some(actor))])?;
         }
         if own_volume {
-            self.store.set(actor, Prop::PhysicsVolume, Value::Object(Some(actor)));
+            self.store.set(actor, classes::Actor::PhysicsVolume, Value::Object(Some(actor)));
             return Ok(());
         }
-        let location = self.store.vector(actor, Prop::Location);
+        let location = self.store.vector(actor, classes::Actor::Location);
         let new = self.physics_volume_at(location, touching)?;
-        let old = self.store.object_of(actor, Prop::PhysicsVolume);
+        let old = self.store.object_of(actor, classes::Actor::PhysicsVolume);
         let object = |o: Option<ObjectId>| Value::Object(o);
         if !self.store.is_a(actor, Kind::Pawn) {
             if events == ZoneEvents::Silent {
-                self.store.set(actor, Prop::PhysicsVolume, object(new));
+                self.store.set(actor, classes::Actor::PhysicsVolume, object(new));
             } else if new != old {
                 if let Some(old) = old {
                     self.event(old, crate::states::Event::ActorLeavingVolume, [object(Some(actor))])?;
                     self.event(actor, crate::states::Event::PhysicsVolumeChange, [object(new)])?;
                 }
-                self.store.set(actor, Prop::PhysicsVolume, object(new));
+                self.store.set(actor, classes::Actor::PhysicsVolume, object(new));
                 if let Some(new) = new {
                     self.event(new, crate::states::Event::ActorEnteredVolume, [object(Some(actor))])?;
                 }
             }
             return Ok(());
         }
-        let eyes = [location[0], location[1], location[2] + self.store.float_of(actor, Prop::BaseEyeHeight)];
+        let eyes = [location[0], location[1], location[2] + self.store.float_of(actor, classes::Pawn::BaseEyeHeight)];
         let head = self.physics_volume_at(eyes.into(), touching)?;
         if new != old {
             if events == ZoneEvents::Sent {
@@ -237,18 +238,18 @@ impl<L: LoaderRef> Vm<L> {
                     self.event(old, crate::states::Event::PawnLeavingVolume, [object(Some(actor))])?;
                     self.event(actor, crate::states::Event::PhysicsVolumeChange, [object(new)])?;
                 }
-                if let Some(controller) = self.store.object_of(actor, Prop::Controller) {
+                if let Some(controller) = self.store.object_of(actor, classes::Pawn::Controller) {
                     self.event(controller, crate::states::Event::NotifyPhysicsVolumeChange, [object(new)])?;
                 }
             }
-            self.store.set(actor, Prop::PhysicsVolume, object(new));
+            self.store.set(actor, classes::Actor::PhysicsVolume, object(new));
             if events == ZoneEvents::Sent && let Some(new) = new {
                 self.event(new, crate::states::Event::PawnEnteredVolume, [object(Some(actor))])?;
             }
         }
-        if head != self.store.object_of(actor, Prop::HeadVolume) {
+        if head != self.store.object_of(actor, classes::Pawn::HeadVolume) {
             if events == ZoneEvents::Sent {
-                let handled = match self.store.object_of(actor, Prop::Controller) {
+                let handled = match self.store.object_of(actor, classes::Pawn::Controller) {
                     Some(controller) => self.event_bool(controller, crate::states::Event::NotifyHeadVolumeChange, [object(head)])?,
                     None => false,
                 };
@@ -256,7 +257,7 @@ impl<L: LoaderRef> Vm<L> {
                     self.event(actor, crate::states::Event::HeadVolumeChange, [object(head)])?;
                 }
             }
-            self.store.set(actor, Prop::HeadVolume, object(head));
+            self.store.set(actor, classes::Pawn::HeadVolume, object(head));
         }
         Ok(())
     }

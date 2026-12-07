@@ -1,6 +1,7 @@
 use crate::native_id::Native;
-use crate::{Error, HostCommand, LoaderRef, MusicCommand, ObjectId, PlayedSound, Prop, ProjectorEvent, SilentSong, Value, Vm};
+use crate::{Error, HostCommand, LoaderRef, MusicCommand, ObjectId, PlayedSound, ProjectorEvent, SilentSong, Value, Vm};
 use super::{AUDIO_DEFAULT_RADIUS, bool_arg, float_arg, given, int_arg, object_arg, optional_bool, optional_float, str_arg, text_arg, vec3};
+use crate::classes;
 
 pub(super) fn sound_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
     let value = match native {
@@ -50,13 +51,13 @@ pub(super) fn presentation_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, 
         Native::SetViewTarget => {
             if let Some(this) = this {
                 let target = object_arg(args, 0).or(Some(this));
-                vm.store.set(this, Prop::ViewTarget, Value::Object(target));
+                vm.store.set(this, classes::PlayerController::ViewTarget, Value::Object(target));
             }
             return Ok(None);
         }
         Native::ShowSubtitle => {
             if let Some(this) = this
-                && let Some(index) = crate::util_natives::subtitle_index(vm.store.get(this, "SubTag").as_ref(), str_arg(args, 0))
+                && let Some(index) = crate::util_natives::subtitle_index(vm.store.get(this, classes::SubtitleManager::SubTag).as_ref(), str_arg(args, 0))
                 && let Some(player) = vm.player()
             {
                 vm.event(player, crate::states::Event::CallSubtitle, vec![Value::Object(None), Value::Int(index), Value::Int(-1), Value::Object(None)])?;
@@ -71,12 +72,12 @@ pub(super) fn presentation_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, 
 
 fn play_sound<L: LoaderRef>(vm: &mut Vm<L>, this: Option<ObjectId>, args: &[Value]) {
     let Some(&Value::Object(Some(sound))) = args.first() else { return };
-    let volume = (optional_float(args, 2, actor_float(vm, this, Prop::TransientSoundVolume)) * vm.sound_volume()).clamp(0.0, 1.0);
-    let radius = match optional_float(args, 4, actor_float(vm, this, Prop::TransientSoundRadius)) {
+    let volume = (optional_float(args, 2, actor_float(vm, this, classes::Actor::TransientSoundVolume)) * vm.sound_volume()).clamp(0.0, 1.0);
+    let radius = match optional_float(args, 4, actor_float(vm, this, classes::Actor::TransientSoundRadius)) {
         0.0 => AUDIO_DEFAULT_RADIUS,
         radius => radius,
     };
-    let dilation = vm.level().map_or(1.0, |level| vm.store.float_or(level, Prop::TimeDilation, 1.0));
+    let dilation = vm.level().map_or(1.0, |level| vm.store.float_or(level, classes::LevelInfo::TimeDilation, 1.0));
     let pitch = optional_float(args, 5, 1.0) * dilation;
     let slot = if given(args, 1) { int_arg(args, 1) as u8 } else { 1 };
     let attenuate = optional_bool(args, 6).unwrap_or(true);
@@ -89,7 +90,7 @@ fn client_hear_sound<L: LoaderRef>(vm: &mut Vm<L>, this: Option<ObjectId>, args:
     let Some(this) = this.filter(|&this| vm.player() == Some(this)) else { return };
     let Some(&Value::Object(Some(sound))) = args.get(2) else { return };
     let actor = object_arg(args, 0).filter(|&actor| !vm.store.is_deleted(actor));
-    let viewer = vm.store.object_of(this, Prop::ViewTarget).filter(|&target| !vm.store.is_deleted(target)).unwrap_or(this);
+    let viewer = vm.store.object_of(this, classes::PlayerController::ViewTarget).filter(|&target| !vm.store.is_deleted(target)).unwrap_or(this);
     let unpositioned = !bool_arg(args, 5) && actor.is_some_and(|actor| vm.is_owned_by(actor, viewer));
     let parameters = vec3(args.get(4));
     let (slot, no_override) = sound_id_slot(int_arg(args, 1));
@@ -123,7 +124,7 @@ fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectI
     let attenuate = native == Native::PlayMusicAttenuate;
     let override_volume = float_arg(args, if attenuate { 5 } else { 2 });
     let music_volume = if override_volume > 0.0 { override_volume } else { vm.music_volume() };
-    let volume = if attenuate { optional_float(args, 2, actor_float(vm, this, Prop::TransientSoundVolume)) * music_volume } else { music_volume };
+    let volume = if attenuate { optional_float(args, 2, actor_float(vm, this, classes::Actor::TransientSoundVolume)) * music_volume } else { music_volume };
     let volume = volume.clamp(0.0, 1.0);
     let song = text_arg(args, 0);
     if !attenuate {
@@ -133,7 +134,7 @@ fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectI
         return Value::Int(0);
     }
     vm.host.music_handle += 1;
-    let radius = if attenuate { optional_float(args, 3, actor_float(vm, this, Prop::TransientSoundRadius)) } else { 0.0 };
+    let radius = if attenuate { optional_float(args, 3, actor_float(vm, this, classes::Actor::TransientSoundRadius)) } else { 0.0 };
     let play = MusicCommand::Play {
         handle: vm.host.music_handle,
         song,
@@ -162,7 +163,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 }
 
-fn actor_float<L: LoaderRef>(vm: &Vm<L>, this: Option<ObjectId>, property: Prop) -> f32 {
+fn actor_float<L: LoaderRef>(vm: &Vm<L>, this: Option<ObjectId>, property: crate::native::Field<f32>) -> f32 {
     this.map_or(0.0, |this| vm.store.float_of(this, property))
 }
 

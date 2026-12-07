@@ -5,6 +5,7 @@ use common::{game_dir, ini, loader, object_of, system_ini};
 use p2_math::Rotator;
 use p2_package::Loader;
 use p2_vm::{Encroachment, FunctionProfiling, HostCommand, InteractionOrder, NameId, ObjectId, ParticleCommand, PlayedSound, Value, Vm};
+use p2_vm::classes;
 
 const ANIM_NATIVES: [&str; 17] = [
     "PlayAnim", "PlayAnimAt", "LoopAnim", "TweenAnim", "IsAnimating", "FinishAnim", "HasAnim", "StopAnimating",
@@ -1600,9 +1601,9 @@ fn monday_frame_profile() {
             let mut sink = 0.0f32;
             for &actor in &drawn {
                 sink += <[f32; 3]>::from(vm.store.location(actor)).iter().sum::<f32>() + <[i32; 3]>::from(vm.store.rotation(actor)).iter().sum::<i32>() as f32;
-                let flags = [vm.store.is_deleted(actor), vm.store.get(actor, p2_vm::Prop::bHidden) == Some(Value::Bool(true))];
+                let flags = [vm.store.is_deleted(actor), vm.store.get(actor, classes::Actor::bHidden) == Some(Value::Bool(true))];
                 sink += flags.iter().filter(|&&f| f).count() as f32;
-                let reads = [vm.store.get(actor, p2_vm::Prop::Base), vm.store.get(actor, p2_vm::Prop::AttachmentBone), vm.store.get(actor, p2_vm::Prop::Emitters)];
+                let reads = [vm.store.get(actor, classes::Actor::Base), vm.store.get(actor, classes::Actor::AttachmentBone), vm.store.get(actor, classes::Emitter::Emitters)];
                 sink += reads.iter().filter(|v| v.is_some()).count() as f32;
             }
             std::hint::black_box(sink);

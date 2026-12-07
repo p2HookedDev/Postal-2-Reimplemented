@@ -63,7 +63,7 @@ impl Simulation {
         recent.clear();
         recent.extend(self.recent.iter().flatten().copied().filter(|actor| !followed.contains(actor)));
         for &actor in followed.iter().chain(&recent) {
-            self.pass_actor(actor, &mut frame.actor_changes, &mut frame.kept.spawned);
+            self.pass_actor(actor, &mut frame);
         }
         frame.part("vm read actors", started);
         let started = Instant::now();

@@ -1,4 +1,5 @@
 use super::*;
+use p2_vm::classes;
 
 impl Simulation {
     fn zone_sounds(&mut self, listener: Vector) -> Option<Vec<ZoneSound>> {
@@ -9,7 +10,7 @@ impl Simulation {
         let mut heard: Vec<(ZoneSound, Option<ObjectId>)> = Vec::new();
         for source in sources {
             let Some(p2_vm::Value::Array(entries)) = vm.store.get(source, Prop::ZoneSounds) else { continue };
-            let pitch = match vm.store.get(source, Prop::SoundPitch) {
+            let pitch = match vm.store.get(source, classes::Actor::SoundPitch) {
                 Some(p2_vm::Value::Byte(pitch)) => pitch_factor(f32::from(pitch) / 64.0),
                 _ => 1.0,
             };
@@ -112,7 +113,7 @@ impl Simulation {
 const LONGEST_OWNER_CHAIN: usize = 16;
 
 fn owner_chain_holds(vm: &Vm<Arc<Loader>>, actor: ObjectId, target: ObjectId) -> bool {
-    std::iter::successors(Some(actor), |&held| vm.store.object_of(held, Prop::Owner)).take(LONGEST_OWNER_CHAIN).any(|held| held == target)
+    std::iter::successors(Some(actor), |&held| vm.store.object_of(held, classes::Actor::Owner)).take(LONGEST_OWNER_CHAIN).any(|held| held == target)
 }
 
 /// A song's file, read and probed once a map for zone songs and `PlayMusic` alike.

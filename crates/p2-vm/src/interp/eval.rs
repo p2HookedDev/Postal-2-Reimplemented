@@ -1,12 +1,12 @@
 use p2_package::PackageId;
 use p2_script::Expr;
 use p2_math::{Rotator, Vector};
-use crate::Prop;
 use crate::{ClassId, Error, NameId, ObjectId, LoaderRef, Value, Vm};
 use super::{
     Frame, MAX_SCRIPT_DEPTH, PrimCast, Target, cast, cast_link, cast_of_link, is_place, linked, same_value, set_link,
     unlink,
 };
+use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
     pub(super) fn eval(&mut self, frame: &mut Frame, expr: &Expr, context: Option<ObjectId>) -> Result<Value, Error> {
@@ -132,7 +132,7 @@ impl<L: LoaderRef> Vm<L> {
         Ok(match class {
             Some(class) => {
                 let object = self.new_object(class, name.as_deref());
-                self.store.set(object, Prop::Outer, Value::Object(outer));
+                self.store.set(object, classes::Object::Outer, Value::Object(outer));
                 Value::Object(Some(object))
             }
             None => Value::Object(None),

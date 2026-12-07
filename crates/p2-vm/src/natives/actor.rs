@@ -1,8 +1,9 @@
 use crate::native_id::Native;
 use crate::physics::Bases;
 use crate::senses::SightCheck;
-use crate::{Encroachment, Error, LoaderRef, ObjectId, Prop, Value, Vm};
+use crate::{Encroachment, Error, LoaderRef, ObjectId, Value, Vm};
 use super::{bool_arg, float_arg, int_arg, is_struct_value, name_arg, object_arg, rot3, vec3};
+use crate::classes;
 
 pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
     let value = match native {
@@ -53,16 +54,16 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, thi
                 if !matched || vm.store.is_deleted(attachment) {
                     return Ok(Some(Value::Bool(false)));
                 }
-                vm.store.set(attachment, Prop::AttachmentBone, Value::Name(bone));
+                vm.store.set(attachment, classes::Actor::AttachmentBone, Value::Name(bone));
                 vm.set_base(attachment, Some(this), [0.0, 0.0, 1.0].into())?;
-            } else if vm.store.object_of(attachment, Prop::Base) == Some(this) {
+            } else if vm.store.object_of(attachment, classes::Actor::Base) == Some(this) {
                 vm.set_base(attachment, None, [0.0, 0.0, 1.0].into())?;
             }
             Value::Bool(true)
         }
         Native::OnlyAffectPawns => {
             if let Some(this) = this {
-                vm.store.set(this, Prop::bOnlyAffectPawns, Value::Bool(bool_arg(args, 0)));
+                vm.store.set(this, classes::Actor::bOnlyAffectPawns, Value::Bool(bool_arg(args, 0)));
             }
             return Ok(None);
         }
@@ -70,7 +71,7 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, thi
             if let Some(this) = this
                 && args.len() >= 3
             {
-                let coords = crate::volumes::coords_of(vm.store.get(this, "WarpCoords").as_ref());
+                let coords = crate::volumes::coords_of(vm.store.get(this, classes::WarpZoneInfo::WarpCoords).as_ref());
                 let carry = if native == Native::Warp { crate::volumes::warp } else { crate::volumes::carry };
                 let (location, velocity, rotation) = carry(coords, vec3(args.first()), vec3(args.get(1)), rot3(args.get(2)));
                 args[0] = Value::Vector(location);
@@ -109,7 +110,7 @@ pub(super) fn sense_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: O
         Native::PlayerCanSeeMe => Value::Bool(this.is_some_and(|this| vm.player_can_see_me(this))),
         Native::Encompasses => Value::Bool(match (this, object_arg(args, 0)) {
             (Some(this), Some(other)) => {
-                let location = vm.store.vector(other, Prop::Location);
+                let location = vm.store.vector(other, classes::Actor::Location);
                 vm.encompasses(this, location)
             }
             _ => false,
@@ -157,22 +158,22 @@ pub(super) fn mesh_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Op
 }
 
 fn set_actor_properties<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: ObjectId, args: &[Value]) -> Result<(), Error> {
-    let properties: &[Prop] = match native {
-        Native::SetCollision => &[Prop::bCollideActors, Prop::bBlockActors, Prop::bBlockPlayers],
-        Native::SetCollisionSize => &[Prop::CollisionRadius, Prop::CollisionHeight],
-        Native::SetDrawScale => &[Prop::DrawScale],
-        Native::SetDrawScale3D => &[Prop::DrawScale3D],
-        Native::SetStaticMesh => &[Prop::StaticMesh],
-        Native::SetDrawType => &[Prop::DrawType],
-        Native::SetRotation => &[Prop::Rotation],
-        Native::SetRelativeLocation => &[Prop::RelativeLocation],
-        Native::SetRelativeRotation => &[Prop::RelativeRotation],
-        Native::LinkMesh => &[Prop::Mesh],
+    let properties: &[_] = match native {
+        Native::SetCollision => &[classes::Actor::bCollideActors.erase(), classes::Actor::bBlockActors.erase(), classes::Actor::bBlockPlayers.erase()],
+        Native::SetCollisionSize => &[classes::Actor::CollisionRadius.erase(), classes::Actor::CollisionHeight.erase()],
+        Native::SetDrawScale => &[classes::Actor::DrawScale.erase()],
+        Native::SetDrawScale3D => &[classes::Actor::DrawScale3D.erase()],
+        Native::SetStaticMesh => &[classes::Actor::StaticMesh.erase()],
+        Native::SetDrawType => &[classes::Actor::DrawType.erase()],
+        Native::SetRotation => &[classes::Actor::Rotation.erase()],
+        Native::SetRelativeLocation => &[classes::Actor::RelativeLocation.erase()],
+        Native::SetRelativeRotation => &[classes::Actor::RelativeRotation.erase()],
+        Native::LinkMesh => &[classes::Actor::Mesh.erase()],
         _ => &[],
     };
     // Collision turned off untouches before the flags change, as retail.
-    let collided = (native == Native::SetCollision).then(|| vm.store.flag_of(this, Prop::bCollideActors));
-    let turned_from = (native == Native::SetRotation).then(|| vm.store.rotator_of(this, Prop::Rotation));
+    let collided = (native == Native::SetCollision).then(|| vm.store.flag_of(this, classes::Actor::bCollideActors));
+    let turned_from = (native == Native::SetRotation).then(|| vm.store.rotator_of(this, classes::Actor::Rotation));
     if let Some(was) = collided {
         let now = match args.first() {
             Some(Value::Bool(now)) => *now,
@@ -190,14 +191,14 @@ fn set_actor_properties<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Obje
     }
     let collision = matches!(native, Native::SetCollision | Native::SetCollisionSize);
     let reshaped = matches!(native, Native::SetDrawScale | Native::SetDrawScale3D | Native::SetStaticMesh | Native::SetDrawType | Native::SetRotation | Native::LinkMesh);
-    if collision || (reshaped && !vm.store.flag_of(this, Prop::bStatic)) {
+    if collision || (reshaped && !vm.store.flag_of(this, classes::Actor::bStatic)) {
         vm.relocate(this);
     }
     if let Some(old_rotation) = turned_from {
         vm.turn_attached(this, old_rotation)?;
     }
     if let Some(was) = collided {
-        let now = vm.store.flag_of(this, Prop::bCollideActors);
+        let now = vm.store.flag_of(this, classes::Actor::bCollideActors);
         vm.set_collision_after(this, was, now)?;
     } else if collision {
         vm.update_touching(this)?;
@@ -207,20 +208,20 @@ fn set_actor_properties<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Obje
 
 fn controller_list<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectId>) {
     let Some(this) = this else { return };
-    let Some(level) = vm.store.object_of(this, Prop::Level) else { return };
+    let Some(level) = vm.store.object_of(this, classes::Actor::Level) else { return };
     let mut previous: Option<ObjectId> = None;
-    let mut current = vm.store.object_of(level, Prop::ControllerList);
+    let mut current = vm.store.object_of(level, classes::LevelInfo::ControllerList);
     let mut guard = 0;
     while let Some(controller) = current {
         guard += 1;
         if guard > 100_000 {
             break;
         }
-        let after = vm.store.object_of(controller, Prop::nextController);
+        let after = vm.store.object_of(controller, classes::Controller::nextController);
         if controller == this {
             match previous {
-                Some(previous) => vm.store.set(previous, Prop::nextController, Value::Object(after)),
-                None => vm.store.set(level, Prop::ControllerList, Value::Object(after)),
+                Some(previous) => vm.store.set(previous, classes::Controller::nextController, Value::Object(after)),
+                None => vm.store.set(level, classes::LevelInfo::ControllerList, Value::Object(after)),
             };
             break;
         }
@@ -228,8 +229,8 @@ fn controller_list<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<Ob
         current = after;
     }
     if native == Native::AddController {
-        let first = vm.store.object_of(level, Prop::ControllerList);
-        vm.store.set(this, Prop::nextController, Value::Object(first));
-        vm.store.set(level, Prop::ControllerList, Value::Object(Some(this)));
+        let first = vm.store.object_of(level, classes::LevelInfo::ControllerList);
+        vm.store.set(this, classes::Controller::nextController, Value::Object(first));
+        vm.store.set(level, classes::LevelInfo::ControllerList, Value::Object(Some(this)));
     }
 }

@@ -1,6 +1,7 @@
 use crate::native_id::Native;
-use crate::{Error, HostCommand, LoaderRef, ObjectId, Prop, Value, Vm};
+use crate::{Error, HostCommand, LoaderRef, ObjectId, Value, Vm};
 use super::{bool_arg, int_arg, milliseconds_since_2000, str_arg};
+use crate::classes;
 
 const FIRST_RUN: &str = "FirstRun";
 
@@ -183,7 +184,7 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
                 size if size > 0 => size,
                 _ => default,
             };
-            format!("{}x{}", size(Prop::SizeX, 1024), size(Prop::SizeY, 768))
+            format!("{}x{}", size(classes::Canvas::SizeX, 1024), size(classes::Canvas::SizeY, 768))
         }
         Command::Fullscreen => (if vm.is_fullscreen() { "True" } else { "False" }).to_owned(),
         Command::ColorDepth => "32".to_owned(),
@@ -240,7 +241,7 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
         }
         Command::ShowMouse | Command::HideMouse => {
             if let Some(viewport) = vm.viewport() {
-                vm.store.set(viewport, Prop::bShowWindowsMouse, Value::Bool(parsed == Command::ShowMouse));
+                vm.store.set(viewport, classes::Player::bShowWindowsMouse, Value::Bool(parsed == Command::ShowMouse));
             }
             String::new()
         }

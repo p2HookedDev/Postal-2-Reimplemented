@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::enums::EPhysics;
 use crate::object::{Span, Stamp};
-use crate::native_reads::DRAWN;
-use crate::{Class, ClassId, ClassName, NameId, Object, ObjectId, Prop, PropertyName, Value, actors, lower_lookup, lowercase_index, memory, profiling};
+use crate::native::DRAWN;
+use crate::{Class, ClassId, ClassName, NameId, Object, ObjectId, PropertyName, Value, actors, lower_lookup, lowercase_index, memory, profiling};
+use crate::classes;
 
 #[derive(Default)]
 pub struct ObjectStore {
@@ -49,8 +50,8 @@ impl ObjectStore {
     #[inline]
     fn check_drawn_read(&self, property: impl PropertyName) {
         if cfg!(debug_assertions) && self.drawn_reads.load(Ordering::Relaxed) {
-            let prop = property.prop();
-            assert!(prop.is_some_and(|prop| DRAWN.contains(&prop)), "the host draws from {prop:?}, which is not on the drawn list");
+            let name = property.script_name();
+            assert!(name.is_some_and(|name| DRAWN.iter().any(|drawn| drawn.eq_ignore_ascii_case(name))), "the host draws from {name:?}, which is not on the drawn list");
         }
     }
 
@@ -313,7 +314,7 @@ impl ObjectStore {
     }
 
     pub fn collision_size(&self, object: ObjectId) -> (f32, f32) {
-        (self.float_of(object, Prop::CollisionRadius), self.float_of(object, Prop::CollisionHeight))
+        (self.float_of(object, classes::Actor::CollisionRadius), self.float_of(object, classes::Actor::CollisionHeight))
     }
 
     pub fn flag_of(&self, object: ObjectId, property: impl PropertyName) -> bool {
@@ -387,12 +388,12 @@ impl ObjectStore {
 
     #[inline]
     pub fn location(&self, actor: ObjectId) -> Vector {
-        self.vector(actor, Prop::Location)
+        self.vector(actor, classes::Actor::Location)
     }
 
     #[inline]
     pub fn rotation(&self, actor: ObjectId) -> Rotator {
-        self.rotator_of(actor, Prop::Rotation)
+        self.rotator_of(actor, classes::Actor::Rotation)
     }
 
     pub fn is_a(&self, object: ObjectId, class_name: impl ClassName) -> bool {
@@ -423,12 +424,12 @@ impl ObjectStore {
 
     #[inline]
     pub(crate) fn physics_of(&self, actor: ObjectId) -> Option<EPhysics> {
-        EPhysics::from_byte(self.byte_of(actor, Prop::Physics))
+        EPhysics::from_byte(self.byte_of(actor, classes::Actor::Physics))
     }
 
     #[inline]
     pub fn is_deleted(&self, actor: ObjectId) -> bool {
-        self.flag_of(actor, Prop::bDeleteMe)
+        self.flag_of(actor, classes::Actor::bDeleteMe)
     }
 }
 
@@ -439,7 +440,7 @@ pub(crate) mod tests {
     use p2_package::Loader;
     use p2_test_package::{PackageBuilder, PropertyType};
 
-    use crate::{ObjectId, Prop, Value, Vm};
+    use crate::{ObjectId, Value, Vm, classes};
 
     pub(crate) fn actor_vm(dir: &str) -> (Vm<Arc<Loader>>, ObjectId) {
         let mut package = PackageBuilder::new("Fixture");
@@ -473,20 +474,20 @@ pub(crate) mod tests {
     #[test]
     fn only_a_changed_drawn_property_moves_drawn() {
         let (mut vm, actor) = actor_vm("drawn-stamp-store");
-        for name in [Prop::TimerCounter, Prop::MoveTimer, Prop::OldZ] {
+        for name in [classes::Actor::TimerCounter, classes::Controller::MoveTimer, classes::Pawn::OldZ] {
             assert!(vm.store.set(actor, name, Value::Float(2.0)));
         }
-        vm.store.set_vector(actor, Prop::Acceleration, [1.0, 2.0, 3.0].into());
-        vm.store.set_vector(actor, Prop::Location, [0.0; 3].into());
+        vm.store.set_vector(actor, classes::Actor::Acceleration, [1.0, 2.0, 3.0].into());
+        vm.store.set_vector(actor, classes::Actor::Location, [0.0; 3].into());
         assert_eq!(stamps(&vm, actor), (1, 0));
         vm.store.next_stamp();
-        vm.store.set_vector(actor, Prop::Location, [0.0, 5.0, 0.0].into());
+        vm.store.set_vector(actor, classes::Actor::Location, [0.0, 5.0, 0.0].into());
         assert_eq!(stamps(&vm, actor), (2, 2));
         vm.store.next_stamp();
         assert!(vm.store.set_path(actor, &["Location", "Z"], Value::Float(1.0)));
         assert_eq!(stamps(&vm, actor), (3, 3));
         vm.store.next_stamp();
-        assert!(vm.store.set_undrawn(actor, Prop::Location, Value::Vector([7.0; 3].into())));
+        assert!(vm.store.set_undrawn(actor, classes::Actor::Location, Value::Vector([7.0; 3].into())));
         assert_eq!(stamps(&vm, actor), (4, 3));
     }
 
@@ -495,7 +496,7 @@ pub(crate) mod tests {
     #[should_panic(expected = "not on the drawn list")]
     fn a_host_read_off_the_drawn_list_fails_in_debug_builds() {
         let (vm, actor) = actor_vm("drawn-stamp-guard");
-        vm.store.reading_drawn(|| vm.store.vector(actor, Prop::Location));
-        vm.store.reading_drawn(|| vm.store.float_of(actor, Prop::TimerCounter));
+        vm.store.reading_drawn(|| vm.store.vector(actor, classes::Actor::Location));
+        vm.store.reading_drawn(|| vm.store.float_of(actor, classes::Actor::TimerCounter));
     }
 }

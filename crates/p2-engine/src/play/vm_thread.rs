@@ -24,6 +24,7 @@ pub struct VmFrame {
     pub(super) rolloff: f32,
     pub(super) music: Vec<(MusicCommand, Option<Vector>, Option<Arc<[u8]>>)>,
     pub(super) actor_changes: Vec<(ObjectId, ActorSnapshot)>,
+    pub(super) native_changes: Vec<(ObjectId, p2_vm::native::NativeWords)>,
     pub(super) poses: FxHashMap<ObjectId, Option<ActorPose>>,
     pub(super) ragdolls: FxHashMap<ObjectId, Vec<p2_assets::pose::Frame>>,
     pub(super) pointer: Pointer,
@@ -197,6 +198,7 @@ impl VmFrame {
         self.ambients.clear();
         self.music.clear();
         self.actor_changes.clear();
+        self.native_changes.clear();
         self.poses.clear();
         self.ragdolls.clear();
         self.hud = Arc::default();
@@ -267,6 +269,7 @@ pub(super) struct Simulation {
     pub(super) sequences: FxHashMap<(ObjectId, p2_vm::NameId), Option<usize>>,
     pub(super) emitter_values: crate::emitter_changes::EmitterValues,
     pub(super) sent: FxHashMap<ObjectId, Sent>,
+    pub(super) mirrored: FxHashMap<ObjectId, p2_vm::native::NativeWords>,
     pub(super) mark: u64,
     pub(super) time_dilation: u32,
     pub(super) cull_volume: Option<ObjectId>,

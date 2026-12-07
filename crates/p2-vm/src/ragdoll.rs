@@ -10,7 +10,7 @@ use p2_physics::{BodyId, Hit, JointParams, PartParams, Parts, Throw};
 use p2_math::Vector;
 use crate::enums::EPhysics;
 use crate::bones::PosedMesh;
-use crate::{LoaderRef, NameId, ObjectId, Vm, Prop};
+use crate::{LoaderRef, NameId, ObjectId, Vm};
 
 mod step;
 mod natives;
@@ -18,6 +18,7 @@ mod rig;
 #[cfg(test)]
 mod rig_tests;
 use rig::scale_frames;
+use crate::classes;
 
 const MAX_SPEED: f32 = 20.0 * p2_physics::UNITS_PER_METER;
 const CORPSE_FRICTION: f32 = 0.55;
@@ -112,7 +113,7 @@ pub(crate) enum Corpse {
 impl<L: LoaderRef> Vm<L> {
     pub fn ragdoll_pose(&mut self, actor: ObjectId) -> Option<Vec<Frame>> {
         let world = self.ragdoll_world_frames(actor)?;
-        let mesh = self.store.object_of(actor, Prop::Mesh).and_then(|m| self.posed_mesh(m))?;
+        let mesh = self.store.object_of(actor, classes::Actor::Mesh).and_then(|m| self.posed_mesh(m))?;
         let to_mesh = self.mesh_to_world(actor, &mesh).inverse()?;
         Some(world.iter().map(|frame| to_mesh.then(frame)).collect())
     }

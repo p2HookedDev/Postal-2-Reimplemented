@@ -1,6 +1,7 @@
 use bevy::camera::primitives::MeshAabb;
 use p2_math::Vector;
 use p2_particles::{CollisionHit, CoordinateSystem, DirectionUsage, EmitterKind, MeshParticle, Owner, RangeVector};
+use p2_vm::classes::Fluid;
 use p2_vm::{ESoundOcclusion, FluidType, PlayedSound};
 
 use super::*;
@@ -346,7 +347,7 @@ fn update_particles(t: &mut ParticleParams) {
         let live: usize = p.simulation.emitters().iter().map(|e| e.live_particles()).sum();
         p.peak = p.peak.max(live);
         sync_disabled(p, &actor.emitters_disabled);
-        (p.fluid, p.burning) = (actor.fluid, actor.burning);
+        (p.fluid, p.burning) = (FluidType::from_byte(world.natives.read(p.actor, Fluid::MyType)), world.natives.read(p.actor, Fluid::bOnFire));
         // An emitter without particles counts as drawn, or it would never spawn (retail's rule unverified).
         p.overlay = actor.attachment.as_ref().and_then(|attachment| overlay_slot(world, canvas, attachment.base));
         let turn = emitter_turn(world.place(p.actor), actor, step, shown);

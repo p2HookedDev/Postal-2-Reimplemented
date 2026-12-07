@@ -1,6 +1,7 @@
 use p2_math::Vector;
 use crate::states::Event;
-use crate::{Error, ObjectId, LoaderRef, Prop, Value, Vm};
+use crate::{Error, ObjectId, LoaderRef, Value, Vm};
+use crate::classes;
 
 mod encroach;
 mod level;
@@ -80,17 +81,17 @@ impl DynamicActors {
 impl<L: LoaderRef> Vm<L> {
     pub fn mark_rendered(&mut self, actor: ObjectId) -> Result<(), Error> {
         let Some(level) = self.level else { return Ok(()) };
-        let time = self.store.get(level, Prop::TimeSeconds).unwrap_or(Value::Float(0.0));
-        self.store.set(actor, Prop::LastRenderTime, time);
+        let time = self.store.get(level, classes::LevelInfo::TimeSeconds).unwrap_or(Value::Float(0.0));
+        self.store.set(actor, classes::Actor::LastRenderTime, time);
         Ok(())
     }
 
     pub fn place_attachment(&mut self, actor: ObjectId, location: Vector, axes: [Vector; 3]) {
-        if self.store.is_deleted(actor) || self.store.object_of(actor, Prop::Base).is_none() || !self.on_bone(actor) {
+        if self.store.is_deleted(actor) || self.store.object_of(actor, classes::Actor::Base).is_none() || !self.on_bone(actor) {
             return;
         }
-        self.store.set_undrawn(actor, Prop::Location, Value::Vector(location));
-        self.store.set_undrawn(actor, Prop::Rotation, Value::Rotator(crate::natives::orthogonal_rotation(axes[0], axes[1], axes[2])));
+        self.store.set_undrawn(actor, classes::Actor::Location, Value::Vector(location));
+        self.store.set_undrawn(actor, classes::Actor::Rotation, Value::Rotator(crate::natives::orthogonal_rotation(axes[0], axes[1], axes[2])));
         self.volume_moved(actor);
         self.relocate(actor);
     }

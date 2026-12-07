@@ -5,7 +5,8 @@ use crate::enums::EPhysics;
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::interp::{float, int};
 use crate::physics::Bases;
-use crate::{Encroachment, Error, Kind, LoaderRef, ObjectId, Value, Vm, Prop};
+use crate::{Encroachment, Error, Kind, LoaderRef, ObjectId, Value, Vm};
+use crate::classes;
 
 const MV_GLIDE_BY_TIME: u8 = 1;
 const KEY_COUNT: usize = 8;
@@ -16,28 +17,28 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.physics_of(mover) != Some(EPhysics::MovingBrush) {
             return Ok(());
         }
-        let start = self.store.vector(mover, Prop::Location);
-        let key = self.store.int_of(mover, Prop::KeyNum).clamp(0, KEY_COUNT as i32) as usize;
+        let start = self.store.vector(mover, classes::Actor::Location);
+        let key = self.store.int_of(mover, classes::Mover::KeyNum).clamp(0, KEY_COUNT as i32) as usize;
         let mut left = delta;
-        while left > 0.0 && self.store.flag_of(mover, Prop::bInterpolating) {
-            let alpha = self.store.float_of(mover, Prop::PhysAlpha);
-            let mut new_alpha = self.store.float_of(mover, Prop::PhysRate) * left + alpha;
+        while left > 0.0 && self.store.flag_of(mover, classes::Actor::bInterpolating) {
+            let alpha = self.store.float_of(mover, classes::Mover::PhysAlpha);
+            let mut new_alpha = self.store.float_of(mover, classes::Mover::PhysRate) * left + alpha;
             if new_alpha > 1.0 {
                 left *= (new_alpha - 1.0) / (new_alpha - alpha);
                 new_alpha = 1.0;
             } else {
                 left = 0.0;
             }
-            let eased = if self.store.byte_of(mover, Prop::MoverGlideType) == MV_GLIDE_BY_TIME {
+            let eased = if self.store.byte_of(mover, classes::Mover::MoverGlideType) == MV_GLIDE_BY_TIME {
                 3.0 * new_alpha * new_alpha - 2.0 * new_alpha * new_alpha * new_alpha
             } else {
                 new_alpha
             };
-            let target: Vector = self.key_members(mover, Prop::KeyPos, key).map_or(Vector::ZERO, |members| members.map(|m| float(&m)).into());
-            let (base, old) = (self.store.vector(mover, Prop::BasePos), self.store.vector(mover, Prop::OldPos));
+            let target: Vector = self.key_members(mover, classes::Mover::KeyPos, key).map_or(Vector::ZERO, |members| members.map(|m| float(&m)).into());
+            let (base, old) = (self.store.vector(mover, classes::Mover::BasePos), self.store.vector(mover, classes::Mover::OldPos));
             let location = [0, 1, 2].map(|i| old[i] + (base[i] + target[i] - old[i]) * eased);
-            let target: Rotator = self.key_members(mover, Prop::KeyRot, key).map_or(Rotator::new(0, 0, 0), |members| members.map(|m| int(&m)).into());
-            let (base, old) = (self.store.rotator_of(mover, Prop::BaseRot), self.store.rotator_of(mover, Prop::OldRot));
+            let target: Rotator = self.key_members(mover, classes::Mover::KeyRot, key).map_or(Rotator::new(0, 0, 0), |members| members.map(|m| int(&m)).into());
+            let (base, old) = (self.store.rotator_of(mover, classes::Mover::BaseRot), self.store.rotator_of(mover, classes::Mover::OldRot));
             let rotation = [0, 1, 2].map(|i| {
                 let difference = base[i].wrapping_add(target[i]).wrapping_sub(old[i]);
                 old[i].wrapping_add((difference as f32 * eased) as i32)
@@ -46,7 +47,7 @@ impl<L: LoaderRef> Vm<L> {
                 self.move_encroacher(mover, location.into(), rotation.into())?
             } else {
                 self.place_far_moved(mover, location.into(), Encroachment::Ignored)?;
-                self.store.set(mover, Prop::Rotation, Value::Rotator(rotation.into()));
+                self.store.set(mover, classes::Actor::Rotation, Value::Rotator(rotation.into()));
                 self.update_touching(mover)?;
                 true
             };
@@ -56,20 +57,20 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 continue;
             }
-            self.store.set(mover, Prop::PhysAlpha, Value::Float(new_alpha));
+            self.store.set(mover, classes::Mover::PhysAlpha, Value::Float(new_alpha));
             if new_alpha == 1.0 {
-                self.store.set(mover, Prop::bInterpolating, Value::Bool(false));
+                self.store.set(mover, classes::Actor::bInterpolating, Value::Bool(false));
                 self.event(mover, crate::states::Event::KeyFrameReached, Vec::new())?;
             }
         }
         if delta > 0.0 {
-            let end = self.store.vector(mover, Prop::Location);
-            self.store.set(mover, Prop::Velocity, Value::Vector([0, 1, 2].map(|i| (end[i] - start[i]) / delta).into()));
+            let end = self.store.vector(mover, classes::Actor::Location);
+            self.store.set(mover, classes::Actor::Velocity, Value::Vector([0, 1, 2].map(|i| (end[i] - start[i]) / delta).into()));
         }
         Ok(())
     }
 
-    fn key_members(&self, mover: ObjectId, property: Prop, key: usize) -> Option<[Value; 3]> {
+    fn key_members(&self, mover: ObjectId, property: impl crate::PropertyName, key: usize) -> Option<[Value; 3]> {
         let field = self.store.field(mover, property)?;
         let crate::memory::Shape::Struct(id) = field.shape else { return None };
         if key >= field.dim as usize {
@@ -84,7 +85,7 @@ impl<L: LoaderRef> Vm<L> {
         if self.check_encroachment(mover, location, rotation)? {
             return Ok(false);
         }
-        let (old_location, old_rotation) = (self.store.vector(mover, Prop::Location), self.store.rotator_of(mover, Prop::Rotation));
+        let (old_location, old_rotation) = (self.store.vector(mover, classes::Actor::Location), self.store.rotator_of(mover, classes::Actor::Rotation));
         self.place_mover(mover, location, rotation);
         if !self.carry_attached(mover, old_location, location - old_location, old_rotation, rotation)? {
             return Ok(false);
@@ -96,14 +97,14 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn check_encroachment(&mut self, mover: ObjectId, location: Vector, rotation: Rotator) -> Result<bool, Error> {
-        let (old_location, old_rotation) = (self.store.vector(mover, Prop::Location), self.store.rotator_of(mover, Prop::Rotation));
+        let (old_location, old_rotation) = (self.store.vector(mover, classes::Actor::Location), self.store.rotator_of(mover, classes::Actor::Rotation));
         let overlapped = self.posed(mover, location, rotation, |vm| vm.encroached_blockers(mover));
         for &other in &overlapped {
             if self.store.is_deleted(other) {
                 continue;
             }
             if !self.is_encroacher(other) {
-                let at = self.store.vector(other, Prop::Location);
+                let at = self.store.vector(other, classes::Actor::Location);
                 let mut push = location - old_location;
                 if rotation != old_rotation {
                     let swung = location + turned(old_rotation, rotation, at - old_location);
@@ -151,7 +152,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn primitive_overlaps(&mut self, mover: ObjectId, other: ObjectId) -> bool {
         let (radius, height) = self.store.collision_size(other);
-        let (center, extent) = (self.store.vector(other, Prop::Location), Vector::new(radius, radius, height));
+        let (center, extent) = (self.store.vector(other, classes::Actor::Location), Vector::new(radius, radius, height));
         if self.reach_misses_box(mover, center, extent) {
             return false;
         }
@@ -160,18 +161,18 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn posed<T>(&mut self, mover: ObjectId, location: Vector, rotation: Rotator, f: impl FnOnce(&mut Self) -> T) -> T {
-        let (old_location, old_rotation) = (self.store.vector(mover, Prop::Location), self.store.rotator_of(mover, Prop::Rotation));
-        self.set_vector(mover, Prop::Location, location);
-        self.store.set(mover, Prop::Rotation, Value::Rotator(rotation));
+        let (old_location, old_rotation) = (self.store.vector(mover, classes::Actor::Location), self.store.rotator_of(mover, classes::Actor::Rotation));
+        self.set_vector(mover, classes::Actor::Location, location);
+        self.store.set(mover, classes::Actor::Rotation, Value::Rotator(rotation));
         let result = f(self);
-        self.set_vector(mover, Prop::Location, old_location);
-        self.store.set(mover, Prop::Rotation, Value::Rotator(old_rotation));
+        self.set_vector(mover, classes::Actor::Location, old_location);
+        self.store.set(mover, classes::Actor::Rotation, Value::Rotator(old_rotation));
         result
     }
 
     fn place_mover(&mut self, mover: ObjectId, location: Vector, rotation: Rotator) {
-        self.set_vector(mover, Prop::Location, location);
-        self.store.set(mover, Prop::Rotation, Value::Rotator(rotation));
+        self.set_vector(mover, classes::Actor::Location, location);
+        self.store.set(mover, classes::Actor::Rotation, Value::Rotator(rotation));
         self.relocate(mover);
     }
 
@@ -181,7 +182,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn interpolation_finished(&self, actor: ObjectId) -> bool {
-        !self.store.flag_of(actor, Prop::bInterpolating)
+        !self.store.flag_of(actor, classes::Actor::bInterpolating)
     }
 }
 

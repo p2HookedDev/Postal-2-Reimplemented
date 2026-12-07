@@ -3,6 +3,7 @@ use std::sync::mpsc::TryRecvError;
 use p2_math::{Rotator, Vector};
 use super::*;
 use super::reveal::RevealHold;
+use p2_vm::classes;
 mod channel_glide;
 mod hand_off;
 mod sounds;
@@ -29,8 +30,6 @@ pub enum Seen {
 pub struct ActorSnapshot {
     pub(in crate::play) location: Vector,
     pub(in crate::play) rotation: Rotator,
-    pub scale: Vector,
-    pub pre_pivot: Vector,
     pub velocity: Vector,
     pub time_scale: f32,
     pub gone: bool,
@@ -40,8 +39,6 @@ pub struct ActorSnapshot {
     pub look: u64,
     pub glow: u8,
     pub cull_distance: f32,
-    pub fluid: Option<p2_vm::FluidType>,
-    pub burning: bool,
 }
 
 pub struct ActorPose {
@@ -82,8 +79,6 @@ impl ActorSnapshot {
         Self {
             location: location.into(),
             rotation: [0; 3].into(),
-            scale: [1.0; 3].into(),
-            pre_pivot: [0.0; 3].into(),
             velocity: [0.0; 3].into(),
             time_scale: 1.0,
             gone: false,
@@ -93,8 +88,6 @@ impl ActorSnapshot {
             look: 0,
             glow: 0,
             cull_distance: 0.0,
-            fluid: None,
-            burning: false,
         }
     }
 }
@@ -127,6 +120,7 @@ pub struct PlayWorld {
     pub(super) reveal: Option<RevealHold>,
     pub(super) spare: Option<VmFrame>,
     pub(super) actors: FxHashMap<ObjectId, ActorSnapshot>,
+    pub(crate) natives: p2_vm::native::Mirror,
     pub(super) changed: FxHashSet<ObjectId>,
     pub(crate) shown: Shown,
     pub(super) attached: FxHashSet<ObjectId>,
@@ -193,7 +187,7 @@ impl PlayWorld {
     ) -> Self {
         let (player, player_pawn) = (player.map(|(controller, _)| controller), player.and_then(|(_, pawn)| pawn));
         let seen = vm.object_ids().count();
-        let lights = vm.object_ids().filter(|&actor| vm.store.flag_of(actor, Prop::bDynamicLight)).collect();
+        let lights = vm.object_ids().filter(|&actor| vm.store.flag_of(actor, classes::Actor::bDynamicLight)).collect();
         let fluid_surfaces = vm.actors().filter(|&actor| vm.store.is_a(actor, Kind::FluidSurfaceInfo) && !vm.store.is_deleted(actor)).collect();
         let glows = vm.object_ids().filter(|&actor| glows(&vm, actor)).collect();
         let corona_lights = vm.object_ids().filter(|&actor| crate::actors::is_corona(&vm, actor)).collect();
@@ -201,7 +195,7 @@ impl PlayWorld {
         let switches = vm
             .object_ids()
             .filter(|&object| vm.store.is_a(object, Kind::MaterialSwitch))
-            .map(|object| (object, vm.store.object(object).class.map(|_| vm.store.object_of(object, Prop::Material))))
+            .map(|object| (object, vm.store.object(object).class.map(|_| vm.store.object_of(object, classes::Modifier::Material))))
             .collect();
         let sim = Simulation {
             vm,
@@ -224,6 +218,7 @@ impl PlayWorld {
             sequences: FxHashMap::default(),
             emitter_values: Default::default(),
             sent: FxHashMap::default(),
+            mirrored: FxHashMap::default(),
             mark: 0,
             time_dilation: 0,
             cull_volume: None,
@@ -260,6 +255,7 @@ impl PlayWorld {
             reveal: None,
             spare: None,
             actors: FxHashMap::default(),
+            natives: p2_vm::native::Mirror::default(),
             changed: FxHashSet::default(),
             shown: Shown::default(),
             attached: FxHashSet::default(),
@@ -343,6 +339,10 @@ impl PlayWorld {
             }
             self.actors.insert(actor, now);
         }
+        for (actor, words) in frame.native_changes.drain(..) {
+            self.changed.insert(actor);
+            self.natives.insert(actor, words);
+        }
         self.canvas_models.extend(frame.canvas_models.drain(..));
         self.spare = Some(old);
         self.frame = frame;
@@ -372,6 +372,12 @@ impl PlayWorld {
 
     pub fn actor(&self, actor: ObjectId) -> Option<&ActorSnapshot> {
         self.actors.get(&actor)
+    }
+
+    /// `DrawScale3D` times `DrawScale` as the last frame left them.
+    pub fn scale(&self, actor: ObjectId) -> Vector {
+        let draw_scale = self.natives.read(actor, classes::Actor::DrawScale);
+        self.natives.read(actor, classes::Actor::DrawScale3D).map(|s| s * draw_scale)
     }
 
     pub fn changed(&self, actor: ObjectId) -> bool {

@@ -8,7 +8,8 @@ use p2_math::{Rotator, Vector, quat_to_rotator, radians, rotator_to_quat};
 use crate::enums::{EDrawType, EPhysics};
 use crate::profiling::Work;
 use crate::actors::cylinders_meet;
-use crate::{Error, Kind, LoaderRef, ObjectId, Prop, Value, Vm};
+use crate::{Error, Kind, LoaderRef, ObjectId, Value, Vm};
+use crate::classes;
 
 const MASS: f32 = 0.15;
 const FRICTION: f32 = 0.7;
@@ -69,7 +70,7 @@ impl<L: LoaderRef> Vm<L> {
     pub fn severed_limbs(&self) -> impl Iterator<Item = SeveredLimb> + '_ {
         let limb = self.script.lookups.class_names.limb;
         self.karma.limbs.live.keys().copied().filter(move |&actor| !self.store.is_deleted(actor) && self.store.is_a(actor, limb)).map(move |actor| {
-            SeveredLimb { actor, at: self.store.vector(actor, Prop::Location), velocity: self.store.vector(actor, Prop::Velocity) }
+            SeveredLimb { actor, at: self.store.vector(actor, classes::Actor::Location), velocity: self.store.vector(actor, classes::Actor::Velocity) }
         })
     }
 
@@ -79,7 +80,7 @@ impl<L: LoaderRef> Vm<L> {
         self.karma.limbs.step = delta;
         self.age_young_boltons(delta);
         let gone: Vec<ObjectId> =
-            self.karma.limbs.live.keys().copied().filter(|&a| self.store.is_deleted(a) || self.store.flag_of(a, Prop::bHidden)).collect();
+            self.karma.limbs.live.keys().copied().filter(|&a| self.store.is_deleted(a) || self.store.flag_of(a, classes::Actor::bHidden)).collect();
         for actor in gone {
             self.remove_limb(actor);
         }
@@ -97,11 +98,11 @@ impl<L: LoaderRef> Vm<L> {
         }
         let (limb, bolton_part) = (self.script.lookups.class_names.limb, self.script.lookups.class_names.bolton_part);
         for actor in flying {
-            if self.store.flag_of(actor, Prop::bHidden) || !(self.store.is_a(actor, limb) || self.store.is_a(actor, bolton_part)) {
+            if self.store.flag_of(actor, classes::Actor::bHidden) || !(self.store.is_a(actor, limb) || self.store.is_a(actor, bolton_part)) {
                 continue;
             }
             self.count(Work::LimbFlying);
-            let mesh = (self.draw_type_of(actor) == Some(EDrawType::StaticMesh)).then(|| self.store.object_of(actor, Prop::StaticMesh)).flatten();
+            let mesh = (self.draw_type_of(actor) == Some(EDrawType::StaticMesh)).then(|| self.store.object_of(actor, classes::Actor::StaticMesh)).flatten();
             match (mesh, self.karma.limbs.live.get(&actor).map(|limb| limb.mesh)) {
                 (Some(mesh), Some(had)) if mesh == had => self.limb_motion(actor),
                 (Some(mesh), had) => {
@@ -153,7 +154,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn limb_moved(&mut self, actor: ObjectId, location: Vector, rotation: Rotator, after: Vector, asleep: bool, gravity: Vector) -> Result<(), Error> {
         if let Some(limb) = self.karma.limbs.live.get(&actor) {
-            let (velocity, at) = (self.store.vector(actor, Prop::Velocity), self.store.vector(actor, Prop::Location));
+            let (velocity, at) = (self.store.vector(actor, classes::Actor::Velocity), self.store.vector(actor, classes::Actor::Location));
             if (velocity - limb.wrote).size() > SCRIPT_WROTE || (at - limb.at).size() > STRAY {
                 return Ok(());
             }
@@ -164,12 +165,12 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(());
             }
         }
-        if (location - self.store.vector(actor, Prop::Location)).size() > 0.1 {
+        if (location - self.store.vector(actor, classes::Actor::Location)).size() > 0.1 {
             self.count(Work::LimbMoved);
         }
-        self.store.set(actor, Prop::bCollideWorld, Value::Bool(false));
-        self.set_vector(actor, Prop::Location, location);
-        self.store.set(actor, Prop::Rotation, Value::Rotator(rotation));
+        self.store.set(actor, classes::Actor::bCollideWorld, Value::Bool(false));
+        self.set_vector(actor, classes::Actor::Location, location);
+        self.store.set(actor, classes::Actor::Rotation, Value::Rotator(rotation));
         self.relocate(actor);
         let Some(limb) = self.karma.limbs.live.get_mut(&actor) else { return Ok(()) };
         limb.at = location;
@@ -208,14 +209,14 @@ impl<L: LoaderRef> Vm<L> {
                 before
             };
             self.count(Work::LimbImpact);
-            self.set_vector(actor, Prop::Velocity, incoming);
+            self.set_vector(actor, classes::Actor::Velocity, incoming);
             self.event(actor, crate::states::Event::HitWall, [Value::Vector(normal), Value::Object(None)])?;
             if self.store.is_deleted(actor) {
                 return Ok(());
             }
             if self.store.physics_of(actor) == Some(EPhysics::None) {
                 self.count(Work::LimbSettled);
-                self.store.set(actor, Prop::Rotation, Value::Rotator(rotation));
+                self.store.set(actor, classes::Actor::Rotation, Value::Rotator(rotation));
                 wrote = [0.0; 3].into();
                 self.mark_settled_limb(actor)?;
                 if self.store.is_deleted(actor) {
@@ -223,7 +224,7 @@ impl<L: LoaderRef> Vm<L> {
                 }
             }
         }
-        self.set_vector(actor, Prop::Velocity, wrote);
+        self.set_vector(actor, classes::Actor::Velocity, wrote);
         if let Some(limb) = self.karma.limbs.live.get_mut(&actor) {
             limb.wrote = wrote;
         }
@@ -234,9 +235,9 @@ impl<L: LoaderRef> Vm<L> {
         if !self.store.is_a(actor, self.script.lookups.class_names.limb) {
             return Ok(());
         }
-        let at = self.store.vector(actor, Prop::Location);
+        let at = self.store.vector(actor, classes::Actor::Location);
         let (radius, height) = self.store.collision_size(actor);
-        let owner = self.store.object_of(actor, Prop::Owner);
+        let owner = self.store.object_of(actor, classes::Actor::Owner);
         let nearby = self.colliders_near([at[0], at[1]], [at[0], at[1]], radius);
         let meeting: Vec<ObjectId> = nearby
             .iter()
@@ -247,7 +248,7 @@ impl<L: LoaderRef> Vm<L> {
                     && Some(other) != owner
                     && !self.store.is_deleted(other)
                     && self.store.is_a(other, Kind::Pawn)
-                    && cylinders_meet(at, self.store.vector(other, Prop::Location), radius + r, height + h)
+                    && cylinders_meet(at, self.store.vector(other, classes::Actor::Location), radius + r, height + h)
             })
             .collect();
         self.give_entries(nearby);
@@ -260,7 +261,7 @@ impl<L: LoaderRef> Vm<L> {
         let extra_gore = self.modern_setting(MODERN_GORE);
         for other in new {
             let blocked = self.is_blocked_by(actor, other);
-            if !blocked && !(extra_gore && self.store.int_of(other, Prop::Health) > 0) {
+            if !blocked && !(extra_gore && self.store.int_of(other, classes::Pawn::Health) > 0) {
                 continue;
             }
             if blocked {
@@ -283,7 +284,7 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         let Ok(marker) = self.find_class("Postal2Game", "DeadHeadMarker") else { return Ok(()) };
-        let at = self.store.vector(actor, Prop::Location);
+        let at = self.store.vector(actor, classes::Actor::Location);
         self.spawn_actor(marker, Some(actor), None, [Some(Value::Vector(at)), None]).map(drop)
     }
 
@@ -328,14 +329,14 @@ impl<L: LoaderRef> Vm<L> {
         let Some(limb) = self.karma.limbs.live.get_mut(&actor) else { return };
         let (id, wrote, at) = (limb.id, limb.wrote, limb.at);
         limb.before = wrote;
-        let velocity = self.store.vector(actor, Prop::Velocity);
+        let velocity = self.store.vector(actor, classes::Actor::Velocity);
         if (velocity - wrote).size() > SCRIPT_WROTE {
             self.count(Work::LimbThrown);
             self.take_limb_motion(actor);
         }
-        let location = self.store.vector(actor, Prop::Location);
+        let location = self.store.vector(actor, classes::Actor::Location);
         if (location - at).size() > STRAY {
-            let quat = rotator_to_quat(self.store.rotator_of(actor, Prop::Rotation));
+            let quat = rotator_to_quat(self.store.rotator_of(actor, classes::Actor::Rotation));
             if let Some(world) = &mut self.karma.world {
                 world.set_pose(id, location, quat);
             }
@@ -346,9 +347,9 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn take_limb_motion(&mut self, actor: ObjectId) {
-        let velocity = self.store.vector(actor, Prop::Velocity);
-        let Rotator { pitch, yaw, roll } = self.store.rotator_of(actor, Prop::RotationRate);
-        self.store.set(actor, Prop::RotationRate, Value::Rotator([0; 3].into()));
+        let velocity = self.store.vector(actor, classes::Actor::Velocity);
+        let Rotator { pitch, yaw, roll } = self.store.rotator_of(actor, classes::Actor::RotationRate);
+        self.store.set(actor, classes::Actor::RotationRate, Value::Rotator([0; 3].into()));
         let spin = [roll, pitch, yaw].map(radians);
         let Some(limb) = self.karma.limbs.live.get_mut(&actor) else { return };
         (limb.wrote, limb.before) = (velocity, velocity);

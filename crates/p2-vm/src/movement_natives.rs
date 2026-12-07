@@ -1,7 +1,8 @@
 use p2_math::{Rotator, Vector};
 use crate::ai_move::LatentMove;
 use crate::world::trace;
-use crate::{LoaderRef, ObjectId, Prop, Value, Vm};
+use crate::{LoaderRef, ObjectId, Value, Vm};
+use crate::classes;
 
 const STAIR_MAX_FRAME: f64 = 0.33;
 const STAIR_PITCH_UP: i32 = 3600;
@@ -60,26 +61,26 @@ pub(crate) fn suggest_jump_velocity(to: Vector, mut xy_speed: f32, base_z: f32, 
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn find_stair_rotation(&mut self, controller: ObjectId, pawn: Option<ObjectId>, delta: f32) -> i32 {
-        let mut rotation = self.store.rotator_of(controller, Prop::Rotation);
+        let mut rotation = self.store.rotator_of(controller, classes::Actor::Rotation);
         let Some(pawn) = pawn.filter(|_| f64::from(delta) <= STAIR_MAX_FRAME) else { return rotation.pitch };
         rotation.pitch = signed_pitch(rotation.pitch);
-        self.store.set(controller, Prop::Rotation, Value::Rotator(rotation));
+        self.store.set(controller, classes::Actor::Rotation, Value::Rotator(rotation));
         let stair = self.stair_pitch(controller, pawn, rotation);
-        let now = self.level.map_or(0.0, |level| self.store.float_of(level, Prop::TimeSeconds));
-        let since = now - self.store.float_of(controller, Prop::GroundPitchTime);
+        let now = self.level.map_or(0.0, |level| self.store.float_of(level, classes::LevelInfo::TimeSeconds));
+        let since = now - self.store.float_of(controller, classes::Controller::GroundPitchTime);
         let (pitch, restart) = stair_step(rotation.pitch, stair, delta, since);
         if restart {
-            self.store.set(controller, Prop::GroundPitchTime, Value::Float(now));
+            self.store.set(controller, classes::Controller::GroundPitchTime, Value::Float(now));
         }
         pitch
     }
 
     fn stair_pitch(&mut self, controller: ObjectId, pawn: ObjectId, rotation: Rotator) -> i32 {
-        let location = self.store.vector(pawn, Prop::Location);
-        let eye_height = self.store.float_of(pawn, Prop::BaseEyeHeight);
+        let location = self.store.vector(pawn, classes::Actor::Location);
+        let eye_height = self.store.float_of(pawn, classes::Pawn::BaseEyeHeight);
         let eyes = location + Vector::new(0.0, 0.0, eye_height);
-        let height = self.store.float_of(pawn, Prop::CollisionHeight) + eye_height;
-        let radius = self.store.float_of(pawn, Prop::CollisionRadius);
+        let height = self.store.float_of(pawn, classes::Actor::CollisionHeight) + eye_height;
+        let radius = self.store.float_of(pawn, classes::Actor::CollisionRadius);
         let extent = Vector::new(radius, radius, 1.0);
         let direction = Rotator::new(0, rotation.yaw, rotation.roll).vector();
         let source = Some(controller);
@@ -117,10 +118,10 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn end_climb_ladder(&mut self, controller: ObjectId, pawn: Option<ObjectId>) {
         let moving = self.script.states.of(controller).and_then(|s| s.latent_move) == Some(LatentMove::MoveToward);
-        let target = self.store.object_of(controller, Prop::MoveTarget).filter(|&target| self.store.is_a(target, "Ladder"));
+        let target = self.store.object_of(controller, classes::Controller::MoveTarget).filter(|&target| self.store.is_a(target, "Ladder"));
         let (true, Some(pawn), Some(target)) = (moving, pawn, target) else { return };
         if self.may_overlap(pawn, target) && self.shapes_overlap(pawn, target) {
-            self.store.set(pawn, Prop::Anchor, Value::Object(Some(target)));
+            self.store.set(pawn, classes::Pawn::Anchor, Value::Object(Some(target)));
         }
         if let Some(entry) = self.script.states.of_mut(controller) {
             entry.latent_move = None;
@@ -131,7 +132,7 @@ impl<L: LoaderRef> Vm<L> {
         let Some(entry) = self.script.states.of_mut(controller) else { return };
         if entry.sleep > 0.0 {
             entry.sleep = 0.0;
-            self.store.set(controller, Prop::LatentFloat, Value::Float(-1.0));
+            self.store.set(controller, classes::Actor::LatentFloat, Value::Float(-1.0));
         }
     }
 }

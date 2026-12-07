@@ -1,7 +1,8 @@
 use crate::enums::{EDrawType, EProbe};
-use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm, Prop, Kind};
+use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm, Kind};
 use super::{AnimChannel, DEFAULT_SEQUENCE_RATE, MIN_SPEED_RATE, Playback, START_LOOP, START_ONCE, channel_animating};
 use crate::anim::MAX_PASSES;
+use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn update_animation(&mut self, actor: ObjectId, delta: f32) -> Result<(), Error> {
@@ -20,7 +21,7 @@ impl<L: LoaderRef> Vm<L> {
                 if remaining <= 0.0 || self.store.is_deleted(actor) || !self.is_animating(actor, index as i32) {
                     break;
                 }
-                let velocity = self.store.vector(actor, Prop::Velocity);
+                let velocity = self.store.vector(actor, classes::Actor::Velocity);
                 let Some(state) = self.channel_mut(actor, index as i32) else { break };
                 let old = state.frame;
                 let notify_disabled = state.notify_disabled;
@@ -90,7 +91,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(super) fn finish_anim(&mut self, this: ObjectId, channel: i32) {
         let target = if self.store.is_a(this, Kind::Controller) {
-            let Some(pawn) = self.store.object_of(this, Prop::Pawn) else { return };
+            let Some(pawn) = self.store.object_of(this, classes::Controller::Pawn) else { return };
             pawn
         } else {
             this
@@ -110,12 +111,12 @@ impl<L: LoaderRef> Vm<L> {
             return false;
         }
         let Some((animation, (frames, own_rate, has_notifies))) = self.find_sequence_with(actor, sequence, |s| (s.frames, s.rate, s.has_notifies)) else {
-            let mesh = self.store.object_of(actor, Prop::Mesh).map_or_else(String::new, |mesh| self.store.object(mesh).path.clone());
+            let mesh = self.store.object_of(actor, classes::Actor::Mesh).map_or_else(String::new, |mesh| self.store.object(mesh).path.clone());
             self.diagnostics.log.push(format!("PlayAnim: Sequence '{}' not found for mesh '{mesh}'", self.store.name(sequence)));
             return false;
         };
         let animating = self.is_animating(actor, channel);
-        let velocity = self.store.vector(actor, Prop::Velocity);
+        let velocity = self.store.vector(actor, classes::Actor::Velocity);
         let keeps_looping = looping && animating && self.channel(actor, channel).is_some_and(|state| state.looping && state.sequence == sequence);
         let from = if !keeps_looping && (tween > 0.0 || tween == -1.0 || frames <= 1.0) { self.kept_pose(actor) } else { None };
         let Some(state) = self.valid_channel(actor, channel) else { return false };
@@ -180,9 +181,9 @@ impl<L: LoaderRef> Vm<L> {
         let mut target = actor;
         if self.store.is_a(actor, Kind::Pawn) {
             if channel == 0 {
-                self.store.set(actor, Prop::AnimAction, Value::Name(NameId::NONE));
+                self.store.set(actor, classes::Pawn::AnimAction, Value::Name(NameId::NONE));
             }
-            if let Some(controller) = self.store.object_of(actor, Prop::Controller)
+            if let Some(controller) = self.store.object_of(actor, classes::Pawn::Controller)
                 && self.is_probing(controller, EProbe::AnimEnd as u32)?
             {
                 target = controller;

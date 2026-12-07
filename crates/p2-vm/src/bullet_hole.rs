@@ -3,7 +3,8 @@
 use p2_script::Expr;
 
 use crate::interp::Function;
-use crate::{ClassId, Error, LoaderRef, Prop, Value, Vm};
+use crate::{ClassId, Error, LoaderRef, Value, Vm};
+use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn bullet_hole(&mut self, function: &Function, [weapon, other, location, normal]: [Value; 4]) -> Result<(), Error> {
@@ -13,7 +14,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let Some(splat) = self.hole_splat(function)? else { return Ok(()) };
         let owner = match weapon {
-            Value::Object(Some(weapon)) => self.store.object_of(weapon, Prop::Owner),
+            Value::Object(Some(weapon)) => self.store.object_of(weapon, classes::Actor::Owner),
             _ => None,
         };
         let mut rotation = (-normal).rotation();

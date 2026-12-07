@@ -6,7 +6,7 @@ use p2_script::{ScriptObject, Source, StructLayout, Type, read_export, read_prop
 use crate::config::ConfigSection;
 use crate::{
     Class, ClassId, Error, LoaderRef, MAX_CLASS_DEPTH, Object, ObjectId, Value, Vm, editor_only, lower_lookup,
-    lowercase_index, memory, props, set_element, zero_slot,
+    lowercase_index, memory, native, props, set_element, zero_slot,
 };
 
 pub(crate) const CLASS: &str = p2_package::NAME_CLASS;
@@ -73,6 +73,9 @@ impl<L: LoaderRef> Vm<L> {
         let slot_of = |p: &str| index.get(p).copied().or_else(|| lower_lookup(&lower, p));
         let fields = &self.store.memory.get(mem_layout).fields;
         let resolved = props::Resolved::new(slot_of, fields, self.store.name(name), super_class.map_or(0, |s| self.store.class(s).resolved.kinds()));
+        let identity = (loaded.name.as_str(), self.store.name(name), entry.object_flags);
+        let words = self.store.memory.get(mem_layout).words;
+        let (natives, native_words) = native::link(&self.store, identity, super_class, (&layout, fields, words), self.options.native_layout)?;
         let lower_index = std::sync::OnceLock::from(lower);
         let mem = mem_layout;
         let last_named = |name: &str| layout.properties.iter().rposition(|p| p.name.eq_ignore_ascii_case(name));
@@ -88,6 +91,8 @@ impl<L: LoaderRef> Vm<L> {
             index,
             lower_index,
             resolved,
+            natives,
+            native_words,
             class_object: Some(class_object),
             name_slot,
             class_slot,

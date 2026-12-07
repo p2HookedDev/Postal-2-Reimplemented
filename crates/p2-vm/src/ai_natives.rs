@@ -4,7 +4,8 @@ use crate::native_id::Native;
 use crate::natives::{float_arg, object_arg, vec3};
 use crate::physics::{Bases, MoveHit};
 use crate::senses::SightCheck;
-use crate::{Error, Kind, LoaderRef, ObjectId, Prop, Value, Vm};
+use crate::{Error, Kind, LoaderRef, ObjectId, Value, Vm};
+use crate::classes;
 
 const VISIBILITY_SCALE: f32 = 1.0 / 128.0;
 const WALL_STEP_FACTOR: f32 = 1.5;
@@ -50,15 +51,15 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn see_pawn(&mut self, controller: ObjectId, other: ObjectId, check: SightCheck) -> bool {
-        let Some(pawn) = self.store.object_of(controller, Prop::Pawn) else { return false };
-        if self.store.object_of(controller, Prop::Enemy) == Some(other) {
+        let Some(pawn) = self.store.object_of(controller, classes::Controller::Pawn) else { return false };
+        if self.store.object_of(controller, classes::Controller::Enemy) == Some(other) {
             return self.line_of_sight_to(controller, other, SightCheck::Full);
         }
-        let flag = self.store.flag_of(controller, Prop::bLOSflag);
-        self.store.set(controller, Prop::bLOSflag, Value::Bool(!flag));
-        let offset = self.store.vector(other, Prop::Location) - self.store.vector(pawn, Prop::Location);
+        let flag = self.store.flag_of(controller, classes::Controller::bLOSflag);
+        self.store.set(controller, classes::Controller::bLOSflag, Value::Bool(!flag));
+        let offset = self.store.vector(other, classes::Actor::Location) - self.store.vector(pawn, classes::Actor::Location);
         let distance_squared = offset.dot(offset);
-        let reach = (self.store.byte_of(other, Prop::Visibility) as f32 * VISIBILITY_SCALE).min(1.0) * self.store.float_of(pawn, Prop::SightRadius);
+        let reach = (self.store.byte_of(other, classes::Pawn::Visibility) as f32 * VISIBILITY_SCALE).min(1.0) * self.store.float_of(pawn, classes::Pawn::SightRadius);
         let reach_squared = reach * reach;
         if distance_squared > reach_squared {
             return false;
@@ -71,14 +72,14 @@ impl<L: LoaderRef> Vm<L> {
                 return false;
             }
         }
-        let facing = offset.safe_normal().dot(self.store.rotator_of(controller, Prop::Rotation).vector());
-        self.store.set(controller, Prop::Stimulus, Value::Float(facing));
-        if facing < self.store.float_of(pawn, Prop::PeripheralVision) {
+        let facing = offset.safe_normal().dot(self.store.rotator_of(controller, classes::Actor::Rotation).vector());
+        self.store.set(controller, classes::Controller::Stimulus, Value::Float(facing));
+        if facing < self.store.float_of(pawn, classes::Pawn::PeripheralVision) {
             return false;
         }
         if check == SightCheck::Periodic && self.rng.frand() * distance_squared > reach_squared * 0.01 {
             let flat = Vector::new(offset.x, offset.y, offset.z * 2.0);
-            if flat.safe_normal().dot(self.store.rotator_of(controller, Prop::Rotation).vector()) < self.store.float_of(pawn, Prop::PeripheralVision) {
+            if flat.safe_normal().dot(self.store.rotator_of(controller, classes::Actor::Rotation).vector()) < self.store.float_of(pawn, classes::Pawn::PeripheralVision) {
                 return false;
             }
             let rise = offset[2].abs();
@@ -86,16 +87,16 @@ impl<L: LoaderRef> Vm<L> {
                 return false;
             }
         }
-        self.store.set(controller, Prop::Stimulus, Value::Float(1.0));
+        self.store.set(controller, classes::Controller::Stimulus, Value::Float(1.0));
         self.line_of_sight_to(controller, other, check)
     }
 
     fn pick_any_target(&mut self, controller: ObjectId, args: &mut [Value]) -> Option<ObjectId> {
         let (fire_dir, start) = (vec3(args.get(2)), vec3(args.get(3)));
         let (mut best_aim, mut best_distance, mut best) = (float_arg(args, 0), 0.0, None);
-        let targets: Vec<ObjectId> = self.actors().filter(|&actor| !self.store.is_deleted(actor) && self.store.flag_of(actor, Prop::bProjTarget) && !self.store.is_a(actor, Kind::Pawn)).collect();
+        let targets: Vec<ObjectId> = self.actors().filter(|&actor| !self.store.is_deleted(actor) && self.store.flag_of(actor, classes::Actor::bProjTarget) && !self.store.is_a(actor, Kind::Pawn)).collect();
         for target in targets {
-            let offset = self.store.vector(target, Prop::Location) - start;
+            let offset = self.store.vector(target, classes::Actor::Location) - start;
             let along = fire_dir.dot(offset);
             let distance_squared = offset.dot(offset);
             if along <= 0.0 || distance_squared >= PICK_TARGET_REACH_SQUARED {
@@ -117,33 +118,33 @@ impl<L: LoaderRef> Vm<L> {
 
     fn assisted_aim_target(&self, weapon: ObjectId, start: Vector) -> Option<ObjectId> {
         let level = self.level?;
-        let auto_aim = self.store.object_of(level, Prop::Game).map_or(1.0, |game| self.store.float_of(game, Prop::AutoAim));
+        let auto_aim = self.store.object_of(level, classes::LevelInfo::Game).map_or(1.0, |game| self.store.float_of(game, classes::GameInfo::AutoAim));
         let assist = 1.0 - auto_aim;
         let (yaw_limit, pitch_limit) = (assist / AIM_YAW_DIVISOR, assist / AIM_PITCH_DIVISOR);
-        let instigator = self.store.object_of(weapon, Prop::Instigator)?;
-        let view = match self.store.object_of(instigator, Prop::Controller) {
-            Some(controller) => self.store.rotator_of(controller, Prop::Rotation),
-            None => self.store.rotator_of(instigator, Prop::Rotation),
+        let instigator = self.store.object_of(weapon, classes::Actor::Instigator)?;
+        let view = match self.store.object_of(instigator, classes::Pawn::Controller) {
+            Some(controller) => self.store.rotator_of(controller, classes::Actor::Rotation),
+            None => self.store.rotator_of(instigator, classes::Actor::Rotation),
         };
-        let now = self.store.float_of(level, Prop::TimeSeconds);
+        let now = self.store.float_of(level, classes::LevelInfo::TimeSeconds);
         self.object_ids().filter(|&o| self.store.is_a(o, Kind::Pawn)).find(|&pawn| {
-            if now - self.store.float_of(pawn, Prop::LastRenderTime) >= AIM_RENDERED_SECONDS || !matches!(self.store.get(pawn, Prop::Health), Some(Value::Int(health)) if health > 0) {
+            if now - self.store.float_of(pawn, classes::Actor::LastRenderTime) >= AIM_RENDERED_SECONDS || !matches!(self.store.get(pawn, classes::Pawn::Health), Some(Value::Int(health)) if health > 0) {
                 return false;
             }
-            let location = self.store.vector(pawn, Prop::Location);
+            let location = self.store.vector(pawn, classes::Actor::Location);
             let to = (location - start).safe_normal();
             let target = to.rotation();
             let yaw_off = to.dot(Rotator::new(target.pitch, view.yaw, 0).vector()).clamp(-1.0, 1.0).acos();
             let pitch_off = to.dot(Rotator::new(view.pitch, target.yaw, 0).vector()).clamp(-1.0, 1.0).acos();
-            yaw_off < self.store.float_of(pawn, Prop::CollisionRadius) * yaw_limit
-                && pitch_off < self.store.float_of(pawn, Prop::CollisionHeight) * pitch_limit
+            yaw_off < self.store.float_of(pawn, classes::Actor::CollisionRadius) * yaw_limit
+                && pitch_off < self.store.float_of(pawn, classes::Actor::CollisionHeight) * pitch_limit
                 && self.trace_world(start, location, Vector::ZERO).is_none()
         })
     }
 
     pub(crate) fn pick_wall_adjust(&mut self, controller: ObjectId, hit_normal: Vector) -> Result<bool, Error> {
         const JUMP_HEIGHT: f32 = 96.0;
-        let Some(pawn) = self.store.object_of(controller, Prop::Pawn) else { return Ok(false) };
+        let Some(pawn) = self.store.object_of(controller, classes::Controller::Pawn) else { return Ok(false) };
         let physics = self.store.physics_of(pawn);
         match physics {
             Some(EPhysics::Falling) => return Ok(false),
@@ -154,10 +155,10 @@ impl<L: LoaderRef> Vm<L> {
             }
             _ => {}
         }
-        let location = self.store.vector(pawn, Prop::Location);
+        let location = self.store.vector(pawn, classes::Actor::Location);
         let (radius, height) = self.store.collision_size(pawn);
-        let view = location + Vector::new(0.0, 0.0, self.store.float_of(pawn, Prop::BaseEyeHeight));
-        let destination = self.store.vector(controller, Prop::Destination);
+        let view = location + Vector::new(0.0, 0.0, self.store.float_of(pawn, classes::Pawn::BaseEyeHeight));
+        let destination = self.store.vector(controller, classes::Controller::Destination);
         let to = destination - location;
         let flat = Vector::new(to.x, to.y, 0.0);
         if to[2] < height && flat.dot(flat) - radius * radius < 0.0 {
@@ -168,7 +169,7 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(false);
         }
         let ahead = flat * (1.0 / distance);
-        let goal = self.store.object_of(controller, Prop::MoveTarget).and_then(|t| self.level_geometry(t));
+        let goal = self.store.object_of(controller, classes::Controller::MoveTarget).and_then(|t| self.level_geometry(t));
         let blocker = |vm: &Self, from: Vector| vm.trace_world_actor(from, destination, Vector::ZERO).and_then(|(actor, ..)| actor.or(vm.level));
         let mut step = radius * WALL_STEP_FACTOR + WALL_STEP_BASE;
         if blocker(self, view) != goal {
@@ -186,16 +187,16 @@ impl<L: LoaderRef> Vm<L> {
         }
         let out = ahead * WALL_OUT;
         let extent = Vector::new(radius, radius, height);
-        if physics == Some(EPhysics::Walking) && self.store.flag_of(pawn, Prop::bCanJump) {
+        if physics == Some(EPhysics::Walking) && self.store.flag_of(pawn, classes::Pawn::bCanJump) {
             let rise = self.trace_world(location, location + Vector::new(0.0, 0.0, JUMP_HEIGHT), extent).map_or(1.0, |hit| hit.time);
             let top = location + Vector::new(0.0, 0.0, JUMP_HEIGHT * rise);
             if rise > 0.5 && self.trace_world(top, top + out, extent).is_none() {
                 let away = Vector::new(-hit_normal.x, -hit_normal.y, 0.0);
-                let mut velocity = away * self.store.float_of(pawn, Prop::GroundSpeed);
-                velocity[2] = self.store.float_of(pawn, Prop::JumpZ);
-                self.set_vector(pawn, Prop::Velocity, velocity);
-                self.set_vector(pawn, Prop::Acceleration, away * self.store.float_of(pawn, Prop::AccelRate));
-                self.store.set(pawn, Prop::bNoJumpAdjust, Value::Bool(true));
+                let mut velocity = away * self.store.float_of(pawn, classes::Pawn::GroundSpeed);
+                velocity[2] = self.store.float_of(pawn, classes::Pawn::JumpZ);
+                self.set_vector(pawn, classes::Actor::Velocity, velocity);
+                self.set_vector(pawn, classes::Actor::Acceleration, away * self.store.float_of(pawn, classes::Pawn::AccelRate));
+                self.store.set(pawn, classes::Pawn::bNoJumpAdjust, Value::Bool(true));
                 self.set_physics(pawn, EPhysics::Falling, None)?;
                 return Ok(true);
             }
@@ -218,14 +219,14 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn pick_3d_wall_adjust(&self, controller: ObjectId, pawn: ObjectId) -> Option<Vector> {
-        let location = self.store.vector(pawn, Prop::Location);
+        let location = self.store.vector(pawn, classes::Actor::Location);
         let (radius, height) = self.store.collision_size(pawn);
-        let view = location + Vector::new(0.0, 0.0, self.store.float_of(pawn, Prop::BaseEyeHeight));
-        let destination = self.store.vector(controller, Prop::Destination);
+        let view = location + Vector::new(0.0, 0.0, self.store.float_of(pawn, classes::Pawn::BaseEyeHeight));
+        let destination = self.store.vector(controller, classes::Controller::Destination);
         let to = destination - location;
         let flat = Vector::new(to.x, to.y, 0.0);
         let extent = Vector::new(radius, radius, height);
-        let goal = self.store.object_of(controller, Prop::MoveTarget).and_then(|t| self.level_geometry(t));
+        let goal = self.store.object_of(controller, classes::Controller::MoveTarget).and_then(|t| self.level_geometry(t));
         let blocker = |from: Vector| self.trace_world_actor(from, destination, Vector::ZERO).and_then(|(actor, ..)| actor.or(self.level));
         let clear = |step: Vector, probe: Vector| {
             self.trace_world(location, location + step, extent).is_none() && self.trace_world(location + step, location + step + probe, extent).is_none()
@@ -286,27 +287,27 @@ impl<L: LoaderRef> Vm<L> {
 
     fn set_adjust_location(&mut self, controller: ObjectId, location: Vector) {
         if self.store.is_a(controller, Kind::AIController) {
-            self.set_vector(controller, Prop::AdjustLoc, location);
-            self.store.set(controller, Prop::bAdjusting, Value::Bool(true));
+            self.set_vector(controller, classes::Controller::AdjustLoc, location);
+            self.store.set(controller, classes::Controller::bAdjusting, Value::Bool(true));
         }
     }
 
     fn find_path_toward_nearest(&mut self, controller: ObjectId, class: Option<crate::ClassId>) -> Result<Option<ObjectId>, Error> {
-        let (Some(class), Some(_)) = (class, self.store.object_of(controller, Prop::Pawn)) else {
+        let (Some(class), Some(_)) = (class, self.store.object_of(controller, classes::Controller::Pawn)) else {
             self.diagnostics.log.push(format!("Warning: No goal for FindPathTowardNearest by {}", self.store.object(controller).path));
             return Ok(None);
         };
         self.clear_paths();
         let mut goal = None;
-        let mut next = self.level.and_then(|level| self.store.object_of(level, Prop::NavigationPointList));
+        let mut next = self.level.and_then(|level| self.store.object_of(level, classes::LevelInfo::NavigationPointList));
         let mut seen = 0;
         while let Some(node) = next {
             if self.store.object(node).class == Some(class) {
-                self.store.set(node, Prop::bEndPoint, Value::Bool(true));
+                self.store.set(node, classes::NavigationPoint::bEndPoint, Value::Bool(true));
                 goal = Some(node);
             }
             seen += 1;
-            next = self.store.object_of(node, Prop::nextNavigationPoint).filter(|_| seen < MAX_NAVIGATION_POINTS);
+            next = self.store.object_of(node, classes::NavigationPoint::nextNavigationPoint).filter(|_| seen < MAX_NAVIGATION_POINTS);
         }
         let Some(goal) = goal else { return Ok(None) };
         self.find_path(controller, Some(goal), Vector::ZERO, crate::nav::PathReset::Keep)

@@ -9,7 +9,8 @@ use p2_script::{ScriptObject, read_export};
 use p2_math::{Rotator, Vector};
 
 use crate::object_table::ObjectTable;
-use crate::{Error, LoaderRef, NameId, ObjectId, Vm, Prop};
+use crate::{Error, LoaderRef, NameId, ObjectId, Vm};
+use crate::classes;
 
 mod natives;
 mod playback;
@@ -198,10 +199,10 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn set_twist_look(&mut self, pawn: ObjectId, look: i32) {
-        if !self.store.flag_of(pawn, Prop::bDoTorsoTwist) {
+        if !self.store.flag_of(pawn, classes::Pawn::bDoTorsoTwist) {
             return;
         }
-        let bones = [Prop::HeadBone, Prop::SpineBone1, Prop::SpineBone2].map(|p| self.store.name_of(pawn, p));
+        let bones = [classes::Pawn::HeadBone, classes::Pawn::SpineBone1, classes::Pawn::SpineBone2].map(|p| self.store.name_of(pawn, p));
         for (bone, share) in bones.into_iter().zip([-0.45, -0.35, -0.2]) {
             self.set_bone_rotation(pawn, bone, [0, (f64::from(look) * share) as i32, 0].into(), 0, 1.0);
         }

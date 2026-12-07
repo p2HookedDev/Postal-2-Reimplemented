@@ -1,40 +1,41 @@
 use p2_math::{Rotator, Vector};
 use crate::enums::EPhysics;
 use crate::volumes::{OldZone, ZoneEvents};
-use crate::{Error, LoaderRef, ObjectId, Prop, Value, Vm, Kind};
+use crate::{Error, LoaderRef, ObjectId, Value, Vm, Kind};
 use super::{
     Bases, FIND_BASE_DEPTH, MAX_BASE_CHAIN, MAX_OWNER_CHAIN, Sweep, SweepAgainst, attached_turn, carried_motion,
     keeps_base, stops,
 };
+use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn carry_attached(&mut self, base: ObjectId, old_location: Vector, delta: Vector, old_rotation: Rotator, rotation: Rotator) -> Result<bool, Error> {
-        let attached = self.store.object_list(base, Prop::Attached);
+        let attached = self.store.object_list(base, classes::Actor::Attached);
         let turn = attached_turn(old_rotation, rotation);
         for (i, &other) in attached.iter().enumerate() {
             if self.store.is_deleted(other) {
                 continue;
             }
             if rotation != old_rotation
-                && let Some(controller) = self.store.object_of(other, Prop::Controller).filter(|_| self.store.is_a(other, Kind::Pawn))
+                && let Some(controller) = self.store.object_of(other, classes::Pawn::Controller).filter(|_| self.store.is_a(other, Kind::Pawn))
             {
-                let view = self.store.rotator_of(controller, Prop::Rotation);
+                let view = self.store.rotator_of(controller, classes::Actor::Rotation);
                 let mut swung = [0, 1, 2].map(|c| view[c].wrapping_add(turn[c]));
-                if !self.store.flag_of(other, Prop::bCrawler) {
+                if !self.store.flag_of(other, classes::Pawn::bCrawler) {
                     swung[2] = view.roll;
                 }
-                self.store.set(controller, Prop::Rotation, Value::Rotator(swung.into()));
+                self.store.set(controller, classes::Actor::Rotation, Value::Rotator(swung.into()));
             }
-            let motion = carried_motion(delta, old_rotation, rotation, self.store.vector(other, Prop::RelativeLocation));
-            let own = self.store.rotator_of(other, Prop::Rotation);
-            self.store.set(other, Prop::Rotation, Value::Rotator([0, 1, 2].map(|c| own[c].wrapping_add(turn[c])).into()));
+            let motion = carried_motion(delta, old_rotation, rotation, self.store.vector(other, classes::Actor::RelativeLocation));
+            let own = self.store.rotator_of(other, classes::Actor::Rotation);
+            self.store.set(other, classes::Actor::Rotation, Value::Rotator([0, 1, 2].map(|c| own[c].wrapping_add(turn[c])).into()));
             self.move_actor(other, motion, Bases::Ignore)?;
             if self.is_blocked_by(other, base)
                 && self.primitive_overlaps(base, other)
                 && self.event_bool(base, crate::states::Event::EncroachingOn, [Value::Object(Some(other))])?
             {
-                self.set_vector(base, Prop::Location, old_location);
-                self.store.set(base, Prop::Rotation, Value::Rotator(old_rotation));
+                self.set_vector(base, classes::Actor::Location, old_location);
+                self.store.set(base, classes::Actor::Rotation, Value::Rotator(old_rotation));
                 self.relocate(base);
                 for &earlier in &attached[..i] {
                     self.move_actor(earlier, delta * (-1.0), Bases::Ignore)?;
@@ -46,23 +47,23 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn update_relative_location(&mut self, actor: ObjectId) {
-        if let Some(base) = self.store.object_of(actor, Prop::Base)
+        if let Some(base) = self.store.object_of(actor, classes::Actor::Base)
             && !self.on_bone(actor)
         {
-            let offset = self.store.vector(actor, Prop::Location) - self.store.vector(base, Prop::Location);
-            self.set_vector(actor, Prop::RelativeLocation, offset);
+            let offset = self.store.vector(actor, classes::Actor::Location) - self.store.vector(base, classes::Actor::Location);
+            self.set_vector(actor, classes::Actor::RelativeLocation, offset);
         }
     }
 
     pub(crate) fn turn_attached(&mut self, actor: ObjectId, old_rotation: Rotator) -> Result<(), Error> {
-        if self.store.object_list(actor, Prop::Attached).is_empty() {
+        if self.store.object_list(actor, classes::Actor::Attached).is_empty() {
             return Ok(());
         }
-        let (location, rotation) = (self.store.vector(actor, Prop::Location), self.store.rotator_of(actor, Prop::Rotation));
+        let (location, rotation) = (self.store.vector(actor, classes::Actor::Location), self.store.rotator_of(actor, classes::Actor::Rotation));
         if !self.carry_attached(actor, location, Vector::ZERO, old_rotation, rotation)? {
             return Ok(());
         }
-        if self.store.flag_of(actor, Prop::bCollideActors) && !self.store.is_deleted(actor) {
+        if self.store.flag_of(actor, classes::Actor::bCollideActors) && !self.store.is_deleted(actor) {
             self.end_touches(actor)?;
         }
         self.set_zone(actor, ZoneEvents::Sent, OldZone::Region)?;
@@ -70,55 +71,55 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn is_based_on(&self, actor: ObjectId, other: ObjectId) -> bool {
-        std::iter::successors(self.store.object_of(actor, Prop::Base), |&b| self.store.object_of(b, Prop::Base)).take(MAX_BASE_CHAIN).any(|b| b == other)
+        std::iter::successors(self.store.object_of(actor, classes::Actor::Base), |&b| self.store.object_of(b, classes::Actor::Base)).take(MAX_BASE_CHAIN).any(|b| b == other)
     }
 
     pub(super) fn in_owner_chain(&self, actor: ObjectId, other: ObjectId) -> bool {
-        std::iter::successors(self.store.object_of(actor, Prop::Owner), |&o| self.store.object_of(o, Prop::Owner)).take(MAX_OWNER_CHAIN).any(|o| o == other)
+        std::iter::successors(self.store.object_of(actor, classes::Actor::Owner), |&o| self.store.object_of(o, classes::Actor::Owner)).take(MAX_OWNER_CHAIN).any(|o| o == other)
     }
 
     pub(crate) fn set_base(&mut self, actor: ObjectId, base: Option<ObjectId>, floor: Vector) -> Result<(), Error> {
         if self.store.is_a(actor, Kind::Pawn) {
-            self.set_vector(actor, Prop::Floor, floor);
+            self.set_vector(actor, classes::Pawn::Floor, floor);
         }
         if base == Some(actor) || base.is_some_and(|b| self.is_based_on(b, actor)) {
             return Ok(());
         }
-        let old = self.store.object_of(actor, Prop::Base);
-        let world = |vm: &Self, b: ObjectId| Some(b) == vm.level || vm.store.flag_of(b, Prop::bWorldGeometry);
+        let old = self.store.object_of(actor, classes::Actor::Base);
+        let world = |vm: &Self, b: ObjectId| Some(b) == vm.level || vm.store.flag_of(b, classes::Actor::bWorldGeometry);
         if old != base {
             if let Some(old) = old.filter(|&o| !world(self, o)) {
-                if let Some(Value::Array(attached)) = self.store.get(old, Prop::Attached) {
+                if let Some(Value::Array(attached)) = self.store.get(old, classes::Actor::Attached) {
                     let kept = attached.into_iter().filter(|a| *a != Value::Object(Some(actor))).collect();
-                    self.store.set(old, Prop::Attached, Value::Array(kept));
+                    self.store.set(old, classes::Actor::Attached, Value::Array(kept));
                 }
                 self.event(old, crate::states::Event::Detach, [Value::Object(Some(actor))])?;
             }
-            self.store.set(actor, Prop::Base, Value::Object(base));
+            self.store.set(actor, classes::Actor::Base, Value::Object(base));
             if let Some(new) = base
                 && !self.on_bone(actor)
             {
-                let offset = self.store.vector(actor, Prop::Location) - self.store.vector(new, Prop::Location);
-                self.set_vector(actor, Prop::RelativeLocation, offset);
+                let offset = self.store.vector(actor, classes::Actor::Location) - self.store.vector(new, classes::Actor::Location);
+                self.set_vector(actor, classes::Actor::RelativeLocation, offset);
             }
             if let Some(new) = base.filter(|&b| !world(self, b)) {
-                if let Some(Value::Array(mut attached)) = self.store.get(new, Prop::Attached) {
+                if let Some(Value::Array(mut attached)) = self.store.get(new, classes::Actor::Attached) {
                     attached.push(Value::Object(Some(actor)));
-                    self.store.set(new, Prop::Attached, Value::Array(attached));
+                    self.store.set(new, classes::Actor::Attached, Value::Array(attached));
                 }
                 self.event(new, crate::states::Event::Attach, [Value::Object(Some(actor))])?;
             }
             self.event(actor, crate::states::Event::BaseChange, Vec::new())?;
         }
-        let base = self.store.object_of(actor, Prop::Base);
+        let base = self.store.object_of(actor, classes::Actor::Base);
         if base.is_none_or(|b| world(self, b)) && self.on_bone(actor) {
-            self.store.set(actor, Prop::AttachmentBone, Value::Name(crate::NameId::NONE));
+            self.store.set(actor, classes::Actor::AttachmentBone, Value::Name(crate::NameId::NONE));
         }
         Ok(())
     }
 
     pub(crate) fn on_bone(&self, actor: ObjectId) -> bool {
-        self.store.name_of(actor, Prop::AttachmentBone) != crate::NameId::NONE
+        self.store.name_of(actor, classes::Actor::AttachmentBone) != crate::NameId::NONE
     }
 
     pub(crate) fn set_physics(&mut self, actor: ObjectId, physics: EPhysics, floor: Option<(Option<ObjectId>, Vector)>) -> Result<(), Error> {
@@ -126,41 +127,41 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn set_physics_byte(&mut self, actor: ObjectId, physics: u8, floor: Option<(Option<ObjectId>, Vector)>) -> Result<(), Error> {
-        let old = self.store.byte_of(actor, Prop::Physics);
+        let old = self.store.byte_of(actor, classes::Actor::Physics);
         if old == physics {
             return Ok(());
         }
-        self.store.set(actor, Prop::Physics, Value::Byte(physics));
+        self.store.set(actor, classes::Actor::Physics, Value::Byte(physics));
         self.karma_physics_changed(actor, EPhysics::from_byte(old));
         let mode = EPhysics::from_byte(physics);
         if mode.is_some_and(keeps_base) {
             match floor {
                 Some((Some(base), normal)) => {
-                    if self.store.object_of(actor, Prop::Base) != Some(base) {
+                    if self.store.object_of(actor, classes::Actor::Base) != Some(base) {
                         self.set_base(actor, Some(base), normal)?;
                     }
                 }
                 _ => self.find_base(actor)?,
             }
-        } else if self.store.object_of(actor, Prop::Base).is_some() {
+        } else if self.store.object_of(actor, classes::Actor::Base).is_some() {
             self.set_base(actor, None, [0.0, 0.0, 1.0].into())?;
         }
         if mode.is_some_and(stops) {
-            self.set_vector(actor, Prop::Velocity, Vector::ZERO);
-            self.set_vector(actor, Prop::Acceleration, Vector::ZERO);
+            self.set_vector(actor, classes::Actor::Velocity, Vector::ZERO);
+            self.set_vector(actor, classes::Actor::Acceleration, Vector::ZERO);
         }
-        if let Some(volume) = self.store.object_of(actor, Prop::PhysicsVolume).filter(|&v| self.store.object(v).class.is_some()) {
+        if let Some(volume) = self.store.object_of(actor, classes::Actor::PhysicsVolume).filter(|&v| self.store.object(v).class.is_some()) {
             self.event(volume, crate::states::Event::PhysicsChangedFor, [Value::Object(Some(actor))])?;
         }
         Ok(())
     }
 
     pub(crate) fn find_base(&mut self, actor: ObjectId) -> Result<(), Error> {
-        let at = self.store.vector(actor, Prop::Location);
+        let at = self.store.vector(actor, classes::Actor::Location);
         let (radius, height) = self.store.collision_size(actor);
         let hit = self.sweep(actor, Sweep { start: at, delta: [0.0, 0.0, -FIND_BASE_DEPTH].into(), radius, height }, SweepAgainst::WORLD_AND_ACTORS, None);
         let base = hit.actor;
-        if self.store.object_of(actor, Prop::Base) != base {
+        if self.store.object_of(actor, classes::Actor::Base) != base {
             self.set_base(actor, base, hit.normal)?;
         }
         Ok(())
@@ -168,7 +169,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn notify_bump(&mut self, actor: ObjectId, other: ObjectId) -> Result<(), Error> {
         if self.store.is_a(actor, Kind::Pawn)
-            && let Some(controller) = self.store.object_of(actor, Prop::Controller)
+            && let Some(controller) = self.store.object_of(actor, classes::Pawn::Controller)
             && self.event_bool(controller, crate::states::Event::NotifyBump, [Value::Object(Some(other))])?
         {
             return Ok(());

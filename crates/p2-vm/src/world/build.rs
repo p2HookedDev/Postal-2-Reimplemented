@@ -2,8 +2,9 @@ use p2_assets::{fan_triangles, read_level, read_model, read_terrain, read_textur
 use p2_collision::BspHulls;
 use p2_package::PackageId;
 use p2_script::{Objects, Source};
-use crate::{Kind, LoaderRef, ObjectId, Prop, Vm};
+use crate::{Kind, LoaderRef, ObjectId, Vm};
 use super::{LevelMesh, ShapeGrid, World, WorldShape, brush_corners, face_along};
+use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn build_world(&mut self, map: PackageId) {
@@ -47,15 +48,15 @@ impl<L: LoaderRef> Vm<L> {
         self.hash = crate::hash::CollisionHash::default();
         let actors: Vec<_> = self.actors().collect();
         for actor in actors {
-            let world_geometry = [Prop::bStatic, Prop::bWorldGeometry, Prop::bCollideActors].into_iter().all(|f| self.store.flag_of(actor, f));
-            if !world_geometry || self.store.is_deleted(actor) || (self.store.is_a(actor, Kind::BlockingVolume) && self.store.flag_of(actor, Prop::bClassBlocker)) {
+            let world_geometry = [classes::Actor::bStatic, classes::Actor::bWorldGeometry, classes::Actor::bCollideActors].into_iter().all(|f| self.store.flag_of(actor, f));
+            if !world_geometry || self.store.is_deleted(actor) || (self.store.is_a(actor, Kind::BlockingVolume) && self.store.flag_of(actor, classes::BlockingVolume::bClassBlocker)) {
                 continue;
             }
             let Some(shape) = self.fill_shape(actor).and_then(|placement| self.placed_shape(actor, &placement)).cloned() else { continue };
-            if self.store.flag_of(actor, Prop::bBlockNonZeroExtentTraces) {
+            if self.store.flag_of(actor, classes::Actor::bBlockNonZeroExtentTraces) {
                 self.world.boxes.push(WorldShape { shape: shape.boxes, model: shape.model, actor });
             }
-            if self.store.flag_of(actor, Prop::bBlockZeroExtentTraces) {
+            if self.store.flag_of(actor, classes::Actor::bBlockZeroExtentTraces) {
                 self.world.lines.push(WorldShape { shape: shape.lines, model: shape.model, actor });
             }
             let i = actor.0 as usize;
@@ -96,9 +97,9 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn karma_blocking_hull(&mut self, volume: ObjectId) -> Option<Vec<[f32; 3]>> {
-        let model = self.store.object_of(volume, Prop::Brush).and_then(|brush| self.brush_model(brush))?;
-        let (location, pre_pivot) = (self.store.vector(volume, Prop::Location), self.store.vector(volume, Prop::PrePivot));
-        let axes = self.store.rotator_of(volume, Prop::Rotation).axes();
+        let model = self.store.object_of(volume, classes::Actor::Brush).and_then(|brush| self.brush_model(brush))?;
+        let (location, pre_pivot) = (self.store.vector(volume, classes::Actor::Location), self.store.vector(volume, classes::Actor::PrePivot));
+        let axes = self.store.rotator_of(volume, classes::Actor::Rotation).axes();
         Some(brush_corners(&model).map(|p| [0, 1, 2].map(|c| location[c] + (0..3).map(|k| axes[k][c] * (p[k] - pre_pivot[k])).sum::<f32>())).collect())
     }
 }

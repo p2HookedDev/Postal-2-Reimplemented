@@ -19,7 +19,12 @@ const SYSTEM_FOLDER: &str = "System";
 const SKY_ZONE_INFO: &str = "SkyZoneInfo";
 const LOCATION: &str = "Location";
 
-const USAGE: &str = "usage: p2-dump --native-reads | p2-dump <package> [--props | --code | --reach | --zones | --surfaces | --texture <name> | --walk | --above | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners";
+const GEN_NATIVE: &str = "--gen-native";
+const SCRIPT_READS: &str = "--script-reads";
+const DEFAULT_INI: &str = "Default.ini";
+const EDITOR_SECTION: &str = "Editor.EditorEngine";
+const EDIT_PACKAGES: &str = "EditPackages";
+const USAGE: &str = "usage: p2-dump --native-reads | p2-dump <package> [--props | --code | --reach | --zones | --surfaces | --texture <name> | --walk | --above | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners | p2-dump <install folder> --gen-native | --retail-layout <out file> | p2-dump <install folder> --script-reads";
 
 const MATERIAL: &str = "Material";
 const COMBINER: &str = "Combiner";
@@ -579,11 +584,36 @@ fn above_probe(pkg: &Package, data: &[u8], loader: &Loader, out: &mut impl Write
 const NATIVE_READS_FLAG: &str = "--native-reads";
 
 fn native_reads(out: &mut impl Write) -> anyhow::Result<()> {
-    for &(class, property, read) in p2_vm::NATIVE_READS {
+    for &(field, read) in p2_vm::ROWS {
         let reader = if let p2_vm::NativeRead::Gap(reader) = read { reader } else { "" };
-        writeln!(out, "{class:?}\t{property:?}\t{}\t{reader}", read.label())?;
+        writeln!(out, "{}\t{}\t{}\t{reader}", field.class().name, field.declared().name, read.label())?;
     }
     Ok(())
+}
+
+fn script_reads(install: &Path, out: &mut impl Write) -> anyhow::Result<()> {
+    let system = system_near(install).with_context(|| format!("no System folder with Core.u near {}", install.display()))?;
+    let ini = p2_package::Ini::read(system.join(DEFAULT_INI)).context(DEFAULT_INI)?;
+    let mut named = std::collections::HashSet::new();
+    for package in ini.get_all(EDITOR_SECTION, EDIT_PACKAGES) {
+        let path = system.join(package).with_extension("u");
+        let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        let pkg = Package::parse(&data).with_context(|| format!("parsing {}", path.display()))?;
+        p2_vm::script_properties(&pkg, &data, &mut named);
+    }
+    for &(field, read) in p2_vm::ROWS {
+        let key = (field.class().name.to_ascii_lowercase(), field.declared().name.to_ascii_lowercase());
+        let scripts = if named.contains(&key) { "script" } else { "-" };
+        writeln!(out, "{}\t{}\t{}\t{scripts}", field.class().name, field.declared().name, read.label())?;
+    }
+    Ok(())
+}
+
+fn native_layouts(install: &Path, mode: &str, out: &Path) -> anyhow::Result<()> {
+    let mut vm = p2_vm::Vm::new(std::sync::Arc::new(script_loader(install)?));
+    vm.options.native_layout = p2_vm::native::NativeLayout::Unchecked;
+    let text = if mode == GEN_NATIVE { vm.native_header()? } else { vm.retail_layout()? };
+    std::fs::write(out, text).with_context(|| format!("writing {}", out.display()))
 }
 
 fn main() -> anyhow::Result<()> {
@@ -598,6 +628,8 @@ fn main() -> anyhow::Result<()> {
     match mode {
         Some("--shaders") => return shader_census(Path::new(&path), &script_loader(Path::new(&path))?, &mut out),
         Some("--combiners") => return combiner_census(Path::new(&path), &script_loader(Path::new(&path))?, &mut out),
+        Some(SCRIPT_READS) => return script_reads(Path::new(&path), &mut out),
+        Some(mode @ (GEN_NATIVE | "--retail-layout")) => return native_layouts(Path::new(&path), mode, Path::new(&args.next().context(USAGE)?)),
         _ => {}
     }
     let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;

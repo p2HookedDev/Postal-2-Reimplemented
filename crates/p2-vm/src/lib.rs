@@ -38,7 +38,8 @@ mod physics;
 mod projectile;
 pub mod projector;
 mod gaps;
-mod native_reads;
+pub mod native;
+pub use native::classes;
 mod props;
 mod ragdoll;
 mod save;
@@ -83,8 +84,8 @@ pub use actors::Encroachment;
 pub use client::{InteractionOrder, Pointer, VideoMode};
 pub use travel::{ETravelType, TravelUrl};
 pub use limbs::SeveredLimb;
-pub use gaps::{GapUse, RetailGaps, UnknownUse};
-pub use native_reads::{NATIVE_READS, NativeRead};
+pub use gaps::{GapUse, RetailGaps, UnknownUse, script_properties};
+pub use native::{NativeRead, ROWS};
 pub use props::{ClassName, Kind, Prop, PropertyName, Slot};
 pub use profiling::{FunctionProfiling, FunctionTime};
 
@@ -103,6 +104,8 @@ pub enum Error {
     PackageNotLoaded(String),
     #[error("class {0} not found")]
     ClassNotFound(String),
+    #[error("native class layout {0}")]
+    NativeLayout(String),
     #[error("export {0} is missing")]
     BadExport(usize),
     #[error("not supported yet: {0}")]
@@ -186,6 +189,9 @@ pub struct Class {
     index: FxHashMap<String, usize>,
     lower_index: std::sync::OnceLock<FxHashMap<String, usize>>,
     resolved: props::Resolved,
+    natives: Arc<[u16]>,
+    /// The words the native classes it derives from lay out, its own included.
+    native_words: u32,
     class_object: Option<ObjectId>,
     name_slot: Option<usize>,
     class_slot: Option<usize>,
@@ -243,6 +249,7 @@ pub struct VmOptions {
     pub player_physics: bool,
     pub data_dir: Option<std::path::PathBuf>,
     pub steam_apps: Vec<u32>,
+    pub native_layout: native::NativeLayout,
 }
 
 #[derive(Default)]

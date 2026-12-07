@@ -1,4 +1,5 @@
 use super::*;
+use p2_vm::classes;
 
 impl Simulation {
     pub(in crate::play) fn begin_reads(&mut self, photo: photo::PhotoMode) {
@@ -10,7 +11,7 @@ impl Simulation {
         self.view_key = ViewKey { viewed: self.view.and_then(|view| view.actor), behind: self.view.is_some_and(|view| view.behind), hidden_pawn, ..self.view_key };
     }
 
-    pub(in crate::play) fn pass_actor(&mut self, actor: ObjectId, changes: &mut Vec<(ObjectId, ActorSnapshot)>, restyled: &mut Vec<Spawned>) {
+    pub(in crate::play) fn pass_actor(&mut self, actor: ObjectId, frame: &mut VmFrame) {
         let (vm, store) = (&self.vm, &self.vm.store);
         let (time_dilation, view_key, cull_volume) = (self.time_dilation, self.view_key, self.cull_volume);
         let undrawn = |sent: &Sent| {
@@ -27,6 +28,10 @@ impl Simulation {
             self.reads[0] += 1;
             return;
         }
+        if let Some(words) = self.vm.store.native_words(actor, self.mirrored.get(&actor)) {
+            self.mirrored.insert(actor, words.clone());
+            frame.native_changes.push((actor, words));
+        }
         let always = self.sent.get(&actor).is_some_and(|sent| !sent.steady);
         self.reads[if always { 2 } else { 1 }] += 1;
         if self.vm.diagnostics.tick_profile.is_some()
@@ -36,7 +41,7 @@ impl Simulation {
         }
         let (vm, view, hud_drawn, names) = (&self.vm, self.view.as_ref(), &self.hud_drawn, &mut self.lower_names);
         let (owner_only, now) = vm.store.reading_drawn(|| {
-            let owner_only = vm.store.flag_of(actor, Prop::bOwnerNoSee) || vm.store.flag_of(actor, Prop::bOnlyOwnerSee);
+            let owner_only = vm.store.flag_of(actor, classes::Actor::bOwnerNoSee) || vm.store.flag_of(actor, classes::Actor::bOnlyOwnerSee);
             let mut frame = actor_frame(vm, actor, view, hud_drawn, names);
             if view_key.hidden_pawn.is_some_and(|pawn| hangs_on(vm, actor, pawn)) {
                 frame.seen = Seen::Nowhere;
@@ -46,7 +51,7 @@ impl Simulation {
         let (read_at, steady) = (self.mark, now.attachment.is_none() && !owner_only);
         let vm = &self.vm;
         let beyond = vm.beyond_cull_distance(actor, view_key.viewed);
-        let others = || vm.store.objects_of(actor, Prop::Emitters).flatten().chain((!steady).then(|| vm.view_chain(actor)).into_iter().flatten());
+        let others = || vm.store.objects_of(actor, classes::Emitter::Emitters).flatten().chain((!steady).then(|| vm.view_chain(actor)).into_iter().flatten());
         match self.sent.get_mut(&actor) {
             Some(sent) => {
                 (sent.read_at, sent.steady, sent.view, sent.time_dilation, sent.cull_volume, sent.beyond) = (read_at, steady, view_key, time_dilation, cull_volume, beyond);
@@ -58,15 +63,15 @@ impl Simulation {
                 if sent.frame.look != now.look {
                     let vm = &self.vm;
                     let (mesh, skeletal, sprite) = vm.store.reading_drawn(|| (mesh_actor(vm, actor), skeletal_actor(vm, actor), crate::actors::sprite_actor(vm, actor)));
-                    restyled.push(Spawned { actor, mesh, skeletal, emitter: None, sprite, corona: None, restyled: true });
+                    frame.kept.spawned.push(Spawned { actor, mesh, skeletal, emitter: None, sprite, corona: None, restyled: true });
                 }
                 sent.frame.clone_from(&now);
-                changes.push((actor, now));
+                frame.actor_changes.push((actor, now));
             }
             None => {
                 let others = others().collect();
                 self.sent.insert(actor, Sent { frame: now.clone(), read_at, steady, view: view_key, time_dilation, cull_volume, beyond, others });
-                changes.push((actor, now));
+                frame.actor_changes.push((actor, now));
             }
         }
     }
@@ -94,10 +99,10 @@ impl Simulation {
 
     pub(in crate::play) fn actor_mesh(&self, actor: ObjectId) -> Option<CanvasMesh> {
         let vm = &self.vm;
-        let path = object_path(vm, actor, Prop::Mesh)?;
+        let path = object_path(vm, actor, classes::Actor::Mesh)?;
         let skins = skin_materials(vm, actor);
         let scale = actor_scale(vm, actor);
-        let follow = FollowActor { actor, scale, pre_pivot: vm.store.vector(actor, Prop::PrePivot), skeletal: None };
+        let follow = FollowActor { actor, scale, pre_pivot: vm.store.vector(actor, classes::Actor::PrePivot), skeletal: None };
         Some(CanvasMesh { path, skins, follow })
     }
 
@@ -154,7 +159,7 @@ impl Simulation {
 }
 
 fn hangs_on(vm: &Vm<Arc<Loader>>, actor: ObjectId, pawn: ObjectId) -> bool {
-    actor == pawn || vm.store.object_of(actor, Prop::Base) == Some(pawn) || vm.view_chain(actor).any(|other| other == pawn)
+    actor == pawn || vm.store.object_of(actor, classes::Actor::Base) == Some(pawn) || vm.view_chain(actor).any(|other| other == pawn)
 }
 
 fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_vm::PlayerView>, hud_drawn: &[ObjectId], names: &mut FxHashMap<p2_vm::NameId, Arc<str>>) -> ActorSnapshot {
@@ -167,8 +172,6 @@ fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_vm::Playe
     ActorSnapshot {
         location,
         rotation,
-        scale: actor_scale(vm, actor),
-        pre_pivot: vm.store.vector(actor, Prop::PrePivot),
         velocity: vm.velocity(actor),
         time_scale: vm.particle_time_scale(actor),
         gone: vm.store.is_deleted(actor),
@@ -176,10 +179,8 @@ fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_vm::Playe
         attachment: bone_attachment(vm, actor, names),
         emitters_disabled: emitters_disabled(vm, actor),
         look: actor_look(vm, actor),
-        glow: vm.store.byte_of(crate::actors::lighting_actor(vm, actor), Prop::AmbientGlow),
-        cull_distance: vm.store.float_of(actor, Prop::CullDistance),
-        fluid: p2_vm::FluidType::from_byte(vm.store.byte_of(actor, Prop::MyType)),
-        burning: vm.store.flag_of(actor, Prop::bOnFire),
+        glow: vm.store.byte_of(crate::actors::lighting_actor(vm, actor), classes::Actor::AmbientGlow),
+        cull_distance: vm.store.float_of(actor, classes::Actor::CullDistance),
     }
 }
 

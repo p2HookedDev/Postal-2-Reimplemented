@@ -1,8 +1,9 @@
 use p2_math::Vector;
 
 use crate::enums::{EPhysics, EProbe};
-use crate::{Error, Kind, ObjectId, LoaderRef, Prop, Value, Vm};
+use crate::{Error, Kind, ObjectId, LoaderRef, Value, Vm};
 use super::add_time;
+use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn profile_start(&self) -> Option<std::time::Instant> {
@@ -45,19 +46,19 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.is_deleted(actor) {
             return Ok(());
         }
-        let rate = self.store.float_of(actor, Prop::TimerRate);
+        let rate = self.store.float_of(actor, classes::Actor::TimerRate);
         if rate > 0.0 {
-            let counter = self.store.float_of(actor, Prop::TimerCounter) + delta;
+            let counter = self.store.float_of(actor, classes::Actor::TimerCounter) + delta;
             if counter >= rate {
-                if self.store.flag_of(actor, Prop::bTimerLoop) {
-                    self.store.set(actor, Prop::TimerCounter, Value::Float(counter - rate));
+                if self.store.flag_of(actor, classes::Actor::bTimerLoop) {
+                    self.store.set(actor, classes::Actor::TimerCounter, Value::Float(counter - rate));
                 } else {
-                    self.store.set(actor, Prop::TimerRate, Value::Float(0.0));
-                    self.store.set(actor, Prop::TimerCounter, Value::Float(0.0));
+                    self.store.set(actor, classes::Actor::TimerRate, Value::Float(0.0));
+                    self.store.set(actor, classes::Actor::TimerCounter, Value::Float(0.0));
                 }
                 self.event(actor, crate::states::Event::Timer, Vec::new())?;
             } else {
-                self.store.set(actor, Prop::TimerCounter, Value::Float(counter));
+                self.store.set(actor, classes::Actor::TimerCounter, Value::Float(counter));
             }
         }
         if self.age(actor, delta)? || self.store.is_deleted(actor) {
@@ -69,8 +70,8 @@ impl<L: LoaderRef> Vm<L> {
             self.profile_phase("phase: pawn physics", phase);
             result?;
             if self.store.physics_of(actor) != Some(EPhysics::None) {
-                let acceleration = self.store.vector(actor, Prop::Acceleration);
-                self.set_vector(actor, Prop::OldAcceleration, acceleration);
+                let acceleration = self.store.vector(actor, classes::Actor::Acceleration);
+                self.set_vector(actor, classes::Pawn::OldAcceleration, acceleration);
             }
             if self.store.is_deleted(actor) {
                 return Ok(());
@@ -110,12 +111,12 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn age(&mut self, actor: ObjectId, delta: f32) -> Result<bool, Error> {
-        let life = self.store.float_of(actor, Prop::LifeSpan);
+        let life = self.store.float_of(actor, classes::Actor::LifeSpan);
         if life == 0.0 {
             return Ok(false);
         }
         let left = life - delta;
-        self.store.set_unstamped(actor, Prop::LifeSpan, Value::Float(left));
+        self.store.set_unstamped(actor, classes::Actor::LifeSpan, Value::Float(left));
         if left > 1e-4 {
             return Ok(false);
         }
@@ -137,7 +138,7 @@ impl<L: LoaderRef> Vm<L> {
         if [Kind::Pawn, Kind::Controller, Kind::Mover, Kind::SceneManager, Kind::LineOfSightTrigger].into_iter().any(|kind| self.store.is_a(actor, kind))
             || self.has_animation(actor)
             || self.store.physics_of(actor) != Some(EPhysics::None)
-            || self.store.float_of(actor, Prop::TimerRate) > 0.0
+            || self.store.float_of(actor, classes::Actor::TimerRate) > 0.0
         {
             return Ok(false);
         }
@@ -150,9 +151,9 @@ impl<L: LoaderRef> Vm<L> {
         {
             return Ok(false);
         }
-        if self.store.rotator_of(actor, Prop::RotationRate) != [0; 3].into()
-            && !self.store.flag_of(actor, Prop::bInterpolating)
-            && (self.store.flag_of(actor, Prop::bRotateToDesired) || self.store.flag_of(actor, Prop::bFixedRotationDir))
+        if self.store.rotator_of(actor, classes::Actor::RotationRate) != [0; 3].into()
+            && !self.store.flag_of(actor, classes::Actor::bInterpolating)
+            && (self.store.flag_of(actor, classes::Actor::bRotateToDesired) || self.store.flag_of(actor, classes::Actor::bFixedRotationDir))
         {
             return Ok(false);
         }
@@ -163,26 +164,26 @@ impl<L: LoaderRef> Vm<L> {
         if !self.store.is_a(pawn, Kind::FPSPawn) {
             return Ok(Some(delta));
         }
-        let now = self.level.map_or(0.0, |level| self.store.float_of(level, Prop::TimeSeconds));
-        let rendered = self.store.float_of(pawn, Prop::LastRenderTime);
-        if let Some(controller) = self.store.object_of(pawn, Prop::Controller) {
-            if self.store.flag_of(controller, Prop::bStasis) {
-                if !self.store.flag_of(pawn, Prop::bSliderStasis) && rendered + delta >= now {
+        let now = self.level.map_or(0.0, |level| self.store.float_of(level, classes::LevelInfo::TimeSeconds));
+        let rendered = self.store.float_of(pawn, classes::Actor::LastRenderTime);
+        if let Some(controller) = self.store.object_of(pawn, classes::Pawn::Controller) {
+            if self.store.flag_of(controller, classes::Actor::bStasis) {
+                if !self.store.flag_of(pawn, classes::FPSPawn::bSliderStasis) && rendered + delta >= now {
                     self.event(controller, crate::states::Event::ComeOutOfStasis, [Value::Bool(false)])?;
                 }
             } else {
-                let wait = self.store.float_of(pawn, Prop::TimeTillStasis);
-                if self.store.flag_of(pawn, Prop::bAllowStasis) && wait > 0.0 && now - rendered > wait && !self.store.flag_of(controller, Prop::bPendingStasis) {
-                    self.store.set(controller, Prop::bPendingStasis, Value::Bool(true));
+                let wait = self.store.float_of(pawn, classes::FPSPawn::TimeTillStasis);
+                if self.store.flag_of(pawn, classes::FPSPawn::bAllowStasis) && wait > 0.0 && now - rendered > wait && !self.store.flag_of(controller, classes::FPSController::bPendingStasis) {
+                    self.store.set(controller, classes::FPSController::bPendingStasis, Value::Bool(true));
                 }
             }
-            if self.store.flag_of(controller, Prop::bStasis) {
+            if self.store.flag_of(controller, classes::Actor::bStasis) {
                 return Ok(None);
             }
         }
-        let owner = self.store.object_of(pawn, Prop::Owner);
-        let real_time = self.store.flag_of(pawn, Prop::bIgnoreTimeDilation) || owner.is_some_and(|o| self.store.is_a(o, Kind::PlayerController) || self.is_player(o));
-        let dilation = self.level.map_or(1.0, |level| self.store.float_of(level, Prop::TimeDilation));
+        let owner = self.store.object_of(pawn, classes::Actor::Owner);
+        let real_time = self.store.flag_of(pawn, classes::FPSPawn::bIgnoreTimeDilation) || owner.is_some_and(|o| self.store.is_a(o, Kind::PlayerController) || self.is_player(o));
+        let dilation = self.level.map_or(1.0, |level| self.store.float_of(level, classes::LevelInfo::TimeDilation));
         Ok(Some(if real_time && dilation > 0.0 { delta / dilation } else { delta }))
     }
 
@@ -201,8 +202,8 @@ const ACCELERATION_STEP: f32 = 0.1;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn autonomous_physics(&mut self, actor: ObjectId, delta: f32) -> Result<(), Error> {
-        let acceleration = quantized_acceleration(self.store.vector(actor, Prop::Acceleration));
-        self.set_vector(actor, Prop::Acceleration, acceleration);
+        let acceleration = quantized_acceleration(self.store.vector(actor, classes::Actor::Acceleration));
+        self.set_vector(actor, classes::Actor::Acceleration, acceleration);
         match self.store.physics_of(actor) {
             Some(EPhysics::None) => Ok(()),
             _ if self.store.is_a(actor, Kind::Pawn) => self.pawn_physics(actor, delta),

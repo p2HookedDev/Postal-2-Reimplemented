@@ -12,7 +12,8 @@ use crate::enums::EDrawType;
 use crate::anim::{AnimChannel, BoneControl, BoneDirection};
 use crate::collision::Placement;
 use crate::object_table::ObjectTable;
-use crate::{LoaderRef, NameId, ObjectId, ObjectStore, Value, Vm, Prop};
+use crate::{LoaderRef, NameId, ObjectId, ObjectStore, Value, Vm};
+use crate::classes;
 
 pub(crate) struct PosedMesh {
     pub(crate) mesh: SkeletalMesh,
@@ -257,7 +258,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn bone_frame(&mut self, actor: ObjectId, bone: NameId) -> Option<Option<Frame>> {
-        let mesh_object = self.store.object_of(actor, Prop::Mesh)?;
+        let mesh_object = self.store.object_of(actor, classes::Actor::Mesh)?;
         let mesh = self.posed_mesh(mesh_object)?;
         let Some(index) = self.media.bone_data.ref_bone(&self.store, mesh_object, &mesh, bone) else { return Some(None) };
         if let Some(frames) = self.ragdoll_world_frames(actor) {
@@ -268,7 +269,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn world_bone_frames(&mut self, actor: ObjectId) -> Option<(Arc<PosedMesh>, Arc<[Frame]>)> {
-        let mesh_object = self.store.object_of(actor, Prop::Mesh)?;
+        let mesh_object = self.store.object_of(actor, classes::Actor::Mesh)?;
         let mesh = self.posed_mesh(mesh_object)?;
         let key = {
             let mut channels = Vec::new();
@@ -289,7 +290,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn kept_pose(&mut self, actor: ObjectId) -> Option<Arc<[LocalBone]>> {
-        let mesh_object = self.store.object_of(actor, Prop::Mesh)?;
+        let mesh_object = self.store.object_of(actor, classes::Actor::Mesh)?;
         let mesh = self.posed_mesh(mesh_object)?;
         self.local_bone_pose(actor, mesh_object, &mesh).map(Into::into)
     }
@@ -368,7 +369,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn mesh_has_bone(&mut self, actor: ObjectId, bone: NameId) -> bool {
-        let Some(mesh_object) = self.store.object_of(actor, Prop::Mesh) else { return false };
+        let Some(mesh_object) = self.store.object_of(actor, classes::Actor::Mesh) else { return false };
         let Some(mesh) = self.posed_mesh(mesh_object) else { return false };
         self.media.bone_data.ref_bone(&self.store, mesh_object, &mesh, bone).is_some()
     }
@@ -394,7 +395,7 @@ impl<L: LoaderRef> Vm<L> {
         let (frame, saved) = if let Some((mesh, posed)) = skeletal {
             (self.mesh_to_world(actor, &posed), self.media.bone_data.saved_sphere(&self.store, &self.loader, mesh, SKELETAL_MESH))
         } else if draw_type == Some(EDrawType::StaticMesh)
-            && let Some(mesh) = self.store.object_of(actor, Prop::StaticMesh)
+            && let Some(mesh) = self.store.object_of(actor, classes::Actor::StaticMesh)
         {
             (local_to_world, self.media.bone_data.saved_sphere(&self.store, &self.loader, mesh, STATIC_MESH))
         } else {

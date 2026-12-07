@@ -17,7 +17,8 @@ use crate::interp::float;
 use crate::natives::{bool_arg, float_arg, vec3};
 use crate::object_table::ObjectTable;
 use crate::profiling::Work;
-use crate::{Error, LoaderRef, ObjectId, Value, Vm, Prop};
+use crate::native::{Field, Typed};
+use crate::{Error, LoaderRef, ObjectId, ObjectStore, Value, Vm, classes};
 
 pub(crate) const IMPULSE_SCALE: f32 = 0.01;
 const MAX_KARMA_TICK: f32 = 0.05;
@@ -168,7 +169,7 @@ impl<L: LoaderRef> Vm<L> {
         errors.extend(self.karma_joint_forces());
         for impact in impacts {
             let Some(&actor) = self.karma.actors.get(&impact.body) else { continue };
-            let threshold = self.store.object_of(actor, Prop::KParams).map_or(f32::MAX, |k| self.store.float_of(k, Prop::KImpactThreshold));
+            let threshold = self.store.object_of(actor, classes::Actor::KParams).map_or(f32::MAX, |k| self.store.float_of(k, classes::KarmaParamsCollision::KImpactThreshold));
             let speed = impact.velocity.size();
             if self.store.is_deleted(actor) || speed <= threshold {
                 continue;
@@ -197,20 +198,20 @@ impl<L: LoaderRef> Vm<L> {
     fn follow_body(&mut self, actor: ObjectId, id: BodyId) -> Result<(), Error> {
         let Some(world) = self.karma.world.as_mut() else { return Ok(()) };
         if world.is_sleeping(id) {
-            self.set_vector(actor, Prop::Velocity, [0.0; 3].into());
+            self.set_vector(actor, classes::Actor::Velocity, [0.0; 3].into());
             return Ok(());
         }
-        let max_speed = self.store.get(actor, Prop::KarmaMaxSpeed).as_ref().map_or(2500.0, float);
+        let max_speed = self.store.get(actor, classes::Actor::KarmaMaxSpeed).as_ref().map_or(2500.0, float);
         world.limit_speed(id, max_speed);
         let (Some((location, quat)), Some(velocity)) = (world.pose(id), world.velocity(id)) else { return Ok(()) };
         let rotation = quat_to_rotator(quat);
-        self.set_vector(actor, Prop::Velocity, velocity);
-        let shown = (self.store.vector(actor, Prop::Location), self.store.rotator_of(actor, Prop::Rotation));
+        self.set_vector(actor, classes::Actor::Velocity, velocity);
+        let shown = (self.store.vector(actor, classes::Actor::Location), self.store.rotator_of(actor, classes::Actor::Rotation));
         if shown != (location, rotation) && self.check_encroachment(actor, location, rotation)? {
             return Ok(());
         }
-        self.set_vector(actor, Prop::Location, location);
-        self.store.set(actor, Prop::Rotation, Value::Rotator(rotation));
+        self.set_vector(actor, classes::Actor::Location, location);
+        self.store.set(actor, classes::Actor::Rotation, Value::Rotator(rotation));
         self.relocate(actor);
         let moved = self.karma.bodies.get_mut(&actor).is_some_and(|body| {
             let moved = body.location != location;
@@ -232,7 +233,7 @@ impl<L: LoaderRef> Vm<L> {
         {
             return None;
         }
-        let (location, rotation) = (self.store.vector(actor, Prop::Location), self.store.rotator_of(actor, Prop::Rotation));
+        let (location, rotation) = (self.store.vector(actor, classes::Actor::Location), self.store.rotator_of(actor, classes::Actor::Rotation));
         if let Some(body) = self.karma.bodies.get_mut(&actor) {
             let id = body.id;
             if (body.location, body.rotation) != (location, rotation) {
@@ -277,11 +278,11 @@ impl<L: LoaderRef> Vm<L> {
 
     /// Retail's tensor and centre-of-mass offset are in Karma units per unit of mass and grow with `DrawScale`.
     pub(crate) fn karma_inertia(&mut self, actor: ObjectId) -> (Inertia, Vector) {
-        let non_spherical = self.store.object_of(actor, Prop::KParams).is_some_and(|k| self.store.flag_of(k, Prop::bKNonSphericalInertia));
+        let non_spherical = self.store.object_of(actor, classes::Actor::KParams).is_some_and(|k| self.store.flag_of(k, classes::KarmaParams::bKNonSphericalInertia));
         let Some((tensor, com_offset)) = self.karma_mass_frame(actor) else {
             return (if non_spherical { Inertia::Shape } else { Inertia::Spherical }, Vector::ZERO);
         };
-        let scale = self.store.float_of(actor, Prop::DrawScale) * UNITS_PER_METER;
+        let scale = self.store.float_of(actor, classes::Actor::DrawScale) * UNITS_PER_METER;
         let tensor = tensor.map(|x| x * scale * scale);
         let inertia = if non_spherical { Inertia::Tensor(tensor) } else { Inertia::sphere_of(tensor) };
         (inertia, com_offset * scale)
@@ -289,12 +290,12 @@ impl<L: LoaderRef> Vm<L> {
 
     /// Unscaled, from `KarmaParamsRBFull` or else the static mesh's Karma properties; none without `KParams`.
     pub(crate) fn karma_mass_frame(&mut self, actor: ObjectId) -> Option<([f32; 6], Vector)> {
-        let params = self.store.object_of(actor, Prop::KParams)?;
+        let params = self.store.object_of(actor, classes::Actor::KParams)?;
         if self.store.is_a(params, crate::Kind::KarmaParamsRBFull) {
-            let tensor = std::array::from_fn(|i| self.store.element_of(params, Prop::KInertiaTensor, i).as_ref().map_or(0.0, float));
-            return Some((tensor, self.store.vector(params, Prop::KCOMOffset)));
+            let tensor = std::array::from_fn(|i| self.store.element_of(params, classes::KarmaParamsRBFull::KInertiaTensor, i).as_ref().map_or(0.0, float));
+            return Some((tensor, self.store.vector(params, classes::KarmaParamsRBFull::KCOMOffset)));
         }
-        let mesh = self.store.object_of(actor, Prop::StaticMesh).and_then(|mesh| self.karma_mesh(mesh))?;
+        let mesh = self.store.object_of(actor, classes::Actor::StaticMesh).and_then(|mesh| self.karma_mesh(mesh))?;
         let props = mesh.props.as_ref()?;
         Some((props.inertia_tensor, props.com_nudge.into()))
     }
@@ -321,7 +322,7 @@ impl<L: LoaderRef> Vm<L> {
         self.karma.world = Some(world);
         let models: Vec<ObjectId> = self
             .actors()
-            .filter(|&a| !self.store.is_deleted(a) && (self.store.is_a(a, crate::Kind::Mover) || self.store.flag_of(a, Prop::bBlockKarma) || self.karma_solid_mesh(a)))
+            .filter(|&a| !self.store.is_deleted(a) && (self.store.is_a(a, crate::Kind::Mover) || self.store.flag_of(a, classes::Actor::bBlockKarma) || self.karma_solid_mesh(a)))
             .collect();
         for actor in models {
             self.karma_update_model(actor);
@@ -330,14 +331,14 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn karma_solid_mesh(&self, actor: ObjectId) -> bool {
-        self.store.flag_of(actor, Prop::bStatic)
-            && !self.store.flag_of(actor, Prop::bHidden)
+        self.store.flag_of(actor, classes::Actor::bStatic)
+            && !self.store.flag_of(actor, classes::Actor::bHidden)
             && self.draw_type_of(actor) == Some(EDrawType::StaticMesh)
-            && self.store.object_of(actor, Prop::StaticMesh).is_some()
+            && self.store.object_of(actor, classes::Actor::StaticMesh).is_some()
     }
 
     fn karma_solid_shapes(&mut self, actor: ObjectId) -> Option<(Vec<Shape>, Vector, [f32; 4])> {
-        let mesh = self.store.object_of(actor, Prop::StaticMesh).and_then(|mesh| self.karma_mesh(mesh))?;
+        let mesh = self.store.object_of(actor, classes::Actor::StaticMesh).and_then(|mesh| self.karma_mesh(mesh))?;
         if mesh.use_simple_collision && mesh.props.is_some() {
             return self.karma_placed_shapes(actor, WithoutProps::Skip);
         }
@@ -359,7 +360,7 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.is_a(actor, crate::Kind::Pawn) {
             return;
         }
-        if !volume && (self.store.is_a(actor, crate::Kind::Mover) || !self.store.flag_of(actor, Prop::bStatic)) {
+        if !volume && (self.store.is_a(actor, crate::Kind::Mover) || !self.store.flag_of(actor, classes::Actor::bStatic)) {
             if let Some(Some(body)) = self.karma.movers.insert(actor, None)
                 && let Some(world) = &mut self.karma.world
             {
@@ -367,7 +368,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             return;
         }
-        let block = self.store.flag_of(actor, Prop::bBlockKarma);
+        let block = self.store.flag_of(actor, classes::Actor::bBlockKarma);
         if !(block || self.karma_solid_mesh(actor)) || matches!(self.store.physics_of(actor), Some(EPhysics::Karma | EPhysics::KarmaRagDoll)) {
             return;
         }
@@ -376,7 +377,7 @@ impl<L: LoaderRef> Vm<L> {
             let Some(world) = &mut self.karma.world else { return };
             vec![world.add_static_hull(&points)]
         } else {
-            if self.store.object_of(actor, Prop::StaticMesh).is_none() {
+            if self.store.object_of(actor, classes::Actor::StaticMesh).is_none() {
                 return;
             }
             let shapes = if block { self.karma_placed_shapes(actor, WithoutProps::Skip) } else { self.karma_solid_shapes(actor) };
@@ -402,10 +403,10 @@ impl<L: LoaderRef> Vm<L> {
             return false;
         }
         if self.store.is_a(actor, crate::Kind::Mover) {
-            return self.store.flag_of(actor, Prop::bCollideActors) && self.store.flag_of(actor, Prop::bBlockActors);
+            return self.store.flag_of(actor, classes::Actor::bCollideActors) && self.store.flag_of(actor, classes::Actor::bBlockActors);
         }
-        self.store.flag_of(actor, Prop::bBlockKarma)
-            && self.store.object_of(actor, Prop::StaticMesh).is_some()
+        self.store.flag_of(actor, classes::Actor::bBlockKarma)
+            && self.store.object_of(actor, classes::Actor::StaticMesh).is_some()
             && !matches!(self.store.physics_of(actor), Some(EPhysics::Karma | EPhysics::KarmaRagDoll))
     }
 
@@ -428,7 +429,7 @@ impl<L: LoaderRef> Vm<L> {
         for mover in movers {
             let deleted = self.store.is_deleted(mover);
             let blocks = self.karma_follower_blocks(mover);
-            let (location, rotation) = (self.store.vector(mover, Prop::Location), self.store.rotator_of(mover, Prop::Rotation));
+            let (location, rotation) = (self.store.vector(mover, classes::Actor::Location), self.store.rotator_of(mover, classes::Actor::Rotation));
             let body = match (self.karma.movers.get(&mover).copied().flatten(), blocks) {
                 (Some(body), false) => {
                     if let Some(world) = &mut self.karma.world {
@@ -463,14 +464,14 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn karma_mover_spawned(&mut self, actor: ObjectId) {
-        if self.karma.world.is_some() && (self.store.is_a(actor, crate::Kind::Mover) || self.store.flag_of(actor, Prop::bBlockKarma)) {
+        if self.karma.world.is_some() && (self.store.is_a(actor, crate::Kind::Mover) || self.store.flag_of(actor, classes::Actor::bBlockKarma)) {
             self.karma_update_model(actor);
         }
     }
 
     fn karma_mover_body(&mut self, mover: ObjectId) -> Option<Body> {
         let path = self.store.object(mover).path.clone();
-        let shapes = if self.store.flag_of(mover, Prop::bBlockKarma) {
+        let shapes = if self.store.flag_of(mover, classes::Actor::bBlockKarma) {
             let without_props = if self.store.is_a(mover, crate::Kind::Mover) { WithoutProps::Hull } else { WithoutProps::Skip };
             self.karma_placed_shapes(mover, without_props)
         } else {
@@ -484,7 +485,7 @@ impl<L: LoaderRef> Vm<L> {
         };
         let added = self.karma.world.as_mut()?.add_mover(&shapes, location, quat);
         match added {
-            Ok(id) => Some(Body { id, location, rotation: self.store.rotator_of(mover, Prop::Rotation) }),
+            Ok(id) => Some(Body { id, location, rotation: self.store.rotator_of(mover, classes::Actor::Rotation) }),
             Err(e) => {
                 self.diagnostics.log.push(format!("Karma mover {path}: {e}"));
                 None
@@ -503,24 +504,24 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn karma_params(&self, actor: ObjectId) -> Option<Params> {
-        let k = self.store.object_of(actor, Prop::KParams)?;
-        let or = |name: Prop, default: f32| self.store.get(k, name).as_ref().map_or(default, float);
+        let k = self.store.object_of(actor, classes::Actor::KParams)?;
+        let or = |name: Field<f32>, default: f32| self.store.get(k, name).as_ref().map_or(default, float);
         Some(Params {
-            mass: or(Prop::KMass, 1.0).max(1e-3),
-            linear_damping: or(Prop::KLinearDamping, 0.2),
-            angular_damping: or(Prop::KAngularDamping, 0.2),
-            start_enabled: self.store.flag_of(k, Prop::KStartEnabled),
-            stay_upright: self.store.flag_of(k, Prop::bKStayUpright),
-            allow_rotate: self.store.flag_of(k, Prop::bKAllowRotate),
-            friction: or(Prop::KFriction, 0.7),
-            restitution: or(Prop::KRestitution, 0.3),
+            mass: or(classes::KarmaParams::KMass, 1.0).max(1e-3),
+            linear_damping: or(classes::KarmaParams::KLinearDamping, 0.2),
+            angular_damping: or(classes::KarmaParams::KAngularDamping, 0.2),
+            start_enabled: self.store.flag_of(k, classes::KarmaParams::KStartEnabled),
+            stay_upright: self.store.flag_of(k, classes::KarmaParams::bKStayUpright),
+            allow_rotate: self.store.flag_of(k, classes::KarmaParams::bKAllowRotate),
+            friction: or(classes::KarmaParamsCollision::KFriction, 0.7),
+            restitution: or(classes::KarmaParamsCollision::KRestitution, 0.3),
         })
     }
 
     fn karma_placed_shapes(&mut self, actor: ObjectId, without_props: WithoutProps) -> Option<(Vec<Shape>, Vector, [f32; 4])> {
         let placement = self.drawn_placement(actor);
         let place = |p: &[f32; 3]| placement.in_body(*p);
-        let shapes = if let Some(mesh) = self.store.object_of(actor, Prop::StaticMesh) {
+        let shapes = if let Some(mesh) = self.store.object_of(actor, classes::Actor::StaticMesh) {
             let mesh = self.karma_mesh(mesh)?;
             match (mesh.use_simple_collision, &mesh.props) {
                 (true, Some(props)) => shapes::mesh_shapes(Some(props), (mesh.min, mesh.max), &placement),
@@ -528,7 +529,7 @@ impl<L: LoaderRef> Vm<L> {
                 _ => vec![Shape::Hull(mesh.points.iter().map(place).collect())],
             }
         } else {
-            let model = self.store.object_of(actor, Prop::Brush).and_then(|brush| self.brush_model(brush))?;
+            let model = self.store.object_of(actor, classes::Actor::Brush).and_then(|brush| self.brush_model(brush))?;
             vec![Shape::Hull(crate::world::brush_corners(&model).map(|p| place(&p)).collect())]
         };
         Some((shapes, placement.location, matrix_to_quat(placement.rotation.axes().map(Vector::from))))
@@ -536,7 +537,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn karma_shapes(&mut self, actor: ObjectId) -> Vec<Shape> {
         let placement = self.drawn_placement(actor);
-        let mesh = self.store.object_of(actor, Prop::StaticMesh).and_then(|mesh| self.karma_mesh(mesh));
+        let mesh = self.store.object_of(actor, classes::Actor::StaticMesh).and_then(|mesh| self.karma_mesh(mesh));
         let Some(mesh) = mesh else {
             let (r, h) = self.store.collision_size(actor);
             return vec![Shape::Box([r.max(1.0), r.max(1.0), h.max(1.0)].into())];
@@ -580,7 +581,7 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(result) = self.ragdoll_native(native, this, args) {
             return result;
         }
-        let params = self.store.object_of(this, Prop::KParams);
+        let params = self.store.object_of(this, classes::Actor::KParams);
         let body = self.karma_body(this);
         if body_command(&mut self.karma.world, native, body, args) {
             return Ok(None);
@@ -588,8 +589,8 @@ impl<L: LoaderRef> Vm<L> {
         match native {
             Native::KSetBlockKarma => {
                 let block = bool_arg(args, 0);
-                if block != self.store.flag_of(this, Prop::bBlockKarma) && !self.store.is_a(this, crate::Kind::KConstraint) {
-                    self.store.set(this, Prop::bBlockKarma, Value::Bool(block));
+                if block != self.store.flag_of(this, classes::Actor::bBlockKarma) && !self.store.is_a(this, crate::Kind::KConstraint) {
+                    self.store.set(this, classes::Actor::bBlockKarma, Value::Bool(block));
                     if self.karma.world.is_some() {
                         self.karma_update_model(this);
                     }
@@ -610,7 +611,7 @@ impl<L: LoaderRef> Vm<L> {
                     (Some(w), Some(id)) => w.center_of_mass(id),
                     _ => None,
                 };
-                let centre = centre.unwrap_or_else(|| self.store.vector(this, Prop::Location));
+                let centre = centre.unwrap_or_else(|| self.store.vector(this, classes::Actor::Location));
                 if let Some(out) = args.first_mut() {
                     *out = Value::Vector(centre);
                 }
@@ -621,63 +622,58 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn karma_params_native(&mut self, native: Native, params: Option<ObjectId>, body: Option<BodyId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
-        let param = |vm: &Self, name: Prop| params.map_or(0.0, |k| vm.store.float_of(k, name));
-        let set_param = |vm: &mut Self, name: Prop, value: Value| {
-            if let Some(k) = params {
-                vm.store.set(k, name, value);
-            }
-        };
+        let param = |vm: &Self, name: Field<f32>| params.map_or(0.0, |k| vm.store.float_of(k, name));
         let world = &mut self.karma.world;
         let value = match native {
             Native::KSetMass => {
                 let mass = float_arg(args, 0).max(1e-3);
                 change_body(world, body, move |w, id| w.set_mass(id, mass));
-                set_param(self, Prop::KMass, Value::Float(mass));
+                set_param(&mut self.store, params, classes::KarmaParams::KMass, Value::Float(mass));
                 None
             }
             Native::KGetMass => Some(Value::Float(match (world.as_mut(), body) {
                 (Some(w), Some(id)) => w.mass(id).unwrap_or(0.0),
-                _ => param(self, Prop::KMass),
+                _ => param(self, classes::KarmaParams::KMass),
             })),
             Native::KSetFriction => {
                 let friction = float_arg(args, 0);
                 change_body(world, body, move |w, id| w.set_friction(id, friction));
-                set_param(self, Prop::KFriction, Value::Float(friction));
+                set_param(&mut self.store, params, classes::KarmaParamsCollision::KFriction, Value::Float(friction));
                 None
             }
             Native::KSetRestitution => {
                 let restitution = float_arg(args, 0);
                 change_body(world, body, move |w, id| w.set_restitution(id, restitution));
-                set_param(self, Prop::KRestitution, Value::Float(restitution));
+                set_param(&mut self.store, params, classes::KarmaParamsCollision::KRestitution, Value::Float(restitution));
                 None
             }
             Native::KSetDampingProps => {
                 let (linear, angular) = (float_arg(args, 0), float_arg(args, 1));
                 change_body(&mut self.karma.world, body, move |w, id| w.set_damping(id, linear, angular));
-                set_param(self, Prop::KLinearDamping, Value::Float(linear));
-                set_param(self, Prop::KAngularDamping, Value::Float(angular));
+                set_param(&mut self.store, params, classes::KarmaParams::KLinearDamping, Value::Float(linear));
+                set_param(&mut self.store, params, classes::KarmaParams::KAngularDamping, Value::Float(angular));
                 None
             }
             Native::KGetDampingProps => {
-                for (slot, property) in [(0, Prop::KLinearDamping), (1, Prop::KAngularDamping)] {
+                for (slot, property) in [(0, classes::KarmaParams::KLinearDamping), (1, classes::KarmaParams::KAngularDamping)] {
                     if let Some(out) = args.get_mut(slot) {
                         *out = Value::Float(param(self, property));
                     }
                 }
                 None
             }
-            Native::KGetFriction => Some(Value::Float(param(self, Prop::KFriction))),
-            Native::KGetRestitution => Some(Value::Float(param(self, Prop::KRestitution))),
+            Native::KGetFriction => Some(Value::Float(param(self, classes::KarmaParamsCollision::KFriction))),
+            Native::KGetRestitution => Some(Value::Float(param(self, classes::KarmaParamsCollision::KRestitution))),
             Native::KSetImpactThreshold => {
-                set_param(self, Prop::KImpactThreshold, Value::Float(float_arg(args, 0)));
+                set_param(&mut self.store, params, classes::KarmaParamsCollision::KImpactThreshold, Value::Float(float_arg(args, 0)));
                 None
             }
-            Native::KGetImpactThreshold => Some(Value::Float(param(self, Prop::KImpactThreshold))),
+            Native::KGetImpactThreshold => Some(Value::Float(param(self, classes::KarmaParamsCollision::KImpactThreshold))),
             Native::KSetStayUpright => {
                 let (upright, allow) = (bool_arg(args, 0), bool_arg(args, 1));
                 change_body(world, body, move |w, id| w.set_stay_upright(id, upright, allow));
-                set_param(self, Prop::bKStayUpright, Value::Bool(upright));
-                set_param(self, Prop::bKAllowRotate, Value::Bool(allow));
+                set_param(&mut self.store, params, classes::KarmaParams::bKStayUpright, Value::Bool(upright));
+                set_param(&mut self.store, params, classes::KarmaParams::bKAllowRotate, Value::Bool(allow));
                 None
             }
             _ => return Err(Error::unknown_native(native)),
@@ -712,5 +708,11 @@ fn body_command(world: &mut Option<World>, native: Native, body: Option<BodyId>,
 fn change_body(world: &mut Option<World>, body: Option<BodyId>, change: impl FnOnce(&mut World, BodyId)) {
     if let (Some(world), Some(id)) = (world.as_mut(), body) {
         change(world, id);
+    }
+}
+
+fn set_param<T: Typed>(store: &mut ObjectStore, params: Option<ObjectId>, field: Field<T>, value: Value) {
+    if let Some(k) = params {
+        store.set(k, field, value);
     }
 }

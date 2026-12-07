@@ -1,16 +1,17 @@
 use crate::enums::EPhysics;
 use crate::states::{EVENT_NAMES, Event};
 use crate::volumes::{OldZone, ZoneEvents};
-use crate::{ClassId, Error, HostCommand, InteractionOrder, Kind, NameId, ObjectId, LoaderRef, Prop, Value, Vm};
+use crate::{ClassId, Error, HostCommand, InteractionOrder, Kind, NameId, ObjectId, LoaderRef, Value, Vm};
 use super::{MAX_TICK, MIN_TICK, add_time};
 use rustc_hash::FxHashSet;
+use crate::classes;
 
 const INTERACTIONS: &str = "interactions";
 
 impl<L: LoaderRef> Vm<L> {
     pub fn login(&mut self, options: &str) -> Result<Option<(ObjectId, Option<ObjectId>)>, Error> {
         let Some(level) = self.level() else { return Ok(None) };
-        let Some(game) = self.store.object_of(level, Prop::Game) else { return Ok(None) };
+        let Some(game) = self.store.object_of(level, classes::LevelInfo::Game) else { return Ok(None) };
         let Some(class) = self.store.object(game).class else { return Ok(None) };
         let Some(login) = self.find_object_function(game, "Login")? else { return Ok(None) };
         let mut url = crate::travel::TravelUrl::parse(options);
@@ -21,7 +22,7 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(post_login) = self.find_object_function(game, "PostLogin")? {
             self.call(&post_login, Some(game), class, vec![Value::Object(Some(player))])?;
         }
-        let pawn = self.store.object_of(player, Prop::Pawn);
+        let pawn = self.store.object_of(player, classes::Controller::Pawn);
         if let Some(pawn) = pawn {
             let mut accepted = vec![player, pawn];
             accepted.extend(self.arrive(pawn)?);
@@ -68,14 +69,14 @@ impl<L: LoaderRef> Vm<L> {
         crate::natives::update_time(self, level);
         let default_volume = self.default_physics_volume()?;
         for &actor in &actors {
-            self.store.set(actor, Prop::LastRenderTime, Value::Float(0.0));
-            self.store.set(actor, Prop::Touching, Value::Array(Vec::new()));
-            self.store.set(actor, Prop::PhysicsVolume, Value::Object(default_volume));
+            self.store.set(actor, classes::Actor::LastRenderTime, Value::Float(0.0));
+            self.store.set(actor, classes::Actor::Touching, Value::Array(Vec::new()));
+            self.store.set(actor, classes::Actor::PhysicsVolume, Value::Object(default_volume));
         }
         let mut errors = Vec::new();
-        self.store.set(level, Prop::bStartup, Value::Bool(true));
+        self.store.set(level, classes::LevelInfo::bStartup, Value::Bool(true));
         let game = self.spawn(game_class, None, [None, None])?;
-        self.store.set(level, Prop::Game, Value::Object(game));
+        self.store.set(level, classes::LevelInfo::Game, Value::Object(game));
         if let Some(game) = game
             && let Err(e) = self.event(game, Event::InitGame, [Value::Str(options.into()), Value::Str(String::new().into())])
         {
@@ -110,10 +111,10 @@ impl<L: LoaderRef> Vm<L> {
                 }
             }
         }
-        let live = |vm: &Self, actor: ObjectId, name: Prop| if vm.store.is_deleted(actor) { NameId::NONE } else { vm.store.name_of(actor, name) };
-        let tags: Vec<_> = actors.iter().map(|&actor| live(self, actor, Prop::Tag)).collect();
+        let live = |vm: &Self, actor: ObjectId, name: crate::native::Field<NameId>| if vm.store.is_deleted(actor) { NameId::NONE } else { vm.store.name_of(actor, name) };
+        let tags: Vec<_> = actors.iter().map(|&actor| live(self, actor, classes::Actor::Tag)).collect();
         for &actor in &actors {
-            if let Some(base) = attach_target(live(self, actor, Prop::AttachTag), &actors, &tags)
+            if let Some(base) = attach_target(live(self, actor, classes::Actor::AttachTag), &actors, &tags)
                 && let Err(e) = self.set_base(actor, Some(base), [0.0, 0.0, 1.0].into())
             {
                 errors.push((self.store.object(actor).path.clone(), "AttachTag", e));
@@ -121,20 +122,20 @@ impl<L: LoaderRef> Vm<L> {
         }
         for &actor in &actors {
             let bases_itself = !self.store.is_deleted(actor)
-                && self.store.name_of(actor, Prop::AttachTag) == NameId::NONE
-                && self.store.flag_of(actor, Prop::bCollideWorld)
-                && self.store.flag_of(actor, Prop::bShouldBaseAtStartup)
-                && matches!(EPhysics::from_byte(self.store.byte_of(actor, Prop::Physics)), Some(EPhysics::None | EPhysics::Rotating));
+                && self.store.name_of(actor, classes::Actor::AttachTag) == NameId::NONE
+                && self.store.flag_of(actor, classes::Actor::bCollideWorld)
+                && self.store.flag_of(actor, classes::Actor::bShouldBaseAtStartup)
+                && matches!(EPhysics::from_byte(self.store.byte_of(actor, classes::Actor::Physics)), Some(EPhysics::None | EPhysics::Rotating));
             if bases_itself && let Err(e) = self.find_base(actor) {
                 errors.push((self.store.object(actor).path.clone(), "bShouldBaseAtStartup", e));
             }
         }
-        self.store.set(level, Prop::bStartup, Value::Bool(false));
+        self.store.set(level, classes::LevelInfo::bStartup, Value::Bool(false));
         Ok(errors)
     }
 
     pub fn paused(&self) -> bool {
-        self.level.is_some_and(|level| self.store.object_of(level, Prop::Pauser).is_some())
+        self.level.is_some_and(|level| self.store.object_of(level, classes::LevelInfo::Pauser).is_some())
     }
 
     pub fn tick_level(&mut self, real: f32) -> Vec<(String, Error)> {
@@ -144,33 +145,33 @@ impl<L: LoaderRef> Vm<L> {
         let mut paused = false;
         if let Some(level) = self.level {
             crate::natives::update_time(self, level);
-            let dilation = match self.store.get(level, Prop::TimeDilation) {
+            let dilation = match self.store.get(level, classes::LevelInfo::TimeDilation) {
                 Some(Value::Float(dilation)) => dilation,
                 _ => 1.0,
             };
             delta = real * dilation;
-            paused = self.store.object_of(level, Prop::Pauser).is_some();
+            paused = self.store.object_of(level, classes::LevelInfo::Pauser).is_some();
             if !paused {
-                self.store.set(level, Prop::TimeSeconds, Value::Float(self.store.float_of(level, Prop::TimeSeconds) + delta));
+                self.store.set(level, classes::LevelInfo::TimeSeconds, Value::Float(self.store.float_of(level, classes::LevelInfo::TimeSeconds) + delta));
             }
-            self.store.set(level, Prop::TimeSecondsAlways, Value::Float(self.store.float_of(level, Prop::TimeSecondsAlways) + delta));
-            if let Some(Value::Str(url)) = self.store.get(level, Prop::NextURL)
+            self.store.set(level, classes::LevelInfo::TimeSecondsAlways, Value::Float(self.store.float_of(level, classes::LevelInfo::TimeSecondsAlways) + delta));
+            if let Some(Value::Str(url)) = self.store.get(level, classes::LevelInfo::NextURL)
                 && !url.is_empty()
             {
-                let countdown = match self.store.get(level, Prop::NextSwitchCountdown) {
+                let countdown = match self.store.get(level, classes::LevelInfo::NextSwitchCountdown) {
                     Some(Value::Float(countdown)) => countdown - delta,
                     _ => 0.0,
                 };
-                self.store.set(level, Prop::NextSwitchCountdown, Value::Float(countdown));
+                self.store.set(level, classes::LevelInfo::NextSwitchCountdown, Value::Float(countdown));
                 if countdown <= 0.0 {
                     self.host.commands.push(HostCommand::Travel(url.to_string()));
-                    self.store.set(level, Prop::NextURL, Value::Str(String::new().into()));
+                    self.store.set(level, classes::LevelInfo::NextURL, Value::Str(String::new().into()));
                 }
             }
         }
         let phase = self.profile_start();
         let dynamic = self.dynamic_actors();
-        let actors = if paused { dynamic.into_iter().filter(|&o| self.store.flag_of(o, Prop::bAlwaysTick)).collect() } else { dynamic };
+        let actors = if paused { dynamic.into_iter().filter(|&o| self.store.flag_of(o, classes::Actor::bAlwaysTick)).collect() } else { dynamic };
         self.profile_phase("actor list", phase);
         let delta = delta.clamp(MIN_TICK, MAX_TICK);
         let phase = self.profile_start();
@@ -208,8 +209,8 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.is_deleted(actor) {
             return false;
         }
-        let waits_for = |vm: &Self, property: Prop| vm.store.object_of(actor, property).is_some_and(|other| pending.contains(&other) && !vm.store.is_deleted(other));
-        if waits_for(self, Prop::Owner) || (self.store.is_a(actor, Kind::Pawn) && waits_for(self, Prop::Controller)) {
+        let waits_for = |vm: &Self, property: crate::native::Field<Option<ObjectId>>| vm.store.object_of(actor, property).is_some_and(|other| pending.contains(&other) && !vm.store.is_deleted(other));
+        if waits_for(self, classes::Actor::Owner) || (self.store.is_a(actor, Kind::Pawn) && waits_for(self, classes::Pawn::Controller)) {
             waiting.push(actor);
             return false;
         }

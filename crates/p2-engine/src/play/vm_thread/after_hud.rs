@@ -1,4 +1,5 @@
 use super::*;
+use p2_vm::classes;
 
 impl Simulation {
     fn pass_switches(vm: &Vm<Arc<Loader>>, switches: &mut Vec<(ObjectId, Option<Option<ObjectId>>)>, new: &[ObjectId], frame: &mut VmFrame) {
@@ -7,7 +8,7 @@ impl Simulation {
             if vm.store.object(*switch).class.is_none() {
                 continue;
             }
-            let now = vm.store.object_of(*switch, Prop::Material);
+            let now = vm.store.object_of(*switch, classes::Modifier::Material);
             if *last != Some(now) {
                 *last = Some(now);
                 frame.kept.material_switches.push((vm.store.object(*switch).path.clone(), now.map(|material| vm.store.object(material).path.clone())));
@@ -22,7 +23,7 @@ impl Simulation {
         frame.dynamic_lights.extend(
             self.lights
                 .iter()
-                .filter(|&&actor| vm.store.flag_of(actor, Prop::bDynamicLight))
+                .filter(|&&actor| vm.store.flag_of(actor, classes::Actor::bDynamicLight))
                 .filter_map(|&actor| Some((actor, clock.animate(crate::actors::mesh_light(vm, actor)?, now)))),
         );
     }
@@ -38,10 +39,10 @@ impl Simulation {
         part(frame, "after hud: hud actors and spawned");
         for index in 0..self.hud_drawn.len() {
             let actor = self.hud_drawn[index];
-            self.pass_actor(actor, &mut frame.actor_changes, &mut frame.kept.spawned);
+            self.pass_actor(actor, frame);
         }
         for &actor in watched.iter().chain(&new) {
-            self.pass_actor(actor, &mut frame.actor_changes, &mut frame.kept.spawned);
+            self.pass_actor(actor, frame);
         }
         part(frame, "after hud: watched actors");
         self.update_tracked_lists(frame, &new);
@@ -75,7 +76,7 @@ impl Simulation {
     fn volume_fog(&self) -> Option<p2_render::world::scene::ZoneFog> {
         let vm = &self.vm;
         let target = self.view?.actor?;
-        let volume = vm.store.object_of(target, if vm.store.is_a(target, Kind::Pawn) { Prop::HeadVolume } else { Prop::PhysicsVolume })?;
+        let volume = vm.store.object_of(target, if vm.store.is_a(target, Kind::Pawn) { classes::Pawn::HeadVolume } else { classes::Actor::PhysicsVolume })?;
         crate::actors::zone_fog(vm, volume)
     }
 
@@ -108,16 +109,16 @@ impl Simulation {
         }
         if self.unmeshed.insert(actor) {
             let vm = &self.vm;
-            let path = |property: Prop| match vm.store.get(actor, property) {
+            let path = |property: p2_vm::native::Field<Option<ObjectId>>| match vm.store.get(actor, property) {
                 Some(p2_vm::Value::Object(Some(object))) => vm.store.object(object).path.clone(),
                 _ => "None".to_owned(),
             };
             bevy::log::warn!(
                 "HUD actor {} ({actor:?}) draws neither a static nor a skeletal mesh: DrawType {:?}, Mesh {}, StaticMesh {}",
                 vm.store.object(actor).path,
-                vm.store.get(actor, Prop::DrawType),
-                path(Prop::Mesh),
-                path(Prop::StaticMesh)
+                vm.store.get(actor, classes::Actor::DrawType),
+                path(classes::Actor::Mesh),
+                path(classes::Actor::StaticMesh)
             );
         }
         CanvasModel::Nothing
@@ -130,11 +131,11 @@ impl Simulation {
             if vm.store.is_a(actor, Kind::Emitter)
                 && !vm.store.is_deleted(actor)
                 && crate::actors::emitter_objects(vm, actor).is_empty()
-                && matches!(vm.store.default_value(class, Prop::Emitters), Some(p2_vm::Value::Array(items)) if !items.is_empty())
+                && matches!(vm.store.default_value(class, classes::Emitter::Emitters), Some(p2_vm::Value::Array(items)) if !items.is_empty())
             {
                 let class = vm.store.name(vm.store.class(class).name).to_owned();
                 if self.emitterless.insert(class.clone()) {
-                    bevy::log::warn!("spawned {class} ({actor:?}) has no particle emitter to simulate though its class declares some: Emitters {:?}", vm.store.get(actor, Prop::Emitters));
+                    bevy::log::warn!("spawned {class} ({actor:?}) has no particle emitter to simulate though its class declares some: Emitters {:?}", vm.store.get(actor, classes::Emitter::Emitters));
                 }
             }
         }
@@ -157,7 +158,7 @@ impl Simulation {
     fn update_tracked_lists(&mut self, frame: &mut VmFrame, new: &[ObjectId]) {
         let vm = &self.vm;
         let destroyed = |actor: ObjectId| vm.store.is_deleted(actor);
-        track(&mut self.lights, new, |actor| vm.store.flag_of(actor, Prop::bDynamicLight), destroyed);
+        track(&mut self.lights, new, |actor| vm.store.flag_of(actor, classes::Actor::bDynamicLight), destroyed);
         track(&mut self.glows, new, |actor| glows(vm, actor), destroyed);
         track(&mut self.volumes, new, |actor| vm.store.is_a(actor, Kind::Volume), destroyed);
         track(&mut self.corona_lights, new, |actor| crate::actors::is_corona(vm, actor), destroyed);
@@ -245,15 +246,15 @@ impl Simulation {
 
 fn fluid_touchers(vm: &Vm<Arc<Loader>>, surfaces: &[ObjectId], touchers: &mut Vec<(ObjectId, Vec<p2_particles::FluidToucher>)>) {
     for &surface in surfaces {
-        let Some(p2_vm::Value::Array(touching)) = vm.store.get(surface, Prop::Touching) else { continue };
+        let Some(p2_vm::Value::Array(touching)) = vm.store.get(surface, classes::Actor::Touching) else { continue };
         let disturbing: Vec<_> = touching
             .iter()
             .filter_map(|value| if let p2_vm::Value::Object(Some(actor)) = value { Some(*actor) } else { None })
-            .filter(|&actor| vm.store.flag_of(actor, Prop::bDisturbFluidSurface))
+            .filter(|&actor| vm.store.flag_of(actor, classes::Actor::bDisturbFluidSurface))
             .map(|actor| p2_particles::FluidToucher {
                 location: vm.store.location(actor),
                 velocity: vm.velocity(actor),
-                radius: vm.store.float_of(actor, Prop::CollisionRadius),
+                radius: vm.store.float_of(actor, classes::Actor::CollisionRadius),
             })
             .collect();
         if !disturbing.is_empty() {
@@ -263,7 +264,7 @@ fn fluid_touchers(vm: &Vm<Arc<Loader>>, surfaces: &[ObjectId], touchers: &mut Ve
 }
 
 fn level_time(vm: &Vm<Arc<Loader>>) -> f32 {
-    vm.level().map_or(0.0, |level| vm.store.float_of(level, Prop::TimeSeconds))
+    vm.level().map_or(0.0, |level| vm.store.float_of(level, classes::LevelInfo::TimeSeconds))
 }
 
 const CORONA_CONE_WIDTH: f32 = 2.0;

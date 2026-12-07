@@ -5,8 +5,9 @@ use crate::object::Stamp;
 use crate::ai_move::LatentMove;
 use crate::memory::{self, Mem, Shape};
 use crate::states::ObjectState;
-use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, Prop, Value, Vm};
+use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
 use p2_script::flags::CPF_TRANSIENT;
+use crate::classes;
 
 const MAGIC: &[u8; 8] = b"P2RSAVE\0";
 const VERSION: u32 = 3;
@@ -355,7 +356,7 @@ impl<L: LoaderRef> Vm<L> {
         let restored: FxHashSet<ObjectId> = ids.iter().flatten().copied().collect();
         for actor in map_actors {
             if !restored.contains(&actor) {
-                self.store.set(actor, Prop::bDeleteMe, Value::Bool(true));
+                self.store.set(actor, classes::Actor::bDeleteMe, Value::Bool(true));
                 self.store.actor_ids.remove(&actor);
                 self.store.dynamic_ids.removed(actor);
             }
@@ -364,7 +365,7 @@ impl<L: LoaderRef> Vm<L> {
         self.url_options.clone_from(&save.options);
         self.media.subtitle_sounds = crate::util_natives::SubtitleSounds::default();
         if !self.url_options.iter().any(|option| option.to_ascii_lowercase().starts_with("game="))
-            && let Some(game) = self.level.and_then(|level| self.store.object_of(level, Prop::Game))
+            && let Some(game) = self.level.and_then(|level| self.store.object_of(level, classes::LevelInfo::Game))
             && let Some(class) = self.store.object(game).class
         {
             let option = format!("Game={}", self.full_class_name(class));

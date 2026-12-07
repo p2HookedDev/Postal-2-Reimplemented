@@ -5,6 +5,7 @@ use rustc_hash::FxHashMap;
 use crate::Prop;
 use crate::enums::EInputAction;
 use crate::{Error, LoaderRef, ObjectId, Value, Vm};
+use crate::classes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoMode {
@@ -43,15 +44,15 @@ impl<L: LoaderRef> Vm<L> {
         self.host.client.master = Some(master);
         let console = self.add_interaction(master, "ini:Engine.Engine.Console", None)?;
         if console.is_some() {
-            self.store.set(master, Prop::Console, Value::Object(console));
+            self.store.set(master, classes::InteractionMaster::Console, Value::Object(console));
         }
         let class = self.find_class("Engine", "Player")?;
         let viewport = self.new_object(class, None);
-        self.store.set(viewport, Prop::InteractionMaster, Value::Object(Some(master)));
+        self.store.set(viewport, classes::Player::InteractionMaster, Value::Object(Some(master)));
         self.host.client.viewport = Some(viewport);
         let menu = self.add_interaction(master, "ini:Engine.Engine.BaseMenu", Some(viewport))?;
         if menu.is_some() {
-            self.store.set(master, Prop::BaseMenu, Value::Object(menu));
+            self.store.set(master, classes::InteractionMaster::BaseMenu, Value::Object(menu));
         }
         self.add_interaction(master, "ini:Engine.Engine.DefaultPlayerMenu", Some(viewport))?;
         Ok(())
@@ -71,9 +72,9 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn set_mouse_position(&mut self, x: f32, y: f32) {
         let Some(viewport) = self.host.client.viewport else { return };
-        self.store.set(viewport, Prop::bWindowsMouseAvailable, Value::Bool(true));
-        self.store.set(viewport, Prop::WindowsMouseX, Value::Float(x));
-        self.store.set(viewport, Prop::WindowsMouseY, Value::Float(y));
+        self.store.set(viewport, classes::Player::bWindowsMouseAvailable, Value::Bool(true));
+        self.store.set(viewport, classes::Player::WindowsMouseX, Value::Float(x));
+        self.store.set(viewport, classes::Player::WindowsMouseY, Value::Float(y));
     }
 
     pub fn cinematics(&self) -> Option<f32> {
@@ -82,11 +83,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn shows_mouse(&self) -> bool {
-        self.host.client.viewport.is_some_and(|viewport| self.store.flag_of(viewport, Prop::bShowWindowsMouse))
+        self.host.client.viewport.is_some_and(|viewport| self.store.flag_of(viewport, classes::Player::bShowWindowsMouse))
     }
 
     pub fn pointer(&self) -> Pointer {
-        let menu = self.host.client.master.and_then(|master| self.store.object_of(master, Prop::BaseMenu));
+        let menu = self.host.client.master.and_then(|master| self.store.object_of(master, classes::InteractionMaster::BaseMenu));
         match (self.shows_mouse(), menu.is_some_and(|menu| self.store.flag_of(menu, Prop::bWindowVisible))) {
             (false, _) => Pointer::Captured,
             (true, false) => Pointer::Drawn,
@@ -230,8 +231,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn interaction_lists(&self, master: ObjectId) -> [Option<Value>; 2] {
-        let global = self.store.get(master, Prop::GlobalInteractions);
-        let local = self.host.client.viewport.and_then(|viewport| self.store.get(viewport, Prop::LocalInteractions));
+        let global = self.store.get(master, classes::InteractionMaster::GlobalInteractions);
+        let local = self.host.client.viewport.and_then(|viewport| self.store.get(viewport, classes::Player::LocalInteractions));
         [global, local]
     }
 

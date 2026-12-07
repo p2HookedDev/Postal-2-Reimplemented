@@ -1,6 +1,7 @@
 pub(crate) use p2_assets::EDrawType;
 
-use crate::{LoaderRef, ObjectId, Prop, Vm};
+use crate::{LoaderRef, ObjectId, Vm};
+use crate::classes;
 
 p2_math::retail_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +48,7 @@ p2_math::retail_enum! {
 
 impl ESoundOcclusion {
     pub fn of<L: LoaderRef>(vm: &Vm<L>, actor: Option<ObjectId>) -> Self {
-        actor.map_or(Self::Default, |actor| Self::from_byte(vm.store.byte_of(actor, Prop::SoundOcclusion)))
+        actor.map_or(Self::Default, |actor| Self::from_byte(vm.store.byte_of(actor, classes::Actor::SoundOcclusion)))
     }
 }
 
@@ -90,7 +91,7 @@ p2_math::retail_enum! {
 impl<L: LoaderRef> Vm<L> {
 
     pub fn draw_type_of(&self, actor: ObjectId) -> Option<EDrawType> {
-        EDrawType::from_byte(self.store.byte_of(actor, Prop::DrawType))
+        EDrawType::from_byte(self.store.byte_of(actor, classes::Actor::DrawType))
     }
 }
 

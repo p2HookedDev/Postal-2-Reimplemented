@@ -4,7 +4,8 @@ use p2_math::Vector;
 use rustc_hash::FxHashMap;
 
 use crate::profiling::Work;
-use crate::{LoaderRef, ObjectId, Prop, Vm};
+use crate::{LoaderRef, ObjectId, Vm};
+use crate::classes;
 
 const CELL: f32 = 256.0;
 const MAX_SPREAD_CELLS: i64 = 256;
@@ -151,7 +152,7 @@ impl CollisionHash {
 
 impl<L: LoaderRef> Vm<L> {
     fn hash_read(&self, actor: ObjectId) -> Option<(ObjectId, Vector, Option<f32>)> {
-        if self.store.is_deleted(actor) || !self.store.flag_of(actor, Prop::bCollideActors) {
+        if self.store.is_deleted(actor) || !self.store.flag_of(actor, classes::Actor::bCollideActors) {
             return None;
         }
         let world = self.world.is_static(actor);
@@ -159,8 +160,8 @@ impl<L: LoaderRef> Vm<L> {
             let half = (max.x - min.x).max(max.y - min.y) * 0.5;
             return Some((actor, (min + max) * 0.5, Some(half)));
         }
-        let reach = if world { Some(self.store.float_of(actor, Prop::CollisionRadius)) } else { self.placed_reach(actor) };
-        Some((actor, self.store.vector(actor, Prop::Location), reach))
+        let reach = if world { Some(self.store.float_of(actor, classes::Actor::CollisionRadius)) } else { self.placed_reach(actor) };
+        Some((actor, self.store.vector(actor, classes::Actor::Location), reach))
     }
 
     pub(crate) fn collision_hash(&mut self) -> &mut CollisionHash {
@@ -183,7 +184,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn collision_hash_census(&self) -> (usize, usize, usize) {
         let hash = &self.hash;
-        let stale = hash.placed.keys().filter(|&&actor| self.store.is_deleted(actor) || !self.store.flag_of(actor, Prop::bCollideActors)).count();
+        let stale = hash.placed.keys().filter(|&&actor| self.store.is_deleted(actor) || !self.store.flag_of(actor, classes::Actor::bCollideActors)).count();
         (hash.placed.len(), hash.always.len(), stale)
     }
 
@@ -191,7 +192,7 @@ impl<L: LoaderRef> Vm<L> {
         if !self.hash.built {
             return;
         }
-        if self.store.flag_of(actor, Prop::bStatic) {
+        if self.store.flag_of(actor, classes::Actor::bStatic) {
             self.hash.built = false;
             return;
         }
@@ -225,7 +226,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn current_entries(&self, mut found: Vec<Entry>) -> Vec<Entry> {
         for entry in &mut found {
-            entry.blocks = !self.world.is_static(entry.actor) &&self.store.flag_of(entry.actor, Prop::bBlockNonZeroExtentTraces);
+            entry.blocks = !self.world.is_static(entry.actor) &&self.store.flag_of(entry.actor, classes::Actor::bBlockNonZeroExtentTraces);
         }
         found.sort_unstable_by_key(|e| e.actor);
         found
