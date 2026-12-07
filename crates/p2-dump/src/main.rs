@@ -20,11 +20,12 @@ const SKY_ZONE_INFO: &str = "SkyZoneInfo";
 const LOCATION: &str = "Location";
 
 const GEN_NATIVE: &str = "--gen-native";
+const GEN_NATIVE_FUNCTIONS: &str = "--gen-native-functions";
 const SCRIPT_READS: &str = "--script-reads";
 const DEFAULT_INI: &str = "Default.ini";
 const EDITOR_SECTION: &str = "Editor.EditorEngine";
 const EDIT_PACKAGES: &str = "EditPackages";
-const USAGE: &str = "usage: p2-dump --native-reads | p2-dump <package> [--props | --code | --reach | --zones | --surfaces | --texture <name> | --walk | --above | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners | p2-dump <install folder> --gen-native | --retail-layout <out file> | p2-dump <install folder> --script-reads";
+const USAGE: &str = "usage: p2-dump --native-reads | p2-dump <package> [--props | --code | --reach | --zones | --surfaces | --texture <name> | --walk | --above | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners | p2-dump <install folder> --gen-native | --gen-native-functions | --retail-layout <out file> | p2-dump <install folder> --script-reads";
 
 const MATERIAL: &str = "Material";
 const COMBINER: &str = "Combiner";
@@ -612,7 +613,11 @@ fn script_reads(install: &Path, out: &mut impl Write) -> anyhow::Result<()> {
 fn native_layouts(install: &Path, mode: &str, out: &Path) -> anyhow::Result<()> {
     let mut vm = p2_vm::Vm::new(std::sync::Arc::new(script_loader(install)?));
     vm.options.native_layout = p2_vm::native::NativeLayout::Unchecked;
-    let text = if mode == GEN_NATIVE { vm.native_header()? } else { vm.retail_layout()? };
+    let text = match mode {
+        GEN_NATIVE => vm.native_header()?,
+        GEN_NATIVE_FUNCTIONS => vm.native_functions_header()?,
+        _ => vm.retail_layout()?,
+    };
     std::fs::write(out, text).with_context(|| format!("writing {}", out.display()))
 }
 
@@ -629,7 +634,7 @@ fn main() -> anyhow::Result<()> {
         Some("--shaders") => return shader_census(Path::new(&path), &script_loader(Path::new(&path))?, &mut out),
         Some("--combiners") => return combiner_census(Path::new(&path), &script_loader(Path::new(&path))?, &mut out),
         Some(SCRIPT_READS) => return script_reads(Path::new(&path), &mut out),
-        Some(mode @ (GEN_NATIVE | "--retail-layout")) => return native_layouts(Path::new(&path), mode, Path::new(&args.next().context(USAGE)?)),
+        Some(mode @ (GEN_NATIVE | GEN_NATIVE_FUNCTIONS | "--retail-layout")) => return native_layouts(Path::new(&path), mode, Path::new(&args.next().context(USAGE)?)),
         _ => {}
     }
     let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;

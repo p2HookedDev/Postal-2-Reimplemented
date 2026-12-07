@@ -1,7 +1,7 @@
 use p2_math::{Rotator, Vector};
 use crate::ai_move::LatentMove;
 use crate::world::trace;
-use crate::{LoaderRef, ObjectId, Value, Vm};
+use crate::{Kind, LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
 
 const STAIR_MAX_FRAME: f64 = 0.33;
@@ -118,7 +118,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn end_climb_ladder(&mut self, controller: ObjectId, pawn: Option<ObjectId>) {
         let moving = self.script.states.of(controller).and_then(|s| s.latent_move) == Some(LatentMove::MoveToward);
-        let target = self.store.object_of(controller, classes::Controller::MoveTarget).filter(|&target| self.store.is_a(target, "Ladder"));
+        let target = self.store.object_of(controller, classes::Controller::MoveTarget).filter(|&target| self.store.is_a(target, Kind::Ladder));
         let (true, Some(pawn), Some(target)) = (moving, pawn, target) else { return };
         if self.may_overlap(pawn, target) && self.shapes_overlap(pawn, target) {
             self.store.set(pawn, classes::Pawn::Anchor, Value::Object(Some(target)));

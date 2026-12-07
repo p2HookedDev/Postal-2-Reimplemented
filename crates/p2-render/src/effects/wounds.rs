@@ -199,6 +199,10 @@ impl DecalAge {
     pub fn new(tag: u32, life: f32, texture: &str) -> Self {
         Self { tag, life, age: 0.0, blood: is_blood(texture) }
     }
+
+    pub fn end_in(&mut self, seconds: f32) {
+        self.life = if seconds > 0.0 { self.age + seconds } else { 0.0 };
+    }
 }
 
 pub fn is_blood(texture: &str) -> bool {
@@ -249,6 +253,15 @@ mod tests {
     use super::*;
     use p2_host::settings::{MODERN_DECAL_AGING, MODERN_LIQUIDS};
     use crate::gpu::shaders::shader_const;
+
+    #[test]
+    fn an_abandoned_decal_fades_in_the_last_second_of_its_new_life_or_never() {
+        let mut age = DecalAge { tag: 0, life: 3.0, age: 2.5, blood: false };
+        age.end_in(10.0);
+        assert_eq!((fade(age.life, age.age), fade(age.life, age.age + 9.5)), (0.0, 0.5));
+        age.end_in(0.0);
+        assert_eq!(fade(age.life, age.age + 100.0), 0.0);
+    }
 
     #[test]
     fn the_shader_reads_a_wounds_tag_as_it_is_written() {

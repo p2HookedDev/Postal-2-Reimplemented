@@ -41,6 +41,20 @@ impl LatentMove {
     }
 }
 
+const SLEEP_LATENT: i32 = 384;
+const FINISH_ANIM_LATENT: i32 = 385;
+const FINISH_INTERPOLATION_LATENT: i32 = 302;
+
+fn latent_action(movement: Option<LatentMove>, finish_anim: bool, finish_interpolation: bool, sleep: f32) -> i32 {
+    match movement {
+        Some(movement) => movement.number(),
+        None if finish_anim => FINISH_ANIM_LATENT,
+        None if finish_interpolation => FINISH_INTERPOLATION_LATENT,
+        None if sleep > 0.0 => SLEEP_LATENT,
+        None => 0,
+    }
+}
+
 impl<L: LoaderRef> Vm<L> {
     #[expect(clippy::too_many_lines, reason = "one dispatch over the movement natives; each arm is short")]
     pub(crate) fn move_native(&mut self, native: Native, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
@@ -55,8 +69,8 @@ impl<L: LoaderRef> Vm<L> {
         }
         if native == Native::InLatentExecution {
             let number = args.first().map_or(0, int);
-            let current = self.script.states.of(this).and_then(|s| s.latent_move);
-            return Ok(Some(Value::Bool(current.is_some_and(|m| m.number() == number))));
+            let current = self.script.states.of(this).map_or(0, |s| latent_action(s.latent_move, s.finish_anim.is_some(), s.finish_interpolation.is_some(), s.sleep));
+            return Ok(Some(Value::Bool(current == number)));
         }
         let pawn = self.store.object_of(this, classes::Controller::Pawn);
         match native {
@@ -693,4 +707,18 @@ fn within(direction: Vector, reach: f32, up: f32, down: f32) -> bool {
     }
     let threshold = if direction[2] > 0.0 { up } else { down };
     direction[2].abs() <= threshold
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_pending_latent_answers_with_its_number() {
+        assert_eq!(latent_action(Some(LatentMove::MoveToward), false, false, 0.0), 503);
+        assert_eq!(latent_action(None, true, false, 0.0), 385);
+        assert_eq!(latent_action(None, false, true, 0.0), 302);
+        assert_eq!(latent_action(None, false, false, 1.5), 384);
+        assert_eq!(latent_action(None, false, false, 0.0), 0);
+    }
 }

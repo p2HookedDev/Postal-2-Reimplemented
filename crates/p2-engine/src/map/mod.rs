@@ -277,6 +277,7 @@ pub struct Session {
 #[derive(Resource, Default)]
 pub struct Projectors {
     dynamic_decals: FxHashMap<ObjectId, Entity>,
+    abandoned: Vec<(Entity, f32)>,
     mover_decals: FxHashMap<ObjectId, spawned::MoverDecal>,
     decal_movers: FxHashSet<ObjectId>,
     projector_actors: FxHashSet<ObjectId>,

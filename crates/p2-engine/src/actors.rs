@@ -319,11 +319,13 @@ pub fn zone_ambient(vm: &Vm<impl LoaderRef>, zone: ObjectId) -> [f32; 3] {
 }
 
 pub fn zone_fog(vm: &Vm<impl LoaderRef>, zone: ObjectId) -> Option<ZoneFog> {
-    if !vm.store.flag_of(zone, Prop::bDistanceFog) {
+    if !vm.store.flag_of(zone, (classes::ZoneInfo::bDistanceFog, classes::PhysicsVolume::bDistanceFog)) {
         return None;
     }
-    let color = vm.store.color_of(zone, Prop::DistanceFogColor).map_or([0; 3], |[r, g, b, _]| [r, g, b]);
-    Some(ZoneFog { color, start: vm.store.float_of(zone, Prop::DistanceFogStart), end: vm.store.float_of(zone, Prop::DistanceFogEnd) })
+    let color = vm.store.color_of(zone, (classes::ZoneInfo::DistanceFogColor, classes::PhysicsVolume::DistanceFogColor)).map_or([0; 3], |[r, g, b, _]| [r, g, b]);
+    let start = vm.store.float_of(zone, (classes::ZoneInfo::DistanceFogStart, classes::PhysicsVolume::DistanceFogStart));
+    let end = vm.store.float_of(zone, (classes::ZoneInfo::DistanceFogEnd, classes::PhysicsVolume::DistanceFogEnd));
+    Some(ZoneFog { color, start, end, clear: vm.store.flag_of(zone, classes::ZoneInfo::bClearToFogColor) })
 }
 
 pub struct AmbientActor {

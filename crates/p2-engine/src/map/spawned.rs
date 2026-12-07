@@ -436,6 +436,8 @@ pub(super) struct ProjectionParams<'w, 's> {
     particle_projectors: Option<ResMut<'w, p2_render::effects::particle_draw::sprites::ParticleProjectors>>,
     commands: Commands<'w, 's>,
     times: ResMut<'w, FrameTimes>,
+    ages: Query<'w, 's, &'static mut p2_render::effects::wounds::DecalAge>,
+    pieces: Query<'w, 's, &'static bevy::ecs::hierarchy::Children>,
 }
 
 pub(super) fn present_projections(mut session: ResMut<Session>, mut t: ProjectionParams) {
@@ -452,6 +454,33 @@ impl Projectors {
         }
         world.unwatch(actor);
     }
+
+    fn abandon(&mut self, actor: ObjectId, lifetime: f32, world: &mut PlayWorld) -> Option<Entity> {
+        let entity = self.dynamic_decals.remove(&actor)?;
+        self.mover_decals.remove(&actor);
+        world.unwatch(actor);
+        let end = if lifetime > 0.0 { world.level_time() + lifetime } else { f32::INFINITY };
+        self.abandoned.push((entity, end));
+        Some(entity)
+    }
+
+    fn expire_abandoned(&mut self, now: f32, commands: &mut Commands) {
+        self.abandoned.retain(|&(entity, end)| now < end || {
+            commands.entity(entity).despawn();
+            false
+        });
+    }
+}
+
+/// Ours, not retail's: with decal aging on, an abandoned projection fades out over its last second instead of
+/// vanishing at its end, and one kept for good no longer fades on its projector's old lifespan.
+fn end_abandoned_age(ages: &mut Query<&mut p2_render::effects::wounds::DecalAge>, pieces: &Query<&bevy::ecs::hierarchy::Children>, decal: Entity, lifetime: f32) {
+    let children = pieces.get(decal).map(|children| children.to_vec()).unwrap_or_default();
+    for piece in std::iter::once(decal).chain(children) {
+        if let Ok(mut age) = ages.get_mut(piece) {
+            age.end_in(lifetime);
+        }
+    }
 }
 
 fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
@@ -465,8 +494,9 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
     for projector in mover_gone {
         projectors.drop_decal(projector, &mut t.commands, world);
     }
+    projectors.expire_abandoned(world.level_time(), &mut t.commands);
     if let Some(particles) = t.particle_projectors.as_deref_mut() {
-        particles.list.retain(|held| projectors.dynamic_decals.values().any(|&decal| decal == held.decal));
+        particles.list.retain(|held| projectors.dynamic_decals.values().chain(projectors.abandoned.iter().map(|(entity, _)| entity)).any(|&decal| decal == held.decal));
     }
     let origin = world.origin();
     for (projector, decal) in &projectors.mover_decals {
@@ -554,6 +584,13 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
             ProjectorEvent::Detach(actor) => {
                 if let Some(world) = t.play.world_mut() {
                     projectors.drop_decal(actor, &mut t.commands, world);
+                }
+            }
+            ProjectorEvent::Abandon(actor, lifetime) => {
+                if let Some(world) = t.play.world_mut()
+                    && let Some(entity) = projectors.abandon(actor, lifetime, world)
+                {
+                    end_abandoned_age(&mut t.ages, &t.pieces, entity, lifetime);
                 }
             }
         }

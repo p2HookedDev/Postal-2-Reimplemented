@@ -209,7 +209,7 @@ impl Simulation {
             match command {
                 HostCommand::Projector(event) => frame.kept.projections.push(match event {
                     ProjectorEvent::Attach(actor) => (event, projector_actor(vm, actor)),
-                    ProjectorEvent::Detach(_) => (event, None),
+                    ProjectorEvent::Detach(_) | ProjectorEvent::Abandon(..) => (event, None),
                 }),
                 HostCommand::Particle(command) => frame.kept.particles.push(command.with_properties(|emitter| emitter_properties(vm, emitter))),
                 HostCommand::Window(request) => frame.kept.window = Some(request),

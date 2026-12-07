@@ -147,7 +147,7 @@ impl<L: LoaderRef> Vm<L> {
             if !world_geometry {
                 self.notify_bump(other, actor)?;
             }
-            let wall = self.store.is_a(actor, Kind::Pawn) && hit.normal.z < WALL_NORMAL_Z && self.store.is_a(other, "StaticMeshActor");
+            let wall = self.store.is_a(actor, Kind::Pawn) && hit.normal.z < WALL_NORMAL_Z && self.store.is_a(other, Kind::StaticMeshActor);
             if !world_geometry || wall {
                 self.notify_bump(actor, other)?;
             }

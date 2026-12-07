@@ -122,6 +122,7 @@ pub struct EmitterProperties {
     pub allow_particle_spawn: bool,
     pub use_mesh_blend_mode: bool,
     pub render_two_sided: bool,
+    pub use_particle_color: bool,
     pub beam: BeamProperties,
 }
 
@@ -240,6 +241,7 @@ impl Default for EmitterProperties {
             allow_particle_spawn: true,
             use_mesh_blend_mode: true,
             render_two_sided: false,
+            use_particle_color: false,
             beam: BeamProperties::default(),
         }
     }

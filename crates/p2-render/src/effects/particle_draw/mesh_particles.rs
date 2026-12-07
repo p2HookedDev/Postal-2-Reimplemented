@@ -1,4 +1,5 @@
-use bevy::asset::Handle;
+use bevy::asset::{Assets, Handle};
+use bevy::color::Color;
 use bevy::camera::visibility::Visibility;
 use bevy::ecs::change_detection::DetectChangesMut;
 use bevy::ecs::entity::Entity;
@@ -17,7 +18,7 @@ use crate::lighting::lamps::Lamp;
 use crate::effects::particle_frame::DrawnActor;
 use crate::world::scene::SectionView;
 use crate::world::translucent_order::TranslucentDraw;
-use crate::world::view::{SectionMaterial, alpha_key, cull_for};
+use crate::world::view::{AnimatedMaterials, MaterialId, SectionMaterial, alpha_key, cull_for};
 use super::ParticleAssets;
 
 #[derive(Component)]
@@ -34,6 +35,22 @@ pub(super) struct MeshPool {
     sections: Vec<(Handle<Mesh>, SectionMaterial)>,
     slots: Vec<Vec<Entity>>,
     shown: usize,
+    tints: Option<Vec<(Vec<Handle<StandardMaterial>>, [u8; 4])>>,
+}
+
+fn tinted_copies(sections: &[(Handle<Mesh>, SectionMaterial)], materials: &mut Assets<StandardMaterial>, animated: &mut AnimatedMaterials) -> Vec<Handle<StandardMaterial>> {
+    sections
+        .iter()
+        .filter_map(|(_, material)| match material {
+            SectionMaterial::Standard(base) => {
+                let copy = materials.get(base).cloned()?;
+                let copy = materials.add(copy);
+                animated.alias(MaterialId::from(material), MaterialId::from(&SectionMaterial::Standard(copy.clone())));
+                Some(copy)
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn mesh_transform(particle: &MeshParticle) -> Transform {
@@ -67,27 +84,47 @@ impl MeshPool {
                 (section.mesh.clone(), material.clone())
             })
             .collect();
-        Self { sections, slots: Vec::new(), shown: 0 }
+        Self { sections, slots: Vec::new(), shown: 0, tints: (props.use_mesh_blend_mode && props.use_particle_color).then(Vec::new) }
     }
 
     pub(super) fn slots(&self) -> impl Iterator<Item = Entity> {
         self.slots.iter().flatten().copied()
     }
 
-    pub(super) fn place(&mut self, commands: &mut Commands, placed: &mut Query<&mut Transform, (With<PoolSlot>, Without<Lamp>)>, actor: &DrawnActor, order: u32, particles: &[MeshParticle]) {
+    pub(super) fn place(&mut self, commands: &mut Commands, placed: &mut Query<&mut Transform, (With<PoolSlot>, Without<Lamp>)>, actor: &DrawnActor, order: u32, particles: &[MeshParticle], (materials, animated): (&mut Assets<StandardMaterial>, &mut AnimatedMaterials)) {
         let shown = particles.len();
         while self.slots.len() < shown {
             let layer = OverlaySlot(actor.overlay);
             let at = particles.get(self.slots.len()).map_or_else(Transform::default, mesh_transform);
-            let slot: Vec<Entity> = (self.sections.iter())
-                .map(|(mesh, material)| {
+            let copies = self.tints.as_ref().map(|_| tinted_copies(&self.sections, materials, animated));
+            let slot: Vec<Entity> = (self.sections.iter().enumerate())
+                .map(|(index, (mesh, material))| {
                     let section = (Mesh3d(mesh.clone()), at, Visibility::Hidden, PoolSlot);
                     let mut entity = commands.spawn((section, layer, TranslucentDraw::Part { actor: actor.parent, order }, ChildOf(actor.parent)));
-                    material.insert(&mut entity);
+                    match copies.as_ref().and_then(|copies| copies.get(index)) {
+                        Some(copy) => SectionMaterial::Standard(copy.clone()).insert(&mut entity),
+                        None => material.insert(&mut entity),
+                    }
                     entity.id()
                 })
                 .collect();
+            if let (Some(tints), Some(copies)) = (&mut self.tints, copies) {
+                tints.push((copies, [u8::MAX; 4]));
+            }
             self.slots.push(slot);
+        }
+        if let Some(tints) = &mut self.tints {
+            for ((copies, last), particle) in tints.iter_mut().zip(particles) {
+                if *last != particle.color {
+                    *last = particle.color;
+                    let [r, g, b, a] = particle.color;
+                    for copy in copies.iter() {
+                        if let Some(mut material) = materials.get_mut(copy) {
+                            material.base_color = Color::srgba_u8(r, g, b, a);
+                        }
+                    }
+                }
+            }
         }
         for (index, slot) in self.slots.iter().enumerate() {
             let now = index < shown;

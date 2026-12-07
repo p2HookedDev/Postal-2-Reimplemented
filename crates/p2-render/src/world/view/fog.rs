@@ -1,5 +1,5 @@
 use super::*;
-use crate::world::scene::ZoneFogs;
+use crate::world::scene::{ZoneFog, ZoneFogs};
 use bevy::ecs::message::MessageReader;
 
 pub(super) struct FogPlugin;
@@ -16,18 +16,30 @@ fn blend_zone_fog(
     mut zone_fogs: MessageReader<ZoneFogs>,
     facts: Res<FrameFacts>,
     collision: Res<LevelCollision>,
-    mut cameras: Query<(&SceneView, &mut DistanceFog)>,
+    mut cameras: Query<(&SceneView, &mut DistanceFog, Option<&mut Camera>, Has<crate::world::world_pass::WorldCamera>)>,
 ) {
     if let Some(ZoneFogs(fogs)) = zone_fogs.read().last() {
         shown.fogs.clone_from(fogs);
     }
     let model = collision.model();
     let t = settle_step(time.delta_secs(), FOG_BLEND_SECONDS);
-    for (view, mut fog) in &mut cameras {
-        let zone = facts.volume_fog.or_else(|| {
+    for (view, mut fog, camera, main) in &mut cameras {
+        let view_zone = model.and_then(|model| {
             let position = to_bevy(view.position - shown.origin);
-            shown.fogs.get(usize::from(p2_collision::point_zone(model?, position.into()))).copied().flatten()
+            shown.fogs.get(usize::from(p2_collision::point_zone(model, position.into()))).copied().flatten()
         });
+        if let Some(mut camera) = camera.filter(|_| main) {
+            let wanted = view_zone.filter(|zone| zone.clear).map(|ZoneFog { color: [r, g, b], .. }| Color::srgb_u8(r, g, b).to_linear());
+            let current = match camera.clear_color {
+                ClearColorConfig::Custom(color) => Some(color.to_linear()),
+                _ => None,
+            };
+            let blended = blend_clear(current, wanted, t);
+            if blended != current {
+                camera.clear_color = blended.map_or(ClearColorConfig::Default, |color| ClearColorConfig::Custom(color.into()));
+            }
+        }
+        let zone = facts.volume_fog.or(view_zone);
         let target = zone.map(|zone| {
             let [r, g, b] = zone.color;
             (Color::srgb_u8(r, g, b).to_linear(), zone.start, zone.end.max(zone.start + 1.0))
@@ -48,6 +60,15 @@ fn blend_zone_fog(
 
 /// Retail snaps zone fog at a zone crossing; ours fades in both looks.
 const FOG_BLEND_SECONDS: f32 = 0.35;
+
+/// Unlike retail, which switches at the zone crossing, the fog clear colour fades with the fog.
+pub(super) fn blend_clear(shown: Option<LinearRgba>, target: Option<LinearRgba>, t: f32) -> Option<LinearRgba> {
+    let (from, to) = (shown.unwrap_or(LinearRgba::BLACK), target.unwrap_or(LinearRgba::BLACK));
+    let mix = |a: f32, b: f32| a + (b - a) * t;
+    let blended = LinearRgba::rgb(mix(from.red, to.red), mix(from.green, to.green), mix(from.blue, to.blue));
+    let near = [blended.red - to.red, blended.green - to.green, blended.blue - to.blue].iter().all(|d| d.abs() < 1.0 / 512.0);
+    if near { target } else { Some(blended) }
+}
 
 pub(super) fn blend_fog(shown: (LinearRgba, f32, f32), target: Option<(LinearRgba, f32, f32)>, t: f32) -> (LinearRgba, f32, f32) {
     let (color, start, end) = shown;

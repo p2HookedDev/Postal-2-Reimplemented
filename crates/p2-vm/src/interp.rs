@@ -89,7 +89,7 @@ fn cast_of_link(value: u64, class: ClassId) -> Option<bool> {
     (value >> 1 == u64::from(class.0)).then_some(value & 1 != 0)
 }
 
-fn is_native_declaration(native: u16, flags: u32) -> bool {
+pub(crate) fn is_native_declaration(native: u16, flags: u32) -> bool {
     native != 0 || flags & FUNC_NATIVE != 0
 }
 

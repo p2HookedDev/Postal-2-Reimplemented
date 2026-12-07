@@ -22,7 +22,14 @@ impl<L: LoaderRef> Vm<L> {
         let physics = self.store.physics_of(pawn);
         let fixed = self.store.flag_of(pawn, classes::Actor::bFixedRotationDir);
         let rate = self.store.rotator_of(pawn, classes::Actor::RotationRate);
-        let turn = (rate.yaw as f32 * delta).round() as i32;
+        let turn_rate = match controller {
+            Some(c) if human => if rotate { 2.0 * self.store.int_of(c, classes::PlayerController::EnemyTurnSpeed) as f32 } else { 0.0 },
+            Some(c) if rotate && self.store.object_of(c, classes::Controller::Enemy).is_some_and(|enemy| self.store.object_of(c, classes::Controller::Focus) == Some(enemy)) => {
+                self.store.rotator_of(c, classes::Actor::RotationRate).yaw.max(rate.yaw) as f32
+            }
+            _ => rate.yaw as f32,
+        };
+        let turn = (turn_rate * delta).round() as i32;
         let mut rotation = self.store.rotator_of(pawn, classes::Actor::Rotation);
         let mut desired = self.store.rotator_of(pawn, classes::Actor::DesiredRotation);
         if let Some(controller) = controller.filter(|_| rotate) {

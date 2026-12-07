@@ -9,14 +9,13 @@ use crate::config::{tuple_fields, unquote};
 use crate::native_id::Native;
 use crate::interp::float;
 use crate::natives::{bool_arg, float_arg, int_arg, set_out, text_arg};
-use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm};
+use crate::{Error, LoaderRef, NameId, ObjectId, PropertyName, Value, Vm};
 use crate::classes;
 
 const INTERNATIONAL: &str = "int";
 const ENGINE_SECTION: &str = "Engine.Engine";
 const LANGUAGE_KEY: &str = "Language";
 const MAP_FILE_SUFFIX: &str = ".fuk";
-const ACTOR_ID: &str = "ActorID";
 
 static INI_CACHE: Mutex<BTreeMap<PathBuf, Option<Arc<Ini>>>> = Mutex::new(BTreeMap::new());
 static REGISTRY_CACHE: Mutex<BTreeMap<(PathBuf, String), Arc<[RegistryEntry]>>> = Mutex::new(BTreeMap::new());
@@ -212,7 +211,6 @@ fn parse_kill_message(killer: &str, victim: &str, message: &str) -> String {
 }
 
 impl<L: LoaderRef> Vm<L> {
-    #[expect(clippy::unnecessary_wraps, reason = "every native dispatcher has this shape: `natives::call` returns its result")]
     pub(crate) fn util_native(&mut self, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
         let value = match native {
             Native::Floor => Value::Float(float_arg(args, 0).floor()),
@@ -326,7 +324,7 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             Native::PasteFromClipboard => Value::Str(CLIPBOARD.lock().map(|c| c.clone()).unwrap_or_default().into()),
-            _ => return Ok(None),
+            _ => return Err(Error::unknown_native(native)),
         };
         Ok(Some(value))
     }
@@ -412,7 +410,7 @@ impl<L: LoaderRef> Vm<L> {
         self.level.map_or(0.0, |level| self.store.float_of(level, classes::LevelInfo::TimeSeconds))
     }
 
-    fn subtitle_array(&self, manager: ObjectId, array: impl crate::PropertyName) -> Vec<Value> {
+    fn subtitle_array(&self, manager: ObjectId, array: impl PropertyName) -> Vec<Value> {
         match self.store.get(manager, array) {
             Some(Value::Array(items)) => items,
             _ => Vec::new(),
@@ -433,9 +431,9 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn subtitle_actor_index(&self, manager: ObjectId, actor: ObjectId) -> i32 {
-        let Some(Value::Name(id)) = self.store.get(actor, ACTOR_ID) else { return -1 };
+        let Some(Value::Name(id)) = self.store.get(actor, classes::Actor::ActorID) else { return -1 };
         let Some(class) = self.store.object(manager).class else { return -1 };
-        let Some(index) = self.store.class(class).layout.properties.iter().rposition(|p| p.name.eq_ignore_ascii_case(ACTOR_ID)) else { return -1 };
+        let Some(index) = classes::SubtitleManager::ActorID.slot_in(&self.store, class) else { return -1 };
         if id == NameId::NONE {
             return -1;
         }

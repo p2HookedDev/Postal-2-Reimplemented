@@ -1,6 +1,6 @@
 use super::*;
 use super::restyle::{surface_alpha_mode, surface_two_sided};
-use super::fog::blend_fog;
+use super::fog::{blend_clear, blend_fog};
 use super::zone_culling::{CastsUnseen, attachments_with_their_base, forced_shown, move_draws, sun_reaches, walk_view};
 use bevy::math::EulerRot;
 use p2_assets::{Blending, RenderState};
@@ -337,8 +337,8 @@ fn the_sun_measures_fade_in_ranges_from_the_main_view() {
 #[test]
 fn fog_written_before_the_camera_is_placed_starts_to_show_in_that_frame() {
     use crate::world::scene::{ZoneFog, ZoneFogs};
-    let zones = vec![None, Some(ZoneFog { color: [1, 2, 3], start: 10.0, end: 20.0 })];
-    let volume = ZoneFog { color: [200, 0, 0], start: 30.0, end: 40.0 };
+    let zones = vec![None, Some(ZoneFog { color: [1, 2, 3], start: 10.0, end: 20.0, clear: false })];
+    let volume = ZoneFog { color: [200, 0, 0], start: 30.0, end: 40.0, clear: false };
     let mut app = view_app();
     let written = zones.clone();
     app.add_systems(Update, (move |mut facts: ResMut<FrameFacts>, mut fogs: bevy::ecs::message::MessageWriter<ZoneFogs>| {
@@ -398,4 +398,14 @@ fn a_camera_spawned_after_the_setting_takes_its_sample_count() {
     let late = world.spawn((Camera::default(), Msaa::Sample4)).id();
     world.run_system_cached(follow_msaa).expect("runs");
     assert_eq!(world.get::<Msaa>(late), Some(&wanted), "a later camera draws into the same image as the rest");
+}
+
+#[test]
+fn the_fog_clear_fades_in_from_black_and_back_out_to_the_default_clear() {
+    let fog = LinearRgba::rgb(0.5, 0.25, 0.0);
+    let halfway = blend_clear(None, Some(fog), 0.5);
+    assert_eq!(halfway, Some(LinearRgba::rgb(0.25, 0.125, 0.0)));
+    assert_eq!(blend_clear(halfway, Some(fog), 1.0), Some(fog));
+    assert_eq!(blend_clear(Some(fog), None, 1.0), None);
+    assert!(blend_clear(Some(fog), None, 0.5).is_some());
 }

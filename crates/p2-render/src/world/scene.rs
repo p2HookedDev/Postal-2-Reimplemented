@@ -55,6 +55,7 @@ pub struct ZoneFog {
     pub color: [u8; 3],
     pub start: f32,
     pub end: f32,
+    pub clear: bool,
 }
 
 pub struct Scene {

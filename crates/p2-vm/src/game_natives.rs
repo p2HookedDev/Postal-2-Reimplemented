@@ -3,7 +3,7 @@ use p2_package::MAP_EXTENSION;
 use crate::native_id::Native;
 use crate::natives::{float_arg, int_arg, set_out, str_arg, vec3};
 
-use crate::{Error, HostCommand, Kind, LoaderRef, ObjectId, Prop, Value, Vm};
+use crate::{Error, HostCommand, Kind, LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
 
 const LENGTH_SPAWN_LIMIT: usize = 5;
@@ -81,8 +81,8 @@ impl<L: LoaderRef> Vm<L> {
             }
             Native::SetProjectionNormal => {
                 let value = vec3(args.first());
-                self.set_vector(emitter, Prop::ProjectionNormal, value);
-                self.set_vector(emitter, Prop::RealProjectionNormal, value.safe_normal());
+                self.set_vector(emitter, (classes::SpriteEmitter::ProjectionNormal, classes::StripEmitter::ProjectionNormal), value);
+                self.set_vector(emitter, (classes::SpriteEmitter::RealProjectionNormal, classes::StripEmitter::RealProjectionNormal), value.safe_normal());
             }
             Native::SetMaxParticles => {
                 self.store.set(emitter, classes::ParticleEmitter::MaxParticles, args.first().cloned().unwrap_or(Value::Int(0)));
@@ -97,8 +97,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn initialize_projection_normal(&mut self, emitter: ObjectId) {
-        let normal = self.store.vector(emitter, Prop::ProjectionNormal).safe_normal();
-        self.set_vector(emitter, Prop::RealProjectionNormal, normal);
+        let normal = self.store.vector(emitter, (classes::SpriteEmitter::ProjectionNormal, classes::StripEmitter::ProjectionNormal)).safe_normal();
+        self.set_vector(emitter, (classes::SpriteEmitter::RealProjectionNormal, classes::StripEmitter::RealProjectionNormal), normal);
     }
 
     fn spawn_particle_length(&mut self, emitter: ObjectId, start: Vector, end: Vector, size_step: f32) {

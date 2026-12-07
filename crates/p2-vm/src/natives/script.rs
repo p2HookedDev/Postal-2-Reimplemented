@@ -1,6 +1,6 @@
 use p2_math::Vector;
 use crate::native_id::Native;
-use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm};
+use crate::{Error, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
 use super::{bool_arg, float_arg, int_arg, is_struct_value, name_arg, object_arg, set_out, str_arg};
 use crate::classes;
 
@@ -207,7 +207,7 @@ pub(super) fn state_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: O
             }
             return Ok(None);
         }
-        Native::Initialize if this.is_some_and(|this| vm.store.is_a(this, "Interaction")) => {
+        Native::Initialize if this.is_some_and(|this| vm.store.is_a(this, Kind::Interaction)) => {
             if let Some(this) = this {
                 vm.event(this, crate::states::Event::Initialized, Vec::new())?;
             }

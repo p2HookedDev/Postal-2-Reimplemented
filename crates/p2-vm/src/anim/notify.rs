@@ -1,6 +1,6 @@
 use p2_package::PackageId;
 use crate::natives::AUDIO_DEFAULT_RADIUS;
-use crate::{Error, HostCommand, LoaderRef, NameId, ObjectId, PlayedSound, Value, Vm, Prop};
+use crate::{Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, ParticleCommand, PlayedSound, Value, Vm};
 use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
@@ -68,8 +68,13 @@ impl<L: LoaderRef> Vm<L> {
                 .actors()
                 .filter(|&a| !self.store.is_deleted(a) && self.store.object_of(a, classes::Actor::Owner) == Some(owner) && self.store.get(a, classes::Actor::Tag) == Some(Value::Name(tag)))
                 .collect();
+            let expire = self.store.flag_of(notify, classes::AnimNotify_DestroyEffect::bExpireParticles);
             for actor in owned.into_iter().rev() {
-                self.destroy(actor)?;
+                if expire && self.store.is_a(actor, Kind::Emitter) {
+                    self.host.commands.push(HostCommand::Particle(ParticleCommand::Kill(actor)));
+                } else {
+                    self.destroy(actor)?;
+                }
             }
             return Ok(());
         }
@@ -90,9 +95,13 @@ impl<L: LoaderRef> Vm<L> {
             if tag != NameId::NONE {
                 self.store.set(effect, classes::Actor::Tag, Value::Name(tag));
             }
-            for property in [Prop::DrawScale, Prop::DrawScale3D] {
-                if let Some(value) = self.store.get(notify, property) {
-                    self.store.set(effect, property, value);
+            let scales = [
+                (classes::AnimNotify_Effect::DrawScale.erase(), classes::Actor::DrawScale.erase()),
+                (classes::AnimNotify_Effect::DrawScale3D.erase(), classes::Actor::DrawScale3D.erase()),
+            ];
+            for (from, to) in scales {
+                if let Some(value) = self.store.get(notify, from) {
+                    self.store.set(effect, to, value);
                 }
             }
             if attach {

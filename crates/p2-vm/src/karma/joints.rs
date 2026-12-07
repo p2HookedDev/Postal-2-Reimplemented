@@ -5,7 +5,7 @@ use super::{FORCE_SCALE, TORQUE_SCALE};
 use crate::enums::{EHingeType, EPhysics};
 use crate::states::Event;
 use crate::native::Field;
-use crate::{Error, LoaderRef, ObjectId, Prop, Value, Vm, classes};
+use crate::{Error, LoaderRef, ObjectId, Value, Vm, classes};
 
 /// Saved joint anchors are in Karma units, this many Unreal units each.
 const KARMA_UNIT: f32 = p2_physics::UNITS_PER_METER;
@@ -140,8 +140,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn joint_kind(&self, joint: ObjectId) -> Option<JointKind> {
-        let stiffness = self.store.float_of(joint, Prop::KStiffness).abs() * TORQUE_SCALE;
-        let damping = self.store.float_of(joint, Prop::KDamping) * TORQUE_SCALE;
+        let stiffness = self.store.float_of(joint, (classes::KHinge::KStiffness, classes::KConeLimit::KStiffness)).abs() * TORQUE_SCALE;
+        let damping = self.store.float_of(joint, (classes::KHinge::KDamping, classes::KConeLimit::KDamping)) * TORQUE_SCALE;
         let kind = match JointClass::ALL.into_iter().find(|class| self.store.is_a(joint, class.name()))? {
             JointClass::BallSocket => JointKind::BallSocket,
             JointClass::Hinge => JointKind::Hinge(match EHingeType::from_byte(self.store.byte_of(joint, classes::KHinge::KHingeType)) {

@@ -4,23 +4,29 @@ use std::sync::Arc;
 
 use p2_math::{Rotator, Vector};
 use p2_package::flags::RF_NATIVE;
-use p2_script::{StructLayout, Type};
+use p2_script::flags::{CPF_PARM, CPF_RETURN_PARM, FUNC_EVENT};
+use p2_script::{ScriptObject, Source, StructLayout, Type, class_name, read_export};
 
+use crate::interp::is_native_declaration;
 use crate::memory::{self, Shape, StructKind};
 use crate::{ClassId, Error, LoaderRef, NameId, ObjectId, ObjectStore, PropertyName, Vm};
 
 pub mod classes;
+mod function_rows;
+mod functions;
 mod mirror;
 mod retail;
 mod rows;
 
 use classes::CLASSES;
+pub use function_rows::{EVENTS_NOT_SENT, EVENTS_SENT_BY_NAME, NOT_ROUTED, Why};
+pub use functions::FUNCTIONS;
 pub use mirror::{Mirror, NativeWords};
 pub use rows::{NativeRead, ROWS};
 
-/// The names of the fields the host re-reads whenever a script writes them.
-pub(crate) static DRAWN: std::sync::LazyLock<Box<[&'static str]>> =
-    std::sync::LazyLock::new(|| ROWS.iter().filter(|&&(_, read)| read == NativeRead::Drawn).map(|&(field, _)| field.declared().name).collect());
+/// The fields the host re-reads whenever a script writes them.
+pub(crate) static DRAWN: std::sync::LazyLock<Box<[Field<Untyped>]>> =
+    std::sync::LazyLock::new(|| ROWS.iter().filter(|&&(_, read)| read == NativeRead::Drawn).map(|&(field, _)| field).collect());
 
 /// The retail packages whose classes the game's DLLs implement.
 pub const PACKAGES: [&str; 7] = ["Core", "Engine", "Fire", "FPSGame", "BaseFX", "IpDrv", "UWeb"];
@@ -52,6 +58,18 @@ pub struct NativeClass {
     /// The properties the class declares itself, in the order of its layout.
     pub fields: &'static [Declared],
 }
+
+#[derive(Debug)]
+pub struct NativeFunction {
+    pub package: &'static str,
+    pub class: &'static str,
+    pub name: &'static str,
+    pub index: u16,
+    pub flags: u32,
+    pub params: u8,
+}
+
+const FUNCTION: &str = "Function";
 
 /// A property declared by a native class, at the word every subclass keeps it in.
 pub struct Field<T> {
@@ -100,6 +118,11 @@ impl<T> Field<T> {
     fn checked_in(self, store: &ObjectStore, class: ClassId) -> bool {
         store.class(class).natives.contains(&self.class)
     }
+
+    /// The field's slot in a class with `properties` properties whose header classes are `natives`.
+    pub(crate) fn slot_among(self, natives: &[u16], properties: usize) -> Option<usize> {
+        natives.contains(&self.class).then(|| properties - CLASSES[self.class as usize].properties as usize + self.own as usize)
+    }
 }
 
 pub struct Str;
@@ -147,11 +170,8 @@ impl Typed for Untyped {}
 
 impl<T: Typed> PropertyName for Field<T> {
     fn slot_in(self, store: &ObjectStore, class: ClassId) -> Option<usize> {
-        if self.checked_in(store, class) {
-            let declaring = CLASSES[self.class as usize].properties as usize;
-            return Some(store.class(class).layout.properties.len() - declaring + self.own as usize);
-        }
-        store.property_index(class, self.declared().name)
+        let class_info = store.class(class);
+        self.slot_among(&class_info.natives, class_info.layout.properties.len()).or_else(|| store.property_index(class, self.declared().name))
     }
 
     fn is_resolved(self) -> bool {
@@ -169,6 +189,30 @@ impl<T: Typed> PropertyName for Field<T> {
             _ => self.field_in(store, class).filter(|f| f.dim == 1).map(|f| (f.word, f.shape)),
         }
     }
+}
+
+/// A name two native classes declare: the field of the class the object derives from, the first one otherwise.
+impl<T: Typed> PropertyName for (Field<T>, Field<T>) {
+    fn slot_in(self, store: &ObjectStore, class: ClassId) -> Option<usize> {
+        either(self, store, class).slot_in(store, class)
+    }
+
+    fn is_resolved(self) -> bool {
+        true
+    }
+
+    fn script_name(self) -> Option<&'static str> {
+        Some(self.0.declared().name)
+    }
+
+    #[inline]
+    fn word_in(self, store: &ObjectStore, class: ClassId) -> Option<(u32, Shape)> {
+        either(self, store, class).word_in(store, class)
+    }
+}
+
+fn either<T>((first, second): (Field<T>, Field<T>), store: &ObjectStore, class: ClassId) -> Field<T> {
+    if !first.checked_in(store, class) && second.checked_in(store, class) { second } else { first }
 }
 
 pub trait FieldValue: Typed + Sized {
@@ -410,6 +454,48 @@ impl<L: LoaderRef> Vm<L> {
              use super::{{Declared, NativeClass}};\n\
              {consts}\n\
              pub const CLASSES: &[NativeClass] = &[\n{table}];\n"
+        ))
+    }
+
+    /// The source of `native/functions.rs`: every native function the native packages declare (`ScriptedTexture`'s
+    /// class is not marked native, its functions are) and every event their native classes declare.
+    pub fn native_functions_header(&mut self) -> Result<String, Error> {
+        let mut found = Vec::new();
+        for package in PACKAGES {
+            let id = self.loader.loaded_id(package).ok_or_else(|| Error::PackageNotLoaded(package.to_owned()))?;
+            let loaded = self.loader.package(id);
+            let pkg = &loaded.package;
+            for (export, entry) in pkg.exports.iter().enumerate() {
+                let outer = usize::try_from(entry.package_index).ok().and_then(|i| i.checked_sub(1)).and_then(|i| pkg.exports.get(i));
+                let Some(outer) = outer.filter(|o| o.class_index == 0) else { continue };
+                if class_name(pkg, entry) != FUNCTION {
+                    continue;
+                }
+                let Some(ScriptObject::Function(function)) = read_export(pkg, &loaded.data, export)? else { continue };
+                let event = function.flags & FUNC_EVENT != 0 && outer.object_flags & RF_NATIVE != 0;
+                if !event && !is_native_declaration(function.native, function.flags) {
+                    continue;
+                }
+                let layout = self.layouts.layout(Source { package: pkg, data: &loaded.data }, export)?;
+                let params = layout.properties.iter().filter(|p| p.flags & (CPF_PARM | CPF_RETURN_PARM) == CPF_PARM).count();
+                let (class, name) = (pkg.name(outer.object_name).to_owned(), pkg.name(entry.object_name).to_owned());
+                found.push((package, class, name, function.native, function.flags, u8::try_from(params).unwrap_or(u8::MAX)));
+            }
+        }
+        found.sort_by(|a, b| caseless(a.0, b.0).then_with(|| caseless(&a.1, &b.1)).then_with(|| caseless(&a.2, &b.2)));
+        let mut table = String::new();
+        for (package, class, name, index, flags, params) in found {
+            let _ = writeln!(
+                table,
+                "    NativeFunction {{ package: {package:?}, class: {class:?}, name: {name:?}, index: {index}, flags: {flags:#x}, params: {params} }},"
+            );
+        }
+        Ok(format!(
+            "// Generated by `p2-dump --gen-native-functions` from the retail packages: names, indices and flags only.\n\
+             // Do not edit; regenerate.\n\
+             use super::NativeFunction;\n\
+             \n\
+             pub const FUNCTIONS: &[NativeFunction] = &[\n{table}];\n"
         ))
     }
 }

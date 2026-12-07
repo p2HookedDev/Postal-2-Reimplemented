@@ -36,7 +36,13 @@ pub(super) fn sound_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: O
 
 pub(super) fn presentation_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
     let value = match native {
-        Native::AbandonProjector => return Ok(None),
+        Native::AbandonProjector => {
+            if let Some(this) = this {
+                vm.detach_projected_actors(this);
+                vm.host.commands.push(HostCommand::Projector(ProjectorEvent::Abandon(this, optional_float(args, 0, 0.0))));
+            }
+            return Ok(None);
+        }
         Native::AttachProjector | Native::DetachProjector => {
             if let Some(this) = this {
                 if native == Native::AttachProjector {

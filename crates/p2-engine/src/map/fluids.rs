@@ -3,7 +3,7 @@ use p2_math::Vector;
 use p2_particles::{FluidOscillator, FluidSettings, FluidSurface, View};
 use p2_render::effects::fluids::FluidDrawn;
 use p2_render::world::scene::MaterialImages;
-use p2_vm::classes;
+use p2_vm::{Kind, classes};
 
 pub(super) fn camera_view(camera: &Transform, origin: Vec3) -> View {
     let unreal = |v: Vec3| Vector::from(to_bevy(v.to_array()));
@@ -21,7 +21,7 @@ pub(super) struct FluidActor {
 pub(super) fn fluid_actor(vm: &Vm<Arc<Loader>>, actor: ObjectId, seed: u32) -> Option<FluidActor> {
     use p2_vm::Value;
     use p2_vm::native::Field;
-    if !vm.store.is_a(actor, "FluidSurfaceInfo") {
+    if !vm.store.is_a(actor, Kind::FluidSurfaceInfo) {
         return None;
     }
     let float = |object: ObjectId, property: Field<f32>, default: f32| match vm.store.get(object, property) {
@@ -80,7 +80,7 @@ pub(super) fn fluid_actor(vm: &Vm<Arc<Loader>>, actor: ObjectId, seed: u32) -> O
     let mut surface = FluidSurface::new(settings, location, clamp_bitmap, seed);
     surface.oscillators = vm
         .actors()
-        .filter(|&o| !vm.store.is_deleted(o) && vm.store.is_a(o, "FluidSurfaceOscillator") && vm.store.get(o, classes::FluidSurfaceOscillator::FluidInfo) == Some(Value::Object(Some(actor))))
+        .filter(|&o| !vm.store.is_deleted(o) && vm.store.is_a(o, Kind::FluidSurfaceOscillator) && vm.store.get(o, classes::FluidSurfaceOscillator::FluidInfo) == Some(Value::Object(Some(actor))))
         .map(|o| FluidOscillator {
             location: vm.store.location(o),
             frequency: float(o, classes::FluidSurfaceOscillator::Frequency, 1.0),

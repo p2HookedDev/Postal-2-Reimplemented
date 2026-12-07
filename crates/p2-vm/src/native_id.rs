@@ -1,3 +1,5 @@
+use crate::native::{NOT_ROUTED, Why};
+
 macro_rules! natives {
     ($($group:ident: [$($name:ident),* $(,)?]),* $(,)?) => {
         #[expect(non_camel_case_types, reason = "named as the natives' declarations (`Add_IntInt`, `actorReachable`)")]
@@ -525,6 +527,15 @@ natives! {
 }
 
 impl Native {
+    /// The native a function `class` declares binds to: a name two classes declare need not share one body.
+    pub(crate) fn of(class: &str, name: &str) -> Option<Self> {
+        let row = NOT_ROUTED.iter().find(|&&(c, n, _)| c.eq_ignore_ascii_case(class) && n.eq_ignore_ascii_case(name));
+        match row {
+            None | Some((_, _, Why::Stub(_))) => Self::from_name(name),
+            Some(_) => None,
+        }
+    }
+
     pub(crate) fn is_fast(self) -> bool {
         matches!(
             self,

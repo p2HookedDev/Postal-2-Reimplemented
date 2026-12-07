@@ -1,5 +1,5 @@
 use crate::native_id::Native;
-use crate::{Error, HostCommand, LoaderRef, ObjectId, Value, Vm};
+use crate::{Error, HostCommand, Kind, LoaderRef, ObjectId, Value, Vm};
 use super::{bool_arg, int_arg, milliseconds_since_2000, str_arg};
 use crate::classes;
 
@@ -110,7 +110,7 @@ pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this
     let value = match native {
         Native::ConsoleCommand => {
             let (answer, handled) = console_command(vm, str_arg(args, 0))?;
-            if this.is_some_and(|this| vm.store.is_a(this, "Interaction")) { Value::Bool(handled) } else { Value::Str(answer.into()) }
+            if this.is_some_and(|this| vm.store.is_a(this, Kind::Interaction)) { Value::Bool(handled) } else { Value::Str(answer.into()) }
         }
         Native::IsDemoBuild | Native::PlatformIsSteamDeck | Native::PlatformIsMacOS | Native::PlatformIsUnix | Native::IsSteamBuild => Value::Bool(false),
         Native::SteamOwnsDLC | Native::SteamOwnsGame => Value::Bool(u32::try_from(int_arg(args, 0)).is_ok_and(|app| vm.options.steam_apps.contains(&app))),

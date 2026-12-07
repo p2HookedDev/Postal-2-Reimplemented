@@ -52,7 +52,7 @@ pub(super) fn sky_zone_info(vm: &Vm<impl p2_vm::LoaderRef>, map: &str) -> Option
         Some(p2_vm::Value::Object(Some(sky))) => Some(sky),
         _ => None,
     });
-    let sky = linked.or_else(|| live().find(|&o| vm.store.is_a(o, "SkyZoneInfo")))?;
+    let sky = linked.or_else(|| live().find(|&o| vm.store.is_a(o, Kind::SkyZoneInfo)))?;
     Some(location_rotation(vm, sky))
 }
 
@@ -60,7 +60,7 @@ fn child_views(vm: &Vm<impl p2_vm::LoaderRef>, map: &str, model: &Model) -> Vec<
     let prefix = format!("{}.", map.to_ascii_lowercase());
     let warps: Vec<ObjectId> = vm
         .actors()
-        .filter(|&o| !vm.store.is_deleted(o) && vm.store.object(o).path.to_ascii_lowercase().starts_with(&prefix) && vm.store.is_a(o, "WarpZoneInfo"))
+        .filter(|&o| !vm.store.is_deleted(o) && vm.store.object(o).path.to_ascii_lowercase().starts_with(&prefix) && vm.store.is_a(o, Kind::WarpZoneInfo))
         .collect();
     let mirrors = model.surfaces.iter().any(|surface| surface.poly_flags & poly_flags::MIRROR != 0);
     if warps.is_empty() && !mirrors {

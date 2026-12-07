@@ -19,7 +19,7 @@ impl<L: LoaderRef> Vm<L> {
         let extent = (to_world(Vector::new(x1, y1, z1)) - to_world(Vector::new(x0, y0, z0))) * 0.5;
         let class = self.find_class("Engine", "DecoVolumeObject")?;
         for index in 0.. {
-            let Some(Value::Struct(entry)) = self.store.element_of(list, "Decorations", index) else { break };
+            let Some(Value::Struct(entry)) = self.store.element_of(list, classes::DecorationList::Decorations, index) else { break };
             let [Value::Object(mesh), count, draw_scale, align, pitch, yaw, roll] = entry.as_slice() else { continue };
             let count = in_range(self.rng.frand(), range(count));
             for _ in 0..count as i32 {

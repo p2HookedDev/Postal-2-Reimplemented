@@ -51,7 +51,7 @@ impl ObjectStore {
     fn check_drawn_read(&self, property: impl PropertyName) {
         if cfg!(debug_assertions) && self.drawn_reads.load(Ordering::Relaxed) {
             let name = property.script_name();
-            assert!(name.is_some_and(|name| DRAWN.iter().any(|drawn| drawn.eq_ignore_ascii_case(name))), "the host draws from {name:?}, which is not on the drawn list");
+            assert!(name.is_some_and(|name| DRAWN.iter().any(|drawn| drawn.declared().name.eq_ignore_ascii_case(name))), "the host draws from {name:?}, which is not on the drawn list");
         }
     }
 

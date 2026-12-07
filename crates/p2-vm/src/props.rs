@@ -17,106 +17,9 @@ macro_rules! properties {
 }
 
 properties!(
-    Year, Month, DayOfWeek, Day, Hour, Minute, Second, Millisecond,
-    bDeleteMe, bCollideActors, bCollideWorld, bBlockActors, bBlockPlayers, bBlockNonZeroExtentTraces,
-    bBlockZeroExtentTraces, bIgnoreOutOfWorld, bWorldGeometry, bStatic, bNoDelete, bUseCylinderCollision, bOnlyAffectPawns, bProjTarget,
-    bAllowZThrow, bMeleeDamage, bMeleeWeapon,
-    bAlwaysTick, CollisionRadius, CollisionHeight, Touching, Owner, Base, bCollideWhenPlacing, bSkipEncroachmentCheck,
-    Location, Rotation, Velocity, Acceleration, OldAcceleration, Physics, Brush, Mesh, StaticMesh, DrawType, DrawScale,
-    DrawScale3D, PrePivot, LastRenderTime, CullDistance,
-    TimerRate, TimerCounter, bTimerLoop, LifeSpan,
-    Controller, Player, bStasis,
-    bClassBlocker, bExactClassesOnly, bAllowOnlySpecifiedClasses, BlockedClasses, Priority, HeadVolume,
-    TimeSeconds,
-
-    AccelRate, AdjustLoc, AirControl, AirSpeed, Alertness, Anchor, AnimAction, Attach, Attached, AttachmentBone,
-    AttachTag, AvgPhysicsTime, bAdjacentZoneHearing, bAdjusting, bAdvancedTactics, bAllowStasis, BaseEyeHeight,
-    BaseMovementRate, BasePos, BaseRot, bBehindView, bBlockKarma, bBounce, bCanFly, bCanJump, bCanStrafe,
-    bCanWalkOffLedges, bCrawler, bDoTorsoTwist, bEnemyInfoValid, bFixedRotationDir, bForceNoStrafing, bHidden,
-    bIgnoreTimeDilation, bInitializeAnimation, bInterpolating, bIsCrouched, bIsDeathCrawling, bIsPlayer, bIsWalking,
-    bJustTeleported, bKAllowRotate, bKStayUpright, BlendChangeTime, bLOSflag, bLOSHearing, bMovable,
-    bNeverUseStrafing, bNoVelocityUpdate, BobTime, bPendingStasis, bPhysicsAnimUpdate, bPlayedDeath, bPreparingMove,
-    bPushable, BreathTime, bReducedSpeed, bRotateToDesired, bSameZoneHearing, bSliderStasis, bSoftKillZ, bSpecialMove, bStartup,
-    bTearOff, bTryToUncrouch, bUpdateEyeheight, bWantsToCrouch, bWantsToDeathCrawl, bWasCrouched, bWasDeathCrawling, bWasOnGround, bWasWalking, ClimbDir,
-    ConstantAcceleration, ControllerList, CrouchHeight, CrouchRadius, CurrentPath, DeathCrawlHeight, DeathCrawlRadius, DesiredRotation, DesiredSpeed,
-    Destination, DestinationOffset, Disabled, EffectClass, Emitters, Enemy, Floor, FocalPoint, Focus, Game, Gravity,
-    GroundFriction, GroundSpeed, Health, HearingThreshold, Instigator, KarmaMaxSpeed, KeyNum, KillZ,
-    KMass, bKNonSphericalInertia, KInertiaTensor, KCOMOffset, KLinearDamping, KAngularDamping, KFriction, KRestitution, GroundPitchTime,
-    KImpactThreshold, KParams, KSkeleton, KStartEnabled, LastSeeingPos, LastSeenPos, LastSeenTime, LatentFloat,
-    Level, Mass, MaxDesiredSpeed, MaxSpeed, MeleeRange, MinHitWall, MovementAnims, MovementBlendStartTime,
-    MoverGlideType, MoveTarget, MoveTimer, NetMode, nextController, NextPathRadius, NextSwitchCountdown, NextURL,
-    OffsetLocation, OffsetRotation, OldPhysics, OldPos, OldRot, OldRotYaw, OldZ, OnLadder, PathCheckTimeActor,
-    PathCheckTimePoint, Pauser, Pawn, PhysAlpha, PhysicsVolume, Radius, RelativeLocation, RelativeRotation, Role,
-    RotationRate, RouteGoal, SerpentineDist, SerpentineTime, Sound, SoundDampening, Tag, TargetRadius,
-    TerminalVelocity, TimeDilation, TimeSecondsAlways, TimeTillStasis, UncrouchTime, ViewTarget, Volume,
-    WalkFriction, WalkingPct, WaterSpeed, Weapon, ZoneVelocity,
-    AmbientGlow, bUnlit, MaxLights, Skins,
-    FovAngle,
-    Visibility, SightRadius, PeripheralVision, AutoAim, NavigationPointList, bTransientEndPoint, nextNavigationPoint,
-    myHUD, Viewport, Font, Style, bCenter, CurX, CurY, CurYL, OrgX, OrgY, ClipX, ClipY, FontScaleX, FontScaleY, SpaceX,
-    DrawColor, Console, InteractionMaster, BaseMenu,
-    bWindowsMouseAvailable, WindowsMouseX, WindowsMouseY, bShowWindowsMouse, bWindowVisible, GlobalInteractions, LocalInteractions,
-    EyeHeight, DefaultFOV, bTeamGame, PlayerReplicationInfo, Team, ProjectionNormal, SightCounter, bAmbientCreature,
-    RealProjectionNormal, MaxParticles, StartLocationOffset, LineStart, LineEnd, Actor, PlayerInput, Outer, Duration, IntPoint, PathStyle, PathLength, SampleLocations, PathVelocity, bConstantPathVelocity,
-    TotalSceneTime, CurrentTime, PctStarting, PctEnding, PctDuration, Delay, Status, SubActions, bIsRunning,
-    SceneSpeed, CurrentAction, bIsSceneStarted, GameSpeed, Viewer, bLetPlayerSkip, bWantsToSkip, PctSceneComplete,
-    bLetPlayerFastForward, MatineeFastForwardSpeed, NextSceneTag, bLooping, OldPawn, CamOrientation, CameraShake,
-    FlashFog, bFadeOut, EventName, CameraEffect, StartAlpha, EndAlpha, Alpha, DisableAfterDuration, Prop, bValue,
-    MinAlpha, MaxAlpha, FadeInTimePercent, FadeOutTimePercent, OverlayMaterial, OverlaySizeFactor, OverlayXPos,
-    OverlayYPos, OverlayStyle, FinalEffect, BlurAlpha, PathList, End, RouteCache, bBlocked, bCanCrouch, MaxFallSpeed, ExtraCost, RouteDist,
-    bCanWalk, NextNode, HomeNodeLists, PathNodeList, Buoyancy, bWaterVolume, bBounceVelocity, CullTag, FluidFriction, bNoPhysicalLadder,
-    LadderSpeed, bTrailerSameRotation, bTrailerPrePivot, Inventory, bTravel, ForceType,
-    bOwnerNoSee, bOnlyOwnerSee, bDynamicLight, bSpecialLit,
-    LightType, LightBrightness, LightHue, LightSaturation, LightRadius, LightCone, LightPeriod, LightPhase, LightEffect, bCorona,
-    noise1spot, noise1time, noise1loudness, noise2spot, noise2time, noise2loudness,
-    SubtitleManager, SubSound, InvalidSounds, PendingSounds, InvalidTime,
-    bCanSwim, bCanOpenDoors, bCanDoSpecial, bCanClimbLadders, GoalList, PendingMover, bSpecialForced, bForced,
-    ForwardStrafeBias, BackwardStrafeBias, CameraEffects,
-    FootRot, TurnDir, HeadBone, SpineBone1, SpineBone2, FootTurning, FootStill, ViewPitch,
-    AmbientSound, SoundVolume, SoundPitch, SoundRadius, SoundOcclusion, ZoneSounds,
-    Region,
-    TransientSoundVolume, TransientSoundRadius, ActiveParticles, TurnRightAnim, TurnLeftAnim, PhysRate, KeyPos, KeyRot,
-    LookDir, SelectedItem, CheatManager, AdminManager, SizeX, SizeY, ForceRadius, ForceScale, NotifyName, DestroyTag,
-    Bone, StaticMeshInstance, AntiPortal,
-    Texture,
-    Actions, StartControlPoint, EndControlPoint, FluidXSize, FluidYSize, FluidGridSpacing, FluidGridType, ProjTexture, FOV, MaxTraceDistance,
-    bGradient, GradientTexture,
-    Material, Material1, Material2, Diffuse, SelfIllumination, CombineOperation, AlphaOperation, Mask, InvertMask, Modulate2X,
-    Modulate4X,
-    ForcedVisibilityZoneTag, bAcceptsProjectors, AmbientHue, AmbientSaturation, AmbientBrightness, bDistanceFog,
-    DistanceFogColor, DistanceFogStart, DistanceFogEnd, FrameBufferBlendingOp, MaterialBlendingOp, bProjectBSP,
-    bProjectTerrain, bProjectStaticMesh, bProjectActor, bProjectOnUnlit, ProjectTag, bDisturbFluidSurface, SkyZone,
-    bTerrainZone, Brightness, MinCoronaSize, MaxCoronaSize,
-    FluidHeightScale, FluidSpeed, FluidDamping, FluidNoiseFrequency, FluidNoiseStrength, UTiles, UOffset, VTiles, VOffset,
-    AlphaCurveScale, AlphaHeightScale, AlphaMax, RippleVelocityFactor, WarmUpTime, UpdateRate, ClampBitmap, FluidInfo,
-    Frequency, Phase, Strength,
-    MyType, bOnFire, QuantityPerHit,
-    cost, bEndPoint, MyMarker, markedItem, MaxDesireability,
-    bAvoidLedges, bStopAtLedges,
-    bAdjustFromWalls, SerpentineDir, MyDoor, Follower, bNoJumpAdjust, JumpZ, reachFlags, MaxLandingVelocity, Start,
-    MonitoredPawn, MonitorStartLoc, MonitorMaxDistSq, Stimulus, bPropagatesSound, bMuffledHearing, bAroundCornerHearing,
-    markedWarpZone, MyHead, HitDamageType, TakeHitLocation,
-    ExplosionRadius, ExplosionMag, UseLife,
-    bLightChanged, bUseLightingFromBase, StaticMeshLOD, bShouldBaseAtStartup, bStaticLighting, ColLocation, bHiddenEd,
-    bHiddenEdGroup, bEdShouldSnap, bPathColliding, bDirectional, bPathsRebuilt, ResetAfterChange, BranchProbability,
-    BranchSpawnAmountRange, LinkupLifetime, BranchEmitter, bFogZone, iWarpZone, bProjectParticles, bClipBSP,
-    bProjectOnParallelBSP, bProjectOnAlpha, SavedPos, SavedRot, WorldRaytraceKey, BrushRaytraceKey, bAutoDoor,
-    bDynamicLightMover, ProscribedPaths, ForcedPaths, bPathsChanged, MainScale, PostScale, bKDisableCollision, KStiffness,
-    bAmbientGlow, TestRipple, TestRippleSpeed, TestRippleRadius, TestRippleStrength, ClampTerrain, OscillationRate,
-    KConstraintActor1, KConstraintActor2, KPos1, KPriAxis1, KSecAxis1, KPos2, KPriAxis2, KSecAxis2, bKForceFrameUpdate,
-    KHingeType, KDamping, KDesiredAngVel, KMaxTorque, KDesiredAngle, KAltDesiredAngle, KUseAltDesired, KHalfAngle,
-    KForceThreshold, bKSteeringLocked, KSuspLowLimit, KSuspHighLimit, KSuspStiffness, KSuspDamping, KSuspRef,
-    Summary, Screenshot, VisibleGroups, CameraLocationTop, CameraLocationDynamic, CameraLocationSide, CameraLocationFront,
-    CameraRotationDynamic, bSelected, LineColor, bShadowCast, RepSkin, CsgOper, PolyFlags, RotInterpolator, PrevOrientation,
-    Terrains, TexUPanSpeed, TexVPanSpeed, TerrainMap, Layers, QuadVisibilityBitmap, EdgeTurnBitmap, bNoAIRelevance,
-    bTempNoCollide, bAutoAlignToTerrain, CrouchedPct, Description, IdealPlayerCountMin, DecoTextName, AutoReset,
-    TerrainScale, DecoLayers, bInstantRespawn, Text, DisplayInEditor, TextColor, FontSize, MaxViewDist, OldTickTime,
-    bEnabled, bTriggered, SeenActor, RequiredViewDir,
+    bAllowZThrow, bMeleeDamage, bHidden, BobTime, bValue, bWindowVisible, ExplosionMag, ExplosionRadius, FadeInTimePercent, FadeOutTimePercent, MaxAlpha,
+    MinAlpha, MyHead, MyMarker, OverlaySizeFactor, OverlayStyle, OverlayXPos, OverlayYPos, Prop, QuantityPerHit, UseLife,
 );
-
-pub(crate) fn property_names() -> impl Iterator<Item = &'static str> {
-    PROPERTY_NAMES.iter().copied()
-}
 
 macro_rules! kinds {
     ($($name:ident),* $(,)?) => {
@@ -134,7 +37,8 @@ kinds!(
     ActionMoveCamera, SubActionOrientation, SubActionFade, SubActionFOV, SubActionSceneSpeed, SubActionGameSpeed, SubActionCameraShake, SubActionTrigger, SubActionCameraEffect, SubActionTitle, SubActionSceneProps, Door, Pickup,
     PersonController, BloodPuddle, Modifier, Shader, Combiner, MaterialSwitch, FluidSurfaceInfo,
     Light, HUD, StripEmitter, SuperSpriteEmitter, MeshEmitter, BeamEmitter, ParticleEmitter, ZoneInfo, WarpZoneInfo,
-    TexRotator, TerrainInfo, Note, LineOfSightTrigger,
+    TexRotator, TerrainInfo, Note, LineOfSightTrigger, KActor, Player, Ladder, Interaction, InventorySpot, WarpZoneMarker,
+    StaticMeshActor, FluidSurfaceOscillator, SkyZoneInfo,
 );
 
 #[derive(Debug, Default)]
@@ -147,7 +51,7 @@ pub(crate) struct Resolved {
 }
 
 impl Resolved {
-    pub(crate) fn new(slot_of: impl Fn(&str) -> Option<usize>, fields: &[Field], name: &str, super_kinds: u128) -> Self {
+    pub(crate) fn new(slot_of: impl Fn(&str) -> Option<usize>, fields: &[Field], (name, natives): (&str, &[u16]), super_kinds: u128) -> Self {
         let slots: Box<[u32]> = PROPERTY_NAMES.iter().map(|&p| slot_of(p).map_or(u32::MAX, |i| i as u32)).collect();
         let words = slots
             .iter()
@@ -157,7 +61,7 @@ impl Resolved {
             })
             .collect();
         let own = KIND_NAMES.iter().position(|k| k.eq_ignore_ascii_case(name)).map_or(0, |bit| 1 << bit);
-        let (drawn_words, drawn_heaps) = drawn_flags(&slot_of, fields);
+        let (drawn_words, drawn_heaps) = drawn_flags(&slot_of, fields, natives);
         Self { slots, words, kinds: super_kinds | own, drawn_words, drawn_heaps }
     }
 
@@ -171,11 +75,16 @@ impl Resolved {
     }
 }
 
-fn drawn_flags(slot_of: &impl Fn(&str) -> Option<usize>, fields: &[Field]) -> (Box<[bool]>, Box<[bool]>) {
+/// A class the header holds takes the drawn fields it derives; any other class (a fixture) takes them by name.
+fn drawn_flags(slot_of: &impl Fn(&str) -> Option<usize>, fields: &[Field], natives: &[u16]) -> (Box<[bool]>, Box<[bool]>) {
     let spans = || fields.iter().map(Span::of);
     let mut words = vec![false; spans().map(|s| s.word + s.words).max().unwrap_or(0) as usize];
     let mut heaps = vec![false; spans().map(|s| s.heap + s.heaps).max().unwrap_or(0) as usize];
-    for field in DRAWN.iter().filter_map(|name| fields.get(slot_of(name)?)) {
+    let slot = |drawn: crate::native::Field<crate::native::Untyped>| match natives {
+        [] => slot_of(drawn.declared().name),
+        _ => drawn.slot_among(natives, fields.len()),
+    };
+    for field in DRAWN.iter().filter_map(|&drawn| fields.get(slot(drawn)?)) {
         let span = Span::of(field);
         if let Some(flags) = words.get_mut(span.word as usize..(span.word + span.words) as usize) {
             flags.fill(true);
@@ -323,7 +232,7 @@ mod tests {
         ];
         let names = ["TimerCounter", "Location", "Skins", "MoveTimer"];
         let slot_of = |name: &str| names.iter().position(|n| *n == name);
-        let resolved = Resolved::new(slot_of, &fields, "Thing", 0);
+        let resolved = Resolved::new(slot_of, &fields, ("Thing", &[]), 0);
         let scalar = |word, heap| resolved.drawn(Span::place(word, heap, (1, 0), 1));
         assert!(!scalar(0, 0));
         assert!(scalar(2, 0));

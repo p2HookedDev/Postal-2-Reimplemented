@@ -11,8 +11,12 @@ const ENGINE: &str = "Engine";
 const MOVIE_CLASS: &str = "Movie";
 const MOVIE_PROPERTY: &str = "Movie";
 
-const MAX_SPAWN: i32 = 1024;
 const MAX_QUEUED: usize = 256;
+
+// MaxParticles stands for MaxActiveParticles, which the emitter's initialisation copies from it.
+fn spawn_count(requested: i32, max: i32) -> i32 {
+    requested.min(max).max(0)
+}
 
 fn queue<T>(queue: &mut Vec<T>, item: T) {
     if queue.len() >= MAX_QUEUED {
@@ -137,7 +141,7 @@ impl<L: LoaderRef> Vm<L> {
 
     /// Our addition: retail leaves Karma props out (`bAcceptsProjectors` off) and decals where they were cast.
     pub(crate) fn moving_receiver(&self, actor: ObjectId) -> bool {
-        self.store.is_a(actor, Kind::Mover) || self.store.is_a(actor, "KActor") || self.store.physics_of(actor) == Some(EPhysics::Karma)
+        self.store.is_a(actor, Kind::Mover) || self.store.is_a(actor, Kind::KActor) || self.store.physics_of(actor) == Some(EPhysics::Karma)
     }
 
     pub(crate) fn attach_static_meshes(&mut self, projector: ObjectId) {
@@ -252,8 +256,8 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             Native::SpawnParticle if self.store.is_a(this, self.script.lookups.class_names.particle_emitter) => {
-                let max = self.store.int_of(this, classes::ParticleEmitter::MaxParticles).clamp(0, MAX_SPAWN);
-                let amount = int_arg(args, 0).clamp(0, max);
+                let max = self.store.int_of(this, classes::ParticleEmitter::MaxParticles);
+                let amount = spawn_count(int_arg(args, 0), max);
                 let offset = self.store.vector(this, classes::ParticleEmitter::StartLocationOffset);
                 for _ in 0..amount {
                     self.host.commands.push(HostCommand::Particle(ParticleCommand::Spawn { emitter: this, offset, line: None }));
@@ -484,6 +488,15 @@ fn screen_to_near_plane(pixel: [f32; 2], size: [f32; 2], fov: f32, rotation: Rot
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_particle_spawn_is_clamped_to_the_emitter_size() {
+        assert_eq!(spawn_count(5, 3), 3);
+        assert_eq!(spawn_count(2, 3), 2);
+        assert_eq!(spawn_count(-4, 3), 0);
+        assert_eq!(spawn_count(4, -1), 0);
+        assert_eq!(spawn_count(5000, 4096), 4096);
+    }
 
     #[test]
     fn a_fluid_hit_is_where_the_script_says_the_ground_was() {

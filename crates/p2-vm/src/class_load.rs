@@ -72,10 +72,10 @@ impl<L: LoaderRef> Vm<L> {
         let lower = lowercase_index(&layout);
         let slot_of = |p: &str| index.get(p).copied().or_else(|| lower_lookup(&lower, p));
         let fields = &self.store.memory.get(mem_layout).fields;
-        let resolved = props::Resolved::new(slot_of, fields, self.store.name(name), super_class.map_or(0, |s| self.store.class(s).resolved.kinds()));
         let identity = (loaded.name.as_str(), self.store.name(name), entry.object_flags);
         let words = self.store.memory.get(mem_layout).words;
         let (natives, native_words) = native::link(&self.store, identity, super_class, (&layout, fields, words), self.options.native_layout)?;
+        let resolved = props::Resolved::new(slot_of, fields, (self.store.name(name), &natives), super_class.map_or(0, |s| self.store.class(s).resolved.kinds()));
         let lower_index = std::sync::OnceLock::from(lower);
         let mem = mem_layout;
         let last_named = |name: &str| layout.properties.iter().rposition(|p| p.name.eq_ignore_ascii_case(name));

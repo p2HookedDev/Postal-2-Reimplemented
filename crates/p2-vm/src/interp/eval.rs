@@ -1,7 +1,7 @@
 use p2_package::PackageId;
 use p2_script::Expr;
 use p2_math::{Rotator, Vector};
-use crate::{ClassId, Error, NameId, ObjectId, LoaderRef, Value, Vm};
+use crate::{ClassId, Error, Kind, NameId, ObjectId, LoaderRef, Value, Vm};
 use super::{
     Frame, MAX_SCRIPT_DEPTH, PrimCast, Target, cast, cast_link, cast_of_link, is_place, linked, same_value, set_link,
     unlink,
@@ -175,7 +175,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let target = self.cast_target(package, class);
         let class_name = self.store.name(target);
-        let viewport = class_name.eq_ignore_ascii_case("Viewport") && self.store.is_a(object, "Player");
+        let viewport = class_name.eq_ignore_ascii_case("Viewport") && self.store.is_a(object, Kind::Player);
         let keeps = self.store.is_a(object, target) || self.stub_is_a(object, class_name) || viewport;
         if let Some(key) = key {
             self.script.lookups.casts.insert(key, keeps);

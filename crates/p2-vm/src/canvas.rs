@@ -125,7 +125,6 @@ impl Canvas {
         CanvasFont { font, scale, space_x: store.float_of(canvas, classes::Canvas::SpaceX) }
     }
 
-    #[expect(clippy::unnecessary_wraps, reason = "every native dispatcher has this shape: `natives::call` returns its result")]
     fn native(&mut self, store: &mut ObjectStore, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
         let Some(canvas) = this else { return Ok(None) };
         let float_of = |store: &ObjectStore, property: crate::native::Field<f32>| store.float_of(canvas, property);
@@ -226,7 +225,7 @@ impl Canvas {
                     self.clear_next = true;
                 }
             }
-            _ => {}
+            _ => return Err(Error::unknown_native(native)),
         }
         Ok(None)
     }

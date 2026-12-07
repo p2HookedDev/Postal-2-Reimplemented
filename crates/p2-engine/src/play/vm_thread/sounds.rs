@@ -5,11 +5,11 @@ impl Simulation {
     fn zone_sounds(&mut self, listener: Vector) -> Option<Vec<ZoneSound>> {
         let vm = &mut self.vm;
         let mut sources: Vec<ObjectId> = vm.zone_at(listener).into_iter().collect();
-        sources.extend(self.volumes.iter().copied().filter(|&volume| matches!(vm.store.get(volume, Prop::ZoneSounds), Some(p2_vm::Value::Array(ref entries)) if !entries.is_empty()) && vm.encompasses(volume, listener)));
+        sources.extend(self.volumes.iter().copied().filter(|&volume| matches!(vm.store.get(volume, classes::Volume::ZoneSounds), Some(p2_vm::Value::Array(ref entries)) if !entries.is_empty()) && vm.encompasses(volume, listener)));
         let (sound_volume, music_volume) = (vm.sound_volume(), vm.music_volume());
         let mut heard: Vec<(ZoneSound, Option<ObjectId>)> = Vec::new();
         for source in sources {
-            let Some(p2_vm::Value::Array(entries)) = vm.store.get(source, Prop::ZoneSounds) else { continue };
+            let Some(p2_vm::Value::Array(entries)) = vm.store.get(source, (classes::ZoneInfo::ZoneSounds, classes::Volume::ZoneSounds)) else { continue };
             let pitch = match vm.store.get(source, classes::Actor::SoundPitch) {
                 Some(p2_vm::Value::Byte(pitch)) => pitch_factor(f32::from(pitch) / 64.0),
                 _ => 1.0,

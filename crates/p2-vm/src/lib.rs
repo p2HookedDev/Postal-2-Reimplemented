@@ -231,6 +231,8 @@ pub struct Diagnostics {
     pub count_work: bool,
     pub(crate) function_profile: Option<profiling::FunctionProfile>,
     pub(crate) script_trace: Option<script_trace::ScriptTrace>,
+    /// What each loaded package's script code names, decoded once: a package does not change while the game runs.
+    pub(crate) script_named: FxHashMap<PackageId, FxHashSet<(String, String)>>,
 }
 
 impl Diagnostics {
@@ -348,10 +350,12 @@ impl SoundStop {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ProjectorEvent {
     Attach(ObjectId),
     Detach(ObjectId),
+    /// The projection outlives its actor for the given seconds (0: for good).
+    Abandon(ObjectId, f32),
 }
 
 /// A song asked for while music was off. Retail keeps its name and starts it once the music volume is raised; the

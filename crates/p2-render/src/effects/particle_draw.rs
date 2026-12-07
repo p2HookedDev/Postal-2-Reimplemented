@@ -128,7 +128,7 @@ pub fn draw_particles(
         }
         for (order, (draw, emitter)) in actor.emitters.iter_mut().zip(&slot.emitters).enumerate() {
             if let Some(pool) = &mut draw.pool {
-                pool.place(&mut commands, &mut pool_slots, slot, order as u32, &emitter.meshes);
+                pool.place(&mut commands, &mut pool_slots, slot, order as u32, &emitter.meshes, (&mut assets.standard_materials, &mut assets.animated));
             }
         }
         let mut writes =

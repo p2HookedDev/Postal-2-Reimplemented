@@ -30,7 +30,7 @@ use p2_bevy_assets::to_bevy;
 use p2_package::Loader;
 use p2_particles::{ActorForce, EmitterProperties};
 use p2_vm::{
-    CanvasItem, HostCommand, Kind, MusicCommand, ObjectId, ParticleCommand, PlayedSound, ProjectorEvent, Prop, Vm,
+    CanvasItem, HostCommand, Kind, MusicCommand, ObjectId, ParticleCommand, PlayedSound, ProjectorEvent, Vm,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 

@@ -570,7 +570,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn inventory_weight(&mut self, spot: ObjectId, pawn: ObjectId, visited: i32, best: f32) -> Result<f32, Error> {
-        let Some(controller) = self.store.object_of(pawn, classes::Pawn::Controller).filter(|_| self.store.is_a(spot, "InventorySpot")) else { return Ok(0.0) };
+        let Some(controller) = self.store.object_of(pawn, classes::Pawn::Controller).filter(|_| self.store.is_a(spot, Kind::InventorySpot)) else { return Ok(0.0) };
         let Some(item) = self.store.object_of(spot, classes::InventorySpot::markedItem).filter(|&item| !self.store.is_deleted(item)) else { return Ok(0.0) };
         let ready = self.is_probing(item, EProbe::Touch as u32)? || self.store.float_of(item, classes::Actor::LatentFloat) < PICKUP_RESPAWN_WAIT;
         let visited = visited as f32;
@@ -630,7 +630,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             if end_anchor.is_none() && specified_end {
                 let Some(found) = self.find_end_anchor(pawn, goal, goal_location) else {
-                    if let Some(decoration) = goal.filter(|&goal| self.store.is_a(goal, "Decoration")) {
+                    if let Some(decoration) = goal.filter(|&goal| self.store.is_a(goal, Kind::Decoration)) {
                         self.event(decoration, "NotReachableBy", [Value::Object(Some(pawn))])?;
                     }
                     return Ok(0.0);
@@ -748,7 +748,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let location = self.store.vector(pawn, classes::Actor::Location);
         let there = self.store.vector(target, classes::Actor::Location);
-        let node = self.store.object_of(target, Prop::MyMarker).filter(|_| self.store.is_a(target, "Pickup")).unwrap_or(target);
+        let node = self.store.object_of(target, Prop::MyMarker).filter(|_| self.store.is_a(target, Kind::Pickup)).unwrap_or(target);
         let radius = self.store.float_of(pawn, classes::Actor::CollisionRadius);
         if anchor == AnchorCheck::Checked
             && radius <= ANCHOR_SHORTCUT_MAX_RADIUS
@@ -812,7 +812,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn reachable(&mut self, pawn: ObjectId, from: Vector, to: Vector, goal: Option<ObjectId>) -> bool {
-        let crouches = self.store.flag_of(pawn, classes::Pawn::bCanCrouch) && !self.store.flag_of(pawn, classes::Pawn::bIsCrouched) && !self.store.is_a(pawn, "FPSPawn");
+        let crouches = self.store.flag_of(pawn, classes::Pawn::bCanCrouch) && !self.store.flag_of(pawn, classes::Pawn::bIsCrouched) && !self.store.is_a(pawn, Kind::FPSPawn);
         let standing = self.store.collision_size(pawn);
         let crouched = self.crouch_size(pawn);
         if !crouches || standing == crouched {
@@ -843,7 +843,7 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(goal) = goal
             && let Some(ladder) = self.store.object_of(pawn, classes::Pawn::OnLadder)
         {
-            let goal_ladder = if self.store.is_a(goal, "Ladder") {
+            let goal_ladder = if self.store.is_a(goal, Kind::Ladder) {
                 self.store.object_of(goal, classes::Ladder::MyLadder)
             } else if self.store.physics_of(goal) == Some(EPhysics::Ladder) && self.store.is_a(goal, Kind::Pawn) {
                 self.store.object_of(goal, classes::Pawn::OnLadder)
@@ -938,7 +938,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn in_marked_warp_zone(&self, at: Vector, goal: Option<ObjectId>) -> bool {
-        goal.filter(|&goal| self.store.is_a(goal, "WarpZoneMarker"))
+        goal.filter(|&goal| self.store.is_a(goal, Kind::WarpZoneMarker))
             .and_then(|goal| self.store.object_of(goal, classes::WarpZoneMarker::markedWarpZone))
             .is_some_and(|zone| self.zone_at(at) == Some(zone))
     }

@@ -123,6 +123,7 @@ impl EmitterProperties {
         read!(lookup, "AllowParticleSpawn", p.allow_particle_spawn, b);
         read!(lookup, "UseMeshBlendMode", p.use_mesh_blend_mode, b);
         read!(lookup, "RenderTwoSided", p.render_two_sided, b);
+        read!(lookup, "UseParticleColor", p.use_particle_color, b);
         read!(lookup, "DetermineEndPointBy", p.beam.end_by, by_index(BeamEnd::BY_INDEX, BeamEnd::Velocity));
         read!(lookup, "BeamDistanceRange", p.beam.distance_range, range);
         read!(lookup, "BeamEndPoints", p.beam.end_points, |v: &PropertyValue| {
