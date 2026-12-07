@@ -30,6 +30,7 @@ const FILE: &str = "sun_shafts.wesl";
 const LABEL: &str = "sun shafts";
 const SHAFTS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 const RAYS_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+const SOURCE_REACH: f32 = 0.45;
 
 struct Stage {
     label: &'static str,
@@ -70,8 +71,11 @@ pub(crate) struct SunShafts {
 }
 
 impl SunShafts {
-    pub(crate) fn new(at: Vec2, aspect: f32) -> Self {
-        Self { sun: Vec4::new(at.x, at.y, 0.0, aspect) }
+    pub(crate) fn new(at: Vec2, aspect: f32) -> Option<Self> {
+        if ((-at).max(at - Vec2::ONE).max(Vec2::ZERO) * Vec2::new(aspect, 1.0)).length() >= SOURCE_REACH {
+            return None;
+        }
+        Some(Self { sun: Vec4::new(at.x, at.y, 0.0, aspect) })
     }
 }
 
@@ -154,9 +158,27 @@ fn draw_sun_shafts(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::gpu::shaders::shader_const;
+
     #[test]
     fn rust_structs_match_the_shader_structs() {
         use crate::gpu::shader_layouts::shader_layout;
-        shader_layout!(super::SunShafts as "Shafts" in super::FILE, { sun });
+        shader_layout!(SunShafts as "Shafts" in FILE, { sun });
+    }
+
+    #[test]
+    fn the_shader_holds_the_same_source_reach() {
+        let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/sun_shafts.wesl"));
+        assert_eq!(shader_const(source, "SOURCE_REACH") as f32, SOURCE_REACH);
+    }
+
+    #[test]
+    fn the_passes_run_only_while_the_source_reaches_the_screen() {
+        let aspect = 16.0 / 9.0;
+        assert!(SunShafts::new(Vec2::splat(0.5), aspect).is_some());
+        assert!(SunShafts::new(Vec2::new(1.0 + (SOURCE_REACH - 0.01) / aspect, 0.5), aspect).is_some());
+        assert!(SunShafts::new(Vec2::new(1.0 + (SOURCE_REACH + 0.01) / aspect, 0.5), aspect).is_none());
+        assert!(SunShafts::new(Vec2::new(0.5, -(SOURCE_REACH + 0.01)), aspect).is_none());
     }
 }

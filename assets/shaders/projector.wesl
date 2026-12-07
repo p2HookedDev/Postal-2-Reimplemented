@@ -1030,7 +1030,9 @@ fn riser_run(pool: Pool, index: i32, slot: u32, corner: vec2<i32>, p: vec2<f32>,
     var speed = 0.0;
     var blood = 0.0;
     var kinds = vec4(0.0);
-    for (var j = 0; j < 4; j++) {
+    // Always 4, kept opaque as in `pool_at` so only one row's taps are held at once.
+    let rows = 4 + min(index, 0);
+    for (var j = 0; j < rows; j++) {
         for (var i = 0; i < 4; i++) {
             let texel = vec2<i32>(base) + vec2(i - 1, j - 1);
             let t = textureLoad(mesh_view_bindings::clustered_decal_textures[index], corner + texel, 0);
@@ -1152,7 +1154,9 @@ fn pool_at(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver: u3
         var height_slope = vec2(0.0);
         var dry_h: half = 0.0;
         var dry_slope_h = vec2<half>(0.0);
-        for (var j = 0; j < 4; j++) {
+        // Always 4 but unfoldable, so the rows stay a loop holding one row's taps at a time.
+        let rows = 4 + min(index, 0);
+        for (var j = 0; j < rows; j++) {
             for (var i = 0; i < 4; i++) {
                 let t = textureLoad(mesh_view_bindings::clustered_decal_textures[index], corner + vec2<i32>(base) + vec2(i - 1, j - 1), 0);
                 let off = t.z - standing - dot(incline, vec2(f32(i) - 1.0, f32(j) - 1.0) - f);

@@ -129,6 +129,18 @@ pub(super) struct Sent {
     pub(super) others: Vec<ObjectId>,
 }
 
+/// Actors a pass may skip: their last pass found nothing to send, and since then no write reached them, no drawn
+/// write reached one of their `others` and the key a pass compares stayed the same.
+#[derive(Default)]
+pub(super) struct Quiet {
+    pub(super) actors: FxHashSet<ObjectId>,
+    pub(super) key: (ViewKey, u32, Option<ObjectId>),
+    pub(super) dependents: FxHashMap<ObjectId, Vec<ObjectId>>,
+    pub(super) written: Vec<ObjectId>,
+    pub(super) others: Vec<ObjectId>,
+    peeked: usize,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct ViewKey {
     pub(super) viewed: Option<ObjectId>,
@@ -276,6 +288,7 @@ pub(super) struct Simulation {
     pub(super) fluid_surfaces: Vec<ObjectId>,
     pub(super) corona_lights: Vec<ObjectId>,
     pub(super) corona_quads: FxHashSet<ObjectId>,
+    pub(super) actor_zones: ZoneCache,
     pub(super) posed: FxHashSet<ObjectId>,
     pub(super) animations: FxHashMap<ObjectId, Option<Arc<PlayedAnimation>>>,
     pub(super) sequences: FxHashMap<(ObjectId, p2_vm::NameId), Option<usize>>,
@@ -283,6 +296,7 @@ pub(super) struct Simulation {
     /// Per beam emitter, the actor found for each end point tag; found again only when the end point count changes.
     pub(super) beam_actors: FxHashMap<(ObjectId, usize), Vec<Option<ObjectId>>>,
     pub(super) sent: FxHashMap<ObjectId, Sent>,
+    pub(super) quiet: Quiet,
     pub(super) mirrored: FxHashMap<ObjectId, p2_vm::native::NativeWords>,
     pub(super) mark: u64,
     pub(super) time_dilation: u32,
@@ -318,6 +332,20 @@ pub(super) struct WorkSecond {
     slowest: Option<(Duration, Vec<(&'static str, u64)>, Vec<(String, p2_vm::FunctionTime)>)>,
 }
 
+/// Each actor's zone with the location bits it was found at; the level model never changes while a Simulation lives.
+#[derive(Default)]
+pub(super) struct ZoneCache(FxHashMap<ObjectId, ([u32; 3], u8)>);
+
+impl ZoneCache {
+    pub(super) fn zone(&mut self, actor: ObjectId, at: Vector, find: impl FnOnce(Vector) -> u8) -> u8 {
+        let bits = <[f32; 3]>::from(at).map(f32::to_bits);
+        match self.0.entry(actor) {
+            std::collections::hash_map::Entry::Occupied(held) if held.get().0 == bits => held.get().1,
+            entry => entry.insert_entry((bits, find(at))).get().1,
+        }
+    }
+}
+
 pub(super) enum Slot {
     Here(Box<Simulation>),
     Away,
@@ -348,6 +376,29 @@ impl Worker {
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cached_zone_is_found_again_only_when_its_actor_moves_to_other_bits() {
+        let (mut zones, mut finds) = (ZoneCache::default(), 0);
+        let (a, b) = (ObjectId::from_index(1), ObjectId::from_index(2));
+        let mut zone = |actor, at: [f32; 3], answer| {
+            zones.zone(actor, at.into(), |_| {
+                finds += 1;
+                answer
+            })
+        };
+        assert_eq!(zone(a, [1.0, 2.0, 0.0], 4), 4);
+        assert_eq!(zone(a, [1.0, 2.0, 0.0], 9), 4);
+        assert_eq!(zone(b, [1.0, 2.0, 0.0], 5), 5);
+        assert_eq!(zone(a, [1.0, 2.0, -0.0], 6), 6);
+        assert_eq!(zone(a, [1.0, 2.0, -0.0], 7), 6);
+        assert_eq!(finds, 3);
     }
 }
 

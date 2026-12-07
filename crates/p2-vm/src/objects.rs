@@ -69,7 +69,9 @@ impl<L: LoaderRef> Vm<L> {
         let Some(class) = self.store.object(template).class else { return template };
         let copy = self.new_object(class, None);
         let mem = self.store.object(template).mem().clone();
-        *self.store.objects[copy.0 as usize].mem_mut(self.store.stamp, Stamp::Drawn) = mem;
+        if let Some((_, slot)) = self.store.mem_mut(copy, Stamp::Drawn) {
+            *slot = mem;
+        }
         self.set_header(copy, class);
         copy
     }
@@ -178,10 +180,10 @@ impl<L: LoaderRef> Vm<L> {
         let mut r = pkg.export_reader(&loaded.data, entry)?;
         let tags = read_properties(pkg, &mut r, &layout)?;
         self.apply(pkg, package, &layout, self.store.class(class).mem, &mut properties, tags.values);
-        let stamp = self.store.stamp;
-        let object = &mut self.store.objects[id.0 as usize];
-        object.class = Some(class);
-        *object.mem_mut(stamp, Stamp::Drawn) = properties;
+        self.store.objects[id.0 as usize].class = Some(class);
+        if let Some((_, slot)) = self.store.mem_mut(id, Stamp::Drawn) {
+            *slot = properties;
+        }
         self.set_header(id, class);
         Ok(id)
     }

@@ -209,7 +209,7 @@ impl PlayWorld {
             .collect();
         let warps = vm.actors().filter(|&actor| vm.store.is_a(actor, Kind::WarpZoneInfo) && !vm.store.is_deleted(actor)).collect();
         let sky_fallback = vm.actors().find(|&actor| vm.store.is_a(actor, Kind::SkyZoneInfo) && !vm.store.is_deleted(actor));
-        let sim = Simulation {
+        let mut sim = Simulation {
             vm,
             player,
             player_pawn,
@@ -226,12 +226,14 @@ impl PlayWorld {
             fluid_surfaces,
             corona_lights,
             corona_quads,
+            actor_zones: Default::default(),
             posed: FxHashSet::default(),
             animations: FxHashMap::default(),
             sequences: FxHashMap::default(),
             emitter_values: Default::default(),
             beam_actors: Default::default(),
             sent: FxHashMap::default(),
+            quiet: Default::default(),
             mirrored: FxHashMap::default(),
             mark: 0,
             time_dilation: 0,
@@ -264,6 +266,7 @@ impl PlayWorld {
             emitterless: Default::default(),
             quit: false,
         };
+        sim.vm.store.log_writes();
         Self {
             sim: Slot::Here(Box::new(sim)),
             worker: None,

@@ -29,9 +29,51 @@ pub struct ObjectStore {
     pub(crate) count_work: bool,
     pub(crate) stamp: u64,
     drawn_reads: AtomicBool,
+    written_log: Option<Vec<ObjectId>>,
+}
+
+#[inline]
+fn note_write(log: &mut Option<Vec<ObjectId>>, slot: &Object, object: ObjectId, stamp: u64) {
+    if slot.written() != stamp
+        && let Some(log) = log
+    {
+        log.push(object);
+    }
 }
 
 impl ObjectStore {
+    /// Starts the log `take_written` hands over; a store nobody drains keeps it off, so it never grows.
+    pub fn log_writes(&mut self) {
+        self.written_log.get_or_insert_with(Vec::new);
+    }
+
+    /// Hands over every object whose written stamp moved since the last call, once per stamp it moved to.
+    pub fn take_written(&mut self, into: &mut Vec<ObjectId>) {
+        into.clear();
+        if let Some(log) = &mut self.written_log {
+            std::mem::swap(log, into);
+        }
+    }
+
+    /// The log's entries from `from` on, left in the log for the next `take_written`.
+    pub fn written_since(&self, from: usize) -> &[ObjectId] {
+        self.written_log.as_deref().and_then(|log| log.get(from..)).unwrap_or_default()
+    }
+
+    /// Every write that moves an object's stamps goes through this or `write_mem`, so the written log sees it.
+    pub(crate) fn mem_mut(&mut self, object: ObjectId, kind: Stamp) -> Option<(&memory::MemLayouts, &mut memory::Mem)> {
+        let slot = self.objects.get_mut(object.0 as usize)?;
+        note_write(&mut self.written_log, slot, object, self.stamp);
+        Some((&self.memory, slot.mem_mut(self.stamp, kind)))
+    }
+
+    pub(crate) fn write_mem(&mut self, object: ObjectId, kind: Stamp, span: Span, apply: impl FnOnce(&memory::MemLayouts, &mut memory::Mem)) {
+        let Some(slot) = self.objects.get_mut(object.0 as usize) else { return };
+        note_write(&mut self.written_log, slot, object, self.stamp);
+        let memory = &self.memory;
+        slot.write(self.stamp, kind, span, |mem| apply(memory, mem));
+    }
+
     pub fn stamp(&self) -> u64 {
         self.stamp
     }
@@ -67,8 +109,7 @@ impl ObjectStore {
             Stamp::Drawn => self.stamp_at(object, span),
             Stamp::Written => Stamp::Written,
         };
-        let memory = &self.memory;
-        self.objects[object.0 as usize].write(self.stamp, kind, span, |mem| apply(memory, mem));
+        self.write_mem(object, kind, span, apply);
     }
 
     #[inline]

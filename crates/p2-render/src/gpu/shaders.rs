@@ -177,6 +177,7 @@ pub(crate) enum ShaderDef {
     DebugViews,
     ActorShading,
     SunLevelsPacked,
+    OverlayActor,
 }
 
 impl ShaderDef {
@@ -196,6 +197,7 @@ impl ShaderDef {
             Self::DebugViews => "DEBUG_VIEWS",
             Self::ActorShading => "ACTOR_SHADING",
             Self::SunLevelsPacked => "SUN_LEVELS_PACKED",
+            Self::OverlayActor => "OVERLAY_ACTOR",
         }
     }
 }
@@ -206,6 +208,7 @@ impl From<ShaderDef> for ShaderDefVal {
     }
 }
 
+#[expect(clippy::struct_excessive_bools, reason = "independent pipeline key axes, each a shader def")]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SkyKey {
     pub sky: bool,
@@ -214,6 +217,7 @@ pub struct SkyKey {
     pub glass: bool,
     pub pass: PassState,
     pub debug: DebugShading,
+    pub overlay: bool,
 }
 
 impl SkyKey {
@@ -225,6 +229,7 @@ impl SkyKey {
             glass: false,
             pass: PassState::default(),
             debug: if crate::post::debug_view::debug_view_on(modern_flag) { DebugShading::Compiled } else { DebugShading::Off },
+            overlay: false,
         }
     }
 
@@ -259,6 +264,7 @@ pub(crate) enum Mark {
     DebugViews,
     Class(LayersHeld),
     Sky,
+    Overlay,
 }
 
 impl Mark {
@@ -285,6 +291,7 @@ impl Mark {
         Self::EarlyDepth,
         Self::DebugViews,
         Self::Sky,
+        Self::Overlay,
     ];
     pub(crate) const TERRAIN: &'static [Self] =
         &[Self::NoNormalMap, Self::BothSides, Self::PoolMirror, Self::ScreenSun, Self::RetailLight, Self::DebugViews, Self::Sky];
@@ -307,6 +314,7 @@ pub(crate) fn apply_marks(descriptor: &mut RenderPipelineDescriptor, mesh_key: M
             Mark::DebugViews => mark_debug_views(descriptor, key),
             Mark::Class(held) => write_class_in_prepass(descriptor, held),
             Mark::Sky => mark_sky(descriptor, key),
+            Mark::Overlay => mark_overlay(descriptor, key),
         }
     }
 }
@@ -464,6 +472,14 @@ fn mark_debug_views(descriptor: &mut RenderPipelineDescriptor, key: SkyKey) {
     }
 }
 
+fn mark_overlay(descriptor: &mut RenderPipelineDescriptor, key: SkyKey) {
+    if key.overlay
+        && let Some(fragment) = descriptor.fragment.as_mut()
+    {
+        fragment.shader_defs.push(ShaderDef::OverlayActor.into());
+    }
+}
+
 /// A level's faces look inward, so from the sun a sealed room's roof is a back face.
 fn cast_both_sides(descriptor: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {
     if key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO) {
@@ -491,11 +507,11 @@ mod tests {
             mark_pool_mirror(&mut descriptor, mesh_key, key);
             descriptor.fragment.expect("a fragment stage").shader_defs.contains(&ShaderDefVal::from("POOL_MIRROR"))
         };
-        let world = SkyKey { sky: false, mirror: true, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off };
+        let world = SkyKey { sky: false, mirror: true, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false };
         assert!(marked(MeshPipelineKey::BLEND_OPAQUE, world));
         assert!(marked(MeshPipelineKey::BLEND_OPAQUE | MeshPipelineKey::MAY_DISCARD, world));
-        assert!(!marked(MeshPipelineKey::BLEND_OPAQUE, SkyKey { sky: false, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off }));
-        assert!(!marked(MeshPipelineKey::BLEND_OPAQUE, SkyKey { sky: true, mirror: true, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off }));
+        assert!(!marked(MeshPipelineKey::BLEND_OPAQUE, SkyKey { sky: false, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false }));
+        assert!(!marked(MeshPipelineKey::BLEND_OPAQUE, SkyKey { sky: true, mirror: true, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false }));
         for blend in [
             MeshPipelineKey::BLEND_ALPHA,
             MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA,
@@ -522,7 +538,7 @@ mod tests {
             assert_eq!(def, alpha != Some(BlendState::ALPHA_BLENDING.alpha));
             def
         };
-        let glass = SkyKey { sky: false, mirror: true, light: LightSource::Modern, glass: true, pass: PassState::default(), debug: DebugShading::Off };
+        let glass = SkyKey { sky: false, mirror: true, light: LightSource::Modern, glass: true, pass: PassState::default(), debug: DebugShading::Off, overlay: false };
         let over = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE;
         assert!(marked(over | MeshPipelineKey::BLEND_ALPHA, glass));
         assert!(!marked(over | MeshPipelineKey::BLEND_ALPHA, SkyKey { glass: false, ..glass }));
@@ -587,14 +603,14 @@ mod tests {
             test_depth_early(&mut descriptor, mesh_key, key);
             descriptor.depth_stencil.and_then(|depth| depth.depth_write_enabled) == Some(true)
         };
-        let world = SkyKey { sky: false, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off };
+        let world = SkyKey { sky: false, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false };
         let prepass = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::BLEND_OPAQUE;
         assert!(!writes(prepass | MeshPipelineKey::MAY_DISCARD, world, &[]));
         assert!(!writes(prepass | MeshPipelineKey::VISIBILITY_RANGE_DITHER, world, &[]));
         assert!(writes(prepass, world, &[]));
         assert!(writes(MeshPipelineKey::BLEND_OPAQUE | MeshPipelineKey::MAY_DISCARD, world, &[]));
         assert!(writes(prepass | MeshPipelineKey::MAY_DISCARD, world, &["PREPASS_PIPELINE"]));
-        assert!(writes(prepass | MeshPipelineKey::MAY_DISCARD, SkyKey { sky: true, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off }, &[]));
+        assert!(writes(prepass | MeshPipelineKey::MAY_DISCARD, SkyKey { sky: true, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false }, &[]));
         assert!(writes(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE | MeshPipelineKey::MAY_DISCARD, world, &[]));
     }
 
@@ -610,14 +626,14 @@ mod tests {
             mark_screen_sun(&mut descriptor, mesh_key, key);
             descriptor.fragment.expect("a fragment stage").shader_defs.contains(&ShaderDefVal::from("SCREEN_SUN"))
         };
-        let world = SkyKey { sky: false, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off };
+        let world = SkyKey { sky: false, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false };
         let both = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::BLEND_OPAQUE;
         let bindless: &[&str] = &["BINDLESS"];
         assert!(marked(both, world, &[], bindless));
         assert!(marked(both | MeshPipelineKey::MAY_DISCARD, world, &[], bindless));
         assert!(!marked(both, world, &[], &[]));
         assert!(!marked(both, world, &["PREPASS_PIPELINE"], bindless));
-        assert!(!marked(both, SkyKey { sky: true, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off }, &[], bindless));
+        assert!(!marked(both, SkyKey { sky: true, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false }, &[], bindless));
         assert!(!marked(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::BLEND_OPAQUE, world, &[], bindless));
         assert!(!marked(both | MeshPipelineKey::from_msaa_samples(4), world, &[], bindless));
         assert!(!marked(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::BLEND_ALPHA, world, &[], bindless));

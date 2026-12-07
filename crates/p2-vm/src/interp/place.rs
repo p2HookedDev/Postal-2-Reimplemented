@@ -50,27 +50,22 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(super) fn write_place(&mut self, frame: &mut Frame, place: &Place, value: Value) {
-        let (span, stamp) = (self.span(place), self.store.stamp);
+        let span = self.span(place);
         let kind = match place.root {
             Root::Instance(object) => self.store.stamp_at(object, span),
             Root::Local | Root::Default(_) => Stamp::Written,
         };
-        let memory = &self.store.memory;
-        let apply = |mem: &mut Mem| {
+        let apply = |memory: &MemLayouts, mem: &mut Mem| {
             if let Some(mem) = block_mut(memory, mem, place) {
                 memory.write(place.shape, place.dim, mem, place.word as usize, place.heap as usize, value);
             }
         };
         match place.root {
-            Root::Local => apply(&mut frame.locals),
-            Root::Instance(object) => {
-                if let Some(object) = self.store.objects.get_mut(object.0 as usize) {
-                    object.write(stamp, kind, span, apply);
-                }
-            }
+            Root::Local => apply(&self.store.memory, &mut frame.locals),
+            Root::Instance(object) => self.store.write_mem(object, kind, span, apply),
             Root::Default(class) => {
                 if let Some(class) = self.store.classes.get_mut(class.0 as usize) {
-                    apply(&mut class.defaults);
+                    apply(&self.store.memory, &mut class.defaults);
                 }
             }
         }
@@ -82,12 +77,10 @@ impl<L: LoaderRef> Vm<L> {
             Root::Instance(object) => self.store.stamp_at(object, self.span(place)),
             Root::Local | Root::Default(_) => Stamp::Written,
         };
-        let memory = &self.store.memory;
-        let stamp = self.store.stamp;
-        let mem = match place.root {
-            Root::Local => &mut frame.locals,
-            Root::Instance(object) => self.store.objects.get_mut(object.0 as usize)?.mem_mut(stamp, kind),
-            Root::Default(class) => &mut self.store.classes.get_mut(class.0 as usize)?.defaults,
+        let (memory, mem) = match place.root {
+            Root::Local => (&self.store.memory, &mut frame.locals),
+            Root::Instance(object) => self.store.mem_mut(object, kind)?,
+            Root::Default(class) => (&self.store.memory, &mut self.store.classes.get_mut(class.0 as usize)?.defaults),
         };
         match block_mut(memory, mem, place)?.heap.get_mut(place.heap as usize)? {
             Heap::Array(array) => Some((memory, array, elem)),

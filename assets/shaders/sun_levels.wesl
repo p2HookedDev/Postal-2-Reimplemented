@@ -12,14 +12,14 @@ import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d
 @if(LAMP_MASK_PASS)
 @group(1) @binding(9) var pass_levels_sampler: sampler;
 
-const HEADER_TEXELS: u32 = 1u;
-const RECORD_TEXELS: u32 = 24u;
+const HEADER_BLOCKS: u32 = 1u;
+const RECORD_BLOCKS: u32 = 6u;
 const WEIGHT_STEPS: f32 = 256.0;
 
 @if(LAMP_MASK_PASS)
-const SHARED_TEXELS: u32 = HEADER_TEXELS + 8u * RECORD_TEXELS;
+const SHARED_BLOCKS: u32 = HEADER_BLOCKS + 8u * RECORD_BLOCKS;
 @if(LAMP_MASK_PASS)
-var<workgroup> shared_records: array<f32, SHARED_TEXELS>;
+var<workgroup> shared_records: array<vec4<f32>, SHARED_BLOCKS>;
 
 struct LevelSource {
     texture: u32,
@@ -52,21 +52,6 @@ fn source_size(source: LevelSource) -> vec2<u32> {
 }
 @else {
     return textureDimensions(pbr_bindings::depth_map_texture);
-}
-}
-
-fn source_load(source: LevelSource, at: vec2<u32>) -> vec4<f32> {
-@if(LAMP_MASK_PASS) {
-    return textureLoad(pass_levels, at, 0);
-}
-@elif(P2_PARTICLE_LEVELS) {
-    return textureLoad(particle_levels, at, 0);
-}
-@elif(BINDLESS) {
-    return textureLoad(bindless_textures_2d[source.texture], at, 0);
-}
-@else {
-    return textureLoad(pbr_bindings::depth_map_texture, at, 0);
 }
 }
 
@@ -120,30 +105,22 @@ fn source_gather_bytes(source: LevelSource, uv: vec2<f32>) -> mat4x4<f32> {
 }
 }
 
-fn unpacked(texel: vec4<f32>) -> f32 {
-@if(SUN_LEVELS_PACKED) {
-    return bitcast<f32>(pack4x8unorm(texel));
-}
-@else {
-    return texel.x;
-}
-}
-
 fn level_atlas(source: LevelSource) -> LevelAtlas {
     return LevelAtlas(source, source_size(source));
 }
 
-fn loaded_texel(atlas: LevelAtlas, index: u32) -> f32 {
-    return unpacked(source_load(atlas.source, vec2(index, atlas.size.y - 1u)));
+// Block b's 2x2 texels in the last two rows hold record floats 4b to 4b + 3 in gather lanes x to w.
+fn loaded_block(atlas: LevelAtlas, block: u32) -> vec4<f32> {
+    return atlas_quad(atlas, vec2(f32(2u * block + 1u), f32(atlas.size.y - 1u)));
 }
 
-fn record_texel(atlas: LevelAtlas, index: u32) -> f32 {
+fn record_block(atlas: LevelAtlas, block: u32) -> vec4<f32> {
 @if(LAMP_MASK_PASS) {
-    if index < SHARED_TEXELS {
-        return shared_records[index];
+    if block < SHARED_BLOCKS {
+        return shared_records[block];
     }
 }
-    return loaded_texel(atlas, index);
+    return loaded_block(atlas, block);
 }
 
 // Every invocation of the workgroup calls this, then a barrier, before any record is read.
@@ -151,37 +128,30 @@ fn record_texel(atlas: LevelAtlas, index: u32) -> f32 {
 fn share_records(source: LevelSource, invocation: u32, invocations: u32) {
     let size = source_size(source);
     let atlas = LevelAtlas(source, size);
-    for (var index = invocation; index < min(size.x, SHARED_TEXELS); index += invocations) {
-        shared_records[index] = loaded_texel(atlas, index);
+    for (var index = invocation; index < min(size.x / 2u, SHARED_BLOCKS); index += invocations) {
+        shared_records[index] = loaded_block(atlas, index);
     }
-}
-
-fn record_row(atlas: LevelAtlas, at: u32) -> vec4<f32> {
-    return vec4(record_texel(atlas, at), record_texel(atlas, at + 1u), record_texel(atlas, at + 2u), record_texel(atlas, at + 3u));
 }
 
 fn level_count(atlas: LevelAtlas) -> u32 {
     if atlas.size.x <= 1u {
         return 0u;
     }
-    return u32(record_texel(atlas, 0u));
+    return u32(record_block(atlas, 0u).x);
 }
 
 fn level_first(level: u32) -> u32 {
-    return HEADER_TEXELS + level * RECORD_TEXELS;
+    return HEADER_BLOCKS + level * RECORD_BLOCKS;
 }
 
-fn level_is_sky(atlas: LevelAtlas, level: u32) -> bool {
-    return record_texel(atlas, level_first(level) + 17u) > 0.5;
-}
-
-fn level_texel_size(atlas: LevelAtlas, level: u32) -> f32 {
-    return record_texel(atlas, level_first(level) + 16u);
+// Texel size, kind (sky above 0.5), direction to the light x and y.
+fn level_meta(atlas: LevelAtlas, level: u32) -> vec4<f32> {
+    return record_block(atlas, level_first(level) + 4u);
 }
 
 fn level_rows_xy(atlas: LevelAtlas, level: u32) -> mat2x4<f32> {
     let first = level_first(level);
-    return mat2x4<f32>(record_row(atlas, first), record_row(atlas, first + 4u));
+    return mat2x4<f32>(record_block(atlas, first), record_block(atlas, first + 1u));
 }
 
 fn level_xy(rows: mat2x4<f32>, position: vec4<f32>) -> vec2<f32> {
@@ -190,15 +160,10 @@ fn level_xy(rows: mat2x4<f32>, position: vec4<f32>) -> vec2<f32> {
 
 fn level_record(atlas: LevelAtlas, level: u32) -> LevelRecord {
     let first = level_first(level);
-    let rows = mat4x4<f32>(record_row(atlas, first), record_row(atlas, first + 4u), record_row(atlas, first + 8u), record_row(atlas, first + 12u));
-    return LevelRecord(
-        transpose(rows),
-        record_texel(atlas, first + 16u),
-        record_texel(atlas, first + 17u) > 0.5,
-        vec3(record_texel(atlas, first + 18u), record_texel(atlas, first + 19u), record_texel(atlas, first + 20u)),
-        vec2(record_texel(atlas, first + 21u), record_texel(atlas, first + 22u)),
-        record_texel(atlas, first + 23u),
-    );
+    let rows = mat4x4<f32>(record_block(atlas, first), record_block(atlas, first + 1u), record_block(atlas, first + 2u), record_block(atlas, first + 3u));
+    let info = record_block(atlas, first + 4u);
+    let tail = record_block(atlas, first + 5u);
+    return LevelRecord(transpose(rows), info.x, info.y > 0.5, vec3(info.zw, tail.x), tail.yz, tail.w);
 }
 
 fn level_local(record: LevelRecord, position: vec4<f32>) -> vec4<f32> {

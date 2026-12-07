@@ -10,7 +10,7 @@ use bevy::render::globals::GlobalsBuffer;
 use bevy::render::mesh::RenderMeshBufferInfo;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d};
 use bevy::render::render_resource::{
-    BufferBinding, BufferInitDescriptor, CachedRenderPipelineId, CommandEncoder, RenderPipeline, ColorTargetState, ColorWrites, CompareFunction, DepthStencilState, DynamicUniformBuffer, Extent3d,
+    BufferBinding, CachedRenderPipelineId, CommandEncoder, RenderPipeline, ColorTargetState, ColorWrites, CompareFunction, DepthStencilState, DynamicUniformBuffer, Extent3d,
     FragmentState, LoadOp, MultisampleState, Operations, Origin3d, PrimitiveState, RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
     RenderPipelineDescriptor, SamplerBindingType, StoreOp, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat,
     TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, VertexState,
@@ -18,7 +18,7 @@ use bevy::render::render_resource::{
 use bevy::render::view::{RenderVisibilityRanges, ViewUniform};
 use bevy::shader::ShaderDefVal;
 
-use crate::shadows::sun_levels::{AtlasLayout, LEVEL_CASTER_SHADER, PropCaster, SunLevelAtlas, SunLevelFrame, SunLevelProps, SunLevelRecord, texel_bytes};
+use crate::shadows::sun_levels::{AtlasLayout, BAND_ROWS, LEVEL_CASTER_SHADER, PropCaster, SunLevelAtlas, SunLevelFrame, SunLevelProps, SunLevelRecord, band, texel_bytes};
 
 const CASTER_STRIDE: u64 = 256;
 const CASTER_SIZE: u64 = 144;
@@ -127,7 +127,11 @@ fn prop_uniform(bytes: &mut Vec<u8>, clip_from_world: Mat4, prop: &PropCaster) {
 pub(super) struct LevelState {
     layouts: Option<Layouts>,
     view: DynamicUniformBuffer<ViewUniform>,
+    view_group: Option<([BufferId; 3], BindGroup)>,
     scratch: Option<(u32, TextureView)>,
+    copy_group: Option<BindGroup>,
+    casters: Option<(Buffer, BindGroup)>,
+    cuts: HashMap<(TextureViewId, SamplerId), BindGroup>,
     props: HashMap<(MeshVertexBufferLayoutRef, Cut), Option<CachedRenderPipelineId>>,
     copy: Option<(TextureFormat, CachedRenderPipelineId)>,
     written: Option<(AssetId<Image>, Vec<f32>)>,
@@ -186,11 +190,16 @@ fn level_view(record: &SunLevelRecord, size: u32, camera: Option<&ExtractedView>
     }
 }
 
-pub(super) fn cull_and_draw_level(_view: ViewQuery<Entity, With<WorldCamera>>, sources: LevelSources, mut context: RenderContext) {
+pub(super) fn cull_and_draw_level(_view: ViewQuery<Entity, With<WorldCamera>>, sources: LevelSources, mut context: RenderContext, mut culled_frame: Local<Option<u32>>) {
+    let frame = sources.bindings.frame_count.0;
+    if culled_frame.replace(frame) == Some(frame) {
+        return;
+    }
     cull_world(&sources.pass, &sources.cache, &mut context);
     draw_level(sources, &mut context);
 }
 
+#[expect(clippy::too_many_lines, reason = "one sun level draw: its cached groups, the world and prop casters and the tile copy")]
 fn draw_level(sources: LevelSources, context: &mut RenderContext<'_, '_>) {
     let LevelSources { pass, frame, atlas, props, images, meshes, allocator, materials, cache, device, queue, bindings, mut state } = sources;
     let (Some(frame), Some(atlas)) = (frame, atlas) else { return };
@@ -215,9 +224,8 @@ fn draw_level(sources: LevelSources, context: &mut RenderContext<'_, '_>) {
     let (world_draws, mut waiting) =
         world.map_or_else(|| (Vec::new(), false), |(built, _)| pass.level.world_draws(built, &materials, &cache, &bindings.prepass_views.empty_bind_group));
 
-    let cut_layout = cache.get_bind_group_layout(&layouts.cut);
+    let mut last_cuts = std::mem::take(&mut state.cuts);
     let mut bytes = Vec::new();
-    let mut cut_groups = Vec::new();
     let mut prop_draws = Vec::new();
     for prop in props.as_deref().map_or(&[][..], |props| &props.0) {
         let cut = if prop.cut.is_some() { Cut::Masked } else { Cut::Opaque };
@@ -242,8 +250,11 @@ fn draw_level(sources: LevelSources, context: &mut RenderContext<'_, '_>) {
         };
         let group = match prop.cut.map(|(texture, _)| images.get(texture)) {
             Some(Some(image)) => {
-                cut_groups.push(device.create_bind_group(None, &cut_layout, &BindGroupEntries::sequential((&image.texture_view, &image.sampler))));
-                Some(cut_groups.len() - 1)
+                let key = (image.texture_view.id(), image.sampler.id());
+                let group = state.cuts.entry(key).or_insert_with(|| {
+                    last_cuts.remove(&key).unwrap_or_else(|| device.create_bind_group(None, &cache.get_bind_group_layout(&layouts.cut), &BindGroupEntries::sequential((&image.texture_view, &image.sampler))))
+                });
+                Some(group.clone())
             }
             Some(None) => {
                 waiting = true;
@@ -255,10 +266,19 @@ fn draw_level(sources: LevelSources, context: &mut RenderContext<'_, '_>) {
         prop_uniform(&mut bytes, record.clip_from_world, prop);
         prop_draws.push((pipeline, offset, group, vertices, indices));
     }
-    let caster_group = (!bytes.is_empty()).then(|| {
-        let buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("sun level props"), contents: &bytes, usage: BufferUsages::UNIFORM });
-        device.create_bind_group(None, &cache.get_bind_group_layout(&layouts.caster), &BindGroupEntries::single(BufferBinding { buffer: &buffer, offset: 0, size: NonZero::new(CASTER_SIZE) }))
-    });
+    let caster_group = if bytes.is_empty() {
+        None
+    } else {
+        let size = bytes.len() as u64;
+        state.casters = state.casters.take().filter(|(buffer, _)| buffer.size() >= size);
+        let (buffer, group) = &*state.casters.get_or_insert_with(|| {
+            let buffer = device.create_buffer(&BufferDescriptor { label: Some("sun level props"), size: size.next_power_of_two(), usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST, mapped_at_creation: false });
+            let group = device.create_bind_group(None, &cache.get_bind_group_layout(&layouts.caster), &BindGroupEntries::single(BufferBinding { buffer: &buffer, offset: 0, size: NonZero::new(CASTER_SIZE) }));
+            (buffer, group)
+        });
+        queue.write_buffer(buffer, 0, &bytes);
+        Some(group)
+    };
 
     let copy_id = match state.copy {
         Some((made, id)) if made == format => id,
@@ -269,7 +289,7 @@ fn draw_level(sources: LevelSources, context: &mut RenderContext<'_, '_>) {
         stale.mark();
     }
     let Some(copy) = copy else { return };
-    let copy_group = device.create_bind_group(COPY_LABEL, &cache.get_bind_group_layout(&layouts.copy), &BindGroupEntries::with_indices(((1, scratch),)));
+    let copy_group = &*state.copy_group.get_or_insert_with(|| device.create_bind_group(COPY_LABEL, &cache.get_bind_group_layout(&layouts.copy), &BindGroupEntries::with_indices(((1, scratch),))));
 
     let diagnostics = context.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -293,12 +313,12 @@ fn draw_level(sources: LevelSources, context: &mut RenderContext<'_, '_>) {
                 draw_bucket(&mut depth, built, &allocator, index, slot);
             }
         }
-        if let Some(casters) = &caster_group {
+        if let Some(casters) = caster_group {
             for (pipeline, offset, group, vertices, indices) in &prop_draws {
                 depth.set_render_pipeline(pipeline);
                 depth.set_bind_group(0, casters, &[*offset]);
                 if let Some(group) = group {
-                    depth.set_bind_group(1, &cut_groups[*group], &[]);
+                    depth.set_bind_group(1, group, &[]);
                 }
                 depth.set_vertex_buffer(0, vertices.buffer.slice(..));
                 match indices {
@@ -311,7 +331,7 @@ fn draw_level(sources: LevelSources, context: &mut RenderContext<'_, '_>) {
             }
         }
     }
-    copy_to_tile(encoder, &device, &target.texture_view, (copy, &copy_group), layout.tile_corner(drawing as u32), size);
+    copy_to_tile(encoder, &device, &target.texture_view, (copy, copy_group), layout.tile_corner(drawing as u32), size);
     span.end(encoder);
 }
 
@@ -350,12 +370,12 @@ impl LevelState {
         if self.written.as_ref().is_some_and(|(id, old)| *id == image && *old == texels) {
             return;
         }
-        let bytes = texel_bytes(&texels);
+        let bytes = texel_bytes(&band(&texels));
         queue.write_texture(
             TexelCopyTextureInfo { texture: &target.texture, mip_level: 0, origin: Origin3d { x: 0, y: layout.record_row(), z: 0 }, aspect: TextureAspect::All },
             &bytes,
-            TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bytes.len() as u32), rows_per_image: None },
-            Extent3d { width: texels.len() as u32, height: 1, depth_or_array_layers: 1 },
+            TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bytes.len() as u32 / BAND_ROWS), rows_per_image: None },
+            Extent3d { width: texels.len() as u32 / BAND_ROWS, height: BAND_ROWS, depth_or_array_layers: 1 },
         );
         self.written = Some((image, texels));
     }
@@ -364,9 +384,14 @@ impl LevelState {
         self.view.clear();
         self.view.push(&level_view(record, size, bindings.cameras.iter().next(), bindings.frame_count.0));
         self.view.write_buffer(device, queue);
-        let layout = cache.get_bind_group_layout(&bindings.prepass.view_layout_no_motion_vectors);
-        let (Some(view), Some(globals), Some(ranges)) = (self.view.binding(), bindings.globals.buffer.binding(), bindings.ranges.buffer().buffer()) else { return None };
-        Some(device.create_bind_group("sun level view", &layout, &BindGroupEntries::with_indices(((0, view), (1, globals), (14, ranges.as_entire_binding())))))
+        let (Some(view), Some(globals), Some(ranges)) = (self.view.buffer(), bindings.globals.buffer.buffer(), bindings.ranges.buffer().buffer()) else { return None };
+        let buffers = [view.id(), globals.id(), ranges.id()];
+        if self.view_group.as_ref().is_none_or(|(held, _)| *held != buffers) {
+            let layout = cache.get_bind_group_layout(&bindings.prepass.view_layout_no_motion_vectors);
+            let entries = BindGroupEntries::with_indices(((0, self.view.binding()?), (1, bindings.globals.buffer.binding()?), (14, ranges.as_entire_binding())));
+            self.view_group = Some((buffers, device.create_bind_group("sun level view", &layout, &entries)));
+        }
+        self.view_group.as_ref().map(|(_, group)| group.clone())
     }
 
     fn make_scratch(&mut self, device: &RenderDevice, size: u32) {
@@ -384,5 +409,6 @@ impl LevelState {
             view_formats: &[],
         });
         self.scratch = Some((size, texture.create_view(&TextureViewDescriptor::default())));
+        self.copy_group = None;
     }
 }

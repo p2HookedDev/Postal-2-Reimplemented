@@ -166,7 +166,9 @@ impl<L: LoaderRef> Vm<L> {
     fn object_refs(&mut self, object: ObjectId, out: &mut Vec<ObjectId>) {
         let Some(class) = self.store.object(object).class else { return };
         let layout = self.store.class(class).mem;
-        push_refs(&self.store.memory, layout, self.store.objects[object.0 as usize].mem_mut(self.store.stamp, Stamp::Drawn), out);
+        if let Some((memory, mem)) = self.store.mem_mut(object, Stamp::Drawn) {
+            push_refs(memory, layout, mem, out);
+        }
     }
 
     fn kept_transient(&mut self) -> FxHashSet<ObjectId> {
@@ -324,7 +326,9 @@ impl<L: LoaderRef> Vm<L> {
                     _ => name(*word).0,
                 };
             });
-            *self.store.objects[id.0 as usize].mem_mut(self.store.stamp, Stamp::Drawn) = mem;
+            if let Some((_, slot)) = self.store.mem_mut(id, Stamp::Drawn) {
+                *slot = mem;
+            }
             self.reset_transient_properties(id, class);
             if self.store.is_a(id, Kind::SceneManager) {
                 self.construct_scene_manager(id);

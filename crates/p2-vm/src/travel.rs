@@ -175,12 +175,15 @@ impl<L: LoaderRef> Vm<L> {
             self.store.set(actor, classes::Actor::bDeleteMe, Value::Bool(true));
         }
         let is_gone = |o: ObjectId| actors.contains(&o);
-        let stamp = self.store.stamp;
-        for (id, object) in self.store.objects.iter_mut().enumerate() {
-            if let Some(class) = object.class
-                && !actors.contains(&ObjectId(id as u32))
+        for id in 0..self.store.objects.len() as u32 {
+            let object = ObjectId(id);
+            if let Some(class) = self.store.object(object).class
+                && !actors.contains(&object)
             {
-                self.store.memory.forget(self.store.classes[class.0 as usize].mem, object.mem_mut(stamp, Stamp::Drawn), &is_gone);
+                let layout = self.store.class(class).mem;
+                if let Some((memory, mem)) = self.store.mem_mut(object, Stamp::Drawn) {
+                    memory.forget(layout, mem, &is_gone);
+                }
             }
         }
         for class in &mut self.store.classes {

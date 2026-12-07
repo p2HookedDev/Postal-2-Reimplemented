@@ -36,6 +36,7 @@ const OVERLAY_WORLD_LIT: u32 = 2u;
 const POKE_SPAN: f32 = 16.0;
 const FREE_EYE_MARGIN: f32 = 0.5;
 
+@if(OVERLAY_ACTOR)
 fn within_free(position: vec3<f32>, free: f32) -> vec3<f32> {
     let eye = view.world_position.xyz;
     let from_eye = position - eye;
@@ -51,6 +52,7 @@ fn slot_light(slot: u32, i: u32) -> HardwareLight {
     return shading_data.lighting.lights[i];
 }
 
+@if(OVERLAY_ACTOR)
 fn eye_sky(slot: u32, count: u32) -> f32 {
     for (var i = 0u; i < count; i++) {
         let light = slot_light(slot, i);
@@ -61,6 +63,7 @@ fn eye_sky(slot: u32, count: u32) -> f32 {
     return 1.0;
 }
 
+@if(OVERLAY_ACTOR)
 fn overlay_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, screen: vec3<f32>, screen_index: u32, gloss: bool, slot: u32, ambient: vec3<f32>, count: u32) -> vec3<f32> {
     let surface = surface_of(0.0);
     let eye = to_eye(position);
@@ -159,8 +162,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let decals = decal_list(in, pbr_input, ranges, true);
     var out: FragmentOutput;
     var lit = vec3(0.0);
+@if(OVERLAY_ACTOR)
     let overlay = (*shading).overlay != 0u;
+@else
+    let overlay = false;
+@if(OVERLAY_ACTOR)
     let world_lit = (*shading).overlay == OVERLAY_WORLD_LIT;
+@else
+    let world_lit = false;
     let sun_id = sun_index();
     let sun_on = sun_found(sun_id);
     var pooled = false;
@@ -169,15 +178,18 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if modern && (sun_on || overlay) {
         let darken = (*shading).layers.blend.x != 0.0;
         let dynamic = dynamic_light(in.world_position, normal, ranges);
+@if(OVERLAY_ACTOR)
         var eye_share = 1.0;
         if sun_on && (!overlay || world_lit) {
             pooled = !darken;
             let wounds = splat_pool(pbr_input, decals, normal, actor_target(in.instance_index));
-@if(POOL_MIRROR)
+@if(POOL_MIRROR && !OVERLAY_ACTOR)
             mirror = select(0.0, pool_mirror(wounds), pooled);
             var lit_input = pbr_input;
+@if(OVERLAY_ACTOR)
             eye_share = 0.0;
             var lookup = world_lookup();
+@if(OVERLAY_ACTOR)
             if world_lit {
                 lit_input.world_position = vec4(within_free(in.world_position.xyz, (*shading).free), 1.0);
                 eye_share = saturate(((*shading).reach - (*shading).free) / POKE_SPAN);
@@ -187,6 +199,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             incoming.glow = vec3((*shading).glow);
             lit = shade_surface(incoming, (*shading).layers, base, normal, darken, false, dynamic).rgb;
         }
+@if(OVERLAY_ACTOR)
         if eye_share > 0.0 {
             let gloss = allows_gloss(flag) && !darken;
             let surface = overlay_surface(select(base.rgb, vec3(1.0), darken), in.world_position.xyz, normal, material_screen_ao(in, pbr_input.frag_coord.xy), material_screen(in), gloss, slot, (*lighting).ambient, count);
@@ -237,12 +250,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let layered = apply_layers(in, vec4(lit, base.a), base_alpha, pbr_input, (*shading).layers);
     out.color = post_lighting(pbr_input, project(pbr_input, decals, base.rgb, layered, actor_target(in.instance_index), pooled));
     out.color = vec4(out.color.rgb - light_fog, out.color.a);
-@if(POOL_MIRROR) {
-    if !overlay {
-        out.color.a = 1.0 + mirror;
-    }
+@if(POOL_MIRROR && !OVERLAY_ACTOR) {
+    out.color.a = 1.0 + mirror;
 }
     // The overlay camera draws after the frame's tone pass, so its actors apply the curve here.
+@if(OVERLAY_ACTOR)
     if modern && overlay {
         out.color = vec4(pbr_neutral(out.color.rgb), out.color.a);
     }

@@ -232,7 +232,7 @@ crate::world::shader_layers::layered_material!(
 
 impl From<&HardwareLighting> for SkyKey {
     fn from(extension: &HardwareLighting) -> Self {
-        Self { pass: extension.pass, ..Self::of_layers(extension.sky, &extension.layers) }
+        Self { pass: extension.pass, overlay: extension.overlay != OverlayMark::Scene as u32, ..Self::of_layers(extension.sky, &extension.layers) }
     }
 }
 

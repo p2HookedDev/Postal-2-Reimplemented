@@ -493,9 +493,14 @@ fn follow_actors(
     mut models: Query<(Entity, &mut FollowActor, &mut Transform, &mut Visibility, Has<CanvasDrawn>, Option<&StaticMeshLod>, Has<Mirrored>), Without<SceneView>>,
     roots: Query<(Entity, &ActorModel)>,
     mut actors_were_shown: Local<Option<bool>>,
+    mut last_viewer: Local<Option<Option<p2_math::Vector>>>,
 ) {
     let started = Instant::now();
-    let Some(world) = &play.world else { return };
+    let Some(world) = &play.world else {
+        // Models spawned while no world exists spend their added tick here, so the next world frame places them all.
+        *last_viewer = None;
+        return;
+    };
     let actors_shown = p2_vm::show_bit_on(world.show_flags(), p2_vm::SHOW_ACTORS);
     let flipped = actors_were_shown.replace(actors_shown) != Some(actors_shown);
     for (entity, model) in &roots {
@@ -504,8 +509,10 @@ fn follow_actors(
         }
     }
     let viewer = world.frame.view.as_ref().and_then(|view| world.actor(view.actor?)).map(|viewer| viewer.location);
+    let viewer_still = last_viewer.replace(viewer) == Some(viewer);
     for (entity, mut follow, mut transform, mut shown, canvas_drawn, lod, was_mirrored) in &mut models {
-        if lod.is_none() && !(flipped || follow.is_added() || world.changed(follow.actor) || world.shown.places.glides(follow.actor)) {
+        // Attached models are also placed by later systems that can miss a frame, so a LOD one never skips.
+        if (lod.is_none() || (viewer_still && !world.attached(follow.actor))) && !(flipped || follow.is_added() || world.changed(follow.actor) || world.shown.places.glides(follow.actor)) {
             continue;
         }
         let Some(actor) = world.actor(follow.actor) else { continue };

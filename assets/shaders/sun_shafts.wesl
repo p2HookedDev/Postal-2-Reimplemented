@@ -27,6 +27,11 @@ fn across(offset: vec2<f32>) -> f32 {
 // The frame's alpha is 0 on the sky and 1 on the world.
 @fragment
 fn source(in: FullscreenOutput) -> @location(0) vec4<f32> {
+    let near = saturate(1.0 - across(shafts.sun.xy - in.uv) / SOURCE_REACH);
+    let weight = near * near / f32(BLOCK * BLOCK);
+    if weight == 0.0 {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
     let last = vec2<i32>(textureDimensions(picture)) - 1;
     let corner = vec2<i32>(in.position.xy) * BLOCK;
     var sky = vec3(0.0);
@@ -36,8 +41,7 @@ fn source(in: FullscreenOutput) -> @location(0) vec4<f32> {
             sky += min(tap.rgb, vec3(BRIGHTEST)) * (1.0 - tap.a);
         }
     }
-    let near = saturate(1.0 - across(shafts.sun.xy - in.uv) / SOURCE_REACH);
-    return vec4(sky * (near * near / f32(BLOCK * BLOCK)), 1.0);
+    return vec4(sky * weight, 1.0);
 }
 
 fn toward_sun(uv: vec2<f32>, span: f32, decay: f32) -> vec4<f32> {
@@ -48,6 +52,8 @@ fn toward_sun(uv: vec2<f32>, span: f32, decay: f32) -> vec4<f32> {
     for (var i = 0; i < TAPS; i++) {
         if all(at >= vec2(0.0)) && all(at <= vec2(1.0)) {
             sum += textureSampleLevel(picture, picture_sampler, at, 0.0).rgb * weight;
+        } else {
+            break;
         }
         weight *= decay;
         at += step;

@@ -11,7 +11,7 @@ use wesl_sources::{BEVY, Sources, options, ours};
 const PROJECTOR: &str = "projector";
 const BEFORE_BATCH_TWO: &str = "e4a32cfb";
 
-const ENTRIES: [(&str, &[&str]); 91] = [
+const ENTRIES: [(&str, &[&str]); 94] = [
     ("particle", &["P2_PARTICLE_LEVELS", "SKY_VIEW"]),
     ("actor_light", &["SKY_VIEW", "ACTOR_SHADING"]),
     ("sun_levels", &[]),
@@ -45,6 +45,8 @@ const ENTRIES: [(&str, &[&str]); 91] = [
     ("actor_light", &["ACTOR_SHADING"]),
     ("actor_light", &["VISIBILITY_RANGE_DITHER", "ACTOR_SHADING"]),
     ("actor_light", &["POOL_MIRROR", "ACTOR_SHADING"]),
+    ("actor_light", &["OVERLAY_ACTOR", "ACTOR_SHADING"]),
+    ("actor_light", &["OVERLAY_ACTOR", "POOL_MIRROR", "ACTOR_SHADING"]),
     ("lightmapped", &["LIGHTMAP", "POOL_MIRROR"]),
     ("mesh_light", &["POOL_MIRROR"]),
     ("mesh_light", &["VERTEX_COLORS", "POOL_MIRROR"]),
@@ -82,6 +84,7 @@ const ENTRIES: [(&str, &[&str]); 91] = [
     ("reflections", &[]),
     ("lamp_fog", &[]),
     ("bounce", &[]),
+    ("bounce", &["QUAD_TAPS"]),
     ("fire_volume", &[]),
     ("gpu_particles", &["P2_PARTICLE_LEVELS"]),
     ("gpu_particles", &["P2_PARTICLE_LEVELS", "SHADOW_FILTER_METHOD_HARDWARE_2X2"]),

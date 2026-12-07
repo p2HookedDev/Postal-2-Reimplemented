@@ -43,6 +43,8 @@ pub(crate) struct Karma {
     found: Vec<ObjectId>,
     gone: Vec<ObjectId>,
     following: Vec<(ObjectId, BodyId)>,
+    roles: Vec<Seen>,
+    spare_roles: Vec<Seen>,
 }
 
 impl Karma {
@@ -91,6 +93,22 @@ struct Body {
     rotation: Rotator,
 }
 
+#[derive(Clone, Copy)]
+enum Role {
+    Neither,
+    Joint,
+    Body,
+    Ragdoll,
+    Flying,
+}
+
+#[derive(Clone, Copy)]
+struct Seen {
+    actor: ObjectId,
+    role: Role,
+    at: u64,
+}
+
 pub(crate) struct MeshShape {
     props: Option<KMeshProps>,
     use_simple_collision: bool,
@@ -118,19 +136,7 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn karma_tick(&mut self, delta: f32) -> Vec<(String, Error)> {
         let phase = self.profile_start();
         let mut actors = std::mem::take(&mut self.karma.found);
-        let (mut joints, mut ragdolls, mut flying) = (Vec::new(), Vec::new(), Vec::new());
-        for o in self.actors() {
-            let list = match self.store.physics_of(o) {
-                Some(EPhysics::Karma) if self.store.is_a(o, crate::Kind::KConstraint) => &mut joints,
-                Some(EPhysics::Karma) => &mut actors,
-                Some(EPhysics::KarmaRagDoll) => &mut ragdolls,
-                Some(EPhysics::Projectile) => &mut flying,
-                _ => continue,
-            };
-            if self.store.is_a(o, crate::Kind::Actor) && !self.store.is_deleted(o) {
-                list.push(o);
-            }
-        }
+        let (joints, ragdolls, flying) = self.karma_roles(&mut actors);
         let mut gone = std::mem::take(&mut self.karma.gone);
         gone.extend(self.karma.bodies.keys().filter(|&&a| self.store.is_deleted(a) || self.store.physics_of(a) != Some(EPhysics::Karma)));
         for &actor in &gone {
@@ -194,6 +200,32 @@ impl<L: LoaderRef> Vm<L> {
         }
         self.profile_phase("karma: after step", phase);
         errors
+    }
+
+    /// A role holds until the actor is written again, so `Physics` and `bDeleteMe` must never be written unstamped.
+    fn karma_roles(&mut self, bodies: &mut Vec<ObjectId>) -> (Vec<ObjectId>, Vec<ObjectId>, Vec<ObjectId>) {
+        let (mut joints, mut ragdolls, mut flying) = (Vec::new(), Vec::new(), Vec::new());
+        let mut last = std::mem::take(&mut self.karma.roles);
+        let mut found = std::mem::take(&mut self.karma.spare_roles);
+        let mut previous = last.iter().peekable();
+        for &actor in &self.store.actor_ids {
+            while previous.next_if(|seen| seen.actor < actor).is_some() {}
+            let seen = match previous.next_if(|seen| seen.actor == actor) {
+                Some(&seen) if self.store.object(actor).written() < seen.at => seen,
+                _ => Seen { actor, role: karma_role(&self.store, actor), at: self.store.stamp() },
+            };
+            found.push(seen);
+            match seen.role {
+                Role::Joint => joints.push(actor),
+                Role::Body => bodies.push(actor),
+                Role::Ragdoll => ragdolls.push(actor),
+                Role::Flying => flying.push(actor),
+                Role::Neither => {}
+            }
+        }
+        last.clear();
+        (self.karma.roles, self.karma.spare_roles) = (found, last);
+        (joints, ragdolls, flying)
     }
 
     pub(crate) fn karma_physics_changed(&mut self, actor: ObjectId, old: Option<EPhysics>) {
@@ -702,6 +734,17 @@ fn body_command(world: &mut Option<World>, native: group::Karma, body: Option<Bo
     true
 }
 
+fn karma_role(store: &ObjectStore, actor: ObjectId) -> Role {
+    let role = match store.physics_of(actor) {
+        Some(EPhysics::Karma) if store.is_a(actor, crate::Kind::KConstraint) => Role::Joint,
+        Some(EPhysics::Karma) => Role::Body,
+        Some(EPhysics::KarmaRagDoll) => Role::Ragdoll,
+        Some(EPhysics::Projectile) => Role::Flying,
+        _ => return Role::Neither,
+    };
+    if store.is_a(actor, crate::Kind::Actor) && !store.is_deleted(actor) { role } else { Role::Neither }
+}
+
 fn change_body(world: &mut Option<World>, body: Option<BodyId>, change: impl FnOnce(&mut World, BodyId)) {
     if let (Some(world), Some(id)) = (world.as_mut(), body) {
         change(world, id);
@@ -711,5 +754,68 @@ fn change_body(world: &mut Option<World>, body: Option<BodyId>, change: impl FnO
 fn set_param<T: Typed>(store: &mut ObjectStore, params: Option<ObjectId>, field: Field<T>, value: Value) {
     if let Some(k) = params {
         store.set(k, field, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use p2_package::Loader;
+    use p2_test_package::{PackageBuilder, PropertyType};
+
+    use super::{Role, karma_role};
+    use crate::enums::EPhysics;
+    use crate::{ObjectId, Value, Vm, classes};
+
+    fn full_walk(vm: &Vm<Arc<Loader>>) -> [Vec<ObjectId>; 4] {
+        let mut lists: [Vec<ObjectId>; 4] = Default::default();
+        for actor in vm.actors() {
+            let list = match karma_role(&vm.store, actor) {
+                Role::Body => 0,
+                Role::Joint => 1,
+                Role::Ragdoll => 2,
+                Role::Flying => 3,
+                Role::Neither => continue,
+            };
+            lists[list].push(actor);
+        }
+        lists
+    }
+
+    #[test]
+    fn kept_roles_match_a_full_walk_through_writes_spawns_removals_and_stamps() {
+        let mut package = PackageBuilder::new("Fixture");
+        let actor = package.class("Actor", None);
+        package.property(actor, "Physics", PropertyType::Byte, 0);
+        package.property(actor, "bDeleteMe", PropertyType::Bool, 0);
+        package.class("KConstraint", Some(actor));
+        let dir = package.write_to_temp("karma-kept-roles").unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let kinds = ["Actor", "KConstraint"].map(|name| vm.find_class("Fixture", name).unwrap());
+        let mut actors: Vec<ObjectId> = (0..8).map(|i| vm.new_object(kinds[i % 2], None)).collect();
+        let physics = [EPhysics::Karma, EPhysics::KarmaRagDoll, EPhysics::Projectile, EPhysics::Walking, EPhysics::None];
+        for step in 0..24 {
+            let target = actors[step * 3 % actors.len()];
+            vm.store.set(target, classes::Actor::Physics, Value::Byte(physics[step % physics.len()] as u8));
+            match step {
+                7 => {
+                    vm.store.set(actors[2], classes::Actor::bDeleteMe, Value::Bool(true));
+                }
+                11 => actors.push(vm.new_object(kinds[0], None)),
+                15 => {
+                    vm.store.actor_ids.remove(&actors[5]);
+                }
+                _ => {}
+            }
+            if step % 3 == 0 {
+                vm.store.next_stamp();
+            }
+            let mut bodies = Vec::new();
+            let (joints, ragdolls, flying) = vm.karma_roles(&mut bodies);
+            assert_eq!([bodies, joints, ragdolls, flying], full_walk(&vm), "step {step}");
+        }
     }
 }

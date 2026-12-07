@@ -5,7 +5,7 @@ import bevy_pbr::render::{
     shadow_sampling::sample_shadow_map_hardware,
 };
 import package::p2_render::sun_levels::{
-    LevelAtlas, LevelRecord, LevelSource, atlas_quad, level_atlas, level_count, level_is_sky, level_local, level_record, level_rows_xy, level_tap, level_texel_size, level_xy, sky_tap,
+    LevelAtlas, LevelRecord, LevelSource, atlas_quad, level_atlas, level_count, level_local, level_meta, level_record, level_rows_xy, level_tap, level_xy, sky_tap,
 };
 @if(CONTACT_SHADOWS)
 import bevy_pbr::render::mesh_view_bindings::contact_shadows_settings;
@@ -285,7 +285,8 @@ fn static_sun_map(source: LevelSource, sun: u32, position: vec4<f32>, normal: ve
     var next_texel = 0.0;
     let eye_position = vec4(view.world_position.xyz, 1.0);
     for (var i = 0u; i < count; i += 1u) {
-        if level_is_sky(atlas, i) {
+        let info = level_meta(atlas, i);
+        if info.y > 0.5 {
             continue;
         }
         let rows = level_rows_xy(atlas, i);
@@ -295,7 +296,7 @@ fn static_sun_map(source: LevelSource, sun: u32, position: vec4<f32>, normal: ve
         if edge >= LEVEL_USABLE || max(abs(local.x), abs(local.y)) >= 1.0 {
             continue;
         }
-        let texel = level_texel_size(atlas, i);
+        let texel = info.x;
         if best == count || texel < best_texel {
             next = best;
             next_texel = best_texel;
@@ -310,24 +311,34 @@ fn static_sun_map(source: LevelSource, sun: u32, position: vec4<f32>, normal: ve
     if best == count {
         return 1.0;
     }
-    let best_record = level_record(atlas, best);
+    var record = level_record(atlas, best);
     var fade = 0.0;
     if next == count {
-        let half_width = 0.5 * best_record.texel_size * best_record.size;
+        let half_width = 0.5 * record.texel_size * record.size;
         fade = smoothstep(LAST_LEVEL_FADE_FROM, LAST_LEVEL_FADE_TO, distance(view.world_position.xyz, position.xyz) / half_width);
         if fade >= 1.0 {
             return 1.0;
         }
     }
-    let shadow = cascade_shadow(atlas, level_source(best_record), position.xyz, normal, sharp_filter(), lookup);
-    if next == count {
-        return mix(shadow, 1.0, fade);
+    var first = 0.0;
+    var blending = false;
+    loop {
+        let shadow = cascade_shadow(atlas, level_source(record), position.xyz, normal, sharp_filter(), lookup);
+        if blending {
+            return mix(first, shadow, (best_edge - LEVEL_FADE_FROM) / (LEVEL_USABLE - LEVEL_FADE_FROM));
+        }
+        if next == count {
+            return mix(shadow, 1.0, fade);
+        }
+        if best_edge <= LEVEL_FADE_FROM {
+            return shadow;
+        }
+        first = shadow;
+        blending = true;
+        record = level_record(atlas, next);
     }
-    if best_edge <= LEVEL_FADE_FROM {
-        return shadow;
-    }
-    let next_record = level_record(atlas, next);
-    return mix(shadow, cascade_shadow(atlas, level_source(next_record), position.xyz, normal, sharp_filter(), lookup), (best_edge - LEVEL_FADE_FROM) / (LEVEL_USABLE - LEVEL_FADE_FROM));
+    // Never reached; naga rejects a value-returning function that ends in a loop.
+    return first;
 }
 
 struct SunMap {
@@ -355,19 +366,27 @@ fn mover_sun_map(sun: u32, position: vec4<f32>, normal: vec3<f32>, lookup: Shado
     }
     let atlas = LevelAtlas();
     let last = (*light).num_cascades - 1u;
-    var shadow = cascade_shadow(atlas, cascade_source(sun, index), position.xyz, normal, index < last && sharp_filter(), lookup);
     let next = index + 1u;
-    if next < (*light).num_cascades {
-        let far_bound = (*light).cascades[index].far_bound;
-        let next_near = (1.0 - (*light).cascades_overlap_proportion) * far_bound;
-        if -view_z >= next_near {
-            shadow = mix(shadow, cascade_shadow(atlas, cascade_source(sun, next), position.xyz, normal, next < last && sharp_filter(), lookup), (-view_z - next_near) / (far_bound - next_near));
+    let far_bound = (*light).cascades[index].far_bound;
+    let next_near = (1.0 - (*light).cascades_overlap_proportion) * far_bound;
+    var level = index;
+    var first = 0.0;
+    loop {
+        let shadow = cascade_shadow(atlas, cascade_source(sun, level), position.xyz, normal, level < last && sharp_filter(), lookup);
+        if level == next {
+            return mix(first, shadow, (-view_z - next_near) / (far_bound - next_near));
         }
-    } else {
-        let far_bound = (*light).cascades[index].far_bound;
-        shadow = mix(shadow, 1.0, smoothstep(MOVER_FADE_FROM * far_bound, far_bound, -view_z));
+        if next >= (*light).num_cascades {
+            return mix(shadow, 1.0, smoothstep(MOVER_FADE_FROM * far_bound, far_bound, -view_z));
+        }
+        if !(-view_z >= next_near) {
+            return shadow;
+        }
+        first = shadow;
+        level = next;
     }
-    return shadow;
+    // Never reached; naga rejects a value-returning function that ends in a loop.
+    return first;
 }
 
 fn contact_clear(world_position: vec3<f32>, frag_coord: vec2<f32>, to_sun: vec3<f32>) -> f32 {
@@ -398,7 +417,7 @@ fn sky_open(source: LevelSource, sun: u32, position: vec3<f32>, normal: vec3<f32
     let atlas = level_atlas(source);
     let count = level_count(atlas);
     for (var i = 0u; i < count; i += 1u) {
-        if !level_is_sky(atlas, i) {
+        if !(level_meta(atlas, i).y > 0.5) {
             continue;
         }
         let record = level_record(atlas, i);

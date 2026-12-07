@@ -7,7 +7,7 @@ use bevy::color::LinearRgba;
 use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::ecs::entity::{Entity, EntityHashMap};
-use bevy::ecs::prelude::{Commands, Component, Has, Query, Res, ResMut, Resource, With};
+use bevy::ecs::prelude::{Commands, Component, Has, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::system::EntityCommands;
 use bevy::math::UVec2;
 use bevy::render::camera::ExtractedCamera;
@@ -98,17 +98,26 @@ pub(crate) struct PassUniformOffset<T: Send + Sync + 'static>(pub u32, PhantomDa
 
 pub(crate) fn prepare_pass_uniforms<T: Component + ShaderType + WriteInto>(
     mut commands: Commands,
-    views: Query<(Entity, &T), With<ExtractedView>>,
+    views: Query<(Entity, &T, Option<&PassUniformOffset<T>>), With<ExtractedView>>,
     mut buffer: ResMut<PassUniforms<T>>,
+    mut written: Local<Vec<(Entity, Vec<u8>)>>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
 ) {
+    let now: Vec<(Entity, Vec<u8>)> = views.iter().map(|(view, uniform, _)| (view, shader_bytes(uniform))).collect();
+    if buffer.0.buffer().is_some() && views.iter().all(|(_, _, offset)| offset.is_some()) && now == *written {
+        return;
+    }
+    *written = now;
     let Some(mut writer) = buffer.0.get_writer(views.iter().len(), &render_device, &render_queue) else {
+        written.clear();
         return;
     };
-    for (view, uniform) in &views {
+    for (view, uniform, shown) in &views {
         let offset = writer.write(uniform);
-        commands.entity(view).insert(PassUniformOffset::<T>(offset, PhantomData));
+        if shown.is_none_or(|shown| shown.0 != offset) {
+            commands.entity(view).insert(PassUniformOffset::<T>(offset, PhantomData));
+        }
     }
 }
 
@@ -120,11 +129,13 @@ pub(crate) fn prepare_pass_pipelines<T: Component, P: Resource + SpecializedRend
     pipeline_cache: Res<PipelineCache>,
     mut pipelines: ResMut<SpecializedRenderPipelines<P>>,
     pipeline: Res<P>,
-    views: Query<(Entity, &ExtractedView), With<T>>,
+    views: Query<(Entity, &ExtractedView, Option<&PassPipelineId<T>>), With<T>>,
 ) {
-    for (entity, view) in &views {
+    for (entity, view, shown) in &views {
         let id = pipelines.specialize(&pipeline_cache, &pipeline, view.target_format);
-        commands.entity(entity).insert(PassPipelineId::<T>(id, PhantomData));
+        if shown.is_none_or(|shown| shown.0 != id) {
+            commands.entity(entity).insert(PassPipelineId::<T>(id, PhantomData));
+        }
     }
 }
 
@@ -145,8 +156,8 @@ pub(crate) fn screen_pipeline(
     }
 }
 
-/// The depth prepass goes in `K` by its texture's id, as Bevy makes a new view of it every frame.
-pub(crate) struct ViewBindGroups<K, G = BindGroup>(EntityHashMap<Option<(K, G)>>);
+/// Keyed by the depth texture's id, as Bevy makes a new view of it every frame.
+pub(crate) struct ViewBindGroups<K, G = BindGroup>(EntityHashMap<[Option<(K, G)>; 2]>);
 
 impl<K, G> Default for ViewBindGroups<K, G> {
     fn default() -> Self {
@@ -156,13 +167,18 @@ impl<K, G> Default for ViewBindGroups<K, G> {
 
 impl<K: PartialEq, G> ViewBindGroups<K, G> {
     pub(crate) fn get_or_make(&mut self, view: Entity, key: K, make: impl FnOnce() -> G) -> &G {
-        let cached = self.0.entry(view).or_default();
-        if cached.as_ref().is_some_and(|(held, _)| *held != key) {
-            *cached = None;
+        let held = |slot: &Option<(K, G)>, key: &K| slot.as_ref().is_some_and(|(cached, _)| cached == key);
+        let slots = self.0.entry(view).or_default();
+        if held(&slots[0], &key) {
+            slots[1] = None;
+        } else {
+            slots.swap(0, 1);
+            if !held(&slots[0], &key) {
+                slots[0] = None;
+            }
         }
-        &cached.get_or_insert_with(|| (key, make())).1
+        &slots[0].get_or_insert_with(|| (key, make())).1
     }
-
 }
 
 fn half_size(full: UVec2) -> UVec2 {

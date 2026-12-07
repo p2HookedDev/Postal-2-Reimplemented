@@ -29,10 +29,10 @@ use crate::shadows::sun_cache::SunCacheStale;
 const LEVEL_CASTER_FILE: &str = "level_caster.wesl";
 pub(crate) const LEVEL_CASTER_SHADER: Handle<Shader> = shader_handle(LEVEL_CASTER_FILE);
 
-pub const HEADER_TEXELS: usize = 1;
-/// Matrix in texels 0 to 15 by rows, texel size 16, kind 17, direction to the light 18 to 20, tile corner 21 and
-/// 22, tile side 23. Matches `sun_levels.wesl`.
-pub const RECORD_TEXELS: usize = 24;
+pub const HEADER_FLOATS: usize = 4;
+/// Matrix 0-15 by rows, texel size 16, kind 17, light direction 18-20, tile corner 21-22, tile side 23.
+pub const RECORD_FLOATS: usize = 24;
+pub const BAND_ROWS: u32 = 2;
 const LEAST_COLUMNS: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,7 +68,7 @@ pub struct AtlasLayout {
 
 impl AtlasLayout {
     pub fn choose(tiles: u32, tile_size: u32, max_dimension: u32) -> Option<Self> {
-        let record_width = (HEADER_TEXELS + tiles as usize * RECORD_TEXELS) as u32;
+        let record_width = ((HEADER_FLOATS + tiles as usize * RECORD_FLOATS) / BAND_ROWS as usize) as u32;
         (LEAST_COLUMNS..=tiles.max(LEAST_COLUMNS))
             .map(|columns| Self { columns, tiles, tile_size })
             .find(|layout| {
@@ -82,7 +82,7 @@ impl AtlasLayout {
     }
 
     pub fn size(&self) -> [u32; 2] {
-        [self.columns * self.tile_size, self.rows() * self.tile_size + 1]
+        [self.columns * self.tile_size, self.rows() * self.tile_size + BAND_ROWS]
     }
 
     pub fn record_row(&self) -> u32 {
@@ -94,8 +94,9 @@ impl AtlasLayout {
     }
 
     pub fn record_texels(&self, records: &[SunLevelRecord]) -> Vec<f32> {
-        let mut texels = Vec::with_capacity(HEADER_TEXELS + records.len() * RECORD_TEXELS);
+        let mut texels = Vec::with_capacity(HEADER_FLOATS + records.len() * RECORD_FLOATS);
         texels.push(records.len() as f32);
+        texels.resize(HEADER_FLOATS, 0.0);
         for (tile, record) in records.iter().enumerate() {
             let [x, y] = self.tile_corner(tile as u32);
             texels.extend(record.clip_from_world.transpose().to_cols_array());
@@ -117,6 +118,13 @@ pub fn atlas_format(features: WgpuFeatures) -> TextureFormat {
 
 pub fn texel_bytes(texels: &[f32]) -> Vec<u8> {
     texels.iter().flat_map(|texel| texel.to_le_bytes()).collect()
+}
+
+pub fn band(floats: &[f32]) -> Vec<f32> {
+    let (blocks, _) = floats.as_chunks::<4>();
+    let top = blocks.iter().flat_map(|&[_, _, z, w]| [w, z]);
+    let bottom = blocks.iter().flat_map(|&[x, y, _, _]| [x, y]);
+    top.chain(bottom).collect()
 }
 
 #[derive(Resource, Clone, Default, ExtractResource)]
@@ -209,10 +217,10 @@ mod tests {
     #[test]
     fn two_columns_unless_the_device_limit_needs_more() {
         assert_eq!(AtlasLayout::choose(5, 4096, 16384).map(|layout| layout.columns), Some(2));
-        assert_eq!(AtlasLayout::choose(5, 4096, 16384).map(|layout| layout.size()), Some([8192, 12289]));
+        assert_eq!(AtlasLayout::choose(5, 4096, 16384).map(|layout| layout.size()), Some([8192, 12290]));
         assert_eq!(AtlasLayout::choose(5, 4096, 12288).map(|layout| layout.columns), Some(3));
         assert_eq!(AtlasLayout::choose(5, 4096, 8192), None);
-        assert_eq!(AtlasLayout::choose(4, 2048, 8192).map(|layout| layout.size()), Some([4096, 4097]));
+        assert_eq!(AtlasLayout::choose(4, 2048, 8192).map(|layout| layout.size()), Some([4096, 4098]));
     }
 
     #[test]
@@ -221,7 +229,7 @@ mod tests {
         let corners: Vec<[u32; 2]> = (0..5).map(|tile| layout.tile_corner(tile)).collect();
         assert_eq!(corners, [[0, 0], [1024, 0], [0, 1024], [1024, 1024], [0, 2048]]);
         assert_eq!(layout.record_row(), 3072);
-        assert_eq!(layout.size(), [2048, 3073]);
+        assert_eq!(layout.size(), [2048, 3074]);
     }
 
     #[test]
@@ -238,14 +246,20 @@ mod tests {
         };
         let sky = SunLevelRecord { kind: SunLevelKind::Sky, texel_size: 96.0, direction_to_light: Vec3::Y, ..cached };
         let texels = layout.record_texels(&[cached, sky]);
-        assert_eq!(texels.len(), HEADER_TEXELS + 2 * RECORD_TEXELS);
-        assert_eq!(texels[0], 2.0);
-        let first = &texels[HEADER_TEXELS..HEADER_TEXELS + RECORD_TEXELS];
+        assert_eq!(texels.len(), HEADER_FLOATS + 2 * RECORD_FLOATS);
+        assert_eq!(texels[..HEADER_FLOATS], [2.0, 0.0, 0.0, 0.0]);
+        let first = &texels[HEADER_FLOATS..HEADER_FLOATS + RECORD_FLOATS];
         assert_eq!(first[..4], [matrix.x_axis.x, matrix.y_axis.x, matrix.z_axis.x, matrix.w_axis.x]);
         assert_eq!(first[..16], matrix.transpose().to_cols_array());
         assert_eq!(first[16..], [0.5, 0.0, 0.1, 0.2, 0.3, 0.0, 0.0, 512.0]);
-        let second = &texels[HEADER_TEXELS + RECORD_TEXELS..];
+        let second = &texels[HEADER_FLOATS + RECORD_FLOATS..];
         assert_eq!(second[16..], [96.0, 1.0, 0.0, 1.0, 0.0, 512.0, 0.0, 512.0]);
+    }
+
+    #[test]
+    fn the_band_puts_each_block_in_gather_lane_order() {
+        let floats: Vec<f32> = (0..8).map(|at| at as f32).collect();
+        assert_eq!(band(&floats), [3.0, 2.0, 7.0, 6.0, 0.0, 1.0, 4.0, 5.0]);
     }
 
     #[test]

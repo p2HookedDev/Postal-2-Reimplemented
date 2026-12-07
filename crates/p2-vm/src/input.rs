@@ -364,9 +364,9 @@ impl<L: LoaderRef> Vm<L> {
             _ => 0.0,
         };
         let Some(class) = self.store.object(controller).class else { return Ok(()) };
-        let layout = Arc::clone(&self.store.class(class).layout);
-        let fields = &self.store.memory.get(self.store.class(class).mem).fields;
-        let words = &mut self.store.objects[controller.0 as usize].mem_mut(self.store.stamp, Stamp::Drawn).words;
+        let (layout, mem_layout) = (Arc::clone(&self.store.class(class).layout), self.store.class(class).mem);
+        let Some((memory, mem)) = self.store.mem_mut(controller, Stamp::Drawn) else { return Ok(()) };
+        let (fields, words) = (&memory.get(mem_layout).fields, &mut mem.words);
         for (property, field) in layout.properties.iter().zip(fields) {
             if property.flags & CPF_INPUT != 0
                 && field.shape == crate::memory::Shape::Float

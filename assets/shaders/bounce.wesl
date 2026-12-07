@@ -230,16 +230,104 @@ fn widen(in: FullscreenOutput) -> @location(0) vec4<f32> {
     return vec4(sum.rgb / max(sum.w, 1e-4), 1.0);
 }
 
+fn tap_texel(centre: vec2<i32>, offset: vec2<i32>) -> vec2<i32> {
+    return clamp(centre + offset, vec2(0), vec2<i32>(textureDimensions(source)) - 1);
+}
+
+fn weigh(surface: vec4<f32>, light: vec3<f32>, here_z: f32, normal: vec3<f32>) -> vec4<f32> {
+    let like_depth = exp(-abs(view_z(surface.x) - here_z) / (DEPTH_LIKENESS * abs(here_z)));
+    let like_facing = facing_likeness(normal, world_normal(surface.yzw));
+    let weight = like_depth * like_facing;
+    return vec4(light * weight, weight);
+}
+
 fn tap(centre: vec2<i32>, offset: vec2<i32>, here_z: f32, normal: vec3<f32>) -> vec4<f32> {
-    let at = clamp(centre + offset, vec2(0), vec2<i32>(textureDimensions(source)) - 1);
+    let at = tap_texel(centre, offset);
     let surface = textureLoad(depth_normal, at, 0);
     if surface.x <= 0.0 {
         return vec4(0.0);
     }
-    let like_depth = exp(-abs(view_z(surface.x) - here_z) / (DEPTH_LIKENESS * abs(here_z)));
-    let like_facing = facing_likeness(normal, world_normal(surface.yzw));
-    let weight = like_depth * like_facing;
-    return vec4(textureLoad(source, at, 0).rgb * weight, weight);
+    return weigh(surface, textureLoad(source, at, 0).rgb, here_z, normal);
+}
+
+fn own_taps(centre: vec2<i32>, here_z: f32, normal: vec3<f32>) -> vec4<f32> {
+    var sum = tap(centre, vec2(0), here_z, normal);
+    for (var i = 1; i <= 2; i++) {
+        sum += tap(centre, vec2(i, 0), here_z, normal) + tap(centre, vec2(-i, 0), here_z, normal);
+        sum += tap(centre, vec2(0, i), here_z, normal) + tap(centre, vec2(0, -i), here_z, normal);
+    }
+    return sum;
+}
+
+@if(QUAD_TAPS)
+struct Fetched {
+    surface: vec4<f32>,
+    light: vec3<f32>,
+}
+
+@if(QUAD_TAPS)
+struct QuadTaps {
+    usable: bool,
+    right: Fetched,
+    left: Fetched,
+    below: Fetched,
+    above: Fetched,
+    far_right: Fetched,
+    far_left: Fetched,
+    far_below: Fetched,
+    far_above: Fetched,
+}
+
+@if(QUAD_TAPS)
+fn fetch_tap(centre: vec2<i32>, offset: vec2<i32>) -> Fetched {
+    let at = tap_texel(centre, offset);
+    return Fetched(textureLoad(depth_normal, at, 0), textureLoad(source, at, 0).rgb);
+}
+
+// Runs before any lane returns so all four answer the broadcasts; lane = x parity + 2 * y parity.
+@if(QUAD_TAPS)
+fn quad_taps(pixel: vec2<u32>, centre: vec2<i32>) -> QuadTaps {
+    let lane = (pixel.x & 1u) + 2u * (pixel.y & 1u);
+    let base = quadBroadcast(centre, 0u);
+    let flip = 1 - 2 * i32(lane & 1u);
+    let way = select(vec2(flip, 0), vec2(0, flip), lane > 1u);
+    let near = fetch_tap(base, way);
+    let far = fetch_tap(base, way * 2);
+    let size = vec2<u32>(textureDimensions(frame));
+    // A quad over an odd target edge holds helper lanes, whose broadcasts are undefined.
+    let straddles = any(((size & vec2(1u)) == vec2(1u)) & (pixel == size - 1u));
+    return QuadTaps(
+        all(centre == base) && !straddles,
+        Fetched(quadBroadcast(near.surface, 0u), quadBroadcast(near.light, 0u)),
+        Fetched(quadBroadcast(near.surface, 1u), quadBroadcast(near.light, 1u)),
+        Fetched(quadBroadcast(near.surface, 2u), quadBroadcast(near.light, 2u)),
+        Fetched(quadBroadcast(near.surface, 3u), quadBroadcast(near.light, 3u)),
+        Fetched(quadBroadcast(far.surface, 0u), quadBroadcast(far.light, 0u)),
+        Fetched(quadBroadcast(far.surface, 1u), quadBroadcast(far.light, 1u)),
+        Fetched(quadBroadcast(far.surface, 2u), quadBroadcast(far.light, 2u)),
+        Fetched(quadBroadcast(far.surface, 3u), quadBroadcast(far.light, 3u)),
+    );
+}
+
+@if(QUAD_TAPS)
+fn quad_tap(fetched: Fetched, here_z: f32, normal: vec3<f32>) -> vec4<f32> {
+    if fetched.surface.x <= 0.0 {
+        return vec4(0.0);
+    }
+    return weigh(fetched.surface, fetched.light, here_z, normal);
+}
+
+@if(QUAD_TAPS)
+fn quad_sum(quad: QuadTaps, centre: vec2<i32>, here_z: f32, normal: vec3<f32>) -> vec4<f32> {
+    if !quad.usable {
+        return own_taps(centre, here_z, normal);
+    }
+    var sum = tap(centre, vec2(0), here_z, normal);
+    sum += quad_tap(quad.right, here_z, normal) + quad_tap(quad.left, here_z, normal);
+    sum += quad_tap(quad.below, here_z, normal) + quad_tap(quad.above, here_z, normal);
+    sum += quad_tap(quad.far_right, here_z, normal) + quad_tap(quad.far_left, here_z, normal);
+    sum += quad_tap(quad.far_below, here_z, normal) + quad_tap(quad.far_above, here_z, normal);
+    return sum;
 }
 
 // Adapted from NVForever's SSGI composite (GPL-3.0-or-later): saturates fast; emitters take none.
@@ -251,27 +339,34 @@ fn reflectance(colour: vec3<f32>) -> vec3<f32> {
     return magnitude * mix(vec3(1.0), chroma, CHROMA_MIX) * (1.0 - smoothstep(EMITTER_LOW, EMITTER_HIGH, y));
 }
 
+// Writes every pixel of the shared target, so each early return passes the frame pixel through.
 @fragment
 fn composite(in: FullscreenOutput) -> @location(0) vec4<f32> {
     let texel = min(vec2<i32>(in.position.xy), vec2<i32>(textureDimensions(depth)) - 1);
+    let here = textureLoad(frame, texel, 0);
+    let inside = texel - corner();
+    let centre = inside / 2;
+@if(QUAD_TAPS)
+    let quad = quad_taps(vec2<u32>(in.position.xy), centre);
+    if any(inside < vec2(0)) || any(inside >= vec2<i32>(view.viewport.zw)) {
+        return here;
+    }
     let z = textureLoad(depth, texel, 0);
     if z <= 0.0 {
-        return vec4(0.0);
+        return here;
     }
-    let share = reflectance(textureLoad(frame, texel, 0).rgb);
+    let share = reflectance(here.rgb);
     if all(share == vec3(0.0)) {
-        return vec4(0.0);
+        return here;
     }
     let here_z = view_z(z);
     let normal = world_normal(textureLoad(normals, texel, 0).xyz);
-    let centre = (texel - corner()) / 2;
-    var sum = tap(centre, vec2(0), here_z, normal);
-    for (var i = 1; i <= 2; i++) {
-        sum += tap(centre, vec2(i, 0), here_z, normal) + tap(centre, vec2(-i, 0), here_z, normal);
-        sum += tap(centre, vec2(0, i), here_z, normal) + tap(centre, vec2(0, -i), here_z, normal);
-    }
+@if(QUAD_TAPS)
+    let sum = quad_sum(quad, centre, here_z, normal);
+@else
+    let sum = own_taps(centre, here_z, normal);
     if sum.w < 1e-4 {
-        return vec4(0.0);
+        return here;
     }
-    return vec4(sum.rgb / sum.w * share, 0.0);
+    return vec4(here.rgb + sum.rgb / sum.w * share, here.a);
 }

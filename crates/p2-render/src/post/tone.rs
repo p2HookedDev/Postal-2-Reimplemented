@@ -140,11 +140,12 @@ fn follow_effects(
         if rays > 0.0
             && let Some((color, place)) = sun
             && let Some((at, facing)) = sun_on_screen(camera.clip_from_view() * eye.to_matrix().inverse(), eye.forward().as_vec3(), place.back().as_vec3())
+            && let Some(reaching) = SunShafts::new(at, aspect)
         {
             let brightest = color.red.max(color.green).max(color.blue);
             wanted.sun = Vec4::new(at.x, at.y, rays * facing, aspect);
             wanted.tint = Vec4::new(color.red / brightest, color.green / brightest, color.blue / brightest, 1.0);
-            shafts = Some(SunShafts::new(at, aspect));
+            shafts = Some(reaching);
         }
         follow_view_pass(commands.entity(entity), shown, Some(wanted));
         follow_view_pass(commands.entity(entity), shafts_shown, shafts);

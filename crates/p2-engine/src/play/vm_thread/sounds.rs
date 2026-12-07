@@ -81,13 +81,14 @@ impl Simulation {
         }
         let (ambient_volume, sound_volume, dilation) = (self.vm.audio().ambient_volume, self.vm.audio().sound_volume, self.vm.time_dilation());
         let mut new_paths: Vec<Arc<str>> = Vec::new();
-        let (vm, ambient_paths, view) = (&self.vm, &mut self.ambient_paths, self.view.as_ref());
+        let (vm, ambient_paths, actor_zones, view) = (&self.vm, &mut self.ambient_paths, &mut self.actor_zones, self.view.as_ref());
+        let listener = view.map(|view| (view.location, vm.zone_number(view.location)));
         for actor in vm.actors() {
             let Some(ambient) = crate::actors::ambient_actor(vm, actor) else { continue };
             let radius = if ambient.radius > 0.0 { ambient.radius } else { p2_vm::AUDIO_DEFAULT_RADIUS };
-            let beyond = view.is_some_and(|view| {
-                let (distance, reach) = ((ambient.location - view.location).size(), radius * AUDIO_MAX_RADIUS_MULTIPLIER);
-                distance > reach || distance > reach * p2_collision::radius_multiplier(vm.zone_hops(ambient.location, view.location))
+            let beyond = listener.is_some_and(|(listener, listener_zone)| {
+                let (distance, reach) = ((ambient.location - listener).size(), radius * AUDIO_MAX_RADIUS_MULTIPLIER);
+                distance > reach || distance > reach * p2_collision::radius_multiplier(vm.zone_hops_between(actor_zones.zone(actor, ambient.location, |at| vm.zone_number(at)), listener_zone))
             });
             if beyond {
                 continue;

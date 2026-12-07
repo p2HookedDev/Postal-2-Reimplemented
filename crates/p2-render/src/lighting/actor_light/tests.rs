@@ -327,6 +327,13 @@ fn the_mark_follows_the_canvas_below_its_slot() {
 }
 
 #[test]
+fn only_an_overlay_material_keys_the_overlay_shader() {
+    let keyed = |mark: OverlayMark| SkyKey::from(&HardwareLighting { overlay: mark as u32, ..HardwareLighting::default() }).overlay;
+    assert!(keyed(OverlayMark::Flat) && keyed(OverlayMark::WorldLit));
+    assert!(!SkyKey::from(&HardwareLighting::default()).overlay);
+}
+
+#[test]
 fn the_shader_reads_the_overlay_mark_and_the_poke_span_by_the_same_numbers() {
     let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/actor_light.wesl"));
     assert_eq!(crate::gpu::shaders::shader_const(shader, "OVERLAY_WORLD_LIT"), f64::from(OverlayMark::WorldLit as u32));

@@ -205,8 +205,7 @@ impl Simulation {
             if let Some((view, forward, reach, seen_zones)) = sight {
                 let eye = view.location;
                 let in_view = view.behind || in_view_cone(at - eye, forward, reach);
-                let zone_seen = seen_zones & (1u64 << (self.vm.zone_number(at) & 63)) != 0;
-                if !in_view || !zone_seen || self.vm.corona_blocked(eye, at) {
+                if !in_view || seen_zones & (1u64 << (self.actor_zones.zone(light, at, |at| self.vm.zone_number(at)) & 63)) == 0 || self.vm.corona_blocked(eye, at) {
                     continue;
                 }
             }
