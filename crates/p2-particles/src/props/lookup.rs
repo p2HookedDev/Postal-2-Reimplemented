@@ -116,6 +116,7 @@ impl EmitterProperties {
         read!(lookup, "ZTest", p.z_test, b);
         read!(lookup, "ZWrite", p.z_write, b);
         read!(lookup, "DisableFogging", p.disable_fogging, b);
+        read!(lookup, "AcceptsProjectors", p.accepts_projectors, b);
         read!(lookup, "LocationShapeExtend", p.location_shape_extend, by_index(ShapeExtend::BY_INDEX, ShapeExtend::Other));
         read!(lookup, "LineStart", p.line_start, v3);
         read!(lookup, "LineEnd", p.line_end, v3);

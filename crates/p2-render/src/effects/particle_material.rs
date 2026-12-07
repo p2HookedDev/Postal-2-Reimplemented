@@ -59,8 +59,22 @@ impl Plugin for ParticlePlugin {
             bevy::log::error!("particle sprite buffer: {error}");
         }
         app.add_plugins(MaterialPlugin::<ParticleMaterial>::default());
-        app.init_resource::<Settings>().add_systems(PostUpdate, (follow_modern_levels, follow_sun_levels).before(AssetEventSystems));
+        app.init_resource::<Settings>().add_systems(PostUpdate, (follow_modern_levels, follow_sun_levels, follow_projector_textures).before(AssetEventSystems));
     }
+}
+
+fn follow_projector_textures(
+    projectors: Option<Res<crate::effects::particle_draw::sprites::ParticleProjectors>>,
+    mut known: bevy::ecs::system::Local<Option<Handle<Image>>>,
+    mut added: AddedMaterials<ParticleMaterial>,
+    mut materials: ResMut<Assets<ParticleMaterial>>,
+) {
+    let Some(projectors) = projectors else { return };
+    let changed = *known != projectors.textures;
+    if changed {
+        known.clone_from(&projectors.textures);
+    }
+    added.refresh(changed, &mut materials, |material| material.projector_textures != projectors.textures, |material| material.projector_textures.clone_from(&projectors.textures));
 }
 
 fn follow_sun_levels(atlas: Option<Res<SunLevelAtlas>>, mut added: AddedMaterials<ParticleMaterial>, mut materials: ResMut<Assets<ParticleMaterial>>) {
@@ -165,6 +179,9 @@ pub struct ParticleMaterial {
     #[texture(5)]
     #[sampler(6)]
     pub sun_levels: Option<Handle<Image>>,
+    #[texture(7, dimension = "2d_array")]
+    #[sampler(8)]
+    pub projector_textures: Option<Handle<Image>>,
     pub style: DrawStyle,
     pub depth: ParticleDepth,
     pub soft_edge: bool,
@@ -213,7 +230,7 @@ impl ParticleMaterial {
             uv: UV_IDENTITY,
         };
         let soft_edge = props.use_direction_as == DirectionUsage::None && props.draw_style != DrawStyle::Regular;
-        Self { texture, params, sprites: PARTICLE_SPRITES, sun_levels: None, style: props.draw_style, depth: ParticleDepth { test: props.z_test, write: props.z_write }, soft_edge, light: sprite_light(props.draw_style, "", props.use_direction_as), sky: false, shape: ParticleShape::Sprites }
+        Self { texture, params, sprites: PARTICLE_SPRITES, sun_levels: None, projector_textures: None, style: props.draw_style, depth: ParticleDepth { test: props.z_test, write: props.z_write }, soft_edge, light: sprite_light(props.draw_style, "", props.use_direction_as), sky: false, shape: ParticleShape::Sprites }
     }
 
     pub(crate) fn sprite(texture: Handle<Image>, blend: SpriteBlend) -> Self {
@@ -225,7 +242,7 @@ impl ParticleMaterial {
             SpriteBlend::Modulated => (DrawStyle::Modulated, 0.0, 0),
         };
         let params = ParticleParams { style: style as u32, alpha_ref, alpha_test, blend_frames: 0, fogged: 1, soft: 0.0, lit: 0, uv: UV_IDENTITY };
-        Self { texture, params, sprites: PARTICLE_SPRITES, sun_levels: None, style, depth: ParticleDepth::TESTED, soft_edge: false, light: SpriteLight::SelfLit, sky: false, shape: ParticleShape::Sprites }
+        Self { texture, params, sprites: PARTICLE_SPRITES, sun_levels: None, projector_textures: None, style, depth: ParticleDepth::TESTED, soft_edge: false, light: SpriteLight::SelfLit, sky: false, shape: ParticleShape::Sprites }
     }
 
     pub fn corona(texture: Handle<Image>) -> Self {

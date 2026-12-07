@@ -99,9 +99,76 @@ pub fn whole_polygon_reach<'a>(frustum: &Frustum, location: Vector, axis: Vector
         .fold(None, |span: Option<(f32, f32)>, d| Some(span.map_or((d, d), |(near, far)| (near.min(d), far.max(d)))))
 }
 
+impl Frustum {
+    pub fn bounds(&self) -> [Vector; 2] {
+        self.vertices.iter().fold([self.vertices[0]; 2], |[low, high], v| {
+            [Vector::new(low.x.min(v.x), low.y.min(v.y), low.z.min(v.z)), Vector::new(high.x.max(v.x), high.y.max(v.y), high.z.max(v.z))]
+        })
+    }
+}
+
+pub const PARTICLE_PROJECTORS: usize = 4;
+
+/// The box is the emitter's bounding-box extent around its location, not the bounding box itself.
+pub fn particle_projectors<T>(location: Vector, extent: Vector, tag: crate::NameId, projectors: impl IntoIterator<Item = (T, crate::NameId, [Vector; 2])>) -> Vec<T> {
+    let meets = |[low, high]: [Vector; 2]| {
+        [(location.x, extent.x, low.x, high.x), (location.y, extent.y, low.y, high.y), (location.z, extent.z, low.z, high.z)]
+            .into_iter()
+            .all(|(at, reach, min, max)| min <= at + reach && max >= at - reach)
+    };
+    projectors
+        .into_iter()
+        .filter(|&(_, project_tag, bounds)| (project_tag == crate::NameId::NONE || project_tag == tag) && meets(bounds))
+        .map(|(projector, ..)| projector)
+        .take(PARTICLE_PROJECTORS)
+        .collect()
+}
+
+/// The projector's texture `Matrix` as rows taking a world point to (u, v, depth); with an FOV, u and v are then
+/// divided by depth. U runs along the projector's Y axis, V down its Z axis.
+pub fn texture_rows(shape: &ProjectorShape) -> [[f32; 4]; 3] {
+    let [x, y, z] = shape.rotation.axes();
+    let (w, h) = (shape.texels[0] * shape.draw_scale, shape.texels[1] * shape.draw_scale);
+    let row = |axis: Vector, from: Vector, offset: f32| [axis.x, axis.y, axis.z, offset - axis.dot(from)];
+    if shape.fov == 0 {
+        return [row(y * (1.0 / w), shape.location, 0.5), row(z * (-1.0 / h), shape.location, 0.5), row(x, shape.location, 0.0)];
+    }
+    let tan = (shape.fov as f32 * 0.5).to_radians().tan();
+    let apex = shape.location - x * (0.5 * w / tan);
+    let scale = 0.5 / tan;
+    [row(y * scale + x * 0.5, apex, 0.0), row(z * -scale + x * 0.5, apex, 0.0), row(x, apex, 0.0)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_emitter_takes_the_first_four_projectors_whose_box_meets_its_own_and_whose_tag_fits() {
+        let unit = |x: f32| [Vector::new(x, -1.0, -1.0), Vector::new(x + 2.0, 1.0, 1.0)];
+        let (none, mine, other) = (crate::NameId::NONE, crate::NameId(7), crate::NameId(9));
+        let pick = |projectors: Vec<(u32, crate::NameId, [Vector; 2])>| particle_projectors(Vector::ZERO, Vector::new(4.0, 4.0, 4.0), mine, projectors);
+        assert_eq!(pick(vec![(0, none, unit(3.0)), (1, mine, unit(-6.0)), (2, other, unit(0.0)), (3, none, unit(4.5))]), [0, 1]);
+        assert_eq!(pick((0..6).map(|i| (i, none, unit(0.0))).collect()), [0, 1, 2, 3]);
+        let far = frustum(&shape(0)).bounds();
+        assert_eq!(pick(vec![(0, none, far)]), Vec::<u32>::new());
+        assert!((far[0] - Vector::new(100.0, -32.0, -32.0)).size() < 1e-3 && (far[1] - Vector::new(600.0, 32.0, 32.0)).size() < 1e-3, "{far:?}");
+    }
+
+    #[test]
+    fn the_texture_matrix_puts_the_projector_centre_mid_texture_and_its_frustum_edge_at_one() {
+        let at = |rows: [[f32; 4]; 3], p: Vector| rows.map(|r| r[0] * p.x + r[1] * p.y + r[2] * p.z + r[3]);
+        let flat = texture_rows(&shape(0));
+        assert_eq!(at(flat, Vector::new(100.0, 0.0, 0.0))[..2], [0.5, 0.5]);
+        let [u, v, depth] = at(flat, Vector::new(150.0, 32.0, -32.0));
+        assert!((u - 1.0).abs() < 1e-5 && (v - 1.0).abs() < 1e-5 && (depth - 50.0).abs() < 1e-5, "{u} {v} {depth}");
+        let cone = texture_rows(&shape(90));
+        let apex = Vector::new(100.0 - 32.0, 0.0, 0.0);
+        for (p, want) in [(apex + Vector::new(10.0, 0.0, 0.0), [0.5, 0.5]), (apex + Vector::new(10.0, 10.0, -10.0), [1.0, 1.0])] {
+            let [u, v, depth] = at(cone, p);
+            assert!((u / depth - want[0]).abs() < 1e-4 && (v / depth - want[1]).abs() < 1e-4, "{p:?}: {u} {v} {depth}");
+        }
+    }
 
     fn shape(fov: i32) -> ProjectorShape {
         ProjectorShape {

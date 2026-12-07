@@ -130,6 +130,7 @@ fn particle_actor(actor: ObjectId, parent: Entity, simulation: Emitter, draws: V
         liquid: None,
         fluid: None,
         burning: false,
+        tag: p2_vm::NameId::NONE,
     }
 }
 

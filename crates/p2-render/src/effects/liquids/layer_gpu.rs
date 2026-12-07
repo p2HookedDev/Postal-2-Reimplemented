@@ -20,7 +20,7 @@ use super::kicks::Kick;
 use super::drops::GRAVITY;
 use super::layer::{ADDS, FILM, LayerFrame, LayerSlot, LayerSource, REACH_WORDS, SIDE, SLOT_SIDE, STEP, TEXEL, TEXELS, WALL};
 use crate::gpu::screen_pass::shader_bytes;
-use crate::gpu::shaders::{add_shaders};
+use crate::gpu::shaders::{add_libraries, add_shaders};
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
 
 const FILE: &str = "liquid_layer.wesl";
@@ -60,6 +60,7 @@ impl Plugin for LayerGpuPlugin {
             return;
         }
         crate::gpu::stage_encoder::build(app);
+        add_libraries(app);
         add_shaders(app, [FILE]);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;

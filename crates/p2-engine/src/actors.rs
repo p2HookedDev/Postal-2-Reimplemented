@@ -360,6 +360,7 @@ pub struct EmitterActor {
     pub name: String,
     pub liquid: Option<LiquidRole>,
     pub blast: Option<(f32, f32)>,
+    pub tag: p2_vm::NameId,
 }
 
 pub fn emitter_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<EmitterActor> {
@@ -374,7 +375,7 @@ pub fn emitter_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Emitter
     });
     let (radius, force) = (vm.store.float_of(actor, Prop::ExplosionRadius), vm.store.float_of(actor, Prop::ExplosionMag));
     let blast = (radius > 0.0 && force > 0.0).then_some((radius, force));
-    Some(EmitterActor { settings, emitters, objects, meshes, name: vm.store.object(actor).path.clone(), liquid: liquid_role(|kind| vm.store.is_a(actor, kind)), blast })
+    Some(EmitterActor { settings, emitters, objects, meshes, name: vm.store.object(actor).path.clone(), liquid: liquid_role(|kind| vm.store.is_a(actor, kind)), blast, tag: vm.store.name_of(actor, Prop::Tag) })
 }
 
 fn liquid_role(is_a: impl Fn(Kind) -> bool) -> Option<LiquidRole> {
@@ -462,6 +463,8 @@ pub struct ProjectorActor {
     pub life: f32,
     pub gradient: Option<String>,
     pub bsp_clip: p2_vm::projector::BspClip,
+    /// Its `ProjectTag` when it also projects on particles.
+    pub particles: Option<p2_vm::NameId>,
 }
 
 pub const PROJECT_BSP: u8 = 1;
@@ -503,6 +506,7 @@ pub fn projector_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Proje
         follows: vm.projector_follows(actor),
         gradient: vm.store.flag_of(actor, Prop::bGradient).then(|| object_path(vm, actor, Prop::GradientTexture)).flatten(),
         bsp_clip: p2_vm::projector::BspClip::of(vm.store.flag_of(actor, Prop::bClipBSP)),
+        particles: vm.store.flag_of(actor, Prop::bProjectParticles).then(|| vm.store.name_of(actor, Prop::ProjectTag)),
     })
 }
 

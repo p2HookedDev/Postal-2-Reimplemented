@@ -370,6 +370,7 @@ fn projector_tag_takes_the_innermost_final_blend() {
         life: 0.0,
         gradient: None,
         bsp_clip: p2_vm::projector::BspClip::Frustum,
+        particles: None,
     };
     let splat =Some(FinalBlend { blending: FrameBufferBlending::AlphaBlend, alpha_ref: Some(10) });
     assert_eq!(projector_tag(&projector(ProjectorBlending::None), splat), PROJECTOR | ALPHA_TEST | 10 << 22 | 2);
@@ -423,6 +424,7 @@ fn an_unclipped_projection_runs_on_along_its_bsp_polygons_alone() {
         life: 0.0,
         gradient: None,
         bsp_clip,
+        particles: None,
     };
     let spans = |bsp_clip| projector_spans(&projector(bsp_clip), Vec2::splat(64.0), Some(&model));
     let whole = spans(p2_vm::projector::BspClip::WholePolygon);

@@ -48,6 +48,7 @@ pub struct ParticleDrawSystems;
 impl Plugin for ParticleDrawPlugin {
     fn build(&self, app: &mut App) {
         init_drawing_resources(app);
+        app.init_resource::<sprites::ParticleProjectors>();
         app.add_systems(PostUpdate, draw_particles.in_set(ParticleDrawSystems));
     }
 }
@@ -89,6 +90,7 @@ pub fn draw_particles(
     settings: Option<Res<Settings>>,
     lights: ParticleLights,
     volume_fires: Option<Res<VolumeFires>>,
+    projectors: Option<Res<sprites::ParticleProjectors>>,
     mut times: ResMut<FrameTimes>,
 ) {
     let started = Instant::now();
@@ -110,6 +112,8 @@ pub fn draw_particles(
     let lit_by = lights.wanted(settings.as_deref());
     let mut records = std::mem::take(&mut draws.records);
     records.clear();
+    let projectors = projectors.as_deref().map_or(&[][..], |projectors| projectors.list.as_slice());
+    records.extend(projectors.iter().map(|projector| projector.record));
     for slot in &drawn.actors {
         let Some(actor) = draws.actors.get_mut(&slot.parent) else { continue };
         lights.follow(&mut actor.light, slot, lit_by);
@@ -130,7 +134,7 @@ pub fn draw_particles(
         let mut writes =
             MeshWrites { commands: &mut commands, meshes: &mut assets.meshes, records: &mut records, liquid_flow: flow, liquids, volume_fires: volume_fires.as_deref() };
         let (bounds, newly_shown) = fill_emitter_meshes(&mut writes, actor, slot, drawn.eye);
-        write_sprite_records(&mut writes, actor, slot, bounds);
+        write_sprite_records(&mut writes, actor, slot, bounds, projectors);
         let changed = newly_shown || bounds != actor.drawn_bounds;
         actor.drawn_bounds = bounds;
         apply_bounds(&mut writes, actor, changed);
@@ -172,6 +176,7 @@ impl ParticleDraws {
             mesh: Some(EmitterMesh { entity, mesh, shown: false, strip_key: None, written: false }),
             grid,
             fire: is_fire(&name, props.draw_style),
+            accepts_projectors: props.accepts_projectors,
             pool: None,
         };
     }
@@ -197,6 +202,7 @@ struct EmitterDraw {
     mesh: Option<EmitterMesh>,
     grid: Option<SpriteGrid>,
     fire: bool,
+    accepts_projectors: bool,
     pool: Option<MeshPool>,
 }
 

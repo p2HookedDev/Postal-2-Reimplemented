@@ -20,6 +20,7 @@ pub(super) fn fill_draw_buffers(p: &ParticleActor, buffers: &mut DrawBuffers, sl
     slot.parent = p.parent;
     (slot.seen, slot.drawn, slot.overlay, slot.puddle_seed) = (seen, p.drawn, p.overlay, p.puddle_seed);
     slot.place = p.turn.place;
+    slot.tag = p.tag;
     slot.liquid = p.liquid.zip(p.fluid).map(|(role, kind)| Liquid {
         kind,
         role,

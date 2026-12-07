@@ -353,7 +353,7 @@ fn a_skinned_mover_casts_from_where_its_joint_holds_it() {
 
 #[test]
 #[ignore = "needs a GPU"]
-fn a_mover_near_the_floor_darkens_the_ambient_light_under_it() {
+fn a_mover_near_the_floor_leaves_the_ambient_light_under_it_to_ssao() {
     for eye in [140.0, 1300.0] {
         let under = |height: f32| {
             let mut room = floor_under_a_mover(Some((20.0, height, Hung::ByItsPlace)));
@@ -362,7 +362,7 @@ fn a_mover_near_the_floor_darkens_the_ambient_light_under_it() {
         };
         let (far, near) = (under(100.0), under(12.0));
         assert!(far > 0.02, "the ambient light does not reach the floor seen from {eye}: {far}");
-        assert!(near < 0.9 * far && near > 0.2 * far, "a mover near the floor does not darken the ambient under it by its share, seen from {eye}: {near} against {far}");
+        assert!((near - far).abs() <= 0.02 * far, "a mover near the floor changes the ambient under it, seen from {eye}: {near} against {far}");
     }
 }
 

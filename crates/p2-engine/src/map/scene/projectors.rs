@@ -45,8 +45,8 @@ pub(crate) struct ProjectorSpans {
     pub bsp_only: Vec<(f32, f32)>,
 }
 
-pub(crate) fn projector_spans(projector: &ProjectorActor, texels: Vec2, model: Option<&Model>) -> ProjectorSpans {
-    let frustum = frustum(&ProjectorShape {
+pub(crate) fn projector_shape(projector: &ProjectorActor, texels: Vec2) -> ProjectorShape {
+    ProjectorShape {
         location: projector.location,
         rotation: projector.rotation,
         texels: texels.to_array(),
@@ -54,7 +54,11 @@ pub(crate) fn projector_spans(projector: &ProjectorActor, texels: Vec2, model: O
         fov: projector.fov,
         max_trace_distance: projector.max_trace,
         rotating: false,
-    });
+    }
+}
+
+pub(crate) fn projector_spans(projector: &ProjectorActor, texels: Vec2, model: Option<&Model>) -> ProjectorSpans {
+    let frustum = frustum(&projector_shape(projector, texels));
     let [x, y, z] = projector.rotation.axes();
     let offsets = frustum.vertices.map(|v| v - projector.location);
     let side = offsets.iter().map(|o| o.dot(y).abs().max(o.dot(z).abs())).fold(0.0, f32::max) * 2.0;
@@ -107,10 +111,14 @@ pub(crate) fn gradient_fade(column: &[[u8; 4]], max_trace: i32, (start, end): (f
         .collect()
 }
 
-pub(crate) fn gradient_column(game: &mut Game, path: &str) -> Option<Vec<[u8; 4]>> {
+pub(crate) fn texture_rgba(game: &mut Game, path: &str) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     let (package, export) = game.export_by_path(path)?;
     let parsed = game.texture(package, export_reference(export))?;
-    let (width, height, rgba) = p2_assets::mip_rgba(&parsed.texture, 0, parsed.palette.as_deref())?;
+    p2_assets::mip_rgba(&parsed.texture, 0, parsed.palette.as_deref())
+}
+
+pub(crate) fn gradient_column(game: &mut Game, path: &str) -> Option<Vec<[u8; 4]>> {
+    let (width, height, rgba) = texture_rgba(game, path)?;
     Some(rgba.iter().step_by(width.max(1) as usize).take(height as usize).copied().collect())
 }
 

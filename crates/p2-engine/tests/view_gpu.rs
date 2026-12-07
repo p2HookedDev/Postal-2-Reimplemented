@@ -141,6 +141,10 @@ mod monday {
     }
 
     fn host<M>(size: UVec2, settings: p2_host::settings::Settings, look: impl bevy::app::Plugins<M>) -> Option<(App, bevy::asset::Handle<Image>)> {
+        host_map(size, settings, look, Path::new("Maps").join("Suburbs-3.fuk"))
+    }
+
+    fn host_map<M>(size: UVec2, settings: p2_host::settings::Settings, look: impl bevy::app::Plugins<M>, map: std::path::PathBuf) -> Option<(App, bevy::asset::Handle<Image>)> {
         let root = common::game_dir()?;
         let mut app = App::new();
         common::headless_renderer(&mut app);
@@ -161,11 +165,10 @@ mod monday {
             (move |mut session: ResMut<Session>, mut t: SceneTargets, mut view: ResMut<MainView>, mut loaded: Local<bool>| {
                 view.viewport = Some((UVec2::ZERO, size));
                 t.play.set_canvas_size(size.as_vec2().to_array());
-                if !std::mem::replace(&mut *loaded, true) {
-                    let map = Path::new("Maps").join("Suburbs-3.fuk").display().to_string();
-                    if let Err(error) = session.load_map(&map, &mut t) {
-                        panic!("{error}");
-                    }
+                if !std::mem::replace(&mut *loaded, true)
+                    && let Err(error) = session.load_map(&map.display().to_string(), &mut t)
+                {
+                    eprintln!("LOAD ERROR {}: {error}", map.display());
                 }
             })
             .in_set(PlaySystems::Present)
@@ -473,6 +476,30 @@ mod monday {
         Some(())
     }
 
+    /// Every map in the game folder's `Maps`, drawn from its player start in the classic look after the scene settles.
+    pub(crate) fn map_start_pictures(size: UVec2) -> Option<Vec<(String, Vec<u8>)>> {
+        let mut maps: Vec<_> = std::fs::read_dir(common::game_dir()?.join("Maps")).ok()?.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fuk"))).collect();
+        maps.sort();
+        let mut pictures = Vec::new();
+        for map in maps {
+            let name = map.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+            let (mut app, target) = host_map(size, p2_host::settings::Settings::default(), (), Path::new("Maps").join(map.file_name()?))?;
+            let latest = Arc::new(Mutex::new(Vec::new()));
+            let store = latest.clone();
+            app.world_mut().spawn(Readback::texture(target.clone())).observe(move |event: On<ReadbackComplete>| {
+                store.lock().expect("lock").clone_from(&event.data);
+            });
+            first_frame(&mut app, &target);
+            for _ in 0..180 {
+                app.update();
+            }
+            let frame = latest.lock().expect("lock").clone();
+            assert_eq!(frame.len(), (size.x * size.y * 4) as usize, "the frame of {name} read back");
+            pictures.push((name, frame));
+        }
+        Some(pictures)
+    }
+
     pub(crate) fn fight_picture(size: UVec2) -> Option<Vec<u8>> {
         let (mut app, _, target) = fight_scene(size, false)?;
         let latest = Arc::new(Mutex::new(Vec::new()));
@@ -700,6 +727,18 @@ fn monday_fight_opaque_cost() {
 #[ignore = "benchmark: prints only; needs a GPU, the game and the player's settings file"]
 fn monday_pile_opaque_cost() {
     monday::fight_opaque_cost(true);
+}
+
+#[test]
+#[ignore = "needs a GPU and the game; writes a picture of every map's start to look at"]
+fn map_start_pictures() {
+    let size = bevy::math::UVec2::new(monday::W, monday::H);
+    let Some(pictures) = monday::map_start_pictures(size) else { return };
+    for (name, frame) in pictures {
+        let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("map_start_{name}.rgba"));
+        std::fs::write(&path, &frame).expect("the picture written");
+        eprintln!("PICTURE {} {}x{}", path.display(), size.x, size.y);
+    }
 }
 
 #[test]

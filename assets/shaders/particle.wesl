@@ -46,6 +46,8 @@ struct SpriteRecord {
 }
 
 @group(3) @binding(4) var<storage, read> sprites: array<SpriteRecord>;
+@group(3) @binding(7) var projector_textures: texture_2d_array<f32>;
+@group(3) @binding(8) var projector_sampler: sampler;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -57,6 +59,40 @@ struct VertexOutput {
     @location(7) puddle: vec3<f32>,
     @location(8) lamps: vec3<f32>,
     @location(9) normal: vec3<f32>,
+    @location(10) @interpolate(flat) projectors: u32,
+}
+
+const PROJECTOR_SLOTS: u32 = 4u;
+const PROJECTOR_ALPHA_BLEND: u32 = 2u;
+const PROJECTOR_ADD: u32 = 3u;
+
+// Up to four projector bytes (index + 1) lead the sprite buffer; records: 3 rows to (u, v, depth), blend, flags.
+fn projected(base: vec3<f32>, slots: u32, position: vec3<f32>) -> vec3<f32> {
+    var color = base;
+    let at = vec4(position, 1.0);
+    for (var slot = 0u; slot < PROJECTOR_SLOTS; slot++) {
+        let index = (slots >> (8u * slot)) & 0xffu;
+        if index == 0u {
+            break;
+        }
+        let record = sprites[index - 1u];
+        let flags = bitcast<vec4<u32>>(record.next_uv);
+        let mapped = vec3(
+            dot(vec4(record.center, bitcast<f32>(record.color)), at),
+            dot(vec4(record.up, bitcast<f32>(record.count)), at),
+            dot(vec4(record.right, bitcast<f32>(record.unused)), at),
+        );
+        let uv = select(mapped.xy, mapped.xy / mapped.z, flags.y != 0u);
+        let texel = textureSampleLevel(projector_textures, projector_sampler, uv, flags.z, 0.0);
+        if flags.x == PROJECTOR_ALPHA_BLEND {
+            color = mix(color, texel.rgb, texel.a);
+        } else if flags.x == PROJECTOR_ADD {
+            color += texel.rgb;
+        } else {
+            color *= texel.rgb;
+        }
+    }
+    return color;
 }
 
 @if(!PARTICLE_INSTANCES && !PARTICLE_MESH)
@@ -142,6 +178,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     out.color = unpack4x8unorm(sprite.color);
     out.light = sprites[first].center;
     out.lamps = sprites[first].up;
+    out.projectors = sprites[first].unused;
     out.normal = normalize((get_world_from_local(vertex.instance_index) * vec4(cross(sprite.up, sprite.right), 0.0)).xyz);
     if sprite.unused != 0u {
         out.puddle = vec3(select(-1.0, 1.0, along_right), select(-1.0, 1.0, along_up), f32(sprite.unused & SEED_BITS));
@@ -271,6 +308,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         color = mix(in.color.rgb, texel.rgb, in.color.a);
         alpha = mix(in.color.a, texel.a, in.color.a);
     }
+    color = projected(color, in.projectors, in.world_position.xyz);
     if params.alpha_test != 0u && alpha <= params.alpha_ref {
         discard;
     }

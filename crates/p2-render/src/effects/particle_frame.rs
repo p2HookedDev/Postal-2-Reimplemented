@@ -83,6 +83,7 @@ pub struct DrawnActor {
     pub puddle_seed: Option<u32>,
     pub liquid: Option<Liquid>,
     pub place: Option<Vector>,
+    pub tag: p2_vm::NameId,
     pub mesh_reach: Option<(Vec3, Vec3)>,
     pub emitters: Vec<DrawnEmitter>,
 }
@@ -97,6 +98,7 @@ impl Default for DrawnActor {
             puddle_seed: None,
             liquid: None,
             place: None,
+            tag: p2_vm::NameId::NONE,
             mesh_reach: None,
             emitters: Vec::new(),
         }

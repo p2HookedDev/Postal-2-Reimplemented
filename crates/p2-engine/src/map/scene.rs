@@ -18,7 +18,7 @@ use mesh_sections::still_mesh;
 pub use mesh_sections::animate_mesh_with;
 pub(crate) use mesh_sections::VmAnimations;
 pub use projectors::projector_box;
-pub(super) use projectors::{bsp_only, gradient_column, gradient_image, plain_projector_blend, projector_spans, projector_tag};
+pub(super) use projectors::{bsp_only, gradient_column, gradient_image, plain_projector_blend, projector_shape, projector_spans, projector_tag, texture_rgba};
 use pawns::pawn_models;
 use map_actors::{MapActors, read_map_actors, read_map_model};
 

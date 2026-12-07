@@ -66,7 +66,7 @@ use spawned::SpawnTargets;
 use hud::canvas_actors::HudParams;
 pub use fluids::Fluids;
 pub use scene::animate_mesh_with;
-use scene::{bsp_only, gradient_column, gradient_image, projector_spans, projector_tag, scene_preparer};
+use scene::{bsp_only, gradient_column, gradient_image, projector_shape, projector_spans, projector_tag, scene_preparer, texture_rgba};
 pub use scene::projector_box;
 
 const P2_MODERN: &str = "P2Modern";

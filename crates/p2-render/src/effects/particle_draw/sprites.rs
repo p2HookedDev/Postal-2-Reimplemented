@@ -1,6 +1,8 @@
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::camera::primitives::Aabb;
-use bevy::math::{Vec3, Vec3A};
+use bevy::image::{Image, ImageSampler};
+use bevy::math::{Mat4, Vec3, Vec3A, Vec4};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension};
 use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shape::Aabb3d;
@@ -26,15 +28,86 @@ pub(crate) const MIN_QUADS: u32 = 16;
 
 const UNLIT: Vec3 = Vec3::NEG_ONE;
 
-pub(super) fn write_sprite_records(writes: &mut MeshWrites, actor: &mut ActorDraw, slot: &DrawnActor, drawn: Option<(Vec3, Vec3)>) {
+#[derive(bevy::ecs::prelude::Resource, Default)]
+pub struct ParticleProjectors {
+    pub list: Vec<ParticleProjector>,
+    pub textures: Option<Handle<Image>>,
+    layers: Vec<String>,
+    pixels: Vec<u8>,
+}
+
+pub struct ParticleProjector {
+    pub tag: p2_vm::NameId,
+    /// The frustum's box, in Unreal axes.
+    pub bounds: [Vector; 2],
+    pub decal: bevy::ecs::entity::Entity,
+    pub record: [u32; RECORD_WORDS],
+}
+
+const LAYER_SIDE: u32 = 256;
+
+impl ParticleProjectors {
+    pub fn layer(&mut self, images: &mut Assets<Image>, path: &str, picture: impl FnOnce() -> Option<(u32, u32, Vec<[u8; 4]>)>) -> Option<u32> {
+        if let Some(at) = self.layers.iter().position(|held| held == path) {
+            return u32::try_from(at).ok();
+        }
+        let (width, height, rgba) = picture()?;
+        let (side, width, height) = (LAYER_SIDE as usize, width.max(1) as usize, height.max(1) as usize);
+        self.pixels.extend((0..side * side).flat_map(|i| rgba.get(i / side * height / side * width + i % side * width / side).copied().unwrap_or_default()));
+        self.layers.push(path.to_owned());
+        let layers = u32::try_from(self.layers.len()).ok()?;
+        let size = Extent3d { width: LAYER_SIDE, height: LAYER_SIDE, depth_or_array_layers: layers };
+        let mut image = Image::new(size, TextureDimension::D2, self.pixels.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
+        image.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() });
+        image.sampler = ImageSampler::linear();
+        self.textures = Some(images.add(image));
+        Some(layers - 1)
+    }
+}
+
+pub fn projector_record(rows: [[f32; 4]; 3], origin: Vec3, blending: u32, projected: bool, layer: u32) -> [u32; RECORD_WORDS] {
+    let [u, v, depth] = rows.map(Vec4::from_array);
+    let from_world = Mat4::from_cols(u, v, depth, Vec4::W).transpose() * p2_bevy_assets::AXIS_SWAP * Mat4::from_translation(-origin);
+    let mut record = [0; RECORD_WORDS];
+    for (row, words) in record.as_chunks_mut::<4>().0.iter_mut().take(3).enumerate() {
+        *words = from_world.row(row).to_array().map(f32::to_bits);
+    }
+    record[16..19].copy_from_slice(&[blending, u32::from(projected), layer]);
+    record
+}
+
+/// The header word holding an emitter's projectors, one byte each: 0 for none, n + 1 for projector n.
+const PROJECTOR_WORD: usize = 11;
+
+fn pack_projectors(picked: impl IntoIterator<Item = usize>) -> u32 {
+    picked
+        .into_iter()
+        .take(p2_vm::projector::PARTICLE_PROJECTORS)
+        .enumerate()
+        .fold(0, |word, (slot, index)| word | (u32::try_from(index + 1).ok().filter(|&n| n <= 0xff).unwrap_or(0) << (8 * slot)))
+}
+
+fn picked_projectors(projectors: &[ParticleProjector], slot: &DrawnActor, drawn: Option<(Vec3, Vec3)>) -> u32 {
+    let (Some(location), Some((min, max))) = (slot.place.filter(|_| !projectors.is_empty()), drawn) else { return 0 };
+    let extent = Vector::from(p2_bevy_assets::AXIS_SWAP.transform_vector3((max - min) / 2.0).to_array());
+    let candidates = projectors.iter().enumerate().map(|(index, projector)| (index, projector.tag, projector.bounds));
+    pack_projectors(p2_vm::projector::particle_projectors(location, extent, slot.tag, candidates))
+}
+
+pub(super) fn write_sprite_records(writes: &mut MeshWrites, actor: &mut ActorDraw, slot: &DrawnActor, drawn: Option<(Vec3, Vec3)>, projectors: &[ParticleProjector]) {
     let grid_at = drawn.map_or(Vec3::ZERO, |(min, max)| (min + max) / 2.0);
     let [light, lamps_alone] = actor.light.header();
     let lamps = if slot.overlay.is_some() { UNLIT } else { light };
     let seed = slot.puddle_seed.filter(|_| writes.liquid_flow).unwrap_or(0) & SEED_BITS;
+    let projected = if actor.emitters.iter().any(|draw| draw.accepts_projectors) { picked_projectors(projectors, slot, drawn) } else { 0 };
     for (draw, DrawnEmitter { sprites, .. }) in actor.emitters.iter_mut().zip(&slot.emitters) {
         let (Some(EmitterMesh { entity, shown: true, .. }), Some(grid)) = (&draw.mesh, &mut draw.grid) else { continue };
         let first = u32::try_from(writes.records.len()).unwrap_or(u32::MAX);
-        writes.records.push(header_record(sprites.len(), lamps, lamps_alone));
+        let mut header = header_record(sprites.len(), lamps, lamps_alone);
+        if draw.accepts_projectors {
+            header[PROJECTOR_WORD] = projected;
+        }
+        writes.records.push(header);
         let sprites_at = writes.records.len();
         writes.records.extend(sprites.iter().map(|sprite| sprite_record(sprite, grid_at)));
         if seed != 0 {
@@ -377,6 +450,29 @@ mod tests {
     #[test]
     fn the_puddle_seed_is_masked_as_the_shader_reads_it() {
         assert_eq!(crate::gpu::shaders::shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/particle.wesl")), "SEED_BITS"), f64::from(SEED_BITS));
+    }
+
+    #[test]
+    fn an_emitter_header_names_up_to_four_projectors_one_byte_each() {
+        assert_eq!(pack_projectors([0, 3, 7]), 0x0008_0401);
+        assert_eq!(pack_projectors([0, 1, 2, 3, 4]), 0x0403_0201);
+        assert_eq!(pack_projectors([300]), 0);
+        let (none, decal) = (p2_vm::NameId::NONE, bevy::ecs::entity::Entity::PLACEHOLDER);
+        let near = ParticleProjector { tag: none, bounds: [Vector::new(-1.0, -1.0, -1.0), Vector::new(1.0, 1.0, 1.0)], decal, record: [0; RECORD_WORDS] };
+        let far = ParticleProjector { tag: none, bounds: [Vector::new(50.0, -1.0, -1.0), Vector::new(52.0, 1.0, 1.0)], decal, record: [0; RECORD_WORDS] };
+        let slot = DrawnActor { place: Some(Vector::ZERO), ..DrawnActor::default() };
+        let drawn = Some((Vec3::splat(-4.0), Vec3::splat(4.0)));
+        assert_eq!(picked_projectors(&[far, near], &slot, drawn), 2);
+        assert_eq!(picked_projectors(&[], &slot, drawn), 0);
+    }
+
+    #[test]
+    fn a_projector_record_maps_this_worlds_points_through_the_unreal_rows() {
+        let record = projector_record([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], Vec3::new(10.0, 20.0, 30.0), 2, true, 5);
+        let point = Vec3::new(11.0, 25.0, 33.0).extend(1.0);
+        let mapped: Vec<f32> = record[..12].chunks(4).map(|row| Vec4::from_array([0, 1, 2, 3].map(|i| f32::from_bits(row[i]))).dot(point)).collect();
+        assert_eq!(mapped, [1.0, 3.0, 5.0]);
+        assert_eq!(record[16..19], [2, 1, 5]);
     }
 
     #[test]

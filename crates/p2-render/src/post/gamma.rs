@@ -13,19 +13,19 @@ use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::image::Image;
 use bevy::math::Vec4;
 use bevy::shape::Rectangle;
-use bevy::mesh::{Mesh, Mesh2d};
+use bevy::mesh::{Mesh, Mesh2d, MeshVertexBufferLayoutRef};
 use bevy::reflect::TypePath;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{
     AsBindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, ColorTargetState, ColorWrites, Extent3d, PipelineCache,
-    RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat, TextureSampleType, TextureUsages,
+    RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedMeshPipelineError, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat, TextureSampleType, TextureUsages,
     TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, ViewQuery};
 use bevy::render::view::ViewTarget;
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderRef};
-use bevy::sprite_render::{Material2d, Material2dPlugin, MeshMaterial2d};
+use bevy::sprite_render::{Material2d, Material2dKey, Material2dPipeline, Material2dPlugin, MeshMaterial2d};
 use bevy::window::{PrimaryWindow, Window};
 use bevy_egui::render::egui_pass;
 
@@ -148,7 +148,21 @@ impl Material2d for GammaMaterial {
     fn fragment_shader() -> ShaderRef {
         ShaderRef::Handle(GAMMA_SHADER)
     }
+
+    fn specialize(
+        _pipeline: &Material2dPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: Material2dKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.entry_point = Some(FRAGMENT_ENTRY.into());
+        }
+        Ok(())
+    }
 }
+
+const FRAGMENT_ENTRY: &str = "fragment";
 
 #[derive(Resource)]
 struct Gamma {

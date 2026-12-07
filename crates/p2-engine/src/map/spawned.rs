@@ -433,6 +433,7 @@ pub(super) struct ProjectionParams<'w, 's> {
     images: ResMut<'w, Assets<Image>>,
     animated: ResMut<'w, AnimatedImages>,
     collision: Option<Res<'w, LevelCollision>>,
+    particle_projectors: Option<ResMut<'w, p2_render::effects::particle_draw::sprites::ParticleProjectors>>,
     commands: Commands<'w, 's>,
     times: ResMut<'w, FrameTimes>,
 }
@@ -463,6 +464,9 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
     let mover_gone: Vec<ObjectId> = projectors.mover_decals.iter().filter(|(_, decal)| world.actor(decal.mover).is_none_or(|frame| frame.gone)).map(|(&projector, _)| projector).collect();
     for projector in mover_gone {
         projectors.drop_decal(projector, &mut t.commands, world);
+    }
+    if let Some(particles) = t.particle_projectors.as_deref_mut() {
+        particles.list.retain(|held| projectors.dynamic_decals.values().any(|&decal| decal == held.decal));
     }
     let origin = world.origin();
     for (projector, decal) in &projectors.mover_decals {
@@ -527,6 +531,14 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
                     let piece = Transform::from_matrix(frustum_from_box * projector_box(projector.location, projector.rotation, spans.side, span).to_matrix());
                     let decal = ClusteredDecal { base_color_texture: Some(image.clone()), emissive_texture: gradient(span), tag: bsp_only(tag), ..Default::default() };
                     t.commands.spawn((decal, piece, p2_render::effects::wounds::DecalAge::new(bsp_only(tag), projector.life, &projector.texture), ChildOf(entity)));
+                }
+                if let (Some(project_tag), Some(particles)) = (projector.particles, t.particle_projectors.as_deref_mut())
+                    && let Some(layer) = particles.layer(&mut t.images, &projector.texture, || texture_rgba(&mut *game, &projector.texture))
+                {
+                    let shape = projector_shape(&projector, size);
+                    let record = p2_render::effects::particle_draw::sprites::projector_record(p2_vm::projector::texture_rows(&shape), origin, projector.blending as u32, shape.fov != 0, layer);
+                    let bounds = p2_vm::projector::frustum(&shape).bounds();
+                    particles.list.push(p2_render::effects::particle_draw::sprites::ParticleProjector { tag: project_tag, bounds, decal: entity, record });
                 }
                 if let Some(old) = projectors.dynamic_decals.insert(actor, entity) {
                     t.commands.entity(old).despawn();

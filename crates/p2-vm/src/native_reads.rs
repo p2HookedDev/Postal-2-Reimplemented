@@ -128,10 +128,11 @@ native_reads! {
         load: [
             ProjTexture, MaxTraceDistance, FOV, FrameBufferBlendingOp, MaterialBlendingOp, bProjectBSP, bProjectTerrain,
             bProjectStaticMesh, bProjectActor, bProjectOnUnlit, ProjectTag, bGradient, GradientTexture, bClipBSP,
+            bProjectParticles,
         ],
         vm: [],
         editor: [bProjectOnParallelBSP, bProjectOnAlpha],
-        gap: [bProjectParticles => "an emitter puts up to four projectors whose box meets its bounds on its particles"],
+        gap: [],
     }
     Mover {
         drawn: [],
