@@ -548,7 +548,7 @@ fn ui(
                 egui::Frame::NONE.fill(egui::Color32::from_black_alpha(170)).inner_margin(6.0).show(ui, |ui| {
                     ui.label(&browser.status);
                     if let Some(world) = targets.scene.play.world() {
-                        ui.small(world.summary());
+                        ui.small(format!("Playing: {:.0} s", world.seconds()));
                     }
                     ui.small(help);
                 });

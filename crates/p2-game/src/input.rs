@@ -11,7 +11,7 @@ use p2_engine::play::{PlayerInput, PlaySystems};
 
 use crate::launcher::GameState;
 
-pub struct PlayerInputPlugin;
+pub(crate) struct PlayerInputPlugin;
 
 impl Plugin for PlayerInputPlugin {
     fn build(&self, app: &mut App) {

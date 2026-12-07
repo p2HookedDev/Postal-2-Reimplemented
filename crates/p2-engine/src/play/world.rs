@@ -217,7 +217,7 @@ impl PlayWorld {
             zone_actors,
             zone_fogs_sent: Vec::new(),
             music_dir,
-            zone_songs: FxHashMap::default(),
+            songs: FxHashMap::default(),
             zone_keys: Vec::new(),
             ambient_paths: FxHashMap::default(),
             sound_paths: FxHashSet::default(),

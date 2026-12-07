@@ -61,6 +61,7 @@ indexmap = "2"
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "warn"
 unused_qualifications = "warn"
+unreachable_pub = "warn"
 
 [workspace.lints.clippy]
 doc_markdown = "warn"

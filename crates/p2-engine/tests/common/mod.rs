@@ -21,9 +21,9 @@ use p2_engine::play::PlayPlugin;
 #[path = "../../../p2-render/tests/common/mod.rs"]
 mod renderer;
 #[allow(unused_imports, reason = "each test binary uses a part of this module")]
-pub use renderer::{compiling, headless_renderer, quad};
+pub(crate) use renderer::{compiling, headless_renderer, quad};
 
-pub fn game_dir() -> Option<PathBuf> {
+pub(crate) fn game_dir() -> Option<PathBuf> {
     let dir = std::env::var_os("P2_GAME_DIR").map(PathBuf::from);
     if dir.is_none() {
         eprintln!("P2_GAME_DIR unset, skipping");
@@ -31,7 +31,7 @@ pub fn game_dir() -> Option<PathBuf> {
     dir
 }
 
-pub fn played_app() -> App {
+pub(crate) fn played_app() -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::transform::TransformPlugin, PlayPlugin, AnimationPlugin, p2_engine::FrameOrderPlugin, p2_engine::map::MapPresentPlugin))
         .add_plugins(P2RenderPlugins.build().disable::<p2_render::post::gamma::GammaPlugin>().disable::<p2_render::modern::ModernGraphicsPlugin>())

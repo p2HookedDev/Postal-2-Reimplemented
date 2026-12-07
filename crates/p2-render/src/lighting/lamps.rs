@@ -363,7 +363,14 @@ pub(crate) fn bake_for_load(environment: &LightEnvironment, collision: &StaticCo
             let baked = bake_cache::Baked { lamps, probes };
             if let Some((folder, key)) = place {
                 let copy = baked.clone();
-                let _ = std::thread::Builder::new().name("bake cache".into()).spawn(move || bake_cache::save(&folder, key, &copy));
+                let saving = std::thread::Builder::new().name("bake cache".into()).spawn(move || {
+                    if let Err(error) = bake_cache::save(&folder, key, &copy) {
+                        bevy::log::warn_once!("the lamp bake cache was not saved in {}: {error}", folder.display());
+                    }
+                });
+                if let Err(error) = saving {
+                    bevy::log::warn_once!("the lamp bake cache was not saved: no thread ({error})");
+                }
             }
             (baked, LoadBake::Baked { lamps: lamp_time, probes: probe_time })
         }
@@ -436,7 +443,9 @@ fn follow_lamps(
             }
         }
     }
-    if let Some(SkyBake { size: [width, height], texels }) = job.sky.take_if(|(thread, _)| thread.is_finished()).and_then(|(thread, _)| thread.join().ok()) {
+    let finished = job.sky.take_if(|(thread, _)| thread.is_finished());
+    let sky_bake = finished.and_then(|(thread, _)| thread.join().inspect_err(|_| bevy::log::warn_once!("the sky bake stopped with a panic: lamps get no sky light this map")).ok());
+    if let Some(SkyBake { size: [width, height], texels }) = sky_bake {
         let mut image = Image::new(Extent3d { width, height, depth_or_array_layers: 1 }, TextureDimension::D2, texels, TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD);
         image.sampler = ImageSampler::linear();
         sky.image = Some(images.add(image));
@@ -461,8 +470,10 @@ fn follow_lamps(
                 return cached;
             }
             let baked = bake_sky(&surfaces, &patches, open, solid);
-            if let Some((folder, key)) = place.filter(|_| !stopped.load(Ordering::Relaxed)) {
-                let _ = bake_cache::save(&folder, key, &baked);
+            if let Some((folder, key)) = place.filter(|_| !stopped.load(Ordering::Relaxed))
+                && let Err(error) = bake_cache::save(&folder, key, &baked)
+            {
+                bevy::log::warn_once!("the sky bake cache was not saved in {}: {error}", folder.display());
             }
             baked
         };

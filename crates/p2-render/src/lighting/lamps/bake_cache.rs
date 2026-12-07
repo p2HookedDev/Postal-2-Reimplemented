@@ -132,7 +132,13 @@ pub(super) fn save(folder: &Path, key: u64, baked: &impl Serialize) -> io::Resul
     let partial = path.with_extension("partial");
     std::fs::write(&partial, bytes)?;
     std::fs::rename(partial, path)?;
-    let mut files: Vec<_> = std::fs::read_dir(folder)?
+    prune(folder);
+    Ok(())
+}
+
+fn prune(folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    let mut files: Vec<_> = entries
         .filter_map(|entry| {
             let entry = entry.ok()?;
             Some((entry.metadata().ok()?.modified().ok()?, entry.path()))
@@ -140,9 +146,8 @@ pub(super) fn save(folder: &Path, key: u64, baked: &impl Serialize) -> io::Resul
         .collect();
     files.sort_unstable_by_key(|file| std::cmp::Reverse(file.0));
     for (_, old) in files.into_iter().skip(KEPT_FILES) {
-        std::fs::remove_file(old)?;
+        let _ = std::fs::remove_file(old);
     }
-    Ok(())
 }
 
 #[cfg(test)]

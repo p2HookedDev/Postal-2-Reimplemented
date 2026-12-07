@@ -128,15 +128,15 @@ mod monday {
     use p2_render::world::view::{MainView, SceneView};
     use p2_engine::play::{Play, PlayPlugin, PlaySystems, PlayerInput};
 
-    pub const W: u32 = 640;
-    pub const H: u32 = 360;
+    pub(crate) const W: u32 = 640;
+    pub(crate) const H: u32 = 360;
 
-    pub struct Run {
+    pub(crate) struct Run {
         pub frames: Vec<Vec<u8>>,
         pub cameras: Vec<Transform>,
     }
 
-    pub fn run(occlusion: bool, warmup: usize, count: usize, turn: f32) -> Option<Run> {
+    pub(crate) fn run(occlusion: bool, warmup: usize, count: usize, turn: f32) -> Option<Run> {
         run_with(occlusion, warmup, count, |_| (Vec::new(), [turn, 0.0]))
     }
 
@@ -190,7 +190,7 @@ mod monday {
         }
     }
 
-    pub fn run_with(occlusion: bool, warmup: usize, count: usize, input: impl Fn(usize) -> (Vec<&'static str>, [f32; 2])) -> Option<Run> {
+    pub(crate) fn run_with(occlusion: bool, warmup: usize, count: usize, input: impl Fn(usize) -> (Vec<&'static str>, [f32; 2])) -> Option<Run> {
         let (mut app, target) = host(UVec2::new(W, H), p2_host::settings::Settings::default(), ())?;
         let world = app.world_mut();
         world.resource_mut::<MainView>().occlusion_culling = occlusion;
@@ -260,7 +260,7 @@ mod monday {
         Some(p2_host::settings::Settings::read(|query| query.rsplit(' ').next().and_then(value).unwrap_or_default()))
     }
 
-    pub fn opaque_cost_by_row() -> Option<()> {
+    pub(crate) fn opaque_cost_by_row() -> Option<()> {
         const ROWS: [(&str, &str); 25] = [
             ("ModernGraphics", "False"),
             ("ModernSunShadows", "0"),
@@ -310,7 +310,7 @@ mod monday {
         Some(())
     }
 
-    pub fn blood_picture(size: UVec2, close: bool) -> Option<Vec<u8>> {
+    pub(crate) fn blood_picture(size: UVec2, close: bool) -> Option<Vec<u8>> {
         use p2_math::{Rotator, Vector};
         use p2_render::world::frame_facts::FrameFacts;
         use p2_render::world::level_collision::LevelCollision;
@@ -463,7 +463,7 @@ mod monday {
         opaque
     }
 
-    pub fn fight_opaque_cost(pile: bool) -> Option<()> {
+    pub(crate) fn fight_opaque_cost(pile: bool) -> Option<()> {
         let (mut app, calm, _) = fight_scene(UVec2::new(3840, 2160), pile)?;
         let fought: f64 = (0..16).map(|_| opaque_cost(&mut app)).sum::<f64>() / 16.0;
         eprintln!("FIGHT opaque calm {calm:.2} ms, after the fight {fought:.2} ms");
@@ -473,7 +473,7 @@ mod monday {
         Some(())
     }
 
-    pub fn fight_picture(size: UVec2) -> Option<Vec<u8>> {
+    pub(crate) fn fight_picture(size: UVec2) -> Option<Vec<u8>> {
         let (mut app, _, target) = fight_scene(size, false)?;
         let latest = Arc::new(Mutex::new(Vec::new()));
         let store = latest.clone();
@@ -491,7 +491,7 @@ mod monday {
         Some(frame)
     }
 
-    pub fn fight_cost_by_row() -> Option<()> {
+    pub(crate) fn fight_cost_by_row() -> Option<()> {
         const ROWS: [(&str, &str); 8] = [
             ("ModernSunShadows", "0"),
             ("ModernBounceLight", "0"),
@@ -538,7 +538,7 @@ mod monday {
         (frame, spans)
     }
 
-    pub fn fight_liquids_cost() -> Option<()> {
+    pub(crate) fn fight_liquids_cost() -> Option<()> {
         let (mut app, _, _) = fight_scene(UVec2::new(3840, 2160), false)?;
         let show = |spans: &[(&str, f64)]| spans.iter().map(|(name, ms)| format!("{name} {ms:.3}")).collect::<Vec<_>>().join(", ");
         let (on, on_spans) = main_thread_costs(&mut app, &[], 120);
@@ -578,7 +578,7 @@ mod monday {
         panic!("{path} never compiled");
     }
 
-    pub fn fight_projector_ab() -> Option<()> {
+    pub(crate) fn fight_projector_ab() -> Option<()> {
         let before = std::fs::read_to_string(std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("projector.before.wesl")).ok()?;
         let now = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/shaders/projector.wesl")).ok()?;
         let (mut app, _, _) = fight_scene(UVec2::new(3840, 2160), false)?;
@@ -618,7 +618,7 @@ mod monday {
         })
     }
 
-    pub fn sound_survey() -> Option<()> {
+    pub(crate) fn sound_survey() -> Option<()> {
         let (mut app, _, _) = fight_scene(UVec2::new(640, 360), false)?;
         let before = sinks(&mut app);
         for _ in 0..30 {
@@ -647,11 +647,11 @@ mod monday {
         Some(())
     }
 
-    pub fn differs(a: &[u8], b: &[u8], i: usize, threshold: u8) -> bool {
+    pub(crate) fn differs(a: &[u8], b: &[u8], i: usize, threshold: u8) -> bool {
         (0..3).any(|c| a[i * 4 + c].abs_diff(b[i * 4 + c]) > threshold)
     }
 
-    pub fn flickering(frames: &[Vec<u8>]) -> Vec<usize> {
+    pub(crate) fn flickering(frames: &[Vec<u8>]) -> Vec<usize> {
         let pixels = (W * H) as usize;
         frames
             .windows(3)

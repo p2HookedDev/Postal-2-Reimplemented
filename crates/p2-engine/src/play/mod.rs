@@ -146,6 +146,23 @@ struct InputBacklog {
     mouse: [f32; 2],
 }
 
+impl InputBacklog {
+    /// While the world holds (a cutscene, a load), nothing typed or moved reaches it; releases still do.
+    fn drop_held_input(&mut self) {
+        self.mouse = [0.0; 2];
+        self.typed.clear();
+        self.key_events.retain(|&(_, pressed)| !pressed);
+    }
+}
+
+/// How this frame's job ran: on the main thread, due this frame, and whether a new VM frame was shown.
+#[derive(Clone, Copy)]
+struct JobRun {
+    inline: bool,
+    due: bool,
+    new: bool,
+}
+
 impl Default for Play {
     fn default() -> Self {
         Self {
@@ -200,6 +217,22 @@ fn shortest_turn(from: i32, to: i32) -> i32 {
 }
 
 impl LookAhead {
+    /// The mouse move a job carries that the shown frame does not show yet: what was sent, until the frame that took it
+    /// is shown.
+    fn track_in_flight(&mut self, sent: [f32; 2], shown: Option<p2_vm::PlayerView>, run: JobRun) {
+        if run.inline {
+            self.in_flight = sent;
+        }
+        if let Some(view) = shown {
+            self.learn(&view);
+        }
+        if run.due {
+            self.in_flight = if run.inline { [0.0; 2] } else { sent };
+        } else if run.new {
+            self.in_flight = [0.0; 2];
+        }
+    }
+
     fn learn(&mut self, view: &p2_vm::PlayerView) {
         let (now, viewer) = (view.rotation, view.actor);
         if self.viewer != viewer || view.interpolating {
@@ -366,9 +399,7 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
     if held || !world.wait(VmWait::Look) {
         if held {
             play.waited = 0.0;
-            play.backlog.mouse = [0.0; 2];
-            play.backlog.typed.clear();
-            play.backlog.key_events.retain(|&(_, pressed)| !pressed);
+            play.backlog.drop_held_input();
         }
         world.changed.clear();
         world.frame.step = 0.0;
@@ -398,17 +429,7 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
     {
         world.start(job, JobThread::Worker);
     }
-    if inline {
-        play.look.in_flight = sent;
-    }
-    if new && let Some(view) = world.frame.view {
-        play.look.learn(&view);
-    }
-    if due {
-        play.look.in_flight = if inline { [0.0; 2] } else { sent };
-    } else if new {
-        play.look.in_flight = [0.0; 2];
-    }
+    play.look.track_in_flight(sent, world.frame.view.filter(|_| new), JobRun { inline, due, new });
     if !new {
         return;
     }
@@ -526,7 +547,7 @@ fn publish_frame_lights(play: Res<Play>, frame: ResMut<p2_render::lighting::bsp_
     p2_render::lighting::bsp_light::FrameLights::publish(frame, play.world().map_or(&[][..], |world| world.dynamic_lights()));
 }
 
-fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_facts::FrameFacts>, mut culls: Local<FxHashMap<ObjectId, f32>>) {
+fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_facts::FrameFacts>, mut culls: Local<FxHashMap<ObjectId, f32>>, mut generation: Local<Option<u64>>) {
     let Some(world) = play.world() else {
         if !facts.paused {
             let facts = facts.into_inner();
@@ -545,8 +566,11 @@ fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_fa
     facts.origin = world.origin();
     facts.cutscene = world.cutscene();
     facts.eye_to_view_target = world.eye_to_view_target();
+    // A cull distance changes only with an actor `present` changed this frame, or with a new world.
+    let new_world = generation.replace(play.generation()) != Some(play.generation());
     let culled = || world.actors.iter().filter(|(_, frame)| frame.cull_distance > 0.0);
-    if culled().count() != facts.cull_distances.len() || culled().any(|(actor, frame)| facts.cull_distances.get(actor) != Some(&frame.cull_distance)) {
+    let differs = |actor: &ObjectId| facts.cull_distances.get(actor).copied() != world.actor(*actor).map(|frame| frame.cull_distance).filter(|&reach| reach > 0.0);
+    if new_world || world.changed.iter().any(differs) {
         culls.clear();
         culls.extend(culled().map(|(&actor, frame)| (actor, frame.cull_distance)));
         std::mem::swap(&mut *culls, &mut facts.cull_distances);

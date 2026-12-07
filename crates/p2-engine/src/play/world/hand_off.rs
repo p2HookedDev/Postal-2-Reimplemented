@@ -125,7 +125,7 @@ impl PlayWorld {
         self.frame.pointer
     }
 
-    /// Returns 0 after the first call in a frame: egui may run a frame's UI pass twice.
+    /// Returns 0 after the first call in a frame, so a frame's step is simulated once.
     pub fn take_step(&mut self) -> f32 {
         let step = std::mem::take(&mut self.frame.step);
         if self.frame.paused { 0.0 } else { step }
@@ -163,7 +163,7 @@ impl PlayWorld {
         self.sim_mut().map(|sim| sim.hud(canvas)).unwrap_or_default()
     }
 
-    pub fn summary(&self) -> String {
-        format!("Playing: {:.0} s", self.seconds)
+    pub fn seconds(&self) -> f32 {
+        self.seconds
     }
 }

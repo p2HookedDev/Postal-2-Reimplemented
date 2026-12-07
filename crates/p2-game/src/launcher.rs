@@ -17,19 +17,19 @@ use p2_engine::map::{CanvasArea, Hud, LoadMap, MapFailed, MapSystems, Particles,
 use p2_package::Ini;
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum GameState {
+pub(crate) enum GameState {
     #[default]
     Launcher,
     Playing,
 }
 
 #[derive(Resource, Default)]
-pub struct Launcher {
+pub(crate) struct Launcher {
     installs: Vec<PathBuf>,
     pub failure: Option<String>,
 }
 
-pub struct LauncherPlugin;
+pub(crate) struct LauncherPlugin;
 
 impl Plugin for LauncherPlugin {
     fn build(&self, app: &mut App) {

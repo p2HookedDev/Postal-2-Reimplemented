@@ -313,7 +313,9 @@ fn draw_carried_slots(
         if let Some(viewport) = &camera.viewport {
             pass.set_camera_viewport(viewport);
         }
-        let _ = phase.render_range(&mut pass, world, view_entity, start..end);
+        if let Err(error) = phase.render_range(&mut pass, world, view_entity, start..end) {
+            bevy::log::warn_once!("a carried HUD slot was not drawn: {error}");
+        }
         span.end(&mut pass);
         start = end;
         if start == count {

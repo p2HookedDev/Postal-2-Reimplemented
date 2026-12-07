@@ -1,12 +1,13 @@
 use p2_math::Vector;
 use super::*;
 mod after_hud;
+mod census;
 mod glow_lights;
 pub(in crate::play) use glow_lights::glows;
 mod host_reads;
 mod run;
 mod sounds;
-use sounds::read_song;
+use sounds::song_bytes;
 
 #[derive(Default)]
 pub struct VmFrame {
@@ -245,7 +246,7 @@ pub(super) struct Simulation {
     pub(super) zone_actors: Vec<Option<ObjectId>>,
     pub(super) zone_fogs_sent: Vec<Option<p2_render::world::scene::ZoneFog>>,
     pub(super) music_dir: PathBuf,
-    pub(super) zone_songs: FxHashMap<String, Option<Arc<[u8]>>>,
+    pub(super) songs: FxHashMap<String, Option<Arc<[u8]>>>,
     pub(super) zone_keys: Vec<((ObjectId, usize), u32)>,
     pub(super) ambient_paths: FxHashMap<ObjectId, Arc<str>>,
     pub(super) sound_paths: FxHashSet<String>,

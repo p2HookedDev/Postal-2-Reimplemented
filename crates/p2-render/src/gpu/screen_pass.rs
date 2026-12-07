@@ -75,7 +75,13 @@ pub(crate) fn follow_view_pass<T: Component + PartialEq>(mut view: EntityCommand
 
 pub(crate) fn shader_bytes<T: ShaderType + WriteInto + ?Sized>(value: &T) -> Vec<u8> {
     let mut bytes = encase::StorageBuffer::new(Vec::new());
-    bytes.write(value).map(|()| bytes.into_inner()).unwrap_or_default()
+    match bytes.write(value) {
+        Ok(()) => bytes.into_inner(),
+        Err(error) => {
+            bevy::log::error_once!("a shader buffer was left empty: {error}");
+            Vec::new()
+        }
+    }
 }
 
 #[derive(Resource)]

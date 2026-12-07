@@ -15,7 +15,7 @@ use p2_vm::Pointer;
 
 use crate::launcher::{GameState, system_ini};
 
-pub fn primary_window() -> Window {
+pub(crate) fn primary_window() -> Window {
     let system = known_game_dir().and_then(|root| system_ini(&root).ok()).unwrap_or_default();
     let settings = settings::load_settings();
     let start = Display::read(|section, key| settings.get(section, key).or_else(|| system.get(section, key)).map(str::to_owned));
@@ -29,7 +29,7 @@ pub fn primary_window() -> Window {
     window
 }
 
-pub struct GameWindowPlugin;
+pub(crate) struct GameWindowPlugin;
 
 impl Plugin for GameWindowPlugin {
     fn build(&self, app: &mut App) {

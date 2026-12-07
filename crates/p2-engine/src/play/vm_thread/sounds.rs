@@ -27,14 +27,7 @@ impl Simulation {
                     Some(p2_vm::Value::Float(volume)) => *volume,
                     _ => 0.0,
                 };
-                let song = song_name.and_then(|name| match self.zone_songs.get(&**name) {
-                    Some(song) => song.clone(),
-                    None => {
-                        let song = read_song(&self.music_dir, name);
-                        self.zone_songs.insert(name.to_string(), song.clone());
-                        song
-                    }
-                });
+                let song = song_name.and_then(|name| song_bytes(&mut self.songs, &self.music_dir, name));
                 if sound.is_none() && song.is_none() {
                     continue;
                 }
@@ -107,10 +100,15 @@ fn owner_chain_holds(vm: &Vm<Arc<Loader>>, actor: ObjectId, target: ObjectId) ->
     std::iter::successors(Some(actor), |&held| vm.store.object_of(held, Prop::Owner)).take(LONGEST_OWNER_CHAIN).any(|held| held == target)
 }
 
-pub(super) fn read_song(music_dir: &Path, song: &str) -> Option<Arc<[u8]>> {
+/// A song's file, read and probed once a map for zone songs and `PlayMusic` alike.
+pub(super) fn song_bytes(songs: &mut FxHashMap<String, Option<Arc<[u8]>>>, music_dir: &Path, song: &str) -> Option<Arc<[u8]>> {
     if song.is_empty() {
         return None;
     }
+    songs.entry(song.to_owned()).or_insert_with(|| read_song(music_dir, song)).clone()
+}
+
+fn read_song(music_dir: &Path, song: &str) -> Option<Arc<[u8]>> {
     let file = if Path::new(song).extension().is_some() { song.to_owned() } else { format!("{song}.ogg") };
     match std::fs::read(music_dir.join(&file)) {
         Ok(bytes) => {

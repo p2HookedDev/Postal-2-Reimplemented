@@ -8,7 +8,7 @@ use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
 use bevy::window::{ExitCondition, WindowPlugin};
 use bevy::winit::WinitPlugin;
 
-pub fn quad(half: f32, z: f32, color: [f32; 4]) -> Mesh {
+pub(crate) fn quad(half: f32, z: f32, color: [f32; 4]) -> Mesh {
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
     let corners = [[-half, -half, z], [half, -half, z], [half, half, z], [-half, half, z]];
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, corners.to_vec());
@@ -20,19 +20,19 @@ pub fn quad(half: f32, z: f32, color: [f32; 4]) -> Mesh {
     mesh
 }
 
-pub fn compiling(app: &App) -> bool {
+pub(crate) fn compiling(app: &App) -> bool {
     app.get_sub_app(bevy::render::RenderApp).is_some_and(|render| render.world().resource::<bevy::render::render_resource::PipelineCache>().waiting_pipelines().next().is_some())
 }
 
 #[allow(dead_code, reason = "not every test file names its stuck pipelines")]
-pub fn stuck_pipelines(app: &App) -> String {
+pub(super) fn stuck_pipelines(app: &App) -> String {
     use bevy::render::render_resource::{CachedPipelineState, PipelineCache};
     let Some(render) = app.get_sub_app(bevy::render::RenderApp) else { return String::new() };
     let cache = render.world().resource::<PipelineCache>();
     cache.pipelines().filter(|pipeline| !matches!(pipeline.state, CachedPipelineState::Ok(_))).map(|pipeline| format!("{:?}", pipeline.state)).collect::<Vec<_>>().join(" | ")
 }
 
-pub fn headless_renderer(app: &mut App) {
+pub(crate) fn headless_renderer(app: &mut App) {
     app.add_plugins(
         DefaultPlugins
             .set(WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, ..Default::default() })
