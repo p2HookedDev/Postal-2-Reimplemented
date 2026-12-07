@@ -7,6 +7,7 @@ use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{Commands, Component, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::math::{Vec2, Vec4};
+use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, PipelineCache, Sampler,
@@ -22,6 +23,7 @@ use crate::gpu::screen_pass::{
     PassUniformOffset, PassUniforms, ScreenStep, ViewBindGroups, filtered_texture_and_sampler, half_texture, prepare_pass_uniforms, quarter_viewport, screen_pipeline,
 };
 use crate::gpu::shaders::add_shaders;
+use crate::gpu::stage_encoder::{AfterTonemap, StageEncoder};
 use crate::post::tone::draw_tone;
 
 const FILE: &str = "sun_shafts.wesl";
@@ -123,7 +125,8 @@ fn draw_sun_shafts(
     pipeline: Res<SunShaftsPipeline>,
     buffer: Res<PassUniforms<SunShafts>>,
     mut groups: Local<[ViewBindGroups<(TextureViewId, BufferId)>; 3]>,
-    mut ctx: RenderContext,
+    mut after_tonemap: ResMut<StageEncoder<AfterTonemap>>,
+    ctx: RenderContext,
 ) {
     let entity = view.entity();
     let (target, offset, textures) = view.into_inner();
@@ -135,11 +138,17 @@ fn draw_sun_shafts(
     let (rays, blurred) = (&textures.rays.default_view, &textures.fine.default_view);
     let steps = [(source, target.main_texture_view(), rays), (fine, rays, blurred), (coarse, blurred, rays)];
     let layout = pipeline_cache.get_bind_group_layout(&pipeline.layout);
+    let device = ctx.render_device();
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let encoder = after_tonemap.encoder(device);
     for ((stage, (render_pipeline, from, into)), groups) in STAGES.iter().zip(steps).zip(groups.iter_mut()) {
         let bind_group = groups.get_or_make(entity, (from.id(), uniforms), || {
-            ctx.render_device().create_bind_group(stage.label, &layout, &BindGroupEntries::sequential((from, &pipeline.sampler, uniform.clone())))
+            device.create_bind_group(stage.label, &layout, &BindGroupEntries::sequential((from, &pipeline.sampler, uniform.clone())))
         });
-        ScreenStep { label: stage.label, pipeline: render_pipeline, bind_group }.draw_into(&mut ctx, &[into], offset.0);
+        let span = diagnostics.time_span(encoder, stage.label);
+        ScreenStep { label: stage.label, pipeline: render_pipeline, bind_group }.record(device, encoder, into, None, offset.0);
+        span.end(encoder);
     }
 }
 

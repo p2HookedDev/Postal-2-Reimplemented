@@ -1,4 +1,4 @@
-use p2_math::Vector;
+use p2_math::{Rotator, Vector};
 use super::*;
 mod after_hud;
 mod census;
@@ -42,7 +42,7 @@ pub struct VmFrame {
     pub(super) severed_limbs: Vec<p2_vm::SeveredLimb>,
     pub(super) fluid_hits: Vec<p2_vm::FluidHit>,
     pub(super) fluid_touchers: Vec<(ObjectId, Vec<p2_particles::FluidToucher>)>,
-    pub(super) corona_blocked: Vec<ObjectId>,
+    pub(super) corona_shown: Vec<(ObjectId, Vector, Rotator)>,
     pub(super) mover_muffled: Vec<ObjectId>,
     pub(super) fov: Option<f32>,
     pub(super) show_flags: Option<u32>,
@@ -221,7 +221,7 @@ impl VmFrame {
         self.severed_limbs.clear();
         self.fluid_hits.clear();
         self.fluid_touchers.clear();
-        self.corona_blocked.clear();
+        self.corona_shown.clear();
         self.mover_muffled.clear();
         self.movies.clear();
         self.times.clear();
@@ -275,6 +275,7 @@ pub(super) struct Simulation {
     pub(super) switches: Vec<(ObjectId, Option<Option<ObjectId>>)>,
     pub(super) fluid_surfaces: Vec<ObjectId>,
     pub(super) corona_lights: Vec<ObjectId>,
+    pub(super) corona_quads: FxHashSet<ObjectId>,
     pub(super) posed: FxHashSet<ObjectId>,
     pub(super) animations: FxHashMap<ObjectId, Option<Arc<PlayedAnimation>>>,
     pub(super) sequences: FxHashMap<(ObjectId, p2_vm::NameId), Option<usize>>,

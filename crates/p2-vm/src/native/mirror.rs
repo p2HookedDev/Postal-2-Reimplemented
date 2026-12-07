@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use super::{Field, FieldValue, LIVE};
+use super::{Field, FieldValue, LIVE, LIVE_BY_CLASS};
 use crate::{ObjectId, ObjectStore};
 
 /// The words of an object's native classes as one tick left them; strings and arrays are not among them.
@@ -13,12 +13,21 @@ pub struct NativeWords {
 }
 
 impl ObjectStore {
-    /// The object's native words, unless they are still `sent`.
+    /// The object's native words, unless every word of a `LIVE` field is still as `sent` has it: the host reads no other.
     pub fn native_words(&self, object: ObjectId, sent: Option<&NativeWords>) -> Option<NativeWords> {
         let found = self.object(object);
         let class = self.class(found.class?);
         let words = found.mem().words.get(..class.native_words as usize).filter(|words| !words.is_empty())?;
-        if sent.is_some_and(|sent| *sent.words == *words) {
+        let live_kept = |copy: &NativeWords| {
+            let (fields, properties) = (&self.memory.get(class.mem).fields, class.layout.properties.len());
+            class.natives.iter().flat_map(|&native| &*LIVE_BY_CLASS[usize::from(native)]).all(|field| {
+                field.slot_among(&class.natives, properties).and_then(|slot| fields.get(slot)).is_some_and(|laid| {
+                    let span = laid.word as usize..(laid.word + laid.words * laid.dim) as usize;
+                    copy.words.get(span.clone()) == words.get(span)
+                })
+            })
+        };
+        if sent.is_some_and(|copy| *copy.words == *words || live_kept(copy)) {
             return None;
         }
         Some(NativeWords { natives: Arc::clone(&class.natives), words: words.into() })

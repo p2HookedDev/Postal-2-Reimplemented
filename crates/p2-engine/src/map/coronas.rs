@@ -29,7 +29,14 @@ pub(super) fn place_coronas(play: Res<Play>, lights: Query<&ActorModel>, mut cor
     let world = play.world();
     for (look, mut place, parent) in &mut coronas {
         let Ok(&ActorModel(light)) = lights.get(parent.parent()) else { continue };
-        let (gone, (location, rotation)) = world.and_then(|world| Some((world.is_gone(light), world.tick_place(light)?))).unwrap_or((false, (look.location, look.rotation)));
-        *place = CoronaPlace { gone, location, rotation, blocked: world.is_some_and(|world| world.corona_blocked(light)) };
+        let Some(world) = world else {
+            *place = CoronaPlace { gone: false, location: look.location, rotation: look.rotation, blocked: false };
+            continue;
+        };
+        let shown = world.corona_shown(light);
+        // A followed actor's corona stays at its presented place, bone attachments included, where its mesh is drawn.
+        let presented = if world.followed(light) || world.attached(light) { world.tick_place(light) } else { None };
+        let (location, rotation) = presented.or(shown).unwrap_or((place.location, place.rotation));
+        *place = CoronaPlace { gone: world.is_gone(light), location, rotation, blocked: shown.is_none() };
     }
 }

@@ -6,12 +6,18 @@ struct FullscreenOutput {
     @location(0) uv: vec2<f32>,
 }
 
+struct PrefilterOutput {
+    @location(0) light: vec4<f32>,
+    @location(1) depth_normal: vec4<f32>,
+}
+
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var light_sampler: sampler;
 @group(0) @binding(2) var depth: texture_depth_2d;
 @group(0) @binding(3) var normals: texture_2d<f32>;
 @group(0) @binding(4) var<uniform> view: View;
 @group(0) @binding(5) var frame: texture_2d<f32>;
+@group(0) @binding(6) var depth_normal: texture_2d<f32>;
 
 const PI: f32 = 3.14159265;
 const HALF_PI: f32 = 1.57079633;
@@ -49,12 +55,12 @@ fn corner() -> vec2<i32> {
     return vec2<i32>(view.viewport.xy);
 }
 
-fn world_normal(texel: vec2<i32>) -> vec3<f32> {
-    return normalize(textureLoad(normals, texel, 0).xyz * 2.0 - 1.0);
+fn world_normal(packed: vec3<f32>) -> vec3<f32> {
+    return normalize(packed * 2.0 - 1.0);
 }
 
-fn view_normal(texel: vec2<i32>) -> vec3<f32> {
-    return normalize((view.view_from_world * vec4(world_normal(texel), 0.0)).xyz);
+fn view_normal(world: vec3<f32>) -> vec3<f32> {
+    return normalize((view.view_from_world * vec4(world, 0.0)).xyz);
 }
 
 // The scene camera's reversed-z infinite perspective stores depth as near / -view z.
@@ -62,8 +68,8 @@ fn view_z(z: f32) -> f32 {
     return -view.clip_from_view[3][2] / z;
 }
 
-fn facing_likeness(normal: vec3<f32>, texel: vec2<i32>) -> f32 {
-    let cos1 = max(dot(normal, world_normal(texel)), 1e-4);
+fn facing_likeness(normal: vec3<f32>, other: vec3<f32>) -> f32 {
+    let cos1 = max(dot(normal, other), 1e-4);
     let cos2 = cos1 * cos1;
     let cos4 = cos2 * cos2;
     let cos8 = cos4 * cos4;
@@ -83,19 +89,24 @@ fn box_corner(i: i32) -> vec2<i32> {
     return vec2<i32>(i & 1, i >> 1);
 }
 
-// Alpha holds how much of the texel is not sky, so sky never bounces.
+// Alpha is the non-sky share (sky never bounces); target 2 keeps full-res depth and normal for half-res reads.
 @fragment
-fn prefilter(in: FullscreenOutput) -> @location(0) vec4<f32> {
+fn prefilter(in: FullscreenOutput) -> PrefilterOutput {
     let size = vec2<i32>(textureDimensions(depth));
     let first = vec2<i32>(in.position.xy) * 2 + corner();
     var sum = vec4(0.0);
+    var surface = vec4(0.0);
     for (var i = 0; i < 4; i++) {
         let at = min(first + box_corner(i), size - 1);
-        if textureLoad(depth, at, 0) > 0.0 {
+        let z = textureLoad(depth, at, 0);
+        if i == 0 {
+            surface = vec4(z, textureLoad(normals, at, 0).xyz);
+        }
+        if z > 0.0 {
             sum += vec4(textureLoad(source, at, 0).rgb, 1.0);
         }
     }
-    return sum * 0.25;
+    return PrefilterOutput(sum * 0.25, surface);
 }
 
 @fragment
@@ -123,12 +134,13 @@ fn gather(in: FullscreenOutput) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(in.position.xy);
     let size = vec2<i32>(textureDimensions(depth));
     let texel = min(vec2<i32>(pixel * 2u) + corner(), size - 1);
-    let z = textureLoad(depth, texel, 0);
+    let surface = textureLoad(depth_normal, pixel, 0);
+    let z = surface.x;
     if z <= 0.0 {
         return vec4(0.0);
     }
     let here = view_position(texel, z);
-    let normal = view_normal(texel);
+    let normal = view_normal(world_normal(surface.yzw));
     let eye = normalize(-here);
     let reach = min(RADIUS * view.clip_from_view[1][1] * 0.5 * view.viewport.w / -here.z, MAX_REACH_PIXELS);
     if reach < 2.0 {
@@ -176,7 +188,7 @@ fn gather(in: FullscreenOutput) -> @location(0) vec4<f32> {
                 if fresh == 0u {
                     continue;
                 }
-                let facing = saturate(dot(view_normal(at), -toward)) * saturate(dot(normal, toward));
+                let facing = saturate(dot(view_normal(world_normal(textureLoad(normals, at, 0).xyz)), -toward)) * saturate(dot(normal, toward));
                 light += light_around(at, spread) * (f32(countOneBits(fresh)) / SECTORS * facing);
             }
         }
@@ -190,13 +202,14 @@ fn widen(in: FullscreenOutput) -> @location(0) vec4<f32> {
     let centre = vec2<i32>(in.position.xy);
     let full_size = vec2<i32>(textureDimensions(depth));
     let texel = min(centre * 2 + corner(), full_size - 1);
-    let z = textureLoad(depth, texel, 0);
+    let surface = textureLoad(depth_normal, centre, 0);
+    let z = surface.x;
     if z <= 0.0 {
         return vec4(0.0);
     }
     let here = view_position(texel, z);
-    let plane = view_normal(texel);
-    let normal = world_normal(texel);
+    let normal = world_normal(surface.yzw);
+    let plane = view_normal(normal);
     let tolerance = PLANE_LIKENESS * abs(here.z) + PLANE_FLOOR;
     let size = vec2<i32>(textureDimensions(source));
     var sum = vec4(0.0);
@@ -204,13 +217,13 @@ fn widen(in: FullscreenOutput) -> @location(0) vec4<f32> {
         for (var x = -2; x <= 2; x++) {
             let at = clamp(centre + vec2(x, y) * WIDEN_STRIDE, vec2(0), size - 1);
             let full = min(at * 2 + corner(), full_size - 1);
-            let at_z = textureLoad(depth, full, 0);
-            if at_z <= 0.0 {
+            let other = textureLoad(depth_normal, at, 0);
+            if other.x <= 0.0 {
                 continue;
             }
-            let off_plane = abs(dot(plane, view_position(full, at_z) - here));
+            let off_plane = abs(dot(plane, view_position(full, other.x) - here));
             let near = f32((3 - abs(x)) * (3 - abs(y)));
-            let weight = near * max(1.0 - off_plane / tolerance, 0.0) * facing_likeness(normal, full);
+            let weight = near * max(1.0 - off_plane / tolerance, 0.0) * facing_likeness(normal, world_normal(other.yzw));
             sum += vec4(textureLoad(source, at, 0).rgb * weight, weight);
         }
     }
@@ -219,13 +232,12 @@ fn widen(in: FullscreenOutput) -> @location(0) vec4<f32> {
 
 fn tap(centre: vec2<i32>, offset: vec2<i32>, here_z: f32, normal: vec3<f32>) -> vec4<f32> {
     let at = clamp(centre + offset, vec2(0), vec2<i32>(textureDimensions(source)) - 1);
-    let full = min(at * 2 + corner(), vec2<i32>(textureDimensions(depth)) - 1);
-    let z = textureLoad(depth, full, 0);
-    if z <= 0.0 {
+    let surface = textureLoad(depth_normal, at, 0);
+    if surface.x <= 0.0 {
         return vec4(0.0);
     }
-    let like_depth = exp(-abs(view_z(z) - here_z) / (DEPTH_LIKENESS * abs(here_z)));
-    let like_facing = facing_likeness(normal, full);
+    let like_depth = exp(-abs(view_z(surface.x) - here_z) / (DEPTH_LIKENESS * abs(here_z)));
+    let like_facing = facing_likeness(normal, world_normal(surface.yzw));
     let weight = like_depth * like_facing;
     return vec4(textureLoad(source, at, 0).rgb * weight, weight);
 }
@@ -251,7 +263,7 @@ fn composite(in: FullscreenOutput) -> @location(0) vec4<f32> {
         return vec4(0.0);
     }
     let here_z = view_z(z);
-    let normal = world_normal(texel);
+    let normal = world_normal(textureLoad(normals, texel, 0).xyz);
     let centre = (texel - corner()) / 2;
     var sum = tap(centre, vec2(0), here_z, normal);
     for (var i = 1; i <= 2; i++) {

@@ -72,7 +72,14 @@ impl Simulation {
                 if sent.frame.look != now.look {
                     let vm = &self.vm;
                     let (mesh, skeletal, sprite) = vm.store.reading_drawn(|| (mesh_actor(vm, actor), skeletal_actor(vm, actor), crate::actors::sprite_actor(vm, actor)));
-                    frame.kept.spawned.push(Spawned { actor, mesh, skeletal, emitter: None, sprite, corona: None, restyled: true });
+                    // Outside the drawn reads: the corona's size and colour fields are not drawn fields.
+                    let corona = crate::actors::corona_actor(vm, actor);
+                    if corona.is_some() {
+                        self.corona_quads.insert(actor);
+                    } else {
+                        self.corona_quads.remove(&actor);
+                    }
+                    frame.kept.spawned.push(Spawned { actor, mesh, skeletal, emitter: None, sprite, corona, restyled: true });
                 }
                 sent.frame.clone_from(&now);
                 frame.actor_changes.push((actor, now));

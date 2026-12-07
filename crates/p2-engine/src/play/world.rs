@@ -199,7 +199,8 @@ impl PlayWorld {
         let lights = vm.object_ids().filter(|&actor| vm.store.read_or(actor, classes::Actor::bDynamicLight, false)).collect();
         let fluid_surfaces = vm.actors().filter(|&actor| vm.store.is_a(actor, Kind::FluidSurfaceInfo) && !vm.store.is_deleted(actor)).collect();
         let glows = vm.object_ids().filter(|&actor| glows(&vm, actor)).collect();
-        let corona_lights = vm.object_ids().filter(|&actor| crate::actors::is_corona(&vm, actor)).collect();
+        let corona_lights: Vec<ObjectId> = vm.object_ids().filter(|&actor| crate::actors::corona_skin(&vm, actor).is_some()).collect();
+        let corona_quads = corona_lights.iter().copied().filter(|&actor| crate::actors::is_corona(&vm, actor)).collect();
         let volumes = vm.actors().filter(|&actor| vm.store.is_a(actor, Kind::Volume) && !vm.store.is_deleted(actor)).collect();
         let switches = vm
             .object_ids()
@@ -224,6 +225,7 @@ impl PlayWorld {
             switches,
             fluid_surfaces,
             corona_lights,
+            corona_quads,
             posed: FxHashSet::default(),
             animations: FxHashMap::default(),
             sequences: FxHashMap::default(),
@@ -412,6 +414,10 @@ impl PlayWorld {
 
     pub fn attached(&self, actor: ObjectId) -> bool {
         self.attached.contains(&actor)
+    }
+
+    pub fn followed(&self, actor: ObjectId) -> bool {
+        self.followed.contains(&actor)
     }
 
     pub fn pose(&self, actor: ObjectId) -> Option<Option<&ActorPose>> {

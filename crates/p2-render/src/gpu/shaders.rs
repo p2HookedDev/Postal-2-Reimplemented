@@ -4,7 +4,7 @@ use bevy::asset::{AssetApp, Assets, Handle};
 use bevy::mesh::{Mesh, MeshVertexBufferLayoutRef};
 use bevy::pbr::{Material, MaterialPlugin, MeshPipelineKey};
 use bevy::render::RenderApp;
-use bevy::render::render_resource::{BlendComponent, BlendFactor, BlendOperation, CompareFunction, PolygonMode, RenderPipelineDescriptor};
+use bevy::render::render_resource::{BlendComponent, BlendFactor, BlendOperation, CompareFunction, PolygonMode, RenderPipelineDescriptor, TextureFormat};
 use bevy::render::renderer::RenderDevice;
 use bevy::render::settings::WgpuFeatures;
 use bevy::light::ShadowFilteringMethod;
@@ -15,6 +15,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::post::reflections::{LayersHeld, write_class_in_prepass};
+use crate::shadows::sun_levels::atlas_format;
 use crate::world::shader_layers::{PassState, ShaderLayers};
 
 /// Whether the device draws triangles as lines; a pipeline asking for it without the feature fails to build.
@@ -60,8 +61,10 @@ const PROJECTOR_FILE: &str = "projector.wesl";
 const SKY_VERTEX_FILE: &str = "sky_vertex.wesl";
 pub(crate) const GLOW_VERTEX_FILE: &str = "glow_vertex.wesl";
 pub(crate) const LAYER_TYPES_FILE: &str = "layer_types.wesl";
+const SUN_LEVELS_FILE: &str = "sun_levels.wesl";
 const PROJECTOR_SHADER: Handle<Shader> = shader_handle(PROJECTOR_FILE);
 const SKY_VERTEX_SHADER: Handle<Shader> = shader_handle(SKY_VERTEX_FILE);
+const SUN_LEVELS_SHADER: Handle<Shader> = shader_handle(SUN_LEVELS_FILE);
 
 pub(crate) struct ShaderLibraryPlugin;
 
@@ -91,7 +94,7 @@ impl Plugin for ShaderLibraryPlugin {
             "material_layers.wesl",
             LAYER_TYPES_FILE,
             "depth_surface.wesl",
-            "sun_levels.wesl",
+            SUN_LEVELS_FILE,
             "sky_view.wesl",
             SKY_VERTEX_FILE,
             "mesh_vertex.wesl",
@@ -107,9 +110,13 @@ impl Plugin for ShaderLibraryPlugin {
         }
         let features = app.world().get_resource::<RenderDevice>().map_or(WgpuFeatures::empty(), RenderDevice::features);
         let half_floats = features.contains(WgpuFeatures::SHADER_F16);
+        let sun_levels_packed = atlas_format(features) == TextureFormat::Rgba8Unorm;
         WIRE_FILL.store(features.contains(WgpuFeatures::POLYGON_MODE_LINE), Ordering::Relaxed);
-        if let Some(mut projector) = app.world_mut().resource_mut::<Assets<Shader>>().get_mut(PROJECTOR_SHADER.id()) {
-            projector.shader_defs.push(ShaderDefVal::Bool(ShaderDef::HalfFloats.name().into(), half_floats));
+        let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
+        for (handle, def, on) in [(PROJECTOR_SHADER, ShaderDef::HalfFloats, half_floats), (SUN_LEVELS_SHADER, ShaderDef::SunLevelsPacked, sun_levels_packed)] {
+            if let Some(mut shader) = shaders.get_mut(handle.id()) {
+                shader.shader_defs.push(ShaderDefVal::Bool(def.name().into(), on));
+            }
         }
     }
 }
@@ -169,6 +176,7 @@ pub(crate) enum ShaderDef {
     RetailLight,
     DebugViews,
     ActorShading,
+    SunLevelsPacked,
 }
 
 impl ShaderDef {
@@ -187,6 +195,7 @@ impl ShaderDef {
             Self::RetailLight => "RETAIL_LIGHT",
             Self::DebugViews => "DEBUG_VIEWS",
             Self::ActorShading => "ACTOR_SHADING",
+            Self::SunLevelsPacked => "SUN_LEVELS_PACKED",
         }
     }
 }

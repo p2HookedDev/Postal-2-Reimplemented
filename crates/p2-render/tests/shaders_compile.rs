@@ -11,7 +11,7 @@ use wesl_sources::{BEVY, Sources, options, ours};
 const PROJECTOR: &str = "projector";
 const BEFORE_BATCH_TWO: &str = "e4a32cfb";
 
-const ENTRIES: [(&str, &[&str]); 88] = [
+const ENTRIES: [(&str, &[&str]); 91] = [
     ("particle", &["P2_PARTICLE_LEVELS", "SKY_VIEW"]),
     ("actor_light", &["SKY_VIEW", "ACTOR_SHADING"]),
     ("sun_levels", &[]),
@@ -73,6 +73,8 @@ const ENTRIES: [(&str, &[&str]); 88] = [
     ("particle", &["P2_PARTICLE_LEVELS"]),
     ("particle", &["PARTICLE_MESH", "P2_PARTICLE_LEVELS"]),
     ("particle", &["P2_PARTICLE_LEVELS", "DEPTH_PREPASS"]),
+    ("particle", &["P2_PARTICLE_LEVELS", "PARTICLE_PUFF_LIGHT"]),
+    ("particle", &["P2_PARTICLE_LEVELS", "PARTICLE_LYING_LIGHT", "DEPTH_PREPASS"]),
     ("tone", &[]),
     ("sun_shafts", &[]),
     ("motion_blur", &[]),
@@ -91,6 +93,7 @@ const ENTRIES: [(&str, &[&str]); 88] = [
     ("liquid_layer", &[]),
     ("decal_bins", &[]),
     ("screen_ao", &[]),
+    ("screen_header", &[]),
     ("sky_light", &[]),
     ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_HARDWARE_2X2"]),
     ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_GAUSSIAN", "CONTACT_SHADOWS"]),
@@ -168,7 +171,7 @@ fn engine_shaders_compose_and_validate() {
         eprintln!("skipped: bevy_pbr-{BEVY} not in the cargo registry");
         return;
     };
-    let feature_sets: [&[&str]; 9] = [
+    let feature_sets: [&[&str]; 11] = [
         &[],
         &["BINDLESS"],
         &["LIGHTMAP"],
@@ -178,6 +181,8 @@ fn engine_shaders_compose_and_validate() {
         &["BINDLESS", "DEPTH_PREPASS", "NORMAL_PREPASS", "SCREEN_SPACE_AMBIENT_OCCLUSION", "CONTACT_SHADOWS", "SCREEN_SUN"],
         &["CLUSTERED_DECALS_ARE_USABLE"],
         &["CLUSTERED_DECALS_ARE_USABLE", "HALF_FLOATS"],
+        &["SUN_LEVELS_PACKED"],
+        &["BINDLESS", "DEPTH_PREPASS", "NORMAL_PREPASS", "SCREEN_SPACE_AMBIENT_OCCLUSION", "CONTACT_SHADOWS", "SCREEN_SUN", "SUN_LEVELS_PACKED"],
     ];
     let mut failures = Vec::new();
     for (entry, defs) in ENTRIES {

@@ -250,6 +250,20 @@ impl ScreenStep<'_> {
         pass.draw(0..3, 0..1);
     }
 
+    pub(crate) fn record_pair(self, render_device: &RenderDevice, encoder: &mut CommandEncoder, targets: [&TextureView; 2], offset: u32) {
+        let mut pass = TrackedRenderPass::new(render_device, encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some(self.label),
+            color_attachments: &targets.map(|view| Some(RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: Operations::default() })),
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }));
+        pass.set_render_pipeline(self.pipeline);
+        pass.set_bind_group(0, self.bind_group, &[offset]);
+        pass.draw(0..3, 0..1);
+    }
+
     pub(crate) fn record_on_view(self, render_device: &RenderDevice, encoder: &mut CommandEncoder, target: &ViewTarget, camera: &ExtractedCamera, offset: u32) {
         let mut pass = TrackedRenderPass::new(render_device, encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some(self.label),

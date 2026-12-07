@@ -5,7 +5,7 @@ use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::core_pipeline::tonemapping::tonemapping;
 use bevy::ecs::entity::Entity;
-use bevy::ecs::prelude::{Commands, Component, Query, Res, ResMut, Resource, With};
+use bevy::ecs::prelude::{Commands, Component, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::image::Image;
 use bevy::math::{Vec3, Vec4};
@@ -13,11 +13,12 @@ use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_phase::TrackedRenderPass;
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
-    Extent3d, FragmentState, LoadOp, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, ShaderStages,
-    ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, VertexState,
-    binding_types,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferId, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId,
+    ColorTargetState, ColorWrites, Extent3d, FragmentState, LoadOp, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor,
+    SamplerBindingType, SamplerId, ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp, TextureDescriptor, TextureDimension, TextureFormat,
+    TextureSampleType, TextureUsages, TextureViewId, VertexState, binding_types,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::texture::{CachedTexture, GpuImage, TextureCache};
@@ -27,8 +28,9 @@ use bevy::shader::Shader;
 use bevy::transform::TransformSystems;
 use bevy::transform::components::GlobalTransform;
 
-use crate::gpu::screen_pass::{follow_view_pass, screen_pipeline, shader_bytes};
+use crate::gpu::screen_pass::{ViewBindGroups, follow_view_pass, screen_pipeline, shader_bytes};
 use crate::gpu::shaders::{add_shaders, shader_handle};
+use crate::gpu::stage_encoder::{AfterTonemap, StageEncoder};
 use crate::lighting::coronas::{CoronaColor, CoronaLook};
 use crate::lighting::lamp_fog::ADD;
 use crate::post::tone::draw_tone;
@@ -208,72 +210,89 @@ fn prepare_canvas(
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 fn add_coronas(
     view: ViewQuery<(&ViewTarget, &ExtractedCamera, &ViewUniformOffset, &CoronaQuads, &CoronaCanvas)>,
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<CoronaPipeline>,
     view_uniforms: Res<ViewUniforms>,
     images: Res<RenderAssets<GpuImage>>,
-    mut ctx: RenderContext,
+    mut run_groups: Local<ViewBindGroups<(BufferId, BufferId, Vec<(TextureViewId, SamplerId)>), Vec<BindGroup>>>,
+    mut composite_groups: Local<ViewBindGroups<(TextureViewId, TextureViewId)>>,
+    mut after_tonemap: ResMut<StageEncoder<AfterTonemap>>,
+    ctx: RenderContext,
 ) {
+    let entity = view.entity();
     let (target, camera, offset, coronas, prepared) = view.into_inner();
-    let (Some(add_quads), Some(composite), Some(uniform)) =
-        (pipeline_cache.get_render_pipeline(prepared.quads_pipeline), pipeline_cache.get_render_pipeline(prepared.composite), view_uniforms.uniforms.binding())
-    else {
+    let (Some(add_quads), Some(composite), Some(uniform), Some(uniforms)) = (
+        pipeline_cache.get_render_pipeline(prepared.quads_pipeline),
+        pipeline_cache.get_render_pipeline(prepared.composite),
+        view_uniforms.uniforms.binding(),
+        view_uniforms.uniforms.buffer().map(|buffer| buffer.id()),
+    ) else {
         return;
     };
-    let device = ctx.render_device().clone();
-    let layout = pipeline_cache.get_bind_group_layout(&pipeline.quads);
+    let device = ctx.render_device();
     let starts = std::iter::once(0).chain(coronas.runs.iter().map(|&(_, end)| end));
-    let runs: Vec<_> = coronas
-        .runs
-        .iter()
-        .zip(starts)
-        .filter_map(|(&(image, end), start)| {
-            let image = images.get(image)?;
-            let entries = BindGroupEntries::sequential((uniform.clone(), prepared.quads.as_entire_binding(), &image.texture_view, &image.sampler));
-            Some((device.create_bind_group(LABEL, &layout, &entries), start..end))
-        })
-        .collect();
+    let runs: Vec<_> = coronas.runs.iter().zip(starts).filter_map(|(&(image, end), start)| Some((images.get(image)?, start..end))).collect();
+    let key = (uniforms, prepared.quads.id(), runs.iter().map(|(image, _)| (image.texture_view.id(), image.sampler.id())).collect());
+    let groups = run_groups.get_or_make(entity, key, || {
+        let layout = pipeline_cache.get_bind_group_layout(&pipeline.quads);
+        runs.iter()
+            .map(|(image, _)| {
+                let entries = BindGroupEntries::sequential((uniform.clone(), prepared.quads.as_entire_binding(), &image.texture_view, &image.sampler));
+                device.create_bind_group(LABEL, &layout, &entries)
+            })
+            .collect()
+    });
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
-    let span = diagnostics.time_span(ctx.command_encoder(), LABEL);
+    let encoder = after_tonemap.encoder(device);
+    let span = diagnostics.time_span(encoder, LABEL);
     {
         let clear = Operations { load: LoadOp::Clear(Default::default()), store: StoreOp::Store };
-        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
-            label: Some(LABEL),
-            color_attachments: &[Some(RenderPassColorAttachment { view: &prepared.canvas.default_view, depth_slice: None, resolve_target: None, ops: clear })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let mut pass = TrackedRenderPass::new(
+            device,
+            encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some(LABEL),
+                color_attachments: &[Some(RenderPassColorAttachment { view: &prepared.canvas.default_view, depth_slice: None, resolve_target: None, ops: clear })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            }),
+        );
         if let Some(viewport) = camera.viewport.as_ref() {
             pass.set_camera_viewport(viewport);
         }
         pass.set_render_pipeline(add_quads);
-        for (group, range) in &runs {
+        for (group, (_, range)) in groups.iter().zip(&runs) {
             pass.set_bind_group(0, group, &[offset.offset]);
             pass.draw(0..6, range.clone());
         }
     }
     let post = target.post_process_write();
-    let entries = BindGroupEntries::with_indices(((4, post.source), (5, &prepared.canvas.default_view)));
-    let group = device.create_bind_group(COMPOSITE_LABEL, &pipeline_cache.get_bind_group_layout(&pipeline.composite), &entries);
+    let group = composite_groups.get_or_make(entity, (post.source.id(), prepared.canvas.default_view.id()), || {
+        let entries = BindGroupEntries::with_indices(((4, post.source), (5, &prepared.canvas.default_view)));
+        device.create_bind_group(COMPOSITE_LABEL, &pipeline_cache.get_bind_group_layout(&pipeline.composite), &entries)
+    });
     {
-        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
-            label: Some(COMPOSITE_LABEL),
-            color_attachments: &[Some(RenderPassColorAttachment { view: post.destination, depth_slice: None, resolve_target: None, ops: Operations::default() })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let mut pass = TrackedRenderPass::new(
+            device,
+            encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some(COMPOSITE_LABEL),
+                color_attachments: &[Some(RenderPassColorAttachment { view: post.destination, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            }),
+        );
         pass.set_render_pipeline(composite);
-        pass.set_bind_group(0, &group, &[]);
+        pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
     }
-    span.end(ctx.command_encoder());
+    span.end(encoder);
 }
 
 #[cfg(test)]

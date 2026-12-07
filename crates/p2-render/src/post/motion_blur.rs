@@ -13,8 +13,9 @@ use bevy::math::Vec4;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, ColorTargetState, ColorWrites, Extent3d, PipelineCache, RenderPipelineDescriptor, ShaderStages,
-    ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, binding_types,
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, ColorTargetState, ColorWrites, Extent3d, PipelineCache, RenderPipelineDescriptor,
+    ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::{CachedTexture, TextureCache};
@@ -22,7 +23,9 @@ use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 
-use crate::gpu::screen_pass::{PassPipelineId, PassUniformOffset, PassUniforms, ScreenStep, follow_view_pass, prepare_pass_pipelines, prepare_pass_uniforms, screen_pipeline};
+use crate::gpu::screen_pass::{
+    PassPipelineId, PassUniformOffset, PassUniforms, ScreenStep, ViewBindGroups, follow_view_pass, prepare_pass_pipelines, prepare_pass_uniforms, screen_pipeline,
+};
 use crate::gpu::shaders::{add_libraries, add_shaders, shader_handle};
 use crate::world::components::SceneView;
 use crate::world::frame_facts::FrameFacts;
@@ -145,19 +148,27 @@ fn draw_blur(
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<BlurPipeline>,
     buffer: Res<PassUniforms<SceneBlur>>,
+    frames: Res<FrameCount>,
+    mut groups: Local<[ViewBindGroups<(TextureViewId, TextureViewId, BufferId)>; 2]>,
     mut ctx: RenderContext,
 ) {
+    let entity = view.entity();
     let (target, history, id, offset) = view.into_inner();
-    let (Some(render_pipeline), Some(uniform)) = (pipeline_cache.get_render_pipeline(id.0), buffer.0.binding()) else {
+    let (Some(render_pipeline), Some(uniform), Some(uniforms)) =
+        (pipeline_cache.get_render_pipeline(id.0), buffer.0.binding(), buffer.0.buffer().map(|uniforms| uniforms.id()))
+    else {
         return;
     };
     let post = target.post_process_write();
-    let bind_group = ctx.render_device().create_bind_group(
-        LABEL,
-        &pipeline_cache.get_bind_group_layout(&pipeline.layout),
-        &BindGroupEntries::sequential((post.source, &history.read.default_view, uniform)),
-    );
-    ScreenStep { label: LABEL, pipeline: render_pipeline, bind_group: &bind_group }.draw_into(&mut ctx, &[post.destination, &history.write.default_view], offset.0);
+    let history_slot = &mut groups[usize::from(frames.0.is_multiple_of(2))];
+    let bind_group = history_slot.get_or_make(entity, (post.source.id(), history.read.default_view.id(), uniforms), || {
+        ctx.render_device().create_bind_group(
+            LABEL,
+            &pipeline_cache.get_bind_group_layout(&pipeline.layout),
+            &BindGroupEntries::sequential((post.source, &history.read.default_view, uniform)),
+        )
+    });
+    ScreenStep { label: LABEL, pipeline: render_pipeline, bind_group }.draw_into(&mut ctx, &[post.destination, &history.write.default_view], offset.0);
 }
 
 #[cfg(test)]

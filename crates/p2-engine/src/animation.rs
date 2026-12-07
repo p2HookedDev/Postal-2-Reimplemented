@@ -585,6 +585,7 @@ fn pose_joints(
     lamp_tiles: Option<Res<MoverTiles>>,
     mut hidden: Local<FxHashSet<ObjectId>>,
     mut unposed: Local<FxHashSet<ObjectId>>,
+    mut shown_again: Local<Vec<ObjectId>>,
 ) {
     let started = std::time::Instant::now();
     let poses = &mut *poses;
@@ -605,8 +606,9 @@ fn pose_joints(
             hidden.remove(&follow.actor);
         }
     }
-    let shown_again: Vec<ObjectId> = unposed.extract_if(|actor| !hidden.contains(actor)).collect();
-    for actor in poses.changed.iter().chain(&shown_again) {
+    shown_again.clear();
+    shown_again.extend(unposed.extract_if(|actor| !hidden.contains(actor)));
+    for actor in poses.changed.iter().chain(shown_again.iter()) {
         if hidden.contains(actor) {
             unposed.insert(*actor);
             continue;

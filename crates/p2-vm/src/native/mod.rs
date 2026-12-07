@@ -33,6 +33,15 @@ pub(crate) static LIVE: std::sync::LazyLock<rustc_hash::FxHashSet<(u16, u16)>> =
     ROWS.iter().filter(|&&(_, read)| matches!(read, NativeRead::Drawn | NativeRead::Tick | NativeRead::Written)).map(|&(field, _)| field.id()).collect()
 });
 
+/// The `LIVE` fields each header class declares, by the class's place in the header.
+pub(crate) static LIVE_BY_CLASS: std::sync::LazyLock<Box<[Box<[Field<Untyped>]>]>> = std::sync::LazyLock::new(|| {
+    let mut by_class = vec![Vec::new(); CLASSES.len()];
+    for &(field, _) in ROWS.iter().filter(|&&(field, _)| LIVE.contains(&field.id())) {
+        by_class[usize::from(field.class)].push(field);
+    }
+    by_class.into_iter().map(Vec::into_boxed_slice).collect()
+});
+
 /// The retail packages whose classes the game's DLLs implement.
 pub const PACKAGES: [&str; 7] = ["Core", "Engine", "Fire", "FPSGame", "BaseFX", "IpDrv", "UWeb"];
 

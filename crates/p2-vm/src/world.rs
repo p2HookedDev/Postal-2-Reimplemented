@@ -190,6 +190,7 @@ pub(crate) mod trace {
     pub(crate) const ONLY_PROJ_ACTOR: u32 = 0x20;
     pub(crate) const BLOCKING: u32 = 0x40;
     pub(crate) const LEVEL_GEOMETRY: u32 = 0x80;
+    pub(crate) const CORONA: u32 = 0x2000;
     pub(crate) const WORLD: u32 = MOVERS | LEVEL | LEVEL_GEOMETRY;
     pub(crate) const PROJ_TARGETS: u32 = 0xbf;
     pub(crate) const ALL_COLLIDING: u32 = 0x9f;

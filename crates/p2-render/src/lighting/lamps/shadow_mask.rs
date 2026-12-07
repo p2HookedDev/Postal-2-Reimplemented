@@ -19,8 +19,8 @@ use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor, BufferId, BufferUsages, CachedComputePipelineId, CommandEncoder, ComputePassDescriptor,
-    ComputePipeline, ComputePipelineDescriptor, Extent3d, PipelineCache, SamplerBindingType, ShaderStages, StorageTextureAccess, Texture, TextureAspect, TextureDimension,
-    TextureFormat, TextureId, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, TextureViewId, binding_types,
+    ComputePipeline, ComputePipelineDescriptor, Extent3d, Origin3d, PipelineCache, SamplerBindingType, ShaderStages, StorageTextureAccess, TexelCopyTextureInfo, Texture, TextureAspect,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureId, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue, ViewQuery};
 use bevy::render::texture::{FallbackImage, GpuImage};
@@ -30,8 +30,10 @@ use bevy::shader::Shader;
 use p2_host::settings::{ModernLevel, Settings};
 
 use super::atlas::write_rows;
+use super::screen_ao::{StepPipeline, UNFILTERED, written};
+use super::sky_light::publish_sky;
 use super::{AtlasSizeSystems, MaterialAtlas, MaterialSlot, follow_atlas};
-use crate::gpu::screen_pass::modern_level;
+use crate::gpu::screen_pass::{ViewBindGroups, modern_level};
 use crate::gpu::shaders::{add_shaders, shadow_filter_def};
 use crate::gpu::stage_encoder::{BeforeMain, BeforeMainPasses, StageEncoder};
 use crate::modern::sun_gate::SunOnScreen;
@@ -54,6 +56,12 @@ const READ_SLOTS: usize = 3;
 const FREE: u8 = 0;
 const WAITING: u8 = 1;
 const MAPPED: u8 = 2;
+const HEADER_FILE: &str = "screen_header.wesl";
+const HEADER_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(HEADER_FILE);
+const HEADER_LABEL: &str = "screen header";
+const HEADER_ENTRY: &str = "mark_header";
+const HEADER_TEXEL: u32 = 5;
+const ONE_TEXEL: Extent3d = Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
 
 struct ReadSlot {
     buffer: wgpu::Buffer,
@@ -104,6 +112,14 @@ pub(super) struct MaskPipeline {
     pipelines: HashMap<MaskKey, CachedComputePipelineId>,
 }
 
+#[derive(Resource)]
+struct HeaderPipeline {
+    step: StepPipeline,
+    stored: Texture,
+    stored_view: TextureView,
+    blank: Texture,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct MaskKey {
     filter: &'static str,
@@ -142,16 +158,19 @@ pub(super) fn build(app: &mut App) {
     app.add_systems(PostUpdate, (size_mask.after(CameraUpdateSystems).in_set(AtlasSizeSystems), follow_softness));
     follow_atlas::<ShadowMask>(app);
     app.add_plugins(ExtractResourcePlugin::<ShadowMask>::default());
-    add_shaders(app, [FILE]);
+    add_shaders(app, [FILE, HEADER_FILE]);
     let sight = SunOnScreen::default();
     app.insert_resource(sight.clone());
     let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
     render
         .insert_resource(sight)
-        .add_systems(RenderStartup, (init_mask_pipeline, init_movers_read))
+        .add_systems(RenderStartup, (init_mask_pipeline, init_movers_read, init_header_pipeline))
         .add_systems(Render, (queue_mask_pipeline, unmark_mask, read_movers).in_set(RenderSystems::PrepareResources))
         .add_systems(RenderGraph, map_movers.in_set(RenderGraphSystems::Finish))
-        .add_systems(Core3d, cast_shadows.in_set(BeforeMainPasses).after(per_view_shadow_pass::<LATE_SHADOW_PASS>));
+        .add_systems(
+            Core3d,
+            (cast_shadows.in_set(BeforeMainPasses).after(per_view_shadow_pass::<LATE_SHADOW_PASS>), mark_header.in_set(BeforeMainPasses).after(publish_sky)),
+        );
     crate::gpu::stage_encoder::build(app);
 }
 
@@ -247,6 +266,35 @@ fn init_movers_read(mut commands: Commands, device: Res<RenderDevice>) {
         state: Arc::default(),
     };
     commands.insert_resource(MoversRead { seen, slots: std::array::from_fn(|_| slot()), writing: None });
+}
+
+fn init_header_pipeline(mut commands: Commands, cache: Res<PipelineCache>, device: Res<RenderDevice>) {
+    let layout = BindGroupLayoutDescriptor::new(
+        HEADER_LABEL,
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::COMPUTE,
+            ((0, binding_types::texture_2d(UNFILTERED)), (1, binding_types::uniform_buffer::<ViewUniform>(true)), (2, written(TextureFormat::Rgba32Float))),
+        ),
+    );
+    let texel = |usage: TextureUsages| {
+        device.create_texture(&TextureDescriptor {
+            label: Some(HEADER_LABEL),
+            size: ONE_TEXEL,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba32Float,
+            usage,
+            view_formats: &[],
+        })
+    };
+    let stored = texel(TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC);
+    commands.insert_resource(HeaderPipeline {
+        step: StepPipeline::queue(&cache, HEADER_SHADER, HEADER_ENTRY, layout),
+        stored_view: stored.create_view(&TextureViewDescriptor::default()),
+        stored,
+        blank: texel(TextureUsages::COPY_SRC),
+    });
 }
 
 fn read_movers(read: Option<Res<MoversRead>>, sight: Res<SunOnScreen>) {
@@ -406,6 +454,47 @@ pub(super) fn cast_shadows(
     }
 }
 
+// Every view rewrites the texel, blank when its header cannot be made, so none reads an earlier view's.
+fn mark_header(
+    view: ViewQuery<(&ViewPrepassTextures, &ViewUniformOffset)>,
+    cache: Res<PipelineCache>,
+    pipeline: Res<HeaderPipeline>,
+    (view_uniforms, mask, images): (Res<ViewUniforms>, Res<ShadowMask>, Res<RenderAssets<GpuImage>>),
+    mut view_groups: Local<ViewBindGroups<(TextureViewId, BufferId)>>,
+    mut stage: ResMut<StageEncoder<BeforeMain>>,
+    ctx: RenderContext,
+) {
+    let entity = view.entity();
+    let (prepass, offset) = view.into_inner();
+    let Some(target) = mask.image.as_ref().and_then(|image| images.get(image)) else { return };
+    let size = target.texture_descriptor.size;
+    if size.width <= HEADER_TEXEL {
+        return;
+    }
+    let sized = size.width == prepass.size.width && size.height == mask_height(prepass.size.height);
+    let device = ctx.render_device();
+    let encoder = stage.encoder(device);
+    // The mask cannot be sampled and stored in one dispatch, so the header goes in its own texture and is copied in.
+    let source = match (pipeline.step.ready(&cache), view_uniforms.uniforms.binding(), view_uniforms.uniforms.buffer()) {
+        (Some(compute), Some(uniform), Some(buffer)) if sized => {
+            let group = view_groups.get_or_make(entity, (target.texture_view.id(), buffer.id()), || {
+                device.create_bind_group(HEADER_LABEL, &pipeline.step.bind_layout(&cache), &BindGroupEntries::with_indices(((0, &target.texture_view), (1, uniform), (2, &pipeline.stored_view))))
+            });
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some(HEADER_LABEL), timestamp_writes: None });
+            pass.set_pipeline(compute);
+            pass.set_bind_group(0, group, &[offset.offset]);
+            pass.dispatch_workgroups(1, 1, 1);
+            &pipeline.stored
+        }
+        _ => &pipeline.blank,
+    };
+    encoder.copy_texture_to_texture(
+        source.as_image_copy(),
+        TexelCopyTextureInfo { texture: &target.texture, mip_level: 0, origin: Origin3d { x: HEADER_TEXEL, y: 0, z: 0 }, aspect: TextureAspect::All },
+        ONE_TEXEL,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,5 +527,13 @@ mod tests {
         assert_eq!(shader_const(lit, "SCREEN_SUN_PIXELS"), f64::from(SUN_PIXELS));
         assert_eq!(SUN_PIXELS, 4, "a channel for each pixel row of a texel");
         assert_eq!(GROUP_SIDE % SUN_PIXELS, 0, "a group's rows fill whole texels");
+    }
+
+    #[test]
+    fn the_header_texel_sits_where_the_shaders_read_it_between_the_sky_flag_and_the_sky_light() {
+        let lit = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_shadow.wesl"));
+        let texel = f64::from(HEADER_TEXEL);
+        assert_eq!(shader_const(lit, "SCREEN_HEADER"), texel);
+        assert!(shader_const(lit, "SCREEN_SKY_WRITTEN") < texel && texel < shader_const(lit, "SCREEN_SKY_SH"));
     }
 }

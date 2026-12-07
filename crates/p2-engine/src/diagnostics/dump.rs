@@ -11,19 +11,21 @@ use bevy::mesh::Mesh;
 use bevy::pbr::StandardMaterial;
 use bevy::render::renderer::RenderDevice;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use bevy::time::{Real, Time};
 use bevy::transform::components::Transform;
 use bevy::window::{PrimaryWindow, Window};
 use p2_bevy_assets::{from_bevy, scene_to_unreal};
 use p2_host::settings::Settings;
+use p2_render::gpu::compiling::CompilingPipelines;
 use p2_render::post::debug_view::DebugView;
 use p2_render::world::view::{SceneView, ShownScene};
 
 use super::stage_timing::settings_line;
 use super::{DiagnosticsLog, OverlayPanel, file_path, state_kind};
 use crate::map::Session;
-use crate::play::Play;
+use crate::play::{Play, RevealHold};
 
-const SETTLE_FRAMES: u32 = 20;
+const DUMP_HOLD_LIMIT: f32 = 30.0;
 const NEAREST_LAMPS: usize = 40;
 const SETTINGS_FILE: &str = "Settings.ini";
 const MB: f64 = 1024.0 * 1024.0;
@@ -40,7 +42,7 @@ pub(super) struct Run {
     overlay_open: bool,
     title: String,
     shot: usize,
-    frames: u32,
+    hold: Option<RevealHold>,
 }
 
 #[derive(SystemParam)]
@@ -56,6 +58,7 @@ pub(super) struct ReportSources<'w, 's> {
     device: Option<Res<'w, RenderDevice>>,
 }
 
+#[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 pub(super) fn advance_dump(
     mut dump: ResMut<Dump>,
     mut overlay: ResMut<OverlayPanel>,
@@ -63,6 +66,8 @@ pub(super) fn advance_dump(
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     log: Res<DiagnosticsLog>,
     sources: ReportSources<'_, '_>,
+    time: Res<Time<Real>>,
+    compiling: Option<Res<CompilingPipelines>>,
     mut commands: Commands,
 ) {
     let shots = if view.is_some() { DebugView::ALL.len() } else { 1 };
@@ -74,22 +79,23 @@ pub(super) fn advance_dump(
             overlay_open: overlay.open,
             title: window.as_ref().map(|window| window.title.clone()).unwrap_or_default(),
             shot: 0,
-            frames: 0,
+            hold: None,
         });
         if dump.run.is_some() {
             overlay.open = false;
         }
     }
     let Some(run) = dump.run.as_mut() else { return };
-    run.frames += 1;
-    if run.frames == 1 && run.shot < shots {
+    if run.hold.is_none() && run.shot < shots {
         show_view(view.as_mut(), run.shot);
         show_progress(window.as_mut(), run, shots);
     }
-    if run.frames <= SETTLE_FRAMES {
+    let hold = run.hold.get_or_insert_with(|| RevealHold::new(DUMP_HOLD_LIMIT));
+    // Waiting draws are not counted: a material that never prepares would hold every shot to the limit.
+    if !hold.over_after(time.delta_secs(), compiling.map_or(0, |compiling| compiling.count())) {
         return;
     }
-    run.frames = 0;
+    run.hold = None;
     if run.shot < shots {
         let name = shot_name(run.shot, DebugView::ALL[run.shot]);
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(run.folder.join(name)));
@@ -240,5 +246,13 @@ mod tests {
     fn shots_are_numbered_and_named_with_dashes() {
         assert_eq!(shot_name(0, DebugView::Off), "00-off.png");
         assert_eq!(shot_name(6, DebugView::SkyFill), "06-sky-fill.png");
+    }
+
+    #[test]
+    fn a_shot_waits_out_long_compiles_then_twenty_quiet_frames() {
+        let mut hold = RevealHold::new(DUMP_HOLD_LIMIT);
+        assert!(!(0..1000).any(|_| hold.over_after(0.015, 2)), "fifteen seconds of compiling still hold the shot");
+        assert!(!(1..20).any(|_| hold.over_after(0.015, 0)));
+        assert!(hold.over_after(0.015, 0), "the twentieth quiet frame takes the shot");
     }
 }

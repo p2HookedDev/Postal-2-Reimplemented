@@ -98,8 +98,9 @@ impl PlayWorld {
         self.frame.fluid_touchers.iter().find(|(s, _)| *s == surface).map_or(&[][..], |(_, touchers)| touchers.as_slice())
     }
 
-    pub fn corona_blocked(&self, light: ObjectId) -> bool {
-        self.frame.corona_blocked.binary_search(&light).is_ok()
+    pub fn corona_shown(&self, light: ObjectId) -> Option<(Vector, Rotator)> {
+        let shown = &self.frame.corona_shown;
+        shown.binary_search_by_key(&light, |&(id, ..)| id).ok().map(|index| (shown[index].1, shown[index].2))
     }
 
     pub fn mover_muffled(&self, actor: Option<ObjectId>) -> bool {

@@ -8,10 +8,11 @@ use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::core_pipeline::tonemapping::tonemapping;
 use bevy::ecs::entity::Entity;
-use bevy::ecs::prelude::{Commands, Component, Local, Query, Res, Resource, With};
+use bevy::ecs::prelude::{Commands, Component, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::light::DirectionalLight;
 use bevy::math::{Mat4, Vec2, Vec3, Vec4};
+use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, ColorTargetState, ColorWrites, FilterMode, PipelineCache, RenderPipelineDescriptor,
@@ -33,6 +34,7 @@ use crate::gpu::screen_pass::{
 };
 use p2_host::settings::{NEUTRAL_LEVEL, ModernLevel, Settings};
 use crate::gpu::shaders::{add_libraries, add_shaders};
+use crate::gpu::stage_encoder::{AfterTonemap, StageEncoder};
 
 const FILE: &str = "tone.wesl";
 const LABEL: &str = "tone";
@@ -174,6 +176,7 @@ impl SpecializedRenderPipeline for TonePipeline {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 pub(crate) fn draw_tone(
     view: ViewQuery<(&ViewTarget, &PassPipelineId<ToneEffects>, &PassUniformOffset<ToneEffects>, Option<&SunShaftsView>)>,
     pipeline_cache: Res<PipelineCache>,
@@ -181,7 +184,8 @@ pub(crate) fn draw_tone(
     buffer: Res<PassUniforms<ToneEffects>>,
     no_shafts: Res<FallbackImageZero>,
     mut groups: Local<ViewBindGroups<(TextureViewId, TextureViewId, BufferId)>>,
-    mut ctx: RenderContext,
+    mut stage: ResMut<StageEncoder<AfterTonemap>>,
+    ctx: RenderContext,
 ) {
     let entity = view.entity();
     let (target, id, offset, shafts) = view.into_inner();
@@ -199,7 +203,12 @@ pub(crate) fn draw_tone(
             &BindGroupEntries::sequential((post.source, &pipeline.sampler, uniform, shafts)),
         )
     });
-    ScreenStep { label: LABEL, pipeline: render_pipeline, bind_group }.draw_into(&mut ctx, &[post.destination], offset.0);
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let encoder = stage.encoder(ctx.render_device());
+    let span = diagnostics.time_span(encoder, LABEL);
+    ScreenStep { label: LABEL, pipeline: render_pipeline, bind_group }.record(ctx.render_device(), encoder, post.destination, None, offset.0);
+    span.end(encoder);
 }
 
 #[cfg(test)]

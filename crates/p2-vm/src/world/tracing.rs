@@ -92,7 +92,7 @@ impl<L: LoaderRef> Vm<L> {
         use crate::Kind;
         let source_not_pawn = source.is_some_and(|s| !self.store.is_a(s, Kind::Pawn));
         if self.store.is_a(actor, Kind::Pawn) {
-            return !(self.store.read_or(actor, classes::Actor::bOnlyAffectPawns, false) && source_not_pawn) && flags & trace::PAWNS != 0;
+            return !(self.store.read_or(actor, classes::Actor::bOnlyAffectPawns, false) && source_not_pawn) && (flags & trace::PAWNS != 0 || self.blocks_coronas(actor, flags));
         }
         if self.store.is_a(actor, Kind::Mover) {
             return flags & trace::MOVERS != 0;
@@ -103,6 +103,9 @@ impl<L: LoaderRef> Vm<L> {
         let volume = self.store.is_a(actor, Kind::Volume);
         if volume && self.store.is_a(actor, Kind::BlockingVolume) && source.is_none_or(|s| !self.class_blocks(actor, s)) {
             return false;
+        }
+        if !volume && self.blocks_coronas(actor, flags) {
+            return true;
         }
         if self.store.read_or(actor, classes::Actor::bWorldGeometry, false) && flags & trace::LEVEL_GEOMETRY != 0 {
             return true;
@@ -154,8 +157,13 @@ impl<L: LoaderRef> Vm<L> {
         blocked
     }
 
+    /// Pawns and Karma props drawn as static meshes block coronas too, not only world geometry.
+    fn blocks_coronas(&self, actor: ObjectId, flags: u32) -> bool {
+        flags & trace::CORONA != 0 && self.draw_type_of(actor) == Some(crate::enums::EDrawType::StaticMesh) && self.store.read_or(actor, classes::Actor::StaticMesh, None).is_some()
+    }
+
     pub fn corona_blocked(&mut self, eye: Vector, light: Vector) -> bool {
-        self.any_hit(eye, light, Vector::ZERO, None, trace::WORLD)
+        self.any_hit(eye, light, Vector::ZERO, None, trace::WORLD | trace::CORONA)
     }
 
     /// Whether a mover lies on the line from a sound to its listener; the sounding actor itself is skipped.

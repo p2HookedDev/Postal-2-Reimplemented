@@ -1,5 +1,8 @@
 use std::marker::PhantomData;
 
+use bevy::anti_alias::contrast_adaptive_sharpening::cas;
+use bevy::anti_alias::fxaa::fxaa;
+use bevy::anti_alias::smaa::smaa;
 use bevy::app::App;
 use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d};
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
@@ -10,10 +13,12 @@ use bevy::render::renderer::{PendingCommandBuffers, RenderContext, RenderDevice}
 use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::MainPassExtraSystems;
+use crate::post::tone::draw_tone;
 
 pub(crate) struct Prepared;
 pub(crate) struct BeforeMain;
 pub(crate) struct AfterOpaque;
+pub(crate) struct AfterTonemap;
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct BeforeMainPasses;
@@ -45,6 +50,7 @@ pub(crate) fn build(app: &mut App) {
         .init_resource::<StageEncoder<Prepared>>()
         .init_resource::<StageEncoder<BeforeMain>>()
         .init_resource::<StageEncoder<AfterOpaque>>()
+        .init_resource::<StageEncoder<AfterTonemap>>()
         .configure_sets(Core3d, BeforeMainPasses.after(Core3dSystems::Prepass).before(Core3dSystems::MainPass))
         .add_systems(Render, submit_prepared.in_set(RenderSystems::PrepareBindGroups))
         .add_systems(
@@ -60,13 +66,14 @@ pub(crate) fn build(app: &mut App) {
                     .after(MainPassExtraSystems::GpuParticles)
                     .after(MainPassExtraSystems::Liquids)
                     .before(main_transparent_pass_3d),
+                submit_stage::<AfterTonemap>.after(draw_tone).before(fxaa).before(smaa).before(cas),
             ),
         );
 }
 
 pub(crate) fn submit_stage<S: Send + Sync + 'static>(mut stage: ResMut<StageEncoder<S>>, mut ctx: RenderContext) {
-    if let Some(mut encoder) = stage.encoder.take() {
-        std::mem::swap(ctx.command_encoder(), &mut encoder);
+    if let Some(encoder) = stage.encoder.take() {
+        ctx.push_encoder(encoder);
     }
 }
 

@@ -51,6 +51,7 @@ mod sound;
 
 use p2_vm::Pointer;
 pub use reveal::SpawnsPending;
+pub(crate) use reveal::RevealHold;
 pub use vm_thread::*;
 pub use world::*;
 use sound::{AUDIO_MAX_RADIUS_MULTIPLIER, ambient_gain, pitch_factor};

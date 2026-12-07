@@ -255,9 +255,9 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn set_cull_view(&mut self, view_target: Option<ObjectId>) -> Option<ObjectId> {
         let volume = view_target.and_then(|target| self.store.read_or(target, classes::Actor::PhysicsVolume, None));
-        let tags = volume.map_or_else(Vec::new, |volume| self.cull_tags_of(volume));
+        let tags = volume.and_then(|volume| self.store.array_words(volume, classes::PhysicsVolume::CullTag)).unwrap_or_default();
         self.host.input.cull_tags.clear();
-        self.host.input.cull_tags.extend(tags.iter().filter_map(|tag| if let &Value::Name(name) = tag { Some(name) } else { None }));
+        self.host.input.cull_tags.extend(tags.iter().map(|&word| crate::NameId(word)));
         volume.filter(|_| !self.host.input.cull_tags.is_empty())
     }
 

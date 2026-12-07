@@ -40,8 +40,8 @@ pub struct CoronaActor {
     pub light_radius: f32,
 }
 
-fn corona_texture(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<ObjectId> {
-    if !vm.store.read_or(actor, classes::Actor::bCorona, false) || vm.store.read_or(actor, classes::Actor::bDeleteMe, false) || vm.store.is_deleted(actor) {
+pub(crate) fn corona_skin(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<ObjectId> {
+    if vm.store.read_or(actor, classes::Actor::bDeleteMe, false) || vm.store.is_deleted(actor) {
         return None;
     }
     let texture = vm.store.objects_of(actor, classes::Actor::Skins).next().flatten()?;
@@ -50,6 +50,13 @@ fn corona_texture(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<ObjectId> 
         return None;
     }
     Some(texture)
+}
+
+fn corona_texture(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<ObjectId> {
+    if !vm.store.read_or(actor, classes::Actor::bCorona, false) {
+        return None;
+    }
+    corona_skin(vm, actor)
 }
 
 pub fn is_corona(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> bool {

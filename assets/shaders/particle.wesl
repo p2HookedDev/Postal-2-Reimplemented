@@ -327,12 +327,18 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     color = projected(color, in.projectors, in.world_position.xyz);
     let fade = soft_fade(in.position, scene) * puddle_edge(in.puddle);
-    // The light only scales the colour: a faded-out texel, a black one or a clear alpha blend shows the same without it.
-    let shown = fade > 0.0 && any(color != vec3(0.0)) && (style != 1u || alpha > 0.0);
-    if shown && params.lit == LIT_LYING {
-        color *= lying_light(in.world_position.xyz, in.position, in.light, in.lamps, in.normal);
-    } else if shown && params.lit != 0u {
-        color *= particle_light(in.world_position.xyz, in.position, in.light);
+    // The light only scales colour, so a faded, black or clear alpha-blended texel looks the same without it.
+    @if(PARTICLE_LYING_LIGHT) {
+        let shown = fade > 0.0 && any(color != vec3(0.0)) && (style != 1u || alpha > 0.0);
+        if shown && params.lit == LIT_LYING {
+            color *= lying_light(in.world_position.xyz, in.position, in.light, in.lamps, in.normal);
+        }
+    }
+    @if(PARTICLE_PUFF_LIGHT) {
+        let shown = fade > 0.0 && any(color != vec3(0.0)) && (style != 1u || alpha > 0.0);
+        if shown && params.lit != 0u {
+            color *= particle_light(in.world_position.xyz, in.position, in.light);
+        }
     }
     // Retail D3D fog colour per style: the scene's for regular and alpha blend, grey 127 for modulated, black for the rest.
     var fog_color = vec3(0.0);

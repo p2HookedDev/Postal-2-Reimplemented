@@ -339,9 +339,13 @@ fn combined_base(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: Shade
     let camera = env_direction(pbr_input, false);
     let world = env_direction(pbr_input, true);
     var current = diffuse;
+    var stage = stage_at(in, 0u);
+    var rows = moved_rows(in, layers.moving_row, MOVING_STAGES, stage.u, stage.v);
     for (var i = 0u; i < count; i++) {
-        var stage = stage_at(in, i);
-        let rows = moved_rows(in, layers.moving_row, MOVING_STAGES + 2u * i, stage.u, stage.v);
+        // The next stage is read before this one's texel so the loads overlap; the last round reads itself again.
+        let k = min(i + 1u, count - 1u);
+        let ahead = stage_at(in, k);
+        let ahead_rows = moved_rows(in, layers.moving_row, MOVING_STAGES + 2u * k, ahead.u, ahead.v);
         stage.u = rows[0];
         stage.v = rows[1];
         var texel = vec4(1.0);
@@ -354,6 +358,8 @@ fn combined_base(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: Shade
         let color = stage_op(stage.ops.x, stage_arg(stage.args.x, current, texel, diffuse, factor), stage_arg(stage.args.y, current, texel, diffuse, factor), current, texel, diffuse, factor);
         let alpha = stage_op(stage.ops.y, stage_arg(stage.args.z, current, texel, diffuse, factor), stage_arg(stage.args.w, current, texel, diffuse, factor), current, texel, diffuse, factor);
         current = vec4(color.rgb, alpha.a);
+        stage = ahead;
+        rows = ahead_rows;
     }
     // Bevy's base alpha also holds the vertex alpha, which reaches the stages only as an argument.
 @if(BINDLESS)

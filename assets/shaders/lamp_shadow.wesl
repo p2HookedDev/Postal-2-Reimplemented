@@ -389,29 +389,14 @@ const SCREEN_DEPTH_UNREAD: f32 = -1.0;
 const SCREEN_WRITTEN: u32 = 1u;
 const SCREEN_AO_ROWS: u32 = 2u;
 const SCREEN_SKY_PUBLISHED: u32 = 4u;
+const SCREEN_HEADER: u32 = 5u;
+const SCREEN_HEADER_MARK: f32 = -1.0;
 
-// Read once a pixel: whether the screen texture was written for this view this frame, and which of its parts.
+// The marker tells a written header from a material's fallback image while the screen texture is missing.
 fn screen_header(screen: u32) -> u32 {
 @if(BINDLESS && DEPTH_PREPASS) {
-    let size = textureDimensions(bindless_textures_2d[screen]);
-    let full = textureDimensions(depth_prepass_texture);
-    let flag = textureLoad(bindless_textures_2d[screen], vec2(0u, 0u), 0).x;
-    let first = textureLoad(bindless_textures_2d[screen], vec2(1u, 0u), 0);
-    let last = textureLoad(bindless_textures_2d[screen], vec2(2u, 0u), 0);
-    let ao_flag = textureLoad(bindless_textures_2d[screen], vec2(SCREEN_AO_WRITTEN, 0u), 0).x;
-    let sky_flag = textureLoad(bindless_textures_2d[screen], vec2(SCREEN_SKY_WRITTEN, 0u), 0).x;
-    let sun_rows = (full.y + SCREEN_SUN_PIXELS - 1u) / SCREEN_SUN_PIXELS;
-    let ao_rows = ((full.y + 1u) / 2u + SCREEN_AO_PIXELS - 1u) / SCREEN_AO_PIXELS;
-    if size.y != SCREEN_SUN_FROM + sun_rows + ao_rows || size.x != full.x {
-        return 0u;
-    }
-    let written = flag == 1.0 && all(first == view.clip_from_world[0]) && all(last == view.clip_from_world[3]);
-    if !written {
-        return 0u;
-    }
-    let ao = select(0u, SCREEN_AO_ROWS, ao_flag == 1.0);
-    let sky = select(0u, SCREEN_SKY_PUBLISHED, sky_flag == 1.0);
-    return SCREEN_WRITTEN | ao | sky;
+    let held = textureLoad(bindless_textures_2d[screen], vec2(SCREEN_HEADER, 0u), 0);
+    return select(0u, u32(held.x), held.y == SCREEN_HEADER_MARK);
 }
     return 0u;
 }

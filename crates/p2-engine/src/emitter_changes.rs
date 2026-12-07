@@ -1,8 +1,8 @@
 use p2_particles::{Emitter, EmitterProperties};
-use p2_vm::{LoaderRef, ObjectId, ParticleCommand, PropertyBlock, Vm};
+use p2_vm::{LoaderRef, ObjectId, ParticleCommand, PropertyBlock, Vm, classes};
 use rustc_hash::FxHashMap;
 
-use crate::actors::{emitter_look, emitter_objects};
+use crate::actors::emitter_look;
 
 #[derive(Default)]
 pub struct EmitterValues {
@@ -25,7 +25,7 @@ impl EmitterValues {
             if vm.store.is_deleted(actor) {
                 continue;
             }
-            for emitter in emitter_objects(vm, actor) {
+            for emitter in vm.store.objects_of(actor, classes::Emitter::Emitters).flatten() {
                 let values = vm.property_block(emitter);
                 match self.values.get_mut(&emitter) {
                     Some(seen) => {

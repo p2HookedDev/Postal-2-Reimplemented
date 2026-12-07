@@ -287,6 +287,16 @@ impl<'w, 's> RenderContext<'w, 's> {
             .commands
             .push(PendingCommandBuffer::Buffer(command_buffer));
     }
+
+    /// Adds an unfinished command encoder, finished in parallel with the others before submission.
+    pub fn push_encoder(&mut self, encoder: CommandEncoder) {
+        self.state.flush_encoder();
+        self.state.0.commands.push(PendingCommandBuffer::Encoder {
+            encoder,
+            #[cfg(feature = "trace")]
+            name: "RenderContext::push_encoder".into(),
+        });
+    }
 }
 
 /// A system parameter that can be used to explicitly flush pending command buffers to the render queue.

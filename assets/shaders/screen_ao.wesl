@@ -18,16 +18,20 @@ struct AoParams {
 
 @group(0) @binding(0) var depth: texture_depth_2d;
 @group(0) @binding(1) var normals: texture_2d<f32>;
-@group(0) @binding(2) var pyramid_out: texture_storage_2d<r32float, write>;
-@group(0) @binding(3) var pyramid_in: texture_2d<f32>;
+@group(0) @binding(2) var pyramid0: texture_storage_2d<r32float, write>;
+@group(0) @binding(3) var pyramid1: texture_storage_2d<r32float, write>;
 @group(0) @binding(4) var pyramid: texture_2d<f32>;
 @group(0) @binding(5) var<uniform> view: View;
 @group(0) @binding(6) var<uniform> params: AoParams;
 @group(0) @binding(7) var occlusion_out: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(8) var occluded: texture_2d<f32>;
 @group(0) @binding(9) var screen: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(10) var pyramid2: texture_storage_2d<r32float, write>;
 
 const GROUP_SIDE: u32 = 8u;
+const PYRAMID_SIDE: u32 = 16u;
+const PYRAMID_LEVELS: u32 = 3u;
+const PYRAMID_TILE: u32 = PYRAMID_SIDE * PYRAMID_SIDE;
 const PI: f32 = 3.14159265;
 const HALF_PI: f32 = 1.57079633;
 const SKY_DISTANCE: f32 = 60000.0;
@@ -131,36 +135,64 @@ fn second_smallest(block: vec4<f32>) -> f32 {
     return min(max(min(block.x, block.y), min(block.z, block.w)), min(max(block.x, block.y), max(block.z, block.w)));
 }
 
-@compute @workgroup_size(GROUP_SIDE, GROUP_SIDE, 1)
-fn pyramid_first(@builtin(global_invocation_id) id: vec3<u32>) {
-    if any(id.xy >= textureDimensions(pyramid_out)) {
-        return;
-    }
-    let last = textureDimensions(depth) - 1u;
-    let at = id.xy * 2u;
+fn first_level(cell: vec2<u32>) -> f32 {
+    let last = params.full_size - 1u;
+    let at = cell * 2u;
     let block = vec4(
         textureLoad(depth, min(at, last), 0),
         textureLoad(depth, min(at + vec2(1u, 0u), last), 0),
         textureLoad(depth, min(at + vec2(0u, 1u), last), 0),
         textureLoad(depth, min(at + vec2(1u, 1u), last), 0),
     );
-    textureStore(pyramid_out, id.xy, vec4(second_smallest(block), 0.0, 0.0, 0.0));
+    return second_smallest(block);
 }
 
-@compute @workgroup_size(GROUP_SIDE, GROUP_SIDE, 1)
-fn pyramid_down(@builtin(global_invocation_id) id: vec3<u32>) {
-    if any(id.xy >= textureDimensions(pyramid_out)) {
-        return;
-    }
-    let last = textureDimensions(pyramid_in) - 1u;
-    let at = id.xy * 2u;
+var<workgroup> pyramid_tile: array<f32, PYRAMID_TILE>;
+
+fn tile_level1(at: vec2<u32>) -> f32 {
+    return pyramid_tile[at.y * PYRAMID_SIDE + at.x];
+}
+
+@compute @workgroup_size(PYRAMID_SIDE, PYRAMID_SIDE, 1)
+fn pyramid_levels(@builtin(workgroup_id) chunk: vec3<u32>, @builtin(local_invocation_id) inside: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let size0 = params.half_size;
+    let size1 = max(size0 >> vec2(1u), vec2(1u));
+    let size2 = max(size0 >> vec2(2u), vec2(1u));
+    let last0 = size0 - 1u;
+    let cell1 = chunk.xy * PYRAMID_SIDE + inside.xy;
+    let at = cell1 * 2u;
     let block = vec4(
-        textureLoad(pyramid_in, min(at, last), 0).r,
-        textureLoad(pyramid_in, min(at + vec2(1u, 0u), last), 0).r,
-        textureLoad(pyramid_in, min(at + vec2(0u, 1u), last), 0).r,
-        textureLoad(pyramid_in, min(at + vec2(1u, 1u), last), 0).r,
+        first_level(min(at, last0)),
+        first_level(min(at + vec2(1u, 0u), last0)),
+        first_level(min(at + vec2(0u, 1u), last0)),
+        first_level(min(at + vec2(1u, 1u), last0)),
     );
-    textureStore(pyramid_out, id.xy, vec4(second_smallest(block), 0.0, 0.0, 0.0));
+    // No cell1 < size1 test here: an odd level 0's last column and row belong to threads past level 1's edge.
+    for (var k = 0u; k < 4u; k++) {
+        let texel = at + vec2(k & 1u, k >> 1u);
+        if all(texel < size0) {
+            textureStore(pyramid0, texel, vec4(block[k], 0.0, 0.0, 0.0));
+        }
+    }
+    let level1 = second_smallest(block);
+    if all(cell1 < size1) {
+        textureStore(pyramid1, cell1, vec4(level1, 0.0, 0.0, 0.0));
+    }
+    pyramid_tile[lane] = level1;
+    workgroupBarrier();
+    let cell2 = chunk.xy * (PYRAMID_SIDE / 2u) + inside.xy;
+    if all(inside.xy < vec2(PYRAMID_SIDE / 2u)) && all(cell2 < size2) {
+        let last1 = size1 - 1u;
+        let origin = chunk.xy * PYRAMID_SIDE;
+        let at2 = cell2 * 2u;
+        let quad = vec4(
+            tile_level1(min(at2, last1) - origin),
+            tile_level1(min(at2 + vec2(1u, 0u), last1) - origin),
+            tile_level1(min(at2 + vec2(0u, 1u), last1) - origin),
+            tile_level1(min(at2 + vec2(1u, 1u), last1) - origin),
+        );
+        textureStore(pyramid2, cell2, vec4(second_smallest(quad), 0.0, 0.0, 0.0));
+    }
 }
 
 fn view_position(at: vec2<f32>, z: f32) -> vec3<f32> {
@@ -239,8 +271,8 @@ fn step_reach(m: March, j: u32) -> f32 {
     return m.first + f * f * (m.on_screen - m.first);
 }
 
-fn taps_at(p: Pixel, dir: vec2<f32>, reach: f32, levels: u32) -> Taps {
-    let mip = min(u32(max(floor(log2(reach / MIP_PIXELS)), 0.0)), levels);
+fn taps_at(p: Pixel, dir: vec2<f32>, reach: f32) -> Taps {
+    let mip = min(u32(max(floor(log2(reach / MIP_PIXELS)), 0.0)), PYRAMID_LEVELS);
     return Taps(tap_offset(p.here, p.centre + dir * reach, mip), tap_offset(p.here, p.centre - dir * reach, mip));
 }
 
@@ -250,11 +282,10 @@ fn walked(m: March, h: vec2<f32>, t: Taps, s: Slice) -> vec2<f32> {
 
 fn walk(m: March, start: vec2<f32>, dir: vec2<f32>, s: Slice, skipped: f32) -> vec2<f32> {
     var h = start;
-    let levels = textureNumLevels(pyramid);
     for (var j = 0u; j < m.steps; j++) {
         let reach = step_reach(m, j);
         if reach > skipped {
-            h = walked(m, h, taps_at(m.at, dir, reach, levels), s);
+            h = walked(m, h, taps_at(m.at, dir, reach), s);
         }
     }
     return h;
@@ -304,14 +335,13 @@ fn visibility(m: March, slices: u32, up: vec3<f32>) -> f32 {
 fn shared_visibility(ao: March, sky: March, up: vec3<f32>) -> vec2<f32> {
     var near = vec2(0.0);
     var far = vec2(0.0);
-    let levels = textureNumLevels(pyramid);
     for (var k = 0u; k < SKY_SLICES; k++) {
         let dir = slice_dir(ao.at, k, SKY_SLICES);
         let s = slice_of(dir, ao.at.normal, ao.at.eye);
         var ao_h = vec2(-s.sin_g, s.sin_g);
         var sky_h = ao_h;
         for (var j = 0u; j < ao.steps; j++) {
-            let t = taps_at(ao.at, dir, step_reach(ao, j), levels);
+            let t = taps_at(ao.at, dir, step_reach(ao, j));
             ao_h = walked(ao, ao_h, t, s);
             sky_h = walked(sky, sky_h, t, s);
         }

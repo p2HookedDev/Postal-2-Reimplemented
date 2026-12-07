@@ -40,8 +40,8 @@ const SPAN: &str = "screen_ao";
 const PYRAMID_FORMAT: TextureFormat = TextureFormat::R32Float;
 const OCCLUSION_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const GROUP_SIDE: u32 = 8;
+const PYRAMID_SIDE: u32 = 16;
 const PYRAMID_MIPS: u32 = 3;
-const DOWN_MIPS: usize = PYRAMID_MIPS as usize - 1;
 const RADIUS: f32 = 64.0;
 const SKY_RADIUS: f32 = 220.0;
 const CONTACT_FADE_FROM: f32 = 0.03;
@@ -122,8 +122,7 @@ pub(crate) struct ScreenAoView {
 
 #[derive(Clone, Copy)]
 enum Step {
-    PyramidFirst,
-    PyramidDown,
+    Pyramid,
     Occlusion,
     Pack,
 }
@@ -131,8 +130,7 @@ enum Step {
 impl Step {
     fn entry(self) -> &'static str {
         match self {
-            Self::PyramidFirst => "pyramid_first",
-            Self::PyramidDown => "pyramid_down",
+            Self::Pyramid => "pyramid_levels",
             Self::Occlusion => "occlusion",
             Self::Pack => "pack",
         }
@@ -143,12 +141,10 @@ impl Step {
         let params = || binding_types::uniform_buffer::<AoParams>(true);
         let stages = ShaderStages::COMPUTE;
         match self {
-            Self::PyramidFirst => {
-                BindGroupLayoutDescriptor::new(self.entry(), &BindGroupLayoutEntries::with_indices(stages, ((0, depth()), (2, written(PYRAMID_FORMAT)), (6, params()))))
-            }
-            Self::PyramidDown => {
-                BindGroupLayoutDescriptor::new(self.entry(), &BindGroupLayoutEntries::with_indices(stages, ((2, written(PYRAMID_FORMAT)), (3, binding_types::texture_2d(UNFILTERED)), (6, params()))))
-            }
+            Self::Pyramid => BindGroupLayoutDescriptor::new(
+                self.entry(),
+                &BindGroupLayoutEntries::with_indices(stages, ((0, depth()), (2, written(PYRAMID_FORMAT)), (3, written(PYRAMID_FORMAT)), (6, params()), (10, written(PYRAMID_FORMAT)))),
+            ),
             Self::Occlusion => BindGroupLayoutDescriptor::new(
                 self.entry(),
                 &BindGroupLayoutEntries::with_indices(
@@ -205,15 +201,14 @@ impl StepPipeline {
 
 #[derive(Resource)]
 pub(super) struct AoPipeline {
-    first: StepPipeline,
-    down: StepPipeline,
+    pyramid: StepPipeline,
     occlusion: StepPipeline,
     pack: StepPipeline,
 }
 
 fn init_ao_pipeline(mut commands: Commands, cache: Res<PipelineCache>) {
     let queued = |step: Step| StepPipeline::queue(&cache, AO_SHADER, step.entry(), step.layout());
-    commands.insert_resource(AoPipeline { first: queued(Step::PyramidFirst), down: queued(Step::PyramidDown), occlusion: queued(Step::Occlusion), pack: queued(Step::Pack) });
+    commands.insert_resource(AoPipeline { pyramid: queued(Step::Pyramid), occlusion: queued(Step::Occlusion), pack: queued(Step::Pack) });
 }
 
 fn prepare_screen_ao(
@@ -272,8 +267,7 @@ fn prepare_screen_ao(
 }
 
 pub(super) struct AoGroups {
-    first: BindGroup,
-    down: [BindGroup; DOWN_MIPS],
+    pyramid: BindGroup,
     occlusion: BindGroup,
     pack: BindGroup,
 }
@@ -291,7 +285,7 @@ pub(super) fn shade_ao(
 ) {
     let entity = view.entity();
     let (prepass, view_offset, prepared) = view.into_inner();
-    let (Some(first), Some(down), Some(occlusion), Some(pack)) = (pipeline.first.ready(&cache), pipeline.down.ready(&cache), pipeline.occlusion.ready(&cache), pipeline.pack.ready(&cache)) else {
+    let (Some(pyramid), Some(occlusion), Some(pack)) = (pipeline.pyramid.ready(&cache), pipeline.occlusion.ready(&cache), pipeline.pack.ready(&cache)) else {
         return;
     };
     let (Some(depth), Some(depth_texture), Some(normals), Some(view_uniform), Some(view_buffer), Some(params_uniform), Some(params_buffer), Some(screen)) = (
@@ -320,10 +314,11 @@ pub(super) fn shade_ao(
     let groups = view_groups.get_or_make(entity, key, || {
         let mips: [TextureView; PYRAMID_MIPS as usize] = std::array::from_fn(|mip| mip_view(&prepared.pyramid.texture, PYRAMID_LABEL, 0, mip as u32));
         AoGroups {
-            first: device.create_bind_group(LABEL, &pipeline.first.bind_layout(&cache), &BindGroupEntries::with_indices(((0, depth), (2, &mips[0]), (6, params_uniform.clone())))),
-            down: std::array::from_fn(|mip| {
-                device.create_bind_group(LABEL, &pipeline.down.bind_layout(&cache), &BindGroupEntries::with_indices(((2, &mips[mip + 1]), (3, &mips[mip]), (6, params_uniform.clone()))))
-            }),
+            pyramid: device.create_bind_group(
+                LABEL,
+                &pipeline.pyramid.bind_layout(&cache),
+                &BindGroupEntries::with_indices(((0, depth), (2, &mips[0]), (3, &mips[1]), (6, params_uniform.clone()), (10, &mips[2]))),
+            ),
             occlusion: device.create_bind_group(
                 LABEL,
                 &pipeline.occlusion.bind_layout(&cache),
@@ -349,18 +344,15 @@ pub(super) fn shade_ao(
     let span = diagnostics.time_span(encoder, SPAN);
     {
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some(LABEL), timestamp_writes: None });
-        let mut run = |compute: &ComputePipeline, group: &BindGroup, offsets: &[u32], pixels: UVec2| {
+        let mut run = |compute: &ComputePipeline, group: &BindGroup, offsets: &[u32], pixels: UVec2, side: u32| {
             pass.set_pipeline(compute);
             pass.set_bind_group(0, group, offsets);
-            pass.dispatch_workgroups(pixels.x.div_ceil(GROUP_SIDE), pixels.y.div_ceil(GROUP_SIDE), 1);
+            pass.dispatch_workgroups(pixels.x.div_ceil(side), pixels.y.div_ceil(side), 1);
         };
         let (half, params_at) = (prepared.half, [prepared.params]);
-        run(first, &groups.first, &params_at, half);
-        for (mip, group) in (1..PYRAMID_MIPS).zip(&groups.down) {
-            run(down, group, &params_at, UVec2::new((half.x >> mip).max(1), (half.y >> mip).max(1)));
-        }
-        run(occlusion, &groups.occlusion, &[view_offset.offset, prepared.params], half);
-        run(pack, &groups.pack, &params_at, UVec2::new(half.x, half.y.div_ceil(AO_PIXELS)));
+        run(pyramid, &groups.pyramid, &params_at, half, PYRAMID_SIDE * 2);
+        run(occlusion, &groups.occlusion, &[view_offset.offset, prepared.params], half, GROUP_SIDE);
+        run(pack, &groups.pack, &params_at, UVec2::new(half.x, half.y.div_ceil(AO_PIXELS)), GROUP_SIDE);
     }
     span.end(encoder);
 }
@@ -368,6 +360,14 @@ pub(super) fn shade_ao(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu::shaders::shader_const;
+
+    #[test]
+    fn the_pyramid_pass_dispatches_the_tile_and_binds_the_levels_the_shader_declares() {
+        let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/screen_ao.wesl"));
+        assert_eq!(shader_const(source, "PYRAMID_SIDE"), f64::from(PYRAMID_SIDE));
+        assert_eq!(shader_const(source, "PYRAMID_LEVELS"), f64::from(PYRAMID_MIPS));
+    }
 
     #[test]
     fn the_ao_level_sets_slices_steps_and_sky_and_contact_rides_only_with_ao() {

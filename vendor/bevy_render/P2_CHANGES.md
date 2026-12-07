@@ -24,5 +24,12 @@ them only after a change (2026-11-29; the bin unpacking and uniform allocation s
 | `src/render_phase/mod.rs` 282, 345, 668, 707 | `dirty = true` in `insert`, `remove`, `allocate_bin_metadata`, `remove_bin_if_empty` | the only writers of the three buffers |
 | `src/batching/gpu_preprocessing.rs` 2960-2974 | the three `write_buffer` calls inside `if dirty`, then `dirty = false`; the fan buffer is still sized every frame | skips 36-45 uploads a frame on calm frames |
 
+A system that recorded into an encoder of its own had to swap it into `RenderContext::command_encoder()`, which first
+makes a fresh encoder only to drop it. This copy can queue an unfinished encoder directly (2026-12-05):
+
+| File, lines | Change | Why |
+|---|---|---|
+| `src/renderer/render_context.rs` 291-299 | `pub fn push_encoder` on `RenderContext`: flushes the current encoder, then queues the given one as `PendingCommandBuffer::Encoder` | same queue place as the swap, no throwaway encoder; still finished in parallel |
+
 To update Bevy: copy the new release over this folder, reapply the rows above, renumber them.
 

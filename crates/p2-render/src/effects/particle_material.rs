@@ -1,25 +1,31 @@
+use std::any::TypeId;
+use std::sync::{Mutex, PoisonError};
+
 use p2_assets::Blending;
 use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::{Asset, AssetApp, AssetEventSystems, AssetId, Assets, Handle, RenderAssetUsages, uuid_handle};
 use bevy::ecs::change_detection::DetectChanges;
-use bevy::ecs::prelude::{Res, ResMut, Resource};
+use bevy::ecs::prelude::{Local, Res, ResMut, Resource};
 use bevy::ecs::schedule::IntoScheduleConfigs;
+use bevy::ecs::world::World;
 use bevy::image::Image;
 use bevy::material::AlphaMode;
+use bevy::material::key::{ErasedMaterialKey, ErasedMaterialPipelineKey, ErasedMeshPipelineKey};
 use bevy::math::Vec4;
 use bevy::mesh::{Mesh, MeshVertexBufferLayoutRef};
-use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin};
+use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin, MeshPipelineKey, PreparedMaterial, base_specialize};
 use bevy::reflect::TypePath;
-use bevy::render::RenderApp;
+use bevy::render::erased_render_asset::ErasedRenderAssets;
+use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::render::render_resource::{
-    AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, CompareFunction, DepthBiasState, RenderPipelineDescriptor,
-    ShaderType, SpecializedMeshPipelineError,
+    AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, CachedPipelineState, CompareFunction, DepthBiasState, PipelineCache,
+    RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
 };
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderRef};
 use p2_particles::{DirectionUsage, DrawStyle, EmitterProperties};
 use p2_vm::ERenderStyle;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use p2_host::settings::{ModernLevel, Settings};
 use crate::effects::particle_draw::ParticleDrawSystems;
@@ -57,13 +63,14 @@ impl Plugin for ParticlePlugin {
             bevy::log::error!("particle sprite buffer: {error}");
         }
         app.add_plugins(MaterialPlugin::<ParticleMaterial>::default());
+        app.sub_app_mut(RenderApp).add_systems(Render, warm_light_siblings.in_set(RenderSystems::Queue));
         app.init_resource::<Settings>().add_systems(PostUpdate, (follow_modern_levels, follow_sun_levels, follow_projector_textures).before(AssetEventSystems));
     }
 }
 
 fn follow_projector_textures(
     projectors: Option<Res<crate::effects::particle_draw::sprites::ParticleProjectors>>,
-    mut known: bevy::ecs::system::Local<Option<Handle<Image>>>,
+    mut known: Local<Option<Handle<Image>>>,
     mut added: AddedMaterials<ParticleMaterial>,
     mut materials: ResMut<Assets<ParticleMaterial>>,
 ) {
@@ -313,12 +320,70 @@ pub struct ParticleKey {
     depth: ParticleDepth,
     sky: bool,
     shape: ParticleShape,
+    light: SpriteLight,
 }
 
 impl From<&ParticleMaterial> for ParticleKey {
     fn from(material: &ParticleMaterial) -> Self {
-        Self { style: material.style, depth: material.depth, sky: material.sky, shape: material.shape }
+        Self { style: material.style, depth: material.depth, sky: material.sky, shape: material.shape, light: material.light }
     }
+}
+
+const PUFF_LIGHT_DEF: &str = "PARTICLE_PUFF_LIGHT";
+const LYING_LIGHT_DEF: &str = "PARTICLE_LYING_LIGHT";
+
+fn light_def(light: SpriteLight) -> Option<&'static str> {
+    match light {
+        SpriteLight::SelfLit => None,
+        SpriteLight::Puff => Some(PUFF_LIGHT_DEF),
+        SpriteLight::Lying => Some(LYING_LIGHT_DEF),
+    }
+}
+
+fn light_siblings(key: ParticleKey) -> &'static [SpriteLight] {
+    match (key.shape, key.style, key.light) {
+        (ParticleShape::MeshSection { .. }, ..)
+        | (_, DrawStyle::Translucent | DrawStyle::Modulated | DrawStyle::Darken, _)
+        | (_, DrawStyle::Regular | DrawStyle::AlphaBlend | DrawStyle::AlphaModulate, SpriteLight::SelfLit) => &[],
+        (_, DrawStyle::Brighten, SpriteLight::SelfLit) => &[SpriteLight::Puff, SpriteLight::Lying],
+        (_, DrawStyle::Brighten, SpriteLight::Puff) => &[SpriteLight::SelfLit, SpriteLight::Lying],
+        (_, DrawStyle::Brighten, SpriteLight::Lying) => &[SpriteLight::SelfLit, SpriteLight::Puff],
+        (.., SpriteLight::Puff) => &[SpriteLight::Lying],
+        (.., SpriteLight::Lying) => &[SpriteLight::Puff],
+    }
+}
+
+type SpecializedParticle = (MeshPipelineKey, MeshVertexBufferLayoutRef, ParticleKey);
+
+/// Bevy specializes a key only the first time it sees it, so each new particle pipeline lands here once.
+static SPECIALIZED: Mutex<Vec<SpecializedParticle>> = Mutex::new(Vec::new());
+
+/// Compiles the other light kinds of a new particle pipeline after it, so no later sprite waits on its pipeline.
+fn warm_light_siblings(world: &mut World, mut seen: Local<FxHashSet<SpecializedParticle>>, mut waiting: Local<Vec<SpecializedParticle>>) {
+    let fresh = std::mem::take(&mut *SPECIALIZED.lock().unwrap_or_else(PoisonError::into_inner));
+    waiting.extend(fresh.into_iter().filter(|(mesh_key, layout, key)| !light_siblings(*key).is_empty() && seen.insert((*mesh_key, layout.clone(), ParticleKey { light: SpriteLight::SelfLit, ..*key }))));
+    if waiting.is_empty() {
+        return;
+    }
+    let type_id = TypeId::of::<ParticleMaterial>();
+    let Some(properties) = world.resource::<ErasedRenderAssets<PreparedMaterial>>().iter().find_map(|(id, material)| (id.type_id() == type_id).then(|| material.properties.clone())) else {
+        return;
+    };
+    let erased = |mesh_key: MeshPipelineKey, key: ParticleKey| ErasedMaterialPipelineKey { type_id, mesh_key: ErasedMeshPipelineKey::new(mesh_key), material_key: ErasedMaterialKey::new(key) };
+    waiting.retain(|(mesh_key, layout, key)| {
+        let Ok(base) = base_specialize(world, erased(*mesh_key, *key), layout, &properties) else { return false };
+        match world.resource::<PipelineCache>().get_render_pipeline_state(base) {
+            CachedPipelineState::Queued | CachedPipelineState::Creating(_) => true,
+            CachedPipelineState::Err(_) => false,
+            CachedPipelineState::Ok(_) => {
+                for &light in light_siblings(*key) {
+                    // Only Bevy's pipeline cache keeps the id; the base pipeline already passed the one check that can fail.
+                    let _ = base_specialize(world, erased(*mesh_key, ParticleKey { light, ..*key }), layout, &properties);
+                }
+                false
+            }
+        }
+    });
 }
 
 impl Material for ParticleMaterial {
@@ -348,7 +413,13 @@ impl Material for ParticleMaterial {
         layout: &MeshVertexBufferLayoutRef,
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        SPECIALIZED.lock().unwrap_or_else(PoisonError::into_inner).push((key.mesh_key, layout.clone(), key.bind_group_data));
         stage_defs(descriptor, PARTICLE_LEVELS.into());
+        if let Some(def) = light_def(key.bind_group_data.light)
+            && let Some(fragment) = descriptor.fragment.as_mut()
+        {
+            fragment.shader_defs.push(def.into());
+        }
         match key.bind_group_data.shape {
             ParticleShape::Sprites => {
                 descriptor.primitive.cull_mode = None;
@@ -400,10 +471,12 @@ pub(crate) fn particle_blend(style: DrawStyle) -> BlendState {
 #[cfg(test)]
 mod tests {
     use super::{
-        Blending, DirectionUsage, DrawStyle, Handle, LIT_LYING, ParticleDepth, ParticleMaterial, ERenderStyle, SOFT_UNITS_PER_LEVEL, SpriteBlend,
-        modern_params, sprite_blend, takes_light,
+        Blending, DirectionUsage, DrawStyle, Handle, LIT_LYING, LYING_LIGHT_DEF, PUFF_LIGHT_DEF, ParticleDepth, ParticleKey, ParticleMaterial, ERenderStyle,
+        SOFT_UNITS_PER_LEVEL, SpriteBlend, SpriteLight, light_def, light_siblings, modern_params, sprite_blend, sprite_light, takes_light,
     };
     use p2_particles::EmitterProperties;
+
+    const SHADER_SOURCE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/particle.wesl"));
 
     #[test]
     fn an_emitter_draws_with_its_own_depth_test_and_depth_write() {
@@ -414,7 +487,53 @@ mod tests {
 
     #[test]
     fn the_shader_tells_a_lying_sprite_by_the_same_number() {
-        assert_eq!(crate::gpu::shaders::shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/particle.wesl")), "LIT_LYING"), f64::from(LIT_LYING));
+        assert_eq!(crate::gpu::shaders::shader_const(SHADER_SOURCE, "LIT_LYING"), f64::from(LIT_LYING));
+    }
+
+    #[test]
+    fn the_pipeline_key_carries_the_light() {
+        for (usage, light) in [(DirectionUsage::None, SpriteLight::Puff), (DirectionUsage::Normal, SpriteLight::Lying)] {
+            assert_eq!(ParticleKey::from(&material(usage, DrawStyle::AlphaBlend)).light, light, "{usage:?}");
+        }
+        assert_eq!(ParticleKey::from(&ParticleMaterial::sprite(Handle::default(), SpriteBlend::Alpha)).light, SpriteLight::SelfLit);
+    }
+
+    #[test]
+    fn each_lit_kind_turns_on_its_own_shader_block() {
+        assert_eq!([SpriteLight::SelfLit, SpriteLight::Puff, SpriteLight::Lying].map(light_def), [None, Some(PUFF_LIGHT_DEF), Some(LYING_LIGHT_DEF)]);
+        for def in [PUFF_LIGHT_DEF, LYING_LIGHT_DEF] {
+            assert!(SHADER_SOURCE.contains(&format!("@if({def})")), "{def}");
+        }
+    }
+
+    #[test]
+    fn emitters_warm_exactly_the_other_lights_their_style_can_take() {
+        let styles = [DrawStyle::Regular, DrawStyle::AlphaBlend, DrawStyle::Modulated, DrawStyle::Translucent, DrawStyle::AlphaModulate, DrawStyle::Darken, DrawStyle::Brighten];
+        let usages = [DirectionUsage::None, DirectionUsage::Up, DirectionUsage::Right, DirectionUsage::Forward, DirectionUsage::Normal, DirectionUsage::UpAndNormal, DirectionUsage::RightAndNormal];
+        let mut keys: Vec<ParticleKey> = Vec::new();
+        for style in styles {
+            for usage in usages {
+                for texture in ["nathans.Skins.smoke5", "nathans.Skins.expl1color"] {
+                    let mut emitter = material(usage, style);
+                    emitter.light = sprite_light(style, texture, usage);
+                    keys.push(ParticleKey::from(&emitter));
+                }
+            }
+        }
+        for key in &keys {
+            let reachable = |light: SpriteLight| keys.iter().any(|other| other.style == key.style && other.shape == key.shape && other.light == light);
+            for other in keys.iter().filter(|other| other.style == key.style && other.shape == key.shape && other.light != key.light) {
+                assert!(light_siblings(*key).contains(&other.light), "{:?}: {:?} -> {:?}", key.style, key.light, other.light);
+            }
+            assert!(light_siblings(*key).iter().all(|&light| reachable(light)), "{:?}: {:?} warms a light no emitter takes", key.style, key.light);
+        }
+    }
+
+    #[test]
+    fn actor_sprites_warm_no_siblings() {
+        for blend in [SpriteBlend::Opaque, SpriteBlend::Masked, SpriteBlend::Alpha, SpriteBlend::Translucent, SpriteBlend::Modulated] {
+            assert!(light_siblings(ParticleKey::from(&ParticleMaterial::sprite(Handle::default(), blend))).is_empty());
+        }
     }
 
     fn material(use_direction_as: DirectionUsage, draw_style: DrawStyle) -> ParticleMaterial {

@@ -1,4 +1,5 @@
 use super::*;
+use bevy::ecs::change_detection::DetectChanges;
 
 #[derive(Clone, Copy)]
 pub(super) enum Planes {
@@ -32,6 +33,12 @@ enum ZoneTest {
     ViewVolumes,
 }
 
+#[derive(Default)]
+pub(super) struct Uploaded {
+    zones: Option<(BufferId, BufferId)>,
+    views: Option<(BufferId, Vec<u8>)>,
+}
+
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 pub(super) fn prepare_world_views(
     mut commands: Commands,
@@ -42,17 +49,23 @@ pub(super) fn prepare_world_views(
     zone_volumes: Option<Res<WorldZoneVolumes>>,
     casts: Option<Res<WorldCasts>>,
     frame: Option<Res<SunLevelFrame>>,
+    mut uploaded: Local<Uploaded>,
 ) {
     let pass = &mut *pass;
     let Some(built) = pass.built.as_mut() else { return };
     let seen_zones = seen_zones.map_or(WorldSeenZones::default().0, |seen| seen.0);
+    let zones_changed = zone_volumes.as_ref().is_some_and(DetectChanges::is_changed);
     let main_test = match zone_volumes.as_deref().filter(|volumes| !volumes.sets.is_empty()) {
         Some(volumes) => {
-            let mut set_bytes = Vec::with_capacity(volumes.sets.len() * 16);
-            volumes.sets.iter().for_each(|set| push_u32s(&mut set_bytes, set));
-            queue.write_buffer(&built.zone_sets, 0, &set_bytes);
-            let plane_bytes: Vec<u8> = volumes.planes.iter().flat_map(|plane| plane.to_array()).flat_map(f32::to_le_bytes).collect();
-            queue.write_buffer(&built.zone_planes, 0, &plane_bytes);
+            let zones = (built.zone_sets.id(), built.zone_planes.id());
+            if zones_changed || uploaded.zones != Some(zones) {
+                let mut set_bytes = Vec::with_capacity(volumes.sets.len() * 16);
+                volumes.sets.iter().for_each(|set| push_u32s(&mut set_bytes, set));
+                queue.write_buffer(&built.zone_sets, 0, &set_bytes);
+                let plane_bytes: Vec<u8> = volumes.planes.iter().flat_map(|plane| plane.to_array()).flat_map(f32::to_le_bytes).collect();
+                queue.write_buffer(&built.zone_planes, 0, &plane_bytes);
+                uploaded.zones = Some(zones);
+            }
             ZoneTest::ViewVolumes
         }
         None => ZoneTest::Reached,
@@ -90,8 +103,10 @@ pub(super) fn prepare_world_views(
         add(Some((entity, had)), view_planes(clip_from_world(view), Planes::Frustum), Chunks::All, seen_zones, ZoneTest::Reached);
     }
     built.live_views = slot;
-    if !bytes.is_empty() {
+    let views = built.views.id();
+    if !bytes.is_empty() && uploaded.views.as_ref().is_none_or(|(held, held_bytes)| *held != views || *held_bytes != bytes) {
         queue.write_buffer(&built.views, 0, &bytes);
+        uploaded.views = Some((views, bytes));
     }
     pass.level.slot = level;
 }

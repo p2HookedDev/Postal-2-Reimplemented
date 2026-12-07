@@ -2,7 +2,7 @@ use bevy::app::{App, Plugin, PostUpdate};
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{Camera, Camera3d};
 use bevy::core_pipeline::core_3d::{Transparent3d, TransparentSortingInfo3d};
-use bevy::ecs::change_detection::DetectChangesMut;
+use bevy::ecs::change_detection::{DetectChanges, DetectChangesMut};
 use bevy::ecs::prelude::{Changed, Component, Entity, Local, Query, RemovedComponents, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::math::{Quat, Vec3, Vec4};
@@ -58,6 +58,14 @@ struct TranslucentOrder {
     sky_place: Option<(Vec3, Quat)>,
 }
 
+#[derive(PartialEq)]
+struct RankInputs {
+    model: Option<usize>,
+    origin: Vec3,
+    sky_place: Option<(Vec3, Quat)>,
+    eyes: Vec<(Entity, Vec3)>,
+}
+
 pub struct TranslucentOrderPlugin;
 
 impl Plugin for TranslucentOrderPlugin {
@@ -88,6 +96,7 @@ fn rank_sorted_nodes(
     mut removed_layers: RemovedComponents<RenderLayers>,
     mut order: ResMut<TranslucentOrder>,
     mut cached: Local<Option<(usize, WantedNodes)>>,
+    mut ranked: Local<Option<RankInputs>>,
 ) {
     let nodes = (removed_sections.read().count() > 0 || !changed_sections.is_empty())
         .then(|| sections.iter().map(|(entity, node)| (entity, *node)).collect::<FxHashMap<Entity, SortedBspNode>>());
@@ -97,39 +106,56 @@ fn rank_sorted_nodes(
         *cached = None;
     }
     let kept = nodes.as_ref().unwrap_or(&order.nodes);
-    let (ranks, sky_ranks): (FxHashMap<Entity, FxHashMap<usize, usize>>, Option<FxHashMap<usize, usize>>) = match level.model().filter(|_| !kept.is_empty()) {
-        Some(model) => {
-            let key = model.nodes.as_ptr() as usize;
-            if cached.as_ref().is_none_or(|(at, _)| *at != key) {
-                *cached = Some((key, WantedNodes::new(model, kept.values().map(|section| section.node).collect())));
+    let inputs = RankInputs {
+        model: level.model().filter(|_| !kept.is_empty()).map(|model| model.nodes.as_ptr() as usize),
+        origin: shown.origin,
+        sky_place: shown.sky_place,
+        eyes: cameras
+            .iter()
+            .filter(|(_, camera, _, layers)| camera.is_active && layers.is_none_or(|layers| *layers != RenderLayers::none()))
+            .map(|(entity, _, transform, _)| (entity, transform.translation()))
+            .collect(),
+    };
+    let walked_ranks = if nodes.is_none() && !level.is_changed() && ranked.as_ref() == Some(&inputs) {
+        None
+    } else {
+        Some(match level.model().filter(|_| !kept.is_empty()) {
+            Some(model) => {
+                let key = model.nodes.as_ptr() as usize;
+                if cached.as_ref().is_none_or(|(at, _)| *at != key) {
+                    *cached = Some((key, WantedNodes::new(model, kept.values().map(|section| section.node).collect())));
+                }
+                let Some((_, wanted)) = cached.as_ref() else { return };
+                let rank = |eye: Vec3| -> FxHashMap<usize, usize> {
+                    let eye = to_bevy((eye - shown.origin).to_array());
+                    back_to_front(model, eye, wanted).into_iter().enumerate().map(|(rank, node)| (node, rank)).collect()
+                };
+                let mut walked: Vec<(Vec3, FxHashMap<usize, usize>)> = Vec::new();
+                let views = inputs
+                    .eyes
+                    .iter()
+                    .map(|&(entity, eye)| {
+                        let at = walked.iter().position(|(seen, _)| *seen == eye).unwrap_or_else(|| {
+                            walked.push((eye, rank(eye)));
+                            walked.len() - 1
+                        });
+                        (entity, walked[at].1.clone())
+                    })
+                    .collect::<FxHashMap<Entity, FxHashMap<usize, usize>>>();
+                (views, shown.sky_place.map(|(eye, _)| rank(eye)))
             }
-            let Some((_, wanted)) = cached.as_ref() else { return };
-            let rank = |eye: Vec3| -> FxHashMap<usize, usize> {
-                let eye = to_bevy((eye - shown.origin).to_array());
-                back_to_front(model, eye, wanted).into_iter().enumerate().map(|(rank, node)| (node, rank)).collect()
-            };
-            let mut walked: Vec<(Vec3, FxHashMap<usize, usize>)> = Vec::new();
-            let views = cameras
-                .iter()
-                .filter(|(_, camera, _, layers)| camera.is_active && layers.is_none_or(|layers| *layers != RenderLayers::none()))
-                .map(|(entity, _, transform, _)| {
-                    let eye = transform.translation();
-                    let at = walked.iter().position(|(seen, _)| *seen == eye).unwrap_or_else(|| {
-                        walked.push((eye, rank(eye)));
-                        walked.len() - 1
-                    });
-                    (entity, walked[at].1.clone())
-                })
-                .collect();
-            (views, shown.sky_place.map(|(eye, _)| rank(eye)))
-        }
-        None => (FxHashMap::default(), None),
+            None => (FxHashMap::default(), None),
+        })
     };
     let held = order.bypass_change_detection();
-    let mut changed = held.ranks != ranks;
-    held.ranks = ranks;
-    changed |= held.sky_ranks != sky_ranks || held.sky_place != shown.sky_place;
-    held.sky_ranks = sky_ranks;
+    let mut changed = false;
+    if let Some((ranks, sky_ranks)) = walked_ranks {
+        changed = held.ranks != ranks || held.sky_ranks != sky_ranks;
+        held.ranks = ranks;
+        held.sky_ranks = sky_ranks;
+        *ranked = Some(inputs);
+    }
+    changed |= held.sky_place != shown.sky_place;
     held.sky_place = shown.sky_place;
     let sky_layer = RenderLayers::layer(SKY_LAYER);
     for entity in removed_layers.read() {
@@ -227,6 +253,23 @@ type ItemKey = (Entity, MainEntity);
 struct Partition {
     sky: Vec<(ItemKey, TransparentSortingInfo3d)>,
     level: Vec<(ItemKey, TransparentSortingInfo3d)>,
+    lists: ListScratch,
+}
+
+enum Listed {
+    Node(ItemKey),
+    Actor(usize),
+}
+
+#[derive(Default)]
+struct ListScratch {
+    terrain: Vec<(u32, ItemKey)>,
+    nodes: Vec<(usize, ItemKey, SortedBspNode)>,
+    after: Vec<ItemKey>,
+    actors: Vec<(f32, Vec3, Vec<(u32, ItemKey)>)>,
+    list: Vec<Entry>,
+    keys: Vec<Listed>,
+    out: Vec<ItemKey>,
 }
 
 /// Bevy keeps a sorted item's centre from when it was queued, so a moving draw (the sky) needs it read anew.
@@ -272,13 +315,16 @@ fn order_phase(
         };
         side.push((key, sorting));
     }
-    let sky = match order.sky_place {
-        Some((sky_eye, turn)) => engine_list(order, partition.sky.drain(..), order.sky_ranks.as_ref(), sky_eye, |center| sky_eye + turn * (center - eye)),
-        None => engine_list(order, partition.sky.drain(..), ranks, eye, |center| center),
-    };
-    let listed = sky.into_iter().chain(engine_list(order, partition.level.drain(..), ranks, eye, |center| center));
-    for (place, key) in listed.enumerate() {
-        if let Some(item) = phase.items.get_mut(&key) {
+    partition.lists.out.clear();
+    match order.sky_place {
+        Some((sky_eye, turn)) => {
+            engine_list(order, partition.sky.drain(..), order.sky_ranks.as_ref(), sky_eye, |center| sky_eye + turn * (center - eye), &mut partition.lists);
+        }
+        None => engine_list(order, partition.sky.drain(..), ranks, eye, |center| center, &mut partition.lists),
+    }
+    engine_list(order, partition.level.drain(..), ranks, eye, |center| center, &mut partition.lists);
+    for (place, key) in partition.lists.out.iter().enumerate() {
+        if let Some(item) = phase.items.get_mut(key) {
             item.distance = place as f32;
         }
     }
@@ -291,8 +337,9 @@ fn engine_list(
     ranks: Option<&FxHashMap<usize, usize>>,
     eye: Vec3,
     true_center: impl Fn(Vec3) -> Vec3,
-) -> Vec<ItemKey> {
-    let (mut terrain, mut nodes, mut after) = (Vec::new(), Vec::new(), Vec::new());
+    scratch: &mut ListScratch,
+) {
+    let ListScratch { terrain, nodes, after, actors: sorted_actors, list, keys, out } = scratch;
     let mut actors: FxHashMap<Entity, (Vec3, Vec<(u32, ItemKey)>)> = FxHashMap::default();
     for (key, sorting) in items {
         let section = known.nodes.get(&key.1.id()).filter(|section| ranks.is_some_and(|ranks| ranks.contains_key(&section.node)));
@@ -311,16 +358,26 @@ fn engine_list(
     }
     terrain.sort_by_key(|(layer, _)| *layer);
     nodes.sort_by_key(|(rank, ..)| *rank);
-    let mut actors: Vec<_> = actors.into_values().map(|(center, parts)| (center.distance(eye), center, parts)).collect();
-    actors.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let (mut list, mut keys): (Vec<Entry>, Vec<Vec<_>>) = nodes.into_iter().map(|(_, key, node)| (Entry::Node(node), vec![key])).unzip();
-    for (distance, center, mut parts) in actors {
+    sorted_actors.extend(actors.into_values().map(|(center, parts)| (center.distance(eye), center, parts)));
+    sorted_actors.sort_by(|a, b| b.0.total_cmp(&a.0));
+    list.extend(nodes.iter().map(|&(_, _, node)| Entry::Node(node)));
+    keys.extend(nodes.drain(..).map(|(_, key, _)| Listed::Node(key)));
+    for (index, (distance, center, parts)) in sorted_actors.iter_mut().enumerate() {
         parts.sort_by_key(|(order, _)| *order);
-        let at = insert_at(&list, eye, center, distance);
-        list.insert(at, Entry::Actor { distance });
-        keys.insert(at, parts.into_iter().map(|(_, key)| key).collect());
+        let at = insert_at(list, eye, *center, *distance);
+        list.insert(at, Entry::Actor { distance: *distance });
+        keys.insert(at, Listed::Actor(index));
     }
-    terrain.into_iter().map(|(_, key)| key).chain(keys.into_iter().flatten()).chain(after).collect()
+    list.clear();
+    out.extend(terrain.drain(..).map(|(_, key)| key));
+    for listed in keys.drain(..) {
+        match listed {
+            Listed::Node(key) => out.push(key),
+            Listed::Actor(index) => out.extend(sorted_actors[index].2.iter().map(|&(_, key)| key)),
+        }
+    }
+    out.append(after);
+    sorted_actors.clear();
 }
 
 #[cfg(test)]

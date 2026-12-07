@@ -91,10 +91,14 @@ fn subtitle_member(entry: &Value, member: usize) -> Option<&Value> {
     members.get(member)
 }
 
+fn has_expired(entry: &Value, time: usize, now: f32) -> bool {
+    subtitle_member(entry, time).is_some_and(|time| float(time) < now)
+}
+
 fn take_expired(entries: &mut Vec<Value>, time: usize, now: f32) -> Vec<Value> {
     let (mut expired, mut at) = (Vec::new(), 0);
     while at < entries.len() {
-        if subtitle_member(&entries[at], time).is_some_and(|time| float(time) < now) {
+        if has_expired(&entries[at], time, now) {
             expired.push(entries.remove(at));
         }
         at += 1;
@@ -579,12 +583,15 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn subtitle_tick(&mut self) -> Result<(), Error> {
+        const TIME: usize = 2;
         let (Some(manager), Some(player)) = (self.subtitle_manager(), self.player()) else { return Ok(()) };
-        let mut pending = self.subtitle_array(manager, classes::SubtitleManager::PendingSounds);
-        let due = take_expired(&mut pending, 2, self.subtitle_time());
-        if due.is_empty() {
+        let now = self.subtitle_time();
+        let pending_at = |index| self.store.element_of(manager, classes::SubtitleManager::PendingSounds, index);
+        if !(0..).map_while(pending_at).any(|entry| has_expired(&entry, TIME, now)) {
             return Ok(());
         }
+        let mut pending = self.subtitle_array(manager, classes::SubtitleManager::PendingSounds);
+        let due = take_expired(&mut pending, TIME, now);
         self.store.set(manager, classes::SubtitleManager::PendingSounds, Value::Array(pending));
         for entry in due {
             let member = |member| subtitle_member(&entry, member).cloned().unwrap_or(Value::Object(None));
@@ -626,6 +633,14 @@ mod tests {
     fn a_time_equal_to_now_has_not_expired() {
         let mut entries = vec![pending_sound(1, 1, 5.0)];
         assert!(take_expired(&mut entries, 2, 5.0).is_empty());
+    }
+
+    #[test]
+    fn something_is_taken_exactly_when_an_entry_has_expired() {
+        let entries = vec![pending_sound(1, 1, 9.0), pending_sound(2, 2, 1.0), pending_sound(3, 3, 1.0)];
+        for now in [0.5, 1.0, 5.0, 10.0] {
+            assert_eq!(entries.iter().any(|entry| has_expired(entry, 2, now)), !take_expired(&mut entries.clone(), 2, now).is_empty());
+        }
     }
 
     #[test]

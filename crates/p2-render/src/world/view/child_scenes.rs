@@ -312,12 +312,20 @@ fn child_frusta(mut cameras: Query<(&Camera, &GlobalTransform, &Projection, &mut
     }
 }
 
+/// Runs every frame at apply time: zone layering can put layer 0 back on a draw in the same sync point.
 fn mirrored_draws(mut commands: Commands, mirrored: Query<Entity, With<Mirrored>>, mut unmirrored: RemovedComponents<Mirrored>) {
-    let moves = mirrored.iter().map(|entity| (entity, 0, MIRRORED_LAYER)).chain(unmirrored.read().map(|entity| (entity, MIRRORED_LAYER, 0)));
-    for (entity, from, to) in moves {
+    let roots: Vec<Entity> = mirrored.iter().collect();
+    if !roots.is_empty() {
+        commands.queue(move |world: &mut bevy::ecs::world::World| {
+            for root in roots {
+                move_draws(world, root, 0, MIRRORED_LAYER);
+            }
+        });
+    }
+    for entity in unmirrored.read() {
         commands.entity(entity).queue_silenced(move |mut entity: EntityWorldMut| {
             let root = entity.id();
-            entity.world_scope(|world| move_draws(world, root, from, to));
+            entity.world_scope(|world| move_draws(world, root, MIRRORED_LAYER, 0));
         });
     }
 }

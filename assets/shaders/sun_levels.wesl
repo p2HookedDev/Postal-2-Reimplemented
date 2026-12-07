@@ -20,8 +20,6 @@ const WEIGHT_STEPS: f32 = 256.0;
 const SHARED_TEXELS: u32 = HEADER_TEXELS + 8u * RECORD_TEXELS;
 @if(LAMP_MASK_PASS)
 var<workgroup> shared_records: array<f32, SHARED_TEXELS>;
-@if(LAMP_MASK_PASS)
-var<workgroup> shared_packed: u32;
 
 struct LevelSource {
     texture: u32,
@@ -31,7 +29,6 @@ struct LevelSource {
 struct LevelAtlas {
     source: LevelSource,
     size: vec2<u32>,
-    packed: bool,
 }
 
 struct LevelRecord {
@@ -123,29 +120,21 @@ fn source_gather_bytes(source: LevelSource, uv: vec2<f32>) -> mat4x4<f32> {
 }
 }
 
-fn unpacked(texel: vec4<f32>, packed: bool) -> f32 {
-    if packed {
-        return bitcast<f32>(pack4x8unorm(texel));
-    }
+fn unpacked(texel: vec4<f32>) -> f32 {
+@if(SUN_LEVELS_PACKED) {
+    return bitcast<f32>(pack4x8unorm(texel));
+}
+@else {
     return texel.x;
 }
-
-fn loaded_packed(source: LevelSource, size: vec2<u32>) -> bool {
-    return size.x > 1u && source_load(source, vec2(0u, size.y - 1u)).w < 1.0;
 }
 
 fn level_atlas(source: LevelSource) -> LevelAtlas {
-    let size = source_size(source);
-@if(LAMP_MASK_PASS) {
-    return LevelAtlas(source, size, shared_packed != 0u);
-}
-@else {
-    return LevelAtlas(source, size, loaded_packed(source, size));
-}
+    return LevelAtlas(source, source_size(source));
 }
 
 fn loaded_texel(atlas: LevelAtlas, index: u32) -> f32 {
-    return unpacked(source_load(atlas.source, vec2(index, atlas.size.y - 1u)), atlas.packed);
+    return unpacked(source_load(atlas.source, vec2(index, atlas.size.y - 1u)));
 }
 
 fn record_texel(atlas: LevelAtlas, index: u32) -> f32 {
@@ -161,10 +150,7 @@ fn record_texel(atlas: LevelAtlas, index: u32) -> f32 {
 @if(LAMP_MASK_PASS)
 fn share_records(source: LevelSource, invocation: u32, invocations: u32) {
     let size = source_size(source);
-    let atlas = LevelAtlas(source, size, loaded_packed(source, size));
-    if invocation == 0u {
-        shared_packed = u32(atlas.packed);
-    }
+    let atlas = LevelAtlas(source, size);
     for (var index = invocation; index < min(size.x, SHARED_TEXELS); index += invocations) {
         shared_records[index] = loaded_texel(atlas, index);
     }
@@ -229,9 +215,7 @@ fn level_local(record: LevelRecord, position: vec4<f32>) -> vec4<f32> {
 
 fn atlas_quad(atlas: LevelAtlas, at: vec2<f32>) -> vec4<f32> {
     let uv = at / vec2<f32>(atlas.size);
-    if !atlas.packed {
-        return source_gather(atlas.source, uv);
-    }
+@if(SUN_LEVELS_PACKED) {
     let bytes = transpose(source_gather_bytes(atlas.source, uv));
     return vec4(
         bitcast<f32>(pack4x8unorm(bytes[0])),
@@ -239,6 +223,10 @@ fn atlas_quad(atlas: LevelAtlas, at: vec2<f32>) -> vec4<f32> {
         bitcast<f32>(pack4x8unorm(bytes[2])),
         bitcast<f32>(pack4x8unorm(bytes[3])),
     );
+}
+@else {
+    return source_gather(atlas.source, uv);
+}
 }
 
 fn tap_at(record: LevelRecord, uv: vec2<f32>) -> vec4<f32> {

@@ -11,10 +11,11 @@ const REACH_WIDENING: f32 = 1.4143;
 const FACES: usize = 6;
 const SIDES: [usize; 3] = [2, 4, 8];
 const MOST_TILES_FOR_SIDE: [usize; 2] = [4, 32];
-/// Radians a cone is widened by, so the shader's rounding at a cell's edge still finds the tile.
 const ROUNDING: f32 = 1e-3;
+const FACE_SLACK: f32 = 1e-3;
 
 static CAPS: LazyLock<[Vec<Cap>; 3]> = LazyLock::new(|| SIDES.map(cell_caps));
+static FACE_CAPS: LazyLock<[[Cap; FACES]; 3]> = LazyLock::new(|| std::array::from_fn(|level| face_caps(&CAPS[level], SIDES[level])));
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct LampRange {
@@ -61,6 +62,12 @@ struct Cap {
     sin: f32,
 }
 
+impl Cap {
+    fn meets(&self, axis: Vec3, (sin, cos): (f32, f32)) -> bool {
+        axis.dot(self.centre) >= cos * self.cos - sin * self.sin
+    }
+}
+
 fn face_view(v: Vec3, face: usize) -> Vec3 {
     match face {
         0 => Vec3::new(-v.z, v.y, v.x),
@@ -89,6 +96,15 @@ fn cell_caps(side: usize) -> Vec<Cap> {
         .collect()
 }
 
+fn face_caps(cells: &[Cap], side: usize) -> [Cap; FACES] {
+    std::array::from_fn(|face| {
+        let centre = from_face(face) * Vec3::Z;
+        let reach = cells[face * side * side..][..side * side].iter().map(|cell| centre.dot(cell.centre).acos() + cell.cos.acos()).fold(0.0, f32::max) + FACE_SLACK;
+        let (sin, cos) = reach.sin_cos();
+        Cap { centre, cos, sin }
+    })
+}
+
 pub(super) fn direction_cells(tiles: &[MoverTile], out: &mut DirectionCells, scratch: &mut CellScratch) -> bool {
     let tiles = &tiles[..tiles.len().min(MOST_MOVER_TILES)];
     let inputs = || tiles.iter().flat_map(|tile| [tile.lamp, tile.axis.x.to_bits(), tile.axis.y.to_bits(), tile.axis.z.to_bits(), tile.tan_half.to_bits()]);
@@ -105,11 +121,14 @@ pub(super) fn direction_cells(tiles: &[MoverTile], out: &mut DirectionCells, scr
     let mut used = 0;
     for mut range in lamp_ranges(tiles) {
         let level = MOST_TILES_FOR_SIDE.iter().filter(|&&most| range.count as usize > most).count();
-        let caps = &CAPS[level];
+        let (caps, per_face) = (&CAPS[level], SIDES[level] * SIDES[level]);
         listed.clear();
         for (at, tile) in (range.first..).zip(&tiles[range.first as usize..][..range.count as usize]) {
-            let (sin, cos) = ((REACH_WIDENING * tile.tan_half).atan() + ROUNDING).sin_cos();
-            listed.extend(caps.iter().zip(0..).filter(|(cap, _)| tile.axis.dot(cap.centre) >= cos * cap.cos - sin * cap.sin).map(|(_, cell)| (cell, at)));
+            let cone = ((REACH_WIDENING * tile.tan_half).atan() + ROUNDING).sin_cos();
+            for (face, _) in FACE_CAPS[level].iter().enumerate().filter(|(_, outer)| outer.meets(tile.axis, cone)) {
+                let first = face * per_face;
+                listed.extend(caps[first..][..per_face].iter().zip(first as u32..).filter(|(cap, _)| cap.meets(tile.axis, cone)).map(|(_, cell)| (cell, at)));
+            }
         }
         *names += listed.len();
         let names_from = used + caps.len() + 1;
@@ -272,6 +291,24 @@ mod tests {
                     let inside = back * at.extend(1.0);
                     assert_eq!(cell_of(inside, side), cell, "side {side} at {within}");
                     assert!(inside.normalize().dot(cap.centre) >= cap.cos - 1e-6, "side {side} cell {cell}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cone_that_meets_a_cell_meets_the_cap_of_its_face() {
+        let mut next = random();
+        for ((cells, faces), side) in CAPS.iter().zip(FACE_CAPS.iter()).zip(SIDES) {
+            for (cell, cap) in cells.iter().enumerate() {
+                let (a, b) = cap.centre.any_orthonormal_pair();
+                for _ in 0..16 {
+                    let cone = (REACH_WIDENING * WIDEST_TILE * next()).atan() + ROUNDING;
+                    let way = Vec2::from_angle(next() * std::f32::consts::TAU);
+                    let off = cap.cos.acos() + cone + (next() - 0.5) * 1e-5;
+                    let axis = (cap.centre * off.cos() + (a * way.x + b * way.y) * off.sin()).normalize();
+                    let cone = cone.sin_cos();
+                    assert!(!cap.meets(axis, cone) || faces[cell / (side * side)].meets(axis, cone), "side {side} cell {cell}");
                 }
             }
         }

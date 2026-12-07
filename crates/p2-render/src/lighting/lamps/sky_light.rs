@@ -185,7 +185,7 @@ impl Step {
 }
 
 #[derive(Resource)]
-struct SkyPipeline {
+pub(super) struct SkyPipeline {
     capture: StepPipeline,
     first: StepPipeline,
     down: StepPipeline,
@@ -229,7 +229,7 @@ fn prepare_sky_light(
     }
 }
 
-fn publish_sky(
+pub(super) fn publish_sky(
     view: ViewQuery<&SkyLightView, With<WorldCamera>>,
     cache: Res<PipelineCache>,
     pipeline: Res<SkyPipeline>,

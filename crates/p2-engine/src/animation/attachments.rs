@@ -84,7 +84,7 @@ pub(super) fn place_attached(
     let play_generation = play.generation();
     let Some(world) = play.world_mut() else { return };
     let poses = &mut *poses;
-    let AttachedBuffers { generation, bone_bodies, bases, due_models, emitters, placed } = &mut *buffers;
+    let AttachedBuffers { generation, bone_bodies, bases, due_models, skeletal_models, emitters, placed } = &mut *buffers;
     if *generation != play_generation {
         *generation = play_generation;
         poses.slots.clear();
@@ -93,6 +93,7 @@ pub(super) fn place_attached(
     bone_bodies.clear();
     bases.clear();
     due_models.clear();
+    skeletal_models.clear();
     emitters.clear();
     bone_bodies.extend(on_bones.iter().filter_map(|follow| {
         let place = world.shown.places.bone_frame(follow.actor)?;
@@ -107,14 +108,17 @@ pub(super) fn place_attached(
             due_models.push(entity);
             bases.insert(attachment.base, None);
         }
+        if follow.skeletal.is_some() {
+            skeletal_models.push((follow.actor, entity));
+        }
     }
     bases.extend(emitters.iter().map(|&(_, base)| (base, None)));
     if bases.is_empty() {
         return;
     }
-    for (_, follow, _, canvas_drawn) in &models {
-        if follow.skeletal.is_some()
-            && let Some(base) = bases.get_mut(&follow.actor)
+    for &(actor, entity) in skeletal_models.iter() {
+        if let Some(base) = bases.get_mut(&actor)
+            && let Ok((_, follow, _, canvas_drawn)) = models.get(entity)
         {
             *base = Some((*follow, canvas_drawn));
         }
@@ -160,6 +164,7 @@ pub(super) struct AttachedBuffers {
     bone_bodies: FxHashMap<ObjectId, Mat4>,
     bases: FxHashMap<ObjectId, Option<(FollowActor, bool)>>,
     due_models: Vec<Entity>,
+    skeletal_models: Vec<(ObjectId, Entity)>,
     emitters: Vec<(ObjectId, ObjectId)>,
     placed: Vec<(ObjectId, ObjectId, BoneFrame, BoneFrame)>,
 }

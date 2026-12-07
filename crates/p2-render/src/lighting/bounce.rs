@@ -41,10 +41,12 @@ const DOWNSAMPLE_LABEL: &str = "bounce light downsample";
 const WIDEN_LABEL: &str = "bounce light widen";
 const LIGHT_LABEL: &str = "bounce light mips";
 const FRAME_LABEL: &str = "bounce light frame";
+const DEPTH_NORMAL_LABEL: &str = "bounce light depth and normal";
 const SPAN: &str = "bounce";
 const BOUNCE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 const GATHERED_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const LIGHT_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+const DEPTH_NORMAL_FORMAT: TextureFormat = TextureFormat::Rgba32Float;
 const LIGHT_MIPS: u32 = 4;
 const STRENGTH: f32 = 0.25;
 const SCREEN_BOUNCE_LEVEL: u8 = 2;
@@ -125,6 +127,7 @@ pub(crate) struct BounceView {
     light: CachedTexture,
     gathered: CachedTexture,
     widened: CachedTexture,
+    depth_normal: CachedTexture,
 }
 
 fn init_bounce_pipeline(mut commands: Commands, fullscreen: Res<FullscreenShader>, render_device: Res<RenderDevice>) {
@@ -139,6 +142,7 @@ fn init_bounce_pipeline(mut commands: Commands, fullscreen: Res<FullscreenShader
                 binding_types::texture_2d(TextureSampleType::Depth),
                 binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
                 binding_types::uniform_buffer::<ViewUniform>(true),
+                binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
                 binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
             ),
         ),
@@ -164,7 +168,13 @@ impl SpecializedRenderPipeline for BouncePipeline {
             BounceStep::Widen => (WIDEN_LABEL, "widen", GATHERED_FORMAT, None),
             BounceStep::Composite(format) => (LABEL, "composite", format, Some(ADD)),
         };
-        screen_pipeline(label, &self.layout, &self.fullscreen, BOUNCE_SHADER, Some(entry), ColorTargetState { format, blend, write_mask: ColorWrites::ALL })
+        let mut descriptor = screen_pipeline(label, &self.layout, &self.fullscreen, BOUNCE_SHADER, Some(entry), ColorTargetState { format, blend, write_mask: ColorWrites::ALL });
+        if step == BounceStep::Prefilter
+            && let Some(fragment) = descriptor.fragment.as_mut()
+        {
+            fragment.targets.push(Some(ColorTargetState { format: DEPTH_NORMAL_FORMAT, blend: None, write_mask: ColorWrites::ALL }));
+        }
+        descriptor
     }
 }
 
@@ -203,6 +213,7 @@ fn prepare_bounce_views(
             light: cached_texture(&mut texture_cache, &render_device, LIGHT_LABEL, LIGHT_FORMAT, size, light_mips(size), TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING),
             gathered: half_texture(&mut texture_cache, &render_device, GATHER_LABEL, GATHERED_FORMAT, size),
             widened: half_texture(&mut texture_cache, &render_device, WIDEN_LABEL, GATHERED_FORMAT, size),
+            depth_normal: half_texture(&mut texture_cache, &render_device, DEPTH_NORMAL_LABEL, DEPTH_NORMAL_FORMAT, size),
         });
     }
 }
@@ -221,7 +232,7 @@ fn bounce(
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<BouncePipeline>,
     view_uniforms: Res<ViewUniforms>,
-    mut view_groups: Local<ViewBindGroups<(TextureId, TextureId, TextureId, TextureId, TextureId, TextureViewId, BufferId), BounceGroups>>,
+    mut view_groups: Local<ViewBindGroups<(TextureId, TextureId, TextureId, TextureId, TextureId, TextureId, TextureViewId, BufferId), BounceGroups>>,
     mut stage: ResMut<StageEncoder<AfterOpaque>>,
     ctx: RenderContext,
 ) {
@@ -247,18 +258,29 @@ fn bounce(
     };
     let layout = pipeline_cache.get_bind_group_layout(&pipeline.layout);
     let device = ctx.render_device();
-    let key = (prepared.frame.texture.id(), prepared.light.texture.id(), prepared.gathered.texture.id(), prepared.widened.texture.id(), depth_texture, normals.id(), uniforms);
+    let key = (
+        prepared.frame.texture.id(),
+        prepared.light.texture.id(),
+        prepared.gathered.texture.id(),
+        prepared.widened.texture.id(),
+        prepared.depth_normal.texture.id(),
+        depth_texture,
+        normals.id(),
+        uniforms,
+    );
     let groups = view_groups.get_or_make(entity, key, || {
-        let group = |label: &'static str, source: &TextureView| {
-            device.create_bind_group(label, &layout, &BindGroupEntries::sequential((source, &pipeline.sampler, depth, normals, uniform.clone(), &prepared.frame.default_view)))
+        let group = |label: &'static str, source: &TextureView, depth_normal: &TextureView| {
+            device.create_bind_group(label, &layout, &BindGroupEntries::sequential((source, &pipeline.sampler, depth, normals, uniform.clone(), &prepared.frame.default_view, depth_normal)))
         };
+        let depth_normal = &prepared.depth_normal.default_view;
         let mips: Vec<TextureView> = (0..prepared.light.texture.mip_level_count()).map(|mip| mip_view(&prepared.light.texture, LIGHT_LABEL, 0, mip)).collect();
         BounceGroups {
-            prefilter: group(PREFILTER_LABEL, &prepared.frame.default_view),
-            downsample: mips.iter().take(mips.len().saturating_sub(1)).map(|mip| group(DOWNSAMPLE_LABEL, mip)).collect(),
-            gather: group(GATHER_LABEL, &prepared.light.default_view),
-            widen: group(WIDEN_LABEL, &prepared.gathered.default_view),
-            composite: group(LABEL, &prepared.widened.default_view),
+            // The prefilter draws into the depth and normal store, which a pass cannot also bind, so the slot holds a stand-in.
+            prefilter: group(PREFILTER_LABEL, &prepared.frame.default_view, &prepared.frame.default_view),
+            downsample: mips.iter().take(mips.len().saturating_sub(1)).map(|mip| group(DOWNSAMPLE_LABEL, mip, depth_normal)).collect(),
+            gather: group(GATHER_LABEL, &prepared.light.default_view, depth_normal),
+            widen: group(WIDEN_LABEL, &prepared.gathered.default_view, depth_normal),
+            composite: group(LABEL, &prepared.widened.default_view, depth_normal),
             mips,
         }
     });
@@ -271,7 +293,7 @@ fn bounce(
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(encoder, SPAN);
     encoder.copy_texture_to_texture(target.main_texture().as_image_copy(), prepared.frame.texture.as_image_copy(), prepared.frame.texture.size());
-    ScreenStep { label: PREFILTER_LABEL, pipeline: prefilter, bind_group: &groups.prefilter }.record(device, encoder, first_mip, None, at);
+    ScreenStep { label: PREFILTER_LABEL, pipeline: prefilter, bind_group: &groups.prefilter }.record_pair(device, encoder, [first_mip, &prepared.depth_normal.default_view], at);
     for (mip, bind_group) in smaller_mips.iter().zip(&groups.downsample) {
         ScreenStep { label: DOWNSAMPLE_LABEL, pipeline: downsample, bind_group }.record(device, encoder, mip, None, at);
     }

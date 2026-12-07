@@ -167,7 +167,12 @@ impl Simulation {
                     corona: crate::actors::corona_actor(&self.vm, actor),
                     restyled: false,
                 })
-                .filter(|s| s.mesh.is_some() || s.skeletal.is_some() || s.emitter.is_some() || s.sprite.is_some() || s.corona.is_some()),
+                .filter(|s| s.mesh.is_some() || s.skeletal.is_some() || s.emitter.is_some() || s.sprite.is_some() || s.corona.is_some())
+                .inspect(|s| {
+                    if s.corona.is_some() {
+                        self.corona_quads.insert(s.actor);
+                    }
+                }),
         );
     }
 
@@ -177,24 +182,35 @@ impl Simulation {
         track(&mut self.lights, new, |actor| vm.store.read_or(actor, classes::Actor::bDynamicLight, false), destroyed);
         track(&mut self.glows, new, |actor| glows(vm, actor), destroyed);
         track(&mut self.volumes, new, |actor| vm.store.is_a(actor, Kind::Volume), destroyed);
-        track(&mut self.corona_lights, new, |actor| crate::actors::is_corona(vm, actor), destroyed);
+        track(&mut self.corona_lights, new, |actor| crate::actors::corona_skin(vm, actor).is_some(), destroyed);
         track(&mut self.fluid_surfaces, new, |actor| vm.store.is_a(actor, Kind::FluidSurfaceInfo), destroyed);
         Self::pass_switches(vm, &mut self.switches, new, frame);
         fluid_touchers(vm, &self.fluid_surfaces, &mut frame.fluid_touchers);
-        if let Some(view) = self.view {
-            let (eye, forward) = (view.location, view.rotation.vector());
+        let sight = self.view.map(|view| {
             let fov = self.vm.player_fov().unwrap_or(p2_vm::DEFAULT_FOV);
             let reach = (fov.clamp(1.0, 170.0).to_radians() * 0.5).tan() * CORONA_CONE_WIDTH;
-            let seen_zones = self.vm.zones_seen_from(eye);
-            for &light in &self.corona_lights {
-                let at = self.vm.store.location(light);
+            (view, view.rotation.vector(), reach, self.vm.zones_seen_from(view.location))
+        });
+        for &light in &self.corona_lights {
+            if !self.vm.store.read_or(light, classes::Actor::bCorona, false) {
+                continue;
+            }
+            if !self.corona_quads.contains(&light)
+                && let Some(corona) = crate::actors::corona_actor(&self.vm, light)
+            {
+                self.corona_quads.insert(light);
+                frame.kept.spawned.push(Spawned { actor: light, mesh: None, skeletal: None, emitter: None, sprite: None, corona: Some(corona), restyled: false });
+            }
+            let at = self.vm.store.location(light);
+            if let Some((view, forward, reach, seen_zones)) = sight {
+                let eye = view.location;
                 let in_view = view.behind || in_view_cone(at - eye, forward, reach);
                 let zone_seen = seen_zones & (1u64 << (self.vm.zone_number(at) & 63)) != 0;
-                let switched_off = !self.vm.store.read_or(light, classes::Actor::bCorona, false);
-                if switched_off || !in_view || !zone_seen || self.vm.corona_blocked(eye, at) {
-                    frame.corona_blocked.push(light);
+                if !in_view || !zone_seen || self.vm.corona_blocked(eye, at) {
+                    continue;
                 }
             }
+            frame.corona_shown.push((light, at, self.vm.store.rotation(light)));
         }
     }
 

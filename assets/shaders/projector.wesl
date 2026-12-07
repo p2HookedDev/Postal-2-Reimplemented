@@ -243,10 +243,12 @@ struct DecalWalk {
     tag: u32,
     world_position: vec3<f32>,
     axis: vec3<f32>,
+    ahead_at: i32,
+    ahead: i32,
 }
 
 fn decal_walk(list: DecalList, world: vec3<f32>) -> DecalWalk {
-    return DecalWalk(list.start - 1, -1, -1, -1, -1, -1, vec2(0.0), 0.0, 0u, world, vec3(0.0));
+    return DecalWalk(list.start - 1, -1, -1, -1, -1, -1, vec2(0.0), 0.0, 0u, world, vec3(0.0), -1, -1);
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
@@ -261,10 +263,13 @@ fn outside_box(local: vec3<f32>) -> bool {
 @if(CLUSTERED_DECALS_ARE_USABLE)
 fn decal_holds(walk: ptr<function, DecalWalk>, decal: i32, check: bool) -> bool {
     let local = decal_local(decal, (*walk).world_position);
+    // Taken into a copy first, so the record's loads do not wait on the box test.
+    var taken = *walk;
+    take_decal(&taken, decal, local);
     if check && outside_box(local) {
         return false;
     }
-    take_decal(walk, decal, local);
+    *walk = taken;
     return true;
 }
 
@@ -288,15 +293,32 @@ fn next_decal(walk: ptr<function, DecalWalk>, list: DecalList, hits: vec4<u32>) 
     while (*walk).at < list.end {
         let bit = (*walk).at - list.first;
         let masked = bit >= 0 && bit < 128;
+        var decal = (*walk).ahead;
         if masked {
             let bits = hits[bit / 32] >> u32(bit % 32);
             if bits == 0u {
                 (*walk).at += 32 - bit % 32;
                 continue;
             }
-            (*walk).at += i32(firstTrailingBit(bits));
+            let step = firstTrailingBit(bits);
+            (*walk).at += i32(step);
+            if (*walk).at != (*walk).ahead_at {
+                decal = listed_decal(list, (*walk).at);
+            }
+            (*walk).ahead_at = -1;
+            // Two shifts: WGSL takes the shift count mod 32, so one shift by 32 would keep the bits.
+            let rest = (bits >> step) >> 1u;
+            if rest != 0u {
+                let next = (*walk).at + 1 + i32(firstTrailingBit(rest));
+                if next < list.end {
+                    (*walk).ahead_at = next;
+                    (*walk).ahead = listed_decal(list, next);
+                }
+            }
+        } else {
+            decal = listed_decal(list, (*walk).at);
         }
-        if decal_holds(walk, listed_decal(list, (*walk).at), !masked) {
+        if decal_holds(walk, decal, !masked) {
             return true;
         }
         (*walk).at += 1;
@@ -761,8 +783,8 @@ fn puke_texture(index: i32, ground: vec2<f32>, pixel: f32) -> vec4<f32> {
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
-fn splat_tilt(tag: u32, index: i32, decal: i32, uv: vec2<f32>) -> vec3<f32> {
-    let pitch = 4.0 / vec2<f32>(textureDimensions(mesh_view_bindings::clustered_decal_textures[index]));
+fn splat_tilt(tag: u32, index: i32, decal: i32, uv: vec2<f32>, size: vec2<u32>) -> vec3<f32> {
+    let pitch = 4.0 / vec2<f32>(size);
     let slope = vec2(
         decal_alpha_soft(index, uv + vec2(pitch.x, 0.0)) - decal_alpha_soft(index, uv - vec2(pitch.x, 0.0)),
         decal_alpha_soft(index, uv + vec2(0.0, pitch.y)) - decal_alpha_soft(index, uv - vec2(0.0, pitch.y))
@@ -783,16 +805,23 @@ struct SplatSum {
 @if(CLUSTERED_DECALS_ARE_USABLE)
 fn add_blood_splat(sum: ptr<function, SplatSum>, pbr_input: PbrInput, tag: u32, index: i32, decal: i32, axis: vec3<f32>, uv: vec2<f32>, receiver: u32) {
     let fade = unfaded(tag);
+    // A refused index gives shape -1 below, so the size of entry 0 is never used.
+    let size = textureDimensions(mesh_view_bindings::clustered_decal_textures[max(index, 0)]);
     let shape = projector_texel(pbr_input, tag, index, axis, uv, receiver).a;
     if shape < 0.0 || fade <= 0.0 {
         return;
     }
     let dry = (tag >> DRY_SHIFT) & DRY_MASK;
-    let dome = decal_alpha_soft(index, uv) * fade;
+    let soft = decal_alpha_soft(index, uv);
+    var tilt = vec3(0.0);
+    if shape > 0.0 && dry < DRY_MASK {
+        tilt = splat_tilt(tag, index, decal, uv, size);
+    }
+    let dome = soft * fade;
     (*sum).soak = max((*sum).soak, smoothstep(mix(SPLAT_SOAK_FRESH, SPLAT_SOAK_DRIED, f32(dry) / 15.0), 0.5, dome));
     if shape > 0.0 {
         if dry < DRY_MASK {
-            (*sum).tilt += splat_tilt(tag, index, decal, uv);
+            (*sum).tilt += tilt;
         }
         (*sum).dry += f32(dry) / 15.0 * shape;
         (*sum).weight += shape;

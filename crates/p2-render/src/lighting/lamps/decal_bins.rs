@@ -112,6 +112,7 @@ fn bin_decals(
     listed: Res<RenderClusteredDecals>,
     queue: Res<RenderQueue>,
     mut group: Local<Option<((TextureId, BufferId, BufferId, TextureViewId), BindGroup)>>,
+    mut written: Local<Option<(BufferId, [u32; 8])>>,
     mut stage: ResMut<StageEncoder<BeforeMain>>,
     ctx: RenderContext,
 ) {
@@ -136,7 +137,11 @@ fn bin_decals(
     let (side, across, down) = tile_grid(prepass.size.width, prepass.size.height);
     let lists = row * BOOK_WIDTH as u32 + HEAD_TEXELS;
     let params = [across, down, side, count as u32, lists, 0, 0, 0];
-    queue.write_buffer(&pipeline.params, 0, bytemuck::cast_slice(&params));
+    let wanted = Some((pipeline.params.id(), params));
+    if *written != wanted {
+        queue.write_buffer(&pipeline.params, 0, bytemuck::cast_slice(&params));
+        *written = wanted;
+    }
     let key = (depth_texture, uniforms, decal_buffer.id(), book.texture_view.id());
     if group.as_ref().is_none_or(|(held, _)| *held != key) {
         let made = ctx.render_device().create_bind_group(

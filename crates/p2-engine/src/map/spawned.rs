@@ -303,6 +303,8 @@ impl Session {
             t.animated.0.retain(|item| item.actor.is_none_or(|actor| !restyled.contains(&actor)));
             t.vertex_meshes.0.retain(|item| !restyled.contains(&item.actor));
             t.spawned.spawn_waiting.retain(|waiting| !restyled.contains(&waiting.actor));
+            t.particles.waiting_sprites.retain(|sprite| !restyled.contains(&sprite.object));
+            t.particles.waiting_coronas.retain(|corona| !restyled.contains(&corona.object));
         }
         if spawned.is_empty() && t.spawned.spawn_builds.is_empty() && t.spawned.texture_builds.is_empty() {
             return;

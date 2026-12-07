@@ -3,7 +3,7 @@ use bevy::asset::Handle;
 use bevy::camera::visibility::Visibility;
 use bevy::ecs::change_detection::DetectChangesMut;
 use bevy::ecs::entity::EntityHashMap;
-use bevy::ecs::prelude::{ChildOf, Commands, Component, Entity, Query, Res, With, Without};
+use bevy::ecs::prelude::{ChildOf, Commands, Component, Entity, Query, Res, Without};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::system::Local;
 use bevy::image::Image;
@@ -66,7 +66,7 @@ fn draw_coronas(
     time: Res<Time<Real>>,
     views: Query<&SceneView>,
     mut quads: Query<(Entity, &CoronaLook, &CoronaPlace, &mut CoronaColor, &mut Transform, &mut Visibility, &ChildOf)>,
-    zones: Query<&Visibility, (With<ZoneCulled>, Without<CoronaLook>)>,
+    mut zones: Query<(&Visibility, Option<&mut ZoneCulled>), Without<CoronaLook>>,
     mut coronas: Local<Coronas<Entity>>,
     mut lit: Local<EntityHashMap<f32>>,
     facts: Res<FrameFacts>,
@@ -74,19 +74,31 @@ fn draw_coronas(
     let Some(view) = views.iter().next() else { return };
     let model = collision.model();
     let model = model.filter(|model| !model.leaves.is_empty());
-    for (_, look, .., parent) in &quads {
-        if let Some(model) = model
-            && zones.get(parent.parent()).is_err()
-        {
-            let at: [f32; 3] = look.location.into();
-            commands.entity(parent.parent()).insert((ZoneCulled { zones: p2_collision::box_zones(model, at.into(), at.into()), min: at, max: at, only_from: None }, LayeredByZone));
+    if let Some(model) = model {
+        for (_, _, place, .., parent) in &quads {
+            let at: [f32; 3] = place.location.into();
+            match zones.get_mut(parent.parent()) {
+                Ok((_, Some(culled))) if culled.min == at => {}
+                Ok((_, Some(mut culled))) => {
+                    let found = p2_collision::box_zones(model, at.into(), at.into());
+                    if culled.zones == found && culled.only_from.is_none() {
+                        let held = culled.bypass_change_detection();
+                        (held.min, held.max) = (at, at);
+                    } else {
+                        *culled = ZoneCulled { zones: found, min: at, max: at, only_from: None };
+                    }
+                }
+                _ => {
+                    commands.entity(parent.parent()).insert((ZoneCulled { zones: p2_collision::box_zones(model, at.into(), at.into()), min: at, max: at, only_from: None }, LayeredByZone));
+                }
+            }
         }
     }
     let in_reach = |look: &CoronaLook, place: &CoronaPlace| {
         let eye = view.position - look.origin;
         within_light_radius(eye.distance(Vec3::from(to_bevy(place.location))), look.light_radius)
     };
-    let zone_seen = |parent: &ChildOf| zones.get(parent.parent()).is_ok_and(|shown| *shown != Visibility::Hidden);
+    let zone_seen = |parent: &ChildOf| zones.get(parent.parent()).is_ok_and(|(shown, culled)| culled.is_some() && *shown != Visibility::Hidden);
     let seen = quads.iter().filter(|(_, look, place, .., parent)| !place.gone && !place.blocked && in_reach(look, place) && zone_seen(parent)).map(|(entity, ..)| entity);
     coronas.step(fade_delta(time.delta_secs()), seen, |_| true);
     lit.clear();
@@ -148,5 +160,47 @@ mod tests {
         assert_eq!([shown(&app, blocked), shown(&app, open)], [Visibility::Hidden, Visibility::Inherited]);
         let color = app.world().entity(open).get::<CoronaColor>().expect("a colour").0;
         assert!(color[0] > 0.0);
+    }
+
+    #[test]
+    fn a_moved_corona_takes_the_zones_of_its_new_place() {
+        use crate::world::level_collision::StaticCollision;
+        let model = crate::world::view::two_zone_model();
+        let collision = StaticCollision {
+            hulls: p2_collision::BspHulls::new(&model),
+            model,
+            terrains: Vec::new(),
+            meshes: Vec::new(),
+            mesh_set: p2_collision::MeshSet::default(),
+            solid_meshes: Vec::new(),
+            solid_set: p2_collision::MeshSet::default(),
+            lamp_casters: Vec::new(),
+            lamp_masked: Vec::new(),
+        };
+        let mut app = App::new();
+        app.add_plugins(bevy::time::TimePlugin)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(100)))
+            .insert_resource(LevelCollision(Some(std::sync::Arc::new(collision))))
+            .add_plugins(CoronaPlugin);
+        app.world_mut().spawn(SceneView::default());
+        let parent = app.world_mut().spawn(Visibility::Inherited).id();
+        let rotation = Rotator::from([0; 3]);
+        let place = |z: f32| CoronaPlace { gone: false, location: Vector::from([100.0, 0.0, z]), rotation, blocked: false };
+        let look = CoronaLook { image: Handle::default(), origin: Vec3::ZERO, location: place(-50.0).location, rotation, size: 1024.0, draw_scale3d: [1.0; 3], hue: 0, saturation: 255, sizes: None, light_radius: 0.0 };
+        let corona = app.world_mut().spawn((look, place(-50.0), Transform::default(), Visibility::Hidden, ChildOf(parent))).id();
+        let held = |app: &App| app.world().get::<ZoneCulled>(parent).map(|zone| (zone.zones.clone(), zone.min));
+        let changed = |app: &App| app.world().entity(parent).get_change_ticks::<ZoneCulled>().map(|ticks| ticks.changed);
+        let move_to = |app: &mut App, z: f32| {
+            app.world_mut().entity_mut(corona).insert(place(z));
+            app.update();
+        };
+        app.update();
+        assert_eq!(held(&app), Some((vec![1], [100.0, 0.0, -50.0])));
+        move_to(&mut app, 50.0);
+        assert_eq!(held(&app), Some((vec![2], [100.0, 0.0, 50.0])));
+        let rezoned = changed(&app);
+        move_to(&mut app, 60.0);
+        assert_eq!(held(&app), Some((vec![2], [100.0, 0.0, 60.0])));
+        assert_eq!(changed(&app), rezoned);
     }
 }

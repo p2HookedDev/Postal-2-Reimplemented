@@ -57,6 +57,8 @@ serde = { version = "1", features = ["derive", "rc"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 rustc-hash = "2"
 indexmap = "2"
+ash = { version = "0.38", default-features = false, features = ["std"] }
+pollster = "0.4"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

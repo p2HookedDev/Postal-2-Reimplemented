@@ -10,27 +10,31 @@ const HOLD_LIMIT: f32 = 10.0;
 #[derive(Resource, Default, PartialEq)]
 pub struct SpawnsPending(pub usize);
 
-#[derive(Default)]
-pub(super) struct RevealHold {
+pub(crate) struct RevealHold {
     held: f32,
     calm: u32,
     frames: u32,
+    limit: f32,
 }
 
 impl RevealHold {
-    fn over_after(&mut self, seconds: f32, unready: usize) -> bool {
+    pub(crate) fn new(limit: f32) -> Self {
+        Self { held: 0.0, calm: 0, frames: 0, limit }
+    }
+
+    pub(crate) fn over_after(&mut self, seconds: f32, unready: usize) -> bool {
         if self.frames > 0 {
             self.held += seconds;
         }
         self.frames += 1;
         self.calm = if unready == 0 { self.calm + 1 } else { 0 };
-        self.calm >= CALM_FRAMES || self.held >= HOLD_LIMIT
+        self.calm >= CALM_FRAMES || self.held >= self.limit
     }
 }
 
 impl PlayWorld {
     pub fn hold_reveal(&mut self) {
-        self.reveal = Some(RevealHold::default());
+        self.reveal = Some(RevealHold::new(HOLD_LIMIT));
     }
 
     pub(super) fn holding(&self) -> bool {
@@ -59,7 +63,7 @@ mod tests {
 
     #[test]
     fn the_hold_ends_after_enough_quiet_frames_in_a_row() {
-        let mut hold = RevealHold::default();
+        let mut hold = RevealHold::new(HOLD_LIMIT);
         assert!(!(1..CALM_FRAMES).any(|_| hold.over_after(0.01, 0)));
         assert!(!hold.over_after(0.01, 3), "a pipeline queued again starts the count over");
         assert!(!(1..CALM_FRAMES).any(|_| hold.over_after(0.01, 0)));
@@ -68,7 +72,7 @@ mod tests {
 
     #[test]
     fn a_pipeline_that_never_finishes_ends_the_hold_at_the_limit() {
-        let mut hold = RevealHold::default();
+        let mut hold = RevealHold::new(HOLD_LIMIT);
         assert!(!hold.over_after(HOLD_LIMIT * 2.0, 1), "the map's first frame is not waiting");
         assert!(!hold.over_after(HOLD_LIMIT * 0.5, 1));
         assert!(!hold.over_after(HOLD_LIMIT * 0.25, 1));
