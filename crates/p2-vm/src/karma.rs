@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use p2_assets::{KMeshProps, read_kmesh_props, read_static_mesh};
 use p2_package::Package;
-use p2_physics::{BodyId, BodyParams, Impact, Shape, StaticId, World};
+use p2_physics::{Blocks, BodyId, BodyParams, Bounce, Impact, Shape, StaticId, World};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use p2_math::{Rotator, Vector, quat_to_rotator, rotator_to_quat};
@@ -225,7 +225,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn karma_body(&mut self, actor: ObjectId) -> Option<BodyId> {
-        if self.store.physics_of(actor) != Some(EPhysics::Karma) || self.store.is_deleted(actor) || self.karma.failed.contains(&actor) {
+        if self.store.physics_of(actor) != Some(EPhysics::Karma)
+            || self.store.is_deleted(actor)
+            || self.karma.failed.contains(&actor)
+            || self.store.is_a(actor, crate::Kind::KConstraint)
+        {
             return None;
         }
         let (location, rotation) = (self.store.vector(actor, Prop::Location), self.store.rotator_of(actor, Prop::Rotation));
@@ -255,6 +259,7 @@ impl<L: LoaderRef> Vm<L> {
             angular_damping: params.angular_damping,
             friction: params.friction,
             restitution: params.restitution,
+            bounce: Bounce::Multiplied,
             asleep: !params.start_enabled,
             stay_upright: params.stay_upright,
             allow_yaw: params.allow_rotate,
@@ -342,7 +347,8 @@ impl<L: LoaderRef> Vm<L> {
             let shapes = if block { self.karma_placed_shapes(actor, WithoutProps::Skip) } else { self.karma_solid_shapes(actor) };
             let Some((shapes, location, rotation)) = shapes else { return };
             let Some(world) = &mut self.karma.world else { return };
-            shapes.iter().map(|shape| world.add_static_shape(shape, location, rotation)).collect()
+            let blocks = if block { Blocks::AllBodies } else { Blocks::LooseBodies };
+            shapes.iter().map(|shape| world.add_static_shape(shape, location, rotation, blocks)).collect()
         };
         let mut ids = Vec::new();
         for result in added {
@@ -457,6 +463,7 @@ impl<L: LoaderRef> Vm<L> {
             if let Some(world) = &mut self.karma.world {
                 world.remove_body(body.id);
             }
+            self.end_joints_of(actor);
         }
     }
 

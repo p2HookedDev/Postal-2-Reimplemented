@@ -1,4 +1,4 @@
-use p2_assets::{fan_triangles, poly_flags, read_level, read_model, read_terrain, read_texture, texture_heights};
+use p2_assets::{fan_triangles, read_level, read_model, read_terrain, read_texture, texture_heights};
 use p2_collision::BspHulls;
 use p2_package::PackageId;
 use p2_script::{Objects, Source};
@@ -68,6 +68,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn level_meshes(&self) -> Vec<LevelMesh> {
+        /// Set on the nodes of non-solid surfaces only, the one kind retail's Karma skips: sky and portal faces block.
         const NF_NOT_CSG: u8 = 0x01;
         let mut meshes = Vec::new();
         let fan = |positions: &mut Vec<[f32; 3]>, triangles: &mut Vec<[u32; 3]>, polygon: &[[f32; 3]]| {
@@ -77,14 +78,11 @@ impl<L: LoaderRef> Vm<L> {
         };
         if let Some(model) = &self.world.model {
             let (mut positions, mut triangles) = (Vec::new(), Vec::new());
-            let skip = poly_flags::PORTAL | poly_flags::FAKE_BACKDROP;
             for polygon in model.polygons() {
                 let Some(node) = model.nodes.get(polygon.node).filter(|n| n.node_flags & NF_NOT_CSG == 0) else { continue };
-                if polygon.poly_flags & skip == 0 {
-                    let first = triangles.len();
-                    fan(&mut positions, &mut triangles, &polygon.positions);
-                    face_along(&positions, &mut triangles[first..], [node.plane[0], node.plane[1], node.plane[2]].into());
-                }
+                let first = triangles.len();
+                fan(&mut positions, &mut triangles, &polygon.positions);
+                face_along(&positions, &mut triangles[first..], [node.plane[0], node.plane[1], node.plane[2]].into());
             }
             meshes.push(LevelMesh { vertices: positions, triangles });
         }

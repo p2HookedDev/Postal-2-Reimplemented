@@ -22,7 +22,7 @@ use bevy::transform::components::Transform;
 use p2_bevy_assets::{to_bevy, unreal_to_bevy};
 use p2_host::settings::{ModernLevel, Settings, modern_on, modern_turned_off};
 use p2_math::Vector;
-use p2_physics::{BodyId, BodyParams, Contacts, Shape, World};
+use p2_physics::{Blocks, BodyId, BodyParams, Bounce, Contacts, Shape, World};
 use rustc_hash::FxHashMap;
 
 use crate::world::frame_facts::FrameFacts;
@@ -523,7 +523,7 @@ fn groups_to_drop(sizes: &[usize], joins: Option<usize>, cap: usize) -> Option<u
 fn world_around(triangles: Vec<[[f32; 3]; 3]>) -> World {
     let mut world = World::with_threads(Vector::new(0.0, 0.0, -GRAVITY), 1);
     if !triangles.is_empty() {
-        world.add_static_shape(&Shape::Mesh(triangles), Vector::new(0.0, 0.0, 0.0), [0.0, 0.0, 0.0, 1.0]).ok();
+        world.add_static_shape(&Shape::Mesh(triangles), Vector::new(0.0, 0.0, 0.0), [0.0, 0.0, 0.0, 1.0], Blocks::AllBodies).ok();
     }
     world
 }
@@ -539,6 +539,7 @@ fn add_piece(world: &mut World, kind: PieceKind, piece: &Piece, velocity: Vector
         angular_damping: 0.8,
         friction: traits.friction,
         restitution: traits.restitution,
+        bounce: Bounce::Own,
         asleep: false,
         stay_upright: false,
         allow_yaw: false,

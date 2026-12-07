@@ -1,5 +1,5 @@
 use p2_assets::Terrain;
-use p2_physics::{BodyId, BodyParams, JointLimit, JointParams, PartParams, RagdollParams, Shape, World};
+use p2_physics::{BodyId, BodyParams, Bounce, JointLimit, JointParams, PartParams, RagdollParams, Shape, World};
 
 const GRAVITY: [f32; 3] = [0.0, 0.0, -950.0];
 const SIZE: usize = 64;
@@ -212,6 +212,7 @@ fn fast_small_sphere_does_not_tunnel() {
             angular_damping: 0.0,
             friction: 0.7,
             restitution: 0.3,
+            bounce: Bounce::Multiplied,
             asleep: false,
             stay_upright: false,
             allow_yaw: false,

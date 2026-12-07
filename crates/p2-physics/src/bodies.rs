@@ -1,7 +1,7 @@
 use rapier3d::prelude::*;
 
 use crate::{
-    BodyId, BodyParams, Contacts, Error, LEVEL_FRICTION, LEVEL_RESTITUTION, MOVER_REACH, Shape, StaticId, World, body_collider, body_pair,
+    Blocks, BodyId, BodyParams, Bounce, Contacts, Error, LEVEL_FRICTION, LEVEL_RESTITUTION, MOVER_REACH, Shape, StaticId, World, body_collider, body_pair,
     collider, from_rapier, level_contact, pose, to_rapier, vectors, with_material,
 };
 
@@ -15,6 +15,7 @@ impl World {
     pub fn remove_static(&mut self, id: StaticId) {
         let Some(reach) = self.colliders.get(id.0).map(|c| c.compute_aabb().loosened(MOVER_REACH)) else { return };
         self.level.retain(|&h| h != id.0);
+        self.hooks.loose_only.remove(&id.0);
         self.colliders.remove(id.0, &mut self.islands, &mut self.bodies, &mut self.soft_bodies, true);
         self.wake_in(&[reach]);
     }
@@ -36,9 +37,13 @@ impl World {
         Ok(self.add_level(collider))
     }
 
-    pub fn add_static_shape(&mut self, shape: &Shape, location: p2_math::Vector, rotation: [f32; 4]) -> Result<StaticId, Error> {
+    pub fn add_static_shape(&mut self, shape: &Shape, location: p2_math::Vector, rotation: [f32; 4], blocks: Blocks) -> Result<StaticId, Error> {
         let Some(collider) = collider(shape) else { return Err(Error::Mesh("no convex hull".to_owned())) };
-        Ok(self.add_level(collider.position(pose(location, rotation))))
+        let id = self.add_level(collider.position(pose(location, rotation)));
+        if blocks == Blocks::LooseBodies {
+            self.hooks.loose_only.insert(id.0);
+        }
+        Ok(id)
     }
 
     pub fn add_body(&mut self, params: &BodyParams) -> BodyId {
@@ -62,7 +67,17 @@ impl World {
         if builders.is_empty() {
             builders.push(ColliderBuilder::ball(1.0));
         }
-        let colliders: Vec<Collider> = builders.into_iter().map(|builder| body_collider(builder, params.friction, params.restitution).build()).collect();
+        let colliders: Vec<Collider> = builders
+            .into_iter()
+            .map(|builder| {
+                let collider = body_collider(builder, params.friction, params.restitution);
+                match params.bounce {
+                    Bounce::Multiplied => collider,
+                    Bounce::Own => collider.restitution_combine_rule(CoefficientCombineRule::Max),
+                }
+                .build()
+            })
+            .collect();
         let volume: f32 = colliders.iter().map(Collider::volume).sum();
         for mut collider in colliders {
             if params.mass > 0.0 && volume > 0.0 {
@@ -100,6 +115,7 @@ impl World {
         self.hooks.disabled.retain(|&(a, b)| a != id.0 && b != id.0);
         self.hooks.level_only.remove(&id.0);
         self.hooks.movers.remove(&id.0);
+        self.hooks.ever_joined.remove(&id.0);
         self.moving.remove(&id.0);
         self.forget_ragdoll_part(id.0);
         self.take_out_body(id);

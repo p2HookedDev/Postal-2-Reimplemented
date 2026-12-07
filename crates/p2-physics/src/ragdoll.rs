@@ -641,6 +641,7 @@ mod tests {
             angular_damping: 0.0,
             friction: 0.8,
             restitution: 0.0,
+            bounce: crate::Bounce::Multiplied,
             asleep: false,
             stay_upright: false,
             allow_yaw: false,

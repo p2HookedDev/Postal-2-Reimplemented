@@ -11,6 +11,25 @@ impl World {
         }
     }
 
+    /// Karma enables every disabled body joined to an enabled one, so a joint never pins a body to a frozen partner.
+    fn wake_joined(&mut self) {
+        while !self.dormant.is_empty() {
+            let joined: Vec<RigidBodyHandle> = self
+                .impulse_joints
+                .iter()
+                .flat_map(|(_, joint)| [(joint.body1(), joint.body2()), (joint.body2(), joint.body1())])
+                .filter(|&(this, other)| self.dormant.contains(&this) && self.bodies.get(other).is_some_and(|body| body.is_dynamic() && !body.is_sleeping()))
+                .map(|(this, _)| this)
+                .collect();
+            if joined.is_empty() {
+                return;
+            }
+            for handle in joined {
+                self.wake(BodyId(handle));
+            }
+        }
+    }
+
     fn wake_body(&mut self, handle: RigidBodyHandle) {
         let dormant = self.dormant.remove(&handle);
         if let Some(body) = self.bodies.get_mut(handle) {
@@ -49,6 +68,7 @@ impl World {
         self.parameters.dt = STEP;
         let moves: Vec<(RigidBodyHandle, Pose, Pose)> = self.moving.drain().filter_map(|(handle, to)| Some((handle, *self.bodies.get(handle)?.position(), to))).collect();
         self.wake_near_movers(&moves);
+        self.wake_joined();
         for substep in 1..=steps {
             if substep == steps {
                 self.before.clear();

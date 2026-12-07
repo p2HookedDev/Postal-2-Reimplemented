@@ -30,7 +30,7 @@ fn steps_owed(owed: f32) -> (u32, f32) {
     if steps > MAX_STEPS { (MAX_STEPS, 0.0) } else { (steps, (owed - steps as f32 * STEP).max(0.0)) }
 }
 const LEVEL_FRICTION: f32 = 1.0;
-const LEVEL_RESTITUTION: f32 = 1.0;
+const LEVEL_RESTITUTION: f32 = 0.0;
 const MOVER_REACH: f32 = 16.0;
 
 fn to_rapier(v: p2_math::Vector) -> Vector {
@@ -90,9 +90,18 @@ pub struct BodyParams {
     pub angular_damping: f32,
     pub friction: f32,
     pub restitution: f32,
+    pub bounce: Bounce,
     pub asleep: bool,
     pub stay_upright: bool,
     pub allow_yaw: bool,
+}
+
+/// Retail multiplies a prop's restitution with the other side's, and the level's is zero, so props never bounce off
+/// it. Our own effects (cut limbs, debris) keep their bounce off the level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bounce {
+    Multiplied,
+    Own,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -124,6 +133,15 @@ struct Hooks {
     level_only: FxHashSet<RigidBodyHandle>,
     no_level: FxHashSet<RigidBodyHandle>,
     movers: FxHashSet<RigidBodyHandle>,
+    loose_only: FxHashSet<ColliderHandle>,
+    ever_joined: FxHashSet<RigidBodyHandle>,
+}
+
+/// Unlike retail, loose bodies stop on a static mesh without `bBlockKarma`; a body ever held by a joint passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blocks {
+    AllBodies,
+    LooseBodies,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +177,12 @@ impl PhysicsHooks for Hooks {
                 || (!self.movers.contains(&a) && !self.movers.contains(&b) && (self.level_only.contains(&a) || self.level_only.contains(&b))))
         {
             return None;
+        }
+        if !self.ever_joined.is_empty() {
+            let passes = |body: Option<RigidBodyHandle>, other: ColliderHandle| body.is_some_and(|b| self.ever_joined.contains(&b)) && self.loose_only.contains(&other);
+            if passes(context.rigid_body1, context.collider2) || passes(context.rigid_body2, context.collider1) {
+                return None;
+            }
         }
         if !self.no_level.is_empty() {
             let level_mesh = |collider: ColliderHandle| context.colliders.get(collider).is_some_and(|c| c.user_data == level_contact::ONE_SIDED);
@@ -310,7 +334,7 @@ mod tests {
     fn a_body_rests_on_a_static_triangle_mesh_given_in_world_space() {
         let mut world = World::new([0.0, 0.0, -950.0].into());
         let slab = Shape::Mesh(vec![[[-200.0, -200.0, 8.0], [200.0, -200.0, 8.0], [200.0, 200.0, 8.0]], [[-200.0, -200.0, 8.0], [200.0, 200.0, 8.0], [-200.0, 200.0, 8.0]]]);
-        world.add_static_shape(&slab, p2_math::Vector::ZERO, [0.0, 0.0, 0.0, 1.0]).unwrap();
+        world.add_static_shape(&slab, p2_math::Vector::ZERO, [0.0, 0.0, 0.0, 1.0], Blocks::AllBodies).unwrap();
         let body = world.add_body(&crate_box([0.0, 0.0, 60.0].into()));
         for _ in 0..240 {
             world.step(STEP);
@@ -345,6 +369,7 @@ mod tests {
             angular_damping: 0.0,
             friction: 0.8,
             restitution: 0.0,
+            bounce: Bounce::Multiplied,
             asleep: false,
             stay_upright: false,
             allow_yaw: false,
@@ -354,6 +379,27 @@ mod tests {
     fn floor(world: &mut World) {
         let vertices = [[-1000.0, -1000.0, 0.0], [1000.0, -1000.0, 0.0], [1000.0, 1000.0, 0.0], [-1000.0, 1000.0, 0.0]];
         world.add_static_mesh(&vertices, vec![[0, 1, 2], [0, 2, 3]]).unwrap();
+    }
+
+    #[test]
+    fn a_prop_stops_on_the_level_and_our_own_bodies_bounce_off_it() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        floor(&mut world);
+        let springy = |x: f32, bounce: Bounce| BodyParams { restitution: 1.0, bounce, ..crate_box([x, 0.0, 200.0].into()) };
+        let bodies = [Bounce::Multiplied, Bounce::Own].map(|bounce| world.add_body(&springy(if bounce == Bounce::Own { 300.0 } else { 0.0 }, bounce)));
+        let mut highest = [0.0_f32; 2];
+        let mut landed = [false; 2];
+        for _ in 0..90 {
+            world.step(STEP);
+            for ((&body, high), down) in bodies.iter().zip(&mut highest).zip(&mut landed) {
+                let z = world.pose(body).unwrap().0.z;
+                *down |= z < 20.0;
+                if *down {
+                    *high = high.max(z);
+                }
+            }
+        }
+        assert!(highest[0] < 25.0 && highest[1] > 100.0, "highest after landing: prop {}, own {}", highest[0], highest[1]);
     }
 
     #[test]

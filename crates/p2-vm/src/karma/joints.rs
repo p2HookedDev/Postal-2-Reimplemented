@@ -51,6 +51,25 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
+    /// As retail, a body leaving Karma ends every joint holding it and sets the joint's Physics to none, with no event.
+    pub(super) fn end_joints_of(&mut self, actor: ObjectId) {
+        let ended: Vec<ObjectId> = self
+            .karma
+            .joints
+            .keys()
+            .filter(|&&joint| [Prop::KConstraintActor1, Prop::KConstraintActor2].into_iter().any(|prop| self.store.object_of(joint, prop) == Some(actor)))
+            .copied()
+            .collect();
+        for joint in ended {
+            if let Some(id) = self.karma.joints.remove(&joint)
+                && let Some(world) = &mut self.karma.world
+            {
+                world.remove_joint(id);
+            }
+            self.store.set(joint, Prop::Physics, Value::Byte(EPhysics::None as u8));
+        }
+    }
+
     pub(crate) fn karma_update_joint(&mut self, joint: ObjectId) {
         let (Some(&id), Some(kind)) = (self.karma.joints.get(&joint), self.joint_kind(joint)) else { return };
         if let Some(world) = &mut self.karma.world {

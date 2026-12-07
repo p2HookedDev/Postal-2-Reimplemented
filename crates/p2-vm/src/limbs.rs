@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use p2_physics::{BodyId, BodyParams, Shape};
+use p2_physics::{BodyId, BodyParams, Bounce, Shape};
 
 use p2_math::{Rotator, Vector, quat_to_rotator, radians, rotator_to_quat};
 use crate::enums::{EDrawType, EPhysics};
@@ -302,6 +302,7 @@ impl<L: LoaderRef> Vm<L> {
             angular_damping: ANGULAR_DAMPING,
             friction: FRICTION,
             restitution: RESTITUTION,
+            bounce: Bounce::Own,
             asleep: false,
             stay_upright: false,
             allow_yaw: false,

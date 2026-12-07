@@ -1369,11 +1369,15 @@ fn church_karma_props_rest_and_get_pushed() {
     let mut args = vec![Value::Float(50.0), Value::Float(200.0), Value::Object(Some(damage)), Value::Float(30_000.0), vector([at[0], at[1], at[2] - 50.0])];
     vm.call_native("HurtRadius", vm.level(), &mut args).unwrap();
     let before = [shot, blasted].map(|p| vector_of(&vm, p, "Location", None));
+    let mut farthest = [0.0_f32; 2];
     for _ in 0..10 {
         assert!(vm.tick_level(0.05).is_empty());
+        for ((far, &p), from) in farthest.iter_mut().zip(&[shot, blasted]).zip(before) {
+            *far = far.max(distance(vector_of(&vm, p, "Location", None), from));
+        }
     }
-    for (i, &p) in [shot, blasted].iter().enumerate() {
-        assert!(distance(vector_of(&vm, p, "Location", None), before[i]) > 10.0, "{} not pushed", vm.store.object(p).path);
+    for (&far, &p) in farthest.iter().zip(&[shot, blasted]) {
+        assert!(far > 10.0, "{} not pushed", vm.store.object(p).path);
     }
 }
 

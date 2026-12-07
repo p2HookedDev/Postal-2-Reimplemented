@@ -76,6 +76,7 @@ impl World {
         };
         let data = GenericJointBuilder::new(locked).local_frame1(frame(&joint.frames[0])).local_frame2(frame(&joint.frames[1])).build();
         let id = JointId(self.impulse_joints.insert(first, second, data, true));
+        self.hooks.ever_joined.extend(joint.second.map(|body| body.0).into_iter().chain([first]));
         if joint.collision == JointCollision::Dropped {
             match joint.second {
                 Some(_) => self.hooks.disabled.insert(body_pair(first, second)),
@@ -158,7 +159,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BodyParams, Shape};
+    use crate::{Blocks, BodyParams, Bounce, Shape};
 
     fn crate_at(location: [f32; 3]) -> BodyParams {
         BodyParams {
@@ -170,6 +171,7 @@ mod tests {
             angular_damping: 0.0,
             friction: 0.5,
             restitution: 0.0,
+            bounce: Bounce::Multiplied,
             asleep: false,
             stay_upright: false,
             allow_yaw: false,
@@ -218,6 +220,18 @@ mod tests {
     }
 
     #[test]
+    fn a_joined_body_swings_through_a_mesh_that_stops_loose_bodies() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        let floor = Shape::Box([2000.0, 2000.0, 10.0].into());
+        world.add_static_shape(&floor, [0.0, 0.0, -10.0].into(), [0.0, 0.0, 0.0, 1.0], Blocks::LooseBodies).expect("a floor");
+        let hung = pendulum(&mut world, 20.0, JointCollision::Kept);
+        let loose = world.add_body(&crate_at([300.0, 0.0, 50.0]));
+        let low = lowest(&mut world, hung);
+        let (at, _) = world.pose(loose).expect("the body is in the world");
+        assert!(low < -40.0 && at.z > 0.0, "hung body lowest {low}, loose body at {at:?}");
+    }
+
+    #[test]
     fn a_springy_hinge_turns_its_body_to_the_wanted_angle_about_the_primary_axis() {
         let mut world = World::new([0.0; 3].into());
         let body = world.add_body(&crate_at([0.0; 3]));
@@ -244,6 +258,20 @@ mod tests {
         }
         let (at, _) = world.pose(body).expect("the body is in the world");
         assert!((at.z + 10.0).abs() < 1.0 && at.x.abs() < 0.1 && at.y.abs() < 0.1, "{at:?}");
+    }
+
+    #[test]
+    fn a_dormant_body_wakes_with_the_body_it_is_joined_to() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        let awake = world.add_body(&crate_at([0.0; 3]));
+        let dormant = world.add_body(&BodyParams { asleep: true, ..crate_at([0.0, 0.0, -40.0]) });
+        let frames = [frame([0.0, 0.0, -20.0]), frame([0.0, 0.0, 20.0])];
+        world.add_joint(&PlacedJoint { first: awake, second: Some(dormant), frames, kind: JointKind::BallSocket, collision: JointCollision::Dropped });
+        for _ in 0..30 {
+            world.step(1.0 / 60.0);
+        }
+        let (at, _) = world.pose(dormant).expect("the body is in the world");
+        assert!(at.z < -100.0, "{at:?}");
     }
 
     #[test]

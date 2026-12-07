@@ -1,4 +1,4 @@
-use p2_physics::{BodyId, BodyParams, JointLimit, JointParams, PartParams, RagdollParams, Shape, World};
+use p2_physics::{BodyId, BodyParams, Bounce, JointLimit, JointParams, PartParams, RagdollParams, Shape, World};
 
 const GRAVITY: [f32; 3] = [0.0, 0.0, -950.0];
 const HALF: [f32; 3] = [300.0, 300.0, 150.0];
@@ -295,6 +295,7 @@ fn a_prop_with_its_origin_under_the_floor_stays_on_it() {
         angular_damping: 0.1,
         friction: 0.7,
         restitution: 0.0,
+        bounce: Bounce::Multiplied,
         asleep: false,
         stay_upright: false,
         allow_yaw: false,
@@ -331,6 +332,7 @@ fn a_ball_dropped_into_an_open_cabin_mover_lands_inside() {
         angular_damping: 0.1,
         friction: 0.7,
         restitution: 0.0,
+        bounce: Bounce::Multiplied,
         asleep: false,
         stay_upright: false,
         allow_yaw: false,
@@ -355,6 +357,7 @@ fn a_body_with_half_gravity_falls_half_as_far() {
             angular_damping: 0.0,
             friction: 0.0,
             restitution: 0.0,
+            bounce: Bounce::Multiplied,
             asleep: false,
             stay_upright: false,
             allow_yaw: false,
