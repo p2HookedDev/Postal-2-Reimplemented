@@ -1,6 +1,7 @@
 use bevy::math::UVec2;
 use bevy::window::{Monitor, MonitorSelection, PresentMode, VideoModeSelection, Window, WindowMode};
-use p2_vm::{WindowRequest, ini_truthy};
+use p2_handoff::WindowRequest;
+use p2_package::ini_truthy;
 
 pub const ENGINE_SECTION: &str = "Engine.Engine";
 
@@ -52,15 +53,15 @@ pub fn present_mode(vsync: bool, triple_buffering: bool) -> PresentMode {
     }
 }
 
-static VIDEO_MODES: std::sync::OnceLock<Vec<p2_vm::VideoMode>> = std::sync::OnceLock::new();
+static VIDEO_MODES: std::sync::OnceLock<Vec<p2_handoff::VideoMode>> = std::sync::OnceLock::new();
 
 pub fn note_video_modes(monitor: &Monitor) {
     if !monitor.video_modes.is_empty() {
-        VIDEO_MODES.get_or_init(|| monitor.video_modes.iter().map(|mode| p2_vm::VideoMode { width: mode.physical_size.x, height: mode.physical_size.y, refresh_rate: mode.refresh_rate_millihertz / 1000, bit_depth: u32::from(mode.bit_depth) }).collect());
+        VIDEO_MODES.get_or_init(|| monitor.video_modes.iter().map(|mode| p2_handoff::VideoMode { width: mode.physical_size.x, height: mode.physical_size.y, refresh_rate: mode.refresh_rate_millihertz / 1000, bit_depth: u32::from(mode.bit_depth) }).collect());
     }
 }
 
-pub fn video_modes() -> &'static [p2_vm::VideoMode] {
+pub fn video_modes() -> &'static [p2_handoff::VideoMode] {
     VIDEO_MODES.get().map_or(&[], Vec::as_slice)
 }
 

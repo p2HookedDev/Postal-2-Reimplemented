@@ -1,7 +1,7 @@
 use std::f32::consts::{PI, TAU};
 
 use bevy::math::Vec3;
-use p2_vm::FluidType;
+use p2_handoff::FluidType;
 use rustc_hash::FxHashMap;
 
 use super::air_draw::{DROP_WORDS, Shape, bead_of, drop_record};

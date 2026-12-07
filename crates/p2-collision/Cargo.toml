@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 p2-math.workspace = true
 p2-assets.workspace = true
+rustc-hash.workspace = true
 
 [dev-dependencies]
 p2-package.workspace = true

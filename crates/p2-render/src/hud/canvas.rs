@@ -3,7 +3,7 @@ use bevy::ecs::prelude::Resource;
 use bevy::image::Image;
 use bevy_egui::{EguiContexts, EguiTextureHandle, egui};
 use p2_assets::Font;
-use p2_vm::{CameraEffect, CanvasItem, ERenderStyle, Flash, Overlay, ScreenEffects, Title, call_slots};
+use p2_handoff::{CameraEffect, CanvasItem, ERenderStyle, Flash, Overlay, ScreenEffects, Title, call_slots};
 use rustc_hash::FxHashMap;
 use crate::world::modern_view::ModernView;
 use crate::world::view::MainView;

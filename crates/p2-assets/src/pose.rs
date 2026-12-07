@@ -86,7 +86,14 @@ pub fn direction_on(directions: &[(usize, MeshDirection)], bone: usize) -> Optio
 }
 
 pub fn bone_frames(parents: &[usize], local: &[LocalBone], scale: impl Fn(usize) -> f32, directions: &[(usize, MeshDirection)]) -> Vec<Frame> {
-    let mut frames: Vec<Frame> = Vec::with_capacity(local.len());
+    let mut frames = Vec::with_capacity(local.len());
+    bone_frames_into(parents, local, scale, directions, &mut frames);
+    frames
+}
+
+/// The one skeletal pose composer: the game's bone queries and the drawn skeleton both come from here.
+pub fn bone_frames_into(parents: &[usize], local: &[LocalBone], scale: impl Fn(usize) -> f32, directions: &[(usize, MeshDirection)], frames: &mut Vec<Frame>) {
+    frames.clear();
     for (bone, &(q, position)) in local.iter().enumerate() {
         let q = normalize(q);
         let q = if bone == 0 { q } else { [-q[0], -q[1], -q[2], q[3]] };
@@ -98,7 +105,6 @@ pub fn bone_frames(parents: &[usize], local: &[LocalBone], scale: impl Fn(usize)
             None => placed,
         });
     }
-    frames
 }
 
 pub fn subtree(parents: &[usize], start: Option<usize>) -> Vec<bool> {

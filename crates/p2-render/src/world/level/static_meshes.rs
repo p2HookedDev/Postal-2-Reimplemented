@@ -37,6 +37,7 @@ pub struct MeshPlacing<I> {
     pub transform: Transform,
     pub instance: Option<(I, MeshLighting)>,
     pub placement: Option<Placement>,
+    pub floor: Option<Placement>,
     pub follow: Option<FollowActor>,
     pub fixed: Option<Placement>,
     pub only_from: Option<Vec<u8>>,
@@ -75,6 +76,7 @@ pub struct StaticParts {
     pub sky_models: Vec<ModelView>,
     pub followers: Vec<MovingModel<FollowActor>>,
     pub collisions: Vec<MeshCollision>,
+    pub floors: Vec<MeshCollision>,
     pub solid_meshes: Vec<MeshCollision>,
     pub lamp_casters: Vec<[[f32; 3]; 3]>,
     pub lamp_masked: Vec<MaskedCaster>,
@@ -137,8 +139,11 @@ fn static_mesh_models(
     let local_box = points_box(mesh.positions.iter().map(|&p| to_bevy(p)));
     let mut unlit: [Vec<(Transform, Option<ZoneCulled>)>; 2] = Default::default();
     let mut shared: Option<Arc<StaticMesh>> = None;
-    for MeshPlacing { transform, instance, placement, follow, fixed, only_from, lod } in placements {
+    for MeshPlacing { transform, instance, placement, floor, follow, fixed, only_from, lod } in placements {
         let collision = placement.map(|Placement { location, rotation, scale, pre_pivot }| MeshCollision::new(&mesh, location, rotation, scale, pre_pivot));
+        if let Some(Placement { location, rotation, scale, pre_pivot }) = floor {
+            parts.floors.push(collision.clone().unwrap_or_else(|| MeshCollision::new(&mesh, location, rotation, scale, pre_pivot)));
+        }
         let world_box = placed_box(local_box, &transform);
         let zones = world_box.map_or_else(Vec::new, |(min, max)| p2_collision::box_zones(level.model, min.into(), max.into()));
         let (in_sky, in_world) = crate::world::scene::sky_and_world(&zones, level.sky_zone);
@@ -253,12 +258,12 @@ pub fn resolve_mesh_paths(
         let skins = skins.iter().map(|skin| skin.as_ref().and_then(SkinMaterial::path).and_then(&mut export).unwrap_or((id, 0))).collect();
         let actors = actors
             .into_iter()
-            .map(|MeshPlacing { transform, instance, placement, follow, fixed, only_from, lod }| {
+            .map(|MeshPlacing { transform, instance, placement, floor, follow, fixed, only_from, lod }| {
                 let instance = instance.map(|(path, lighting)| {
                     let reference = path.and_then(|path| export(&path)).filter(|&(p, _)| p == id).map(|(_, reference)| reference);
                     (reference, lighting)
                 });
-                MeshPlacing { transform, instance, placement, follow, fixed, only_from, lod }
+                MeshPlacing { transform, instance, placement, floor, follow, fixed, only_from, lod }
             })
             .collect::<Vec<_>>();
         placements.entry((mesh, skins)).or_default().extend(actors);

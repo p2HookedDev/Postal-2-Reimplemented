@@ -9,7 +9,7 @@ use bevy::ecs::schedule::common_conditions::resource_exists;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, EguiUserTextures, egui};
 use p2_bevy_assets::to_bevy;
 use p2_host::settings::{ModernLevel, Settings};
-use p2_vm::PersonHit;
+use p2_handoff::PersonHit;
 
 use crate::effects::particle_throw::{between, next_unit};
 use crate::gpu::screen_pass::modern_level;
@@ -226,7 +226,7 @@ mod tests {
     use super::*;
 
     fn hit(damage: f32) -> PersonHit {
-        PersonHit { person: p2_vm::ObjectId::from_index(1), at: [0.0; 3].into(), momentum: [0.0; 3].into(), damage, alive: true, headshot: false }
+        PersonHit { person: p2_handoff::ObjectId::from_index(1), at: [0.0; 3].into(), momentum: [0.0; 3].into(), damage, alive: true, headshot: false }
     }
 
     #[test]

@@ -1,0 +1,147 @@
+use super::*;
+
+impl Simulation {
+    pub(in crate::play) fn run(&mut self, mut job: Job) -> VmFrame {
+        let mut frame = std::mem::take(&mut job.frame).recycle(job.step);
+        let playing = job.playing && self.player_pawn.is_some();
+        self.vm.options.player_physics = playing;
+        self.diagnostics.set_vm_profile(&mut self.vm, job.vm_profile);
+        let started = Instant::now();
+        for &MovieStatus { movie, width, height, playing } in &job.movie_status {
+            self.vm.set_movie_status(movie, width, height, playing);
+        }
+        self.vm.set_emitter_reports(std::mem::take(&mut job.emitter_reports));
+        if playing && let Err(error) = job.key_events.iter().try_for_each(|&(key, pressed)| self.vm.key_event(key, if pressed { p2_unreal::KeyChange::Press } else { p2_unreal::KeyChange::Release })).and_then(|()| self.vm.player_input(&job.held, job.mouse)) {
+            bevy::log::warn!("input: {error}");
+        }
+        let errors = self.vm.tick_level(job.step);
+        let tick = started.elapsed();
+        frame.part("vm tick", started);
+        if job.vm_profile == VmProfile::TickByClass && self.diagnostics.census_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+            self.diagnostics.census_at = Some(Instant::now());
+            self.diagnostics.log_census(&mut self.vm);
+        }
+        for (actor, error) in errors.iter().take(3) {
+            bevy::log::warn!("{actor}: {error}");
+        }
+        for line in self.vm.diagnostics.log.drain(..) {
+            if !self.diagnostics.logged.contains(&line) {
+                bevy::log::info!("vm: {line}");
+                self.diagnostics.logged.insert(line);
+            }
+        }
+        let started = Instant::now();
+        if job.playing {
+            match self.vm.player_view() {
+                Ok(Some(view)) => {
+                    self.view = Some(view);
+                    frame.view = Some(view);
+                }
+                Ok(None) => {}
+                Err(error) => bevy::log::warn!("view: {error}"),
+            }
+        }
+        self.take_audio_commands(&mut frame);
+        // Unmarked actors put POSTAL 2's pawns into stasis; photo mode's free camera marks nothing so it wakes no one.
+        let photo = photo::PhotoMode::read(&mut self.vm);
+        if !photo.active {
+            self.find_drawn_without_model(&job);
+        }
+        for &actor in job.visible.iter().chain(&self.render_marks.marked).filter(|_| !photo.active) {
+            if let Err(error) = self.vm.mark_rendered(actor) {
+                bevy::log::warn!("{actor:?}: {error}");
+            }
+        }
+        for &(actor, BoneFrame { location, axes }) in &job.placed {
+            self.vm.place_attachment(actor, location, axes.map(Into::into));
+        }
+        frame.part("vm view", started);
+        let started = Instant::now();
+        self.begin_reads(photo);
+        let followed = &job.followed;
+        let mut recent = std::mem::take(&mut self.recent_read);
+        recent.clear();
+        recent.extend(self.recent.iter().flatten().copied().filter(|actor| !followed.contains(actor)));
+        for &actor in followed.iter().chain(&recent) {
+            self.pass_actor(actor, &mut frame);
+        }
+        frame.part("vm read actors", started);
+        let started = Instant::now();
+        for &actor in followed {
+            if job.visible.contains(&actor) || job.casting.contains(&actor) || !self.poses.posed.contains(&actor) {
+                self.read_pose(actor, &mut frame);
+            }
+        }
+        for &actor in &recent {
+            self.read_pose(actor, &mut frame);
+        }
+        self.recent_read = recent;
+        frame.part("vm read poses", started);
+        self.vm.set_video_modes(p2_host::window::video_modes());
+        if let Some([x, y]) = job.cursor {
+            self.vm.set_mouse_position(x, y);
+        }
+        frame.hud.pointer = self.vm.pointer();
+        if !job.typed.is_empty()
+            && let Err(error) = self.vm.typed(&job.typed)
+        {
+            bevy::log::warn!("typed: {error}");
+        }
+        frame.kept.travel = self
+            .vm
+            .take_commands(|command| matches!(command, HostCommand::Travel(_)))
+            .filter_map(|command| if let HostCommand::Travel(url) = command { Some(url) } else { None })
+            .last();
+        let started = Instant::now();
+        self.draw_hud(&mut frame, job.canvas);
+        frame.part("hud scripts", started);
+        self.vm.set_stat_time(p2_unreal::StatTime::Actor, tick);
+        self.vm.set_stat_time(p2_unreal::StatTime::Hud, started.elapsed());
+        let started = Instant::now();
+        self.read_after_hud(&mut frame, &job.watched, &job.sounding, photo);
+        self.particles.read_beam_ends(&self.vm, &mut frame.particles, &job.beam_tags);
+        frame.part("vm read after hud", started);
+        frame.diagnostics.profile = self.vm.diagnostics.tick_profile.take().unwrap_or_default();
+        let vm_time = frame.diagnostics.times.iter().filter(|(name, _)| !name.starts_with("after hud: ")).map(|(_, time)| *time).sum();
+        let functions = self.vm.take_function_profile();
+        self.trace_frame(&functions);
+        self.diagnostics.log_work(&mut self.vm, vm_time, functions);
+        frame.job_buffers = JobBuffers { held: job.held, followed: job.followed, visible: job.visible, casting: job.casting, placed: job.placed, watched: job.watched };
+        frame
+    }
+
+    fn take_audio_commands(&mut self, frame: &mut VmFrame) {
+        let commands: Vec<_> = self.vm.take_commands(|command| matches!(command, HostCommand::Sound(_) | HostCommand::Music(_) | HostCommand::StopSounds(_))).collect();
+        let at = |actor: Option<ObjectId>| actor.map(|actor| self.vm.store.location(actor));
+        for command in commands {
+            match command {
+                HostCommand::Sound(played) => {
+                    let position = played.location.or_else(|| at(played.actor));
+                    frame.audio.sounds.push((played, position));
+                }
+                HostCommand::Music(command) => {
+                    let (actor, song) = match &command {
+                        MusicCommand::Play { actor, song, .. } => (*actor, self.music.song(self.vm.loader(), song)),
+                        _ => (None, None),
+                    };
+                    frame.music.commands.push((command, at(actor), song));
+                }
+                HostCommand::StopSounds(stop) => {
+                    frame.audio.sounds.retain(|(played, _)| !stop.stops(played.in_scene));
+                    frame.music.commands.retain(|(command, ..)| !matches!(command, MusicCommand::Play { in_scene, .. } if stop.stops(*in_scene)));
+                    frame.audio.sound_stop = frame.audio.sound_stop.max(Some(stop));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn read_pose(&mut self, actor: ObjectId, frame: &mut VmFrame) {
+        let pose = self.actor_pose(actor);
+        frame.poses.insert(actor, pose);
+        if let Some(bones) = self.vm.ragdoll_pose(actor) {
+            frame.ragdolls.insert(actor, bones);
+        }
+        self.poses.posed.insert(actor);
+    }
+}

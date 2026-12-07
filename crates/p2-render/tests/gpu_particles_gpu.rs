@@ -22,7 +22,7 @@ use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::view::{DebandDither, Msaa, Tonemapping};
 use p2_host::settings::{MODERN_GPU_PARTICLES, MODERN_GRAPHICS, Settings};
-use p2_collision::{BspHulls, MeshCollision, MeshSet};
+use p2_collision::{MeshCollision, MeshSet};
 use p2_math::{Rotator, Vector};
 use p2_particles::{DrawStyle, EmitterProperties, SpriteParticle};
 use p2_render::MainPassExtraSystems;
@@ -73,7 +73,6 @@ fn floor_under() -> StaticCollision {
     let meshes = vec![MeshCollision::placed(floor, Vector::ZERO, Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO)];
     StaticCollision {
         model: p2_assets::Model::default(),
-        hulls: BspHulls::default(),
         terrains: Vec::new(),
         mesh_set: MeshSet::new(&meshes),
         solid_meshes: Vec::new(),

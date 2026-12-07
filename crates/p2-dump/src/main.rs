@@ -609,8 +609,8 @@ fn above_probe(pkg: &Package, data: &[u8], loader: &Loader, out: &mut impl Write
 const NATIVE_READS_FLAG: &str = "--native-reads";
 
 fn native_reads(out: &mut impl Write) -> anyhow::Result<()> {
-    for &(field, read) in p2_vm::ROWS {
-        let reader = if let p2_vm::NativeRead::Gap(reader) = read { reader } else { "" };
+    for &(field, read) in p2_unreal::ROWS {
+        let reader = if let p2_unreal::NativeRead::Gap(reader) = read { reader } else { "" };
         writeln!(out, "{}\t{}\t{}\t{reader}", field.class().name, field.declared().name, read.label())?;
     }
     Ok(())
@@ -624,9 +624,9 @@ fn script_reads(install: &Path, out: &mut impl Write) -> anyhow::Result<()> {
         let path = system.join(package).with_extension("u");
         let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         let pkg = Package::parse(&data).with_context(|| format!("parsing {}", path.display()))?;
-        p2_vm::script_properties(&pkg, &data, &mut named);
+        p2_unreal::script_properties(&pkg, &data, &mut named);
     }
-    for &(field, read) in p2_vm::ROWS {
+    for &(field, read) in p2_unreal::ROWS {
         let key = (field.class().name.to_ascii_lowercase(), field.declared().name.to_ascii_lowercase());
         let scripts = if named.contains(&key) { "script" } else { "-" };
         writeln!(out, "{}\t{}\t{}\t{scripts}", field.class().name, field.declared().name, read.label())?;
@@ -647,12 +647,12 @@ fn dump_script_writes(install: &Path, out: &mut impl Write) -> anyhow::Result<()
         let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         let pkg = Package::parse(&data).with_context(|| format!("parsing {}", path.display()))?;
         let mut found = Vec::new();
-        p2_vm::script_writes(&pkg, &data, &mut found);
+        p2_unreal::script_writes(&pkg, &data, &mut found);
         for (class, field, writer) in found {
             writers.entry((class, field)).or_default().insert(writer);
         }
     }
-    for &(field, read) in p2_vm::ROWS {
+    for &(field, read) in p2_unreal::ROWS {
         let key = (field.class().name.to_ascii_lowercase(), field.declared().name.to_ascii_lowercase());
         if let Some(found) = writers.get(&key) {
             let listed: Vec<&str> = found.iter().map(String::as_str).collect();
@@ -663,8 +663,8 @@ fn dump_script_writes(install: &Path, out: &mut impl Write) -> anyhow::Result<()
 }
 
 fn native_layouts(install: &Path, mode: &str, out: &Path) -> anyhow::Result<()> {
-    let mut vm = p2_vm::Vm::new(std::sync::Arc::new(script_loader(install)?));
-    vm.options.native_layout = p2_vm::native::NativeLayout::Unchecked;
+    let mut vm = p2_unreal::Vm::new(std::sync::Arc::new(script_loader(install)?));
+    vm.options.native_layout = p2_unreal::native::NativeLayout::Unchecked;
     let text = match mode {
         GEN_NATIVE => vm.native_header()?,
         GEN_NATIVE_FUNCTIONS => vm.native_functions_header()?,

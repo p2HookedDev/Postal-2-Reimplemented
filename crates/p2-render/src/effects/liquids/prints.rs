@@ -15,7 +15,7 @@ use bevy::transform::components::{GlobalTransform, Transform};
 use p2_host::frame_times::FrameTimes;
 use p2_host::settings::{NORMAL_FLUID_DETAIL, ModernLevel, Settings};
 use p2_math::Vector;
-use p2_vm::FluidType;
+use p2_handoff::FluidType;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::kicks::{Kicks, MOST_MOVE, splashed, touched_floor};

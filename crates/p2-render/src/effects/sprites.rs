@@ -12,7 +12,7 @@ use bevy::pbr::MeshMaterial3d;
 use bevy::transform::components::Transform;
 use p2_assets::Blending;
 use p2_math::Vector;
-use p2_vm::ERenderStyle;
+use p2_handoff::ERenderStyle;
 use crate::world::components::{FollowActor, SceneView};
 use crate::effects::particle_material::{ParticleMaterial, ParticleMaterials, sprite_blend};
 
@@ -87,7 +87,7 @@ mod tests {
         app.init_resource::<Assets<Mesh>>().init_resource::<Assets<ParticleMaterial>>().add_plugins(SpritePlugin);
         let rotation = Quat::from_rotation_y(0.7);
         app.world_mut().spawn(SceneView { position: Vec3::ZERO, rotation });
-        let follow = FollowActor { actor: p2_vm::ObjectId::from_index(1), scale: [2.0, 3.0, 1.0].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
+        let follow = FollowActor { actor: p2_handoff::ObjectId::from_index(1), scale: [2.0, 3.0, 1.0].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
         let look = SpriteLook { image: Handle::default(), blending: None, style: Some(ERenderStyle::Translucent), texels: 64.0 };
         let sprite = app.world_mut().spawn((look, follow, Transform::from_xyz(1.0, 2.0, 3.0))).id();
         assert!(app.world().entity(sprite).contains::<Mesh3d>());

@@ -14,10 +14,11 @@ doctest = false
 [dependencies]
 # Crates that Bevy and our core both use (thiserror, log, ...) must come from bevy_dylib, not a second copy.
 bevy.workspace = true
+p2-handoff.workspace = true
 p2-movie.workspace = true
 p2-particles.workspace = true
 p2-render-cpu.workspace = true
-p2-vm.workspace = true
+p2-unreal.workspace = true
 
 [lints]
 workspace = true

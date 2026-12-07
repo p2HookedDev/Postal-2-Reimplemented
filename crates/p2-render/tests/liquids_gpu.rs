@@ -34,7 +34,7 @@ use p2_render::effects::liquids::layer_gpu::LayerGpuPlugin;
 use p2_render::effects::particle_frame::{DrawnActor, DrawnEmitter, DrawnParticles, Liquid, LiquidRole, Pour};
 use p2_particles::StripPoint;
 use p2_render::world::view::SceneView;
-use p2_vm::FluidType;
+use p2_handoff::FluidType;
 
 const SIZE: u32 = 128;
 

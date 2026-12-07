@@ -66,8 +66,7 @@ pub(crate) struct SceneBlur {
     weight: Vec4,
 }
 
-/// Retail's weight: `BlurAlpha` at full strength, weaker as frames take longer, rounded to a whole byte.
-fn new_frame_share(blur: p2_vm::MotionBlur, frame_time: f32) -> f32 {
+fn new_frame_share(blur: p2_handoff::MotionBlur, frame_time: f32) -> f32 {
     let strength = ((1.0 - frame_time / UNBLURRED_FRAME_TIME) * blur.alpha).clamp(0.0, 1.0);
     (f32::from(blur.blur_alpha) * strength + 255.0 * (1.0 - strength)).trunc() / 255.0
 }
@@ -177,12 +176,12 @@ mod tests {
 
     #[test]
     fn the_new_frame_takes_retails_byte_share_by_frame_time() {
-        let bullet_time = p2_vm::MotionBlur { blur_alpha: 128, alpha: 1.0 };
+        let bullet_time = p2_handoff::MotionBlur { blur_alpha: 128, alpha: 1.0 };
         assert_eq!(new_frame_share(bullet_time, 1.0 / 60.0), 149.0 / 255.0);
         assert_eq!(new_frame_share(bullet_time, 0.0), 128.0 / 255.0);
         assert_eq!(new_frame_share(bullet_time, 0.1), 1.0);
         assert_eq!(new_frame_share(bullet_time, 0.5), 1.0);
-        assert_eq!(new_frame_share(p2_vm::MotionBlur { blur_alpha: 128, alpha: 0.0 }, 0.0), 1.0);
+        assert_eq!(new_frame_share(p2_handoff::MotionBlur { blur_alpha: 128, alpha: 0.0 }, 0.0), 1.0);
     }
 
     #[test]

@@ -13,7 +13,7 @@ doctest = false
 
 [dependencies]
 p2-dylib-render.workspace = true
-p2-engine.workspace = true
+p2-bevy-host.workspace = true
 
 [lints]
 workspace = true

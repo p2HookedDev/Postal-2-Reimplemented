@@ -19,7 +19,7 @@ use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::render::view::{DebandDither, Msaa, Tonemapping};
 use p2_assets::Model;
-use p2_collision::{BspHulls, MeshSet};
+use p2_collision::MeshSet;
 use p2_host::settings::{MODERN_GRAPHICS, Settings};
 use p2_render::world::level_collision::{LevelCollision, StaticCollision};
 use p2_render::world::view::{CASTER_LAYER, OVERLAY_LAYERS, SUN_VIEW_LAYER, ShownScene};
@@ -41,7 +41,6 @@ fn light_at_the_eye() -> (SkinnedLighting, Arc<LightEnvironment>, StaticCollisio
     let environment = Arc::new(LightEnvironment::new(FxHashMap::from_iter([(0, sun), (1, lamp)]), vec![[ZONE; 3]], 1.0));
     let level = StaticCollision {
         model: Model::default(),
-        hulls: BspHulls::default(),
         terrains: Vec::new(),
         meshes: Vec::new(),
         mesh_set: MeshSet::default(),

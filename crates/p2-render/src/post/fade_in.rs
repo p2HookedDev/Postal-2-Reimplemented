@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn the_draws_are_walked_again_only_when_a_distance_or_a_draw_changes() {
-        let actor = p2_vm::ObjectId::from_index(1);
+        let actor = p2_handoff::ObjectId::from_index(1);
         let mut facts = FrameFacts { in_play: true, eye_to_view_target: Some(0.0), ..Default::default() };
         facts.cull_distances.insert(actor, 1000.0);
         let mut world = World::new();

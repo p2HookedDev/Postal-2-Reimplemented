@@ -6,7 +6,7 @@ use bevy::math::{Mat4, Quat, Vec3};
 use bevy::transform::components::Transform;
 use p2_bevy_assets::{rotator_matrix, unreal_mesh_matrix, unreal_to_bevy, unreal_transform};
 use p2_math::{Rotator, Vector};
-use p2_vm::ObjectId;
+use p2_handoff::ObjectId;
 use std::sync::Arc;
 
 pub const SKY_LAYER: usize = 2;

@@ -21,7 +21,7 @@ use crate::world::components::FollowBone;
 use crate::world::shader_layers::{Layers, Staged};
 use crate::world::terrain_material::TerrainPassLayer;
 use p2_render_cpu::AntiportalActor;
-use p2_vm::ObjectId;
+use p2_handoff::ObjectId;
 use crate::world::material_class::with_class;
 
 pub struct ModelView {

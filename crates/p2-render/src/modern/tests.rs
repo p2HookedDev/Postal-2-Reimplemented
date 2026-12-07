@@ -245,7 +245,7 @@ fn every_solid_world_mesh_casts_and_movers_stand_apart() {
     let mut world = World::new();
     world.insert_resource(settings("True"));
     world.init_resource::<SunCacheStale>();
-    let follow = FollowActor { actor: p2_vm::ObjectId::from_index(1), scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
+    let follow = FollowActor { actor: p2_handoff::ObjectId::from_index(1), scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
     let floor = world.spawn(Mesh3d::default()).id();
     let prop = world.spawn((Mesh3d::default(), follow)).id();
     let settled = world.spawn((Mesh3d::default(), follow, StillProp(true))).id();
@@ -277,7 +277,7 @@ fn a_mover_keeps_its_layer_for_the_lamps_with_the_suns_shadows_off() {
     let mut world = World::new();
     world.insert_resource(settings("0", "3"));
     world.init_resource::<SunCacheStale>();
-    let follow = FollowActor { actor: p2_vm::ObjectId::from_index(1), scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
+    let follow = FollowActor { actor: p2_handoff::ObjectId::from_index(1), scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
     let prop = world.spawn((Mesh3d::default(), follow)).id();
     let system = world.register_system(sun_casters);
     world.run_system(system).unwrap();

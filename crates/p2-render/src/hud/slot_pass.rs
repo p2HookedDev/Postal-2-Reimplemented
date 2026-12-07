@@ -35,7 +35,7 @@ use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderDebugFlags
 use bevy::transform::components::GlobalTransform;
 use bevy_egui::render::egui_pass;
 use indexmap::IndexMap;
-use p2_vm::NEAR_CLIPPING_PLANE;
+use p2_handoff::NEAR_CLIPPING_PLANE;
 use rustc_hash::FxHashMap;
 
 use crate::hud::overlay_route::{HudSlotPlan, slot_of_layers};

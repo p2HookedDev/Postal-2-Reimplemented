@@ -544,7 +544,7 @@ fn drag_along_actors_push_particles() {
     };
     let mut emitter = Emitter::new(EmitterSettings::default(), vec![p], 1);
     emitter.tick(0.01, [0.0; 3].into(), [0; 3].into());
-    let force = |x: f32| ActorForce { location: [x, 0.0, 0.0].into(), velocity: [100.0, 0.0, 0.0].into(), radius: 100.0, scale: 1.0, cylinder: None };
+    let force = |x: f32| ActorForce { location: [x, 0.0, 0.0].into(), velocity: [100.0, 0.0, 0.0].into(), radius: 100.0, scale: 1.0 };
     let e = &mut emitter.emitters_mut()[0];
     let before = e.particles[0].velocity;
     e.particles[0].mass = 1.0;
@@ -552,6 +552,57 @@ fn drag_along_actors_push_particles() {
     assert_eq!(e.particles[0].velocity, before, "out of range");
     e.handle_actor_force(&force(-50.0), 0.1);
     assert!((e.particles[0].velocity[0] - before[0] - 2.5).abs() < 1e-3, "{:?}", e.particles[0].velocity);
+}
+
+#[test]
+fn every_force_the_game_sends_from_the_touching_list_pushes_the_particles() {
+    let p = EmitterProperties {
+        use_actor_forces: true,
+        max_particles: 1,
+        respawn_dead_particles: false,
+        lifetime_range: Range::new(10.0, 10.0),
+        initial_particles_per_second: 1000.0,
+        automatic_initial_spawning: false,
+        ..props()
+    };
+    let velocity = |forces: &[ActorForce]| {
+        let mut emitter = Emitter::new(EmitterSettings::default(), vec![p.clone()], 1);
+        emitter.tick(0.01, Vector::ZERO, Rotator::ZERO);
+        emitter.emitters_mut()[0].particles[0].mass = 1.0;
+        emitter.set_actor_forces(forces.into());
+        emitter.tick(0.1, Vector::ZERO, Rotator::ZERO);
+        emitter.emitters()[0].particles[0].velocity
+    };
+    let force = ActorForce { location: [-50.0, 0.0, 0.0].into(), velocity: [100.0, 0.0, 0.0].into(), radius: 100.0, scale: 1.0 };
+    assert_ne!(velocity(&[force]), velocity(&[]));
+}
+
+#[test]
+fn an_emitter_its_own_auto_destroy_disabled_stays_marked_until_enabled_again() {
+    let burst = EmitterProperties { max_particles: 2, respawn_dead_particles: false, auto_destroy: true, lifetime_range: Range::new(0.2, 0.2), ..props() };
+    let mut emitter = Emitter::new(EmitterSettings::default(), vec![burst], 1);
+    let mut ticks = 0;
+    while !emitter.emitters()[0].props().disabled && ticks < 20 {
+        emitter.tick(0.1, Vector::ZERO, Rotator::ZERO);
+        ticks += 1;
+    }
+    assert!(emitter.emitters()[0].auto_disabled());
+    emitter.emitters_mut()[0].set_disabled(true);
+    assert!(emitter.emitters()[0].auto_disabled(), "the game writing the same flag back keeps the mark");
+    emitter.emitters_mut()[0].set_disabled(false);
+    assert!(!emitter.emitters()[0].auto_disabled());
+}
+
+#[test]
+fn the_step_keeps_the_box_of_the_emitters_it_stepped() {
+    let mut emitter = Emitter::new(EmitterSettings::default(), vec![props()], 1);
+    for _ in 0..5 {
+        emitter.tick(0.1, Vector::ZERO, Rotator::ZERO);
+    }
+    assert!(emitter.bounding_box().is_some());
+    emitter.emitters_mut()[0].set_disabled(true);
+    emitter.tick(0.1, Vector::ZERO, Rotator::ZERO);
+    assert_eq!(emitter.bounding_box(), None);
 }
 
 #[test]

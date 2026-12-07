@@ -4117,60 +4117,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "p2-collision"
-version = "0.5.1"
-dependencies = [
- "p2-assets",
- "p2-math",
- "p2-package",
- "p2-script",
-]
-
-[[package]]
-name = "p2-dump"
-version = "0.5.1"
-dependencies = [
- "anyhow",
- "p2-assets",
- "p2-collision",
- "p2-math",
- "p2-package",
- "p2-render-cpu",
- "p2-script",
- "p2-vm",
-]
-
-[[package]]
-name = "p2-dylib-core"
-version = "0.5.1"
-dependencies = [
- "bevy",
- "p2-movie",
- "p2-particles",
- "p2-render-cpu",
- "p2-vm",
-]
-
-[[package]]
-name = "p2-dylib-engine"
-version = "0.5.1"
-dependencies = [
- "p2-dylib-render",
- "p2-engine",
-]
-
-[[package]]
-name = "p2-dylib-render"
-version = "0.5.1"
-dependencies = [
- "p2-bevy-assets",
- "p2-dylib-core",
- "p2-host",
- "p2-render",
-]
-
-[[package]]
-name = "p2-engine"
+name = "p2-bevy-host"
 version = "0.5.1"
 dependencies = [
  "bevy",
@@ -4188,10 +4135,65 @@ dependencies = [
  "p2-render-cpu",
  "p2-script",
  "p2-test-package",
- "p2-vm",
+ "p2-unreal",
  "rodio",
  "rustc-hash 2.1.3",
  "wgpu-types",
+]
+
+[[package]]
+name = "p2-collision"
+version = "0.5.1"
+dependencies = [
+ "p2-assets",
+ "p2-math",
+ "p2-package",
+ "p2-script",
+ "rustc-hash 2.1.3",
+]
+
+[[package]]
+name = "p2-dump"
+version = "0.5.1"
+dependencies = [
+ "anyhow",
+ "p2-assets",
+ "p2-collision",
+ "p2-math",
+ "p2-package",
+ "p2-render-cpu",
+ "p2-script",
+ "p2-unreal",
+]
+
+[[package]]
+name = "p2-dylib-core"
+version = "0.5.1"
+dependencies = [
+ "bevy",
+ "p2-handoff",
+ "p2-movie",
+ "p2-particles",
+ "p2-render-cpu",
+ "p2-unreal",
+]
+
+[[package]]
+name = "p2-dylib-engine"
+version = "0.5.1"
+dependencies = [
+ "p2-bevy-host",
+ "p2-dylib-render",
+]
+
+[[package]]
+name = "p2-dylib-render"
+version = "0.5.1"
+dependencies = [
+ "p2-bevy-assets",
+ "p2-dylib-core",
+ "p2-host",
+ "p2-render",
 ]
 
 [[package]]
@@ -4201,12 +4203,19 @@ dependencies = [
  "anyhow",
  "bevy",
  "bevy_egui",
+ "p2-bevy-host",
  "p2-dylib-engine",
- "p2-engine",
  "p2-host",
  "p2-package",
  "p2-render",
- "p2-vm",
+ "p2-unreal",
+]
+
+[[package]]
+name = "p2-handoff"
+version = "0.5.1"
+dependencies = [
+ "p2-math",
 ]
 
 [[package]]
@@ -4217,8 +4226,8 @@ dependencies = [
  "bevy_egui",
  "dirs",
  "p2-bevy-assets",
+ "p2-handoff",
  "p2-package",
- "p2-vm",
  "rfd",
  "rustc-hash 2.1.3",
  "steamlocate",
@@ -4254,7 +4263,7 @@ dependencies = [
  "p2-math",
  "p2-package",
  "p2-script",
- "p2-vm",
+ "p2-unreal",
 ]
 
 [[package]]
@@ -4282,6 +4291,7 @@ dependencies = [
  "p2-assets",
  "p2-bevy-assets",
  "p2-collision",
+ "p2-handoff",
  "p2-host",
  "p2-math",
  "p2-package",
@@ -4290,7 +4300,6 @@ dependencies = [
  "p2-render-cpu",
  "p2-script",
  "p2-test-package",
- "p2-vm",
  "postcard",
  "rayon",
  "rustc-hash 2.1.3",
@@ -4330,30 +4339,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "p2-viewer"
-version = "0.5.1"
-dependencies = [
- "bevy",
- "bevy_egui",
- "p2-assets",
- "p2-bevy-assets",
- "p2-collision",
- "p2-engine",
- "p2-host",
- "p2-math",
- "p2-package",
- "p2-render",
- "p2-script",
-]
-
-[[package]]
-name = "p2-vm"
+name = "p2-unreal"
 version = "0.5.1"
 dependencies = [
  "arboard",
  "chrono",
  "p2-assets",
  "p2-collision",
+ "p2-handoff",
  "p2-math",
  "p2-package",
  "p2-physics",
@@ -4364,6 +4357,23 @@ dependencies = [
  "rustc-hash 2.1.3",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "p2-viewer"
+version = "0.5.1"
+dependencies = [
+ "bevy",
+ "bevy_egui",
+ "p2-assets",
+ "p2-bevy-assets",
+ "p2-bevy-host",
+ "p2-collision",
+ "p2-host",
+ "p2-math",
+ "p2-package",
+ "p2-render",
+ "p2-script",
 ]
 
 [[package]]

@@ -64,7 +64,7 @@ use crate::world::shader_layers::{Layers, ShaderLayers, Staged, uv_rows};
 use crate::world::terrain_material::{TerrainLayer, TerrainLayerMaterial, TerrainLayers, TerrainMaterial};
 use p2_host::settings::Settings;
 use p2_render_cpu::{Plane, VisibleZones, ZonePortals};
-use p2_vm::ObjectId;
+use p2_handoff::ObjectId;
 mod sections;
 mod materials;
 mod camera;
@@ -88,7 +88,7 @@ pub(crate) use materials::{alpha_key, cull_for};
 pub(crate) use materials::image_size;
 use camera::{SceneCameras, plain_output};
 pub use camera::view_rotation;
-use p2_vm::NEAR_CLIPPING_PLANE;
+use p2_handoff::NEAR_CLIPPING_PLANE;
 use animated_materials::{MovingRows, RenderMovingRows, animate_materials, extract_moving_rows, write_moving_rows};
 pub use animated_materials::AnimatedMaterials;
 pub(crate) use materials::MaterialId;
@@ -213,7 +213,7 @@ impl MainView {
         match self.modern.photo_fov {
             Some(degrees) => f32::from(degrees),
             None if facts.fov > 0.0 => facts.fov,
-            None => p2_vm::DEFAULT_FOV,
+            None => p2_handoff::DEFAULT_FOV,
         }
     }
 

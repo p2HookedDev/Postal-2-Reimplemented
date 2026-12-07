@@ -1,7 +1,7 @@
 use std::f32::consts::{E, TAU};
 
 use bevy::math::Vec3;
-use p2_vm::FluidType;
+use p2_handoff::FluidType;
 
 use super::air_draw::{AirMesh, Shape};
 

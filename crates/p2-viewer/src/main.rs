@@ -14,8 +14,8 @@ use bevy_egui::EguiPlugin;
 use browser::{AssetBrowserPlugin, Browser};
 use controls::ViewerControlsPlugin;
 use game_dir::GameDirPlugin;
-use p2_engine::P2EnginePlugins;
-use p2_engine::diagnostics::{DiagnosticsPlugin, capture_layer, start_diagnostics};
+use p2_bevy_host::P2EnginePlugins;
+use p2_bevy_host::diagnostics::{DiagnosticsPlugin, capture_layer, start_diagnostics};
 use p2_host::settings::DisplayPlugin;
 use p2_host::game_dir_form::GameDirForm;
 use p2_render::post::gamma::GammaPlugin;
@@ -33,7 +33,7 @@ fn main() {
     let package = args.next();
     let asset = args.next();
 
-    p2_engine::play::init_script_stacks();
+    p2_bevy_host::play::init_script_stacks();
     let mut app = App::new();
     let defaults = DefaultPlugins.set(LogPlugin { custom_layer: capture_layer, ..Default::default() });
     app.add_plugins((defaults, EguiPlugin::default(), GameDirPlugin, AssetBrowserPlugin, ViewerControlsPlugin))

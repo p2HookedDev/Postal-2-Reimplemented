@@ -1,7 +1,7 @@
 use bevy::math::Vec3;
 use p2_bevy_assets::to_bevy;
 use p2_particles::SpriteParticle;
-use p2_vm::FluidType;
+use p2_handoff::FluidType;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::air_draw::{AirLiquids, Shape};

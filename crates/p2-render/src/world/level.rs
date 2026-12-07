@@ -1,5 +1,5 @@
 use p2_assets::{Model, Terrain};
-use p2_collision::{BspHulls, MeshCollision, MeshSet};
+use p2_collision::{MeshCollision, MeshSet};
 
 use crate::world::level_collision::{MaskedCaster, StaticCollision};
 use crate::world::scene::Scene;
@@ -31,7 +31,6 @@ pub fn static_collision(
     lamp_masked: Vec<MaskedCaster>,
 ) -> StaticCollision {
     StaticCollision {
-        hulls: BspHulls::new(&model),
         model,
         terrains,
         mesh_set: MeshSet::new(&meshes),

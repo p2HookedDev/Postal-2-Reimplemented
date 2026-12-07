@@ -2,8 +2,7 @@ use std::path::PathBuf;
 
 use bevy::ecs::prelude::{Local, Res};
 use p2_bevy_assets::TextureQuality;
-use p2_package::Ini;
-use p2_vm::ini_truthy;
+use p2_package::{Ini, ini_truthy};
 use rustc_hash::FxHashMap;
 
 fn settings_file() -> Option<PathBuf> {

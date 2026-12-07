@@ -129,10 +129,8 @@ fn drawn_layers(app: &App, entity: Entity) -> Vec<usize> {
 #[test]
 fn a_moving_actor_is_in_the_zones_where_it_is() {
     let mut app = App::new();
-    let model = two_zone_model();
     let collision = StaticCollision {
-        hulls: p2_collision::BspHulls::new(&model),
-        model,
+        model: two_zone_model(),
         terrains: Vec::new(),
         meshes: Vec::new(),
         mesh_set: p2_collision::MeshSet::default(),
@@ -306,7 +304,7 @@ fn view_app() -> App {
 fn the_main_view_and_an_overlay_camera_take_their_fov_in_the_frame_it_is_written() {
     let mut app = view_app();
     app.add_systems(Update, (|mut facts: ResMut<FrameFacts>| facts.fov = 45.0).before(MainViewSystems::Camera));
-    app.add_systems(PostUpdate, (|mut hud: ResMut<HudView>| hud.overlays = vec![p2_vm::SlotPlan { fov: 30.0, clear_z: true }]).before(SceneViewSystems::Overlays));
+    app.add_systems(PostUpdate, (|mut hud: ResMut<HudView>| hud.overlays = vec![p2_handoff::SlotPlan { fov: 30.0, clear_z: true }]).before(SceneViewSystems::Overlays));
     app.world_mut().resource_mut::<MainView>().viewport = Some((UVec2::ZERO, UVec2::new(800, 600)));
     let fovs = |app: &mut App| {
         let world = app.world_mut();

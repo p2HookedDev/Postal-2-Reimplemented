@@ -6,7 +6,7 @@ use bevy::math::{Vec3, Vec4};
 use p2_bevy_assets::to_bevy;
 use p2_math::Vector;
 use p2_particles::{Beam, EmitterKind, EmitterProperties, MeshParticle, SparkLine, SpriteParticle, StripPoint};
-use p2_vm::FluidType;
+use p2_handoff::FluidType;
 use crate::world::frame_facts::FrameFacts;
 use crate::world::scene::SectionView;
 
@@ -83,7 +83,7 @@ pub struct DrawnActor {
     pub puddle_seed: Option<u32>,
     pub liquid: Option<Liquid>,
     pub place: Option<Vector>,
-    pub tag: p2_vm::NameId,
+    pub tag: p2_handoff::NameId,
     pub mesh_reach: Option<(Vec3, Vec3)>,
     pub emitters: Vec<DrawnEmitter>,
 }
@@ -98,7 +98,7 @@ impl Default for DrawnActor {
             puddle_seed: None,
             liquid: None,
             place: None,
-            tag: p2_vm::NameId::NONE,
+            tag: p2_handoff::NameId::NONE,
             mesh_reach: None,
             emitters: Vec::new(),
         }

@@ -14,7 +14,7 @@ impl Emitter {
         let emitters = emitters.into_iter().map(|props| ParticleEmitter::new(props, &mut rng)).collect();
         let global_offset = settings.global_offset_range.rand(&mut rng);
         let time_till_reset = settings.time_till_reset_range.rand(&mut rng);
-        Self { settings, endings: Endings::Decide, emitters, rng, global_offset, time_till_reset, destroyed: false, owner: Owner::default(), forces: std::sync::Arc::default(), hits: Hits { emitter: 0, spawns: Vec::new(), sounds: Vec::new(), sound_rng: SRand::new(seed) }, cylinder: ActorCylinder::default() }
+        Self { settings, endings: Endings::Decide, emitters, rng, global_offset, time_till_reset, destroyed: false, owner: Owner::default(), forces: std::sync::Arc::default(), hits: Hits { emitter: 0, spawns: Vec::new(), sounds: Vec::new(), sound_rng: SRand::new(seed) }, cylinder: ActorCylinder::default(), bounding_box: None }
     }
 
     pub fn actor_cylinder(&self) -> ActorCylinder {
@@ -59,12 +59,24 @@ impl Emitter {
         &self.settings
     }
 
+    pub fn set_settings(&mut self, settings: EmitterSettings) {
+        self.settings = settings;
+    }
+
     pub fn set_endings(&mut self, endings: Endings) {
         self.endings = endings;
     }
 
-    pub fn set_auto_destroy(&mut self, on: bool) {
-        self.settings.auto_destroy = on;
+    pub fn global_offset(&self) -> Vector {
+        self.global_offset
+    }
+
+    pub fn time_till_reset(&self) -> f32 {
+        self.time_till_reset
+    }
+
+    pub fn bounding_box(&self) -> Option<(Vector, Vector)> {
+        self.bounding_box
     }
 
     pub fn tick(&mut self, dt: f32, location: Vector, rotation: Rotator) {
@@ -88,7 +100,6 @@ impl Emitter {
         let mut any_enabled = false;
         let mut any_forces = false;
         let mut bounds = None;
-        let cylinder = self.cylinder;
         let count = self.emitters.len();
         for index in 0..count {
             let (before, rest) = self.emitters.split_at_mut(index);
@@ -127,7 +138,7 @@ impl Emitter {
                 all_dead = false;
                 if e.props.use_actor_forces {
                     any_forces = true;
-                    for force in self.forces.iter().filter(|force| cylinder.touches(owner.location, force)) {
+                    for force in self.forces.iter() {
                         e.handle_actor_force(force, dt);
                     }
                 }
@@ -152,9 +163,11 @@ impl Emitter {
                 }
             } else if e.props.auto_destroy && !self.settings.auto_destroy && self.endings == Endings::Decide {
                 e.props.disabled = true;
+                e.auto_disabled = true;
             }
             bounds = union_box(bounds, self.emitters[index].bounding_box);
         }
+        self.bounding_box = bounds;
         self.cylinder.update(any_forces, bounds, owner.location);
         if !all_dead {
             return;
@@ -222,14 +235,6 @@ impl Emitter {
 const CYLINDER_GROWTH: f64 = 1.2;
 
 impl ActorCylinder {
-    /// Retail applies only the forces of actors in the emitter actor's touching list.
-    fn touches(&self, location: Vector, force: &ActorForce) -> bool {
-        let Some([radius, height]) = force.cylinder.filter(|_| self.collide) else { return false };
-        let (dx, dy, dz) = (force.location.x - location.x, force.location.y - location.y, force.location.z - location.z);
-        let reach = self.radius + radius;
-        dx * dx + dy * dy < reach * reach && dz.abs() < self.height + height
-    }
-
     pub(super) fn update(&mut self, any_forces: bool, bounds: Option<(Vector, Vector)>, location: Vector) {
         if !any_forces {
             self.collide = false;

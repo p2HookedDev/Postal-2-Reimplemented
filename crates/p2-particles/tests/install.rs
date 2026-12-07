@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use p2_package::{Loader, Package};
 use p2_particles::{DrawStyle, Emitter, EmitterProperties, EmitterSettings, PropertyValue, RangeVector};
-use p2_vm::{ObjectId, Value, Vm};
+use p2_unreal::{ObjectId, Value, Vm};
 
 #[test]
 fn emitter_classes_in_maps() {

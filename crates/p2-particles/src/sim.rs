@@ -24,8 +24,6 @@ pub struct ActorForce {
     pub velocity: Vector,
     pub radius: f32,
     pub scale: f32,
-    /// Radius and height of the forcing actor's collision when it collides with actors.
-    pub cylinder: Option<[f32; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -126,6 +124,7 @@ pub struct MeshParticle {
 }
 
 #[derive(Debug, Clone)]
+#[expect(clippy::struct_excessive_bools, reason = "independent states of one emitter's step")]
 pub struct ParticleEmitter {
     props: EmitterProperties,
     particles: Vec<Particle>,
@@ -146,6 +145,7 @@ pub struct ParticleEmitter {
     spawned: u32,
     collision_sound_index: i32,
     bounding_box: Option<(Vector, Vector)>,
+    auto_disabled: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -190,6 +190,7 @@ pub struct Emitter {
     forces: std::sync::Arc<[ActorForce]>,
     hits: Hits,
     cylinder: ActorCylinder,
+    bounding_box: Option<(Vector, Vector)>,
 }
 
 /// Decided once per game tick, as retail, so a script can refill an emptied emitter before it ends.

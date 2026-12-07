@@ -269,7 +269,6 @@ mod tests {
             let environment = LightEnvironment { lights: FxHashMap::from_iter([(3, light), (9, light)]), zone_ambients: vec![[0.1; 3]; 2], level_brightness: 1.0, suns: Vec::new(), zone_suns: Vec::new(), sun: None, terrain: Vec::new() };
             let collision = StaticCollision {
                 model: p2_assets::Model::default(),
-                hulls: p2_collision::BspHulls::default(),
                 terrains: Vec::new(),
                 meshes: Vec::new(),
                 mesh_set: p2_collision::MeshSet::default(),

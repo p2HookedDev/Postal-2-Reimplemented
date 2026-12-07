@@ -10,7 +10,7 @@ use bevy::light::{ClusteredDecal, SimulationLightSystems};
 use bevy::math::Vec3;
 use bevy::transform::components::Transform;
 use p2_math::Vector;
-use p2_vm::FluidType;
+use p2_handoff::FluidType;
 
 pub mod air_draw;
 pub mod chunk_splats;

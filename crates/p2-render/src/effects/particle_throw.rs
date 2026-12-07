@@ -6,7 +6,7 @@ use bevy::math::{Vec3, Vec4};
 use p2_bevy_assets::to_bevy;
 use p2_math::Vector;
 use p2_particles::{DirectionUsage, DrawStyle, EmitterProperties, SpriteParticle};
-use p2_vm::{FluidType, ObjectId, PersonHit};
+use p2_handoff::{FluidType, ObjectId, PersonHit};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::effects::debris::{PieceBirth, PieceBirths, PieceKind};

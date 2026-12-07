@@ -455,10 +455,8 @@ mod tests {
 
     fn two_zone_collision() -> LevelCollision {
         use crate::world::level_collision::StaticCollision;
-        let model = two_zone_model();
         let collision = StaticCollision {
-            hulls: p2_collision::BspHulls::new(&model),
-            model,
+            model: two_zone_model(),
             terrains: Vec::new(),
             meshes: Vec::new(),
             mesh_set: p2_collision::MeshSet::default(),

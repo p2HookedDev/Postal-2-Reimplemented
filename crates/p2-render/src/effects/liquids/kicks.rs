@@ -12,7 +12,7 @@ use bevy::render::render_resource::ShaderType;
 use p2_host::frame_times::FrameTimes;
 use p2_host::settings::{ModernLevel, Settings};
 use p2_math::Vector;
-use p2_vm::FluidType;
+use p2_handoff::FluidType;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::air_draw::{AirLiquids, Shape};

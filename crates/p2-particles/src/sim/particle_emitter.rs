@@ -63,6 +63,7 @@ impl ParticleEmitter {
             sparks,
             strip_order,
             bounding_box: None,
+            auto_disabled: false,
         };
         emitter.reset(rng);
         emitter
@@ -74,6 +75,35 @@ impl ParticleEmitter {
 
     pub fn set_disabled(&mut self, disabled: bool) {
         self.props.disabled = disabled;
+        self.auto_disabled &= disabled;
+    }
+
+    pub fn auto_disabled(&self) -> bool {
+        self.auto_disabled
+    }
+
+    pub fn inactive(&self) -> bool {
+        self.inactive
+    }
+
+    pub fn inactive_time(&self) -> f32 {
+        self.inactive_time
+    }
+
+    pub fn initial_delay(&self) -> f32 {
+        self.initial_delay
+    }
+
+    pub fn time_till_reset(&self) -> f32 {
+        self.time_till_reset
+    }
+
+    pub fn warmed_up(&self) -> bool {
+        self.warmed_up
+    }
+
+    pub fn global_offset(&self) -> Vector {
+        self.global_offset
     }
 
     pub(super) fn live(&self) -> impl Iterator<Item = (usize, &Particle)> {
@@ -86,6 +116,10 @@ impl ParticleEmitter {
 
     pub fn live_particles(&self) -> usize {
         self.live().count()
+    }
+
+    pub fn active_particles(&self) -> usize {
+        self.active_particles
     }
 
     pub fn inactive_for(&self) -> f32 {

@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use p2_vm::{FunctionTime, LoggedCall, ObjectId, ScriptFrame};
+use p2_handoff::{FunctionTime, LoggedCall, ObjectId, ScriptFrame};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 pub const SPAN_CAP: usize = 2_000_000;

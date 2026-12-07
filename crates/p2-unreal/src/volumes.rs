@@ -1,0 +1,491 @@
+use std::sync::Arc;
+
+use p2_assets::Model;
+
+pub(crate) use p2_handoff::portal::{carry, warp};
+pub use p2_handoff::{warp_clip_plane, warp_view};
+use p2_math::Vector;
+use crate::collision::Placement;
+use crate::{Error, Kind, LoaderRef, ObjectId, Value, Vm};
+use crate::classes;
+
+const DEFAULT_VOLUME_PRIORITY: i32 = -1_000_000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ZoneEvents {
+    Sent,
+    Silent,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OldZone {
+    Region,
+    Level,
+}
+
+impl<L: LoaderRef> Vm<L> {
+    pub(crate) fn default_physics_volume(&mut self) -> Result<Option<ObjectId>, Error> {
+        let Some(level) = self.level else { return Ok(None) };
+        if let Some(volume) = self.store.read_or(level, classes::Actor::PhysicsVolume, None) {
+            return Ok(Some(volume));
+        }
+        let Ok(class) = self.find_class("Engine", "DefaultPhysicsVolume") else { return Ok(None) };
+        let Some(volume) = self.spawn_actor(class, None, None, [None, None])? else { return Ok(None) };
+        self.store.set(volume, classes::Actor::bNoDelete, Value::Bool(true));
+        self.store.set(volume, classes::PhysicsVolume::Priority, Value::Int(DEFAULT_VOLUME_PRIORITY));
+        self.store.set(level, classes::Actor::PhysicsVolume, Value::Object(Some(volume)));
+        Ok(Some(volume))
+    }
+
+    pub(crate) fn physics_volume_at(&mut self, point: Vector, touching: Option<ObjectId>) -> Result<Option<ObjectId>, Error> {
+        let Some(default) = self.default_physics_volume()? else { return Ok(None) };
+        let default = (default, self.store.read_or(default, classes::PhysicsVolume::Priority, 0));
+        let candidate = |vm: &Self, v: ObjectId| (!vm.store.is_deleted(v) && vm.store.is_a(v, Kind::PhysicsVolume)).then(|| vm.store.read_or(v, classes::PhysicsVolume::Priority, 0));
+        if let Some(actor) = touching {
+            let touched = self.store.object_list(actor, classes::Actor::Touching);
+            return Ok(Some(highest_priority(self, default, touched, candidate, |vm, v| vm.encompasses(v, point))));
+        }
+        self.refresh_volume_table();
+        let table = std::mem::take(&mut self.world.primitives.volume_table);
+        let mut held = 0;
+        let in_box = table
+            .iter()
+            .filter(|entry| {
+                let holds = box_holds(entry.bounds, point);
+                held += usize::from(holds);
+                holds
+            })
+            .map(|entry| entry.volume);
+        let best = highest_priority(self, default, in_box, candidate, |vm, v| vm.encompasses(v, point));
+        self.count_n(crate::profiling::Work::VolumeBoxReject, table.len() - held);
+        self.world.primitives.volume_table = table;
+        Ok(Some(best))
+    }
+
+    fn physics_volume_list(&mut self) -> Option<ObjectId> {
+        let level = self.level?;
+        if !self.store.read_or(level, classes::LevelInfo::bPhysicsVolumesInitialized, false) {
+            let volumes: Vec<ObjectId> = self.actors().filter(|&a| self.store.is_a(a, Kind::PhysicsVolume)).collect();
+            let mut head = None;
+            for volume in volumes {
+                self.store.set(volume, classes::PhysicsVolume::NextPhysicsVolume, Value::Object(head));
+                head = Some(volume);
+            }
+            self.store.set(level, classes::LevelInfo::PhysicsVolumeList, Value::Object(head));
+            self.store.set(level, classes::LevelInfo::bPhysicsVolumesInitialized, Value::Bool(true));
+        }
+        self.store.read_or(level, classes::LevelInfo::PhysicsVolumeList, None)
+    }
+
+    fn physics_volumes_from(&self, head: Option<ObjectId>) -> impl Iterator<Item = ObjectId> + '_ {
+        std::iter::successors(head, move |&volume| self.store.read_or(volume, classes::PhysicsVolume::NextPhysicsVolume, None)).take(self.store.actor_ids.len())
+    }
+
+    fn refresh_volume_table(&mut self) {
+        let frame = self.world.frame;
+        if self.world.primitives.volume_table_frame == Some(frame) {
+            return;
+        }
+        let head = self.physics_volume_list();
+        let volumes = match self.world.primitives.physics_volumes.take() {
+            Some(list) if self.physics_volumes_from(head).eq(list.iter().copied()) => list,
+            _ => self.physics_volumes_from(head).collect(),
+        };
+        let mut table = std::mem::take(&mut self.world.primitives.volume_table);
+        table.clear();
+        for &volume in volumes.iter() {
+            if !self.store.is_deleted(volume)
+                && self.check_volume_place(volume, frame)
+                && let Some(place) = self.world.primitives.volumes.get(&volume)
+            {
+                table.push(VolumeBox { bounds: place.world_bounds, volume });
+            }
+        }
+        self.world.primitives.volume_table = table;
+        self.world.primitives.volume_table_frame = Some(frame);
+        self.world.primitives.physics_volumes = Some(volumes);
+    }
+
+    pub fn encompasses(&mut self, volume: ObjectId, point: Vector) -> bool {
+        let frame = self.world.frame;
+        let test = |place: &VolumePlace| box_holds(place.world_bounds, point).then(|| place.encompasses(point));
+        let mut outcome = self.world.primitives.volumes.get(&volume).filter(|place| place.checked == Some(frame)).map(test);
+        if outcome.is_none() {
+            if !self.check_volume_place(volume, frame) {
+                return false;
+            }
+            outcome = self.world.primitives.volumes.get(&volume).map(test);
+        }
+        match outcome.flatten() {
+            Some(inside) => {
+                self.count(crate::profiling::Work::VolumeTest);
+                inside
+            }
+            None => {
+                self.count(crate::profiling::Work::VolumeBoxReject);
+                false
+            }
+        }
+    }
+
+    fn check_volume_place(&mut self, volume: ObjectId, frame: u64) -> bool {
+        let Some(brush) = self.store.read_or(volume, classes::Actor::Brush, None) else { return false };
+        let placement = self.placement(volume);
+        if let Some(place) = self.world.primitives.volumes.get_mut(&volume)
+            && place.brush == brush
+            && place.placement == placement
+        {
+            place.checked = Some(frame);
+            return true;
+        }
+        let Some(model) = self.brush_model(brush) else { return false };
+        self.world.primitives.volumes.insert(volume, VolumePlace::new(brush, placement, model, frame));
+        true
+    }
+
+    pub(crate) fn volume_moved(&mut self, actor: ObjectId) {
+        if let Some(place) = self.world.primitives.volumes.get_mut(&actor) {
+            place.checked = None;
+            self.world.primitives.volume_table_frame = None;
+        }
+    }
+
+    /// Retail script edits the level's physics volume list only from a volume's `PostBeginPlay` and `Destroyed`.
+    pub(crate) fn volume_list_may_change(&mut self, actor: ObjectId) {
+        if self.store.is_a(actor, Kind::PhysicsVolume) {
+            self.world.primitives.volume_table_frame = None;
+        }
+    }
+
+    pub(crate) fn link_volumes(&mut self, actors: &[ObjectId]) {
+        let frame = self.world.frame;
+        let linked = |vm: &Self, actor: ObjectId| !vm.store.is_deleted(actor) && !vm.store.is_a(actor, Kind::Volume) && !vm.store.is_a(actor, Kind::LevelInfo);
+        let inside: Vec<(ObjectId, Vector)> =
+            actors.iter().copied().filter(|&actor| linked(self, actor) && self.store.read_or(actor, classes::Actor::bCollideActors, false)).map(|actor| (actor, self.store.vector(actor, classes::Actor::Location))).collect();
+        for &volume in actors {
+            if self.store.is_deleted(volume) || !self.store.is_a(volume, Kind::Volume) || !self.check_volume_place(volume, frame) {
+                continue;
+            }
+            for &(actor, at) in &inside {
+                if self.encompasses(volume, at) {
+                    self.link_touching(actor, volume);
+                    self.link_touching(volume, actor);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn volume_line_time(&mut self, volume: ObjectId, start: Vector, end: Vector) -> Option<f32> {
+        let frame = self.world.frame;
+        if !self.check_volume_place(volume, frame) {
+            return None;
+        }
+        self.world.primitives.volumes.get(&volume)?.line_time(start, end)
+    }
+
+    pub(crate) fn first_water_volume(&mut self, start: Vector, end: Vector) -> Option<(ObjectId, f32)> {
+        self.refresh_volume_table();
+        let mut first: Option<(ObjectId, f32)> = None;
+        for entry in &self.world.primitives.volume_table {
+            let volume = entry.volume;
+            if self.store.is_deleted(volume) || !self.store.read_or(volume, classes::PhysicsVolume::bWaterVolume, false) {
+                continue;
+            }
+            let Some(time) = self.world.primitives.volumes.get(&volume).and_then(|place| place.line_time(start, end)) else { continue };
+            if first.is_none_or(|(_, best)| time < best) {
+                first = Some((volume, time));
+            }
+        }
+        first
+    }
+
+    pub(crate) fn region_of(&self, actor: ObjectId) -> Option<(Option<ObjectId>, i32, u8)> {
+        match self.store.members::<3>(actor, classes::Actor::Region)? {
+            [Value::Object(zone), Value::Int(leaf), Value::Byte(number)] => Some((zone, leaf, number)),
+            _ => None,
+        }
+    }
+
+    pub fn zone_number_of(&self, actor: ObjectId) -> u8 {
+        self.region_of(actor).map_or(0, |(_, _, number)| number)
+    }
+
+    pub(crate) fn set_zone(&mut self, actor: ObjectId, events: ZoneEvents, zone_from: OldZone) -> Result<(), Error> {
+        if self.store.is_deleted(actor) || !self.store.is_a(actor, Kind::Actor) || self.store.is_a(actor, Kind::LevelInfo) {
+            return Ok(());
+        }
+        let own_volume = self.store.is_a(actor, Kind::PhysicsVolume);
+        if own_volume {
+            self.volume_moved(actor);
+        }
+        let touching = (self.store.read_or(actor, classes::Actor::bCollideActors, false) && events == ZoneEvents::Sent && zone_from == OldZone::Region).then_some(actor);
+        let location = self.store.vector(actor, classes::Actor::Location);
+        let (zone, leaf, number) = self.region_at(location);
+        let region = self.region_of(actor);
+        let old_zone = if zone_from == OldZone::Level { self.level() } else { region.and_then(|(zone, _, _)| zone) };
+        let zone_changed = zone != old_zone && events == ZoneEvents::Sent;
+        if zone_changed {
+            if let Some(old) = old_zone {
+                self.event(old, crate::states::Event::ActorLeaving, [Value::Object(Some(actor))])?;
+            }
+            self.event(actor, crate::states::Event::ZoneChange, [Value::Object(zone)])?;
+        }
+        if zone_changed || region != Some((zone, leaf, number)) {
+            self.store.set(actor, classes::Actor::Region, Value::Struct(vec![Value::Object(zone), Value::Int(leaf), Value::Byte(number)]));
+        }
+        if zone_changed && let Some(zone) = zone {
+            self.event(zone, crate::states::Event::ActorEntered, [Value::Object(Some(actor))])?;
+        }
+        if own_volume {
+            self.store.set(actor, classes::Actor::PhysicsVolume, Value::Object(Some(actor)));
+            return Ok(());
+        }
+        let location = self.store.vector(actor, classes::Actor::Location);
+        let new = self.physics_volume_at(location, touching)?;
+        let old = self.store.read_or(actor, classes::Actor::PhysicsVolume, None);
+        let object = |o: Option<ObjectId>| Value::Object(o);
+        if !self.store.is_a(actor, Kind::Pawn) {
+            if events == ZoneEvents::Silent {
+                self.store.set(actor, classes::Actor::PhysicsVolume, object(new));
+            } else if new != old {
+                if let Some(old) = old {
+                    self.event(old, crate::states::Event::ActorLeavingVolume, [object(Some(actor))])?;
+                    self.event(actor, crate::states::Event::PhysicsVolumeChange, [object(new)])?;
+                }
+                self.store.set(actor, classes::Actor::PhysicsVolume, object(new));
+                if let Some(new) = new {
+                    self.event(new, crate::states::Event::ActorEnteredVolume, [object(Some(actor))])?;
+                }
+            }
+            return Ok(());
+        }
+        let eyes = [location[0], location[1], location[2] + self.store.read_or(actor, classes::Pawn::BaseEyeHeight, 0.0)];
+        let head = self.physics_volume_at(eyes.into(), touching)?;
+        if new != old {
+            if events == ZoneEvents::Sent {
+                if let Some(old) = old {
+                    self.event(old, crate::states::Event::PawnLeavingVolume, [object(Some(actor))])?;
+                    self.event(actor, crate::states::Event::PhysicsVolumeChange, [object(new)])?;
+                }
+                if let Some(controller) = self.store.read_or(actor, classes::Pawn::Controller, None) {
+                    self.event(controller, crate::states::Event::NotifyPhysicsVolumeChange, [object(new)])?;
+                }
+            }
+            self.store.set(actor, classes::Actor::PhysicsVolume, object(new));
+            if events == ZoneEvents::Sent && let Some(new) = new {
+                self.event(new, crate::states::Event::PawnEnteredVolume, [object(Some(actor))])?;
+            }
+        }
+        if head != self.store.read_or(actor, classes::Pawn::HeadVolume, None) {
+            if events == ZoneEvents::Sent {
+                let handled = match self.store.read_or(actor, classes::Pawn::Controller, None) {
+                    Some(controller) => self.event_bool(controller, crate::states::Event::NotifyHeadVolumeChange, [object(head)])?,
+                    None => false,
+                };
+                if !handled {
+                    self.event(actor, crate::states::Event::HeadVolumeChange, [object(head)])?;
+                }
+            }
+            self.store.set(actor, classes::Pawn::HeadVolume, object(head));
+        }
+        Ok(())
+    }
+}
+
+fn highest_priority<C, T: Copy>(
+    context: &mut C,
+    default: (T, i32),
+    candidates: impl IntoIterator<Item = T>,
+    priority: impl Fn(&C, T) -> Option<i32>,
+    mut inside: impl FnMut(&mut C, T) -> bool,
+) -> T {
+    let mut best = default;
+    for candidate in candidates {
+        let Some(weight) = priority(context, candidate) else { continue };
+        if weight > best.1 && inside(context, candidate) {
+            best = (candidate, weight);
+        }
+    }
+    best.0
+}
+
+pub(crate) struct VolumeBox {
+    bounds: Option<(Vector, Vector)>,
+    volume: ObjectId,
+}
+
+pub(crate) struct VolumePlace {
+    brush: ObjectId,
+    placement: Placement,
+    checked: Option<u64>,
+    axes: [Vector; 3],
+    model: Arc<Model>,
+    bounds: Option<(Vector, Vector)>,
+    world_bounds: Option<(Vector, Vector)>,
+}
+
+impl VolumePlace {
+    fn new(brush: ObjectId, placement: Placement, model: Arc<Model>, frame: u64) -> Self {
+        let bounds = (!model.nodes.is_empty() && !model.points.is_empty()).then(|| {
+            let (min, max) = model.points.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(min, max), p| ([0, 1, 2].map(|i| min[i].min(p[i])), [0, 1, 2].map(|i| max[i].max(p[i]))));
+            (Vector::from(min), Vector::from(max))
+        });
+        let axes = placement.rotation.axes();
+        let world_bounds = bounds.map(|(min, max)| world_box((min.map(|m| m - 1.0), max.map(|m| m + 1.0)), placement, &axes));
+        Self { brush, placement, checked: Some(frame), axes, model, bounds, world_bounds }
+    }
+
+    fn encompasses(&self, point: Vector) -> bool {
+        let Placement { location, scale, pre_pivot, .. } = self.placement;
+        let Some(local) = p2_collision::world_to_local(point, location, &self.axes, scale, pre_pivot) else { return false };
+        if let Some((min, max)) = self.bounds
+            && (0..3).any(|i| local[i] < min[i] - 1.0 || local[i] > max[i] + 1.0)
+        {
+            return false;
+        }
+        p2_collision::point_solid(&self.model, local)
+    }
+
+    fn line_time(&self, start: Vector, end: Vector) -> Option<f32> {
+        let Placement { location, scale, pre_pivot, .. } = self.placement;
+        let start = p2_collision::world_to_local(start, location, &self.axes, scale, pre_pivot)?;
+        let end = p2_collision::world_to_local(end, location, &self.axes, scale, pre_pivot)?;
+        p2_collision::line_check(&self.model, start, end).map(|hit| hit.time)
+    }
+}
+
+fn box_holds(bounds: Option<(Vector, Vector)>, point: Vector) -> bool {
+    bounds.is_none_or(|(min, max)| !(0..3).any(|i| point[i] < min[i] || point[i] > max[i]))
+}
+
+fn world_box(local: (Vector, Vector), placement: Placement, axes: &[Vector; 3]) -> (Vector, Vector) {
+    let Placement { location, scale, .. } = placement;
+    let (min, max) = local;
+    let centre = placement.in_body([0, 1, 2].map(|k| (min[k] + max[k]) * 0.5));
+    let half = [0, 1, 2].map(|k| ((max[k] - min[k]) * 0.5 * scale[k]).abs());
+    let centre = [0, 1, 2].map(|c| location[c] + (0..3).map(|k| centre[k] * axes[k][c]).sum::<f32>());
+    let half = [0, 1, 2].map(|c| (0..3).map(|k| half[k] * axes[k][c].abs()).sum::<f32>());
+    let size = (0..3).map(|c| location[c].abs().max(centre[c].abs()) + half[c]).fold(0.0, f32::max);
+    let margin = 1.0 + 1e-5 * size;
+    ([0, 1, 2].map(|c| centre[c] - half[c] - margin).into(), [0, 1, 2].map(|c| centre[c] + half[c] + margin).into())
+}
+
+pub fn coords_of(value: Option<&Value>) -> [Vector; 4] {
+    match value {
+        Some(Value::Struct(members)) => [0, 1, 2, 3].map(|i| crate::natives::vec3(members.get(i))),
+        _ => [Vector::new(0.0, 0.0, 0.0); 4],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pick(default: (&'static str, i32), candidates: &[(&'static str, i32)], mut inside: impl FnMut(&'static str) -> bool) -> &'static str {
+        highest_priority(&mut (), (default, default.1), candidates.iter().copied(), |_, c| Some(c.1), |_, c| inside(c.0)).0
+    }
+
+    #[test]
+    fn first_of_equal_priorities_wins_and_lower_ones_are_not_tested() {
+        let mut tested = Vec::new();
+        let best = pick(("default", -1_000_000), &[("low", -2_000_000), ("a", 5), ("b", 5), ("c", 3)], |v| {
+            tested.push(v);
+            true
+        });
+        assert_eq!(best, "a");
+        assert_eq!(tested, ["a"]);
+    }
+
+    #[test]
+    fn a_volume_that_does_not_encompass_is_skipped() {
+        let best = pick(("none", 0), &[("high", 10), ("low", 5)], |v| v == "low");
+        assert_eq!(best, "low");
+        assert_eq!(pick(("none", 0), &[("high", 10)], |_| false), "none");
+    }
+
+    #[test]
+    fn a_candidate_without_a_priority_is_neither_weighed_nor_tested() {
+        let mut tested = Vec::new();
+        let priority = |_: &(), v: i32| (v != 1).then_some(v * 10);
+        let best = highest_priority(&mut (), (0, 0), [1, 2], priority, |_, v| {
+            tested.push(v);
+            true
+        });
+        assert_eq!(best, 2);
+        assert_eq!(tested, [2]);
+    }
+
+    #[test]
+    fn the_box_rejects_only_points_outside_it() {
+        let bounds = Some((Vector::from([-10.0, 0.0, 5.0]), Vector::from([10.0, 20.0, 6.0])));
+        for inside in [[0.0, 10.0, 5.5], [-10.0, 0.0, 5.0], [10.0, 20.0, 6.0]] {
+            assert!(box_holds(bounds, inside.into()), "{inside:?}");
+        }
+        for outside in [[-10.01, 10.0, 5.5], [0.0, 20.01, 5.5], [0.0, 10.0, 4.99], [0.0, 10.0, 6.01]] {
+            assert!(!box_holds(bounds, outside.into()), "{outside:?}");
+        }
+        assert!(box_holds(bounds, [f32::NAN, 10.0, 5.5].into()));
+        assert!(box_holds(None, [1e9, -1e9, 0.0].into()));
+    }
+
+    #[test]
+    fn the_world_box_holds_the_placed_local_box_and_nothing_outside_it_is_inside() {
+        let placement = Placement { location: [1000.0, -2000.0, 300.0].into(), rotation: [3000, 12000, -7000].into(), scale: [2.0, -0.5, 3.0].into(), pre_pivot: [10.0, -4.0, 2.0].into() };
+        let Placement { location, scale, pre_pivot, .. } = placement;
+        let axes = placement.rotation.axes();
+        let (min, max) = ([-64.0, -32.0, -128.0], [64.0, 96.0, 16.0]);
+        let (low, high) = world_box((min.into(), max.into()), placement, &axes);
+        let steps = [0.0, 0.25, 0.5, 0.75, 1.0];
+        for tx in steps {
+            for ty in steps {
+                for tz in steps {
+                    let t = [tx, ty, tz];
+                    let local = [0, 1, 2].map(|k| min[k] + (max[k] - min[k]) * t[k]);
+                    let s = [0, 1, 2].map(|k| (local[k] - pre_pivot[k]) * scale[k]);
+                    let world = [0, 1, 2].map(|c| location[c] + s[0] * axes[0][c] + s[1] * axes[1][c] + s[2] * axes[2][c]);
+                    assert!((0..3).all(|c| world[c] >= low[c] && world[c] <= high[c]), "{local:?} -> {world:?} not in {low:?}..{high:?}");
+                }
+            }
+        }
+        let middle = [0, 1, 2].map(|c| (low[c] + high[c]) * 0.5);
+        for c in 0..3 {
+            for beyond in [low[c] - 0.01, high[c] + 0.01] {
+                let mut point = middle;
+                point[c] = beyond;
+                let local = p2_collision::world_to_local(point.into(), location, &axes, scale, pre_pivot).unwrap_or([f32::NAN; 3].into());
+                assert!((0..3).any(|k| local[k] < min[k] || local[k] > max[k]), "{point:?} -> {local:?} in the local box");
+            }
+        }
+    }
+
+    #[test]
+    fn coords_read_from_a_struct_and_default_to_zero() {
+        let frame = [Vector::new(100.0, 0.0, 0.0), Vector::new(0.0, 1.0, 0.0), Vector::new(-1.0, 0.0, 0.0), Vector::new(0.0, 0.0, 1.0)];
+        let value = Value::Struct(frame.into_iter().map(Value::Vector).collect());
+        assert_eq!(coords_of(Some(&value)), frame);
+        assert_eq!(coords_of(None), [Vector::new(0.0, 0.0, 0.0); 4]);
+    }
+
+    #[test]
+    fn the_zone_number_of_an_actor_is_the_one_in_its_region() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let region = package.struct_type("PointRegion");
+        package.property(region, "Zone", PropertyType::Object, 0);
+        package.property(region, "iLeaf", PropertyType::Int, 0);
+        package.property(region, "ZoneNumber", PropertyType::Byte, 0);
+        let class = package.class("Actor", None);
+        package.property(class, "Region", PropertyType::Struct(region), 0);
+        package.class("Info", None);
+        let dir = package.write_to_temp("zone-number-of-region").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let (actor_class, info_class) = (vm.find_class("Fixture", "Actor").unwrap(), vm.find_class("Fixture", "Info").unwrap());
+        let (actor, info) = (vm.new_object(actor_class, None), vm.new_object(info_class, None));
+        assert_eq!(vm.zone_number_of(actor), 0);
+        vm.store.set(actor, classes::Actor::Region, Value::Struct(vec![Value::Object(None), Value::Int(3), Value::Byte(5)]));
+        assert_eq!(vm.zone_number_of(actor), 5);
+        assert_eq!(vm.zone_number_of(info), 0);
+    }
+}

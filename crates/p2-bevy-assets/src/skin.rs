@@ -1,9 +1,9 @@
 use bevy::asset::RenderAssetUsages;
-use bevy::math::{Mat4, Quat, Vec3};
+use bevy::math::{Mat4, Vec3};
 use bevy::mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues};
 use bevy::transform::components::Transform;
 use p2_assets::SkeletalMesh;
-use p2_assets::pose::{MeshDirection, direction_on};
+use p2_assets::pose::{Frame, MeshDirection, bone_frames, bone_frames_into};
 use crate::coords::{AXIS_SWAP, to_bevy, unreal_to_bevy};
 
 pub fn bone_matrices(parents: &[usize], local: &[([f32; 4], [f32; 3])]) -> Vec<Mat4> {
@@ -11,27 +11,18 @@ pub fn bone_matrices(parents: &[usize], local: &[([f32; 4], [f32; 3])]) -> Vec<M
 }
 
 pub fn scaled_bone_matrices(parents: &[usize], local: &[([f32; 4], [f32; 3])], scale: impl Fn(usize) -> f32) -> Vec<Mat4> {
-    let mut world = Vec::with_capacity(local.len());
-    scaled_bone_matrices_into(parents, local, scale, &[], &mut world);
-    world
+    bone_frames(parents, local, scale, &[]).iter().map(frame_matrix).collect()
 }
 
-pub fn scaled_bone_matrices_into(parents: &[usize], local: &[([f32; 4], [f32; 3])], scale: impl Fn(usize) -> f32, directions: &[(usize, MeshDirection)], world: &mut Vec<Mat4>) {
+pub fn scaled_bone_matrices_into(parents: &[usize], local: &[([f32; 4], [f32; 3])], scale: impl Fn(usize) -> f32, directions: &[(usize, MeshDirection)], frames: &mut Vec<Frame>, world: &mut Vec<Mat4>) {
+    bone_frames_into(parents, local, scale, directions, frames);
     world.clear();
-    for (bone, &([x, y, z, w], position)) in local.iter().enumerate() {
-        let rotation = Quat::from_xyzw(x, y, z, w).normalize();
-        let rotation = if bone == 0 { rotation } else { rotation.conjugate() };
-        let matrix = Mat4::from_scale_rotation_translation(Vec3::splat(scale(bone)), rotation, Vec3::from(position));
-        let parent = parents.get(bone).copied().filter(|&p| p < bone).and_then(|p| world.get(p));
-        let placed = parent.map_or(matrix, |parent| *parent * matrix);
-        world.push(match direction_on(directions, bone) {
-            Some(direction) => {
-                let [x, y, z] = direction.axes.map(|axis| Vec3::from(axis).extend(0.0));
-                Mat4::from_cols(x, y, z, placed.w_axis + Vec3::from(direction.offset).extend(0.0))
-            }
-            None => placed,
-        });
-    }
+    world.extend(frames.iter().map(frame_matrix));
+}
+
+pub fn frame_matrix(frame: &Frame) -> Mat4 {
+    let [x, y, z] = frame.axes.map(Vec3::from);
+    Mat4::from_cols(x.extend(0.0), y.extend(0.0), z.extend(0.0), Vec3::from(frame.origin).extend(1.0))
 }
 
 pub fn skin_bind(mesh: &SkeletalMesh) -> (Vec<Mat4>, Vec<Transform>) {
@@ -140,6 +131,24 @@ mod tests {
         let scaled = scaled_bone_matrices(&[0, 0], &local, |bone| if bone == 0 { 2.0 } else { 1.0 });
         assert!(scaled[1].transform_point3(Vec3::ZERO).abs_diff_eq(Vec3::new(20.0, 0.0, 0.0), 1e-5));
         assert_eq!(bone_matrices(&[0, 0], &local)[1].transform_point3(Vec3::ZERO), Vec3::new(10.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn the_drawn_pose_matches_glam_composition() {
+        use bevy::math::Quat;
+        let local = [([0.1, 0.2, 0.3, 0.927], [1.0, 2.0, 3.0]), ([0.0, 0.0, 0.383, 0.924], [10.0, 0.0, 0.0]), ([0.5, 0.0, 0.0, 0.866], [0.0, 5.0, 0.0])];
+        let parents = [0, 0, 1];
+        let scale = |bone: usize| [1.0_f32, 1.5, 0.5][bone];
+        let mut glam: Vec<Mat4> = Vec::new();
+        for (bone, &([x, y, z, w], position)) in local.iter().enumerate() {
+            let rotation = Quat::from_xyzw(x, y, z, w).normalize();
+            let rotation = if bone == 0 { rotation } else { rotation.conjugate() };
+            let matrix = Mat4::from_scale_rotation_translation(Vec3::splat(scale(bone)), rotation, Vec3::from(position));
+            glam.push(if bone == 0 { matrix } else { glam[parents[bone]] * matrix });
+        }
+        for (drawn, expected) in scaled_bone_matrices(&parents, &local, scale).iter().zip(&glam) {
+            assert!(drawn.abs_diff_eq(*expected, 1e-5), "{drawn} vs {expected}");
+        }
     }
 
     #[test]

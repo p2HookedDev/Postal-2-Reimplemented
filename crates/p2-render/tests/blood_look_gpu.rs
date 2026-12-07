@@ -24,7 +24,7 @@ use bevy::render::RenderApp;
 use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::view::{DebandDither, Msaa, Tonemapping};
-use p2_collision::{BspHulls, MeshCollision, MeshSet};
+use p2_collision::{MeshCollision, MeshSet};
 use p2_host::settings::{MODERN_GRAPHICS, MODERN_LIQUIDS, Settings};
 use p2_math::{Rotator, Vector};
 use p2_particles::{SpriteParticle, StripPoint};
@@ -38,7 +38,7 @@ use p2_render::effects::particle_frame::{DrawnActor, DrawnEmitter, DrawnParticle
 use p2_render::world::view::{CASTER_LAYER, SUN_VIEW_LAYER, SceneView, ShownScene};
 use p2_render::{MainPassExtraSystems, RenderFollowSystems};
 use p2_render_cpu::{LightEffect, MeshLight};
-use p2_vm::FluidType;
+use p2_handoff::FluidType;
 use rustc_hash::FxHashMap;
 
 const W: u32 = 640;
@@ -154,7 +154,6 @@ fn floor_collision() -> StaticCollision {
     let meshes = vec![MeshCollision::placed(floor, Vector::ZERO, Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO)];
     StaticCollision {
         model: p2_assets::Model::default(),
-        hulls: BspHulls::default(),
         terrains: Vec::new(),
         mesh_set: MeshSet::new(&meshes),
         solid_meshes: Vec::new(),

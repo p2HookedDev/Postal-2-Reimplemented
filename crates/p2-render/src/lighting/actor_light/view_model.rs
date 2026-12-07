@@ -163,7 +163,7 @@ mod tests {
         }
     }
     use p2_assets::Model;
-    use p2_collision::{BspHulls, MeshCollision, MeshSet};
+    use p2_collision::{MeshCollision, MeshSet};
     use p2_math::Rotator;
     use p2_render_cpu::LightEffect;
     use rustc_hash::FxHashMap;
@@ -174,7 +174,6 @@ mod tests {
     fn level(meshes: Vec<MeshCollision>) -> StaticCollision {
         StaticCollision {
             model: Model::default(),
-            hulls: BspHulls::default(),
             terrains: Vec::new(),
             mesh_set: MeshSet::new(&meshes),
             solid_meshes: Vec::new(),

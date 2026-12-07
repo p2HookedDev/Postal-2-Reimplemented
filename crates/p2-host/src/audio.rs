@@ -1,4 +1,4 @@
-use p2_vm::ini_truthy;
+use p2_package::ini_truthy;
 
 use crate::window::ENGINE_SECTION;
 

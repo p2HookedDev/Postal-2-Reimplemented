@@ -103,7 +103,7 @@ fn draw_coronas(
     coronas.step(fade_delta(time.delta_secs()), seen, |_| true);
     lit.clear();
     lit.extend(coronas.lit());
-    let coronas_shown = p2_vm::show_bit_on(facts.show_flags, p2_vm::SHOW_CORONAS);
+    let coronas_shown = p2_handoff::show_bit_on(facts.show_flags, p2_handoff::SHOW_CORONAS);
     for (entity, look, place, mut drawn, mut transform, mut shown, _) in &mut quads {
         let Some(&bright) = lit.get(&entity).filter(|_| coronas_shown) else {
             shown.set_if_neq(Visibility::Hidden);
@@ -165,10 +165,8 @@ mod tests {
     #[test]
     fn a_moved_corona_takes_the_zones_of_its_new_place() {
         use crate::world::level_collision::StaticCollision;
-        let model = crate::world::view::two_zone_model();
         let collision = StaticCollision {
-            hulls: p2_collision::BspHulls::new(&model),
-            model,
+            model: crate::world::view::two_zone_model(),
             terrains: Vec::new(),
             meshes: Vec::new(),
             mesh_set: p2_collision::MeshSet::default(),

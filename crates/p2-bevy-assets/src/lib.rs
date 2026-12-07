@@ -19,7 +19,7 @@ pub use quality::{
     texture_quality,
 };
 pub use skin::{
-    bone_matrices, scaled_bone_matrices, scaled_bone_matrices_into, skeletal_mesh_to_meshes, skin_bind,
+    bone_matrices, frame_matrix, scaled_bone_matrices, scaled_bone_matrices_into, skeletal_mesh_to_meshes, skin_bind,
     skin_points,
 };
 pub use smooth::smoothed_skeletal_mesh;

@@ -7,7 +7,7 @@ use p2_bevy_assets::to_bevy;
 use p2_host::frame_times::FrameTimes;
 use p2_host::settings::{ModernLevel, Settings};
 use p2_math::Vector;
-use p2_vm::FluidType;
+use p2_handoff::FluidType;
 
 use super::air_draw::AirLiquids;
 use super::drops::{Drop, sphere_radius};

@@ -20,7 +20,7 @@ use bevy::transform::components::Transform;
 use p2_host::frame_times::FrameTimes;
 use p2_host::settings::NORMAL_FLUID_DETAIL;
 use p2_math::Vector;
-use p2_vm::FluidType;
+use p2_handoff::FluidType;
 use rustc_hash::FxHashMap;
 
 use super::kicks::{Kick, MOST_KICKS, PROBE_WORDS};

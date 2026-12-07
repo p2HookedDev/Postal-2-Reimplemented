@@ -13,7 +13,7 @@ use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use p2_host::game_dir::{known_game_dir, save_game_dir};
 use p2_host::game_dir_form::GameDirForm;
 use p2_host::install;
-use p2_engine::map::{CanvasArea, Hud, LoadMap, MapFailed, MapSystems, Particles, Session, SpawnedActors, map_package, start_map, url_map};
+use p2_bevy_host::map::{CanvasArea, Hud, LoadMap, MapFailed, MapSystems, Particles, Session, SpawnedActors, map_package, start_map, url_map};
 use p2_package::Ini;
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

@@ -17,7 +17,7 @@ use p2_math::{Bounds, Rotator, Vector};
 use p2_assets::{Model, StaticMesh, StaticMeshInstance};
 use p2_render_cpu::{HardwareKind, HardwareLight, LightEffect, MeshLight, MeshPlacement, VertexLight, Walls, actor_ambient, ambient_glow, hardware_ambient, leaf_lights, leaves_ambient, relevant_lights, static_mesh_light};
 use p2_bevy_assets::{lighting_colors, set_vertex_colors, to_bevy, unreal_mesh_matrix};
-use p2_vm::ObjectId;
+use p2_handoff::ObjectId;
 
 use crate::lighting::map_lights::MapLights;
 use crate::world::frame_facts::FrameFacts;

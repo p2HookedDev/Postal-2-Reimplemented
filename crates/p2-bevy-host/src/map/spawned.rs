@@ -1,0 +1,680 @@
+use super::*;
+use super::scene::VmAnimations;
+use p2_render::effects::animated_images::AnimatedImages;
+use p2_render::effects::decal_tag;
+use bevy::asset::RenderAssetUsages;
+use bevy::ecs::change_detection::DetectChangesMut;
+use bevy::math::Affine3A;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+const STATIC_MESH_CLASS: &str = "StaticMesh";
+
+#[expect(clippy::large_enum_variant, reason = "one per mesh in the spawn cache, never moved in bulk")]
+pub(super) enum SpawnModel {
+    Static { mesh: Arc<StaticMesh>, sections: Vec<SectionView> },
+    Skeletal { mesh: Arc<SkeletalMesh>, sections: Vec<SectionView>, animated: Option<AnimatedMesh> },
+    Vertex(Arc<VertexModel>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum ModelKey {
+    Static { path: String, skins: Vec<Option<SkinMaterial>> },
+    Skeletal { path: String, skins: Vec<Option<SkinMaterial>> },
+}
+
+pub(super) fn static_model_key(path: &str, skins: &[Option<SkinMaterial>]) -> ModelKey {
+    ModelKey::Static { path: path.to_owned(), skins: skins.to_vec() }
+}
+
+#[derive(Resource, Default)]
+pub struct SpawnedActors {
+    pub(super) spawn_models: HashMap<ModelKey, Option<SpawnModel>>,
+    pub(super) spawn_builds: Vec<ModelBuild>,
+    pub(super) texture_builds: Vec<TextureBuild>,
+    spawn_waiting: Vec<SpawnedActor>,
+    pub(super) actor_textures: FxHashMap<String, Option<ActorTexture>>,
+}
+
+impl SpawnedActors {
+    pub fn building(&self) -> bool {
+        self.spawn_builds.iter().any(|build| !build.task.is_finished()) || self.texture_builds.iter().any(|build| !build.task.is_finished())
+    }
+
+    pub fn pending(&self) -> usize {
+        self.spawn_builds.len() + self.texture_builds.len() + self.spawn_waiting.len()
+    }
+
+    pub(super) fn texture(&self, path: &str) -> Option<ActorTexture> {
+        let found = self.actor_textures.get(path).cloned().flatten();
+        if found.is_none() {
+            bevy::log::warn_once!("actor texture {path} not loaded: the sprites and coronas drawn with it are skipped");
+        }
+        found
+    }
+}
+
+pub(super) fn count_pending(spawned: Res<SpawnedActors>, pending: Option<ResMut<crate::play::SpawnsPending>>) {
+    if let Some(mut pending) = pending {
+        pending.set_if_neq(crate::play::SpawnsPending(spawned.pending()));
+    }
+}
+
+pub(super) struct TextureBuild {
+    path: String,
+    image: Handle<Image>,
+    task: Task<std::thread::Result<(Game, PendingAssets, Option<ActorTexture>)>>,
+}
+
+impl TextureBuild {
+    fn start(game: &Game, assets: &AssetStores, path: &str) -> Self {
+        let image = assets.images.get_handle_provider().reserve_handle().typed::<Image>();
+        let (reserved, read_path) = (image.clone(), path.to_owned());
+        let task = build_in_background(game, assets, move |built, pending| ActorTexture::read(built, &read_path, |read| pending.add_picture_as(reserved, read)));
+        Self { path: path.to_owned(), image, task }
+    }
+}
+
+fn build_in_background<T: Send + 'static>(game: &Game, assets: &AssetStores, job: impl FnOnce(&mut Game, &mut PendingAssets) -> T + Send + 'static) -> Task<std::thread::Result<(Game, PendingAssets, T)>> {
+    let (mut built, mut pending) = (game.clone(), PendingAssets::new(&assets.meshes, &assets.images, &assets.bindposes));
+    AsyncComputeTaskPool::get().spawn(async move {
+        catch_unwind(AssertUnwindSafe(move || {
+            let made = job(&mut built, &mut pending);
+            (built, pending, made)
+        }))
+    })
+}
+
+fn take_in<T>(task: Task<std::thread::Result<(Game, PendingAssets, T)>>, game: &mut Game, assets: &mut AssetStores) -> Option<(Game, T)> {
+    let (built, pending, made) = block_on(task).ok()?;
+    pending.insert(&mut assets.meshes, &mut assets.images, &mut assets.bindposes, &mut assets.animated);
+    game.adopt(&built);
+    Some((built, made))
+}
+
+pub(super) fn actor_image(cache: &FxHashMap<String, Option<ActorTexture>>, builds: &mut Vec<TextureBuild>, game: &Game, assets: &AssetStores, path: &str) -> Option<Handle<Image>> {
+    if let Some(found) = cache.get(path) {
+        return found.as_ref().map(|texture| texture.image.clone());
+    }
+    if let Some(build) = builds.iter().find(|build| build.path == path) {
+        return Some(build.image.clone());
+    }
+    let build = TextureBuild::start(game, assets, path);
+    let image = build.image.clone();
+    builds.push(build);
+    Some(image)
+}
+
+pub(super) fn static_model(game: &mut Game, assets: &mut AssetStores, materials: &MaterialCache, path: &str, skins: &[Option<SkinMaterial>]) -> Option<SpawnModel> {
+    let model = build_static_model(game, assets, materials, path, skins);
+    keep_static_meshes(&mut assets.meshes, model.as_ref());
+    model
+}
+
+pub(super) fn build_static_model<S: SceneAssets>(game: &mut Game, t: &mut S, cache: &MaterialCache, path: &str, skins: &[Option<SkinMaterial>]) -> Option<SpawnModel> {
+    let (mesh_id, mesh_export) = game.export_by_path_of_class(path, STATIC_MESH_CLASS)?;
+    let (mesh, materials) = {
+        let (pkg, file) = game.data(mesh_id);
+        let export = &pkg.exports[mesh_export];
+        (read_static_mesh(pkg, file, export).ok()?, read_static_mesh_materials(pkg, file, export).unwrap_or_default())
+    };
+    let sections = sections_of_static_mesh(&mesh, t, SectionChunks::Whole, |t, i| {
+        let skin = skins.get(i).and_then(Option::as_ref);
+        skin.and_then(|skin| cache.skin_images(game, t, skin)).or_else(|| cache.images(game, t, mesh_id, materials.get(i).copied().unwrap_or(0)))
+    });
+    Some(SpawnModel::Static { mesh: Arc::new(mesh), sections })
+}
+
+pub(super) fn keep_static_meshes(meshes: &mut Assets<Mesh>, model: Option<&SpawnModel>) {
+    let Some(SpawnModel::Static { sections, .. }) = model else { return };
+    keep_sections_for_relighting(meshes, sections);
+}
+
+pub(super) fn build_skeletal_model<S: SceneAssets>(
+    game: &mut Game,
+    t: &mut S,
+    materials: &MaterialCache,
+    vm_animations: &VmAnimations,
+    animations: &mut HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>,
+    path: &str,
+    skins: &[Option<SkinMaterial>],
+) -> Option<SpawnModel> {
+    let Some((mesh, mesh_id, sections, handles)) = skeletal_sections(game, t, materials, path, skins) else {
+        return vertex_model(game, t, materials, path, skins).map(|model| SpawnModel::Vertex(Arc::new(model)));
+    };
+    let mesh = Arc::new(mesh);
+    let animated = vm_animations.animate(animations, game, mesh_id, handles, &mesh, &[IDLE_ANIMATION]).map(|(item, _)| item);
+    Some(SpawnModel::Skeletal { mesh, sections, animated })
+}
+
+
+fn followed_actor((follow, bone): (Option<&FollowActor>, Option<&FollowBone>)) -> Option<ObjectId> {
+    follow.map(|f| f.actor).or(bone.map(|b| b.actor))
+}
+
+fn projector_mesh_tag((follow, bone): (Option<&FollowActor>, Option<&FollowBone>), attached: &FxHashSet<ObjectId>, movers: &FxHashSet<ObjectId>) -> u32 {
+    let Some(actor) = followed_actor((follow, bone)).filter(|actor| attached.contains(actor)) else { return decal_tag::NO_PROJECTORS };
+    let static_mesh = if follow.is_some_and(|f| f.skeletal.is_none()) { decal_tag::STATIC_MESH } else { 0 };
+    let mover = if movers.contains(&actor) { decal_tag::MOVER } else { 0 };
+    decal_tag::ATTACHED | static_mesh | mover
+}
+
+pub(super) struct MoverDecal {
+    mover: ObjectId,
+    on_mover: Affine3A,
+}
+
+impl MoverDecal {
+    fn new(mover: ObjectId, mover_pose: Transform, decal: Transform) -> Self {
+        Self { mover, on_mover: mover_pose.compute_affine().inverse() * decal.compute_affine() }
+    }
+
+    fn place(&self, mover_pose: Transform) -> Transform {
+        Transform::from_matrix(Mat4::from(mover_pose.compute_affine() * self.on_mover))
+    }
+}
+
+fn mover_pose(origin: Vec3, location: p2_math::Vector, rotation: p2_math::Rotator) -> Transform {
+    Transform::from_translation(origin) * unreal_transform(location, rotation, p2_math::Vector::new(1.0, 1.0, 1.0), p2_math::Vector::ZERO)
+}
+
+pub(super) struct SpawnedActor {
+    key: ModelKey,
+    actor: ObjectId,
+    draw: SpawnedDraw,
+}
+
+enum SpawnedDraw {
+    Static(MeshActor),
+    Skeletal(SkeletalActor),
+}
+
+impl SpawnedActor {
+    fn new(actor: ObjectId, mesh: Option<MeshActor>, skeletal: Option<SkeletalActor>) -> Option<Self> {
+        let (key, draw) = match (mesh, skeletal) {
+            (Some(a), _) => (static_model_key(&a.static_mesh, &a.skins), SpawnedDraw::Static(a)),
+            (None, Some(a)) => (ModelKey::Skeletal { path: a.mesh.clone(), skins: a.skins.clone() }, SpawnedDraw::Skeletal(a)),
+            (None, None) => return None,
+        };
+        Some(Self { key, actor, draw })
+    }
+}
+
+pub(super) struct ModelBuild {
+    pub(super) key: ModelKey,
+    task: Task<std::thread::Result<(Game, PendingAssets, BuiltModel)>>,
+}
+
+struct BuiltModel {
+    animations: HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>,
+    model: Option<SpawnModel>,
+}
+
+impl ModelBuild {
+    pub(super) fn start(game: &Game, assets: &AssetStores, vm_animations: &VmAnimations, animations: &HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>, key: ModelKey) -> Self {
+        // A build's own `Game` numbers the packages it loads itself, so it cannot share a cache keyed by package ids.
+        let materials = MaterialCache::default();
+        let task = match key.clone() {
+            ModelKey::Static { path, skins } => build_in_background(game, assets, move |built, pending| BuiltModel {
+                animations: HashMap::new(),
+                model: build_static_model(built, pending, &materials, &path, &skins),
+            }),
+            ModelKey::Skeletal { path, skins } => {
+                let (vm_animations, mut animations) = (vm_animations.clone(), animations.clone());
+                build_in_background(game, assets, move |built, pending| {
+                    let model = build_skeletal_model(built, pending, &materials, &vm_animations, &mut animations, &path, &skins);
+                    BuiltModel { animations, model }
+                })
+            }
+        };
+        Self { key, task }
+    }
+}
+
+fn static_actor_sections(meshes: &mut Assets<Mesh>, mesh: &Arc<StaticMesh>, sections: &[SectionView], a: &MeshActor) -> (Vec<SectionView>, Option<ActorLit>) {
+    if a.lighting.unlit {
+        return (sections.to_vec(), None);
+    }
+    (relit_sections(meshes, sections), Some(ActorLit::static_mesh(a.object, Arc::clone(mesh), a.scale, a.pre_pivot)))
+}
+
+fn spawn_actor_model(spawned: SpawnedActor, origin: Vec3, t: &mut SpawnTargets) {
+    let Some(Some(model)) = t.spawned.spawn_models.get(&spawned.key) else { return };
+    let SpawnedActor { actor, draw, .. } = spawned;
+    let (sections, follow, lit) = match (model, draw) {
+        (SpawnModel::Static { mesh, sections }, SpawnedDraw::Static(a)) => {
+            let (mut sections, lit) = static_actor_sections(&mut t.assets.meshes, mesh, sections, &a);
+            for section in sections.iter_mut().filter(|_| lit.is_some()) {
+                section.no_scene_lights = true;
+            }
+            (sections, FollowActor { actor, scale: a.scale, pre_pivot: a.pre_pivot, skeletal: None }, lit)
+        }
+        (SpawnModel::Skeletal { mesh, sections, animated }, SpawnedDraw::Skeletal(a)) => {
+            if let Some(item) = animated {
+                let mut item = item.clone();
+                item.actor = Some(actor);
+                t.animated.0.push(item);
+            }
+            let lit = ActorLit::mesh_points(actor, &mesh.positions, (mesh.scale, mesh.origin, mesh.rot_origin), a.scale, &a.lighting);
+            (sections.clone(), FollowActor { actor, scale: a.scale, pre_pivot: a.pre_pivot, skeletal: Some((mesh.scale, mesh.origin, mesh.rot_origin)) }, lit)
+        }
+        (SpawnModel::Vertex(model), SpawnedDraw::Skeletal(a)) => {
+            let (sections, handles) = model.instance(|mesh| t.assets.meshes.add(mesh));
+            t.vertex_meshes.0.push(VertexMeshItem::new(actor, Arc::clone(model), handles));
+            let lit = ActorLit::mesh_points(actor, &model.mesh.positions, model.mesh_frame(), a.scale, &a.lighting);
+            (sections, FollowActor { actor, scale: a.scale, pre_pivot: a.pre_pivot, skeletal: Some(model.mesh_frame()) }, lit)
+        }
+        _ => return,
+    };
+    let (placed, shown) = match shown_place(t.play, actor) {
+        Some((hidden, (location, rotation))) => (follow.transform(location, rotation), if hidden { Visibility::Hidden } else { Visibility::Inherited }),
+        None => (Transform::default(), Visibility::Inherited),
+    };
+    let parent = spawn_actor_root(t.commands, actor, origin);
+    spawn_actor_sections(t.commands, parent, sections, placed, (actor, follow), (&mut t.assets.actor_materials, ActorLook::Spawned), lit, shown);
+}
+
+impl Session {
+    pub(super) fn update_spawned(&mut self, t: &mut SpawnTargets) {
+        self.retexture_particles(t);
+        let Some(world) = t.play.world_mut() else { return };
+        let mut spawned = world.take_spawned();
+        let restyled: FxHashSet<ObjectId> = spawned.iter().filter(|s| s.restyled).map(|s| s.actor).collect();
+        if !restyled.is_empty() {
+            let roots: bevy::ecs::entity::EntityHashSet = t.actor_models.iter().filter(|(_, model, _)| restyled.contains(&model.0)).map(|(entity, _, _)| entity).collect();
+            for &entity in &roots {
+                t.commands.entity(entity).despawn();
+            }
+            for (entity, follows, parent) in t.followers {
+                let under_root = parent.is_some_and(|p| roots.contains(&p.parent()));
+                if !under_root && followed_actor(follows).is_some_and(|actor| restyled.contains(&actor)) {
+                    t.commands.entity(entity).despawn();
+                }
+            }
+            t.hud.restyled_canvas.extend(t.hud.canvas_actors.iter().map(|shown| shown.actor).filter(|actor| restyled.contains(actor)));
+            t.hud.canvas_actors.retain(|shown| {
+                let keep = !restyled.contains(&shown.actor);
+                if !keep {
+                    t.commands.entity(shown.entity).despawn();
+                }
+                keep
+            });
+            t.animated.0.retain(|item| item.actor.is_none_or(|actor| !restyled.contains(&actor)));
+            t.vertex_meshes.0.retain(|item| !restyled.contains(&item.actor));
+            t.spawned.spawn_waiting.retain(|waiting| !restyled.contains(&waiting.actor));
+            t.particles.waiting_sprites.retain(|sprite| !restyled.contains(&sprite.object));
+            t.particles.waiting_coronas.retain(|corona| !restyled.contains(&corona.object));
+        }
+        if spawned.is_empty() && t.spawned.spawn_builds.is_empty() && t.spawned.texture_builds.is_empty() {
+            return;
+        }
+        let origin = world.origin();
+        let emitters = spawned.iter_mut().filter_map(|s| s.emitter.take().map(|emitter| (s.actor, emitter))).collect();
+        let started = std::time::Instant::now();
+        self.add_particles(emitters, origin, t);
+        t.times.add("spawned: emitters added", started);
+        let started = std::time::Instant::now();
+        t.particles.waiting_sprites.extend(spawned.iter_mut().filter_map(|s| s.sprite.take()));
+        t.particles.waiting_coronas.extend(spawned.iter_mut().filter_map(|s| s.corona.take()));
+        let found: Vec<SpawnedActor> = spawned.into_iter().filter_map(|s| SpawnedActor::new(s.actor, s.mesh, s.skeletal)).collect();
+        let Some(game) = open_game(&mut self.library, self.map_system.as_deref()) else {
+            t.spawned.spawn_waiting.extend(found);
+            return;
+        };
+        let done: Vec<TextureBuild> = t.spawned.texture_builds.extract_if(.., |build| build.task.is_finished()).collect();
+        for TextureBuild { path, image, task } in done {
+            let texture = match take_in(task, game, t.assets) {
+                Some((_, texture)) => texture,
+                None => {
+                    bevy::log::warn!("actor texture {path}: its read failed");
+                    None
+                }
+            };
+            // An emitter took the reserved handle while the read ran: left empty, its material would never be ready.
+            if !t.assets.images.contains(&image) {
+                let clear = Image::new_fill(Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, TextureDimension::D2, &[0; 4], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
+                t.assets.images.insert(&image, clear).ok();
+            }
+            t.spawned.actor_textures.insert(path, texture);
+        }
+        let (particles, textures) = (&mut *t.particles, &mut *t.spawned);
+        for texture in particles.waiting_sprites.iter().map(|sprite| &sprite.texture).chain(particles.waiting_coronas.iter().map(|corona| &corona.texture)) {
+            actor_image(&textures.actor_textures, &mut textures.texture_builds, game, t.assets, texture);
+        }
+        let sprites: Vec<_> = particles.waiting_sprites.extract_if(.., |sprite| textures.actor_textures.contains_key(&sprite.texture)).collect();
+        let coronas: Vec<_> = particles.waiting_coronas.extract_if(.., |corona| textures.actor_textures.contains_key(&corona.texture)).collect();
+        t.times.add("spawned: textures", started);
+        let started = std::time::Instant::now();
+        let done: Vec<ModelBuild> = t.spawned.spawn_builds.extract_if(.., |build| build.task.is_finished()).take(1).collect();
+        for ModelBuild { key, task } in done {
+            let model = match take_in(task, game, t.assets) {
+                Some((built, BuiltModel { animations, model })) => {
+                    for (id, animations) in animations {
+                        if let Some(id) = game.same_package(&built, id) {
+                            self.animations.entry(id).or_insert(animations);
+                        }
+                    }
+                    model
+                }
+                None => {
+                    bevy::log::warn!("spawned model {key:?}: its build failed");
+                    None
+                }
+            };
+            keep_static_meshes(&mut t.assets.meshes, model.as_ref());
+            t.particles.attach_late_meshes(model.as_ref(), &key, &t.assets.meshes);
+            t.spawned.spawn_models.insert(key, model);
+        }
+        t.times.add("spawned: a built model taken in", started);
+        let started = std::time::Instant::now();
+        let mut waiting = std::mem::take(&mut t.spawned.spawn_waiting);
+        waiting.extend(found);
+        for spawned in waiting {
+            if t.play.world().is_some_and(|world| world.is_gone(spawned.actor)) {
+                continue;
+            }
+            match t.spawned.spawn_models.get(&spawned.key) {
+                Some(Some(_)) => {
+                    spawn_actor_model(spawned, origin, t);
+                    continue;
+                }
+                Some(None) => continue,
+                None => {}
+            }
+            if !t.spawned.spawn_builds.iter().any(|build| build.key == spawned.key) {
+                let build = ModelBuild::start(game, t.assets, &self.vm_animations, &self.animations, spawned.key.clone());
+                t.spawned.spawn_builds.push(build);
+            }
+            t.spawned.spawn_waiting.push(spawned);
+        }
+        t.times.add("spawned: actors given models, builds started", started);
+        self.add_sprites(sprites, origin, t);
+        self.add_coronas(coronas, origin, t);
+    }
+}
+
+pub(super) struct SpawnTargets<'a, 'w, 's> {
+    pub(super) assets: &'a mut AssetStores<'w>,
+    pub(super) spawned: &'a mut SpawnedActors,
+    pub(super) particles: &'a mut Particles,
+    pub(super) hud: &'a mut Hud,
+    pub(super) animated: &'a mut Animated,
+    pub(super) vertex_meshes: &'a mut VertexMeshes,
+    pub(super) play: &'a mut Play,
+    pub(super) actor_models: &'a Query<'w, 's, (Entity, &'static ActorModel, Has<MapModel>)>,
+    pub(super) followers: &'a Query<'w, 's, (Entity, AnyOf<(&'static FollowActor, &'static FollowBone)>, Option<&'static ChildOf>), Without<CanvasDrawn>>,
+    pub(super) commands: &'a mut Commands<'w, 's>,
+    pub(super) times: &'a mut FrameTimes,
+}
+
+#[derive(SystemParam)]
+pub(super) struct SpawnParams<'w, 's> {
+    assets: AssetStores<'w>,
+    spawned: ResMut<'w, SpawnedActors>,
+    particles: ResMut<'w, Particles>,
+    hud: ResMut<'w, Hud>,
+    animated: ResMut<'w, Animated>,
+    vertex_meshes: ResMut<'w, VertexMeshes>,
+    play: ResMut<'w, Play>,
+    actor_models: Query<'w, 's, (Entity, &'static ActorModel, Has<MapModel>)>,
+    followers: Query<'w, 's, (Entity, AnyOf<(&'static FollowActor, &'static FollowBone)>, Option<&'static ChildOf>), Without<CanvasDrawn>>,
+    commands: Commands<'w, 's>,
+    times: ResMut<'w, FrameTimes>,
+}
+
+pub(super) fn present_spawned(mut session: ResMut<Session>, mut t: SpawnParams) {
+    let started = std::time::Instant::now();
+    session.update_spawned(&mut SpawnTargets {
+        assets: &mut t.assets,
+        spawned: &mut t.spawned,
+        particles: &mut t.particles,
+        hud: &mut t.hud,
+        animated: &mut t.animated,
+        vertex_meshes: &mut t.vertex_meshes,
+        play: &mut t.play,
+        actor_models: &t.actor_models,
+        followers: &t.followers,
+        commands: &mut t.commands,
+        times: &mut t.times,
+    });
+    t.times.add("spawned", started);
+}
+
+#[derive(SystemParam)]
+pub(super) struct ProjectionParams<'w, 's> {
+    projectors: ResMut<'w, Projectors>,
+    play: ResMut<'w, Play>,
+    followers: Query<'w, 's, (Entity, AnyOf<(&'static FollowActor, &'static FollowBone)>, Option<&'static MeshTag>), Without<CanvasDrawn>>,
+    untagged: Query<'w, 's, (Entity, AnyOf<(&'static FollowActor, &'static FollowBone)>), (Without<CanvasDrawn>, Without<MeshTag>)>,
+    images: ResMut<'w, Assets<Image>>,
+    animated: ResMut<'w, AnimatedImages>,
+    collision: Option<Res<'w, LevelCollision>>,
+    particle_projectors: Option<ResMut<'w, p2_render::effects::particle_draw::sprites::ParticleProjectors>>,
+    commands: Commands<'w, 's>,
+    times: ResMut<'w, FrameTimes>,
+    ages: Query<'w, 's, &'static mut p2_render::effects::wounds::DecalAge>,
+    pieces: Query<'w, 's, &'static bevy::ecs::hierarchy::Children>,
+}
+
+pub(super) fn present_projections(mut session: ResMut<Session>, mut t: ProjectionParams) {
+    let started = std::time::Instant::now();
+    update_projections(&mut session, &mut t);
+    t.times.add("projections", started);
+}
+
+impl Projectors {
+    fn drop_decal(&mut self, actor: ObjectId, commands: &mut Commands, world: &mut PlayWorld) {
+        self.mover_decals.remove(&actor);
+        if let Some(entity) = self.dynamic_decals.remove(&actor) {
+            commands.entity(entity).despawn();
+        }
+        world.unwatch(actor);
+    }
+
+    fn abandon(&mut self, actor: ObjectId, lifetime: f32, world: &mut PlayWorld) -> Option<Entity> {
+        let entity = self.dynamic_decals.remove(&actor)?;
+        self.mover_decals.remove(&actor);
+        world.unwatch(actor);
+        let end = if lifetime > 0.0 { world.level_time() + lifetime } else { f32::INFINITY };
+        self.abandoned.push((entity, end));
+        Some(entity)
+    }
+
+    fn expire_abandoned(&mut self, now: f32, commands: &mut Commands) {
+        self.abandoned.retain(|&(entity, end)| now < end || {
+            commands.entity(entity).despawn();
+            false
+        });
+    }
+}
+
+/// Ours, not retail's: with decal aging on, an abandoned projection fades out over its last second.
+fn end_abandoned_age(ages: &mut Query<&mut p2_render::effects::wounds::DecalAge>, pieces: &Query<&bevy::ecs::hierarchy::Children>, decal: Entity, lifetime: f32) {
+    let children = pieces.get(decal).map(|children| children.to_vec()).unwrap_or_default();
+    for piece in std::iter::once(decal).chain(children) {
+        if let Ok(mut age) = ages.get_mut(piece) {
+            age.end_in(lifetime);
+        }
+    }
+}
+
+fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
+    let Some(world) = t.play.world_mut() else { return };
+    let projectors = &mut *t.projectors;
+    let gone: Vec<ObjectId> = projectors.dynamic_decals.keys().copied().filter(|&actor| world.is_gone(actor)).collect();
+    for actor in gone {
+        projectors.drop_decal(actor, &mut t.commands, world);
+    }
+    let mover_gone: Vec<ObjectId> = projectors.mover_decals.iter().filter(|(_, decal)| world.actor(decal.mover).is_none_or(|frame| frame.gone)).map(|(&projector, _)| projector).collect();
+    for projector in mover_gone {
+        projectors.drop_decal(projector, &mut t.commands, world);
+    }
+    projectors.expire_abandoned(world.level_time(), &mut t.commands);
+    if let Some(particles) = t.particle_projectors.as_deref_mut() {
+        particles.list.retain(|held| projectors.dynamic_decals.values().chain(projectors.abandoned.iter().map(|(entity, _)| entity)).any(|&decal| decal == held.decal));
+    }
+    let origin = world.origin();
+    for (projector, decal) in &projectors.mover_decals {
+        if (world.changed(decal.mover) || world.shown.places.glides(decal.mover))
+            && let Some(&entity) = projectors.dynamic_decals.get(projector)
+            && let Some((location, rotation)) = world.place(decal.mover)
+        {
+            t.commands.entity(entity).try_insert(decal.place(mover_pose(origin, location, rotation)));
+        }
+    }
+    let mut changed: FxHashSet<ObjectId> = FxHashSet::default();
+    if let Some(actors) = world.take_projector_actors() {
+        changed.extend(actors.symmetric_difference(&projectors.projector_actors));
+        projectors.projector_actors = actors;
+    }
+    let movers: FxHashSet<ObjectId> = projectors.mover_decals.values().map(|decal| decal.mover).collect();
+    changed.extend(movers.symmetric_difference(&projectors.decal_movers));
+    projectors.decal_movers = movers;
+    if !changed.is_empty() {
+        for (entity, follow, tag) in &t.followers {
+            if followed_actor(follow).is_some_and(|actor| changed.contains(&actor)) {
+                let glow = tag.map_or(0, |tag| tag.value & (u32::MAX << GLOW_TAG_SHIFT));
+                t.commands.entity(entity).try_insert(MeshTag::new(projector_mesh_tag(follow, &projectors.projector_actors, &projectors.decal_movers) | glow));
+            }
+        }
+    }
+    for (entity, follow) in &t.untagged {
+        t.commands.entity(entity).try_insert(MeshTag::new(projector_mesh_tag(follow, &projectors.projector_actors, &projectors.decal_movers)));
+    }
+    let events = world.take_projections();
+    if events.is_empty() {
+        return;
+    }
+    let Some(game) = open_game(&mut session.library, session.map_system.as_deref()) else { return };
+    for (event, projector) in events {
+        match event {
+            ProjectorEvent::Attach(actor) => {
+                let Some(projector) = projector else { continue };
+                let Some((image, size, final_blend)) = cached_projector_image(&mut projectors.decal_images, Some(&mut *game), |picture| t.animated.add_picture(&mut t.images, picture), &projector.texture) else { continue };
+                let spans = projector_spans(&projector, size, t.collision.as_deref().and_then(LevelCollision::model));
+                let frustum_box = projector_box(projector.location, projector.rotation, spans.side, spans.frustum);
+                let transform = Transform::from_translation(origin) * frustum_box;
+                let mover = projector.follows.and_then(|mover| {
+                    let world = t.play.world().filter(|world| !world.is_gone(mover))?;
+                    let (location, rotation) = world.tick_place(mover)?;
+                    Some(MoverDecal::new(mover, mover_pose(origin, location, rotation), transform))
+                });
+                let tag = projector_tag(&projector, final_blend) | if mover.is_some() { decal_tag::ON_MOVER } else { 0 };
+                bevy::log::debug!(
+                    "projector {actor:?} attached: {}, targets {:#x}, blending {:?}/{:?}, tag {tag:x}",
+                    projector.texture,
+                    projector.targets.0,
+                    projector.blending,
+                    projector.material_blending
+                );
+                let column = projector.gradient.as_deref().and_then(|path| gradient_column(game, path));
+                let mut gradient = |span| column.as_deref().map(|column| t.images.add(gradient_image(column, projector.max_trace, span)));
+                let decal = ClusteredDecal { base_color_texture: Some(image.clone()), emissive_texture: gradient(spans.frustum), tag, ..Default::default() };
+                let entity = t.commands.spawn((MapScoped, decal, transform, p2_render::effects::wounds::DecalAge::new(tag, projector.life, &projector.texture))).id();
+                let frustum_from_box = frustum_box.to_matrix().inverse();
+                for span in spans.bsp_only {
+                    let piece = Transform::from_matrix(frustum_from_box * projector_box(projector.location, projector.rotation, spans.side, span).to_matrix());
+                    let decal = ClusteredDecal { base_color_texture: Some(image.clone()), emissive_texture: gradient(span), tag: bsp_only(tag), ..Default::default() };
+                    t.commands.spawn((decal, piece, p2_render::effects::wounds::DecalAge::new(bsp_only(tag), projector.life, &projector.texture), ChildOf(entity)));
+                }
+                if let (Some(project_tag), Some(particles)) = (projector.particles, t.particle_projectors.as_deref_mut())
+                    && let Some(layer) = particles.layer(&mut t.images, &projector.texture, || texture_rgba(&mut *game, &projector.texture))
+                {
+                    let shape = projector_shape(&projector, size);
+                    let record = p2_render::effects::particle_draw::sprites::projector_record(p2_unreal::projector::texture_rows(&shape), origin, projector.blending as u32, shape.fov != 0, layer);
+                    let bounds = p2_unreal::projector::frustum(&shape).bounds();
+                    particles.list.push(p2_render::effects::particle_draw::sprites::ParticleProjector { tag: project_tag, bounds, decal: entity, record });
+                }
+                if let Some(old) = projectors.dynamic_decals.insert(actor, entity) {
+                    t.commands.entity(old).despawn();
+                }
+                match mover {
+                    Some(mover) => projectors.mover_decals.insert(actor, mover),
+                    None => projectors.mover_decals.remove(&actor),
+                };
+                if let Some(world) = t.play.world_mut() {
+                    world.watch(actor);
+                }
+            }
+            ProjectorEvent::Detach(actor) => {
+                if let Some(world) = t.play.world_mut() {
+                    projectors.drop_decal(actor, &mut t.commands, world);
+                }
+            }
+            ProjectorEvent::Abandon(actor, lifetime) => {
+                if let Some(world) = t.play.world_mut()
+                    && let Some(entity) = projectors.abandon(actor, lifetime, world)
+                {
+                    end_abandoned_age(&mut t.ages, &t.pieces, entity, lifetime);
+                }
+            }
+        }
+    }
+}
+
+impl Session {
+    pub(super) fn spawn_canvas_static(&mut self, a: &MeshActor, origin: Vec3, call: usize, slot: usize, placed: impl Fn(FollowActor) -> Transform, t: &mut HudParams) -> Option<Entity> {
+        let game = open_game(&mut self.library, self.map_system.as_deref())?;
+        let model = t.spawned.spawn_models.entry(static_model_key(&a.static_mesh, &a.skins)).or_insert_with(|| static_model(game, &mut t.assets, &self.materials, &a.static_mesh, &a.skins));
+        let Some(SpawnModel::Static { mesh, sections }) = model else {
+            bevy::log::warn_once!("HUD actor {:?}: static mesh {} not built", a.object, a.static_mesh);
+            return None;
+        };
+        let (sections, lit) = static_actor_sections(&mut t.assets.meshes, mesh, sections, a);
+        bevy::log::debug!("HUD actor {:?}: {}, skins {:?}, {} sections, overlay slot {slot}", a.object, a.static_mesh, a.skins, sections.len());
+        let follow = FollowActor { actor: a.object, scale: a.scale, pre_pivot: a.pre_pivot, skeletal: None };
+        let parent = t.commands.spawn((MapScoped, Transform::from_translation(origin), Visibility::default())).id();
+        spawn_actor_sections(&mut t.commands, parent, sections, placed(follow), (a.object, follow), (&mut t.assets.actor_materials, ActorLook::Spawned), lit, (OverlaySlot(Some(slot)), CanvasDrawn(call)));
+        Some(parent)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_section_takes_projectors_only_while_its_actor_is_attached() {
+        let (attached, other) = (ObjectId::from_index(1), ObjectId::from_index(2));
+        let list: FxHashSet<ObjectId> = [attached].into_iter().collect();
+        let follow = |actor, skeletal| FollowActor { actor, scale: p2_math::Vector::new(1.0, 1.0, 1.0), pre_pivot: p2_math::Vector::ZERO, skeletal };
+        let skinned = follow(attached, Some((p2_math::Vector::new(1.0, 1.0, 1.0), p2_math::Vector::ZERO, p2_math::Rotator::default())));
+        let none = FxHashSet::default();
+        assert_eq!(projector_mesh_tag((Some(&skinned), None), &list, &none), decal_tag::ATTACHED);
+        assert_eq!(projector_mesh_tag((Some(&follow(attached, None)), None), &list, &none), decal_tag::ATTACHED | decal_tag::STATIC_MESH);
+        assert_eq!(projector_mesh_tag((Some(&follow(attached, None)), None), &list, &list), decal_tag::ATTACHED | decal_tag::STATIC_MESH | decal_tag::MOVER);
+        assert_eq!(projector_mesh_tag((Some(&follow(other, None)), None), &list, &list), decal_tag::NO_PROJECTORS);
+        assert_eq!(projector_mesh_tag((None, None), &list, &none), decal_tag::NO_PROJECTORS);
+    }
+
+    #[test]
+    fn a_decal_moves_and_turns_with_its_mover() {
+        let mover = ObjectId::from_index(1);
+        let decal = Transform::from_xyz(12.0, 1.0, 0.0).with_scale(Vec3::new(4.0, 4.0, 2.0));
+        let on_mover = MoverDecal::new(mover, Transform::from_xyz(10.0, 0.0, 0.0), decal);
+        let turned = Transform::from_xyz(10.0, 5.0, 0.0).with_rotation(bevy::math::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        let placed = on_mover.place(turned);
+        assert!(placed.translation.abs_diff_eq(Vec3::new(10.0, 6.0, -2.0), 1e-4));
+        assert!(placed.rotation.abs_diff_eq(turned.rotation, 1e-4));
+        assert!(placed.scale.abs_diff_eq(decal.scale, 1e-4));
+        assert!(on_mover.place(Transform::from_xyz(10.0, 0.0, 0.0)).translation.abs_diff_eq(decal.translation, 1e-4));
+    }
+
+    #[test]
+    fn a_texture_build_stays_pending_after_it_finishes_until_it_is_taken_in() {
+        let mut world = bevy::ecs::world::World::new();
+        world.init_resource::<SpawnedActors>();
+        assert_eq!(world.resource::<SpawnedActors>().pending(), 0);
+        let pool = AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::default);
+        let task = pool.spawn(async { std::thread::Result::<(Game, PendingAssets, Option<ActorTexture>)>::Err(Box::new(())) });
+        let image = Assets::<Image>::default().reserve_handle();
+        world.resource_mut::<SpawnedActors>().texture_builds.push(TextureBuild { path: "Fx.Spark".to_owned(), image, task });
+        while world.resource::<SpawnedActors>().building() {
+            std::thread::yield_now();
+        }
+        assert_eq!(world.resource::<SpawnedActors>().pending(), 1);
+        world.resource_mut::<SpawnedActors>().texture_builds.clear();
+        assert_eq!(world.resource::<SpawnedActors>().pending(), 0);
+    }
+}

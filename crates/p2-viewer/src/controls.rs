@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use bevy::app::{App, Plugin, Update};
 use bevy::ecs::change_detection::DetectChanges;
 use bevy::ecs::prelude::{Added, Commands, Entity, Query, Res, ResMut, Resource};
@@ -14,7 +16,7 @@ use p2_render::world::level_collision::LevelCollision;
 use p2_render::world::view::{MainViewSystems, SceneView, ShownScene};
 use p2_math::Vector;
 
-use crate::walk::{Body, EYE_HEIGHT, step};
+use crate::walk::{Body, EYE_HEIGHT, WalkLevel, step};
 
 const LOOK_RATE: f32 = 0.005;
 const PITCH_LIMIT: f32 = 1.55;
@@ -74,6 +76,7 @@ struct Rig {
 struct Walking {
     on: bool,
     body: Body,
+    level: Option<WalkLevel>,
 }
 
 fn orbit_start(radius: f32) -> SceneView {
@@ -131,6 +134,8 @@ fn control(
             walking.body = Body { center: Vector::new(eye[0], eye[1], eye[2] - EYE_HEIGHT), ..Body::default() };
         }
         if let (true, Some(collision)) = (walking.on, &collision.0) {
+            let Walking { body, level, .. } = &mut *walking;
+            let level = level.get_or_insert_with(|| WalkLevel::new(Arc::clone(collision)));
             let rotation = Quat::from_rotation_y(camera.yaw);
             let (forward, right) = (rotation * Vec3::NEG_Z, rotation * Vec3::X);
             let axes = [(KeyCode::KeyW, forward), (KeyCode::KeyS, -forward), (KeyCode::KeyD, right), (KeyCode::KeyA, -right)];
@@ -138,8 +143,8 @@ fn control(
             let direction = direction.normalize_or_zero();
             let speed = if keys.pressed(KeyCode::ShiftLeft) { WALK_BOOST } else { 1.0 };
             let jump = keys.just_pressed(KeyCode::Space);
-            step(collision, &mut walking.body, [direction.x, direction.z], speed, jump, time.delta_secs().min(MAX_WALK_DELTA));
-            let eye = walking.body.center + Vector::new(0.0, 0.0, EYE_HEIGHT);
+            step(level, body, [direction.x, direction.z], speed, jump, time.delta_secs().min(MAX_WALK_DELTA));
+            let eye = body.center + Vector::new(0.0, 0.0, EYE_HEIGHT);
             camera.position = Vec3::from(to_bevy(eye)) + shown.origin;
         } else {
             let rotation = Quat::from_euler(EulerRot::YXZ, camera.yaw, camera.pitch, 0.0);

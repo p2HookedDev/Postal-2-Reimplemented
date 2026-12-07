@@ -39,7 +39,7 @@ fn blend_zone_fog(
                 camera.clear_color = blended.map_or(ClearColorConfig::Default, |color| ClearColorConfig::Custom(color.into()));
             }
         }
-        let zone = facts.volume_fog.or(view_zone).filter(|_| p2_vm::show_bit_on(facts.show_flags, p2_vm::SHOW_FOG));
+        let zone = facts.volume_fog.or(view_zone).filter(|_| p2_handoff::show_bit_on(facts.show_flags, p2_handoff::SHOW_FOG));
         let target = zone.map(|zone| {
             let [r, g, b] = zone.color;
             (Color::srgb_u8(r, g, b).to_linear(), zone.start, zone.end.max(zone.start + 1.0))

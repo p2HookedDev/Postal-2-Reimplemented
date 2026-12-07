@@ -11,7 +11,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::transform::TransformSystems;
 use bevy::transform::components::{GlobalTransform, Transform};
 use p2_bevy_assets::to_bevy;
-use p2_vm::ObjectId;
+use p2_handoff::ObjectId;
 use rustc_hash::FxHashMap;
 
 use crate::world::components::{FollowActor, MapScoped};

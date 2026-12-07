@@ -21,15 +21,15 @@ use p2_script::Source;
 
 use crate::ViewerState;
 use crate::controls::ViewerInput;
-use p2_engine::animation::{Animated, AnimationSystems, FreeRunPoses};
+use p2_bevy_host::animation::{Animated, AnimationSystems, FreeRunPoses};
 use p2_host::game_dir_form::GameDirForm;
 use p2_bevy_assets::library::Library;
-use p2_engine::map::{
+use p2_bevy_host::map::{
     CanvasArea, MapSystems, SceneTargets, Session, animate_mesh_with, travel_package,
 };
 use p2_render::world::level::{MaterialCache, SectionChunks, Skinning, sections_of_static_mesh, skeletal_mesh_sections};
 use p2_render::world::scene::{ModelView, Scene, SectionView};
-use p2_engine::play::PlayWorld;
+use p2_bevy_host::play::PlayWorld;
 
 fn loop_browsed_meshes(time: Res<Time>, animated: Res<Animated>, mut meshes: ResMut<Assets<Mesh>>) {
     for item in animated.0.iter().filter(|item| item.actor.is_none()) {

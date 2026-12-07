@@ -40,7 +40,7 @@ fn mover(app: &mut App, z: f32, color: Color) -> Entity {
     let world = app.world_mut();
     let mesh = world.resource_mut::<Assets<Mesh>>().add(common::quad(5.0, z, [1.0; 4]));
     let material = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial { base_color: color, unlit: true, double_sided: true, cull_mode: None, ..Default::default() });
-    let follow = FollowActor { actor: p2_vm::ObjectId::from_index(1), scale: Vector::new(1.0, 1.0, 1.0), pre_pivot: Vector::ZERO, skeletal: None };
+    let follow = FollowActor { actor: p2_handoff::ObjectId::from_index(1), scale: Vector::new(1.0, 1.0, 1.0), pre_pivot: Vector::ZERO, skeletal: None };
     world.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::default(), follow)).id()
 }
 

@@ -6,7 +6,7 @@ mod reader;
 mod resolve;
 
 pub use caseless::{Caseless, Text};
-pub use ini::Ini;
+pub use ini::{Ini, ini_truthy};
 pub use object::{ObjectData, Property, PropertyTag, TAG_FIXED_SIZES, TAG_SIZE_IN_U8, TagKind, TagValue};
 pub use reader::Reader;
 pub use memmap2::Mmap;

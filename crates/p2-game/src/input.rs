@@ -6,8 +6,8 @@ use bevy::input::mouse::{AccumulatedMouseMotion, MouseButton, MouseButtonInput, 
 use bevy::input::{ButtonInput, ButtonState};
 use bevy::state::prelude::in_state;
 use bevy::window::Window;
-use p2_engine::diagnostics::OVERLAY_KEY;
-use p2_engine::play::{PlayerInput, PlaySystems};
+use p2_bevy_host::diagnostics::OVERLAY_KEY;
+use p2_bevy_host::play::{PlayerInput, PlaySystems};
 
 use crate::launcher::GameState;
 

@@ -17,7 +17,7 @@ use bevy::render::render_resource::{AsBindGroup, DepthBiasState, Extent3d, Rende
 use bevy::shader::{Shader, ShaderRef};
 use bevy::shape::Rectangle;
 use p2_render_cpu::Plane;
-use p2_vm::{warp_clip_plane, warp_view};
+use p2_handoff::{warp_clip_plane, warp_view};
 
 use crate::gpu::shaders::{add_shaders, shader_handle};
 use crate::world::components::{CHILD_SCENE_LAYER, MIRRORED_LAYER, Mirrored, PORTAL_FILL_LAYER};

@@ -110,6 +110,10 @@ pub(crate) fn ini_text(bytes: &[u8]) -> String {
     }
 }
 
+pub fn ini_truthy(text: &str) -> bool {
+    text.eq_ignore_ascii_case("true") || text == "1"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

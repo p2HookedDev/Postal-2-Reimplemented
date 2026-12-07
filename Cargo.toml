@@ -19,9 +19,10 @@ p2-package = { path = "crates/p2-package" }
 p2-assets = { path = "crates/p2-assets" }
 p2-bevy-assets = { path = "crates/p2-bevy-assets" }
 p2-script = { path = "crates/p2-script" }
-p2-vm = { path = "crates/p2-vm" }
+p2-handoff = { path = "crates/p2-handoff" }
+p2-unreal = { path = "crates/p2-unreal" }
 p2-collision = { path = "crates/p2-collision" }
-p2-engine = { path = "crates/p2-engine" }
+p2-bevy-host = { path = "crates/p2-bevy-host" }
 p2-host = { path = "crates/p2-host" }
 p2-render = { path = "crates/p2-render" }
 p2-particles = { path = "crates/p2-particles" }
@@ -105,7 +106,7 @@ debug-assertions = false
 overflow-checks = false
 
 # Our crates do the per-frame CPU work: fully optimised in debug too, assertions on.
-[profile.dev.package.p2-vm]
+[profile.dev.package.p2-unreal]
 opt-level = 3
 [profile.dev.package.p2-script]
 opt-level = 3
@@ -121,8 +122,10 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.p2-math]
 opt-level = 3
+[profile.dev.package.p2-handoff]
+opt-level = 3
 # The generic VM is compiled where it is instantiated, which is here.
-[profile.dev.package.p2-engine]
+[profile.dev.package.p2-bevy-host]
 opt-level = 3
 [profile.dev.package.p2-host]
 opt-level = 3

@@ -23,7 +23,7 @@ use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::view::{DebandDither, Msaa, Tonemapping};
 use p2_assets::{BspNode, Model, Zone};
-use p2_collision::{BspHulls, MeshSet};
+use p2_collision::MeshSet;
 use p2_host::settings::{MODERN_GRAPHICS, MODERN_INDIRECT, MODERN_LAMP_SHADOWS, Settings};
 use p2_render::world::level_collision::{LevelCollision, StaticCollision};
 use p2_render::world::view::{FollowActor, MOVER_LAYER, SUN_VIEW_LAYER, SceneView, ShownScene};
@@ -31,7 +31,7 @@ use p2_render::lighting::actor_light::LightEnvironment;
 use p2_render::lighting::lamps::{Lamp, LampAtlas, LampsPlugin};
 use p2_render::world::mesh_light::{DynamicLit, MeshLightPlugin, MeshLitMaterial};
 use p2_render::modern::view_ambient;
-use p2_vm::ObjectId;
+use p2_handoff::ObjectId;
 use p2_math::Vector;
 use p2_render_cpu::MeshLight;
 use rustc_hash::FxHashMap;
@@ -121,7 +121,6 @@ fn render_with_faces(room: &Room) -> (Vec<u8>, bool) {
     app.insert_resource(shown);
     let collision = StaticCollision {
         model: zones_split_below_the_eye(2, 1),
-        hulls: BspHulls::default(),
         terrains: Vec::new(),
         meshes: Vec::new(),
         mesh_set: MeshSet::default(),

@@ -82,7 +82,7 @@ fn heavy_drop(spray: &LiquidSpray, velocity: Vec3, radius: f32, life: f32) -> Dr
 #[cfg(test)]
 mod tests {
     use bevy::math::Vec3;
-    use p2_vm::FluidType;
+    use p2_handoff::FluidType;
 
     use super::*;
     use crate::effects::liquids::drops::{Drop, Drops};

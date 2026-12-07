@@ -24,7 +24,6 @@ fn light_world(zone_ambients: Vec<[f32; 3]>) -> bevy::ecs::world::World {
     world.insert_resource(ShownScene { lighting: Some(Arc::new(environment)), ..ShownScene::default() });
     let collision = StaticCollision {
         model: crate::world::view::two_zone_model(),
-        hulls: p2_collision::BspHulls::default(),
         terrains: Vec::new(),
         meshes: Vec::new(),
         mesh_set: p2_collision::MeshSet::default(),
@@ -213,7 +212,6 @@ fn the_brightest_sun_is_picked_and_none_without_sun() {
 fn open_level(meshes: Vec<p2_collision::MeshCollision>) -> StaticCollision {
     StaticCollision {
         model: Model::default(),
-        hulls: p2_collision::BspHulls::default(),
         terrains: Vec::new(),
         mesh_set: p2_collision::MeshSet::new(&meshes),
         solid_meshes: Vec::new(),

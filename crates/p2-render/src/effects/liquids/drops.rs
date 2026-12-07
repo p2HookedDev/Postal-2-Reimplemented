@@ -4,7 +4,7 @@ use std::f32::consts::PI;
 
 use bevy::math::Vec3;
 use bevy::tasks::ComputeTaskPool;
-use p2_vm::FluidType;
+use p2_handoff::FluidType;
 
 use super::LiquidLanding;
 use super::air_draw::Shape;

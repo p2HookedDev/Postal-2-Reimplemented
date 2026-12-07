@@ -13,8 +13,8 @@ dirs.workspace = true
 rustc-hash.workspace = true
 rfd.workspace = true
 p2-bevy-assets.workspace = true
+p2-handoff.workspace = true
 p2-package.workspace = true
-p2-vm.workspace = true
 thiserror.workspace = true
 steamlocate.workspace = true
 

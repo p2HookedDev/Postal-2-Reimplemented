@@ -26,7 +26,7 @@ use p2_bevy_assets::to_bevy;
 use p2_host::settings::{ModernLevel, Settings};
 use p2_host::frame_times::{FrameTimes, MeshWrite, mesh_written};
 use p2_math::Vector;
-use p2_vm::FluidType;
+use p2_handoff::FluidType;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{LiquidLanding, LiquidMovers, LiquidTextures};

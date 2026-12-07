@@ -1,4 +1,6 @@
-use p2_collision::{Hit, Sides, box_check, mesh_line_check, terrain_line_check};
+use std::sync::Arc;
+
+use p2_collision::{BspHulls, Hit, Sides, box_check, mesh_line_check, terrain_line_check};
 use p2_render::world::level_collision::StaticCollision;
 use p2_math::Vector;
 
@@ -19,18 +21,30 @@ pub(crate) struct Body {
     pub grounded: bool,
 }
 
-fn sweep(world: &StaticCollision, start: Vector, end: Vector) -> Option<Hit> {
+pub(crate) struct WalkLevel {
+    collision: Arc<StaticCollision>,
+    hulls: BspHulls,
+}
+
+impl WalkLevel {
+    pub(crate) fn new(collision: Arc<StaticCollision>) -> Self {
+        Self { hulls: BspHulls::new(&collision.model), collision }
+    }
+}
+
+fn sweep(world: &WalkLevel, start: Vector, end: Vector) -> Option<Hit> {
     let raise = Vector::new(0.0, 0.0, STEP / 2.0);
     let extent = Vector::new(RADIUS, RADIUS, HALF_HEIGHT - STEP / 2.0);
-    let bsp = box_check(&world.model, &world.hulls, start + raise, end + raise, extent);
+    let level = &world.collision;
+    let bsp = box_check(&level.model, &world.hulls, start + raise, end + raise, extent);
     let knee = Vector::new(0.0, 0.0, STEP - HALF_HEIGHT);
     let (from, to) = (start + knee, end + knee);
-    let terrain = world.terrains.iter().filter_map(|t| terrain_line_check(t, from, to, Sides::Both));
-    let mesh = mesh_line_check(&world.meshes, from, to);
+    let terrain = level.terrains.iter().filter_map(|t| terrain_line_check(t, from, to, Sides::Both));
+    let mesh = mesh_line_check(&level.meshes, from, to);
     bsp.into_iter().chain(terrain).chain(mesh).min_by(|a, b| a.time.total_cmp(&b.time))
 }
 
-pub(crate) fn step(world: &StaticCollision, body: &mut Body, wish: [f32; 2], speed: f32, jump: bool, delta: f32) {
+pub(crate) fn step(world: &WalkLevel, body: &mut Body, wish: [f32; 2], speed: f32, jump: bool, delta: f32) {
     let mut motion = Vector::new(wish[0] * SPEED * speed * delta, wish[1] * SPEED * speed * delta, 0.0);
     for _ in 0..2 {
         if motion.x == 0.0 && motion.y == 0.0 {
@@ -60,7 +74,7 @@ pub(crate) fn step(world: &StaticCollision, body: &mut Body, wish: [f32; 2], spe
     let Vector { x, y, z } = body.center;
     let from = Vector::new(x, y, z + reach);
     let to = Vector::new(x, y, z - HALF_HEIGHT - fall.max(0.0) - reach);
-    match (body.fall_speed >= 0.0).then(|| world.first_hit(from, to)).flatten().filter(|hit| hit.normal.z > MIN_FLOOR_NORMAL) {
+    match (body.fall_speed >= 0.0).then(|| world.collision.first_hit(from, to)).flatten().filter(|hit| hit.normal.z > MIN_FLOOR_NORMAL) {
         Some(floor) => {
             body.center.z = floor.location.z + HALF_HEIGHT;
             body.fall_speed = 0.0;
@@ -69,7 +83,7 @@ pub(crate) fn step(world: &StaticCollision, body: &mut Body, wish: [f32; 2], spe
         None => {
             if fall < 0.0 {
                 let head = Vector::new(x, y, z + HALF_HEIGHT);
-                if world.first_hit(head, Vector::new(x, y, head.z - fall)).is_some() {
+                if world.collision.first_hit(head, Vector::new(x, y, head.z - fall)).is_some() {
                     body.fall_speed = 0.0;
                     return;
                 }
@@ -120,8 +134,7 @@ mod tests {
             .find(|&i| pkg.object_name(pkg.exports[i].class_index) == Some("PlayerStart"))
             .map(|i| <[f32; 3]>::from(read_actor_location(&mut Objects::new(&loader), Source { package: pkg, data }, i).unwrap()))
             .unwrap();
-        let world = StaticCollision {
-            hulls: p2_collision::BspHulls::new(&model),
+        let world = WalkLevel::new(Arc::new(StaticCollision {
             model,
             terrains,
             meshes: Vec::new(),
@@ -130,7 +143,7 @@ mod tests {
             solid_set: p2_collision::MeshSet::default(),
             lamp_casters: Vec::new(),
             lamp_masked: Vec::new(),
-        };
+        }));
 
         let mut body = Body { center: start.into(), ..Body::default() };
         for _ in 0..60 {
@@ -156,7 +169,7 @@ mod tests {
         eprintln!("settled {settled}; legs walked {legs:?}");
         assert!(legs.iter().any(|&leg| (leg - 440.0).abs() < 5.0), "{legs:?}");
 
-        let model = &world.model;
+        let model = &world.collision.model;
         for angle in (0..8).map(|i| i as f32 * std::f32::consts::FRAC_PI_4) {
             let wish = [angle.cos(), angle.sin()];
             for _ in 0..300 {

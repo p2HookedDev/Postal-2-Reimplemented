@@ -133,7 +133,7 @@ mod tests {
         let sun_layers = RenderLayers::from_layers(&[SUN_VIEW_LAYER, MOVER_LAYER]);
         world.spawn((SunShadow, shadowed, cascades.clone(), CascadesVisibleEntities::default(), sun_layers, ViewVisibility::VISIBLE));
         world.spawn((shadowed, cascades, CascadesVisibleEntities::default(), ViewVisibility::VISIBLE));
-        let follow = FollowActor { actor: p2_vm::ObjectId::from_index(1), scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
+        let follow = FollowActor { actor: p2_handoff::ObjectId::from_index(1), scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
         let mover = RenderLayers::from_layers(&[0, CASTER_LAYER, MOVER_LAYER]);
         let still = RenderLayers::from_layers(&[0, CASTER_LAYER, STATIC_CASTER_LAYER]);
         let near_mover = mesh_at(&mut world, -10.0, mover.clone());

@@ -37,8 +37,7 @@ pub struct ParticleProjectors {
 }
 
 pub struct ParticleProjector {
-    pub tag: p2_vm::NameId,
-    /// The frustum's box, in Unreal axes.
+    pub tag: p2_handoff::NameId,
     pub bounds: [Vector; 2],
     pub decal: bevy::ecs::entity::Entity,
     pub record: [u32; RECORD_WORDS],
@@ -82,7 +81,7 @@ const PROJECTOR_WORD: usize = 11;
 fn pack_projectors(picked: impl IntoIterator<Item = usize>) -> u32 {
     picked
         .into_iter()
-        .take(p2_vm::projector::PARTICLE_PROJECTORS)
+        .take(p2_handoff::projector::PARTICLE_PROJECTORS)
         .enumerate()
         .fold(0, |word, (slot, index)| word | (u32::try_from(index + 1).ok().filter(|&n| n <= 0xff).unwrap_or(0) << (8 * slot)))
 }
@@ -91,7 +90,7 @@ fn picked_projectors(projectors: &[ParticleProjector], slot: &DrawnActor, drawn:
     let (Some(location), Some((min, max))) = (slot.place.filter(|_| !projectors.is_empty()), drawn) else { return 0 };
     let extent = Vector::from(p2_bevy_assets::AXIS_SWAP.transform_vector3((max - min) / 2.0).to_array());
     let candidates = projectors.iter().enumerate().map(|(index, projector)| (index, projector.tag, projector.bounds));
-    pack_projectors(p2_vm::projector::particle_projectors(location, extent, slot.tag, candidates))
+    pack_projectors(p2_handoff::projector::particle_projectors(location, extent, slot.tag, candidates))
 }
 
 pub(super) fn write_sprite_records(writes: &mut MeshWrites, actor: &mut ActorDraw, slot: &DrawnActor, drawn: Option<(Vec3, Vec3)>, projectors: &[ParticleProjector]) {
@@ -457,7 +456,7 @@ mod tests {
         assert_eq!(pack_projectors([0, 3, 7]), 0x0008_0401);
         assert_eq!(pack_projectors([0, 1, 2, 3, 4]), 0x0403_0201);
         assert_eq!(pack_projectors([300]), 0);
-        let (none, decal) = (p2_vm::NameId::NONE, bevy::ecs::entity::Entity::PLACEHOLDER);
+        let (none, decal) = (p2_handoff::NameId::NONE, bevy::ecs::entity::Entity::PLACEHOLDER);
         let near = ParticleProjector { tag: none, bounds: [Vector::new(-1.0, -1.0, -1.0), Vector::new(1.0, 1.0, 1.0)], decal, record: [0; RECORD_WORDS] };
         let far = ParticleProjector { tag: none, bounds: [Vector::new(50.0, -1.0, -1.0), Vector::new(52.0, 1.0, 1.0)], decal, record: [0; RECORD_WORDS] };
         let slot = DrawnActor { place: Some(Vector::ZERO), ..DrawnActor::default() };

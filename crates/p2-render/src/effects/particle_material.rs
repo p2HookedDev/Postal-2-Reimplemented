@@ -24,7 +24,7 @@ use bevy::render::render_resource::{
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderRef};
 use p2_particles::{DirectionUsage, DrawStyle, EmitterProperties};
-use p2_vm::ERenderStyle;
+use p2_handoff::ERenderStyle;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use p2_host::settings::{ModernLevel, Settings};

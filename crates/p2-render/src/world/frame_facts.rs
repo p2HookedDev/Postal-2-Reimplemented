@@ -2,7 +2,7 @@ use bevy::ecs::prelude::Resource;
 use bevy::math::Vec3;
 use p2_math::{Rotator, Vector};
 use p2_render_cpu::LightEffect;
-use p2_vm::{FluidHit, HeadLoss, ObjectId, PersonHit, SlotPlan};
+use p2_handoff::{FluidHit, HeadLoss, ObjectId, PersonHit, SlotPlan};
 use rustc_hash::FxHashMap;
 use crate::world::scene::ZoneFog;
 
@@ -23,9 +23,9 @@ pub struct FrameFacts {
     pub glows: Vec<GlowSource>,
     pub fov: f32,
     pub volume_fog: Option<ZoneFog>,
-    pub motion_blur: Option<p2_vm::MotionBlur>,
+    pub motion_blur: Option<p2_handoff::MotionBlur>,
     pub show_flags: Option<u32>,
-    pub render_mode: Option<p2_vm::RenderMode>,
+    pub render_mode: Option<p2_handoff::RenderMode>,
 }
 
 impl FrameFacts {

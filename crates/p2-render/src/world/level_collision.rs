@@ -8,13 +8,12 @@ use bevy::math::Vec3;
 use bevy::mesh::{Mesh, VertexAttributeValues};
 use bevy::transform::components::Transform;
 use p2_assets::{Model, Terrain, fan_triangles, poly_flags};
-use p2_collision::{BspHulls, Hit, MeshCollision, MeshSet, Sides, line_check, terrain_line_check};
+use p2_collision::{Hit, MeshCollision, MeshSet, Sides, line_check, terrain_line_check};
 use p2_math::Vector;
 use rustc_hash::FxHashMap;
 
 pub struct StaticCollision {
     pub model: Model,
-    pub hulls: BspHulls,
     pub terrains: Vec<Terrain>,
     pub meshes: Vec<MeshCollision>,
     pub mesh_set: MeshSet,

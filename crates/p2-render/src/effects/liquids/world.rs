@@ -14,7 +14,7 @@ use p2_host::frame_times::FrameTimes;
 use p2_host::settings::{NORMAL_FLUID_DETAIL, ModernLevel, Settings};
 use p2_math::Vector;
 use p2_particles::SpriteParticle;
-use p2_vm::{FluidHit, FluidType};
+use p2_handoff::{FluidHit, FluidType};
 
 use super::LiquidLanding;
 use super::air_draw::AirLiquids;
@@ -191,7 +191,7 @@ pub(super) fn step_liquids(
 mod tests {
     use super::*;
     use crate::effects::particle_frame::{DrawnActor, DrawnEmitter, EmitterShape};
-    use p2_vm::{FluidType, ObjectId};
+    use p2_handoff::{FluidType, ObjectId};
 
     #[test]
     fn a_stream_landing_piles_liquid_on_a_floor_a_wall_and_a_ceiling() {
