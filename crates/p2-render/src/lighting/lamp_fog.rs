@@ -50,7 +50,7 @@ const VIEW_REACH: f32 = 4096.0;
 const FOG_REACH: f32 = 0.6;
 const DENSITY_PER_LEVEL: f32 = 6e-5;
 const MARCH_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
-const ADD: BlendState = BlendState {
+pub(crate) const ADD: BlendState = BlendState {
     color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
     alpha: BlendComponent::REPLACE,
 };

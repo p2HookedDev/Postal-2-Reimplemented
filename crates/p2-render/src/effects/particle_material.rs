@@ -36,8 +36,6 @@ const PARTICLE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE)
 /// Per emitter a header holding its sprite count, then one `sprite_record` each; the header's index is its `MeshTag`.
 pub(crate) const PARTICLE_SPRITES: Handle<ShaderBuffer> = uuid_handle!("3b8e5f1a-74c2-4d09-b6e1-9a0c2f7d4e53");
 
-pub(crate) const CORONA_COLORS: Handle<ShaderBuffer> = uuid_handle!("9d41c7e2-5b3a-4f86-a0d9-6e2f18b7c304");
-
 pub(crate) const RECORD_WORDS: usize = 20;
 
 /// `sun_levels.wesl` reads the material's bindings 5 and 6.
@@ -244,14 +242,6 @@ impl ParticleMaterial {
         let params = ParticleParams { style: style as u32, alpha_ref, alpha_test, blend_frames: 0, fogged: 1, soft: 0.0, lit: 0, uv: UV_IDENTITY };
         Self { texture, params, sprites: PARTICLE_SPRITES, sun_levels: None, projector_textures: None, style, depth: ParticleDepth::TESTED, soft_edge: false, light: SpriteLight::SelfLit, sky: false, shape: ParticleShape::Sprites }
     }
-
-    pub fn corona(texture: Handle<Image>) -> Self {
-        let mut material = Self::sprite(texture, SpriteBlend::Translucent);
-        material.params.fogged = 0;
-        material.depth.test = false;
-        material.sprites = CORONA_COLORS;
-        material
-    }
 }
 
 #[derive(Resource, Default)]
@@ -321,14 +311,13 @@ pub(crate) fn sprite_blend(blending: Option<Blending>, style: Option<ERenderStyl
 pub struct ParticleKey {
     style: DrawStyle,
     depth: ParticleDepth,
-    tagged_color: bool,
     sky: bool,
     shape: ParticleShape,
 }
 
 impl From<&ParticleMaterial> for ParticleKey {
     fn from(material: &ParticleMaterial) -> Self {
-        Self { style: material.style, depth: material.depth, tagged_color: material.sprites.id() == CORONA_COLORS.id(), sky: material.sky, shape: material.shape }
+        Self { style: material.style, depth: material.depth, sky: material.sky, shape: material.shape }
     }
 }
 
@@ -371,9 +360,6 @@ impl Material for ParticleMaterial {
                 descriptor.primitive.cull_mode = cull_for(two_sided);
                 descriptor.vertex.shader_defs.push("PARTICLE_MESH".into());
             }
-        }
-        if key.bind_group_data.tagged_color {
-            descriptor.vertex.shader_defs.push("TAGGED_COLOR".into());
         }
         if key.bind_group_data.sky {
             crate::gpu::shaders::sky_view_defs(descriptor);

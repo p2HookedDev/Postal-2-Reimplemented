@@ -45,7 +45,6 @@ impl SortedBspNode {
 pub enum TranslucentDraw {
     Terrain(u32),
     Part { actor: Entity, order: u32 },
-    AfterScene,
 }
 
 #[derive(Resource, Clone, Default, PartialEq, ExtractResource)]
@@ -300,7 +299,7 @@ fn engine_list(
         match (section, known.draws.get(&key.1.id()), sorting) {
             (Some(section), ..) => nodes.push((ranks.and_then(|ranks| ranks.get(&section.node)).copied().unwrap_or_default(), key, *section)),
             (None, Some(TranslucentDraw::Terrain(layer)), _) => terrain.push((*layer, key)),
-            (None, Some(TranslucentDraw::AfterScene), _) | (None, _, TransparentSortingInfo3d::AlwaysOnTop) => after.push(key),
+            (None, _, TransparentSortingInfo3d::AlwaysOnTop) => after.push(key),
             (None, part, TransparentSortingInfo3d::Sorted { mesh_center, .. }) => {
                 let (actor, order) = match part {
                     Some(&TranslucentDraw::Part { actor, order }) => (actor, order),

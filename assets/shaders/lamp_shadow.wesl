@@ -428,6 +428,9 @@ const CACHED_BLOCK: f32 = 18.0;
 const CACHED_GROUP: u32 = 4u;
 @if(CACHED_LAMPS)
 const VISIBLE_LEAST: f32 = 0.004;
+// A cached texel spans 16 units and blurs shadow edges, so partly lit texels read the lamp's tile per pixel.
+@if(CACHED_LAMPS)
+const CACHED_LIT: f32 = 1.0 - VISIBLE_LEAST;
 @if(CACHED_LAMPS)
 const SKY_BLOCKS_A_ROW: u32 = 227u;
 
@@ -598,7 +601,9 @@ fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: 
             var through = vec2(visible, 1.0);
             if from_cache {
 @if(CACHED_LAMPS) {
-                if movers_near {
+                if visible < CACHED_LIT {
+                    through = lamp_shadows(book, lamp, position, ground, side, unit, &column, movers_near, lookup);
+                } else if movers_near {
                     through.y = lamp_movers(book, lamp, position, ground, shadow_tilt(ground, lamp.to_lamp), side, &column, lookup);
                 }
 }
@@ -639,7 +644,9 @@ fn add_lamp(sum: ptr<function, LampLight>, shown: vec3<f32>, color: vec3<f32>, x
     (*sum).diffuse += shown * (shadow * facing);
     if gloss {
         let window = saturate(1.0 - x2 * x2);
-        let attenuation = LAMP_ENERGY * LAMP_CORE_SQUARED / max(x2, LAMP_CORE_SQUARED) * window * window * cone;
+        // The diffuse cone is in display light and squared to linear later; the linear highlight squares it here, so a
+        // spot's gloss ends where its pool does.
+        let attenuation = LAMP_ENERGY * LAMP_CORE_SQUARED / max(x2, LAMP_CORE_SQUARED) * window * window * cone * cone;
         let highlight = color * (attenuation * shadow) * ggx(normal, to_lamp, eye, facing, a, vec3(1.0));
         let halfway = to_lamp + eye;
         (*sum).specular += highlight;

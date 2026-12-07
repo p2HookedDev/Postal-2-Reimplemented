@@ -9,3 +9,4 @@ pub(crate) mod bounce;
 pub(crate) mod terrain_light;
 pub(crate) mod glow_lights;
 pub mod coronas;
+pub(crate) mod corona_pass;

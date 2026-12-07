@@ -168,7 +168,7 @@ impl SpecializedRenderPipeline for TonePipeline {
     }
 }
 
-fn draw_tone(
+pub(crate) fn draw_tone(
     view: ViewQuery<(&ViewTarget, &PassPipelineId<ToneEffects>, &PassUniformOffset<ToneEffects>)>,
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<TonePipeline>,

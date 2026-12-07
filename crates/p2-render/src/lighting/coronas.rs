@@ -1,16 +1,13 @@
 use bevy::app::{App, Plugin, Update};
-use bevy::asset::{Assets, Handle};
-use bevy::camera::visibility::{NoFrustumCulling, Visibility};
+use bevy::asset::Handle;
+use bevy::camera::visibility::Visibility;
 use bevy::ecs::change_detection::DetectChangesMut;
 use bevy::ecs::entity::EntityHashMap;
-use bevy::ecs::prelude::{Add, ChildOf, Commands, Component, Entity, On, Query, Remove, Res, ResMut, Resource, With, Without};
+use bevy::ecs::prelude::{ChildOf, Commands, Component, Entity, Query, Res, With, Without};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::system::Local;
 use bevy::image::Image;
 use bevy::math::{Mat3, Quat, Vec3};
-use bevy::mesh::{Mesh, Mesh3d, MeshTag};
-use bevy::pbr::MeshMaterial3d;
-use bevy::render::storage::ShaderBuffer;
 use bevy::time::{Real, Time};
 use bevy::transform::components::Transform;
 use p2_bevy_assets::{to_bevy, unreal_transform};
@@ -18,13 +15,11 @@ use p2_math::{Rotator, Vector};
 use p2_render_cpu::corona::{Coronas, corona_color, fade_delta, non_square, non_square_scale, size_factor, within_light_radius};
 use crate::world::components::SceneView;
 use crate::world::level_collision::LevelCollision;
-use crate::effects::particle_material::{CORONA_COLORS, ParticleMaterial, ParticleMaterials, RECORD_WORDS};
+use crate::lighting::corona_pass::CoronaPassPlugin;
 use crate::world::scene::{LayeredByZone, ZoneCulled};
-use crate::gpu::slot_buffer::SlotBuffer;
-use crate::effects::sprites::sprite_quad;
-use crate::world::translucent_order::TranslucentDraw;
 
 #[derive(Component, Clone)]
+#[require(CoronaColor)]
 pub struct CoronaLook {
     pub image: Handle<Image>,
     pub origin: Vec3,
@@ -46,19 +41,8 @@ pub struct CoronaPlace {
     pub blocked: bool,
 }
 
-#[derive(Component)]
-struct CoronaColor([f32; 3]);
-
-const MIN_COLOR_SLOTS: usize = 16;
-
-#[derive(Resource)]
-struct CoronaColors(SlotBuffer<[u32; RECORD_WORDS]>);
-
-fn color_record(color: [f32; 3]) -> [u32; RECORD_WORDS] {
-    let mut record = [0; RECORD_WORDS];
-    record[0..3].copy_from_slice(&color.map(f32::to_bits));
-    record
-}
+#[derive(Component, Clone, Copy, Default, PartialEq)]
+pub(crate) struct CoronaColor(pub(crate) [f32; 3]);
 
 #[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CoronaSystems;
@@ -67,43 +51,9 @@ pub struct CoronaPlugin;
 
 impl Plugin for CoronaPlugin {
     fn build(&self, app: &mut App) {
-        let mut colors = CoronaColors(SlotBuffer::new(CORONA_COLORS, MIN_COLOR_SLOTS));
-        if let Some(mut buffers) = app.world_mut().get_resource_mut::<Assets<ShaderBuffer>>() {
-            colors.0.upload(&mut buffers);
-        }
-        app.init_resource::<ParticleMaterials>()
-            .insert_resource(colors)
-            .add_observer(add_corona_quad)
-            .add_observer(free_corona_slot)
+        app.add_plugins(CoronaPassPlugin)
             .configure_sets(Update, CoronaSystems.after(crate::effects::sprites::SpriteSystems))
             .add_systems(Update, draw_coronas.in_set(CoronaSystems));
-    }
-}
-
-#[expect(clippy::too_many_arguments, reason = "a Bevy observer's parameters")]
-fn add_corona_quad(
-    add: On<Add<CoronaLook>>,
-    mut commands: Commands,
-    looks: Query<&CoronaLook>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<ParticleMaterial>>,
-    mut shared: ResMut<ParticleMaterials>,
-    mut colors: ResMut<CoronaColors>,
-    mut quad: Local<Option<Handle<Mesh>>>,
-) {
-    let entity = add.event().entity;
-    let Ok(look) = looks.get(entity) else { return };
-    let quad = quad.get_or_insert_with(|| meshes.add(sprite_quad())).clone();
-    let material = shared.get_or_add(&mut materials, ParticleMaterial::corona(look.image.clone()));
-    let slot = colors.0.take();
-    colors.0.set(slot, color_record([1.0; 3]));
-    let tag = MeshTag::new(slot);
-    commands.entity(entity).insert((Mesh3d(quad), tag, MeshMaterial3d(material), NoFrustumCulling, TranslucentDraw::AfterScene, CoronaColor([1.0; 3])));
-}
-
-fn free_corona_slot(remove: On<Remove<CoronaLook>>, tags: Query<&MeshTag>, mut colors: ResMut<CoronaColors>) {
-    if let Ok(tag) = tags.get(remove.event().entity) {
-        colors.0.free(tag.value);
     }
 }
 
@@ -113,10 +63,8 @@ fn draw_coronas(
     collision: Res<LevelCollision>,
     time: Res<Time<Real>>,
     views: Query<&SceneView>,
-    mut quads: Query<(Entity, &CoronaLook, &CoronaPlace, &mut CoronaColor, &MeshTag, &mut Transform, &mut Visibility, &ChildOf)>,
+    mut quads: Query<(Entity, &CoronaLook, &CoronaPlace, &mut CoronaColor, &mut Transform, &mut Visibility, &ChildOf)>,
     zones: Query<&Visibility, (With<ZoneCulled>, Without<CoronaLook>)>,
-    mut colors: ResMut<CoronaColors>,
-    buffers: Option<ResMut<Assets<ShaderBuffer>>>,
     mut coronas: Local<Coronas<Entity>>,
     mut lit: Local<EntityHashMap<f32>>,
 ) {
@@ -140,7 +88,7 @@ fn draw_coronas(
     coronas.step(fade_delta(time.delta_secs()), seen, |_| true);
     lit.clear();
     lit.extend(coronas.lit());
-    for (entity, look, place, mut drawn, tag, mut transform, mut shown, _) in &mut quads {
+    for (entity, look, place, mut drawn, mut transform, mut shown, _) in &mut quads {
         let Some(&bright) = lit.get(&entity) else {
             shown.set_if_neq(Visibility::Hidden);
             continue;
@@ -159,14 +107,8 @@ fn draw_coronas(
         let faced = Transform { translation, rotation: facing, scale: Vec3::new(size * look.draw_scale3d[0], size * look.draw_scale3d[1], 1.0) };
         let color = corona_color(look.hue, look.saturation, bright).map(|c| c * scale);
         transform.set_if_neq(faced);
-        if drawn.0 != color {
-            colors.0.set(tag.value, color_record(color));
-            drawn.0 = color;
-        }
+        drawn.set_if_neq(CoronaColor(color));
         shown.set_if_neq(Visibility::Inherited);
-    }
-    if let Some(mut buffers) = buffers {
-        colors.0.upload(&mut buffers);
     }
 }
 
@@ -181,9 +123,6 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(bevy::time::TimePlugin)
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(100)))
-            .init_resource::<Assets<Mesh>>()
-            .init_resource::<Assets<ParticleMaterial>>()
-            .init_resource::<Assets<ShaderBuffer>>()
             .init_resource::<LevelCollision>()
             .add_plugins(CoronaPlugin);
         app.world_mut().spawn(SceneView::default());
@@ -203,14 +142,7 @@ mod tests {
             app.update();
         }
         assert_eq!([shown(&app, blocked), shown(&app, open)], [Visibility::Hidden, Visibility::Inherited]);
-        let world = app.world();
-        let uploaded = world.resource::<Assets<ShaderBuffer>>().get(CORONA_COLORS.id()).and_then(|buffer| buffer.cast_slice::<[u32; RECORD_WORDS]>()).expect("the colour buffer");
-        assert_eq!(uploaded, world.resource::<CoronaColors>().0.records());
-        let tags = [blocked, open].map(|corona| world.entity(corona).get::<MeshTag>().expect("a slot").value as usize);
-        assert_ne!(tags[0], tags[1]);
-        let color = world.entity(open).get::<CoronaColor>().expect("a colour").0;
-        assert_eq!(uploaded[tags[1]][0..3], color.map(f32::to_bits));
-        app.world_mut().entity_mut(blocked).despawn();
-        assert_eq!(app.world_mut().resource_mut::<CoronaColors>().0.take() as usize, tags[0]);
+        let color = app.world().entity(open).get::<CoronaColor>().expect("a colour").0;
+        assert!(color[0] > 0.0);
     }
 }
