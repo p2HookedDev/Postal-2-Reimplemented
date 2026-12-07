@@ -293,7 +293,8 @@ pub fn apply(
 
 const BLOOM_PER_LEVEL: f32 = 0.03;
 const BLOOM_BOOST_PER_LEVEL: f32 = 0.06;
-const BLOOM_THRESHOLD: (f32, f32) = (0.9, 0.3);
+// A knee from black lets every pixel feed the glow, which gives the hazy look; a high threshold takes it away.
+const BLOOM_THRESHOLD: (f32, f32) = (0.35, 1.0);
 
 pub fn bloom(level: u8) -> ModernBloom {
     ModernBloom {

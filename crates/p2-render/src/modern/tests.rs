@@ -125,6 +125,7 @@ fn the_modern_flag_holds_each_effect_and_round_trips() {
 fn view_effects_scale_with_their_levels() {
     let total = |level| bloom(level).intensity + bloom(level).low_frequency_boost;
     assert!((total(10) - 0.9).abs() < 1e-6 && (total(5) - 0.45).abs() < 1e-6);
+    assert!(bloom(10).threshold <= 0.35 && bloom(10).threshold_softness >= 1.0, "every pixel feeds the haze");
     assert_eq!([1, 2].map(|level| sun_contact_shadows(level).linear_steps), [8, 16]);
 }
 
