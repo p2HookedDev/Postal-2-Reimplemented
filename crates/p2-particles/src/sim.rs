@@ -182,6 +182,7 @@ impl Others<'_> {
 #[derive(Debug, Clone)]
 pub struct Emitter {
     settings: EmitterSettings,
+    endings: Endings,
     emitters: Vec<ParticleEmitter>,
     rng: Rng,
     global_offset: Vector,
@@ -191,6 +192,13 @@ pub struct Emitter {
     forces: std::sync::Arc<[ActorForce]>,
     hits: Hits,
     cylinder: ActorCylinder,
+}
+
+/// Decided once per game tick, as retail, so a script can refill an emptied emitter before it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Endings {
+    Decide,
+    Hold,
 }
 
 #[derive(Debug, Clone)]

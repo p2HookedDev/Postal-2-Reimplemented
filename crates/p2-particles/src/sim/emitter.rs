@@ -1,5 +1,5 @@
 use super::{
-    ActorCylinder, ActorForce, Collide, Emitter, FirstUpdate, MeshParticle, Others, Owner, ParticleEmitter, SpawnContext,
+    ActorCylinder, ActorForce, Collide, Emitter, Endings, FirstUpdate, MeshParticle, Others, Owner, ParticleEmitter, SpawnContext,
     SpriteParticle, View, Hits, HitSound,
 };
 use super::spawn::{spawn_branches, spawn_hits};
@@ -14,7 +14,7 @@ impl Emitter {
         let emitters = emitters.into_iter().map(|props| ParticleEmitter::new(props, &mut rng)).collect();
         let global_offset = settings.global_offset_range.rand(&mut rng);
         let time_till_reset = settings.time_till_reset_range.rand(&mut rng);
-        Self { settings, emitters, rng, global_offset, time_till_reset, destroyed: false, owner: Owner::default(), forces: std::sync::Arc::default(), hits: Hits { emitter: 0, spawns: Vec::new(), sounds: Vec::new(), sound_rng: SRand::new(seed) }, cylinder: ActorCylinder::default() }
+        Self { settings, endings: Endings::Decide, emitters, rng, global_offset, time_till_reset, destroyed: false, owner: Owner::default(), forces: std::sync::Arc::default(), hits: Hits { emitter: 0, spawns: Vec::new(), sounds: Vec::new(), sound_rng: SRand::new(seed) }, cylinder: ActorCylinder::default() }
     }
 
     pub fn actor_cylinder(&self) -> ActorCylinder {
@@ -56,6 +56,10 @@ impl Emitter {
 
     pub fn settings(&self) -> &EmitterSettings {
         &self.settings
+    }
+
+    pub fn set_endings(&mut self, endings: Endings) {
+        self.endings = endings;
     }
 
     pub fn set_auto_destroy(&mut self, on: bool) {
@@ -147,7 +151,7 @@ impl Emitter {
                 } else {
                     e.time_till_reset -= dt;
                 }
-            } else if e.props.auto_destroy && !self.settings.auto_destroy {
+            } else if e.props.auto_destroy && !self.settings.auto_destroy && self.endings == Endings::Decide {
                 e.props.disabled = true;
             }
             bounds = union_box(bounds, self.emitters[index].bounding_box);
@@ -157,7 +161,7 @@ impl Emitter {
             return;
         }
         if any_enabled && self.settings.auto_destroy {
-            self.destroyed = true;
+            self.destroyed = self.endings == Endings::Decide;
             return;
         }
         if self.settings.auto_reset && !self.settings.auto_destroy {

@@ -160,6 +160,37 @@ fn particles_move_by_each_frames_own_step() {
 }
 
 #[test]
+fn an_empty_emitter_ends_only_on_a_game_tick_so_the_next_tick_can_fill_it() {
+    let trail = EmitterProperties {
+        max_particles: 4,
+        respawn_dead_particles: false,
+        particles_per_second: 0.0,
+        initial_particles_per_second: 0.0,
+        automatic_initial_spawning: false,
+        ..props()
+    };
+    let spawn = || Emitter::new(EmitterSettings { auto_destroy: true, ..EmitterSettings::default() }, vec![trail.clone()], 1);
+    let frame = |emitter: &mut Emitter, endings: Endings| {
+        emitter.set_endings(endings);
+        emitter.tick(0.004, Vector::ZERO, Rotator::ZERO);
+    };
+    let (mut filled, mut left) = (spawn(), spawn());
+    for emitter in [&mut filled, &mut left] {
+        frame(emitter, Endings::Decide);
+        frame(emitter, Endings::Hold);
+        frame(emitter, Endings::Hold);
+        assert!(!emitter.destroyed(), "frames drawn between two game ticks end nothing");
+    }
+    filled.keep_alive(0);
+    filled.spawn_one(0, Vector::ZERO);
+    frame(&mut filled, Endings::Decide);
+    assert!(!filled.destroyed());
+    assert_eq!(filled.emitters()[0].live_particles(), 1);
+    frame(&mut left, Endings::Decide);
+    assert!(left.destroyed(), "a game tick that leaves it empty ends it");
+}
+
+#[test]
 fn auto_destroy_after_burst() {
     let mut p = props();
     p.respawn_dead_particles = false;

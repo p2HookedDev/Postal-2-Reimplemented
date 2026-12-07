@@ -1,6 +1,6 @@
 use bevy::camera::primitives::MeshAabb;
 use p2_math::Vector;
-use p2_particles::{BeamEnd, CollisionHit, CoordinateSystem, DirectionUsage, EmitterKind, MeshParticle, Owner, RangeVector};
+use p2_particles::{BeamEnd, CollisionHit, CoordinateSystem, DirectionUsage, EmitterKind, Endings, MeshParticle, Owner, RangeVector};
 use p2_vm::classes::{Emitter as EmitterClass, Fluid};
 use p2_vm::{ESoundOcclusion, FluidType, PlayedSound};
 
@@ -260,6 +260,10 @@ impl Particles {
     }
 
     fn apply_vm_changes(&mut self, world: &mut PlayWorld) {
+        let endings = if world.fresh_tick() { Endings::Decide } else { Endings::Hold };
+        for p in &mut self.actors {
+            p.simulation.set_endings(endings);
+        }
         for (emitter, (properties, texture)) in world.take_emitter_changes() {
             let Some((particles, index)) = self.particle_emitter(emitter) else { continue };
             let retextured = match particles.draws.get_mut(index) {
