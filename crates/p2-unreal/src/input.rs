@@ -131,6 +131,7 @@ pub(crate) struct Input {
     aliases: Vec<(String, Arc<BoundCommands>)>,
     player: Option<ObjectId>,
     held: Vec<Arc<str>>,
+    taken: Vec<Arc<str>>,
     in_alias: bool,
     cull_tags: Vec<crate::NameId>,
 }
@@ -308,6 +309,7 @@ impl<L: LoaderRef> Vm<L> {
             self.store.set(viewport, classes::Player::Actor, Value::Object(Some(controller)));
         }
         self.host.input.held.clear();
+        self.host.input.taken.clear();
         self.event(controller, crate::states::Event::InitInputSystem, Vec::new())
     }
 
@@ -342,32 +344,36 @@ impl<L: LoaderRef> Vm<L> {
         match (change, self.key_down(&key)) {
             (KeyChange::Press, false) => {
                 self.host.input.held.push(Arc::clone(&key));
-                self.input_event(&key, Action::Press, 0.0)
+                if self.input_event(&key, Action::Press, 0.0)? {
+                    self.host.input.taken.push(key);
+                }
+                Ok(())
             }
             (KeyChange::Release, true) => {
                 self.host.input.held.retain(|k| *k != key);
-                self.input_event(&key, Action::Release, 0.0)
+                self.host.input.taken.retain(|k| *k != key);
+                self.input_event(&key, Action::Release, 0.0).map(drop)
             }
             _ => Ok(()),
         }
     }
 
-    fn input_event(&mut self, key: &str, action: Action, delta: f32) -> Result<(), Error> {
+    fn input_event(&mut self, key: &str, action: Action, delta: f32) -> Result<bool, Error> {
         let code = match action {
             Action::Press => crate::enums::EInputAction::Press,
             Action::Release => crate::enums::EInputAction::Release,
             _ => crate::enums::EInputAction::Axis,
         };
         if self.interactions_key_event(key, code, delta)? {
-            return Ok(());
+            return Ok(true);
         }
         if action == Action::Axis && self.shows_mouse() {
-            return Ok(());
+            return Ok(false);
         }
-        match self.host.input.player {
-            Some(player) => self.process(player, key, action, delta),
-            None => Ok(()),
+        if let Some(player) = self.host.input.player {
+            self.process(player, key, action, delta)?;
         }
+        Ok(false)
     }
 
     pub(crate) fn player_tick(&mut self, controller: ObjectId, delta: f32) -> Result<(), Error> {
@@ -401,7 +407,9 @@ impl<L: LoaderRef> Vm<L> {
             let mut next = 0;
             while let Some(key) = self.host.input.held.get(next).map(Arc::clone) {
                 next += 1;
-                self.process(controller, &key, Action::Hold, delta)?;
+                if !self.host.input.taken.contains(&key) {
+                    self.process(controller, &key, Action::Hold, delta)?;
+                }
             }
         }
         let scale = match delta {
