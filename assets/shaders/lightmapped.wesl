@@ -9,7 +9,7 @@ import bevy_pbr::{
 };
 import package::p2_render::projector::{cluster_ranges, decal_list, no_pool, pool_at, pool_mirror, project, wet_color, NO_PROJECTORS, TARGET_BSP};
 import package::p2_render::dynamic_light::LE_NON_INCIDENCE;
-import package::p2_render::layer_bindings::{apply_layers, base_tone, lit_color, post_lighting};
+import package::p2_render::layer_bindings::{apply_layers, base_tone, combined_base, lit_color, post_lighting};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::modern::{is_modern, is_see_through, with_light};
@@ -47,6 +47,8 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 @if(VERTEX_COLORS)
     plain.color = vec4(1.0);
     var pbr_input = pbr_input_from_standard_material(plain, is_front);
+    let layers = material_layers(plain);
+    pbr_input.material.base_color = combined_base(vertex_output, pbr_input, layers);
     let base_alpha = pbr_input.material.base_color.a;
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
@@ -58,7 +60,6 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 
     var out: FragmentOutput;
     let color = pbr_input.material.base_color;
-    let layers = material_layers(plain);
     let normal = normalize(pbr_input.world_normal);
     let sun = sun_index();
     let modern = is_modern(layers.detail.z) && sun_found(sun);

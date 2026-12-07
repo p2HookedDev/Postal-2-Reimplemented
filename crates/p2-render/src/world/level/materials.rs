@@ -5,13 +5,14 @@ use bevy::asset::{AssetId, Handle};
 use bevy::image::Image;
 use bevy::math::Vec2;
 use p2_assets::{FinalBlend, RenderState};
-use p2_bevy_assets::library::{Game, SourceLayers, export_reference, SpecularMask, SpecularSource, TextureDecode, TextureSource, specular_params};
+use p2_bevy_assets::library::{Game, Picture, SourceLayers, export_reference, SpecularMask, SpecularSource, StagePicture, TextureDecode, TextureSource, specular_params};
 use p2_package::PackageId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{PendingAssets, SceneAssets};
+use super::SceneAssets;
 use crate::world::level_collision::mean_albedo;
 use crate::world::scene::{MaterialImages, ModelView, WorldPassUse};
+use crate::world::shader_layers::{STAGE_CUBE, STAGE_TEXTURES, StageCoords, StageImages, StageSlot};
 
 #[derive(Default)]
 pub struct MaterialCache {
@@ -19,6 +20,7 @@ pub struct MaterialCache {
     images: Mutex<FxHashMap<TextureSource, Arc<OnceLock<Option<MaterialImages>>>>>,
     details: Mutex<FxHashMap<(PackageId, usize), Arc<OnceLock<Option<Handle<Image>>>>>>,
     speculars: Mutex<FxHashMap<SpecularSource, Arc<OnceLock<Option<Handle<Image>>>>>>,
+    stage_images: Mutex<FxHashMap<StagePicture, Arc<OnceLock<Option<(Handle<Image>, [f32; 2])>>>>>,
 }
 
 fn entry_cell<K: Hash + Eq, V>(map: &Mutex<FxHashMap<K, Arc<OnceLock<V>>>>, key: K) -> Arc<OnceLock<V>> {
@@ -26,47 +28,73 @@ fn entry_cell<K: Hash + Eq, V>(map: &Mutex<FxHashMap<K, Arc<OnceLock<V>>>>, key:
 }
 
 impl MaterialCache {
-    pub fn images(&self, game: &mut Game, t: &mut PendingAssets, package: PackageId, material: i32) -> Option<MaterialImages> {
+    pub fn images<S: SceneAssets>(&self, game: &mut Game, t: &mut S, package: PackageId, material: i32) -> Option<MaterialImages> {
         entry_cell(&self.cache, (package, material))
             .get_or_init(|| {
                 let (source, state) = game.material_source(package, material)?;
                 let image = entry_cell(&self.images, source)
                     .get_or_init(|| {
-                        let SourceLayers { image, glow, wet } = game.source_layers(source, TextureDecode::Keep)?;
-                        let albedo = mean_albedo(&image);
-                        let handle = t.add_image(image);
-                        t.set_albedo(handle.id(), albedo);
+                        let SourceLayers { picture, glow } = game.source_layers(source, TextureDecode::Keep)?;
+                        let albedo = mean_albedo(picture.image());
+                        let handle = t.add_picture(picture);
                         let glow = glow.map(|glow| t.add_image(glow));
                         let detail = source.detail.and_then(|key| {
-                            entry_cell(&self.details, key).get_or_init(|| game.detail_image(source).map(|detail| t.add_image(detail))).clone()
+                            entry_cell(&self.details, key).get_or_init(|| game.detail_image(source).map(|detail| t.add_picture(detail))).clone()
                         });
                         let specular = source.specular.and_then(|specular| {
                             let key = SpecularSource { mask: SpecularMask::None, env_map: None, ..specular };
-                            let cube = entry_cell(&self.speculars, key).get_or_init(|| game.specular_image(specular).map(|cube| t.add_image(cube))).clone()?;
+                            let cube = entry_cell(&self.speculars, key).get_or_init(|| game.specular_image(specular).map(|cube| t.add_picture(cube))).clone()?;
                             Some((cube, specular_params(source)?))
                         });
-                        if let Some(wet) = wet {
-                            t.wet.push((handle.id(), wet));
-                        }
-                        Some(MaterialImages { image: handle, glow, detail, specular, state: RenderState::default() })
+                        let stages = source.stages.and_then(|combiner| self.stage_images(game, t, combiner)).map(Arc::new);
+                        Some(MaterialImages { image: handle, glow, detail, specular, stages, albedo, state: RenderState::default() })
                     })
                     .clone();
                 Some(MaterialImages { state, ..image? })
             })
             .clone()
     }
+
+    fn stage_images<S: SceneAssets>(&self, game: &mut Game, t: &mut S, combiner: (PackageId, usize)) -> Option<StageImages> {
+        let (mut textures, mut cube): (Vec<(StagePicture, Handle<Image>)>, Option<(StagePicture, Handle<Image>)>) = (Vec::new(), None);
+        let program = game.combiner_program(combiner)?.try_map(|input| {
+            let key = input.picture;
+            let (handle, size) = entry_cell(&self.stage_images, key)
+                .get_or_init(|| {
+                    let picture = game.stage_image(key)?;
+                    let size = picture.image().size().as_vec2().to_array();
+                    Some((t.add_picture(picture), size))
+                })
+                .clone()?;
+            let slot = if key.cube {
+                match &cube {
+                    Some((held, _)) if *held != key => return None,
+                    _ => cube = Some((key, handle)),
+                }
+                STAGE_CUBE
+            } else {
+                let at = match textures.iter().position(|(held, _)| *held == key) {
+                    Some(at) => at,
+                    None if textures.len() < STAGE_TEXTURES => {
+                        textures.push((key, handle));
+                        textures.len() - 1
+                    }
+                    None => return None,
+                };
+                at as u32 + 1
+            };
+            let coords = StageCoords::of(&input);
+            Some(StageSlot { slot, uv: input.uv, size, coords })
+        })?;
+        Some(StageImages { program, textures: textures.into_iter().map(|(_, handle)| handle).collect(), cube: cube.map(|(_, handle)| handle) })
+    }
 }
 
-pub fn material_images<S: SceneAssets>(game: &mut Game, t: &mut S, package: PackageId, material: i32) -> Option<MaterialImages> {
-    let texture = game.material_texture(package, material)?;
-    Some(MaterialImages { image: t.add_image(texture.image), glow: texture.glow.map(|glow| t.add_image(glow)), detail: texture.detail.map(|detail| t.add_image(detail)), specular: texture.specular.map(|(cube, params)| (t.add_image(cube), params)), state: texture.state })
-}
-
-pub fn projector_image(game: &mut Game, add: impl FnOnce(Image) -> Handle<Image>, texture: &str) -> Option<(Handle<Image>, Vec2, Option<FinalBlend>)> {
+pub fn projector_image(game: &mut Game, add: impl FnOnce(Picture) -> Handle<Image>, texture: &str) -> Option<(Handle<Image>, Vec2, Option<FinalBlend>)> {
     let (package, export) = game.export_by_path(texture)?;
     let texture = game.material_texture(package, export_reference(export))?;
-    let size = texture.image.size().as_vec2();
-    Some((add(texture.image), size, texture.state.final_blend))
+    let size = texture.picture.image().size().as_vec2();
+    Some((add(texture.picture), size, texture.state.final_blend))
 }
 
 pub struct SwitchImage {

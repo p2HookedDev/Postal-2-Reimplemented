@@ -226,7 +226,7 @@ mod tests {
 
     #[test]
     fn opacity_replaces_alpha() {
-        let rgba8 = |width, height, data| Texture { format: TextureFormat::Rgba8, palette: None, mips: vec![mip(width, height, data)], masked: false, clamp: [false; 2], lod_set: 0 };
+        let rgba8 = |width, height, data| Texture { format: TextureFormat::Rgba8, palette: None, mips: vec![mip(width, height, data)], masked: false, clamp: [false; 2], lod_set: 0, animation: None };
         let texture = rgba8(2, 2, [[0, 0, 200, 255], [0, 0, 100, 255], [0, 0, 200, 255], [0, 0, 100, 255]].concat());
         let opacity = rgba8(1, 1, vec![9, 9, 9, 40]);
         let image = texture_with_opacity(&texture, None, &opacity, None).unwrap();
@@ -238,13 +238,13 @@ mod tests {
 
     #[test]
     fn constant_alpha_replaces_alpha() {
-        let texture = Texture { format: TextureFormat::Rgba8, palette: None, mips: vec![mip(1, 1, vec![10, 20, 30, 77])], masked: false, clamp: [false; 2], lod_set: 0 };
+        let texture = Texture { format: TextureFormat::Rgba8, palette: None, mips: vec![mip(1, 1, vec![10, 20, 30, 77])], masked: false, clamp: [false; 2], lod_set: 0, animation: None };
         assert_eq!(texture_with_constant_alpha(&texture, None, 128).unwrap().data.unwrap(), [30, 20, 10, 128]);
     }
 
     #[test]
     fn alpha_on_black() {
-        let texture = Texture { format: TextureFormat::Rgba8, palette: None, mips: vec![mip(1, 1, vec![10, 20, 30, 77])], masked: false, clamp: [false; 2], lod_set: 0 };
+        let texture = Texture { format: TextureFormat::Rgba8, palette: None, mips: vec![mip(1, 1, vec![10, 20, 30, 77])], masked: false, clamp: [false; 2], lod_set: 0, animation: None };
         assert_eq!(alpha_on_black_image(&texture, None).unwrap().data.unwrap(), [0, 0, 0, 77]);
     }
 
@@ -269,6 +269,7 @@ mod tests {
             masked: false,
             clamp: [false; 2],
             lod_set: 0,
+            animation: None,
         };
         let image = texture_to_image(&texture, Some(&palette)).unwrap();
         assert_eq!(image.texture_descriptor.mip_level_count, 2);
@@ -285,6 +286,7 @@ mod tests {
             masked: false,
             clamp: [false; 2],
             lod_set: 0,
+            animation: None,
         };
         let image = texture_to_image(&texture, None).unwrap();
         assert_eq!(image.texture_descriptor.mip_level_count, 2);
@@ -301,6 +303,7 @@ mod tests {
             masked: false,
             clamp: [false; 2],
             lod_set: 0,
+            animation: None,
         };
         let image = texture_image(&texture, None, Compression::Off).unwrap();
         assert_eq!(image.texture_descriptor.format, GpuFormat::Rgba8UnormSrgb);
@@ -322,7 +325,7 @@ mod tests {
 
     #[test]
     fn dxt_needs_whole_blocks() {
-        let texture = Texture { format: TextureFormat::Dxt1, palette: None, mips: vec![mip(2, 2, vec![0; 8])], masked: false, clamp: [false; 2], lod_set: 0 };
+        let texture = Texture { format: TextureFormat::Dxt1, palette: None, mips: vec![mip(2, 2, vec![0; 8])], masked: false, clamp: [false; 2], lod_set: 0, animation: None };
         assert!(texture_to_image(&texture, None).is_none());
     }
 
@@ -335,6 +338,7 @@ mod tests {
             masked: false,
             clamp: [true, false],
             lod_set: 0,
+            animation: None,
         };
         let ImageSampler::Descriptor(sampler) = texture_to_ui_image(&texture, None, false).unwrap().sampler else {
             panic!("no sampler descriptor")

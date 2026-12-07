@@ -1,5 +1,6 @@
 use super::*;
 use super::scene::VmAnimations;
+use p2_render::effects::animated_images::AnimatedImages;
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::change_detection::DetectChangesMut;
 use bevy::math::Affine3A;
@@ -60,7 +61,7 @@ impl TextureBuild {
         let (mut built, mut assets, reserved, read_path) = (game.clone(), PendingAssets::new(&assets.meshes, &assets.images, &assets.bindposes), image.clone(), path.to_owned());
         let task = AsyncComputeTaskPool::get().spawn(async move {
             catch_unwind(AssertUnwindSafe(move || {
-                let texture = ActorTexture::read(&mut built, &read_path, |read| assets.add_image_as(reserved, read));
+                let texture = ActorTexture::read(&mut built, &read_path, |read| assets.add_picture_as(reserved, read));
                 (built, assets, texture)
             }))
         });
@@ -81,13 +82,13 @@ pub(super) fn actor_image(cache: &FxHashMap<String, Option<ActorTexture>>, build
     Some(image)
 }
 
-pub(super) fn static_model(game: &mut Game, assets: &mut AssetStores, path: &str, skins: &[Option<String>]) -> Option<SpawnModel> {
-    let model = build_static_model(game, assets, path, skins);
+pub(super) fn static_model(game: &mut Game, assets: &mut AssetStores, materials: &MaterialCache, path: &str, skins: &[Option<String>]) -> Option<SpawnModel> {
+    let model = build_static_model(game, assets, materials, path, skins);
     keep_static_meshes(&mut assets.meshes, model.as_ref());
     model
 }
 
-pub(super) fn build_static_model<S: SceneAssets>(game: &mut Game, t: &mut S, path: &str, skins: &[Option<String>]) -> Option<SpawnModel> {
+pub(super) fn build_static_model<S: SceneAssets>(game: &mut Game, t: &mut S, cache: &MaterialCache, path: &str, skins: &[Option<String>]) -> Option<SpawnModel> {
     let (mesh_id, mesh_export) = game.export_by_path_of_class(path, "StaticMesh")?;
     let (mesh, materials) = {
         let (pkg, file) = game.data(mesh_id);
@@ -102,7 +103,7 @@ pub(super) fn build_static_model<S: SceneAssets>(game: &mut Game, t: &mut S, pat
         .collect();
     let sections = sections_of_static_mesh(&mesh, t, SectionChunks::Whole, |t, i| {
         let &(package, material) = refs.get(i)?;
-        material_images(game, t, package, material)
+        cache.images(game, t, package, material)
     });
     Some(SpawnModel::Static { mesh: Arc::new(mesh), sections })
 }
@@ -115,12 +116,13 @@ pub(super) fn keep_static_meshes(meshes: &mut Assets<Mesh>, model: Option<&Spawn
 fn build_skeletal_model(
     game: &mut Game,
     t: &mut PendingAssets,
+    materials: &MaterialCache,
     vm_animations: &VmAnimations,
     animations: &mut HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>,
     path: &str,
     skins: &[Option<String>],
 ) -> Option<SpawnModel> {
-    let (mesh, mesh_id, sections, handles) = skeletal_sections(game, t, &mut material_images::<PendingAssets>, path, skins)?;
+    let (mesh, mesh_id, sections, handles) = skeletal_sections(game, t, materials, path, skins)?;
     let mesh = Arc::new(mesh);
     let animated = vm_animations.animate(animations, game, mesh_id, handles, &mesh, &["idle"]).map(|(item, _)| item);
     Some(SpawnModel::Skeletal { mesh, sections, animated })
@@ -197,7 +199,7 @@ impl ModelBuild {
         let (mut built, mut assets) = (game.clone(), PendingAssets::new(&assets.meshes, &assets.images, &assets.bindposes));
         let task = AsyncComputeTaskPool::get().spawn(async move {
             catch_unwind(AssertUnwindSafe(move || {
-                let model = build_static_model(&mut built, &mut assets, &path, &[]);
+                let model = build_static_model(&mut built, &mut assets, &MaterialCache::default(), &path, &[]);
                 BuiltModel { game: built, assets, animations: HashMap::new(), model }
             }))
         });
@@ -216,12 +218,14 @@ impl ModelBuild {
             SpawnedDraw::Skeletal(a) => (true, a.mesh.clone(), a.skins.clone()),
         };
         let (mut built, mut assets, vm_animations, mut animations) = (game.clone(), PendingAssets::new(&assets.meshes, &assets.images, &assets.bindposes), vm_animations.clone(), animations.clone());
+        // A build's own `Game` numbers the packages it loads itself, so it cannot share a cache keyed by package ids.
+        let materials = MaterialCache::default();
         let task = AsyncComputeTaskPool::get().spawn(async move {
             catch_unwind(AssertUnwindSafe(move || {
                 let model = if skeletal {
-                    build_skeletal_model(&mut built, &mut assets, &vm_animations, &mut animations, &path, &skins)
+                    build_skeletal_model(&mut built, &mut assets, &materials, &vm_animations, &mut animations, &path, &skins)
                 } else {
-                    build_static_model(&mut built, &mut assets, &path, &skins)
+                    build_static_model(&mut built, &mut assets, &materials, &path, &skins)
                 };
                 BuiltModel { game: built, assets, animations, model }
             }))
@@ -311,7 +315,7 @@ impl Session {
         for TextureBuild { path, image, task } in done {
             let texture = match block_on(task) {
                 Ok((built, assets, texture)) => {
-                    assets.insert(&mut t.assets.meshes, &mut t.assets.images, &mut t.assets.bindposes, &mut t.assets.wet);
+                    assets.insert(&mut t.assets.meshes, &mut t.assets.images, &mut t.assets.bindposes, &mut t.assets.animated);
                     game.adopt(&built);
                     texture
                 }
@@ -339,7 +343,7 @@ impl Session {
         for ModelBuild { key, task } in done {
             let model = match block_on(task) {
                 Ok(built) => {
-                    built.assets.insert(&mut t.assets.meshes, &mut t.assets.images, &mut t.assets.bindposes, &mut t.assets.wet);
+                    built.assets.insert(&mut t.assets.meshes, &mut t.assets.images, &mut t.assets.bindposes, &mut t.assets.animated);
                     game.adopt(&built.game);
                     for (id, animations) in built.animations {
                         if let Some(id) = game.same_package(&built.game, id) {
@@ -436,6 +440,7 @@ pub(super) struct ProjectionParams<'w, 's> {
     followers: Query<'w, 's, (Entity, AnyOf<(&'static FollowActor, &'static FollowBone)>, Option<&'static MeshTag>), Without<CanvasDrawn>>,
     untagged: Query<'w, 's, (Entity, AnyOf<(&'static FollowActor, &'static FollowBone)>), (Without<CanvasDrawn>, Without<MeshTag>)>,
     images: ResMut<'w, Assets<Image>>,
+    animated: ResMut<'w, AnimatedImages>,
     commands: Commands<'w, 's>,
     times: ResMut<'w, FrameTimes>,
 }
@@ -506,7 +511,7 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
                 let found = match projectors.decal_images.get(&projector.texture) {
                     Some(found) => found.clone(),
                     None => {
-                        let found = projector_image(game, |image| t.images.add(image), &projector.texture);
+                        let found = projector_image(game, |picture| t.animated.add_picture(&mut t.images, picture), &projector.texture);
                         projectors.decal_images.insert(projector.texture.clone(), found.clone());
                         found
                     }
@@ -555,7 +560,7 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
 impl Session {
     pub(super) fn spawn_canvas_static(&mut self, a: &MeshActor, origin: Vec3, call: usize, slot: usize, placed: impl Fn(FollowActor) -> Transform, t: &mut HudParams) -> Option<Entity> {
         let game = open_game(&mut self.library, self.map_system.as_deref())?;
-        let model = t.spawned.spawn_models.entry(static_model_key(&a.static_mesh, &a.skins)).or_insert_with(|| static_model(game, &mut t.assets, &a.static_mesh, &a.skins));
+        let model = t.spawned.spawn_models.entry(static_model_key(&a.static_mesh, &a.skins)).or_insert_with(|| static_model(game, &mut t.assets, &self.materials, &a.static_mesh, &a.skins));
         let Some(SpawnModel::Static { mesh, sections }) = model else {
             bevy::log::warn_once!("HUD actor {:?}: static mesh {} not built", a.object, a.static_mesh);
             return None;

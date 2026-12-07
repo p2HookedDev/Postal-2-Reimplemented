@@ -10,7 +10,7 @@ import package::p2_render::shader_layers::{detail, glow, specular};
 import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::modern::{is_see_through, mirrors_screen, sky_mask};
 import package::p2_render::sky_view::sky_before_near;
-import package::p2_render::layer_types::ShaderLayers;
+import package::p2_render::layer_types::{ShaderLayers, StageData};
 @if(BINDLESS)
 import package::p2_render::layer_types::LayerIndices;
 @if(BINDLESS)
@@ -28,6 +28,24 @@ import bevy_pbr::render::{mesh_bindings::mesh, pbr_bindings::material_indices};
 @group(3) @binding(104) var specular_sampler: sampler;
 @group(3) @binding(105) var flat_specular_texture: texture_2d<f32>;
 @group(3) @binding(106) var flat_specular_sampler: sampler;
+@group(3) @binding(111) var stage_0_texture: texture_2d<f32>;
+@group(3) @binding(112) var stage_0_sampler: sampler;
+@group(3) @binding(113) var stage_1_texture: texture_2d<f32>;
+@group(3) @binding(114) var stage_1_sampler: sampler;
+@group(3) @binding(115) var stage_2_texture: texture_2d<f32>;
+@group(3) @binding(116) var stage_2_sampler: sampler;
+@group(3) @binding(117) var stage_3_texture: texture_2d<f32>;
+@group(3) @binding(118) var stage_3_sampler: sampler;
+@group(3) @binding(119) var stage_4_texture: texture_2d<f32>;
+@group(3) @binding(120) var stage_4_sampler: sampler;
+@group(3) @binding(121) var stage_5_texture: texture_2d<f32>;
+@group(3) @binding(122) var stage_5_sampler: sampler;
+@group(3) @binding(123) var stage_6_texture: texture_2d<f32>;
+@group(3) @binding(124) var stage_6_sampler: sampler;
+@group(3) @binding(125) var stage_7_texture: texture_2d<f32>;
+@group(3) @binding(126) var stage_7_sampler: sampler;
+@group(3) @binding(127) var stage_cube_texture: texture_cube<f32>;
+@group(3) @binding(128) var stage_cube_sampler: sampler;
 }
 
 @if(BINDLESS)
@@ -90,14 +108,7 @@ fn apply_layers(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_input: 
     }
     // On a pane that mirrors the screen, the real reflection replaces retail's fixed shine.
     if mode != 0u && !mirrors_screen(is_see_through(pbr_input.material.flags), layers.blend.y) {
-        let normal = normalize(pbr_input.world_normal);
-        let to_eye = normalize(view.world_position.xyz - pbr_input.world_position.xyz);
-        let reflected = reflect(-to_eye, normal);
-        var direction = reflected.xzy;
-        if layers.specular.y < 0.5 {
-            let camera = (view.view_from_world * vec4(reflected, 0.0)).xyz;
-            direction = vec3(camera.x, camera.y, -camera.z);
-        }
+        let direction = env_direction(pbr_input, layers.specular.y >= 0.5);
         var mask = 1.0;
         switch mode {
             case 2u: { mask = base_alpha; }
@@ -132,6 +143,146 @@ fn apply_layers(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_input: 
         }
     }
     return vec4(out, alpha);
+}
+
+fn env_direction(pbr_input: pbr_types::PbrInput, world: bool) -> vec3<f32> {
+    let normal = normalize(pbr_input.world_normal);
+    let to_eye = normalize(view.world_position.xyz - pbr_input.world_position.xyz);
+    let reflected = reflect(-to_eye, normal);
+    if world {
+        return reflected.xzy;
+    }
+    let camera = (view.view_from_world * vec4(reflected, 0.0)).xyz;
+    return vec3(camera.x, camera.y, -camera.z);
+}
+
+const STAGE_CUBE: u32 = 9u;
+
+fn stage_texel(in: VertexOutput, slot: u32, uv: vec2<f32>, direction: vec3<f32>) -> vec4<f32> {
+@if(BINDLESS) {
+    let entry = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    if slot == STAGE_CUBE {
+        return textureSampleBias(bindless_textures_cube[layer_indices[entry].stage_cube], bindless_samplers_filtering[layer_indices[entry].stage_cube_sampler], direction, view.mip_bias);
+    }
+    let at = 2u * (slot - 1u);
+    return textureSampleBias(bindless_textures_2d[layer_indices[entry].stages[at]], bindless_samplers_filtering[layer_indices[entry].stages[at + 1u]], uv, view.mip_bias);
+}
+@else {
+    switch slot {
+        case 1u: { return textureSampleBias(stage_0_texture, stage_0_sampler, uv, view.mip_bias); }
+        case 2u: { return textureSampleBias(stage_1_texture, stage_1_sampler, uv, view.mip_bias); }
+        case 3u: { return textureSampleBias(stage_2_texture, stage_2_sampler, uv, view.mip_bias); }
+        case 4u: { return textureSampleBias(stage_3_texture, stage_3_sampler, uv, view.mip_bias); }
+        case 5u: { return textureSampleBias(stage_4_texture, stage_4_sampler, uv, view.mip_bias); }
+        case 6u: { return textureSampleBias(stage_5_texture, stage_5_sampler, uv, view.mip_bias); }
+        case 7u: { return textureSampleBias(stage_6_texture, stage_6_sampler, uv, view.mip_bias); }
+        case 8u: { return textureSampleBias(stage_7_texture, stage_7_sampler, uv, view.mip_bias); }
+        default: { return textureSampleBias(stage_cube_texture, stage_cube_sampler, direction, view.mip_bias); }
+    }
+}
+}
+
+fn stage_uv(in: VertexOutput, stage: StageData, direction: vec3<f32>) -> vec2<f32> {
+    var uv = direction.xy;
+@if(VERTEX_UVS_A)
+    if stage.ops.w == 0u {
+        uv = in.uv;
+    }
+@if(VERTEX_UVS_B)
+    if stage.ops.w == 1u {
+        uv = in.uv_b;
+    }
+@if(VERTEX_UVS_A && !VERTEX_UVS_B)
+    if stage.ops.w == 1u {
+        uv = in.uv;
+    }
+    return vec2(dot(stage.u.xyz, vec3(uv, 1.0)), dot(stage.v.xyz, vec3(uv, 1.0)));
+}
+
+// Must match `p2_assets::combiner::Source` codes and `ARG_COMPLEMENT` in `shader_layers.rs`.
+const ARG_CURRENT: u32 = 0u;
+const ARG_TEXTURE: u32 = 1u;
+const ARG_DIFFUSE: u32 = 2u;
+const ARG_SOURCE_BITS: u32 = 15u;
+const ARG_COMPLEMENT: u32 = 16u;
+
+fn stage_arg(code: u32, current: vec4<f32>, texel: vec4<f32>, diffuse: vec4<f32>, factor: vec4<f32>) -> vec4<f32> {
+    var value = factor;
+    switch code & ARG_SOURCE_BITS {
+        case ARG_CURRENT: { value = current; }
+        case ARG_TEXTURE: { value = texel; }
+        case ARG_DIFFUSE: { value = diffuse; }
+        default: {}
+    }
+    return select(value, 1.0 - value, (code & ARG_COMPLEMENT) != 0u);
+}
+
+// `p2_assets::combiner::StageOp` codes (0 selects argument 1), clamped like D3D's fixed-function stages.
+const OP_SELECT_ARG2: u32 = 1u;
+const OP_MODULATE: u32 = 2u;
+const OP_MODULATE_2X: u32 = 3u;
+const OP_MODULATE_4X: u32 = 4u;
+const OP_ADD: u32 = 5u;
+const OP_SUBTRACT: u32 = 6u;
+const OP_BLEND_DIFFUSE_ALPHA: u32 = 7u;
+const OP_BLEND_TEXTURE_ALPHA: u32 = 8u;
+const OP_BLEND_FACTOR_ALPHA: u32 = 9u;
+const OP_BLEND_CURRENT_ALPHA: u32 = 10u;
+const OP_MODULATE_ALPHA_ADD_COLOR: u32 = 11u;
+
+fn stage_op(op: u32, a: vec4<f32>, b: vec4<f32>, current: vec4<f32>, texel: vec4<f32>, diffuse: vec4<f32>, factor: vec4<f32>) -> vec4<f32> {
+    var out = a;
+    switch op {
+        case OP_SELECT_ARG2: { out = b; }
+        case OP_MODULATE: { out = a * b; }
+        case OP_MODULATE_2X: { out = a * b * 2.0; }
+        case OP_MODULATE_4X: { out = a * b * 4.0; }
+        case OP_ADD: { out = a + b; }
+        case OP_SUBTRACT: { out = a - b; }
+        case OP_BLEND_DIFFUSE_ALPHA: { out = mix(b, a, diffuse.a); }
+        case OP_BLEND_TEXTURE_ALPHA: { out = mix(b, a, texel.a); }
+        case OP_BLEND_FACTOR_ALPHA: { out = mix(b, a, factor.a); }
+        case OP_BLEND_CURRENT_ALPHA: { out = mix(b, a, current.a); }
+        case OP_MODULATE_ALPHA_ADD_COLOR: { out = a + a.a * b; }
+        default: {}
+    }
+    return clamp(out, vec4(0.0), vec4(1.0));
+}
+
+// The vertex diffuse is white with the mesh's own alpha, as our vertex colour carries the light.
+fn combined_base(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: ShaderLayers) -> vec4<f32> {
+    let count = min(layers.stage_count, 8u);
+    if count == 0u {
+        return pbr_input.material.base_color;
+    }
+    var diffuse = vec4(1.0);
+@if(VERTEX_COLORS)
+    diffuse.a = in.color.a;
+    let camera = env_direction(pbr_input, false);
+    let world = env_direction(pbr_input, true);
+    var stages = layers.stages;
+    var current = diffuse;
+    for (var i = 0u; i < count; i++) {
+        let stage = stages[i];
+        var texel = vec4(1.0);
+        if stage.ops.z != 0u {
+            let direction = select(camera, world, stage.ops.w == 3u);
+            let sampled = stage_texel(in, stage.ops.z, stage_uv(in, stage, direction), direction);
+            texel = vec4(to_display(sampled.rgb), sampled.a);
+        }
+        let factor = layers.factor;
+        let color = stage_op(stage.ops.x, stage_arg(stage.args.x, current, texel, diffuse, factor), stage_arg(stage.args.y, current, texel, diffuse, factor), current, texel, diffuse, factor);
+        let alpha = stage_op(stage.ops.y, stage_arg(stage.args.z, current, texel, diffuse, factor), stage_arg(stage.args.w, current, texel, diffuse, factor), current, texel, diffuse, factor);
+        current = vec4(color.rgb, alpha.a);
+    }
+    // Bevy's base alpha also holds the vertex alpha, which reaches the stages only as an argument.
+@if(BINDLESS)
+    let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+@if(BINDLESS)
+    let tint_alpha = pbr_bindings::material_array[material_indices[slot].material].base_color.a;
+@else
+    let tint_alpha = pbr_bindings::material.base_color.a;
+    return vec4(pbr_input.material.base_color.rgb * to_linear(current.rgb), tint_alpha * current.a);
 }
 
 // `OB_Darken` multiplies the frame by one minus its lit colour; its texture stores one minus the colour.

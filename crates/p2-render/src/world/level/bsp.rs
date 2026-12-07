@@ -11,7 +11,7 @@ use p2_bevy_assets::{model_polygons_to_mesh, texture_to_image, to_bevy};
 use p2_bevy_assets::library::Game;
 use p2_package::PackageId;
 use rustc_hash::FxHashMap;
-use super::{PendingAssets, SceneAssets};
+use super::{MaterialCache, PendingAssets, SceneAssets};
 use super::static_meshes::grid_cell;
 use crate::lighting::lamps::grid::{ShadowSurface, chart_polygons};
 use crate::world::level_collision::{MaskedCaster, masked_triangles};
@@ -71,7 +71,7 @@ pub struct BspParts {
 pub fn bsp_models(
     game: &mut Game,
     t: &mut PendingAssets,
-    texture: &mut impl FnMut(&mut Game, &mut PendingAssets, PackageId, i32) -> Option<MaterialImages>,
+    cache: &MaterialCache,
     id: PackageId,
     model: &Model,
     groups: &BTreeMap<BspKey, Vec<(&ModelPolygon, Option<Vec<[f32; 2]>>)>>,
@@ -101,7 +101,7 @@ pub fn bsp_models(
     let mut material_albedos = FxHashMap::default();
     for (BspKey { in_sky, material, atlas, flags, zones, .. }, polygons) in groups {
         let (in_sky, material, atlas, flags) = (*in_sky, *material, *atlas, *flags);
-        let mut found = texture(game, t, id, material);
+        let mut found = cache.images(game, t, id, material);
         if let Some(MaterialImages { state, .. }) = &mut found {
             if flags & poly_flags::TRANSLUCENT != 0 {
                 state.blending = Some(Blending::Additive);
@@ -111,7 +111,7 @@ pub fn bsp_models(
             state.two_sided |= flags & poly_flags::TWO_SIDED != 0;
         }
         textured += polygons.len() * usize::from(found.is_some());
-        if let Some(albedo) = found.as_ref().and_then(|found| t.albedo(found.image.id())) {
+        if let Some(albedo) = found.as_ref().map(|found| found.albedo) {
             material_albedos.insert(material, albedo);
         }
         let masked = found.as_ref().filter(|_| !in_sky).and_then(|found| match crate::world::scene::alpha_mode(&found.state) {

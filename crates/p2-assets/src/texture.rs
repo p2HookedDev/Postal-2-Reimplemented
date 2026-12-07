@@ -59,9 +59,20 @@ pub struct Texture {
     pub clamp: [bool; 2],
     /// `TextureDetail*` setting for the mips: 0 none, 1 world, 2 skin, 3 lightmap, 4 terrain, 5 weapon (unverified).
     pub lod_set: u8,
+    pub animation: Option<TextureAnimation>,
 }
 
 pub const LOD_SET_LIGHT_MAP: u8 = 3;
+const ANIM_NEXT: &str = "AnimNext";
+const MIN_FRAME_RATE: &str = "MinFrameRate";
+const MAX_FRAME_RATE: &str = "MaxFrameRate";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextureAnimation {
+    pub next: i32,
+    pub min_frame_rate: f32,
+    pub max_frame_rate: f32,
+}
 
 pub fn read_texture<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src: Source<'a>, export: usize) -> Result<Texture, Error> {
     let object = objects.read(src, export)?;
@@ -71,11 +82,12 @@ pub fn read_texture<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src: 
     let masked = object.bool("bMasked");
     let clamp = ["UClampMode", "VClampMode"].map(|name| object.byte(name) == 1);
     let lod_set = object.byte("LODSet");
+    let animation = object.object_in(ANIM_NEXT, src.package).map(|next| TextureAnimation { next, min_frame_rate: object.float(MIN_FRAME_RATE), max_frame_rate: object.float(MAX_FRAME_RATE) });
     let mut r = src.package.export_reader(src.data, &src.package.exports[export])?;
     r.seek(object.native_offset)?;
     let count = count(&mut r)?;
     let mips = (0..count).map(|_| read_mip(&mut r)).collect::<Result<_, _>>()?;
-    Ok(Texture { format, palette, mips, masked, clamp, lod_set })
+    Ok(Texture { format, palette, mips, masked, clamp, lod_set, animation })
 }
 
 pub fn texture_heights(texture: &Texture) -> Option<(u32, u32, Vec<u16>)> {
@@ -247,7 +259,7 @@ mod dxt_tests {
     }
 
     fn texture(format: TextureFormat, data: Vec<u8>) -> Texture {
-        Texture { format, palette: None, mips: vec![Mip { width: 4, height: 4, data }], masked: false, clamp: [false; 2], lod_set: 0 }
+        Texture { format, palette: None, mips: vec![Mip { width: 4, height: 4, data }], masked: false, clamp: [false; 2], lod_set: 0, animation: None }
     }
 
     const COLOR: [u8; 8] = [0x00, 0xf8, 0x1f, 0x00, 0b1100_0100, 0, 0, 0];

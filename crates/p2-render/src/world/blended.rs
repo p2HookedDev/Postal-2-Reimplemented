@@ -58,31 +58,19 @@ impl MaterialExtension for SkyStandard {
 
 pub type TerrainLayerMaterial = ExtendedMaterial<StandardMaterial, TerrainLayer>;
 
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
-#[data(100, ShaderLayers, binding_array(107))]
-#[bindless(index_table(range(100..111), binding(108)))]
-#[bind_group_data(SkyKey)]
-pub struct TerrainLayer {
-    pub layers: ShaderLayers,
-    #[texture(101)]
-    #[sampler(102)]
-    pub detail: Option<Handle<Image>>,
-    #[texture(103, dimension = "cube")]
-    #[sampler(104)]
-    pub specular: Option<Handle<Image>>,
-    #[texture(105)]
-    #[sampler(106)]
-    pub flat_specular: Option<Handle<Image>>,
-    #[texture(109)]
-    #[sampler(110)]
-    pub alpha_map: Option<Handle<Image>>,
-    pub sky: bool,
-}
+crate::world::shader_layers::layered_material!(
+    #[data(100, ShaderLayers, binding_array(107))]
+    TerrainLayer {
+        pub layers: ShaderLayers,
+        #[texture(109)]
+        #[sampler(110)]
+        pub alpha_map: Option<Handle<Image>>,
+    }
+);
 
 impl TerrainLayer {
     pub fn new(alpha_map: Handle<Image>, layers: &Layers) -> Self {
-        let [detail, specular, flat_specular] = layers.images();
-        Self { layers: layers.params, detail, specular, flat_specular, alpha_map: Some(alpha_map), sky: false }
+        Self { layers: layers.params, alpha_map: Some(alpha_map), ..Self::default() }.with_images(layers)
     }
 }
 

@@ -148,9 +148,9 @@ fn read_hud_texture(game: &mut Game, material: &str, add: impl FnMut(Image) -> H
 }
 
 fn read_ui_image(game: &mut Game, package: PackageId, reference: i32, mut add: impl FnMut(Image) -> Handle<Image>) -> Option<CanvasImage> {
-    let texture = game.ui_texture(package, reference)?;
-    let size = texture.image.size().as_vec2();
-    Some(CanvasImage { image: add(texture.image), texels: egui::vec2(size.x, size.y) })
+    let (image, _) = game.ui_texture(package, reference)?;
+    let size = image.size().as_vec2();
+    Some(CanvasImage { image: add(image), texels: egui::vec2(size.x, size.y) })
 }
 
 pub(super) struct LibraryReads<'a> {

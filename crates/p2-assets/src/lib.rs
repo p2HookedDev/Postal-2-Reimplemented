@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod actor;
+pub mod combiner;
 mod convex_volume;
 mod font;
 mod karma;
@@ -26,7 +27,7 @@ pub use karma::{AggGeom, BoxElem, ConvexElem, CylinderElem, ElemTm, KMeshProps, 
 pub use karma_asset::{KaConeType, KaGeometry, KaJoint, KaJointKind, KaMatrix, KaModel, KaPart, KaPrimitive, KaShape, KaTwistType, KarmaAsset, read_karma_assets};
 pub use level::{Level, Url, read_level};
 use material::MAX_MATERIAL_DEPTH;
-pub use material::{BaseTexture, Blending, AlphaOperation, ColorOperation, CombineOps, DetailLayer, FrameBufferBlending, GlowLayer, OscillationType, SpecularLayer, Combiner, FinalBlend, RenderState, UvMatrix, UvModifier, base_texture, read_combiner, read_cubemap_faces, uv_matrix};
+pub use material::{BaseTexture, MaterialWalk, StopKind, Blending, AlphaOperation, ColorOperation, CombineOps, DetailLayer, FrameBufferBlending, GlowLayer, OscillationType, SpecularLayer, Combiner, FinalBlend, RenderState, UvMatrix, UvModifier, base_texture, read_combiner, read_cubemap_faces, uv_matrix};
 pub use model::{
     Aabb, BspNode, BspSection, BspSurface, BspVertex, Leaf, LightMap, LightMapTexture, Model, ModelPolygon, Poly, Vert,
     Zone, fan_triangles, poly_flags, read_model, read_polys,
@@ -40,7 +41,7 @@ pub use static_mesh::{
 pub use sound::{Sound, read_sound, read_sound_duration, riff_chunks, sound_file_span, wave_duration_by};
 pub use terrain::{Terrain, TerrainLayer, read_terrain};
 pub use terrain_deco::{DecoLayer, DecoMaps, Decoration, TexelMap};
-pub use texture::{LOD_SET_LIGHT_MAP, Mip, Texture, TextureFormat, read_palette, read_texture, mip_rgba, texture_alpha, texture_bgra, texture_heights, texture_rgba};
+pub use texture::{LOD_SET_LIGHT_MAP, Mip, Texture, TextureAnimation, TextureFormat, read_palette, read_texture, mip_rgba, texture_alpha, texture_bgra, texture_heights, texture_rgba};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

@@ -77,7 +77,7 @@ fn the_particle_step_never_draws_or_steps_a_flash_on_a_weapon_where_the_game_kee
     let mut app = App::new();
     app.add_plugins(TaskPoolPlugin::default());
     app.init_resource::<Hud>().init_resource::<LevelCollision>().init_resource::<FrameTimes>().init_resource::<Assets<Mesh>>();
-    app.init_resource::<DrawnParticles>();
+    app.init_resource::<DrawnParticles>().init_resource::<p2_render::world::view::AnimatedMaterials>();
     let mut play = Play::default();
     play.set(Some(PlayWorld::with_actors([(flash, crate::play::ActorFrame::kept_at(kept_at, Some(weapon)))])));
     app.insert_resource(play);
@@ -141,7 +141,7 @@ fn sprite_emitter_app() -> bevy::app::App {
     let mut app = App::new();
     app.add_plugins(TaskPoolPlugin::default());
     app.init_resource::<Hud>().init_resource::<LevelCollision>().init_resource::<FrameTimes>().init_resource::<Assets<Mesh>>();
-    app.init_resource::<DrawnParticles>();
+    app.init_resource::<DrawnParticles>().init_resource::<p2_render::world::view::AnimatedMaterials>();
     let mut play = Play::default();
     play.set(Some(PlayWorld::with_actors([(actor, crate::play::ActorFrame::kept_at([0.0; 3], None))])));
     app.insert_resource(play);

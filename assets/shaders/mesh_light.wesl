@@ -14,7 +14,7 @@ import package::p2_render::relief::base_relief;
 import package::p2_render::sun_shadow::{sun_found, sun_index, world_lookup};
 import package::p2_render::surface::{modern_light, pooled_unlit, shade_surface};
 import package::p2_render::color::{to_display, to_linear};
-import package::p2_render::layer_bindings::{apply_layers, base_tone, lit_color, post_lighting};
+import package::p2_render::layer_bindings::{apply_layers, base_tone, combined_base, lit_color, post_lighting};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::glow::tag_glow;
 
@@ -26,16 +26,19 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(VERTEX_COLORS)
     plain.color = vec4(1.0);
     var pbr_input = pbr_input_from_standard_material(plain, is_front);
+    let layers = material_layers(in);
+    pbr_input.material.base_color = combined_base(in, pbr_input, layers);
     let ranges = cluster_ranges(pbr_input);
     let decals = decal_list(in, pbr_input, ranges, true);
     var color = pbr_input.material.base_color;
     let texture = color.rgb;
     let tone = base_tone(in, pbr_input, texture);
-    let layers = material_layers(in);
     var pooled = layers.blend.x == 0.0;
     var mirror = 0.0;
 @if(VERTEX_COLORS) {
-    color.a *= in.color.a;
+    if layers.stage_count == 0u {
+        color.a *= in.color.a;
+    }
     var light = in.color.rgb;
     let normal = normalize(pbr_input.world_normal);
     let sun = sun_index();

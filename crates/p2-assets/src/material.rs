@@ -23,7 +23,22 @@ pub enum BaseTexture {
     Import(i32),
     Color,
     Cubemap(i32),
+    Stop(StopKind, i32),
     None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopKind {
+    Combiner,
+    Constant([u8; 4]),
+    VertexColor,
+    Shader,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaterialWalk {
+    Through,
+    ModifiersOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,6 +288,8 @@ pub struct RenderState {
     pub env_map: Option<u8>,
     pub specular_uv: Vec<UvModifier>,
     pub combiner: Option<i32>,
+    pub combiner_uv: usize,
+    pub combiner_color: Option<[u8; 4]>,
     pub switch: Option<i32>,
     pub class: u8,
 }
@@ -402,6 +419,7 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
     src: Source<'a>,
     material: i32,
     state: &mut RenderState,
+    walk: MaterialWalk,
 ) -> Result<BaseTexture, Error> {
     let pkg = src.package;
     let mut current = material;
@@ -416,9 +434,25 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
             return Ok(BaseTexture::Cubemap(current));
         }
         let Some(class) = MaterialClass::from_name(name) else { return Ok(BaseTexture::None) };
+        if walk == MaterialWalk::ModifiersOnly {
+            let stop = match class {
+                MaterialClass::Combiner => Some(StopKind::Combiner),
+                MaterialClass::Shader => Some(StopKind::Shader),
+                MaterialClass::VertexColor => Some(StopKind::VertexColor),
+                MaterialClass::ConstantColor => Some(StopKind::Constant(objects.read(src, current as usize - 1)?.color(COLOR))),
+                _ => None,
+            };
+            if let Some(stop) = stop {
+                return Ok(BaseTexture::Stop(stop, current));
+            }
+        }
         match class {
             MaterialClass::Combiner => {
-                state.combiner.get_or_insert(current);
+                if state.combiner.is_none() {
+                    state.combiner = Some(current);
+                    state.combiner_uv = state.uv.len();
+                    state.combiner_color = state.color;
+                }
             }
             MaterialClass::WetTexture => {
                 state.wet.get_or_insert(current);
@@ -475,6 +509,10 @@ fn texture_state(object: &ObjectProperties, pkg: &Package, state: &mut RenderSta
     let flag = |name| object.bool(name);
     let detail = object.object_in(DETAIL, pkg).unwrap_or(0);
     state.two_sided |= flag("bTwoSided");
+    if state.combiner.is_some() {
+        state.blending.get_or_insert(Blending::Opaque);
+        return;
+    }
     if detail != 0 {
         state.detail.get_or_insert(DetailLayer { material: detail, scale: object.float(DETAIL_SCALE) });
     }

@@ -1,16 +1,14 @@
 use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::camera::visibility::NoFrustumCulling;
-use bevy::ecs::prelude::{Add, Changed, Commands, Component, On, Query, Res, ResMut};
+use bevy::ecs::prelude::{Add, Changed, Commands, Component, On, Query, ResMut};
 use bevy::ecs::schedule::IntoScheduleConfigs;
-use bevy::image::Image;
-use bevy::math::{Affine2, Vec2, Vec3};
+use bevy::math::Vec3;
 use bevy::mesh::{Indices, Mesh, Mesh3d, PrimitiveTopology, VertexAttributeValues};
-use p2_assets::{UvModifier, uv_matrix};
 use p2_bevy_assets::to_bevy;
 use p2_particles::FluidVertex;
 use crate::world::scene::{MaterialImages, SectionView};
-use crate::world::view::{ActorLook, ActorMaterials, SectionMaterial, image_size};
+use crate::world::view::{ActorLook, ActorMaterials};
 
 #[derive(Component)]
 pub struct FluidDrawn {
@@ -23,9 +21,6 @@ pub struct FluidDrawn {
 #[derive(Component)]
 struct FluidDraw {
     mesh: Handle<Mesh>,
-    material: SectionMaterial,
-    uv: Vec<UvModifier>,
-    uv_size: [f32; 2],
 }
 
 #[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -44,7 +39,6 @@ fn add_fluid_draw(
     mut commands: Commands,
     fluids: Query<&FluidDrawn>,
     mut meshes: ResMut<Assets<Mesh>>,
-    images: Res<Assets<Image>>,
     mut materials: ActorMaterials,
 ) {
     let entity = add.event().entity;
@@ -52,13 +46,12 @@ fn add_fluid_draw(
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
     fill_fluid(&mut mesh, &fluid.vertices, &fluid.indices);
     let mesh = meshes.add(mesh);
-    let uv_size = image_size(&images, &fluid.images.image);
     let mut section = SectionView::textured(mesh.clone(), Some(fluid.images.clone()));
     section.no_scene_lights = true;
     section.two_sided = true;
     let material = materials.material(ActorLook::Fluid, &section);
     let mut draw = commands.entity(entity);
-    draw.insert((Mesh3d(mesh.clone()), NoFrustumCulling, FluidDraw { mesh, material: material.clone(), uv: section.uv, uv_size }));
+    draw.insert((Mesh3d(mesh.clone()), NoFrustumCulling, FluidDraw { mesh }));
     material.insert(&mut draw);
 }
 
@@ -99,15 +92,11 @@ fn refill_fluid(mesh: &mut Mesh, vertices: &[FluidVertex]) {
     }
 }
 
-fn refill_fluids(changed: Query<(&FluidDrawn, &FluidDraw), Changed<FluidDrawn>>, mut meshes: ResMut<Assets<Mesh>>, mut materials: ActorMaterials) {
+fn refill_fluids(changed: Query<(&FluidDrawn, &FluidDraw), Changed<FluidDrawn>>, mut meshes: ResMut<Assets<Mesh>>) {
     for (fluid, draw) in &changed {
         if let Some(mut mesh) = meshes.get_mut(&draw.mesh) {
             p2_host::frame_times::mesh_written(p2_host::frame_times::MeshWrite::Fluid);
             refill_fluid(&mut mesh, &fluid.vertices);
-        }
-        if !draw.uv.is_empty() {
-            let [[a, b, c], [d, e, f]] = uv_matrix(&draw.uv, fluid.seconds, draw.uv_size);
-            materials.set_uv(&draw.material, Affine2::from_cols(Vec2::new(a, d), Vec2::new(b, e), Vec2::new(c, f)));
         }
     }
 }
@@ -128,11 +117,12 @@ mod tests {
         let mut app = App::new();
         app.add_plugins((bevy::MinimalPlugins, bevy::asset::AssetPlugin::default(), FluidPlugin))
             .init_asset::<Mesh>()
-            .init_asset::<Image>()
+            .init_asset::<bevy::image::Image>()
             .init_asset::<StandardMaterial>()
             .init_asset::<crate::world::mesh_light::MeshLitMaterial>()
-            .init_resource::<crate::world::view::ActorMaterialCache>();
-        let images = MaterialImages { image: Handle::default(), glow: None, detail: None, specular: None, state: Default::default() };
+            .init_resource::<crate::world::view::ActorMaterialCache>()
+            .init_resource::<crate::world::view::AnimatedMaterials>();
+        let images = MaterialImages::default();
         let drawn = FluidDrawn { images, vertices: vec![vertex(0.0), vertex(1.0), vertex(2.0)], indices: vec![0, 1, 2], seconds: 0.0 };
         let fluid = app.world_mut().spawn(drawn).id();
         app.update();

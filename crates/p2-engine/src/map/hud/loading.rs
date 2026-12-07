@@ -24,8 +24,8 @@ pub(crate) fn read_progress_bar(game: &mut Game, entry: PackageId) -> Option<(Pr
         let polygon = model.polygons().into_iter().find(|p| pkg.object_name(p.material) == Some(BAR_MATERIAL))?;
         (location, rotation, polygon)
     };
-    let texture = game.ui_texture(entry, polygon.material)?;
-    let size = texture.image.size().as_vec2();
+    let (image, state) = game.ui_texture(entry, polygon.material)?;
+    let size = image.size().as_vec2();
     let size = [size.x.max(1.0), size.y.max(1.0)];
     let [forward, right, up] = rotation.axes();
     let corners = polygon
@@ -37,7 +37,7 @@ pub(crate) fn read_progress_bar(game: &mut Game, entry: PackageId) -> Option<(Pr
         })
         .collect();
     let uvs = polygon.uvs.iter().map(|uv| [uv[0] / size[0], uv[1] / size[1]]).collect();
-    Some((ProgressBar { corners, uvs, uv: texture.state.uv, size }, texture.image))
+    Some((ProgressBar { corners, uvs, uv: state.uv, size }, image))
 }
 
 #[cfg(test)]

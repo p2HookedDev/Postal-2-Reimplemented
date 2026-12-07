@@ -74,6 +74,7 @@ pub struct ParticleAssets<'w> {
     meshes: ResMut<'w, Assets<Mesh>>,
     materials: ResMut<'w, Assets<ParticleMaterial>>,
     standard_materials: ResMut<'w, Assets<StandardMaterial>>,
+    animated: ResMut<'w, crate::world::view::AnimatedMaterials>,
     sprite_buffers: Option<ResMut<'w, Assets<ShaderBuffer>>>,
 }
 
@@ -178,7 +179,7 @@ impl ParticleDraws {
 
     fn add_mesh_emitter(&mut self, look: MeshEmitterLook, assets: &mut ParticleAssets) {
         let MeshEmitterLook { parent, order, sections, props } = look;
-        let pool = MeshPool::new(&sections, &props, &mut assets.standard_materials, &mut self.pool_materials);
+        let pool = MeshPool::new(&sections, &props, (&mut assets.standard_materials, &mut assets.animated), &mut self.pool_materials);
         self.emitter(parent, order).pool = Some(pool);
     }
 
@@ -294,7 +295,7 @@ fn fill_emitter_meshes(writes: &mut MeshWrites, actor: &mut ActorDraw, slot: &Dr
 pub fn init_drawing_resources(app: &mut App) {
     app.init_resource::<DrawnParticles>().init_resource::<ParticleDraws>().init_resource::<FrameTimes>();
     app.init_resource::<FrameFacts>().init_resource::<FrameLights>().init_resource::<GlowLights>();
-    app.init_resource::<Assets<Mesh>>().init_resource::<Assets<ParticleMaterial>>().init_resource::<Assets<StandardMaterial>>();
+    app.init_resource::<Assets<Mesh>>().init_resource::<Assets<ParticleMaterial>>().init_resource::<Assets<StandardMaterial>>().init_resource::<crate::world::view::AnimatedMaterials>();
 }
 
 #[cfg(test)]

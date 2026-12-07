@@ -14,7 +14,37 @@ use p2_script::{NativeName, ScriptObject, decode_script, disassemble, native_nam
 
 const SKY_ZONE_INFO: &str = "SkyZoneInfo";
 
-const USAGE: &str = "usage: p2-dump <package> [--props | --code | --reach | --zones | --walk | --above | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders";
+const USAGE: &str = "usage: p2-dump <package> [--props | --code | --reach | --zones | --walk | --above | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners";
+
+const MATERIAL: &str = "Material";
+const COMBINER: &str = "Combiner";
+const MODIFIER_CLASSES: [&str; 13] = [
+    "FinalBlend", "ColorModifier", "OpacityModifier", "MaterialSwitch", "MatTypeModifier", "TexCoordSource", "TexMatrix",
+    "TexModifier", "TexPanner", "TexRotator", "TexOscillator", "TexScaler", "TexEnvMap",
+];
+const UV_MODIFIERS_FROM: usize = 6;
+const BITMAP_CLASSES: [&str; 5] = ["Texture", "Cubemap", "MovieTexture", "WetTexture", "ScriptedTexture"];
+const COLOR_CLASSES: [&str; 2] = ["ConstantColor", "VertexColor"];
+const COMBINER_INPUTS: [&str; 3] = ["M1", "M2", "mask"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MaskIs {
+    None,
+    Material1,
+    Material2,
+    Other,
+}
+
+impl MaskIs {
+    fn label(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Material1 => COMBINER_INPUTS[0],
+            Self::Material2 => COMBINER_INPUTS[1],
+            Self::Other => "other",
+        }
+    }
+}
 
 
 fn level_model(pkg: &Package, data: &[u8]) -> anyhow::Result<Model> {
@@ -430,8 +460,10 @@ fn main() -> anyhow::Result<()> {
     let mode = args.next();
     let mode = mode.as_ref().and_then(|m| m.to_str());
     let mut out = BufWriter::new(std::io::stdout().lock());
-    if mode == Some("--shaders") {
-        return shader_census(Path::new(&path), &mut out);
+    match mode {
+        Some("--shaders") => return shader_census(Path::new(&path), &mut out),
+        Some("--combiners") => return combiner_census(Path::new(&path), &mut out),
+        _ => {}
     }
     let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
     let pkg = Package::parse(&data).with_context(|| format!("parsing {}", path.display()))?;
@@ -530,33 +562,22 @@ fn shader_census(dir: &Path, out: &mut impl Write) -> anyhow::Result<()> {
     let mut forms: HashMap<String, usize> = HashMap::new();
     let mut multi_pass = Vec::new();
     let (mut skipped_packages, mut skipped_shaders) = (0usize, 0usize);
-    let mut dirs = vec![dir.to_path_buf()];
-    while let Some(dir) = dirs.pop() {
-        for path in std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?.flatten().map(|e| e.path()) {
-            if path.is_dir() {
-                dirs.push(path);
-                continue;
-            }
-            let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-            if !matches!(extension.as_deref(), Some("utx" | "usx" | MAP_EXTENSION)) {
-                continue;
-            }
-            let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-            let Ok(pkg) = Package::parse(&data) else {
-                skipped_packages += 1;
+    for path in package_files(dir)? {
+        let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        let Ok(pkg) = Package::parse(&data) else {
+            skipped_packages += 1;
+            continue;
+        };
+        for exp in pkg.exports.iter().filter(|e| e.serial_size > 0 && object_name(&pkg, e.class_index) == "Shader") {
+            let Some((form, several_passes)) = shader_form(&pkg, &data, exp) else {
+                skipped_shaders += 1;
                 continue;
             };
-            for exp in pkg.exports.iter().filter(|e| e.serial_size > 0 && object_name(&pkg, e.class_index) == "Shader") {
-                let Some((form, several_passes)) = shader_form(&pkg, &data, exp) else {
-                    skipped_shaders += 1;
-                    continue;
-                };
-                if several_passes {
-                    let file = path.file_name().map(|f| f.to_string_lossy()).unwrap_or_default();
-                    multi_pass.push(format!("{file} {}: {form}", pkg.name(exp.object_name)));
-                }
-                *forms.entry(form).or_default() += 1;
+            if several_passes {
+                let file = path.file_name().map(|f| f.to_string_lossy()).unwrap_or_default();
+                multi_pass.push(format!("{file} {}: {form}", pkg.name(exp.object_name)));
             }
+            *forms.entry(form).or_default() += 1;
         }
     }
     let mut forms: Vec<_> = forms.into_iter().collect();
@@ -627,7 +648,7 @@ fn material_chain(pkg: &Package, data: &[u8], mut index: i32) -> String {
         let Some(exp) = pkg.exports.get(slot - 1) else { break };
         classes.push(object_name(pkg, exp.class_index).to_owned());
         let material = pkg.read_object(data, exp).ok().and_then(|object| {
-            object.properties.iter().find(|p| pkg.name(p.name) == "Material").and_then(|p| match p.value {
+            object.properties.iter().find(|p| pkg.name(p.name) == MATERIAL).and_then(|p| match p.value {
                 TagValue::Object(next) => Some(next),
                 _ => None,
             })
@@ -638,6 +659,255 @@ fn material_chain(pkg: &Package, data: &[u8], mut index: i32) -> String {
         }
     }
     if classes.is_empty() { "-".to_owned() } else { classes.join(">") }
+}
+
+fn package_files(dir: &Path) -> anyhow::Result<Vec<std::path::PathBuf>> {
+    let mut files = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for path in std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?.flatten().map(|e| e.path()) {
+            let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+            if path.is_dir() {
+                dirs.push(path);
+            } else if matches!(extension.as_deref(), Some("utx" | "usx" | "u" | MAP_EXTENSION)) {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn file_stem(path: &Path) -> String {
+    path.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+fn import_root(pkg: &Package, mut index: usize) -> Option<&str> {
+    for _ in 0..16 {
+        let import = pkg.imports.get(index)?;
+        match usize::try_from(!import.package_index) {
+            Ok(outer) if import.package_index < 0 => index = outer,
+            _ => return Some(pkg.name(import.object_name)),
+        }
+    }
+    None
+}
+
+struct Packages {
+    paths: HashMap<String, Vec<std::path::PathBuf>>,
+    loaded: HashMap<std::path::PathBuf, Option<(Vec<u8>, Package)>>,
+}
+
+impl Packages {
+    fn new(files: &[std::path::PathBuf]) -> Self {
+        let mut paths: HashMap<String, Vec<std::path::PathBuf>> = HashMap::new();
+        for path in files {
+            paths.entry(file_stem(path)).or_default().push(path.clone());
+        }
+        Self { paths, loaded: HashMap::new() }
+    }
+
+    fn load(&mut self, path: &Path) -> Option<&(Vec<u8>, Package)> {
+        self.loaded
+            .entry(path.to_path_buf())
+            .or_insert_with(|| std::fs::read(path).ok().and_then(|data| Package::parse(&data).ok().map(|pkg| (data, pkg))))
+            .as_ref()
+    }
+
+    fn find_export(&mut self, stem: &str, name: &str) -> Option<(std::path::PathBuf, i32)> {
+        for path in self.paths.get(stem).cloned().unwrap_or_default() {
+            let Some((_, pkg)) = self.load(&path) else { continue };
+            let found = pkg.exports.iter().position(|e| e.serial_size > 0 && pkg.name(e.object_name).eq_ignore_ascii_case(name));
+            if let Some(index) = found {
+                return Some((path, i32::try_from(index + 1).ok()?));
+            }
+        }
+        None
+    }
+
+    fn chain(&mut self, mut path: std::path::PathBuf, mut index: i32) -> String {
+        let mut classes = Vec::new();
+        for _ in 0..16 {
+            if index == 0 {
+                break;
+            }
+            let Some((data, pkg)) = self.load(&path) else { break };
+            let Ok(slot) = usize::try_from(index) else {
+                let import = usize::try_from(!index).ok().and_then(|i| pkg.imports.get(i).map(|import| (i, import)));
+                let Some((slot, import)) = import else { break };
+                let (class, name) = (pkg.name(import.class_name).to_owned(), pkg.name(import.object_name).to_owned());
+                let root = import_root(pkg, slot).map(str::to_ascii_lowercase).unwrap_or_default();
+                match self.find_export(&root, &name) {
+                    Some((found, export)) => (path, index) = (found, export),
+                    None => {
+                        classes.push(format!("missing:{class}"));
+                        break;
+                    }
+                }
+                continue;
+            };
+            let Some(exp) = pkg.exports.get(slot - 1) else { break };
+            let object = pkg.read_object(data, exp).ok();
+            let flag = |name: &str| {
+                object.as_ref().is_some_and(|o| o.properties.iter().any(|p| pkg.name(p.name) == name && matches!(p.value, TagValue::Bool(true))))
+            };
+            let blend = if flag("bAlphaTexture") { "(alpha)" } else if flag("bMasked") { "(masked)" } else { "" };
+            classes.push(format!("{}{blend}", object_name(pkg, exp.class_index)));
+            let next = object.as_ref().and_then(|object| {
+                object.properties.iter().find(|p| pkg.name(p.name) == MATERIAL).and_then(|p| match p.value {
+                    TagValue::Object(next) => Some(next),
+                    _ => None,
+                })
+            });
+            match next {
+                Some(next) => index = next,
+                None => break,
+            }
+        }
+        if classes.is_empty() { "-".to_owned() } else { classes.join(">") }
+    }
+}
+
+fn combiner_retail(chains: [&str; 3], mask_is: MaskIs, color: u8, alpha: u8) -> String {
+    let classes = |chain: &str| chain.split('>').map(|c| c.split('(').next().unwrap_or_default().to_owned()).collect::<Vec<_>>();
+    let end = |chain: &str| classes(chain).last().cloned().unwrap_or_default();
+    let through_modifiers = |chain: &str| {
+        let classes = classes(chain);
+        classes.split_last().is_some_and(|(_, rest)| rest.iter().all(|c| MODIFIER_CLASSES.contains(&c.as_str())))
+    };
+    let bitmap = |chain: &str| through_modifiers(chain) && BITMAP_CLASSES.contains(&end(chain).as_str());
+    let [m1, m2, mask] = chains;
+    let mut notes = Vec::new();
+    if m1 == "-" {
+        return "ERROR no Material1".to_owned();
+    }
+    if !bitmap(m1) && !bitmap(m2) {
+        return "ERROR neither input a bitmap".to_owned();
+    }
+    let other = if bitmap(m2) { m1 } else { m2 };
+    let color_class = |chain: &str| through_modifiers(chain) && COLOR_CLASSES.contains(&end(chain).as_str());
+    if !bitmap(other) && !color_class(other) && !(through_modifiers(other) && end(other) == COMBINER) {
+        notes.push(format!("other input {} not drawable", end(other)));
+    }
+    if mask_is == MaskIs::Other {
+        if alpha != 0 {
+            return "ERROR mask must be M1, M2 or none for this alpha op".to_owned();
+        }
+        if !bitmap(mask) && !color_class(mask) {
+            return format!("ERROR mask {} not allowed", end(mask));
+        }
+    }
+    if color == 7 {
+        notes.push("op 7 leaves the stage disabled".to_owned());
+    }
+    if alpha == 0 && mask_is == MaskIs::None {
+        notes.push("alpha op unset (no mask)".to_owned());
+    }
+    if notes.is_empty() { "ok".to_owned() } else { notes.join("; ") }
+}
+
+fn combiner_census(dir: &Path, out: &mut impl Write) -> anyhow::Result<()> {
+    struct Found {
+        file: String,
+        line: String,
+        users: Vec<String>,
+        used_by: Vec<String>,
+    }
+    let files = package_files(dir)?;
+    let mut packages = Packages::new(&files);
+    let mut found: Vec<Found> = Vec::new();
+    let mut wanted: HashMap<(String, String), usize> = HashMap::new();
+    for path in &files {
+        let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        let Ok(pkg) = Package::parse(&data) else { continue };
+        let is_combiner = |e: &Export| e.serial_size > 0 && object_name(&pkg, e.class_index) == COMBINER;
+        if !pkg.exports.iter().any(is_combiner) {
+            continue;
+        }
+        let mut references: Vec<(usize, String, i32)> = Vec::new();
+        for (index, exp) in pkg.exports.iter().enumerate().filter(|(_, e)| e.serial_size > 0) {
+            let Ok(object) = pkg.read_object(&data, exp) else { continue };
+            for p in &object.properties {
+                if let TagValue::Object(target) = p.value
+                    && target > 0
+                {
+                    references.push((index, pkg.name(p.name).to_owned(), target));
+                }
+            }
+        }
+        let stem = file_stem(path);
+        for (index, exp) in pkg.exports.iter().enumerate().filter(|(_, e)| is_combiner(e)) {
+            let Ok(object) = pkg.read_object(&data, exp) else { continue };
+            let property = |name: &str| object.properties.iter().find(|p| pkg.name(p.name) == name).map(|p| &p.value);
+            let reference = |name| match property(name) {
+                Some(TagValue::Object(index)) => *index,
+                _ => 0,
+            };
+            let byte = |name| match property(name) {
+                Some(TagValue::Byte(b)) => *b,
+                _ => 0,
+            };
+            let flag = |name| matches!(property(name), Some(TagValue::Bool(true)));
+            let (m1, m2, mask) = (reference("Material1"), reference("Material2"), reference("Mask"));
+            let (color, alpha) = (byte("CombineOperation"), byte("AlphaOperation"));
+            let mask_is = match mask {
+                0 => MaskIs::None,
+                _ if mask == m1 => MaskIs::Material1,
+                _ if mask == m2 => MaskIs::Material2,
+                _ => MaskIs::Other,
+            };
+            let chains = [m1, m2, mask].map(|reference| packages.chain(path.clone(), reference));
+            let uv = |chain: &str| chain.split('>').any(|c| MODIFIER_CLASSES[UV_MODIFIERS_FROM..].contains(&c));
+            let animated: Vec<&str> = COMBINER_INPUTS.into_iter().zip(&chains).filter(|(_, c)| uv(c)).map(|(n, _)| n).collect();
+            let retail = combiner_retail([&chains[0], &chains[1], &chains[2]], mask_is, color, alpha);
+            let name = pkg.name(exp.object_name).to_owned();
+            let line = format!(
+                "{stem}.{name}\top={color} alpha={alpha} invert={} mod={}\tM1={} {}\tM2={} {}\tmask={} {} {}\tuv=[{}]\tretail: {retail}",
+                u8::from(flag("InvertMask")),
+                if flag("Modulate4X") { 4 } else if flag("Modulate2X") { 2 } else { 1 },
+                chains[0], object_name(&pkg, m1), chains[1], object_name(&pkg, m2), mask_is.label(), chains[2], object_name(&pkg, mask),
+                animated.join(","),
+            );
+            let id = found.len();
+            let mut users = Vec::new();
+            let mut frontier = vec![i32::try_from(index + 1)?];
+            for _ in 0..4 {
+                let mut next = Vec::new();
+                for &(user, ref prop, target) in &references {
+                    if frontier.contains(&target) {
+                        let exp = &pkg.exports[user];
+                        users.push(format!("{}.{prop}:{}", object_name(&pkg, exp.class_index), pkg.name(exp.object_name)));
+                        wanted.insert((stem.clone(), pkg.name(exp.object_name).to_ascii_lowercase()), id);
+                        next.push(i32::try_from(user + 1)?);
+                    }
+                }
+                frontier = next;
+            }
+            wanted.insert((stem.clone(), name.to_ascii_lowercase()), id);
+            found.push(Found { file: stem.clone(), line, users, used_by: Vec::new() });
+        }
+    }
+    for path in &files {
+        let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        let Ok(pkg) = Package::parse(&data) else { continue };
+        let stem = file_stem(path);
+        for (index, import) in pkg.imports.iter().enumerate() {
+            let Some(root) = import_root(&pkg, index) else { continue };
+            let key = (root.to_ascii_lowercase(), pkg.name(import.object_name).to_ascii_lowercase());
+            if let Some(&id) = wanted.get(&key)
+                && found[id].file != stem
+                && !found[id].used_by.contains(&stem)
+            {
+                found[id].used_by.push(stem.clone());
+            }
+        }
+    }
+    writeln!(out, "combiners: {}", found.len())?;
+    for f in &found {
+        writeln!(out, "{}\n\tusers: {}\n\tused by: {}", f.line, f.users.join(" "), f.used_by.join(" "))?;
+    }
+    out.flush()?;
+    Ok(())
 }
 
 fn object_name(pkg: &Package, index: i32) -> &str {

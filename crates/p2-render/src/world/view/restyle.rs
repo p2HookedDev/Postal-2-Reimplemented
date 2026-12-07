@@ -5,8 +5,6 @@ use bevy::asset::AssetId;
 pub(crate) struct SwitchedLook {
     pub was: SectionView,
     pub now: SectionView,
-    pub size: [f32; 2],
-    pub specular_size: [f32; 2],
 }
 
 pub(super) fn surface_alpha_mode(drawn: AlphaMode, was: AlphaMode, now: AlphaMode) -> AlphaMode {
@@ -48,15 +46,9 @@ pub(crate) fn restyle_switched(world: &mut bevy::ecs::world::World, looks: &Hash
     ));
     let Some(mut animated) = world.get_resource_mut::<AnimatedMaterials>() else { return };
     for (material, image) in restyled {
-        let Some(SwitchedLook { now, size, specular_size, .. }) = looks.get(&image) else { continue };
-        animated.textures.retain(|moving| moving.material != material);
-        animated.speculars.retain(|moving| moving.material != material);
-        if !now.uv.is_empty() {
-            animated.textures.push(MovingUv { material: material.clone(), modifiers: now.uv.clone(), size: *size });
-        }
-        if now.layers.flat_specular.is_some() && !now.layers.specular_uv.is_empty() {
-            animated.speculars.push(MovingUv { material, modifiers: now.layers.specular_uv.clone(), size: *specular_size });
-        }
+        let Some(SwitchedLook { now, .. }) = looks.get(&image) else { continue };
+        animated.forget(&material);
+        animated.watch(&material, now, Some(image));
     }
 }
 

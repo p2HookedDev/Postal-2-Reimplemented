@@ -42,8 +42,8 @@ fn splat_textures_survey() {
             continue;
         };
         let texture = game.material_texture_rgba(package, export_reference(export)).expect("texture");
-        let data = texture.image.data.clone().unwrap_or_default();
-        let size = texture.image.texture_descriptor.size;
+        let data = texture.picture.image().data.clone().unwrap_or_default();
+        let size = texture.picture.image().texture_descriptor.size;
         let texels = (size.width * size.height) as usize;
         let mean = |data: &[u8], filter: &dyn Fn(&[u8]) -> bool| {
             let picked: Vec<&[u8]> = data[..texels * 4].chunks(4).filter(|t| filter(t)).collect();
@@ -53,7 +53,7 @@ fn splat_textures_survey() {
         };
         eprintln!(
             "{path}: {:?} {}x{}, state {:?}; texels alpha < 128 {:?}, alpha >= 128 {:?}; all {:?}; projector blending {blending}",
-            texture.image.texture_descriptor.format,
+            texture.picture.image().texture_descriptor.format,
             size.width,
             size.height,
             texture.state.blending,
@@ -353,8 +353,8 @@ fn window_alpha_from_opacity_mask() {
     };
     let (width, height, diffuse) = decoded(game, "STV-3.window-house");
     let (_, _, mask) = decoded(game, "P2R_Tex_D.window_house_innermask");
-    assert_eq!(drawn.image.texture_descriptor.size.width, width);
-    let data = drawn.image.data.as_ref().unwrap();
+    assert_eq!(drawn.picture.image().texture_descriptor.size.width, width);
+    let data = drawn.picture.image().data.as_ref().unwrap();
     let texels = (width * height) as usize;
     let drawn: Vec<&[u8]> = data[..texels * 4].chunks(4).collect();
     let differs = diffuse.iter().zip(&mask).filter(|(d, m)| d[3] != m[3]).count();

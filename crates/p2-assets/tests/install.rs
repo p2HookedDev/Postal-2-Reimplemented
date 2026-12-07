@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use p2_assets::{
-    BaseTexture, Model, RenderState, TextureFormat, base_texture, fan_triangles, read_convex_volume, read_level, read_model, read_palette, read_polys,
+    BaseTexture, MaterialWalk, Model, RenderState, TextureFormat, base_texture, fan_triangles, read_convex_volume, read_level, read_model, read_palette, read_polys,
     read_karma_assets, read_kmesh_props, read_mesh_actor, read_mesh_animation, read_primitive_sphere, read_skeletal_mesh, read_static_mesh, read_static_mesh_instance, read_static_mesh_materials, read_sound,
     read_terrain, read_texture, texture_heights, DecoMaps, TexelMap, Texture, texture_alpha, texture_bgra,
 };
@@ -593,7 +593,7 @@ impl Walks {
             BaseTexture::Texture(_) => self.texture += 1,
             BaseTexture::Color => self.color += 1,
             BaseTexture::Import(import) => *self.import.entry(class(import)).or_default() += 1,
-            BaseTexture::None | BaseTexture::Cubemap(_) => *self.none.entry(class(start)).or_default() += 1,
+            BaseTexture::None | BaseTexture::Cubemap(_) | BaseTexture::Stop(..) => *self.none.entry(class(start)).or_default() += 1,
         }
     }
 }
@@ -629,7 +629,7 @@ fn every_static_mesh_materials() {
                     continue;
                 }
                 let source = Source { package: &pkg, data: &data };
-                match base_texture(&mut Objects::new(&loader), source, material, &mut RenderState::default()) {
+                match base_texture(&mut Objects::new(&loader), source, material, &mut RenderState::default(), MaterialWalk::Through) {
                     Ok(result) => walks.add(&pkg, material, result),
                     Err(e) => failures.push(format!("{}: {name}: {e}", path.display())),
                 }
@@ -658,7 +658,7 @@ fn every_material_base_texture() {
             }
             let material = i as i32 + 1;
             let mut state = RenderState::default();
-            match base_texture(&mut objects, Source { package: &pkg, data: &data }, material, &mut state) {
+            match base_texture(&mut objects, Source { package: &pkg, data: &data }, material, &mut state, MaterialWalk::Through) {
                 Ok(result) => walks.add(&pkg, material, result),
                 Err(e) => failures.push(format!("{}: {}: {e}", path.display(), pkg.name(export.object_name))),
             }

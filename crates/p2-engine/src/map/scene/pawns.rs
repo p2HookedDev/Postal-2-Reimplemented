@@ -14,7 +14,7 @@ pub(crate) struct PawnParts {
 pub(super) fn pawn_models(
     game: &mut Game,
     t: &mut PendingAssets,
-    texture: &mut impl FnMut(&mut Game, &mut PendingAssets, PackageId, i32) -> Option<MaterialImages>,
+    cache: &MaterialCache,
     animations: &mut HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>,
     vm_animations: &VmAnimations,
     pawns: HashMap<(String, Vec<Option<String>>), Vec<SkeletalActor>>,
@@ -23,7 +23,7 @@ pub(super) fn pawn_models(
     let mut parts = PawnParts::default();
     let mut attached_instances: HashMap<(String, Vec<Option<String>>), Vec<(FollowBone, Mat4, ActorLighting)>> = HashMap::new();
     for ((mesh_path, skins), actors) in pawns {
-        let Some((mesh, mesh_id, sections, handles)) = skeletal_sections(game, t, texture, &mesh_path, &skins)
+        let Some((mesh, mesh_id, sections, handles)) = skeletal_sections(game, t, cache, &mesh_path, &skins)
         else {
             continue;
         };
@@ -92,7 +92,7 @@ pub(super) fn pawn_models(
         parts.drawn_pawns += actors.len();
     }
     for ((mesh_path, skins), followers) in attached_instances {
-        let Some((mesh, mesh_id, sections, handles)) = skeletal_sections(game, t, texture, &mesh_path, &skins) else { continue };
+        let Some((mesh, mesh_id, sections, handles)) = skeletal_sections(game, t, cache, &mesh_path, &skins) else { continue };
         let mesh = Arc::new(mesh);
         let animated = vm_animations
             .animate(animations, game, mesh_id, handles.clone(), &mesh, &[IDLE_ANIMATION])

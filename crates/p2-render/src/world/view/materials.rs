@@ -35,12 +35,7 @@ pub(crate) fn image_size(images: &Assets<Image>, image: impl Into<bevy::asset::A
 
 #[derive(PartialEq, Eq, Hash)]
 struct ActorMaterialKey {
-    pub(super) texture: Option<bevy::asset::AssetId<Image>>,
-    pub(super) layers: String,
-    pub(super) alpha: (std::mem::Discriminant<AlphaMode>, u32),
-    pub(super) no_scene_lights: bool,
-    pub(super) two_sided: bool,
-    pub(super) tint: [u32; 4],
+    material: String,
     vertex_lit: bool,
 }
 
@@ -63,16 +58,28 @@ pub struct ActorMaterials<'w> {
     pub materials: ResMut<'w, Assets<StandardMaterial>>,
     pub(crate) mesh_lit: ResMut<'w, Assets<MeshLitMaterial>>,
     cache: ResMut<'w, ActorMaterialCache>,
+    pub(crate) animated: ResMut<'w, AnimatedMaterials>,
 }
 
 impl ActorMaterials<'_> {
     pub fn material(&mut self, look: ActorLook, section: &SectionView) -> SectionMaterial {
         match look {
             ActorLook::Spawned => self.cached(look, section, || actor_standard(section, SceneLights::Ignored)),
-            ActorLook::Canvas => SectionMaterial::Standard(self.materials.add(actor_standard(section, SceneLights::Ignored))),
+            ActorLook::Canvas => {
+                let material = SectionMaterial::Standard(self.materials.add(actor_standard(section, SceneLights::Ignored)));
+                self.watched(section, material)
+            }
             ActorLook::Follower => self.cached(look, section, || StandardMaterial { perceptual_roughness: 0.8, ..actor_standard(section, if section.no_scene_lights { SceneLights::Ignored } else { SceneLights::Used }) }),
-            ActorLook::Fluid => section_material(section, actor_standard(section, SceneLights::Ignored), &mut self.materials, &mut self.mesh_lit),
+            ActorLook::Fluid => {
+                let material = section_material(section, actor_standard(section, SceneLights::Ignored), &mut self.materials, &mut self.mesh_lit);
+                self.watched(section, material)
+            }
         }
+    }
+
+    fn watched(&mut self, section: &SectionView, material: SectionMaterial) -> SectionMaterial {
+        self.animated.watch(&material, section, section.texture.as_ref().map(Handle::id));
+        material
     }
 
     pub fn forget_spawned(&mut self) {
@@ -84,26 +91,17 @@ impl ActorMaterials<'_> {
     }
 
     fn cached(&mut self, look: ActorLook, section: &SectionView, standard: impl FnOnce() -> StandardMaterial) -> SectionMaterial {
-        let key = ActorMaterialKey {
-            texture: section.texture.as_ref().map(Handle::id),
-            layers: section.layers.key(),
-            alpha: alpha_key(section.alpha_mode),
-            no_scene_lights: section.no_scene_lights,
-            two_sided: section.two_sided,
-            tint: section.tint.map(f32::to_bits),
-            vertex_lit: vertex_lit(section),
-        };
-        let Self { materials, mesh_lit, cache } = self;
+        let key = ActorMaterialKey { material: section.material_key(), vertex_lit: vertex_lit(section) };
+        let Self { materials, mesh_lit, cache, animated } = self;
         let shared = if matches!(look, ActorLook::Follower) { &mut cache.followers } else { &mut cache.spawned };
-        shared.entry(key).or_insert_with(|| section_material(section, standard(), materials, mesh_lit)).clone()
-    }
-
-    pub(crate) fn set_uv(&mut self, material: &SectionMaterial, transform: Affine2) {
-        match material {
-            SectionMaterial::MeshLit(handle) => set_uv_transform(&mut self.mesh_lit, handle, transform, |m| &m.base, |m| &mut m.base),
-            SectionMaterial::Standard(handle) => set_uv_transform(&mut self.materials, handle, transform, |m| m, |m| m),
-            _ => {}
-        }
+        shared
+            .entry(key)
+            .or_insert_with(|| {
+                let material = section_material(section, standard(), materials, mesh_lit);
+                animated.watch(&material, section, section.texture.as_ref().map(Handle::id));
+                material
+            })
+            .clone()
     }
 }
 
@@ -119,6 +117,11 @@ pub enum SectionMaterial {
 }
 
 impl SectionMaterial {
+    /// Only the materials whose base half went through `Layers::lit` run a Combiner's stages; the others draw the bake.
+    pub(crate) fn runs_stages(&self) -> bool {
+        matches!(self, Self::Terrain(_) | Self::Lightmapped(_) | Self::MeshLit(_) | Self::Blended(_))
+    }
+
     pub(crate) fn id(&self) -> UntypedAssetId {
         match self {
             Self::Standard(material) => material.id().untyped(),
@@ -170,8 +173,6 @@ pub(super) struct SectionMaterials<'w> {
     pub(super) terrain_layers: ResMut<'w, Assets<TerrainLayerMaterial>>,
     terrain_passes: ResMut<'w, Assets<TerrainMaterial>>,
     pub(super) lightmapped: ResMut<'w, Assets<LightmappedMaterial>>,
-    images: Res<'w, Assets<Image>>,
-    pub(super) animated: ResMut<'w, AnimatedMaterials>,
 }
 
 pub(super) fn scene_section_material(
@@ -213,22 +214,14 @@ pub(super) fn scene_section_material(
         SectionMaterial::Lightmapped(stores.lightmapped.add(LightmappedMaterial { base: section.layers.lit(standard), extension: BakedLight { sky: in_sky, ..BakedLight::new(&section.layers) } }))
     } else if vertex_lit {
         SectionMaterial::MeshLit(stores.actors.mesh_lit.add(MeshLitMaterial { base: section.layers.lit(standard), extension: DynamicLit { sky: in_sky, ..DynamicLit::new(&section.layers) } }))
-    } else if section.alpha_mode == AlphaMode::Blend && section.uv.is_empty() {
+    } else if section.alpha_mode == AlphaMode::Blend {
         SectionMaterial::Blended(stores.blended.add(BlendedMaterial { base: section.layers.lit(standard), extension: OpaqueDecals { sky: in_sky, ..OpaqueDecals::new(&section.layers) } }))
     } else if in_sky {
         SectionMaterial::SkyStandard(stores.sky_standard.add(SkyStandardMaterial { base: standard, extension: SkyStandard {} }))
     } else {
         SectionMaterial::Standard(stores.actors.materials.add(standard))
     };
-    let size = |image: &Handle<Image>| image_size(&stores.images, image);
-    if !section.uv.is_empty() {
-        let moving = MovingUv { material: material.clone(), modifiers: section.uv.clone(), size: size(texture) };
-        stores.animated.textures.push(moving);
-    }
-    if let Some(specular) = section.layers.flat_specular.as_ref().filter(|_| !section.layers.specular_uv.is_empty()) {
-        let moving = MovingUv { material: material.clone(), modifiers: section.layers.specular_uv.clone(), size: size(specular) };
-        stores.animated.speculars.push(moving);
-    }
+    stores.actors.animated.watch(&material, section, Some(texture.id()));
     cache.insert(key, material.clone());
     material
 }

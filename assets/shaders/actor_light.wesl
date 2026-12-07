@@ -16,7 +16,7 @@ import package::p2_render::modern_base::to_eye;
 import package::p2_render::sun_shadow::{ROOFED_SKY, SKY_FACING_FADE, SUN_FACING_FADE, ShadowLookup, sun_found, sun_index, world_lookup};
 import package::p2_render::lamp_shadow::{add_lamp, lamp_shown, no_lamps};
 import package::p2_render::surface::{add_dynamic, material_sun_visibility, modern_light, shade_surface};
-import package::p2_render::layer_bindings::{apply_layers, lit_color, post_lighting};
+import package::p2_render::layer_bindings::{apply_layers, combined_base, lit_color, post_lighting};
 import package::p2_render::layer_types::{ActorShading, HardwareLight, Lighting, ShaderLayers};
 import package::p2_render::tone_curve::pbr_neutral;
 @if(BINDLESS)
@@ -121,16 +121,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(VISIBILITY_RANGE_DITHER)
     visibility_range_dither(in.position, in.visibility_range_dither);
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+@if(BINDLESS)
+    let shading = &shading_array[indices(in).data];
+@else
+    let shading = &shading_data;
+    pbr_input.material.base_color = combined_base(in, pbr_input, (*shading).layers);
     let base_alpha = pbr_input.material.base_color.a;
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,
         pbr_input.material.base_color
     );
-@if(BINDLESS)
-    let shading = &shading_array[indices(in).data];
-@else
-    let shading = &shading_data;
     let lighting = &(*shading).lighting;
     let normal = normalize(in.world_normal);
     let count = (*lighting).count;

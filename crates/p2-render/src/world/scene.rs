@@ -17,7 +17,7 @@ use p2_assets::{Blending, RenderState, UvModifier};
 
 use crate::lighting::actor_light::{ActorLit, LightEnvironment};
 use crate::world::components::FollowBone;
-use crate::world::shader_layers::Layers;
+use crate::world::shader_layers::{Layers, Staged};
 use crate::world::terrain_material::TerrainPassLayer;
 use p2_render_cpu::AntiportalActor;
 use p2_vm::ObjectId;
@@ -89,12 +89,15 @@ pub enum SceneChange {
 #[derive(Message)]
 pub struct ZoneFogs(pub Vec<Option<ZoneFog>>);
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct MaterialImages {
     pub image: Handle<Image>,
     pub glow: Option<Handle<Image>>,
     pub detail: Option<Handle<Image>>,
     pub specular: Option<(Handle<Image>, p2_bevy_assets::library::SpecularParams)>,
+    pub stages: Option<Arc<crate::world::shader_layers::StageImages>>,
+    /// The base image's mean colour, for light bounced off the surface.
+    pub albedo: [f32; 3],
     pub state: RenderState,
 }
 
@@ -148,11 +151,24 @@ pub(crate) fn alpha_mode(state: &RenderState) -> AlphaMode {
     }
 }
 
+impl MaterialImages {
+    pub fn layers(&self) -> Layers {
+        let layers = Layers::for_state(self.detail.clone(), self.specular.clone(), &self.state);
+        let Some(images) = self.stages.clone() else { return layers };
+        let outer_uv = self.state.uv[..self.state.combiner_uv.min(self.state.uv.len())].to_vec();
+        layers.with_stages(Staged { images, outer_uv, tint: linear_tint(self.state.combiner_color) })
+    }
+}
+
+fn linear_tint(color: Option<[u8; 4]>) -> [f32; 4] {
+    color.map_or([1.0; 4], |color| color.map(|c| (f32::from(c) / 255.0).powf(2.2)))
+}
+
 impl SectionView {
     pub fn textured(mesh: Handle<Mesh>, found: Option<MaterialImages>) -> Self {
         let state = found.as_ref().map(|found| found.state.clone()).unwrap_or_default();
         let alpha_mode = alpha_mode(&state);
-        let mut layers = Layers::for_state(found.as_ref().and_then(|found| found.detail.clone()), found.as_ref().and_then(|found| found.specular.clone()), &state);
+        let mut layers = found.as_ref().map_or_else(|| Layers::for_state(None, None, &state), MaterialImages::layers);
         layers.params = with_class(layers.params, MaterialClass::from_index(f32::from(state.class)));
         Self {
             mesh,
@@ -166,7 +182,7 @@ impl SectionView {
             two_sided: state.two_sided,
             uv: state.uv,
             skin: None,
-            tint: state.color.map_or([1.0; 4], |color| color.map(|c| (f32::from(c) / 255.0).powf(2.2))),
+            tint: linear_tint(state.color),
             alpha_map: None,
             terrain: Vec::new(),
             chunks: None,

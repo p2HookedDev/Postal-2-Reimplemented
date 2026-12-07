@@ -3,19 +3,18 @@ use std::sync::Arc;
 
 use bevy::app::{App, Plugin};
 use bevy::camera::visibility::RenderLayers;
-use bevy::asset::{Asset, Assets, Handle, RenderAssetUsages};
+use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::ecs::prelude::{Commands, Component, Entity, Has, Local, Query, Res, ResMut, With};
 use bevy::ecs::system::SystemParam;
 use bevy::time::Time;
 use bevy::math::{Mat4, Vec3, Vec4};
-use bevy::image::Image;
 use bevy::mesh::{Mesh, Mesh3d, MeshTag, MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexFormat};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MeshMaterial3d, StandardMaterial};
 use bevy::reflect::Reflect;
-use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
+use bevy::render::render_resource::{RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
 use bevy::shader::{Shader, ShaderDefVal, ShaderRef};
 use p2_math::{Rotator, Vector};
-use p2_assets::{Model, SkeletalMesh, StaticMesh, StaticMeshInstance, uv_matrix};
+use p2_assets::{Model, SkeletalMesh, StaticMesh, StaticMeshInstance};
 use p2_render_cpu::{HardwareKind, HardwareLight, LightEffect, MeshLight, MeshPlacement, VertexLight, Walls, actor_ambient, ambient_glow, hardware_ambient, leaf_lights, leaves_ambient, relevant_lights, static_mesh_light};
 use p2_bevy_assets::{lighting_colors, set_vertex_colors, to_bevy, unreal_mesh_matrix};
 use p2_vm::ObjectId;
@@ -23,7 +22,7 @@ use p2_vm::ObjectId;
 use crate::lighting::map_lights::MapLights;
 use crate::world::frame_facts::FrameFacts;
 use crate::world::mesh_light::MeshLitMaterial;
-use crate::world::view::set_specular_uv;
+use crate::world::view::{AnimatedMaterials, MaterialId};
 use crate::world::components::{CanvasDrawn, OVERLAY_LAYERS, OverlayLook, SceneView};
 use p2_host::settings::{ModernLevel, Settings};
 use crate::world::view::{MainView, ShownScene};
@@ -203,28 +202,17 @@ impl LightEnvironment {
 
 pub type ActorLitMaterial = ExtendedMaterial<StandardMaterial, HardwareLighting>;
 
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
-#[data(100, ActorShading, binding_array(107))]
-#[bindless(index_table(range(100..107), binding(108)))]
-#[bind_group_data(SkyKey)]
-pub struct HardwareLighting {
-    pub lighting: SkinnedLighting,
-    pub layers: ShaderLayers,
-    pub overlay: u32,
-    pub reach: f32,
-    pub free: f32,
-    pub glow: f32,
-    #[texture(101)]
-    #[sampler(102)]
-    pub detail: Option<Handle<Image>>,
-    #[texture(103, dimension = "cube")]
-    #[sampler(104)]
-    pub specular: Option<Handle<Image>>,
-    #[texture(105)]
-    #[sampler(106)]
-    pub flat_specular: Option<Handle<Image>>,
-    pub sky: bool,
-}
+crate::world::shader_layers::layered_material!(
+    #[data(100, ActorShading, binding_array(107))]
+    HardwareLighting {
+        pub lighting: SkinnedLighting,
+        pub layers: ShaderLayers,
+        pub overlay: u32,
+        pub reach: f32,
+        pub free: f32,
+        pub glow: f32,
+    }
+);
 
 impl From<&HardwareLighting> for SkyKey {
     fn from(extension: &HardwareLighting) -> Self {
@@ -234,8 +222,7 @@ impl From<&HardwareLighting> for SkyKey {
 
 impl HardwareLighting {
     pub fn new(lighting: SkinnedLighting, layers: &Layers) -> Self {
-        let [detail, specular, flat_specular] = layers.images();
-        Self { lighting, layers: layers.params, overlay: 0, reach: 0.0, free: 0.0, glow: 0.0, detail, specular, flat_specular, sky: false }
+        Self { lighting, layers: layers.params, ..Self::default() }.with_images(layers)
     }
 }
 
@@ -581,6 +568,7 @@ pub(crate) struct ActorLightAssets<'w> {
     materials: Res<'w, Assets<StandardMaterial>>,
     mesh_lit: Res<'w, Assets<MeshLitMaterial>>,
     lit_materials: ResMut<'w, Assets<ActorLitMaterial>>,
+    animated: ResMut<'w, AnimatedMaterials>,
 }
 
 struct RelightWorld<'a> {
@@ -745,7 +733,7 @@ fn relight_vertices(lit: &ActorLit, frame: ActorPlace, target: &Handle<Mesh>, wo
     }
     if let (Some(colors), Some(mut mesh)) = (colors.get(&lit.actor), meshes.get_mut(target)) {
         p2_host::frame_times::mesh_written(p2_host::frame_times::MeshWrite::ActorLight);
-        set_vertex_colors(&mut mesh, &colors.color);
+        set_vertex_colors(&mut mesh, &lit.layers.vertex_colors(&colors.color, source));
         match &colors.zone_tint {
             Some(zone_tint) => mesh.insert_attribute(ATTRIBUTE_ZONE_TINT, zone_tint.clone()),
             None => {
@@ -799,6 +787,10 @@ fn relight_tint(lit: &ActorLit, fade: &mut ActorLightFade, still: bool, mark: Ov
         let base = lit.layers.lit(base.cloned().unwrap_or_default());
         let (overlay, reach, free, glow) = marks;
         let handle = assets.lit_materials.add(ActorLitMaterial { base, extension: HardwareLighting { overlay, reach, free, glow, ..HardwareLighting::new(target, &lit.layers) } });
+        let started = start.standard.map(|s| MaterialId::Standard(s.0.id())).or_else(|| start.vertex_lit.map(|m| MaterialId::MeshLit(m.0.id())));
+        if let Some(started) = started {
+            assets.animated.alias(started, MaterialId::ActorLit(handle.id()));
+        }
         fade.material = Some(handle.clone());
         return Some(handle);
     };
@@ -835,25 +827,6 @@ fn fade_step(drawn: Option<&SkinnedLighting>, shown: Option<&SkinnedLighting>, t
     let arrived = lighting == *target;
     let write = drawn.is_some_and(|drawn| if arrived { *drawn != lighting } else { !looks_the_same(drawn, &lighting) });
     LightFade { shown: lighting, arrived, write }
-}
-
-pub(crate) fn animate_actor_speculars(
-    time: Res<Time>,
-    images: Res<Assets<Image>>,
-    models: Query<(&ActorLit, &ActorLightFade)>,
-    mut lit_materials: ResMut<Assets<ActorLitMaterial>>,
-) {
-    let seconds = time.elapsed_secs();
-    for (lit, fade) in &models {
-        let (Some(handle), Some(specular)) = (fade.material.as_ref(), lit.layers.flat_specular.as_ref()) else { continue };
-        if lit.layers.specular_uv.is_empty() {
-            continue;
-        }
-        let size = crate::world::view::image_size(&images, specular);
-        let [[a, b, c], [d, e, f]] = uv_matrix(&lit.layers.specular_uv, seconds, size);
-        let uv = (Vec4::new(a, b, c, 0.0), Vec4::new(d, e, f, 0.0));
-        set_specular_uv(&mut lit_materials, handle, uv, |m| &m.extension.layers, |m| &mut m.extension.layers);
-    }
 }
 
 pub(crate) fn keep_for_relighting(mesh: &mut Mesh) {

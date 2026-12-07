@@ -26,7 +26,7 @@ use bevy::transform::components::{GlobalTransform, Transform, TransformTreeChang
 use p2_assets::{AnalogTrack, AnimSequence, Bone, Influence, MeshAnimation, NamedBone, SkelMeshSection, SkeletalMesh, Wedge};
 use p2_bevy_assets::{bone_matrices, skeletal_mesh_to_meshes, skin_bind, unreal_to_bevy};
 use p2_engine::animation::{Animated, AnimatedMesh, AnimationPlugin};
-use p2_render::world::view::{ActorLook, ActorMaterialCache, ActorMaterials, ActorModel, FollowActor, spawn_actor_sections};
+use p2_render::world::view::{ActorLook, ActorMaterialCache, ActorMaterials, ActorModel, AnimatedMaterials, FollowActor, spawn_actor_sections};
 use p2_render::world::mesh_light::MeshLitMaterial;
 use p2_render::world::scene::{SectionView, Skin, SkinJoint};
 use p2_host::frame_times::FrameTimes;
@@ -280,6 +280,7 @@ fn world(layout: Layout, shape: Shape, gpu: bool) -> App {
     world.init_resource::<Assets<StandardMaterial>>();
     world.init_resource::<Assets<MeshLitMaterial>>();
     world.init_resource::<ActorMaterialCache>();
+    world.init_resource::<AnimatedMaterials>();
     let mut actor_state = SystemState::<(Commands, ActorMaterials)>::new(world);
     let mut items = Vec::new();
     for index in 0..spawned {

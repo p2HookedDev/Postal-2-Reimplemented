@@ -9,7 +9,7 @@ use p2_bevy_assets::library::Game;
 use p2_math::Vector;
 use p2_package::PackageId;
 use rustc_hash::FxHashMap;
-use super::{PendingAssets, SceneAssets, SectionChunks, sections_of_static_mesh};
+use super::{MaterialCache, PendingAssets, SceneAssets, SectionChunks, sections_of_static_mesh};
 use super::static_meshes::grid_cell;
 use crate::lighting::actor_light::keep_for_relighting;
 use crate::world::level_collision::GREY_ALBEDO;
@@ -43,7 +43,7 @@ struct DecorationLayer {
 fn terrain_layers(
     game: &mut Game,
     t: &mut PendingAssets,
-    texture: &mut impl FnMut(&mut Game, &mut PendingAssets, PackageId, i32) -> Option<MaterialImages>,
+    cache: &MaterialCache,
     id: PackageId,
     surface: &TerrainSurface,
 ) -> Vec<DrawnLayer> {
@@ -56,8 +56,9 @@ fn terrain_layers(
         let Some((width, height, alpha)) = map.and_then(|(texture, palette)| texture_alpha(&texture, palette.as_deref())) else {
             continue;
         };
-        let Some(MaterialImages { image, glow, detail, specular, state }) = texture(game, t, id, layer.texture) else { continue };
-        let shader_layers = crate::world::shader_layers::Layers::for_state(detail, specular, &state);
+        let Some(found) = cache.images(game, t, id, layer.texture) else { continue };
+        let shader_layers = found.layers();
+        let MaterialImages { image, glow, .. } = found;
         let (w, h) = (width as usize, height as usize);
         let per_vertex = surface
             .alpha_uvs
@@ -85,7 +86,7 @@ fn sector_sections(
     let TerrainSurface { terrain, normals, alpha_uvs, lighting } = *surface;
     let shader_layers = drawn.iter().any(|layer| {
         let shader = &layer.shader_layers;
-        layer.glow.is_some() || shader.detail.is_some() || shader.specular.is_some() || shader.flat_specular.is_some()
+        layer.glow.is_some() || shader.detail.is_some() || shader.specular.is_some() || shader.flat_specular.is_some() || shader.stages.is_some()
     });
     let mut handles = Vec::new();
     let mut section = |t: &mut PendingAssets, mut mesh: Mesh, alpha_mode: AlphaMode, texture: &Handle<Image>| {
@@ -152,7 +153,7 @@ fn sector_sections(
 fn decoration_models(
     game: &mut Game,
     t: &mut PendingAssets,
-    texture: &mut impl FnMut(&mut Game, &mut PendingAssets, PackageId, i32) -> Option<MaterialImages>,
+    cache: &MaterialCache,
     id: PackageId,
     layer: DecorationLayer,
 ) -> Option<Vec<ModelView>> {
@@ -163,7 +164,7 @@ fn decoration_models(
         let export = &pkg.exports[mesh_export];
         (read_static_mesh(pkg, file, export).ok()?, read_static_mesh_materials(pkg, file, export).unwrap_or_default())
     };
-    let sections = sections_of_static_mesh(&mesh, t, SectionChunks::Chunked, |t, i| texture(game, t, mesh_id, *materials.get(i)?));
+    let sections = sections_of_static_mesh(&mesh, t, SectionChunks::Chunked, |t, i| cache.images(game, t, mesh_id, *materials.get(i)?));
     let radius = mesh.positions.iter().map(|&p| Vector::from(p).size_squared()).fold(0.0_f32, f32::max).sqrt();
     let mut by_color: FxHashMap<([u8; 3], [i32; 2]), (Vec<Transform>, [f32; 3], [f32; 3])> = FxHashMap::default();
     for d in &placements {
@@ -208,7 +209,7 @@ pub struct TerrainParts {
 pub fn terrain_models(
     game: &mut Game,
     t: &mut PendingAssets,
-    texture: &mut impl FnMut(&mut Game, &mut PendingAssets, PackageId, i32) -> Option<MaterialImages>,
+    cache: &MaterialCache,
     id: PackageId,
     zones: &TerrainZones,
     terrain_infos: Vec<p2_assets::Terrain>,
@@ -232,8 +233,8 @@ pub fn terrain_models(
             continue;
         }
         terrains += 1;
-        let base = terrain.layers.iter().find(|layer| layer.texture != 0).and_then(|layer| texture(game, t, id, layer.texture));
-        terrain_albedos.push(base.and_then(|base| t.albedo(base.image.id())).unwrap_or(GREY_ALBEDO));
+        let base = terrain.layers.iter().find(|layer| layer.texture != 0).and_then(|layer| cache.images(game, t, id, layer.texture));
+        terrain_albedos.push(base.map_or(GREY_ALBEDO, |base| base.albedo));
         let zone = p2_collision::point_zone(zones.model, terrain.location);
         let in_sky = zones.sky_zone == Some(zone);
         if !in_sky && !zones.terrain_zones.get(usize::from(zone)).copied().unwrap_or(true) {
@@ -266,7 +267,7 @@ pub fn terrain_models(
             alpha_uvs: &alpha_uvs,
             lighting: (!drawn.vertex_colors.is_empty()).then_some(drawn.vertex_colors.as_slice()),
         };
-        let layers = terrain_layers(game, t, texture, id, &surface);
+        let layers = terrain_layers(game, t, cache, id, &surface);
         let sector = terrain.sector_size.max(1);
         let quads = |side: usize| (side / sector * sector).saturating_sub(1) * detail;
         let (quads_x, quads_y, size) = (quads(terrain.width), quads(terrain.height), sector * detail);
@@ -300,7 +301,7 @@ pub fn terrain_models(
     let mut drawn_decorations = 0;
     for layer in decorations.into_iter().filter(|layer| !layer.placements.is_empty()) {
         let (count, in_sky) = (layer.placements.len(), layer.in_sky);
-        let Some(decorated) = decoration_models(game, t, texture, id, layer) else { continue };
+        let Some(decorated) = decoration_models(game, t, cache, id, layer) else { continue };
         drawn_decorations += count;
         let drawn_by = if in_sky { &mut sky_models } else { &mut models };
         drawn_by.extend(decorated);

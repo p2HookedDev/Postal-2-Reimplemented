@@ -12,12 +12,12 @@ use p2_collision::MeshCollision;
 use p2_math::{Rotator, Vector};
 use p2_package::{Package, PackageId};
 use p2_render_cpu::{AntiportalActor, MeshPlacement, instance_fits};
-use super::{PendingAssets, SceneAssets};
+use super::{MaterialCache, PendingAssets, SceneAssets};
 use super::mesh_sections::use_uv_stream;
 use crate::lighting::actor_light::{ActorLit, LightEnvironment, MeshLighting, keep_for_relighting};
 use crate::world::components::FollowActor;
 use crate::world::level_collision::{GREY_ALBEDO, MaskedCaster, masked_triangles};
-use crate::world::scene::{MaterialImages, ModelView, MovingModel, SectionView, ZoneCulled, merged_box, points_box};
+use crate::world::scene::{ModelView, MovingModel, SectionView, ZoneCulled, merged_box, points_box};
 
 const CELL: f32 = 2048.0;
 
@@ -86,7 +86,7 @@ pub struct StaticParts {
 fn static_mesh_models(
     game: &mut Game,
     t: &mut PendingAssets,
-    texture: &mut impl FnMut(&mut Game, &mut PendingAssets, PackageId, i32) -> Option<MaterialImages>,
+    cache: &MaterialCache,
     level: &StaticLevel,
     ((mesh_package, reference), skins): ((PackageId, i32), Vec<(PackageId, i32)>),
     placements: Vec<MeshPlacing<Option<i32>>>,
@@ -103,8 +103,8 @@ fn static_mesh_models(
     let mut base = static_mesh_to_meshes(&mesh);
     let textures: Vec<_> = (0..base.len())
         .map(|i| match skins.get(i).filter(|(_, skin)| *skin != 0) {
-            Some(&(skin_package, skin)) => texture(game, t, skin_package, skin),
-            None => materials.get(i).and_then(|&material| texture(game, t, mesh_id, material)),
+            Some(&(skin_package, skin)) => cache.images(game, t, skin_package, skin),
+            None => materials.get(i).and_then(|&material| cache.images(game, t, mesh_id, material)),
         })
         .collect();
     for (section, found) in base.iter_mut().zip(&textures) {
@@ -122,7 +122,7 @@ fn static_mesh_models(
             .map(|(_, (section, view))| {
                 let mut section = section.clone();
                 if let Some(lighting) = lighting.filter(|_| !view.fullbright) {
-                    section.insert_attribute(Mesh::ATTRIBUTE_COLOR, lighting_colors(lighting));
+                    section.insert_attribute(Mesh::ATTRIBUTE_COLOR, view.layers.vertex_colors(&lighting_colors(lighting), &mesh).into_owned());
                 }
                 if relit {
                     keep_for_relighting(&mut section);
@@ -161,9 +161,10 @@ fn static_mesh_models(
             }
             let mut solid = Vec::new();
             for (index, triangle) in placed.triangles().iter().enumerate() {
-                let Some(view) = placed.slot(index).and_then(|slot| views.get(slot as usize)).filter(|view| view.alpha_mode == AlphaMode::Opaque) else { continue };
+                let opaque = |slot: &usize| views.get(*slot).is_some_and(|view| view.alpha_mode == AlphaMode::Opaque);
+                let Some(slot) = placed.slot(index).map(|slot| slot as usize).filter(opaque) else { continue };
                 parts.lamp_casters.push(*triangle);
-                parts.lamp_caster_albedos.push(view.texture.as_ref().and_then(|image| t.albedo(image.id())).unwrap_or(GREY_ALBEDO));
+                parts.lamp_caster_albedos.push(textures.get(slot).and_then(Option::as_ref).map_or(GREY_ALBEDO, |found| found.albedo));
                 if collision.is_none() {
                     solid.push(*triangle);
                 }
@@ -207,7 +208,7 @@ fn static_mesh_models(
         let reach = culled.map_or(([0.0; 3], [0.0; 3]), |zone| (zone.min, zone.max));
         for (i, section) in base.iter().enumerate().filter(|&(i, _)| !blended[i]) {
             let view = &views[i];
-            let colors = colors.as_deref().filter(|_| !view.fullbright);
+            let colors = colors.as_deref().filter(|_| !view.fullbright).map(|colors| view.layers.vertex_colors(colors, &mesh));
             let key = BatchKey {
                 material: material_keys[i].clone(),
                 has_uvs: section.attribute(Mesh::ATTRIBUTE_UV_0).is_some(),
@@ -215,7 +216,7 @@ fn static_mesh_models(
                 zones: culled.map(|zone| zone.zones.clone()),
             };
             let (_, batch, held) = parts.batches.entry(key).or_insert_with(|| (view.clone(), MeshBatch::default(), reach));
-            batch.push(section, &transform, colors);
+            batch.push(section, &transform, colors.as_deref());
             *held = merged_box(*held, reach);
         }
         if blended.contains(&true) {
@@ -279,13 +280,13 @@ pub fn antiportal_actors(game: &mut Game, model: &Model, paths: &[(String, MeshP
 pub fn static_models(
     game: &mut Game,
     t: &mut PendingAssets,
-    texture: &mut impl FnMut(&mut Game, &mut PendingAssets, PackageId, i32) -> Option<MaterialImages>,
+    cache: &MaterialCache,
     level: &StaticLevel,
     placements: BTreeMap<((PackageId, i32), Vec<(PackageId, i32)>), Vec<MeshPlacing<Option<i32>>>>,
 ) -> (StaticParts, usize, usize) {
     let (mut parts, mut missing) = (StaticParts::default(), 0);
     for (mesh, placements) in placements {
-        if !static_mesh_models(game, t, texture, level, mesh, placements, &mut parts) {
+        if !static_mesh_models(game, t, cache, level, mesh, placements, &mut parts) {
             missing += 1;
         }
     }

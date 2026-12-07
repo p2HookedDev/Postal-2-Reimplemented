@@ -7,12 +7,14 @@ import bevy_pbr::{
     },
 };
 import package::p2_render::projector::{cluster_ranges, decal_list, mesh_target, project};
-import package::p2_render::layer_bindings::{apply_layers, post_lighting};
+import package::p2_render::layer_bindings::{apply_layers, combined_base, post_lighting};
 import package::p2_render::material_layers::material_layers;
 
 @fragment
 fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
+    let layers = material_layers(vertex_output);
+    pbr_input.material.base_color = combined_base(vertex_output, pbr_input, layers);
     let base_alpha = pbr_input.material.base_color.a;
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
@@ -29,7 +31,6 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         lit_input.material.emissive = vec4(0.0);
         color = apply_pbr_lighting(lit_input);
     }
-    let layers = material_layers(vertex_output);
     var out: FragmentOutput;
     let layered = apply_layers(vertex_output, color, base_alpha, pbr_input, layers);
     out.color = post_lighting(pbr_input, project(pbr_input, decals, pbr_input.material.base_color.rgb, layered, mesh_target(vertex_output.instance_index), false));

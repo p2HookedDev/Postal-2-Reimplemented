@@ -10,7 +10,7 @@ use crate::world::scene::ModelView;
 use crate::world::level_collision::{LevelAlbedos, StaticCollision};
 
 fn drawn_as(state: RenderState) -> SectionView {
-    SectionView::textured(Handle::default(), Some(MaterialImages { image: Handle::default(), glow: None, detail: None, specular: None, state }))
+    SectionView::textured(Handle::default(), Some(MaterialImages { state, ..MaterialImages::default() }))
 }
 
 #[test]
@@ -29,7 +29,7 @@ fn switched_material_takes_scrolling_blending_and_sides() {
         ..Default::default()
     };
     let switch = |world: &mut bevy::ecs::world::World, was: &RenderState, now: &RenderState| {
-        let look = SwitchedLook { was: drawn_as(was.clone()), now: drawn_as(now.clone()), size: [1.0; 2], specular_size: [1.0; 2] };
+        let look = SwitchedLook { was: drawn_as(was.clone()), now: drawn_as(now.clone()) };
         restyle_switched(world, &HashMap::from([(image.id(), look)]));
     };
 
@@ -38,16 +38,16 @@ fn switched_material_takes_scrolling_blending_and_sides() {
     assert_eq!(drawn.alpha_mode, AlphaMode::Add);
     assert!(drawn.double_sided);
     assert_eq!(drawn.cull_mode, None);
-    assert_eq!(world.resource::<AnimatedMaterials>().textures.len(), 1);
+    assert_eq!(world.resource::<AnimatedMaterials>().0.len(), 1);
 
     switch(&mut world, &panned, &panned);
-    assert_eq!(world.resource::<AnimatedMaterials>().textures.len(), 1);
+    assert_eq!(world.resource::<AnimatedMaterials>().0.len(), 1);
     switch(&mut world, &panned, &still);
     let drawn = world.resource::<Assets<StandardMaterial>>().get(&material).cloned().unwrap();
     assert_eq!(drawn.alpha_mode, AlphaMode::Opaque);
     assert_eq!(drawn.cull_mode, Some(Face::Back));
     assert_eq!(drawn.uv_transform, Affine2::IDENTITY);
-    assert!(world.resource::<AnimatedMaterials>().textures.is_empty());
+    assert!(world.resource::<AnimatedMaterials>().0.is_empty());
 }
 
 #[test]
@@ -362,6 +362,7 @@ fn spawned_sections_of_one_look_share_a_material_until_the_map_is_left() {
     world.init_resource::<Assets<StandardMaterial>>();
     world.init_resource::<Assets<MeshLitMaterial>>();
     world.init_resource::<ActorMaterialCache>();
+    world.init_resource::<AnimatedMaterials>();
     let mut state = bevy::ecs::system::SystemState::<ActorMaterials>::new(&mut world);
     let mut materials = state.get_mut(&mut world).expect("the material stores");
     let section = SectionView::textured(Handle::default(), None);

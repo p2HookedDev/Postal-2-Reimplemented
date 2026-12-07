@@ -34,6 +34,7 @@ pub struct StaticMesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub colors: Vec<[u8; 4]>,
+    pub alphas: Vec<[u8; 4]>,
     pub use_vertex_color: bool,
     pub uvs: Vec<Vec<[f32; 2]>>,
     pub indices: Vec<u16>,
@@ -84,7 +85,7 @@ pub fn read_static_mesh(pkg: &Package, file: &[u8], export: &Export) -> Result<S
     r.i32()?;
     let colors = array(r, |r| Ok(r.array::<4>()?))?;
     r.i32()?;
-    skip_array(r, 4)?;
+    let alphas = array(r, |r| Ok(r.array::<4>()?))?;
     r.i32()?;
     let uvs = array(r, |r| {
         let uvs = array(r, |r| Ok([r.f32()?, r.f32()?]))?;
@@ -121,6 +122,7 @@ pub fn read_static_mesh(pkg: &Package, file: &[u8], export: &Export) -> Result<S
         positions,
         normals,
         colors,
+        alphas,
         use_vertex_color,
         uvs,
         indices,
@@ -133,6 +135,14 @@ pub fn read_static_mesh(pkg: &Package, file: &[u8], export: &Export) -> Result<S
         use_simple_karma_collision,
         physics_props,
     })
+}
+
+impl StaticMesh {
+    /// The lit vertex diffuse alpha retail draws with: `ColorStream`'s with `UseVertexColor`, else `AlphaStream`'s.
+    pub fn vertex_alpha(&self, index: usize) -> u8 {
+        let stream = if self.use_vertex_color { &self.colors } else { &self.alphas };
+        stream.get(index).map_or(255, |color| color[3])
+    }
 }
 
 pub fn read_static_mesh_materials(pkg: &Package, file: &[u8], export: &Export) -> Result<Vec<i32>, Error> {

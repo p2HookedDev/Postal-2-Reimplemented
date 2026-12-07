@@ -51,15 +51,15 @@ use bevy::render::render_resource::Face;
 use bevy::time::Time;
 use bevy::transform::components::{GlobalTransform, Transform};
 use p2_math::{Rotator, Vector};
-use p2_assets::{UvModifier, uv_matrix};
+use p2_assets::UvModifier;
 use p2_bevy_assets::{MODULATE_2X, rotator_matrix, to_bevy};
 
-use crate::lighting::actor_light::{ActorLit, animate_actor_speculars, settle_step};
+use crate::lighting::actor_light::{ActorLit, settle_step};
 use crate::world::components::FollowBone;
 use crate::world::blended::{BlendedMaterial, OpaqueDecals, SkyStandard, SkyStandardMaterial, TerrainLayer, TerrainLayerMaterial};
 use crate::world::lightmapped::{BakedLight, LightmappedMaterial};
 use crate::world::mesh_light::{DynamicLit, MeshLitMaterial};
-use crate::world::shader_layers::{Layers, ShaderLayers};
+use crate::world::shader_layers::{Layers, ShaderLayers, Staged, uv_rows};
 use crate::world::terrain_material::{TerrainLayers, TerrainMaterial};
 use p2_host::settings::Settings;
 use p2_render_cpu::{Plane, VisibleZones, ZonePortals};
@@ -85,8 +85,9 @@ pub(crate) use materials::image_size;
 use camera::{SceneCameras, plain_output};
 pub use camera::view_rotation;
 use p2_vm::NEAR_CLIPPING_PLANE;
-use animated_materials::{AnimatedMaterials, MovingUv, animate_materials};
-pub(crate) use animated_materials::{set_specular_uv, set_uv_transform};
+use animated_materials::animate_materials;
+pub use animated_materials::AnimatedMaterials;
+pub(crate) use animated_materials::MaterialId;
 pub(crate) use restyle::{SwitchedLook, restyle_switched};
 pub(crate) use restyle::rebind_materials;
 #[cfg(test)]
@@ -125,7 +126,7 @@ impl Plugin for MainViewPlugin {
             .init_resource::<crate::hud::canvas::CanvasPainter>()
             .configure_sets(Update, (MainViewSystems::Apply, MainViewSystems::Camera).chain())
             .add_systems(Startup, (setup, steady_decal_order))
-            .add_systems(Update, (apply_change, animate_materials, animate_actor_speculars, follow_msaa).chain().in_set(MainViewSystems::Apply))
+            .add_systems(Update, (apply_change, animate_materials, follow_msaa).chain().in_set(MainViewSystems::Apply))
             .add_systems(
                 PostUpdate,
                 (
@@ -348,8 +349,6 @@ fn apply_change(
     }
     let Some(change) = changes.drain().last() else { return };
     world.clear();
-    section_materials.animated.textures.clear();
-    section_materials.animated.speculars.clear();
     section_materials.actors.forget_followers();
     *shown = ShownScene::default();
     *level = LevelCollision::default();

@@ -6,7 +6,7 @@ use p2_bevy_assets::library::{Game, export_reference};
 use p2_bevy_assets::{character_smoothing, skeletal_mesh_to_meshes, skin_bind, smoothed_skeletal_mesh, static_mesh_to_meshes};
 use p2_package::PackageId;
 
-use super::SceneAssets;
+use super::{MaterialCache, SceneAssets};
 use crate::world::scene::{MaterialImages, SectionView, Skin};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,7 +46,7 @@ const SKELETAL_MESH: &str = "SkeletalMesh";
 pub fn skeletal_sections<S: SceneAssets>(
     game: &mut Game,
     t: &mut S,
-    texture: &mut impl FnMut(&mut Game, &mut S, PackageId, i32) -> Option<MaterialImages>,
+    cache: &MaterialCache,
     path: &str,
     skins: &[Option<String>],
 ) -> Option<(SkeletalMesh, PackageId, Vec<SectionView>, Vec<Handle<Mesh>>)> {
@@ -56,7 +56,7 @@ pub fn skeletal_sections<S: SceneAssets>(
         let export = &pkg.exports[mesh_export];
         (pkg.object_name(export.class_index) == Some(SKELETAL_MESH)).then(|| read_skeletal_mesh(pkg, file, export).ok()).flatten()?
     };
-    let (sections, handles) = skeletal_mesh_sections(game, t, texture, &mesh, mesh_id, skins, Skinning::Gpu);
+    let (sections, handles) = skeletal_mesh_sections(game, t, cache, &mesh, mesh_id, skins, Skinning::Gpu);
     Some((mesh, mesh_id, sections, handles))
 }
 
@@ -70,7 +70,7 @@ pub fn skeletal_draw_meshes(mesh: &SkeletalMesh, gpu_skin: bool, smoothing: u8) 
 pub fn skeletal_mesh_sections<S: SceneAssets>(
     game: &mut Game,
     t: &mut S,
-    texture: &mut impl FnMut(&mut Game, &mut S, PackageId, i32) -> Option<MaterialImages>,
+    cache: &MaterialCache,
     mesh: &SkeletalMesh,
     mesh_id: PackageId,
     skins: &[Option<String>],
@@ -88,12 +88,12 @@ pub fn skeletal_mesh_sections<S: SceneAssets>(
             handles.push(handle.clone());
             let skin = skins.get(usize::from(material)).cloned().flatten();
             let found = match skin.and_then(|skin| game.export_by_path(&skin)) {
-                Some((package, export)) => texture(game, t, package, export_reference(export)),
+                Some((package, export)) => cache.images(game, t, package, export_reference(export)),
                 None => mesh
                     .materials
                     .get(usize::from(material))
                     .or(mesh.materials.first())
-                    .and_then(|&material| texture(game, t, mesh_id, material)),
+                    .and_then(|&material| cache.images(game, t, mesh_id, material)),
             };
             SectionView { no_scene_lights: true, skin: gpu_skin.clone(), ..SectionView::textured(handle, found) }
         })

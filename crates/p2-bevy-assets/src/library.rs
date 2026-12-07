@@ -3,17 +3,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bevy::image::Image;
-use p2_assets::{BaseTexture, Blending, CombineOps, Mip, RenderState, Texture, TextureFormat, UvModifier, base_texture, read_combiner, read_cubemap_faces, read_palette, read_texture, read_wet_params};
-use p2_render_cpu::{WetSim};
+use p2_assets::combiner::StageProgram;
+use p2_assets::{BaseTexture, Blending, CombineOps, MaterialWalk, Mip, RenderState, Texture, TextureAnimation, TextureFormat, UvModifier, base_texture, read_combiner, read_cubemap_faces, read_palette, read_texture, read_wet_params};
+use p2_render_cpu::{FlipbookClock, WetSim};
 use crate::{alpha_on_black_image, cube_image, Compression, texture_combined, texture_glow, texture_image, texture_to_image, texture_to_ui_image, texture_with_constant_alpha, texture_with_opacity};
 use p2_package::{Loader, Package, PackageId, ResolveError, Resolved};
 use p2_script::{LayoutCache, Objects, Source};
 use rustc_hash::FxHashMap;
+mod combiner;
 mod materials;
+pub use combiner::{StageInput, StagePicture};
 
 const MAX_HOPS: usize = 16;
 pub const SYSTEM_FOLDER: &str = "System";
 pub const PARADISE_LOST_FOLDER: &str = "Paradise Lost";
+const WET_STEPS_PER_SECOND: f32 = 30.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TextureDecode {
@@ -32,6 +36,7 @@ pub struct Game {
     pub system: PathBuf,
     /// Safe to keep: the loader never drops a package, so no address in its keys is reused.
     layouts: LayoutCache,
+    stage_programs: FxHashMap<(PackageId, usize), Option<StageProgram<StageInput>>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -73,16 +78,18 @@ impl LoadProgress {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct TextureSource {
     pub texture: Option<(PackageId, usize)>,
     pub opacity: Option<Opacity>,
     pub wet: Option<(PackageId, usize)>,
     pub combine: Option<CombineSource>,
+    pub stages: Option<(PackageId, usize)>,
     pub glow: Option<[(PackageId, usize); 2]>,
     pub detail: Option<(PackageId, usize)>,
     pub specular: Option<SpecularSource>,
     pub switch: Option<(PackageId, usize)>,
+    pub darken: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -127,26 +134,140 @@ struct Walk {
     specular: Option<(PackageId, p2_assets::SpecularLayer)>,
     cube: Option<(PackageId, usize)>,
     switch: Option<(PackageId, usize)>,
+    stop: Option<(PackageId, usize, p2_assets::StopKind)>,
 }
 
 pub struct SectionTexture {
-    pub image: Image,
+    pub picture: Picture,
     pub glow: Option<Image>,
-    pub detail: Option<Image>,
-    pub specular: Option<(Image, SpecularParams)>,
+    pub detail: Option<Picture>,
+    pub specular: Option<(Picture, SpecularParams)>,
     pub state: RenderState,
 }
 
 pub struct SourceLayers {
-    pub image: Image,
+    pub picture: Picture,
     pub glow: Option<Image>,
-    pub wet: Option<WetSource>,
+}
+
+pub struct Picture {
+    image: Image,
+    animation: Option<ImageAnimation>,
+}
+
+pub enum ImageAnimation {
+    Wet(Box<WetSource>),
+    Flipbook(Flipbook),
 }
 
 pub struct WetSource {
-    pub sim: WetSim,
-    pub texture: Texture,
-    pub palette: Vec<[u8; 4]>,
+    sim: WetSim,
+    texture: Texture,
+    palette: Vec<[u8; 4]>,
+    pending: f32,
+}
+
+pub struct Flipbook {
+    frames: Vec<Vec<u8>>,
+    clock: FlipbookClock,
+}
+
+impl From<WetSource> for ImageAnimation {
+    fn from(wet: WetSource) -> Self {
+        Self::Wet(Box::new(wet))
+    }
+}
+
+impl From<Flipbook> for ImageAnimation {
+    fn from(flipbook: Flipbook) -> Self {
+        Self::Flipbook(flipbook)
+    }
+}
+
+impl ImageAnimation {
+    pub fn tick(&mut self, seconds: f32) -> bool {
+        match self {
+            Self::Wet(wet) => {
+                let step = 1.0 / WET_STEPS_PER_SECOND;
+                wet.pending = (wet.pending + seconds).min(step * 2.0);
+                if wet.pending < step {
+                    return false;
+                }
+                wet.pending -= step;
+                wet.sim.step();
+                true
+            }
+            Self::Flipbook(flipbook) => flipbook.clock.tick(seconds),
+        }
+    }
+
+    pub fn write(&self, data: &mut [u8]) {
+        match self {
+            Self::Wet(wet) => {
+                let indices = wet.sim.indices();
+                if data.len() < indices.len() * 4 {
+                    return;
+                }
+                for (texel, &index) in data.as_chunks_mut::<4>().0.iter_mut().zip(indices) {
+                    let masked = wet.texture.masked && index == 0;
+                    *texel = if masked { [0; 4] } else { wet.palette.get(usize::from(index)).copied().unwrap_or_default() };
+                }
+            }
+            Self::Flipbook(flipbook) => {
+                if let Some(frame) = flipbook.frames.get(flipbook.clock.shown()).filter(|frame| frame.len() == data.len()) {
+                    data.copy_from_slice(frame);
+                }
+            }
+        }
+    }
+}
+
+impl Picture {
+    pub fn still(image: Image) -> Self {
+        Self { image, animation: None }
+    }
+
+    pub fn image(&self) -> &Image {
+        &self.image
+    }
+
+    pub fn into_parts(self) -> (Image, Option<ImageAnimation>) {
+        (self.image, self.animation)
+    }
+
+    pub fn into_first_frame(self) -> Image {
+        self.image
+    }
+
+    /// An animated image keeps its data in main memory, where the animation rewrites it, and drops `COPY_DST`:
+    /// with it Bevy rewrites only mip 0 of the old texture, so the smaller mips would keep the first picture.
+    fn new(mut image: Image, animation: Option<impl Into<ImageAnimation>>) -> Self {
+        let animation = animation.map(Into::into);
+        if animation.is_some() {
+            image.asset_usage = bevy::asset::RenderAssetUsages::all();
+            image.texture_descriptor.usage.remove(bevy::render::render_resource::TextureUsages::COPY_DST);
+        }
+        Self { image, animation }
+    }
+
+    fn invert_color(&mut self) {
+        if let Some(data) = self.image.data.as_mut() {
+            invert_texels(data);
+        }
+        match &mut self.animation {
+            Some(ImageAnimation::Flipbook(flipbook)) => flipbook.frames.iter_mut().for_each(|frame| invert_texels(frame)),
+            Some(ImageAnimation::Wet(wet)) => wet.palette.iter_mut().for_each(|color| invert_texels(color)),
+            None => {}
+        }
+    }
+}
+
+fn invert_texels(data: &mut [u8]) {
+    for texel in data.as_chunks_mut::<4>().0 {
+        for c in &mut texel[..3] {
+            *c = 255 - *c;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,7 +338,7 @@ impl Library {
         let game = match self.games.entry(system.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(Game { loader: Game::script_loader(&system, self.config_folder.clone())?, system, layouts: LayoutCache::default() })
+                entry.insert(Game { loader: Game::script_loader(&system, self.config_folder.clone())?, system, layouts: LayoutCache::default(), stage_programs: FxHashMap::default() })
             }
         };
 

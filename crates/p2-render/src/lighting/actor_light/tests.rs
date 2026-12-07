@@ -43,6 +43,7 @@ fn an_actor_is_lit_from_the_frame_on_its_entity() {
     world.init_resource::<Assets<StandardMaterial>>();
     world.init_resource::<Assets<MeshLitMaterial>>();
     world.init_resource::<Assets<ActorLitMaterial>>();
+    world.init_resource::<AnimatedMaterials>();
     let place = ActorPlace { location: [0.0, 0.0, 10.0].into(), rotation: [0; 3].into(), glow: 0 };
     let lit = || ActorLit::new(ObjectId::from_index(1), 4, 10.0, Shading::Tint);
     let placed = world.spawn((lit(), ActorFrame { place: Some(place), base: None }, Mesh3d::default())).id();

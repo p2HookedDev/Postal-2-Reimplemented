@@ -153,7 +153,7 @@ impl Session {
 
     pub(super) fn show_scene(&mut self, prepared: PreparedScene, t: &mut SceneTargets) -> Result<String, LoadError> {
         let PreparedScene { emitter_models, package, game: built, animations, vm_animations, assets, scene, played, animated, emitters, sprites, coronas, actor_textures, projector_images, fluids, status, hud, switches } = prepared;
-        assets.insert(&mut t.assets.meshes, &mut t.assets.images, &mut t.assets.bindposes, &mut t.assets.wet);
+        assets.insert(&mut t.assets.meshes, &mut t.assets.images, &mut t.assets.bindposes, &mut t.assets.animated);
         for model in emitter_models.values() {
             spawned::keep_static_meshes(&mut t.assets.meshes, model.as_ref());
         }
@@ -227,8 +227,7 @@ fn spawn_bsp_and_hud(
             let polygons = model.polygons();
             let groups = bsp_groups(&model, &polygons, sky_zone);
             let drawn = groups.values().map(Vec::len).sum();
-            let mut texture = |game: &mut Game, t: &mut PendingAssets, package: PackageId, material: i32| materials.images(game, t, package, material);
-            let parts = (drawn > 0).then(|| bsp_models(&mut game, &mut t, &mut texture, id, &model, &groups));
+            let parts = (drawn > 0).then(|| bsp_models(&mut game, &mut t, &materials, id, &model, &groups));
             let hud = hud.read(&mut game, |image| t.add_image(image));
             (BspBuilt { parts, drawn, polygons: polygons.len() }, hud, t)
         })
@@ -265,7 +264,6 @@ impl PreparedScene {
         let (name, model) = read_map_model(pkg, file, package)?;
         phase(ScenePhase::MapFile);
         let materials = Arc::new(MaterialCache::default());
-        let mut texture = |game: &mut Game, t: &mut PendingAssets, package: PackageId, material: i32| materials.images(game, t, package, material);
 
         let map_name = map_name(package);
         let sky_info = sky_zone_info(&started.vm, map_name);
@@ -299,18 +297,18 @@ impl PreparedScene {
         let emitter_textures = emitters.iter().flat_map(|(_, emitter)| &emitter.emitters).filter(|(p, _)| p.kind != p2_particles::EmitterKind::Mesh).filter_map(|(_, texture)| texture.as_deref());
         let mut actor_textures = FxHashMap::default();
         for path in emitter_textures.chain(sprites.iter().map(|sprite| sprite.texture.as_str())).chain(coronas.iter().map(|corona| corona.texture.as_str())) {
-            actor_textures.entry(path.to_owned()).or_insert_with(|| ActorTexture::read(game, path, |image| t.add_image(image)));
+            actor_textures.entry(path.to_owned()).or_insert_with(|| ActorTexture::read(game, path, |picture| t.add_picture(picture)));
         }
         let emitter_meshes = emitters.iter().flat_map(|(_, emitter)| emitter.emitters.iter().zip(&emitter.meshes)).filter(|((p, _), _)| p.kind == p2_particles::EmitterKind::Mesh).filter_map(|(_, mesh)| mesh.as_deref());
         let mut emitter_models = HashMap::new();
         for path in emitter_meshes {
-            emitter_models.entry(spawned::static_model_key(path, &[])).or_insert_with(|| spawned::build_static_model(game, t, path, &[]));
+            emitter_models.entry(spawned::static_model_key(path, &[])).or_insert_with(|| spawned::build_static_model(game, t, &materials, path, &[]));
         }
         phase(ScenePhase::Actors);
         let projector_count = projectors.len();
         let mut projector_images = FxHashMap::default();
         for projector in &projectors {
-            projector_images.entry(projector.texture.clone()).or_insert_with(|| projector_image(game, |image| t.add_image(image), &projector.texture));
+            projector_images.entry(projector.texture.clone()).or_insert_with(|| projector_image(game, |picture| t.add_picture(picture), &projector.texture));
         }
         let emitter_count = emitters.len();
         let antiportals = antiportal_actors(game, &model, &antiportal_paths);
@@ -327,14 +325,13 @@ impl PreparedScene {
             let terrain = {
                 let (mut game, mut t, materials, zones) = (game.frozen_clone(), t.fork(), &materials, &zones);
                 scope.spawn(move || {
-                    let mut texture = |game: &mut Game, t: &mut PendingAssets, package: PackageId, material: i32| materials.images(game, t, package, material);
-                    (terrain_models(&mut game, &mut t, &mut texture, id, zones, terrain_infos), t)
+                    (terrain_models(&mut game, &mut t, materials, id, zones, terrain_infos), t)
                 })
             };
             let level = StaticLevel { pkg, file, model: &model, environment: &lights, sky_zone };
-            let statics = static_models(game, t, &mut texture, &level, placements);
+            let statics = static_models(game, t, &materials, &level, placements);
             phase(ScenePhase::StaticMeshes);
-            let pawn_parts = pawn_models(game, t, &mut texture, &mut animations, &vm_animations, pawns, &attachments);
+            let pawn_parts = pawn_models(game, t, &materials, &mut animations, &vm_animations, pawns, &attachments);
             phase(ScenePhase::Pawns);
             (terrain.join(), statics, pawn_parts)
         });

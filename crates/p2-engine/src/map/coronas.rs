@@ -9,7 +9,7 @@ impl Session {
         }
         let Some(game) = open_game(&mut self.library, self.map_system.as_deref()) else { return };
         for corona in coronas {
-            let found = t.spawned.actor_textures.entry(corona.texture.clone()).or_insert_with_key(|path| ActorTexture::read(game, path, |image| t.assets.images.add(image)));
+            let found = t.spawned.actor_textures.entry(corona.texture.clone()).or_insert_with_key(|path| ActorTexture::read(game, path, |picture| t.assets.add_picture(picture)));
             let Some(ActorTexture { image, .. }) = found.clone() else {
                 bevy::log::warn!("corona {:?}: texture {} not loaded, no quad", corona.object, corona.texture);
                 continue;

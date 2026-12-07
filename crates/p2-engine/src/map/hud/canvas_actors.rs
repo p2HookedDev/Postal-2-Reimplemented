@@ -156,7 +156,7 @@ impl Session {
             return None;
         }
         let game = open_game(&mut self.library, self.map_system.as_deref())?;
-        let Some((mesh, mesh_id, mut sections, handles)) = skeletal_sections(game, &mut t.assets, &mut material_images::<AssetStores>, &path, &skins) else {
+        let Some((mesh, mesh_id, mut sections, handles)) = skeletal_sections(game, &mut t.assets, &self.materials, &path, &skins) else {
             bevy::log::warn!("HUD actor {actor:?}: skeletal mesh {path} not built");
             t.hud.failed_canvas_meshes.insert(path);
             return None;

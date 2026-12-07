@@ -119,11 +119,12 @@ impl Session {
                 continue;
             };
             let images = MaterialImages {
-                image: t.assets.images.add(texture.image),
+                image: t.assets.add_picture(texture.picture),
                 glow: texture.glow.map(|glow| t.assets.images.add(glow)),
-                detail: texture.detail.map(|detail| t.assets.images.add(detail)),
-                specular: texture.specular.map(|(cube, params)| (t.assets.images.add(cube), params)),
+                detail: texture.detail.map(|detail| t.assets.add_picture(detail)),
+                specular: texture.specular.map(|(cube, params)| (t.assets.add_picture(cube), params)),
                 state: texture.state,
+                ..MaterialImages::default()
             };
             let shown = if fluid.hidden { Visibility::Hidden } else { Visibility::Inherited };
             let parent = t.commands.spawn((MapScoped, ActorModel(fluid.object), Transform::from_translation(origin), Visibility::default())).id();

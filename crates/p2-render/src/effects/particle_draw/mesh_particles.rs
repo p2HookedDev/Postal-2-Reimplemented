@@ -1,9 +1,8 @@
-use bevy::asset::{AssetId, Assets, Handle};
+use bevy::asset::{Assets, Handle};
 use bevy::camera::visibility::Visibility;
 use bevy::ecs::change_detection::DetectChangesMut;
 use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{ChildOf, Commands, Component, Query, With, Without};
-use bevy::image::Image;
 use bevy::material::AlphaMode;
 use bevy::math::{Mat4, Vec3};
 use bevy::mesh::{Mesh, Mesh3d};
@@ -25,7 +24,7 @@ pub struct PoolSlot;
 
 #[derive(PartialEq, Eq, Hash)]
 pub(super) struct PoolMaterialKey {
-    texture: Option<AssetId<Image>>,
+    material: String,
     alpha: (std::mem::Discriminant<AlphaMode>, u32),
     two_sided: bool,
 }
@@ -54,7 +53,7 @@ impl MeshPool {
     pub(super) fn new(
         sections: &[SectionView],
         props: &EmitterProperties,
-        materials: &mut Assets<StandardMaterial>,
+        (materials, animated): (&mut Assets<StandardMaterial>, &mut crate::world::view::AnimatedMaterials),
         shared: &mut FxHashMap<PoolMaterialKey, Handle<StandardMaterial>>,
     ) -> Self {
         let sections = sections
@@ -62,16 +61,18 @@ impl MeshPool {
             .map(|section| {
                 let two_sided = section.two_sided || props.render_two_sided;
                 let alpha_mode = if props.use_mesh_blend_mode { section.alpha_mode } else { standard_alpha(props.draw_style) };
-                let key = PoolMaterialKey { texture: section.texture.as_ref().map(Handle::id), alpha: alpha_key(alpha_mode), two_sided };
+                let key = PoolMaterialKey { material: section.material_key(), alpha: alpha_key(alpha_mode), two_sided };
                 let material = shared.entry(key).or_insert_with(|| {
-                    materials.add(StandardMaterial {
+                    let material = materials.add(StandardMaterial {
                         base_color_texture: section.texture.clone(),
                         alpha_mode,
                         unlit: true,
                         double_sided: two_sided,
                         cull_mode: cull_for(two_sided),
                         ..Default::default()
-                    })
+                    });
+                    animated.watch(&crate::world::view::SectionMaterial::Standard(material.clone()), section, section.texture.as_ref().map(Handle::id));
+                    material
                 });
                 (section.mesh.clone(), material.clone())
             })

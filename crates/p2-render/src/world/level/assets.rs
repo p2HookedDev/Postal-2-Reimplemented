@@ -6,14 +6,15 @@ use bevy::math::UVec2;
 use bevy::mesh::Mesh;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use p2_assets::Blending;
-use p2_bevy_assets::library::{Game, export_reference};
+use p2_bevy_assets::library::{Game, ImageAnimation, Picture, export_reference};
 use rustc_hash::FxHashMap;
 
-use crate::effects::wet::WetTextures;
+use crate::effects::animated_images::AnimatedImages;
 
 pub trait SceneAssets {
     fn add_mesh(&mut self, mesh: Mesh) -> Handle<Mesh>;
     fn add_image(&mut self, image: Image) -> Handle<Image>;
+    fn add_picture(&mut self, picture: Picture) -> Handle<Image>;
     fn add_bindposes(&mut self, bindposes: SkinnedMeshInverseBindposes) -> Handle<SkinnedMeshInverseBindposes>;
     fn image_size(&self, image: &Handle<Image>) -> Option<UVec2>;
 }
@@ -26,8 +27,7 @@ pub struct PendingAssets {
     pub(super) images: Vec<(Handle<Image>, Image)>,
     image_sizes: Arc<Mutex<FxHashMap<AssetId<Image>, UVec2>>>,
     bindposes: Vec<(Handle<SkinnedMeshInverseBindposes>, SkinnedMeshInverseBindposes)>,
-    pub wet: Vec<(AssetId<Image>, p2_bevy_assets::library::WetSource)>,
-    albedos: Arc<Mutex<FxHashMap<AssetId<Image>, [f32; 3]>>>,
+    animations: Vec<(AssetId<Image>, ImageAnimation)>,
 }
 
 impl PendingAssets {
@@ -40,8 +40,7 @@ impl PendingAssets {
             images: Vec::new(),
             image_sizes: Arc::default(),
             bindposes: Vec::new(),
-            wet: Vec::new(),
-            albedos: Arc::default(),
+            animations: Vec::new(),
         }
     }
 
@@ -54,8 +53,7 @@ impl PendingAssets {
             images: Vec::new(),
             image_sizes: Arc::clone(&self.image_sizes),
             bindposes: Vec::new(),
-            wet: Vec::new(),
-            albedos: Arc::clone(&self.albedos),
+            animations: Vec::new(),
         }
     }
 
@@ -63,15 +61,15 @@ impl PendingAssets {
         self.meshes.extend(fork.meshes);
         self.images.extend(fork.images);
         self.bindposes.extend(fork.bindposes);
-        self.wet.extend(fork.wet);
+        self.animations.extend(fork.animations);
     }
 
-    pub(super) fn albedo(&self, image: AssetId<Image>) -> Option<[f32; 3]> {
-        self.albedos.lock().unwrap_or_else(PoisonError::into_inner).get(&image).copied()
-    }
-
-    pub(super) fn set_albedo(&self, image: AssetId<Image>, albedo: [f32; 3]) {
-        self.albedos.lock().unwrap_or_else(PoisonError::into_inner).insert(image, albedo);
+    pub fn add_picture_as(&mut self, handle: Handle<Image>, picture: Picture) -> Handle<Image> {
+        let (image, animation) = picture.into_parts();
+        if let Some(animation) = animation {
+            self.animations.push((handle.id(), animation));
+        }
+        self.add_image_as(handle, image)
     }
 
     pub fn add_image_as(&mut self, handle: Handle<Image>, image: Image) -> Handle<Image> {
@@ -85,10 +83,10 @@ impl PendingAssets {
         meshes: &mut Assets<Mesh>,
         images: &mut Assets<Image>,
         bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
-        wet: &mut WetTextures,
+        animated: &mut AnimatedImages,
     ) {
-        for (image, source) in self.wet {
-            wet.add(image, source);
+        for (image, animation) in self.animations {
+            animated.add(image, animation);
         }
         let failed = self.meshes.into_iter().map(|(handle, mesh)| meshes.insert(handle.id(), mesh).is_err())
             .chain(self.images.into_iter().map(|(handle, image)| images.insert(handle.id(), image).is_err()))
@@ -113,6 +111,11 @@ impl SceneAssets for PendingAssets {
         self.add_image_as(handle, image)
     }
 
+    fn add_picture(&mut self, picture: Picture) -> Handle<Image> {
+        let handle = self.image_ids.reserve_handle().typed::<Image>();
+        self.add_picture_as(handle, picture)
+    }
+
     fn add_bindposes(&mut self, bindposes: SkinnedMeshInverseBindposes) -> Handle<SkinnedMeshInverseBindposes> {
         let handle = self.bindpose_ids.reserve_handle().typed::<SkinnedMeshInverseBindposes>();
         self.bindposes.push((handle.clone(), bindposes));
@@ -132,10 +135,10 @@ pub struct ActorTexture {
 }
 
 impl ActorTexture {
-    pub fn read(game: &mut Game, path: &str, add: impl FnOnce(Image) -> Handle<Image>) -> Option<Self> {
+    pub fn read(game: &mut Game, path: &str, add: impl FnOnce(Picture) -> Handle<Image>) -> Option<Self> {
         let (package, export) = game.export_by_path(path)?;
         let texture = game.material_texture(package, export_reference(export))?;
-        let (texels, blending) = (texture.image.size().x as f32, texture.state.blending);
-        Some(Self { image: add(texture.image), texels, blending })
+        let (texels, blending) = (texture.picture.image().size().x as f32, texture.state.blending);
+        Some(Self { image: add(texture.picture), texels, blending })
     }
 }

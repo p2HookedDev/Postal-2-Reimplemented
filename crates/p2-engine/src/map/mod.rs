@@ -35,8 +35,8 @@ use p2_render::world::components::{LeftCanvasActor, MapScoped};
 use p2_bevy_assets::library::{Game, Library, LoadError, LoadProgress, export_reference};
 use hud::loading::read_progress_bar;
 use p2_render::world::view::{ActorLook, ActorMaterials, ActorModel, CanvasDrawn, FollowActor, MainView, MapModel, OverlaySlot, SceneView, OVERLAY_LAYERS, spawn_actor_sections};
-use p2_render::world::scene::{MaterialImages, MovingModel, Scene, SectionView, Sky, LayeredByZone, ZoneCulled};
-use p2_render::world::level::{ActorTexture, MaterialSwitches, PendingAssets, SceneAssets, SectionChunks, material_images, projector_image, sections_of_static_mesh, skeletal_sections};
+use p2_render::world::scene::{MovingModel, Scene, SectionView, Sky, LayeredByZone, ZoneCulled};
+use p2_render::world::level::{ActorTexture, MaterialSwitches, PendingAssets, SceneAssets, SectionChunks, MaterialCache, projector_image, sections_of_static_mesh, skeletal_sections};
 use p2_host::frame_times::FrameTimes;
 use crate::play::{Play, PlayWorld};
 use p2_render::world::level_collision::LevelCollision;
@@ -174,7 +174,7 @@ pub struct AssetStores<'w> {
     pub sprite_buffers: Option<ResMut<'w, Assets<bevy::render::storage::ShaderBuffer>>>,
     pub audio: Option<ResMut<'w, Assets<bevy::audio::AudioSource>>>,
     pub bindposes: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
-    pub wet: ResMut<'w, p2_render::effects::wet::WetTextures>,
+    pub animated: ResMut<'w, p2_render::effects::animated_images::AnimatedImages>,
 }
 
 impl SceneAssets for AssetStores<'_> {
@@ -184,6 +184,10 @@ impl SceneAssets for AssetStores<'_> {
 
     fn add_image(&mut self, image: Image) -> Handle<Image> {
         self.images.add(image)
+    }
+
+    fn add_picture(&mut self, picture: p2_bevy_assets::library::Picture) -> Handle<Image> {
+        self.animated.add_picture(&mut self.images, picture)
     }
 
     fn add_bindposes(&mut self, bindposes: SkinnedMeshInverseBindposes) -> Handle<SkinnedMeshInverseBindposes> {
@@ -252,6 +256,9 @@ pub struct Session {
     pending: Option<PendingLoad>,
     animations: HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>,
     vm_animations: scene::VmAnimations,
+    /// Materials of models built on the session's own `Game`, by its package ids; a load or a background build numbers
+    /// the packages it adds in its own `Game` and keeps its own cache.
+    materials: Arc<MaterialCache>,
 }
 
 #[derive(Resource, Default)]
@@ -438,6 +445,7 @@ impl Session {
             pending: None,
             animations: HashMap::new(),
             vm_animations: scene::VmAnimations::default(),
+            materials: Arc::default(),
         }
     }
 
@@ -458,6 +466,7 @@ impl Session {
         *t.projectors = Projectors::default();
         *t.spawned = SpawnedActors::default();
         t.assets.actor_materials.forget_spawned();
+        self.materials = Arc::default();
         *t.particles = Particles::default();
         t.particle_frame.leave_level();
         *t.fluids = Fluids::default();

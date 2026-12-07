@@ -7,7 +7,7 @@ import bevy_pbr::{
     },
 };
 import package::p2_render::projector::{cluster_ranges, decal_list, pool_at, pool_mirror, project, wet_color, POOL_EVEN_TONE, TARGET_TERRAIN};
-import package::p2_render::layer_bindings::{apply_layers, post_lighting};
+import package::p2_render::layer_bindings::{apply_layers, combined_base, post_lighting};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::dynamic_light::dynamic_light;
 import package::p2_render::modern::is_modern;
@@ -33,6 +33,8 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         input.color = vec4(1.0);
     }
     var pbr_input = pbr_input_from_standard_material(input, is_front);
+    let layers = material_layers(vertex_output);
+    pbr_input.material.base_color = combined_base(vertex_output, pbr_input, layers);
     @if(BINDLESS) {
         let index = indices(vertex_output);
         pbr_input.material.base_color.a *= textureSampleBias(
@@ -56,7 +58,6 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let ranges = cluster_ranges(pbr_input);
     let decals = decal_list(vertex_output, pbr_input, ranges, true);
 
-    let layers = material_layers(vertex_output);
     var surface: vec3<f32>;
     let sun = sun_index();
     let normal = normalize(pbr_input.world_normal);

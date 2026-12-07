@@ -28,8 +28,6 @@ impl Extend<((PackageId, usize), SwitchImage)> for MaterialSwitches {
 struct SwitchTarget {
     image: Image,
     now: MaterialImages,
-    size: [f32; 2],
-    specular_size: [f32; 2],
 }
 
 pub fn switch_materials(game: &mut Game, switches: &mut MaterialSwitches, images: &mut Assets<Image>, commands: &mut Commands, changes: Vec<(String, Option<String>)>) {
@@ -42,7 +40,7 @@ pub fn switch_materials(game: &mut Game, switches: &mut MaterialSwitches, images
         let Some(surfaces) = switches.images.get_mut(&key) else { continue };
         let Some((package, export)) = material.and_then(|path| game.export_by_path(&path)) else { continue };
         let target = switches.targets.entry((package, export)).or_insert_with(|| switch_target(game, images, package, export));
-        let Some(SwitchTarget { image, now, size, specular_size }) = target else { continue };
+        let Some(SwitchTarget { image, now }) = target else { continue };
         for surface in surfaces {
             let Some(mut drawn) = images.get_mut(surface.image) else { continue };
             *drawn = image.clone();
@@ -50,7 +48,7 @@ pub fn switch_materials(game: &mut Game, switches: &mut MaterialSwitches, images
             if surface.whole {
                 let was = MaterialImages { state: std::mem::replace(&mut surface.shown, now.state.clone()), ..now.clone() };
                 let (was, now) = (SectionView::textured(Handle::default(), Some(was)), SectionView::textured(Handle::default(), Some(now.clone())));
-                looks.insert(surface.image, SwitchedLook { was, now, size: *size, specular_size: *specular_size });
+                looks.insert(surface.image, SwitchedLook { was, now });
             }
         }
     }
@@ -64,20 +62,20 @@ pub fn switch_materials(game: &mut Game, switches: &mut MaterialSwitches, images
 
 fn switch_target(game: &mut Game, images: &mut Assets<Image>, package: PackageId, export: usize) -> Option<SwitchTarget> {
     let (source, state) = game.material_source(package, export_reference(export))?;
-    let SourceLayers { mut image, glow, .. } = game.source_layers(source, TextureDecode::Keep)?;
+    let SourceLayers { picture, glow } = game.source_layers(source, TextureDecode::Keep)?;
+    let mut image = picture.into_first_frame();
     // Without `COPY_DST` Bevy uploads a new texture with all mips; with it, it rewrites mip 0 in place.
     image.texture_descriptor.usage.remove(bevy::render::render_resource::TextureUsages::COPY_DST);
-    let image_size = |image: &Image| image.size().as_vec2().to_array();
-    let (size, specular) = (image_size(&image), game.specular_layer(source));
-    let specular_size = specular.as_ref().map_or([1.0; 2], |(specular, _)| image_size(specular));
+    let specular = game.specular_layer(source);
     let now = MaterialImages {
         image: Handle::default(),
         glow: glow.map(|glow| images.add(glow)),
-        detail: game.detail_image(source).map(|detail| images.add(detail)),
-        specular: specular.map(|(specular, params)| (images.add(specular), params)),
+        detail: game.detail_image(source).map(|detail| images.add(detail.into_first_frame())),
+        specular: specular.map(|(specular, params)| (images.add(specular.into_first_frame()), params)),
         state,
+        ..MaterialImages::default()
     };
-    Some(SwitchTarget { image, now, size, specular_size })
+    Some(SwitchTarget { image, now })
 }
 
 #[cfg(test)]
@@ -106,8 +104,8 @@ mod tests {
         switches.extend([(game.export_by_path("Switches.Switch").unwrap(), SwitchImage { image: drawn.id(), whole: true, shown: RenderState::default() })]);
         let size = Extent3d { width: 2, height: 2, depth_or_array_layers: 1 };
         let picture = Image::new_fill(size, TextureDimension::D2, &[255, 0, 0, 255], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
-        let now = MaterialImages { image: Handle::default(), glow: None, detail: None, specular: None, state: RenderState::default() };
-        switches.targets.insert(wall, Some(SwitchTarget { image: picture, now, size: [2.0; 2], specular_size: [1.0; 2] }));
+        let now = MaterialImages::default();
+        switches.targets.insert(wall, Some(SwitchTarget { image: picture, now }));
         let world = World::new();
         let mut queue = CommandQueue::default();
         let mut commands = Commands::new(&mut queue, &world);
