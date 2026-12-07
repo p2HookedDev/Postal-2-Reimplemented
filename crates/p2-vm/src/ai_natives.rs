@@ -39,7 +39,10 @@ impl<L: LoaderRef> Vm<L> {
                 };
                 Value::Object(self.find_path_toward_nearest(this, class)?)
             }
-            Native::MoveSmooth => Value::Bool(self.move_smooth(this, vec3(args.first()))?),
+            Native::MoveSmooth => {
+                self.store.set(this, classes::Actor::bJustTeleported, Value::Bool(false));
+                Value::Bool(self.move_smooth(this, vec3(args.first()))?)
+            }
             Native::AutonomousPhysics => {
                 self.autonomous_physics(this, float_arg(args, 0))?;
                 return Ok(None);

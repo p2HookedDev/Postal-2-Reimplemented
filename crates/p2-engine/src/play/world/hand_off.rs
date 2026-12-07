@@ -160,6 +160,10 @@ impl PlayWorld {
         Arc::clone(&self.frame.hud)
     }
 
+    pub fn hud_view(&self) -> Option<p2_vm::PlayerView> {
+        self.frame.hud_view.or(self.frame.view)
+    }
+
     pub fn movies(&self) -> &[(String, ObjectId, p2_vm::MovieState)] {
         &self.frame.movies
     }

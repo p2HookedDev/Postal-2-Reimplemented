@@ -247,6 +247,14 @@ impl World {
         }
     }
 
+    pub fn set_collision(&mut self, id: BodyId, enabled: bool) {
+        if !enabled && let Some(body) = self.bodies.get(id.0) {
+            let props = body.mass_properties().local_mprops;
+            self.set_mass_properties(id.0, props);
+        }
+        self.each_collider(id, |c| c.set_enabled(enabled));
+    }
+
     pub fn set_pair_collision(&mut self, a: BodyId, b: BodyId, enabled: bool) {
         let pair = body_pair(a.0, b.0);
         if enabled {

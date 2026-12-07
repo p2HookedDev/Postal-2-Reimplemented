@@ -591,6 +591,9 @@ impl<L: LoaderRef> Vm<L> {
                 let block = bool_arg(args, 0);
                 if block != self.store.flag_of(this, classes::Actor::bBlockKarma) && !self.store.is_a(this, crate::Kind::KConstraint) {
                     self.store.set(this, classes::Actor::bBlockKarma, Value::Bool(block));
+                    if let (Some(world), Some(body)) = (self.karma.world.as_mut(), body) {
+                        world.set_collision(body, block);
+                    }
                     if self.karma.world.is_some() {
                         self.karma_update_model(this);
                     }
@@ -601,7 +604,9 @@ impl<L: LoaderRef> Vm<L> {
                     Some(&Value::Object(Some(other))) => self.karma_body(other),
                     _ => None,
                 };
-                if let (Some(world), Some(a), Some(other)) = (self.karma.world.as_mut(), body, other) {
+                if let (Some(world), Some(a), Some(other)) = (self.karma.world.as_mut(), body, other)
+                    && a != other
+                {
                     let enabled = native == Native::KEnableCollision;
                     world.set_pair_collision(a, other, enabled);
                 }
@@ -623,18 +628,16 @@ impl<L: LoaderRef> Vm<L> {
 
     fn karma_params_native(&mut self, native: Native, params: Option<ObjectId>, body: Option<BodyId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
         let param = |vm: &Self, name: Field<f32>| params.map_or(0.0, |k| vm.store.float_of(k, name));
+        let karma = params.filter(|&k| self.store.is_a(k, crate::Kind::KarmaParams));
         let world = &mut self.karma.world;
         let value = match native {
             Native::KSetMass => {
-                let mass = float_arg(args, 0).max(1e-3);
-                change_body(world, body, move |w, id| w.set_mass(id, mass));
-                set_param(&mut self.store, params, classes::KarmaParams::KMass, Value::Float(mass));
+                let mass = float_arg(args, 0);
+                change_body(world, karma.and(body), move |w, id| w.set_mass(id, mass.max(1e-3)));
+                set_param(&mut self.store, karma, classes::KarmaParams::KMass, Value::Float(mass));
                 None
             }
-            Native::KGetMass => Some(Value::Float(match (world.as_mut(), body) {
-                (Some(w), Some(id)) => w.mass(id).unwrap_or(0.0),
-                _ => param(self, classes::KarmaParams::KMass),
-            })),
+            Native::KGetMass => Some(Value::Float(karma.map_or(0.0, |k| self.store.float_of(k, classes::KarmaParams::KMass)))),
             Native::KSetFriction => {
                 let friction = float_arg(args, 0);
                 change_body(world, body, move |w, id| w.set_friction(id, friction));
@@ -649,15 +652,17 @@ impl<L: LoaderRef> Vm<L> {
             }
             Native::KSetDampingProps => {
                 let (linear, angular) = (float_arg(args, 0), float_arg(args, 1));
-                change_body(&mut self.karma.world, body, move |w, id| w.set_damping(id, linear, angular));
-                set_param(&mut self.store, params, classes::KarmaParams::KLinearDamping, Value::Float(linear));
-                set_param(&mut self.store, params, classes::KarmaParams::KAngularDamping, Value::Float(angular));
+                change_body(&mut self.karma.world, karma.and(body), move |w, id| w.set_damping(id, linear, angular));
+                set_param(&mut self.store, karma, classes::KarmaParams::KLinearDamping, Value::Float(linear));
+                set_param(&mut self.store, karma, classes::KarmaParams::KAngularDamping, Value::Float(angular));
                 None
             }
             Native::KGetDampingProps => {
-                for (slot, property) in [(0, classes::KarmaParams::KLinearDamping), (1, classes::KarmaParams::KAngularDamping)] {
-                    if let Some(out) = args.get_mut(slot) {
-                        *out = Value::Float(param(self, property));
+                if let Some(k) = karma {
+                    for (slot, property) in [(0, classes::KarmaParams::KLinearDamping), (1, classes::KarmaParams::KAngularDamping)] {
+                        if let Some(out) = args.get_mut(slot) {
+                            *out = Value::Float(self.store.float_of(k, property));
+                        }
                     }
                 }
                 None
@@ -671,9 +676,9 @@ impl<L: LoaderRef> Vm<L> {
             Native::KGetImpactThreshold => Some(Value::Float(param(self, classes::KarmaParamsCollision::KImpactThreshold))),
             Native::KSetStayUpright => {
                 let (upright, allow) = (bool_arg(args, 0), bool_arg(args, 1));
-                change_body(world, body, move |w, id| w.set_stay_upright(id, upright, allow));
-                set_param(&mut self.store, params, classes::KarmaParams::bKStayUpright, Value::Bool(upright));
-                set_param(&mut self.store, params, classes::KarmaParams::bKAllowRotate, Value::Bool(allow));
+                change_body(world, karma.and(body), move |w, id| w.set_stay_upright(id, upright, allow));
+                set_param(&mut self.store, karma, classes::KarmaParams::bKStayUpright, Value::Bool(upright));
+                set_param(&mut self.store, karma, classes::KarmaParams::bKAllowRotate, Value::Bool(allow));
                 None
             }
             _ => return Err(Error::unknown_native(native)),

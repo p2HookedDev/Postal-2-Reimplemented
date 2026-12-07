@@ -125,6 +125,17 @@ impl Instance {
     fn new(mesh: ObjectId) -> Self {
         Self { mesh, linked: Vec::new(), channels: Vec::new(), bone_scales: Vec::new(), bone_controls: Vec::new(), bone_directions: Vec::new(), rates: Vec::new(), notify_channel: 0, root_lock: None }
     }
+
+    /// Channels and linked animations carry over; bone overrides and tween poses belong to the old skeleton.
+    fn retarget(&mut self, mesh: ObjectId) {
+        self.mesh = mesh;
+        self.bone_scales.clear();
+        self.bone_controls.clear();
+        self.bone_directions.clear();
+        for channel in &mut self.channels {
+            channel.tween_from = None;
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -251,6 +262,13 @@ impl<L: LoaderRef> Vm<L> {
         Some(instance)
     }
 
+    pub(crate) fn keep_anim_on_new_mesh(&mut self, actor: ObjectId) {
+        let Some(mesh) = self.skeletal_mesh_kept(actor) else { return };
+        if let Some(instance) = self.media.anims.instances.get_mut(actor) {
+            instance.retarget(mesh);
+        }
+    }
+
     pub(crate) fn channel(&self, actor: ObjectId, channel: i32) -> Option<&AnimChannel> {
         self.instance(actor)?.channels.get(usize::try_from(channel).ok()?)
     }
@@ -301,6 +319,21 @@ mod tests {
         let mut channel = AnimChannel { frame: 0.001, ..AnimChannel::default() };
         channel.begin_tween(Some(from));
         assert!(channel.tween_from.is_none());
+    }
+
+    #[test]
+    fn a_kept_mesh_swap_keeps_channels_and_drops_bone_overrides() {
+        let mut instance = Instance::new(ObjectId(1));
+        instance.linked.push(ObjectId(7));
+        let channel = AnimChannel { sequence: NameId(5), rate: 1.5, frame: 0.4, looping: true, blend_alpha: 0.5, ..AnimChannel::default() };
+        instance.channels.push(AnimChannel { tween_from: Some(Arc::new([([0.0, 0.0, 0.0, 1.0], [0.0; 3])])), ..channel });
+        instance.bone_scales.push((NameId(3), 2.0));
+        instance.bone_controls.push(BoneControl::new(NameId(3)));
+        instance.retarget(ObjectId(2));
+        assert_eq!(instance.mesh, ObjectId(2));
+        assert_eq!(instance.linked, [ObjectId(7)]);
+        assert_eq!(instance.channels, [channel]);
+        assert!(instance.bone_scales.is_empty() && instance.bone_controls.is_empty());
     }
 }
 

@@ -4350,6 +4350,7 @@ dependencies = [
 name = "p2-vm"
 version = "0.5.1"
 dependencies = [
+ "arboard",
  "chrono",
  "p2-assets",
  "p2-collision",

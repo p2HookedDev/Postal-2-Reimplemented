@@ -278,14 +278,19 @@ mod tests {
         };
         for source in ["", "MW__001__FatMale", "ÄbçДé", "a"] {
             for start in [-2, 0, 1, 2, 4, 5, 40] {
+                let retail_mid = |count: i32| {
+                    let len = source.chars().count() as u32;
+                    let (from, end) = ((start as u32).min(len), (start as u32).wrapping_add(count as u32));
+                    let to = if end < from { from } else { end.min(len) };
+                    source.chars().skip(from as usize).take((to - from) as usize).collect::<String>()
+                };
                 for count in [-1, 0, 1, 2, 3, 100] {
-                    let (from, many) = (start.max(0) as usize, if count > 0 { count as usize } else { usize::MAX });
-                    let expected: String = source.chars().skip(from).take(many).collect();
+                    let expected = retail_mid(count);
                     let mut args = [Value::Str(source.into()), Value::Int(start), Value::Int(count)];
                     assert_eq!(text(operate(Native::Mid, &mut args)), expected.into(), "Mid({source:?}, {start}, {count})");
                 }
                 let mut args = [Value::Str(source.into()), Value::Int(start)];
-                assert_eq!(text(operate(Native::Mid, &mut args)), source.chars().skip(start.max(0) as usize).collect::<String>().into());
+                assert_eq!(text(operate(Native::Mid, &mut args)), retail_mid(65535).into());
                 let left: String = source.chars().take(start.max(0) as usize).collect();
                 assert_eq!(text(operate(Native::Left, &mut args)), left.into(), "Left({source:?}, {start})");
                 let skip = source.chars().count().saturating_sub(start.max(0) as usize);

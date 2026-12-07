@@ -71,6 +71,7 @@ pub use scene::projector_box;
 
 const P2_MODERN: &str = "P2Modern";
 const SHELL: &str = "Shell";
+const DETAIL_CHANGE: &str = "DetailChange";
 /// Retail functions every menu page of a retail-derived shell runs, and our class whose same-named function answers
 /// them: `AddHelpItem` once a page's rows are built (our rows join there), `AddSocialIcons` on the main page (banner).
 const MENU_OVERLAYS: [((&str, &str), &str); 2] = [(("ShellMenuCW", "AddHelpItem"), "ModernMenuGraft"), (("MenuMain", "AddSocialIcons"), "ModernMenuMain")];
@@ -289,14 +290,21 @@ pub fn map_package(name: &str) -> String {
     Path::new("Maps").join(format!("{stem}.fuk")).display().to_string()
 }
 
+/// The first argument that names a map in the install, with any `?Option=Value` it carries (retail's start URL).
 pub fn start_map(args: impl IntoIterator<Item = String>, root: &Path) -> Option<String> {
     args.into_iter().find(|arg| {
-        let path = Path::new(arg);
-        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) || path.is_file() || arg.starts_with(['-', '+']) || arg.contains('=') {
+        let map = url_map(arg);
+        let path = Path::new(map);
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) || path.is_file() || map.starts_with(['-', '+']) || map.contains('=') {
             return false;
         }
-        root.join(map_package(arg)).is_file()
+        root.join(map_package(map)).is_file()
     })
+}
+
+/// The map part of a start URL, before its options.
+pub fn url_map(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
 }
 
 pub fn travel_package(url: &str) -> Option<String> {
@@ -353,7 +361,7 @@ fn start_vm(
     let fresh = previous.is_none();
     let mut vm = match previous {
         Some(mut vm) => {
-            if let Err(error) = vm.leave_level() {
+            if let Err(error) = vm.leave_level(url.unwrap_or_default()) {
                 bevy::log::warn!("travel: {error}");
             }
             vm.set_loader(Arc::clone(&loader));
@@ -428,6 +436,12 @@ fn start_vm(
     progress.set(0.08);
     if fresh && let Err(error) = vm.init_client().and_then(|()| vm.add_viewport_interaction(P2_MODERN, "ModernPhotoMode")) {
         bevy::log::warn!("client: {error}");
+    }
+    if fresh && let Some(level) = vm.level() {
+        vm.store.set(level, p2_vm::classes::LevelInfo::bHighDetailMode, p2_vm::Value::Bool(p2_vm::HIGH_DETAIL_ACTORS));
+        if let Some(game) = vm.store.object_of(level, p2_vm::classes::LevelInfo::Game) {
+            vm.event(game, DETAIL_CHANGE, Vec::new()).ok();
+        }
     }
     let player = vm.login(options).unwrap_or_else(|error| {
         bevy::log::warn!("login: {error}");
@@ -624,6 +638,8 @@ mod tests {
         assert_eq!(start_map(args(&["Nope", "-log", "x=1"]), &root), None);
         assert_eq!(start_map(args(&[file.as_str()]), &root), None);
         assert_eq!(start_map(Vec::new(), &root), None);
+        assert_eq!(start_map(args(&["Church?Mutator=Pkg.Mod"]), &root).as_deref(), Some("Church?Mutator=Pkg.Mod"));
+        assert_eq!(super::url_map("Church?Mutator=Pkg.Mod"), "Church");
     }
 
     #[test]

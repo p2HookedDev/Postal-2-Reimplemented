@@ -23,6 +23,9 @@ pub enum NativeRead {
     Gap(&'static str),
     /// Neither our code nor a retail script uses it; retail's C++ may, unchecked.
     Unread,
+    /// No retail script reads it and no retail function of its class or a subclass touches it (checked against the
+    /// field-reader table): setting it changes nothing.
+    Unused,
 }
 
 impl NativeRead {
@@ -38,6 +41,7 @@ impl NativeRead {
             Self::Internal => "internal",
             Self::Gap(_) => "gap",
             Self::Unread => "unread",
+            Self::Unused => "unused",
         }
     }
 }
@@ -54,6 +58,7 @@ macro_rules! rows {
         $(internal: [$($internal:ident),* $(,)?],)?
         $(gap: [$($gap:ident => $reader:expr),* $(,)?],)?
         $(unread: [$($unread:ident),* $(,)?],)?
+        $(unused: [$($unused:ident),* $(,)?],)?
     })*) => {
         /// One row for every field the header holds: a row names the class that declares the field.
         pub const ROWS: &[(Field<Untyped>, NativeRead)] = &[$(
@@ -67,6 +72,7 @@ macro_rules! rows {
             $($((classes::$class::$internal.erase(), NativeRead::Internal),)*)?
             $($((classes::$class::$gap.erase(), NativeRead::Gap($reader)),)*)?
             $($((classes::$class::$unread.erase(), NativeRead::Unread),)*)?
+            $($((classes::$class::$unused.erase(), NativeRead::Unused),)*)?
         )*];
     };
 }
@@ -92,7 +98,7 @@ rows! {
     }
     SuperSpriteEmitter {
         written: [LineStart, LineEnd, LocationShapeExtend, AllowParticleSpawn],
-        unread: [CoordinateSystemExtend],
+        unused: [CoordinateSystemExtend],
     }
     Commandlet {
         editor: [
@@ -132,7 +138,7 @@ rows! {
             bBlockZeroExtentTraces, bBlockNonZeroExtentTraces, bUseCylinderCollision, bBlockKarma,
             bSkipEncroachmentCheck, bIgnoreOutOfWorld, bBounce, bFixedRotationDir, bRotateToDesired, bInterpolating,
             bJustTeleported, Mass, Buoyancy, RotationRate, DesiredRotation, KParams, ForceType, ForceRadius, ForceScale,
-            ActorID, bOrientOnSlope,
+            ActorID, bOrientOnSlope, SpawnPropertyText, SpawnPropertyValue,
         ],
         script: [
             bAnimByOwner, bCanTeleport, bHighDetail, bClientAnim, bNetDirty, bAlwaysRelevant, bReplicateInstigator,
@@ -146,13 +152,14 @@ rows! {
             LineColor, bShadowCast, bStaticLighting, bAutoAlignToTerrain, ColLocation, bHiddenEd, bHiddenEdGroup,
             bDirectional, bSelected, bEdShouldSnap, bPathColliding, RepSkin, bNetTemporary, bNetOptional,
             bOnlyDirtyReplication, bAlwaysZeroBoneOffset, NetTag, DrawLineActors, NetUpdateFrequency, bNetRelevant,
-            bEdSnap, bTempEditor, bObsolete, bPathTemp, bLockLocation,
+            bEdSnap, bTempEditor, bObsolete, bPathTemp, bLockLocation, Leaves,
         ],
         internal: [bTicked, MeshInstance, CollisionTag, Projectors],
         gap: [
             JoinedTag => "Engine: base-chain test treats actors with the same non-zero JoinedTag (Karma-joined) as one",
         ],
-        unread: [DeletedOnTick, Leaves, Deleted, LightingTag, ActorTag, SpawnPropertyText, SpawnPropertyValue],
+        unread: [DeletedOnTick, ActorTag],
+        unused: [Deleted, LightingTag],
     }
     AdminBase {
         script: [bAdmin],
@@ -160,7 +167,7 @@ rows! {
     AIController {
         vm: [bAdjustFromWalls],
         script: [MyScript, Skill],
-        unread: [bHunting],
+        unused: [bHunting],
     }
     AIMarker {
         gap: [markedScript => "Engine: IsIdentifiedAs also answers to its AIScript's name"],
@@ -177,7 +184,7 @@ rows! {
             MaxAmmo, AmmoAmount, bRecommendSplashDamage, bTossed, bTrySplash, bLeadTarget, bInstantHit, bSplashDamage,
             ProjectileClass, WarnTargetPct, RefireRate,
         ],
-        unread: [PickupAmmo, MyDamageType, FireSound],
+        unused: [PickupAmmo, MyDamageType, FireSound],
     }
     AnimNotify {
         editor: [Revision],
@@ -187,7 +194,7 @@ rows! {
     }
     AnimNotify_Effect {
         vm: [EffectClass, Bone, OffsetLocation, OffsetRotation, Attach, Tag, DrawScale, DrawScale3D],
-        unread: [LastSpawnedEffect],
+        unused: [LastSpawnedEffect],
     }
     AnimNotify_MatSubAction {
         gap: [SubAction => "Engine: Notify starts its SubAction in the owner's running Matinee scene"],
@@ -206,13 +213,11 @@ rows! {
             NoiseDeterminesEndPoint, UseBranching,
         ],
         load: [BranchProbability, BranchEmitter, BranchSpawnAmountRange, LinkupLifetime],
-        internal: [HFPoints, LFPoints],
+        internal: [
+            HFPoints, LFPoints, SheetsUsed, VerticesPerParticle, IndicesPerParticle, PrimitivesPerParticle,
+            BeamValueSum,
+        ],
         gap: [
-            SheetsUsed => "Engine: UBeamEmitter Initialize/RenderParticles size and draw the beam sheets from these counts",
-            VerticesPerParticle => "Engine: UBeamEmitter Initialize/RenderParticles size and draw the beam sheets from these counts",
-            IndicesPerParticle => "Engine: UBeamEmitter Initialize/RenderParticles size and draw the beam sheets from these counts",
-            PrimitivesPerParticle => "Engine: UBeamEmitter Initialize/RenderParticles size and draw the beam sheets from these counts",
-            BeamValueSum => "Engine: UBeamEmitter picks a BeamEndPoints entry by weight against this sum",
             HitActors => "Engine: UBeamEmitter UpdateActorHitList finds the actor per end point ActorTag and PTEP_Actor beams end at it",
         ],
     }
@@ -227,7 +232,7 @@ rows! {
     }
     Brush {
         editor: [CsgOper, MainScale, PostScale, PolyFlags, PostPivot, TempScale, BrushColor, bColored],
-        unread: [UnusedLightMesh],
+        unused: [UnusedLightMesh],
     }
     CameraEffect {
         vm: [Alpha, FinalEffect],
@@ -242,7 +247,7 @@ rows! {
         ],
         script: [SpaceY, Z, bNoSmooth, SmallFont],
         internal: [pCanvasUtil],
-        unread: [MedFont, BigFont, HugeFont],
+        unused: [MedFont, BigFont, HugeFont],
     }
     CheatManager {
         script: [LockedRotation],
@@ -258,7 +263,7 @@ rows! {
             ConsoleKey, TypingKey, bTypingKey, HistoryTop, HistoryBot, HistoryCur, TypedStr, History, bTyping,
             bIgnoreKeys, bGotKeyBindings,
         ],
-        unread: [bAlt],
+        unused: [bAlt],
     }
     ConstantColor {
         load: [Color],
@@ -277,7 +282,7 @@ rows! {
             OldMessageTime, PlayerReplicationInfoClass, PawnClass, PreviousPawnClass, ViewX, ViewY, ViewZ, StartSpot,
             LastPawnWeapon,
         ],
-        unread: [home],
+        unused: [home],
     }
     Cubemap {
         load: [Faces],
@@ -290,7 +295,7 @@ rows! {
             PawnDamageSounds, LowGoreDamageEffect, LowGoreDamageEmitter, LowGoreDamageSounds, LowDetailEffect,
             LowDetailEmitter, DamageDesc, DamageThreshold,
         ],
-        unread: [
+        unused: [
             ViewFlash, ViewFog, DamageEffect, DamageWeaponName, bInstantHit, bFastInstantHit, FlashScale, DamageKick,
         ],
     }
@@ -300,7 +305,7 @@ rows! {
             bDamageable, bPushSoundPlaying, bSplash, PushSound, EndPushSound, contents, NumFrags, FragSkin, FragType,
             FragMomentum, SplashTime,
         ],
-        unread: [EffectWhenDestroyed],
+        unused: [EffectWhenDestroyed],
     }
     DecorationList {
         load: [Decorations],
@@ -313,17 +318,14 @@ rows! {
     Emitter {
         drawn: [Emitters],
         load: [AutoReset, AutoDestroy, GlobalOffsetRange, TimeTillResetRange, DisableFogging],
+        internal: [
+            Initialized, BoundingBox, GlobalOffset, TimeTillReset, UseParticleProjectors, ParticleMaterial,
+            DeleteParticleEmitters,
+        ],
         gap: [
-            Initialized => "Engine: Tick initializes on the first tick (GlobalOffset, TimeTillReset, ParticleMaterial)",
-            BoundingBox => "Engine: Tick sums the emitters' boxes for culling and projector checks",
             EmitterRadius => "Engine: Tick sizes the actor collision cylinder over the particles while an emitter uses actor forces",
             EmitterHeight => "Engine: Tick sizes the actor collision cylinder over the particles while an emitter uses actor forces",
             ActorForcesEnabled => "Engine: Tick sizes the actor collision cylinder over the particles while an emitter uses actor forces",
-            GlobalOffset => "Engine: Tick draws GlobalOffset/TimeTillReset and resets the system when the time runs out",
-            TimeTillReset => "Engine: Tick draws GlobalOffset/TimeTillReset and resets the system when the time runs out",
-            UseParticleProjectors => "Engine: Render gathers projectors into the ParticleMaterial when any emitter AcceptsProjectors",
-            ParticleMaterial => "Engine: emitters fill the actor ParticleMaterial each draw and pass it to the render device",
-            DeleteParticleEmitters => "Engine: PostScriptDestroyed frees the emitter objects of a spawned emitter",
         ],
     }
     Engine {
@@ -343,7 +345,7 @@ rows! {
             bShowAnimStats => "Engine: a STAT command toggles it; Render draws its stats block",
             UseSound => "Engine: InitAudio creates no audio device when UseSound is off",
         ],
-        unread: [
+        unused: [
             bShowNetStats, bShowHistograph, bShowXboxMemStats, bShowMatineeStats, bShowAudioStats, CacheSizeMegs,
             CurrentTickRate,
         ],
@@ -376,18 +378,12 @@ rows! {
         vm: [FluidGridType, FluidGridSpacing, FluidXSize, FluidYSize],
         script: [ShootStrength, TouchStrength, ShootEffect, OrientShootEffect, TouchEffect, OrientTouchEffect],
         editor: [TestRipple, TestRippleSpeed, TestRippleStrength, TestRippleRadius, ClampTerrain, TestRippleAng],
+        internal: [
+            Verts0, Verts1, VertAlpha, LatestVerts, FluidBoundingBox, FluidOrigin, TimeRollover, Primitive,
+            Oscillators, bHasWarmedUp,
+        ],
         gap: [
             bShowBoundingBox => "Engine: AFluidSurfaceInfo render draws a debug box around the surface when set",
-            Verts0 => "Engine: AFluidSurfaceInfo simulation and render keep the two height buffers, alpha and grid origin",
-            Verts1 => "Engine: AFluidSurfaceInfo simulation and render keep the two height buffers, alpha and grid origin",
-            VertAlpha => "Engine: AFluidSurfaceInfo simulation and render keep the two height buffers, alpha and grid origin",
-            LatestVerts => "Engine: AFluidSurfaceInfo simulation and render keep the two height buffers, alpha and grid origin",
-            FluidBoundingBox => "Engine: AFluidSurfaceInfo simulation and render keep the two height buffers, alpha and grid origin",
-            FluidOrigin => "Engine: AFluidSurfaceInfo simulation and render keep the two height buffers, alpha and grid origin",
-            TimeRollover => "Engine: UpdateSimulation warms up once and steps at UpdateRate, carrying the remainder",
-            Primitive => "Engine: the fluid surface primitive serves its traces and rendering",
-            Oscillators => "Engine: AFluidSurfaceInfo update plings each linked FluidSurfaceOscillator",
-            bHasWarmedUp => "Engine: UpdateSimulation warms up once and steps at UpdateRate, carrying the remainder",
         ],
     }
     FluidSurfaceOscillator {
@@ -417,7 +413,7 @@ rows! {
             GameReplicationInfoClass, GameReplicationInfo, GameStats, GameStatsClass, bAllowMatineeFastForward,
         ],
         editor: [bCanChangeSkin],
-        unread: [GameUMenuType, MultiplayerUMenuType, GameOptionsMenuType, OtherMesgGroup, bUseDynamicShadows],
+        unused: [GameUMenuType, MultiplayerUMenuType, GameOptionsMenuType, OtherMesgGroup, bUseDynamicShadows],
     }
     GameReplicationInfo {
         vm: [bTeamGame],
@@ -440,7 +436,7 @@ rows! {
             bHideHUD, TextMessages, MessageLife,
         ],
         editor: [ConnectingMessage],
-        unread: [HUDConfigWindowType, LoadingMessage, SavingMessage],
+        unused: [HUDConfigWindowType, LoadingMessage, SavingMessage],
     }
     I3DL2Listener {
         gap: [
@@ -476,7 +472,7 @@ rows! {
             bDecayHFLimit => "ALAudio: SetI3DL2Listener sends the listener zone's ZoneEffect reverb to EAX when UseEAX is on",
             Updated => "ALAudio: SetI3DL2Listener resends the same ZoneEffect when Updated is set, then clears it",
         ],
-        unread: [Environment],
+        unused: [Environment],
     }
     Interaction {
         script: [bActive, bVisible, bRequiresTick, ViewportOwner, Master],
@@ -491,7 +487,7 @@ rows! {
             ThirdPersonActor, ThirdPersonMesh, ThirdPersonStaticMesh, ThirdPersonScale, ThirdPersonRelativeLocation,
             ThirdPersonRelativeRotation, AttachmentClass, Icon, ItemName,
         ],
-        unread: [StatusIcon],
+        unused: [StatusIcon],
     }
     InventorySpot {
         vm: [markedItem],
@@ -524,7 +520,7 @@ rows! {
     }
     KCarWheelJoint {
         vm: [bKSteeringLocked, KSuspLowLimit, KSuspHighLimit, KSuspStiffness, KSuspDamping, KSuspRef],
-        unread: [
+        unused: [
             KSteerAngle, KProportionalGap, KMaxSteerTorque, KMaxSteerSpeed, KMotorTorque, KMaxSpeed, KBraking,
             KWheelOnGround, KWheelHeight,
         ],
@@ -547,17 +543,17 @@ rows! {
             KUseAltDesired,
         ],
         script: [KCurrentAngle],
-        unread: [KProportionalGap],
+        unused: [KProportionalGap],
     }
     KTire {
-        unread: [
+        unused: [
             WheelJoint, RollFriction, LateralFriction, RollSlip, LateralSlip, MinSlip, SlipRate, Softness, Adhesion,
             Restitution, GroundSlipVel, GroundSlipVec, SpinSpeed,
         ],
     }
     KVehicle {
         script: [Steering, Throttle, CamPosIndex, CamPos, Driver, ExitPos, bLookSteer, LookSteerSens],
-        unread: [ExitRot, DrivePos, DriveRot, bAutoDrive],
+        unused: [ExitRot, DrivePos, DriveRot, bAutoDrive],
     }
     Ladder {
         vm: [MyLadder],
@@ -593,7 +589,7 @@ rows! {
             DefaultTexture => "Engine: RenderDecorations uses it for a decoration mesh section without a material",
             HubStackLevel => "Engine: LoadMap carries the hub travel depth across loads",
         ],
-        unread: [bGrabBagCompatible, LocalizedPkg, bAggressiveLOD, PlayerDoppler, bNeverPrecache],
+        unused: [bGrabBagCompatible, LocalizedPkg, bAggressiveLOD, PlayerDoppler, bNeverPrecache],
     }
     LevelSummary {
         script: [Title, Author, Description, Screenshot, DecoTextName, IdealPlayerCountMin, IdealPlayerCountMax],
@@ -605,7 +601,7 @@ rows! {
     }
     LiftExit {
         script: [LiftTag, MyLift, KeyFrame],
-        unread: [SuggestedKeyFrame],
+        unused: [SuggestedKeyFrame],
     }
     Light {
         load: [MinCoronaSize, MaxCoronaSize],
@@ -623,10 +619,9 @@ rows! {
     }
     Material {
         script: [FallbackMaterial, SurfaceType],
+        internal: [Validated, UseFallback],
         gap: [
             DefaultMaterial => "D3DDrv: SetMaterial draws the Material class default DefaultMaterial for a missing material or one that failed with no fallback",
-            UseFallback => "D3DDrv: SetMaterial marks a material that cannot be drawn and the walk then draws its FallbackMaterial",
-            Validated => "D3DDrv: SetMaterial validates a material once and remembers it",
         ],
     }
     MaterialSwitch {
@@ -641,7 +636,7 @@ rows! {
         written: [UseMeshBlendMode, RenderTwoSided],
         load: [UseParticleColor],
         vm: [StaticMesh],
-        gap: [MeshExtent => "Engine: UMeshEmitter Initialize takes the mesh box for bounds and the collision extent"],
+        internal: [MeshExtent],
     }
     Modifier {
         vm: [Material],
@@ -661,14 +656,14 @@ rows! {
         ],
         // Retail turns a rotating mover whether or not it was drawn; only the editor's path review reads bNoAIRelevance.
         editor: [WorldRaytraceKey, BrushRaytraceKey, bDynamicLightMover, SavedPos, SavedRot, bAutoDoor, bNoAIRelevance],
-        unread: [OldPrePivot, bPlayerOnly],
+        unused: [OldPrePivot, bPlayerOnly],
     }
     Movie {
         internal: [FMovie],
     }
     MovieTexture {
         script: [Movie, MovieFilename],
-        unread: [FrameRate],
+        unused: [FrameRate],
     }
     Mutator {
         script: [NextMutator, DefaultWeapon, DefaultWeaponName, bUserAdded, GroupName, FriendlyName, Description],
@@ -684,7 +679,7 @@ rows! {
             bSourceOnly, bMustBeReachable,
         ],
         internal: [visitedWeight, previousPath],
-        unread: [bestPathWeight],
+        unused: [bestPathWeight],
     }
     // Retail's note code is only the editor's map check.
     Note {
@@ -692,7 +687,7 @@ rows! {
     }
     OpacityModifier {
         load: [Opacity],
-        unread: [bOverrideTexModifier],
+        unused: [bOverrideTexModifier],
     }
     Palette {
         load: [Colors],
@@ -720,45 +715,27 @@ rows! {
         load: [Texture],
         vm: [Owner, ActiveParticles],
         editor: [ResetAfterChange, Name],
+        internal: [
+            Initialized, Inactive, InactiveTime, Particles, ParticleIndex, PPSFraction, BoundingBox,
+            RealDisableFogging, AllParticlesDead, WarmedUp, OtherIndex, InitialDelay, GlobalOffset, TimeTillReset,
+            MaxActiveParticles, CurrentCollisionSoundIndex, MaxSizeScale, KillPending,
+        ],
         gap: [
             ExtentMultiplier => "Engine: UParticleEmitter UpdateParticles scales a collision direction by RealExtentMultiplier but P2 never uses the result",
             UseCollisionPlanes => "Engine: UParticleEmitter UpdateParticles tests collision planes when the trace misses",
             CollisionPlanes => "Engine: UParticleEmitter UpdateParticles tests collision planes when the trace misses",
-            Initialized => "Engine: Tick and UParticleEmitter state (init, delay, warm-up, inactivity, auto reset, kill)",
-            Inactive => "Engine: Tick and UParticleEmitter state (init, delay, warm-up, inactivity, auto reset, kill)",
-            InactiveTime => "Engine: Tick and UParticleEmitter state (init, delay, warm-up, inactivity, auto reset, kill)",
-            Particles => "Engine: UParticleEmitter UpdateParticles/SpawnParticles slot array, spawn index, rate fraction and bounds scale",
-            ParticleIndex => "Engine: UParticleEmitter UpdateParticles/SpawnParticles slot array, spawn index, rate fraction and bounds scale",
-            PPSFraction => "Engine: UParticleEmitter UpdateParticles/SpawnParticles slot array, spawn index, rate fraction and bounds scale",
-            BoundingBox => "Engine: UParticleEmitter UpdateParticles grows the emitter box for culling",
             RealExtentMultiplier => "Engine: UParticleEmitter UpdateParticles scales a collision direction by RealExtentMultiplier but P2 never uses the result",
-            RealDisableFogging => "Engine: Tick ORs the actor and emitter DisableFogging for drawing",
-            AllParticlesDead => "Engine: Tick and UParticleEmitter state (init, delay, warm-up, inactivity, auto reset, kill)",
-            WarmedUp => "Engine: Tick and UParticleEmitter state (init, delay, warm-up, inactivity, auto reset, kill)",
-            OtherIndex => "Engine: UParticleEmitter UpdateParticles/SpawnParticles slot array, spawn index, rate fraction and bounds scale",
-            InitialDelay => "Engine: Tick and UParticleEmitter state (init, delay, warm-up, inactivity, auto reset, kill)",
-            GlobalOffset => "Engine: Tick and UParticleEmitter state (init, delay, warm-up, inactivity, auto reset, kill)",
-            TimeTillReset => "Engine: Tick and UParticleEmitter state (init, delay, warm-up, inactivity, auto reset, kill)",
-            MaxActiveParticles => "Engine: UParticleEmitter UpdateParticles/SpawnParticles slot array, spawn index, rate fraction and bounds scale",
-            CurrentCollisionSoundIndex => "Engine: UParticleEmitter UpdateParticles PTSC_LinearGlobal takes and advances it",
-            MaxSizeScale => "Engine: UParticleEmitter UpdateParticles/SpawnParticles slot array, spawn index, rate fraction and bounds scale",
-            KillPending => "Engine: Tick and UParticleEmitter state (init, delay, warm-up, inactivity, auto reset, kill)",
         ],
-        unread: [PS2Data],
+        unused: [PS2Data],
     }
     ParticleMaterial {
         load: [RenderTwoSided, AlphaTest, AlphaRef],
+        internal: [
+            ParticleBlending, BlendBetweenSubdivisions, UseTFactor, BitmapMaterial, ZTest, ZWrite, AcceptsProjectors,
+            NumProjectors, Projectors,
+        ],
         gap: [
-            ParticleBlending => "D3DDrv: SetParticleMaterial sets blending, texture stages and depth state from the ParticleMaterial",
-            BlendBetweenSubdivisions => "D3DDrv: SetParticleMaterial sets blending, texture stages and depth state from the ParticleMaterial",
-            UseTFactor => "D3DDrv: SetParticleMaterial sets blending, texture stages and depth state from the ParticleMaterial",
-            BitmapMaterial => "D3DDrv: SetParticleMaterial sets blending, texture stages and depth state from the ParticleMaterial",
-            ZTest => "D3DDrv: SetParticleMaterial sets blending, texture stages and depth state from the ParticleMaterial",
-            ZWrite => "D3DDrv: SetParticleMaterial sets blending, texture stages and depth state from the ParticleMaterial",
             Wireframe => "D3DDrv: SetParticleMaterial draws wireframe when the viewport is in wire mode",
-            AcceptsProjectors => "D3DDrv: SetParticleMaterial adds one stage per projector slot so projectors land on particles",
-            NumProjectors => "D3DDrv: SetParticleMaterial adds one stage per projector slot so projectors land on particles",
-            Projectors => "D3DDrv: SetParticleMaterial adds one stage per projector slot so projectors land on particles",
         ],
     }
     PathNode {
@@ -797,7 +774,7 @@ rows! {
         gap: [
             bRollToDesired => "Engine: physicsRotation turns roll toward DesiredRotation.Roll and keeps desired pitch",
         ],
-        unread: [noise1other, noise2other, LastPainSound, RootBone],
+        unused: [noise1other, noise2other, LastPainSound, RootBone],
     }
     PhysicsVolume {
         load: [bDistanceFog, DistanceFogColor, DistanceFogStart, DistanceFogEnd],
@@ -823,7 +800,7 @@ rows! {
         ],
         script: [bSuspendPrecaching, CurrentNetSpeed, ConfiguredInternetSpeed, SelectedCursor],
         editor: [ConfiguredLanSpeed],
-        unread: [vfOut, vfExec],
+        unused: [vfOut, vfExec],
     }
     PlayerController {
         vm: [
@@ -851,7 +828,7 @@ rows! {
             ShowFlags => "Engine: viewport and render code test the show flags (realtime, actors, particles...; 'show' console command)",
             RendMap => "Engine: UViewport mode tests (IsWire, IsOrtho, IsLit...) pick the render mode ('rmode' console command)",
         ],
-        unread: [
+        unused: [
             aBaseZ, AnnouncerVolume, NoPauseMessage, LocalMessageClass, MaxShakeRoll, MaxShakeOffset, ShakeRollRate,
             ShakeRollTime, StartedFiring, OldAmmo, AddUp, AddRot,
         ],
@@ -887,7 +864,7 @@ rows! {
     Projectile {
         vm: [MaxSpeed],
         script: [speed, TossZ, Damage, DamageRadius, MomentumTransfer, MyDamageType, ExplosionDecal, ExploWallOut],
-        unread: [SpawnSound, ImpactSound],
+        unused: [SpawnSound, ImpactSound],
     }
     Projector {
         load: [
@@ -916,7 +893,7 @@ rows! {
             Affect, AffectedActor, bCinematicView, PlayerScriptTag, bLetPlayerSkipIfSeen, PrecedingScenesPawn,
             bForbidPausing, CantSkipMessage,
         ],
-        unread: [DollyOffset],
+        unused: [DollyOffset],
     }
     Scout {
         vm: [MaxLandingVelocity],
@@ -928,7 +905,7 @@ rows! {
             Wireframe => "D3DDrv: SetShaderMaterial sets wire fill mode for a Wireframe shader",
             ModulateStaticLighting2X => "D3DDrv: SetShaderMaterial uses a 2x modulate with grey for static lighting when set",
         ],
-        unread: [PerformLightingOnSpecularPass],
+        unused: [PerformLightingOnSpecularPass],
     }
     ShadowBitmapMaterial {
         vm: [CullDistance],
@@ -936,7 +913,7 @@ rows! {
         gap: [
             TextureInterfaces => "Engine: Get renders the shadow actor into its render targets and blurs one into the other",
         ],
-        unread: [bBlobShadow, ShadowDarkness, BlobShadow],
+        unused: [bBlobShadow, ShadowDarkness, BlobShadow],
     }
     SparkEmitter {
         internal: [VertexBuffer, IndexBuffer, VerticesPerParticle, IndicesPerParticle, PrimitivesPerParticle],
@@ -954,7 +931,7 @@ rows! {
     StationaryWeapons {
         script: [TeamIndex, Meshes, bActive],
         editor: [bLastActive],
-        unread: [bIgnoreTeammates],
+        unused: [bIgnoreTeammates],
     }
     SubActionCameraEffect {
         vm: [CameraEffect, StartAlpha, EndAlpha, DisableAfterDuration],
@@ -998,36 +975,24 @@ rows! {
             bChangesVelocity, bChangesYaw, bReversesX, bReversesY, bReversesZ, TargetVelocity, TriggerActor,
             TriggerActor2, LastFired,
         ],
-        unread: [ProductRequired],
+        unused: [ProductRequired],
     }
     TerrainInfo {
         load: [
             TerrainMap, TerrainScale, Layers, DecoLayers, QuadVisibilityBitmap, EdgeTurnBitmap, TerrainSectorSize,
             Inverted, Vertices, HeightmapX, HeightmapY, VertexColors,
         ],
-        editor: [ShowGrid, PaintedColor, OldTerrainMap],
+        editor: [ShowGrid, PaintedColor, OldTerrainMap, SelectedVertices],
+        internal: [
+            JustLoaded, DecoLayerData, Sectors, SectorsX, SectorsY, Primitive, FaceNormals, ToWorld, ToHeightmap,
+            RenderCombinations, VertexStreams,
+        ],
         gap: [
-            JustLoaded => "Engine: ATerrainInfo CheckComputeDataOnLoad rebuilds vertex buffers and triangles once after load",
-            DecoLayerData => "Engine: ATerrainInfo UpdateDecorations/RenderDecorations keep and draw the deco instances per sector",
-            Sectors => "Engine: SetupSectors splits the heightmap into sectors and builds their vertex streams and layer combinations",
-            SectorsX => "Engine: SetupSectors splits the heightmap into sectors and builds their vertex streams and layer combinations",
-            SectorsY => "Engine: SetupSectors splits the heightmap into sectors and builds their vertex streams and layer combinations",
-            Primitive => "Engine: the terrain primitive serves line checks and drawing",
-            FaceNormals => "Engine: ATerrainInfo Update computes per-quad face normals for lighting and collision",
-            ToWorld => "Engine: CalcCoords transforms between heightmap and world for drawing, traces and Karma",
-            ToHeightmap => "Engine: CalcCoords transforms between heightmap and world for drawing, traces and Karma",
-            RenderCombinations => "Engine: SetupSectors splits the heightmap into sectors and builds their vertex streams and layer combinations",
-            VertexStreams => "Engine: SetupSectors splits the heightmap into sectors and builds their vertex streams and layer combinations",
             OldHeightmap => "Engine: ATerrainInfo PostLoad converts an old-version heightmap array into a TerrainMap texture",
         ],
-        unread: [SelectedVertices],
     }
     TerrainMaterial {
-        gap: [
-            Layers => "D3DDrv: SetTerrainMaterial draws a sector pass from the layers and render method the terrain renderer fills",
-            RenderMethod => "D3DDrv: SetTerrainMaterial draws a sector pass from the layers and render method the terrain renderer fills",
-            FirstPass => "D3DDrv: SetTerrainMaterial draws a sector pass from the layers and render method the terrain renderer fills",
-        ],
+        internal: [Layers, RenderMethod, FirstPass],
     }
     TexCoordSource {
         load: [SourceChannel],
@@ -1054,23 +1019,19 @@ rows! {
     }
     TexPanner {
         load: [PanDirection, PanRate],
-        gap: [
-            M => "Engine: TexPanner::GetMatrix builds the UV matrix in M each frame and D3DDrv multiplies it into the stage",
-        ],
+        internal: [M],
     }
     TexRotator {
-        load: [TexRotationType, UOffset, VOffset, OscillationRate, OscillationAmplitude, OscillationPhase],
-        vm: [Rotation],
-        gap: [
-            M => "Engine: TexRotator::GetMatrix builds the UV matrix in M each frame and D3DDrv multiplies it into the stage",
-            ConstantRotation => "Engine: PostLoad turns a saved ConstantRotation into TR_ConstantlyRotating",
+        load: [
+            TexRotationType, UOffset, VOffset, OscillationRate, OscillationAmplitude, OscillationPhase,
+            ConstantRotation,
         ],
+        vm: [Rotation],
+        internal: [M],
     }
     TexScaler {
         load: [UScale, VScale, UOffset, VOffset],
-        gap: [
-            M => "Engine: TexScaler::GetMatrix builds the UV matrix in M each frame and D3DDrv multiplies it into the stage",
-        ],
+        internal: [M],
     }
     Texture {
         load: [
@@ -1078,21 +1039,17 @@ rows! {
             MaxFrameRate, Mips,
         ],
         editor: [bHasComp, CompFormat],
-        internal: [__LastUpdateTime],
+        internal: [
+            __LastUpdateTime, AnimCurrent, Accumulator, RenderInterface, bRealtime, bRealtimeChanged, bParametric,
+        ],
         gap: [
-            bRealtime => "Engine: Update marks a realtime texture changed so the render device uploads it again",
-            bParametric => "Engine: Serialize and the render device skip stored mips for parametric (procedural) textures",
-            bRealtimeChanged => "Engine: Update marks a realtime texture changed so the render device uploads it again",
             NormalLOD => "Engine: DefaultLOD clamps NormalLOD plus the client detail bias between MinLOD and MaxLOD to pick the first mip",
             MinLOD => "Engine: DefaultLOD clamps NormalLOD plus the client detail bias between MinLOD and MaxLOD to pick the first mip",
             MaxLOD => "Engine: DefaultLOD clamps NormalLOD plus the client detail bias between MinLOD and MaxLOD to pick the first mip",
-            AnimCurrent => "Engine: Tick/ConstantTimeTick steps the AnimNext flipbook at the MinFrameRate/MaxFrameRate pace",
             PrimeCount => "Fire: Prime runs max(PrimeCount, 48) simulation steps before a procedural texture is first shown",
             PrimeCurrent => "Fire: Prime runs max(PrimeCount, 48) simulation steps before a procedural texture is first shown",
-            Accumulator => "Engine: Tick/ConstantTimeTick steps the AnimNext flipbook at the MinFrameRate/MaxFrameRate pace",
-            RenderInterface => "Engine: GetRenderInterface hands the render device its FStaticTexture",
         ],
-        unread: [
+        unused: [
             MipZero, MaxColor, InternalTime, DetailTexture, EnvironmentMap, EnvMapTransformType, bHighColorQuality,
             bHighTextureQuality,
         ],
@@ -1136,7 +1093,7 @@ rows! {
             MuzzleFlashSize, MFTexture, FlashCount, bMuzzleFlash, bSetFlashTime, bDrawMuzzleFlash, InstFlash, InstFog,
         ],
         editor: [bAutoFire],
-        unread: [
+        unused: [
             WeaponDescription, NameColor, bSteadyToggle, bMuzzleFlashParticles, MuzzleFlashMesh, MuzzleFlashScale,
             MuzzleFlashStyle, MuzzleFlashTexture, FireAdjust,
         ],
@@ -1144,7 +1101,7 @@ rows! {
     WeaponAttachment {
         script: [FlashCount, FiringMode],
         editor: [bAutoFire],
-        unread: [FiringSpeed],
+        unused: [FiringSpeed],
     }
     ZoneInfo {
         tick: [bDistanceFog, DistanceFogColor, DistanceFogStart, DistanceFogEnd],
@@ -1160,7 +1117,7 @@ rows! {
         gap: [
             EnvironmentMap => "Engine: Render takes the zone's (else the level's) EnvironmentMap for an environment-mapped vertex mesh",
         ],
-        unread: [ZoneEffect],
+        unused: [ZoneEffect],
     }
     FireTexture {
         editor: [
@@ -1181,13 +1138,12 @@ rows! {
     }
     FractalTexture {
         editor: [DrawPhase],
+        internal: [UMask, VMask],
         gap: [
-            UMask => "Fire: procedural textures wrap coordinates with UMask/VMask (WetTexture drop movers, fire sparks)",
-            VMask => "Fire: procedural textures wrap coordinates with UMask/VMask (WetTexture drop movers, fire sparks)",
             GlobalPhase => "Fire: WaterRedrawDrops and RedrawSparks advance and use the global phase counter",
             AuxPhase => "Fire: RedrawSparks reads the auxiliary phase",
         ],
-        unread: [LightOutput, SoundOutput],
+        unused: [LightOutput, SoundOutput],
     }
     IceTexture {
         load: [SourceTexture, Frequency],
@@ -1211,28 +1167,21 @@ rows! {
             LocalSource => "Fire: UIceTexture RenderIce/BlitIceTex/BlitTexIce blit the glass over the source at the pan position",
             ForceRefresh => "Fire: RenderIce skips the redraw while the position is unchanged and no refresh is forced",
         ],
-        unread: [TickAccu],
+        unused: [TickAccu],
     }
     WaterTexture {
         load: [WaveAmp, NumDrops, Drops],
         editor: [DropType, FX_Frequency, FX_Phase, FX_Size, FX_Depth],
-        gap: [
-            SourceFields => "Fire: CalculateWater/WaterRedrawDrops step the two wave fields",
-            RenderTable => "Fire: SetRefractionTable builds the gradient-to-shift table from WaveAmp",
-            WaterParity => "Fire: CalculateWater alternates which field is rewritten each step",
-            OldWaveAmp => "Fire: PostLoad rebuilds the refraction table when WaveAmp changed",
-        ],
-        unread: [FX_Amplitude, FX_Speed, FX_Radius, FX_Time, WaterTable],
+        internal: [SourceFields, RenderTable, WaterParity, OldWaveAmp],
+        unused: [FX_Amplitude, FX_Speed, FX_Radius, FX_Time, WaterTable],
     }
     WaveTexture {
-        unread: [BumpMapLight, BumpMapAngle, PhongRange, PhongSize],
+        gap: [BumpMapLight => "Fire: UWaveTexture Init reads it to light the wave bump map (wave textures are not built)"],
+        unused: [BumpMapAngle, PhongRange, PhongSize],
     }
     WetTexture {
         load: [SourceTexture],
-        internal: [OldSourceTex],
-        gap: [
-            LocalSourceBitmap => "Fire: UWetTexture PostLoad/ApplyWetTexture keep a local copy of the source bitmap and refresh it when the source changes",
-        ],
+        internal: [OldSourceTex, LocalSourceBitmap],
     }
     ACTION_WaitForEvent {
         script: [ExternalEvent, t],
@@ -1267,7 +1216,7 @@ rows! {
         gap: [
             bSimpleBasedPhysicsAnim => "FPSGame: UpdateMovementAnimation plays PhysPlayRunning/Walking/Standing with channels 2-11 off",
         ],
-        unread: [bDupPawn, DupPawn],
+        unused: [bDupPawn, DupPawn],
     }
     FPSPlayer {
         script: [
@@ -1330,7 +1279,7 @@ mod tests {
     use super::*;
     use crate::native::classes::CLASSES;
 
-    const UNREAD: usize = 145;
+    const UNREAD: usize = 2;
 
     #[test]
     fn every_field_of_the_header_has_exactly_one_row() {

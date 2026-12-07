@@ -1421,7 +1421,7 @@ fn new_game_travels_in_the_same_vm() {
     let url = url.unwrap_or_else(|| panic!("no travel; log tail {:?}", vm.diagnostics.log.iter().rev().take(10).collect::<Vec<_>>()));
     let name = url.split(['?', '#']).next().unwrap().trim_end_matches(".fuk").to_owned();
     let options = url.find(['?', '#']).map_or("", |i| &url[i..]).to_owned();
-    vm.leave_level().unwrap();
+    vm.leave_level(&url).unwrap();
     assert!(vm.player().is_none() && vm.level().is_none());
     next_loader = {
         let mut next = loader.clone();
@@ -1467,7 +1467,7 @@ fn new_game_travels_in_the_same_vm() {
         other => panic!("no first day {other:?}"),
     };
     let name = url.split('?').next().unwrap().trim_end_matches(".fuk").to_owned();
-    vm.leave_level().unwrap();
+    vm.leave_level(&url).unwrap();
     monday = {
         let mut next = next_loader.0.clone();
         let id = next.load(&name).unwrap();

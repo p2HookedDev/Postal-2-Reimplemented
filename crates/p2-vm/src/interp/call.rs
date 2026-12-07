@@ -2,7 +2,7 @@ use std::sync::Arc;
 use p2_script::{Callee, Expr};
 use crate::{ClassId, Error, ObjectId, LoaderRef, Value, Vm};
 use super::{
-    Frame, Function, Place, SITE_FUNCTION_MASK, Target, is_place, linked, set_link, site_key, truthy,
+    Caller, Frame, Function, Place, SITE_FUNCTION_MASK, Target, is_place, linked, set_link, site_key, truthy,
 };
 
 impl<L: LoaderRef> Vm<L> {
@@ -131,7 +131,14 @@ impl<L: LoaderRef> Vm<L> {
         values: Vec<Value>,
         outs: Vec<(usize, Place)>,
     ) -> Result<Option<Value>, Error> {
-        let (value, mut params) = self.run(function, context, class, values)?;
+        let statements = &frame.function.statements;
+        // A native's frame position is the byte after its call, which for a call statement is the next one's start.
+        let offset = statements.get(frame.pc + 1).or_else(|| statements.get(frame.pc)).map_or(0, |statement| statement.offset);
+        let caller = Caller { this: frame.this, package: frame.function.package, export: frame.function.export, offset };
+        let outer = self.script_caller.replace(caller);
+        let result = self.run(function, context, class, values);
+        self.script_caller = outer;
+        let (value, mut params) = result?;
         for &(position, place) in outs.iter().rev() {
             if let Some(value) = params.get_mut(position) {
                 self.write_place(frame, &place, std::mem::replace(value, Value::Map));

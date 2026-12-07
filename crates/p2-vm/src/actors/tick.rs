@@ -69,6 +69,7 @@ impl<L: LoaderRef> Vm<L> {
             let result = self.pawn_physics(actor, delta);
             self.profile_phase("phase: pawn physics", phase);
             result?;
+            self.post_touch(actor)?;
             if self.store.physics_of(actor) != Some(EPhysics::None) {
                 let acceleration = self.store.vector(actor, classes::Actor::Acceleration);
                 self.set_vector(actor, classes::Pawn::OldAcceleration, acceleration);
@@ -82,7 +83,8 @@ impl<L: LoaderRef> Vm<L> {
             result
         } else if self.store.is_a(actor, Kind::Mover) {
             self.mover_physics(actor, delta)?;
-            self.actor_rotation(actor, delta)
+            self.actor_rotation(actor, delta)?;
+            self.post_touch(actor)
         } else {
             let phase = self.profile_start();
             self.actor_physics(actor, delta)?;
@@ -90,6 +92,7 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(());
             }
             self.actor_rotation(actor, delta)?;
+            self.post_touch(actor)?;
             self.profile_phase("phase: actor physics", phase);
             if self.store.is_a(actor, Kind::Controller) {
                 let phase = self.profile_start();
@@ -205,17 +208,29 @@ impl<L: LoaderRef> Vm<L> {
         let acceleration = quantized_acceleration(self.store.vector(actor, classes::Actor::Acceleration));
         self.set_vector(actor, classes::Actor::Acceleration, acceleration);
         match self.store.physics_of(actor) {
-            Some(EPhysics::None) => Ok(()),
-            _ if self.store.is_a(actor, Kind::Pawn) => self.pawn_physics(actor, delta),
+            Some(EPhysics::None) => {}
+            _ if self.store.is_a(actor, Kind::Pawn) => self.pawn_physics(actor, delta)?,
             _ if self.store.is_a(actor, Kind::Mover) => {
                 self.mover_physics(actor, delta)?;
-                self.actor_rotation(actor, delta)
+                self.actor_rotation(actor, delta)?;
             }
             _ => {
                 self.actor_physics(actor, delta)?;
-                self.actor_rotation(actor, delta)
+                self.actor_rotation(actor, delta)?;
             }
         }
+        self.post_touch(actor)
+    }
+
+    /// One queued touch per physics step: the first waiting actor hears `PostTouch` and leaves the queue.
+    fn post_touch(&mut self, actor: ObjectId) -> Result<(), Error> {
+        let Some(pending) = self.store.object_of(actor, classes::Actor::PendingTouch) else { return Ok(()) };
+        self.event(pending, crate::states::Event::PostTouch, [Value::Object(Some(actor))])?;
+        let Some(pending) = self.store.object_of(actor, classes::Actor::PendingTouch) else { return Ok(()) };
+        let next = self.store.object_of(pending, classes::Actor::PendingTouch);
+        self.store.set(actor, classes::Actor::PendingTouch, Value::Object(next));
+        self.store.set(pending, classes::Actor::PendingTouch, Value::Object(None));
+        Ok(())
     }
 }
 

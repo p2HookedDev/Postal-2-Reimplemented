@@ -1,6 +1,6 @@
 use super::*;
 use super::sky_copies::InSky;
-use super::child_scenes::{ChildSight, MAX_CHILD_SCENES, far_walk_view, shows_to};
+use super::child_scenes::{ChildSight, MAX_CHILD_SCENES, PortalViews, far_walk_view, portal_eye, shows_to};
 
 use bevy::camera::visibility::ViewVisibility;
 use bevy::light::ClusteredDecal;
@@ -122,11 +122,13 @@ fn zone_visibility(
     mut world_seen: ResMut<WorldSeenZones>,
     mut walk: bevy::ecs::system::Local<VisibleZones>,
     mut only_shadows: bevy::ecs::system::Local<bevy::utils::Parallel<Vec<Entity>>>,
-    (scenes, mut child_sight, mut far_walks, mut zone_volumes): (
+    (scenes, mut child_sight, mut far_walks, mut zone_volumes, portal_views, main): (
         Query<(Entity, &ChildScene)>,
         Option<ResMut<ChildSight>>,
         bevy::ecs::system::Local<Vec<VisibleZones>>,
         Option<ResMut<WorldZoneVolumes>>,
+        Option<Res<PortalViews>>,
+        Option<Res<MainView>>,
     ),
 ) {
     shadow_only.0.clear();
@@ -185,6 +187,19 @@ fn zone_visibility(
                 zone_portals.visible(eye, scene.far_zone, &planes, &mut far_walks[far_used]);
                 far_used += 1;
             }
+        }
+    }
+    let portal_area = main.as_deref().and_then(MainView::bevy_viewport);
+    if let (Some(zone_portals), Some(model), Some(area), Some(views)) = (&shown.portals, model, portal_area, portal_views.as_deref()) {
+        for portal in &views.0 {
+            let Some((placed, lens, _)) = portal_eye(portal, shown.origin, &area) else { continue };
+            let eye = to_bevy(placed.translation - shown.origin);
+            let planes = walk_view(&placed, &Projection::Perspective(lens), shown.origin);
+            if far_walks.len() == far_used {
+                far_walks.push(VisibleZones::default());
+            }
+            zone_portals.visible(eye.into(), p2_collision::point_zone(model, eye.into()), &planes, &mut far_walks[far_used]);
+            far_used += 1;
         }
     }
     let far = &far_walks[..far_used];

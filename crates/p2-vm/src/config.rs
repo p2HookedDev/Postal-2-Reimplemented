@@ -3,14 +3,15 @@ use std::sync::Arc;
 
 use p2_package::Ini;
 use rustc_hash::FxHashMap;
-use p2_script::flags::{CPF_CONFIG, CPF_GLOBAL_CONFIG};
+use p2_script::flags::{CLASS_CONFIG, CPF_CONFIG, CPF_GLOBAL_CONFIG};
 use p2_script::{StructLayout, Type};
 
 use crate::input::{INPUT_CLASS, INPUT_SECTION};
 use crate::{ClassId, Error, HostCommand, LoaderRef, NameId, ObjectId, Value, Vm};
 
 const SETTINGS: &str = "settings";
-const USER: &str = "user";
+pub(crate) const USER: &str = "user";
+pub(crate) const SYSTEM: &str = "system";
 pub const VIEWPORT_MANAGER: &str = "ini:Engine.Engine.ViewportManager";
 const SCREEN_FLASHES: &str = "ScreenFlashes";
 pub const RENDER_DEVICE: &str = "ini:Engine.Engine.RenderDevice";
@@ -40,6 +41,8 @@ pub(crate) struct Configs {
     audio: AudioSettings,
     no_screen_flashes: bool,
     enums: FxHashMap<String, Arc<[String]>>,
+    /// The language a script set this run; retail keeps it in memory only.
+    pub(crate) language: Option<String>,
 }
 
 impl Configs {
@@ -101,8 +104,70 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn config_value(&self, section: &str, key: &str) -> Option<String> {
         let files = &self.host.configs.files;
-        let first = [SETTINGS, "system"].into_iter().filter_map(|name| files.get(name));
+        let first = [SETTINGS, SYSTEM].into_iter().filter_map(|name| files.get(name));
         first.chain(files.values()).find_map(|ini| ini.get(section, key)).map(str::to_owned)
+    }
+
+    pub(crate) fn config_values(&self, section: &str, key: &str) -> impl Iterator<Item = &str> {
+        let files = &self.host.configs.files;
+        let first = [SETTINGS, SYSTEM].into_iter().filter_map(|name| files.get(name));
+        let ini = first.chain(files.values()).find(|ini| ini.get(section, key).is_some());
+        ini.into_iter().flat_map(move |ini| ini.get_all(section, key))
+    }
+
+    /// Like retail's config cache: the key's first value is replaced, or the key is added.
+    pub(crate) fn set_config_string(&mut self, file: &str, section: &str, key: &str, value: &str) {
+        let files = &self.host.configs.files;
+        let settings = files.get(SETTINGS).filter(|settings| settings.get(section, key).is_some());
+        let live = settings.or_else(|| files.get(&file.to_ascii_lowercase()));
+        let mut values: Vec<String> = live.map(|ini| ini.get_all(section, key).map(str::to_owned).collect()).unwrap_or_default();
+        match values.first_mut() {
+            Some(first) => value.clone_into(first),
+            None => values.push(value.to_owned()),
+        }
+        self.host.configs.files.entry(SETTINGS.to_owned()).or_default().set_all(section, key, &values);
+        self.host.configs.changed = true;
+    }
+
+    pub(crate) fn class_config(&self, class: ClassId) -> Option<(String, bool)> {
+        let class = self.store.class(class);
+        let loaded = self.loader.package(class.package);
+        let p2_script::ScriptObject::Class(script) = p2_script::read_export(&loaded.package, &loaded.data, class.export).ok()?? else { return None };
+        let file = match loaded.package.name(script.config_name) {
+            "" | p2_package::NAME_NONE => SYSTEM,
+            name => name,
+        };
+        Some((file.to_owned(), script.flags & CLASS_CONFIG != 0))
+    }
+
+    /// Reloads config into the default object of the class and of every subclass, then into every live instance.
+    pub(crate) fn reload_config(&mut self, class: ClassId) {
+        let derives = |vm: &Self, id: ClassId| vm.store.ancestors(id).any(|ancestor| ancestor == class);
+        let classes: Vec<ClassId> = (0..self.store.classes.len()).map(|index| ClassId(index as u32)).filter(|&id| derives(self, id)).collect();
+        for id in classes {
+            let Some((file, true)) = self.class_config(id) else { continue };
+            let path = self.full_class_name(id);
+            let (layout, mem_layout, super_class) = (Arc::clone(&self.store.class(id).layout), self.store.class(id).mem, self.store.class(id).super_class);
+            let mut defaults = self.store.class(id).defaults.clone();
+            self.load_config(&file, ConfigSection::Class { path: &path, super_class }, &layout, mem_layout, &mut defaults);
+            self.store.classes[id.0 as usize].defaults = defaults;
+        }
+        let objects: Vec<ObjectId> = self.object_ids().filter(|&o| self.store.object(o).class.is_some_and(|id| derives(self, id))).collect();
+        for object in objects {
+            let Some(id) = self.store.object(object).class else { continue };
+            let Some((file, true)) = self.class_config(id) else { continue };
+            let (path, name) = (self.full_class_name(id), self.store.name(self.store.object(object).name).to_owned());
+            let (layout, mem_layout, super_class) = (Arc::clone(&self.store.class(id).layout), self.store.class(id).mem, self.store.class(id).super_class);
+            let section = if self.store.class(id).per_object_config.is_some() { ConfigSection::Object(&name) } else { ConfigSection::Class { path: &path, super_class } };
+            let mut mem = self.store.object(object).mem().clone();
+            self.load_config(&file, section, &layout, mem_layout, &mut mem);
+            for (index, field) in layout.properties.iter().enumerate().filter(|(_, f)| f.flags & CPF_CONFIG != 0) {
+                let slot = self.store.memory.get(mem_layout).fields[index];
+                let value = self.store.memory.read_field(&slot, &mem);
+                self.store.set(object, &*field.name, value);
+            }
+        }
+        self.refresh_cached_settings();
     }
 
     pub(crate) fn add_default_player_options(&self, url: &mut crate::TravelUrl) {
@@ -190,14 +255,35 @@ impl<L: LoaderRef> Vm<L> {
             .zip(members)
             .map(|(field, member)| match (&field.ty, member) {
                 (Type::Str | Type::String, Value::Str(text)) => format!("{}=\"{text}\"", field.name),
+                (Type::Name, &Value::Name(name)) => format!("{}=\"{}\"", field.name, self.store.name(name)),
+                (Type::Object | Type::Class, &Value::Object(Some(object))) => format!("{}={}", field.name, self.object_export_text(object)),
                 (ty, member) => format!("{}={}", field.name, self.export_text(ty, member)),
             })
             .collect();
         format!("({})", members.join(","))
     }
 
+    fn object_export_text(&self, object: ObjectId) -> String {
+        let object = self.store.object(object);
+        format!("{}'{}'", self.store.name(object.class_name), object.path)
+    }
+
     pub(crate) fn property_text(&self, object: ObjectId, name: &str) -> String {
-        self.store.get(object, name).map_or_else(String::new, |value| self.value_text(&value))
+        let Some(value) = self.store.get(object, name) else { return String::new() };
+        let class = self.store.object(object).class;
+        let field = class.and_then(|class| Some((&self.store.class(class).layout, self.store.property_index(class, name)?)));
+        let ty = field.map(|(layout, index)| &layout.properties[index].ty);
+        let enum_value = |byte: u8| field.and_then(|(layout, index)| layout.enum_names(index)?.get(usize::from(byte)).cloned());
+        if let Value::Byte(byte) = value
+            && let Some(name) = enum_value(byte)
+        {
+            return name;
+        }
+        match (ty, &value) {
+            (Some(Type::Object | Type::Class), &Value::Object(Some(object))) => self.object_export_text(object),
+            (Some(ty), Value::Vector(_) | Value::Rotator(_) | Value::Struct(_)) => self.export_text(ty, &value),
+            _ => self.value_text(&value),
+        }
     }
 
     pub(crate) fn set_property_text(&mut self, object: ObjectId, name: &str, text: &str) {

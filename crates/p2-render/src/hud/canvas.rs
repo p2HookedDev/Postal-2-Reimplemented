@@ -172,7 +172,7 @@ impl CanvasPainter {
         let (sharp_hud, sharp_text, per_point) = (modern.sharp_hud, modern.sharp_text, ctx.pixels_per_point());
         for item in items {
             match item {
-                CanvasItem::Text { text, position, scale, color: c, font } => {
+                CanvasItem::Text { text, position, scale, color: c, font, clip, underlined } => {
                     let path = font.as_deref().unwrap_or_default();
                     if !self.fonts.contains_key(path) {
                         let read = match font.as_deref() {
@@ -195,16 +195,20 @@ impl CanvasPainter {
                     }
                     let magnified = scale[0].max(scale[1]) * per_point;
                     let smooth = sharp_text && magnified > 1.0;
+                    let crop = clip.map(|[left, top, right, bottom]| egui::Rect::from_min_max(rect.min + egui::vec2(left, top), rect.min + egui::vec2(right, bottom)));
                     match fonts.get(path).and_then(Option::as_ref) {
                         Some(painted) => {
-                            let mut x = 0.0;
-                            for glyph in text.chars().filter_map(|ch| painted.font.glyph(ch)) {
-                                let size = egui::vec2(glyph.u_size as f32 * scale[0], glyph.v_size as f32 * scale[1]);
-                                if let Some(Some((id, texels))) = painted.pages.get(usize::from(glyph.texture)) {
+                            let (mut x, underline) = (0.0, painted.font.glyph('_'));
+                            for (at, glyph) in text.chars().enumerate().filter_map(|(at, ch)| painted.font.glyph(ch).map(|glyph| (at, glyph))) {
+                                let under = underline.filter(|_| underlined.contains(&at)).map(|line| (line, line.u_size.min(glyph.u_size)));
+                                for (drawn, width) in std::iter::once((glyph, glyph.u_size)).chain(under) {
+                                    let Some(Some((id, texels))) = painted.pages.get(usize::from(drawn.texture)) else { continue };
+                                    let area = egui::Rect::from_min_size(origin + egui::vec2(x, 0.0), egui::vec2(width as f32 * scale[0], drawn.v_size as f32 * scale[1]));
                                     let uv = egui::Rect::from_min_size(
-                                        egui::pos2(glyph.start_u as f32 / texels.x, glyph.start_v as f32 / texels.y),
-                                        egui::vec2(glyph.u_size as f32 / texels.x, glyph.v_size as f32 / texels.y),
+                                        egui::pos2(drawn.start_u as f32 / texels.x, drawn.start_v as f32 / texels.y),
+                                        egui::vec2(width as f32 / texels.x, drawn.v_size as f32 / texels.y),
                                     );
+                                    let Some((area, uv)) = cropped(area, uv, crop) else { continue };
                                     let id = if smooth {
                                         nearest.text_page(*id, magnified, kept, stores.contexts, stores.images)
                                     } else if snapped {
@@ -212,7 +216,7 @@ impl CanvasPainter {
                                     } else {
                                         *id
                                     };
-                                    painter.image(id, egui::Rect::from_min_size(origin + egui::vec2(x, 0.0), size), uv, color(*c));
+                                    painter.image(id, area, uv, color(*c));
                                 }
                                 x += (glyph.u_size + painted.font.kerning) as f32 * scale[0];
                             }
@@ -223,7 +227,10 @@ impl CanvasPainter {
                         }
                     }
                 }
-                CanvasItem::Actor { .. } => {}
+                CanvasItem::Actor { .. } | CanvasItem::Portal { .. } => {}
+                CanvasItem::Line { from, to, color: c } => {
+                    painter.line_segment([rect.min + egui::vec2(from[0], from[1]), rect.min + egui::vec2(to[0], to[1])], egui::Stroke::new(1.0, color(*c)));
+                }
                 CanvasItem::Tile { material, position, size, uv, color: c, style } => {
                     let Some((mut id, texels)) = self.texture(material, source, stores) else { continue };
                     let mut area = egui::Rect::from_min_size(rect.min + egui::vec2(position[0], position[1]), egui::vec2(size[0], size[1]));
@@ -246,6 +253,16 @@ impl CanvasPainter {
             }
         }
     }
+}
+
+fn cropped(area: egui::Rect, uv: egui::Rect, crop: Option<egui::Rect>) -> Option<(egui::Rect, egui::Rect)> {
+    let Some(crop) = crop else { return Some((area, uv)) };
+    let kept = area.intersect(crop);
+    if !kept.is_positive() {
+        return None;
+    }
+    let at = |point: egui::Pos2| uv.min + (point - area.min) / area.size() * uv.size();
+    Some((kept, egui::Rect::from_min_max(at(kept.min), at(kept.max))))
 }
 
 fn inside_borders(start: f32, length: f32, texels: f32, drawn: f32) -> [f32; 2] {
@@ -280,6 +297,15 @@ mod tests {
         let [start, length] = inside_borders(0.0, 32.0, 32.0, 64.0);
         let first_pixel = start + 0.5 * length / 64.0;
         assert!((first_pixel - 0.5).abs() < 1e-4 && (start + length - (32.0 - start)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_glyph_across_the_clip_edge_is_cut_with_its_texels() {
+        let rect = |min: [f32; 2], max: [f32; 2]| egui::Rect::from_min_max(egui::pos2(min[0], min[1]), egui::pos2(max[0], max[1]));
+        let (area, uv) = (rect([90.0, 0.0], [110.0, 10.0]), rect([0.0, 0.0], [0.5, 1.0]));
+        assert_eq!(cropped(area, uv, Some(rect([0.0, 0.0], [100.0, 100.0]))), Some((rect([90.0, 0.0], [100.0, 10.0]), rect([0.0, 0.0], [0.25, 1.0]))));
+        assert_eq!(cropped(area, uv, Some(rect([120.0, 0.0], [200.0, 100.0]))), None);
+        assert_eq!(cropped(area, uv, None), Some((area, uv)));
     }
 
     struct Reads {

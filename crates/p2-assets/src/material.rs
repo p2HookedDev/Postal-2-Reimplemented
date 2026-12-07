@@ -621,7 +621,7 @@ fn tex_modifier(class: MaterialKind, object: &ObjectProperties, state: &mut Rend
         MaterialKind::TexRotator => {
             let offset = [float(U_OFFSET), float(V_OFFSET)];
             let rotation = object.rotator("Rotation");
-            let kind = match byte("TexRotationType") {
+            let kind = match if object.bool("ConstantRotation") { 1 } else { byte("TexRotationType") } {
                 1 => TexRotation::Constant,
                 2 => TexRotation::Oscillating {
                     rate: object.rotator("OscillationRate"),

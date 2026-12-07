@@ -1,4 +1,7 @@
+use std::path::PathBuf;
+
 use p2_math::{Rotator, Vector};
+use p2_package::Ini;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::enums::{EPhysics, FluidType};
@@ -10,8 +13,24 @@ use crate::classes;
 const ENGINE: &str = "Engine";
 const MOVIE_CLASS: &str = "Movie";
 const MOVIE_PROPERTY: &str = "Movie";
+const DEFAULT_MOVIE_FRAME_RATE: i32 = 30;
+
+const ENGINE_PACKAGE: &str = "engine";
+const CORE_SYSTEM: &str = "Core.System";
+const CACHE_PATH_KEY: &str = "CachePath";
+const CACHE_EXT_KEY: &str = "CacheExt";
+const DEFAULT_CACHE_EXT: &str = ".uxx";
+const PATHS_KEY: &str = "Paths";
+const CACHE_INI: &str = "cache.ini";
+const CACHE_SECTION: &str = "Cache";
 
 const MAX_QUEUED: usize = 256;
+const FLASHBANG_RADIUS: f32 = 255.0;
+
+// A zero distance or a missing mesh matches nothing, so both missing deletes nothing.
+fn lod_deleted(distance: f32, mesh: Option<ObjectId>, (d, m): (f32, Option<ObjectId>)) -> bool {
+    (distance != 0.0 && d == distance) || (mesh.is_some() && m == mesh)
+}
 
 // MaxParticles stands for MaxActiveParticles, which the emitter's initialisation copies from it.
 fn spawn_count(requested: i32, max: i32) -> i32 {
@@ -36,6 +55,7 @@ pub struct MovieState {
     pub width: i32,
     pub height: i32,
     pub plays: u32,
+    pub frame_rate: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -84,7 +104,9 @@ const HEAD_BONE: &str = "male01 head";
 #[derive(Debug, Default)]
 pub struct ActorFx {
     projected: Vec<(ObjectId, ObjectId)>,
+    abandoned: Vec<(ObjectId, f32)>,
     projected_sent: FxHashSet<ObjectId>,
+    rendered: FxHashSet<ObjectId>,
     following: FxHashMap<ObjectId, ObjectId>,
     movies: FxHashMap<ObjectId, MovieState>,
     movie_textures: FxHashMap<ObjectId, ObjectId>,
@@ -98,6 +120,8 @@ pub struct ActorFx {
 impl ActorFx {
     pub(crate) fn forget(&mut self, gone: &FxHashSet<ObjectId>) {
         self.projected.retain(|(projector, actor)| !gone.contains(projector) && !gone.contains(actor));
+        self.abandoned.retain(|(actor, _)| !gone.contains(actor));
+        self.rendered.retain(|projector| !gone.contains(projector));
         self.following.retain(|projector, actor| !gone.contains(projector) && !gone.contains(actor));
         self.movies.retain(|id, _| !gone.contains(id));
         self.movie_textures.retain(|texture, movie| !gone.contains(texture) && !gone.contains(movie));
@@ -126,8 +150,15 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn projector_actors(&mut self) -> Option<FxHashSet<ObjectId>> {
-        let actors: FxHashSet<ObjectId> =
-            self.actor_fx.projected.iter().filter(|&&(projector, actor)| !self.store.is_deleted(projector) && !self.store.is_deleted(actor)).map(|&(_, actor)| actor).collect();
+        self.prune_abandoned_projections();
+        let actors: FxHashSet<ObjectId> = self
+            .actor_fx
+            .projected
+            .iter()
+            .filter(|&&(projector, actor)| !self.store.is_deleted(projector) && !self.store.is_deleted(actor))
+            .map(|&(_, actor)| actor)
+            .chain(self.actor_fx.abandoned.iter().map(|&(actor, _)| actor).filter(|&actor| !self.store.is_deleted(actor)))
+            .collect();
         if actors == self.actor_fx.projected_sent {
             return None;
         }
@@ -145,6 +176,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn attach_static_meshes(&mut self, projector: ObjectId) {
+        self.actor_fx.rendered.insert(projector);
         if self.store.get(projector, classes::Projector::bProjectStaticMesh) != Some(Value::Bool(true)) {
             return;
         }
@@ -206,6 +238,51 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn detach_projected_actors(&mut self, projector: ObjectId) {
         self.actor_fx.projected.retain(|&(p, _)| p != projector);
         self.actor_fx.following.remove(&projector);
+        self.actor_fx.rendered.remove(&projector);
+    }
+
+    /// The actors keep the projection until level time reaches the end (never for a lifetime of 0), out of reach of a later detach.
+    pub(crate) fn abandon_projected_actors(&mut self, projector: ObjectId, lifetime: f32) {
+        let end = if lifetime > 0.0 { self.level_seconds() + lifetime } else { f32::INFINITY };
+        let kept = self.actor_fx.projected.extract_if(.., |&mut (p, _)| p == projector).map(|(_, actor)| (actor, end));
+        self.actor_fx.abandoned.extend(kept);
+        self.actor_fx.following.remove(&projector);
+        self.actor_fx.rendered.remove(&projector);
+    }
+
+    fn prune_abandoned_projections(&mut self) {
+        let now = self.level_seconds();
+        self.actor_fx.abandoned.retain(|&(_, end)| now < end);
+    }
+
+    fn level_seconds(&self) -> f32 {
+        self.level.map_or(0.0, |level| self.store.float_of(level, classes::LevelInfo::TimeSeconds))
+    }
+
+    fn system_path(&self, path: &str) -> Option<PathBuf> {
+        Some(self.loader.find(ENGINE_PACKAGE)?.parent()?.join(path.replace('\\', "/")))
+    }
+
+    fn cache_dir(&self) -> Option<PathBuf> {
+        self.system_path(&self.config_value(CORE_SYSTEM, CACHE_PATH_KEY)?)
+    }
+
+    /// Moves the cached file into the folder of the first search path with the same extension and blanks its cache.ini entry.
+    fn move_cache_entry(&self, guid: &str, new_name: &str) -> Option<()> {
+        let dir = self.cache_dir()?;
+        let ini_path = dir.join(CACHE_INI);
+        let mut ini = Ini::read(&ini_path).ok()?;
+        let original = ini.get(CACHE_SECTION, guid)?.to_owned();
+        let name = if new_name.is_empty() { original.as_str() } else { new_name };
+        let name = name.rsplit(['/', '\\', ':']).next().unwrap_or(name);
+        let extension = &name[name.rfind('.')?..];
+        let ends_with_extension = |path: &&str| path.len().checked_sub(extension.len()).and_then(|at| path.get(at..)).is_some_and(|end| end.eq_ignore_ascii_case(extension));
+        let search = self.config_values(CORE_SYSTEM, PATHS_KEY).find(ends_with_extension)?;
+        let folder = search.rfind(['/', '\\', ':']).map_or("", |at| &search[..=at]);
+        let cache_ext = self.config_value(CORE_SYSTEM, CACHE_EXT_KEY).unwrap_or_else(|| DEFAULT_CACHE_EXT.to_owned());
+        std::fs::rename(dir.join(format!("{guid}{cache_ext}")), self.system_path(&format!("{folder}{name}"))?).ok()?;
+        ini.set(CACHE_SECTION, guid, "");
+        std::fs::write(&ini_path, ini.to_text()).ok()
     }
 
     pub(crate) fn construct_hud_movies(&mut self, hud: ObjectId) -> Result<(), Error> {
@@ -237,17 +314,19 @@ impl<L: LoaderRef> Vm<L> {
         let Some(this) = this else { return Ok(None) };
         let unknown = || Error::unknown_native(native);
         let value = match native {
-            Native::AttachActor if self.store.is_a(this, Kind::Projector) => {
-                if let Some(actor) = object_arg(args, 0)
-                    && !self.actor_fx.projected.contains(&(this, actor))
-                {
-                    self.actor_fx.projected.push((this, actor));
-                }
-                return Ok(None);
-            }
-            Native::DetachActor if self.store.is_a(this, Kind::Projector) => {
-                if let Some(actor) = object_arg(args, 0) {
-                    self.actor_fx.projected.retain(|&pair| pair != (this, actor));
+            Native::AttachActor | Native::DetachActor if self.store.is_a(this, Kind::Projector) => {
+                if let Some(actor) = object_arg(args, 0).filter(|_| native == Native::DetachActor || self.actor_fx.rendered.contains(&this)) {
+                    if native == Native::AttachActor {
+                        self.prune_abandoned_projections();
+                    }
+                    let weapon = if self.store.is_a(actor, Kind::Pawn) { self.store.object_of(actor, classes::Pawn::Weapon) } else { None };
+                    for target in std::iter::once(actor).chain(weapon) {
+                        if native == Native::DetachActor {
+                            self.actor_fx.projected.retain(|&pair| pair != (this, target));
+                        } else if !self.actor_fx.projected.contains(&(this, target)) {
+                            self.actor_fx.projected.push((this, target));
+                        }
+                    }
                 }
                 return Ok(None);
             }
@@ -290,14 +369,36 @@ impl<L: LoaderRef> Vm<L> {
                 if let Some(sound) = object_arg(args, 0) {
                     let volume = self.sound_volume().clamp(0.0, 1.0);
                     let sound = self.store.object(sound).path.clone();
-                    let played = crate::PlayedSound { actor: Some(this), sound, slot: 0, volume, radius: crate::natives::AUDIO_DEFAULT_RADIUS, pitch: 1.0, attenuate: false, no_override: false, allow_pause: true, occlusion: crate::ESoundOcclusion::None, flashbang: Some(float_arg(args, 1).max(0.0)), location: None, max_priority: false, in_scene: self.sound_in_scene(Some(this)) };
+                    let played = crate::PlayedSound { actor: Some(this), sound, slot: 0, volume, radius: FLASHBANG_RADIUS, pitch: 1.0, attenuate: false, no_override: false, allow_pause: true, occlusion: crate::ESoundOcclusion::None, flashbang: Some(float_arg(args, 1).max(0.0)), location: None, max_priority: false, in_scene: self.sound_in_scene(Some(this)) };
                     self.subtitle_insert_sound(played.actor, &played.sound);
                     self.host.commands.push(HostCommand::Sound(played));
                 }
                 return Ok(None);
             }
-            Native::GetCacheEntry | Native::MoveCacheEntry => Value::Bool(false),
-            Native::AddSpawnProperty | Native::GraphData | Native::DrawColoredText | Native::ReplaceTexture => return Ok(None),
+            Native::GetCacheEntry => {
+                let entry = usize::try_from(int_arg(args, 0)).ok().and_then(|n| {
+                    let ini = Ini::read(self.cache_dir()?.join(CACHE_INI)).ok()?;
+                    ini.section(CACHE_SECTION).iter().filter(|(_, file)| !file.is_empty()).nth(n).cloned()
+                });
+                let (guid, file) = entry.clone().unwrap_or_default();
+                set_out(args, 1, Value::Str(guid.into()));
+                set_out(args, 2, Value::Str(file.into()));
+                Value::Bool(entry.is_some())
+            }
+            Native::MoveCacheEntry => Value::Bool(self.move_cache_entry(&text_arg(args, 0), &text_arg(args, 1)).is_some()),
+            Native::AddSpawnProperty => {
+                for (field, n) in [(classes::Actor::SpawnPropertyText, 0), (classes::Actor::SpawnPropertyValue, 1)] {
+                    let mut list = match self.store.get(this, field) {
+                        Some(Value::Array(list)) => list,
+                        _ => Vec::new(),
+                    };
+                    list.push(Value::Str(text_arg(args, n).into()));
+                    self.store.set(this, field, Value::Array(list));
+                }
+                return Ok(None);
+            }
+            // Retail ships no code for DrawColoredText and ReplaceTexture, so a call is a fatal script error there.
+            Native::GraphData | Native::DrawColoredText | Native::ReplaceTexture => return Ok(None),
             _ => return Err(unknown()),
         };
         Ok(Some(value))
@@ -344,10 +445,10 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             Native::DeleteLodStaticMesh => {
-                let (distance, mesh) = (given(args, 0).then(|| float_arg(args, 0)), object_arg(args, 1));
+                let (distance, mesh) = (float_arg(args, 0), object_arg(args, 1));
                 let list = self.actor_fx.lods.entry(this).or_default();
                 let before = list.len();
-                list.retain(|&(d, m)| !(distance.is_none_or(|x| x == d) && (mesh.is_none() || m == mesh)));
+                list.retain(|&entry| !lod_deleted(distance, mesh, entry));
                 Value::Int((before - list.len()) as i32)
             }
             _ => return Err(Error::unknown_native(native)),
@@ -414,20 +515,19 @@ impl<L: LoaderRef> Vm<L> {
                     width: previous.0,
                     height: previous.1,
                     plays: previous.2.wrapping_add(1),
+                    frame_rate: if given(args, 3) { int_arg(args, 3) } else { DEFAULT_MOVIE_FRAME_RATE },
                 };
                 self.actor_fx.movies.insert(this, state);
                 return Ok(None);
             }
-            Native::StopNow => {
-                self.actor_fx.movies.entry(this).or_default().playing = false;
-                return Ok(None);
-            }
-            Native::StopAtEnd => {
-                self.actor_fx.movies.entry(this).or_default().looping = false;
-                return Ok(None);
-            }
-            Native::Pause => {
-                self.actor_fx.movies.entry(this).or_default().paused = bool_arg(args, 0);
+            Native::StopNow | Native::StopAtEnd | Native::Pause => {
+                if let Some(movie) = self.actor_fx.movies.get_mut(&this) {
+                    match native {
+                        Native::StopNow => movie.playing = false,
+                        Native::StopAtEnd => movie.looping = false,
+                        _ => movie.paused = bool_arg(args, 0),
+                    }
+                }
                 return Ok(None);
             }
             Native::IsPlaying => Value::Bool(self.actor_fx.movies.get(&this).is_some_and(|m| m.playing)),
@@ -435,17 +535,24 @@ impl<L: LoaderRef> Vm<L> {
             Native::GetWidth => Value::Int(self.actor_fx.movies.get(&this).map_or(0, |m| m.width)),
             Native::GetHeight => Value::Int(self.actor_fx.movies.get(&this).map_or(0, |m| m.height)),
             Native::InitializeMovie => {
-                let movie = match self.store.get(this, MOVIE_PROPERTY) {
-                    Some(Value::Object(Some(movie))) => movie,
-                    _ => {
+                let movie = match self.store.object_of(this, classes::MovieTexture::Movie) {
+                    Some(movie) => movie,
+                    None => {
                         let class = self.find_class(ENGINE, MOVIE_CLASS)?;
                         let movie = self.new_object(class, None);
-                        self.store.set(this, MOVIE_PROPERTY, Value::Object(Some(movie)));
+                        self.store.set(this, classes::MovieTexture::Movie, Value::Object(Some(movie)));
                         movie
                     }
                 };
-                let plays = self.actor_fx.movies.get(&movie).map_or(0, |m| m.plays);
-                self.actor_fx.movies.insert(movie, MovieState { plays, ..MovieState::default() });
+                let file = match self.store.get(this, classes::MovieTexture::MovieFilename) {
+                    Some(Value::Str(file)) => file.to_string(),
+                    _ => String::new(),
+                };
+                let previous = self.actor_fx.movies.get(&movie).map_or(0, |m| m.plays);
+                let playing = !file.is_empty();
+                let plays = if playing { previous.wrapping_add(1) } else { previous };
+                let frame_rate = self.store.int_of(this, classes::MovieTexture::FrameRate);
+                self.actor_fx.movies.insert(movie, MovieState { file, looping: true, playing, plays, frame_rate, ..MovieState::default() });
                 self.actor_fx.movie_textures.insert(this, movie);
                 return Ok(None);
             }
@@ -499,6 +606,17 @@ mod tests {
     }
 
     #[test]
+    fn a_lod_entry_is_deleted_by_distance_or_by_mesh() {
+        let (a, b) = (Some(ObjectId::from_index(1)), Some(ObjectId::from_index(2)));
+        assert!(!lod_deleted(0.0, None, (0.0, a)));
+        assert!(lod_deleted(500.0, None, (500.0, a)));
+        assert!(!lod_deleted(500.0, None, (800.0, a)));
+        assert!(lod_deleted(800.0, b, (500.0, b)));
+        assert!(lod_deleted(500.0, b, (500.0, a)));
+        assert!(!lod_deleted(0.0, b, (0.0, a)));
+    }
+
+    #[test]
     fn a_fluid_hit_is_where_the_script_says_the_ground_was() {
         let at = |x: f32| Value::Vector(Vector::new(x, 2.0, 3.0));
         let args = [at(10.0), at(20.0), at(30.0), at(40.0), Value::Vector(Vector::new(0.0, 0.0, 1.0)), Value::Float(0.25)];
@@ -538,7 +656,7 @@ mod tests {
         assert!((d[0] - NEAR_CLIPPING_PLANE).abs() < 1e-5 && (d[0] - d[1]).abs() < 1e-5 && d[2].abs() < 1e-5);
     }
 
-    fn karma_params_vm() -> (Vm<std::sync::Arc<p2_package::Loader>>, ObjectId, ObjectId, ObjectId) {
+    fn karma_params_vm(folder: &str) -> (Vm<std::sync::Arc<p2_package::Loader>>, ObjectId, ObjectId, ObjectId) {
         use p2_test_package::{PackageBuilder, PropertyType};
         let mut package = PackageBuilder::new("Fixture");
         let vector = package.struct_type("Vector");
@@ -548,10 +666,14 @@ mod tests {
         let actor = package.class("Actor", None);
         package.property(actor, "KParams", PropertyType::Object, 0);
         package.property(actor, "DrawScale", PropertyType::Float, 0);
-        let params = package.class("KarmaParams", None);
+        let collision = package.class("KarmaParamsCollision", None);
+        let params = package.class("KarmaParams", Some(collision));
+        for name in ["KMass", "KLinearDamping", "KAngularDamping"] {
+            package.property(params, name, PropertyType::Float, 0);
+        }
         let full = package.class("KarmaParamsRBFull", Some(params));
         package.property(full, "KCOMOffset", PropertyType::Struct(vector), 0);
-        let dir = package.write_to_temp("karma-rbfull-com").unwrap();
+        let dir = package.write_to_temp(folder).unwrap();
         let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
         loader.load_scripts().unwrap();
         let mut vm = Vm::new(std::sync::Arc::new(loader));
@@ -565,7 +687,7 @@ mod tests {
 
     #[test]
     fn k_set_com_offset_moves_an_rbfull_centre_of_mass_and_skips_plain_params() {
-        let (mut vm, actor, plain, full) = karma_params_vm();
+        let (mut vm, actor, plain, full) = karma_params_vm("karma-rbfull-com");
         let offset = Vector::new(1.0, -2.0, 0.5);
         vm.store.set(actor, classes::Actor::KParams, Value::Object(Some(full)));
         vm.karma_state_native(Native::KSetCOMOffset, actor, &mut [Value::Vector(offset)]).unwrap();
@@ -580,6 +702,32 @@ mod tests {
         vm.karma_state_native(Native::KGetCOMOffset, actor, &mut untouched).unwrap();
         assert!(matches!(untouched[0], Value::Vector(v) if v == Vector::ZERO));
         assert_eq!(vm.store.vector(full, classes::KarmaParamsRBFull::KCOMOffset), offset);
+    }
+
+    #[test]
+    fn k_mass_and_damping_use_karma_params_only() {
+        let (mut vm, actor, params, _) = karma_params_vm("karma-params-mass");
+        let mass = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>| match vm.karma_native(Native::KGetMass, Some(actor), &mut []) {
+            Ok(Some(Value::Float(m))) => m,
+            _ => f32::NAN,
+        };
+        vm.store.set(actor, classes::Actor::KParams, Value::Object(Some(params)));
+        vm.karma_native(Native::KSetMass, Some(actor), &mut [Value::Float(-1.0)]).unwrap();
+        assert_eq!(mass(&mut vm), -1.0);
+        vm.karma_native(Native::KSetDampingProps, Some(actor), &mut [Value::Float(0.1), Value::Float(0.2)]).unwrap();
+        let mut out = [Value::Float(0.0), Value::Float(0.0)];
+        vm.karma_native(Native::KGetDampingProps, Some(actor), &mut out).unwrap();
+        assert!(matches!(out, [Value::Float(a), Value::Float(b)] if a == 0.1 && b == 0.2));
+
+        let class = vm.find_class("Fixture", "KarmaParamsCollision").unwrap();
+        let collision = vm.new_object(class, None);
+        vm.store.set(actor, classes::Actor::KParams, Value::Object(Some(collision)));
+        vm.karma_native(Native::KSetMass, Some(actor), &mut [Value::Float(9.0)]).unwrap();
+        assert_eq!(mass(&mut vm), 0.0);
+        let mut kept = [Value::Float(7.0), Value::Float(7.0)];
+        vm.karma_native(Native::KGetDampingProps, Some(actor), &mut kept).unwrap();
+        assert!(matches!(kept, [Value::Float(a), Value::Float(b)] if a == 7.0 && b == 7.0));
+        assert_eq!(vm.store.float_of(params, classes::KarmaParams::KMass), -1.0);
     }
 
     #[test]

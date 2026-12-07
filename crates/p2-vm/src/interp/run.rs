@@ -277,7 +277,7 @@ impl<L: LoaderRef> Vm<L> {
         locals: Mem,
     ) -> Result<(Option<Value>, Mem), Error> {
         let mut frame =
-            Frame { function: Arc::clone(function), this, class, locals, switch: None, iterators: Vec::new() };
+            Frame { function: Arc::clone(function), this, class, locals, switch: None, iterators: Vec::new(), pc: 0 };
         let (mut pc, mut steps) = (0, 0);
         let compiled = self.compiled(function);
         while let Some(statement) = function.statements.get(pc) {
@@ -311,6 +311,6 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn state_frame(&mut self, code: &Arc<Function>, object: ObjectId) -> Result<Frame, Error> {
         let class = self.store.object(object).class.ok_or_else(|| Error::Unsupported("state code of a stub".to_owned()))?;
         let locals = self.take_locals(code.mem);
-        Ok(Frame { function: Arc::clone(code), this: Some(object), class, locals, switch: None, iterators: Vec::new() })
+        Ok(Frame { function: Arc::clone(code), this: Some(object), class, locals, switch: None, iterators: Vec::new(), pc: 0 })
     }
 }

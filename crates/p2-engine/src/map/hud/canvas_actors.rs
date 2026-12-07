@@ -1,5 +1,6 @@
 use crate::map::*;
 use p2_render::world::frame_facts::HudView;
+use p2_render::world::view::{PortalView, PortalViews};
 
 #[derive(SystemParam)]
 pub(in crate::map) struct HudParams<'w, 's> {
@@ -9,6 +10,7 @@ pub(in crate::map) struct HudParams<'w, 's> {
     animated: ResMut<'w, Animated>,
     play: ResMut<'w, Play>,
     hud_view: ResMut<'w, HudView>,
+    portals: Option<ResMut<'w, PortalViews>>,
     canvas: CanvasModels<'w, 's>,
     pub(in crate::map) commands: Commands<'w, 's>,
     times: ResMut<'w, FrameTimes>,
@@ -22,10 +24,42 @@ pub(in crate::map) fn drop_left_canvas_actors_when_presented(play: Res<Play>, le
     }
 }
 
+// Every overlay camera sits at the view the HUD was drawn from, so an actor drawn from its own call's camera is moved
+// by that camera's offset from the view: it lands on screen where that call's camera would show it.
+fn seen_from_view(world: Option<&PlayWorld>, item: &CanvasItem) -> Option<Mat4> {
+    let &CanvasItem::Actor { view: Some((location, rotation)), .. } = item else { return None };
+    let shown = world?.hud_view()?;
+    if (shown.location, shown.rotation) == (location, rotation) {
+        return None;
+    }
+    let look = |location, rotation| {
+        let eye = SceneView::look_from(location, rotation, Vec3::ZERO);
+        Mat4::from_rotation_translation(eye.rotation, eye.position)
+    };
+    Some(look(shown.location, shown.rotation) * look(location, rotation).inverse())
+}
+
+fn seen_from_call(view: Option<Mat4>, placed: Transform) -> Transform {
+    view.map_or(placed, |view| Transform::from_matrix(view * placed.to_matrix()))
+}
+
 pub(in crate::map) fn present_canvas_actors(mut session: ResMut<Session>, mut t: HudParams) {
     let items = t.play.world().filter(|world| world.presented()).map(PlayWorld::hud_items).unwrap_or_default();
     let started = std::time::Instant::now();
     session.show_hud_actors(&items, &mut t);
+    let [width, height] = t.play.canvas().size;
+    let portals = items.iter().filter_map(|item| match *item {
+        CanvasItem::Portal { rect: [left, top, wide, high], location, rotation, fov } => {
+            Some(PortalView { rect: [left / width, top / height, wide / width, high / height], location, rotation, fov })
+        }
+        _ => None,
+    });
+    if let Some(shown) = t.portals.as_mut() {
+        let portals: Vec<PortalView> = portals.collect();
+        if shown.0 != portals {
+            shown.0 = portals;
+        }
+    }
     t.times.add("canvas actors", started);
 }
 
@@ -91,8 +125,8 @@ impl Session {
             *slot = now;
         }
         for (follow, drawn, mut transform) in &mut t.canvas.canvas_models {
-            let Some(&(_, _, _, &CanvasItem::Actor { location, rotation, scale, .. })) = call_of(follow.actor, drawn.0) else { continue };
-            let placed = FollowActor { scale, ..*follow }.transform(location, rotation);
+            let Some(&(_, _, _, item @ &CanvasItem::Actor { location, rotation, scale, .. })) = call_of(follow.actor, drawn.0) else { continue };
+            let placed = seen_from_call(seen_from_view(t.play.world(), item), FollowActor { scale, ..*follow }.transform(location, rotation));
             if *transform != placed {
                 *transform = placed;
             }
@@ -101,10 +135,11 @@ impl Session {
         let moves: FxHashMap<ObjectId, Mat4> = t.canvas.canvas_models.iter()
             .filter(|(_, drawn, _)| drawn.0 == 0)
             .filter_map(|(follow, _, _)| {
-                let Some(&(_, _, _, &CanvasItem::Actor { location, rotation, scale, .. })) = call_of(follow.actor, 0) else { return None };
+                let Some(&(_, _, _, item @ &CanvasItem::Actor { location, rotation, scale, .. })) = call_of(follow.actor, 0) else { return None };
                 let (stands, turned) = world.tick_place(follow.actor)?;
                 let left = follow.mesh_matrix(stands, turned)?;
-                Some((follow.actor, FollowActor { scale, ..*follow }.mesh_matrix(location, rotation)? * left.inverse()))
+                let drawn = FollowActor { scale, ..*follow }.mesh_matrix(location, rotation)?;
+                Some((follow.actor, seen_from_view(Some(world), item).map_or(drawn, |view| view * drawn) * left.inverse()))
             })
             .collect();
         for (entity, follow, mut transform, mut shown, at) in &mut t.canvas.attached {
@@ -139,8 +174,9 @@ impl Session {
     }
 
     pub(in crate::map) fn spawn_canvas_actor(&mut self, actor: ObjectId, call: usize, slot: usize, item: &CanvasItem, t: &mut HudParams) -> Option<Entity> {
+        let view = seen_from_view(t.play.world(), item);
         let placed = |follow: FollowActor| match *item {
-            CanvasItem::Actor { location, rotation, scale, .. } => FollowActor { scale, ..follow }.transform(location, rotation),
+            CanvasItem::Actor { location, rotation, scale, .. } => seen_from_call(view, FollowActor { scale, ..follow }.transform(location, rotation)),
             _ => Transform::default(),
         };
         if let Some((a, origin)) = t.play.world().and_then(|world| world.canvas_static(actor).map(|a| (a.clone(), world.origin()))) {

@@ -39,7 +39,6 @@ const WEB_RESPONSE: &str = "WebResponse";
 const BIND_PORT: &str = "BindPort";
 const CLIENT_MESSAGE: &str = "ClientMessage";
 const DRAW_3D_LINE: &str = "Draw3DLine";
-const POST_TOUCH: &str = "PostTouch";
 const READ_BINARY: &str = "ReadBinary";
 const READ_TEXT: &str = "ReadText";
 const RECEIVED_BINARY: &str = "ReceivedBinary";
@@ -52,31 +51,16 @@ const WORLD_TO_SCREEN: &str = "WorldToScreen";
 
 const TEXTURE_CANVAS: &str = "draws into the scripted texture's own canvas";
 const TO_SCREEN: &str = "projects a world point to the screen";
-const NOTHING: &str = "nothing";
-const NO_CACHE: &str = "false: there is no download cache";
-const COUNTED_MISSING: &str = "nothing; counted as a missing native";
-const AFTER_TOUCH: &str = "runs after the physics step for an actor a touch queued";
-const WARP_LINK: &str = "links the warp zone to its partner";
-const PAWN_ANIMATION: &str = "the native pawn asks the script for its movement state and animation";
 
 /// Keyed by (declaring class, function name). A `Stub` keeps its route; any other reason leaves the function unbound.
 pub const NOT_ROUTED: &[(&str, &str, Why)] = &[
-    ("Object", "ResetConfig", Why::Stub("nothing: the config keeps its values")),
-    (ACTOR, "AddSpawnProperty", Why::Stub(NOTHING)),
-    (ACTOR, "GetCacheEntry", Why::Stub(NO_CACHE)),
-    (ACTOR, "MoveCacheEntry", Why::Stub(NO_CACHE)),
-    (KVEHICLE, "GraphData", Why::Stub(NOTHING)),
-    (CANVAS, DRAW_3D_LINE, Why::Stub(COUNTED_MISSING)),
-    (CANVAS, "DrawPortal", Why::Stub(COUNTED_MISSING)),
-    (HUD, DRAW_3D_LINE, Why::Stub(COUNTED_MISSING)),
+    (HUD, DRAW_3D_LINE, Why::Stub("drawn as Canvas.Draw3DLine in its LineColor; retail's HUD body is not compared")),
     (CANVAS, WORLD_TO_SCREEN, Why::Missing(TO_SCREEN)),
     (INTERACTION, WORLD_TO_SCREEN, Why::Missing(TO_SCREEN)),
     ("ZoneInfo", "ZoneActors", Why::Missing("iterates the actors in the zone")),
     (SCRIPTED_TEXTURE, "DrawText", Why::Missing(TEXTURE_CANVAS)),
     (SCRIPTED_TEXTURE, "DrawTile", Why::Missing(TEXTURE_CANVAS)),
     (SCRIPTED_TEXTURE, "TextSize", Why::Missing(TEXTURE_CANVAS)),
-    (SCRIPTED_TEXTURE, "DrawColoredText", Why::Stub(NOTHING)),
-    (SCRIPTED_TEXTURE, "ReplaceTexture", Why::Stub(NOTHING)),
     (INTERNET_LINK, "GameSpyGameName", Why::Network),
     (INTERNET_LINK, "GameSpyValidate", Why::Network),
     (INTERNET_LINK, "GetLastError", Why::Network),
@@ -113,10 +97,12 @@ pub const NOT_ROUTED: &[(&str, &str, Why)] = &[
     (WEB_RESPONSE, "Subst", Why::Network),
 ];
 
-/// Events the VM sends by their script name rather than through its event list.
+/// Events the VM or its host send by their script name rather than through the VM's event list.
 pub const EVENTS_SENT_BY_NAME: &[&str] = &[
     "AddInteraction",
     "Desireability",
+    "DetailChange",
+    "Generate",
     "Login",
     "NotReachableBy",
     "PlayerCalcView",
@@ -136,44 +122,37 @@ pub const EVENTS_NOT_SENT: &[(&str, &str, Why)] = &[
     (ACTOR, "BroadcastLocalizedMessage", Why::Script),
     (ACTOR, "DemoPlaySound", Why::Network),
     (ACTOR, "EndEvent", Why::Script),
-    (ACTOR, "FinishedInterpolation", Why::Missing("sent when an actor reaches the end of its matinee path")),
+    (ACTOR, "FinishedInterpolation", Why::Script),
     (ACTOR, "KilledBy", Why::Script),
     (ACTOR, "PostEditChange", Why::Editor),
     (ACTOR, "PostTeleport", Why::Script),
-    (ACTOR, POST_TOUCH, Why::Missing(AFTER_TOUCH)),
-    (ACTOR, "PreLoadGame", Why::Missing("sent before a saved game loads")),
     (ACTOR, "PreTeleport", Why::Script),
     (ACTOR, "TornOff", Why::Network),
     (ACTOR, "Trigger", Why::Script),
     (ACTOR, "UnTrigger", Why::Script),
     (ACTOR, "UsedBy", Why::Script),
     ("Console", "Message", Why::Script),
-    (CONTROLLER, "AIHearSound", Why::Missing("tells an AI controller it heard a sound")),
     (CONTROLLER, RENDER_OVERLAYS, Why::Script),
     (GAME_INFO, "Broadcast", Why::Script),
     (GAME_INFO, "BroadcastLocalized", Why::Script),
-    (GAME_INFO, "DetailChange", Why::Missing("sent when the detail level changes")),
-    (GAME_INFO, "GameEnding", Why::Missing("sent before the level is left")),
+    (GAME_INFO, "GameEnding", Why::Script),
     (GAME_INFO, "GetBeaconText", Why::Network),
     (GAME_INFO, "PreLogin", Why::Network),
     (HUD, "ShowUpgradeMenu", Why::Script),
-    (HUD, "WorldSpaceOverlays", Why::Missing("draws the HUD's world-space overlays after the scene")),
     (INTERACTION, "ConnectFailure", Why::Network),
     (INTERACTION_MASTER, "Process_Message", Why::Script),
     (INTERACTION_MASTER, "RemoveInteraction", Why::Script),
     (INTERACTION_MASTER, "SetFocusTo", Why::Script),
     ("Inventory", RENDER_OVERLAYS, Why::Script),
-    ("JumpPad", POST_TOUCH, Why::Missing(AFTER_TOUCH)),
     (KVEHICLE, "KDriverEnter", Why::Script),
     (KVEHICLE, "KDriverLeave", Why::Script),
     (KVEHICLE, "KVehicleUpdateParams", Why::Script),
     (LEVEL_INFO, "ServerTravel", Why::Script),
-    (LEVEL_INFO, "SteamStatsReady", Why::Missing("sent when Steam's stats arrive")),
+    (LEVEL_INFO, "SteamStatsReady", Why::Stub("retail sends it when Steam's stats arrive; we have no Steam client, so none ever arrive")),
     ("NavigationPoint", "Accept", Why::Script),
     (PAWN, CLIENT_MESSAGE, Why::Script),
     (PAWN, "SetAnimAction", Why::Script),
     (PAWN, "StopPlayFiring", Why::Script),
-    (PLAYER_CONTROLLER, "ClientHearSound", Why::Network),
     (PLAYER_CONTROLLER, CLIENT_MESSAGE, Why::Script),
     (PLAYER_CONTROLLER, "ClientTravel", Why::Network),
     (PLAYER_CONTROLLER, "ClientTravelFailed", Why::Network),
@@ -185,19 +164,12 @@ pub const EVENTS_NOT_SENT: &[(&str, &str, Why)] = &[
     (PLAYER_INPUT, PLAYER_INPUT, Why::Script),
     (STATIONARY_WEAPONS, "Activated", Why::Script),
     (STATIONARY_WEAPONS, "Deactivated", Why::Script),
-    (WARP_ZONE_INFO, "ForceGenerate", Why::Missing(WARP_LINK)),
-    (WARP_ZONE_INFO, "Generate", Why::Missing(WARP_LINK)),
+    (WARP_ZONE_INFO, "ForceGenerate", Why::Script),
     ("Weapon", RENDER_OVERLAYS, Why::Script),
     ("WeaponAttachment", "ThirdPersonEffects", Why::Script),
-    ("FPSController", "ReviveFromStasis", Why::Missing("wakes a controller out of stasis")),
+    ("FPSController", "ReviveFromStasis", Why::Script),
     ("FPSGameInfo", RENDER_OVERLAYS, Why::Script),
-    (FPS_PAWN, "IsRunning", Why::Missing(PAWN_ANIMATION)),
-    (FPS_PAWN, "IsStanding", Why::Missing(PAWN_ANIMATION)),
-    (FPS_PAWN, "IsWalking", Why::Missing(PAWN_ANIMATION)),
-    (FPS_PAWN, "PhysPlayRunning", Why::Missing(PAWN_ANIMATION)),
-    (FPS_PAWN, "PhysPlayStanding", Why::Missing(PAWN_ANIMATION)),
-    (FPS_PAWN, "PhysPlayWalking", Why::Missing(PAWN_ANIMATION)),
-    (FPS_PAWN, "RotateTowards", Why::Missing("turns the pawn toward its focus")),
+    (FPS_PAWN, "RotateTowards", Why::Script),
     (INTERNET_LINK, "ResolveFailed", Why::Network),
     (INTERNET_LINK, "Resolved", Why::Network),
     (TCP_LINK, "Accepted", Why::Network),
@@ -256,8 +228,10 @@ mod tests {
             .map(|f| format!("{}.{}", f.class, f.name))
             .collect();
         assert!(unsent.is_empty(), "retail events we never send and give no reason for: {unsent:?}");
-        for &(class, name, _) in EVENTS_NOT_SENT {
+        for &(class, name, why) in EVENTS_NOT_SENT {
             assert!(declared(class, name, true), "{class}.{name} is not a retail event");
+            let sent = EVENT_NAMES.iter().any(|sent| sent.eq_ignore_ascii_case(name));
+            assert!(!(sent && matches!(why, Why::Missing(_))), "{class}.{name} is sent yet listed as missing");
         }
     }
 }

@@ -65,7 +65,11 @@ impl<L: LoaderRef> Vm<L> {
         let actors = self.load_level(map)?;
         self.diagnostics.retail_gaps = Some(self.retail_gaps(&actors));
         let level = self.level.ok_or_else(|| Error::Unsupported("map without a LevelInfo".to_owned()))?;
-        self.url_options = crate::TravelUrl::parse(options).options;
+        let url = crate::TravelUrl::parse(options);
+        let options = url.options_text();
+        self.url_options.clone_from(&url.options);
+        self.last_url_options = url.options;
+        self.url_portal = url.portal;
         crate::natives::update_time(self, level);
         let default_volume = self.default_physics_volume()?;
         for &actor in &actors {
@@ -75,6 +79,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let mut errors = Vec::new();
         self.store.set(level, classes::LevelInfo::bStartup, Value::Bool(true));
+        self.store.set(level, classes::LevelInfo::bHighDetailMode, Value::Bool(crate::HIGH_DETAIL_ACTORS));
         let game = self.spawn(game_class, None, [None, None])?;
         self.store.set(level, classes::LevelInfo::Game, Value::Object(game));
         if let Some(game) = game

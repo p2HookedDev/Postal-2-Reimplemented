@@ -144,14 +144,30 @@ impl World {
         }
     }
 
-    /// The force and torque the joint's locked axes put on a body over the last substep, in world axes; limits and
-    /// motors are not counted.
     pub fn joint_load(&self, id: JointId) -> Option<[p2_math::Vector; 2]> {
         let joint = self.impulse_joints.get(id.0)?;
-        let turn = self.bodies.get(joint.body1())?.position().rotation * joint.data.local_frame1.rotation;
+        let body1 = self.bodies.get(joint.body1())?;
+        let frame1 = body1.position() * joint.data.local_frame1;
+        let frame2 = self.bodies.get(joint.body2())?.position() * joint.data.local_frame2;
+        let data = &joint.data;
+        let locked = data.locked_axes.bits();
+        let row = |axis: usize| {
+            let free = locked & (1 << axis) == 0;
+            let limit = if free && data.limit_axes.bits() & (1 << axis) != 0 { data.limits[axis].impulse } else { 0.0 };
+            let motor = if free && data.motor_axes.bits() & (1 << axis) != 0 { data.motors[axis].impulse } else { 0.0 };
+            joint.impulses[axis] + limit + motor
+        };
         let per_second = self.parameters.num_solver_iterations as f32 / self.parameters.dt;
-        let i = joint.impulses;
-        Some([Vector::new(i[0], i[1], i[2]), Vector::new(i[3], i[4], i[5])].map(|v| from_rapier(turn * v * per_second)))
+        let force = frame1.rotation * Vector::new(row(0), row(1), row(2)) * per_second;
+        let spin = frame1.rotation * Vector::new(row(3), row(4), row(5)) * per_second;
+        // Rapier applies the linear rows at the second frame's origin with the locked axes snapped onto the first frame.
+        let gap = frame2.translation - frame1.translation;
+        let anchor = (0..3).filter(|&axis| locked & (1 << axis) != 0).fold(frame2.translation, |at, axis| {
+            let along = frame1.rotation * Vector::AXES[axis];
+            at - along * gap.dot(along)
+        });
+        let torque = spin + (anchor - body1.center_of_mass()).cross(force);
+        Some([force, torque].map(from_rapier))
     }
 
     /// Rapier's limits take a frequency, so the spring is turned into one against the joined bodies' mean inertia.
@@ -308,5 +324,20 @@ mod tests {
         }
         let [force, _] = world.joint_load(id).expect("the joint is in the world");
         assert!((force.size() - 950.0).abs() < 50.0, "{force:?}");
+    }
+
+    #[test]
+    fn a_body_resting_on_a_joint_limit_loads_the_joint_with_its_weight() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        let body = world.add_body(&crate_at([0.0; 3]));
+        let up = JointFrame { anchor: [0.0; 3].into(), axes: [[0.0, 0.0, 1.0].into(), [0.0, 1.0, 0.0].into()] };
+        let suspension = Suspension { rest: 0.0, travel: [-5.0, 5.0], stiffness: 0.0, damping: 1.0 };
+        let kind = JointKind::CarWheel { suspension, steering: Steering::Locked };
+        let id = world.add_joint(&PlacedJoint { first: body, second: None, frames: [up; 2], kind, collision: JointCollision::Kept });
+        for _ in 0..120 {
+            world.step(1.0 / 60.0);
+        }
+        let [force, _] = world.joint_load(id).expect("the joint is in the world");
+        assert!((force.z - 950.0).abs() < 50.0 && force.x.abs() < 1.0 && force.y.abs() < 1.0, "{force:?}");
     }
 }

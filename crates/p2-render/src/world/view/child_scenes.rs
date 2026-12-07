@@ -24,6 +24,23 @@ const CHILD_FILE: &str = "child_scene.wesl";
 const CHILD_SHADER: Handle<Shader> = shader_handle(CHILD_FILE);
 const OVER_THE_SURFACE: (i32, f32) = (16, 1.0);
 const RECT_PAD: f32 = 2.0;
+const WORLD_FAR: f32 = 500_000.0;
+/// After the scene view, before the overlay slots.
+const PORTAL_ORDER: isize = 0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PortalView {
+    pub rect: [f32; 4],
+    pub location: Vector,
+    pub rotation: Rotator,
+    pub fov: f32,
+}
+
+#[derive(Resource, Default)]
+pub struct PortalViews(pub Vec<PortalView>);
+
+#[derive(Component)]
+struct PortalCamera;
 
 /// Retail's stencil allows 8 child scenes a frame, the sky's among them.
 pub(crate) const MAX_CHILD_SCENES: usize = 8;
@@ -123,8 +140,9 @@ impl Plugin for ChildScenePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ChildSight>()
             .init_resource::<ChildCameras>()
+            .init_resource::<PortalViews>()
             .add_systems(Update, spawn_child_scenes.after(MainViewSystems::Apply).before(SceneViewSystems::Zones))
-            .add_systems(Update, aim_child_cameras.after(SceneViewSystems::Zones).in_set(MainViewSystems::Camera))
+            .add_systems(Update, (aim_child_cameras, aim_portal_cameras).after(SceneViewSystems::Zones).in_set(MainViewSystems::Camera))
             .add_systems(PostUpdate, mirrored_draws.before(VisibilitySystems::CheckVisibility))
             .add_systems(PostUpdate, child_frusta.after(VisibilitySystems::UpdateFrusta).before(VisibilitySystems::CheckVisibility));
         if app.get_sub_app(RenderApp).is_none() {
@@ -141,7 +159,7 @@ fn child_camera(image: Handle<Image>) -> impl Bundle {
         plain_output(),
         Camera { is_active: false, order: -2, ..Default::default() },
         RenderTarget::Image(ImageRenderTarget { handle: image.clone(), scale_factor: 1.0 }),
-        Projection::Perspective(PerspectiveProjection { near: NEAR_CLIPPING_PLANE, far: 500_000.0, ..Default::default() }),
+        Projection::Perspective(PerspectiveProjection { near: NEAR_CLIPPING_PLANE, far: WORLD_FAR, ..Default::default() }),
         Transform::default(),
         RenderLayers::layer(0),
         crate::world::world_pass::WorldCamera,
@@ -323,7 +341,7 @@ fn aim_child_cameras(
         let placed = child_eye(&scene.through, shown.origin, eye);
         transform.set_if_neq(placed);
         if turned_on || eye_layers.is_changed() {
-            layers.set_if_neq(RenderLayers::clone(eye_layers).without(CHILD_SCENE_LAYER).with(MIRRORED_LAYER));
+            layers.set_if_neq(far_layers(eye_layers));
         }
         if turned_on || eye_fog.is_changed() {
             *fog = DistanceFog::clone(eye_fog);
@@ -362,6 +380,75 @@ fn aim_child_cameras(
     let live = if aim.is_some() { &sight.0[..sight.0.len().min(pool.0.len())] } else { &[] };
     for (entity, _, mut visibility) in &mut scenes {
         visibility.set_if_neq(if live.contains(&entity) { Visibility::Inherited } else { Visibility::Hidden });
+    }
+}
+
+fn far_layers(eye: &RenderLayers) -> RenderLayers {
+    eye.clone().without(CHILD_SCENE_LAYER).with(MIRRORED_LAYER)
+}
+
+pub(super) fn portal_eye(portal: &PortalView, origin: Vec3, area: &Viewport) -> Option<(Transform, PerspectiveProjection, Viewport)> {
+    let full = area.physical_size.as_vec2();
+    let [left, top, width, height] = portal.rect;
+    let corner = |x: f32, y: f32| (Vec2::new(x, y) * full).round().clamp(Vec2::ZERO, full).as_uvec2();
+    let (low, high) = (corner(left, top), corner(left + width, top + height));
+    let size = high.saturating_sub(low);
+    if size.min_element() == 0 {
+        return None;
+    }
+    let aspect = size.x as f32 / size.y as f32;
+    let lens = PerspectiveProjection { fov: crate::world::modern_view::vertical_fov(portal.fov, aspect), aspect_ratio: aspect, near: NEAR_CLIPPING_PLANE, far: WORLD_FAR, ..Default::default() };
+    let eye = SceneView::look_from(portal.location, portal.rotation, origin);
+    let viewport = Viewport { physical_position: area.physical_position + low, physical_size: size, ..Default::default() };
+    Some((Transform::from_translation(eye.position).with_rotation(eye.rotation), lens, viewport))
+}
+
+/// One camera per portal drawn this frame, into the window over the scene view; the rest are despawned. A camera
+/// that clears with a viewport clears the whole window, so the portal does not fill its rectangle black first.
+fn aim_portal_cameras(
+    mut commands: Commands,
+    portals: Res<PortalViews>,
+    view: Res<MainView>,
+    shown: Res<ShownScene>,
+    eyes: Query<(&Camera, Ref<RenderLayers>, Ref<DistanceFog>), (With<SceneView>, Without<PortalCamera>)>,
+    mut cameras: Query<(Entity, &mut Camera, &mut Transform, &mut Projection, &mut RenderLayers, &mut DistanceFog), (With<PortalCamera>, Without<SceneView>)>,
+) {
+    let eye = eyes.iter().next().filter(|(camera, ..)| camera.is_active);
+    let placed: Vec<(Transform, PerspectiveProjection, Viewport)> = match (&eye, view.bevy_viewport()) {
+        (Some(_), Some(area)) => portals.0.iter().filter_map(|portal| portal_eye(portal, shown.origin, &area)).collect(),
+        _ => Vec::new(),
+    };
+    let mut placed = placed.into_iter();
+    for (entity, mut camera, mut transform, mut projection, mut layers, mut fog) in &mut cameras {
+        let (Some((at, lens, viewport)), Some((_, eye_layers, eye_fog))) = (placed.next(), &eye) else {
+            commands.entity(entity).despawn();
+            continue;
+        };
+        transform.set_if_neq(at);
+        if !matches!(&*projection, Projection::Perspective(now) if now.fov == lens.fov) {
+            *projection = Projection::Perspective(lens);
+        }
+        if camera.viewport.as_ref().is_none_or(|now| now.physical_position != viewport.physical_position || now.physical_size != viewport.physical_size) {
+            camera.viewport = Some(viewport);
+        }
+        if eye_layers.is_changed() {
+            layers.set_if_neq(far_layers(eye_layers));
+        }
+        if eye_fog.is_changed() {
+            *fog = DistanceFog::clone(eye_fog);
+        }
+    }
+    let Some((_, eye_layers, eye_fog)) = &eye else { return };
+    for (at, lens, viewport) in placed {
+        commands.spawn(child_camera(Handle::default())).insert((
+            Camera { order: PORTAL_ORDER, viewport: Some(viewport), clear_color: ClearColorConfig::None, ..Default::default() },
+            RenderTarget::default(),
+            at,
+            Projection::Perspective(lens),
+            far_layers(eye_layers),
+            DistanceFog::clone(eye_fog),
+            PortalCamera,
+        ));
     }
 }
 
@@ -513,6 +600,18 @@ mod tests {
         let cut = planes.last().expect("the mirror's cut");
         let side_of = |point: [f32; 3]| cut.normal.dot(point.into()) - cut.d;
         assert!(side_of([0.0, 0.0, 0.0]) > 0.0 && side_of([0.0, -50.0, 0.0]) < 0.0);
+    }
+
+    #[test]
+    fn a_portal_draws_into_its_share_of_the_game_view_at_its_own_angle() {
+        let area = Viewport { physical_position: UVec2::new(100, 0), physical_size: UVec2::new(1000, 800), ..Default::default() };
+        let portal = |rect: [f32; 4]| PortalView { rect, location: Vector::ZERO, rotation: Rotator::default(), fov: 90.0 };
+        let Some((_, lens, viewport)) = portal_eye(&portal([0.5, 0.25, 0.25, 0.25]), Vec3::ZERO, &area) else { panic!("on screen") };
+        assert_eq!((viewport.physical_position, viewport.physical_size), (UVec2::new(600, 200), UVec2::new(250, 200)));
+        assert!((lens.fov - 2.0 * (1.0f32 / 1.25).atan()).abs() < 1e-5, "{}", lens.fov);
+        let Some((_, _, clipped)) = portal_eye(&portal([0.9, 0.0, 0.5, 0.5]), Vec3::ZERO, &area) else { panic!("partly on screen") };
+        assert_eq!((clipped.physical_position, clipped.physical_size), (UVec2::new(1000, 0), UVec2::new(100, 400)));
+        assert!(portal_eye(&portal([1.2, 0.0, 0.5, 0.5]), Vec3::ZERO, &area).is_none());
     }
 
     #[test]

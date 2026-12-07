@@ -6,6 +6,7 @@ use p2_package::Ini;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::config::{tuple_fields, unquote};
+use crate::input::INPUT_SECTION;
 use crate::native_id::Native;
 use crate::interp::float;
 use crate::natives::{bool_arg, float_arg, int_arg, set_out, text_arg};
@@ -16,6 +17,9 @@ const INTERNATIONAL: &str = "int";
 const ENGINE_SECTION: &str = "Engine.Engine";
 const LANGUAGE_KEY: &str = "Language";
 const MAP_FILE_SUFFIX: &str = ".fuk";
+const DEFAULT_PLAYER_SECTION: &str = "DefaultPlayer";
+const DEFAULT_PORT: &str = "7777";
+const LINE_END: &[u8] = b"\r\n";
 
 static INI_CACHE: Mutex<BTreeMap<PathBuf, Option<Arc<Ini>>>> = Mutex::new(BTreeMap::new());
 static REGISTRY_CACHE: Mutex<BTreeMap<(PathBuf, String), Arc<[RegistryEntry]>>> = Mutex::new(BTreeMap::new());
@@ -31,9 +35,13 @@ struct RegistryEntry {
 
 fn decode(bytes: &[u8]) -> String {
     match bytes.strip_prefix(&[0xFF, 0xFE]) {
-        Some(rest) => String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|&pair| u16::from_le_bytes(pair)).collect::<Vec<_>>()),
-        None => String::from_utf8_lossy(bytes).into_owned(),
+        Some(rest) if bytes.len().is_multiple_of(2) => String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|&pair| u16::from_le_bytes(pair)).collect::<Vec<_>>()),
+        _ => bytes.iter().map(|&byte| char::from(byte)).collect(),
     }
+}
+
+fn encode(text: &str) -> Vec<u8> {
+    text.chars().map(u8::try_from).collect::<Result<_, _>>().unwrap_or_else(|_| [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect())
 }
 
 fn load_ini(path: &Path) -> Option<Arc<Ini>> {
@@ -186,6 +194,23 @@ fn curve_points(value: Option<&Value>) -> Vec<(f32, f32)> {
         .collect()
 }
 
+fn prefixed_maps(files: Vec<String>, prefix: &str) -> Vec<String> {
+    let mut seen = FxHashSet::default();
+    files.into_iter().filter(|file| file.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix)) && seen.insert(file.to_ascii_lowercase())).collect()
+}
+
+fn step_map(maps: &[String], current: &str, dir: i32) -> String {
+    let next = match maps.iter().position(|map| map == current) {
+        Some(index) => match index as i64 + i64::from(dir) {
+            next if next < 0 => maps.len() as i64 - 1,
+            next if next >= maps.len() as i64 => 0,
+            next => next,
+        },
+        None => 0,
+    };
+    usize::try_from(next).ok().and_then(|i| maps.get(i)).cloned().unwrap_or_default()
+}
+
 fn data_path(data_dir: Option<&Path>, path: &str) -> Option<PathBuf> {
     let path = PathBuf::from(path.replace('\\', "/"));
     if path.is_absolute() {
@@ -207,10 +232,85 @@ fn data_read_path(data_dir: Option<&Path>, path: &str) -> Option<PathBuf> {
 }
 
 fn parse_kill_message(killer: &str, victim: &str, message: &str) -> String {
-    message.replace("%k", killer).replace("%o", victim)
+    let replace = |text: &str, tag: &str, name: &str| text.split_once(tag).map(|(head, tail)| format!("{head}{name}{tail}"));
+    let killed = replace(message, "%k", killer);
+    replace(killed.as_deref().unwrap_or(message), "%o", victim).or(killed).unwrap_or_default()
+}
+
+#[cfg(not(test))]
+fn os_clipboard() -> Option<arboard::Clipboard> {
+    arboard::Clipboard::new().ok()
+}
+
+#[cfg(test)]
+fn os_clipboard() -> Option<arboard::Clipboard> {
+    None
+}
+
+/// The process-local clipboard stands in only where the system one cannot open.
+fn copy_to_clipboard(text: String) {
+    match os_clipboard() {
+        Some(mut clipboard) => {
+            clipboard.set_text(text).ok();
+        }
+        None => {
+            if let Ok(mut clipboard) = CLIPBOARD.lock() {
+                *clipboard = text;
+            }
+        }
+    }
+}
+
+fn paste_from_clipboard() -> String {
+    match os_clipboard() {
+        Some(mut clipboard) => clipboard.get_text().unwrap_or_default(),
+        None => CLIPBOARD.lock().map(|clipboard| clipboard.clone()).unwrap_or_default(),
+    }
 }
 
 impl<L: LoaderRef> Vm<L> {
+    /// Retail logs the text and destroys the actor that raised it.
+    fn script_error(&mut self, this: Option<ObjectId>, text: &str) -> Result<(), Error> {
+        let line = format!("Log: {}", self.frame_text(text));
+        self.diagnostics.log.push(line);
+        if let Some(this) = this {
+            self.destroy(this)?;
+        }
+        Ok(())
+    }
+
+    /// The text after the calling script frame: "Class Package.Object (Function Package.Class.Name:00A4) text".
+    pub(crate) fn frame_text(&self, text: &str) -> String {
+        let Some(caller) = self.script_caller else { return text.to_owned() };
+        let object = caller.this.map_or_else(
+            || p2_package::NAME_NONE.to_owned(),
+            |this| {
+                let object = self.store.object(this);
+                format!("{} {}", self.store.name(object.class_name), object.path)
+            },
+        );
+        let loaded = self.loader.package(caller.package);
+        let pkg = &loaded.package;
+        let mut parts = Vec::new();
+        let mut entry = pkg.exports.get(caller.export);
+        while let Some(export) = entry
+            && parts.len() <= pkg.exports.len()
+        {
+            parts.push(pkg.name(export.object_name));
+            entry = usize::try_from(export.package_index).ok().and_then(|outer| pkg.exports.get(outer.checked_sub(1)?));
+        }
+        parts.push(loaded.name.as_str());
+        parts.reverse();
+        let kind = pkg.exports.get(caller.export).and_then(|export| pkg.object_name(export.class_index)).unwrap_or_default();
+        format!("{object} ({kind} {}:{:04X}) {text}", parts.join("."), caller.offset)
+    }
+
+    fn map_exists(&self, wanted: &str) -> bool {
+        let at = wanted.len().wrapping_sub(MAP_FILE_SUFFIX.len());
+        let wanted = if wanted.get(at..).is_some_and(|end| end.eq_ignore_ascii_case(MAP_FILE_SUFFIX)) { &wanted[..at] } else { wanted };
+        self.map_stems().iter().any(|stem| stem.eq_ignore_ascii_case(wanted))
+    }
+
     pub(crate) fn util_native(&mut self, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
         let value = match native {
             Native::Floor => Value::Float(float_arg(args, 0).floor()),
@@ -218,19 +318,17 @@ impl<L: LoaderRef> Vm<L> {
             Native::GetLanguage => Value::Str(self.language().into()),
             Native::GetDisplayLanguage => Value::Str(text_arg(args, 0).into()),
             Native::SetLanguage => {
-                self.save_setting(ENGINE_SECTION, LANGUAGE_KEY, &text_arg(args, 0));
+                self.set_language(text_arg(args, 0));
                 Value::Bool(true)
             }
             Native::InterpCurveEval => Value::Float(eval_curve(&curve_points(args.first()), float_arg(args, 1))),
             Native::LoadFileToString => {
                 let loaded = std::fs::read(self.read_path(&text_arg(args, 1))).ok().map(|bytes| decode(&bytes));
                 let found = loaded.is_some();
-                if let Some(loaded) = loaded {
-                    set_out(args, 0, Value::Str(loaded.into()));
-                }
+                set_out(args, 0, Value::Str(loaded.unwrap_or_default().into()));
                 Value::Bool(found)
             }
-            Native::SaveStringToFile => Value::Bool(std::fs::write(self.write_path(&text_arg(args, 1)), text_arg(args, 0)).is_ok()),
+            Native::SaveStringToFile => Value::Bool(std::fs::write(self.write_path(&text_arg(args, 1)), encode(&text_arg(args, 0))).is_ok()),
             Native::FindFiles => {
                 let pattern = text_arg(args, 0).replace('\\', "/");
                 let (folder, file_pattern) = pattern.rsplit_once('/').unwrap_or((".", &pattern));
@@ -250,7 +348,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             Native::OpenLog => {
                 if let Some(this) = this {
-                    let path = self.write_path(&format!("{}.txt", text_arg(args, 0)));
+                    let path = self.write_path(&format!("{}.txt", text_arg(args, 0).replace(['\\', '.'], "_")));
                     let opened = std::fs::OpenOptions::new().create(true).append(true).open(&path).is_ok();
                     if opened {
                         self.host.logs.insert(this, path);
@@ -264,7 +362,9 @@ impl<L: LoaderRef> Vm<L> {
                 let path = this.and_then(|this| self.host.logs.get(&this).cloned());
                 if let Some(mut file) = path.and_then(|path| std::fs::OpenOptions::new().append(true).open(path).ok()) {
                     use std::io::Write;
-                    let _ = writeln!(file, "{}", text_arg(args, 0));
+                    let mut line: Vec<u8> = text_arg(args, 0).chars().map(|c| u8::try_from(c).unwrap_or(0x7F)).collect();
+                    line.extend_from_slice(LINE_END);
+                    let _ = file.write_all(&line);
                 }
                 return Ok(None);
             }
@@ -275,23 +375,19 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             Native::Error => {
-                self.diagnostics.log.push(format!("Error: {}", text_arg(args, 0)));
+                self.script_error(this, &text_arg(args, 0))?;
                 return Ok(None);
             }
             Native::GetURLMap | Native::GetMapFileName => Value::Str(self.map_name.clone().into()),
             Native::GetMapName => Value::Str(self.get_map_name(&text_arg(args, 0), &text_arg(args, 1), int_arg(args, 2)).into()),
-            Native::DoesMapExist => {
-                let wanted = text_arg(args, 0);
-                let at = wanted.len().wrapping_sub(MAP_FILE_SUFFIX.len());
-                let wanted = if wanted.get(at..).is_some_and(|end| end.eq_ignore_ascii_case(MAP_FILE_SUFFIX)) { &wanted[..at] } else { wanted.as_str() };
-                Value::Bool(self.map_stems().iter().any(|stem| stem.eq_ignore_ascii_case(wanted)))
-            }
-            Native::GetAddressURL | Native::GetNetworkNumber => Value::Str(String::new().into()),
-            Native::GetPlayerNetworkAddress => Value::Str("127.0.0.1".into()),
-            Native::GetDefaultURL => Value::Str(self.config_value("URL", &text_arg(args, 0)).unwrap_or_default().into()),
+            Native::DoesMapExist => Value::Bool(self.map_exists(&text_arg(args, 0))),
+            Native::GetAddressURL => Value::Str(format!(":{}", self.config_value("URL", "Port").unwrap_or_else(|| DEFAULT_PORT.to_owned())).into()),
+            Native::GetNetworkNumber | Native::GetPlayerNetworkAddress => Value::Str(String::new().into()),
+            Native::GetDefaultURL => Value::Str(self.config_value(DEFAULT_PLAYER_SECTION, &text_arg(args, 0)).unwrap_or_default().into()),
             Native::UpdateURL => {
+                crate::travel::add_option(&mut self.last_url_options, &format!("{}={}", text_arg(args, 0), text_arg(args, 1)));
                 if bool_arg(args, 2) {
-                    self.save_setting("DefaultPlayer", &text_arg(args, 0), &text_arg(args, 1));
+                    self.save_setting(DEFAULT_PLAYER_SECTION, &text_arg(args, 0), &text_arg(args, 1));
                 }
                 return Ok(None);
             }
@@ -310,20 +406,25 @@ impl<L: LoaderRef> Vm<L> {
             }
             Native::ParseKillMessage => Value::Str(parse_kill_message(&text_arg(args, 0), &text_arg(args, 1), &text_arg(args, 2)).into()),
             Native::DeleteSave => Value::Bool(self.delete_save(int_arg(args, 0))),
-            Native::IsSteamDeck | Native::IsWorkshopBuild | Native::SteamGetAchievement | Native::LaunchDLC => Value::Bool(false),
-            Native::SteamGetStatFloat => Value::Float(0.0),
-            Native::SteamGetStatInt => Value::Int(0),
+            Native::IsWorkshopBuild => Value::Bool(true),
+            Native::IsSteamDeck | Native::SteamGetAchievement | Native::LaunchDLC => Value::Bool(false),
+            Native::SteamGetStatFloat => Value::Float(-1.0),
+            Native::SteamGetStatInt => Value::Int(-1),
             Native::SteamUnlockAchievement | Native::SteamLockAchievement | Native::SteamRequestStats | Native::SteamSetStatInt | Native::SteamSetStatFloat
-            | Native::SteamResetStats | Native::SteamIndicateAchievementProgress | Native::SteamPurgeWorkshop | Native::ResetKeyboard => {
+            | Native::SteamResetStats | Native::SteamIndicateAchievementProgress | Native::SteamPurgeWorkshop => {
                 return Ok(None);
             }
-            Native::CopyToClipboard => {
-                if let Ok(mut clipboard) = CLIPBOARD.lock() {
-                    *clipboard = text_arg(args, 0);
+            Native::ResetKeyboard => {
+                if this.is_some_and(|this| self.store.object_of(this, classes::PlayerController::Player).is_some()) {
+                    self.reset_key_bindings();
                 }
                 return Ok(None);
             }
-            Native::PasteFromClipboard => Value::Str(CLIPBOARD.lock().map(|c| c.clone()).unwrap_or_default().into()),
+            Native::CopyToClipboard => {
+                copy_to_clipboard(text_arg(args, 0));
+                return Ok(None);
+            }
+            Native::PasteFromClipboard => Value::Str(paste_from_clipboard().into()),
             _ => return Err(Error::unknown_native(native)),
         };
         Ok(Some(value))
@@ -349,8 +450,15 @@ impl<L: LoaderRef> Vm<L> {
         data_read_path(self.options.data_dir.as_deref(), path).unwrap_or_else(|| self.resolve_path(path))
     }
 
+    fn set_language(&mut self, language: String) {
+        if !language.eq_ignore_ascii_case(&self.language()) {
+            self.host.configs.language = Some(language);
+        }
+    }
+
     fn language(&self) -> String {
-        self.config_value(ENGINE_SECTION, LANGUAGE_KEY).filter(|l| !l.is_empty()).unwrap_or_else(|| INTERNATIONAL.to_owned())
+        let language = self.host.configs.language.clone().or_else(|| self.config_value(ENGINE_SECTION, LANGUAGE_KEY));
+        language.filter(|l| !l.is_empty()).unwrap_or_else(|| INTERNATIONAL.to_owned())
     }
 
     fn localize(&self, section: &str, key: &str, package: &str) -> String {
@@ -389,15 +497,14 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn get_map_name(&self, prefix: &str, map_name: &str, dir: i32) -> String {
-        let maps: Vec<String> = self.map_stems().into_iter().filter(|m| m.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix))).collect();
-        let current = map_name.rsplit_once('.').map_or(map_name, |(stem, _)| stem);
-        let count = maps.len() as i64;
-        let next = match maps.iter().position(|m| m.eq_ignore_ascii_case(current)) {
-            Some(index) => (index as i64 + i64::from(dir)).rem_euclid(count.max(1)),
-            None if dir < 0 => count - 1,
-            None => 0,
-        };
-        usize::try_from(next).ok().and_then(|i| maps.get(i)).cloned().unwrap_or_default()
+        step_map(&prefixed_maps(self.map_files(), prefix), map_name, dir)
+    }
+
+    fn reset_key_bindings(&mut self) {
+        let Some(defaults) = self.system_dir().and_then(|dir| load_ini(&dir.join("DefUser.ini"))) else { return };
+        for (key, value) in defaults.section(INPUT_SECTION) {
+            self.set_command(&format!("{INPUT_SECTION} {key} {value}"));
+        }
     }
 }
 
@@ -554,6 +661,21 @@ mod tests {
     }
 
     #[test]
+    fn map_names_keep_their_extension_and_match_case_exactly() {
+        let files = ["DM-a.fuk", "dm-A.FUK", "DM-b.fuk", "CTF-x.fuk", "dm-c.fuk"].map(str::to_owned).to_vec();
+        let maps = prefixed_maps(files, "DM-");
+        assert_eq!(maps, ["DM-a.fuk", "DM-b.fuk", "dm-c.fuk"]);
+        assert_eq!(step_map(&maps, "DM-b.fuk", 1), "dm-c.fuk");
+        assert_eq!(step_map(&maps, "dm-c.fuk", 1), "DM-a.fuk");
+        assert_eq!(step_map(&maps, "DM-a.fuk", -1), "dm-c.fuk");
+        assert_eq!(step_map(&maps, "DM-a.fuk", -5), "dm-c.fuk");
+        assert_eq!(step_map(&maps, "DM-a.fuk", 5), "DM-a.fuk");
+        assert_eq!(step_map(&maps, "DM-B.fuk", 1), "DM-a.fuk");
+        assert_eq!(step_map(&maps, "DM-b", 1), "DM-a.fuk");
+        assert_eq!(step_map(&[], "DM-b.fuk", 1), "");
+    }
+
+    #[test]
     fn wildcards() {
         assert!(wildcard("*.fuk", "Foo.FUK"));
         assert!(wildcard("a?c*", "abcd"));
@@ -569,7 +691,19 @@ mod tests {
     #[test]
     fn kill_message_and_utf16() {
         assert_eq!(parse_kill_message("A", "B", "%k beat %o"), "A beat B");
+        assert_eq!(parse_kill_message("A", "B", "%k and %k"), "A and %k");
+        assert_eq!(parse_kill_message("%o", "B", "%k died"), "B died");
+        assert_eq!(parse_kill_message("A", "B", "nobody"), "");
         assert_eq!(decode(&[0xFF, 0xFE, b'h', 0, b'i', 0]), "hi");
+        assert_eq!(decode(&[0xFF, 0xFE, b'h']), "\u{FF}\u{FE}h");
+        assert_eq!(decode(&[b'a', 0xE9]), "a\u{E9}");
+    }
+
+    #[test]
+    fn saved_text_is_ansi_unless_a_char_needs_utf16() {
+        assert_eq!(encode("a\u{E9}"), [b'a', 0xE9]);
+        assert_eq!(encode("\u{263A}"), [0xFF, 0xFE, 0x3A, 0x26]);
+        assert_eq!(decode(&encode("x\u{263A}")), "x\u{263A}");
     }
 
     #[test]

@@ -203,9 +203,38 @@ impl<L: LoaderRef> Vm<L> {
         (0..3).any(|index| index != nearest && index != farthest && clear(self, points[index]))
     }
 
-    pub(crate) fn player_can_see_me(&self, actor: ObjectId) -> bool {
-        let now = self.level.map_or(0.0, |level| self.store.float_of(level, classes::LevelInfo::TimeSeconds));
-        now - self.store.float_of(actor, classes::Actor::LastRenderTime) < SEEN_SECONDS
+    pub(crate) fn player_can_see_me(&mut self, actor: ObjectId) -> bool {
+        const NM_STANDALONE: u8 = 0;
+        const NM_CLIENT: u8 = 3;
+        let net_mode = self.level.map_or(NM_STANDALONE, |level| self.store.byte_of(level, classes::LevelInfo::NetMode));
+        if matches!(net_mode, NM_STANDALONE | NM_CLIENT) {
+            let now = self.level.map_or(0.0, |level| self.store.float_of(level, classes::LevelInfo::TimeSeconds));
+            return now - self.store.float_of(actor, classes::Actor::LastRenderTime) < SEEN_SECONDS;
+        }
+        let mut next = self.level.and_then(|level| self.store.object_of(level, classes::LevelInfo::ControllerList));
+        for _ in 0..MAX_CONTROLLERS {
+            let Some(controller) = next else { break };
+            next = self.store.object_of(controller, classes::Controller::nextController);
+            if self.store.is_a(controller, Kind::PlayerController) && self.player_sees(controller, actor) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn player_sees(&mut self, player: ObjectId, actor: ObjectId) -> bool {
+        let viewer = self.store.object_of(player, classes::PlayerController::ViewTarget).unwrap_or_else(|| {
+            let target = self.store.object_of(player, classes::Controller::Pawn).filter(|&pawn| !self.store.is_deleted(pawn)).unwrap_or(player);
+            self.store.set(player, classes::PlayerController::ViewTarget, Value::Object(Some(target)));
+            target
+        });
+        if viewer == actor {
+            return true;
+        }
+        let offset = self.store.vector(actor, classes::Actor::Location) - self.store.vector(viewer, classes::Actor::Location);
+        let facing = (!self.store.flag_of(player, classes::PlayerController::bBehindView)).then(|| self.store.rotator_of(player, classes::Actor::Rotation).vector());
+        within_player_view(offset, self.store.float_of(actor, classes::Actor::CollisionRadius), facing)
+            && self.line_of_sight_to(player, actor, SightCheck::Full)
     }
 
     pub(crate) fn line_of_sight_trigger_tick(&mut self, trigger: ObjectId) -> Result<(), Error> {
@@ -365,6 +394,16 @@ impl<L: LoaderRef> Vm<L> {
     }
 }
 
+/// Retail squares the facing dot, so an actor straight behind a first-person viewer also passes.
+fn within_player_view(offset: Vector, radius: f32, facing: Option<Vector>) -> bool {
+    const REACH_PER_RADIUS: f64 = 100_000.0;
+    const RADIUS_PAD: f64 = 3.6;
+    const CONE_RATIO: f32 = 0.25;
+    let distance_squared = offset.dot(offset);
+    f64::from(distance_squared) < (f64::from(radius) + RADIUS_PAD) * REACH_PER_RADIUS
+        && facing.is_none_or(|look| look.dot(offset).powi(2) >= distance_squared * CONE_RATIO)
+}
+
 fn watched(trigger: Vector, reach: f32, eye: Vector, look: Vector, seen: Vector, cone: f32) -> bool {
     (eye - trigger).size_squared() < reach * reach && (seen - eye).safe_normal().dot(look) > cone
 }
@@ -382,5 +421,15 @@ mod tests {
         assert!(!watched(trigger, 3000.0, Vector::ZERO, ahead, seen, 1.0));
         assert!(watched(trigger, 3000.0, Vector::ZERO, Vector::new(0.98, 0.199, 0.0), seen, 0.96));
         assert!(!watched(trigger, 3000.0, Vector::ZERO, Vector::new(0.95, 0.312, 0.0), seen, 0.96));
+    }
+
+    #[test]
+    fn a_player_view_reaches_by_radius_and_squares_the_facing() {
+        let ahead = Some(Vector::new(1.0, 0.0, 0.0));
+        assert!(within_player_view(Vector::new(1000.0, 0.0, 0.0), 10.0, ahead));
+        assert!(!within_player_view(Vector::new(1200.0, 0.0, 0.0), 10.0, ahead));
+        assert!(within_player_view(Vector::new(-1000.0, 0.0, 0.0), 10.0, ahead));
+        assert!(!within_player_view(Vector::new(0.0, 1000.0, 0.0), 10.0, ahead));
+        assert!(within_player_view(Vector::new(0.0, 1000.0, 0.0), 10.0, None));
     }
 }

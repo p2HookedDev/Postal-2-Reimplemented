@@ -67,13 +67,18 @@ impl FootTwist {
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn pawn_tick_special(&mut self, pawn: ObjectId, delta: f32) -> Result<(), Error> {
-        if !self.store.flag_of(pawn, classes::Actor::bInterpolating) && self.store.flag_of(pawn, classes::Pawn::bPhysicsAnimUpdate) && self.store.object_of(pawn, classes::Actor::Mesh).is_some() {
-            if self.store.flag_of(pawn, classes::FPSPawn::bIsDeathCrawling) != self.store.flag_of(pawn, classes::FPSPawn::bWasDeathCrawling) {
-                self.event(pawn, crate::states::Event::ChangeAnimation, Vec::new())?;
-                let crawling = self.store.flag_of(pawn, classes::FPSPawn::bIsDeathCrawling);
-                self.store.set(pawn, classes::FPSPawn::bWasDeathCrawling, Value::Bool(crawling));
+        let dedicated = self.level.is_some_and(|level| self.store.byte_of(level, classes::LevelInfo::NetMode) == NM_DEDICATED_SERVER);
+        if !dedicated && !self.store.flag_of(pawn, classes::Actor::bInterpolating) && self.store.flag_of(pawn, classes::Pawn::bPhysicsAnimUpdate) && self.store.object_of(pawn, classes::Actor::Mesh).is_some() {
+            if self.store.flag_of(pawn, classes::FPSPawn::bSimpleBasedPhysicsAnim) {
+                self.simple_movement_animation(pawn)?;
+            } else {
+                if self.store.flag_of(pawn, classes::FPSPawn::bIsDeathCrawling) != self.store.flag_of(pawn, classes::FPSPawn::bWasDeathCrawling) {
+                    self.event(pawn, crate::states::Event::ChangeAnimation, Vec::new())?;
+                    let crawling = self.store.flag_of(pawn, classes::FPSPawn::bIsDeathCrawling);
+                    self.store.set(pawn, classes::FPSPawn::bWasDeathCrawling, Value::Bool(crawling));
+                }
+                self.update_movement_animation(pawn, delta)?;
             }
-            self.update_movement_animation(pawn, delta)?;
         }
         if let Some(weapon) = self.store.object_of(pawn, classes::Pawn::Weapon).filter(|&w| !self.store.is_deleted(w)) {
             let controller = self.store.object_of(pawn, classes::Pawn::Controller);
@@ -104,8 +109,41 @@ impl<L: LoaderRef> Vm<L> {
         Ok(())
     }
 
+    /// Animals that pick their animation in script: asked running, then walking, then standing; the first yes plays.
+    fn simple_movement_animation(&mut self, pawn: ObjectId) -> Result<(), Error> {
+        if !self.ensure_instance(pawn) {
+            return Ok(());
+        }
+        if !self.store.flag_of(pawn, classes::Pawn::bInitializeAnimation) {
+            self.store.set(pawn, classes::Pawn::bInitializeAnimation, Value::Bool(true));
+            self.quiet_movement_channels(pawn);
+        }
+        let play = if self.event_bool(pawn, crate::states::Event::IsRunning, Vec::new())? {
+            crate::states::Event::PhysPlayRunning
+        } else if self.event_bool(pawn, crate::states::Event::IsWalking, Vec::new())? {
+            crate::states::Event::PhysPlayWalking
+        } else if self.event_bool(pawn, crate::states::Event::IsStanding, Vec::new())? {
+            crate::states::Event::PhysPlayStanding
+        } else {
+            return Ok(());
+        };
+        self.event(pawn, play, Vec::new())
+    }
+
+    fn quiet_movement_channels(&mut self, pawn: ObjectId) {
+        for channel in RIGHT_TURN_CHANNEL..END_CHANNEL {
+            if let Some(state) = self.valid_channel(pawn, channel) {
+                state.notify_disabled = true;
+                state.blend_alpha = 0.0;
+            }
+        }
+        if let Some(state) = self.valid_channel(pawn, FIRST_MOVEMENT_CHANNEL) {
+            state.notify_disabled = false;
+        }
+    }
+
     fn update_movement_animation(&mut self, pawn: ObjectId, delta: f32) -> Result<(), Error> {
-        if self.level.is_some_and(|level| self.store.byte_of(level, classes::LevelInfo::NetMode) == NM_DEDICATED_SERVER) || !self.ensure_instance(pawn) {
+        if !self.ensure_instance(pawn) {
             return Ok(());
         }
         if !self.store.flag_of(pawn, classes::Pawn::bInitializeAnimation) {
@@ -117,15 +155,7 @@ impl<L: LoaderRef> Vm<L> {
                 let sequence = self.movement_anim(pawn, i);
                 self.play(pawn, FIRST_MOVEMENT_CHANNEL + i as i32, sequence, 1.0, 0.1, Playback::Looping);
             }
-            for channel in RIGHT_TURN_CHANNEL..END_CHANNEL {
-                if let Some(state) = self.valid_channel(pawn, channel) {
-                    state.notify_disabled = true;
-                    state.blend_alpha = 0.0;
-                }
-            }
-            if let Some(state) = self.valid_channel(pawn, FIRST_MOVEMENT_CHANNEL) {
-                state.notify_disabled = false;
-            }
+            self.quiet_movement_channels(pawn);
         }
         let step = delta / self.store.float_of(pawn, classes::Pawn::BlendChangeTime);
         if self.store.flag_of(pawn, classes::Actor::bTearOff) {

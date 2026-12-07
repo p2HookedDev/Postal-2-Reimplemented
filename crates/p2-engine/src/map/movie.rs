@@ -113,7 +113,7 @@ impl Movies {
                             let (width, height) = (opened.decoder.width(), opened.decoder.height());
                             bevy::log::info!("Movie {} opened: {width}x{height} at {} fps", s.file, opened.decoder.frame_rate());
                             reports.push(crate::play::MovieStatus { movie, width: width as i32, height: height as i32, playing: true });
-                            let shown = show(opened, movie, s.looping, commands, assets);
+                            let shown = show(opened, movie, s, commands, assets);
                             painter.set_image(texture.clone(), &shown.image, [width as f32, height as f32], contexts);
                             self.images.insert(texture.clone(), shown.image.clone());
                             Slot::Shown(plays, Box::new(shown))
@@ -142,19 +142,19 @@ impl Movies {
     }
 }
 
-fn show(opened: Opened, movie: ObjectId, looping: bool, commands: &mut Commands, assets: &mut AssetStores) -> Shown {
+fn show(opened: Opened, movie: ObjectId, state: &MovieState, commands: &mut Commands, assets: &mut AssetStores) -> Shown {
     let (width, height) = (opened.decoder.width(), opened.decoder.height());
     let size = Extent3d { width, height, depth_or_array_layers: 1 };
     let black = vec![0; width as usize * height as usize * 4];
     let image = assets.images.add(Image::new(size, TextureDimension::D2, black, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default()));
     let sound = match (opened.sound, assets.audio.as_mut()) {
         (Some(wav), Some(sources)) => {
-            let settings = if looping { PlaybackSettings::LOOP } else { PlaybackSettings::DESPAWN };
+            let settings = if state.looping { PlaybackSettings::LOOP } else { PlaybackSettings::DESPAWN };
             Some(commands.spawn((AudioPlayer::new(sources.add(AudioSource { bytes: wav.into() })), settings, MovieSound(movie))).id())
         }
         _ => None,
     };
-    let frame_rate = f32::from(opened.decoder.frame_rate().max(1));
+    let frame_rate = state.frame_rate.max(1) as f32;
     Shown { bytes: opened.bytes, decoder: opened.decoder, image, frame_rate, frames: 0, clock: 0.0, sound }
 }
 

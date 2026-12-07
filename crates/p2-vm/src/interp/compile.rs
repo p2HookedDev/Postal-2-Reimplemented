@@ -137,6 +137,7 @@ impl<L: LoaderRef> Code<L> {
     }
 
     pub(super) fn run(&self, vm: &mut Vm<L>, frame: &mut Frame, pc: usize) -> Result<Flow, Error> {
+        frame.pc = pc;
         (self.statements[pc])(self, vm, frame)
     }
 

@@ -470,9 +470,10 @@ fn hud_package() -> (PackageBuilder, HudRefs) {
     }
 
     let canvas = package.class("Canvas", None);
-    for name in ["CurX", "CurY", "CurYL", "OrgX", "OrgY", "ClipX", "ClipY", "SpaceX", "FontScaleX", "FontScaleY"] {
+    for name in ["CurX", "CurY", "CurYL", "OrgX", "OrgY", "ClipX", "ClipY", "SpaceX", "SpaceY", "FontScaleX", "FontScaleY"] {
         package.property(canvas, name, PropertyType::Float, 0);
     }
+    package.property(canvas, "Font", PropertyType::Object, 0);
     package.property(canvas, "SizeX", PropertyType::Int, 0);
     package.property(canvas, "SizeY", PropertyType::Int, 0);
     package.property(canvas, "Style", PropertyType::Byte, 0);
@@ -494,6 +495,7 @@ fn hud_package() -> (PackageBuilder, HudRefs) {
     package.property(actor, "DrawScale3D", PropertyType::Struct(vector), 0);
 
     package.class("Material", None);
+    package.class("Font", None);
     let controller = package.class("PlayerController", None);
     package.property(controller, "myHUD", PropertyType::Object, 0);
 
@@ -649,6 +651,7 @@ fn draw_actor_from_a_hud_records_the_actor_as_placed_at_the_call() {
         location: Vector::new(1.0, 2.0, 3.0),
         rotation: Rotator::new(4, 5, 6),
         scale: Vector::new(2.0, 4.0, 6.0),
+        view: None,
     }]);
 }
 
@@ -680,14 +683,18 @@ fn assert_floats(vm: &Vm<Arc<Loader>>, object: ObjectId, values: &[(&str, f32)])
 }
 
 #[test]
-fn draw_tile_moves_the_pen_across_and_keeps_its_line() {
+fn draw_tile_moves_the_pen_by_width_plus_spacing_and_keeps_the_taller_line() {
     let (mut vm, canvas, material) = canvas_alone("canvas-pen");
-    set_floats(&mut vm, canvas, &[("CurX", 10.0), ("CurY", 20.0), ("CurYL", 99.0)]);
+    set_floats(&mut vm, canvas, &[("CurX", 10.0), ("CurY", 20.0), ("CurYL", 99.0), ("SpaceX", 3.0)]);
 
     let drawn = vm.call_native("DrawTile", Some(canvas), &mut tile_args(Some(material), [64.0, 32.0], [0.0, 0.0, 64.0, 32.0])).unwrap();
 
     assert_eq!(drawn, None);
-    assert_floats(&vm, canvas, &[("CurX", 74.0), ("CurY", 20.0), ("CurYL", 32.0)]);
+    assert_floats(&vm, canvas, &[("CurX", 77.0), ("CurY", 20.0), ("CurYL", 99.0)]);
+
+    vm.call_native("DrawTile", Some(canvas), &mut tile_args(Some(material), [16.0, 128.0], [0.0, 0.0, 16.0, 128.0])).unwrap();
+
+    assert_floats(&vm, canvas, &[("CurX", 96.0), ("CurY", 20.0), ("CurYL", 128.0)]);
 }
 
 #[test]
@@ -723,58 +730,96 @@ fn clipped_tile_keeps_a_taller_line_height() {
 }
 
 #[test]
-fn clipped_tile_outside_the_box_leaves_the_pen_alone() {
+fn clipped_tile_outside_the_box_still_moves_the_pen_by_its_cut_size() {
     let (mut vm, canvas, material) = canvas_alone("canvas-clipped-out");
-    set_floats(&mut vm, canvas, &[("CurX", 120.0), ("ClipX", 100.0), ("ClipY", 100.0), ("CurYL", 4.0)]);
+    set_floats(&mut vm, canvas, &[("CurX", 120.0), ("CurY", 5.0), ("ClipX", 100.0), ("ClipY", 100.0), ("SpaceX", 3.0), ("CurYL", 4.0)]);
 
     vm.call_native("DrawTileClipped", Some(canvas), &mut tile_args(Some(material), [20.0, 10.0], [0.0, 0.0, 64.0, 32.0])).unwrap();
 
-    assert_floats(&vm, canvas, &[("CurX", 120.0), ("CurYL", 4.0)]);
+    assert_floats(&vm, canvas, &[("CurX", 103.0), ("CurY", 5.0), ("CurYL", 10.0)]);
+}
+
+fn give_font(vm: &mut Vm<Arc<Loader>>, canvas: ObjectId) {
+    let font_class = vm.find_class("Engine", "Font").unwrap();
+    let font = vm.new_object(font_class, None);
+    assert!(vm.store.set(canvas, "Font", Value::Object(Some(font))));
+    assert!(vm.store.set(canvas, "Style", Value::Byte(1)));
+}
+
+fn measure(vm: &mut Vm<Arc<Loader>>, canvas: ObjectId, native: &str, text: &str) -> [Value; 2] {
+    let mut args = [Value::Str(text.into()), Value::Float(-1.0), Value::Float(-1.0)];
+    assert_eq!(vm.call_native(native, Some(canvas), &mut args).unwrap(), None);
+    let [_, width, height] = args;
+    [width, height]
 }
 
 #[test]
-fn draw_text_without_a_font_advances_by_eight_by_sixteen_per_character() {
+fn draw_text_without_a_font_or_in_style_none_draws_nothing_and_keeps_the_pen() {
     let (mut vm, canvas, _material) = canvas_alone("canvas-text");
-    set_floats(&mut vm, canvas, &[("CurX", 10.0), ("CurY", 20.0)]);
-
-    vm.call_native("DrawText", Some(canvas), &mut [Value::Str("Hello".into()), Value::Bool(false)]).unwrap();
-
-    assert_floats(&vm, canvas, &[("CurX", 50.0), ("CurY", 20.0), ("CurYL", 16.0)]);
-}
-
-#[test]
-fn draw_text_with_a_line_break_returns_the_pen_and_drops_a_line() {
-    let (mut vm, canvas, _material) = canvas_alone("canvas-text-break");
-    set_floats(&mut vm, canvas, &[("CurX", 10.0), ("CurY", 20.0)]);
+    let pen = [("CurX", 10.0), ("CurY", 20.0), ("CurYL", 5.0)];
+    set_floats(&mut vm, canvas, &[("ClipX", 640.0), ("ClipY", 480.0)]);
+    set_floats(&mut vm, canvas, &pen);
+    assert!(vm.store.set(canvas, "Style", Value::Byte(1)));
 
     vm.call_native("DrawText", Some(canvas), &mut [Value::Str("Hello".into()), Value::Bool(true)]).unwrap();
+    assert_floats(&vm, canvas, &pen);
 
-    assert_floats(&vm, canvas, &[("CurX", 0.0), ("CurY", 36.0), ("CurYL", 16.0)]);
+    give_font(&mut vm, canvas);
+    assert!(vm.store.set(canvas, "Style", Value::Byte(0)));
+    vm.call_native("DrawText", Some(canvas), &mut [Value::Str("Hello".into()), Value::Bool(true)]).unwrap();
+    assert_floats(&vm, canvas, &pen);
 }
 
 #[test]
-fn draw_text_scales_its_advance_by_the_font_scale() {
+fn draw_text_with_bcr_or_by_default_returns_the_pen_and_drops_by_the_text_then_the_line() {
+    let (mut vm, canvas, _material) = canvas_alone("canvas-text-break");
+    give_font(&mut vm, canvas);
+    for mut args in [vec![Value::Str("Hello".into()), Value::Bool(true)], vec![Value::Str("Hello".into())]] {
+        set_floats(&mut vm, canvas, &[("ClipX", 640.0), ("ClipY", 480.0), ("CurX", 10.0), ("CurY", 20.0), ("CurYL", 24.0)]);
+
+        vm.call_native("DrawText", Some(canvas), &mut args).unwrap();
+
+        assert_floats(&vm, canvas, &[("CurX", 0.0), ("CurY", 60.0), ("CurYL", 0.0)]);
+    }
+}
+
+#[test]
+fn draw_text_scales_glyph_and_spacing_and_drops_by_the_scaled_height() {
     let (mut vm, canvas, _material) = canvas_alone("canvas-text-scale");
-    set_floats(&mut vm, canvas, &[("FontScaleX", 2.0), ("FontScaleY", 1.5)]);
+    give_font(&mut vm, canvas);
+    set_floats(&mut vm, canvas, &[("ClipX", 640.0), ("ClipY", 480.0), ("CurX", 10.0), ("SpaceX", 1.0), ("FontScaleX", 2.0), ("FontScaleY", 1.5)]);
 
     vm.call_native("DrawText", Some(canvas), &mut [Value::Str("Hello".into()), Value::Bool(false)]).unwrap();
 
-    assert_floats(&vm, canvas, &[("CurX", 80.0), ("CurYL", 24.0)]);
+    assert_floats(&vm, canvas, &[("CurX", 100.0), ("CurY", 121.0), ("CurYL", 121.0)]);
+}
+
+#[test]
+fn draw_text_wraps_words_at_the_clip_edge_and_stops_at_a_newline() {
+    let (mut vm, canvas, _material) = canvas_alone("canvas-text-wrap");
+    give_font(&mut vm, canvas);
+    set_floats(&mut vm, canvas, &[("ClipX", 40.0), ("ClipY", 480.0)]);
+
+    vm.call_native("DrawText", Some(canvas), &mut [Value::Str("abc abc".into()), Value::Bool(false)]).unwrap();
+    assert_floats(&vm, canvas, &[("CurX", 24.0), ("CurY", 32.0), ("CurYL", 32.0)]);
+
+    set_floats(&mut vm, canvas, &[("CurX", 0.0), ("CurY", 0.0), ("CurYL", 0.0)]);
+    vm.call_native("DrawText", Some(canvas), &mut [Value::Str("ab\ncd".into()), Value::Bool(false)]).unwrap();
+    assert_floats(&vm, canvas, &[("CurX", 16.0), ("CurY", 16.0), ("CurYL", 16.0)]);
 }
 
 #[test]
 fn string_sizes_come_back_through_the_out_arguments() {
     let (mut vm, canvas, _material) = canvas_alone("canvas-text-size");
-    for native in ["StrLen", "TextSize"] {
-        let mut args = [Value::Str("abc".into()), Value::Float(0.0), Value::Float(0.0)];
-        assert_eq!(vm.call_native(native, Some(canvas), &mut args).unwrap(), None);
-        assert_eq!(args[1], Value::Float(24.0), "{native}");
-        assert_eq!(args[2], Value::Float(16.0), "{native}");
-    }
+    set_floats(&mut vm, canvas, &[("ClipX", 40.0), ("ClipY", 480.0), ("CurX", 10.75), ("CurY", 20.5)]);
+    assert_eq!(measure(&mut vm, canvas, "TextSize", "abc"), [Value::Float(-1.0), Value::Float(-1.0)]);
 
-    set_floats(&mut vm, canvas, &[("FontScaleX", 2.0), ("FontScaleY", 1.5)]);
-    let mut args = [Value::Str("abc".into()), Value::Float(0.0), Value::Float(0.0)];
-    vm.call_native("StrLen", Some(canvas), &mut args).unwrap();
-    assert_eq!(args[1], Value::Float(48.0));
-    assert_eq!(args[2], Value::Float(24.0));
+    give_font(&mut vm, canvas);
+    assert_eq!(measure(&mut vm, canvas, "StrLen", "abc abc"), [Value::Float(24.0), Value::Float(32.0)]);
+    assert_floats(&vm, canvas, &[("CurX", 10.0), ("CurY", 20.0)]);
+    assert_eq!(measure(&mut vm, canvas, "TextSize", "abc abc"), [Value::Float(56.0), Value::Float(16.0)]);
+
+    set_floats(&mut vm, canvas, &[("ClipX", 640.0), ("SpaceX", 2.0), ("FontScaleX", 2.0), ("FontScaleY", 1.5)]);
+    assert_eq!(measure(&mut vm, canvas, "StrLen", "abc"), [Value::Float(60.0), Value::Float(54.0)]);
+    assert_eq!(measure(&mut vm, canvas, "TextSize", "abc"), [Value::Float(56.0), Value::Float(24.0)]);
 }

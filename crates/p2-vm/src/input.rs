@@ -11,6 +11,8 @@ use crate::{Kind, Prop};
 use crate::{Error, LoaderRef, ObjectId, Value, Vm, zero_slot};
 use crate::classes;
 
+const PLAYER_CALC_VIEW: &str = "PlayerCalcView";
+
 /// Retail builds a mirror's, warp's or sky's scene with no view actor, so there the owner rule sees no owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewScene {
@@ -175,21 +177,23 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn player_view(&mut self) -> Result<Option<PlayerView>, Error> {
         let Some(player) = self.host.input.player else { return Ok(None) };
-        let Some(function) = self.find_object_function(player, "PlayerCalcView")? else { return Ok(None) };
-        let Some(class) = self.store.object(player).class else { return Ok(None) };
-        let args = vec![Value::Object(None), Value::Vector(Vector::ZERO), Value::Rotator([0; 3].into())];
-        let (_, out) = self.run(&function, Some(player), class, args)?;
-        let actor = match out.first() {
-            Some(&Value::Object(actor)) => actor,
-            _ => None,
-        };
-        let location = crate::natives::vec3(out.get(1));
-        let rotation = crate::natives::rot3(out.get(2));
+        let Some((actor, location, rotation)) = self.calc_view(player, (None, Vector::ZERO, [0; 3].into()))? else { return Ok(None) };
         let interpolating = [Some(player), self.store.object_of(player, classes::Controller::Pawn)].into_iter().flatten().any(|actor| self.store.flag_of(actor, classes::Actor::bInterpolating));
         let cutscene = self.store.flag_of(player, classes::Actor::bInterpolating)
             && self.actors().any(|actor| self.store.is_a(actor, Kind::SceneManager) && !self.store.is_deleted(actor) && self.store.object_of(actor, classes::SceneManager::Viewer) == Some(player));
         let bob_time = self.store.object_of(player, classes::Controller::Pawn).map_or(0.0, |pawn| self.store.float_of(pawn, Prop::BobTime));
         Ok(Some(PlayerView { actor, location, rotation, behind: self.store.flag_of(player, classes::PlayerController::bBehindView), interpolating, cutscene, bob_time }))
+    }
+
+    pub(crate) fn calc_view(&mut self, player: ObjectId, start: (Option<ObjectId>, Vector, Rotator)) -> Result<Option<(Option<ObjectId>, Vector, Rotator)>, Error> {
+        let Some(function) = self.find_object_function(player, PLAYER_CALC_VIEW)? else { return Ok(None) };
+        let Some(class) = self.store.object(player).class else { return Ok(None) };
+        let (_, out) = self.run(&function, Some(player), class, vec![Value::Object(start.0), Value::Vector(start.1), Value::Rotator(start.2)])?;
+        let actor = match out.first() {
+            Some(&Value::Object(actor)) => actor,
+            _ => None,
+        };
+        Ok(Some((actor, crate::natives::vec3(out.get(1)), crate::natives::rot3(out.get(2)))))
     }
 
     pub fn player_fov(&self) -> Option<f32> {

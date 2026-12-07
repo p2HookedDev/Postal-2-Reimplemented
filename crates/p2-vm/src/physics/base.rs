@@ -55,19 +55,20 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    pub(crate) fn turn_attached(&mut self, actor: ObjectId, old_rotation: Rotator) -> Result<(), Error> {
+    /// False when an attached actor refused the turn and the old rotation was put back.
+    pub(crate) fn turn_attached(&mut self, actor: ObjectId, old_rotation: Rotator) -> Result<bool, Error> {
         if self.store.object_list(actor, classes::Actor::Attached).is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         let (location, rotation) = (self.store.vector(actor, classes::Actor::Location), self.store.rotator_of(actor, classes::Actor::Rotation));
         if !self.carry_attached(actor, location, Vector::ZERO, old_rotation, rotation)? {
-            return Ok(());
+            return Ok(false);
         }
         if self.store.flag_of(actor, classes::Actor::bCollideActors) && !self.store.is_deleted(actor) {
             self.end_touches(actor)?;
         }
         self.set_zone(actor, ZoneEvents::Sent, OldZone::Region)?;
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) fn is_based_on(&self, actor: ObjectId, other: ObjectId) -> bool {

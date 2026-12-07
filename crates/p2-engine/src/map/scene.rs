@@ -56,12 +56,21 @@ pub(super) fn sky_zone_info(vm: &Vm<impl p2_vm::LoaderRef>, map: &str) -> Option
     Some(location_rotation(vm, sky))
 }
 
-fn child_views(vm: &Vm<impl p2_vm::LoaderRef>, map: &str, model: &Model) -> Vec<ChildView> {
+const GENERATE: &str = "Generate";
+
+fn child_views(vm: &mut Vm<impl p2_vm::LoaderRef>, map: &str, model: &Model) -> Vec<ChildView> {
     let prefix = format!("{}.", map.to_ascii_lowercase());
     let warps: Vec<ObjectId> = vm
         .actors()
         .filter(|&o| !vm.store.is_deleted(o) && vm.store.object(o).path.to_ascii_lowercase().starts_with(&prefix) && vm.store.is_a(o, Kind::WarpZoneInfo))
         .collect();
+    for &warp in &warps {
+        if vm.store.object_of(warp, classes::WarpZoneInfo::OtherSideLevel).is_none() || vm.store.object_of(warp, classes::WarpZoneInfo::OtherSideActor).is_none() {
+            vm.store.set(warp, classes::WarpZoneInfo::OtherSideLevel, p2_vm::Value::Object(None));
+            vm.event(warp, GENERATE, Vec::new()).ok();
+        }
+    }
+    let vm = &*vm;
     let mirrors = model.surfaces.iter().any(|surface| surface.poly_flags & poly_flags::MIRROR != 0);
     if warps.is_empty() && !mirrors {
         return Vec::new();
@@ -258,7 +267,7 @@ impl PreparedScene {
         mut built: Game,
         id: PackageId,
         package: &str,
-        started: StartedVm,
+        mut started: StartedVm,
         mut assets: PendingAssets,
         painted: &HashSet<String>,
         progress: &LoadProgress,
@@ -286,7 +295,7 @@ impl PreparedScene {
         let map_name = map_name(package);
         let sky_info = sky_zone_info(&started.vm, map_name);
         let sky_zone = sky_info.map(|(location, _)| p2_collision::point_zone(&model, location));
-        let child_scenes = child_views(&started.vm, map_name, &model);
+        let child_scenes = child_views(&mut started.vm, map_name, &model);
         let bsp = spawn_bsp_and_hud(game, t, &materials, model.clone(), sky_zone, id, HudAssets::wanted(&started.vm, painted))?;
         phase(ScenePhase::Hud);
 

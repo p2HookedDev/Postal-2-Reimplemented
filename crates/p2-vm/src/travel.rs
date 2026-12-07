@@ -46,9 +46,13 @@ impl TravelUrl {
         })
     }
 
+    pub fn has_option(&self, key: &str) -> bool {
+        self.options.iter().any(|option| option.split('=').next().is_some_and(|k| k.eq_ignore_ascii_case(key)))
+    }
+
     pub fn text(&self) -> String {
         let portal = if self.portal.is_empty() { String::new() } else { format!("#{}", self.portal) };
-        format!("{}{portal}{}", self.map, self.options_text())
+        format!("{}{}{portal}", self.map, self.options_text())
     }
 
     pub fn resolve(&self, base: &[String], travel_type: ETravelType) -> Self {
@@ -69,13 +73,19 @@ impl TravelUrl {
             const DROPPED: [&str; 5] = ["push", "pop", "peer", "load", "quiet"];
             options.extend(base.iter().filter(|option| !DROPPED.contains(&option.to_ascii_lowercase().as_str())).cloned());
             for option in &self.options {
-                match options.iter_mut().find(|o| key(o) == key(option)) {
-                    Some(old) => old.clone_from(option),
-                    None => options.push(option.clone()),
-                }
+                add_option(&mut options, option);
             }
         }
         Self { map: self.map.clone(), options, portal: self.portal.clone() }
+    }
+}
+
+/// An option replaces the one of the same key (case ignored) or goes last.
+pub(crate) fn add_option(options: &mut Vec<String>, option: &str) {
+    let key = |option: &str| option.split('=').next().unwrap_or(option).to_ascii_lowercase();
+    match options.iter_mut().find(|o| key(o) == key(option)) {
+        Some(old) => option.clone_into(old),
+        None => options.push(option.to_owned()),
     }
 }
 
@@ -104,9 +114,11 @@ pub(crate) struct TravelActor {
 }
 
 impl<L: LoaderRef> Vm<L> {
-    pub fn leave_level(&mut self) -> Result<(), Error> {
+    pub fn leave_level(&mut self, url: &str) -> Result<(), Error> {
+        if TravelUrl::parse(url).has_option("load") {
+            self.each_live_actor(crate::states::Event::PreLoadGame)?;
+        }
         if let Some(player) = self.player() {
-            self.event(player, crate::states::Event::PreClientTravel, Vec::new())?;
             self.travelling = Vec::new();
             if self.travel_items
                 && let Some(pawn) = self.store.object_of(player, classes::Controller::Pawn)

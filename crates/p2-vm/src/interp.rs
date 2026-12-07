@@ -141,6 +141,16 @@ pub(crate) struct Frame {
     pub(crate) locals: Mem,
     switch: Option<Value>,
     iterators: Vec<Iteration>,
+    pc: usize,
+}
+
+/// The script frame that called the running native, for the script's log lines.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Caller {
+    pub(crate) this: Option<ObjectId>,
+    pub(crate) package: PackageId,
+    pub(crate) export: usize,
+    pub(crate) offset: u32,
 }
 
 struct Iteration {

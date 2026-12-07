@@ -13,7 +13,7 @@ use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use p2_host::game_dir::{known_game_dir, save_game_dir};
 use p2_host::game_dir_form::GameDirForm;
 use p2_host::install;
-use p2_engine::map::{CanvasArea, Hud, LoadMap, MapFailed, MapSystems, Particles, Session, SpawnedActors, map_package, start_map};
+use p2_engine::map::{CanvasArea, Hud, LoadMap, MapFailed, MapSystems, Particles, Session, SpawnedActors, map_package, start_map, url_map};
 use p2_package::Ini;
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -49,13 +49,14 @@ pub(crate) fn system_ini(root: &Path) -> anyhow::Result<Ini> {
     Ini::read(&ini).with_context(|| ini.display().to_string())
 }
 
-fn new_game(root: &Path) -> anyhow::Result<(String, Session)> {
+fn new_game(root: &Path) -> anyhow::Result<(String, Option<String>, Session)> {
     let system = system_ini(root)?;
-    let map = match start_map(std::env::args().skip(1), root) {
-        Some(name) => name,
+    let url = match start_map(std::env::args().skip(1), root) {
+        Some(url) => url,
         None => system.get("URL", "LocalMap").context("no [URL] LocalMap in Postal2.ini")?.to_owned(),
     };
-    Ok((map_package(&map), Session::new(root.to_path_buf())))
+    let options = (url_map(&url) != url).then(|| url.clone());
+    Ok((map_package(url_map(&url)), options, Session::new(root.to_path_buf())))
 }
 
 fn place_map(
@@ -143,12 +144,12 @@ fn launcher(
     if play && let Some(info) = form.info.clone() {
         info!("playing from {}: {}", info.dir.display(), info.edition());
         match new_game(&info.dir) {
-            Ok((package, session)) => {
+            Ok((package, url, session)) => {
                 if let Err(e) = save_game_dir(&info.dir) {
                     warn!("could not remember the game folder: {e}");
                 }
                 state.failure = None;
-                loads.write(LoadMap { package, url: None });
+                loads.write(LoadMap { package, url });
                 commands.insert_resource(session);
                 commands.insert_resource(Particles::default());
                 commands.insert_resource(SpawnedActors::default());

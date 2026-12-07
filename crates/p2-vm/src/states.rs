@@ -29,124 +29,41 @@ pub(crate) fn probe_bit(name: &str) -> Option<u32> {
         .map(|bit| bit as u32)
 }
 
-#[derive(Debug, Clone, Copy)]
-#[expect(clippy::enum_variant_names, reason = "a variant is spelled as the script event it sends, and one of those is TriggerEvent")]
-pub(crate) enum Event {
-    Tick,
-    Timer,
-    PlayerTick,
-    Touch,
-    UnTouch,
-    Bump,
-    HitWall,
-    Landed,
-    Falling,
-    BeginState,
-    EndState,
-    BaseChange,
-    Attach,
-    Detach,
-    AnimEnd,
-    EndedRotation,
-    EncroachingOn,
-    EncroachedBy,
-    UpdateEyeHeight,
-    MayFall,
-    NotifyBump,
-    NotifyLanded,
-    NotifyHitWall,
-    Destroyed,
-    GainedChild,
-    LostChild,
-    HearNoise,
-    EnemyNotVisible,
-    BreathTimer,
-    ChangeAnimation,
-    PostRender,
-    KeyFrameReached,
-    PhysicsChangedFor,
-    TakeDamage,
-    KImpact,
-    Notify,
-    Reset,
-    DetachFromBone,
-    GiveMomentum,
-    SuggestMovePreparation,
-    SetWalking,
-    LongFall,
-    HitPathGoal,
-    InitInputSystem,
-    TravelPreAccept,
-    AcceptInventory,
-    TravelPostAccept,
-    InitGame,
-    ComeOutOfStasis,
-    SceneStarted,
-    SceneEnded,
-    TriggerEvent,
-    AddCameraEffect,
-    RemoveCameraEffect,
-    PlayDying,
-    PlayLandingAnimation,
-    PlayJump,
-    PlayFalling,
-    CallSubtitle,
-    Initialized,
-    FellOutOfWorld,
-    KExcessiveJointError,
-    KForceExceed,
-    StartCrouch,
-    EndCrouch,
-    PostLoadGame,
-    PreClientTravel,
-    ActorLeaving,
-    ZoneChange,
-    ActorEntered,
-    ActorLeavingVolume,
-    PhysicsVolumeChange,
-    ActorEnteredVolume,
-    PawnLeavingVolume,
-    NotifyPhysicsVolumeChange,
-    PawnEnteredVolume,
-    NotifyHeadVolumeChange,
-    HeadVolumeChange,
-    SeePlayer,
-    SeeMonster,
-    Spawned,
-    PreBeginPlay,
-    BeginPlay,
-    PostBeginPlay,
-    SetInitialState,
-    PostNetBeginPlay,
-    PreSaveGame,
-    PostSaveGame,
-    StartDeathCrawl,
-    EndDeathCrawl,
-    SpecialHandling,
-    SpecialCost,
-    NotifyHitMover,
-    PrepareForMove,
-    MonitoredPawnAlert,
-    PlayerSeesMe,
-    ChangedResolution,
+/// One list makes the Event variants, their script names (the same spelling) and the test's full list.
+macro_rules! events {
+    ($($name:ident),* $(,)?) => {
+        #[derive(Debug, Clone, Copy)]
+        #[expect(clippy::enum_variant_names, reason = "a variant is spelled as the script event it sends, and one of those is TriggerEvent")]
+        pub(crate) enum Event {
+            $($name),*
+        }
+
+        #[cfg(test)]
+        impl Event {
+            pub(crate) const ALL: [Event; [$(stringify!($name)),*].len()] = [$(Event::$name),*];
+        }
+
+        pub(crate) const EVENT_NAMES: [&str; [$(stringify!($name)),*].len()] = [$(stringify!($name)),*];
+    };
 }
 
-pub(crate) const EVENT_NAMES: [&str; 97] = [
-    "Tick", "Timer", "PlayerTick", "Touch", "UnTouch", "Bump", "HitWall", "Landed", "Falling", "BeginState", "EndState",
-    "BaseChange", "Attach", "Detach", "AnimEnd", "EndedRotation", "EncroachingOn", "EncroachedBy", "UpdateEyeHeight",
-    "MayFall", "NotifyBump", "NotifyLanded", "NotifyHitWall", "Destroyed", "GainedChild", "LostChild", "HearNoise",
-    "EnemyNotVisible", "BreathTimer", "ChangeAnimation", "PostRender", "KeyFrameReached", "PhysicsChangedFor", "TakeDamage",
-    "KImpact", "Notify", "Reset", "DetachFromBone", "GiveMomentum", "SuggestMovePreparation", "SetWalking", "LongFall",
-    "HitPathGoal", "InitInputSystem", "TravelPreAccept", "AcceptInventory", "TravelPostAccept", "InitGame",
-    "ComeOutOfStasis", "SceneStarted", "SceneEnded", "TriggerEvent", "AddCameraEffect", "RemoveCameraEffect", "PlayDying",
-    "PlayLandingAnimation", "PlayJump", "PlayFalling", "CallSubtitle", "Initialized", "FellOutOfWorld",
-    "KExcessiveJointError", "KForceExceed", "StartCrouch", "EndCrouch", "PostLoadGame", "PreClientTravel", "ActorLeaving", "ZoneChange",
-    "ActorEntered", "ActorLeavingVolume", "PhysicsVolumeChange", "ActorEnteredVolume", "PawnLeavingVolume",
-    "NotifyPhysicsVolumeChange", "PawnEnteredVolume", "NotifyHeadVolumeChange", "HeadVolumeChange", "SeePlayer",
-    "SeeMonster", "Spawned", "PreBeginPlay", "BeginPlay", "PostBeginPlay", "SetInitialState", "PostNetBeginPlay",
-    "PreSaveGame", "PostSaveGame", "StartDeathCrawl", "EndDeathCrawl", "SpecialHandling", "SpecialCost", "NotifyHitMover",
-    "PrepareForMove", "MonitoredPawnAlert", "PlayerSeesMe", "ChangedResolution",
-];
+events! {
+    Tick, Timer, PlayerTick, Touch, UnTouch, Bump, HitWall, Landed, Falling, BeginState, EndState, BaseChange, Attach,
+    Detach, AnimEnd, EndedRotation, EncroachingOn, EncroachedBy, UpdateEyeHeight, MayFall, NotifyBump, NotifyLanded,
+    NotifyHitWall, Destroyed, GainedChild, LostChild, HearNoise, EnemyNotVisible, BreathTimer, ChangeAnimation,
+    PostRender, KeyFrameReached, PhysicsChangedFor, TakeDamage, KImpact, Notify, Reset, DetachFromBone, GiveMomentum,
+    SuggestMovePreparation, SetWalking, LongFall, HitPathGoal, InitInputSystem, TravelPreAccept, AcceptInventory,
+    TravelPostAccept, InitGame, ComeOutOfStasis, SceneStarted, SceneEnded, TriggerEvent, AddCameraEffect,
+    RemoveCameraEffect, PlayDying, PlayLandingAnimation, PlayJump, PlayFalling, CallSubtitle, Initialized,
+    FellOutOfWorld, KExcessiveJointError, KForceExceed, StartCrouch, EndCrouch, PostLoadGame, PreClientTravel,
+    ActorLeaving, ZoneChange, ActorEntered, ActorLeavingVolume, PhysicsVolumeChange, ActorEnteredVolume,
+    PawnLeavingVolume, NotifyPhysicsVolumeChange, PawnEnteredVolume, NotifyHeadVolumeChange, HeadVolumeChange,
+    SeePlayer, SeeMonster, Spawned, PreBeginPlay, BeginPlay, PostBeginPlay, SetInitialState, PostNetBeginPlay,
+    PreSaveGame, PostSaveGame, StartDeathCrawl, EndDeathCrawl, SpecialHandling, SpecialCost, NotifyHitMover,
+    PrepareForMove, MonitoredPawnAlert, PlayerSeesMe, ChangedResolution, PostTouch, IsRunning, IsWalking, IsStanding,
+    PhysPlayRunning, PhysPlayWalking, PhysPlayStanding, WorldSpaceOverlays, PreLoadGame,
+    ClientHearSound, AIHearSound,
+}
 
 pub trait EventKey {
     fn resolve<L: LoaderRef>(self, vm: &mut Vm<L>) -> (NameId, Option<u32>);
@@ -620,21 +537,7 @@ mod event_tests {
 
     #[test]
     fn each_event_name_is_its_variant_and_keeps_its_probe_bit() {
-        let all = [
-            Tick, Timer, PlayerTick, Touch, UnTouch, Bump, HitWall, Landed, Falling, BeginState, EndState, BaseChange,
-            Attach, Detach, AnimEnd, EndedRotation, EncroachingOn, EncroachedBy, UpdateEyeHeight, MayFall, NotifyBump,
-            NotifyLanded, NotifyHitWall, Destroyed, GainedChild, LostChild, HearNoise, EnemyNotVisible, BreathTimer,
-            ChangeAnimation, PostRender, KeyFrameReached, PhysicsChangedFor, TakeDamage, KImpact, Notify, Reset,
-            DetachFromBone, GiveMomentum, SuggestMovePreparation, SetWalking, LongFall, HitPathGoal, InitInputSystem,
-            TravelPreAccept, AcceptInventory, TravelPostAccept, InitGame, ComeOutOfStasis, SceneStarted, SceneEnded,
-            TriggerEvent, AddCameraEffect, RemoveCameraEffect, PlayDying, PlayLandingAnimation, PlayJump, PlayFalling,
-            CallSubtitle, Initialized, FellOutOfWorld, KExcessiveJointError, KForceExceed, StartCrouch, EndCrouch, PostLoadGame,
-            PreClientTravel, ActorLeaving, ZoneChange, ActorEntered, ActorLeavingVolume, PhysicsVolumeChange,
-            ActorEnteredVolume, PawnLeavingVolume, NotifyPhysicsVolumeChange, PawnEnteredVolume, NotifyHeadVolumeChange,
-            HeadVolumeChange, SeePlayer, SeeMonster, Spawned, PreBeginPlay, BeginPlay, PostBeginPlay, SetInitialState,
-            PostNetBeginPlay, PreSaveGame, PostSaveGame, StartDeathCrawl, EndDeathCrawl, SpecialHandling,
-            SpecialCost, NotifyHitMover, PrepareForMove, MonitoredPawnAlert, PlayerSeesMe, ChangedResolution,
-        ];
+        let all = super::Event::ALL;
         assert_eq!(all.len(), EVENT_NAMES.len());
         for (index, event) in all.into_iter().enumerate() {
             let name = EVENT_NAMES[index];

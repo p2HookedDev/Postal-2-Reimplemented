@@ -124,7 +124,7 @@ impl<L: LoaderRef> Vm<L> {
         Ok(true)
     }
 
-    fn each_live_actor(&mut self, event: crate::states::Event) -> Result<(), Error> {
+    pub(crate) fn each_live_actor(&mut self, event: crate::states::Event) -> Result<(), Error> {
         let actors: Vec<ObjectId> = self.actors().collect();
         for actor in actors {
             if !self.store.is_deleted(actor) {
@@ -371,6 +371,8 @@ impl<L: LoaderRef> Vm<L> {
             let option = format!("Game={}", self.full_class_name(class));
             self.url_options.push(option);
         }
+        self.url_portal.clear();
+        self.last_url_options.clone_from(&self.url_options);
         Ok(())
     }
 

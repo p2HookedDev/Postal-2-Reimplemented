@@ -16,6 +16,7 @@ mod enums;
 mod anim;
 mod game_natives;
 mod hash;
+mod hearing;
 mod injuries;
 mod input;
 pub mod interp;
@@ -40,6 +41,9 @@ pub mod projector;
 mod gaps;
 pub mod native;
 pub use native::classes;
+
+/// Our renderer has no low-detail actor mode; retail's shipped render device setting is on.
+pub const HIGH_DETAIL_ACTORS: bool = true;
 mod props;
 mod ragdoll;
 mod save;
@@ -306,6 +310,9 @@ pub struct Vm<L> {
     travelling: Vec<travel::TravelActor>,
     map_name: String,
     url_options: Vec<String>,
+    url_portal: String,
+    last_url_options: Vec<String>,
+    script_caller: Option<interp::Caller>,
     pub actor_fx: ActorFx,
     side_packages: FxHashMap<String, Option<Arc<side_packages::SidePackage>>>,
     world: world::World,
@@ -486,6 +493,9 @@ impl<L: LoaderRef> Vm<L> {
             travelling: Vec::new(),
             map_name: String::new(),
             url_options: Vec::new(),
+            url_portal: String::new(),
+            last_url_options: Vec::new(),
+            script_caller: None,
             nav_graph: None,
             hash: hash::CollisionHash::default(),
             level: None,

@@ -40,6 +40,7 @@ pub struct StructLayout {
     pub defaults_offset: Option<usize>,
     pub(crate) binary: bool,
     first_by_name: FxHashMap<Caseless, u32>,
+    enum_names: FxHashMap<u32, Arc<[String]>>,
 }
 
 #[derive(Debug, Clone)]
@@ -102,7 +103,11 @@ impl StructLayout {
             first_by_name.entry(Caseless(Box::from(&*property.name))).or_insert(index as u32);
         }
         let binary = BINARY_STRUCTS.iter().any(|s| s.eq_ignore_ascii_case(&name));
-        Self { name, properties, super_field, defaults_offset, binary, first_by_name }
+        Self { name, properties, super_field, defaults_offset, binary, first_by_name, enum_names: FxHashMap::default() }
+    }
+
+    pub fn enum_names(&self, index: usize) -> Option<&[String]> {
+        self.enum_names.get(&u32::try_from(index).ok()?).map(|names| &**names)
     }
 
     pub fn find(&self, name: &str) -> Option<&FieldLayout> {
@@ -181,6 +186,7 @@ where
             _ => None,
         };
         let mut properties = Vec::new();
+        let mut enum_names = FxHashMap::default();
         let mut child = base.children;
         let max_steps = src.package.exports.len() + src.package.imports.len();
         let mut steps = 0;
@@ -193,6 +199,11 @@ where
             let (child_src, child_export) = reference(resolver, src, child)?;
             let (next, property) = read_child(child_src.package, child_src.data, child_export)?;
             if let Some(property) = property {
+                if let PropertyKind::Byte { enum_ } = property.kind
+                    && let Some(names) = read_enum_names(resolver, child_src, enum_)
+                {
+                    enum_names.insert(properties.len() as u32, names);
+                }
                 properties.push(FieldLayout {
                     name: Arc::from(child_src.package.name(child_src.package.exports[child_export].object_name)),
                     array_dim: u32::try_from(property.array_dim).unwrap_or(0),
@@ -205,9 +216,13 @@ where
         if base.field.super_field != 0 {
             let (super_src, super_export) = reference(resolver, src, base.field.super_field)?;
             let parent = self.layout_in(resolver, super_src, super_export)?;
+            let offset = properties.len() as u32;
+            enum_names.extend(parent.enum_names.iter().map(|(&index, names)| (index + offset, Arc::clone(names))));
             properties.extend(parent.properties.iter().cloned());
         }
-        Ok(StructLayout::new(name, properties, base.field.super_field, defaults_offset))
+        let mut layout = StructLayout::new(name, properties, base.field.super_field, defaults_offset);
+        layout.enum_names = enum_names;
+        Ok(layout)
     }
 
     fn ty<'s>(&mut self, resolver: &'s D::Target, src: Source<'s>, kind: PropertyKind) -> Result<Type, Error> {
@@ -245,6 +260,15 @@ where
         ty
     }
 
+}
+
+fn read_enum_names<R: Resolve + ?Sized>(resolver: &R, src: Source<'_>, index: i32) -> Option<Arc<[String]>> {
+    if index == 0 {
+        return None;
+    }
+    let (src, export) = reference(resolver, src, index).ok()?;
+    let ScriptObject::Enum(enumeration) = read_export(src.package, src.data, export).ok()?? else { return None };
+    Some(enumeration.names.iter().map(|&name| src.package.name(name).to_owned()).collect())
 }
 
 pub(crate) fn reference<'s, R: Resolve + ?Sized>(resolver: &'s R, src: Source<'s>, index: i32) -> Result<(Source<'s>, usize), Error> {

@@ -1,9 +1,12 @@
 use crate::native_id::Native;
-use crate::{Error, HostCommand, Kind, LoaderRef, ObjectId, Value, Vm};
-use super::{bool_arg, int_arg, milliseconds_since_2000, str_arg};
+use std::path::{Path, PathBuf};
+
+use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
+use super::{bool_arg, int_arg, milliseconds_since_2000, name_arg, str_arg};
 use crate::classes;
 
 const FIRST_RUN: &str = "FirstRun";
+const BUILD_DATE: &str = "Apr 17 2023 17:33:07";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
@@ -104,6 +107,56 @@ fn console_word(command: &str) -> Option<(Command, &str)> {
     })
 }
 
+/// The package whose file sits in the install's System folder.
+const ENGINE_PACKAGE: &str = "engine";
+const TIMING_BLOCKS: usize = 50;
+const SCRIPT_LOG: &str = "ScriptLog";
+const SCRIPT_WARNING: &str = "ScriptWarning";
+const CORE_SYSTEM: &str = "Core.System";
+const SUPPRESS: &str = "Suppress";
+const DEFAULT_INIS: [(&str, &str); 2] = [(crate::config::SYSTEM, "Default.ini"), (crate::config::USER, "DefUser.ini")];
+
+static LOG_TIMING: std::sync::Mutex<LogTiming> = std::sync::Mutex::new(LogTiming { depth: -1, begun: [0.0; TIMING_BLOCKS], last: None });
+
+/// Retail keeps these as process globals: the open `!TimeBeg!` blocks and the time of the last `Log`.
+struct LogTiming {
+    depth: i32,
+    begun: [f64; TIMING_BLOCKS],
+    last: Option<f64>,
+}
+
+impl LogTiming {
+    fn text(&mut self, text: &str, now: f64) -> String {
+        let last = self.last.replace(now).unwrap_or(now);
+        let marker = |name: &str| text.find(name).map(|at| (at, at + name.len()));
+        let made = if let Some(at) = marker("!TimeBeg!") {
+            usize::try_from(self.depth + 1).ok().filter(|&depth| depth < TIMING_BLOCKS).map(|depth| {
+                self.depth += 1;
+                self.begun[depth] = now;
+                (at, format!("[Begin timing block #{depth}]"))
+            })
+        } else if let Some(at) = marker("!TimeEnd!") {
+            usize::try_from(self.depth).ok().map(|depth| {
+                self.depth -= 1;
+                (at, format!("[End timing block #{depth}: {:.5} seconds]", now - self.begun[depth]))
+            })
+        } else if let Some(at) = marker("!TimeLog!") {
+            Some((at, format!("{:.5}", now - last)))
+        } else {
+            marker("!TimeAbs!").map(|at| (at, format!("{now:.5}")))
+        };
+        match made {
+            Some(((start, end), made)) => format!("{}{made}{}", &text[..start], &text[end..]),
+            None => text.to_owned(),
+        }
+    }
+}
+
+fn seconds() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() + 16_777_216.0
+}
+
 const SOCIAL_URLS: [&str; 3] = ["https://www.facebook.com/rwsstudiosllc", "https://twitter.com/RWSstudios", "http://www.runningwithscissors.com/"];
 
 pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
@@ -125,45 +178,93 @@ pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this
             Value::Str(String::new().into())
         }
         Native::PlatformIsWindows => Value::Bool(true),
-        Native::SteamGetWorkshopStatus | Native::GetBuildDate => Value::Str(String::new().into()),
-        Native::GetCountryCode => Value::Str(vm.ini_name("Shell.ShellRootWindow.InstalledCountry").unwrap_or_else(|| "US".to_owned()).into()),
+        Native::SteamGetWorkshopStatus => Value::Str(String::new().into()),
+        Native::GetBuildDate => Value::Str(BUILD_DATE.to_owned().into()),
+        Native::GetCountryCode => {
+            let country = system_folder_ini(vm, "Version.ini").and_then(|ini| ini.get("Shell.ShellRootWindow", "InstalledCountry").map(str::to_owned));
+            Value::Str(country.unwrap_or_else(|| "None".to_owned()).into())
+        }
         Native::SaveConfig | Native::StaticSaveConfig => {
             if let Some(this) = this {
                 vm.save_config(this, native == Native::StaticSaveConfig);
             }
             return Ok(None);
         }
-        Native::ResetConfig => return Ok(None),
+        Native::ResetConfig => {
+            if let Some(class) = this.and_then(|this| vm.store.object(this).class) {
+                reset_config(vm, class);
+            }
+            return Ok(None);
+        }
         Native::FileSize => {
-            let path = str_arg(args, 0).replace('\\', "/");
-            let stem = std::path::Path::new(&path).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
-            let size = vm.loader.find(&stem).and_then(|file| std::fs::metadata(file).ok()).map_or(-1, |m| m.len() as i32);
-            Value::Int(size)
+            let path = PathBuf::from(str_arg(args, 0).replace('\\', "/"));
+            let path = match vm.loader.find(ENGINE_PACKAGE).and_then(Path::parent) {
+                Some(dir) if path.is_relative() => dir.join(path),
+                _ => path,
+            };
+            Value::Int(std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).map_or(-1, |m| m.len() as i32))
         }
         Native::GetEntryLevel => Value::Object(vm.level()),
-        Native::GetLocalURL => Value::Str(vm.map_name.clone().into()),
+        Native::GetLocalURL => Value::Str(crate::TravelUrl { map: vm.map_name.clone(), options: vm.url_options.clone(), portal: vm.url_portal.clone() }.text().into()),
         Native::GetMillisecondsFrom => Value::Vector(milliseconds_since_2000(vm, this).into()),
         Native::ClientTravel => {
             vm.diagnostics.log.push(format!("ClientTravel {}", str_arg(args, 0)));
-            let url = crate::TravelUrl::parse(str_arg(args, 0)).resolve(&vm.url_options, crate::ETravelType::from_byte(int_arg(args, 1) as u8)).text();
+            let Some(this) = this.filter(|&this| vm.store.object_of(this, classes::PlayerController::Player).is_some()) else { return Ok(None) };
+            vm.event(this, crate::states::Event::PreClientTravel, Vec::new())?;
+            let url = crate::TravelUrl::parse(str_arg(args, 0)).resolve(&vm.last_url_options, crate::ETravelType::from_byte(int_arg(args, 1) as u8)).text();
             vm.host.commands.push(HostCommand::Travel(url));
             vm.travel_items = bool_arg(args, 2);
             return Ok(None);
         }
         Native::Travel => {
             vm.diagnostics.log.push(format!("Travel {}", str_arg(args, 0)));
-            let url = crate::TravelUrl::parse(str_arg(args, 0)).resolve(&vm.url_options, crate::ETravelType::Absolute).text();
+            let url = crate::TravelUrl::parse(str_arg(args, 0)).resolve(&vm.last_url_options, crate::ETravelType::Absolute).text();
             vm.host.commands.push(HostCommand::Travel(url));
             vm.travel_items = false;
             return Ok(None);
         }
-        Native::Log | Native::Warn => {
-            vm.diagnostics.log.push(str_arg(args, 0).to_owned());
+        Native::Log => {
+            let tag = name_arg(args, 1);
+            let tag = if tag == NameId::NONE { SCRIPT_LOG } else { vm.store.name(tag) };
+            let text = LOG_TIMING.lock().map_or_else(|_| str_arg(args, 0).to_owned(), |mut timing| timing.text(str_arg(args, 0), seconds()));
+            if !suppressed(vm, tag) {
+                let line = format!("{tag}: {text}");
+                vm.diagnostics.log.push(line);
+            }
+            return Ok(None);
+        }
+        Native::Warn => {
+            if !suppressed(vm, SCRIPT_WARNING) {
+                let line = format!("{SCRIPT_WARNING}: {}", vm.frame_text(str_arg(args, 0)));
+                vm.diagnostics.log.push(line);
+            }
             return Ok(None);
         }
         _ => return Err(Error::unknown_native(native)),
     };
     Ok(Some(value))
+}
+
+fn system_folder_ini<L: LoaderRef>(vm: &Vm<L>, file: &str) -> Option<p2_package::Ini> {
+    let dir = vm.loader.find(ENGINE_PACKAGE).and_then(Path::parent)?;
+    p2_package::Ini::read(dir.join(file)).ok()
+}
+
+fn suppressed<L: LoaderRef>(vm: &Vm<L>, tag: &str) -> bool {
+    vm.config_values(CORE_SYSTEM, SUPPRESS).any(|name| name.trim().eq_ignore_ascii_case(tag))
+}
+
+/// Only System and User config classes reset; others keep their live values, as in retail.
+fn reset_config<L: LoaderRef>(vm: &mut Vm<L>, class: ClassId) {
+    let Some((file, _)) = vm.class_config(class) else { return };
+    let Some(&(_, defaults)) = DEFAULT_INIS.iter().find(|(name, _)| file.eq_ignore_ascii_case(name)) else { return };
+    let path = vm.full_class_name(class);
+    if let Some(ini) = system_folder_ini(vm, defaults) {
+        for (key, value) in ini.section(&path) {
+            vm.set_config_string(&file, &path, key, value);
+        }
+    }
+    vm.reload_config(class);
 }
 
 fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(String, bool), Error> {
@@ -328,5 +429,59 @@ mod tests {
         vm.call_native("SteamViewStorePage", None, &mut [Value::Int(707030)]).unwrap();
         let urls: Vec<_> = vm.take_commands(|_| true).collect();
         assert_eq!(urls, [HostCommand::OpenUrl("https://twitter.com/RWSstudios".to_owned()), HostCommand::OpenUrl("steam://store/707030".to_owned())]);
+    }
+
+    #[test]
+    fn platform_answers_follow_retail_without_an_install() {
+        let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        let text = |value: &str| Some(Value::Str(value.to_owned().into()));
+        assert_eq!(vm.call_native("GetBuildDate", None, &mut []).unwrap(), text("Apr 17 2023 17:33:07"));
+        assert_eq!(vm.call_native("GetCountryCode", None, &mut []).unwrap(), text("None"));
+        assert_eq!(vm.call_native("FileSize", None, &mut [Value::Str("NoSuchDir\\NoSuchFile.u".to_owned().into())]).unwrap(), Some(Value::Int(-1)));
+        vm.map_name = "Suburbs-3".to_owned();
+        vm.url_options = vec!["Name=Dude".to_owned(), "load=2".to_owned()];
+        vm.url_portal = "FromHouse".to_owned();
+        assert_eq!(vm.call_native("GetLocalURL", None, &mut []).unwrap(), text("Suburbs-3?Name=Dude?load=2#FromHouse"));
+        vm.last_url_options = vec!["Name=Dude".to_owned()];
+        let mut args = [Value::Str("name".to_owned().into()), Value::Str("Bob".to_owned().into()), Value::Bool(false)];
+        vm.call_native("UpdateURL", None, &mut args).unwrap();
+        let mut args = [Value::Str("Team".to_owned().into()), Value::Str("1".to_owned().into()), Value::Bool(false)];
+        vm.call_native("UpdateURL", None, &mut args).unwrap();
+        assert_eq!(vm.last_url_options, ["name=Bob", "Team=1"]);
+        assert_eq!(vm.url_options, ["Name=Dude", "load=2"]);
+    }
+
+    #[test]
+    fn timing_markers_become_retail_timing_text() {
+        use super::{LogTiming, TIMING_BLOCKS};
+        let mut timing = LogTiming { depth: -1, begun: [0.0; TIMING_BLOCKS], last: None };
+        assert_eq!(timing.text("a !TimeBeg! b", 1.0), "a [Begin timing block #0] b");
+        assert_eq!(timing.text("!TimeLog!", 1.5), "0.50000");
+        assert_eq!(timing.text("done !TimeEnd!", 3.25), "done [End timing block #0: 2.25000 seconds]");
+        assert_eq!(timing.text("!TimeEnd!", 4.0), "!TimeEnd!");
+        assert_eq!(timing.text("at !TimeAbs!.", 5.0), "at 5.00000.");
+        for _ in 0..TIMING_BLOCKS {
+            timing.text("!TimeBeg!", 6.0);
+        }
+        assert_eq!(timing.text("!TimeBeg!", 7.0), "!TimeBeg!");
+        assert_eq!(timing.depth, 49);
+    }
+
+    #[test]
+    fn client_travel_needs_a_player() {
+        let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        vm.call_native("ClientTravel", None, &mut [Value::Str("Suburbs-1".to_owned().into()), Value::Byte(0), Value::Bool(false)]).unwrap();
+        assert_eq!(vm.take_commands(|command| matches!(command, HostCommand::Travel(_))).count(), 0);
+    }
+
+    #[test]
+    fn log_lines_carry_their_tag_like_retail() {
+        let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        vm.call_native("Log", None, &mut [Value::Str("hello".to_owned().into())]).unwrap();
+        vm.call_native("Warn", None, &mut [Value::Str("careful".to_owned().into())]).unwrap();
+        assert_eq!(vm.diagnostics.log[vm.diagnostics.log.len() - 2..], ["ScriptLog: hello".to_owned(), "ScriptWarning: careful".to_owned()]);
     }
 }

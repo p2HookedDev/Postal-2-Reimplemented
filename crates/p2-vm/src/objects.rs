@@ -206,7 +206,8 @@ mod tests {
         loader.load("EarlyScripts").unwrap();
         let mut vm = Vm::new(Arc::new(loader));
         assert!(vm.loader().loaded_id("LateAssets").is_none());
-        let found = vm.call_native("DynamicLoadObject", None, &mut [Value::Str("LateAssets.Thing".into()), Value::Object(None)]).unwrap();
+        let class = vm.stub("Core.Class", "Class");
+        let found = vm.call_native("DynamicLoadObject", None, &mut [Value::Str("LateAssets.Thing".into()), Value::Object(Some(class))]).unwrap();
         assert!(vm.loader().loaded_id("LateAssets").is_some());
         assert!(matches!(found, Some(Value::Object(Some(_)))), "{found:?}");
         assert!(vm.loader().loaded_id("EarlyScripts").is_some());
