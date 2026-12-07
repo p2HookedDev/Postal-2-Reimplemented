@@ -1,4 +1,4 @@
-use p2_render::world::components::{CanvasDrawn, FollowBone};
+use p2_render::world::components::{CanvasDrawn, FollowBone, Mirrored};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -103,7 +103,7 @@ fn publish_liquid_movers(
     play: Res<Play>,
     settings: Option<Res<Settings>>,
     joints: Query<&ChildOf, With<SkinJoint>>,
-    sections: Query<(&Visibility, Has<CanvasDrawn>, &GlobalTransform)>,
+    sections: Query<(&Visibility, Has<CanvasDrawn>, Has<Mirrored>, &GlobalTransform)>,
     eyes: Query<&GlobalTransform, (With<WorldCamera>, Without<ChildCamera>)>,
     movers: Option<ResMut<LiquidMovers>>,
     mut near: Local<Vec<(f32, LiquidMover)>>,
@@ -119,7 +119,8 @@ fn publish_liquid_movers(
             let (Some(&Some((radius, part))), Some(&matrix)) = (parts.get(bone), pose.get(bone)) else { continue };
             let Ok(parent) = joints.get(entity).map(ChildOf::parent) else { continue };
             if section.is_none_or(|(held, ..)| held != parent) {
-                section = sections.get(parent).ok().map(|(shown, canvas, global)| (parent, *shown != Visibility::Hidden, canvas, *global));
+                // A model seen only in mirrors is the first-person body: its feet are not posed, so it steps by cadence.
+                section = sections.get(parent).ok().map(|(shown, canvas, mirrored, global)| (parent, *shown != Visibility::Hidden && !mirrored, canvas, *global));
             }
             let Some((_, seen, false, global)) = section else { continue };
             // From the pose, not the joint: a hidden model's joints are not written while it stays unseen.
@@ -659,6 +660,26 @@ mod tests {
         let movers = &world.resource::<LiquidMovers>().0;
         let at = Vector::from(to_bevy(Vec3::new(10.0, 0.0, 0.0) + joint_transform(bone).translation));
         assert_eq!(movers.iter().map(|mover| (mover.at, mover.part)).collect::<Vec<_>>(), vec![(at, MoverPart::Pelvis)]);
+    }
+
+    #[test]
+    fn the_first_person_body_seen_only_in_mirrors_is_published_unseen_by_its_pelvis_alone() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = bevy::ecs::world::World::new();
+        let actor = ObjectId::from_index(1);
+        let section = world.spawn((Visibility::Inherited, Mirrored, GlobalTransform::IDENTITY)).id();
+        let joints = [0, 1].map(|bone| world.spawn((Transform::default(), SkinJoint { actor, bone }, ChildOf(section))).id());
+        let mut poses = Poses::default();
+        poses.bones.insert(actor, vec![Mat4::IDENTITY; 2]);
+        poses.joints.insert(actor, vec![(0, joints[0]), (1, joints[1])]);
+        poses.liquid_parts.insert(actor, Arc::from([Some((9.0, MoverPart::Pelvis)), Some((4.0, MoverPart::Limb))]));
+        world.insert_resource(poses);
+        world.init_resource::<FrameFacts>();
+        world.init_resource::<Play>();
+        world.init_resource::<LiquidMovers>();
+        world.run_system_once(publish_liquid_movers).expect("the movers are published");
+        let movers = &world.resource::<LiquidMovers>().0;
+        assert_eq!(movers.iter().map(|mover| (mover.part, mover.seen)).collect::<Vec<_>>(), vec![(MoverPart::Pelvis, false)]);
     }
 
     #[test]
