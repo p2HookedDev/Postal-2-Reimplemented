@@ -27,6 +27,7 @@ fn relief_from(
     duv_dx: vec2<f32>,
     duv_dy: vec2<f32>,
     size: vec2<f32>,
+    skew: f32,
     slope: vec2<f32>,
 ) -> vec3<f32> {
     let dp_dy_perp = cross(dp_dy, normal);
@@ -35,7 +36,6 @@ fn relief_from(
     let tangent = dp_dy_perp * duv_dx.x + dp_dx_perp * duv_dy.x;
     let bitangent = dp_dy_perp * duv_dx.y + dp_dx_perp * duv_dy.y;
     let scale = flip * inverseSqrt(max(max(dot(tangent, tangent), dot(bitangent, bitangent)), 1e-20));
-    let skew = abs(duv_dx.x * duv_dy.y - duv_dx.y * duv_dy.x) / max(length(duv_dx) * length(duv_dy), 1e-20);
     let texels = max(length(duv_dx * size), length(duv_dy * size));
     let fade = (1.0 - smoothstep(RELIEF_NEAR, RELIEF_FAR, distance(view.world_position.xyz, position)))
         * (1.0 - smoothstep(RELIEF_MINIFIED_FROM, RELIEF_MINIFIED_TO, texels))
@@ -53,7 +53,11 @@ fn relief_shows(position: vec3<f32>, duv_dx: vec2<f32>, duv_dy: vec2<f32>, size:
     return texels < RELIEF_MINIFIED_TO && distance(view.world_position.xyz, position) < RELIEF_FAR;
 }
 
-fn base_relief(in: VertexOutput, pbr_input: pbr_types::PbrInput, normal: vec3<f32>, flag: f32) -> vec3<f32> {
+fn relief_skew(duv_dx: vec2<f32>, duv_dy: vec2<f32>) -> f32 {
+    return abs(duv_dx.x * duv_dy.y - duv_dx.y * duv_dy.x) / max(length(duv_dx) * length(duv_dy), 1e-20);
+}
+
+fn base_relief(in: VertexOutput, pbr_input: pbr_types::PbrInput, normal: vec3<f32>, flag: f32, uv: vec2<f32>) -> vec3<f32> {
 @if(VERTEX_UVS_A) {
     if (modern_bits(flag) & NO_RELIEF) != 0u || (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) == 0u {
         return normal;
@@ -68,7 +72,6 @@ fn base_relief(in: VertexOutput, pbr_input: pbr_types::PbrInput, normal: vec3<f3
     let sampler_ = bindless_samplers_filtering[material_indices[slot].base_color_sampler];
 @else
     let sampler_ = pbr_bindings::base_color_sampler;
-    let uv = (pbr_input.material.uv_transform * vec3(in.uv, 1.0)).xy;
     let gx = dpdx(uv);
     let gy = dpdy(uv);
     let size = vec2<f32>(textureDimensions(texture, 0));
@@ -78,13 +81,17 @@ fn base_relief(in: VertexOutput, pbr_input: pbr_types::PbrInput, normal: vec3<f3
     if !relief_shows(position, gx, gy, size) {
         return normal;
     }
+    let skew = relief_skew(gx, gy);
+    if skew <= RELIEF_SKEW_FROM {
+        return normalize(normal);
+    }
     let step = max(1.0 / size, max(abs(gx), abs(gy)));
     let b = dot(textureSampleGrad(texture, sampler_, uv + step * vec2(0.0, -1.0), gx, gy).rgb, LUMINANCE);
     let d = dot(textureSampleGrad(texture, sampler_, uv + step * vec2(-1.0, 0.0), gx, gy).rgb, LUMINANCE);
     let f = dot(textureSampleGrad(texture, sampler_, uv + step * vec2(1.0, 0.0), gx, gy).rgb, LUMINANCE);
     let h = dot(textureSampleGrad(texture, sampler_, uv + step * vec2(0.0, 1.0), gx, gy).rgb, LUMINANCE);
     let slope = vec2(f - d, h - b) / 2.0;
-    return relief_from(normal, position, position_dx, position_dy, gx, gy, size, slope);
+    return relief_from(normal, position, position_dx, position_dy, gx, gy, size, skew, slope);
 }
 @else {
     return normal;

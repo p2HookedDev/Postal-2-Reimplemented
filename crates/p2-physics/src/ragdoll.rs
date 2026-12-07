@@ -170,8 +170,7 @@ impl World {
         }
     }
 
-    /// How far a corpse must rise so that no part's axis starts under the floor below it: on a thin floor the
-    /// underside would otherwise take such a part through.
+    /// Lift so no part's axis starts behind a level face or in a blocking static: thin floors let parts through.
     fn spawn_lift(&self, parts: &[PartParams]) -> f32 {
         let top = parts.iter().map(|part| part.location.z).fold(f32::MIN, f32::max);
         let ends = parts.iter().flat_map(|part| {
@@ -183,13 +182,40 @@ impl World {
             })
             .map(move |end| to_rapier(part.location) + turn * to_rapier(end))
         });
-        let depth = |end: Vector| {
+        let ends: Vec<Vector> = ends.collect();
+        let Some(&first) = ends.first() else { return 0.0 };
+        let (low, high) = ends.iter().fold((first, first), |(low, high), &end| (low.min(end), high.max(end)));
+        let reach = Aabb::new(low, Vector::new(high.x, high.y, high.z.max(top) + SPAWN_LIFT_MOST));
+        let blocking: Vec<&Collider> = self
+            .level
+            .iter()
+            .filter(|handle| !self.hooks.loose_only.contains(handle))
+            .filter_map(|&handle| self.colliders.get(handle))
+            .filter(|collider| collider.compute_aabb().intersects(&reach))
+            .collect();
+        let below_top = |end: Vector| {
             let reach = top - end.z;
             let ray = Ray::new(Vector::new(end.x, end.y, top), Vector::NEG_Z);
-            let floor = self.colliders.iter().filter(|(_, collider)| collider.user_data == ONE_SIDED).filter_map(|(_, collider)| collider.shape().cast_ray(collider.position(), &ray, reach, true)).min_by(f32::total_cmp)?;
+            let floor = blocking.iter().filter(|collider| collider.user_data == ONE_SIDED).filter_map(|collider| collider.shape().cast_ray(collider.position(), &ray, reach, true)).min_by(f32::total_cmp)?;
             Some(reach - floor)
         };
-        ends.filter(|end| end.z < top).filter_map(depth).fold(0.0, f32::max).min(SPAWN_LIFT_MOST)
+        let under_face = |end: Vector| {
+            let up = Ray::new(end, Vector::Z);
+            let above = blocking.iter().filter_map(|collider| {
+                let (shape, pose) = (collider.shape(), collider.position());
+                let Some(mesh) = shape.as_trimesh() else {
+                    return shape.contains_point(pose, end).then(|| shape.cast_ray(pose, &up, SPAWN_LIFT_MOST, false).map(|exit| (exit, true))).flatten();
+                };
+                let hit = shape.cast_ray(pose, &up, SPAWN_LIFT_MOST, false)?;
+                let (projection, _) = mesh.project_local_point_and_get_feature(pose.inverse_transform_point(up.point_at(hit)));
+                let triangle = mesh.triangle(projection.subshape);
+                let [a, b, c] = [triangle.a, triangle.b, triangle.c].map(|corner| pose.transform_point(corner));
+                Some((hit, (b - a).cross(c - a).z > 0.0))
+            });
+            above.min_by(|x, y| x.0.total_cmp(&y.0)).and_then(|(hit, floor)| floor.then_some(hit))
+        };
+        let depth = |end: Vector| below_top(end).filter(|_| end.z < top).into_iter().chain(under_face(end)).fold(0.0, f32::max);
+        ends.into_iter().map(depth).fold(0.0, f32::max).min(SPAWN_LIFT_MOST)
     }
 
     pub fn add_ragdoll(&mut self, params: &RagdollParams) -> Vec<BodyId> {
@@ -861,6 +887,23 @@ mod tests {
                 [[0.0; 3], [40.0, 0.0, 0.0]].map(|end| location.z + rotate(rotation, end.into()).z)
             })
             .fold(f32::MAX, f32::min)
+    }
+
+    #[test]
+    fn a_corpse_started_under_a_slope_is_lifted_onto_it() {
+        let rise = 15f32.to_radians().tan();
+        let mut world = World::new([0.0, 0.0, -1500.0].into());
+        let vertices = [-2000.0f32, 2000.0].map(|x| [[x, -2000.0, x * rise], [x, 2000.0, x * rise]]);
+        world.add_static_mesh(&[vertices[0][0], vertices[1][0], vertices[1][1], vertices[0][1]], vec![[0, 1, 2], [0, 2, 3]]).unwrap();
+        let cone = JointLimit::Cone { swing: Some([0.7, 0.7]), twist: Some(0.3) };
+        let bodies = world.add_ragdoll(&chain(10.0, cone, [0.0; 3].into()));
+        for &b in &bodies {
+            let (location, rotation) = world.pose(b).unwrap();
+            for end in [[0.0; 3], [40.0, 0.0, 0.0]] {
+                let p = location + rotate(rotation, end.into());
+                assert!(p.z >= p.x * rise, "an axis end starts {} under the slope", p.x * rise - p.z);
+            }
+        }
     }
 
     #[test]

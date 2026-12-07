@@ -189,7 +189,10 @@ var<private> WAYS: array<vec2<i32>, 4> = array<vec2<i32>, 4>(vec2(-1, 0), vec2(1
 fn texel_of(slot: u32, x: i32, y: i32) -> i32 {
     let dx = select(select(0, 1, x >= SIDE), -1, x < 0);
     let dy = select(select(0, 1, y >= SIDE), -1, y < 0);
-    let other = slots[slot].around[(dy + 1) * 3 + dx + 1];
+    var other = i32(slot);
+    if (dx | dy) != 0 {
+        other = slots[slot].around[(dy + 1) * 3 + dx + 1];
+    }
     if other < 0 || abs(x - dx * SIDE) >= SIDE || abs(y - dy * SIDE) >= SIDE {
         return -1;
     }
@@ -693,7 +696,8 @@ fn spill(at: Here, w: vec2<f32>) -> bool {
         return false;
     }
     let volume = min(SPILL_SHARE * most / SPILL_RATE, (w.x - max(film_of(kind_of(w), share_of(w)), held[at.index])) * AREA);
-    return volume >= LEAST_THROW && give(at, w, volume, SPILL, vec2<f32>(WAYS[way]), most / (TEXEL_UU * w.x));
+    let dir = vec2(select(0.0, select(-1.0, 1.0, way == 1), way < 2), select(select(-1.0, 1.0, way == 3), 0.0, way < 2));
+    return volume >= LEAST_THROW && give(at, w, volume, SPILL, dir, most / (TEXEL_UU * w.x));
 }
 
 fn bow(at: Here, w: vec2<f32>) {

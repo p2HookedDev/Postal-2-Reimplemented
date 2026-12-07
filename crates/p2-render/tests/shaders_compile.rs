@@ -11,9 +11,9 @@ use wesl_sources::{BEVY, Sources, options, ours};
 const PROJECTOR: &str = "projector";
 const BEFORE_BATCH_TWO: &str = "e4a32cfb";
 
-const ENTRIES: [(&str, &[&str]); 80] = [
+const ENTRIES: [(&str, &[&str]); 88] = [
     ("particle", &["P2_PARTICLE_LEVELS", "SKY_VIEW"]),
-    ("actor_light", &["SKY_VIEW"]),
+    ("actor_light", &["SKY_VIEW", "ACTOR_SHADING"]),
     ("sun_levels", &[]),
     ("sky_view", &[]),
     ("sky_vertex", &["SKY_VIEW"]),
@@ -32,12 +32,19 @@ const ENTRIES: [(&str, &[&str]); 80] = [
     ("mesh_light", &["VERTEX_COLORS", "RETAIL_LIGHT"]),
     ("terrain", &["RETAIL_LIGHT"]),
     ("terrain_layer", &["TERRAIN_LAYER", "RETAIL_LIGHT"]),
+    ("lightmapped", &["LIGHTMAP", "DEBUG_VIEWS"]),
+    ("mesh_light", &["DEBUG_VIEWS"]),
+    ("mesh_light", &["VERTEX_COLORS", "MAY_DISCARD"]),
+    ("mesh_light", &["VERTEX_COLORS", "MAY_DISCARD", "DEBUG_VIEWS"]),
+    ("terrain", &["DEBUG_VIEWS"]),
+    ("terrain_layer", &["TERRAIN_LAYER", "DEBUG_VIEWS"]),
+    ("actor_light", &["DEBUG_VIEWS", "ACTOR_SHADING"]),
     ("blended", &["SKY_VIEW"]),
     ("level_caster", &[]),
     ("mover_caster", &[]),
-    ("actor_light", &[]),
-    ("actor_light", &["VISIBILITY_RANGE_DITHER"]),
-    ("actor_light", &["POOL_MIRROR"]),
+    ("actor_light", &["ACTOR_SHADING"]),
+    ("actor_light", &["VISIBILITY_RANGE_DITHER", "ACTOR_SHADING"]),
+    ("actor_light", &["POOL_MIRROR", "ACTOR_SHADING"]),
     ("lightmapped", &["LIGHTMAP", "POOL_MIRROR"]),
     ("mesh_light", &["POOL_MIRROR"]),
     ("mesh_light", &["VERTEX_COLORS", "POOL_MIRROR"]),
@@ -65,6 +72,7 @@ const ENTRIES: [(&str, &[&str]); 80] = [
     ("debris", &["SHADOW_FILTER_METHOD_GAUSSIAN"]),
     ("particle", &["P2_PARTICLE_LEVELS"]),
     ("particle", &["PARTICLE_MESH", "P2_PARTICLE_LEVELS"]),
+    ("particle", &["P2_PARTICLE_LEVELS", "DEPTH_PREPASS"]),
     ("tone", &[]),
     ("sun_shafts", &[]),
     ("motion_blur", &[]),

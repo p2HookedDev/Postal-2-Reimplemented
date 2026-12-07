@@ -178,8 +178,9 @@ fn vertex(@builtin(vertex_index) index: u32) -> DropletOutput {
         out.position = vec4(2.0, 2.0, 2.0, 1.0);
         return out;
     }
-    var corners = array<vec2<f32>, 6>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
-    let corner = corners[index % 6u];
+    // Two triangles (-1,-1) (1,-1) (1,1), (-1,-1) (1,1) (-1,1): bit v of each mask is that corner's positive axis.
+    let v = index % 6u;
+    let corner = vec2(select(-1.0, 1.0, ((0x16u >> v) & 1u) != 0u), select(-1.0, 1.0, ((0x34u >> v) & 1u) != 0u));
     let age = d.place.w / d.velocity.w;
     let half = d.colour.w;
     let turn = d.shape.z;

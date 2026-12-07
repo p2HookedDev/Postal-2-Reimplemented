@@ -150,7 +150,8 @@ fn gather(in: FullscreenOutput) -> @location(0) vec4<f32> {
             let t = (f32(k) + jitter) / f32(STEPS);
             let pixels = max(reach * t * t, 1.5);
             let spread = clamp(2.0 * reach * t / f32(STEPS) * STEP_SPREAD, MIN_SPREAD, MAX_SPREAD);
-            for (var side = -1.0; side <= 1.0; side += 2.0) {
+            for (var j = 0u; j < 2u; j++) {
+                let side = select(-1.0, 1.0, j == 1u);
                 let at = texel + vec2<i32>(round(along * side * pixels));
                 if any(at < vec2(0)) || any(at >= size) {
                     continue;

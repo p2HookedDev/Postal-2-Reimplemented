@@ -91,11 +91,11 @@ fn book_texel(book: Book, index: u32) -> vec4<f32> {
 }
 
 fn lamp_list(book: Book, position: vec3<f32>) -> vec2<u32> {
+    let grid = book_texel(book, 0u);
+    let sides = book_texel(book, 1u);
     if book.size.x != BOOK_WIDTH {
         return vec2(0u);
     }
-    let grid = book_texel(book, 0u);
-    let sides = book_texel(book, 1u);
     let cell = floor((position - grid.xyz) / grid.w);
     if any(cell < vec3(0.0)) || any(cell >= sides.xyz) {
         return vec2(0u);
@@ -200,15 +200,17 @@ fn tile_shadow(book: Book, corner: vec2<f32>, size: f32, face: u32, plain: bool,
     let texel_world = 2.0 * distance_to / size;
     let from_lamp = position + normal * (texel_world * SHADOW_NORMAL_OFFSET * lookup.offset) - lamp_position;
     let margin = texel_world * SHADOW_BIAS * (1.0 + 0.5 * tilt) * lookup.offset + distance_to * DEPTH_STEP;
-    if !plain {
-        return face_shadow(book, corner, size, face, from_lamp, normal, lamp_radius, texel_world, margin, side, lookup);
+    var low = corner;
+    var own = face;
+    if plain {
+        own = cube_face(from_lamp);
+        low += vec2(f32(own % 3u), f32(own / 3u)) * size;
     }
-    let own = cube_face(from_lamp);
-    return face_shadow(book, corner + vec2(f32(own % 3u), f32(own / 3u)) * size, size, own, from_lamp, normal, lamp_radius, texel_world, margin, side, lookup);
+    return face_shadow(book, low, size, own, from_lamp, normal, lamp_radius, texel_world, margin, side, lookup);
 }
 
-fn detail_face(book: Book, record: u32, face: u32) -> vec3<f32> {
-    let packed = u32(book_texel(book, record + 3u + face / 4u)[face % 4u]);
+fn detail_face(low: vec4<f32>, high: vec2<f32>, face: u32) -> vec3<f32> {
+    let packed = u32(select(vec4(high, 0.0, 0.0), low, face < 4u)[face % 4u]);
     if packed == 0u {
         return vec3(0.0);
     }
@@ -231,13 +233,13 @@ fn direction_cell(from_lamp: vec3<f32>, side: u32) -> u32 {
 
 fn mover_tile_shadow(book: Book, at: u32, lit: f32, from_lamp: vec3<f32>, normal: vec3<f32>, lamp_radius: f32, distance_to: f32, tilt: f32, side: f32, lookup: ShadowLookup) -> f32 {
     let aim = book_texel(book, at);
+    let square = book_texel(book, at + 1u);
     let axis = aim.xyz;
     let along = dot(from_lamp, axis);
     let reach = along * aim.w * REACH_WIDENING;
     if along <= 0.0 || dot(from_lamp, from_lamp) - along * along > reach * reach {
         return lit;
     }
-    let square = book_texel(book, at + 1u);
     if square.w <= 0.0 {
         return lit;
     }
@@ -262,18 +264,21 @@ fn mover_tile_shadow(book: Book, at: u32, lit: f32, from_lamp: vec3<f32>, normal
 fn mover_shadow(book: Book, held: vec4<f32>, position: vec3<f32>, normal: vec3<f32>, lamp_position: vec3<f32>, lamp_radius: f32, distance_to: f32, tilt: f32, side: f32, lookup: ShadowLookup) -> f32 {
     let row = (book.size.y - TILES_FROM_END) * BOOK_WIDTH;
     let from_lamp = position - lamp_position;
-    var lit = 1.0;
-    if held.w <= 0.0 {
-        let end = u32(held.x) + u32(held.y);
-        for (var tile = u32(held.x); tile < end && lit > 0.0; tile++) {
-            lit = mover_tile_shadow(book, row + tile * 2u, lit, from_lamp, normal, lamp_radius, distance_to, tilt, side, lookup);
-        }
-        return lit;
+    let listed = held.w > 0.0;
+    var first = u32(held.x);
+    var end = first + u32(held.y);
+    if listed {
+        let cell = u32(held.z) + direction_cell(from_lamp, u32(held.w));
+        first = cell_slot(book, cell);
+        end = cell_slot(book, cell + 1u);
     }
-    let cell = u32(held.z) + direction_cell(from_lamp, u32(held.w));
-    let end = cell_slot(book, cell + 1u);
-    for (var slot = cell_slot(book, cell); slot < end && lit > 0.0; slot++) {
-        lit = mover_tile_shadow(book, row + cell_slot(book, slot) * 2u, lit, from_lamp, normal, lamp_radius, distance_to, tilt, side, lookup);
+    var lit = 1.0;
+    for (var slot = first; slot < end && lit > 0.0; slot++) {
+        var tile = slot;
+        if listed {
+            tile = cell_slot(book, slot);
+        }
+        lit = mover_tile_shadow(book, row + tile * 2u, lit, from_lamp, normal, lamp_radius, distance_to, tilt, side, lookup);
     }
     return lit;
 }
@@ -290,10 +295,13 @@ struct LampAt {
     look: vec4<f32>,
     shown: vec3<f32>,
     share: f32,
+    detail_low: vec4<f32>,
+    detail_high: vec2<f32>,
+    held: vec4<f32>,
 }
 
-fn lamp_at(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, eye_at: vec3<f32>, slack: f32) -> LampAt {
-    var at = LampAt(0u, vec3(0.0), 0.0, 1.0, 0.0, vec3(0.0), 0.0, 0.0, vec4(0.0), vec3(0.0), 0.0);
+fn lamp_at(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, eye_at: vec3<f32>, slack: f32, movers: bool, walls: bool) -> LampAt {
+    var at = LampAt(0u, vec3(0.0), 0.0, 1.0, 0.0, vec3(0.0), 0.0, 0.0, vec4(0.0), vec3(0.0), 0.0, vec4(0.0), vec2(0.0), vec4(0.0));
     at.record = BOOK_HEADER + lamp * BOOK_RECORD;
     let place = book_texel(book, at.record);
     at.position = place.xyz;
@@ -315,6 +323,14 @@ fn lamp_at(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, eye_at
     if fade <= 0.0 {
         return at;
     }
+    at.look = book_texel(book, at.record + 1u);
+    if movers {
+        at.held = book_texel(book, at.record + 5u);
+    }
+    if walls {
+        at.detail_low = book_texel(book, at.record + 3u);
+        at.detail_high = book_texel(book, at.record + 4u).xy;
+    }
     var cone = 1.0;
     if place.w < 0.0 {
         let spot = book_texel(book, at.record + 2u);
@@ -322,7 +338,6 @@ fn lamp_at(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, eye_at
         cone = spot_cone(dot(-along, at.to_lamp) * abs(spot.z) + spot.w);
     }
     at.cone = cone * fade;
-    at.look = book_texel(book, at.record + 1u);
     at.shown = lamp_shown(at.look.rgb, at.x2, at.cone);
     at.share = dot(at.shown, LUMINANCE) * (at.facing + slack);
     return at;
@@ -341,26 +356,20 @@ fn plain_tile(packed: u32, unit: f32) -> vec3<f32> {
     return vec3(vec2(f32(packed & 255u), f32((packed >> 8u) & 255u)) * unit, unit * f32(1u << level));
 }
 
-fn lamp_shadows(book: Book, lamp: LampAt, position: vec3<f32>, ground: vec3<f32>, side: f32, unit: f32, lookup: ShadowLookup) -> vec2<f32> {
-    let tilt = shadow_tilt(ground, lamp.to_lamp);
+fn lamp_walls(book: Book, lamp: LampAt, position: vec3<f32>, ground: vec3<f32>, tilt: f32, side: f32, unit: f32, lookup: ShadowLookup) -> f32 {
     let face = cube_face(position - lamp.position);
-    let detail = detail_face(book, lamp.record, face);
-    let plain = plain_tile(u32(lamp.look.w), unit);
+    let detail = detail_face(lamp.detail_low, lamp.detail_high, face);
+    let detailed = detail.z > 0.0;
+    let tile = select(plain_tile(u32(lamp.look.w), unit), detail, detailed);
     var walled = 1.0;
-    if detail.z > 0.0 {
-        walled = tile_shadow(book, detail.xy, detail.z, face, false, position, ground, lamp.position, lamp.radius, lamp.distance_to, tilt, side, lookup);
-    } else if plain.z > 0.0 {
-        walled = tile_shadow(book, plain.xy, plain.z, face, true, position, ground, lamp.position, lamp.radius, lamp.distance_to, tilt, side, lookup);
+    if tile.z > 0.0 {
+        walled = tile_shadow(book, tile.xy, tile.z, face, !detailed, position, ground, lamp.position, lamp.radius, lamp.distance_to, tilt, side, lookup);
     }
-    var movers = 1.0;
-    if walled > 0.0 {
-        movers = lamp_movers(book, lamp, position, ground, tilt, side, lookup);
-    }
-    return vec2(walled, movers);
+    return walled;
 }
 
 fn lamp_movers(book: Book, lamp: LampAt, position: vec3<f32>, ground: vec3<f32>, tilt: f32, side: f32, lookup: ShadowLookup) -> f32 {
-    let held = book_texel(book, lamp.record + 5u);
+    let held = lamp.held;
     if held.y <= 0.0 {
         return 1.0;
     }
@@ -385,20 +394,23 @@ const SCREEN_SKY_PUBLISHED: u32 = 4u;
 fn screen_header(screen: u32) -> u32 {
 @if(BINDLESS && DEPTH_PREPASS) {
     let size = textureDimensions(bindless_textures_2d[screen]);
-    let rows = textureDimensions(depth_prepass_texture).y;
-    let sun_rows = (rows + SCREEN_SUN_PIXELS - 1u) / SCREEN_SUN_PIXELS;
-    let ao_rows = ((rows + 1u) / 2u + SCREEN_AO_PIXELS - 1u) / SCREEN_AO_PIXELS;
-    if size.y != SCREEN_SUN_FROM + sun_rows + ao_rows || size.x != textureDimensions(depth_prepass_texture).x {
+    let full = textureDimensions(depth_prepass_texture);
+    let flag = textureLoad(bindless_textures_2d[screen], vec2(0u, 0u), 0).x;
+    let first = textureLoad(bindless_textures_2d[screen], vec2(1u, 0u), 0);
+    let last = textureLoad(bindless_textures_2d[screen], vec2(2u, 0u), 0);
+    let ao_flag = textureLoad(bindless_textures_2d[screen], vec2(SCREEN_AO_WRITTEN, 0u), 0).x;
+    let sky_flag = textureLoad(bindless_textures_2d[screen], vec2(SCREEN_SKY_WRITTEN, 0u), 0).x;
+    let sun_rows = (full.y + SCREEN_SUN_PIXELS - 1u) / SCREEN_SUN_PIXELS;
+    let ao_rows = ((full.y + 1u) / 2u + SCREEN_AO_PIXELS - 1u) / SCREEN_AO_PIXELS;
+    if size.y != SCREEN_SUN_FROM + sun_rows + ao_rows || size.x != full.x {
         return 0u;
     }
-    let written = textureLoad(bindless_textures_2d[screen], vec2(0u, 0u), 0).x == 1.0
-        && all(textureLoad(bindless_textures_2d[screen], vec2(1u, 0u), 0) == view.clip_from_world[0])
-        && all(textureLoad(bindless_textures_2d[screen], vec2(2u, 0u), 0) == view.clip_from_world[3]);
+    let written = flag == 1.0 && all(first == view.clip_from_world[0]) && all(last == view.clip_from_world[3]);
     if !written {
         return 0u;
     }
-    let ao = select(0u, SCREEN_AO_ROWS, textureLoad(bindless_textures_2d[screen], vec2(SCREEN_AO_WRITTEN, 0u), 0).x == 1.0);
-    let sky = select(0u, SCREEN_SKY_PUBLISHED, textureLoad(bindless_textures_2d[screen], vec2(SCREEN_SKY_WRITTEN, 0u), 0).x == 1.0);
+    let ao = select(0u, SCREEN_AO_ROWS, ao_flag == 1.0);
+    let sky = select(0u, SCREEN_SKY_PUBLISHED, sky_flag == 1.0);
     return SCREEN_WRITTEN | ao | sky;
 }
     return 0u;
@@ -453,13 +465,14 @@ fn screen_ao(screen: u32, frag: vec2<f32>, header: u32, depth: f32) -> vec3<f32>
         }
         let texel = min(low + corner, last);
         let at = min(texel * 2u, full - 1u);
+        let ao = screen_ao_texel(screen, texel, ao_from);
         var there = own;
         if any(at != pixel) {
             there = screen_distance(textureLoad(depth_prepass_texture, at, 0));
         }
         let w = share.x * share.y * saturate(1.0 - abs(there - own) / tolerance);
         if w > 0.0 {
-            sum += screen_ao_texel(screen, texel, ao_from) * w;
+            sum += ao * w;
             weight += w;
         }
     }
@@ -559,10 +572,11 @@ struct CachedPatch {
 fn cached_patch(in: VertexOutput, book: Book) -> CachedPatch {
     var spot = CachedPatch(false, 0u, vec2(0.0), vec4(0.0), false);
 @if(VERTEX_COLORS) {
+    let starts = book_texel(book, 2u);
     if book.size.x != BOOK_WIDTH || in.color.w <= 0.5 {
         return spot;
     }
-    spot.starts = book_texel(book, 2u);
+    spot.starts = starts;
     let surface = book_texel(book, u32(spot.starts.x) + u32(round(in.color.x)));
     let grid = in.color.yz;
     let corner = max(floor(grid / CACHED_PATCH), vec2(0.0));
@@ -620,11 +634,11 @@ fn cached_lamps(in: VertexOutput, book: Book, spot: CachedPatch) -> CachedLamps 
     let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
     cached.image = material_indices[slot].specular_texture;
     cached.sampling = material_indices[slot].specular_sampler;
+    let patch_texel = book_texel(book, u32(spot.starts.y) + spot.number);
     let size = vec2<f32>(textureDimensions(bindless_textures_2d[cached.image]));
     if size.x <= 1.0 {
         return cached;
     }
-    let patch_texel = book_texel(book, u32(spot.starts.y) + spot.number);
     let groups = u32(patch_texel.z);
     var count = 0u;
     if groups > 0u {
@@ -681,6 +695,10 @@ fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: 
     var id_group = 0xffffffffu;
     var ids = vec4(0.0);
     for (var i = 0u; i < list.y; i++) {
+        if i / 4u != id_group {
+            id_group = i / 4u;
+            ids = book_texel(book, list.x + id_group);
+        }
         var visible = 1.0;
 @if(CACHED_LAMPS) {
         if from_cache {
@@ -693,11 +711,11 @@ fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: 
             }
         }
 }
-        if i / 4u != id_group {
-            id_group = i / 4u;
-            ids = book_texel(book, list.x + id_group);
-        }
-        let lamp = lamp_at(book, u32(ids[i % 4u]), position, normal, view.world_position.xyz, 0.0);
+        var walls = !from_cache;
+@if(CACHED_LAMPS) {
+        walls = walls || visible < CACHED_LIT;
+}
+        let lamp = lamp_at(book, u32(ids[i % 4u]), position, normal, view.world_position.xyz, 0.0, unit >= 1.0, unit >= 1.0 && walls);
         if lamp.share < LAMP_SMALLEST {
             continue;
         }
@@ -707,17 +725,13 @@ fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: 
         }
         var walled = shadow;
         if unit >= 1.0 {
+            let tilt = shadow_tilt(ground, lamp.to_lamp);
             var through = vec2(visible, 1.0);
-            if from_cache {
-@if(CACHED_LAMPS) {
-                if visible < CACHED_LIT {
-                    through = lamp_shadows(book, lamp, position, ground, side, unit, lookup);
-                } else {
-                    through.y = lamp_movers(book, lamp, position, ground, shadow_tilt(ground, lamp.to_lamp), side, lookup);
-                }
-}
-            } else {
-                through = lamp_shadows(book, lamp, position, ground, side, unit, lookup);
+            if walls {
+                through.x = lamp_walls(book, lamp, position, ground, tilt, side, unit, lookup);
+            }
+            if !walls || through.x > 0.0 {
+                through.y = lamp_movers(book, lamp, position, ground, tilt, side, lookup);
             }
             shadow *= through.x;
             walled = shadow;
@@ -729,7 +743,7 @@ fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: 
         sum.cached += select(vec3(0.0), lamp_gives, from_cache && unit >= 1.0);
         given += lamp_gives * lamp_gives;
         reaching += lamp_gives * lamp_gives * (shadow / max(walled, 1e-4));
-        if shadow <= 0.0 {
+        if shadow <= 0.0 || !(gloss && lamp.share >= LAMP_GLOSS_FROM) {
             continue;
         }
         var source = lamp.radius * LAMP_SOURCE_SHARE;
@@ -737,7 +751,7 @@ fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: 
             source = mix(source, book_texel(book, lamp.record + BOOK_SIZE_TEXEL).x, sized);
         }
         let a = saturate(rough * rough + source / (2.0 * lamp.distance_to));
-        add_lamp(&sum, lamp.shown, lamp.look.rgb, lamp.x2, lamp.cone, shadow, lamp.facing, lamp.to_lamp, normal, eye, gloss && lamp.share >= LAMP_GLOSS_FROM, a);
+        add_gloss(&sum, lamp.look.rgb, lamp.x2, lamp.cone, shadow, lamp.facing, lamp.to_lamp, normal, eye, a);
     }
     // A mover's shadow takes its lamp's share of the linear light; in display light one of four lamps would take 44 %.
     sum.diffuse = unshaded * sqrt(reaching / max(given, vec3(1e-8)));
@@ -751,13 +765,16 @@ fn lamp_shown(color: vec3<f32>, x2: f32, cone: f32) -> vec3<f32> {
 fn add_lamp(sum: ptr<function, LampLight>, shown: vec3<f32>, color: vec3<f32>, x2: f32, cone: f32, shadow: f32, facing: f32, to_lamp: vec3<f32>, normal: vec3<f32>, eye: vec3<f32>, gloss: bool, a: f32) {
     (*sum).diffuse += shown * (shadow * facing);
     if gloss {
-        let window = saturate(1.0 - x2 * x2);
-        // The diffuse cone is in display light and squared to linear later; the linear highlight squares it here, so a
-        // spot's gloss ends where its pool does.
-        let attenuation = LAMP_ENERGY * LAMP_CORE_SQUARED / max(x2, LAMP_CORE_SQUARED) * window * window * cone * cone;
-        let highlight = color * (attenuation * shadow) * ggx(normal, to_lamp, eye, facing, a, vec3(1.0));
-        let halfway = to_lamp + eye;
-        (*sum).specular += highlight;
-        (*sum).specular_edge += highlight * fresnel_five(saturate(dot(eye, halfway * inverseSqrt(max(dot(halfway, halfway), 1e-12)))));
+        add_gloss(sum, color, x2, cone, shadow, facing, to_lamp, normal, eye, a);
     }
+}
+
+fn add_gloss(sum: ptr<function, LampLight>, color: vec3<f32>, x2: f32, cone: f32, shadow: f32, facing: f32, to_lamp: vec3<f32>, normal: vec3<f32>, eye: vec3<f32>, a: f32) {
+    let window = saturate(1.0 - x2 * x2);
+    // The highlight squares the display-light cone here, so a spot's gloss ends where its pool does.
+    let attenuation = LAMP_ENERGY * LAMP_CORE_SQUARED / max(x2, LAMP_CORE_SQUARED) * window * window * cone * cone;
+    let highlight = color * (attenuation * shadow) * ggx(normal, to_lamp, eye, facing, a, vec3(1.0));
+    let halfway = to_lamp + eye;
+    (*sum).specular += highlight;
+    (*sum).specular_edge += highlight * fresnel_five(saturate(dot(eye, halfway * inverseSqrt(max(dot(halfway, halfway), 1e-12)))));
 }

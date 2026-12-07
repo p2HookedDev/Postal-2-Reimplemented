@@ -101,13 +101,13 @@ pub(crate) fn write_class_in_prepass(descriptor: &mut RenderPipelineDescriptor, 
     let Some(fragment) = descriptor.fragment.as_mut() else {
         return;
     };
+    if matches!(held, LayersHeld::InActorShading) {
+        fragment.shader_defs.push(ShaderDef::ActorShading.into());
+    }
     if !matches!(fragment.targets.first(), Some(Some(normals)) if normals.format == NORMAL_PREPASS_FORMAT) {
         return;
     }
     fragment.shader = CLASS_PREPASS_SHADER;
-    if matches!(held, LayersHeld::InActorShading) {
-        fragment.shader_defs.push("ACTOR_SHADING".into());
-    }
 }
 
 #[derive(Component, ShaderType, Debug, Clone, Copy, PartialEq, ExtractComponent)]

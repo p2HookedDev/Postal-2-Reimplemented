@@ -2,6 +2,11 @@ use bevy::ecs::prelude::Resource;
 
 /// Must match `surface.wesl`.
 pub const DEBUG_VIEW_SHIFT: u16 = 12;
+const VIEW_BITS: u32 = 0xF << DEBUG_VIEW_SHIFT;
+
+pub(crate) fn debug_view_on(flag: u32) -> bool {
+    flag & VIEW_BITS != 0
+}
 
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]

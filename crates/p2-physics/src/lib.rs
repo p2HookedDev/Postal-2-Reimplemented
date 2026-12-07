@@ -115,13 +115,12 @@ impl Inertia {
     }
 }
 
-/// Karma's contact softness (0.005 plus the world epsilon, corrected at 6 per second) as a spring: about 5.5 Hz for a
-/// body of mass 1, damping ratio 2.6, while its joints carry the epsilon alone and are about 300 times stiffer. Only
-/// level contacts take it: between bodies it lets corpses sink into each other.
+/// Only level contacts take it: between bodies Karma's softness lets corpses sink into each other.
 const KARMA_CONTACT: SpringCoefficients<Real> = SpringCoefficients { natural_frequency: 5.5, damping_ratio: 2.6 };
+/// Rapier's default (3 units/s) leaves a light limb too weak to lift a corpse; retail's ragdoll speed cap is 20.
+const MAX_CORRECTION: Real = 20.0;
 
-/// Retail multiplies a prop's restitution with the other side's, and the level's is zero, so props never bounce off
-/// it. Our own effects (cut limbs, debris) keep their bounce off the level.
+/// Retail multiplies restitutions and the level's is zero, so props never bounce off it; our effects still do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bounce {
     Multiplied,
@@ -283,7 +282,12 @@ impl World {
     }
 
     pub fn with_threads(gravity: p2_math::Vector, threads: usize) -> Self {
-        let parameters = IntegrationParameters { length_unit: UNITS_PER_METER, static_contact_softness: KARMA_CONTACT, ..IntegrationParameters::default() };
+        let parameters = IntegrationParameters {
+            length_unit: UNITS_PER_METER,
+            static_contact_softness: KARMA_CONTACT,
+            normalized_max_corrective_velocity: MAX_CORRECTION,
+            ..IntegrationParameters::default()
+        };
         let mut pipeline = PhysicsPipeline::new();
         pipeline.configure_thread_pool(threads).ok();
         Self {

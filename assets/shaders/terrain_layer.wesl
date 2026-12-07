@@ -7,7 +7,7 @@ import bevy_pbr::{
     },
 };
 import package::p2_render::projector::{cluster_ranges, decal_list, pool_at, pool_mirror, project, wet_color, POOL_EVEN_TONE, TARGET_TERRAIN};
-import package::p2_render::layer_bindings::{apply_layers, combined_base, post_lighting, projected_base_uv};
+import package::p2_render::layer_bindings::{apply_layers_uv, combined_base, post_lighting, projected_base_uv, transformed_uv};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::dynamic_light::dynamic_light;
 import package::p2_render::modern::is_modern;
@@ -35,6 +35,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 @if(VERTEX_UVS_A)
     input.uv = projected_base_uv(mat2x4(layers.base_u, layers.base_v), vertex_output.uv);
     var pbr_input = pbr_input_from_standard_material(input, is_front);
+    let base_uv = transformed_uv(vertex_output, pbr_input);
     pbr_input.material.base_color = combined_base(vertex_output, pbr_input, layers);
     @if(BINDLESS) {
         let index = indices(vertex_output);
@@ -62,17 +63,20 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     var surface: vec3<f32>;
     let sun = sun_index();
     let normal = normalize(pbr_input.world_normal);
-    let pool = pool_at(pbr_input, decals, normal, TARGET_TERRAIN, POOL_EVEN_TONE);
+    let pool = pool_at(pbr_input, decals, normal, TARGET_TERRAIN, POOL_EVEN_TONE, base_uv, vertex_output.instance_index);
+    let wet = wet_color(pbr_input.material.base_color.rgb, pool);
+@if(POOL_MIRROR)
+    let mirror = pool_mirror(pool);
     if is_modern(layers.detail.z) && sun_found(sun) {
 @if(!RETAIL_LIGHT)
-        surface = modern_surface(vertex_output, pbr_input, sun, normal, layers, pbr_input.material.base_color, false, false, pool, vec3(0.0), dynamic_light(pbr_input.world_position, normal, ranges)).rgb;
+        surface = modern_surface(vertex_output, pbr_input, sun, normal, layers, pbr_input.material.base_color, wet, false, false, pool, vec3(0.0), dynamic_light(pbr_input.world_position, normal, ranges), base_uv).rgb;
     } else {
-        surface = retail_lit(wet_color(pbr_input.material.base_color.rgb, pool), light);
+        surface = retail_lit(wet, light);
     }
     var out: FragmentOutput;
-    let layered = apply_layers(vertex_output, vec4(surface, alpha), base_alpha, pbr_input, layers);
+    let layered = apply_layers_uv(vertex_output, vec4(surface, alpha), base_alpha, pbr_input, layers, base_uv);
     out.color = post_lighting(pbr_input, project(pbr_input, decals, pbr_input.material.base_color.rgb, layered, TARGET_TERRAIN, true));
 @if(POOL_MIRROR)
-    out.color.a = 1.0 + pool_mirror(pool);
+    out.color.a = 1.0 + mirror;
     return out;
 }

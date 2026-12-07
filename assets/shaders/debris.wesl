@@ -79,11 +79,11 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 @if(VISIBILITY_RANGE_DITHER)
     visibility_range_dither(in.position, in.visibility_range_dither);
 
-    var pbr_input = pbr_input_from_standard_material(in, is_front);
 @if(BINDLESS)
     let piece = tint_buffers[tint_indices[mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu]].at[get_tag(in.instance_index)];
 @else
     let piece = tints[get_tag(in.instance_index)];
+    var pbr_input = pbr_input_from_standard_material(in, is_front);
 @if(PREPASS_PIPELINE)
     pbr_input.material.base_color *= piece.tint;
 @else

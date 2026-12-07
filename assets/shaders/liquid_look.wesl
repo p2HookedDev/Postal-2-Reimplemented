@@ -69,19 +69,6 @@ const BLOODY_PUKE: u32 = 5u;
 const BLOODY_SHARE: f32 = 0.55;
 const BLOOD_FULL_PATH: f32 = 0.36;
 
-// Indexed by `FluidType` byte, row 0 for an unknown kind.
-var<private> OPTICS: array<Optics, KINDS> = array<Optics, KINDS>(
-    Optics(vec3(0.05, 0.04, 0.03), 0.0, vec3(0.1, 0.1, 0.1), 0.0, 0.1, 0.0, 0.4, 0.2),
-    Optics(vec3(0.01, 0.012, 0.02), 0.25, vec3(0.1, 0.1, 0.09), 0.0, 0.05, 0.0, 0.3, 0.12),
-    Optics(vec3(0.03, 0.08, 0.5), 0.0, vec3(0.037, 0.035, 0.0), 0.0, 0.08, 0.0, 0.35, 0.25),
-    Optics(BLOOD_SIGMA, 0.0, BLOOD_BODY, 0.0, 0.1, 0.0, 0.45, 0.6),
-    Optics(vec3(3.5, 3.8, 5.0), 0.0, vec3(0.3, 0.2, 0.05), 0.9, 0.45, 0.0, 1.0, 0.8),
-    Optics(vec3(3.0, 5.0, 6.0), 0.0, vec3(0.16, 0.03, 0.006), 0.7, 0.4, 0.0, 0.9, 0.8),
-    Optics(vec3(1.8, 1.4, 2.6), 0.0, vec3(0.25, 0.28, 0.06), 0.4, 0.3, 0.0, 0.7, 0.5),
-    Optics(vec3(0.3, 1.2, 1.6), 0.0, vec3(0.06, 0.012, 0.001), 0.0, 0.1, 0.0, 0.4, 0.35),
-    Optics(vec3(0.5, 0.8, 1.5), 0.0, vec3(0.1, 0.06, 0.01), 0.0, 0.2, 1.0, 0.6, 0.3),
-);
-
 const BURN: vec3<f32> = vec3(7.0, 3.0, 0.6);
 const F0: f32 = 0.02;
 const PI: f32 = 3.14159265;
@@ -111,8 +98,19 @@ const MATTE_BELOW: f32 = 0.3;
 const SHINY_ABOVE: f32 = 1.0;
 const SOFT_UNITS: f32 = 2.0;
 
+// By `FluidType` byte, row 0 for an unknown kind; a switch, as a runtime-indexed table lands in local memory.
 fn optics_of(kind: f32) -> Optics {
-    return OPTICS[min(u32(kind + 0.5), KINDS - 1u)];
+    switch min(u32(kind + 0.5), KINDS - 1u) {
+        case 1u: { return Optics(vec3(0.01, 0.012, 0.02), 0.25, vec3(0.1, 0.1, 0.09), 0.0, 0.05, 0.0, 0.3, 0.12); }
+        case 2u: { return Optics(vec3(0.03, 0.08, 0.5), 0.0, vec3(0.037, 0.035, 0.0), 0.0, 0.08, 0.0, 0.35, 0.25); }
+        case 3u: { return Optics(BLOOD_SIGMA, 0.0, BLOOD_BODY, 0.0, 0.1, 0.0, 0.45, 0.6); }
+        case 4u: { return Optics(vec3(3.5, 3.8, 5.0), 0.0, vec3(0.3, 0.2, 0.05), 0.9, 0.45, 0.0, 1.0, 0.8); }
+        case 5u: { return Optics(vec3(3.0, 5.0, 6.0), 0.0, vec3(0.16, 0.03, 0.006), 0.7, 0.4, 0.0, 0.9, 0.8); }
+        case 6u: { return Optics(vec3(1.8, 1.4, 2.6), 0.0, vec3(0.25, 0.28, 0.06), 0.4, 0.3, 0.0, 0.7, 0.5); }
+        case 7u: { return Optics(vec3(0.3, 1.2, 1.6), 0.0, vec3(0.06, 0.012, 0.001), 0.0, 0.1, 0.0, 0.4, 0.35); }
+        case 8u: { return Optics(vec3(0.5, 0.8, 1.5), 0.0, vec3(0.1, 0.06, 0.01), 0.0, 0.2, 1.0, 0.6, 0.3); }
+        default: { return Optics(vec3(0.05, 0.04, 0.03), 0.0, vec3(0.1, 0.1, 0.1), 0.0, 0.1, 0.0, 0.4, 0.2); }
+    }
 }
 
 fn hash1(x: f32) -> f32 {
@@ -164,7 +162,7 @@ fn texture_lod(side: f32, units: f32, pixel: f32) -> f32 {
 
 fn textured_surface(surface: Surface, kind: f32, colour: vec3<f32>, share: f32) -> Surface {
     let body = optics_of(kind).body;
-    let own = select(colour, mix(colour, OPTICS[BLOOD].body, BLOODY_SHARE), u32(kind + 0.5) == BLOODY_PUKE);
+    let own = select(colour, mix(colour, BLOOD_BODY, BLOODY_SHARE), u32(kind + 0.5) == BLOODY_PUKE);
     let tint = own / max(body, vec3(1e-4));
     return Surface(mix(surface.tint, tint, saturate(share)), surface.wet, surface.lump);
 }
@@ -192,6 +190,7 @@ fn ggx(n_dot_h: f32, a2: f32) -> f32 {
 }
 
 fn air_shade(world: vec3<f32>, n: vec3<f32>, thickness: f32, look: vec4<f32>, emitter: vec3<f32>, frag_coord: vec4<f32>, cover: f32, burning: f32, surface: Surface) -> vec4<f32> {
+    let fade = scene_fade(frag_coord);
     let optics = optics_of(look.y);
     let turbid = select(0.0, 1.0, u32(look.y + 0.5) == BLOOD);
     let falling = select(0.0, 1.0, abs(look.z - SHAPE_FALL) < 0.5);
@@ -236,6 +235,5 @@ fn air_shade(world: vec3<f32>, n: vec3<f32>, thickness: f32, look: vec4<f32>, em
 
     let flicker = 0.75 + 0.25 * sin(globals.time * 23.0 + world.x * 0.3 + world.z * 0.2);
     let burn = BURN * (max(burning, optics.burns) * flicker * clamp(depth * 0.5, 0.2, 1.0));
-    let fade = scene_fade(frag_coord);
     return vec4(((body + back + burn) * alpha + specular * cover) * fade, alpha * fade);
 }

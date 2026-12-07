@@ -101,8 +101,7 @@ fn depth_at(uv: vec2<f32>, viewport: vec4<f32>, size: vec2<f32>) -> f32 {
     return textureLoad(depth, texel, 0);
 }
 
-fn surface_z(uv: vec2<f32>, viewport: vec4<f32>, size: vec2<f32>) -> f32 {
-    let z = depth_at(uv, viewport, size);
+fn surface_z(uv: vec2<f32>, z: f32) -> f32 {
     if z <= 0.0 {
         return -1e9;
     }
@@ -120,23 +119,29 @@ fn march(origin: vec3<f32>, way: vec3<f32>, viewport: vec4<f32>, size: vec2<f32>
     }
     var last = 0.0;
     var t = stride * (0.5 + gradient_noise(pixel));
+    var at = origin + way * t;
+    var uv = uv_of(at);
+    var z = depth_at(uv, viewport, size);
     for (var i = 0; i < steps; i++) {
         if t > reach {
             break;
         }
-        let at = origin + way * t;
-        let uv = uv_of(at);
         if any(uv < vec2(0.0)) || any(uv > vec2(1.0)) {
             break;
         }
-        let behind = surface_z(uv, viewport, size) - at.z;
+        let next_t = t + stride;
+        let next_at = origin + way * next_t;
+        let next_uv = uv_of(next_at);
+        let next_z = depth_at(next_uv, viewport, size);
+        let behind = surface_z(uv, z) - at.z;
         if behind > 0.0 && behind < stride * THICKNESS {
             var near = last;
             var far = t;
             for (var j = 0; j < REFINE_STEPS; j++) {
                 let mid = 0.5 * (near + far);
                 let m = origin + way * mid;
-                if surface_z(uv_of(m), viewport, size) > m.z {
+                let m_uv = uv_of(m);
+                if surface_z(m_uv, depth_at(m_uv, viewport, size)) > m.z {
                     far = mid;
                 } else {
                     near = mid;
@@ -147,7 +152,10 @@ fn march(origin: vec3<f32>, way: vec3<f32>, viewport: vec4<f32>, size: vec2<f32>
             return vec3(found, smoothstep(0.0, EDGE_FADE, edge) * (1.0 - f32(i) / f32(steps)));
         }
         last = t;
-        t += stride;
+        t = next_t;
+        at = next_at;
+        uv = next_uv;
+        z = next_z;
     }
     return vec3(0.0);
 }
@@ -187,10 +195,11 @@ fn represented(at: vec2<i32>, viewport: vec4<f32>) -> vec2<i32> {
 
 fn spot_at(texel: vec2<i32>, viewport: vec4<f32>) -> Spot {
     let here = textureLoad(scene, texel, 0);
+    let z = textureLoad(depth, texel, 0);
+    let packed = textureLoad(normals, texel, 0);
     if here.a < 0.0 {
         return unmarked_spot(here, vec4(here.rgb, 1.0));
     }
-    let z = textureLoad(depth, texel, 0);
     if z <= 0.0 {
         return unmarked_spot(here, here);
     }
@@ -198,7 +207,6 @@ fn spot_at(texel: vec2<i32>, viewport: vec4<f32>) -> Spot {
     if here.a < 1.0 - LEAST_RECORD {
         return unmarked_spot(here, shown);
     }
-    let packed = textureLoad(normals, texel, 0);
     var surface = surface_of_code(u32(round(packed.a * 3.0)));
     let record = here.a - 1.0;
     let blood = record > BLOOD_RECORD - 0.5;
@@ -258,10 +266,11 @@ fn upsampled(texel: vec2<i32>, spot: Spot, viewport: vec4<f32>) -> vec4<f32> {
                 continue;
             }
             let t = textureLoad(traced, at, 0);
+            let z = textureLoad(depth, source, 0);
             if t.a < 0.0 {
                 continue;
             }
-            let p = view_at(reflections.view_from_clip, viewport_uv(vec2<f32>(source) + 0.5, viewport), textureLoad(depth, source, 0));
+            let p = view_at(reflections.view_from_clip, viewport_uv(vec2<f32>(source) + 0.5, viewport), z);
             let gap = abs(dot(p - spot.origin, spot.normal));
             let w = spatial * max(1.0 - gap / tolerance, 0.0);
             sum += t * w;

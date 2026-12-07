@@ -78,12 +78,13 @@ fn seen_in_zone(zone: u32, center: vec3<f32>, half_size: vec3<f32>) -> bool {
     return true;
 }
 
-fn zone_seen(chunk: Chunk) -> bool {
-    let half_size = chunk.half_size + VOLUME_SLACK;
+fn zone_seen(index: u32) -> bool {
+    let chunk = &chunks[index];
+    let half_size = (*chunk).half_size + VOLUME_SLACK;
     for (var word = 0u; word < 8u; word++) {
-        var bits = chunk.zones[word] & view.seen_zones[word >> 2u][word & 3u];
+        var bits = (*chunk).zones[word] & view.seen_zones[word >> 2u][word & 3u];
         while bits != 0u {
-            if view.view_volumes == 0u || seen_in_zone(word * 32u + firstTrailingBit(bits), chunk.center, half_size) {
+            if view.view_volumes == 0u || seen_in_zone(word * 32u + firstTrailingBit(bits), (*chunk).center, half_size) {
                 return true;
             }
             bits &= bits - 1u;
@@ -97,22 +98,22 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= arrayLength(&chunks) {
         return;
     }
-    let chunk = chunks[id.x];
-    if view.casters_only != 0u && (chunk.flags & CASTS) == 0u {
+    let chunk = &chunks[id.x];
+    if view.casters_only != 0u && ((*chunk).flags & CASTS) == 0u {
         return;
     }
-    if view.casters_only == 0u && (chunk.flags & UNDRAWN) != 0u {
+    if view.casters_only == 0u && ((*chunk).flags & UNDRAWN) != 0u {
         return;
     }
     for (var i = 0u; i < 6u; i++) {
         let plane = view.planes[i];
-        if dot(plane.xyz, chunk.center) + dot(abs(plane.xyz), chunk.half_size) + plane.w < 0.0 {
+        if dot(plane.xyz, (*chunk).center) + dot(abs(plane.xyz), (*chunk).half_size) + plane.w < 0.0 {
             return;
         }
     }
-    if (chunk.flags & ZONED) != 0u && !zone_seen(chunk) {
+    if ((*chunk).flags & ZONED) != 0u && !zone_seen(id.x) {
         return;
     }
-    let slot = atomicAdd(&counts[view.first_count + chunk.bucket], 1u);
-    args[view.first_args + bucket_firsts[chunk.bucket] + slot] = DrawArgs(chunk.index_count, 1u, chunk.first_index, chunk.base_vertex, chunk.instance);
+    let slot = atomicAdd(&counts[view.first_count + (*chunk).bucket], 1u);
+    args[view.first_args + bucket_firsts[(*chunk).bucket] + slot] = DrawArgs((*chunk).index_count, 1u, (*chunk).first_index, (*chunk).base_vertex, (*chunk).instance);
 }

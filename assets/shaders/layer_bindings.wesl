@@ -5,18 +5,26 @@ import bevy_pbr::render::{
     pbr_functions::main_pass_post_lighting_processing,
     pbr_types,
 };
-import package::p2_render::modern_base::LUMINANCE;
 import package::p2_render::shader_layers::{detail, glow, specular};
 import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::modern::{is_see_through, mirrors_screen, sky_mask};
 import package::p2_render::sky_view::sky_before_near;
-import package::p2_render::layer_types::{ShaderLayers, StageData};
+import package::p2_render::layer_types::{ActorShading, ShaderLayers, StageData};
 @if(BINDLESS)
 import package::p2_render::layer_types::LayerIndices;
 @if(BINDLESS)
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d, bindless_textures_cube};
 @if(BINDLESS)
 import bevy_pbr::render::{mesh_bindings::mesh, pbr_bindings::material_indices};
+
+@if(ACTOR_SHADING && BINDLESS)
+@group(3) @binding(107) var<storage> shading_array: array<ActorShading>;
+@if(ACTOR_SHADING && !BINDLESS)
+@group(3) @binding(100) var<uniform> shading_data: ActorShading;
+@if(!ACTOR_SHADING && BINDLESS)
+@group(3) @binding(107) var<storage> layers_array: array<ShaderLayers>;
+@if(!ACTOR_SHADING && !BINDLESS)
+@group(3) @binding(100) var<uniform> layers_data: ShaderLayers;
 
 @if(BINDLESS) {
 @group(3) @binding(108) var<storage> layer_indices: array<LayerIndices>;
@@ -81,23 +89,11 @@ fn moved_rows(in: VertexOutput, row: u32, texel: u32, u: vec4<f32>, v: vec4<f32>
     return mat2x4(moving_texel(in, row, texel), moving_texel(in, row, texel + 1u));
 }
 
-const MEAN_LEVEL: f32 = 4.0;
-
-fn base_tone(in: VertexOutput, pbr_input: pbr_types::PbrInput, texel: vec3<f32>) -> f32 {
-    var tone = 1.0;
-@if(VERTEX_UVS_A) {
-    if (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
-        let uv = (pbr_input.material.uv_transform * vec3(in.uv, 1.0)).xy;
-@if(BINDLESS)
-        let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
-@if(BINDLESS)
-        let mean = textureSampleLevel(bindless_textures_2d[material_indices[slot].base_color_texture], bindless_samplers_filtering[material_indices[slot].base_color_sampler], uv, MEAN_LEVEL);
+fn transformed_uv(in: VertexOutput, pbr_input: pbr_types::PbrInput) -> vec2<f32> {
+@if(VERTEX_UVS_A)
+    return (pbr_input.material.uv_transform * vec3(in.uv, 1.0)).xy;
 @else
-        let mean = textureSampleLevel(pbr_bindings::base_color_texture, pbr_bindings::base_color_sampler, uv, MEAN_LEVEL);
-        tone = sqrt(dot(texel, LUMINANCE) / max(dot(mean.rgb, LUMINANCE), 1e-4));
-    }
-}
-    return tone;
+    return vec2(0.0);
 }
 
 fn premultiplied(flags: u32) -> bool {
@@ -105,8 +101,12 @@ fn premultiplied(flags: u32) -> bool {
 }
 
 fn apply_layers(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_input: pbr_types::PbrInput, layers: ShaderLayers) -> vec4<f32> {
-    let emissive = glow(in, pbr_input.material.flags, pbr_input.material.uv_transform);
-    let mode = u32(layers.specular.x + 0.5);
+    return apply_layers_uv(in, color, base_alpha, pbr_input, layers, transformed_uv(in, pbr_input));
+}
+
+fn apply_layers_uv(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_input: pbr_types::PbrInput, layers: ShaderLayers, uv: vec2<f32>) -> vec4<f32> {
+    let emissive = glow(in, pbr_input.material.flags, uv);
+    let mode = u32(late_layers(in).specular.x + 0.5);
     // Bevy defines this only for the premultiplied, add and multiply alpha modes; the others never blend so.
     var multi_pass = false;
 @if(PREMULTIPLY_ALPHA) {
@@ -117,14 +117,15 @@ fn apply_layers(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_input: 
         out += emissive.rgb;
     }
 @if(VERTEX_UVS_A) {
-    if layers.detail.x != 0.0 && layers.detail.w == 0.0 {
-        let uv = (pbr_input.material.uv_transform * vec3(in.uv, 1.0)).xy * layers.detail.x;
+    let detail_at = late_layers(in).detail;
+    if detail_at.x != 0.0 && detail_at.w == 0.0 {
+        let detail_uv = uv * detail_at.x;
 @if(BINDLESS)
         let index = indices(in);
 @if(BINDLESS)
-        let texel = textureSampleBias(bindless_textures_2d[index.detail], bindless_samplers_filtering[index.detail_sampler], uv, layers.detail.y);
+        let texel = textureSampleBias(bindless_textures_2d[index.detail], bindless_samplers_filtering[index.detail_sampler], detail_uv, detail_at.y);
 @else
-        let texel = textureSampleBias(detail_texture, detail_sampler, uv, layers.detail.y);
+        let texel = textureSampleBias(detail_texture, detail_sampler, detail_uv, detail_at.y);
         out = detail(out, texel.rgb);
     }
 }
@@ -136,34 +137,35 @@ fn apply_layers(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_input: 
     }
     // On a pane that mirrors the screen, the real reflection replaces retail's fixed shine.
     if mode != 0u && !mirrors_screen(is_see_through(pbr_input.material.flags), layers.blend.y) {
-        let direction = env_direction(pbr_input, layers.specular.y >= 0.5);
+        let late = late_layers(in);
+        let direction = env_direction(pbr_input, late.specular.y >= 0.5);
         var mask = 1.0;
         switch mode {
             case 2u: { mask = base_alpha; }
-            case 3u: { mask = layers.specular.z; }
+            case 3u: { mask = late.specular.z; }
             case 4u: { mask = emissive.a; }
             default: {}
         }
 @if(BINDLESS)
         let index = indices(in);
         var texel: vec4<f32>;
-        if layers.specular.w < 0.5 {
+        if late.specular.w < 0.5 {
 @if(BINDLESS)
             texel = textureSampleLevel(bindless_textures_cube[index.specular], bindless_samplers_filtering[index.specular_sampler], direction, 0.0);
 @else
             texel = textureSampleLevel(specular_texture, specular_sampler, direction, 0.0);
         } else {
-            var uv = direction.xy;
+            var flat_uv = direction.xy;
 @if(VERTEX_UVS_A)
-            if layers.specular.w > 1.5 {
-                uv = (pbr_input.material.uv_transform * vec3(in.uv, 1.0)).xy;
+            if late.specular.w > 1.5 {
+                flat_uv = uv;
             }
-            let rows = moved_rows(in, layers.moving_row, MOVING_SPECULAR, layers.specular_u, layers.specular_v);
-            uv = vec2(dot(rows[0].xyz, vec3(uv, 1.0)), dot(rows[1].xyz, vec3(uv, 1.0)));
+            let rows = moved_rows(in, late.moving_row, MOVING_SPECULAR, late.specular_u, late.specular_v);
+            flat_uv = vec2(dot(rows[0].xyz, vec3(flat_uv, 1.0)), dot(rows[1].xyz, vec3(flat_uv, 1.0)));
 @if(BINDLESS)
-            texel = textureSampleBias(bindless_textures_2d[index.flat_specular], bindless_samplers_filtering[index.flat_specular_sampler], uv, view.mip_bias);
+            texel = textureSampleBias(bindless_textures_2d[index.flat_specular], bindless_samplers_filtering[index.flat_specular_sampler], flat_uv, view.mip_bias);
 @else
-            texel = textureSampleBias(flat_specular_texture, flat_specular_sampler, uv, view.mip_bias);
+            texel = textureSampleBias(flat_specular_texture, flat_specular_sampler, flat_uv, view.mip_bias);
         }
         if mode == 5u {
             out *= texel.rgb;
@@ -293,6 +295,38 @@ fn stage_op(op: u32, a: vec4<f32>, b: vec4<f32>, current: vec4<f32>, texel: vec4
     return clamp(out, vec4(0.0), vec4(1.0));
 }
 
+// Read through the binding: a stage taken from a by-value copy keeps all eight stages live for every pixel.
+fn stage_at(in: VertexOutput, i: u32) -> StageData {
+@if(ACTOR_SHADING && BINDLESS)
+    return shading_array[indices(in).data].layers.stages[i];
+@if(ACTOR_SHADING && !BINDLESS)
+    return shading_data.layers.stages[i];
+@if(!ACTOR_SHADING && BINDLESS)
+    return layers_array[indices(in).data].stages[i];
+@if(!ACTOR_SHADING && !BINDLESS)
+    return layers_data.stages[i];
+}
+
+struct LateLayers {
+    detail: vec4<f32>,
+    specular: vec4<f32>,
+    specular_u: vec4<f32>,
+    specular_v: vec4<f32>,
+    moving_row: u32,
+}
+
+fn late_layers(in: VertexOutput) -> LateLayers {
+@if(ACTOR_SHADING && BINDLESS)
+    let layers = &shading_array[indices(in).data].layers;
+@if(ACTOR_SHADING && !BINDLESS)
+    let layers = &shading_data.layers;
+@if(!ACTOR_SHADING && BINDLESS)
+    let layers = &layers_array[indices(in).data];
+@if(!ACTOR_SHADING && !BINDLESS)
+    let layers = &layers_data;
+    return LateLayers((*layers).detail, (*layers).specular, (*layers).specular_u, (*layers).specular_v, (*layers).moving_row);
+}
+
 // The vertex diffuse is white with the mesh's own alpha, as our vertex colour carries the light.
 fn combined_base(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: ShaderLayers) -> vec4<f32> {
     let count = min(layers.stage_count, 8u);
@@ -306,7 +340,7 @@ fn combined_base(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: Shade
     let world = env_direction(pbr_input, true);
     var current = diffuse;
     for (var i = 0u; i < count; i++) {
-        var stage = layers.stages[i];
+        var stage = stage_at(in, i);
         let rows = moved_rows(in, layers.moving_row, MOVING_STAGES + 2u * i, stage.u, stage.v);
         stage.u = rows[0];
         stage.v = rows[1];

@@ -100,8 +100,9 @@ fn bin(@builtin(workgroup_id) tile: vec3<u32>, @builtin(local_invocation_id) lan
     workgroupBarrier();
     if near_bits != 0u {
         for (var decal = index; decal < bins.grid.w; decal += 256u) {
+            let tag = decals[decal].tag;
             if meets(decal) {
-                if (decals[decal].tag & (PROJECTOR | 0x7u)) == (PROJECTOR | FB_LIQUID) {
+                if (tag & (PROJECTOR | 0x7u)) == (PROJECTOR | FB_LIQUID) {
                     atomicOr(&liquid_mask[decal / 32u], 1u << (decal % 32u));
                 } else {
                     atomicOr(&mask[decal / 32u], 1u << (decal % 32u));
@@ -113,8 +114,9 @@ fn bin(@builtin(workgroup_id) tile: vec3<u32>, @builtin(local_invocation_id) lan
     if index == 0u {
         var count = 0u;
         var liquids = 0u;
+        let words = min((bins.grid.w + 31u) / 32u, MASK_WORDS);
         for (var family = 0u; family < 2u; family++) {
-            for (var word = 0u; word < MASK_WORDS; word++) {
+            for (var word = 0u; word < words; word++) {
                 var bits = select(atomicLoad(&mask[word]), atomicLoad(&liquid_mask[word]), family == 0u);
                 while bits != 0u {
                     let bit = firstTrailingBit(bits);

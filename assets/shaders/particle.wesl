@@ -252,12 +252,11 @@ fn lying_light(position: vec3<f32>, frag_coord: vec4<f32>, emitter: vec3<f32>, l
     return to_display(white);
 }
 
-fn soft_fade(frag_coord: vec4<f32>) -> f32 {
+fn soft_fade(frag_coord: vec4<f32>, scene: f32) -> f32 {
 @if(DEPTH_PREPASS) {
     if params.soft <= 0.0 {
         return 1.0;
     }
-    let scene = textureLoad(depth_prepass_texture, vec2<i32>(frag_coord.xy), 0);
     if scene <= 0.0 || frag_coord.z <= 0.0 {
         return 1.0;
     }
@@ -297,6 +296,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             discard;
         }
     }
+    var scene = 0.0;
+    @if(DEPTH_PREPASS) {
+        if params.soft > 0.0 {
+            scene = textureLoad(depth_prepass_texture, vec2<i32>(in.position.xy), 0);
+        }
+    }
     let style = params.style;
     var uv = in.uv;
     var uv_b = in.uv_b;
@@ -317,13 +322,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         color = mix(in.color.rgb, texel.rgb, in.color.a);
         alpha = mix(in.color.a, texel.a, in.color.a);
     }
-    color = projected(color, in.projectors, in.world_position.xyz);
     if params.alpha_test != 0u && alpha <= params.alpha_ref {
         discard;
     }
-    if params.lit == LIT_LYING {
+    color = projected(color, in.projectors, in.world_position.xyz);
+    let fade = soft_fade(in.position, scene) * puddle_edge(in.puddle);
+    // The light only scales the colour: a faded-out texel, a black one or a clear alpha blend shows the same without it.
+    let shown = fade > 0.0 && any(color != vec3(0.0)) && (style != 1u || alpha > 0.0);
+    if shown && params.lit == LIT_LYING {
         color *= lying_light(in.world_position.xyz, in.position, in.light, in.lamps, in.normal);
-    } else if params.lit != 0u {
+    } else if shown && params.lit != 0u {
         color *= particle_light(in.world_position.xyz, in.position, in.light);
     }
     // Retail D3D fog colour per style: the scene's for regular and alpha blend, grey 127 for modulated, black for the rest.
@@ -334,7 +342,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         fog_color = vec3(127.0 / 255.0);
     }
     color = mix(color, fog_color, fog_amount(in.world_position.xyz));
-    let fade = soft_fade(in.position) * puddle_edge(in.puddle);
     if fade < 1.0 {
         if style == 2u {
             color = mix(vec3(127.0 / 255.0), color, fade);

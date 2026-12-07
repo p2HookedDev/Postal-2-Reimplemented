@@ -4,8 +4,13 @@ use rapier3d::prelude::*;
 
 pub(crate) const ONE_SIDED: u128 = 1;
 const SAME_FACE: Real = 0.99;
-/// Karma lets a level contact rest this deep before it pushes back.
 const KARMA_SLOP: Real = 0.75;
+/// Ours applies Karma's push depth limit to capsules (ragdoll limbs) only; boxes and hulls keep the whole depth.
+const KARMA_PUSH_DEPTH: Real = 5.0;
+const KARMA_ROW_COMPLIANCE: Real = 0.001 + 0.005 / crate::STEP;
+const SOFT_STOP: Real = 1.0 / (2.0 * crate::KARMA_CONTACT.damping_ratio * std::f32::consts::TAU * crate::KARMA_CONTACT.natural_frequency);
+/// Slower impacts are settling corpses, which a rigid stop between soft pushes would set trembling.
+const IMPACT_SPEED: Real = 150.0;
 
 fn axis(collider: &Collider) -> ([Vector; 2], Option<f32>) {
     let pose = collider.position();
@@ -112,10 +117,20 @@ pub(crate) fn push_to_front(context: &mut ContactModificationContext) {
             *contacts.normal = pushed;
         }
     }
-    let Some(props) = body.and_then(|handle| context.bodies.get(handle)).filter(|body| body.is_dynamic()).map(RigidBody::mass_properties) else { return };
+    let Some(body) = body.and_then(|handle| context.bodies.get(handle)).filter(|body| body.is_dynamic()) else { return };
+    let deepest = if part.shape().as_capsule().is_some() { body.linvel().length() * crate::STEP + KARMA_PUSH_DEPTH } else { Real::MAX };
     let normal = *contacts.normal;
-    for contact in contacts.solver_contacts.iter_mut().filter(|contact| contact.dist < -KARMA_SLOP) {
-        contact.dist = (contact.dist + KARMA_SLOP) * inverse_effective_mass(props, (contact.anchor1 + contact.anchor2) * 0.5, normal) - KARMA_SLOP;
+    for contact in contacts.solver_contacts.iter_mut() {
+        let point = (contact.anchor1 + contact.anchor2) * 0.5;
+        let inverse_mass = inverse_effective_mass(body.mass_properties(), point, normal);
+        if contact.dist < -KARMA_SLOP {
+            contact.dist = -(-contact.dist - KARMA_SLOP).min(deepest) * inverse_mass - KARMA_SLOP;
+        }
+        let approach = -body.velocity_at_point(point).dot(normal * outward);
+        let travel = approach * crate::STEP * KARMA_ROW_COMPLIANCE / inverse_mass;
+        if approach > IMPACT_SPEED && travel < approach * SOFT_STOP && contact.dist < travel {
+            contact.dist = travel;
+        }
     }
 }
 

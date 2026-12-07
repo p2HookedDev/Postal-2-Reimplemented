@@ -257,9 +257,18 @@ fn cascade_shadow(atlas: LevelAtlas, shade: ShadowSource, position: vec3<f32>, n
     let turn = disk_turn(pixel);
     let spin = mat2x2<f32>(cos(turn), sin(turn), -sin(turn), cos(turn));
     var lit = 0.0;
-    for (var tap = 0; tap < SOFT_EDGE_TAPS; tap++) {
-        lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[tap] * radius, local.z, slope);
-    }
+    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[0] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[1] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[2] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[3] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[4] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[5] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[6] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[7] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[8] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[9] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[10] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[11] * radius, local.z, slope);
     return lit / f32(SOFT_EDGE_TAPS);
 }
 
@@ -302,15 +311,18 @@ fn static_sun_map(source: LevelSource, sun: u32, position: vec4<f32>, normal: ve
         return 1.0;
     }
     let best_record = level_record(atlas, best);
+    var fade = 0.0;
     if next == count {
         let half_width = 0.5 * best_record.texel_size * best_record.size;
-        let fade = smoothstep(LAST_LEVEL_FADE_FROM, LAST_LEVEL_FADE_TO, distance(view.world_position.xyz, position.xyz) / half_width);
+        fade = smoothstep(LAST_LEVEL_FADE_FROM, LAST_LEVEL_FADE_TO, distance(view.world_position.xyz, position.xyz) / half_width);
         if fade >= 1.0 {
             return 1.0;
         }
-        return mix(cascade_shadow(atlas, level_source(best_record), position.xyz, normal, sharp_filter(), lookup), 1.0, fade);
     }
     let shadow = cascade_shadow(atlas, level_source(best_record), position.xyz, normal, sharp_filter(), lookup);
+    if next == count {
+        return mix(shadow, 1.0, fade);
+    }
     if best_edge <= LEVEL_FADE_FROM {
         return shadow;
     }
@@ -318,15 +330,20 @@ fn static_sun_map(source: LevelSource, sun: u32, position: vec4<f32>, normal: ve
     return mix(shadow, cascade_shadow(atlas, level_source(next_record), position.xyz, normal, sharp_filter(), lookup), (best_edge - LEVEL_FADE_FROM) / (LEVEL_USABLE - LEVEL_FADE_FROM));
 }
 
-fn sun_map(source: LevelSource, sun: u32, position: vec4<f32>, normal: vec3<f32>, lookup: ShadowLookup) -> f32 {
+struct SunMap {
+    shadow: f32,
+    movers_read: bool,
+}
+
+fn sun_map(source: LevelSource, sun: u32, position: vec4<f32>, normal: vec3<f32>, lookup: ShadowLookup) -> SunMap {
     if !casts_shadow(sun) {
-        return 1.0;
+        return SunMap(1.0, false);
     }
     let world = static_sun_map(source, sun, position, normal, lookup);
     if world <= 0.0 {
-        return 0.0;
+        return SunMap(0.0, false);
     }
-    return min(world, mover_sun_map(sun, position, normal, lookup));
+    return SunMap(min(world, mover_sun_map(sun, position, normal, lookup)), true);
 }
 
 fn mover_sun_map(sun: u32, position: vec4<f32>, normal: vec3<f32>, lookup: ShadowLookup) -> f32 {
@@ -417,27 +434,36 @@ fn sun_seen_from(source: LevelSource, sun: u32, position: vec4<f32>, normal: vec
     return sun_faced(sun, normal, sun_held(source, sun, position, normal, frag_coord, lookup));
 }
 
+struct SunHold {
+    held: vec3<f32>,
+    movers_read: bool,
+}
+
 fn sun_held(source: LevelSource, sun: u32, position: vec4<f32>, normal: vec3<f32>, frag_coord: vec2<f32>, lookup: ShadowLookup) -> vec3<f32> {
+    return sun_hold(source, sun, position, normal, frag_coord, lookup).held;
+}
+
+fn sun_hold(source: LevelSource, sun: u32, position: vec4<f32>, normal: vec3<f32>, frag_coord: vec2<f32>, lookup: ShadowLookup) -> SunHold {
     var sky = lookup.sky;
     if !held_lookup(lookup) {
         sky = sky_open(source, sun, position.xyz, normal);
     }
     let open = mix(ROOFED_SKY, 1.0, sky);
     if sun >= lights.n_directional_lights {
-        return vec3(0.0, 1.0, open);
+        return SunHold(vec3(0.0, 1.0, open), false);
     }
     let to_sun = lights.directional_lights[sun].direction_to_light;
     if dot(normal, to_sun) <= 0.0 {
-        return vec3(0.0, 1.0, open);
+        return SunHold(vec3(0.0, 1.0, open), false);
     }
     let map = sun_map(source, sun, position, normal, lookup);
-    var direct = map;
+    var direct = map.shadow;
     let contact = 1.0 - smoothstep(CONTACT_NEAR, CONTACT_FAR, distance(view.world_position.xyz, position.xyz));
     // The march and the map see the same casters: the darker of the two, never both, or a person's shadow doubles.
     if direct > 0.0 && contact > 0.0 {
         direct = min(direct, mix(1.0, contact_clear(position.xyz, frag_coord, to_sun), contact));
     }
-    return vec3(direct, map, open);
+    return SunHold(vec3(direct, map.shadow, open), map.movers_read);
 }
 
 fn sun_faced(sun: u32, normal: vec3<f32>, held: vec3<f32>) -> vec3<f32> {
@@ -455,8 +481,12 @@ fn sun_map_visibility(source: LevelSource, sun: u32, world_position: vec4<f32>, 
     if sun >= lights.n_directional_lights || !casts_shadow(sun) {
         return 1.0;
     }
+    let level = static_sun_map(source, sun, world_position, normal, world_lookup());
+    if level <= 0.0 {
+        return level;
+    }
     let view_z = view_z_of(world_position);
-    return min(static_sun_map(source, sun, world_position, normal, world_lookup()), shadows::fetch_directional_shadow(sun, world_position, normal, view_z, frag_coord));
+    return min(level, shadows::fetch_directional_shadow(sun, world_position, normal, view_z, frag_coord));
 }
 
 fn contact_sun_index() -> u32 {

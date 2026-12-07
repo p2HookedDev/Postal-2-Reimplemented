@@ -9,7 +9,10 @@ use bevy::light::{DirectionalLight, NotShadowCaster, SpotLight};
 use bevy::mesh::Mesh3d;
 use bevy::transform::components::GlobalTransform;
 
+use super::sun_gate::MainSunCasters;
 use crate::world::components::{FollowActor, FollowBone, MOVER_LAYER, SUN_VIEW_LAYER, SunShadow};
+use crate::world::view::ChildCamera;
+use crate::world::world_pass::WorldCamera;
 
 type Caster = (
     Entity,
@@ -31,8 +34,11 @@ pub(super) fn see_sun_casters(
     >,
     mut casters: ParamSet<(Query<Caster, AnyCaster>, Query<Caster, MoverCaster>)>,
     ranges: Option<Res<VisibleEntityRanges>>,
+    main_casters: Option<Res<MainSunCasters>>,
+    main_views: Query<(), (With<WorldCamera>, Without<ChildCamera>)>,
 ) {
     let ranges = ranges.as_deref();
+    let main_skipped = main_casters.is_some_and(|casters| *casters == MainSunCasters::Skipped);
     for (sun, frusta, mut found, layers, sun_visibility, ours) in &mut suns {
         found.entities.retain(|view, _| frusta.frusta.contains_key(view));
         for (view, view_frusta) in &frusta.frusta {
@@ -48,10 +54,12 @@ pub(super) fn see_sun_casters(
             for cascade in cascades.iter_mut() {
                 cascade.entities.clear();
             }
-            if ours && *layers == RenderLayers::from_layers(&[SUN_VIEW_LAYER, MOVER_LAYER]) {
-                cast_into(&mut casters.p1(), *view, view_frusta, layers, ranges, cascades);
-            } else {
-                cast_into(&mut casters.p0(), *view, view_frusta, layers, ranges, cascades);
+            if !(ours && main_skipped && main_views.contains(*view)) {
+                if ours && *layers == RenderLayers::from_layers(&[SUN_VIEW_LAYER, MOVER_LAYER]) {
+                    cast_into(&mut casters.p1(), *view, view_frusta, layers, ranges, cascades);
+                } else {
+                    cast_into(&mut casters.p0(), *view, view_frusta, layers, ranges, cascades);
+                }
             }
             for cascade in cascades.iter_mut() {
                 cascade.shrink();
@@ -95,7 +103,9 @@ fn cast_into<F: QueryFilter>(
 mod tests {
     use super::*;
     use crate::world::components::{CASTER_LAYER, STATIC_CASTER_LAYER};
+    use bevy::asset::Handle;
     use bevy::camera::{PerspectiveProjection, Projection};
+    use bevy::ecs::bundle::Bundle;
     use bevy::ecs::system::RunSystemOnce;
     use bevy::ecs::world::World;
     use bevy::light::check_dir_light_mesh_visibility;
@@ -167,5 +177,27 @@ mod tests {
         let both = { let mut both = vec![meshes[0], meshes[1]]; both.sort_unstable(); both };
         assert_eq!(suns.last(), Some(&(true, vec![vec![meshes[0]], both])));
         assert_eq!(seen, vec![true, true, false, true, true]);
+    }
+
+    fn skipped_main(view_parts: impl Bundle) -> Vec<(bool, Vec<Vec<Entity>>)> {
+        ComputeTaskPool::get_or_init(TaskPool::default);
+        let (mut world, meshes) = level();
+        let view = world.query_filtered::<&CascadesFrusta, With<SunShadow>>().iter(&world).flat_map(|frusta| frusta.frusta.keys().copied()).next().expect("a view");
+        world.entity_mut(view).insert(view_parts);
+        world.insert_resource(MainSunCasters::Skipped);
+        world.run_system_once(see_sun_casters).expect("runs");
+        outcome(&mut world, &meshes).0
+    }
+
+    #[test]
+    fn a_skipped_main_view_empties_only_our_suns_cascades_for_it() {
+        ComputeTaskPool::get_or_init(TaskPool::default);
+        let (mut world, meshes) = level();
+        world.run_system_once(see_sun_casters).expect("runs");
+        let (drawn, _) = outcome(&mut world, &meshes);
+        let main = skipped_main(WorldCamera);
+        assert_eq!(main.last(), Some(&(true, vec![Vec::new(), Vec::new()])));
+        assert_eq!(main.first(), drawn.first());
+        assert_eq!(skipped_main((WorldCamera, ChildCamera(Handle::default()))), drawn);
     }
 }

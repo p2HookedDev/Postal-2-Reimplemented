@@ -16,7 +16,7 @@ fn specular(lit: vec3<f32>, texel: vec3<f32>, mask: f32) -> vec3<f32> {
     return to_linear(min(display, vec3(1.0)));
 }
 
-fn glow(in: VertexOutput, flags: u32, uv_transform: mat3x3<f32>) -> vec4<f32> {
+fn glow(in: VertexOutput, flags: u32, uv: vec2<f32>) -> vec4<f32> {
 @if(VERTEX_UVS_A) {
     if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_EMISSIVE_TEXTURE_BIT) == 0u {
         return vec4(0.0);
@@ -35,7 +35,7 @@ fn glow(in: VertexOutput, flags: u32, uv_transform: mat3x3<f32>) -> vec4<f32> {
     let sampler_ = bindless_samplers_filtering[material_indices[slot].emissive_sampler];
 @else
     let sampler_ = pbr_bindings::emissive_sampler;
-    let texel = textureSampleBias(texture, sampler_, (uv_transform * vec3(in.uv, 1.0)).xy, view.mip_bias);
+    let texel = textureSampleBias(texture, sampler_, uv, view.mip_bias);
     return vec4(emissive * texel.rgb, texel.a);
 }
 @else {

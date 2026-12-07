@@ -45,11 +45,11 @@ fn lamp_visibility(book: Book, slot: f32, job: PatchJob, texel: vec2<f32>, unit:
         return 1.0;
     }
     let record = BOOK_HEADER + u32(slot) * BOOK_RECORD;
+    let place = book_texel(book, record);
     let tile = plain_tile(u32(book_texel(book, record + 1u).w), unit);
     if tile.z <= 0.0 {
         return 1.0;
     }
-    let place = book_texel(book, record);
     let radius = abs(place.w);
     var seen = 0.0;
     for (var quarter = 0u; quarter < 4u; quarter++) {

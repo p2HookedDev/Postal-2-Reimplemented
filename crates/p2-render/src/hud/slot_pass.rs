@@ -5,7 +5,7 @@ use bevy::camera::{Camera, CameraProjection, Hdr, PerspectiveProjection};
 use bevy::core_pipeline::core_3d::{AlphaMask3d, Opaque3d, Transparent3d};
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::ecs::entity::EntityHash;
-use bevy::ecs::prelude::{Commands, Component, Entity, Has, Query, Res, ResMut, With, World};
+use bevy::ecs::prelude::{Commands, Component, Entity, Has, Query, Res, ResMut, Resource, With, World};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::system::SystemParamItem;
 use bevy::ecs::system::lifetimeless::{Read, SQuery};
@@ -27,7 +27,7 @@ use bevy::render::render_phase::{
     AddRenderCommand, CachedRenderPipelinePhaseItem, DrawFunctionId, DrawFunctions, PhaseItem, PhaseItemExtraIndex, RenderCommand, RenderCommandResult, SetItemPipeline,
     SortedPhaseItem, SortedRenderPhasePlugin, TrackedRenderPass, ViewBinnedRenderPhases, ViewSortedRenderPhases, sort_phase_system,
 };
-use bevy::render::render_resource::{CachedRenderPipelineId, LoadOp, RenderPassDescriptor, StoreOp, TextureFormat};
+use bevy::render::render_resource::{CachedRenderPipelineId, LoadOp, PipelineCache, RenderPassDescriptor, RenderPipelineDescriptor, StoreOp, TextureFormat};
 use bevy::render::renderer::{RenderContext, ViewQuery};
 use bevy::render::sync_world::{MainEntity, RenderEntity, TemporaryRenderEntity};
 use bevy::render::view::{ColorGrading, ExtractedView, RenderVisibleEntities, RetainedViewEntity, ViewDepthStencilTexture, ViewTarget, ViewUniformOffset};
@@ -36,12 +36,18 @@ use bevy::transform::components::GlobalTransform;
 use bevy_egui::render::egui_pass;
 use indexmap::IndexMap;
 use p2_vm::NEAR_CLIPPING_PLANE;
+use rustc_hash::FxHashMap;
 
 use crate::hud::overlay_route::{HudSlotPlan, slot_of_layers};
 use crate::world::view::HudCamera;
 
 const SLOT_SUBVIEWS: u32 = 64;
 const LABEL: &str = "hud_slot_pass";
+const DEPTH_LABEL: &str = "hud_slot_depth";
+const OPAQUE_PASS: u8 = 0;
+
+#[derive(Resource, Default)]
+struct DepthOnlyPipelines(FxHashMap<CachedRenderPipelineId, CachedRenderPipelineId>);
 
 pub(crate) struct SlotPassPlugin;
 
@@ -54,6 +60,7 @@ impl Plugin for SlotPassPlugin {
         let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
         render
             .init_resource::<DrawFunctions<OverlayItem>>()
+            .init_resource::<DepthOnlyPipelines>()
             .add_render_command::<OverlayItem, DrawOverlay>()
             .add_systems(ExtractSchedule, extract_carried_views)
             .add_systems(
@@ -117,6 +124,20 @@ impl PhaseItem for OverlayItem {
 
     fn batch_range_and_extra_index_mut(&mut self) -> (&mut Range<u32>, &mut PhaseItemExtraIndex) {
         (&mut self.batch_range, &mut self.extra_index)
+    }
+}
+
+impl OverlayItem {
+    fn with_pipeline(&self, pipeline: CachedRenderPipelineId) -> Self {
+        Self {
+            order: self.order,
+            entity: self.entity,
+            pipeline,
+            draw_function: self.draw_function,
+            batch_range: self.batch_range.clone(),
+            extra_index: self.extra_index.clone(),
+            indexed: self.indexed,
+        }
     }
 }
 
@@ -219,6 +240,8 @@ fn queue_overlay(
     allocator: Res<MeshAllocator>,
     instance_buffers: Option<Res<BatchedInstanceBuffers<MeshUniform, MeshInputUniform>>>,
     pipelines: Res<SpecializedMaterialPipelineCache>,
+    pipeline_cache: Res<PipelineCache>,
+    mut depth_only: ResMut<DepthOnlyPipelines>,
     mut phases: ResMut<ViewSortedRenderPhases<OverlayItem>>,
     views: Query<(&ExtractedView, &RenderVisibleEntities, &CarriedViews)>,
 ) {
@@ -242,13 +265,17 @@ fn queue_overlay(
                 continue;
             };
             let (pass, distance) = match material.properties.alpha_mode {
-                AlphaMode::Opaque | AlphaMode::AlphaToCoverage => (0, 0.0),
+                AlphaMode::Opaque | AlphaMode::AlphaToCoverage => (OPAQUE_PASS, 0.0),
                 AlphaMode::Mask(_) => (1, 0.0),
                 AlphaMode::Blend | AlphaMode::Premultiplied | AlphaMode::Add | AlphaMode::Multiply => {
                     let world_from_local = get_mesh_instance_world_from_local(main_entity, mesh_instance.current_uniform_index, &mesh_instances, instance_buffers.as_deref());
                     (2, rangefinder.distance(&world_from_local.transform_point3(mesh.aabb_center)) + material.properties.depth_bias)
                 }
             };
+            // The descriptor is readable only once the pipeline cache has processed it.
+            if pass == OPAQUE_PASS && pipeline_cache.get_render_pipeline(pipeline).is_some() {
+                depth_only.0.entry(pipeline).or_insert_with(|| pipeline_cache.queue_render_pipeline(depth_only_copy(pipeline_cache.get_render_pipeline_descriptor(pipeline))));
+            }
             phase.add_transient(OverlayItem {
                 order: (call, pass, FloatOrd(distance)),
                 entity: (Entity::PLACEHOLDER, main_entity),
@@ -260,6 +287,10 @@ fn queue_overlay(
             });
         }
     }
+}
+
+fn depth_only_copy(color: &RenderPipelineDescriptor) -> RenderPipelineDescriptor {
+    RenderPipelineDescriptor { label: Some(DEPTH_LABEL.into()), fragment: None, ..color.clone() }
 }
 
 /// Bevy specializes only views that still have their 3D phases, so the HUD's go after Queue rather than at extract.
@@ -284,6 +315,7 @@ fn draw_carried_slots(
     world: &World,
     view: ViewQuery<(&ExtractedCamera, &ExtractedView, &ViewTarget, &ViewDepthStencilTexture, &CarriedViews)>,
     phases: Res<ViewSortedRenderPhases<OverlayItem>>,
+    depth_only: Res<DepthOnlyPipelines>,
     mut ctx: RenderContext,
 ) {
     let view_entity = view.entity();
@@ -297,9 +329,34 @@ fn draw_carried_slots(
     // Runs once even with no items: the main passes no longer clear the HUD texture.
     loop {
         let end = (start + 1..count).find(|&index| group_of(index) != group_of(start)).unwrap_or(count);
+        let early: Vec<OverlayItem> = (start..end)
+            .map(|index| &phase.items[index])
+            .filter(|item| item.order.1 == OPAQUE_PASS)
+            .filter_map(|item| depth_only.0.get(&item.pipeline).map(|&pipeline| item.with_pipeline(pipeline)))
+            .collect();
+        if !early.is_empty() {
+            let mut depth_attachment = depth.get_attachment(StoreOp::Store);
+            if let Some(ops) = depth_attachment.depth_ops.as_mut() {
+                ops.load = LoadOp::Clear(0.0);
+            }
+            let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+                label: Some(DEPTH_LABEL),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(depth_attachment),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let span = diagnostics.pass_span(&mut pass, DEPTH_LABEL);
+            if let Some(viewport) = &camera.viewport {
+                pass.set_camera_viewport(viewport);
+            }
+            draw_depth_only(world, &mut pass, view_entity, &early);
+            span.end(&mut pass);
+        }
         let mut depth_attachment = depth.get_attachment(StoreOp::Store);
         if let Some(ops) = depth_attachment.depth_ops.as_mut() {
-            ops.load = LoadOp::Clear(0.0);
+            ops.load = if early.is_empty() { LoadOp::Clear(0.0) } else { LoadOp::Load };
         }
         let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
             label: Some(LABEL),
@@ -320,6 +377,18 @@ fn draw_carried_slots(
         start = end;
         if start == count {
             break;
+        }
+    }
+}
+
+fn draw_depth_only<'w>(world: &'w World, pass: &mut TrackedRenderPass<'w>, view: Entity, items: &[OverlayItem]) {
+    let draw_functions = world.resource::<DrawFunctions<OverlayItem>>();
+    let mut draw_functions = draw_functions.write();
+    draw_functions.prepare(world);
+    for item in items {
+        let Some(draw) = draw_functions.get_mut(item.draw_function) else { continue };
+        if let Err(error) = draw.draw(world, pass, view, item) {
+            bevy::log::warn_once!("a carried HUD slot's depth was not drawn: {error}");
         }
     }
 }

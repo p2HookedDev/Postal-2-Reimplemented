@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use bevy::app::{App, PostUpdate};
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::camera::{Camera, CameraUpdateSystems};
@@ -15,11 +18,11 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
-    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, CachedComputePipelineId, ComputePassDescriptor,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor, BufferId, BufferUsages, CachedComputePipelineId, CommandEncoder, ComputePassDescriptor,
     ComputePipeline, ComputePipelineDescriptor, Extent3d, PipelineCache, SamplerBindingType, ShaderStages, StorageTextureAccess, Texture, TextureAspect, TextureDimension,
     TextureFormat, TextureId, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, TextureViewId, binding_types,
 };
-use bevy::render::renderer::{RenderContext, RenderQueue, ViewQuery};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue, ViewQuery};
 use bevy::render::texture::{FallbackImage, GpuImage};
 use bevy::render::view::{Msaa, ViewUniform, ViewUniformOffset, ViewUniforms};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
@@ -31,7 +34,9 @@ use super::{AtlasSizeSystems, MaterialAtlas, MaterialSlot, follow_atlas};
 use crate::gpu::screen_pass::modern_level;
 use crate::gpu::shaders::{add_shaders, shadow_filter_def};
 use crate::gpu::stage_encoder::{BeforeMain, BeforeMainPasses, StageEncoder};
+use crate::modern::sun_gate::SunOnScreen;
 use crate::shadows::sun_levels::SunLevelAtlas;
+use crate::world::view::ChildCamera;
 use crate::world::world_pass::WorldCamera;
 
 const FILE: &str = "lamp_mask.wesl";
@@ -43,6 +48,37 @@ const GROUP_SIDE: u32 = 8;
 const SUN_ROWS_FROM: u32 = 1;
 const SUN_PIXELS: u32 = 4;
 pub(super) const AO_PIXELS: u32 = 4;
+const MOVERS_LABEL: &str = "lamp shadow mask sun movers";
+const MOVERS_BYTES: u64 = 4;
+const READ_SLOTS: usize = 3;
+const FREE: u8 = 0;
+const WAITING: u8 = 1;
+const MAPPED: u8 = 2;
+
+struct ReadSlot {
+    buffer: wgpu::Buffer,
+    state: Arc<AtomicU8>,
+}
+
+#[derive(Resource)]
+pub(super) struct MoversRead {
+    seen: Buffer,
+    slots: [ReadSlot; READ_SLOTS],
+    writing: Option<usize>,
+}
+
+impl MoversRead {
+    fn copy_out(&mut self, encoder: &mut CommandEncoder) {
+        if self.writing.is_some() {
+            return;
+        }
+        let Some(index) = self.slots.iter().position(|slot| slot.state.load(Ordering::Acquire) == FREE) else { return };
+        let slot = &self.slots[index];
+        encoder.copy_buffer_to_buffer(&self.seen, 0, &slot.buffer, 0, MOVERS_BYTES);
+        slot.state.store(WAITING, Ordering::Release);
+        self.writing = Some(index);
+    }
+}
 
 #[derive(Resource, Clone, Default, ExtractResource)]
 #[extract_app(RenderApp)]
@@ -107,10 +143,14 @@ pub(super) fn build(app: &mut App) {
     follow_atlas::<ShadowMask>(app);
     app.add_plugins(ExtractResourcePlugin::<ShadowMask>::default());
     add_shaders(app, [FILE]);
+    let sight = SunOnScreen::default();
+    app.insert_resource(sight.clone());
     let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
     render
-        .add_systems(RenderStartup, init_mask_pipeline)
-        .add_systems(Render, (queue_mask_pipeline, unmark_mask).in_set(RenderSystems::PrepareResources))
+        .insert_resource(sight)
+        .add_systems(RenderStartup, (init_mask_pipeline, init_movers_read))
+        .add_systems(Render, (queue_mask_pipeline, unmark_mask, read_movers).in_set(RenderSystems::PrepareResources))
+        .add_systems(RenderGraph, map_movers.in_set(RenderGraphSystems::Finish))
         .add_systems(Core3d, cast_shadows.in_set(BeforeMainPasses).after(per_view_shadow_pass::<LATE_SHADOW_PASS>));
     crate::gpu::stage_encoder::build(app);
 }
@@ -158,6 +198,7 @@ fn init_mask_pipeline(mut commands: Commands) {
                 (0, binding_types::texture_2d(TextureSampleType::Depth)),
                 (1, binding_types::texture_2d(TextureSampleType::Float { filterable: false })),
                 (6, binding_types::texture_storage_2d(TextureFormat::Rgba32Float, StorageTextureAccess::WriteOnly)),
+                (7, binding_types::storage_buffer_sized(false, None)),
                 (8, binding_types::texture_2d(TextureSampleType::Float { filterable: true })),
                 (9, binding_types::sampler(SamplerBindingType::Filtering)),
             ),
@@ -191,6 +232,44 @@ fn init_mask_pipeline(mut commands: Commands) {
         ),
     );
     commands.insert_resource(MaskPipeline { sun, sun_contact, layout, pipelines: HashMap::default() });
+}
+
+fn init_movers_read(mut commands: Commands, device: Res<RenderDevice>) {
+    let seen = device.create_buffer(&BufferDescriptor {
+        label: Some(MOVERS_LABEL),
+        size: MOVERS_BYTES,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let device = device.wgpu_device();
+    let slot = || ReadSlot {
+        buffer: device.create_buffer(&BufferDescriptor { label: Some(MOVERS_LABEL), size: MOVERS_BYTES, usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ, mapped_at_creation: false }),
+        state: Arc::default(),
+    };
+    commands.insert_resource(MoversRead { seen, slots: std::array::from_fn(|_| slot()), writing: None });
+}
+
+fn read_movers(read: Option<Res<MoversRead>>, sight: Res<SunOnScreen>) {
+    let Some(read) = read else { return };
+    for slot in read.slots.iter().filter(|slot| slot.state.load(Ordering::Acquire) == MAPPED) {
+        let seen = slot.buffer.get_mapped_range(..).ok().and_then(|view| view.as_chunks::<4>().0.first().map(|bytes| u32::from_le_bytes(*bytes)));
+        if let Some(seen) = seen {
+            sight.record(seen);
+        }
+        slot.buffer.unmap();
+        slot.state.store(FREE, Ordering::Release);
+    }
+}
+
+fn map_movers(read: Option<ResMut<MoversRead>>) {
+    let Some(mut read) = read else { return };
+    let Some(index) = read.writing.take() else { return };
+    let slot = &read.slots[index];
+    if slot.state.load(Ordering::Acquire) != WAITING {
+        return;
+    }
+    let state = slot.state.clone();
+    slot.buffer.map_async(wgpu::MapMode::Read, .., move |result| state.store(if result.is_ok() { MAPPED } else { FREE }, Ordering::Release));
 }
 
 fn queue_mask_pipeline(
@@ -236,7 +315,7 @@ fn ready_pipeline<'a>(pipeline: &MaskPipeline, cache: &'a PipelineCache, key: Ma
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 pub(super) fn cast_shadows(
     view: ViewQuery<
-        (&ViewPrepassTextures, &ViewUniformOffset, &ViewLightsUniformOffset, &ViewShadowBindings, Option<&ViewContactShadowsUniformOffset>, Option<&ShadowFilteringMethod>),
+        (&ViewPrepassTextures, &ViewUniformOffset, &ViewLightsUniformOffset, &ViewShadowBindings, Option<&ViewContactShadowsUniformOffset>, Option<&ShadowFilteringMethod>, Has<ChildCamera>),
         With<WorldCamera>,
     >,
     cache: Res<PipelineCache>,
@@ -247,9 +326,10 @@ pub(super) fn cast_shadows(
     images: Res<RenderAssets<GpuImage>>,
     mut groups: Local<MaskGroups>,
     mut stage: ResMut<StageEncoder<BeforeMain>>,
+    mut movers: ResMut<MoversRead>,
     ctx: RenderContext,
 ) {
-    let (prepass, offset, lights_offset, shadow_bindings, contact_offset, filter) = view.into_inner();
+    let (prepass, offset, lights_offset, shadow_bindings, contact_offset, filter, child) = view.into_inner();
     let contact = contact_offset.zip(contact_buffer.0.binding()).zip(contact_buffer.0.buffer());
     let (Some(compute), Some(depth), Some(normals), Some(uniform), Some(uniforms), Some(lights), Some(lights_buffer), Some(target)) = (
         ready_pipeline(&pipeline, &cache, MaskKey::for_view(filter, contact.is_some(), mask.softness)),
@@ -300,6 +380,7 @@ pub(super) fn cast_shadows(
                 (0, &depth_view(depth, TextureViewDimension::D2)),
                 (1, normals),
                 (6, &target.texture_view),
+                (7, movers.seen.as_entire_binding()),
                 (8, &levels.texture_view),
                 (9, &levels.sampler),
             )),
@@ -311,6 +392,7 @@ pub(super) fn cast_shadows(
     let diagnostics = diagnostics.as_deref();
     let encoder = stage.encoder(ctx.render_device());
     let span = diagnostics.time_span(encoder, "lamp_shadow_mask");
+    encoder.clear_buffer(&movers.seen, 0, None);
     {
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some(LABEL), timestamp_writes: None });
         pass.set_pipeline(compute);
@@ -319,6 +401,9 @@ pub(super) fn cast_shadows(
         pass.dispatch_workgroups(size.width.div_ceil(GROUP_SIDE), size.height.div_ceil(GROUP_SIDE), 1);
     }
     span.end(encoder);
+    if !child {
+        movers.copy_out(encoder);
+    }
 }
 
 #[cfg(test)]

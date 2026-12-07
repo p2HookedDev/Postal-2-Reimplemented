@@ -19,15 +19,12 @@ import package::p2_render::lamp_falloff::spot_cone;
 import package::p2_render::lamp_shadow::screen_header;
 import package::p2_render::surface::{add_dynamic, captured_sky, material_screen, material_screen_ao, material_sun_visibility, modern_light, shade_surface};
 import package::p2_render::layer_bindings::{apply_layers, combined_base, fogged_light, light_pass_fog, lit_color, post_lighting, projected_base_uv};
-import package::p2_render::layer_types::{ActorShading, HardwareLight, ShaderLayers};
+import package::p2_render::layer_types::HardwareLight;
 import package::p2_render::tone_curve::pbr_neutral;
 @if(BINDLESS)
-import package::p2_render::layer_bindings::indices;
-
-@if(BINDLESS)
-@group(3) @binding(107) var<storage> shading_array: array<ActorShading>;
+import package::p2_render::layer_bindings::{indices, shading_array};
 @else
-@group(3) @binding(100) var<uniform> shading_data: ActorShading;
+import package::p2_render::layer_bindings::shading_data;
 
 const SPOT_KIND: u32 = 1u;
 const SUN_KIND: u32 = 2u;

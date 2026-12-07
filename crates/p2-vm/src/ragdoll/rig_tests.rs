@@ -76,12 +76,12 @@ fn ground_height(x: f32, y: f32, amplitude: f32) -> f32 {
     }
 }
 
-fn level_grid(height: impl Fn(f32, f32) -> f32) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
+fn level_grid(cell: f32, height: impl Fn(f32, f32) -> f32) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
     let side = CELLS * 2 + 1;
     let mut vertices = Vec::new();
     for j in -CELLS..=CELLS {
         for i in -CELLS..=CELLS {
-            let (x, y) = (i as f32 * CELL, j as f32 * CELL);
+            let (x, y) = (i as f32 * cell, j as f32 * cell);
             vertices.push([x, y, height(x, y)]);
         }
     }
@@ -98,15 +98,15 @@ fn level_grid(height: impl Fn(f32, f32) -> f32) -> (Vec<[f32; 3]>, Vec<[u32; 3]>
 
 fn ground(amplitude: f32) -> World {
     let mut world = World::new(GRAVITY.into());
-    let (vertices, triangles) = level_grid(|x, y| bump(x, y, amplitude));
+    let (vertices, triangles) = level_grid(CELL, |x, y| bump(x, y, amplitude));
     world.add_static_mesh(&vertices, triangles).unwrap();
     world
 }
 
 fn slab(thickness: f32) -> World {
     let mut world = World::new(GRAVITY.into());
-    let (mut vertices, mut triangles) = level_grid(|_, _| 0.0);
-    let (underside, below) = level_grid(|_, _| -thickness);
+    let (mut vertices, mut triangles) = level_grid(CELL, |_, _| 0.0);
+    let (underside, below) = level_grid(CELL, |_, _| -thickness);
     let base = vertices.len() as u32;
     vertices.extend(underside);
     triangles.extend(below.into_iter().map(|[a, b, c]| [base + a, base + c, base + b]));
@@ -114,24 +114,25 @@ fn slab(thickness: f32) -> World {
     world
 }
 
-fn lowest_axis_end(world: &World, bodies: &[BodyId], params: &RagdollParams, amplitude: f32) -> f32 {
-    let mut lowest = f32::MAX;
-    for (&body, part) in bodies.iter().zip(&params.parts) {
+fn axis_ends(world: &World, bodies: &[BodyId], params: &RagdollParams) -> Vec<(usize, [[f32; 3]; 2], f32)> {
+    let mut all = Vec::new();
+    for (index, (&body, part)) in bodies.iter().zip(&params.parts).enumerate() {
         let (location, rotation) = world.pose(body).unwrap();
         let frame = Frame::from_quat(rotation, 1.0, location.into());
         for shape in &part.shapes {
-            let ends = match shape {
-                Shape::Capsule(a, b, _) => [*a, *b],
-                Shape::Sphere(centre, _) => [*centre; 2],
+            let (ends, radius) = match shape {
+                Shape::Capsule(a, b, radius) => ([*a, *b], *radius),
+                Shape::Sphere(centre, radius) => ([*centre; 2], *radius),
                 _ => continue,
             };
-            for end in ends {
-                let p = frame.transform_point(end.into());
-                lowest = lowest.min(p[2] - ground_height(p[0], p[1], amplitude));
-            }
+            all.push((index, ends.map(|end| frame.transform_point(end.into())), radius));
         }
     }
-    lowest
+    all
+}
+
+fn lowest_axis_end(world: &World, bodies: &[BodyId], params: &RagdollParams, height: impl Fn(f32, f32) -> f32) -> f32 {
+    axis_ends(world, bodies, params).into_iter().flat_map(|(_, ends, _)| ends).map(|p| p[2] - height(p[0], p[1])).fold(f32::MAX, f32::min)
 }
 
 fn fling(world: &mut World, bodies: &[BodyId], seed: &mut u32) {
@@ -169,7 +170,7 @@ fn real_skeleton_hit_hard_keeps_its_limbs_above_the_ground() {
                             world.limit_speed(b, MAX_SPEED);
                         }
                     }
-                    let axis = lowest_axis_end(&world, &bodies, &params, amplitude);
+                    let axis = lowest_axis_end(&world, &bodies, &params, |x, y| ground_height(x, y, amplitude));
                     cases += 1;
                     worst = worst.min(axis);
                     limbs_under += usize::from(axis < -1.0);
@@ -220,7 +221,7 @@ fn ground_cases(rig: &Rig) -> (Vec<String>, Vec<String>, f32) {
                         rise = height(&world).iter().zip(&start).map(|(n, s)| n - s).fold(rise, f32::max);
                     }
                     let end = height(&world);
-                    let axis = lowest_axis_end(&world, &bodies, &params, amplitude);
+                    let axis = lowest_axis_end(&world, &bodies, &params, |x, y| ground_height(x, y, amplitude));
                     let under = end.iter().filter(|&&h| h < 0.0).count();
                     let lowest = end.iter().copied().fold(f32::MAX, f32::min);
                     let asleep = bodies.iter().all(|&b| world.is_sleeping(b));
@@ -287,7 +288,7 @@ fn slab_failures(rig: &Rig, landing: Landing) -> Vec<String> {
                         world.limit_speed(b, MAX_SPEED);
                     }
                 }
-                let axis = lowest_axis_end(&world, &bodies, &params, 0.0);
+                let axis = lowest_axis_end(&world, &bodies, &params, |_, _| 0.0);
                 if axis < 0.0 {
                     failures.push(format!("{sequence} {fraction} shot {shot}: axis end {axis:.2}"));
                 }
@@ -307,11 +308,144 @@ fn a_real_ragdoll_dropped_on_a_one_unit_slab_rests_on_top() {
 }
 
 #[test]
-#[ignore = "open: 1 of 60 flung corpses (c_base_beg 0.75) still leaves a limb through a 1-unit slab"]
 fn a_real_ragdoll_flung_onto_a_one_unit_slab_rests_on_top() {
     let Some(rig) = rig() else { return };
     let failures = slab_failures(&rig, Landing::Flung);
     assert!(failures.is_empty(), "{} corpses rest with an axis end under the slab's top face:
 {}", failures.len(), failures.join("
+"));
+}
+
+const LANDING_SPEEDS: [f32; 3] = [300.0, 600.0, 1200.0];
+const SLOPE_DEGREES: f32 = 15.0;
+const BSP_CELL: f32 = 1024.0;
+const RETAIL_REST_DEPTH: f32 = 4.0;
+
+#[derive(Clone, Copy, Debug)]
+enum Floor {
+    Terrain,
+    Slope,
+    Bsp,
+}
+
+impl Floor {
+    fn height(self, x: f32) -> f32 {
+        if let Self::Slope = self { x * SLOPE_DEGREES.to_radians().tan() } else { 0.0 }
+    }
+
+    fn world(self) -> World {
+        let cell = if let Self::Bsp = self { BSP_CELL } else { CELL };
+        let mut world = World::new(crate::physics::DEFAULT_GRAVITY);
+        let (vertices, triangles) = level_grid(cell, |x, _| self.height(x));
+        world.add_static_mesh(&vertices, triangles).unwrap();
+        world
+    }
+
+    fn in_front(self, p: [f32; 3]) -> f32 {
+        let tilt = if let Self::Slope = self { SLOPE_DEGREES.to_radians().cos() } else { 1.0 };
+        (p[2] - self.height(p[0])) * tilt
+    }
+}
+
+fn landing_failures(rig: &Rig) -> Vec<String> {
+    let mut failures = Vec::new();
+    for floor in [Floor::Terrain, Floor::Slope, Floor::Bsp] {
+        for (sequence, crouched) in DEATH_POSES {
+            for fraction in FRACTIONS {
+                for speed in LANDING_SPEEDS {
+                    let params = params(rig, sequence, fraction, crouched).expect("a sequence of this skeleton");
+                    let mut world = floor.world();
+                    let bodies = world.add_ragdoll(&params);
+                    let lowest = |world: &World| axis_ends(world, &bodies, &params).into_iter().flat_map(|(_, ends, _)| ends).map(|p| floor.in_front(p)).fold(f32::MAX, f32::min);
+                    let spawned = lowest(&world);
+                    for &b in &bodies {
+                        world.set_velocity(b, [0.0, 0.0, -speed].into());
+                    }
+                    let (mut lost, mut deepest) = (vec![false; bodies.len()], f32::MAX);
+                    for _ in 0..420 {
+                        world.step(1.0 / 60.0);
+                        for &b in &bodies {
+                            world.limit_speed(b, MAX_SPEED);
+                        }
+                        for (part, ends, radius) in axis_ends(&world, &bodies, &params) {
+                            let front = ends.map(|p| floor.in_front(p));
+                            deepest = deepest.min(front[0].min(front[1]));
+                            lost[part] |= front[0].max(front[1]) < -radius;
+                        }
+                    }
+                    let sunk = axis_ends(&world, &bodies, &params).into_iter().map(|(_, ends, radius)| radius - ends.map(|p| floor.in_front(p)).into_iter().fold(f32::MAX, f32::min)).fold(f32::MIN, f32::max);
+                    let lost = lost.iter().filter(|&&l| l).count();
+                    if spawned < 0.0 || lost > 0 || sunk > RETAIL_REST_DEPTH {
+                        failures.push(format!("{floor:?} {sequence} {fraction} at {speed}: spawn {spawned:.1}, deepest axis {deepest:.1}, {lost} parts lost, rests {sunk:.1} deep"));
+                    }
+                }
+            }
+        }
+    }
+    failures
+}
+
+#[test]
+fn real_corpses_landing_on_terrain_slopes_and_bsp_stay_on_top() {
+    let Some(rig) = rig() else { return };
+    let failures = landing_failures(&rig);
+    assert!(failures.is_empty(), "{} of {} landings fail:
+{}", failures.len(), 3 * DEATH_POSES.len() * FRACTIONS.len() * LANDING_SPEEDS.len(), failures.join("
+"));
+}
+
+const VOLLEYS: usize = 4;
+const PELLETS: usize = 8;
+const PELLET_DAMAGE: f32 = 15.0;
+
+fn shot_failures(rig: &Rig) -> Vec<String> {
+    let mut failures = Vec::new();
+    let dir = Vector::new(0.35, 0.15, -0.92);
+    let dir = dir * (1.0 / dir.dot(dir).sqrt());
+    for floor in [Floor::Terrain, Floor::Slope, Floor::Bsp] {
+        for (sequence, crouched) in DEATH_POSES {
+            for fraction in FRACTIONS {
+                let params = params(rig, sequence, fraction, crouched).expect("a sequence of this skeleton");
+                let mut world = floor.world();
+                let bodies = world.add_ragdoll(&params);
+                let (mut lost, mut deepest) = (vec![false; bodies.len()], f32::MAX);
+                for frame in 0..600 {
+                    if frame >= 120 && frame % 36 == 0 && (frame - 120) / 36 < VOLLEYS {
+                        for pellet in 0..PELLETS {
+                            let body = bodies[(frame / 36 * 7 + pellet * 5) % bodies.len()];
+                            let at = world.center_of_mass(body).unwrap();
+                            world.ragdoll_hit(&bodies, &Hit { impulse: dir * 20.0, body: Some(body), damage: PELLET_DAMAGE, throw: Some(SHOT_THROW), at, dir });
+                        }
+                    }
+                    world.step(1.0 / 60.0);
+                    for &b in &bodies {
+                        world.limit_speed(b, MAX_SPEED);
+                    }
+                    if frame < 120 {
+                        continue;
+                    }
+                    for (part, ends, radius) in axis_ends(&world, &bodies, &params) {
+                        let front = ends.map(|p| floor.in_front(p));
+                        deepest = deepest.min(front[0].min(front[1]));
+                        lost[part] |= front[0].max(front[1]) < -radius;
+                    }
+                }
+                let sunk = axis_ends(&world, &bodies, &params).into_iter().map(|(_, ends, radius)| radius - ends.map(|p| floor.in_front(p)).into_iter().fold(f32::MAX, f32::min)).fold(f32::MIN, f32::max);
+                let lost = lost.iter().filter(|&&l| l).count();
+                if lost > 0 || sunk > RETAIL_REST_DEPTH {
+                    failures.push(format!("{floor:?} {sequence} {fraction}: deepest axis {deepest:.1}, {lost} parts lost, rests {sunk:.1} deep"));
+                }
+            }
+        }
+    }
+    failures
+}
+
+#[test]
+fn real_corpses_shot_from_above_stay_on_top() {
+    let Some(rig) = rig() else { return };
+    let failures = shot_failures(&rig);
+    assert!(failures.is_empty(), "{} of {} shot corpses sink:
+{}", failures.len(), 3 * DEATH_POSES.len() * FRACTIONS.len(), failures.join("
 "));
 }

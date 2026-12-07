@@ -192,7 +192,7 @@ fn depth_near(q: vec2<f32>, mip: u32) -> vec3<f32> {
     }
     let level = mip - 1u;
     let scale = f32(1u << mip);
-    let cell = min(vec2<u32>(q / scale), textureDimensions(pyramid, level) - 1u);
+    let cell = min(vec2<u32>(q / scale), max(params.half_size >> vec2(level), vec2(1u)) - 1u);
     return vec3((vec2<f32>(cell) + 0.5) * scale, textureLoad(pyramid, cell, level).r);
 }
 
@@ -349,6 +349,13 @@ fn ambient_and_sky(p: Pixel) -> vec2<f32> {
     return select(vec2(1.0), lit, vec2(ao_on, sky_on));
 }
 
+struct ContactStep {
+    t: f32,
+    probe_z: f32,
+    at: vec2<f32>,
+    z: f32,
+}
+
 fn sun_contact(p: Pixel) -> f32 {
     let sun = normalize(params.sun_view.xyz);
     let facing = dot(p.normal, sun);
@@ -379,31 +386,39 @@ fn sun_contact(p: Pixel) -> f32 {
     let thickness = dot(CONTACT_THICKNESS, grow);
     let size = vec2<f32>(params.full_size);
     var hit = 0.0;
-    for (var i = 0u; i < params.contact_steps; i++) {
-        let t = (f32(i) + p.rotation) / f32(params.contact_steps) * reach;
-        let probe = start + sun * (ray * t);
-        let at = screen_position(probe);
-        if any(at < vec2(0.0)) || any(at >= size) {
-            break;
+    var ahead: ContactStep;
+    for (var i = 0u; i <= params.contact_steps; i++) {
+        let tap = ahead;
+        if i < params.contact_steps {
+            let t = (f32(i) + p.rotation) / f32(params.contact_steps) * reach;
+            let probe = start + sun * (ray * t);
+            let at = screen_position(probe);
+            let z = textureLoad(depth, vec2<u32>(clamp(at, vec2(0.0), size - 1.0)), 0);
+            ahead = ContactStep(t, probe.z, at, z);
         }
-        let z = textureLoad(depth, vec2<u32>(at), 0);
-        if z <= 0.0 {
+        if i == 0u {
             continue;
         }
-        let gap = -probe.z - near / z;
+        if any(tap.at < vec2(0.0)) || any(tap.at >= size) {
+            break;
+        }
+        if tap.z <= 0.0 {
+            continue;
+        }
+        let gap = -tap.probe_z - near / tap.z;
         if gap <= least || gap >= thickness {
             continue;
         }
-        let left = depth_checked(vec2<i32>(floor(at + side)));
-        let right = depth_checked(vec2<i32>(floor(at - side)));
+        let left = depth_checked(vec2<i32>(floor(tap.at + side)));
+        let right = depth_checked(vec2<i32>(floor(tap.at - side)));
         if left <= 0.0 || right <= 0.0 {
             continue;
         }
-        let wide = -probe.z - near / min(z, min(left, right));
+        let wide = -tap.probe_z - near / min(tap.z, min(left, right));
         if wide > least && wide < thickness {
-            let uv = at / size;
+            let uv = tap.at / size;
             let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-            let confidence = (1.0 - smoothstep(CONTACT_TAIL_FROM, 1.0, t)) * (1.0 - smoothstep(thickness * CONTACT_THICK_FADE, thickness, wide)) * smoothstep(0.0, CONTACT_EDGE_FADE, edge);
+            let confidence = (1.0 - smoothstep(CONTACT_TAIL_FROM, 1.0, tap.t)) * (1.0 - smoothstep(thickness * CONTACT_THICK_FADE, thickness, wide)) * smoothstep(0.0, CONTACT_EDGE_FADE, edge);
             hit += confidence * CONTACT_HIT;
         }
     }

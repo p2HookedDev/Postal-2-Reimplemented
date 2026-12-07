@@ -89,6 +89,9 @@ struct ModernLight {
     view: u32,
     screen: u32,
     header: u32,
+    sun: u32,
+    lit_normal: vec3<f32>,
+    shine_gain: vec3<f32>,
 }
 
 // debug_view.rs holds the same number.
@@ -111,7 +114,10 @@ fn pooled_surface(surface: vec3<f32>, pool: Pool) -> vec3<f32> {
 }
 
 fn modern_light(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, bumped: vec3<f32>, cast_normal: vec3<f32>, flag: f32, blend: vec4<f32>, darken: bool, pool: Pool, lookup: ShadowLookup) -> ModernLight {
-    let position = pbr_input.world_position.xyz;
+    return modern_lamps(modern_seen(in, pbr_input, sun, normal, flag, lookup), in, normal, bumped, cast_normal, flag, blend, darken, pool, lookup);
+}
+
+fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, flag: f32, lookup: ShadowLookup) -> ModernLight {
     let screen_index = material_screen(in);
     let header = screen_header(screen_index);
     // A screen-sun draw is opaque over the depth prepass, so the depth stored at its pixel is its own.
@@ -119,9 +125,11 @@ fn modern_light(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f3
     let depth = pbr_input.frag_coord.z;
 @else
     let depth = SCREEN_DEPTH_UNREAD;
+@if(SCREEN_SUN)
+    let sun_texel = screen_sun(screen_index, pbr_input.frag_coord.xy, header);
     let screen = mixed_screen_ao(screen_index, pbr_input.frag_coord.xy, header, depth);
 @if(SCREEN_SUN)
-    var seen = sun_faced(sun, normal, screen_sun(screen_index, pbr_input.frag_coord.xy, header));
+    var seen = sun_faced(sun, normal, sun_texel);
 @else
     var seen = sun_seen_from(material_levels(in), sun, pbr_input.world_position, normal, pbr_input.frag_coord.xy, lookup);
 @if(CACHED_LAMPS) {
@@ -131,15 +139,32 @@ fn modern_light(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f3
     }
 }
     seen.x *= screen.y;
+    var light: ModernLight;
+    light.position = pbr_input.world_position.xyz;
+    light.seen = seen;
+    light.occlusion = screen.x;
+    light.sky = screen.z;
+    light.view = (modern_bits(flag) >> DEBUG_VIEW_SHIFT) & 15u;
+    light.screen = screen_index;
+    light.header = header;
+    light.sun = sun;
+    return light;
+}
+
+fn modern_lamps(seen: ModernLight, in: VertexOutput, normal: vec3<f32>, bumped: vec3<f32>, cast_normal: vec3<f32>, flag: f32, blend: vec4<f32>, darken: bool, pool: Pool, lookup: ShadowLookup) -> ModernLight {
+    var light = seen;
     var standing = pool;
     if darken {
         standing = no_pool(normal);
     }
-    let gloss = (allows_gloss(flag) || standing.wet > 0.0) && !darken;
-    let surface = pooled_surface(classed_surface(flag, blend), standing);
-    let lamps = lamp_light(in, position, wet_normal(bumped, standing), cast_normal, gloss, surface, flag, lookup);
-    let view = (modern_bits(flag) >> DEBUG_VIEW_SHIFT) & 15u;
-    return ModernLight(position, seen, screen.x, screen.z, gloss, lamps, surface, standing, vec3(0.0), view, screen_index, header);
+    light.gloss = (allows_gloss(flag) || standing.wet > 0.0) && !darken;
+    light.surface = pooled_surface(classed_surface(flag, blend), standing);
+    light.lit_normal = wet_normal(bumped, standing);
+    light.shine_gain = shine_gain(standing, light.position, light.lit_normal);
+    light.lamps = lamp_light(in, light.position, light.lit_normal, cast_normal, light.gloss, light.surface, flag, lookup);
+    light.pool = standing;
+    light.glow = vec3(0.0);
+    return light;
 }
 
 fn add_dynamic(layers: ShaderLayers, lit: vec3<f32>, color: vec3<f32>, darken: bool, dynamic: vec3<f32>) -> vec3<f32> {
@@ -150,28 +175,34 @@ fn add_dynamic(layers: ShaderLayers, lit: vec3<f32>, color: vec3<f32>, darken: b
 }
 
 fn shade_surface(incoming: ModernLight, layers: ShaderLayers, color: vec4<f32>, normal: vec3<f32>, darken: bool, see_through: bool, dynamic: vec3<f32>) -> vec4<f32> {
+    return shade_wet(incoming, layers, color, wet_color(color.rgb, incoming.pool), normal, darken, see_through, dynamic);
+}
+
+fn shade_wet(incoming: ModernLight, layers: ShaderLayers, color: vec4<f32>, wet: vec3<f32>, normal: vec3<f32>, darken: bool, see_through: bool, dynamic: vec3<f32>) -> vec4<f32> {
+@if(DEBUG_VIEWS) {
     if incoming.view == GLASS_VIEW {
         return glass_view(incoming, layers, color, normal, see_through && !darken);
     }
     if incoming.view != 0u {
         return debug_shade(incoming, color, normal, dynamic);
     }
+}
     if see_through && !darken {
         let mirror = glass_mirror(incoming, layers, normal);
         let mirrors = mirrors_screen(see_through, layers.blend.y);
         let glass = modern_glass(color, incoming.position, normal, incoming.seen, incoming.occlusion, incoming.sky, incoming.gloss, incoming.lamps, incoming.surface, mirror, mirrors);
         return vec4(with_light(glass.rgb, color.rgb, dynamic), glass.a);
     }
-    let wet = wet_color(color.rgb, incoming.pool);
-    let lit = pooled_surface_lit(select(wet, vec3(1.0), darken), incoming.position, wet_normal(normal, incoming.pool), incoming);
+    let lit = pooled_surface_lit(select(wet, vec3(1.0), darken), incoming.position, incoming.lit_normal, incoming, incoming.shine_gain);
     return vec4(add_dynamic(layers, lit, wet, darken, dynamic), color.a);
 }
 
-fn modern_surface(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, layers: ShaderLayers, color: vec4<f32>, darken: bool, see_through: bool, pool: Pool, glow: vec3<f32>, dynamic: vec3<f32>) -> vec4<f32> {
-    let bumped = base_relief(in, pbr_input, normal, layers.detail.z);
-    var incoming = modern_light(in, pbr_input, sun, normal, bumped, normal, layers.detail.z, layers.blend, darken, pool, world_lookup());
+fn modern_surface(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, layers: ShaderLayers, color: vec4<f32>, wet: vec3<f32>, darken: bool, see_through: bool, pool: Pool, glow: vec3<f32>, dynamic: vec3<f32>, base_uv: vec2<f32>) -> vec4<f32> {
+    let seen = modern_seen(in, pbr_input, sun, normal, layers.detail.z, world_lookup());
+    let bumped = base_relief(in, pbr_input, normal, layers.detail.z, base_uv);
+    var incoming = modern_lamps(seen, in, normal, bumped, normal, layers.detail.z, layers.blend, darken, pool, world_lookup());
     incoming.glow = glow;
-    return shade_surface(incoming, layers, color, bumped, darken, see_through, dynamic);
+    return shade_wet(incoming, layers, color, wet, bumped, darken, see_through, dynamic);
 }
 
 const GLASS_STEPS: u32 = 24u;
@@ -228,14 +259,15 @@ fn glass_view(incoming: ModernLight, layers: ShaderLayers, color: vec4<f32>, nor
 fn debug_shade(incoming: ModernLight, color: vec4<f32>, normal: vec3<f32>, dynamic: vec3<f32>) -> vec4<f32> {
     let grey = vec3(DEBUG_GREY);
     if incoming.view == 1u {
-        let lit = pooled_surface_lit(to_linear(grey), incoming.position, wet_normal(normal, incoming.pool), incoming);
+        let wetted = wet_normal(normal, incoming.pool);
+        let lit = pooled_surface_lit(to_linear(grey), incoming.position, wetted, incoming, shine_gain(incoming.pool, incoming.position, wetted));
         return vec4(with_light(lit, to_linear(grey), dynamic), color.a);
     }
     if incoming.view == 9u {
         return color;
     }
     let lamps = incoming.lamps;
-    var around = view_around(normal, incoming.surface);
+    var around = view_around(normal, incoming.surface, incoming.sun);
     around.captured = captured_sky(incoming.screen, incoming.header, incoming.position, normal, incoming.gloss, incoming.surface.x);
     let fills = sky_fills(around);
     var shown = vec3(0.0);
@@ -253,32 +285,40 @@ fn debug_shade(incoming: ModernLight, color: vec4<f32>, normal: vec3<f32>, dynam
     return vec4(to_linear(shown), color.a);
 }
 
-fn pooled_surface_lit(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, incoming: ModernLight) -> vec3<f32> {
+fn pooled_surface_lit(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, incoming: ModernLight, gain: vec3<f32>) -> vec3<f32> {
     let display = to_display(color);
-    var around = view_around(normal, incoming.surface);
+    var around = view_around(normal, incoming.surface, incoming.sun);
     around.glow = incoming.glow;
     around.captured = captured_sky(incoming.screen, incoming.header, position, normal, incoming.gloss, incoming.surface.x);
     let lit = surface_light(display * display, position, normal, incoming.seen, incoming.occlusion, incoming.sky, incoming.gloss, incoming.lamps, incoming.surface, around);
     var shine = lit.shine;
     if incoming.pool.wet > 0.0 {
-        shine = pool_shine(lit, incoming.pool, reflect(-to_eye(position), normal));
+        shine = pool_shine(lit, gain, incoming.pool.sheen);
     }
     return to_linear(sqrt(max(lit.matte + shine, vec3(0.0)))) + incoming.pool.glow;
 }
 
-fn pool_shine(lit: Lit, pool: Pool, reflected: vec3<f32>) -> vec3<f32> {
+fn shine_gain(pool: Pool, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    if pool.wet <= 0.0 {
+        return vec3(0.0);
+    }
     let even = vec3(1.0) + (pool.tint - vec3(1.0)) * pool.wet;
-    let room = glint_room(reflected, pow(max(pool.roughness, POOL_LEAST_ROUGHNESS), 4.0)) * (POOL_ROOM * pool.wet * (1.0 - pool_blood(pool)));
-    return min((lit.shine + lit.reflection * (even * (1.0 + room) - vec3(1.0))) * pool.sheen, vec3(POOL_SHINE_LIMIT));
+    let room = glint_room(reflect(-to_eye(position), normal), pow(max(pool.roughness, POOL_LEAST_ROUGHNESS), 4.0)) * (POOL_ROOM * pool.wet * (1.0 - pool_blood(pool)));
+    return even * (1.0 + room) - vec3(1.0);
 }
 
-fn pooled_unlit(color: vec3<f32>, normal: vec3<f32>, incoming: ModernLight) -> vec3<f32> {
+fn pool_shine(lit: Lit, gain: vec3<f32>, sheen: vec3<f32>) -> vec3<f32> {
+    return min((lit.shine + lit.reflection * gain) * sheen, vec3(POOL_SHINE_LIMIT));
+}
+
+fn pooled_unlit(color: vec3<f32>, incoming: ModernLight) -> vec3<f32> {
+    let normal = incoming.lit_normal;
     let display = to_display(color);
-    var around = view_around(normal, incoming.surface);
+    var around = view_around(normal, incoming.surface, incoming.sun);
     around.glow = incoming.glow;
     around.captured = captured_sky(incoming.screen, incoming.header, incoming.position, normal, incoming.gloss, incoming.surface.x);
     let lit = surface_light(display * display, incoming.position, normal, incoming.seen, incoming.occlusion, incoming.sky, incoming.gloss, incoming.lamps, incoming.surface, around);
-    return to_linear(sqrt(display * display + pool_shine(lit, incoming.pool, reflect(-to_eye(incoming.position), normal)) * incoming.pool.wet)) + incoming.pool.glow;
+    return to_linear(sqrt(display * display + pool_shine(lit, incoming.shine_gain, incoming.pool.sheen) * incoming.pool.wet)) + incoming.pool.glow;
 }
 
 fn retail_lit(texture: vec3<f32>, light: vec3<f32>) -> vec3<f32> {

@@ -8,9 +8,9 @@ import bevy_pbr::{
         clustered_forward as clustering,
     },
 };
-import package::p2_render::projector::{cluster_ranges, decal_list, no_pool, pool_at, pool_mirror, project, wet_color, NO_PROJECTORS, TARGET_BSP};
+import package::p2_render::projector::{cluster_ranges, decal_list, no_pool, pool_at, pool_mirror, project, wet_color, NO_PROJECTORS, POOL_BASE_TONE, TARGET_BSP};
 import package::p2_render::dynamic_light::{LE_NONE, LE_NON_INCIDENCE};
-import package::p2_render::layer_bindings::{apply_layers, base_tone, combined_base, lit_color, post_lighting, projected_base_uv};
+import package::p2_render::layer_bindings::{apply_layers_uv, combined_base, lit_color, post_lighting, projected_base_uv, transformed_uv};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::modern::{is_modern, is_see_through, with_light};
@@ -52,6 +52,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 @if(VERTEX_UVS_A)
     projected.uv = projected_base_uv(mat2x4(layers.base_u, layers.base_v), plain.uv);
     var pbr_input = pbr_input_from_standard_material(projected, is_front);
+    let base_uv = transformed_uv(plain, pbr_input);
     pbr_input.material.base_color = combined_base(vertex_output, pbr_input, layers);
     let base_alpha = pbr_input.material.base_color.a;
     pbr_input.material.base_color = alpha_discard(
@@ -73,21 +74,24 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let pooled = !darken && !glass;
     var pool = no_pool(normal);
     if !darken {
-        pool = pool_at(pbr_input, decals, normal, select(TARGET_BSP, NO_PROJECTORS, glass), base_tone(plain, pbr_input, color.rgb));
+        pool = pool_at(pbr_input, decals, normal, select(TARGET_BSP, NO_PROJECTORS, glass), POOL_BASE_TONE, base_uv, plain.instance_index);
     }
+    let wet = wet_color(color.rgb, pool);
+@if(POOL_MIRROR)
+    let mirror = select(0.0, pool_mirror(pool), pooled);
     var surface: vec3<f32>;
     var alpha = color.a;
     if modern {
 @if(!RETAIL_LIGHT) {
-        let shaded = modern_surface(vertex_output, pbr_input, sun, normal, layers, color, darken, is_see_through(pbr_input.material.flags), pool, vec3(0.0), vec3(0.0));
+        let shaded = modern_surface(vertex_output, pbr_input, sun, normal, layers, color, wet, darken, is_see_through(pbr_input.material.flags), pool, vec3(0.0), vec3(0.0), base_uv);
         surface = shaded.rgb;
         alpha = shaded.a;
 }
     } else {
         let light = select(view.exposure * pbr_input.lightmap_light, vec3(1.0), unlit);
-        surface = lit_color(layers, select(wet_color(color.rgb, pool), color.rgb, darken), light);
+        surface = lit_color(layers, select(wet, color.rgb, darken), light);
     }
-    let layered = apply_layers(plain, vec4(surface, alpha), base_alpha, pbr_input, layers);
+    let layered = apply_layers_uv(plain, vec4(surface, alpha), base_alpha, pbr_input, layers, base_uv);
     var lit = layered.rgb;
 
     var passes = vec3(0.0);
@@ -97,7 +101,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         }
     }
     if any(passes > vec3(0.0)) {
-        let shown = select(color.rgb, wet_color(color.rgb, pool), pooled);
+        let shown = select(color.rgb, wet, pooled);
         let texture = to_display(shown);
         if layers.blend.x != 0.0 {
             lit = to_linear(max(to_display(lit) - (1.0 - texture) * passes, vec3(0.0)));
@@ -109,6 +113,6 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     }
     out.color = post_lighting(pbr_input, project(pbr_input, decals, color.rgb, vec4(lit, layered.a), TARGET_BSP, pooled));
 @if(POOL_MIRROR)
-    out.color.a = 1.0 + select(0.0, pool_mirror(pool), pooled);
+    out.color.a = 1.0 + mirror;
     return out;
 }

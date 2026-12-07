@@ -97,6 +97,8 @@ impl Plugin for ModernGraphicsPlugin {
     // In cleanup, after Bevy's light plugin has added the system this replaces.
     fn cleanup(&self, app: &mut App) {
         if app.remove_systems_in_set(PostUpdate, check_dir_light_mesh_visibility, ScheduleCleanupPolicy::RemoveSystemsOnly).is_ok_and(|removed| removed > 0) {
+            app.init_resource::<sun_gate::MainSunCasters>();
+            app.add_systems(PostUpdate, sun_gate::gate_sun_casters.before(sun_sight::see_sun_casters));
             app.add_systems(
                 PostUpdate,
                 sun_sight::see_sun_casters
@@ -682,6 +684,7 @@ fn caster_layers(layers: &RenderLayers, casts: bool, mover: bool) -> RenderLayer
     on_layer(tagged, STATIC_CASTER_LAYER, casts && !mover)
 }
 
+pub(crate) mod sun_gate;
 mod sun_sight;
 
 #[cfg(test)]

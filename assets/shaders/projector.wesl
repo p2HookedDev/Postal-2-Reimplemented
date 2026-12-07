@@ -1,12 +1,18 @@
 import bevy_pbr::render::{
-    pbr_types::{PbrInput, STANDARD_MATERIAL_FLAGS_UNLIT_BIT},
+    pbr_bindings,
+    pbr_types::{PbrInput, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT, STANDARD_MATERIAL_FLAGS_UNLIT_BIT},
     clustered_forward,
     clustered_forward::ClusterableObjectIndexRanges,
     forward_io::VertexOutput,
     mesh_functions::get_tag,
     mesh_view_bindings,
 };
+@if(BINDLESS)
+import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
+@if(BINDLESS)
+import bevy_pbr::render::{mesh_bindings::mesh, pbr_bindings::material_indices};
 import bevy_pbr::decal::clustered::get_view_z;
+import package::p2_render::modern_base::LUMINANCE;
 import package::p2_render::color::{BLOOD_BODY, BLOOD_SIGMA, blood_body, to_display, to_linear};
 import package::p2_render::lamp_shadow::{BOOK_WIDTH, Book, DECAL_BINS_FROM_END, book_of, book_texel};
 import package::p2_render::noise::{pcg, shape_noise};
@@ -96,9 +102,10 @@ struct DecalList {
     binned: i32,
     start: i32,
     end: i32,
-    // Bit i: entry `first + i` holds this pixel, tested once in `decal_list`; entries outside the 64 are tested as walked.
+    // Bit i: entry `first + i` holds this pixel; entries past the first 128 are tested as walked.
     first: i32,
-    hits: vec2<u32>,
+    hits: vec4<u32>,
+    pools: vec4<u32>,
 }
 
 const BIN_HEAD_TEXELS: u32 = 4u;
@@ -107,11 +114,11 @@ const BIN_LISTED_SPAN: u32 = 64u;
 
 fn cluster_decals(book: Book, ranges: ClusterableObjectIndexRanges) -> DecalList {
 @if(SKY_VIEW) {
-    return DecalList(book, -1, 0, 0, 0, vec2(0u));
+    return DecalList(book, -1, 0, 0, 0, vec4(0u), vec4(0u));
 }
 @if(!SKY_VIEW) {
     let start = i32(ranges.first_decal_offset);
-    return DecalList(book, -1, start, i32(ranges.last_clusterable_object_index_offset), start, vec2(0u));
+    return DecalList(book, -1, start, i32(ranges.last_clusterable_object_index_offset), start, vec4(0u), vec4(0u));
 }
 }
 
@@ -119,14 +126,60 @@ fn held_decals(list: DecalList, world: vec3<f32>) -> DecalList {
     var held = list;
 @if(CLUSTERED_DECALS_ARE_USABLE) {
     var probe = decal_walk(list, world);
-    for (var at = list.first; at < min(list.end, list.first + 64); at++) {
-        if decal_holds(&probe, listed_decal(list, at), true) {
-            let bit = u32(at - list.first);
-            held.hits |= select(vec2(1u << (bit % 32u), 0u), vec2(0u, 1u << (bit % 32u)), bit >= 32u);
+    let last = min(list.end, list.first + 128);
+    // Four entries a round so loads overlap; a binned round is one book texel, entry `at` in component (at + 1) % 4.
+    var at = list.first - select(0, (list.first + 1) % 4, list.binned >= 0);
+    var decals = vec4(0);
+    if at < last {
+        decals = round_decals(list, at, last);
+    }
+    while at < last {
+        let ats = vec4(at) + vec4(0, 1, 2, 3);
+        let listed = (ats >= vec4(list.first)) & (ats < vec4(last));
+        let tested = select(vec4(0), decals, listed);
+        let local_x = decal_local(tested.x, world);
+        let local_y = decal_local(tested.y, world);
+        let local_z = decal_local(tested.z, world);
+        let local_w = decal_local(tested.w, world);
+        let inside = listed & !vec4(outside_box(local_x), outside_box(local_y), outside_box(local_z), outside_box(local_w));
+        at += 4;
+        if at < last {
+            decals = round_decals(list, at, last);
         }
+        hold_decal(&held, &probe, inside.x, ats.x, tested.x, local_x);
+        hold_decal(&held, &probe, inside.y, ats.y, tested.y, local_y);
+        hold_decal(&held, &probe, inside.z, ats.z, tested.z, local_z);
+        hold_decal(&held, &probe, inside.w, ats.w, tested.w, local_w);
     }
 }
     return held;
+}
+
+fn round_decals(list: DecalList, at: i32, last: i32) -> vec4<i32> {
+    if list.binned >= 0 {
+        return vec4<i32>(book_texel(list.book, u32(list.binned) + u32(at + 1) / 4u));
+    }
+    let ats = vec4<u32>(min(vec4(at) + vec4(0, 1, 2, 3), vec4(last - 1)));
+    return vec4<i32>(vec4(
+        clustered_forward::get_clusterable_object_id(ats.x),
+        clustered_forward::get_clusterable_object_id(ats.y),
+        clustered_forward::get_clusterable_object_id(ats.z),
+        clustered_forward::get_clusterable_object_id(ats.w)
+    ));
+}
+
+@if(CLUSTERED_DECALS_ARE_USABLE)
+fn hold_decal(held: ptr<function, DecalList>, probe: ptr<function, DecalWalk>, inside: bool, at: i32, decal: i32, local: vec3<f32>) {
+    if !inside {
+        return;
+    }
+    take_decal(probe, decal, local);
+    let bit = u32(at - (*held).first);
+    let bits = select(vec4(0u), vec4(1u << (bit % 32u)), vec4(bit / 32u) == vec4(0u, 1u, 2u, 3u));
+    (*held).hits |= bits;
+    if pool_wanted(*probe, true, true) {
+        (*held).pools |= bits;
+    }
 }
 
 fn decal_list(in: VertexOutput, pbr_input: PbrInput, ranges: ClusterableObjectIndexRanges, binned: bool) -> DecalList {
@@ -137,8 +190,11 @@ fn decal_list(in: VertexOutput, pbr_input: PbrInput, ranges: ClusterableObjectIn
         return held_decals(clusters, world);
     }
     let head = (book.size.y - DECAL_BINS_FROM_END) * BOOK_WIDTH;
+    // Loaded before the test, as `||` branches and would fetch them one after another.
     let grid = book_texel(book, head);
-    if grid.w != 1.0 || any(book_texel(book, head + 1u) != mesh_view_bindings::view.clip_from_world[0]) || any(book_texel(book, head + 2u) != mesh_view_bindings::view.clip_from_world[3]) {
+    let clip_x = book_texel(book, head + 1u);
+    let clip_w = book_texel(book, head + 2u);
+    if grid.w != 1.0 || any(clip_x != mesh_view_bindings::view.clip_from_world[0]) || any(clip_w != mesh_view_bindings::view.clip_from_world[3]) {
         return held_decals(clusters, world);
     }
     let tile = vec2<u32>(pbr_input.frag_coord.xy / grid.y);
@@ -149,21 +205,22 @@ fn decal_list(in: VertexOutput, pbr_input: PbrInput, ranges: ClusterableObjectIn
     }
     let packed = u32(counts);
     let liquids = i32(packed / BIN_LISTED_SPAN);
-    return held_decals(DecalList(book, i32(start), liquids, i32(packed % BIN_LISTED_SPAN), liquids, vec2(0u)), world);
+    // The mask starts at entry 0, so pool walks skip unheld liquids too; a bin lists at most 63.
+    return held_decals(DecalList(book, i32(start), liquids, i32(packed % BIN_LISTED_SPAN), 0, vec4(0u), vec4(0u)), world);
 }
 
 fn whole_list(list: DecalList) -> DecalList {
     if list.binned < 0 {
         return list;
     }
-    return DecalList(list.book, list.binned, 0, list.end, list.first, list.hits);
+    return DecalList(list.book, list.binned, 0, list.end, list.first, list.hits, list.pools);
 }
 
 fn liquid_list(list: DecalList) -> DecalList {
     if list.binned < 0 {
         return list;
     }
-    return DecalList(list.book, list.binned, 0, list.start, list.first, list.hits);
+    return DecalList(list.book, list.binned, 0, list.start, list.first, list.hits, list.pools);
 }
 
 fn listed_decal(list: DecalList, at: i32) -> i32 {
@@ -185,18 +242,35 @@ struct DecalWalk {
     depth: f32,
     tag: u32,
     world_position: vec3<f32>,
+    axis: vec3<f32>,
 }
 
 fn decal_walk(list: DecalList, world: vec3<f32>) -> DecalWalk {
-    return DecalWalk(list.start - 1, -1, -1, -1, -1, -1, vec2(0.0), 0.0, 0u, world);
+    return DecalWalk(list.start - 1, -1, -1, -1, -1, -1, vec2(0.0), 0.0, 0u, world, vec3(0.0));
+}
+
+@if(CLUSTERED_DECALS_ARE_USABLE)
+fn decal_local(decal: i32, world: vec3<f32>) -> vec3<f32> {
+    return (mesh_view_bindings::clustered_decals.decals[decal].local_from_world * vec4(world, 1.0)).xyz;
+}
+
+fn outside_box(local: vec3<f32>) -> bool {
+    return any((local < vec3(-0.5)) | (local > vec3(0.5)));
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
 fn decal_holds(walk: ptr<function, DecalWalk>, decal: i32, check: bool) -> bool {
-    let local = (mesh_view_bindings::clustered_decals.decals[decal].local_from_world * vec4((*walk).world_position, 1.0)).xyz;
-    if check && (any(local < vec3(-0.5)) || any(local > vec3(0.5))) {
+    let local = decal_local(decal, (*walk).world_position);
+    if check && outside_box(local) {
         return false;
     }
+    take_decal(walk, decal, local);
+    return true;
+}
+
+@if(CLUSTERED_DECALS_ARE_USABLE)
+fn take_decal(walk: ptr<function, DecalWalk>, decal: i32, local: vec3<f32>) {
+    let m = mesh_view_bindings::clustered_decals.decals[decal].local_from_world;
     (*walk).decal = decal;
     (*walk).base_color_texture_index = i32(mesh_view_bindings::clustered_decals.decals[decal].base_color_texture_index);
     (*walk).normal_map_texture_index = i32(mesh_view_bindings::clustered_decals.decals[decal].normal_map_texture_index);
@@ -205,17 +279,17 @@ fn decal_holds(walk: ptr<function, DecalWalk>, decal: i32, check: bool) -> bool 
     (*walk).uv = local.xy * vec2(1.0, -1.0) + vec2(0.5);
     (*walk).depth = 0.5 - local.z;
     (*walk).tag = mesh_view_bindings::clustered_decals.decals[decal].tag;
-    return true;
+    (*walk).axis = vec3(m[0].z, m[1].z, m[2].z);
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
-fn next_decal(walk: ptr<function, DecalWalk>, list: DecalList) -> bool {
+fn next_decal(walk: ptr<function, DecalWalk>, list: DecalList, hits: vec4<u32>) -> bool {
     (*walk).at += 1;
     while (*walk).at < list.end {
         let bit = (*walk).at - list.first;
-        let masked = bit >= 0 && bit < 64;
+        let masked = bit >= 0 && bit < 128;
         if masked {
-            let bits = select(list.hits.x, list.hits.y, bit >= 32) >> u32(bit % 32);
+            let bits = hits[bit / 32] >> u32(bit % 32);
             if bits == 0u {
                 (*walk).at += 32 - bit % 32;
                 continue;
@@ -246,14 +320,13 @@ fn decal_alpha_soft(index: i32, uv: vec2<f32>) -> f32 {
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
-fn faces_projector(decal: i32, normal: vec3<f32>) -> bool {
-    let m = mesh_view_bindings::clustered_decals.decals[decal].local_from_world;
-    let direction = -normalize(vec3(m[0].z, m[1].z, m[2].z));
+fn faces_projector(axis: vec3<f32>, normal: vec3<f32>) -> bool {
+    let direction = -normalize(axis);
     return dot(normalize(normal), direction) < -0.0001;
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
-fn projector_texel(pbr_input: PbrInput, tag: u32, index: i32, decal: i32, uv: vec2<f32>, surface: u32) -> vec4<f32> {
+fn projector_texel(pbr_input: PbrInput, tag: u32, index: i32, axis: vec3<f32>, uv: vec2<f32>, surface: u32) -> vec4<f32> {
     let refused = vec4(-1.0);
     let wound = (tag & WOUND) != 0u && surface == 0u;
     if (tag & (PROJECTOR | 0x7u)) == (PROJECTOR | FB_LIQUID) {
@@ -272,7 +345,7 @@ fn projector_texel(pbr_input: PbrInput, tag: u32, index: i32, decal: i32, uv: ve
     if surface == TARGET_BSP && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u && (tag & ON_UNLIT) == 0u {
         return refused;
     }
-    if (surface == TARGET_BSP || (tag & WOUND) != 0u) && !faces_projector(decal, pbr_input.world_normal) {
+    if (surface == TARGET_BSP || (tag & WOUND) != 0u) && !faces_projector(axis, pbr_input.world_normal) {
         return refused;
     }
     let texel = decal_texel(index, uv);
@@ -661,7 +734,7 @@ const PUKE_UNSOUGHT: i32 = -2;
 fn puke_splat_index(world: vec3<f32>, list: DecalList) -> i32 {
     let liquids = liquid_list(list);
     var walk = decal_walk(liquids, world);
-    while next_decal(&walk, liquids) {
+    while next_decal(&walk, liquids, liquids.hits) {
         if (walk.tag & (PROJECTOR | 0x7u | PUKE_SPLAT)) == (PROJECTOR | FB_LIQUID | PUKE_SPLAT) {
             return walk.metallic_roughness_texture_index;
         }
@@ -708,9 +781,9 @@ struct SplatSum {
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
-fn add_blood_splat(sum: ptr<function, SplatSum>, pbr_input: PbrInput, tag: u32, index: i32, decal: i32, uv: vec2<f32>, receiver: u32) {
+fn add_blood_splat(sum: ptr<function, SplatSum>, pbr_input: PbrInput, tag: u32, index: i32, decal: i32, axis: vec3<f32>, uv: vec2<f32>, receiver: u32) {
     let fade = unfaded(tag);
-    let shape = projector_texel(pbr_input, tag, index, decal, uv, receiver).a;
+    let shape = projector_texel(pbr_input, tag, index, axis, uv, receiver).a;
     if shape < 0.0 || fade <= 0.0 {
         return;
     }
@@ -783,9 +856,9 @@ fn sole_treads(p: vec2<f32>, pixel: f32) -> f32 {
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
-fn add_print(sum: ptr<function, SplatSum>, pbr_input: PbrInput, tag: u32, decal: i32, uv: vec2<f32>, normal: vec3<f32>, receiver: u32) {
+fn add_print(sum: ptr<function, SplatSum>, pbr_input: PbrInput, tag: u32, decal: i32, axis: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, receiver: u32) {
     let fade = unfaded(tag);
-    if fade <= 0.0 || (tag & receiver & TARGETS) == 0u || (receiver & ON_MOVER) != 0u || (receiver & TAGGED) != 0u || normalize(normal).y < PRINT_FLOOR || !faces_projector(decal, normal) {
+    if fade <= 0.0 || (tag & receiver & TARGETS) == 0u || (receiver & ON_MOVER) != 0u || (receiver & TAGGED) != 0u || normalize(normal).y < PRINT_FLOOR || !faces_projector(axis, normal) {
         return;
     }
     let world = pbr_input.world_position.xyz;
@@ -867,13 +940,15 @@ fn splat_pool(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver:
     var sum = SplatSum(0.0, 0.0, 0.0, vec3(0.0), 0.0, 0.0);
     var walk = decal_walk(list, pbr_input.world_position.xyz);
     while next_pool_decal(&walk, list, false, false) {
-        add_blood_splat(&sum, pbr_input, walk.tag, walk.base_color_texture_index, walk.decal, walk.uv, receiver);
+        add_blood_splat(&sum, pbr_input, walk.tag, walk.base_color_texture_index, walk.decal, walk.axis, walk.uv, receiver);
     }
     if sum.wet > 0.0 {
         pool = blood_splat(normal, sum, BloodField(1.0, vec3(0.0), BLOOD_GLOSS_MEAN));
     }
 }
-    pool.grain = pool_cell(pbr_input.frag_coord.xy).x;
+    if pool.tint.g != 1.0 {
+        pool.grain = pool_cell(pbr_input.frag_coord.xy).x;
+    }
     return pool;
 }
 
@@ -967,9 +1042,29 @@ fn riser_run(pool: Pool, index: i32, slot: u32, corner: vec2<i32>, p: vec2<f32>,
     return over_pool(pool, Pool(mix(vec3(1.0), look.through, wet), color, wet, surface, look.roughness, vec3(1.0), mix(vec3(1.0), BLOOD_SHEEN, bloody), vec3(0.0), wet, pool.grain));
 }
 
-fn pool_at(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver: u32, tone: f32) -> Pool {
+const MEAN_LEVEL: f32 = 4.0;
+const POOL_BASE_TONE: f32 = -1.0;
+
+fn base_tone(pbr_input: PbrInput, uv: vec2<f32>, instance: u32) -> f32 {
+    var tone = 1.0;
+@if(VERTEX_UVS_A) {
+    if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
+@if(BINDLESS)
+        let slot = mesh[instance].material_and_lightmap_bind_group_slot & 0xffffu;
+@if(BINDLESS)
+        let mean = textureSampleLevel(bindless_textures_2d[material_indices[slot].base_color_texture], bindless_samplers_filtering[material_indices[slot].base_color_sampler], uv, MEAN_LEVEL);
+@else
+        let mean = textureSampleLevel(pbr_bindings::base_color_texture, pbr_bindings::base_color_sampler, uv, MEAN_LEVEL);
+        tone = sqrt(dot(pbr_input.material.base_color.rgb, LUMINANCE) / max(dot(mean.rgb, LUMINANCE), 1e-4));
+    }
+}
+    return tone;
+}
+
+fn pool_at(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver: u32, tone: f32, base_uv: vec2<f32>, instance: u32) -> Pool {
     var pool = no_pool(normal);
 @if(CLUSTERED_DECALS_ARE_USABLE) {
+    var grout_tone = tone;
     let floor_tiles = normal.y > -POOL_LEAST_LEAN;
     let world = pbr_input.world_position.xyz;
     var puke = PUKE_UNSOUGHT;
@@ -979,9 +1074,9 @@ fn pool_at(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver: u3
     while next_pool_decal(&walk, whole, true, floor_tiles) {
         if (walk.tag & (PROJECTOR | 0x7u)) != (PROJECTOR | FB_LIQUID) {
             if walk.base_color_texture_index < 0 {
-                add_print(&splats, pbr_input, walk.tag, walk.decal, walk.uv, normal, receiver);
+                add_print(&splats, pbr_input, walk.tag, walk.decal, walk.axis, walk.uv, normal, receiver);
             } else {
-                add_blood_splat(&splats, pbr_input, walk.tag, walk.base_color_texture_index, walk.decal, walk.uv, receiver);
+                add_blood_splat(&splats, pbr_input, walk.tag, walk.base_color_texture_index, walk.decal, walk.axis, walk.uv, receiver);
             }
             continue;
         }
@@ -1097,7 +1192,10 @@ fn pool_at(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver: u3
         let way = flow / max(length(flow), 1e-4);
         let rising = max(length(depth_world), 1e-4);
         let warp = (pool_noise(ground / POOL_WARP_SIZE_UU) - 0.5) * 2.0 * POOL_WARP_UU;
-        let grout = POOL_GROUT_UU * saturate((POOL_EVEN_TONE - POOL_GROUT_FROM - tone) / POOL_GROUT_DARK);
+        if grout_tone < 0.0 {
+            grout_tone = base_tone(pbr_input, base_uv, instance);
+        }
+        let grout = POOL_GROUT_UU * saturate((POOL_EVEN_TONE - POOL_GROUT_FROM - grout_tone) / POOL_GROUT_DARK);
         let soft = max(POOL_SOFT_UU, 0.7 * pixel);
         let edge_rise = max(rising, POOL_FILM * POOL_EDGE * (1.0 - BLOOD_LUMP_FLOOR) * BLOOD_LUMP_SLOPE * bloody);
         let shift = (warp + grout) * rising / edge_rise;
@@ -1192,10 +1290,14 @@ fn pool_at(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver: u3
         pool = Pool(pool.through * under.through, pool.color + pool.through * under.color, 1.0 - (1.0 - wet) * (1.0 - under.wet), normalize(mix(under.normal, pool.normal, wet)), mix(under.roughness, pool.roughness, wet), mix(under.sheen, pool.sheen, wet), mix(under.tint, pool.tint, wet), pool.glow, pool.soak, pool.grain);
     }
     let ring = splats.soak * BLOOD_SOAK;
-    pool.through *= blood_stain(ring * (1.0 - pool.wet));
+    if ring != 0.0 {
+        pool.through *= blood_stain(ring * (1.0 - pool.wet));
+    }
     pool.soak = max(pool.soak, ring);
 }
-    pool.grain = pool_cell(pbr_input.frag_coord.xy).x;
+    if pool.tint.g != 1.0 {
+        pool.grain = pool_cell(pbr_input.frag_coord.xy).x;
+    }
     return pool;
 }
 
@@ -1211,25 +1313,31 @@ fn wet_normal(bumped: vec3<f32>, pool: Pool) -> vec3<f32> {
 // The liquid rides in the metallic-roughness map, which Bevy's decal pass reads only under a base colour.
 @if(CLUSTERED_DECALS_ARE_USABLE)
 fn next_pool_decal(walk: ptr<function, DecalWalk>, list: DecalList, liquids: bool, floor_tiles: bool) -> bool {
-    while next_decal(walk, list) {
-        let tag = (*walk).tag;
-        var wanted = (*walk).normal_map_texture_index >= 0;
-        if (tag & (PROJECTOR | 0x7u)) == (PROJECTOR | FB_LIQUID) {
-            wanted = liquids && (tag & PUKE_SPLAT) == 0u && ((tag & POOL_WALL_TILE) != 0u || floor_tiles)
-                && (*walk).metallic_roughness_texture_index >= 0;
-        } else if (tag & PROJECTOR) != 0u && (*walk).base_color_texture_index < 0 {
-            wanted = liquids && floor_tiles;
-        }
-        if wanted {
+    while next_decal(walk, list, list.pools) {
+        if pool_wanted(*walk, liquids, floor_tiles) {
             return true;
         }
     }
     return false;
 }
 
+// Wanted with `liquids` or `floor_tiles` off only if also wanted with both on, so `pools` may skip the rest.
+@if(CLUSTERED_DECALS_ARE_USABLE)
+fn pool_wanted(walk: DecalWalk, liquids: bool, floor_tiles: bool) -> bool {
+    let tag = walk.tag;
+    if (tag & (PROJECTOR | 0x7u)) == (PROJECTOR | FB_LIQUID) {
+        return liquids && (tag & PUKE_SPLAT) == 0u && ((tag & POOL_WALL_TILE) != 0u || floor_tiles)
+            && walk.metallic_roughness_texture_index >= 0;
+    }
+    if (tag & PROJECTOR) != 0u && walk.base_color_texture_index < 0 {
+        return liquids && floor_tiles;
+    }
+    return walk.normal_map_texture_index >= 0;
+}
+
 @if(CLUSTERED_DECALS_ARE_USABLE)
 fn next_pasted_decal(walk: ptr<function, DecalWalk>, list: DecalList, pooled: bool) -> bool {
-    while next_decal(walk, list) {
+    while next_decal(walk, list, list.hits) {
         if ((*walk).tag & (PROJECTOR | 0x7u)) != (PROJECTOR | FB_LIQUID) && !(pooled && (*walk).normal_map_texture_index >= 0) {
             return true;
         }
@@ -1246,7 +1354,7 @@ fn project(pbr_input: PbrInput, list: DecalList, texture: vec3<f32>, color: vec4
     var shine = 1.0;
     var drawn = false;
     while next_pasted_decal(&walk, list, pooled) {
-        var texel = projector_texel(pbr_input, walk.tag, walk.base_color_texture_index, walk.decal, walk.uv, surface);
+        var texel = projector_texel(pbr_input, walk.tag, walk.base_color_texture_index, walk.axis, walk.uv, surface);
         if texel.a < 0.0 {
             continue;
         }

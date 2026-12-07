@@ -277,27 +277,49 @@ fn log_scene_counts(
     );
 }
 
+// Bevy holds one frame's GPU timings until the main world reads them, so some frames never arrive: every pass is
+// summed over the frames that did, the way the whole-frame figure counts only the frames it read.
 #[cfg(any(feature = "gpu-timers", debug_assertions))]
-const STALE_PASS: std::time::Duration = std::time::Duration::from_secs(2);
+#[derive(Default)]
+struct GpuPassSums {
+    seen: Option<Instant>,
+    frames: usize,
+    spent: FxHashMap<String, f64>,
+    synced: Vec<Instant>,
+}
 
 #[cfg(any(feature = "gpu-timers", debug_assertions))]
-fn log_gpu_timing(store: Option<Res<DiagnosticsStore>>, clock: Option<Res<p2_render::gpu::frame_timer::GpuFrameClock>>, time: Res<Time<Real>>, mut since: Local<f32>, mut frames: Local<u32>) {
-    *frames += 1;
+impl GpuPassSums {
+    fn add(&mut self, store: &DiagnosticsStore) {
+        let seen = self.seen;
+        self.synced.clear();
+        for diagnostic in store.iter() {
+            let Some(name) = diagnostic.path().as_str().strip_prefix("render/").and_then(|path| path.strip_suffix("/elapsed_gpu")) else {
+                continue;
+            };
+            for sample in diagnostic.measurements().filter(|sample| seen.is_some_and(|seen| sample.time > seen)) {
+                *self.spent.entry(name.to_owned()).or_default() += sample.value;
+                self.synced.push(sample.time);
+            }
+            self.seen = self.seen.max(diagnostic.measurements().last().map(|sample| sample.time));
+        }
+        self.synced.sort_unstable();
+        self.synced.dedup();
+        self.frames += self.synced.len();
+    }
+}
+
+#[cfg(any(feature = "gpu-timers", debug_assertions))]
+fn log_gpu_timing(store: Option<Res<DiagnosticsStore>>, clock: Option<Res<p2_render::gpu::frame_timer::GpuFrameClock>>, time: Res<Time<Real>>, mut since: Local<f32>, mut sums: Local<GpuPassSums>) {
+    if let Some(store) = store {
+        sums.add(&store);
+    }
     if !a_second_passed(&mut since, time.delta_secs()) {
         return;
     }
-    let frames_per_second = f64::from(std::mem::take(&mut *frames)) / f64::from(std::mem::take(&mut *since));
-    let Some(store) = store else { return };
-    let mut list: Vec<(f64, String)> = store
-        .iter()
-        .filter_map(|diagnostic| {
-            let name = diagnostic.path().as_str().strip_prefix("render/")?.strip_suffix("/elapsed_gpu")?;
-            let (first, last) = (diagnostic.measurements().next()?, diagnostic.measurements().last()?);
-            let seconds = last.time.duration_since(first.time).as_secs_f64();
-            let spent: f64 = diagnostic.measurements().skip(1).map(|sample| sample.value).sum();
-            (seconds > 0.0 && last.time.elapsed() < STALE_PASS).then(|| (spent / seconds / frames_per_second, name.to_owned()))
-        })
-        .collect();
+    *since = 0.0;
+    let frames_read = std::mem::take(&mut sums.frames).max(1) as f64;
+    let mut list: Vec<(f64, String)> = sums.spent.drain().map(|(name, spent)| (spent / frames_read, name)).collect();
     list.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut rank = 0;
     let (shown, rest): (Vec<_>, Vec<_>) = list.into_iter().partition(|(_, name)| {

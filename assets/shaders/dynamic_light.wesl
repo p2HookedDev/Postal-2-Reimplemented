@@ -51,9 +51,10 @@ fn dynamic_light(world_position: vec4<f32>, normal: vec3<f32>, ranges: clusterin
     var light = vec3(0.0);
     for (var i = ranges.first_point_light_index_offset; i < ranges.first_rect_light_index_offset; i++) {
         let id = clustering::get_clusterable_object_id(i);
+        let color = clustered_lights.data[id].color_inverse_square_range.rgb;
         let intensity = sample_intensity(id, world_position.xyz, normal);
         if intensity > 0.0 {
-            light += clustered_lights.data[id].color_inverse_square_range.rgb * 0.5 * intensity;
+            light += color * 0.5 * intensity;
         }
     }
     return light;
@@ -68,9 +69,10 @@ fn dynamic_light_relief(world_position: vec4<f32>, relief: Relief, eye: vec3<f32
     var out = ReliefLight(vec3(0.0), vec3(0.0));
     for (var i = ranges.first_point_light_index_offset; i < ranges.first_rect_light_index_offset; i++) {
         let id = clustering::get_clusterable_object_id(i);
+        let tint = clustered_lights.data[id].color_inverse_square_range.rgb;
         let intensity = sample_intensity(id, world_position.xyz, relief.normal);
         if intensity > 0.0 {
-            let color = clustered_lights.data[id].color_inverse_square_range.rgb * 0.5 * intensity;
+            let color = tint * 0.5 * intensity;
             let to_light = clustered_lights.data[id].position_radius.xyz - world_position.xyz;
             out.diffuse += color;
             out.specular += color * highlight(relief, to_light / max(length(to_light), 1e-6), eye);
