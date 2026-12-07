@@ -6,7 +6,7 @@ use crate::enums::EPhysics;
 use p2_math::matrix_to_quat;
 use crate::{Encroachment, Error, LoaderRef, ObjectId, Value, Vm, Prop, Kind};
 use super::{CORPSE_FRICTION, Corpse, MAX_JOINT_ERROR, MAX_SPEED, Ragdoll, ResolvedScales};
-use super::rig::{build, cut_of, frame_scale, orthonormal, scale_frames};
+use super::rig::{body_axes, build, cut_of, frame_scale, scale_frames};
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn ragdoll_physics_changed(&mut self, actor: ObjectId, old: Option<EPhysics>) {
@@ -205,7 +205,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let scale = frame_scale(&frames[0]);
         let root_offset = built.part_of_bone.iter().position(Option::is_some).and_then(|anchor| {
-            let body = Frame::from_quat(matrix_to_quat(orthonormal(frames[anchor].axes.map(Vector::from))), scale, frames[anchor].origin);
+            let body = Frame::from_quat(matrix_to_quat(body_axes(frames[anchor].axes.map(Vector::from))), scale, frames[anchor].origin);
             Some((anchor, body.inverse()?.then(&frames[0])))
         });
         let ragdoll =

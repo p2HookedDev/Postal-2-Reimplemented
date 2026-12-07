@@ -172,18 +172,23 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 
     let count = min(terrain.count.x, MAX_LAYERS);
     let sun = sun_index();
-    let modern = (terrain.count.y & MODERN_ON) != 0u && sun_found(sun);
+    let modern_on = (terrain.count.y & MODERN_ON) != 0u;
+    let modern = modern_on && sun_found(sun);
     let normal = normalize(pbr_input.world_normal);
     let ranges = cluster_ranges(pbr_input);
     let decals = decal_list(vertex_output, pbr_input, ranges, true);
     let pool = pool_at(pbr_input, decals, normal, TARGET_TERRAIN, POOL_EVEN_TONE);
     var incoming: ModernLight;
     var dynamic = vec3(0.0);
+    // Modern mode leaves dynamic light out of the vertex colours, so the sunless (and sky view) path adds it here.
+    if modern_on {
+        dynamic = dynamic_light(vertex_output.world_position, normal, ranges);
+    }
     if modern {
         let flat = normalize(cross(position_dx, position_dy));
         incoming = modern_light(vertex_output, pbr_input, sun, normal, normal, select(flat, -flat, dot(flat, normal) < 0.0), f32(terrain.count.y), vec4(0.0), false, pool, world_lookup());
-        dynamic = dynamic_light(vertex_output.world_position, normal, ranges);
     }
+    let vertex_light = select(light, min(light + dynamic, vec3(1.0)), any(dynamic > vec3(0.0)));
     var color = vec3(0.0);
     var texture = vec3(0.0);
     for (var k = 0u; k < count; k += 1u) {
@@ -220,7 +225,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
             let lit = pooled_surface_lit(wet, position, wet_normal(bumped, pool), incoming);
             color = mix(color, with_light(lit, wet, dynamic), alpha);
         } else {
-            color = mix(color, retail_lit(wet, light), alpha);
+            color = mix(color, retail_lit(wet, vertex_light), alpha);
         }
         texture = mix(texture, pbr_input.material.base_color.rgb, alpha);
     }

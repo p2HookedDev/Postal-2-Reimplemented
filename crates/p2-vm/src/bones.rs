@@ -237,7 +237,7 @@ impl BoneData {
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn get_bone_coords(&mut self, actor: ObjectId, bone: NameId) -> Value {
         let coords = |frame: Frame| {
-            let axes = frame.axes.map(|axis| normalized(axis.into()));
+            let axes = frame.axes.map(|axis| Vector::from(axis).normalize());
             Value::Struct(vec![Value::Vector(frame.origin.into()), Value::Vector(axes[0]), Value::Vector(axes[1]), Value::Vector(axes[2])])
         };
         if self.store.is_deleted(actor) {
@@ -252,7 +252,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn get_bone_rotation(&mut self, actor: ObjectId, bone: NameId) -> Value {
         let Some(Some(frame)) = self.bone_frame(actor, bone) else { return Value::Rotator([0; 3].into()) };
-        let [x, y, z] = frame.axes.map(|axis| normalized(axis.into()));
+        let [x, y, z] = frame.axes.map(Vector::from);
         Value::Rotator(crate::natives::orthogonal_rotation(x, y, z))
     }
 
@@ -464,11 +464,6 @@ pub(crate) fn reference_frame(bone: usize, q: [f32; 4], position: [f32; 3]) -> F
     let q = if bone == 0 { q } else { [-q[0], -q[1], -q[2], q[3]] };
     let length = q.iter().map(|c| c * c).sum::<f32>().sqrt().max(1e-8);
     Frame::from_quat(q.map(|c| c / length), 1.0, position)
-}
-
-pub(crate) fn normalized(v: Vector) -> Vector {
-    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if length < 1e-8 { v } else { v.map(|c| c / length) }
 }
 
 #[cfg(test)]

@@ -100,7 +100,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn spawn_particle_length(&mut self, emitter: ObjectId, start: Vector, end: Vector, size_step: f32) {
         let length = end - start;
-        let step = (if length.size_squared() < 1e-8 { length } else { length.safe_normal() }) * size_step;
+        let step = length.normalize() * size_step;
         let max = self.store.int_of(emitter, Prop::MaxParticles);
         let mut active = self.store.int_of(emitter, Prop::ActiveParticles);
         let mut offset = Vector::ZERO;

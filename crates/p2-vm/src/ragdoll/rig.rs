@@ -3,6 +3,7 @@ use p2_assets::{KaConeType, KaJointKind, KaShape, KaTwistType, KarmaAsset};
 use p2_physics::{JointLimit, JointParams, PartParams, Shape};
 use p2_math::Vector;
 use crate::bones::PosedMesh;
+use crate::natives::orthogonal_rotation;
 use p2_math::matrix_to_quat;
 use super::{Built, CONE_SCALE, CUT_SCALE, MAX_CONE, MIN_TWIST, TrackedJoint};
 
@@ -71,7 +72,7 @@ pub(super) fn build(asset: &KarmaAsset, mesh: &PosedMesh, frames: &[Frame], velo
         parts.push(PartParams {
             shapes,
             location: frame.origin.into(),
-            rotation: matrix_to_quat(orthonormal(frame.axes.map(Vector::from))),
+            rotation: matrix_to_quat(body_axes(frame.axes.map(Vector::from))),
             mass: model.mass * asset.mass_scale,
             center_of_mass: unreal(model.mass_offset.into()),
             inertia,
@@ -83,7 +84,7 @@ pub(super) fn build(asset: &KarmaAsset, mesh: &PosedMesh, frames: &[Frame], velo
     }
     let part_index = |name: &str| part_bones.iter().position(|(p, _)| p.eq_ignore_ascii_case(name)).map(|part| (part, part_bones[part].1));
     let unit = |bone: usize| {
-        let axes = orthonormal(frames[bone].axes.map(Vector::from)).map(<[f32; 3]>::from);
+        let axes = body_axes(frames[bone].axes.map(Vector::from)).map(<[f32; 3]>::from);
         Frame { axes, origin: frames[bone].origin }
     };
     let mut joints = Vec::new();
@@ -129,11 +130,10 @@ pub(super) fn build(asset: &KarmaAsset, mesh: &PosedMesh, frames: &[Frame], velo
     Some(Built { parts, joint_params: joints, part_of_bone, joints: tracked })
 }
 
-pub(super) fn orthonormal([x, y, _]: [Vector; 3]) -> [Vector; 3] {
-    let unit = |a: Vector| a / a.size().max(1e-8);
-    let x = unit(x);
-    let y = unit(y - x * y.dot(x));
-    [x, y, x.cross(y)]
+/// The game turns a body to its bone's rotation in whole rotator units, not to the exact bone axes.
+pub(super) fn body_axes(axes: [Vector; 3]) -> [Vector; 3] {
+    let [x, y, z] = axes.map(Vector::normalize);
+    orthogonal_rotation(x, y, z).axes()
 }
 
 pub(super) fn scale_frames(frames: &mut [Frame], own: &[f32], parents: &[usize]) {
@@ -163,11 +163,12 @@ pub(super) fn frame_scale(frame: &Frame) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use p2_math::Rotator;
 
     #[test]
-    fn orthonormal_keeps_x() {
-        let [x, y, z] = orthonormal([[2.0, 0.0, 0.0].into(), [1.0, 3.0, 0.0].into(), [0.0; 3].into()]);
-        assert_eq!((x, y, z), (Vector::new(1.0, 0.0, 0.0), Vector::new(0.0, 1.0, 0.0), Vector::new(0.0, 0.0, 1.0)));
+    fn body_axes_turn_by_whole_units() {
+        let axes = body_axes([[2.0, 0.0, 0.0].into(), [1.0, 3.0, 0.0].into(), [0.0; 3].into()]);
+        assert_eq!(axes, Rotator::ZERO.axes());
     }
 
     #[test]

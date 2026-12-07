@@ -98,8 +98,7 @@ impl<L: LoaderRef> Vm<L> {
                 } else {
                     let centre = self.store.vector(other, Prop::Location);
                     let (r, h) = (radius + self.store.float_of(other, Prop::CollisionRadius), height + self.store.float_of(other, Prop::CollisionHeight));
-                    let inside = (start[0] - centre[0]).hypot(start[1] - centre[1]) < r && (start[2] - centre[2]).abs() < h;
-                    if inside { None } else { segment_cylinder(start, end, centre, r, h).map(|hit| ((hit.time - CYLINDER_PULL_BACK).max(0.0), hit.normal)) }
+                    segment_cylinder(start, end, centre, r, h).map(|hit| ((hit.time - CYLINDER_PULL_BACK).max(0.0), hit.normal))
                 };
                 let Some((time, normal)) = hit else { continue };
                 if blocks {

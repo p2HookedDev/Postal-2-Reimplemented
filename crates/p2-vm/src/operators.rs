@@ -1,4 +1,4 @@
-use p2_math::Vector;
+use p2_math::{Rotator, Vector};
 use crate::interp::{float, int};
 use crate::native_id::Native;
 use crate::natives::{bool_arg, float_arg, int_arg, name_arg, object_arg, orthogonal_rotation, rot3, vec3};
@@ -55,7 +55,7 @@ fn scalar_operator(native: Native, args: &[Value]) -> Option<Value> {
         Native::Add_FloatFloat => Value::Float(float_arg(args, 0) + float_arg(args, 1)),
         Native::Subtract_FloatFloat => Value::Float(float_arg(args, 0) - float_arg(args, 1)),
         Native::Multiply_FloatFloat => Value::Float(float_arg(args, 0) * float_arg(args, 1)),
-        Native::Divide_FloatFloat => Value::Float(float_arg(args, 0) / float_arg(args, 1)),
+        Native::Divide_FloatFloat => Value::Float(if float_arg(args, 1) == 0.0 { 0.0 } else { float_arg(args, 0) / float_arg(args, 1) }),
         Native::Percent_FloatFloat => Value::Float(float_arg(args, 0) % float_arg(args, 1)),
         Native::MultiplyMultiply_FloatFloat => Value::Float(float_arg(args, 0).powf(float_arg(args, 1))),
         Native::Less_FloatFloat => Value::Bool(float_arg(args, 0) < float_arg(args, 1)),
@@ -126,17 +126,13 @@ fn spatial(native: Native, args: &[Value]) -> Option<Value> {
         Native::Multiply_VectorVector => Value::Vector(v(0) * v(1)),
         Native::Multiply_VectorFloat => Value::Vector(v(0) * float_arg(args, 1)),
         Native::Multiply_FloatVector => Value::Vector(v(1) * float_arg(args, 0)),
-        Native::Divide_VectorFloat => Value::Vector(v(0) / float_arg(args, 1)),
+        Native::Divide_VectorFloat => Value::Vector(reciprocal(float_arg(args, 1)).map_or(Vector::ZERO, |s| v(0) * s)),
         Native::Dot_VectorVector => Value::Float(v(0).dot(v(1))),
         Native::Cross_VectorVector => Value::Vector(v(0).cross(v(1))),
         Native::EqualEqual_VectorVector => Value::Bool(v(0) == v(1)),
         Native::NotEqual_VectorVector => Value::Bool(v(0) != v(1)),
         Native::VSize => Value::Float(v(0).size()),
-        Native::Normal => {
-            let value = v(0);
-            let length = value.size();
-            Value::Vector(if length > 0.0 { value / length } else { Vector::ZERO })
-        }
+        Native::Normal => Value::Vector(v(0).safe_normal()),
         Native::VLerp => Value::Vector(v(0).lerp(v(1), float_arg(args, 2))),
         Native::MirrorVectorByNormal => Value::Vector(v(0).mirror_by_normal(v(1))),
         Native::GreaterGreater_VectorRotator => Value::Vector(r(1).rotate(v(0))),
@@ -154,7 +150,7 @@ fn spatial(native: Native, args: &[Value]) -> Option<Value> {
         Native::Subtract_RotatorRotator => Value::Rotator(r(0) - r(1)),
         Native::Multiply_RotatorFloat => Value::Rotator(r(0).scale(float_arg(args, 1))),
         Native::Multiply_FloatRotator => Value::Rotator(r(1).scale(float_arg(args, 0))),
-        Native::Divide_RotatorFloat => Value::Rotator(r(0).map(|c| (c as f32 / float_arg(args, 1)) as i32)),
+        Native::Divide_RotatorFloat => Value::Rotator(reciprocal(float_arg(args, 1)).map_or(Rotator::ZERO, |s| r(0).scale(s))),
         Native::EqualEqual_RotatorRotator => Value::Bool(r(0) == r(1)),
         Native::NotEqual_RotatorRotator => Value::Bool(r(0) != r(1)),
         _ => return None,
@@ -172,11 +168,11 @@ fn assignment(native: Native, args: &mut [Value]) -> Option<Value> {
         Native::DivideEqual_ByteByte => Value::Byte(byte(left).checked_div(byte(right)).unwrap_or(0)),
         Native::MultiplyEqual_VectorFloat => Value::Vector(v(left) * float(right)),
         Native::MultiplyEqual_VectorVector => Value::Vector(v(left) * v(right)),
-        Native::DivideEqual_VectorFloat => Value::Vector(v(left) * (1.0 / float(right))),
+        Native::DivideEqual_VectorFloat => Value::Vector(reciprocal(float(right)).map_or(v(left), |s| v(left) * s)),
         Native::AddEqual_VectorVector => Value::Vector(v(left) + v(right)),
         Native::SubtractEqual_VectorVector => Value::Vector(v(left) - v(right)),
         Native::MultiplyEqual_RotatorFloat => Value::Rotator(r(left).scale(float(right))),
-        Native::DivideEqual_RotatorFloat => Value::Rotator(r(left).map(|c| (c as f32 / float(right)) as i32)),
+        Native::DivideEqual_RotatorFloat => Value::Rotator(reciprocal(float(right)).map_or(r(left), |s| r(left).scale(s))),
         Native::AddEqual_RotatorRotator => Value::Rotator(r(left) + r(right)),
         Native::SubtractEqual_RotatorRotator => Value::Rotator(r(left) - r(right)),
         Native::AddEqual_IntInt => Value::Int(int(left).wrapping_add(int(right))),
@@ -186,7 +182,7 @@ fn assignment(native: Native, args: &mut [Value]) -> Option<Value> {
         Native::AddEqual_FloatFloat => Value::Float(float(left) + float(right)),
         Native::SubtractEqual_FloatFloat => Value::Float(float(left) - float(right)),
         Native::MultiplyEqual_FloatFloat => Value::Float(float(left) * float(right)),
-        Native::DivideEqual_FloatFloat => Value::Float(float(left) / float(right)),
+        Native::DivideEqual_FloatFloat => Value::Float(if float(right) == 0.0 { float(left) } else { float(left) / float(right) }),
         Native::ConcatEqual_StrStr | Native::AtEqual_StrStr => {
             let (Value::Str(a), Value::Str(b)) = (&*left, &*right) else { return None };
             let separator = if native == Native::AtEqual_StrStr { " " } else { "" };
@@ -239,6 +235,11 @@ fn vector_out(native: Native, args: &mut [Value]) -> Option<Value> {
         _ => return None,
     }
     Some(Value::Int(0))
+}
+
+/// The game divides by multiplying with the reciprocal; a zero divisor only warns and writes no result.
+fn reciprocal(divisor: f32) -> Option<f32> {
+    (divisor != 0.0).then(|| 1.0 / divisor)
 }
 
 fn spring(dest: f32, current: f32, delta: f32, constant: f32) -> f32 {

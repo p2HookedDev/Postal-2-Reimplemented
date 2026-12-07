@@ -97,10 +97,7 @@ pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option
         Some(location) if is_struct_value(location) => vec3(Some(location)),
         _ => this.map_or(Vector::ZERO, |this| vm.store.vector(this, Prop::Location)),
     };
-    let within = |store: &ObjectStore, centre: Vector, object: ObjectId| {
-        let at = store.vector(object, Prop::Location);
-        (0..3).map(|i| (at[i] - centre[i]).powi(2)).sum::<f32>() <= radius * radius
-    };
+    let within = |store: &ObjectStore, centre: Vector, object: ObjectId, radius: f32| (store.vector(object, Prop::Location) - centre).size_squared() < radius * radius;
     let items = match native {
         Native::AllActors | Native::DynamicActors | Native::AllObjects => {
             let tag = match args.get(1) {
@@ -121,11 +118,7 @@ pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option
         Native::BasedActors => objects(&vm.store, &mut vm.script.lookups, &|object| this.is_some() && vm.store.get(object, Prop::Base) == Some(Value::Object(this))),
         Native::RadiusActors => {
             let centre = centre(vm);
-            objects(&vm.store, &mut vm.script.lookups, &|object| {
-                let radius = radius + vm.store.float_of(object, Prop::CollisionRadius);
-                let at = vm.store.vector(object, Prop::Location);
-                (0..3).map(|i| (at[i] - centre[i]).powi(2)).sum::<f32>() < radius * radius
-            })
+            objects(&vm.store, &mut vm.script.lookups, &|object| within(&vm.store, centre, object, radius + vm.store.float_of(object, Prop::CollisionRadius)))
         }
         Native::CollidingActors | Native::VisibleCollidingActors => {
             let at = centre(vm);
@@ -133,7 +126,7 @@ pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option
             let visible = native == Native::VisibleCollidingActors;
             let ignore_hidden = visible && args.get(3).is_some_and(truthy);
             let mut items = of_class(&vm.store, &mut vm.script.lookups, &mut near.into_iter().map(|e| e.actor), &|object| {
-                vm.store.flag_of(object, Prop::bCollideActors) && !(ignore_hidden && vm.store.flag_of(object, Prop::bHidden)) && within(&vm.store, at, object)
+                vm.store.flag_of(object, Prop::bCollideActors) && !(ignore_hidden && vm.store.flag_of(object, Prop::bHidden)) && within(&vm.store, at, object, radius)
             });
             if visible {
                 vm.keep_line_of_sight(this, at, &mut items);

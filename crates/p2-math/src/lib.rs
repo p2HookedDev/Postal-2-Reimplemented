@@ -155,7 +155,13 @@ impl Vector {
     #[inline]
     pub fn safe_normal(self) -> Self {
         let squared = self.size_squared();
-        if squared < 1e-8 { Self::ZERO } else { self * (1.0 / squared.sqrt()) }
+        if f64::from(squared) < 1e-8 { Self::ZERO } else { self * (1.0 / squared.sqrt()) }
+    }
+
+    #[inline]
+    pub fn normalize(self) -> Self {
+        let squared = self.size_squared();
+        if f64::from(squared) < 1e-8 { self } else { self * (1.0 / squared.sqrt()) }
     }
 
     #[inline]
@@ -531,6 +537,8 @@ mod tests {
     fn safe_normal_is_zero_for_tiny_vectors() {
         assert_eq!(Vector::new(5e-5, 0.0, 0.0).safe_normal(), Vector::ZERO);
         assert!(near(Vector::new(0.0, 3.0, 4.0).safe_normal(), Vector::new(0.0, 0.6, 0.8)));
+        assert_eq!(Vector::new(1e-4, 0.0, 0.0).safe_normal(), Vector::ZERO);
+        assert_eq!(Vector::new(5e-5, 0.0, 0.0).normalize(), Vector::new(5e-5, 0.0, 0.0));
     }
 
     #[test]

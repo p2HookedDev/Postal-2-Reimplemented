@@ -27,9 +27,7 @@ pub fn segment_cylinder(start: Vector, end: Vector, center: Vector, radius: f32,
         if d[0] * s[0] + d[1] * s[1] >= -0.1 {
             return None;
         }
-        let length = s[0].hypot(s[1]);
-        let normal = if length > 1e-6 { Vector::new(s[0] / length, s[1] / length, 0.0) } else { Vector::ZERO };
-        return Some(Hit { time: 0.0, location: start, normal });
+        return Some(Hit { time: 0.0, location: start, normal: Vector::new(s[0], s[1], 0.0).safe_normal() });
     }
     let (circle_in, circle_out) = if a < 1e-6 {
         if c > 0.0 {

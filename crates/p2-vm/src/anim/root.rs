@@ -1,7 +1,7 @@
 use p2_assets::pose::{Frame, LocalBone, mesh_to_world};
-use p2_math::Rotator;
+use p2_math::{Rotator, Vector};
 
-use crate::bones::{normalized, reference_frame};
+use crate::bones::reference_frame;
 use crate::collision::Placement;
 use crate::native_id::Native;
 use crate::natives::orthogonal_rotation;
@@ -73,7 +73,7 @@ impl<L: LoaderRef> Vm<L> {
         match native {
             Native::GetRootLocation => Value::Vector(root.map_or([0.0; 3], |root| root.origin).into()),
             Native::GetRootRotation => Value::Rotator(root.map_or(Rotator::from([0; 3]), |root| {
-                let [x, y, z] = root.axes.map(|axis| normalized(axis.into()));
+                let [x, y, z] = root.axes.map(|axis| Vector::from(axis).normalize());
                 orthogonal_rotation(x, y, z)
             })),
             Native::GetRootLocationDelta => {

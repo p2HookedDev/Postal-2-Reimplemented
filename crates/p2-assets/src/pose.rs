@@ -50,8 +50,7 @@ impl Frame {
     }
 
     pub fn from_rotator(rotation: [i32; 3]) -> Self {
-        let axes = p2_math::axes_at(rotation.map(p2_math::radians));
-        Self { axes: axes.map(<[f32; 3]>::from), origin: [0.0; 3] }
+        Self { axes: Rotator::from(rotation).axes().map(<[f32; 3]>::from), origin: [0.0; 3] }
     }
 
     fn scale(s: [f32; 3]) -> Self {
