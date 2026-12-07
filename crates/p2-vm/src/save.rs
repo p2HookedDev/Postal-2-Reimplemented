@@ -156,7 +156,8 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    fn is_transient_object(&self, object: ObjectId) -> bool {
+    /// An object a script made with `new`: it names no package export.
+    pub fn is_transient_object(&self, object: ObjectId) -> bool {
         let object = self.store.object(object);
         object.path.starts_with(TRANSIENT) && object.class.is_some_and(|class| !self.store.class(class).is_actor())
     }

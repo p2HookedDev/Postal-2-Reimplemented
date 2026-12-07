@@ -15,11 +15,11 @@ pub(super) fn pawn_models(
     cache: &MaterialCache,
     animations: &mut HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>,
     vm_animations: &VmAnimations,
-    pawns: HashMap<(String, Vec<Option<String>>), Vec<SkeletalActor>>,
+    pawns: HashMap<(String, Vec<Option<SkinMaterial>>), Vec<SkeletalActor>>,
     attachments: &HashMap<ObjectId, Vec<SkeletalActor>>,
 ) -> PawnParts {
     let mut parts = PawnParts::default();
-    let mut attached_instances: HashMap<(String, Vec<Option<String>>), Vec<(FollowBone, Mat4, ActorLighting)>> = HashMap::new();
+    let mut attached_instances: HashMap<(String, Vec<Option<SkinMaterial>>), Vec<(FollowBone, Mat4, ActorLighting)>> = HashMap::new();
     for ((mesh_path, skins), actors) in pawns {
         let Some((mesh, mesh_id, sections, handles)) = skeletal_sections(game, t, cache, &mesh_path, &skins)
         else {

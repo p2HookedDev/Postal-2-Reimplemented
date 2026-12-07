@@ -79,7 +79,8 @@ properties!(
     Bone, StaticMeshInstance, AntiPortal,
     Texture,
     Actions, StartControlPoint, EndControlPoint, FluidXSize, FluidYSize, FluidGridSpacing, FluidGridType, ProjTexture, FOV, MaxTraceDistance,
-    Material, Material1, Material2, Diffuse, SelfIllumination,
+    Material, Material1, Material2, Diffuse, SelfIllumination, CombineOperation, AlphaOperation, Mask, InvertMask, Modulate2X,
+    Modulate4X,
     ForcedVisibilityZoneTag, bAcceptsProjectors, AmbientHue, AmbientSaturation, AmbientBrightness, bDistanceFog,
     DistanceFogColor, DistanceFogStart, DistanceFogEnd, FrameBufferBlendingOp, MaterialBlendingOp, bProjectBSP,
     bProjectTerrain, bProjectStaticMesh, bProjectActor, bProjectOnUnlit, ProjectTag, bDisturbFluidSurface, SkyZone,
@@ -103,7 +104,8 @@ pub(crate) const DRAWN: &[Prop] = &[
     Prop::Disabled, Prop::Mesh, Prop::StaticMesh, Prop::Skins, Prop::DrawType, Prop::bUnlit, Prop::AmbientGlow,
     Prop::MaxLights, Prop::StaticMeshInstance, Prop::bCollideActors, Prop::bBlockActors, Prop::ForcedVisibilityZoneTag,
     Prop::bStatic, Prop::bAcceptsProjectors, Prop::Texture, Prop::Style, Prop::Tag, Prop::bCorona,
-    Prop::CullDistance, Prop::MyType, Prop::bOnFire,
+    Prop::CullDistance, Prop::MyType, Prop::bOnFire, Prop::Material1, Prop::Material2, Prop::Mask, Prop::CombineOperation,
+    Prop::AlphaOperation, Prop::InvertMask, Prop::Modulate2X, Prop::Modulate4X,
 ];
 
 macro_rules! kinds {

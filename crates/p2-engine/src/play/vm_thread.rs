@@ -127,7 +127,7 @@ pub(super) enum CanvasModel {
 
 pub struct CanvasMesh {
     pub path: String,
-    pub skins: Vec<Option<String>>,
+    pub skins: Vec<Option<p2_render::world::level::SkinMaterial>>,
     pub follow: FollowActor,
 }
 

@@ -2,11 +2,11 @@ use bevy::asset::Handle;
 use bevy::mesh::Mesh;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use p2_assets::{SkeletalMesh, StaticMesh, read_skeletal_mesh};
-use p2_bevy_assets::library::{Game, export_reference};
+use p2_bevy_assets::library::Game;
 use p2_bevy_assets::{character_smoothing, skeletal_mesh_to_meshes, skin_bind, smoothed_skeletal_mesh, static_mesh_to_meshes};
 use p2_package::PackageId;
 
-use super::{MaterialCache, SceneAssets};
+use super::{MaterialCache, SceneAssets, SkinMaterial};
 use crate::world::scene::{MaterialImages, SectionView, Skin};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,7 +48,7 @@ pub fn skeletal_sections<S: SceneAssets>(
     t: &mut S,
     cache: &MaterialCache,
     path: &str,
-    skins: &[Option<String>],
+    skins: &[Option<SkinMaterial>],
 ) -> Option<(SkeletalMesh, PackageId, Vec<SectionView>, Vec<Handle<Mesh>>)> {
     let (mesh_id, mesh_export) = game.export_by_path_of_class(path, SKELETAL_MESH)?;
     let mesh = {
@@ -73,7 +73,7 @@ pub fn skeletal_mesh_sections<S: SceneAssets>(
     cache: &MaterialCache,
     mesh: &SkeletalMesh,
     mesh_id: PackageId,
-    skins: &[Option<String>],
+    skins: &[Option<SkinMaterial>],
     skinning: Skinning,
 ) -> (Vec<SectionView>, Vec<Handle<Mesh>>) {
     let mut handles = Vec::new();
@@ -86,15 +86,11 @@ pub fn skeletal_mesh_sections<S: SceneAssets>(
         .map(|(section, material)| {
             let handle = t.add_mesh(section);
             handles.push(handle.clone());
-            let skin = skins.get(usize::from(material)).cloned().flatten();
-            let found = match skin.and_then(|skin| game.export_by_path(&skin)) {
-                Some((package, export)) => cache.images(game, t, package, export_reference(export)),
-                None => mesh
-                    .materials
-                    .get(usize::from(material))
-                    .or(mesh.materials.first())
-                    .and_then(|&material| cache.images(game, t, mesh_id, material)),
-            };
+            let skin = skins.get(usize::from(material)).and_then(Option::as_ref);
+            let found = skin.and_then(|skin| cache.skin_images(game, t, skin)).or_else(|| {
+                let material = mesh.materials.get(usize::from(material)).or(mesh.materials.first())?;
+                cache.images(game, t, mesh_id, *material)
+            });
             SectionView { no_scene_lights: true, skin: gpu_skin.clone(), ..SectionView::textured(handle, found) }
         })
         .collect();

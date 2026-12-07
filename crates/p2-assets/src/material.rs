@@ -126,7 +126,7 @@ impl FrameBufferBlending {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ColorOperation {
     Material1,
     Material2,
@@ -155,7 +155,7 @@ impl ColorOperation {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AlphaOperation {
     Mask,
     Multiply,
@@ -302,7 +302,7 @@ pub struct Combiner {
     pub ops: CombineOps,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CombineOps {
     pub color: ColorOperation,
     pub alpha: AlphaOperation,
@@ -311,6 +311,11 @@ pub struct CombineOps {
 }
 
 impl CombineOps {
+    pub fn of_script(color: u8, alpha: u8, invert_mask: bool, [modulate2x, modulate4x]: [bool; 2]) -> Self {
+        let modulate = if modulate4x { 4 } else if modulate2x { 2 } else { 1 };
+        Self { color: ColorOperation::from_byte(color), alpha: AlphaOperation::from_byte(alpha), invert_mask, modulate }
+    }
+
     /// `mask` `None` uses `a`'s alpha; subtract is `b` − `a`, add-with-mask is `b` + mask alpha × `a` (unverified).
     pub fn texel(&self, a: [u8; 4], b: [u8; 4], mask: Option<[u8; 4]>) -> [u8; 4] {
         let f = |c: u8| f32::from(c) / 255.0;
@@ -342,17 +347,16 @@ impl CombineOps {
 
 pub fn read_combiner<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src: Source<'a>, export: usize) -> Result<Combiner, Error> {
     let object = objects.read(src, export)?;
-    let modulate = if object.bool("Modulate4X") { 4 } else if object.bool("Modulate2X") { 2 } else { 1 };
     Ok(Combiner {
         material1: object.reference_in(MATERIAL1, src.package),
         material2: object.reference_in(MATERIAL2, src.package),
         mask: object.reference_in(MASK, src.package),
-        ops: CombineOps {
-            color: ColorOperation::from_byte(object.byte(COMBINE_OPERATION)),
-            alpha: AlphaOperation::from_byte(object.byte("AlphaOperation")),
-            invert_mask: object.bool("InvertMask"),
-            modulate,
-        },
+        ops: CombineOps::of_script(
+            object.byte(COMBINE_OPERATION),
+            object.byte("AlphaOperation"),
+            object.bool("InvertMask"),
+            [object.bool("Modulate2X"), object.bool("Modulate4X")],
+        ),
     })
 }
 
@@ -640,6 +644,13 @@ mod tests {
         let panner = UvModifier::Panner { direction: [0.0, 1.0], rate: 0.5 };
         let m = panner.matrix(3.0, [256.0, 256.0]);
         assert!(m[0][2].abs() < 1e-6 && (m[1][2] - 0.5).abs() < 1e-6, "{m:?}");
+    }
+
+    #[test]
+    fn a_combiners_script_bytes_pick_its_ops_and_four_times_wins_over_two() {
+        let ops = CombineOps::of_script(2, 3, true, [true, true]);
+        assert_eq!(ops, CombineOps { color: ColorOperation::Multiply, alpha: AlphaOperation::Material1, invert_mask: true, modulate: 4 });
+        assert_eq!(CombineOps::of_script(2, 0, false, [true, false]).modulate, 2);
     }
 
     #[test]

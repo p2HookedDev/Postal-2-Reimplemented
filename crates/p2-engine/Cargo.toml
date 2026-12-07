@@ -32,5 +32,8 @@ p2-particles.workspace = true
 p2-render-cpu.workspace = true
 chrono.workspace = true
 
+[dev-dependencies]
+p2-test-package.workspace = true
+
 [lints]
 workspace = true

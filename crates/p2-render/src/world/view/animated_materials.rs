@@ -125,13 +125,10 @@ pub(crate) struct RowsPart<M> {
     bind: fn(&mut M, u32, Option<Handle<Image>>),
 }
 
-/// The parts of a material the animation writes; a part a material does not hold is never registered on it.
 pub(crate) trait MovingParts: Asset + Sized {
     const BASE: Option<Part<Self, StandardMaterial>> = None;
-    /// The base UV rows of a material whose own shader applies them in place of a `StandardMaterial` base.
     const BASE_ROWS: Option<Part<Self, [Vec4; 2]>> = None;
     const LAYERS: Option<Part<Self, ShaderLayers>> = None;
-    /// Set on a material whose shader reads its moves from the shared rows (`with_moves`).
     const ROWS: Option<RowsPart<Self>> = None;
 }
 

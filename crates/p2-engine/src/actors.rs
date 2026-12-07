@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
-use p2_assets::EDrawType;
+use p2_assets::{CombineOps, EDrawType};
 use p2_math::{Rotator, Vector};
 use p2_render_cpu::{MeshLight, MeshPlacement, hsv_color};
 use rustc_hash::FxHashMap;
 
 use p2_render::lighting::actor_light::{ActorLighting, DEFAULT_MAX_LIGHTS};
 use p2_render::effects::particle_frame::LiquidRole;
+use p2_render::world::level::{CombinedSkin, SkinMaterial};
 use p2_render::world::scene::ZoneFog;
 use p2_particles::{EmitterKind, EmitterProperties, EmitterSettings, PropertyValue};
 use p2_vm::{ERenderStyle, Kind, LoaderRef, ObjectId, Prop, Value, Vm};
@@ -78,7 +79,7 @@ pub struct SkeletalActor {
     pub rotation: Rotator,
     pub scale: Vector,
     pub pre_pivot: Vector,
-    pub skins: Vec<Option<String>>,
+    pub skins: Vec<Option<SkinMaterial>>,
     pub attached_to: Option<(ObjectId, String)>,
     pub relative_location: Vector,
     pub relative_rotation: Rotator,
@@ -97,8 +98,25 @@ pub(crate) fn object_path(vm: &Vm<impl LoaderRef>, object: ObjectId, property: P
     vm.store.object_of(object, property).map(|found| vm.store.object(found).path.clone())
 }
 
-pub(crate) fn skin_paths(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vec<Option<String>> {
-    vm.store.objects_of(actor, Prop::Skins).map(|skin| skin.map(|skin| vm.store.object(skin).path.clone())).collect()
+pub(crate) fn skin_materials(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vec<Option<SkinMaterial>> {
+    vm.store.objects_of(actor, Prop::Skins).map(|skin| skin.map(|skin| skin_material(vm, skin))).collect()
+}
+
+/// A Combiner a script made with `new` (the fists' bloody hands) names no package export, so it crosses by its parts.
+fn skin_material(vm: &Vm<impl LoaderRef>, skin: ObjectId) -> SkinMaterial {
+    if vm.store.is_a(skin, Kind::Combiner)
+        && vm.is_transient_object(skin)
+        && let (Some(material1), Some(material2)) = (object_path(vm, skin, Prop::Material1), object_path(vm, skin, Prop::Material2))
+    {
+        let ops = CombineOps::of_script(
+            vm.store.byte_of(skin, Prop::CombineOperation),
+            vm.store.byte_of(skin, Prop::AlphaOperation),
+            vm.store.flag_of(skin, Prop::InvertMask),
+            [vm.store.flag_of(skin, Prop::Modulate2X), vm.store.flag_of(skin, Prop::Modulate4X)],
+        );
+        return SkinMaterial::Combined(CombinedSkin { material1, material2, mask: object_path(vm, skin, Prop::Mask), ops });
+    }
+    SkinMaterial::Path(vm.store.object(skin).path.clone())
 }
 
 pub fn actor_look(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> u64 {
@@ -140,7 +158,7 @@ pub fn skeletal_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Skelet
         rotation,
         scale,
         pre_pivot,
-        skins: skin_paths(vm, actor),
+        skins: skin_materials(vm, actor),
         lighting: actor_lighting(vm, actor),
     })
 }
@@ -200,7 +218,7 @@ pub struct MeshActor {
     pub lighting: ActorLighting,
     pub blocks: bool,
     pub forced_zone_tag: Option<p2_vm::NameId>,
-    pub skins: Vec<Option<String>>,
+    pub skins: Vec<Option<SkinMaterial>>,
     pub object: ObjectId,
     pub movable: bool,
     pub accepts_projectors: bool,
@@ -219,7 +237,7 @@ pub fn mesh_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<MeshActor>
         lighting: actor_lighting(vm, actor),
         blocks: vm.store.flag_of(actor, Prop::bCollideActors) && vm.store.flag_of(actor, Prop::bBlockActors),
         forced_zone_tag: Some(vm.store.name_of(actor, Prop::ForcedVisibilityZoneTag)).filter(|&tag| tag != p2_vm::NameId::NONE),
-        skins: skin_paths(vm, actor),
+        skins: skin_materials(vm, actor),
         object: actor,
         movable: !vm.store.flag_of(actor, Prop::bStatic),
         accepts_projectors: vm.store.flag_of(actor, Prop::bAcceptsProjectors),
@@ -467,7 +485,32 @@ pub fn projector_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Proje
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, LiquidRole, liquid_role, look_key};
+    use super::{CombineOps, CombinedSkin, Kind, LiquidRole, Prop, SkinMaterial, Value, Vm, liquid_role, look_key, skin_material};
+    use p2_test_package::{PackageBuilder, PropertyType};
+
+    #[test]
+    fn a_combiner_a_script_made_crosses_by_its_parts_and_a_package_skin_by_its_path() {
+        let mut package = PackageBuilder::new("Fists");
+        let combiner = package.class("Combiner", None);
+        for (name, kind) in [("Material1", PropertyType::Object), ("Material2", PropertyType::Object), ("CombineOperation", PropertyType::Byte)] {
+            package.property(combiner, name, kind, 0);
+        }
+        let dir = package.write_to_temp("run-time-combiner").expect("the package is written");
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).expect("the folder is read");
+        loader.load("Fists").expect("the package loads");
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let class = vm.find_class("Fists", "Combiner").expect("the class is found");
+        let made = vm.new_object(class, None);
+        let (hands, blood) = (vm.stub("Skins.Hands", "Texture"), vm.stub("Skins.Blood", "Texture"));
+        vm.store.set(made, Prop::Material1, Value::Object(Some(hands)));
+        vm.store.set(made, Prop::Material2, Value::Object(Some(blood)));
+        vm.store.set(made, Prop::CombineOperation, Value::Byte(2));
+
+        let ops = CombineOps::of_script(2, 0, false, [false; 2]);
+        let parts = CombinedSkin { material1: "Skins.Hands".into(), material2: "Skins.Blood".into(), mask: None, ops };
+        assert_eq!(skin_material(&vm, made), SkinMaterial::Combined(parts));
+        assert_eq!(skin_material(&vm, hands), SkinMaterial::Path("Skins.Hands".into()));
+    }
 
     #[test]
     fn each_fluid_class_draws_as_its_role() {

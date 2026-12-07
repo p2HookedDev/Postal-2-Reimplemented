@@ -12,7 +12,7 @@ use p2_collision::MeshCollision;
 use p2_math::{Rotator, Vector};
 use p2_package::{Package, PackageId};
 use p2_render_cpu::{AntiportalActor, MeshPlacement, instance_fits};
-use super::{MaterialCache, PendingAssets, SceneAssets};
+use super::{MaterialCache, PendingAssets, SceneAssets, SkinMaterial};
 use super::mesh_sections::use_uv_stream;
 use crate::lighting::actor_light::{ActorLit, LightEnvironment, MeshLighting, keep_for_relighting};
 use crate::world::components::FollowActor;
@@ -237,7 +237,7 @@ fn static_mesh_models(
 pub fn resolve_mesh_paths(
     game: &mut Game,
     id: PackageId,
-    mesh_paths: BTreeMap<(String, Vec<Option<String>>), Vec<MeshPlacing<Option<String>>>>,
+    mesh_paths: BTreeMap<(String, Vec<Option<SkinMaterial>>), Vec<MeshPlacing<Option<String>>>>,
     placements: &mut BTreeMap<((PackageId, i32), Vec<(PackageId, i32)>), Vec<MeshPlacing<Option<i32>>>>,
 ) -> usize {
     let mut missing = 0;
@@ -248,7 +248,8 @@ pub fn resolve_mesh_paths(
             missing += 1;
             continue;
         };
-        let skins = skins.iter().map(|skin| skin.as_deref().and_then(&mut export).unwrap_or((id, 0))).collect();
+        // A Combiner a script made before the scene was built has no package path: the mesh's own material draws.
+        let skins = skins.iter().map(|skin| skin.as_ref().and_then(SkinMaterial::path).and_then(&mut export).unwrap_or((id, 0))).collect();
         let actors = actors
             .into_iter()
             .map(|MeshPlacing { transform, instance, placement, follow, fixed, only_from }| {

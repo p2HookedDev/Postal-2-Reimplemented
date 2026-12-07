@@ -3,7 +3,7 @@ use super::*;
 pub(super) struct MapActors {
     pub(super) terrain_infos: Vec<p2_assets::Terrain>,
     pub(super) start: Option<(Vector, Rotator)>,
-    pub(super) mesh_paths: BTreeMap<(String, Vec<Option<String>>), Vec<MeshPlacing<Option<String>>>>,
+    pub(super) mesh_paths: BTreeMap<(String, Vec<Option<SkinMaterial>>), Vec<MeshPlacing<Option<String>>>>,
     pub(super) zone_fogs: Vec<Option<p2_render::world::scene::ZoneFog>>,
     pub(super) terrain_zones: Vec<bool>,
     pub(super) mesh_lights: FxHashMap<i32, p2_render_cpu::MeshLight>,
@@ -12,7 +12,7 @@ pub(super) struct MapActors {
     pub(super) attachments: HashMap<ObjectId, Vec<SkeletalActor>>,
     pub(super) script_errors: usize,
     pub(super) played: (Vm<Arc<Loader>>, Arc<Loader>, Option<(ObjectId, Option<ObjectId>)>, Vec<Option<ObjectId>>),
-    pub(super) pawns: HashMap<(String, Vec<Option<String>>), Vec<SkeletalActor>>,
+    pub(super) pawns: HashMap<(String, Vec<Option<SkinMaterial>>), Vec<SkeletalActor>>,
     pub(super) projectors: Vec<ProjectorActor>,
     pub(super) antiportal_paths: Vec<(String, MeshPlacement)>,
     pub(super) emitters: Vec<(ObjectId, EmitterActor)>,
@@ -24,7 +24,7 @@ pub(super) struct MapActors {
 pub(super) fn read_map_actors(started: StartedVm, model: &Model) -> MapActors {
     let mut terrain_infos = Vec::new();
     let mut start = None;
-    let mut mesh_paths: BTreeMap<(String, Vec<Option<String>>), Vec<MeshPlacing<Option<String>>>> = BTreeMap::new();
+    let mut mesh_paths: BTreeMap<(String, Vec<Option<SkinMaterial>>), Vec<MeshPlacing<Option<String>>>> = BTreeMap::new();
     let mut zone_fogs = Vec::new();
     let mut terrain_zones = Vec::new();
     let mut mesh_lights = FxHashMap::default();
@@ -32,7 +32,7 @@ pub(super) fn read_map_actors(started: StartedVm, model: &Model) -> MapActors {
     let mut level_info = None;
     let mut level_brightness = 1.0;
     let mut attachments: HashMap<ObjectId, Vec<SkeletalActor>> = HashMap::new();
-    let mut pawns: HashMap<(String, Vec<Option<String>>), Vec<SkeletalActor>> = HashMap::new();
+    let mut pawns: HashMap<(String, Vec<Option<SkinMaterial>>), Vec<SkeletalActor>> = HashMap::new();
     let mut projectors = Vec::new();
     let mut antiportal_paths = Vec::new();
     let mut emitters = Vec::new();

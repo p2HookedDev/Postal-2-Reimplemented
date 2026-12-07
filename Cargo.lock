@@ -4186,6 +4186,7 @@ dependencies = [
  "p2-render",
  "p2-render-cpu",
  "p2-script",
+ "p2-test-package",
  "p2-vm",
  "rodio",
  "rustc-hash 2.1.3",

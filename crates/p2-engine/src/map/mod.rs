@@ -36,7 +36,7 @@ use p2_bevy_assets::library::{Game, Library, LoadError, LoadProgress, Picture, e
 use hud::loading::read_progress_bar;
 use p2_render::world::view::{ActorLook, ActorMaterials, ActorModel, CanvasDrawn, FollowActor, MainView, MapModel, OverlaySlot, SceneView, OVERLAY_LAYERS, spawn_actor_sections};
 use p2_render::world::scene::{MovingModel, Scene, SectionView, Sky, LayeredByZone, ZoneCulled};
-use p2_render::world::level::{ActorTexture, MaterialSwitches, PendingAssets, SceneAssets, SectionChunks, MaterialCache, projector_image, sections_of_static_mesh, skeletal_sections};
+use p2_render::world::level::{ActorTexture, MaterialSwitches, PendingAssets, SceneAssets, SectionChunks, MaterialCache, SkinMaterial, projector_image, sections_of_static_mesh, skeletal_sections};
 use p2_host::frame_times::FrameTimes;
 use crate::play::{Play, PlayWorld};
 use p2_render::world::level_collision::LevelCollision;

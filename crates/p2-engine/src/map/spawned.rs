@@ -19,11 +19,11 @@ pub(super) enum SpawnModel {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ModelKey {
-    Static { path: String, skins: Vec<Option<String>> },
-    Skeletal { path: String, skins: Vec<Option<String>> },
+    Static { path: String, skins: Vec<Option<SkinMaterial>> },
+    Skeletal { path: String, skins: Vec<Option<SkinMaterial>> },
 }
 
-pub(super) fn static_model_key(path: &str, skins: &[Option<String>]) -> ModelKey {
+pub(super) fn static_model_key(path: &str, skins: &[Option<SkinMaterial>]) -> ModelKey {
     ModelKey::Static { path: path.to_owned(), skins: skins.to_vec() }
 }
 
@@ -105,28 +105,22 @@ pub(super) fn actor_image(cache: &FxHashMap<String, Option<ActorTexture>>, build
     Some(image)
 }
 
-pub(super) fn static_model(game: &mut Game, assets: &mut AssetStores, materials: &MaterialCache, path: &str, skins: &[Option<String>]) -> Option<SpawnModel> {
+pub(super) fn static_model(game: &mut Game, assets: &mut AssetStores, materials: &MaterialCache, path: &str, skins: &[Option<SkinMaterial>]) -> Option<SpawnModel> {
     let model = build_static_model(game, assets, materials, path, skins);
     keep_static_meshes(&mut assets.meshes, model.as_ref());
     model
 }
 
-pub(super) fn build_static_model<S: SceneAssets>(game: &mut Game, t: &mut S, cache: &MaterialCache, path: &str, skins: &[Option<String>]) -> Option<SpawnModel> {
+pub(super) fn build_static_model<S: SceneAssets>(game: &mut Game, t: &mut S, cache: &MaterialCache, path: &str, skins: &[Option<SkinMaterial>]) -> Option<SpawnModel> {
     let (mesh_id, mesh_export) = game.export_by_path_of_class(path, STATIC_MESH_CLASS)?;
     let (mesh, materials) = {
         let (pkg, file) = game.data(mesh_id);
         let export = &pkg.exports[mesh_export];
         (read_static_mesh(pkg, file, export).ok()?, read_static_mesh_materials(pkg, file, export).unwrap_or_default())
     };
-    let refs: Vec<(PackageId, i32)> = (0..materials.len().max(skins.len()))
-        .map(|i| match skins.get(i).and_then(Option::as_deref).and_then(|path| game.export_by_path(path)) {
-            Some((package, export)) => (package, export_reference(export)),
-            None => (mesh_id, materials.get(i).copied().unwrap_or(0)),
-        })
-        .collect();
     let sections = sections_of_static_mesh(&mesh, t, SectionChunks::Whole, |t, i| {
-        let &(package, material) = refs.get(i)?;
-        cache.images(game, t, package, material)
+        let skin = skins.get(i).and_then(Option::as_ref);
+        skin.and_then(|skin| cache.skin_images(game, t, skin)).or_else(|| cache.images(game, t, mesh_id, materials.get(i).copied().unwrap_or(0)))
     });
     Some(SpawnModel::Static { mesh: Arc::new(mesh), sections })
 }
@@ -143,7 +137,7 @@ fn build_skeletal_model(
     vm_animations: &VmAnimations,
     animations: &mut HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>,
     path: &str,
-    skins: &[Option<String>],
+    skins: &[Option<SkinMaterial>],
 ) -> Option<SpawnModel> {
     let (mesh, mesh_id, sections, handles) = skeletal_sections(game, t, materials, path, skins)?;
     let mesh = Arc::new(mesh);

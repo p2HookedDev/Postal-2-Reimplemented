@@ -73,17 +73,12 @@ fn moving_base(in: VertexOutput, row: u32) -> mat3x3<f32> {
     return mat3x3(vec3(u.x, v.x, 0.0), vec3(u.y, v.y, 0.0), vec3(u.z, v.z, 1.0));
 }
 
-fn with_moves(in: VertexOutput, layers: ShaderLayers) -> ShaderLayers {
-    var out = layers;
-    if layers.moving_row != 0u {
-        out.specular_u = moving_texel(in, layers.moving_row, MOVING_SPECULAR);
-        out.specular_v = moving_texel(in, layers.moving_row, MOVING_SPECULAR + 1u);
-        for (var stage = 0u; stage < min(layers.stage_count, 8u); stage++) {
-            out.stages[stage].u = moving_texel(in, layers.moving_row, MOVING_STAGES + 2u * stage);
-            out.stages[stage].v = moving_texel(in, layers.moving_row, MOVING_STAGES + 2u * stage + 1u);
-        }
+// Read at each use: a copy of the whole `ShaderLayers` keeps its stage array in slow per-pixel memory.
+fn moved_rows(in: VertexOutput, row: u32, texel: u32, u: vec4<f32>, v: vec4<f32>) -> mat2x4<f32> {
+    if row == 0u {
+        return mat2x4(u, v);
     }
-    return out;
+    return mat2x4(moving_texel(in, row, texel), moving_texel(in, row, texel + 1u));
 }
 
 const MEAN_LEVEL: f32 = 4.0;
@@ -163,7 +158,8 @@ fn apply_layers(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_input: 
             if layers.specular.w > 1.5 {
                 uv = (pbr_input.material.uv_transform * vec3(in.uv, 1.0)).xy;
             }
-            uv = vec2(dot(layers.specular_u.xyz, vec3(uv, 1.0)), dot(layers.specular_v.xyz, vec3(uv, 1.0)));
+            let rows = moved_rows(in, layers.moving_row, MOVING_SPECULAR, layers.specular_u, layers.specular_v);
+            uv = vec2(dot(rows[0].xyz, vec3(uv, 1.0)), dot(rows[1].xyz, vec3(uv, 1.0)));
 @if(BINDLESS)
             texel = textureSampleBias(bindless_textures_2d[index.flat_specular], bindless_samplers_filtering[index.flat_specular_sampler], uv, view.mip_bias);
 @else
@@ -296,7 +292,10 @@ fn combined_base(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: Shade
     var stages = layers.stages;
     var current = diffuse;
     for (var i = 0u; i < count; i++) {
-        let stage = stages[i];
+        var stage = stages[i];
+        let rows = moved_rows(in, layers.moving_row, MOVING_STAGES + 2u * i, stage.u, stage.v);
+        stage.u = rows[0];
+        stage.v = rows[1];
         var texel = vec4(1.0);
         if stage.ops.z != 0u {
             let direction = select(camera, world, stage.ops.w == 3u);

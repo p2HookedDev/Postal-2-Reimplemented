@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use bevy::asset::{AssetId, Handle};
 use bevy::image::Image;
 use bevy::math::Vec2;
-use p2_assets::{FinalBlend, RenderState};
+use p2_assets::{CombineOps, FinalBlend, RenderState};
 use p2_bevy_assets::library::{Game, Picture, SourceLayers, export_reference, SpecularMask, SpecularSource, StagePicture, TextureSource, specular_params};
 use p2_bevy_assets::TextureDecode;
 use p2_package::PackageId;
@@ -14,6 +14,30 @@ use super::SceneAssets;
 use crate::world::level_collision::mean_albedo;
 use crate::world::scene::{MaterialImages, ModelView, WorldPassUse};
 use crate::world::shader_layers::{STAGE_CUBE, STAGE_TEXTURES, StageCoords, StageImages, StageSlot};
+
+/// A skin as a script sets it: a package material by path, or a Combiner the script made with `new`, by its parts.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SkinMaterial {
+    Path(String),
+    Combined(CombinedSkin),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CombinedSkin {
+    pub material1: String,
+    pub material2: String,
+    pub mask: Option<String>,
+    pub ops: CombineOps,
+}
+
+impl SkinMaterial {
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            Self::Path(path) => Some(path),
+            Self::Combined(_) => None,
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct MaterialCache {
@@ -33,25 +57,46 @@ impl MaterialCache {
         entry_cell(&self.cache, (package, material))
             .get_or_init(|| {
                 let (source, state) = game.material_source(package, material)?;
-                let image = entry_cell(&self.images, source)
-                    .get_or_init(|| {
-                        let SourceLayers { picture, glow } = game.source_layers(source, TextureDecode::Keep)?;
-                        let albedo = mean_albedo(picture.image());
-                        let handle = t.add_picture(picture);
-                        let glow = glow.map(|glow| t.add_image(glow));
-                        let detail = source.detail.and_then(|key| {
-                            entry_cell(&self.details, key).get_or_init(|| game.detail_image(source).map(|detail| t.add_picture(detail))).clone()
-                        });
-                        let specular = source.specular.and_then(|specular| {
-                            let key = SpecularSource { mask: SpecularMask::None, env_map: None, ..specular };
-                            let cube = entry_cell(&self.speculars, key).get_or_init(|| game.specular_image(specular).map(|cube| t.add_picture(cube))).clone()?;
-                            Some((cube, specular_params(source)?))
-                        });
-                        let stages = source.stages.and_then(|combiner| self.stage_images(game, t, combiner)).map(Arc::new);
-                        Some(MaterialImages { image: handle, glow, detail, specular, stages, albedo, state: RenderState::default() })
-                    })
-                    .clone();
-                Some(MaterialImages { state, ..image? })
+                Some(MaterialImages { state, ..self.source_images(game, t, source)? })
+            })
+            .clone()
+    }
+
+    pub fn skin_images<S: SceneAssets>(&self, game: &mut Game, t: &mut S, skin: &SkinMaterial) -> Option<MaterialImages> {
+        match skin {
+            SkinMaterial::Path(path) => {
+                let (package, export) = game.export_by_path(path)?;
+                self.images(game, t, package, export_reference(export))
+            }
+            SkinMaterial::Combined(combined) => {
+                let materials = [game.export_by_path(&combined.material1)?, game.export_by_path(&combined.material2)?];
+                let mask = match &combined.mask {
+                    Some(mask) => Some(game.export_by_path(mask)?),
+                    None => None,
+                };
+                let (source, state) = game.combined_source(materials, mask, combined.ops)?;
+                Some(MaterialImages { state, ..self.source_images(game, t, source)? })
+            }
+        }
+    }
+
+    fn source_images<S: SceneAssets>(&self, game: &mut Game, t: &mut S, source: TextureSource) -> Option<MaterialImages> {
+        entry_cell(&self.images, source)
+            .get_or_init(|| {
+                let SourceLayers { picture, glow } = game.source_layers(source, TextureDecode::Keep)?;
+                let albedo = mean_albedo(picture.image());
+                let handle = t.add_picture(picture);
+                let glow = glow.map(|glow| t.add_image(glow));
+                let detail = source.detail.and_then(|key| {
+                    entry_cell(&self.details, key).get_or_init(|| game.detail_image(source).map(|detail| t.add_picture(detail))).clone()
+                });
+                let specular = source.specular.and_then(|specular| {
+                    let key = SpecularSource { mask: SpecularMask::None, env_map: None, ..specular };
+                    let cube = entry_cell(&self.speculars, key).get_or_init(|| game.specular_image(specular).map(|cube| t.add_picture(cube))).clone()?;
+                    Some((cube, specular_params(source)?))
+                });
+                let stages = source.stages.and_then(|combiner| self.stage_images(game, t, combiner)).map(Arc::new);
+                Some(MaterialImages { image: handle, glow, detail, specular, stages, albedo, state: RenderState::default() })
             })
             .clone()
     }

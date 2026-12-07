@@ -28,7 +28,7 @@ use p2_render::world::frame_facts::FrameFacts;
 use p2_render::lighting::lamps::MoverTiles;
 use p2_render::world::view::{ActorModel, FollowActor, WarpCamera};
 use p2_render::world::world_pass::WorldCamera;
-use p2_render::world::scene::SkinJoint;
+use p2_render::world::scene::{SkinJoint, ZoneCulled};
 use p2_host::frame_times::FrameTimes;
 use p2_host::settings::{ModernLevel, Settings};
 use crate::play::{ActorPose, ChannelPose, Play, PlayWorld};
@@ -569,14 +569,15 @@ fn animate(
 
 /// Retail builds a skeleton's frame only when it draws it, so the joints of a model hidden by zone culling are left
 /// as they are (every joint written marks its tree for Bevy's transform walks) and take the whole pose once it shows.
-/// Lamp shadow tiles can draw an unseen model, so while any are drawn every model is posed.
+/// Lamp shadow tiles can draw an unseen model, so while any are drawn every model is posed. An actor the HUD draws
+/// (the kicking foot) shares its joints' actor with its own world model, which is often culled, so it is always posed.
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 fn pose_joints(
     mut poses: ResMut<Poses>,
     mut times: ResMut<FrameTimes>,
     new_joints: Query<(Entity, &SkinJoint), Added<SkinJoint>>,
     mut transforms: Query<&mut Transform, With<SkinJoint>>,
-    models: Query<(&ActorModel, &Visibility)>,
+    (models, on_hud): (Query<(&ActorModel, &Visibility), With<ZoneCulled>>, Query<&FollowActor, With<CanvasDrawn>>),
     lamp_tiles: Option<Res<MoverTiles>>,
     mut hidden: Local<FxHashSet<ObjectId>>,
     mut unposed: Local<FxHashSet<ObjectId>>,
@@ -596,6 +597,9 @@ fn pose_joints(
     hidden.clear();
     if lamp_tiles.is_none_or(|tiles| tiles.counts().0 == 0) {
         hidden.extend(models.iter().filter(|(_, shown)| **shown == Visibility::Hidden).map(|(model, _)| model.0));
+        for follow in &on_hud {
+            hidden.remove(&follow.actor);
+        }
     }
     let shown_again: Vec<ObjectId> = unposed.extract_if(|actor| !hidden.contains(actor)).collect();
     for actor in poses.changed.iter().chain(&shown_again) {
@@ -675,29 +679,59 @@ mod tests {
         world.init_resource::<Poses>();
         world.init_resource::<FrameTimes>();
         let actor = ObjectId::from_index(1);
-        let model = world.spawn((ActorModel(actor), Visibility::Hidden)).id();
+        let model = world.spawn((ActorModel(actor), culled(), Visibility::Hidden)).id();
         let joint = world.spawn((Transform::default(), SkinJoint { actor, bone: 0 })).id();
-        let posed = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
-        let pose = |world: &mut bevy::ecs::world::World, x: f32| {
-            let mut poses = world.resource_mut::<Poses>();
-            poses.bones.insert(actor, vec![posed(x)]);
-            poses.changed.insert(actor);
-        };
-        let at = |world: &bevy::ecs::world::World| world.get::<Transform>(joint).map(|placed| placed.translation);
         let system = world.register_system(pose_joints);
 
-        pose(&mut world, 1.0);
+        set_pose(&mut world, actor, 1.0);
         world.run_system(system).expect("the joints are posed");
-        assert_eq!(at(&world), Some(joint_transform(posed(1.0)).translation));
+        assert_eq!(joint_at(&world, joint), Some(joint_transform(posed(1.0)).translation));
 
-        pose(&mut world, 2.0);
+        set_pose(&mut world, actor, 2.0);
         world.run_system(system).expect("the joints are posed");
-        assert_eq!(at(&world), Some(joint_transform(posed(1.0)).translation));
+        assert_eq!(joint_at(&world, joint), Some(joint_transform(posed(1.0)).translation));
 
         world.resource_mut::<Poses>().changed.clear();
         world.entity_mut(model).insert(Visibility::Inherited);
         world.run_system(system).expect("the joints are posed");
-        assert_eq!(at(&world), Some(joint_transform(posed(2.0)).translation));
+        assert_eq!(joint_at(&world, joint), Some(joint_transform(posed(2.0)).translation));
+    }
+
+    #[test]
+    fn an_actor_the_hud_draws_is_posed_while_its_world_model_is_culled() {
+        let mut world = bevy::ecs::world::World::new();
+        world.init_resource::<Poses>();
+        world.init_resource::<FrameTimes>();
+        let actor = ObjectId::from_index(1);
+        world.spawn((ActorModel(actor), culled(), Visibility::Hidden));
+        let follow = FollowActor { actor, scale: Vector::default(), pre_pivot: Vector::default(), skeletal: None };
+        world.spawn((follow, CanvasDrawn(0)));
+        let joint = world.spawn((Transform::default(), SkinJoint { actor, bone: 0 })).id();
+        let system = world.register_system(pose_joints);
+
+        set_pose(&mut world, actor, 1.0);
+        world.run_system(system).expect("the joints are posed");
+        set_pose(&mut world, actor, 2.0);
+        world.run_system(system).expect("the joints are posed");
+        assert_eq!(joint_at(&world, joint), Some(joint_transform(posed(2.0)).translation));
+    }
+
+    fn culled() -> ZoneCulled {
+        ZoneCulled { zones: Vec::new(), min: [0.0; 3], max: [0.0; 3], only_from: None }
+    }
+
+    fn posed(x: f32) -> Mat4 {
+        Mat4::from_translation(Vec3::new(x, 0.0, 0.0))
+    }
+
+    fn set_pose(world: &mut bevy::ecs::world::World, actor: ObjectId, x: f32) {
+        let mut poses = world.resource_mut::<Poses>();
+        poses.bones.insert(actor, vec![posed(x)]);
+        poses.changed.insert(actor);
+    }
+
+    fn joint_at(world: &bevy::ecs::world::World, joint: Entity) -> Option<Vec3> {
+        world.get::<Transform>(joint).map(|placed| placed.translation)
     }
 
     #[test]

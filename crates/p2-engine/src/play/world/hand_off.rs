@@ -45,12 +45,13 @@ impl PlayWorld {
         std::mem::take(&mut self.frame.kept.particles)
     }
 
+    /// The presented tick's step, on the frame that shows it only: what moves by ticks moves once a tick.
     pub fn step(&self) -> f32 {
-        self.frame.step
+        if self.fresh { self.frame.step } else { 0.0 }
     }
 
     pub fn game_step(&self) -> f32 {
-        self.frame.step * self.frame.time_dilation
+        self.step() * self.frame.time_dilation
     }
 
     pub fn game_seconds(&self, real: f32) -> f32 {

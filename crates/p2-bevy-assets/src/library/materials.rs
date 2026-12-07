@@ -224,6 +224,23 @@ impl Game {
         Some(CombineSource { ops: combiner.ops, material1, material2, mask })
     }
 
+    pub fn combined_source(
+        &mut self,
+        [material1, material2]: [(PackageId, usize); 2],
+        mask: Option<(PackageId, usize)>,
+        ops: CombineOps,
+    ) -> Option<(TextureSource, RenderState)> {
+        let (walk, state) = self.resolve(material1.0, export_reference(material1.1));
+        let texture = walk?.texture.filter(|_| state.uv.is_empty())?;
+        let material2 = self.still_texture(material2.0, export_reference(material2.1))?;
+        let mask = match mask {
+            Some((id, export)) => Some(self.still_texture(id, export_reference(export))?),
+            None => None,
+        };
+        let combine = CombineSource { ops, material1: texture, material2, mask };
+        Some((TextureSource { texture: Some(texture), combine: Some(combine), ..TextureSource::default() }, state))
+    }
+
     fn still_texture(&mut self, id: PackageId, material: i32) -> Option<(PackageId, usize)> {
         let (walk, state) = self.resolve(id, material);
         walk?.texture.filter(|_| state.uv.is_empty())

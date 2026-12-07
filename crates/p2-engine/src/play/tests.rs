@@ -414,3 +414,13 @@ fn a_dynamic_light_is_drawn_at_its_actors_shown_place() {
     let shown: Vec<p2_math::Vector> = world.dynamic_lights().map(|light| light.location).collect();
     assert_eq!(shown, vec![world.place(carried).expect("a shown actor").0, tick.location]);
 }
+
+#[test]
+fn a_ticks_step_reaches_the_frame_that_shows_it_and_no_later_frame() {
+    let mut world = PlayWorld::with_actors([]);
+    world.frame.step = 0.025;
+    world.fresh = true;
+    assert_eq!(world.step(), 0.025);
+    world.fresh = false;
+    assert_eq!((world.step(), world.game_step()), (0.0, 0.0));
+}
