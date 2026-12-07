@@ -10,6 +10,8 @@ const LENGTH_SPAWN_LIMIT: usize = 5;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ParticleCommand<Properties = ()> {
     Reset(ObjectId, Properties),
+    /// `offset` is the emitter's `StartLocationOffset` at the call: the simulation's copy can be a tick behind, and the
+    /// spawn keeps it for the spawns after.
     Spawn { emitter: ObjectId, offset: Vector, line: Option<[Vector; 2]> },
     KeepAlive(ObjectId),
     CapTime { emitter: ObjectId, time: f32 },

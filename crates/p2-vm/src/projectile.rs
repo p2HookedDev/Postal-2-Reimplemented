@@ -4,6 +4,15 @@ use crate::enums::{EDrawType, EPhysics};
 use crate::physics::{Bases, fall_velocity, MAX_ITERATIONS, MIN_FLOOR_Z, MIN_LANDING_SECONDS, MIN_LANDING_TIME, MoveHit, VolumeProps, nearly_zero, substep, two_wall_adjust};
 use crate::{Encroachment, Error, LoaderRef, ObjectId, Value, Vm, Prop, Kind};
 
+/// A projectile in a water volume loses this share of its speed per second per unit of `FluidFriction`.
+const WATER_DRAG: f32 = 0.2;
+
+/// One pass of a projectile's move: the water's drag (`friction` 0 outside water), then the acceleration over the
+/// time left.
+fn pass_velocity(velocity: Vector, acceleration: Vector, remaining: f32, friction: f32) -> Vector {
+    velocity * (1.0 - WATER_DRAG * friction * remaining) + acceleration * remaining
+}
+
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn actor_physics(&mut self, actor: ObjectId, delta: f32) -> Result<(), Error> {
         match self.store.physics_of(actor) {
@@ -73,8 +82,10 @@ impl<L: LoaderRef> Vm<L> {
         let (mut remaining, mut bounces, mut iterations) = (delta, 0, 0);
         while remaining > 0.0 {
             iterations += 1;
+            let water = self.store.object_of(actor, Prop::PhysicsVolume).filter(|&volume| self.store.object(volume).class.is_some() && self.store.flag_of(volume, Prop::bWaterVolume));
+            let friction = water.map_or(0.0, |volume| self.store.float_of(volume, Prop::FluidFriction));
             let acceleration = self.store.vector(actor, Prop::Acceleration);
-            let mut velocity = self.store.vector(actor, Prop::Velocity) + (acceleration * remaining);
+            let mut velocity = pass_velocity(self.store.vector(actor, Prop::Velocity), acceleration, remaining, friction);
             let bound = if self.store.is_a(actor, Kind::Projectile) {
                 Some(self.store.float_of(actor, Prop::MaxSpeed))
             } else {
@@ -88,6 +99,7 @@ impl<L: LoaderRef> Vm<L> {
             self.set_vector(actor, Prop::Velocity, velocity);
             let tick = remaining;
             remaining = 0.0;
+            // Every pass moves by the whole frame's time, a bounce's too, as retail does.
             let hit = self.move_actor(actor, velocity * delta, Bases::Block)?;
             if hit.time < 1.0 && !self.store.is_deleted(actor) && !self.store.flag_of(actor, Prop::bJustTeleported) {
                 self.event(actor, crate::states::Event::HitWall, [Value::Vector(hit.normal), Value::Object(hit.actor)])?;
@@ -212,5 +224,17 @@ impl<L: LoaderRef> Vm<L> {
             self.set_vector(actor, Prop::Velocity, Vector::ZERO);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn water_slows_a_projectile_before_its_acceleration_adds() {
+        let (velocity, acceleration) = (Vector::new(1000.0, 0.0, 0.0), Vector::new(0.0, 0.0, -100.0));
+        assert_eq!(pass_velocity(velocity, acceleration, 0.5, 0.0), Vector::new(1000.0, 0.0, -50.0));
+        assert_eq!(pass_velocity(velocity, acceleration, 0.5, 2.4), Vector::new(760.0, 0.0, -50.0));
     }
 }

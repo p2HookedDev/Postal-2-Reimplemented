@@ -257,8 +257,9 @@ impl<L: LoaderRef> Vm<L> {
             Native::SpawnParticle if self.store.is_a(this, self.script.lookups.class_names.particle_emitter) => {
                 let max = self.store.int_of(this, Prop::MaxParticles).clamp(0, MAX_SPAWN);
                 let amount = int_arg(args, 0).clamp(0, max);
+                let offset = self.store.vector(this, Prop::StartLocationOffset);
                 for _ in 0..amount {
-                    self.host.commands.push(HostCommand::Particle(ParticleCommand::Spawn { emitter: this, offset: Vector::ZERO, line: None }));
+                    self.host.commands.push(HostCommand::Particle(ParticleCommand::Spawn { emitter: this, offset, line: None }));
                 }
                 if amount > 0 {
                     let active = self.store.int_of(this, Prop::ActiveParticles);
