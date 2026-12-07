@@ -277,6 +277,7 @@ fn spawn_actor_model(spawned: SpawnedActor, origin: Vec3, t: &mut SpawnTargets) 
 
 impl Session {
     pub(super) fn update_spawned(&mut self, t: &mut SpawnTargets) {
+        self.retexture_particles(t);
         let Some(world) = t.play.world_mut() else { return };
         let mut spawned = world.take_spawned();
         let restyled: FxHashSet<ObjectId> = spawned.iter().filter(|s| s.restyled).map(|s| s.actor).collect();

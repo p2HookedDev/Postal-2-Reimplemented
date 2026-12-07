@@ -399,8 +399,8 @@ fn heard_volume(
         }
         let mut speed = heard.speed;
         if let (false, Some(listener)) = (heard.centred, view) {
-            let source = heard.actor.and_then(|actor| world.actor(actor));
-            let velocity = source.map_or(p2_math::Vector::default(), |source| source.velocity) - listener_velocity;
+            let source = heard.actor.map_or(p2_math::Vector::default(), |actor| world.natives.read(actor, p2_vm::classes::Actor::Velocity));
+            let velocity = source - listener_velocity;
             speed *= doppler_shift(velocity, listener - world.level_position(heard.position));
         }
         if sink.speed() != speed {

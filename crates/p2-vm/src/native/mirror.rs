@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use super::{Field, FieldValue};
+use super::{Field, FieldValue, LIVE};
 use crate::{ObjectId, ObjectStore};
 
 /// The words of an object's native classes as one tick left them; strings and arrays are not among them.
@@ -34,10 +34,31 @@ impl Mirror {
         self.0.insert(object, words);
     }
 
+    /// For host tests: sets one word of the object's copy, as the VM thread would send it.
+    pub fn put_word<T>(&mut self, object: ObjectId, field: Field<T>, word: u32) {
+        let copy = self.0.entry(object).or_insert_with(|| NativeWords { natives: Arc::from([]), words: Arc::from([]) });
+        let mut words = copy.words.to_vec();
+        words.resize(words.len().max(field.word as usize + 1), 0);
+        words[field.word as usize] = word;
+        copy.words = words.into();
+        if !copy.natives.contains(&field.class) {
+            copy.natives = copy.natives.iter().copied().chain([field.class]).collect();
+        }
+    }
+
     /// The field in the object's last copy; zero for an object without one or of a class without the field.
     pub fn read<T: FieldValue>(&self, object: ObjectId, field: Field<T>) -> T {
-        let words = self.0.get(&object).filter(|copy| copy.natives.contains(&field.class)).and_then(|copy| copy.words.get(field.word as usize..));
-        T::from_words(words.unwrap_or_default())
+        T::from_words(self.words(object, field).unwrap_or_default())
+    }
+
+    /// The field in the object's last copy, if it has one and its class has the field.
+    pub fn copied<T: FieldValue>(&self, object: ObjectId, field: Field<T>) -> Option<T> {
+        self.words(object, field).map(T::from_words)
+    }
+
+    fn words<T>(&self, object: ObjectId, field: Field<T>) -> Option<&[u32]> {
+        debug_assert!(LIVE.contains(&field.id()), "the host reads {field:?} from its mirror, but its row is not re-read when written");
+        self.0.get(&object).filter(|copy| copy.natives.contains(&field.class)).and_then(|copy| copy.words.get(field.word as usize..))
     }
 }
 

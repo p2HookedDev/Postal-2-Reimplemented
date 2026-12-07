@@ -41,11 +41,17 @@ impl<L: LoaderRef> Vm<L> {
         Ok(())
     }
 
+    /// An empty `ViewTarget` falls back to the pawn unless it is destroyed or pending delete, else to the controller.
+    pub(crate) fn pawn_or_controller(&self, player: ObjectId) -> ObjectId {
+        let usable = |pawn: &ObjectId| !self.store.is_deleted(*pawn) && !self.store.flag_of(*pawn, classes::Actor::bPendingDelete);
+        self.store.object_of(player, classes::Controller::Pawn).filter(usable).unwrap_or(player)
+    }
+
     fn view_target(&mut self, player: ObjectId) -> ObjectId {
         if let Some(target) = self.store.object_of(player, classes::PlayerController::ViewTarget).filter(|&target| !self.store.is_deleted(target)) {
             return target;
         }
-        let target = self.store.object_of(player, classes::Controller::Pawn).filter(|&pawn| !self.store.is_deleted(pawn)).unwrap_or(player);
+        let target = self.pawn_or_controller(player);
         self.store.set(player, classes::PlayerController::ViewTarget, Value::Object(Some(target)));
         target
     }

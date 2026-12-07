@@ -30,6 +30,9 @@ pub const CHILD_SCENE_LAYER: usize = 13;
 /// Drawn only by mirror and warp portal cameras: the viewer's own pawn, which the main view hides by the owner rule.
 pub const MIRRORED_LAYER: usize = 14;
 
+/// Drawn only by canvas portal cameras: the black behind everything in their rectangle.
+pub const PORTAL_FILL_LAYER: usize = 15;
+
 /// Moves an entity's draws from the world layer to `MIRRORED_LAYER`.
 #[derive(Component)]
 pub struct Mirrored;

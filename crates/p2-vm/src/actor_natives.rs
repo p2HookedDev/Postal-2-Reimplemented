@@ -131,6 +131,24 @@ impl ActorFx {
 }
 
 impl<L: LoaderRef> Vm<L> {
+    /// Retail's Kill also leaves the emitter actor auto-destroying and no longer auto-resetting.
+    /// Retail's HUD frees the players of its movie and its texture movie when it goes.
+    pub(crate) fn release_hud_movies(&mut self, hud: ObjectId) {
+        if !self.store.is_a(hud, Kind::HUD) {
+            return;
+        }
+        let texture_movie = self.store.object_of(hud, classes::HUD::TextureMovie).and_then(|texture| self.store.object_of(texture, classes::MovieTexture::Movie));
+        for movie in [self.store.object_of(hud, classes::HUD::Movie), texture_movie].into_iter().flatten() {
+            self.actor_fx.movies.remove(&movie);
+        }
+    }
+
+    pub(crate) fn kill_emitter(&mut self, emitter: ObjectId) {
+        self.store.set(emitter, classes::Emitter::AutoDestroy, Value::Bool(true));
+        self.store.set(emitter, classes::Emitter::AutoReset, Value::Bool(false));
+        self.host.commands.push(HostCommand::Particle(ParticleCommand::Kill(emitter)));
+    }
+
     pub(crate) fn fluid_hit_seen(&mut self, feeder: ObjectId, args: &[Value; 6]) {
         let Some(kind) = FluidType::from_byte(self.store.byte_of(feeder, classes::Fluid::MyType)).filter(|_| self.actor_fx.fluid_hits.len() < MOST_KEPT_FLUID_HITS) else {
             return;
@@ -331,7 +349,7 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             Native::Kill if self.store.is_a(this, Kind::Emitter) => {
-                self.host.commands.push(HostCommand::Particle(ParticleCommand::Kill(this)));
+                self.kill_emitter(this);
                 return Ok(None);
             }
             Native::SpawnParticle if self.store.is_a(this, self.script.lookups.class_names.particle_emitter) => {

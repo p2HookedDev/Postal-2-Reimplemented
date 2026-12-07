@@ -106,7 +106,7 @@ impl PlayWorld {
         std::mem::take(&mut self.frame.kept.material_switches)
     }
 
-    pub fn take_emitter_changes(&mut self) -> Vec<(ObjectId, EmitterProperties)> {
+    pub fn take_emitter_changes(&mut self) -> Vec<(ObjectId, (EmitterProperties, Option<String>))> {
         std::mem::take(&mut self.frame.kept.emitter_changes)
     }
 
@@ -132,6 +132,10 @@ impl PlayWorld {
 
     pub fn take_zone_fogs(&mut self) -> Option<Vec<Option<p2_render::world::scene::ZoneFog>>> {
         self.frame.kept.zone_fogs.take()
+    }
+
+    pub fn take_scene_links(&mut self) -> (Option<p2_render::world::scene::SkyPlace>, Option<Vec<p2_render::world::scene::WarpLink>>) {
+        (self.frame.kept.sky_place.take(), self.frame.kept.warp_links.take())
     }
 
     pub fn take_display(&mut self) -> (Option<p2_vm::WindowRequest>, Option<p2_host::settings::Settings>) {

@@ -102,7 +102,7 @@ impl Plugin for PlayPlugin {
             .add_systems(Last, finish_saves_on_exit)
             .add_systems(
                 Update,
-                (gather_input, hand_off, publish_frame_facts, publish_zone_fogs, look_ahead, publish_frame_lights, publish_actor_frames, follow_actors)
+                (gather_input, hand_off, publish_frame_facts, publish_zone_fogs, publish_scene_links, look_ahead, publish_frame_lights, publish_actor_frames, follow_actors)
                     .chain()
                     .in_set(PlaySystems::Tick)
                     .after(sound::SoundSystems::Stop)
@@ -577,11 +577,11 @@ fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_fa
     facts.eye_to_view_target = world.eye_to_view_target();
     // A cull distance changes only with an actor `present` changed this frame, or with a new world.
     let new_world = generation.replace(play.generation()) != Some(play.generation());
-    let culled = || world.actors.iter().filter(|(_, frame)| frame.cull_distance > 0.0);
-    let differs = |actor: &ObjectId| facts.cull_distances.get(actor).copied() != world.actor(*actor).map(|frame| frame.cull_distance).filter(|&reach| reach > 0.0);
+    let reach = |actor: ObjectId| Some(world.natives.read(actor, p2_vm::classes::Actor::CullDistance)).filter(|&reach| reach > 0.0);
+    let differs = |actor: &ObjectId| facts.cull_distances.get(actor).copied() != world.actor(*actor).and(reach(*actor));
     if new_world || world.changed.iter().any(differs) {
         culls.clear();
-        culls.extend(culled().map(|(&actor, frame)| (actor, frame.cull_distance)));
+        culls.extend(world.actors.keys().filter_map(|&actor| Some((actor, reach(actor)?))));
         std::mem::swap(&mut *culls, &mut facts.cull_distances);
         facts.cull_version = facts.cull_version.wrapping_add(1);
     }
@@ -609,6 +609,16 @@ fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_fa
 fn publish_zone_fogs(mut play: ResMut<Play>, mut fogs: MessageWriter<p2_render::world::scene::ZoneFogs>) {
     if let Some(changed) = play.world_mut().and_then(PlayWorld::take_zone_fogs) {
         fogs.write(p2_render::world::scene::ZoneFogs(changed));
+    }
+}
+
+fn publish_scene_links(mut play: ResMut<Play>, mut skies: MessageWriter<p2_render::world::scene::SkyPlace>, mut warps: MessageWriter<p2_render::world::scene::WarpLinks>) {
+    let Some((sky, links)) = play.world_mut().map(PlayWorld::take_scene_links) else { return };
+    if let Some(sky) = sky {
+        skies.write(sky);
+    }
+    if let Some(links) = links {
+        warps.write(p2_render::world::scene::WarpLinks(links));
     }
 }
 

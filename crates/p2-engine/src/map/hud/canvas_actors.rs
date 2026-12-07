@@ -1,7 +1,70 @@
 use crate::map::*;
+use bevy::camera::visibility::RenderLayers;
+use bevy::ecs::prelude::Component;
+use bevy::mesh::Mesh3d;
+use bevy::mesh::skinning::SkinnedMesh;
 use bevy::pbr::wireframe::Wireframe;
 use p2_render::world::frame_facts::HudView;
 use p2_render::world::view::{PortalView, PortalViews};
+
+/// A canvas section's edges-only copy: Bevy's wireframe always draws over the mesh's own fill, so a wireframe call
+/// hides the section from every camera and shows this copy, which has no material, in its place.
+#[derive(Component)]
+pub(in crate::map) struct WireCopy(Entity);
+
+#[derive(Component)]
+pub(in crate::map) struct WireOnly;
+
+#[derive(Debug, PartialEq)]
+enum Fill {
+    Hide,
+    Show,
+}
+
+/// A wireframe call shows the section's edge copy and hides its fill; a plain call the other way round.
+fn show_wire_copies(calls: &[(ObjectId, usize, usize, &CanvasItem)], t: &mut HudParams) {
+    for (entity, follow, drawn, mesh, skin, layers, copy) in &t.wired {
+        let Some(&(_, _, slot, &CanvasItem::Actor { wireframe, .. })) = calls.iter().find(|&&(a, n, ..)| a == follow.actor && n == drawn.0) else { continue };
+        let shown = OverlaySlot(Some(slot));
+        let Some(&WireCopy(wire)) = copy else {
+            if wireframe {
+                let mut spawned = t.commands.spawn((mesh.clone(), Transform::IDENTITY, Visibility::Inherited, Wireframe, WireOnly, shown, ChildOf(entity)));
+                if let Some(skin) = skin {
+                    spawned.insert(skin.clone());
+                }
+                let wire = spawned.id();
+                t.commands.entity(entity).try_insert((WireCopy(wire), RenderLayers::none()));
+            }
+            continue;
+        };
+        let Ok((&visibility, &at)) = t.wire_copies.get(wire) else { continue };
+        let (copy, fill) = wire_changes(wireframe, (visibility, at), *layers == RenderLayers::none(), shown);
+        if let Some(visibility) = copy {
+            t.commands.entity(wire).try_insert((visibility, shown));
+        }
+        match fill {
+            Some(Fill::Hide) => {
+                t.commands.entity(entity).try_insert(RenderLayers::none());
+            }
+            Some(Fill::Show) => {
+                t.commands.entity(entity).try_insert(shown);
+            }
+            None => {}
+        }
+    }
+}
+
+/// The changes a section and its wire copy need so the call draws either the fill or only the edges; a moved slot
+/// re-applies the hidden fill because moving the section's slot resets its layers.
+fn wire_changes(wireframe: bool, copy: (Visibility, OverlaySlot), fill_hidden: bool, shown: OverlaySlot) -> (Option<Visibility>, Option<Fill>) {
+    let wanted = if wireframe { Visibility::Inherited } else { Visibility::Hidden };
+    let fill = match (wireframe, fill_hidden) {
+        (true, hidden) if !hidden || copy.1 != shown => Some(Fill::Hide),
+        (false, true) => Some(Fill::Show),
+        _ => None,
+    };
+    ((copy != (wanted, shown)).then_some(wanted), fill)
+}
 
 #[derive(SystemParam)]
 pub(in crate::map) struct HudParams<'w, 's> {
@@ -13,7 +76,12 @@ pub(in crate::map) struct HudParams<'w, 's> {
     hud_view: ResMut<'w, HudView>,
     portals: Option<ResMut<'w, PortalViews>>,
     canvas: CanvasModels<'w, 's>,
-    wired: Query<'w, 's, (Entity, &'static FollowActor, &'static CanvasDrawn, Has<Wireframe>)>,
+    wired: Query<
+        'w,
+        's,
+        (Entity, &'static FollowActor, &'static CanvasDrawn, &'static Mesh3d, Option<&'static SkinnedMesh>, &'static RenderLayers, Option<&'static WireCopy>),
+    >,
+    wire_copies: Query<'w, 's, (&'static Visibility, &'static OverlaySlot), (With<WireOnly>, Without<FollowActor>)>,
     pub(in crate::map) commands: Commands<'w, 's>,
     times: ResMut<'w, FrameTimes>,
 }
@@ -133,18 +201,7 @@ impl Session {
                 *transform = placed;
             }
         }
-        for (entity, follow, drawn, wired) in &t.wired {
-            let Some(&(_, _, _, &CanvasItem::Actor { wireframe, .. })) = call_of(follow.actor, drawn.0) else { continue };
-            match (wireframe, wired) {
-                (true, false) => {
-                    t.commands.entity(entity).try_insert(Wireframe);
-                }
-                (false, true) => {
-                    t.commands.entity(entity).try_remove::<Wireframe>();
-                }
-                _ => {}
-            }
-        }
+        show_wire_copies(&calls, t);
         let Some(world) = t.play.world() else { return };
         let moves: FxHashMap<ObjectId, Mat4> = t.canvas.canvas_models.iter()
             .filter(|(_, drawn, _)| drawn.0 == 0)
@@ -229,5 +286,21 @@ impl Session {
         let lit = ActorLit::mesh_points(actor, &mesh.positions, (mesh.scale, mesh.origin, mesh.rot_origin), follow.scale, &lighting);
         spawn_actor_sections(&mut t.commands, parent, sections, placed(follow), (follow.actor, follow), (&mut t.assets.actor_materials, ActorLook::Canvas), lit, (OverlaySlot(Some(slot)), CanvasDrawn(call)));
         Some(parent)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wireframe_call_shows_only_the_edges_and_a_plain_call_only_the_fill() {
+        let (slot, moved) = (OverlaySlot(Some(0)), OverlaySlot(Some(1)));
+        assert_eq!(wire_changes(true, (Visibility::Inherited, slot), true, slot), (None, None));
+        assert_eq!(wire_changes(true, (Visibility::Hidden, slot), false, slot), (Some(Visibility::Inherited), Some(Fill::Hide)));
+        assert_eq!(wire_changes(true, (Visibility::Inherited, slot), true, moved), (Some(Visibility::Inherited), Some(Fill::Hide)));
+        assert_eq!(wire_changes(false, (Visibility::Inherited, slot), true, slot), (Some(Visibility::Hidden), Some(Fill::Show)));
+        assert_eq!(wire_changes(false, (Visibility::Hidden, slot), false, slot), (None, None));
+        assert_eq!(wire_changes(false, (Visibility::Hidden, slot), false, moved), (Some(Visibility::Hidden), None));
     }
 }

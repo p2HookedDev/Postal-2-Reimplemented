@@ -178,7 +178,7 @@ pub(crate) struct ObjectState {
     pub name: NameId,
     pub code_state: (PackageId, usize),
     pub code: Option<usize>,
-    pub sleep: f32,
+    pub sleep: Option<f32>,
     pub finish_anim: Option<(ObjectId, i32)>,
     pub finish_interpolation: Option<ObjectId>,
     pub latent_move: Option<crate::ai_move::LatentMove>,
@@ -284,7 +284,7 @@ impl<L: LoaderRef> Vm<L> {
                     name: state,
                     code_state,
                     code,
-                    sleep: 0.0,
+                    sleep: None,
                     finish_anim: None,
                     finish_interpolation: None,
                     latent_move: None,
@@ -313,12 +313,13 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         let Some(entry) = self.script.states.of_mut(object) else { return Ok(()) };
-        if entry.sleep > 0.0 {
-            entry.sleep -= delta;
-            if entry.sleep > 0.0 {
+        if let Some(sleep) = entry.sleep {
+            let left = sleep - delta;
+            if left >= delta * 0.5 {
+                entry.sleep = Some(left);
                 return Ok(());
             }
-            entry.sleep = 0.0;
+            entry.sleep = None;
         }
         let mut changes = 0;
         loop {
@@ -355,8 +356,9 @@ impl<L: LoaderRef> Vm<L> {
                 if let Some(seconds) = self.script.latent.sleep.take() {
                     if let Some(entry) = self.script.states.of_mut(object) {
                         entry.code = Some(pc);
-                        entry.sleep = seconds;
                         let latent = std::mem::take(&mut self.script.latent);
+                        let slept = latent.finish_anim.is_none() && latent.interpolation.is_none() && latent.movement.is_none();
+                        entry.sleep = slept.then_some(seconds);
                         (entry.finish_anim, entry.finish_interpolation, entry.latent_move) = (latent.finish_anim, latent.interpolation, latent.movement);
                     }
                     self.give_locals(frame.locals);

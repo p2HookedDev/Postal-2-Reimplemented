@@ -19,13 +19,20 @@ impl Simulation {
                 && sent.view.hidden_pawn == view_key.hidden_pawn
                 && sent.time_dilation == time_dilation
                 && sent.cull_volume == cull_volume
-                && (sent.frame.cull_distance == 0.0 || vm.beyond_cull_distance(actor, view_key.viewed) == sent.beyond)
+                && (store.float_of(actor, classes::Actor::CullDistance) == 0.0 || vm.beyond_cull_distance(actor, view_key.viewed) == sent.beyond)
                 && (sent.frame.emitters_disabled.is_empty() || vm.particle_time_scale(actor) == sent.frame.time_scale)
                 && store.object(actor).drawn() <= sent.read_at
                 && sent.others.iter().all(|&other| store.object(other).drawn() <= sent.read_at)
         };
         if self.sent.get(&actor).is_some_and(undrawn) {
             self.reads[0] += 1;
+            if let Some(sent) = self.sent.get_mut(&actor).filter(|sent| store.object(actor).written() > sent.read_at) {
+                sent.read_at = self.mark;
+                if let Some(words) = store.native_words(actor, self.mirrored.get(&actor)) {
+                    self.mirrored.insert(actor, words.clone());
+                    frame.native_changes.push((actor, words));
+                }
+            }
             return;
         }
         if let Some(words) = self.vm.store.native_words(actor, self.mirrored.get(&actor)) {
@@ -53,7 +60,7 @@ impl Simulation {
         let (read_at, steady) = (self.mark, now.attachment.is_none() && !owner_only);
         let vm = &self.vm;
         let beyond = vm.beyond_cull_distance(actor, view_key.viewed);
-        let others = || vm.store.objects_of(actor, classes::Emitter::Emitters).flatten().chain((!steady).then(|| vm.view_chain(actor)).into_iter().flatten());
+        let others = || vm.store.objects_of(actor, classes::Emitter::Emitters).flatten().chain(vm.store.objects_of(actor, classes::Actor::Skins).flatten()).chain((!steady).then(|| vm.view_chain(actor)).into_iter().flatten());
         match self.sent.get_mut(&actor) {
             Some(sent) => {
                 (sent.read_at, sent.steady, sent.view, sent.time_dilation, sent.cull_volume, sent.beyond) = (read_at, steady, view_key, time_dilation, cull_volume, beyond);
@@ -186,7 +193,6 @@ fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_vm::Playe
     ActorSnapshot {
         location,
         rotation,
-        velocity: vm.velocity(actor),
         time_scale: vm.particle_time_scale(actor),
         gone: vm.store.is_deleted(actor),
         seen,
@@ -194,7 +200,6 @@ fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_vm::Playe
         emitters_disabled: emitters_disabled(vm, actor),
         look: actor_look(vm, actor),
         glow: vm.store.byte_of(crate::actors::lighting_actor(vm, actor), classes::Actor::AmbientGlow),
-        cull_distance: vm.store.float_of(actor, classes::Actor::CullDistance),
         brush: vm.store.is_a(actor, Kind::Brush),
         vertex_mesh_gated: false,
     }

@@ -41,8 +41,10 @@ impl<L: LoaderRef> Vm<L> {
                 )
             }
             Native::GetAnimParams => {
+                let vertex = self.animated_mesh(this).is_some_and(|(_, kind)| kind == MeshKind::Vertex);
                 let state = self.channel(this, int_arg(args, 0)).cloned();
                 let (sequence, frame, rate) = match state {
+                    Some(s) if vertex => (s.sequence, s.frame, s.rate),
                     Some(s) => (s.sequence, s.frame, if s.orig_rate == 0.0 { 1.0 } else { s.rate / s.orig_rate }),
                     None => (NameId::NONE, 0.0, 0.0),
                 };
@@ -84,9 +86,10 @@ impl<L: LoaderRef> Vm<L> {
                 let stage = int_arg(args, 0);
                 let (alpha, bone, global) = (optional_float(args, 1, 0.0), name_arg(args, 4), bool_arg(args, 5));
                 let (blend_in, blend_out) = (optional_float(args, 2, 0.0).min(1.0), optional_float(args, 3, 0.0).min(1.0));
-                if stage == 0 {
+                let skeletal = self.animated_mesh(this).is_some_and(|(_, kind)| kind == MeshKind::Skeletal);
+                if skeletal && stage == 0 {
                     self.diagnostics.log.push("Warning: attempt to set blending parameters for base stage".to_owned());
-                } else if let Some(state) = self.valid_channel(this, stage) {
+                } else if skeletal && let Some(state) = self.valid_channel(this, stage) {
                     state.blend_alpha = alpha;
                     state.blend_in_time = blend_in;
                     state.blend_out_time = blend_out;

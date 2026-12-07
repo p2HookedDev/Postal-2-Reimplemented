@@ -45,12 +45,12 @@ const SLEEP_LATENT: i32 = 384;
 const FINISH_ANIM_LATENT: i32 = 385;
 const FINISH_INTERPOLATION_LATENT: i32 = 302;
 
-fn latent_action(movement: Option<LatentMove>, finish_anim: bool, finish_interpolation: bool, sleep: f32) -> i32 {
+fn latent_action(movement: Option<LatentMove>, finish_anim: bool, finish_interpolation: bool, sleep: Option<f32>) -> i32 {
     match movement {
         Some(movement) => movement.number(),
         None if finish_anim => FINISH_ANIM_LATENT,
         None if finish_interpolation => FINISH_INTERPOLATION_LATENT,
-        None if sleep > 0.0 => SLEEP_LATENT,
+        None if sleep.is_some() => SLEEP_LATENT,
         None => 0,
     }
 }
@@ -715,10 +715,11 @@ mod tests {
 
     #[test]
     fn every_pending_latent_answers_with_its_number() {
-        assert_eq!(latent_action(Some(LatentMove::MoveToward), false, false, 0.0), 503);
-        assert_eq!(latent_action(None, true, false, 0.0), 385);
-        assert_eq!(latent_action(None, false, true, 0.0), 302);
-        assert_eq!(latent_action(None, false, false, 1.5), 384);
-        assert_eq!(latent_action(None, false, false, 0.0), 0);
+        assert_eq!(latent_action(Some(LatentMove::MoveToward), false, false, None), 503);
+        assert_eq!(latent_action(None, true, false, None), 385);
+        assert_eq!(latent_action(None, false, true, None), 302);
+        assert_eq!(latent_action(None, false, false, Some(1.5)), 384);
+        assert_eq!(latent_action(None, false, false, Some(0.0)), 384);
+        assert_eq!(latent_action(None, false, false, None), 0);
     }
 }

@@ -32,7 +32,7 @@ impl Host {
         let watched: Vec<ObjectId> = self.emitters.keys().copied().collect();
         let mark = vm.store.stamp();
         vm.store.next_stamp();
-        for (object, props) in self.values.changes(vm, &watched, mark) {
+        for (object, (props, _)) in self.values.changes(vm, &watched, mark) {
             if let Some((sim, index)) = self.emitter_of(object) {
                 sim.set_properties(index, props);
             }

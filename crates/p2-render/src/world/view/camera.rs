@@ -5,6 +5,8 @@ use crate::world::components::{OVERLAY_LAYERS, SUN_VIEW_LAYER};
 use crate::hud::overlay_route::{CarriedSlot, HUD_SLOT, HudSlotPlan, overlay_routes};
 use bevy::camera::CameraOutputMode;
 use bevy::render::extract_resource::ExtractResourcePlugin;
+use bevy::ecs::message::MessageReader;
+use crate::world::scene::SkyPlace;
 
 pub fn view_rotation(rotation: Rotator) -> Quat {
     let matrix = rotator_matrix(rotation);
@@ -48,7 +50,9 @@ impl Plugin for ViewCameraPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<HudSlotPlan>()
             .add_plugins(ExtractResourcePlugin::<HudSlotPlan>::default())
+            .add_message::<SkyPlace>()
             .add_systems(Update, place_camera.in_set(SceneViewSystems::Place))
+            .add_systems(Update, move_sky.before(place_camera))
             .add_systems(PostUpdate, show_canvas_layers.after(EguiPostUpdateSet::EndPass))
             .add_systems(
                 PostUpdate,
@@ -111,6 +115,14 @@ fn place_overlay_cameras(
         {
             *transform = placed;
         }
+    }
+}
+
+fn move_sky(mut places: MessageReader<SkyPlace>, mut shown: ResMut<ShownScene>) {
+    let Some(place) = places.read().last() else { return };
+    let wanted = Some((place.position + shown.origin, place.rotation));
+    if shown.sky_zone == Some(place.zone) && shown.sky_place != wanted {
+        shown.sky_place = wanted;
     }
 }
 

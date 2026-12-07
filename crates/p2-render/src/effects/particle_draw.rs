@@ -155,6 +155,18 @@ impl ParticleDraws {
 
     fn add_emitter(&mut self, look: EmitterLook, assets: &mut ParticleAssets, commands: &mut Commands) {
         let EmitterLook { parent, order, image, props, name, fogless } = look;
+        let mut material = ParticleMaterial::new(image, &props);
+        material.light = sprite_light(props.draw_style, &name, props.use_direction_as);
+        if fogless {
+            material.params.fogged = 0;
+        }
+        let material = assets.shared.get_or_add(&mut assets.materials, material);
+        let draw = self.emitter(parent, order);
+        if let Some(drawn) = &draw.mesh {
+            commands.entity(drawn.entity).insert(MeshMaterial3d(material));
+            draw.fire = is_fire(&name, props.draw_style);
+            return;
+        }
         let grid = (!matches!(props.kind, EmitterKind::Strip | EmitterKind::Beam | EmitterKind::Spark)).then_some(SpriteGrid { quads: MIN_QUADS, first: None });
         let mesh = if grid.is_some() {
             sprite_grid(MIN_QUADS)
@@ -168,13 +180,7 @@ impl ParticleDraws {
         let mesh = assets.meshes.add(mesh);
         // The mesh changes every frame, so stale bounds must never frustum cull it; its `Aabb` is for GPU occlusion culling.
         let model = (Mesh3d(mesh.clone()), Transform::default(), Visibility::Hidden, NoFrustumCulling, ChildOf(parent));
-        let mut material = ParticleMaterial::new(image, &props);
-        material.light = sprite_light(props.draw_style, &name, props.use_direction_as);
-        if fogless {
-            material.params.fogged = 0;
-        }
         let part = TranslucentDraw::Part { actor: parent, order };
-        let material = assets.shared.get_or_add(&mut assets.materials, material);
         let entity = commands.spawn((model, MeshMaterial3d(material), part)).id();
         *self.emitter(parent, order) = EmitterDraw {
             mesh: Some(EmitterMesh { entity, mesh, shown: false, strip_key: None, written: false }),
@@ -338,6 +344,29 @@ mod tests {
         app.world_mut().resource_mut::<DrawnParticles>().actors.clear();
         app.update();
         assert!(app.world().resource::<ParticleDraws>().actors.is_empty());
+    }
+
+    #[test]
+    fn a_second_look_for_an_emitter_swaps_its_texture_on_the_same_mesh() {
+        let mut app = App::new();
+        init_drawing_resources(&mut app);
+        app.init_resource::<Assets<bevy::image::Image>>();
+        app.add_systems(Update, draw_particles);
+        let parent = app.world_mut().spawn(Transform::default()).id();
+        let mut images = app.world_mut().resource_mut::<Assets<bevy::image::Image>>();
+        let (first, second) = (images.add(bevy::image::Image::default()), images.add(bevy::image::Image::default()));
+        let look = |image| EmitterLook { parent, order: 0, image, props: Default::default(), name: String::new(), fogless: false };
+        let mut drawn = app.world_mut().resource_mut::<DrawnParticles>();
+        drawn.born.push(look(first));
+        drawn.actors.push(DrawnActor { parent, ..DrawnActor::default() });
+        app.update();
+        app.world_mut().resource_mut::<DrawnParticles>().born.push(look(second.clone()));
+        app.update();
+        let mut parts = app.world_mut().query::<(&TranslucentDraw, &MeshMaterial3d<ParticleMaterial>)>();
+        let materials: Vec<_> = parts.iter(app.world()).map(|(_, material)| material.0.clone()).collect();
+        assert_eq!(materials.len(), 1, "the same mesh");
+        let texture = app.world().resource::<Assets<ParticleMaterial>>().get(&materials[0]).map(|material| material.texture.id());
+        assert_eq!(texture, Some(second.id()));
     }
 
     #[test]

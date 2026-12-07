@@ -2,7 +2,7 @@ use p2_particles::{Emitter, EmitterProperties};
 use p2_vm::{LoaderRef, ObjectId, ParticleCommand, PropertyBlock, Vm};
 use rustc_hash::FxHashMap;
 
-use crate::actors::{emitter_objects, emitter_properties};
+use crate::actors::{emitter_look, emitter_objects};
 
 #[derive(Default)]
 pub struct EmitterValues {
@@ -17,7 +17,7 @@ struct Seen {
 }
 
 impl EmitterValues {
-    pub fn changes(&mut self, vm: &Vm<impl LoaderRef>, watched: &[ObjectId], mark: u64) -> Vec<(ObjectId, EmitterProperties)> {
+    pub fn changes(&mut self, vm: &Vm<impl LoaderRef>, watched: &[ObjectId], mark: u64) -> Vec<(ObjectId, (EmitterProperties, Option<String>))> {
         self.calls += 1;
         let call = self.calls;
         let mut changed = Vec::new();
@@ -35,12 +35,12 @@ impl EmitterValues {
                         }
                         seen.read_at = mark;
                         if seen.values != *values {
-                            changed.push((emitter, emitter_properties(vm, emitter)));
+                            changed.push((emitter, emitter_look(vm, emitter)));
                             seen.values.clone_from(values);
                         }
                     }
                     None => {
-                        changed.push((emitter, emitter_properties(vm, emitter)));
+                        changed.push((emitter, emitter_look(vm, emitter)));
                         self.values.insert(emitter, Seen { call, read_at: mark, values: values.clone() });
                     }
                 }

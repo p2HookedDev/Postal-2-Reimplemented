@@ -268,7 +268,10 @@ impl PackageBuilder {
     pub fn write_to_temp(&self, dir: &str) -> std::io::Result<PathBuf> {
         let dir = std::env::temp_dir().join(format!("p2-test-package-{dir}"));
         std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join(format!("{}.u", self.file_name)), self.bytes())?;
+        let (path, bytes) = (dir.join(format!("{}.u", self.file_name)), self.bytes());
+        if std::fs::read(&path).ok().as_deref() != Some(&bytes[..]) {
+            std::fs::write(path, bytes)?;
+        }
         Ok(dir)
     }
 

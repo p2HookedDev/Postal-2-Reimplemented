@@ -94,7 +94,7 @@ pub use travel::{ETravelType, TravelUrl};
 pub use limbs::SeveredLimb;
 pub use stats::StatTime;
 pub use show::{RenderMode, SHOW_ACTORS, SHOW_CORONAS, SHOW_FOG, SHOW_PARTICLES, SHOW_SKY, SHOW_TERRAIN, show_bit_on};
-pub use gaps::{GapUse, RetailGaps, UnknownUse, script_properties};
+pub use gaps::{GapUse, RetailGaps, UnknownUse, script_properties, script_writes};
 pub use native::{NativeRead, ROWS};
 pub use props::{ClassName, Kind, Prop, PropertyName, Slot};
 pub use profiling::{FunctionProfiling, FunctionTime};

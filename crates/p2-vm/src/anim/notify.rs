@@ -1,6 +1,6 @@
 use p2_package::PackageId;
 use crate::natives::AUDIO_DEFAULT_RADIUS;
-use crate::{Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, ParticleCommand, PlayedSound, Value, Vm};
+use crate::{Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, PlayedSound, Value, Vm};
 use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
@@ -93,7 +93,7 @@ impl<L: LoaderRef> Vm<L> {
             let expire = self.store.flag_of(notify, classes::AnimNotify_DestroyEffect::bExpireParticles);
             for actor in owned.into_iter().rev() {
                 if expire && self.store.is_a(actor, Kind::Emitter) {
-                    self.host.commands.push(HostCommand::Particle(ParticleCommand::Kill(actor)));
+                    self.kill_emitter(actor);
                 } else {
                     self.destroy(actor)?;
                 }

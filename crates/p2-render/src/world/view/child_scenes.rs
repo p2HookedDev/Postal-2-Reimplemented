@@ -1,11 +1,13 @@
 use super::*;
 use bevy::asset::{Asset, RenderAssetUsages};
 use bevy::camera::primitives::Frustum;
-use bevy::camera::visibility::VisibilitySystems;
+use bevy::camera::visibility::{NoFrustumCulling, VisibilitySystems};
 use bevy::camera::{ImageRenderTarget, RenderTarget, SubCameraView, Viewport};
 use bevy::shape::ViewFrustum;
 use bevy::ecs::change_detection::Ref;
 use bevy::ecs::lifecycle::RemovedComponents;
+use bevy::ecs::message::MessageReader;
+use bevy::ecs::system::Local;
 use bevy::ecs::world::EntityWorldMut;
 use bevy::math::Mat4;
 use bevy::mesh::{Mesh, MeshVertexBufferLayoutRef, PrimitiveTopology};
@@ -13,11 +15,13 @@ use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin}
 use bevy::reflect::TypePath;
 use bevy::render::render_resource::{AsBindGroup, DepthBiasState, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError, TextureFormat};
 use bevy::shader::{Shader, ShaderRef};
+use bevy::shape::Rectangle;
 use p2_render_cpu::Plane;
 use p2_vm::{warp_clip_plane, warp_view};
 
 use crate::gpu::shaders::{add_shaders, shader_handle};
-use crate::world::components::{CHILD_SCENE_LAYER, MIRRORED_LAYER, Mirrored};
+use crate::world::components::{CHILD_SCENE_LAYER, MIRRORED_LAYER, Mirrored, PORTAL_FILL_LAYER};
+use crate::world::scene::WarpLinks;
 use super::zone_culling::{move_draws, walk_view};
 
 const CHILD_FILE: &str = "child_scene.wesl";
@@ -25,8 +29,10 @@ const CHILD_SHADER: Handle<Shader> = shader_handle(CHILD_FILE);
 const OVER_THE_SURFACE: (i32, f32) = (16, 1.0);
 const RECT_PAD: f32 = 2.0;
 const WORLD_FAR: f32 = 500_000.0;
-/// After the scene view, before the overlay slots.
-const PORTAL_ORDER: isize = 0;
+const FILL_PAD: f32 = 1.05;
+const MAX_PORTALS: usize = 8;
+pub(super) const SCENE_ORDER: isize = -1 - MAX_PORTALS as isize;
+const MIRROR_ORDER: isize = SCENE_ORDER - 1;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PortalView {
@@ -41,6 +47,9 @@ pub struct PortalViews(pub Vec<PortalView>);
 
 #[derive(Component)]
 struct PortalCamera;
+
+#[derive(Component)]
+struct PortalFill;
 
 /// Retail's stencil allows 8 child scenes a frame, the sky's among them.
 pub(crate) const MAX_CHILD_SCENES: usize = 8;
@@ -141,7 +150,9 @@ impl Plugin for ChildScenePlugin {
         app.init_resource::<ChildSight>()
             .init_resource::<ChildCameras>()
             .init_resource::<PortalViews>()
+            .add_message::<WarpLinks>()
             .add_systems(Update, spawn_child_scenes.after(MainViewSystems::Apply).before(SceneViewSystems::Zones))
+            .add_systems(Update, relink_warps.after(spawn_child_scenes).before(SceneViewSystems::Zones))
             .add_systems(Update, (aim_child_cameras, aim_portal_cameras).after(SceneViewSystems::Zones).in_set(MainViewSystems::Camera))
             .add_systems(PostUpdate, mirrored_draws.before(VisibilitySystems::CheckVisibility))
             .add_systems(PostUpdate, child_frusta.after(VisibilitySystems::UpdateFrusta).before(VisibilitySystems::CheckVisibility));
@@ -157,7 +168,7 @@ fn child_camera(image: Handle<Image>) -> impl Bundle {
     (
         Camera3d::default(),
         plain_output(),
-        Camera { is_active: false, order: -2, ..Default::default() },
+        Camera { is_active: false, order: MIRROR_ORDER, ..Default::default() },
         RenderTarget::Image(ImageRenderTarget { handle: image.clone(), scale_factor: 1.0 }),
         Projection::Perspective(PerspectiveProjection { near: NEAR_CLIPPING_PLANE, far: WORLD_FAR, ..Default::default() }),
         Transform::default(),
@@ -218,6 +229,17 @@ fn spawn_child_scenes(
             RenderLayers::layer(CHILD_SCENE_LAYER),
             ChildScene { through: child.through, zone: child.zone, far_zone: child.far_zone, min, max, points, material },
         ));
+    }
+}
+
+fn relink_warps(mut messages: MessageReader<WarpLinks>, mut scenes: Query<&mut ChildScene>) {
+    let Some(WarpLinks(links)) = messages.read().last() else { return };
+    for mut scene in &mut scenes {
+        let Through::Warp { .. } = scene.through else { continue };
+        if let Some(link) = links.iter().find(|link| link.zone == scene.zone) {
+            scene.through = Through::Warp { this_side: link.this_side, other_side: link.other_side };
+            scene.far_zone = link.far_zone;
+        }
     }
 }
 
@@ -403,27 +425,51 @@ pub(super) fn portal_eye(portal: &PortalView, origin: Vec3, area: &Viewport) -> 
     Some((Transform::from_translation(eye.position).with_rotation(eye.rotation), lens, viewport))
 }
 
-/// One camera per portal drawn this frame, into the window over the scene view; the rest are despawned. A camera
-/// that clears with a viewport clears the whole window, so the portal does not fill its rectangle black first.
+fn portal_order(drawn: usize) -> isize {
+    SCENE_ORDER + 1 + drawn.min(MAX_PORTALS - 1) as isize
+}
+
+fn portal_layers(eye: &RenderLayers) -> RenderLayers {
+    far_layers(eye).with(PORTAL_FILL_LAYER)
+}
+
+fn fill_place(lens: &PerspectiveProjection) -> Transform {
+    let high = 2.0 * lens.far * (lens.fov / 2.0).tan() * FILL_PAD;
+    Transform::from_xyz(0.0, 0.0, -lens.far).with_scale(Vec3::new(high * lens.aspect_ratio, high, 1.0))
+}
+
+/// A clear would wipe the whole window whatever the viewport, so a quad fills the rectangle.
+#[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 fn aim_portal_cameras(
     mut commands: Commands,
     portals: Res<PortalViews>,
     view: Res<MainView>,
     shown: Res<ShownScene>,
     eyes: Query<(&Camera, Ref<RenderLayers>, Ref<DistanceFog>), (With<SceneView>, Without<PortalCamera>)>,
-    mut cameras: Query<(Entity, &mut Camera, &mut Transform, &mut Projection, &mut RenderLayers, &mut DistanceFog), (With<PortalCamera>, Without<SceneView>)>,
+    mut cameras: Query<(Entity, &mut Camera, &mut Transform, &mut Projection, &mut RenderLayers, &mut DistanceFog, Option<&Children>), (With<PortalCamera>, Without<SceneView>, Without<PortalFill>)>,
+    mut fills: Query<&mut Transform, (With<PortalFill>, Without<PortalCamera>)>,
+    assets: (Option<ResMut<Assets<Mesh>>>, Option<ResMut<Assets<StandardMaterial>>>),
+    mut fill_look: Local<Option<(Handle<Mesh>, Handle<StandardMaterial>)>>,
 ) {
     let eye = eyes.iter().next().filter(|(camera, ..)| camera.is_active);
     let placed: Vec<(Transform, PerspectiveProjection, Viewport)> = match (&eye, view.bevy_viewport()) {
         (Some(_), Some(area)) => portals.0.iter().filter_map(|portal| portal_eye(portal, shown.origin, &area)).collect(),
         _ => Vec::new(),
     };
-    let mut placed = placed.into_iter();
-    for (entity, mut camera, mut transform, mut projection, mut layers, mut fog) in &mut cameras {
-        let (Some((at, lens, viewport)), Some((_, eye_layers, eye_fog))) = (placed.next(), &eye) else {
+    let mut placed = placed.into_iter().enumerate();
+    for (entity, mut camera, mut transform, mut projection, mut layers, mut fog, children) in &mut cameras {
+        let (Some((drawn, (at, lens, viewport))), Some((_, eye_layers, eye_fog))) = (placed.next(), &eye) else {
             commands.entity(entity).despawn();
             continue;
         };
+        if camera.order != portal_order(drawn) {
+            camera.order = portal_order(drawn);
+        }
+        for &child in children.into_iter().flatten() {
+            if let Ok(mut fill) = fills.get_mut(child) {
+                fill.set_if_neq(fill_place(&lens));
+            }
+        }
         transform.set_if_neq(at);
         if !matches!(&*projection, Projection::Perspective(now) if now.fov == lens.fov) {
             *projection = Projection::Perspective(lens);
@@ -432,23 +478,37 @@ fn aim_portal_cameras(
             camera.viewport = Some(viewport);
         }
         if eye_layers.is_changed() {
-            layers.set_if_neq(far_layers(eye_layers));
+            layers.set_if_neq(portal_layers(eye_layers));
         }
         if eye_fog.is_changed() {
             *fog = DistanceFog::clone(eye_fog);
         }
     }
     let Some((_, eye_layers, eye_fog)) = &eye else { return };
-    for (at, lens, viewport) in placed {
-        commands.spawn(child_camera(Handle::default())).insert((
-            Camera { order: PORTAL_ORDER, viewport: Some(viewport), clear_color: ClearColorConfig::None, ..Default::default() },
-            RenderTarget::default(),
-            at,
-            Projection::Perspective(lens),
-            far_layers(eye_layers),
-            DistanceFog::clone(eye_fog),
-            PortalCamera,
-        ));
+    if fill_look.is_none()
+        && let (Some(mut meshes), Some(mut materials)) = assets
+    {
+        let black = StandardMaterial { base_color: Color::BLACK, unlit: true, fog_enabled: false, ..Default::default() };
+        *fill_look = Some((meshes.add(Rectangle::new(1.0, 1.0)), materials.add(black)));
+    }
+    for (drawn, (at, lens, viewport)) in placed {
+        let fill = fill_place(&lens);
+        let camera = commands
+            .spawn(child_camera(Handle::default()))
+            .insert((
+                Camera { order: portal_order(drawn), viewport: Some(viewport), clear_color: ClearColorConfig::None, ..Default::default() },
+                RenderTarget::default(),
+                at,
+                Projection::Perspective(lens),
+                portal_layers(eye_layers),
+                DistanceFog::clone(eye_fog),
+                PortalCamera,
+            ))
+            .id();
+        if let Some((mesh, material)) = fill_look.as_ref() {
+            let layer = RenderLayers::layer(PORTAL_FILL_LAYER);
+            commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), fill, layer, NoFrustumCulling, PortalFill, ChildOf(camera)));
+        }
     }
 }
 
@@ -612,6 +672,24 @@ mod tests {
         let Some((_, _, clipped)) = portal_eye(&portal([0.9, 0.0, 0.5, 0.5]), Vec3::ZERO, &area) else { panic!("partly on screen") };
         assert_eq!((clipped.physical_position, clipped.physical_size), (UVec2::new(1000, 0), UVec2::new(100, 400)));
         assert!(portal_eye(&portal([1.2, 0.0, 0.5, 0.5]), Vec3::ZERO, &area).is_none());
+    }
+
+    #[test]
+    fn portals_draw_in_call_order_between_the_scene_view_and_the_overlays() {
+        assert!(MIRROR_ORDER < SCENE_ORDER && SCENE_ORDER < portal_order(0));
+        let orders: Vec<isize> = (0..MAX_PORTALS).map(portal_order).collect();
+        assert!(orders.windows(2).all(|pair| pair[0] < pair[1]), "{orders:?}");
+        assert_eq!(portal_order(MAX_PORTALS + 3), portal_order(MAX_PORTALS - 1));
+        assert!(portal_order(MAX_PORTALS - 1) < 1);
+    }
+
+    #[test]
+    fn the_portal_fill_covers_the_whole_view_at_its_far_end() {
+        let lens = PerspectiveProjection { fov: 1.2, aspect_ratio: 2.0, near: 1.0, far: WORLD_FAR, ..Default::default() };
+        let fill = fill_place(&lens);
+        let reach = lens.far * (lens.fov / 2.0).tan();
+        assert!((fill.translation.z + lens.far).abs() < 1e-3);
+        assert!(fill.scale.y / 2.0 > reach && fill.scale.x / 2.0 > reach * lens.aspect_ratio, "{:?}", fill.scale);
     }
 
     #[test]

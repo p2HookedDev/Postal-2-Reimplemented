@@ -79,6 +79,7 @@ mod shown;
 mod child_scenes;
 pub use child_scenes::{ChildCamera, ChildScene, ChildSceneMaterial, ChildView, PortalView, PortalViews, Through};
 pub(crate) use child_scenes::{ChildSight, MAX_CHILD_SCENES};
+use child_scenes::SCENE_ORDER;
 pub use mover_sight::{MoverSightPlugin, MoversSeen};
 pub use sections::spawn_actor_sections;
 use materials::{SectionMaterials, scene_section_material};
@@ -299,7 +300,7 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>
     commands.spawn((
         Camera3d::default(),
         plain_output(),
-        Camera { is_active: false, order: -1, ..Default::default() },
+        Camera { is_active: false, order: SCENE_ORDER, ..Default::default() },
         Projection::Perspective(PerspectiveProjection { near: NEAR_CLIPPING_PLANE, far: 500_000.0, ..Default::default() }),
         Transform::default(),
         SceneView::default(),

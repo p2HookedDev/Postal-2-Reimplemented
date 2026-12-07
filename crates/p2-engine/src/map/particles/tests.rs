@@ -56,11 +56,11 @@ fn an_emitter_on_a_bone_is_never_drawn_or_stepped_where_the_game_keeps_its_actor
     let kept_at = [5.0, 0.0, 0.0];
     let flash = crate::play::ActorSnapshot::kept_at(kept_at, Some(ObjectId::from_index(2)));
     let tick = 1.0 / 120.0;
-    let unplaced = emitter_turn(None, &flash, tick, 1.0);
+    let unplaced = emitter_turn(None, &flash, Vector::ZERO, tick, 1.0);
     assert!(unplaced.hidden);
     assert_eq!(unplaced.step, None);
     let muzzle = Vector::from([5.0, 0.0, 98.0]);
-    let placed = emitter_turn(Some((muzzle, [0; 3].into())), &flash, tick, 1.0);
+    let placed = emitter_turn(Some((muzzle, [0; 3].into())), &flash, Vector::ZERO, tick, 1.0);
     assert!(!placed.hidden);
     assert_eq!(placed.step, Some(tick));
     assert_eq!(placed.owner.location, muzzle);
@@ -147,7 +147,7 @@ fn sprite_emitter_app() -> bevy::app::App {
     app.insert_resource(play);
     let parent = app.world_mut().spawn(Transform::default()).id();
     app.world_mut().spawn((Transform::default(), SceneView::default()));
-    let draw = EmitterDraw { disabled: false, mesh_reach: None, pending_model: None, name: String::new() };
+    let draw = EmitterDraw { disabled: false, mesh_reach: None, pending_model: None, name: String::new(), texture: None };
     let props = EmitterProperties {
         max_particles: 4,
         automatic_initial_spawning: false,

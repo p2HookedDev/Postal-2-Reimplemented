@@ -201,7 +201,7 @@ impl<L: LoaderRef> Vm<L> {
             return self.world_to_screen(this, args);
         }
         if matches!(native, Native::DrawPortal) {
-            if this.is_some() && object_arg(args, 4).is_some() {
+            if this.is_some() {
                 let rect = [0, 1, 2, 3].map(|n| int_arg(args, n) as f32);
                 let fov = if given(args, 7) { int_arg(args, 7) as f32 } else { PORTAL_FOV };
                 self.media.canvas.items.push(CanvasItem::Portal { rect, location: vec3(args.get(5)), rotation: rot3(args.get(6)), fov });

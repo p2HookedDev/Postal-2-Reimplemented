@@ -28,6 +28,11 @@ pub use rows::{NativeRead, ROWS};
 pub(crate) static DRAWN: std::sync::LazyLock<Box<[Field<Untyped>]>> =
     std::sync::LazyLock::new(|| ROWS.iter().filter(|&&(_, read)| read == NativeRead::Drawn).map(|&(field, _)| field).collect());
 
+/// The fields the host may read from its mirror: those it re-reads when a script changes them.
+pub(crate) static LIVE: std::sync::LazyLock<rustc_hash::FxHashSet<(u16, u16)>> = std::sync::LazyLock::new(|| {
+    ROWS.iter().filter(|&&(_, read)| matches!(read, NativeRead::Drawn | NativeRead::Tick | NativeRead::Written)).map(|&(field, _)| field.id()).collect()
+});
+
 /// The retail packages whose classes the game's DLLs implement.
 pub const PACKAGES: [&str; 7] = ["Core", "Engine", "Fire", "FPSGame", "BaseFX", "IpDrv", "UWeb"];
 

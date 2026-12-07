@@ -15,7 +15,7 @@ mod vertex_mesh;
 
 pub use assets::{ActorTexture, PendingAssets, SceneAssets};
 pub use bsp::{BspParts, bsp_groups, bsp_models};
-pub use materials::{CombinedSkin, MaterialCache, SkinMaterial, SwitchImage, mark_restyled, projector_image, switched_images};
+pub use materials::{CombinedSkin, MaterialCache, SkinMaterial, SwitchImage, TintedSkin, mark_restyled, projector_image, switched_images};
 pub use mesh_sections::{SectionChunks, Skinning, sections_of_static_mesh, skeletal_draw_meshes, skeletal_mesh_sections, skeletal_sections, vertex_model};
 pub use vertex_mesh::{FrameMix, VertexModel, VertexPart, VertexSequence, frame_points, point_normals};
 pub use switches::{MaterialSwitches, switch_materials};

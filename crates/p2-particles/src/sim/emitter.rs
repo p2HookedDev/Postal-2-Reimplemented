@@ -54,6 +54,14 @@ impl Emitter {
         self.settings.auto_reset = false;
     }
 
+    pub fn settings(&self) -> &EmitterSettings {
+        &self.settings
+    }
+
+    pub fn set_auto_destroy(&mut self, on: bool) {
+        self.settings.auto_destroy = on;
+    }
+
     pub fn tick(&mut self, dt: f32, location: Vector, rotation: Rotator) {
         self.tick_owner(dt, Owner { location, rotation, velocity: Vector::ZERO });
     }

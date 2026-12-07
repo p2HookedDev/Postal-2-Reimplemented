@@ -1,7 +1,7 @@
 use bevy::camera::primitives::MeshAabb;
 use p2_math::Vector;
 use p2_particles::{BeamEnd, CollisionHit, CoordinateSystem, DirectionUsage, EmitterKind, MeshParticle, Owner, RangeVector};
-use p2_vm::classes::Fluid;
+use p2_vm::classes::{Emitter as EmitterClass, Fluid};
 use p2_vm::{ESoundOcclusion, FluidType, PlayedSound};
 
 use super::*;
@@ -78,6 +78,7 @@ struct EmitterDraw {
     mesh_reach: Option<f32>,
     pending_model: Option<ModelKey>,
     name: String,
+    texture: Option<String>,
 }
 
 pub(super) fn particle_collision(world: &StaticCollision, start: Vector, end: Vector) -> Option<CollisionHit> {
@@ -94,6 +95,7 @@ pub struct Particles {
     pub(super) born: Vec<EmitterLook>,
     pub(super) born_meshes: Vec<MeshEmitterLook>,
     pub(super) blasts: Vec<Blast>,
+    retextured: Vec<ObjectId>,
 }
 
 const SHOT: (f32, f32) = p2_render::effects::particle_frame::SHOT_PUSH;
@@ -156,12 +158,12 @@ impl Session {
                 }
                 let started = std::time::Instant::now();
                 let spawned = &mut *t.spawned;
-                let image = texture.filter(|_| p.kind != EmitterKind::Mesh).and_then(|path| actor_image(&spawned.actor_textures, &mut spawned.texture_builds, game, t.assets, &path));
+                let image = texture.as_deref().filter(|_| p.kind != EmitterKind::Mesh).and_then(|path| actor_image(&spawned.actor_textures, &mut spawned.texture_builds, game, t.assets, path));
                 t.times.add("spawned: emitters: textures", started);
                 if let Some(image) = image {
                     t.particles.born.push(EmitterLook { parent, order: index as u32, image, props: p.clone(), name: emitter_name.clone(), fogless });
                 }
-                draws.push(EmitterDraw { disabled: p.disabled, mesh_reach: reach, pending_model, name: emitter_name });
+                draws.push(EmitterDraw { disabled: p.disabled, mesh_reach: reach, pending_model, name: emitter_name, texture });
                 props.push(p);
             }
             let started = std::time::Instant::now();
@@ -185,6 +187,25 @@ impl Session {
             t.times.add("spawned: emitters: watch", started);
         }
         t.particles.index_particle_emitters();
+    }
+
+    pub(super) fn retexture_particles(&mut self, t: &mut SpawnTargets) {
+        if t.particles.retextured.is_empty() {
+            return;
+        }
+        let Some(game) = open_game(&mut self.library, self.map_system.as_deref()) else { return };
+        let particles = &mut *t.particles;
+        let mut looks = Vec::new();
+        for emitter in std::mem::take(&mut particles.retextured) {
+            let Some((p, index)) = particles.particle_emitter(emitter) else { continue };
+            let (Some(draw), Some(simulated)) = (p.draws.get_mut(index), p.simulation.emitters().get(index)) else { continue };
+            let Some(path) = draw.texture.clone() else { continue };
+            let spawned = &mut *t.spawned;
+            let Some(image) = actor_image(&spawned.actor_textures, &mut spawned.texture_builds, game, t.assets, &path) else { continue };
+            draw.name.clone_from(&path);
+            looks.push(EmitterLook { parent: p.parent, order: index as u32, image, props: simulated.props().clone(), name: path, fogless: p.simulation.settings().disable_fogging });
+        }
+        particles.born.append(&mut looks);
     }
 }
 
@@ -239,9 +260,18 @@ impl Particles {
     }
 
     fn apply_vm_changes(&mut self, world: &mut PlayWorld) {
-        for (emitter, properties) in world.take_emitter_changes() {
-            if let Some((particles, index)) = self.particle_emitter(emitter) {
-                particles.simulation.set_properties(index, properties);
+        for (emitter, (properties, texture)) in world.take_emitter_changes() {
+            let Some((particles, index)) = self.particle_emitter(emitter) else { continue };
+            let retextured = match particles.draws.get_mut(index) {
+                Some(draw) if properties.kind != EmitterKind::Mesh && draw.texture != texture => {
+                    draw.texture = texture;
+                    true
+                }
+                _ => false,
+            };
+            particles.simulation.set_properties(index, properties);
+            if retextured {
+                self.retextured.push(emitter);
             }
         }
         for command in world.take_particle_commands() {
@@ -276,10 +306,10 @@ impl Particles {
     }
 }
 
-fn emitter_turn(place: Option<(Vector, p2_math::Rotator)>, actor: &crate::play::ActorSnapshot, step: f32, shown: f32) -> Turn {
+fn emitter_turn(place: Option<(Vector, p2_math::Rotator)>, actor: &crate::play::ActorSnapshot, velocity: Vector, step: f32, shown: f32) -> Turn {
     let (location, rotation) = place.unwrap_or_default();
     Turn {
-        owner: Owner { location, rotation, velocity: actor.velocity },
+        owner: Owner { location, rotation, velocity },
         place: place.map(|(location, _)| location),
         step: (step > 0.0 && place.is_some()).then_some(step * actor.time_scale),
         shown,
@@ -346,9 +376,12 @@ fn update_particles(t: &mut ParticleParams) {
         p.peak = p.peak.max(live);
         sync_disabled(p, &actor.emitters_disabled);
         (p.fluid, p.burning) = (FluidType::from_byte(world.natives.read(p.actor, Fluid::MyType)), world.natives.read(p.actor, Fluid::bOnFire));
+        if let Some(on) = world.natives.copied(p.actor, EmitterClass::AutoDestroy) {
+            p.simulation.set_auto_destroy(on);
+        }
         // An emitter without particles counts as drawn, or it would never spawn (retail's rule unverified).
         p.overlay = actor.attachment.as_ref().and_then(|attachment| overlay_slot(world, canvas, attachment.base));
-        let turn = emitter_turn(world.place(p.actor), actor, step, shown);
+        let turn = emitter_turn(world.place(p.actor), actor, world.natives.read(p.actor, p2_vm::classes::Actor::Velocity), step, shown);
         let (hidden, here) = (turn.hidden, turn.here);
         let zone_seen = (emitters_shown || p.overlay.is_some()) && t.view.zone_culled.get(p.parent).ok().is_none_or(|shown| *shown != Visibility::Hidden);
         let with_here = |bounds: Option<(Vec3, Vec3)>| bounds.map(|(min, max)| (min.min(here), max.max(here)));

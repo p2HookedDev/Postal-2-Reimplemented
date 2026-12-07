@@ -78,7 +78,6 @@ fn child_views(vm: &mut Vm<impl p2_vm::LoaderRef>, map: &str, model: &Model) -> 
     }
     let polygons = model.polygons();
     let shape = |polygon: &p2_assets::ModelPolygon| polygon.positions.iter().map(|&point| Vec3::from(to_bevy(point))).collect::<Vec<_>>();
-    let coords = |o: ObjectId| p2_vm::coords_of(vm.store.get(o, classes::WarpZoneInfo::WarpCoords).as_ref());
     let zone_of = |o: ObjectId| p2_collision::point_zone(model, location_rotation(vm, o).0);
     let mut views: Vec<ChildView> = warps
         .iter()
@@ -91,7 +90,7 @@ fn child_views(vm: &mut Vm<impl p2_vm::LoaderRef>, map: &str, model: &Model) -> 
             };
             let far_zone = u8::try_from(vm.store.int_of(other, classes::WarpZoneInfo::iWarpZone)).ok()?;
             let polygons = polygons.iter().filter(portal).map(shape).collect();
-            Some(ChildView { through: Through::Warp { this_side: coords(this), other_side: coords(other) }, zone, far_zone, polygons })
+            Some(ChildView { through: Through::Warp { this_side: crate::actors::warp_coords(vm, this), other_side: crate::actors::warp_coords(vm, other) }, zone, far_zone, polygons })
         })
         .collect();
     let mut faces: BTreeMap<(usize, u8), Vec<&p2_assets::ModelPolygon>> = BTreeMap::new();

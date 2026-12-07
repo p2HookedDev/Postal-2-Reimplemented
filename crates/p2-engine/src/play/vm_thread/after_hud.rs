@@ -85,6 +85,7 @@ impl Simulation {
         self.read_audio(frame, sounding);
         self.read_settings(frame);
         self.read_zone_fogs(frame);
+        self.read_scene_links(frame);
         frame.volume_fog = self.volume_fog();
     }
 

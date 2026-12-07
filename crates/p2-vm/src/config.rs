@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use p2_package::Ini;
 use rustc_hash::FxHashMap;
-use p2_script::flags::{CLASS_CONFIG, CPF_CONFIG, CPF_GLOBAL_CONFIG};
-use p2_script::{StructLayout, Type};
+use p2_script::flags::{CLASS_CONFIG, CPF_CONFIG, CPF_GLOBAL_CONFIG, CPF_NATIVE, CPF_TRANSIENT};
+use p2_script::{FieldLayout, StructLayout, Type};
 
 use crate::input::{INPUT_CLASS, INPUT_SECTION};
 use crate::{ClassId, Error, HostCommand, LoaderRef, NameId, ObjectId, Value, Vm};
@@ -16,6 +16,7 @@ pub const VIEWPORT_MANAGER: &str = "ini:Engine.Engine.ViewportManager";
 const SCREEN_FLASHES: &str = "ScreenFlashes";
 pub const RENDER_DEVICE: &str = "ini:Engine.Engine.RenderDevice";
 pub(crate) const NONE_TEXT: &str = p2_package::NAME_NONE;
+const UNEXPORTED_MEMBER: &str = "Class";
 
 #[derive(Clone, Copy)]
 pub(crate) enum ConfigSection<'a> {
@@ -249,11 +250,17 @@ impl<L: LoaderRef> Vm<L> {
             _ => return self.value_text(value),
         };
         let Type::Struct(layout) = ty else { return String::new() };
+        // As retail: a member named Class, and a native or transient member at the struct's start, are left out.
+        let exported = |at: usize, field: &FieldLayout| {
+            !field.name.eq_ignore_ascii_case(UNEXPORTED_MEMBER) && (at > 0 || field.flags & (CPF_NATIVE | CPF_TRANSIENT) == 0)
+        };
         let members: Vec<String> = layout
             .properties
             .iter()
             .zip(members)
-            .map(|(field, member)| match (&field.ty, member) {
+            .enumerate()
+            .filter(|&(at, (field, _))| exported(at, field))
+            .map(|(_, (field, member))| match (&field.ty, member) {
                 (Type::Str | Type::String, Value::Str(text)) => format!("{}=\"{text}\"", field.name),
                 (Type::Name, &Value::Name(name)) => format!("{}=\"{}\"", field.name, self.store.name(name)),
                 (Type::Object | Type::Class, &Value::Object(Some(object))) => format!("{}={}", field.name, self.object_export_text(object)),

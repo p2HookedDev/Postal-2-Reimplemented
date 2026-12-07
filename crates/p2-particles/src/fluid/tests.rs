@@ -224,3 +224,12 @@ fn a_noise_rate_under_the_update_rate_still_fires() {
     }
     assert!(peak(&surface) > 0.0);
 }
+
+#[test]
+fn an_oscillator_repeats_each_period_from_its_running_time() {
+    let mut oscillator = FluidOscillator { location: Vector::ZERO, frequency: 2.0, phase: 0, strength: 10.0, radius: 0.0, time: 0.0 };
+    assert!((oscillator.oscillate(0.125) - 10.0).abs() < 1e-4);
+    assert!((oscillator.oscillate(0.5) - 10.0).abs() < 1e-4);
+    oscillator.frequency = 0.0;
+    assert_eq!(oscillator.oscillate(0.3), 10.0);
+}

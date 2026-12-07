@@ -808,7 +808,7 @@ fn tex_modifier(class: MaterialKind, object: &ObjectProperties, state: &mut Rend
 }
 
 impl RenderState {
-    fn multiply_color(&mut self, color: [u8; 4]) {
+    pub fn multiply_color(&mut self, color: [u8; 4]) {
         let current = self.color.unwrap_or([255; 4]);
         self.color = Some(std::array::from_fn(|i| p2_math::mul_byte_round(current[i], color[i])));
     }

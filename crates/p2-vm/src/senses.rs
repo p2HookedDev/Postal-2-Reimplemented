@@ -221,7 +221,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn player_sees(&mut self, player: ObjectId, actor: ObjectId) -> bool {
         let viewer = self.store.object_of(player, classes::PlayerController::ViewTarget).unwrap_or_else(|| {
-            let target = self.store.object_of(player, classes::Controller::Pawn).filter(|&pawn| !self.store.is_deleted(pawn)).unwrap_or(player);
+            let target = self.pawn_or_controller(player);
             self.store.set(player, classes::PlayerController::ViewTarget, Value::Object(Some(target)));
             target
         });
@@ -254,7 +254,7 @@ impl<L: LoaderRef> Vm<L> {
         let player = self.player()?;
         // Looking up the view target fills an empty ViewTarget with the pawn or the controller, as retail does.
         let viewer = self.store.object_of(player, classes::PlayerController::ViewTarget).unwrap_or_else(|| {
-            let target = self.store.object_of(player, classes::Controller::Pawn).filter(|&pawn| !self.store.is_deleted(pawn)).unwrap_or(player);
+            let target = self.pawn_or_controller(player);
             self.store.set(player, classes::PlayerController::ViewTarget, Value::Object(Some(target)));
             target
         });

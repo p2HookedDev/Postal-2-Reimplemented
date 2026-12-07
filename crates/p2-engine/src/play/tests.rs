@@ -399,9 +399,10 @@ fn input_stays_where_it_was_read_while_no_map_is_played() {
 fn cull_distances_are_rebuilt_only_for_a_new_world_or_a_changed_actor() {
     use p2_render::world::frame_facts::FrameFacts;
     let actor = ObjectId::from_index(1);
-    let far = ActorSnapshot { cull_distance: 500.0, ..ActorSnapshot::kept_at([0.0; 3], None) };
+    let mut shown = PlayWorld::with_actors([(actor, ActorSnapshot::kept_at([0.0; 3], None))]);
+    shown.natives.put_word(actor, p2_vm::classes::Actor::CullDistance, 500.0f32.to_bits());
     let mut play = Play::default();
-    play.set(Some(PlayWorld::with_actors([(actor, far)])));
+    play.set(Some(shown));
     let mut world = World::new();
     world.insert_resource(play);
     world.init_resource::<FrameFacts>();
@@ -416,7 +417,7 @@ fn cull_distances_are_rebuilt_only_for_a_new_world_or_a_changed_actor() {
 
     let mut play = world.resource_mut::<Play>();
     let shown = play.world_mut().expect("a world plays");
-    shown.actors.insert(actor, ActorSnapshot { cull_distance: 800.0, ..ActorSnapshot::kept_at([0.0; 3], None) });
+    shown.natives.put_word(actor, p2_vm::classes::Actor::CullDistance, 800.0f32.to_bits());
     shown.changed.insert(actor);
     world.run_system(system).expect("the facts are published");
     assert_eq!(facts(&world), (built.wrapping_add(1), Some(800.0)));

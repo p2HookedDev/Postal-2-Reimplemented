@@ -139,6 +139,6 @@ impl FluidOscillator {
         }
         let cycle = self.time % (1.0 / self.frequency);
         let angle = f64::from(self.frequency * cycle + f32::from(self.phase) / 255.0) * std::f64::consts::PI * 2.0;
-        angle.sin() as f32 * self.strength
+        (angle.sin() * f64::from(self.strength)) as f32
     }
 }

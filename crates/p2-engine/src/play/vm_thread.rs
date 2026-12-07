@@ -6,6 +6,7 @@ mod glow_lights;
 pub(in crate::play) use glow_lights::glows;
 mod host_reads;
 mod run;
+mod scene_links;
 mod sounds;
 use sounds::song_bytes;
 
@@ -66,11 +67,13 @@ pub(super) struct Kept {
     pub(super) sounds: Vec<(PlayedSound, Option<Vector>)>,
     pub(super) plings: Vec<p2_vm::FluidPling>,
     pub(super) material_switches: Vec<(String, Option<String>)>,
-    pub(super) emitter_changes: Vec<(ObjectId, EmitterProperties)>,
+    pub(super) emitter_changes: Vec<(ObjectId, (EmitterProperties, Option<String>))>,
     pub(super) window: Option<p2_vm::WindowRequest>,
     pub(super) projector_actors: Option<FxHashSet<ObjectId>>,
     pub(super) settings: Option<p2_host::settings::Settings>,
     pub(super) zone_fogs: Option<Vec<Option<p2_render::world::scene::ZoneFog>>>,
+    pub(super) sky_place: Option<p2_render::world::scene::SkyPlace>,
+    pub(super) warp_links: Option<Vec<p2_render::world::scene::WarpLink>>,
     pub(super) set_mouse: Option<[f32; 2]>,
     pub(super) screenshot: bool,
     pub(super) sound_stop: Option<p2_vm::SoundStop>,
@@ -78,7 +81,7 @@ pub(super) struct Kept {
 
 impl Kept {
     fn clear(&mut self) {
-        let Self { travel, spawned, projections, particles, sounds, plings, material_switches, emitter_changes, window, projector_actors, settings, zone_fogs, set_mouse, screenshot, sound_stop } = self;
+        let Self { travel, spawned, projections, particles, sounds, plings, material_switches, emitter_changes, window, projector_actors, settings, zone_fogs, sky_place, warp_links, set_mouse, screenshot, sound_stop } = self;
         spawned.clear();
         projections.clear();
         particles.clear();
@@ -86,12 +89,12 @@ impl Kept {
         plings.clear();
         material_switches.clear();
         emitter_changes.clear();
-        (*travel, *window, *projector_actors, *settings, *zone_fogs, *set_mouse, *screenshot, *sound_stop) = (None, None, None, None, None, None, false, None);
+        (*travel, *window, *projector_actors, *settings, *zone_fogs, *sky_place, *warp_links, *set_mouse, *screenshot, *sound_stop) = (None, None, None, None, None, None, None, None, false, None);
     }
 
     pub(super) fn carry_from(&mut self, old: &mut Self) {
         // No `..`: a new field fails to compile here until it says how it carries.
-        let Self { travel, spawned, projections, particles, sounds, plings, material_switches, emitter_changes, window, projector_actors, settings, zone_fogs, set_mouse, screenshot, sound_stop } = old;
+        let Self { travel, spawned, projections, particles, sounds, plings, material_switches, emitter_changes, window, projector_actors, settings, zone_fogs, sky_place, warp_links, set_mouse, screenshot, sound_stop } = old;
         self.travel = self.travel.take().or_else(|| travel.take());
         self.spawned.splice(0..0, spawned.drain(..));
         self.projections.splice(0..0, projections.drain(..));
@@ -107,6 +110,8 @@ impl Kept {
         self.projector_actors = self.projector_actors.take().or_else(|| projector_actors.take());
         self.settings = self.settings.take().or_else(|| settings.take());
         self.zone_fogs = self.zone_fogs.take().or_else(|| zone_fogs.take());
+        self.sky_place = self.sky_place.take().or_else(|| sky_place.take());
+        self.warp_links = self.warp_links.take().or_else(|| warp_links.take());
         self.set_mouse = self.set_mouse.take().or_else(|| set_mouse.take());
         self.screenshot |= *screenshot;
         self.sound_stop = self.sound_stop.max(*sound_stop);
@@ -287,6 +292,10 @@ pub(super) struct Simulation {
     pub(super) settings_sent: bool,
     pub(super) zone_actors: Vec<Option<ObjectId>>,
     pub(super) zone_fogs_sent: Vec<Option<p2_render::world::scene::ZoneFog>>,
+    pub(super) warps: Vec<ObjectId>,
+    pub(super) warp_links_sent: Vec<p2_render::world::scene::WarpLink>,
+    pub(super) sky_fallback: Option<ObjectId>,
+    pub(super) sky_sent: Option<p2_render::world::scene::SkyPlace>,
     pub(super) music_dir: PathBuf,
     pub(super) songs: FxHashMap<String, Option<Arc<[u8]>>>,
     pub(super) zone_keys: Vec<((ObjectId, usize), u32)>,

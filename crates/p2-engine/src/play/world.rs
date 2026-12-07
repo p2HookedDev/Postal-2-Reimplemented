@@ -30,7 +30,6 @@ pub enum Seen {
 pub struct ActorSnapshot {
     pub(in crate::play) location: Vector,
     pub(in crate::play) rotation: Rotator,
-    pub velocity: Vector,
     pub time_scale: f32,
     pub gone: bool,
     pub seen: Seen,
@@ -38,7 +37,6 @@ pub struct ActorSnapshot {
     pub emitters_disabled: Vec<bool>,
     pub look: u64,
     pub glow: u8,
-    pub cull_distance: f32,
     pub brush: bool,
     /// A vertex mesh actor with neither a `Texture` nor an environment map in its zone or level: retail skips its draw.
     pub vertex_mesh_gated: bool,
@@ -89,7 +87,6 @@ impl ActorSnapshot {
         Self {
             location: location.into(),
             rotation: [0; 3].into(),
-            velocity: [0.0; 3].into(),
             time_scale: 1.0,
             gone: false,
             seen: Seen::Everywhere,
@@ -97,7 +94,6 @@ impl ActorSnapshot {
             emitters_disabled: Vec::new(),
             look: 0,
             glow: 0,
-            cull_distance: 0.0,
             brush: false,
             vertex_mesh_gated: false,
         }
@@ -210,6 +206,8 @@ impl PlayWorld {
             .filter(|&object| vm.store.is_a(object, Kind::MaterialSwitch))
             .map(|object| (object, vm.store.object(object).class.map(|_| vm.store.object_of(object, classes::Modifier::Material))))
             .collect();
+        let warps = vm.actors().filter(|&actor| vm.store.is_a(actor, Kind::WarpZoneInfo) && !vm.store.is_deleted(actor)).collect();
+        let sky_fallback = vm.actors().find(|&actor| vm.store.is_a(actor, Kind::SkyZoneInfo) && !vm.store.is_deleted(actor));
         let sim = Simulation {
             vm,
             player,
@@ -242,6 +240,10 @@ impl PlayWorld {
             settings_sent: false,
             zone_actors,
             zone_fogs_sent: Vec::new(),
+            warps,
+            warp_links_sent: Vec::new(),
+            sky_fallback,
+            sky_sent: None,
             music_dir,
             songs: FxHashMap::default(),
             zone_keys: Vec::new(),
@@ -455,7 +457,7 @@ impl PlayWorld {
     }
 
     pub fn view_target_velocity(&self) -> Vector {
-        self.frame.view.as_ref().and_then(|view| self.actor(view.actor?)).map_or(Vector::default(), |actor| actor.velocity)
+        self.frame.view.as_ref().and_then(|view| view.actor).map_or(Vector::default(), |actor| self.natives.read(actor, classes::Actor::Velocity))
     }
 
     pub fn view_target_location(&self) -> Option<Vector> {

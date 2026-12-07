@@ -130,8 +130,8 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn stop_waiting(&mut self, controller: ObjectId) {
         let Some(entry) = self.script.states.of_mut(controller) else { return };
-        if entry.sleep > 0.0 {
-            entry.sleep = 0.0;
+        if let Some(sleep) = &mut entry.sleep {
+            *sleep = 0.0;
             self.store.set(controller, classes::Actor::LatentFloat, Value::Float(-1.0));
         }
     }

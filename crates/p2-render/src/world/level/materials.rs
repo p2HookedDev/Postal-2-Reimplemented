@@ -15,11 +15,19 @@ use crate::world::level_collision::mean_albedo;
 use crate::world::scene::{MaterialImages, ModelView, WorldPassUse};
 use crate::world::shader_layers::{STAGE_CUBE, STAGE_TEXTURES, StageCoords, StageImages, StageSlot};
 
-/// A skin as a script sets it: a package material by path, or a Combiner the script made with `new`, by its parts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SkinMaterial {
     Path(String),
     Combined(CombinedSkin),
+    Tinted(TintedSkin),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TintedSkin {
+    pub material: String,
+    pub color: [u8; 4],
+    pub two_sided: bool,
+    pub alpha_blend: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -34,7 +42,7 @@ impl SkinMaterial {
     pub fn path(&self) -> Option<&str> {
         match self {
             Self::Path(path) => Some(path),
-            Self::Combined(_) => None,
+            Self::Combined(_) | Self::Tinted(_) => None,
         }
     }
 }
@@ -76,6 +84,14 @@ impl MaterialCache {
                 };
                 let (source, state) = game.combined_source(materials, mask, combined.ops)?;
                 Some(MaterialImages { state, ..self.source_images(game, t, source)? })
+            }
+            SkinMaterial::Tinted(tinted) => {
+                let (package, export) = game.export_by_path(&tinted.material)?;
+                let mut images = self.images(game, t, package, export_reference(export))?;
+                images.state.multiply_color(tinted.color);
+                images.state.two_sided |= tinted.two_sided;
+                images.state.color_blend |= tinted.alpha_blend;
+                Some(images)
             }
         }
     }

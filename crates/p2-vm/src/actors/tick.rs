@@ -150,7 +150,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         if let Some(state) = self.script.states.of(actor)
             && (state.code.is_some()
-                || state.sleep > 0.0
+                || state.sleep.is_some()
                 || state.finish_anim.is_some()
                 || state.finish_interpolation.is_some()
                 || state.latent_move.is_some())

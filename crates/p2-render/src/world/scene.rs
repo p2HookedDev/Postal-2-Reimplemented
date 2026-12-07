@@ -91,6 +91,24 @@ pub enum SceneChange {
 #[derive(Message)]
 pub struct ZoneFogs(pub Vec<Option<ZoneFog>>);
 
+#[derive(Message, Clone, Copy, Debug, PartialEq)]
+pub struct SkyPlace {
+    pub zone: u8,
+    pub position: Vec3,
+    pub rotation: Quat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WarpLink {
+    pub zone: u8,
+    pub this_side: [p2_math::Vector; 4],
+    pub other_side: [p2_math::Vector; 4],
+    pub far_zone: u8,
+}
+
+#[derive(Message)]
+pub struct WarpLinks(pub Vec<WarpLink>);
+
 #[derive(Clone, Default)]
 pub struct MaterialImages {
     pub image: Handle<Image>,

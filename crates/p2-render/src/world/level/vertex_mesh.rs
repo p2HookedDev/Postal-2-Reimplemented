@@ -124,7 +124,11 @@ impl VertexModel {
     }
 
     pub fn frame_mix(&self, sequence: &str, fraction: f32) -> FrameMix {
-        self.sequences.iter().find(|s| s.name == sequence).map_or(FrameMix::FIRST, |s| FrameMix::in_sequence(s.start, s.frames, fraction))
+        self.sequence(sequence).map_or(FrameMix::FIRST, |s| FrameMix::in_sequence(s.start, s.frames, fraction))
+    }
+
+    pub fn sequence(&self, name: &str) -> Option<&VertexSequence> {
+        self.sequences.iter().find(|s| s.name == name)
     }
 
     pub fn mesh_frame(&self) -> (Vector, Vector, Rotator) {

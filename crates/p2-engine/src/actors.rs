@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap;
 
 use p2_render::lighting::actor_light::{ActorLighting, DEFAULT_MAX_LIGHTS};
 use p2_render::effects::particle_frame::LiquidRole;
-use p2_render::world::level::{CombinedSkin, SkinMaterial};
+use p2_render::world::level::{CombinedSkin, SkinMaterial, TintedSkin};
 use p2_render::world::scene::ZoneFog;
 use p2_particles::{EmitterKind, EmitterProperties, EmitterSettings, PropertyValue};
 use p2_vm::{ERenderStyle, Kind, LoaderRef, ObjectId, Prop, PropertyName, Value, Vm};
@@ -116,8 +116,15 @@ pub(crate) fn skin_materials(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vec<Op
     vm.store.objects_of(actor, classes::Actor::Skins).map(|skin| skin.map(|skin| skin_material(vm, skin))).collect()
 }
 
-/// A Combiner a script made with `new` (the fists' bloody hands) names no package export, so it crosses by its parts.
+/// A `Combiner` or `ColorModifier` a script made with `new` (the fists' bloody hands, a fading ghost) names no package
+/// export, so it crosses by its parts.
 fn skin_material(vm: &Vm<impl LoaderRef>, skin: ObjectId) -> SkinMaterial {
+    if let Some(color) = made_tint(vm, skin)
+        && let Some(material) = object_path(vm, skin, classes::Modifier::Material)
+    {
+        let (two_sided, alpha_blend) = (vm.store.flag_of(skin, classes::ColorModifier::RenderTwoSided), vm.store.flag_of(skin, classes::ColorModifier::AlphaBlend));
+        return SkinMaterial::Tinted(TintedSkin { material, color, two_sided, alpha_blend });
+    }
     if vm.store.is_a(skin, Kind::Combiner)
         && vm.is_transient_object(skin)
         && let (Some(material1), Some(material2)) = (object_path(vm, skin, classes::Combiner::Material1), object_path(vm, skin, classes::Combiner::Material2))
@@ -133,11 +140,16 @@ fn skin_material(vm: &Vm<impl LoaderRef>, skin: ObjectId) -> SkinMaterial {
     SkinMaterial::Path(vm.store.object(skin).path.clone())
 }
 
+fn made_tint(vm: &Vm<impl LoaderRef>, skin: ObjectId) -> Option<[u8; 4]> {
+    (vm.store.is_a(skin, Kind::ColorModifier) && vm.is_transient_object(skin)).then(|| vm.store.color_of(skin, classes::ColorModifier::Color)).flatten()
+}
+
 pub fn actor_look(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> u64 {
-    let skins = vm.store.objects_of(actor, classes::Actor::Skins);
+    let skins = vm.store.objects_of(actor, classes::Actor::Skins).map(|skin| skin.map(|skin| (skin, made_tint(vm, skin))));
     let draw_type = vm.store.byte_of(actor, classes::Actor::DrawType);
     let unlit = vm.store.flag_of(lighting_actor(vm, actor), classes::Actor::bUnlit);
-    look_key([vm.store.object_of(actor, classes::Actor::Mesh), vm.store.object_of(actor, classes::Actor::StaticMesh)].into_iter().chain(skins), draw_type, unlit)
+    let meshes = [vm.store.object_of(actor, classes::Actor::Mesh), vm.store.object_of(actor, classes::Actor::StaticMesh)].map(|mesh| mesh.map(|mesh| (mesh, None)));
+    look_key(meshes.into_iter().chain(skins), draw_type, unlit)
 }
 
 pub fn actor_scale(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vector {
@@ -300,6 +312,10 @@ pub fn sprite_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<SpriteAc
     })
 }
 
+pub fn warp_coords(vm: &Vm<impl LoaderRef>, warp: ObjectId) -> [Vector; 4] {
+    p2_vm::coords_of(vm.store.get(warp, classes::WarpZoneInfo::WarpCoords).as_ref())
+}
+
 pub fn location_rotation(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> (Vector, Rotator) {
     (vm.store.location(actor), vm.store.rotation(actor))
 }
@@ -388,7 +404,7 @@ pub fn emitter_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Emitter
         return None;
     }
     let meshes = objects.iter().map(|&emitter| object_path(vm, emitter, classes::MeshEmitter::StaticMesh)).collect();
-    let emitters = objects.iter().map(|&emitter| (emitter_properties(vm, emitter), object_path(vm, emitter, classes::ParticleEmitter::Texture))).collect();
+    let emitters = objects.iter().map(|&emitter| emitter_look(vm, emitter)).collect();
     let settings = vm.read_ordered(actor, "EmitterSettings", |get| {
         EmitterSettings::from_lookup(|name: &str| get(name).as_ref().map(|value| property_value(vm, value)))
     });
@@ -420,6 +436,10 @@ pub fn emitter_properties(vm: &Vm<impl LoaderRef>, emitter: ObjectId) -> Emitter
         EmitterProperties::from_lookup(|name: &str| get(name).as_ref().map(|value| property_value(vm, value)))
     });
     EmitterProperties { kind, ..properties }
+}
+
+pub fn emitter_look(vm: &Vm<impl LoaderRef>, emitter: ObjectId) -> (EmitterProperties, Option<String>) {
+    (emitter_properties(vm, emitter), object_path(vm, emitter, classes::ParticleEmitter::Texture))
 }
 
 pub fn emitters_disabled(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vec<bool> {
@@ -532,7 +552,7 @@ pub fn projector_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Proje
 
 #[cfg(test)]
 mod tests {
-    use super::{CombineOps, CombinedSkin, Kind, LiquidRole, SkinMaterial, Value, Vm, classes, liquid_role, look_key, skin_material, vertex_draw_gate_open};
+    use super::{CombineOps, CombinedSkin, Kind, LiquidRole, SkinMaterial, TintedSkin, Value, Vm, classes, liquid_role, look_key, skin_material, vertex_draw_gate_open};
     use p2_test_package::{PackageBuilder, PropertyType};
 
     #[test]
@@ -557,6 +577,32 @@ mod tests {
         let parts = CombinedSkin { material1: "Skins.Hands".into(), material2: "Skins.Blood".into(), mask: None, ops };
         assert_eq!(skin_material(&vm, made), SkinMaterial::Combined(parts));
         assert_eq!(skin_material(&vm, hands), SkinMaterial::Path("Skins.Hands".into()));
+    }
+
+    #[test]
+    fn a_color_modifier_a_script_made_crosses_with_its_color_and_material() {
+        let mut package = PackageBuilder::new("Ghost");
+        let color = package.struct_type("Color");
+        for member in ["B", "G", "R", "A"] {
+            package.property(color, member, PropertyType::Byte, 0);
+        }
+        let modifier = package.class("Modifier", None);
+        package.property(modifier, "Material", PropertyType::Object, 0);
+        let tint = package.class("ColorModifier", Some(modifier));
+        package.property(tint, "Color", PropertyType::Struct(color), 0);
+        package.property(tint, "AlphaBlend", PropertyType::Bool, 0);
+        let dir = package.write_to_temp("run-time-color-modifier").expect("the package is written");
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).expect("the folder is read");
+        loader.load("Ghost").expect("the package loads");
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let class = vm.find_class("Ghost", "ColorModifier").expect("the class is found");
+        let made = vm.new_object(class, None);
+        let skin = vm.stub("Skins.Gary", "Texture");
+        vm.store.set(made, classes::Modifier::Material, Value::Object(Some(skin)));
+        vm.store.set(made, classes::ColorModifier::AlphaBlend, Value::Bool(true));
+
+        let tinted = TintedSkin { material: "Skins.Gary".into(), color: [0; 4], two_sided: false, alpha_blend: true };
+        assert_eq!(skin_material(&vm, made), SkinMaterial::Tinted(tinted));
     }
 
     #[test]

@@ -22,10 +22,11 @@ const LOCATION: &str = "Location";
 const GEN_NATIVE: &str = "--gen-native";
 const GEN_NATIVE_FUNCTIONS: &str = "--gen-native-functions";
 const SCRIPT_READS: &str = "--script-reads";
+const SCRIPT_WRITES: &str = "--script-writes";
 const DEFAULT_INI: &str = "Default.ini";
 const EDITOR_SECTION: &str = "Editor.EditorEngine";
 const EDIT_PACKAGES: &str = "EditPackages";
-const USAGE: &str = "usage: p2-dump --native-reads | p2-dump <package> [--props | --code | --reach | --zones | --surfaces | --texture <name> | --walk | --above | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners | p2-dump <install folder> --gen-native | --gen-native-functions | --retail-layout <out file> | p2-dump <install folder> --script-reads";
+const USAGE: &str = "usage: p2-dump --native-reads | p2-dump <package> [--props | --code | --reach | --zones | --surfaces | --texture <name> | --walk | --above | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners | p2-dump <install folder> --gen-native | --gen-native-functions | --retail-layout <out file> | p2-dump <install folder> --script-reads | --script-writes";
 
 const MATERIAL: &str = "Material";
 const COMBINER: &str = "Combiner";
@@ -610,6 +611,34 @@ fn script_reads(install: &Path, out: &mut impl Write) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn dump_script_writes(install: &Path, out: &mut impl Write) -> anyhow::Result<()> {
+    let system = match install.join(DEFAULT_INI).is_file() {
+        true => install.to_path_buf(),
+        false => system_near(install).with_context(|| format!("no System folder with Core.u near {}", install.display()))?,
+    };
+    let ini = p2_package::Ini::read(system.join(DEFAULT_INI)).context(DEFAULT_INI)?;
+    let packages = ini.get_all(EDITOR_SECTION, EDIT_PACKAGES).map(|package| system.join(package).with_extension("u")).filter(|path| path.is_file());
+    let maps = package_files(&system.join("..").join("Maps")).unwrap_or_default().into_iter().filter(|path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case(MAP_EXTENSION)));
+    let mut writers: BTreeMap<(String, String), std::collections::BTreeSet<String>> = BTreeMap::new();
+    for path in packages.chain(maps) {
+        let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        let pkg = Package::parse(&data).with_context(|| format!("parsing {}", path.display()))?;
+        let mut found = Vec::new();
+        p2_vm::script_writes(&pkg, &data, &mut found);
+        for (class, field, writer) in found {
+            writers.entry((class, field)).or_default().insert(writer);
+        }
+    }
+    for &(field, read) in p2_vm::ROWS {
+        let key = (field.class().name.to_ascii_lowercase(), field.declared().name.to_ascii_lowercase());
+        if let Some(found) = writers.get(&key) {
+            let listed: Vec<&str> = found.iter().map(String::as_str).collect();
+            writeln!(out, "{}	{}	{}	{}	{}", field.class().name, field.declared().name, read.label(), listed.len(), listed.join(" "))?;
+        }
+    }
+    Ok(())
+}
+
 fn native_layouts(install: &Path, mode: &str, out: &Path) -> anyhow::Result<()> {
     let mut vm = p2_vm::Vm::new(std::sync::Arc::new(script_loader(install)?));
     vm.options.native_layout = p2_vm::native::NativeLayout::Unchecked;
@@ -634,6 +663,7 @@ fn main() -> anyhow::Result<()> {
         Some("--shaders") => return shader_census(Path::new(&path), &script_loader(Path::new(&path))?, &mut out),
         Some("--combiners") => return combiner_census(Path::new(&path), &script_loader(Path::new(&path))?, &mut out),
         Some(SCRIPT_READS) => return script_reads(Path::new(&path), &mut out),
+        Some(SCRIPT_WRITES) => return dump_script_writes(Path::new(&path), &mut out),
         Some(mode @ (GEN_NATIVE | GEN_NATIVE_FUNCTIONS | "--retail-layout")) => return native_layouts(Path::new(&path), mode, Path::new(&args.next().context(USAGE)?)),
         _ => {}
     }

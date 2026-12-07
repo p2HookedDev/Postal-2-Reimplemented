@@ -9,12 +9,16 @@ pub enum NativeRead {
     Tick,
     /// Re-read by the host whenever anything of its object is written.
     Written,
+    /// Re-read by the host when a script calls the native that applies it, where retail reads it.
+    Attach,
     /// Read once, when the map loads or the object appears.
     Load,
     /// Read by our natives inside the VM.
     Vm,
     /// Only scripts are known to use it, and our VM runs them; no retail C++ reader is checked yet.
     Script,
+    /// Only scripts read it: its retail C++ reader candidates were read and none reads it.
+    Scripted,
     /// Retail's single-player game never reads it: the editor, path building, the lighting bake or network play does.
     Editor,
     /// Retail's C++ working state (a pointer, cache, counter or handle) that our engine keeps its own way.
@@ -34,9 +38,11 @@ impl NativeRead {
             Self::Drawn => "drawn",
             Self::Tick => "tick",
             Self::Written => "written",
+            Self::Attach => "attach",
             Self::Load => "load",
             Self::Vm => "vm",
             Self::Script => "script",
+            Self::Scripted => "scripted",
             Self::Editor => "editor",
             Self::Internal => "internal",
             Self::Gap(_) => "gap",
@@ -51,9 +57,11 @@ macro_rules! rows {
         $(drawn: [$($drawn:ident),* $(,)?],)?
         $(tick: [$($tick:ident),* $(,)?],)?
         $(written: [$($written:ident),* $(,)?],)?
+        $(attach: [$($attach:ident),* $(,)?],)?
         $(load: [$($load:ident),* $(,)?],)?
         $(vm: [$($vm:ident),* $(,)?],)?
         $(script: [$($script:ident),* $(,)?],)?
+        $(scripted: [$($scripted:ident),* $(,)?],)?
         $(editor: [$($editor:ident),* $(,)?],)?
         $(internal: [$($internal:ident),* $(,)?],)?
         $(gap: [$($gap:ident => $reader:expr),* $(,)?],)?
@@ -65,9 +73,11 @@ macro_rules! rows {
             $($((classes::$class::$drawn.erase(), NativeRead::Drawn),)*)?
             $($((classes::$class::$tick.erase(), NativeRead::Tick),)*)?
             $($((classes::$class::$written.erase(), NativeRead::Written),)*)?
+            $($((classes::$class::$attach.erase(), NativeRead::Attach),)*)?
             $($((classes::$class::$load.erase(), NativeRead::Load),)*)?
             $($((classes::$class::$vm.erase(), NativeRead::Vm),)*)?
             $($((classes::$class::$script.erase(), NativeRead::Script),)*)?
+            $($((classes::$class::$scripted.erase(), NativeRead::Scripted),)*)?
             $($((classes::$class::$editor.erase(), NativeRead::Editor),)*)?
             $($((classes::$class::$internal.erase(), NativeRead::Internal),)*)?
             $($((classes::$class::$gap.erase(), NativeRead::Gap($reader)),)*)?
@@ -123,9 +133,9 @@ rows! {
             LightBrightness, LightHue, LightSaturation, LightRadius, LightPeriod, LightPhase, LightCone,
         ],
         // No game script changes StaticMeshLOD.
-        load: [bDisturbFluidSurface, LifeSpan, AntiPortal, StaticMeshLOD],
+        load: [bDisturbFluidSurface, AntiPortal, StaticMeshLOD],
         vm: [
-            DeletedOnTick, bNoDelete, bTimerLoop, bAlwaysTick, bStasis, bTrailerSameRotation, bTrailerPrePivot,
+            LifeSpan, PendingTouch, bPendingDelete, DeletedOnTick, bNoDelete, bTimerLoop, bAlwaysTick, bStasis, bTrailerSameRotation, bTrailerPrePivot,
             bWorldGeometry, bOnlyAffectPawns, bTearOff, Physics, Role, LastRenderTime, KarmaMaxSpeed, TimerRate,
             TimerCounter, Level, Instigator, Inventory, Region, LatentFloat, Touching, PhysicsVolume, Acceleration,
             AttachTag, Attached, Brush, bCollideWhenPlacing, bTravel, bMovable, bShouldBaseAtStartup,
@@ -137,19 +147,20 @@ rows! {
         ],
         script: [
             bAnimByOwner, bCanTeleport, bHighDetail, bClientAnim, bNetDirty, bAlwaysRelevant, bReplicateInstigator,
-            bReplicateMovement, bSkipActorPropertyReplication, bUpdateSimulatedPosition, bReplicateAnimations,
-            SimAnimChannel, RemoteRole, LODBias, InitialState, Group, XLevel, Event, bHurtEntry, bGameRelevant,
-            bDestroyInPainVolume, bPendingDelete, SurfaceType, bActorShadows, PendingTouch, SimAnim, SaveAnim,
-            SaveFrame, SaveRate, NetPriority, bNetInitial, bNetOwner, bDemoRecording, bClientDemoRecording,
-            bClientDemoNetFunc, bScriptInitialized, MessageClass, bReplicateSkin,
+            bReplicateMovement, bSkipActorPropertyReplication, bUpdateSimulatedPosition, LODBias, InitialState, Group,
+            Event, bHurtEntry, bGameRelevant, bDestroyInPainVolume, SurfaceType, SaveAnim,
+            SaveRate, bNetInitial, bNetOwner, bDemoRecording, bClientDemoRecording, bClientDemoNetFunc,
+            bScriptInitialized, bReplicateSkin,
         ],
+        scripted: [bActorShadows, MessageClass],
         editor: [
             LineColor, bShadowCast, bStaticLighting, bAutoAlignToTerrain, ColLocation, bHiddenEd, bHiddenEdGroup,
             bDirectional, bSelected, bEdShouldSnap, bPathColliding, RepSkin, bNetTemporary, bNetOptional,
             bOnlyDirtyReplication, bAlwaysZeroBoneOffset, NetTag, DrawLineActors, NetUpdateFrequency, bNetRelevant,
-            bEdSnap, bTempEditor, bObsolete, bPathTemp, bLockLocation, Leaves,
+            bEdSnap, bTempEditor, bObsolete, bPathTemp, bLockLocation, Leaves, bReplicateAnimations, SimAnimChannel,
+            RemoteRole, SimAnim, SaveFrame, NetPriority,
         ],
-        internal: [bTicked, MeshInstance, CollisionTag, Projectors, ActorTag, LightingTag],
+        internal: [bTicked, MeshInstance, CollisionTag, Projectors, ActorTag, LightingTag, XLevel],
         unused: [Deleted],
     }
     AdminBase {
@@ -172,9 +183,10 @@ rows! {
     }
     Ammunition {
         script: [
-            MaxAmmo, AmmoAmount, bRecommendSplashDamage, bTossed, bTrySplash, bLeadTarget, bInstantHit, bSplashDamage,
-            ProjectileClass, WarnTargetPct, RefireRate,
+            bRecommendSplashDamage, bTossed, bTrySplash, bLeadTarget, bInstantHit, bSplashDamage, ProjectileClass,
+            WarnTargetPct, RefireRate,
         ],
+        editor: [MaxAmmo, AmmoAmount],
         unused: [PickupAmmo, MyDamageType, FireSound],
     }
     AnimNotify {
@@ -241,7 +253,7 @@ rows! {
         script: [LockedRotation],
     }
     ColorModifier {
-        load: [Color, RenderTwoSided, AlphaBlend],
+        drawn: [Color, RenderTwoSided, AlphaBlend],
     }
     Combiner {
         drawn: [CombineOperation, AlphaOperation, Material1, Material2, Mask, InvertMask, Modulate2X, Modulate4X],
@@ -266,10 +278,10 @@ rows! {
             MonitoredPawn, MonitorMaxDistSq,
         ],
         script: [
-            Handedness, bGodMode, bControlAnimations, AttitudeToPlayer, bRun, bDuck, bFire, bAltFire, Target, VoiceType,
-            OldMessageTime, PlayerReplicationInfoClass, PawnClass, PreviousPawnClass, ViewX, ViewY, ViewZ, StartSpot,
-            LastPawnWeapon,
+            Handedness, bGodMode, bControlAnimations, bRun, bDuck, bFire, bAltFire, Target, VoiceType, OldMessageTime,
+            PlayerReplicationInfoClass, PawnClass, PreviousPawnClass, ViewX, ViewY, ViewZ, StartSpot, LastPawnWeapon,
         ],
+        scripted: [AttitudeToPlayer],
         unused: [home],
     }
     Cubemap {
@@ -305,7 +317,8 @@ rows! {
     }
     Emitter {
         drawn: [Emitters],
-        load: [AutoReset, AutoDestroy, GlobalOffsetRange, TimeTillResetRange, DisableFogging],
+        written: [AutoDestroy],
+        load: [AutoReset, GlobalOffsetRange, TimeTillResetRange, DisableFogging],
         internal: [
             Initialized, BoundingBox, GlobalOffset, TimeTillReset, UseParticleProjectors, ParticleMaterial,
             DeleteParticleEmitters, EmitterRadius, EmitterHeight, ActorForcesEnabled,
@@ -342,7 +355,8 @@ rows! {
             UpdateRate,
         ],
         vm: [FluidGridType, FluidGridSpacing, FluidXSize, FluidYSize],
-        script: [ShootStrength, TouchStrength, ShootEffect, OrientShootEffect, TouchEffect, OrientTouchEffect],
+        script: [ShootStrength, ShootEffect, OrientShootEffect, TouchEffect, OrientTouchEffect],
+        scripted: [TouchStrength],
         editor: [TestRipple, TestRippleSpeed, TestRippleStrength, TestRippleRadius, ClampTerrain, TestRippleAng],
         internal: [
             Verts0, Verts1, VertAlpha, LatestVerts, FluidBoundingBox, FluidOrigin, TimeRollover, Primitive, Oscillators,
@@ -382,20 +396,20 @@ rows! {
         vm: [bTeamGame],
         script: [
             GameName, GameClass, bStopCountDown, bMatchHasBegun, RemainingTime, ElapsedTime, RemainingMinute,
-            SecondCount, GoalScore, TimeLimit, MaxLives, Teams, ServerName, AdminName, AdminEmail, MOTDLine1, MOTDLine2,
-            MOTDLine3, MOTDLine4, Winner, PRIArray, FlagPos, FlagState, FlagHolder,
+            SecondCount, TimeLimit, MaxLives, Teams, ServerName, AdminName, MOTDLine4, PRIArray, FlagPos, FlagState,
+            FlagHolder,
         ],
-        editor: [ShortName, ServerRegion],
+        editor: [ShortName, ServerRegion, GoalScore, AdminEmail, MOTDLine1, MOTDLine2, MOTDLine3, Winner],
     }
     GameStats {
         script: [TempLog, GRI, LogFileName],
     }
     HUD {
-        vm: [TextureMovie],
+        vm: [TextureMovie, Movie],
         script: [
             SmallFont, MedFont, BigFont, LargeFont, nextHUD, PlayerOwner, bCinematicView, ScoreBoard, bShowScores,
             bShowDebugInfo, bHideCenterMessages, bBadConnectionAlert, bMessageBeep, PausedMessage, PrecachingMessage,
-            Movie, MoviePosX, MoviePosY, TexMovieTop, TexMovieLeft, TexMovieBottom, TexMovieRight, TexMovieTranslucent,
+            MoviePosX, MoviePosY, TexMovieTop, TexMovieLeft, TexMovieBottom, TexMovieRight, TexMovieTranslucent,
             bHideHUD, TextMessages, MessageLife,
         ],
         editor: [ConnectingMessage],
@@ -430,11 +444,12 @@ rows! {
         vm: [markedItem],
     }
     JumpDest {
-        script: [UpstreamPaths, NeededJump],
-        editor: [NumUpstreamPaths],
+        script: [UpstreamPaths],
+        editor: [NumUpstreamPaths, NeededJump],
     }
     JumpPad {
-        script: [JumpVelocity, JumpTarget, JumpModifier],
+        script: [JumpVelocity, JumpModifier],
+        editor: [JumpTarget],
     }
     KActor {
         script: [bKTakeShot, ImpactSounds, ImpactVolume, ImpactInterval, LastImpactTime, bPawnMovesMe],
@@ -494,12 +509,12 @@ rows! {
     }
     Ladder {
         vm: [MyLadder],
-        script: [LadderList],
+        editor: [LadderList],
     }
     LadderVolume {
         vm: [LookDir, ClimbDir, bNoPhysicalLadder],
-        script: [ClimbingAnimation, WallDir, LadderList, bAutoPath, PendingClimber],
-        editor: [TopAnimation],
+        script: [ClimbingAnimation, LadderList, bAutoPath, PendingClimber],
+        editor: [TopAnimation, WallDir],
     }
     LevelInfo {
         drawn: [TimeDilation, DefaultTexture],
@@ -509,18 +524,18 @@ rows! {
             bStartup, NetMode, Game, NavigationPointList, ControllerList, NextURL, NextSwitchCountdown,
         ],
         script: [
-            PauseDelay, Title, Author, IdealPlayerCountMax, LevelEnterText, bPlayersOnly, bHighDetailMode, bDropDetail,
-            bLevelChange, Song, LevelAction, ComputerName, EngineVersion, MinNetVersion, PhysicsVolumeList, bNextItems,
-            ObjectPool, AchievementManager, bStatsValid,
+            PauseDelay, Author, IdealPlayerCountMax, LevelEnterText, bPlayersOnly, bHighDetailMode, bDropDetail,
+            bLevelChange, Song, LevelAction, ComputerName, EngineVersion, MinNetVersion, bNextItems, ObjectPool,
+            AchievementManager, bStatsValid,
         ],
         // The level summary the menus list; only net-game script reads IdealPlayerCountMin.
         editor: [
             Description, Screenshot, DecoTextName, IdealPlayerCountMin, Summary, VisibleGroups, bPathsRebuilt,
             CameraLocationDynamic, CameraLocationTop, CameraLocationFront, CameraLocationSide, CameraRotationDynamic,
             SinglePlayerTeamSize, SelectedGroups, HideFromMenus, bLonePlayer, WireframeTexture, WhiteSquareTexture,
-            LargeVertex,
+            LargeVertex, Title,
         ],
-        internal: [bPhysicsVolumesInitialized, DefaultGameType],
+        internal: [bPhysicsVolumesInitialized, DefaultGameType, PhysicsVolumeList],
         unused: [bGrabBagCompatible, LocalizedPkg, bAggressiveLOD, PlayerDoppler, bNeverPrecache],
     }
     LevelSummary {
@@ -528,8 +543,8 @@ rows! {
         editor: [bGrabBagCompatible, HideFromMenus, SinglePlayerTeamSize, LevelEnterText],
     }
     LiftCenter {
-        script: [MyLift, LiftTrigger, RecommendedTrigger, MaxDist2D, LiftOffset],
-        editor: [LiftTag],
+        script: [LiftTrigger, RecommendedTrigger, MaxDist2D],
+        editor: [LiftTag, MyLift, LiftOffset],
     }
     LiftExit {
         script: [LiftTag, MyLift, KeyFrame],
@@ -569,7 +584,7 @@ rows! {
         internal: [MeshExtent],
     }
     Modifier {
-        vm: [Material],
+        drawn: [Material],
     }
     MotionBlur {
         vm: [BlurAlpha],
@@ -581,11 +596,14 @@ rows! {
             MoverEncroachType, BumpType, PrevKeyNum, NumKeys, MoveTime, StayOpenTime, OtherTime, EncroachDamage,
             bTriggerOnceOnly, bSlave, bUseTriggered, bDamageTriggered, PlayerBumpEvent, BumpEvent, SavedTrigger,
             DamageThreshold, numTriggerEvents, Leader, ReturnGroup, DelayTime, OpeningSound, OpenedSound, ClosingSound,
-            ClosedSound, MoveAmbientSound, myMarker, bOpening, bDelaying, bClientPause, bClosed, SimOldPos,
-            SimOldRotPitch, SimOldRotYaw, SimOldRotRoll, SimInterpolate, RealPosition, RealRotation, ClientUpdate,
+            ClosedSound, MoveAmbientSound, bOpening, bDelaying, bClientPause, bClosed, SimInterpolate, RealPosition,
+            ClientUpdate,
         ],
         // Retail turns a rotating mover whether or not it was drawn; only the editor's path review reads bNoAIRelevance.
-        editor: [WorldRaytraceKey, BrushRaytraceKey, bDynamicLightMover, SavedPos, SavedRot, bAutoDoor, bNoAIRelevance],
+        editor: [
+            WorldRaytraceKey, BrushRaytraceKey, bDynamicLightMover, SavedPos, SavedRot, bAutoDoor, bNoAIRelevance,
+            myMarker, SimOldPos, SimOldRotPitch, SimOldRotYaw, SimOldRotRoll, RealRotation,
+        ],
         unused: [OldPrePivot, bPlayerOnly],
     }
     Movie {
@@ -640,9 +658,9 @@ rows! {
             UseRandomSubdivision, SecondsBeforeInactive, MinSquaredVelocity, InitialTimeRange, LifetimeRange,
             InitialDelayRange, StartVelocityRange, StartVelocityRadialRange, MaxAbsVelocity, VelocityLossRange,
             AddVelocityFromOtherEmitter, AddVelocityMultiplierRange, GetVelocityDirectionFrom, WarmupTicksPerSecond,
-            RelativeWarmupTime,
+            RelativeWarmupTime, Texture,
         ],
-        load: [Texture, UseCollisionPlanes, CollisionPlanes],
+        load: [UseCollisionPlanes, CollisionPlanes],
         vm: [Owner, ActiveParticles],
         editor: [ResetAfterChange, Name],
         // Retail scales a collision direction by ExtentMultiplier (as RealExtentMultiplier) and then discards it.
@@ -684,15 +702,20 @@ rows! {
             ReducedDamageType, bRollToDesired,
         ],
         script: [
+            bUpdatingDisplay, bDontPossess, bIgnorePlayFiring, FlashCount, UnderWaterTime, Bob, LandBob, AppliedBob,
+            bobtime, WalkBob, DamageScaling, MenuName, Shadow, BloodEffect, LowDetailBlood, LowGoreBlood,
+            ControllerClass, CarcassCollisionHeight, LandMovementState, LastStartSpot, LastStartTime,
+        ],
+        scripted: [
             bJustLanded, bUpAndOut, bWarping, bCountJumps, bIgnoreForces, bSteadyFiring, bCanBeBaseForPawns, bThumped,
-            bInvulnerableBody, bIsFemale, bAutoActivate, bCanPickupInventory, bUpdatingDisplay, bDontPossess,
-            bIgnorePlayFiring, FlashCount, AIScriptTag, SkillModifier, SpawnTime, OwnerName, PendingWeapon, SplashTime,
-            UnderWaterTime, LastPainTime, Bob, LandBob, AppliedBob, bobtime, WalkBob, DamageScaling, MenuName, Shadow,
-            BloodEffect, LowDetailBlood, LowGoreBlood, ControllerClass, CarcassCollisionHeight, LandMovementState,
-            WaterMovementState, LastStartSpot, LastStartTime, AnimStatus, TearOffMomentum, bReplicateMovementAnim,
+            bInvulnerableBody, bIsFemale, bAutoActivate, bCanPickupInventory, AIScriptTag, SkillModifier, SpawnTime,
+            OwnerName, PendingWeapon, SplashTime, LastPainTime, WaterMovementState,
         ],
         // Retail's walking caps a crouched pawn's speed with WalkingPct; no native code reads CrouchedPct.
-        editor: [CrouchedPct, bSimulateGravity, bAutoFire, RepMovementAnim],
+        editor: [
+            CrouchedPct, bSimulateGravity, bAutoFire, RepMovementAnim, AnimStatus, TearOffMomentum,
+            bReplicateMovementAnim,
+        ],
         unused: [noise1other, noise2other, LastPainSound, RootBone],
     }
     PhysicsVolume {
@@ -735,15 +758,18 @@ rows! {
             aBaseY, aMouseX, aMouseY, aForward, aTurn, aStrafe, aUp, aLookUp, bStrafe, bSnapLevel, bLook, bFreeLook,
             bTurn180, bTurnToNearest, bXAxis, bYAxis, DoubleClickDir, CameraDist, DesiredFOV, ZoomLevel,
             DesiredFlashScale, ConstantGlowScale, InstantFlash, DesiredFlashFog, ConstantGlowFog, InstantFog,
-            TargetViewRotation, TargetEyeHeight, TargetWeaponViewOffset, LastPlaySound, Song, Transition, SavedMoves,
-            FreeMoves, PendingMove, CurrentTimeStamp, LastUpdateTime, ServerTimeStamp, TimeMargin, ClientUpdateTime,
-            MaxTimeMargin, ProgressMessage, ProgressColor, ProgressTimeOut, QuickSaveString, ViewingFrom, OwnCamera,
-            TravelFailTitle, TravelFailText, GameReplicationInfo, ngWorldSecret, ShakeOffsetRate, ShakeOffset,
-            ShakeOffsetTime, ShakeOffsetMax, ShakeRotRate, ShakeRotMax, ShakeRot, ShakeRotTime, TurnTarget, GroundPitch,
-            TurnRot180, OldFloor, CheatClass, InputClass, LastPingUpdate, ExactPing, OldPing, OldMouseX, OldMouseY,
-            UseMouseX, UseMouseY, LastMouseTimeX, LastMouseTimeY, SubtitleLangIndex, HackedFOV,
+            TargetViewRotation, LastPlaySound, Song, Transition, SavedMoves, FreeMoves, PendingMove, CurrentTimeStamp,
+            LastUpdateTime, ServerTimeStamp, TimeMargin, ClientUpdateTime, MaxTimeMargin, ProgressMessage,
+            ProgressColor, ProgressTimeOut, QuickSaveString, ViewingFrom, OwnCamera, TravelFailTitle, TravelFailText,
+            GameReplicationInfo, ngWorldSecret, ShakeOffsetRate, ShakeOffset, ShakeOffsetTime, ShakeOffsetMax,
+            ShakeRotRate, ShakeRotMax, ShakeRot, ShakeRotTime, TurnTarget, GroundPitch, TurnRot180, OldFloor,
+            CheatClass, InputClass, LastPingUpdate, ExactPing, OldPing, OldMouseX, OldMouseY, UseMouseX, UseMouseY,
+            LastMouseTimeX, LastMouseTimeY, SubtitleLangIndex, HackedFOV,
         ],
-        editor: [ngSecretSet, Misc1, Misc2, OrthoZoom, OldClientWeapon, WeaponUpdate, DemoViewPitch, DemoViewYaw],
+        editor: [
+            ngSecretSet, Misc1, Misc2, OrthoZoom, OldClientWeapon, WeaponUpdate, DemoViewPitch, DemoViewYaw,
+            TargetEyeHeight, TargetWeaponViewOffset,
+        ],
         unused: [
             aBaseZ, AnnouncerVolume, NoPauseMessage, LocalMessageClass, MaxShakeRoll, MaxShakeOffset, ShakeRollRate,
             ShakeRollTime, StartedFiring, OldAmmo, AddUp, AddRot,
@@ -760,11 +786,11 @@ rows! {
     PlayerReplicationInfo {
         vm: [Team],
         script: [
-            Score, Deaths, HasFlag, Ping, PlayerVolume, PlayerZone, NumLives, PlayerName, OldName, PlayerID, TeamID,
-            VoiceType, bAdmin, bIsFemale, bIsSpectator, bOnlySpectator, bWaitingPlayer, bReadyToPlay, bOutOfLives, bBot,
-            bReceivedPing, StartTime, StringDead, StringSpectating, StringUnknown, GoalsScored, Kills,
+            Score, Deaths, HasFlag, Ping, PlayerVolume, PlayerZone, NumLives, PlayerName, OldName, PlayerID, VoiceType,
+            bAdmin, bIsFemale, bIsSpectator, bOnlySpectator, bWaitingPlayer, bReadyToPlay, bOutOfLives, bBot,
+            bReceivedPing, StringDead, StringSpectating, StringUnknown, GoalsScored,
         ],
-        editor: [PreviousName],
+        editor: [PreviousName, TeamID, StartTime, Kills],
     }
     PlayerStart {
         vm: [bEnabled],
@@ -773,9 +799,9 @@ rows! {
     }
     Powerups {
         script: [
-            NumCopies, bCanHaveMultipleCopies, bAutoActivate, bActivatable, bActive, ExpireMessage, ActivateSound,
-            DeActivateSound,
+            bCanHaveMultipleCopies, bAutoActivate, bActivatable, bActive, ExpireMessage, ActivateSound, DeActivateSound,
         ],
+        editor: [NumCopies],
     }
     Projectile {
         vm: [MaxSpeed],
@@ -783,7 +809,8 @@ rows! {
         unused: [SpawnSound, ImpactSound],
     }
     Projector {
-        load: [
+        // Retail reads them when AttachProjector builds the projection.
+        attach: [
             MaterialBlendingOp, FrameBufferBlendingOp, ProjTexture, FOV, MaxTraceDistance, bProjectBSP, bProjectTerrain,
             bProjectStaticMesh, bProjectParticles, bProjectActor, bClipBSP, bProjectOnUnlit, bGradient, ProjectTag,
             GradientTexture,
@@ -975,7 +1002,7 @@ rows! {
     }
     WarpZoneInfo {
         // The other side's iWarpZone is the zone its warp scene starts in.
-        load: [iWarpZone, WarpCoords, OtherSideActor],
+        tick: [iWarpZone, WarpCoords, OtherSideActor],
         script: [OtherSideURL, ThisTag, bNoTeleFrag, OtherSideLevel, Destinations, numDestinations],
     }
     WarpZoneMarker {
@@ -986,14 +1013,15 @@ rows! {
     Weapon {
         vm: [bMeleeWeapon],
         script: [
-            AmmoName, PickupAmmoCount, AmmoType, ReloadCount, bPointing, bWeaponUp, bChangeWeapon, bCanThrow,
-            bRapidFire, bForceReload, StopFiringTime, AutoSwitchPriority, FireOffset, CrossHair, Affector, ShakeRotMag,
-            ShakeRotRate, ShakeRotTime, ShakeOffsetMag, ShakeOffsetRate, ShakeOffsetTime, TraceAccuracy, bSniping,
-            aimerror, AIRating, TraceDist, MaxRange, AdjustedAim, FireSound, SelectSound, MessageNoAmmo, bForceFire,
-            bForceAltFire, LeftHandedMesh, DisplayFOV, FlashTime, MuzzleScale, FlashOffsetY, FlashOffsetX, FlashLength,
-            MuzzleFlashSize, MFTexture, FlashCount, bMuzzleFlash, bSetFlashTime, bDrawMuzzleFlash, InstFlash, InstFog,
+            AmmoName, PickupAmmoCount, bPointing, bWeaponUp, bChangeWeapon, bCanThrow, bRapidFire, bForceReload,
+            StopFiringTime, AutoSwitchPriority, FireOffset, CrossHair, ShakeRotMag, ShakeRotRate, ShakeRotTime,
+            ShakeOffsetMag, ShakeOffsetRate, ShakeOffsetTime, TraceAccuracy, bSniping, aimerror, AIRating, MaxRange,
+            AdjustedAim, FireSound, SelectSound, MessageNoAmmo, bForceFire, bForceAltFire, LeftHandedMesh, DisplayFOV,
+            FlashTime, MuzzleScale, FlashOffsetY, FlashOffsetX, FlashLength, MuzzleFlashSize, MFTexture, FlashCount,
+            bMuzzleFlash, bSetFlashTime, bDrawMuzzleFlash, InstFlash, InstFog,
         ],
-        editor: [bAutoFire],
+        scripted: [TraceDist],
+        editor: [bAutoFire, AmmoType, ReloadCount, Affector],
         unused: [
             WeaponDescription, NameColor, bSteadyToggle, bMuzzleFlashParticles, MuzzleFlashMesh, MuzzleFlashScale,
             MuzzleFlashStyle, MuzzleFlashTexture, FireAdjust,
@@ -1005,10 +1033,10 @@ rows! {
         unused: [FiringSpeed],
     }
     ZoneInfo {
-        tick: [bDistanceFog, DistanceFogColor, DistanceFogStart, DistanceFogEnd, ZoneEffect, EnvironmentMap],
+        tick: [bDistanceFog, DistanceFogColor, DistanceFogStart, DistanceFogEnd, ZoneEffect, EnvironmentMap, SkyZone],
         // Retail rebuilds Terrains from the TerrainInfo actors when the level loads; we gather those actors then.
         load: [
-            SkyZone, bTerrainZone, Terrains, AmbientBrightness, AmbientHue, AmbientSaturation, ZoneSounds,
+            bTerrainZone, Terrains, AmbientBrightness, AmbientHue, AmbientSaturation, ZoneSounds,
             bClearToFogColor,
         ],
         vm: [KillZ, bSoftKillZ],
@@ -1077,10 +1105,11 @@ rows! {
             bReportDeath, bIgnoresHearing, bUsePawnSlider, bKeepForMovie, bUseForErrands, bNoTriggerAttackPlayer,
             bRiotMode, CustomAnimLoop, GuitarMusicTag, CustomAnim, OneUnitInHealth, HealthPctConversion,
             bExtraFlammable, MyBodyFire, AttackRange, SafeRangeMin, MovementPct, DamageInstigator, MyLoopPoint,
-            RagDollStartTime, bPlayer, NoisySpeed, StasisPartner, MyPrevDead, MyNextDead, bIsKnockedOut,
-            DeathCrawlingPct, DeathCrawlRotationRate, bIsCowering, bPostLoadCalled, MyUrethra, bTravelledWithPlayer,
-            OrigLevelName, bChunkedUp, MyBodyChem,
+            RagDollStartTime, bPlayer, NoisySpeed, StasisPartner, MyPrevDead, MyNextDead, DeathCrawlingPct,
+            DeathCrawlRotationRate, bIsCowering, bPostLoadCalled, MyUrethra, bTravelledWithPlayer, OrigLevelName,
+            bChunkedUp, MyBodyChem,
         ],
+        scripted: [bIsKnockedOut],
         unused: [bDupPawn, DupPawn],
     }
     FPSPlayer {
@@ -1116,12 +1145,11 @@ rows! {
         script: [Coronas],
     }
     InternetLink {
-        script: [Port],
+        scripted: [Port],
         editor: [LinkMode, Socket, RemoteSocket, PrivateResolveInfo, DataPending, ReceiveMode],
     }
     TcpLink {
-        script: [LinkState],
-        editor: [RemoteAddr, AcceptClass, SendFIFO],
+        editor: [LinkState, RemoteAddr, AcceptClass, SendFIFO],
     }
     UdpLink {
         script: [BroadcastAddr],
