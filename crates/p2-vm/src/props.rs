@@ -106,6 +106,12 @@ properties!(
     KConstraintActor1, KConstraintActor2, KPos1, KPriAxis1, KSecAxis1, KPos2, KPriAxis2, KSecAxis2, bKForceFrameUpdate,
     KHingeType, KDamping, KDesiredAngVel, KMaxTorque, KDesiredAngle, KAltDesiredAngle, KUseAltDesired, KHalfAngle,
     KForceThreshold, bKSteeringLocked, KSuspLowLimit, KSuspHighLimit, KSuspStiffness, KSuspDamping, KSuspRef,
+    Summary, Screenshot, VisibleGroups, CameraLocationTop, CameraLocationDynamic, CameraLocationSide, CameraLocationFront,
+    CameraRotationDynamic, bSelected, LineColor, bShadowCast, RepSkin, CsgOper, PolyFlags, RotInterpolator, PrevOrientation,
+    Terrains, TexUPanSpeed, TexVPanSpeed, TerrainMap, Layers, QuadVisibilityBitmap, EdgeTurnBitmap, bNoAIRelevance,
+    bTempNoCollide, bAutoAlignToTerrain, CrouchedPct, Description, IdealPlayerCountMin, DecoTextName, AutoReset,
+    TerrainScale, DecoLayers, bInstantRespawn, Text, DisplayInEditor, TextColor, FontSize, MaxViewDist, OldTickTime,
+    bEnabled, bTriggered, SeenActor, RequiredViewDir,
 );
 
 pub(crate) fn property_names() -> impl Iterator<Item = &'static str> {
@@ -128,20 +134,20 @@ kinds!(
     ActionMoveCamera, SubActionOrientation, SubActionFade, SubActionFOV, SubActionSceneSpeed, SubActionGameSpeed, SubActionCameraShake, SubActionTrigger, SubActionCameraEffect, SubActionTitle, SubActionSceneProps, Door, Pickup,
     PersonController, BloodPuddle, Modifier, Shader, Combiner, MaterialSwitch, FluidSurfaceInfo,
     Light, HUD, StripEmitter, SuperSpriteEmitter, MeshEmitter, BeamEmitter, ParticleEmitter, ZoneInfo, WarpZoneInfo,
-    TexRotator,
+    TexRotator, TerrainInfo, Note, LineOfSightTrigger,
 );
 
 #[derive(Debug, Default)]
 pub(crate) struct Resolved {
     slots: Box<[u32]>,
     words: Box<[(u32, Shape)]>,
-    kinds: u64,
+    kinds: u128,
     drawn_words: Box<[bool]>,
     drawn_heaps: Box<[bool]>,
 }
 
 impl Resolved {
-    pub(crate) fn new(slot_of: impl Fn(&str) -> Option<usize>, fields: &[Field], name: &str, super_kinds: u64) -> Self {
+    pub(crate) fn new(slot_of: impl Fn(&str) -> Option<usize>, fields: &[Field], name: &str, super_kinds: u128) -> Self {
         let slots: Box<[u32]> = PROPERTY_NAMES.iter().map(|&p| slot_of(p).map_or(u32::MAX, |i| i as u32)).collect();
         let words = slots
             .iter()
@@ -155,7 +161,7 @@ impl Resolved {
         Self { slots, words, kinds: super_kinds | own, drawn_words, drawn_heaps }
     }
 
-    pub(crate) fn kinds(&self) -> u64 {
+    pub(crate) fn kinds(&self) -> u128 {
         self.kinds
     }
 

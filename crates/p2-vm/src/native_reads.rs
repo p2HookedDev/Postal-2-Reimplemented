@@ -11,7 +11,7 @@ pub enum NativeRead {
     Load,
     /// Read by our natives inside the VM.
     Vm,
-    /// Retail's game never reads it: the editor, path building or the lighting bake does.
+    /// Retail's single-player game never reads it: the editor, path building, the lighting bake or network play does.
     Editor,
     /// Retail reads it and we do not yet; the text says where retail reads it.
     Gap(&'static str),
@@ -64,23 +64,38 @@ native_reads! {
             bStatic, bAcceptsProjectors, Texture, Style, Tag, bCorona, CullDistance,
             // Script classes whose effects the renderer draws itself: fluids and burning.
             MyType, bOnFire,
-            bUseLightingFromBase,
+            bUseLightingFromBase, bSpecialLit, bLightChanged,
         ],
         tick: [
             LightType, LightHue, LightSaturation, LightRadius, LightPeriod, LightPhase, LightEffect, LightBrightness,
-            LightCone, bDynamicLight, bSpecialLit, AmbientSound, SoundRadius, SoundVolume, SoundPitch, SoundOcclusion,
+            LightCone, bDynamicLight, AmbientSound, SoundRadius, SoundVolume, SoundPitch, SoundOcclusion,
         ],
-        // Only the editor sets bLightChanged and its bake clears it, and no game script changes StaticMeshLOD; the rest are
-        // script classes again: explosions and splats.
-        load: [bLightChanged, StaticMeshLOD, AntiPortal, LifeSpan, ExplosionRadius, ExplosionMag, UseLife],
+        // No game script changes StaticMeshLOD; the rest are script classes again: explosions and splats.
+        load: [StaticMeshLOD, AntiPortal, LifeSpan, ExplosionRadius, ExplosionMag, UseLife],
         vm: [AttachTag, bShouldBaseAtStartup],
-        editor: [bStaticLighting, ColLocation, bHiddenEd, bHiddenEdGroup, bEdShouldSnap, bPathColliding, bDirectional],
+        editor: [
+            bStaticLighting, ColLocation, bHiddenEd, bHiddenEdGroup, bEdShouldSnap, bPathColliding, bDirectional, bSelected,
+            LineColor, bShadowCast, RepSkin, bAutoAlignToTerrain,
+        ],
         gap: [],
     }
-    Pawn { drawn: [Controller], tick: [], load: [], vm: [], editor: [], gap: [] }
+    // Retail's walking caps a crouched pawn's speed with WalkingPct; no native code reads CrouchedPct.
+    Pawn { drawn: [Controller], tick: [], load: [], vm: [], editor: [CrouchedPct], gap: [] }
     Controller { drawn: [bIsPlayer], tick: [], load: [], vm: [], editor: [], gap: [] }
-    LevelInfo { drawn: [TimeDilation], tick: [], load: [], vm: [], editor: [bPathsRebuilt], gap: [] }
-    Emitter { drawn: [Emitters], tick: [], load: [], vm: [], editor: [], gap: [] }
+    LevelInfo {
+        drawn: [TimeDilation],
+        tick: [],
+        load: [],
+        vm: [],
+        editor: [
+            bPathsRebuilt, Summary, Screenshot, VisibleGroups, CameraLocationTop, CameraLocationDynamic, CameraLocationSide,
+            CameraLocationFront, CameraRotationDynamic,
+            // The level summary the menus list; only net-game script reads IdealPlayerCountMin.
+            Description, IdealPlayerCountMin, DecoTextName,
+        ],
+        gap: [],
+    }
+    Emitter { drawn: [Emitters], tick: [], load: [AutoReset], vm: [], editor: [], gap: [] }
     ParticleEmitter {
         drawn: [Disabled],
         tick: [],
@@ -109,9 +124,11 @@ native_reads! {
     ZoneInfo {
         drawn: [],
         tick: [bDistanceFog, DistanceFogColor, DistanceFogStart, DistanceFogEnd],
-        load: [AmbientHue, AmbientSaturation, AmbientBrightness],
+        // Retail rebuilds Terrains from the TerrainInfo actors when the level loads; we gather those actors then.
+        load: [AmbientHue, AmbientSaturation, AmbientBrightness, Terrains],
         vm: [],
-        editor: [bFogZone],
+        // Retail's surface drawing never reads the two pan speeds: zone panning is not a retail feature.
+        editor: [bFogZone, TexUPanSpeed, TexVPanSpeed],
         gap: [],
     }
     WarpZoneInfo {
@@ -139,13 +156,25 @@ native_reads! {
         tick: [],
         load: [],
         vm: [],
-        editor: [SavedPos, SavedRot, WorldRaytraceKey, BrushRaytraceKey, bAutoDoor, bDynamicLightMover],
+        // Retail turns a rotating mover whether or not it was drawn; only the editor's path review reads bNoAIRelevance.
+        editor: [SavedPos, SavedRot, WorldRaytraceKey, BrushRaytraceKey, bAutoDoor, bDynamicLightMover, bNoAIRelevance],
         gap: [],
     }
     NavigationPoint { drawn: [], tick: [], load: [], vm: [], editor: [ProscribedPaths, ForcedPaths, bPathsChanged], gap: [] }
-    Brush { drawn: [], tick: [], load: [], vm: [], editor: [MainScale, PostScale], gap: [] }
+    Door { drawn: [], tick: [], load: [], vm: [], editor: [bTempNoCollide], gap: [] }
+    Brush { drawn: [], tick: [], load: [], vm: [], editor: [MainScale, PostScale, CsgOper, PolyFlags], gap: [] }
+    SceneManager { drawn: [], tick: [], load: [], vm: [RotInterpolator, PrevOrientation], editor: [], gap: [] }
+    TerrainInfo {
+        drawn: [],
+        tick: [],
+        load: [TerrainMap, Layers, QuadVisibilityBitmap, EdgeTurnBitmap, TerrainScale, DecoLayers],
+        vm: [],
+        editor: [],
+        gap: [],
+    }
     KConstraint { drawn: [], tick: [KForceThreshold], load: [bKDisableCollision], vm: [KStiffness], editor: [], gap: [] }
-    Pickup { drawn: [], tick: [], load: [], vm: [], editor: [bAmbientGlow], gap: [] }
+    // Retail's pickup code reads only bOnlyReplicateHidden, for net play.
+    Pickup { drawn: [], tick: [], load: [], vm: [], editor: [bAmbientGlow, bInstantRespawn], gap: [] }
     FluidSurfaceInfo {
         drawn: [],
         tick: [],
@@ -155,6 +184,16 @@ native_reads! {
         gap: [],
     }
     TexRotator { drawn: [], tick: [], load: [OscillationRate], vm: [], editor: [], gap: [] }
+    // Retail's note code is only the editor's map check.
+    Note { drawn: [], tick: [], load: [], vm: [], editor: [Text, DisplayInEditor, TextColor, FontSize], gap: [] }
+    LineOfSightTrigger {
+        drawn: [],
+        tick: [],
+        load: [],
+        vm: [MaxViewDist, OldTickTime, bEnabled, bTriggered, SeenActor, RequiredViewDir],
+        editor: [],
+        gap: [],
+    }
 }
 
 #[cfg(test)]

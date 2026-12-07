@@ -206,6 +206,43 @@ impl<L: LoaderRef> Vm<L> {
         now - self.store.float_of(actor, Prop::LastRenderTime) < SEEN_SECONDS
     }
 
+    pub(crate) fn line_of_sight_trigger_tick(&mut self, trigger: ObjectId) -> Result<(), Error> {
+        if let Some(player) = self.player_seeing(trigger) {
+            self.event(trigger, crate::states::Event::PlayerSeesMe, [Value::Object(Some(player))])?;
+        }
+        let now = self.level.map_or(0.0, |level| self.store.float_of(level, Prop::TimeSeconds));
+        self.store.set(trigger, Prop::OldTickTime, Value::Float(now));
+        Ok(())
+    }
+
+    fn player_seeing(&mut self, trigger: ObjectId) -> Option<ObjectId> {
+        let seen = self.store.object_of(trigger, Prop::SeenActor).filter(|&seen| !self.store.is_deleted(seen))?;
+        if !self.store.flag_of(trigger, Prop::bEnabled)
+            || self.store.flag_of(trigger, Prop::bTriggered)
+            || self.store.float_of(seen, Prop::LastRenderTime) < self.store.float_of(trigger, Prop::OldTickTime)
+        {
+            return None;
+        }
+        let player = self.player()?;
+        // Looking up the view target fills an empty ViewTarget with the pawn or the controller, as retail does.
+        let viewer = self.store.object_of(player, Prop::ViewTarget).unwrap_or_else(|| {
+            let target = self.store.object_of(player, Prop::Pawn).filter(|&pawn| !self.store.is_deleted(pawn)).unwrap_or(player);
+            self.store.set(player, Prop::ViewTarget, Value::Object(Some(target)));
+            target
+        });
+        let eye = self.store.vector(viewer, Prop::Location);
+        let seen_at = self.store.vector(seen, Prop::Location);
+        let in_view = watched(
+            self.store.vector(trigger, Prop::Location),
+            self.store.float_of(trigger, Prop::MaxViewDist),
+            eye,
+            self.store.rotator_of(player, Prop::Rotation).vector(),
+            seen_at,
+            self.store.float_of(trigger, Prop::RequiredViewDir),
+        );
+        (in_view && self.trace_world(eye, seen_at, Vector::ZERO).is_none()).then_some(player)
+    }
+
     fn sight_paused(&self) -> bool {
         self.level.is_some_and(|level| self.store.object_of(level, Prop::Pauser).is_some())
     }
@@ -323,5 +360,25 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn any_controller(&self, test: impl FnMut(ObjectId) -> bool) -> bool {
         let first = self.level.and_then(|level| self.store.object_of(level, Prop::ControllerList));
         std::iter::successors(first, |&controller| self.store.object_of(controller, Prop::nextController)).take(MAX_CONTROLLERS).any(test)
+    }
+}
+
+fn watched(trigger: Vector, reach: f32, eye: Vector, look: Vector, seen: Vector, cone: f32) -> bool {
+    (eye - trigger).size_squared() < reach * reach && (seen - eye).safe_normal().dot(look) > cone
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_trigger_is_watched_only_strictly_inside_its_reach_and_cone() {
+        let (trigger, seen, ahead) = (Vector::ZERO, Vector::new(1000.0, 0.0, 0.0), Vector::new(1.0, 0.0, 0.0));
+        assert!(watched(trigger, 3000.0, Vector::new(-2999.0, 0.0, 0.0), ahead, seen, 0.96));
+        assert!(!watched(trigger, 3000.0, Vector::new(-3000.0, 0.0, 0.0), ahead, seen, 0.96));
+        assert!(!watched(trigger, 3000.0, Vector::ZERO, Vector::new(-1.0, 0.0, 0.0), seen, 0.96));
+        assert!(!watched(trigger, 3000.0, Vector::ZERO, ahead, seen, 1.0));
+        assert!(watched(trigger, 3000.0, Vector::ZERO, Vector::new(0.98, 0.199, 0.0), seen, 0.96));
+        assert!(!watched(trigger, 3000.0, Vector::ZERO, Vector::new(0.95, 0.312, 0.0), seen, 0.96));
     }
 }

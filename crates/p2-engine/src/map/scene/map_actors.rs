@@ -207,11 +207,17 @@ fn static_mesh_lod(vm: &Vm<Arc<Loader>>, actor: ObjectId) -> Option<(Arc<[(f32, 
     (!meshes.is_empty()).then(|| (entries, meshes.iter().map(|&mesh| vm.store.object(mesh).path.clone()).collect()))
 }
 
-/// A visible actor no drawer of ours took; level brushes and volumes are drawn as BSP or not at all.
+/// A visible actor no drawer of ours took; level brushes and volumes are drawn as BSP or not at all. Retail draws
+/// nothing for an anti-portal (an occluder) or a static mesh actor without a mesh: spawners switch to that on purpose.
 fn note_undrawn(vm: &Vm<Arc<Loader>>, object: ObjectId, undrawn: &mut BTreeMap<(u8, String), usize>) {
     let draw_type = vm.store.byte_of(object, p2_vm::Prop::DrawType);
     let level_brush = vm.store.is_a(object, Kind::Brush) && !vm.store.is_a(object, Kind::Mover);
-    if draw_type == 0 || level_brush || vm.store.flag_of(object, p2_vm::Prop::bHidden) {
+    let draws_nothing = match vm.draw_type_of(object) {
+        Some(p2_assets::EDrawType::AntiPortal) => true,
+        Some(p2_assets::EDrawType::StaticMesh) => vm.store.object_of(object, p2_vm::Prop::StaticMesh).is_none(),
+        _ => false,
+    };
+    if draw_type == 0 || level_brush || draws_nothing || vm.store.flag_of(object, p2_vm::Prop::bHidden) {
         return;
     }
     let Some(class) = vm.store.object(object).class else { return };

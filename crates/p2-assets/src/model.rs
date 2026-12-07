@@ -200,7 +200,7 @@ pub fn read_model(pkg: &Package, file: &[u8], export: &Export) -> Result<Model, 
     let points = array(r, vec3)?;
     let nodes = array(r, |r| read_node(r, licensee))?;
     let surfaces = array(r, read_surface)?;
-    let verts = array(r, |r| Ok(Vert { point: index(r)?, side: optional(r)? }))?;
+    let verts = array(r, read_vert)?;
     let num_shared_sides = r.i32()?;
     let num_zones = r.i32()?;
     let zones = (0..num_zones)
@@ -468,6 +468,17 @@ fn read_surface(r: &mut Reader) -> Result<BspSurface, Error> {
     })
 }
 
+// Unused pool slots may hold garbage, even negative, that retail reads unchecked; `validate` checks used ones.
+fn read_vert(r: &mut Reader) -> Result<Vert, Error> {
+    let leftover = |value: i32| usize::try_from(value).unwrap_or(usize::MAX);
+    let point = leftover(r.compact()?);
+    let side = match r.compact()? {
+        -1 => None,
+        value => Some(leftover(value)),
+    };
+    Ok(Vert { point, side })
+}
+
 fn read_bsp_section(r: &mut Reader) -> Result<BspSection, Error> {
     let vertices = array(r, |r| {
         let position = vec3(r)?;
@@ -624,6 +635,16 @@ mod tests {
         };
         assert!(model(0).light_map_uvs(&polygon).is_some());
         assert!(model(poly_flags::UNLIT).light_map_uvs(&polygon).is_none());
+    }
+
+    #[test]
+    fn negative_vertex_pool_slots_read_as_out_of_range() {
+        let mut r = Reader::new(&[0x81, 0x81, 0x85, 0x82, 0x03, 0x02]);
+        let read = |r: &mut Reader| read_vert(r).map(|v| (v.point, v.side)).unwrap();
+        assert_eq!(read(&mut r), (usize::MAX, None));
+        assert_eq!(read(&mut r), (usize::MAX, Some(usize::MAX)));
+        assert_eq!(read(&mut r), (3, Some(2)));
+        assert!(r.at_end());
     }
 
     #[test]

@@ -100,6 +100,9 @@ impl<L: LoaderRef> Vm<L> {
             if self.store.is_a(actor, Kind::SceneManager) {
                 self.scene_tick(actor, delta)?;
             }
+            if self.store.is_a(actor, Kind::LineOfSightTrigger) {
+                self.line_of_sight_trigger_tick(actor)?;
+            }
             Ok(())
         }
     }
@@ -129,7 +132,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn rests(&mut self, actor: ObjectId) -> Result<bool, Error> {
-        if [Kind::Pawn, Kind::Controller, Kind::Mover, Kind::SceneManager].into_iter().any(|kind| self.store.is_a(actor, kind))
+        if [Kind::Pawn, Kind::Controller, Kind::Mover, Kind::SceneManager, Kind::LineOfSightTrigger].into_iter().any(|kind| self.store.is_a(actor, kind))
             || self.has_animation(actor)
             || self.store.physics_of(actor) != Some(EPhysics::None)
             || self.store.float_of(actor, Prop::TimerRate) > 0.0

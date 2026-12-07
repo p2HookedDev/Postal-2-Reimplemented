@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use p2_package::Package;
+use p2_script::{Expr, decode_script, read_export};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::native_reads::{NATIVE_READS, NativeRead};
@@ -52,6 +54,11 @@ impl<L: LoaderRef> Vm<L> {
     /// Each count is of objects whose value differs from their class's default: what the level itself set.
     pub(crate) fn retail_gaps(&mut self, objects: &[ObjectId]) -> RetailGaps {
         let known: FxHashSet<String> = property_names().map(str::to_ascii_lowercase).collect();
+        let mut scripted = FxHashSet::default();
+        for package in self.store.classes.iter().map(|class| class.package).collect::<FxHashSet<_>>() {
+            let loaded = self.loader.package(package);
+            script_properties(&loaded.package, &loaded.data, &mut scripted);
+        }
         let mut gaps: BTreeMap<usize, GapUse> = BTreeMap::new();
         let mut declared: FxHashMap<ClassId, Vec<(String, Arc<str>)>> = FxHashMap::default();
         let mut unknown: BTreeMap<(String, String), usize> = BTreeMap::new();
@@ -65,7 +72,7 @@ impl<L: LoaderRef> Vm<L> {
                     gaps.entry(row).or_insert(GapUse { class: kind, property, reader, objects: 0 }).objects += 1;
                 }
             }
-            let names = declared.entry(class).or_insert_with(|| self.native_declared(class, &known));
+            let names = declared.entry(class).or_insert_with(|| self.native_declared(class, &known, &scripted));
             for (owner, name) in names.iter() {
                 if self.set_by_level(object, class, &**name) {
                     *unknown.entry((owner.clone(), name.to_string())).or_default() += 1;
@@ -85,8 +92,9 @@ impl<L: LoaderRef> Vm<L> {
         self.store.get(object, property) != self.store.default_value(class, property)
     }
 
-    /// Properties the class chain's native-package classes declare that neither our code nor the native-reads table names.
-    fn native_declared(&self, class: ClassId, known: &FxHashSet<String>) -> Vec<(String, Arc<str>)> {
+    /// Properties the class chain's native-package classes declare that neither our code, the native-reads table nor
+    /// any script names: script code runs in our VM, so a property it reads is handled.
+    fn native_declared(&self, class: ClassId, known: &FxHashSet<String>, scripted: &FxHashSet<(String, String)>) -> Vec<(String, Arc<str>)> {
         let mut found = Vec::new();
         let mut at = Some(class);
         while let Some(id) = at {
@@ -99,14 +107,49 @@ impl<L: LoaderRef> Vm<L> {
             let inherited = at.map_or(0, |parent| self.store.class(parent).layout.properties.len());
             let own = &info.layout.properties[..info.layout.properties.len().saturating_sub(inherited)];
             let owner = self.store.name(info.name);
-            found.extend(own.iter().filter(|field| !known.contains(&field.name.to_ascii_lowercase())).map(|field| (owner.to_owned(), Arc::clone(&field.name))));
+            let owner_key = owner.to_ascii_lowercase();
+            found.extend(
+                own.iter()
+                    .filter(|field| {
+                        let name = field.name.to_ascii_lowercase();
+                        !known.contains(&name) && !scripted.contains(&(owner_key.clone(), name))
+                    })
+                    .map(|field| (owner.to_owned(), Arc::clone(&field.name))),
+            );
         }
         found
     }
 }
 
+/// Adds each (class, property) pair, lowercase, that the package's script code reads or writes.
+fn script_properties(pkg: &Package, data: &[u8], found: &mut FxHashSet<(String, String)>) {
+    let mut references = FxHashSet::default();
+    for export in 0..pkg.exports.len() {
+        let Ok(Some(object)) = read_export(pkg, data, export) else { continue };
+        let Some(code) = object.as_struct() else { continue };
+        let Ok(statements) = decode_script(pkg, &code.script, code.script_size) else { continue };
+        for statement in &statements {
+            statement.expr.visit(&mut |expr| {
+                if let Expr::InstanceVariable(reference) | Expr::DefaultVariable(reference) = expr {
+                    references.insert(*reference);
+                }
+            });
+        }
+    }
+    found.extend(references.into_iter().filter_map(|reference| owner_and_name(pkg, reference)));
+}
+
+fn owner_and_name(pkg: &Package, reference: i32) -> Option<(String, String)> {
+    let index = (reference.unsigned_abs() as usize).checked_sub(1)?;
+    let outer = if reference > 0 { pkg.exports.get(index)?.package_index } else { pkg.imports.get(index)?.package_index };
+    Some((pkg.object_name(outer)?.to_ascii_lowercase(), pkg.object_name(reference)?.to_ascii_lowercase()))
+}
+
 #[cfg(test)]
 mod tests {
+    use p2_test_package::token::Token;
+    use p2_test_package::{PackageBuilder, Script};
+
     use super::*;
 
     #[test]
@@ -121,5 +164,20 @@ mod tests {
         assert!(lines[0].starts_with("retail gaps: 1 property gaps, 1 unknown"));
         assert_eq!(lines[1], "  gap Actor.bLightChanged: 3 objects; retail: the draw");
         assert_eq!(lines[3], "  native Foo: 7 calls");
+    }
+
+    #[test]
+    fn only_properties_script_code_names_count_as_read_by_script() {
+        let mut builder = PackageBuilder::new("Fixture");
+        let class = builder.class("Spawner", None);
+        let rate = builder.int_property(class, "SpawnRate", 0);
+        builder.int_property(class, "Unread", 0);
+        let function = builder.function(class, "Run", 0);
+        builder.script(function, Script::new().token(Token::Let).token(Token::InstanceVariable).object(rate).token(Token::IntConst).int(1));
+        let bytes = builder.bytes();
+        let package = Package::parse(&bytes).unwrap();
+        let mut found = FxHashSet::default();
+        script_properties(&package, &bytes, &mut found);
+        assert_eq!(found, FxHashSet::from_iter([("spawner".to_owned(), "spawnrate".to_owned())]));
     }
 }
