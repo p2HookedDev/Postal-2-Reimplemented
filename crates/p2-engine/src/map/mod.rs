@@ -88,8 +88,17 @@ pub enum MapSystems {
 
 impl bevy::app::Plugin for MapPlugin {
     fn build(&self, app: &mut bevy::app::App) {
+        app.add_plugins((MapPresentPlugin, MapCanvasPlugin));
+    }
+}
+
+/// The HUD camera and the canvas the HUD scripts paint on.
+pub struct MapCanvasPlugin;
+
+impl bevy::app::Plugin for MapCanvasPlugin {
+    fn build(&self, app: &mut bevy::app::App) {
         use bevy::ecs::schedule::IntoScheduleConfigs;
-        app.add_plugins(MapPresentPlugin).init_resource::<CanvasArea>().add_systems(bevy::app::Startup, hud::canvas::spawn_hud_camera).add_systems(
+        app.init_resource::<CanvasArea>().add_systems(bevy::app::Startup, hud::canvas::spawn_hud_camera).add_systems(
             bevy_egui::EguiPrimaryContextPass,
             hud::canvas::paint_map_canvas
                 .in_set(MapSystems::Paint)

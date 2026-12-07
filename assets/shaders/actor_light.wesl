@@ -18,7 +18,7 @@ import package::p2_render::lamp_shadow::{add_lamp, lamp_shown, no_lamps};
 import package::p2_render::lamp_falloff::spot_cone;
 import package::p2_render::surface::{add_dynamic, material_sun_visibility, modern_light, shade_surface};
 import package::p2_render::layer_bindings::{apply_layers, combined_base, lit_color, post_lighting};
-import package::p2_render::layer_types::{ActorShading, HardwareLight, Lighting, ShaderLayers};
+import package::p2_render::layer_types::{ActorShading, HardwareLight, ShaderLayers};
 import package::p2_render::tone_curve::pbr_neutral;
 @if(BINDLESS)
 import package::p2_render::layer_bindings::indices;
@@ -45,24 +45,33 @@ fn within_free(position: vec3<f32>, free: f32) -> vec3<f32> {
     return eye + from_eye * (max(min(distance, free) - FREE_EYE_MARGIN, 0.0) / distance);
 }
 
-fn eye_sky(lighting: Lighting) -> f32 {
-    for (var i = 0u; i < lighting.count; i++) {
-        if lighting.lights[i].kind == SUN_KIND {
-            return lighting.lights[i].attenuation.x;
+// One light at a time from the binding: a `Lighting` passed by value is copied into every pixel's local memory.
+fn slot_light(slot: u32, i: u32) -> HardwareLight {
+@if(BINDLESS)
+    return shading_array[slot].lighting.lights[i];
+@else
+    return shading_data.lighting.lights[i];
+}
+
+fn eye_sky(slot: u32, count: u32) -> f32 {
+    for (var i = 0u; i < count; i++) {
+        let light = slot_light(slot, i);
+        if light.kind == SUN_KIND {
+            return light.attenuation.x;
         }
     }
     return 1.0;
 }
 
-fn overlay_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, ao: f32, gloss: bool, lighting: Lighting) -> vec3<f32> {
+fn overlay_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, ao: f32, gloss: bool, slot: u32, ambient: vec3<f32>, count: u32) -> vec3<f32> {
     let surface = surface_of(0.0);
     let eye = to_eye(position);
-    var around = Around(vec3(0.0), vec3(0.0, 1.0, 0.0), lighting.ambient, vec3(0.0), vec3(0.0), vec3(0.0));
+    var around = Around(vec3(0.0), vec3(0.0, 1.0, 0.0), ambient, vec3(0.0), vec3(0.0), vec3(0.0));
     var seen = vec3(0.0, 1.0, 1.0);
     var lamps = no_lamps();
     var fill_count = 0.0;
-    for (var i = 0u; i < lighting.count; i++) {
-        let light = lighting.lights[i];
+    for (var i = 0u; i < count; i++) {
+        let light = slot_light(slot, i);
         let way = -light.direction;
         if light.kind == SUN_KIND {
             let facing = dot(normal, way);
@@ -125,7 +134,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     visibility_range_dither(in.position, in.visibility_range_dither);
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 @if(BINDLESS)
-    let shading = &shading_array[indices(in).data];
+    let slot = indices(in).data;
+@else
+    let slot = 0u;
+@if(BINDLESS)
+    let shading = &shading_array[slot];
 @else
     let shading = &shading_data;
     pbr_input.material.base_color = combined_base(in, pbr_input, (*shading).layers);
@@ -166,7 +179,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             if world_lit {
                 lit_input.world_position = vec4(within_free(in.world_position.xyz, (*shading).free), 1.0);
                 eye_share = saturate(((*shading).reach - (*shading).free) / POKE_SPAN);
-                lookup = ShadowLookup(0.0, eye_sky(*lighting), floor(in.position.xy));
+                lookup = ShadowLookup(0.0, eye_sky(slot, count), floor(in.position.xy));
             }
             var incoming = modern_light(in, lit_input, sun_id, normal, normal, normal, flag, (*shading).layers.blend, darken, wounds, lookup);
             incoming.glow = vec3((*shading).glow);
@@ -174,7 +187,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         }
         if eye_share > 0.0 {
             let gloss = allows_gloss(flag) && !darken;
-            let surface = overlay_surface(select(base.rgb, vec3(1.0), darken), in.world_position.xyz, normal, ambient_occlusion(pbr_input.frag_coord.xy), gloss, *lighting);
+            let surface = overlay_surface(select(base.rgb, vec3(1.0), darken), in.world_position.xyz, normal, ambient_occlusion(pbr_input.frag_coord.xy), gloss, slot, (*lighting).ambient, count);
             lit = mix(lit, add_dynamic((*shading).layers, surface, base.rgb, darken, dynamic), eye_share);
         }
     } else {

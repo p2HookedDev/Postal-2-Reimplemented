@@ -721,6 +721,103 @@ mod monday {
         Some(())
     }
 
+    fn armed_hud(size: UVec2) -> Option<(App, bevy::asset::Handle<Image>)> {
+        use p2_vm::Value;
+        let (mut app, target) = host(size, player_settings(&[])?, (p2_render::modern::ModernGraphicsPlugin, bevy_egui::EguiPlugin::default(), p2_engine::map::MapCanvasPlugin))?;
+        let area = bevy_egui::egui::Rect::from_min_size(bevy_egui::egui::Pos2::ZERO, bevy_egui::egui::vec2(size.x as f32, size.y as f32));
+        app.world_mut().resource_mut::<p2_engine::map::CanvasArea>().0 = Some(area);
+        first_frame(&mut app, &target);
+        for _ in 0..300 {
+            app.update();
+        }
+        app.world_mut().resource_mut::<Play>().world_mut()?.with_vm(|vm| {
+            let controller = vm.player().expect("the player");
+            vm.call_native("ConsoleCommand", Some(controller), &mut [Value::Str("PackNHeat".into()), Value::Bool(false)]).expect("PackNHeat");
+        })?;
+        for _ in 0..10 {
+            app.update();
+        }
+        app.world_mut().resource_mut::<Play>().world_mut()?.with_vm(|vm| {
+            let pawn = vm.player().and_then(|controller| vm.store.object_of(controller, "Pawn")).expect("the pawn");
+            let mut next = vm.store.object_of(pawn, "Inventory");
+            let mut gun = None;
+            for _ in 0..500 {
+                let Some(item) = next else { break };
+                if vm.store.name(vm.store.object(item).class_name).eq_ignore_ascii_case("MachineGunWeapon") {
+                    gun = Some(item);
+                    break;
+                }
+                next = vm.store.object_of(item, "Inventory");
+            }
+            vm.store.set(pawn, "PendingWeapon", Value::Object(Some(gun.expect("the machine gun"))));
+            let current = vm.store.object_of(pawn, "Weapon").expect("a weapon in hand");
+            let put_down = vm.find_object_function(current, "PutDown").expect("PutDown").expect("PutDown");
+            let class = vm.store.object(current).class.expect("the weapon's class");
+            vm.call(&put_down, Some(current), class, Vec::new()).expect("PutDown ran");
+        })?;
+        for _ in 0..180 {
+            app.update();
+        }
+        Some((app, target))
+    }
+
+    /// The HUD slot pass's GPU time on suburbs-3 with the machine gun in hand, and with each modern row switched off.
+    pub(crate) fn hud_cost_by_row() -> Option<()> {
+        const ROWS: [(&str, &str); 10] = [
+            ("ModernSunShadows", "0"),
+            ("ModernLampShadows", "0"),
+            ("ModernContactShadows", "0"),
+            ("ModernAO", "0"),
+            ("ModernRelief", "False"),
+            ("ModernSpecular", "False"),
+            ("ModernBounceLight", "0"),
+            ("ModernReflections", "0"),
+            ("ModernTemporalAA", "False"),
+            ("ModernGraphics", "False"),
+        ];
+        let (mut app, _) = armed_hud(UVec2::new(2560, 1440))?;
+        let hud = |app: &mut App, changes: &[(&str, &str)]| {
+            app.insert_resource(player_settings(changes).expect("the settings file"));
+            let costs = pass_costs(app, 300, 60);
+            (costs.get("hud_slot_pass").copied().unwrap_or(0.0), costs)
+        };
+        let world = app.world_mut();
+        let overlay = bevy::camera::visibility::RenderLayers::from_layers(&p2_render::world::components::OVERLAY_LAYERS);
+        let mut items = world.query::<(&Mesh3d, &bevy::camera::visibility::RenderLayers, &bevy::camera::visibility::ViewVisibility)>();
+        let items: Vec<_> = items.iter(world).filter(|(_, layers, seen)| layers.intersects(&overlay) && seen.get()).map(|(mesh, ..)| mesh.0.clone()).collect();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let triangles: usize = items.iter().filter_map(|mesh| meshes.get(mesh)?.indices().map(|indices| indices.len() / 3)).sum();
+        let (armed, costs) = hud(&mut app, &[]);
+        let mut spans: Vec<_> = costs.into_iter().collect();
+        spans.sort_by(|a, b| b.1.total_cmp(&a.1));
+        eprintln!("HUD armed {armed:.2}; {} meshes shown, {triangles} triangles; every GPU span: {}", items.len(), spans.iter().map(|(name, ms)| format!("{name} {ms:.2}")).collect::<Vec<_>>().join(", "));
+        for (row, off) in ROWS {
+            let before = hud(&mut app, &[]).0;
+            let with = hud(&mut app, &[(row, off)]).0;
+            let after = hud(&mut app, &[]).0;
+            eprintln!("HUD ROW {:26} {:+.2} ms | as set {before:.2} and {after:.2}, row {with:.2}", format!("{row}={off}"), with - (before + after) / 2.0);
+        }
+        Some(())
+    }
+
+    pub(crate) fn hud_picture(size: UVec2) -> Option<Vec<u8>> {
+        let (mut app, target) = armed_hud(size)?;
+        let latest = Arc::new(Mutex::new(Vec::new()));
+        let store = latest.clone();
+        app.world_mut().spawn(Readback::texture(target)).observe(move |event: On<ReadbackComplete>| {
+            store.lock().expect("lock").clone_from(&event.data);
+        });
+        for _ in 0..240 {
+            app.update();
+            if !latest.lock().expect("lock").is_empty() {
+                break;
+            }
+        }
+        let frame = latest.lock().expect("lock").clone();
+        assert_eq!(frame.len(), (size.x * size.y * 4) as usize, "the frame read back");
+        Some(frame)
+    }
+
     fn main_thread_costs(app: &mut App, changes: &[(&str, &str)], frames: u32) -> (f64, Vec<(&'static str, f64)>) {
         app.insert_resource(player_settings(changes).expect("the settings file"));
         for _ in 0..30 {
@@ -1014,6 +1111,22 @@ fn monday_fight_projector_ab() {
 #[ignore = "benchmark: prints only; needs a GPU, the game and the player's settings file"]
 fn monday_fight_liquids_cost() {
     monday::fight_liquids_cost();
+}
+
+#[test]
+#[ignore = "needs a GPU, the game and the player's settings file; writes a picture to look at"]
+fn monday_hud_picture() {
+    let size = bevy::math::UVec2::new(2560, 1440);
+    let Some(frame) = monday::hud_picture(size) else { return };
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("monday_hud.rgba");
+    std::fs::write(&path, &frame).expect("the picture written");
+    eprintln!("PICTURE {} {}x{}", path.display(), size.x, size.y);
+}
+
+#[test]
+#[ignore = "benchmark: prints only; needs a GPU, the game and the player's settings file"]
+fn monday_hud_cost_by_row() {
+    monday::hud_cost_by_row();
 }
 
 #[test]

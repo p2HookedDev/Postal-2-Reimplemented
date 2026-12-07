@@ -81,6 +81,17 @@ fn params(in: VertexOutput) -> TerrainParams {
     return params_data;
 }
 
+// Rows come from the binding: indexing a `TerrainParams` value copies it into every pixel's local memory.
+@if(BINDLESS)
+fn layer_rows(in: VertexOutput, k: u32) -> mat2x4<f32> {
+    let at = terrain_indices[material_slot(in)][0];
+    return mat2x4(params_array[at].u[k], params_array[at].v[k]);
+}
+@if(!BINDLESS)
+fn layer_rows(in: VertexOutput, k: u32) -> mat2x4<f32> {
+    return mat2x4(params_data.u[k], params_data.v[k]);
+}
+
 @if(BINDLESS)
 fn layer_texture(in: VertexOutput, k: u32, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
     let s = material_slot(in);
@@ -192,8 +203,9 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     var color = vec3(0.0);
     var texture = vec3(0.0);
     for (var k = 0u; k < count; k += 1u) {
-        let u = terrain.u[k];
-        let v = terrain.v[k];
+        let rows = layer_rows(vertex_output, k);
+        let u = rows[0];
+        let v = rows[1];
         let uv = vec2(dot(u.xyz, position) + u.w, dot(v.xyz, position) + v.w);
         let gx = vec2(dot(u.xyz, position_dx), dot(v.xyz, position_dx));
         let gy = vec2(dot(u.xyz, position_dy), dot(v.xyz, position_dy));

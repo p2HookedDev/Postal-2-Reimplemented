@@ -289,10 +289,9 @@ fn combined_base(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: Shade
     diffuse.a = in.color.a;
     let camera = env_direction(pbr_input, false);
     let world = env_direction(pbr_input, true);
-    var stages = layers.stages;
     var current = diffuse;
     for (var i = 0u; i < count; i++) {
-        var stage = stages[i];
+        var stage = layers.stages[i];
         let rows = moved_rows(in, layers.moving_row, MOVING_STAGES + 2u * i, stage.u, stage.v);
         stage.u = rows[0];
         stage.v = rows[1];
