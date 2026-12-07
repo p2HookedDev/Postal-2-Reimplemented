@@ -183,6 +183,9 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 
     let count = min(terrain.count.x, MAX_LAYERS);
     let sun = sun_index();
+@if(RETAIL_LIGHT)
+    let modern_on = false;
+@else
     let modern_on = (terrain.count.y & MODERN_ON) != 0u;
     let modern = modern_on && sun_found(sun);
     let normal = normalize(pbr_input.world_normal);
@@ -192,9 +195,11 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     var incoming: ModernLight;
     var dynamic = vec3(0.0);
     // Modern mode leaves dynamic light out of the vertex colours, so the sunless (and sky view) path adds it here.
+@if(!RETAIL_LIGHT)
     if modern_on {
         dynamic = dynamic_light(vertex_output.world_position, normal, ranges);
     }
+@if(!RETAIL_LIGHT)
     if modern {
         let flat = normalize(cross(position_dx, position_dy));
         incoming = modern_light(vertex_output, pbr_input, sun, normal, normal, select(flat, -flat, dot(flat, normal) < 0.0), f32(terrain.count.y), vec4(0.0), false, pool, world_lookup());
@@ -202,7 +207,17 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let vertex_light = select(light, min(light + dynamic, vec3(1.0)), any(dynamic > vec3(0.0)));
     var color = vec3(0.0);
     var texture = vec3(0.0);
+    // Modern: the layers' surface is blended first and lit once, adapted from NVForever's terrain.wesl.
+    var surface_color = vec3(0.0);
+    var surface_normal = normal;
     for (var k = 0u; k < count; k += 1u) {
+        var alpha = 1.0;
+        if k > 0u {
+            alpha = layer_alpha(vertex_output, k, alpha_uv, alpha_dx, alpha_dy);
+            if alpha <= 0.0 {
+                continue;
+            }
+        }
         let rows = layer_rows(vertex_output, k);
         let u = rows[0];
         let v = rows[1];
@@ -210,14 +225,12 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         let gx = vec2(dot(u.xyz, position_dx), dot(v.xyz, position_dx));
         let gy = vec2(dot(u.xyz, position_dy), dot(v.xyz, position_dy));
         let texel = layer_texture(vertex_output, k, uv, gx * mip_scale, gy * mip_scale);
-        var alpha = 1.0;
-        if k > 0u {
-            alpha = texel.a * layer_alpha(vertex_output, k, alpha_uv, alpha_dx, alpha_dy);
-        }
+        alpha *= select(1.0, texel.a, k > 0u);
         if alpha <= 0.0 {
             continue;
         }
         var bumped = normal;
+@if(!RETAIL_LIGHT)
         if modern && (terrain.count.y & NO_RELIEF) == 0u {
             let size = layer_size(vertex_output, k);
             if relief_shows(position, gx, gy, size) {
@@ -231,15 +244,22 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         }
         pbr_input.material.base_color = vec4(texel.rgb, 1.0);
         let wet = wet_color(texel.rgb, pool);
-        if modern && incoming.view != 0u {
-            color = mix(color, debug_shade(incoming, vec4(wet, 1.0), wet_normal(bumped, pool), dynamic).rgb, alpha);
-        } else if modern {
-            let lit = pooled_surface_lit(wet, position, wet_normal(bumped, pool), incoming);
-            color = mix(color, with_light(lit, wet, dynamic), alpha);
+        if modern {
+            surface_color = mix(surface_color, wet, alpha);
+            surface_normal = mix(surface_normal, bumped, alpha);
         } else {
             color = mix(color, retail_lit(wet, vertex_light), alpha);
         }
         texture = mix(texture, pbr_input.material.base_color.rgb, alpha);
+    }
+@if(!RETAIL_LIGHT)
+    if modern {
+        let lit_normal = wet_normal(normalize(surface_normal), pool);
+        if incoming.view != 0u {
+            color = debug_shade(incoming, vec4(surface_color, 1.0), lit_normal, dynamic).rgb;
+        } else {
+            color = with_light(pooled_surface_lit(surface_color, position, lit_normal, incoming), surface_color, dynamic);
+        }
     }
     let projected = project(pbr_input, decals, texture, vec4(color, 1.0), TARGET_TERRAIN, true);
     pbr_input.material.base_color = projected;

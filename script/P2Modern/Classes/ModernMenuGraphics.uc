@@ -154,7 +154,7 @@ defaultproperties
 	PresetValues(29)=4
 	PresetValues(30)=2
 	PresetValues(31)=3
-	PresetValues(32)=2
+	PresetValues(32)=3
 	PresetValues(33)=2
 	PresetValues(34)=5
 	PresetValues(35)=4

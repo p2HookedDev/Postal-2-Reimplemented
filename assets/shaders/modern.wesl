@@ -25,7 +25,12 @@ const ACTOR_TERMINATOR_COS: f32 = 0.35;
 const ACTOR_SHININESS: f32 = 20.0;
 
 fn is_modern(flag: f32) -> bool {
+@if(RETAIL_LIGHT) {
+    return false;
+}
+@else {
     return (modern_bits(flag) & MODERN_ON) != 0u;
+}
 }
 
 fn allows_gloss(flag: f32) -> bool {
@@ -148,7 +153,8 @@ fn surface_light(albedo: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen
     let matte_f0 = select(f0, vec3(DIELECTRIC_F0), classed);
     let matte_rough = select(rough, DEFAULT_ROUGHNESS, classed);
     let share = vec3(1.0) - (matte_f0 + (max(vec3(1.0 - matte_rough), matte_f0) - matte_f0) * fresnel_five(nv));
-    let direct_light = ambient + (sqrt(sun_color) * (facing * direct) + lamps.diffuse) * sqrt(direct_occlusion(occlusion));
+    // AO stands for sky and ambient occlusion; the sun already has its own shadow, so it takes none.
+    let direct_light = ambient + sqrt(sun_color) * (facing * direct) + lamps.diffuse * sqrt(direct_occlusion(occlusion));
     let shown = min(sqrt(direct_light * direct_light + lamps.bounce * occlusion), vec3(DIFFUSE_LIMIT));
     var lit = Lit(shown * shown * albedo * share * select(1.0 - metal, 1.0, classed), vec3(0.0), vec3(0.0), vec3(0.0));
     if gloss {
@@ -156,9 +162,10 @@ fn surface_light(albedo: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen
         let e0 = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
         let ab = vec2(-1.04, 1.04) * (min(e0.x * e0.x, exp2(-9.28 * nv)) * e0.x + e0.y) + e0.zw;
         let rough_reflection = mix(1.0 - 0.6 * smoothstep(0.5, 1.0, rough), 1.0, metal);
-        let weight = rough_reflection * (f0 * ab.x + ab.y) * saturate(pow(nv + occlusion, exp2(-16.0 * rough * rough - 1.0)) - 1.0 + occlusion);
+        let specular_occlusion = saturate(pow(nv + occlusion, exp2(-16.0 * rough * rough - 1.0)) - 1.0 + occlusion);
+        let weight = rough_reflection * (f0 * ab.x + ab.y) * specular_occlusion;
         env *= weight;
-        lit.shine = (spec + env + lamps.specular * f0 + lamps.specular_edge * (vec3(1.0) - f0)) * cavity;
+        lit.shine = (spec + env + (lamps.specular * f0 + lamps.specular_edge * (vec3(1.0) - f0)) * specular_occlusion) * cavity;
         lit.reflection = env * cavity;
         lit.reflection_weight = tint * weight * cavity;
     }

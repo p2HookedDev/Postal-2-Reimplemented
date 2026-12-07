@@ -22,11 +22,13 @@ use crate::world::view::ShownScene;
 use bake::{ProbeGrid, ProbeWorld, bake_probes};
 pub(crate) use bake::ProbeBake;
 
+pub(crate) const FINEST_PROBES: u8 = 2;
+
 fn probe_grid(level: u8) -> Option<ProbeGrid> {
     match level {
         0 => None,
         1 => Some(ProbeGrid { columns: 128, smallest_spacing: 256.0, most_probes: 187_500 }),
-        _ => Some(ProbeGrid { columns: 256, smallest_spacing: 128.0, most_probes: 1_500_000 }),
+        FINEST_PROBES.. => Some(ProbeGrid { columns: 256, smallest_spacing: 128.0, most_probes: 1_500_000 }),
     }
 }
 

@@ -6,10 +6,12 @@ struct FullscreenOutput {
     @location(0) uv: vec2<f32>,
 }
 
-@group(0) @binding(0) var lit: texture_2d<f32>;
-@group(0) @binding(1) var depth: texture_depth_2d;
-@group(0) @binding(2) var normals: texture_2d<f32>;
-@group(0) @binding(3) var<uniform> view: View;
+@group(0) @binding(0) var source: texture_2d<f32>;
+@group(0) @binding(1) var light_sampler: sampler;
+@group(0) @binding(2) var depth: texture_depth_2d;
+@group(0) @binding(3) var normals: texture_2d<f32>;
+@group(0) @binding(4) var<uniform> view: View;
+@group(0) @binding(5) var frame: texture_2d<f32>;
 
 const PI: f32 = 3.14159265;
 const HALF_PI: f32 = 1.57079633;
@@ -21,6 +23,24 @@ const THICKNESS: f32 = 32.0;
 const MAX_REACH_PIXELS: f32 = 192.0;
 const DEPTH_LIKENESS: f32 = 0.05;
 const NORMAL_LIKENESS: f32 = 16.0;
+const MIP_TEXEL_PIXELS: f32 = 2.0;
+const MIP_WIDTH_PER_SPREAD: f32 = 0.7;
+const STEP_SPREAD: f32 = 0.55;
+const MIN_SPREAD: f32 = 2.0;
+const MAX_SPREAD: f32 = 16.0;
+const WIDEN_STRIDE: i32 = 3;
+const PLANE_LIKENESS: f32 = 0.03;
+const PLANE_FLOOR: f32 = 1.0;
+const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
+const REFLECTANCE: f32 = 0.68;
+const REFLECTANCE_KNEE: f32 = 0.006;
+const BLACK_LOW: f32 = 0.0008;
+const BLACK_HIGH: f32 = 0.006;
+const CHROMA_LOW: f32 = 0.45;
+const CHROMA_HIGH: f32 = 1.6;
+const CHROMA_MIX: f32 = 0.3;
+const EMITTER_LOW: f32 = 1.2;
+const EMITTER_HIGH: f32 = 3.5;
 
 fn view_position(texel: vec2<i32>, z: f32) -> vec3<f32> {
     return view_at(view.view_from_clip, viewport_uv(vec2<f32>(texel) + 0.5, view.viewport), z);
@@ -45,6 +65,45 @@ fn sector_bits(lo: f32, hi: f32) -> u32 {
         return 0u;
     }
     return (0xffffffffu >> (32u - count)) << start;
+}
+
+fn box_corner(i: i32) -> vec2<i32> {
+    return vec2<i32>(i & 1, i >> 1);
+}
+
+// Alpha holds how much of the texel is not sky, so sky never bounces.
+@fragment
+fn prefilter(in: FullscreenOutput) -> @location(0) vec4<f32> {
+    let size = vec2<i32>(textureDimensions(depth));
+    let first = vec2<i32>(in.position.xy) * 2 + corner();
+    var sum = vec4(0.0);
+    for (var i = 0; i < 4; i++) {
+        let at = min(first + box_corner(i), size - 1);
+        if textureLoad(depth, at, 0) > 0.0 {
+            sum += vec4(textureLoad(source, at, 0).rgb, 1.0);
+        }
+    }
+    return sum * 0.25;
+}
+
+@fragment
+fn downsample(in: FullscreenOutput) -> @location(0) vec4<f32> {
+    let size = vec2<i32>(textureDimensions(source));
+    let first = vec2<i32>(in.position.xy) * 2;
+    var sum = vec4(0.0);
+    for (var i = 0; i < 4; i++) {
+        sum += textureLoad(source, min(first + box_corner(i), size - 1), 0);
+    }
+    return sum * 0.25;
+}
+
+// Adapted from NVForever's SSGI (GPL-3.0-or-later): one mip as wide as the step, so small spots do not alias.
+fn light_around(at: vec2<i32>, spread: f32) -> vec3<f32> {
+    let top = f32(textureNumLevels(source) - 1u);
+    let level = clamp(log2(MIP_WIDTH_PER_SPREAD * spread / MIP_TEXEL_PIXELS), 0.0, top);
+    let uv = (vec2<f32>(at - corner()) + 0.5) / (MIP_TEXEL_PIXELS * vec2<f32>(textureDimensions(source)));
+    let around = textureSampleLevel(source, light_sampler, uv, level);
+    return select(vec3(0.0), around.rgb / around.a, around.a > 1e-4);
 }
 
 @fragment
@@ -78,6 +137,7 @@ fn gather(in: FullscreenOutput) -> @location(0) vec4<f32> {
         for (var k = 0u; k < STEPS; k++) {
             let t = (f32(k) + jitter) / f32(STEPS);
             let pixels = max(reach * t * t, 1.5);
+            let spread = clamp(2.0 * reach * t / f32(STEPS) * STEP_SPREAD, MIN_SPREAD, MAX_SPREAD);
             for (var side = -1.0; side <= 1.0; side += 2.0) {
                 let at = texel + vec2<i32>(round(along * side * pixels));
                 if any(at < vec2(0)) || any(at >= size) {
@@ -104,15 +164,48 @@ fn gather(in: FullscreenOutput) -> @location(0) vec4<f32> {
                     continue;
                 }
                 let facing = saturate(dot(view_normal(at), -toward)) * saturate(dot(normal, toward));
-                light += textureLoad(lit, at, 0).rgb * (f32(countOneBits(fresh)) / SECTORS * facing);
+                light += light_around(at, spread) * (f32(countOneBits(fresh)) / SECTORS * facing);
             }
         }
     }
     return vec4(max(light / f32(SLICES), vec3(0.0)), 1.0);
 }
 
+// Adapted from NVForever's SSGI wide denoise (GPL-3.0-or-later): off-plane or back-facing taps count little.
+@fragment
+fn widen(in: FullscreenOutput) -> @location(0) vec4<f32> {
+    let centre = vec2<i32>(in.position.xy);
+    let full_size = vec2<i32>(textureDimensions(depth));
+    let texel = min(centre * 2 + corner(), full_size - 1);
+    let z = textureLoad(depth, texel, 0);
+    if z <= 0.0 {
+        return vec4(0.0);
+    }
+    let here = view_position(texel, z);
+    let plane = view_normal(texel);
+    let normal = world_normal(texel);
+    let tolerance = PLANE_LIKENESS * abs(here.z) + PLANE_FLOOR;
+    let size = vec2<i32>(textureDimensions(source));
+    var sum = vec4(0.0);
+    for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+            let at = clamp(centre + vec2(x, y) * WIDEN_STRIDE, vec2(0), size - 1);
+            let full = min(at * 2 + corner(), full_size - 1);
+            let at_z = textureLoad(depth, full, 0);
+            if at_z <= 0.0 {
+                continue;
+            }
+            let off_plane = abs(dot(plane, view_position(full, at_z) - here));
+            let near = f32((3 - abs(x)) * (3 - abs(y)));
+            let weight = near * max(1.0 - off_plane / tolerance, 0.0) * pow(max(dot(normal, world_normal(full)), 1e-4), NORMAL_LIKENESS);
+            sum += vec4(textureLoad(source, at, 0).rgb * weight, weight);
+        }
+    }
+    return vec4(sum.rgb / max(sum.w, 1e-4), 1.0);
+}
+
 fn tap(centre: vec2<i32>, offset: vec2<i32>, here_z: f32, normal: vec3<f32>) -> vec4<f32> {
-    let at = clamp(centre + offset, vec2(0), vec2<i32>(textureDimensions(lit)) - 1);
+    let at = clamp(centre + offset, vec2(0), vec2<i32>(textureDimensions(source)) - 1);
     let full = min(at * 2 + corner(), vec2<i32>(textureDimensions(depth)) - 1);
     let z = textureLoad(depth, full, 0);
     if z <= 0.0 {
@@ -121,7 +214,16 @@ fn tap(centre: vec2<i32>, offset: vec2<i32>, here_z: f32, normal: vec3<f32>) -> 
     let like_depth = exp(-abs(view_position(full, z).z - here_z) / (DEPTH_LIKENESS * abs(here_z)));
     let like_facing = pow(max(dot(normal, world_normal(full)), 1e-4), NORMAL_LIKENESS);
     let weight = like_depth * like_facing;
-    return vec4(textureLoad(lit, at, 0).rgb * weight, weight);
+    return vec4(textureLoad(source, at, 0).rgb * weight, weight);
+}
+
+// Adapted from NVForever's SSGI composite (GPL-3.0-or-later): saturates fast; emitters take none.
+fn reflectance(colour: vec3<f32>) -> vec3<f32> {
+    let safe = select(vec3(0.0), max(colour, vec3(0.0)), colour == colour);
+    let y = dot(safe, LUMA);
+    let magnitude = REFLECTANCE * y / (y + REFLECTANCE_KNEE) * smoothstep(BLACK_LOW, BLACK_HIGH, y);
+    let chroma = clamp(safe / max(y, 1e-4), vec3(CHROMA_LOW), vec3(CHROMA_HIGH));
+    return magnitude * mix(vec3(1.0), chroma, CHROMA_MIX) * (1.0 - smoothstep(EMITTER_LOW, EMITTER_HIGH, y));
 }
 
 @fragment
@@ -142,5 +244,5 @@ fn composite(in: FullscreenOutput) -> @location(0) vec4<f32> {
     if sum.w < 1e-4 {
         return vec4(0.0);
     }
-    return vec4(sum.rgb / sum.w, 0.0);
+    return vec4(sum.rgb / sum.w * reflectance(textureLoad(frame, texel, 0).rgb), 0.0);
 }

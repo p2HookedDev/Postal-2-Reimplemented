@@ -6,3 +6,5 @@ pub(crate) mod preprocess_reuse;
 pub(crate) mod sampler_refresh;
 pub mod compiling;
 pub(crate) mod driver_cache;
+pub(crate) mod device_poll;
+pub mod mesh_index;

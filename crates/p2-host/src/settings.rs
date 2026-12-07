@@ -86,7 +86,6 @@ pub const QUERIES: &[&str] = &[
     MODERN_HIT_REACTIONS,
     MODERN_LAMP_SIZE,
     MODERN_TEMPORAL_AA,
-    MODERN_BOUNCE_LIGHT,
     MODERN_LIQUID_FLOW,
     MODERN_LIQUIDS,
     MODERN_FIRE_VOLUMES,
@@ -176,7 +175,6 @@ pub const MODERN_FOOT_PLACEMENT: &str = "ini:Engine.Engine.RenderDevice ModernFo
 pub const MODERN_HIT_REACTIONS: &str = "ini:Engine.Engine.RenderDevice ModernHitReactions";
 pub const MODERN_LAMP_SIZE: &str = "ini:Engine.Engine.RenderDevice ModernLampSize";
 pub const MODERN_TEMPORAL_AA: &str = "ini:Engine.Engine.RenderDevice ModernTemporalAA";
-pub const MODERN_BOUNCE_LIGHT: &str = "ini:Engine.Engine.RenderDevice ModernBounceLight";
 pub const MODERN_LIQUID_FLOW: &str = "ini:Engine.Engine.RenderDevice ModernLiquidFlow";
 pub const MODERN_LIQUIDS: &str = "ini:Engine.Engine.RenderDevice ModernLiquids";
 pub const MODERN_FIRE_VOLUMES: &str = "ini:Engine.Engine.RenderDevice ModernFireVolumes";
@@ -242,7 +240,6 @@ pub enum ModernLevel {
     HitReactions,
     LampSize,
     TemporalAa,
-    BounceLight,
     LiquidFlow,
     Liquids,
     FireVolumes,
@@ -271,7 +268,7 @@ pub enum ModernLevel {
 }
 
 impl ModernLevel {
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 54] = [
         Self::Shadows,
         Self::ShadowDistance,
         Self::LampShadows,
@@ -301,7 +298,6 @@ impl ModernLevel {
         Self::HitReactions,
         Self::LampSize,
         Self::TemporalAa,
-        Self::BounceLight,
         Self::LiquidFlow,
         Self::Liquids,
         Self::FireVolumes,
@@ -336,7 +332,7 @@ impl ModernLevel {
             Self::LampShadows => (MODERN_LAMP_SHADOWS, 3, 4),
             Self::ContactShadows => (MODERN_CONTACT_SHADOWS, 1, 2),
             Self::Ao => (MODERN_AO, 2, 3),
-            Self::Indirect => (MODERN_INDIRECT, 2, 2),
+            Self::Indirect => (MODERN_INDIRECT, 2, 3),
             Self::AntiAliasing => (MODERN_ANTI_ALIASING, 2, 2),
             Self::Bloom => (MODERN_BLOOM, 5, 10),
             Self::Sharpen => (MODERN_SHARPEN, 4, 10),
@@ -360,7 +356,6 @@ impl ModernLevel {
             Self::HitReactions => (MODERN_HIT_REACTIONS, 5, 10),
             Self::LampSize => (MODERN_LAMP_SIZE, 5, 10),
             Self::TemporalAa => (MODERN_TEMPORAL_AA, 0, 0),
-            Self::BounceLight => (MODERN_BOUNCE_LIGHT, 0, 0),
             Self::LiquidFlow => (MODERN_LIQUID_FLOW, 1, 1),
             Self::Liquids => (MODERN_LIQUIDS, 6, 10),
             Self::FireVolumes => (MODERN_FIRE_VOLUMES, 0, 0),
@@ -638,9 +633,9 @@ mod tests {
     #[test]
     fn modern_levels_read_numbers_with_the_high_preset_as_default() {
         let high = ModernLevel::ALL.map(|level| with("True", level, "").modern_level(level));
-        assert_eq!(high, [3, 4, 3, 1, 2, 2, 2, 5, 4, 5, 2, 0, 5, 2, 10, 1, 1, 5, 1, 1, 1, 1, 1, 0, 4, 1, 5, 5, 0, 0, 1, 6, 0, 0, 5, 1, 0, 0, 0, 0, 5, 5, 5, 2, 5, 5, 0, 4, 5, 0, 0, 1, 1, 1, 1]);
+        assert_eq!(high, [3, 4, 3, 1, 2, 2, 2, 5, 4, 5, 2, 0, 5, 2, 10, 1, 1, 5, 1, 1, 1, 1, 1, 0, 4, 1, 5, 5, 0, 1, 6, 0, 0, 5, 1, 0, 0, 0, 0, 5, 5, 5, 2, 5, 5, 0, 4, 5, 0, 0, 1, 1, 1, 1]);
         let top = ModernLevel::ALL.map(|level| with("True", level, "99").modern_level(level));
-        assert_eq!(top, [4, 5, 4, 2, 3, 2, 2, 10, 10, 10, 10, 10, 10, 3, 10, 1, 1, 10, 1, 1, 2, 1, 1, 10, 10, 1, 10, 10, 0, 0, 1, 10, 0, 0, 10, 1, 1, 99, 36, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 3, 1, 1, 1, 1]);
+        assert_eq!(top, [4, 5, 4, 2, 3, 3, 2, 10, 10, 10, 10, 10, 10, 3, 10, 1, 1, 10, 1, 1, 2, 1, 1, 10, 10, 1, 10, 10, 0, 1, 10, 0, 0, 10, 1, 1, 99, 36, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 3, 1, 1, 1, 1]);
         assert!(ModernLevel::ALL.iter().all(|&level| with("False", level, "1").modern_level(level) == 0));
         assert_eq!(with("True", ModernLevel::TemporalAa, "True").modern_level(ModernLevel::TemporalAa), 0);
         assert_eq!(with("True", ModernLevel::Wounds, "False").modern_level(ModernLevel::Wounds), 0);

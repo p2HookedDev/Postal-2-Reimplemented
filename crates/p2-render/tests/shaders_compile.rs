@@ -1,12 +1,15 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use wesl::syntax::{ModulePath, PathOrigin};
 use wesl::{CompileOptions, Feature};
 
 const BEVY: &str = "0.20.0";
+const PROJECTOR: &str = "projector";
+const BEFORE_BATCH_TWO: &str = "e4a32cfb";
 
-const ENTRIES: [(&str, &[&str]); 71] = [
+const ENTRIES: [(&str, &[&str]); 78] = [
     ("particle", &["P2_PARTICLE_LEVELS", "SKY_VIEW"]),
     ("actor_light", &["SKY_VIEW"]),
     ("sun_levels", &[]),
@@ -21,6 +24,12 @@ const ENTRIES: [(&str, &[&str]); 71] = [
     ("mesh_light", &["SKY_VIEW"]),
     ("terrain", &["SKY_VIEW"]),
     ("terrain_layer", &["TERRAIN_LAYER", "SKY_VIEW"]),
+    ("lightmapped", &["LIGHTMAP", "RETAIL_LIGHT"]),
+    ("lightmapped", &["LIGHTMAP", "SKY_VIEW", "RETAIL_LIGHT"]),
+    ("mesh_light", &["RETAIL_LIGHT"]),
+    ("mesh_light", &["VERTEX_COLORS", "RETAIL_LIGHT"]),
+    ("terrain", &["RETAIL_LIGHT"]),
+    ("terrain_layer", &["TERRAIN_LAYER", "RETAIL_LIGHT"]),
     ("blended", &["SKY_VIEW"]),
     ("level_caster", &[]),
     ("mover_caster", &[]),
@@ -55,6 +64,7 @@ const ENTRIES: [(&str, &[&str]); 71] = [
     ("particle", &["P2_PARTICLE_LEVELS"]),
     ("particle", &["PARTICLE_MESH", "P2_PARTICLE_LEVELS"]),
     ("tone", &[]),
+    ("sun_shafts", &[]),
     ("motion_blur", &[]),
     ("corona", &[]),
     ("reflections", &[]),
@@ -128,6 +138,61 @@ impl wesl::Resolver for Sources {
         };
         std::fs::read_to_string(file.with_extension("wesl")).map(Cow::Owned).map_err(|error| missing(&error.to_string()))
     }
+}
+
+struct Projector<'a> {
+    sources: &'a Sources,
+    source: Option<String>,
+}
+
+impl wesl::Resolver for Projector<'_> {
+    fn resolve_source<'a>(&'a self, path: &ModulePath) -> Result<Cow<'a, str>, wesl::error::ResolveError> {
+        match &self.source {
+            Some(source) if matches!(path.origin, PathOrigin::Absolute) && path.components == ["p2_render", PROJECTOR] => Ok(Cow::Borrowed(source)),
+            _ => self.sources.resolve_source(path),
+        }
+    }
+}
+
+struct Size {
+    functions: usize,
+    statements: usize,
+    expressions: usize,
+}
+
+fn statements(block: &naga::Block, calls: &mut Vec<naga::Handle<naga::Function>>) -> usize {
+    block
+        .iter()
+        .map(|statement| {
+            1 + match statement {
+                naga::Statement::Block(inner) => statements(inner, calls),
+                naga::Statement::If { accept, reject, .. } => statements(accept, calls) + statements(reject, calls),
+                naga::Statement::Switch { cases, .. } => cases.iter().map(|case| statements(&case.body, calls)).sum(),
+                naga::Statement::Loop { body, continuing, .. } => statements(body, calls) + statements(continuing, calls),
+                naga::Statement::Call { function, .. } => {
+                    calls.push(*function);
+                    0
+                }
+                _ => 0,
+            }
+        })
+        .sum()
+}
+
+fn fragment_size(module: &naga::Module) -> Size {
+    let entry = module.entry_points.iter().find(|entry| entry.stage == naga::ShaderStage::Fragment).expect("a fragment entry point");
+    let mut calls = Vec::new();
+    let mut size = Size { functions: 1, statements: statements(&entry.function.body, &mut calls), expressions: entry.function.expressions.len() };
+    let mut seen = HashSet::new();
+    while let Some(handle) = calls.pop() {
+        if seen.insert(handle) {
+            let function = &module.functions[handle];
+            size.functions += 1;
+            size.statements += statements(&function.body, &mut calls);
+            size.expressions += function.expressions.len();
+        }
+    }
+    size
 }
 
 fn options(extra: &[&str], entry: &[&str]) -> CompileOptions {
@@ -211,4 +276,38 @@ fn engine_shaders_compose_and_validate() {
         }
     }
     assert!(failures.is_empty(), "{} shader failures:\n{}", failures.len(), failures.join("\n\n"));
+}
+
+#[test]
+#[ignore = "prints sizes; run with --ignored --nocapture"]
+fn world_fragment_sizes() {
+    let Some(registry) = registry() else {
+        eprintln!("skipped: bevy_pbr-{BEVY} not in the cargo registry");
+        return;
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let sources = Sources { registry, vendor: root.join("vendor"), ours: root.join("assets/shaders") };
+    let shown = std::process::Command::new("git").arg("show").arg(format!("{BEFORE_BATCH_TWO}:assets/shaders/{PROJECTOR}.wesl")).current_dir(&root).output().expect("git runs");
+    assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
+    let projectors = [Projector { sources: &sources, source: None }, Projector { sources: &sources, source: Some(String::from_utf8(shown.stdout).expect("utf-8")) }];
+    let pipelines: [(&str, &[&str]); 4] = [("lightmapped", &["LIGHTMAP"]), ("mesh_light", &[]), ("terrain", &[]), ("terrain_layer", &["TERRAIN_LAYER"])];
+    let lights: [&[&str]; 2] = [&[], &["RETAIL_LIGHT"]];
+    let features = ["CLUSTERED_DECALS_ARE_USABLE"];
+    eprintln!("fragment entry and the functions it reaches: functions / statements / expressions");
+    for (entry, defs) in pipelines {
+        for light in lights {
+            let defs: Vec<&str> = defs.iter().chain(light).copied().collect();
+            let sizes: Vec<String> = projectors
+                .iter()
+                .map(|projector| {
+                    let main = ModulePath { origin: PathOrigin::Absolute, components: vec!["p2_render".to_string(), entry.to_string()] };
+                    let wgsl = wesl::compile(&main, &options(&features, &defs), projector).unwrap_or_else(|error| panic!("{entry} {defs:?}: {}", error.diagnostic().render_plain())).to_string();
+                    let module = naga::front::wgsl::parse_str(&wgsl).unwrap_or_else(|error| panic!("{entry} {defs:?}: {}", error.emit_to_string(&wgsl)));
+                    let size = fragment_size(&module);
+                    format!("{} / {} / {}", size.functions, size.statements, size.expressions)
+                })
+                .collect();
+            eprintln!("{entry} {defs:?}: HEAD {} | projector at {BEFORE_BATCH_TWO} {}", sizes[0], sizes[1]);
+        }
+    }
 }

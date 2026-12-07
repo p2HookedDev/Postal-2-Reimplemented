@@ -296,7 +296,7 @@ static LOAD_LEVELS: AtomicU32 = AtomicU32::new(0);
 const LOAD_MODERN: u32 = 1 << 16;
 
 pub(crate) fn set_load_light_levels(settings: Res<Settings>) {
-    let levels = u32::from(settings.modern_level(ModernLevel::LampShadows)) | u32::from(settings.modern_level(ModernLevel::Indirect)) << 8;
+    let levels = u32::from(settings.modern_level(ModernLevel::LampShadows)) | u32::from(settings.modern_level(ModernLevel::Indirect).min(crate::lighting::probes::FINEST_PROBES)) << 8;
     LOAD_LEVELS.store(if settings.modern_graphics() { levels | LOAD_MODERN } else { 0 }, Ordering::Relaxed);
 }
 

@@ -20,7 +20,7 @@ use bevy::render::render_resource::{
     SpecializedRenderPipelines, TextureDescriptor, TextureDimension, TextureFormat, TextureId, TextureSampleType, TextureUsages, TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
-use bevy::render::texture::TextureCache;
+use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::view::{ExtractedView, Msaa, ViewTarget};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderDefVal};
@@ -31,7 +31,7 @@ use crate::world::components::SceneView;
 use p2_host::settings::{ModernLevel, Settings};
 use crate::effects::particle_frame::DrawnParticles;
 use crate::gpu::screen_pass::{
-    PassPipelineId, PassUniformOffset, PassUniforms, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, modern_level, prepare_pass_pipelines,
+    PassUniformOffset, PassUniforms, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, half_texture, half_viewport, modern_level,
     prepare_pass_uniforms, screen_pipeline, tag_pass_views,
 };
 use crate::gpu::shaders::{ShaderDef, add_libraries, add_shaders};
@@ -41,6 +41,10 @@ use crate::world::view::ShownScene;
 
 const REFLECTIONS_FILE: &str = "reflections.wesl";
 const LABEL: &str = "reflections";
+const MARCH_LABEL: &str = "reflections_march";
+const TRACE_ENTRY: &str = "trace";
+const COMPOSITE_ENTRY: &str = "composite";
+const TRACED_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const MIRROR_COPY_LABEL: &str = "glass_mirror_copy";
 const REFLECTIONS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(REFLECTIONS_FILE);
 pub(crate) const CLASS_PREPASS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle("reflections_prepass.wesl");
@@ -70,8 +74,7 @@ impl Plugin for ReflectionsPlugin {
             .init_gpu_resource::<PassUniforms<Reflections>>()
             .init_gpu_resource::<SpecializedRenderPipelines<ReflectionsPipeline>>()
             .add_systems(RenderStartup, init_reflections_pipeline)
-            .add_systems(Render, prepare_pass_pipelines::<Reflections, ReflectionsPipeline>.in_set(RenderSystems::Prepare))
-            .add_systems(Render, (prepare_pass_uniforms::<Reflections>, prepare_glass_copy).in_set(RenderSystems::PrepareResources))
+            .add_systems(Render, (prepare_pass_uniforms::<Reflections>, prepare_glass_copy, prepare_reflection_views).in_set(RenderSystems::PrepareResources))
             .add_systems(
                 Core3d,
                 copy_glass_frame
@@ -109,7 +112,7 @@ pub(crate) fn write_class_in_prepass(descriptor: &mut RenderPipelineDescriptor, 
 
 #[derive(Component, ShaderType, Debug, Clone, Copy, PartialEq, ExtractComponent)]
 #[extract_app(RenderApp)]
-#[extract_component_sync_target((Self, PassPipelineId<Self>, PassUniformOffset<Self>))]
+#[extract_component_sync_target((Self, ReflectionsView, PassUniformOffset<Self>))]
 pub(crate) struct Reflections {
     clip_from_view: Mat4,
     view_from_clip: Mat4,
@@ -234,23 +237,42 @@ fn copy_glass_frame(view: ViewQuery<(&ExtractedCamera, &ViewTarget, &ViewTransmi
 
 #[derive(Resource)]
 pub(crate) struct ReflectionsPipeline {
-    layout: BindGroupLayoutDescriptor,
+    trace: BindGroupLayoutDescriptor,
+    composite: BindGroupLayoutDescriptor,
     sampler: Sampler,
     fullscreen: FullscreenShader,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ReflectStage {
+    Trace,
+    Composite(TextureFormat),
+}
+
+#[derive(Component)]
+pub(crate) struct ReflectionsView {
+    trace: CachedRenderPipelineId,
+    composite: CachedRenderPipelineId,
+    traced: CachedTexture,
+}
+
 fn init_reflections_pipeline(mut commands: Commands, render_device: Res<RenderDevice>, fullscreen: Res<FullscreenShader>) {
-    let layout = BindGroupLayoutDescriptor::new(
+    let scene_entries = || {
+        (
+            binding_types::texture_2d(TextureSampleType::Float { filterable: true }),
+            binding_types::sampler(SamplerBindingType::Filtering),
+            binding_types::texture_2d(TextureSampleType::Depth),
+            binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
+            binding_types::uniform_buffer::<Reflections>(true),
+        )
+    };
+    let trace = BindGroupLayoutDescriptor::new(MARCH_LABEL, &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, scene_entries()));
+    let (scene, scene_sampler, depth, normals, uniform) = scene_entries();
+    let composite = BindGroupLayoutDescriptor::new(
         LABEL,
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
-            (
-                binding_types::texture_2d(TextureSampleType::Float { filterable: true }),
-                binding_types::sampler(SamplerBindingType::Filtering),
-                binding_types::texture_2d(TextureSampleType::Depth),
-                binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
-                binding_types::uniform_buffer::<Reflections>(true),
-            ),
+            (scene, scene_sampler, depth, normals, uniform, binding_types::texture_2d(TextureSampleType::Float { filterable: false })),
         ),
     );
     let sampler = render_device.create_sampler(&SamplerDescriptor {
@@ -261,29 +283,55 @@ fn init_reflections_pipeline(mut commands: Commands, render_device: Res<RenderDe
         min_filter: FilterMode::Linear,
         ..Default::default()
     });
-    commands.insert_resource(ReflectionsPipeline { layout, sampler, fullscreen: fullscreen.clone() });
+    commands.insert_resource(ReflectionsPipeline { trace, composite, sampler, fullscreen: fullscreen.clone() });
 }
 
 impl SpecializedRenderPipeline for ReflectionsPipeline {
-    type Key = TextureFormat;
+    type Key = ReflectStage;
 
-    fn specialize(&self, format: TextureFormat) -> RenderPipelineDescriptor {
-        screen_pipeline(LABEL, &self.layout, &self.fullscreen, REFLECTIONS_SHADER, None, ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })
+    fn specialize(&self, stage: ReflectStage) -> RenderPipelineDescriptor {
+        let (label, layout, entry, format) = match stage {
+            ReflectStage::Trace => (MARCH_LABEL, &self.trace, TRACE_ENTRY, TRACED_FORMAT),
+            ReflectStage::Composite(format) => (LABEL, &self.composite, COMPOSITE_ENTRY, format),
+        };
+        screen_pipeline(label, layout, &self.fullscreen, REFLECTIONS_SHADER, Some(entry), ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })
+    }
+}
+
+fn prepare_reflection_views(
+    mut commands: Commands,
+    pipeline_cache: Res<PipelineCache>,
+    mut pipelines: ResMut<SpecializedRenderPipelines<ReflectionsPipeline>>,
+    pipeline: Res<ReflectionsPipeline>,
+    mut texture_cache: ResMut<TextureCache>,
+    render_device: Res<RenderDevice>,
+    views: Query<(Entity, &ExtractedView), With<Reflections>>,
+) {
+    for (entity, view) in &views {
+        let Some(size) = half_viewport(view) else {
+            continue;
+        };
+        let traced = half_texture(&mut texture_cache, &render_device, MARCH_LABEL, TRACED_FORMAT, size);
+        let trace = pipelines.specialize(&pipeline_cache, &pipeline, ReflectStage::Trace);
+        let composite = pipelines.specialize(&pipeline_cache, &pipeline, ReflectStage::Composite(view.target_format));
+        commands.entity(entity).insert(ReflectionsView { trace, composite, traced });
     }
 }
 
 fn reflect(
-    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &PassPipelineId<Reflections>, &PassUniformOffset<Reflections>)>,
+    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &ReflectionsView, &PassUniformOffset<Reflections>)>,
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<ReflectionsPipeline>,
     buffer: Res<PassUniforms<Reflections>>,
-    mut groups: Local<ViewBindGroups<(TextureViewId, TextureId, TextureViewId, BufferId)>>,
+    mut trace_groups: Local<ViewBindGroups<(TextureViewId, TextureId, TextureViewId, BufferId)>>,
+    mut composite_groups: Local<ViewBindGroups<(TextureViewId, TextureId, TextureViewId, BufferId, TextureViewId)>>,
     mut ctx: RenderContext,
 ) {
     let entity = view.entity();
-    let (target, prepass, id, offset) = view.into_inner();
-    let (Some(render_pipeline), Some(depth), Some(depth_texture), Some(normals), Some(uniform), Some(uniforms)) = (
-        pipeline_cache.get_render_pipeline(id.0),
+    let (target, prepass, prepared, offset) = view.into_inner();
+    let (Some(trace), Some(composite), Some(depth), Some(depth_texture), Some(normals), Some(uniform), Some(uniforms)) = (
+        pipeline_cache.get_render_pipeline(prepared.trace),
+        pipeline_cache.get_render_pipeline(prepared.composite),
         prepass.depth_only_view(),
         prepass.depth.as_ref().map(|depth| depth.texture.texture.id()),
         prepass.normal_view(),
@@ -293,14 +341,24 @@ fn reflect(
         return;
     };
     let post = target.post_process_write();
-    let bind_group = groups.get_or_make(entity, (post.source.id(), depth_texture, normals.id(), uniforms), || {
-        ctx.render_device().create_bind_group(
-            LABEL,
-            &pipeline_cache.get_bind_group_layout(&pipeline.layout),
-            &BindGroupEntries::sequential((post.source, &pipeline.sampler, depth, normals, uniform)),
+    let device = ctx.render_device();
+    let traced = &prepared.traced.default_view;
+    let trace_group = trace_groups.get_or_make(entity, (post.source.id(), depth_texture, normals.id(), uniforms), || {
+        device.create_bind_group(
+            MARCH_LABEL,
+            &pipeline_cache.get_bind_group_layout(&pipeline.trace),
+            &BindGroupEntries::sequential((post.source, &pipeline.sampler, depth, normals, uniform.clone())),
         )
     });
-    ScreenStep { label: LABEL, pipeline: render_pipeline, bind_group }.draw_into(&mut ctx, &[post.destination], offset.0);
+    let composite_group = composite_groups.get_or_make(entity, (post.source.id(), depth_texture, normals.id(), uniforms, traced.id()), || {
+        device.create_bind_group(
+            LABEL,
+            &pipeline_cache.get_bind_group_layout(&pipeline.composite),
+            &BindGroupEntries::sequential((post.source, &pipeline.sampler, depth, normals, uniform, traced)),
+        )
+    });
+    ScreenStep { label: MARCH_LABEL, pipeline: trace, bind_group: trace_group }.draw_into(&mut ctx, &[traced], offset.0);
+    ScreenStep { label: LABEL, pipeline: composite, bind_group: composite_group }.draw_into(&mut ctx, &[post.destination], offset.0);
 }
 
 #[cfg(test)]

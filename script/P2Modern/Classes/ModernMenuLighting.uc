@@ -26,9 +26,10 @@ function CreateMenuContents()
 	Combo.AddItem(LevelNames[3]);
 	Combo = AddLevelCombo(6, "ModernAO", 2, 3);
 	AddNames(Combo, 0, 3);
-	Combo = AddLevelCombo(7, "ModernIndirect", 2, 2);
+	Combo = AddLevelCombo(7, "ModernIndirect", 2, 3);
 	AddNames(Combo, 0, 1);
 	Combo.AddItem(LevelNames[3]);
+	Combo.AddItem(LevelNames[4]);
 	AddBack();
 	LoadRows();
 }
@@ -64,6 +65,6 @@ defaultproperties
 	Helps(3)="Shadows from lamps and other lights in the level."
 	Helps(4)="Larger lamps give wider, softer highlights on surfaces."
 	Helps(5)="Small sharp shadows where objects touch the ground and walls."
-	Helps(6)="Darkens corners, creases and gaps."
-	Helps(7)="Light bounced around the level brightens shaded areas."
+	Helps(6)="Darkens corners, creases and gaps out of direct sunlight."
+	Helps(7)="Light bounced around the level brightens shaded areas; Ultra adds bounce light from what is on screen."
 }

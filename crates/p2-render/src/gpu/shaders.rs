@@ -166,6 +166,7 @@ pub(crate) enum ShaderDef {
     GlassMirror,
     ScreenSun,
     CachedLamps,
+    RetailLight,
 }
 
 impl ShaderDef {
@@ -181,6 +182,7 @@ impl ShaderDef {
             Self::GlassMirror => "GLASS_MIRROR",
             Self::ScreenSun => "SCREEN_SUN",
             Self::CachedLamps => "CACHED_LAMPS",
+            Self::RetailLight => "RETAIL_LIGHT",
         }
     }
 }
@@ -226,6 +228,7 @@ pub(crate) enum Mark {
     GlassMirror,
     EarlyDepth,
     ScreenSun,
+    RetailLight,
     Class(LayersHeld),
     Sky,
 }
@@ -240,13 +243,14 @@ impl Mark {
         Self::GlassMirror,
         Self::EarlyDepth,
         Self::ScreenSun,
+        Self::RetailLight,
         Self::Class(LayersHeld::Alone),
         Self::Sky,
     ];
     pub(crate) const ACTOR: &'static [Self] =
         &[Self::Pass, Self::NoNormalMap, Self::BothSides, Self::Class(LayersHeld::InActorShading), Self::PoolMirror, Self::EarlyDepth, Self::Sky];
-    pub(crate) const TERRAIN: &'static [Self] = &[Self::NoNormalMap, Self::BothSides, Self::PoolMirror, Self::ScreenSun, Self::Sky];
-    pub(crate) const TERRAIN_LAYER: &'static [Self] = &[Self::Pass, Self::NoNormalMap, Self::PoolMirror, Self::Sky];
+    pub(crate) const TERRAIN: &'static [Self] = &[Self::NoNormalMap, Self::BothSides, Self::PoolMirror, Self::ScreenSun, Self::RetailLight, Self::Sky];
+    pub(crate) const TERRAIN_LAYER: &'static [Self] = &[Self::Pass, Self::NoNormalMap, Self::PoolMirror, Self::RetailLight, Self::Sky];
     pub(crate) const DECALS: &'static [Self] = &[Self::NoNormalMap, Self::Sky];
 }
 
@@ -261,6 +265,7 @@ pub(crate) fn apply_marks(descriptor: &mut RenderPipelineDescriptor, mesh_key: M
             Mark::GlassMirror => mark_glass_mirror(descriptor, mesh_key, key),
             Mark::EarlyDepth => test_depth_early(descriptor, mesh_key, key),
             Mark::ScreenSun => mark_screen_sun(descriptor, mesh_key, key),
+            Mark::RetailLight => mark_retail_light(descriptor, key),
             Mark::Class(held) => write_class_in_prepass(descriptor, held),
             Mark::Sky => mark_sky(descriptor, key),
         }
@@ -401,6 +406,14 @@ pub(crate) fn mark_cached_lamps(descriptor: &mut RenderPipelineDescriptor, layou
         && fragment.shader_defs.contains(&ShaderDefVal::from(ShaderDef::Bindless))
     {
         fragment.shader_defs.push(ShaderDef::CachedLamps.into());
+    }
+}
+
+fn mark_retail_light(descriptor: &mut RenderPipelineDescriptor, key: SkyKey) {
+    if key.light == LightSource::Retail
+        && let Some(fragment) = descriptor.fragment.as_mut()
+    {
+        fragment.shader_defs.push(ShaderDef::RetailLight.into());
     }
 }
 

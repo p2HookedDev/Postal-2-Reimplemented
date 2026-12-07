@@ -16,7 +16,7 @@ use rustc_hash::FxHashMap;
 use super::cells::Buckets;
 use super::faces::{DETAIL_UNIT, FINEST_TEXEL, FaceBook};
 use super::movers::{Drawn, MOST_MOVER_TILES, MoverCaster, MoverTile, MoverTiles, TILE_MARGIN, WIDEST_TILE};
-use super::tile_grid::tile_grid_rows;
+use super::tile_grid::{TileGridScratch, tile_grid_rows};
 use super::{DetailSquares, Lamp, LampAtlas, MOVER_FADE_SECONDS, Placed, lamp_falloff, lamp_quality, scene_eye};
 use crate::world::components::{ActorModel, BaseModel, FollowActor, FollowBone, MOVER_LAYER, RESTING_PROP_LAYER, SceneView};
 use p2_host::frame_times::FrameTimes;
@@ -274,7 +274,7 @@ pub(super) struct PickState {
     scored: Vec<Lit>,
     order: Vec<(f32, Entity)>,
     numbers: FxHashMap<Entity, u32>,
-    grid_made_from: Vec<u32>,
+    tile_grid: TileGridScratch,
     skins: Skins,
 }
 
@@ -677,6 +677,14 @@ impl PickState {
         }
         out.tiles.sort_unstable_by_key(|tile| (tile.lamp, tile.mover));
     }
+
+    fn number_members(&mut self) {
+        self.numbered.clear();
+        for (root, &number) in &self.numbers {
+            self.numbered.extend(self.members.get(root).into_iter().flatten().map(|&member| (member, number)));
+        }
+        self.numbered.sort_unstable_by_key(|&(entity, _)| entity);
+    }
 }
 
 fn empty(out: &mut ResMut<MoverTiles>) {
@@ -843,11 +851,9 @@ pub(super) fn pick_mover_tiles(
     let next = &mut *next;
     state.fill_tiles(next);
     timed("mover tiles: tiles");
-    state.numbered.clear();
-    for (root, &number) in &state.numbers {
-        state.numbered.extend(state.members.get(root).into_iter().flatten().map(|&member| (member, number)));
-    }
-    state.numbered.sort_unstable_by_key(|&(entity, _)| entity);
+    let grid_changed = tile_grid_rows(eye.at, &next.tiles, &mut out.bypass_change_detection().tile_grid, &mut state.tile_grid);
+    timed("mover tiles: grid");
+    state.number_members();
     for &(entity, mover) in &state.numbered {
         let Ok((_, _, mesh, _, placed, .., skinned, _)) = meshes.get(entity) else { continue };
         let posed = match skinned {
@@ -861,7 +867,7 @@ pub(super) fn pick_mover_tiles(
     }
     let held = out.bypass_change_detection();
     let changed = [
-        tile_grid_rows(eye.at, &next.tiles, &mut held.tile_grid, &mut state.grid_made_from),
+        grid_changed,
         take_if_new(&mut held.tiles, &mut next.tiles, |a, b| tile_key(a) == tile_key(b)),
         take_if_new(&mut held.casters, &mut next.casters, |a, b| caster_key(a) == caster_key(b)),
         take_if_new(&mut held.joints, &mut next.joints, |a, b| a.to_cols_array().map(f32::to_bits) == b.to_cols_array().map(f32::to_bits)),

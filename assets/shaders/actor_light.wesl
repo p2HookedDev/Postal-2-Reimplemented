@@ -216,7 +216,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             if kind == SUN_KIND {
                 one *= actor_sun(sun, dot(normal, -(*lighting).lights[i].direction));
             }
-            light += one * direct_ao;
+            light += one * select(direct_ao, 1.0, kind == SUN_KIND);
             if glossy && any(one > vec3(0.0)) {
                 var to_light = -(*lighting).lights[i].direction;
                 if kind != SUN_KIND {

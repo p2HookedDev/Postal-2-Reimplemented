@@ -2,11 +2,13 @@
 
 mod input;
 mod launcher;
+mod schedules;
 mod window;
 
 use bevy::DefaultPlugins;
 use bevy::audio::{AudioPlugin, GlobalVolume, Volume};
 use bevy::app::{App, PluginGroup};
+use bevy::mesh::MeshPlugin;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{Backends, InstanceFlags, WgpuFeatures, WgpuSettings};
 use bevy::window::WindowPlugin;
@@ -15,6 +17,7 @@ use bevy_egui::EguiPlugin;
 use p2_engine::P2EnginePlugins;
 use p2_engine::diagnostics::{P2DiagnosticsPlugins, log_plugin, start_diagnostics};
 use p2_engine::map::MapLoadPlugin;
+use p2_render::gpu::mesh_index::MeshIndexPlugin;
 // Links our crates from their DLLs instead of into the exe.
 use p2_dylib_engine as _;
 
@@ -31,7 +34,9 @@ fn main() {
                 .set(WindowPlugin { primary_window: Some(window::primary_window()), ..Default::default() })
                 .set(WinitPlugin { run_on_any_thread: true })
                 .set(if window::sound_on() { AudioPlugin::default() } else { AudioPlugin { global_volume: GlobalVolume::new(Volume::SILENT), ..Default::default() } })
-                .set(log_plugin()),
+                .set(log_plugin())
+                .add_after::<MeshPlugin>(MeshIndexPlugin)
+                .disable::<MeshPlugin>(),
             EguiPlugin::default(),
             P2EnginePlugins,
             P2DiagnosticsPlugins,
@@ -39,6 +44,7 @@ fn main() {
             MapLoadPlugin,
             window::GameWindowPlugin,
             input::PlayerInputPlugin,
+            schedules::SingleThreadedSchedulesPlugin,
         ))
         .run();
 }

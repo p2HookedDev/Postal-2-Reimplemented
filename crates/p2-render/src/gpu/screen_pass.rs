@@ -15,7 +15,7 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::render_resource::encase;
 use bevy::render::render_resource::encase::internal::WriteInto;
 use bevy::render::render_resource::binding_types;
-use bevy::render::render_resource::{BindGroupLayoutEntryBuilder, SamplerBindingType, TextureSampleType};
+use bevy::render::render_resource::{BindGroupLayoutEntryBuilder, SamplerBindingType, Texture, TextureSampleType, TextureViewDescriptor, TextureViewDimension};
 use bevy::render::render_resource::{
     BindGroup, BindGroupLayoutDescriptor, CachedRenderPipelineId, ColorTargetState, CommandEncoder, DynamicUniformBuffer, Extent3d, FragmentState, Operations,
     PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, ShaderType, SpecializedRenderPipeline,
@@ -146,16 +146,16 @@ pub(crate) fn screen_pipeline(
 }
 
 /// The depth prepass goes in `K` by its texture's id, as Bevy makes a new view of it every frame.
-pub(crate) struct ViewBindGroups<K>(EntityHashMap<Option<(K, BindGroup)>>);
+pub(crate) struct ViewBindGroups<K, G = BindGroup>(EntityHashMap<Option<(K, G)>>);
 
-impl<K> Default for ViewBindGroups<K> {
+impl<K, G> Default for ViewBindGroups<K, G> {
     fn default() -> Self {
         Self(EntityHashMap::default())
     }
 }
 
-impl<K: PartialEq> ViewBindGroups<K> {
-    pub(crate) fn get_or_make(&mut self, view: Entity, key: K, make: impl FnOnce() -> BindGroup) -> &BindGroup {
+impl<K: PartialEq, G> ViewBindGroups<K, G> {
+    pub(crate) fn get_or_make(&mut self, view: Entity, key: K, make: impl FnOnce() -> G) -> &G {
         let cached = self.0.entry(view).or_default();
         if cached.as_ref().is_some_and(|(held, _)| *held != key) {
             *cached = None;
@@ -172,6 +172,22 @@ fn half_size(full: UVec2) -> UVec2 {
 pub(crate) fn half_viewport(view: &ExtractedView) -> Option<UVec2> {
     let size = UVec2::new(view.viewport.z, view.viewport.w);
     (size.min_element() > 0).then(|| half_size(size))
+}
+
+pub(crate) fn mip_view(texture: &Texture, label: &'static str, layer: u32, mip: u32) -> TextureView {
+    texture.create_view(&TextureViewDescriptor {
+        label: Some(label),
+        dimension: Some(TextureViewDimension::D2),
+        base_mip_level: mip,
+        mip_level_count: Some(1),
+        base_array_layer: layer,
+        array_layer_count: Some(1),
+        ..Default::default()
+    })
+}
+
+pub(crate) fn quarter_viewport(view: &ExtractedView) -> Option<UVec2> {
+    half_viewport(view).map(half_size)
 }
 
 pub(crate) fn half_texture(cache: &mut TextureCache, render_device: &RenderDevice, label: &'static str, format: TextureFormat, size: UVec2) -> CachedTexture {
@@ -216,6 +232,40 @@ impl ScreenStep<'_> {
         }
         span.end(ctx.command_encoder());
     }
+
+    pub(crate) fn record(self, render_device: &RenderDevice, encoder: &mut CommandEncoder, target: &TextureView, blend_constant: Option<LinearRgba>, offset: u32) {
+        let mut pass = TrackedRenderPass::new(render_device, encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some(self.label),
+            color_attachments: &[Some(RenderPassColorAttachment { view: target, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }));
+        pass.set_render_pipeline(self.pipeline);
+        pass.set_bind_group(0, self.bind_group, &[offset]);
+        if let Some(constant) = blend_constant {
+            pass.set_blend_constant(constant);
+        }
+        pass.draw(0..3, 0..1);
+    }
+
+    pub(crate) fn record_on_view(self, render_device: &RenderDevice, encoder: &mut CommandEncoder, target: &ViewTarget, camera: &ExtractedCamera, offset: u32) {
+        let mut pass = TrackedRenderPass::new(render_device, encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some(self.label),
+            color_attachments: &[Some(target.get_color_attachment())],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }));
+        if let Some(viewport) = camera.viewport.as_ref() {
+            pass.set_camera_viewport(viewport);
+        }
+        pass.set_render_pipeline(self.pipeline);
+        pass.set_bind_group(0, self.bind_group, &[offset]);
+        pass.draw(0..3, 0..1);
+    }
 }
 
 pub(crate) struct HalfThenFull<'a> {
@@ -232,38 +282,8 @@ impl HalfThenFull<'_> {
         let diagnostics = ctx.diagnostic_recorder();
         let diagnostics = diagnostics.as_deref();
         let span = diagnostics.time_span(encoder, self.span);
-        {
-            let mut pass = TrackedRenderPass::new(ctx.render_device(), encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some(self.march.label),
-                color_attachments: &[Some(RenderPassColorAttachment { view: self.half, depth_slice: None, resolve_target: None, ops: Operations::default() })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            }));
-            pass.set_render_pipeline(self.march.pipeline);
-            pass.set_bind_group(0, self.march.bind_group, &[self.offset]);
-            if let Some(constant) = self.march_blend_constant {
-                pass.set_blend_constant(constant);
-            }
-            pass.draw(0..3, 0..1);
-        }
-        {
-            let mut pass = TrackedRenderPass::new(ctx.render_device(), encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some(self.composite.label),
-                color_attachments: &[Some(target.get_color_attachment())],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            }));
-            if let Some(viewport) = camera.viewport.as_ref() {
-                pass.set_camera_viewport(viewport);
-            }
-            pass.set_render_pipeline(self.composite.pipeline);
-            pass.set_bind_group(0, self.composite.bind_group, &[self.offset]);
-            pass.draw(0..3, 0..1);
-        }
+        self.march.record(ctx.render_device(), encoder, self.half, self.march_blend_constant, self.offset);
+        self.composite.record_on_view(ctx.render_device(), encoder, target, camera, self.offset);
         span.end(encoder);
     }
 }

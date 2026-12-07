@@ -1,5 +1,4 @@
 import package::p2_render::tone_curve::pbr_neutral;
-import package::p2_render::screen_pass::gradient_noise;
 
 struct Post {
     sun: vec4<f32>,
@@ -12,14 +11,10 @@ struct Post {
 @group(0) @binding(0) var scene: texture_2d<f32>;
 @group(0) @binding(1) var scene_sampler: sampler;
 @group(0) @binding(2) var<uniform> post: Post;
+@group(0) @binding(3) var shafts: texture_2d<f32>;
 
 const LUMINANCE: vec3<f32> = vec3(0.2126, 0.7152, 0.0722);
-const RAY_STEPS: i32 = 24;
-const RAY_LENGTH: f32 = 0.9;
-const RAY_DECAY: f32 = 0.96;
-const RAY_SOURCE: f32 = 0.45;
 const RAY_REACH: f32 = 1.3;
-const RAY_BRIGHTEST: f32 = 2.0;
 const VIGNETTE_FROM: f32 = 0.35;
 
 struct FullscreenOutput {
@@ -31,30 +26,9 @@ fn across(offset: vec2<f32>) -> f32 {
     return length(offset * vec2(post.sun.w, 1.0));
 }
 
-fn sun_rays(uv: vec2<f32>, pixel: vec2<f32>) -> vec3<f32> {
-    let strength = post.sun.z;
-    if strength <= 0.0 {
-        return vec3(0.0);
-    }
-    let to_sun = post.sun.xy - uv;
-    let reach = saturate(1.0 - across(to_sun) / RAY_REACH);
-    if reach <= 0.0 {
-        return vec3(0.0);
-    }
-    let step = to_sun * (RAY_LENGTH / f32(RAY_STEPS));
-    var at = uv + step * gradient_noise(pixel);
-    var weight = 1.0;
-    var sum = vec3(0.0);
-    for (var i = 0; i < RAY_STEPS; i++) {
-        if all(at >= vec2(0.0)) && all(at <= vec2(1.0)) {
-            let tap = textureSampleLevel(scene, scene_sampler, at, 0.0);
-            let near = saturate(1.0 - across(post.sun.xy - at) / RAY_SOURCE);
-            sum += min(tap.rgb, vec3(RAY_BRIGHTEST)) * ((1.0 - tap.a) * near * near * weight);
-        }
-        weight *= RAY_DECAY;
-        at += step;
-    }
-    return sum * post.tint.rgb * (strength * reach * reach / f32(RAY_STEPS));
+fn sun_shafts(uv: vec2<f32>) -> vec3<f32> {
+    let reach = saturate(1.0 - across(post.sun.xy - uv) / RAY_REACH);
+    return textureSampleLevel(shafts, scene_sampler, uv, 0.0).rgb * post.tint.rgb * (post.sun.z * reach * reach);
 }
 
 fn panini(uv: vec2<f32>, strength: f32, half: f32, zoom: f32, aspect: f32) -> vec2<f32> {
@@ -82,7 +56,7 @@ fn fragment(in: FullscreenOutput) -> @location(0) vec4<f32> {
         color.r = textureSampleLevel(scene, scene_sampler, at + shift, 0.0).r;
         color.b = textureSampleLevel(scene, scene_sampler, at - shift, 0.0).b;
     }
-    color = (color * post.grade.x + sun_rays(at, in.position.xy)) * post.balance.rgb;
+    color = (color * post.grade.x + sun_shafts(at)) * post.balance.rgb;
     color = pbr_neutral(color);
     let grey = dot(color, LUMINANCE);
     color = max(mix(vec3(grey), color, post.grade.y), vec3(0.0));

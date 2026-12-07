@@ -262,7 +262,7 @@ pub fn apply(
         } else {
             camera.remove::<ContactShadows>();
         }
-        let screen_reflections = settings.modern_level(ModernLevel::Reflections) > 0 || settings.modern_level(ModernLevel::BounceLight) > 0;
+        let screen_reflections = settings.modern_level(ModernLevel::Reflections) > 0 || crate::lighting::bounce::strength(settings.modern_level(ModernLevel::Indirect)).is_some();
         if screen_reflections {
             camera.insert((DepthPrepass, NormalPrepass));
         }

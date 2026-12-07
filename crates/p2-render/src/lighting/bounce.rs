@@ -7,12 +7,16 @@ use bevy::core_pipeline::schedule::Core3d;
 use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{Commands, Component, Has, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
+use bevy::image::ToExtents;
+use bevy::math::UVec2;
 use bevy::render::camera::ExtractedCamera;
+use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::ExtractComponent;
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferId, CachedRenderPipelineId,
-    ColorTargetState, ColorWrites, PipelineCache, RenderPipelineDescriptor, ShaderStages, SpecializedRenderPipeline, SpecializedRenderPipelines,
-    TextureFormat, TextureId, TextureSampleType, TextureViewId, binding_types,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferId,
+    CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, MipmapFilterMode, PipelineCache, RenderPipelineDescriptor, Sampler, SamplerDescriptor, ShaderStages,
+    SpecializedRenderPipeline, SpecializedRenderPipelines, TextureDescriptor, TextureDimension, TextureFormat, TextureId, TextureSampleType, TextureUsages,
+    TextureView, TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::{CachedTexture, TextureCache};
@@ -24,23 +28,34 @@ use crate::world::components::SceneView;
 use p2_host::settings::{ModernLevel, Settings};
 use crate::MainPassExtraSystems;
 use crate::gpu::stage_encoder::{AfterOpaque, StageEncoder};
-use crate::gpu::screen_pass::{HalfThenFull, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, half_texture, half_viewport, screen_pipeline, tag_pass_views};
+use crate::gpu::screen_pass::{
+    PassView, ScreenStep, ViewBindGroups, add_view_pass, filtered_texture_and_sampler, follow_view_pass, half_texture, half_viewport, mip_view, screen_pipeline, tag_pass_views,
+};
 use crate::gpu::shaders::{add_libraries, add_shaders};
 
 const FILE: &str = "bounce.wesl";
 const LABEL: &str = "bounce light";
 const GATHER_LABEL: &str = "bounce light gather";
+const PREFILTER_LABEL: &str = "bounce light prefilter";
+const DOWNSAMPLE_LABEL: &str = "bounce light downsample";
+const WIDEN_LABEL: &str = "bounce light widen";
+const LIGHT_LABEL: &str = "bounce light mips";
+const FRAME_LABEL: &str = "bounce light frame";
+const SPAN: &str = "bounce";
 const BOUNCE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 const GATHERED_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
-const STRENGTH_PER_LEVEL: f32 = 0.05;
+const LIGHT_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+const LIGHT_MIPS: u32 = 4;
+const STRENGTH: f32 = 0.25;
+const SCREEN_BOUNCE_LEVEL: u8 = 3;
 
 const SCALED: BlendState = BlendState {
     color: BlendComponent { src_factor: BlendFactor::Constant, dst_factor: BlendFactor::Zero, operation: BlendOperation::Add },
     alpha: BlendComponent::REPLACE,
 };
 
-const ADD_BY_FRAME: BlendState = BlendState {
-    color: BlendComponent { src_factor: BlendFactor::Dst, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+const ADD: BlendState = BlendState {
+    color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
     alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
 };
 
@@ -72,12 +87,12 @@ impl Plugin for BounceLightPlugin {
 #[extract_component_sync_target((Self, BounceView))]
 pub(crate) struct BounceLight(f32);
 
-fn strength(level: u8) -> Option<f32> {
-    (level > 0).then(|| f32::from(level) * STRENGTH_PER_LEVEL)
+pub(crate) fn strength(indirect: u8) -> Option<f32> {
+    (indirect >= SCREEN_BOUNCE_LEVEL).then_some(STRENGTH)
 }
 
 fn follow_bounce_settings(mut commands: Commands, settings: Option<Res<Settings>>, views: Query<(Entity, Has<PassView>, Option<&BounceLight>), With<SceneView>>) {
-    let wanted = strength(settings.as_ref().map_or(0, |settings| settings.modern_level(ModernLevel::BounceLight)));
+    let wanted = strength(settings.as_ref().map_or(0, |settings| settings.modern_level(ModernLevel::Indirect)));
     for (entity, drawn_in, shown) in &views {
         follow_view_pass(commands.entity(entity), shown, wanted.filter(|_| drawn_in).map(BounceLight));
     }
@@ -86,42 +101,82 @@ fn follow_bounce_settings(mut commands: Commands, settings: Option<Res<Settings>
 #[derive(Resource)]
 pub(crate) struct BouncePipeline {
     layout: BindGroupLayoutDescriptor,
+    sampler: Sampler,
     fullscreen: FullscreenShader,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum BounceStep {
+    Prefilter,
+    Downsample,
+    Gather,
+    Widen,
+    Composite(TextureFormat),
 }
 
 #[derive(Component)]
 pub(crate) struct BounceView {
+    prefilter: CachedRenderPipelineId,
+    downsample: CachedRenderPipelineId,
     gather: CachedRenderPipelineId,
+    widen: CachedRenderPipelineId,
     composite: CachedRenderPipelineId,
+    frame: CachedTexture,
+    light: CachedTexture,
     gathered: CachedTexture,
+    widened: CachedTexture,
 }
 
-fn init_bounce_pipeline(mut commands: Commands, fullscreen: Res<FullscreenShader>) {
+fn init_bounce_pipeline(mut commands: Commands, fullscreen: Res<FullscreenShader>, render_device: Res<RenderDevice>) {
+    let (source, filtering) = filtered_texture_and_sampler();
     let layout = BindGroupLayoutDescriptor::new(
         LABEL,
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
             (
-                binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
+                source,
+                filtering,
                 binding_types::texture_2d(TextureSampleType::Depth),
                 binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
                 binding_types::uniform_buffer::<ViewUniform>(true),
+                binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
             ),
         ),
     );
-    commands.insert_resource(BouncePipeline { layout, fullscreen: fullscreen.clone() });
+    let sampler = render_device.create_sampler(&SamplerDescriptor {
+        label: LIGHT_LABEL.into(),
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        mipmap_filter: MipmapFilterMode::Linear,
+        ..Default::default()
+    });
+    commands.insert_resource(BouncePipeline { layout, sampler, fullscreen: fullscreen.clone() });
 }
 
 impl SpecializedRenderPipeline for BouncePipeline {
-    type Key = Option<TextureFormat>;
+    type Key = BounceStep;
 
-    fn specialize(&self, view_format: Option<TextureFormat>) -> RenderPipelineDescriptor {
-        let (entry, format, blend) = match view_format {
-            None => ("gather", GATHERED_FORMAT, SCALED),
-            Some(format) => ("composite", format, ADD_BY_FRAME),
+    fn specialize(&self, step: BounceStep) -> RenderPipelineDescriptor {
+        let (label, entry, format, blend) = match step {
+            BounceStep::Prefilter => (PREFILTER_LABEL, "prefilter", LIGHT_FORMAT, None),
+            BounceStep::Downsample => (DOWNSAMPLE_LABEL, "downsample", LIGHT_FORMAT, None),
+            BounceStep::Gather => (GATHER_LABEL, "gather", GATHERED_FORMAT, Some(SCALED)),
+            BounceStep::Widen => (WIDEN_LABEL, "widen", GATHERED_FORMAT, None),
+            BounceStep::Composite(format) => (LABEL, "composite", format, Some(ADD)),
         };
-        screen_pipeline(LABEL, &self.layout, &self.fullscreen, BOUNCE_SHADER, Some(entry), ColorTargetState { format, blend: Some(blend), write_mask: ColorWrites::ALL })
+        screen_pipeline(label, &self.layout, &self.fullscreen, BOUNCE_SHADER, Some(entry), ColorTargetState { format, blend, write_mask: ColorWrites::ALL })
     }
+}
+
+fn light_mips(size: UVec2) -> u32 {
+    size.max_element().checked_ilog2().map_or(1, |log| log + 1).min(LIGHT_MIPS)
+}
+
+fn cached_texture(cache: &mut TextureCache, render_device: &RenderDevice, label: &'static str, format: TextureFormat, size: UVec2, mips: u32, usage: TextureUsages) -> CachedTexture {
+    cache.get(
+        render_device,
+        TextureDescriptor { label: Some(label), size: size.to_extents(), mip_level_count: mips, sample_count: 1, dimension: TextureDimension::D2, format, usage, view_formats: &[] },
+    )
 }
 
 fn prepare_bounce_views(
@@ -131,35 +186,57 @@ fn prepare_bounce_views(
     pipeline: Res<BouncePipeline>,
     mut texture_cache: ResMut<TextureCache>,
     render_device: Res<RenderDevice>,
-    views: Query<(Entity, &ExtractedView), With<BounceLight>>,
+    views: Query<(Entity, &ExtractedView, &ExtractedCamera), With<BounceLight>>,
 ) {
-    for (entity, view) in &views {
-        let Some(size) = half_viewport(view) else {
+    for (entity, view, camera) in &views {
+        let (Some(size), Some(full)) = (half_viewport(view), camera.physical_target_size) else {
             continue;
         };
-        let gathered = half_texture(&mut texture_cache, &render_device, LABEL, GATHERED_FORMAT, size);
-        let gather = pipelines.specialize(&pipeline_cache, &pipeline, None);
-        let composite = pipelines.specialize(&pipeline_cache, &pipeline, Some(view.target_format));
-        commands.entity(entity).insert(BounceView { gather, composite, gathered });
+        let mut specialize = |step| pipelines.specialize(&pipeline_cache, &pipeline, step);
+        commands.entity(entity).insert(BounceView {
+            prefilter: specialize(BounceStep::Prefilter),
+            downsample: specialize(BounceStep::Downsample),
+            gather: specialize(BounceStep::Gather),
+            widen: specialize(BounceStep::Widen),
+            composite: specialize(BounceStep::Composite(view.target_format)),
+            frame: cached_texture(&mut texture_cache, &render_device, FRAME_LABEL, view.target_format, full, 1, TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST),
+            light: cached_texture(&mut texture_cache, &render_device, LIGHT_LABEL, LIGHT_FORMAT, size, light_mips(size), TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING),
+            gathered: half_texture(&mut texture_cache, &render_device, GATHER_LABEL, GATHERED_FORMAT, size),
+            widened: half_texture(&mut texture_cache, &render_device, WIDEN_LABEL, GATHERED_FORMAT, size),
+        });
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
+struct BounceGroups {
+    mips: Vec<TextureView>,
+    prefilter: BindGroup,
+    downsample: Vec<BindGroup>,
+    gather: BindGroup,
+    widen: BindGroup,
+    composite: BindGroup,
+}
+
 fn bounce(
     view: ViewQuery<(&ViewTarget, &ExtractedCamera, &ViewPrepassTextures, &ViewUniformOffset, &BounceLight, &BounceView)>,
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<BouncePipeline>,
     view_uniforms: Res<ViewUniforms>,
-    mut scene_groups: Local<ViewBindGroups<(TextureViewId, TextureId, TextureViewId, BufferId)>>,
-    mut gathered_groups: Local<ViewBindGroups<(TextureViewId, TextureId, TextureViewId, BufferId)>>,
+    mut view_groups: Local<ViewBindGroups<(TextureId, TextureId, TextureId, TextureId, TextureId, TextureViewId, BufferId), BounceGroups>>,
     mut stage: ResMut<StageEncoder<AfterOpaque>>,
     ctx: RenderContext,
 ) {
     let entity = view.entity();
     let (target, camera, prepass, offset, light, prepared) = view.into_inner();
-    let (Some(gather), Some(composite), Some(depth), Some(depth_texture), Some(normals), Some(uniform), Some(uniforms)) = (
+    let (Some(prefilter), Some(downsample), Some(gather), Some(widen), Some(composite)) = (
+        pipeline_cache.get_render_pipeline(prepared.prefilter),
+        pipeline_cache.get_render_pipeline(prepared.downsample),
         pipeline_cache.get_render_pipeline(prepared.gather),
+        pipeline_cache.get_render_pipeline(prepared.widen),
         pipeline_cache.get_render_pipeline(prepared.composite),
+    ) else {
+        return;
+    };
+    let (Some(depth), Some(depth_texture), Some(normals), Some(uniform), Some(uniforms)) = (
         prepass.depth_only_view(),
         prepass.depth.as_ref().map(|depth| depth.texture.texture.id()),
         prepass.normal_view(),
@@ -170,23 +247,39 @@ fn bounce(
     };
     let layout = pipeline_cache.get_bind_group_layout(&pipeline.layout);
     let device = ctx.render_device();
-    let scene = target.main_texture_view();
-    let from_scene = scene_groups.get_or_make(entity, (scene.id(), depth_texture, normals.id(), uniforms), || {
-        device.create_bind_group(GATHER_LABEL, &layout, &BindGroupEntries::sequential((scene, depth, normals, uniform.clone())))
+    let key = (prepared.frame.texture.id(), prepared.light.texture.id(), prepared.gathered.texture.id(), prepared.widened.texture.id(), depth_texture, normals.id(), uniforms);
+    let groups = view_groups.get_or_make(entity, key, || {
+        let group = |label: &'static str, source: &TextureView| {
+            device.create_bind_group(label, &layout, &BindGroupEntries::sequential((source, &pipeline.sampler, depth, normals, uniform.clone(), &prepared.frame.default_view)))
+        };
+        let mips: Vec<TextureView> = (0..prepared.light.texture.mip_level_count()).map(|mip| mip_view(&prepared.light.texture, LIGHT_LABEL, 0, mip)).collect();
+        BounceGroups {
+            prefilter: group(PREFILTER_LABEL, &prepared.frame.default_view),
+            downsample: mips.iter().take(mips.len().saturating_sub(1)).map(|mip| group(DOWNSAMPLE_LABEL, mip)).collect(),
+            gather: group(GATHER_LABEL, &prepared.light.default_view),
+            widen: group(WIDEN_LABEL, &prepared.gathered.default_view),
+            composite: group(LABEL, &prepared.widened.default_view),
+            mips,
+        }
     });
-    let gathered = &prepared.gathered.default_view;
-    let from_gathered = gathered_groups.get_or_make(entity, (gathered.id(), depth_texture, normals.id(), uniforms), || {
-        device.create_bind_group(LABEL, &layout, &BindGroupEntries::sequential((gathered, depth, normals, uniform)))
-    });
-    HalfThenFull {
-        span: "bounce",
-        half: gathered,
-        march: ScreenStep { label: GATHER_LABEL, pipeline: gather, bind_group: from_scene },
-        march_blend_constant: Some(LinearRgba::rgb(light.0, light.0, light.0)),
-        composite: ScreenStep { label: LABEL, pipeline: composite, bind_group: from_gathered },
-        offset: offset.offset,
+    let Some((first_mip, smaller_mips)) = groups.mips.split_first() else {
+        return;
+    };
+    let at = offset.offset;
+    let encoder = stage.encoder(device);
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(encoder, SPAN);
+    encoder.copy_texture_to_texture(target.main_texture().as_image_copy(), prepared.frame.texture.as_image_copy(), prepared.frame.texture.size());
+    ScreenStep { label: PREFILTER_LABEL, pipeline: prefilter, bind_group: &groups.prefilter }.record(device, encoder, first_mip, None, at);
+    for (mip, bind_group) in smaller_mips.iter().zip(&groups.downsample) {
+        ScreenStep { label: DOWNSAMPLE_LABEL, pipeline: downsample, bind_group }.record(device, encoder, mip, None, at);
     }
-    .draw(&ctx, stage.encoder(ctx.render_device()), target, camera);
+    let scale = Some(LinearRgba::rgb(light.0, light.0, light.0));
+    ScreenStep { label: GATHER_LABEL, pipeline: gather, bind_group: &groups.gather }.record(device, encoder, &prepared.gathered.default_view, scale, at);
+    ScreenStep { label: WIDEN_LABEL, pipeline: widen, bind_group: &groups.widen }.record(device, encoder, &prepared.widened.default_view, None, at);
+    ScreenStep { label: LABEL, pipeline: composite, bind_group: &groups.composite }.record_on_view(device, encoder, target, camera, at);
+    span.end(encoder);
 }
 
 #[cfg(test)]
@@ -194,10 +287,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn level_zero_is_off_and_higher_is_stronger() {
-        assert_eq!(strength(0), None);
-        let levels: Vec<f32> = (1..=10).filter_map(strength).collect();
-        assert_eq!(levels.len(), 10);
-        assert!(levels.windows(2).all(|pair| pair[0] < pair[1]));
+    fn only_the_ultra_indirect_level_draws_the_screen_bounce() {
+        assert!((0..SCREEN_BOUNCE_LEVEL).all(|level| strength(level).is_none()));
+        assert_eq!(strength(SCREEN_BOUNCE_LEVEL), Some(STRENGTH));
+    }
+
+    #[test]
+    fn light_mips_stop_at_one_texel_and_at_the_cap() {
+        assert_eq!(light_mips(UVec2::ONE), 1);
+        assert_eq!(light_mips(UVec2::new(4, 2)), 3);
+        assert_eq!(light_mips(UVec2::new(960, 540)), LIGHT_MIPS);
     }
 }

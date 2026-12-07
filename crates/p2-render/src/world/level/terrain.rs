@@ -59,21 +59,23 @@ fn terrain_layers(
         let Some(found) = cache.images(game, t, id, layer.texture) else { continue };
         let shader_layers = found.layers();
         let MaterialImages { image, glow, .. } = found;
-        let (w, h) = (width as usize, height as usize);
-        let per_vertex = surface
-            .alpha_uvs
-            .iter()
-            .map(|&[u, v]| {
-                let x = ((u * w as f32) as usize).min(w - 1);
-                let y = ((v * h as f32) as usize).min(h - 1);
-                f32::from(alpha[y * w + x]) / 255.0
-            })
-            .collect::<Vec<_>>();
+        let per_vertex = surface.alpha_uvs.iter().map(|&uv| filtered_alpha_reach(&alpha, (width as usize, height as usize), uv)).collect();
         let alpha_map = t.add_image(alpha_map_image(width, height, &alpha));
         let uvs = surface.terrain.layer_uvs(layer);
         layers.push(DrawnLayer { index, image, uvs, alpha_map, alpha: per_vertex, glow, shader_layers, matrix: layer.matrix });
     }
     layers
+}
+
+/// The nearest texel alone misses paint fading in from a neighbour between subdivided vertices.
+fn filtered_alpha_reach(alpha: &[u8], (w, h): (usize, usize), [u, v]: [f32; 2]) -> f32 {
+    let texels = |at: f32, side: usize| {
+        let texel = at * side as f32 - 0.5;
+        let index = |t: f32| (t.max(0.0) as usize).min(side - 1);
+        index((texel + 1e-3).floor())..=index((texel - 1e-3).ceil())
+    };
+    let rows = texels(v, h);
+    texels(u, w).flat_map(|x| rows.clone().map(move |y| alpha[y * w + x])).max().map_or(0.0, |a| f32::from(a) / 255.0)
 }
 
 fn sector_sections(
@@ -332,5 +334,16 @@ mod tests {
         assert_eq!(decoration_material(&materials, 0), Some(7));
         assert_eq!(decoration_material(&materials, 1), None);
         assert_eq!(decoration_material(&materials, 2), None);
+    }
+
+    #[test]
+    fn a_vertex_between_texel_centres_reaches_both_texels() {
+        let alpha = [0, 255, 0, 0];
+        let at = |texel: f32| [(texel + 0.5) / 4.0, 0.5];
+        assert_eq!(filtered_alpha_reach(&alpha, (4, 1), at(0.0)), 0.0);
+        assert_eq!(filtered_alpha_reach(&alpha, (4, 1), at(1.0 / 3.0)), 1.0);
+        assert_eq!(filtered_alpha_reach(&alpha, (4, 1), at(2.0 - 1.0 / 3.0)), 1.0);
+        assert_eq!(filtered_alpha_reach(&alpha, (4, 1), at(2.0)), 0.0);
+        assert_eq!(filtered_alpha_reach(&alpha, (4, 1), at(3.0)), 0.0);
     }
 }

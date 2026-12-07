@@ -1,6 +1,6 @@
 // The normal prepass's alpha holds the reflecting class in two bits: 0 tile or glass, 1 metal, 2 wood, 3 none.
 
-import package::p2_render::screen_pass::{gradient_noise, texel_at, view_at};
+import package::p2_render::screen_pass::{gradient_noise, texel_at, view_at, viewport_uv};
 
 struct Reflections {
     clip_from_view: mat4x4<f32>,
@@ -18,6 +18,7 @@ struct Reflections {
 @group(0) @binding(2) var depth: texture_depth_2d;
 @group(0) @binding(3) var normals: texture_2d<f32>;
 @group(0) @binding(4) var<uniform> reflections: Reflections;
+@group(0) @binding(5) var traced: texture_2d<f32>;
 
 const PIXELS_PER_STEP: f32 = 6.0;
 const REFINE_STEPS: i32 = 5;
@@ -26,6 +27,9 @@ const THICKNESS: f32 = 1.5;
 const ROUGH_FROM: f32 = 0.2;
 const ROUGH_TO: f32 = 0.5;
 const BLUR_PIXELS: f32 = 12.0;
+const SPREAD_PIXELS: f32 = 3.0;
+const PLANE_TOLERANCE: f32 = 0.01;
+const UNTRACED: vec4<f32> = vec4(0.0, 0.0, 0.0, -1.0);
 
 struct FullscreenOutput {
     @builtin(position) position: vec4<f32>,
@@ -158,58 +162,138 @@ fn blurred(uv: vec2<f32>, rough: f32, size: vec2<f32>) -> vec3<f32> {
     return sum / 5.0;
 }
 
-@fragment
-fn fragment(in: FullscreenOutput) -> @location(0) vec4<f32> {
-    let here = textureSampleLevel(scene, scene_sampler, in.uv, 0.0);
+struct Spot {
+    here: vec4<f32>,
+    unmarked: vec4<f32>,
+    origin: vec3<f32>,
+    normal: vec3<f32>,
+    surface: vec3<f32>,
+    glossy: f32,
+    mirror: f32,
+    tint: vec3<f32>,
+}
+
+fn unmarked_spot(here: vec4<f32>, shown: vec4<f32>) -> Spot {
+    return Spot(here, shown, vec3(0.0), vec3(0.0, 0.0, 1.0), vec3(1.0, 0.0, 0.0), 0.0, 0.0, vec3(1.0));
+}
+
+fn viewport_of(size: vec2<f32>) -> vec4<f32> {
+    return reflections.in_frame * vec4(size, size);
+}
+
+fn represented(at: vec2<i32>, viewport: vec4<f32>) -> vec2<i32> {
+    return vec2<i32>(round(viewport.xy)) + min(at * 2, vec2<i32>(round(viewport.zw)) - 1);
+}
+
+fn spot_at(texel: vec2<i32>, viewport: vec4<f32>) -> Spot {
+    let here = textureLoad(scene, texel, 0);
     if here.a < 0.0 {
-        return vec4(here.rgb, 1.0);
+        return unmarked_spot(here, vec4(here.rgb, 1.0));
     }
-    let size = vec2<f32>(textureDimensions(depth));
-    let packed = textureLoad(normals, clamp(vec2<i32>(in.position.xy), vec2(0), vec2<i32>(size) - 1), 0);
-    var surface = surface_of_code(u32(round(packed.a * 3.0)));
-    let viewport = reflections.in_frame * vec4(size, size);
-    let uv = in.uv * reflections.from_frame.zw + reflections.from_frame.xy;
-    let z = depth_at(uv, viewport, size);
+    let z = textureLoad(depth, texel, 0);
     if z <= 0.0 {
-        return here;
+        return unmarked_spot(here, here);
     }
+    let shown = vec4(here.rgb, 1.0);
     if here.a < 1.0 - LEAST_RECORD {
-        return vec4(here.rgb, 1.0);
+        return unmarked_spot(here, shown);
     }
+    let packed = textureLoad(normals, texel, 0);
+    var surface = surface_of_code(u32(round(packed.a * 3.0)));
     let record = here.a - 1.0;
     let blood = record > BLOOD_RECORD - 0.5;
     let gloss = select(record, record - BLOOD_RECORD, blood);
     let mirror = select(0.0, min(gloss, 1.0), gloss >= LEAST_RECORD);
-    let unmarked = vec4(here.rgb, 1.0);
     if surface.x >= ROUGH_TO && reflections.puddle_count.x == 0.0 && mirror == 0.0 {
-        return unmarked;
+        return unmarked_spot(here, shown);
     }
-    let origin = view_at(reflections.view_from_clip, uv, z);
+    let origin = view_at(reflections.view_from_clip, viewport_uv(vec2<f32>(texel) + 0.5, viewport), z);
     let ground = packed.xyz * 2.0 - 1.0;
     let level = select(ground, vec3(0.0, 1.0, 0.0), mirror > 0.0 && ground.y > 0.98);
     let normal = normalize((reflections.view_from_world * vec4(level, 0.0)).xyz);
     surface = mix(surface, PUDDLE_SURFACE, wetness(origin, normal));
     var glossy = 1.0 - smoothstep(ROUGH_FROM, ROUGH_TO, surface.x);
-    var pool_tint = vec3(1.0);
+    var tint = vec3(1.0);
     if mirror > 0.0 {
         let wet = mix(surface, POOL_SURFACE, mirror);
         surface = vec3(wet.x, max(surface.y, wet.y), wet.z);
         glossy = max(glossy, mirror);
-        pool_tint = mix(vec3(1.0), select(vec3(1.0), BLOOD_SHEEN, blood), mirror);
+        tint = mix(vec3(1.0), select(vec3(1.0), BLOOD_SHEEN, blood), mirror);
     }
-    if glossy <= 0.0 {
-        return unmarked;
+    return Spot(here, shown, origin, normal, surface, glossy, mirror, tint);
+}
+
+@fragment
+fn trace(in: FullscreenOutput) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(depth));
+    let viewport = viewport_of(size);
+    let spot = spot_at(represented(vec2<i32>(in.position.xy), viewport), viewport);
+    if spot.glossy <= 0.0 {
+        return UNTRACED;
     }
-    let eye = normalize(-origin);
-    let hit = march(origin, reflect(-eye, normal), viewport, size, in.position.xy);
+    let eye = normalize(-spot.origin);
+    let hit = march(spot.origin, reflect(-eye, spot.normal), viewport, size, in.position.xy);
     if hit.z <= 0.0 {
-        return unmarked;
+        return vec4(0.0);
     }
-    let seen = blurred(hit.xy * reflections.in_frame.zw + reflections.in_frame.xy, surface.x, size);
-    let fresnel = surface.y + (1.0 - surface.y) * pow(1.0 - saturate(dot(normal, eye)), 5.0);
-    let tint = mix(vec3(1.0), here.rgb / max(max(here.r, max(here.g, here.b)), 1e-3), surface.z) * pool_tint;
-    if mirror > 0.0 {
-        return vec4(mix(here.rgb, seen * tint, saturate(fresnel * mirror * hit.z * reflections.look.x)), 1.0);
+    return vec4(blurred(hit.xy * reflections.in_frame.zw + reflections.in_frame.xy, spot.surface.x, size) * hit.z, hit.z);
+}
+
+// Adapted from NVForever's ssao.wesl `openness_at` (GPL-3.0-or-later): texels weighed by nearness to this plane.
+fn upsampled(texel: vec2<i32>, spot: Spot, viewport: vec4<f32>) -> vec4<f32> {
+    let base = (texel - vec2<i32>(round(viewport.xy))) / 2;
+    let last = vec2<i32>(textureDimensions(traced)) - 1;
+    let tolerance = PLANE_TOLERANCE * -spot.origin.z + 1.0;
+    var sum = vec4(0.0);
+    var weight = 0.0;
+    var nearest = vec4(0.0);
+    var nearest_gap = 3.4e38;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let at = clamp(base + vec2(dx, dy), vec2(0), last);
+            let source = represented(at, viewport);
+            let reach = abs(vec2<f32>(source - texel));
+            let spatial = max(1.0 - reach.x / SPREAD_PIXELS, 0.0) * max(1.0 - reach.y / SPREAD_PIXELS, 0.0);
+            if spatial <= 0.0 {
+                continue;
+            }
+            let t = textureLoad(traced, at, 0);
+            if t.a < 0.0 {
+                continue;
+            }
+            let p = view_at(reflections.view_from_clip, viewport_uv(vec2<f32>(source) + 0.5, viewport), textureLoad(depth, source, 0));
+            let gap = abs(dot(p - spot.origin, spot.normal));
+            let w = spatial * max(1.0 - gap / tolerance, 0.0);
+            sum += t * w;
+            weight += w;
+            if gap < nearest_gap {
+                nearest_gap = gap;
+                nearest = t;
+            }
+        }
     }
-    return vec4(max(here.rgb, seen * hit.z * tint * (fresnel * glossy * reflections.look.x)), 1.0);
+    return select(nearest, sum / max(weight, 1e-6), weight > 0.0);
+}
+
+@fragment
+fn composite(in: FullscreenOutput) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(depth));
+    let viewport = viewport_of(size);
+    let texel = vec2<i32>(in.position.xy);
+    let spot = spot_at(texel, viewport);
+    if spot.glossy <= 0.0 {
+        return spot.unmarked;
+    }
+    let found = upsampled(texel, spot, viewport);
+    if found.a <= 0.0 {
+        return spot.unmarked;
+    }
+    let here = spot.here;
+    let eye = normalize(-spot.origin);
+    let fresnel = spot.surface.y + (1.0 - spot.surface.y) * pow(1.0 - saturate(dot(spot.normal, eye)), 5.0);
+    let tint = mix(vec3(1.0), here.rgb / max(max(here.r, max(here.g, here.b)), 1e-3), spot.surface.z) * spot.tint;
+    if spot.mirror > 0.0 {
+        return vec4(mix(here.rgb, found.rgb / found.a * tint, saturate(fresnel * spot.mirror * found.a * reflections.look.x)), 1.0);
+    }
+    return vec4(max(here.rgb, found.rgb * tint * (fresnel * spot.glossy * reflections.look.x)), 1.0);
 }

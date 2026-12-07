@@ -64,10 +64,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(POOL_MIRROR)
     mirror = select(0.0, pool_mirror(pool), pooled);
     if is_modern(layers.detail.z) && sun_found(sun) {
+@if(!RETAIL_LIGHT) {
         var glow = vec3(0.0);
 @if(GLOW_LIFT)
         glow = vec3(max(tag_glow(in.instance_index), 0.0));
         color = modern_surface(in, pbr_input, sun, normal, layers, color, darken, is_see_through(pbr_input.material.flags), pool, glow, dynamic_light(pbr_input.world_position, normal, ranges));
+}
     } else {
         let dynamic = dynamic_light(pbr_input.world_position, normal, ranges);
         if any(dynamic > vec3(0.0)) {
@@ -89,6 +91,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(POOL_MIRROR)
         mirror = pool_mirror(pool);
         let sun = sun_index();
+@if(!RETAIL_LIGHT)
         if (pool.wet > 0.0 || any(pool.glow > vec3(0.0))) && is_modern(layers.detail.z) && sun_found(sun) {
             let incoming = modern_light(in, pbr_input, sun, normal, normal, normal, layers.detail.z, layers.blend, layers.blend.x != 0.0, pool, world_lookup());
             color = vec4(pooled_unlit(color.rgb, wet_normal(normal, pool), incoming), color.a);

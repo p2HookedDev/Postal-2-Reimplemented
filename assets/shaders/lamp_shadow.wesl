@@ -596,6 +596,9 @@ fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: 
             continue;
         }
         var shadow = saturate(lamp.facing / SUN_FACING_FADE);
+        if shadow <= 0.0 {
+            continue;
+        }
         var walled = shadow;
         if unit >= 1.0 {
             var through = vec2(visible, 1.0);

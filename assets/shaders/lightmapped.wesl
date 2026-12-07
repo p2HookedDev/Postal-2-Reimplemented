@@ -78,9 +78,11 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     var surface: vec3<f32>;
     var alpha = color.a;
     if modern {
+@if(!RETAIL_LIGHT) {
         let shaded = modern_surface(vertex_output, pbr_input, sun, normal, layers, color, darken, is_see_through(pbr_input.material.flags), pool, vec3(0.0), vec3(0.0));
         surface = shaded.rgb;
         alpha = shaded.a;
+}
     } else {
         let light = select(view.exposure * pbr_input.lightmap_light, vec3(1.0), unlit);
         surface = lit_color(layers, select(wet_color(color.rgb, pool), color.rgb, darken), light);

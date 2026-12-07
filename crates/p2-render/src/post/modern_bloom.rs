@@ -17,8 +17,8 @@ use bevy::render::render_resource::{
     AddressMode, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferId,
     CachedComputePipelineId, CachedRenderPipelineId, ColorTargetState, ColorWrites, ComputePassDescriptor, ComputePipelineDescriptor, Extent3d, FilterMode,
     PipelineCache, RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerDescriptor, ShaderStages, ShaderType,
-    SpecializedRenderPipeline, SpecializedRenderPipelines, StorageTextureAccess, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureId,
-    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, TextureViewId, binding_types,
+    SpecializedRenderPipeline, SpecializedRenderPipelines, StorageTextureAccess, TextureDescriptor, TextureDimension, TextureFormat, TextureId,
+    TextureSampleType, TextureUsages, TextureView, TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::sync_component::SyncComponent;
@@ -27,13 +27,14 @@ use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 
-use crate::gpu::screen_pass::{PassUniforms, ViewBindGroups, filtered_texture_and_sampler, screen_pipeline};
+use crate::gpu::screen_pass::{PassUniforms, ViewBindGroups, filtered_texture_and_sampler, mip_view, screen_pipeline};
 use crate::gpu::shaders::{add_shaders};
 
 const FILE: &str = "modern_bloom.wesl";
 const LABEL: &str = "bloom";
 const DOWNSAMPLE_LABEL: &str = "bloom downsample";
 const UPSAMPLE_LABEL: &str = "bloom upsample";
+const MIP_LABEL: &str = "bloom mip";
 const COMPOSITE_LABEL: &str = "bloom composite";
 const BLOOM_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 /// Bevy's `Rg11b10Ufloat` cannot be a storage texture.
@@ -231,18 +232,6 @@ fn prepare_bloom_views(
     }
 }
 
-fn mip_view(texture: &Texture, layer: u32, mip: u32) -> TextureView {
-    texture.create_view(&TextureViewDescriptor {
-        label: Some("bloom mip"),
-        dimension: Some(TextureViewDimension::D2),
-        base_mip_level: mip,
-        mip_level_count: Some(1),
-        base_array_layer: layer,
-        array_layer_count: Some(1),
-        ..Default::default()
-    })
-}
-
 fn prepare_bloom_chains(
     mut commands: Commands,
     render_device: Res<RenderDevice>,
@@ -260,8 +249,8 @@ fn prepare_bloom_chains(
         if chain.is_some_and(|chain| chain.key == key) {
             continue;
         }
-        let down_views: Vec<TextureView> = (0..MIP_COUNT).map(|mip| mip_view(texture, DOWN, mip)).collect();
-        let up_views: Vec<TextureView> = (0..MIP_COUNT - 1).map(|mip| mip_view(texture, UP, mip)).collect();
+        let down_views: Vec<TextureView> = (0..MIP_COUNT).map(|mip| mip_view(texture, MIP_LABEL, DOWN, mip)).collect();
+        let up_views: Vec<TextureView> = (0..MIP_COUNT - 1).map(|mip| mip_view(texture, MIP_LABEL, UP, mip)).collect();
         let (Some(first_output), Some(mut source), Some(top)) = (down_views.first(), down_views.last(), up_views.first()) else {
             continue;
         };

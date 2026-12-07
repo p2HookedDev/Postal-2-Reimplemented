@@ -1,0 +1,144 @@
+use bevy::app::{App, Plugin};
+use bevy::asset::Handle;
+use bevy::core_pipeline::FullscreenShader;
+use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
+use bevy::core_pipeline::tonemapping::tonemapping;
+use bevy::ecs::entity::Entity;
+use bevy::ecs::prelude::{Commands, Component, Local, Query, Res, ResMut, Resource, With};
+use bevy::ecs::schedule::IntoScheduleConfigs;
+use bevy::math::{Vec2, Vec4};
+use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
+use bevy::render::render_resource::{
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, PipelineCache, Sampler,
+    SamplerDescriptor, ShaderStages, ShaderType, TextureFormat, TextureView, TextureViewId, binding_types,
+};
+use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::texture::{CachedTexture, TextureCache};
+use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::shader::Shader;
+
+use crate::gpu::screen_pass::{
+    PassUniformOffset, PassUniforms, ScreenStep, ViewBindGroups, filtered_texture_and_sampler, half_texture, prepare_pass_uniforms, quarter_viewport, screen_pipeline,
+};
+use crate::gpu::shaders::add_shaders;
+use crate::post::tone::draw_tone;
+
+const FILE: &str = "sun_shafts.wesl";
+const LABEL: &str = "sun shafts";
+const SHAFTS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
+const RAYS_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+
+struct Stage {
+    label: &'static str,
+    entry: &'static str,
+}
+
+const STAGES: [Stage; 3] = [
+    Stage { label: "sun shafts source", entry: "source" },
+    Stage { label: "sun shafts fine", entry: "radial_fine" },
+    Stage { label: "sun shafts coarse", entry: "radial_coarse" },
+];
+
+pub(crate) struct SunShaftsPlugin;
+
+impl Plugin for SunShaftsPlugin {
+    fn build(&self, app: &mut App) {
+        if app.get_sub_app(RenderApp).is_none() {
+            return;
+        }
+        add_shaders(app, [FILE]);
+        app.add_plugins(ExtractComponentPlugin::<SunShafts>::default());
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render_app
+            .init_gpu_resource::<PassUniforms<SunShafts>>()
+            .add_systems(RenderStartup, init_shafts_pipeline)
+            .add_systems(Render, (prepare_pass_uniforms::<SunShafts>, prepare_shafts_views).in_set(RenderSystems::PrepareResources))
+            .add_systems(Core3d, draw_sun_shafts.in_set(Core3dSystems::PostProcess).after(tonemapping).before(draw_tone));
+    }
+}
+
+#[derive(Component, ShaderType, Debug, Clone, Copy, PartialEq, ExtractComponent)]
+#[extract_app(RenderApp)]
+#[extract_component_sync_target((Self, PassUniformOffset<Self>, SunShaftsView))]
+pub(crate) struct SunShafts {
+    sun: Vec4,
+}
+
+impl SunShafts {
+    pub(crate) fn new(at: Vec2, aspect: f32) -> Self {
+        Self { sun: Vec4::new(at.x, at.y, 0.0, aspect) }
+    }
+}
+
+#[derive(Resource)]
+struct SunShaftsPipeline {
+    layout: BindGroupLayoutDescriptor,
+    sampler: Sampler,
+    stages: [CachedRenderPipelineId; 3],
+}
+
+fn init_shafts_pipeline(mut commands: Commands, render_device: Res<RenderDevice>, fullscreen: Res<FullscreenShader>, pipeline_cache: Res<PipelineCache>) {
+    let (sampled, filtering) = filtered_texture_and_sampler();
+    let layout = BindGroupLayoutDescriptor::new(
+        LABEL,
+        &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (sampled, filtering, binding_types::uniform_buffer::<SunShafts>(true))),
+    );
+    let sampler = render_device.create_sampler(&SamplerDescriptor { label: LABEL.into(), mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..Default::default() });
+    let stages = STAGES.map(|stage| {
+        let target = ColorTargetState { format: RAYS_FORMAT, blend: None, write_mask: ColorWrites::ALL };
+        pipeline_cache.queue_render_pipeline(screen_pipeline(stage.label, &layout, &fullscreen, SHAFTS_SHADER, Some(stage.entry), target))
+    });
+    commands.insert_resource(SunShaftsPipeline { layout, sampler, stages });
+}
+
+#[derive(Component)]
+pub(crate) struct SunShaftsView {
+    rays: CachedTexture,
+    fine: CachedTexture,
+}
+
+impl SunShaftsView {
+    pub(crate) fn rays(&self) -> &TextureView {
+        &self.rays.default_view
+    }
+}
+
+fn prepare_shafts_views(mut commands: Commands, mut texture_cache: ResMut<TextureCache>, render_device: Res<RenderDevice>, views: Query<(Entity, &ExtractedView), With<SunShafts>>) {
+    for (entity, view) in &views {
+        let Some(size) = quarter_viewport(view) else {
+            continue;
+        };
+        let rays = half_texture(&mut texture_cache, &render_device, LABEL, RAYS_FORMAT, size);
+        let fine = half_texture(&mut texture_cache, &render_device, LABEL, RAYS_FORMAT, size);
+        commands.entity(entity).insert(SunShaftsView { rays, fine });
+    }
+}
+
+fn draw_sun_shafts(
+    view: ViewQuery<(&ViewTarget, &PassUniformOffset<SunShafts>, &SunShaftsView)>,
+    pipeline_cache: Res<PipelineCache>,
+    pipeline: Res<SunShaftsPipeline>,
+    buffer: Res<PassUniforms<SunShafts>>,
+    mut groups: Local<[ViewBindGroups<(TextureViewId, BufferId)>; 3]>,
+    mut ctx: RenderContext,
+) {
+    let entity = view.entity();
+    let (target, offset, textures) = view.into_inner();
+    let ([Some(source), Some(fine), Some(coarse)], Some(uniform), Some(uniforms)) =
+        (pipeline.stages.map(|id| pipeline_cache.get_render_pipeline(id)), buffer.0.binding(), buffer.0.buffer().map(|uniforms| uniforms.id()))
+    else {
+        return;
+    };
+    let (rays, blurred) = (&textures.rays.default_view, &textures.fine.default_view);
+    let steps = [(source, target.main_texture_view(), rays), (fine, rays, blurred), (coarse, blurred, rays)];
+    let layout = pipeline_cache.get_bind_group_layout(&pipeline.layout);
+    for ((stage, (render_pipeline, from, into)), groups) in STAGES.iter().zip(steps).zip(groups.iter_mut()) {
+        let bind_group = groups.get_or_make(entity, (from.id(), uniforms), || {
+            ctx.render_device().create_bind_group(stage.label, &layout, &BindGroupEntries::sequential((from, &pipeline.sampler, uniform.clone())))
+        });
+        ScreenStep { label: stage.label, pipeline: render_pipeline, bind_group }.draw_into(&mut ctx, &[into], offset.0);
+    }
+}

@@ -64,6 +64,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let normal = normalize(pbr_input.world_normal);
     let pool = pool_at(pbr_input, decals, normal, TARGET_TERRAIN, POOL_EVEN_TONE);
     if is_modern(layers.detail.z) && sun_found(sun) {
+@if(!RETAIL_LIGHT)
         surface = modern_surface(vertex_output, pbr_input, sun, normal, layers, pbr_input.material.base_color, false, false, pool, vec3(0.0), dynamic_light(pbr_input.world_position, normal, ranges)).rgb;
     } else {
         surface = retail_lit(wet_color(pbr_input.material.base_color.rgb, pool), light);
