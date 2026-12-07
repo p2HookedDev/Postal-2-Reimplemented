@@ -18,6 +18,8 @@ pub const FUNC_SINGULAR: u32 = 0x20;
 pub const FUNC_NET: u32 = 0x40;
 pub const FUNC_EXEC: u32 = 0x200;
 pub const FUNC_NATIVE: u32 = 0x400;
+/// The `event` keyword; an override keeps it (unverified).
+pub const FUNC_EVENT: u32 = 0x800;
 pub const FUNC_OPERATOR: u32 = 0x1000;
 
 pub const STATE_AUTO: u32 = 0x02;

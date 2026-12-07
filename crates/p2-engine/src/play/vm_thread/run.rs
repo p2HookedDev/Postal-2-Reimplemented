@@ -19,7 +19,7 @@ impl Simulation {
             bevy::log::warn!("input: {error}");
         }
         let errors = self.vm.tick_level(job.step);
-        frame.times.push(("vm tick", started.elapsed()));
+        frame.part("vm tick", started);
         if job.vm_profile == VmProfile::TickByClass && self.census_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
             self.census_at = Some(Instant::now());
             self.log_census();
@@ -72,7 +72,7 @@ impl Simulation {
         for &(actor, BoneFrame { location, axes }) in &job.placed {
             self.vm.place_attachment(actor, location, axes.map(Into::into));
         }
-        frame.times.push(("vm view", started.elapsed()));
+        frame.part("vm view", started);
         let started = Instant::now();
         self.begin_reads(photo);
         let followed = &job.followed;
@@ -82,7 +82,7 @@ impl Simulation {
         for &actor in followed.iter().chain(&recent) {
             self.pass_actor(actor, &mut frame.actor_changes, &mut frame.kept.spawned);
         }
-        frame.times.push(("vm read actors", started.elapsed()));
+        frame.part("vm read actors", started);
         let started = Instant::now();
         for &actor in followed {
             if job.visible.contains(&actor) || job.casting.contains(&actor) || !self.posed.contains(&actor) {
@@ -93,7 +93,7 @@ impl Simulation {
             self.read_pose(actor, &mut frame);
         }
         self.recent_read = recent;
-        frame.times.push(("vm read poses", started.elapsed()));
+        frame.part("vm read poses", started);
         self.vm.set_video_modes(p2_host::window::video_modes());
         if let Some([x, y]) = job.cursor {
             self.vm.set_mouse_position(x, y);
@@ -111,13 +111,15 @@ impl Simulation {
             .last();
         let started = Instant::now();
         self.draw_hud(&mut frame, job.canvas);
-        frame.times.push(("hud scripts", started.elapsed()));
+        frame.part("hud scripts", started);
         let started = Instant::now();
         self.read_after_hud(&mut frame, &job.watched, job.forces, photo);
-        frame.times.push(("vm read after hud", started.elapsed()));
+        frame.part("vm read after hud", started);
         frame.profile = self.vm.diagnostics.tick_profile.take().unwrap_or_default();
         let vm_time = frame.times.iter().filter(|(name, _)| !name.starts_with("after hud: ")).map(|(_, time)| *time).sum();
-        self.log_work(vm_time);
+        let functions = self.vm.take_function_profile();
+        self.trace_frame(&functions);
+        self.log_work(vm_time, functions);
         frame.job_buffers = JobBuffers { held: job.held, followed: job.followed, visible: job.visible, casting: job.casting, placed: job.placed, watched: job.watched };
         frame
     }

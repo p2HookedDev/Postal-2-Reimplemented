@@ -6,13 +6,15 @@ use super::add_time;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn profile_start(&self) -> Option<std::time::Instant> {
-        self.diagnostics.tick_profile.is_some().then(std::time::Instant::now)
+        (self.diagnostics.tick_profile.is_some() || self.diagnostics.script_trace.is_some()).then(std::time::Instant::now)
     }
 
     pub(crate) fn profile_phase(&mut self, name: &str, start: Option<std::time::Instant>) {
-        if let (Some(start), Some(profile)) = (start, &mut self.diagnostics.tick_profile) {
+        let Some(start) = start else { return };
+        if let Some(profile) = &mut self.diagnostics.tick_profile {
             add_time(profile, name, start.elapsed());
         }
+        self.trace_phase(name, start);
     }
 
     pub fn tick_actor(&mut self, actor: ObjectId, delta: f32) -> Result<(), Error> {

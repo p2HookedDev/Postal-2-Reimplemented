@@ -29,7 +29,7 @@ impl Simulation {
 
     pub(in crate::play) fn read_after_hud(&mut self, frame: &mut VmFrame, watched: &[ObjectId], forces: bool, photo: photo::PhotoMode) {
         let mut started = Instant::now();
-        let mut part = |frame: &mut VmFrame, name: &'static str| frame.times.push((name, std::mem::replace(&mut started, Instant::now()).elapsed()));
+        let mut part = |frame: &mut VmFrame, name: &'static str| frame.part(name, std::mem::replace(&mut started, Instant::now()));
         self.begin_reads(photo);
         self.read_hud_actors(frame);
         let new: Vec<ObjectId> = self.vm.object_ids().skip(self.seen).collect();

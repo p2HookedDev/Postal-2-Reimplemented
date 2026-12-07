@@ -342,6 +342,8 @@ struct WalkTally {
     eyes: usize,
     outside: usize,
     rays: usize,
+    capped: usize,
+    capped_example: Option<String>,
     unreached: usize,
     outside_volume: usize,
     examples: BTreeMap<(u8, u8), (usize, String)>,
@@ -382,6 +384,10 @@ fn walk_check(pkg: &Package, data: &[u8], loader: &Loader, out: &mut impl Write)
             for forward in headings {
                 let right = forward.cross(level);
                 portals.visible(eye, zone, &view_sides(eye, forward, right, level), &mut seen);
+                if seen.capped() {
+                    tally.capped += 1;
+                    tally.capped_example.get_or_insert_with(|| format!("eye {:.0} {:.0} {:.0} in zone {zone} looking {:.0} {:.0}", eye.x, eye.y, eye.z, forward.x, forward.y));
+                }
                 for (i, j) in (0..WALK_RAYS).flat_map(|i| (0..WALK_RAYS).map(move |j| (i, j))) {
                     let across = |k: i32| (k as f32 + 0.5) / WALK_RAYS as f32 * 1.9 - 0.95;
                     let direction = (forward + right * across(i) + level * across(j)).safe_normal();
@@ -412,9 +418,12 @@ fn walk_check(pkg: &Package, data: &[u8], loader: &Loader, out: &mut impl Write)
     for (name, tally) in ["at the node", "30 from a wall", "4 from a wall"].iter().zip(&tallies) {
         writeln!(
             out,
-            "{name}: {} eyes ({} in zone 0, all seen), {} rays; a polygon in sight of a zone the walk did not reach: {}; reached but outside its volumes: {}",
-            tally.eyes, tally.outside, tally.rays, tally.unreached, tally.outside_volume
+            "{name}: {} eyes ({} in zone 0, all seen), {} rays; walks past the cap (all seen): {}; a polygon in sight of a zone the walk did not reach: {}; reached but outside its volumes: {}",
+            tally.eyes, tally.outside, tally.rays, tally.capped, tally.unreached, tally.outside_volume
         )?;
+        if let Some(example) = &tally.capped_example {
+            writeln!(out, "  first capped walk: {example}")?;
+        }
         for ((from, to), (count, example)) in &tally.examples {
             writeln!(out, "  eye zone {from}, polygon zone {to}: {count}, first: {example}")?;
         }

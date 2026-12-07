@@ -31,10 +31,7 @@ struct Holder {
     finish: Option<Duration>,
 }
 
-#[test]
-#[ignore = "benchmark"]
-fn monday_scene_build_cost() {
-    let Some(root) = game_dir() else { return };
+fn suburbs_scene(root: std::path::PathBuf) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<Mesh>()
@@ -78,10 +75,25 @@ fn monday_scene_build_cost() {
         app.update();
         if app.world().resource::<Holder>().finish.is_some() {
             eprintln!("frame finishing the load and spawning the scene {:?}", started.elapsed());
-            break;
+            return app;
         }
         std::thread::sleep(Duration::from_millis(8));
     }
+}
+
+#[test]
+fn every_scene_mesh_has_vertices() {
+    let Some(root) = game_dir() else { return };
+    let app = suburbs_scene(root);
+    let empty = app.world().resource::<Assets<Mesh>>().iter().filter(|(_, mesh)| mesh.count_vertices() == 0).count();
+    assert_eq!(empty, 0, "Bevy warns of each mesh without vertices");
+}
+
+#[test]
+#[ignore = "benchmark"]
+fn monday_scene_build_cost() {
+    let Some(root) = game_dir() else { return };
+    let mut app = suburbs_scene(root);
     let started = Instant::now();
     app.update();
     eprintln!("next frame {:?}", started.elapsed());

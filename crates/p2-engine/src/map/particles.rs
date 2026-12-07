@@ -202,6 +202,10 @@ impl Particles {
         }
     }
 
+    pub(crate) fn emitter_of(&self, parent: Entity) -> Option<(ObjectId, &str)> {
+        self.actors.iter().find(|p| p.parent == parent).map(|p| (p.actor, p.name.as_str()))
+    }
+
     pub fn particle_counts(&self) -> (usize, usize) {
         (self.actors.len(), self.actors.iter().flat_map(|p| p.simulation.emitters()).map(|e| e.live_particles()).sum())
     }

@@ -45,6 +45,7 @@ use crate::play::Play;
 mod dump;
 mod system_spans;
 mod stage_timing;
+mod trace;
 
 use dump::Dump;
 use p2_render::post::debug_view::DebugView;
@@ -122,6 +123,12 @@ static RUNNING: OnceLock<DiagnosticsLog> = OnceLock::new();
 
 static STARTED: OnceLock<Instant> = OnceLock::new();
 
+static BUILD: OnceLock<String> = OnceLock::new();
+
+fn build_name() -> &'static str {
+    BUILD.get().map_or("unknown build", String::as_str)
+}
+
 pub fn append_now(target: &str, message: &str) {
     append_text(&format!("{}\n", file_line(Level::ERROR, target, message)));
 }
@@ -133,6 +140,7 @@ fn append_text(text: &str) {
 
 pub fn start_diagnostics(build: &str) {
     STARTED.get_or_init(Instant::now);
+    BUILD.get_or_init(|| build.to_owned());
     if let Some(path) = file_path() {
         let _ = std::fs::rename(&path, path.with_file_name("diagnostics-previous.txt"));
     }
@@ -165,7 +173,7 @@ pub struct P2DiagnosticsPlugins;
 
 impl bevy::app::PluginGroup for P2DiagnosticsPlugins {
     fn build(self) -> bevy::app::PluginGroupBuilder {
-        bevy::app::PluginGroupBuilder::start::<Self>().add(DiagnosticsPlugin).add(StageTimingPlugin).add(p2_render::asset_churn::AssetChurnPlugin)
+        bevy::app::PluginGroupBuilder::start::<Self>().add(DiagnosticsPlugin).add(StageTimingPlugin).add(trace::TracePlugin).add(p2_render::asset_churn::AssetChurnPlugin)
     }
 }
 
@@ -333,7 +341,7 @@ fn overlay(
     (log, particles): (Res<DiagnosticsLog>, Option<Res<Particles>>),
     (play, mut times): (Res<Play>, ResMut<FrameTimes>),
     cameras: Query<&Transform, With<SceneView>>,
-    (mut dump, debug_view): (ResMut<Dump>, Option<ResMut<DebugView>>),
+    (mut dump, debug_view, mut tracer, session, live): (ResMut<Dump>, Option<ResMut<DebugView>>, Option<ResMut<trace::Tracer>>, Option<Res<Session>>, Option<ResMut<trace::LiveView>>),
 ) -> Result {
     if keys.just_pressed(OVERLAY_KEY) && dump.run.is_none() {
         overlay.open = !overlay.open;
@@ -368,6 +376,15 @@ fn overlay(
                 });
             }
             dump_asked = ui.button("Dump").on_hover_text("A screenshot of every debug view and a report, in a dumps folder beside the game; F11 starts it in play").clicked();
+            if let Some(tracer) = tracer.as_deref_mut() {
+                if ui.button(tracer.button_text()).on_hover_text(format!("Every frame's timings, script calls and draws, up to 30 s, in a traces folder beside the game; {:?} starts and stops it in play", trace::TRACE_KEY)).clicked() {
+                    tracer.toggle(&trace::session_map(session.as_deref()));
+                }
+                ui.toggle_value(&mut tracer.open, "Trace window");
+            }
+            if let Some(mut live) = live {
+                ui.toggle_value(&mut live.open, "Live window").on_hover_text("What runs now: the last 5 s of frames, refreshed 4 times a second, frozen at a hitch");
+            }
         });
         ui.separator();
         ui.label(format!("Particle emitter actors within {NEAR} units, nearest the view direction first:"));

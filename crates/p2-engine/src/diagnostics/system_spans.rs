@@ -101,7 +101,9 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for SpanTiming {
         let mut extensions = span.extensions_mut();
         let Some(clock) = extensions.get_mut::<SpanClock>() else { return };
         let Some(entered) = clock.entered.take() else { return };
-        let ms = entered.elapsed().as_secs_f64() * 1000.0;
+        let now = Instant::now();
+        p2_host::trace_sink::record_span(p2_host::trace_sink::Lane::Work, &clock.name, entered, now);
+        let ms = (now - entered).as_secs_f64() * 1000.0;
         let mut spent = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
         let [total, longest, runs] = spent.entry(clock.name.clone()).or_default();
         *total += ms;

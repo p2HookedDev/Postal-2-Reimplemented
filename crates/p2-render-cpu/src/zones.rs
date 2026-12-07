@@ -8,6 +8,7 @@ pub use p2_math::Plane;
 use p2_math::{Bounds, Vector};
 
 const MAX_VOLUMES: usize = 512;
+const ZONE_VOLUMES: usize = 16;
 
 const IN_PORTAL: f32 = 1.0;
 
@@ -158,7 +159,7 @@ impl ZonePortals {
     }
 
     pub fn visible(&self, eye: Vector, zone: u8, view: &[Plane], seen: &mut VisibleZones) {
-        let VisibleZones { walked, capped, planes, volumes, occluders, antiportals_used, actors_used, antiportal_sides, portal_sides, whole, queue } =
+        let VisibleZones { walked, capped, planes, volumes, open, occluders, antiportals_used, actors_used, antiportal_sides, portal_sides, whole, queue } =
             seen;
         *walked = false;
         *capped = false;
@@ -170,6 +171,8 @@ impl ZonePortals {
         volumes.resize_with(256, Vec::new);
         occluders.resize_with(256, Vec::new);
         volumes.iter_mut().chain(occluders.iter_mut()).for_each(Vec::clear);
+        open.clear();
+        open.resize(256, false);
         volumes[usize::from(zone)].push(0..planes.len());
         antiportals_used.clear();
         antiportals_used.resize(self.antiportals.len(), false);
@@ -247,13 +250,22 @@ impl ZonePortals {
                 if !opens {
                     continue;
                 }
+                let beyond = usize::from(far);
+                if open[beyond] {
+                    planes.truncate(start);
+                    continue;
+                }
                 if opened >= MAX_VOLUMES {
                     *capped = true;
                     return;
                 }
+                if volumes[beyond].len() >= ZONE_VOLUMES {
+                    planes.truncate(start);
+                    open[beyond] = true;
+                }
                 whole[index] = seen_whole;
-                volumes[usize::from(far)].push(start..planes.len());
-                queue.push_back((far, volumes[usize::from(far)].len() - 1));
+                volumes[beyond].push(start..planes.len());
+                queue.push_back((far, volumes[beyond].len() - 1));
                 opened += 1;
             }
         }
@@ -267,6 +279,7 @@ pub struct VisibleZones {
     capped: bool,
     planes: Vec<Plane>,
     volumes: Vec<Vec<Range<usize>>>,
+    open: Vec<bool>,
     occluders: Vec<Vec<Range<usize>>>,
     antiportals_used: Vec<bool>,
     actors_used: Vec<bool>,
@@ -279,6 +292,10 @@ pub struct VisibleZones {
 impl VisibleZones {
     pub fn capped(&self) -> bool {
         self.capped
+    }
+
+    pub fn opened(&self) -> usize {
+        self.volumes.iter().map(Vec::len).sum()
     }
 
     pub fn reached(&self, zone: u8) -> bool {
@@ -490,11 +507,26 @@ mod tests {
     }
 
     #[test]
-    fn a_walk_past_its_cap_sees_all() {
+    fn a_zone_reached_many_ways_is_seen_whole_within_the_cap() {
         let portals = ZonePortals::indexed((0..=MAX_VOLUMES).map(|_| door()).collect(), Vec::new(), Vec::new());
         let seen = walk(&portals, [-5.0, 0.0, 0.0], 1, &[]);
-        assert!(seen.capped());
+        assert!(!seen.capped());
+        assert_eq!(seen.opened(), ZONE_VOLUMES + 2);
         assert!(seen.sees(2, [10.0, 50.0, -0.5].into(), [11.0, 51.0, 0.5].into()));
+    }
+
+    #[test]
+    fn a_walk_past_its_cap_sees_all() {
+        let zones = (MAX_VOLUMES / (ZONE_VOLUMES + 1) + 2) as u8;
+        let doors = (1..=zones)
+            .flat_map(|zone| {
+                let x = 2.0 * f32::from(zone - 1);
+                (0..=ZONE_VOLUMES).map(move |_| Portal { polygon: rect(x, [-1.0, 1.0], 1.0), plane: [1.0, 0.0, 0.0, x].into(), zones: [zone, zone + 1] })
+            })
+            .collect();
+        let seen = walk(&ZonePortals::indexed(doors, Vec::new(), Vec::new()), [-5.0, 0.0, 0.0], 1, &[]);
+        assert!(seen.capped());
+        assert!(seen.sees(zones + 1, [500.0, 50.0, -0.5].into(), [501.0, 51.0, 0.5].into()));
     }
 
     #[test]
@@ -529,30 +561,25 @@ mod tests {
         ZonePortals::indexed(portal_hulls(fragments), Vec::new(), Vec::new())
     }
 
-    fn opened(seen: &VisibleZones) -> usize {
-        seen.volumes.iter().map(Vec::len).sum()
-    }
-
     #[test]
     fn split_two_sided_portals_open_one_volume_per_zone() {
         let eye = [-5.0, 0.5, 0.0];
         let split = walk(&by_fragment(sheets(10)), eye, 1, &[]);
-        assert!(split.capped());
-        assert!(split.sees(11, [100.0; 3].into(), [101.0; 3].into()));
+        assert!(!split.capped() && split.opened() > 4 * 11);
         let merged = walk(&by_surface(sheets(10)), eye, 1, &[]);
         assert!(!merged.capped());
-        assert_eq!(opened(&merged), 11);
+        assert_eq!(merged.opened(), 11);
         assert!((1..=11).all(|zone| merged.reached(zone)));
     }
 
     #[test]
     fn merged_portals_keep_every_point_the_fragments_saw() {
         let eye = [-5.0, 0.5, 0.0];
-        let split = walk(&by_fragment(sheets(4)), eye, 1, &[]);
-        let merged = walk(&by_surface(sheets(4)), eye, 1, &[]);
-        assert!(!split.capped());
-        assert!(opened(&merged) < opened(&split));
-        for zone in 1..=5 {
+        let split = walk(&by_fragment(sheets(2)), eye, 1, &[]);
+        let merged = walk(&by_surface(sheets(2)), eye, 1, &[]);
+        assert!(!split.capped() && !split.open.contains(&true));
+        assert!(merged.opened() < split.opened());
+        for zone in 1..=3 {
             assert!(!split.reached(zone) || merged.reached(zone));
             for (i, j, k) in (0u8..34).flat_map(|i| (0u8..34).flat_map(move |j| (0u8..3).map(move |k| (i, j, k)))) {
                 let p = Vector::new(-4.93 + 0.7 * f32::from(i), -15.13 + 0.9 * f32::from(j), -3.79 + 3.1 * f32::from(k));

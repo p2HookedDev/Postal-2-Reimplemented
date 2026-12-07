@@ -159,6 +159,12 @@ pub(super) struct JobBuffers {
 }
 
 impl VmFrame {
+    pub(super) fn part(&mut self, name: &'static str, started: Instant) {
+        let now = Instant::now();
+        p2_host::trace_sink::record_span(p2_host::trace_sink::Lane::Work, name, started, now);
+        self.times.push((name, now - started));
+    }
+
     pub(super) fn recycle(mut self, step: f32) -> Self {
         self.sound_files.clear();
         self.ambients.clear();

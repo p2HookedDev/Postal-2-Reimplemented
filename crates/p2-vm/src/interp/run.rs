@@ -181,10 +181,12 @@ impl<L: LoaderRef> Vm<L> {
         }
         let body_at = hook_params(function, ScriptHook::BodyLocation, BODY_LOCATION).map(|params| (hit_arg(&*self, &args, 2, params[2]), params[5]));
         let surface = hook_params(function, ScriptHook::GroundSpeed, GROUND_SPEED).map(|[param]| hit_arg(&*self, &args, 0, param));
+        let traced = self.trace_enter(function, this, |vm, k, index| hit_arg(vm, &args, k, index));
         self.script.script_depth += 1;
         let started = self.function_enter();
         let mut result = run(self, function, this, class, args);
         self.function_exit(function, started);
+        self.trace_exit(traced);
         self.script.script_depth -= 1;
         if let (Some((at, headshot)), Some(victim), Ok((_, after))) = (&body_at, this, &result)
             && crate::interp::truthy(&hit_arg(&*self, after, 5, *headshot))

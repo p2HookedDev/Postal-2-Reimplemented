@@ -95,6 +95,21 @@ impl Dude<'_> {
         self.vm.store.object(sound).path.clone()
     }
 
+    fn health_drops(&mut self, victim: ObjectId, key: &str, held: usize, total: usize) -> Vec<(usize, f32)> {
+        let mut last = self.float(victim, "Health");
+        let mut drops = Vec::new();
+        for frame in 0..total {
+            let keys: &[&str] = if frame < held { &[key] } else { &[] };
+            self.frames(1, keys);
+            let now = self.float(victim, "Health");
+            if now < last {
+                drops.push((frame, last - now));
+            }
+            last = now;
+        }
+        drops
+    }
+
     fn fire(&mut self, key: &str, held: usize, total: usize) -> Vec<ObjectId> {
         let before: Vec<ObjectId> = self.vm.actors().collect();
         let mut spawned = Vec::new();
@@ -109,6 +124,22 @@ impl Dude<'_> {
         }
         spawned
     }
+}
+
+#[test]
+fn one_click_and_one_kick_hurt_once() {
+    let Some(dir) = game_dir() else { return };
+    let loader = load_suburbs(&dir);
+    let mut dude = Dude::armed(&loader, &dir);
+    dude.pick("PistolWeapon");
+    dude.until_ready("PistolWeapon", 90);
+    let victim = dude.bystander_in_front(200.0);
+    let shot = dude.health_drops(victim, "LeftMouse", 6, 90);
+    let mut dude = Dude::armed(&loader, &dir);
+    let victim = dude.bystander_in_front(60.0);
+    let kick = dude.health_drops(victim, "Q", 6, 90);
+    assert_eq!(shot.len(), 1, "pistol hits (frame, damage): {shot:?}");
+    assert_eq!(kick.len(), 1, "kick hits (frame, damage): {kick:?}");
 }
 
 #[test]

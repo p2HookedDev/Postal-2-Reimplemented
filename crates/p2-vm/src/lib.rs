@@ -52,6 +52,8 @@ mod deco_list;
 mod volumes;
 pub use volumes::{coords_of, warp_clip_plane, warp_view};
 mod profiling;
+mod script_trace;
+pub use script_trace::{LoggedCall, ScriptFrame, ScriptTracing, Slice};
 mod world;
 mod class_load;
 mod host_api;
@@ -221,6 +223,7 @@ pub struct Diagnostics {
     pub tick_profile: Option<FxHashMap<String, std::time::Duration>>,
     pub count_work: bool,
     pub(crate) function_profile: Option<profiling::FunctionProfile>,
+    pub(crate) script_trace: Option<script_trace::ScriptTrace>,
 }
 
 impl Diagnostics {

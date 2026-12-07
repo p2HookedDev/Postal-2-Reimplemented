@@ -3,13 +3,12 @@
 use p2_math::Vector;
 
 use crate::enums::EPhysics;
-use crate::natives::{object_arg, vec3};
+use crate::natives::vec3;
 use crate::{Error, Kind, LoaderRef, ObjectId, Prop, Value, Vm};
 
 const FIRST_LEG_JOINT: usize = 4;
 const STRONG_HIT: i32 = 18;
 const LOW_HEALTH_SHARE: f32 = 0.4;
-const BLEED_DAMAGE: i32 = 3;
 const BLEED_TICKS: u8 = 5;
 const BLEED_PERIOD: f32 = 1.0;
 const SAME_FLOOR: f32 = 35.0;
@@ -24,17 +23,17 @@ pub(crate) struct Injuries {
     pub(crate) struck: Vec<ObjectId>,
 }
 
+/// Bleeding only drips blood: it never takes health.
 struct Bleed {
     victim: ObjectId,
-    instigator: Option<ObjectId>,
     momentum: Vector,
     left: u8,
     wait: f32,
 }
 
 impl Bleed {
-    fn new(victim: ObjectId, instigator: Option<ObjectId>, momentum: Vector) -> Self {
-        Self { victim, instigator, momentum, left: BLEED_TICKS, wait: BLEED_PERIOD }
+    fn new(victim: ObjectId, momentum: Vector) -> Self {
+        Self { victim, momentum, left: BLEED_TICKS, wait: BLEED_PERIOD }
     }
 
     fn due(&mut self, delta: f32) -> bool {
@@ -116,7 +115,7 @@ impl<L: LoaderRef> Vm<L> {
             None => {}
         }
         if low && !self.injuries.bleeds.iter().any(|bleed| bleed.victim == victim) && self.bleeding_hit(victim, args.get(4))? {
-            self.injuries.bleeds.push(Bleed::new(victim, object_arg(args, 1), vec3(args.get(3))));
+            self.injuries.bleeds.push(Bleed::new(victim, vec3(args.get(3))));
         }
         Ok(())
     }
@@ -149,25 +148,10 @@ impl<L: LoaderRef> Vm<L> {
         }
         let store = &self.store;
         self.injuries.bleeds.retain(|bleed| !store.is_deleted(bleed.victim) && store.int_of(bleed.victim, Prop::Health) > 0);
-        let due: Vec<(ObjectId, Option<ObjectId>, Vector)> =
-            self.injuries.bleeds.iter_mut().filter_map(|bleed| bleed.due(delta).then_some((bleed.victim, bleed.instigator, bleed.momentum))).collect();
-        if !due.is_empty() {
-            let Ok(bleeding) = self.find_class("BaseFX", BLOOD_MAKING_DAMAGE) else {
-                self.injuries.bleeds.clear();
-                return Ok(());
-            };
-            let damage_type = Value::Object(Some(self.class_object(bleeding)));
-            for (victim, instigator, momentum) in due {
-                if self.store.is_deleted(victim) {
-                    continue;
-                }
-                let instigator = instigator.filter(|&by| !self.store.is_deleted(by));
-                let at = self.store.vector(victim, Prop::Location);
-                let args = [Value::Int(BLEED_DAMAGE), Value::Object(instigator), Value::Vector(at), Value::Vector(Vector::ZERO), damage_type.clone()];
-                self.event(victim, crate::states::Event::TakeDamage, args)?;
-                if !self.store.is_deleted(victim) {
-                    self.event(victim, "DripBloodOnGround", [Value::Vector(momentum)])?;
-                }
+        let due: Vec<(ObjectId, Vector)> = self.injuries.bleeds.iter_mut().filter_map(|bleed| bleed.due(delta).then_some((bleed.victim, bleed.momentum))).collect();
+        for (victim, momentum) in due {
+            if !self.store.is_deleted(victim) {
+                self.event(victim, "DripBloodOnGround", [Value::Vector(momentum)])?;
             }
         }
         self.injuries.bleeds.retain(|bleed| bleed.left > 0);
@@ -234,10 +218,10 @@ mod tests {
 
     #[test]
     fn a_bleed_ticks_once_a_period_then_stops() {
-        let mut bleed = Bleed::new(ObjectId(1), None, Vector::ZERO);
+        let mut bleed = Bleed::new(ObjectId(1), Vector::ZERO);
         let ticks = (0..40).filter(|_| bleed.due(0.25)).count();
         assert_eq!(ticks, usize::from(BLEED_TICKS));
-        let mut slow = Bleed::new(ObjectId(1), None, Vector::ZERO);
+        let mut slow = Bleed::new(ObjectId(1), Vector::ZERO);
         assert!(!slow.due(0.5) && slow.due(0.5) && !slow.due(0.75) && slow.due(0.25));
     }
 

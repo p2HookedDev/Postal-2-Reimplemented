@@ -294,7 +294,7 @@ pub fn static_models(
     }
     let batches = std::mem::take(&mut parts.batches);
     let merged = batches.len();
-    for (key, (view, batch, (min, max))) in batches {
+    for (key, (view, batch, (min, max))) in batches.into_iter().filter(|(_, (_, batch, _))| !batch.is_empty()) {
         let mut mesh = batch.into_mesh();
         let chunks = crate::world::world_pass::chunks_of(&mut mesh);
         let zone = key.zones.map(|zones| ZoneCulled { zones, min, max, only_from: None });

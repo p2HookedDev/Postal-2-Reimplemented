@@ -79,7 +79,7 @@ fn injured_dude<'a>(loader: &'a p2_package::Loader, dir: &std::path::Path, injur
 }
 
 #[test]
-fn a_person_left_hurt_by_a_bullet_bleeds_for_seconds_only_with_injury_reactions() {
+fn a_person_left_hurt_by_a_bullet_drips_blood_without_losing_health_only_with_injury_reactions() {
     let Some(dir) = game_dir() else { return };
     let loader = load_suburbs(&dir);
     let bled = |injuries: &str| {
@@ -89,12 +89,17 @@ fn a_person_left_hurt_by_a_bullet_bleeds_for_seconds_only_with_injury_reactions(
         let at = dude.vector(person, "Location");
         dude.shoot(person, 1, at.into());
         let hit = dude.health(person);
-        dude.frames((6.0 / DT) as usize, &[]);
-        hit - dude.health(person).max(0)
+        let mut drips: Vec<ObjectId> = Vec::new();
+        for _ in 0..(6.0 / DT) as usize {
+            dude.frames(1, &[]);
+            let new: Vec<ObjectId> = dude.vm.actors().filter(|&a| dude.vm.store.is_a(a, "BloodDripSplatMaker") && !drips.contains(&a)).collect();
+            drips.extend(new);
+        }
+        (hit - dude.health(person), drips.len())
     };
-    let (with, without) = (bled("True"), bled("False"));
-    assert!(with >= 6, "the bleed ticks should take health over the seconds after the hit: {with}");
-    assert_eq!(without, 0, "no bleeding with the box off");
+    let ((lost_with, drips_with), (lost_without, drips_without)) = (bled("True"), bled("False"));
+    assert_eq!((lost_with, lost_without), (0, 0), "bleeding takes no health");
+    assert!(drips_with > drips_without, "bleeding drips blood with the box on: {drips_with}, off: {drips_without}");
 }
 
 #[test]

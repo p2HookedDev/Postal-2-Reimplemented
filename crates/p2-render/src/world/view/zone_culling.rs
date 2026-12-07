@@ -2,6 +2,10 @@ use super::*;
 use super::sky_copies::InSky;
 use super::child_scenes::{ChildSight, MAX_CHILD_SCENES, far_walk_view, shows_to};
 
+use p2_host::trace_sink::{self, NoteKind};
+
+const PORTAL_VOLUMES: &str = "portal volumes";
+
 pub(super) struct ZoneCullingPlugin;
 
 impl Plugin for ZoneCullingPlugin {
@@ -98,8 +102,13 @@ fn zone_visibility(
         }
         _ => &all,
     };
+    trace_sink::counter(PORTAL_VOLUMES, seen.opened() as f64);
     if seen.capped() {
         bevy::log::warn_once!("portal walk passed its cap: no zone culling at such views");
+        if let (Some(eye), Some(zone)) = (eye_seen, view_zone) {
+            let [x, y, z] = eye.map(f32::round);
+            trace_sink::note(NoteKind::PortalCap, format!("eye at ({x}, {y}, {z}) in zone {zone}"), Vec::new(), 0.0);
+        }
     }
     let mut far_used = 0;
     if let Some(sight) = child_sight.as_mut()

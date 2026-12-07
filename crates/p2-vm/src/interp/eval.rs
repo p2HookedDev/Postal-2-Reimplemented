@@ -140,7 +140,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(super) fn in_place_ok(&self) -> bool {
-        self.diagnostics.trace.is_none() && self.diagnostics.function_profile.is_none() && self.script.script_depth < MAX_SCRIPT_DEPTH
+        self.diagnostics.trace.is_none() && self.diagnostics.function_profile.is_none() && self.diagnostics.script_trace.is_none() && self.script.script_depth < MAX_SCRIPT_DEPTH
     }
 
     pub(super) fn meta_cast(&mut self, frame: &Frame, link: Option<u32>, class: i32, value: Value) -> Result<Value, Error> {

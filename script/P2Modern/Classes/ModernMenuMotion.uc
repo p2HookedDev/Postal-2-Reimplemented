@@ -29,5 +29,5 @@ defaultproperties
 
 	Helps(0)="Feet rest on stairs and slopes instead of floating or sinking."
 	Helps(1)="How strongly people flinch where they are hit."
-	Helps(2)="Arm hits can knock a weapon away, leg hits bring people down, the badly hurt bleed out, and fresh blood is slippery."
+	Helps(2)="Arm hits can knock a weapon away, leg hits bring people down, the badly hurt drip blood, and fresh blood is slippery."
 }

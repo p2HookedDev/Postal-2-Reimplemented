@@ -16,28 +16,38 @@ impl Simulation {
     }
 
     pub(super) fn set_vm_profile(&mut self, profile: VmProfile) {
+        let (recording, collecting) = (p2_host::trace_sink::is_recording(), p2_host::trace_sink::is_collecting());
         if profile == VmProfile::TickByClass {
             self.vm.diagnostics.tick_profile.get_or_insert_default();
         }
         if profile == VmProfile::Work {
             if self.work_since.is_none() {
                 self.vm.diagnostics.count_work = true;
-                self.vm.profile_functions(p2_vm::FunctionProfiling::On);
                 self.work_since = Some((Instant::now(), 0));
             }
         } else if self.work_since.take().is_some() {
             self.vm.diagnostics.count_work = false;
-            self.vm.profile_functions(p2_vm::FunctionProfiling::Off);
             self.work_second = WorkSecond::default();
+        }
+        self.vm.profile_functions(if profile == VmProfile::Work || collecting { p2_vm::FunctionProfiling::On } else { p2_vm::FunctionProfiling::Off });
+        self.vm.trace_scripts(if recording { p2_vm::ScriptTracing::On } else { p2_vm::ScriptTracing::Off });
+    }
+
+    /// Also names the actors the recorder's notes asked for.
+    pub(super) fn trace_frame(&mut self, functions: &[(String, p2_vm::FunctionTime)]) {
+        p2_host::trace_sink::script_frame(self.vm.take_script_frame(), functions);
+        let wanted = p2_host::trace_sink::wanted_actors();
+        if !wanted.is_empty() {
+            let store = &self.vm.store;
+            p2_host::trace_sink::name_actors(wanted.into_iter().map(|actor| (actor, if store.is_deleted(actor) { format!("destroyed {actor:?}") } else { store.object(actor).path.clone() })));
         }
     }
 
-    pub(in crate::play) fn log_work(&mut self, vm_time: Duration) {
+    pub(in crate::play) fn log_work(&mut self, vm_time: Duration, functions: Vec<(String, p2_vm::FunctionTime)>) {
         let Some((since, frames)) = &mut self.work_since else { return };
         *frames += 1;
         let (since, frames) = (*since, *frames);
         let counts = self.vm.take_work_counts();
-        let functions = self.vm.take_function_profile();
         let second = &mut self.work_second;
         if second.counts.is_empty() {
             second.counts = counts.iter().map(|&(name, _)| (name, 0)).collect();

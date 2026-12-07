@@ -7,6 +7,7 @@ const UPDATE_STAGES: [&str; 2] = ["whole update", "wait for render thread and ex
 const RENDER_STAGES: [&str; 8] = ["wait for main and extract", "assets and views", "specialize", "views and the wait for a frame", "queue", "sort and prepare", "bind groups", "render"];
 const GRAPH_STAGES: [&str; 5] = ["all cameras", "finish encoders", "submit", "gpu timers", "last submit and present"];
 const PASS_STAGES: [&str; 3] = ["shadows and prepass", "main", "post"];
+const CLOCK_STAGES: [&[&str]; 5] = [&MAIN_STAGES, &UPDATE_STAGES, &RENDER_STAGES, &GRAPH_STAGES, &PASS_STAGES];
 
 #[derive(Default)]
 struct StageClock {
@@ -54,7 +55,7 @@ struct Clock<const WHICH: u8>(Arc<Mutex<StageClock>>);
 #[derive(Resource, Clone, Default)]
 struct RenderDrawGroups(Arc<Mutex<DrawGroups>>);
 
-fn tick(clock: &Mutex<StageClock>, stage: Option<usize>) {
+fn tick(clock: &Mutex<StageClock>, stage: Option<usize>, names: &[&str]) {
     let mut clock = clock.lock().unwrap_or_else(PoisonError::into_inner);
     let now = Instant::now();
     if let (Some(stage), Some(last)) = (stage, clock.last) {
@@ -62,6 +63,9 @@ fn tick(clock: &Mutex<StageClock>, stage: Option<usize>) {
             clock.spent.resize(stage + 1, 0.0);
         }
         clock.spent[stage] += now.duration_since(last).as_secs_f64() * 1000.0;
+        if let Some(name) = names.get(stage) {
+            p2_host::trace_sink::record_span(p2_host::trace_sink::Lane::Stages, name, last, now);
+        }
     }
     clock.last = Some(now);
     if stage.is_none() {
@@ -70,7 +74,7 @@ fn tick(clock: &Mutex<StageClock>, stage: Option<usize>) {
 }
 
 fn mark<const WHICH: u8, const STAGE: i32>(clock: Res<Clock<WHICH>>) {
-    tick(&clock.0, usize::try_from(STAGE).ok());
+    tick(&clock.0, usize::try_from(STAGE).ok(), CLOCK_STAGES[usize::from(WHICH)]);
 }
 
 fn binned<P: BinnedPhaseItem>(phases: &ViewBinnedRenderPhases<P>) -> usize {
@@ -98,6 +102,12 @@ fn count_draw_groups(
     groups.blended = blended.values().map(|phase| phase.items.len()).sum();
     groups.views = views.iter().len();
     groups.shadow_views_drawing = shadow.values().filter(|phase| !phase.is_empty()).count();
+    if p2_host::trace_sink::is_collecting() {
+        let counted = [("opaque draws", groups.opaque), ("masked draws", groups.masked), ("prepass draws", groups.prepass), ("masked prepass draws", groups.masked_prepass), ("shadow draws", groups.shadow), ("blended draws", groups.blended), ("views", groups.views)];
+        for (name, count) in counted {
+            p2_host::trace_sink::counter(name, count as f64);
+        }
+    }
     *frames = frames.wrapping_add(1);
     if *frames % 30 == 1
         && let Some(report) = instance.generate_report()

@@ -157,21 +157,17 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn profile_functions(&mut self, profiling: FunctionProfiling) {
-        self.diagnostics.function_profile = (profiling == FunctionProfiling::On).then(FunctionProfile::default);
+        match (profiling, self.diagnostics.function_profile.is_some()) {
+            (FunctionProfiling::On, false) => self.diagnostics.function_profile = Some(FunctionProfile::default()),
+            (FunctionProfiling::Off, true) => self.diagnostics.function_profile = None,
+            _ => {}
+        }
     }
 
     pub fn take_function_profile(&mut self) -> Vec<(String, FunctionTime)> {
         let Some(profile) = self.diagnostics.function_profile.as_mut() else { return Vec::new() };
         let times = std::mem::take(&mut profile.times);
-        let mut list: Vec<(String, FunctionTime)> = times
-            .into_iter()
-            .map(|((package, export), time)| {
-                let pkg = &self.loader.package(package).package;
-                let entry = &pkg.exports[export];
-                let outer = pkg.object_name(entry.package_index).unwrap_or_default();
-                (format!("{outer}.{}", pkg.name(entry.object_name)), time)
-            })
-            .collect();
+        let mut list: Vec<(String, FunctionTime)> = times.into_iter().map(|((package, export), time)| (crate::script_trace::function_label(&self.loader, package, export), time)).collect();
         list.sort_by_key(|(_, time)| std::cmp::Reverse(time.own));
         list
     }

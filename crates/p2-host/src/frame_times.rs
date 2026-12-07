@@ -45,6 +45,7 @@ impl FrameTimes {
 
     pub fn add_between(&mut self, name: &'static str, start: Instant, end: Instant) {
         let time = end - start;
+        crate::trace_sink::record_span(crate::trace_sink::Lane::Work, name, start, end);
         *self.totals.entry(name).or_default() += time;
         add_part(&mut self.current.main, name, time);
     }
@@ -76,6 +77,9 @@ impl FrameTimes {
         let now = Instant::now();
         let started = self.current.started.replace(now);
         let length = started.map(|started| now - started);
+        if let Some(started) = started {
+            crate::trace_sink::record_frame(started, now);
+        }
         if let Some(length) = length
             && self.slowest.as_ref().is_none_or(|slowest| length > slowest.length)
         {

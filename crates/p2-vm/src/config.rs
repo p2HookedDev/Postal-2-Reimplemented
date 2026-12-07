@@ -133,7 +133,7 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    fn value_text(&self, value: &Value) -> String {
+    pub(crate) fn value_text(&self, value: &Value) -> String {
         match value {
             Value::Bool(value) => if *value { "True" } else { "False" }.to_owned(),
             Value::Int(value) => value.to_string(),
