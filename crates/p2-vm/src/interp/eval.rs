@@ -1,96 +1,9 @@
 use p2_package::PackageId;
-use p2_script::Expr;
-use p2_math::{Rotator, Vector};
-use crate::{ClassId, Error, Kind, NameId, ObjectId, LoaderRef, Value, Vm};
-use super::{
-    Frame, MAX_SCRIPT_DEPTH, PrimCast, Target, cast, cast_link, cast_of_link, is_place, linked, same_value, set_link,
-    unlink,
-};
+use crate::{ClassId, Error, Kind, NameId, LoaderRef, Value, Vm};
+use super::{Frame, MAX_SCRIPT_DEPTH, cast_link, cast_of_link, linked, set_link};
 use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
-    pub(super) fn eval(&mut self, frame: &mut Frame, expr: &Expr, context: Option<ObjectId>) -> Result<Value, Error> {
-        let package = frame.function.package;
-        let whole = expr;
-        let (expr, link) = unlink(expr);
-        Ok(match expr {
-            Expr::IntConst(v) => Value::Int(*v),
-            Expr::FloatConst(v) => Value::Float(*v),
-            Expr::ByteConst(v) => Value::Byte(*v),
-            Expr::IntConstByte(v) => Value::Int(i32::from(*v)),
-            Expr::IntZero => Value::Int(0),
-            Expr::IntOne => Value::Int(1),
-            Expr::True => Value::Bool(true),
-            Expr::False => Value::Bool(false),
-            Expr::StringConst(v) | Expr::UnicodeStringConst(v) => Value::Str(v.as_str().into()),
-            Expr::NameConst(name) => Value::Name(self.name_const(frame, link, *name)),
-            Expr::VectorConst(v) => Value::Vector(Vector::new(v[0], v[1], v[2])),
-            Expr::RotationConst(v) => Value::Rotator(Rotator::new(v[0], v[1], v[2])),
-            Expr::NoObject => Value::Object(None),
-            Expr::SelfObject => Value::Object(frame.this),
-            Expr::ObjectConst(reference) => self.object_const(package, *reference),
-            Expr::BoolVariable(inner) | Expr::Skip { value: inner, .. } | Expr::EatString(inner) => {
-                self.eval(frame, inner, context)?
-            }
-            Expr::StructMember { member, value } if !is_place(value) => {
-                let index = self.linked_member_index(frame, link, *member)?;
-                match self.eval(frame, value, context)? {
-                    Value::Struct(members) => members.get(index).cloned().unwrap_or(Value::Int(0)),
-                    Value::Vector(v) => <[f32; 3]>::from(v).get(index).map_or(Value::Int(0), |&c| Value::Float(c)),
-                    Value::Rotator(r) => <[i32; 3]>::from(r).get(index).map_or(Value::Int(0), |&c| Value::Int(c)),
-                    _ => Value::Int(0),
-                }
-            }
-            Expr::LocalVariable(_) | Expr::InstanceVariable(_) => match self.place(frame, whole, context)? {
-                Target::Place(place) => self.for_script(self.read_place(frame, &place)),
-                Target::Constant(value) => value,
-                Target::Nowhere => Value::Int(0),
-            },
-            Expr::DefaultVariable(_)
-            | Expr::ArrayElement { .. }
-            | Expr::DynArrayElement { .. }
-            | Expr::StructMember { .. } => match self.place(frame, whole, context)? {
-                Target::Place(place) => self.read_place(frame, &place),
-                Target::Constant(value) => value,
-                Target::Nowhere => Value::Int(0),
-            },
-            Expr::Context { object, member, .. } | Expr::ClassContext { object, member, .. } => {
-                match self.eval(frame, object, context)? {
-                    Value::Object(Some(object)) if !self.gone_for_script(object) => self.eval(frame, member, Some(object))?,
-                    _ => Value::Int(0),
-                }
-            }
-            Expr::DynArrayLength(array) if is_place(array) => match self.place(frame, array, context)? {
-                Target::Place(place) => Value::Int(self.array_len(frame, &place) as i32),
-                Target::Constant(Value::Array(elements)) => Value::Int(elements.len() as i32),
-                _ => Value::Int(0),
-            },
-            Expr::DynArrayLength(array) => match self.eval(frame, array, context)? {
-                Value::Array(elements) => Value::Int(elements.len() as i32),
-                _ => Value::Int(0),
-            },
-            Expr::PrimitiveCast { kind, value } => {
-                let value = self.eval(frame, value, context)?;
-                cast(self, PrimCast::of(*kind), value)?
-            }
-            Expr::MetaCast { class, value } => {
-                let value = self.eval(frame, value, context)?;
-                self.meta_cast(frame, link, *class, value)?
-            }
-            Expr::New { outer, name, class, .. } => self.eval_new(frame, outer, name, class, context)?,
-            Expr::DynamicCast { class, value } => {
-                let value = self.eval(frame, value, context)?;
-                self.dynamic_cast(frame, link, *class, value)
-            }
-            Expr::StructCmpEq { left, right, .. } | Expr::StructCmpNe { left, right, .. } => {
-                let left = self.eval(frame, left, context)?;
-                Value::Bool(same_value(&left, &self.eval(frame, right, context)?) == matches!(expr, Expr::StructCmpEq { .. }))
-            }
-            Expr::Call { callee, args } => self.eval_call(frame, *callee, args, context, link)?.unwrap_or(Value::Int(0)),
-            other => return Err(Error::Unsupported(format!("{other:?}").chars().take(60).collect())),
-        })
-    }
-
     pub(super) fn name_const(&mut self, frame: &Frame, link: Option<u32>, name: usize) -> NameId {
         if let Some(id) = linked(frame, link) {
             return NameId(id as u32);
@@ -112,23 +25,17 @@ impl<L: LoaderRef> Vm<L> {
         Value::Object(object)
     }
 
-    fn eval_new(&mut self, frame: &mut Frame, outer: &Expr, name: &Expr, class: &Expr, context: Option<ObjectId>) -> Result<Value, Error> {
+    pub(super) fn new_from(&mut self, outer: Option<Value>, name: Option<Value>, class: Value) -> Result<Value, Error> {
         let outer = match outer {
-            Expr::Nothing => None,
-            outer => match self.eval(frame, outer, context)? {
-                Value::Object(outer) => outer,
-                _ => None,
-            },
+            Some(Value::Object(outer)) => outer,
+            _ => None,
         };
         let name = match name {
-            Expr::Nothing => None,
-            name => match self.eval(frame, name, context)? {
-                Value::Name(name) if name != NameId::NONE => Some(self.store.name(name).to_owned()),
-                Value::Str(name) if !name.is_empty() => Some(name.to_string()),
-                _ => None,
-            },
+            Some(Value::Name(name)) if name != NameId::NONE => Some(self.store.name(name).to_owned()),
+            Some(Value::Str(name)) if !name.is_empty() => Some(name.to_string()),
+            _ => None,
         };
-        let class = match self.eval(frame, class, context)? {
+        let class = match class {
             Value::Object(Some(object)) => self.class_of_object(object)?,
             _ => None,
         };
@@ -143,7 +50,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(super) fn in_place_ok(&self) -> bool {
-        self.diagnostics.trace.is_none() && self.diagnostics.function_profile.is_none() && self.diagnostics.script_trace.is_none() && self.script.script_depth < MAX_SCRIPT_DEPTH
+        self.diagnostics.function_profile.is_none() && self.diagnostics.script_trace.is_none() && self.script.script_depth < MAX_SCRIPT_DEPTH
     }
 
     pub(super) fn meta_cast(&mut self, frame: &Frame, link: Option<u32>, class: i32, value: Value) -> Result<Value, Error> {

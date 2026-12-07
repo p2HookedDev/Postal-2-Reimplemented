@@ -1,7 +1,7 @@
 use p2_math::{Rotator, Vector};
 use crate::enums::EPhysics;
 use crate::mover::turned;
-use crate::{Error, LoaderRef, ObjectId, PropertyName, Value, Vm};
+use crate::{Error, LoaderRef, ObjectId, Value, Vm};
 
 pub(crate) const MAX_STEP_HEIGHT: f32 = 35.0;
 pub(crate) const MIN_FLOOR_Z: f32 = 0.7;
@@ -164,11 +164,6 @@ pub(crate) enum Bases {
 }
 
 impl<L: LoaderRef> Vm<L> {
-
-    #[inline]
-    pub(crate) fn set_vector(&mut self, object: ObjectId, property: impl PropertyName, value: Vector) {
-        self.store.set_vector(object, property, value);
-    }
 
     pub(crate) fn event_bool(&mut self, object: ObjectId, name: impl crate::states::EventKey, args: impl IntoIterator<Item = Value>) -> Result<bool, Error> {
         let (name, probe) = name.resolve(self);

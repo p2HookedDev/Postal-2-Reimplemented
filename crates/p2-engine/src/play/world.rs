@@ -196,7 +196,7 @@ impl PlayWorld {
     ) -> Self {
         let (player, player_pawn) = (player.map(|(controller, _)| controller), player.and_then(|(_, pawn)| pawn));
         let seen = vm.object_ids().count();
-        let lights = vm.object_ids().filter(|&actor| vm.store.flag_of(actor, classes::Actor::bDynamicLight)).collect();
+        let lights = vm.object_ids().filter(|&actor| vm.store.read_or(actor, classes::Actor::bDynamicLight, false)).collect();
         let fluid_surfaces = vm.actors().filter(|&actor| vm.store.is_a(actor, Kind::FluidSurfaceInfo) && !vm.store.is_deleted(actor)).collect();
         let glows = vm.object_ids().filter(|&actor| glows(&vm, actor)).collect();
         let corona_lights = vm.object_ids().filter(|&actor| crate::actors::is_corona(&vm, actor)).collect();
@@ -204,7 +204,7 @@ impl PlayWorld {
         let switches = vm
             .object_ids()
             .filter(|&object| vm.store.is_a(object, Kind::MaterialSwitch))
-            .map(|object| (object, vm.store.object(object).class.map(|_| vm.store.object_of(object, classes::Modifier::Material))))
+            .map(|object| (object, vm.store.object(object).class.map(|_| vm.store.read_or(object, classes::Modifier::Material, None))))
             .collect();
         let warps = vm.actors().filter(|&actor| vm.store.is_a(actor, Kind::WarpZoneInfo) && !vm.store.is_deleted(actor)).collect();
         let sky_fallback = vm.actors().find(|&actor| vm.store.is_a(actor, Kind::SkyZoneInfo) && !vm.store.is_deleted(actor));

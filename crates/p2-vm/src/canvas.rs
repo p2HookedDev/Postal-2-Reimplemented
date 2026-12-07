@@ -4,7 +4,7 @@ use p2_assets::{Font, read_font};
 
 use p2_math::{Rotator, Vector};
 use rustc_hash::FxHashMap;
-use crate::native_id::Native;
+use crate::native_id::group;
 use crate::enums::ERenderStyle;
 use crate::natives::{bool_arg, float_arg, given, int_arg, object_arg, optional_bool, rot3, str_arg, vec3};
 use crate::{Error, InteractionOrder, Kind, LoaderRef, NEAR_CLIPPING_PLANE, ObjectId, ObjectStore, Value, Vm};
@@ -75,7 +75,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn render_hud(&mut self, controller: ObjectId, width: f32, height: f32) -> Result<Vec<CanvasItem>, Error> {
-        let hud = self.store.object_of(controller, classes::PlayerController::myHUD);
+        let hud = self.store.read_or(controller, classes::PlayerController::myHUD, None);
         let canvas = match self.media.canvas.object {
             Some(canvas) => canvas,
             None => {
@@ -119,38 +119,34 @@ impl<L: LoaderRef> Vm<L> {
     /// Retail's stats readout: the rate in the canvas's medium font, its right end 16 pixels from the right edge.
     fn draw_frame_rate(&mut self, canvas: ObjectId) {
         let Some((text, color)) = self.frame_rate_readout(self.media.canvas.frame_seconds) else { return };
-        let font = self.store.object_of(canvas, classes::Canvas::MedFont);
+        let font = self.store.read_or(canvas, classes::Canvas::MedFont, None);
         if let Some(font) = font {
             self.load_font(font);
         }
         let store = &self.store;
-        let clip = [store.float_of(canvas, classes::Canvas::ClipX), store.float_of(canvas, classes::Canvas::ClipY)];
-        let org = [store.float_of(canvas, classes::Canvas::OrgX), store.float_of(canvas, classes::Canvas::OrgY)];
-        let size_x = store.int_of(canvas, classes::Canvas::SizeX);
+        let (org, clip) = org_clip(store, canvas);
+        let size_x = store.read_or(canvas, classes::Canvas::SizeX, 0);
         let font = self.media.canvas.canvas_font(store, canvas, font);
         let Some(measured) = font.wrapped_print(&text, [0.0; 2], clip, Align::Left) else { return };
         let at = [(size_x - measured.size[0] - FRAME_RATE_MARGIN) as f32, FRAME_RATE_TOP];
         let Some(wrapped) = font.wrapped_print(&text, at, clip, Align::Left) else { return };
-        for line in wrapped.lines {
-            self.media.canvas.items.push(CanvasItem::Text { text: line.text, position: [(org[0] + line.x as f32).round(), (org[1] + line.y.trunc()).round()], scale: font.scale, color, font: font.path(), clip: None, underlined: Vec::new() });
-        }
+        self.media.canvas.items.extend(wrapped.lines.into_iter().map(|line| font.line_item(line, org, color)));
     }
 
     fn draw_stats(&mut self, canvas: ObjectId) {
         let Some(engine) = self.host.client.engine else { return };
         let stat_ms = self.media.canvas.stat_ms;
-        let rows = stat_rows(|flag| self.store.int_of(engine, flag) != 0, |stat| stat_ms[stat as usize]);
+        let rows = stat_rows(|flag| self.store.read_or(engine, flag, 0) != 0, |stat| stat_ms[stat as usize]);
         if rows.is_empty() {
             return;
         }
-        let font = self.store.object_of(canvas, classes::Canvas::SmallFont);
+        let font = self.store.read_or(canvas, classes::Canvas::SmallFont, None);
         if let Some(font) = font {
             self.load_font(font);
         }
         let store = &self.store;
-        let clip = [store.float_of(canvas, classes::Canvas::ClipX), store.float_of(canvas, classes::Canvas::ClipY)];
-        let org = [store.float_of(canvas, classes::Canvas::OrgX), store.float_of(canvas, classes::Canvas::OrgY)];
-        let mut flow = StatFlow::new(store.int_of(canvas, classes::Canvas::SizeY) as f32);
+        let (org, clip) = org_clip(store, canvas);
+        let mut flow = StatFlow::new(store.read_or(canvas, classes::Canvas::SizeY, 0) as f32);
         let font = self.media.canvas.canvas_font(store, canvas, font);
         for row in rows {
             let at = flow.next(&row);
@@ -159,9 +155,7 @@ impl<L: LoaderRef> Vm<L> {
                 StatRow::Line(line) => (line, LINE_COLOR),
             };
             let Some(wrapped) = font.wrapped_print(&text, at, clip, Align::Left) else { continue };
-            for line in wrapped.lines {
-                self.media.canvas.items.push(CanvasItem::Text { text: line.text, position: [(org[0] + line.x as f32).round(), (org[1] + line.y.trunc()).round()], scale: font.scale, color, font: font.path(), clip: None, underlined: Vec::new() });
-            }
+            self.media.canvas.items.extend(wrapped.lines.into_iter().map(|line| font.line_item(line, org, color)));
             flow.y = wrapped.cur[1];
         }
     }
@@ -181,26 +175,26 @@ impl<L: LoaderRef> Vm<L> {
         self.media.canvas.fonts.insert(font, found);
     }
 
-    pub(crate) fn canvas_native(&mut self, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
-        if matches!(native, Native::StrLen | Native::TextSize | Native::DrawTextClipped | Native::DrawText)
-            && let Some(font) = this.and_then(|canvas| self.store.object_of(canvas, classes::Canvas::Font))
+    pub(crate) fn canvas_native(&mut self, native: group::Canvas, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
+        if matches!(native, group::Canvas::StrLen | group::Canvas::TextSize | group::Canvas::DrawTextClipped | group::Canvas::DrawText)
+            && let Some(font) = this.and_then(|canvas| self.store.read_or(canvas, classes::Canvas::Font, None))
         {
             self.load_font(font);
         }
-        if matches!(native, Native::DrawActor) && this.is_some() {
+        if matches!(native, group::Canvas::DrawActor) && this.is_some() {
             return self.draw_actor(args);
         }
-        if matches!(native, Native::Draw3DLine)
+        if matches!(native, group::Canvas::Draw3DLine)
             && let Some(canvas) = this
         {
             return self.draw_3d_line(canvas, args);
         }
-        if matches!(native, Native::WorldToScreen)
+        if matches!(native, group::Canvas::WorldToScreen)
             && let Some(this) = this
         {
             return self.world_to_screen(this, args);
         }
-        if matches!(native, Native::DrawPortal) {
+        if matches!(native, group::Canvas::DrawPortal) {
             if this.is_some() {
                 let rect = [0, 1, 2, 3].map(|n| int_arg(args, n) as f32);
                 let fov = if given(args, 7) { int_arg(args, 7) as f32 } else { PORTAL_FOV };
@@ -231,7 +225,7 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(actor) = object_arg(args, 0) {
             let view = self.call_view()?;
             let store = &self.store;
-            let draw_scale = store.float_of(actor, classes::Actor::DrawScale);
+            let draw_scale = store.read_or(actor, classes::Actor::DrawScale, 0.0);
             let scale = store.vector(actor, classes::Actor::DrawScale3D).map(|s| s * draw_scale);
             let (location, rotation) = (store.vector(actor, classes::Actor::Location), store.rotator_of(actor, classes::Actor::Rotation));
             let canvas = &mut self.media.canvas;
@@ -245,12 +239,12 @@ impl<L: LoaderRef> Vm<L> {
 
     /// Canvas and Interaction share this body; only a canvas checks for its viewport.
     fn world_to_screen(&mut self, this: ObjectId, args: &[Value]) -> Result<Option<Value>, Error> {
-        let viewport_less = !self.store.is_a(this, Kind::Interaction) && self.store.object_of(this, classes::Canvas::Viewport).is_none();
+        let viewport_less = !self.store.is_a(this, Kind::Interaction) && self.store.read_or(this, classes::Canvas::Viewport, None).is_none();
         let Some(player) = self.player().filter(|_| !viewport_less) else { return Ok(None) };
         let location = if given(args, 1) { vec3(args.get(1)) } else { self.store.vector(player, classes::Actor::Location) };
         let rotation = if given(args, 2) { rot3(args.get(2)) } else { self.store.rotator_of(player, classes::Actor::Rotation) };
         let Some((_, eye, rotation)) = self.calc_view(player, (None, location, rotation))? else { return Ok(None) };
-        let fov = self.store.float_of(player, classes::Controller::FovAngle);
+        let fov = self.store.read_or(player, classes::Controller::FovAngle, 0.0);
         Ok(Some(Value::Vector(project_point(vec3(args.first()), eye, rotation, fov, self.media.canvas.size))))
     }
 
@@ -275,23 +269,23 @@ impl Canvas {
     }
 
     fn canvas_font(&mut self, store: &ObjectStore, canvas: ObjectId, font: Option<ObjectId>) -> CanvasFont {
-        let scale = [store.float_of(canvas, classes::Canvas::FontScaleX), store.float_of(canvas, classes::Canvas::FontScaleY)].map(|s| if s == 0.0 { 1.0 } else { s });
+        let scale = [store.read_or(canvas, classes::Canvas::FontScaleX, 0.0), store.read_or(canvas, classes::Canvas::FontScaleY, 0.0)].map(|s| if s == 0.0 { 1.0 } else { s });
         let font = font.and_then(|font| self.fonts.get(&font).cloned().flatten().map(|found| (self.canvas_path(store, font), found)));
-        CanvasFont { font, scale, space: [store.float_of(canvas, classes::Canvas::SpaceX), store.float_of(canvas, classes::Canvas::SpaceY)] }
+        CanvasFont { font, scale, space: [store.read_or(canvas, classes::Canvas::SpaceX, 0.0), store.read_or(canvas, classes::Canvas::SpaceY, 0.0)] }
     }
 
-    fn native(&mut self, store: &mut ObjectStore, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
+    fn native(&mut self, store: &mut ObjectStore, native: group::Canvas, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
         let Some(canvas) = this else { return Ok(None) };
-        let float_of = |store: &ObjectStore, property: crate::native::Field<f32>| store.float_of(canvas, property);
+        let float_of = |store: &ObjectStore, property: crate::native::Field<f32>| store.read_or(canvas, property, 0.0);
         let color = |store: &mut ObjectStore| store.color_of(canvas, classes::Canvas::DrawColor).unwrap_or([255; 4]);
         let style = |store: &ObjectStore| match store.get(canvas, classes::Canvas::Style) {
             Some(Value::Byte(style)) => style,
             _ => 1,
         };
         match native {
-            Native::StrLen => {
+            group::Canvas::StrLen => {
                 let clip = [float_of(store, classes::Canvas::ClipX), float_of(store, classes::Canvas::ClipY)];
-                let size = self.canvas_font(store, canvas, store.object_of(canvas, classes::Canvas::Font)).wrapped_print(str_arg(args, 0), [0.0; 2], clip, Align::Left).map_or([0; 2], |wrapped| wrapped.size);
+                let size = self.canvas_font(store, canvas, store.read_or(canvas, classes::Canvas::Font, None)).wrapped_print(str_arg(args, 0), [0.0; 2], clip, Align::Left).map_or([0; 2], |wrapped| wrapped.size);
                 for property in [classes::Canvas::CurX, classes::Canvas::CurY] {
                     store.set(canvas, property, Value::Float(float_of(store, property).trunc()));
                 }
@@ -299,21 +293,21 @@ impl Canvas {
                     *slot = Value::Float(value as f32);
                 }
             }
-            Native::TextSize => {
-                if store.object_of(canvas, classes::Canvas::Font).is_none() {
+            group::Canvas::TextSize => {
+                if store.read_or(canvas, classes::Canvas::Font, None).is_none() {
                     return Ok(None);
                 }
-                let size = self.canvas_font(store, canvas, store.object_of(canvas, classes::Canvas::Font)).clipped_len(str_arg(args, 0));
+                let size = self.canvas_font(store, canvas, store.read_or(canvas, classes::Canvas::Font, None)).clipped_len(str_arg(args, 0));
                 for (slot, value) in args.iter_mut().skip(1).zip(size) {
                     *slot = Value::Float(value as f32);
                 }
             }
-            Native::DrawTextClipped => {
-                if store.object_of(canvas, classes::Canvas::Font).is_none() {
+            group::Canvas::DrawTextClipped => {
+                if store.read_or(canvas, classes::Canvas::Font, None).is_none() {
                     return Ok(None);
                 }
-                let font = self.canvas_font(store, canvas, store.object_of(canvas, classes::Canvas::Font));
-                let (org, clip) = ([float_of(store, classes::Canvas::OrgX), float_of(store, classes::Canvas::OrgY)], [float_of(store, classes::Canvas::ClipX), float_of(store, classes::Canvas::ClipY)]);
+                let font = self.canvas_font(store, canvas, store.read_or(canvas, classes::Canvas::Font, None));
+                let (org, clip) = org_clip(store, canvas);
                 let at = [float_of(store, classes::Canvas::CurX) as i32, float_of(store, classes::Canvas::CurY) as i32];
                 let (kept, start, underlined) = font.clip_text(str_arg(args, 0), at, clip, optional_bool(args, 1).unwrap_or(false));
                 if let Some(start) = start {
@@ -322,19 +316,17 @@ impl Canvas {
                     self.items.push(CanvasItem::Text { text: kept, position: [(org[0] + start as f32).round(), (org[1] + at[1] as f32).round()], scale: font.scale, color, font: font.path(), clip: crop, underlined });
                 }
             }
-            Native::DrawText => {
-                if ERenderStyle::from_byte(style(store)) == Some(ERenderStyle::None) || store.object_of(canvas, classes::Canvas::Font).is_none() {
+            group::Canvas::DrawText => {
+                if ERenderStyle::from_byte(style(store)) == Some(ERenderStyle::None) || store.read_or(canvas, classes::Canvas::Font, None).is_none() {
                     return Ok(None);
                 }
-                let font = self.canvas_font(store, canvas, store.object_of(canvas, classes::Canvas::Font));
-                let (org, clip) = ([float_of(store, classes::Canvas::OrgX), float_of(store, classes::Canvas::OrgY)], [float_of(store, classes::Canvas::ClipX), float_of(store, classes::Canvas::ClipY)]);
+                let font = self.canvas_font(store, canvas, store.read_or(canvas, classes::Canvas::Font, None));
+                let (org, clip) = org_clip(store, canvas);
                 let cur = [float_of(store, classes::Canvas::CurX), float_of(store, classes::Canvas::CurY)];
-                let (size, cur) = match font.wrapped_print(str_arg(args, 0), cur, clip, if store.flag_of(canvas, classes::Canvas::bCenter) { Align::Center } else { Align::Left }) {
+                let (size, cur) = match font.wrapped_print(str_arg(args, 0), cur, clip, if store.read_or(canvas, classes::Canvas::bCenter, false) { Align::Center } else { Align::Left }) {
                     Some(wrapped) => {
-                        let (color, bottom) = (color(store), store.int_of(canvas, classes::Canvas::SizeY) as f32);
-                        for line in wrapped.lines.into_iter().filter(|line| org[1] + line.y < bottom && org[1] + line.y + line.height as f32 > 0.0) {
-                            self.items.push(CanvasItem::Text { text: line.text, position: [(org[0] + line.x as f32).round(), (org[1] + line.y.trunc()).round()], scale: font.scale, color, font: font.path(), clip: None, underlined: Vec::new() });
-                        }
+                        let (color, bottom) = (color(store), store.read_or(canvas, classes::Canvas::SizeY, 0) as f32);
+                        self.items.extend(wrapped.lines.into_iter().filter(|line| org[1] + line.y < bottom && org[1] + line.y + line.height as f32 > 0.0).map(|line| font.line_item(line, org, color)));
                         (wrapped.size, wrapped.cur)
                     }
                     None => ([0; 2], cur),
@@ -345,10 +337,10 @@ impl Canvas {
                     store.set(canvas, property, Value::Float(value));
                 }
             }
-            Native::DrawTileClipped => {
+            group::Canvas::DrawTileClipped => {
                 let Some(material) = object_arg(args, 0) else { return Ok(None) };
                 let material = self.canvas_path(store, material);
-                let (org, clip) = ([float_of(store, classes::Canvas::OrgX), float_of(store, classes::Canvas::OrgY)], [float_of(store, classes::Canvas::ClipX), float_of(store, classes::Canvas::ClipY)]);
+                let (org, clip) = org_clip(store, canvas);
                 let cur = [float_of(store, classes::Canvas::CurX), float_of(store, classes::Canvas::CurY)];
                 let Some((cur, size, uv)) = clip_tile(cur, [float_arg(args, 1), float_arg(args, 2)], [float_arg(args, 3), float_arg(args, 4), float_arg(args, 5), float_arg(args, 6)], clip) else { return Ok(None) };
                 let style = style(store);
@@ -361,7 +353,7 @@ impl Canvas {
                 store.set(canvas, classes::Canvas::CurY, Value::Float(cur[1]));
                 store.set(canvas, classes::Canvas::CurYL, Value::Float(float_of(store, classes::Canvas::CurYL).max(size[1])));
             }
-            Native::DrawTile => {
+            group::Canvas::DrawTile => {
                 let Some(material) = object_arg(args, 0) else { return Ok(None) };
                 let material = self.canvas_path(store, material);
                 let size = [float_arg(args, 1), float_arg(args, 2)];
@@ -402,6 +394,10 @@ struct Wrapped {
 impl CanvasFont {
     fn path(&self) -> Option<Arc<str>> {
         self.font.as_ref().map(|(path, _)| path.clone())
+    }
+
+    fn line_item(&self, line: WrappedLine, org: [f32; 2], color: [u8; 4]) -> CanvasItem {
+        CanvasItem::Text { text: line.text, position: [(org[0] + line.x as f32).round(), (org[1] + line.y.trunc()).round()], scale: self.scale, color, font: self.path(), clip: None, underlined: Vec::new() }
     }
 
     fn glyph_size(&self, c: char) -> Option<[i32; 2]> {
@@ -463,21 +459,20 @@ impl CanvasFont {
         if clip[0] < 0.0 || clip[1] < 0.0 {
             return None;
         }
-        let chars: Vec<char> = text.chars().collect();
-        let (mut rest, mut lines, mut size) = (&chars[..], Vec::new(), [0, 0]);
+        let (mut rest, mut lines, mut size) = (text, Vec::new(), [0, 0]);
         while !rest.is_empty() {
-            let (mut test, mut clean, mut clean_end, mut got_word, mut i) = ([cur[0] as i32, 0], [0, 0], 0, false, 0);
-            while let Some(&c) = rest.get(i).filter(|&&c| c != '\n') {
+            let (mut test, mut clean, mut clean_end, mut got_word) = ([cur[0] as i32, 0], [0, 0], 0, false);
+            let mut chars = rest.char_indices().peekable();
+            while let Some((at, c)) = chars.next().filter(|&(_, c)| c != '\n') {
                 let [width, height] = self.glyph_size(c).unwrap_or_default();
                 test[0] += self.advance(width);
                 test[1] = ((self.space[1] as i32 + height).max(test[1]) as f32 * self.scale[1]) as i32;
                 if test[0] as f32 > clip[0] {
                     break;
                 }
-                i += 1;
-                let word_break = matches!(rest.get(i), None | Some(' ' | '\n'));
+                let word_break = matches!(chars.peek(), None | Some((_, ' ' | '\n')));
                 if word_break || !got_word {
-                    (clean, clean_end) = (test, i);
+                    (clean, clean_end) = (test, at + c.len_utf8());
                     got_word |= word_break;
                 }
             }
@@ -485,16 +480,18 @@ impl CanvasFont {
                 break;
             }
             let x = if align == Align::Center { ((clip[0] - clean[0] as f32) * 0.5 + cur[0]) as i32 } else { cur[0] as i32 };
-            lines.push(WrappedLine { text: rest[..clean_end].iter().collect(), x, y: cur[1], height: clean[1] });
+            lines.push(WrappedLine { text: rest[..clean_end].to_owned(), x, y: cur[1], height: clean[1] });
             cur = [0.0, cur[1] + clean[1] as f32];
             size = [size[0].max(clean[0]), size[1] + clean[1]];
-            rest = &rest[clean_end..];
-            while rest.first() == Some(&' ') {
-                rest = &rest[1..];
-            }
+            rest = rest[clean_end..].trim_start_matches(' ');
         }
         Some(Wrapped { lines, size, cur })
     }
+}
+
+fn org_clip(store: &ObjectStore, canvas: ObjectId) -> ([f32; 2], [f32; 2]) {
+    let [org_x, org_y, clip_x, clip_y] = [classes::Canvas::OrgX, classes::Canvas::OrgY, classes::Canvas::ClipX, classes::Canvas::ClipY].map(|property| store.read_or(canvas, property, 0.0));
+    ([org_x, org_y], [clip_x, clip_y])
 }
 
 fn inset_hud_items(items: &mut [CanvasItem], inset: f32, narrowed: f32) {

@@ -10,8 +10,27 @@ macro_rules! natives {
             $($($name,)*)*
         }
 
+        /// Each group's natives as their own enum, so a group's handler matches all of them.
+        pub(crate) mod group {
+            $(
+                #[allow(non_camel_case_types, clippy::enum_variant_names, reason = "named as the natives' declarations")]
+                #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                pub(crate) enum $group {
+                    $($name,)*
+                }
+
+                impl From<$group> for super::Native {
+                    fn from(native: $group) -> Self {
+                        match native {
+                            $($group::$name => Self::$name,)*
+                        }
+                    }
+                }
+            )*
+        }
+
         pub(crate) enum NativeGroup {
-            $($group),*
+            $($group(group::$group)),*
         }
 
         impl Native {
@@ -27,7 +46,7 @@ macro_rules! natives {
 
             pub(crate) fn group(self) -> NativeGroup {
                 match self {
-                    $($(Self::$name)|* => NativeGroup::$group,)*
+                    $($(Self::$name => NativeGroup::$group(group::$group::$name),)*)*
                 }
             }
         }
@@ -35,7 +54,7 @@ macro_rules! natives {
 }
 
 natives! {
-    Operator: [
+    Scalar: [
         Not_PreBool,
         EqualEqual_BoolBool,
         NotEqual_BoolBool,
@@ -107,6 +126,8 @@ natives! {
         Log10,
         Ceil,
         Smerp,
+    ],
+    Spatial: [
         Subtract_PreVector,
         Add_VectorVector,
         Subtract_VectorVector,
@@ -124,9 +145,6 @@ natives! {
         MirrorVectorByNormal,
         GreaterGreater_VectorRotator,
         LessLess_VectorRotator,
-        GetAxes,
-        GetUnAxes,
-        Invert,
         Normalize,
         RLerp,
         OrthoRotation,
@@ -137,6 +155,8 @@ natives! {
         Divide_RotatorFloat,
         EqualEqual_RotatorRotator,
         NotEqual_RotatorRotator,
+    ],
+    Assignment: [
         AddEqual_ByteByte,
         SubtractEqual_ByteByte,
         MultiplyEqual_ByteByte,
@@ -160,6 +180,8 @@ natives! {
         DivideEqual_FloatFloat,
         ConcatEqual_StrStr,
         AtEqual_StrStr,
+    ],
+    Increment: [
         AddAdd_PreInt,
         AddAdd_PreByte,
         AddAdd_Int,
@@ -169,9 +191,16 @@ natives! {
         SubtractSubtract_Int,
         SubtractSubtract_Byte,
     ],
+    VectorOut: [
+        GetAxes,
+        GetUnAxes,
+        Invert,
+    ],
     Text: [
         SplitString,
         SplitStringSingle,
+    ],
+    PureText: [
         Concat_StrStr,
         At_StrStr,
         EqualEqual_StrStr,
@@ -544,79 +573,9 @@ impl Native {
         }
     }
 
+    /// Runs in place without a native frame. `VectorOut` stays out: the in-place path writes back only the first argument.
     pub(crate) fn is_fast(self) -> bool {
-        matches!(
-            self,
-            Self::Less_IntInt
-                | Self::Greater_IntInt
-                | Self::LessEqual_IntInt
-                | Self::GreaterEqual_IntInt
-                | Self::EqualEqual_IntInt
-                | Self::NotEqual_IntInt
-                | Self::Add_IntInt
-                | Self::Subtract_IntInt
-                | Self::Multiply_IntInt
-                | Self::Divide_IntInt
-                | Self::Subtract_PreInt
-                | Self::Less_FloatFloat
-                | Self::Greater_FloatFloat
-                | Self::LessEqual_FloatFloat
-                | Self::GreaterEqual_FloatFloat
-                | Self::EqualEqual_FloatFloat
-                | Self::NotEqual_FloatFloat
-                | Self::Add_FloatFloat
-                | Self::Subtract_FloatFloat
-                | Self::Multiply_FloatFloat
-                | Self::Divide_FloatFloat
-                | Self::Subtract_PreFloat
-                | Self::Not_PreBool
-                | Self::AndAnd_BoolBool
-                | Self::OrOr_BoolBool
-                | Self::EqualEqual_BoolBool
-                | Self::NotEqual_BoolBool
-                | Self::XorXor_BoolBool
-                | Self::EqualEqual_ObjectObject
-                | Self::NotEqual_ObjectObject
-                | Self::EqualEqual_NameName
-                | Self::NotEqual_NameName
-                | Self::VSize
-                | Self::Add_VectorVector
-                | Self::Subtract_VectorVector
-                | Self::Multiply_VectorFloat
-                | Self::Multiply_FloatVector
-                | Self::AddEqual_FloatFloat
-                | Self::SubtractEqual_FloatFloat
-                | Self::MultiplyEqual_FloatFloat
-                | Self::DivideEqual_FloatFloat
-                | Self::AddEqual_IntInt
-                | Self::SubtractEqual_IntInt
-                | Self::AddAdd_PreInt
-                | Self::AddAdd_PreByte
-                | Self::AddAdd_Int
-                | Self::AddAdd_Byte
-                | Self::SubtractSubtract_PreInt
-                | Self::SubtractSubtract_PreByte
-                | Self::SubtractSubtract_Int
-                | Self::SubtractSubtract_Byte
-                | Self::Concat_StrStr
-                | Self::At_StrStr
-                | Self::EqualEqual_StrStr
-                | Self::NotEqual_StrStr
-                | Self::Less_StrStr
-                | Self::Greater_StrStr
-                | Self::LessEqual_StrStr
-                | Self::GreaterEqual_StrStr
-                | Self::ComplementEqual_StrStr
-                | Self::Len
-                | Self::Caps
-                | Self::Locs
-                | Self::Left
-                | Self::Right
-                | Self::Mid
-                | Self::Asc
-                | Self::Chr
-                | Self::InStr
-        )
+        matches!(self.group(), NativeGroup::Scalar(_) | NativeGroup::Spatial(_) | NativeGroup::Assignment(_) | NativeGroup::Increment(_) | NativeGroup::PureText(_))
     }
 }
 
@@ -634,7 +593,7 @@ mod tests {
 
     #[test]
     fn iterator_names_resolve_to_their_native() {
-        let iterators: Vec<_> = Native::ALL.iter().copied().filter(|native| matches!(native.group(), NativeGroup::Iterator)).collect();
+        let iterators: Vec<_> = Native::ALL.iter().copied().filter(|native| matches!(native.group(), NativeGroup::Iterator(_))).collect();
         assert!(!iterators.is_empty());
         for native in iterators {
             let name = format!("{native:?}");

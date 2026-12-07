@@ -4,7 +4,7 @@ use std::collections::BinaryHeap;
 use p2_math::Vector;
 use rustc_hash::FxHashMap;
 use crate::enums::{EPhysics, EProbe};
-use crate::native_id::Native;
+use crate::native_id::group;
 use crate::Prop;
 use crate::interp::float;
 use crate::natives::{bool_arg, float_arg, given, object_arg, vec3};
@@ -61,6 +61,7 @@ struct Node {
 struct Search {
     weight: Vec<i32>,
     previous: Vec<Option<usize>>,
+    queue: BinaryHeap<Reverse<(i32, usize)>>,
 }
 
 impl Search {
@@ -164,12 +165,12 @@ struct FoundRoute<'a> {
 }
 
 impl Graph {
-    fn nodes_near(&self, store: &ObjectStore, location: Vector) -> Vec<usize> {
+    fn nodes_near(&self, store: &ObjectStore, location: Vector) -> Vec<(i32, usize)> {
         let anchor = |i: usize| {
             let node = &self.nodes[i];
             let offset = location - node.location;
             let squared = offset.dot(offset) as i32;
-            (squared < ANCHOR_DISTANCE_SQUARED && !store.flag_of(node.actor, classes::NavigationPoint::bBlocked)).then_some((squared, i))
+            (squared < ANCHOR_DISTANCE_SQUARED && !store.read_or(node.actor, classes::NavigationPoint::bBlocked, false)).then_some((squared, i))
         };
         let mut near: Vec<(i32, usize)> = if gridded(location) {
             let span = |v: f32| anchor_cell(v - ANCHOR_REACH)..=anchor_cell(v + ANCHOR_REACH);
@@ -185,10 +186,10 @@ impl Graph {
             (0..self.nodes.len()).filter_map(anchor).collect()
         };
         near.sort_unstable();
-        near.into_iter().map(|(_, i)| i).collect()
+        near
     }
 
-    fn start_route(&self, store: &mut ObjectStore, controller: ObjectId, found: &FoundRoute) -> (Vec<usize>, Vec<(ObjectId, Vector)>) {
+    fn start_route(&self, store: &mut ObjectStore, controller: ObjectId, found: &FoundRoute) -> Vec<usize> {
         let FoundRoute { best, weight, previous, end_distance, .. } = *found;
         let mut route = vec![best];
         while let Some(&Some(before)) = previous.get(route[route.len() - 1]) {
@@ -198,14 +199,13 @@ impl Graph {
             route.push(before);
         }
         route.reverse();
-        let nodes: Vec<(ObjectId, Vector)> = route.iter().map(|&n| (self.nodes[n].actor, self.nodes[n].location)).collect();
-        store.set(controller, classes::Controller::RouteGoal, Value::Object(Some(nodes[nodes.len() - 1].0)));
+        store.set(controller, classes::Controller::RouteGoal, Value::Object(Some(self.nodes[best].actor)));
         store.set(controller, classes::Controller::RouteDist, Value::Float(weight[best] as f32 + end_distance));
-        (route, nodes)
+        route
     }
 
-    fn finish_route(&self, store: &mut ObjectStore, controller: ObjectId, pawn: ObjectId, route: &[usize], nodes: &[(ObjectId, Vector)], first: usize) {
-        let cache: Vec<Value> = (0..ROUTE_CACHE).map(|i| Value::Object(nodes.get(first + i).map(|n| n.0))).collect();
+    fn finish_route(&self, store: &mut ObjectStore, controller: ObjectId, pawn: ObjectId, route: &[usize], first: usize) {
+        let cache: Vec<Value> = (0..ROUTE_CACHE).map(|i| Value::Object(route.get(first + i).map(|&n| self.nodes[n].actor))).collect();
         store.set(controller, classes::Controller::RouteCache, Value::Array(cache));
         if let (Some(&a), Some(&b)) = (route.get(first), route.get(first + 1))
             && let Some(spec) = self.nodes[a].specs.iter().find(|s| s.end == b)
@@ -218,7 +218,7 @@ impl Graph {
 
 fn read_graph(store: &ObjectStore, level: Option<ObjectId>) -> Graph {
     let mut graph = Graph::default();
-    let mut current = level.and_then(|level| store.object_of(level, classes::LevelInfo::NavigationPointList));
+    let mut current = level.and_then(|level| store.read_or(level, classes::LevelInfo::NavigationPointList, None));
     let mut actors = Vec::new();
     while let Some(nav) = current {
         if graph.index.contains_key(&nav) {
@@ -226,34 +226,31 @@ fn read_graph(store: &ObjectStore, level: Option<ObjectId>) -> Graph {
         }
         graph.index.insert(nav, actors.len());
         actors.push(nav);
-        current = store.object_of(nav, classes::NavigationPoint::nextNavigationPoint);
+        current = store.read_or(nav, classes::NavigationPoint::nextNavigationPoint, None);
     }
     for &actor in &actors {
-        let specs = match store.get(actor, classes::NavigationPoint::PathList) {
-            Some(Value::Array(list)) => list
-                .iter()
-                .filter_map(|v| if let &Value::Object(Some(spec)) = v { Some(spec) } else { None })
-                .filter_map(|spec| {
-                    let end = *graph.index.get(&store.object_of(spec, classes::ReachSpec::End)?)?;
-                    Some(Spec {
-                        object: spec,
-                        end,
-                        distance: store.int_of(spec, classes::ReachSpec::Distance),
-                        radius: store.int_of(spec, classes::ReachSpec::CollisionRadius),
-                        height: store.int_of(spec, classes::ReachSpec::CollisionHeight),
-                        flags: store.int_of(spec, classes::ReachSpec::reachFlags),
-                        max_landing: store.int_of(spec, classes::ReachSpec::MaxLandingVelocity),
-                        forced: store.flag_of(spec, classes::ReachSpec::bForced),
-                    })
+        let specs = store
+            .objects_of(actor, classes::NavigationPoint::PathList)
+            .flatten()
+            .filter_map(|spec| {
+                let end = *graph.index.get(&store.read_or(spec, classes::ReachSpec::End, None)?)?;
+                Some(Spec {
+                    object: spec,
+                    end,
+                    distance: store.read_or(spec, classes::ReachSpec::Distance, 0),
+                    radius: store.read_or(spec, classes::ReachSpec::CollisionRadius, 0),
+                    height: store.read_or(spec, classes::ReachSpec::CollisionHeight, 0),
+                    flags: store.read_or(spec, classes::ReachSpec::reachFlags, 0),
+                    max_landing: store.read_or(spec, classes::ReachSpec::MaxLandingVelocity, 0),
+                    forced: store.read_or(spec, classes::ReachSpec::bForced, false),
                 })
-                .collect(),
-            _ => Vec::new(),
-        };
+            })
+            .collect();
         graph.nodes.push(Node {
             actor,
             location: store.vector(actor, classes::Actor::Location),
-            radius: store.float_of(actor, classes::Actor::CollisionRadius),
-            height: store.float_of(actor, classes::Actor::CollisionHeight),
+            radius: store.read_or(actor, classes::Actor::CollisionRadius, 0.0),
+            height: store.read_or(actor, classes::Actor::CollisionHeight, 0.0),
             specs,
         });
     }
@@ -268,9 +265,9 @@ fn read_graph(store: &ObjectStore, level: Option<ObjectId>) -> Graph {
 }
 
 pub(crate) fn move_flags(store: &ObjectStore, pawn: ObjectId) -> i32 {
-    let controller = store.object_of(pawn, classes::Pawn::Controller);
-    let pawn_flag = |name: crate::native::Field<bool>| i32::from(store.flag_of(pawn, name));
-    let controller_flag = |name: crate::native::Field<bool>| controller.map_or(0, |c| i32::from(store.flag_of(c, name)));
+    let controller = store.read_or(pawn, classes::Pawn::Controller, None);
+    let pawn_flag = |name: crate::native::Field<bool>| i32::from(store.read_or(pawn, name, false));
+    let controller_flag = |name: crate::native::Field<bool>| controller.map_or(0, |c| i32::from(store.read_or(c, name, false)));
     pawn_flag(classes::Pawn::bCanWalk)
         | pawn_flag(classes::Pawn::bCanFly) << 1
         | pawn_flag(classes::Pawn::bCanSwim) << 2
@@ -326,12 +323,12 @@ pub(crate) enum AnchorCheck {
 }
 
 fn hurt_by_volume(store: &ObjectStore, pawn: ObjectId, actor: ObjectId) -> bool {
-    let spared = store.object_of(pawn, classes::Pawn::ReducedDamageType);
-    store.object_list(actor, classes::Actor::Touching).into_iter().any(|volume| {
+    let spared = store.read_or(pawn, classes::Pawn::ReducedDamageType, None);
+    store.objects_of(actor, classes::Actor::Touching).flatten().any(|volume| {
         store.is_a(volume, Kind::PhysicsVolume)
-            && store.flag_of(volume, classes::PhysicsVolume::bPainCausing)
-            && store.object_of(volume, classes::PhysicsVolume::DamageType) != spared
-            && store.float_of(volume, classes::PhysicsVolume::DamagePerSec) > 0.0
+            && store.read_or(volume, classes::PhysicsVolume::bPainCausing, false)
+            && store.read_or(volume, classes::PhysicsVolume::DamageType, None) != spared
+            && store.read_or(volume, classes::PhysicsVolume::DamagePerSec, 0.0) > 0.0
     })
 }
 
@@ -340,33 +337,32 @@ impl<L: LoaderRef> Vm<L> {
         self.nav_graph.get_or_insert_with(|| read_graph(&self.store, self.level))
     }
 
-    pub(crate) fn nav_native(&mut self, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
-        let Some(this) = this else { return Ok(None) };
+    pub(crate) fn nav_native(&mut self, native: group::Nav, this: ObjectId, args: &mut [Value]) -> Result<Option<Value>, Error> {
         Ok(Some(match native {
-            Native::FindPathToward => {
+            group::Nav::FindPathToward => {
                 let Some(goal) = object_arg(args, 0) else {
                     self.diagnostics.log.push(format!("Warning: No goal for FindPathToward by {}", self.store.object(this).path));
                     return Ok(Some(Value::Object(None)));
                 };
                 Value::Object(self.find_path(this, Some(goal), Vector::ZERO, path_reset(args, 1))?)
             }
-            Native::FindPathTo => Value::Object(self.find_path(this, None, vec3(args.first()), path_reset(args, 1))?),
-            Native::FindRandomDest => {
-                let Some(pawn) = self.store.object_of(this, classes::Controller::Pawn) else { return Ok(Some(Value::Object(None))) };
+            group::Nav::FindPathTo => Value::Object(self.find_path(this, None, vec3(args.first()), path_reset(args, 1))?),
+            group::Nav::FindRandomDest => {
+                let Some(pawn) = self.store.read_or(this, classes::Controller::Pawn, None) else { return Ok(Some(Value::Object(None))) };
                 let weight = self.find_path_toward(this, pawn, None, Vector::ZERO, Evaluator::Random, path_reset(args, 0))?;
-                let goal = self.store.object_of(this, classes::Controller::RouteGoal).filter(|&g| weight > 0.0 && self.store.is_a(g, Kind::NavigationPoint));
+                let goal = self.store.read_or(this, classes::Controller::RouteGoal, None).filter(|&g| weight > 0.0 && self.store.is_a(g, Kind::NavigationPoint));
                 Value::Object(goal)
             }
-            Native::FindBestInventoryPath => {
-                let Some(pawn) = self.store.object_of(this, classes::Controller::Pawn) else { return Ok(Some(Value::Object(None))) };
+            group::Nav::FindBestInventoryPath => {
+                let Some(pawn) = self.store.read_or(this, classes::Controller::Pawn, None) else { return Ok(Some(Value::Object(None))) };
                 let weight = self.find_path_toward(this, pawn, None, Vector::ZERO, Evaluator::Inventory(float_arg(args, 0)), PathReset::Clear)?;
                 if let Some(min_weight) = args.first_mut() {
                     *min_weight = Value::Float(weight);
                 }
                 Value::Object(if weight > 0.0 { self.set_path(this, pawn, PathGoal::Initial)? } else { None })
             }
-            Native::actorReachable => {
-                let reachable = match (self.store.object_of(this, classes::Controller::Pawn), object_arg(args, 0)) {
+            group::Nav::actorReachable => {
+                let reachable = match (self.store.read_or(this, classes::Controller::Pawn, None), object_arg(args, 0)) {
                     (Some(pawn), Some(target)) => self.actor_reachable(pawn, target, LineOfSight::Unknown, AnchorCheck::Checked),
                     _ => {
                         self.diagnostics.log.push(format!("Warning: No pawn or goal for ActorReachable by {}", self.store.object(this).path));
@@ -375,24 +371,23 @@ impl<L: LoaderRef> Vm<L> {
                 };
                 Value::Bool(reachable)
             }
-            Native::pointReachable => {
-                let reachable = match self.store.object_of(this, classes::Controller::Pawn) {
+            group::Nav::pointReachable => {
+                let reachable = match self.store.read_or(this, classes::Controller::Pawn, None) {
                     Some(pawn) => self.point_reachable(pawn, vec3(args.first()), false),
                     None => false,
                 };
                 Value::Bool(reachable)
             }
-            Native::ClearPaths => {
-                if self.store.object_of(this, classes::Controller::Pawn).is_some() {
+            group::Nav::ClearPaths => {
+                if self.store.read_or(this, classes::Controller::Pawn, None).is_some() {
                     self.clear_paths();
                 }
                 return Ok(None);
             }
-            Native::BuildPathNodeLists | Native::BuildHomeNodeLists => {
-                build_node_lists(&mut self.store, &self.script.lookups.class_names, this, native == Native::BuildHomeNodeLists);
+            group::Nav::BuildPathNodeLists | group::Nav::BuildHomeNodeLists => {
+                build_node_lists(&mut self.store, &self.script.lookups.class_names, this, native == group::Nav::BuildHomeNodeLists);
                 return Ok(None);
             }
-            _ => return Err(Error::unknown_native(native)),
         }))
     }
 
@@ -402,18 +397,18 @@ impl<L: LoaderRef> Vm<L> {
         graph.search.clear(graph.nodes.len());
         for node in &graph.nodes {
             let actor = node.actor;
-            if self.store.flag_of(actor, classes::NavigationPoint::bEndPoint) {
+            if self.store.read_or(actor, classes::NavigationPoint::bEndPoint, false) {
                 self.store.set(actor, classes::NavigationPoint::bEndPoint, Value::Bool(false));
             }
-            let extra = self.store.int_of(actor, classes::NavigationPoint::ExtraCost);
-            if self.store.int_of(actor, classes::NavigationPoint::cost) != extra {
+            let extra = self.store.read_or(actor, classes::NavigationPoint::ExtraCost, 0);
+            if self.store.read_or(actor, classes::NavigationPoint::cost, 0) != extra {
                 self.store.set(actor, classes::NavigationPoint::cost, Value::Int(extra));
             }
         }
     }
 
     pub(crate) fn find_path(&mut self, controller: ObjectId, goal: Option<ObjectId>, location: Vector, reset: PathReset) -> Result<Option<ObjectId>, Error> {
-        let Some(pawn) = self.store.object_of(controller, classes::Controller::Pawn) else {
+        let Some(pawn) = self.store.read_or(controller, classes::Controller::Pawn, None) else {
             self.diagnostics.log.push(format!("Warning: No pawn for FindPath by {}", self.store.object(controller).path));
             return Ok(None);
         };
@@ -427,17 +422,14 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn set_path(&mut self, controller: ObjectId, pawn: ObjectId, goal: PathGoal) -> Result<Option<ObjectId>, Error> {
-        let mut best = match self.store.get(controller, classes::Controller::RouteCache) {
-            Some(Value::Array(cache)) => match cache.first() {
-                Some(&Value::Object(next)) => next,
-                _ => None,
-            },
+        let mut best = match self.store.element_of(controller, classes::Controller::RouteCache, 0) {
+            Some(Value::Object(next)) => next,
             _ => None,
         };
         if !self.valid_anchor(pawn) {
             return Ok(best);
         }
-        let route_goal = self.store.object_of(controller, classes::Controller::RouteGoal);
+        let route_goal = self.store.read_or(controller, classes::Controller::RouteGoal, None);
         let mut goals = goal_list(&self.store, controller);
         match goal {
             PathGoal::Intermediate => {
@@ -473,7 +465,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn handle_special(&mut self, controller: ObjectId, pawn: ObjectId, path: ObjectId) -> Result<Option<ObjectId>, Error> {
-        if !self.store.flag_of(controller, classes::Controller::bCanDoSpecial) || goal_list(&self.store, controller)[GOAL_LIST - 1].is_some() {
+        if !self.store.read_or(controller, classes::Controller::bCanDoSpecial, false) || goal_list(&self.store, controller)[GOAL_LIST - 1].is_some() {
             return Ok(Some(path));
         }
         let Some(Value::Object(Some(goal))) = self.event_value(path, crate::states::Event::SpecialHandling, [Value::Object(Some(pawn))])? else {
@@ -492,14 +484,14 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn breadth_path_to(&mut self, graph: &mut Graph, pawn: ObjectId, start: usize, start_weight: i32, evaluator: Evaluator) -> Result<Searched, Error> {
-        let can_crouch = self.store.flag_of(pawn, classes::Pawn::bCanCrouch);
+        let can_crouch = self.store.read_or(pawn, classes::Pawn::bCanCrouch, false);
         let (radius, height) = match can_crouch {
             true => self.crouch_size(pawn),
             false => self.store.collision_size(pawn),
         };
         let (radius, height) = (radius as i32, height as i32);
-        let max_fall = self.store.float_of(pawn, classes::Pawn::MaxFallSpeed) as i32;
-        let crouch_cost = 1.1 / self.store.float_of(pawn, classes::Pawn::WalkingPct);
+        let max_fall = self.store.read_or(pawn, classes::Pawn::MaxFallSpeed, 0.0) as i32;
+        let crouch_cost = 1.1 / self.store.read_or(pawn, classes::Pawn::WalkingPct, 0.0);
         let default_height = self.store.object(pawn).class.and_then(|c| self.store.default_value(c, classes::Actor::CollisionHeight)).as_ref().map_or(0.0, float);
         let flags = move_flags(&self.store, pawn);
         let mut search = std::mem::take(&mut graph.search);
@@ -507,20 +499,21 @@ impl<L: LoaderRef> Vm<L> {
             search.clear(graph.nodes.len());
         }
         search.weight[start] = start_weight;
-        let mut queue = BinaryHeap::from([Reverse((start_weight, start))]);
+        search.queue.clear();
+        search.queue.push(Reverse((start_weight, start)));
         let (mut best, mut best_weight) = (start, match evaluator { Evaluator::Inventory(least) => least, _ => 0.0 });
         let mut visits = 0;
-        while let Some(Reverse((w, current))) = queue.pop() {
+        while let Some(Reverse((w, current))) = search.queue.pop() {
             if w != search.weight[current] {
                 continue;
             }
             let actor = graph.nodes[current].actor;
             let value = match evaluator {
-                Evaluator::EndPoint => if self.store.flag_of(actor, classes::NavigationPoint::bEndPoint) { 1.0 } else { 0.0 },
+                Evaluator::EndPoint => if self.store.read_or(actor, classes::NavigationPoint::bEndPoint, false) { 1.0 } else { 0.0 },
                 Evaluator::Random => self.rng.frand(),
                 Evaluator::Inventory(_) => self.inventory_weight(actor, pawn, search.weight[current], best_weight)?,
             };
-            let blocked = self.store.flag_of(actor, classes::NavigationPoint::bBlocked);
+            let blocked = self.store.read_or(actor, classes::NavigationPoint::bBlocked, false);
             if value > best_weight && !blocked {
                 best_weight = value;
                 best = current;
@@ -545,8 +538,8 @@ impl<L: LoaderRef> Vm<L> {
                     continue;
                 }
                 let end_actor = graph.nodes[spec.end].actor;
-                let cost = self.store.int_of(end_actor, classes::NavigationPoint::cost);
-                let edge = if spec.forced && self.store.flag_of(end_actor, classes::NavigationPoint::bSpecialForced) {
+                let cost = self.store.read_or(end_actor, classes::NavigationPoint::cost, 0);
+                let edge = if spec.forced && self.store.read_or(end_actor, classes::NavigationPoint::bSpecialForced, false) {
                     let args = [Value::Object(Some(pawn)), Value::Object(Some(spec.object))];
                     let special = match self.event_value(end_actor, crate::states::Event::SpecialCost, args)? {
                         Some(Value::Int(cost)) => cost,
@@ -562,7 +555,7 @@ impl<L: LoaderRef> Vm<L> {
                 if next < search.weight[spec.end] {
                     search.weight[spec.end] = next;
                     search.previous[spec.end] = Some(current);
-                    queue.push(Reverse((next, spec.end)));
+                    search.queue.push(Reverse((next, spec.end)));
                 }
             }
         }
@@ -570,11 +563,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn inventory_weight(&mut self, spot: ObjectId, pawn: ObjectId, visited: i32, best: f32) -> Result<f32, Error> {
-        let Some(controller) = self.store.object_of(pawn, classes::Pawn::Controller).filter(|_| self.store.is_a(spot, Kind::InventorySpot)) else { return Ok(0.0) };
-        let Some(item) = self.store.object_of(spot, classes::InventorySpot::markedItem).filter(|&item| !self.store.is_deleted(item)) else { return Ok(0.0) };
-        let ready = self.is_probing(item, EProbe::Touch as u32)? || self.store.float_of(item, classes::Actor::LatentFloat) < PICKUP_RESPAWN_WAIT;
+        let Some(controller) = self.store.read_or(pawn, classes::Pawn::Controller, None).filter(|_| self.store.is_a(spot, Kind::InventorySpot)) else { return Ok(0.0) };
+        let Some(item) = self.store.read_or(spot, classes::InventorySpot::markedItem, None).filter(|&item| !self.store.is_deleted(item)) else { return Ok(0.0) };
+        let ready = self.is_probing(item, EProbe::Touch as u32)? || self.store.read_or(item, classes::Actor::LatentFloat, 0.0) < PICKUP_RESPAWN_WAIT;
         let visited = visited as f32;
-        if ready && best < self.store.float_of(item, classes::Pickup::MaxDesireability) / visited {
+        if ready && best < self.store.read_or(item, classes::Pickup::MaxDesireability, 0.0) / visited {
             let desire = self.event_value(controller, "Desireability", [Value::Object(Some(item))])?;
             return Ok(desire.as_ref().map_or(0.0, float) / visited);
         }
@@ -600,7 +593,7 @@ impl<L: LoaderRef> Vm<L> {
             if let Some(&node) = self.graph().index.get(&goal) {
                 end_anchor = Some(node);
             } else if self.store.is_a(goal, Kind::Pawn) && self.valid_anchor(goal) {
-                let anchor = self.store.object_of(goal, classes::Pawn::Anchor).and_then(|a| self.graph().index.get(&a).copied());
+                let anchor = self.store.read_or(goal, classes::Pawn::Anchor, None).and_then(|a| self.graph().index.get(&a).copied());
                 if let Some(anchor) = anchor {
                     end_anchor = Some(anchor);
                     end_distance = (self.graph().nodes[anchor].location - goal_location).size();
@@ -610,7 +603,7 @@ impl<L: LoaderRef> Vm<L> {
         if !self.valid_anchor(pawn) {
             self.store.set(pawn, classes::Pawn::Anchor, Value::Object(None));
         }
-        let mut anchor = self.store.object_of(pawn, classes::Pawn::Anchor).and_then(|a| self.graph().index.get(&a).copied());
+        let mut anchor = self.store.read_or(pawn, classes::Pawn::Anchor, None).and_then(|a| self.graph().index.get(&a).copied());
         let mut start_distance = 0.0;
         if anchor.is_none() || (end_anchor.is_none() && specified_end) {
             if reset == PathReset::Clear {
@@ -623,7 +616,7 @@ impl<L: LoaderRef> Vm<L> {
                 let (actor, node_location, node_radius) = (node.actor, node.location, node.radius);
                 self.store.set(pawn, classes::Pawn::Anchor, Value::Object(Some(actor)));
                 start_distance = (node_location - location).size();
-                if start_distance <= node_radius + self.store.float_of(pawn, classes::Actor::CollisionRadius) {
+                if start_distance <= node_radius + self.store.read_or(pawn, classes::Actor::CollisionRadius, 0.0) {
                     start_distance = 0.0;
                 }
                 anchor = Some(found);
@@ -684,8 +677,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn find_start_anchor(&mut self, pawn: ObjectId, location: Vector) -> Option<usize> {
-        let height = self.store.float_of(pawn, classes::Actor::CollisionHeight);
-        for candidate in self.nav_graph.as_ref().map_or_else(Vec::new, |graph| graph.nodes_near(&self.store, location)) {
+        let height = self.store.read_or(pawn, classes::Actor::CollisionHeight, 0.0);
+        for (_, candidate) in self.nav_graph.as_ref().map_or_else(Vec::new, |graph| graph.nodes_near(&self.store, location)) {
             let node = &self.graph().nodes[candidate];
             let (actor, node_location, node_height) = (node.actor, node.location, node.height);
             let visible = self.trace_world(node_location, location, Vector::ZERO).is_none()
@@ -698,10 +691,10 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn find_end_anchor(&mut self, pawn: ObjectId, goal: Option<ObjectId>, goal_location: Vector) -> Option<usize> {
-        let height = self.store.float_of(pawn, classes::Actor::CollisionHeight);
-        let goal_top = Vector::new(goal_location.x, goal_location.y, goal_location.z + goal.map_or(0.0, |g| self.store.float_of(g, classes::Actor::CollisionHeight)));
+        let height = self.store.read_or(pawn, classes::Actor::CollisionHeight, 0.0);
+        let goal_top = Vector::new(goal_location.x, goal_location.y, goal_location.z + goal.map_or(0.0, |g| self.store.read_or(g, classes::Actor::CollisionHeight, 0.0)));
         let target = goal.map_or(goal_location, |goal| self.store.vector(goal, classes::Actor::Location));
-        for candidate in self.nav_graph.as_ref().map_or_else(Vec::new, |graph| graph.nodes_near(&self.store, goal_location)) {
+        for (_, candidate) in self.nav_graph.as_ref().map_or_else(Vec::new, |graph| graph.nodes_near(&self.store, goal_location)) {
             let node = &self.graph().nodes[candidate];
             let (node_location, node_height) = (node.location, node.height);
             let visible = self.trace_world(goal_location, node_location, Vector::ZERO).is_none()
@@ -718,20 +711,22 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn valid_anchor(&self, pawn: ObjectId) -> bool {
-        let Some(anchor) = self.store.object_of(pawn, classes::Pawn::Anchor) else { return false };
-        !self.store.flag_of(anchor, classes::NavigationPoint::bBlocked)
+        let Some(anchor) = self.store.read_or(pawn, classes::Pawn::Anchor, None) else { return false };
+        !self.store.read_or(anchor, classes::NavigationPoint::bBlocked, false)
             && self.reached_destination(pawn, self.store.vector(anchor, classes::Actor::Location) - self.store.vector(pawn, classes::Actor::Location), Some(anchor))
     }
 
     fn set_route_cache(&mut self, controller: ObjectId, pawn: ObjectId, found: &FoundRoute) {
-        let (route, nodes) = self.nav_graph.get_or_insert_with(Graph::default).start_route(&mut self.store, controller, found);
+        let graph = self.nav_graph.get_or_insert_with(Graph::default);
+        let route = graph.start_route(&mut self.store, controller, found);
         let mut first = 0;
-        if let Some(&(next, next_location)) = nodes.get(1) {
+        if let Some(&n) = route.get(1) {
+            let (next, next_location, start_location) = (graph.nodes[n].actor, graph.nodes[n].location, graph.nodes[route[0]].location);
             first = 1;
             if found.start_distance > 0.0 {
                 let location = self.store.vector(pawn, classes::Actor::Location);
                 let to_pawn = (location - next_location).size();
-                let along = (nodes[0].1 - next_location).size();
+                let along = (start_location - next_location).size();
                 let skip = to_pawn < SKIP_ANCHOR_DISTANCE
                     && to_pawn < (along + found.start_distance) * SKIP_ANCHOR_SHARE
                     && self.trace_world(next_location, location, Vector::ZERO).is_none()
@@ -739,7 +734,7 @@ impl<L: LoaderRef> Vm<L> {
                 first = usize::from(skip);
             }
         }
-        self.nav_graph.get_or_insert_with(Graph::default).finish_route(&mut self.store, controller, pawn, &route, &nodes, first);
+        self.nav_graph.get_or_insert_with(Graph::default).finish_route(&mut self.store, controller, pawn, &route, first);
     }
 
     pub(crate) fn actor_reachable(&mut self, pawn: ObjectId, target: ObjectId, sight: LineOfSight, anchor: AnchorCheck) -> bool {
@@ -748,12 +743,12 @@ impl<L: LoaderRef> Vm<L> {
         }
         let location = self.store.vector(pawn, classes::Actor::Location);
         let there = self.store.vector(target, classes::Actor::Location);
-        let node = self.store.object_of(target, Prop::MyMarker).filter(|_| self.store.is_a(target, Kind::Pickup)).unwrap_or(target);
-        let radius = self.store.float_of(pawn, classes::Actor::CollisionRadius);
+        let node = self.store.read_or(target, Prop::MyMarker, None).filter(|_| self.store.is_a(target, Kind::Pickup)).unwrap_or(target);
+        let radius = self.store.read_or(pawn, classes::Actor::CollisionRadius, 0.0);
         if anchor == AnchorCheck::Checked
             && radius <= ANCHOR_SHORTCUT_MAX_RADIUS
             && self.store.is_a(node, Kind::NavigationPoint)
-            && self.store.object_of(pawn, classes::Pawn::Anchor) == Some(node)
+            && self.store.read_or(pawn, classes::Pawn::Anchor, None) == Some(node)
             && self.valid_anchor(pawn)
         {
             let reach = radius.max(ANCHOR_SHORTCUT_MIN_REACH);
@@ -767,19 +762,19 @@ impl<L: LoaderRef> Vm<L> {
         if squared > REACH_DISTANCE_SQUARED || hurt_by_volume(&self.store, pawn, target) {
             return false;
         }
-        let in_water = self.store.object_of(target, classes::Actor::PhysicsVolume).is_some_and(|volume| self.store.flag_of(volume, classes::PhysicsVolume::bWaterVolume));
-        let able = if in_water { self.store.flag_of(pawn, classes::Pawn::bCanSwim) } else { self.store.flag_of(pawn, classes::Pawn::bCanWalk) || self.store.flag_of(pawn, classes::Pawn::bCanFly) };
+        let in_water = self.store.read_or(target, classes::Actor::PhysicsVolume, None).is_some_and(|volume| self.store.read_or(volume, classes::PhysicsVolume::bWaterVolume, false));
+        let able = if in_water { self.store.read_or(pawn, classes::Pawn::bCanSwim, false) } else { self.store.read_or(pawn, classes::Pawn::bCanWalk, false) || self.store.read_or(pawn, classes::Pawn::bCanFly, false) };
         if !able {
             return false;
         }
         if sight == LineOfSight::Unknown {
-            let eyes = [location[0], location[1], location[2] + self.store.float_of(pawn, classes::Pawn::EyeHeight)];
+            let eyes = [location[0], location[1], location[2] + self.store.read_or(pawn, classes::Pawn::EyeHeight, 0.0)];
             if self.trace_world_actor(eyes.into(), there, Vector::ZERO).is_some_and(|(actor, ..)| actor != Some(target)) {
                 return false;
             }
         }
         if self.store.is_a(target, Kind::Pawn) {
-            let reach = radius + self.store.float_of(pawn, classes::Pawn::MeleeRange).min(radius * 1.5) + self.store.float_of(target, classes::Actor::CollisionRadius);
+            let reach = radius + self.store.read_or(pawn, classes::Pawn::MeleeRange, 0.0).min(radius * 1.5) + self.store.read_or(target, classes::Actor::CollisionRadius, 0.0);
             if squared <= reach * reach {
                 return true;
             }
@@ -791,7 +786,7 @@ impl<L: LoaderRef> Vm<L> {
     fn fitted_destination(&self, pawn: ObjectId, point: Vector) -> Vector {
         let (radius, height) = self.store.collision_size(pawn);
         let mut spot = point;
-        let fits = self.store.flag_of(pawn, classes::Actor::bCollideWorld) && crate::find_spot::find_spot(self, Vector::new(radius, radius, height), &mut spot);
+        let fits = self.store.read_or(pawn, classes::Actor::bCollideWorld, false) && crate::find_spot::find_spot(self, Vector::new(radius, radius, height), &mut spot);
         if fits { spot } else { point }
     }
 
@@ -802,7 +797,7 @@ impl<L: LoaderRef> Vm<L> {
             return false;
         }
         if !known_visible {
-            let eyes = [location[0], location[1], location[2] + self.store.float_of(pawn, classes::Pawn::EyeHeight)];
+            let eyes = [location[0], location[1], location[2] + self.store.read_or(pawn, classes::Pawn::EyeHeight, 0.0)];
             if self.trace_world(eyes.into(), point, Vector::ZERO).is_some() {
                 return false;
             }
@@ -812,7 +807,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn reachable(&mut self, pawn: ObjectId, from: Vector, to: Vector, goal: Option<ObjectId>) -> bool {
-        let crouches = self.store.flag_of(pawn, classes::Pawn::bCanCrouch) && !self.store.flag_of(pawn, classes::Pawn::bIsCrouched) && !self.store.is_a(pawn, Kind::FPSPawn);
+        let crouches = self.store.read_or(pawn, classes::Pawn::bCanCrouch, false) && !self.store.read_or(pawn, classes::Pawn::bIsCrouched, false) && !self.store.is_a(pawn, Kind::FPSPawn);
         let standing = self.store.collision_size(pawn);
         let crouched = self.crouch_size(pawn);
         if !crouches || standing == crouched {
@@ -825,8 +820,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn physics_reachable(&mut self, pawn: ObjectId, from: Vector, to: Vector, goal: Option<ObjectId>) -> bool {
-        let volume = self.store.object_of(pawn, classes::Actor::PhysicsVolume);
-        if volume.is_some_and(|volume| self.store.flag_of(volume, classes::PhysicsVolume::bWaterVolume)) {
+        let volume = self.store.read_or(pawn, classes::Actor::PhysicsVolume, None);
+        if volume.is_some_and(|volume| self.store.read_or(volume, classes::PhysicsVolume::bWaterVolume, false)) {
             return self.medium_reachable(pawn, from, to, goal, HAND_OFFS, Medium::Water);
         }
         if volume.is_some_and(|volume| self.store.is_a(volume, LADDER_VOLUME)) {
@@ -841,12 +836,12 @@ impl<L: LoaderRef> Vm<L> {
 
     fn ladder_reachable(&mut self, pawn: ObjectId, from: Vector, to: Vector, goal: Option<ObjectId>) -> bool {
         if let Some(goal) = goal
-            && let Some(ladder) = self.store.object_of(pawn, classes::Pawn::OnLadder)
+            && let Some(ladder) = self.store.read_or(pawn, classes::Pawn::OnLadder, None)
         {
             let goal_ladder = if self.store.is_a(goal, Kind::Ladder) {
-                self.store.object_of(goal, classes::Ladder::MyLadder)
+                self.store.read_or(goal, classes::Ladder::MyLadder, None)
             } else if self.store.physics_of(goal) == Some(EPhysics::Ladder) && self.store.is_a(goal, Kind::Pawn) {
-                self.store.object_of(goal, classes::Pawn::OnLadder)
+                self.store.read_or(goal, classes::Pawn::OnLadder, None)
             } else {
                 None
             };
@@ -858,7 +853,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn medium_reachable(&mut self, pawn: ObjectId, from: Vector, to: Vector, goal: Option<ObjectId>, hand_offs: u32, medium: Medium) -> bool {
-        let step_size = self.store.float_of(pawn, classes::Actor::CollisionRadius).max(FLY_STEP);
+        let step_size = self.store.read_or(pawn, classes::Actor::CollisionRadius, 0.0).max(FLY_STEP);
         let mut location = from;
         let reached = 'reach: {
             for _ in 0..WALK_STEPS {
@@ -873,7 +868,7 @@ impl<L: LoaderRef> Vm<L> {
                     Medium::Air => match moved {
                         WalkMove::HitGoal => break 'reach true,
                         WalkMove::Moved if self.water_at(location) => {
-                            break 'reach self.store.flag_of(pawn, classes::Pawn::bCanSwim) && !hurt_by_volume(&self.store, pawn, pawn) && hand_offs > 0 && self.medium_reachable(pawn, location, to, goal, hand_offs - 1, Medium::Water);
+                            break 'reach self.store.read_or(pawn, classes::Pawn::bCanSwim, false) && !hurt_by_volume(&self.store, pawn, pawn) && hand_offs > 0 && self.medium_reachable(pawn, location, to, goal, hand_offs - 1, Medium::Water);
                         }
                         WalkMove::Moved => {}
                         WalkMove::Stopped | WalkMove::Fell => break 'reach false,
@@ -900,13 +895,13 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn leave_water_reachable(&mut self, pawn: ObjectId, at: &mut Vector, to: Vector, goal: Option<ObjectId>, hand_offs: u32) -> Option<bool> {
-        if self.store.flag_of(pawn, classes::Pawn::bCanFly) {
+        if self.store.read_or(pawn, classes::Pawn::bCanFly, false) {
             return Some(self.medium_reachable(pawn, *at, to, goal, hand_offs, Medium::Air));
         }
-        if !self.store.flag_of(pawn, classes::Pawn::bCanWalk) || to.z >= at.z + SWIM_EXIT_HEIGHT {
+        if !self.store.read_or(pawn, classes::Pawn::bCanWalk, false) || to.z >= at.z + SWIM_EXIT_HEIGHT {
             return None;
         }
-        let rise = (self.store.float_of(pawn, classes::Actor::CollisionHeight) + MAX_STEP_HEIGHT).max(to.z - at.z);
+        let rise = (self.store.read_or(pawn, classes::Actor::CollisionHeight, 0.0) + MAX_STEP_HEIGHT).max(to.z - at.z);
         let risen = self.test_move(pawn, at, [0.0, 0.0, rise].into());
         (risen.time >= 1.0).then(|| self.medium_reachable(pawn, *at, to, goal, hand_offs, Medium::Air))
     }
@@ -939,12 +934,12 @@ impl<L: LoaderRef> Vm<L> {
 
     fn in_marked_warp_zone(&self, at: Vector, goal: Option<ObjectId>) -> bool {
         goal.filter(|&goal| self.store.is_a(goal, Kind::WarpZoneMarker))
-            .and_then(|goal| self.store.object_of(goal, classes::WarpZoneMarker::markedWarpZone))
+            .and_then(|goal| self.store.read_or(goal, classes::WarpZoneMarker::markedWarpZone, None))
             .is_some_and(|zone| self.zone_at(at) == Some(zone))
     }
 
     pub(crate) fn water_at(&mut self, point: Vector) -> bool {
-        self.physics_volume_at(point, None).ok().flatten().is_some_and(|volume| self.store.flag_of(volume, classes::PhysicsVolume::bWaterVolume))
+        self.physics_volume_at(point, None).ok().flatten().is_some_and(|volume| self.store.read_or(volume, classes::PhysicsVolume::bWaterVolume, false))
     }
 
     pub(crate) fn test_move(&mut self, pawn: ObjectId, at: &mut Vector, delta: Vector) -> MoveHit {
@@ -958,9 +953,9 @@ impl<L: LoaderRef> Vm<L> {
 
     fn walk_reachable(&mut self, pawn: ObjectId, from: Vector, to: Vector, goal: Option<ObjectId>) -> bool {
         let (radius, height) = self.store.collision_size(pawn);
-        let can_jump = self.store.flag_of(pawn, classes::Pawn::bCanJump);
+        let can_jump = self.store.read_or(pawn, classes::Pawn::bCanJump, false);
         let mut step_size = radius.max(if can_jump { 128.0 } else { 12.0 });
-        let jump_target = goal.map_or(to, |goal| Vector::new(to.x, to.y, to.z - self.store.float_of(goal, classes::Actor::CollisionHeight) + height));
+        let jump_target = goal.map_or(to, |goal| Vector::new(to.x, to.y, to.z - self.store.read_or(goal, classes::Actor::CollisionHeight, 0.0) + height));
         let hurt = hurt_by_volume(&self.store, pawn, pawn);
         let mut location = from;
         let reached = 'walk: {
@@ -989,7 +984,7 @@ impl<L: LoaderRef> Vm<L> {
                     WalkMove::Moved => {}
                     WalkMove::HitGoal => answer = Some(true),
                     _ if outside => answer = Some(false),
-                    _ if self.store.flag_of(pawn, classes::Pawn::bCanFly) => answer = Some(self.medium_reachable(pawn, location, to, goal, HAND_OFFS, Medium::Air)),
+                    _ if self.store.read_or(pawn, classes::Pawn::bCanFly, false) => answer = Some(self.medium_reachable(pawn, location, to, goal, HAND_OFFS, Medium::Air)),
                     WalkMove::Stopped if can_jump => {
                         let jumped;
                         (location, jumped) = self.find_jump_up(pawn, location, step);
@@ -1004,13 +999,13 @@ impl<L: LoaderRef> Vm<L> {
                     WalkMove::Fell | WalkMove::Stopped => answer = Some(false),
                 }
                 let volume = self.physics_volume_at(location, None).ok().flatten();
-                if volume.is_some_and(|volume| self.store.flag_of(volume, classes::PhysicsVolume::bWaterVolume)) {
-                    break 'walk if self.store.flag_of(pawn, classes::Pawn::bCanSwim) { self.medium_reachable(pawn, location, to, goal, HAND_OFFS, Medium::Water) } else { answer.unwrap_or(false) };
+                if volume.is_some_and(|volume| self.store.read_or(volume, classes::PhysicsVolume::bWaterVolume, false)) {
+                    break 'walk if self.store.read_or(pawn, classes::Pawn::bCanSwim, false) { self.medium_reachable(pawn, location, to, goal, HAND_OFFS, Medium::Water) } else { answer.unwrap_or(false) };
                 }
-                if let Some(ladder) = volume.filter(|&volume| self.store.flag_of(pawn, classes::Pawn::bCanClimbLadders) && self.store.is_a(volume, LADDER_VOLUME))
-                    && let Some(goal) = goal.filter(|&goal| self.store.object_of(goal, classes::Actor::PhysicsVolume) == Some(ladder))
+                if let Some(ladder) = volume.filter(|&volume| self.store.read_or(pawn, classes::Pawn::bCanClimbLadders, false) && self.store.is_a(volume, LADDER_VOLUME))
+                    && let Some(goal) = goal.filter(|&goal| self.store.read_or(goal, classes::Actor::PhysicsVolume, None) == Some(ladder))
                 {
-                    let reach = height.max(self.store.float_of(goal, classes::Actor::CollisionHeight));
+                    let reach = height.max(self.store.read_or(goal, classes::Actor::CollisionHeight, 0.0));
                     break 'walk self.store.vector(ladder, classes::LadderVolume::ClimbDir).dot(to - location).abs() < reach;
                 }
                 if let Some(answer) = answer {
@@ -1128,7 +1123,7 @@ mod tests {
 
     #[test]
     fn clearing_a_search_forgets_every_weight_and_step() {
-        let mut search = Search { weight: vec![5, 7], previous: vec![Some(1), None] };
+        let mut search = Search { weight: vec![5, 7], previous: vec![Some(1), None], queue: BinaryHeap::new() };
         search.clear(3);
         assert_eq!(search.weight, vec![UNVISITED; 3]);
         assert_eq!(search.previous, vec![None; 3]);

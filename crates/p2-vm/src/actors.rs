@@ -29,6 +29,8 @@ pub(crate) struct DynamicActors {
     unsorted: Vec<ObjectId>,
     /// `Owner` and `Touching` are `const` in script (unverified), so only natives write them.
     linked_statics: Option<std::collections::BTreeSet<ObjectId>>,
+    spare: Vec<ObjectId>,
+    pending: Vec<bool>,
 }
 
 impl DynamicActors {
@@ -58,7 +60,9 @@ impl DynamicActors {
 
     fn walk(&mut self, is_static: impl Fn(ObjectId) -> bool) -> Vec<ObjectId> {
         self.sort_new(is_static);
-        self.ids.clone()
+        let mut list = std::mem::take(&mut self.spare);
+        list.clone_from(&self.ids);
+        list
     }
 
     fn sort_new(&mut self, is_static: impl Fn(ObjectId) -> bool) {
@@ -87,7 +91,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn place_attachment(&mut self, actor: ObjectId, location: Vector, axes: [Vector; 3]) {
-        if self.store.is_deleted(actor) || self.store.object_of(actor, classes::Actor::Base).is_none() || !self.on_bone(actor) {
+        if self.store.is_deleted(actor) || self.store.read_or(actor, classes::Actor::Base, None).is_none() || !self.on_bone(actor) {
             return;
         }
         self.store.set_undrawn(actor, classes::Actor::Location, Value::Vector(location));

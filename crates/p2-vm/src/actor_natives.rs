@@ -5,8 +5,8 @@ use p2_package::Ini;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::enums::{EPhysics, FluidType};
-use crate::native_id::Native;
-use crate::natives::{bool_arg, float_arg, given, int_arg, name_arg, object_arg, optional_float, rot3, set_out, text_arg, vec3};
+use crate::native_id::group;
+use crate::natives::{bool_arg, float_arg, given, int_arg, name_arg, object_arg, optional_float, rot3, set_out, str_arg, text_arg, vec3};
 use crate::{BoneDirection, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, ParticleCommand, Prop, Value, Vm};
 use crate::classes;
 
@@ -137,8 +137,8 @@ impl<L: LoaderRef> Vm<L> {
         if !self.store.is_a(hud, Kind::HUD) {
             return;
         }
-        let texture_movie = self.store.object_of(hud, classes::HUD::TextureMovie).and_then(|texture| self.store.object_of(texture, classes::MovieTexture::Movie));
-        for movie in [self.store.object_of(hud, classes::HUD::Movie), texture_movie].into_iter().flatten() {
+        let texture_movie = self.store.read_or(hud, classes::HUD::TextureMovie, None).and_then(|texture| self.store.read_or(texture, classes::MovieTexture::Movie, None));
+        for movie in [self.store.read_or(hud, classes::HUD::Movie, None), texture_movie].into_iter().flatten() {
             self.actor_fx.movies.remove(&movie);
         }
     }
@@ -150,10 +150,10 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn fluid_hit_seen(&mut self, feeder: ObjectId, args: &[Value; 6]) {
-        let Some(kind) = FluidType::from_byte(self.store.byte_of(feeder, classes::Fluid::MyType)).filter(|_| self.actor_fx.fluid_hits.len() < MOST_KEPT_FLUID_HITS) else {
+        let Some(kind) = FluidType::from_byte(self.store.read_or(feeder, classes::Fluid::MyType, 0u8)).filter(|_| self.actor_fx.fluid_hits.len() < MOST_KEPT_FLUID_HITS) else {
             return;
         };
-        let quantity = self.store.float_of(feeder, Prop::QuantityPerHit);
+        let quantity = self.store.read_or(feeder, Prop::QuantityPerHit, 0.0);
         self.actor_fx.fluid_hits.push(fluid_hit(feeder, kind, quantity, args));
     }
 
@@ -198,7 +198,7 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.get(projector, classes::Projector::bProjectStaticMesh) != Some(Value::Bool(true)) {
             return;
         }
-        let Some(texture) = self.store.object_of(projector, classes::Projector::ProjTexture) else { return };
+        let Some(texture) = self.store.read_or(projector, classes::Projector::ProjTexture, None) else { return };
         let Some(frustum) = self.projector_frustum(projector, texture) else {
             self.diagnostics.log.push(format!("Projector texture {} has no size: it attaches to no actor", self.store.object(texture).path));
             return;
@@ -225,7 +225,7 @@ impl<L: LoaderRef> Vm<L> {
                         project_tag,
                         self.store.get(actor, classes::Actor::bAcceptsProjectors) == Some(Value::Bool(true)) || self.moving_receiver(actor),
                         name(self.store.get(actor, classes::Actor::Tag)),
-                        self.store.object_of(actor, classes::Actor::StaticMesh).is_some(),
+                        self.store.read_or(actor, classes::Actor::StaticMesh, None).is_some(),
                     )
                     && self.shapes_overlap(projector, actor)
             })
@@ -274,7 +274,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn level_seconds(&self) -> f32 {
-        self.level.map_or(0.0, |level| self.store.float_of(level, classes::LevelInfo::TimeSeconds))
+        self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0))
     }
 
     fn system_path(&self, path: &str) -> Option<PathBuf> {
@@ -328,18 +328,17 @@ impl<L: LoaderRef> Vm<L> {
         self.actor_fx.movie_textures.iter().map(|(&texture, &movie)| (texture, movie))
     }
 
-    pub(crate) fn actor_native(&mut self, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
-        let Some(this) = this else { return Ok(None) };
+    pub(crate) fn actor_native(&mut self, native: group::Actor, this: ObjectId, args: &mut [Value]) -> Result<Option<Value>, Error> {
         let unknown = || Error::unknown_native(native);
         let value = match native {
-            Native::AttachActor | Native::DetachActor if self.store.is_a(this, Kind::Projector) => {
-                if let Some(actor) = object_arg(args, 0).filter(|_| native == Native::DetachActor || self.actor_fx.rendered.contains(&this)) {
-                    if native == Native::AttachActor {
+            group::Actor::AttachActor | group::Actor::DetachActor if self.store.is_a(this, Kind::Projector) => {
+                if let Some(actor) = object_arg(args, 0).filter(|_| native == group::Actor::DetachActor || self.actor_fx.rendered.contains(&this)) {
+                    if native == group::Actor::AttachActor {
                         self.prune_abandoned_projections();
                     }
-                    let weapon = if self.store.is_a(actor, Kind::Pawn) { self.store.object_of(actor, classes::Pawn::Weapon) } else { None };
+                    let weapon = if self.store.is_a(actor, Kind::Pawn) { self.store.read_or(actor, classes::Pawn::Weapon, None) } else { None };
                     for target in std::iter::once(actor).chain(weapon) {
-                        if native == Native::DetachActor {
+                        if native == group::Actor::DetachActor {
                             self.actor_fx.projected.retain(|&pair| pair != (this, target));
                         } else if !self.actor_fx.projected.contains(&(this, target)) {
                             self.actor_fx.projected.push((this, target));
@@ -348,44 +347,44 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 return Ok(None);
             }
-            Native::Kill if self.store.is_a(this, Kind::Emitter) => {
+            group::Actor::Kill if self.store.is_a(this, Kind::Emitter) => {
                 self.kill_emitter(this);
                 return Ok(None);
             }
-            Native::SpawnParticle if self.store.is_a(this, self.script.lookups.class_names.particle_emitter) => {
-                let max = self.store.int_of(this, classes::ParticleEmitter::MaxParticles);
+            group::Actor::SpawnParticle if self.store.is_a(this, self.script.lookups.class_names.particle_emitter) => {
+                let max = self.store.read_or(this, classes::ParticleEmitter::MaxParticles, 0);
                 let amount = spawn_count(int_arg(args, 0), max);
                 let offset = self.store.vector(this, classes::ParticleEmitter::StartLocationOffset);
                 for _ in 0..amount {
                     self.host.commands.push(HostCommand::Particle(ParticleCommand::Spawn { emitter: this, offset, line: None }));
                 }
                 if amount > 0 {
-                    let active = self.store.int_of(this, classes::ParticleEmitter::ActiveParticles);
+                    let active = self.store.read_or(this, classes::ParticleEmitter::ActiveParticles, 0);
                     self.store.set(this, classes::ParticleEmitter::ActiveParticles, Value::Int((active + amount).min(max)));
                 }
                 return Ok(None);
             }
-            Native::Pling if self.store.is_a(this, self.script.lookups.class_names.fluid_surface_info) => {
+            group::Actor::Pling if self.store.is_a(this, self.script.lookups.class_names.fluid_surface_info) => {
                 let pling = FluidPling { surface: this, position: vec3(args.first()), strength: float_arg(args, 1), radius: float_arg(args, 2) };
                 queue(&mut self.actor_fx.plings, pling);
                 return Ok(None);
             }
-            Native::GetCameraLocation if self.store.is_a(this, self.script.lookups.class_names.canvas) => {
+            group::Actor::GetCameraLocation if self.store.is_a(this, self.script.lookups.class_names.canvas) => {
                 let (location, rotation) = self.camera();
                 set_out(args, 0, Value::Vector(location));
                 set_out(args, 1, Value::Rotator(rotation));
                 return Ok(None);
             }
-            Native::ScreenToWorld => {
+            group::Actor::ScreenToWorld => {
                 let Vector { x, y, .. } = vec3(args.first());
                 let (_, rotation) = self.camera();
                 let fov = self.player_fov().unwrap_or(crate::DEFAULT_FOV);
-                let (width, height) = self.media.canvas.object.map_or((0, 0), |c| (self.store.int_of(c, classes::Canvas::SizeX), self.store.int_of(c, classes::Canvas::SizeY)));
+                let (width, height) = self.media.canvas.object.map_or((0, 0), |c| (self.store.read_or(c, classes::Canvas::SizeX, 0), self.store.read_or(c, classes::Canvas::SizeY, 0)));
                 Value::Vector(screen_to_near_plane([x, y], [width as f32, height as f32], fov, rotation))
             }
-            Native::PlayFlashbangSound => {
+            group::Actor::PlayFlashbangSound => {
                 if let Some(sound) = object_arg(args, 0) {
-                    let volume = self.sound_volume().clamp(0.0, 1.0);
+                    let volume = self.audio().sound_volume.clamp(0.0, 1.0);
                     let sound = self.store.object(sound).path.clone();
                     let played = crate::PlayedSound { actor: Some(this), sound, slot: 0, volume, radius: FLASHBANG_RADIUS, pitch: 1.0, attenuate: false, no_override: false, allow_pause: true, occlusion: crate::ESoundOcclusion::None, flashbang: Some(float_arg(args, 1).max(0.0)), location: None, max_priority: false, in_scene: self.sound_in_scene(Some(this)) };
                     self.subtitle_insert_sound(played.actor, &played.sound);
@@ -393,7 +392,7 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 return Ok(None);
             }
-            Native::GetCacheEntry => {
+            group::Actor::GetCacheEntry => {
                 let entry = usize::try_from(int_arg(args, 0)).ok().and_then(|n| {
                     let ini = Ini::read(self.cache_dir()?.join(CACHE_INI)).ok()?;
                     ini.section(CACHE_SECTION).iter().filter(|(_, file)| !file.is_empty()).nth(n).cloned()
@@ -403,84 +402,80 @@ impl<L: LoaderRef> Vm<L> {
                 set_out(args, 2, Value::Str(file.into()));
                 Value::Bool(entry.is_some())
             }
-            Native::MoveCacheEntry => Value::Bool(self.move_cache_entry(&text_arg(args, 0), &text_arg(args, 1)).is_some()),
-            Native::AddSpawnProperty => {
+            group::Actor::MoveCacheEntry => Value::Bool(self.move_cache_entry(str_arg(args, 0), str_arg(args, 1)).is_some()),
+            group::Actor::AddSpawnProperty => {
                 for (field, n) in [(classes::Actor::SpawnPropertyText, 0), (classes::Actor::SpawnPropertyValue, 1)] {
                     let mut list = match self.store.get(this, field) {
                         Some(Value::Array(list)) => list,
                         _ => Vec::new(),
                     };
-                    list.push(Value::Str(text_arg(args, n).into()));
+                    list.push(Value::Str(str_arg(args, n).into()));
                     self.store.set(this, field, Value::Array(list));
                 }
                 return Ok(None);
             }
             // Retail ships no code for DrawColoredText and ReplaceTexture, so a call is a fatal script error there.
-            Native::GraphData | Native::DrawColoredText | Native::ReplaceTexture => return Ok(None),
+            group::Actor::GraphData | group::Actor::DrawColoredText | group::Actor::ReplaceTexture => return Ok(None),
             _ => return Err(unknown()),
         };
         Ok(Some(value))
     }
 
-    pub(crate) fn bone_native(&mut self, native: Native, this: ObjectId, args: &[Value]) -> Result<Option<Value>, Error> {
+    pub(crate) fn bone_native(&mut self, native: group::Bone, this: ObjectId, args: &[Value]) -> Option<Value> {
         match native {
-            Native::SetBoneRotation => {
+            group::Bone::SetBoneRotation => {
                 let turn = if given(args, 1) { rot3(args.get(1)) } else { Rotator::ZERO };
                 let (space, alpha) = (int_arg(args, 2), optional_float(args, 3, 1.0));
                 self.set_bone_rotation(this, name_arg(args, 0), turn, space, alpha);
             }
-            Native::SetBoneLocation => {
+            group::Bone::SetBoneLocation => {
                 let location = if given(args, 1) { vec3(args.get(1)) } else { Vector::ZERO };
                 let alpha = optional_float(args, 2, 0.0);
                 if let Some(entry) = self.bone_control(this, name_arg(args, 0)) {
                     (entry.location, entry.location_alpha) = (location, alpha);
                 }
             }
-            Native::SetBoneDirection => {
+            group::Bone::SetBoneDirection => {
                 let turn = rot3(args.get(1));
                 let translation = if given(args, 2) { vec3(args.get(2)) } else { Vector::ZERO };
                 let alpha = optional_float(args, 3, 1.0);
                 self.set_bone_direction(this, BoneDirection { bone: name_arg(args, 0), turn, translation, alpha });
             }
-            _ => return Err(Error::unknown_native(native)),
         }
-        Ok(None)
+        None
     }
 
-    pub(crate) fn lod_native(&mut self, native: Native, this: ObjectId, args: &[Value]) -> Result<Option<Value>, Error> {
+    pub(crate) fn lod_native(&mut self, native: group::Lod, this: ObjectId, args: &[Value]) -> Option<Value> {
         let value = match native {
-            Native::SetLodStaticMesh => {
+            group::Lod::SetLodStaticMesh => {
                 let (distance, mesh) = (float_arg(args, 0), object_arg(args, 1));
                 let list = self.actor_fx.lods.entry(this).or_default();
                 match list.iter_mut().find(|(d, _)| *d == distance) {
                     Some(entry) => entry.1 = mesh,
                     None => list.push((distance, mesh)),
                 }
-                return Ok(None);
+                return None;
             }
-            Native::ClearLodStaticMesh => {
+            group::Lod::ClearLodStaticMesh => {
                 self.actor_fx.lods.remove(&this);
-                return Ok(None);
+                return None;
             }
-            Native::DeleteLodStaticMesh => {
+            group::Lod::DeleteLodStaticMesh => {
                 let (distance, mesh) = (float_arg(args, 0), object_arg(args, 1));
                 let list = self.actor_fx.lods.entry(this).or_default();
                 let before = list.len();
                 list.retain(|&entry| !lod_deleted(distance, mesh, entry));
                 Value::Int((before - list.len()) as i32)
             }
-            _ => return Err(Error::unknown_native(native)),
         };
-        Ok(Some(value))
+        Some(value)
     }
 
-    pub(crate) fn karma_state_native(&mut self, native: Native, this: ObjectId, args: &mut [Value]) -> Result<Option<Value>, Error> {
+    pub(crate) fn karma_state_native(&mut self, native: group::KarmaState, this: ObjectId, args: &mut [Value]) -> Option<Value> {
         match native {
-            Native::KSetCOMOffset | Native::KSetInertiaTensor => {
-                let Some(params) = self.store.object_of(this, classes::Actor::KParams).filter(|&k| self.store.is_a(k, Kind::KarmaParamsRBFull)) else {
-                    return Ok(None);
-                };
-                if native == Native::KSetCOMOffset {
+            group::KarmaState::KSetCOMOffset | group::KarmaState::KSetInertiaTensor => {
+                let params = self.store.read_or(this, classes::Actor::KParams, None).filter(|&k| self.store.is_a(k, Kind::KarmaParamsRBFull))?;
+                if native == group::KarmaState::KSetCOMOffset {
                     self.store.set_vector(params, classes::KarmaParamsRBFull::KCOMOffset, vec3(args.first()));
                 } else {
                     for (i, x) in [vec3(args.first()), vec3(args.get(1))].into_iter().flat_map(<[f32; 3]>::from).enumerate() {
@@ -489,40 +484,39 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 self.karma_refresh_inertia(this);
             }
-            Native::KGetCOMOffset => {
+            group::KarmaState::KGetCOMOffset => {
                 if let Some((_, com_offset)) = self.karma_mass_frame(this) {
                     set_out(args, 0, Value::Vector(com_offset));
                 }
             }
-            Native::KGetInertiaTensor => {
+            group::KarmaState::KGetInertiaTensor => {
                 // Retail fills the first vector with elements 3-5 and the second with 0-2, the reverse of KSetInertiaTensor.
                 if let Some((t, _)) = self.karma_mass_frame(this) {
                     set_out(args, 0, Value::Vector(Vector::new(t[3], t[4], t[5])));
                     set_out(args, 1, Value::Vector(Vector::new(t[0], t[1], t[2])));
                 }
             }
-            Native::KGetConstraintForce => {
+            group::KarmaState::KGetConstraintForce => {
                 if let Some([force, _]) = self.karma_joint_load(this) {
                     set_out(args, 0, Value::Vector(force));
                 }
             }
-            Native::KGetConstraintTorque => {
+            group::KarmaState::KGetConstraintTorque => {
                 if let Some([_, torque]) = self.karma_joint_load(this) {
                     set_out(args, 0, Value::Vector(torque));
                 }
             }
-            Native::KUpdateConstraintParams => self.karma_update_joint(this),
-            _ => return Err(Error::unknown_native(native)),
+            group::KarmaState::KUpdateConstraintParams => self.karma_update_joint(this),
         }
-        Ok(None)
+        None
     }
 
-    pub(crate) fn movie_native(&mut self, native: Native, this: ObjectId, args: &[Value]) -> Result<Option<Value>, Error> {
-        if native != Native::InitializeMovie && !self.store.is_a(this, Kind::Movie) {
+    pub(crate) fn movie_native(&mut self, native: group::Movie, this: ObjectId, args: &[Value]) -> Result<Option<Value>, Error> {
+        if native != group::Movie::InitializeMovie && !self.store.is_a(this, Kind::Movie) {
             return Err(Error::unknown_native(native));
         }
         let value = match native {
-            Native::Play => {
+            group::Movie::Play => {
                 let previous = self.actor_fx.movies.get(&this).map_or((0, 0, 0), |m| (m.width, m.height, m.plays));
                 let state = MovieState {
                     file: text_arg(args, 0),
@@ -538,22 +532,22 @@ impl<L: LoaderRef> Vm<L> {
                 self.actor_fx.movies.insert(this, state);
                 return Ok(None);
             }
-            Native::StopNow | Native::StopAtEnd | Native::Pause => {
+            group::Movie::StopNow | group::Movie::StopAtEnd | group::Movie::Pause => {
                 if let Some(movie) = self.actor_fx.movies.get_mut(&this) {
                     match native {
-                        Native::StopNow => movie.playing = false,
-                        Native::StopAtEnd => movie.looping = false,
+                        group::Movie::StopNow => movie.playing = false,
+                        group::Movie::StopAtEnd => movie.looping = false,
                         _ => movie.paused = bool_arg(args, 0),
                     }
                 }
                 return Ok(None);
             }
-            Native::IsPlaying => Value::Bool(self.actor_fx.movies.get(&this).is_some_and(|m| m.playing)),
-            Native::IsPaused => Value::Bool(self.actor_fx.movies.get(&this).is_some_and(|m| m.paused)),
-            Native::GetWidth => Value::Int(self.actor_fx.movies.get(&this).map_or(0, |m| m.width)),
-            Native::GetHeight => Value::Int(self.actor_fx.movies.get(&this).map_or(0, |m| m.height)),
-            Native::InitializeMovie => {
-                let movie = match self.store.object_of(this, classes::MovieTexture::Movie) {
+            group::Movie::IsPlaying => Value::Bool(self.actor_fx.movies.get(&this).is_some_and(|m| m.playing)),
+            group::Movie::IsPaused => Value::Bool(self.actor_fx.movies.get(&this).is_some_and(|m| m.paused)),
+            group::Movie::GetWidth => Value::Int(self.actor_fx.movies.get(&this).map_or(0, |m| m.width)),
+            group::Movie::GetHeight => Value::Int(self.actor_fx.movies.get(&this).map_or(0, |m| m.height)),
+            group::Movie::InitializeMovie => {
+                let movie = match self.store.read_or(this, classes::MovieTexture::Movie, None) {
                     Some(movie) => movie,
                     None => {
                         let class = self.find_class(ENGINE, MOVIE_CLASS)?;
@@ -569,12 +563,11 @@ impl<L: LoaderRef> Vm<L> {
                 let previous = self.actor_fx.movies.get(&movie).map_or(0, |m| m.plays);
                 let playing = !file.is_empty();
                 let plays = if playing { previous.wrapping_add(1) } else { previous };
-                let frame_rate = self.store.int_of(this, classes::MovieTexture::FrameRate);
+                let frame_rate = self.store.read_or(this, classes::MovieTexture::FrameRate, 0);
                 self.actor_fx.movies.insert(movie, MovieState { file, looping: true, playing, plays, frame_rate, ..MovieState::default() });
                 self.actor_fx.movie_textures.insert(this, movie);
                 return Ok(None);
             }
-            _ => return Err(Error::unknown_native(native)),
         };
         Ok(Some(value))
     }
@@ -708,16 +701,16 @@ mod tests {
         let (mut vm, actor, plain, full) = karma_params_vm("karma-rbfull-com");
         let offset = Vector::new(1.0, -2.0, 0.5);
         vm.store.set(actor, classes::Actor::KParams, Value::Object(Some(full)));
-        vm.karma_state_native(Native::KSetCOMOffset, actor, &mut [Value::Vector(offset)]).unwrap();
+        vm.karma_state_native(group::KarmaState::KSetCOMOffset, actor, &mut [Value::Vector(offset)]);
         let mut out = [Value::Vector(Vector::ZERO)];
-        vm.karma_state_native(Native::KGetCOMOffset, actor, &mut out).unwrap();
+        vm.karma_state_native(group::KarmaState::KGetCOMOffset, actor, &mut out);
         assert!(matches!(out[0], Value::Vector(v) if v == offset));
         assert_eq!(vm.karma_inertia(actor).1, offset * 2.0 * p2_physics::UNITS_PER_METER);
 
         vm.store.set(actor, classes::Actor::KParams, Value::Object(Some(plain)));
-        vm.karma_state_native(Native::KSetCOMOffset, actor, &mut [Value::Vector(Vector::new(9.0, 9.0, 9.0))]).unwrap();
+        vm.karma_state_native(group::KarmaState::KSetCOMOffset, actor, &mut [Value::Vector(Vector::new(9.0, 9.0, 9.0))]);
         let mut untouched = [Value::Vector(Vector::ZERO)];
-        vm.karma_state_native(Native::KGetCOMOffset, actor, &mut untouched).unwrap();
+        vm.karma_state_native(group::KarmaState::KGetCOMOffset, actor, &mut untouched);
         assert!(matches!(untouched[0], Value::Vector(v) if v == Vector::ZERO));
         assert_eq!(vm.store.vector(full, classes::KarmaParamsRBFull::KCOMOffset), offset);
     }
@@ -725,27 +718,27 @@ mod tests {
     #[test]
     fn k_mass_and_damping_use_karma_params_only() {
         let (mut vm, actor, params, _) = karma_params_vm("karma-params-mass");
-        let mass = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>| match vm.karma_native(Native::KGetMass, Some(actor), &mut []) {
+        let mass = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>| match vm.karma_native(group::Karma::KGetMass, actor, &mut []) {
             Ok(Some(Value::Float(m))) => m,
             _ => f32::NAN,
         };
         vm.store.set(actor, classes::Actor::KParams, Value::Object(Some(params)));
-        vm.karma_native(Native::KSetMass, Some(actor), &mut [Value::Float(-1.0)]).unwrap();
+        vm.karma_native(group::Karma::KSetMass, actor, &mut [Value::Float(-1.0)]).unwrap();
         assert_eq!(mass(&mut vm), -1.0);
-        vm.karma_native(Native::KSetDampingProps, Some(actor), &mut [Value::Float(0.1), Value::Float(0.2)]).unwrap();
+        vm.karma_native(group::Karma::KSetDampingProps, actor, &mut [Value::Float(0.1), Value::Float(0.2)]).unwrap();
         let mut out = [Value::Float(0.0), Value::Float(0.0)];
-        vm.karma_native(Native::KGetDampingProps, Some(actor), &mut out).unwrap();
+        vm.karma_native(group::Karma::KGetDampingProps, actor, &mut out).unwrap();
         assert!(matches!(out, [Value::Float(a), Value::Float(b)] if a == 0.1 && b == 0.2));
 
         let class = vm.find_class("Fixture", "KarmaParamsCollision").unwrap();
         let collision = vm.new_object(class, None);
         vm.store.set(actor, classes::Actor::KParams, Value::Object(Some(collision)));
-        vm.karma_native(Native::KSetMass, Some(actor), &mut [Value::Float(9.0)]).unwrap();
+        vm.karma_native(group::Karma::KSetMass, actor, &mut [Value::Float(9.0)]).unwrap();
         assert_eq!(mass(&mut vm), 0.0);
         let mut kept = [Value::Float(7.0), Value::Float(7.0)];
-        vm.karma_native(Native::KGetDampingProps, Some(actor), &mut kept).unwrap();
+        vm.karma_native(group::Karma::KGetDampingProps, actor, &mut kept).unwrap();
         assert!(matches!(kept, [Value::Float(a), Value::Float(b)] if a == 7.0 && b == 7.0));
-        assert_eq!(vm.store.float_of(params, classes::KarmaParams::KMass), -1.0);
+        assert_eq!(vm.store.read_or(params, classes::KarmaParams::KMass, 0.0), -1.0);
     }
 
     #[test]

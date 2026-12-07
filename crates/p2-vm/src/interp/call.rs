@@ -1,27 +1,10 @@
 use std::sync::Arc;
-use p2_script::{Callee, Expr};
+use p2_script::Callee;
 use crate::{ClassId, Error, ObjectId, LoaderRef, Value, Vm};
-use super::{
-    Caller, Frame, Function, Place, SITE_FUNCTION_MASK, Target, is_place, linked, set_link, site_key, truthy,
-};
+use super::compile::SiteArgs;
+use super::{Caller, Frame, Function, Place, SITE_FUNCTION_MASK, Target, linked, set_link, site_key};
 
 impl<L: LoaderRef> Vm<L> {
-    pub(super) fn eval_call(
-        &mut self,
-        frame: &mut Frame,
-        callee: Callee,
-        args: &[Expr],
-        context: Option<ObjectId>,
-        link: Option<u32>,
-    ) -> Result<Option<Value>, Error> {
-        if self.call_on_stub(frame, callee, context) {
-            return Ok(None);
-        }
-        let class = self.context_class(context)?.unwrap_or(frame.class);
-        let function = self.call_target(frame, callee, context, class, link)?;
-        self.call_resolved(frame, &function, args, context, class)
-    }
-
     pub(super) fn call_on_stub(&mut self, frame: &Frame, callee: Callee, context: Option<ObjectId>) -> bool {
         if let (Callee::Virtual(name), Some(target)) = (callee, context)
             && self.store.object(target).class.is_none()
@@ -41,96 +24,53 @@ impl<L: LoaderRef> Vm<L> {
         false
     }
 
-    fn call_resolved(
+    fn arg_value(&mut self, frame: &mut Frame, args: &SiteArgs<L>, position: usize, out: bool) -> Result<Option<(Value, Option<Place>)>, Error> {
+        if out && let Some(target) = args.target(self, frame, position)? {
+            return Ok(Some(self.out_arg(frame, target)));
+        }
+        Ok(args.value(self, frame, position)?.map(|value| (value, None)))
+    }
+
+    pub(super) fn call_with(
         &mut self,
         frame: &mut Frame,
         function: &Arc<Function>,
-        args: &[Expr],
+        args: &SiteArgs<L>,
         context: Option<ObjectId>,
         class: ClassId,
     ) -> Result<Option<Value>, Error> {
-        let this = frame.this;
-        if let [first, Expr::Skip { value: second, .. }] = args {
-            let first = truthy(&self.eval(frame, first, this)?);
-            match function.native_id {
-                Some(crate::native_id::Native::AndAnd_BoolBool) if !first => return Ok(Some(Value::Bool(false))),
-                Some(crate::native_id::Native::OrOr_BoolBool) if first => return Ok(Some(Value::Bool(true))),
-                _ => {}
-            }
-            let second = self.eval(frame, second, this)?;
-            if function.is_logical() && self.in_place_ok() {
-                return Ok(Some(Value::Bool(truthy(&second))));
-            }
-            return self.call(function, context, class, [Value::Bool(first), second]);
-        }
-
+        let count = args.len();
         if let Some(op) = function.fast
-            && args.len() == function.params.len()
-            && args.len() <= 3
+            && count == function.params.len()
+            && count <= 3
             && self.in_place_ok()
         {
             let mut values = [Value::Map, Value::Map, Value::Map];
             let mut out = None;
-            for (position, arg) in args.iter().enumerate() {
-                values[position] = match arg {
-                    Expr::Nothing => Value::Map,
-                    arg if position == 0 && function.is_out(function.params[0]) && is_place(arg) => {
-                        let target = self.place(frame, arg, this)?;
-                        let (value, place) = self.out_arg(frame, target);
-                        out = place;
-                        value
-                    }
-                    arg => self.eval(frame, arg, this)?,
-                };
+            for (position, value) in values[..count].iter_mut().enumerate() {
+                let first_out = position == 0 && function.is_out(function.params[0]);
+                if let Some((arg, place)) = self.arg_value(frame, args, position, first_out)? {
+                    (*value, out) = (arg, out.or(place));
+                }
             }
-            let value = crate::operators::operate(op, &mut values[..args.len()]).unwrap_or(Value::Int(0));
+            let value = crate::operators::operate(op, &mut values[..count]).unwrap_or(Value::Int(0));
             if let Some(place) = out {
                 self.write_place(frame, &place, std::mem::replace(&mut values[0], Value::Map));
             }
             return Ok(Some(value));
         }
-
         if !function.is_native() {
-            return self.call_script(frame, function, context, class, args.len(), |vm, frame, position, out| {
-                Ok(match &args[position] {
-                    Expr::Nothing => None,
-                    arg if out && is_place(arg) => {
-                        let target = vm.place(frame, arg, this)?;
-                        Some(vm.out_arg(frame, target))
-                    }
-                    arg => Some((vm.eval(frame, arg, this)?, None)),
-                })
-            });
+            return self.call_script(frame, function, context, class, args);
         }
-
         let mut values = self.take_args();
         let mut outs = self.script.out_pool.pop().unwrap_or_default();
-        for (position, (arg, &param)) in args.iter().zip(&function.params).enumerate() {
-            values.push(match arg {
-                Expr::Nothing => Value::Map,
-                arg if function.is_out(param) && is_place(arg) => {
-                    let target = self.place(frame, arg, this)?;
-                    let (value, place) = self.out_arg(frame, target);
-                    if let Some(place) = place {
-                        outs.push((position, place));
-                    }
-                    value
-                }
-                arg => self.eval(frame, arg, this)?,
-            });
+        for (position, &param) in function.params.iter().take(count).enumerate() {
+            let (value, place) = self.arg_value(frame, args, position, function.is_out(param))?.unwrap_or((Value::Map, None));
+            if let Some(place) = place {
+                outs.push((position, place));
+            }
+            values.push(value);
         }
-        self.run_native(frame, function, context, class, values, outs)
-    }
-
-    pub(super) fn run_native(
-        &mut self,
-        frame: &mut Frame,
-        function: &Arc<Function>,
-        context: Option<ObjectId>,
-        class: ClassId,
-        values: Vec<Value>,
-        outs: Vec<(usize, Place)>,
-    ) -> Result<Option<Value>, Error> {
         let statements = &frame.function.statements;
         // A native's frame position is the byte after its call, which for a call statement is the next one's start.
         let offset = statements.get(frame.pc + 1).or_else(|| statements.get(frame.pc)).map_or(0, |statement| statement.offset);
@@ -149,19 +89,18 @@ impl<L: LoaderRef> Vm<L> {
         Ok(value)
     }
 
-    pub(super) fn call_script(
+    fn call_script(
         &mut self,
         frame: &mut Frame,
         function: &Arc<Function>,
         context: Option<ObjectId>,
         class: ClassId,
-        count: usize,
-        mut arg: impl FnMut(&mut Self, &mut Frame, usize, bool) -> Result<Option<(Value, Option<Place>)>, Error>,
+        args: &SiteArgs<L>,
     ) -> Result<Option<Value>, Error> {
         let mut locals = self.take_locals(function.mem);
         let mut outs = self.script.out_pool.pop().unwrap_or_default();
-        for (position, &param) in function.params.iter().take(count).enumerate() {
-            let Some((value, place)) = arg(self, frame, position, function.is_out(param))? else { continue };
+        for (position, &param) in function.params.iter().take(args.len()).enumerate() {
+            let Some((value, place)) = self.arg_value(frame, args, position, function.is_out(param))? else { continue };
             if let Some(place) = place {
                 outs.push((param, place));
             }

@@ -1,4 +1,4 @@
-use super::{Bases, MoveHit, gravity_direction, horizontal_size, turned_velocity, two_wall_adjust};
+use super::{Bases, MoveHit, gravity_direction, horizontal_size, pawn::clamp_size, turned_velocity, two_wall_adjust};
 use p2_math::Vector;
 use crate::enums::EPhysics;
 use crate::{Error, LoaderRef, ObjectId, Value, Vm};
@@ -14,8 +14,7 @@ const SINK_BOB_SPEED: f32 = -160.0;
 const MIN_SWIM_TIME: f32 = 0.01;
 
 fn entry_velocity(average: Vector, old_velocity: Vector, terminal: f32) -> Vector {
-    let velocity = (average * 2.0) - old_velocity;
-    if velocity.dot(velocity) > terminal * terminal { velocity.safe_normal() * terminal } else { velocity }
+    clamp_size((average * 2.0) - old_velocity, terminal)
 }
 
 fn sink_bob(mut velocity: Vector) -> Vector {
@@ -36,7 +35,7 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn phys_flying(&mut self, pawn: ObjectId, delta: f32) -> Result<(), Error> {
         let accel_dir = self.store.vector(pawn, classes::Actor::Acceleration).safe_normal();
         let friction = 0.5 * self.water(pawn).1;
-        self.calc_fluid_velocity(pawn, accel_dir, delta, self.store.float_of(pawn, classes::Pawn::AirSpeed), friction, false);
+        self.calc_fluid_velocity(pawn, accel_dir, delta, self.store.read_or(pawn, classes::Pawn::AirSpeed, 0.0), friction, false);
         let mut old_location = self.store.vector(pawn, classes::Actor::Location);
         self.store.set(pawn, classes::Actor::bJustTeleported, Value::Bool(false));
         let zone = self.zone_push(pawn, 1.0);
@@ -48,11 +47,11 @@ impl<L: LoaderRef> Vm<L> {
         if hit.time < 1.0 {
             self.blocked_move(pawn, adjusted, hit, &mut old_location, |vm, step| Ok((1.0, vm.move_actor(pawn, step, Bases::Block)?)))?;
         } else {
-            self.set_vector(pawn, classes::Pawn::Floor, [0.0, 0.0, 1.0].into());
+            self.store.set_vector(pawn, classes::Pawn::Floor, [0.0, 0.0, 1.0].into());
         }
-        if !self.store.flag_of(pawn, classes::Actor::bJustTeleported) && !self.store.flag_of(pawn, classes::Pawn::bNoVelocityUpdate) {
+        if !self.store.read_or(pawn, classes::Actor::bJustTeleported, false) && !self.store.read_or(pawn, classes::Pawn::bNoVelocityUpdate, false) {
             let moved = self.store.vector(pawn, classes::Actor::Location) - old_location;
-            self.set_vector(pawn, classes::Actor::Velocity, moved * (1.0 / delta));
+            self.store.set_vector(pawn, classes::Actor::Velocity, moved * (1.0 / delta));
         }
         self.store.set(pawn, classes::Pawn::bNoVelocityUpdate, Value::Bool(false));
         Ok(())
@@ -60,16 +59,16 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn phys_swimming(&mut self, pawn: ObjectId, delta: f32, iterations: u32) -> Result<(), Error> {
         let (_, fluid_friction) = self.water(pawn);
-        let buoyancy = self.store.float_of(pawn, classes::Actor::Buoyancy);
+        let buoyancy = self.store.read_or(pawn, classes::Actor::Buoyancy, 0.0);
         let mut velocity = self.store.vector(pawn, classes::Actor::Velocity);
         if velocity[2] > BUOYANT_RISE && buoyancy != 0.0 {
             velocity[2] = velocity[2] * self.volume_buoyancy(pawn).0 / buoyancy;
-            self.set_vector(pawn, classes::Actor::Velocity, velocity);
+            self.store.set_vector(pawn, classes::Actor::Velocity, velocity);
         }
         let mut old_location = self.store.vector(pawn, classes::Actor::Location);
         self.store.set(pawn, classes::Actor::bJustTeleported, Value::Bool(false));
         let accel_dir = self.store.vector(pawn, classes::Actor::Acceleration).safe_normal();
-        self.calc_fluid_velocity(pawn, accel_dir, delta, self.store.float_of(pawn, classes::Pawn::WaterSpeed), 0.5 * fluid_friction, true);
+        self.calc_fluid_velocity(pawn, accel_dir, delta, self.store.read_or(pawn, classes::Pawn::WaterSpeed, 0.0), 0.5 * fluid_friction, true);
         let mut vel_z = self.store.vector(pawn, classes::Actor::Velocity)[2];
         let zone = self.zone_push(pawn, 25.0 * delta);
         let adjusted = (self.store.vector(pawn, classes::Actor::Velocity) + zone) * delta;
@@ -81,22 +80,22 @@ impl<L: LoaderRef> Vm<L> {
         if hit.time < 1.0 {
             remaining *= self.blocked_move(pawn, adjusted, hit, &mut old_location, |vm, step| vm.swim(pawn, step))?;
         } else {
-            self.set_vector(pawn, classes::Pawn::Floor, [0.0, 0.0, 1.0].into());
+            self.store.set_vector(pawn, classes::Pawn::Floor, [0.0, 0.0, 1.0].into());
         }
-        if !self.store.flag_of(pawn, classes::Actor::bJustTeleported) && remaining < delta {
+        if !self.store.read_or(pawn, classes::Actor::bJustTeleported, false) && remaining < delta {
             let water_jump = !self.water(pawn).0;
             if water_jump {
                 vel_z = self.store.vector(pawn, classes::Actor::Velocity)[2];
             }
-            if !self.store.flag_of(pawn, classes::Pawn::bNoVelocityUpdate) {
+            if !self.store.read_or(pawn, classes::Pawn::bNoVelocityUpdate, false) {
                 let moved = self.store.vector(pawn, classes::Actor::Location) - old_location;
-                self.set_vector(pawn, classes::Actor::Velocity, moved * (1.0 / (delta - remaining)));
+                self.store.set_vector(pawn, classes::Actor::Velocity, moved * (1.0 / (delta - remaining)));
             }
             self.store.set(pawn, classes::Pawn::bNoVelocityUpdate, Value::Bool(false));
             if water_jump {
                 let mut velocity = self.store.vector(pawn, classes::Actor::Velocity);
                 velocity[2] = vel_z;
-                self.set_vector(pawn, classes::Actor::Velocity, velocity);
+                self.store.set_vector(pawn, classes::Actor::Velocity, velocity);
             }
         }
         if !self.water(pawn).0 {
@@ -106,7 +105,7 @@ impl<L: LoaderRef> Vm<L> {
             let mut velocity = self.store.vector(pawn, classes::Actor::Velocity);
             if velocity[2] > 0.0 && velocity[2] < BOB_SPEED {
                 velocity[2] = 40.0 + 0.4 * horizontal_size(velocity);
-                self.set_vector(pawn, classes::Actor::Velocity, velocity);
+                self.store.set_vector(pawn, classes::Actor::Velocity, velocity);
             }
         }
         if self.store.physics_of(pawn) != Some(EPhysics::Swimming) {
@@ -116,13 +115,13 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn start_swimming(&mut self, pawn: ObjectId, old_location: Vector, old_velocity: Vector, tick: f32, remaining: f32, iterations: u32) -> Result<(), Error> {
-        if !self.store.flag_of(pawn, classes::Actor::bJustTeleported) {
+        if !self.store.read_or(pawn, classes::Actor::bJustTeleported, false) {
             let average = if tick > 0.0 { (self.store.vector(pawn, classes::Actor::Location) - old_location) * (1.0 / tick) } else { self.store.vector(pawn, classes::Actor::Velocity) };
             let terminal = self.volume(pawn).terminal_velocity;
-            self.set_vector(pawn, classes::Actor::Velocity, entry_velocity(average, old_velocity, terminal));
+            self.store.set_vector(pawn, classes::Actor::Velocity, entry_velocity(average, old_velocity, terminal));
         }
         let location = self.store.vector(pawn, classes::Actor::Location);
-        let own = self.store.object_of(pawn, classes::Actor::PhysicsVolume);
+        let own = self.store.read_or(pawn, classes::Actor::PhysicsVolume, None);
         let line = self.find_water_line(own, location, old_location);
         let mut time_left = remaining;
         if line != location {
@@ -133,7 +132,7 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         let velocity = sink_bob(self.store.vector(pawn, classes::Actor::Velocity));
-        self.set_vector(pawn, classes::Actor::Velocity, velocity);
+        self.store.set_vector(pawn, classes::Actor::Velocity, velocity);
         if time_left > MIN_SWIM_TIME {
             self.phys_swimming(pawn, time_left, iterations)?;
         }
@@ -156,7 +155,7 @@ impl<L: LoaderRef> Vm<L> {
         old_location: &mut Vector,
         mut advance: impl FnMut(&mut Self, Vector) -> Result<(f32, MoveHit), Error>,
     ) -> Result<f32, Error> {
-        self.set_vector(pawn, classes::Pawn::Floor, hit.normal);
+        self.store.set_vector(pawn, classes::Pawn::Floor, hit.normal);
         let grav_dir = gravity_direction(self.gravity_of(pawn));
         let desired_dir = adjusted.safe_normal();
         let up_down = grav_dir.dot(self.store.vector(pawn, classes::Actor::Velocity).safe_normal());
@@ -190,7 +189,7 @@ impl<L: LoaderRef> Vm<L> {
             return Ok((0.0, hit));
         }
         let location = self.store.vector(pawn, classes::Actor::Location);
-        let own = self.store.object_of(pawn, classes::Actor::PhysicsVolume);
+        let own = self.store.read_or(pawn, classes::Actor::PhysicsVolume, None);
         let line = self.find_water_line(own, start, location);
         if line == location {
             return Ok((0.0, hit));
@@ -201,8 +200,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn water(&self, pawn: ObjectId) -> (bool, f32) {
-        match self.store.object_of(pawn, classes::Actor::PhysicsVolume).filter(|&v| self.store.object(v).class.is_some()) {
-            Some(v) => (self.store.flag_of(v, classes::PhysicsVolume::bWaterVolume), self.store.float_of(v, classes::PhysicsVolume::FluidFriction)),
+        match self.live_physics_volume(pawn) {
+            Some(v) => (self.store.read_or(v, classes::PhysicsVolume::bWaterVolume, false), self.store.read_or(v, classes::PhysicsVolume::FluidFriction, 0.0)),
             None => (false, DEFAULT_FLUID_FRICTION),
         }
     }
@@ -222,16 +221,13 @@ impl<L: LoaderRef> Vm<L> {
         velocity = turned_velocity(velocity, accel_dir, delta, friction);
         velocity = (velocity * (1.0 - friction * delta)) + (acceleration * delta);
         if buoyant {
-            let lift = 1.0 - self.store.float_of(pawn, classes::Actor::Buoyancy) / self.store.float_of(pawn, classes::Actor::Mass);
+            let lift = 1.0 - self.store.read_or(pawn, classes::Actor::Buoyancy, 0.0) / self.store.read_or(pawn, classes::Actor::Mass, 0.0);
             if lift.is_finite() {
                 velocity += self.gravity_of(pawn) * (delta * lift);
             }
         }
-        if velocity.dot(velocity) > cap * cap {
-            velocity = velocity.safe_normal() * cap;
-        }
-        self.set_vector(pawn, classes::Actor::Velocity, velocity);
-        self.set_vector(pawn, classes::Actor::Acceleration, acceleration);
+        self.store.set_vector(pawn, classes::Actor::Velocity, clamp_size(velocity, cap));
+        self.store.set_vector(pawn, classes::Actor::Acceleration, acceleration);
     }
 }
 

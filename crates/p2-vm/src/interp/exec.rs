@@ -1,8 +1,6 @@
-use std::sync::Arc;
-use p2_script::{Callee, Expr};
-use crate::native_id::Native;
-use crate::{Error, LoaderRef, Value, Vm, natives};
-use super::{Flow, Frame, Iteration, ListWalk, StepResult, Target, compile, int, iterator_args, statement_at, truthy, unlink};
+use crate::native_id::{Native, NativeGroup, group};
+use crate::{Error, LoaderRef, ObjectId, Value, Vm, natives};
+use super::{Flow, Frame, Function, Iteration, ListWalk, StepResult, compile, statement_at};
 use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
@@ -16,139 +14,55 @@ impl<L: LoaderRef> Vm<L> {
         })
     }
 
-    pub(super) fn exec(&mut self, frame: &mut Frame, expr: &Expr, pc: usize) -> Result<Flow, Error> {
-        self.count(crate::profiling::Work::Statement);
-        Ok(match expr {
-            Expr::Iterator { iterator, end } => self.exec_iterator(frame, iterator, Flow::Jump(*end), pc)?,
-            Expr::IteratorNext => match frame.iterators.pop() {
-                Some(mut iteration) => {
-                    let body = Flow::Goto(iteration.body);
-                    let flow = self.advance(frame, &mut iteration, body, Flow::Next)?;
-                    frame.iterators.push(iteration);
-                    flow
-                }
-                None => Flow::Next,
-            },
-            Expr::GotoLabel(label) => {
-                let Value::Name(label) = self.eval(frame, label, frame.this)? else { return Ok(Flow::Return(None)) };
-                match frame.function.labels.get(&label) {
-                    Some(&offset) => Flow::Jump(offset as u16),
-                    None => Flow::Return(None),
-                }
-            }
-            Expr::Assert { line, condition } => {
-                if !truthy(&self.eval(frame, condition, frame.this)?) {
-                    return Err(Error::AssertFailed { function: frame.function.object_name.clone(), line: *line });
-                }
-                Flow::Next
-            }
-            Expr::IteratorPop => {
-                frame.iterators.pop();
-                Flow::Next
-            }
-            Expr::DynArrayInsert { array, index, count } | Expr::DynArrayRemove { array, index, count } => {
-                self.exec_array_change(frame, array, index, count, matches!(expr, Expr::DynArrayInsert { .. }))?;
-                Flow::Next
-            }
-            Expr::Let { target, value } | Expr::LetBool { target, value } | Expr::LetDelegate { target, value } => {
-                let value = self.eval(frame, value, frame.this)?;
-                self.assign(frame, target, value)?;
-                Flow::Next
-            }
-            other => {
-                self.eval(frame, other, frame.this)?;
-                Flow::Next
-            }
-        })
-    }
-
-    pub(super) fn exec_iterator(&mut self, frame: &mut Frame, iterator: &Expr, end: Flow, pc: usize) -> Result<Flow, Error> {
-        let (call, target) = match iterator {
-            Expr::Context { object, member, .. } => match self.eval(frame, object, frame.this)? {
-                Value::Object(Some(object)) if !self.gone_for_script(object) => (&**member, Some(object)),
-                _ => return Ok(end),
-            },
-            call => (call, frame.this),
-        };
-        let (call, link) = unlink(call);
-        let Expr::Call { callee, args } = call else {
-            return Err(Error::Unsupported("iterator that is not a call".to_owned()));
-        };
-        let function = match callee {
-            Callee::Native(_) | Callee::Final(_) => self.call_target(frame, *callee, None, frame.class, link)?,
-            _ => return Err(Error::Unsupported("iterator called by name".to_owned())),
-        };
-        let mut values = Vec::new();
-        for (position, arg) in args.iter().enumerate() {
-            if position != 1 {
-                values.push(if matches!(arg, Expr::Nothing) { Value::Map } else { self.eval(frame, arg, frame.this)? });
-            }
-        }
-        let first_new = self.store.objects.len() as u32;
+    pub(super) fn iterate_items(&mut self, function: &Function, target: Option<ObjectId>, values: &[Value]) -> Result<Vec<Value>, Error> {
         let iterated = match function.native_id {
-            Some(native) => natives::iterate(self, native, target, &values),
+            Some(native) => match native.group() {
+                NativeGroup::Iterator(native) => Ok(natives::iterate(self, native, target, values)),
+                _ => Err(Error::unknown_native(native)),
+            },
             None => Err(Error::UnknownNative(function.object_name.clone())),
         };
-        let items = match iterated {
-            Ok(items) => items,
+        match iterated {
+            Ok(items) => Ok(items),
             Err(Error::UnknownNative(name)) => {
                 self.diagnostics.missing_native(&name);
-                Vec::new()
+                Ok(Vec::new())
             }
-            Err(e) => return Err(e),
-        };
-        if args.get(1).is_none() {
-            return Err(Error::Unsupported("iterator without a variable".to_owned()));
+            Err(e) => Err(e),
         }
-        let outs = natives::iterator_outs(function.native_id);
-        let walk = natives::walks_actor_list(function.native_id).map(|native| {
-            let mut values = values;
-            if matches!(native, Native::RadiusActors | Native::VisibleActors)
-                && !values.get(2).is_some_and(natives::is_struct_value)
-                && let Some(target) = target
-            {
-                values.truncate(2);
-                values.push(Value::Vector(self.store.vector(target, classes::Actor::Location)));
-            }
-            ListWalk { native, target, args: values, first_new }
-        });
-        let mut iteration = Iteration { items, next: 0, statement: pc, outs, body: pc + 1, walk };
-        let flow = self.advance(frame, &mut iteration, Flow::Next, end)?;
-        frame.iterators.push(iteration);
-        Ok(flow)
     }
 
-    fn exec_array_change(&mut self, frame: &mut Frame, array: &Expr, index: &Expr, count: &Expr, insert: bool) -> Result<(), Error> {
-        let at = int(&self.eval(frame, index, frame.this)?).max(0) as usize;
-        let count = int(&self.eval(frame, count, frame.this)?).max(0) as usize;
-        if let Target::Place(place) = self.place(frame, array, frame.this)?
-            && let Some((memory, items, elem)) = self.array_mut(frame, &place)
+    pub(super) fn list_walk(&self, native: Option<Native>, target: Option<ObjectId>, mut values: Vec<Value>, first_new: u32) -> Option<ListWalk> {
+        let NativeGroup::Iterator(native) = native?.group() else { return None };
+        if !natives::walks_actor_list(native) {
+            return None;
+        }
+        if matches!(native, group::Iterator::RadiusActors | group::Iterator::VisibleActors)
+            && !values.get(2).is_some_and(natives::is_struct_value)
+            && let Some(target) = target
         {
-            if insert {
-                memory.insert(elem, items, at, count);
-            } else {
-                memory.remove(elem, items, at, count);
-            }
+            values.truncate(2);
+            values.push(Value::Vector(self.store.vector(target, classes::Actor::Location)));
         }
-        Ok(())
+        Some(ListWalk { native, target, args: values, first_new })
     }
 
-    fn walk_spawned(&mut self, iteration: &mut Iteration) -> Result<bool, Error> {
-        let Some(walk) = &mut iteration.walk else { return Ok(false) };
+    fn walk_spawned(&mut self, iteration: &mut Iteration) -> bool {
+        let Some(walk) = &mut iteration.walk else { return false };
         let (first_new, made) = (walk.first_new, self.store.objects.len() as u32);
         if made == first_new {
-            return Ok(false);
+            return false;
         }
         walk.first_new = made;
-        let items = natives::iterate(self, walk.native, walk.target, &walk.args)?;
+        let items = natives::iterate(self, walk.native, walk.target, &walk.args);
         iteration.items.extend(items.into_iter().filter(|item| matches!(item, &Value::Object(Some(o)) if o.0 >= first_new)));
-        Ok(iteration.next < iteration.items.len())
+        iteration.next < iteration.items.len()
     }
 
-    fn advance(&mut self, frame: &mut Frame, iteration: &mut Iteration, more: Flow, done: Flow) -> Result<Flow, Error> {
+    pub(super) fn advance(&mut self, code: &compile::Code<L>, frame: &mut Frame, iteration: &mut Iteration, more: Flow, done: Flow) -> Result<Flow, Error> {
         let item = loop {
             let Some(item) = iteration.items.get(iteration.next).cloned() else {
-                if self.walk_spawned(iteration)? {
+                if self.walk_spawned(iteration) {
                     continue;
                 }
                 return Ok(done);
@@ -161,18 +75,17 @@ impl<L: LoaderRef> Vm<L> {
         if matches!(item, Value::Map) {
             return Ok(more);
         }
-        let function = Arc::clone(&frame.function);
-        let args = iterator_args(&function.statements[iteration.statement].expr);
+        let target = |position: usize| iteration.targets.get(position).copied().flatten();
         match item {
             Value::Struct(parts) if !iteration.outs.is_empty() => {
-                let targets = std::iter::once(1).chain(iteration.outs.iter().copied()).filter_map(|position| args.get(position));
-                for (target, value) in targets.zip(parts) {
-                    self.assign(frame, target, value)?;
+                let targets = std::iter::once(1).chain(iteration.outs.iter().copied()).filter_map(target);
+                for (out, value) in targets.zip(parts) {
+                    code.write(out, self, frame, value)?;
                 }
             }
             item => {
-                if let Some(target) = args.get(1) {
-                    self.assign(frame, target, item)?;
+                if let Some(out) = target(1) {
+                    code.write(out, self, frame, item)?;
                 }
             }
         }

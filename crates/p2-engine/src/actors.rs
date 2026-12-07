@@ -10,14 +10,14 @@ use p2_render::effects::particle_frame::LiquidRole;
 use p2_render::world::level::{CombinedSkin, SkinMaterial, TintedSkin};
 use p2_render::world::scene::ZoneFog;
 use p2_particles::{EmitterKind, EmitterProperties, EmitterSettings, PropertyValue};
-use p2_vm::{ERenderStyle, Kind, LoaderRef, ObjectId, Prop, PropertyName, Value, Vm};
+use p2_vm::{ERenderStyle, Kind, LoaderRef, NameId, ObjectId, Prop, PropertyName, Value, Vm};
 use p2_vm::classes;
 
 const TEXTURE_CLASS: &str = "Texture";
 const VERT_MESH_CLASS: &str = "VertMesh";
 
 pub fn antiportal_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<(String, MeshPlacement)> {
-    if vm.draw_type_of(actor) != Some(EDrawType::AntiPortal) || vm.store.flag_of(actor, classes::Actor::bHidden) || vm.store.is_deleted(actor) {
+    if vm.draw_type_of(actor) != Some(EDrawType::AntiPortal) || vm.store.read_or(actor, classes::Actor::bHidden, false) || vm.store.is_deleted(actor) {
         return None;
     }
     let volume = object_path(vm, actor, classes::Actor::AntiPortal)?;
@@ -41,8 +41,8 @@ pub struct CoronaActor {
 }
 
 fn corona_texture(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<ObjectId> {
-    let lit = vm.store.byte_or(actor, classes::Actor::LightType, 0) != 0;
-    if !vm.store.flag_of(actor, classes::Actor::bCorona) || !lit || vm.store.flag_of(actor, classes::Actor::bDeleteMe) || vm.store.is_deleted(actor) {
+    let lit = vm.store.read_or(actor, classes::Actor::LightType, 0u8) != 0;
+    if !vm.store.read_or(actor, classes::Actor::bCorona, false) || !lit || vm.store.read_or(actor, classes::Actor::bDeleteMe, false) || vm.store.is_deleted(actor) {
         return None;
     }
     let texture = vm.store.objects_of(actor, classes::Actor::Skins).next().flatten()?;
@@ -67,10 +67,10 @@ pub fn corona_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<CoronaAc
         rotation,
         draw_scale: draw_scale(vm, actor),
         draw_scale3d: vm.store.vector(actor, classes::Actor::DrawScale3D).into(),
-        hue: vm.store.byte_of(actor, classes::Actor::LightHue),
-        saturation: vm.store.byte_of(actor, classes::Actor::LightSaturation),
-        sizes: vm.store.is_a(actor, Kind::Light).then(|| (vm.store.float_of(actor, classes::Light::MinCoronaSize), vm.store.float_of(actor, classes::Light::MaxCoronaSize))),
-        light_radius: vm.store.float_of(actor, classes::Actor::LightRadius),
+        hue: vm.store.read_or(actor, classes::Actor::LightHue, 0u8),
+        saturation: vm.store.read_or(actor, classes::Actor::LightSaturation, 0u8),
+        sizes: vm.store.is_a(actor, Kind::Light).then(|| (vm.store.read_or(actor, classes::Light::MinCoronaSize, 0.0), vm.store.read_or(actor, classes::Light::MaxCoronaSize, 0.0))),
+        light_radius: vm.store.read_or(actor, classes::Actor::LightRadius, 0.0),
     })
 }
 
@@ -91,17 +91,17 @@ pub struct SkeletalActor {
 pub fn actor_lighting(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> ActorLighting {
     let lit = lighting_actor(vm, actor);
     ActorLighting {
-        unlit: vm.store.flag_of(lit, classes::Actor::bUnlit),
-        glow: vm.store.byte_of(lit, classes::Actor::AmbientGlow),
-        max_lights: vm.store.byte_or(actor, classes::Actor::MaxLights, DEFAULT_MAX_LIGHTS),
+        unlit: vm.store.read_or(lit, classes::Actor::bUnlit, false),
+        glow: vm.store.read_or(lit, classes::Actor::AmbientGlow, 0u8),
+        max_lights: vm.store.read_or(actor, classes::Actor::MaxLights, DEFAULT_MAX_LIGHTS),
     }
 }
 
 /// Whose `bUnlit` and `AmbientGlow` light the actor: its base's, down the chain, while `bUseLightingFromBase` is set.
 pub fn lighting_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> ObjectId {
     let mut lit = actor;
-    while vm.store.flag_of(lit, classes::Actor::bUseLightingFromBase)
-        && let Some(base) = vm.store.object_of(lit, classes::Actor::Base)
+    while vm.store.read_or(lit, classes::Actor::bUseLightingFromBase, false)
+        && let Some(base) = vm.store.read_or(lit, classes::Actor::Base, None)
     {
         lit = base;
     }
@@ -109,7 +109,7 @@ pub fn lighting_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> ObjectId {
 }
 
 pub(crate) fn object_path(vm: &Vm<impl LoaderRef>, object: ObjectId, property: impl PropertyName) -> Option<String> {
-    vm.store.object_of(object, property).map(|found| vm.store.object(found).path.clone())
+    vm.store.read_or(object, property, None).map(|found| vm.store.object(found).path.clone())
 }
 
 pub(crate) fn skin_materials(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vec<Option<SkinMaterial>> {
@@ -122,7 +122,7 @@ fn skin_material(vm: &Vm<impl LoaderRef>, skin: ObjectId) -> SkinMaterial {
     if let Some(color) = made_tint(vm, skin)
         && let Some(material) = object_path(vm, skin, classes::Modifier::Material)
     {
-        let (two_sided, alpha_blend) = (vm.store.flag_of(skin, classes::ColorModifier::RenderTwoSided), vm.store.flag_of(skin, classes::ColorModifier::AlphaBlend));
+        let (two_sided, alpha_blend) = (vm.store.read_or(skin, classes::ColorModifier::RenderTwoSided, false), vm.store.read_or(skin, classes::ColorModifier::AlphaBlend, false));
         return SkinMaterial::Tinted(TintedSkin { material, color, two_sided, alpha_blend });
     }
     if vm.store.is_a(skin, Kind::Combiner)
@@ -130,10 +130,10 @@ fn skin_material(vm: &Vm<impl LoaderRef>, skin: ObjectId) -> SkinMaterial {
         && let (Some(material1), Some(material2)) = (object_path(vm, skin, classes::Combiner::Material1), object_path(vm, skin, classes::Combiner::Material2))
     {
         let ops = CombineOps::of_script(
-            vm.store.byte_of(skin, classes::Combiner::CombineOperation),
-            vm.store.byte_of(skin, classes::Combiner::AlphaOperation),
-            vm.store.flag_of(skin, classes::Combiner::InvertMask),
-            [vm.store.flag_of(skin, classes::Combiner::Modulate2X), vm.store.flag_of(skin, classes::Combiner::Modulate4X)],
+            vm.store.read_or(skin, classes::Combiner::CombineOperation, 0u8),
+            vm.store.read_or(skin, classes::Combiner::AlphaOperation, 0u8),
+            vm.store.read_or(skin, classes::Combiner::InvertMask, false),
+            [vm.store.read_or(skin, classes::Combiner::Modulate2X, false), vm.store.read_or(skin, classes::Combiner::Modulate4X, false)],
         );
         return SkinMaterial::Combined(CombinedSkin { material1, material2, mask: object_path(vm, skin, classes::Combiner::Mask), ops });
     }
@@ -146,9 +146,9 @@ fn made_tint(vm: &Vm<impl LoaderRef>, skin: ObjectId) -> Option<[u8; 4]> {
 
 pub fn actor_look(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> u64 {
     let skins = vm.store.objects_of(actor, classes::Actor::Skins).map(|skin| skin.map(|skin| (skin, made_tint(vm, skin))));
-    let draw_type = vm.store.byte_of(actor, classes::Actor::DrawType);
-    let unlit = vm.store.flag_of(lighting_actor(vm, actor), classes::Actor::bUnlit);
-    let meshes = [vm.store.object_of(actor, classes::Actor::Mesh), vm.store.object_of(actor, classes::Actor::StaticMesh)].map(|mesh| mesh.map(|mesh| (mesh, None)));
+    let draw_type = vm.store.read_or(actor, classes::Actor::DrawType, 0u8);
+    let unlit = vm.store.read_or(lighting_actor(vm, actor), classes::Actor::bUnlit, false);
+    let meshes = [vm.store.read_or(actor, classes::Actor::Mesh, None), vm.store.read_or(actor, classes::Actor::StaticMesh, None)].map(|mesh| mesh.map(|mesh| (mesh, None)));
     look_key(meshes.into_iter().chain(skins), draw_type, unlit)
 }
 
@@ -158,7 +158,7 @@ pub fn actor_scale(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vector {
 }
 
 fn draw_scale(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> f32 {
-    vm.store.float_or(actor, classes::Actor::DrawScale, 1.0)
+    vm.store.read_or(actor, classes::Actor::DrawScale, 1.0)
 }
 
 pub fn look_key<T: std::hash::Hash>(objects: impl IntoIterator<Item = Option<T>>, draw_type: u8, unlit: bool) -> u64 {
@@ -192,12 +192,12 @@ pub fn skeletal_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Skelet
 /// Retail draws a vertex mesh only while its actor has a `Texture` or its zone or the level has an environment map,
 /// though it binds none of them. The zone is the one at the actor's location.
 pub fn vertex_mesh_gated(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> bool {
-    let Some(mesh) = vm.store.object_of(actor, classes::Actor::Mesh).filter(|_| vm.draw_type_of(actor) == Some(EDrawType::Mesh)) else { return false };
+    let Some(mesh) = vm.store.read_or(actor, classes::Actor::Mesh, None).filter(|_| vm.draw_type_of(actor) == Some(EDrawType::Mesh)) else { return false };
     if !vm.store.is_a(mesh, VERT_MESH_CLASS) && !vm.stub_is_a(mesh, VERT_MESH_CLASS) {
         return false;
     }
-    let maps = [vm.zone_at(vm.store.location(actor)), vm.level()].map(|info| info.and_then(|info| vm.store.object_of(info, classes::ZoneInfo::EnvironmentMap)));
-    !vertex_draw_gate_open(vm.store.object_of(actor, classes::Actor::Texture), maps)
+    let maps = [vm.zone_at(vm.store.location(actor)), vm.level()].map(|info| info.and_then(|info| vm.store.read_or(info, classes::ZoneInfo::EnvironmentMap, None)));
+    !vertex_draw_gate_open(vm.store.read_or(actor, classes::Actor::Texture, None), maps)
 }
 
 fn vertex_draw_gate_open(texture: Option<ObjectId>, environment_maps: [Option<ObjectId>; 2]) -> bool {
@@ -212,7 +212,7 @@ fn drawn_path(vm: &Vm<impl LoaderRef>, actor: ObjectId, draw_type: EDrawType, pr
 }
 
 fn hidden_static(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> bool {
-    vm.store.flag_of(actor, classes::Actor::bHidden) && vm.store.flag_of(actor, classes::Actor::bStatic)
+    vm.store.read_or(actor, classes::Actor::bHidden, false) && vm.store.read_or(actor, classes::Actor::bStatic, false)
 }
 
 fn actor_placement(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> (Vector, Rotator, Vector, Vector) {
@@ -224,19 +224,19 @@ fn actor_placement(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> (Vector, Rotator
 pub struct BoneAttachment {
     pub base: ObjectId,
     pub bone: Arc<str>,
-    pub bone_id: p2_vm::NameId,
+    pub bone_id: NameId,
     pub relative_location: Vector,
     pub relative_rotation: Rotator,
 }
 
-fn attached_bone(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<(ObjectId, p2_vm::NameId)> {
+fn attached_bone(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<(ObjectId, NameId)> {
     match (vm.store.get(actor, classes::Actor::Base), vm.store.get(actor, classes::Actor::AttachmentBone)) {
-        (Some(Value::Object(Some(base))), Some(Value::Name(bone))) if bone != p2_vm::NameId::NONE => Some((base, bone)),
+        (Some(Value::Object(Some(base))), Some(Value::Name(bone))) if bone != NameId::NONE => Some((base, bone)),
         _ => None,
     }
 }
 
-pub fn bone_attachment(vm: &Vm<impl LoaderRef>, actor: ObjectId, names: &mut FxHashMap<p2_vm::NameId, Arc<str>>) -> Option<BoneAttachment> {
+pub fn bone_attachment(vm: &Vm<impl LoaderRef>, actor: ObjectId, names: &mut FxHashMap<NameId, Arc<str>>) -> Option<BoneAttachment> {
     let (base, bone_id) = attached_bone(vm, actor)?;
     let bone = names.entry(bone_id).or_insert_with(|| Arc::from(vm.store.name(bone_id).to_ascii_lowercase()));
     Some(BoneAttachment {
@@ -259,7 +259,7 @@ pub struct MeshActor {
     pub instance: Option<String>,
     pub lighting: ActorLighting,
     pub blocks: bool,
-    pub forced_zone_tag: Option<p2_vm::NameId>,
+    pub forced_zone_tag: Option<NameId>,
     pub skins: Vec<Option<SkinMaterial>>,
     pub object: ObjectId,
     pub movable: bool,
@@ -271,7 +271,7 @@ pub struct MeshActor {
 pub fn mesh_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<MeshActor> {
     let static_mesh = drawn_path(vm, actor, EDrawType::StaticMesh, classes::Actor::StaticMesh).filter(|_| !hidden_static(vm, actor))?;
     let (location, rotation, scale, pre_pivot) = actor_placement(vm, actor);
-    let light_changed = vm.store.flag_of(actor, classes::Actor::bLightChanged);
+    let light_changed = vm.store.read_or(actor, classes::Actor::bLightChanged, false);
     Some(MeshActor {
         static_mesh,
         location,
@@ -280,14 +280,14 @@ pub fn mesh_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<MeshActor>
         pre_pivot,
         instance: object_path(vm, actor, classes::Actor::StaticMeshInstance).filter(|_| !light_changed),
         lighting: actor_lighting(vm, actor),
-        blocks: vm.store.flag_of(actor, classes::Actor::bCollideActors) && vm.store.flag_of(actor, classes::Actor::bBlockActors),
-        forced_zone_tag: Some(vm.store.name_of(actor, classes::Actor::ForcedVisibilityZoneTag)).filter(|&tag| tag != p2_vm::NameId::NONE),
+        blocks: vm.store.read_or(actor, classes::Actor::bCollideActors, false) && vm.store.read_or(actor, classes::Actor::bBlockActors, false),
+        forced_zone_tag: Some(vm.store.read_or(actor, classes::Actor::ForcedVisibilityZoneTag, NameId::NONE)).filter(|&tag| tag != NameId::NONE),
         skins: skin_materials(vm, actor),
         object: actor,
-        movable: !vm.store.flag_of(actor, classes::Actor::bStatic),
-        accepts_projectors: vm.store.flag_of(actor, classes::Actor::bAcceptsProjectors),
-        special_lit: vm.store.flag_of(actor, classes::Actor::bSpecialLit),
-        baked: vm.store.flag_of(actor, classes::Actor::bStatic) && !light_changed,
+        movable: !vm.store.read_or(actor, classes::Actor::bStatic, false),
+        accepts_projectors: vm.store.read_or(actor, classes::Actor::bAcceptsProjectors, false),
+        special_lit: vm.store.read_or(actor, classes::Actor::bSpecialLit, false),
+        baked: vm.store.read_or(actor, classes::Actor::bStatic, false) && !light_changed,
     })
 }
 
@@ -307,8 +307,8 @@ pub fn sprite_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<SpriteAc
         texture,
         location: vm.store.location(actor),
         scale: actor_scale(vm, actor),
-        style: ERenderStyle::from_byte(vm.store.byte_or(actor, classes::Actor::Style, 1)),
-        hidden: vm.store.flag_of(actor, classes::Actor::bHidden),
+        style: ERenderStyle::from_byte(vm.store.read_or(actor, classes::Actor::Style, 1)),
+        hidden: vm.store.read_or(actor, classes::Actor::bHidden, false),
     })
 }
 
@@ -321,7 +321,7 @@ pub fn location_rotation(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> (Vector, R
 }
 
 pub fn mesh_light(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<MeshLight> {
-    (vm.store.byte_of(actor, classes::Actor::LightType) != 0 && !vm.store.is_deleted(actor)).then(|| light_values(vm, actor))
+    (vm.store.read_or(actor, classes::Actor::LightType, 0u8) != 0 && !vm.store.is_deleted(actor)).then(|| light_values(vm, actor))
 }
 
 pub fn light_values(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> MeshLight {
@@ -329,35 +329,35 @@ pub fn light_values(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> MeshLight {
     MeshLight {
         location,
         rotation,
-        light_type: p2_render_cpu::LightType::from_byte(vm.store.byte_of(actor, classes::Actor::LightType)),
-        period: vm.store.byte_of(actor, classes::Actor::LightPeriod),
-        phase: vm.store.byte_of(actor, classes::Actor::LightPhase),
+        light_type: p2_render_cpu::LightType::from_byte(vm.store.read_or(actor, classes::Actor::LightType, 0u8)),
+        period: vm.store.read_or(actor, classes::Actor::LightPeriod, 0u8),
+        phase: vm.store.read_or(actor, classes::Actor::LightPhase, 0u8),
         intensity: 1.0,
-        effect: p2_render_cpu::LightEffect::from_byte(vm.store.byte_of(actor, classes::Actor::LightEffect)),
-        brightness: vm.store.float_of(actor, classes::Actor::LightBrightness),
-        hue: vm.store.byte_of(actor, classes::Actor::LightHue),
-        saturation: vm.store.byte_of(actor, classes::Actor::LightSaturation),
-        radius: vm.store.float_of(actor, classes::Actor::LightRadius),
-        cone: vm.store.byte_of(actor, classes::Actor::LightCone),
-        dynamic: vm.store.flag_of(actor, classes::Actor::bDynamicLight),
-        changed: !vm.store.flag_of(actor, classes::Actor::bDynamicLight) && vm.store.flag_of(actor, classes::Actor::bLightChanged),
-        special_lit: vm.store.flag_of(actor, classes::Actor::bSpecialLit),
+        effect: p2_render_cpu::LightEffect::from_byte(vm.store.read_or(actor, classes::Actor::LightEffect, 0u8)),
+        brightness: vm.store.read_or(actor, classes::Actor::LightBrightness, 0.0),
+        hue: vm.store.read_or(actor, classes::Actor::LightHue, 0u8),
+        saturation: vm.store.read_or(actor, classes::Actor::LightSaturation, 0u8),
+        radius: vm.store.read_or(actor, classes::Actor::LightRadius, 0.0),
+        cone: vm.store.read_or(actor, classes::Actor::LightCone, 0u8),
+        dynamic: vm.store.read_or(actor, classes::Actor::bDynamicLight, false),
+        changed: !vm.store.read_or(actor, classes::Actor::bDynamicLight, false) && vm.store.read_or(actor, classes::Actor::bLightChanged, false),
+        special_lit: vm.store.read_or(actor, classes::Actor::bSpecialLit, false),
         corona: if is_corona(vm, actor) { CORONA_SIZE * draw_scale(vm, actor) } else { 0.0 },
     }
 }
 
 pub fn zone_ambient(vm: &Vm<impl LoaderRef>, zone: ObjectId) -> [f32; 3] {
-    hsv_color(vm.store.byte_of(zone, classes::ZoneInfo::AmbientHue), vm.store.byte_of(zone, classes::ZoneInfo::AmbientSaturation), vm.store.byte_of(zone, classes::ZoneInfo::AmbientBrightness))
+    hsv_color(vm.store.read_or(zone, classes::ZoneInfo::AmbientHue, 0u8), vm.store.read_or(zone, classes::ZoneInfo::AmbientSaturation, 0u8), vm.store.read_or(zone, classes::ZoneInfo::AmbientBrightness, 0u8))
 }
 
 pub fn zone_fog(vm: &Vm<impl LoaderRef>, zone: ObjectId) -> Option<ZoneFog> {
-    if !vm.store.flag_of(zone, (classes::ZoneInfo::bDistanceFog, classes::PhysicsVolume::bDistanceFog)) {
+    if !vm.store.read_or(zone, (classes::ZoneInfo::bDistanceFog, classes::PhysicsVolume::bDistanceFog), false) {
         return None;
     }
     let color = vm.store.color_of(zone, (classes::ZoneInfo::DistanceFogColor, classes::PhysicsVolume::DistanceFogColor)).map_or([0; 3], |[r, g, b, _]| [r, g, b]);
-    let start = vm.store.float_of(zone, (classes::ZoneInfo::DistanceFogStart, classes::PhysicsVolume::DistanceFogStart));
-    let end = vm.store.float_of(zone, (classes::ZoneInfo::DistanceFogEnd, classes::PhysicsVolume::DistanceFogEnd));
-    Some(ZoneFog { color, start, end, clear: vm.store.flag_of(zone, classes::ZoneInfo::bClearToFogColor) })
+    let start = vm.store.read_or(zone, (classes::ZoneInfo::DistanceFogStart, classes::PhysicsVolume::DistanceFogStart), 0.0);
+    let end = vm.store.read_or(zone, (classes::ZoneInfo::DistanceFogEnd, classes::PhysicsVolume::DistanceFogEnd), 0.0);
+    Some(ZoneFog { color, start, end, clear: vm.store.read_or(zone, classes::ZoneInfo::bClearToFogColor, false) })
 }
 
 pub struct AmbientActor {
@@ -375,15 +375,15 @@ pub fn ambient_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Ambient
     if vm.store.is_deleted(actor) {
         return None;
     }
-    let radius = vm.store.float_of(actor, classes::Actor::SoundRadius);
+    let radius = vm.store.read_or(actor, classes::Actor::SoundRadius, 0.0);
     Some(AmbientActor {
         sound,
         location: vm.store.location(actor),
         radius,
-        volume: f32::from(vm.store.byte_or(actor, classes::Actor::SoundVolume, 128)) / 255.0,
-        pitch: f32::from(vm.store.byte_or(actor, classes::Actor::SoundPitch, 64)) / 64.0,
+        volume: f32::from(vm.store.read_or(actor, classes::Actor::SoundVolume, 128u8)) / 255.0,
+        pitch: f32::from(vm.store.read_or(actor, classes::Actor::SoundPitch, 64u8)) / 64.0,
         attached: false,
-        occlusion: p2_vm::ESoundOcclusion::from_byte(vm.store.byte_of(actor, classes::Actor::SoundOcclusion)),
+        occlusion: p2_vm::ESoundOcclusion::from_byte(vm.store.read_or(actor, classes::Actor::SoundOcclusion, 0u8)),
     })
 }
 
@@ -395,7 +395,7 @@ pub struct EmitterActor {
     pub name: String,
     pub liquid: Option<LiquidRole>,
     pub blast: Option<(f32, f32)>,
-    pub tag: p2_vm::NameId,
+    pub tag: NameId,
 }
 
 pub fn emitter_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<EmitterActor> {
@@ -408,9 +408,9 @@ pub fn emitter_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Emitter
     let settings = vm.read_ordered(actor, "EmitterSettings", |get| {
         EmitterSettings::from_lookup(|name: &str| get(name).as_ref().map(|value| property_value(vm, value)))
     });
-    let (radius, force) = (vm.store.float_of(actor, Prop::ExplosionRadius), vm.store.float_of(actor, Prop::ExplosionMag));
+    let (radius, force) = (vm.store.read_or(actor, Prop::ExplosionRadius, 0.0), vm.store.read_or(actor, Prop::ExplosionMag, 0.0));
     let blast = (radius > 0.0 && force > 0.0).then_some((radius, force));
-    Some(EmitterActor { settings, emitters, objects, meshes, name: vm.store.object(actor).path.clone(), liquid: liquid_role(|kind| vm.store.is_a(actor, kind)), blast, tag: vm.store.name_of(actor, classes::Actor::Tag) })
+    Some(EmitterActor { settings, emitters, objects, meshes, name: vm.store.object(actor).path.clone(), liquid: liquid_role(|kind| vm.store.is_a(actor, kind)), blast, tag: vm.store.read_or(actor, classes::Actor::Tag, NameId::NONE) })
 }
 
 fn liquid_role(is_a: impl Fn(Kind) -> bool) -> Option<LiquidRole> {
@@ -443,7 +443,7 @@ pub fn emitter_look(vm: &Vm<impl LoaderRef>, emitter: ObjectId) -> (EmitterPrope
 }
 
 pub fn emitters_disabled(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vec<bool> {
-    vm.store.objects_of(actor, classes::Emitter::Emitters).flatten().map(|emitter| vm.store.flag_of(emitter, classes::ParticleEmitter::Disabled)).collect()
+    vm.store.objects_of(actor, classes::Emitter::Emitters).flatten().map(|emitter| vm.store.read_or(emitter, classes::ParticleEmitter::Disabled, false)).collect()
 }
 
 pub fn emitter_objects(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vec<ObjectId> {
@@ -504,7 +504,7 @@ pub struct ProjectorActor {
     pub gradient: Option<String>,
     pub bsp_clip: p2_vm::projector::BspClip,
     /// Its `ProjectTag` when it also projects on particles.
-    pub particles: Option<p2_vm::NameId>,
+    pub particles: Option<NameId>,
 }
 
 pub const PROJECT_BSP: u8 = 1;
@@ -524,14 +524,14 @@ pub fn projector_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Proje
         location,
         rotation,
         draw_scale: draw_scale(vm, actor),
-        max_trace: vm.store.int_or(actor, classes::Projector::MaxTraceDistance, 1000),
-        fov: vm.store.int_of(actor, classes::Projector::FOV),
-        life: match vm.store.float_of(actor, classes::Actor::LifeSpan) {
+        max_trace: vm.store.read_or(actor, classes::Projector::MaxTraceDistance, 1000),
+        fov: vm.store.read_or(actor, classes::Projector::FOV, 0),
+        life: match vm.store.read_or(actor, classes::Actor::LifeSpan, 0.0) {
             life if life > 0.0 => life,
-            _ => vm.store.float_of(actor, Prop::UseLife),
+            _ => vm.store.read_or(actor, Prop::UseLife, 0.0),
         },
-        blending: ProjectorBlending::from_byte(vm.store.byte_or(actor, classes::Projector::FrameBufferBlendingOp, ProjectorBlending::Modulate as u8)),
-        material_blending: ProjectorBlending::from_byte(vm.store.byte_of(actor, classes::Projector::MaterialBlendingOp)),
+        blending: ProjectorBlending::from_byte(vm.store.read_or(actor, classes::Projector::FrameBufferBlendingOp, ProjectorBlending::Modulate as u8)),
+        material_blending: ProjectorBlending::from_byte(vm.store.read_or(actor, classes::Projector::MaterialBlendingOp, 0u8)),
         targets: ProjectTargets([
             (classes::Projector::bProjectBSP, true, PROJECT_BSP),
             (classes::Projector::bProjectTerrain, true, PROJECT_TERRAIN),
@@ -540,13 +540,13 @@ pub fn projector_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Proje
             (classes::Projector::bProjectOnUnlit, false, PROJECT_ON_UNLIT),
         ]
         .into_iter()
-        .filter(|&(property, default, _)| vm.store.flag_or(actor, property, default))
+        .filter(|&(property, default, _)| vm.store.read_or(actor, property, default))
         .fold(0, |bits, (_, _, bit)| bits | bit)),
-        tagged: vm.store.name_of(actor, classes::Projector::ProjectTag) != p2_vm::NameId::NONE,
+        tagged: vm.store.read_or(actor, classes::Projector::ProjectTag, NameId::NONE) != NameId::NONE,
         follows: vm.projector_follows(actor),
-        gradient: vm.store.flag_of(actor, classes::Projector::bGradient).then(|| object_path(vm, actor, classes::Projector::GradientTexture)).flatten(),
-        bsp_clip: p2_vm::projector::BspClip::of(vm.store.flag_of(actor, classes::Projector::bClipBSP)),
-        particles: vm.store.flag_of(actor, classes::Projector::bProjectParticles).then(|| vm.store.name_of(actor, classes::Projector::ProjectTag)),
+        gradient: vm.store.read_or(actor, classes::Projector::bGradient, false).then(|| object_path(vm, actor, classes::Projector::GradientTexture)).flatten(),
+        bsp_clip: p2_vm::projector::BspClip::of(vm.store.read_or(actor, classes::Projector::bClipBSP, false)),
+        particles: vm.store.read_or(actor, classes::Projector::bProjectParticles, false).then(|| vm.store.read_or(actor, classes::Projector::ProjectTag, NameId::NONE)),
     })
 }
 

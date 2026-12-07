@@ -80,13 +80,13 @@ impl<L: LoaderRef> Vm<L> {
                     Some(Value::Vector(momentum)) => clamp_throw(momentum),
                     _ => Vector::ZERO,
                 };
-                let body = self.store.object_of(this, "MyBody");
+                let body = self.store.read_or(this, "MyBody", None);
                 self.karma.boltons.stash(body, Throw::Momentum(momentum));
             }
             BoltonHook::DestroyHeadBoltons => {
                 self.head_lost(this);
                 let Some((pawn, throw)) = self.karma.boltons.losing.filter(|&(pawn, _)| pawn == this) else { return Ok(()) };
-                let velocity = match (throw, self.store.object_of(pawn, Prop::MyHead)) {
+                let velocity = match (throw, self.store.read_or(pawn, Prop::MyHead, None)) {
                     (Throw::Momentum(momentum), _) => momentum,
                     (Throw::HeadVelocity, Some(head)) => clamp_throw(self.store.vector(head, classes::Actor::Velocity)),
                     (Throw::HeadVelocity, None) => return Ok(()),
@@ -107,7 +107,7 @@ impl<L: LoaderRef> Vm<L> {
                     boltons.losing = None;
                 }
             }
-            BoltonHook::DropBoltons if self.store.int_of(this, classes::Pawn::Health) <= 0 => {
+            BoltonHook::DropBoltons if self.store.read_or(this, classes::Pawn::Health, 0) <= 0 => {
                 let velocity = thrown_back(self.store.vector(this, classes::Actor::Velocity), self.store.rotator_of(this, classes::Actor::Rotation).yaw);
                 return self.throw_head_boltons(this, velocity);
             }
@@ -117,14 +117,14 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn throw_head_boltons(&mut self, pawn: ObjectId, velocity: Vector) -> Result<(), Error> {
-        let (Some(head), Some([part_member, head_member])) = (self.store.object_of(pawn, Prop::MyHead), self.bolton_members(pawn)) else {
+        let (Some(head), Some([part_member, head_member])) = (self.store.read_or(pawn, Prop::MyHead, None), self.bolton_members(pawn)) else {
             return Ok(());
         };
         let life = self.bolton_life();
         for i in 0..SLOTS {
             let Some(Value::Struct(mut slot)) = self.store.element_of(pawn, BOLTONS, i) else { continue };
             let (Some(&Value::Object(Some(part))), Some(Value::Bool(true))) = (slot.get(part_member), slot.get(head_member)) else { continue };
-            if self.draw_type_of(part) != Some(EDrawType::StaticMesh) || self.store.object_of(part, classes::Actor::StaticMesh).is_none() {
+            if self.draw_type_of(part) != Some(EDrawType::StaticMesh) || self.store.read_or(part, classes::Actor::StaticMesh, None).is_none() {
                 continue;
             }
             self.event(head, crate::states::Event::DetachFromBone, [Value::Object(Some(part))])?;
@@ -145,7 +145,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn bolton_life(&self) -> f32 {
-        self.level.and_then(|level| self.store.object_of(level, classes::LevelInfo::Game)).map_or(0.0, |game| self.store.float_of(game, "LimbsLifetimeMax"))
+        self.level.and_then(|level| self.store.read_or(level, classes::LevelInfo::Game, None)).map_or(0.0, |game| self.store.read_or(game, "LimbsLifetimeMax", 0.0))
     }
 
 

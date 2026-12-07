@@ -22,8 +22,7 @@ impl MemLayouts {
 
     fn read_compound(&self, shape: Shape, dim: u32, mem: &Mem, word: usize, heap: usize) -> Value {
         if dim > 1 {
-            let (w, h) = self.size(shape);
-            return Value::Array((0..dim as usize).map(|i| self.read(shape, 1, mem, word + i * w as usize, heap + i * h as usize)).collect());
+            return self.read_each(shape, dim, mem, (word, heap), self.size(shape));
         }
         let at = |i: usize| mem.words.get(word + i).copied().unwrap_or(0);
         match shape {
@@ -58,9 +57,24 @@ impl MemLayouts {
             }
             Shape::Fixed(id) => {
                 let f = self.get(id).fields[0];
-                Value::Array((0..f.dim as usize).map(|i| self.read(f.shape, 1, mem, word + i * f.words as usize, heap + i * f.heaps as usize)).collect())
+                self.read_each(f.shape, f.dim, mem, (word, heap), (f.words, f.heaps))
             }
             Shape::Map => Value::Map,
+        }
+    }
+
+    fn read_each(&self, shape: Shape, count: u32, mem: &Mem, (word, heap): (usize, usize), (w, h): (u32, u32)) -> Value {
+        Value::Array((0..count as usize).map(|i| self.read(shape, 1, mem, word + i * w as usize, heap + i * h as usize)).collect())
+    }
+
+    fn write_each(&self, shape: Shape, count: u32, mem: &mut Mem, (word, heap): (usize, usize), (w, h): (u32, u32), value: Value) {
+        let mut items = match value {
+            Value::Array(items) => items.into_iter(),
+            _ => Vec::new().into_iter(),
+        };
+        for i in 0..count as usize {
+            let item = items.next().unwrap_or(Value::Map);
+            self.write(shape, 1, mem, word + i * w as usize, heap + i * h as usize, item);
         }
     }
 
@@ -70,15 +84,7 @@ impl MemLayouts {
 
     pub(crate) fn write(&self, shape: Shape, dim: u32, mem: &mut Mem, word: usize, heap: usize, value: Value) {
         if dim > 1 {
-            let (w, h) = self.size(shape);
-            let mut items = match value {
-                Value::Array(items) => items.into_iter(),
-                _ => Vec::new().into_iter(),
-            };
-            for i in 0..dim as usize {
-                let item = items.next().unwrap_or(Value::Map);
-                self.write(shape, 1, mem, word + i * w as usize, heap + i * h as usize, item);
-            }
+            self.write_each(shape, dim, mem, (word, heap), self.size(shape), value);
             return;
         }
         let set = |mem: &mut Mem, i: usize, bits: u32| {
@@ -162,14 +168,7 @@ impl MemLayouts {
             }
             Shape::Fixed(id) => {
                 let f = self.get(id).fields[0];
-                let mut items = match value {
-                    Value::Array(items) => items.into_iter(),
-                    _ => Vec::new().into_iter(),
-                };
-                for i in 0..f.dim as usize {
-                    let item = items.next().unwrap_or(Value::Map);
-                    self.write(f.shape, 1, mem, word + i * f.words as usize, heap + i * f.heaps as usize, item);
-                }
+                self.write_each(f.shape, f.dim, mem, (word, heap), (f.words, f.heaps), value);
             }
             Shape::Map => {}
         }

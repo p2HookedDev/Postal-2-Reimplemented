@@ -233,10 +233,10 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn set_twist_look(&mut self, pawn: ObjectId, look: i32) {
-        if !self.store.flag_of(pawn, classes::Pawn::bDoTorsoTwist) {
+        if !self.store.read_or(pawn, classes::Pawn::bDoTorsoTwist, false) {
             return;
         }
-        let bones = [classes::Pawn::HeadBone, classes::Pawn::SpineBone1, classes::Pawn::SpineBone2].map(|p| self.store.name_of(pawn, p));
+        let bones = [classes::Pawn::HeadBone, classes::Pawn::SpineBone1, classes::Pawn::SpineBone2].map(|p| self.store.read_or(pawn, p, NameId::NONE));
         for (bone, share) in bones.into_iter().zip([-0.45, -0.35, -0.2]) {
             self.set_bone_rotation(pawn, bone, [0, (f64::from(look) * share) as i32, 0].into(), 0, 1.0);
         }

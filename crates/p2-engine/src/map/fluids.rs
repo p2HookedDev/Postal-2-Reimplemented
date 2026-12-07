@@ -96,8 +96,8 @@ pub(super) fn fluid_actor(vm: &Vm<Arc<Loader>>, actor: ObjectId, seed: u32) -> O
         .collect();
     let s = &surface.settings;
     let half = Vector::new((s.x_size - 1).max(0) as f32 * 0.5 * s.spacing, (s.y_size - 1).max(0) as f32 * 0.5 * s.spacing * s.row_spacing(), BOX_HALF_HEIGHT);
-    let show_box = vm.store.flag_of(actor, classes::FluidSurfaceInfo::bShowBoundingBox);
-    Some(FluidActor { object: actor, bounds: (location - half, location + half), show_box, skin, hidden: vm.store.flag_of(actor, classes::Actor::bHidden), surface })
+    let show_box = vm.store.read_or(actor, classes::FluidSurfaceInfo::bShowBoundingBox, false);
+    Some(FluidActor { object: actor, bounds: (location - half, location + half), show_box, skin, hidden: vm.store.read_or(actor, classes::Actor::bHidden, false), surface })
 }
 
 pub(super) struct FluidShown {

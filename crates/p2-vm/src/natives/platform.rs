@@ -1,4 +1,4 @@
-use crate::native_id::Native;
+use crate::native_id::group;
 use std::path::{Path, PathBuf};
 
 use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
@@ -167,44 +167,44 @@ fn seconds() -> f64 {
 
 const SOCIAL_URLS: [&str; 3] = ["https://www.facebook.com/rwsstudiosllc", "https://twitter.com/RWSstudios", "http://www.runningwithscissors.com/"];
 
-pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
+pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Platform, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
     let value = match native {
-        Native::ConsoleCommand => {
+        group::Platform::ConsoleCommand => {
             let (answer, handled) = console_command(vm, str_arg(args, 0))?;
             if this.is_some_and(|this| vm.store.is_a(this, Kind::Interaction)) { Value::Bool(handled) } else { Value::Str(answer.into()) }
         }
-        Native::IsDemoBuild | Native::PlatformIsSteamDeck | Native::PlatformIsMacOS | Native::PlatformIsUnix | Native::IsSteamBuild => Value::Bool(false),
-        Native::SteamOwnsDLC | Native::SteamOwnsGame => Value::Bool(u32::try_from(int_arg(args, 0)).is_ok_and(|app| vm.options.steam_apps.contains(&app))),
-        Native::SteamViewStorePage => {
+        group::Platform::IsDemoBuild | group::Platform::PlatformIsSteamDeck | group::Platform::PlatformIsMacOS | group::Platform::PlatformIsUnix | group::Platform::IsSteamBuild => Value::Bool(false),
+        group::Platform::SteamOwnsDLC | group::Platform::SteamOwnsGame => Value::Bool(u32::try_from(int_arg(args, 0)).is_ok_and(|app| vm.options.steam_apps.contains(&app))),
+        group::Platform::SteamViewStorePage => {
             vm.host.commands.push(HostCommand::OpenUrl(format!("steam://store/{}", int_arg(args, 0))));
             return Ok(None);
         }
-        Native::LaunchSocialNetwork => {
+        group::Platform::LaunchSocialNetwork => {
             if let Some(url) = usize::try_from(int_arg(args, 0)).ok().and_then(|n| SOCIAL_URLS.get(n)) {
                 vm.host.commands.push(HostCommand::OpenUrl((*url).to_owned()));
             }
             Value::Str(String::new().into())
         }
-        Native::PlatformIsWindows => Value::Bool(true),
-        Native::SteamGetWorkshopStatus => Value::Str(String::new().into()),
-        Native::GetBuildDate => Value::Str(BUILD_DATE.to_owned().into()),
-        Native::GetCountryCode => {
+        group::Platform::PlatformIsWindows => Value::Bool(true),
+        group::Platform::SteamGetWorkshopStatus => Value::Str(String::new().into()),
+        group::Platform::GetBuildDate => Value::Str(BUILD_DATE.to_owned().into()),
+        group::Platform::GetCountryCode => {
             let country = system_folder_ini(vm, "Version.ini").and_then(|ini| ini.get("Shell.ShellRootWindow", "InstalledCountry").map(str::to_owned));
             Value::Str(country.unwrap_or_else(|| "None".to_owned()).into())
         }
-        Native::SaveConfig | Native::StaticSaveConfig => {
+        group::Platform::SaveConfig | group::Platform::StaticSaveConfig => {
             if let Some(this) = this {
-                vm.save_config(this, native == Native::StaticSaveConfig);
+                vm.save_config(this, native == group::Platform::StaticSaveConfig);
             }
             return Ok(None);
         }
-        Native::ResetConfig => {
+        group::Platform::ResetConfig => {
             if let Some(class) = this.and_then(|this| vm.store.object(this).class) {
                 reset_config(vm, class);
             }
             return Ok(None);
         }
-        Native::FileSize => {
+        group::Platform::FileSize => {
             let path = PathBuf::from(str_arg(args, 0).replace('\\', "/"));
             let path = match vm.loader.find(ENGINE_PACKAGE).and_then(Path::parent) {
                 Some(dir) if path.is_relative() => dir.join(path),
@@ -212,26 +212,26 @@ pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this
             };
             Value::Int(std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).map_or(-1, |m| m.len() as i32))
         }
-        Native::GetEntryLevel => Value::Object(vm.entry_level().or(vm.level())),
-        Native::GetLocalURL => Value::Str(crate::TravelUrl { map: vm.map_name.clone(), options: vm.url_options.clone(), portal: vm.url_portal.clone() }.text().into()),
-        Native::GetMillisecondsFrom => Value::Vector(milliseconds_since_2000(vm, this).into()),
-        Native::ClientTravel => {
+        group::Platform::GetEntryLevel => Value::Object(vm.entry_level().or(vm.level())),
+        group::Platform::GetLocalURL => Value::Str(crate::TravelUrl { map: vm.map_name.clone(), options: vm.url_options.clone(), portal: vm.url_portal.clone() }.text().into()),
+        group::Platform::GetMillisecondsFrom => Value::Vector(milliseconds_since_2000(vm, this).into()),
+        group::Platform::ClientTravel => {
             vm.diagnostics.log.push(format!("ClientTravel {}", str_arg(args, 0)));
-            let Some(this) = this.filter(|&this| vm.store.object_of(this, classes::PlayerController::Player).is_some()) else { return Ok(None) };
+            let Some(this) = this.filter(|&this| vm.store.read_or(this, classes::PlayerController::Player, None).is_some()) else { return Ok(None) };
             vm.event(this, crate::states::Event::PreClientTravel, Vec::new())?;
             let url = crate::TravelUrl::parse(str_arg(args, 0)).resolve(&vm.last_url_options, crate::ETravelType::from_byte(int_arg(args, 1) as u8)).text();
             vm.host.commands.push(HostCommand::Travel(url));
             vm.travel_items = bool_arg(args, 2);
             return Ok(None);
         }
-        Native::Travel => {
+        group::Platform::Travel => {
             vm.diagnostics.log.push(format!("Travel {}", str_arg(args, 0)));
             let url = crate::TravelUrl::parse(str_arg(args, 0)).resolve(&vm.last_url_options, crate::ETravelType::Absolute).text();
             vm.host.commands.push(HostCommand::Travel(url));
             vm.travel_items = false;
             return Ok(None);
         }
-        Native::Log => {
+        group::Platform::Log => {
             let tag = name_arg(args, 1);
             let tag = if tag == NameId::NONE { SCRIPT_LOG } else { vm.store.name(tag) };
             let text = LOG_TIMING.lock().map_or_else(|_| str_arg(args, 0).to_owned(), |mut timing| timing.text(str_arg(args, 0), seconds()));
@@ -241,14 +241,13 @@ pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this
             }
             return Ok(None);
         }
-        Native::Warn => {
+        group::Platform::Warn => {
             if !suppressed(vm, SCRIPT_WARNING) {
                 let line = format!("{SCRIPT_WARNING}: {}", vm.frame_text(str_arg(args, 0)));
                 vm.diagnostics.log.push(line);
             }
             return Ok(None);
         }
-        _ => return Err(Error::unknown_native(native)),
     };
     Ok(Some(value))
 }
@@ -290,7 +289,7 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
     let answer = match parsed {
         Command::Zero => "0".to_owned(),
         Command::CurrentRes => {
-            let size = |property, default| match vm.media.canvas.object.map_or(0, |canvas| vm.store.int_or(canvas, property, 0)) {
+            let size = |property, default| match vm.media.canvas.object.map_or(0, |canvas| vm.store.read_or(canvas, property, 0)) {
                 size if size > 0 => size,
                 _ => default,
             };

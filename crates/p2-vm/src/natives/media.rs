@@ -1,43 +1,42 @@
 use p2_math::Vector;
-use crate::native_id::Native;
+use crate::native_id::group;
 use crate::{Error, HostCommand, LoaderRef, MusicCommand, ObjectId, PlayedSound, ProjectorEvent, SilentSong, Value, Vm};
 use super::{AUDIO_DEFAULT_RADIUS, bool_arg, float_arg, given, int_arg, object_arg, optional_bool, optional_float, str_arg, text_arg, vec3};
 use crate::classes;
 
-pub(super) fn sound_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
+pub(super) fn sound_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Sound, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
     let value = match native {
-        Native::PlaySound | Native::PlayOwnedSound => {
+        group::Sound::PlaySound | group::Sound::PlayOwnedSound => {
             play_sound(vm, this, args)?;
             return Ok(None);
         }
-        Native::ClientHearSound => {
+        group::Sound::ClientHearSound => {
             client_hear_sound(vm, this, args);
             return Ok(None);
         }
-        Native::PlayMusicAttenuate | Native::PlayMusic => {
+        group::Sound::PlayMusicAttenuate | group::Sound::PlayMusic => {
             play_music(vm, native, this, args)
         }
-        Native::StopAllMusic => {
+        group::Sound::StopAllMusic => {
             vm.host.silent_song = None;
             vm.host.commands.push(HostCommand::Music(MusicCommand::StopAll { fade_out: float_arg(args, 0) }));
             return Ok(None);
         }
-        Native::StopMusic => {
+        group::Sound::StopMusic => {
             vm.host.commands.push(HostCommand::Music(MusicCommand::Stop { handle: int_arg(args, 0), fade_out: float_arg(args, 1) }));
             return Ok(None);
         }
-        Native::GetSoundDuration => {
+        group::Sound::GetSoundDuration => {
             let duration = object_arg(args, 0).and_then(|sound| vm.sound_duration(sound)).unwrap_or(0.0);
             Value::Float(duration)
         }
-        _ => return Err(Error::unknown_native(native)),
     };
     Ok(Some(value))
 }
 
-pub(super) fn presentation_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
+pub(super) fn presentation_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Presentation, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
     let value = match native {
-        Native::AbandonProjector => {
+        group::Presentation::AbandonProjector => {
             if let Some(this) = this {
                 let lifetime = optional_float(args, 0, 0.0);
                 vm.abandon_projected_actors(this, lifetime);
@@ -45,25 +44,25 @@ pub(super) fn presentation_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, 
             }
             return Ok(None);
         }
-        Native::AttachProjector | Native::DetachProjector => {
+        group::Presentation::AttachProjector | group::Presentation::DetachProjector => {
             if let Some(this) = this {
-                if native == Native::AttachProjector {
+                if native == group::Presentation::AttachProjector {
                     vm.attach_static_meshes(this);
                 } else {
                     vm.detach_projected_actors(this);
                 }
-                vm.host.commands.push(HostCommand::Projector(if native == Native::AttachProjector { ProjectorEvent::Attach(this) } else { ProjectorEvent::Detach(this) }));
+                vm.host.commands.push(HostCommand::Projector(if native == group::Presentation::AttachProjector { ProjectorEvent::Attach(this) } else { ProjectorEvent::Detach(this) }));
             }
             return Ok(None);
         }
-        Native::SetViewTarget => {
+        group::Presentation::SetViewTarget => {
             if let Some(this) = this {
                 let target = object_arg(args, 0).or(Some(this));
                 vm.store.set(this, classes::PlayerController::ViewTarget, Value::Object(target));
             }
             return Ok(None);
         }
-        Native::ShowSubtitle => {
+        group::Presentation::ShowSubtitle => {
             if let Some(this) = this
                 && let Some(index) = crate::util_natives::subtitle_index(vm.store.get(this, classes::SubtitleManager::SubTag).as_ref(), str_arg(args, 0))
                 && let Some(player) = vm.player()
@@ -72,8 +71,7 @@ pub(super) fn presentation_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, 
             }
             return Ok(None);
         }
-        Native::GetTotalSceneTime => Value::Float(this.map_or(0.0, |this| vm.total_scene_time(this))),
-        _ => return Err(Error::unknown_native(native)),
+        group::Presentation::GetTotalSceneTime => Value::Float(this.map_or(0.0, |this| vm.total_scene_time(this))),
     };
     Ok(Some(value))
 }
@@ -85,7 +83,7 @@ fn play_sound<L: LoaderRef>(vm: &mut Vm<L>, this: Option<ObjectId>, args: &[Valu
         0.0 => AUDIO_DEFAULT_RADIUS,
         radius => radius,
     };
-    let dilation = vm.level().map_or(1.0, |level| vm.store.float_or(level, classes::LevelInfo::TimeDilation, 1.0));
+    let dilation = vm.level().map_or(1.0, |level| vm.store.read_or(level, classes::LevelInfo::TimeDilation, 1.0));
     let pitch = optional_float(args, 5, 1.0) * dilation;
     let slot = if given(args, 1) { int_arg(args, 1) } else { 1 };
     let no_override = optional_bool(args, 3).unwrap_or(false);
@@ -106,7 +104,7 @@ fn client_hear_sound<L: LoaderRef>(vm: &mut Vm<L>, this: Option<ObjectId>, args:
     let Some(this) = this.filter(|&this| vm.player() == Some(this)) else { return };
     let Some(&Value::Object(Some(sound))) = args.get(2) else { return };
     let actor = object_arg(args, 0).filter(|&actor| !vm.store.is_deleted(actor));
-    let viewer = vm.store.object_of(this, classes::PlayerController::ViewTarget).filter(|&target| !vm.store.is_deleted(target)).unwrap_or(this);
+    let viewer = vm.store.read_or(this, classes::PlayerController::ViewTarget, None).filter(|&target| !vm.store.is_deleted(target)).unwrap_or(this);
     let unpositioned = !bool_arg(args, 5) && actor.is_some_and(|actor| vm.is_owned_by(actor, viewer));
     let parameters = vec3(args.get(4));
     let (slot, no_override) = sound_id_slot(int_arg(args, 1));
@@ -114,7 +112,7 @@ fn client_hear_sound<L: LoaderRef>(vm: &mut Vm<L>, this: Option<ObjectId>, args:
         actor,
         sound: vm.store.object(sound).path.clone(),
         slot,
-        volume: (parameters[0] * vm.sound_volume()).clamp(0.0, 1.0),
+        volume: (parameters[0] * vm.audio().sound_volume).clamp(0.0, 1.0),
         radius: match parameters[1] {
             0.0 => AUDIO_DEFAULT_RADIUS,
             radius => radius,
@@ -136,10 +134,10 @@ fn sound_id_slot(id: i32) -> (u8, bool) {
     (((id >> 1) & 7) as u8, id & 1 != 0)
 }
 
-fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectId>, args: &[Value]) -> Value {
-    let attenuate = native == Native::PlayMusicAttenuate;
+fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: group::Sound, this: Option<ObjectId>, args: &[Value]) -> Value {
+    let attenuate = native == group::Sound::PlayMusicAttenuate;
     let override_volume = float_arg(args, if attenuate { 5 } else { 2 });
-    let music_volume = if override_volume > 0.0 { override_volume } else { vm.music_volume() };
+    let music_volume = if override_volume > 0.0 { override_volume } else { vm.audio().music_volume };
     let volume = if attenuate { optional_float(args, 2, actor_float(vm, this, classes::Actor::TransientSoundVolume)) * music_volume } else { music_volume };
     let volume = volume.clamp(0.0, 1.0);
     let song = text_arg(args, 0);
@@ -169,7 +167,7 @@ fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectI
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn play_silent_song(&mut self) {
-        let volume = self.music_volume().clamp(0.0, 1.0);
+        let volume = self.audio().music_volume.clamp(0.0, 1.0);
         let Some(silent) = self.host.silent_song.as_mut().filter(|silent| !silent.playing && volume > 0.0) else { return };
         silent.playing = true;
         let (song, fade_in) = (silent.song.clone(), silent.fade_in);
@@ -180,7 +178,7 @@ impl<L: LoaderRef> Vm<L> {
 }
 
 fn actor_float<L: LoaderRef>(vm: &Vm<L>, this: Option<ObjectId>, property: crate::native::Field<f32>) -> f32 {
-    this.map_or(0.0, |this| vm.store.float_of(this, property))
+    this.map_or(0.0, |this| vm.store.read_or(this, property, 0.0))
 }
 
 #[cfg(test)]

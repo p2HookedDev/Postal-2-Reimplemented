@@ -113,7 +113,7 @@ pub(crate) enum Corpse {
 impl<L: LoaderRef> Vm<L> {
     pub fn ragdoll_pose(&mut self, actor: ObjectId) -> Option<Vec<Frame>> {
         let world = self.ragdoll_world_frames(actor)?;
-        let mesh = self.store.object_of(actor, classes::Actor::Mesh).and_then(|m| self.posed_mesh(m))?;
+        let mesh = self.store.read_or(actor, classes::Actor::Mesh, None).and_then(|m| self.posed_mesh(m))?;
         let to_mesh = self.mesh_to_world(actor, &mesh).inverse()?;
         Some(world.iter().map(|frame| to_mesh.then(frame)).collect())
     }

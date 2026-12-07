@@ -112,25 +112,25 @@ fn first_word(text: &str) -> &str {
 
 impl<L: LoaderRef> Vm<L> {
     pub fn viewer_show_flags(&self) -> Option<u32> {
-        self.player().map(|viewer| self.store.int_of(viewer, classes::PlayerController::ShowFlags).cast_unsigned())
+        self.player().map(|viewer| self.store.read_or(viewer, classes::PlayerController::ShowFlags, 0i32).cast_unsigned())
     }
 
     pub fn viewer_render_mode(&self) -> Option<RenderMode> {
-        self.player().map(|viewer| RenderMode::of(self.store.int_of(viewer, classes::PlayerController::RendMap)))
+        self.player().map(|viewer| RenderMode::of(self.store.read_or(viewer, classes::PlayerController::RendMap, 0)))
     }
 
     pub(crate) fn shows(&self, viewer: crate::ObjectId, bit: u32) -> bool {
-        self.store.int_of(viewer, classes::PlayerController::ShowFlags).cast_unsigned() & bit != 0
+        self.store.read_or(viewer, classes::PlayerController::ShowFlags, 0i32).cast_unsigned() & bit != 0
     }
 
     /// The viewport actor's `ShowFlags` changed by `change`, in a standalone game only.
     fn change_show_flags(&mut self, change: impl FnOnce(u32) -> u32) {
         let Some(viewer) = self.player() else { return };
-        let level = self.store.object_of(viewer, classes::Actor::Level);
-        if level.is_some_and(|level| self.store.byte_of(level, classes::LevelInfo::NetMode) != crate::enums::ENetMode::Standalone as u8) {
+        let level = self.store.read_or(viewer, classes::Actor::Level, None);
+        if level.is_some_and(|level| self.store.read_or(level, classes::LevelInfo::NetMode, 0u8) != crate::enums::ENetMode::Standalone as u8) {
             return;
         }
-        let flags = change(self.store.int_of(viewer, classes::PlayerController::ShowFlags).cast_unsigned());
+        let flags = change(self.store.read_or(viewer, classes::PlayerController::ShowFlags, 0i32).cast_unsigned());
         self.store.set(viewer, classes::PlayerController::ShowFlags, Value::Int(flags.cast_signed()));
     }
 
@@ -152,7 +152,7 @@ impl<L: LoaderRef> Vm<L> {
         let engine = self.engine()?;
         match stat {
             Stat::Toggle(field) => {
-                let on = self.store.int_of(engine, field) == 0;
+                let on = self.store.read_or(engine, field, 0) == 0;
                 self.store.set(engine, field, Value::Int(i32::from(on)));
             }
             Stat::Set(fields, value) => {
@@ -167,7 +167,7 @@ impl<L: LoaderRef> Vm<L> {
     /// The frame rate text and colour retail's stats readout draws, when `STAT FPS` is on.
     pub(crate) fn frame_rate_readout(&self, frame_seconds: f32) -> Option<(String, [u8; 4])> {
         let engine = self.host.client.engine?;
-        if self.store.int_of(engine, classes::Engine::bShowFrameRate) == 0 {
+        if self.store.read_or(engine, classes::Engine::bShowFrameRate, 0) == 0 {
             return None;
         }
         Some(frame_rate_text(frame_seconds))
@@ -249,7 +249,7 @@ mod tests {
     #[test]
     fn stat_words_toggle_set_and_clear_the_engine_flags() {
         let mut vm = fixture("stat-words");
-        let flag = |vm: &Vm<std::sync::Arc<Loader>>, field: crate::native::Field<i32>| vm.host.client.engine.map(|engine| vm.store.int_of(engine, field));
+        let flag = |vm: &Vm<std::sync::Arc<Loader>>, field: crate::native::Field<i32>| vm.host.client.engine.map(|engine| vm.store.read_or(engine, field, 0));
         assert_eq!(vm.frame_rate_readout(0.5), None);
         command(&mut vm, "STAT FPS");
         assert_eq!(flag(&vm, classes::Engine::bShowFrameRate), Some(1));
@@ -279,7 +279,7 @@ mod tests {
         let level = vm.new_object(level_class, None);
         vm.store.set(viewer, classes::Actor::Level, Value::Object(Some(level)));
         vm.set_player(viewer).unwrap();
-        let flags = |vm: &Vm<std::sync::Arc<Loader>>| vm.store.int_of(viewer, classes::PlayerController::ShowFlags).cast_unsigned();
+        let flags = |vm: &Vm<std::sync::Arc<Loader>>| vm.store.read_or(viewer, classes::PlayerController::ShowFlags, 0i32).cast_unsigned();
         command(&mut vm, "SHOW Coronas");
         assert_eq!(flags(&vm), 0x0020_0000);
         command(&mut vm, "SHOWACTORS");

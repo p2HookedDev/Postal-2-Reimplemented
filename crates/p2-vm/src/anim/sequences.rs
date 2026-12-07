@@ -111,7 +111,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(super) fn animated_mesh(&self, actor: ObjectId) -> Option<(ObjectId, MeshKind)> {
-        let mesh = self.store.object_of(actor, classes::Actor::Mesh)?;
+        let mesh = self.store.read_or(actor, classes::Actor::Mesh, None)?;
         let kind = match self.media.anims.mesh_kinds.get(&mesh) {
             Some(&known) => known,
             None => self.mesh_kind(mesh),
@@ -120,7 +120,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(super) fn animated_mesh_kept(&mut self, actor: ObjectId) -> Option<(ObjectId, MeshKind)> {
-        let mesh = self.store.object_of(actor, classes::Actor::Mesh)?;
+        let mesh = self.store.read_or(actor, classes::Actor::Mesh, None)?;
         let kind = match self.media.anims.mesh_kinds.get(&mesh) {
             Some(&known) => known,
             None => {

@@ -1,9 +1,9 @@
 use p2_assets::pose::{Frame, LocalBone, mesh_to_world};
 use p2_math::{Rotator, Vector};
 
+use crate::native_id::group;
 use crate::bones::reference_frame;
 use crate::collision::Placement;
-use crate::native_id::Native;
 use crate::natives::orthogonal_rotation;
 use crate::{LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
@@ -49,7 +49,7 @@ impl RootLock {
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn lock_root_motion(&mut self, actor: ObjectId, mode: i32) {
-        let Some(mesh) = self.store.object_of(actor, classes::Actor::Mesh).and_then(|mesh| self.posed_mesh(mesh)) else { return };
+        let Some(mesh) = self.store.read_or(actor, classes::Actor::Mesh, None).and_then(|mesh| self.posed_mesh(mesh)) else { return };
         let Placement { location, rotation, scale, pre_pivot } = self.drawn_placement(actor);
         let locked = mesh_to_world(location, rotation, scale, pre_pivot, mesh.mesh.scale, [0.0; 3].into(), mesh.mesh.rot_origin);
         let Some(root) = self.root_bone(actor) else { return };
@@ -64,7 +64,7 @@ impl<L: LoaderRef> Vm<L> {
         self.instance(actor)?.root_lock?.pin()
     }
 
-    pub(crate) fn root_motion(&mut self, native: Native, actor: ObjectId) -> Value {
+    pub(crate) fn root_motion(&mut self, native: group::Mesh, actor: ObjectId) -> Value {
         let time = self.anim_channel(actor, 0).map(|(channel, _)| channel.frame);
         if let (Some(time), Some(lock)) = (time, self.root_lock_mut(actor)) {
             lock.sample(time);
@@ -72,12 +72,12 @@ impl<L: LoaderRef> Vm<L> {
         let lock = self.instance(actor).and_then(|instance| instance.root_lock);
         let root = lock.and_then(|lock| Some(lock.root(self.root_bone(actor)?)));
         match native {
-            Native::GetRootLocation => Value::Vector(root.map_or([0.0; 3], |root| root.origin).into()),
-            Native::GetRootRotation => Value::Rotator(root.map_or(Rotator::from([0; 3]), |root| {
+            group::Mesh::GetRootLocation => Value::Vector(root.map_or([0.0; 3], |root| root.origin).into()),
+            group::Mesh::GetRootRotation => Value::Rotator(root.map_or(Rotator::from([0; 3]), |root| {
                 let [x, y, z] = root.axes.map(|axis| Vector::from(axis).normalize());
                 orthogonal_rotation(x, y, z)
             })),
-            Native::GetRootLocationDelta => {
+            group::Mesh::GetRootLocationDelta => {
                 let (Some(root), Some(kept)) = (root, self.root_lock_mut(actor)) else { return Value::Vector([0.0; 3].into()) };
                 let (delta, relock) = (kept.take_delta(root.origin), kept.relock);
                 if relock {
@@ -97,7 +97,7 @@ impl<L: LoaderRef> Vm<L> {
         match self.kept_pose(actor) {
             Some(pose) => pose.first().copied(),
             None => {
-                let mesh = self.posed_mesh(self.store.object_of(actor, classes::Actor::Mesh)?)?;
+                let mesh = self.posed_mesh(self.store.read_or(actor, classes::Actor::Mesh, None)?)?;
                 let bone = mesh.mesh.bones.first()?;
                 Some((bone.orientation, bone.position))
             }

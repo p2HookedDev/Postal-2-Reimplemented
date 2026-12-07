@@ -8,9 +8,9 @@ impl<L: LoaderRef> Vm<L> {
     pub(super) fn actor_encroachment(&mut self, actor: ObjectId, at: Vector) -> Result<bool, Error> {
         let encroacher = self.is_encroacher(actor);
         let tested = encroachment_tested([
-            self.store.flag_of(actor, classes::Actor::bCollideActors),
-            self.store.flag_of(actor, classes::Actor::bBlockActors),
-            self.store.flag_of(actor, classes::Actor::bBlockPlayers),
+            self.store.read_or(actor, classes::Actor::bCollideActors, false),
+            self.store.read_or(actor, classes::Actor::bBlockActors, false),
+            self.store.read_or(actor, classes::Actor::bBlockPlayers, false),
             encroacher,
         ]);
         if !tested {
@@ -54,9 +54,9 @@ impl<L: LoaderRef> Vm<L> {
 
     fn at_location<T>(&mut self, actor: ObjectId, at: Vector, f: impl FnOnce(&mut Self) -> T) -> T {
         let from = self.store.vector(actor, classes::Actor::Location);
-        self.set_vector(actor, classes::Actor::Location, at);
+        self.store.set_vector(actor, classes::Actor::Location, at);
         let result = f(self);
-        self.set_vector(actor, classes::Actor::Location, from);
+        self.store.set_vector(actor, classes::Actor::Location, from);
         result
     }
 
@@ -66,20 +66,20 @@ impl<L: LoaderRef> Vm<L> {
             .into_iter()
             .filter(|&other| {
                 self.should_trace(other, Some(actor), crate::world::trace::ALL_COLLIDING)
-                    && !(encroacher && self.store.flag_of(other, classes::Actor::bWorldGeometry))
+                    && !(encroacher && self.store.read_or(other, classes::Actor::bWorldGeometry, false))
             })
             .collect()
     }
 
     pub(crate) fn encroached(&mut self, actor: ObjectId) -> Option<ObjectId> {
         let blocks = |vm: &Self, object: ObjectId| {
-            vm.store.flag_of(object, classes::Actor::bCollideActors) && vm.store.flag_of(object, classes::Actor::bBlockActors) && !vm.store.is_deleted(object)
+            vm.store.read_or(object, classes::Actor::bCollideActors, false) && vm.store.read_or(object, classes::Actor::bBlockActors, false) && !vm.store.is_deleted(object)
         };
         if !blocks(self, actor) {
             return None;
         }
         let at = self.store.vector(actor, classes::Actor::Location);
-        let nearby = self.colliders_near([at[0], at[1]], [at[0], at[1]], self.store.float_of(actor, classes::Actor::CollisionRadius));
+        let nearby = self.colliders_near([at[0], at[1]], [at[0], at[1]], self.store.read_or(actor, classes::Actor::CollisionRadius, 0.0));
         let found = nearby
             .iter()
             .map(|e| e.actor)
@@ -94,10 +94,10 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn far_move_actor(&mut self, actor: ObjectId, location: Vector, encroachment: Encroachment) -> Result<bool, Error> {
-        if self.store.flag_of(actor, classes::Actor::bStatic) || !self.store.flag_of(actor, classes::Actor::bMovable) {
+        if self.store.read_or(actor, classes::Actor::bStatic, false) || !self.store.read_or(actor, classes::Actor::bMovable, false) {
             return Ok(false);
         }
-        let flags = [classes::Actor::bCollideWorld, classes::Actor::bCollideWhenPlacing, classes::Actor::bSkipEncroachmentCheck].map(|name| self.store.flag_of(actor, name));
+        let flags = [classes::Actor::bCollideWorld, classes::Actor::bCollideWhenPlacing, classes::Actor::bSkipEncroachmentCheck].map(|name| self.store.read_or(actor, name, false));
         let (fit, encroach) = far_move_tests(encroachment, flags);
         let mut to = location;
         if fit {
@@ -124,7 +124,7 @@ impl<L: LoaderRef> Vm<L> {
                 self.far_move_actor(other, to, encroachment)?;
             }
         }
-        self.set_vector(actor, classes::Actor::Location, location);
+        self.store.set_vector(actor, classes::Actor::Location, location);
         self.relocate(actor);
         self.set_zone(actor, ZoneEvents::Sent, OldZone::Region)?;
         Ok(())

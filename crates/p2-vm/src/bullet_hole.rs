@@ -3,7 +3,7 @@
 use p2_script::Expr;
 
 use crate::interp::Function;
-use crate::{ClassId, Error, LoaderRef, Value, Vm};
+use crate::{ClassId, Error, Kind, LoaderRef, Value, Vm};
 use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
@@ -14,7 +14,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let Some(splat) = self.hole_splat(function)? else { return Ok(()) };
         let owner = match weapon {
-            Value::Object(Some(weapon)) => self.store.object_of(weapon, classes::Actor::Owner),
+            Value::Object(Some(weapon)) => self.store.read_or(weapon, classes::Actor::Owner, None),
             _ => None,
         };
         let mut rotation = (-normal).rotation();
@@ -42,7 +42,7 @@ impl<L: LoaderRef> Vm<L> {
                 continue;
             }
             let Some(class) = self.class_of_object(object)? else { continue };
-            if !self.class_is_a(class, "BulletHitPack") {
+            if !self.class_is_a(class, Kind::BulletHitPack) {
                 continue;
             }
             if let Some(Value::Object(Some(splat_object))) = self.store.default_value(class, "mysplatclass")

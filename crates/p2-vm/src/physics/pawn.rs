@@ -10,9 +10,13 @@ use crate::classes;
 
 const BOUNCE_LIFT: f32 = 80.0;
 
+pub(super) fn clamp_size(v: Vector, limit: f32) -> Vector {
+    if v.dot(v) > limit * limit { v.safe_normal() * limit } else { v }
+}
+
 impl<L: LoaderRef> Vm<L> {
     pub(super) fn is_human_controlled(&self, pawn: ObjectId) -> bool {
-        self.store.object_of(pawn, classes::Pawn::Controller).is_some_and(|c| self.store.is_a(c, Kind::PlayerController))
+        self.store.read_or(pawn, classes::Pawn::Controller, None).is_some_and(|c| self.store.is_a(c, Kind::PlayerController))
     }
 
     pub(crate) fn find_floor(&mut self, pawn: ObjectId, start: Vector, radius: f32, height: f32, reach: f32) -> Option<Floor> {
@@ -27,11 +31,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn volume(&self, pawn: ObjectId) -> VolumeProps {
-        match self.store.object_of(pawn, classes::Actor::PhysicsVolume).filter(|&v| self.store.object(v).class.is_some()) {
+        match self.live_physics_volume(pawn) {
             Some(v) => VolumeProps {
                 gravity: self.store.vector(v, classes::PhysicsVolume::Gravity),
-                ground_friction: self.store.float_of(v, classes::PhysicsVolume::GroundFriction),
-                terminal_velocity: self.store.float_of(v, classes::PhysicsVolume::TerminalVelocity),
+                ground_friction: self.store.read_or(v, classes::PhysicsVolume::GroundFriction, 0.0),
+                terminal_velocity: self.store.read_or(v, classes::PhysicsVolume::TerminalVelocity, 0.0),
                 zone_velocity: self.store.vector(v, classes::PhysicsVolume::ZoneVelocity),
             },
             None => VolumeProps {
@@ -47,8 +51,8 @@ impl<L: LoaderRef> Vm<L> {
         let at = self.store.vector(actor, classes::Actor::Location);
         let (_, height) = self.store.collision_size(actor);
         let (head, feet) = (Vector::new(at[0], at[1], at[2] + height), Vector::new(at[0], at[1], at[2] - height));
-        let own = self.store.object_of(actor, classes::Actor::PhysicsVolume).filter(|&v| self.store.object(v).class.is_some());
-        let found = match own.filter(|&volume| self.store.flag_of(volume, classes::PhysicsVolume::bWaterVolume)) {
+        let own = self.live_physics_volume(actor);
+        let found = match own.filter(|&volume| self.store.read_or(volume, classes::PhysicsVolume::bWaterVolume, false)) {
             Some(water) => Some((water, self.volume_line_time(water, head, feet).map_or(1.0, |time| 1.0 - time))),
             None => {
                 let mut first: Option<(ObjectId, f32)> = None;
@@ -63,17 +67,17 @@ impl<L: LoaderRef> Vm<L> {
                 first.map(|(volume, time)| (volume, (1.0 - time) * 0.5))
             }
         };
-        found.map_or((0.0, 0.0), |(volume, depth)| (self.store.float_of(actor, classes::Actor::Buoyancy) * depth, self.store.float_of(volume, classes::PhysicsVolume::FluidFriction) * depth))
+        found.map_or((0.0, 0.0), |(volume, depth)| (self.store.read_or(actor, classes::Actor::Buoyancy, 0.0) * depth, self.store.read_or(volume, classes::PhysicsVolume::FluidFriction, 0.0) * depth))
     }
 
     pub(crate) fn bounce_velocity(&self, actor: ObjectId) -> Option<Vector> {
-        let volume = self.store.object_of(actor, classes::Actor::PhysicsVolume).filter(|&v| self.store.object(v).class.is_some())?;
+        let volume = self.live_physics_volume(actor)?;
         let push = self.store.vector(volume, classes::PhysicsVolume::ZoneVelocity);
-        (self.store.flag_of(volume, classes::PhysicsVolume::bBounceVelocity) && push != Vector::ZERO).then(|| push + Vector::new(0.0, 0.0, BOUNCE_LIFT))
+        (self.store.read_or(volume, classes::PhysicsVolume::bBounceVelocity, false) && push != Vector::ZERO).then(|| push + Vector::new(0.0, 0.0, BOUNCE_LIFT))
     }
 
     pub(crate) fn gravity_of(&self, pawn: ObjectId) -> Vector {
-        match self.store.object_of(pawn, classes::Actor::PhysicsVolume).filter(|&v| self.store.object(v).class.is_some()) {
+        match self.live_physics_volume(pawn) {
             Some(v) => self.store.vector(v, classes::PhysicsVolume::Gravity),
             None => DEFAULT_GRAVITY,
         }
@@ -81,15 +85,15 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn kill_z(&self, actor: ObjectId) -> Option<f32> {
         let zone = self.region_of(actor).and_then(|(zone, _, _)| zone).or(self.level)?;
-        let kill_z = self.store.float_of(zone, classes::ZoneInfo::KillZ);
+        let kill_z = self.store.read_or(zone, classes::ZoneInfo::KillZ, 0.0);
         let walking = self.store.physics_of(actor) == Some(EPhysics::Walking);
-        Some(if self.store.flag_of(zone, classes::ZoneInfo::bSoftKillZ) && !walking { kill_z - SOFT_KILL_Z_GRACE } else { kill_z })
+        Some(if self.store.read_or(zone, classes::ZoneInfo::bSoftKillZ, false) && !walking { kill_z - SOFT_KILL_Z_GRACE } else { kill_z })
     }
 
     /// A level without zones has no outside here, while retail would count all of it as zone 0.
     pub(crate) fn out_of_world(&self, actor: ObjectId) -> bool {
         let zone_zero = self.region_of(actor).is_some_and(|(_, _, number)| number == 0);
-        zone_zero && self.has_zones() && !self.store.flag_of(actor, classes::Actor::bIgnoreOutOfWorld)
+        zone_zero && self.has_zones() && !self.store.read_or(actor, classes::Actor::bIgnoreOutOfWorld, false)
     }
 
     pub(crate) fn pawn_physics(&mut self, pawn: ObjectId, delta: f32) -> Result<(), Error> {
@@ -100,7 +104,7 @@ impl<L: LoaderRef> Vm<L> {
         if matches!(physics, Some(EPhysics::Karma | EPhysics::KarmaRagDoll)) {
             return Ok(());
         }
-        let controller = self.store.object_of(pawn, classes::Pawn::Controller);
+        let controller = self.store.read_or(pawn, classes::Pawn::Controller, None);
         if controller.is_some() && controller == self.player() && !self.options.player_physics {
             return Ok(());
         }
@@ -113,16 +117,16 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(());
             }
         }
-        if self.store.flag_of(pawn, classes::Actor::bCollideWorld) && self.out_of_world(pawn) {
+        if self.store.read_or(pawn, classes::Actor::bCollideWorld, false) && self.out_of_world(pawn) {
             self.event(pawn, crate::states::Event::FellOutOfWorld, Vec::new())?;
             return Ok(());
         }
         self.store.set(pawn, classes::Pawn::OldZ, Value::Float(start[2]));
-        if self.store.flag_of(pawn, classes::Pawn::bWantsToCrouch) {
-            if !self.store.flag_of(pawn, classes::Pawn::bIsCrouched) {
+        if self.store.read_or(pawn, classes::Pawn::bWantsToCrouch, false) {
+            if !self.store.read_or(pawn, classes::Pawn::bIsCrouched, false) {
                 self.crouch(pawn)?;
-            } else if self.store.flag_of(pawn, classes::Pawn::bTryToUncrouch) {
-                let left = self.store.float_of(pawn, classes::Pawn::UncrouchTime) - delta;
+            } else if self.store.read_or(pawn, classes::Pawn::bTryToUncrouch, false) {
+                let left = self.store.read_or(pawn, classes::Pawn::UncrouchTime, 0.0) - delta;
                 self.store.set(pawn, classes::Pawn::UncrouchTime, Value::Float(left));
                 if left <= 0.0 {
                     self.store.set(pawn, classes::Pawn::bWantsToCrouch, Value::Bool(false));
@@ -130,24 +134,24 @@ impl<L: LoaderRef> Vm<L> {
                 }
             }
         }
-        if self.store.flag_of(pawn, classes::FPSPawn::bWantsToDeathCrawl) && !self.store.flag_of(pawn, classes::FPSPawn::bIsDeathCrawling) {
+        if self.store.read_or(pawn, classes::FPSPawn::bWantsToDeathCrawl, false) && !self.store.read_or(pawn, classes::FPSPawn::bIsDeathCrawling, false) {
             self.death_crawl(pawn)?;
         }
         self.start_new_physics(pawn, delta, 0)?;
         if self.store.is_deleted(pawn) {
             return Ok(());
         }
-        if self.store.flag_of(pawn, classes::Pawn::bIsCrouched) && !self.store.flag_of(pawn, classes::Pawn::bWantsToCrouch) {
+        if self.store.read_or(pawn, classes::Pawn::bIsCrouched, false) && !self.store.read_or(pawn, classes::Pawn::bWantsToCrouch, false) {
             self.uncrouch(pawn)?;
         }
-        if self.store.flag_of(pawn, classes::FPSPawn::bIsDeathCrawling) && !self.store.flag_of(pawn, classes::FPSPawn::bWantsToDeathCrawl) {
+        if self.store.read_or(pawn, classes::FPSPawn::bIsDeathCrawling, false) && !self.store.read_or(pawn, classes::FPSPawn::bWantsToDeathCrawl, false) {
             self.end_death_crawl(pawn)?;
         }
-        if let Some(controller) = self.store.object_of(pawn, classes::Pawn::Controller) {
-            let timer = self.store.float_of(controller, classes::Controller::MoveTimer) - delta;
+        if let Some(controller) = self.store.read_or(pawn, classes::Pawn::Controller, None) {
+            let timer = self.store.read_or(controller, classes::Controller::MoveTimer, 0.0) - delta;
             self.store.set(controller, classes::Controller::MoveTimer, Value::Float(timer));
             let physics = self.store.physics_of(pawn);
-            if !self.store.flag_of(pawn, classes::Actor::bInterpolating) && !matches!(physics, Some(EPhysics::Karma | EPhysics::KarmaRagDoll)) && self.turning(pawn) {
+            if !self.store.read_or(pawn, classes::Actor::bInterpolating, false) && !matches!(physics, Some(EPhysics::Karma | EPhysics::KarmaRagDoll)) && self.turning(pawn) {
                 self.pawn_rotation(pawn, delta);
             }
         }
@@ -155,14 +159,14 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn turning(&self, pawn: ObjectId) -> bool {
-        self.store.flag_of(pawn, classes::Pawn::bCrawler)
+        self.store.read_or(pawn, classes::Pawn::bCrawler, false)
             || self.store.rotator_of(pawn, classes::Actor::Rotation) != self.store.rotator_of(pawn, classes::Actor::DesiredRotation)
             || self.store.rotator_of(pawn, classes::Actor::RotationRate).roll > 0
             || self.is_human_controlled(pawn)
     }
 
     fn end_pawn_physics(&mut self, pawn: ObjectId, delta: f32, start: Vector) -> Result<(), Error> {
-        let average = self.store.float_of(pawn, classes::Pawn::AvgPhysicsTime) * 0.8 + delta * 0.2;
+        let average = self.store.read_or(pawn, classes::Pawn::AvgPhysicsTime, 0.0) * 0.8 + delta * 0.2;
         self.store.set(pawn, classes::Pawn::AvgPhysicsTime, Value::Float(average));
         if self.store.vector(pawn, classes::Actor::Location) != start {
             let phase = self.profile_start();
@@ -177,7 +181,7 @@ impl<L: LoaderRef> Vm<L> {
         let start = self.store.vector(vehicle, classes::Actor::Location);
         self.store.set(vehicle, classes::Pawn::OldZ, Value::Float(start[2]));
         self.store.set(vehicle, classes::Pawn::bSimulateGravity, Value::Bool(false));
-        if self.store.flag_of(vehicle, classes::Vehicle::bActivated) {
+        if self.store.read_or(vehicle, classes::Vehicle::bActivated, false) {
             match self.store.physics_of(vehicle) {
                 Some(EPhysics::Falling) => {
                     self.phys_falling(vehicle, delta, 0)?;
@@ -189,7 +193,7 @@ impl<L: LoaderRef> Vm<L> {
             if self.store.is_deleted(vehicle) {
                 return Ok(());
             }
-            if self.store.object_of(vehicle, classes::Pawn::Controller).is_some() && !self.store.flag_of(vehicle, classes::Actor::bInterpolating) && self.turning(vehicle) {
+            if self.store.read_or(vehicle, classes::Pawn::Controller, None).is_some() && !self.store.read_or(vehicle, classes::Actor::bInterpolating, false) && self.turning(vehicle) {
                 self.pawn_rotation(vehicle, delta);
             }
         }
@@ -202,48 +206,48 @@ impl<L: LoaderRef> Vm<L> {
         if !fps && self.store.collision_size(pawn) == crouched {
             return Ok(());
         }
-        if fps && self.store.flag_of(pawn, classes::FPSPawn::bIsDeathCrawling) {
+        if fps && self.store.read_or(pawn, classes::FPSPawn::bIsDeathCrawling, false) {
             self.store.set(pawn, classes::FPSPawn::bIsDeathCrawling, Value::Bool(false));
-            self.set_vector(pawn, classes::Actor::PrePivot, Vector::ZERO);
+            self.store.set_vector(pawn, classes::Actor::PrePivot, Vector::ZERO);
             let standing = self.default_collision_size(pawn);
             self.set_collision_size(pawn, standing);
         }
         let Some(adjust) = self.lower_to(pawn, crouched)? else { return Ok(()) };
-        if !fps || !self.store.flag_of(pawn, classes::Pawn::bIsCrouched) {
-            self.set_vector(pawn, classes::Actor::PrePivot, [0.0, 0.0, adjust].into());
+        if !fps || !self.store.read_or(pawn, classes::Pawn::bIsCrouched, false) {
+            self.store.set_vector(pawn, classes::Actor::PrePivot, [0.0, 0.0, adjust].into());
         }
         self.store.set(pawn, classes::Pawn::bIsCrouched, Value::Bool(true));
         self.event(pawn, crate::states::Event::StartCrouch, [Value::Float(adjust)])
     }
 
     fn uncrouch(&mut self, pawn: ObjectId) -> Result<(), Error> {
-        if self.store.object(pawn).class.is_none() || (self.store.is_a(pawn, Kind::FPSPawn) && self.store.flag_of(pawn, classes::FPSPawn::bIsDeathCrawling)) {
+        if self.store.object(pawn).class.is_none() || (self.store.is_a(pawn, Kind::FPSPawn) && self.store.read_or(pawn, classes::FPSPawn::bIsDeathCrawling, false)) {
             return Ok(());
         }
         let Some(adjust) = self.raise_to_standing(pawn, |vm| vm.crouch_size(pawn))? else { return Ok(()) };
-        self.set_vector(pawn, classes::Actor::PrePivot, Vector::ZERO);
+        self.store.set_vector(pawn, classes::Actor::PrePivot, Vector::ZERO);
         self.store.set(pawn, classes::Pawn::bIsCrouched, Value::Bool(false));
         self.event(pawn, crate::states::Event::EndCrouch, [Value::Float(adjust)])
     }
 
     pub(crate) fn crouch_size(&self, pawn: ObjectId) -> (f32, f32) {
-        (self.store.float_of(pawn, classes::Pawn::CrouchRadius), self.store.float_of(pawn, classes::Pawn::CrouchHeight))
+        (self.store.read_or(pawn, classes::Pawn::CrouchRadius, 0.0), self.store.read_or(pawn, classes::Pawn::CrouchHeight, 0.0))
     }
 
     fn death_crawl(&mut self, pawn: ObjectId) -> Result<(), Error> {
-        let crawl = (self.store.float_of(pawn, classes::FPSPawn::DeathCrawlRadius), self.store.float_of(pawn, classes::FPSPawn::DeathCrawlHeight));
+        let crawl = (self.store.read_or(pawn, classes::FPSPawn::DeathCrawlRadius, 0.0), self.store.read_or(pawn, classes::FPSPawn::DeathCrawlHeight, 0.0));
         if self.store.collision_size(pawn) == crawl {
             return Ok(());
         }
-        if self.store.flag_of(pawn, classes::Pawn::bIsCrouched) {
+        if self.store.read_or(pawn, classes::Pawn::bIsCrouched, false) {
             self.store.set(pawn, classes::Pawn::bIsCrouched, Value::Bool(false));
-            self.set_vector(pawn, classes::Actor::PrePivot, Vector::ZERO);
+            self.store.set_vector(pawn, classes::Actor::PrePivot, Vector::ZERO);
             let standing = self.default_collision_size(pawn);
             self.set_collision_size(pawn, standing);
         }
         let Some(adjust) = self.lower_to(pawn, crawl)? else { return Ok(()) };
         self.store.set(pawn, classes::FPSPawn::bIsDeathCrawling, Value::Bool(true));
-        self.set_vector(pawn, classes::Actor::PrePivot, [0.0, 0.0, adjust].into());
+        self.store.set_vector(pawn, classes::Actor::PrePivot, [0.0, 0.0, adjust].into());
         self.event(pawn, crate::states::Event::StartDeathCrawl, [Value::Float(adjust)])
     }
 
@@ -253,7 +257,7 @@ impl<L: LoaderRef> Vm<L> {
         let adjust = height - size.1;
         let lowered = self.store.vector(pawn, classes::Actor::Location) - Vector::new(0.0, 0.0, adjust);
         if (radius < size.0 || height < size.1) && self.blocked_at(pawn, lowered) {
-            self.set_vector(pawn, classes::Actor::PrePivot, Vector::ZERO);
+            self.store.set_vector(pawn, classes::Actor::PrePivot, Vector::ZERO);
             self.set_collision_size(pawn, (radius, height));
             return Ok(None);
         }
@@ -264,7 +268,7 @@ impl<L: LoaderRef> Vm<L> {
     /// `fallback` is read after the failed move, as the move may run script.
     fn raise_to_standing(&mut self, pawn: ObjectId, fallback: impl FnOnce(&Self) -> (f32, f32)) -> Result<Option<f32>, Error> {
         let standing = self.default_collision_size(pawn);
-        let adjust = standing.1 - self.store.float_of(pawn, classes::Actor::CollisionHeight);
+        let adjust = standing.1 - self.store.read_or(pawn, classes::Actor::CollisionHeight, 0.0);
         self.set_collision_size(pawn, standing);
         let raised = self.store.vector(pawn, classes::Actor::Location) + Vector::new(0.0, 0.0, adjust);
         if self.blocked_at(pawn, raised) || !self.far_move_actor(pawn, raised, crate::Encroachment::Checked)? {
@@ -276,13 +280,13 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn end_death_crawl(&mut self, pawn: ObjectId) -> Result<(), Error> {
-        if self.store.flag_of(pawn, classes::Pawn::bIsCrouched) {
+        if self.store.read_or(pawn, classes::Pawn::bIsCrouched, false) {
             return Ok(());
         }
         let crawl = self.store.collision_size(pawn);
         let Some(adjust) = self.raise_to_standing(pawn, |_| crawl)? else { return Ok(()) };
         self.store.set(pawn, classes::FPSPawn::bIsDeathCrawling, Value::Bool(false));
-        self.set_vector(pawn, classes::Actor::PrePivot, Vector::ZERO);
+        self.store.set_vector(pawn, classes::Actor::PrePivot, Vector::ZERO);
         self.event(pawn, crate::states::Event::EndDeathCrawl, [Value::Float(adjust)])
     }
 
@@ -299,9 +303,9 @@ impl<L: LoaderRef> Vm<L> {
 
     fn blocked_at(&mut self, pawn: ObjectId, at: Vector) -> bool {
         let from = self.store.vector(pawn, classes::Actor::Location);
-        self.set_vector(pawn, classes::Actor::Location, at);
+        self.store.set_vector(pawn, classes::Actor::Location, at);
         let blocked = self.encroached(pawn).is_some();
-        self.set_vector(pawn, classes::Actor::Location, from);
+        self.store.set_vector(pawn, classes::Actor::Location, from);
         blocked
     }
 
@@ -325,10 +329,10 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(super) fn velocity_caps(&self, pawn: ObjectId, max_speed: f32) -> (f32, f32) {
-        let walking = self.store.flag_of(pawn, classes::Pawn::bIsWalking) || self.store.flag_of(pawn, classes::Pawn::bIsCrouched) || self.store.flag_of(pawn, classes::FPSPawn::bIsDeathCrawling);
-        let walking_pct = self.store.float_of(pawn, classes::Pawn::WalkingPct);
-        let accel_rate = self.store.float_of(pawn, classes::Pawn::AccelRate);
-        let max_speed = if self.is_human_controlled(pawn) { max_speed } else { max_speed * self.store.float_of(pawn, classes::Pawn::DesiredSpeed) };
+        let walking = self.store.read_or(pawn, classes::Pawn::bIsWalking, false) || self.store.read_or(pawn, classes::Pawn::bIsCrouched, false) || self.store.read_or(pawn, classes::FPSPawn::bIsDeathCrawling, false);
+        let walking_pct = self.store.read_or(pawn, classes::Pawn::WalkingPct, 0.0);
+        let accel_rate = self.store.read_or(pawn, classes::Pawn::AccelRate, 0.0);
+        let max_speed = if self.is_human_controlled(pawn) { max_speed } else { max_speed * self.store.read_or(pawn, classes::Pawn::DesiredSpeed, 0.0) };
         if walking { (walking_pct * accel_rate, walking_pct * max_speed) } else { (accel_rate, max_speed) }
     }
 
@@ -362,18 +366,15 @@ impl<L: LoaderRef> Vm<L> {
             velocity = turned_velocity(velocity, accel_dir, delta, friction);
         }
         velocity += acceleration * delta;
-        if velocity.dot(velocity) > speed_limit * speed_limit {
-            velocity = velocity.safe_normal() * speed_limit;
-        }
-        self.set_vector(pawn, classes::Actor::Velocity, velocity);
-        self.set_vector(pawn, classes::Actor::Acceleration, acceleration);
+        self.store.set_vector(pawn, classes::Actor::Velocity, clamp_size(velocity, speed_limit));
+        self.store.set_vector(pawn, classes::Actor::Acceleration, acceleration);
     }
 
     pub(crate) fn max_speed(&self, pawn: ObjectId) -> f32 {
         match self.store.physics_of(pawn) {
-            Some(EPhysics::Flying) => self.store.float_of(pawn, classes::Pawn::AirSpeed),
-            Some(EPhysics::Swimming) => self.store.float_of(pawn, classes::Pawn::WaterSpeed),
-            _ => self.store.float_of(pawn, classes::Pawn::GroundSpeed),
+            Some(EPhysics::Flying) => self.store.read_or(pawn, classes::Pawn::AirSpeed, 0.0),
+            Some(EPhysics::Swimming) => self.store.read_or(pawn, classes::Pawn::WaterSpeed, 0.0),
+            _ => self.store.read_or(pawn, classes::Pawn::GroundSpeed, 0.0),
         }
     }
 }

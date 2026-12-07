@@ -7,7 +7,7 @@ use crate::classes;
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn dynamic_actors(&mut self) -> Vec<ObjectId> {
         let mut dynamic = std::mem::take(&mut self.store.dynamic_ids);
-        let actors = dynamic.walk(|actor| self.store.flag_of(actor, classes::Actor::bStatic));
+        let actors = dynamic.walk(|actor| self.store.read_or(actor, classes::Actor::bStatic, false));
         self.store.dynamic_ids = dynamic;
         actors
     }
@@ -15,7 +15,7 @@ impl<L: LoaderRef> Vm<L> {
     fn next_destroy_walk_actor(&mut self, after: Option<ObjectId>) -> Option<ObjectId> {
         if !self.store.dynamic_ids.unsorted.is_empty() {
             let mut dynamic = std::mem::take(&mut self.store.dynamic_ids);
-            dynamic.sort_new(|actor| self.store.flag_of(actor, classes::Actor::bStatic));
+            dynamic.sort_new(|actor| self.store.read_or(actor, classes::Actor::bStatic, false));
             self.store.dynamic_ids = dynamic;
         }
         self.store.dynamic_ids.next_after(after)
@@ -23,14 +23,14 @@ impl<L: LoaderRef> Vm<L> {
 
     fn list_linked_statics(&mut self) {
         if self.store.dynamic_ids.linked_statics.is_none() {
-            let holds_links = |actor: ObjectId| self.store.object_of(actor, classes::Actor::Owner).is_some() || self.store.array_words(actor, classes::Actor::Touching).is_some_and(|words| !words.is_empty());
-            let linked = self.actors().filter(|&actor| self.store.flag_of(actor, classes::Actor::bStatic) && holds_links(actor)).collect();
+            let holds_links = |actor: ObjectId| self.store.read_or(actor, classes::Actor::Owner, None).is_some() || self.store.array_words(actor, classes::Actor::Touching).is_some_and(|words| !words.is_empty());
+            let linked = self.actors().filter(|&actor| self.store.read_or(actor, classes::Actor::bStatic, false) && holds_links(actor)).collect();
             self.store.dynamic_ids.linked_statics = Some(linked);
         }
     }
 
     pub(super) fn link_static(&mut self, actor: ObjectId) {
-        let is_static = self.store.flag_of(actor, classes::Actor::bStatic);
+        let is_static = self.store.read_or(actor, classes::Actor::bStatic, false);
         if is_static && let Some(list) = &mut self.store.dynamic_ids.linked_statics {
             list.insert(actor);
         }
@@ -122,7 +122,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn set_owner(&mut self, actor: ObjectId, owner: Option<ObjectId>) -> Result<(), Error> {
-        if let Some(old) = self.store.object_of(actor, classes::Actor::Owner) {
+        if let Some(old) = self.store.read_or(actor, classes::Actor::Owner, None) {
             self.event(old, crate::states::Event::LostChild, [Value::Object(Some(actor))])?;
         }
         self.store.set(actor, classes::Actor::Owner, Value::Object(owner));
@@ -150,7 +150,7 @@ impl<L: LoaderRef> Vm<L> {
 
     /// In retail order: `Attached` detach by a live index walk that skips every other one.
     pub fn destroy(&mut self, actor: ObjectId) -> Result<bool, Error> {
-        if self.store.flag_of(actor, classes::Actor::bStatic) || self.store.flag_of(actor, classes::Actor::bNoDelete) {
+        if self.store.read_or(actor, classes::Actor::bStatic, false) || self.store.read_or(actor, classes::Actor::bNoDelete, false) {
             return Ok(false);
         }
         if self.store.is_deleted(actor) {
@@ -161,7 +161,7 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(true);
         }
         self.event(actor, crate::states::Event::Destroyed, Vec::new())?;
-        if self.store.object_of(actor, classes::Actor::Base).is_some() {
+        if self.store.read_or(actor, classes::Actor::Base, None).is_some() {
             self.set_base(actor, None, [0.0, 0.0, 1.0].into())?;
             if self.store.is_deleted(actor) {
                 return Ok(true);
@@ -181,7 +181,7 @@ impl<L: LoaderRef> Vm<L> {
         let mut at = None;
         while let Some(other) = self.next_destroy_walk_actor(at) {
             at = Some(other);
-            if self.store.object_of(other, classes::Actor::Owner) == Some(actor) {
+            if self.store.read_or(other, classes::Actor::Owner, None) == Some(actor) {
                 self.event(actor, crate::states::Event::LostChild, [Value::Object(Some(other))])?;
                 self.store.set(other, classes::Actor::Owner, Value::Object(None));
                 if self.store.is_deleted(actor) {
@@ -197,7 +197,7 @@ impl<L: LoaderRef> Vm<L> {
                 }
             }
         }
-        if let Some(owner) = self.store.object_of(actor, classes::Actor::Owner) {
+        if let Some(owner) = self.store.read_or(actor, classes::Actor::Owner, None) {
             self.event(owner, crate::states::Event::LostChild, [Value::Object(Some(actor))])?;
             if self.store.is_deleted(actor) {
                 return Ok(true);

@@ -1,5 +1,6 @@
 use p2_math::Vector;
 use crate::enums::EPhysics;
+use crate::physics::pawn::clamp_size;
 use crate::physics::{Bases, MAX_ITERATIONS, MAX_STEP_HEIGHT, MAX_SUBSTEP, MoveHit, STEP_AGAIN_SQUARED, Sweep, SweepAgainst, gravity_direction, nearly_zero, turned_velocity, two_wall_adjust};
 use crate::{Error, LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
@@ -17,16 +18,16 @@ const FLOOR_DIRECTIONS: [Vector; 6] =
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn phys_ladder(&mut self, pawn: ObjectId, delta: f32, iterations: u32) -> Result<(), Error> {
         let iterations = iterations + 1;
-        self.set_vector(pawn, classes::Actor::Velocity, Vector::ZERO);
+        self.store.set_vector(pawn, classes::Actor::Velocity, Vector::ZERO);
         let acceleration = self.store.vector(pawn, classes::Actor::Acceleration);
-        if let Some(ladder) = self.store.object_of(pawn, classes::Pawn::OnLadder)
-            && self.store.object_of(pawn, classes::Pawn::Controller).is_some()
+        if let Some(ladder) = self.store.read_or(pawn, classes::Pawn::OnLadder, None)
+            && self.store.read_or(pawn, classes::Pawn::Controller, None).is_some()
             && acceleration != Vector::ZERO
             && self.climb_ladder(pawn, ladder, acceleration, delta, iterations)?
         {
             return Ok(());
         }
-        if self.store.object_of(pawn, classes::Pawn::Controller).is_none() && !self.store.is_deleted(pawn) {
+        if self.store.read_or(pawn, classes::Pawn::Controller, None).is_none() && !self.store.is_deleted(pawn) {
             self.set_physics(pawn, EPhysics::Falling, None)?;
         }
         Ok(())
@@ -35,18 +36,18 @@ impl<L: LoaderRef> Vm<L> {
     fn climb_ladder(&mut self, pawn: ObjectId, ladder: ObjectId, acceleration: Vector, delta: f32, iterations: u32) -> Result<bool, Error> {
         let look = self.store.vector(ladder, classes::LadderVolume::LookDir);
         let climb = self.store.vector(ladder, classes::LadderVolume::ClimbDir);
-        let physical = !self.store.flag_of(ladder, classes::LadderVolume::bNoPhysicalLadder);
+        let physical = !self.store.read_or(ladder, classes::LadderVolume::bNoPhysicalLadder, false);
         let climb_up = acceleration.dot(climb + look) > 0.0;
-        let ground_speed = self.store.float_of(pawn, classes::Pawn::GroundSpeed);
+        let ground_speed = self.store.read_or(pawn, classes::Pawn::GroundSpeed, 0.0);
         let mut remaining = delta;
         if physical && climb_up {
-            self.set_vector(pawn, classes::Actor::Velocity, look * ground_speed);
+            self.store.set_vector(pawn, classes::Actor::Velocity, look * ground_speed);
             let hit = self.move_actor(pawn, look * (remaining * ground_speed), Bases::Block)?;
             remaining *= 1.0 - hit.time;
             if self.store.is_deleted(pawn) {
                 return Ok(true);
             }
-            if self.store.object_of(pawn, classes::Pawn::OnLadder).is_none() {
+            if self.store.read_or(pawn, classes::Pawn::OnLadder, None).is_none() {
                 self.off_ladder(pawn)?;
                 self.start_new_physics(pawn, remaining, iterations)?;
                 return Ok(true);
@@ -55,18 +56,18 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(true);
             }
         }
-        let mut velocity = climb * self.store.float_of(pawn, classes::Pawn::LadderSpeed);
+        let mut velocity = climb * self.store.read_or(pawn, classes::Pawn::LadderSpeed, 0.0);
         if !climb_up {
             velocity *= -1.0;
         }
-        self.set_vector(pawn, classes::Actor::Velocity, velocity);
+        self.store.set_vector(pawn, classes::Actor::Velocity, velocity);
         let move_dir = velocity * remaining;
         let hit = self.move_actor(pawn, move_dir, Bases::Block)?;
         remaining *= 1.0 - hit.time;
         if self.store.is_deleted(pawn) {
             return Ok(true);
         }
-        if self.store.object_of(pawn, classes::Pawn::OnLadder).is_none() {
+        if self.store.read_or(pawn, classes::Pawn::OnLadder, None).is_none() {
             if move_dir.dot(self.gravity_of(pawn)) > 0.0 {
                 self.set_physics(pawn, EPhysics::Falling, None)?;
                 return Ok(true);
@@ -80,12 +81,12 @@ impl<L: LoaderRef> Vm<L> {
             if self.store.is_deleted(pawn) {
                 return Ok(true);
             }
-            self.set_vector(pawn, classes::Actor::Velocity, Vector::ZERO);
+            self.store.set_vector(pawn, classes::Actor::Velocity, Vector::ZERO);
             self.off_ladder(pawn)?;
             self.start_new_physics(pawn, remaining, iterations)?;
             return Ok(true);
         }
-        let world = hit.actor.is_some_and(|a| Some(a) == self.level || self.store.flag_of(a, classes::Actor::bWorldGeometry));
+        let world = hit.actor.is_some_and(|a| Some(a) == self.level || self.store.read_or(a, classes::Actor::bWorldGeometry, false));
         if hit.time < 1.0 && world {
             let old_location = self.store.vector(pawn, classes::Actor::Location);
             let mut step = look * (ground_speed * remaining);
@@ -95,12 +96,12 @@ impl<L: LoaderRef> Vm<L> {
             let ground = self.move_actor(pawn, step, Bases::Block)?;
             if ground.time < 1.0 {
                 self.step_up(pawn, gravity_direction(self.gravity_of(pawn)), step.safe_normal(), step, ground, 0)?;
-                if self.store.object_of(pawn, classes::Pawn::OnLadder).is_some() && self.store.physics_of(pawn) != Some(EPhysics::Ladder) {
+                if self.store.read_or(pawn, classes::Pawn::OnLadder, None).is_some() && self.store.physics_of(pawn) != Some(EPhysics::Ladder) {
                     self.set_physics(pawn, EPhysics::Ladder, None)?;
                 }
             }
             let moved = self.store.vector(pawn, classes::Actor::Location) - old_location;
-            self.set_vector(pawn, classes::Actor::Velocity, moved * (1.0 / remaining));
+            self.store.set_vector(pawn, classes::Actor::Velocity, moved * (1.0 / remaining));
         } else if physical && !climb_up {
             let down = self.move_actor(pawn, climb * (-MAX_STEP_HEIGHT), Bases::Block)?;
             let distance = down.time * MAX_STEP_HEIGHT;
@@ -108,7 +109,7 @@ impl<L: LoaderRef> Vm<L> {
                 self.move_actor(pawn, look * (delta * ground_speed), Bases::Block)?;
             }
             self.move_actor(pawn, climb * distance, Bases::Block)?;
-            if !self.store.is_deleted(pawn) && self.store.object_of(pawn, classes::Pawn::OnLadder).is_none() {
+            if !self.store.is_deleted(pawn) && self.store.read_or(pawn, classes::Pawn::OnLadder, None).is_none() {
                 self.off_ladder(pawn)?;
             }
         }
@@ -116,12 +117,12 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn off_ladder(&mut self, pawn: ObjectId) -> Result<(), Error> {
-        let water = self.store.object_of(pawn, classes::Actor::PhysicsVolume).is_some_and(|v| self.store.flag_of(v, classes::PhysicsVolume::bWaterVolume));
+        let water = self.store.read_or(pawn, classes::Actor::PhysicsVolume, None).is_some_and(|v| self.store.read_or(v, classes::PhysicsVolume::bWaterVolume, false));
         self.set_physics(pawn, if water { EPhysics::Swimming } else { EPhysics::Walking }, None)
     }
 
     pub(crate) fn phys_spider(&mut self, pawn: ObjectId, delta: f32, mut iterations: u32) -> Result<(), Error> {
-        if self.store.object_of(pawn, classes::Pawn::Controller).is_none() {
+        if self.store.read_or(pawn, classes::Pawn::Controller, None).is_none() {
             return Ok(());
         }
         if nearly_zero(self.store.vector(pawn, classes::Pawn::Floor)) && !self.find_new_floor(pawn, delta, iterations)? {
@@ -138,21 +139,19 @@ impl<L: LoaderRef> Vm<L> {
             }
         } else {
             let accel_dir = acceleration.safe_normal();
-            let accel_rate = self.store.float_of(pawn, classes::Pawn::AccelRate);
+            let accel_rate = self.store.read_or(pawn, classes::Pawn::AccelRate, 0.0);
             if acceleration.dot(acceleration) > accel_rate * accel_rate {
                 acceleration = accel_dir * accel_rate;
-                self.set_vector(pawn, classes::Actor::Acceleration, acceleration);
+                self.store.set_vector(pawn, classes::Actor::Acceleration, acceleration);
             }
             velocity = turned_velocity(velocity, accel_dir, delta, friction);
         }
         velocity += acceleration * delta;
         let floor = self.store.vector(pawn, classes::Pawn::Floor);
         velocity = velocity - (floor * floor.dot(velocity));
-        let max_speed = self.store.float_of(pawn, classes::Pawn::GroundSpeed) * self.store.float_of(pawn, classes::Pawn::DesiredSpeed);
-        if velocity.dot(velocity) > max_speed * max_speed {
-            velocity = velocity.safe_normal() * max_speed;
-        }
-        self.set_vector(pawn, classes::Actor::Velocity, velocity);
+        let max_speed = self.store.read_or(pawn, classes::Pawn::GroundSpeed, 0.0) * self.store.read_or(pawn, classes::Pawn::DesiredSpeed, 0.0);
+        velocity = clamp_size(velocity, max_speed);
+        self.store.set_vector(pawn, classes::Actor::Velocity, velocity);
         iterations += 1;
         let desired_move = velocity;
         let old_location = self.store.vector(pawn, classes::Actor::Location);
@@ -173,7 +172,7 @@ impl<L: LoaderRef> Vm<L> {
                 let foot = location - (floor * height);
                 let hit = self.trace_world(foot, foot - (floor * SPIDER_FOOT_CHECK), Vector::ZERO);
                 let (distance, actor) = hit.map_or((SPIDER_FOOT_CHECK, None), |h| (h.time * SPIDER_FOOT_CHECK, self.level));
-                self.store.object_of(pawn, classes::Actor::Base) != actor || !(SPIDER_MIN_FLOOR_DIST..=SPIDER_MAX_FLOOR_DIST).contains(&distance)
+                self.store.read_or(pawn, classes::Actor::Base, None) != actor || !(SPIDER_MIN_FLOOR_DIST..=SPIDER_MAX_FLOOR_DIST).contains(&distance)
             } else {
                 let step_start = self.store.vector(pawn, classes::Actor::Location);
                 let hit = self.move_actor(pawn, step, Bases::Block)?;
@@ -194,9 +193,9 @@ impl<L: LoaderRef> Vm<L> {
             let (floor, location) = (self.store.vector(pawn, classes::Pawn::Floor), self.store.vector(pawn, classes::Actor::Location));
             let below = self.sweep(pawn, Sweep { start: location, delta: floor * (-SPIDER_FLOOR_CHECK), radius, height }, SweepAgainst::WORLD_AND_ACTORS, None);
             if below.time < 1.0 {
-                self.set_vector(pawn, classes::Pawn::Floor, below.normal);
+                self.store.set_vector(pawn, classes::Pawn::Floor, below.normal);
                 let landed = self.move_actor(pawn, below.normal * (-SPIDER_FLOOR_CHECK), Bases::Block)?;
-                if landed.actor != self.store.object_of(pawn, classes::Actor::Base) {
+                if landed.actor != self.store.read_or(pawn, classes::Actor::Base, None) {
                     self.set_base(pawn, landed.actor, landed.normal)?;
                 }
             } else {
@@ -209,9 +208,9 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(());
             }
         }
-        if !self.store.flag_of(pawn, classes::Actor::bJustTeleported) {
+        if !self.store.read_or(pawn, classes::Actor::bJustTeleported, false) {
             let moved = self.store.vector(pawn, classes::Actor::Location) - old_location;
-            self.set_vector(pawn, classes::Actor::Velocity, moved * (1.0 / delta));
+            self.store.set_vector(pawn, classes::Actor::Velocity, moved * (1.0 / delta));
         }
         Ok(())
     }
@@ -246,7 +245,7 @@ impl<L: LoaderRef> Vm<L> {
             hit = self.move_actor(pawn, delta, Bases::Block)?;
         } else {
             floor = hit.normal;
-            self.set_vector(pawn, classes::Pawn::Floor, floor);
+            self.store.set_vector(pawn, classes::Pawn::Floor, floor);
             hit = self.move_actor(pawn, delta + [0.0, 0.0, delta.size() * hit.normal[2]].into(), Bases::Block)?;
         }
         if hit.time < 1.0 {
@@ -256,7 +255,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             let old_floor = floor;
             floor = hit.normal;
-            self.set_vector(pawn, classes::Pawn::Floor, floor);
+            self.store.set_vector(pawn, classes::Pawn::Floor, floor);
             let wall = Vector::new(hit.normal[0], hit.normal[1], 0.0).safe_normal();
             let cross_y = floor.cross(old_floor).safe_normal();
             let x = cross_y.cross(old_floor).safe_normal().dot(delta);

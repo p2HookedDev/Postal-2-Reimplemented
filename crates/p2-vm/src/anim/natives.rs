@@ -1,4 +1,4 @@
-use crate::native_id::Native;
+use crate::native_id::group;
 use crate::natives::{bool_arg, int_arg, name_arg, object_arg, optional_float};
 use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm};
 use super::{MeshKind, Playback, channel_animating};
@@ -6,33 +6,32 @@ use super::{MeshKind, Playback, channel_animating};
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn anim_native(
         &mut self,
-        native: Native,
-        this: Option<ObjectId>,
+        native: group::Anim,
+        this: ObjectId,
         args: &mut [Value],
     ) -> Result<Option<Value>, Error> {
-        let Some(this) = this else { return Ok(None) };
         Ok(Some(match native {
-            Native::PlayAnim | Native::LoopAnim | Native::PlayAnimAt => {
+            group::Anim::PlayAnim | group::Anim::LoopAnim | group::Anim::PlayAnimAt => {
                 let channel = int_arg(args, 3);
                 let (rate, tween) = (optional_float(args, 1, 1.0), optional_float(args, 2, 0.0));
-                self.play(this, channel, name_arg(args, 0), rate, tween, if native == Native::LoopAnim { Playback::Looping } else { Playback::Once });
-                if native == Native::PlayAnimAt
+                self.play(this, channel, name_arg(args, 0), rate, tween, if native == group::Anim::LoopAnim { Playback::Looping } else { Playback::Once });
+                if native == group::Anim::PlayAnimAt
                     && let Some(state) = self.channel_mut(this, channel)
                 {
                     state.frame = optional_float(args, 4, 0.0);
                 }
                 return Ok(None);
             }
-            Native::TweenAnim => {
+            group::Anim::TweenAnim => {
                 self.play(this, int_arg(args, 2), name_arg(args, 0), 0.0, optional_float(args, 1, 0.0), Playback::Once);
                 return Ok(None);
             }
-            Native::IsAnimating => Value::Bool(self.is_animating(this, int_arg(args, 0))),
-            Native::IsTweening => Value::Bool(
+            group::Anim::IsAnimating => Value::Bool(self.is_animating(this, int_arg(args, 0))),
+            group::Anim::IsTweening => Value::Bool(
                 self.channel(this, int_arg(args, 0)).is_some_and(|state| state.frame < 0.0 && channel_animating(state)),
             ),
-            Native::HasAnim => Value::Bool(self.find_sequence_with(this, name_arg(args, 0), |_| ()).is_some()),
-            Native::AnimIsInGroup => {
+            group::Anim::HasAnim => Value::Bool(self.find_sequence_with(this, name_arg(args, 0), |_| ()).is_some()),
+            group::Anim::AnimIsInGroup => {
                 let sequence = self.channel(this, int_arg(args, 0)).map_or(NameId::NONE, |state| state.sequence);
                 let group = name_arg(args, 1);
                 Value::Bool(
@@ -40,7 +39,7 @@ impl<L: LoaderRef> Vm<L> {
                         && self.find_sequence_with(this, sequence, |s| s.groups.contains(&group)).is_some_and(|(_, in_group)| in_group),
                 )
             }
-            Native::GetAnimParams => {
+            group::Anim::GetAnimParams => {
                 let vertex = self.animated_mesh(this).is_some_and(|(_, kind)| kind == MeshKind::Vertex);
                 let state = self.channel(this, int_arg(args, 0)).cloned();
                 let (sequence, frame, rate) = match state {
@@ -53,11 +52,11 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 return Ok(None);
             }
-            Native::FinishAnim => {
+            group::Anim::FinishAnim => {
                 self.finish_anim(this, int_arg(args, 0));
                 return Ok(None);
             }
-            Native::StopAnimating => {
+            group::Anim::StopAnimating => {
                 if let Some(instance) = self.instance_mut(this) {
                     let vertex = instance.kind == MeshKind::Vertex;
                     for state in &mut instance.channels {
@@ -70,8 +69,8 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 return Ok(None);
             }
-            Native::FreezeAnimAt => return Ok(None),
-            Native::LinkSkelAnim => {
+            group::Anim::FreezeAnimAt => return Ok(None),
+            group::Anim::LinkSkelAnim => {
                 if let (Some(animation), Some(instance)) = (object_arg(args, 0), self.instance_mut(this))
                     && instance.kind == MeshKind::Skeletal
                     && !instance.linked.contains(&animation)
@@ -81,8 +80,8 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 return Ok(None);
             }
-            Native::GetDefaultAnim => Value::Object(object_arg(args, 0).and_then(|mesh| self.default_anim(mesh))),
-            Native::AnimBlendParams => {
+            group::Anim::GetDefaultAnim => Value::Object(object_arg(args, 0).and_then(|mesh| self.default_anim(mesh))),
+            group::Anim::AnimBlendParams => {
                 let stage = int_arg(args, 0);
                 let (alpha, bone, global) = (optional_float(args, 1, 0.0), name_arg(args, 4), bool_arg(args, 5));
                 let (blend_in, blend_out) = (optional_float(args, 2, 0.0).min(1.0), optional_float(args, 3, 0.0).min(1.0));
@@ -98,14 +97,14 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 return Ok(None);
             }
-            Native::AnimBlendToAlpha => {
+            group::Anim::AnimBlendToAlpha => {
                 let (target, time) = (optional_float(args, 1, 0.0), optional_float(args, 2, 0.0));
                 if let Some(state) = self.channel_mut(this, int_arg(args, 0)) {
                     state.blending = Some((target, time));
                 }
                 return Ok(None);
             }
-            Native::SetBoneScale => {
+            group::Anim::SetBoneScale => {
                 let (slot, scale, bone) = (int_arg(args, 0), optional_float(args, 1, 1.0), name_arg(args, 2));
                 if let (Ok(slot @ 0..=256), Some(instance)) = (usize::try_from(slot), self.instance_mut(this)) {
                     if instance.bone_scales.len() <= slot {
@@ -115,14 +114,13 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 return Ok(None);
             }
-            Native::EnableChannelNotify => {
+            group::Anim::EnableChannelNotify => {
                 let enable = optional_float(args, 1, 1.0) != 0.0;
                 if let Some(state) = self.valid_channel(this, int_arg(args, 0)) {
                     state.notify_disabled = !enable;
                 }
                 return Ok(None);
             }
-            _ => return Err(Error::unknown_native(native)),
         }))
     }
 }

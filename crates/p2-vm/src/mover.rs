@@ -18,18 +18,18 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         let start = self.store.vector(mover, classes::Actor::Location);
-        let key = self.store.int_of(mover, classes::Mover::KeyNum).clamp(0, KEY_COUNT as i32) as usize;
+        let key = self.store.read_or(mover, classes::Mover::KeyNum, 0).clamp(0, KEY_COUNT as i32) as usize;
         let mut left = delta;
-        while left > 0.0 && self.store.flag_of(mover, classes::Actor::bInterpolating) {
-            let alpha = self.store.float_of(mover, classes::Mover::PhysAlpha);
-            let mut new_alpha = self.store.float_of(mover, classes::Mover::PhysRate) * left + alpha;
+        while left > 0.0 && self.store.read_or(mover, classes::Actor::bInterpolating, false) {
+            let alpha = self.store.read_or(mover, classes::Mover::PhysAlpha, 0.0);
+            let mut new_alpha = self.store.read_or(mover, classes::Mover::PhysRate, 0.0) * left + alpha;
             if new_alpha > 1.0 {
                 left *= (new_alpha - 1.0) / (new_alpha - alpha);
                 new_alpha = 1.0;
             } else {
                 left = 0.0;
             }
-            let eased = if self.store.byte_of(mover, classes::Mover::MoverGlideType) == MV_GLIDE_BY_TIME {
+            let eased = if self.store.read_or(mover, classes::Mover::MoverGlideType, 0u8) == MV_GLIDE_BY_TIME {
                 3.0 * new_alpha * new_alpha - 2.0 * new_alpha * new_alpha * new_alpha
             } else {
                 new_alpha
@@ -162,16 +162,16 @@ impl<L: LoaderRef> Vm<L> {
 
     fn posed<T>(&mut self, mover: ObjectId, location: Vector, rotation: Rotator, f: impl FnOnce(&mut Self) -> T) -> T {
         let (old_location, old_rotation) = (self.store.vector(mover, classes::Actor::Location), self.store.rotator_of(mover, classes::Actor::Rotation));
-        self.set_vector(mover, classes::Actor::Location, location);
+        self.store.set_vector(mover, classes::Actor::Location, location);
         self.store.set(mover, classes::Actor::Rotation, Value::Rotator(rotation));
         let result = f(self);
-        self.set_vector(mover, classes::Actor::Location, old_location);
+        self.store.set_vector(mover, classes::Actor::Location, old_location);
         self.store.set(mover, classes::Actor::Rotation, Value::Rotator(old_rotation));
         result
     }
 
     fn place_mover(&mut self, mover: ObjectId, location: Vector, rotation: Rotator) {
-        self.set_vector(mover, classes::Actor::Location, location);
+        self.store.set_vector(mover, classes::Actor::Location, location);
         self.store.set(mover, classes::Actor::Rotation, Value::Rotator(rotation));
         self.relocate(mover);
     }
@@ -182,7 +182,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn interpolation_finished(&self, actor: ObjectId) -> bool {
-        !self.store.flag_of(actor, classes::Actor::bInterpolating)
+        !self.store.read_or(actor, classes::Actor::bInterpolating, false)
     }
 }
 

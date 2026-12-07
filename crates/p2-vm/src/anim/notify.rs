@@ -32,8 +32,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn attach_sub_action(&mut self, notify: ObjectId) {
-        let Some(sub_action) = self.store.object_of(notify, classes::AnimNotify_MatSubAction::SubAction) else { return };
-        let running = |vm: &Self, a: ObjectId| !vm.store.is_deleted(a) && vm.store.is_a(a, Kind::SceneManager) && vm.store.flag_of(a, classes::SceneManager::bIsRunning);
+        let Some(sub_action) = self.store.read_or(notify, classes::AnimNotify_MatSubAction::SubAction, None) else { return };
+        let running = |vm: &Self, a: ObjectId| !vm.store.is_deleted(a) && vm.store.is_a(a, Kind::SceneManager) && vm.store.read_or(a, classes::SceneManager::bIsRunning, false);
         let Some(scene) = self.actors().find(|&a| running(self, a)) else { return };
         let mut list = match self.store.get(scene, classes::SceneManager::SubActions) {
             Some(Value::Array(list)) => list,
@@ -41,8 +41,8 @@ impl<L: LoaderRef> Vm<L> {
         };
         list.push(Value::Object(Some(sub_action)));
         self.store.set(scene, classes::SceneManager::SubActions, Value::Array(list));
-        let (now, total) = (self.store.float_of(scene, classes::SceneManager::CurrentTime), self.store.float_of(scene, classes::SceneManager::TotalSceneTime));
-        let (starting, ending) = sub_action_window(now, self.store.float_of(sub_action, classes::MatSubAction::Duration), total);
+        let (now, total) = (self.store.read_or(scene, classes::SceneManager::CurrentTime, 0.0), self.store.read_or(scene, classes::SceneManager::TotalSceneTime, 0.0));
+        let (starting, ending) = sub_action_window(now, self.store.read_or(sub_action, classes::MatSubAction::Duration, 0.0), total);
         self.store.set(sub_action, classes::MatSubAction::PctStarting, Value::Float(starting));
         self.store.set(sub_action, classes::MatSubAction::PctEnding, Value::Float(ending));
         self.store.set(sub_action, classes::MatSubAction::PctDuration, Value::Float(ending - starting));
@@ -61,7 +61,7 @@ impl<L: LoaderRef> Vm<L> {
             return self.event(notify, crate::states::Event::Notify, [Value::Object(Some(owner))]);
         }
         if self.store.is_a(notify, script) {
-            let function = self.store.name_of(notify, classes::AnimNotify_Script::NotifyName);
+            let function = self.store.read_or(notify, classes::AnimNotify_Script::NotifyName, NameId::NONE);
             if function != NameId::NONE {
                 let function = self.store.name(function).to_owned();
                 self.event(owner, function.as_str(), Vec::new())?;
@@ -69,12 +69,12 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         if self.store.is_a(notify, sound) {
-            if let Some(sound) = self.store.object_of(notify, classes::AnimNotify_Sound::Sound) {
-                let radius = match self.store.int_of(notify, classes::AnimNotify_Sound::Radius) {
+            if let Some(sound) = self.store.read_or(notify, classes::AnimNotify_Sound::Sound, None) {
+                let radius = match self.store.read_or(notify, classes::AnimNotify_Sound::Radius, 0) {
                     0 => AUDIO_DEFAULT_RADIUS,
                     radius => radius as f32,
                 };
-                let volume = (self.store.float_of(notify, classes::AnimNotify_Sound::Volume) * self.sound_volume()).clamp(0.0, 1.0);
+                let volume = (self.store.read_or(notify, classes::AnimNotify_Sound::Volume, 0.0) * self.audio().sound_volume).clamp(0.0, 1.0);
                 let sound = self.store.object(sound).path.clone();
                 self.subtitle_insert_sound(Some(owner), &sound);
                 self.host.commands.push(HostCommand::Sound(PlayedSound { actor: Some(owner), sound, slot: 0, volume, radius, pitch: 1.0, attenuate: true, no_override: false, allow_pause: true, occlusion: crate::ESoundOcclusion::of(self, Some(owner)), flashbang: None, location: None, max_priority: false, in_scene: self.sound_in_scene(Some(owner)) }));
@@ -82,15 +82,15 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         if self.store.is_a(notify, destroy_effect) {
-            let tag = self.store.name_of(notify, classes::AnimNotify_DestroyEffect::DestroyTag);
+            let tag = self.store.read_or(notify, classes::AnimNotify_DestroyEffect::DestroyTag, NameId::NONE);
             if tag == NameId::NONE {
                 return Ok(());
             }
             let owned: Vec<ObjectId> = self
                 .actors()
-                .filter(|&a| !self.store.is_deleted(a) && self.store.object_of(a, classes::Actor::Owner) == Some(owner) && self.store.get(a, classes::Actor::Tag) == Some(Value::Name(tag)))
+                .filter(|&a| !self.store.is_deleted(a) && self.store.read_or(a, classes::Actor::Owner, None) == Some(owner) && self.store.get(a, classes::Actor::Tag) == Some(Value::Name(tag)))
                 .collect();
-            let expire = self.store.flag_of(notify, classes::AnimNotify_DestroyEffect::bExpireParticles);
+            let expire = self.store.read_or(notify, classes::AnimNotify_DestroyEffect::bExpireParticles, false);
             for actor in owned.into_iter().rev() {
                 if expire && self.store.is_a(actor, Kind::Emitter) {
                     self.kill_emitter(actor);
@@ -101,19 +101,19 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         if self.store.is_a(notify, effect) {
-            let Some(class) = self.store.object_of(notify, classes::AnimNotify_Effect::EffectClass) else { return Ok(()) };
+            let Some(class) = self.store.read_or(notify, classes::AnimNotify_Effect::EffectClass, None) else { return Ok(()) };
             let Some(class) = self.class_of_object(class)? else { return Ok(()) };
             let (location, rotation) = (self.store.vector(owner, classes::Actor::Location), self.store.rotator_of(owner, classes::Actor::Rotation));
             let (offset, turn) = (self.store.vector(notify, classes::AnimNotify_Effect::OffsetLocation), self.store.rotator_of(notify, classes::AnimNotify_Effect::OffsetRotation));
-            let bone = self.store.name_of(notify, classes::AnimNotify_Effect::Bone);
-            let attach = bone != NameId::NONE && self.store.flag_of(notify, classes::AnimNotify_Effect::Attach);
+            let bone = self.store.read_or(notify, classes::AnimNotify_Effect::Bone, NameId::NONE);
+            let attach = bone != NameId::NONE && self.store.read_or(notify, classes::AnimNotify_Effect::Attach, false);
             let (at, facing) = if attach {
                 (location, rotation)
             } else {
                 ((location + rotation.rotate(offset)), [0, 1, 2].map(|i| rotation[i].wrapping_add(turn[i])).into())
             };
             let Some(effect) = self.spawn(class, Some(owner), [Some(Value::Vector(at)), Some(Value::Rotator(facing))])? else { return Ok(()) };
-            let tag = self.store.name_of(notify, classes::AnimNotify_Effect::Tag);
+            let tag = self.store.read_or(notify, classes::AnimNotify_Effect::Tag, NameId::NONE);
             if tag != NameId::NONE {
                 self.store.set(effect, classes::Actor::Tag, Value::Name(tag));
             }

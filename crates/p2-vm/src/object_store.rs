@@ -172,6 +172,22 @@ impl ObjectStore {
         }
     }
 
+    /// Edits an array of one-word elements in place, as a whole-array `set` of the edited list would.
+    pub(crate) fn edit_words(&mut self, object: ObjectId, property: impl PropertyName, edit: impl FnOnce(&mut Vec<u32>)) -> bool {
+        let Some(field) = self.field(object, property) else { return false };
+        let (memory::Shape::Array(elem), 1) = (field.shape, field.dim) else { return false };
+        if self.memory.element_size(elem) != (1, 0) {
+            return false;
+        }
+        self.write_span(object, Span::of(&field), Stamp::Drawn, |_, mem| {
+            if let Some(memory::Heap::Array(array)) = mem.heap.get_mut(field.heap as usize) {
+                edit(&mut array.mem.words);
+                array.len = array.mem.words.len() as u32;
+            }
+        });
+        true
+    }
+
     pub fn objects_of(&self, object: ObjectId, property: impl PropertyName) -> impl Iterator<Item = Option<ObjectId>> + '_ {
         self.array_words(object, property).unwrap_or_default().iter().map(|&word| memory::object(word))
     }
@@ -287,81 +303,13 @@ impl ObjectStore {
         matches!(self.default_value(class, property), Some(Value::Bool(true)))
     }
 
-    pub fn float_of(&self, object: ObjectId, property: impl PropertyName) -> f32 {
-        match self.word(object, property) {
-            Some((word, memory::Shape::Float)) => f32::from_bits(word),
-            Some((word, memory::Shape::Int)) => word as i32 as f32,
-            Some((word, memory::Shape::Byte | memory::Shape::Bool)) => word as f32,
-            _ => 0.0,
-        }
-    }
-
-    pub fn int_of(&self, object: ObjectId, property: impl PropertyName) -> i32 {
-        match self.word(object, property) {
-            Some((word, memory::Shape::Int)) => word as i32,
-            Some((word, memory::Shape::Byte)) => i32::from(word as u8),
-            Some((word, memory::Shape::Bool)) => i32::from(word != 0),
-            Some((word, memory::Shape::Float)) => f32::from_bits(word) as i32,
-            _ => 0,
-        }
-    }
-
-    pub fn name_of(&self, object: ObjectId, property: impl PropertyName) -> NameId {
-        match self.word(object, property) {
-            Some((word, memory::Shape::Name)) => NameId(word),
-            _ => NameId::NONE,
-        }
+    /// The property's one-word value, converted from the word's shape; `default` when the object has no such word.
+    pub fn read_or<T: Word>(&self, object: ObjectId, property: impl PropertyName, default: T) -> T {
+        self.word(object, property).and_then(|(word, shape)| T::from_word(word, shape)).unwrap_or(default)
     }
 
     pub fn collision_size(&self, object: ObjectId) -> (f32, f32) {
-        (self.float_of(object, classes::Actor::CollisionRadius), self.float_of(object, classes::Actor::CollisionHeight))
-    }
-
-    pub fn flag_of(&self, object: ObjectId, property: impl PropertyName) -> bool {
-        matches!(self.word(object, property), Some((word, memory::Shape::Bool)) if word != 0)
-    }
-
-    pub fn object_of(&self, object: ObjectId, property: impl PropertyName) -> Option<ObjectId> {
-        match self.word(object, property) {
-            Some((word, memory::Shape::Object)) => memory::object(word),
-            _ => None,
-        }
-    }
-
-    pub fn byte_of(&self, object: ObjectId, property: impl PropertyName) -> u8 {
-        match self.word(object, property) {
-            Some((word, memory::Shape::Byte | memory::Shape::Bool | memory::Shape::Int)) => word as u8,
-            Some((word, memory::Shape::Float)) => f32::from_bits(word) as i32 as u8,
-            _ => 0,
-        }
-    }
-
-    pub fn byte_or(&self, object: ObjectId, property: impl PropertyName, default: u8) -> u8 {
-        match self.word(object, property) {
-            Some((word, memory::Shape::Byte)) => word as u8,
-            _ => default,
-        }
-    }
-
-    pub fn int_or(&self, object: ObjectId, property: impl PropertyName, default: i32) -> i32 {
-        match self.word(object, property) {
-            Some((word, memory::Shape::Int)) => word as i32,
-            _ => default,
-        }
-    }
-
-    pub fn float_or(&self, object: ObjectId, property: impl PropertyName, default: f32) -> f32 {
-        match self.word(object, property) {
-            Some((word, memory::Shape::Float)) => f32::from_bits(word),
-            _ => default,
-        }
-    }
-
-    pub fn flag_or(&self, object: ObjectId, property: impl PropertyName, default: bool) -> bool {
-        match self.word(object, property) {
-            Some((word, memory::Shape::Bool)) => word != 0,
-            _ => default,
-        }
+        (self.read_or(object, classes::Actor::CollisionRadius, 0.0), self.read_or(object, classes::Actor::CollisionHeight, 0.0))
     }
 
     pub fn rotator_of(&self, object: ObjectId, property: impl PropertyName) -> Rotator {
@@ -424,12 +372,68 @@ impl ObjectStore {
 
     #[inline]
     pub(crate) fn physics_of(&self, actor: ObjectId) -> Option<EPhysics> {
-        EPhysics::from_byte(self.byte_of(actor, classes::Actor::Physics))
+        EPhysics::from_byte(self.read_or(actor, classes::Actor::Physics, 0u8))
     }
 
     #[inline]
     pub fn is_deleted(&self, actor: ObjectId) -> bool {
-        self.flag_of(actor, classes::Actor::bDeleteMe)
+        self.read(actor, classes::Actor::bDeleteMe)
+    }
+}
+
+/// A value one script word holds.
+pub trait Word: Sized {
+    fn from_word(word: u32, shape: memory::Shape) -> Option<Self>;
+}
+
+impl Word for f32 {
+    fn from_word(word: u32, shape: memory::Shape) -> Option<Self> {
+        match shape {
+            memory::Shape::Float => Some(Self::from_bits(word)),
+            memory::Shape::Int => Some(word as i32 as Self),
+            memory::Shape::Byte | memory::Shape::Bool => Some(word as Self),
+            _ => None,
+        }
+    }
+}
+
+impl Word for i32 {
+    fn from_word(word: u32, shape: memory::Shape) -> Option<Self> {
+        match shape {
+            memory::Shape::Int => Some(word as Self),
+            memory::Shape::Byte => Some(Self::from(word as u8)),
+            memory::Shape::Bool => Some(Self::from(word != 0)),
+            memory::Shape::Float => Some(f32::from_bits(word) as Self),
+            _ => None,
+        }
+    }
+}
+
+impl Word for u8 {
+    fn from_word(word: u32, shape: memory::Shape) -> Option<Self> {
+        match shape {
+            memory::Shape::Byte | memory::Shape::Bool | memory::Shape::Int => Some(word as Self),
+            memory::Shape::Float => Some(f32::from_bits(word) as i32 as Self),
+            _ => None,
+        }
+    }
+}
+
+impl Word for bool {
+    fn from_word(word: u32, shape: memory::Shape) -> Option<Self> {
+        (shape == memory::Shape::Bool).then_some(word != 0)
+    }
+}
+
+impl Word for Option<ObjectId> {
+    fn from_word(word: u32, shape: memory::Shape) -> Option<Self> {
+        (shape == memory::Shape::Object).then(|| memory::object(word))
+    }
+}
+
+impl Word for NameId {
+    fn from_word(word: u32, shape: memory::Shape) -> Option<Self> {
+        (shape == memory::Shape::Name).then_some(Self(word))
     }
 }
 
@@ -497,6 +501,6 @@ pub(crate) mod tests {
     fn a_host_read_off_the_drawn_list_fails_in_debug_builds() {
         let (vm, actor) = actor_vm("drawn-stamp-guard");
         vm.store.reading_drawn(|| vm.store.vector(actor, classes::Actor::Location));
-        vm.store.reading_drawn(|| vm.store.float_of(actor, classes::Actor::TimerCounter));
+        vm.store.reading_drawn(|| vm.store.read_or(actor, classes::Actor::TimerCounter, 0.0));
     }
 }

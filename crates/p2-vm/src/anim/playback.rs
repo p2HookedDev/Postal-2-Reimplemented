@@ -92,7 +92,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(super) fn finish_anim(&mut self, this: ObjectId, channel: i32) {
         let target = if self.store.is_a(this, Kind::Controller) {
-            let Some(pawn) = self.store.object_of(this, classes::Controller::Pawn) else { return };
+            let Some(pawn) = self.store.read_or(this, classes::Controller::Pawn, None) else { return };
             pawn
         } else {
             this
@@ -112,7 +112,7 @@ impl<L: LoaderRef> Vm<L> {
         // A vertex mesh has one animation state and plays on it whatever channel is asked.
         let channel = if kind == MeshKind::Vertex { 0 } else { channel };
         let Some((animation, (frames, own_rate, has_notifies))) = self.find_sequence_with(actor, sequence, |s| (s.frames, s.rate, s.has_notifies)) else {
-            let mesh = self.store.object_of(actor, classes::Actor::Mesh).map_or_else(String::new, |mesh| self.store.object(mesh).path.clone());
+            let mesh = self.store.read_or(actor, classes::Actor::Mesh, None).map_or_else(String::new, |mesh| self.store.object(mesh).path.clone());
             self.diagnostics.log.push(format!("PlayAnim: Sequence '{}' not found for mesh '{mesh}'", self.store.name(sequence)));
             return false;
         };
@@ -186,7 +186,7 @@ impl<L: LoaderRef> Vm<L> {
             if channel == 0 {
                 self.store.set(actor, classes::Pawn::AnimAction, Value::Name(NameId::NONE));
             }
-            if let Some(controller) = self.store.object_of(actor, classes::Pawn::Controller)
+            if let Some(controller) = self.store.read_or(actor, classes::Pawn::Controller, None)
                 && self.is_probing(controller, EProbe::AnimEnd as u32)?
             {
                 target = controller;

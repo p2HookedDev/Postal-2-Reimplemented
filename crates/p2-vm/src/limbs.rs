@@ -80,7 +80,7 @@ impl<L: LoaderRef> Vm<L> {
         self.karma.limbs.step = delta;
         self.age_young_boltons(delta);
         let gone: Vec<ObjectId> =
-            self.karma.limbs.live.keys().copied().filter(|&a| self.store.is_deleted(a) || self.store.flag_of(a, classes::Actor::bHidden)).collect();
+            self.karma.limbs.live.keys().copied().filter(|&a| self.store.is_deleted(a) || self.store.read_or(a, classes::Actor::bHidden, false)).collect();
         for actor in gone {
             self.remove_limb(actor);
         }
@@ -98,11 +98,11 @@ impl<L: LoaderRef> Vm<L> {
         }
         let (limb, bolton_part) = (self.script.lookups.class_names.limb, self.script.lookups.class_names.bolton_part);
         for actor in flying {
-            if self.store.flag_of(actor, classes::Actor::bHidden) || !(self.store.is_a(actor, limb) || self.store.is_a(actor, bolton_part)) {
+            if self.store.read_or(actor, classes::Actor::bHidden, false) || !(self.store.is_a(actor, limb) || self.store.is_a(actor, bolton_part)) {
                 continue;
             }
             self.count(Work::LimbFlying);
-            let mesh = (self.draw_type_of(actor) == Some(EDrawType::StaticMesh)).then(|| self.store.object_of(actor, classes::Actor::StaticMesh)).flatten();
+            let mesh = (self.draw_type_of(actor) == Some(EDrawType::StaticMesh)).then(|| self.store.read_or(actor, classes::Actor::StaticMesh, None)).flatten();
             match (mesh, self.karma.limbs.live.get(&actor).map(|limb| limb.mesh)) {
                 (Some(mesh), Some(had)) if mesh == had => self.limb_motion(actor),
                 (Some(mesh), had) => {
@@ -169,7 +169,7 @@ impl<L: LoaderRef> Vm<L> {
             self.count(Work::LimbMoved);
         }
         self.store.set(actor, classes::Actor::bCollideWorld, Value::Bool(false));
-        self.set_vector(actor, classes::Actor::Location, location);
+        self.store.set_vector(actor, classes::Actor::Location, location);
         self.store.set(actor, classes::Actor::Rotation, Value::Rotator(rotation));
         self.relocate(actor);
         let Some(limb) = self.karma.limbs.live.get_mut(&actor) else { return Ok(()) };
@@ -209,7 +209,7 @@ impl<L: LoaderRef> Vm<L> {
                 before
             };
             self.count(Work::LimbImpact);
-            self.set_vector(actor, classes::Actor::Velocity, incoming);
+            self.store.set_vector(actor, classes::Actor::Velocity, incoming);
             self.event(actor, crate::states::Event::HitWall, [Value::Vector(normal), Value::Object(None)])?;
             if self.store.is_deleted(actor) {
                 return Ok(());
@@ -224,7 +224,7 @@ impl<L: LoaderRef> Vm<L> {
                 }
             }
         }
-        self.set_vector(actor, classes::Actor::Velocity, wrote);
+        self.store.set_vector(actor, classes::Actor::Velocity, wrote);
         if let Some(limb) = self.karma.limbs.live.get_mut(&actor) {
             limb.wrote = wrote;
         }
@@ -237,7 +237,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let at = self.store.vector(actor, classes::Actor::Location);
         let (radius, height) = self.store.collision_size(actor);
-        let owner = self.store.object_of(actor, classes::Actor::Owner);
+        let owner = self.store.read_or(actor, classes::Actor::Owner, None);
         let nearby = self.colliders_near([at[0], at[1]], [at[0], at[1]], radius);
         let meeting: Vec<ObjectId> = nearby
             .iter()
@@ -261,7 +261,7 @@ impl<L: LoaderRef> Vm<L> {
         let extra_gore = self.modern_setting(MODERN_GORE);
         for other in new {
             let blocked = self.is_blocked_by(actor, other);
-            if !blocked && !(extra_gore && self.store.int_of(other, classes::Pawn::Health) > 0) {
+            if !blocked && !(extra_gore && self.store.read_or(other, classes::Pawn::Health, 0) > 0) {
                 continue;
             }
             if blocked {

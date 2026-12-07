@@ -18,11 +18,11 @@ fn toward_sun(facing: Rotator) -> Vector {
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn sun_corona_tick(&mut self, sun: ObjectId) -> Result<(), Error> {
-        let Some(target) = self.player().and_then(|player| self.store.object_of(player, classes::PlayerController::ViewTarget)) else { return Ok(()) };
+        let Some(target) = self.player().and_then(|player| self.store.read_or(player, classes::PlayerController::ViewTarget, None)) else { return Ok(()) };
         let view = self.store.vector(target, classes::Actor::Location);
         let toward = toward_sun(self.store.rotator_of(sun, classes::Actor::Rotation));
-        let offset = toward * self.store.float_of(sun, classes::SunCorona::SunDist);
-        let visible = self.store.flag_of(sun, classes::SunCorona::bActive) && self.sky_seen(target, view, view + toward * SKY_REACH);
+        let offset = toward * self.store.read_or(sun, classes::SunCorona::SunDist, 0.0);
+        let visible = self.store.read_or(sun, classes::SunCorona::bActive, false) && self.sky_seen(target, view, view + toward * SKY_REACH);
         let eye = if self.store.is_a(target, Kind::Pawn) { self.store.vector(target, classes::Pawn::WalkBob) } else { Vector::ZERO };
         let Some(Value::Array(flares)) = self.store.get(sun, classes::SunCorona::Coronas) else { return Ok(()) };
         for flare in flares {

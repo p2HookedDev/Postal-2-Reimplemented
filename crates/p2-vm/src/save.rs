@@ -166,31 +166,14 @@ impl<L: LoaderRef> Vm<L> {
     fn object_refs(&mut self, object: ObjectId, out: &mut Vec<ObjectId>) {
         let Some(class) = self.store.object(object).class else { return };
         let layout = self.store.class(class).mem;
-        let mut mem = std::mem::take(self.store.objects[object.0 as usize].mem_mut(self.store.stamp, Stamp::Drawn));
-        self.store.memory.visit_refs(layout, &mut mem, &mut |shape, word| {
-            if shape == Shape::Object
-                && let Some(found) = memory::object(*word)
-            {
-                out.push(found);
-            }
-        });
-        *self.store.objects[object.0 as usize].mem_mut(self.store.stamp, Stamp::Drawn) = mem;
+        push_refs(&self.store.memory, layout, self.store.objects[object.0 as usize].mem_mut(self.store.stamp, Stamp::Drawn), out);
     }
 
     fn kept_transient(&mut self) -> FxHashSet<ObjectId> {
         let roots = [self.host.client.master, self.host.client.viewport, self.media.canvas.object];
         let mut stack: Vec<ObjectId> = roots.into_iter().flatten().collect();
-        for class in 0..self.store.classes.len() {
-            let layout = self.store.classes[class].mem;
-            let mut defaults = std::mem::take(&mut self.store.classes[class].defaults);
-            self.store.memory.visit_refs(layout, &mut defaults, &mut |shape, word| {
-                if shape == Shape::Object
-                    && let Some(found) = memory::object(*word)
-                {
-                    stack.push(found);
-                }
-            });
-            self.store.classes[class].defaults = defaults;
+        for class in &mut self.store.classes {
+            push_refs(&self.store.memory, class.mem, &mut class.defaults, &mut stack);
         }
         let mut kept = FxHashSet::default();
         while let Some(object) = stack.pop() {
@@ -353,10 +336,10 @@ impl<L: LoaderRef> Vm<L> {
                 self.script.states.probes_disabled.insert(id, saved.probes_disabled);
             }
             // Saves written before the show flags existed hold 0, which would hide the HUD.
-            if self.store.is_a(id, Kind::PlayerController) && self.store.int_of(id, classes::PlayerController::ShowFlags) == 0 {
+            if self.store.is_a(id, Kind::PlayerController) && self.store.read_or(id, classes::PlayerController::ShowFlags, 0) == 0 {
                 self.store.set(id, classes::PlayerController::ShowFlags, Value::Int(crate::show::PLAYER_SHOW_FLAGS.cast_signed()));
             }
-            if self.store.is_a(id, Kind::PlayerController) && self.store.int_of(id, classes::PlayerController::RendMap) == 0 {
+            if self.store.is_a(id, Kind::PlayerController) && self.store.read_or(id, classes::PlayerController::RendMap, 0) == 0 {
                 self.store.set(id, classes::PlayerController::RendMap, Value::Int(crate::show::PLAYER_REND_MAP));
             }
         }
@@ -372,7 +355,7 @@ impl<L: LoaderRef> Vm<L> {
         self.url_options.clone_from(&save.options);
         self.media.subtitle_sounds = crate::util_natives::SubtitleSounds::default();
         if !self.url_options.iter().any(|option| option.to_ascii_lowercase().starts_with("game="))
-            && let Some(game) = self.level.and_then(|level| self.store.object_of(level, classes::LevelInfo::Game))
+            && let Some(game) = self.level.and_then(|level| self.store.read_or(level, classes::LevelInfo::Game, None))
             && let Some(class) = self.store.object(game).class
         {
             let option = format!("Game={}", self.full_class_name(class));
@@ -407,6 +390,16 @@ impl<L: LoaderRef> Vm<L> {
         };
         self.script.states.enter(object, entry);
     }
+}
+
+fn push_refs(layouts: &memory::MemLayouts, layout: memory::LayoutId, mem: &mut Mem, out: &mut Vec<ObjectId>) {
+    layouts.visit_refs(layout, mem, &mut |shape, word| {
+        if shape == Shape::Object
+            && let Some(found) = memory::object(*word)
+        {
+            out.push(found);
+        }
+    });
 }
 
 #[cfg(test)]

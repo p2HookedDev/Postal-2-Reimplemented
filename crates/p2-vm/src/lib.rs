@@ -79,7 +79,7 @@ pub use actor_natives::{ActorFx, FluidHit, FluidPling, HeadLoss, MovieState, NEA
 pub use canvas::{CanvasItem, SlotPlan, call_slots, slot_plans};
 pub use enums::{ERenderStyle, ESoundOcclusion, FluidType};
 pub use input::{DEFAULT_FOV, KeyChange, PlayerView, ViewScene};
-pub use config::{RENDER_DEVICE, VIEWPORT_MANAGER, WindowRequest, ini_truthy};
+pub use config::{AudioSettings, RENDER_DEVICE, VIEWPORT_MANAGER, WindowRequest, ini_truthy};
 use p2_script::{Layouts, StructLayout, Type};
 
 pub use anim::{AnimChannel, BoneControl, BoneDirection};
@@ -102,7 +102,7 @@ pub use profiling::{FunctionProfiling, FunctionTime};
 /// Must match each program's `/STACK:67108864` linker flag.
 pub const SCRIPT_STACK: usize = 64 << 20;
 pub use memory::Mem as PropertyBlock;
-pub use object_store::ObjectStore;
+pub use object_store::{ObjectStore, Word};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -131,7 +131,7 @@ pub enum Error {
 }
 
 impl Error {
-    pub(crate) fn unknown_native(native: native_id::Native) -> Self {
+    pub(crate) fn unknown_native(native: impl std::fmt::Debug) -> Self {
         Self::UnknownNative(format!("{native:?}"))
     }
 }
@@ -236,7 +236,6 @@ pub struct Diagnostics {
     pub log: Vec<String>,
     pub missing_natives: std::collections::BTreeMap<String, usize>,
     pub retail_gaps: Option<RetailGaps>,
-    pub trace: Option<Vec<String>>,
     pub tick_profile: Option<FxHashMap<String, std::time::Duration>>,
     pub count_work: bool,
     pub(crate) function_profile: Option<profiling::FunctionProfile>,

@@ -4,27 +4,11 @@ use crate::memory::{Array, Heap, LayoutId, Mem, MemLayouts, Shape};
 use crate::object::{Span, Stamp};
 use crate::{ClassId, Error, ObjectId, LoaderRef, Value, Vm};
 use super::{
-    Frame, Hop, MAX_HOPS, Place, Root, Target, block, block_mut, int, linked, member_link, member_of_link, set_link,
+    Frame, Hop, MAX_HOPS, Place, Root, Target, block, block_mut, linked, member_link, member_of_link, set_link,
     unlink,
 };
 
 impl<L: LoaderRef> Vm<L> {
-    pub(super) fn assign(&mut self, frame: &mut Frame, target: &Expr, value: Value) -> Result<(), Error> {
-        if let Expr::DynArrayLength(array) = target {
-            if let Target::Place(place) = self.place(frame, array, frame.this)?
-                && let Some((memory, items, elem)) = self.array_mut(frame, &place)
-            {
-                memory.resize(elem, items, int(&value).max(0) as usize);
-            }
-            return Ok(());
-        }
-        match self.place(frame, target, frame.this)? {
-            Target::Place(place) => self.write_place(frame, &place, value),
-            Target::Nowhere | Target::Constant(_) => {}
-        }
-        Ok(())
-    }
-
     fn root<'s>(&'s self, frame: &'s Frame, root: Root) -> Option<&'s Mem> {
         Some(match root {
             Root::Local => &frame.locals,
@@ -35,7 +19,7 @@ impl<L: LoaderRef> Vm<L> {
 
     /// A destroyed actor stays valid to scripts until the tick it was destroyed in ends.
     pub(super) fn gone_for_script(&self, object: ObjectId) -> bool {
-        self.store.is_deleted(object) && self.store.int_of(object, crate::classes::Actor::DeletedOnTick) != self.world.frame as i32
+        self.store.is_deleted(object) && self.store.read_or(object, crate::classes::Actor::DeletedOnTick, 0) != self.world.frame as i32
     }
 
     pub(super) fn for_script(&self, value: Value) -> Value {
@@ -152,13 +136,6 @@ impl<L: LoaderRef> Vm<L> {
         };
         let (expr, link) = unlink(expr);
         Ok(match expr {
-            Expr::BoolVariable(inner) => self.place(frame, inner, context)?,
-            Expr::Context { object, member, .. } | Expr::ClassContext { object, member, .. } => {
-                match self.eval(frame, object, context)? {
-                    Value::Object(Some(object)) if !self.gone_for_script(object) => self.place(frame, member, Some(object))?,
-                    _ => Target::Nowhere,
-                }
-            }
             Expr::LocalVariable(reference) => {
                 let index = match linked(frame, link) {
                     Some(index) => index as usize,
@@ -189,18 +166,6 @@ impl<L: LoaderRef> Vm<L> {
                     Some(field) => Target::Place(Place::new(Root::Default(class), field)),
                     None => Target::Nowhere,
                 }
-            }
-            Expr::ArrayElement { index, array } | Expr::DynArrayElement { index, array } => {
-                let element = int(&self.eval(frame, index, frame.this)?);
-                match self.place(frame, array, context)? {
-                    Target::Place(place) => self.element(place, element),
-                    _ => Target::Nowhere,
-                }
-            }
-            Expr::StructMember { member, value } => {
-                let index = self.linked_member_index(frame, link, *member)?;
-                let target = self.place(frame, value, context)?;
-                self.struct_member_target(target, index)
             }
             other => return Err(Error::Unsupported(format!("assign to {other:?}").chars().take(60).collect())),
         })

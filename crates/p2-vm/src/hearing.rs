@@ -21,11 +21,11 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn hear_sound(&mut self, maker: ObjectId, heard: &HeardSound) -> Result<(), Error> {
         let at = self.store.vector(maker, classes::Actor::Location);
         for controller in self.controllers() {
-            if self.store.is_deleted(controller) || !self.store.flag_of(controller, classes::Controller::bIsPlayer) {
+            if self.store.is_deleted(controller) || !self.store.read_or(controller, classes::Controller::bIsPlayer, false) {
                 continue;
             }
             let player = self.store.is_a(controller, Kind::PlayerController);
-            let listener = if player { Some(self.view_target(controller)) } else { self.store.object_of(controller, classes::Controller::Pawn) };
+            let listener = if player { Some(self.view_target(controller)) } else { self.store.read_or(controller, classes::Controller::Pawn, None) };
             let Some(listener) = listener else { continue };
             let listener_at = self.store.vector(listener, classes::Actor::Location);
             let hears = can_hear(listener_at, at, heard.parameters.y);
@@ -43,12 +43,12 @@ impl<L: LoaderRef> Vm<L> {
 
     /// An empty `ViewTarget` falls back to the pawn unless it is destroyed or pending delete, else to the controller.
     pub(crate) fn pawn_or_controller(&self, player: ObjectId) -> ObjectId {
-        let usable = |pawn: &ObjectId| !self.store.is_deleted(*pawn) && !self.store.flag_of(*pawn, classes::Actor::bPendingDelete);
-        self.store.object_of(player, classes::Controller::Pawn).filter(usable).unwrap_or(player)
+        let usable = |pawn: &ObjectId| !self.store.is_deleted(*pawn) && !self.store.read_or(*pawn, classes::Actor::bPendingDelete, false);
+        self.store.read_or(player, classes::Controller::Pawn, None).filter(usable).unwrap_or(player)
     }
 
     fn view_target(&mut self, player: ObjectId) -> ObjectId {
-        if let Some(target) = self.store.object_of(player, classes::PlayerController::ViewTarget).filter(|&target| !self.store.is_deleted(target)) {
+        if let Some(target) = self.store.read_or(player, classes::PlayerController::ViewTarget, None).filter(|&target| !self.store.is_deleted(target)) {
             return target;
         }
         let target = self.pawn_or_controller(player);

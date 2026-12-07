@@ -1,6 +1,6 @@
 use p2_math::{Rotator, Vector, units_truncated};
 use crate::interp::{float, int, truthy};
-use crate::native_id::{Native, NativeGroup};
+use crate::native_id::{Native, NativeGroup, group};
 use crate::{Error, LoaderRef, Lookups, NameId, ObjectId, ObjectStore, Value, Vm};
 use crate::natives::actor::mesh_native;
 use crate::natives::actor::placement_native;
@@ -26,34 +26,36 @@ pub const AUDIO_DEFAULT_RADIUS: f32 = 80.0;
 pub(crate) fn call<L: LoaderRef>(vm: &mut Vm<L>, name: &str, native: Option<Native>, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
     let Some(native) = native else { return Err(Error::UnknownNative(name.to_owned())) };
     match native.group() {
-        NativeGroup::Operator => crate::operators::operate(native, args).map(Some).ok_or_else(|| Error::UnknownNative(name.to_owned())),
-        NativeGroup::Iterator => Err(Error::UnknownNative(name.to_owned())),
-        NativeGroup::Text => text_native(native, args),
-        NativeGroup::Random => random_native(vm, native, args),
-        NativeGroup::Reflect => reflect_native(vm, native, this, args),
-        NativeGroup::State => state_native(vm, native, this, args),
-        NativeGroup::Lifetime => lifetime_native(vm, native, this, args),
-        NativeGroup::Placement => placement_native(vm, native, this, args),
-        NativeGroup::Sound => sound_native(vm, native, this, args),
-        NativeGroup::Platform => platform_native(vm, native, this, args),
-        NativeGroup::Sense => sense_native(vm, native, this, args),
-        NativeGroup::Mesh => mesh_native(vm, native, this, args),
-        NativeGroup::Presentation => presentation_native(vm, native, this, args),
-        NativeGroup::Canvas => vm.canvas_native(native, this, args),
-        NativeGroup::Trace => vm.trace_native(native, this, args),
-        NativeGroup::Ai => vm.ai_native(native, this, args),
-        NativeGroup::Move => vm.move_native(native, this, args),
-        NativeGroup::Nav => vm.nav_native(native, this, args),
-        NativeGroup::Karma => vm.karma_native(native, this, args),
-        NativeGroup::Game => vm.game_native(native, this, args),
-        NativeGroup::Util => vm.util_native(native, this, args),
-        NativeGroup::HurtRadius => vm.hurt_radius_native(native, this, args),
-        NativeGroup::Anim => vm.anim_native(native, this, args),
-        NativeGroup::Actor => vm.actor_native(native, this, args),
-        NativeGroup::Bone => this.map_or(Ok(None), |this| vm.bone_native(native, this, args)),
-        NativeGroup::Lod => this.map_or(Ok(None), |this| vm.lod_native(native, this, args)),
-        NativeGroup::KarmaState => this.map_or(Ok(None), |this| vm.karma_state_native(native, this, args)),
-        NativeGroup::Movie => this.map_or(Ok(None), |this| vm.movie_native(native, this, args)),
+        NativeGroup::Scalar(_) | NativeGroup::Spatial(_) | NativeGroup::Assignment(_) | NativeGroup::Increment(_) | NativeGroup::VectorOut(_) | NativeGroup::PureText(_) => {
+            crate::operators::operate(native, args).map(Some).ok_or_else(|| Error::UnknownNative(name.to_owned()))
+        }
+        NativeGroup::Iterator(_) => Err(Error::UnknownNative(name.to_owned())),
+        NativeGroup::Text(native) => Ok(Some(text_native(native, args))),
+        NativeGroup::Random(native) => Ok(Some(random_native(vm, native, args))),
+        NativeGroup::Reflect(native) => reflect_native(vm, native, this, args),
+        NativeGroup::State(native) => state_native(vm, native, this, args),
+        NativeGroup::Lifetime(native) => lifetime_native(vm, native, this, args),
+        NativeGroup::Placement(native) => placement_native(vm, native, this, args),
+        NativeGroup::Sound(native) => sound_native(vm, native, this, args),
+        NativeGroup::Platform(native) => platform_native(vm, native, this, args),
+        NativeGroup::Sense(native) => sense_native(vm, native, this, args),
+        NativeGroup::Mesh(native) => Ok(mesh_native(vm, native, this, args)),
+        NativeGroup::Presentation(native) => presentation_native(vm, native, this, args),
+        NativeGroup::Canvas(native) => vm.canvas_native(native, this, args),
+        NativeGroup::Trace(native) => vm.trace_native(native, this, args),
+        NativeGroup::Game(native) => vm.game_native(native, this, args),
+        NativeGroup::Util(native) => vm.util_native(native, this, args),
+        NativeGroup::Ai(native) => this.map_or(Ok(Some(Value::Bool(false))), |this| vm.ai_native(native, this, args)),
+        NativeGroup::Move(native) => this.map_or(Ok(None), |this| vm.move_native(native, this, args)),
+        NativeGroup::Nav(native) => this.map_or(Ok(None), |this| vm.nav_native(native, this, args)),
+        NativeGroup::Karma(native) => this.map_or(Ok(None), |this| vm.karma_native(native, this, args)),
+        NativeGroup::HurtRadius(native) => this.map_or(Ok(None), |this| vm.hurt_radius_native(native, this, args)),
+        NativeGroup::Anim(native) => this.map_or(Ok(None), |this| vm.anim_native(native, this, args)),
+        NativeGroup::Actor(native) => this.map_or(Ok(None), |this| vm.actor_native(native, this, args)),
+        NativeGroup::Bone(native) => Ok(this.and_then(|this| vm.bone_native(native, this, args))),
+        NativeGroup::Lod(native) => Ok(this.and_then(|this| vm.lod_native(native, this, args))),
+        NativeGroup::KarmaState(native) => Ok(this.and_then(|this| vm.karma_state_native(native, this, args))),
+        NativeGroup::Movie(native) => this.map_or(Ok(None), |this| vm.movie_native(native, this, args)),
     }
 }
 
@@ -64,15 +66,14 @@ pub(crate) fn iterator_outs(native: Option<Native>) -> &'static [usize] {
     }
 }
 
-pub(crate) fn walks_actor_list(native: Option<Native>) -> Option<Native> {
-    native.filter(|native| {
-        matches!(native, Native::AllActors | Native::DynamicActors | Native::ChildActors | Native::BasedActors | Native::RadiusActors | Native::VisibleActors | Native::ZoneActors)
-    })
+pub(crate) fn walks_actor_list(native: group::Iterator) -> bool {
+    use group::Iterator::{AllActors, BasedActors, ChildActors, DynamicActors, RadiusActors, VisibleActors, ZoneActors};
+    matches!(native, AllActors | DynamicActors | ChildActors | BasedActors | RadiusActors | VisibleActors | ZoneActors)
 }
 
-pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectId>, args: &[Value]) -> Result<Vec<Value>, Error> {
+pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: group::Iterator, this: Option<ObjectId>, args: &[Value]) -> Vec<Value> {
     let class = object_arg(args, 0).map_or(vm.script.lookups.class_names.object, |class| vm.store.object(class).name);
-    let all_objects = native == Native::AllObjects;
+    let all_objects = native == group::Iterator::AllObjects;
     let of_class = |store: &ObjectStore, lookups: &mut Lookups, candidates: &mut dyn Iterator<Item = ObjectId>, keep: &dyn Fn(ObjectId) -> bool| -> Vec<Value> {
         let tested = lookups.class_tests.entry(class).or_default();
         candidates
@@ -93,59 +94,57 @@ pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option
     let radius = float_arg(args, 1);
     let centre = |vm: &Vm<L>| vector_arg(args, 2).unwrap_or_else(|| this.map_or(Vector::ZERO, |this| vm.store.vector(this, classes::Actor::Location)));
     let within = |store: &ObjectStore, centre: Vector, object: ObjectId, radius: f32| (store.vector(object, classes::Actor::Location) - centre).size_squared() < radius * radius;
-    let items = match native {
-        Native::AllActors | Native::DynamicActors | Native::AllObjects => {
+    match native {
+        group::Iterator::AllActors | group::Iterator::DynamicActors | group::Iterator::AllObjects => {
             let tag = Some(name_arg(args, 1)).filter(|&tag| tag != NameId::NONE);
-            let dynamic = (native == Native::DynamicActors).then(|| vm.dynamic_actors());
-            let keep = |object: ObjectId| tag.is_none_or(|tag| vm.store.name_of(object, classes::Actor::Tag) == tag);
+            let dynamic = (native == group::Iterator::DynamicActors).then(|| vm.dynamic_actors());
+            let keep = |object: ObjectId| tag.is_none_or(|tag| vm.store.read_or(object, classes::Actor::Tag, NameId::NONE) == tag);
             match dynamic {
                 Some(dynamic) => of_class(&vm.store, &mut vm.script.lookups, &mut dynamic.into_iter(), &keep),
                 None => objects(&vm.store, &mut vm.script.lookups, &keep),
             }
         }
-        Native::TouchingActors => {
+        group::Iterator::TouchingActors => {
             this.map_or_else(Vec::new, |this| vm.store.objects_of(this, classes::Actor::Touching).flatten().filter(|&o| vm.store.is_a(o, class)).map(|o| Value::Object(Some(o))).collect())
         }
-        Native::ChildActors => objects(&vm.store, &mut vm.script.lookups, &|object| this.is_some() && vm.store.get(object, classes::Actor::Owner) == Some(Value::Object(this))),
-        Native::BasedActors => objects(&vm.store, &mut vm.script.lookups, &|object| this.is_some() && vm.store.get(object, classes::Actor::Base) == Some(Value::Object(this))),
-        Native::RadiusActors => {
+        group::Iterator::ChildActors => objects(&vm.store, &mut vm.script.lookups, &|object| this.is_some() && vm.store.get(object, classes::Actor::Owner) == Some(Value::Object(this))),
+        group::Iterator::BasedActors => objects(&vm.store, &mut vm.script.lookups, &|object| this.is_some() && vm.store.get(object, classes::Actor::Base) == Some(Value::Object(this))),
+        group::Iterator::RadiusActors => {
             let centre = centre(vm);
-            objects(&vm.store, &mut vm.script.lookups, &|object| within(&vm.store, centre, object, radius + vm.store.float_of(object, classes::Actor::CollisionRadius)))
+            objects(&vm.store, &mut vm.script.lookups, &|object| within(&vm.store, centre, object, radius + vm.store.read_or(object, classes::Actor::CollisionRadius, 0.0)))
         }
-        Native::CollidingActors | Native::VisibleCollidingActors => {
+        group::Iterator::CollidingActors | group::Iterator::VisibleCollidingActors => {
             let at = centre(vm);
             let near = vm.colliders_near([at[0], at[1]], [at[0], at[1]], radius);
-            let visible = native == Native::VisibleCollidingActors;
+            let visible = native == group::Iterator::VisibleCollidingActors;
             let ignore_hidden = visible && bool_arg(args, 3);
             let mut items = of_class(&vm.store, &mut vm.script.lookups, &mut near.into_iter().map(|e| e.actor), &|object| {
-                vm.store.flag_of(object, classes::Actor::bCollideActors) && !(ignore_hidden && vm.store.flag_of(object, classes::Actor::bHidden)) && within(&vm.store, at, object, radius)
+                vm.store.read_or(object, classes::Actor::bCollideActors, false) && !(ignore_hidden && vm.store.read_or(object, classes::Actor::bHidden, false)) && within(&vm.store, at, object, radius)
             });
             if visible {
                 vm.keep_line_of_sight(this, at, &mut items);
             }
             items
         }
-        Native::VisibleActors => {
+        group::Iterator::VisibleActors => {
             let at = centre(vm);
             let mut items = objects(&vm.store, &mut vm.script.lookups, &|object| {
                 let offset = vm.store.vector(object, classes::Actor::Location) - at;
-                !vm.store.flag_of(object, classes::Actor::bHidden) && (radius == 0.0 || offset.dot(offset) < radius * radius)
+                !vm.store.read_or(object, classes::Actor::bHidden, false) && (radius == 0.0 || offset.dot(offset) < radius * radius)
             });
             vm.keep_line_of_sight(this, at, &mut items);
             items
         }
-        Native::TraceActors => vm.trace_actors_items(this, args),
+        group::Iterator::TraceActors => vm.trace_actors_items(this, args),
         // An actor whose zone is the level itself counts as in every zone.
-        Native::ZoneActors => objects(&vm.store, &mut vm.script.lookups, &|object| {
+        group::Iterator::ZoneActors => objects(&vm.store, &mut vm.script.lookups, &|object| {
             let zone = match vm.store.members::<3>(object, classes::Actor::Region) {
                 Some([Value::Object(zone), ..]) => zone,
                 _ => None,
             };
-            zone == vm.store.object_of(object, classes::Actor::Level) || zone == this
+            zone == vm.store.read_or(object, classes::Actor::Level, None) || zone == this
         }),
-        _ => return Err(Error::unknown_native(native)),
-    };
-    Ok(items)
+    }
 }
 
 pub(crate) fn is_struct_value(value: &Value) -> bool {
@@ -318,7 +317,7 @@ mod route_tests {
         let empty = std::env::temp_dir();
         let loader = Loader::new(&empty, &[]).unwrap();
         let mut unrouted = Vec::new();
-        for &native in Native::ALL.iter().filter(|native| !matches!(native.group(), NativeGroup::Iterator)) {
+        for &native in Native::ALL.iter().filter(|native| !matches!(native.group(), NativeGroup::Iterator(_))) {
             let name = format!("{native:?}");
             let mut vm = Vm::new(&loader);
             let mut args = vec![Value::Int(0); 8];

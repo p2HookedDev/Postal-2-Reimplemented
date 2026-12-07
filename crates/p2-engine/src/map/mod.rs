@@ -442,7 +442,7 @@ fn start_vm(
     }
     if fresh && let Some(level) = vm.level() {
         vm.store.set(level, p2_vm::classes::LevelInfo::bHighDetailMode, p2_vm::Value::Bool(p2_vm::HIGH_DETAIL_ACTORS));
-        if let Some(game) = vm.store.object_of(level, p2_vm::classes::LevelInfo::Game) {
+        if let Some(game) = vm.store.read_or(level, p2_vm::classes::LevelInfo::Game, None) {
             vm.event(game, DETAIL_CHANGE, Vec::new()).ok();
         }
     }

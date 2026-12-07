@@ -7,10 +7,10 @@ pub(in crate::play) fn glows(vm: &Vm<Arc<Loader>>, actor: ObjectId) -> bool {
 }
 
 fn glow(vm: &Vm<Arc<Loader>>, actor: ObjectId) -> Option<GlowSource> {
-    let hidden = vm.store.flag_of(actor, classes::Actor::bHidden);
+    let hidden = vm.store.read_or(actor, classes::Actor::bHidden, false);
     if vm.store.is_a(actor, Kind::FireEmitter) {
-        let burning = vm.store.objects_of(actor, classes::Emitter::Emitters).flatten().next().is_some_and(|emitter| !vm.store.flag_of(emitter, classes::ParticleEmitter::Disabled));
-        return (burning && !hidden).then(|| GlowSource { location: vm.store.location(actor), kind: Glow::Fire { life_left: vm.store.float_of(actor, classes::Actor::LifeSpan) } });
+        let burning = vm.store.objects_of(actor, classes::Emitter::Emitters).flatten().next().is_some_and(|emitter| !vm.store.read_or(emitter, classes::ParticleEmitter::Disabled, false));
+        return (burning && !hidden).then(|| GlowSource { location: vm.store.location(actor), kind: Glow::Fire { life_left: vm.store.read_or(actor, classes::Actor::LifeSpan, 0.0) } });
     }
     let values = crate::actors::light_values(vm, actor);
     let light = ScriptLight {
@@ -26,14 +26,14 @@ fn glow(vm: &Vm<Arc<Loader>>, actor: ObjectId) -> Option<GlowSource> {
         return (!hidden && light.brightness > 0.0).then_some(GlowSource { location: values.location, kind: Glow::ShotFlash(light) });
     }
     let Some(p2_vm::Value::Float(whole)) = vm.store.default_value(vm.store.object(actor).class?, classes::Actor::LifeSpan) else { return None };
-    let location = vm.store.object_of(actor, classes::Actor::Owner).map_or(values.location, |holder| vm.store.location(holder));
-    Some(GlowSource { location, kind: Glow::Flash { light, age: whole - vm.store.float_of(actor, classes::Actor::LifeSpan) } })
+    let location = vm.store.read_or(actor, classes::Actor::Owner, None).map_or(values.location, |holder| vm.store.location(holder));
+    Some(GlowSource { location, kind: Glow::Flash { light, age: whole - vm.store.read_or(actor, classes::Actor::LifeSpan, 0.0) } })
 }
 
 impl Simulation {
     pub(super) fn read_glows(&self, frame: &mut VmFrame) {
         let vm = &self.vm;
-        let unlit = |actor: &&ObjectId| vm.store.byte_of(**actor, classes::Actor::LightType) == 0 && !vm.store.is_deleted(**actor);
+        let unlit = |actor: &&ObjectId| vm.store.read_or(**actor, classes::Actor::LightType, 0u8) == 0 && !vm.store.is_deleted(**actor);
         frame.glows.extend(self.glows.iter().filter(unlit).filter_map(|&actor| glow(vm, actor)));
     }
 }

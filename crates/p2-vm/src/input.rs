@@ -178,11 +178,11 @@ impl<L: LoaderRef> Vm<L> {
     pub fn player_view(&mut self) -> Result<Option<PlayerView>, Error> {
         let Some(player) = self.host.input.player else { return Ok(None) };
         let Some((actor, location, rotation)) = self.calc_view(player, (None, Vector::ZERO, [0; 3].into()))? else { return Ok(None) };
-        let interpolating = [Some(player), self.store.object_of(player, classes::Controller::Pawn)].into_iter().flatten().any(|actor| self.store.flag_of(actor, classes::Actor::bInterpolating));
-        let cutscene = self.store.flag_of(player, classes::Actor::bInterpolating)
-            && self.actors().any(|actor| self.store.is_a(actor, Kind::SceneManager) && !self.store.is_deleted(actor) && self.store.object_of(actor, classes::SceneManager::Viewer) == Some(player));
-        let bob_time = self.store.object_of(player, classes::Controller::Pawn).map_or(0.0, |pawn| self.store.float_of(pawn, Prop::BobTime));
-        Ok(Some(PlayerView { actor, location, rotation, behind: self.store.flag_of(player, classes::PlayerController::bBehindView), interpolating, cutscene, bob_time }))
+        let interpolating = [Some(player), self.store.read_or(player, classes::Controller::Pawn, None)].into_iter().flatten().any(|actor| self.store.read_or(actor, classes::Actor::bInterpolating, false));
+        let cutscene = self.store.read_or(player, classes::Actor::bInterpolating, false)
+            && self.actors().any(|actor| self.store.is_a(actor, Kind::SceneManager) && !self.store.is_deleted(actor) && self.store.read_or(actor, classes::SceneManager::Viewer, None) == Some(player));
+        let bob_time = self.store.read_or(player, classes::Controller::Pawn, None).map_or(0.0, |pawn| self.store.read_or(pawn, Prop::BobTime, 0.0));
+        Ok(Some(PlayerView { actor, location, rotation, behind: self.store.read_or(player, classes::PlayerController::bBehindView, false), interpolating, cutscene, bob_time }))
     }
 
     pub(crate) fn calc_view(&mut self, player: ObjectId, start: (Option<ObjectId>, Vector, Rotator)) -> Result<Option<(Option<ObjectId>, Vector, Rotator)>, Error> {
@@ -197,7 +197,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn player_fov(&self) -> Option<f32> {
-        let fov = self.store.float_of(self.player()?, classes::Controller::FovAngle);
+        let fov = self.store.read_or(self.player()?, classes::Controller::FovAngle, 0.0);
         (fov > 0.0).then_some(fov)
     }
 
@@ -221,7 +221,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn base_by_bone(&self, actor: ObjectId) -> Option<ObjectId> {
-        let base = self.store.object_of(actor, classes::Actor::Base)?;
+        let base = self.store.read_or(actor, classes::Actor::Base, None)?;
         matches!(self.store.get(actor, classes::Actor::AttachmentBone), Some(Value::Name(bone)) if bone != crate::NameId::NONE).then_some(base)
     }
 
@@ -230,7 +230,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn filtered_alone(&self, actor: ObjectId, view: Option<&PlayerView>, scene: ViewScene) -> bool {
-        if self.store.flag_of(actor, classes::Actor::bHidden) {
+        if self.store.read_or(actor, classes::Actor::bHidden, false) {
             return true;
         }
         let viewer = view.and_then(|view| view.actor);
@@ -239,22 +239,22 @@ impl<L: LoaderRef> Vm<L> {
             ViewScene::Child => None,
         };
         let owner_filtered = if owner.is_some_and(|owner| self.is_owned_by(actor, owner)) {
-            self.store.flag_of(actor, classes::Actor::bOwnerNoSee) && !view.is_some_and(|view| view.behind)
+            self.store.read_or(actor, classes::Actor::bOwnerNoSee, false) && !view.is_some_and(|view| view.behind)
         } else {
-            self.store.flag_of(actor, classes::Actor::bOnlyOwnerSee)
+            self.store.read_or(actor, classes::Actor::bOnlyOwnerSee, false)
         };
         owner_filtered
-            || (!self.store.flag_of(actor, classes::Actor::bCorona)
+            || (!self.store.read_or(actor, classes::Actor::bCorona, false)
                 && (matches!(self.store.get(actor, classes::Actor::Tag), Some(Value::Name(tag)) if self.host.input.cull_tags.contains(&tag)) || self.beyond_cull_distance(actor, viewer)))
     }
 
     pub fn beyond_cull_distance(&self, actor: ObjectId, view_target: Option<ObjectId>) -> bool {
-        let limit = self.store.float_of(actor, classes::Actor::CullDistance);
+        let limit = self.store.read_or(actor, classes::Actor::CullDistance, 0.0);
         view_target.filter(|_| limit != 0.0).is_some_and(|target| cut_by_distance(limit, (self.store.vector(actor, classes::Actor::Location) - self.store.vector(target, classes::Actor::Location)).size()))
     }
 
     pub fn set_cull_view(&mut self, view_target: Option<ObjectId>) -> Option<ObjectId> {
-        let volume = view_target.and_then(|target| self.store.object_of(target, classes::Actor::PhysicsVolume));
+        let volume = view_target.and_then(|target| self.store.read_or(target, classes::Actor::PhysicsVolume, None));
         let tags = volume.map_or_else(Vec::new, |volume| self.cull_tags_of(volume));
         self.host.input.cull_tags.clear();
         self.host.input.cull_tags.extend(tags.iter().filter_map(|tag| if let &Value::Name(name) = tag { Some(name) } else { None }));
@@ -338,7 +338,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn player_tick(&mut self, controller: ObjectId, delta: f32) -> Result<(), Error> {
-        let has_input = |vm: &Self| vm.store.object_of(controller, classes::PlayerController::PlayerInput).is_some();
+        let has_input = |vm: &Self| vm.store.read_or(controller, classes::PlayerController::PlayerInput, None).is_some();
         if !has_input(self) {
             self.event(controller, crate::states::Event::InitInputSystem, Vec::new())?;
             if !has_input(self) {
@@ -411,7 +411,7 @@ impl<L: LoaderRef> Vm<L> {
         if self.run_input_command(controller, command, &InputCommand::parse(command), action, delta)? {
             return Ok(true);
         }
-        let object = |vm: &Self, of: Option<ObjectId>, name: crate::native::Field<Option<ObjectId>>| of.and_then(|o| vm.store.object_of(o, name));
+        let object = |vm: &Self, of: Option<ObjectId>, name: crate::native::Field<Option<ObjectId>>| of.and_then(|o| vm.store.read_or(o, name, None));
         let pawn = object(self, Some(controller), classes::Controller::Pawn);
         let targets = [
             object(self, self.level, classes::LevelInfo::Game),
@@ -440,7 +440,7 @@ impl<L: LoaderRef> Vm<L> {
     fn run_input_command(&mut self, controller: ObjectId, command: &str, input: &InputCommand, action: Action, delta: f32) -> Result<bool, Error> {
         match *input {
             InputCommand::Byte { kind, ref name } => {
-                let pawn = self.store.object_of(controller, classes::Controller::Pawn).filter(|_| matches!(kind, ByteKind::Button | ByteKind::Pulse));
+                let pawn = self.store.read_or(controller, classes::Controller::Pawn, None).filter(|_| matches!(kind, ByteKind::Button | ByteKind::Pulse));
                 let found = [Some(controller), pawn].into_iter().flatten().find_map(|o| self.input_slot(o, name, &Type::Byte).map(|i| (o, i)));
                 let Some((object, index)) = found else {
                     self.diagnostics.log.push(format!("{command} Bad {} command", kind.label()));

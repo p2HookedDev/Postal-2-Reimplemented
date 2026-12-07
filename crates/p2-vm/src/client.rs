@@ -96,12 +96,12 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn shows_mouse(&self) -> bool {
-        self.host.client.viewport.is_some_and(|viewport| self.store.flag_of(viewport, classes::Player::bShowWindowsMouse))
+        self.host.client.viewport.is_some_and(|viewport| self.store.read_or(viewport, classes::Player::bShowWindowsMouse, false))
     }
 
     pub fn pointer(&self) -> Pointer {
-        let menu = self.host.client.master.and_then(|master| self.store.object_of(master, classes::InteractionMaster::BaseMenu));
-        match (self.shows_mouse(), menu.is_some_and(|menu| self.store.flag_of(menu, Prop::bWindowVisible))) {
+        let menu = self.host.client.master.and_then(|master| self.store.read_or(master, classes::InteractionMaster::BaseMenu, None));
+        match (self.shows_mouse(), menu.is_some_and(|menu| self.store.read_or(menu, Prop::bWindowVisible, false))) {
             (false, _) => Pointer::Captured,
             (true, false) => Pointer::Drawn,
             (true, true) => Pointer::System,

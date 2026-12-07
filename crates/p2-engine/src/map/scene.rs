@@ -66,7 +66,7 @@ fn child_views(vm: &mut Vm<impl p2_vm::LoaderRef>, map: &str, model: &Model) -> 
         .filter(|&o| !vm.store.is_deleted(o) && vm.store.object(o).path.to_ascii_lowercase().starts_with(&prefix) && vm.store.is_a(o, Kind::WarpZoneInfo))
         .collect();
     for &warp in &warps {
-        if vm.store.object_of(warp, classes::WarpZoneInfo::OtherSideLevel).is_none() || vm.store.object_of(warp, classes::WarpZoneInfo::OtherSideActor).is_none() {
+        if vm.store.read_or(warp, classes::WarpZoneInfo::OtherSideLevel, None).is_none() || vm.store.read_or(warp, classes::WarpZoneInfo::OtherSideActor, None).is_none() {
             vm.store.set(warp, classes::WarpZoneInfo::OtherSideLevel, p2_vm::Value::Object(None));
             vm.event(warp, GENERATE, Vec::new()).ok();
         }
@@ -82,13 +82,13 @@ fn child_views(vm: &mut Vm<impl p2_vm::LoaderRef>, map: &str, model: &Model) -> 
     let mut views: Vec<ChildView> = warps
         .iter()
         .filter_map(|&this| {
-            let other = vm.store.object_of(this, classes::WarpZoneInfo::OtherSideActor)?;
+            let other = vm.store.read_or(this, classes::WarpZoneInfo::OtherSideActor, None)?;
             let zone = zone_of(this);
             let portal = |polygon: &&p2_assets::ModelPolygon| {
                 polygon.poly_flags & poly_flags::PORTAL != 0
                     && model.nodes.get(polygon.node).is_some_and(|node| node.zones[0] != node.zones[1] && node.zones.contains(&zone))
             };
-            let far_zone = u8::try_from(vm.store.int_of(other, classes::WarpZoneInfo::iWarpZone)).ok()?;
+            let far_zone = u8::try_from(vm.store.read_or(other, classes::WarpZoneInfo::iWarpZone, 0)).ok()?;
             let polygons = polygons.iter().filter(portal).map(shape).collect();
             Some(ChildView { through: Through::Warp { this_side: crate::actors::warp_coords(vm, this), other_side: crate::actors::warp_coords(vm, other) }, zone, far_zone, polygons })
         })

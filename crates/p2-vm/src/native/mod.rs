@@ -232,7 +232,7 @@ fn word(words: &[u32], at: usize) -> u32 {
 
 impl FieldValue for u8 {
     fn read(store: &ObjectStore, object: ObjectId, field: Field<Self>) -> Self {
-        store.byte_of(object, field)
+        store.read_or(object, field, 0u8)
     }
     fn from_words(words: &[u32]) -> Self {
         word(words, 0) as Self
@@ -240,7 +240,7 @@ impl FieldValue for u8 {
 }
 impl FieldValue for i32 {
     fn read(store: &ObjectStore, object: ObjectId, field: Field<Self>) -> Self {
-        store.int_of(object, field)
+        store.read_or(object, field, 0)
     }
     fn from_words(words: &[u32]) -> Self {
         word(words, 0) as Self
@@ -248,7 +248,7 @@ impl FieldValue for i32 {
 }
 impl FieldValue for bool {
     fn read(store: &ObjectStore, object: ObjectId, field: Field<Self>) -> Self {
-        store.flag_of(object, field)
+        store.read_or(object, field, false)
     }
     fn from_words(words: &[u32]) -> Self {
         word(words, 0) != 0
@@ -256,7 +256,7 @@ impl FieldValue for bool {
 }
 impl FieldValue for f32 {
     fn read(store: &ObjectStore, object: ObjectId, field: Field<Self>) -> Self {
-        store.float_of(object, field)
+        store.read_or(object, field, 0.0)
     }
     fn from_words(words: &[u32]) -> Self {
         Self::from_bits(word(words, 0))
@@ -264,7 +264,7 @@ impl FieldValue for f32 {
 }
 impl FieldValue for Option<ObjectId> {
     fn read(store: &ObjectStore, object: ObjectId, field: Field<Self>) -> Self {
-        store.object_of(object, field)
+        store.read_or(object, field, None)
     }
     fn from_words(words: &[u32]) -> Self {
         memory::object(word(words, 0))
@@ -272,7 +272,7 @@ impl FieldValue for Option<ObjectId> {
 }
 impl FieldValue for NameId {
     fn read(store: &ObjectStore, object: ObjectId, field: Field<Self>) -> Self {
-        store.name_of(object, field)
+        store.read_or(object, field, Self::NONE)
     }
     fn from_words(words: &[u32]) -> Self {
         Self(word(words, 0))

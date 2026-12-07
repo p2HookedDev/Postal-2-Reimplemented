@@ -1,5 +1,5 @@
 use p2_math::Vector;
-use crate::native_id::Native;
+use crate::native_id::group;
 use crate::enums::ENetRole;
 use crate::interp::float;
 use crate::natives::{bool_arg, float_arg, object_arg, vec3};
@@ -34,9 +34,8 @@ struct HurtOptions<'a> {
 }
 
 impl<L: LoaderRef> Vm<L> {
-    pub(crate) fn hurt_radius_native(&mut self, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
-        let Some(this) = this else { return Ok(None) };
-        let options = if native == Native::HurtRadiusEX {
+    pub(crate) fn hurt_radius_native(&mut self, native: group::HurtRadius, this: ObjectId, args: &mut [Value]) -> Result<Option<Value>, Error> {
+        let options = if native == group::HurtRadius::HurtRadiusEX {
             HurtOptions {
                 no_scale: bool_arg(args, 5),
                 round_up_if: float_arg(args, 6),
@@ -56,7 +55,7 @@ impl<L: LoaderRef> Vm<L> {
         };
         let damage_type = args.get(2).cloned().unwrap_or(Value::Object(None));
         let (hit, matched) = self.hurt_radius(this, RadiusDamage { amount: float_arg(args, 0), radius: float_arg(args, 1), damage_type, momentum: float_arg(args, 3), centre: vec3(args.get(4)) }, &options)?;
-        if native == Native::HurtRadiusEX {
+        if native == group::HurtRadius::HurtRadiusEX {
             if let Some(slot) = args.get_mut(13) {
                 *slot = Value::Int(i32::from(matched));
             }
@@ -68,7 +67,7 @@ impl<L: LoaderRef> Vm<L> {
     /// As retail, an instigator radius is every victim's radius, despite the script comment.
     fn hurt_radius(&mut self, this: ObjectId, hurt: RadiusDamage, options: &HurtOptions<'_>) -> Result<(i32, bool), Error> {
         let RadiusDamage { amount, radius, damage_type, momentum, centre } = hurt;
-        let instigator = self.store.object_of(this, classes::Actor::Instigator);
+        let instigator = self.store.read_or(this, classes::Actor::Instigator, None);
         let of_target_class = |vm: &Self, victim: ObjectId| match options.target_class {
             Some(class) => vm.store.is_a(victim, class),
             None => vm.store.is_a(victim, Kind::Actor),
@@ -81,15 +80,15 @@ impl<L: LoaderRef> Vm<L> {
             .colliders_near([centre[0], centre[1]], [centre[0], centre[1]], radius)
             .into_iter()
             .map(|e| e.actor)
-            .filter(|&o| self.store.flag_of(o, classes::Actor::bCollideActors) && (self.store.vector(o, classes::Actor::Location) - centre).size() < radius)
+            .filter(|&o| self.store.read_or(o, classes::Actor::bCollideActors, false) && (self.store.vector(o, classes::Actor::Location) - centre).size() < radius)
             .collect();
         let (mut live_pawns, mut matched) = (0, false);
         for victim in candidates {
             if self.store.is_deleted(victim)
                 || !of_target_class(self, victim)
                 || victim == this
-                || ENetRole::from_byte(self.store.byte_of(victim, classes::Actor::Role)) != Some(ENetRole::Authority)
-                || self.store.flag_of(victim, classes::Actor::bHidden)
+                || ENetRole::from_byte(self.store.read_or(victim, classes::Actor::Role, 0u8)) != Some(ENetRole::Authority)
+                || self.store.read_or(victim, classes::Actor::bHidden, false)
                 || (options.ignore_instigator && Some(victim) == instigator)
                 || Some(victim) == options.ignore
             {
@@ -105,7 +104,7 @@ impl<L: LoaderRef> Vm<L> {
             let reach = if options.instigator_radius > 0.0 {
                 if Some(victim) == instigator {
                     let distance = (self.store.vector(this, classes::Actor::Location) - at).size();
-                    if distance > options.instigator_radius - self.store.float_of(victim, classes::Actor::CollisionRadius) {
+                    if distance > options.instigator_radius - self.store.read_or(victim, classes::Actor::CollisionRadius, 0.0) {
                         continue;
                     }
                 }
@@ -116,7 +115,7 @@ impl<L: LoaderRef> Vm<L> {
             let offset = at - centre;
             let distance = offset.size().max(1.0);
             let direction = offset * (1.0 / distance);
-            let share = if options.no_scale { 1.0 } else { 1.0 - ((distance - self.store.float_of(victim, classes::Actor::CollisionRadius)) / reach).max(0.0) };
+            let share = if options.no_scale { 1.0 } else { 1.0 - ((distance - self.store.read_or(victim, classes::Actor::CollisionRadius, 0.0)) / reach).max(0.0) };
             let mut damage = share * amount;
             let mut push = direction * (share * momentum);
             if options.explosion && direction[2] > 0.0 {
@@ -131,10 +130,10 @@ impl<L: LoaderRef> Vm<L> {
             } else {
                 damage = 1.0;
             }
-            if self.store.is_a(victim, Kind::Pawn) && self.store.float_of(victim, classes::Pawn::Health) > 0.0 {
+            if self.store.is_a(victim, Kind::Pawn) && self.store.read_or(victim, classes::Pawn::Health, 0.0) > 0.0 {
                 live_pawns += 1;
             }
-            let half = 0.5 * (self.store.float_of(victim, classes::Actor::CollisionHeight) + self.store.float_of(victim, classes::Actor::CollisionRadius));
+            let half = 0.5 * (self.store.read_or(victim, classes::Actor::CollisionHeight, 0.0) + self.store.read_or(victim, classes::Actor::CollisionRadius, 0.0));
             let hit = at - (direction * half);
             let args = [Value::Int((damage as i32).max(1)), Value::Object(instigator), Value::Vector(hit), Value::Vector(push), damage_type.clone()];
             self.event(victim, crate::states::Event::TakeDamage, args)?;
@@ -154,22 +153,22 @@ impl<L: LoaderRef> Vm<L> {
         let (fire_dir, start) = (vec3(args.get(2)), vec3(args.get(3)));
         let min_aim = best_aim * 3.0 - 2.0;
         let flat = Vector::new(fire_dir[0], fire_dir[1], 0.0).safe_normal();
-        let own_pawn = self.store.object_of(this, classes::Controller::Pawn);
+        let own_pawn = self.store.read_or(this, classes::Controller::Pawn, None);
         let eyes = |vm: &Self, pawn: ObjectId| {
             let at = vm.store.vector(pawn, classes::Actor::Location);
-            Vector::new(at[0], at[1], at[2] + vm.store.float_of(pawn, classes::Pawn::EyeHeight))
+            Vector::new(at[0], at[1], at[2] + vm.store.read_or(pawn, classes::Pawn::EyeHeight, 0.0))
         };
-        let zoomed = self.store.is_a(this, Kind::PlayerController) && self.store.float_of(this, classes::Controller::FovAngle) != self.store.float_of(this, classes::PlayerController::DefaultFOV);
-        let team_game = self.level.and_then(|l| self.store.object_of(l, classes::LevelInfo::Game)).is_some_and(|g| self.store.flag_of(g, classes::GameInfo::bTeamGame));
-        let team = |vm: &Self, c: ObjectId| vm.store.object_of(c, classes::Controller::PlayerReplicationInfo).map(|pri| vm.store.object_of(pri, classes::PlayerReplicationInfo::Team));
+        let zoomed = self.store.is_a(this, Kind::PlayerController) && self.store.read_or(this, classes::Controller::FovAngle, 0.0) != self.store.read_or(this, classes::PlayerController::DefaultFOV, 0.0);
+        let team_game = self.level.and_then(|l| self.store.read_or(l, classes::LevelInfo::Game, None)).is_some_and(|g| self.store.read_or(g, classes::GameInfo::bTeamGame, false));
+        let team = |vm: &Self, c: ObjectId| vm.store.read_or(c, classes::Controller::PlayerReplicationInfo, None).map(|pri| vm.store.read_or(pri, classes::PlayerReplicationInfo::Team, None));
         let mut strong: Vec<(ObjectId, f32, f32)> = Vec::new();
         let mut weak: Vec<(ObjectId, f32)> = Vec::new();
-        let mut next = self.level.and_then(|l| self.store.object_of(l, classes::LevelInfo::ControllerList));
+        let mut next = self.level.and_then(|l| self.store.read_or(l, classes::LevelInfo::ControllerList, None));
         for _ in 0..MAX_CONTROLLERS {
             let Some(controller) = next else { break };
-            next = self.store.object_of(controller, classes::Controller::nextController);
-            let Some(pawn) = self.store.object_of(controller, classes::Controller::Pawn) else { continue };
-            if controller == this || self.store.float_of(pawn, classes::Pawn::Health) <= 0.0 || !self.store.flag_of(pawn, classes::Actor::bProjTarget) {
+            next = self.store.read_or(controller, classes::Controller::nextController, None);
+            let Some(pawn) = self.store.read_or(controller, classes::Controller::Pawn, None) else { continue };
+            if controller == this || self.store.read_or(pawn, classes::Pawn::Health, 0.0) <= 0.0 || !self.store.read_or(pawn, classes::Actor::bProjTarget, false) {
                 continue;
             }
             if team_game && let (Some(ours), Some(theirs)) = (team(self, this), team(self, controller)) && ours == theirs {

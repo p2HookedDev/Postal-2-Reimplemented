@@ -126,33 +126,33 @@ impl ReverbSetting {
             let v = store.vector(effect, field);
             [v.x, v.y, v.z]
         };
-        let bit = |field, flag: u32| if store.flag_of(effect, field) { flag } else { 0 };
-        let room_rolloff = store.float_of(effect, E::RoomRolloffFactor);
+        let bit = |field, flag: u32| if store.read_or(effect, field, false) { flag } else { 0 };
+        let room_rolloff = store.read_or(effect, E::RoomRolloffFactor, 0.0);
         Self {
             zoned: true,
             environment: 0,
-            size: store.float_of(effect, E::EnvironmentSize),
-            diffusion: store.float_of(effect, E::EnvironmentDiffusion),
-            room: store.int_of(effect, E::Room),
-            room_hf: store.int_of(effect, E::RoomHF),
-            room_lf: store.int_of(effect, E::RoomLF),
-            decay: store.float_of(effect, E::DecayTime),
-            decay_hf: store.float_of(effect, E::DecayHFRatio),
-            decay_lf: store.float_of(effect, E::DecayLFRatio),
-            reflections: store.int_of(effect, E::Reflections),
-            reflections_delay: store.float_of(effect, E::ReflectionsDelay),
+            size: store.read_or(effect, E::EnvironmentSize, 0.0),
+            diffusion: store.read_or(effect, E::EnvironmentDiffusion, 0.0),
+            room: store.read_or(effect, E::Room, 0),
+            room_hf: store.read_or(effect, E::RoomHF, 0),
+            room_lf: store.read_or(effect, E::RoomLF, 0),
+            decay: store.read_or(effect, E::DecayTime, 0.0),
+            decay_hf: store.read_or(effect, E::DecayHFRatio, 0.0),
+            decay_lf: store.read_or(effect, E::DecayLFRatio, 0.0),
+            reflections: store.read_or(effect, E::Reflections, 0),
+            reflections_delay: store.read_or(effect, E::ReflectionsDelay, 0.0),
             reflections_pan: pan(E::ReflectionsPan),
-            reverb: store.int_of(effect, E::Reverb),
-            reverb_delay: store.float_of(effect, E::ReverbDelay),
+            reverb: store.read_or(effect, E::Reverb, 0),
+            reverb_delay: store.read_or(effect, E::ReverbDelay, 0.0),
             reverb_pan: pan(E::ReverbPan),
-            echo_time: store.float_of(effect, E::EchoTime),
-            echo_depth: store.float_of(effect, E::EchoDepth),
-            modulation_time: store.float_of(effect, E::ModulationTime),
-            modulation_depth: store.float_of(effect, E::ModulationDepth),
-            air_absorption_hf: store.float_of(effect, E::AirAbsorptionHF),
-            hf_reference: store.float_of(effect, E::HFReference),
-            lf_reference: store.float_of(effect, E::LFReference),
-            room_rolloff: if room_rolloff == 0.0 { vm.rolloff() } else { room_rolloff },
+            echo_time: store.read_or(effect, E::EchoTime, 0.0),
+            echo_depth: store.read_or(effect, E::EchoDepth, 0.0),
+            modulation_time: store.read_or(effect, E::ModulationTime, 0.0),
+            modulation_depth: store.read_or(effect, E::ModulationDepth, 0.0),
+            air_absorption_hf: store.read_or(effect, E::AirAbsorptionHF, 0.0),
+            hf_reference: store.read_or(effect, E::HFReference, 0.0),
+            lf_reference: store.read_or(effect, E::LFReference, 0.0),
+            room_rolloff: if room_rolloff == 0.0 { vm.audio().rolloff } else { room_rolloff },
             flags: bit(E::bDecayTimeScale, 0x1)
                 | bit(E::bReflectionsScale, 0x2)
                 | bit(E::bReflectionsDelayScale, 0x4)
@@ -182,8 +182,8 @@ impl ReverbChoice {
         if !vm.config_value(AUDIO_SECTION, USE_EAX).is_some_and(|value| p2_vm::ini_truthy(value.trim())) {
             return None;
         }
-        let effect = vm.zone_at(listener).and_then(|zone| vm.store.object_of(zone, classes::ZoneInfo::ZoneEffect)).filter(|&effect| !vm.store.is_deleted(effect));
-        let updated = effect.is_some_and(|effect| vm.store.int_of(effect, classes::I3DL2Listener::Updated) != 0);
+        let effect = vm.zone_at(listener).and_then(|zone| vm.store.read_or(zone, classes::ZoneInfo::ZoneEffect, None)).filter(|&effect| !vm.store.is_deleted(effect));
+        let updated = effect.is_some_and(|effect| vm.store.read_or(effect, classes::I3DL2Listener::Updated, 0) != 0);
         if self.current != Some(effect) || updated {
             self.current = Some(effect);
             self.sent = Some(match effect {
@@ -192,7 +192,7 @@ impl ReverbChoice {
                     vm.store.set(effect, classes::I3DL2Listener::Updated, p2_vm::Value::Int(0));
                     setting
                 }
-                None => ReverbSetting::off(vm.rolloff()),
+                None => ReverbSetting::off(vm.audio().rolloff),
             });
         }
         self.sent

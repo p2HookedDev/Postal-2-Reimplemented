@@ -6,7 +6,7 @@ impl Simulation {
         let vm = &mut self.vm;
         let mut sources: Vec<ObjectId> = vm.zone_at(listener).into_iter().collect();
         sources.extend(self.volumes.iter().copied().filter(|&volume| matches!(vm.store.get(volume, classes::Volume::ZoneSounds), Some(p2_vm::Value::Array(ref entries)) if !entries.is_empty()) && vm.encompasses(volume, listener)));
-        let (sound_volume, music_volume) = (vm.sound_volume(), vm.music_volume());
+        let (sound_volume, music_volume) = (vm.audio().sound_volume, vm.audio().music_volume);
         let mut heard: Vec<(ZoneSound, Option<ObjectId>)> = Vec::new();
         for source in sources {
             let Some(p2_vm::Value::Array(entries)) = vm.store.get(source, (classes::ZoneInfo::ZoneSounds, classes::Volume::ZoneSounds)) else { continue };
@@ -79,7 +79,7 @@ impl Simulation {
             frame.mover_muffled.extend(sounding.iter().copied().filter(|&actor| !vm.store.is_deleted(actor) && vm.mover_between(vm.store.location(actor), listener, actor)));
             frame.mover_muffled.sort_unstable();
         }
-        let (ambient_volume, sound_volume, dilation) = (self.vm.ambient_volume(), self.vm.sound_volume(), self.vm.time_dilation());
+        let (ambient_volume, sound_volume, dilation) = (self.vm.audio().ambient_volume, self.vm.audio().sound_volume, self.vm.time_dilation());
         let mut new_paths: Vec<Arc<str>> = Vec::new();
         let (vm, ambient_paths, view) = (&self.vm, &mut self.ambient_paths, self.view.as_ref());
         for actor in vm.actors() {
@@ -105,16 +105,16 @@ impl Simulation {
         frame.zone_sounds = self.view.and_then(|view| self.zone_sounds(view.location));
         frame.zone_reverb = self.view.and_then(|view| self.reverb_choice.choose(&mut self.vm, view.location));
         self.send_sound_files(frame, &new_paths);
-        frame.audio_channels = self.vm.audio_channels();
-        frame.rolloff = self.vm.rolloff();
-        frame.stereo = if self.vm.reverse_stereo() { sound::Stereo::Reversed } else { sound::Stereo::Normal };
+        frame.audio_channels = self.vm.audio().channels;
+        frame.rolloff = self.vm.audio().rolloff;
+        frame.stereo = if self.vm.audio().reverse_stereo { sound::Stereo::Reversed } else { sound::Stereo::Normal };
     }
 }
 
 const LONGEST_OWNER_CHAIN: usize = 16;
 
 fn owner_chain_holds(vm: &Vm<Arc<Loader>>, actor: ObjectId, target: ObjectId) -> bool {
-    std::iter::successors(Some(actor), |&held| vm.store.object_of(held, classes::Actor::Owner)).take(LONGEST_OWNER_CHAIN).any(|held| held == target)
+    std::iter::successors(Some(actor), |&held| vm.store.read_or(held, classes::Actor::Owner, None)).take(LONGEST_OWNER_CHAIN).any(|held| held == target)
 }
 
 /// A song's file, read and probed once a map for zone songs and `PlayMusic` alike.

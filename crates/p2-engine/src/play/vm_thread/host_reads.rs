@@ -19,7 +19,7 @@ impl Simulation {
                 && sent.view.hidden_pawn == view_key.hidden_pawn
                 && sent.time_dilation == time_dilation
                 && sent.cull_volume == cull_volume
-                && (store.float_of(actor, classes::Actor::CullDistance) == 0.0 || vm.beyond_cull_distance(actor, view_key.viewed) == sent.beyond)
+                && (store.read_or(actor, classes::Actor::CullDistance, 0.0) == 0.0 || vm.beyond_cull_distance(actor, view_key.viewed) == sent.beyond)
                 && (sent.frame.emitters_disabled.is_empty() || vm.particle_time_scale(actor) == sent.frame.time_scale)
                 && store.object(actor).drawn() <= sent.read_at
                 && sent.others.iter().all(|&other| store.object(other).drawn() <= sent.read_at)
@@ -48,7 +48,7 @@ impl Simulation {
         }
         let (vm, view, hud_drawn, names) = (&self.vm, self.view.as_ref(), &self.hud_drawn, &mut self.lower_names);
         let (owner_only, mut now) = vm.store.reading_drawn(|| {
-            let owner_only = vm.store.flag_of(actor, classes::Actor::bOwnerNoSee) || vm.store.flag_of(actor, classes::Actor::bOnlyOwnerSee);
+            let owner_only = vm.store.read_or(actor, classes::Actor::bOwnerNoSee, false) || vm.store.read_or(actor, classes::Actor::bOnlyOwnerSee, false);
             let mut frame = actor_frame(vm, actor, view, hud_drawn, names);
             if view_key.hidden_pawn.is_some_and(|pawn| hangs_on(vm, actor, pawn)) {
                 frame.seen = Seen::Nowhere;
@@ -143,7 +143,7 @@ impl Simulation {
     /// A vertex mesh's channel animates the mesh itself, where a skeletal one links a separate animation.
     fn vertex_channel(&mut self, actor: ObjectId) -> Option<VertexChannel> {
         let (channel, animation) = self.vm.anim_channel(actor, 0)?;
-        if animation.is_none() || animation != self.vm.store.object_of(actor, classes::Actor::Mesh) {
+        if animation.is_none() || animation != self.vm.store.read_or(actor, classes::Actor::Mesh, None) {
             return None;
         }
         let (sequence, fraction) = (channel.sequence, channel.frame.max(0.0));
@@ -180,7 +180,7 @@ impl Simulation {
 }
 
 fn hangs_on(vm: &Vm<Arc<Loader>>, actor: ObjectId, pawn: ObjectId) -> bool {
-    actor == pawn || vm.store.object_of(actor, classes::Actor::Base) == Some(pawn) || vm.view_chain(actor).any(|other| other == pawn)
+    actor == pawn || vm.store.read_or(actor, classes::Actor::Base, None) == Some(pawn) || vm.view_chain(actor).any(|other| other == pawn)
 }
 
 fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_vm::PlayerView>, hud_drawn: &[ObjectId], names: &mut FxHashMap<p2_vm::NameId, Arc<str>>) -> ActorSnapshot {
@@ -199,7 +199,7 @@ fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_vm::Playe
         attachment: bone_attachment(vm, actor, names),
         emitters_disabled: emitters_disabled(vm, actor),
         look: actor_look(vm, actor),
-        glow: vm.store.byte_of(crate::actors::lighting_actor(vm, actor), classes::Actor::AmbientGlow),
+        glow: vm.store.read_or(crate::actors::lighting_actor(vm, actor), classes::Actor::AmbientGlow, 0u8),
         brush: vm.store.is_a(actor, Kind::Brush),
         vertex_mesh_gated: false,
     }

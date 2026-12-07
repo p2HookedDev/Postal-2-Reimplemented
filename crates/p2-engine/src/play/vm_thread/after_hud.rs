@@ -8,7 +8,7 @@ impl Simulation {
             if vm.store.object(*switch).class.is_none() {
                 continue;
             }
-            let now = vm.store.object_of(*switch, classes::Modifier::Material);
+            let now = vm.store.read_or(*switch, classes::Modifier::Material, None);
             if *last != Some(now) {
                 *last = Some(now);
                 frame.kept.material_switches.push((vm.store.object(*switch).path.clone(), now.map(|material| vm.store.object(material).path.clone())));
@@ -23,7 +23,7 @@ impl Simulation {
         frame.dynamic_lights.extend(
             self.lights
                 .iter()
-                .filter(|&&actor| vm.store.flag_of(actor, classes::Actor::bDynamicLight))
+                .filter(|&&actor| vm.store.read_or(actor, classes::Actor::bDynamicLight, false))
                 .filter_map(|&actor| Some((actor, clock.animate(crate::actors::mesh_light(vm, actor)?, now)))),
         );
     }
@@ -70,7 +70,7 @@ impl Simulation {
         frame.kept.emitter_changes = self.emitter_values.changes(vm, watched, self.mark);
         part(frame, "after hud: emitter changes");
         if forces {
-            frame.forces.extend(vm.drag_actors().into_iter().map(|(location, velocity, radius, scale, cylinder)| ActorForce { location, velocity, radius, scale, cylinder }));
+            frame.forces.extend(vm.drag_actors().map(|(location, velocity, radius, scale, cylinder)| ActorForce { location, velocity, radius, scale, cylinder }));
         }
         frame.fov = self.vm.player_fov();
         frame.show_flags = self.vm.viewer_show_flags();
@@ -92,7 +92,7 @@ impl Simulation {
     fn volume_fog(&self) -> Option<p2_render::world::scene::ZoneFog> {
         let vm = &self.vm;
         let target = self.view?.actor?;
-        let volume = vm.store.object_of(target, if vm.store.is_a(target, Kind::Pawn) { classes::Pawn::HeadVolume } else { classes::Actor::PhysicsVolume })?;
+        let volume = vm.store.read_or(target, if vm.store.is_a(target, Kind::Pawn) { classes::Pawn::HeadVolume } else { classes::Actor::PhysicsVolume }, None)?;
         crate::actors::zone_fog(vm, volume)
     }
 
@@ -174,7 +174,7 @@ impl Simulation {
     fn update_tracked_lists(&mut self, frame: &mut VmFrame, new: &[ObjectId]) {
         let vm = &self.vm;
         let destroyed = |actor: ObjectId| vm.store.is_deleted(actor);
-        track(&mut self.lights, new, |actor| vm.store.flag_of(actor, classes::Actor::bDynamicLight), destroyed);
+        track(&mut self.lights, new, |actor| vm.store.read_or(actor, classes::Actor::bDynamicLight, false), destroyed);
         track(&mut self.glows, new, |actor| glows(vm, actor), destroyed);
         track(&mut self.volumes, new, |actor| vm.store.is_a(actor, Kind::Volume), destroyed);
         track(&mut self.corona_lights, new, |actor| crate::actors::is_corona(vm, actor), destroyed);
@@ -190,7 +190,7 @@ impl Simulation {
                 let at = self.vm.store.location(light);
                 let in_view = view.behind || in_view_cone(at - eye, forward, reach);
                 let zone_seen = seen_zones & (1u64 << (self.vm.zone_number(at) & 63)) != 0;
-                let switched_off = !self.vm.store.flag_of(light, classes::Actor::bCorona);
+                let switched_off = !self.vm.store.read_or(light, classes::Actor::bCorona, false);
                 if switched_off || !in_view || !zone_seen || self.vm.corona_blocked(eye, at) {
                     frame.corona_blocked.push(light);
                 }
@@ -267,11 +267,11 @@ fn fluid_touchers(vm: &Vm<Arc<Loader>>, surfaces: &[ObjectId], touchers: &mut Ve
         let disturbing: Vec<_> = touching
             .iter()
             .filter_map(|value| if let p2_vm::Value::Object(Some(actor)) = value { Some(*actor) } else { None })
-            .filter(|&actor| vm.store.flag_of(actor, classes::Actor::bDisturbFluidSurface))
+            .filter(|&actor| vm.store.read_or(actor, classes::Actor::bDisturbFluidSurface, false))
             .map(|actor| p2_particles::FluidToucher {
                 location: vm.store.location(actor),
                 velocity: vm.velocity(actor),
-                radius: vm.store.float_of(actor, classes::Actor::CollisionRadius),
+                radius: vm.store.read_or(actor, classes::Actor::CollisionRadius, 0.0),
             })
             .collect();
         if !disturbing.is_empty() {
@@ -281,7 +281,7 @@ fn fluid_touchers(vm: &Vm<Arc<Loader>>, surfaces: &[ObjectId], touchers: &mut Ve
 }
 
 fn level_time(vm: &Vm<Arc<Loader>>) -> f32 {
-    vm.level().map_or(0.0, |level| vm.store.float_of(level, classes::LevelInfo::TimeSeconds))
+    vm.level().map_or(0.0, |level| vm.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0))
 }
 
 const CORONA_CONE_WIDTH: f32 = 2.0;

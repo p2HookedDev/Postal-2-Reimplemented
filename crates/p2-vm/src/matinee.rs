@@ -170,30 +170,24 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn total_scene_time(&self, scene: ObjectId) -> f32 {
-        self.store.object_list(scene, classes::SceneManager::Actions).into_iter().map(|action| self.store.float_of(action, classes::MatAction::Duration)).sum()
+        self.store.object_list(scene, classes::SceneManager::Actions).into_iter().map(|action| self.store.read_or(action, classes::MatAction::Duration, 0.0)).sum()
     }
 
     fn prev_action(&self, scene: ObjectId, action: ObjectId) -> Option<ObjectId> {
-        let actions = self.store.object_list(scene, classes::SceneManager::Actions);
-        match actions.iter().position(|&a| a == action) {
-            Some(index) if index > 0 => Some(actions[index - 1]),
-            _ => actions.last().copied(),
-        }
+        let actions = || self.store.objects_of(scene, classes::SceneManager::Actions).flatten();
+        actions().take_while(|&a| a != action).last().or_else(|| actions().last())
     }
 
     fn next_action(&self, scene: ObjectId, action: ObjectId) -> Option<ObjectId> {
-        let actions = self.store.object_list(scene, classes::SceneManager::Actions);
-        match actions.iter().position(|&a| a == action) {
-            Some(index) if index + 1 < actions.len() => Some(actions[index + 1]),
-            _ => actions.first().copied(),
-        }
+        let actions = || self.store.objects_of(scene, classes::SceneManager::Actions).flatten();
+        actions().skip_while(|&a| a != action).nth(1).or_else(|| actions().next())
     }
 
     fn path_samples(&mut self, scene: ObjectId, from: ObjectId) -> Vec<Vector> {
         let Some(to) = self.next_action(scene, from).filter(|&to| to != from) else { return Vec::new() };
-        let (Some(start), Some(end)) = (self.store.object_of(from, classes::MatAction::IntPoint), self.store.object_of(to, classes::MatAction::IntPoint)) else { return Vec::new() };
+        let (Some(start), Some(end)) = (self.store.read_or(from, classes::MatAction::IntPoint, None), self.store.read_or(to, classes::MatAction::IntPoint, None)) else { return Vec::new() };
         let (p0, p3) = (self.store.vector(start, classes::Actor::Location), self.store.vector(end, classes::Actor::Location));
-        let bezier_style = self.store.is_a(to, Kind::ActionMoveCamera) && EPathStyle::from_byte(self.store.byte_of(to, classes::ActionMoveCamera::PathStyle)) == Some(EPathStyle::Bezier);
+        let bezier_style = self.store.is_a(to, Kind::ActionMoveCamera) && EPathStyle::from_byte(self.store.read_or(to, classes::ActionMoveCamera::PathStyle, 0u8)) == Some(EPathStyle::Bezier);
         let (p1, p2) = if bezier_style {
             ((p0 + self.store.vector(from, classes::MatAction::StartControlPoint)), (p3 + self.store.vector(to, classes::MatAction::EndControlPoint)))
         } else {
@@ -214,9 +208,9 @@ impl<L: LoaderRef> Vm<L> {
             let samples = self.prev_action(scene, action).map(|prev| self.path_samples(scene, prev)).unwrap_or_default();
             all.extend(samples.iter().copied().map(Value::Vector));
             self.store.set(action, classes::MatAction::SampleLocations, Value::Array(samples.into_iter().map(Value::Vector).collect()));
-            let velocity = self.store.float_of(action, classes::MatAction::PathVelocity);
-            if self.store.flag_of(action, classes::MatAction::bConstantPathVelocity) && velocity != 0.0 {
-                let duration = self.store.float_of(action, classes::MatAction::PathLength) / velocity;
+            let velocity = self.store.read_or(action, classes::MatAction::PathVelocity, 0.0);
+            if self.store.read_or(action, classes::MatAction::bConstantPathVelocity, false) && velocity != 0.0 {
+                let duration = self.store.read_or(action, classes::MatAction::PathLength, 0.0) / velocity;
                 self.store.set(action, classes::MatAction::Duration, Value::Float(duration));
             }
         }
@@ -230,14 +224,14 @@ impl<L: LoaderRef> Vm<L> {
         let mut all = Vec::new();
         let mut start = 0.0;
         for action in self.store.object_list(scene, classes::SceneManager::Actions) {
-            let duration = self.store.float_of(action, classes::MatAction::Duration);
+            let duration = self.store.read_or(action, classes::MatAction::Duration, 0.0);
             let (first, last) = (start / total, (duration + start) / total);
             self.store.set(action, classes::MatAction::PctStarting, Value::Float(first));
             self.store.set(action, classes::MatAction::PctEnding, Value::Float(last));
             self.store.set(action, classes::MatAction::PctDuration, Value::Float(last - first));
             for sub_action in self.store.object_list(action, classes::MatAction::SubActions) {
-                let delay = self.store.float_of(sub_action, classes::MatSubAction::Delay);
-                let (first, last) = ((delay + start) / total, (delay + start + self.store.float_of(sub_action, classes::MatSubAction::Duration)) / total);
+                let delay = self.store.read_or(sub_action, classes::MatSubAction::Delay, 0.0);
+                let (first, last) = ((delay + start) / total, (delay + start + self.store.read_or(sub_action, classes::MatSubAction::Duration, 0.0)) / total);
                 self.store.set(sub_action, classes::MatSubAction::Status, Value::Byte(ESAStatus::Waiting as u8));
                 self.store.set(sub_action, classes::MatSubAction::PctStarting, Value::Float(first));
                 self.store.set(sub_action, classes::MatSubAction::PctEnding, Value::Float(last));
@@ -288,7 +282,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         self.store.set(scene, classes::SceneManager::SampleLocations, Value::Array(Vec::new()));
         if let Some(level) = self.level()
-            && let Some(game) = self.store.object_of(level, classes::LevelInfo::Game)
+            && let Some(game) = self.store.read_or(level, classes::LevelInfo::Game, None)
         {
             let speed = self.store.get(game, classes::GameInfo::GameSpeed).unwrap_or(Value::Float(1.0));
             self.store.set(level, classes::LevelInfo::TimeDilation, speed);
@@ -297,68 +291,68 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn sound_in_scene(&self, actor: Option<ObjectId>) -> bool {
-        actor.is_some() && self.actors().any(|actor| self.store.is_a(actor, Kind::SceneManager) && !self.store.is_deleted(actor) && self.store.flag_of(actor, classes::SceneManager::bIsRunning))
+        actor.is_some() && self.actors().any(|actor| self.store.is_a(actor, Kind::SceneManager) && !self.store.is_deleted(actor) && self.store.read_or(actor, classes::SceneManager::bIsRunning, false))
     }
 
     pub(crate) fn scene_tick(&mut self, scene: ObjectId, delta: f32) -> Result<(), Error> {
-        if !self.store.flag_of(scene, classes::SceneManager::bIsRunning) {
+        if !self.store.read_or(scene, classes::SceneManager::bIsRunning, false) {
             return Ok(());
         }
-        if !self.store.flag_of(scene, classes::SceneManager::bIsSceneStarted) {
+        if !self.store.read_or(scene, classes::SceneManager::bIsSceneStarted, false) {
             self.store.set(scene, classes::SceneManager::bIsSceneStarted, Value::Bool(true));
             self.scene_started(scene)?;
-            let Some(viewer) = self.store.object_of(scene, classes::SceneManager::Viewer) else {
+            let Some(viewer) = self.store.read_or(scene, classes::SceneManager::Viewer, None) else {
                 self.diagnostics.log.push(format!("{}: scene started without a Viewer", self.store.object(scene).path));
                 return Ok(());
             };
             if let Some(&first) = self.store.object_list(scene, classes::SceneManager::Actions).first()
-                && let Some(point) = self.store.object_of(first, classes::MatAction::IntPoint)
+                && let Some(point) = self.store.read_or(first, classes::MatAction::IntPoint, None)
             {
                 let rotation = self.store.rotator_of(point, classes::Actor::Rotation);
                 self.store.set(viewer, classes::Actor::Rotation, Value::Rotator(rotation));
             }
         } else {
             self.tick_rotation_interpolator(scene, delta);
-            let time = self.store.float_of(scene, classes::SceneManager::SceneSpeed) * delta + self.store.float_of(scene, classes::SceneManager::CurrentTime);
+            let time = self.store.read_or(scene, classes::SceneManager::SceneSpeed, 0.0) * delta + self.store.read_or(scene, classes::SceneManager::CurrentTime, 0.0);
             self.store.set(scene, classes::SceneManager::CurrentTime, Value::Float(time));
         }
-        let Some(viewer) = self.store.object_of(scene, classes::SceneManager::Viewer) else { return Ok(()) };
+        let Some(viewer) = self.store.read_or(scene, classes::SceneManager::Viewer, None) else { return Ok(()) };
         let viewer_controller = self.store.is_a(viewer, Kind::PlayerController);
-        let total = self.store.float_of(scene, classes::SceneManager::TotalSceneTime);
-        if self.store.flag_of(scene, classes::SceneManager::bLetPlayerSkip) && viewer_controller && self.store.byte_of(viewer, classes::PlayerController::bWantsToSkip) != 0 {
+        let total = self.store.read_or(scene, classes::SceneManager::TotalSceneTime, 0.0);
+        if self.store.read_or(scene, classes::SceneManager::bLetPlayerSkip, false) && viewer_controller && self.store.read_or(viewer, classes::PlayerController::bWantsToSkip, 0u8) != 0 {
             self.store.set(viewer, classes::PlayerController::bWantsToSkip, Value::Byte(0));
             self.store.set(scene, classes::SceneManager::CurrentTime, Value::Float(total - SKIP_MARGIN));
             self.host.commands.push(crate::HostCommand::StopSounds(crate::SoundStop::Scene));
         }
-        let pct = self.store.float_of(scene, classes::SceneManager::CurrentTime) / total;
+        let pct = self.store.read_or(scene, classes::SceneManager::CurrentTime, 0.0) / total;
         self.store.set(scene, classes::SceneManager::PctSceneComplete, Value::Float(pct));
         if pct <= 1.0 {
             let before = self.store.vector(viewer, classes::Actor::Location);
             self.update_viewer(scene, viewer, pct)?;
             if delta > 0.0 {
                 let after = self.store.vector(viewer, classes::Actor::Location);
-                self.set_vector(viewer, classes::Actor::Velocity, (after - before) * (1.0 / delta));
+                self.store.set_vector(viewer, classes::Actor::Velocity, (after - before) * (1.0 / delta));
             }
             let Some(level) = self.level() else { return Ok(()) };
             let mut speed = 1.0;
-            let game = self.store.object_of(level, classes::LevelInfo::Game);
-            if !self.store.flag_of(scene, classes::SceneManager::bLetPlayerSkip) && self.store.flag_of(scene, classes::SceneManager::bLetPlayerFastForward) && viewer_controller
+            let game = self.store.read_or(level, classes::LevelInfo::Game, None);
+            if !self.store.read_or(scene, classes::SceneManager::bLetPlayerSkip, false) && self.store.read_or(scene, classes::SceneManager::bLetPlayerFastForward, false) && viewer_controller
                 && let Some(game) = game
-                && self.store.byte_of(viewer, classes::PlayerController::bWantsToSkip) != 0
+                && self.store.read_or(viewer, classes::PlayerController::bWantsToSkip, 0u8) != 0
             {
-                speed = self.store.float_of(game, classes::GameInfo::MatineeFastForwardSpeed);
+                speed = self.store.read_or(game, classes::GameInfo::MatineeFastForwardSpeed, 0.0);
             }
-            let dilation = self.store.float_of(scene, classes::SceneManager::TimeDilation) * speed;
+            let dilation = self.store.read_or(scene, classes::SceneManager::TimeDilation, 0.0) * speed;
             self.store.set(level, classes::LevelInfo::TimeDilation, Value::Float(dilation));
         } else {
             self.scene_ended(scene)?;
-            let next = match self.store.name_of(scene, classes::SceneManager::NextSceneTag) {
-                NameId::NONE if self.store.flag_of(scene, classes::SceneManager::bLooping) => Some(self.store.name_of(scene, classes::Actor::Tag)),
+            let next = match self.store.read_or(scene, classes::SceneManager::NextSceneTag, NameId::NONE) {
+                NameId::NONE if self.store.read_or(scene, classes::SceneManager::bLooping, false) => Some(self.store.read_or(scene, classes::Actor::Tag, NameId::NONE)),
                 NameId::NONE => None,
                 name => Some(name),
             };
             if let Some(name) = next {
-                let args = vec![Value::Name(name), Value::Object(Some(viewer)), Value::Object(self.store.object_of(scene, classes::SceneManager::OldPawn))];
+                let args = vec![Value::Name(name), Value::Object(Some(viewer)), Value::Object(self.store.read_or(scene, classes::SceneManager::OldPawn, None))];
                 self.event(scene, crate::states::Event::TriggerEvent, args)?;
             }
         }
@@ -421,7 +415,7 @@ impl<L: LoaderRef> Vm<L> {
                 self.store.set_path(scene, &Orientation::LookAt.current(), Value::Object(Some(found)));
             }
         }
-        if let Some(viewer) = self.store.object_of(scene, classes::SceneManager::Viewer) {
+        if let Some(viewer) = self.store.read_or(scene, classes::SceneManager::Viewer, None) {
             let rotation = self.store.rotator_of(viewer, classes::Actor::Rotation);
             self.store.set_path(scene, &Orientation::StartingRotation.current(), Value::Rotator(rotation));
         }
@@ -429,11 +423,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn action_from_pct(&self, scene: ObjectId, pct: f32) -> Option<ObjectId> {
-        self.store.object_list(scene, classes::SceneManager::Actions).into_iter().find(|&action| pct <= self.store.float_of(action, classes::MatAction::PctEnding))
+        self.store.object_list(scene, classes::SceneManager::Actions).into_iter().find(|&action| pct <= self.store.read_or(action, classes::MatAction::PctEnding, 0.0))
     }
 
     fn action_pct(&mut self, scene: ObjectId, pct: f32) -> f32 {
-        let action = match self.store.object_of(scene, classes::SceneManager::CurrentAction) {
+        let action = match self.store.read_or(scene, classes::SceneManager::CurrentAction, None) {
             Some(action) => Some(action),
             None => {
                 let action = self.action_from_pct(scene, pct);
@@ -442,11 +436,11 @@ impl<L: LoaderRef> Vm<L> {
             }
         };
         let Some(action) = action else { return MIN_PCT };
-        let mut length = self.store.float_of(action, classes::MatAction::PctDuration);
+        let mut length = self.store.read_or(action, classes::MatAction::PctDuration, 0.0);
         if length == 0.0 {
             length = 1.0;
         }
-        let value = (pct - self.store.float_of(action, classes::MatAction::PctStarting)) / length;
+        let value = (pct - self.store.read_or(action, classes::MatAction::PctStarting, 0.0)) / length;
         if value.is_nan() || value < MIN_PCT { MIN_PCT } else { value.min(MAX_PCT) }
     }
 
@@ -454,7 +448,7 @@ impl<L: LoaderRef> Vm<L> {
         let along = self.action_pct(scene, pct);
         let samples = self.vectors_in(action, classes::MatAction::SampleLocations);
         if samples.is_empty() {
-            let first = self.store.object_list(scene, classes::SceneManager::Actions).first().and_then(|&first| self.store.object_of(first, classes::MatAction::IntPoint));
+            let first = self.store.object_list(scene, classes::SceneManager::Actions).first().and_then(|&first| self.store.read_or(first, classes::MatAction::IntPoint, None));
             return first.map_or(Vector::ZERO, |point| self.store.vector(point, classes::Actor::Location));
         }
         let position = (samples.len() - 1) as f32 * along;
@@ -467,20 +461,16 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    fn path_sample(&self, scene: ObjectId, index: i32, action: ObjectId, samples: &[Vector]) -> Vector {
+    fn path_sample(&self, scene: ObjectId, index: i32, action: ObjectId) -> Vector {
         let (mut index, mut owner) = (index, Some(action));
         if index > LAST_SAMPLE - 1 {
             index -= LAST_SAMPLE;
             owner = self.next_action(scene, action);
         }
-        if owner.is_some() && owner == self.store.object_list(scene, classes::SceneManager::Actions).first().copied() {
+        if owner.is_some() && owner == self.store.objects_of(scene, classes::SceneManager::Actions).flatten().next() {
             (index, owner) = (LAST_SAMPLE, Some(action));
         }
-        let sample = |owner: ObjectId| match owner == action {
-            true => samples.get(index as usize).copied(),
-            false => self.vectors_in(owner, classes::MatAction::SampleLocations).get(index as usize).copied(),
-        };
-        owner.and_then(sample).unwrap_or(Vector::ZERO)
+        owner.and_then(|owner| self.store.element_of(owner, classes::MatAction::SampleLocations, index as usize)).map_or(Vector::ZERO, |sample| vec3(Some(sample)))
     }
 
     fn scene_rotation(&mut self, scene: ObjectId, location: Vector, current: Rotator, action: Option<ObjectId>, pct: f32) -> Rotator {
@@ -491,8 +481,7 @@ impl<L: LoaderRef> Vm<L> {
             (Some(ECamOrientation::FacePath), Some(action)) => {
                 let position = along * LAST_SAMPLE as f32;
                 let index = position as i32;
-                let samples = self.vectors_in(action, classes::MatAction::SampleLocations);
-                let [p0, p1, p2] = [0, 1, 2].map(|k| self.path_sample(scene, index + k, action, &samples));
+                let [p0, p1, p2] = [0, 1, 2].map(|k| self.path_sample(scene, index + k, action));
                 let fraction = position - index as f32;
                 target = rotation(((p2 - p1) * fraction) + ((p1 - p0) * (1.0 - fraction)));
             }
@@ -503,7 +492,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             (Some(ECamOrientation::Interpolate), Some(action)) => {
                 let prev = self.prev_action(scene, action);
-                if let (Some(to), Some(from)) = (self.store.object_of(action, classes::MatAction::IntPoint), prev.and_then(|prev| self.store.object_of(prev, classes::MatAction::IntPoint))) {
+                if let (Some(to), Some(from)) = (self.store.read_or(action, classes::MatAction::IntPoint, None), prev.and_then(|prev| self.store.read_or(prev, classes::MatAction::IntPoint, None))) {
                     let (to, from) = (self.store.rotator_of(to, classes::Actor::Rotation), self.store.rotator_of(from, classes::Actor::Rotation));
                     target = [0, 1, 2].map(|i| from[i] as f32 + to[i].wrapping_sub(from[i]) as f32 * along);
                 }
@@ -531,38 +520,42 @@ impl<L: LoaderRef> Vm<L> {
             let location = self.scene_location(scene, action, pct);
             self.place_far_moved(viewer, location, Encroachment::Ignored)?;
         }
-        self.set_vector(scene, classes::SceneManager::CameraShake, Vector::ZERO);
+        self.store.set_vector(scene, classes::SceneManager::CameraShake, Vector::ZERO);
         for sub_action in self.store.object_list(scene, classes::SceneManager::SubActions) {
-            if ESAStatus::from_byte(self.store.byte_of(sub_action, classes::MatSubAction::Status)) != Some(ESAStatus::Expired) {
+            if self.status_of(sub_action) != Some(ESAStatus::Expired) {
                 self.update_sub_action(scene, sub_action, pct)?;
             }
         }
-        let action = self.store.object_of(scene, classes::SceneManager::CurrentAction);
+        let action = self.store.read_or(scene, classes::SceneManager::CurrentAction, None);
         let (location, current) = (self.store.vector(viewer, classes::Actor::Location), self.store.rotator_of(viewer, classes::Actor::Rotation));
         let rotation = self.scene_rotation(scene, location, current, action, pct);
         self.store.set(viewer, classes::Actor::Rotation, Value::Rotator(rotation));
         Ok(())
     }
 
+    fn status_of(&self, sub_action: ObjectId) -> Option<ESAStatus> {
+        ESAStatus::from_byte(self.store.read_or(sub_action, classes::MatSubAction::Status, 0u8))
+    }
+
     fn sub_action_status(&mut self, sub_action: ObjectId, pct: f32) -> Option<bool> {
-        if ESAStatus::from_byte(self.store.byte_of(sub_action, classes::MatSubAction::Status)) == Some(ESAStatus::Ending) {
+        if self.status_of(sub_action) == Some(ESAStatus::Ending) {
             self.store.set(sub_action, classes::MatSubAction::Status, Value::Byte(ESAStatus::Expired as u8));
             return None;
         }
-        let (start, end) = (self.store.float_of(sub_action, classes::MatSubAction::PctStarting), self.store.float_of(sub_action, classes::MatSubAction::PctEnding));
+        let (start, end) = (self.store.read_or(sub_action, classes::MatSubAction::PctStarting, 0.0), self.store.read_or(sub_action, classes::MatSubAction::PctEnding, 0.0));
         if start < pct && pct <= end {
             self.store.set(sub_action, classes::MatSubAction::Status, Value::Byte(ESAStatus::Running as u8));
         } else if pct > end {
             self.store.set(sub_action, classes::MatSubAction::Status, Value::Byte(ESAStatus::Ending as u8));
         }
-        Some(matches!(ESAStatus::from_byte(self.store.byte_of(sub_action, classes::MatSubAction::Status)), Some(ESAStatus::Running | ESAStatus::Ending)))
+        Some(matches!(self.status_of(sub_action), Some(ESAStatus::Running | ESAStatus::Ending)))
     }
 
     fn sub_action_progress(&self, sub_action: ObjectId, pct: f32) -> f32 {
-        if ESAStatus::from_byte(self.store.byte_of(sub_action, classes::MatSubAction::Status)) == Some(ESAStatus::Ending) {
+        if self.status_of(sub_action) == Some(ESAStatus::Ending) {
             return 1.0;
         }
-        progress((pct - self.store.float_of(sub_action, classes::MatSubAction::PctStarting)) / self.store.float_of(sub_action, classes::MatSubAction::PctDuration))
+        progress((pct - self.store.read_or(sub_action, classes::MatSubAction::PctStarting, 0.0)) / self.store.read_or(sub_action, classes::MatSubAction::PctDuration, 0.0))
     }
 
     fn range_value(&mut self, sub_action: ObjectId, property: &str, current: f32, pct: f32) -> f32 {
@@ -579,7 +572,7 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         let Some(&(_, kind)) = SUB_ACTIONS.iter().find(|&&(class, _)| self.store.is_a(sub_action, class)) else { return Ok(()) };
-        let viewer = self.store.object_of(scene, classes::SceneManager::Viewer);
+        let viewer = self.store.read_or(scene, classes::SceneManager::Viewer, None);
         let controller = viewer.filter(|&viewer| self.store.is_a(viewer, Kind::PlayerController));
         match (kind, controller) {
             (SubAction::Orientation, _) => {
@@ -590,22 +583,22 @@ impl<L: LoaderRef> Vm<L> {
                 let colour: [f32; 3] = std::array::from_fn(|i| {
                     self.store.get_path(sub_action, &[FADE_COLOR, COLOR_CHANNELS[i]]).map_or(0.0, |v| int(&v) as f32) / 255.0
                 });
-                self.set_vector(controller, classes::PlayerController::FlashFog, colour.into());
+                self.store.set_vector(controller, classes::PlayerController::FlashFog, colour.into());
                 let alpha = self.sub_action_progress(sub_action, pct);
-                let scene_scale = if self.store.flag_of(sub_action, classes::SubActionFade::bFadeOut) { 1.0 - alpha } else { alpha };
+                let scene_scale = if self.store.read_or(sub_action, classes::SubActionFade::bFadeOut, false) { 1.0 - alpha } else { alpha };
                 self.store.set_path(controller, &FLASH_SCALE, Value::Float(scene_scale));
             }
             (SubAction::Fov, Some(controller)) => {
-                let current = self.store.float_of(controller, classes::Controller::FovAngle);
+                let current = self.store.read_or(controller, classes::Controller::FovAngle, 0.0);
                 let fov = self.range_value(sub_action, FOV_RANGE, current, pct);
                 self.store.set(controller, classes::Controller::FovAngle, Value::Float(fov));
             }
             (SubAction::SceneSpeed, _) => {
-                let speed = self.range_value(sub_action, SCENE_SPEED_RANGE, self.store.float_of(scene, classes::SceneManager::SceneSpeed), pct);
+                let speed = self.range_value(sub_action, SCENE_SPEED_RANGE, self.store.read_or(scene, classes::SceneManager::SceneSpeed, 0.0), pct);
                 self.store.set(scene, classes::SceneManager::SceneSpeed, Value::Float(speed));
             }
             (SubAction::GameSpeed, _) => {
-                let current = self.level().map_or(1.0, |level| self.store.float_of(level, classes::LevelInfo::TimeDilation));
+                let current = self.level().map_or(1.0, |level| self.store.read_or(level, classes::LevelInfo::TimeDilation, 0.0));
                 let speed = self.range_value(sub_action, GAME_SPEED_RANGE, current, pct);
                 self.store.set(scene, classes::SceneManager::TimeDilation, Value::Float(speed));
             }
@@ -613,31 +606,31 @@ impl<L: LoaderRef> Vm<L> {
                 let shake = AXES.map(|axis| (self.float_at(sub_action, &[SHAKE_RANGE, axis, RANGE_MIN]), self.float_at(sub_action, &[SHAKE_RANGE, axis, RANGE_MAX])));
                 let offset = shake.map(|(min, max)| min + (max - min) * self.rng.frand());
                 let total = self.store.vector(scene, classes::SceneManager::CameraShake) + offset.into();
-                self.set_vector(scene, classes::SceneManager::CameraShake, total);
+                self.store.set_vector(scene, classes::SceneManager::CameraShake, total);
             }
             (SubAction::Trigger, _) => {
                 let event = self.store.get(sub_action, classes::SubActionTrigger::EventName).unwrap_or(Value::Name(NameId::NONE));
-                let args = vec![event, Value::Object(viewer), Value::Object(self.store.object_of(scene, classes::SceneManager::OldPawn))];
+                let args = vec![event, Value::Object(viewer), Value::Object(self.store.read_or(scene, classes::SceneManager::OldPawn, None))];
                 self.event(scene, crate::states::Event::TriggerEvent, args)?;
             }
             (SubAction::CameraEffect, Some(controller)) => {
-                let Some(effect) = self.store.object_of(sub_action, classes::SubActionCameraEffect::CameraEffect) else { return Ok(()) };
-                let (start, end) = (self.store.float_of(sub_action, classes::SubActionCameraEffect::StartAlpha), self.store.float_of(sub_action, classes::SubActionCameraEffect::EndAlpha));
-                let length = self.store.float_of(sub_action, classes::MatSubAction::PctDuration);
-                let alpha = if length <= 0.0 { end } else { (pct - self.store.float_of(sub_action, classes::MatSubAction::PctStarting)) / length * (end - start) + start };
+                let Some(effect) = self.store.read_or(sub_action, classes::SubActionCameraEffect::CameraEffect, None) else { return Ok(()) };
+                let (start, end) = (self.store.read_or(sub_action, classes::SubActionCameraEffect::StartAlpha, 0.0), self.store.read_or(sub_action, classes::SubActionCameraEffect::EndAlpha, 0.0));
+                let length = self.store.read_or(sub_action, classes::MatSubAction::PctDuration, 0.0);
+                let alpha = if length <= 0.0 { end } else { (pct - self.store.read_or(sub_action, classes::MatSubAction::PctStarting, 0.0)) / length * (end - start) + start };
                 self.store.set(effect, classes::CameraEffect::Alpha, Value::Float(alpha));
-                let ending = ESAStatus::from_byte(self.store.byte_of(sub_action, classes::MatSubAction::Status)) == Some(ESAStatus::Ending);
-                let keep = alpha > 0.0 && !(ending && self.store.flag_of(sub_action, classes::SubActionCameraEffect::DisableAfterDuration));
+                let ending = self.status_of(sub_action) == Some(ESAStatus::Ending);
+                let keep = alpha > 0.0 && !(ending && self.store.read_or(sub_action, classes::SubActionCameraEffect::DisableAfterDuration, false));
                 self.show_camera_effect(controller, effect, keep)?;
             }
             (SubAction::Title, Some(controller)) => self.update_title(sub_action, controller, pct)?,
             (SubAction::SceneProps, _) => {
-                let property = match ESceneProp::from_byte(self.store.byte_of(sub_action, Prop::Prop)) {
+                let property = match ESceneProp::from_byte(self.store.read_or(sub_action, Prop::Prop, 0u8)) {
                     Some(ESceneProp::LetPlayerSkip) => classes::SceneManager::bLetPlayerSkip,
                     Some(ESceneProp::Looping) => classes::SceneManager::bLooping,
                     None => return Ok(()),
                 };
-                let value = self.store.flag_of(sub_action, Prop::bValue);
+                let value = self.store.read_or(sub_action, Prop::bValue, false);
                 self.store.set(scene, property, Value::Bool(value));
             }
             (SubAction::Fade | SubAction::Fov | SubAction::CameraEffect | SubAction::Title, None) => {}
@@ -654,17 +647,17 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn update_title(&mut self, sub_action: ObjectId, controller: ObjectId, pct: f32) -> Result<(), Error> {
-        let Some(effect) = self.store.object_of(sub_action, classes::SubActionCameraEffect::CameraEffect) else { return Ok(()) };
-        let (min, max) = (self.store.float_of(sub_action, Prop::MinAlpha), self.store.float_of(sub_action, Prop::MaxAlpha));
-        let length = self.store.float_of(sub_action, classes::MatSubAction::PctDuration);
+        let Some(effect) = self.store.read_or(sub_action, classes::SubActionCameraEffect::CameraEffect, None) else { return Ok(()) };
+        let (min, max) = (self.store.read_or(sub_action, Prop::MinAlpha, 0.0), self.store.read_or(sub_action, Prop::MaxAlpha, 0.0));
+        let length = self.store.read_or(sub_action, classes::MatSubAction::PctDuration, 0.0);
         let alpha = if length <= 0.0 {
             min
         } else {
-            let t = ((pct - self.store.float_of(sub_action, classes::MatSubAction::PctStarting)) / length).clamp(0.0, 1.0);
-            let fade_in = self.store.float_of(sub_action, Prop::FadeInTimePercent);
+            let t = ((pct - self.store.read_or(sub_action, classes::MatSubAction::PctStarting, 0.0)) / length).clamp(0.0, 1.0);
+            let fade_in = self.store.read_or(sub_action, Prop::FadeInTimePercent, 0.0);
             let fade_in_end = if fade_in < 0.0 { 0.0 } else { fade_in.min(1.0) };
             let mut alpha = if fade_in_end <= 0.0 || fade_in_end < t { max } else { (max - min) * (t / fade_in_end) + min };
-            let fade_out = self.store.float_of(sub_action, Prop::FadeOutTimePercent).clamp(0.0, 1.0);
+            let fade_out = self.store.read_or(sub_action, Prop::FadeOutTimePercent, 0.0).clamp(0.0, 1.0);
             let fade_out_start = (1.0 - fade_out).max(fade_in_end);
             if fade_out_start > 0.0 && fade_out_start <= t {
                 alpha = ((f64::from(t - fade_out_start) / (1.0 - f64::from(fade_out_start))) as f32) * (min - max) + max;
@@ -672,7 +665,7 @@ impl<L: LoaderRef> Vm<L> {
             alpha
         };
         self.store.set(effect, classes::CameraEffect::Alpha, Value::Float(alpha));
-        let ending = ESAStatus::from_byte(self.store.byte_of(sub_action, classes::MatSubAction::Status)) == Some(ESAStatus::Ending);
+        let ending = self.status_of(sub_action) == Some(ESAStatus::Ending);
         self.show_camera_effect(controller, effect, alpha > 0.0 && !ending)
     }
 }

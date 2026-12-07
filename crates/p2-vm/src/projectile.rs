@@ -63,15 +63,15 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn phys_trailer(&mut self, actor: ObjectId) -> Result<(), Error> {
-        let Some(owner) = self.store.object_of(actor, classes::Actor::Owner) else { return Ok(()) };
-        if self.store.object_of(actor, classes::Actor::Base).is_some() {
+        let Some(owner) = self.store.read_or(actor, classes::Actor::Owner, None) else { return Ok(()) };
+        if self.store.read_or(actor, classes::Actor::Base, None).is_some() {
             return Ok(());
         }
-        let (draw_type, same_rotation) = (self.draw_type_of(actor), self.store.flag_of(actor, classes::Actor::bTrailerSameRotation));
+        let (draw_type, same_rotation) = (self.draw_type_of(actor), self.store.read_or(actor, classes::Actor::bTrailerSameRotation, false));
         let owner_location = self.store.vector(owner, classes::Actor::Location);
-        let behind = owner_location - (self.store.rotator_of(owner, classes::Actor::Rotation).vector() * self.store.float_of(actor, classes::Actor::Mass));
+        let behind = owner_location - (self.store.rotator_of(owner, classes::Actor::Rotation).vector() * self.store.read_or(actor, classes::Actor::Mass, 0.0));
         if draw_type == Some(EDrawType::Sprite) {
-            let to = if self.store.flag_of(actor, classes::Actor::bTrailerPrePivot) {
+            let to = if self.store.read_or(actor, classes::Actor::bTrailerPrePivot, false) {
                 owner_location + self.store.vector(actor, classes::Actor::PrePivot)
             } else if same_rotation {
                 behind
@@ -116,12 +116,12 @@ impl<L: LoaderRef> Vm<L> {
         let (mut remaining, mut bounces, mut iterations) = (delta, 0, 0);
         while remaining > 0.0 {
             iterations += 1;
-            let water = self.store.object_of(actor, classes::Actor::PhysicsVolume).filter(|&volume| self.store.object(volume).class.is_some() && self.store.flag_of(volume, classes::PhysicsVolume::bWaterVolume));
-            let friction = water.map_or(0.0, |volume| self.store.float_of(volume, classes::PhysicsVolume::FluidFriction));
+            let water = self.store.read_or(actor, classes::Actor::PhysicsVolume, None).filter(|&volume| self.store.object(volume).class.is_some() && self.store.read_or(volume, classes::PhysicsVolume::bWaterVolume, false));
+            let friction = water.map_or(0.0, |volume| self.store.read_or(volume, classes::PhysicsVolume::FluidFriction, 0.0));
             let acceleration = self.store.vector(actor, classes::Actor::Acceleration);
             let mut velocity = pass_velocity(self.store.vector(actor, classes::Actor::Velocity), acceleration, remaining, friction);
             let bound = if self.store.is_a(actor, Kind::Projectile) {
-                Some(self.store.float_of(actor, classes::Projectile::MaxSpeed))
+                Some(self.store.read_or(actor, classes::Projectile::MaxSpeed, 0.0))
             } else {
                 (!nearly_zero(acceleration)).then(|| acceleration.size())
             };
@@ -130,14 +130,14 @@ impl<L: LoaderRef> Vm<L> {
             {
                 velocity = velocity.safe_normal() * bound;
             }
-            self.set_vector(actor, classes::Actor::Velocity, velocity);
+            self.store.set_vector(actor, classes::Actor::Velocity, velocity);
             let tick = remaining;
             remaining = 0.0;
             // Every pass moves by the whole frame's time, a bounce's too, as retail does.
             let hit = self.move_actor(actor, velocity * delta, Bases::Block)?;
-            if hit.time < 1.0 && !self.store.is_deleted(actor) && !self.store.flag_of(actor, classes::Actor::bJustTeleported) {
+            if hit.time < 1.0 && !self.store.is_deleted(actor) && !self.store.read_or(actor, classes::Actor::bJustTeleported, false) {
                 self.event(actor, crate::states::Event::HitWall, [Value::Vector(hit.normal), Value::Object(hit.actor)])?;
-                if self.store.flag_of(actor, classes::Actor::bBounce) {
+                if self.store.read_or(actor, classes::Actor::bBounce, false) {
                     if bounces < 2 {
                         remaining = (1.0 - hit.time) * tick;
                     }
@@ -152,9 +152,9 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(());
             }
         }
-        if !self.store.flag_of(actor, classes::Actor::bBounce) && !self.store.flag_of(actor, classes::Actor::bJustTeleported) && delta > 0.0 {
+        if !self.store.read_or(actor, classes::Actor::bBounce, false) && !self.store.read_or(actor, classes::Actor::bJustTeleported, false) && delta > 0.0 {
             let moved = self.store.vector(actor, classes::Actor::Location) - start;
-            self.set_vector(actor, classes::Actor::Velocity, moved * (1.0 / delta));
+            self.store.set_vector(actor, classes::Actor::Velocity, moved * (1.0 / delta));
         }
         Ok(())
     }
@@ -163,7 +163,7 @@ impl<L: LoaderRef> Vm<L> {
         if self.below_kill_z(actor)? {
             return Ok(());
         }
-        let mass = self.store.float_of(actor, classes::Actor::Mass);
+        let mass = self.store.read_or(actor, classes::Actor::Mass, 0.0);
         let mut remaining = delta;
         let mut bounces = 0;
         while remaining > 0.0 && iterations < MAX_ITERATIONS {
@@ -179,7 +179,7 @@ impl<L: LoaderRef> Vm<L> {
             let adjusted = (velocity + zone_velocity) * tick;
             let Some(hit) = self.fall_step_move(actor, velocity, adjusted)? else { return Ok(()) };
             if hit.time < 1.0 {
-                if self.store.flag_of(actor, classes::Actor::bBounce) {
+                if self.store.read_or(actor, classes::Actor::bBounce, false) {
                     self.event(actor, crate::states::Event::HitWall, [Value::Vector(hit.normal), Value::Object(hit.actor)])?;
                     if self.store.is_deleted(actor) || self.store.physics_of(actor) == Some(EPhysics::None) {
                         return Ok(());
@@ -189,9 +189,9 @@ impl<L: LoaderRef> Vm<L> {
                     }
                     bounces += 1;
                 } else if hit.normal[2] >= MIN_FLOOR_Z {
-                    if !self.store.flag_of(actor, classes::Actor::bJustTeleported) && hit.time > MIN_LANDING_TIME && hit.time * tick > MIN_LANDING_SECONDS {
+                    if !self.store.read_or(actor, classes::Actor::bJustTeleported, false) && hit.time > MIN_LANDING_TIME && hit.time * tick > MIN_LANDING_SECONDS {
                         let moved = self.store.vector(actor, classes::Actor::Location) - old_location;
-                        self.set_vector(actor, classes::Actor::Velocity, moved * (1.0 / (tick * hit.time)));
+                        self.store.set_vector(actor, classes::Actor::Velocity, moved * (1.0 / (tick * hit.time)));
                     }
                     return self.actor_landed(actor, hit);
                 } else {
@@ -224,7 +224,7 @@ impl<L: LoaderRef> Vm<L> {
             if self.store.is_deleted(actor) || self.store.physics_of(actor) != Some(EPhysics::Falling) {
                 return Ok(());
             }
-            if !self.store.flag_of(actor, classes::Actor::bBounce) && !self.store.flag_of(actor, classes::Actor::bJustTeleported) {
+            if !self.store.read_or(actor, classes::Actor::bBounce, false) && !self.store.read_or(actor, classes::Actor::bJustTeleported, false) {
                 let moved = self.store.vector(actor, classes::Actor::Location) - old_location;
                 let VolumeProps { terminal_velocity: terminal, zone_velocity, .. } = self.volume(actor);
                 let mut velocity = (moved * (1.0 / tick)) - zone_velocity;
@@ -234,7 +234,7 @@ impl<L: LoaderRef> Vm<L> {
                 if velocity.dot(velocity) > terminal * terminal {
                     velocity = velocity.safe_normal() * terminal;
                 }
-                self.set_vector(actor, classes::Actor::Velocity, velocity);
+                self.store.set_vector(actor, classes::Actor::Velocity, velocity);
             }
         }
         Ok(())
@@ -249,12 +249,12 @@ impl<L: LoaderRef> Vm<L> {
 
     fn actor_landed(&mut self, actor: ObjectId, hit: MoveHit) -> Result<(), Error> {
         if let Some(thrown) = self.bounce_velocity(actor) {
-            self.set_vector(actor, classes::Actor::Velocity, thrown);
+            self.store.set_vector(actor, classes::Actor::Velocity, thrown);
             return Ok(());
         }
         if self.store.is_a(actor, Kind::Decoration) {
             if let Some(push) = self.off_ledge(actor) {
-                self.set_vector(actor, classes::Actor::Velocity, push);
+                self.store.set_vector(actor, classes::Actor::Velocity, push);
                 return Ok(());
             }
             self.store.set(actor, classes::Decoration::numLandings, Value::Int(0));
@@ -262,9 +262,9 @@ impl<L: LoaderRef> Vm<L> {
         self.event(actor, crate::states::Event::Landed, [Value::Vector(hit.normal)])?;
         if !self.store.is_deleted(actor) && self.store.physics_of(actor) == Some(EPhysics::Falling) {
             self.set_physics(actor, EPhysics::None, Some((hit.actor, hit.normal)))?;
-            self.set_vector(actor, classes::Actor::Velocity, Vector::ZERO);
+            self.store.set_vector(actor, classes::Actor::Velocity, Vector::ZERO);
         }
-        if !self.store.is_deleted(actor) && self.store.flag_of(actor, classes::Actor::bOrientOnSlope) && self.store.physics_of(actor) == Some(EPhysics::None) {
+        if !self.store.is_deleted(actor) && self.store.read_or(actor, classes::Actor::bOrientOnSlope, false) && self.store.physics_of(actor) == Some(EPhysics::None) {
             let old = self.store.rotator_of(actor, classes::Actor::Rotation);
             let tilted = slope_rotation(hit.normal, old);
             if tilted != old {
@@ -278,7 +278,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn off_ledge(&mut self, actor: ObjectId) -> Option<Vector> {
-        let landings = self.store.int_of(actor, classes::Decoration::numLandings);
+        let landings = self.store.read_or(actor, classes::Decoration::numLandings, 0);
         if landings >= LEDGE_PUSHES {
             return None;
         }

@@ -60,7 +60,7 @@ impl<L: LoaderRef> Vm<L> {
             .karma
             .joints
             .keys()
-            .filter(|&&joint| [classes::KConstraint::KConstraintActor1, classes::KConstraint::KConstraintActor2].into_iter().any(|prop| self.store.object_of(joint, prop) == Some(actor)))
+            .filter(|&&joint| [classes::KConstraint::KConstraintActor1, classes::KConstraint::KConstraintActor2].into_iter().any(|prop| self.store.read_or(joint, prop, None) == Some(actor)))
             .copied()
             .collect();
         for joint in ended {
@@ -81,7 +81,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn start_joint(&mut self, joint: ObjectId) {
-        let [first, second] = [classes::KConstraint::KConstraintActor1, classes::KConstraint::KConstraintActor2].map(|prop| self.store.object_of(joint, prop));
+        let [first, second] = [classes::KConstraint::KConstraintActor1, classes::KConstraint::KConstraintActor2].map(|prop| self.store.read_or(joint, prop, None));
         let destroyed = [first, second].into_iter().flatten().any(|actor| self.store.is_deleted(actor));
         let refused = match (first, second) {
             (None, Some(_)) => Some("joins the world, so its second actor must be empty"),
@@ -103,14 +103,14 @@ impl<L: LoaderRef> Vm<L> {
             return self.joint_failed(joint, "joins a body to itself");
         }
         let Some(kind) = self.joint_kind(joint) else { return self.joint_failed(joint, "is a joint kind we do not build") };
-        if self.store.flag_of(joint, classes::KConstraint::bKForceFrameUpdate) {
+        if self.store.read_or(joint, classes::KConstraint::bKForceFrameUpdate, false) {
             self.place_joint_frames(joint, [Some(first), second.filter(|_| second_body.is_some())]);
         }
         let frames = FRAME_PROPS.map(|[anchor, primary, secondary]| JointFrame {
             anchor: self.store.vector(joint, anchor) * KARMA_UNIT,
             axes: [self.store.vector(joint, primary), self.store.vector(joint, secondary)],
         });
-        let dropped = self.store.flag_of(joint, classes::KConstraint::bKDisableCollision) && (second.is_none() || second_body.is_some());
+        let dropped = self.store.read_or(joint, classes::KConstraint::bKDisableCollision, false) && (second.is_none() || second_body.is_some());
         let collision = if dropped { JointCollision::Dropped } else { JointCollision::Kept };
         let Some(world) = &mut self.karma.world else { return };
         self.karma.joints.insert(joint, world.add_joint(&PlacedJoint { first: first_body, second: second_body, frames, kind, collision }));
@@ -140,28 +140,28 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn joint_kind(&self, joint: ObjectId) -> Option<JointKind> {
-        let stiffness = self.store.float_of(joint, (classes::KHinge::KStiffness, classes::KConeLimit::KStiffness)).abs() * TORQUE_SCALE;
-        let damping = self.store.float_of(joint, (classes::KHinge::KDamping, classes::KConeLimit::KDamping)) * TORQUE_SCALE;
+        let stiffness = self.store.read_or(joint, (classes::KHinge::KStiffness, classes::KConeLimit::KStiffness), 0.0).abs() * TORQUE_SCALE;
+        let damping = self.store.read_or(joint, (classes::KHinge::KDamping, classes::KConeLimit::KDamping), 0.0) * TORQUE_SCALE;
         let kind = match JointClass::ALL.into_iter().find(|class| self.store.is_a(joint, class.name()))? {
             JointClass::BallSocket => JointKind::BallSocket,
-            JointClass::Hinge => JointKind::Hinge(match EHingeType::from_byte(self.store.byte_of(joint, classes::KHinge::KHingeType)) {
+            JointClass::Hinge => JointKind::Hinge(match EHingeType::from_byte(self.store.read_or(joint, classes::KHinge::KHingeType, 0u8)) {
                 Some(EHingeType::Springy) if stiffness > 0.0 => {
-                    let wanted = if self.store.flag_of(joint, classes::KHinge::KUseAltDesired) { classes::KHinge::KAltDesiredAngle } else { classes::KHinge::KDesiredAngle };
-                    HingeDrive::Spring { angle: self.store.float_of(joint, wanted) * HINGE_TURN, stiffness, damping }
+                    let wanted = if self.store.read_or(joint, classes::KHinge::KUseAltDesired, false) { classes::KHinge::KAltDesiredAngle } else { classes::KHinge::KDesiredAngle };
+                    HingeDrive::Spring { angle: self.store.read_or(joint, wanted, 0.0) * HINGE_TURN, stiffness, damping }
                 }
-                Some(EHingeType::Motor) => HingeDrive::Motor { speed: self.store.float_of(joint, classes::KHinge::KDesiredAngVel) * HINGE_TURN, max_torque: self.store.float_of(joint, classes::KHinge::KMaxTorque) * TORQUE_SCALE },
+                Some(EHingeType::Motor) => HingeDrive::Motor { speed: self.store.read_or(joint, classes::KHinge::KDesiredAngVel, 0.0) * HINGE_TURN, max_torque: self.store.read_or(joint, classes::KHinge::KMaxTorque, 0.0) * TORQUE_SCALE },
                 _ => HingeDrive::Free,
             }),
-            JointClass::ConeLimit => JointKind::ConeLimit { half_angle: self.store.float_of(joint, classes::KConeLimit::KHalfAngle) * ANGLE_UNIT, stiffness, damping },
+            JointClass::ConeLimit => JointKind::ConeLimit { half_angle: self.store.read_or(joint, classes::KConeLimit::KHalfAngle, 0.0) * ANGLE_UNIT, stiffness, damping },
             // A linear spring keeps Karma's numbers: its force and its length both scale by one Karma unit.
             JointClass::CarWheel => JointKind::CarWheel {
                 suspension: Suspension {
-                    rest: self.store.float_of(joint, classes::KCarWheelJoint::KSuspRef) * KARMA_UNIT,
-                    travel: [classes::KCarWheelJoint::KSuspLowLimit, classes::KCarWheelJoint::KSuspHighLimit].map(|prop| self.store.float_of(joint, prop) * KARMA_UNIT),
-                    stiffness: self.store.float_of(joint, classes::KCarWheelJoint::KSuspStiffness),
-                    damping: self.store.float_of(joint, classes::KCarWheelJoint::KSuspDamping),
+                    rest: self.store.read_or(joint, classes::KCarWheelJoint::KSuspRef, 0.0) * KARMA_UNIT,
+                    travel: [classes::KCarWheelJoint::KSuspLowLimit, classes::KCarWheelJoint::KSuspHighLimit].map(|prop| self.store.read_or(joint, prop, 0.0) * KARMA_UNIT),
+                    stiffness: self.store.read_or(joint, classes::KCarWheelJoint::KSuspStiffness, 0.0),
+                    damping: self.store.read_or(joint, classes::KCarWheelJoint::KSuspDamping, 0.0),
                 },
-                steering: if self.store.flag_of(joint, classes::KCarWheelJoint::bKSteeringLocked) { Steering::Locked } else { Steering::Held },
+                steering: if self.store.read_or(joint, classes::KCarWheelJoint::bKSteeringLocked, false) { Steering::Locked } else { Steering::Held },
             },
         };
         Some(kind)
@@ -179,7 +179,7 @@ impl<L: LoaderRef> Vm<L> {
             .joints
             .keys()
             .filter_map(|&joint| Some((joint, self.karma_joint_load(joint)?[0].size() / FORCE_SCALE)))
-            .filter(|&(joint, force)| force > self.store.float_of(joint, classes::KConstraint::KForceThreshold))
+            .filter(|&(joint, force)| force > self.store.read_or(joint, classes::KConstraint::KForceThreshold, 0.0))
             .collect();
         let mut errors = Vec::new();
         for (joint, force) in exceeded {

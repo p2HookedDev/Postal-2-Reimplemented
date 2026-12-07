@@ -152,7 +152,7 @@ impl CollisionHash {
 
 impl<L: LoaderRef> Vm<L> {
     fn hash_read(&self, actor: ObjectId) -> Option<(ObjectId, Vector, Option<f32>)> {
-        if self.store.is_deleted(actor) || !self.store.flag_of(actor, classes::Actor::bCollideActors) {
+        if self.store.is_deleted(actor) || !self.store.read_or(actor, classes::Actor::bCollideActors, false) {
             return None;
         }
         let world = self.world.is_static(actor);
@@ -160,7 +160,7 @@ impl<L: LoaderRef> Vm<L> {
             let half = (max.x - min.x).max(max.y - min.y) * 0.5;
             return Some((actor, (min + max) * 0.5, Some(half)));
         }
-        let reach = if world { Some(self.store.float_of(actor, classes::Actor::CollisionRadius)) } else { self.placed_reach(actor) };
+        let reach = if world { Some(self.store.read_or(actor, classes::Actor::CollisionRadius, 0.0)) } else { self.placed_reach(actor) };
         Some((actor, self.store.vector(actor, classes::Actor::Location), reach))
     }
 
@@ -184,7 +184,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn collision_hash_census(&self) -> (usize, usize, usize) {
         let hash = &self.hash;
-        let stale = hash.placed.keys().filter(|&&actor| self.store.is_deleted(actor) || !self.store.flag_of(actor, classes::Actor::bCollideActors)).count();
+        let stale = hash.placed.keys().filter(|&&actor| self.store.is_deleted(actor) || !self.store.read_or(actor, classes::Actor::bCollideActors, false)).count();
         (hash.placed.len(), hash.always.len(), stale)
     }
 
@@ -192,7 +192,7 @@ impl<L: LoaderRef> Vm<L> {
         if !self.hash.built {
             return;
         }
-        if self.store.flag_of(actor, classes::Actor::bStatic) {
+        if self.store.read_or(actor, classes::Actor::bStatic, false) {
             self.hash.built = false;
             return;
         }
@@ -226,7 +226,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn current_entries(&self, mut found: Vec<Entry>) -> Vec<Entry> {
         for entry in &mut found {
-            entry.blocks = !self.world.is_static(entry.actor) &&self.store.flag_of(entry.actor, classes::Actor::bBlockNonZeroExtentTraces);
+            entry.blocks = !self.world.is_static(entry.actor) &&self.store.read_or(entry.actor, classes::Actor::bBlockNonZeroExtentTraces, false);
         }
         found.sort_unstable_by_key(|e| e.actor);
         found

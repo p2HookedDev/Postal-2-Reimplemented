@@ -2,7 +2,7 @@ use std::sync::Arc;
 use p2_assets::read_static_mesh_materials;
 use p2_collision::{Hit, Primitive, Sides, box_check, line_check_node, mesh_box_check, mesh_line_check, mesh_line_check_at, pull_back, pull_back_units, segment_cylinder, segment_near_box, terrain_box_check, terrain_line_check};
 use p2_math::Vector;
-use crate::native_id::Native;
+use crate::native_id::group;
 use crate::natives::vector_arg;
 use crate::{Error, LoaderRef, ObjectId, Value, Vm};
 use super::trace;
@@ -81,7 +81,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn owner_chain(&self, actor: ObjectId) -> impl Iterator<Item = ObjectId> {
-        std::iter::successors(Some(actor), |&at| self.store.object_of(at, classes::Actor::Owner)).take(OWNER_CHAIN)
+        std::iter::successors(Some(actor), |&at| self.store.read_or(at, classes::Actor::Owner, None)).take(OWNER_CHAIN)
     }
 
     pub(crate) fn is_owned_by(&self, actor: ObjectId, owner: ObjectId) -> bool {
@@ -92,26 +92,26 @@ impl<L: LoaderRef> Vm<L> {
         use crate::Kind;
         let source_not_pawn = source.is_some_and(|s| !self.store.is_a(s, Kind::Pawn));
         if self.store.is_a(actor, Kind::Pawn) {
-            return !(self.store.flag_of(actor, classes::Actor::bOnlyAffectPawns) && source_not_pawn) && flags & trace::PAWNS != 0;
+            return !(self.store.read_or(actor, classes::Actor::bOnlyAffectPawns, false) && source_not_pawn) && flags & trace::PAWNS != 0;
         }
         if self.store.is_a(actor, Kind::Mover) {
             return flags & trace::MOVERS != 0;
         }
-        if source.is_some_and(|s| self.store.flag_of(s, classes::Actor::bOnlyAffectPawns)) || (self.store.flag_of(actor, classes::Actor::bOnlyAffectPawns) && source_not_pawn) {
+        if source.is_some_and(|s| self.store.read_or(s, classes::Actor::bOnlyAffectPawns, false)) || (self.store.read_or(actor, classes::Actor::bOnlyAffectPawns, false) && source_not_pawn) {
             return false;
         }
         let volume = self.store.is_a(actor, Kind::Volume);
         if volume && self.store.is_a(actor, Kind::BlockingVolume) && source.is_none_or(|s| !self.class_blocks(actor, s)) {
             return false;
         }
-        if self.store.flag_of(actor, classes::Actor::bWorldGeometry) && flags & trace::LEVEL_GEOMETRY != 0 {
+        if self.store.read_or(actor, classes::Actor::bWorldGeometry, false) && flags & trace::LEVEL_GEOMETRY != 0 {
             return true;
         }
-        if flags & (if volume { trace::VOLUMES } else { trace::OTHERS }) == 0 || (!volume && self.store.flag_of(actor, classes::Actor::bWorldGeometry)) {
+        if flags & (if volume { trace::VOLUMES } else { trace::OTHERS }) == 0 || (!volume && self.store.read_or(actor, classes::Actor::bWorldGeometry, false)) {
             return false;
         }
         if flags & trace::ONLY_PROJ_ACTOR != 0 {
-            self.store.flag_of(actor, classes::Actor::bProjTarget) || (self.store.flag_of(actor, classes::Actor::bBlockActors) && self.store.flag_of(actor, classes::Actor::bBlockPlayers))
+            self.store.read_or(actor, classes::Actor::bProjTarget, false) || (self.store.read_or(actor, classes::Actor::bBlockActors, false) && self.store.read_or(actor, classes::Actor::bBlockPlayers, false))
         } else if flags & trace::BLOCKING != 0 {
             source.is_some_and(|s| self.is_blocked_by(s, actor))
         } else {
@@ -228,8 +228,8 @@ impl<L: LoaderRef> Vm<L> {
             if self.world.is_static(actor)
                 || Some(actor) == source
                 || self.store.is_deleted(actor)
-                || !self.store.flag_of(actor, classes::Actor::bCollideActors)
-                || !self.store.flag_of(actor, blocks_traces)
+                || !self.store.read_or(actor, classes::Actor::bCollideActors, false)
+                || !self.store.read_or(actor, blocks_traces, false)
                 || source_owners.iter().map_while(|&owner| owner).any(|owner| owner == actor)
                 || !self.should_trace(actor, source, flags)
             {
@@ -254,8 +254,8 @@ impl<L: LoaderRef> Vm<L> {
                 let height = self.store.vector(actor, classes::Actor::Location)[2];
                 crate::collision::fluid_line_check(self.fluid_bounds(actor), height, start, end, extent)
             } else {
-                let radius = self.store.float_of(actor, classes::Actor::CollisionRadius) + extent.x.max(extent.y);
-                let height = self.store.float_of(actor, classes::Actor::CollisionHeight) + extent.z;
+                let radius = self.store.read_or(actor, classes::Actor::CollisionRadius, 0.0) + extent.x.max(extent.y);
+                let height = self.store.read_or(actor, classes::Actor::CollisionHeight, 0.0) + extent.z;
                 segment_cylinder(start, end, self.store.vector(actor, classes::Actor::Location), radius, height)
             };
             if let Some(hit) = hit.filter(|hit| hit.time <= reach)
@@ -272,9 +272,9 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     #[expect(clippy::unnecessary_wraps, reason = "every native dispatcher has this shape: `natives::call` returns its result")]
-    pub(crate) fn trace_native(&mut self, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
+    pub(crate) fn trace_native(&mut self, native: group::Trace, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
         let here = this.map_or(Vector::ZERO, |this| self.store.vector(this, classes::Actor::Location));
-        if native == Native::FastTrace {
+        if native == group::Trace::FastTrace {
             let end = vector_arg(args, 0).unwrap_or(here);
             let start = vector_arg(args, 1).unwrap_or(here);
             return Ok(Some(Value::Bool(!self.any_hit(start, end, Vector::ZERO, this, trace::WORLD))));
@@ -282,7 +282,7 @@ impl<L: LoaderRef> Vm<L> {
         let end = vector_arg(args, 2).unwrap_or(here);
         let start = vector_arg(args, 3).unwrap_or(here);
         let actors = match args.get(4) {
-            None | Some(Value::Map) => this.is_some_and(|this| self.store.flag_of(this, classes::Actor::bCollideActors)),
+            None | Some(Value::Map) => this.is_some_and(|this| self.store.read_or(this, classes::Actor::bCollideActors, false)),
             Some(value) => crate::interp::truthy(value),
         };
         let extent = vector_arg(args, 5).unwrap_or(Vector::ZERO);
@@ -332,7 +332,7 @@ impl<L: LoaderRef> Vm<L> {
             self.load_stub(skin);
             return Some(skin);
         }
-        let mesh = self.store.object_of(mesh_actor, classes::Actor::StaticMesh)?;
+        let mesh = self.store.read_or(mesh_actor, classes::Actor::StaticMesh, None)?;
         let loader = self.loader.clone();
         let (package, materials) = match self.world.mesh_materials.get(&mesh) {
             Some(known) => known.clone()?,

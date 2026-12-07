@@ -16,7 +16,7 @@ impl Simulation {
     fn sky_place(&self) -> Option<SkyPlace> {
         let vm = &self.vm;
         let zone = usize::from(vm.zone_number(self.view?.location));
-        let sky_of = |zone: Option<ObjectId>| zone.and_then(|zone| vm.store.object_of(zone, classes::ZoneInfo::SkyZone));
+        let sky_of = |zone: Option<ObjectId>| zone.and_then(|zone| vm.store.read_or(zone, classes::ZoneInfo::SkyZone, None));
         let sky = sky_of(self.zone_actors.get(zone).copied().flatten()).or_else(|| sky_of(vm.level())).or(self.sky_fallback)?;
         let (location, rotation) = location_rotation(vm, sky);
         Some(SkyPlace {
@@ -31,8 +31,8 @@ fn warp_links(vm: &Vm<Arc<Loader>>, warps: &[ObjectId]) -> Vec<WarpLink> {
     warps
         .iter()
         .filter_map(|&this| {
-            let other = vm.store.object_of(this, classes::WarpZoneInfo::OtherSideActor)?;
-            let far_zone = u8::try_from(vm.store.int_of(other, classes::WarpZoneInfo::iWarpZone)).ok()?;
+            let other = vm.store.read_or(this, classes::WarpZoneInfo::OtherSideActor, None)?;
+            let far_zone = u8::try_from(vm.store.read_or(other, classes::WarpZoneInfo::iWarpZone, 0)).ok()?;
             Some(WarpLink { zone: vm.zone_number(vm.store.location(this)), this_side: crate::actors::warp_coords(vm, this), other_side: crate::actors::warp_coords(vm, other), far_zone })
         })
         .collect()

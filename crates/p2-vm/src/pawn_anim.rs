@@ -67,36 +67,36 @@ impl FootTwist {
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn pawn_tick_special(&mut self, pawn: ObjectId, delta: f32) -> Result<(), Error> {
         let dedicated = self.level.is_some() && self.net_mode() == Some(crate::enums::ENetMode::DedicatedServer);
-        if !dedicated && !self.store.flag_of(pawn, classes::Actor::bInterpolating) && self.store.flag_of(pawn, classes::Pawn::bPhysicsAnimUpdate) && self.store.object_of(pawn, classes::Actor::Mesh).is_some() {
-            if self.store.flag_of(pawn, classes::FPSPawn::bSimpleBasedPhysicsAnim) {
+        if !dedicated && !self.store.read_or(pawn, classes::Actor::bInterpolating, false) && self.store.read_or(pawn, classes::Pawn::bPhysicsAnimUpdate, false) && self.store.read_or(pawn, classes::Actor::Mesh, None).is_some() {
+            if self.store.read_or(pawn, classes::FPSPawn::bSimpleBasedPhysicsAnim, false) {
                 self.simple_movement_animation(pawn)?;
             } else {
-                if self.store.flag_of(pawn, classes::FPSPawn::bIsDeathCrawling) != self.store.flag_of(pawn, classes::FPSPawn::bWasDeathCrawling) {
+                if self.store.read_or(pawn, classes::FPSPawn::bIsDeathCrawling, false) != self.store.read_or(pawn, classes::FPSPawn::bWasDeathCrawling, false) {
                     self.event(pawn, crate::states::Event::ChangeAnimation, Vec::new())?;
-                    let crawling = self.store.flag_of(pawn, classes::FPSPawn::bIsDeathCrawling);
+                    let crawling = self.store.read_or(pawn, classes::FPSPawn::bIsDeathCrawling, false);
                     self.store.set(pawn, classes::FPSPawn::bWasDeathCrawling, Value::Bool(crawling));
                 }
                 self.update_movement_animation(pawn, delta)?;
             }
         }
-        if let Some(weapon) = self.store.object_of(pawn, classes::Pawn::Weapon).filter(|&w| !self.store.is_deleted(w)) {
-            let controller = self.store.object_of(pawn, classes::Pawn::Controller);
+        if let Some(weapon) = self.store.read_or(pawn, classes::Pawn::Weapon, None).filter(|&w| !self.store.is_deleted(w)) {
+            let controller = self.store.read_or(pawn, classes::Pawn::Controller, None);
             let first_person = controller.is_some_and(|c| {
                 Some(c) == self.player()
                     && self.store.is_a(c, Kind::PlayerController)
-                    && self.store.object_of(c, classes::PlayerController::ViewTarget).unwrap_or(pawn) == pawn
-                    && !self.store.flag_of(c, classes::PlayerController::bBehindView)
+                    && self.store.read_or(c, classes::PlayerController::ViewTarget, None).unwrap_or(pawn) == pawn
+                    && !self.store.read_or(c, classes::PlayerController::bBehindView, false)
             });
             if !first_person {
                 let location = self.store.vector(pawn, classes::Actor::Location);
                 self.place_far_moved(weapon, location, Encroachment::Ignored)?;
             }
         }
-        if self.store.flag_of(pawn, classes::Pawn::bUpdateEyeheight) && self.is_probing(pawn, EProbe::UpdateEyeHeight as u32)? {
+        if self.store.read_or(pawn, classes::Pawn::bUpdateEyeheight, false) && self.is_probing(pawn, EProbe::UpdateEyeHeight as u32)? {
             self.event(pawn, crate::states::Event::UpdateEyeHeight, [Value::Float(delta)])?;
         }
-        let breath = self.store.float_of(pawn, classes::Pawn::BreathTime);
-        if ENetRole::from_byte(self.store.byte_of(pawn, classes::Actor::Role)) == Some(ENetRole::Authority) && breath > 0.0 {
+        let breath = self.store.read_or(pawn, classes::Pawn::BreathTime, 0.0);
+        if ENetRole::from_byte(self.store.read_or(pawn, classes::Actor::Role, 0u8)) == Some(ENetRole::Authority) && breath > 0.0 {
             let left = breath - delta;
             if left < 0.001 {
                 self.store.set(pawn, classes::Pawn::BreathTime, Value::Float(0.0));
@@ -113,7 +113,7 @@ impl<L: LoaderRef> Vm<L> {
         if !self.ensure_instance(pawn) {
             return Ok(());
         }
-        if !self.store.flag_of(pawn, classes::Pawn::bInitializeAnimation) {
+        if !self.store.read_or(pawn, classes::Pawn::bInitializeAnimation, false) {
             self.store.set(pawn, classes::Pawn::bInitializeAnimation, Value::Bool(true));
             self.quiet_movement_channels(pawn);
         }
@@ -145,9 +145,9 @@ impl<L: LoaderRef> Vm<L> {
         if !self.ensure_instance(pawn) {
             return Ok(());
         }
-        if !self.store.flag_of(pawn, classes::Pawn::bInitializeAnimation) {
+        if !self.store.read_or(pawn, classes::Pawn::bInitializeAnimation, false) {
             self.store.set(pawn, classes::Pawn::bInitializeAnimation, Value::Bool(true));
-            let (right, left) = (self.store.name_of(pawn, classes::Pawn::TurnRightAnim), self.store.name_of(pawn, classes::Pawn::TurnLeftAnim));
+            let (right, left) = (self.store.read_or(pawn, classes::Pawn::TurnRightAnim, NameId::NONE), self.store.read_or(pawn, classes::Pawn::TurnLeftAnim, NameId::NONE));
             self.play(pawn, RIGHT_TURN_CHANNEL, right, 1.0, 0.1, Playback::Looping);
             self.play(pawn, LEFT_TURN_CHANNEL, left, 1.0, 0.1, Playback::Looping);
             for i in 0..4 {
@@ -156,44 +156,44 @@ impl<L: LoaderRef> Vm<L> {
             }
             self.quiet_movement_channels(pawn);
         }
-        let step = delta / self.store.float_of(pawn, classes::Pawn::BlendChangeTime);
-        if self.store.flag_of(pawn, classes::Actor::bTearOff) {
-            if !self.store.flag_of(pawn, classes::Pawn::bPlayedDeath) {
+        let step = delta / self.store.read_or(pawn, classes::Pawn::BlendChangeTime, 0.0);
+        if self.store.read_or(pawn, classes::Actor::bTearOff, false) {
+            if !self.store.read_or(pawn, classes::Pawn::bPlayedDeath, false) {
                 let args = [self.store.get(pawn, classes::Pawn::HitDamageType), self.store.get(pawn, classes::Pawn::TakeHitLocation)].map(|value| value.unwrap_or(Value::Object(None)));
                 self.event(pawn, crate::states::Event::PlayDying, args.to_vec())?;
             }
             self.zero_movement_alpha(pawn, RIGHT_TURN_CHANNEL, END_CHANNEL, step);
             return Ok(());
         }
-        let (crouched, walking) = (self.store.flag_of(pawn, classes::Pawn::bIsCrouched), self.store.flag_of(pawn, classes::Pawn::bIsWalking));
-        if crouched != self.store.flag_of(pawn, classes::Pawn::bWasCrouched) || walking != self.store.flag_of(pawn, classes::Pawn::bWasWalking) {
+        let (crouched, walking) = (self.store.read_or(pawn, classes::Pawn::bIsCrouched, false), self.store.read_or(pawn, classes::Pawn::bIsWalking, false));
+        if crouched != self.store.read_or(pawn, classes::Pawn::bWasCrouched, false) || walking != self.store.read_or(pawn, classes::Pawn::bWasWalking, false) {
             self.event(pawn, crate::states::Event::ChangeAnimation, Vec::new())?;
             self.store.set(pawn, classes::Pawn::bWasCrouched, Value::Bool(crouched));
             self.store.set(pawn, classes::Pawn::bWasWalking, Value::Bool(walking));
         }
-        let old_physics = self.store.byte_of(pawn, classes::Pawn::OldPhysics);
+        let old_physics = self.store.read_or(pawn, classes::Pawn::OldPhysics, 0u8);
         if (old_physics == EPhysics::Falling as u8) != (self.store.physics_of(pawn) == Some(EPhysics::Falling)) {
             let up = self.store.vector(pawn, classes::Actor::Velocity)[2];
             if self.store.physics_of(pawn) == Some(EPhysics::Walking) {
                 self.event(pawn, crate::states::Event::PlayLandingAnimation, [Value::Float(up)])?;
-            } else if self.store.flag_of(pawn, classes::Pawn::bWasOnGround) && up > 0.0 {
+            } else if self.store.read_or(pawn, classes::Pawn::bWasOnGround, false) && up > 0.0 {
                 self.event(pawn, crate::states::Event::PlayJump, Vec::new())?;
             } else {
                 self.event(pawn, crate::states::Event::PlayFalling, Vec::new())?;
             }
         }
-        let physics = self.store.byte_of(pawn, classes::Actor::Physics);
+        let physics = self.store.read_or(pawn, classes::Actor::Physics, 0u8);
         if physics != old_physics && physics != EPhysics::Falling as u8 {
             self.event(pawn, crate::states::Event::ChangeAnimation, Vec::new())?;
         }
-        let physics = self.store.byte_of(pawn, classes::Actor::Physics);
+        let physics = self.store.read_or(pawn, classes::Actor::Physics, 0u8);
         self.store.set(pawn, classes::Pawn::OldPhysics, Value::Byte(physics));
         let physics = EPhysics::from_byte(physics);
         self.store.set(pawn, classes::Pawn::bWasOnGround, Value::Bool(physics == Some(EPhysics::Walking)));
 
-        let now = self.level.map_or(0.0, |level| self.store.float_of(level, classes::LevelInfo::TimeSeconds));
+        let now = self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0));
         let acceleration = self.store.vector(pawn, classes::Actor::Acceleration);
-        if physics == Some(EPhysics::Falling) || now < self.store.float_of(pawn, classes::Pawn::MovementBlendStartTime) {
+        if physics == Some(EPhysics::Falling) || now < self.store.read_or(pawn, classes::Pawn::MovementBlendStartTime, 0.0) {
             self.zero_movement_alpha(pawn, RIGHT_TURN_CHANNEL, END_CHANNEL, step);
         } else if acceleration != Vector::ZERO {
             self.zero_movement_alpha(pawn, RIGHT_TURN_CHANNEL, FIRST_MOVEMENT_CHANNEL, step);
@@ -205,7 +205,7 @@ impl<L: LoaderRef> Vm<L> {
             self.zero_movement_alpha(pawn, FIRST_MOVEMENT_CHANNEL, END_CHANNEL, step);
             self.turn_in_place(pawn, delta, step);
         }
-        if self.store.flag_of(pawn, classes::Pawn::bDoTorsoTwist) {
+        if self.store.read_or(pawn, classes::Pawn::bDoTorsoTwist, false) {
             self.update_twist_look(pawn, delta);
         }
         Ok(())
@@ -213,18 +213,18 @@ impl<L: LoaderRef> Vm<L> {
 
     fn update_twist_look(&mut self, pawn: ObjectId, delta: f32) {
         let yaw = self.store.rotator_of(pawn, classes::Actor::Rotation).yaw;
-        let now = self.level.map_or(0.0, |level| self.store.float_of(level, classes::LevelInfo::TimeSeconds));
-        if now - self.store.float_of(pawn, classes::Actor::LastRenderTime) > TWIST_DRAWN_SECONDS {
+        let now = self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0));
+        if now - self.store.read_or(pawn, classes::Actor::LastRenderTime, 0.0) > TWIST_DRAWN_SECONDS {
             self.store.set(pawn, classes::Pawn::FootTurning, Value::Bool(false));
             self.store.set(pawn, classes::Pawn::FootStill, Value::Bool(false));
             self.store.set(pawn, classes::Pawn::FootRot, Value::Int(yaw));
             return;
         }
         let feet = FootTwist {
-            rot: self.store.int_of(pawn, classes::Pawn::FootRot),
-            turn_dir: self.store.int_of(pawn, classes::Pawn::TurnDir),
-            turning: self.store.flag_of(pawn, classes::Pawn::FootTurning),
-            still: self.store.flag_of(pawn, classes::Pawn::FootStill),
+            rot: self.store.read_or(pawn, classes::Pawn::FootRot, 0),
+            turn_dir: self.store.read_or(pawn, classes::Pawn::TurnDir, 0),
+            turning: self.store.read_or(pawn, classes::Pawn::FootTurning, false),
+            still: self.store.read_or(pawn, classes::Pawn::FootStill, false),
         };
         let velocity = self.store.vector(pawn, classes::Actor::Velocity);
         let standing = velocity[0] * velocity[0] + velocity[1] * velocity[1] < TWIST_STILL_SPEED_SQUARED && self.store.physics_of(pawn) == Some(EPhysics::Walking);
@@ -233,7 +233,7 @@ impl<L: LoaderRef> Vm<L> {
         self.store.set(pawn, classes::Pawn::TurnDir, Value::Int(feet.turn_dir));
         self.store.set(pawn, classes::Pawn::FootTurning, Value::Bool(feet.turning));
         self.store.set(pawn, classes::Pawn::FootStill, Value::Bool(feet.still));
-        let look = i32::from(self.store.byte_of(pawn, classes::Pawn::ViewPitch)) * 256;
+        let look = i32::from(self.store.read_or(pawn, classes::Pawn::ViewPitch, 0u8)) * 256;
         self.set_twist_look(pawn, if look > 0x8000 { look - 0x10000 } else { look });
     }
 
@@ -242,7 +242,7 @@ impl<L: LoaderRef> Vm<L> {
         if physics == Some(EPhysics::Walking) {
             look[2] = 0.0;
         } else if physics == Some(EPhysics::Ladder)
-            && let Some(ladder) = self.store.object_of(pawn, classes::Pawn::OnLadder)
+            && let Some(ladder) = self.store.read_or(pawn, classes::Pawn::OnLadder, None)
         {
             look = self.store.vector(ladder, classes::LadderVolume::ClimbDir);
         }
@@ -264,7 +264,7 @@ impl<L: LoaderRef> Vm<L> {
         if forward_weight > 0.0 {
             forward_weight = 1.0;
             if side_weight > MIN_BIASED_STRAFE {
-                let bias = self.store.float_of(pawn, if forward > 0.0 { classes::Pawn::ForwardStrafeBias } else { classes::Pawn::BackwardStrafeBias });
+                let bias = self.store.read_or(pawn, if forward > 0.0 { classes::Pawn::ForwardStrafeBias } else { classes::Pawn::BackwardStrafeBias }, 0.0);
                 side_weight += bias * (1.0 - side_weight);
             }
         }
@@ -281,7 +281,7 @@ impl<L: LoaderRef> Vm<L> {
         if count == 2 {
             frame_rate *= 0.5;
         }
-        let frame_rate = frame_rate * self.max_speed(pawn) / self.store.float_of(pawn, classes::Pawn::BaseMovementRate);
+        let frame_rate = frame_rate * self.max_speed(pawn) / self.store.read_or(pawn, classes::Pawn::BaseMovementRate, 0.0);
         for i in 0..4 {
             let channel = FIRST_MOVEMENT_CHANNEL + i as i32;
             let wanted = self.movement_anim(pawn, i);
@@ -315,20 +315,20 @@ impl<L: LoaderRef> Vm<L> {
             self.store.set(pawn, classes::Actor::Rotation, Value::Rotator([pitch, yaw & 0xffff, roll].into()));
         }
         let yaw = (yaw & 0xffff) as f32;
-        let mut old_yaw = self.store.float_of(pawn, classes::Pawn::OldRotYaw);
+        let mut old_yaw = self.store.read_or(pawn, classes::Pawn::OldRotYaw, 0.0);
         if yaw - old_yaw > 32768.0 {
             old_yaw += 65536.0;
         } else if old_yaw - yaw > 32768.0 {
             old_yaw -= 65536.0;
         }
-        if self.store.physics_of(pawn) == Some(EPhysics::Walking) && ENetRole::from_byte(self.store.byte_of(pawn, classes::Actor::Role)) > Some(ENetRole::SimulatedProxy) {
+        if self.store.physics_of(pawn) == Some(EPhysics::Walking) && ENetRole::from_byte(self.store.read_or(pawn, classes::Actor::Role, 0u8)) > Some(ENetRole::SimulatedProxy) {
             let turn_rate = (yaw - old_yaw) / delta;
             for (channel, turning, anim) in [
                 (RIGHT_TURN_CHANNEL, turn_rate > MIN_TURN_RATE, classes::Pawn::TurnRightAnim),
                 (LEFT_TURN_CHANNEL, turn_rate < -MIN_TURN_RATE, classes::Pawn::TurnLeftAnim),
             ] {
                 if turning {
-                    let sequence = self.store.name_of(pawn, anim);
+                    let sequence = self.store.read_or(pawn, anim, NameId::NONE);
                     self.set_anim_sequence(pawn, channel, sequence);
                     self.update_blend_alpha(pawn, channel, 1.0, step);
                     self.set_anim_rate(pawn, channel, turn_rate.abs() / TURN_ANIM_YAW_RATE);

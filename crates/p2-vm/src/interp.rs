@@ -156,14 +156,14 @@ pub(crate) struct Caller {
 struct Iteration {
     items: Vec<Value>,
     next: usize,
-    statement: usize,
+    targets: Arc<[Option<compile::Out>]>,
     outs: &'static [usize],
     body: usize,
     walk: Option<ListWalk>,
 }
 
 struct ListWalk {
-    native: crate::native_id::Native,
+    native: crate::native_id::group::Iterator,
     target: Option<ObjectId>,
     args: Vec<Value>,
     first_new: u32,
@@ -273,18 +273,6 @@ fn is_place(expr: &Expr) -> bool {
         Expr::StructMember { value, .. } | Expr::BoolVariable(value) => is_place(value),
         Expr::Context { member, .. } | Expr::ClassContext { member, .. } => is_place(member),
         _ => false,
-    }
-}
-
-fn iterator_args(expr: &Expr) -> &[Expr] {
-    let Expr::Iterator { iterator, .. } = expr else { return &[] };
-    let call = match &**iterator {
-        Expr::Context { member, .. } => &**member,
-        call => call,
-    };
-    match unlink(call).0 {
-        Expr::Call { args, .. } => args.as_slice(),
-        _ => &[],
     }
 }
 

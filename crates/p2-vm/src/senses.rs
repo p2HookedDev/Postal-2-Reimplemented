@@ -1,7 +1,7 @@
 use p2_math::Vector;
 use rustc_hash::FxHashSet;
 use crate::enums::EProbe;
-use crate::{Error, LoaderRef, ObjectId, Value, Vm, Kind};
+use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm, Kind};
 use crate::classes;
 use crate::native::Field;
 
@@ -34,20 +34,20 @@ pub(crate) enum SightCheck {
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn make_noise(&mut self, actor: ObjectId, mut loudness: f32) -> Result<(), Error> {
-        let Some(instigator) = self.store.object_of(actor, classes::Actor::Instigator) else { return Ok(()) };
-        if self.store.object_of(actor, classes::Actor::Owner) == Some(instigator) || instigator == actor {
-            loudness *= self.store.float_of(instigator, classes::Pawn::SoundDampening);
+        let Some(instigator) = self.store.read_or(actor, classes::Actor::Instigator, None) else { return Ok(()) };
+        if self.store.read_or(actor, classes::Actor::Owner, None) == Some(instigator) || instigator == actor {
+            loudness *= self.store.read_or(instigator, classes::Pawn::SoundDampening, 0.0);
         }
         self.check_noise_hearing(actor, instigator, loudness)
     }
 
     fn check_noise_hearing(&mut self, actor: ObjectId, instigator: ObjectId, loudness: f32) -> Result<(), Error> {
-        let Some(controller) = self.store.object_of(instigator, classes::Pawn::Controller) else { return Ok(()) };
-        let now = self.level.map_or(0.0, |level| self.store.float_of(level, classes::LevelInfo::TimeSeconds));
+        let Some(controller) = self.store.read_or(instigator, classes::Pawn::Controller, None) else { return Ok(()) };
+        let now = self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0));
         let location = self.store.vector(actor, classes::Actor::Location);
         let slot = |vm: &Self, (spot, time, loud): (Field<Vector>, Field<f32>, Field<f32>)| {
             let offset = vm.store.vector(instigator, spot) - location;
-            (vm.store.float_of(instigator, time), offset.dot(offset) < REPEAT_DISTANCE_SQUARED, vm.store.float_of(instigator, loud))
+            (vm.store.read_or(instigator, time, 0.0), offset.dot(offset) < REPEAT_DISTANCE_SQUARED, vm.store.read_or(instigator, loud, 0.0))
         };
         let (first, second) = (slot(self, NOISE_SLOTS[0]), slot(self, NOISE_SLOTS[1]));
         for (time, near, louder) in [first, second] {
@@ -65,13 +65,13 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(n) = taken {
             let (spot, time, loud) = NOISE_SLOTS[n];
             self.store.set(instigator, time, Value::Float(now));
-            self.set_vector(instigator, spot, location);
+            self.store.set_vector(instigator, spot, location);
             self.store.set(instigator, loud, Value::Float(loudness));
         }
-        let everyone = self.is_player(instigator) || self.store.object_of(controller, classes::Controller::Enemy).is_some_and(|enemy| self.is_player(enemy));
-        let tag = self.store.name_of(actor, classes::Actor::Tag);
+        let everyone = self.is_player(instigator) || self.store.read_or(controller, classes::Controller::Enemy, None).is_some_and(|enemy| self.is_player(enemy));
+        let tag = self.store.read_or(actor, classes::Actor::Tag, NameId::NONE);
         for listener in self.controllers() {
-            if self.store.object_of(listener, classes::Controller::Pawn) == Some(instigator) || (!everyone && self.store.name_of(listener, classes::Actor::Tag) != tag) {
+            if self.store.read_or(listener, classes::Controller::Pawn, None) == Some(instigator) || (!everyone && self.store.read_or(listener, classes::Actor::Tag, NameId::NONE) != tag) {
                 continue;
             }
             if !self.is_probing(listener, EProbe::HearNoise as u32)? {
@@ -85,41 +85,41 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn can_hear(&self, listener: ObjectId, noise: Vector, loudness: f32, other: ObjectId) -> bool {
-        let Some(instigator) = self.store.object_of(other, classes::Actor::Instigator) else { return false };
-        let Some(pawn) = self.store.object_of(listener, classes::Controller::Pawn) else { return false };
-        if self.store.object_of(instigator, classes::Pawn::Controller).is_none() {
+        let Some(instigator) = self.store.read_or(other, classes::Actor::Instigator, None) else { return false };
+        let Some(pawn) = self.store.read_or(listener, classes::Controller::Pawn, None) else { return false };
+        if self.store.read_or(instigator, classes::Pawn::Controller, None).is_none() {
             return false;
         }
         let at = self.store.vector(pawn, classes::Actor::Location);
         let distance_squared = (at - noise).dot(at - noise);
-        let threshold = self.store.float_of(pawn, classes::Pawn::HearingThreshold);
-        let perceived = (self.store.float_of(pawn, classes::Pawn::Alertness) + 1.0).max(0.0) * threshold * threshold * loudness;
+        let threshold = self.store.read_or(pawn, classes::Pawn::HearingThreshold, 0.0);
+        let perceived = (self.store.read_or(pawn, classes::Pawn::Alertness, 0.0) + 1.0).max(0.0) * threshold * threshold * loudness;
         if distance_squared > perceived {
             return false;
         }
-        let zone_hearing = self.store.flag_of(pawn, classes::Pawn::bSameZoneHearing) || self.store.flag_of(pawn, classes::Pawn::bAdjacentZoneHearing);
+        let zone_hearing = self.store.read_or(pawn, classes::Pawn::bSameZoneHearing, false) || self.store.read_or(pawn, classes::Pawn::bAdjacentZoneHearing, false);
         if zone_hearing && self.region_zone(pawn) == self.region_zone(other) {
             return true;
         }
-        if self.store.flag_of(pawn, classes::Pawn::bAdjacentZoneHearing)
+        if self.store.read_or(pawn, classes::Pawn::bAdjacentZoneHearing, false)
             && let (Some((_, _, own)), Some((_, _, heard))) = (self.region_of(pawn), self.region_of(other))
             && self.zones_connected(own, heard)
         {
             return true;
         }
-        if !self.store.flag_of(pawn, classes::Pawn::bLOSHearing) {
+        if !self.store.read_or(pawn, classes::Pawn::bLOSHearing, false) {
             return false;
         }
-        let eyes = Vector::new(at.x, at.y, at.z + self.store.float_of(pawn, classes::Pawn::BaseEyeHeight));
+        let eyes = Vector::new(at.x, at.y, at.z + self.store.read_or(pawn, classes::Pawn::BaseEyeHeight, 0.0));
         let Some(from_eyes) = self.trace_bsp(eyes, noise, Vector::ZERO) else { return true };
-        if self.store.flag_of(pawn, classes::Pawn::bMuffledHearing) && distance_squared * MUFFLED_DISTANCE < perceived {
+        if self.store.read_or(pawn, classes::Pawn::bMuffledHearing, false) && distance_squared * MUFFLED_DISTANCE < perceived {
             let from_noise = self.trace_bsp(noise, eyes, Vector::ZERO).map_or(from_eyes.location, |hit| hit.location);
             let wall = (from_eyes.location - from_noise).dot(from_eyes.location - from_noise);
             if distance_squared * MUFFLED_DISTANCE + wall * wall < perceived {
                 return true;
             }
         }
-        if !self.store.flag_of(pawn, classes::Pawn::bAroundCornerHearing) {
+        if !self.store.read_or(pawn, classes::Pawn::bAroundCornerHearing, false) {
             return false;
         }
         let corners = self.sound_corners(at, self.store.vector(other, classes::Actor::Location), perceived * CORNER_REACH);
@@ -128,11 +128,11 @@ impl<L: LoaderRef> Vm<L> {
 
     fn sound_corners(&self, listener: Vector, maker: Vector, reach: f32) -> Vec<Vector> {
         let mut corners: Vec<(i32, Vector)> = Vec::new();
-        let first = self.level.and_then(|level| self.store.object_of(level, classes::LevelInfo::NavigationPointList));
-        for nav in std::iter::successors(first, |&nav| self.store.object_of(nav, classes::NavigationPoint::nextNavigationPoint)).take(MAX_NAVIGATION_POINTS) {
+        let first = self.level.and_then(|level| self.store.read_or(level, classes::LevelInfo::NavigationPointList, None));
+        for nav in std::iter::successors(first, |&nav| self.store.read_or(nav, classes::NavigationPoint::nextNavigationPoint, None)).take(MAX_NAVIGATION_POINTS) {
             let spot = self.store.vector(nav, classes::Actor::Location);
             let (to_listener, to_maker) = ((spot - listener).dot(spot - listener), (spot - maker).dot(spot - maker));
-            if self.store.flag_of(nav, classes::NavigationPoint::bPropagatesSound) && to_listener < reach && to_maker < reach {
+            if self.store.read_or(nav, classes::NavigationPoint::bPropagatesSound, false) && to_listener < reach && to_maker < reach {
                 let cost = (to_listener + to_maker) as i32;
                 corners.insert(corners.partition_point(|&(other, _)| other < cost), (cost, spot));
             }
@@ -145,24 +145,24 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn line_of_sight_to(&mut self, controller: ObjectId, other: ObjectId, check: SightCheck) -> bool {
-        let pawn = self.store.object_of(controller, classes::Controller::Pawn);
-        let target = self.store.object_of(controller, classes::PlayerController::ViewTarget).or(pawn).unwrap_or(controller);
+        let pawn = self.store.read_or(controller, classes::Controller::Pawn, None);
+        let target = self.store.read_or(controller, classes::PlayerController::ViewTarget, None).or(pawn).unwrap_or(controller);
         let mut view = self.store.vector(target, classes::Actor::Location);
         if Some(target) == pawn {
-            view[2] += self.store.float_of(target, classes::Pawn::BaseEyeHeight);
+            view[2] += self.store.read_or(target, classes::Pawn::BaseEyeHeight, 0.0);
         }
         let clear = |vm: &Self, from: Vector| vm.trace_world(from, view, Vector::ZERO).is_none();
         let location = self.store.vector(other, classes::Actor::Location);
         let offset = location - self.store.vector(target, classes::Actor::Location);
         let distance_squared = offset.dot(offset);
-        let radius = self.store.float_of(other, classes::Actor::CollisionRadius);
-        if self.store.object_of(controller, classes::Controller::Enemy) == Some(other) {
-            let eyes = [location[0], location[1], location[2] + self.store.float_of(other, classes::Pawn::BaseEyeHeight)];
+        let radius = self.store.read_or(other, classes::Actor::CollisionRadius, 0.0);
+        if self.store.read_or(controller, classes::Controller::Enemy, None) == Some(other) {
+            let eyes = [location[0], location[1], location[2] + self.store.read_or(other, classes::Pawn::BaseEyeHeight, 0.0)];
             if clear(self, location) || clear(self, eyes.into()) {
-                let now = self.level.map_or(0.0, |level| self.store.float_of(level, classes::LevelInfo::TimeSeconds));
+                let now = self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0));
                 self.store.set(controller, classes::Controller::LastSeenTime, Value::Float(now));
-                self.set_vector(controller, classes::Controller::LastSeeingPos, self.store.vector(target, classes::Actor::Location));
-                self.set_vector(controller, classes::Controller::LastSeenPos, location);
+                self.store.set_vector(controller, classes::Controller::LastSeeingPos, self.store.vector(target, classes::Actor::Location));
+                self.store.set_vector(controller, classes::Controller::LastSeenPos, location);
                 self.store.set(controller, classes::Controller::bEnemyInfoValid, Value::Bool(true));
                 return true;
             }
@@ -170,13 +170,13 @@ impl<L: LoaderRef> Vm<L> {
             if clear(self, location) {
                 return true;
             }
-            let player = self.store.flag_of(controller, classes::Controller::bIsPlayer);
+            let player = self.store.read_or(controller, classes::Controller::bIsPlayer, false);
             if distance_squared > SIGHT_FAR_SQUARED || ((!player || !self.store.is_a(other, Kind::Pawn)) && distance_squared > SIGHT_NEAR_SQUARED) {
                 return false;
             }
-            let los_flag = self.store.flag_of(controller, classes::Controller::bLOSflag);
+            let los_flag = self.store.read_or(controller, classes::Controller::bLOSflag, false);
             if check == SightCheck::Full || !los_flag {
-                let head = [location[0], location[1], location[2] + self.store.float_of(other, classes::Actor::CollisionHeight) * SIGHT_HEAD];
+                let head = [location[0], location[1], location[2] + self.store.read_or(other, classes::Actor::CollisionHeight, 0.0) * SIGHT_HEAD];
                 if clear(self, head.into()) {
                     return true;
                 }
@@ -205,13 +205,13 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn player_can_see_me(&mut self, actor: ObjectId) -> bool {
         if matches!(self.net_mode(), Some(crate::enums::ENetMode::Standalone | crate::enums::ENetMode::Client)) {
-            let now = self.level.map_or(0.0, |level| self.store.float_of(level, classes::LevelInfo::TimeSeconds));
-            return now - self.store.float_of(actor, classes::Actor::LastRenderTime) < SEEN_SECONDS;
+            let now = self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0));
+            return now - self.store.read_or(actor, classes::Actor::LastRenderTime, 0.0) < SEEN_SECONDS;
         }
-        let mut next = self.level.and_then(|level| self.store.object_of(level, classes::LevelInfo::ControllerList));
+        let mut next = self.level.and_then(|level| self.store.read_or(level, classes::LevelInfo::ControllerList, None));
         for _ in 0..MAX_CONTROLLERS {
             let Some(controller) = next else { break };
-            next = self.store.object_of(controller, classes::Controller::nextController);
+            next = self.store.read_or(controller, classes::Controller::nextController, None);
             if self.store.is_a(controller, Kind::PlayerController) && self.player_sees(controller, actor) {
                 return true;
             }
@@ -220,7 +220,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn player_sees(&mut self, player: ObjectId, actor: ObjectId) -> bool {
-        let viewer = self.store.object_of(player, classes::PlayerController::ViewTarget).unwrap_or_else(|| {
+        let viewer = self.store.read_or(player, classes::PlayerController::ViewTarget, None).unwrap_or_else(|| {
             let target = self.pawn_or_controller(player);
             self.store.set(player, classes::PlayerController::ViewTarget, Value::Object(Some(target)));
             target
@@ -229,8 +229,8 @@ impl<L: LoaderRef> Vm<L> {
             return true;
         }
         let offset = self.store.vector(actor, classes::Actor::Location) - self.store.vector(viewer, classes::Actor::Location);
-        let facing = (!self.store.flag_of(player, classes::PlayerController::bBehindView)).then(|| self.store.rotator_of(player, classes::Actor::Rotation).vector());
-        within_player_view(offset, self.store.float_of(actor, classes::Actor::CollisionRadius), facing)
+        let facing = (!self.store.read_or(player, classes::PlayerController::bBehindView, false)).then(|| self.store.rotator_of(player, classes::Actor::Rotation).vector());
+        within_player_view(offset, self.store.read_or(actor, classes::Actor::CollisionRadius, 0.0), facing)
             && self.line_of_sight_to(player, actor, SightCheck::Full)
     }
 
@@ -238,22 +238,22 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(player) = self.player_seeing(trigger) {
             self.event(trigger, crate::states::Event::PlayerSeesMe, [Value::Object(Some(player))])?;
         }
-        let now = self.level.map_or(0.0, |level| self.store.float_of(level, classes::LevelInfo::TimeSeconds));
+        let now = self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0));
         self.store.set(trigger, classes::LineOfSightTrigger::OldTickTime, Value::Float(now));
         Ok(())
     }
 
     fn player_seeing(&mut self, trigger: ObjectId) -> Option<ObjectId> {
-        let seen = self.store.object_of(trigger, classes::LineOfSightTrigger::SeenActor).filter(|&seen| !self.store.is_deleted(seen))?;
-        if !self.store.flag_of(trigger, classes::LineOfSightTrigger::bEnabled)
-            || self.store.flag_of(trigger, classes::LineOfSightTrigger::bTriggered)
-            || self.store.float_of(seen, classes::Actor::LastRenderTime) < self.store.float_of(trigger, classes::LineOfSightTrigger::OldTickTime)
+        let seen = self.store.read_or(trigger, classes::LineOfSightTrigger::SeenActor, None).filter(|&seen| !self.store.is_deleted(seen))?;
+        if !self.store.read_or(trigger, classes::LineOfSightTrigger::bEnabled, false)
+            || self.store.read_or(trigger, classes::LineOfSightTrigger::bTriggered, false)
+            || self.store.read_or(seen, classes::Actor::LastRenderTime, 0.0) < self.store.read_or(trigger, classes::LineOfSightTrigger::OldTickTime, 0.0)
         {
             return None;
         }
         let player = self.player()?;
         // Looking up the view target fills an empty ViewTarget with the pawn or the controller, as retail does.
-        let viewer = self.store.object_of(player, classes::PlayerController::ViewTarget).unwrap_or_else(|| {
+        let viewer = self.store.read_or(player, classes::PlayerController::ViewTarget, None).unwrap_or_else(|| {
             let target = self.pawn_or_controller(player);
             self.store.set(player, classes::PlayerController::ViewTarget, Value::Object(Some(target)));
             target
@@ -262,41 +262,41 @@ impl<L: LoaderRef> Vm<L> {
         let seen_at = self.store.vector(seen, classes::Actor::Location);
         let in_view = watched(
             self.store.vector(trigger, classes::Actor::Location),
-            self.store.float_of(trigger, classes::LineOfSightTrigger::MaxViewDist),
+            self.store.read_or(trigger, classes::LineOfSightTrigger::MaxViewDist, 0.0),
             eye,
             self.store.rotator_of(player, classes::Actor::Rotation).vector(),
             seen_at,
-            self.store.float_of(trigger, classes::LineOfSightTrigger::RequiredViewDir),
+            self.store.read_or(trigger, classes::LineOfSightTrigger::RequiredViewDir, 0.0),
         );
         (in_view && self.trace_world(eye, seen_at, Vector::ZERO).is_none()).then_some(player)
     }
 
     fn sight_paused(&self) -> bool {
-        self.level.is_some_and(|level| self.store.object_of(level, classes::LevelInfo::Pauser).is_some())
+        self.level.is_some_and(|level| self.store.read_or(level, classes::LevelInfo::Pauser, None).is_some())
     }
 
     pub(crate) fn controller_sight(&mut self, controller: ObjectId, delta: f32) -> Result<(), Error> {
-        if self.sight_paused() || self.store.flag_of(controller, classes::Actor::bStasis) {
+        if self.sight_paused() || self.store.read_or(controller, classes::Actor::bStasis, false) {
             return Ok(());
         }
-        if self.store.float_of(controller, classes::Controller::SightCounter) < 0.0 {
+        if self.store.read_or(controller, classes::Controller::SightCounter, 0.0) < 0.0 {
             let gain = if self.is_probing(controller, EProbe::EnemyNotVisible as u32)? {
                 self.check_enemy_visible(controller)?;
                 SIGHT_CHECK_SECONDS
             } else {
                 SIGHT_IDLE_SECONDS
             };
-            let counter = self.store.float_of(controller, classes::Controller::SightCounter) + gain;
+            let counter = self.store.read_or(controller, classes::Controller::SightCounter, 0.0) + gain;
             self.store.set(controller, classes::Controller::SightCounter, Value::Float(counter));
         }
-        let counter = self.store.float_of(controller, classes::Controller::SightCounter) - delta;
+        let counter = self.store.read_or(controller, classes::Controller::SightCounter, 0.0) - delta;
         self.store.set(controller, classes::Controller::SightCounter, Value::Float(counter));
         if self.store.is_deleted(controller) {
             return Ok(());
         }
-        if let Some(pawn) = self.store.object_of(controller, classes::Controller::Pawn).filter(|&p| !self.store.is_deleted(p))
-            && !self.store.flag_of(pawn, classes::Actor::bHidden)
-            && !self.store.flag_of(pawn, classes::Pawn::bAmbientCreature)
+        if let Some(pawn) = self.store.read_or(controller, classes::Controller::Pawn, None).filter(|&p| !self.store.is_deleted(p))
+            && !self.store.read_or(pawn, classes::Actor::bHidden, false)
+            && !self.store.read_or(pawn, classes::Pawn::bAmbientCreature, false)
         {
             self.show_self(controller)?;
         }
@@ -304,18 +304,18 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn check_monitored_pawn(&mut self, controller: ObjectId) -> Result<(), Error> {
-        let Some(monitored) = self.store.object_of(controller, classes::Controller::MonitoredPawn) else { return Ok(()) };
-        let pawn = self.store.object_of(controller, classes::Controller::Pawn).filter(|&p| !self.store.is_deleted(p));
+        let Some(monitored) = self.store.read_or(controller, classes::Controller::MonitoredPawn, None) else { return Ok(()) };
+        let pawn = self.store.read_or(controller, classes::Controller::Pawn, None).filter(|&p| !self.store.is_deleted(p));
         let alert = match pawn {
-            Some(pawn) if !self.store.is_deleted(monitored) && self.store.object_of(monitored, classes::Pawn::Controller).is_some() => {
-                let reach = self.store.float_of(controller, classes::Controller::MonitorMaxDistSq);
+            Some(pawn) if !self.store.is_deleted(monitored) && self.store.read_or(monitored, classes::Pawn::Controller, None).is_some() => {
+                let reach = self.store.read_or(controller, classes::Controller::MonitorMaxDistSq, 0.0);
                 let start = self.store.vector(controller, classes::Controller::MonitorStartLoc);
                 let (at, location) = (self.store.vector(pawn, classes::Actor::Location), self.store.vector(monitored, classes::Actor::Location));
                 let velocity = self.store.vector(monitored, classes::Actor::Velocity);
                 let apart = (location - at).dot(location - at);
                 apart > reach
                     || (location - start).dot(location - start) > reach * MONITOR_NEAR
-                    || (velocity.dot(velocity) > self.store.float_of(monitored, classes::Pawn::GroundSpeed) * MONITOR_SPEED && velocity.dot(start - at) > 0.0 && apart > reach * MONITOR_NEAR)
+                    || (velocity.dot(velocity) > self.store.read_or(monitored, classes::Pawn::GroundSpeed, 0.0) * MONITOR_SPEED && velocity.dot(start - at) > 0.0 && apart > reach * MONITOR_NEAR)
             }
             _ => true,
         };
@@ -331,18 +331,18 @@ impl<L: LoaderRef> Vm<L> {
         }
         let dilation = self.time_dilation();
         let seconds = if dilation > 0.0 { delta / dilation } else { delta };
-        let counter = self.store.float_of(controller, classes::Controller::SightCounter);
+        let counter = self.store.read_or(controller, classes::Controller::SightCounter, 0.0);
         let counter = if counter < 0.0 { counter + SIGHT_IDLE_SECONDS } else { counter };
         self.store.set(controller, classes::Controller::SightCounter, Value::Float(counter - seconds));
-        let Some(pawn) = self.store.object_of(controller, classes::Controller::Pawn).filter(|&p| !self.store.is_deleted(p)) else { return Ok(()) };
-        if !self.store.flag_of(pawn, classes::Actor::bHidden) {
+        let Some(pawn) = self.store.read_or(controller, classes::Controller::Pawn, None).filter(|&p| !self.store.is_deleted(p)) else { return Ok(()) };
+        if !self.store.read_or(pawn, classes::Actor::bHidden, false) {
             self.show_self(controller)?;
         }
         Ok(())
     }
 
     fn check_enemy_visible(&mut self, controller: ObjectId) -> Result<(), Error> {
-        let Some(enemy) = self.store.object_of(controller, classes::Controller::Enemy) else { return Ok(()) };
+        let Some(enemy) = self.store.read_or(controller, classes::Controller::Enemy, None) else { return Ok(()) };
         if !self.line_of_sight_to(controller, enemy, SightCheck::Full) {
             self.event(controller, crate::states::Event::EnemyNotVisible, Vec::new())?;
         }
@@ -350,44 +350,44 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn show_self(&mut self, controller: ObjectId) -> Result<(), Error> {
-        let mut next = self.level.and_then(|level| self.store.object_of(level, classes::LevelInfo::ControllerList));
+        let mut next = self.level.and_then(|level| self.store.read_or(level, classes::LevelInfo::ControllerList, None));
         for _ in 0..MAX_CONTROLLERS {
             let Some(other) = next else { break };
-            let player = self.store.flag_of(controller, classes::Controller::bIsPlayer);
-            if other != controller && (player || self.store.flag_of(other, classes::Controller::bIsPlayer)) && self.store.float_of(other, classes::Controller::SightCounter) < 0.0 {
+            let player = self.store.read_or(controller, classes::Controller::bIsPlayer, false);
+            if other != controller && (player || self.store.read_or(other, classes::Controller::bIsPlayer, false)) && self.store.read_or(other, classes::Controller::SightCounter, 0.0) < 0.0 {
                 let (probe, event) = if player { (EProbe::SeePlayer, crate::states::Event::SeePlayer) } else { (EProbe::SeeMonster, crate::states::Event::SeeMonster) };
                 if self.is_probing(other, probe as u32)?
-                    && let Some(pawn) = self.store.object_of(controller, classes::Controller::Pawn)
+                    && let Some(pawn) = self.store.read_or(controller, classes::Controller::Pawn, None)
                     && self.see_pawn(other, pawn, SightCheck::Periodic)
                 {
                     self.event(other, event, [Value::Object(Some(pawn))])?;
                 }
             }
-            next = self.store.object_of(other, classes::Controller::nextController);
+            next = self.store.read_or(other, classes::Controller::nextController, None);
         }
         Ok(())
     }
 
     pub(crate) fn is_player(&self, pawn: ObjectId) -> bool {
-        self.store.object_of(pawn, classes::Pawn::Controller).is_some_and(|controller| self.store.flag_of(controller, classes::Controller::bIsPlayer))
+        self.store.read_or(pawn, classes::Pawn::Controller, None).is_some_and(|controller| self.store.read_or(controller, classes::Controller::bIsPlayer, false))
     }
 
     pub(crate) fn controllers(&self) -> Vec<ObjectId> {
         let (mut list, mut seen) = (Vec::new(), FxHashSet::default());
-        let mut next = self.level.and_then(|level| self.store.object_of(level, classes::LevelInfo::ControllerList));
+        let mut next = self.level.and_then(|level| self.store.read_or(level, classes::LevelInfo::ControllerList, None));
         while let Some(controller) = next {
             if !seen.insert(controller) {
                 break;
             }
             list.push(controller);
-            next = self.store.object_of(controller, classes::Controller::nextController);
+            next = self.store.read_or(controller, classes::Controller::nextController, None);
         }
         list
     }
 
     pub(crate) fn any_controller(&self, test: impl FnMut(ObjectId) -> bool) -> bool {
-        let first = self.level.and_then(|level| self.store.object_of(level, classes::LevelInfo::ControllerList));
-        std::iter::successors(first, |&controller| self.store.object_of(controller, classes::Controller::nextController)).take(MAX_CONTROLLERS).any(test)
+        let first = self.level.and_then(|level| self.store.read_or(level, classes::LevelInfo::ControllerList, None));
+        std::iter::successors(first, |&controller| self.store.read_or(controller, classes::Controller::nextController, None)).take(MAX_CONTROLLERS).any(test)
     }
 }
 

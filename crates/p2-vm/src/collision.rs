@@ -82,7 +82,11 @@ pub(crate) struct Primitives {
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn fill_shape(&mut self, actor: ObjectId) -> Option<Placement> {
-        let (primitive, brush, placement) = self.primitive_placement(actor)?;
+        let found = self.primitive_placement(actor)?;
+        self.fill_shape_at(actor, found)
+    }
+
+    pub(crate) fn fill_shape_at(&mut self, actor: ObjectId, (primitive, brush, placement): (ObjectId, bool, Placement)) -> Option<Placement> {
         if self.placed_shape(actor, &placement).is_some() {
             return Some(placement);
         }
@@ -143,7 +147,11 @@ impl<L: LoaderRef> Vm<L> {
 
     /// A box holding the actor's placed collision shape, found without placing it; empty for a shape without triangles.
     pub(crate) fn shape_reach(&mut self, actor: ObjectId) -> Option<(Vector, Vector)> {
-        let (primitive, brush, placement) = self.primitive_placement(actor)?;
+        let found = self.primitive_placement(actor)?;
+        self.shape_reach_at(actor, found)
+    }
+
+    fn shape_reach_at(&mut self, actor: ObjectId, (primitive, brush, placement): (ObjectId, bool, Placement)) -> Option<(Vector, Vector)> {
         if let Some(shape) = self.placed_shape(actor, &placement) {
             let [(a, b), (c, d)] = [shape.boxes.bounds(), shape.lines.bounds()];
             let Bounds { min, max } = Bounds { min: a, max: b }.union(Bounds { min: c, max: d });
@@ -160,7 +168,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn placed_bounds(&mut self, actor: ObjectId) -> Option<(Vector, Vector)> {
-        let (primitive, brush, placement) = self.primitive_placement(actor)?;
+        let found = self.primitive_placement(actor)?;
+        self.placed_bounds_at(actor, found)
+    }
+
+    pub(crate) fn placed_bounds_at(&mut self, actor: ObjectId, (primitive, brush, placement): (ObjectId, bool, Placement)) -> Option<(Vector, Vector)> {
         if let Some(shape) = self.placed_shape(actor, &placement) {
             return Some(shape.boxes.bounds());
         }
@@ -181,21 +193,21 @@ impl<L: LoaderRef> Vm<L> {
         Some((local.boxes.iter().map(|t| t.map(|p| placement.in_body(p))).collect(), placement))
     }
 
-    fn primitive_placement(&self, actor: ObjectId) -> Option<(ObjectId, bool, Placement)> {
+    pub(crate) fn primitive_placement(&self, actor: ObjectId) -> Option<(ObjectId, bool, Placement)> {
         let brush = self.store.is_a(actor, Kind::Brush);
         let primitive = if brush {
-            self.store.object_of(actor, classes::Actor::Brush)?
+            self.store.read_or(actor, classes::Actor::Brush, None)?
         } else {
-            if self.store.object_of(actor, classes::Actor::Mesh).is_some() || self.store.flag_of(actor, classes::Actor::bUseCylinderCollision) {
+            if self.store.read_or(actor, classes::Actor::Mesh, None).is_some() || self.store.read_or(actor, classes::Actor::bUseCylinderCollision, false) {
                 return None;
             }
-            self.store.object_of(actor, classes::Actor::StaticMesh)?
+            self.store.read_or(actor, classes::Actor::StaticMesh, None)?
         };
         Some((primitive, brush, self.placement(actor)))
     }
 
     pub(crate) fn placement(&self, actor: ObjectId) -> Placement {
-        self.placement_scaled(actor, self.store.float_of(actor, classes::Actor::DrawScale))
+        self.placement_scaled(actor, self.store.read_or(actor, classes::Actor::DrawScale, 0.0))
     }
 
     /// As drawn a missing `DrawScale` reads 1; for collision (`placement`) it reads 0.
@@ -227,7 +239,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn moved_reach(&mut self, actor: ObjectId) -> f32 {
-        let radius = self.store.float_of(actor, classes::Actor::CollisionRadius);
+        let radius = self.store.read_or(actor, classes::Actor::CollisionRadius, 0.0);
         let Some((primitive, brush, placement)) = self.primitive_placement(actor) else { return self.reach_of(actor, None) };
         let Some((min, max)) = self.local_shape(primitive, brush).and_then(|local| local.box_bounds) else { return radius };
         let farthest = box_corners(min.into(), max.into())
@@ -247,7 +259,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn reach_of(&self, actor: ObjectId, shape: Option<&PlacedShape>) -> f32 {
-        let radius = self.store.float_of(actor, classes::Actor::CollisionRadius);
+        let radius = self.store.read_or(actor, classes::Actor::CollisionRadius, 0.0);
         let Some(shape) = shape else {
             if self.store.is_a(actor, self.script.lookups.class_names.fluid_surface_info) {
                 return fluid_reach(self.fluid_bounds(actor)).max(radius);
@@ -307,12 +319,12 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn is_player_pawn(&self, actor: ObjectId) -> bool {
         self.store.is_a(actor, Kind::Pawn)
-            && self.store.object_of(actor, classes::Pawn::Controller).is_some_and(|c| self.store.is_a(c, Kind::PlayerController) && self.store.object_of(c, classes::PlayerController::Player).is_some())
+            && self.store.read_or(actor, classes::Pawn::Controller, None).is_some_and(|c| self.store.is_a(c, Kind::PlayerController) && self.store.read_or(c, classes::PlayerController::Player, None).is_some())
     }
 
     pub(crate) fn is_encroacher(&self, actor: ObjectId) -> bool {
         let physics = self.store.physics_of(actor);
-        (self.store.object_of(actor, classes::Actor::StaticMesh).is_some() && self.store.is_a(actor, Kind::Mover))
+        (self.store.read_or(actor, classes::Actor::StaticMesh, None).is_some() && self.store.is_a(actor, Kind::Mover))
             || physics == Some(EPhysics::KarmaRagDoll)
             || (physics == Some(EPhysics::Karma) && !self.store.is_a(actor, Kind::KConstraint))
     }
@@ -324,34 +336,28 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn blocking(&self, actor: ObjectId) -> Blocking {
         let player = self.is_player_pawn(actor);
         Blocking {
-            world_geometry: self.store.flag_of(actor, classes::Actor::bWorldGeometry),
-            collide_world: self.store.flag_of(actor, classes::Actor::bCollideWorld),
-            brush_or_encroacher: (self.store.object_of(actor, classes::Actor::Brush).is_some() && self.store.is_a(actor, Kind::Brush)) || self.is_encroacher(actor),
+            world_geometry: self.store.read_or(actor, classes::Actor::bWorldGeometry, false),
+            collide_world: self.store.read_or(actor, classes::Actor::bCollideWorld, false),
+            brush_or_encroacher: (self.store.read_or(actor, classes::Actor::Brush, None).is_some() && self.store.is_a(actor, Kind::Brush)) || self.is_encroacher(actor),
             player,
             fast: player || self.store.is_a(actor, Kind::Projectile),
-            block_actors: self.store.flag_of(actor, classes::Actor::bBlockActors),
-            block_players: self.store.flag_of(actor, classes::Actor::bBlockPlayers),
+            block_actors: self.store.read_or(actor, classes::Actor::bBlockActors, false),
+            block_players: self.store.read_or(actor, classes::Actor::bBlockPlayers, false),
         }
     }
 
     /// `bAllowOnlySpecifiedClasses` is read as retail; its comment suggests the reverse (unverified).
     pub(crate) fn class_blocks(&self, volume: ObjectId, actor: ObjectId) -> bool {
-        if !self.store.is_a(volume, Kind::BlockingVolume) || !self.store.flag_of(volume, classes::BlockingVolume::bClassBlocker) {
+        if !self.store.is_a(volume, Kind::BlockingVolume) || !self.store.read_or(volume, classes::BlockingVolume::bClassBlocker, false) {
             return true;
         }
-        let exact = self.store.flag_of(volume, classes::BlockingVolume::bExactClassesOnly);
+        let exact = self.store.read_or(volume, classes::BlockingVolume::bExactClassesOnly, false);
         let class = self.store.object(actor).class;
-        let listed = match self.store.get(volume, classes::BlockingVolume::BlockedClasses) {
-            Some(crate::Value::Array(classes)) => classes.iter().any(|c| match c {
-                &crate::Value::Object(Some(blocked)) => {
-                    let name = self.store.object(blocked).path.rsplit('.').next().unwrap_or_default();
-                    if exact { class.is_some_and(|c| self.store.name(self.store.class(c).name).eq_ignore_ascii_case(name)) } else { self.store.is_a(actor, name) }
-                }
-                _ => false,
-            }),
-            _ => false,
-        };
-        listed || self.store.flag_of(volume, classes::BlockingVolume::bAllowOnlySpecifiedClasses)
+        let listed = self.store.objects_of(volume, classes::BlockingVolume::BlockedClasses).flatten().any(|blocked| {
+            let name = self.store.object(blocked).path.rsplit('.').next().unwrap_or_default();
+            if exact { class.is_some_and(|c| self.store.name(self.store.class(c).name).eq_ignore_ascii_case(name)) } else { self.store.is_a(actor, name) }
+        });
+        listed || self.store.read_or(volume, classes::BlockingVolume::bAllowOnlySpecifiedClasses, false)
     }
 
     pub(crate) fn shapes_overlap(&mut self, a: ObjectId, b: ObjectId) -> bool {
@@ -365,14 +371,14 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn fluid_bounds(&self, actor: ObjectId) -> [Vector; 2] {
         fluid_box(
             self.store.vector(actor, classes::Actor::Location),
-            [self.store.float_of(actor, classes::FluidSurfaceInfo::FluidXSize), self.store.float_of(actor, classes::FluidSurfaceInfo::FluidYSize)],
-            self.store.float_of(actor, classes::FluidSurfaceInfo::FluidGridSpacing),
-            self.store.byte_of(actor, classes::FluidSurfaceInfo::FluidGridType) == FGT_HEXAGONAL,
+            [self.store.read_or(actor, classes::FluidSurfaceInfo::FluidXSize, 0.0), self.store.read_or(actor, classes::FluidSurfaceInfo::FluidYSize, 0.0)],
+            self.store.read_or(actor, classes::FluidSurfaceInfo::FluidGridSpacing, 0.0),
+            self.store.read_or(actor, classes::FluidSurfaceInfo::FluidGridType, 0u8) == FGT_HEXAGONAL,
         )
     }
 
     fn volume_or_fluid(&self, actor: ObjectId) -> bool {
-        (self.store.object_of(actor, classes::Actor::Brush).is_some() && self.store.is_a(actor, Kind::Volume)) || self.store.is_a(actor, self.script.lookups.class_names.fluid_surface_info)
+        (self.store.read_or(actor, classes::Actor::Brush, None).is_some() && self.store.is_a(actor, Kind::Volume)) || self.store.is_a(actor, self.script.lookups.class_names.fluid_surface_info)
     }
 
     pub(crate) fn overlaps_by_primitive(&self, actor: ObjectId) -> bool {
@@ -401,8 +407,9 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.is_a(actor, self.script.lookups.class_names.fluid_surface_info) {
             return boxes_meet(self.fluid_bounds(actor), center, extent);
         }
+        let placed = self.primitive_placement(actor);
         if self.store.is_a(actor, Kind::Brush)
-            && let Some((model, _, Placement { location, rotation, scale, pre_pivot })) = self.primitive_placement(actor)
+            && let Some((model, _, Placement { location, rotation, scale, pre_pivot })) = placed
         {
             let Some(brush) = self.brush_model(model) else { return false };
             let axes = rotation.axes();
@@ -410,10 +417,13 @@ impl<L: LoaderRef> Vm<L> {
             let hulls = self.world.primitives.hulls.entry(model).or_insert_with(|| BspHulls::new(&brush));
             return p2_collision::point_check(&brush, hulls, local, local_extent(extent, &axes, scale)).is_some();
         }
-        if self.reach_misses_box(actor, center, extent) {
+        let Some(found) = placed else { return cylinder(self) };
+        if let Some((min, max)) = self.shape_reach_at(actor, found)
+            && !(Bounds { min, max }).overlaps(Bounds { min: center - extent, max: center + extent })
+        {
             return false;
         }
-        match self.fill_shape(actor).and_then(|placement| self.placed_shape(actor, &placement)) {
+        match self.fill_shape_at(actor, found).and_then(|placement| self.placed_shape(actor, &placement)) {
             Some(shape) => p2_collision::mesh_box_overlaps([&*shape.boxes], center, extent),
             None => cylinder(self),
         }
@@ -423,7 +433,7 @@ impl<L: LoaderRef> Vm<L> {
 impl<L: LoaderRef> Vm<L> {
     /// Without `ProjTexture` retail's planes stay zero and meet every box; ours use current properties.
     fn projector_meets_box(&mut self, projector: ObjectId, center: Vector, extent: Vector) -> Option<bool> {
-        let Some(texture) = self.store.object_of(projector, classes::Projector::ProjTexture) else { return Some(true) };
+        let Some(texture) = self.store.read_or(projector, classes::Projector::ProjTexture, None) else { return Some(true) };
         let frustum = self.projector_frustum(projector, texture)?;
         Some(crate::projector::frustum_meets_box(&frustum.planes, center, extent))
     }
@@ -437,9 +447,9 @@ impl<L: LoaderRef> Vm<L> {
             location: self.store.vector(projector, classes::Actor::Location),
             rotation: self.store.rotator_of(projector, classes::Actor::Rotation),
             texels: [u as f32, v as f32],
-            draw_scale: self.store.float_of(projector, classes::Actor::DrawScale),
-            fov: self.store.int_of(projector, classes::Projector::FOV),
-            max_trace_distance: self.store.int_of(projector, classes::Projector::MaxTraceDistance),
+            draw_scale: self.store.read_or(projector, classes::Actor::DrawScale, 0.0),
+            fov: self.store.read_or(projector, classes::Projector::FOV, 0),
+            max_trace_distance: self.store.read_or(projector, classes::Projector::MaxTraceDistance, 0),
             rotating: self.store.physics_of(projector) == Some(EPhysics::Rotating),
         };
         Some(crate::projector::frustum(&shape))
@@ -450,7 +460,7 @@ impl<L: LoaderRef> Vm<L> {
             return [0, 0];
         }
         self.load_stub(material);
-        let size_of = |vm: &mut Self, property: crate::native::Field<Option<ObjectId>>| vm.store.object_of(material, property).map(|next| vm.material_size(next, depth + 1));
+        let size_of = |vm: &mut Self, property: crate::native::Field<Option<ObjectId>>| vm.store.read_or(material, property, None).map(|next| vm.material_size(next, depth + 1));
         if self.store.is_a(material, Kind::Shader) {
             size_of(self, classes::Shader::Diffuse).or_else(|| size_of(self, classes::Shader::SelfIllumination)).unwrap_or([0, 0])
         } else if self.store.is_a(material, Kind::Combiner) {

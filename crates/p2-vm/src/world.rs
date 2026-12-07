@@ -7,7 +7,7 @@ use p2_package::PackageId;
 
 use rustc_hash::FxHashMap;
 
-use crate::{LoaderRef, ObjectId, Vm};
+use crate::{LoaderRef, NameId, ObjectId, Vm};
 use crate::classes;
 
 mod build;
@@ -139,31 +139,30 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn particle_time_scale(&self, actor: ObjectId) -> f32 {
-        let player_owned = self.store.object_of(actor, classes::Actor::Owner).is_some_and(|owner| self.is_player(owner));
+        let player_owned = self.store.read_or(actor, classes::Actor::Owner, None).is_some_and(|owner| self.is_player(owner));
         let dilation = self.time_dilation();
         if player_owned && dilation > 0.0 { 1.0 / dilation } else { 1.0 }
     }
 
     pub fn time_dilation(&self) -> f32 {
-        self.level.map_or(1.0, |level| self.store.float_of(level, classes::LevelInfo::TimeDilation))
+        self.level.map_or(1.0, |level| self.store.read_or(level, classes::LevelInfo::TimeDilation, 0.0))
     }
 
     /// Location, velocity, force radius and scale, and the collision cylinder when the actor collides with actors.
-    pub fn drag_actors(&self) -> Vec<(Vector, Vector, f32, f32, Option<[f32; 2]>)> {
+    pub fn drag_actors(&self) -> impl Iterator<Item = (Vector, Vector, f32, f32, Option<[f32; 2]>)> + '_ {
         const FT_DRAG_ALONG: u8 = 1;
         self.actors()
-            .filter(|&actor| !self.store.is_deleted(actor) && self.store.byte_of(actor, classes::Actor::ForceType) == FT_DRAG_ALONG)
-            .filter(|&actor| self.store.float_of(actor, classes::Actor::ForceRadius) != 0.0)
+            .filter(|&actor| !self.store.is_deleted(actor) && self.store.read_or(actor, classes::Actor::ForceType, 0u8) == FT_DRAG_ALONG)
+            .filter(|&actor| self.store.read_or(actor, classes::Actor::ForceRadius, 0.0) != 0.0)
             .map(|actor| {
-                let cylinder = self.store.flag_of(actor, classes::Actor::bCollideActors).then(|| [classes::Actor::CollisionRadius, classes::Actor::CollisionHeight].map(|field| self.store.float_of(actor, field)));
-                (self.store.vector(actor, classes::Actor::Location), self.velocity(actor), self.store.float_of(actor, classes::Actor::ForceRadius), self.store.float_of(actor, classes::Actor::ForceScale), cylinder)
+                let cylinder = self.store.read_or(actor, classes::Actor::bCollideActors, false).then(|| [classes::Actor::CollisionRadius, classes::Actor::CollisionHeight].map(|field| self.store.read_or(actor, field, 0.0)));
+                (self.store.vector(actor, classes::Actor::Location), self.velocity(actor), self.store.read_or(actor, classes::Actor::ForceRadius, 0.0), self.store.read_or(actor, classes::Actor::ForceScale, 0.0), cylinder)
             })
-            .collect()
     }
 
     /// The first live level actor whose Tag is `tag`.
     pub fn actor_tagged(&self, tag: &str) -> Option<ObjectId> {
-        self.actors().find(|&actor| !self.store.is_deleted(actor) && self.store.name(self.store.name_of(actor, classes::Actor::Tag)).eq_ignore_ascii_case(tag))
+        self.actors().find(|&actor| !self.store.is_deleted(actor) && self.store.name(self.store.read_or(actor, classes::Actor::Tag, NameId::NONE)).eq_ignore_ascii_case(tag))
     }
 
     pub fn zone_at(&self, point: Vector) -> Option<ObjectId> {

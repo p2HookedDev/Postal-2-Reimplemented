@@ -1,6 +1,6 @@
 use p2_math::Vector;
 use p2_package::MAP_EXTENSION;
-use crate::native_id::Native;
+use crate::native_id::group;
 use crate::natives::{float_arg, int_arg, set_out, str_arg, vec3};
 
 use crate::{Error, HostCommand, Kind, LoaderRef, ObjectId, Value, Vm};
@@ -32,22 +32,22 @@ impl ParticleCommand {
 }
 
 impl<L: LoaderRef> Vm<L> {
-    pub(crate) fn game_native(&mut self, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
+    pub(crate) fn game_native(&mut self, native: group::Game, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
         let v = |n: usize| vec3(args.get(n));
         Ok(Some(match native {
-            Native::SafeToGoIntoStasis => Value::Bool(this.is_none_or(|this| self.safe_to_go_into_stasis(this, float_arg(args, 0)))),
-            Native::GetGameMap => {
+            group::Game::SafeToGoIntoStasis => Value::Bool(this.is_none_or(|this| self.safe_to_go_into_stasis(this, float_arg(args, 0)))),
+            group::Game::GetGameMap => {
                 Value::Str(game_map(&self.map_files(), str_arg(args, 0), str_arg(args, 1), int_arg(args, 2)).into())
             }
-            Native::PointToLineDist => {
+            group::Game::PointToLineDist => {
                 let Some((distance, u)) = point_to_line_dist(v(0), v(1), v(2)) else { return Ok(Some(Value::Bool(false))) };
                 set_out(args, 3, Value::Float(distance));
                 set_out(args, 4, Value::Float(u));
                 Value::Bool(true)
             }
-            Native::VectorsInFuzz => Value::Bool(vectors_in_fuzz(v(0), v(1), float_arg(args, 2))),
-            Native::ThickLineCylinderCollide => Value::Bool(thick_line_cylinder_collide(v(0), v(1), float_arg(args, 2), float_arg(args, 3), v(4), float_arg(args, 5), float_arg(args, 6))),
-            Native::FireHurtRadius => {
+            group::Game::VectorsInFuzz => Value::Bool(vectors_in_fuzz(v(0), v(1), float_arg(args, 2))),
+            group::Game::ThickLineCylinderCollide => Value::Bool(thick_line_cylinder_collide(v(0), v(1), float_arg(args, 2), float_arg(args, 3), v(4), float_arg(args, 5), float_arg(args, 6))),
+            group::Game::FireHurtRadius => {
                 if let Some(this) = this {
                     let damage_type = args.get(2).cloned().unwrap_or(Value::Object(None));
                     self.fire_hurt_radius(this, float_arg(args, 0), float_arg(args, 1), damage_type, [v(3), v(4)], [float_arg(args, 5), float_arg(args, 6)])?;
@@ -63,65 +63,65 @@ impl<L: LoaderRef> Vm<L> {
         }))
     }
 
-    fn emitter_native(&mut self, native: Native, emitter: ObjectId, args: &[Value]) {
+    fn emitter_native(&mut self, native: group::Game, emitter: ObjectId, args: &[Value]) {
         match native {
-            Native::ForceInit => {
+            group::Game::ForceInit => {
                 self.store.set(emitter, classes::ParticleEmitter::ActiveParticles, Value::Int(0));
                 self.initialize_projection_normal(emitter);
                 self.host.commands.push(HostCommand::Particle(ParticleCommand::Reset(emitter, ())));
             }
-            Native::ForceSpawn => {
+            group::Game::ForceSpawn => {
                 let offset = self.store.vector(emitter, classes::ParticleEmitter::StartLocationOffset);
                 self.host.commands.push(HostCommand::Particle(ParticleCommand::Spawn { emitter, offset, line: None }));
-                let max = self.store.int_of(emitter, classes::ParticleEmitter::MaxParticles);
-                let active = self.store.int_of(emitter, classes::ParticleEmitter::ActiveParticles);
+                let max = self.store.read_or(emitter, classes::ParticleEmitter::MaxParticles, 0);
+                let active = self.store.read_or(emitter, classes::ParticleEmitter::ActiveParticles, 0);
                 if max > 0 {
                     self.store.set(emitter, classes::ParticleEmitter::ActiveParticles, Value::Int((active + 1).min(max)));
                 }
             }
-            Native::SetProjectionNormal => {
+            group::Game::SetProjectionNormal => {
                 let value = vec3(args.first());
-                self.set_vector(emitter, (classes::SpriteEmitter::ProjectionNormal, classes::StripEmitter::ProjectionNormal), value);
-                self.set_vector(emitter, (classes::SpriteEmitter::RealProjectionNormal, classes::StripEmitter::RealProjectionNormal), value.safe_normal());
+                self.store.set_vector(emitter, (classes::SpriteEmitter::ProjectionNormal, classes::StripEmitter::ProjectionNormal), value);
+                self.store.set_vector(emitter, (classes::SpriteEmitter::RealProjectionNormal, classes::StripEmitter::RealProjectionNormal), value.safe_normal());
             }
-            Native::SetMaxParticles => {
+            group::Game::SetMaxParticles => {
                 self.store.set(emitter, classes::ParticleEmitter::MaxParticles, args.first().cloned().unwrap_or(Value::Int(0)));
                 self.store.set(emitter, classes::ParticleEmitter::ActiveParticles, Value::Int(0));
                 self.initialize_projection_normal(emitter);
                 self.host.commands.push(HostCommand::Particle(ParticleCommand::Reset(emitter, ())));
             }
-            Native::SetLiveParticleTimes => self.host.commands.push(HostCommand::Particle(ParticleCommand::CapTime { emitter, time: float_arg(args, 0) })),
-            Native::SpawnParticleLength => self.spawn_particle_length(emitter, vec3(args.first()), vec3(args.get(1)), float_arg(args, 2)),
+            group::Game::SetLiveParticleTimes => self.host.commands.push(HostCommand::Particle(ParticleCommand::CapTime { emitter, time: float_arg(args, 0) })),
+            group::Game::SpawnParticleLength => self.spawn_particle_length(emitter, vec3(args.first()), vec3(args.get(1)), float_arg(args, 2)),
             _ => {}
         }
     }
 
     fn initialize_projection_normal(&mut self, emitter: ObjectId) {
         let normal = self.store.vector(emitter, (classes::SpriteEmitter::ProjectionNormal, classes::StripEmitter::ProjectionNormal)).safe_normal();
-        self.set_vector(emitter, (classes::SpriteEmitter::RealProjectionNormal, classes::StripEmitter::RealProjectionNormal), normal);
+        self.store.set_vector(emitter, (classes::SpriteEmitter::RealProjectionNormal, classes::StripEmitter::RealProjectionNormal), normal);
     }
 
     fn spawn_particle_length(&mut self, emitter: ObjectId, start: Vector, end: Vector, size_step: f32) {
         let length = end - start;
         let step = length.normalize() * size_step;
-        let max = self.store.int_of(emitter, classes::ParticleEmitter::MaxParticles);
-        let mut active = self.store.int_of(emitter, classes::ParticleEmitter::ActiveParticles);
+        let max = self.store.read_or(emitter, classes::ParticleEmitter::MaxParticles, 0);
+        let mut active = self.store.read_or(emitter, classes::ParticleEmitter::ActiveParticles, 0);
         let mut offset = Vector::ZERO;
         let mut spawned = 0;
         while spawned < LENGTH_SPAWN_LIMIT && max > 0 && (offset - length).size() > size_step {
-            self.set_vector(emitter, classes::ParticleEmitter::StartLocationOffset, offset);
+            self.store.set_vector(emitter, classes::ParticleEmitter::StartLocationOffset, offset);
             let line_start = self.store.vector(emitter, classes::SuperSpriteEmitter::LineStart);
             let line = Some([line_start, self.store.vector(emitter, classes::SuperSpriteEmitter::LineEnd)]);
             self.host.commands.push(HostCommand::Particle(ParticleCommand::Spawn { emitter, offset, line }));
             offset += step;
-            self.set_vector(emitter, classes::SuperSpriteEmitter::LineStart, line_start + step);
+            self.store.set_vector(emitter, classes::SuperSpriteEmitter::LineStart, line_start + step);
             spawned += 1;
             if active < max {
                 active += 1;
             }
         }
         if spawned > 0 {
-            self.set_vector(emitter, classes::SuperSpriteEmitter::LineEnd, end);
+            self.store.set_vector(emitter, classes::SuperSpriteEmitter::LineEnd, end);
             self.store.set(emitter, classes::ParticleEmitter::ActiveParticles, Value::Int(active));
         }
         if max > 0 {
@@ -130,11 +130,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn safe_to_go_into_stasis(&self, controller: ObjectId, min_player_distance: f32) -> bool {
-        let Some(pawn) = self.store.object_of(controller, classes::Controller::Pawn) else { return true };
+        let Some(pawn) = self.store.read_or(controller, classes::Controller::Pawn, None) else { return true };
         let at = self.store.vector(pawn, classes::Actor::Location);
         !self.any_controller(|other| {
-            self.store.flag_of(other, classes::Controller::bIsPlayer)
-                && self.store.object_of(other, classes::Controller::Pawn).is_some_and(|their| (at - self.store.vector(their, classes::Actor::Location)).size() <= min_player_distance)
+            self.store.read_or(other, classes::Controller::bIsPlayer, false)
+                && self.store.read_or(other, classes::Controller::Pawn, None).is_some_and(|their| (at - self.store.vector(their, classes::Actor::Location)).size() <= min_player_distance)
         })
     }
 
@@ -144,13 +144,13 @@ impl<L: LoaderRef> Vm<L> {
             .colliders_near([centre[0], centre[1]], [centre[0], centre[1]], radius)
             .into_iter()
             .map(|e| e.actor)
-            .filter(|&actor| actor != emitter && !self.store.is_deleted(actor) && self.store.flag_of(actor, classes::Actor::bCollideActors))
+            .filter(|&actor| actor != emitter && !self.store.is_deleted(actor) && self.store.read_or(actor, classes::Actor::bCollideActors, false))
             .filter(|&actor| {
                 let offset = self.store.vector(actor, classes::Actor::Location) - centre;
                 offset.dot(offset) < radius * radius
             })
             .collect();
-        let instigator = Value::Object(self.store.object_of(emitter, classes::Actor::Instigator));
+        let instigator = Value::Object(self.store.read_or(emitter, classes::Actor::Instigator, None));
         let damage = Value::Int((amount as i32).max(1));
         for actor in in_reach {
             if self.store.is_deleted(actor) {

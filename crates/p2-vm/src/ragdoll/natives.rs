@@ -1,5 +1,5 @@
 use p2_physics::{Hit, Throw};
-use crate::native_id::Native;
+use crate::native_id::group;
 use crate::karma::IMPULSE_SCALE;
 use crate::natives::{float_arg, object_arg};
 use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm, Prop};
@@ -9,10 +9,10 @@ use crate::classes;
 const MOST_KEPT_HITS: usize = 256;
 
 impl<L: LoaderRef> Vm<L> {
-    pub(crate) fn ragdoll_native(&mut self, native: Native, this: ObjectId, args: &[Value]) -> Option<Result<Option<Value>, Error>> {
+    pub(crate) fn ragdoll_native(&mut self, native: group::Karma, this: ObjectId, args: &[Value]) -> Option<Result<Option<Value>, Error>> {
         let live = self.karma.ragdolls.live.contains_key(&this);
         match native {
-            Native::KSetSkelVel => {
+            group::Karma::KSetSkelVel => {
                 if !live {
                     self.diagnostics.log.push("(Karma:) KSetSkelVelocity: Ragdoll not initialised.".to_owned());
                     return Some(Ok(None));
@@ -25,7 +25,7 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 Some(Ok(None))
             }
-            Native::KFreezeRagdoll => {
+            group::Karma::KFreezeRagdoll => {
                 if !live {
                     self.diagnostics.log.push("(Karma:) KFreezeRagdoll: Ragdoll not initialised.".to_owned());
                     return Some(Ok(None));
@@ -34,19 +34,19 @@ impl<L: LoaderRef> Vm<L> {
                 self.karma.ragdolls.frozen.insert(this);
                 Some(Ok(None))
             }
-            Native::KWake if live => {
+            group::Karma::KWake if live => {
                 if let (Some(world), Some(ragdoll)) = (self.karma.world.as_mut(), self.karma.ragdolls.live.get(&this)) {
                     world.wake_ragdoll(&ragdoll.all);
                 }
                 Some(Ok(None))
             }
-            Native::KDisableKarma if live => {
+            group::Karma::KDisableKarma if live => {
                 if let (Some(world), Some(ragdoll)) = (self.karma.world.as_mut(), self.karma.ragdolls.live.get(&this)) {
                     world.disable_ragdoll(&ragdoll.all);
                 }
                 Some(Ok(None))
             }
-            Native::KAddImpulse if live => {
+            group::Karma::KAddImpulse if live => {
                 let impulse = crate::natives::vec3(args.first()).map(|c| c * IMPULSE_SCALE);
                 let at = crate::natives::vec3(args.get(1));
                 let named = match args.get(2) {
@@ -83,7 +83,7 @@ impl<L: LoaderRef> Vm<L> {
         let (at, momentum) = (crate::natives::vec3(args.get(2)), crate::natives::vec3(args.get(3)));
         let repeat = self.actor_fx.person_hits.iter().any(|hit| hit.person == victim && hit.at == at);
         if !repeat && self.store.is_a(victim, crate::Kind::Pawn) && self.actor_fx.person_hits.len() < MOST_KEPT_HITS {
-            let alive = self.store.int_of(victim, classes::Pawn::Health) > 0;
+            let alive = self.store.read_or(victim, classes::Pawn::Health, 0) > 0;
             self.actor_fx.person_hits.push(crate::PersonHit { person: victim, at, momentum, damage, alive, headshot: false });
         }
         let length = momentum.size();
@@ -115,7 +115,7 @@ impl<L: LoaderRef> Vm<L> {
             return Some(AIR_THROW);
         }
         let by = instigator?;
-        let melee_weapon = self.store.object_of(by, classes::Pawn::Weapon).is_some_and(|weapon| self.store.flag_of(weapon, classes::Weapon::bMeleeWeapon));
+        let melee_weapon = self.store.read_or(by, classes::Pawn::Weapon, None).is_some_and(|weapon| self.store.read_or(weapon, classes::Weapon::bMeleeWeapon, false));
         Some(if self.store.default_flag(class, Prop::bMeleeDamage) || melee_weapon { MELEE_THROW } else { SHOT_THROW })
     }
 

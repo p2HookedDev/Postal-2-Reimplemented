@@ -3,7 +3,6 @@ use crate::states::{EVENT_NAMES, Event};
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::{ClassId, Error, HostCommand, InteractionOrder, Kind, NameId, ObjectId, LoaderRef, Value, Vm};
 use super::{MAX_TICK, MIN_TICK, add_time};
-use rustc_hash::FxHashSet;
 use crate::classes;
 
 const INTERACTIONS: &str = "interactions";
@@ -11,7 +10,7 @@ const INTERACTIONS: &str = "interactions";
 impl<L: LoaderRef> Vm<L> {
     pub fn login(&mut self, options: &str) -> Result<Option<(ObjectId, Option<ObjectId>)>, Error> {
         let Some(level) = self.level() else { return Ok(None) };
-        let Some(game) = self.store.object_of(level, classes::LevelInfo::Game) else { return Ok(None) };
+        let Some(game) = self.store.read_or(level, classes::LevelInfo::Game, None) else { return Ok(None) };
         let Some(class) = self.store.object(game).class else { return Ok(None) };
         let Some(login) = self.find_object_function(game, "Login")? else { return Ok(None) };
         let mut url = crate::travel::TravelUrl::parse(options);
@@ -22,7 +21,7 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(post_login) = self.find_object_function(game, "PostLogin")? {
             self.call(&post_login, Some(game), class, vec![Value::Object(Some(player))])?;
         }
-        let pawn = self.store.object_of(player, classes::Controller::Pawn);
+        let pawn = self.store.read_or(player, classes::Controller::Pawn, None);
         if let Some(pawn) = pawn {
             let mut accepted = vec![player, pawn];
             accepted.extend(self.arrive(pawn)?);
@@ -66,7 +65,7 @@ impl<L: LoaderRef> Vm<L> {
         self.diagnostics.retail_gaps = Some(self.retail_gaps(&actors));
         let level = self.level.ok_or_else(|| Error::Unsupported("map without a LevelInfo".to_owned()))?;
         let url = crate::TravelUrl::parse(options);
-        let own_depth = self.store.int_of(level, classes::LevelInfo::HubStackLevel);
+        let own_depth = self.store.read_or(level, classes::LevelInfo::HubStackLevel, 0);
         self.store.set(level, classes::LevelInfo::HubStackLevel, Value::Int(url.hub_stack_level(self.left_hub_stack_level, own_depth)));
         let options = url.options_text();
         self.url_options.clone_from(&url.options);
@@ -81,12 +80,12 @@ impl<L: LoaderRef> Vm<L> {
         }
         let mut errors = Vec::new();
         self.store.set(level, classes::LevelInfo::bHighDetailMode, Value::Bool(crate::HIGH_DETAIL_ACTORS));
-        let game = match self.store.object_of(level, classes::LevelInfo::Game) {
+        let game = match self.store.read_or(level, classes::LevelInfo::Game, None) {
             Some(game) => Some(game),
             None => self.spawn(game_class, None, [None, None])?,
         };
         self.store.set(level, classes::LevelInfo::Game, Value::Object(game));
-        if self.store.flag_of(level, classes::LevelInfo::bBegunPlay) {
+        if self.store.read_or(level, classes::LevelInfo::bBegunPlay, false) {
             let begun = self.post_load_game().into_iter().map(|(path, e)| (path, EVENT_NAMES[Event::PostLoadGame as usize], e));
             errors.extend(begun);
             return Ok(errors);
@@ -130,7 +129,7 @@ impl<L: LoaderRef> Vm<L> {
                 }
             }
         }
-        let live = |vm: &Self, actor: ObjectId, name: crate::native::Field<NameId>| if vm.store.is_deleted(actor) { NameId::NONE } else { vm.store.name_of(actor, name) };
+        let live = |vm: &Self, actor: ObjectId, name: crate::native::Field<NameId>| if vm.store.is_deleted(actor) { NameId::NONE } else { vm.store.read_or(actor, name, NameId::NONE) };
         let tags: Vec<_> = actors.iter().map(|&actor| live(self, actor, classes::Actor::Tag)).collect();
         for &actor in &actors {
             if let Some(base) = attach_target(live(self, actor, classes::Actor::AttachTag), &actors, &tags)
@@ -141,10 +140,10 @@ impl<L: LoaderRef> Vm<L> {
         }
         for &actor in &actors {
             let bases_itself = !self.store.is_deleted(actor)
-                && self.store.name_of(actor, classes::Actor::AttachTag) == NameId::NONE
-                && self.store.flag_of(actor, classes::Actor::bCollideWorld)
-                && self.store.flag_of(actor, classes::Actor::bShouldBaseAtStartup)
-                && matches!(EPhysics::from_byte(self.store.byte_of(actor, classes::Actor::Physics)), Some(EPhysics::None | EPhysics::Rotating));
+                && self.store.read_or(actor, classes::Actor::AttachTag, NameId::NONE) == NameId::NONE
+                && self.store.read_or(actor, classes::Actor::bCollideWorld, false)
+                && self.store.read_or(actor, classes::Actor::bShouldBaseAtStartup, false)
+                && matches!(EPhysics::from_byte(self.store.read_or(actor, classes::Actor::Physics, 0u8)), Some(EPhysics::None | EPhysics::Rotating));
             if bases_itself && let Err(e) = self.find_base(actor) {
                 errors.push((self.store.object(actor).path.clone(), "bShouldBaseAtStartup", e));
             }
@@ -154,7 +153,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn paused(&self) -> bool {
-        self.level.is_some_and(|level| self.store.object_of(level, classes::LevelInfo::Pauser).is_some())
+        self.level.is_some_and(|level| self.store.read_or(level, classes::LevelInfo::Pauser, None).is_some())
     }
 
     pub fn tick_level(&mut self, real: f32) -> Vec<(String, Error)> {
@@ -193,11 +192,11 @@ impl<L: LoaderRef> Vm<L> {
                 _ => 1.0,
             };
             delta = real * dilation;
-            paused = self.store.object_of(level, classes::LevelInfo::Pauser).is_some();
+            paused = self.store.read_or(level, classes::LevelInfo::Pauser, None).is_some();
             if !paused {
-                self.store.set(level, classes::LevelInfo::TimeSeconds, Value::Float(self.store.float_of(level, classes::LevelInfo::TimeSeconds) + delta));
+                self.store.set(level, classes::LevelInfo::TimeSeconds, Value::Float(self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0) + delta));
             }
-            self.store.set(level, classes::LevelInfo::TimeSecondsAlways, Value::Float(self.store.float_of(level, classes::LevelInfo::TimeSecondsAlways) + delta));
+            self.store.set(level, classes::LevelInfo::TimeSecondsAlways, Value::Float(self.store.read_or(level, classes::LevelInfo::TimeSecondsAlways, 0.0) + delta));
             if let Some(Value::Str(url)) = self.store.get(level, classes::LevelInfo::NextURL)
                 && !url.is_empty()
             {
@@ -217,39 +216,50 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn tick_list(&mut self, paused: bool) -> Vec<ObjectId> {
         let phase = self.profile_start();
-        let dynamic = self.dynamic_actors();
-        let actors = if paused { dynamic.into_iter().filter(|&o| self.store.flag_of(o, classes::Actor::bAlwaysTick)).collect() } else { dynamic };
+        let mut actors = self.dynamic_actors();
+        if paused {
+            actors.retain(|&o| self.store.read_or(o, classes::Actor::bAlwaysTick, false));
+        }
         self.profile_phase("actor list", phase);
         actors
     }
 
-    pub(crate) fn tick_actor_list(&mut self, actors: Vec<ObjectId>, delta: f32, errors: &mut Vec<(String, Error)>) {
-        let mut pending: FxHashSet<ObjectId> = actors.iter().copied().collect();
+    /// `actors` is sorted by id, as the dynamic actor list keeps it.
+    pub(crate) fn tick_actor_list(&mut self, mut actors: Vec<ObjectId>, delta: f32, errors: &mut Vec<(String, Error)>) {
+        let mut pending = std::mem::take(&mut self.store.dynamic_ids.pending);
+        pending.clear();
+        pending.resize(actors.len(), true);
         let mut waiting = Vec::new();
-        for actor in actors {
-            self.tick_after_owner(actor, delta, &mut pending, &mut waiting, errors);
+        for &actor in &actors {
+            self.tick_after_owner(actor, &actors, &mut pending, delta, &mut waiting, errors);
         }
         let mut ticked = true;
         while ticked && !waiting.is_empty() {
             ticked = false;
             for actor in std::mem::take(&mut waiting).into_iter().rev() {
-                ticked |= self.tick_after_owner(actor, delta, &mut pending, &mut waiting, errors);
+                ticked |= self.tick_after_owner(actor, &actors, &mut pending, delta, &mut waiting, errors);
             }
         }
+        actors.clear();
+        self.store.dynamic_ids.spare = actors;
+        self.store.dynamic_ids.pending = pending;
     }
 
     /// Owners tick before what they own, and a pawn's controller before the pawn; an actor whose owner has not
     /// ticked yet this frame waits for a later pass.
-    fn tick_after_owner(&mut self, actor: ObjectId, delta: f32, pending: &mut FxHashSet<ObjectId>, waiting: &mut Vec<ObjectId>, errors: &mut Vec<(String, Error)>) -> bool {
+    fn tick_after_owner(&mut self, actor: ObjectId, list: &[ObjectId], pending: &mut [bool], delta: f32, waiting: &mut Vec<ObjectId>, errors: &mut Vec<(String, Error)>) -> bool {
         if self.store.is_deleted(actor) {
             return false;
         }
-        let waits_for = |vm: &Self, property: crate::native::Field<Option<ObjectId>>| vm.store.object_of(actor, property).is_some_and(|other| pending.contains(&other) && !vm.store.is_deleted(other));
+        let is_pending = |other: ObjectId| list.binary_search(&other).is_ok_and(|at| pending[at]);
+        let waits_for = |vm: &Self, property: crate::native::Field<Option<ObjectId>>| vm.store.read_or(actor, property, None).is_some_and(|other| is_pending(other) && !vm.store.is_deleted(other));
         if waits_for(self, classes::Actor::Owner) || (self.store.is_a(actor, Kind::Pawn) && waits_for(self, classes::Pawn::Controller)) {
             waiting.push(actor);
             return false;
         }
-        pending.remove(&actor);
+        if let Ok(at) = list.binary_search(&actor) {
+            pending[at] = false;
+        }
         let started = self.profile_start();
         if let Err(e) = self.tick_actor(actor, delta) {
             errors.push((self.store.object(actor).path.clone(), e));

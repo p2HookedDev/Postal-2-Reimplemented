@@ -6,8 +6,8 @@ const FLOOR_TRACE: f32 = 524_288.0;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn spawn_deco_list(&mut self, volume: ObjectId) -> Result<(), Error> {
-        let Some(list) = self.store.object_of(volume, classes::Volume::DecoList) else { return Ok(()) };
-        let Some(([x0, y0, z0, x1, y1, z1], _)) = self.store.object_of(volume, classes::Actor::Brush).and_then(|brush| self.saved_bounds(brush, crate::bones::MODEL)) else {
+        let Some(list) = self.store.read_or(volume, classes::Volume::DecoList, None) else { return Ok(()) };
+        let Some(([x0, y0, z0, x1, y1, z1], _)) = self.store.read_or(volume, classes::Actor::Brush, None).and_then(|brush| self.saved_bounds(brush, crate::bones::MODEL)) else {
             return Ok(());
         };
         let placement = self.placement(volume);
@@ -55,7 +55,7 @@ impl<L: LoaderRef> Vm<L> {
         let (radius, height) = self.store.collision_size(actor);
         let mut extent = Vector::new(radius, radius, height);
         if extent == Vector::ZERO
-            && let Some(mesh) = self.store.object_of(actor, classes::Actor::StaticMesh)
+            && let Some(mesh) = self.store.read_or(actor, classes::Actor::StaticMesh, None)
             && let Some((bounds, sphere)) = self.saved_bounds(mesh, crate::bones::STATIC_MESH)
         {
             extent = Vector::new(sphere[3], sphere[3], (bounds[5] - bounds[2]) * 0.5);

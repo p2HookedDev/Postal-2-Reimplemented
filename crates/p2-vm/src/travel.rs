@@ -141,15 +141,15 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(player) = self.player() {
             self.travelling = Vec::new();
             if self.travel_items
-                && let Some(pawn) = self.store.object_of(player, classes::Controller::Pawn)
+                && let Some(pawn) = self.store.read_or(player, classes::Controller::Pawn, None)
             {
                 let mut chain = vec![pawn];
-                let mut next = self.store.object_of(pawn, classes::Actor::Inventory);
+                let mut next = self.store.read_or(pawn, classes::Actor::Inventory, None);
                 while let Some(item) = next.filter(|item| !chain.contains(item)) {
                     chain.push(item);
-                    next = self.store.object_of(item, classes::Actor::Inventory);
+                    next = self.store.read_or(item, classes::Actor::Inventory, None);
                 }
-                chain.retain(|&a| !self.store.is_deleted(a) && (a == pawn || self.store.flag_of(a, classes::Actor::bTravel)));
+                chain.retain(|&a| !self.store.is_deleted(a) && (a == pawn || self.store.read_or(a, classes::Actor::bTravel, false)));
                 for actor in chain {
                     let Some(class) = self.store.object(actor).class else { continue };
                     let layout = &self.store.class(class).layout;
@@ -199,7 +199,7 @@ impl<L: LoaderRef> Vm<L> {
         self.media.anims.forget(&gone);
         self.karma = self.karma.for_next_level();
         self.injuries = crate::injuries::Injuries::default();
-        self.left_hub_stack_level = self.level.map_or(0, |level| self.store.int_of(level, classes::LevelInfo::HubStackLevel));
+        self.left_hub_stack_level = self.level.map_or(0, |level| self.store.read_or(level, classes::LevelInfo::HubStackLevel, 0));
         self.level = None;
         self.nav_graph = None;
         self.media.subtitle_sounds = crate::util_natives::SubtitleSounds::default();
@@ -244,11 +244,7 @@ impl<L: LoaderRef> Vm<L> {
         for (actor, travel) in &targets {
             for (index, value) in &travel.properties {
                 let value = self.remap(value, &map);
-                if let Some(class) = self.store.object(*actor).class
-                    && let Some(&field) = self.store.memory.get(self.store.class(class).mem).fields.get(*index)
-                {
-                    self.store.memory.write_field(&field, self.store.objects[actor.0 as usize].mem_mut(self.store.stamp, Stamp::Drawn), value);
-                }
+                self.store.set_property_at(*actor, *index, value);
             }
         }
         Ok(targets[1..].iter().map(|&(actor, _)| actor).collect())

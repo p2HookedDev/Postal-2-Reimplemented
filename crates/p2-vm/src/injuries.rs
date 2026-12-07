@@ -89,23 +89,23 @@ fn stands_in(feet: Vector, puddle: Vector, radius: f32) -> bool {
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn injury_after_hit(&mut self, victim: ObjectId, args: &[Value]) -> Result<(), Error> {
-        if self.store.is_deleted(victim) || !self.store.is_a(victim, Kind::Pawn) || self.store.int_of(victim, classes::Pawn::Health) <= 0 {
+        if self.store.is_deleted(victim) || !self.store.is_a(victim, Kind::Pawn) || self.store.read_or(victim, classes::Pawn::Health, 0) <= 0 {
             return Ok(());
         }
-        let Some(controller) = self.store.object_of(victim, classes::Pawn::Controller).filter(|&c| self.store.is_a(c, Kind::PersonController)) else { return Ok(()) };
+        let Some(controller) = self.store.read_or(victim, classes::Pawn::Controller, None).filter(|&c| self.store.is_a(c, Kind::PersonController)) else { return Ok(()) };
         let can_fall = self.store.physics_of(victim) == Some(EPhysics::Walking)
-            && !self.store.flag_of(victim, classes::FPSPawn::bWantsToDeathCrawl)
-            && !self.store.flag_of(victim, classes::FPSPawn::bIsDeathCrawling);
-        if can_fall && self.store.flag_of(victim, "bMissingLegParts") {
+            && !self.store.read_or(victim, classes::FPSPawn::bWantsToDeathCrawl, false)
+            && !self.store.read_or(victim, classes::FPSPawn::bIsDeathCrawling, false);
+        if can_fall && self.store.read_or(victim, "bMissingLegParts", false) {
             return self.event(controller, DEATH_CRAWL_AWAY, [Value::Bool(true)]);
         }
-        if self.store.flag_of(victim, "bNoDismemberment") || self.store.flag_of(victim, classes::FPSPawn::bPersistent) || !self.modern_setting(MODERN_INJURIES) {
+        if self.store.read_or(victim, "bNoDismemberment", false) || self.store.read_or(victim, classes::FPSPawn::bPersistent, false) || !self.modern_setting(MODERN_INJURIES) {
             return Ok(());
         }
         let damage = args.first().map_or(0, crate::interp::int);
-        let low = low_health(self.store.float_of(victim, classes::Pawn::Health), self.store.float_of(victim, classes::FPSPawn::HealthMax));
-        let (at, reach) = (vec3(args.get(2)), self.store.float_of(victim, classes::Actor::CollisionRadius));
-        let armed = self.store.flag_of(victim, "bHasViolentWeapon");
+        let low = low_health(self.store.read_or(victim, classes::Pawn::Health, 0.0), self.store.read_or(victim, classes::FPSPawn::HealthMax, 0.0));
+        let (at, reach) = (vec3(args.get(2)), self.store.read_or(victim, classes::Actor::CollisionRadius, 0.0));
+        let armed = self.store.read_or(victim, "bHasViolentWeapon", false);
         let wound = || {
             let joints = self.sever_joints(victim);
             wounded_limb(at, &joints, reach)
@@ -137,7 +137,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn bleeding_hit(&mut self, victim: ObjectId, damage_type: Option<&Value>) -> Result<bool, Error> {
         let Some(&Value::Object(Some(damage_class))) = damage_type else { return Ok(false) };
-        if self.store.flag_of(victim, "bIsAutomaton") || !self.class_of_object(damage_class)?.is_some_and(|class| self.class_is_a(class, BLOOD_MAKING_DAMAGE)) {
+        if self.store.read_or(victim, "bIsAutomaton", false) || !self.class_of_object(damage_class)?.is_some_and(|class| self.class_is_a(class, BLOOD_MAKING_DAMAGE)) {
             return Ok(false);
         }
         self.blood_mode()
@@ -148,7 +148,7 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         let store = &self.store;
-        self.injuries.bleeds.retain(|bleed| !store.is_deleted(bleed.victim) && store.int_of(bleed.victim, classes::Pawn::Health) > 0);
+        self.injuries.bleeds.retain(|bleed| !store.is_deleted(bleed.victim) && store.read_or(bleed.victim, classes::Pawn::Health, 0) > 0);
         let due: Vec<(ObjectId, Vector)> = self.injuries.bleeds.iter_mut().filter_map(|bleed| bleed.due(delta).then_some((bleed.victim, bleed.momentum))).collect();
         for (victim, momentum) in due {
             if !self.store.is_deleted(victim) {
@@ -167,11 +167,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn in_fresh_blood(&self, pawn: ObjectId) -> bool {
-        let feet = self.store.vector(pawn, classes::Actor::Location) - Vector::new(0.0, 0.0, self.store.float_of(pawn, classes::Actor::CollisionHeight));
+        let feet = self.store.vector(pawn, classes::Actor::Location) - Vector::new(0.0, 0.0, self.store.read_or(pawn, classes::Actor::CollisionHeight, 0.0));
         self.actors().filter(|&actor| self.store.is_a(actor, Kind::FluidPuddle) && self.store.is_a(actor, Kind::BloodPuddle)).any(|puddle| {
             !self.store.is_deleted(puddle)
-                && !self.store.flag_of(puddle, classes::Fluid::bStoppedOnce)
-                && stands_in(feet, self.store.vector(puddle, classes::Actor::Location), self.store.float_of(puddle, classes::Fluid::UseColRadius))
+                && !self.store.read_or(puddle, classes::Fluid::bStoppedOnce, false)
+                && stands_in(feet, self.store.vector(puddle, classes::Actor::Location), self.store.read_or(puddle, classes::Fluid::UseColRadius, 0.0))
         })
     }
 }

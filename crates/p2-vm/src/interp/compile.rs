@@ -1,15 +1,16 @@
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use p2_math::{Rotator, Vector};
 use p2_script::{Callee, Expr, Statement};
 
 use super::{
-    Flow, Frame, Function, Place, PrimCast, Target, case_matches, cast, int, is_place, linked, member_of_link,
-    statement_at, truthy, unlink,
+    Flow, Frame, Function, Iteration, PrimCast, SITE_FUNCTION_MASK, Target, UNLINKED, case_matches, cast, int, is_place,
+    linked, member_of_link, statement_at, truthy, unlink,
 };
 use crate::profiling::Work;
 use crate::native_id::Native;
-use crate::{ClassId, Error, LoaderRef, ObjectId, Value, Vm};
+use crate::{ClassId, Error, LoaderRef, ObjectId, Value, Vm, natives};
 
 type ExprFn<L> = Box<dyn Fn(&Code<L>, &mut Vm<L>, &mut Frame, Option<ObjectId>) -> Result<Value, Error> + Send + Sync>;
 type PlaceFn<L> = Box<dyn Fn(&Code<L>, &mut Vm<L>, &mut Frame, Option<ObjectId>) -> Result<Target, Error> + Send + Sync>;
@@ -46,9 +47,9 @@ fn constant<L: LoaderRef>(value: Value) -> ExprFn<L> {
     expr_fn(move |_, _, _, _| Ok(value.clone()))
 }
 
-fn eval_fallback<L: LoaderRef>(whole: &Expr) -> ExprFn<L> {
-    let whole = whole.clone();
-    expr_fn(move |_, vm, frame, context| vm.eval(frame, &whole, context))
+fn unsupported<L: LoaderRef>(expr: &Expr) -> ExprFn<L> {
+    let message: String = format!("{expr:?}").chars().take(60).collect();
+    expr_fn(move |_, _, _, _| Err(Error::Unsupported(message.clone())))
 }
 
 fn place_fallback<L: LoaderRef>(whole: &Expr) -> PlaceFn<L> {
@@ -65,30 +66,34 @@ struct Site {
     callee: Callee,
     link: Option<u32>,
     args: Vec<Arg>,
-    whole: Expr,
-    operator: bool,
-    logical: bool,
-    script: bool,
+    skip: bool,
     resolved: OnceLock<Arc<Function>>,
-    ways: Mutex<Ways>,
+    ways: Ways,
 }
 
 const WAYS: usize = 4;
 
-#[derive(Default)]
+/// The last receivers a virtual call site saw, each held as its dispatch key with the function's table index.
 struct Ways {
-    entries: [Option<(u64, Arc<Function>)>; WAYS],
-    next: usize,
+    entries: [AtomicU64; WAYS],
+    next: AtomicUsize,
 }
 
 impl Ways {
-    fn get(&self, key: u64) -> Option<Arc<Function>> {
-        self.entries.iter().flatten().find(|(held, _)| *held == key).map(|(_, function)| Arc::clone(function))
+    fn new() -> Self {
+        Self { entries: std::array::from_fn(|_| AtomicU64::new(UNLINKED)), next: AtomicUsize::new(0) }
     }
 
-    fn put(&mut self, key: u64, function: &Arc<Function>) {
-        self.entries[self.next] = Some((key, Arc::clone(function)));
-        self.next = (self.next + 1) % WAYS;
+    fn get(&self, key: u64) -> Option<usize> {
+        let held = self.entries.iter().map(|entry| entry.load(Ordering::Relaxed)).find(|held| held & !SITE_FUNCTION_MASK == key)?;
+        usize::try_from(held & SITE_FUNCTION_MASK).ok()
+    }
+
+    fn put(&self, key: u64, function: &Function) {
+        if u64::from(function.index) < SITE_FUNCTION_MASK {
+            let way = self.next.fetch_add(1, Ordering::Relaxed) % WAYS;
+            self.entries[way].store(key | u64::from(function.index), Ordering::Relaxed);
+        }
     }
 }
 
@@ -128,6 +133,31 @@ fn plain<L: LoaderRef>(flow: fn() -> Flow) -> StmtFn<L> {
     })
 }
 
+/// Where a value is written: a place, or the length of the dynamic array at a place.
+#[derive(Clone, Copy)]
+pub(super) enum Out {
+    Place(usize),
+    Length(usize),
+}
+
+fn failing<L: LoaderRef>(message: &'static str) -> StmtFn<L> {
+    stmt_fn(move |_, vm, _| {
+        vm.count(Work::Statement);
+        Err(Error::Unsupported(message.to_owned()))
+    })
+}
+
+/// A `foreach` over an iterator native; `targets` holds, by argument position, the places its items are written to.
+struct Each {
+    object: Option<usize>,
+    callee: Callee,
+    link: Option<u32>,
+    values: Vec<Option<usize>>,
+    targets: Arc<[Option<Out>]>,
+    end: JumpTo,
+    body: usize,
+}
+
 impl<L: LoaderRef> Code<L> {
     fn of(statements: &[Statement]) -> Self {
         let mut code = Self { exprs: Vec::new(), places: Vec::new(), statements: Vec::new() };
@@ -159,11 +189,7 @@ impl<L: LoaderRef> Code<L> {
 
     fn statement(&mut self, expr: &Expr, pc: usize, statements: &[Statement]) -> StmtFn<L> {
         match expr {
-            Expr::Let { target, value } | Expr::LetBool { target, value } | Expr::LetDelegate { target, value }
-                if !matches!(**target, Expr::DynArrayLength(_)) =>
-            {
-                self.assignment(target, value)
-            }
+            Expr::Let { target, value } | Expr::LetBool { target, value } | Expr::LetDelegate { target, value } => self.assignment(target, value),
             Expr::JumpIfNot { target, condition } => {
                 let (target, condition) = (JumpTo::new(statements, *target), self.expr(condition));
                 stmt_fn(move |code, vm, frame| {
@@ -197,16 +223,63 @@ impl<L: LoaderRef> Code<L> {
                 })
             }
             Expr::Case { next, value } => self.case(JumpTo::new(statements, *next), value.as_deref()),
-            Expr::Iterator { iterator, end } => {
-                let (iterator, end) = (iterator.clone(), JumpTo::new(statements, *end));
-                stmt_fn(move |_, vm, frame| {
+            Expr::Iterator { iterator, end } => self.iterator(iterator, JumpTo::new(statements, *end), pc),
+            Expr::IteratorNext => stmt_fn(|code, vm, frame| {
+                vm.count(Work::Statement);
+                let Some(mut iteration) = frame.iterators.pop() else { return Ok(Flow::Next) };
+                let body = Flow::Goto(iteration.body);
+                let flow = vm.advance(code, frame, &mut iteration, body, Flow::Next)?;
+                frame.iterators.push(iteration);
+                Ok(flow)
+            }),
+            Expr::IteratorPop => stmt_fn(|_, vm, frame| {
+                vm.count(Work::Statement);
+                frame.iterators.pop();
+                Ok(Flow::Next)
+            }),
+            Expr::GotoLabel(label) => {
+                let label = self.expr(label);
+                stmt_fn(move |code, vm, frame| {
                     vm.count(Work::Statement);
-                    vm.exec_iterator(frame, &iterator, end.flow(), pc)
+                    let this = frame.this;
+                    let Value::Name(label) = code.eval(label, vm, frame, this)? else { return Ok(Flow::Return(None)) };
+                    Ok(frame.function.labels.get(&label).map_or(Flow::Return(None), |&offset| Flow::Jump(offset as u16)))
+                })
+            }
+            Expr::Assert { line, condition } => {
+                let (line, condition) = (*line, self.expr(condition));
+                stmt_fn(move |code, vm, frame| {
+                    vm.count(Work::Statement);
+                    let this = frame.this;
+                    if !truthy(&code.eval(condition, vm, frame, this)?) {
+                        return Err(Error::AssertFailed { function: frame.function.object_name.clone(), line });
+                    }
+                    Ok(Flow::Next)
+                })
+            }
+            Expr::DynArrayInsert { array, index, count } | Expr::DynArrayRemove { array, index, count } => {
+                let insert = matches!(expr, Expr::DynArrayInsert { .. });
+                let (index, count, array) = (self.expr(index), self.expr(count), self.place(array));
+                stmt_fn(move |code, vm, frame| {
+                    vm.count(Work::Statement);
+                    let this = frame.this;
+                    let at = int(&code.eval(index, vm, frame, this)?).max(0) as usize;
+                    let count = int(&code.eval(count, vm, frame, this)?).max(0) as usize;
+                    if let Target::Place(place) = code.place_at(array, vm, frame, this)?
+                        && let Some((memory, items, elem)) = vm.array_mut(frame, &place)
+                    {
+                        if insert {
+                            memory.insert(elem, items, at, count);
+                        } else {
+                            memory.remove(elem, items, at, count);
+                        }
+                    }
+                    Ok(Flow::Next)
                 })
             }
             Expr::Return(_) | Expr::Stop => plain(|| Flow::Return(None)),
             Expr::Nothing | Expr::DebugInfo { .. } | Expr::LabelTable(_) => plain(|| Flow::Next),
-            Expr::Call { .. } | Expr::Context { .. } | Expr::ClassContext { .. } | Expr::Linked { .. } => {
+            _ => {
                 let value = self.expr(expr);
                 stmt_fn(move |code, vm, frame| {
                     vm.count(Work::Statement);
@@ -215,11 +288,87 @@ impl<L: LoaderRef> Code<L> {
                     Ok(Flow::Next)
                 })
             }
-            _ => {
-                let expr = expr.clone();
-                stmt_fn(move |_, vm, frame| vm.exec(frame, &expr, pc))
+        }
+    }
+
+    fn iterator(&mut self, iterator: &Expr, end: JumpTo, pc: usize) -> StmtFn<L> {
+        let (call, object) = match iterator {
+            Expr::Context { object, member, .. } => (&**member, Some(self.expr(object))),
+            call => (call, None),
+        };
+        let (call, link) = unlink(call);
+        let Expr::Call { callee, args } = call else { return failing("iterator that is not a call") };
+        if !matches!(callee, Callee::Native(_) | Callee::Final(_)) {
+            return failing("iterator called by name");
+        }
+        let values = args
+            .iter()
+            .enumerate()
+            .filter(|&(position, _)| position != 1)
+            .map(|(_, arg)| (!matches!(arg, Expr::Nothing)).then(|| self.expr(arg)))
+            .collect();
+        let targets = args.iter().enumerate().map(|(position, arg)| (position > 0).then(|| self.out(arg))).collect();
+        let each = Each { object, callee: *callee, link, values, targets, end, body: pc + 1 };
+        stmt_fn(move |code, vm, frame| {
+            vm.count(Work::Statement);
+            code.run_each(&each, vm, frame)
+        })
+    }
+
+    fn run_each(&self, each: &Each, vm: &mut Vm<L>, frame: &mut Frame) -> Result<Flow, Error> {
+        let this = frame.this;
+        let target = match each.object {
+            Some(object) => match self.eval(object, vm, frame, this)? {
+                Value::Object(Some(object)) if !vm.gone_for_script(object) => Some(object),
+                _ => return Ok(each.end.flow()),
+            },
+            None => this,
+        };
+        let function = vm.call_target(frame, each.callee, None, frame.class, each.link)?;
+        let mut values = Vec::with_capacity(each.values.len());
+        for value in &each.values {
+            values.push(match *value {
+                Some(value) => self.eval(value, vm, frame, this)?,
+                None => Value::Map,
+            });
+        }
+        let first_new = vm.store.objects.len() as u32;
+        let items = vm.iterate_items(&function, target, &values)?;
+        if each.targets.len() < 2 {
+            return Err(Error::Unsupported("iterator without a variable".to_owned()));
+        }
+        let walk = vm.list_walk(function.native_id, target, values, first_new);
+        let outs = natives::iterator_outs(function.native_id);
+        let mut iteration = Iteration { items, next: 0, targets: Arc::clone(&each.targets), outs, body: each.body, walk };
+        let flow = vm.advance(self, frame, &mut iteration, Flow::Next, each.end.flow())?;
+        frame.iterators.push(iteration);
+        Ok(flow)
+    }
+
+    fn out(&mut self, target: &Expr) -> Out {
+        match target {
+            Expr::DynArrayLength(array) => Out::Length(self.place(array)),
+            target => Out::Place(self.place(target)),
+        }
+    }
+
+    pub(super) fn write(&self, out: Out, vm: &mut Vm<L>, frame: &mut Frame, value: Value) -> Result<(), Error> {
+        let this = frame.this;
+        match out {
+            Out::Place(place) => {
+                if let Target::Place(place) = self.place_at(place, vm, frame, this)? {
+                    vm.write_place(frame, &place, value);
+                }
+            }
+            Out::Length(array) => {
+                if let Target::Place(place) = self.place_at(array, vm, frame, this)?
+                    && let Some((memory, items, elem)) = vm.array_mut(frame, &place)
+                {
+                    memory.resize(elem, items, int(&value).max(0) as usize);
+                }
             }
         }
+        Ok(())
     }
 
     fn case(&mut self, next: JumpTo, value: Option<&Expr>) -> StmtFn<L> {
@@ -242,14 +391,12 @@ impl<L: LoaderRef> Code<L> {
     }
 
     fn assignment(&mut self, target: &Expr, value: &Expr) -> StmtFn<L> {
-        let (value, target) = (self.expr(value), self.place(target));
+        let (value, target) = (self.expr(value), self.out(target));
         stmt_fn(move |code, vm, frame| {
             vm.count(Work::Statement);
             let this = frame.this;
             let value = code.eval(value, vm, frame, this)?;
-            if let Target::Place(place) = code.place_at(target, vm, frame, this)? {
-                vm.write_place(frame, &place, value);
-            }
+            code.write(target, vm, frame, value)?;
             Ok(Flow::Next)
         })
     }
@@ -271,7 +418,18 @@ impl<L: LoaderRef> Code<L> {
             Expr::NoObject => constant(Value::Object(None)),
             Expr::SelfObject => expr_fn(|_, _, frame, _| Ok(Value::Object(frame.this))),
             Expr::BoolVariable(inner) | Expr::Skip { value: inner, .. } | Expr::EatString(inner) => return self.expr(inner),
-            Expr::StructMember { value, .. } if !is_place(value) => eval_fallback(whole),
+            Expr::StructMember { member, value } if !is_place(value) => {
+                let (member, value) = (*member, self.expr(value));
+                expr_fn(move |code, vm, frame, context| {
+                    let index = vm.linked_member_index(frame, link, member)?;
+                    Ok(match code.eval(value, vm, frame, context)? {
+                        Value::Struct(members) => members.get(index).cloned().unwrap_or(Value::Int(0)),
+                        Value::Vector(v) => <[f32; 3]>::from(v).get(index).map_or(Value::Int(0), |&c| Value::Float(c)),
+                        Value::Rotator(r) => <[i32; 3]>::from(r).get(index).map_or(Value::Int(0), |&c| Value::Int(c)),
+                        _ => Value::Int(0),
+                    })
+                })
+            }
             Expr::NameConst(name) => {
                 let name = *name;
                 expr_fn(move |_, vm, frame, _| Ok(Value::Name(vm.name_const(frame, link, name))))
@@ -317,6 +475,25 @@ impl<L: LoaderRef> Code<L> {
                     })
                 })
             }
+            Expr::DynArrayLength(array) => {
+                let array = self.expr(array);
+                expr_fn(move |code, vm, frame, context| {
+                    Ok(match code.eval(array, vm, frame, context)? {
+                        Value::Array(elements) => Value::Int(elements.len() as i32),
+                        _ => Value::Int(0),
+                    })
+                })
+            }
+            Expr::New { outer, name, class, .. } => {
+                let given = |code: &mut Self, expr: &Expr| (!matches!(expr, Expr::Nothing)).then(|| code.expr(expr));
+                let (outer, name, class) = (given(self, outer), given(self, name), self.expr(class));
+                expr_fn(move |code, vm, frame, context| {
+                    let outer = outer.map(|outer| code.eval(outer, vm, frame, context)).transpose()?;
+                    let name = name.map(|name| code.eval(name, vm, frame, context)).transpose()?;
+                    let class = code.eval(class, vm, frame, context)?;
+                    vm.new_from(outer, name, class)
+                })
+            }
             Expr::StructCmpEq { left, right, .. } | Expr::StructCmpNe { left, right, .. } => {
                 let (left, right, equal) = (self.expr(left), self.expr(right), matches!(expr, Expr::StructCmpEq { .. }));
                 expr_fn(move |code, vm, frame, context| {
@@ -331,8 +508,8 @@ impl<L: LoaderRef> Code<L> {
                 })
             }
             Expr::PrimitiveCast { .. } | Expr::MetaCast { .. } | Expr::DynamicCast { .. } => self.cast_expr(whole),
-            Expr::Call { callee, args } => self.call(whole, *callee, args, link),
-            _ => eval_fallback(whole),
+            Expr::Call { callee, args } => self.call(*callee, args, link),
+            _ => unsupported(expr),
         };
         self.exprs.push(compiled);
         self.exprs.len() - 1
@@ -362,7 +539,7 @@ impl<L: LoaderRef> Code<L> {
                     Ok(vm.dynamic_cast(frame, link, class, value))
                 })
             }
-            _ => eval_fallback(whole),
+            _ => unsupported(expr),
         }
     }
 
@@ -421,88 +598,40 @@ impl<L: LoaderRef> Code<L> {
         self.places.len() - 1
     }
 
-    fn call(&mut self, whole: &Expr, callee: Callee, args: &[Expr], link: Option<u32>) -> ExprFn<L> {
+    /// A call with a skippable second argument (`&&`, `||`) evaluates both arguments itself and has no out arguments.
+    fn call(&mut self, callee: Callee, args: &[Expr], link: Option<u32>) -> ExprFn<L> {
         let skip = matches!(args, [_, Expr::Skip { .. }]);
-        let direct = matches!(callee, Callee::Native(_) | Callee::Final(_)) && link.is_some();
-        let operator = direct && args.len() <= 3 && !args.iter().any(|arg| matches!(arg, Expr::Nothing)) && !skip;
-        let logical = direct && skip && !matches!(args[0], Expr::Nothing);
-        let script = !skip
-            && match callee {
-                Callee::Virtual(_) | Callee::Global(_) | Callee::Final(_) => true,
-                Callee::Native(_) => link.is_some(),
-                Callee::Delegate { .. } => false,
-            };
-        if !operator && !logical && !script {
-            return eval_fallback(whole);
-        }
-        let args_compiled = args
+        let args = args
             .iter()
             .map(|arg| Arg {
-                value: (!matches!(arg, Expr::Nothing)).then(|| self.expr(arg)),
-                place: (script && is_place(arg)).then(|| self.place(arg)),
+                value: (skip || !matches!(arg, Expr::Nothing)).then(|| self.expr(arg)),
+                place: (!skip && is_place(arg)).then(|| self.place(arg)),
             })
             .collect();
-        let site = Site {
-            callee,
-            link,
-            args: args_compiled,
-            whole: whole.clone(),
-            operator,
-            logical,
-            script,
-            resolved: OnceLock::new(),
-            ways: Mutex::default(),
-        };
+        let site = Site { callee, link, args, skip, resolved: OnceLock::new(), ways: Ways::new() };
         expr_fn(move |code, vm, frame, context| code.run_call(&site, vm, frame, context))
     }
 
     fn run_call(&self, site: &Site, vm: &mut Vm<L>, frame: &mut Frame, context: Option<ObjectId>) -> Result<Value, Error> {
-        if let Some(function) = site.target(vm, frame) {
-            return self.run_direct(site, function, vm, frame, context);
-        }
-        if !site.script {
-            return vm.eval(frame, &site.whole, context);
-        }
         if vm.call_on_stub(frame, site.callee, context) {
             return Ok(Value::Int(0));
         }
         let class = vm.context_class(context)?.unwrap_or(frame.class);
+        if let Some(function) = site.target(vm, frame) {
+            return self.invoke(site, function, vm, frame, context, class);
+        }
         let key = match site.callee {
             Callee::Virtual(_) | Callee::Global(_) => vm.dispatch_key(site.callee, context, class).1,
             _ => None,
         };
-        if let Some(function) = key.and_then(|key| site.ways.lock().ok()?.get(key)) {
+        if let Some(function) = key.and_then(|key| vm.script.lookups.function_table.get(site.ways.get(key)?)).cloned() {
             return self.invoke(site, &function, vm, frame, context, class);
         }
         let function = vm.call_target(frame, site.callee, context, class, site.link)?;
-        if let Some(key) = key
-            && let Ok(mut ways) = site.ways.lock()
-        {
-            ways.put(key, &function);
+        if let Some(key) = key {
+            site.ways.put(key, &function);
         }
         self.invoke(site, &function, vm, frame, context, class)
-    }
-
-    fn run_direct(&self, site: &Site, function: &Arc<Function>, vm: &mut Vm<L>, frame: &mut Frame, context: Option<ObjectId>) -> Result<Value, Error> {
-        if vm.in_place_ok() {
-            if site.logical
-                && let Some(op) = function.native_id.filter(|_| function.is_logical())
-            {
-                return self.run_logical(site, op, vm, frame, context);
-            }
-            if site.operator
-                && let Some(op) = function.fast
-                && function.params.len() == site.args.len()
-            {
-                vm.context_class(context)?;
-                return self.run_in_place(site, op, first_is_out(function), vm, frame);
-            }
-        }
-        if !site.script {
-            return vm.eval(frame, &site.whole, context);
-        }
-        let class = vm.context_class(context)?.unwrap_or(frame.class);
-        self.invoke(site, function, vm, frame, context, class)
     }
 
     fn invoke(
@@ -514,53 +643,13 @@ impl<L: LoaderRef> Code<L> {
         context: Option<ObjectId>,
         class: ClassId,
     ) -> Result<Value, Error> {
-        let value = if function.is_native() {
-            self.call_native(site, function, vm, frame, context, class)?
-        } else {
-            let this = frame.this;
-            vm.call_script(frame, function, context, class, site.args.len(), |vm, frame, position, out| {
-                self.arg(&site.args[position], vm, frame, this, out)
-            })?
-        };
-        Ok(value.unwrap_or(Value::Int(0)))
+        if site.skip {
+            return self.run_skip(site, function, vm, frame, context, class);
+        }
+        Ok(vm.call_with(frame, function, &SiteArgs { code: self, site }, context, class)?.unwrap_or(Value::Int(0)))
     }
 
-    fn run_logical(&self, site: &Site, op: Native, vm: &mut Vm<L>, frame: &mut Frame, context: Option<ObjectId>) -> Result<Value, Error> {
-        vm.context_class(context)?;
-        let this = frame.this;
-        let (Some(first), Some(second)) = (site.args[0].value, site.args[1].value) else {
-            return vm.eval(frame, &site.whole, context);
-        };
-        let first = truthy(&self.eval(first, vm, frame, this)?);
-        if first == (op == Native::OrOr_BoolBool) {
-            return Ok(Value::Bool(first));
-        }
-        Ok(Value::Bool(truthy(&self.eval(second, vm, frame, this)?)))
-    }
-
-    fn run_in_place(&self, site: &Site, op: Native, first_out: bool, vm: &mut Vm<L>, frame: &mut Frame) -> Result<Value, Error> {
-        let this = frame.this;
-        let mut values = [Value::Map, Value::Map, Value::Map];
-        let mut out = None;
-        for (position, (value, arg)) in values.iter_mut().zip(&site.args).enumerate() {
-            if position == 0
-                && first_out
-                && let Some(place) = arg.place
-            {
-                let target = self.place_at(place, vm, frame, this)?;
-                (*value, out) = vm.out_arg(frame, target);
-            } else if let Some(operand) = arg.value {
-                *value = self.eval(operand, vm, frame, this)?;
-            }
-        }
-        let result = crate::operators::operate(op, &mut values[..site.args.len()]).unwrap_or(Value::Int(0));
-        if let Some(place) = out {
-            vm.write_place(frame, &place, std::mem::replace(&mut values[0], Value::Map));
-        }
-        Ok(result)
-    }
-
-    fn call_native(
+    fn run_skip(
         &self,
         site: &Site,
         function: &Arc<Function>,
@@ -568,46 +657,44 @@ impl<L: LoaderRef> Code<L> {
         frame: &mut Frame,
         context: Option<ObjectId>,
         class: ClassId,
-    ) -> Result<Option<Value>, Error> {
-        if let Some(op) = function.fast
-            && site.args.len() == function.params.len()
-            && site.args.len() <= 3
-            && vm.in_place_ok()
-        {
-            return Ok(Some(self.run_in_place(site, op, first_is_out(function), vm, frame)?));
-        }
+    ) -> Result<Value, Error> {
         let this = frame.this;
-        let mut values = vm.take_args();
-        let mut outs = vm.script.out_pool.pop().unwrap_or_default();
-        for (position, (arg, &param)) in site.args.iter().zip(&function.params).enumerate() {
-            values.push(match (arg.value, arg.place) {
-                (None, _) => Value::Map,
-                (Some(_), Some(place)) if function.is_out(param) => {
-                    let target = self.place_at(place, vm, frame, this)?;
-                    let (value, place) = vm.out_arg(frame, target);
-                    if let Some(place) = place {
-                        outs.push((position, place));
-                    }
-                    value
-                }
-                (Some(value), _) => self.eval(value, vm, frame, this)?,
-            });
+        let [Arg { value: Some(first), .. }, Arg { value: Some(second), .. }] = site.args[..] else { return Ok(Value::Int(0)) };
+        let first = truthy(&self.eval(first, vm, frame, this)?);
+        match function.native_id {
+            Some(Native::AndAnd_BoolBool) if !first => return Ok(Value::Bool(false)),
+            Some(Native::OrOr_BoolBool) if first => return Ok(Value::Bool(true)),
+            _ => {}
         }
-        vm.run_native(frame, function, context, class, values, outs)
-    }
-
-    fn arg(&self, arg: &Arg, vm: &mut Vm<L>, frame: &mut Frame, this: Option<ObjectId>, out: bool) -> Result<Option<(Value, Option<Place>)>, Error> {
-        let Some(value) = arg.value else { return Ok(None) };
-        if out && let Some(place) = arg.place {
-            let target = self.place_at(place, vm, frame, this)?;
-            return Ok(Some(vm.out_arg(frame, target)));
+        let second = self.eval(second, vm, frame, this)?;
+        if function.is_logical() && vm.in_place_ok() {
+            return Ok(Value::Bool(truthy(&second)));
         }
-        Ok(Some((self.eval(value, vm, frame, this)?, None)))
+        Ok(vm.call(function, context, class, [Value::Bool(first), second])?.unwrap_or(Value::Int(0)))
     }
 }
 
-fn first_is_out(function: &Function) -> bool {
-    function.params.first().is_some_and(|&param| function.is_out(param))
+pub(super) struct SiteArgs<'a, L> {
+    code: &'a Code<L>,
+    site: &'a Site,
+}
+
+impl<L: LoaderRef> SiteArgs<'_, L> {
+    pub(super) fn len(&self) -> usize {
+        self.site.args.len()
+    }
+
+    /// `None` for an argument the call left out.
+    pub(super) fn value(&self, vm: &mut Vm<L>, frame: &mut Frame, position: usize) -> Result<Option<Value>, Error> {
+        let this = frame.this;
+        self.site.args[position].value.map(|value| self.code.eval(value, vm, frame, this)).transpose()
+    }
+
+    /// `None` for an argument that is not a place.
+    pub(super) fn target(&self, vm: &mut Vm<L>, frame: &mut Frame, position: usize) -> Result<Option<Target>, Error> {
+        let this = frame.this;
+        self.site.args[position].place.map(|place| self.code.place_at(place, vm, frame, this)).transpose()
+    }
 }
 
 impl<L: LoaderRef> Vm<L> {
@@ -685,7 +772,7 @@ mod tests {
     }
 
     #[test]
-    fn logical_operators_compile_both_operands_and_delegates_run_the_tree_walk() {
+    fn logical_operators_and_delegates_compile_their_operands() {
         let and = Expr::Call {
             callee: Callee::Final(7),
             args: vec![Expr::True, Expr::Skip { size: 1, value: Box::new(Expr::False) }],
@@ -694,7 +781,7 @@ mod tests {
         let mut code = Code::<&crate::Loader>::of(&[]);
         code.expr(&Expr::Linked { link: 0, expr: Box::new(and) });
         code.expr(&delegate);
-        assert_eq!(code.exprs.len(), 4);
+        assert_eq!(code.exprs.len(), 5);
         assert!(code.places.is_empty());
     }
 
@@ -707,12 +794,12 @@ mod tests {
     }
 
     #[test]
-    fn operator_calls_compile_their_operands_only_when_linked() {
+    fn native_calls_compile_their_operands_linked_or_not() {
         let call = Expr::Call { callee: Callee::Native(0x90), args: vec![Expr::IntOne, Expr::IntZero] };
         let mut code = Code::<&crate::Loader>::of(&[]);
         code.expr(&call);
-        assert_eq!(code.exprs.len(), 1, "an unlinked call runs the tree walk");
+        assert_eq!(code.exprs.len(), 3);
         code.expr(&Expr::Linked { link: 0, expr: Box::new(call) });
-        assert_eq!(code.exprs.len(), 4, "a linked native call compiles its two operands");
+        assert_eq!(code.exprs.len(), 6);
     }
 }

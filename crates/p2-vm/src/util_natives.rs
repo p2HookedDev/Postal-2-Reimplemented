@@ -7,9 +7,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::config::{tuple_fields, unquote};
 use crate::input::INPUT_SECTION;
-use crate::native_id::Native;
+use crate::native_id::group;
 use crate::interp::float;
-use crate::natives::{bool_arg, float_arg, int_arg, set_out, text_arg};
+use crate::natives::{bool_arg, float_arg, int_arg, set_out, str_arg, text_arg};
 use crate::{Error, LoaderRef, NameId, ObjectId, PropertyName, Value, Vm};
 use crate::classes;
 
@@ -46,7 +46,13 @@ fn encode(text: &str) -> Vec<u8> {
 
 fn load_ini(path: &Path) -> Option<Arc<Ini>> {
     let mut cache = INI_CACHE.lock().ok()?;
-    cache.entry(path.to_path_buf()).or_insert_with(|| std::fs::read(path).ok().map(|bytes| Arc::new(Ini::parse(&decode(&bytes))))).clone()
+    // Get before insert: entry() would allocate the key on every hit.
+    if let Some(ini) = cache.get(path) {
+        return ini.clone();
+    }
+    let ini = std::fs::read(path).ok().map(|bytes| Arc::new(Ini::parse(&decode(&bytes))));
+    cache.insert(path.to_path_buf(), ini.clone());
+    ini
 }
 
 fn registry_entry(value: &str) -> RegistryEntry {
@@ -311,26 +317,26 @@ impl<L: LoaderRef> Vm<L> {
         self.map_stems().iter().any(|stem| stem.eq_ignore_ascii_case(wanted))
     }
 
-    pub(crate) fn util_native(&mut self, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
+    pub(crate) fn util_native(&mut self, native: group::Util, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
         let value = match native {
-            Native::Floor => Value::Float(float_arg(args, 0).floor()),
-            Native::Localize => Value::Str(self.localize(&text_arg(args, 0), &text_arg(args, 1), &text_arg(args, 2)).into()),
-            Native::GetLanguage => Value::Str(self.language().into()),
-            Native::GetDisplayLanguage => Value::Str(text_arg(args, 0).into()),
-            Native::SetLanguage => {
-                self.set_language(text_arg(args, 0));
+            group::Util::Floor => Value::Float(float_arg(args, 0).floor()),
+            group::Util::Localize => Value::Str(self.localize(str_arg(args, 0), str_arg(args, 1), str_arg(args, 2)).into()),
+            group::Util::GetLanguage => Value::Str(self.language().into()),
+            group::Util::GetDisplayLanguage => Value::Str(str_arg(args, 0).into()),
+            group::Util::SetLanguage => {
+                self.set_language(str_arg(args, 0));
                 Value::Bool(true)
             }
-            Native::InterpCurveEval => Value::Float(eval_curve(&curve_points(args.first()), float_arg(args, 1))),
-            Native::LoadFileToString => {
-                let loaded = std::fs::read(self.read_path(&text_arg(args, 1))).ok().map(|bytes| decode(&bytes));
+            group::Util::InterpCurveEval => Value::Float(eval_curve(&curve_points(args.first()), float_arg(args, 1))),
+            group::Util::LoadFileToString => {
+                let loaded = std::fs::read(self.read_path(str_arg(args, 1))).ok().map(|bytes| decode(&bytes));
                 let found = loaded.is_some();
                 set_out(args, 0, Value::Str(loaded.unwrap_or_default().into()));
                 Value::Bool(found)
             }
-            Native::SaveStringToFile => Value::Bool(std::fs::write(self.write_path(&text_arg(args, 1)), encode(&text_arg(args, 0))).is_ok()),
-            Native::FindFiles => {
-                let pattern = text_arg(args, 0).replace('\\', "/");
+            group::Util::SaveStringToFile => Value::Bool(std::fs::write(self.write_path(str_arg(args, 1)), encode(str_arg(args, 0))).is_ok()),
+            group::Util::FindFiles => {
+                let pattern = str_arg(args, 0).replace('\\', "/");
                 let (folder, file_pattern) = pattern.rsplit_once('/').unwrap_or((".", &pattern));
                 let (files, dirs) = (bool_arg(args, 1), bool_arg(args, 2));
                 let folders = [data_path(self.options.data_dir.as_deref(), folder), Some(self.resolve_path(folder))];
@@ -346,9 +352,9 @@ impl<L: LoaderRef> Vm<L> {
                 names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
                 Value::Array(names.into_iter().map(|name| Value::Str(name.into())).collect())
             }
-            Native::OpenLog => {
+            group::Util::OpenLog => {
                 if let Some(this) = this {
-                    let path = self.write_path(&format!("{}.txt", text_arg(args, 0).replace(['\\', '.'], "_")));
+                    let path = self.write_path(&format!("{}.txt", str_arg(args, 0).replace(['\\', '.'], "_")));
                     let opened = std::fs::OpenOptions::new().create(true).append(true).open(&path).is_ok();
                     if opened {
                         self.host.logs.insert(this, path);
@@ -358,74 +364,73 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 return Ok(None);
             }
-            Native::Logf => {
+            group::Util::Logf => {
                 let path = this.and_then(|this| self.host.logs.get(&this).cloned());
                 if let Some(mut file) = path.and_then(|path| std::fs::OpenOptions::new().append(true).open(path).ok()) {
                     use std::io::Write;
-                    let mut line: Vec<u8> = text_arg(args, 0).chars().map(|c| u8::try_from(c).unwrap_or(0x7F)).collect();
+                    let mut line: Vec<u8> = str_arg(args, 0).chars().map(|c| u8::try_from(c).unwrap_or(0x7F)).collect();
                     line.extend_from_slice(LINE_END);
                     let _ = file.write_all(&line);
                 }
                 return Ok(None);
             }
-            Native::CloseLog => {
+            group::Util::CloseLog => {
                 if let Some(this) = this {
                     self.host.logs.remove(&this);
                 }
                 return Ok(None);
             }
-            Native::Error => {
-                self.script_error(this, &text_arg(args, 0))?;
+            group::Util::Error => {
+                self.script_error(this, str_arg(args, 0))?;
                 return Ok(None);
             }
-            Native::GetURLMap | Native::GetMapFileName => Value::Str(self.map_name.clone().into()),
-            Native::GetMapName => Value::Str(self.get_map_name(&text_arg(args, 0), &text_arg(args, 1), int_arg(args, 2)).into()),
-            Native::DoesMapExist => Value::Bool(self.map_exists(&text_arg(args, 0))),
-            Native::GetAddressURL => Value::Str(format!(":{}", self.config_value("URL", "Port").unwrap_or_else(|| DEFAULT_PORT.to_owned())).into()),
-            Native::GetNetworkNumber | Native::GetPlayerNetworkAddress => Value::Str(String::new().into()),
-            Native::GetDefaultURL => Value::Str(self.config_value(DEFAULT_PLAYER_SECTION, &text_arg(args, 0)).unwrap_or_default().into()),
-            Native::UpdateURL => {
-                crate::travel::add_option(&mut self.last_url_options, &format!("{}={}", text_arg(args, 0), text_arg(args, 1)));
+            group::Util::GetURLMap | group::Util::GetMapFileName => Value::Str(self.map_name.clone().into()),
+            group::Util::GetMapName => Value::Str(self.get_map_name(str_arg(args, 0), str_arg(args, 1), int_arg(args, 2)).into()),
+            group::Util::DoesMapExist => Value::Bool(self.map_exists(str_arg(args, 0))),
+            group::Util::GetAddressURL => Value::Str(format!(":{}", self.config_value("URL", "Port").unwrap_or_else(|| DEFAULT_PORT.to_owned())).into()),
+            group::Util::GetNetworkNumber | group::Util::GetPlayerNetworkAddress => Value::Str(String::new().into()),
+            group::Util::GetDefaultURL => Value::Str(self.config_value(DEFAULT_PLAYER_SECTION, str_arg(args, 0)).unwrap_or_default().into()),
+            group::Util::UpdateURL => {
+                crate::travel::add_option(&mut self.last_url_options, &format!("{}={}", str_arg(args, 0), str_arg(args, 1)));
                 if bool_arg(args, 2) {
-                    self.save_setting(DEFAULT_PLAYER_SECTION, &text_arg(args, 0), &text_arg(args, 1));
+                    self.save_setting(DEFAULT_PLAYER_SECTION, str_arg(args, 0), str_arg(args, 1));
                 }
                 return Ok(None);
             }
-            Native::GetNextInt => Value::Str(self.registry_entry(&text_arg(args, 0), int_arg(args, 1)).map(|e| e.name).unwrap_or_default().into()),
-            Native::GetNextIntDesc => {
-                let entry = self.registry_entry(&text_arg(args, 0), int_arg(args, 1)).unwrap_or_default();
+            group::Util::GetNextInt => Value::Str(self.registry_entry(str_arg(args, 0), int_arg(args, 1)).map(|e| e.name).unwrap_or_default().into()),
+            group::Util::GetNextIntDesc => {
+                let entry = self.registry_entry(str_arg(args, 0), int_arg(args, 1)).unwrap_or_default();
                 set_out(args, 2, Value::Str(entry.name.into()));
                 set_out(args, 3, Value::Str(entry.description.into()));
                 return Ok(None);
             }
-            Native::GetNextSkin => {
-                let entry = self.next_skin_entry(&text_arg(args, 0), &text_arg(args, 1), int_arg(args, 2)).unwrap_or_default();
+            group::Util::GetNextSkin => {
+                let entry = self.next_skin_entry(str_arg(args, 0), str_arg(args, 1), int_arg(args, 2)).unwrap_or_default();
                 set_out(args, 3, Value::Str(entry.name.into()));
                 set_out(args, 4, Value::Str(entry.description.into()));
                 return Ok(None);
             }
-            Native::ParseKillMessage => Value::Str(parse_kill_message(&text_arg(args, 0), &text_arg(args, 1), &text_arg(args, 2)).into()),
-            Native::DeleteSave => Value::Bool(self.delete_save(int_arg(args, 0))),
-            Native::IsWorkshopBuild => Value::Bool(true),
-            Native::IsSteamDeck | Native::SteamGetAchievement | Native::LaunchDLC => Value::Bool(false),
-            Native::SteamGetStatFloat => Value::Float(-1.0),
-            Native::SteamGetStatInt => Value::Int(-1),
-            Native::SteamUnlockAchievement | Native::SteamLockAchievement | Native::SteamRequestStats | Native::SteamSetStatInt | Native::SteamSetStatFloat
-            | Native::SteamResetStats | Native::SteamIndicateAchievementProgress | Native::SteamPurgeWorkshop => {
+            group::Util::ParseKillMessage => Value::Str(parse_kill_message(str_arg(args, 0), str_arg(args, 1), str_arg(args, 2)).into()),
+            group::Util::DeleteSave => Value::Bool(self.delete_save(int_arg(args, 0))),
+            group::Util::IsWorkshopBuild => Value::Bool(true),
+            group::Util::IsSteamDeck | group::Util::SteamGetAchievement | group::Util::LaunchDLC => Value::Bool(false),
+            group::Util::SteamGetStatFloat => Value::Float(-1.0),
+            group::Util::SteamGetStatInt => Value::Int(-1),
+            group::Util::SteamUnlockAchievement | group::Util::SteamLockAchievement | group::Util::SteamRequestStats | group::Util::SteamSetStatInt | group::Util::SteamSetStatFloat
+            | group::Util::SteamResetStats | group::Util::SteamIndicateAchievementProgress | group::Util::SteamPurgeWorkshop => {
                 return Ok(None);
             }
-            Native::ResetKeyboard => {
-                if this.is_some_and(|this| self.store.object_of(this, classes::PlayerController::Player).is_some()) {
+            group::Util::ResetKeyboard => {
+                if this.is_some_and(|this| self.store.read_or(this, classes::PlayerController::Player, None).is_some()) {
                     self.reset_key_bindings();
                 }
                 return Ok(None);
             }
-            Native::CopyToClipboard => {
+            group::Util::CopyToClipboard => {
                 copy_to_clipboard(text_arg(args, 0));
                 return Ok(None);
             }
-            Native::PasteFromClipboard => Value::Str(paste_from_clipboard().into()),
-            _ => return Err(Error::unknown_native(native)),
+            group::Util::PasteFromClipboard => Value::Str(paste_from_clipboard().into()),
         };
         Ok(Some(value))
     }
@@ -450,9 +455,9 @@ impl<L: LoaderRef> Vm<L> {
         data_read_path(self.options.data_dir.as_deref(), path).unwrap_or_else(|| self.resolve_path(path))
     }
 
-    fn set_language(&mut self, language: String) {
+    fn set_language(&mut self, language: &str) {
         if !language.eq_ignore_ascii_case(&self.language()) {
-            self.host.configs.language = Some(language);
+            self.host.configs.language = Some(language.to_owned());
         }
     }
 
@@ -510,11 +515,11 @@ impl<L: LoaderRef> Vm<L> {
 
 impl<L: LoaderRef> Vm<L> {
     fn subtitle_manager(&self) -> Option<ObjectId> {
-        self.store.object_of(self.player()?, classes::PlayerController::SubtitleManager)
+        self.store.read_or(self.player()?, classes::PlayerController::SubtitleManager, None)
     }
 
     fn subtitle_time(&self) -> f32 {
-        self.level.map_or(0.0, |level| self.store.float_of(level, classes::LevelInfo::TimeSeconds))
+        self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0))
     }
 
     fn subtitle_array(&self, manager: ObjectId, array: impl PropertyName) -> Vec<Value> {
@@ -561,7 +566,7 @@ impl<L: LoaderRef> Vm<L> {
             && let Some((index, found)) = subtitled
         {
             added = true;
-            invalid.push(Value::Struct(vec![Value::Object(Some(found)), Value::Float(now + self.store.float_of(manager, classes::SubtitleManager::InvalidTime))]));
+            invalid.push(Value::Struct(vec![Value::Object(Some(found)), Value::Float(now + self.store.read_or(manager, classes::SubtitleManager::InvalidTime, 0.0))]));
             let actor_index = actor.map_or(-1, |actor| self.subtitle_actor_index(manager, actor));
             let mut pending = self.subtitle_array(manager, classes::SubtitleManager::PendingSounds);
             let entry = Value::Struct(vec![Value::Object(Some(found)), Value::Object(actor), Value::Float(now + SUBTITLE_DELAY), Value::Int(index as i32), Value::Int(actor_index)]);

@@ -1057,10 +1057,12 @@ fn hurt_radius_reaches_nearby_actors() {
     let vector = |v: [f32; 3]| Value::Vector(v.into());
     let exploded = Value::Object(Some(vm.stub("BaseFX.ExplodedDamage", "Class")));
     let blast = |vm: &mut Vm<&Loader>, centre: [f32; 3]| {
-        vm.diagnostics.trace = Some(Vec::new());
+        vm.profile_functions(FunctionProfiling::On);
         let mut args = vec![Value::Float(50.0), Value::Float(200.0), exploded.clone(), Value::Float(1000.0), vector(centre)];
         vm.call_native("HurtRadius", vm.level(), &mut args).unwrap();
-        vm.diagnostics.trace.take().unwrap().iter().filter(|f| *f == "TakeDamage").count()
+        let calls = vm.take_function_profile().iter().filter(|(name, _)| name.ends_with(".TakeDamage")).map(|(_, time)| time.calls).sum::<u64>();
+        vm.profile_functions(FunctionProfiling::Off);
+        calls
     };
     let far = blast(&mut vm, [at[0], at[1], at[2] + 100_000.0]);
     let near = blast(&mut vm, [at[0] + 30.0, at[1], at[2]]);

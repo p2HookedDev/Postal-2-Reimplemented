@@ -4,7 +4,7 @@ use crate::interp::int;
 use crate::{Error, LoaderRef, ObjectId, Value, Vm, Kind};
 use super::{
     AIR_BURST_SPEED, Bases, MAX_ITERATIONS, MIN_AIR_CONTROL, MIN_FLOOR_Z, MIN_LANDING_SECONDS, MIN_LANDING_TIME,
-    MoveHit, VolumeProps, horizontal_size, substep, two_wall_adjust,
+    MoveHit, VolumeProps, horizontal_size, pawn::clamp_size, substep, two_wall_adjust,
 };
 use crate::classes;
 
@@ -20,18 +20,18 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn fall_step_move(&mut self, actor: ObjectId, velocity: Vector, adjusted: Vector) -> Result<Option<MoveHit>, Error> {
-        self.set_vector(actor, classes::Actor::Velocity, velocity);
+        self.store.set_vector(actor, classes::Actor::Velocity, velocity);
         let hit = self.move_actor(actor, adjusted, Bases::Block)?;
         Ok((!self.store.is_deleted(actor)).then_some(hit))
     }
 
     pub(super) fn phys_falling(&mut self, pawn: ObjectId, delta: f32, mut iterations: u32) -> Result<(), Error> {
         let mut real_acceleration = self.store.vector(pawn, classes::Actor::Acceleration);
-        let accel_rate = self.store.float_of(pawn, classes::Pawn::AccelRate);
+        let accel_rate = self.store.read_or(pawn, classes::Pawn::AccelRate, 0.0);
         let (mut acceleration, bound_speed) = self.air_acceleration(pawn, real_acceleration, accel_rate, delta);
         let constant = self.store.vector(pawn, classes::Pawn::ConstantAcceleration);
-        let ai = self.store.object_of(pawn, classes::Pawn::Controller).is_some_and(|c| self.store.is_a(c, Kind::AIController));
-        let mass = self.store.float_of(pawn, classes::Actor::Mass);
+        let ai = self.store.read_or(pawn, classes::Pawn::Controller, None).is_some_and(|c| self.store.is_a(c, Kind::AIController));
+        let mass = self.store.read_or(pawn, classes::Actor::Mass, 0.0);
         let mut remaining = delta;
         while remaining > 0.0 && iterations < MAX_ITERATIONS {
             iterations += 1;
@@ -54,16 +54,16 @@ impl<L: LoaderRef> Vm<L> {
             if hit.time < 1.0 {
                 if hit.normal[2] >= MIN_FLOOR_Z {
                     let left = (1.0 - hit.time) * tick + remaining;
-                    if !self.store.flag_of(pawn, classes::Actor::bJustTeleported) && hit.time > MIN_LANDING_TIME && hit.time * tick > MIN_LANDING_SECONDS {
+                    if !self.store.read_or(pawn, classes::Actor::bJustTeleported, false) && hit.time > MIN_LANDING_TIME && hit.time * tick > MIN_LANDING_SECONDS {
                         let moved = self.store.vector(pawn, classes::Actor::Location) - old_location;
-                        self.set_vector(pawn, classes::Actor::Velocity, moved * (1.0 / (hit.time * tick)));
+                        self.store.set_vector(pawn, classes::Actor::Velocity, moved * (1.0 / (hit.time * tick)));
                     }
                     return self.process_landed(pawn, hit.normal, hit.actor, left, iterations);
                 }
                 if real_acceleration == Vector::ZERO && ai {
                     acceleration = Vector::new(velocity[0], velocity[1], 0.0).safe_normal() * accel_rate;
                     real_acceleration = acceleration;
-                    self.set_vector(pawn, classes::Actor::Acceleration, acceleration);
+                    self.store.set_vector(pawn, classes::Actor::Acceleration, acceleration);
                 } else {
                     self.process_hit_wall(pawn, hit.normal, hit.actor)?;
                 }
@@ -86,23 +86,20 @@ impl<L: LoaderRef> Vm<L> {
                 let moved = (self.store.vector(pawn, classes::Actor::Location) - old_location) * (1.0 / tick);
                 old_velocity = [moved[0], moved[1], old_velocity[2]].into();
             }
-            if !self.store.flag_of(pawn, classes::Actor::bJustTeleported) {
+            if !self.store.read_or(pawn, classes::Actor::bJustTeleported, false) {
                 let VolumeProps { terminal_velocity: terminal, zone_velocity, .. } = self.volume(pawn);
                 let moved = ((self.store.vector(pawn, classes::Actor::Location) - old_location) * (1.0 / tick)) - zone_velocity;
-                let mut velocity = if moved[2] < old_velocity[2] || old_velocity[2] >= 0.0 { (moved * 2.0) - old_velocity } else { moved };
-                if velocity.dot(velocity) > terminal * terminal {
-                    velocity = velocity.safe_normal() * terminal;
-                }
-                self.set_vector(pawn, classes::Actor::Velocity, velocity);
+                let velocity = if moved[2] < old_velocity[2] || old_velocity[2] >= 0.0 { (moved * 2.0) - old_velocity } else { moved };
+                self.store.set_vector(pawn, classes::Actor::Velocity, clamp_size(velocity, terminal));
             }
         }
-        self.set_vector(pawn, classes::Actor::Acceleration, real_acceleration);
+        self.store.set_vector(pawn, classes::Actor::Acceleration, real_acceleration);
         Ok(())
     }
 
     fn air_acceleration(&mut self, pawn: ObjectId, mut acceleration: Vector, accel_rate: f32, delta: f32) -> (Vector, f32) {
         acceleration[2] = 0.0;
-        let mut air_control = self.store.float_of(pawn, classes::Pawn::AirControl);
+        let mut air_control = self.store.read_or(pawn, classes::Pawn::AirControl, 0.0);
         if air_control > MIN_AIR_CONTROL {
             let (radius, height) = self.store.collision_size(pawn);
             let mut test = ((acceleration.safe_normal() * (air_control * accel_rate)) + self.store.vector(pawn, classes::Actor::Velocity)) * delta;
@@ -117,32 +114,30 @@ impl<L: LoaderRef> Vm<L> {
         let mut bound_speed = 0.0;
         if speed < AIR_BURST_SPEED && air_control > 0.0 {
             max_accel += (AIR_BURST_SPEED - speed) / delta;
-        } else if speed >= self.store.float_of(pawn, classes::Pawn::GroundSpeed) {
+        } else if speed >= self.store.read_or(pawn, classes::Pawn::GroundSpeed, 0.0) {
             if air_control <= MIN_AIR_CONTROL {
                 max_accel = 1.0;
             } else {
                 bound_speed = speed;
             }
         }
-        if acceleration.dot(acceleration) > max_accel * max_accel {
-            acceleration = acceleration.safe_normal() * max_accel;
-        }
-        self.set_vector(pawn, classes::Actor::Acceleration, acceleration);
+        acceleration = clamp_size(acceleration, max_accel);
+        self.store.set_vector(pawn, classes::Actor::Acceleration, acceleration);
         (acceleration, bound_speed)
     }
 
     fn process_landed(&mut self, pawn: ObjectId, hit_normal: Vector, floor: Option<ObjectId>, left: f32, iterations: u32) -> Result<(), Error> {
-        self.set_vector(pawn, classes::Pawn::Floor, hit_normal);
+        self.store.set_vector(pawn, classes::Pawn::Floor, hit_normal);
         if self.store.physics_of(pawn) == Some(EPhysics::Falling) {
             let alive = self.store.get(pawn, classes::Pawn::Health).as_ref().map_or(1, int) > 0;
             self.set_physics(pawn, if alive { EPhysics::Walking } else { EPhysics::None }, Some((floor, hit_normal)))?;
         }
         if self.store.physics_of(pawn) == Some(EPhysics::Walking) {
             let direction = self.store.vector(pawn, classes::Actor::Acceleration).safe_normal();
-            self.set_vector(pawn, classes::Actor::Acceleration, direction);
+            self.store.set_vector(pawn, classes::Actor::Acceleration, direction);
         }
         let args = [Value::Vector(hit_normal)];
-        let handled = match self.store.object_of(pawn, classes::Pawn::Controller) {
+        let handled = match self.store.read_or(pawn, classes::Pawn::Controller, None) {
             Some(controller) => self.event_bool(controller, crate::states::Event::NotifyLanded, args.clone())?,
             None => false,
         };

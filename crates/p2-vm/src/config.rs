@@ -52,13 +52,13 @@ impl Configs {
     }
 }
 
-struct AudioSettings {
-    music_volume: f32,
-    sound_volume: f32,
-    ambient_volume: f32,
-    channels: usize,
-    reverse_stereo: bool,
-    rolloff: f32,
+pub struct AudioSettings {
+    pub music_volume: f32,
+    pub sound_volume: f32,
+    pub ambient_volume: f32,
+    pub channels: usize,
+    pub reverse_stereo: bool,
+    pub rolloff: f32,
 }
 
 impl Default for AudioSettings {
@@ -183,28 +183,8 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    pub fn music_volume(&self) -> f32 {
-        self.host.configs.audio.music_volume
-    }
-
-    pub fn sound_volume(&self) -> f32 {
-        self.host.configs.audio.sound_volume
-    }
-
-    pub fn ambient_volume(&self) -> f32 {
-        self.host.configs.audio.ambient_volume
-    }
-
-    pub fn audio_channels(&self) -> usize {
-        self.host.configs.audio.channels
-    }
-
-    pub fn reverse_stereo(&self) -> bool {
-        self.host.configs.audio.reverse_stereo
-    }
-
-    pub fn rolloff(&self) -> f32 {
-        self.host.configs.audio.rolloff
+    pub fn audio(&self) -> &AudioSettings {
+        &self.host.configs.audio
     }
 
     pub(crate) fn ini_name(&self, reference: &str) -> Option<String> {
@@ -733,15 +713,15 @@ mod tests {
         let empty = std::env::temp_dir();
         let loader = Loader::new(&empty, &[]).unwrap();
         let mut vm = Vm::new(&loader);
-        assert_eq!(vm.rolloff(), 1.0);
+        assert_eq!(vm.audio().rolloff, 1.0);
         vm.add_config("System", Ini::parse("[ALAudio.ALAudioSubsystem]
 Rolloff=0.900000
 "));
-        assert_eq!(vm.rolloff(), 0.9);
+        assert_eq!(vm.audio().rolloff, 0.9);
         vm.add_config("System", Ini::parse("[ALAudio.ALAudioSubsystem]
 Rolloff=0
 "));
-        assert_eq!(vm.rolloff(), 1.0);
+        assert_eq!(vm.audio().rolloff, 1.0);
     }
 
     #[test]

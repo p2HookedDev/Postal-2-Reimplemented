@@ -32,7 +32,7 @@ impl PhotoMode {
         if !self.hide_player {
             return None;
         }
-        vm.store.object_of(vm.player()?, classes::Controller::Pawn)
+        vm.store.read_or(vm.player()?, classes::Controller::Pawn, None)
     }
 }
 

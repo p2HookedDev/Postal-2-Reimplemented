@@ -24,7 +24,7 @@ pub(crate) enum OldZone {
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn default_physics_volume(&mut self) -> Result<Option<ObjectId>, Error> {
         let Some(level) = self.level else { return Ok(None) };
-        if let Some(volume) = self.store.object_of(level, classes::Actor::PhysicsVolume) {
+        if let Some(volume) = self.store.read_or(level, classes::Actor::PhysicsVolume, None) {
             return Ok(Some(volume));
         }
         let Ok(class) = self.find_class("Engine", "DefaultPhysicsVolume") else { return Ok(None) };
@@ -36,8 +36,8 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn physics_volume_at(&mut self, point: Vector, touching: Option<ObjectId>) -> Result<Option<ObjectId>, Error> {
         let Some(default) = self.default_physics_volume()? else { return Ok(None) };
-        let default = (default, self.store.int_of(default, classes::PhysicsVolume::Priority));
-        let candidate = |vm: &Self, v: ObjectId| (!vm.store.is_deleted(v) && vm.store.is_a(v, Kind::PhysicsVolume)).then(|| vm.store.int_of(v, classes::PhysicsVolume::Priority));
+        let default = (default, self.store.read_or(default, classes::PhysicsVolume::Priority, 0));
+        let candidate = |vm: &Self, v: ObjectId| (!vm.store.is_deleted(v) && vm.store.is_a(v, Kind::PhysicsVolume)).then(|| vm.store.read_or(v, classes::PhysicsVolume::Priority, 0));
         if let Some(actor) = touching {
             let touched = self.store.object_list(actor, classes::Actor::Touching);
             return Ok(Some(highest_priority(self, default, touched, candidate, |vm, v| vm.encompasses(v, point))));
@@ -111,7 +111,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn check_volume_place(&mut self, volume: ObjectId, frame: u64) -> bool {
-        let Some(brush) = self.store.object_of(volume, classes::Actor::Brush) else { return false };
+        let Some(brush) = self.store.read_or(volume, classes::Actor::Brush, None) else { return false };
         let placement = self.placement(volume);
         if let Some(place) = self.world.primitives.volumes.get_mut(&volume)
             && place.brush == brush
@@ -136,7 +136,7 @@ impl<L: LoaderRef> Vm<L> {
         let frame = self.world.frame;
         let linked = |vm: &Self, actor: ObjectId| !vm.store.is_deleted(actor) && !vm.store.is_a(actor, Kind::Volume) && !vm.store.is_a(actor, Kind::LevelInfo);
         let inside: Vec<(ObjectId, Vector)> =
-            actors.iter().copied().filter(|&actor| linked(self, actor) && self.store.flag_of(actor, classes::Actor::bCollideActors)).map(|actor| (actor, self.store.vector(actor, classes::Actor::Location))).collect();
+            actors.iter().copied().filter(|&actor| linked(self, actor) && self.store.read_or(actor, classes::Actor::bCollideActors, false)).map(|actor| (actor, self.store.vector(actor, classes::Actor::Location))).collect();
         for &volume in actors {
             if self.store.is_deleted(volume) || !self.store.is_a(volume, Kind::Volume) || !self.check_volume_place(volume, frame) {
                 continue;
@@ -163,7 +163,7 @@ impl<L: LoaderRef> Vm<L> {
         let mut first: Option<(ObjectId, f32)> = None;
         for entry in &self.world.primitives.volume_table {
             let volume = entry.volume;
-            if self.store.is_deleted(volume) || !self.store.flag_of(volume, classes::PhysicsVolume::bWaterVolume) {
+            if self.store.is_deleted(volume) || !self.store.read_or(volume, classes::PhysicsVolume::bWaterVolume, false) {
                 continue;
             }
             let Some(time) = self.world.primitives.volumes.get(&volume).and_then(|place| place.line_time(start, end)) else { continue };
@@ -189,7 +189,7 @@ impl<L: LoaderRef> Vm<L> {
         if own_volume {
             self.volume_moved(actor);
         }
-        let touching = (self.store.flag_of(actor, classes::Actor::bCollideActors) && events == ZoneEvents::Sent && zone_from == OldZone::Region).then_some(actor);
+        let touching = (self.store.read_or(actor, classes::Actor::bCollideActors, false) && events == ZoneEvents::Sent && zone_from == OldZone::Region).then_some(actor);
         let location = self.store.vector(actor, classes::Actor::Location);
         let (zone, leaf, number) = self.region_at(location);
         let region = self.region_of(actor);
@@ -213,7 +213,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let location = self.store.vector(actor, classes::Actor::Location);
         let new = self.physics_volume_at(location, touching)?;
-        let old = self.store.object_of(actor, classes::Actor::PhysicsVolume);
+        let old = self.store.read_or(actor, classes::Actor::PhysicsVolume, None);
         let object = |o: Option<ObjectId>| Value::Object(o);
         if !self.store.is_a(actor, Kind::Pawn) {
             if events == ZoneEvents::Silent {
@@ -230,7 +230,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             return Ok(());
         }
-        let eyes = [location[0], location[1], location[2] + self.store.float_of(actor, classes::Pawn::BaseEyeHeight)];
+        let eyes = [location[0], location[1], location[2] + self.store.read_or(actor, classes::Pawn::BaseEyeHeight, 0.0)];
         let head = self.physics_volume_at(eyes.into(), touching)?;
         if new != old {
             if events == ZoneEvents::Sent {
@@ -238,7 +238,7 @@ impl<L: LoaderRef> Vm<L> {
                     self.event(old, crate::states::Event::PawnLeavingVolume, [object(Some(actor))])?;
                     self.event(actor, crate::states::Event::PhysicsVolumeChange, [object(new)])?;
                 }
-                if let Some(controller) = self.store.object_of(actor, classes::Pawn::Controller) {
+                if let Some(controller) = self.store.read_or(actor, classes::Pawn::Controller, None) {
                     self.event(controller, crate::states::Event::NotifyPhysicsVolumeChange, [object(new)])?;
                 }
             }
@@ -247,9 +247,9 @@ impl<L: LoaderRef> Vm<L> {
                 self.event(new, crate::states::Event::PawnEnteredVolume, [object(Some(actor))])?;
             }
         }
-        if head != self.store.object_of(actor, classes::Pawn::HeadVolume) {
+        if head != self.store.read_or(actor, classes::Pawn::HeadVolume, None) {
             if events == ZoneEvents::Sent {
-                let handled = match self.store.object_of(actor, classes::Pawn::Controller) {
+                let handled = match self.store.read_or(actor, classes::Pawn::Controller, None) {
                     Some(controller) => self.event_bool(controller, crate::states::Event::NotifyHeadVolumeChange, [object(head)])?,
                     None => false,
                 };

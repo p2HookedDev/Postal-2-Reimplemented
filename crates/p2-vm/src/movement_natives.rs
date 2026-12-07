@@ -66,8 +66,8 @@ impl<L: LoaderRef> Vm<L> {
         rotation.pitch = signed_pitch(rotation.pitch);
         self.store.set(controller, classes::Actor::Rotation, Value::Rotator(rotation));
         let stair = self.stair_pitch(controller, pawn, rotation);
-        let now = self.level.map_or(0.0, |level| self.store.float_of(level, classes::LevelInfo::TimeSeconds));
-        let since = now - self.store.float_of(controller, classes::Controller::GroundPitchTime);
+        let now = self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0));
+        let since = now - self.store.read_or(controller, classes::Controller::GroundPitchTime, 0.0);
         let (pitch, restart) = stair_step(rotation.pitch, stair, delta, since);
         if restart {
             self.store.set(controller, classes::Controller::GroundPitchTime, Value::Float(now));
@@ -77,10 +77,10 @@ impl<L: LoaderRef> Vm<L> {
 
     fn stair_pitch(&mut self, controller: ObjectId, pawn: ObjectId, rotation: Rotator) -> i32 {
         let location = self.store.vector(pawn, classes::Actor::Location);
-        let eye_height = self.store.float_of(pawn, classes::Pawn::BaseEyeHeight);
+        let eye_height = self.store.read_or(pawn, classes::Pawn::BaseEyeHeight, 0.0);
         let eyes = location + Vector::new(0.0, 0.0, eye_height);
-        let height = self.store.float_of(pawn, classes::Actor::CollisionHeight) + eye_height;
-        let radius = self.store.float_of(pawn, classes::Actor::CollisionRadius);
+        let height = self.store.read_or(pawn, classes::Actor::CollisionHeight, 0.0) + eye_height;
+        let radius = self.store.read_or(pawn, classes::Actor::CollisionRadius, 0.0);
         let extent = Vector::new(radius, radius, 1.0);
         let direction = Rotator::new(0, rotation.yaw, rotation.roll).vector();
         let source = Some(controller);
@@ -118,7 +118,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn end_climb_ladder(&mut self, controller: ObjectId, pawn: Option<ObjectId>) {
         let moving = self.script.states.of(controller).and_then(|s| s.latent_move) == Some(LatentMove::MoveToward);
-        let target = self.store.object_of(controller, classes::Controller::MoveTarget).filter(|&target| self.store.is_a(target, Kind::Ladder));
+        let target = self.store.read_or(controller, classes::Controller::MoveTarget, None).filter(|&target| self.store.is_a(target, Kind::Ladder));
         let (true, Some(pawn), Some(target)) = (moving, pawn, target) else { return };
         if self.may_overlap(pawn, target) && self.shapes_overlap(pawn, target) {
             self.store.set(pawn, classes::Pawn::Anchor, Value::Object(Some(target)));

@@ -37,7 +37,7 @@ p2_math::retail_enum! {
 impl<L: LoaderRef> Vm<L> {
     /// The level's net mode; no level counts as a standalone game.
     pub(crate) fn net_mode(&self) -> Option<ENetMode> {
-        self.level.map_or(Some(ENetMode::Standalone), |level| ENetMode::from_byte(self.store.byte_of(level, classes::LevelInfo::NetMode)))
+        self.level.map_or(Some(ENetMode::Standalone), |level| ENetMode::from_byte(self.store.read_or(level, classes::LevelInfo::NetMode, 0u8)))
     }
 }
 
@@ -65,7 +65,7 @@ p2_math::retail_enum! {
 
 impl ESoundOcclusion {
     pub fn of<L: LoaderRef>(vm: &Vm<L>, actor: Option<ObjectId>) -> Self {
-        actor.map_or(Self::Default, |actor| Self::from_byte(vm.store.byte_of(actor, classes::Actor::SoundOcclusion)))
+        actor.map_or(Self::Default, |actor| Self::from_byte(vm.store.read_or(actor, classes::Actor::SoundOcclusion, 0u8)))
     }
 }
 
@@ -108,7 +108,7 @@ p2_math::retail_enum! {
 impl<L: LoaderRef> Vm<L> {
 
     pub fn draw_type_of(&self, actor: ObjectId) -> Option<EDrawType> {
-        EDrawType::from_byte(self.store.byte_of(actor, classes::Actor::DrawType))
+        EDrawType::from_byte(self.store.read_or(actor, classes::Actor::DrawType, 0u8))
     }
 }
 

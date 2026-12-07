@@ -2,7 +2,7 @@ use std::sync::Arc;
 use p2_script::Type;
 use crate::memory::{LayoutId, Mem, StructKind};
 use crate::script_hooks::ScriptHook;
-use crate::{ClassId, Error, ObjectId, LoaderRef, Value, Vm, natives, zero_slot};
+use crate::{ClassId, Error, ObjectId, LoaderRef, Value, Vm, natives};
 use p2_script::flags::{FUNC_LATENT, FUNC_SINGULAR};
 use super::{
     ARG_POOL, FRAME_POOL, Flow, Frame, Function, MAX_SCRIPT_DEPTH, Place,
@@ -123,7 +123,6 @@ impl<L: LoaderRef> Vm<L> {
             locals,
             |vm, locals, _, index| vm.store.memory.read_field(&vm.store.memory.get(function.mem).fields[index], locals),
             |vm, function, this, class, locals| {
-                vm.trace_call(function);
                 vm.count(crate::profiling::Work::ScriptCall);
                 vm.interpret(function, this, class, locals)
             },
@@ -225,14 +224,7 @@ impl<L: LoaderRef> Vm<L> {
         result
     }
 
-    fn trace_call(&mut self, function: &Function) {
-        if let Some(trace) = &mut self.diagnostics.trace {
-            trace.push(function.object_name.clone());
-        }
-    }
-
     fn run_values(&mut self, function: &Arc<Function>, this: Option<ObjectId>, class: ClassId, mut args: Vec<Value>) -> Result<(Option<Value>, Vec<Value>), Error> {
-        self.trace_call(function);
         if let Some(op) = function.fast {
             return Ok((Some(crate::operators::operate(op, &mut args).unwrap_or(Value::Int(0))), args));
         }
@@ -245,10 +237,7 @@ impl<L: LoaderRef> Vm<L> {
                     if function.flags & FUNC_LATENT != 0 {
                         self.script.latent.sleep = Some(0.0);
                     }
-                    function.return_value.map(|index| {
-                        let field = &function.layout.properties[index];
-                        zero_slot(&field.ty, field.array_dim)
-                    })
+                    function.zero_return()
                 }
                 Err(e) => return Err(e),
             };
@@ -280,13 +269,10 @@ impl<L: LoaderRef> Vm<L> {
             Frame { function: Arc::clone(function), this, class, locals, switch: None, iterators: Vec::new(), pc: 0 };
         let (mut pc, mut steps) = (0, 0);
         let compiled = self.compiled(function);
-        while let Some(statement) = function.statements.get(pc) {
+        while pc < function.statements.len() {
             steps += 1;
             if steps > RUNAWAY {
                 return Err(Error::Unsupported(format!("runaway loop in {}", frame.function.object_name)));
-            }
-            if let Some(trace) = &mut self.diagnostics.trace {
-                trace.push(format!("@{:04x}", statement.offset));
             }
             let flow = compiled.run(self, &mut frame, pc)?;
             match flow {

@@ -5,11 +5,11 @@ use crate::classes;
 impl<L: LoaderRef> Vm<L> {
     fn overlap_side(&self, actor: ObjectId) -> OverlapSide {
         OverlapSide {
-            brush: self.store.object_of(actor, classes::Actor::Brush).is_some() && self.store.is_a(actor, Kind::Brush),
+            brush: self.store.read_or(actor, classes::Actor::Brush, None).is_some() && self.store.is_a(actor, Kind::Brush),
             encroacher: self.is_encroacher(actor),
-            only_affect_pawns: self.store.flag_of(actor, classes::Actor::bOnlyAffectPawns),
+            only_affect_pawns: self.store.read_or(actor, classes::Actor::bOnlyAffectPawns, false),
             pawn: self.store.is_a(actor, Kind::Pawn),
-            blocks_extent: self.store.flag_of(actor, classes::Actor::bBlockNonZeroExtentTraces),
+            blocks_extent: self.store.read_or(actor, classes::Actor::bBlockNonZeroExtentTraces, false),
         }
     }
 
@@ -19,7 +19,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn may_overlap_from(&self, side: OverlapSide, actor: ObjectId, other: ObjectId) -> bool {
         overlap_allowed(side, self.overlap_side(other), false)
-            && self.store.object_of(actor, classes::Actor::Owner) != Some(other)
+            && self.store.read_or(actor, classes::Actor::Owner, None) != Some(other)
             && actor != other
             && !self.is_joined_to(actor, other)
             && !self.is_joined_to(other, actor)
@@ -38,12 +38,12 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn touched_now(&mut self, actor: ObjectId, now: &mut Vec<ObjectId>) {
-        if !self.store.flag_of(actor, classes::Actor::bCollideActors) || self.store.is_deleted(actor) {
+        if !self.store.read_or(actor, classes::Actor::bCollideActors, false) || self.store.is_deleted(actor) {
             return;
         }
         let at = self.store.vector(actor, classes::Actor::Location);
         let (radius, height) = self.store.collision_size(actor);
-        let blocks = self.store.flag_of(actor, classes::Actor::bBlockActors);
+        let blocks = self.store.read_or(actor, classes::Actor::bBlockActors, false);
         let side = self.overlap_side(actor);
         let by_primitive = self.overlaps_by_primitive(actor);
         let cylinders = |vm: &Self, other: ObjectId| {
@@ -54,8 +54,8 @@ impl<L: LoaderRef> Vm<L> {
             other != actor
                 && !vm.store.is_deleted(other)
                 && vm.store.is_a(other, Kind::Actor)
-                && vm.store.flag_of(other, classes::Actor::bCollideActors)
-                && !(blocks && vm.store.flag_of(other, classes::Actor::bBlockActors))
+                && vm.store.read_or(other, classes::Actor::bCollideActors, false)
+                && !(blocks && vm.store.read_or(other, classes::Actor::bBlockActors, false))
                 && (by_primitive || cylinders(vm, other) || vm.overlaps_by_primitive(other))
                 && vm.may_overlap_from(side, actor, other)
         };
@@ -85,8 +85,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(super) fn drop_touching(&mut self, actor: ObjectId, other: ObjectId) {
-        let kept = self.store.object_list(actor, classes::Actor::Touching).into_iter().filter(|&o| o != other).map(|o| Value::Object(Some(o))).collect();
-        self.store.set(actor, classes::Actor::Touching, Value::Array(kept));
+        self.store.edit_words(actor, classes::Actor::Touching, |words| words.retain(|&w| crate::memory::object(w).is_some_and(|o| o != other)));
     }
 
     fn end_touch(&mut self, actor: ObjectId, other: ObjectId) -> Result<(), Error> {
@@ -122,12 +121,7 @@ impl<L: LoaderRef> Vm<L> {
         if self.touches(actor, other) {
             return false;
         }
-        let mut list = match self.store.get(actor, classes::Actor::Touching) {
-            Some(Value::Array(list)) => list,
-            _ => Vec::new(),
-        };
-        list.push(Value::Object(Some(other)));
-        self.store.set(actor, classes::Actor::Touching, Value::Array(list));
+        self.store.edit_words(actor, classes::Actor::Touching, |words| words.push(crate::memory::object_word(Some(other))));
         self.link_static(actor);
         true
     }
@@ -142,7 +136,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(super) fn overlapping(&mut self, actor: ObjectId) -> Vec<ObjectId> {
         let at = self.store.vector(actor, classes::Actor::Location);
-        let nearby = self.colliders_near([at[0], at[1]], [at[0], at[1]], self.store.float_of(actor, classes::Actor::CollisionRadius));
+        let nearby = self.colliders_near([at[0], at[1]], [at[0], at[1]], self.store.read_or(actor, classes::Actor::CollisionRadius, 0.0));
         let overlapping = nearby
             .iter()
             .map(|e| e.actor)
@@ -150,7 +144,7 @@ impl<L: LoaderRef> Vm<L> {
                 other != actor
                     && self.store.is_a(other, Kind::Actor)
                     && !self.store.is_deleted(other)
-                    && self.store.flag_of(other, classes::Actor::bCollideActors)
+                    && self.store.read_or(other, classes::Actor::bCollideActors, false)
                     && self.may_overlap(actor, other)
                     && self.shapes_overlap(actor, other)
             })

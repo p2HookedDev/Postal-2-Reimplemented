@@ -427,7 +427,7 @@ mod monday {
             }
             vm.find_class("BaseFX", "ShotgunDamage").expect("the shotgun's damage");
             let shot = Value::Object(Some(vm.stub("BaseFX.ShotgunDamage", "Class")));
-            let me = vm.player().and_then(|controller| vm.store.object_of(controller, "Pawn"));
+            let me = vm.player().and_then(|controller| vm.store.read_or(controller, "Pawn", None));
             let person = vm.find_class("BasePeople", "Bystanders").expect("the bystanders");
             for (i, &floor) in spots.iter().step_by(25).enumerate() {
                 let Ok(Some(body)) = vm.spawn(person, None, [Some(Value::Vector(floor + Vector::new(0.0, 0.0, 80.0))), Some(Value::Rotator(Rotator::ZERO))]) else { continue };
@@ -738,8 +738,8 @@ mod monday {
             app.update();
         }
         app.world_mut().resource_mut::<Play>().world_mut()?.with_vm(|vm| {
-            let pawn = vm.player().and_then(|controller| vm.store.object_of(controller, "Pawn")).expect("the pawn");
-            let mut next = vm.store.object_of(pawn, "Inventory");
+            let pawn = vm.player().and_then(|controller| vm.store.read_or(controller, "Pawn", None)).expect("the pawn");
+            let mut next = vm.store.read_or(pawn, "Inventory", None);
             let mut gun = None;
             for _ in 0..500 {
                 let Some(item) = next else { break };
@@ -747,10 +747,10 @@ mod monday {
                     gun = Some(item);
                     break;
                 }
-                next = vm.store.object_of(item, "Inventory");
+                next = vm.store.read_or(item, "Inventory", None);
             }
             vm.store.set(pawn, "PendingWeapon", Value::Object(Some(gun.expect("the machine gun"))));
-            let current = vm.store.object_of(pawn, "Weapon").expect("a weapon in hand");
+            let current = vm.store.read_or(pawn, "Weapon", None).expect("a weapon in hand");
             let put_down = vm.find_object_function(current, "PutDown").expect("PutDown").expect("PutDown");
             let class = vm.store.object(current).class.expect("the weapon's class");
             vm.call(&put_down, Some(current), class, Vec::new()).expect("PutDown ran");

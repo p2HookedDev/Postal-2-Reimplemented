@@ -56,15 +56,15 @@ fn an_actor_with_an_attach_tag_rides_the_actor_with_that_tag_after_level_start()
             continue;
         }
         let live: Vec<_> = vm.actors().filter(|&actor| !vm.store.is_deleted(actor)).collect();
-        let tagged = |tag: NameId, rider| live.iter().any(|&other| other != rider && vm.store.name_of(other, classes::Actor::Tag) == tag);
+        let tagged = |tag: NameId, rider| live.iter().any(|&other| other != rider && vm.store.read_or(other, classes::Actor::Tag, NameId::NONE) == tag);
         let rider = live.iter().copied().find(|&actor| {
-            let tag = vm.store.name_of(actor, classes::Actor::AttachTag);
+            let tag = vm.store.read_or(actor, classes::Actor::AttachTag, NameId::NONE);
             tag != NameId::NONE && tagged(tag, actor)
         });
         let Some(rider) = rider else { continue };
-        let wanted = vm.store.name_of(rider, classes::Actor::AttachTag);
+        let wanted = vm.store.read_or(rider, classes::Actor::AttachTag, NameId::NONE);
         let Some(Value::Object(Some(base))) = vm.store.get(rider, classes::Actor::Base) else { panic!("{map}: {} has AttachTag but no base", vm.store.object(rider).path) };
-        assert_eq!(vm.store.name_of(base, classes::Actor::Tag), wanted, "{map}: {} rides an actor of another tag", vm.store.object(rider).path);
+        assert_eq!(vm.store.read_or(base, classes::Actor::Tag, NameId::NONE), wanted, "{map}: {} rides an actor of another tag", vm.store.object(rider).path);
         eprintln!("{map}: {} rides {}", vm.store.object(rider).path, vm.store.object(base).path);
         return;
     }

@@ -119,7 +119,7 @@ pub(super) fn read_map_actors(started: StartedVm, model: &Model) -> MapActors {
         let placement = fixed.filter(|_| actor.blocks);
         let aimed_at = matches!(vm.store.get(actor.object, classes::Actor::Tag), Some(p2_vm::Value::Name(tag)) if project_tags.contains(&tag));
         let cullable = vm.store.get(actor.object, classes::Actor::Tag).is_some_and(|tag| cull_tags.contains(&tag));
-        let distant = vm.store.float_of(actor.object, classes::Actor::CullDistance) != 0.0;
+        let distant = vm.store.read_or(actor.object, classes::Actor::CullDistance, 0.0) != 0.0;
         let lod = static_mesh_lod(&vm, actor.object).filter(|_| actor.forced_zone_tag.is_none());
         let own_model = (!actor.accepts_projectors || aimed_at || cullable || distant || lod.is_some()) && actor.forced_zone_tag.is_none();
         let follow =
@@ -135,7 +135,7 @@ pub(super) fn read_map_actors(started: StartedVm, model: &Model) -> MapActors {
     }
     for &object in &zone_actors {
         zone_fogs.push(object.and_then(|object| zone_fog(&vm, object)));
-        terrain_zones.push(object.or(level_info).is_some_and(|object| vm.store.flag_of(object, classes::ZoneInfo::bTerrainZone)));
+        terrain_zones.push(object.or(level_info).is_some_and(|object| vm.store.read_or(object, classes::ZoneInfo::bTerrainZone, false)));
         zone_ambients.push(object.or(level_info).map_or([0.0; 3], |object| zone_ambient(&vm, object)));
     }
     if let Some(p2_vm::Value::Float(brightness)) = level_info.and_then(|info| vm.store.get(info, classes::LevelInfo::Brightness)) {
@@ -184,7 +184,7 @@ fn place_mesh(
 /// none when no entry names another mesh. Read once: no game script changes the list.
 fn static_mesh_lod(vm: &Vm<Arc<Loader>>, actor: ObjectId) -> Option<(Arc<[(f32, usize)]>, Vec<String>)> {
     let Some(p2_vm::Value::Array(entries)) = vm.store.get(actor, classes::Actor::StaticMeshLOD) else { return None };
-    let own = vm.store.object_of(actor, classes::Actor::StaticMesh);
+    let own = vm.store.read_or(actor, classes::Actor::StaticMesh, None);
     let mut meshes: Vec<ObjectId> = Vec::new();
     let entries: Arc<[(f32, usize)]> = entries
         .iter()
@@ -211,14 +211,14 @@ fn static_mesh_lod(vm: &Vm<Arc<Loader>>, actor: ObjectId) -> Option<(Arc<[(f32, 
 /// A visible actor no drawer of ours took; level brushes and volumes are drawn as BSP or not at all. Retail draws
 /// nothing for an anti-portal (an occluder) or a static mesh actor without a mesh: spawners switch to that on purpose.
 fn note_undrawn(vm: &Vm<Arc<Loader>>, object: ObjectId, undrawn: &mut BTreeMap<(u8, String), usize>) {
-    let draw_type = vm.store.byte_of(object, classes::Actor::DrawType);
+    let draw_type = vm.store.read_or(object, classes::Actor::DrawType, 0u8);
     let level_brush = vm.store.is_a(object, Kind::Brush) && !vm.store.is_a(object, Kind::Mover);
     let draws_nothing = match vm.draw_type_of(object) {
         Some(p2_assets::EDrawType::AntiPortal) => true,
-        Some(p2_assets::EDrawType::StaticMesh) => vm.store.object_of(object, classes::Actor::StaticMesh).is_none(),
+        Some(p2_assets::EDrawType::StaticMesh) => vm.store.read_or(object, classes::Actor::StaticMesh, None).is_none(),
         _ => false,
     };
-    if draw_type == 0 || level_brush || draws_nothing || vm.store.flag_of(object, classes::Actor::bHidden) {
+    if draw_type == 0 || level_brush || draws_nothing || vm.store.read_or(object, classes::Actor::bHidden, false) {
         return;
     }
     let Some(class) = vm.store.object(object).class else { return };

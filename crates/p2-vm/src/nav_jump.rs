@@ -35,11 +35,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn find_best_jump(&mut self, pawn: ObjectId, from: Vector, target: Vector) -> (Vector, bool) {
-        let ground_speed = self.store.float_of(pawn, classes::Pawn::GroundSpeed);
+        let ground_speed = self.store.read_or(pawn, classes::Pawn::GroundSpeed, 0.0);
         let gravity_z = self.air_at(from).gravity.z;
-        let velocity = suggest_jump_velocity(target - from, ground_speed, 0.0, self.store.float_of(pawn, classes::Pawn::JumpZ), ground_speed, gravity_z);
+        let velocity = suggest_jump_velocity(target - from, ground_speed, 0.0, self.store.read_or(pawn, classes::Pawn::JumpZ, 0.0), ground_speed, gravity_z);
         let at = self.jump_landing(pawn, from, velocity);
-        if at == from || (!self.store.flag_of(pawn, classes::Pawn::bCanSwim) && self.water_at(at)) {
+        if at == from || (!self.store.read_or(pawn, classes::Pawn::bCanSwim, false) && self.water_at(at)) {
             return (at, false);
         }
         let flat = |v: Vector| Vector::new(v.x, v.y, 0.0).size();
@@ -47,7 +47,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn jump_landing(&mut self, pawn: ObjectId, from: Vector, mut velocity: Vector) -> Vector {
-        let max_fall = self.store.float_of(pawn, classes::Pawn::MaxFallSpeed);
+        let max_fall = self.store.read_or(pawn, classes::Pawn::MaxFallSpeed, 0.0);
         let mut at = from;
         for _ in 0..LANDING_TICKS {
             let air = self.air_at(at);
@@ -92,7 +92,7 @@ impl<L: LoaderRef> Vm<L> {
             Some(volume) => Air {
                 gravity: self.store.vector(volume, classes::PhysicsVolume::Gravity),
                 push: self.store.vector(volume, classes::PhysicsVolume::ZoneVelocity),
-                friction: if self.store.flag_of(volume, classes::PhysicsVolume::bWaterVolume) { self.store.float_of(volume, classes::PhysicsVolume::FluidFriction) } else { 0.0 },
+                friction: if self.store.read_or(volume, classes::PhysicsVolume::bWaterVolume, false) { self.store.read_or(volume, classes::PhysicsVolume::FluidFriction, 0.0) } else { 0.0 },
             },
             None => Air { gravity: DEFAULT_GRAVITY, push: Vector::ZERO, friction: 0.0 },
         }
