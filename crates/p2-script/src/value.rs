@@ -53,14 +53,7 @@ pub fn read_properties(pkg: &Package, r: &mut Reader, layout: &StructLayout) -> 
     while let Some(tag) = pkg.read_tag(r)? {
         let skip = match layout.find(pkg.name(tag.name)) {
             None => Some(SkipReason::Unknown),
-            Some(field) => {
-                let end = r.pos() + tag.size;
-                let skip = read_tagged(pkg, r, &tag, field, &mut out.values)?;
-                if skip.is_none() && tag.size > 0 {
-                    r.seek(end)?;
-                }
-                skip
-            }
+            Some(field) => read_tagged(pkg, r, &tag, field, &mut out.values)?,
         };
         if let Some(reason) = skip {
             r.bytes(tag.size)?;
