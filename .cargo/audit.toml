@@ -1,0 +1,5 @@
+# Advisories `cargo audit` skips, each with why it cannot reach the game.
+[advisories]
+# ruzstd 0.8 comes with bevy_image 0.20 and only decompresses the SMAA lookup tables Bevy embeds (`smaa_luts`), never
+# a file from outside; the fixed 0.9.1 waits on a Bevy release.
+ignore = ["RUSTSEC-2026-0344"]
