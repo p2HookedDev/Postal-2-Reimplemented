@@ -66,15 +66,12 @@ pub(crate) fn iterator_outs(native: Option<Native>) -> &'static [usize] {
 
 pub(crate) fn walks_actor_list(native: Option<Native>) -> Option<Native> {
     native.filter(|native| {
-        matches!(native, Native::AllActors | Native::DynamicActors | Native::ChildActors | Native::BasedActors | Native::RadiusActors | Native::VisibleActors)
+        matches!(native, Native::AllActors | Native::DynamicActors | Native::ChildActors | Native::BasedActors | Native::RadiusActors | Native::VisibleActors | Native::ZoneActors)
     })
 }
 
 pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectId>, args: &[Value]) -> Result<Vec<Value>, Error> {
-    let class = match args.first() {
-        Some(&Value::Object(Some(class))) => vm.store.object(class).name,
-        _ => vm.script.lookups.class_names.object,
-    };
+    let class = object_arg(args, 0).map_or(vm.script.lookups.class_names.object, |class| vm.store.object(class).name);
     let all_objects = native == Native::AllObjects;
     let of_class = |store: &ObjectStore, lookups: &mut Lookups, candidates: &mut dyn Iterator<Item = ObjectId>, keep: &dyn Fn(ObjectId) -> bool| -> Vec<Value> {
         let tested = lookups.class_tests.entry(class).or_default();
@@ -93,18 +90,12 @@ pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option
             of_class(store, lookups, &mut store.actor_ids.iter().copied(), keep)
         }
     };
-    let radius = args.get(1).map_or(0.0, float);
-    let centre = |vm: &Vm<L>| match args.get(2) {
-        Some(location) if is_struct_value(location) => vec3(Some(location)),
-        _ => this.map_or(Vector::ZERO, |this| vm.store.vector(this, classes::Actor::Location)),
-    };
+    let radius = float_arg(args, 1);
+    let centre = |vm: &Vm<L>| vector_arg(args, 2).unwrap_or_else(|| this.map_or(Vector::ZERO, |this| vm.store.vector(this, classes::Actor::Location)));
     let within = |store: &ObjectStore, centre: Vector, object: ObjectId, radius: f32| (store.vector(object, classes::Actor::Location) - centre).size_squared() < radius * radius;
     let items = match native {
         Native::AllActors | Native::DynamicActors | Native::AllObjects => {
-            let tag = match args.get(1) {
-                Some(&Value::Name(tag)) if tag != NameId::NONE => Some(tag),
-                _ => None,
-            };
+            let tag = Some(name_arg(args, 1)).filter(|&tag| tag != NameId::NONE);
             let dynamic = (native == Native::DynamicActors).then(|| vm.dynamic_actors());
             let keep = |object: ObjectId| tag.is_none_or(|tag| vm.store.name_of(object, classes::Actor::Tag) == tag);
             match dynamic {
@@ -125,7 +116,7 @@ pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option
             let at = centre(vm);
             let near = vm.colliders_near([at[0], at[1]], [at[0], at[1]], radius);
             let visible = native == Native::VisibleCollidingActors;
-            let ignore_hidden = visible && args.get(3).is_some_and(truthy);
+            let ignore_hidden = visible && bool_arg(args, 3);
             let mut items = of_class(&vm.store, &mut vm.script.lookups, &mut near.into_iter().map(|e| e.actor), &|object| {
                 vm.store.flag_of(object, classes::Actor::bCollideActors) && !(ignore_hidden && vm.store.flag_of(object, classes::Actor::bHidden)) && within(&vm.store, at, object, radius)
             });
@@ -144,6 +135,14 @@ pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option
             items
         }
         Native::TraceActors => vm.trace_actors_items(this, args),
+        // An actor whose zone is the level itself counts as in every zone.
+        Native::ZoneActors => objects(&vm.store, &mut vm.script.lookups, &|object| {
+            let zone = match vm.store.members::<3>(object, classes::Actor::Region) {
+                Some([Value::Object(zone), ..]) => zone,
+                _ => None,
+            };
+            zone == vm.store.object_of(object, classes::Actor::Level) || zone == this
+        }),
         _ => return Err(Error::unknown_native(native)),
     };
     Ok(items)
@@ -312,7 +311,7 @@ mod route_tests {
 
     use super::*;
 
-    const UNROUTED: [&str; 3] = ["AtEqual_StrStr", "ConcatEqual_StrStr", "Initialize"];
+    const UNROUTED: &[&str] = &["AtEqual_StrStr", "ConcatEqual_StrStr", "Initialize"];
 
     #[test]
     fn every_native_keeps_its_route() {

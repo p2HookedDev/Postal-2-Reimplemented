@@ -283,8 +283,11 @@ impl<L: LoaderRef> Code<L> {
             Expr::LocalVariable(_) => {
                 let place = self.place(whole);
                 expr_fn(move |code, vm, frame, context| match linked(frame, link) {
-                    Some(index) => Ok(vm.read_local(frame, index as usize)),
-                    None => code.read_at(place, vm, frame, context),
+                    Some(index) => Ok(vm.for_script(vm.read_local(frame, index as usize))),
+                    None => {
+                        let value = code.read_at(place, vm, frame, context)?;
+                        Ok(vm.for_script(value))
+                    }
                 })
             }
             Expr::InstanceVariable(_) => {
@@ -294,9 +297,10 @@ impl<L: LoaderRef> Code<L> {
                         && let Some(class) = vm.store.object(object).class
                         && let Some(Some(index)) = linked(frame, link).and_then(|value| member_of_link(value, class))
                     {
-                        return Ok(vm.read_instance(object, class, index));
+                        return Ok(vm.for_script(vm.read_instance(object, class, index)));
                     }
-                    code.read_at(place, vm, frame, context)
+                    let value = code.read_at(place, vm, frame, context)?;
+                    Ok(vm.for_script(value))
                 })
             }
             Expr::DefaultVariable(_) | Expr::ArrayElement { .. } | Expr::DynArrayElement { .. } | Expr::StructMember { .. } => {
@@ -322,7 +326,7 @@ impl<L: LoaderRef> Code<L> {
             Expr::Context { object, member, .. } | Expr::ClassContext { object, member, .. } => {
                 let (object, member) = (self.expr(object), self.expr(member));
                 expr_fn(move |code, vm, frame, context| match code.eval(object, vm, frame, context)? {
-                    Value::Object(Some(object)) => code.eval(member, vm, frame, Some(object)),
+                    Value::Object(Some(object)) if !vm.gone_for_script(object) => code.eval(member, vm, frame, Some(object)),
                     _ => Ok(Value::Int(0)),
                 })
             }
@@ -407,7 +411,7 @@ impl<L: LoaderRef> Code<L> {
             Expr::Context { object, member, .. } | Expr::ClassContext { object, member, .. } => {
                 let (object, member) = (self.expr(object), self.place(member));
                 place_fn(move |code, vm, frame, context| match code.eval(object, vm, frame, context)? {
-                    Value::Object(Some(object)) => code.place_at(member, vm, frame, Some(object)),
+                    Value::Object(Some(object)) if !vm.gone_for_script(object) => code.place_at(member, vm, frame, Some(object)),
                     _ => Ok(Target::Nowhere),
                 })
             }

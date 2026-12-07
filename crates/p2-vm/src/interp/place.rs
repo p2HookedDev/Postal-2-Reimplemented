@@ -33,6 +33,18 @@ impl<L: LoaderRef> Vm<L> {
         })
     }
 
+    /// A destroyed actor stays valid to scripts until the tick it was destroyed in ends.
+    pub(super) fn gone_for_script(&self, object: ObjectId) -> bool {
+        self.store.is_deleted(object) && self.store.int_of(object, crate::classes::Actor::DeletedOnTick) != self.world.frame as i32
+    }
+
+    pub(super) fn for_script(&self, value: Value) -> Value {
+        match value {
+            Value::Object(Some(object)) if self.gone_for_script(object) => Value::Object(None),
+            value => value,
+        }
+    }
+
     pub(super) fn readable(&self, frame: &Frame, place: &Place) -> bool {
         self.root(frame, place.root).and_then(|mem| block(mem, place)).is_some()
     }
@@ -143,7 +155,7 @@ impl<L: LoaderRef> Vm<L> {
             Expr::BoolVariable(inner) => self.place(frame, inner, context)?,
             Expr::Context { object, member, .. } | Expr::ClassContext { object, member, .. } => {
                 match self.eval(frame, object, context)? {
-                    Value::Object(Some(object)) => self.place(frame, member, Some(object))?,
+                    Value::Object(Some(object)) if !self.gone_for_script(object) => self.place(frame, member, Some(object))?,
                     _ => Target::Nowhere,
                 }
             }

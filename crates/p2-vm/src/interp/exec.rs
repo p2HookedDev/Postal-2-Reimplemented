@@ -65,7 +65,7 @@ impl<L: LoaderRef> Vm<L> {
     pub(super) fn exec_iterator(&mut self, frame: &mut Frame, iterator: &Expr, end: Flow, pc: usize) -> Result<Flow, Error> {
         let (call, target) = match iterator {
             Expr::Context { object, member, .. } => match self.eval(frame, object, frame.this)? {
-                Value::Object(Some(object)) => (&**member, Some(object)),
+                Value::Object(Some(object)) if !self.gone_for_script(object) => (&**member, Some(object)),
                 _ => return Ok(end),
             },
             call => (call, frame.this),

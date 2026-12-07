@@ -130,7 +130,7 @@ rows! {
         // No game script changes StaticMeshLOD.
         load: [bDisturbFluidSurface, LifeSpan, AntiPortal, StaticMeshLOD],
         vm: [
-            bNoDelete, bTimerLoop, bAlwaysTick, bStasis, bTrailerSameRotation, bTrailerPrePivot, bWorldGeometry,
+            DeletedOnTick, bNoDelete, bTimerLoop, bAlwaysTick, bStasis, bTrailerSameRotation, bTrailerPrePivot, bWorldGeometry,
             bOnlyAffectPawns, bTearOff, Physics, Role, LastRenderTime, KarmaMaxSpeed, TimerRate, TimerCounter, Level,
             Instigator, Inventory, Region, LatentFloat, Touching, PhysicsVolume, Acceleration, AttachTag, Attached,
             Brush, bCollideWhenPlacing, bTravel, bMovable, bShouldBaseAtStartup, TransientSoundVolume,
@@ -154,12 +154,10 @@ rows! {
             bOnlyDirtyReplication, bAlwaysZeroBoneOffset, NetTag, DrawLineActors, NetUpdateFrequency, bNetRelevant,
             bEdSnap, bTempEditor, bObsolete, bPathTemp, bLockLocation, Leaves,
         ],
-        internal: [bTicked, MeshInstance, CollisionTag, Projectors],
+        internal: [bTicked, MeshInstance, CollisionTag, Projectors, ActorTag, LightingTag],
         gap: [
-            JoinedTag => "Engine: base-chain test treats actors with the same non-zero JoinedTag (Karma-joined) as one",
-        ],
-        unread: [DeletedOnTick, ActorTag],
-        unused: [Deleted, LightingTag],
+            JoinedTag => "Engine: base-chain test treats actors with the same non-zero JoinedTag (Karma-joined) as one",        ],
+        unused: [Deleted],
     }
     AdminBase {
         script: [bAdmin],
@@ -1200,7 +1198,7 @@ rows! {
         vm: [
             TimeTillStasis, bAllowStasis, PathCheckTimeActor, PathCheckTimePoint, bSliderStasis, bWantsToDeathCrawl,
             bIsDeathCrawling, bWasDeathCrawling, DeathCrawlRadius, DeathCrawlHeight, bIgnoreTimeDilation, bPersistent,
-            HealthMax,
+            HealthMax, bSimpleBasedPhysicsAnim,
         ],
         script: [
             bPlayerIsFriend, bPlayerIsEnemy, bIgnoresSenses, Gang, DonutLove, PawnInitialState, AttackTag,
@@ -1212,9 +1210,6 @@ rows! {
             RagDollStartTime, bPlayer, NoisySpeed, StasisPartner, MyPrevDead, MyNextDead, bIsKnockedOut,
             DeathCrawlingPct, DeathCrawlRotationRate, bIsCowering, bPostLoadCalled, MyUrethra, bTravelledWithPlayer,
             OrigLevelName, bChunkedUp, MyBodyChem,
-        ],
-        gap: [
-            bSimpleBasedPhysicsAnim => "FPSGame: UpdateMovementAnimation plays PhysPlayRunning/Walking/Standing with channels 2-11 off",
         ],
         unused: [bDupPawn, DupPawn],
     }
@@ -1279,7 +1274,6 @@ mod tests {
     use super::*;
     use crate::native::classes::CLASSES;
 
-    const UNREAD: usize = 2;
 
     #[test]
     fn every_field_of_the_header_has_exactly_one_row() {
@@ -1296,9 +1290,8 @@ mod tests {
     }
 
     #[test]
-    fn the_unread_rows_only_fall() {
-        let unread = ROWS.iter().filter(|(_, read)| *read == NativeRead::Unread).count();
-        assert!(unread <= UNREAD, "{unread} unread rows, more than {UNREAD}");
-        assert_eq!(unread, UNREAD, "unread rows fell to {unread}: lower UNREAD to keep the gain");
+    fn no_row_is_left_unread() {
+        let unread: Vec<_> = ROWS.iter().filter(|(_, read)| *read == NativeRead::Unread).map(|(field, _)| field.declared().name).collect();
+        assert!(unread.is_empty(), "unread rows: {unread:?}");
     }
 }

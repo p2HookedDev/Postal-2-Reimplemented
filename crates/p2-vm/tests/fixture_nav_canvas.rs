@@ -641,11 +641,13 @@ fn draw_actor_from_a_hud_records_the_actor_as_placed_at_the_call() {
     assert!(hud.vm.store.set(actor, "DrawScale3D", Value::Vector(Vector::new(1.0, 2.0, 3.0))));
     assert!(hud.vm.store.set(hud.hud, "Shown", Value::Object(Some(actor))));
     assert!(hud.vm.store.set(hud.hud, "bClearZ", Value::Bool(true)));
+    assert!(hud.vm.store.set(hud.hud, "bWireframe", Value::Bool(true)));
 
     let items = hud.vm.render_hud(hud.controller, 640.0, 480.0).unwrap();
 
     assert_eq!(items, [CanvasItem::Actor {
         actor,
+        wireframe: true,
         clear_z: true,
         fov: 90.0,
         location: Vector::new(1.0, 2.0, 3.0),

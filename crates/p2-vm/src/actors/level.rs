@@ -146,6 +146,30 @@ impl<L: LoaderRef> Vm<L> {
     pub fn tick_level(&mut self, real: f32) -> Vec<(String, Error)> {
         self.store.count_work = self.diagnostics.count_work;
         self.world.frame += 1;
+        let (delta, paused) = self.advance_level_time(real);
+        let actors = self.tick_list(paused);
+        let phase = self.profile_start();
+        let mut errors = if paused { Vec::new() } else { self.karma_tick(delta) };
+        self.profile_phase("karma", phase);
+        self.tick_actor_list(actors, delta, &mut errors);
+        if let Err(e) = self.subtitle_tick() {
+            errors.push(("subtitles".to_owned(), e));
+        }
+        if !paused && let Err(e) = self.injuries_tick(delta) {
+            errors.push(("injuries".to_owned(), e));
+        }
+        let phase = self.profile_start();
+        if let Err(e) = self.process_interactions("Process_Tick", Value::Float(delta), InteractionOrder::GlobalFirst) {
+            errors.push((INTERACTIONS.to_owned(), e));
+        }
+        self.profile_phase(INTERACTIONS, phase);
+        errors.extend(self.tick_entry(real));
+        errors
+    }
+
+    /// The current level's clock and travel countdown; returns the dilated delta, clamped for ticking, and whether
+    /// the level is paused.
+    pub(crate) fn advance_level_time(&mut self, real: f32) -> (f32, bool) {
         let mut delta = real;
         let mut paused = false;
         if let Some(level) = self.level {
@@ -174,38 +198,30 @@ impl<L: LoaderRef> Vm<L> {
                 }
             }
         }
+        (delta.clamp(MIN_TICK, MAX_TICK), paused)
+    }
+
+    pub(crate) fn tick_list(&mut self, paused: bool) -> Vec<ObjectId> {
         let phase = self.profile_start();
         let dynamic = self.dynamic_actors();
         let actors = if paused { dynamic.into_iter().filter(|&o| self.store.flag_of(o, classes::Actor::bAlwaysTick)).collect() } else { dynamic };
         self.profile_phase("actor list", phase);
-        let delta = delta.clamp(MIN_TICK, MAX_TICK);
-        let phase = self.profile_start();
-        let mut errors = if paused { Vec::new() } else { self.karma_tick(delta) };
-        self.profile_phase("karma", phase);
+        actors
+    }
+
+    pub(crate) fn tick_actor_list(&mut self, actors: Vec<ObjectId>, delta: f32, errors: &mut Vec<(String, Error)>) {
         let mut pending: FxHashSet<ObjectId> = actors.iter().copied().collect();
         let mut waiting = Vec::new();
         for actor in actors {
-            self.tick_after_owner(actor, delta, &mut pending, &mut waiting, &mut errors);
+            self.tick_after_owner(actor, delta, &mut pending, &mut waiting, errors);
         }
         let mut ticked = true;
         while ticked && !waiting.is_empty() {
             ticked = false;
             for actor in std::mem::take(&mut waiting).into_iter().rev() {
-                ticked |= self.tick_after_owner(actor, delta, &mut pending, &mut waiting, &mut errors);
+                ticked |= self.tick_after_owner(actor, delta, &mut pending, &mut waiting, errors);
             }
         }
-        if let Err(e) = self.subtitle_tick() {
-            errors.push(("subtitles".to_owned(), e));
-        }
-        if !paused && let Err(e) = self.injuries_tick(delta) {
-            errors.push(("injuries".to_owned(), e));
-        }
-        let phase = self.profile_start();
-        if let Err(e) = self.process_interactions("Process_Tick", Value::Float(delta), InteractionOrder::GlobalFirst) {
-            errors.push((INTERACTIONS.to_owned(), e));
-        }
-        self.profile_phase(INTERACTIONS, phase);
-        errors
     }
 
     /// Owners tick before what they own, and a pawn's controller before the pawn; an actor whose owner has not

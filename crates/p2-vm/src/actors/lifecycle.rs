@@ -201,6 +201,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         self.script.states.leave(actor);
         self.store.set(actor, classes::Actor::bDeleteMe, Value::Bool(true));
+        self.store.set(actor, classes::Actor::DeletedOnTick, Value::Int(self.world.frame as i32));
         self.store.actor_ids.remove(&actor);
         self.store.dynamic_ids.removed(actor);
         self.relocate(actor);

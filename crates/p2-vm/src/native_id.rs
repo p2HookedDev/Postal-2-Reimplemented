@@ -1,5 +1,7 @@
 use crate::native::{NOT_ROUTED, Why};
 
+const SCRIPTED_TEXTURE: &str = "ScriptedTexture";
+
 macro_rules! natives {
     ($($group:ident: [$($name:ident),* $(,)?]),* $(,)?) => {
         #[expect(non_camel_case_types, reason = "named as the natives' declarations (`Add_IntInt`, `actorReachable`)")]
@@ -317,6 +319,7 @@ natives! {
         DrawActor,
         DrawPortal,
         Draw3DLine,
+        WorldToScreen,
     ],
     Trace: [
         Trace,
@@ -334,6 +337,7 @@ natives! {
         VisibleCollidingActors,
         VisibleActors,
         TraceActors,
+        ZoneActors,
     ],
     Ai: [
         CanSee,
@@ -529,6 +533,10 @@ natives! {
 impl Native {
     /// The native a function `class` declares binds to: a name two classes declare need not share one body.
     pub(crate) fn of(class: &str, name: &str) -> Option<Self> {
+        // Retail has no code for any ScriptedTexture native, so each binds to the one empty body.
+        if class.eq_ignore_ascii_case(SCRIPTED_TEXTURE) {
+            return Some(Self::DrawColoredText);
+        }
         let row = NOT_ROUTED.iter().find(|&&(c, n, _)| c.eq_ignore_ascii_case(class) && n.eq_ignore_ascii_case(name));
         match row {
             None | Some((_, _, Why::Stub(_))) => Self::from_name(name),
@@ -626,22 +634,11 @@ mod tests {
 
     #[test]
     fn iterator_names_resolve_to_their_native() {
-        let names = [
-            "AllActors",
-            "DynamicActors",
-            "AllObjects",
-            "TouchingActors",
-            "ChildActors",
-            "BasedActors",
-            "RadiusActors",
-            "CollidingActors",
-            "VisibleCollidingActors",
-            "VisibleActors",
-            "TraceActors",
-        ];
-        for name in names {
-            let native = Native::from_name(name);
-            assert!(native.is_some_and(|native| matches!(native.group(), NativeGroup::Iterator) && format!("{native:?}") == name), "{name}");
+        let iterators: Vec<_> = Native::ALL.iter().copied().filter(|native| matches!(native.group(), NativeGroup::Iterator)).collect();
+        assert!(!iterators.is_empty());
+        for native in iterators {
+            let name = format!("{native:?}");
+            assert_eq!(Native::from_name(&name), Some(native), "{name}");
         }
     }
 }

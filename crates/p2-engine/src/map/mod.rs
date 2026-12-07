@@ -403,7 +403,8 @@ fn start_vm(
             }
         }
     });
-    let script_errors = match &save {
+    let entry_errors = if p2_vm::is_entry_map(&loader.package(id).name) { 0 } else { vm.load_entry().map_or(1, |errors| errors.len()) };
+    let script_errors = entry_errors + match &save {
         Some(save) => match vm.restore(id, save) {
             Ok(()) => {
                 bevy::log::info!("load: {} restored from {url:?}", save.map);

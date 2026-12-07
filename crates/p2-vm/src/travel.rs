@@ -142,10 +142,13 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         self.travel_items = false;
+        if crate::is_entry_map(&TravelUrl::parse(url).map) {
+            self.release_entry();
+        }
         let map_prefix = format!("{}.", self.map_name.to_ascii_lowercase());
         let gone: FxHashSet<ObjectId> = self
             .object_ids()
-            .filter(|&o| self.store.is_a(o, Kind::Actor) || self.store.object(o).path.to_ascii_lowercase().starts_with(&map_prefix))
+            .filter(|&o| (self.store.is_a(o, Kind::Actor) && !self.is_entry_actor(o)) || self.store.object(o).path.to_ascii_lowercase().starts_with(&map_prefix))
             .collect();
         let actors: FxHashSet<ObjectId> = gone.iter().copied().filter(|&o| self.store.is_a(o, Kind::Actor)).collect();
         for &actor in &actors {

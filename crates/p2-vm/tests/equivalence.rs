@@ -325,7 +325,7 @@ fn equivalence_bench() {
             _ => 0.0,
         }
     }
-    reads("bool (get by Prop)", &|a| number(vm.store.get(a, p2_vm::Prop::bHidden)));
+    reads("bool (get by field)", &|a| number(vm.store.get(a, p2_vm::classes::Actor::bHidden)));
     reads("is_deleted", &|a| f32::from(u8::from(vm.store.is_deleted(a))));
     reads("location", &|a| vm.store.location(a)[0]);
     reads("rotation", &|a| vm.store.rotation(a)[1] as f32);

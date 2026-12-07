@@ -24,6 +24,7 @@ use bevy::material::AlphaMode;
 use bevy::math::{Quat, Vec3};
 use bevy::mesh::Mesh3d;
 use bevy::pbr::{ContactShadows, ExtendedMaterial, MaterialExtension, MeshMaterial3d, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel, StandardMaterial};
+use bevy::pbr::wireframe::WireframePlugin;
 use bevy::time::Time;
 use bevy::transform::TransformSystems;
 use bevy::transform::components::Transform;
@@ -63,6 +64,7 @@ impl Plugin for ModernGraphicsPlugin {
         app.add_plugins(SunCachePlugin);
         app.add_plugins(crate::hud::overlay_sun::OverlaySunPlugin);
         app.add_plugins(crate::hud::slot_pass::SlotPassPlugin);
+        app.add_plugins(WireframePlugin::default());
         app.add_systems(Update, crate::lighting::lamps::set_load_light_levels.run_if(resource_exists_and_changed::<Settings>));
         app.add_systems(
             Update,

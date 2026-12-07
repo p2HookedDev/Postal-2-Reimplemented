@@ -17,7 +17,7 @@ macro_rules! properties {
 }
 
 properties!(
-    bAllowZThrow, bMeleeDamage, bHidden, BobTime, bValue, bWindowVisible, ExplosionMag, ExplosionRadius, FadeInTimePercent, FadeOutTimePercent, MaxAlpha,
+    bAllowZThrow, bMeleeDamage, BobTime, bValue, bWindowVisible, ExplosionMag, ExplosionRadius, FadeInTimePercent, FadeOutTimePercent, MaxAlpha,
     MinAlpha, MyHead, MyMarker, OverlaySizeFactor, OverlayStyle, OverlayXPos, OverlayYPos, Prop, QuantityPerHit, UseLife,
 );
 

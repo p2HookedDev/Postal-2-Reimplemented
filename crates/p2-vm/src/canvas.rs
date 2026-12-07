@@ -6,14 +6,14 @@ use p2_math::{Rotator, Vector};
 use rustc_hash::FxHashMap;
 use crate::native_id::Native;
 use crate::enums::ERenderStyle;
-use crate::interp::{float, truthy};
-use crate::natives::{float_arg, given, int_arg, object_arg, optional_bool, rot3, vec3};
-use crate::{Error, InteractionOrder, LoaderRef, NEAR_CLIPPING_PLANE, ObjectId, ObjectStore, Value, Vm};
+use crate::natives::{bool_arg, float_arg, given, int_arg, object_arg, optional_bool, rot3, str_arg, vec3};
+use crate::{Error, InteractionOrder, Kind, LoaderRef, NEAR_CLIPPING_PLANE, ObjectId, ObjectStore, Value, Vm};
 use crate::classes;
 
 const CHAR_WIDTH: f32 = 8.0;
 const CHAR_HEIGHT: f32 = 16.0;
 const PORTAL_FOV: f32 = 90.0;
+const PIXEL_CENTRE: f32 = 0.5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CanvasItem {
@@ -21,7 +21,7 @@ pub enum CanvasItem {
     /// `clip` is the box (min x, min y, max x, max y) glyphs are cut at; `underlined` indexes the hot-key characters
     /// of `text`, each also drawn with the font's underscore under it.
     Text { text: String, position: [f32; 2], scale: [f32; 2], color: [u8; 4], font: Option<Arc<str>>, clip: Option<[f32; 4]>, underlined: Vec<usize> },
-    Actor { actor: ObjectId, clear_z: bool, fov: f32, location: Vector, rotation: Rotator, scale: Vector, view: Option<(Vector, Rotator)> },
+    Actor { actor: ObjectId, wireframe: bool, clear_z: bool, fov: f32, location: Vector, rotation: Rotator, scale: Vector, view: Option<(Vector, Rotator)> },
     /// In window pixels, drawn over the scene without a depth test.
     Line { from: [f32; 2], to: [f32; 2], color: [u8; 4] },
     /// The world seen from `location` into the canvas rectangle (left, top, width, height); `fov` is degrees across.
@@ -120,6 +120,11 @@ impl<L: LoaderRef> Vm<L> {
         {
             return self.draw_3d_line(canvas, args);
         }
+        if matches!(native, Native::WorldToScreen)
+            && let Some(this) = this
+        {
+            return self.world_to_screen(this, args);
+        }
         if matches!(native, Native::DrawPortal) {
             if this.is_some() && object_arg(args, 4).is_some() {
                 let rect = [0, 1, 2, 3].map(|n| int_arg(args, n) as f32);
@@ -147,8 +152,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn draw_actor(&mut self, args: &[Value]) -> Result<Option<Value>, Error> {
-        let clears = args.get(2).is_some_and(truthy);
-        if let Some(&Value::Object(Some(actor))) = args.first() {
+        let clears = bool_arg(args, 2);
+        if let Some(actor) = object_arg(args, 0) {
             let view = self.call_view()?;
             let store = &self.store;
             let draw_scale = store.float_of(actor, classes::Actor::DrawScale);
@@ -156,11 +161,22 @@ impl<L: LoaderRef> Vm<L> {
             let (location, rotation) = (store.vector(actor, classes::Actor::Location), store.rotator_of(actor, classes::Actor::Rotation));
             let canvas = &mut self.media.canvas;
             let clear_z = clears || std::mem::take(&mut canvas.clear_next);
-            canvas.items.push(CanvasItem::Actor { actor, clear_z, fov: args.get(3).map_or(0.0, float), location, rotation, scale, view });
+            canvas.items.push(CanvasItem::Actor { actor, wireframe: bool_arg(args, 1), clear_z, fov: float_arg(args, 3), location, rotation, scale, view });
         } else if clears {
             self.media.canvas.clear_next = true;
         }
         Ok(None)
+    }
+
+    /// Canvas and Interaction share this body; only a canvas checks for its viewport.
+    fn world_to_screen(&mut self, this: ObjectId, args: &[Value]) -> Result<Option<Value>, Error> {
+        let viewport_less = !self.store.is_a(this, Kind::Interaction) && self.store.object_of(this, classes::Canvas::Viewport).is_none();
+        let Some(player) = self.player().filter(|_| !viewport_less) else { return Ok(None) };
+        let location = if given(args, 1) { vec3(args.get(1)) } else { self.store.vector(player, classes::Actor::Location) };
+        let rotation = if given(args, 2) { rot3(args.get(2)) } else { self.store.rotator_of(player, classes::Actor::Rotation) };
+        let Some((_, eye, rotation)) = self.calc_view(player, (None, location, rotation))? else { return Ok(None) };
+        let fov = self.store.float_of(player, classes::Controller::FovAngle);
+        Ok(Some(Value::Vector(project_point(vec3(args.first()), eye, rotation, fov, self.media.canvas.size))))
     }
 
     fn call_view(&mut self) -> Result<Option<(Vector, Rotator)>, Error> {
@@ -192,10 +208,6 @@ impl Canvas {
     fn native(&mut self, store: &mut ObjectStore, native: Native, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
         let Some(canvas) = this else { return Ok(None) };
         let float_of = |store: &ObjectStore, property: crate::native::Field<f32>| store.float_of(canvas, property);
-        let string = |args: &[Value]| match args.first() {
-            Some(Value::Str(text)) => text.to_string(),
-            _ => String::new(),
-        };
         let color = |store: &mut ObjectStore| store.color_of(canvas, classes::Canvas::DrawColor).unwrap_or([255; 4]);
         let style = |store: &ObjectStore| match store.get(canvas, classes::Canvas::Style) {
             Some(Value::Byte(style)) => style,
@@ -204,7 +216,7 @@ impl Canvas {
         match native {
             Native::StrLen => {
                 let clip = [float_of(store, classes::Canvas::ClipX), float_of(store, classes::Canvas::ClipY)];
-                let size = self.canvas_font(store, canvas).wrapped_print(&string(args), [0.0; 2], clip, false).map_or([0; 2], |wrapped| wrapped.size);
+                let size = self.canvas_font(store, canvas).wrapped_print(str_arg(args, 0), [0.0; 2], clip, false).map_or([0; 2], |wrapped| wrapped.size);
                 for property in [classes::Canvas::CurX, classes::Canvas::CurY] {
                     store.set(canvas, property, Value::Float(float_of(store, property).trunc()));
                 }
@@ -216,7 +228,7 @@ impl Canvas {
                 if store.object_of(canvas, classes::Canvas::Font).is_none() {
                     return Ok(None);
                 }
-                let size = self.canvas_font(store, canvas).clipped_len(&string(args));
+                let size = self.canvas_font(store, canvas).clipped_len(str_arg(args, 0));
                 for (slot, value) in args.iter_mut().skip(1).zip(size) {
                     *slot = Value::Float(value as f32);
                 }
@@ -228,7 +240,7 @@ impl Canvas {
                 let font = self.canvas_font(store, canvas);
                 let (org, clip) = ([float_of(store, classes::Canvas::OrgX), float_of(store, classes::Canvas::OrgY)], [float_of(store, classes::Canvas::ClipX), float_of(store, classes::Canvas::ClipY)]);
                 let at = [float_of(store, classes::Canvas::CurX) as i32, float_of(store, classes::Canvas::CurY) as i32];
-                let (kept, start, underlined) = font.clip_text(&string(args), at, clip, optional_bool(args, 1).unwrap_or(false));
+                let (kept, start, underlined) = font.clip_text(str_arg(args, 0), at, clip, optional_bool(args, 1).unwrap_or(false));
                 if let Some(start) = start {
                     let color = color(store);
                     let crop = Some([org[0], org[1], org[0] + clip[0], org[1] + clip[1]]);
@@ -242,7 +254,7 @@ impl Canvas {
                 let font = self.canvas_font(store, canvas);
                 let (org, clip) = ([float_of(store, classes::Canvas::OrgX), float_of(store, classes::Canvas::OrgY)], [float_of(store, classes::Canvas::ClipX), float_of(store, classes::Canvas::ClipY)]);
                 let cur = [float_of(store, classes::Canvas::CurX), float_of(store, classes::Canvas::CurY)];
-                let (size, cur) = match font.wrapped_print(&string(args), cur, clip, store.flag_of(canvas, classes::Canvas::bCenter)) {
+                let (size, cur) = match font.wrapped_print(str_arg(args, 0), cur, clip, store.flag_of(canvas, classes::Canvas::bCenter)) {
                     Some(wrapped) => {
                         let (color, bottom) = (color(store), store.int_of(canvas, classes::Canvas::SizeY) as f32);
                         for line in wrapped.lines.into_iter().filter(|line| org[1] + line.y < bottom && org[1] + line.y + line.height as f32 > 0.0) {
@@ -259,10 +271,8 @@ impl Canvas {
                 }
             }
             Native::DrawTileClipped => {
-                let material = match args.first() {
-                    Some(&Value::Object(Some(material))) => self.canvas_path(store, material),
-                    _ => return Ok(None),
-                };
+                let Some(material) = object_arg(args, 0) else { return Ok(None) };
+                let material = self.canvas_path(store, material);
                 let (org, clip) = ([float_of(store, classes::Canvas::OrgX), float_of(store, classes::Canvas::OrgY)], [float_of(store, classes::Canvas::ClipX), float_of(store, classes::Canvas::ClipY)]);
                 let cur = [float_of(store, classes::Canvas::CurX), float_of(store, classes::Canvas::CurY)];
                 let Some((cur, size, uv)) = clip_tile(cur, [float_arg(args, 1), float_arg(args, 2)], [float_arg(args, 3), float_arg(args, 4), float_arg(args, 5), float_arg(args, 6)], clip) else { return Ok(None) };
@@ -277,10 +287,8 @@ impl Canvas {
                 store.set(canvas, classes::Canvas::CurYL, Value::Float(float_of(store, classes::Canvas::CurYL).max(size[1])));
             }
             Native::DrawTile => {
-                let material = match args.first() {
-                    Some(&Value::Object(Some(material))) => self.canvas_path(store, material),
-                    _ => return Ok(None),
-                };
+                let Some(material) = object_arg(args, 0) else { return Ok(None) };
+                let material = self.canvas_path(store, material);
                 let size = [float_arg(args, 1), float_arg(args, 2)];
                 let style = style(store);
                 if ERenderStyle::from_byte(style) != Some(ERenderStyle::None) {
@@ -468,6 +476,14 @@ fn project_line(ends: [Vector; 2], eye: Vector, rotation: Rotator, fov: f32, siz
     Some((screen(cut(a, b)), screen(cut(b, a))))
 }
 
+/// A world point in canvas pixels, Z its depth, with no near-plane cut: a point behind the eye comes out mirrored.
+/// The pixel centre sits half a pixel in, and Z assumes an infinite far plane (unverified).
+fn project_point(point: Vector, eye: Vector, rotation: Rotator, fov: f32, size: [f32; 2]) -> Vector {
+    let [forward, right, up] = rotation.axes().map(|axis| (point - eye).dot(axis));
+    let scale = size[0] / 2.0 / (fov.to_radians() / 2.0).tan();
+    Vector::new(size[0] / 2.0 + PIXEL_CENTRE + right / forward * scale, size[1] / 2.0 + PIXEL_CENTRE - up / forward * scale, 1.0 - NEAR_CLIPPING_PLANE / forward)
+}
+
 fn clip_tile(mut cur: [f32; 2], mut size: [f32; 2], mut uv: [f32; 4], clip: [f32; 2]) -> Option<([f32; 2], [f32; 2], [f32; 4])> {
     if size[0] <= 0.0 || size[1] <= 0.0 {
         return None;
@@ -535,7 +551,7 @@ mod slot_tests {
 
     #[test]
     fn back_to_back_calls_share_a_slot() {
-        let call = |clear_z: bool, fov: f32| CanvasItem::Actor { actor: ObjectId::from_index(1), clear_z, fov, location: [0.0; 3].into(), rotation: [0; 3].into(), scale: [1.0; 3].into(), view: None };
+        let call = |clear_z: bool, fov: f32| CanvasItem::Actor { actor: ObjectId::from_index(1), wireframe: false, clear_z, fov, location: [0.0; 3].into(), rotation: [0; 3].into(), scale: [1.0; 3].into(), view: None };
         let text = CanvasItem::Text { text: String::new(), position: [0.0; 2], scale: [1.0; 2], color: [0; 4], font: None, clip: None, underlined: Vec::new() };
         let items = [call(false, 0.0), call(false, 0.0), call(false, 0.0), text, call(false, 0.0), call(true, 0.0), call(false, 60.0)];
         assert_eq!(call_slots(&items), [0, 0, 0, 1, 2, 3]);
@@ -543,7 +559,7 @@ mod slot_tests {
 
     #[test]
     fn each_slot_takes_the_fov_and_clear_z_of_its_first_call() {
-        let call = |clear_z: bool, fov: f32| CanvasItem::Actor { actor: ObjectId::from_index(1), clear_z, fov, location: [0.0; 3].into(), rotation: [0; 3].into(), scale: [1.0; 3].into(), view: None };
+        let call = |clear_z: bool, fov: f32| CanvasItem::Actor { actor: ObjectId::from_index(1), wireframe: false, clear_z, fov, location: [0.0; 3].into(), rotation: [0; 3].into(), scale: [1.0; 3].into(), view: None };
         let text = || CanvasItem::Text { text: String::new(), position: [0.0; 2], scale: [1.0; 2], color: [0; 4], font: None, clip: None, underlined: Vec::new() };
         let plan = |fov: f32, clear_z: bool| SlotPlan { fov, clear_z };
         let cases = [

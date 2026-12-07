@@ -12,6 +12,8 @@ mod client;
 mod collision;
 mod config;
 mod damage;
+mod entry;
+pub use entry::{ENTRY_MAP, is_entry_map};
 mod enums;
 mod anim;
 mod game_natives;
@@ -305,6 +307,7 @@ pub struct Vm<L> {
     nav_graph: Option<nav::Graph>,
     hash: hash::CollisionHash,
     level: Option<ObjectId>,
+    entry: entry::EntryLevel,
     rng: p2_math::Rng,
     travel_items: bool,
     travelling: Vec<travel::TravelActor>,
@@ -499,6 +502,7 @@ impl<L: LoaderRef> Vm<L> {
             nav_graph: None,
             hash: hash::CollisionHash::default(),
             level: None,
+            entry: entry::EntryLevel::default(),
             rng: p2_math::Rng::new(1),
             actor_fx: ActorFx::default(),
             world: world::World::default(),

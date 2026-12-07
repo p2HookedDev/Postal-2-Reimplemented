@@ -1,4 +1,5 @@
 use crate::map::*;
+use bevy::pbr::wireframe::Wireframe;
 use p2_render::world::frame_facts::HudView;
 use p2_render::world::view::{PortalView, PortalViews};
 
@@ -12,6 +13,7 @@ pub(in crate::map) struct HudParams<'w, 's> {
     hud_view: ResMut<'w, HudView>,
     portals: Option<ResMut<'w, PortalViews>>,
     canvas: CanvasModels<'w, 's>,
+    wired: Query<'w, 's, (Entity, &'static FollowActor, &'static CanvasDrawn, Has<Wireframe>)>,
     pub(in crate::map) commands: Commands<'w, 's>,
     times: ResMut<'w, FrameTimes>,
 }
@@ -129,6 +131,18 @@ impl Session {
             let placed = seen_from_call(seen_from_view(t.play.world(), item), FollowActor { scale, ..*follow }.transform(location, rotation));
             if *transform != placed {
                 *transform = placed;
+            }
+        }
+        for (entity, follow, drawn, wired) in &t.wired {
+            let Some(&(_, _, _, &CanvasItem::Actor { wireframe, .. })) = call_of(follow.actor, drawn.0) else { continue };
+            match (wireframe, wired) {
+                (true, false) => {
+                    t.commands.entity(entity).try_insert(Wireframe);
+                }
+                (false, true) => {
+                    t.commands.entity(entity).try_remove::<Wireframe>();
+                }
+                _ => {}
             }
         }
         let Some(world) = t.play.world() else { return };

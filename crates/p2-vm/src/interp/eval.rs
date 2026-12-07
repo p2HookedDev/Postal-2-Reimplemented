@@ -41,9 +41,12 @@ impl<L: LoaderRef> Vm<L> {
                     _ => Value::Int(0),
                 }
             }
-            Expr::LocalVariable(_)
-            | Expr::InstanceVariable(_)
-            | Expr::DefaultVariable(_)
+            Expr::LocalVariable(_) | Expr::InstanceVariable(_) => match self.place(frame, whole, context)? {
+                Target::Place(place) => self.for_script(self.read_place(frame, &place)),
+                Target::Constant(value) => value,
+                Target::Nowhere => Value::Int(0),
+            },
+            Expr::DefaultVariable(_)
             | Expr::ArrayElement { .. }
             | Expr::DynArrayElement { .. }
             | Expr::StructMember { .. } => match self.place(frame, whole, context)? {
@@ -53,7 +56,7 @@ impl<L: LoaderRef> Vm<L> {
             },
             Expr::Context { object, member, .. } | Expr::ClassContext { object, member, .. } => {
                 match self.eval(frame, object, context)? {
-                    Value::Object(Some(object)) => self.eval(frame, member, Some(object))?,
+                    Value::Object(Some(object)) if !self.gone_for_script(object) => self.eval(frame, member, Some(object))?,
                     _ => Value::Int(0),
                 }
             }

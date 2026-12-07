@@ -15,7 +15,6 @@ pub enum Why {
 }
 
 const ACTOR: &str = "Actor";
-const CANVAS: &str = "Canvas";
 const CONTROLLER: &str = "Controller";
 const FPS_PAWN: &str = "FPSPawn";
 const GAME_INFO: &str = "GameInfo";
@@ -28,7 +27,6 @@ const KVEHICLE: &str = "KVehicle";
 const PAWN: &str = "Pawn";
 const PLAYER_CONTROLLER: &str = "PlayerController";
 const PLAYER_INPUT: &str = "PlayerInput";
-const SCRIPTED_TEXTURE: &str = "ScriptedTexture";
 const STATIONARY_WEAPONS: &str = "StationaryWeapons";
 const TCP_LINK: &str = "TcpLink";
 const UDP_LINK: &str = "UdpLink";
@@ -47,20 +45,10 @@ const RECEIVED_TEXT: &str = "ReceivedText";
 const RENDER_OVERLAYS: &str = "RenderOverlays";
 const SEND_BINARY: &str = "SendBinary";
 const SEND_TEXT: &str = "SendText";
-const WORLD_TO_SCREEN: &str = "WorldToScreen";
-
-const TEXTURE_CANVAS: &str = "draws into the scripted texture's own canvas";
-const TO_SCREEN: &str = "projects a world point to the screen";
 
 /// Keyed by (declaring class, function name). A `Stub` keeps its route; any other reason leaves the function unbound.
 pub const NOT_ROUTED: &[(&str, &str, Why)] = &[
     (HUD, DRAW_3D_LINE, Why::Stub("drawn as Canvas.Draw3DLine in its LineColor; retail's HUD body is not compared")),
-    (CANVAS, WORLD_TO_SCREEN, Why::Missing(TO_SCREEN)),
-    (INTERACTION, WORLD_TO_SCREEN, Why::Missing(TO_SCREEN)),
-    ("ZoneInfo", "ZoneActors", Why::Missing("iterates the actors in the zone")),
-    (SCRIPTED_TEXTURE, "DrawText", Why::Missing(TEXTURE_CANVAS)),
-    (SCRIPTED_TEXTURE, "DrawTile", Why::Missing(TEXTURE_CANVAS)),
-    (SCRIPTED_TEXTURE, "TextSize", Why::Missing(TEXTURE_CANVAS)),
     (INTERNET_LINK, "GameSpyGameName", Why::Network),
     (INTERNET_LINK, "GameSpyValidate", Why::Network),
     (INTERNET_LINK, "GetLastError", Why::Network),
@@ -232,6 +220,9 @@ mod tests {
             assert!(declared(class, name, true), "{class}.{name} is not a retail event");
             let sent = EVENT_NAMES.iter().any(|sent| sent.eq_ignore_ascii_case(name));
             assert!(!(sent && matches!(why, Why::Missing(_))), "{class}.{name} is sent yet listed as missing");
+        }
+        for name in EVENTS_SENT_BY_NAME {
+            assert!(FUNCTIONS.iter().any(|f| f.flags & FUNC_EVENT != 0 && f.name.eq_ignore_ascii_case(name)), "{name} is not a retail event");
         }
     }
 }

@@ -204,7 +204,7 @@ pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this
             };
             Value::Int(std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).map_or(-1, |m| m.len() as i32))
         }
-        Native::GetEntryLevel => Value::Object(vm.level()),
+        Native::GetEntryLevel => Value::Object(vm.entry_level().or(vm.level())),
         Native::GetLocalURL => Value::Str(crate::TravelUrl { map: vm.map_name.clone(), options: vm.url_options.clone(), portal: vm.url_portal.clone() }.text().into()),
         Native::GetMillisecondsFrom => Value::Vector(milliseconds_since_2000(vm, this).into()),
         Native::ClientTravel => {
@@ -337,7 +337,7 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
             String::new()
         }
         Command::Disconnect => {
-            vm.host.commands.push(HostCommand::Travel("Entry".to_owned()));
+            vm.host.commands.push(HostCommand::Travel(crate::entry::ENTRY_MAP.to_owned()));
             String::new()
         }
         Command::ShowMouse | Command::HideMouse => {
