@@ -14,7 +14,7 @@ use crate::world::level_collision::StaticCollision;
 
 const MAGIC: &[u8; 4] = b"P2LB";
 /// Raise with any change to what is cached.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const KEPT_FILES: usize = 16;
 
 pub(super) struct BakeInputs<'a> {

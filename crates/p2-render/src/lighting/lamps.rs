@@ -55,7 +55,7 @@ use crate::gpu::shaders::{add_shaders};
 use crate::world::terrain_material::{TerrainLayer, TerrainLayers};
 use crate::world::view::ShownScene;
 use atlas::{ATLAS_UNITS, BookRecords, LampBake, PlainTilesDrawn, UNMAPPED, bytes_of, draw_lamp_atlas, lamp_bake, new_atlas, world_masked, world_triangles};
-use cells::{BOOK_WIDTH, CellLamp, DECAL_BINS_FROM_END, PatchBox, RECORD_TEXELS, book_texels, lamp_cells};
+use cells::{BOOK_WIDTH, CellLamp, DECAL_BINS_FROM_END, PatchBox, RECORD_TEXELS, ZoneReach, book_texels, lamp_cells};
 use faces::{Eye, FaceBook, FaceLamp, FaceSlot};
 use mover_pass::draw_mover_tiles;
 use mover_pick::pick_mover_tiles;
@@ -248,6 +248,15 @@ struct LampJob {
     sky: Option<(std::thread::JoinHandle<SkyBake>, Arc<AtomicBool>)>,
 }
 
+const PATCH_ZONE_LIFT: f32 = 4.0;
+
+fn patch_zones(model: &Model, patch: &PatchBox, origin: Vec3) -> [u8; 2] {
+    let middle = 0.5 * (Vec3::from(patch.low) + Vec3::from(patch.high)) - origin;
+    let zone = |side: f32| p2_collision::point_zone(model, p2_math::Vector::from(p2_bevy_assets::from_bevy((middle + Vec3::from(patch.normal) * (side * PATCH_ZONE_LIFT)).to_array())));
+    let front = zone(1.0);
+    [front, if patch.sides == grid::Sides::One { front } else { zone(-1.0) }]
+}
+
 fn lamp_job(environment: &LightEnvironment, collision: &StaticCollision, triangles: &[[[f32; 3]; 3]], surfaces: &[ShadowSurface], origin: Vec3, side: u32) -> LampJobResult {
     let lamps = map_lamps(environment);
     let spheres: Vec<_> = lamps.iter().map(|light| (scene_place(light, origin).0.to_array(), light.world_radius())).collect();
@@ -255,11 +264,14 @@ fn lamp_job(environment: &LightEnvironment, collision: &StaticCollision, triangl
     let records: Vec<_> = lamps.iter().enumerate().map(|(index, light)| lamp_record(light, environment.level_brightness, origin, bake.as_ref().map_or(UNMAPPED, |bake| bake.tile_bits(index)))).collect();
     let surfaces: Vec<_> = surfaces.iter().filter(|_| bake.is_some()).map(|surface| ShadowSurface { origin: (Vec3::from(surface.origin) + origin).to_array(), ..surface.clone() }).collect();
     let (firsts, patches) = cut(&surfaces);
+    let zones = on_threads(lamps.len(), |lamp| p2_collision::light_zones(&collision.model, lamps[lamp].location, lamps[lamp].world_radius()));
     let cells = {
         let drawn: Vec<_> = bake.as_ref().map_or_else(|| vec![None; lamps.len()], |bake| bake.drawn(side / ATLAS_UNITS).collect());
         let cell_lamps: Vec<_> = records.iter().zip(drawn).map(|(record, drawn)| CellLamp::of(record, drawn.map(|(face, _)| face), drawn.map_or(&[], |(_, casters)| casters))).collect();
         let boxes: Vec<PatchBox> = patches.iter().map(|&(surface, corner)| patch_box(&surfaces[surface as usize], corner)).collect();
-        lamp_cells(bake.as_ref().map_or(&[], |bake| &bake.vertices), &cell_lamps, &boxes, if side > 0 { SHADOWED_CELL } else { UNSHADOWED_CELL })
+        let faced = on_threads(boxes.len(), |patch| patch_zones(&collision.model, &boxes[patch], origin));
+        let reach = ZoneReach { lamps: &zones, patches: &faced };
+        lamp_cells(bake.as_ref().map_or(&[], |bake| &bake.vertices), &cell_lamps, &boxes, if side > 0 { SHADOWED_CELL } else { UNSHADOWED_CELL }, Some(&reach))
     };
     let groups: Vec<u32> = (0..patches.len()).map(|patch| cells.patch_lamps.of(patch).len().div_ceil(4) as u32).collect();
     let packed = pack_blocks(&groups);
@@ -281,7 +293,6 @@ fn lamp_job(environment: &LightEnvironment, collision: &StaticCollision, triangl
         let patches_start = book[2][1] as usize;
         VisibilityPlan { size, jobs: patch_jobs(&surfaces, &patches, &book[patches_start..patches_start + patches.len()]) }
     });
-    let zones = on_threads(lamps.len(), |lamp| p2_collision::light_zones(&collision.model, lamps[lamp].location, lamps[lamp].world_radius()));
     let zones_reach = zones.into_iter().zip(cells.reach).collect();
     LampJobResult { lights: lamps, zones_reach, bake, book, listed, visibility, patches }
 }
