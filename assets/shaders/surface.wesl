@@ -190,7 +190,9 @@ fn shade_wet(incoming: ModernLight, layers: ShaderLayers, color: vec4<f32>, wet:
     if see_through && !darken {
         let mirror = glass_mirror(incoming, layers, normal);
         let mirrors = mirrors_screen(see_through, layers.blend.y);
-        let glass = modern_glass(color, incoming.position, normal, incoming.seen, incoming.occlusion, incoming.sky, incoming.gloss, incoming.lamps, incoming.surface, mirror, mirrors);
+        // Only glass shines here: a highlight on any other see-through sheet would show its clear texels as a pane.
+        let shines = incoming.gloss && layers.blend.y == GLASS_CLASS;
+        let glass = modern_glass(color, incoming.position, normal, incoming.seen, incoming.occlusion, incoming.sky, shines, incoming.lamps, incoming.surface, mirror, mirrors);
         return vec4(with_light(glass.rgb, color.rgb, dynamic), glass.a);
     }
     let lit = pooled_surface_lit(select(wet, vec3(1.0), darken), incoming.position, incoming.lit_normal, incoming, incoming.shine_gain);
