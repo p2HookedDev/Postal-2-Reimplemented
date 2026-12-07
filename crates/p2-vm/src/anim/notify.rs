@@ -1,5 +1,7 @@
+use p2_assets::pose::Frame;
+use p2_math::{Rotator, Vector, rotate_by};
 use p2_package::PackageId;
-use crate::natives::AUDIO_DEFAULT_RADIUS;
+use crate::natives::{AUDIO_DEFAULT_RADIUS, orthogonal_rotation};
 use crate::{Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, PlayedSound, Value, Vm};
 use crate::classes;
 
@@ -106,11 +108,15 @@ impl<L: LoaderRef> Vm<L> {
             let (location, rotation) = (self.store.vector(owner, classes::Actor::Location), self.store.rotator_of(owner, classes::Actor::Rotation));
             let (offset, turn) = (self.store.vector(notify, classes::AnimNotify_Effect::OffsetLocation), self.store.rotator_of(notify, classes::AnimNotify_Effect::OffsetRotation));
             let bone = self.store.read_or(notify, classes::AnimNotify_Effect::Bone, NameId::NONE);
-            let attach = bone != NameId::NONE && self.store.read_or(notify, classes::AnimNotify_Effect::Attach, false);
-            let (at, facing) = if attach {
-                (location, rotation)
-            } else {
-                ((location + rotation.rotate(offset)), [0, 1, 2].map(|i| rotation[i].wrapping_add(turn[i])).into())
+            let skeletal = self.skeletal_mesh(owner).is_some();
+            let attach = skeletal && bone != NameId::NONE && self.store.read_or(notify, classes::AnimNotify_Effect::Attach, false);
+            let (at, facing) = match bone {
+                NameId::NONE => effect_placement(location, &rotation.axes(), offset, turn),
+                _ if skeletal && !attach => {
+                    let frame = self.bone_frame(owner, bone).flatten().unwrap_or(Frame::IDENTITY);
+                    effect_placement(frame.origin.into(), &frame.axes.map(|axis| Vector::from(axis).normalize()), offset, turn)
+                }
+                _ => (location, rotation),
             };
             let Some(effect) = self.spawn(class, Some(owner), [Some(Value::Vector(at)), Some(Value::Rotator(facing))])? else { return Ok(()) };
             let tag = self.store.read_or(notify, classes::AnimNotify_Effect::Tag, NameId::NONE);
@@ -140,12 +146,38 @@ fn sub_action_window(now: f32, duration: f32, total: f32) -> (f32, f32) {
     (now / total, (duration + now) / total)
 }
 
+fn effect_placement(origin: Vector, axes: &[Vector; 3], offset: Vector, turn: Rotator) -> (Vector, Rotator) {
+    let [x, y, z] = turn.axes().map(|axis| rotate_by(axes, axis));
+    (origin + rotate_by(axes, offset), orthogonal_rotation(x, y, z))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn near(a: Vector, b: Vector) -> bool {
+        (a - b).size() < 1e-3
+    }
+
     #[test]
     fn sub_action_window_starts_now_and_lasts_its_duration() {
         assert_eq!(sub_action_window(2.0, 1.0, 8.0), (0.25, 0.375));
+    }
+
+    #[test]
+    fn an_effect_at_a_bone_offsets_along_the_bone_axes() {
+        let axes = [Vector::new(0.0, 1.0, 0.0), Vector::new(-1.0, 0.0, 0.0), Vector::new(0.0, 0.0, 1.0)];
+        let (at, facing) = effect_placement(Vector::new(5.0, 0.0, 0.0), &axes, Vector::new(1.0, 2.0, 3.0), Rotator::ZERO);
+        assert!(near(at, Vector::new(3.0, 1.0, 3.0)));
+        assert!(facing.axes().iter().zip(&axes).all(|(&got, &want)| near(got, want)));
+    }
+
+    #[test]
+    fn an_effect_turn_is_composed_in_the_owner_frame_not_added() {
+        let (owner, turn) = (Rotator::new(0, 0, 16384), Rotator::new(0, 8192, 0));
+        let (_, facing) = effect_placement(Vector::ZERO, &owner.axes(), Vector::ZERO, turn);
+        let [x, y, _] = owner.axes();
+        assert!(near(facing.axes()[0], (x + y) * std::f32::consts::FRAC_1_SQRT_2));
+        assert!(!near(facing.axes()[0], Rotator::new(0, 8192, 16384).axes()[0]));
     }
 }

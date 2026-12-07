@@ -518,15 +518,15 @@ rows! {
     }
     LevelInfo {
         drawn: [TimeDilation, DefaultTexture],
-        load: [Brightness, bBegunPlay, HubStackLevel],
+        load: [Brightness, HubStackLevel],
         vm: [
             TimeSeconds, TimeSecondsAlways, Year, Month, Day, DayOfWeek, Hour, Minute, Second, Millisecond, Pauser,
             bStartup, NetMode, Game, NavigationPointList, ControllerList, NextURL, NextSwitchCountdown,
-            bPhysicsVolumesInitialized, PhysicsVolumeList,
+            bPhysicsVolumesInitialized, PhysicsVolumeList, bBegunPlay, bNextItems, DefaultGameType,
         ],
         script: [
             PauseDelay, Author, IdealPlayerCountMax, LevelEnterText, bPlayersOnly, bHighDetailMode, bDropDetail,
-            bLevelChange, Song, LevelAction, ComputerName, EngineVersion, MinNetVersion, bNextItems, ObjectPool,
+            bLevelChange, Song, LevelAction, ComputerName, EngineVersion, MinNetVersion, ObjectPool,
             AchievementManager, bStatsValid,
         ],
         // The level summary the menus list; only net-game script reads IdealPlayerCountMin.
@@ -536,7 +536,6 @@ rows! {
             SinglePlayerTeamSize, SelectedGroups, HideFromMenus, bLonePlayer, WireframeTexture, WhiteSquareTexture,
             LargeVertex, Title,
         ],
-        internal: [DefaultGameType],
         unused: [bGrabBagCompatible, LocalizedPkg, bAggressiveLOD, PlayerDoppler, bNeverPrecache],
     }
     LevelSummary {

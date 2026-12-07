@@ -3,8 +3,8 @@ use crate::enums::EPhysics;
 use crate::interp::float;
 use crate::{Error, LoaderRef, ObjectId, Value, Vm, Kind};
 use super::{
-    BRAKE_STEP, DEFAULT_GRAVITY, DEFAULT_GROUND_FRICTION, DEFAULT_TERMINAL_VELOCITY, Floor, MAX_ITERATIONS,
-    SOFT_KILL_Z_GRACE, Sweep, SweepAgainst, VolumeProps, turned_velocity,
+    BRAKE_STEP, DEFAULT_GRAVITY, DEFAULT_GROUND_FRICTION, DEFAULT_TERMINAL_VELOCITY, Floor, SOFT_KILL_Z_GRACE, Sweep,
+    SweepAgainst, VolumeProps, turned_velocity,
 };
 use crate::classes;
 
@@ -100,10 +100,6 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.is_a(pawn, Kind::Vehicle) {
             return self.vehicle_physics(pawn, delta);
         }
-        let physics = self.store.physics_of(pawn);
-        if matches!(physics, Some(EPhysics::Karma | EPhysics::KarmaRagDoll)) {
-            return Ok(());
-        }
         let controller = self.store.read_or(pawn, classes::Pawn::Controller, None);
         if controller.is_some() && controller == self.player() && !self.options.player_physics {
             return Ok(());
@@ -121,6 +117,7 @@ impl<L: LoaderRef> Vm<L> {
             self.event(pawn, crate::states::Event::FellOutOfWorld, Vec::new())?;
             return Ok(());
         }
+        let old_velocity = self.store.vector(pawn, classes::Actor::Velocity);
         self.store.set(pawn, classes::Pawn::OldZ, Value::Float(start[2]));
         if self.store.read_or(pawn, classes::Pawn::bWantsToCrouch, false) {
             if !self.store.read_or(pawn, classes::Pawn::bIsCrouched, false) {
@@ -141,6 +138,8 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.is_deleted(pawn) {
             return Ok(());
         }
+        let gravity = matches!(self.store.physics_of(pawn), Some(EPhysics::Falling | EPhysics::Walking));
+        self.store.set(pawn, classes::Pawn::bSimulateGravity, Value::Bool(gravity));
         if self.store.read_or(pawn, classes::Pawn::bIsCrouched, false) && !self.store.read_or(pawn, classes::Pawn::bWantsToCrouch, false) {
             self.uncrouch(pawn)?;
         }
@@ -152,7 +151,10 @@ impl<L: LoaderRef> Vm<L> {
             self.store.set(controller, classes::Controller::MoveTimer, Value::Float(timer));
             let physics = self.store.physics_of(pawn);
             if !self.store.read_or(pawn, classes::Actor::bInterpolating, false) && !matches!(physics, Some(EPhysics::Karma | EPhysics::KarmaRagDoll)) && self.turning(pawn) {
-                self.pawn_rotation(pawn, delta);
+                self.pawn_rotation(pawn, delta, old_velocity)?;
+                if self.store.is_deleted(pawn) {
+                    return Ok(());
+                }
             }
         }
         self.end_pawn_physics(pawn, delta, start)
@@ -179,6 +181,7 @@ impl<L: LoaderRef> Vm<L> {
     /// A vehicle moves only while activated, and then only falling or flying.
     fn vehicle_physics(&mut self, vehicle: ObjectId, delta: f32) -> Result<(), Error> {
         let start = self.store.vector(vehicle, classes::Actor::Location);
+        let old_velocity = self.store.vector(vehicle, classes::Actor::Velocity);
         self.store.set(vehicle, classes::Pawn::OldZ, Value::Float(start[2]));
         self.store.set(vehicle, classes::Pawn::bSimulateGravity, Value::Bool(false));
         if self.store.read_or(vehicle, classes::Vehicle::bActivated, false) {
@@ -194,7 +197,7 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(());
             }
             if self.store.read_or(vehicle, classes::Pawn::Controller, None).is_some() && !self.store.read_or(vehicle, classes::Actor::bInterpolating, false) && self.turning(vehicle) {
-                self.pawn_rotation(vehicle, delta);
+                self.pawn_rotation(vehicle, delta, old_velocity)?;
             }
         }
         self.end_pawn_physics(vehicle, delta, start)
@@ -261,7 +264,7 @@ impl<L: LoaderRef> Vm<L> {
             self.set_collision_size(pawn, (radius, height));
             return Ok(None);
         }
-        self.far_move_actor(pawn, lowered, crate::Encroachment::Checked)?;
+        self.far_move_attached(pawn, lowered, crate::Encroachment::Checked)?;
         Ok(Some(adjust))
     }
 
@@ -271,7 +274,7 @@ impl<L: LoaderRef> Vm<L> {
         let adjust = standing.1 - self.store.read_or(pawn, classes::Actor::CollisionHeight, 0.0);
         self.set_collision_size(pawn, standing);
         let raised = self.store.vector(pawn, classes::Actor::Location) + Vector::new(0.0, 0.0, adjust);
-        if self.blocked_at(pawn, raised) || !self.far_move_actor(pawn, raised, crate::Encroachment::Checked)? {
+        if self.blocked_at(pawn, raised) || !self.far_move_attached(pawn, raised, crate::Encroachment::Checked)? {
             let size = fallback(self);
             self.set_collision_size(pawn, size);
             return Ok(None);
@@ -310,7 +313,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(super) fn start_new_physics(&mut self, pawn: ObjectId, delta: f32, iterations: u32) -> Result<(), Error> {
-        if delta < 0.0003 || iterations >= MAX_ITERATIONS {
+        if delta < 0.0003 {
             return Ok(());
         }
         match self.store.physics_of(pawn) {

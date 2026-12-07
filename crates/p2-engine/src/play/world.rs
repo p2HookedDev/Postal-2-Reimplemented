@@ -227,6 +227,7 @@ impl PlayWorld {
             corona_lights,
             corona_quads,
             actor_zones: Default::default(),
+            render_marks: Default::default(),
             posed: FxHashSet::default(),
             animations: FxHashMap::default(),
             sequences: FxHashMap::default(),

@@ -133,10 +133,16 @@ pub struct BodyId(RigidBodyHandle);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StaticId(ColliderHandle);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Solid {
+    Body(BodyId),
+    Static(StaticId),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Impact {
-    pub body: BodyId,
-    pub other: Option<BodyId>,
+    pub body: Solid,
+    pub other: Option<Solid>,
     pub position: p2_math::Vector,
     pub velocity: p2_math::Vector,
     pub normal: p2_math::Vector,
@@ -173,27 +179,31 @@ pub enum Contacts {
 }
 
 impl Hooks {
-    /// As Karma's contact callback, every step before the solve: both bodies hear the relative speed at the pair's
-    /// fastest contact point, the same velocity (second body's minus the first's) and the normal toward the first.
     fn record_impacts(&self, context: &ContactModificationContext) {
         let ModifiableContacts::Rigid(contacts) = &context.contacts else { return };
-        let dynamic = |body: Option<RigidBodyHandle>| body.filter(|&handle| context.bodies.get(handle).is_some_and(RigidBody::is_dynamic));
+        let dynamic = |body: Option<RigidBodyHandle>| body.is_some_and(|handle| context.bodies.get(handle).is_some_and(RigidBody::is_dynamic));
+        let sides = [(context.rigid_body1, context.collider1), (context.rigid_body2, context.collider2)];
         let (first, second, normal) = match (dynamic(context.rigid_body1), dynamic(context.rigid_body2)) {
-            (Some(_), _) => (context.rigid_body1, context.rigid_body2, -*contacts.normal),
-            (None, Some(_)) => (context.rigid_body2, context.rigid_body1, *contacts.normal),
-            (None, None) => return,
+            (true, _) => (sides[0], sides[1], -*contacts.normal),
+            (false, true) => (sides[1], sides[0], *contacts.normal),
+            (false, false) => return,
         };
         let velocity = |body: Option<RigidBodyHandle>, point: Vector| body.and_then(|handle| context.bodies.get(handle)).map_or(Vector::ZERO, |body| body.velocity_at_point(point));
         let fastest = contacts
             .solver_contacts
             .iter()
-            .map(|contact| (contact.anchor1, velocity(second, contact.anchor1) - velocity(first, contact.anchor1)))
+            .map(|contact| (contact.anchor1, velocity(second.0, contact.anchor1) - velocity(first.0, contact.anchor1)))
             .max_by(|a, b| a.1.length_squared().total_cmp(&b.1.length_squared()));
         let Some((point, relative)) = fastest else { return };
+        let solid = |(body, collider): (Option<RigidBodyHandle>, ColliderHandle)| match body {
+            Some(handle) => Some(Solid::Body(BodyId(handle))),
+            None if context.colliders.get(collider).is_some_and(|c| c.user_data == level_contact::ONE_SIDED) => None,
+            None => Some(Solid::Static(StaticId(collider))),
+        };
         let mut impacts = self.impacts.lock().unwrap_or_else(PoisonError::into_inner);
         for (this, other) in [(first, second), (second, first)] {
-            if let Some(body) = dynamic(this) {
-                impacts.push(Impact { body: BodyId(body), other: other.map(BodyId), position: from_rapier(point), velocity: from_rapier(relative), normal: from_rapier(normal) });
+            if let Some(body) = solid(this) {
+                impacts.push(Impact { body, other: solid(other), position: from_rapier(point), velocity: from_rapier(relative), normal: from_rapier(normal) });
             }
         }
     }
@@ -470,7 +480,46 @@ mod tests {
         let (p2_math::Vector { x, y, z }, _) = world.pose(body).unwrap();
         assert!((z - 16.0).abs() < 2.0 && x.abs() < 1.0 && y.abs() < 1.0, "rests at {x} {y} {z}");
         let hit = impacts.first().expect("impact");
-        assert!(hit.body == body && hit.other.is_none() && hit.velocity[2] > 300.0 && hit.normal[2] > 0.9, "{hit:?}");
+        assert!(hit.body == Solid::Body(body) && hit.other.is_none() && hit.velocity[2] > 300.0 && hit.normal[2] > 0.9, "{hit:?}");
+        assert!(impacts.iter().all(|hit| hit.body == Solid::Body(body)));
+    }
+
+    fn slab_corners(x: f32) -> Vec<[f32; 3]> {
+        [x - 100.0, x + 100.0].into_iter().flat_map(|x| [-100.0f32, 100.0].into_iter().flat_map(move |y| [-20.0f32, 0.0].map(|z| [x, y, z]))).collect()
+    }
+
+    #[test]
+    fn a_static_model_hears_the_impact_too() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        let slab = world.add_static_hull(&slab_corners(0.0)).unwrap();
+        let body = world.add_body(&crate_box([0.0, 0.0, 200.0].into()));
+        let impacts: Vec<Impact> = (0..120).flat_map(|_| world.step(STEP)).collect();
+        let hit = impacts.iter().find(|hit| hit.body == Solid::Body(body)).expect("the body's impact");
+        let heard = impacts.iter().find(|hit| hit.body == Solid::Static(slab)).expect("the slab's impact");
+        assert_eq!(hit.other, Some(Solid::Static(slab)));
+        assert!(heard.other == Some(Solid::Body(body)) && heard.velocity == hit.velocity && heard.normal == hit.normal, "{heard:?} {hit:?}");
+    }
+
+    #[test]
+    fn a_static_model_multiplies_its_own_restitution_in() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        world.add_static_hull(&slab_corners(0.0)).unwrap();
+        let springy = world.add_static_hull(&slab_corners(500.0)).unwrap();
+        world.set_static_material(springy, 1.0, 1.0);
+        let bodies = [0.0, 500.0].map(|x| world.add_body(&BodyParams { restitution: 1.0, ..crate_box([x, 0.0, 200.0].into()) }));
+        let mut highest = [0.0_f32; 2];
+        let mut landed = [false; 2];
+        for _ in 0..90 {
+            world.step(STEP);
+            for ((&body, high), down) in bodies.iter().zip(&mut highest).zip(&mut landed) {
+                let z = world.pose(body).unwrap().0.z;
+                *down |= z < 20.0;
+                if *down {
+                    *high = high.max(z);
+                }
+            }
+        }
+        assert!(highest[0] < 25.0 && highest[1] > 100.0, "highest after landing: plain {}, springy {}", highest[0], highest[1]);
     }
 
     #[test]
@@ -482,7 +531,7 @@ mod tests {
             world.step(1.0 / 60.0);
         }
         world.set_velocity(body, [600.0, 0.0, 0.0].into());
-        let fast = (0..3).filter(|_| world.step(1.0 / 60.0).iter().any(|hit| hit.body == body && hit.velocity.size() > 300.0)).count();
+        let fast = (0..3).filter(|_| world.step(1.0 / 60.0).iter().any(|hit| hit.body == Solid::Body(body) && hit.velocity.size() > 300.0)).count();
         assert_eq!(fast, 3);
     }
 

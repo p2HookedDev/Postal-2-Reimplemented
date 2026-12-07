@@ -150,10 +150,10 @@ impl<L: LoaderRef> Vm<L> {
         self.store.vector(actor, classes::Actor::Velocity)
     }
 
+    /// Particle seconds per real second: game time, but real time for what the local player or its pawn owns.
     pub fn particle_time_scale(&self, actor: ObjectId) -> f32 {
-        let player_owned = self.store.read_or(actor, classes::Actor::Owner, None).is_some_and(|owner| self.is_player(owner));
-        let dilation = self.time_dilation();
-        if player_owned && dilation > 0.0 { 1.0 / dilation } else { 1.0 }
+        let player_owned = self.store.read_or(actor, classes::Actor::Owner, None).is_some_and(|owner| self.player() == Some(owner) || self.is_player_pawn(owner));
+        if player_owned { 1.0 } else { self.time_dilation() }
     }
 
     pub fn time_dilation(&self) -> f32 {

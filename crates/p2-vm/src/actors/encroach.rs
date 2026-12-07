@@ -93,8 +93,29 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn far_move_actor(&mut self, actor: ObjectId, location: Vector, encroachment: Encroachment) -> Result<bool, Error> {
+        let Some(to) = self.far_move_spot(actor, location, encroachment)? else { return Ok(false) };
+        if self.store.is_deleted(actor) {
+            return Ok(true);
+        }
+        self.set_base(actor, None, Vector::new(0.0, 0.0, 1.0))?;
+        if !self.store.is_deleted(actor) {
+            self.place_far_moved(actor, to, encroachment)?;
+        }
+        Ok(true)
+    }
+
+    /// A far move that keeps the actor's base: actors carried by their base, crouching, `SetRelativeLocation`.
+    pub(crate) fn far_move_attached(&mut self, actor: ObjectId, location: Vector, encroachment: Encroachment) -> Result<bool, Error> {
+        let Some(to) = self.far_move_spot(actor, location, encroachment)? else { return Ok(false) };
+        if !self.store.is_deleted(actor) {
+            self.place_far_moved(actor, to, encroachment)?;
+        }
+        Ok(true)
+    }
+
+    fn far_move_spot(&mut self, actor: ObjectId, location: Vector, encroachment: Encroachment) -> Result<Option<Vector>, Error> {
         if self.immovable(actor) {
-            return Ok(false);
+            return Ok(None);
         }
         let flags = [classes::Actor::bCollideWorld, classes::Actor::bCollideWhenPlacing, classes::Actor::bSkipEncroachmentCheck].map(|name| self.store.read_or(actor, name, false));
         let (fit, encroach) = far_move_tests(encroachment, flags);
@@ -102,16 +123,13 @@ impl<L: LoaderRef> Vm<L> {
         if fit {
             let (radius, height) = self.store.collision_size(actor);
             if !crate::find_spot::find_spot(&mut Placing { vm: self, moved: Some(actor) }, Vector::new(radius, radius, height), &mut to) {
-                return Ok(false);
+                return Ok(None);
             }
         }
         if encroach && self.actor_encroachment(actor, to)? {
-            return Ok(false);
+            return Ok(None);
         }
-        if !self.store.is_deleted(actor) {
-            self.place_far_moved(actor, to, encroachment)?;
-        }
-        Ok(true)
+        Ok(Some(to))
     }
 
     pub fn place_far_moved(&mut self, actor: ObjectId, location: Vector, encroachment: Encroachment) -> Result<(), Error> {
@@ -120,7 +138,7 @@ impl<L: LoaderRef> Vm<L> {
         for other in self.store.object_list(actor, classes::Actor::Attached) {
             if !self.store.is_deleted(other) {
                 let to = (self.store.vector(other, classes::Actor::Location) + location) - from;
-                self.far_move_actor(other, to, encroachment)?;
+                self.far_move_attached(other, to, encroachment)?;
             }
         }
         self.store.set_vector(actor, classes::Actor::Location, location);

@@ -57,8 +57,8 @@ pub(super) fn presentation_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::P
         }
         group::Presentation::SetViewTarget => {
             if let Some(this) = this {
-                let target = object_arg(args, 0).or(Some(this));
-                vm.store.set(this, classes::PlayerController::ViewTarget, Value::Object(target));
+                let target = object_arg(args, 0).unwrap_or_else(|| vm.pawn_or_controller(this));
+                vm.store.set(this, classes::PlayerController::ViewTarget, Value::Object(Some(target)));
             }
             return Ok(None);
         }

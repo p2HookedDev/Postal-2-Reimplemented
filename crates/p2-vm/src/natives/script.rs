@@ -114,6 +114,13 @@ pub(super) fn random_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Random,
     }
 }
 
+impl<L: LoaderRef> Vm<L> {
+    /// Retail seeds the random stream from the clock at start-up; `Vm::new` keeps a fixed seed for tests and tools.
+    pub fn seed_random_from_clock(&mut self) {
+        self.rng = p2_math::Rng::new(chrono::Utc::now().timestamp() as u32);
+    }
+}
+
 pub(super) fn reflect_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Reflect, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
     let value = match native {
         group::Reflect::GetEnum => Value::Name(match object_arg(args, 0) {

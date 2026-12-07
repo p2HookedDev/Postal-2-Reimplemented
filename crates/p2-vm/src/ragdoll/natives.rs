@@ -40,6 +40,16 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 Some(Ok(None))
             }
+            group::Karma::KSetFriction if live => {
+                let friction = float_arg(args, 0);
+                if let (Some(world), Some(ragdoll)) = (self.karma.world.as_mut(), self.karma.ragdolls.live.get(&this)) {
+                    for &id in ragdoll.all.iter() {
+                        world.set_friction(id, friction);
+                    }
+                }
+                // The shared Karma path still writes `KFriction`.
+                None
+            }
             group::Karma::KDisableKarma if live => {
                 if let (Some(world), Some(ragdoll)) = (self.karma.world.as_mut(), self.karma.ragdolls.live.get(&this)) {
                     world.disable_ragdoll(&ragdoll.all);

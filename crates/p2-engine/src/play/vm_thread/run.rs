@@ -48,7 +48,10 @@ impl Simulation {
         self.take_audio_commands(&mut frame);
         // Unmarked actors put POSTAL 2's pawns into stasis; photo mode's free camera marks nothing so it wakes no one.
         let photo = photo::PhotoMode::read(&mut self.vm);
-        for &actor in job.visible.iter().filter(|_| !photo.active) {
+        if !photo.active {
+            self.find_drawn_without_model(&job);
+        }
+        for &actor in job.visible.iter().chain(&self.render_marks.marked).filter(|_| !photo.active) {
             if let Err(error) = self.vm.mark_rendered(actor) {
                 bevy::log::warn!("{actor:?}: {error}");
             }

@@ -22,7 +22,7 @@ const LEDGE_START: f32 = 0.8;
 const LEDGE_CORNERS: [(f32, f32); 4] = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)];
 
 /// The rotation a landed actor takes on its floor: yaw kept, pitch along the floor, roll across it.
-fn slope_rotation(floor: Vector, rotation: Rotator) -> Rotator {
+pub(crate) fn slope_rotation(floor: Vector, rotation: Rotator) -> Rotator {
     if floor.z >= SLOPE_FLOOR_Z || nearly_zero(floor) {
         return Rotator { pitch: 0, yaw: rotation.yaw, roll: 0 };
     }
@@ -118,14 +118,8 @@ impl<L: LoaderRef> Vm<L> {
             iterations += 1;
             let water = self.store.read_or(actor, classes::Actor::PhysicsVolume, None).filter(|&volume| self.store.object(volume).class.is_some() && self.store.read_or(volume, classes::PhysicsVolume::bWaterVolume, false));
             let friction = water.map_or(0.0, |volume| self.store.read_or(volume, classes::PhysicsVolume::FluidFriction, 0.0));
-            let acceleration = self.store.vector(actor, classes::Actor::Acceleration);
-            let mut velocity = pass_velocity(self.store.vector(actor, classes::Actor::Velocity), acceleration, remaining, friction);
-            let bound = if self.store.is_a(actor, Kind::Projectile) {
-                Some(self.store.read_or(actor, classes::Projectile::MaxSpeed, 0.0))
-            } else {
-                (!nearly_zero(acceleration)).then(|| acceleration.size())
-            };
-            if let Some(bound) = bound
+            let mut velocity = pass_velocity(self.store.vector(actor, classes::Actor::Velocity), self.store.vector(actor, classes::Actor::Acceleration), remaining, friction);
+            if let Some(bound) = self.store.is_a(actor, Kind::Projectile).then(|| self.store.read_or(actor, classes::Projectile::MaxSpeed, 0.0))
                 && velocity.size() > bound
             {
                 velocity = velocity.safe_normal() * bound;
@@ -148,7 +142,8 @@ impl<L: LoaderRef> Vm<L> {
                     }
                 }
             }
-            if self.store.is_deleted(actor) || self.store.physics_of(actor) != Some(EPhysics::Projectile) {
+            // A change of Physics in HitWall does not end the move, as retail; a destroyed actor stops here.
+            if self.store.is_deleted(actor) {
                 return Ok(());
             }
         }

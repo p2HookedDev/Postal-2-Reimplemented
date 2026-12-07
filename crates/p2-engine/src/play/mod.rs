@@ -358,6 +358,7 @@ struct DrawnActors<'w, 's> {
     cameras: Query<'w, 's, (&'static Camera, &'static VisibleEntities)>,
     shadow_only: Res<'w, ShadowOnly>,
     movers: Res<'w, MoversSeen>,
+    mark_sight: MarkSight<'w, 's>,
 }
 
 /// Not `ViewVisibility`, which shadow cascades set too: modern shadows must not change `LastRenderTime`.
@@ -433,7 +434,7 @@ fn look_ahead(play: Res<Play>, input: Res<PlayerInput>, mut play_cameras: PlayCa
 }
 
 fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, backlog: &mut InputBacklog, times: &FrameTimes, step: f32, canvas: HudCanvas) -> Job {
-    let DrawnActors { models, attached, cameras: drawing_cameras, shadow_only, movers } = drawn;
+    let DrawnActors { models, attached, cameras: drawing_cameras, shadow_only, movers, mut mark_sight } = drawn;
     world.followed.clear();
     world.visible.clear();
     let mut meshes: Vec<&[Entity]> = drawing_cameras.iter().filter(|(camera, _)| camera.is_active).map(|(_, seen)| seen.get(TypeId::of::<Mesh3d>())).collect();
@@ -456,6 +457,8 @@ fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, back
     seen.clear();
     seen.extend(&world.visible);
     seen.extend(attached.iter().filter(|&(entity, _, parent)| drew(entity, parent)).map(|(_, follow, _)| follow.actor));
+    let sight = mark_sight.frame_sight(world.show_flags());
+    mark_sight.drawn_elsewhere(world, sight.as_ref(), &mut seen);
     placed.clear();
     world.shown.places.tell(&world.visible, &mut placed);
     held.clear();
@@ -483,6 +486,7 @@ fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, back
         forces: world.wants_forces,
         beam_tags: world.beam_tags.clone(),
         movie_status: std::mem::take(&mut world.movie_status),
+        sight,
     }
 }
 

@@ -9,12 +9,9 @@ use crate::collision::{Placement, box_corners};
 const ME_TO_UNREAL: f32 = p2_physics::UNITS_PER_METER;
 const CYLINDER_SIDES: usize = 12;
 
-pub(crate) fn mesh_shapes(props: Option<&KMeshProps>, bounds: (p2_math::Vector, p2_math::Vector), placement: &Placement) -> Vec<Shape> {
+pub(crate) fn mesh_shapes(props: &KMeshProps, bounds: (p2_math::Vector, p2_math::Vector), placement: &Placement) -> Vec<Shape> {
     let place = |p: p2_math::Vector| placement.in_body(p.into());
     let (min, max) = bounds;
-    let Some(props) = props else {
-        return vec![Shape::Hull(box_corners(min, max).map(place).to_vec())];
-    };
     let element = |tm: &ElemTm, p: p2_math::Vector| [0, 1, 2].map(|i| (p[0] * tm[0][i] + p[1] * tm[1][i] + p[2] * tm[2][i] + tm[3][i]) * ME_TO_UNREAL);
     let geom = &props.geom;
     let mut shapes = Vec::new();
@@ -55,9 +52,10 @@ mod tests {
     }
 
     #[test]
-    fn a_mesh_without_props_is_its_box() {
+    fn props_without_shapes_are_the_mesh_box() {
         let placement = Placement { location: p2_math::Vector::ZERO, rotation: p2_math::Rotator::ZERO, scale: [2.0, 2.0, 2.0].into(), pre_pivot: [1.0, 0.0, 0.0].into() };
-        let shapes = mesh_shapes(None, ([-1.0; 3].into(), [1.0; 3].into()), &placement);
+        let props = KMeshProps { inertia_tensor: [0.0; 6], com_nudge: [0.0; 3], geom: p2_assets::AggGeom::default() };
+        let shapes = mesh_shapes(&props, ([-1.0; 3].into(), [1.0; 3].into()), &placement);
         let [Shape::Hull(points)] = shapes.as_slice() else { panic!("one hull") };
         assert!(points.contains(&[-4.0, -2.0, -2.0]) && points.contains(&[0.0, 2.0, 2.0]));
     }

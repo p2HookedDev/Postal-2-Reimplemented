@@ -94,6 +94,7 @@ pub use animated_materials::AnimatedMaterials;
 pub(crate) use materials::MaterialId;
 pub(crate) use restyle::{SwitchedLook, restyle_switched};
 pub(crate) use restyle::rebind_materials;
+pub use zone_culling::{BackdropSeen, ChildZoneVolumes};
 #[cfg(test)]
 use zone_culling::{follower_zones, layers_by_zone};
 use crate::world::scene::{LayeredByZone, MovingModel, Scene, SceneChange, SectionView, Skin, SkinJoint, WorldPassUse, ZoneCulled, points_box, sky_and_world};

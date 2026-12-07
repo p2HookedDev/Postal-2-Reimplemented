@@ -5,7 +5,11 @@ use rustc_hash::FxHashMap;
 use p2_script::Type;
 use p2_script::flags::{CPF_INPUT, CPF_OPTIONAL_PARM, FUNC_EXEC};
 
+use p2_assets::pose::mesh_to_world;
 use p2_math::{Rotator, Vector};
+use crate::bones::{MODEL, SKELETAL_MESH, STATIC_MESH, VERT_MESH};
+use crate::collision::Placement;
+use crate::enums::EDrawType;
 use crate::object::Stamp;
 use crate::{Kind, Prop};
 use crate::{Error, LoaderRef, ObjectId, Value, Vm, zero_slot};
@@ -230,6 +234,9 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn filtered_alone(&self, actor: ObjectId, view: Option<&PlayerView>, scene: ViewScene) -> bool {
+        if self.store.read_or(actor, classes::Actor::bCorona, false) {
+            return false;
+        }
         if self.store.read_or(actor, classes::Actor::bHidden, false) {
             return true;
         }
@@ -243,9 +250,46 @@ impl<L: LoaderRef> Vm<L> {
         } else {
             self.store.read_or(actor, classes::Actor::bOnlyOwnerSee, false)
         };
-        owner_filtered
-            || (!self.store.read_or(actor, classes::Actor::bCorona, false)
-                && (matches!(self.store.get(actor, classes::Actor::Tag), Some(Value::Name(tag)) if self.host.input.cull_tags.contains(&tag)) || self.beyond_cull_distance(actor, viewer)))
+        owner_filtered || matches!(self.store.get(actor, classes::Actor::Tag), Some(Value::Name(tag)) if self.host.input.cull_tags.contains(&tag)) || self.beyond_cull_distance(actor, viewer)
+    }
+
+    /// The bone attachments a drawn skeletal base also draws; their own bounds are never tested.
+    pub fn drawn_attachments(&mut self, base: ObjectId, view: Option<&PlayerView>) -> Vec<ObjectId> {
+        if self.draw_type_of(base) != Some(EDrawType::Mesh) || self.skeletal_mesh(base).is_none() {
+            return Vec::new();
+        }
+        let mut attached = self.store.object_list(base, classes::Actor::Attached);
+        attached.retain(|&actor| {
+            let bone = self.store.read_or(actor, classes::Actor::AttachmentBone, crate::NameId::NONE);
+            bone != crate::NameId::NONE && !self.store.is_deleted(actor) && !self.filtered_alone(actor, view, ViewScene::Main) && self.mesh_has_bone(base, bone)
+        });
+        attached
+    }
+
+    /// From the `Mesh`, else `StaticMesh`, else `Brush` whatever the draw type, else the cylinder; a sphere bound, looser than retail's box.
+    pub fn render_box(&mut self, actor: ObjectId) -> [Vector; 2] {
+        let Placement { location, rotation, scale, pre_pivot } = self.drawn_placement(actor);
+        let actor_frame = mesh_to_world(location, rotation, scale, pre_pivot, [1.0; 3].into(), [0.0; 3].into(), [0; 3].into());
+        let primitives = [classes::Actor::Mesh, classes::Actor::StaticMesh, classes::Actor::Brush].map(|property| self.store.read_or(actor, property, None::<ObjectId>));
+        let primitive = match primitives {
+            [Some(mesh), ..] => match self.skeletal_mesh(actor).and_then(|skeletal| self.posed_mesh(skeletal)) {
+                Some(posed) => Some((mesh, SKELETAL_MESH, self.mesh_to_world(actor, &posed))),
+                None => Some((mesh, VERT_MESH, actor_frame)),
+            },
+            [None, Some(mesh), _] => Some((mesh, STATIC_MESH, actor_frame)),
+            [None, None, Some(brush)] => Some((brush, MODEL, actor_frame)),
+            [None, None, None] => None,
+        };
+        let sphere = primitive.and_then(|(object, class, frame)| Some((self.media.bone_data.saved_sphere(&self.store, &self.loader, object, class)?, frame)));
+        let Some(([x, y, z, radius], frame)) = sphere else {
+            let (radius, height) = self.store.collision_size(actor);
+            let reach = Vector::new(radius, radius, height);
+            return [location - reach, location + reach];
+        };
+        let center = Vector::from(frame.transform_point([x, y, z]));
+        let reach = frame.axes.iter().map(|axis| axis.iter().map(|v| v * v).sum::<f32>()).fold(0.0, f32::max).sqrt() * radius;
+        let reach = Vector::new(reach, reach, reach);
+        [center - reach, center + reach]
     }
 
     pub fn beyond_cull_distance(&self, actor: ObjectId, view_target: Option<ObjectId>) -> bool {
@@ -613,6 +657,55 @@ mod tests {
         let filtered = |scene| [pawn, weapon, hidden].map(|actor| vm.filtered_from_view(actor, Some(&view), scene, &[]));
         assert_eq!(filtered(ViewScene::Main), [true, false, true]);
         assert_eq!(filtered(ViewScene::Child), [false, true, true]);
+    }
+
+    #[test]
+    fn a_corona_actor_passes_the_filter_before_its_hidden_and_owner_flags_are_read() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let class = package.class("Actor", None);
+        for name in ["bCorona", "bHidden", "bOnlyOwnerSee"] {
+            package.property(class, name, PropertyType::Bool, 0);
+        }
+        let dir = package.write_to_temp("corona-filter").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let class = vm.find_class("Fixture", "Actor").unwrap();
+        let [lamp, sign] = [(); 2].map(|()| vm.new_object(class, None));
+        for actor in [lamp, sign] {
+            vm.store.set(actor, classes::Actor::bHidden, Value::Bool(true));
+            vm.store.set(actor, classes::Actor::bOnlyOwnerSee, Value::Bool(true));
+        }
+        vm.store.set(lamp, classes::Actor::bCorona, Value::Bool(true));
+        for scene in [ViewScene::Main, ViewScene::Child] {
+            assert_eq!([lamp, sign].map(|actor| vm.filtered_from_view(actor, None, scene, &[])), [false, true]);
+        }
+    }
+
+    #[test]
+    fn without_a_primitive_the_render_box_is_the_collision_cylinders() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let vector = package.struct_type("Vector");
+        for member in ["X", "Y", "Z"] {
+            package.property(vector, member, PropertyType::Float, 0);
+        }
+        let class = package.class("Actor", None);
+        package.property(class, "Location", PropertyType::Struct(vector), 0);
+        for name in ["CollisionRadius", "CollisionHeight"] {
+            package.property(class, name, PropertyType::Float, 0);
+        }
+        let dir = package.write_to_temp("render-box-cylinder").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let class = vm.find_class("Fixture", "Actor").unwrap();
+        let spawner = vm.new_object(class, None);
+        vm.store.set(spawner, classes::Actor::Location, Value::Vector([10.0, 20.0, 30.0].into()));
+        vm.store.set(spawner, classes::Actor::CollisionRadius, Value::Float(150.0));
+        vm.store.set(spawner, classes::Actor::CollisionHeight, Value::Float(22.0));
+        assert_eq!(vm.render_box(spawner), [Vector::new(-140.0, -130.0, 8.0), Vector::new(160.0, 170.0, 52.0)]);
     }
 
     #[test]

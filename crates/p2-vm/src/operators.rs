@@ -50,7 +50,7 @@ fn scalar_operator(native: group::Scalar, args: &[Value]) -> Value {
         group::Scalar::NotEqual_IntInt => Value::Bool(int_arg(args, 0) != int_arg(args, 1)),
         group::Scalar::Min => Value::Int(int_arg(args, 0).min(int_arg(args, 1))),
         group::Scalar::Max => Value::Int(int_arg(args, 0).max(int_arg(args, 1))),
-        group::Scalar::Clamp => Value::Int(int_arg(args, 0).max(int_arg(args, 1)).min(int_arg(args, 2))),
+        group::Scalar::Clamp => Value::Int(clamp(int_arg(args, 0), int_arg(args, 1), int_arg(args, 2))),
         group::Scalar::ClockwiseFrom_IntInt => {
             let (a, b) = (int_arg(args, 0) & 0xffff, int_arg(args, 1) & 0xffff);
             Value::Bool(if (a - b).abs() > 32768 { a < b } else { a > b })
@@ -85,7 +85,7 @@ fn scalar_operator(native: group::Scalar, args: &[Value]) -> Value {
         group::Scalar::Ceil => Value::Float(float_arg(args, 0).ceil()),
         group::Scalar::FMin => Value::Float(float_arg(args, 0).min(float_arg(args, 1))),
         group::Scalar::FMax => Value::Float(float_arg(args, 0).max(float_arg(args, 1))),
-        group::Scalar::FClamp => Value::Float(float_arg(args, 0).max(float_arg(args, 1)).min(float_arg(args, 2))),
+        group::Scalar::FClamp => Value::Float(clamp(float_arg(args, 0), float_arg(args, 1), float_arg(args, 2))),
         group::Scalar::Lerp => Value::Float(float_arg(args, 1) + (float_arg(args, 2) - float_arg(args, 1)) * float_arg(args, 0)),
         group::Scalar::Smerp => {
             let alpha = float_arg(args, 0);
@@ -242,6 +242,15 @@ fn reciprocal(divisor: f32) -> Option<f32> {
     (divisor != 0.0).then(|| 1.0 / divisor)
 }
 
+/// Retail's test order, which differs from max-then-min when the bounds are inverted.
+fn clamp<T: PartialOrd>(value: T, low: T, high: T) -> T {
+    match (low <= value, value < high) {
+        (true, true) => value,
+        (true, false) => high,
+        (false, _) => low,
+    }
+}
+
 fn spring(dest: f32, current: f32, delta: f32, constant: f32) -> f32 {
     let constant = if constant == 0.0 { 2048.0 } else { constant };
     let next = (dest - current) * constant * delta * delta + current;
@@ -304,6 +313,16 @@ mod tests {
         let mut args = [Value::Str("fAT".into()), Value::Str("Fat".into())];
         assert_eq!(operate(Native::ComplementEqual_StrStr, &mut args), Some(Value::Bool(true)));
         assert_eq!(operate(Native::SplitString, &mut args), None);
+    }
+
+    #[test]
+    fn clamp_tests_the_low_bound_first() {
+        assert_eq!(operate(Native::Clamp, &mut [Value::Int(-1), Value::Int(0), Value::Int(-1)]), Some(Value::Int(0)));
+        assert_eq!(operate(Native::Clamp, &mut [Value::Int(5), Value::Int(3), Value::Int(1)]), Some(Value::Int(1)));
+        assert_eq!(operate(Native::Clamp, &mut [Value::Int(2), Value::Int(0), Value::Int(4)]), Some(Value::Int(2)));
+        assert_eq!(operate(Native::FClamp, &mut [Value::Float(-1.0), Value::Float(0.0), Value::Float(-1.0)]), Some(Value::Float(0.0)));
+        assert_eq!(operate(Native::FClamp, &mut [Value::Float(f32::NAN), Value::Float(2.0), Value::Float(3.0)]), Some(Value::Float(2.0)));
+        assert_eq!(operate(Native::FClamp, &mut [Value::Float(9.0), Value::Float(2.0), Value::Float(3.0)]), Some(Value::Float(3.0)));
     }
 
     #[test]

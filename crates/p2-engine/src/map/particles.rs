@@ -49,6 +49,15 @@ pub(super) struct ParticleActor {
     fluid: Option<FluidType>,
     burning: bool,
     tag: p2_vm::NameId,
+    removal: Removal,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Removal {
+    Running,
+    Undeletable,
+    /// Its destroy is asked of the game: neither stepped nor drawn until the game reports it gone.
+    Asked,
 }
 
 #[derive(Default)]
@@ -179,7 +188,7 @@ impl Session {
             t.times.add("spawned: emitters: log", started);
             let started = std::time::Instant::now();
             let seed = t.particles.actors.len() as u32 + 1;
-            t.particles.actors.push(ParticleActor { actor, simulation: Emitter::new(emitter.settings, props, seed), parent, draws, objects, bounds: None, zone_box: None, overlay: None, name, zone_seen: true, drawn: true, born: std::time::Instant::now(), peak: 0, frames: ParticleFrames::default(), turn: Turn::default(), puddle_seed: (emitter.liquid == Some(LiquidRole::Puddle)).then(|| liquid_flow::puddle_seed(seed)), liquid: emitter.liquid, fluid: None, burning: false, tag: emitter.tag });
+            t.particles.actors.push(ParticleActor { actor, simulation: Emitter::new(emitter.settings, props, seed), parent, draws, objects, bounds: None, zone_box: None, overlay: None, name, zone_seen: true, drawn: true, born: std::time::Instant::now(), peak: 0, frames: ParticleFrames::default(), turn: Turn::default(), puddle_seed: (emitter.liquid == Some(LiquidRole::Puddle)).then(|| liquid_flow::puddle_seed(seed)), liquid: emitter.liquid, fluid: None, burning: false, tag: emitter.tag, removal: if emitter.undeletable { Removal::Undeletable } else { Removal::Running } });
             t.times.add("spawned: emitters: simulation", started);
             let started = std::time::Instant::now();
             if let Some(world) = t.play.world_mut() {
@@ -222,6 +231,14 @@ impl Particles {
 
     pub(crate) fn emitter_of(&self, parent: Entity) -> Option<(ObjectId, &str)> {
         self.actors.iter().find(|p| p.parent == parent).map(|p| (p.actor, p.name.as_str()))
+    }
+
+    pub(crate) fn drawn_actors(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        self.actors.iter().filter(|p| p.drawn).map(|p| p.actor)
+    }
+
+    pub(crate) fn simulated_actors(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        self.actors.iter().map(|p| p.actor)
     }
 
     pub fn particle_counts(&self) -> (usize, usize) {
@@ -357,7 +374,7 @@ fn update_particles(t: &mut ParticleParams) {
     let eye = Vec3::from_array(view.location.into());
     let collision = t.view.collision.0.clone();
     let leaves = collision.as_deref().map(|world| &world.model).filter(|model| !model.leaves.is_empty());
-    let (mut removed, mut finished) = (Vec::new(), Vec::new());
+    let mut removed = Vec::new();
     let bits = |force: &ActorForce| (<[f32; 3]>::from(force.location).map(f32::to_bits), <[f32; 3]>::from(force.velocity).map(f32::to_bits), [force.radius, force.scale].map(f32::to_bits), force.cylinder.map(|cylinder| cylinder.map(f32::to_bits)));
     if !t.forces.iter().map(bits).eq(world.actor_forces().iter().map(bits)) {
         *t.forces = world.actor_forces().into();
@@ -373,14 +390,10 @@ fn update_particles(t: &mut ParticleParams) {
     t.drawn.eye = eye;
     particles.actors.retain_mut(|p| {
         let Some(actor) = world.actor(p.actor) else { return true };
-        if actor.gone || p.simulation.destroyed() {
-            let why = if actor.gone { "destroyed by script" } else { "emitters finished" };
-            log_removed(p, why);
+        if actor.gone {
+            log_removed(p, if p.removal == Removal::Asked { "emitters finished" } else { "destroyed by script" });
             t.commands.entity(p.parent).despawn();
             removed.push(p.actor);
-            if !actor.gone {
-                finished.push(p.actor);
-            }
             return false;
         }
         let live: usize = p.simulation.emitters().iter().map(|e| e.live_particles()).sum();
@@ -393,6 +406,7 @@ fn update_particles(t: &mut ParticleParams) {
         // An emitter without particles counts as drawn, or it would never spawn (retail's rule unverified).
         set_overlay(&mut t.zones, p, actor.attachment.as_ref().and_then(|attachment| overlay_slot(world, canvas, attachment.base)));
         let turn = emitter_turn(world.place(p.actor), actor, world.natives.read(p.actor, p2_vm::classes::Actor::Velocity), step, shown);
+        let turn = if p.removal == Removal::Asked { Turn { step: None, hidden: true, ..turn } } else { turn };
         let (hidden, here) = (turn.hidden, turn.here);
         let zone_seen = (emitters_shown || p.overlay.is_some()) && t.view.zone_culled.get(p.parent).ok().is_none_or(|shown| *shown != Visibility::Hidden);
         let with_here = |bounds: Option<(Vec3, Vec3)>| bounds.map(|(min, max)| (min.min(here), max.max(here)));
@@ -450,6 +464,10 @@ fn update_particles(t: &mut ParticleParams) {
                 let played = PlayedSound { actor: None, sound, slot: 0, volume: hit.volume, radius: hit.radius, pitch: hit.pitch, attenuate: true, no_override: false, allow_pause: true, occlusion: ESoundOcclusion::Default, flashbang: None, location: Some(hit.location), max_priority: false, in_scene: false };
                 world.play_sound(played);
             }
+            if p.simulation.destroyed() && p.removal == Removal::Running {
+                world.finished.push(p.actor);
+                p.removal = Removal::Asked;
+            }
         }
     }
     if !removed.is_empty() {
@@ -465,7 +483,6 @@ fn update_particles(t: &mut ParticleParams) {
     for actor in removed {
         world.unwatch(actor);
     }
-    world.finished.extend(finished);
 }
 
 fn log_removed(p: &ParticleActor, why: &str) {

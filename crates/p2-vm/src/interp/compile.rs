@@ -338,9 +338,11 @@ impl<L: LoaderRef> Code<L> {
         if each.targets.len() < 2 {
             return Err(Error::Unsupported("iterator without a variable".to_owned()));
         }
+        let sight = natives::ItemSight::of(vm, function.native_id, target, &values);
+        let touching = natives::TouchingWalk::of(vm, function.native_id, target, &values);
         let walk = vm.list_walk(function.native_id, target, values, first_new);
         let outs = natives::iterator_outs(function.native_id);
-        let mut iteration = Iteration { items, next: 0, targets: Arc::clone(&each.targets), outs, body: each.body, walk };
+        let mut iteration = Iteration { items, next: 0, targets: Arc::clone(&each.targets), outs, body: each.body, walk, sight, touching };
         let flow = vm.advance(self, frame, &mut iteration, Flow::Next, each.end.flow())?;
         frame.iterators.push(iteration);
         Ok(flow)

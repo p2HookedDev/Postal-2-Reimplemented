@@ -4,11 +4,21 @@ use p2_collision::{Hit, Primitive, Sides, box_check, line_check_node, mesh_box_c
 use p2_math::Vector;
 use crate::native_id::group;
 use crate::natives::vector_arg;
+use crate::physics::CYLINDER_PULL_BACK;
 use crate::{Error, LoaderRef, ObjectId, Value, Vm};
 use super::{WorldTerrain, trace};
 use crate::classes;
 
 const OWNER_CHAIN: usize = 64;
+const ACTOR_CHECK_PAST_BSP: f32 = 5.0;
+const ACTOR_CHECK_PAST_TERRAIN: f32 = 20.0;
+const ACTOR_CHECK_EPSILON: f32 = 1e-4;
+
+/// The share of a line its actor check covers: retail ends that check `past` units beyond a BSP or terrain hit.
+fn actor_check_share(start: Vector, level_hit: &Hit, past: f32) -> f32 {
+    let distance = (level_hit.location - start).size();
+    (level_hit.time * (distance + past) / (distance + ACTOR_CHECK_EPSILON)).min(1.0)
+}
 
 fn earliest(a: &(Option<ObjectId>, Hit), b: &(Option<ObjectId>, Hit)) -> std::cmp::Ordering {
     a.1.time.total_cmp(&b.1.time)
@@ -305,12 +315,10 @@ impl<L: LoaderRef> Vm<L> {
         let mut reach = 1.0;
         let timed = self.diagnostics.count_work.then(std::time::Instant::now);
         self.count(crate::profiling::Work::Trace);
-        let level_hit = match flags & (trace::LEVEL | trace::LEVEL_GEOMETRY) {
-            0 => None,
-            trace::LEVEL => self.trace_level(start, end, extent),
-            trace::LEVEL_GEOMETRY => self.trace_static_meshes(start, end, extent).map(|(actor, hit)| (actor, hit, None)),
-            _ => self.trace_world_actor(start, end, extent),
-        };
+        let level = if flags & trace::LEVEL == 0 { None } else { self.trace_level(start, end, extent) };
+        let meshes = if flags & trace::LEVEL_GEOMETRY == 0 { None } else { self.trace_static_meshes(start, end, extent).map(|(actor, hit)| (actor, hit, None)) };
+        let actor_share = level.as_ref().map_or(1.0, |(actor, hit, _)| actor_check_share(start, hit, if *actor == self.level { ACTOR_CHECK_PAST_BSP } else { ACTOR_CHECK_PAST_TERRAIN }));
+        let level_hit = level.into_iter().chain(meshes).min_by(|a, b| a.1.time.total_cmp(&b.1.time));
         let timed = timed.map(|started| {
             self.count_n(crate::profiling::Work::TraceWorldMicros, started.elapsed().as_micros() as usize);
             std::time::Instant::now()
@@ -366,7 +374,7 @@ impl<L: LoaderRef> Vm<L> {
             } else {
                 let radius = self.store.read_or(actor, classes::Actor::CollisionRadius, 0.0) + extent.x.max(extent.y);
                 let height = self.store.read_or(actor, classes::Actor::CollisionHeight, 0.0) + extent.z;
-                segment_cylinder(start, end, self.store.vector(actor, classes::Actor::Location), radius, height)
+                segment_cylinder(start, end, self.store.vector(actor, classes::Actor::Location), radius, height).map(|hit| pull_back(start, end, hit, CYLINDER_PULL_BACK * actor_share * length))
             };
             if let Some(hit) = hit.filter(|hit| hit.time <= reach)
                 && visit(Some(actor), hit)
@@ -465,15 +473,18 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn trace_actors_items(&mut self, this: Option<ObjectId>, args: &[Value]) -> Vec<Value> {
         let class = match args.first() {
-            Some(&Value::Object(Some(class))) => self.store.object(class).name,
-            _ => self.script.lookups.class_names.actor,
+            Some(&Value::Object(Some(class))) => match self.class_of_object(class) {
+                Ok(Some(class)) => Some(class),
+                _ => return Vec::new(),
+            },
+            _ => None,
         };
         let here = this.map_or(Vector::ZERO, |this| self.store.vector(this, classes::Actor::Location));
         let (end, start, extent) = (vector_arg(args, 3).unwrap_or(here), vector_arg(args, 4).unwrap_or(here), vector_arg(args, 5).unwrap_or(Vector::ZERO));
         self.line_check(start, end, extent, this, trace::ALL_COLLIDING)
             .into_iter()
             .map(|(actor, hit)| match actor {
-                Some(actor) if !self.store.is_deleted(actor) && self.store.is_a(actor, class) => Value::Struct(vec![
+                Some(actor) if !self.store.is_deleted(actor) && class.is_none_or(|class| self.store.object(actor).class.is_some_and(|of| self.store.ancestors(of).any(|c| c == class))) => Value::Struct(vec![
                     Value::Object(Some(actor)),
                     Value::Vector(hit.location),
                     Value::Vector(hit.normal),

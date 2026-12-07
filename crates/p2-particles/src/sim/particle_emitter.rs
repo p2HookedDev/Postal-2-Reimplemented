@@ -59,7 +59,6 @@ impl ParticleEmitter {
             initial_delay: 0.0,
             global_offset: Vector::ZERO,
             time_till_reset: 0.0,
-            kill_pending: false,
             beam_points,
             sparks,
             strip_order,
@@ -118,7 +117,7 @@ impl ParticleEmitter {
         } else {
             self.props.particles_per_second
         };
-        if pps > 0.0 && !self.kill_pending {
+        if pps > 0.0 && !self.props.kill_pending {
             self.pps_fraction = self.spawn_particles(self.pps_fraction, pps, dt, owner, rng, others);
         }
         let relative = self.props.coordinate_system == CoordinateSystem::Relative;

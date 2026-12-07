@@ -207,6 +207,62 @@ fn auto_destroy_after_burst() {
 }
 
 #[test]
+fn a_kill_read_back_from_the_script_objects_still_refuses_spawns_and_ends() {
+    let fountain = EmitterProperties {
+        max_particles: 4,
+        lifetime_range: Range::new(0.5, 0.5),
+        automatic_initial_spawning: false,
+        initial_particles_per_second: 40.0,
+        particles_per_second: 40.0,
+        ..props()
+    };
+    let killed = EmitterProperties { respawn_dead_particles: false, particles_per_second: 0.0, initial_particles_per_second: 0.0, kill_pending: true, ..fountain.clone() };
+    let settings = EmitterSettings { auto_destroy: true, ..EmitterSettings::default() };
+    let mut built_after_the_kill = Emitter::new(settings.clone(), vec![EmitterProperties { automatic_initial_spawning: true, ..killed.clone() }], 1);
+    built_after_the_kill.tick(0.1, Vector::ZERO, Rotator::ZERO);
+    built_after_the_kill.spawn_one(0, Vector::ZERO);
+    assert_eq!(built_after_the_kill.emitters()[0].live_particles(), 0);
+    let mut emitter = Emitter::new(settings, vec![fountain], 1);
+    emitter.tick(0.1, Vector::ZERO, Rotator::ZERO);
+    assert!(emitter.emitters()[0].live_particles() > 0);
+    emitter.kill();
+    emitter.set_properties(0, killed);
+    let mut ticks = 0;
+    while !emitter.destroyed() && ticks < 20 {
+        emitter.tick(0.1, Vector::ZERO, Rotator::ZERO);
+        ticks += 1;
+    }
+    assert!(emitter.destroyed());
+}
+
+#[test]
+fn an_emitter_the_game_will_not_destroy_keeps_ticking_and_an_auto_reset_brings_it_back() {
+    let burst = EmitterProperties {
+        max_particles: 2,
+        respawn_dead_particles: false,
+        auto_reset: true,
+        auto_reset_time_range: Range::new(0.3, 0.3),
+        lifetime_range: Range::new(0.2, 0.2),
+        ..props()
+    };
+    let mut emitter = Emitter::new(EmitterSettings { auto_destroy: true, ..EmitterSettings::default() }, vec![burst], 1);
+    let tick = |emitter: &mut Emitter| emitter.tick(0.1, Vector::ZERO, Rotator::ZERO);
+    let mut ticks = 0;
+    while !emitter.destroyed() && ticks < 20 {
+        tick(&mut emitter);
+        ticks += 1;
+    }
+    assert!(emitter.destroyed());
+    let mut ticks = 0;
+    while emitter.destroyed() && ticks < 10 {
+        tick(&mut emitter);
+        ticks += 1;
+    }
+    assert!(!emitter.destroyed());
+    assert!(emitter.emitters()[0].live_particles() > 0);
+}
+
+#[test]
 fn actor_rotation_applies_before_rotation_offset() {
     let p = EmitterProperties {
         start_location_offset: [10.0, 0.0, 0.0].into(),

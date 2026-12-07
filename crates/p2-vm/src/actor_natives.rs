@@ -131,7 +131,6 @@ impl ActorFx {
 }
 
 impl<L: LoaderRef> Vm<L> {
-    /// Retail's Kill also leaves the emitter actor auto-destroying and no longer auto-resetting.
     /// Retail's HUD frees the players of its movie and its texture movie when it goes.
     pub(crate) fn release_hud_movies(&mut self, hud: ObjectId) {
         if !self.store.is_a(hud, Kind::HUD) {
@@ -143,7 +142,16 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
+    /// Written into the script objects, as retail, so the host's next read of them keeps the kill.
     pub(crate) fn kill_emitter(&mut self, emitter: ObjectId) {
+        for particles in self.store.object_list(emitter, classes::Emitter::Emitters) {
+            self.store.set(particles, classes::ParticleEmitter::RespawnDeadParticles, Value::Bool(false));
+            self.store.set(particles, classes::ParticleEmitter::ParticlesPerSecond, Value::Float(0.0));
+            self.store.set(particles, classes::ParticleEmitter::InitialParticlesPerSecond, Value::Float(0.0));
+            self.store.set(particles, classes::ParticleEmitter::AutoReset, Value::Bool(false));
+            self.store.set(particles, classes::ParticleEmitter::AutoDestroy, Value::Bool(false));
+            self.store.set(particles, classes::ParticleEmitter::KillPending, Value::Int(1));
+        }
         self.store.set(emitter, classes::Emitter::AutoDestroy, Value::Bool(true));
         self.store.set(emitter, classes::Emitter::AutoReset, Value::Bool(false));
         self.host.commands.push(HostCommand::Particle(ParticleCommand::Kill(emitter)));

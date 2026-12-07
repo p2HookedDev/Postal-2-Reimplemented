@@ -151,7 +151,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn line_of_sight_to(&mut self, controller: ObjectId, other: ObjectId, check: SightCheck) -> bool {
         let pawn = self.store.read_or(controller, classes::Controller::Pawn, None);
-        let target = self.store.read_or(controller, classes::PlayerController::ViewTarget, None).or(pawn).unwrap_or(controller);
+        let target = if self.store.is_a(controller, Kind::PlayerController) { self.view_target(controller) } else { pawn.unwrap_or(controller) };
         let mut view = self.store.vector(target, classes::Actor::Location);
         if Some(target) == pawn {
             view[2] += self.store.read_or(target, classes::Pawn::BaseEyeHeight, 0.0);
@@ -235,11 +235,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn player_sees(&mut self, player: ObjectId, actor: ObjectId) -> bool {
-        let viewer = self.store.read_or(player, classes::PlayerController::ViewTarget, None).unwrap_or_else(|| {
-            let target = self.pawn_or_controller(player);
-            self.store.set(player, classes::PlayerController::ViewTarget, Value::Object(Some(target)));
-            target
-        });
+        let viewer = self.view_target(player);
         if viewer == actor {
             return true;
         }
@@ -267,12 +263,7 @@ impl<L: LoaderRef> Vm<L> {
             return None;
         }
         let player = self.player()?;
-        // Looking up the view target fills an empty ViewTarget with the pawn or the controller, as retail does.
-        let viewer = self.store.read_or(player, classes::PlayerController::ViewTarget, None).unwrap_or_else(|| {
-            let target = self.pawn_or_controller(player);
-            self.store.set(player, classes::PlayerController::ViewTarget, Value::Object(Some(target)));
-            target
-        });
+        let viewer = self.view_target(player);
         let eye = self.store.vector(viewer, classes::Actor::Location);
         let seen_at = self.store.vector(seen, classes::Actor::Location);
         let in_view = watched(
@@ -286,7 +277,7 @@ impl<L: LoaderRef> Vm<L> {
         (in_view && !self.any_hit(eye, seen_at, Vector::ZERO, Some(trigger), trace::WORLD)).then_some(player)
     }
 
-    fn sight_paused(&self) -> bool {
+    pub(crate) fn sight_paused(&self) -> bool {
         self.level.is_some_and(|level| self.store.read_or(level, classes::LevelInfo::Pauser, None).is_some())
     }
 
@@ -315,10 +306,10 @@ impl<L: LoaderRef> Vm<L> {
         {
             self.show_self(controller)?;
         }
-        self.check_monitored_pawn(controller)
+        Ok(())
     }
 
-    fn check_monitored_pawn(&mut self, controller: ObjectId) -> Result<(), Error> {
+    pub(crate) fn check_monitored_pawn(&mut self, controller: ObjectId) -> Result<(), Error> {
         let Some(monitored) = self.store.read_or(controller, classes::Controller::MonitoredPawn, None) else { return Ok(()) };
         let pawn = self.store.read_or(controller, classes::Controller::Pawn, None).filter(|&p| !self.store.is_deleted(p));
         let alert = match pawn {

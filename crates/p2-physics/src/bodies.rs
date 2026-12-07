@@ -50,6 +50,13 @@ impl World {
         Ok(id)
     }
 
+    pub fn set_static_material(&mut self, id: StaticId, friction: f32, restitution: f32) {
+        if let Some(collider) = self.colliders.get_mut(id.0) {
+            collider.set_friction(friction);
+            collider.set_restitution(restitution);
+        }
+    }
+
     pub fn add_body(&mut self, params: &BodyParams) -> BodyId {
         let mut body = RigidBodyBuilder::dynamic()
             .pose(pose(params.location, params.rotation))

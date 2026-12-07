@@ -60,14 +60,14 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         if self.store.is_a(actor, Kind::Pawn) {
-            let phase = self.profile_start();
-            let result = self.pawn_physics(actor, delta);
-            self.profile_phase("phase: pawn physics", phase);
-            result?;
-            self.post_touch(actor)?;
             if self.store.physics_of(actor) != Some(EPhysics::None) {
+                let phase = self.profile_start();
+                let result = self.pawn_physics(actor, delta);
+                self.profile_phase("phase: pawn physics", phase);
+                result?;
                 let acceleration = self.store.vector(actor, classes::Actor::Acceleration);
                 self.store.set_vector(actor, classes::Pawn::OldAcceleration, acceleration);
+                self.post_touch(actor)?;
             }
             if self.store.is_deleted(actor) {
                 return Ok(());

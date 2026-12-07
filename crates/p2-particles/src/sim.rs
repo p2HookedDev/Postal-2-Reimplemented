@@ -126,7 +126,6 @@ pub struct MeshParticle {
 }
 
 #[derive(Debug, Clone)]
-#[expect(clippy::struct_excessive_bools, reason = "the engine's own separate emitter flags")]
 pub struct ParticleEmitter {
     props: EmitterProperties,
     particles: Vec<Particle>,
@@ -139,7 +138,6 @@ pub struct ParticleEmitter {
     initial_delay: f32,
     global_offset: Vector,
     time_till_reset: f32,
-    kill_pending: bool,
     inactive: bool,
     inactive_time: f32,
     beam_points: BeamPoints,

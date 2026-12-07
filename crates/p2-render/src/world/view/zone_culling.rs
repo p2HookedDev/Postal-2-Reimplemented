@@ -17,7 +17,7 @@ pub(super) struct ZoneCullingPlugin;
 
 impl Plugin for ZoneCullingPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ShadowOnly>().add_systems(Update, (follower_zones, decal_zones, layers_by_zone, zone_visibility, attachments_with_their_base).chain().in_set(SceneViewSystems::Zones));
+        app.init_resource::<ShadowOnly>().init_resource::<BackdropSeen>().init_resource::<ChildZoneVolumes>().add_systems(Update, (follower_zones, decal_zones, layers_by_zone, zone_visibility, attachments_with_their_base).chain().in_set(SceneViewSystems::Zones));
     }
 }
 
@@ -108,8 +108,62 @@ pub(super) fn walk_view(transform: &Transform, projection: &Projection, origin: 
         .collect()
 }
 
+/// Whether the main view's walk reached a sky backdrop surface this frame; retail makes its sky scene only then.
+#[derive(Resource, Default, PartialEq)]
+pub struct BackdropSeen(pub bool);
+
+#[derive(Resource, Default, PartialEq)]
+pub struct ChildZoneVolumes(pub Vec<WorldZoneVolumes>);
+
+#[derive(Default)]
+struct Backdrops {
+    level: Option<u32>,
+    surfaces: Vec<Backdrop>,
+}
+
+impl Backdrops {
+    fn of(&mut self, level: u32, model: &p2_assets::Model) -> &[Backdrop] {
+        if self.level != Some(level) {
+            self.level = Some(level);
+            self.surfaces = backdrop_surfaces(model);
+        }
+        &self.surfaces
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Backdrop {
+    plane: Plane,
+    zones: [u8; 2],
+    from_behind: bool,
+    min: Vector,
+    max: Vector,
+}
+
+impl Backdrop {
+    fn reached(&self, eye: Vector, view_zone: Option<u8>, walk: &VisibleZones) -> bool {
+        let facing = self.plane.distance(eye) > 0.0;
+        (facing || self.from_behind || view_zone == Some(0)) && walk.sees(self.zones[usize::from(facing)], self.min, self.max)
+    }
+}
+
+fn backdrop_surfaces(model: &p2_assets::Model) -> Vec<Backdrop> {
+    let from_behind = p2_assets::poly_flags::TWO_SIDED | p2_assets::poly_flags::PORTAL;
+    (0..model.nodes.len())
+        .filter(|&index| p2_collision::is_sky(model, index))
+        .filter_map(|index| {
+            let node = model.nodes.get(index)?;
+            let corners = model.verts.get(node.vert_pool..node.vert_pool + usize::from(node.num_vertices))?.iter().filter_map(|vert| model.points.get(vert.point).copied());
+            let (min, max) = points_box(corners)?;
+            let flags = model.surfaces.get(node.surface).map_or(0, |surface| surface.poly_flags);
+            Some(Backdrop { plane: Plane::from(node.plane), zones: node.zones, from_behind: flags & from_behind != 0, min: min.into(), max: max.into() })
+        })
+        .collect()
+}
+
 /// While the modern sun casts, sun casters stay shown: `Visibility::Hidden` also drops a mesh from the shadow pass.
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
+#[expect(clippy::too_many_lines, reason = "the main walk, the child and portal walks and what they publish, then the cull of every zoned root")]
 fn zone_visibility(
     mut commands: Commands,
     shown: Res<ShownScene>,
@@ -130,6 +184,7 @@ fn zone_visibility(
         Option<Res<PortalViews>>,
         Option<Res<MainView>>,
     ),
+    (mut child_volumes, mut backdrop_seen, mut backdrops): (Option<ResMut<ChildZoneVolumes>>, Option<ResMut<BackdropSeen>>, bevy::ecs::system::Local<Backdrops>),
 ) {
     shadow_only.0.clear();
     let model = collision.model();
@@ -151,6 +206,15 @@ fn zone_visibility(
     trace_sink::counter(PORTAL_VOLUMES, seen.opened() as f64);
     if let Some(volumes) = zone_volumes.as_mut() {
         volumes.set_if_neq(WorldZoneVolumes::of(seen, shown.origin));
+    }
+    if let Some(backdrop) = backdrop_seen.as_mut() {
+        let eye = cameras.iter().next().map(|(transform, _)| Vector::from(to_bevy(transform.translation - shown.origin)));
+        let surfaces: &[Backdrop] = match model {
+            Some(model) if shown.sky_zone.is_some() => backdrops.of(collision.last_changed().get(), model),
+            _ => &[],
+        };
+        let reached = eye.is_some_and(|eye| surfaces.iter().any(|surface| surface.reached(eye, view_zone, seen)));
+        backdrop.set_if_neq(BackdropSeen(reached));
     }
     if seen.capped() {
         bevy::log::warn_once!("portal walk passed its cap: no zone culling at such views");
@@ -203,6 +267,9 @@ fn zone_visibility(
         }
     }
     let far = &far_walks[..far_used];
+    if let Some(volumes) = child_volumes.as_mut() {
+        volumes.set_if_neq(ChildZoneVolumes(far.iter().map(|walk| WorldZoneVolumes::of(walk, shown.origin)).collect()));
+    }
     let mut seen_bits = [0u32; 8];
     for zone in 0..=u8::MAX {
         if seen.reached(zone) || far.iter().any(|walk| walk.reached(zone)) {
@@ -464,5 +531,16 @@ mod tests {
         app.world_mut().spawn((ClusteredDecal::default(), Transform::from_xyz(0.0, -20.0, 0.0), ChildOf(projector)));
         app.update();
         assert_eq!(app.world().get::<ZoneCulled>(projector).map(|zone| zone.zones.len()), Some(2));
+    }
+
+    #[test]
+    fn a_backdrop_is_reached_from_its_front_unless_two_sided_or_zoneless() {
+        let surface = Backdrop { plane: Plane::from([1.0, 0.0, 0.0, 0.0]), zones: [2, 1], from_behind: false, min: Vector::new(0.0, -1.0, -1.0), max: Vector::new(0.0, 1.0, 1.0) };
+        let unwalked = VisibleZones::default();
+        let [front, behind] = [10.0, -10.0].map(|x| Vector::new(x, 0.0, 0.0));
+        assert!(surface.reached(front, Some(1), &unwalked));
+        assert!(!surface.reached(behind, Some(2), &unwalked));
+        assert!(surface.reached(behind, Some(0), &unwalked));
+        assert!(Backdrop { from_behind: true, ..surface }.reached(behind, Some(2), &unwalked));
     }
 }

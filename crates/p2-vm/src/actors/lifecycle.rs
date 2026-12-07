@@ -89,6 +89,10 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         let actor = self.new_object(class, None);
+        let scene = self.store.is_a(actor, Kind::SceneManager);
+        if scene {
+            self.construct_scene_manager(actor);
+        }
         for (name, text) in &extras.properties {
             self.set_property_text(actor, name, text);
         }
@@ -144,6 +148,9 @@ impl<L: LoaderRef> Vm<L> {
             }
             self.event(actor, event, Vec::new())?;
             self.volume_list_may_change(actor);
+            if scene && matches!(event, crate::states::Event::PostBeginPlay) && !self.store.is_deleted(actor) {
+                self.prepare_path(actor);
+            }
         }
         if self.store.is_deleted(actor) {
             return Ok(None);

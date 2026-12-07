@@ -371,6 +371,7 @@ fn start_vm(
         }
         None => {
             let mut vm = Vm::new(Arc::clone(&loader));
+            vm.seed_random_from_clock();
             for (name, ini) in configs {
                 vm.add_config(name, ini);
             }

@@ -407,6 +407,8 @@ pub struct EmitterActor {
     pub liquid: Option<LiquidRole>,
     pub blast: Option<(f32, f32)>,
     pub tag: NameId,
+    /// Static or no-delete, both constant: the game refuses to destroy it, so it keeps ticking after its emitters end.
+    pub undeletable: bool,
 }
 
 pub fn emitter_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<EmitterActor> {
@@ -421,7 +423,8 @@ pub fn emitter_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Emitter
     });
     let (radius, force) = (vm.store.read_or(actor, Prop::ExplosionRadius, 0.0), vm.store.read_or(actor, Prop::ExplosionMag, 0.0));
     let blast = (radius > 0.0 && force > 0.0).then_some((radius, force));
-    Some(EmitterActor { settings, emitters, objects, meshes, name: vm.store.object(actor).path.clone(), liquid: liquid_role(|kind| vm.store.is_a(actor, kind)), blast, tag: vm.store.read_or(actor, classes::Actor::Tag, NameId::NONE) })
+    let undeletable = vm.store.read_or(actor, classes::Actor::bStatic, false) || vm.store.read_or(actor, classes::Actor::bNoDelete, false);
+    Some(EmitterActor { settings, emitters, objects, meshes, name: vm.store.object(actor).path.clone(), liquid: liquid_role(|kind| vm.store.is_a(actor, kind)), blast, tag: vm.store.read_or(actor, classes::Actor::Tag, NameId::NONE), undeletable })
 }
 
 fn liquid_role(is_a: impl Fn(Kind) -> bool) -> Option<LiquidRole> {

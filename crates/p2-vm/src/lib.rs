@@ -430,7 +430,7 @@ pub(crate) struct Lookups {
     pub(crate) hole_splats: FxHashMap<u32, Option<ClassId>>,
     pub(crate) casts: FxHashMap<(ClassId, PackageId, i32, bool), bool>,
     pub(crate) cast_targets: FxHashMap<(PackageId, i32), NameId>,
-    pub(crate) class_tests: FxHashMap<NameId, FxHashMap<ClassId, bool>>,
+    pub(crate) class_tests: FxHashMap<ClassId, FxHashMap<ClassId, bool>>,
     pub(crate) functions: FxHashMap<(ClassId, Option<(PackageId, usize)>, NameId), Option<Arc<interp::Function>>>,
     pub(crate) function_table: Vec<Arc<interp::Function>>,
     pub(crate) state_keys: FxHashMap<(PackageId, usize), u32>,
@@ -447,8 +447,6 @@ pub(crate) struct Lookups {
 
 #[derive(Default)]
 pub(crate) struct ClassNames {
-    pub(crate) object: NameId,
-    pub(crate) actor: NameId,
     pub(crate) anim_notify_scripted: NameId,
     pub(crate) anim_notify_script: NameId,
     pub(crate) anim_notify_sound: NameId,
@@ -471,8 +469,6 @@ pub(crate) struct ClassNames {
 impl ClassNames {
     fn new(mut intern: impl FnMut(&str) -> NameId) -> Self {
         Self {
-            object: intern("Object"),
-            actor: intern("Actor"),
             anim_notify_scripted: intern("AnimNotify_Scripted"),
             anim_notify_script: intern("AnimNotify_Script"),
             anim_notify_sound: intern("AnimNotify_Sound"),

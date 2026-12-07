@@ -7,7 +7,7 @@ use p2_script::{ScriptObject, read_export};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::interp::Function;
-use crate::{ClassId, Error, NameId, ObjectId, LoaderRef, Value, Vm};
+use crate::{ClassId, Error, Kind, NameId, ObjectId, LoaderRef, Value, Vm, classes};
 
 /// Retail's hard-coded probe names (indices 300 to 363): an event so named reaches only objects probing its bit.
 const PROBE_NAMES: [&str; 64] = [
@@ -503,6 +503,13 @@ impl<L: LoaderRef> Vm<L> {
         self.call(&function, Some(object), class, args)
     }
 
+    /// One value per parameter after the call: what the event left in an out parameter, `Value::Map` for any other.
+    pub(crate) fn event_outs(&mut self, object: ObjectId, name: impl EventKey, args: Vec<Value>) -> Result<Option<Vec<Value>>, Error> {
+        let Some((function, class)) = self.event_function(object, name)? else { return Ok(None) };
+        let (_, outs) = self.run(&function, Some(object), class, args)?;
+        Ok(Some(outs))
+    }
+
     fn event_function(&mut self, object: ObjectId, name: impl EventKey) -> Result<Option<(Arc<Function>, ClassId)>, Error> {
         self.count(crate::profiling::Work::Event);
         let (name, probe) = name.resolve(self);
@@ -513,6 +520,12 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(None);
         }
         if self.store.is_deleted(object) {
+            return Ok(None);
+        }
+        if self.store.is_a(object, Kind::Actor)
+            && let Some(level) = self.store.read_or(object, classes::Actor::Level, None)
+            && !self.store.read_or(level, classes::LevelInfo::bBegunPlay, false)
+        {
             return Ok(None);
         }
         let Some(function) = self.find_object_function_id(object, name)? else {
@@ -661,6 +674,32 @@ mod fixture_tests {
 
         let function = vm.find_function(class, "SetCount").unwrap().unwrap();
         vm.call(&function, Some(thing), class, [Value::Int(5)]).unwrap();
+        assert_eq!(vm.store.get(thing, "Count"), Some(Value::Int(5)));
+    }
+
+    #[test]
+    fn an_actor_gets_events_only_once_its_level_has_begun_play() {
+        let mut package = PackageBuilder::new("Fixture");
+        let actor = package.class("Actor", None);
+        package.property(actor, "Level", PropertyType::Object, 0);
+        let count = package.int_property(actor, "Count", 0);
+        let level = package.class("LevelInfo", Some(actor));
+        package.property(level, "bBegunPlay", PropertyType::Bool, 0);
+        let set_count = package.function(actor, "SetCount", 0);
+        let new_count = package.int_property(set_count, "NewCount", CPF_PARM);
+        let assign = Script::new().token(Token::Let).token(Token::InstanceVariable).object(count).token(Token::LocalVariable).object(new_count);
+        package.script(set_count, assign.token(Token::Return).token(Token::Nothing));
+
+        let mut vm = load(&package, "begun-play-events");
+        let level_class = vm.find_class("Fixture", "LevelInfo").unwrap();
+        let level = vm.new_object(level_class, None);
+        let class = vm.find_class("Fixture", "Actor").unwrap();
+        let thing = vm.new_object(class, None);
+        assert!(vm.store.set(thing, "Level", Value::Object(Some(level))));
+        vm.event(thing, "SetCount", [Value::Int(5)]).unwrap();
+        assert_eq!(vm.store.get(thing, "Count"), Some(Value::Int(0)));
+        assert!(vm.store.set(level, "bBegunPlay", Value::Bool(true)));
+        vm.event(thing, "SetCount", [Value::Int(5)]).unwrap();
         assert_eq!(vm.store.get(thing, "Count"), Some(Value::Int(5)));
     }
 }

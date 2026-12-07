@@ -29,6 +29,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let Ok(class) = self.find_class("Engine", "DefaultPhysicsVolume") else { return Ok(None) };
         let Some(volume) = self.spawn_actor(class, None, None, [None, None])? else { return Ok(None) };
+        self.store.set(volume, classes::Actor::bNoDelete, Value::Bool(true));
         self.store.set(volume, classes::PhysicsVolume::Priority, Value::Int(DEFAULT_VOLUME_PRIORITY));
         self.store.set(level, classes::Actor::PhysicsVolume, Value::Object(Some(volume)));
         Ok(Some(volume))

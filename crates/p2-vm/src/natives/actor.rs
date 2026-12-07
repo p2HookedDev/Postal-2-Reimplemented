@@ -199,7 +199,7 @@ fn set_relative_location<L: LoaderRef>(vm: &mut Vm<L>, this: ObjectId, relative:
     }
     let Some(base) = vm.store.read_or(this, classes::Actor::Base, None) else { return Ok(false) };
     let location = vm.store.vector(base, classes::Actor::Location) + vm.store.rotator_of(base, classes::Actor::Rotation).rotate(relative);
-    let moved = vm.far_move_actor(this, location, Encroachment::Checked)?;
+    let moved = vm.far_move_attached(this, location, Encroachment::Checked)?;
     vm.update_relative_location(this);
     Ok(moved)
 }
@@ -214,17 +214,19 @@ fn set_rotation<L: LoaderRef>(vm: &mut Vm<L>, this: ObjectId, rotation: Rotator)
     if !vm.turn_actor(this, rotation)? {
         return Ok(false);
     }
-    update_relative_rotation(vm, this);
+    vm.update_relative_rotation(this);
     Ok(true)
 }
 
-fn update_relative_rotation<L: LoaderRef>(vm: &mut Vm<L>, this: ObjectId) {
-    if let Some(base) = vm.store.read_or(this, classes::Actor::Base, None)
-        && !vm.store.read_or(base, classes::Actor::bWorldGeometry, false)
-        && !vm.on_bone(this)
-    {
-        let relative = relative_rotation(vm.store.rotator_of(base, classes::Actor::Rotation), vm.store.rotator_of(this, classes::Actor::Rotation));
-        vm.store.set(this, classes::Actor::RelativeRotation, Value::Rotator(relative));
+impl<L: LoaderRef> Vm<L> {
+    pub(crate) fn update_relative_rotation(&mut self, actor: ObjectId) {
+        if let Some(base) = self.store.read_or(actor, classes::Actor::Base, None)
+            && !self.store.read_or(base, classes::Actor::bWorldGeometry, false)
+            && !self.on_bone(actor)
+        {
+            let relative = relative_rotation(self.store.rotator_of(base, classes::Actor::Rotation), self.store.rotator_of(actor, classes::Actor::Rotation));
+            self.store.set(actor, classes::Actor::RelativeRotation, Value::Rotator(relative));
+        }
     }
 }
 

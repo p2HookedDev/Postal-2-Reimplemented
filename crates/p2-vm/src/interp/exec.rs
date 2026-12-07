@@ -61,15 +61,21 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(super) fn advance(&mut self, code: &compile::Code<L>, frame: &mut Frame, iteration: &mut Iteration, more: Flow, done: Flow) -> Result<Flow, Error> {
         let item = loop {
+            if let Some(touching) = &mut iteration.touching {
+                let Some(object) = touching.next(&self.store, &mut iteration.next) else { return self.end_iteration(code, frame, iteration, done) };
+                break Value::Object(Some(object));
+            }
             let Some(item) = iteration.items.get(iteration.next).cloned() else {
                 if self.walk_spawned(iteration) {
                     continue;
                 }
-                return Ok(done);
+                return self.end_iteration(code, frame, iteration, done);
             };
             iteration.next += 1;
-            if !matches!(item, Value::Object(Some(object)) if self.store.is_deleted(object)) {
-                break item;
+            match item {
+                Value::Object(Some(object)) if self.store.is_deleted(object) => {}
+                Value::Object(Some(object)) if iteration.sight.is_some_and(|sight| !sight.sees(self, object)) => {}
+                item => break item,
             }
         };
         if matches!(item, Value::Map) {
@@ -90,5 +96,13 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         Ok(more)
+    }
+
+    /// Retail clears the loop variable before each step, so a loop that runs out leaves it at None.
+    fn end_iteration(&mut self, code: &compile::Code<L>, frame: &mut Frame, iteration: &Iteration, done: Flow) -> Result<Flow, Error> {
+        if let Some(out) = iteration.targets.get(1).copied().flatten() {
+            code.write(out, self, frame, Value::Object(None))?;
+        }
+        Ok(done)
     }
 }

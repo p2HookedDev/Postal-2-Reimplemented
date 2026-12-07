@@ -13,6 +13,7 @@ const MAX_SPREAD_CELLS: i64 = 256;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Entry {
     pub actor: ObjectId,
+    /// Not static and blocks zero or non-zero extent traces; the caller tests the flag for its own extent.
     pub blocks: bool,
 }
 
@@ -228,7 +229,8 @@ impl<L: LoaderRef> Vm<L> {
 
     fn current_entries(&self, mut found: Vec<Entry>) -> Vec<Entry> {
         for entry in &mut found {
-            entry.blocks = !self.world.is_static(entry.actor) &&self.store.read_or(entry.actor, classes::Actor::bBlockNonZeroExtentTraces, false);
+            entry.blocks = !self.world.is_static(entry.actor)
+                && (self.store.read_or(entry.actor, classes::Actor::bBlockZeroExtentTraces, false) || self.store.read_or(entry.actor, classes::Actor::bBlockNonZeroExtentTraces, false));
         }
         found.sort_unstable_by_key(|e| e.actor);
         found

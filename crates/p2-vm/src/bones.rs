@@ -186,7 +186,7 @@ impl BoneData {
         map
     }
 
-    fn saved_sphere(&mut self, store: &ObjectStore, loader: &Loader, mesh: ObjectId, class: &'static str) -> Option<[f32; 4]> {
+    pub(crate) fn saved_sphere(&mut self, store: &ObjectStore, loader: &Loader, mesh: ObjectId, class: &'static str) -> Option<[f32; 4]> {
         if let Some(&sphere) = self.spheres.get(&(mesh, class)) {
             return Some(sphere);
         }
@@ -258,7 +258,7 @@ impl<L: LoaderRef> Vm<L> {
         Value::Rotator(crate::natives::orthogonal_rotation(x, y, z))
     }
 
-    fn bone_frame(&mut self, actor: ObjectId, bone: NameId) -> Option<Option<Frame>> {
+    pub(crate) fn bone_frame(&mut self, actor: ObjectId, bone: NameId) -> Option<Option<Frame>> {
         let mesh_object = self.store.read_or(actor, classes::Actor::Mesh, None)?;
         let mesh = self.posed_mesh(mesh_object)?;
         let Some(index) = self.media.bone_data.ref_bone(&self.store, mesh_object, &mesh, bone) else { return Some(None) };

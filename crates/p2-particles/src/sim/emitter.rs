@@ -29,6 +29,7 @@ impl Emitter {
         &mut self.emitters
     }
 
+    /// The last step's decision to destroy the emitter actor, which the game refuses for a static or undeletable one.
     pub fn destroyed(&self) -> bool {
         self.destroyed
     }
@@ -48,7 +49,7 @@ impl Emitter {
             e.props.particles_per_second = 0.0;
             e.props.auto_reset = false;
             e.props.auto_destroy = false;
-            e.kill_pending = true;
+            e.props.kill_pending = true;
         }
         self.settings.auto_destroy = true;
         self.settings.auto_reset = false;
@@ -82,9 +83,7 @@ impl Emitter {
     pub fn tick_colliding(&mut self, dt: f32, owner: Owner, collide: &mut Collide) {
         self.owner = owner;
         self.hits.sounds.clear();
-        if self.destroyed {
-            return;
-        }
+        self.destroyed = false;
         let mut all_dead = true;
         let mut any_enabled = false;
         let mut any_forces = false;

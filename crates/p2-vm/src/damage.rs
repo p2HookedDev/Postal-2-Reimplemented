@@ -5,7 +5,7 @@ use crate::interp::float;
 use crate::natives::{bool_arg, float_arg, object_arg, vec3};
 
 use crate::world::trace;
-use crate::{Error, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
+use crate::{ClassId, Error, Kind, LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
 
 const PICK_TARGET_RANGE_SQUARED: f32 = 16_000_000.0;
@@ -23,11 +23,13 @@ struct RadiusDamage {
 #[expect(clippy::struct_excessive_bools, reason = "the arguments of HurtRadiusEX")]
 struct HurtOptions<'a> {
     no_scale: bool,
-    round_up_if: f32,
+    /// Plain `HurtRadius` has none: it deals at least 1 even when the damage comes out as 0.
+    round_up_if: Option<f32>,
     stop_at_wall: bool,
     ignore_instigator: bool,
     ignore: Option<ObjectId>,
-    target_class: Option<NameId>,
+    /// `Some(None)` is a class that is not loaded, which no actor can be.
+    target_class: Option<Option<ClassId>>,
     explosion: bool,
     class_check: &'a str,
     instigator_radius: f32,
@@ -38,11 +40,11 @@ impl<L: LoaderRef> Vm<L> {
         let options = if native == group::HurtRadius::HurtRadiusEX {
             HurtOptions {
                 no_scale: bool_arg(args, 5),
-                round_up_if: float_arg(args, 6),
+                round_up_if: Some(float_arg(args, 6)),
                 stop_at_wall: bool_arg(args, 7),
                 ignore_instigator: bool_arg(args, 8),
                 ignore: object_arg(args, 9),
-                target_class: object_arg(args, 10).map(|class| self.store.object(class).name),
+                target_class: object_arg(args, 10).map(|class| self.class_of_object(class)).transpose()?,
                 explosion: bool_arg(args, 11),
                 class_check: match args.get(12) {
                     Some(Value::Str(list)) => list,
@@ -69,7 +71,7 @@ impl<L: LoaderRef> Vm<L> {
         let RadiusDamage { amount, radius, damage_type, momentum, centre } = hurt;
         let instigator = self.store.read_or(this, classes::Actor::Instigator, None);
         let of_target_class = |vm: &Self, victim: ObjectId| match options.target_class {
-            Some(class) => vm.store.is_a(victim, class),
+            Some(class) => vm.store.object(victim).class.is_some_and(|own| vm.store.ancestors(own).any(|ancestor| Some(ancestor) == class)),
             None => vm.store.is_a(victim, Kind::Actor),
         };
         let class_matches = !options.class_check.is_empty() && {
@@ -96,8 +98,9 @@ impl<L: LoaderRef> Vm<L> {
             }
             let at = self.store.vector(victim, classes::Actor::Location);
             if options.stop_at_wall && self.is_player(victim) {
-                let from = self.store.vector(this, classes::Actor::Location);
-                if self.any_hit(from, at, [0.0; 3].into(), Some(this), trace::WORLD) {
+                let blast = self.store.vector(this, classes::Actor::Location);
+                // From the victim back to the blast: one-sided terrain makes the direction matter.
+                if self.any_hit(at, blast, [0.0; 3].into(), Some(this), trace::WORLD) {
                     continue;
                 }
             }
@@ -121,14 +124,16 @@ impl<L: LoaderRef> Vm<L> {
             if options.explosion && direction[2] > 0.0 {
                 push[2] += (1.0 - distance / reach) * momentum;
             }
-            if options.round_up_if == 0.0 {
-                if damage == 0.0 {
+            if let Some(round_up_if) = options.round_up_if {
+                if round_up_if == 0.0 {
+                    if damage == 0.0 {
+                        continue;
+                    }
+                } else if damage < round_up_if {
                     continue;
+                } else {
+                    damage = 1.0;
                 }
-            } else if damage < options.round_up_if {
-                continue;
-            } else {
-                damage = 1.0;
             }
             if self.store.is_a(victim, Kind::Pawn) && self.store.read_or(victim, classes::Pawn::Health, 0.0) > 0.0 {
                 live_pawns += 1;
@@ -191,8 +196,8 @@ impl<L: LoaderRef> Vm<L> {
         let visible = |vm: &mut Self, pawn: ObjectId| {
             own_pawn.is_some_and(|own| {
                 let mine = eyes(vm, own);
-                !vm.any_hit(vm.store.vector(pawn, classes::Actor::Location), mine, [0.0; 3].into(), Some(this), trace::WORLD)
-                    || !vm.any_hit(eyes(vm, pawn), mine, [0.0; 3].into(), Some(this), trace::WORLD)
+                !vm.any_hit(mine, vm.store.vector(pawn, classes::Actor::Location), [0.0; 3].into(), Some(this), trace::WORLD)
+                    || !vm.any_hit(mine, eyes(vm, pawn), [0.0; 3].into(), Some(this), trace::WORLD)
             })
         };
         strong.sort_by(|a, b| b.1.total_cmp(&a.1));

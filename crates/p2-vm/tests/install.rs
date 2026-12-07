@@ -254,6 +254,7 @@ fn spawn_tick_destroy() {
         (vm.new_object(level_class, None), vm.new_object(game_class, None), vm.new_object(mutator_class, None));
     vm.store.set(game, "BaseMutator", Value::Object(Some(mutator)));
     vm.store.set(level, "Game", Value::Object(Some(game)));
+    vm.store.set(level, "bBegunPlay", Value::Bool(true));
     vm.set_level(level);
 
     let trigger_class = vm.find_class("Engine", "Trigger").unwrap();

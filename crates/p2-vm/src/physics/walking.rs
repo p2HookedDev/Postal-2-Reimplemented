@@ -4,7 +4,7 @@ use crate::{Error, LoaderRef, ObjectId, Value, Vm, Kind};
 use super::{
     Bases, DEFAULT_GROUND_FRICTION, FLOOR_CHECK, MAX_FLOOR_DIST, MAX_ITERATIONS, MAX_STEP_HEIGHT, MAX_STEP_SIDE_Z,
     MIN_FLOOR_DIST, MIN_FLOOR_Z, MIN_SLOPE_FRICTION, MoveHit, SLOPE_SLIDE_FRICTION, STEP_AGAIN_SQUARED, Sweep,
-    SweepAgainst, VolumeProps, WalkStart, gravity_direction, horizontal_size, nearly_zero, substep, two_wall_adjust,
+    SweepAgainst, VolumeProps, gravity_direction, horizontal_size, nearly_zero, substep, two_wall_adjust,
 };
 use crate::classes;
 
@@ -23,7 +23,7 @@ impl<L: LoaderRef> Vm<L> {
         let grav_dir = gravity_direction(gravity);
         let down = grav_dir * FLOOR_CHECK;
         let (radius, height) = self.store.collision_size(pawn);
-        let start = WalkStart { location: self.store.vector(pawn, classes::Actor::Location), floor: self.store.vector(pawn, classes::Pawn::Floor), base: self.store.read_or(pawn, classes::Actor::Base, None) };
+        let start = self.store.vector(pawn, classes::Actor::Location);
         self.store.set(pawn, classes::Actor::bJustTeleported, Value::Bool(false));
         let mut ledge = Ledge::default();
         let mut remaining = delta;
@@ -52,15 +52,20 @@ impl<L: LoaderRef> Vm<L> {
                     if self.store.physics_of(pawn) == Some(EPhysics::Falling) {
                         let left = self.walked_time_left(pawn, sub_location, length, tick, remaining);
                         self.event(pawn, crate::states::Event::Falling, Vec::new())?;
+                        if self.store.physics_of(pawn) == Some(EPhysics::Flying) {
+                            let (air_speed, accel_rate) = (self.store.read_or(pawn, classes::Pawn::AirSpeed, 0.0), self.store.read_or(pawn, classes::Pawn::AccelRate, 0.0));
+                            self.store.set_vector(pawn, classes::Actor::Velocity, Vector::new(0.0, 0.0, air_speed));
+                            self.store.set_vector(pawn, classes::Actor::Acceleration, Vector::new(0.0, 0.0, accel_rate));
+                        }
                         return self.start_new_physics(pawn, left, iterations);
                     }
                 }
             }
-            if let Some(done) = self.walk_interrupted(pawn, start.location, tick, remaining, iterations) {
+            if let Some(done) = self.walk_interrupted(pawn, start, tick, remaining, iterations) {
                 return done;
             }
             let floor = self.settle_on_floor(pawn, step, down, radius, height)?;
-            if let Some(done) = self.walk_interrupted(pawn, start.location, tick, remaining, iterations) {
+            if let Some(done) = self.walk_interrupted(pawn, start, tick, remaining, iterations) {
                 return done;
             }
             if !ledge.must_jump && floor.time < 1.0 && floor.normal[2] >= MIN_FLOOR_Z {
@@ -69,7 +74,7 @@ impl<L: LoaderRef> Vm<L> {
                     let slip = slide - (floor.normal * slide.dot(floor.normal));
                     if slip.dot(slide) >= 0.0 {
                         self.move_actor(pawn, slip, Bases::Block)?;
-                        if !self.store.is_deleted(pawn) && let Some(done) = self.walk_interrupted(pawn, start.location, tick, remaining, iterations) {
+                        if !self.store.is_deleted(pawn) && let Some(done) = self.walk_interrupted(pawn, start, tick, remaining, iterations) {
                             return done;
                         }
                     }
@@ -84,7 +89,7 @@ impl<L: LoaderRef> Vm<L> {
             return self.walk_off_ledge(pawn, left, iterations);
         }
         let mut velocity = if !self.store.read_or(pawn, classes::Actor::bJustTeleported, false) && !self.store.read_or(pawn, classes::Pawn::bNoVelocityUpdate, false) {
-            (self.store.vector(pawn, classes::Actor::Location) - start.location) * (1.0 / delta)
+            (self.store.vector(pawn, classes::Actor::Location) - start) * (1.0 / delta)
         } else {
             self.store.vector(pawn, classes::Actor::Velocity)
         };
@@ -290,7 +295,7 @@ impl<L: LoaderRef> Vm<L> {
         self.sweep(pawn, Sweep { start, delta: end - start, radius, height }, SweepAgainst::WORLD_AND_ACTORS, None)
     }
 
-    fn ledge_stops(&mut self, pawn: ObjectId, controller: ObjectId, ledge: Ledge, start: WalkStart) -> Result<bool, Error> {
+    fn ledge_stops(&mut self, pawn: ObjectId, controller: ObjectId, ledge: Ledge, start: Vector) -> Result<bool, Error> {
         if !ledge.must_jump && self.store.read_or(pawn, classes::Pawn::bCanJump, false) && !ledge.checked_fall {
             self.event(controller, crate::states::Event::MayFall, Vec::new())?;
         }
@@ -301,14 +306,10 @@ impl<L: LoaderRef> Vm<L> {
         }
         self.store.set_vector(pawn, classes::Actor::Velocity, Vector::ZERO);
         self.store.set_vector(pawn, classes::Actor::Acceleration, Vector::ZERO);
-        self.store.set_vector(pawn, classes::Actor::Location, start.location);
-        self.relocate(pawn);
-        if let Some(base) = start.base
-            && (self.store.read_or(base, classes::Actor::bStatic, false) || self.store.read_or(base, classes::Actor::bWorldGeometry, false) || !self.store.read_or(base, classes::Actor::bMovable, false))
-        {
-            self.set_base(pawn, Some(base), start.floor)?;
+        self.far_move_actor(pawn, start, crate::Encroachment::Checked)?;
+        if let Some(controller) = self.store.read_or(pawn, classes::Pawn::Controller, None) {
+            self.store.set(controller, classes::Controller::MoveTimer, Value::Float(-1.0));
         }
-        self.store.set(controller, classes::Controller::MoveTimer, Value::Float(-1.0));
         Ok(true)
     }
 

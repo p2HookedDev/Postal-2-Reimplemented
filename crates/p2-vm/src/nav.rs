@@ -18,6 +18,7 @@ const LADDER_VOLUME: &str = "LadderVolume";
 
 const UNVISITED: i32 = 10_000_000;
 const ANCHOR_DISTANCE_SQUARED: i32 = 1_440_000;
+const ANCHOR_CANDIDATES: usize = 32;
 const ANCHOR_CELL: f32 = 1200.0;
 const ANCHOR_REACH: f32 = 1201.0;
 const ANCHOR_GRID_LIMIT: f32 = 1_048_576.0;
@@ -150,6 +151,12 @@ fn gridded(location: Vector) -> bool {
     location.x.abs() < ANCHOR_GRID_LIMIT && location.y.abs() < ANCHOR_GRID_LIMIT && location.z.is_finite()
 }
 
+/// As retail's capped sorted insert over the navigation list: a later node goes before one at the same distance.
+fn keep_nearest(near: &mut Vec<(i32, usize)>) {
+    near.sort_unstable_by_key(|&(squared, node)| (squared, Reverse(node)));
+    near.truncate(ANCHOR_CANDIDATES);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Evaluator {
     EndPoint,
@@ -187,7 +194,7 @@ impl Graph {
         } else {
             (0..self.nodes.len()).filter_map(anchor).collect()
         };
-        near.sort_unstable();
+        keep_nearest(&mut near);
         near
     }
 
@@ -1149,6 +1156,16 @@ mod tests {
         assert_eq!(path_reset(&[], 0), PathReset::Clear);
         assert_eq!(path_reset(&[Value::Bool(true)], 0), PathReset::Clear);
         assert_eq!(path_reset(&[Value::Bool(false)], 0), PathReset::Keep);
+    }
+
+    #[test]
+    fn anchor_candidates_keep_the_nearest_with_later_nodes_first_on_ties() {
+        let mut near: Vec<(i32, usize)> = (0..40).map(|node| (100 - node as i32, node)).collect();
+        near.extend([(5, 40), (5, 41)]);
+        keep_nearest(&mut near);
+        assert_eq!(near.len(), ANCHOR_CANDIDATES);
+        assert_eq!(&near[..3], &[(5, 41), (5, 40), (61, 39)]);
+        assert_eq!(near[ANCHOR_CANDIDATES - 1], (90, 10));
     }
 
     #[test]

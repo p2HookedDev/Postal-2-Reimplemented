@@ -160,6 +160,8 @@ struct Iteration {
     outs: &'static [usize],
     body: usize,
     walk: Option<ListWalk>,
+    sight: Option<natives::ItemSight>,
+    touching: Option<natives::TouchingWalk>,
 }
 
 struct ListWalk {

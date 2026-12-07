@@ -106,11 +106,17 @@ impl<L: LoaderRef> Vm<L> {
             }
             group::Anim::SetBoneScale => {
                 let (slot, scale, bone) = (int_arg(args, 0), optional_float(args, 1, 1.0), name_arg(args, 2));
-                if let (Ok(slot @ 0..=256), Some(instance)) = (usize::try_from(slot), self.instance_mut(this)) {
+                let scaled = scale != 1.0 && bone != NameId::NONE;
+                let known = !scaled || self.mesh_has_bone(this, bone);
+                if self.skeletal_mesh(this).is_some()
+                    && let (Ok(slot @ 0..=256), Some(instance)) = (usize::try_from(slot), self.instance_mut(this))
+                {
                     if instance.bone_scales.len() <= slot {
                         instance.bone_scales.resize(slot + 1, (NameId::NONE, 1.0));
                     }
-                    instance.bone_scales[slot] = if scale != 1.0 && bone != NameId::NONE { (bone, scale) } else { (NameId::NONE, 1.0) };
+                    if known {
+                        instance.bone_scales[slot] = if scaled { (bone, scale) } else { (NameId::NONE, 1.0) };
+                    }
                 }
                 return Ok(None);
             }

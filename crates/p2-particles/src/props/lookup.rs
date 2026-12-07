@@ -40,6 +40,7 @@ impl EmitterProperties {
         read!(lookup, "AutoDestroy", p.auto_destroy, b);
         read!(lookup, "AutoReset", p.auto_reset, b);
         read!(lookup, "Disabled", p.disabled, b);
+        read!(lookup, "KillPending", p.kill_pending, |v: &PropertyValue| Some(v.int()? != 0));
         read!(lookup, "AutoResetTimeRange", p.auto_reset_time_range, range);
         read!(lookup, "StartLocationOffset", p.start_location_offset, v3);
         read!(lookup, "StartLocationRange", p.start_location_range, rv);

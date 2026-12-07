@@ -1,6 +1,8 @@
 //! Host order: [`Vm::leave_level`], [`Vm::set_loader`] (a clone of this one, so package ids stay the
 //! same), [`Vm::begin_play`], [`Vm::login`].
 
+use std::sync::Arc;
+
 use p2_script::flags::CPF_TRAVEL;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -9,6 +11,9 @@ use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
 
 const DEFAULT_GAME: &str = "Engine.Engine.DefaultGame";
+const ENGINE: &str = "Engine";
+const GAME_INFO: &str = "GameInfo";
+const GAME_OPTION: &str = "Game=";
 const LOAD: &str = "load";
 const QUIET: &str = "quiet";
 const PUSH: &str = "push";
@@ -100,6 +105,10 @@ impl TravelUrl {
     }
 }
 
+fn game_option(option: &str) -> Option<&str> {
+    option.get(..GAME_OPTION.len()).filter(|key| key.eq_ignore_ascii_case(GAME_OPTION)).map(|_| &option[GAME_OPTION.len()..])
+}
+
 /// An option replaces the one of the same key (case ignored) or goes last.
 pub(crate) fn add_option(options: &mut Vec<String>, option: &str) {
     let key = |option: &str| option.split('=').next().unwrap_or(option).to_ascii_lowercase();
@@ -130,7 +139,15 @@ impl ETravelType {
 pub(crate) struct TravelActor {
     old: ObjectId,
     class: ClassId,
-    properties: Vec<(usize, Value)>,
+    properties: Vec<TravelValue>,
+}
+
+/// One element of a travel property that differs from its class default.
+#[derive(Debug, Clone)]
+struct TravelValue {
+    name: Arc<str>,
+    element: usize,
+    value: Value,
 }
 
 impl<L: LoaderRef> Vm<L> {
@@ -149,14 +166,27 @@ impl<L: LoaderRef> Vm<L> {
                     chain.push(item);
                     next = self.store.read_or(item, classes::Actor::Inventory, None);
                 }
-                chain.retain(|&a| !self.store.is_deleted(a) && (a == pawn || self.store.read_or(a, classes::Actor::bTravel, false)));
+                chain.retain(|&a| !self.store.is_deleted(a) && self.store.read_or(a, classes::Actor::bTravel, false));
                 for actor in chain {
                     let Some(class) = self.store.object(actor).class else { continue };
-                    let layout = &self.store.class(class).layout;
-                    let properties = (0..layout.properties.len())
-                        .filter(|&i| layout.properties[i].flags & CPF_TRAVEL != 0)
-                        .filter_map(|i| self.store.property_at(actor, i).map(|v| (i, v)))
-                        .collect();
+                    let class_ref = self.store.class(class);
+                    let mut properties = Vec::new();
+                    for (index, field) in class_ref.layout.properties.iter().enumerate().filter(|(_, f)| f.flags & CPF_TRAVEL != 0) {
+                        let (Some(value), Some(slot)) = (self.store.property_at(actor, index), self.store.memory.get(class_ref.mem).fields.get(index)) else { continue };
+                        let mut differs = |element: usize, value: Value, default: Value| {
+                            if value != default {
+                                properties.push(TravelValue { name: field.name.clone(), element, value });
+                            }
+                        };
+                        match (value, self.store.memory.read_field(slot, &class_ref.defaults)) {
+                            (Value::Array(items), Value::Array(defaults)) if field.array_dim > 1 => {
+                                for (element, (item, default)) in items.into_iter().zip(defaults).enumerate() {
+                                    differs(element, item, default);
+                                }
+                            }
+                            (value, default) => differs(0, value, default),
+                        }
+                    }
                     self.travelling.push(TravelActor { old: actor, class, properties });
                 }
             }
@@ -215,13 +245,28 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn url_game_class(&mut self, url: &str) -> Option<ClassId> {
-        let path = url.rsplit(['?', '#']).find_map(|option| option.get(..5)?.eq_ignore_ascii_case("Game=").then(|| &option[5..]))?;
-        let (package, name) = path.split_once('.')?;
-        self.find_class(package, name).ok()
+        let path = url.rsplit(['?', '#']).find_map(game_option)?;
+        self.game_class_at(path)
     }
 
     pub fn default_game_class(&mut self) -> Option<ClassId> {
         let path = self.ini_name(DEFAULT_GAME)?;
+        self.game_class_at(&path)
+    }
+
+    /// The map's own game type, else `GameInfo` for Entry: retail picks it over the ini default when the URL names no game.
+    pub(crate) fn level_game_class(&mut self, level: ObjectId, url: &TravelUrl) -> Option<ClassId> {
+        if url.options.iter().filter_map(|option| game_option(option)).any(|path| !path.is_empty()) {
+            return None;
+        }
+        match self.store.get(level, classes::LevelInfo::DefaultGameType) {
+            Some(Value::Str(path)) if !path.is_empty() => self.game_class_at(&path),
+            _ if crate::is_entry_map(&self.map_name) => self.find_class(ENGINE, GAME_INFO).ok(),
+            _ => None,
+        }
+    }
+
+    fn game_class_at(&mut self, path: &str) -> Option<ClassId> {
         let (package, name) = path.split_once('.')?;
         self.find_class(package, name).ok()
     }
@@ -233,24 +278,48 @@ impl<L: LoaderRef> Vm<L> {
         self.media.bone_data.parsed = crate::bones::MeshAnimations::default();
     }
 
+    /// The arrived actors in travel order: the pawn when it travelled, then the items spawned for the rest.
     pub(crate) fn arrive(&mut self, pawn: ObjectId) -> Result<Vec<ObjectId>, Error> {
         let travelling = std::mem::take(&mut self.travelling);
-        let Some((first, items)) = travelling.split_first() else { return Ok(Vec::new()) };
-        let mut map: FxHashMap<ObjectId, ObjectId> = FxHashMap::from_iter([(first.old, pawn)]);
-        let mut targets = vec![(pawn, first)];
+        let mut map: FxHashMap<ObjectId, ObjectId> = FxHashMap::default();
+        let mut targets = Vec::with_capacity(travelling.len());
         let placement = [self.store.get(pawn, classes::Actor::Location), self.store.get(pawn, classes::Actor::Rotation)];
-        for item in items {
-            let Some(actor) = self.spawn(item.class, Some(pawn), placement.clone())? else { continue };
-            map.insert(item.old, actor);
-            targets.push((actor, item));
+        for travel in &travelling {
+            let actor = if self.class_is_a(travel.class, Kind::Pawn) { Some(pawn) } else { self.spawn(travel.class, Some(pawn), placement.clone())? };
+            let Some(actor) = actor else { continue };
+            map.insert(travel.old, actor);
+            targets.push((actor, travel));
         }
-        for (actor, travel) in &targets {
-            for (index, value) in &travel.properties {
-                let value = self.remap(value, &map);
-                self.store.set_property_at(*actor, *index, value);
+        for &(actor, travel) in &targets {
+            let Some(class) = self.store.object(actor).class else { continue };
+            for property in &travel.properties {
+                let Some(index) = self.store.property_index(class, &property.name) else { continue };
+                let field = &self.store.class(class).layout.properties[index];
+                let (travels, dim) = (field.flags & CPF_TRAVEL != 0, field.array_dim as usize);
+                if !travels || property.element >= dim {
+                    continue;
+                }
+                // As retail, a reference to an actor that did not travel leaves the arrival's own value.
+                let value = match property.value {
+                    Value::Object(Some(old)) if self.store.is_a(old, Kind::Actor) => match map.get(&old) {
+                        Some(&new) => Value::Object(Some(new)),
+                        None => continue,
+                    },
+                    ref other => self.remap(other, &map),
+                };
+                let value = match self.store.property_at(actor, index) {
+                    Some(Value::Array(mut items)) if dim > 1 => {
+                        if let Some(item) = items.get_mut(property.element) {
+                            *item = value;
+                        }
+                        Value::Array(items)
+                    }
+                    _ => value,
+                };
+                self.store.set_property_at(actor, index, value);
             }
         }
-        Ok(targets[1..].iter().map(|&(actor, _)| actor).collect())
+        Ok(targets.into_iter().map(|(actor, _)| actor).collect())
     }
 
     fn remap(&self, value: &Value, map: &FxHashMap<ObjectId, ObjectId>) -> Value {
@@ -280,6 +349,13 @@ mod tests {
         assert_eq!(url.options, ["Game=GameTypes.GameSinglePlayer", "Mutator=", "Workshop=1", "Name=Player", "peer"]);
         let url = TravelUrl::parse("startup?Game=Engine.GameInfo").resolve(&base, ETravelType::Absolute);
         assert_eq!(url.options, ["Game=Engine.GameInfo", "Name=Player"]);
+    }
+
+    #[test]
+    fn game_option_gives_the_class_path_of_a_game_option_only() {
+        assert_eq!(game_option("game=GameTypes.AWPGameInfo"), Some("GameTypes.AWPGameInfo"));
+        assert_eq!(game_option("Game="), Some(""));
+        assert_eq!([game_option("Gam"), game_option("Name=Dude")], [None, None]);
     }
 
     #[test]

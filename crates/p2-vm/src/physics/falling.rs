@@ -1,12 +1,21 @@
 use p2_math::Vector;
 use crate::enums::EPhysics;
+use crate::find_spot::{Placing, find_spot};
 use crate::interp::int;
-use crate::{Error, LoaderRef, ObjectId, Value, Vm, Kind};
+use crate::world::trace;
+use crate::{Encroachment, Error, LoaderRef, ObjectId, Value, Vm, Kind};
 use super::{
     AIR_BURST_SPEED, Bases, MAX_ITERATIONS, MIN_AIR_CONTROL, MIN_FLOOR_Z, MIN_LANDING_SECONDS, MIN_LANDING_TIME,
     MoveHit, VolumeProps, horizontal_size, pawn::clamp_size, substep, two_wall_adjust,
 };
 use crate::classes;
+
+const EDGE_PROBE_HEIGHT: f32 = 0.2;
+const EDGE_PROBE_DEPTH: f32 = 8.0;
+const EDGE_PROBE_EXTENT: f32 = 0.9;
+const EDGE_PROBE_FLAGS: u32 = trace::ALL_COLLIDING & !trace::VOLUMES;
+const EDGE_SPOT_EXTENT: f32 = 1.1;
+const EDGE_JITTER: f32 = 60.0;
 
 pub(crate) fn fall_velocity(old: Vector, acceleration: Vector, tick: f32, lift: f32, fluid_friction: f32) -> Vector {
     (acceleration * ((1.0 - lift) * 0.5 * tick)) + (old * (1.0 - fluid_friction * tick))
@@ -105,7 +114,7 @@ impl<L: LoaderRef> Vm<L> {
             let mut test = ((acceleration.safe_normal() * (air_control * accel_rate)) + self.store.vector(pawn, classes::Actor::Velocity)) * delta;
             test[2] = 0.0;
             let at = self.store.vector(pawn, classes::Actor::Location);
-            if self.any_hit(at, at + test, [radius, radius, height].into(), Some(pawn), crate::world::trace::WORLD) {
+            if self.any_hit(at, at + test, [radius, radius, height].into(), Some(pawn), trace::WORLD) {
                 air_control = 0.0;
             }
         }
@@ -127,6 +136,9 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn process_landed(&mut self, pawn: ObjectId, hit_normal: Vector, floor: Option<ObjectId>, left: f32, iterations: u32) -> Result<(), Error> {
+        if self.slipped_off_edge(pawn)? {
+            return Ok(());
+        }
         self.store.set_vector(pawn, classes::Pawn::Floor, hit_normal);
         if self.store.physics_of(pawn) == Some(EPhysics::Falling) {
             let alive = self.store.get(pawn, classes::Pawn::Health).as_ref().map_or(1, int) > 0;
@@ -144,7 +156,37 @@ impl<L: LoaderRef> Vm<L> {
         if !handled {
             self.event(pawn, crate::states::Event::Landed, args)?;
         }
-        self.start_new_physics(pawn, left, iterations)
+        self.start_new_physics(pawn, left, iterations)?;
+        if !self.store.is_deleted(pawn) && self.store.read_or(pawn, classes::Pawn::Controller, None).is_none() && self.store.physics_of(pawn) == Some(EPhysics::None) {
+            let old = self.store.rotator_of(pawn, classes::Actor::Rotation);
+            let tilted = crate::projectile::slope_rotation(hit_normal, old);
+            if tilted != old {
+                self.turn_actor(pawn, tilted)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A pawn that lands with nothing under most of its cylinder moves to free room nearby and keeps falling.
+    fn slipped_off_edge(&mut self, pawn: ObjectId) -> Result<bool, Error> {
+        let location = self.store.vector(pawn, classes::Actor::Location);
+        let (radius, height) = self.store.collision_size(pawn);
+        let extent = Vector::new(radius, radius, height);
+        let below = location - Vector::new(0.0, 0.0, EDGE_PROBE_HEIGHT * height + EDGE_PROBE_DEPTH);
+        if self.any_hit(location, below, extent * EDGE_PROBE_EXTENT, Some(pawn), EDGE_PROBE_FLAGS) {
+            return Ok(false);
+        }
+        let mut spot = location;
+        if !find_spot(&mut Placing { vm: self, moved: Some(pawn) }, extent * EDGE_SPOT_EXTENT, &mut spot) || spot == location {
+            return Ok(false);
+        }
+        self.far_move_actor(pawn, spot, Encroachment::Checked)?;
+        let mut velocity = self.store.vector(pawn, classes::Actor::Velocity);
+        for axis in [0, 1] {
+            velocity[axis] += self.rng.frand() * EDGE_JITTER - EDGE_JITTER * 0.5;
+        }
+        self.store.set_vector(pawn, classes::Actor::Velocity, velocity);
+        Ok(true)
     }
 }
 

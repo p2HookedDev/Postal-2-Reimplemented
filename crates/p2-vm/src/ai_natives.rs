@@ -1,5 +1,5 @@
 use p2_math::{Rotator, Vector};
-use crate::enums::EPhysics;
+use crate::enums::{ENetMode, EPhysics};
 use crate::native_id::group;
 use crate::natives::{float_arg, object_arg, vec3};
 use crate::physics::{Bases, MoveHit};
@@ -120,6 +120,9 @@ impl<L: LoaderRef> Vm<L> {
 
     fn assisted_aim_target(&mut self, weapon: ObjectId, start: Vector) -> Option<ObjectId> {
         let level = self.level?;
+        if self.net_mode() != Some(ENetMode::Standalone) {
+            return None;
+        }
         let auto_aim = self.store.read_or(level, classes::LevelInfo::Game, None).map_or(1.0, |game| self.store.read_or(game, classes::GameInfo::AutoAim, 0.0));
         let assist = 1.0 - auto_aim;
         let (yaw_limit, pitch_limit) = (assist / AIM_YAW_DIVISOR, assist / AIM_PITCH_DIVISOR);
@@ -129,22 +132,31 @@ impl<L: LoaderRef> Vm<L> {
             None => self.store.rotator_of(instigator, classes::Actor::Rotation),
         };
         let now = self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0);
-        self.object_ids().find(|&pawn| {
-            if !self.store.is_a(pawn, Kind::Pawn)
-                || now - self.store.read_or(pawn, classes::Actor::LastRenderTime, 0.0) >= AIM_RENDERED_SECONDS
-                || !matches!(self.store.get(pawn, classes::Pawn::Health), Some(Value::Int(health)) if health > 0)
-            {
-                return false;
-            }
+        let aimed: Vec<ObjectId> = self
+            .actors()
+            .filter(|&pawn| {
+                if self.store.is_deleted(pawn)
+                    || !self.store.is_a(pawn, Kind::Pawn)
+                    || now - self.store.read_or(pawn, classes::Actor::LastRenderTime, 0.0) >= AIM_RENDERED_SECONDS
+                    || !matches!(self.store.get(pawn, classes::Pawn::Health), Some(Value::Int(health)) if health > 0)
+                {
+                    return false;
+                }
+                let to = (self.store.vector(pawn, classes::Actor::Location) - start).safe_normal();
+                let target = to.rotation();
+                let yaw_off = to.dot(Rotator::new(target.pitch, view.yaw, 0).vector()).clamp(-1.0, 1.0).acos();
+                let pitch_off = to.dot(Rotator::new(view.pitch, target.yaw, 0).vector()).clamp(-1.0, 1.0).acos();
+                yaw_off < self.store.read_or(pawn, classes::Actor::CollisionRadius, 0.0) * yaw_limit
+                    && pitch_off < self.store.read_or(pawn, classes::Actor::CollisionHeight, 0.0) * pitch_limit
+            })
+            .collect();
+        for pawn in aimed {
             let location = self.store.vector(pawn, classes::Actor::Location);
-            let to = (location - start).safe_normal();
-            let target = to.rotation();
-            let yaw_off = to.dot(Rotator::new(target.pitch, view.yaw, 0).vector()).clamp(-1.0, 1.0).acos();
-            let pitch_off = to.dot(Rotator::new(view.pitch, target.yaw, 0).vector()).clamp(-1.0, 1.0).acos();
-            yaw_off < self.store.read_or(pawn, classes::Actor::CollisionRadius, 0.0) * yaw_limit
-                && pitch_off < self.store.read_or(pawn, classes::Actor::CollisionHeight, 0.0) * pitch_limit
-                && !self.any_hit(start, location, Vector::ZERO, Some(weapon), trace::WORLD)
-        })
+            if !self.any_hit(start, location, Vector::ZERO, Some(weapon), trace::WORLD) {
+                return Some(pawn);
+            }
+        }
+        None
     }
 
     pub(crate) fn pick_wall_adjust(&mut self, controller: ObjectId, hit_normal: Vector) -> Result<bool, Error> {

@@ -84,25 +84,26 @@ impl<L: LoaderRef> Vm<L> {
         Ok(())
     }
 
-    pub(crate) fn anim_finished(&self, actor: ObjectId, channel: i32) -> bool {
+    /// A controller waits on whatever pawn it holds at each poll; none means finished.
+    pub(crate) fn anim_finished(&self, waiter: ObjectId, channel: i32) -> bool {
+        let Some(actor) = self.anim_poll_target(waiter) else { return true };
         self.animated_mesh(actor).is_none()
             || !self.is_animating(actor, channel)
             || self.channel(actor, channel).is_some_and(|state| state.last <= state.frame)
     }
 
+    fn anim_poll_target(&self, waiter: ObjectId) -> Option<ObjectId> {
+        if self.store.is_a(waiter, Kind::Controller) { self.store.read_or(waiter, classes::Controller::Pawn, None) } else { Some(waiter) }
+    }
+
     pub(super) fn finish_anim(&mut self, this: ObjectId, channel: i32) {
-        let target = if self.store.is_a(this, Kind::Controller) {
-            let Some(pawn) = self.store.read_or(this, classes::Controller::Pawn, None) else { return };
-            pawn
-        } else {
-            this
-        };
+        let Some(target) = self.anim_poll_target(this) else { return };
         if let Some(state) = self.channel_mut(target, channel) {
             state.looping = false;
         }
-        if !self.anim_finished(target, channel) {
+        if !self.anim_finished(this, channel) {
             self.script.latent.sleep = Some(0.0);
-            self.script.latent.finish_anim = Some((target, channel));
+            self.script.latent.finish_anim = Some((this, channel));
         }
     }
 

@@ -8,6 +8,9 @@ use super::{
 };
 use crate::classes;
 
+const ROOT_UNLOCKED: i32 = 0;
+const ROOT_LOCKED: i32 = 1;
+
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn carry_attached(&mut self, base: ObjectId, old_location: Vector, delta: Vector, old_rotation: Rotator, rotation: Rotator) -> Result<bool, Error> {
         let attached = self.store.object_list(base, classes::Actor::Attached);
@@ -124,6 +127,7 @@ impl<L: LoaderRef> Vm<L> {
             {
                 let offset = self.store.vector(actor, classes::Actor::Location) - self.store.vector(new, classes::Actor::Location);
                 self.store.set_vector(actor, classes::Actor::RelativeLocation, offset);
+                self.update_relative_rotation(actor);
             }
             if let Some(new) = base.filter(|&b| !world(self, b)) {
                 if let Some(Value::Array(mut attached)) = self.store.get(new, classes::Actor::Attached) {
@@ -154,6 +158,9 @@ impl<L: LoaderRef> Vm<L> {
         if old == physics {
             return Ok(());
         }
+        if EPhysics::from_byte(old) == Some(EPhysics::RootMotion) {
+            self.lock_root_motion(actor, ROOT_UNLOCKED);
+        }
         self.store.set(actor, classes::Actor::Physics, Value::Byte(physics));
         self.karma_physics_changed(actor, EPhysics::from_byte(old));
         let mode = EPhysics::from_byte(physics);
@@ -165,6 +172,9 @@ impl<L: LoaderRef> Vm<L> {
                     }
                 }
                 _ => self.find_base(actor)?,
+            }
+            if mode == Some(EPhysics::RootMotion) {
+                self.lock_root_motion(actor, ROOT_LOCKED);
             }
         } else if self.store.read_or(actor, classes::Actor::Base, None).is_some() {
             self.set_base(actor, None, [0.0, 0.0, 1.0].into())?;

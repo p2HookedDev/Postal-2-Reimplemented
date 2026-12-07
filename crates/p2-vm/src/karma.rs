@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use p2_assets::{KMeshProps, read_kmesh_props, read_static_mesh};
 use p2_package::Package;
-use p2_physics::{Blocks, BodyId, BodyParams, Bounce, Impact, Inertia, Shape, StaticId, UNITS_PER_METER, World};
+use p2_physics::{Blocks, BodyId, BodyParams, Bounce, Impact, Inertia, Shape, Solid, StaticId, UNITS_PER_METER, World};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use p2_math::{Rotator, Vector, quat_to_rotator, rotator_to_quat};
@@ -25,6 +25,10 @@ const MAX_KARMA_TICK: f32 = 0.05;
 const OLD_CORPSE_TICKS: u32 = 1000;
 const FORCE_SCALE: f32 = UNITS_PER_METER;
 const TORQUE_SCALE: f32 = UNITS_PER_METER * UNITS_PER_METER;
+/// `KarmaParamsCollision`'s defaults, which retail gives every `bBlockKarma` actor without `KParams`.
+const DEFAULT_FRICTION: f32 = 0.7;
+const DEFAULT_RESTITUTION: f32 = 0.3;
+const DEFAULT_IMPACT_THRESHOLD: f32 = 250.0;
 
 #[derive(Default)]
 pub(crate) struct Karma {
@@ -39,6 +43,7 @@ pub(crate) struct Karma {
     meshes: ObjectTable<Option<Arc<MeshShape>>>,
     movers: FxHashMap<ObjectId, Option<Body>>,
     statics: FxHashMap<ObjectId, Vec<StaticId>>,
+    static_actors: FxHashMap<StaticId, ObjectId>,
     joints: FxHashMap<ObjectId, p2_physics::JointId>,
     found: Vec<ObjectId>,
     gone: Vec<ObjectId>,
@@ -87,6 +92,23 @@ enum WithoutProps {
 }
 
 #[derive(Clone, Copy)]
+enum NoBody {
+    NoKParams,
+    NotKarmaParams,
+    NoMeshProps,
+}
+
+impl NoBody {
+    fn text(self) -> &'static str {
+        match self {
+            Self::NoKParams => "(Karma): KInitActorDynamics: No KParams.",
+            Self::NotKarmaParams => "(Karma): KInitActorDynamics: No KarmaParams.",
+            Self::NoMeshProps => "(Karma): KInitActorDynamics: No StaticMesh or KPhysicsProps",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Body {
     id: BodyId,
     location: Vector,
@@ -115,6 +137,14 @@ pub(crate) struct MeshShape {
     min: Vector,
     max: Vector,
     pub(crate) points: Vec<[f32; 3]>,
+    hull: Vec<[f32; 3]>,
+}
+
+impl MeshShape {
+    /// Retail's hull takes the corners of the collision triangles; a mesh without any keeps all its points (unverified).
+    fn hull_points(&self) -> &[[f32; 3]] {
+        if self.hull.is_empty() { &self.points } else { &self.hull }
+    }
 }
 
 struct Params {
@@ -176,6 +206,7 @@ impl<L: LoaderRef> Vm<L> {
         errors.extend(self.limbs_after_step());
         self.profile_phase("karma: limbs after step", part);
         let mut bodies = std::mem::take(&mut self.karma.following);
+        // Unlike retail, a prop in stasis still follows its body: our ragdolls push props, which retail's never did.
         bodies.extend(self.karma.bodies.iter().map(|(&actor, body)| (actor, body.id)));
         for &(actor, id) in &bodies {
             if let Err(e) = self.follow_body(actor, id) {
@@ -186,13 +217,13 @@ impl<L: LoaderRef> Vm<L> {
         self.karma.following = bodies;
         errors.extend(self.karma_joint_forces());
         for impact in impacts {
-            let Some(&actor) = self.karma.actors.get(&impact.body) else { continue };
-            let threshold = self.store.read_or(actor, classes::Actor::KParams, None).map_or(f32::MAX, |k| self.store.read_or(k, classes::KarmaParamsCollision::KImpactThreshold, 0.0));
+            let Some(actor) = self.karma_solid_actor(impact.body) else { continue };
+            let threshold = self.karma_model_param(actor, classes::KarmaParamsCollision::KImpactThreshold, DEFAULT_IMPACT_THRESHOLD).unwrap_or(f32::MAX);
             let speed = impact.velocity.size();
             if self.store.is_deleted(actor) || speed <= threshold {
                 continue;
             }
-            let other = impact.other.and_then(|other| self.karma.actors.get(&other).copied());
+            let other = impact.other.and_then(|other| self.karma_solid_actor(other));
             let args = vec![Value::Object(other), Value::Vector(impact.position), Value::Vector(impact.velocity), Value::Vector(impact.normal)];
             if let Err(e) = self.event(actor, crate::states::Event::KImpact, args) {
                 errors.push((self.store.object(actor).path.clone(), e));
@@ -240,6 +271,9 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn follow_body(&mut self, actor: ObjectId, id: BodyId) -> Result<(), Error> {
+        if self.store.read_or(actor, classes::Actor::bCollideWorld, false) {
+            self.store.set(actor, classes::Actor::bCollideWorld, Value::Bool(false));
+        }
         let Some(world) = self.karma.world.as_mut() else { return Ok(()) };
         if world.is_sleeping(id) {
             self.store.set_vector(actor, classes::Actor::Velocity, [0.0; 3].into());
@@ -289,11 +323,12 @@ impl<L: LoaderRef> Vm<L> {
             }
             return Some(id);
         }
-        let Some(params) = self.karma_params(actor) else {
-            self.diagnostics.log.push(format!("(Karma:) physKarma: Actor has no KParams: {}", self.store.object(actor).path));
+        if let Some(refused) = self.karma_body_refused(actor) {
+            self.diagnostics.log.push(format!("{} ({})", refused.text(), self.store.object(actor).path));
             self.karma.failed.insert(actor);
             return None;
-        };
+        }
+        let params = self.karma_params(actor)?;
         let shapes = self.karma_shapes(actor);
         let (inertia, com_offset) = self.karma_inertia(actor);
         let body = BodyParams {
@@ -318,6 +353,15 @@ impl<L: LoaderRef> Vm<L> {
         self.karma.bodies.insert(actor, Body { id, location, rotation });
         self.karma.actors.insert(id, actor);
         Some(id)
+    }
+
+    fn karma_body_refused(&mut self, actor: ObjectId) -> Option<NoBody> {
+        let Some(k) = self.store.read_or(actor, classes::Actor::KParams, None) else { return Some(NoBody::NoKParams) };
+        if !self.store.is_a(k, crate::Kind::KarmaParams) {
+            return Some(NoBody::NotKarmaParams);
+        }
+        let props = self.store.read_or(actor, classes::Actor::StaticMesh, None).and_then(|mesh| self.karma_mesh(mesh)).is_some_and(|mesh| mesh.props.is_some());
+        (!props && !self.store.is_a(k, crate::Kind::KarmaParamsRBFull)).then_some(NoBody::NoMeshProps)
     }
 
     /// Retail's tensor and centre-of-mass offset are in Karma units per unit of mass and grow with `DrawScale`.
@@ -376,10 +420,9 @@ impl<L: LoaderRef> Vm<L> {
 
     /// As retail any `bBlockKarma` actor has a Karma model, except that pawns get none here.
     fn karma_update_model(&mut self, actor: ObjectId) {
-        if let Some(ids) = self.karma.statics.remove(&actor)
-            && let Some(world) = &mut self.karma.world
-        {
-            for id in ids {
+        for id in self.karma.statics.remove(&actor).into_iter().flatten() {
+            self.karma.static_actors.remove(&id);
+            if let Some(world) = &mut self.karma.world {
                 world.remove_static(id);
             }
         }
@@ -388,10 +431,8 @@ impl<L: LoaderRef> Vm<L> {
             return;
         }
         if !volume && (self.store.is_a(actor, crate::Kind::Mover) || !self.store.read_or(actor, classes::Actor::bStatic, false)) {
-            if let Some(Some(body)) = self.karma.movers.insert(actor, None)
-                && let Some(world) = &mut self.karma.world
-            {
-                world.remove_body(body.id);
+            if let Some(Some(body)) = self.karma.movers.insert(actor, None) {
+                self.remove_mover_body(body.id);
             }
             return;
         }
@@ -419,7 +460,46 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         if !ids.is_empty() {
+            self.karma.static_actors.extend(ids.iter().map(|&id| (id, actor)));
             self.karma.statics.insert(actor, ids);
+            self.karma_model_material(actor);
+        }
+    }
+
+    /// A Karma model's `KParams` value, or the default of the params retail gives a `bBlockKarma` actor without any.
+    fn karma_model_param(&self, actor: ObjectId, field: Field<f32>, default: f32) -> Option<f32> {
+        match self.store.read_or(actor, classes::Actor::KParams, None) {
+            Some(k) => Some(self.store.read_or(k, field, default)),
+            None => self.store.read_or(actor, classes::Actor::bBlockKarma, false).then_some(default),
+        }
+    }
+
+    /// Retail multiplies both sides' friction and restitution at every contact; the level's are 1 and 0.
+    fn karma_model_material(&mut self, actor: ObjectId) {
+        let friction = self.karma_model_param(actor, classes::KarmaParamsCollision::KFriction, DEFAULT_FRICTION);
+        let restitution = self.karma_model_param(actor, classes::KarmaParamsCollision::KRestitution, DEFAULT_RESTITUTION);
+        let (Some(friction), Some(restitution), Some(world)) = (friction, restitution, self.karma.world.as_mut()) else { return };
+        for &id in self.karma.statics.get(&actor).into_iter().flatten() {
+            world.set_static_material(id, friction, restitution);
+        }
+        if let Some(Some(body)) = self.karma.movers.get(&actor) {
+            world.set_friction(body.id, friction);
+            world.set_restitution(body.id, restitution);
+        }
+    }
+
+    fn karma_solid_actor(&self, solid: Solid) -> Option<ObjectId> {
+        match solid {
+            Solid::Body(id) => self.karma.actors.get(&id),
+            Solid::Static(id) => self.karma.static_actors.get(&id),
+        }
+        .copied()
+    }
+
+    fn remove_mover_body(&mut self, id: BodyId) {
+        self.karma.actors.remove(&id);
+        if let Some(world) = &mut self.karma.world {
+            world.remove_body(id);
         }
     }
 
@@ -432,7 +512,12 @@ impl<L: LoaderRef> Vm<L> {
         }
         self.store.read_or(actor, classes::Actor::bBlockKarma, false)
             && self.store.read_or(actor, classes::Actor::StaticMesh, None).is_some()
-            && !matches!(self.store.physics_of(actor), Some(EPhysics::Karma | EPhysics::KarmaRagDoll))
+            && match self.store.physics_of(actor) {
+                Some(EPhysics::KarmaRagDoll) => false,
+                // Retail keeps the model of a Karma actor it refused a body, frozen in place.
+                Some(EPhysics::Karma) => self.karma.failed.contains(&actor),
+                _ => true,
+            }
     }
 
     fn karma_gravity(&mut self) {
@@ -457,9 +542,7 @@ impl<L: LoaderRef> Vm<L> {
             let (location, rotation) = (self.store.vector(mover, classes::Actor::Location), self.store.rotator_of(mover, classes::Actor::Rotation));
             let body = match (self.karma.movers.get(&mover).copied().flatten(), blocks) {
                 (Some(body), false) => {
-                    if let Some(world) = &mut self.karma.world {
-                        world.remove_body(body.id);
-                    }
+                    self.remove_mover_body(body.id);
                     None
                 }
                 (Some(body), true) => {
@@ -476,6 +559,9 @@ impl<L: LoaderRef> Vm<L> {
                         self.karma.movers.remove(&mover);
                         continue;
                     };
+                    self.karma.actors.insert(body.id, mover);
+                    self.karma.movers.insert(mover, Some(body));
+                    self.karma_model_material(mover);
                     Some(body)
                 }
                 (None, false) => None,
@@ -538,8 +624,8 @@ impl<L: LoaderRef> Vm<L> {
             start_enabled: self.store.read_or(k, classes::KarmaParams::KStartEnabled, false),
             stay_upright: self.store.read_or(k, classes::KarmaParams::bKStayUpright, false),
             allow_rotate: self.store.read_or(k, classes::KarmaParams::bKAllowRotate, false),
-            friction: or(classes::KarmaParamsCollision::KFriction, 0.7),
-            restitution: or(classes::KarmaParamsCollision::KRestitution, 0.3),
+            friction: or(classes::KarmaParamsCollision::KFriction, DEFAULT_FRICTION),
+            restitution: or(classes::KarmaParamsCollision::KRestitution, DEFAULT_RESTITUTION),
         })
     }
 
@@ -549,9 +635,9 @@ impl<L: LoaderRef> Vm<L> {
         let shapes = if let Some(mesh) = self.store.read_or(actor, classes::Actor::StaticMesh, None) {
             let mesh = self.karma_mesh(mesh)?;
             match (mesh.use_simple_collision, &mesh.props) {
-                (true, Some(props)) => shapes::mesh_shapes(Some(props), (mesh.min, mesh.max), &placement),
+                (true, Some(props)) => shapes::mesh_shapes(props, (mesh.min, mesh.max), &placement),
                 (true, None) if without_props == WithoutProps::Skip => return None,
-                _ => vec![Shape::Hull(mesh.points.iter().map(place).collect())],
+                _ => vec![Shape::Hull(mesh.hull_points().iter().map(place).collect())],
             }
         } else {
             let model = self.store.read_or(actor, classes::Actor::Brush, None).and_then(|brush| self.brush_model(brush))?;
@@ -560,14 +646,12 @@ impl<L: LoaderRef> Vm<L> {
         Some((shapes, placement.location, matrix_to_quat(placement.rotation.axes().map(Vector::from))))
     }
 
+    /// Empty for retail's null geometry, which collides with nothing; the physics world still gives such a body a one-unit ball.
     fn karma_shapes(&mut self, actor: ObjectId) -> Vec<Shape> {
-        let placement = self.drawn_placement(actor);
-        let mesh = self.store.read_or(actor, classes::Actor::StaticMesh, None).and_then(|mesh| self.karma_mesh(mesh));
-        let Some(mesh) = mesh else {
-            let (r, h) = self.store.collision_size(actor);
-            return vec![Shape::Box([r.max(1.0), r.max(1.0), h.max(1.0)].into())];
-        };
-        shapes::mesh_shapes(mesh.props.as_ref(), (mesh.min, mesh.max), &placement)
+        if self.store.read_or(actor, classes::Actor::StaticMesh, None).is_none() {
+            return Vec::new();
+        }
+        self.karma_placed_shapes(actor, WithoutProps::Skip).map_or_else(Vec::new, |(shapes, _, _)| shapes)
     }
 
     pub(crate) fn karma_mesh(&mut self, mesh: ObjectId) -> Option<Arc<MeshShape>> {
@@ -588,7 +672,14 @@ impl<L: LoaderRef> Vm<L> {
                     max[i] = max[i].max(p[i]);
                 }
             }
-            (!m.positions.is_empty()).then(|| Arc::new(MeshShape { props, use_simple_collision: m.use_simple_karma_collision, min: min.into(), max: max.into(), points: m.positions }))
+            let mut cornered = vec![false; m.positions.len()];
+            for &i in m.collision_triangles.iter().flatten() {
+                if let Some(corner) = cornered.get_mut(i as usize) {
+                    *corner = true;
+                }
+            }
+            let hull: Vec<[f32; 3]> = m.positions.iter().zip(&cornered).filter(|&(_, &corner)| corner).map(|(&p, _)| p).collect();
+            (!m.positions.is_empty()).then(|| Arc::new(MeshShape { props, use_simple_collision: m.use_simple_karma_collision, min: min.into(), max: max.into(), points: m.positions, hull }))
         };
         let shape = match self.loader.loaded_export_by_path_of_class(&path, crate::bones::STATIC_MESH) {
             Some((package, export)) => {
@@ -639,14 +730,17 @@ impl<L: LoaderRef> Vm<L> {
                 }
             }
             group::Karma::KGetCOMPosition => {
-                let centre = match (self.karma.world.as_mut(), body) {
+                let centre = match (self.karma.world.as_ref(), body) {
                     (Some(w), Some(id)) => w.center_of_mass(id),
                     _ => None,
                 };
-                let centre = centre.unwrap_or_else(|| self.store.vector(this, classes::Actor::Location));
-                if let Some(out) = args.first_mut() {
+                if let (Some(centre), Some(out)) = (centre, args.first_mut()) {
                     *out = Value::Vector(centre);
                 }
+            }
+            group::Karma::KSetFriction | group::Karma::KSetRestitution => {
+                self.karma_params_native(native, params, body, args)?;
+                self.karma_model_material(this);
             }
             _ => return self.karma_params_native(native, params, body, args),
         }
@@ -819,6 +913,33 @@ mod tests {
             let mut bodies = Vec::new();
             let (joints, ragdolls, flying) = vm.karma_roles(&mut bodies);
             assert_eq!([bodies, joints, ragdolls, flying], full_walk(&vm), "step {step}");
+        }
+    }
+
+    #[test]
+    fn a_body_needs_karma_params_and_mesh_props_or_full_params() {
+        let mut package = PackageBuilder::new("Fixture");
+        let actor = package.class("Actor", None);
+        package.property(actor, "Physics", PropertyType::Byte, 0);
+        package.property(actor, "KParams", PropertyType::Object, 0);
+        package.property(actor, "StaticMesh", PropertyType::Object, 0);
+        let collision = package.class("KarmaParamsCollision", None);
+        let params = package.class("KarmaParams", Some(collision));
+        package.class("KarmaParamsRBFull", Some(params));
+        let dir = package.write_to_temp("karma-body-refusals").unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let [actor, collision, params, full] = ["Actor", "KarmaParamsCollision", "KarmaParams", "KarmaParamsRBFull"].map(|name| vm.find_class("Fixture", name).unwrap());
+        for (kparams, made) in [(None, false), (Some(collision), false), (Some(params), false), (Some(full), true)] {
+            let prop = vm.new_object(actor, None);
+            vm.store.set(prop, classes::Actor::Physics, Value::Byte(EPhysics::Karma as u8));
+            if let Some(class) = kparams {
+                let k = vm.new_object(class, None);
+                vm.store.set(prop, classes::Actor::KParams, Value::Object(Some(k)));
+            }
+            assert_eq!(vm.karma_body(prop).is_some(), made, "{kparams:?}");
+            assert_eq!(vm.karma.failed.contains(&prop), !made, "{kparams:?}");
         }
     }
 }

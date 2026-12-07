@@ -123,13 +123,6 @@ fn fixed_turn(current: i32, desired: i32, rate: i32, toward: Toward, fixed_direc
 }
 
 #[derive(Clone, Copy)]
-struct WalkStart {
-    location: Vector,
-    floor: Vector,
-    base: Option<ObjectId>,
-}
-
-#[derive(Clone, Copy)]
 pub(crate) struct Sweep {
     pub(crate) start: Vector,
     pub(crate) delta: Vector,

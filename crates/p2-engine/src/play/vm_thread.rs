@@ -5,6 +5,8 @@ mod census;
 mod glow_lights;
 pub(in crate::play) use glow_lights::glows;
 mod host_reads;
+mod render_marks;
+pub(super) use render_marks::{FrameSight, MarkSight, RenderMarks};
 mod run;
 mod scene_links;
 mod sounds;
@@ -264,6 +266,7 @@ pub(super) struct Job {
     pub(super) forces: bool,
     pub(super) beam_tags: Vec<((ObjectId, usize), Vec<String>)>,
     pub(super) movie_status: Vec<MovieStatus>,
+    pub(super) sight: Option<FrameSight>,
 }
 
 pub(super) struct Simulation {
@@ -289,6 +292,7 @@ pub(super) struct Simulation {
     pub(super) corona_lights: Vec<ObjectId>,
     pub(super) corona_quads: FxHashSet<ObjectId>,
     pub(super) actor_zones: ZoneCache,
+    pub(super) render_marks: RenderMarks,
     pub(super) posed: FxHashSet<ObjectId>,
     pub(super) animations: FxHashMap<ObjectId, Option<Arc<PlayedAnimation>>>,
     pub(super) sequences: FxHashMap<(ObjectId, p2_vm::NameId), Option<usize>>,

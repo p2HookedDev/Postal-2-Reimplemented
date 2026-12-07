@@ -66,8 +66,9 @@ impl<L: LoaderRef> Vm<L> {
         self.store.read_or(player, classes::Controller::Pawn, None).filter(usable).unwrap_or(player)
     }
 
-    fn view_target(&mut self, player: ObjectId) -> ObjectId {
-        if let Some(target) = self.store.read_or(player, classes::PlayerController::ViewTarget, None).filter(|&target| !self.store.is_deleted(target)) {
+    /// Only an empty `ViewTarget` is filled and kept; a set one is returned even when destroyed, as retail does.
+    pub(crate) fn view_target(&mut self, player: ObjectId) -> ObjectId {
+        if let Some(target) = self.store.read_or(player, classes::PlayerController::ViewTarget, None) {
             return target;
         }
         let target = self.pawn_or_controller(player);

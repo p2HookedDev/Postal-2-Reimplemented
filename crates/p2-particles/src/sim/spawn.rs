@@ -56,7 +56,7 @@ impl ParticleEmitter {
         if strip && !basefx::strip_spawns(props) {
             return;
         }
-        if !strip && (props.max_particles == 0 || self.kill_pending || props.lifetime_range.max <= 0.0) {
+        if !strip && (props.max_particles == 0 || props.kill_pending || props.lifetime_range.max <= 0.0) {
             return;
         }
         let (mut time, mut fresh, mut at) = (time, first_update == FirstUpdate::Skip, at);
