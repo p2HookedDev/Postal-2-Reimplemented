@@ -1,5 +1,5 @@
 use super::*;
-use super::animated_materials::{Moving, MovingParts, write_moving};
+use super::animated_materials::{Moving, MovingParts, RowSink, write_moving};
 use bevy::asset::AssetId;
 use crate::lighting::actor_light::ActorLitMaterial;
 use crate::effects::particle_material::ParticleMaterial;
@@ -121,11 +121,19 @@ macro_rules! material_kinds {
             $($kind(Handle<$material>),)+
         }
 
-        /// A drawn material's id in its own store, so the animation writes it without guessing its type.
-        #[derive(Clone, Copy, PartialEq, Eq)]
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
         pub(crate) enum MaterialId {
             $($kind(AssetId<$material>),)+
             $($relit(AssetId<$relit_material>),)+
+        }
+
+        impl MaterialId {
+            pub(super) fn takes_rows(self) -> bool {
+                match self {
+                    $(Self::$kind(_) => <$material as MovingParts>::ROWS.is_some(),)+
+                    $(Self::$relit(_) => <$relit_material as MovingParts>::ROWS.is_some(),)+
+                }
+            }
         }
 
         impl From<&SectionMaterial> for MaterialId {
@@ -169,11 +177,10 @@ macro_rules! material_kinds {
         }
 
         impl MaterialStores<'_> {
-            /// False once the material is gone.
-            pub(super) fn write(&mut self, material: MaterialId, moving: &Moving, seconds: f64, images: &Assets<Image>) -> bool {
+            pub(super) fn write(&mut self, material: MaterialId, moving: &Moving, seconds: f64, images: &Assets<Image>, row: Option<RowSink<'_>>) -> bool {
                 match material {
-                    $(MaterialId::$kind(id) => write_moving(&mut self.$store, id, moving, seconds, images),)+
-                    $(MaterialId::$relit(id) => write_moving(&mut self.$relit_store, id, moving, seconds, images),)+
+                    $(MaterialId::$kind(id) => write_moving(&mut self.$store, id, moving, seconds, images, row),)+
+                    $(MaterialId::$relit(id) => write_moving(&mut self.$relit_store, id, moving, seconds, images, row),)+
                 }
             }
         }

@@ -40,7 +40,7 @@ use bevy::ecs::system::{EntityCommands, SystemParam};
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats, Image};
 use bevy::light::cluster::{ClusterConfig, ClusterZConfig, GlobalClusterSettings};
 use bevy::light::{AmbientLight, CascadeShadowConfig, ShadowFilteringMethod};
-use bevy::render::RenderApp;
+use bevy::render::{ExtractSchedule, Render, RenderApp, RenderSystems};
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::material::AlphaMode;
 use bevy::math::{Affine2, Mat3, Quat, UVec2, Vec2, Vec3, Vec4};
@@ -86,7 +86,7 @@ pub(crate) use materials::image_size;
 use camera::{SceneCameras, plain_output};
 pub use camera::view_rotation;
 use p2_vm::NEAR_CLIPPING_PLANE;
-use animated_materials::animate_materials;
+use animated_materials::{MovingRows, RenderMovingRows, animate_materials, extract_moving_rows, write_moving_rows};
 pub use animated_materials::AnimatedMaterials;
 pub(crate) use materials::MaterialId;
 pub(crate) use restyle::{SwitchedLook, restyle_switched};
@@ -123,11 +123,13 @@ impl Plugin for MainViewPlugin {
             .init_resource::<ShownScene>()
             .init_resource::<LevelCollision>()
             .init_resource::<AnimatedMaterials>()
+            .init_resource::<MovingRows>()
             .init_resource::<ActorMaterialCache>()
             .init_resource::<crate::hud::canvas::CanvasPainter>()
             .configure_sets(Update, (MainViewSystems::Apply, MainViewSystems::Camera).chain())
             .add_systems(Startup, (setup, steady_decal_order))
-            .add_systems(Update, (apply_change, animate_materials, follow_msaa).chain().in_set(MainViewSystems::Apply))
+            .add_systems(Update, (apply_change, follow_msaa).chain().in_set(MainViewSystems::Apply))
+            .add_systems(Update, animate_materials.after(MainViewSystems::Camera))
             .add_systems(
                 PostUpdate,
                 (
@@ -147,6 +149,12 @@ impl Plugin for MainViewPlugin {
                 (SceneViewSystems::Place, SceneViewSystems::Fog, SceneViewSystems::Zones, SceneViewSystems::Light).chain().in_set(MainViewSystems::Camera),
             )
             .add_plugins((camera::ViewCameraPlugin, warp_portals::WarpPortalPlugin, fog::FogPlugin, zone_culling::ZoneCullingPlugin, MoverSightPlugin, ExtractComponentPlugin::<OverlayCamera>::default()));
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render
+                .init_resource::<RenderMovingRows>()
+                .add_systems(ExtractSchedule, extract_moving_rows)
+                .add_systems(Render, write_moving_rows.in_set(RenderSystems::PrepareResources));
+        }
     }
 }
 

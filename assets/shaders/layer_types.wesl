@@ -14,11 +14,11 @@ struct ShaderLayers {
     specular_v: vec4<f32>,
     blend: vec4<f32>,
     stage_count: u32,
+    moving_row: u32,
     factor: vec4<f32>,
     stages: array<StageData, 8>,
 }
 
-// One table length for every material that reads it (`layered_material!`): bindings 100 to 128.
 struct LayerIndices {
     data: u32,
     detail: u32,
@@ -34,6 +34,7 @@ struct LayerIndices {
     stages: array<u32, 16>,
     stage_cube: u32,
     stage_cube_sampler: u32,
+    moving: u32,
 }
 
 struct HardwareLight {

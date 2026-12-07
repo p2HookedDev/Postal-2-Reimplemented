@@ -1,11 +1,22 @@
 use super::*;
 use super::materials::MaterialStores;
-use bevy::asset::{Asset, AssetId};
+use bevy::asset::{Asset, AssetId, RenderAssetUsages};
+use bevy::render::Extract;
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::{Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect, TextureDimension, TextureFormat};
+use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::settings::WgpuFeatures;
+use bevy::render::texture::GpuImage;
+use p2_assets::combiner::MAX_STAGES;
 use crate::lighting::actor_light::ActorLitMaterial;
 use crate::effects::particle_material::ParticleMaterial;
 
 #[derive(Resource, Default)]
-pub struct AnimatedMaterials(pub(super) Vec<(MaterialId, Moving)>);
+pub struct AnimatedMaterials {
+    pub(super) watched: Vec<(MaterialId, Moving)>,
+    rows: FxHashMap<MaterialId, u32>,
+    free_rows: Vec<u32>,
+}
 
 #[derive(Clone)]
 pub(super) enum Moving {
@@ -20,24 +31,87 @@ impl AnimatedMaterials {
         let staged = section.layers.stages.as_ref().filter(|_| material.runs_stages());
         let base_uv = staged.map_or(&section.uv, |staged| &staged.outer_uv);
         if let Some(image) = base.filter(|_| material.moves_base() && !base_uv.is_empty()) {
-            self.0.push((id, Moving::Uv { modifiers: base_uv.clone(), image }));
+            self.watched.push((id, Moving::Uv { modifiers: base_uv.clone(), image }));
         }
         if let Some(specular) = section.layers.flat_specular.as_ref().filter(|_| !section.layers.specular_uv.is_empty()) {
-            self.0.push((id, Moving::Specular { modifiers: section.layers.specular_uv.clone(), image: specular.id() }));
+            self.watched.push((id, Moving::Specular { modifiers: section.layers.specular_uv.clone(), image: specular.id() }));
         }
         if let Some(staged) = staged.filter(|staged| staged.moving()) {
-            self.0.push((id, Moving::Stages(staged.clone())));
+            self.watched.push((id, Moving::Stages(staged.clone())));
         }
     }
 
     pub(crate) fn alias(&mut self, from: MaterialId, to: MaterialId) {
-        let copies: Vec<_> = self.0.iter().filter(|(watched, _)| *watched == from).map(|(_, moving)| (to, moving.clone())).collect();
-        self.0.extend(copies);
+        let copies: Vec<_> = self.watched.iter().filter(|(watched, _)| *watched == from).map(|(_, moving)| (to, moving.clone())).collect();
+        self.watched.extend(copies);
     }
 
     pub(super) fn forget(&mut self, material: &SectionMaterial) {
         let id = MaterialId::from(material);
-        self.0.retain(|(watched, _)| *watched != id);
+        self.watched.retain(|(watched, _)| *watched != id);
+        if let Some(row) = self.rows.remove(&id) {
+            self.free_rows.push(row);
+        }
+    }
+}
+
+const BASE_TEXEL: usize = 0;
+const SPECULAR_TEXEL: usize = 2;
+const STAGE_TEXEL: usize = 4;
+const MOVING_TEXELS: usize = STAGE_TEXEL + 2 * MAX_STAGES;
+const FIRST_ROWS: u32 = 64;
+
+/// A move written into the material would make Bevy prepare it again, with every mesh drawing it, each frame.
+#[derive(Resource, Default)]
+pub(crate) struct MovingRows {
+    image: Option<Handle<Image>>,
+    capacity: u32,
+    texels: Vec<[f32; 4]>,
+}
+
+fn rows_image(capacity: u32) -> Image {
+    let size = Extent3d { width: MOVING_TEXELS as u32, height: capacity, depth_or_array_layers: 1 };
+    Image::new_fill(size, TextureDimension::D2, &[0; 16], TextureFormat::Rgba32Float, RenderAssetUsages::RENDER_WORLD)
+}
+
+pub(super) struct RowSink<'a> {
+    image: &'a Handle<Image>,
+    row: u32,
+    texels: &'a mut [[f32; 4]],
+    changed: &'a mut bool,
+}
+
+impl RowSink<'_> {
+    fn set(&mut self, at: usize, (u, v): (Vec4, Vec4)) {
+        let pair = [u.to_array(), v.to_array()];
+        if self.texels[at..at + 2] != pair {
+            self.texels[at..at + 2].copy_from_slice(&pair);
+            *self.changed = true;
+        }
+    }
+
+    fn start(&mut self, layers: Option<&ShaderLayers>) {
+        self.set(BASE_TEXEL, (Vec4::X, Vec4::Y));
+        if let Some(layers) = layers {
+            self.set(SPECULAR_TEXEL, (layers.specular_u, layers.specular_v));
+            for (index, stage) in layers.stages.iter().enumerate() {
+                self.set(STAGE_TEXEL + 2 * index, (stage.u, stage.v));
+            }
+        }
+    }
+
+    fn write(&mut self, moving: &Moving, seconds: f64, images: &Assets<Image>) {
+        match moving {
+            Moving::Uv { modifiers, image } => self.set(BASE_TEXEL, uv_rows(modifiers, seconds, image_size(images, *image))),
+            Moving::Specular { modifiers, image } => self.set(SPECULAR_TEXEL, uv_rows(modifiers, seconds, image_size(images, *image))),
+            Moving::Stages(staged) => {
+                for (index, stage) in staged.images.program.stages.iter().enumerate() {
+                    if let Some(slot) = &stage.texture {
+                        self.set(STAGE_TEXEL + 2 * index, staged.rows(slot, seconds));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -46,12 +120,19 @@ pub(crate) struct Part<M, P> {
     get_mut: fn(&mut M) -> &mut P,
 }
 
+pub(crate) struct RowsPart<M> {
+    bound: fn(&M) -> (u32, Option<AssetId<Image>>),
+    bind: fn(&mut M, u32, Option<Handle<Image>>),
+}
+
 /// The parts of a material the animation writes; a part a material does not hold is never registered on it.
 pub(crate) trait MovingParts: Asset + Sized {
     const BASE: Option<Part<Self, StandardMaterial>> = None;
     /// The base UV rows of a material whose own shader applies them in place of a `StandardMaterial` base.
     const BASE_ROWS: Option<Part<Self, [Vec4; 2]>> = None;
     const LAYERS: Option<Part<Self, ShaderLayers>> = None;
+    /// Set on a material whose shader reads its moves from the shared rows (`with_moves`).
+    const ROWS: Option<RowsPart<Self>> = None;
 }
 
 impl MovingParts for StandardMaterial {
@@ -69,15 +150,19 @@ impl MovingParts for ParticleMaterial {
 }
 
 macro_rules! layered_moving_parts {
-    ($($material:ty),*) => {$(
+    ($($material:ty $({ $rows:ident })?),*) => {$(
         impl MovingParts for $material {
             const BASE: Option<Part<Self, StandardMaterial>> = Some(Part { get: |material| &material.base, get_mut: |material| &mut material.base });
             const LAYERS: Option<Part<Self, ShaderLayers>> =
                 Some(Part { get: |material| &material.extension.layers, get_mut: |material| &mut material.extension.layers });
+            $(const $rows: Option<RowsPart<Self>> = Some(RowsPart {
+                bound: |material| (material.extension.layers.moving_row, material.extension.moving.as_ref().map(Handle::id)),
+                bind: |material, row, image| (material.extension.layers.moving_row, material.extension.moving) = (row, image),
+            });)?
         }
     )*};
 }
-layered_moving_parts!(TerrainLayerMaterial, LightmappedMaterial, MeshLitMaterial, BlendedMaterial, ActorLitMaterial);
+layered_moving_parts!(TerrainLayerMaterial, LightmappedMaterial, MeshLitMaterial { ROWS }, BlendedMaterial, ActorLitMaterial);
 
 /// An `AssetMut` marks its asset changed only when written through, so an unchanged material is not uploaded.
 fn write_part<M: MovingParts, P>(store: &mut Assets<M>, id: AssetId<M>, part: Option<Part<M, P>>, differs: impl Fn(&P) -> bool, set: impl FnOnce(&mut P)) -> bool {
@@ -94,7 +179,34 @@ fn write_specular_uv<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>, uv: 
     write_part(store, id, M::LAYERS, |layers| (layers.specular_u, layers.specular_v) != uv, |layers| (layers.specular_u, layers.specular_v) = uv)
 }
 
-pub(super) fn write_moving<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>, moving: &Moving, seconds: f64, images: &Assets<Image>) -> bool {
+fn write_row_moves<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>, part: &RowsPart<M>, row: Option<RowSink<'_>>, moving: &Moving, seconds: f64, images: &Assets<Image>) -> Option<bool> {
+    let Some(material) = store.get(id) else { return Some(false) };
+    // The depth prepass cuts a masked material with its bound UV transform, so that one keeps the written moves.
+    let masked = M::BASE.is_some_and(|base| matches!((base.get)(material).alpha_mode, AlphaMode::Mask(_)));
+    let mut row = row.filter(|_| !masked);
+    let wanted = row.as_ref().map_or((0, None), |row| (row.row, Some(row.image.id())));
+    if (part.bound)(material) != wanted {
+        let layers = M::LAYERS.map(|layers| *(layers.get)(material));
+        let mut material = store.get_mut(id)?;
+        (part.bind)(&mut material, wanted.0, row.as_ref().map(|row| row.image.clone()));
+        if let Some(base) = M::BASE {
+            (base.get_mut)(&mut material).uv_transform = Affine2::IDENTITY;
+        }
+        if let Some(row) = row.as_mut() {
+            row.start(layers.as_ref());
+        }
+    }
+    let mut row = row?;
+    row.write(moving, seconds, images);
+    Some(true)
+}
+
+pub(super) fn write_moving<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>, moving: &Moving, seconds: f64, images: &Assets<Image>, row: Option<RowSink<'_>>) -> bool {
+    if let Some(part) = &M::ROWS
+        && let Some(kept) = write_row_moves(store, id, part, row, moving, seconds, images)
+    {
+        return kept;
+    }
     match moving {
         Moving::Uv { modifiers, image } => {
             let (u, v) = uv_rows(modifiers, seconds, image_size(images, *image));
@@ -120,12 +232,124 @@ pub(super) fn write_moving<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>
 
 pub(super) fn animate_materials(
     (time, facts, mut clock): (Res<Time>, Res<FrameFacts>, bevy::ecs::system::Local<f64>),
-    mut animated: ResMut<AnimatedMaterials>,
-    images: Res<Assets<Image>>,
+    (mut animated, mut shared, device): (ResMut<AnimatedMaterials>, ResMut<MovingRows>, Option<Res<RenderDevice>>),
+    mut images: ResMut<Assets<Image>>,
     mut stores: MaterialStores,
 ) {
     if !facts.paused {
         *clock += time.delta_secs_f64();
     }
-    animated.0.retain(|(material, moving)| stores.write(*material, moving, *clock, &images));
+    let AnimatedMaterials { watched, rows, free_rows } = &mut *animated;
+    // The rows texture holds 32-bit floats, which a texture binding that filters takes only with this feature.
+    let drawn = device.is_some_and(|device| device.features().contains(WgpuFeatures::FLOAT32_FILTERABLE));
+    let wanted = if drawn { watched.iter().filter(|(material, _)| material.takes_rows()).count() as u32 } else { 0 };
+    if wanted > shared.capacity {
+        shared.capacity = wanted.next_power_of_two().max(FIRST_ROWS);
+        shared.image = Some(images.add(rows_image(shared.capacity)));
+    }
+    let mut changed = false;
+    let MovingRows { image, texels, .. } = shared.bypass_change_detection();
+    watched.retain(|(material, moving)| {
+        let row = image.as_ref().filter(|_| drawn && material.takes_rows()).map(|image| {
+            let next = rows.len() as u32;
+            let index = *rows.entry(*material).or_insert_with(|| free_rows.pop().unwrap_or(next));
+            let start = index as usize * MOVING_TEXELS;
+            if texels.len() < start + MOVING_TEXELS {
+                texels.resize(start + MOVING_TEXELS, [0.0; 4]);
+            }
+            RowSink { image, row: index + 1, texels: &mut texels[start..start + MOVING_TEXELS], changed: &mut changed }
+        });
+        let kept = stores.write(*material, moving, *clock, &images, row);
+        if !kept && let Some(index) = rows.remove(material) {
+            free_rows.push(index);
+        }
+        kept
+    });
+    if changed {
+        shared.set_changed();
+    }
+}
+
+#[derive(Resource, Default)]
+pub(super) struct RenderMovingRows {
+    image: Option<AssetId<Image>>,
+    texels: Vec<[f32; 4]>,
+    dirty: bool,
+}
+
+pub(super) fn extract_moving_rows(rows: Extract<Res<MovingRows>>, mut out: ResMut<RenderMovingRows>) {
+    if rows.is_changed() {
+        out.image = rows.image.as_ref().map(Handle::id);
+        out.texels.clone_from(&rows.texels);
+        out.dirty = true;
+    }
+}
+
+pub(super) fn write_moving_rows(mut out: ResMut<RenderMovingRows>, images: Res<RenderAssets<GpuImage>>, queue: Res<RenderQueue>) {
+    let RenderMovingRows { image, texels, dirty } = &mut *out;
+    let Some(gpu) = image.and_then(|image| images.get(image)).filter(|_| *dirty) else { return };
+    let height = (texels.len() / MOVING_TEXELS).min(gpu.texture_descriptor.size.height as usize);
+    if height > 0 {
+        queue.write_texture(
+            TexelCopyTextureInfo { texture: &gpu.texture, mip_level: 0, origin: Origin3d::ZERO, aspect: TextureAspect::All },
+            bytemuck::cast_slice(&texels[..height * MOVING_TEXELS]),
+            TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((MOVING_TEXELS * size_of::<[f32; 4]>()) as u32), rows_per_image: None },
+            Extent3d { width: MOVING_TEXELS as u32, height: height as u32, depth_or_array_layers: 1 },
+        );
+    }
+    *dirty = false;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn panned() -> Moving {
+        Moving::Uv { modifiers: vec![UvModifier::Panner { direction: [1.0, 0.0], rate: 1.0 }], image: Handle::<Image>::default().id() }
+    }
+
+    fn write(store: &mut Assets<MeshLitMaterial>, id: AssetId<MeshLitMaterial>, image: &Handle<Image>, texels: &mut [[f32; 4]], seconds: f64) -> bool {
+        let mut changed = false;
+        let row = RowSink { image, row: 1, texels, changed: &mut changed };
+        assert!(write_moving(store, id, &panned(), seconds, &Assets::default(), Some(row)));
+        changed
+    }
+
+    fn panned_u(seconds: f64) -> [f32; 4] {
+        let Moving::Uv { modifiers, .. } = panned() else { unreachable!() };
+        uv_rows(&modifiers, seconds, [1.0, 1.0]).0.to_array()
+    }
+
+    #[test]
+    fn a_static_mesh_material_is_bound_to_its_row_once_and_then_only_its_row_moves() {
+        let mut store = Assets::<MeshLitMaterial>::default();
+        let id = store.add(MeshLitMaterial { base: StandardMaterial::default(), extension: DynamicLit::default() }).id();
+        let image = Handle::<Image>::default();
+        let mut texels = [[0.0; 4]; MOVING_TEXELS];
+
+        assert!(write(&mut store, id, &image, &mut texels, 0.25));
+        let bound = store.get(id).cloned().expect("the material stays");
+        assert_eq!((bound.extension.layers.moving_row, bound.extension.moving.as_ref().map(Handle::id)), (1, Some(image.id())));
+        assert_eq!(bound.base.uv_transform, Affine2::IDENTITY);
+        assert_eq!(texels[BASE_TEXEL], panned_u(0.25));
+
+        assert!(write(&mut store, id, &image, &mut texels, 0.5));
+        let after = store.get(id).expect("the material stays");
+        assert_eq!((after.extension.layers, after.base.uv_transform), (bound.extension.layers, bound.base.uv_transform));
+        assert_eq!(texels[BASE_TEXEL], panned_u(0.5));
+        assert!(!write(&mut store, id, &image, &mut texels, 0.5));
+    }
+
+    #[test]
+    fn a_masked_material_keeps_its_written_moves() {
+        let mut store = Assets::<MeshLitMaterial>::default();
+        let masked = StandardMaterial { alpha_mode: AlphaMode::Mask(0.5), ..StandardMaterial::default() };
+        let id = store.add(MeshLitMaterial { base: masked, extension: DynamicLit::default() }).id();
+        let mut texels = [[0.0; 4]; MOVING_TEXELS];
+
+        assert!(!write(&mut store, id, &Handle::default(), &mut texels, 0.25));
+        let drawn = store.get(id).expect("the material stays");
+        assert_eq!(drawn.extension.layers.moving_row, 0);
+        assert_eq!(drawn.base.uv_transform.translation.x, panned_u(0.25)[2]);
+    }
 }

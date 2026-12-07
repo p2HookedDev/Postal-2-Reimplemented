@@ -16,7 +16,7 @@ fn specular(lit: vec3<f32>, texel: vec3<f32>, mask: f32) -> vec3<f32> {
     return to_linear(min(display, vec3(1.0)));
 }
 
-fn glow(in: VertexOutput, flags: u32) -> vec4<f32> {
+fn glow(in: VertexOutput, flags: u32, uv_transform: mat3x3<f32>) -> vec4<f32> {
 @if(VERTEX_UVS_A) {
     if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_EMISSIVE_TEXTURE_BIT) == 0u {
         return vec4(0.0);
@@ -27,10 +27,6 @@ fn glow(in: VertexOutput, flags: u32) -> vec4<f32> {
     let emissive = pbr_bindings::material_array[material_indices[slot].material].emissive.rgb;
 @else
     let emissive = pbr_bindings::material.emissive.rgb;
-@if(BINDLESS)
-    let uv_transform = pbr_bindings::material_array[material_indices[slot].material].uv_transform;
-@else
-    let uv_transform = pbr_bindings::material.uv_transform;
 @if(BINDLESS)
     let texture = bindless_textures_2d[material_indices[slot].emissive_texture];
 @else

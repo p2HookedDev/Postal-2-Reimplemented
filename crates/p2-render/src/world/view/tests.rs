@@ -38,16 +38,16 @@ fn switched_material_takes_scrolling_blending_and_sides() {
     assert_eq!(drawn.alpha_mode, AlphaMode::Add);
     assert!(drawn.double_sided);
     assert_eq!(drawn.cull_mode, None);
-    assert_eq!(world.resource::<AnimatedMaterials>().0.len(), 1);
+    assert_eq!(world.resource::<AnimatedMaterials>().watched.len(), 1);
 
     switch(&mut world, &panned, &panned);
-    assert_eq!(world.resource::<AnimatedMaterials>().0.len(), 1);
+    assert_eq!(world.resource::<AnimatedMaterials>().watched.len(), 1);
     switch(&mut world, &panned, &still);
     let drawn = world.resource::<Assets<StandardMaterial>>().get(&material).cloned().unwrap();
     assert_eq!(drawn.alpha_mode, AlphaMode::Opaque);
     assert_eq!(drawn.cull_mode, Some(Face::Back));
     assert_eq!(drawn.uv_transform, Affine2::IDENTITY);
-    assert!(world.resource::<AnimatedMaterials>().0.is_empty());
+    assert!(world.resource::<AnimatedMaterials>().watched.is_empty());
 }
 
 #[test]

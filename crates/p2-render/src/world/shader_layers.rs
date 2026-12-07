@@ -39,6 +39,8 @@ pub struct ShaderLayers {
     pub blend: Vec4,
     /// 0 draws the base texture; otherwise the Combiner's stages replace it.
     pub stage_count: u32,
+    /// 1 + the material's row in the shared moves texture, whose UV rows replace the ones written here; 0 none.
+    pub moving_row: u32,
     /// The texture factor in display space.
     pub factor: Vec4,
     pub stages: [StageData; MAX_STAGES],
@@ -218,13 +220,12 @@ impl Layers {
     }
 }
 
-/// Bindless needs every material that reads `LayerIndices` to hold the same slots (bindings 100 to 128), so this one
-/// list goes into each of them; `$name { ... }` adds the material's own fields.
+/// Bindless needs every material reading `LayerIndices` to hold the same slots (bindings 100-129).
 macro_rules! layered_material {
     ($(#[$attr:meta])* $name:ident { $($field:tt)* }) => {
         #[derive(bevy::asset::Asset, bevy::render::render_resource::AsBindGroup, bevy::reflect::Reflect, Debug, Clone, Default)]
         $(#[$attr])*
-        #[bindless(index_table(range(100..129), binding(108)))]
+        #[bindless(index_table(range(100..130), binding(108)))]
         #[bind_group_data(SkyKey)]
         pub struct $name {
             $($field)*
@@ -264,6 +265,8 @@ macro_rules! layered_material {
             #[texture(127, dimension = "cube")]
             #[sampler(128)]
             pub stage_cube: Option<bevy::asset::Handle<bevy::image::Image>>,
+            #[texture(129)]
+            pub moving: Option<bevy::asset::Handle<bevy::image::Image>>,
             pub sky: bool,
         }
 

@@ -18,11 +18,9 @@ fn lighting(ambient: f32, lights: &[HardwareLightUniform]) -> SkinnedLighting {
     out
 }
 
-#[test]
-fn an_actor_is_lit_from_the_frame_on_its_entity() {
-    use bevy::ecs::system::RunSystemOnce;
+fn light_world(zone_ambients: Vec<[f32; 3]>) -> bevy::ecs::world::World {
     let mut world = bevy::ecs::world::World::new();
-    let environment = LightEnvironment { lights: FxHashMap::default(), zone_ambients: vec![[0.5; 3]; 3], level_brightness: 1.0, suns: Vec::new(), zone_suns: Vec::new(), sun: None, terrain: Vec::new() };
+    let environment = LightEnvironment { lights: FxHashMap::default(), zone_ambients, level_brightness: 1.0, suns: Vec::new(), zone_suns: Vec::new(), sun: None, terrain: Vec::new() };
     world.insert_resource(ShownScene { lighting: Some(Arc::new(environment)), ..ShownScene::default() });
     let collision = StaticCollision {
         model: crate::world::view::two_zone_model(),
@@ -44,6 +42,13 @@ fn an_actor_is_lit_from_the_frame_on_its_entity() {
     world.init_resource::<Assets<MeshLitMaterial>>();
     world.init_resource::<Assets<ActorLitMaterial>>();
     world.init_resource::<AnimatedMaterials>();
+    world
+}
+
+#[test]
+fn an_actor_is_lit_from_the_frame_on_its_entity() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = light_world(vec![[0.5; 3]; 3]);
     let place = ActorPlace { location: [0.0, 0.0, 10.0].into(), rotation: [0; 3].into(), glow: 0 };
     let lit = || ActorLit::new(ObjectId::from_index(1), 4, 10.0, Shading::Tint);
     let placed = world.spawn((lit(), ActorFrame { place: Some(place), base: None }, Mesh3d::default())).id();
@@ -53,6 +58,32 @@ fn an_actor_is_lit_from_the_frame_on_its_entity() {
     assert!(world.get::<MeshMaterial3d<ActorLitMaterial>>(unplaced).is_none());
     assert_eq!(world.get::<ActorLightCache>(placed).and_then(|cache| cache.lit), Some(place));
     assert_eq!(world.get::<ActorLightCache>(unplaced).and_then(|cache| cache.lit), None);
+}
+
+#[test]
+fn a_hidden_actor_keeps_its_light_until_shown_then_takes_the_new_light_at_once() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = light_world(vec![[0.5; 3], [0.1; 3], [0.9; 3]]);
+    let at = |z: f32| ActorPlace { location: [0.0, 0.0, z].into(), rotation: [0; 3].into(), glow: 0 };
+    let root = world.spawn(Visibility::Inherited).id();
+    let actor = world.spawn((ActorLit::new(ObjectId::from_index(1), 4, 10.0, Shading::Tint), ActorFrame { place: Some(at(50.0)), base: None }, Mesh3d::default(), ChildOf(root))).id();
+    world.run_system_once(light_actors).expect("the light system runs");
+    let first = world.get::<ActorLightFade>(actor).and_then(|fade| fade.target).expect("lit once");
+
+    world.entity_mut(root).insert(Visibility::Hidden);
+    world.entity_mut(actor).insert(ActorFrame { place: Some(at(-50.0)), base: None });
+    world.run_system_once(light_actors).expect("the light system runs");
+    let cache = world.get::<ActorLightCache>(actor).expect("a cache");
+    assert_eq!((cache.lit, cache.unseen), (Some(at(50.0)), true));
+
+    world.entity_mut(root).insert(Visibility::Inherited);
+    world.run_system_once(light_actors).expect("the light system runs");
+    let (cache, fade) = (world.get::<ActorLightCache>(actor).expect("a cache"), world.get::<ActorLightFade>(actor).expect("a fade"));
+    assert_eq!((cache.lit, cache.unseen), (Some(at(-50.0)), false));
+    let target = fade.target.expect("relit");
+    assert_ne!(target.ambient, first.ambient);
+    let handle = fade.material.clone().expect("its material");
+    assert_eq!(world.resource::<Assets<ActorLitMaterial>>().get(&handle).map(|material| material.extension.lighting), Some(target));
 }
 
 #[test]

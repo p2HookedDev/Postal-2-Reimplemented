@@ -2,9 +2,9 @@ use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
 use bevy::app::{App, Plugin};
-use bevy::camera::visibility::RenderLayers;
+use bevy::camera::visibility::{RenderLayers, Visibility};
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
-use bevy::ecs::prelude::{Commands, Component, Entity, Has, Local, Query, Res, ResMut, With};
+use bevy::ecs::prelude::{ChildOf, Commands, Component, Entity, Has, Local, Query, Res, ResMut, With};
 use bevy::ecs::system::SystemParam;
 use bevy::time::Time;
 use bevy::math::{Mat4, Vec3, Vec4};
@@ -418,11 +418,12 @@ pub struct ActorLightCache {
     vertices_lit_at: f32,
     view_model: bool,
     mark: OverlayMark,
+    unseen: bool,
 }
 
 impl Default for ActorLightCache {
     fn default() -> Self {
-        Self { lit: None, vertices_lit_at: f32::MIN, view_model: false, mark: OverlayMark::Scene }
+        Self { lit: None, vertices_lit_at: f32::MIN, view_model: false, mark: OverlayMark::Scene, unseen: false }
     }
 }
 
@@ -591,6 +592,7 @@ struct StartingMaterial<'a> {
     vertex_lit: Option<&'a MeshMaterial3d<MeshLitMaterial>>,
 }
 
+#[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 pub(crate) fn light_actors(
     mut commands: Commands,
     frames: ActorLightFrame,
@@ -606,9 +608,11 @@ pub(crate) fn light_actors(
         Option<&MeshMaterial3d<MeshLitMaterial>>,
         Has<CanvasDrawn>,
         Option<&RenderLayers>,
+        Option<&ChildOf>,
     )>,
     canvases: Query<(), With<CanvasDrawn>>,
     cameras: Query<&Transform, With<SceneView>>,
+    visibility: Query<&Visibility>,
     mut buffers: Local<LightActorBuffers>,
 ) {
     let (Some(environment), Some(level)) = (frames.shown.lighting.as_ref(), frames.collision.0.as_deref()) else { return };
@@ -641,11 +645,12 @@ pub(crate) fn light_actors(
         hud_bases.extend(
             models
                 .iter()
-                .filter(|(_, lit, _, _, _, _, _, _, canvas, _)| *canvas && matches!(lit.shading, Shading::Tint))
+                .filter(|(_, lit, _, _, _, _, _, _, canvas, ..)| *canvas && matches!(lit.shading, Shading::Tint))
                 .map(|(_, lit, _, _, own, ..)| (lit.actor, (own.place, (lit.radius, lit.max_lights, lit.bounds)))),
         );
     }
-    for (entity, mut lit, mut cache, mut fade, own, mesh, standard, vertex_lit, canvas, layers) in &mut models {
+    let hidden = |entity: Entity| visibility.get(entity).is_ok_and(|shown| *shown == Visibility::Hidden);
+    for (entity, mut lit, mut cache, mut fade, own, mesh, standard, vertex_lit, canvas, layers, parent) in &mut models {
         let mark = overlay_mark(layers, canvas_below);
         let overlay = mark != OverlayMark::Scene;
         let base = (!canvas && overlay)
@@ -662,6 +667,17 @@ pub(crate) fn light_actors(
         if modern && !overlay && !cache.view_model && !glowing && last.is_some_and(|at| at.glow == frame.glow) && (vertices || fade.material.is_some()) {
             continue;
         }
+        // Retail lights an actor only when it draws it; one shown again takes its light at once, unfaded.
+        if !overlay && !canvas && last.is_some() && (vertices || fade.material.is_some()) && (hidden(entity) || parent.is_some_and(|parent| hidden(parent.parent()))) {
+            cache.unseen = true;
+            continue;
+        }
+        let steps = if cache.unseen {
+            cache.unseen = false;
+            FadeSteps::SNAP
+        } else {
+            steps
+        };
         let pulsing = glowing && !vertices;
         let view_model = modern && overlay;
         let unmoved = !pulsing
@@ -812,6 +828,10 @@ fn relight_tint(lit: &ActorLit, fade: &mut ActorLightFade, still: bool, mark: Ov
 struct FadeSteps {
     light: f32,
     reach: f32,
+}
+
+impl FadeSteps {
+    const SNAP: Self = Self { light: 1.0, reach: 1.0 };
 }
 
 fn reach_step(units: f32) -> f32 {

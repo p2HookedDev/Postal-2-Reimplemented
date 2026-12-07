@@ -13,7 +13,7 @@ import package::p2_render::modern::{is_modern, is_see_through};
 import package::p2_render::sun_shadow::{sun_found, sun_index, world_lookup};
 import package::p2_render::surface::{modern_light, modern_surface, pooled_unlit};
 import package::p2_render::color::{to_display, to_linear};
-import package::p2_render::layer_bindings::{apply_layers, base_tone, combined_base, lit_color, post_lighting};
+import package::p2_render::layer_bindings::{apply_layers, base_tone, combined_base, lit_color, moving_base, post_lighting, with_moves};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::glow::tag_glow;
 
@@ -24,8 +24,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var plain = in;
 @if(VERTEX_COLORS)
     plain.color = vec4(1.0);
+    let stored = material_layers(in);
+@if(VERTEX_UVS_A) {
+    if stored.moving_row != 0u {
+        plain.uv = (moving_base(in, stored.moving_row) * vec3(in.uv, 1.0)).xy;
+    }
+}
     var pbr_input = pbr_input_from_standard_material(plain, is_front);
-    let layers = material_layers(in);
+    if stored.moving_row != 0u {
+        pbr_input.material.uv_transform = moving_base(in, stored.moving_row);
+    }
+    let layers = with_moves(in, stored);
     pbr_input.material.base_color = combined_base(in, pbr_input, layers);
     let ranges = cluster_ranges(pbr_input);
     let decals = decal_list(in, pbr_input, ranges, true);

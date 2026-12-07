@@ -18,7 +18,9 @@ use super::movers::{Drawn, MOST_MOVER_TILES, MoverCaster, MoverTile, MoverTiles,
 use super::tile_grid::tile_grid_rows;
 use super::{DetailSquares, Lamp, LampAtlas, MOVER_FADE_SECONDS, Placed, lamp_falloff, lamp_quality, scene_eye};
 use crate::world::components::{ActorModel, BaseModel, FollowActor, FollowBone, MOVER_LAYER, RESTING_PROP_LAYER, SceneView};
+use p2_host::frame_times::FrameTimes;
 use p2_host::settings::{ModernLevel, Settings};
+use std::time::Instant;
 use p2_math::Bounds;
 use crate::world::level_collision::{LevelCollision, StaticCollision};
 use crate::modern::StillProp;
@@ -181,7 +183,7 @@ pub(super) struct PickState {
     members: FxHashMap<Entity, Vec<Entity>>,
     recheck: Vec<Entity>,
     dirty: Vec<Entity>,
-    numbered: FxHashMap<Entity, u32>,
+    numbered: Vec<(Entity, u32)>,
     lamps: Vec<Lit>,
     lamp_entities: Vec<Entity>,
     shown: Vec<bool>,
@@ -576,7 +578,7 @@ fn empty(out: &mut ResMut<MoverTiles>) {
 /// Runs after `pick_faces`: a mover's tile may take a square from a face, which asks again at its next pick.
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 pub(super) fn pick_mover_tiles(
-    time: Res<Time>,
+    (time, mut times): (Res<Time>, Option<ResMut<FrameTimes>>),
     settings: Res<Settings>,
     mut state: Local<PickState>,
     mut squares: ResMut<DetailSquares>,
@@ -639,6 +641,13 @@ pub(super) fn pick_mover_tiles(
         let own = child.map(ChildOf::parent).filter(|&parent| models.contains(parent));
         base.and_then(|base| base.0).or(own).unwrap_or(entity)
     };
+    let mut phase = Instant::now();
+    let mut timed = |name: &'static str| {
+        if let Some(times) = times.as_deref_mut() {
+            times.add(name, phase);
+        }
+        phase = Instant::now();
+    };
     let state = &mut *state;
     // Before any early return, since the change ticks and the removals are only seen at this run.
     if gone_lamps.read().count() > 0 || !changed_lamps.is_empty() {
@@ -697,6 +706,7 @@ pub(super) fn pick_mover_tiles(
     } else {
         state.recheck.clear();
     }
+    timed("mover tiles: boxes");
     let Some(book) = squares.book.as_mut() else { return empty(&mut out) };
     let shadow_level = settings.modern_level(ModernLevel::LampShadows);
     let Some(eye) = scene_eye(&cameras, lamp_quality(shadow_level).texel_pixels) else { return empty(&mut out) };
@@ -710,6 +720,7 @@ pub(super) fn pick_mover_tiles(
     let walls = level.as_deref().and_then(|level| level.0.as_deref()).zip(shown.as_deref().map(|shown| shown.origin));
 
     state.choose_lamps(eye.at, now, dt, walls, most_extras);
+    timed("mover tiles: lamps");
     if state.place_tiles(book, eye.at, eye.texel_spread, finest, dt) {
         let slots = book.slots();
         if atlas.faces != slots {
@@ -718,12 +729,14 @@ pub(super) fn pick_mover_tiles(
     }
     let next = &mut *next;
     state.fill_tiles(next);
+    timed("mover tiles: tiles");
     state.numbered.clear();
     for (root, &number) in &state.numbers {
         state.numbered.extend(state.members.get(root).into_iter().flatten().map(|&member| (member, number)));
     }
-    for (entity, _, mesh, _, placed, .., skinned, _) in &meshes {
-        let Some(&mover) = state.numbered.get(&entity) else { continue };
+    state.numbered.sort_unstable_by_key(|&(entity, _)| entity);
+    for &(entity, mover) in &state.numbered {
+        let Ok((_, _, mesh, _, placed, .., skinned, _)) = meshes.get(entity) else { continue };
         let posed = match skinned {
             Some(skin) => match skin_joints(entity, skin, &bindposes, &joints, &mut state.skins, &mut next.joints) {
                 Some(range) => Some(range),
@@ -743,6 +756,7 @@ pub(super) fn pick_mover_tiles(
     if changed.into_iter().any(|changed| changed) {
         out.set_changed();
     }
+    timed("mover tiles: casters");
 }
 
 #[cfg(test)]

@@ -25,7 +25,8 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use p2_render::effects::liquids::kicks::body_kicks;
 use p2_render::effects::liquids::{LiquidMover, LiquidMovers, MoverPart, PlayerBob, Side};
 use p2_render::world::frame_facts::FrameFacts;
-use p2_render::world::view::{FollowActor, WarpCamera};
+use p2_render::lighting::lamps::MoverTiles;
+use p2_render::world::view::{ActorModel, FollowActor, WarpCamera};
 use p2_render::world::world_pass::WorldCamera;
 use p2_render::world::scene::SkinJoint;
 use p2_host::frame_times::FrameTimes;
@@ -97,8 +98,8 @@ fn publish_liquid_movers(
     facts: Option<Res<FrameFacts>>,
     play: Res<Play>,
     settings: Option<Res<Settings>>,
-    joints: Query<(&Transform, &GlobalTransform, &ChildOf), With<SkinJoint>>,
-    sections: Query<(&Visibility, Has<CanvasDrawn>)>,
+    joints: Query<&ChildOf, With<SkinJoint>>,
+    sections: Query<(&Visibility, Has<CanvasDrawn>, &GlobalTransform)>,
     eyes: Query<&GlobalTransform, (With<WorldCamera>, Without<WarpCamera>)>,
     movers: Option<ResMut<LiquidMovers>>,
     mut near: Local<Vec<(f32, LiquidMover)>>,
@@ -107,17 +108,22 @@ fn publish_liquid_movers(
     let eye = eyes.iter().next().map_or(Vec3::ZERO, GlobalTransform::translation);
     near.clear();
     for (actor, list) in &poses.joints {
-        let Some(parts) = poses.liquid_parts.get(actor) else { continue };
+        let (Some(parts), Some(pose)) = (poses.liquid_parts.get(actor), poses.bones.get(actor)) else { continue };
         let body = body_of(*actor);
+        let mut section: Option<(Entity, bool, bool, GlobalTransform)> = None;
         for &(bone, entity) in list {
-            let Some(&Some((radius, part))) = parts.get(bone) else { continue };
-            let Ok((local, global, section)) = joints.get(entity) else { continue };
-            let Ok((shown, false)) = sections.get(section.parent()) else { continue };
-            let seen = *shown != Visibility::Hidden;
+            let (Some(&Some((radius, part))), Some(&matrix)) = (parts.get(bone), pose.get(bone)) else { continue };
+            let Ok(parent) = joints.get(entity).map(ChildOf::parent) else { continue };
+            if section.is_none_or(|(held, ..)| held != parent) {
+                section = sections.get(parent).ok().map(|(shown, canvas, global)| (parent, *shown != Visibility::Hidden, canvas, *global));
+            }
+            let Some((_, seen, false, global)) = section else { continue };
+            // From the pose, not the joint: a hidden model's joints are not written while it stays unseen.
+            let local = joint_transform(matrix);
             if local.scale.min_element() < CUT_SCALE || (!seen && part != MoverPart::Pelvis) {
                 continue;
             }
-            let at = global.translation();
+            let at = global.transform_point(local.translation);
             let mut key = FxHasher::default();
             (actor, bone).hash(&mut key);
             near.push((at.distance_squared(eye), LiquidMover { key: key.finish(), body, at: Vector::from(to_bevy(at - facts.origin)), radius, seen, part }));
@@ -561,11 +567,19 @@ fn animate(
     times.add("animate", started);
 }
 
+/// Retail builds a skeleton's frame only when it draws it, so the joints of a model hidden by zone culling are left
+/// as they are (every joint written marks its tree for Bevy's transform walks) and take the whole pose once it shows.
+/// Lamp shadow tiles can draw an unseen model, so while any are drawn every model is posed.
+#[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 fn pose_joints(
     mut poses: ResMut<Poses>,
     mut times: ResMut<FrameTimes>,
     new_joints: Query<(Entity, &SkinJoint), Added<SkinJoint>>,
     mut transforms: Query<&mut Transform, With<SkinJoint>>,
+    models: Query<(&ActorModel, &Visibility)>,
+    lamp_tiles: Option<Res<MoverTiles>>,
+    mut hidden: Local<FxHashSet<ObjectId>>,
+    mut unposed: Local<FxHashSet<ObjectId>>,
 ) {
     let started = std::time::Instant::now();
     let poses = &mut *poses;
@@ -579,7 +593,16 @@ fn pose_joints(
         }
         poses.moved.insert(joint.actor);
     }
-    for actor in &poses.changed {
+    hidden.clear();
+    if lamp_tiles.is_none_or(|tiles| tiles.counts().0 == 0) {
+        hidden.extend(models.iter().filter(|(_, shown)| **shown == Visibility::Hidden).map(|(model, _)| model.0));
+    }
+    let shown_again: Vec<ObjectId> = unposed.extract_if(|actor| !hidden.contains(actor)).collect();
+    for actor in poses.changed.iter().chain(&shown_again) {
+        if hidden.contains(actor) {
+            unposed.insert(*actor);
+            continue;
+        }
         let (Some(pose), Some(joints)) = (poses.bones.get(actor), poses.joints.get_mut(actor)) else { continue };
         joints.retain(|&(bone, entity)| {
             let Ok(mut transform) = transforms.get_mut(entity) else { return false };
@@ -623,6 +646,59 @@ fn skinned_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_liquid_mover_sits_where_the_pose_puts_its_bone_even_while_the_joint_is_not_written() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = bevy::ecs::world::World::new();
+        let actor = ObjectId::from_index(1);
+        let section = world.spawn((Visibility::Inherited, GlobalTransform::from_translation(Vec3::new(10.0, 0.0, 0.0)))).id();
+        let joint = world.spawn((Transform::default(), SkinJoint { actor, bone: 0 }, ChildOf(section))).id();
+        let bone = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        let mut poses = Poses::default();
+        poses.bones.insert(actor, vec![bone]);
+        poses.joints.insert(actor, vec![(0, joint)]);
+        poses.liquid_parts.insert(actor, Arc::from([Some((9.0, MoverPart::Pelvis))]));
+        world.insert_resource(poses);
+        world.init_resource::<FrameFacts>();
+        world.init_resource::<Play>();
+        world.init_resource::<LiquidMovers>();
+        world.run_system_once(publish_liquid_movers).expect("the movers are published");
+        let movers = &world.resource::<LiquidMovers>().0;
+        let at = Vector::from(to_bevy(Vec3::new(10.0, 0.0, 0.0) + joint_transform(bone).translation));
+        assert_eq!(movers.iter().map(|mover| (mover.at, mover.part)).collect::<Vec<_>>(), vec![(at, MoverPart::Pelvis)]);
+    }
+
+    #[test]
+    fn a_skeleton_hidden_by_zone_culling_keeps_its_joints_until_shown_then_takes_the_whole_pose() {
+        let mut world = bevy::ecs::world::World::new();
+        world.init_resource::<Poses>();
+        world.init_resource::<FrameTimes>();
+        let actor = ObjectId::from_index(1);
+        let model = world.spawn((ActorModel(actor), Visibility::Hidden)).id();
+        let joint = world.spawn((Transform::default(), SkinJoint { actor, bone: 0 })).id();
+        let posed = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
+        let pose = |world: &mut bevy::ecs::world::World, x: f32| {
+            let mut poses = world.resource_mut::<Poses>();
+            poses.bones.insert(actor, vec![posed(x)]);
+            poses.changed.insert(actor);
+        };
+        let at = |world: &bevy::ecs::world::World| world.get::<Transform>(joint).map(|placed| placed.translation);
+        let system = world.register_system(pose_joints);
+
+        pose(&mut world, 1.0);
+        world.run_system(system).expect("the joints are posed");
+        assert_eq!(at(&world), Some(joint_transform(posed(1.0)).translation));
+
+        pose(&mut world, 2.0);
+        world.run_system(system).expect("the joints are posed");
+        assert_eq!(at(&world), Some(joint_transform(posed(1.0)).translation));
+
+        world.resource_mut::<Poses>().changed.clear();
+        world.entity_mut(model).insert(Visibility::Inherited);
+        world.run_system(system).expect("the joints are posed");
+        assert_eq!(at(&world), Some(joint_transform(posed(2.0)).translation));
+    }
 
     #[test]
     fn body_bones_push_liquid_by_their_size_and_part() {

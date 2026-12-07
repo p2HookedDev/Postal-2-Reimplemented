@@ -46,11 +46,44 @@ import bevy_pbr::render::{mesh_bindings::mesh, pbr_bindings::material_indices};
 @group(3) @binding(126) var stage_7_sampler: sampler;
 @group(3) @binding(127) var stage_cube_texture: texture_cube<f32>;
 @group(3) @binding(128) var stage_cube_sampler: sampler;
+@group(3) @binding(129) var moving_texture: texture_2d<f32>;
 }
 
 @if(BINDLESS)
 fn indices(in: VertexOutput) -> LayerIndices {
     return layer_indices[mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu];
+}
+
+// A row as `animated_materials.rs` writes it: base U and V, specular U and V, then each stage's U and V.
+const MOVING_SPECULAR: u32 = 2u;
+const MOVING_STAGES: u32 = 4u;
+
+fn moving_texel(in: VertexOutput, row: u32, texel: u32) -> vec4<f32> {
+    let at = vec2(texel, row - 1u);
+@if(BINDLESS)
+    return textureLoad(bindless_textures_2d[indices(in).moving], at, 0);
+@else
+    return textureLoad(moving_texture, at, 0);
+}
+
+// The base UV transform of a material whose moves sit in the shared rows; its bound one stays identity.
+fn moving_base(in: VertexOutput, row: u32) -> mat3x3<f32> {
+    let u = moving_texel(in, row, 0u);
+    let v = moving_texel(in, row, 1u);
+    return mat3x3(vec3(u.x, v.x, 0.0), vec3(u.y, v.y, 0.0), vec3(u.z, v.z, 1.0));
+}
+
+fn with_moves(in: VertexOutput, layers: ShaderLayers) -> ShaderLayers {
+    var out = layers;
+    if layers.moving_row != 0u {
+        out.specular_u = moving_texel(in, layers.moving_row, MOVING_SPECULAR);
+        out.specular_v = moving_texel(in, layers.moving_row, MOVING_SPECULAR + 1u);
+        for (var stage = 0u; stage < min(layers.stage_count, 8u); stage++) {
+            out.stages[stage].u = moving_texel(in, layers.moving_row, MOVING_STAGES + 2u * stage);
+            out.stages[stage].v = moving_texel(in, layers.moving_row, MOVING_STAGES + 2u * stage + 1u);
+        }
+    }
+    return out;
 }
 
 const MEAN_LEVEL: f32 = 4.0;
@@ -77,7 +110,7 @@ fn premultiplied(flags: u32) -> bool {
 }
 
 fn apply_layers(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_input: pbr_types::PbrInput, layers: ShaderLayers) -> vec4<f32> {
-    let emissive = glow(in, pbr_input.material.flags);
+    let emissive = glow(in, pbr_input.material.flags, pbr_input.material.uv_transform);
     let mode = u32(layers.specular.x + 0.5);
     // Bevy defines this only for the premultiplied, add and multiply alpha modes; the others never blend so.
     var multi_pass = false;

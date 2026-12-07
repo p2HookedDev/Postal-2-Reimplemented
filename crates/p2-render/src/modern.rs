@@ -24,7 +24,6 @@ use bevy::material::AlphaMode;
 use bevy::math::{Quat, Vec3};
 use bevy::mesh::Mesh3d;
 use bevy::pbr::{ContactShadows, ExtendedMaterial, MaterialExtension, MeshMaterial3d, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel, StandardMaterial};
-use bevy::render::occlusion_culling::OcclusionCulling;
 use bevy::time::Time;
 use bevy::transform::TransformSystems;
 use bevy::transform::components::Transform;
@@ -202,7 +201,7 @@ fn follow_flag<M: ModernFlagged>(
 pub fn apply(
     settings: Res<Settings>,
     mut commands: Commands,
-    mut cameras: Query<(Entity, &mut Camera, Has<SceneView>, Has<Hdr>, Has<OcclusionCulling>, Option<&RenderLayers>), With<Camera3d>>,
+    mut cameras: Query<(Entity, &mut Camera, Has<SceneView>, Has<Hdr>, Option<&RenderLayers>), With<Camera3d>>,
     huds: Query<(), With<HudCamera>>,
 ) {
     let bloom_level = settings.modern_level(ModernLevel::Bloom);
@@ -212,7 +211,7 @@ pub fn apply(
     let sun_level = settings.modern_level(ModernLevel::Shadows);
     commands.insert_resource(DirectionalLightShadowMap { size: sun_quality(sun_level).0 });
     commands.insert_resource(WorldCasts(sun_level > 0));
-    for (entity, mut shown, view, hdr, culled, layers) in &mut cameras {
+    for (entity, mut shown, view, hdr, layers) in &mut cameras {
         let mut camera = commands.entity(entity);
         // Every camera on the view's target, so they share its frame: Bevy shares one only while `Hdr` agrees.
         let hdr_wanted = settings.modern_graphics();
@@ -271,14 +270,7 @@ pub fn apply(
         } else {
             camera.remove::<(ScreenSpaceAmbientOcclusion, NormalPrepass)>();
         }
-        let fire_volumes = settings.modern_level(ModernLevel::FireVolumes) > 0;
-        let lamp_fog = settings.modern_level(ModernLevel::VolumetricFog) > 0;
-        if fire_volumes || lamp_fog {
-            camera.insert(DepthPrepass);
-        }
-        if contact == 0 && ao == 0 && !culled && !screen_reflections && !fire_volumes && !lamp_fog {
-            camera.remove::<DepthPrepass>();
-        }
+        camera.insert(DepthPrepass);
         camera.insert(if sun_level == 1 { ShadowFilteringMethod::Hardware2x2 } else { ShadowFilteringMethod::Gaussian });
         let current = layers.cloned().unwrap_or_default();
         let wanted = if settings.modern_graphics() { current.clone().with(SUN_VIEW_LAYER) } else { current.clone().without(SUN_VIEW_LAYER) };
