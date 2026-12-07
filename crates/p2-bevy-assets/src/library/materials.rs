@@ -1,7 +1,14 @@
 use super::*;
 use p2_assets::SurfaceClass;
+use p2_package::NAME_CLASS;
+use p2_script::{Layouts, StoredValue, read_properties};
 
 const MOST_GROUPS: usize = 8;
+const MATERIAL_CLASS: &str = "Engine.Material";
+const DEFAULT_MATERIAL: &str = "DefaultMaterial";
+const FALLBACK_MATERIAL: &str = "FallbackMaterial";
+const LEVEL_INFO: &str = "LevelInfo";
+const DEFAULT_TEXTURE: &str = "DefaultTexture";
 
 impl Game {
     pub fn material_texture(&mut self, id: PackageId, material: i32, decode: TextureDecode) -> Option<SectionTexture> {
@@ -59,10 +66,8 @@ impl Game {
     }
 
     pub fn material_source(&mut self, id: PackageId, material: i32) -> Option<(TextureSource, RenderState)> {
-        let (walk, mut state) = self.resolve(id, material);
-        let walk = walk?;
-        // A switch swaps only the base image, a separate Opacity changes only its alpha and the depth prepass cuts
-        // alpha-tested holes from it: drawn stages would miss all three.
+        let (walk, mut state) = self.drawn_walk(id, material)?;
+        // Switches, a separate Opacity and depth-prepass alpha holes touch only the base image: stages would miss them.
         let base_only = walk.switch.is_some() || walk.opacity.is_some() || state.alpha_ref.is_some();
         let stages = walk.combiner.filter(|&combiner| !base_only && self.combiner_program(combiner).is_some());
         if walk.cube.is_some() && stages.is_none() {
@@ -85,6 +90,66 @@ impl Game {
         let mut state = RenderState::default();
         let walk = self.base_texture_export(id, material, &mut state, MaterialWalk::Through);
         (walk, state)
+    }
+
+    /// A null material draws the `Material` default; a failed walk draws its first walkable `FallbackMaterial`.
+    fn drawn_walk(&mut self, id: PackageId, material: i32) -> Option<(Walk, RenderState)> {
+        if material == 0 {
+            return first_drawn(self.default_material(), |at| self.walk_or_fallback(at));
+        }
+        // A class the walk cannot read yet is not a retail failure, so it does not take the default material.
+        first_drawn(Some((id, material)), |at| self.walk_or_fallback(at))
+            .or_else(|| self.walked_class(id, material).then(|| first_drawn(self.default_material(), |at| self.walk_or_fallback(at))).flatten())
+    }
+
+    fn walked_class(&mut self, id: PackageId, material: i32) -> bool {
+        let Some((id, export)) = self.export_of(id, material) else { return false };
+        let (package, _) = self.data(id);
+        package.exports.get(export).and_then(|export| package.object_name(export.class_index)).is_some_and(p2_assets::walked_material_class)
+    }
+
+    fn walk_or_fallback(&mut self, (id, material): (PackageId, i32)) -> Result<(Walk, RenderState), Option<(PackageId, i32)>> {
+        match self.resolve(id, material) {
+            (Some(walk), state) => Ok((walk, state)),
+            (None, _) => Err(self.fallback_material(id, material)),
+        }
+    }
+
+    fn fallback_material(&mut self, id: PackageId, material: i32) -> Option<(PackageId, i32)> {
+        let (id, export) = self.export_of(id, material)?;
+        let fallback = self.with_objects(id, |objects, source| objects.read(source, export).ok()?.object_in(FALLBACK_MATERIAL, source.package))?;
+        Some((id, fallback))
+    }
+
+    fn default_material(&mut self) -> Option<(PackageId, i32)> {
+        let (id, class) = self.export_by_path_of_class(MATERIAL_CLASS, NAME_CLASS)?;
+        let (package, data) = self.data(id);
+        let layout = Layouts::new(&self.loader).layout(Source { package, data }, class).ok()?;
+        let mut reader = package.export_reader(data, &package.exports[class]).ok()?;
+        reader.seek(layout.defaults_offset?).ok()?;
+        let defaults = read_properties(package, &mut reader, &layout).ok()?;
+        defaults.values.iter().find(|value| value.array_index == 0 && value.name.eq_ignore_ascii_case(DEFAULT_MATERIAL)).and_then(|value| match value.value {
+            StoredValue::Object(reference) if reference != 0 => Some((id, reference)),
+            _ => None,
+        })
+    }
+
+    pub fn level_default_texture(&mut self, map: PackageId) -> Option<(PackageId, i32)> {
+        let (package, _) = self.data(map);
+        let level = package.exports.iter().position(|export| package.object_name(export.class_index) == Some(LEVEL_INFO))?;
+        let class_index = package.exports[level].class_index;
+        let (class_id, _) = self.export_of(map, class_index)?;
+        let class_package: *const Package = self.data(class_id).0;
+        self.with_objects(map, |objects, source| {
+            let (found, reference) = objects.read(source, level).ok()?.object(DEFAULT_TEXTURE)?;
+            if std::ptr::eq(found, source.package) {
+                Some((map, reference))
+            } else if std::ptr::eq(found, class_package) {
+                Some((class_id, reference))
+            } else {
+                None
+            }
+        })
     }
 
     fn alpha_source(&mut self, id: PackageId, material: i32) -> Option<(Opacity, RenderState)> {
@@ -164,6 +229,9 @@ impl Game {
     }
 
     pub(super) fn bitmap_picture(&mut self, texture: (PackageId, usize), decode: TextureDecode) -> Option<Picture> {
+        if let Some(procedural) = self.procedural_picture(texture) {
+            return Some(procedural);
+        }
         let (image, animation) = self.decoded_image(texture, decode)?;
         let flipbook = animation.and_then(|first| self.flipbook(texture, first, &image, decode));
         Some(Picture::new(image, flipbook))
@@ -392,6 +460,17 @@ pub(super) fn wet_picture(wet: WetSource) -> Option<Picture> {
     Some(Picture::new(texture_image(&wet.texture, Some(wet.palette.as_slice()), TextureDecode::Rgba)?, Some(wet)))
 }
 
+fn first_drawn<M, W>(start: Option<M>, mut step: impl FnMut(M) -> Result<W, Option<M>>) -> Option<W> {
+    let mut at = start;
+    for _ in 0..MAX_HOPS {
+        match step(at?) {
+            Ok(walk) => return Some(walk),
+            Err(next) => at = next,
+        }
+    }
+    None
+}
+
 fn split_by_cube<T>([a, b]: [T; 2], is_cube: impl Fn(&T) -> bool) -> Result<[T; 2], [T; 2]> {
     if is_cube(&a) {
         Ok([a, b])
@@ -431,6 +510,24 @@ mod tests {
         assert_eq!(split_by_cube(["cube", "base"], is_cube), Ok(["cube", "base"]));
         assert_eq!(split_by_cube(["base", "cube"], is_cube), Ok(["cube", "base"]));
         assert_eq!(split_by_cube(["base", "color"], is_cube), Err(["base", "color"]));
+    }
+
+    fn walking(walks: &[usize]) -> impl FnMut(usize) -> Result<usize, Option<usize>> + '_ {
+        const FALLBACKS: [Option<usize>; 4] = [None, Some(2), Some(3), None];
+        move |at| if walks.contains(&at) { Ok(at) } else { Err(FALLBACKS[at]) }
+    }
+
+    #[test]
+    fn a_failed_material_draws_its_first_fallback_that_walks() {
+        assert_eq!(first_drawn(Some(1), walking(&[1, 3])), Some(1));
+        assert_eq!(first_drawn(Some(1), walking(&[3])), Some(3));
+        assert_eq!(first_drawn(Some(1), walking(&[])), None);
+        assert_eq!(first_drawn(None, walking(&[1])), None);
+    }
+
+    #[test]
+    fn a_fallback_cycle_ends() {
+        assert_eq!(first_drawn(Some(0), |at: usize| Err::<(), _>(Some(1 - at))), None);
     }
 
     #[test]

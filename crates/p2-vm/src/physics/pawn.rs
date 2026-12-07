@@ -93,6 +93,9 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn pawn_physics(&mut self, pawn: ObjectId, delta: f32) -> Result<(), Error> {
+        if self.store.is_a(pawn, Kind::Vehicle) {
+            return self.vehicle_physics(pawn, delta);
+        }
         let physics = self.store.physics_of(pawn);
         if matches!(physics, Some(EPhysics::Karma | EPhysics::KarmaRagDoll)) {
             return Ok(());
@@ -144,14 +147,21 @@ impl<L: LoaderRef> Vm<L> {
             let timer = self.store.float_of(controller, classes::Controller::MoveTimer) - delta;
             self.store.set(controller, classes::Controller::MoveTimer, Value::Float(timer));
             let physics = self.store.physics_of(pawn);
-            let turning = self.store.flag_of(pawn, classes::Pawn::bCrawler)
-                || self.store.rotator_of(pawn, classes::Actor::Rotation) != self.store.rotator_of(pawn, classes::Actor::DesiredRotation)
-                || self.store.rotator_of(pawn, classes::Actor::RotationRate).roll > 0
-                || self.is_human_controlled(pawn);
-            if !self.store.flag_of(pawn, classes::Actor::bInterpolating) && !matches!(physics, Some(EPhysics::Karma | EPhysics::KarmaRagDoll)) && turning {
+            if !self.store.flag_of(pawn, classes::Actor::bInterpolating) && !matches!(physics, Some(EPhysics::Karma | EPhysics::KarmaRagDoll)) && self.turning(pawn) {
                 self.pawn_rotation(pawn, delta);
             }
         }
+        self.end_pawn_physics(pawn, delta, start)
+    }
+
+    fn turning(&self, pawn: ObjectId) -> bool {
+        self.store.flag_of(pawn, classes::Pawn::bCrawler)
+            || self.store.rotator_of(pawn, classes::Actor::Rotation) != self.store.rotator_of(pawn, classes::Actor::DesiredRotation)
+            || self.store.rotator_of(pawn, classes::Actor::RotationRate).roll > 0
+            || self.is_human_controlled(pawn)
+    }
+
+    fn end_pawn_physics(&mut self, pawn: ObjectId, delta: f32, start: Vector) -> Result<(), Error> {
         let average = self.store.float_of(pawn, classes::Pawn::AvgPhysicsTime) * 0.8 + delta * 0.2;
         self.store.set(pawn, classes::Pawn::AvgPhysicsTime, Value::Float(average));
         if self.store.vector(pawn, classes::Actor::Location) != start {
@@ -160,6 +170,30 @@ impl<L: LoaderRef> Vm<L> {
             self.profile_phase("touching", phase);
         }
         Ok(())
+    }
+
+    /// A vehicle moves only while activated, and then only falling or flying.
+    fn vehicle_physics(&mut self, vehicle: ObjectId, delta: f32) -> Result<(), Error> {
+        let start = self.store.vector(vehicle, classes::Actor::Location);
+        self.store.set(vehicle, classes::Pawn::OldZ, Value::Float(start[2]));
+        self.store.set(vehicle, classes::Pawn::bSimulateGravity, Value::Bool(false));
+        if self.store.flag_of(vehicle, classes::Vehicle::bActivated) {
+            match self.store.physics_of(vehicle) {
+                Some(EPhysics::Falling) => {
+                    self.phys_falling(vehicle, delta, 0)?;
+                    self.store.set(vehicle, classes::Pawn::bSimulateGravity, Value::Bool(true));
+                }
+                Some(EPhysics::Flying) => self.phys_flying(vehicle, delta)?,
+                _ => {}
+            }
+            if self.store.is_deleted(vehicle) {
+                return Ok(());
+            }
+            if self.store.object_of(vehicle, classes::Pawn::Controller).is_some() && !self.store.flag_of(vehicle, classes::Actor::bInterpolating) && self.turning(vehicle) {
+                self.pawn_rotation(vehicle, delta);
+            }
+        }
+        self.end_pawn_physics(vehicle, delta, start)
     }
 
     fn crouch(&mut self, pawn: ObjectId) -> Result<(), Error> {

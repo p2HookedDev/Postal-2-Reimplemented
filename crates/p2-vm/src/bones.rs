@@ -50,6 +50,7 @@ pub(crate) struct BoneData {
 const POSE_CACHE_LIMIT: usize = 256;
 pub(crate) const MESH_ANIMATION: &str = "MeshAnimation";
 pub(crate) const SKELETAL_MESH: &str = "SkeletalMesh";
+pub(crate) const VERT_MESH: &str = "VertMesh";
 pub(crate) const STATIC_MESH: &str = "StaticMesh";
 pub(crate) const MODEL: &str = "Model";
 

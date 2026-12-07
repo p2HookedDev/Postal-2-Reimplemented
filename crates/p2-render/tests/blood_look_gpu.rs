@@ -103,7 +103,7 @@ impl Floor {
             Self::Concrete => concrete(),
             Self::Tile => tile(),
         };
-        image.sampler = p2_bevy_assets::texture_quality().sampler(0, 1, [ImageAddressMode::Repeat; 2]);
+        image.sampler = p2_bevy_assets::texture_quality().sampler(0, 0, 1, [ImageAddressMode::Repeat; 2]);
         image
     }
 

@@ -73,6 +73,7 @@ mod restyle;
 mod fog;
 mod zone_culling;
 mod sky_copies;
+mod render_mode;
 mod mover_sight;
 mod shown;
 mod child_scenes;
@@ -132,9 +133,12 @@ impl Plugin for MainViewPlugin {
             .add_systems(Update, (apply_change, follow_msaa).chain().in_set(MainViewSystems::Apply))
             .add_systems(Update, animate_materials.after(MainViewSystems::Camera))
             .add_systems(PostUpdate, sections::mirrored_winding.after(bevy::transform::TransformSystems::Propagate))
+            .add_systems(PostUpdate, render_mode::show_wire)
             .add_systems(
                 PostUpdate,
                 (
+                    sky_copies::show_sky,
+                    sky_copies::show_terrain,
                     sky_copies::sky_copies,
                     (
                         sky_copies::follow_sky_material::<StandardMaterial>.run_if(resource_exists::<Assets<StandardMaterial>>),

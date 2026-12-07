@@ -95,6 +95,8 @@ pub struct EmitterProperties {
     pub projection_normal: Vector,
     pub real_projection_normal: Vector,
     pub use_collision: bool,
+    pub use_collision_planes: bool,
+    pub collision_planes: Vec<[f32; 4]>,
     pub damping_factor_range: RangeVector,
     pub use_max_collisions: bool,
     pub max_collisions: Range,
@@ -124,6 +126,7 @@ pub struct EmitterProperties {
     pub render_two_sided: bool,
     pub use_particle_color: bool,
     pub beam: BeamProperties,
+    pub spark: super::SparkProperties,
 }
 
 impl EmitterProperties {
@@ -214,6 +217,8 @@ impl Default for EmitterProperties {
             projection_normal: [0.0, 0.0, 1.0].into(),
             real_projection_normal: Vector::ZERO,
             use_collision: false,
+            use_collision_planes: false,
+            collision_planes: Vec::new(),
             damping_factor_range: one,
             use_max_collisions: false,
             max_collisions: Range::new(0.0, 0.0),
@@ -243,6 +248,7 @@ impl Default for EmitterProperties {
             render_two_sided: false,
             use_particle_color: false,
             beam: BeamProperties::default(),
+            spark: super::SparkProperties::default(),
         }
     }
 }

@@ -1,15 +1,21 @@
 use std::sync::Arc;
-use p2_assets::read_skeletal_mesh;
+use p2_assets::{read_skeletal_mesh, read_vert_mesh};
+use p2_package::PackageId;
 use crate::{LoaderRef, NameId, ObjectId, Vm};
-use crate::bones::{MESH_ANIMATION, SKELETAL_MESH};
-use super::Sequence;
+use crate::bones::{MESH_ANIMATION, SKELETAL_MESH, VERT_MESH};
+use super::{MeshKind, Sequence};
 use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
     pub(super) fn find_sequence_with<T>(&mut self, actor: ObjectId, name: NameId, read: impl Fn(&Sequence) -> T) -> Option<(usize, T)> {
         let instance = self.instance_mut(actor)?;
-        let (mesh, unlinked) = (instance.mesh, instance.linked.is_empty());
-        if unlinked && let Some(default) = self.default_anim(mesh) {
+        let (mesh, unlinked, kind) = (instance.mesh, instance.linked.is_empty(), instance.kind);
+        let default = match kind {
+            _ if !unlinked => None,
+            MeshKind::Vertex => Some(mesh),
+            MeshKind::Skeletal => self.default_anim(mesh),
+        };
+        if let Some(default) = default {
             let instance = self.instance_mut(actor)?;
             instance.linked.push(default);
             instance.rates.clear();
@@ -32,35 +38,55 @@ impl<L: LoaderRef> Vm<L> {
         }
         let phase = self.profile_start();
         let (loader, path) = (self.loader.clone(), self.store.object(animation).path.clone());
-        let read = loader.loaded_export_by_path_of_class(&path, MESH_ANIMATION).and_then(|(id, export)| {
-            let loaded = loader.package(id);
-            let pkg = &loaded.package;
-            let entry = pkg.exports.get(export)?;
-            if !pkg.object_name(entry.class_index).is_some_and(|c| c.eq_ignore_ascii_case(MESH_ANIMATION)) {
-                return None;
-            }
-            let animation = self.mesh_animation_at(id, export)?;
-            let sequences: Arc<[Sequence]> = animation
-                .sequences
-                .iter()
-                .map(|s| Sequence {
-                    name: self.intern(pkg.name(s.name)),
-                    groups: s.groups.iter().map(|&g| self.intern(pkg.name(g))).collect(),
-                    frames: s.num_frames as f32,
-                    rate: s.rate,
-                    has_notifies: !s.notifies.is_empty(),
-                    notifies: s
-                        .notifies
-                        .iter()
-                        .map(|n| (n.time, loader.resolve_loaded(id, n.object).and_then(|found| Some((found.package, found.export?)))))
-                        .collect(),
-                })
-                .collect();
-            Some(sequences)
-        });
+        let read = loader
+            .loaded_export_by_path_of_class(&path, MESH_ANIMATION)
+            .and_then(|(id, export)| {
+                let loaded = loader.package(id);
+                let pkg = &loaded.package;
+                let entry = pkg.exports.get(export)?;
+                if !pkg.object_name(entry.class_index).is_some_and(|c| c.eq_ignore_ascii_case(MESH_ANIMATION)) {
+                    return None;
+                }
+                let animation = self.mesh_animation_at(id, export)?;
+                let sequences: Arc<[Sequence]> = animation
+                    .sequences
+                    .iter()
+                    .map(|s| {
+                        let notifies = s.notifies.iter().map(|n| (n.time, n.object));
+                        self.sequence_of(id, s.name, &s.groups, (s.num_frames as f32, s.rate), notifies)
+                    })
+                    .collect();
+                Some(sequences)
+            })
+            .or_else(|| {
+                let (id, export) = loader.loaded_export_by_path_of_class(&path, VERT_MESH)?;
+                let loaded = loader.package(id);
+                let mesh = read_vert_mesh(&loaded.package, &loaded.data, loaded.package.exports.get(export)?).ok()?;
+                let sequences: Arc<[Sequence]> = mesh
+                    .sequences
+                    .iter()
+                    .map(|s| self.sequence_of(id, s.name, &s.groups, (s.num_frames as f32, s.rate), s.notifies.iter().copied()))
+                    .collect();
+                Some(sequences)
+            });
         self.media.anims.sequences.insert(animation, read.clone());
         self.profile_phase("load: mesh animation sequences", phase);
         read
+    }
+
+    fn sequence_of(&mut self, id: PackageId, name: usize, groups: &[usize], (frames, rate): (f32, f32), notifies: impl Iterator<Item = (f32, i32)>) -> Sequence {
+        let loader = self.loader.clone();
+        let loaded = loader.package(id);
+        let pkg = &loaded.package;
+        let notifies: Vec<_> = notifies.map(|(time, object)| (time, loader.resolve_loaded(id, object).and_then(|found| Some((found.package, found.export?))))).collect();
+        Sequence {
+            name: self.intern(pkg.name(name)),
+            groups: groups.iter().map(|&g| self.intern(pkg.name(g))).collect(),
+            frames,
+            rate,
+            has_notifies: !notifies.is_empty(),
+            notifies,
+        }
     }
 
     pub(super) fn default_anim(&mut self, mesh: ObjectId) -> Option<ObjectId> {
@@ -81,34 +107,38 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn skeletal_mesh(&self, actor: ObjectId) -> Option<ObjectId> {
-        let mesh = self.store.object_of(actor, classes::Actor::Mesh)?;
-        let skeletal = match self.media.anims.skeletal_meshes.get(&mesh) {
-            Some(&known) => known,
-            None => self.is_skeletal_mesh(mesh),
-        };
-        skeletal.then_some(mesh)
+        self.animated_mesh(actor).filter(|&(_, kind)| kind == MeshKind::Skeletal).map(|(mesh, _)| mesh)
     }
 
-    pub(super) fn skeletal_mesh_kept(&mut self, actor: ObjectId) -> Option<ObjectId> {
+    pub(super) fn animated_mesh(&self, actor: ObjectId) -> Option<(ObjectId, MeshKind)> {
         let mesh = self.store.object_of(actor, classes::Actor::Mesh)?;
-        let skeletal = match self.media.anims.skeletal_meshes.get(&mesh) {
+        let kind = match self.media.anims.mesh_kinds.get(&mesh) {
+            Some(&known) => known,
+            None => self.mesh_kind(mesh),
+        };
+        Some((mesh, kind?))
+    }
+
+    pub(super) fn animated_mesh_kept(&mut self, actor: ObjectId) -> Option<(ObjectId, MeshKind)> {
+        let mesh = self.store.object_of(actor, classes::Actor::Mesh)?;
+        let kind = match self.media.anims.mesh_kinds.get(&mesh) {
             Some(&known) => known,
             None => {
-                let known = self.is_skeletal_mesh(mesh);
-                self.media.anims.skeletal_meshes.insert(mesh, known);
+                let known = self.mesh_kind(mesh);
+                self.media.anims.mesh_kinds.insert(mesh, known);
                 known
             }
         };
-        skeletal.then_some(mesh)
+        Some((mesh, kind?))
     }
 
-    fn is_skeletal_mesh(&self, mesh: ObjectId) -> bool {
+    fn mesh_kind(&self, mesh: ObjectId) -> Option<MeshKind> {
         let object = self.store.object(mesh);
-        if self.store.name(object.class_name).eq_ignore_ascii_case(SKELETAL_MESH) {
-            return true;
-        }
-        let general = ["Mesh", "LodMesh", "Primitive"].iter().any(|c| self.store.name(object.class_name).eq_ignore_ascii_case(c));
-        general && self.loader.loaded_export_by_path_of_class(&object.path, SKELETAL_MESH).is_some()
+        let class = self.store.name(object.class_name);
+        let general = ["Mesh", "LodMesh", "Primitive"].iter().any(|c| class.eq_ignore_ascii_case(c));
+        [MeshKind::Skeletal, MeshKind::Vertex].into_iter().find(|kind| {
+            class.eq_ignore_ascii_case(kind.class()) || (general && self.loader.loaded_export_by_path_of_class(&object.path, kind.class()).is_some())
+        })
     }
 
     pub(crate) fn has_animation(&self, actor: ObjectId) -> bool {

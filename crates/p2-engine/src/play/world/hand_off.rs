@@ -41,6 +41,18 @@ impl PlayWorld {
         &self.frame.forces
     }
 
+    pub fn show_flags(&self) -> Option<u32> {
+        self.frame.show_flags
+    }
+
+    pub fn render_mode(&self) -> Option<p2_vm::RenderMode> {
+        self.frame.render_mode
+    }
+
+    pub fn beam_ends(&self) -> &[((ObjectId, usize), Vec<Option<Vector>>)] {
+        &self.frame.beam_ends
+    }
+
     pub fn take_particle_commands(&mut self) -> Vec<ParticleCommand<EmitterProperties>> {
         std::mem::take(&mut self.frame.kept.particles)
     }

@@ -5,6 +5,7 @@ pub(crate) struct PawnParts {
     pub(crate) followers: Vec<MovingModel<FollowActor>>,
     pub(crate) attached: Vec<MovingModel<FollowBone>>,
     pub(crate) animated: Vec<AnimatedMesh>,
+    pub(crate) vertex_meshes: Vec<VertexMeshItem>,
     pub(crate) drawn_pawns: usize,
     pub(crate) drawn_attachments: usize,
 }
@@ -23,6 +24,9 @@ pub(super) fn pawn_models(
     for ((mesh_path, skins), actors) in pawns {
         let Some((mesh, mesh_id, sections, handles)) = skeletal_sections(game, t, cache, &mesh_path, &skins)
         else {
+            if let Some(model) = vertex_model(game, t, cache, &mesh_path, &skins) {
+                vertex_pawns(t, &Arc::new(model), &actors, &mut parts);
+            }
             continue;
         };
         let mesh = Arc::new(mesh);
@@ -64,7 +68,7 @@ pub(super) fn pawn_models(
                 pre_pivot: a.pre_pivot,
                 skeletal: Some((mesh.scale, mesh.origin, mesh.rot_origin)),
             };
-            let lit = ActorLit::skeletal(a.object, &mesh, a.scale, &a.lighting);
+            let lit = ActorLit::mesh_points(a.object, &mesh.positions, (mesh.scale, mesh.origin, mesh.rot_origin), a.scale, &a.lighting);
             parts.followers.push(MovingModel { sections: own_sections, transform: unreal_to_bevy(body), follow, lit, lod: None });
             for attachment in attachments.get(&a.object).into_iter().flatten() {
                 let Some((_, bone)) = &attachment.attached_to else { continue };
@@ -101,10 +105,21 @@ pub(super) fn pawn_models(
             item.actor = Some(follow.actor);
             parts.animated.push(item);
             let follow = FollowBone { mesh_scale: mesh.scale, origin: mesh.origin, rot_origin: mesh.rot_origin, ..follow };
-            let lit = ActorLit::skeletal(follow.base, &mesh, follow.scale, &lighting);
+            let lit = ActorLit::mesh_points(follow.base, &mesh.positions, (mesh.scale, mesh.origin, mesh.rot_origin), follow.scale, &lighting);
             parts.attached.push(MovingModel { sections: sections.clone(), transform: crate::animation::follow_transform(&follow, follow.body, bone), follow, lit, lod: None });
             parts.drawn_attachments += 1;
         }
     }
     parts
+}
+
+fn vertex_pawns(t: &mut PendingAssets, model: &Arc<VertexModel>, actors: &[SkeletalActor], parts: &mut PawnParts) {
+    for a in actors {
+        let (sections, handles) = model.instance(|mesh| t.add_mesh(mesh));
+        parts.vertex_meshes.push(VertexMeshItem::new(a.object, Arc::clone(model), handles));
+        let follow = FollowActor { actor: a.object, scale: a.scale, pre_pivot: a.pre_pivot, skeletal: Some(model.mesh_frame()) };
+        let lit = ActorLit::mesh_points(a.object, &model.mesh.positions, model.mesh_frame(), a.scale, &a.lighting);
+        parts.followers.push(MovingModel { sections, transform: follow.transform(a.location, a.rotation), follow, lit, lod: None });
+    }
+    parts.drawn_pawns += actors.len();
 }

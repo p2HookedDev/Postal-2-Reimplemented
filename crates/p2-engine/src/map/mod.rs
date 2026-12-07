@@ -29,14 +29,14 @@ use crate::actors::{
     CoronaActor, EmitterActor, MeshActor, ProjectorActor, SkeletalActor, SpriteActor, antiportal_actor, corona_actor, emitter_actor, location_rotation, mesh_actor, mesh_light,
     projector_actor, skeletal_actor, sprite_actor, zone_ambient, zone_fog,
 };
-use crate::animation::{Animated, AnimatedMesh};
+use crate::animation::{Animated, AnimatedMesh, VertexMeshItem, VertexMeshes};
 use p2_render::world::components::FollowBone;
 use p2_render::world::components::{LeftCanvasActor, MapScoped};
 use p2_bevy_assets::library::{Game, Library, LoadError, LoadProgress, Picture, export_reference};
 use hud::loading::read_progress_bar;
 use p2_render::world::view::{ActorLook, ActorMaterials, ActorModel, CanvasDrawn, FollowActor, MainView, MapModel, OverlaySlot, SceneView, OVERLAY_LAYERS, spawn_actor_sections};
 use p2_render::world::scene::{MovingModel, Scene, SectionView, Sky, LayeredByZone, ZoneCulled};
-use p2_render::world::level::{ActorTexture, MaterialSwitches, PendingAssets, SceneAssets, SectionChunks, MaterialCache, SkinMaterial, projector_image, sections_of_static_mesh, skeletal_sections};
+use p2_render::world::level::{ActorTexture, MaterialSwitches, PendingAssets, SceneAssets, SectionChunks, MaterialCache, SkinMaterial, VertexModel, projector_image, sections_of_static_mesh, skeletal_sections, vertex_model};
 use p2_host::frame_times::FrameTimes;
 use crate::play::{Play, PlayWorld};
 use p2_render::world::level_collision::LevelCollision;
@@ -150,6 +150,7 @@ pub struct SceneTargets<'w, 's> {
     pub(crate) models: ActorModels<'w, 's>,
     pub scenes: bevy::ecs::prelude::MessageWriter<'w, p2_render::world::scene::SceneChange>,
     pub animated: ResMut<'w, Animated>,
+    pub(crate) vertex_meshes: ResMut<'w, VertexMeshes>,
     pub times: ResMut<'w, FrameTimes>,
     pub play: ResMut<'w, Play>,
     pub commands: Commands<'w, 's>,
@@ -171,6 +172,7 @@ impl<'w, 's> SceneTargets<'w, 's> {
             particles: &mut self.particles,
             hud: &mut self.hud,
             animated: &mut self.animated,
+            vertex_meshes: &mut self.vertex_meshes,
             play: &mut self.play,
             actor_models: &self.models.actor_models,
             followers: &self.models.followers,
@@ -512,6 +514,7 @@ impl Session {
 
     pub fn clear(&mut self, t: &mut SceneTargets) {
         t.animated.0.clear();
+        t.vertex_meshes.0.clear();
         t.play.set(None);
         let map = self.map.take();
         if let Some(map) = map.as_deref() {

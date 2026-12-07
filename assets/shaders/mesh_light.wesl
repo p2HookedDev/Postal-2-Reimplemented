@@ -13,7 +13,7 @@ import package::p2_render::modern::{is_modern, is_see_through};
 import package::p2_render::sun_shadow::{sun_found, sun_index, world_lookup};
 import package::p2_render::surface::{modern_light, modern_surface, pooled_unlit};
 import package::p2_render::color::{to_display, to_linear};
-import package::p2_render::layer_bindings::{apply_layers, base_tone, combined_base, lit_color, moving_base, post_lighting};
+import package::p2_render::layer_bindings::{apply_layers, base_tone, combined_base, divides, fogged_light, light_pass_fog, lit_color, moved_rows, moving_base, post_lighting, projected_base_uv, MOVING_BASE};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::glow::tag_glow;
 
@@ -25,14 +25,18 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(VERTEX_COLORS)
     plain.color = vec4(1.0);
     let layers = material_layers(in);
+    let base_rows = moved_rows(in, layers.moving_row, MOVING_BASE, layers.base_u, layers.base_v);
+    let moved = layers.moving_row != 0u && !divides(base_rows);
 @if(VERTEX_UVS_A) {
-    if layers.moving_row != 0u {
-        plain.uv = (moving_base(in, layers.moving_row) * vec3(in.uv, 1.0)).xy;
+    if moved {
+        plain.uv = (moving_base(base_rows) * vec3(in.uv, 1.0)).xy;
+    } else {
+        plain.uv = projected_base_uv(base_rows, in.uv);
     }
 }
     var pbr_input = pbr_input_from_standard_material(plain, is_front);
-    if layers.moving_row != 0u {
-        pbr_input.material.uv_transform = moving_base(in, layers.moving_row);
+    if moved {
+        pbr_input.material.uv_transform = moving_base(base_rows);
     }
     pbr_input.material.base_color = combined_base(in, pbr_input, layers);
     let ranges = cluster_ranges(pbr_input);
@@ -42,6 +46,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let tone = base_tone(in, pbr_input, texture);
     var pooled = layers.blend.x == 0.0;
     var mirror = 0.0;
+    var light_fog = vec3(0.0);
 @if(VERTEX_COLORS) {
     if layers.stage_count == 0u {
         color.a *= in.color.a;
@@ -69,6 +74,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let baked = to_display(light) / 2.0;
             light = to_linear(2.0 * min(baked + dynamic, vec3(1.0)));
         }
+        if layers.static_light_1x != 0u {
+            light = fogged_light(pbr_input, to_linear(to_display(light) / 2.0));
+            light_fog = light_pass_fog(pbr_input, light);
+        }
         color = vec4(lit_color(layers, select(wet_color(color.rgb, pool), color.rgb, darken), light), color.a);
     }
 }
@@ -90,6 +99,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, color);
     var out: FragmentOutput;
     out.color = post_lighting(pbr_input, project(pbr_input, decals, texture, pbr_input.material.base_color, mesh_target(in.instance_index), pooled));
+    out.color = vec4(out.color.rgb - light_fog, out.color.a);
 @if(POOL_MIRROR)
     out.color.a = 1.0 + mirror;
     return out;

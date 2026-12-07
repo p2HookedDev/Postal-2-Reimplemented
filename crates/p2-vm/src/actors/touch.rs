@@ -21,8 +21,8 @@ impl<L: LoaderRef> Vm<L> {
         overlap_allowed(side, self.overlap_side(other), false)
             && self.store.object_of(actor, classes::Actor::Owner) != Some(other)
             && actor != other
-            && !self.is_based_on(actor, other)
-            && !self.is_based_on(other, actor)
+            && !self.is_joined_to(actor, other)
+            && !self.is_joined_to(other, actor)
     }
 
     pub fn update_touching(&mut self, actor: ObjectId) -> Result<(), Error> {

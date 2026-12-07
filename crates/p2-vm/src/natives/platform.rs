@@ -40,6 +40,10 @@ enum Command {
     Set,
     Get,
     SoundReboot,
+    Stat,
+    Show,
+    ShowActors,
+    HideActors,
 }
 
 #[derive(Clone, Copy)]
@@ -50,7 +54,7 @@ enum Form {
     Prefix,
 }
 
-const COMMANDS: [(&str, Form, Command); 39] = [
+const COMMANDS: [(&str, Form, Command); 43] = [
     ("getping", Form::Whole, Command::Zero),
     ("getcurrentdisplaynumber", Form::Whole, Command::Zero),
     ("getrenderdeviceogl", Form::Whole, Command::Zero),
@@ -90,6 +94,10 @@ const COMMANDS: [(&str, Form, Command); 39] = [
     ("set", Form::Args, Command::Set),
     ("get", Form::Args, Command::Get),
     ("sound_reboot", Form::Whole, Command::SoundReboot),
+    ("stat", Form::Args, Command::Stat),
+    ("showactors", Form::Word, Command::ShowActors),
+    ("hideactors", Form::Word, Command::HideActors),
+    ("show", Form::Args, Command::Show),
 ];
 
 /// The first entry that matches, in table order, and the text after its word (after the space for `Form::Args`).
@@ -267,6 +275,7 @@ fn reset_config<L: LoaderRef>(vm: &mut Vm<L>, class: ClassId) {
     vm.reload_config(class);
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm per console command word of the table")]
 fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(String, bool), Error> {
     if let Some(answer) = vm.input_command(command) {
         return Ok((answer, true));
@@ -384,6 +393,15 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
             vm.play_silent_song();
             String::new()
         }
+        Command::Stat => return Ok((String::new(), vm.stat_command(rest)?)),
+        Command::Show => {
+            vm.show_command(rest);
+            String::new()
+        }
+        Command::ShowActors | Command::HideActors => {
+            vm.show_actors(parsed == Command::ShowActors);
+            String::new()
+        }
     };
     Ok((answer, true))
 }
@@ -406,6 +424,10 @@ mod tests {
         assert_eq!(console_word("ToggleIMEnow"), Some((Command::Ignored, "now")));
         assert_eq!(console_word("SOUND_REBOOT"), Some((Command::SoundReboot, "")));
         assert_eq!(console_word("set A B C"), Some((Command::Set, "A B C")));
+        assert_eq!(console_word("STAT FPS"), Some((Command::Stat, "FPS")));
+        assert_eq!(console_word("ShowActors"), Some((Command::ShowActors, "")));
+        assert_eq!(console_word("show actors"), Some((Command::Show, "actors")));
+        assert_eq!(console_word("showmouse"), Some((Command::ShowMouse, "")));
     }
 
     #[test]

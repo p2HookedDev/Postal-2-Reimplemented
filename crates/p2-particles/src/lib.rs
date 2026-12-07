@@ -18,8 +18,8 @@ mod sim;
 pub use props::{
     ColorKey, SizeKey, CollisionSound, ParticleSound,
     BeamEnd, BeamEndPoint, BeamProperties, BeamScale, CoordinateSystem, DirectionUsage, DrawStyle, EmitterKind, EmitterProperties, EmitterSettings, PropertyValue, Range,
-    RangeVector, RotationSource, ShapeExtend, StartLocationShape, VelocityDirection,
+    RangeVector, RotationSource, ShapeExtend, SparkProperties, StartLocationShape, VelocityDirection,
 };
 pub use fluid::{FluidOscillator, FluidSettings, FluidSurface, FluidToucher, FluidVertex};
 pub use p2_math::Rng;
-pub use sim::{ActorForce, Beam, BeamPoint, Collide, CollisionHit, Emitter, HitSound, MeshParticle, Owner, ParticleEmitter, SpriteParticle, StripPoint, View};
+pub use sim::{ActorForce, Beam, BeamPoint, Collide, CollisionHit, Emitter, HitSound, MeshParticle, Owner, ParticleEmitter, SparkLine, SpriteParticle, StripPoint, View};

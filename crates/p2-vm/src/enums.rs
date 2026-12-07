@@ -26,6 +26,23 @@ p2_math::retail_enum! {
 
 p2_math::retail_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum ENetMode or None {
+        Standalone = 0,
+        DedicatedServer = 1,
+        ListenServer = 2,
+        Client = 3,
+    }
+}
+
+impl<L: LoaderRef> Vm<L> {
+    /// The level's net mode; no level counts as a standalone game.
+    pub(crate) fn net_mode(&self) -> Option<ENetMode> {
+        self.level.map_or(Some(ENetMode::Standalone), |level| ENetMode::from_byte(self.store.byte_of(level, classes::LevelInfo::NetMode)))
+    }
+}
+
+p2_math::retail_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum EHingeType or None {
         Normal = 0,
         Springy = 1,

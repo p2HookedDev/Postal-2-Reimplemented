@@ -201,16 +201,16 @@ fn read_track(r: &mut Reader) -> Result<AnalogTrack, Error> {
     Ok(AnalogTrack { flags, rotations, positions, times, times_sorted })
 }
 
-struct Sequence {
-    name: usize,
-    groups: Vec<usize>,
-    start_frame: i32,
-    num_frames: i32,
-    rate: f32,
-    notifies: Vec<AnimNotify>,
+pub(crate) struct Sequence {
+    pub(crate) name: usize,
+    pub(crate) groups: Vec<usize>,
+    pub(crate) start_frame: i32,
+    pub(crate) num_frames: i32,
+    pub(crate) rate: f32,
+    pub(crate) notifies: Vec<AnimNotify>,
 }
 
-fn read_sequence(pkg: &Package, r: &mut Reader) -> Result<Sequence, Error> {
+pub(crate) fn read_sequence(pkg: &Package, r: &mut Reader) -> Result<Sequence, Error> {
     r.u32()?;
     let name = pkg.read_name(r)?;
     let groups = array(r, |r| Ok(pkg.read_name(r)?))?;

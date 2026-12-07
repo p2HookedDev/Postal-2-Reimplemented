@@ -6,9 +6,11 @@ use p2_vm::ESoundOcclusion;
 
 mod occlusion;
 mod panned;
+mod reverb;
 mod watch;
 use occlusion::{Line, Muffling, ZoneSteps};
 use panned::{Pan, PannedSound};
+pub(super) use reverb::{ReverbChoice, ReverbSetting};
 use watch::{watch_audio, watch_output_device};
 
 pub(super) struct SoundPlugin;
@@ -22,7 +24,8 @@ pub(super) enum SoundSystems {
 
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SoundBook>()
+        app.add_plugins(reverb::ReverbPlugin)
+            .init_resource::<SoundBook>()
             .init_resource::<Assets<PannedSound>>()
             .init_resource::<ZoneSteps>()
             .init_resource::<SoundSources>()

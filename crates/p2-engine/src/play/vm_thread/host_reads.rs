@@ -40,7 +40,7 @@ impl Simulation {
             self.reads_by_class.entry(class).or_default()[usize::from(always)] += 1;
         }
         let (vm, view, hud_drawn, names) = (&self.vm, self.view.as_ref(), &self.hud_drawn, &mut self.lower_names);
-        let (owner_only, now) = vm.store.reading_drawn(|| {
+        let (owner_only, mut now) = vm.store.reading_drawn(|| {
             let owner_only = vm.store.flag_of(actor, classes::Actor::bOwnerNoSee) || vm.store.flag_of(actor, classes::Actor::bOnlyOwnerSee);
             let mut frame = actor_frame(vm, actor, view, hud_drawn, names);
             if view_key.hidden_pawn.is_some_and(|pawn| hangs_on(vm, actor, pawn)) {
@@ -48,6 +48,8 @@ impl Simulation {
             }
             (owner_only, frame)
         });
+        // Outside the drawn reads: the zone, the level and their environment maps are not drawn fields.
+        now.vertex_mesh_gated = crate::actors::vertex_mesh_gated(vm, actor);
         let (read_at, steady) = (self.mark, now.attachment.is_none() && !owner_only);
         let vm = &self.vm;
         let beyond = vm.beyond_cull_distance(actor, view_key.viewed);
@@ -85,12 +87,13 @@ impl Simulation {
         frame.hud_view = self.hud_view;
     }
 
-    pub(in crate::play) fn hud(&mut self, HudCanvas { size: [width, height], hud_inset, window_pixels }: HudCanvas) -> Vec<CanvasItem> {
+    pub(in crate::play) fn hud(&mut self, HudCanvas { size: [width, height], hud_inset, window_pixels, frame_seconds }: HudCanvas) -> Vec<CanvasItem> {
         if let Err(error) = self.vm.note_viewport(window_pixels) {
             bevy::log::warn!("ChangedResolution: {error}");
         }
         let Some(controller) = self.player else { return Vec::new() };
         self.vm.set_hud_inset(hud_inset);
+        self.vm.set_frame_seconds(frame_seconds);
         self.vm.render_hud(controller, width, height).unwrap_or_else(|error| {
             bevy::log::warn!("HUD: {error}");
             Vec::new()
@@ -108,7 +111,8 @@ impl Simulation {
 
     pub(in crate::play) fn actor_pose(&mut self, actor: ObjectId) -> Option<ActorPose> {
         self.vm.anim_channel(actor, 0)?;
-        let base = self.pose_of(actor, 0);
+        let vertex = self.vertex_channel(actor);
+        let base = if vertex.is_some() { None } else { self.pose_of(actor, 0) };
         let mut blends = Vec::new();
         for index in 1.. {
             let Some((channel, _)) = self.vm.anim_channel(actor, index) else { break };
@@ -126,7 +130,17 @@ impl Simulation {
         let controls: Vec<_> = self.vm.bone_controls(actor).cloned().collect();
         let controls = controls.into_iter().map(|control| (self.lower_name(control.bone), control)).collect();
         let directions = self.vm.mesh_directions(actor).into_iter().map(|(bone, direction)| (self.lower_name(bone), direction)).collect();
-        Some(ActorPose { base, blends, scales, controls, directions, root_pin: self.vm.root_pin(actor) })
+        Some(ActorPose { base, blends, scales, controls, directions, root_pin: self.vm.root_pin(actor), vertex })
+    }
+
+    /// A vertex mesh's channel animates the mesh itself, where a skeletal one links a separate animation.
+    fn vertex_channel(&mut self, actor: ObjectId) -> Option<VertexChannel> {
+        let (channel, animation) = self.vm.anim_channel(actor, 0)?;
+        if animation.is_none() || animation != self.vm.store.object_of(actor, classes::Actor::Mesh) {
+            return None;
+        }
+        let (sequence, fraction) = (channel.sequence, channel.frame.max(0.0));
+        Some(VertexChannel { sequence: self.lower_name(sequence), fraction })
     }
 
     pub(in crate::play) fn lower_name(&mut self, name: p2_vm::NameId) -> Arc<str> {
@@ -181,6 +195,8 @@ fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_vm::Playe
         look: actor_look(vm, actor),
         glow: vm.store.byte_of(crate::actors::lighting_actor(vm, actor), classes::Actor::AmbientGlow),
         cull_distance: vm.store.float_of(actor, classes::Actor::CullDistance),
+        brush: vm.store.is_a(actor, Kind::Brush),
+        vertex_mesh_gated: false,
     }
 }
 

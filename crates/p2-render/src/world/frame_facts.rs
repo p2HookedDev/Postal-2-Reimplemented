@@ -24,6 +24,8 @@ pub struct FrameFacts {
     pub fov: f32,
     pub volume_fog: Option<ZoneFog>,
     pub motion_blur: Option<p2_vm::MotionBlur>,
+    pub show_flags: Option<u32>,
+    pub render_mode: Option<p2_vm::RenderMode>,
 }
 
 impl FrameFacts {

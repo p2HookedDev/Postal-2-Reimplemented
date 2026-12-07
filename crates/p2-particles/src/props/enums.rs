@@ -58,6 +58,7 @@ pub enum EmitterKind {
     Strip,
     Mesh,
     Beam,
+    Spark,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

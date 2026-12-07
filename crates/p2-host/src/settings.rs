@@ -46,6 +46,7 @@ pub const QUERIES: &[&str] = &[
     TEXTURE_DETAIL[4],
     TEXTURE_MIN_LOD,
     TEXTURE_MAX_LOD,
+    NO_FRACTAL_ANIM,
     MODERN_GRAPHICS,
     MODERN_PRESET,
     MODERN_SHADOWS,
@@ -119,6 +120,7 @@ const TEXTURE_DETAIL: [&str; 5] = [
 ];
 const TEXTURE_MIN_LOD: &str = "ini:Engine.Engine.ViewportManager TextureMinLOD";
 const TEXTURE_MAX_LOD: &str = "ini:Engine.Engine.ViewportManager TextureMaxLOD";
+const NO_FRACTAL_ANIM: &str = "ini:Engine.Engine.ViewportManager NoFractalAnim";
 const LEVEL_OF_ANISOTROPY: &str = "ini:Engine.Engine.RenderDevice LevelOfAnisotropy";
 const USE_TRILINEAR: &str = "ini:Engine.Engine.RenderDevice UseTrilinear";
 const DISPLAY_NUMBER: &str = "ini:Engine.Engine.RenderDevice DisplayNumber";
@@ -419,6 +421,7 @@ impl Settings {
             anisotropy: self.number(LEVEL_OF_ANISOTROPY, 1.0) as u16,
             trilinear: self.text(USE_TRILINEAR).is_empty() || self.flag(USE_TRILINEAR),
             detail_textures: self.text(DETAIL_TEXTURES).is_empty() || self.flag(DETAIL_TEXTURES),
+            no_fractal_anim: self.flag(NO_FRACTAL_ANIM),
         }
     }
 
@@ -575,7 +578,7 @@ mod tests {
         ] {
             settings.0.insert(QUERIES.iter().find(|&&q| q == query).copied().unwrap_or_default(), value.to_owned());
         }
-        assert_eq!(settings.texture_quality(), TextureQuality { detail: [1, 3, 0, 0, 0], min_lod: 2, max_lod: 9, anisotropy: 4, trilinear: false, detail_textures: true });
+        assert_eq!(settings.texture_quality(), TextureQuality { detail: [1, 3, 0, 0, 0], min_lod: 2, max_lod: 9, anisotropy: 4, trilinear: false, detail_textures: true, no_fractal_anim: false });
         assert_eq!(settings.display_number(), 2);
     }
 

@@ -352,6 +352,13 @@ impl<L: LoaderRef> Vm<L> {
             if saved.probes_disabled != 0 {
                 self.script.states.probes_disabled.insert(id, saved.probes_disabled);
             }
+            // Saves written before the show flags existed hold 0, which would hide the HUD.
+            if self.store.is_a(id, Kind::PlayerController) && self.store.int_of(id, classes::PlayerController::ShowFlags) == 0 {
+                self.store.set(id, classes::PlayerController::ShowFlags, Value::Int(crate::show::PLAYER_SHOW_FLAGS.cast_signed()));
+            }
+            if self.store.is_a(id, Kind::PlayerController) && self.store.int_of(id, classes::PlayerController::RendMap) == 0 {
+                self.store.set(id, classes::PlayerController::RendMap, Value::Int(crate::show::PLAYER_REND_MAP));
+            }
         }
         let restored: FxHashSet<ObjectId> = ids.iter().flatten().copied().collect();
         for actor in map_actors {

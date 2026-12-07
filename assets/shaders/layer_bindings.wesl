@@ -55,6 +55,7 @@ fn indices(in: VertexOutput) -> LayerIndices {
 }
 
 // A row as `animated_materials.rs` writes it: base U and V, specular U and V, then each stage's U and V.
+const MOVING_BASE: u32 = 0u;
 const MOVING_SPECULAR: u32 = 2u;
 const MOVING_STAGES: u32 = 4u;
 
@@ -66,10 +67,9 @@ fn moving_texel(in: VertexOutput, row: u32, texel: u32) -> vec4<f32> {
     return textureLoad(moving_texture, at, 0);
 }
 
-// The base UV transform of a material whose moves sit in the shared rows; its bound one stays identity.
-fn moving_base(in: VertexOutput, row: u32) -> mat3x3<f32> {
-    let u = moving_texel(in, row, 0u);
-    let v = moving_texel(in, row, 1u);
+fn moving_base(rows: mat2x4<f32>) -> mat3x3<f32> {
+    let u = rows[0];
+    let v = rows[1];
     return mat3x3(vec3(u.x, v.x, 0.0), vec3(u.y, v.y, 0.0), vec3(u.z, v.z, 1.0));
 }
 
@@ -225,7 +225,22 @@ fn stage_uv(in: VertexOutput, stage: StageData, direction: vec3<f32>) -> vec2<f3
     if stage.ops.w == 1u {
         uv = in.uv;
     }
-    return vec2(dot(stage.u.xyz, vec3(uv, 1.0)), dot(stage.v.xyz, vec3(uv, 1.0)));
+    return divided_uv(stage.u, stage.v, uv);
+}
+
+fn divided_uv(u: vec4<f32>, v: vec4<f32>, uv: vec2<f32>) -> vec2<f32> {
+    return vec2(dot(u.xyz, vec3(uv, 1.0)), dot(v.xyz, vec3(uv, 1.0))) / (1.0 + u.w * uv.x + v.w * uv.y);
+}
+
+fn divides(rows: mat2x4<f32>) -> bool {
+    return rows[0].w != 0.0 || rows[1].w != 0.0;
+}
+
+fn projected_base_uv(rows: mat2x4<f32>, uv: vec2<f32>) -> vec2<f32> {
+    if !divides(rows) {
+        return uv;
+    }
+    return divided_uv(rows[0], rows[1], uv);
 }
 
 // Must match `p2_assets::combiner::Source` codes and `ARG_COMPLEMENT` in `shader_layers.rs`.
@@ -323,6 +338,15 @@ fn lit_color(layers: ShaderLayers, stored: vec3<f32>, light: vec3<f32>) -> vec3<
     }
     let lit = to_linear(1.0 - to_display(stored)) * light;
     return to_linear(1.0 - min(to_display(lit), vec3(1.0)));
+}
+
+// Retail fogs 1x static light as its own pass: subtract `light_pass_fog` after `post_lighting`.
+fn fogged_light(pbr_input: pbr_types::PbrInput, light: vec3<f32>) -> vec3<f32> {
+    return main_pass_post_lighting_processing(pbr_input, vec4(light, 1.0)).rgb;
+}
+
+fn light_pass_fog(pbr_input: pbr_types::PbrInput, fogged: vec3<f32>) -> vec3<f32> {
+    return main_pass_post_lighting_processing(pbr_input, vec4(0.0, 0.0, 0.0, 1.0)).rgb * (1.0 - fogged);
 }
 
 // Bevy fogs to the full fog colour, but a premultiplied surface covers only its alpha; specular fogs to black

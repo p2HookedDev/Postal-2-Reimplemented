@@ -5,7 +5,7 @@ use bevy::image::Image;
 use bevy::math::{Vec3, Vec4};
 use p2_bevy_assets::to_bevy;
 use p2_math::Vector;
-use p2_particles::{Beam, EmitterKind, EmitterProperties, MeshParticle, SpriteParticle, StripPoint};
+use p2_particles::{Beam, EmitterKind, EmitterProperties, MeshParticle, SparkLine, SpriteParticle, StripPoint};
 use p2_vm::FluidType;
 use crate::world::frame_facts::FrameFacts;
 use crate::world::scene::SectionView;
@@ -110,6 +110,7 @@ pub struct DrawnEmitter {
     pub sprites: Vec<SpriteParticle>,
     pub strip: Vec<StripPoint>,
     pub beams: Vec<Beam>,
+    pub sparks: Vec<SparkLine>,
     pub meshes: Vec<MeshParticle>,
     pub shape: EmitterShape,
 }

@@ -59,6 +59,7 @@ pub struct Texture {
     pub clamp: [bool; 2],
     /// `TextureDetail*` setting for the mips: 0 none, 1 world, 2 skin, 3 lightmap, 4 terrain, 5 weapon (unverified).
     pub lod_set: u8,
+    pub min_lod: i32,
     pub animation: Option<TextureAnimation>,
 }
 
@@ -82,12 +83,13 @@ pub fn read_texture<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src: 
     let masked = object.bool("bMasked");
     let clamp = ["UClampMode", "VClampMode"].map(|name| object.byte(name) == 1);
     let lod_set = object.byte("LODSet");
+    let min_lod = object.int("MinLOD");
     let animation = object.object_in(ANIM_NEXT, src.package).map(|next| TextureAnimation { next, min_frame_rate: object.float(MIN_FRAME_RATE), max_frame_rate: object.float(MAX_FRAME_RATE) });
     let mut r = src.package.export_reader(src.data, &src.package.exports[export])?;
     r.seek(object.native_offset)?;
     let count = count(&mut r)?;
     let mips = (0..count).map(|_| read_mip(&mut r)).collect::<Result<_, _>>()?;
-    Ok(Texture { format, palette, mips, masked, clamp, lod_set, animation })
+    Ok(Texture { format, palette, mips, masked, clamp, lod_set, min_lod, animation })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -259,6 +261,16 @@ pub fn read_palette(pkg: &Package, file: &[u8], export: &Export) -> Result<Vec<[
     Ok((0..count).map(|_| r.array()).collect::<Result<_, _>>()?)
 }
 
+pub(crate) fn after_mips<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src: Source<'a>, export: usize) -> Result<Reader<'a>, Error> {
+    let object = objects.read(src, export)?;
+    let mut r = src.package.export_reader(src.data, &src.package.exports[export])?;
+    r.seek(object.native_offset)?;
+    for _ in 0..count(&mut r)? {
+        read_mip(&mut r)?;
+    }
+    Ok(r)
+}
+
 fn read_mip(r: &mut Reader) -> Result<Mip, Error> {
     let data = lazy_bytes(r)?.to_vec();
     let width = unsigned(r, MIP_SIZE)? as u32;
@@ -281,7 +293,7 @@ mod dxt_tests {
     }
 
     fn texture(format: TextureFormat, data: Vec<u8>) -> Texture {
-        Texture { format, palette: None, mips: vec![Mip { width: 4, height: 4, data }], masked: false, clamp: [false; 2], lod_set: 0, animation: None }
+        Texture { format, palette: None, mips: vec![Mip { width: 4, height: 4, data }], masked: false, clamp: [false; 2], lod_set: 0, min_lod: 0, animation: None }
     }
 
     const COLOR: [u8; 8] = [0x00, 0xf8, 0x1f, 0x00, 0b1100_0100, 0, 0, 0];

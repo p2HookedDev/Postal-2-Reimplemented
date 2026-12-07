@@ -44,7 +44,6 @@ pub(crate) fn empty_quads(mesh: &mut Mesh) {
     Quads::default().write(mesh);
 }
 
-/// Retail draws one quad fewer than it builds (a stale index), so the oldest pair of points is not drawn.
 pub(crate) fn fill_strip(mesh: &mut Mesh, points: &[StripPoint], normal: Option<Vec3>, eye: Vec3) {
     let mut quads = Quads::default();
     if points.len() > 2 {

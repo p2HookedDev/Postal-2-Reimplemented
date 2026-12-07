@@ -3,6 +3,7 @@ use super::{
     Particle, ParticleEmitter, SURFACE_OFFSET, SpawnContext,
 };
 use super::draw::{particle_color, size_scale};
+use super::emitter::union_box;
 use crate::math::Vector;
 use crate::props::{CollisionSound, CoordinateSystem, EmitterProperties, Range};
 use crate::Rng;
@@ -40,6 +41,8 @@ impl ParticleEmitter {
         props.real_projection_normal = props.projection_normal.safe_normal();
         let slots = usize::try_from(props.max_particles).unwrap_or(0).min(MAX_PARTICLE_SLOTS);
         let beam_points = BeamPoints::new(&props, slots);
+        let sparks = super::spark::Sparks::new(&props, slots);
+        let strip_order = super::basefx::StripOrder::new(&props, slots);
         let mut emitter = Self {
             props,
             particles: vec![Particle::default(); slots],
@@ -58,6 +61,9 @@ impl ParticleEmitter {
             time_till_reset: 0.0,
             kill_pending: false,
             beam_points,
+            sparks,
+            strip_order,
+            bounding_box: None,
         };
         emitter.reset(rng);
         emitter
@@ -149,10 +155,15 @@ impl ParticleEmitter {
                 continue;
             }
             let p = &self.particles[index];
-            let hit = if moving && !relative && self.props.use_collision && p.location != p.old_location {
+            let traced = moving && !relative;
+            let hit = if traced && self.props.use_collision && p.location != p.old_location {
                 collide(p.old_location, p.location)
             } else {
                 None
+            };
+            let hit = match hit {
+                None if traced && self.props.use_collision_planes => plane_hit(&self.props.collision_planes, p.location, p.old_location),
+                hit => hit,
             };
             if let Some(hit) = hit
                 && !self.survives_hit(index, hit, dt, hits, SpawnContext { owner, rng: &mut *rng, others })
@@ -177,6 +188,11 @@ impl ParticleEmitter {
                 p.stopped = true;
             }
         }
+        let to_world = self.to_world(*owner);
+        self.bounding_box = self.live().fold(None, |bounds, (_, p)| {
+            let at = to_world(p.location);
+            union_box(bounds, Some((at, at)))
+        });
         self.trace_beams(collide, rng);
         self.all_particles_dead =
             (dead >= max || (self.active_particles == dead && pps == 0.0)) && !self.props.respawn_dead_particles;
@@ -234,6 +250,19 @@ impl ParticleEmitter {
         let volume = sound.volume.rand(rng);
         hits.sounds.push(HitSound { emitter: hits.emitter, sound: slot, location, volume, radius, pitch });
     }
+}
+
+fn plane_hit(planes: &[[f32; 4]], location: Vector, old_location: Vector) -> Option<CollisionHit> {
+    let side = |distance: f32| if distance > 0.0 { 1 } else if distance < 0.0 { -1 } else { 0 };
+    planes.iter().find_map(|&[x, y, z, w]| {
+        let normal = Vector::new(x, y, z);
+        if side(location.dot(normal) - w) == side(old_location.dot(normal) - w) {
+            return None;
+        }
+        let delta = old_location - location;
+        let along = (w - location.dot(normal)) / delta.dot(normal);
+        Some(CollisionHit { location: location + delta * along, normal })
+    })
 }
 
 fn sound_slot(base: i32, index: Range, count: usize) -> Option<usize> {

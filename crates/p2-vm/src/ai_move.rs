@@ -683,7 +683,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn rotate_toward(&mut self, pawn: ObjectId, focus: Option<ObjectId>, focal_point: Vector) {
         let physics = self.store.physics_of(pawn);
-        if physics == Some(EPhysics::Spider) {
+        if physics == Some(EPhysics::Spider) || self.store.flag_of(pawn, classes::Pawn::bRollToDesired) {
             return;
         }
         if !self.store.flag_of(pawn, classes::Pawn::bCanStrafe) && matches!(physics, Some(EPhysics::Flying | EPhysics::Swimming)) {

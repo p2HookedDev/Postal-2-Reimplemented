@@ -157,6 +157,7 @@ fn decoration_models(
     cache: &MaterialCache,
     id: PackageId,
     layer: DecorationLayer,
+    level_default: Option<(PackageId, i32)>,
 ) -> Option<Vec<ModelView>> {
     let DecorationLayer { mesh: mesh_reference, placements, in_sky, zone } = layer;
     let (mesh_id, mesh_export) = game.export_of(id, mesh_reference)?;
@@ -165,7 +166,13 @@ fn decoration_models(
         let export = &pkg.exports[mesh_export];
         (read_static_mesh(pkg, file, export).ok()?, read_static_mesh_materials(pkg, file, export).unwrap_or_default())
     };
-    let sections = sections_of_static_mesh(&mesh, t, SectionChunks::Chunked, |t, i| cache.images(game, t, mesh_id, *materials.get(i)?));
+    let sections = sections_of_static_mesh(&mesh, t, SectionChunks::Chunked, |t, i| {
+        let (package, material) = match decoration_material(&materials, i) {
+            Some(material) => (mesh_id, material),
+            None => level_default.unwrap_or((mesh_id, 0)),
+        };
+        cache.images(game, t, package, material)
+    });
     let radius = mesh.positions.iter().map(|&p| Vector::from(p).size_squared()).fold(0.0_f32, f32::max).sqrt();
     let mut by_color: FxHashMap<([u8; 3], [i32; 2]), (Vec<Transform>, [f32; 3], [f32; 3])> = FxHashMap::default();
     for d in &placements {
@@ -188,6 +195,10 @@ fn decoration_models(
         })
         .collect();
     Some(models)
+}
+
+fn decoration_material(materials: &[i32], section: usize) -> Option<i32> {
+    materials.get(section).copied().filter(|&material| material != 0)
 }
 
 pub struct TerrainZones<'a> {
@@ -300,12 +311,26 @@ pub fn terrain_models(
         static_terrains.push(terrain);
     }
     let mut drawn_decorations = 0;
+    let level_default = game.level_default_texture(id);
     for layer in decorations.into_iter().filter(|layer| !layer.placements.is_empty()) {
         let (count, in_sky) = (layer.placements.len(), layer.in_sky);
-        let Some(decorated) = decoration_models(game, t, cache, id, layer) else { continue };
+        let Some(decorated) = decoration_models(game, t, cache, id, layer, level_default) else { continue };
         drawn_decorations += count;
         let drawn_by = if in_sky { &mut sky_models } else { &mut models };
         drawn_by.extend(decorated);
     }
     TerrainParts { models, sky_models, static_terrains, terrain_albedos, terrain_sectors, terrains, hidden_terrains, drawn_decorations }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_null_or_missing_decoration_material_has_none() {
+        let materials = [7, 0];
+        assert_eq!(decoration_material(&materials, 0), Some(7));
+        assert_eq!(decoration_material(&materials, 1), None);
+        assert_eq!(decoration_material(&materials, 2), None);
+    }
 }

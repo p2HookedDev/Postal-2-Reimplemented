@@ -220,25 +220,15 @@ pub fn read_terrain(pkg: &Package, file: &[u8], export: &Export, layout: &Struct
         layer.max_per_quad = layer.max_per_quad.min(MAX_DECO_PER_QUAD);
     }
 
-    let r = &mut r;
-    array(r, |r| Ok(r.compact()?))?;
-    let vertices = array(r, vec3)?;
-    r.bytes(8)?;
-    skip_array(r, 24)?;
-    r.bytes(2 * 12 * 4)?;
-    let width = dimension(r)?;
-    let height = dimension(r)?;
-    let vertex_colors = array(r, |r| Ok(r.array::<4>()?))?;
-    if !r.at_end() {
-        return Err(invalid("terrain end", r.pos()));
-    }
+    let NativeTail { vertices, width, height, vertex_colors, old_heights } = native_tail(&mut r, pkg.summary.version)?;
     // Saved vertices can be stale (MPDGT-Trainyard); the engine rebuilds them from the heightmap on load.
     let vertices = if vertices.len() == width * height { vertices } else { Vec::new() };
     let vertex_colors = if vertex_colors.len() == width * height { vertex_colors } else { Vec::new() };
-    Ok(Terrain {
+    let converted = !old_heights.is_empty() && old_heights.len() == width * height;
+    let mut terrain = Terrain {
         width,
         height,
-        heightmap,
+        heightmap: if converted { 0 } else { heightmap },
         scale,
         location,
         vertices,
@@ -249,7 +239,55 @@ pub fn read_terrain(pkg: &Package, file: &[u8], export: &Export, layout: &Struct
         sector_size,
         inverted,
         deco_layers,
-    })
+    };
+    if converted {
+        terrain.vertices = terrain.vertices_from_heights(&old_heights);
+    }
+    Ok(terrain)
+}
+
+const SECTOR_PLANES_BEFORE: u16 = 83;
+const OLD_HEIGHTMAP_BEFORE: u16 = 76;
+const LAYER_RECORDS: std::ops::RangeInclusive<u16> = 75..=81;
+const LAYER_RECORD_COUNT: usize = 16;
+const VERSIONS_WITH_EXTRA_BITS: [u16; 2] = [86, 87];
+const VERTEX_COLORS_FROM: u16 = 117;
+
+#[derive(Debug)]
+struct NativeTail {
+    vertices: Vec<[f32; 3]>,
+    width: usize,
+    height: usize,
+    vertex_colors: Vec<[u8; 4]>,
+    old_heights: Vec<u16>,
+}
+
+fn native_tail(r: &mut Reader, version: u16) -> Result<NativeTail, Error> {
+    array(r, |r| Ok(r.compact()?))?;
+    let vertices = array(r, vec3)?;
+    r.bytes(8)?;
+    skip_array(r, 24)?;
+    if version < SECTOR_PLANES_BEFORE {
+        skip_array(r, 16)?;
+    }
+    r.bytes(2 * 12 * 4)?;
+    let old_heights = if version < OLD_HEIGHTMAP_BEFORE { array(r, |r| Ok(r.u16()?))? } else { Vec::new() };
+    let width = dimension(r)?;
+    let height = dimension(r)?;
+    if LAYER_RECORDS.contains(&version) {
+        for _ in 0..LAYER_RECORD_COUNT {
+            r.bytes(7 * 4)?;
+            r.fstring()?;
+        }
+    }
+    if VERSIONS_WITH_EXTRA_BITS.contains(&version) {
+        skip_array(r, 4)?;
+    }
+    let vertex_colors = if version >= VERTEX_COLORS_FROM { array(r, |r| Ok(r.array::<4>()?))? } else { Vec::new() };
+    if !r.at_end() {
+        return Err(invalid("terrain end", r.pos()));
+    }
+    Ok(NativeTail { vertices, width, height, vertex_colors, old_heights })
 }
 
 fn element<T: Default>(items: &mut Vec<T>, index: usize) -> &mut T {
@@ -329,6 +367,50 @@ mod tests {
         let too_big = i32::try_from(MAX_TERRAIN_SIZE + 1).unwrap().to_le_bytes();
         assert!(dimension(&mut Reader::new(&too_big)).is_err());
         assert_eq!(dimension(&mut Reader::new(&64_i32.to_le_bytes())).unwrap(), 64);
+    }
+
+    fn tail_bytes(version: u16) -> Vec<u8> {
+        let mut bytes = vec![0, 0];
+        bytes.extend([0; 8]);
+        bytes.push(0);
+        if version < SECTOR_PLANES_BEFORE {
+            bytes.push(0);
+        }
+        bytes.extend([0; 96]);
+        if version < OLD_HEIGHTMAP_BEFORE {
+            bytes.push(4);
+            for height in [1_u16, 2, 3, 4] {
+                bytes.extend(height.to_le_bytes());
+            }
+        }
+        bytes.extend(2_i32.to_le_bytes());
+        bytes.extend(2_i32.to_le_bytes());
+        if LAYER_RECORDS.contains(&version) {
+            for _ in 0..LAYER_RECORD_COUNT {
+                bytes.extend([0; 28]);
+                bytes.push(0);
+            }
+        }
+        if version >= VERTEX_COLORS_FROM {
+            bytes.push(1);
+            bytes.extend([9, 8, 7, 6]);
+        }
+        bytes
+    }
+
+    #[test]
+    fn old_packages_carry_their_heights_inline() {
+        let tail = native_tail(&mut Reader::new(&tail_bytes(75)), 75).unwrap();
+        assert_eq!((tail.width, tail.height, tail.old_heights), (2, 2, vec![1, 2, 3, 4]));
+        assert!(tail.vertex_colors.is_empty());
+    }
+
+    #[test]
+    fn current_packages_end_with_vertex_colours() {
+        let tail = native_tail(&mut Reader::new(&tail_bytes(118)), 118).unwrap();
+        assert_eq!((tail.width, tail.height, tail.vertex_colors), (2, 2, vec![[9, 8, 7, 6]]));
+        assert!(tail.old_heights.is_empty());
+        assert!(native_tail(&mut Reader::new(&tail_bytes(118)), 116).is_err());
     }
 
     #[test]

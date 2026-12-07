@@ -28,6 +28,19 @@ impl Simulation {
         );
     }
 
+    /// Where each actor-end beam's actors stand: found by tag once, then followed until the end point count changes.
+    pub(in crate::play) fn read_beam_ends(&mut self, frame: &mut VmFrame, requests: &[((ObjectId, usize), Vec<String>)]) {
+        let vm = &self.vm;
+        for (request, tags) in requests {
+            let found = self.beam_actors.entry(*request).or_default();
+            if found.len() != tags.len() {
+                *found = tags.iter().map(|tag| vm.actor_tagged(tag)).collect();
+            }
+            let locations = found.iter().map(|&actor| actor.filter(|&actor| !vm.store.is_deleted(actor)).map(|actor| vm.store.vector(actor, classes::Actor::Location))).collect();
+            frame.beam_ends.push((*request, locations));
+        }
+    }
+
     pub(in crate::play) fn read_after_hud(&mut self, frame: &mut VmFrame, watched: &[ObjectId], sounding: &[ObjectId], forces: bool, photo: photo::PhotoMode) {
         let mut started = Instant::now();
         let mut part = |frame: &mut VmFrame, name: &'static str| frame.part(name, std::mem::replace(&mut started, Instant::now()));
@@ -57,9 +70,11 @@ impl Simulation {
         frame.kept.emitter_changes = self.emitter_values.changes(vm, watched, self.mark);
         part(frame, "after hud: emitter changes");
         if forces {
-            frame.forces.extend(vm.drag_actors().into_iter().map(|(location, velocity, radius, scale)| ActorForce { location, velocity, radius, scale }));
+            frame.forces.extend(vm.drag_actors().into_iter().map(|(location, velocity, radius, scale, cylinder)| ActorForce { location, velocity, radius, scale, cylinder }));
         }
         frame.fov = self.vm.player_fov();
+        frame.show_flags = self.vm.viewer_show_flags();
+        frame.render_mode = self.vm.viewer_render_mode();
         frame.screen = self.vm.player().map(|player| self.vm.screen_effects(player));
         let vm = &self.vm;
         frame.movies.extend(vm.movie_textures().filter_map(|(texture, movie)| Some((vm.store.object(texture).path.clone(), movie, vm.movie(movie)?.clone()))));
@@ -174,7 +189,8 @@ impl Simulation {
                 let at = self.vm.store.location(light);
                 let in_view = view.behind || in_view_cone(at - eye, forward, reach);
                 let zone_seen = seen_zones & (1u64 << (self.vm.zone_number(at) & 63)) != 0;
-                if !in_view || !zone_seen || self.vm.corona_blocked(eye, at) {
+                let switched_off = !self.vm.store.flag_of(light, classes::Actor::bCorona);
+                if switched_off || !in_view || !zone_seen || self.vm.corona_blocked(eye, at) {
                     frame.corona_blocked.push(light);
                 }
             }

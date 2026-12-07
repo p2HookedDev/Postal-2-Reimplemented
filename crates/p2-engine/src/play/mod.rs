@@ -158,7 +158,7 @@ impl Default for Play {
             world: None,
             generation: 0,
             threaded: true,
-            canvas: HudCanvas { size: [1024.0, 768.0], hud_inset: 0.0, window_pixels: [0, 0] },
+            canvas: HudCanvas { size: [1024.0, 768.0], hud_inset: 0.0, window_pixels: [0, 0], frame_seconds: 0.0 },
             clock: StepClock::default(),
             frame_clock: StepClock::default(),
             unstepped: 0.0,
@@ -322,6 +322,7 @@ pub struct HudCanvas {
     pub size: [f32; 2],
     pub hud_inset: f32,
     pub window_pixels: [u32; 2],
+    pub frame_seconds: f32,
 }
 
 #[derive(SystemParam)]
@@ -365,6 +366,7 @@ fn camera_drew(seen: &[&[Entity]], shadow_only: &bevy::ecs::entity::EntityHashSe
 
 fn gather_input(time: Res<Time>, mut play: ResMut<Play>, mut input: ResMut<PlayerInput>) {
     let play = &mut *play;
+    play.canvas.frame_seconds = time.delta_secs();
     let Some(world) = play.world.as_mut() else { return };
     play.waited += time.delta_secs();
     play.backlog.typed.push_str(&std::mem::take(&mut input.typed));
@@ -478,6 +480,7 @@ fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, back
         finished: std::mem::take(&mut world.finished),
         vm_profile: times.vm_profile,
         forces: world.wants_forces,
+        beam_tags: world.beam_tags.clone(),
         movie_status: std::mem::take(&mut world.movie_status),
     }
 }
@@ -488,9 +491,12 @@ fn follow_actors(
     mut times: ResMut<FrameTimes>,
     mut models: Query<(Entity, &mut FollowActor, &mut Transform, &mut Visibility, Has<CanvasDrawn>, Option<&StaticMeshLod>, Has<Mirrored>), Without<SceneView>>,
     roots: Query<(Entity, &ActorModel)>,
+    mut actors_were_shown: Local<Option<bool>>,
 ) {
     let started = Instant::now();
     let Some(world) = &play.world else { return };
+    let actors_shown = p2_vm::show_bit_on(world.show_flags(), p2_vm::SHOW_ACTORS);
+    let flipped = actors_were_shown.replace(actors_shown) != Some(actors_shown);
     for (entity, model) in &roots {
         if world.is_gone(model.0) {
             commands.entity(entity).despawn();
@@ -498,13 +504,13 @@ fn follow_actors(
     }
     let viewer = world.frame.view.as_ref().and_then(|view| world.actor(view.actor?)).map(|viewer| viewer.location);
     for (entity, mut follow, mut transform, mut shown, canvas_drawn, lod, was_mirrored) in &mut models {
-        if lod.is_none() && !(follow.is_added() || world.changed(follow.actor) || world.shown.places.glides(follow.actor)) {
+        if lod.is_none() && !(flipped || follow.is_added() || world.changed(follow.actor) || world.shown.places.glides(follow.actor)) {
             continue;
         }
         let Some(actor) = world.actor(follow.actor) else { continue };
         let distance = viewer.map(|viewer| (actor.location - viewer).size());
         let mirrored = !canvas_drawn && actor.seen == Seen::InChildScenes;
-        let hidden = actor.gone || (!canvas_drawn && actor.seen == Seen::Nowhere) || lod.is_some_and(|lod| !lod.drawn_at(distance));
+        let hidden = actor.gone || actor.vertex_mesh_gated || (!canvas_drawn && (actor.seen == Seen::Nowhere || !(actors_shown || actor.brush))) || lod.is_some_and(|lod| !lod.drawn_at(distance));
         shown.set_if_neq(if hidden { Visibility::Hidden } else { Visibility::Inherited });
         if mirrored != was_mirrored {
             if mirrored {
@@ -553,6 +559,8 @@ fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_fa
             let facts = facts.into_inner();
             facts.paused = true;
             facts.game_step = 0.0;
+            facts.show_flags = None;
+            facts.render_mode = None;
             facts.person_hits.clear();
             facts.heads_lost.clear();
             facts.fluid_hits.clear();
@@ -587,6 +595,8 @@ fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_fa
     facts.glows.clear();
     facts.glows.extend_from_slice(world.glows());
     facts.fov = world.fov().unwrap_or(0.0);
+    facts.show_flags = world.show_flags();
+    facts.render_mode = world.render_mode();
     facts.volume_fog = world.volume_fog();
     facts.motion_blur = world.screen_effects().and_then(|screen| {
         screen.effects.iter().find_map(|effect| match effect {

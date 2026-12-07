@@ -66,6 +66,8 @@ impl<L: LoaderRef> Vm<L> {
         self.diagnostics.retail_gaps = Some(self.retail_gaps(&actors));
         let level = self.level.ok_or_else(|| Error::Unsupported("map without a LevelInfo".to_owned()))?;
         let url = crate::TravelUrl::parse(options);
+        let own_depth = self.store.int_of(level, classes::LevelInfo::HubStackLevel);
+        self.store.set(level, classes::LevelInfo::HubStackLevel, Value::Int(url.hub_stack_level(self.left_hub_stack_level, own_depth)));
         let options = url.options_text();
         self.url_options.clone_from(&url.options);
         self.last_url_options = url.options;
@@ -78,10 +80,22 @@ impl<L: LoaderRef> Vm<L> {
             self.store.set(actor, classes::Actor::PhysicsVolume, Value::Object(default_volume));
         }
         let mut errors = Vec::new();
-        self.store.set(level, classes::LevelInfo::bStartup, Value::Bool(true));
         self.store.set(level, classes::LevelInfo::bHighDetailMode, Value::Bool(crate::HIGH_DETAIL_ACTORS));
-        let game = self.spawn(game_class, None, [None, None])?;
+        let game = match self.store.object_of(level, classes::LevelInfo::Game) {
+            Some(game) => Some(game),
+            None => self.spawn(game_class, None, [None, None])?,
+        };
         self.store.set(level, classes::LevelInfo::Game, Value::Object(game));
+        if self.store.flag_of(level, classes::LevelInfo::bBegunPlay) {
+            let begun = self.post_load_game().into_iter().map(|(path, e)| (path, EVENT_NAMES[Event::PostLoadGame as usize], e));
+            errors.extend(begun);
+            return Ok(errors);
+        }
+        for clock in [classes::LevelInfo::TimeSeconds, classes::LevelInfo::TimeSecondsAlways] {
+            self.store.set(level, clock, Value::Float(0.0));
+        }
+        self.store.set(level, classes::LevelInfo::bBegunPlay, Value::Bool(true));
+        self.store.set(level, classes::LevelInfo::bStartup, Value::Bool(true));
         if let Some(game) = game
             && let Err(e) = self.event(game, Event::InitGame, [Value::Str(options.into()), Value::Str(String::new().into())])
         {

@@ -11,6 +11,7 @@ use crate::{LoaderRef, ObjectId, Vm};
 use crate::classes;
 
 mod build;
+mod sun_corona;
 mod tracing;
 
 struct WorldShape {
@@ -147,13 +148,22 @@ impl<L: LoaderRef> Vm<L> {
         self.level.map_or(1.0, |level| self.store.float_of(level, classes::LevelInfo::TimeDilation))
     }
 
-    pub fn drag_actors(&self) -> Vec<(Vector, Vector, f32, f32)> {
+    /// Location, velocity, force radius and scale, and the collision cylinder when the actor collides with actors.
+    pub fn drag_actors(&self) -> Vec<(Vector, Vector, f32, f32, Option<[f32; 2]>)> {
         const FT_DRAG_ALONG: u8 = 1;
         self.actors()
             .filter(|&actor| !self.store.is_deleted(actor) && self.store.byte_of(actor, classes::Actor::ForceType) == FT_DRAG_ALONG)
             .filter(|&actor| self.store.float_of(actor, classes::Actor::ForceRadius) != 0.0)
-            .map(|actor| (self.store.vector(actor, classes::Actor::Location), self.velocity(actor), self.store.float_of(actor, classes::Actor::ForceRadius), self.store.float_of(actor, classes::Actor::ForceScale)))
+            .map(|actor| {
+                let cylinder = self.store.flag_of(actor, classes::Actor::bCollideActors).then(|| [classes::Actor::CollisionRadius, classes::Actor::CollisionHeight].map(|field| self.store.float_of(actor, field)));
+                (self.store.vector(actor, classes::Actor::Location), self.velocity(actor), self.store.float_of(actor, classes::Actor::ForceRadius), self.store.float_of(actor, classes::Actor::ForceScale), cylinder)
+            })
             .collect()
+    }
+
+    /// The first live level actor whose Tag is `tag`.
+    pub fn actor_tagged(&self, tag: &str) -> Option<ObjectId> {
+        self.actors().find(|&actor| !self.store.is_deleted(actor) && self.store.name(self.store.name_of(actor, classes::Actor::Tag)).eq_ignore_ascii_case(tag))
     }
 
     pub fn zone_at(&self, point: Vector) -> Option<ObjectId> {

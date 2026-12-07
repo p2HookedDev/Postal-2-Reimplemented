@@ -14,6 +14,7 @@ use p2_bevy_assets::{to_bevy, unreal_transform};
 use p2_math::{Rotator, Vector};
 use p2_render_cpu::corona::{Coronas, corona_color, fade_delta, non_square, non_square_scale, size_factor, within_light_radius};
 use crate::world::components::SceneView;
+use crate::world::frame_facts::FrameFacts;
 use crate::world::level_collision::LevelCollision;
 use crate::lighting::corona_pass::CoronaPassPlugin;
 use crate::world::scene::{LayeredByZone, ZoneCulled};
@@ -52,6 +53,7 @@ pub struct CoronaPlugin;
 impl Plugin for CoronaPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(CoronaPassPlugin)
+            .init_resource::<FrameFacts>()
             .configure_sets(Update, CoronaSystems.after(crate::effects::sprites::SpriteSystems))
             .add_systems(Update, draw_coronas.in_set(CoronaSystems));
     }
@@ -67,6 +69,7 @@ fn draw_coronas(
     zones: Query<&Visibility, (With<ZoneCulled>, Without<CoronaLook>)>,
     mut coronas: Local<Coronas<Entity>>,
     mut lit: Local<EntityHashMap<f32>>,
+    facts: Res<FrameFacts>,
 ) {
     let Some(view) = views.iter().next() else { return };
     let model = collision.model();
@@ -88,8 +91,9 @@ fn draw_coronas(
     coronas.step(fade_delta(time.delta_secs()), seen, |_| true);
     lit.clear();
     lit.extend(coronas.lit());
+    let coronas_shown = p2_vm::show_bit_on(facts.show_flags, p2_vm::SHOW_CORONAS);
     for (entity, look, place, mut drawn, mut transform, mut shown, _) in &mut quads {
-        let Some(&bright) = lit.get(&entity) else {
+        let Some(&bright) = lit.get(&entity).filter(|_| coronas_shown) else {
             shown.set_if_neq(Visibility::Hidden);
             continue;
         };

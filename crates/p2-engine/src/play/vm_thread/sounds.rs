@@ -103,6 +103,7 @@ impl Simulation {
             frame.ambients.push((actor, crate::actors::AmbientActor { volume, pitch: ambient.pitch * dilation, attached, ..ambient }, path));
         }
         frame.zone_sounds = self.view.and_then(|view| self.zone_sounds(view.location));
+        frame.zone_reverb = self.view.and_then(|view| self.reverb_choice.choose(&mut self.vm, view.location));
         self.send_sound_files(frame, &new_paths);
         frame.audio_channels = self.vm.audio_channels();
         frame.rolloff = self.vm.rolloff();

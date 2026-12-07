@@ -12,6 +12,8 @@ use p2_script::{LayoutCache, Objects, Source};
 use rustc_hash::FxHashMap;
 mod combiner;
 mod materials;
+mod procedural;
+pub use procedural::ProceduralSource;
 pub use combiner::{StageInput, StagePicture};
 
 const MAX_HOPS: usize = 16;
@@ -152,6 +154,7 @@ pub struct Picture {
 pub enum ImageAnimation {
     Wet(Box<WetSource>),
     Flipbook(Flipbook),
+    Procedural(Box<ProceduralSource>),
 }
 
 pub struct WetSource {
@@ -177,6 +180,12 @@ impl From<WetSource> for ImageAnimation {
     }
 }
 
+impl From<ProceduralSource> for ImageAnimation {
+    fn from(procedural: ProceduralSource) -> Self {
+        Self::Procedural(Box::new(procedural))
+    }
+}
+
 impl From<Flipbook> for ImageAnimation {
     fn from(flipbook: Flipbook) -> Self {
         Self::Flipbook(flipbook)
@@ -194,21 +203,14 @@ impl ImageAnimation {
                 due
             }
             Self::Flipbook(flipbook) => flipbook.clock.tick(seconds),
+            Self::Procedural(procedural) => procedural.tick(seconds),
         }
     }
 
     pub fn write(&self, data: &mut [u8]) {
         match self {
-            Self::Wet(wet) => {
-                let indices = wet.sim.indices();
-                if data.len() < indices.len() * 4 {
-                    return;
-                }
-                for (texel, &index) in data.as_chunks_mut::<4>().0.iter_mut().zip(indices) {
-                    let masked = wet.texture.masked && index == 0;
-                    *texel = if masked { [0; 4] } else { wet.palette.get(usize::from(index)).copied().unwrap_or_default() };
-                }
-            }
+            Self::Wet(wet) => procedural::write_indices(wet.sim.indices(), wet.texture.masked, &wet.palette, data),
+            Self::Procedural(procedural) => procedural.write(data),
             Self::Flipbook(flipbook) => {
                 if let Some(frame) = flipbook.frames.get(flipbook.clock.shown()).filter(|frame| frame.len() == data.len()) {
                     data.copy_from_slice(frame);
@@ -253,6 +255,7 @@ impl Picture {
         match &mut self.animation {
             Some(ImageAnimation::Flipbook(flipbook)) => flipbook.frames.iter_mut().for_each(|frame| invert_texels(frame)),
             Some(ImageAnimation::Wet(wet)) => wet.palette.iter_mut().for_each(|color| invert_texels(color)),
+            Some(ImageAnimation::Procedural(procedural)) => procedural.palette.iter_mut().for_each(|color| invert_texels(color)),
             None => {}
         }
     }

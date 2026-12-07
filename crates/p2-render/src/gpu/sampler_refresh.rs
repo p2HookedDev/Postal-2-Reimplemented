@@ -132,7 +132,7 @@ mod tests {
         app.add_systems(Update, refresh_samplers);
 
         let wrap = [ImageAddressMode::ClampToEdge, ImageAddressMode::Repeat];
-        let made = TextureQuality::default().sampler(1, 4, wrap);
+        let made = TextureQuality::default().sampler(1, 0, 4, wrap);
         let mut images = app.world_mut().resource_mut::<Assets<Image>>();
         let world_image = images.add(image(made, 4));
         let other = images.add(image(ImageSampler::Descriptor(ImageSamplerDescriptor::linear()), 1));

@@ -15,8 +15,7 @@ fn pour(p: &ParticleActor) -> Option<Pour> {
     })
 }
 
-pub(super) fn fill_draw_buffers(p: &ParticleActor, buffers: &mut DrawBuffers, slot: &mut DrawnActor, seen: bool, view: p2_particles::View) {
-    let DrawBuffers { strip_order } = buffers;
+pub(super) fn fill_draw_buffers(p: &ParticleActor, slot: &mut DrawnActor, seen: bool, view: p2_particles::View) {
     slot.parent = p.parent;
     (slot.seen, slot.drawn, slot.overlay, slot.puddle_seed) = (seen, p.drawn, p.overlay, p.puddle_seed);
     slot.place = p.turn.place;
@@ -29,7 +28,7 @@ pub(super) fn fill_draw_buffers(p: &ParticleActor, buffers: &mut DrawBuffers, sl
     });
     slot.emitters.resize_with(p.draws.len(), Default::default);
     for (index, draw) in p.draws.iter().enumerate() {
-        let DrawnEmitter { sprites, strip, beams, meshes, shape } = &mut slot.emitters[index];
+        let DrawnEmitter { sprites, strip, beams, sparks, meshes, shape } = &mut slot.emitters[index];
         let emitter = p.simulation.emitters().get(index);
         if let Some(props) = emitter.map(|e| e.props()) {
             let facing = (props.use_direction_as != DirectionUsage::None).then(|| Vec3::from_array(props.real_projection_normal.into()).normalize_or_zero());
@@ -40,11 +39,12 @@ pub(super) fn fill_draw_buffers(p: &ParticleActor, buffers: &mut DrawBuffers, sl
         meshes.clear();
         if !seen {
             beams.clear();
+            sparks.clear();
             continue;
         }
         match emitter.map(|e| e.props().kind) {
-            Some(EmitterKind::Strip) => p.simulation.strip_into(index, strip_order, strip),
-            Some(EmitterKind::Mesh | EmitterKind::Beam) | None => {}
+            Some(EmitterKind::Strip) => p.simulation.strip_into(index, strip),
+            Some(EmitterKind::Mesh | EmitterKind::Beam | EmitterKind::Spark) | None => {}
             Some(_) => {
                 let Turn { owner, shown, .. } = p.turn;
                 let drawn = |s: SpriteParticle| SpriteParticle { location: drawn_location(s.previous, s.location, shown), ..s };
@@ -52,6 +52,7 @@ pub(super) fn fill_draw_buffers(p: &ParticleActor, buffers: &mut DrawBuffers, sl
             }
         }
         p.simulation.beams_into(index, beams);
+        p.simulation.sparks_into(index, sparks);
         if draw.mesh_reach.is_some() {
             meshes.extend(p.simulation.meshes(index));
         }

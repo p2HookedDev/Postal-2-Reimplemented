@@ -9,6 +9,11 @@ use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
 
 const DEFAULT_GAME: &str = "Engine.Engine.DefaultGame";
+const LOAD: &str = "load";
+const QUIET: &str = "quiet";
+const PUSH: &str = "push";
+const POP: &str = "pop";
+const PEER: &str = "peer";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TravelUrl {
@@ -50,6 +55,21 @@ impl TravelUrl {
         self.options.iter().any(|option| option.split('=').next().is_some_and(|k| k.eq_ignore_ascii_case(key)))
     }
 
+    /// A loaded save keeps its own hub depth; push and pop step the depth of the level left, peer keeps it.
+    pub(crate) fn hub_stack_level(&self, left: i32, own: i32) -> i32 {
+        if self.has_option(LOAD) {
+            own
+        } else if self.has_option(PUSH) {
+            left + 1
+        } else if self.has_option(POP) {
+            (left - 1).max(0)
+        } else if self.has_option(PEER) {
+            left
+        } else {
+            0
+        }
+    }
+
     pub fn text(&self) -> String {
         let portal = if self.portal.is_empty() { String::new() } else { format!("#{}", self.portal) };
         format!("{}{}{portal}", self.map, self.options_text())
@@ -70,7 +90,7 @@ impl TravelUrl {
                 }
             }
         } else {
-            const DROPPED: [&str; 5] = ["push", "pop", "peer", "load", "quiet"];
+            const DROPPED: [&str; 5] = [PUSH, POP, PEER, LOAD, QUIET];
             options.extend(base.iter().filter(|option| !DROPPED.contains(&option.to_ascii_lowercase().as_str())).cloned());
             for option in &self.options {
                 add_option(&mut options, option);
@@ -115,7 +135,7 @@ pub(crate) struct TravelActor {
 
 impl<L: LoaderRef> Vm<L> {
     pub fn leave_level(&mut self, url: &str) -> Result<(), Error> {
-        if TravelUrl::parse(url).has_option("load") {
+        if TravelUrl::parse(url).has_option(LOAD) {
             self.each_live_actor(crate::states::Event::PreLoadGame)?;
         }
         if let Some(player) = self.player() {
@@ -179,6 +199,7 @@ impl<L: LoaderRef> Vm<L> {
         self.media.anims.forget(&gone);
         self.karma = self.karma.for_next_level();
         self.injuries = crate::injuries::Injuries::default();
+        self.left_hub_stack_level = self.level.map_or(0, |level| self.store.int_of(level, classes::LevelInfo::HubStackLevel));
         self.level = None;
         self.nav_graph = None;
         self.media.subtitle_sounds = crate::util_natives::SubtitleSounds::default();
@@ -260,6 +281,13 @@ mod tests {
         assert_eq!(url.options, ["Game=GameTypes.GameSinglePlayer", "Mutator=", "Workshop=1", "Name=Player", "peer"]);
         let url = TravelUrl::parse("startup?Game=Engine.GameInfo").resolve(&base, ETravelType::Absolute);
         assert_eq!(url.options, ["Game=Engine.GameInfo", "Name=Player"]);
+    }
+
+    #[test]
+    fn hub_depth_follows_the_travel_options() {
+        let depth = |url: &str| TravelUrl::parse(url).hub_stack_level(2, 7);
+        assert_eq!([depth("a?load"), depth("a?push"), depth("a?pop"), depth("a?peer"), depth("a")], [7, 3, 1, 2, 0]);
+        assert_eq!(TravelUrl::parse("a?pop").hub_stack_level(0, 7), 0);
     }
 
     #[test]

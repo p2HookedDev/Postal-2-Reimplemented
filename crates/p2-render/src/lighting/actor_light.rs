@@ -14,7 +14,7 @@ use bevy::reflect::Reflect;
 use bevy::render::render_resource::{RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
 use bevy::shader::{Shader, ShaderDefVal, ShaderRef};
 use p2_math::{Bounds, Rotator, Vector};
-use p2_assets::{Model, SkeletalMesh, StaticMesh, StaticMeshInstance};
+use p2_assets::{Model, StaticMesh, StaticMeshInstance};
 use p2_render_cpu::{HardwareKind, HardwareLight, LightEffect, MeshLight, MeshPlacement, VertexLight, Walls, actor_ambient, ambient_glow, hardware_ambient, leaf_lights, leaves_ambient, relevant_lights, static_mesh_light};
 use p2_bevy_assets::{lighting_colors, set_vertex_colors, to_bevy, unreal_mesh_matrix};
 use p2_vm::ObjectId;
@@ -232,7 +232,7 @@ crate::world::shader_layers::layered_material!(
 
 impl From<&HardwareLighting> for SkyKey {
     fn from(extension: &HardwareLighting) -> Self {
-        Self::of_layers(extension.sky, &extension.layers)
+        Self { pass: extension.pass, ..Self::of_layers(extension.sky, &extension.layers) }
     }
 }
 
@@ -471,14 +471,14 @@ impl ActorLit {
         cache.lit.or(self.baked).is_some()
     }
 
-    pub fn skeletal(actor: ObjectId, mesh: &SkeletalMesh, scale: Vector, light: &ActorLighting) -> Option<Self> {
+    pub fn mesh_points(actor: ObjectId, positions: &[[f32; 3]], (mesh_scale, origin, rot_origin): (Vector, Vector, Rotator), scale: Vector, light: &ActorLighting) -> Option<Self> {
         if light.unlit {
             return None;
         }
-        let largest = (0..3).fold(0.0f32, |m, i| m.max((scale[i] * mesh.scale[i]).abs()));
-        let radius = points_sphere(&mesh.positions).1 * largest;
-        let to_actor = unreal_mesh_matrix(Vector::ZERO, Mat4::IDENTITY, scale, Vector::ZERO, mesh.scale, mesh.origin, mesh.rot_origin);
-        let bounds = mesh.positions.iter().map(|&p| to_actor.transform_point3(Vec3::from(p))).fold(None, |held: Option<[Vec3; 2]>, p| Some(held.map_or([p, p], |[low, high]| [low.min(p), high.max(p)])));
+        let largest = (0..3).fold(0.0f32, |m, i| m.max((scale[i] * mesh_scale[i]).abs()));
+        let radius = points_sphere(positions).1 * largest;
+        let to_actor = unreal_mesh_matrix(Vector::ZERO, Mat4::IDENTITY, scale, Vector::ZERO, mesh_scale, origin, rot_origin);
+        let bounds = positions.iter().map(|&p| to_actor.transform_point3(Vec3::from(p))).fold(None, |held: Option<[Vec3; 2]>, p| Some(held.map_or([p, p], |[low, high]| [low.min(p), high.max(p)])));
         Some(Self { bounds, ..Self::new(actor, usize::from(light.max_lights), radius, Shading::Tint) })
     }
 

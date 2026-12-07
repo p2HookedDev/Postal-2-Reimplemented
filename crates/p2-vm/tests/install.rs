@@ -371,6 +371,33 @@ fn church_pawns_animate() {
 }
 
 #[test]
+fn vertex_mesh_flag_loops_its_sequence() {
+    let Some(mut loader) = loader() else { return };
+    let map = loader.load("Church").unwrap();
+    loader.load("MoreGame").unwrap();
+    let mut vm = Vm::new(&loader);
+    let game = vm.find_class("GameTypes", "AWPGameInfo").unwrap();
+    assert!(vm.begin_play(map, game, "").unwrap().is_empty());
+    let class = vm.find_class("MoreGame", "AnimatingFlag").unwrap();
+    let flag = vm.spawn(class, None, [None, None]).unwrap().unwrap();
+    let Some(Value::Object(Some(mesh))) = vm.store.get(flag, "Mesh") else { panic!("Mesh") };
+    let all = vm.intern("All");
+    let (channel, animation) = vm.anim_channel(flag, 0).expect("channel 0");
+    assert_eq!((channel.sequence, animation), (all, Some(mesh)));
+    assert!(vm.anim_channel(flag, 1).is_none());
+    let (mut last, mut advanced, mut restarted) = (channel.frame, 0, 0);
+    for _ in 0..80 {
+        vm.tick_actor(flag, 0.05).unwrap();
+        let (channel, _) = vm.anim_channel(flag, 0).unwrap();
+        assert_eq!(channel.sequence, all);
+        advanced += usize::from(channel.frame > last);
+        restarted += usize::from(channel.frame < last);
+        last = channel.frame;
+    }
+    assert!(advanced > 40 && restarted >= 1, "{advanced} advances, {restarted} restarts");
+}
+
+#[test]
 fn finish_anim_waits_for_the_sequence() {
     let Some(mut loader) = loader() else { return };
     load_animations(&mut loader);

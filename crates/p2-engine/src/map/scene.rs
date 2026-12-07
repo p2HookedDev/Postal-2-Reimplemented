@@ -34,6 +34,7 @@ pub(crate) struct PreparedScene {
     scene: Scene,
     played: (Vm<Arc<Loader>>, Arc<Loader>, Option<(ObjectId, Option<ObjectId>)>, Vec<Option<ObjectId>>),
     animated: Vec<AnimatedMesh>,
+    vertex_meshes: Vec<VertexMeshItem>,
     emitters: Vec<(ObjectId, EmitterActor)>,
     sprites: Vec<SpriteActor>,
     coronas: Vec<CoronaActor>,
@@ -179,7 +180,7 @@ impl Session {
     }
 
     pub(super) fn show_scene(&mut self, prepared: PreparedScene, t: &mut SceneTargets) -> Result<String, LoadError> {
-        let PreparedScene { emitter_models, package, game: built, animations, vm_animations, assets, scene, played, animated, emitters, sprites, coronas, actor_textures, projector_images, fluids, status, hud, switches } = prepared;
+        let PreparedScene { emitter_models, package, game: built, animations, vm_animations, assets, scene, played, animated, vertex_meshes, emitters, sprites, coronas, actor_textures, projector_images, fluids, status, hud, switches } = prepared;
         assets.insert(&mut t.assets.meshes, &mut t.assets.images, &mut t.assets.bindposes, &mut t.assets.animated);
         for model in emitter_models.values() {
             spawned::keep_static_meshes(&mut t.assets.meshes, model.as_ref());
@@ -197,6 +198,7 @@ impl Session {
         self.map_system = Some(Library::system_of(&self.root, &package));
         self.map = Some(package);
         t.animated.0.extend(animated);
+        t.vertex_meshes.0.extend(vertex_meshes);
         let center = scene.center;
         let (vm, loader, player, zone_actors) = played;
         t.play.set(Some(PlayWorld::new(vm, loader, center, player, zone_actors, self.root.join("Music"))));
@@ -370,7 +372,7 @@ impl PreparedScene {
         missing += static_missing;
         let StaticParts { models: static_drawn, sky_models: static_sky, mut followers, collisions, solid_meshes, lamp_casters, lamp_caster_albedos, lamp_masked, lit_actors, .. } = parts;
         followers.extend(pawn_parts.followers);
-        let animated_meshes = pawn_parts.animated;
+        let (animated_meshes, vertex_meshes) = (pawn_parts.animated, pawn_parts.vertex_meshes);
         let (attached, drawn_pawns, drawn_attachments) = (pawn_parts.attached, pawn_parts.drawn_pawns, pawn_parts.drawn_attachments);
         let (bsp, hud, bsp_assets) = bsp.join().map_err(|_| LoadError::Panicked { package: package.to_owned() })?;
         let BspBuilt { parts, drawn, polygons } = bsp;
@@ -440,7 +442,7 @@ impl PreparedScene {
             _ => {}
         }
         bevy::log::info!("load: {package} scene built in {} ms ({})", clock.elapsed().as_millis(), times.join(", "));
-        Ok(Self { emitter_models, package: package.to_owned(), game: built, animations, vm_animations, assets, scene, played, animated: animated_meshes, emitters, sprites, coronas, actor_textures, projector_images, fluids, status, hud, switches })
+        Ok(Self { emitter_models, package: package.to_owned(), game: built, animations, vm_animations, assets, scene, played, animated: animated_meshes, vertex_meshes, emitters, sprites, coronas, actor_textures, projector_images, fluids, status, hud, switches })
     }
 }
 

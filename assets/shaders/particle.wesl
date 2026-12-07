@@ -136,9 +136,8 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     @if(SKY_VIEW) {
         out.position = sky_clip(out.position);
     }
-    let uv = vec3(vertex.uv, 1.0);
-    out.uv = vec2(dot(params.uv[0].xyz, uv), dot(params.uv[1].xyz, uv));
-    out.uv_b = out.uv;
+    out.uv = vertex.uv;
+    out.uv_b = vertex.uv;
     out.color = vec4(1.0);
     out.light = vec3(-1.0);
     return out;
@@ -284,6 +283,13 @@ fn puddle_edge(puddle: vec3<f32>) -> f32 {
     return 1.0 - smoothstep(edge - 0.18, edge, length(puddle.xy));
 }
 
+// A mesh's UV rows; their fourth slots weigh a projected divisor, applied per pixel so the division stays exact.
+fn mesh_uv(uv: vec2<f32>) -> vec2<f32> {
+    let u = params.uv[0];
+    let v = params.uv[1];
+    return vec2(dot(u.xyz, vec3(uv, 1.0)), dot(v.xyz, vec3(uv, 1.0))) / (1.0 + u.w * uv.x + v.w * uv.y);
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     @if(SKY_VIEW) {
@@ -292,12 +298,18 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
     let style = params.style;
-    let first = textureSampleBias(particle_texture, particle_sampler, in.uv, view.mip_bias);
+    var uv = in.uv;
+    var uv_b = in.uv_b;
+    @if(PARTICLE_MESH) {
+        uv = mesh_uv(in.uv);
+        uv_b = uv;
+    }
+    let first = textureSampleBias(particle_texture, particle_sampler, uv, view.mip_bias);
     var texel = vec4(linear_to_srgb(first.rgb), first.a);
     var alpha = texel.a * in.color.a;
     var color = texel.rgb * in.color.rgb;
     if params.blend_frames != 0u {
-        let second = textureSampleBias(particle_texture, particle_sampler, in.uv_b, view.mip_bias);
+        let second = textureSampleBias(particle_texture, particle_sampler, uv_b, view.mip_bias);
         texel = mix(texel, vec4(linear_to_srgb(second.rgb), second.a), in.color.a);
         alpha = texel.a;
         color = texel.rgb * in.color.rgb;

@@ -47,11 +47,30 @@ pub(super) struct SkyDraws<'w, 's> {
     joint_copies: Query<'w, 's, &'static mut Transform, (With<SkyCopyOf>, Without<Mesh3d>)>,
 }
 
-pub(super) fn sky_copies(mut commands: Commands, shown: Res<ShownScene>, mut sky: SkyDraws) {
+pub(super) fn show_sky(facts: Res<FrameFacts>, mut roots: Query<&mut Visibility, With<SkyRoot>>) {
+    let shown = if p2_vm::show_bit_on(facts.show_flags, p2_vm::SHOW_SKY) { Visibility::Inherited } else { Visibility::Hidden };
+    for mut root in &mut roots {
+        root.set_if_neq(shown);
+    }
+}
+
+pub(super) fn show_terrain(
+    facts: Res<FrameFacts>,
+    mut sections: Query<&mut Visibility, Or<(With<MeshMaterial3d<TerrainMaterial>>, With<MeshMaterial3d<TerrainLayerMaterial>>)>>,
+) {
+    let shown = if p2_vm::show_bit_on(facts.show_flags, p2_vm::SHOW_TERRAIN) { Visibility::Inherited } else { Visibility::Hidden };
+    for mut section in &mut sections {
+        section.set_if_neq(shown);
+    }
+}
+
+pub(super) fn sky_copies(mut commands: Commands, shown: Res<ShownScene>, facts: Res<FrameFacts>, mut sky: SkyDraws) {
     let Ok(root) = sky.root.single() else { return };
+    let sky_shown = p2_vm::show_bit_on(facts.show_flags, p2_vm::SHOW_SKY);
     let placement = root.compute_affine() * Affine3A::from_translation(-shown.origin);
     for (draw, mesh, visibility, inherited, in_sky, copies, tag, order, skin, unculled) in &sky.draws {
-        let seen = in_sky
+        let seen = sky_shown
+            && in_sky
             && match visibility {
                 Visibility::Hidden => false,
                 Visibility::Visible => true,

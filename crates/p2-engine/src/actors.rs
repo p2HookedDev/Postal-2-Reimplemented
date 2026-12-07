@@ -14,6 +14,7 @@ use p2_vm::{ERenderStyle, Kind, LoaderRef, ObjectId, Prop, PropertyName, Value, 
 use p2_vm::classes;
 
 const TEXTURE_CLASS: &str = "Texture";
+const VERT_MESH_CLASS: &str = "VertMesh";
 
 pub fn antiportal_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<(String, MeshPlacement)> {
     if vm.draw_type_of(actor) != Some(EDrawType::AntiPortal) || vm.store.flag_of(actor, classes::Actor::bHidden) || vm.store.is_deleted(actor) {
@@ -174,6 +175,21 @@ pub fn skeletal_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Skelet
         skins: skin_materials(vm, actor),
         lighting: actor_lighting(vm, actor),
     })
+}
+
+/// Retail draws a vertex mesh only while its actor has a `Texture` or its zone or the level has an environment map,
+/// though it binds none of them. The zone is the one at the actor's location.
+pub fn vertex_mesh_gated(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> bool {
+    let Some(mesh) = vm.store.object_of(actor, classes::Actor::Mesh).filter(|_| vm.draw_type_of(actor) == Some(EDrawType::Mesh)) else { return false };
+    if !vm.store.is_a(mesh, VERT_MESH_CLASS) && !vm.stub_is_a(mesh, VERT_MESH_CLASS) {
+        return false;
+    }
+    let maps = [vm.zone_at(vm.store.location(actor)), vm.level()].map(|info| info.and_then(|info| vm.store.object_of(info, classes::ZoneInfo::EnvironmentMap)));
+    !vertex_draw_gate_open(vm.store.object_of(actor, classes::Actor::Texture), maps)
+}
+
+fn vertex_draw_gate_open(texture: Option<ObjectId>, environment_maps: [Option<ObjectId>; 2]) -> bool {
+    texture.is_some() || environment_maps.iter().any(Option::is_some)
 }
 
 fn drawn_path(vm: &Vm<impl LoaderRef>, actor: ObjectId, draw_type: EDrawType, property: impl PropertyName) -> Option<String> {
@@ -396,7 +412,7 @@ fn liquid_role(is_a: impl Fn(Kind) -> bool) -> Option<LiquidRole> {
 }
 
 pub fn emitter_properties(vm: &Vm<impl LoaderRef>, emitter: ObjectId) -> EmitterProperties {
-    let kind = [(Kind::StripEmitter, EmitterKind::Strip), (Kind::SuperSpriteEmitter, EmitterKind::SuperSprite), (Kind::MeshEmitter, EmitterKind::Mesh), (Kind::BeamEmitter, EmitterKind::Beam)]
+    let kind = [(Kind::StripEmitter, EmitterKind::Strip), (Kind::SuperSpriteEmitter, EmitterKind::SuperSprite), (Kind::MeshEmitter, EmitterKind::Mesh), (Kind::BeamEmitter, EmitterKind::Beam), (Kind::SparkEmitter, EmitterKind::Spark)]
         .into_iter()
         .find_map(|(class, kind)| vm.store.is_a(emitter, class).then_some(kind))
         .unwrap_or(EmitterKind::Sprite);
@@ -425,6 +441,7 @@ fn property_value(vm: &Vm<impl LoaderRef>, value: &Value) -> PropertyValue {
         &Value::Rotator(r) => PropertyValue::Struct(<[i32; 3]>::from(r).map(PropertyValue::Int).to_vec()),
         Value::Array(items) => PropertyValue::Array(items.iter().map(|item| property_value(vm, item)).collect()),
         &Value::Object(object) => PropertyValue::Object(object.map(|object| vm.store.object(object).path.clone())),
+        &Value::Name(name) => PropertyValue::Name(vm.store.name(name).to_owned()),
         _ => PropertyValue::Int(0),
     }
 }
@@ -515,7 +532,7 @@ pub fn projector_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Proje
 
 #[cfg(test)]
 mod tests {
-    use super::{CombineOps, CombinedSkin, Kind, LiquidRole, SkinMaterial, Value, Vm, classes, liquid_role, look_key, skin_material};
+    use super::{CombineOps, CombinedSkin, Kind, LiquidRole, SkinMaterial, Value, Vm, classes, liquid_role, look_key, skin_material, vertex_draw_gate_open};
     use p2_test_package::{PackageBuilder, PropertyType};
 
     #[test]
@@ -553,6 +570,15 @@ mod tests {
         assert_eq!(role(&[Kind::FluidFeeder]), Some(LiquidRole::Stream));
         assert_eq!(role(&[Kind::FluidSplashEmitter]), Some(LiquidRole::Splash));
         assert_eq!(role(&[Kind::Emitter]), None);
+    }
+
+    #[test]
+    fn a_vertex_mesh_draws_with_a_texture_or_either_environment_map_and_not_without() {
+        let set = Some(p2_vm::ObjectId::from_index(3));
+        assert!(!vertex_draw_gate_open(None, [None, None]));
+        assert!(vertex_draw_gate_open(set, [None, None]));
+        assert!(vertex_draw_gate_open(None, [set, None]));
+        assert!(vertex_draw_gate_open(None, [None, set]));
     }
 
     #[test]

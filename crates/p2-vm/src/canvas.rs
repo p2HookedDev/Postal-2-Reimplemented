@@ -9,11 +9,14 @@ use crate::enums::ERenderStyle;
 use crate::natives::{bool_arg, float_arg, given, int_arg, object_arg, optional_bool, rot3, str_arg, vec3};
 use crate::{Error, InteractionOrder, Kind, LoaderRef, NEAR_CLIPPING_PLANE, ObjectId, ObjectStore, Value, Vm};
 use crate::classes;
+use crate::stats::{LINE_COLOR, StatFlow, StatRow, StatTime, TITLE_COLOR, stat_rows};
 
 const CHAR_WIDTH: f32 = 8.0;
 const CHAR_HEIGHT: f32 = 16.0;
 const PORTAL_FOV: f32 = 90.0;
 const PIXEL_CENTRE: f32 = 0.5;
+const FRAME_RATE_MARGIN: i32 = 16;
+const FRAME_RATE_TOP: f32 = 96.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CanvasItem {
@@ -36,12 +39,30 @@ pub(crate) struct Canvas {
     paths: FxHashMap<ObjectId, Arc<str>>,
     fonts: FxHashMap<ObjectId, Option<Arc<Font>>>,
     hud_inset: f32,
+    frame_seconds: f32,
+    stat_ms: [f32; StatTime::COUNT],
     size: [f32; 2],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Align {
+    Left,
+    Center,
 }
 
 impl<L: LoaderRef> Vm<L> {
     pub fn set_hud_inset(&mut self, inset: f32) {
         self.media.canvas.hud_inset = inset;
+    }
+
+    /// The last drawn frame's length, which the `STAT FPS` readout shows as a rate.
+    pub fn set_frame_seconds(&mut self, seconds: f32) {
+        self.media.canvas.frame_seconds = seconds;
+        self.media.canvas.stat_ms[StatTime::Frame as usize] = seconds * 1000.0;
+    }
+
+    pub fn set_stat_time(&mut self, stat: StatTime, time: std::time::Duration) {
+        self.media.canvas.stat_ms[stat as usize] = time.as_secs_f32() * 1000.0;
     }
 
     fn size_canvas(&mut self, canvas: ObjectId, width: f32, height: f32) {
@@ -75,6 +96,8 @@ impl<L: LoaderRef> Vm<L> {
         self.process_interactions("Process_PreRender", Value::Object(Some(canvas)), InteractionOrder::LocalFirst)?;
         if let Some(hud) = hud {
             self.event(hud, crate::states::Event::WorldSpaceOverlays, Vec::new())?;
+        }
+        if let Some(hud) = hud.filter(|_| self.shows(controller, crate::show::SHOW_ACTORS)) {
             let inset = self.media.canvas.hud_inset.clamp(0.0, width / 2.0).floor();
             if inset > 0.0 {
                 self.size_canvas(canvas, width - 2.0 * inset, height);
@@ -87,8 +110,60 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         self.process_interactions("Process_PostRender", Value::Object(Some(canvas)), InteractionOrder::LocalFirst)?;
+        self.draw_frame_rate(canvas);
+        self.draw_stats(canvas);
         let next = Vec::with_capacity(self.media.canvas.items.len());
         Ok(std::mem::replace(&mut self.media.canvas.items, next))
+    }
+
+    /// Retail's stats readout: the rate in the canvas's medium font, its right end 16 pixels from the right edge.
+    fn draw_frame_rate(&mut self, canvas: ObjectId) {
+        let Some((text, color)) = self.frame_rate_readout(self.media.canvas.frame_seconds) else { return };
+        let font = self.store.object_of(canvas, classes::Canvas::MedFont);
+        if let Some(font) = font {
+            self.load_font(font);
+        }
+        let store = &self.store;
+        let clip = [store.float_of(canvas, classes::Canvas::ClipX), store.float_of(canvas, classes::Canvas::ClipY)];
+        let org = [store.float_of(canvas, classes::Canvas::OrgX), store.float_of(canvas, classes::Canvas::OrgY)];
+        let size_x = store.int_of(canvas, classes::Canvas::SizeX);
+        let font = self.media.canvas.canvas_font(store, canvas, font);
+        let Some(measured) = font.wrapped_print(&text, [0.0; 2], clip, Align::Left) else { return };
+        let at = [(size_x - measured.size[0] - FRAME_RATE_MARGIN) as f32, FRAME_RATE_TOP];
+        let Some(wrapped) = font.wrapped_print(&text, at, clip, Align::Left) else { return };
+        for line in wrapped.lines {
+            self.media.canvas.items.push(CanvasItem::Text { text: line.text, position: [(org[0] + line.x as f32).round(), (org[1] + line.y.trunc()).round()], scale: font.scale, color, font: font.path(), clip: None, underlined: Vec::new() });
+        }
+    }
+
+    fn draw_stats(&mut self, canvas: ObjectId) {
+        let Some(engine) = self.host.client.engine else { return };
+        let stat_ms = self.media.canvas.stat_ms;
+        let rows = stat_rows(|flag| self.store.int_of(engine, flag) != 0, |stat| stat_ms[stat as usize]);
+        if rows.is_empty() {
+            return;
+        }
+        let font = self.store.object_of(canvas, classes::Canvas::SmallFont);
+        if let Some(font) = font {
+            self.load_font(font);
+        }
+        let store = &self.store;
+        let clip = [store.float_of(canvas, classes::Canvas::ClipX), store.float_of(canvas, classes::Canvas::ClipY)];
+        let org = [store.float_of(canvas, classes::Canvas::OrgX), store.float_of(canvas, classes::Canvas::OrgY)];
+        let mut flow = StatFlow::new(store.int_of(canvas, classes::Canvas::SizeY) as f32);
+        let font = self.media.canvas.canvas_font(store, canvas, font);
+        for row in rows {
+            let at = flow.next(&row);
+            let (text, color) = match row {
+                StatRow::Title(title) => (title.to_owned(), TITLE_COLOR),
+                StatRow::Line(line) => (line, LINE_COLOR),
+            };
+            let Some(wrapped) = font.wrapped_print(&text, at, clip, Align::Left) else { continue };
+            for line in wrapped.lines {
+                self.media.canvas.items.push(CanvasItem::Text { text: line.text, position: [(org[0] + line.x as f32).round(), (org[1] + line.y.trunc()).round()], scale: font.scale, color, font: font.path(), clip: None, underlined: Vec::new() });
+            }
+            flow.y = wrapped.cur[1];
+        }
     }
 
     fn load_font(&mut self, font: ObjectId) {
@@ -199,9 +274,9 @@ impl Canvas {
         kept
     }
 
-    fn canvas_font(&mut self, store: &ObjectStore, canvas: ObjectId) -> CanvasFont {
+    fn canvas_font(&mut self, store: &ObjectStore, canvas: ObjectId, font: Option<ObjectId>) -> CanvasFont {
         let scale = [store.float_of(canvas, classes::Canvas::FontScaleX), store.float_of(canvas, classes::Canvas::FontScaleY)].map(|s| if s == 0.0 { 1.0 } else { s });
-        let font = store.object_of(canvas, classes::Canvas::Font).and_then(|font| self.fonts.get(&font).cloned().flatten().map(|found| (self.canvas_path(store, font), found)));
+        let font = font.and_then(|font| self.fonts.get(&font).cloned().flatten().map(|found| (self.canvas_path(store, font), found)));
         CanvasFont { font, scale, space: [store.float_of(canvas, classes::Canvas::SpaceX), store.float_of(canvas, classes::Canvas::SpaceY)] }
     }
 
@@ -216,7 +291,7 @@ impl Canvas {
         match native {
             Native::StrLen => {
                 let clip = [float_of(store, classes::Canvas::ClipX), float_of(store, classes::Canvas::ClipY)];
-                let size = self.canvas_font(store, canvas).wrapped_print(str_arg(args, 0), [0.0; 2], clip, false).map_or([0; 2], |wrapped| wrapped.size);
+                let size = self.canvas_font(store, canvas, store.object_of(canvas, classes::Canvas::Font)).wrapped_print(str_arg(args, 0), [0.0; 2], clip, Align::Left).map_or([0; 2], |wrapped| wrapped.size);
                 for property in [classes::Canvas::CurX, classes::Canvas::CurY] {
                     store.set(canvas, property, Value::Float(float_of(store, property).trunc()));
                 }
@@ -228,7 +303,7 @@ impl Canvas {
                 if store.object_of(canvas, classes::Canvas::Font).is_none() {
                     return Ok(None);
                 }
-                let size = self.canvas_font(store, canvas).clipped_len(str_arg(args, 0));
+                let size = self.canvas_font(store, canvas, store.object_of(canvas, classes::Canvas::Font)).clipped_len(str_arg(args, 0));
                 for (slot, value) in args.iter_mut().skip(1).zip(size) {
                     *slot = Value::Float(value as f32);
                 }
@@ -237,7 +312,7 @@ impl Canvas {
                 if store.object_of(canvas, classes::Canvas::Font).is_none() {
                     return Ok(None);
                 }
-                let font = self.canvas_font(store, canvas);
+                let font = self.canvas_font(store, canvas, store.object_of(canvas, classes::Canvas::Font));
                 let (org, clip) = ([float_of(store, classes::Canvas::OrgX), float_of(store, classes::Canvas::OrgY)], [float_of(store, classes::Canvas::ClipX), float_of(store, classes::Canvas::ClipY)]);
                 let at = [float_of(store, classes::Canvas::CurX) as i32, float_of(store, classes::Canvas::CurY) as i32];
                 let (kept, start, underlined) = font.clip_text(str_arg(args, 0), at, clip, optional_bool(args, 1).unwrap_or(false));
@@ -251,10 +326,10 @@ impl Canvas {
                 if ERenderStyle::from_byte(style(store)) == Some(ERenderStyle::None) || store.object_of(canvas, classes::Canvas::Font).is_none() {
                     return Ok(None);
                 }
-                let font = self.canvas_font(store, canvas);
+                let font = self.canvas_font(store, canvas, store.object_of(canvas, classes::Canvas::Font));
                 let (org, clip) = ([float_of(store, classes::Canvas::OrgX), float_of(store, classes::Canvas::OrgY)], [float_of(store, classes::Canvas::ClipX), float_of(store, classes::Canvas::ClipY)]);
                 let cur = [float_of(store, classes::Canvas::CurX), float_of(store, classes::Canvas::CurY)];
-                let (size, cur) = match font.wrapped_print(str_arg(args, 0), cur, clip, store.flag_of(canvas, classes::Canvas::bCenter)) {
+                let (size, cur) = match font.wrapped_print(str_arg(args, 0), cur, clip, if store.flag_of(canvas, classes::Canvas::bCenter) { Align::Center } else { Align::Left }) {
                     Some(wrapped) => {
                         let (color, bottom) = (color(store), store.int_of(canvas, classes::Canvas::SizeY) as f32);
                         for line in wrapped.lines.into_iter().filter(|line| org[1] + line.y < bottom && org[1] + line.y + line.height as f32 > 0.0) {
@@ -384,7 +459,7 @@ impl CanvasFont {
     }
 
     // Text stops at its first newline, as in retail.
-    fn wrapped_print(&self, text: &str, mut cur: [f32; 2], clip: [f32; 2], center: bool) -> Option<Wrapped> {
+    fn wrapped_print(&self, text: &str, mut cur: [f32; 2], clip: [f32; 2], align: Align) -> Option<Wrapped> {
         if clip[0] < 0.0 || clip[1] < 0.0 {
             return None;
         }
@@ -409,7 +484,7 @@ impl CanvasFont {
             if clean_end == 0 {
                 break;
             }
-            let x = if center { ((clip[0] - clean[0] as f32) * 0.5 + cur[0]) as i32 } else { cur[0] as i32 };
+            let x = if align == Align::Center { ((clip[0] - clean[0] as f32) * 0.5 + cur[0]) as i32 } else { cur[0] as i32 };
             lines.push(WrappedLine { text: rest[..clean_end].iter().collect(), x, y: cur[1], height: clean[1] });
             cur = [0.0, cur[1] + clean[1] as f32];
             size = [size[0].max(clean[0]), size[1] + clean[1]];
@@ -577,7 +652,7 @@ mod slot_tests {
 
 #[cfg(test)]
 mod clip_tests {
-    use super::{CanvasFont, CanvasItem, Wrapped, clip_tile, inset_hud_items};
+    use super::{Align, CanvasFont, CanvasItem, Wrapped, clip_tile, inset_hud_items};
 
     #[test]
     fn only_a_tile_across_the_narrowed_canvas_fills_the_window() {
@@ -642,14 +717,14 @@ mod clip_tests {
     fn wrapped_text_breaks_at_words_and_stops_at_a_newline() {
         let font = font([0.0; 2]);
         let lines = |wrapped: &Wrapped| wrapped.lines.iter().map(|line| (line.text.clone(), line.x, line.y)).collect::<Vec<_>>();
-        let Some(one) = font.wrapped_print("aa bb", [0.0; 2], [40.0, 100.0], false) else { panic!() };
+        let Some(one) = font.wrapped_print("aa bb", [0.0; 2], [40.0, 100.0], Align::Left) else { panic!() };
         assert_eq!((lines(&one), one.size, one.cur), (vec![("aa bb".to_owned(), 0, 0.0)], [40, 16], [0.0, 16.0]));
-        let Some(two) = font.wrapped_print("aa bb", [0.0; 2], [30.0, 100.0], false) else { panic!() };
+        let Some(two) = font.wrapped_print("aa bb", [0.0; 2], [30.0, 100.0], Align::Left) else { panic!() };
         assert_eq!((lines(&two), two.size, two.cur), (vec![("aa".to_owned(), 0, 0.0), ("bb".to_owned(), 0, 16.0)], [16, 32], [0.0, 32.0]));
-        let Some(newline) = font.wrapped_print("a\nb", [0.0; 2], [40.0, 100.0], false) else { panic!() };
+        let Some(newline) = font.wrapped_print("a\nb", [0.0; 2], [40.0, 100.0], Align::Left) else { panic!() };
         assert_eq!(lines(&newline), vec![("a".to_owned(), 0, 0.0)]);
-        let Some(centered) = font.wrapped_print("aa", [0.0; 2], [40.0, 100.0], true) else { panic!() };
+        let Some(centered) = font.wrapped_print("aa", [0.0; 2], [40.0, 100.0], Align::Center) else { panic!() };
         assert_eq!(lines(&centered), vec![("aa".to_owned(), 12, 0.0)]);
-        assert!(font.wrapped_print("aa", [0.0; 2], [-1.0, 100.0], false).is_none());
+        assert!(font.wrapped_print("aa", [0.0; 2], [-1.0, 100.0], Align::Left).is_none());
     }
 }

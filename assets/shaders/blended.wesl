@@ -7,13 +7,16 @@ import bevy_pbr::{
     },
 };
 import package::p2_render::projector::{cluster_ranges, decal_list, mesh_target, project};
-import package::p2_render::layer_bindings::{apply_layers, combined_base, post_lighting};
+import package::p2_render::layer_bindings::{apply_layers, combined_base, post_lighting, projected_base_uv};
 import package::p2_render::material_layers::material_layers;
 
 @fragment
 fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
     let layers = material_layers(vertex_output);
+    var projected = vertex_output;
+@if(VERTEX_UVS_A)
+    projected.uv = projected_base_uv(mat2x4(layers.base_u, layers.base_v), vertex_output.uv);
+    var pbr_input = pbr_input_from_standard_material(projected, is_front);
     pbr_input.material.base_color = combined_base(vertex_output, pbr_input, layers);
     let base_alpha = pbr_input.material.base_color.a;
     pbr_input.material.base_color = alpha_discard(

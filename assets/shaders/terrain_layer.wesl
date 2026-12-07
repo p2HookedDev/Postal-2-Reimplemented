@@ -7,7 +7,7 @@ import bevy_pbr::{
     },
 };
 import package::p2_render::projector::{cluster_ranges, decal_list, pool_at, pool_mirror, project, wet_color, POOL_EVEN_TONE, TARGET_TERRAIN};
-import package::p2_render::layer_bindings::{apply_layers, combined_base, post_lighting};
+import package::p2_render::layer_bindings::{apply_layers, combined_base, post_lighting, projected_base_uv};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::dynamic_light::dynamic_light;
 import package::p2_render::modern::is_modern;
@@ -31,8 +31,10 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         light = input.color.rgb;
         input.color = vec4(1.0);
     }
-    var pbr_input = pbr_input_from_standard_material(input, is_front);
     let layers = material_layers(vertex_output);
+@if(VERTEX_UVS_A)
+    input.uv = projected_base_uv(mat2x4(layers.base_u, layers.base_v), vertex_output.uv);
+    var pbr_input = pbr_input_from_standard_material(input, is_front);
     pbr_input.material.base_color = combined_base(vertex_output, pbr_input, layers);
     @if(BINDLESS) {
         let index = indices(vertex_output);

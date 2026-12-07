@@ -1,11 +1,16 @@
 use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::camera::visibility::NoFrustumCulling;
+use bevy::color::Color;
+use bevy::ecs::hierarchy::ChildOf;
 use bevy::ecs::prelude::{Add, Changed, Commands, Component, On, Query, ResMut};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::math::Vec3;
 use bevy::mesh::{Indices, Mesh, Mesh3d, PrimitiveTopology, VertexAttributeValues};
+use bevy::pbr::{MeshMaterial3d, StandardMaterial};
+use bevy::transform::components::Transform;
 use p2_bevy_assets::to_bevy;
+use p2_math::Vector;
 use p2_particles::FluidVertex;
 use crate::world::scene::{MaterialImages, SectionView};
 use crate::world::view::{ActorLook, ActorMaterials};
@@ -16,6 +21,7 @@ pub struct FluidDrawn {
     pub vertices: Vec<FluidVertex>,
     pub indices: Vec<u32>,
     pub seconds: f32,
+    pub bounding_box: Option<(Vector, Vector)>,
 }
 
 #[derive(Component)]
@@ -53,6 +59,20 @@ fn add_fluid_draw(
     let mut draw = commands.entity(entity);
     draw.insert((Mesh3d(mesh.clone()), NoFrustumCulling, FluidDraw { mesh }));
     material.insert(&mut draw);
+    if let Some((min, max)) = fluid.bounding_box {
+        let lines = StandardMaterial { base_color: Color::WHITE, unlit: true, ..StandardMaterial::default() };
+        commands.spawn((Mesh3d(meshes.add(box_lines(min, max))), MeshMaterial3d(materials.materials.add(lines)), Transform::default(), ChildOf(entity)));
+    }
+}
+
+fn box_lines(min: Vector, max: Vector) -> Mesh {
+    let corners: Vec<[f32; 3]> = (0..8).map(|i| to_bevy([if i & 1 == 0 { min.x } else { max.x }, if i & 2 == 0 { min.y } else { max.y }, if i & 4 == 0 { min.z } else { max.z }])).collect();
+    let edges: Vec<u32> = (0..8u32).flat_map(|i| [1, 2, 4].into_iter().filter(move |bit| i & bit == 0).flat_map(move |bit| [i, i | bit])).collect();
+    let mut mesh = Mesh::new(PrimitiveTopology::LineList, RenderAssetUsages::default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; corners.len()]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, corners);
+    mesh.insert_indices(Indices::U32(edges));
+    mesh
 }
 
 /// No water skin reads the simulation's height alpha; retail's use of it is (unverified).
@@ -106,8 +126,6 @@ fn refill_fluids(changed: Query<(&FluidDrawn, &FluidDraw), Changed<FluidDrawn>>,
 mod tests {
     use super::*;
     use bevy::asset::AssetApp;
-    use bevy::pbr::StandardMaterial;
-    use p2_math::Vector;
 
     fn vertex(x: f32) -> FluidVertex {
         FluidVertex { position: Vector::new(x, 0.0, 0.0), normal: Vector::new(0.0, 0.0, 1.0), alpha: 255, uv: [0.0; 2] }
@@ -124,7 +142,7 @@ mod tests {
             .init_resource::<crate::world::view::ActorMaterialCache>()
             .init_resource::<crate::world::view::AnimatedMaterials>();
         let images = MaterialImages::default();
-        let drawn = FluidDrawn { images, vertices: vec![vertex(0.0), vertex(1.0), vertex(2.0)], indices: vec![0, 1, 2], seconds: 0.0 };
+        let drawn = FluidDrawn { images, vertices: vec![vertex(0.0), vertex(1.0), vertex(2.0)], indices: vec![0, 1, 2], seconds: 0.0, bounding_box: None };
         let fluid = app.world_mut().spawn(drawn).id();
         app.update();
         let first_x = |app: &App| {
@@ -139,5 +157,18 @@ mod tests {
         app.world_mut().get_mut::<FluidDrawn>(fluid).expect("the surface").vertices[0] = vertex(5.0);
         app.update();
         assert_eq!(first_x(&app), [5.0, 1.0, 2.0]);
+    }
+
+    #[test]
+    fn the_bounding_box_is_its_twelve_edges() {
+        let mesh = box_lines(Vector::new(-1.0, -2.0, -5.0), Vector::new(1.0, 2.0, 5.0));
+        let edges: Vec<usize> = mesh.indices().expect("indices").iter().collect();
+        assert_eq!(edges.len(), 24);
+        let Some(VertexAttributeValues::Float32x3(corners)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("no corners") };
+        for pair in edges.chunks(2) {
+            let (a, b) = (Vec3::from(corners[pair[0]]), Vec3::from(corners[pair[1]]));
+            assert_eq!((a - b).abs().cmpgt(Vec3::ZERO).bitmask().count_ones(), 1);
+        }
+        assert_eq!(mesh.primitive_topology(), PrimitiveTopology::LineList);
     }
 }

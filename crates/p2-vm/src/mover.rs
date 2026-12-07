@@ -139,7 +139,7 @@ impl<L: LoaderRef> Vm<L> {
                 && !self.store.is_deleted(other)
                 && self.store.is_a(other, Kind::Actor)
                 && !self.store.is_a(other, Kind::Brush)
-                && !self.is_based_on(other, mover)
+                && !self.is_joined_to(other, mover)
                 && blocking.blocked_by(self.blocking(other))
                 && self.primitive_overlaps(mover, other)
             {

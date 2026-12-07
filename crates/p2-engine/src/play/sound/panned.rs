@@ -8,25 +8,42 @@ use bevy::audio::{AudioSource, Decodable};
 use bevy::reflect::TypePath;
 use rodio::Source;
 
+use super::reverb::{AirFilter, BUS, SendCursor};
+
 const CENTRE: f32 = 0.5;
 
+struct Shared {
+    right: AtomicU32,
+    send: AtomicU32,
+    air: AtomicU32,
+}
+
 #[derive(Clone)]
-pub(crate) struct Pan(Arc<AtomicU32>);
+pub(crate) struct Pan(Arc<Shared>);
 
 impl Default for Pan {
     fn default() -> Self {
-        Self(Arc::new(AtomicU32::new(CENTRE.to_bits())))
+        Self(Arc::new(Shared { right: AtomicU32::new(CENTRE.to_bits()), send: AtomicU32::new(0), air: AtomicU32::new(1f32.to_bits()) }))
     }
 }
 
 impl Pan {
     pub(crate) fn set(&self, side: f32) {
-        self.0.store(((side.clamp(-1.0, 1.0) + 1.0) * 0.5).to_bits(), Ordering::Relaxed);
+        self.0.right.store(((side.clamp(-1.0, 1.0) + 1.0) * 0.5).to_bits(), Ordering::Relaxed);
     }
 
     fn gains(&self) -> [f32; 2] {
-        let right = f32::from_bits(self.0.load(Ordering::Relaxed));
+        let right = f32::from_bits(self.0.right.load(Ordering::Relaxed));
         [(1.0 - right).sqrt(), right.sqrt()]
+    }
+
+    pub(super) fn set_send(&self, level: f32, air: f32) {
+        self.0.send.store(level.to_bits(), Ordering::Relaxed);
+        self.0.air.store(air.to_bits(), Ordering::Relaxed);
+    }
+
+    fn send(&self) -> [f32; 2] {
+        [&self.0.send, &self.0.air].map(|value| f32::from_bits(value.load(Ordering::Relaxed)))
     }
 }
 
@@ -41,7 +58,7 @@ impl Decodable for PannedSound {
 
     fn decoder(&self) -> Self::Decoder {
         let inner = AudioSource { bytes: Arc::clone(&self.bytes) }.decoder();
-        Panned { mono: inner.channels().get() == 1, inner, pan: self.pan.clone(), right: None }
+        Panned { mono: inner.channels().get() == 1, inner, pan: self.pan.clone(), right: None, send: SendCursor::default(), air: AirFilter::default(), held: None }
     }
 }
 
@@ -50,6 +67,9 @@ pub(crate) struct Panned<S> {
     pan: Pan,
     mono: bool,
     right: Option<f32>,
+    send: SendCursor,
+    air: AirFilter,
+    held: Option<f32>,
 }
 
 impl<S: Source> Iterator for Panned<S> {
@@ -57,12 +77,24 @@ impl<S: Source> Iterator for Panned<S> {
 
     fn next(&mut self) -> Option<Self::Item> {
         if !self.mono {
-            return self.inner.next();
+            let sample = self.inner.next()?;
+            match self.held.take() {
+                None => self.held = Some(sample),
+                Some(left) if BUS.active() => BUS.send(&mut self.send, (left + sample) * 0.5 * self.pan.send()[0]),
+                Some(_) => {}
+            }
+            return Some(sample);
         }
         if let Some(right) = self.right.take() {
             return Some(right);
         }
-        let sample = self.inner.next()?;
+        let mut sample = self.inner.next()?;
+        // EAX's air absorption dulls a positioned sound's highs with distance; stereo sounds are not positioned.
+        if BUS.active() {
+            let [level, air] = self.pan.send();
+            sample = self.air.run(sample, air, BUS.hf_reference(), self.inner.sample_rate().get());
+            BUS.send(&mut self.send, sample * level);
+        }
         let [left, right] = self.pan.gains();
         self.right = Some(sample * right);
         Some(sample * left)
@@ -88,6 +120,7 @@ impl<S: Source> Source for Panned<S> {
 
     fn try_seek(&mut self, position: Duration) -> Result<(), rodio::source::SeekError> {
         self.right = None;
+        self.held = None;
         self.inner.try_seek(position)
     }
 }

@@ -1,6 +1,6 @@
 use bevy::camera::primitives::MeshAabb;
 use p2_math::Vector;
-use p2_particles::{CollisionHit, CoordinateSystem, DirectionUsage, EmitterKind, MeshParticle, Owner, RangeVector};
+use p2_particles::{BeamEnd, CollisionHit, CoordinateSystem, DirectionUsage, EmitterKind, MeshParticle, Owner, RangeVector};
 use p2_vm::classes::Fluid;
 use p2_vm::{ESoundOcclusion, FluidType, PlayedSound};
 
@@ -34,7 +34,6 @@ pub(super) struct ParticleActor {
     draws: Vec<EmitterDraw>,
     objects: Vec<ObjectId>,
     bounds: Option<(Vec3, Vec3)>,
-    buffers: DrawBuffers,
     zone_box: Option<[Vec3; 3]>,
     overlay: Option<usize>,
     name: String,
@@ -65,10 +64,6 @@ struct Turn {
 
 const PARALLEL_EMITTERS: usize = 32;
 
-#[derive(Default)]
-struct DrawBuffers {
-    strip_order: Vec<usize>,
-}
 
 #[derive(Default)]
 struct ParticleFrames {
@@ -181,7 +176,7 @@ impl Session {
             t.times.add("spawned: emitters: log", started);
             let started = std::time::Instant::now();
             let seed = t.particles.actors.len() as u32 + 1;
-            t.particles.actors.push(ParticleActor { actor, simulation: Emitter::new(emitter.settings, props, seed), parent, draws, objects, bounds: None, buffers: DrawBuffers::default(), zone_box: None, overlay: None, name, zone_seen: true, drawn: true, born: std::time::Instant::now(), peak: 0, frames: ParticleFrames::default(), turn: Turn::default(), puddle_seed: (emitter.liquid == Some(LiquidRole::Puddle)).then(|| liquid_flow::puddle_seed(seed)), liquid: emitter.liquid, fluid: None, burning: false, tag: emitter.tag });
+            t.particles.actors.push(ParticleActor { actor, simulation: Emitter::new(emitter.settings, props, seed), parent, draws, objects, bounds: None, zone_box: None, overlay: None, name, zone_seen: true, drawn: true, born: std::time::Instant::now(), peak: 0, frames: ParticleFrames::default(), turn: Turn::default(), puddle_seed: (emitter.liquid == Some(LiquidRole::Puddle)).then(|| liquid_flow::puddle_seed(seed)), liquid: emitter.liquid, fluid: None, burning: false, tag: emitter.tag });
             t.times.add("spawned: emitters: simulation", started);
             let started = std::time::Instant::now();
             if let Some(world) = t.play.world_mut() {
@@ -327,10 +322,13 @@ fn update_particles(t: &mut ParticleParams) {
     let leaves = collision.as_deref().map(|world| &world.model).filter(|model| !model.leaves.is_empty());
     let (mut removed, mut finished) = (Vec::new(), Vec::new());
     let forces: Arc<[_]> = world.actor_forces().into();
+    let beam_ends = world.beam_ends().to_vec();
     let in_frustum = frustum_test(&t.view.cameras, &t.view.projections, world.origin());
     let canvas = &t.hud.canvas_actors;
     let particles = &mut *t.particles;
     let shown = 1.0 - world.shown.clock.behind();
+    let flags = world.show_flags();
+    let emitters_shown = p2_vm::show_bit_on(flags, p2_vm::SHOW_PARTICLES) && p2_vm::show_bit_on(flags, p2_vm::SHOW_ACTORS);
     t.drawn.eye = eye;
     particles.actors.retain_mut(|p| {
         let Some(actor) = world.actor(p.actor) else { return true };
@@ -352,7 +350,7 @@ fn update_particles(t: &mut ParticleParams) {
         p.overlay = actor.attachment.as_ref().and_then(|attachment| overlay_slot(world, canvas, attachment.base));
         let turn = emitter_turn(world.place(p.actor), actor, step, shown);
         let (hidden, here) = (turn.hidden, turn.here);
-        let zone_seen = t.view.zone_culled.get(p.parent).ok().is_none_or(|shown| *shown != Visibility::Hidden);
+        let zone_seen = (emitters_shown || p.overlay.is_some()) && t.view.zone_culled.get(p.parent).ok().is_none_or(|shown| *shown != Visibility::Hidden);
         let with_here = |bounds: Option<(Vec3, Vec3)>| bounds.map(|(min, max)| (min.min(here), max.max(here)));
         let in_frustum_now = in_frustum(with_here(p.bounds));
         let drawn = !hidden && zone_seen && in_frustum_now;
@@ -369,6 +367,9 @@ fn update_particles(t: &mut ParticleParams) {
         if p.simulation.emitters().iter().any(|e| e.props().use_actor_forces) {
             p.simulation.set_actor_forces(forces.clone());
         }
+        for ((_, index), locations) in beam_ends.iter().filter(|((actor, _), _)| *actor == p.actor) {
+            p.simulation.set_beam_hit_actors(*index, locations);
+        }
         p.turn = turn;
         true
     });
@@ -379,9 +380,7 @@ fn update_particles(t: &mut ParticleParams) {
         }
         p.turn.seen_box = if p.turn.hidden { None } else { particles_box(p) };
         p.turn.seen = !p.turn.hidden && p.zone_seen && in_frustum(p.turn.seen_box);
-        let mut buffers = std::mem::take(&mut p.buffers);
-        fill_draw_buffers(p, &mut buffers, slot, p.turn.seen, view);
-        p.buffers = buffers;
+        fill_draw_buffers(p, slot, p.turn.seen, view);
     };
     let slots = &mut t.drawn.actors;
     slots.resize_with(particles.actors.len(), Default::default);
@@ -413,6 +412,11 @@ fn update_particles(t: &mut ParticleParams) {
         particles.index_particle_emitters();
     }
     world.wants_forces = particles.actors.iter().any(|p| p.simulation.emitters().iter().any(|e| e.props().use_actor_forces));
+    world.beam_tags = particles
+        .actors
+        .iter()
+        .flat_map(|p| p.simulation.emitters().iter().enumerate().filter(|(_, e)| e.props().beam.end_by == BeamEnd::Actor).map(move |(index, e)| ((p.actor, index), e.props().beam.end_points.iter().map(|point| point.actor_tag.clone()).collect())))
+        .collect();
     for actor in removed {
         world.unwatch(actor);
     }

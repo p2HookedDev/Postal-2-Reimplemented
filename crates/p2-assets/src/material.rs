@@ -4,6 +4,7 @@ use p2_script::{ObjectProperties, Objects, Resolve, Source};
 use crate::{Error, SurfaceClass};
 
 const MATERIAL: &str = "Material";
+const CUBEMAP: &str = "Cubemap";
 const MATERIAL1: &str = "Material1";
 const MATERIAL2: &str = "Material2";
 const MASK: &str = "Mask";
@@ -16,6 +17,11 @@ const TWO_SIDED: &str = "TwoSided";
 const SELF_ILLUMINATION: &str = "SelfIllumination";
 const U_OFFSET: &str = "UOffset";
 const V_OFFSET: &str = "VOffset";
+const TEX_COORDS_UNCHANGED: u8 = 13;
+const TEX_COORD_SOURCE: &str = "TexCoordSource";
+const TEX_COORD_PROJECTED: &str = "TexCoordProjected";
+const TEX_COORD_COUNT: &str = "TexCoordCount";
+const MODULATE_STATIC_LIGHTING_2X: &str = "ModulateStaticLighting2X";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BaseTexture {
@@ -66,6 +72,25 @@ impl OscillationType {
             1 => Self::Stretch,
             2 => Self::StretchRepeat,
             _ => Self::Other,
+        }
+    }
+}
+
+/// How many transformed coordinates a projected `TexModifier` keeps; the last of them divides the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TexCoordCount {
+    Two,
+    Three,
+    Four,
+}
+
+impl TexCoordCount {
+    fn from_byte(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Two),
+            1 => Some(Self::Three),
+            2 => Some(Self::Four),
+            _ => None,
         }
     }
 }
@@ -208,24 +233,21 @@ pub enum UvModifier {
     Scaler { scale: [f32; 2], offset: [f32; 2] },
     Rotator { rotation: [i32; 3], kind: TexRotation, offset: [f32; 2] },
     Oscillator { rate: [f32; 2], phase: [f32; 2], amplitude: [f32; 2], kind: [OscillationType; 2], offset: [f32; 2] },
+    Projected { count: TexCoordCount },
 }
 
-pub type UvMatrix = [[f32; 3]; 2];
+/// W is the third transformed coordinate: a stream coordinate enters as (u, v, 1, 0), so the fourth is 0.
+pub type UvMatrix = [[f32; 3]; 3];
 
-const UV_IDENTITY: UvMatrix = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+const UV_IDENTITY: UvMatrix = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 fn uv_then(a: UvMatrix, b: UvMatrix) -> UvMatrix {
-    let row = |r: [f32; 3]| [
-        r[0] * a[0][0] + r[1] * a[1][0],
-        r[0] * a[0][1] + r[1] * a[1][1],
-        r[0] * a[0][2] + r[1] * a[1][2] + r[2],
-    ];
-    [row(b[0]), row(b[1])]
+    b.map(|r| std::array::from_fn(|j| r[0] * a[0][j] + r[1] * a[1][j] + r[2] * a[2][j]))
 }
 
 fn around(m: UvMatrix, pivot: [f32; 2]) -> UvMatrix {
-    let to = [[1.0, 0.0, -pivot[0]], [0.0, 1.0, -pivot[1]]];
-    let back = [[1.0, 0.0, pivot[0]], [0.0, 1.0, pivot[1]]];
+    let to = [[1.0, 0.0, -pivot[0]], [0.0, 1.0, -pivot[1]], [0.0, 0.0, 1.0]];
+    let back = [[1.0, 0.0, pivot[0]], [0.0, 1.0, pivot[1]], [0.0, 0.0, 1.0]];
     uv_then(uv_then(to, m), back)
 }
 
@@ -235,9 +257,10 @@ impl UvModifier {
         match *self {
             Self::Panner { direction, rate } => {
                 let [du, dv] = direction.map(|d| (f64::from(d * rate) * seconds).fract() as f32);
-                [[1.0, 0.0, du], [0.0, 1.0, dv]]
+                [[1.0, 0.0, du], [0.0, 1.0, dv], [0.0, 0.0, 1.0]]
             }
-            Self::Scaler { scale, offset } => [[scale[0], 0.0, offset[0]], [0.0, scale[1], offset[1]]],
+            Self::Scaler { scale, offset } => [[scale[0], 0.0, offset[0]], [0.0, scale[1], offset[1]], [0.0, 0.0, 1.0]],
+            Self::Projected { .. } => UV_IDENTITY,
             Self::Rotator { rotation, kind, offset } => {
                 let rotation = match kind {
                     TexRotation::Fixed => rotation,
@@ -251,7 +274,7 @@ impl UvModifier {
                     }),
                 };
                 let [x, y, z] = p2_math::axes_at(rotation.map(p2_math::radians));
-                around([[x.x, y.x, z.x], [x.y, y.y, z.y]], pivot(offset))
+                around([[x.x, y.x, z.x], [x.y, y.y, z.y], [x.z, y.z, z.z]], pivot(offset))
             }
             Self::Oscillator { rate, phase, amplitude, kind, offset } => {
                 let value = |axis: usize| {
@@ -276,10 +299,100 @@ impl UvModifier {
 pub fn uv_matrix(modifiers: &[UvModifier], seconds: f64, size: [f32; 2]) -> UvMatrix {
     modifiers.iter().rev().fold(UV_IDENTITY, |m, modifier| uv_then(m, modifier.matrix(seconds, size)))
 }
+
+impl UvModifier {
+    /// Rows hold the divisor's u, v weights in their fourth slots; a divisor without a constant term draws undivided.
+    pub fn projected_rows(modifiers: &[Self], seconds: f64, size: [f32; 2]) -> [[f32; 4]; 2] {
+        let [u, v, w] = uv_matrix(modifiers, seconds, size);
+        let plain = |[a, b, c]: [f32; 3]| [a, b, c, 0.0];
+        let count = modifiers.iter().rev().find_map(|modifier| match modifier {
+            Self::Projected { count } => Some(*count),
+            _ => None,
+        });
+        let (rows, divisor) = match count {
+            Some(TexCoordCount::Two) => ([u, [0.0; 3]], v),
+            Some(TexCoordCount::Three) => ([u, v], w),
+            // The fourth coordinate is always 0 here, so retail divides by zero; drawn undivided.
+            Some(TexCoordCount::Four) | None => return [plain(u), plain(v)],
+        };
+        if divisor[2] == 0.0 {
+            return [plain(u), plain(v)];
+        }
+        let [a, b] = rows.map(|row| row.map(|x| x / divisor[2]));
+        [[a[0], a[1], a[2], divisor[0] / divisor[2]], [b[0], b[1], b[2], divisor[1] / divisor[2]]]
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FinalBlend {
     pub blending: FrameBufferBlending,
     pub alpha_ref: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Depth {
+    pub write: bool,
+    pub test: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FadeKind {
+    Linear,
+    Sinusoidal,
+    /// Any other `ColorFadeType` byte: retail draws `Color1` alone.
+    Other,
+}
+
+impl FadeKind {
+    pub fn from_byte(byte: u8) -> Self {
+        match byte {
+            0 => Self::Linear,
+            1 => Self::Sinusoidal,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fade {
+    pub color1: [u8; 4],
+    pub color2: [u8; 4],
+    pub period: f32,
+    pub phase: f32,
+    pub kind: FadeKind,
+}
+
+impl Fade {
+    /// The plane to byte step floors times 256 and clamps (unverified).
+    pub fn color(&self, seconds: f64) -> [u8; 4] {
+        let time = (seconds as f32 + self.phase) / self.period;
+        let percent = match self.kind {
+            FadeKind::Sinusoidal => 0.5 + (f64::from(time) * std::f64::consts::PI * 0.5).cos() as f32 * 0.5,
+            FadeKind::Linear => {
+                let cycle = time.floor();
+                let into = time - cycle;
+                if cycle as i32 % 2 == 0 { 1.0 - into } else { into }
+            }
+            FadeKind::Other => return self.color1,
+        };
+        std::array::from_fn(|i| {
+            let plane = f32::from(self.color1[i]) / 255.0 * percent + f32::from(self.color2[i]) / 255.0 * (1.0 - percent);
+            (plane * 256.0).floor().clamp(0.0, 255.0) as u8
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FadeLayer {
+    pub fade: Fade,
+    pub outer: Option<[u8; 4]>,
+}
+
+impl FadeLayer {
+    pub fn color(&self, seconds: f64) -> [u8; 4] {
+        let fade = self.fade.color(seconds);
+        let outer = self.outer.unwrap_or([255; 4]);
+        std::array::from_fn(|i| p2_math::mul_byte_round(outer[i], fade[i]))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -296,7 +409,12 @@ pub struct RenderState {
     pub alpha_ref: Option<u8>,
     /// The innermost `FinalBlend`: as in retail, each one met overwrites the frame buffer state.
     pub final_blend: Option<FinalBlend>,
+    pub depth: Option<Depth>,
+    pub wireframe: bool,
+    pub fade: Option<FadeLayer>,
     pub uv_stream: Option<u8>,
+    pub coords_named: bool,
+    pub static_light_1x: Option<bool>,
     /// A `Shader` whose `SelfIllumination` has no mask is drawn alone, with no lighting (unverified).
     pub unlit: bool,
     pub glow: Option<GlowLayer>,
@@ -395,6 +513,7 @@ enum MaterialKind {
     FinalBlend,
     ColorModifier,
     ConstantColor,
+    FadeColor,
     VertexColor,
     Combiner,
     WetTexture,
@@ -409,14 +528,20 @@ enum MaterialKind {
     OtherTexModifier,
 }
 
+pub fn walked_material_class(name: &str) -> bool {
+    name.eq_ignore_ascii_case(CUBEMAP) || MaterialKind::from_name(name).is_some()
+}
+
 impl MaterialKind {
     fn from_name(name: &str) -> Option<Self> {
         Some(match name.to_ascii_lowercase().as_str() {
-            "texture" | "movietexture" => Self::Texture,
+            // P2's ScriptedTexture has no native class, so it is drawn as the plain Texture it extends.
+            "texture" | "movietexture" | "firetexture" | "icetexture" | "wavetexture" | "scriptedtexture" => Self::Texture,
             "shader" => Self::Shader,
             "finalblend" => Self::FinalBlend,
             "colormodifier" => Self::ColorModifier,
             "constantcolor" => Self::ConstantColor,
+            "fadecolor" => Self::FadeColor,
             "vertexcolor" => Self::VertexColor,
             "combiner" => Self::Combiner,
             "wettexture" => Self::WetTexture,
@@ -450,7 +575,7 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
             _ => pkg.exports.get(current as usize - 1).ok_or(Error::BadReference(current))?,
         };
         let name = pkg.object_name(export.class_index).unwrap_or_default();
-        if name.eq_ignore_ascii_case("Cubemap") {
+        if name.eq_ignore_ascii_case(CUBEMAP) {
             return Ok(BaseTexture::Cubemap(current));
         }
         let Some(class) = MaterialKind::from_name(name) else { return Ok(BaseTexture::None) };
@@ -460,6 +585,7 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
                 MaterialKind::Shader => Some(StopKind::Shader),
                 MaterialKind::VertexColor => Some(StopKind::VertexColor),
                 MaterialKind::ConstantColor => Some(StopKind::Constant(objects.read(src, current as usize - 1)?.color(COLOR))),
+                MaterialKind::FadeColor => Some(StopKind::Constant(read_fade(&objects.read(src, current as usize - 1)?).color(0.0))),
                 _ => None,
             };
             if let Some(stop) = stop {
@@ -490,6 +616,12 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
             }
             MaterialKind::ConstantColor => {
                 state.multiply_color(object.color(COLOR));
+                return Ok(BaseTexture::Color);
+            }
+            MaterialKind::FadeColor => {
+                let fade = FadeLayer { fade: read_fade(&object), outer: state.color };
+                state.color = Some(fade.color(0.0));
+                state.fade.get_or_insert(fade);
                 return Ok(BaseTexture::Color);
             }
             MaterialKind::VertexColor => return Ok(BaseTexture::Color),
@@ -525,6 +657,16 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
     Err(Error::MaterialChain(material))
 }
 
+fn read_fade(object: &ObjectProperties) -> Fade {
+    Fade {
+        color1: object.color("Color1"),
+        color2: object.color("Color2"),
+        period: object.float("FadePeriod"),
+        phase: object.float("FadePhase"),
+        kind: FadeKind::from_byte(object.byte("ColorFadeType")),
+    }
+}
+
 fn texture_state(object: &ObjectProperties, pkg: &Package, state: &mut RenderState) {
     let flag = |name| object.bool(name);
     let detail = object.reference_in(DETAIL, pkg);
@@ -549,6 +691,7 @@ fn texture_state(object: &ObjectProperties, pkg: &Package, state: &mut RenderSta
 fn shader(object: &ObjectProperties, pkg: &Package, state: &mut RenderState) -> &'static [&'static str] {
     let (diffuse, detail, specular, opacity) = (object.reference_in(DIFFUSE, pkg), object.reference_in(DETAIL, pkg), object.reference_in("Specular", pkg), object.reference_in("Opacity", pkg));
     state.two_sided |= object.bool(TWO_SIDED);
+    state.wireframe |= object.bool("Wireframe");
     if detail != 0 {
         state.detail.get_or_insert(DetailLayer { material: detail, scale: object.float(DETAIL_SCALE) });
     }
@@ -573,6 +716,8 @@ fn shader(object: &ObjectProperties, pkg: &Package, state: &mut RenderState) -> 
         state.darken = output == OutputBlending::Darken;
     }
     let (glow, mask) = (object.reference_in(SELF_ILLUMINATION, pkg), object.reference_in("SelfIlluminationMask", pkg));
+    let lit_combiner = diffuse != 0 && opacity == 0 && !(glow != 0 && mask == 0) && state.combiner.is_none();
+    state.static_light_1x.get_or_insert(lit_combiner && !object.bool(MODULATE_STATIC_LIGHTING_2X));
     if glow != 0 && mask == 0 {
         state.unlit = true;
         &[SELF_ILLUMINATION]
@@ -592,6 +737,7 @@ fn final_blend(object: &ObjectProperties, state: &mut RenderState) -> &'static [
     }
     let frame_buffer = FrameBufferBlending::from_byte(object.byte("FrameBufferBlending"));
     state.final_blend = Some(FinalBlend { blending: frame_buffer, alpha_ref });
+    state.depth = Some(Depth { write: object.bool("ZWrite"), test: object.bool("ZTest") });
     state.blending.get_or_insert(match frame_buffer {
         FrameBufferBlending::Overwrite if alpha_ref.is_some() => Blending::Masked,
         FrameBufferBlending::Overwrite => Blending::Opaque,
@@ -606,9 +752,17 @@ fn final_blend(object: &ObjectProperties, state: &mut RenderState) -> &'static [
 fn tex_modifier(class: MaterialKind, object: &ObjectProperties, state: &mut RenderState) {
     let (float, byte) = (|name| object.float(name), |name| object.byte(name));
     if state.uv_stream.is_none() {
-        let source = if class == MaterialKind::TexCoordSource { u8::try_from(object.int("SourceChannel")).unwrap_or(0) } else { byte("TexCoordSource") };
+        let source = if class == MaterialKind::TexCoordSource { u8::try_from(object.int("SourceChannel")).unwrap_or(0) } else { byte(TEX_COORD_SOURCE) };
         if source < 8 {
             state.uv_stream = Some(source);
+        }
+    }
+    if !state.coords_named && byte(TEX_COORD_SOURCE) != TEX_COORDS_UNCHANGED {
+        state.coords_named = true;
+        if object.bool(TEX_COORD_PROJECTED)
+            && let Some(count) = TexCoordCount::from_byte(byte(TEX_COORD_COUNT))
+        {
+            state.uv.push(UvModifier::Projected { count });
         }
     }
     match class {
@@ -665,6 +819,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scripted_textures_and_cubemaps_are_walked_classes() {
+        assert!(walked_material_class("ScriptedTexture") && walked_material_class("cubemap"));
+        assert!(MaterialKind::from_name("ScriptedTexture") == Some(MaterialKind::Texture));
+        assert!(!walked_material_class("ShadowBitmapMaterial"));
+    }
+
+    #[test]
     fn panner_offset_wraps() {
         let panner = UvModifier::Panner { direction: [0.0, 1.0], rate: 0.5 };
         let m = panner.matrix(3.0, [256.0, 256.0]);
@@ -686,6 +847,31 @@ mod tests {
         assert_eq!(ops(5, 0, true, 1).texel(a, b, Some([0, 0, 0, 255])), [100, 200, 0, 0]);
         assert_eq!(ops(5, 0, false, 1).texel(a, b, Some([0, 0, 0, 255])), [128, 128, 255, 255]);
         assert_eq!(ops(4, 4, false, 1).texel(a, b, None), [28, 0, 255, 51]);
+    }
+
+    #[test]
+    fn a_linear_fade_runs_from_color1_to_color2_and_back() {
+        let fade = Fade { color1: [255, 0, 0, 255], color2: [0, 0, 255, 255], period: 2.0, phase: 0.0, kind: FadeKind::Linear };
+        assert_eq!(fade.color(0.0), [255, 0, 0, 255]);
+        assert_eq!(fade.color(1.0), [128, 0, 128, 255]);
+        assert_eq!(fade.color(2.0), [0, 0, 255, 255]);
+        assert_eq!(fade.color(3.0), [128, 0, 128, 255]);
+        assert_eq!(fade.color(3.99), [254, 0, 1, 255]);
+    }
+
+    #[test]
+    fn a_sinusoidal_fade_takes_four_periods_per_swing_and_other_kinds_hold_color1() {
+        let fade = Fade { color1: [255; 4], color2: [0; 4], period: 1.0, phase: 1.0, kind: FadeKind::Sinusoidal };
+        assert_eq!(fade.color(-1.0), [255; 4]);
+        assert_eq!(fade.color(1.0), [0; 4]);
+        assert_eq!(fade.color(0.0), [128; 4]);
+        assert_eq!(Fade { kind: FadeKind::Other, ..fade }.color(1.0), [255; 4]);
+    }
+
+    #[test]
+    fn a_fade_multiplies_the_color_above_it() {
+        let fade = Fade { color1: [255; 4], color2: [255; 4], period: 1.0, phase: 0.0, kind: FadeKind::Linear };
+        assert_eq!(FadeLayer { fade, outer: Some([128, 255, 0, 255]) }.color(0.5), [128, 255, 0, 255]);
     }
 
     #[test]
@@ -712,5 +898,46 @@ mod tests {
         let turned = UvModifier::Rotator { rotation: [0, 16384, 0], kind: TexRotation::Fixed, offset: [128.0, 128.0] };
         let (a, b) = (swinging.matrix(65535.0 / 65536.0, [256.0; 2]), turned.matrix(0.0, [256.0; 2]));
         assert!(a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| (x - y).abs() < 1e-3), "{a:?} {b:?}");
+    }
+
+    fn drawn([u, v]: [[f32; 4]; 2], [s, t]: [f32; 2]) -> [f32; 2] {
+        let divisor = 1.0 + u[3] * s + v[3] * t;
+        [(u[0] * s + u[1] * t + u[2]) / divisor, (v[0] * s + v[1] * t + v[2]) / divisor]
+    }
+
+    #[test]
+    fn an_unprojected_chain_keeps_its_rows_and_no_divisor() {
+        let modifiers = [UvModifier::Scaler { scale: [2.0, 3.0], offset: [0.25, 0.5] }];
+        let [[a, b, c], [d, e, f], _] = uv_matrix(&modifiers, 0.0, [256.0; 2]);
+        assert_eq!(UvModifier::projected_rows(&modifiers, 0.0, [256.0; 2]), [[a, b, c, 0.0], [d, e, f, 0.0]]);
+    }
+
+    #[test]
+    fn three_projected_coordinates_divide_by_the_third() {
+        let rotator = UvModifier::Rotator { rotation: [4096, 8192, 2048], kind: TexRotation::Fixed, offset: [64.0, 32.0] };
+        let modifiers = [UvModifier::Projected { count: TexCoordCount::Three }, rotator];
+        let m = uv_matrix(&modifiers, 0.0, [256.0; 2]);
+        let at = |row: [f32; 3], [s, t]: [f32; 2]| row[0] * s + row[1] * t + row[2];
+        for uv in [[0.3, 0.7], [1.5, -0.25]] {
+            let [s, t] = drawn(UvModifier::projected_rows(&modifiers, 0.0, [256.0; 2]), uv);
+            let w = at(m[2], uv);
+            assert!((s - at(m[0], uv) / w).abs() < 1e-4 && (t - at(m[1], uv) / w).abs() < 1e-4, "{s} {t}");
+        }
+    }
+
+    #[test]
+    fn two_projected_coordinates_divide_u_by_v_and_drop_v() {
+        let modifiers = [UvModifier::Projected { count: TexCoordCount::Two }, UvModifier::Scaler { scale: [2.0, 1.0], offset: [0.0, 0.5] }];
+        let [s, t] = drawn(UvModifier::projected_rows(&modifiers, 0.0, [256.0; 2]), [0.3, 0.7]);
+        assert!((s - 0.6 / 1.2).abs() < 1e-5 && t.abs() < 1e-6, "{s} {t}");
+    }
+
+    #[test]
+    fn a_rotation_out_of_the_texture_plane_feeds_the_moves_after_it() {
+        let tilted = UvModifier::Rotator { rotation: [8192, 0, 0], kind: TexRotation::Fixed, offset: [0.0; 2] };
+        let panned = UvModifier::Panner { direction: [1.0, 0.0], rate: 0.25 };
+        let (m, w) = (uv_matrix(&[panned, tilted], 1.0, [256.0; 2]), tilted.matrix(0.0, [256.0; 2])[2]);
+        let r = tilted.matrix(0.0, [256.0; 2])[0];
+        assert!((0..3).all(|j| (m[0][j] - (r[j] + 0.25 * w[j])).abs() < 1e-5), "{m:?}");
     }
 }

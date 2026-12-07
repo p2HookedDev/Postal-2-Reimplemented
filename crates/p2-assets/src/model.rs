@@ -288,7 +288,7 @@ impl LightMapTexture {
             .filter(|(_, data)| !data.is_empty())
             .map(|(level, data)| Mip { width: (width >> level).max(1), height: (height >> level).max(1), data: data.clone() })
             .collect();
-        Some(Texture { format, palette: None, mips, masked: false, clamp: [false; 2], lod_set: crate::texture::LOD_SET_LIGHT_MAP, animation: None })
+        Some(Texture { format, palette: None, mips, masked: false, clamp: [false; 2], lod_set: crate::texture::LOD_SET_LIGHT_MAP, min_lod: 0, animation: None })
     }
 
     fn header(&self) -> Option<(TextureFormat, u32, u32)> {
@@ -310,7 +310,7 @@ impl LightMapTexture {
     pub fn runtime_texture(data: Vec<u8>) -> Texture {
         let size = RUNTIME_LIGHT_MAP_SIZE as u32;
         let mips = vec![Mip { width: size, height: size, data }];
-        Texture { format: TextureFormat::Rgba8, palette: None, mips, masked: false, clamp: [false; 2], lod_set: crate::texture::LOD_SET_LIGHT_MAP, animation: None }
+        Texture { format: TextureFormat::Rgba8, palette: None, mips, masked: false, clamp: [false; 2], lod_set: crate::texture::LOD_SET_LIGHT_MAP, min_lod: 0, animation: None }
     }
 }
 

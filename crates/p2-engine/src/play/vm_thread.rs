@@ -18,6 +18,7 @@ pub struct VmFrame {
     pub(super) sound_files: Vec<(String, Option<p2_assets::Sound>)>,
     pub(super) ambients: Vec<(ObjectId, crate::actors::AmbientActor, Arc<str>)>,
     pub(super) zone_sounds: Option<Vec<ZoneSound>>,
+    pub(super) zone_reverb: Option<sound::ReverbSetting>,
     pub(super) volume_fog: Option<p2_render::world::scene::ZoneFog>,
     pub(super) audio_channels: usize,
     pub(super) stereo: sound::Stereo,
@@ -31,6 +32,7 @@ pub struct VmFrame {
     pub(super) hud: Arc<[CanvasItem]>,
     pub(super) canvas_models: Vec<(ObjectId, CanvasModel)>,
     pub(super) forces: Vec<ActorForce>,
+    pub(super) beam_ends: Vec<((ObjectId, usize), Vec<Option<Vector>>)>,
     pub(super) dynamic_lights: Vec<(ObjectId, p2_render_cpu::MeshLight)>,
     pub(super) glows: Vec<p2_render::world::frame_facts::GlowSource>,
     pub(super) level_time: f32,
@@ -42,6 +44,8 @@ pub struct VmFrame {
     pub(super) corona_blocked: Vec<ObjectId>,
     pub(super) mover_muffled: Vec<ObjectId>,
     pub(super) fov: Option<f32>,
+    pub(super) show_flags: Option<u32>,
+    pub(super) render_mode: Option<p2_vm::RenderMode>,
     pub(super) screen: Option<p2_vm::ScreenEffects>,
     pub(super) movies: Vec<(String, ObjectId, p2_vm::MovieState)>,
     pub(super) paused: bool,
@@ -204,6 +208,7 @@ impl VmFrame {
         self.hud = Arc::default();
         self.canvas_models.clear();
         self.forces.clear();
+        self.beam_ends.clear();
         self.dynamic_lights.clear();
         self.glows.clear();
         self.person_hits.clear();
@@ -240,6 +245,7 @@ pub(super) struct Job {
     pub(super) finished: Vec<ObjectId>,
     pub(super) vm_profile: VmProfile,
     pub(super) forces: bool,
+    pub(super) beam_tags: Vec<((ObjectId, usize), Vec<String>)>,
     pub(super) movie_status: Vec<MovieStatus>,
 }
 
@@ -268,6 +274,8 @@ pub(super) struct Simulation {
     pub(super) animations: FxHashMap<ObjectId, Option<Arc<PlayedAnimation>>>,
     pub(super) sequences: FxHashMap<(ObjectId, p2_vm::NameId), Option<usize>>,
     pub(super) emitter_values: crate::emitter_changes::EmitterValues,
+    /// Per beam emitter, the actor found for each end point tag; found again only when the end point count changes.
+    pub(super) beam_actors: FxHashMap<(ObjectId, usize), Vec<Option<ObjectId>>>,
     pub(super) sent: FxHashMap<ObjectId, Sent>,
     pub(super) mirrored: FxHashMap<ObjectId, p2_vm::native::NativeWords>,
     pub(super) mark: u64,
@@ -282,6 +290,7 @@ pub(super) struct Simulation {
     pub(super) music_dir: PathBuf,
     pub(super) songs: FxHashMap<String, Option<Arc<[u8]>>>,
     pub(super) zone_keys: Vec<((ObjectId, usize), u32)>,
+    pub(super) reverb_choice: sound::ReverbChoice,
     pub(super) ambient_paths: FxHashMap<ObjectId, Arc<str>>,
     pub(super) sound_paths: FxHashSet<String>,
     pub(super) work_since: Option<(Instant, u32)>,

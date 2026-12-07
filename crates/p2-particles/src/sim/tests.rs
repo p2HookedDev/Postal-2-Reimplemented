@@ -457,7 +457,7 @@ fn drag_along_actors_push_particles() {
     };
     let mut emitter = Emitter::new(EmitterSettings::default(), vec![p], 1);
     emitter.tick(0.01, [0.0; 3].into(), [0; 3].into());
-    let force = |x: f32| ActorForce { location: [x, 0.0, 0.0].into(), velocity: [100.0, 0.0, 0.0].into(), radius: 100.0, scale: 1.0 };
+    let force = |x: f32| ActorForce { location: [x, 0.0, 0.0].into(), velocity: [100.0, 0.0, 0.0].into(), radius: 100.0, scale: 1.0, cylinder: None };
     let e = &mut emitter.emitters_mut()[0];
     let before = e.particles[0].velocity;
     e.particles[0].mass = 1.0;
@@ -499,4 +499,72 @@ fn beam_branches_spawn_in_the_other_emitter_with_the_beams_lifetime() {
     let lives: Vec<f32> = emitter.emitters()[1].particles.iter().filter(|p| p.active).map(|p| p.max_lifetime).collect();
     assert_eq!(lives.len(), 6, "{lives:?}");
     assert!(lives.iter().all(|&life| (life - 5.0).abs() < 1e-6), "{lives:?}");
+}
+
+fn falling(planes: Vec<[f32; 4]>) -> Emitter {
+    let p = EmitterProperties {
+        use_collision_planes: true,
+        collision_planes: planes,
+        max_particles: 1,
+        respawn_dead_particles: false,
+        lifetime_range: Range::new(10.0, 10.0),
+        initial_particles_per_second: 1000.0,
+        automatic_initial_spawning: false,
+        ..props()
+    };
+    let mut emitter = Emitter::new(EmitterSettings::default(), vec![p], 1);
+    emitter.tick(0.01, Vector::ZERO, Rotator::ZERO);
+    let particle = &mut emitter.emitters_mut()[0].particles[0];
+    (particle.fresh, particle.stopped) = (false, false);
+    (particle.location, particle.velocity) = (Vector::new(0.0, 0.0, 10.0), Vector::new(0.0, 0.0, -200.0));
+    emitter
+}
+
+#[test]
+fn a_particle_crossing_a_collision_plane_bounces_when_the_trace_misses() {
+    let mut emitter = falling(vec![[0.0, 0.0, 1.0, 0.0]]);
+    emitter.tick_colliding(0.1, Owner::default(), &mut |_, _| None);
+    let particle = &emitter.emitters()[0].particles[0];
+    assert!(particle.active);
+    assert_eq!(particle.hit_count, 1);
+    assert!((particle.location.z - SURFACE_OFFSET).abs() < 1e-4, "{:?}", particle.location);
+    assert!((particle.velocity.z - 200.0).abs() < 1e-3, "{:?}", particle.velocity);
+}
+
+#[test]
+fn a_trace_hit_wins_over_the_collision_planes() {
+    let mut emitter = falling(vec![[0.0, 0.0, 1.0, 0.0]]);
+    let floor = CollisionHit { location: Vector::new(0.0, 0.0, 5.0), normal: Vector::new(0.0, 0.0, 1.0) };
+    emitter.emitters_mut()[0].props.use_collision = true;
+    emitter.tick_colliding(0.1, Owner::default(), &mut |_, _| Some(floor));
+    let particle = &emitter.emitters()[0].particles[0];
+    assert!((particle.location.z - 5.0 - SURFACE_OFFSET).abs() < 1e-4, "{:?}", particle.location);
+}
+
+#[test]
+fn the_actor_cylinder_grows_by_a_fifth_over_the_x_extent_and_never_shrinks() {
+    let mut cylinder = ActorCylinder::default();
+    let wide = (Vector::new(-10.0, -500.0, -500.0), Vector::new(30.0, 500.0, 500.0));
+    cylinder.update(true, Some(wide), Vector::ZERO);
+    assert!(cylinder.collide);
+    assert!((cylinder.radius - 1800.0_f32.sqrt() * 1.2).abs() < 1e-3, "{cylinder:?}");
+    assert!((cylinder.height - 36.0).abs() < 1e-4, "{cylinder:?}");
+    let grown = cylinder;
+    cylinder.update(true, Some((Vector::new(-5.0, 0.0, 0.0), Vector::new(5.0, 0.0, 0.0))), Vector::ZERO);
+    assert_eq!(cylinder, grown);
+}
+
+#[test]
+fn the_actor_cylinder_stops_colliding_without_an_actor_force_emitter() {
+    let p = EmitterProperties { use_actor_forces: true, max_particles: 1, initial_particles_per_second: 1000.0, automatic_initial_spawning: false, ..props() };
+    let mut emitter = Emitter::new(EmitterSettings::default(), vec![p], 1);
+    emitter.tick(0.01, Vector::new(0.0, 0.0, 0.0), Rotator::ZERO);
+    emitter.tick(0.01, Vector::new(-20.0, 0.0, 0.0), Rotator::ZERO);
+    let on = emitter.actor_cylinder();
+    assert!(on.collide && on.radius > 0.0 && on.height > 0.0, "{on:?}");
+    emitter.emitters_mut()[0].props.use_actor_forces = false;
+    emitter.tick(0.01, Vector::ZERO, Rotator::ZERO);
+    let off = emitter.actor_cylinder();
+    assert!(!off.collide);
+    assert_eq!((off.radius, off.height), (on.radius, on.height));
 }

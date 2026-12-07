@@ -16,8 +16,9 @@ impl BeamEnd {
     pub(crate) const BY_INDEX: [Self; 6] = [Self::Velocity, Self::Distance, Self::Offset, Self::Actor, Self::TraceOffset, Self::OffsetAsAbsolute];
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BeamEndPoint {
+    pub actor_tag: String,
     pub offset: RangeVector,
     pub weight: f32,
 }
@@ -94,7 +95,8 @@ impl BeamProperties {
 pub(super) fn beam_end_point(point: &PropertyValue) -> Option<BeamEndPoint> {
     let members = point.members();
     let offset = members.get(1).and_then(PropertyValue::range_vector)?;
-    Some(BeamEndPoint { offset, weight: members.get(2).and_then(PropertyValue::float).unwrap_or(0.0) })
+    let actor_tag = members.first().and_then(PropertyValue::name).unwrap_or_default().to_owned();
+    Some(BeamEndPoint { actor_tag, offset, weight: members.get(2).and_then(PropertyValue::float).unwrap_or(0.0) })
 }
 
 #[expect(clippy::unnecessary_wraps, reason = "the `read!` macro takes an `Option` from every reader")]

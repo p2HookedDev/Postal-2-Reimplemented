@@ -35,6 +35,7 @@ pub(super) struct BeamPoints {
     traces: Vec<(usize, f32)>,
     lows: Vec<Vector>,
     pub(super) branches: Vec<Branch>,
+    hit_actors: Vec<Option<Vector>>,
 }
 
 impl BeamPoints {
@@ -44,7 +45,15 @@ impl BeamPoints {
         }
         let count = |n: i32| usize::try_from(n).unwrap_or(0).clamp(1, MAX_BEAM_POINTS);
         let (low, high) = (count(props.beam.low_points), count(props.beam.high_points));
-        Self { low, high, points: vec![BeamPoint::default(); slots * high], traces: Vec::new(), lows: Vec::with_capacity(low), branches: Vec::new() }
+        Self {
+            low,
+            high,
+            points: vec![BeamPoint::default(); slots * high],
+            traces: Vec::new(),
+            lows: Vec::with_capacity(low),
+            branches: Vec::new(),
+            hit_actors: Vec::new(),
+        }
     }
 
     pub(super) fn of_slot(&self, slot: usize) -> &[BeamPoint] {
@@ -52,21 +61,21 @@ impl BeamPoints {
     }
 }
 
-fn random_end(points: &[BeamEndPoint], rng: &mut Rng) -> Option<Vector> {
+fn random_end(points: &[BeamEndPoint], rng: &mut Rng) -> Option<usize> {
     let total: f32 = points.iter().map(|point| point.weight).sum();
-    let mut picked = points.first();
+    let mut picked = (!points.is_empty()).then_some(0);
     if total != 0.0 {
         let at = rng.frand() * total;
         let mut sum = 0.0;
-        for point in points {
+        for (i, point) in points.iter().enumerate() {
             if sum < at && at <= sum + point.weight {
-                picked = Some(point);
+                picked = Some(i);
                 break;
             }
             sum += point.weight;
         }
     }
-    picked.map(|point| point.offset.rand(rng))
+    picked
 }
 
 fn scale_at(keys: &[BeamScale], at: f32) -> Option<Vector> {
@@ -113,18 +122,20 @@ impl ParticleEmitter {
         let life = beam.linkup_lifetime.then_some((p.time, p.max_lifetime));
         // A traced beam branches from its traced points only: retail branches once per spawn.
         let branching = beam.use_branching && beam.branch_emitter.is_some() && (collide.is_some() || beam.end_by != BeamEnd::TraceOffset);
-        // With no end point entries retail leaves the end at zero and pins to the world origin.
+        // With no end point entry, or no actor found for it, retail leaves the end at zero and pins to the world origin.
         let nowhere = (Vector::ZERO, Some(Vector::ZERO));
+        let offset = |rng: &mut Rng| random_end(&beam.end_points, rng).map(|i| beam.end_points[i].offset.rand(rng));
         let (mut end, mut pin) = match beam.end_by {
             BeamEnd::Velocity => (p.velocity * p.max_lifetime, None),
             BeamEnd::Distance => {
                 p.velocity = p.velocity.safe_normal();
                 (p.velocity * beam.distance_range.rand(rng), None)
             }
-            BeamEnd::Offset | BeamEnd::Actor | BeamEnd::TraceOffset => {
-                random_end(&beam.end_points, rng).map_or(nowhere, |offset| (offset, Some(location + offset)))
-            }
-            BeamEnd::OffsetAsAbsolute => random_end(&beam.end_points, rng).map_or(nowhere, |target| (target - location, Some(target))),
+            BeamEnd::Offset | BeamEnd::TraceOffset => offset(rng).map_or(nowhere, |offset| (offset, Some(location + offset))),
+            BeamEnd::Actor => random_end(&beam.end_points, rng)
+                .and_then(|i| self.beam_points.hit_actors.get(i).copied().flatten())
+                .map_or(nowhere, |target| (target - location, Some(target))),
+            BeamEnd::OffsetAsAbsolute => offset(rng).map_or(nowhere, |target| (target - location, Some(target))),
         };
         if let (Some(collide), Some(target)) = (collide, pin)
             && let Some(hit) = collide(location, target)
@@ -177,6 +188,13 @@ impl ParticleEmitter {
 }
 
 impl Emitter {
+    pub fn set_beam_hit_actors(&mut self, index: usize, locations: &[Option<Vector>]) {
+        if let Some(e) = self.emitters.get_mut(index) {
+            e.beam_points.hit_actors.clear();
+            e.beam_points.hit_actors.extend_from_slice(locations);
+        }
+    }
+
     pub fn beams(&self, index: usize) -> Vec<Beam> {
         let mut beams = Vec::new();
         self.beams_into(index, &mut beams);
@@ -232,7 +250,7 @@ mod tests {
     fn offset_beam(low_points: i32, high_points: i32) -> BeamProperties {
         BeamProperties {
             end_by: BeamEnd::Offset,
-            end_points: vec![BeamEndPoint { offset: along_x(100.0), weight: 0.0 }],
+            end_points: vec![BeamEndPoint { actor_tag: String::new(), offset: along_x(100.0), weight: 0.0 }],
             low_points,
             high_points,
             ..BeamProperties::default()
@@ -299,6 +317,26 @@ mod tests {
     }
 
     #[test]
+    fn actor_end_reaches_the_found_actor() {
+        let beam = |end_points| BeamProperties { end_by: BeamEnd::Actor, end_points, ..offset_beam(3, 5) };
+        let mut found = emitter(beam(offset_beam(3, 5).end_points), along_x(0.0));
+        found.set_beam_hit_actors(0, &[Some(Vector::from([50.0, 60.0, 30.0]))]);
+        found.tick(1.0, AT.into(), [0; 3].into());
+        let points = only_beam(&found).points;
+        assert_near(points[2].location, [30.0, 40.0, 30.0]);
+        assert_near(points[4].location, [50.0, 60.0, 30.0]);
+
+        let mut missing = emitter(beam(offset_beam(3, 5).end_points), along_x(0.0));
+        missing.set_beam_hit_actors(0, &[None]);
+        missing.tick(1.0, AT.into(), [0; 3].into());
+        assert_near(only_beam(&missing).points[4].location, [0.0; 3]);
+
+        let mut unlisted = emitter(beam(Vec::new()), along_x(0.0));
+        unlisted.tick(1.0, AT.into(), [0; 3].into());
+        assert_near(only_beam(&unlisted).points[4].location, [0.0; 3]);
+    }
+
+    #[test]
     fn end_points_read_positionally() {
         let range = |v: f32| PropertyValue::Struct(vec![PropertyValue::Float(v), PropertyValue::Float(v)]);
         let lookup = |name: &str| match name {
@@ -312,7 +350,7 @@ mod tests {
         };
         let beam = EmitterProperties::from_lookup(lookup).beam;
         assert_eq!(beam.end_by, BeamEnd::TraceOffset);
-        assert_eq!(beam.end_points, vec![BeamEndPoint { offset: along_x(7.0), weight: 2.0 }]);
+        assert_eq!(beam.end_points, vec![BeamEndPoint { actor_tag: String::new(), offset: along_x(7.0), weight: 2.0 }]);
         assert_eq!((beam.low_points, beam.high_points), (3, 10));
     }
 }

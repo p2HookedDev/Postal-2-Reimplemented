@@ -204,10 +204,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn player_can_see_me(&mut self, actor: ObjectId) -> bool {
-        const NM_STANDALONE: u8 = 0;
-        const NM_CLIENT: u8 = 3;
-        let net_mode = self.level.map_or(NM_STANDALONE, |level| self.store.byte_of(level, classes::LevelInfo::NetMode));
-        if matches!(net_mode, NM_STANDALONE | NM_CLIENT) {
+        if matches!(self.net_mode(), Some(crate::enums::ENetMode::Standalone | crate::enums::ENetMode::Client)) {
             let now = self.level.map_or(0.0, |level| self.store.float_of(level, classes::LevelInfo::TimeSeconds));
             return now - self.store.float_of(actor, classes::Actor::LastRenderTime) < SEEN_SECONDS;
         }

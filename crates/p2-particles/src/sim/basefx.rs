@@ -15,6 +15,42 @@ pub struct StripPoint {
     pub color: [u8; 4],
 }
 
+/// A strip's particle slots, newest first; the last listed slot is stale, as retail's, so it is never drawn.
+#[derive(Debug, Clone, Default)]
+pub(super) struct StripOrder {
+    slots: Vec<usize>,
+    listed: usize,
+}
+
+impl StripOrder {
+    pub(super) fn new(props: &EmitterProperties, slots: usize) -> Self {
+        if props.kind != EmitterKind::Strip {
+            return Self::default();
+        }
+        Self { slots: (0..slots).collect(), listed: 0 }
+    }
+
+    pub(super) fn spawned(&mut self, index: usize, active: usize) {
+        let count = active.max(index + 1).min(self.slots.len());
+        let Some(&first) = self.slots.first() else { return };
+        self.listed = 1;
+        let (mut written, mut next, mut read) = (index, first, 0);
+        while read + 1 < count {
+            let current = next;
+            self.slots[self.listed - 1] = written;
+            loop {
+                read += 1;
+                next = self.slots[read];
+                if read + 1 >= count || next != index {
+                    break;
+                }
+            }
+            self.listed += 1;
+            written = current;
+        }
+    }
+}
+
 pub(super) fn spawns(props: &EmitterProperties) -> bool {
     props.kind != EmitterKind::SuperSprite || props.allow_particle_spawn
 }
@@ -76,25 +112,19 @@ impl Emitter {
 
     pub fn strip(&self, index: usize) -> Vec<StripPoint> {
         let mut points = Vec::new();
-        self.strip_into(index, &mut Vec::new(), &mut points);
+        self.strip_into(index, &mut points);
         points
     }
 
-    pub fn strip_into(&self, index: usize, order: &mut Vec<usize>, out: &mut Vec<StripPoint>) {
+    pub fn strip_into(&self, index: usize, out: &mut Vec<StripPoint>) {
         out.clear();
-        let Some(e) = self.emitters.get(index).filter(|e| !e.props.disabled) else { return };
+        let Some(e) = self.emitters.get(index).filter(|e| !e.props.disabled && e.active_particles > 1) else { return };
         let to_world = e.to_world(self.owner);
-        let used = &e.particles[..e.active_particles];
-        order.clear();
-        order.extend(0..used.len());
-        order.sort_by(|&a, &b| used[a].time.total_cmp(&used[b].time));
-        out.extend(order.iter().map(|&slot| {
-            let p = &used[slot];
-            StripPoint {
-                location: to_world(p.location),
-                size: p.size[0],
-                color: p.color,
-            }
+        let order = &e.strip_order;
+        out.extend(order.slots[..order.listed].iter().filter_map(|&slot| e.particles.get(slot)).map(|p| StripPoint {
+            location: to_world(p.location),
+            size: p.size[0],
+            color: p.color,
         }));
     }
 
@@ -124,6 +154,7 @@ fn grow(bounds: &mut Option<Bounds>, at: Vector, reach: f32) {
 
 #[cfg(test)]
 mod tests {
+    use super::StripOrder;
     use crate::math::Vector;
     use crate::props::{Range, RangeVector};
     use crate::{Emitter, EmitterKind, EmitterProperties, EmitterSettings, ShapeExtend};
@@ -146,9 +177,28 @@ mod tests {
         }
         let strip = emitter.strip(0);
         assert!(strip.len() >= 10, "{strip:?}");
-        assert!((strip[0].location[0] - 100.0).abs() < 25.0, "{strip:?}");
-        assert!(strip.windows(2).all(|w| w[1].location[0] >= w[0].location[0]), "{strip:?}");
-        assert!(strip.last().unwrap().location[0] > 200.0, "{strip:?}");
+        let drawn = &strip[..strip.len() - 1];
+        assert!((drawn[0].location[0] - 100.0).abs() < 25.0, "{strip:?}");
+        assert!(drawn.windows(2).all(|w| w[1].location[0] >= w[0].location[0]), "{strip:?}");
+        assert!(drawn.last().unwrap().location[0] > 200.0, "{strip:?}");
+    }
+
+    #[test]
+    fn strip_order_is_newest_first_with_a_stale_tail() {
+        let props = EmitterProperties { kind: EmitterKind::Strip, ..EmitterProperties::default() };
+        let mut order = StripOrder::new(&props, 5);
+        let mut active = 0;
+        let mut listed = Vec::new();
+        for index in [0, 1, 2, 3, 4, 0, 1] {
+            order.spawned(index, active);
+            active = active.max(index + 1);
+            listed.push(order.slots[..order.listed].to_vec());
+        }
+        let expected: [&[usize]; 7] = [&[0], &[1, 1], &[2, 1, 2], &[3, 2, 1, 3], &[4, 3, 2, 1, 4], &[0, 4, 3, 2, 4], &[1, 0, 4, 3, 4]];
+        assert_eq!(listed, expected.map(<[usize]>::to_vec));
+        order.spawned(1, active);
+        assert_eq!(order.slots[..order.listed], [1, 1, 0, 4, 4]);
+        assert!(StripOrder::new(&EmitterProperties::default(), 5).slots.is_empty());
     }
 
     #[test]

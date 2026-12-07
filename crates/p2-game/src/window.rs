@@ -15,6 +15,12 @@ use p2_vm::Pointer;
 
 use crate::launcher::{GameState, system_ini};
 
+pub(crate) fn sound_on() -> bool {
+    let system = known_game_dir().and_then(|root| system_ini(&root).ok()).unwrap_or_default();
+    let settings = settings::load_settings();
+    p2_host::audio::use_sound(|section, key| settings.get(section, key).or_else(|| system.get(section, key)).map(str::to_owned), std::env::args().skip(1))
+}
+
 pub(crate) fn primary_window() -> Window {
     let system = known_game_dir().and_then(|root| system_ini(&root).ok()).unwrap_or_default();
     let settings = settings::load_settings();

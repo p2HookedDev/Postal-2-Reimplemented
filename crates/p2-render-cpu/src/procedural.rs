@@ -3,12 +3,16 @@ use p2_assets::{Mip, WaterDrop, WetParams};
 const LEVEL: u8 = 0x80;
 const WET_STEPS_PER_SECOND: f32 = 30.0;
 
-fn sine_table() -> [u8; 256] {
+pub(crate) fn sine_table() -> [u8; 256] {
     std::array::from_fn(|i| {
         let angle = i as f32 * 0.003_906_25 * std::f32::consts::TAU;
         let value = (f64::from(angle).sin() * 127.5 + 127.45) as f32;
         (value + 0.5).floor() as i32 as u8
     })
+}
+
+pub(crate) fn drawable(width: u32, height: u32) -> bool {
+    [width, height].iter().all(|&n| n >= 8 && n.is_power_of_two())
 }
 
 fn damp(sum: i32) -> u8 {
@@ -17,14 +21,13 @@ fn damp(sum: i32) -> u8 {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct WaterSim {
+pub struct WaterSim {
     w: usize,
     h: usize,
     u: usize,
     /// Per row `y` of `h`: field A (`w` cells), then field B (`w` cells); 0x80 is flat.
     waves: Vec<u8>,
     displacement: Vec<u8>,
-    /// Gradient + 512 -> signed displacement.
     refraction: [u8; 1024],
     sine: [u8; 256],
     drops: Vec<WaterDrop>,
@@ -97,19 +100,22 @@ enum Step {
 
 impl WaterSim {
     pub(crate) fn new(width: u32, height: u32, params: &WetParams) -> Option<Self> {
-        let valid = |n: u32| n >= 8 && n.is_power_of_two();
-        if !valid(width) || !valid(height) {
+        let amp = f32::from(params.wave_amp);
+        Self::with_render_table(width, height, params, std::array::from_fn(|i| ((i as f32 - 511.0) * amp * (1.0 / 512.0)) as i8 as u8))
+    }
+
+    pub(crate) fn with_render_table(width: u32, height: u32, params: &WetParams, render: [u8; 1024]) -> Option<Self> {
+        if !drawable(width, height) {
             return None;
         }
         let (u, v) = (width as usize, height as usize);
-        let amp = f32::from(params.wave_amp);
         Some(Self {
             w: u / 2,
             h: v / 2,
             u,
             waves: vec![LEVEL; u * v / 2],
             displacement: vec![0; u * v],
-            refraction: std::array::from_fn(|i| ((i as f32 - 511.0) * amp * (1.0 / 512.0)) as i8 as u8),
+            refraction: render,
             sine: sine_table(),
             drops: params.drops.clone(),
             parity: 0,
@@ -117,7 +123,7 @@ impl WaterSim {
         })
     }
 
-    pub(crate) fn displacement(&self) -> &[u8] {
+    pub fn rendered(&self) -> &[u8] {
         &self.displacement
     }
 
@@ -148,7 +154,7 @@ impl WaterSim {
         self.waves[y * self.u + self.w + x] = b;
     }
 
-    pub(crate) fn step(&mut self) {
+    pub fn step(&mut self) {
         self.redraw_drops();
         self.parity = self.parity.wrapping_add(1);
         let even = self.parity & 1 == 0;
@@ -336,7 +342,7 @@ impl WetSim {
     pub fn step(&mut self) {
         self.water.step();
         let (width, mask) = (self.width as usize, self.width as usize - 1);
-        let rows = self.water.displacement().chunks_exact(width).zip(self.source.chunks_exact(width));
+        let rows = self.water.rendered().chunks_exact(width).zip(self.source.chunks_exact(width));
         for ((row, source), displaced) in rows.zip(self.indices.chunks_exact_mut(width)) {
             for (x, (&shift, out)) in row.iter().zip(displaced).enumerate() {
                 *out = source[(x + usize::from(shift)) & mask];
@@ -399,7 +405,7 @@ mod tests {
         for _ in 0..4 {
             sim.step();
         }
-        assert!(sim.displacement().iter().all(|&d| d == 0));
+        assert!(sim.rendered().iter().all(|&d| d == 0));
         assert!(sim.waves.iter().all(|&w| w == LEVEL));
     }
 

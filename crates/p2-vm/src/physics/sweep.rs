@@ -104,7 +104,9 @@ impl<L: LoaderRef> Vm<L> {
                 let Some((time, normal)) = hit else { continue };
                 if blocks {
                     consider(time, normal, Some(other));
-                } else if let Some(touches) = touches.as_deref_mut() {
+                } else if let Some(touches) = touches.as_deref_mut()
+                    && !(ignore_bases && self.is_joined_to(mover, other))
+                {
                     touches.push(MoveHit { time, normal, actor: Some(other) });
                 }
             }

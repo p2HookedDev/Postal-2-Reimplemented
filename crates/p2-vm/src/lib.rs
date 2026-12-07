@@ -51,6 +51,8 @@ mod ragdoll;
 mod save;
 mod script_hooks;
 mod senses;
+mod show;
+mod stats;
 mod side_packages;
 mod find_spot;
 mod states;
@@ -90,6 +92,8 @@ pub use actors::Encroachment;
 pub use client::{InteractionOrder, Pointer, VideoMode};
 pub use travel::{ETravelType, TravelUrl};
 pub use limbs::SeveredLimb;
+pub use stats::StatTime;
+pub use show::{RenderMode, SHOW_ACTORS, SHOW_CORONAS, SHOW_FOG, SHOW_PARTICLES, SHOW_SKY, SHOW_TERRAIN, show_bit_on};
 pub use gaps::{GapUse, RetailGaps, UnknownUse, script_properties};
 pub use native::{NativeRead, ROWS};
 pub use props::{ClassName, Kind, Prop, PropertyName, Slot};
@@ -311,6 +315,7 @@ pub struct Vm<L> {
     rng: p2_math::Rng,
     travel_items: bool,
     travelling: Vec<travel::TravelActor>,
+    left_hub_stack_level: i32,
     map_name: String,
     url_options: Vec<String>,
     url_portal: String,
@@ -449,6 +454,7 @@ pub(crate) struct ClassNames {
     pub(crate) anim_notify_sound: NameId,
     pub(crate) anim_notify_destroy_effect: NameId,
     pub(crate) anim_notify_effect: NameId,
+    pub(crate) anim_notify_mat_sub_action: NameId,
     pub(crate) particle_emitter: NameId,
     pub(crate) fluid_surface_info: NameId,
     pub(crate) canvas: NameId,
@@ -472,6 +478,7 @@ impl ClassNames {
             anim_notify_sound: intern("AnimNotify_Sound"),
             anim_notify_destroy_effect: intern("AnimNotify_DestroyEffect"),
             anim_notify_effect: intern("AnimNotify_Effect"),
+            anim_notify_mat_sub_action: intern("AnimNotify_MatSubAction"),
             particle_emitter: intern("ParticleEmitter"),
             fluid_surface_info: intern("FluidSurfaceInfo"),
             canvas: intern("Canvas"),
@@ -494,6 +501,7 @@ impl<L: LoaderRef> Vm<L> {
             loader,
             travel_items: false,
             travelling: Vec::new(),
+            left_hub_stack_level: 0,
             map_name: String::new(),
             url_options: Vec::new(),
             url_portal: String::new(),

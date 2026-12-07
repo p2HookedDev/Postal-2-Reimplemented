@@ -7,9 +7,11 @@ use bevy::render::render_resource::{Extent3d, Origin3d, TexelCopyBufferLayout, T
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::settings::WgpuFeatures;
 use bevy::render::texture::GpuImage;
+use p2_assets::FadeLayer;
 use p2_assets::combiner::MAX_STAGES;
 use crate::lighting::actor_light::ActorLitMaterial;
 use crate::effects::particle_material::ParticleMaterial;
+use crate::world::shader_layers::{divides, projected_uv_rows};
 
 #[derive(Resource, Default)]
 pub struct AnimatedMaterials {
@@ -23,6 +25,7 @@ pub(super) enum Moving {
     Uv { modifiers: Vec<UvModifier>, image: AssetId<Image> },
     Specular { modifiers: Vec<UvModifier>, image: AssetId<Image> },
     Stages(Staged),
+    Color(FadeLayer),
 }
 
 impl AnimatedMaterials {
@@ -38,6 +41,9 @@ impl AnimatedMaterials {
         }
         if let Some(staged) = staged.filter(|staged| staged.moving()) {
             self.watched.push((id, Moving::Stages(staged.clone())));
+        }
+        if let Some(fade) = section.layers.fade {
+            self.watched.push((id, Moving::Color(fade)));
         }
     }
 
@@ -102,7 +108,7 @@ impl RowSink<'_> {
 
     fn write(&mut self, moving: &Moving, seconds: f64, images: &Assets<Image>) {
         match moving {
-            Moving::Uv { modifiers, image } => self.set(BASE_TEXEL, uv_rows(modifiers, seconds, image_size(images, *image))),
+            Moving::Uv { modifiers, image } => self.set(BASE_TEXEL, projected_uv_rows(modifiers, seconds, image_size(images, *image))),
             Moving::Specular { modifiers, image } => self.set(SPECULAR_TEXEL, uv_rows(modifiers, seconds, image_size(images, *image))),
             Moving::Stages(staged) => {
                 for (index, stage) in staged.images.program.stages.iter().enumerate() {
@@ -111,6 +117,7 @@ impl RowSink<'_> {
                     }
                 }
             }
+            Moving::Color(_) => {}
         }
     }
 }
@@ -198,7 +205,19 @@ fn write_row_moves<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>, part: 
     Some(true)
 }
 
+fn base_transform(u: Vec4, v: Vec4) -> (Affine2, (Vec4, Vec4)) {
+    if divides(u, v) {
+        return (Affine2::IDENTITY, (u, v));
+    }
+    (Affine2::from_cols(Vec2::new(u.x, v.x), Vec2::new(u.y, v.y), Vec2::new(u.z, v.z)), (Vec4::ZERO, Vec4::ZERO))
+}
+
 pub(super) fn write_moving<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>, moving: &Moving, seconds: f64, images: &Assets<Image>, row: Option<RowSink<'_>>) -> bool {
+    if let Moving::Color(fade) = moving {
+        let [r, g, b, a] = crate::world::scene::linear_tint(Some(fade.color(seconds)));
+        let color = Color::linear_rgba(r, g, b, a);
+        return write_part(store, id, M::BASE, |base| base.base_color != color, |base| base.base_color = color);
+    }
     if let Some(part) = &M::ROWS
         && let Some(kept) = write_row_moves(store, id, part, row, moving, seconds, images)
     {
@@ -206,10 +225,11 @@ pub(super) fn write_moving<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>
     }
     match moving {
         Moving::Uv { modifiers, image } => {
-            let (u, v) = uv_rows(modifiers, seconds, image_size(images, *image));
-            let transform = Affine2::from_cols(Vec2::new(u.x, v.x), Vec2::new(u.y, v.y), Vec2::new(u.z, v.z));
+            let (u, v) = projected_uv_rows(modifiers, seconds, image_size(images, *image));
+            let (transform, divided) = base_transform(u, v);
             write_part(store, id, M::BASE, |base| base.uv_transform != transform, |base| base.uv_transform = transform)
                 && write_part(store, id, M::BASE_ROWS, |rows| *rows != [u, v], |rows| *rows = [u, v])
+                && write_part(store, id, M::LAYERS, |layers| (layers.base_u, layers.base_v) != divided, |layers| (layers.base_u, layers.base_v) = divided)
         }
         Moving::Specular { modifiers, image } => write_specular_uv(store, id, uv_rows(modifiers, seconds, image_size(images, *image))),
         Moving::Stages(staged) => {
@@ -224,6 +244,7 @@ pub(super) fn write_moving<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>
             };
             write_part(store, id, M::LAYERS, differs, set)
         }
+        Moving::Color(_) => true,
     }
 }
 
@@ -348,5 +369,29 @@ mod tests {
         let drawn = store.get(id).expect("the material stays");
         assert_eq!(drawn.extension.layers.moving_row, 0);
         assert_eq!(drawn.base.uv_transform.translation.x, panned_u(0.25)[2]);
+    }
+
+    #[test]
+    fn a_dividing_base_keeps_an_identity_transform_and_hands_its_rows_to_the_layers() {
+        let (u, v) = (Vec4::new(4.0, 0.0, 0.0, 0.0), Vec4::new(0.0, 0.0, 0.0, 2.0));
+        assert_eq!(base_transform(u, v), (Affine2::IDENTITY, (u, v)));
+    }
+
+    #[test]
+    fn an_affine_base_becomes_the_bound_transform_with_no_layer_rows() {
+        let (u, v) = (Vec4::new(2.0, 0.0, 0.25, 0.0), Vec4::new(0.0, 3.0, 0.5, 0.0));
+        let (transform, rows) = base_transform(u, v);
+        assert_eq!(transform.transform_point2(Vec2::new(1.0, 1.0)), Vec2::new(2.25, 3.5));
+        assert_eq!(rows, (Vec4::ZERO, Vec4::ZERO));
+    }
+
+    #[test]
+    fn a_moved_affine_base_without_shared_rows_leaves_the_layer_rows_zero() {
+        let mut store = Assets::<MeshLitMaterial>::default();
+        let id = store.add(MeshLitMaterial { base: StandardMaterial::default(), extension: DynamicLit::default() }).id();
+        assert!(write_moving(&mut store, id, &panned(), 0.25, &Assets::default(), None));
+        let drawn = store.get(id).expect("the material stays");
+        assert_eq!(drawn.base.uv_transform.translation.x, panned_u(0.25)[2]);
+        assert_eq!((drawn.extension.layers.base_u, drawn.extension.layers.base_v), (Vec4::ZERO, Vec4::ZERO));
     }
 }

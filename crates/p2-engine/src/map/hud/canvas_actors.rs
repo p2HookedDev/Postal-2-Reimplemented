@@ -226,7 +226,7 @@ impl Session {
         }
         let parent = t.commands.spawn((MapScoped, Transform::from_translation(origin), Visibility::default())).id();
         let lighting = ActorLighting { unlit: false, glow: 0, max_lights: DEFAULT_MAX_LIGHTS };
-        let lit = ActorLit::skeletal(actor, &mesh, follow.scale, &lighting);
+        let lit = ActorLit::mesh_points(actor, &mesh.positions, (mesh.scale, mesh.origin, mesh.rot_origin), follow.scale, &lighting);
         spawn_actor_sections(&mut t.commands, parent, sections, placed(follow), (follow.actor, follow), (&mut t.assets.actor_materials, ActorLook::Canvas), lit, (OverlaySlot(Some(slot)), CanvasDrawn(call)));
         Some(parent)
     }

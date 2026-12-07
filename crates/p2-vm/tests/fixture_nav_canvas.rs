@@ -498,6 +498,7 @@ fn hud_package() -> (PackageBuilder, HudRefs) {
     package.class("Font", None);
     let controller = package.class("PlayerController", None);
     package.property(controller, "myHUD", PropertyType::Object, 0);
+    package.property(controller, "ShowFlags", PropertyType::Int, 0);
 
     let hud = package.class("HUD", None);
     let material = package.property(hud, "Mat", PropertyType::Object, 0);
@@ -543,6 +544,7 @@ fn hud_with(dir: &str, script: impl FnOnce(&HudRefs) -> Script) -> Hud {
     let mut vm = load_fixture(&package, dir);
     let controller_class = vm.find_class("Engine", "PlayerController").unwrap();
     let controller = vm.new_object(controller_class, None);
+    assert!(vm.store.set(controller, "ShowFlags", Value::Int(8)));
     assert!(vm.render_hud(controller, 640.0, 480.0).unwrap().is_empty());
     let canvas = vm.object_ids().find(|&object| vm.store.is_a(object, "Canvas")).unwrap();
     let hud_class = vm.find_class("Engine", "HUD").unwrap();

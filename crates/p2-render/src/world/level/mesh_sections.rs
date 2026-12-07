@@ -1,11 +1,12 @@
 use bevy::asset::Handle;
 use bevy::mesh::Mesh;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
-use p2_assets::{SkeletalMesh, StaticMesh, read_skeletal_mesh};
+use p2_assets::{SkeletalMesh, StaticMesh, read_skeletal_mesh, read_vert_mesh};
 use p2_bevy_assets::library::Game;
 use p2_bevy_assets::{character_smoothing, skeletal_mesh_to_meshes, skin_bind, smoothed_skeletal_mesh, static_mesh_to_meshes};
 use p2_package::PackageId;
 
+use super::vertex_mesh::{VertexModel, VertexSequence};
 use super::{MaterialCache, SceneAssets, SkinMaterial};
 use crate::world::scene::{MaterialImages, SectionView, Skin};
 
@@ -95,4 +96,24 @@ pub fn skeletal_mesh_sections<S: SceneAssets>(
         })
         .collect();
     (sections, handles)
+}
+
+const VERT_MESH: &str = "VertMesh";
+
+pub fn vertex_model<S: SceneAssets>(game: &mut Game, t: &mut S, cache: &MaterialCache, path: &str, skins: &[Option<SkinMaterial>]) -> Option<VertexModel> {
+    let (mesh_id, mesh_export) = game.export_by_path_of_class(path, VERT_MESH)?;
+    let (mesh, sequences) = {
+        let (pkg, file) = game.data(mesh_id);
+        let mesh = read_vert_mesh(pkg, file, &pkg.exports[mesh_export]).ok()?;
+        let sequences = mesh.sequences.iter().map(|s| VertexSequence { name: pkg.name(s.name).to_ascii_lowercase(), start: s.start_frame, frames: s.num_frames }).collect();
+        (mesh, sequences)
+    };
+    let materials = mesh.materials.clone();
+    let skin = |i: usize| skins.get(i).and_then(Option::as_ref);
+    Some(VertexModel::new(mesh, sequences, |i| {
+        skin(i)
+            .and_then(|skin| cache.skin_images(game, t, skin))
+            .or_else(|| materials.get(i).and_then(|&material| cache.images(game, t, mesh_id, material)))
+            .or_else(|| skin(0).and_then(|skin| cache.skin_images(game, t, skin)))
+    }))
 }

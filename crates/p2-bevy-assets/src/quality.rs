@@ -11,6 +11,7 @@ pub struct TextureQuality {
     pub anisotropy: u16,
     pub trilinear: bool,
     pub detail_textures: bool,
+    pub no_fractal_anim: bool,
 }
 
 impl Default for TextureQuality {
@@ -20,7 +21,7 @@ impl Default for TextureQuality {
 }
 
 impl TextureQuality {
-    const DEFAULT: Self = Self { detail: [0; 5], min_lod: 0, max_lod: i32::MAX, anisotropy: 1, trilinear: true, detail_textures: true };
+    const DEFAULT: Self = Self { detail: [0; 5], min_lod: 0, max_lod: i32::MAX, anisotropy: 1, trilinear: true, detail_textures: true, no_fractal_anim: false };
 
     pub fn detail_level(text: &str) -> u8 {
         let text = text.trim();
@@ -28,7 +29,7 @@ impl TextureQuality {
         named.map_or_else(|| text.parse().unwrap_or(0).min(3), |index| index as u8)
     }
 
-    pub fn skipped_mips(&self, lod_set: u8, mips: u32) -> u32 {
+    pub fn skipped_mips(&self, lod_set: u8, min_lod: i32, mips: u32) -> u32 {
         let Some(&detail) = usize::from(lod_set).checked_sub(1).and_then(|set| self.detail.get(set)) else { return 0 };
         let mips = mips as i32;
         let mut skip = i32::from(detail).min(mips - 1);
@@ -38,29 +39,29 @@ impl TextureQuality {
         if self.max_lod < mips - skip {
             skip = skip.max(mips - self.max_lod);
         }
-        skip.clamp(0, (mips - 1).max(0)) as u32
+        skip.max(min_lod).clamp(0, (mips - 1).max(0)) as u32
     }
 
     pub fn refreshed_sampler(&self, image: &Image) -> Option<ImageSamplerDescriptor> {
         let ImageSampler::Descriptor(now) = &image.sampler else { return None };
-        let lod_set = now.label.as_deref()?.strip_prefix(LOD_SET_LABEL)?.parse().ok()?;
+        let (lod_set, min_lod) = now.label.as_deref()?.strip_prefix(LOD_SET_LABEL)?.split_once(' ')?;
         let wrap = [now.address_mode_u, now.address_mode_v];
-        match self.sampler(lod_set, image.texture_descriptor.mip_level_count, wrap) {
+        match self.sampler(lod_set.parse().ok()?, min_lod.parse().ok()?, image.texture_descriptor.mip_level_count, wrap) {
             ImageSampler::Descriptor(descriptor) => Some(descriptor),
             _ => None,
         }
     }
 
-    pub fn sampler(&self, lod_set: u8, mips: u32, wrap: [ImageAddressMode; 2]) -> ImageSampler {
+    pub fn sampler(&self, lod_set: u8, min_lod: i32, mips: u32, wrap: [ImageAddressMode; 2]) -> ImageSampler {
         let anisotropy = self.anisotropy.clamp(1, 16);
         let mipmap_filter = if self.trilinear || anisotropy > 1 { ImageFilterMode::Linear } else { ImageFilterMode::Nearest };
         ImageSampler::Descriptor(ImageSamplerDescriptor {
             address_mode_u: wrap[0],
             address_mode_v: wrap[1],
             mipmap_filter,
-            lod_min_clamp: self.skipped_mips(lod_set, mips) as f32,
+            lod_min_clamp: self.skipped_mips(lod_set, min_lod, mips) as f32,
             anisotropy_clamp: anisotropy,
-            label: Some(format!("{LOD_SET_LABEL}{lod_set}")),
+            label: Some(format!("{LOD_SET_LABEL}{lod_set} {min_lod}")),
             ..ImageSamplerDescriptor::linear()
         })
     }
@@ -103,16 +104,17 @@ mod tests {
     #[test]
     fn quality_picks_skipped_mips_and_filters() {
         let quality = TextureQuality { detail: [1, 2, 3, 0, 0], ..TextureQuality::default() };
-        assert_eq!([(1, 8), (2, 8), (3, 8), (3, 2)].map(|(set, mips)| quality.skipped_mips(set, mips)), [1, 2, 3, 1]);
-        assert_eq!([(0, 8), (9, 8), (4, 8)].map(|(set, mips)| quality.skipped_mips(set, mips)), [0, 0, 0]);
-        assert_eq!(TextureQuality { min_lod: 7, ..quality }.skipped_mips(3, 8), 1);
-        assert_eq!(quality.skipped_mips(p2_assets::LOD_SET_LIGHT_MAP, 2), 1);
-        assert_eq!(TextureQuality { max_lod: 5, ..quality }.skipped_mips(4, 8), 3);
+        assert_eq!([(1, 8), (2, 8), (3, 8), (3, 2)].map(|(set, mips)| quality.skipped_mips(set, 0, mips)), [1, 2, 3, 1]);
+        assert_eq!([(0, 8), (9, 8), (4, 8)].map(|(set, mips)| quality.skipped_mips(set, 0, mips)), [0, 0, 0]);
+        assert_eq!(TextureQuality { min_lod: 7, ..quality }.skipped_mips(3, 0, 8), 1);
+        assert_eq!(quality.skipped_mips(p2_assets::LOD_SET_LIGHT_MAP, 0, 2), 1);
+        assert_eq!(TextureQuality { max_lod: 5, ..quality }.skipped_mips(4, 0, 8), 3);
+        assert_eq!([(1, 3, 8), (1, 9, 8), (0, 3, 8)].map(|(set, min, mips)| quality.skipped_mips(set, min, mips)), [3, 7, 0]);
         assert_eq!([" low", "UltraLow", "high", "2", "x"].map(TextureQuality::detail_level), [2, 3, 0, 2, 0]);
         let wrap = [ImageAddressMode::Repeat; 2];
-        let ImageSampler::Descriptor(d) = (TextureQuality { anisotropy: 8, trilinear: false, ..quality }).sampler(1, 8, wrap) else { panic!() };
+        let ImageSampler::Descriptor(d) = (TextureQuality { anisotropy: 8, trilinear: false, ..quality }).sampler(1, 0, 8, wrap) else { panic!() };
         assert_eq!((d.anisotropy_clamp, d.mipmap_filter, d.lod_min_clamp), (8, ImageFilterMode::Linear, 1.0));
-        let ImageSampler::Descriptor(d) = (TextureQuality { trilinear: false, ..quality }).sampler(0, 8, wrap) else { panic!() };
+        let ImageSampler::Descriptor(d) = (TextureQuality { trilinear: false, ..quality }).sampler(0, 0, 8, wrap) else { panic!() };
         assert_eq!((d.anisotropy_clamp, d.mipmap_filter), (1, ImageFilterMode::Nearest));
     }
 }

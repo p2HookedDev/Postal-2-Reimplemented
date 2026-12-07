@@ -15,6 +15,7 @@ const STATIC_MESH_CLASS: &str = "StaticMesh";
 pub(super) enum SpawnModel {
     Static { mesh: Arc<StaticMesh>, sections: Vec<SectionView> },
     Skeletal { mesh: Arc<SkeletalMesh>, sections: Vec<SectionView>, animated: Option<AnimatedMesh> },
+    Vertex(Arc<VertexModel>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -139,7 +140,9 @@ fn build_skeletal_model(
     path: &str,
     skins: &[Option<SkinMaterial>],
 ) -> Option<SpawnModel> {
-    let (mesh, mesh_id, sections, handles) = skeletal_sections(game, t, materials, path, skins)?;
+    let Some((mesh, mesh_id, sections, handles)) = skeletal_sections(game, t, materials, path, skins) else {
+        return vertex_model(game, t, materials, path, skins).map(|model| SpawnModel::Vertex(Arc::new(model)));
+    };
     let mesh = Arc::new(mesh);
     let animated = vm_animations.animate(animations, game, mesh_id, handles, &mesh, &[IDLE_ANIMATION]).map(|(item, _)| item);
     Some(SpawnModel::Skeletal { mesh, sections, animated })
@@ -253,8 +256,14 @@ fn spawn_actor_model(spawned: SpawnedActor, origin: Vec3, t: &mut SpawnTargets) 
                 item.actor = Some(actor);
                 t.animated.0.push(item);
             }
-            let lit = ActorLit::skeletal(actor, mesh, a.scale, &a.lighting);
+            let lit = ActorLit::mesh_points(actor, &mesh.positions, (mesh.scale, mesh.origin, mesh.rot_origin), a.scale, &a.lighting);
             (sections.clone(), FollowActor { actor, scale: a.scale, pre_pivot: a.pre_pivot, skeletal: Some((mesh.scale, mesh.origin, mesh.rot_origin)) }, lit)
+        }
+        (SpawnModel::Vertex(model), SpawnedDraw::Skeletal(a)) => {
+            let (sections, handles) = model.instance(|mesh| t.assets.meshes.add(mesh));
+            t.vertex_meshes.0.push(VertexMeshItem::new(actor, Arc::clone(model), handles));
+            let lit = ActorLit::mesh_points(actor, &model.mesh.positions, model.mesh_frame(), a.scale, &a.lighting);
+            (sections, FollowActor { actor, scale: a.scale, pre_pivot: a.pre_pivot, skeletal: Some(model.mesh_frame()) }, lit)
         }
         _ => return,
     };
@@ -290,6 +299,7 @@ impl Session {
                 keep
             });
             t.animated.0.retain(|item| item.actor.is_none_or(|actor| !restyled.contains(&actor)));
+            t.vertex_meshes.0.retain(|item| !restyled.contains(&item.actor));
             t.spawned.spawn_waiting.retain(|waiting| !restyled.contains(&waiting.actor));
         }
         if spawned.is_empty() && t.spawned.spawn_builds.is_empty() && t.spawned.texture_builds.is_empty() {
@@ -386,6 +396,7 @@ pub(super) struct SpawnTargets<'a, 'w, 's> {
     pub(super) particles: &'a mut Particles,
     pub(super) hud: &'a mut Hud,
     pub(super) animated: &'a mut Animated,
+    pub(super) vertex_meshes: &'a mut VertexMeshes,
     pub(super) play: &'a mut Play,
     pub(super) actor_models: &'a Query<'w, 's, (Entity, &'static ActorModel, Has<MapModel>)>,
     pub(super) followers: &'a Query<'w, 's, (Entity, AnyOf<(&'static FollowActor, &'static FollowBone)>, Option<&'static ChildOf>), Without<CanvasDrawn>>,
@@ -400,6 +411,7 @@ pub(super) struct SpawnParams<'w, 's> {
     particles: ResMut<'w, Particles>,
     hud: ResMut<'w, Hud>,
     animated: ResMut<'w, Animated>,
+    vertex_meshes: ResMut<'w, VertexMeshes>,
     play: ResMut<'w, Play>,
     actor_models: Query<'w, 's, (Entity, &'static ActorModel, Has<MapModel>)>,
     followers: Query<'w, 's, (Entity, AnyOf<(&'static FollowActor, &'static FollowBone)>, Option<&'static ChildOf>), Without<CanvasDrawn>>,
@@ -415,6 +427,7 @@ pub(super) fn present_spawned(mut session: ResMut<Session>, mut t: SpawnParams) 
         particles: &mut t.particles,
         hud: &mut t.hud,
         animated: &mut t.animated,
+        vertex_meshes: &mut t.vertex_meshes,
         play: &mut t.play,
         actor_models: &t.actor_models,
         followers: &t.followers,

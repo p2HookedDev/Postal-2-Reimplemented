@@ -1,11 +1,12 @@
 use crate::enums::{EDrawType, EProbe};
 use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm, Kind};
-use super::{AnimChannel, DEFAULT_SEQUENCE_RATE, MIN_SPEED_RATE, Playback, START_LOOP, START_ONCE, channel_animating};
+use super::{AnimChannel, DEFAULT_SEQUENCE_RATE, MIN_SPEED_RATE, MeshKind, Playback, START_LOOP, START_ONCE, channel_animating};
 use crate::anim::MAX_PASSES;
 use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn update_animation(&mut self, actor: ObjectId, delta: f32) -> Result<(), Error> {
+        let vertex = self.instance(actor).is_some_and(|instance| instance.kind == MeshKind::Vertex);
         let mut index = 0;
         while self.instance(actor).is_some_and(|instance| index < instance.channels.len()) {
             if let Some(state) = self.channel_mut(actor, index as i32)
@@ -69,7 +70,7 @@ impl<L: LoaderRef> Vm<L> {
                     } else {
                         remaining = leftover(remaining, state.frame - state.last, state.frame - old);
                         state.frame = state.last;
-                        let playing = state.rate > 0.0;
+                        let playing = state.rate > 0.0 || vertex;
                         state.rate = 0.0;
                         playing
                     }
@@ -84,7 +85,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn anim_finished(&self, actor: ObjectId, channel: i32) -> bool {
-        self.skeletal_mesh(actor).is_none()
+        self.animated_mesh(actor).is_none()
             || !self.is_animating(actor, channel)
             || self.channel(actor, channel).is_some_and(|state| state.last <= state.frame)
     }
@@ -107,9 +108,9 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn play(&mut self, actor: ObjectId, channel: i32, sequence: NameId, rate: f32, tween: f32, playback: Playback) -> bool {
         let looping = playback == Playback::Looping;
-        if sequence == NameId::NONE || self.skeletal_mesh(actor).is_none() {
-            return false;
-        }
+        let Some((_, kind)) = self.animated_mesh(actor).filter(|_| sequence != NameId::NONE) else { return false };
+        // A vertex mesh has one animation state and plays on it whatever channel is asked.
+        let channel = if kind == MeshKind::Vertex { 0 } else { channel };
         let Some((animation, (frames, own_rate, has_notifies))) = self.find_sequence_with(actor, sequence, |s| (s.frames, s.rate, s.has_notifies)) else {
             let mesh = self.store.object_of(actor, classes::Actor::Mesh).map_or_else(String::new, |mesh| self.store.object(mesh).path.clone());
             self.diagnostics.log.push(format!("PlayAnim: Sequence '{}' not found for mesh '{mesh}'", self.store.name(sequence)));
@@ -132,7 +133,9 @@ impl<L: LoaderRef> Vm<L> {
             state.looping = false;
             state.rate = 0.0;
             state.old_rate = 0.0;
-            state.orig_rate = orig_rate;
+            if kind == MeshKind::Skeletal {
+                state.orig_rate = orig_rate;
+            }
             (state.tween_rate, state.frame) = if tween > 0.0 { (1.0 / (frames * tween), -1.0 / frames) } else { (0.0, 0.0) };
             state.begin_tween(from);
             return true;

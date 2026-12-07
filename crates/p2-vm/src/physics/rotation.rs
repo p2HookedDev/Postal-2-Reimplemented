@@ -32,11 +32,12 @@ impl<L: LoaderRef> Vm<L> {
         let turn = (turn_rate * delta).round() as i32;
         let mut rotation = self.store.rotator_of(pawn, classes::Actor::Rotation);
         let mut desired = self.store.rotator_of(pawn, classes::Actor::DesiredRotation);
+        let roll_to_desired = self.store.flag_of(pawn, classes::Pawn::bRollToDesired);
         if let Some(controller) = controller.filter(|_| rotate) {
             if desired.yaw != rotation.yaw {
                 rotation.yaw = fixed_turn(rotation.yaw, desired.yaw, turn, Toward::Desired, fixed);
             }
-            if matches!(physics, Some(EPhysics::Walking | EPhysics::Falling | EPhysics::Ladder)) && desired.pitch != 0 {
+            if !roll_to_desired && matches!(physics, Some(EPhysics::Walking | EPhysics::Falling | EPhysics::Ladder)) && desired.pitch != 0 {
                 desired.pitch = 0;
                 self.store.set(pawn, classes::Actor::DesiredRotation, Value::Rotator(desired));
             }
@@ -51,7 +52,11 @@ impl<L: LoaderRef> Vm<L> {
                 self.store.set(controller, classes::Actor::Rotation, Value::Rotator(own));
             }
         }
-        if rate.roll < 1 {
+        if roll_to_desired {
+            if desired.roll != rotation.roll {
+                rotation.roll = fixed_turn(rotation.roll, desired.roll, turn, Toward::Desired, fixed);
+            }
+        } else if rate.roll < 1 {
             rotation.roll = 0;
         } else {
             let ease = (delta * 8.0).min(1.0);

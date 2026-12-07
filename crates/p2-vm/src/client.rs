@@ -27,6 +27,7 @@ pub enum Pointer {
 pub(crate) struct Client {
     pub master: Option<ObjectId>,
     pub viewport: Option<ObjectId>,
+    pub engine: Option<ObjectId>,
     keys: Option<Arc<[String]>>,
     key_codes: FxHashMap<String, u8>,
     pub cinematics: bool,
@@ -36,6 +37,7 @@ pub(crate) struct Client {
 }
 
 const CINEMATICS_RATIO: f32 = 1.66;
+const GAME_ENGINE: &str = "GameEngine";
 
 impl<L: LoaderRef> Vm<L> {
     pub fn init_client(&mut self) -> Result<(), Error> {
@@ -68,6 +70,17 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn viewport(&self) -> Option<ObjectId> {
         self.host.client.viewport
+    }
+
+    /// The game engine object, made the first time a console word needs it.
+    pub(crate) fn engine(&mut self) -> Result<ObjectId, Error> {
+        if let Some(engine) = self.host.client.engine {
+            return Ok(engine);
+        }
+        let class = self.find_class("Engine", GAME_ENGINE)?;
+        let engine = self.new_object(class, None);
+        self.host.client.engine = Some(engine);
+        Ok(engine)
     }
 
     pub fn set_mouse_position(&mut self, x: f32, y: f32) {

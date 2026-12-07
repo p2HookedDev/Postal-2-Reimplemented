@@ -1,3 +1,4 @@
+pub mod audio;
 pub mod settings;
 pub mod frame_times;
 pub mod trace_sink;

@@ -17,7 +17,7 @@ import package::p2_render::sun_shadow::{ROOFED_SKY, SKY_FACING_FADE, SUN_FACING_
 import package::p2_render::lamp_shadow::{add_lamp, lamp_shown, no_lamps};
 import package::p2_render::lamp_falloff::spot_cone;
 import package::p2_render::surface::{add_dynamic, material_sun_visibility, modern_light, shade_surface};
-import package::p2_render::layer_bindings::{apply_layers, combined_base, lit_color, post_lighting};
+import package::p2_render::layer_bindings::{apply_layers, combined_base, fogged_light, light_pass_fog, lit_color, post_lighting, projected_base_uv};
 import package::p2_render::layer_types::{ActorShading, HardwareLight, ShaderLayers};
 import package::p2_render::tone_curve::pbr_neutral;
 @if(BINDLESS)
@@ -132,7 +132,6 @@ fn light_at(light: HardwareLight, position: vec3<f32>, normal: vec3<f32>) -> vec
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
 @if(VISIBILITY_RANGE_DITHER)
     visibility_range_dither(in.position, in.visibility_range_dither);
-    var pbr_input = pbr_input_from_standard_material(in, is_front);
 @if(BINDLESS)
     let slot = indices(in).data;
 @else
@@ -141,6 +140,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let shading = &shading_array[slot];
 @else
     let shading = &shading_data;
+    var plain = in;
+@if(VERTEX_UVS_A)
+    plain.uv = projected_base_uv(mat2x4((*shading).layers.base_u, (*shading).layers.base_v), in.uv);
+    var pbr_input = pbr_input_from_standard_material(plain, is_front);
     pbr_input.material.base_color = combined_base(in, pbr_input, (*shading).layers);
     let base_alpha = pbr_input.material.base_color.a;
     pbr_input.material.base_color = alpha_discard(
@@ -164,6 +167,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let sun_on = sun_found(sun_id);
     var pooled = false;
     var mirror = 0.0;
+    var light_fog = vec3(0.0);
     if modern && (sun_on || overlay) {
         let darken = (*shading).layers.blend.x != 0.0;
         let dynamic = dynamic_light(in.world_position, normal, ranges);
@@ -222,7 +226,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             }
         }
         light += dynamic_light(in.world_position, normal, ranges);
-        let factor = to_linear(2.0 * clamp(light, vec3(0.0), vec3(1.0)));
+        var factor = to_linear(2.0 * clamp(light, vec3(0.0), vec3(1.0)));
+        if (*shading).layers.static_light_1x != 0u {
+            factor = fogged_light(pbr_input, to_linear(clamp(light, vec3(0.0), vec3(1.0))));
+            light_fog = light_pass_fog(pbr_input, factor);
+        }
         lit = base.rgb * factor + 2.0 * shine;
         if (*shading).layers.blend.x != 0.0 {
             lit = lit_color((*shading).layers, base.rgb, factor);
@@ -230,6 +238,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
     let layered = apply_layers(in, vec4(lit, base.a), base_alpha, pbr_input, (*shading).layers);
     out.color = post_lighting(pbr_input, project(pbr_input, decals, base.rgb, layered, actor_target(in.instance_index), pooled));
+    out.color = vec4(out.color.rgb - light_fog, out.color.a);
 @if(POOL_MIRROR) {
     if !overlay {
         out.color.a = 1.0 + mirror;

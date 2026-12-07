@@ -9,7 +9,7 @@ use bevy::math::{UVec4, Vec4};
 use bevy::pbr::StandardMaterial;
 use bevy::reflect::Reflect;
 use p2_assets::combiner::{Arg, MAX_STAGES, StageProgram};
-use p2_assets::{RenderState, StaticMesh, UvModifier, uv_matrix};
+use p2_assets::{FadeLayer, RenderState, StaticMesh, UvModifier, uv_matrix};
 use p2_bevy_assets::library::{SpecularCoords, SpecularParams, StageInput};
 use bevy::render::render_resource::ShaderType;
 
@@ -37,12 +37,13 @@ pub struct ShaderLayers {
     pub specular_u: Vec4,
     pub specular_v: Vec4,
     pub blend: Vec4,
-    /// 0 draws the base texture; otherwise the Combiner's stages replace it.
     pub stage_count: u32,
-    /// 1 + the material's row in the shared moves texture, whose UV rows replace the ones written here; 0 none.
     pub moving_row: u32,
+    pub static_light_1x: u32,
     /// The texture factor in display space.
     pub factor: Vec4,
+    pub base_u: Vec4,
+    pub base_v: Vec4,
     pub stages: [StageData; MAX_STAGES],
 }
 
@@ -89,8 +90,17 @@ pub struct Staged {
 }
 
 pub fn uv_rows(modifiers: &[UvModifier], seconds: f64, size: [f32; 2]) -> (Vec4, Vec4) {
-    let [[a, b, c], [d, e, f]] = uv_matrix(modifiers, seconds, size);
+    let [[a, b, c], [d, e, f], _] = uv_matrix(modifiers, seconds, size);
     (Vec4::new(a, b, c, 0.0), Vec4::new(d, e, f, 0.0))
+}
+
+pub fn projected_uv_rows(modifiers: &[UvModifier], seconds: f64, size: [f32; 2]) -> (Vec4, Vec4) {
+    let [u, v] = UvModifier::projected_rows(modifiers, seconds, size);
+    (Vec4::from_array(u), Vec4::from_array(v))
+}
+
+pub fn divides(u: Vec4, v: Vec4) -> bool {
+    u.w != 0.0 || v.w != 0.0
 }
 
 fn arg_code(arg: Arg) -> u32 {
@@ -100,7 +110,10 @@ fn arg_code(arg: Arg) -> u32 {
 impl Staged {
     pub fn rows(&self, slot: &StageSlot, seconds: f64) -> (Vec4, Vec4) {
         let modifiers: Vec<UvModifier> = self.outer_uv.iter().chain(&slot.uv).copied().collect();
-        uv_rows(&modifiers, seconds, slot.size)
+        if matches!(slot.coords, StageCoords::CameraEnvMap | StageCoords::WorldEnvMap) {
+            return uv_rows(&modifiers, seconds, slot.size);
+        }
+        projected_uv_rows(&modifiers, seconds, slot.size)
     }
 
     fn data(&self) -> (u32, Vec4, [StageData; MAX_STAGES]) {
@@ -125,6 +138,19 @@ impl Staged {
     }
 }
 
+#[derive(Reflect, Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct PassState {
+    pub depth_write: Option<bool>,
+    pub no_depth_test: bool,
+    pub wire: bool,
+}
+
+impl PassState {
+    pub fn of(state: &RenderState) -> Self {
+        Self { depth_write: state.depth.map(|depth| depth.write), no_depth_test: state.depth.is_some_and(|depth| !depth.test), wire: state.wireframe }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layers {
     pub detail: Option<Handle<Image>>,
@@ -134,6 +160,9 @@ pub struct Layers {
     pub premultiplied: bool,
     pub specular_uv: Vec<UvModifier>,
     pub stages: Option<Staged>,
+    pub pass: PassState,
+    pub fade: Option<FadeLayer>,
+    pub static_light_1x: bool,
 }
 
 fn specular_vec4(params: SpecularParams) -> Vec4 {
@@ -162,18 +191,20 @@ impl Layers {
             ..ShaderLayers::default()
         };
         let specular_uv = if flat_specular.is_some() { specular_uv } else { Vec::new() };
-        Self { detail, specular, flat_specular, params, premultiplied, specular_uv, stages: None }
+        Self { detail, specular, flat_specular, params, premultiplied, specular_uv, stages: None, pass: PassState::default(), fade: None, static_light_1x: false }
     }
 
     pub fn with_stages(mut self, staged: Staged) -> Self {
         (self.params.stage_count, self.params.factor, self.params.stages) = staged.data();
+        self.params.static_light_1x = u32::from(self.static_light_1x && self.params.stage_count as usize == MAX_STAGES);
         self.stages = Some(staged);
         self
     }
 
     pub fn for_state(detail: Option<Handle<Image>>, specular: Option<(Handle<Image>, SpecularParams)>, state: &RenderState) -> Self {
         let premultiplied = state.opacity.is_some() && (state.glow.is_some() || state.specular.is_some());
-        Self::new(detail, state.detail.as_ref().map_or(0.0, |detail| detail.scale), specular, state.specular_uv.clone(), premultiplied)
+        let layers = Self::new(detail, state.detail.as_ref().map_or(0.0, |detail| detail.scale), specular, state.specular_uv.clone(), premultiplied);
+        Self { pass: PassState::of(state), fade: state.fade, static_light_1x: state.static_light_1x == Some(true), ..layers }
     }
 
     pub fn vertex_colors<'a>(&self, colors: &'a [[f32; 4]], mesh: &StaticMesh) -> Cow<'a, [[f32; 4]]> {
@@ -216,7 +247,7 @@ impl Layers {
         let layers = layers.iter().map(id).collect::<Vec<_>>();
         let stage_textures = stage_textures.iter().map(id).collect::<Vec<_>>();
         let tint = self.stages.as_ref().map(|staged| staged.tint);
-        format!("{layers:?} {:?} {} {:?} {stage_textures:?} {:?} {tint:?}", self.params, self.premultiplied, self.specular_uv, id(&stage_cube))
+        format!("{layers:?} {:?} {} {:?} {stage_textures:?} {:?} {tint:?} {:?} {:?}", self.params, self.premultiplied, self.specular_uv, id(&stage_cube), self.pass, self.fade)
     }
 }
 
@@ -268,12 +299,13 @@ macro_rules! layered_material {
             #[texture(129)]
             pub moving: Option<bevy::asset::Handle<bevy::image::Image>>,
             pub sky: bool,
+            pub pass: crate::world::shader_layers::PassState,
         }
 
         impl $name {
             pub fn with_images(self, layers: &crate::world::shader_layers::Layers) -> Self {
                 let ([detail, specular, flat_specular], [stage_0, stage_1, stage_2, stage_3, stage_4, stage_5, stage_6, stage_7], stage_cube) = layers.images();
-                Self { detail, specular, flat_specular, stage_0, stage_1, stage_2, stage_3, stage_4, stage_5, stage_6, stage_7, stage_cube, ..self }
+                Self { detail, specular, flat_specular, stage_0, stage_1, stage_2, stage_3, stage_4, stage_5, stage_6, stage_7, stage_cube, pass: layers.pass, ..self }
             }
         }
     };
@@ -298,7 +330,7 @@ macro_rules! layered_extension {
 
         impl From<&$name> for SkyKey {
             fn from(extension: &$name) -> Self {
-                let key @ Self { mirror, .. } = Self::of_layers(extension.sky, &extension.layers);
+                let key @ Self { mirror, .. } = Self { pass: extension.pass, ..Self::of_layers(extension.sky, &extension.layers) };
                 let glass = mirror && crate::world::material_class::class_of(&extension.layers) == p2_assets::SurfaceClass::TileOrGlass;
                 Self { glass, ..key }
             }
@@ -312,3 +344,28 @@ macro_rules! layered_extension {
     };
 }
 pub(crate) use layered_extension;
+
+#[cfg(test)]
+mod tests {
+    use p2_assets::combiner::{Combine, Stage};
+
+    use super::*;
+
+    fn staged(count: usize) -> Staged {
+        let stage = Stage { texture: None, color: Combine::PASS, alpha: Combine::PASS };
+        let program = StageProgram { stages: vec![stage; count], factor: None };
+        Staged { images: Arc::new(StageImages { program, textures: Vec::new(), cube: None }), outer_uv: Vec::new(), tint: [1.0; 4] }
+    }
+
+    #[test]
+    fn a_shader_lights_at_1x_only_when_its_diffuse_fills_every_stage() {
+        let lit = |flag: Option<bool>, count: usize| {
+            let state = RenderState { static_light_1x: flag, ..RenderState::default() };
+            Layers::for_state(None, None, &state).with_stages(staged(count)).params.static_light_1x
+        };
+        assert_eq!(lit(Some(true), MAX_STAGES), 1);
+        assert_eq!(lit(Some(true), MAX_STAGES - 1), 0);
+        assert_eq!(lit(Some(false), MAX_STAGES), 0);
+        assert_eq!(lit(None, MAX_STAGES), 0);
+    }
+}

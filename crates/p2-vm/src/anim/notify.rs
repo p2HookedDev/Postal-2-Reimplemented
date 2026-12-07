@@ -31,10 +31,32 @@ impl<L: LoaderRef> Vm<L> {
         self.instance(actor).map_or(0, |instance| instance.notify_channel)
     }
 
+    fn attach_sub_action(&mut self, notify: ObjectId) {
+        let Some(sub_action) = self.store.object_of(notify, classes::AnimNotify_MatSubAction::SubAction) else { return };
+        let running = |vm: &Self, a: ObjectId| !vm.store.is_deleted(a) && vm.store.is_a(a, Kind::SceneManager) && vm.store.flag_of(a, classes::SceneManager::bIsRunning);
+        let Some(scene) = self.actors().find(|&a| running(self, a)) else { return };
+        let mut list = match self.store.get(scene, classes::SceneManager::SubActions) {
+            Some(Value::Array(list)) => list,
+            _ => Vec::new(),
+        };
+        list.push(Value::Object(Some(sub_action)));
+        self.store.set(scene, classes::SceneManager::SubActions, Value::Array(list));
+        let (now, total) = (self.store.float_of(scene, classes::SceneManager::CurrentTime), self.store.float_of(scene, classes::SceneManager::TotalSceneTime));
+        let (starting, ending) = sub_action_window(now, self.store.float_of(sub_action, classes::MatSubAction::Duration), total);
+        self.store.set(sub_action, classes::MatSubAction::PctStarting, Value::Float(starting));
+        self.store.set(sub_action, classes::MatSubAction::PctEnding, Value::Float(ending));
+        self.store.set(sub_action, classes::MatSubAction::PctDuration, Value::Float(ending - starting));
+        self.store.set(sub_action, classes::MatSubAction::Status, Value::Byte(crate::enums::ESAStatus::Running as u8));
+    }
+
     pub(super) fn run_notify(&mut self, owner: ObjectId, notify: ObjectId) -> Result<(), Error> {
         let names = &self.script.lookups.class_names;
-        let (scripted, script, sound, destroy_effect, effect) =
-            (names.anim_notify_scripted, names.anim_notify_script, names.anim_notify_sound, names.anim_notify_destroy_effect, names.anim_notify_effect);
+        let (scripted, script, sound, destroy_effect, effect, mat_sub_action) =
+            (names.anim_notify_scripted, names.anim_notify_script, names.anim_notify_sound, names.anim_notify_destroy_effect, names.anim_notify_effect, names.anim_notify_mat_sub_action);
+        if self.store.is_a(notify, mat_sub_action) {
+            self.attach_sub_action(notify);
+            return Ok(());
+        }
         if self.store.is_a(notify, scripted) {
             return self.event(notify, crate::states::Event::Notify, [Value::Object(Some(owner))]);
         }
@@ -111,5 +133,19 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         Ok(())
+    }
+}
+
+fn sub_action_window(now: f32, duration: f32, total: f32) -> (f32, f32) {
+    (now / total, (duration + now) / total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sub_action_window_starts_now_and_lasts_its_duration() {
+        assert_eq!(sub_action_window(2.0, 1.0, 8.0), (0.25, 0.375));
     }
 }

@@ -41,6 +41,8 @@ mod drawn_pose;
 mod foot_placement;
 mod hit_reaction;
 mod tessellation;
+mod vertex_mesh;
+pub use vertex_mesh::{VertexMeshItem, VertexMeshes};
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AnimationSystems {
@@ -52,11 +54,13 @@ pub struct AnimationPlugin;
 impl Plugin for AnimationPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Animated>()
+            .init_resource::<VertexMeshes>()
             .init_resource::<Poses>()
             .add_plugins(foot_placement::FootPlacementPlugin)
             .add_plugins(hit_reaction::HitReactionPlugin)
             .add_plugins(tessellation::TessellationPlugin)
             .add_systems(Update, (animate, drawn_pose::apply_layers, pose_joints, follow_bones, place_attached).chain().in_set(AnimationSystems::Pose))
+            .add_systems(Update, vertex_mesh::morph_vertex_meshes.in_set(AnimationSystems::Pose))
             .add_systems(
                 PostUpdate,
                 (

@@ -97,6 +97,8 @@ impl EmitterProperties {
         read!(lookup, "ProjectionNormal", p.projection_normal, v3);
         read!(lookup, "RealProjectionNormal", p.real_projection_normal, v3);
         read!(lookup, "UseCollision", p.use_collision, b);
+        read!(lookup, "UseCollisionPlanes", p.use_collision_planes, b);
+        read!(lookup, "CollisionPlanes", p.collision_planes, |v: &PropertyValue| Some(v.members().iter().filter_map(PropertyValue::floats::<4>).collect()));
         read!(lookup, "DampingFactorRange", p.damping_factor_range, rv);
         read!(lookup, "UseMaxCollisions", p.use_max_collisions, b);
         read!(lookup, "MaxCollisions", p.max_collisions, range);
@@ -148,6 +150,7 @@ impl EmitterProperties {
         read!(lookup, "BranchEmitter", p.beam.branch_emitter, other_emitter);
         read!(lookup, "BranchSpawnAmountRange", p.beam.branch_spawn_amount, range);
         read!(lookup, "LinkupLifetime", p.beam.linkup_lifetime, b);
+        p.spark = super::spark::SparkProperties::from_lookup(&lookup);
         p
     }
 }

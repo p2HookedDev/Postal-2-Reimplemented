@@ -31,12 +31,14 @@ use fire::is_fire;
 use light::{ActorLight, ParticleLights};
 use mesh_particles::{MeshPool, PoolMaterialKey, PoolSlot};
 use sprites::{MIN_QUADS, SpriteGrid, grid_capacity, sprite_box, sprite_grid, upload_records, write_sprite_records};
+use sparks::{fill_sparks, spark_mesh};
 use strips::{empty_quads, fill_beams, fill_smooth_strip, fill_strip};
 
 pub mod bounds;
 pub(crate) mod fire;
 pub(crate) mod light;
 mod mesh_particles;
+mod sparks;
 pub mod sprites;
 pub(crate) mod strips;
 
@@ -153,9 +155,11 @@ impl ParticleDraws {
 
     fn add_emitter(&mut self, look: EmitterLook, assets: &mut ParticleAssets, commands: &mut Commands) {
         let EmitterLook { parent, order, image, props, name, fogless } = look;
-        let grid = (!matches!(props.kind, EmitterKind::Strip | EmitterKind::Beam)).then_some(SpriteGrid { quads: MIN_QUADS, first: None });
+        let grid = (!matches!(props.kind, EmitterKind::Strip | EmitterKind::Beam | EmitterKind::Spark)).then_some(SpriteGrid { quads: MIN_QUADS, first: None });
         let mesh = if grid.is_some() {
             sprite_grid(MIN_QUADS)
+        } else if props.kind == EmitterKind::Spark {
+            spark_mesh()
         } else {
             let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
             empty_quads(&mut mesh);
@@ -241,11 +245,11 @@ fn fill_emitter_meshes(writes: &mut MeshWrites, actor: &mut ActorDraw, slot: &Dr
     let (mut bounds, mut newly_shown) = (slot.mesh_reach, false);
     let flow = writes.liquid_flow;
     let ours = writes.liquids && slot.liquid.is_some();
-    for (order, (draw, DrawnEmitter { sprites, strip, beams, shape, .. })) in actor.emitters.iter_mut().zip(&slot.emitters).enumerate() {
+    for (order, (draw, DrawnEmitter { sprites, strip, beams, sparks, shape, .. })) in actor.emitters.iter_mut().zip(&slot.emitters).enumerate() {
         let EmitterDraw { mesh: Some(EmitterMesh { entity, mesh, shown, strip_key: drawn_key, written }), grid, .. } = draw else { continue };
         let EmitterShape { kind, facing, beam_scale, sheets } = *shape;
         let volume = writes.volume_fires.is_some_and(|fires| fires.0.contains(&(slot.parent, order as u32)));
-        let visible = slot.seen && !ours && !volume && (strip.len() > 1 || !sprites.is_empty() || !beams.is_empty());
+        let visible = slot.seen && !ours && !volume && (strip.len() > 1 || !sprites.is_empty() || !beams.is_empty() || !sparks.is_empty());
         if *shown != visible {
             *shown = visible;
             newly_shown |= visible;
@@ -279,6 +283,10 @@ fn fill_emitter_meshes(writes: &mut MeshWrites, actor: &mut ActorDraw, slot: &Dr
                     (EmitterKind::Strip, false) => {
                         fill_strip(&mut mesh, strip, facing, eye);
                         MeshWrite::Strip
+                    }
+                    (EmitterKind::Spark, _) => {
+                        fill_sparks(&mut mesh, sparks);
+                        MeshWrite::Beam
                     }
                     _ => {
                         fill_beams(&mut mesh, beams, beam_scale, sheets, eye);

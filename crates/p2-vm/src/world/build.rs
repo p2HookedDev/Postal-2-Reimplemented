@@ -35,6 +35,8 @@ impl<L: LoaderRef> Vm<L> {
             if let Some(heights) = heights {
                 terrain.vertices = terrain.vertices_from_heights(&heights);
                 terrains.push(terrain);
+            } else if terrain.heightmap == 0 && !terrain.vertices.is_empty() {
+                terrains.push(terrain);
             }
         }
         let zone_refs: Vec<i32> = model.as_ref().map(|model| model.zones.iter().map(|zone| zone.actor).collect()).unwrap_or_default();

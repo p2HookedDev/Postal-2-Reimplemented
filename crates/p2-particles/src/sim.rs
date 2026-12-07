@@ -12,6 +12,9 @@ mod draw;
 mod emitter;
 mod particle_emitter;
 mod spawn;
+mod spark;
+pub use spark::SparkLine;
+use spark::Sparks;
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +24,15 @@ pub struct ActorForce {
     pub velocity: Vector,
     pub radius: f32,
     pub scale: f32,
+    /// Radius and height of the forcing actor's collision when it collides with actors.
+    pub cylinder: Option<[f32; 2]>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ActorCylinder {
+    pub collide: bool,
+    pub radius: f32,
+    pub height: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -131,8 +143,11 @@ pub struct ParticleEmitter {
     inactive: bool,
     inactive_time: f32,
     beam_points: BeamPoints,
+    sparks: Sparks,
+    strip_order: basefx::StripOrder,
     spawned: u32,
     collision_sound_index: i32,
+    bounding_box: Option<(Vector, Vector)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -175,6 +190,7 @@ pub struct Emitter {
     owner: Owner,
     forces: std::sync::Arc<[ActorForce]>,
     hits: Hits,
+    cylinder: ActorCylinder,
 }
 
 #[derive(Debug, Clone)]

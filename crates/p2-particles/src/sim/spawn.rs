@@ -81,6 +81,8 @@ impl ParticleEmitter {
         for _ in 0..passes {
             self.all_particles_dead = false;
             self.beam_spawned(index, time, rng);
+            self.spark_spawned(index, rng);
+            self.strip_order.spawned(index, self.active_particles);
         }
     }
 

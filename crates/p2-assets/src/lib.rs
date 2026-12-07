@@ -3,7 +3,9 @@
 mod actor;
 pub mod combiner;
 mod convex_volume;
+mod fire;
 mod font;
+mod ice;
 mod karma;
 mod karma_asset;
 mod level;
@@ -20,15 +22,18 @@ mod surface_class;
 mod terrain;
 mod terrain_deco;
 mod texture;
+mod vert_mesh;
 
 pub use actor::{EDrawType, MeshActor,read_actor_location, read_actor_rotation, read_mesh_actor};
 pub use convex_volume::{ConvexEdge, ConvexFace, ConvexVolume, read_convex_volume};
+pub use fire::{FireParams, Spark, read_fire_params};
 pub use font::{Font, FontCharacter, read_font};
+pub use ice::{IceParams, PanningType, TimingType, read_ice_params};
 pub use karma::{AggGeom, BoxElem, ConvexElem, CylinderElem, ElemTm, KMeshProps, SphereElem, read_kmesh_props};
 pub use karma_asset::{KaConeType, KaGeometry, KaJoint, KaJointKind, KaMatrix, KaModel, KaPart, KaPrimitive, KaShape, KaTwistType, KarmaAsset, read_karma_assets};
 pub use level::{Level, Url, read_level};
 use material::MAX_MATERIAL_DEPTH;
-pub use material::{BaseTexture, MaterialWalk, StopKind, Blending, AlphaOperation, ColorOperation, CombineOps, DetailLayer, FrameBufferBlending, GlowLayer, OscillationType, SpecularLayer, Combiner, FinalBlend, RenderState, UvMatrix, UvModifier, base_texture, read_combiner, read_cubemap_faces, uv_matrix};
+pub use material::{BaseTexture, Depth, Fade, FadeKind, FadeLayer, MaterialWalk, StopKind, Blending, AlphaOperation, ColorOperation, CombineOps, DetailLayer, FrameBufferBlending, GlowLayer, OscillationType, SpecularLayer, Combiner, FinalBlend, RenderState, UvMatrix, UvModifier, base_texture, read_combiner, read_cubemap_faces, uv_matrix, walked_material_class};
 pub use model::{
     RUNTIME_LIGHT_MAP_SIZE,
     Aabb, BspNode, BspSection, BspSurface, BspVertex, Leaf, LightBitmap, LightMap, LightMapTexture, Model, ModelPolygon, Poly, Vert,
@@ -45,6 +50,7 @@ pub use sound::{Sound, read_sound, read_sound_duration, riff_chunks, sound_file_
 pub use terrain::{Terrain, TerrainLayer, read_terrain};
 pub use terrain_deco::{DecoLayer, DecoMaps, Decoration};
 pub use texture::{LOD_SET_LIGHT_MAP, Mip, TexelMap, Texture, TextureAnimation, TextureFormat, read_palette, read_texture, mip_rgba, layer_alpha, sample_nearest, texture_bgra, texture_heights};
+pub use vert_mesh::{VertFace, VertMesh, VertSequence, VertWedge, read_vert_mesh};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

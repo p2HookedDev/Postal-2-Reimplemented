@@ -8,6 +8,7 @@ use p2_script::{ScriptObject, read_export};
 
 use p2_math::{Rotator, Vector};
 
+use crate::bones::{SKELETAL_MESH, VERT_MESH};
 use crate::object_table::ObjectTable;
 use crate::{Error, LoaderRef, NameId, ObjectId, Vm};
 use crate::classes;
@@ -108,9 +109,26 @@ fn control_slot<T>(list: &mut Vec<T>, matches: impl Fn(&T) -> bool, new: impl Fn
     list.get_mut(at)
 }
 
+/// A vertex mesh carries its own sequences and has a single animation state, channel 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MeshKind {
+    Skeletal,
+    Vertex,
+}
+
+impl MeshKind {
+    fn class(self) -> &'static str {
+        match self {
+            Self::Skeletal => SKELETAL_MESH,
+            Self::Vertex => VERT_MESH,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Instance {
     mesh: ObjectId,
+    kind: MeshKind,
     linked: Vec<ObjectId>,
     channels: Vec<AnimChannel>,
     bone_scales: Vec<(NameId, f32)>,
@@ -122,8 +140,13 @@ struct Instance {
 }
 
 impl Instance {
-    fn new(mesh: ObjectId) -> Self {
-        Self { mesh, linked: Vec::new(), channels: Vec::new(), bone_scales: Vec::new(), bone_controls: Vec::new(), bone_directions: Vec::new(), rates: Vec::new(), notify_channel: 0, root_lock: None }
+    fn new(mesh: ObjectId, kind: MeshKind) -> Self {
+        Self { mesh, kind, linked: Vec::new(), channels: Vec::new(), bone_scales: Vec::new(), bone_controls: Vec::new(), bone_directions: Vec::new(), rates: Vec::new(), notify_channel: 0, root_lock: None }
+    }
+
+    fn slot(&self, channel: i32) -> Option<usize> {
+        let slot = usize::try_from(channel).ok()?;
+        (self.kind == MeshKind::Skeletal || slot == 0).then_some(slot)
     }
 
     /// Channels and linked animations carry over; bone overrides and tween poses belong to the old skeleton.
@@ -145,7 +168,7 @@ pub(crate) struct Anims {
     default_anims: FxHashMap<ObjectId, Option<ObjectId>>,
     probe_masks: FxHashMap<(PackageId, usize), (u64, u64)>,
     notify_objects: FxHashMap<(PackageId, usize), Option<ObjectId>>,
-    skeletal_meshes: FxHashMap<ObjectId, bool>,
+    mesh_kinds: FxHashMap<ObjectId, Option<MeshKind>>,
 }
 
 impl Anims {
@@ -156,7 +179,7 @@ impl Anims {
     }
 
     pub(crate) fn forget_skeletal_meshes(&mut self) {
-        self.skeletal_meshes.clear();
+        self.mesh_kinds.clear();
     }
 }
 
@@ -249,42 +272,44 @@ impl<L: LoaderRef> Vm<L> {
 
     fn instance(&self, actor: ObjectId) -> Option<&Instance> {
         let instance: &Instance = self.media.anims.instances.get(actor)?;
-        (Some(instance.mesh) == self.skeletal_mesh(actor)).then_some(instance)
+        (Some((instance.mesh, instance.kind)) == self.animated_mesh(actor)).then_some(instance)
     }
 
     fn instance_mut(&mut self, actor: ObjectId) -> Option<&mut Instance> {
-        let mesh = self.skeletal_mesh_kept(actor)?;
+        let (mesh, kind) = self.animated_mesh_kept(actor)?;
         self.script.states.stir(actor);
-        let instance: &mut Instance = self.media.anims.instances.get_or_insert_with(actor, || Box::new(Instance::new(mesh)));
+        let instance: &mut Instance = self.media.anims.instances.get_or_insert_with(actor, || Box::new(Instance::new(mesh, kind)));
         if instance.mesh != mesh {
-            *instance = Instance::new(mesh);
+            *instance = Instance::new(mesh, kind);
         }
         Some(instance)
     }
 
     pub(crate) fn keep_anim_on_new_mesh(&mut self, actor: ObjectId) {
-        let Some(mesh) = self.skeletal_mesh_kept(actor) else { return };
-        if let Some(instance) = self.media.anims.instances.get_mut(actor) {
+        let Some((mesh, kind)) = self.animated_mesh_kept(actor) else { return };
+        if let Some(instance) = self.media.anims.instances.get_mut(actor).filter(|instance| instance.kind == kind) {
             instance.retarget(mesh);
         }
     }
 
     pub(crate) fn channel(&self, actor: ObjectId, channel: i32) -> Option<&AnimChannel> {
-        self.instance(actor)?.channels.get(usize::try_from(channel).ok()?)
+        let instance = self.instance(actor)?;
+        instance.channels.get(instance.slot(channel)?)
     }
 
     pub(crate) fn channel_mut(&mut self, actor: ObjectId, channel: i32) -> Option<&mut AnimChannel> {
-        let mesh = self.skeletal_mesh_kept(actor)?;
+        let (mesh, _) = self.animated_mesh_kept(actor)?;
         let instance = self.media.anims.instances.get_mut(actor).filter(|i| i.mesh == mesh)?;
-        instance.channels.get_mut(usize::try_from(channel).ok()?)
+        let slot = instance.slot(channel)?;
+        instance.channels.get_mut(slot)
     }
 
     pub(crate) fn valid_channel(&mut self, actor: ObjectId, channel: i32) -> Option<&mut AnimChannel> {
         if !(0..=MAX_CHANNEL).contains(&channel) {
             return None;
         }
-        let index = channel as usize;
         let instance = self.instance_mut(actor)?;
+        let index = instance.slot(channel)?;
         if instance.channels.len() <= index {
             instance.channels.resize(index + 1, AnimChannel::default());
         }
@@ -322,8 +347,15 @@ mod tests {
     }
 
     #[test]
+    fn a_vertex_mesh_has_only_channel_zero() {
+        let vertex = Instance::new(ObjectId(1), MeshKind::Vertex);
+        assert_eq!([0, 1, -1].map(|channel| vertex.slot(channel)), [Some(0), None, None]);
+        assert_eq!(Instance::new(ObjectId(1), MeshKind::Skeletal).slot(3), Some(3));
+    }
+
+    #[test]
     fn a_kept_mesh_swap_keeps_channels_and_drops_bone_overrides() {
-        let mut instance = Instance::new(ObjectId(1));
+        let mut instance = Instance::new(ObjectId(1), MeshKind::Skeletal);
         instance.linked.push(ObjectId(7));
         let channel = AnimChannel { sequence: NameId(5), rate: 1.5, frame: 0.4, looping: true, blend_alpha: 0.5, ..AnimChannel::default() };
         instance.channels.push(AnimChannel { tween_from: Some(Arc::new([([0.0, 0.0, 0.0, 1.0], [0.0; 3])])), ..channel });

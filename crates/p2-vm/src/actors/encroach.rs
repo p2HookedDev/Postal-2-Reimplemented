@@ -19,7 +19,7 @@ impl<L: LoaderRef> Vm<L> {
         let found: Vec<ObjectId> = self
             .at_location(actor, at, |vm| vm.encroachment_found(actor))
             .into_iter()
-            .filter(|&other| Some(other) != self.level && !self.is_based_on(other, actor))
+            .filter(|&other| Some(other) != self.level && !self.is_joined_to(other, actor))
             .collect();
         for &other in &found {
             if self.store.is_deleted(other) || !self.is_blocked_by(actor, other) {

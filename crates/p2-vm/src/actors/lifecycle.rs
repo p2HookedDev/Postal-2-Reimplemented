@@ -76,6 +76,10 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.is_a(actor, self.script.lookups.class_names.hud) {
             self.construct_hud_movies(actor)?;
         }
+        if self.store.is_a(actor, Kind::PlayerController) {
+            self.store.set(actor, classes::PlayerController::ShowFlags, Value::Int(crate::show::PLAYER_SHOW_FLAGS.cast_signed()));
+            self.store.set(actor, classes::PlayerController::RendMap, Value::Int(crate::show::PLAYER_REND_MAP));
+        }
         self.store.set(actor, classes::Actor::Level, Value::Object(self.level));
         self.store.set(actor, classes::Actor::Tag, Value::Name(self.store.class(class).name));
         let [location, rotation] = placement.map(|value| value.filter(|value| matches!(value, Value::Struct(_) | Value::Vector(_) | Value::Rotator(_))));

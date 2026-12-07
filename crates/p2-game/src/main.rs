@@ -5,6 +5,7 @@ mod launcher;
 mod window;
 
 use bevy::DefaultPlugins;
+use bevy::audio::{AudioPlugin, GlobalVolume, Volume};
 use bevy::app::{App, PluginGroup};
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{Backends, InstanceFlags, WgpuFeatures, WgpuSettings};
@@ -29,6 +30,7 @@ fn main() {
                 .set(RenderPlugin { render_creation: wgpu.into(), ..Default::default() })
                 .set(WindowPlugin { primary_window: Some(window::primary_window()), ..Default::default() })
                 .set(WinitPlugin { run_on_any_thread: true })
+                .set(if window::sound_on() { AudioPlugin::default() } else { AudioPlugin { global_volume: GlobalVolume::new(Volume::SILENT), ..Default::default() } })
                 .set(log_plugin()),
             EguiPlugin::default(),
             P2EnginePlugins,

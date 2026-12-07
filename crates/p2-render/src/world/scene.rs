@@ -169,7 +169,7 @@ impl MaterialImages {
     }
 }
 
-fn linear_tint(color: Option<[u8; 4]>) -> [f32; 4] {
+pub(crate) fn linear_tint(color: Option<[u8; 4]>) -> [f32; 4] {
     color.map_or([1.0; 4], |color| color.map(|c| p2_math::display_to_linear(f32::from(c) / 255.0)))
 }
 

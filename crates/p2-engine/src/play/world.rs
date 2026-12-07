@@ -39,6 +39,9 @@ pub struct ActorSnapshot {
     pub look: u64,
     pub glow: u8,
     pub cull_distance: f32,
+    pub brush: bool,
+    /// A vertex mesh actor with neither a `Texture` nor an environment map in its zone or level: retail skips its draw.
+    pub vertex_mesh_gated: bool,
 }
 
 pub struct ActorPose {
@@ -48,6 +51,13 @@ pub struct ActorPose {
     pub controls: Vec<(Arc<str>, p2_vm::BoneControl)>,
     pub directions: Vec<(Arc<str>, p2_assets::pose::MeshDirection)>,
     pub root_pin: Option<[f32; 3]>,
+    pub vertex: Option<VertexChannel>,
+}
+
+/// A vertex mesh's first channel: its lower-case sequence name and its frame as a fraction of that sequence.
+pub struct VertexChannel {
+    pub sequence: Arc<str>,
+    pub fraction: f32,
 }
 
 pub struct Spawned {
@@ -88,6 +98,8 @@ impl ActorSnapshot {
             look: 0,
             glow: 0,
             cull_distance: 0.0,
+            brush: false,
+            vertex_mesh_gated: false,
         }
     }
 }
@@ -130,6 +142,7 @@ pub struct PlayWorld {
     pub(super) visible: FxHashSet<ObjectId>,
     pub(super) watched: FxHashSet<ObjectId>,
     pub(crate) wants_forces: bool,
+    pub(crate) beam_tags: Vec<((ObjectId, usize), Vec<String>)>,
     pub(crate) finished: Vec<ObjectId>,
     pub(crate) movie_status: Vec<MovieStatus>,
     pub(super) seconds: f32,
@@ -217,6 +230,7 @@ impl PlayWorld {
             animations: FxHashMap::default(),
             sequences: FxHashMap::default(),
             emitter_values: Default::default(),
+            beam_actors: Default::default(),
             sent: FxHashMap::default(),
             mirrored: FxHashMap::default(),
             mark: 0,
@@ -231,6 +245,7 @@ impl PlayWorld {
             music_dir,
             songs: FxHashMap::default(),
             zone_keys: Vec::new(),
+            reverb_choice: Default::default(),
             ambient_paths: FxHashMap::default(),
             sound_paths: FxHashSet::default(),
             work_since: None,
@@ -263,6 +278,7 @@ impl PlayWorld {
             origin: -center,
             followed: FxHashSet::default(),
             wants_forces: false,
+            beam_tags: Vec::new(),
             finished: Vec::new(),
             movie_status: Vec::new(),
             visible: FxHashSet::default(),

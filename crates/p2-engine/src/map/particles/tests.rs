@@ -116,7 +116,6 @@ fn particle_actor(actor: ObjectId, parent: Entity, simulation: Emitter, draws: V
         draws,
         objects: Vec::new(),
         bounds: None,
-        buffers: DrawBuffers::default(),
         zone_box: None,
         overlay: None,
         name: String::new(),

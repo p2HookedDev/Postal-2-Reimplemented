@@ -148,7 +148,7 @@ fn urine_stream_goes_where_the_dude_looks() {
         let angle = yaw as f32 * std::f32::consts::TAU / 65536.0;
         let ahead = [angle.cos(), angle.sin()];
         let first = strip[0].location;
-        let far = strip.last().map_or(first, |p| p.location);
+        let far = strip.len().checked_sub(2).map_or(first, |i| strip[i].location);
         let out = [far[0] - first[0], far[1] - first[1]];
         let length = out[0].hypot(out[1]);
         let along = out[0] * ahead[0] + out[1] * ahead[1];
@@ -176,7 +176,7 @@ fn urine_stream_puddle_and_trail_as_drawn() {
     let (sim, _) = &host.emitters[&feeder];
     assert_eq!(sim.emitters()[0].props().kind, EmitterKind::Strip);
     let strip = sim.strip(0);
-    let far = strip.last().expect("an empty stream").location;
+    let far = strip.len().checked_sub(2).map(|i| strip[i].location).expect("an empty stream");
     assert!(strip.len() >= 6, "{strip:?}");
     let distance = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[1] - b[1]);
     assert!(distance(strip[0].location.into(), nozzle) < 30.0, "the stream starts at {:?}, the feeder is at {nozzle:?}", strip[0].location);

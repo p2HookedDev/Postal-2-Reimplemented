@@ -14,6 +14,8 @@ pub use beam::{BeamEnd, BeamEndPoint, BeamScale, BeamProperties};
 mod emitter;
 pub use emitter::{ColorKey, SizeKey, EmitterProperties, ParticleSound};
 mod enums;
+mod spark;
+pub use spark::SparkProperties;
 pub use enums::{
     DrawStyle, CoordinateSystem, StartLocationShape, RotationSource, VelocityDirection, DirectionUsage, EmitterKind,
     ShapeExtend, CollisionSound,
@@ -32,9 +34,17 @@ pub enum PropertyValue {
     Array(Vec<Self>),
     /// An object reference as the object's path.
     Object(Option<String>),
+    Name(String),
 }
 
 impl PropertyValue {
+    fn name(&self) -> Option<&str> {
+        match self {
+            Self::Name(name) => Some(name),
+            _ => None,
+        }
+    }
+
     fn float(&self) -> Option<f32> {
         match *self {
             Self::Float(v) => Some(v),

@@ -9,7 +9,6 @@ const RIGHT_TURN_CHANNEL: i32 = 2;
 const LEFT_TURN_CHANNEL: i32 = 3;
 const FIRST_MOVEMENT_CHANNEL: i32 = 4;
 const END_CHANNEL: i32 = FIRST_MOVEMENT_CHANNEL + 8;
-const NM_DEDICATED_SERVER: u8 = 1;
 const MIN_TURN_RATE: f32 = 1000.0;
 const TURN_ANIM_YAW_RATE: f32 = 16384.0;
 const MIN_BIASED_STRAFE: f32 = 0.1;
@@ -67,7 +66,7 @@ impl FootTwist {
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn pawn_tick_special(&mut self, pawn: ObjectId, delta: f32) -> Result<(), Error> {
-        let dedicated = self.level.is_some_and(|level| self.store.byte_of(level, classes::LevelInfo::NetMode) == NM_DEDICATED_SERVER);
+        let dedicated = self.level.is_some() && self.net_mode() == Some(crate::enums::ENetMode::DedicatedServer);
         if !dedicated && !self.store.flag_of(pawn, classes::Actor::bInterpolating) && self.store.flag_of(pawn, classes::Pawn::bPhysicsAnimUpdate) && self.store.object_of(pawn, classes::Actor::Mesh).is_some() {
             if self.store.flag_of(pawn, classes::FPSPawn::bSimpleBasedPhysicsAnim) {
                 self.simple_movement_animation(pawn)?;

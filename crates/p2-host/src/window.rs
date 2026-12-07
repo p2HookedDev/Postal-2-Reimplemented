@@ -2,6 +2,8 @@ use bevy::math::UVec2;
 use bevy::window::{Monitor, MonitorSelection, PresentMode, VideoModeSelection, Window, WindowMode};
 use p2_vm::{WindowRequest, ini_truthy};
 
+pub const ENGINE_SECTION: &str = "Engine.Engine";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Display {
     pub window: WindowRequest,
@@ -12,7 +14,7 @@ pub struct Display {
 
 impl Display {
     pub fn read(lookup: impl Fn(&str, &str) -> Option<String>) -> Self {
-        let class = |key| lookup("Engine.Engine", key).unwrap_or_default();
+        let class = |key| lookup(ENGINE_SECTION, key).unwrap_or_default();
         let (viewport, device) = (class("ViewportManager"), class("RenderDevice"));
         let flag = |section: &str, key| lookup(section, key).is_some_and(|value| ini_truthy(&value));
         let fullscreen = flag(&viewport, "StartupFullscreen");

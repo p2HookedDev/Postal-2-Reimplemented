@@ -15,8 +15,12 @@ pub(super) struct FluidActor {
     surface: FluidSurface,
     skin: Option<String>,
     bounds: (Vector, Vector),
+    show_box: bool,
     hidden: bool,
 }
+
+/// How far retail's fluid box reaches above and below the surface.
+const BOX_HALF_HEIGHT: f32 = 5.0;
 
 pub(super) fn fluid_actor(vm: &Vm<Arc<Loader>>, actor: ObjectId, seed: u32) -> Option<FluidActor> {
     use p2_vm::Value;
@@ -91,8 +95,9 @@ pub(super) fn fluid_actor(vm: &Vm<Arc<Loader>>, actor: ObjectId, seed: u32) -> O
         })
         .collect();
     let s = &surface.settings;
-    let half = Vector::new((s.x_size - 1).max(0) as f32 * 0.5 * s.spacing, (s.y_size - 1).max(0) as f32 * 0.5 * s.spacing * s.row_spacing(), s.spacing);
-    Some(FluidActor { object: actor, bounds: (location - half, location + half), skin, hidden: vm.store.flag_of(actor, classes::Actor::bHidden), surface })
+    let half = Vector::new((s.x_size - 1).max(0) as f32 * 0.5 * s.spacing, (s.y_size - 1).max(0) as f32 * 0.5 * s.spacing * s.row_spacing(), BOX_HALF_HEIGHT);
+    let show_box = vm.store.flag_of(actor, classes::FluidSurfaceInfo::bShowBoundingBox);
+    Some(FluidActor { object: actor, bounds: (location - half, location + half), show_box, skin, hidden: vm.store.flag_of(actor, classes::Actor::bHidden), surface })
 }
 
 pub(super) struct FluidShown {
@@ -130,7 +135,7 @@ impl Session {
             };
             let shown = if fluid.hidden { Visibility::Hidden } else { Visibility::Inherited };
             let parent = spawn_actor_root(&mut t.commands, fluid.object, origin);
-            let drawn = FluidDrawn { images, vertices: fluid.surface.vertices(), indices: fluid.surface.indices(), seconds: 0.0 };
+            let drawn = FluidDrawn { images, vertices: fluid.surface.vertices(), indices: fluid.surface.indices(), seconds: 0.0, bounding_box: fluid.show_box.then_some(fluid.bounds) };
             let entity = t.commands.spawn((drawn, Transform::default(), shown, ChildOf(parent))).id();
             t.fluids.0.push(FluidShown { object: fluid.object, surface: fluid.surface, entity, bounds: fluid.bounds, shown: !fluid.hidden, since_drawn: 0.0, seconds: 0.0 });
         }

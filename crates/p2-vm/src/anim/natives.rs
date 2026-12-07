@@ -1,7 +1,7 @@
 use crate::native_id::Native;
 use crate::natives::{bool_arg, int_arg, name_arg, object_arg, optional_float};
 use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm};
-use super::{Playback, channel_animating};
+use super::{MeshKind, Playback, channel_animating};
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn anim_native(
@@ -57,9 +57,13 @@ impl<L: LoaderRef> Vm<L> {
             }
             Native::StopAnimating => {
                 if let Some(instance) = self.instance_mut(this) {
+                    let vertex = instance.kind == MeshKind::Vertex;
                     for state in &mut instance.channels {
                         state.rate = 0.0;
                         state.tween_rate = 0.0;
+                        if vertex {
+                            state.frame = 0.0;
+                        }
                     }
                 }
                 return Ok(None);
@@ -67,6 +71,7 @@ impl<L: LoaderRef> Vm<L> {
             Native::FreezeAnimAt => return Ok(None),
             Native::LinkSkelAnim => {
                 if let (Some(animation), Some(instance)) = (object_arg(args, 0), self.instance_mut(this))
+                    && instance.kind == MeshKind::Skeletal
                     && !instance.linked.contains(&animation)
                 {
                     instance.linked.push(animation);

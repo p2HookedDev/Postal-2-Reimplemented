@@ -75,6 +75,14 @@ impl<L: LoaderRef> Vm<L> {
         std::iter::successors(self.store.object_of(actor, classes::Actor::Base), |&b| self.store.object_of(b, classes::Actor::Base)).take(MAX_BASE_CHAIN).any(|b| b == other)
     }
 
+    /// The actor or one of its bases is `other`, or shares `other`'s non-zero `JoinedTag`.
+    pub(crate) fn is_joined_to(&self, actor: ObjectId, other: ObjectId) -> bool {
+        let tag = self.store.int_of(other, classes::Actor::JoinedTag);
+        std::iter::successors(Some(actor), |&b| self.store.object_of(b, classes::Actor::Base))
+            .take(MAX_BASE_CHAIN + 1)
+            .any(|b| b == other || (tag != 0 && self.store.int_of(b, classes::Actor::JoinedTag) == tag))
+    }
+
     pub(super) fn in_owner_chain(&self, actor: ObjectId, other: ObjectId) -> bool {
         std::iter::successors(self.store.object_of(actor, classes::Actor::Owner), |&o| self.store.object_of(o, classes::Actor::Owner)).take(MAX_OWNER_CHAIN).any(|o| o == other)
     }

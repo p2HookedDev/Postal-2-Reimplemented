@@ -19,6 +19,7 @@ impl Simulation {
             bevy::log::warn!("input: {error}");
         }
         let errors = self.vm.tick_level(job.step);
+        let tick = started.elapsed();
         frame.part("vm tick", started);
         if job.vm_profile == VmProfile::TickByClass && self.census_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
             self.census_at = Some(Instant::now());
@@ -95,8 +96,11 @@ impl Simulation {
         let started = Instant::now();
         self.draw_hud(&mut frame, job.canvas);
         frame.part("hud scripts", started);
+        self.vm.set_stat_time(p2_vm::StatTime::Actor, tick);
+        self.vm.set_stat_time(p2_vm::StatTime::Hud, started.elapsed());
         let started = Instant::now();
         self.read_after_hud(&mut frame, &job.watched, &job.sounding, job.forces, photo);
+        self.read_beam_ends(&mut frame, &job.beam_tags);
         frame.part("vm read after hud", started);
         frame.profile = self.vm.diagnostics.tick_profile.take().unwrap_or_default();
         let vm_time = frame.times.iter().filter(|(name, _)| !name.starts_with("after hud: ")).map(|(_, time)| *time).sum();
