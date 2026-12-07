@@ -12,7 +12,7 @@ pub(crate) fn photo_active<L: LoaderRef>(vm: &mut Vm<L>) -> bool {
 
 pub(crate) fn clear_photo_active<L: LoaderRef>(vm: &mut Vm<L>) {
     if photo_active(vm) {
-        vm.set_command(&format!("{MODERN_PHOTO_ACTIVE} 0"));
+        vm.set_command(&format!("{MODERN_PHOTO_ACTIVE} 0")).ok();
     }
 }
 

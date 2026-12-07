@@ -1,8 +1,9 @@
 use rapier3d::prelude::*;
+use rustc_hash::FxHashSet;
 
 use crate::{
-    Blocks, BodyId, BodyParams, Bounce, Contacts, Error, Inertia, LEVEL_FRICTION, LEVEL_RESTITUTION, MOVER_REACH, STEP, Shape, StaticId, World, body_collider,
-    body_pair, collider, from_rapier, level_contact, pose, stepping::Motion, to_rapier, vectors, with_material,
+    Blocks, BodyId, BodyParams, Bounce, Contacts, Error, Inertia, LEVEL_FRICTION, LEVEL_RESTITUTION, MOVER_REACH, STEP, Shape, Solid, StaticId, World,
+    body_collider, body_pair, collider, from_rapier, level_contact, pose, stepping::Motion, to_rapier, vectors, with_material,
 };
 
 fn tensor_matrix([xx, xy, xz, yy, yz, zz]: [f32; 6]) -> Matrix {
@@ -20,6 +21,7 @@ impl World {
         let Some(reach) = self.colliders.get(id.0).map(|c| c.compute_aabb().loosened(MOVER_REACH)) else { return };
         self.level.retain(|&h| h != id.0);
         self.hooks.loose_only.remove(&id.0);
+        self.hooks.disabled_statics.retain(|&(_, s)| s != id.0);
         self.colliders.remove(id.0, &mut self.islands, &mut self.bodies, &mut self.soft_bodies, true);
         self.wake_in(&[reach]);
     }
@@ -119,10 +121,16 @@ impl World {
         BodyId(handle)
     }
 
-    /// The body's mass carries over; the tensor is as in `Inertia::Tensor`.
-    pub fn set_inertia(&mut self, id: BodyId, tensor: [f32; 6], com_offset: p2_math::Vector) {
-        let Some(mass) = self.mass(id) else { return };
-        self.set_mass_properties(id.0, MassProperties::with_inertia_matrix(to_rapier(com_offset), mass, tensor_matrix(tensor) * mass));
+    pub fn set_inertia(&mut self, id: BodyId, tensor: [f32; 6], com_offset: Option<p2_math::Vector>) {
+        let Some(body) = self.bodies.get(id.0) else { return };
+        let (mass, com) = (body.mass(), com_offset.map_or(body.mass_properties().local_mprops.local_com, to_rapier));
+        self.set_mass_properties(id.0, MassProperties::with_inertia_matrix(com, mass, tensor_matrix(tensor) * mass));
+    }
+
+    pub fn is_constrained(&self, id: BodyId) -> bool {
+        let Some(body) = self.bodies.get(id.0) else { return false };
+        self.impulse_joints.attached_joints(id.0).next().is_some()
+            || body.colliders().iter().any(|&c| self.narrow_phase.contact_pairs_with(c).any(ContactPair::has_any_active_contact))
     }
 
     fn set_mass_properties(&mut self, handle: RigidBodyHandle, props: MassProperties) {
@@ -157,6 +165,7 @@ impl World {
 
     pub fn remove_body(&mut self, id: BodyId) {
         self.hooks.disabled.retain(|&(a, b)| a != id.0 && b != id.0);
+        self.hooks.disabled_statics.retain(|&(b, _)| b != id.0);
         self.hooks.level_only.remove(&id.0);
         self.hooks.movers.remove(&id.0);
         self.hooks.ever_joined.remove(&id.0);
@@ -168,6 +177,7 @@ impl World {
 
     pub(crate) fn take_out_body(&mut self, id: BodyId) {
         self.dormant.remove(&id.0);
+        self.held.remove(&id.0);
         self.bodies.remove(id.0, &mut self.islands, &mut self.colliders, &mut self.impulse_joints, &mut self.multibody_joints, &mut self.soft_bodies, true);
     }
 
@@ -175,13 +185,16 @@ impl World {
         self.push(id, to_rapier(impulse), point.map(to_rapier));
     }
 
+    /// As Karma, a force never wakes the body; ours also drops it on a sleeping one.
     pub fn add_force(&mut self, id: BodyId, force: p2_math::Vector, point: Option<p2_math::Vector>) {
-        self.wake(id);
+        if self.is_sleeping(id) {
+            return;
+        }
         let Some(body) = self.bodies.get_mut(id.0) else { return };
         self.forced.push(id.0);
         match point {
-            Some(point) => body.add_force_at_point(to_rapier(force), to_rapier(point), true),
-            None => body.add_force(to_rapier(force), true),
+            Some(point) => body.add_force_at_point(to_rapier(force), to_rapier(point), false),
+            None => body.add_force(to_rapier(force), false),
         }
     }
 
@@ -193,10 +206,11 @@ impl World {
     }
 
     pub fn add_torque(&mut self, id: BodyId, torque: p2_math::Vector) {
-        self.wake(id);
-        if let Some(body) = self.bodies.get_mut(id.0) {
+        if !self.is_sleeping(id)
+            && let Some(body) = self.bodies.get_mut(id.0)
+        {
             self.forced.push(id.0);
-            body.add_torque(to_rapier(torque), true);
+            body.add_torque(to_rapier(torque), false);
         }
     }
 
@@ -262,12 +276,18 @@ impl World {
         self.each_collider(id, |c| c.set_enabled(enabled));
     }
 
-    pub fn set_pair_collision(&mut self, a: BodyId, b: BodyId, enabled: bool) {
-        let pair = body_pair(a.0, b.0);
-        if enabled {
-            self.hooks.disabled.remove(&pair);
-        } else {
-            self.hooks.disabled.insert(pair);
+    pub fn set_pair_collision(&mut self, a: Solid, b: Solid, enabled: bool) {
+        fn listed_off<T: Eq + std::hash::Hash>(off: &mut FxHashSet<T>, pair: T, enabled: bool) {
+            if enabled {
+                off.remove(&pair);
+            } else {
+                off.insert(pair);
+            }
+        }
+        match (a, b) {
+            (Solid::Body(a), Solid::Body(b)) => listed_off(&mut self.hooks.disabled, body_pair(a.0, b.0), enabled),
+            (Solid::Body(body), Solid::Static(model)) | (Solid::Static(model), Solid::Body(body)) => listed_off(&mut self.hooks.disabled_statics, (body.0, model.0), enabled),
+            (Solid::Static(_), Solid::Static(_)) => {}
         }
     }
 

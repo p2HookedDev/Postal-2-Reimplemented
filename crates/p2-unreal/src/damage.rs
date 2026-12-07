@@ -11,6 +11,18 @@ use crate::classes;
 const PICK_TARGET_RANGE_SQUARED: f32 = 16_000_000.0;
 const MAX_CONTROLLERS: u32 = 10_000;
 
+/// Retail's comma split: no trimming, and a comma that starts the rest ends the split, so "A,,B" is "A" and ",B".
+fn class_check_pieces(list: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut rest = list;
+    while let Some(at) = rest.find(',').filter(|&at| at > 0) {
+        pieces.push(&rest[..at]);
+        rest = &rest[at + 1..];
+    }
+    pieces.push(rest);
+    pieces
+}
+
 struct RadiusDamage {
     amount: f32,
     radius: f32,
@@ -75,7 +87,7 @@ impl<L: LoaderRef> Vm<L> {
         };
         let class_matches = !options.class_check.is_empty() && {
             let own_class = self.store.name(self.store.object(this).class_name);
-            options.class_check.split(',').any(|c| c.trim().eq_ignore_ascii_case(own_class))
+            class_check_pieces(options.class_check).iter().any(|c| c.eq_ignore_ascii_case(own_class))
         };
         let candidates: Vec<ObjectId> = self
             .colliders_near([centre[0], centre[1]], [centre[0], centre[1]], radius)
@@ -212,6 +224,20 @@ impl<L: LoaderRef> Vm<L> {
             *slot = Value::Float(distance);
         }
         Some(pawn)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::class_check_pieces;
+
+    #[test]
+    fn class_check_splits_as_retail() {
+        assert_eq!(class_check_pieces("Kumquat,Fanatic"), ["Kumquat", "Fanatic"]);
+        assert_eq!(class_check_pieces("A, B"), ["A", " B"]);
+        assert_eq!(class_check_pieces("A,,B"), ["A", ",B"]);
+        assert_eq!(class_check_pieces(",A"), [",A"]);
+        assert_eq!(class_check_pieces("A,"), ["A", ""]);
     }
 }
 

@@ -360,9 +360,13 @@ impl<L: LoaderRef> Vm<L> {
         (self.store.read_or(actor, classes::Actor::Brush, None).is_some() && self.store.is_a(actor, Kind::Brush)) || self.is_encroacher(actor)
     }
 
+    pub(crate) fn is_class_blocker(&self, volume: ObjectId) -> bool {
+        self.store.is_a(volume, Kind::BlockingVolume) && self.store.read_or(volume, classes::BlockingVolume::bClassBlocker, false)
+    }
+
     /// `bAllowOnlySpecifiedClasses` is read as retail; its comment suggests the reverse (unverified).
-    pub(crate) fn class_blocks(&self, volume: ObjectId, actor: ObjectId) -> bool {
-        if !self.store.is_a(volume, Kind::BlockingVolume) || !self.store.read_or(volume, classes::BlockingVolume::bClassBlocker, false) {
+    pub fn class_blocks(&self, volume: ObjectId, actor: ObjectId) -> bool {
+        if !self.is_class_blocker(volume) {
             return true;
         }
         let exact = self.store.read_or(volume, classes::BlockingVolume::bExactClassesOnly, false);

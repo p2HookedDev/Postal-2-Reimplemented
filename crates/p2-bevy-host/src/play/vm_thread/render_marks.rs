@@ -96,8 +96,14 @@ pub(in crate::play) struct MarkSight<'w, 's> {
     backdrop: Option<Res<'w, BackdropSeen>>,
     reached: Option<Res<'w, WorldSeenZones>>,
     roots: Query<'w, 's, (&'static ActorModel, &'static ZoneCulled)>,
-    particles: Option<Res<'w, crate::map::Particles>>,
+    particles: Option<Res<'w, ParticleSight>>,
     held: Local<'s, HeldSight>,
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct ParticleSight {
+    pub(crate) simulated: Vec<ObjectId>,
+    pub(crate) drawn: Vec<ObjectId>,
 }
 
 #[derive(Default)]
@@ -116,7 +122,7 @@ impl MarkSight<'_, '_> {
         let volumes = held_copy(&mut held.volumes, self.volumes.as_ref(), |volumes| (!volumes.sets.is_empty()).then(|| Arc::new(volumes.clone()))).cloned().flatten();
         let child_volumes = held_copy(&mut held.child_volumes, self.child_volumes.as_ref(), |child| Arc::from(child.0.as_slice())).cloned().unwrap_or_default();
         held.simulated.clear();
-        held.simulated.extend(self.particles.iter().flat_map(|particles| particles.simulated_actors()));
+        held.simulated.extend(self.particles.iter().flat_map(|particles| particles.simulated.iter().copied()));
         held.simulated.sort_unstable();
         if *held.simulated != *held.shared_simulated {
             held.shared_simulated = Arc::from(held.simulated.as_slice());
@@ -147,7 +153,7 @@ impl MarkSight<'_, '_> {
             };
             seen.extend(self.roots.iter().filter(|&(_, zone)| in_sky(zone)).map(|(model, _)| model.0).filter(shown));
         }
-        seen.extend(self.particles.iter().flat_map(|particles| particles.drawn_actors()));
+        seen.extend(self.particles.iter().flat_map(|particles| particles.drawn.iter().copied()));
     }
 }
 

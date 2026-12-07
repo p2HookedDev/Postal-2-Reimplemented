@@ -8,6 +8,7 @@ impl Simulation {
         self.vm.store.next_stamp();
         self.actors.quiet.wake(&mut self.vm.store, since);
         self.lights.written.extend_from_slice(&self.actors.quiet.written);
+        self.level_lines.written.extend_from_slice(&self.actors.quiet.written);
         self.actors.time_dilation = self.vm.time_dilation().to_bits();
         self.actors.cull_volume = self.vm.set_cull_view(self.view.and_then(|view| view.actor));
         let hidden_pawn = photo.hidden_pawn(&self.vm);
@@ -70,8 +71,8 @@ impl Simulation {
             }
             (owner_only, frame)
         });
-        // Outside the drawn reads: the zone, the level and their environment maps are not drawn fields.
         now.vertex_mesh_gated = crate::actors::vertex_mesh_gated(vm, actor);
+        now.time_scale = vm.particle_time_scale(actor);
         let (read_at, steady) = (mark, now.attachment.is_none() && !owner_only);
         let vm = &self.vm;
         let beyond = vm.beyond_cull_distance(actor, view_key.viewed);
@@ -278,7 +279,7 @@ fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_unreal::P
     ActorSnapshot {
         location,
         rotation,
-        time_scale: vm.particle_time_scale(actor),
+        time_scale: 1.0,
         gone: vm.store.is_deleted(actor),
         seen,
         attachment: bone_attachment(vm, actor, names),

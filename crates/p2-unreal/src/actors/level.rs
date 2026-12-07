@@ -1,6 +1,6 @@
 use crate::enums::{ENetMode, EPhysics};
 use crate::states::{EVENT_NAMES, Event};
-use crate::travel::{ETravelType, RESTART, TravelItems, TravelUrl, add_option};
+use crate::travel::{DISCONNECT, ETravelType, RESTART, TravelItems, TravelUrl, add_option};
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::{ClassId, Error, HostCommand, InteractionOrder, Kind, NameId, ObjectId, LoaderRef, Value, Vm};
 use super::{MAX_TICK, MIN_TICK, add_time};
@@ -40,6 +40,9 @@ impl<L: LoaderRef> Vm<L> {
             }
             self.event(player, Event::TravelPostAccept, Vec::new())?;
         }
+        if url.has_option(DISCONNECT) {
+            self.disconnected()?;
+        }
         Ok(Some((player, pawn)))
     }
 
@@ -71,7 +74,8 @@ impl<L: LoaderRef> Vm<L> {
         let mut actors = self.load_level(map)?;
         self.diagnostics.retail_gaps = Some(self.retail_gaps(&actors));
         let level = self.level.ok_or_else(|| Error::Unsupported("map without a LevelInfo".to_owned()))?;
-        let url = TravelUrl::parse(options);
+        let mut url = TravelUrl::parse(options);
+        url.options.retain(|option| !option.eq_ignore_ascii_case(DISCONNECT));
         let game_class = self.level_game_class(level, &url).unwrap_or(game_class);
         let own_depth = self.store.read_or(level, classes::LevelInfo::HubStackLevel, 0);
         self.store.set(level, classes::LevelInfo::HubStackLevel, Value::Int(url.hub_stack_level(self.left_hub_stack_level, own_depth)));
@@ -214,6 +218,9 @@ impl<L: LoaderRef> Vm<L> {
         self.profile_phase("karma", phase);
         let actors = self.tick_list(paused);
         self.tick_actor_list(actors, delta, &mut errors);
+        if paused && let Err(e) = self.paused_input(delta) {
+            errors.push(("paused input".to_owned(), e));
+        }
         if let Err(e) = self.subtitle_tick() {
             errors.push(("subtitles".to_owned(), e));
         }
@@ -267,7 +274,8 @@ impl<L: LoaderRef> Vm<L> {
         let phase = self.profile_start();
         let mut actors = self.dynamic_actors();
         if paused {
-            actors.retain(|&o| self.store.read_or(o, classes::Actor::bAlwaysTick, false));
+            let player = self.player();
+            actors.retain(|&o| self.store.read_or(o, classes::Actor::bAlwaysTick, false) && Some(o) != player);
         }
         self.profile_phase("actor list", phase);
         actors

@@ -6,9 +6,11 @@ mod frame;
 pub use frame::*;
 mod glow_lights;
 mod host_reads;
+mod level_lines;
 mod particles;
 mod render_marks;
 pub(super) use render_marks::{FrameSight, MarkSight, RenderMarks};
+pub(crate) use render_marks::ParticleSight;
 mod run;
 mod scene_links;
 mod sounds;
@@ -136,6 +138,7 @@ pub(super) struct Simulation {
     pub(super) hud: HudReads,
     pub(super) lights: LightReads,
     pub(super) particles: ParticleReads,
+    pub(super) level_lines: LevelLineReads,
     pub(super) scene: SceneReads,
     pub(super) audio: AudioReads,
     pub(super) music: MusicReads,
@@ -187,6 +190,16 @@ pub(super) struct ParticleReads {
     emitterless: FxHashSet<String>,
 }
 
+#[derive(Default)]
+pub(super) struct LevelLineReads {
+    world: Option<Arc<p2_collision::StaticWorld>>,
+    written: Vec<ObjectId>,
+    off: FxHashSet<u32>,
+    shapes: FxHashMap<u32, p2_collision::LineShape>,
+    blockers: FxHashMap<u32, p2_collision::LineShape>,
+    sources: FxHashMap<u32, p2_collision::LineSource>,
+}
+
 pub(super) struct SceneReads {
     zone_fogs_sent: Vec<Option<p2_render::world::scene::ZoneFog>>,
     warps: Vec<ObjectId>,
@@ -235,6 +248,7 @@ impl Simulation {
             hud: HudReads::default(),
             lights: LightReads::new(&vm),
             particles: ParticleReads::new(&vm),
+            level_lines: LevelLineReads::default(),
             scene: SceneReads::new(&vm),
             audio: AudioReads::new(&vm),
             music: MusicReads { dir: music_dir, songs: FxHashMap::default() },

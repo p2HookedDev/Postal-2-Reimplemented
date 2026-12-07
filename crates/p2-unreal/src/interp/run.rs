@@ -141,7 +141,7 @@ impl<L: LoaderRef> Vm<L> {
         if self.script.script_depth >= MAX_SCRIPT_DEPTH {
             return Err(Error::Recursion { calls: MAX_SCRIPT_DEPTH, chain: vec![function.object_name.clone()] });
         }
-        let singular = function.flags & FUNC_SINGULAR != 0 && this.is_some();
+        let singular = function.flags & FUNC_SINGULAR != 0 && this.is_some() && !function.is_native();
         if singular && let Some(object) = this
             && !self.script.in_singular.insert(object)
         {
@@ -298,5 +298,32 @@ impl<L: LoaderRef> Vm<L> {
         let class = self.store.object(object).class.ok_or_else(|| Error::Unsupported("state code of a stub".to_owned()))?;
         let locals = self.take_locals(code.mem);
         Ok(Frame { function: Arc::clone(code), this: Some(object), class, locals, switch: None, iterators: Vec::new(), pc: 0 })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use p2_script::flags::{CPF_OUT_PARM, CPF_PARM, CPF_RETURN_PARM, FUNC_NATIVE, FUNC_SINGULAR};
+    use p2_test_package::{PackageBuilder, PropertyType};
+    use crate::{Value, Vm};
+
+    #[test]
+    fn singular_never_blocks_a_native() {
+        let mut package = PackageBuilder::new("Fixture");
+        let thing = package.class("Thing", None);
+        let min = package.function(thing, "Min", FUNC_NATIVE | FUNC_SINGULAR);
+        for name in ["A", "B"] {
+            package.property(min, name, PropertyType::Int, CPF_PARM);
+        }
+        package.property(min, "ReturnValue", PropertyType::Int, CPF_PARM | CPF_OUT_PARM | CPF_RETURN_PARM);
+        let dir = package.write_to_temp("singular-native").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let class = vm.find_class("Fixture", "Thing").unwrap();
+        let object = vm.new_object(class, None);
+        let min = vm.find_function(class, "Min").unwrap().unwrap();
+        vm.script.in_singular.insert(object);
+        assert_eq!(vm.call(&min, Some(object), class, [Value::Int(3), Value::Int(5)]).unwrap(), Some(Value::Int(3)));
     }
 }

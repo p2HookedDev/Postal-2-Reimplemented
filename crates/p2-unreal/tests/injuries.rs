@@ -123,7 +123,7 @@ fn a_pistol_hit_on_an_armed_cops_arm_knocks_his_weapon_away() {
     let Some(dir) = game_dir() else { return };
     let loader = load_suburbs(&dir);
     let mut dude = injured_dude(&loader, &dir, "True");
-    let cop = dude.person("BasePeople", "Police");
+    let cop = dude.person("BasePeople", "CopBlue");
     let pistol = dude.vm.find_class("Inventory", "PistolWeapon").expect("the pistol");
     if !dude.flag(cop, "bHasViolentWeapon") {
         let controller = object_of(&dude.vm, cop, "Controller").expect("a controller");

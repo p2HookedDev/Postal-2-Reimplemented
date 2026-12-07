@@ -75,8 +75,8 @@ pub struct StaticParts {
     pub models: Vec<ModelView>,
     pub sky_models: Vec<ModelView>,
     pub followers: Vec<MovingModel<FollowActor>>,
-    pub collisions: Vec<MeshCollision>,
-    pub floors: Vec<MeshCollision>,
+    pub collisions: Vec<Arc<MeshCollision>>,
+    pub floors: Vec<Arc<MeshCollision>>,
     pub solid_meshes: Vec<MeshCollision>,
     pub lamp_casters: Vec<[[f32; 3]; 3]>,
     pub lamp_masked: Vec<MaskedCaster>,
@@ -140,16 +140,16 @@ fn static_mesh_models(
     let mut unlit: [Vec<(Transform, Option<ZoneCulled>)>; 2] = Default::default();
     let mut shared: Option<Arc<StaticMesh>> = None;
     for MeshPlacing { transform, instance, placement, floor, follow, fixed, only_from, lod } in placements {
-        let collision = placement.map(|Placement { location, rotation, scale, pre_pivot }| MeshCollision::new(&mesh, location, rotation, scale, pre_pivot));
+        let collision = placement.map(|Placement { location, rotation, scale, pre_pivot }| Arc::new(MeshCollision::new(&mesh, location, rotation, scale, pre_pivot)));
         if let Some(Placement { location, rotation, scale, pre_pivot }) = floor {
-            parts.floors.push(collision.clone().unwrap_or_else(|| MeshCollision::new(&mesh, location, rotation, scale, pre_pivot)));
+            parts.floors.push(collision.clone().unwrap_or_else(|| Arc::new(MeshCollision::new(&mesh, location, rotation, scale, pre_pivot))));
         }
         let world_box = placed_box(local_box, &transform);
         let zones = world_box.map_or_else(Vec::new, |(min, max)| p2_collision::box_zones(level.model, min.into(), max.into()));
         let (in_sky, in_world) = crate::world::scene::sky_and_world(&zones, level.sky_zone);
         if let Some(Placement { location, rotation, scale, pre_pivot }) = fixed.filter(|_| in_world) {
             let built;
-            let placed = if let Some(collision) = &collision {
+            let placed: &MeshCollision = if let Some(collision) = &collision {
                 collision
             } else {
                 built = MeshCollision::new(&mesh, location, rotation, scale, pre_pivot);

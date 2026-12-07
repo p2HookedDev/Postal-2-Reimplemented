@@ -2,6 +2,7 @@ use super::*;
 use super::scene::VmAnimations;
 use p2_render::effects::animated_images::AnimatedImages;
 use p2_render::effects::decal_tag;
+use p2_render::world::components::StaticMeshLod;
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::change_detection::DetectChangesMut;
 use bevy::math::Affine3A;
@@ -183,6 +184,7 @@ pub(super) struct SpawnedActor {
     key: ModelKey,
     actor: ObjectId,
     draw: SpawnedDraw,
+    lod: Option<StaticMeshLod>,
 }
 
 enum SpawnedDraw {
@@ -191,13 +193,20 @@ enum SpawnedDraw {
 }
 
 impl SpawnedActor {
-    fn new(actor: ObjectId, mesh: Option<MeshActor>, skeletal: Option<SkeletalActor>) -> Option<Self> {
-        let (key, draw) = match (mesh, skeletal) {
-            (Some(a), _) => (static_model_key(&a.static_mesh, &a.skins), SpawnedDraw::Static(a)),
-            (None, Some(a)) => (ModelKey::Skeletal { path: a.mesh.clone(), skins: a.skins.clone() }, SpawnedDraw::Skeletal(a)),
-            (None, None) => return None,
-        };
-        Some(Self { key, actor, draw })
+    fn new(actor: ObjectId, mesh: Option<MeshActor>, skeletal: Option<SkeletalActor>) -> Vec<Self> {
+        match (mesh, skeletal) {
+            (Some(mut a), _) => {
+                let lod = a.lod.take();
+                let model = |a: MeshActor, lod| Self { key: static_model_key(&a.static_mesh, &a.skins), actor, draw: SpawnedDraw::Static(a), lod };
+                let Some((entries, meshes)) = lod else { return vec![model(a, None)] };
+                let level = |level| Some(StaticMeshLod { entries: Arc::clone(&entries), level });
+                let mut models: Vec<Self> = meshes.into_iter().enumerate().map(|(index, path)| model(MeshActor { static_mesh: path, ..a.clone() }, level(index + 1))).collect();
+                models.push(model(a, level(0)));
+                models
+            }
+            (None, Some(a)) => vec![Self { key: ModelKey::Skeletal { path: a.mesh.clone(), skins: a.skins.clone() }, actor, draw: SpawnedDraw::Skeletal(a), lod: None }],
+            (None, None) => Vec::new(),
+        }
     }
 }
 
@@ -241,7 +250,7 @@ fn static_actor_sections(meshes: &mut Assets<Mesh>, mesh: &Arc<StaticMesh>, sect
 
 fn spawn_actor_model(spawned: SpawnedActor, origin: Vec3, t: &mut SpawnTargets) {
     let Some(Some(model)) = t.spawned.spawn_models.get(&spawned.key) else { return };
-    let SpawnedActor { actor, draw, .. } = spawned;
+    let SpawnedActor { actor, draw, lod, .. } = spawned;
     let (sections, follow, lit) = match (model, draw) {
         (SpawnModel::Static { mesh, sections }, SpawnedDraw::Static(a)) => {
             let (mut sections, lit) = static_actor_sections(&mut t.assets.meshes, mesh, sections, &a);
@@ -272,7 +281,14 @@ fn spawn_actor_model(spawned: SpawnedActor, origin: Vec3, t: &mut SpawnTargets) 
         None => (Transform::default(), Visibility::Inherited),
     };
     let parent = spawn_actor_root(t.commands, actor, origin);
-    spawn_actor_sections(t.commands, parent, sections, placed, (actor, follow), (&mut t.assets.actor_materials, ActorLook::Spawned), lit, shown);
+    let look = (&mut t.assets.actor_materials, ActorLook::Spawned);
+    match lod {
+        Some(lod) => {
+            let shown = if lod.drawn_at(None) { shown } else { Visibility::Hidden };
+            spawn_actor_sections(t.commands, parent, sections, placed, (actor, follow), look, lit, (lod, shown));
+        }
+        None => spawn_actor_sections(t.commands, parent, sections, placed, (actor, follow), look, lit, shown),
+    }
 }
 
 impl Session {
@@ -317,7 +333,7 @@ impl Session {
         let started = std::time::Instant::now();
         t.particles.waiting_sprites.extend(spawned.iter_mut().filter_map(|s| s.sprite.take()));
         t.particles.waiting_coronas.extend(spawned.iter_mut().filter_map(|s| s.corona.take()));
-        let found: Vec<SpawnedActor> = spawned.into_iter().filter_map(|s| SpawnedActor::new(s.actor, s.mesh, s.skeletal)).collect();
+        let found: Vec<SpawnedActor> = spawned.into_iter().flat_map(|s| SpawnedActor::new(s.actor, s.mesh, s.skeletal)).collect();
         let Some(game) = open_game(&mut self.library, self.map_system.as_deref()) else {
             t.spawned.spawn_waiting.extend(found);
             return;
@@ -476,7 +492,7 @@ impl Projectors {
         let entity = self.dynamic_decals.remove(&actor)?;
         self.mover_decals.remove(&actor);
         world.unwatch(actor);
-        let end = if lifetime > 0.0 { world.level_time() + lifetime } else { f32::INFINITY };
+        let end = if lifetime == 0.0 { f32::INFINITY } else { world.level_time() + lifetime };
         self.abandoned.push((entity, end));
         Some(entity)
     }

@@ -8,6 +8,10 @@ use crate::enums::EInputAction;
 use crate::{Error, LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
 
+const PROCESS_MESSAGE: &str = "Process_Message";
+/// Retail passes a viewport message's type number as its life; console output has type Log, number 760.
+pub(crate) const LOG_MESSAGE_LIFE: f32 = 760.0;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Pointer {
     #[default]
@@ -239,6 +243,14 @@ impl<L: LoaderRef> Vm<L> {
         let global = self.store.get(master, classes::InteractionMaster::GlobalInteractions);
         let local = self.host.client.viewport.and_then(|viewport| self.store.get(viewport, classes::Player::LocalInteractions));
         [global, local]
+    }
+
+    pub(crate) fn process_message(&mut self, text: &str, life: f32) -> Result<(), Error> {
+        let Some(master) = self.host.client.master else { return Ok(()) };
+        for list in self.interaction_lists(master).into_iter().flatten() {
+            self.event(master, PROCESS_MESSAGE, [Value::Str(text.into()), Value::Float(life), list])?;
+        }
+        Ok(())
     }
 
     pub fn process_interactions(&mut self, event: &str, argument: Value, order: InteractionOrder) -> Result<(), Error> {

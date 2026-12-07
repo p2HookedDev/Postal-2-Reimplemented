@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+use std::borrow::Borrow;
+
 use p2_assets::{BspNode, Model, StaticMesh, Terrain, poly_flags};
 use p2_math::{Bounds, Plane, Rotator, Vector};
 
@@ -13,8 +15,8 @@ mod tree;
 pub use extent::{BspHulls, box_check, point_check, point_solid};
 pub use fast_line::fast_line_check;
 pub use reach::{light_zones, radius_multiplier, zone_hops};
-pub use primitive::{Primitive, pull_back, pull_back_units, segment_cylinder, world_to_local};
-pub use static_world::{StaticShape, StaticWorld, Struck, segment_cells};
+pub use primitive::{CYLINDER_PULL_BACK, Primitive, line_pull_back_units, pull_back, pull_back_units, segment_cylinder, world_to_local};
+pub use static_world::{LineOverlay, LineShape, LineSource, StaticCylinder, StaticShape, StaticWorld, Struck, segment_cells};
 pub use tree::{TriangleTree, segment_near_box};
 pub use sweep::{box_overlaps_triangle, mesh_box_check, mesh_box_overlaps, terrain_box_check, triangle_reaches};
 const NOT_CSG: u8 = 0x21;
@@ -421,20 +423,20 @@ pub struct MeshSet {
 }
 
 impl MeshSet {
-    pub fn new(meshes: &[MeshCollision]) -> Self {
+    pub fn new<M: Borrow<MeshCollision>>(meshes: &[M]) -> Self {
         let boxes: Vec<[[f32; 3]; 2]> = meshes
             .iter()
             .map(|mesh| {
-                let (min, max) = mesh.bounds();
+                let (min, max) = Borrow::<MeshCollision>::borrow(mesh).bounds();
                 [min.into(), max.into()]
             })
             .collect();
         Self { tree: TriangleTree::new(&boxes) }
     }
 
-    pub fn line_check_at(&self, meshes: &[MeshCollision], start: Vector, end: Vector) -> Option<(Hit, usize, usize)> {
+    pub fn line_check_at<M: Borrow<MeshCollision>>(&self, meshes: &[M], start: Vector, end: Vector) -> Option<(Hit, usize, usize)> {
         let mut best = None;
-        self.tree.along(start, end, 1.0, |index| earliest_in(&meshes[index], index, start, end, &mut best));
+        self.tree.along(start, end, 1.0, |index| earliest_in(Borrow::<MeshCollision>::borrow(&meshes[index]), index, start, end, &mut best));
         found(best, start, end)
     }
 }

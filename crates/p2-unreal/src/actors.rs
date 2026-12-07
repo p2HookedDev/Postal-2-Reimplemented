@@ -184,6 +184,33 @@ mod tests {
     }
 
     #[test]
+    fn destroy_refuses_an_actor_without_authority_unless_it_is_net_temporary() {
+        use crate::enums::ENetRole;
+        use crate::{Value, classes};
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let actor = package.class("Actor", None);
+        package.property(actor, "Role", PropertyType::Byte, 0);
+        package.property(actor, "bNetTemporary", PropertyType::Bool, 0);
+        package.property(actor, "bDeleteMe", PropertyType::Bool, 0);
+        let dir = package.write_to_temp("destroy-role").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = crate::Vm::new(std::sync::Arc::new(loader));
+        let class = vm.find_class("Fixture", "Actor").unwrap();
+        let [proxy, temporary, owned] = [(); 3].map(|()| vm.new_object(class, None));
+        for (actor, role) in [(proxy, ENetRole::SimulatedProxy), (temporary, ENetRole::SimulatedProxy), (owned, ENetRole::Authority)] {
+            vm.store.set(actor, classes::Actor::Role, Value::Byte(role as u8));
+        }
+        vm.store.set(temporary, classes::Actor::bNetTemporary, Value::Bool(true));
+        assert!(!vm.destroy(proxy).unwrap());
+        assert!(!vm.store.is_deleted(proxy));
+        assert!(vm.destroy(temporary).unwrap());
+        assert!(vm.destroy(owned).unwrap());
+        assert!(vm.store.is_deleted(owned));
+    }
+
+    #[test]
     fn far_move_test_gate() {
         assert_eq!(super::far_move_tests(super::Encroachment::Ignored, [true, true, false]), (false, false));
         assert_eq!(super::far_move_tests(super::Encroachment::Checked, [false, false, false]), (false, true));

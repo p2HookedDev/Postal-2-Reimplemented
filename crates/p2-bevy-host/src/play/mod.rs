@@ -48,6 +48,7 @@ mod reveal;
 mod vm_thread;
 mod world;
 mod sound;
+mod statics;
 
 use p2_unreal::Pointer;
 pub use reveal::SpawnsPending;
@@ -56,6 +57,7 @@ pub use vm_thread::*;
 pub use world::*;
 use sound::{AUDIO_MAX_RADIUS_MULTIPLIER, ambient_gain, pitch_factor};
 pub(crate) use sound::MovieSound;
+pub(crate) use statics::LevelStatics;
 
 const MAX_STEP: f32 = 0.1;
 

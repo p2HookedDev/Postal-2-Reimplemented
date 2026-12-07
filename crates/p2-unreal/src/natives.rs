@@ -58,6 +58,9 @@ pub(crate) fn call<L: LoaderRef>(vm: &mut Vm<L>, name: &str, native: Option<Nati
         NativeGroup::Lod(native) => Ok(this.and_then(|this| vm.lod_native(native, this, args))),
         NativeGroup::KarmaState(native) => Ok(this.and_then(|this| vm.karma_state_native(native, this, args))),
         NativeGroup::Movie(native) => this.map_or(Ok(None), |this| vm.movie_native(native, this, args)),
+        NativeGroup::Internet(native) => this.map_or(Ok(None), |this| vm.internet_native(native, this, args)),
+        NativeGroup::Link(native) => Ok(this.map(|this| vm.link_native(native, this, args))),
+        NativeGroup::Web(native) => this.map_or(Ok(None), |this| vm.web_native(native, this, args)),
     }
 }
 
@@ -152,59 +155,65 @@ fn filter_class<L: LoaderRef>(vm: &mut Vm<L>, args: &[Value]) -> Option<Option<C
     }
 }
 
+fn centre_arg<L: LoaderRef>(vm: &Vm<L>, this: Option<ObjectId>, args: &[Value]) -> Vector {
+    vector_arg(args, 2).unwrap_or_else(|| this.map_or(Vector::ZERO, |this| vm.store.vector(this, classes::Actor::Location)))
+}
+
+fn within(store: &ObjectStore, centre: Vector, object: ObjectId, radius: f32) -> bool {
+    (store.vector(object, classes::Actor::Location) - centre).size_squared() < radius * radius
+}
+
+/// Actor-list walkers yield every live actor of the class here; `walk_admits` tests the rest as the walk reaches each one.
 pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: group::Iterator, this: Option<ObjectId>, args: &[Value]) -> Vec<Value> {
     let Some(class) = filter_class(vm, args) else { return Vec::new() };
     let tested = class.and_then(|class| vm.script.lookups.class_tests.remove(&class)).unwrap_or_default();
     let mut filter = ClassFilter { class, tested };
-    let radius = float_arg(args, 1);
-    let centre = |vm: &Vm<L>| vector_arg(args, 2).unwrap_or_else(|| this.map_or(Vector::ZERO, |this| vm.store.vector(this, classes::Actor::Location)));
-    let within = |store: &ObjectStore, centre: Vector, object: ObjectId, radius: f32| (store.vector(object, classes::Actor::Location) - centre).size_squared() < radius * radius;
     let items = match native {
-        group::Iterator::AllActors | group::Iterator::DynamicActors | group::Iterator::AllObjects => {
-            let tag = Some(name_arg(args, 1)).filter(|&tag| tag != NameId::NONE);
-            let dynamic = (native == group::Iterator::DynamicActors).then(|| vm.dynamic_actors());
-            let keep = |object: ObjectId| tag.is_none_or(|tag| vm.store.read_or(object, classes::Actor::Tag, NameId::NONE) == tag);
-            match dynamic {
-                Some(dynamic) => filter.live(&vm.store, dynamic.into_iter(), keep),
-                None if native == group::Iterator::AllObjects => filter.live(&vm.store, (0..vm.store.objects.len() as u32).map(ObjectId), keep),
-                None => filter.live(&vm.store, vm.store.actor_ids.iter().copied(), keep),
-            }
+        group::Iterator::DynamicActors => {
+            let dynamic = vm.dynamic_actors();
+            filter.live(&vm.store, dynamic.into_iter(), |_| true)
+        }
+        group::Iterator::AllActors | group::Iterator::ChildActors | group::Iterator::BasedActors | group::Iterator::RadiusActors | group::Iterator::VisibleActors | group::Iterator::ZoneActors => {
+            filter.live(&vm.store, vm.store.actor_ids.iter().copied(), |_| true)
         }
         group::Iterator::TouchingActors => Vec::new(),
-        group::Iterator::ChildActors => filter.live(&vm.store, vm.store.actor_ids.iter().copied(), |object| this.is_some_and(|this| vm.is_owned_by(object, this))),
-        group::Iterator::BasedActors => filter.live(&vm.store, vm.store.actor_ids.iter().copied(), |object| this.is_some() && vm.store.get(object, classes::Actor::Base) == Some(Value::Object(this))),
-        group::Iterator::RadiusActors => {
-            let centre = centre(vm);
-            filter.live(&vm.store, vm.store.actor_ids.iter().copied(), |object| within(&vm.store, centre, object, radius + vm.store.read_or(object, classes::Actor::CollisionRadius, 0.0)))
-        }
         group::Iterator::CollidingActors | group::Iterator::VisibleCollidingActors => {
-            let at = centre(vm);
+            let (at, radius) = (centre_arg(vm, this, args), float_arg(args, 1));
             let near = vm.colliders_near([at[0], at[1]], [at[0], at[1]], radius);
             filter.live(&vm.store, near.into_iter().map(|e| e.actor), |object| vm.store.read_or(object, classes::Actor::bCollideActors, false) && within(&vm.store, at, object, radius))
         }
-        group::Iterator::VisibleActors => {
-            let at = centre(vm);
-            let mut items = filter.live(&vm.store, vm.store.actor_ids.iter().copied(), |object| {
-                let offset = vm.store.vector(object, classes::Actor::Location) - at;
-                !vm.store.read_or(object, classes::Actor::bHidden, false) && (radius == 0.0 || offset.dot(offset) < radius * radius)
-            });
-            vm.keep_line_of_sight(this, at, &mut items);
-            items
-        }
         group::Iterator::TraceActors => vm.trace_actors_items(this, args),
-        // An actor whose zone is the level itself counts as in every zone.
-        group::Iterator::ZoneActors => filter.live(&vm.store, vm.store.actor_ids.iter().copied(), |object| {
-            let zone = match vm.store.members::<3>(object, classes::Actor::Region) {
-                Some([Value::Object(zone), ..]) => zone,
-                _ => None,
-            };
-            zone == vm.store.read_or(object, classes::Actor::Level, None) || zone == this
-        }),
     };
     if let Some(class) = class {
         vm.script.lookups.class_tests.insert(class, filter.tested);
     }
     items
+}
+
+pub(crate) fn walk_admits<L: LoaderRef>(vm: &mut Vm<L>, native: group::Iterator, this: Option<ObjectId>, args: &[Value], object: ObjectId) -> bool {
+    let radius = float_arg(args, 1);
+    match native {
+        group::Iterator::AllActors | group::Iterator::DynamicActors => {
+            let tag = name_arg(args, 1);
+            tag == NameId::NONE || vm.store.read_or(object, classes::Actor::Tag, NameId::NONE) == tag
+        }
+        group::Iterator::ChildActors => this.is_some_and(|this| vm.is_owned_by(object, this)),
+        group::Iterator::BasedActors => this.is_some() && vm.store.read_or(object, classes::Actor::Base, None) == this,
+        group::Iterator::RadiusActors => within(&vm.store, centre_arg(vm, this, args), object, radius + vm.store.read_or(object, classes::Actor::CollisionRadius, 0.0)),
+        group::Iterator::VisibleActors => {
+            let at = centre_arg(vm, this, args);
+            !vm.store.read_or(object, classes::Actor::bHidden, false) && (radius == 0.0 || within(&vm.store, at, object, radius)) && vm.first_found_is(this, at, object)
+        }
+        // An actor whose zone is the level itself counts as in every zone.
+        group::Iterator::ZoneActors => {
+            let zone = match vm.store.members::<3>(object, classes::Actor::Region) {
+                Some([Value::Object(zone), ..]) => zone,
+                _ => None,
+            };
+            zone == vm.store.read_or(object, classes::Actor::Level, None) || zone == this
+        }
+        group::Iterator::TouchingActors | group::Iterator::CollidingActors | group::Iterator::VisibleCollidingActors | group::Iterator::TraceActors => true,
+    }
 }
 
 pub(crate) fn is_struct_value(value: &Value) -> bool {
@@ -397,18 +406,43 @@ mod route_tests {
         loader.load_scripts().unwrap();
         let mut vm = Vm::new(std::sync::Arc::new(loader));
         let [actor, ours, theirs] = [("Alpha", "Actor"), ("Alpha", "Checkpoint"), ("Beta", "Checkpoint")].map(|(package, name)| vm.find_class(package, name).unwrap());
-        let [pawn, weapon, ammo] = [(); 3].map(|()| vm.new_object(actor, None));
+        let [pawn, weapon, ammo, stranger] = [(); 4].map(|()| vm.new_object(actor, None));
         let [checkpoint, other] = [ours, theirs].map(|class| vm.new_object(class, None));
         for (item, owner) in [(weapon, pawn), (ammo, weapon), (checkpoint, pawn), (other, pawn)] {
             vm.store.set(item, classes::Actor::Owner, Value::Object(Some(owner)));
         }
         let found = |vm: &mut Vm<std::sync::Arc<Loader>>, native: group::Iterator, this: Option<ObjectId>, class: ClassId| {
             let args = [Value::Object(Some(vm.class_object(class))), Value::Name(NameId::NONE)];
-            iterate(vm, native, this, &args)
+            let items = iterate(vm, native, this, &args);
+            items.into_iter().filter(|item| matches!(item, &Value::Object(Some(object)) if walk_admits(vm, native, this, &args, object))).collect::<Vec<_>>()
         };
-        assert_eq!(found(&mut vm, group::Iterator::AllObjects, None, ours), [Value::Object(Some(checkpoint))]);
+        assert_eq!(found(&mut vm, group::Iterator::AllActors, None, ours), [Value::Object(Some(checkpoint))]);
         let children = [pawn, weapon, ammo, checkpoint].map(|object| Value::Object(Some(object)));
         assert_eq!(found(&mut vm, group::Iterator::ChildActors, Some(pawn), actor), children);
+        let every_actor = [Value::Object(Some(vm.class_object(actor)))];
+        assert!(iterate(&mut vm, group::Iterator::ChildActors, Some(pawn), &every_actor).contains(&Value::Object(Some(stranger))));
+    }
+
+    #[test]
+    fn a_list_walk_tests_the_tag_when_it_reaches_each_actor() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let actor = package.class("Actor", None);
+        package.property(actor, "Tag", PropertyType::Name, 0);
+        let dir = package.write_to_temp("list-walk-per-step").unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let class = vm.find_class("Fixture", "Actor").unwrap();
+        let [first, second] = [(); 2].map(|()| vm.new_object(class, None));
+        let wanted = vm.intern("Wanted");
+        vm.store.set(first, classes::Actor::Tag, Value::Name(wanted));
+        let args = [Value::Object(None), Value::Name(wanted)];
+        let items = iterate(&mut vm, group::Iterator::AllActors, None, &args);
+        assert!([first, second].iter().all(|&object| items.contains(&Value::Object(Some(object)))));
+        assert!(!walk_admits(&mut vm, group::Iterator::AllActors, None, &args, second));
+        vm.store.set(second, classes::Actor::Tag, Value::Name(wanted));
+        assert!(walk_admits(&mut vm, group::Iterator::AllActors, None, &args, second));
     }
 
     #[test]

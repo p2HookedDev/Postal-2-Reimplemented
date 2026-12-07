@@ -332,6 +332,9 @@ impl<L: LoaderRef> Vm<L> {
             if self.store.is_a(id, Kind::SceneManager) {
                 self.construct_scene_manager(id);
             }
+            if saved.state.is_some() || saved.probes_disabled != 0 {
+                self.init_execution(id);
+            }
             if let Some(state) = &saved.state {
                 self.restore_state(id, state, &reference, &name);
             }

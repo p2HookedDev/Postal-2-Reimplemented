@@ -2,7 +2,7 @@ use p2_math::{Rotator, Vector};
 use crate::enums::{ENetMode, EPhysics};
 use crate::native_id::group;
 use crate::natives::{float_arg, object_arg, vec3};
-use crate::physics::{Bases, MoveHit};
+use crate::physics::{Bases, gravity_direction, two_wall_adjust};
 use crate::senses::SightCheck;
 use crate::world::trace;
 use crate::{Error, Kind, LoaderRef, ObjectId, Value, Vm};
@@ -329,21 +329,24 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn move_smooth(&mut self, actor: ObjectId, delta: Vector) -> Result<bool, Error> {
-        let step = |vm: &mut Self, by: Vector| -> Result<MoveHit, Error> { vm.move_actor(actor, by, Bases::Block) };
         let first = self.move_actor_outcome(actor, delta, Bases::Block)?;
         let hit = first.hit;
         if hit.time < 1.0 {
-            let up = -delta.safe_normal()[2];
-            if hit.normal[2].abs() >= SLIDE_NORMAL_Z || up >= SLIDE_UP || up <= SLIDE_DOWN {
-                let slide = (delta - (hit.normal * delta.dot(hit.normal))) * (1.0 - hit.time);
+            let grav_dir = gravity_direction(self.gravity_of(actor));
+            let desired_dir = delta.safe_normal();
+            let up_down = grav_dir.dot(desired_dir);
+            if hit.normal[2].abs() >= SLIDE_NORMAL_Z || up_down >= SLIDE_UP || up_down <= SLIDE_DOWN {
+                let mut slide = (delta - (hit.normal * delta.dot(hit.normal))) * (1.0 - hit.time);
                 if delta.dot(slide) >= 0.0 {
-                    let second = step(self, slide)?;
+                    let second = self.move_actor(actor, slide, Bases::Block)?;
                     if second.time < 1.0 {
-                        let crease = hit.normal.cross(second.normal).safe_normal();
-                        let rest = slide * (1.0 - second.time);
-                        step(self, crease * rest.dot(crease))?;
+                        self.smooth_hit_wall(actor, second.normal, second.actor)?;
+                        slide = two_wall_adjust(desired_dir, slide, second.normal, hit.normal, second.time);
+                        self.move_actor(actor, slide, Bases::Block)?;
                     }
                 }
+            } else {
+                self.step_up(actor, grav_dir, desired_dir, delta * (1.0 - hit.time), hit, 0)?;
             }
         }
         Ok(first.moved)

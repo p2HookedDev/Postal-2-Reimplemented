@@ -1,6 +1,7 @@
 use p2_math::Vector;
 
 use crate::enums::{EPhysics, EProbe};
+use crate::physics::PawnStep;
 use crate::{Error, Kind, ObjectId, LoaderRef, Value, Vm};
 use super::add_time;
 use crate::classes;
@@ -23,6 +24,9 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         if self.frozen(actor) {
+            if self.store.is_a(actor, Kind::InternetLink) {
+                return self.link_tick(actor);
+            }
             return if self.store.is_a(actor, Kind::SceneManager) { self.scene_tick(actor, delta) } else { self.emitter_tick(actor) };
         }
         if self.still_rests(actor)? {
@@ -64,10 +68,12 @@ impl<L: LoaderRef> Vm<L> {
                 let phase = self.profile_start();
                 let result = self.pawn_physics(actor, delta);
                 self.profile_phase("phase: pawn physics", phase);
-                result?;
+                let step = result?;
                 let acceleration = self.store.vector(actor, classes::Actor::Acceleration);
                 self.store.set_vector(actor, classes::Pawn::OldAcceleration, acceleration);
-                self.post_touch(actor)?;
+                if step == PawnStep::Done {
+                    self.post_touch(actor)?;
+                }
             }
             if self.store.is_deleted(actor) {
                 return Ok(());
@@ -109,6 +115,9 @@ impl<L: LoaderRef> Vm<L> {
             }
             if self.store.is_a(actor, Kind::SunCorona) {
                 self.sun_corona_tick(actor)?;
+            }
+            if self.store.is_a(actor, Kind::InternetLink) {
+                self.link_tick(actor)?;
             }
             self.emitter_tick(actor)
         }
@@ -189,7 +198,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn rests(&mut self, actor: ObjectId) -> Result<bool, Error> {
-        if [Kind::Pawn, Kind::Controller, Kind::Mover, Kind::SceneManager, Kind::LineOfSightTrigger, Kind::SunCorona].into_iter().any(|kind| self.store.is_a(actor, kind))
+        if [Kind::Pawn, Kind::Controller, Kind::Mover, Kind::SceneManager, Kind::LineOfSightTrigger, Kind::SunCorona, Kind::InternetLink].into_iter().any(|kind| self.store.is_a(actor, kind))
             || self.has_animation(actor)
             || self.store.physics_of(actor) != Some(EPhysics::None)
             || self.store.read_or(actor, classes::Actor::TimerRate, 0.0) > 0.0
@@ -264,8 +273,14 @@ impl<L: LoaderRef> Vm<L> {
         let acceleration = quantized_acceleration(self.store.vector(actor, classes::Actor::Acceleration));
         self.store.set_vector(actor, classes::Actor::Acceleration, acceleration);
         match self.store.physics_of(actor) {
-            Some(EPhysics::None) => {}
-            _ if self.store.is_a(actor, Kind::Pawn) => self.pawn_physics(actor, delta)?,
+            Some(EPhysics::None) => return Ok(()),
+            _ if self.store.is_a(actor, Kind::Pawn) => {
+                if self.pawn_physics(actor, delta)? == PawnStep::FellOut {
+                    return Ok(());
+                }
+                let acceleration = self.store.vector(actor, classes::Actor::Acceleration);
+                self.store.set_vector(actor, classes::Pawn::OldAcceleration, acceleration);
+            }
             _ if self.store.is_a(actor, Kind::Mover) => {
                 self.mover_modes(actor, delta)?;
                 self.actor_rotation(actor, delta)?;
@@ -305,6 +320,71 @@ mod tests {
     fn autonomous_physics_truncates_acceleration_to_tenths() {
         let rounded = quantized_acceleration([12.345, -0.07, -99.99].into());
         assert_eq!([rounded[0], rounded[1], rounded[2]], [123.0 * ACCELERATION_STEP, 0.0, -999.0 * ACCELERATION_STEP]);
+    }
+
+    #[test]
+    fn autonomous_physics_without_physics_leaves_the_touch_queue() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let vector = package.struct_type("Vector");
+        for member in ["X", "Y", "Z"] {
+            package.property(vector, member, PropertyType::Float, 0);
+        }
+        let class = package.class("Actor", None);
+        package.property(class, "Physics", PropertyType::Byte, 0);
+        package.property(class, "Acceleration", PropertyType::Struct(vector), 0);
+        package.property(class, "PendingTouch", PropertyType::Object, 0);
+        let dir = package.write_to_temp("autonomous-no-physics").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let class = vm.find_class("Fixture", "Actor").unwrap();
+        let [actor, waiting] = [(); 2].map(|()| vm.new_object(class, None));
+        vm.store.set(actor, classes::Actor::Acceleration, Value::Vector([12.345, 0.0, 0.0].into()));
+        vm.store.set(actor, classes::Actor::PendingTouch, Value::Object(Some(waiting)));
+        vm.autonomous_physics(actor, 0.1).unwrap();
+        assert_eq!(vm.store.read_or(actor, classes::Actor::PendingTouch, None), Some(waiting));
+        assert_eq!(vm.store.vector(actor, classes::Actor::Acceleration)[0], 123.0 * ACCELERATION_STEP);
+    }
+
+    #[test]
+    fn a_pawn_that_fell_out_of_the_world_gives_no_pending_touch() {
+        use p2_test_package::token::Token;
+        use p2_test_package::{PackageBuilder, PropertyType, Script};
+        let mut package = PackageBuilder::new("Fixture");
+        let vector = package.struct_type("Vector");
+        for member in ["X", "Y", "Z"] {
+            package.property(vector, member, PropertyType::Float, 0);
+        }
+        let actor = package.class("Actor", None);
+        package.property(actor, "Location", PropertyType::Struct(vector), 0);
+        package.property(actor, "Physics", PropertyType::Byte, 0);
+        let deleted = package.property(actor, "bDeleteMe", PropertyType::Bool, 0);
+        package.property(actor, "PendingTouch", PropertyType::Object, 0);
+        let touched = package.int_property(actor, "Touched", 0);
+        let post_touch = package.function(actor, "PostTouch", 0);
+        package.script(post_touch, Script::new().token(Token::Let).token(Token::InstanceVariable).object(touched).token(Token::IntConst).int(1).token(Token::Return).token(Token::Nothing));
+        let pawn = package.class("Pawn", Some(actor));
+        package.property(pawn, "Controller", PropertyType::Object, 0);
+        let fell = package.function(pawn, "FellOutOfWorld", 0);
+        package.script(fell, Script::new().token(Token::LetBool).token(Token::InstanceVariable).object(deleted).token(Token::True).token(Token::Return).token(Token::Nothing));
+        let level = package.class("LevelInfo", Some(actor));
+        package.property(level, "KillZ", PropertyType::Float, 0);
+        let dir = package.write_to_temp("fell-out-post-touch").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let [actor, pawn, level] = ["Actor", "Pawn", "LevelInfo"].map(|name| vm.find_class("Fixture", name).unwrap());
+        let (toucher, faller, level) = (vm.new_object(actor, None), vm.new_object(pawn, None), vm.new_object(level, None));
+        vm.store.set(level, classes::ZoneInfo::KillZ, Value::Float(-50.0));
+        vm.level = Some(level);
+        vm.store.set(faller, classes::Pawn::Controller, Value::Object(Some(toucher)));
+        vm.store.set(faller, classes::Actor::Physics, Value::Byte(EPhysics::Walking as u8));
+        vm.store.set(faller, classes::Actor::Location, Value::Vector([0.0, 0.0, -100.0].into()));
+        vm.store.set(faller, classes::Actor::PendingTouch, Value::Object(Some(toucher)));
+        vm.autonomous_physics(faller, 0.1).unwrap();
+        assert!(vm.store.is_deleted(faller));
+        assert_eq!(vm.store.get(toucher, "Touched"), Some(Value::Int(0)));
     }
 
     #[test]

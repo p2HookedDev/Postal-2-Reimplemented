@@ -409,10 +409,21 @@ impl World {
         }
     }
 
+    /// Wakes nothing, as Karma: a disabled part keeps the velocity for its next wake.
+    pub fn set_ragdoll_velocity(&mut self, bodies: &[BodyId], velocity: p2_math::Vector) {
+        for &id in bodies {
+            if self.dormant.contains(&id.0) {
+                self.held.entry(id.0).or_default().0 = to_rapier(velocity);
+            } else if let Some(body) = self.bodies.get_mut(id.0) {
+                body.set_linvel(to_rapier(velocity), false);
+            }
+        }
+    }
+
     /// As retail, parts leave collision, so no contact or waking neighbour enables them; a script wake still does.
     pub fn disable_ragdoll(&mut self, bodies: &[BodyId]) {
         for &id in bodies {
-            self.sleep(id);
+            self.disable(id);
             let Some(body) = self.bodies.get(id.0) else { continue };
             for &handle in body.colliders() {
                 if let Some(collider) = self.colliders.get_mut(handle) {

@@ -70,7 +70,7 @@ fn run_for(app: &mut App, seconds: f32) {
 fn floor_under() -> StaticCollision {
     let corner = |x: f32, y: f32| [x, y, -6.0];
     let floor = [[corner(-200.0, -200.0), corner(200.0, -200.0), corner(200.0, 200.0)], [corner(-200.0, -200.0), corner(200.0, 200.0), corner(-200.0, 200.0)]];
-    let meshes = vec![MeshCollision::placed(floor, Vector::ZERO, Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO)];
+    let meshes = vec![Arc::new(MeshCollision::placed(floor, Vector::ZERO, Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO))];
     StaticCollision {
         model: p2_assets::Model::default(),
         terrains: Vec::new(),

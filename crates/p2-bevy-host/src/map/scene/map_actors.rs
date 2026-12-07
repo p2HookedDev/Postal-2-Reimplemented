@@ -121,7 +121,7 @@ pub(super) fn read_map_actors(started: StartedVm) -> MapActors {
         let aimed_at = matches!(vm.store.get(actor.object, classes::Actor::Tag), Some(p2_unreal::Value::Name(tag)) if project_tags.contains(&tag));
         let cullable = vm.store.get(actor.object, classes::Actor::Tag).is_some_and(|tag| cull_tags.contains(&tag));
         let distant = vm.store.read_or(actor.object, classes::Actor::CullDistance, 0.0) != 0.0;
-        let lod = static_mesh_lod(&vm, actor.object).filter(|_| actor.forced_zone_tag.is_none());
+        let lod = actor.lod.filter(|_| actor.forced_zone_tag.is_none());
         let own_model = (!actor.accepts_projectors || aimed_at || cullable || distant || lod.is_some()) && actor.forced_zone_tag.is_none();
         let follow = (actor.movable || own_model).then_some(FollowActor { actor: actor.object, scale: actor.scale, pre_pivot: actor.pre_pivot, skeletal: None });
         let only_from = actor.forced_zone_tag.as_ref().map(|tag| {
@@ -178,34 +178,6 @@ fn place_mesh(
         placing.lod = level(0);
     }
     mesh_paths.entry((mesh, skins)).or_default().push(placing);
-}
-
-/// Each `StaticMeshLOD` entry's distance and level (0 for the actor's own mesh, else 1 + the index of its mesh path);
-/// none when no entry names another mesh. Read once: no game script changes the list.
-fn static_mesh_lod(vm: &Vm<Arc<Loader>>, actor: ObjectId) -> Option<(Arc<[(f32, usize)]>, Vec<String>)> {
-    let Some(p2_unreal::Value::Array(entries)) = vm.store.get(actor, classes::Actor::StaticMeshLOD) else { return None };
-    let own = vm.store.read_or(actor, classes::Actor::StaticMesh, None);
-    let mut meshes: Vec<ObjectId> = Vec::new();
-    let entries: Arc<[(f32, usize)]> = entries
-        .iter()
-        .filter_map(|entry| match entry {
-            p2_unreal::Value::Struct(members) => match members.as_slice() {
-                [p2_unreal::Value::Float(distance), p2_unreal::Value::Object(mesh), ..] => Some((*distance, (*mesh).filter(|&mesh| Some(mesh) != own))),
-                _ => None,
-            },
-            _ => None,
-        })
-        .map(|(distance, mesh)| {
-            let level = mesh.map_or(0, |mesh| {
-                1 + meshes.iter().position(|&known| known == mesh).unwrap_or_else(|| {
-                    meshes.push(mesh);
-                    meshes.len() - 1
-                })
-            });
-            (distance, level)
-        })
-        .collect();
-    (!meshes.is_empty()).then(|| (entries, meshes.iter().map(|&mesh| vm.store.object(mesh).path.clone()).collect()))
 }
 
 /// Retail draws nothing for an anti-portal or a mesh-less static mesh actor; spawners switch to that on purpose.

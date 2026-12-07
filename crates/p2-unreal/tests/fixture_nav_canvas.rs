@@ -55,6 +55,10 @@ fn graph_package() -> PackageBuilder {
     package.property(navigation_point, "bBlocked", PropertyType::Bool, 0);
     package.property(navigation_point, "ExtraCost", PropertyType::Int, 0);
     package.property(navigation_point, "cost", PropertyType::Int, 0);
+    package.property(navigation_point, "visitedWeight", PropertyType::Int, 0);
+    for link in ["nextOrdered", "prevOrdered", "previousPath"] {
+        package.property(navigation_point, link, PropertyType::Object, 0);
+    }
 
     let path_node = package.class("PathNode", Some(navigation_point));
     package.property(path_node, "NextNode", PropertyType::Object, 0);
@@ -664,6 +668,7 @@ fn canvas_alone(dir: &str) -> (Vm<Arc<Loader>>, ObjectId, ObjectId) {
     let mut vm = load_fixture(&package, dir);
     let canvas_class = vm.find_class("Engine", "Canvas").unwrap();
     let canvas = vm.new_object(canvas_class, None);
+    set_floats(&mut vm, canvas, &[("FontScaleX", 1.0), ("FontScaleY", 1.0)]);
     let material_class = vm.find_class("Engine", "Material").unwrap();
     let material = vm.new_object(material_class, None);
     (vm, canvas, material)
@@ -826,4 +831,12 @@ fn string_sizes_come_back_through_the_out_arguments() {
     set_floats(&mut vm, canvas, &[("ClipX", 640.0), ("SpaceX", 2.0), ("FontScaleX", 2.0), ("FontScaleY", 1.5)]);
     assert_eq!(measure(&mut vm, canvas, "StrLen", "abc"), [Value::Float(60.0), Value::Float(54.0)]);
     assert_eq!(measure(&mut vm, canvas, "TextSize", "abc"), [Value::Float(56.0), Value::Float(24.0)]);
+}
+
+#[test]
+fn a_font_scale_of_zero_measures_text_as_nothing_wide() {
+    let (mut vm, canvas, _material) = canvas_alone("canvas-text-zero-scale");
+    give_font(&mut vm, canvas);
+    set_floats(&mut vm, canvas, &[("ClipX", 640.0), ("ClipY", 480.0), ("FontScaleX", 0.0)]);
+    assert_eq!(measure(&mut vm, canvas, "TextSize", "abc"), [Value::Float(0.0), Value::Float(16.0)]);
 }

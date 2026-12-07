@@ -137,6 +137,7 @@ pub struct PlayWorld {
     pub(crate) beam_tags: Vec<((ObjectId, usize), Vec<String>)>,
     pub(crate) emitter_reports: Vec<p2_unreal::emitter::EmitterReport>,
     pub(crate) movie_status: Vec<MovieStatus>,
+    pub(super) level_lines: Arc<p2_collision::LineOverlay>,
     pub(super) seconds: f32,
     pub(super) fresh: bool,
     pub(super) frame_time: f32,
@@ -208,6 +209,7 @@ impl PlayWorld {
             beam_tags: Vec::new(),
             emitter_reports: Vec::new(),
             movie_status: Vec::new(),
+            level_lines: Arc::default(),
             visible: FxHashSet::default(),
             watched: FxHashSet::default(),
             seconds: 0.0,
@@ -272,6 +274,9 @@ impl PlayWorld {
         self.shown.tick(&self.frame, &frame, &self.actors, &mut self.changed);
         let mut old = std::mem::take(&mut self.frame);
         frame.carry_from(&mut old);
+        if let Some(lines) = frame.particles.level_lines.take() {
+            self.level_lines = lines;
+        }
         for (actor, now) in frame.actor_changes.drain(..) {
             self.changed.insert(actor);
             self.shown.places.changed(actor, self.actors.get(&actor), &now);

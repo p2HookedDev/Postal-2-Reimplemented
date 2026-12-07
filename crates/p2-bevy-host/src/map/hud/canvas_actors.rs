@@ -5,6 +5,7 @@ use bevy::ecs::prelude::Component;
 use bevy::mesh::Mesh3d;
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::pbr::wireframe::Wireframe;
+use p2_render::hud::world_lines::{WorldLine, WorldLines};
 use p2_render::world::frame_facts::HudView;
 use p2_render::world::view::{PortalView, PortalViews};
 
@@ -73,6 +74,7 @@ pub(in crate::map) struct HudParams<'w, 's> {
     play: ResMut<'w, Play>,
     hud_view: ResMut<'w, HudView>,
     portals: Option<ResMut<'w, PortalViews>>,
+    world_lines: Option<ResMut<'w, WorldLines>>,
     canvas: CanvasModels<'w, 's>,
     wired: Query<
         'w,
@@ -125,6 +127,18 @@ pub(in crate::map) fn present_canvas_actors(mut session: ResMut<Session>, mut t:
         let portals: Vec<PortalView> = portals.collect();
         if shown.0 != portals {
             shown.0 = portals;
+        }
+    }
+    if let Some(shown) = t.world_lines.as_mut() {
+        let lines: Vec<WorldLine> = items
+            .iter()
+            .filter_map(|item| match *item {
+                CanvasItem::WorldLine { from, to, color } => Some(WorldLine { from, to, color }),
+                _ => None,
+            })
+            .collect();
+        if shown.0 != lines {
+            shown.0 = lines;
         }
     }
     t.times.add("canvas actors", started);

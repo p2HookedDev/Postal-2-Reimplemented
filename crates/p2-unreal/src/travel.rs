@@ -6,6 +6,7 @@ use std::sync::Arc;
 use p2_script::flags::CPF_TRAVEL;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::config::atoi;
 use crate::object::Stamp;
 use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
@@ -20,6 +21,15 @@ const PUSH: &str = "push";
 const POP: &str = "pop";
 const PEER: &str = "peer";
 pub(crate) const RESTART: &str = "restart";
+pub(crate) const DISCONNECT: &str = "disconnect";
+const PLAYER_CONTROLLER: &str = "PlayerController";
+const CORE: &str = "Core";
+const ERRORS: &str = "Errors";
+const URL_FAILED: &str = "UrlFailed";
+const DISCONNECTED: &str = "Disconnected";
+const CONNECT_LOST: &str = "ConnectLost";
+/// The menu command retail's disconnect reports (unverified: read from the string beside its error names).
+const MENU_ERROR: &str = "menu:error";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TravelUrl {
@@ -117,6 +127,119 @@ pub(crate) fn add_option(options: &mut Vec<String>, option: &str) {
     }
 }
 
+const URL_SECTION: &str = "URL";
+const URL_PROTOCOL: &str = "Protocol";
+const URL_HOST: &str = "Host";
+const URL_PORT: &str = "Port";
+const URL_MAP: &str = "Map";
+const URL_PORTAL: &str = "Portal";
+const URL_MAP_EXT: &str = "MapExt";
+const URL_SAVE_EXT: &str = "SaveExt";
+const HOST_START: &str = "//";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct UrlParts {
+    pub(crate) host: String,
+    pub(crate) port: i32,
+    pub(crate) map: String,
+    pub(crate) portal: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct UrlDefaults {
+    pub(crate) parts: UrlParts,
+    pub(crate) protocol: String,
+    pub(crate) extensions: [String; 2],
+}
+
+impl UrlParts {
+    pub(crate) fn parse(url: &str, defaults: &UrlDefaults) -> Self {
+        Self::parse_valid(url, defaults).unwrap_or_else(|| defaults.parts.clone())
+    }
+
+    fn parse_valid(url: &str, defaults: &UrlDefaults) -> Option<Self> {
+        let mut parts = defaults.parts.clone();
+        let url = url.trim_start_matches(' ');
+        let (text, tail) = url.split_at(url.find(['?', '#']).unwrap_or(url.len()));
+        if tail.contains(' ') {
+            return None;
+        }
+        if tail.contains('#') {
+            TravelUrl::parse(url).portal.clone_into(&mut parts.portal);
+        }
+        let mut protocol = defaults.protocol.as_str();
+        let mut far = false;
+        let rest = if text.chars().count() > 2 && text.chars().nth(1) == Some(':') {
+            text.clone_into(&mut parts.map);
+            parts.host.clear();
+            defaults.parts.portal.clone_into(&mut parts.portal);
+            far = true;
+            None
+        } else {
+            let mut text = text;
+            if let Some(colon) = text.find(':').filter(|&colon| colon > 1 && text.find('.').is_none_or(|dot| colon < dot)) {
+                protocol = &text[..colon];
+                text = &text[colon + 1..];
+            }
+            if let Some(after) = text.strip_prefix(HOST_START) {
+                text = after;
+                parts.host.clear();
+                far = true;
+            }
+            if text.find('.').is_some_and(|dot| dot > 0 && !defaults.extensions.iter().any(|extension| names_extension(&text[dot + 1..], extension))) {
+                let (host, after) = text.split_once('/').map_or((text, None), |(host, after)| (host, Some(after)));
+                let host = match host.split_once(':') {
+                    Some((host, port)) => {
+                        parts.port = atoi(port);
+                        host
+                    }
+                    None => host,
+                };
+                host.clone_into(&mut parts.host);
+                parts.map = if protocol.eq_ignore_ascii_case(&defaults.protocol) { defaults.parts.map.clone() } else { String::new() };
+                far = true;
+                after
+            } else {
+                Some(text)
+            }
+        };
+        if let Some(mut map) = rest.filter(|rest| !rest.is_empty()) {
+            if protocol.eq_ignore_ascii_case(&defaults.protocol) {
+                far = true;
+                if let Some((before, portal)) = map.split_once('/') {
+                    let (portal, extra) = portal.split_once('/').unwrap_or((portal, ""));
+                    if !extra.is_empty() {
+                        return None;
+                    }
+                    if !portal.is_empty() {
+                        portal.clone_into(&mut parts.portal);
+                    }
+                    map = before;
+                }
+            }
+            map.clone_into(&mut parts.map);
+        }
+        let valid = ![protocol, parts.host.as_str(), parts.portal.as_str()].iter().any(|text| text.contains(' '));
+        (valid && (far || tail.contains('?'))).then_some(parts)
+    }
+}
+
+fn names_extension(after_dot: &str, extension: &str) -> bool {
+    after_dot.get(..extension.len()).is_some_and(|head| head.eq_ignore_ascii_case(extension))
+        && !after_dot[extension.len()..].chars().next().is_some_and(char::is_alphanumeric)
+}
+
+impl<L: LoaderRef> Vm<L> {
+    pub(crate) fn url_defaults(&self) -> UrlDefaults {
+        let value = |key: &str| self.config_value(URL_SECTION, key).unwrap_or_default();
+        UrlDefaults {
+            parts: UrlParts { host: value(URL_HOST), port: atoi(&value(URL_PORT)), map: value(URL_MAP), portal: value(URL_PORTAL) },
+            protocol: value(URL_PROTOCOL),
+            extensions: [value(URL_MAP_EXT), value(URL_SAVE_EXT)],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ETravelType {
     Absolute,
@@ -169,6 +292,35 @@ struct TravelValue {
 }
 
 impl<L: LoaderRef> Vm<L> {
+    pub fn travel_failed(&mut self, error: &str) -> Result<(), Error> {
+        let failed = self.localize(ERRORS, URL_FAILED, CORE);
+        self.set_progress("", &failed, error)?;
+        let Some(player) = self.player() else { return Ok(()) };
+        self.event(player, crate::states::Event::ClientTravelFailed, [Value::Str(error.into())])
+    }
+
+    pub(crate) fn disconnected(&mut self) -> Result<(), Error> {
+        let (title, text) = (self.localize(ERRORS, DISCONNECTED, ENGINE), self.localize(ERRORS, CONNECT_LOST, ENGINE));
+        self.set_progress(MENU_ERROR, &title, &text)
+    }
+
+    fn set_progress(&mut self, command: &str, first: &str, second: &str) -> Result<(), Error> {
+        let Some(player) = self.player() else { return Ok(()) };
+        if !command.is_empty() {
+            return self.event(player, crate::states::Event::ProgressCommand, [command, first, second].map(|text| Value::Str(text.into())));
+        }
+        let white = Value::Struct(vec![Value::Byte(u8::MAX); 4]);
+        for (line, text) in [first, second].into_iter().enumerate() {
+            self.event(player, crate::states::Event::SetProgressMessage, [Value::Int(line as i32), Value::Str(text.into()), white.clone()])?;
+        }
+        let time_out = self.find_class(ENGINE, PLAYER_CONTROLLER).ok().and_then(|class| self.store.default_value(class, classes::PlayerController::ProgressTimeOut));
+        let time_out = match time_out {
+            Some(Value::Float(seconds)) => seconds,
+            _ => 0.0,
+        };
+        self.event(player, crate::states::Event::SetProgressTime, [Value::Float(time_out)])
+    }
+
     pub fn leave_level(&mut self, url: &str) -> Result<(), Error> {
         if TravelUrl::parse(url).has_option(LOAD) {
             self.each_live_actor(crate::states::Event::PreLoadGame)?;
@@ -248,6 +400,8 @@ impl<L: LoaderRef> Vm<L> {
         self.script.states.forget(&gone);
         self.actor_fx.forget(&gone);
         self.media.anims.forget(&gone);
+        self.host.links.forget(&gone);
+        self.host.web.forget(&gone);
         self.karma = self.karma.for_next_level();
         self.injuries = crate::injuries::Injuries::default();
         self.left_hub_stack_level = self.level.map_or(0, |level| self.store.read_or(level, classes::LevelInfo::HubStackLevel, 0));
@@ -357,6 +511,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parse_url_reads_host_port_map_and_portal_or_falls_back_to_the_defaults() {
+        let defaults = UrlDefaults {
+            parts: UrlParts { host: String::new(), port: 7777, map: "Index.fuk".into(), portal: String::new() },
+            protocol: "postal2".into(),
+            extensions: ["fuk".into(), "usa".into()],
+        };
+        let parts = |host: &str, port, map: &str, portal: &str| UrlParts { host: host.into(), port, map: map.into(), portal: portal.into() };
+        assert_eq!(UrlParts::parse("unreal://1.2.3.4:7778/suburbs-1/Door?Name=Dude", &defaults), parts("1.2.3.4", 7778, "suburbs-1/Door", ""));
+        assert_eq!(UrlParts::parse("1.2.3.4:7778/suburbs-1/Door", &defaults), parts("1.2.3.4", 7778, "suburbs-1", "Door"));
+        assert_eq!(UrlParts::parse("server.example.com", &defaults), parts("server.example.com", 7777, "Index.fuk", ""));
+        assert_eq!(UrlParts::parse("suburbs-1.fuk#Front", &defaults), parts("", 7777, "suburbs-1.fuk", "Front"));
+        assert_eq!(UrlParts::parse("C:\\Maps\\x.fuk", &defaults), parts("", 7777, "C:\\Maps\\x.fuk", ""));
+        assert_eq!(UrlParts::parse("map/portal/extra", &defaults), defaults.parts);
+        assert_eq!(UrlParts::parse("", &defaults), defaults.parts);
+        assert_eq!(UrlParts::parse("host.com?bad option", &defaults), defaults.parts);
+    }
+
+    #[test]
     fn travel_keeps_the_level_options() {
         let base = ["Game=GameTypes.GameSinglePlayer", "Mutator=", "Workshop=0", "LOAD", "peer", "Name=Player"].map(String::from);
         let url = TravelUrl::parse("homeatnight#").resolve(&base, ETravelType::Relative);
@@ -400,6 +572,40 @@ mod tests {
         }
         vm.leave_level("Suburbs-1").unwrap();
         assert!(vm.travelling.is_empty());
+    }
+
+    #[test]
+    fn a_failed_travel_fills_the_progress_lines_then_tells_the_player_and_a_disconnect_sends_its_command() {
+        use p2_script::flags::CPF_PARM;
+        use p2_test_package::token::Token;
+        use p2_test_package::{PackageBuilder, PropertyType, Script};
+        let mut package = PackageBuilder::new("Fixture");
+        let class = package.class("PlayerController", None);
+        let last_line = package.int_property(class, "LastLine", 0);
+        let time_out = package.property(class, "TimeOut", PropertyType::Float, 0);
+        let (failed, commands) = (package.int_property(class, "Failed", 0), package.int_property(class, "Commands", 0));
+        for (event, kept, ty) in [("SetProgressMessage", last_line, PropertyType::Int), ("SetProgressTime", time_out, PropertyType::Float)] {
+            let function = package.function(class, event, 0);
+            let parameter = package.property(function, "Value", ty, CPF_PARM);
+            package.script(function, Script::new().token(Token::Let).token(Token::InstanceVariable).object(kept).token(Token::LocalVariable).object(parameter).token(Token::Return).token(Token::Nothing));
+        }
+        for (event, flag) in [("ClientTravelFailed", failed), ("ProgressCommand", commands)] {
+            let function = package.function(class, event, 0);
+            package.script(function, Script::new().token(Token::Let).token(Token::InstanceVariable).object(flag).token(Token::IntConst).int(1).token(Token::Return).token(Token::Nothing));
+        }
+        let dir = package.write_to_temp("travel-failed").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let class = vm.find_class("Fixture", "PlayerController").unwrap();
+        let player = vm.new_object(class, None);
+        vm.store.set(player, "TimeOut", Value::Float(-1.0));
+        vm.set_player(player).unwrap();
+        vm.travel_failed("Nope.fuk not found").unwrap();
+        let read = |vm: &Vm<Arc<p2_package::Loader>>, name: &str| vm.store.get(player, name);
+        assert_eq!([read(&vm, "LastLine"), read(&vm, "TimeOut"), read(&vm, "Failed"), read(&vm, "Commands")], [Some(Value::Int(1)), Some(Value::Float(0.0)), Some(Value::Int(1)), Some(Value::Int(0))]);
+        vm.disconnected().unwrap();
+        assert_eq!(read(&vm, "Commands"), Some(Value::Int(1)));
     }
 
     #[test]

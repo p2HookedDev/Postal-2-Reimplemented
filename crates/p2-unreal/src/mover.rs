@@ -5,7 +5,8 @@ use crate::enums::EPhysics;
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::interp::{float, int};
 use crate::physics::{Bases, nearly_zero};
-use crate::{Encroachment, Error, Kind, LoaderRef, ObjectId, Value, Vm};
+use crate::world::trace;
+use crate::{Error, Kind, LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
 
 const MV_GLIDE_BY_TIME: u8 = 1;
@@ -46,10 +47,8 @@ impl<L: LoaderRef> Vm<L> {
             let moved = if self.is_encroacher(mover) {
                 self.move_encroacher(mover, location.into(), rotation.into())?
             } else {
-                self.place_far_moved(mover, location.into(), Encroachment::Ignored)?;
-                self.store.set(mover, classes::Actor::Rotation, Value::Rotator(rotation.into()));
-                self.update_touching(mover)?;
-                true
+                let delta = Vector::from(location) - self.store.vector(mover, classes::Actor::Location);
+                self.move_actor_turning(mover, delta, rotation.into(), Bases::Block)?.moved
             };
             if !moved {
                 if new_alpha <= alpha {
@@ -68,6 +67,35 @@ impl<L: LoaderRef> Vm<L> {
             self.store.set(mover, classes::Actor::Velocity, Value::Vector([0, 1, 2].map(|i| (end[i] - start[i]) / delta).into()));
         }
         Ok(())
+    }
+
+    /// Away from key 0 the key is rewritten relative to key 0, as retail's editor move does.
+    pub(crate) fn mover_edit_change(&mut self, mover: ObjectId) {
+        let minus = |a: Rotator, b: Rotator| -> Rotator { [0, 1, 2].map(|i| a[i].wrapping_sub(b[i])).into() };
+        let plus = |a: Rotator, b: Rotator| -> Rotator { [0, 1, 2].map(|i| a[i].wrapping_add(b[i])).into() };
+        let key_pos = |vm: &Self, key| -> Vector { vm.key_members(mover, classes::Mover::KeyPos, key).map_or(Vector::ZERO, |members| members.map(|m| float(&m)).into()) };
+        let key_rot = |vm: &Self, key| -> Rotator { vm.key_members(mover, classes::Mover::KeyRot, key).map_or(Rotator::ZERO, |members| members.map(|m| int(&m)).into()) };
+        let key = usize::from(self.store.read_or(mover, classes::Mover::KeyNum, 0u8)).min(KEY_COUNT - 1);
+        self.store.set(mover, classes::Mover::KeyNum, Value::Byte(key as u8));
+        let base_pos = self.store.location(mover) - self.store.vector(mover, classes::Mover::OldPos);
+        let base_rot = minus(self.store.rotation(mover), self.store.rotator_of(mover, classes::Mover::OldRot));
+        let (mut old_pos, mut old_rot) = (key_pos(self, key), key_rot(self, key));
+        let (location, rotation) = (base_pos + old_pos, plus(base_rot, old_rot));
+        let (base_pos, base_rot) = if key == 0 {
+            (location - old_pos, minus(rotation, old_rot))
+        } else {
+            old_pos = location - (base_pos + key_pos(self, 0));
+            old_rot = minus(rotation, plus(base_rot, key_rot(self, 0)));
+            self.store.set_element(mover, classes::Mover::KeyPos, key, Value::Vector(old_pos));
+            self.store.set_element(mover, classes::Mover::KeyRot, key, Value::Rotator(old_rot));
+            (base_pos, base_rot)
+        };
+        for (property, value) in [(classes::Mover::BasePos, base_pos), (classes::Mover::OldPos, old_pos), (classes::Actor::Location, base_pos + old_pos)] {
+            self.store.set_vector(mover, property, value);
+        }
+        for (property, value) in [(classes::Mover::BaseRot, base_rot), (classes::Mover::OldRot, old_rot), (classes::Actor::Rotation, rotation)] {
+            self.store.set(mover, property, Value::Rotator(value));
+        }
     }
 
     fn key_members(&self, mover: ObjectId, property: impl crate::PropertyName, key: usize) -> Option<[Value; 3]> {
@@ -136,7 +164,8 @@ impl<L: LoaderRef> Vm<L> {
         if self.posed(mover, location, rotation, |vm| if volume { vm.shapes_overlap(mover, other) } else { vm.primitive_overlaps(mover, other) }) {
             return Ok(false);
         }
-        self.posed(mover, location, rotation, |vm| vm.move_actor(other, push * (-1.0), Bases::Block))?;
+        // As retail, the push back meets the mover at its new place but its old turn.
+        self.posed(mover, location, old_rotation, |vm| vm.move_actor(other, push * (-1.0), Bases::Block))?;
         Ok(true)
     }
 
@@ -145,13 +174,14 @@ impl<L: LoaderRef> Vm<L> {
         let mut found = Vec::new();
         let nearby = self.colliders_near([min[0], min[1]], [max[0], max[1]], 0.0);
         let blocking = self.blocking(mover);
+        let encroacher = self.is_encroacher(mover);
         for other in nearby.iter().map(|e| e.actor) {
-            if other != mover
-                && Some(other) != self.level
+            if Some(other) != self.level
                 && !self.store.is_deleted(other)
                 && self.store.is_a(other, Kind::Actor)
-                && !self.store.is_a(other, Kind::Brush)
-                && !self.is_joined_to(other, mover)
+                && self.may_overlap(mover, other)
+                && !(encroacher && self.store.read_or(other, classes::Actor::bWorldGeometry, false))
+                && self.should_trace(other, Some(mover), trace::ALL_COLLIDING)
                 && self.blocked_by_actor(blocking, other)
                 && self.primitive_overlaps(mover, other)
             {

@@ -109,6 +109,12 @@ impl Movies {
                 Slot::Opening(plays, task) if task.is_finished() => {
                     let plays = *plays;
                     *slot = match block_on(task) {
+                        Some(opened) if !plays_at_size(s, opened.decoder.width(), opened.decoder.height()) => {
+                            let (width, height) = (opened.decoder.width(), opened.decoder.height());
+                            bevy::log::warn!("Movie {} is {width}x{height}: a movie texture plays only sizes that are powers of two", s.file);
+                            reports.push(crate::play::MovieStatus { movie, width: width as i32, height: height as i32, playing: false });
+                            Slot::Ended(plays)
+                        }
                         Some(opened) => {
                             let (width, height) = (opened.decoder.width(), opened.decoder.height());
                             bevy::log::info!("Movie {} opened: {width}x{height} at {} fps", s.file, opened.decoder.frame_rate());
@@ -140,6 +146,10 @@ impl Movies {
             world.movie_status.extend(reports);
         }
     }
+}
+
+fn plays_at_size(state: &MovieState, width: u32, height: u32) -> bool {
+    !state.needs_power_of_two || (width.is_power_of_two() && height.is_power_of_two())
 }
 
 fn show(opened: Opened, movie: ObjectId, state: &MovieState, commands: &mut Commands, assets: &mut AssetStores) -> Shown {
@@ -223,4 +233,17 @@ fn sound_wav(bytes: &[u8]) -> Option<Vec<u8>> {
         wav.extend_from_slice(&sample.to_le_bytes());
     }
     Some(wav)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_movie_texture_needs_sizes_that_are_powers_of_two() {
+        let texture = MovieState { needs_power_of_two: true, ..MovieState::default() };
+        assert!(plays_at_size(&texture, 256, 128));
+        assert!(!plays_at_size(&texture, 320, 256));
+        assert!(plays_at_size(&MovieState::default(), 320, 240));
+    }
 }

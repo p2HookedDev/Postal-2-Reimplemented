@@ -40,12 +40,12 @@ impl<L: LoaderRef> Vm<L> {
         }
         let (store, ragdolls) = (&self.store, &mut self.karma.ragdolls);
         ragdolls.kept.retain(|&a, _| !store.is_deleted(a));
-        ragdolls.frozen.retain(|&a| !store.is_deleted(a));
+        ragdolls.frozen.retain(|&a, _| !store.is_deleted(a));
         ragdolls.failed.retain(|&a| !store.is_deleted(a));
         let ragdolls = &self.karma.ragdolls;
         let wanted: Vec<ObjectId> = actors
             .into_iter()
-            .filter(|a| !ragdolls.live.contains_key(a) && !ragdolls.frozen.contains(a) && !ragdolls.failed.contains(a))
+            .filter(|a| !ragdolls.live.contains_key(a) && !ragdolls.frozen.contains_key(a) && !ragdolls.failed.contains(a))
             .collect();
         for actor in wanted {
             let phase = self.profile_start();
@@ -210,7 +210,7 @@ impl<L: LoaderRef> Vm<L> {
             Some((anchor, body.inverse()?.then(&frames[0])))
         });
         let ragdoll =
-            Ragdoll { bodies, all: all.into(), joints: built.joints, mesh, scale, frames, fresh: true, ticks: 0, posed_asleep: None, parts, scales: ResolvedScales::default(), cut_refused: false, root_offset };
+            Ragdoll { bodies, all: all.into(), joints: built.joints, mesh, scale, frames, fresh: true, ticks: 0, posed_asleep: None, parts, scales: ResolvedScales::default(), cut_refused: false, root_offset, last_hit: None };
         self.karma.ragdolls.live.insert(actor, ragdoll);
         self.karma.ragdolls.kept.remove(&actor);
         for (property, value) in [(classes::Actor::bCollideActors, true), (classes::Actor::bBlockActors, false), (classes::Actor::bBlockPlayers, false), (classes::Actor::bCollideWorld, false), (classes::Actor::bProjTarget, true)] {

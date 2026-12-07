@@ -75,10 +75,13 @@ impl<L: LoaderRef> Vm<L> {
             match item {
                 Value::Object(Some(object)) if self.store.is_deleted(object) => {}
                 Value::Object(Some(object)) if iteration.sight.is_some_and(|sight| !sight.sees(self, object)) => {}
+                Value::Object(Some(object)) if iteration.walk.as_ref().is_some_and(|walk| !natives::walk_admits(self, walk.native, walk.target, &walk.args, object)) => {}
                 item => break item,
             }
         };
-        if matches!(item, Value::Map) {
+        // A hit actor destroyed by an earlier pass still runs the body, leaving the outs as they were.
+        let gone = matches!(&item, Value::Struct(parts) if matches!(parts.first(), Some(&Value::Object(Some(actor))) if self.store.is_deleted(actor)));
+        if gone || matches!(item, Value::Map) {
             return Ok(more);
         }
         let target = |position: usize| iteration.targets.get(position).copied().flatten();

@@ -13,7 +13,7 @@ pub enum CanvasItem {
     Actor { actor: ObjectId, wireframe: bool, clear_z: bool, fov: f32, location: Vector, rotation: Rotator, scale: Vector, view: Option<(Vector, Rotator)> },
     /// In window pixels, drawn over the scene without a depth test.
     Line { from: [f32; 2], to: [f32; 2], color: [u8; 4] },
-    /// The world seen from `location` into the canvas rectangle (left, top, width, height); `fov` is degrees across.
+    WorldLine { from: Vector, to: Vector, color: [u8; 4] },
     Portal { rect: [f32; 4], location: Vector, rotation: Rotator, fov: f32 },
 }
 

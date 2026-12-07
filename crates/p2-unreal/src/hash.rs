@@ -14,7 +14,7 @@ const MAX_SPREAD_CELLS: i64 = 256;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Entry {
     pub actor: ObjectId,
-    /// Not static and blocks zero or non-zero extent traces; the caller tests the flag for its own extent.
+    /// Blocks traces whose shape the static world lacks; the caller tests the flag for its own extent.
     pub blocks: bool,
 }
 
@@ -139,7 +139,7 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.is_deleted(actor) || !self.store.read_or(actor, classes::Actor::bCollideActors, false) {
             return None;
         }
-        let world = self.world.is_static(actor);
+        let world = self.world.cached(actor, crate::world::cached::LINE) && self.world.cached(actor, crate::world::cached::BOX);
         if let Some((min, max)) = self.ragdoll_box(actor) {
             let half = (max.x - min.x).max(max.y - min.y) * 0.5;
             return Some((actor, (min + max) * 0.5, Some(half)));
@@ -211,9 +211,10 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn current_entries(&self, mut found: Vec<Entry>) -> Vec<Entry> {
+        use crate::world::cached;
         for entry in &mut found {
-            entry.blocks = !self.world.is_static(entry.actor)
-                && (self.store.read_or(entry.actor, classes::Actor::bBlockZeroExtentTraces, false) || self.store.read_or(entry.actor, classes::Actor::bBlockNonZeroExtentTraces, false));
+            let blocks = |flag: crate::native::Field<bool>, shape: u8| self.store.read_or(entry.actor, flag, false) && !self.world.cached(entry.actor, shape);
+            entry.blocks = blocks(classes::Actor::bBlockZeroExtentTraces, cached::LINE) || blocks(classes::Actor::bBlockNonZeroExtentTraces, cached::BOX);
         }
         found.sort_unstable_by_key(|e| e.actor);
         found

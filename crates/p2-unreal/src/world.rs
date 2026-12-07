@@ -23,16 +23,17 @@ pub(crate) struct LevelMesh {
 pub(crate) struct World {
     map: Option<PackageId>,
     statics: Arc<StaticWorld>,
-    static_actors: Vec<bool>,
+    static_actors: Vec<u8>,
     moving_geometry: Vec<bool>,
     mesh_materials: FxHashMap<ObjectId, Option<(PackageId, Arc<[i32]>)>>,
+    terrain_alphas: FxHashMap<ObjectId, Option<Arc<(u32, u32, Vec<u8>)>>>,
     pub(crate) primitives: crate::collision::Primitives,
     pub(crate) frame: u64,
 }
 
 impl World {
-    pub(crate) fn is_static(&self, actor: ObjectId) -> bool {
-        self.static_actors.get(actor.0 as usize).copied().unwrap_or_default()
+    pub(crate) fn cached(&self, actor: ObjectId, shapes: u8) -> bool {
+        self.static_actors.get(actor.0 as usize).is_some_and(|&held| held & shapes != 0)
     }
 
     fn is_moving_geometry(&self, actor: ObjectId) -> bool {
@@ -86,6 +87,20 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn has_zones(&self) -> bool {
         self.world.statics.model.as_ref().is_some_and(|model| !model.zones.is_empty())
     }
+}
+
+/// A cylinder only feeds the host's particle line; the game still traces that actor through its hash.
+pub(crate) mod cached {
+    pub(crate) const LINE: u8 = 0x1;
+    pub(crate) const BOX: u8 = 0x2;
+    pub(crate) const CYLINDER: u8 = 0x4;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineBlocking {
+    Passes,
+    Stops,
+    ByClass,
 }
 
 pub(crate) mod trace {

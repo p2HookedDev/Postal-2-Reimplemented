@@ -10,6 +10,12 @@ use crate::classes;
 
 const BOUNCE_LIFT: f32 = 80.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PawnStep {
+    Done,
+    FellOut,
+}
+
 pub(super) fn clamp_size(v: Vector, limit: f32) -> Vector {
     if v.dot(v) > limit * limit { v.safe_normal() * limit } else { v }
 }
@@ -96,13 +102,13 @@ impl<L: LoaderRef> Vm<L> {
         zone_zero && self.has_zones() && !self.store.read_or(actor, classes::Actor::bIgnoreOutOfWorld, false)
     }
 
-    pub(crate) fn pawn_physics(&mut self, pawn: ObjectId, delta: f32) -> Result<(), Error> {
+    pub(crate) fn pawn_physics(&mut self, pawn: ObjectId, delta: f32) -> Result<PawnStep, Error> {
         if self.store.is_a(pawn, Kind::Vehicle) {
-            return self.vehicle_physics(pawn, delta);
+            return self.vehicle_physics(pawn, delta).map(|()| PawnStep::Done);
         }
         let controller = self.store.read_or(pawn, classes::Pawn::Controller, None);
         if controller.is_some() && controller == self.player() && !self.options.player_physics {
-            return Ok(());
+            return Ok(PawnStep::Done);
         }
         let start = self.store.vector(pawn, classes::Actor::Location);
         if controller.is_some()
@@ -110,12 +116,12 @@ impl<L: LoaderRef> Vm<L> {
         {
             self.event(pawn, crate::states::Event::FellOutOfWorld, Vec::new())?;
             if self.store.is_deleted(pawn) {
-                return Ok(());
+                return Ok(PawnStep::FellOut);
             }
         }
         if self.store.read_or(pawn, classes::Actor::bCollideWorld, false) && self.out_of_world(pawn) {
             self.event(pawn, crate::states::Event::FellOutOfWorld, Vec::new())?;
-            return Ok(());
+            return Ok(PawnStep::FellOut);
         }
         let old_velocity = self.store.vector(pawn, classes::Actor::Velocity);
         self.store.set(pawn, classes::Pawn::OldZ, Value::Float(start[2]));
@@ -136,7 +142,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         self.start_new_physics(pawn, delta, 0)?;
         if self.store.is_deleted(pawn) {
-            return Ok(());
+            return Ok(PawnStep::Done);
         }
         let gravity = matches!(self.store.physics_of(pawn), Some(EPhysics::Falling | EPhysics::Walking));
         self.store.set(pawn, classes::Pawn::bSimulateGravity, Value::Bool(gravity));
@@ -153,11 +159,11 @@ impl<L: LoaderRef> Vm<L> {
             if !self.store.read_or(pawn, classes::Actor::bInterpolating, false) && !matches!(physics, Some(EPhysics::Karma | EPhysics::KarmaRagDoll)) && self.turning(pawn) {
                 self.pawn_rotation(pawn, delta, old_velocity)?;
                 if self.store.is_deleted(pawn) {
-                    return Ok(());
+                    return Ok(PawnStep::Done);
                 }
             }
         }
-        self.end_pawn_physics(pawn, delta, start)
+        self.end_pawn_physics(pawn, delta, start).map(|()| PawnStep::Done)
     }
 
     fn turning(&self, pawn: ObjectId) -> bool {

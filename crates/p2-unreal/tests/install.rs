@@ -167,7 +167,7 @@ fn run_game_info_options() {
     let int_option = vm.find_function(class, "GetIntOption").unwrap().unwrap();
     let args = vec![options.clone(), Value::Str("Difficulty".into()), Value::Int(1)];
     assert_eq!(vm.call(&int_option, Some(game), class, args).unwrap(), Some(Value::Int(3)));
-    assert_eq!(vm.diagnostics.log, ["Difficulty 3"]);
+    assert_eq!(vm.diagnostics.log, ["ScriptLog: Difficulty 3"]);
     let args = vec![options, Value::Str("Missing".into()), Value::Int(7)];
     assert_eq!(vm.call(&int_option, Some(game), class, args).unwrap(), Some(Value::Int(7)));
 }
@@ -1363,11 +1363,9 @@ fn church_karma_props_rest_and_get_pushed() {
         }
         vm.call_native("KWake", Some(prop), &mut []).unwrap();
     }
-    take_sounds(&mut vm);
     for _ in 0..100 {
         assert!(vm.tick_level(0.05).is_empty());
     }
-    assert!(take_sounds(&mut vm).into_iter().any(|s| s.actor.is_some_and(|a| props.contains(&a))));
     let moved: Vec<(String, [f32; 3])> = props
         .iter()
         .zip(&start)
@@ -1410,6 +1408,10 @@ fn church_karma_props_rest_and_get_pushed() {
     for (&far, &p) in farthest.iter().zip(&[shot, blasted]) {
         assert!(far > 10.0, "{} not pushed", vm.store.object(p).path);
     }
+    for _ in 0..60 {
+        assert!(vm.tick_level(0.05).is_empty());
+    }
+    assert!(props.iter().any(|&p| matches!(vm.store.get(p, "LastImpactTime"), Some(Value::Float(time)) if time > 0.0)));
 }
 
 #[test]

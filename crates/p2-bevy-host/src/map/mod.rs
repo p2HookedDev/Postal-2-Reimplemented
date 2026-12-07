@@ -25,6 +25,7 @@ use p2_unreal::{CanvasItem, Kind, ObjectId, ParticleCommand, ProjectorEvent, Vm}
 use p2_render::lighting::actor_light::{
     ActorLighting, ActorLit, DEFAULT_MAX_LIGHTS, GLOW_TAG_SHIFT, LightEnvironment, MeshLighting, keep_sections_for_relighting, relit_sections,
 };
+use crate::play::LevelStatics;
 use crate::actors::{
     CoronaActor, EmitterActor, MeshActor, ProjectorActor, SkeletalActor, SpriteActor, antiportal_actor, corona_actor, emitter_actor, location_rotation, mesh_actor, mesh_light,
     projector_actor, skeletal_actor, sprite_actor, zone_ambient, zone_fog,
@@ -117,6 +118,7 @@ impl bevy::app::Plugin for MapPresentPlugin {
             .init_resource::<MaterialSwitches>()
             .init_resource::<Projectors>()
             .init_resource::<Particles>()
+            .init_resource::<crate::play::ParticleSight>()
             .init_resource::<SpawnedActors>()
             .init_resource::<Hud>()
             .add_systems(bevy::app::Update, coronas::place_coronas.in_set(MapSystems::CoronaPlaces))
@@ -156,6 +158,7 @@ pub struct SceneTargets<'w, 's> {
     pub(crate) switches: ResMut<'w, MaterialSwitches>,
     pub(crate) projectors: ResMut<'w, Projectors>,
     pub(crate) particles: ResMut<'w, Particles>,
+    pub(crate) particle_sight: Option<ResMut<'w, crate::play::ParticleSight>>,
     pub(crate) particle_frame: ResMut<'w, p2_render::effects::particle_frame::DrawnParticles>,
     pub(crate) spawned: ResMut<'w, SpawnedActors>,
     pub(crate) hud: ResMut<'w, Hud>,
@@ -210,31 +213,6 @@ impl SceneAssets for AssetStores<'_> {
 
     fn image_size(&self, image: &Handle<Image>) -> Option<UVec2> {
         self.images.get(image).map(Image::size)
-    }
-}
-
-/// The level's static collision as the game built it, and the drawn floors pawns stand on: what the main thread traces.
-#[derive(Resource)]
-pub(crate) struct LevelStatics {
-    world: Arc<p2_collision::StaticWorld>,
-    floors: Vec<p2_collision::MeshCollision>,
-    floor_set: p2_collision::MeshSet,
-}
-
-impl LevelStatics {
-    fn new(world: Arc<p2_collision::StaticWorld>, floors: Vec<p2_collision::MeshCollision>) -> Self {
-        Self { world, floor_set: p2_collision::MeshSet::new(&floors), floors }
-    }
-
-    pub(crate) fn world(&self) -> &Arc<p2_collision::StaticWorld> {
-        &self.world
-    }
-
-    /// The level as the game traces it, and the drawn triangles of the meshes pawns stand on.
-    pub(crate) fn ground(&self, start: p2_math::Vector, end: p2_math::Vector) -> Option<p2_collision::Hit> {
-        let level = self.world.level(start, end, p2_math::Vector::ZERO).map(|(_, hit, _)| hit);
-        let floor = self.floor_set.line_check_at(&self.floors, start, end).map(|(hit, ..)| hit);
-        level.into_iter().chain(floor).min_by(|a, b| a.time.total_cmp(&b.time))
     }
 }
 
@@ -296,6 +274,8 @@ pub struct Session {
     animations: HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>,
     vm_animations: scene::VmAnimations,
     materials: Arc<MaterialCache>,
+    /// The VM's random stream keeps `Vm::new`'s fixed seed instead of retail's clock seed (tests that compare runs).
+    fixed_random: bool,
 }
 
 #[derive(Resource, Default)]
@@ -377,6 +357,7 @@ fn start_vm(
     id: PackageId,
     configs: Vec<(&'static str, Ini)>,
     progress: &LoadProgress,
+    fixed_random: bool,
 ) -> StartedVm {
     progress.set(0.03);
     let fresh = previous.is_none();
@@ -390,7 +371,9 @@ fn start_vm(
         }
         None => {
             let mut vm = Vm::new(Arc::clone(&loader));
-            vm.seed_random_from_clock();
+            if !fixed_random {
+                vm.seed_random_from_clock();
+            }
             for (name, ini) in configs {
                 vm.add_config(name, ini);
             }
@@ -525,7 +508,13 @@ impl Session {
             animations: HashMap::new(),
             vm_animations: scene::VmAnimations::default(),
             materials: Arc::default(),
+            fixed_random: false,
         }
+    }
+
+    pub fn with_fixed_random(mut self) -> Self {
+        self.fixed_random = true;
+        self
     }
 
     pub fn root(&self) -> &Path {
@@ -552,6 +541,9 @@ impl Session {
         t.assets.actor_materials.forget_spawned();
         self.materials = Arc::default();
         *t.particles = Particles::default();
+        if let Some(sight) = t.particle_sight.as_deref_mut() {
+            *sight = crate::play::ParticleSight::default();
+        }
         t.particle_frame.leave_level();
         *t.fluids = Fluids::default();
     }
@@ -581,9 +573,10 @@ impl Session {
         let configs = configs(game);
         let progress = Arc::new(LoadProgress::default());
         let thread_progress = Arc::clone(&progress);
+        let fixed_random = self.fixed_random;
         let task = spawn_play_loader(game, map_name, played, Arc::clone(&progress), move |loader, id| {
             let started = std::time::Instant::now();
-            let vm = start_vm(previous, url.as_deref(), loader, id, configs, &thread_progress);
+            let vm = start_vm(previous, url.as_deref(), loader, id, configs, &thread_progress, fixed_random);
             bevy::log::info!("load: VM started in {} ms", started.elapsed().as_millis());
             prepare(vm, &thread_progress)
         });

@@ -35,6 +35,8 @@ impl Simulation {
         for &actor in watched.iter().filter(|&&actor| vm.store.read_or(actor, classes::Emitter::ActorForcesEnabled, false)) {
             frame.particles.forces.push((actor, vm.emitter_pushes(actor).map(|(location, velocity, radius, scale)| ActorForce { location, velocity, radius, scale }).collect()));
         }
+        self.level_lines.read(&mut self.vm, &self.recent[0], watched, &mut frame.particles);
+        part(frame, "after hud: actor forces and level lines");
         frame.render.fov = self.vm.player_fov();
         frame.render.show_flags = self.vm.viewer_show_flags();
         frame.render.render_mode = self.vm.viewer_render_mode();

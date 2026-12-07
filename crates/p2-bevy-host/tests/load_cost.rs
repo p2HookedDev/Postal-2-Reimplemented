@@ -15,7 +15,7 @@ use bevy::image::Image;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::mesh::{Mesh, Mesh3d};
 use bevy::pbr::{MeshMaterial3d, StandardMaterial};
-use p2_bevy_host::animation::Animated;
+use p2_bevy_host::animation::{Animated, VertexMeshes};
 use p2_bevy_host::map::{Fluids, Hud, Particles, Projectors, SceneTargets, Session, SpawnedActors};
 use p2_render::world::level::MaterialSwitches;
 use p2_render::P2RenderPlugins;
@@ -41,6 +41,7 @@ fn suburbs_scene(root: std::path::PathBuf) -> App {
         .init_asset::<AudioSource>()
         .add_plugins((P2RenderPlugins.build().disable::<p2_render::post::gamma::GammaPlugin>().disable::<p2_render::modern::ModernGraphicsPlugin>().disable::<p2_render::effects::wounds::WoundsPlugin>(), FrameOrderPlugin))
         .init_resource::<Animated>()
+        .init_resource::<VertexMeshes>()
         .init_resource::<Play>()
         .init_resource::<FrameTimes>()
         .init_resource::<Fluids>()
@@ -49,7 +50,7 @@ fn suburbs_scene(root: std::path::PathBuf) -> App {
         .init_resource::<Particles>()
         .init_resource::<SpawnedActors>()
         .init_resource::<Hud>()
-        .insert_resource(Holder { session: Session::new(root), begun: None, finish: None })
+        .insert_resource(Holder { session: Session::new(root).with_fixed_random(), begun: None, finish: None })
         .add_systems(Update, (|mut holder: ResMut<Holder>, mut t: SceneTargets| {
             let holder = &mut *holder;
             if holder.finish.is_some() {

@@ -85,7 +85,7 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Plac
                 let matched = vm.skeletal_mesh(this).is_some_and(|mesh| {
                     vm.posed_mesh(mesh).is_none_or(|mesh| mesh.match_ref_bone(&wanted).is_some())
                 });
-                if !matched || vm.store.is_deleted(attachment) {
+                if !matched {
                     return Ok(Some(Value::Bool(false)));
                 }
                 vm.store.set(attachment, classes::Actor::AttachmentBone, Value::Name(bone));
@@ -240,6 +240,10 @@ fn set_actor_properties<L: LoaderRef>(vm: &mut Vm<L>, native: group::Placement, 
         group::Placement::SetDrawType => &[classes::Actor::DrawType.erase()],
         _ => &[],
     };
+    let mesh_swap = native == group::Placement::SetStaticMesh;
+    if mesh_swap && args.first() == Some(&Value::Object(vm.store.read_or(this, classes::Actor::StaticMesh, None))) {
+        return Ok(());
+    }
     // Collision turned off untouches before the flags change, as retail.
     let collided = (native == group::Placement::SetCollision).then(|| vm.store.read_or(this, classes::Actor::bCollideActors, false));
     if let Some(was) = collided {
@@ -254,6 +258,9 @@ fn set_actor_properties<L: LoaderRef>(vm: &mut Vm<L>, native: group::Placement, 
             vm.store.set(this, property, value.clone());
         }
     }
+    if mesh_swap {
+        vm.forget_placed_shape(this);
+    }
     if matches!(native, group::Placement::SetDrawScale | group::Placement::SetDrawScale3D) {
         vm.volume_moved(this);
     }
@@ -266,6 +273,7 @@ fn set_actor_properties<L: LoaderRef>(vm: &mut Vm<L>, native: group::Placement, 
         let now = vm.store.read_or(this, classes::Actor::bCollideActors, false);
         vm.set_collision_after(this, was, now)?;
     }
+    vm.store.set(this, classes::Actor::bNetDirty, Value::Bool(true));
     Ok(())
 }
 
@@ -325,6 +333,52 @@ mod tests {
         let base = Rotator::new(0, 8192, 0);
         let world = world_rotation(base, Rotator::new(4096, 0, 0));
         assert!((world.axes()[0] - base.rotate(Rotator::new(4096, 0, 0).axes()[0])).size() < 1e-3);
+    }
+
+    fn fixture_vm<const N: usize>(dir: &str, properties: [(&str, p2_test_package::PropertyType); N]) -> crate::Vm<std::sync::Arc<p2_package::Loader>> {
+        let mut package = p2_test_package::PackageBuilder::new("Fixture");
+        let actor = package.class("Actor", None);
+        for (name, ty) in properties {
+            package.property(actor, name, ty, 0);
+        }
+        package.class("SkeletalMesh", None);
+        let dir = package.write_to_temp(dir).unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        crate::Vm::new(std::sync::Arc::new(loader))
+    }
+
+    #[test]
+    fn attach_to_bone_takes_an_attachment_destroyed_this_tick() {
+        use crate::{Value, classes, native_id::group};
+        use p2_test_package::PropertyType;
+        let mut vm = fixture_vm("attach-destroyed", [("Mesh", PropertyType::Object), ("Base", PropertyType::Object), ("AttachmentBone", PropertyType::Name), ("bDeleteMe", PropertyType::Bool)]);
+        let [actor, skeletal] = [("Fixture", "Actor"), ("Fixture", "SkeletalMesh")].map(|(package, name)| vm.find_class(package, name).unwrap());
+        let [pawn, weapon] = [(); 2].map(|()| vm.new_object(actor, None));
+        let mesh = vm.new_object(skeletal, None);
+        vm.store.set(pawn, classes::Actor::Mesh, Value::Object(Some(mesh)));
+        vm.store.set(weapon, classes::Actor::bDeleteMe, Value::Bool(true));
+        let mut args = [Value::Object(Some(weapon)), Value::Name(vm.intern("weapon_bone"))];
+        assert_eq!(super::placement_native(&mut vm, group::Placement::AttachToBone, Some(pawn), &mut args).unwrap(), Some(Value::Bool(true)));
+        assert_eq!(vm.store.read_or(weapon, classes::Actor::Base, None), Some(pawn));
+    }
+
+    #[test]
+    fn setters_mark_the_actor_net_dirty_and_the_same_static_mesh_does_nothing() {
+        use crate::{Value, classes, native_id::group};
+        use p2_test_package::PropertyType;
+        let mut vm = fixture_vm("setters-net-dirty", [("StaticMesh", PropertyType::Object), ("DrawScale", PropertyType::Float), ("bNetDirty", PropertyType::Bool)]);
+        let actor = vm.find_class("Fixture", "Actor").unwrap();
+        let [prop, mesh] = [(); 2].map(|()| vm.new_object(actor, None));
+        let set = |vm: &mut crate::Vm<std::sync::Arc<p2_package::Loader>>, native: group::Placement, value: Value| {
+            vm.store.set(prop, classes::Actor::bNetDirty, Value::Bool(false));
+            super::placement_native(vm, native, Some(prop), &mut [value]).unwrap();
+            vm.store.read_or(prop, classes::Actor::bNetDirty, false)
+        };
+        assert!(!set(&mut vm, group::Placement::SetStaticMesh, Value::Object(None)));
+        assert!(set(&mut vm, group::Placement::SetStaticMesh, Value::Object(Some(mesh))));
+        assert_eq!(vm.store.read_or(prop, classes::Actor::StaticMesh, None), Some(mesh));
+        assert!(set(&mut vm, group::Placement::SetDrawScale, Value::Float(2.0)));
     }
 
     #[test]

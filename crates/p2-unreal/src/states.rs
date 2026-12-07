@@ -61,7 +61,9 @@ events! {
     PreSaveGame, PostSaveGame, StartDeathCrawl, EndDeathCrawl, SpecialHandling, SpecialCost, NotifyHitMover,
     PrepareForMove, MonitoredPawnAlert, PlayerSeesMe, ChangedResolution, PostTouch, IsRunning, IsWalking, IsStanding,
     PhysPlayRunning, PhysPlayWalking, PhysPlayStanding, WorldSpaceOverlays, PreLoadGame,
-    ClientHearSound, AIHearSound,
+    ClientHearSound, AIHearSound, PostEditChange, KVehicleUpdateParams, PlayerInput, ClientMessage, ClientTravelFailed,
+    ProgressCommand, SetProgressMessage, SetProgressTime,
+    Opened, Closed, Accepted, ReceivedText, ReceivedLine, ReceivedBinary, Resolved, ResolveFailed, SendText, SendBinary,
 }
 
 pub trait EventKey {
@@ -103,6 +105,8 @@ pub(crate) struct States {
     pub probes_disabled: FxHashMap<ObjectId, u64>,
     pub in_end_state: FxHashSet<ObjectId>,
     pub changed: FxHashSet<ObjectId>,
+    /// Non-actors given a script state frame; actors always have one.
+    framed: FxHashSet<ObjectId>,
     generations: u32,
     rested: Vec<u64>,
 }
@@ -173,6 +177,7 @@ impl States {
         self.probes_disabled.retain(|id, _| !gone.contains(id));
         self.in_end_state.retain(|id| !gone.contains(id));
         self.changed.retain(|id| !gone.contains(id));
+        self.framed.retain(|id| !gone.contains(id));
     }
 }
 
@@ -245,6 +250,23 @@ impl<L: LoaderRef> Vm<L> {
         Ok(found)
     }
 
+    /// Retail objects start without one: script `new` gives none, an actor gets one at spawn or load.
+    pub(crate) fn has_state_frame(&self, object: ObjectId) -> bool {
+        self.store.is_a(object, Kind::Actor) || self.script.states.framed.contains(&object)
+    }
+
+    /// A fresh frame: out of any state without `EndState`, latent work dropped, every probe back on.
+    pub(crate) fn init_execution(&mut self, object: ObjectId) {
+        self.script.states.leave(object);
+        self.script.states.probes_disabled.remove(&object);
+        self.script.states.framed.insert(object);
+    }
+
+    pub(crate) fn log_missing_state(&mut self, state: NameId) {
+        let line = format!("Attempt to go to non-existent state {}", self.store.name(state));
+        self.diagnostics.log.push(line);
+    }
+
     pub fn goto_state(&mut self, object: ObjectId, state: NameId, label: NameId) -> Result<(), Error> {
         if state != self.state_name(object) && !self.switch_state(object, state)? {
             return Ok(());
@@ -266,8 +288,7 @@ impl<L: LoaderRef> Vm<L> {
         } else {
             let found = self.class_state(class, state)?;
             if found.is_none() {
-                let line = format!("Attempt to go to non-existent state {}", self.store.name(state));
-                self.diagnostics.log.push(line);
+                self.log_missing_state(state);
             }
             (found, state)
         };

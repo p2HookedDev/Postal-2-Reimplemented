@@ -152,7 +152,7 @@ mod monday {
         .add_plugins(look)
         .insert_resource(settings)
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)))
-        .insert_resource(Session::new(root))
+        .insert_resource(Session::new(root).with_fixed_random())
         .add_systems(Update, (|mut play: ResMut<Play>| play.wait_for_tick()).before(PlaySystems::Tick))
         .add_systems(PostUpdate, (|spawned: Res<SpawnedActors>| {
             while spawned.building() {
@@ -723,8 +723,10 @@ mod monday {
             app.update();
         }
         app.world_mut().resource_mut::<Play>().world_mut()?.with_vm(|vm| {
-            let controller = vm.player().expect("the player");
-            vm.call_native("ConsoleCommand", Some(controller), &mut [Value::Str("PackNHeat".into()), Value::Bool(false)]).expect("PackNHeat");
+            let pawn = vm.player().and_then(|controller| vm.store.read_or(controller, "Pawn", None)).expect("the pawn");
+            let create = vm.find_object_function(pawn, "CreateInventory").expect("CreateInventory").expect("CreateInventory");
+            let class = vm.store.object(pawn).class.expect("the pawn's class");
+            vm.call(&create, Some(pawn), class, vec![Value::Str("Inventory.MachinegunWeapon".into())]).expect("CreateInventory ran");
         })?;
         for _ in 0..10 {
             app.update();

@@ -17,7 +17,7 @@ use p2_bevy_host::play::PlaySystems;
 fn played(root: &Path, map: &str) -> App {
     let mut app = common::played_app();
     let map = Path::new("Maps").join(format!("{map}.fuk")).display().to_string();
-    app.init_resource::<MainView>().insert_resource(Session::new(root.to_path_buf())).add_systems(
+    app.init_resource::<MainView>().insert_resource(Session::new(root.to_path_buf()).with_fixed_random()).add_systems(
         PostUpdate,
         (move |mut session: ResMut<Session>, mut t: SceneTargets, mut loaded: Local<bool>| {
             t.play.set_canvas_size([1024.0, 768.0]);

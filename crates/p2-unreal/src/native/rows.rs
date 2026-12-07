@@ -113,14 +113,13 @@ rows! {
             Location, Rotation, Velocity, RelativeLocation, RelativeRotation, AttachmentBone, Texture, Mesh, StaticMesh,
             StaticMeshInstance, DrawScale, DrawScale3D, PrePivot, Skins, AmbientGlow, MaxLights, Style, bUnlit,
             bUseLightingFromBase, ForcedVisibilityZoneTag, CullDistance, bCollideActors, bBlockActors, bSpecialLit,
-            bCorona, bLightChanged,
+            bCorona, bLightChanged, StaticMeshLOD,
         ],
         tick: [
             bDynamicLight, AmbientSound, SoundRadius, SoundVolume, SoundPitch, SoundOcclusion, LightType, LightEffect,
             LightBrightness, LightHue, LightSaturation, LightRadius, LightPeriod, LightPhase, LightCone,
         ],
-        // No game script changes StaticMeshLOD.
-        load: [bDisturbFluidSurface, AntiPortal, StaticMeshLOD],
+        load: [bDisturbFluidSurface, AntiPortal],
         vm: [
             LifeSpan, PendingTouch, bPendingDelete, DeletedOnTick, bNoDelete, bTimerLoop, bAlwaysTick, bStasis, bTrailerSameRotation, bTrailerPrePivot,
             bWorldGeometry, bOnlyAffectPawns, bTearOff, Physics, Role, LastRenderTime, KarmaMaxSpeed, TimerRate,
@@ -604,14 +603,13 @@ rows! {
     NavigationPoint {
         vm: [
             PathList, nextNavigationPoint, cost, ExtraCost, bEndPoint, bBlocked, bPropagatesSound, bNeverUseStrafing,
-            bForceNoStrafing, bSpecialMove, bSpecialForced,
+            bForceNoStrafing, bSpecialMove, bSpecialForced, visitedWeight, nextOrdered, prevOrdered, previousPath,
         ],
-        script: [nextOrdered, prevOrdered, taken, bOneWayPath, bAlwaysUseStrafing],
+        script: [taken, bOneWayPath, bAlwaysUseStrafing],
         editor: [
             ProscribedPaths, ForcedPaths, bPathsChanged, bAutoBuilt, bNoAutoConnect, bNotBased, bDestinationOnly,
             bSourceOnly, bMustBeReachable,
         ],
-        internal: [visitedWeight, previousPath],
         unused: [bestPathWeight],
     }
     Note {
@@ -1124,22 +1122,24 @@ rows! {
         script: [Coronas],
     }
     InternetLink {
-        scripted: [Port],
-        editor: [LinkMode, Socket, RemoteSocket, PrivateResolveInfo, DataPending, ReceiveMode],
+        vm: [LinkMode, Socket, Port, RemoteSocket, DataPending, ReceiveMode],
+        internal: [PrivateResolveInfo],
     }
     TcpLink {
-        editor: [LinkState, RemoteAddr, AcceptClass, SendFIFO],
+        vm: [LinkState, RemoteAddr, AcceptClass],
+        internal: [SendFIFO],
     }
     UdpLink {
         script: [BroadcastAddr],
     }
     WebRequest {
         script: [URI, Username, Password, ContentLength, ContentType, RequestType],
-        editor: [VariableMap],
+        internal: [VariableMap],
     }
     WebResponse {
+        vm: [IncludePath, CharSet],
         script: [Connection, bSentText, bSentResponse],
-        editor: [ReplacementMap, IncludePath, CharSet],
+        internal: [ReplacementMap],
     }
 }
 

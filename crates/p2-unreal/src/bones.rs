@@ -2,17 +2,17 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use p2_assets::pose::{Frame, LocalBone, MeshDirection, blend_local, bone_frames, channel_weight, controlled, mesh_direction, mesh_to_world, subtree, tween_pose};
-use p2_assets::{MeshAnimation, SkeletalMesh, read_mesh_animation, read_primitive_sphere, read_skeletal_mesh};
+use p2_assets::pose::{Frame, LocalBone, MeshDirection, actor_to_world, blend_local, bone_frames, channel_weight, controlled, mesh_direction, mesh_to_world, subtree, tween_pose};
+use p2_assets::{MeshAnimation, SkeletalMesh, read_mesh_animation, read_primitive_sphere, read_skeletal_mesh, read_vert_mesh};
 
 use p2_math::{Rotator, Vector};
 use p2_package::{Loader, PackageId};
 
 use crate::enums::EDrawType;
-use crate::anim::{AnimChannel, BoneControl, BoneDirection};
+use crate::anim::{AnimChannel, BoneControl, BoneDirection, MeshKind};
 use crate::collision::Placement;
 use crate::object_table::ObjectTable;
-use crate::{LoaderRef, NameId, ObjectId, ObjectStore, Value, Vm};
+use crate::{Kind, LoaderRef, NameId, ObjectId, ObjectStore, Value, Vm};
 use crate::classes;
 
 pub(crate) struct PosedMesh {
@@ -45,6 +45,7 @@ pub(crate) struct BoneData {
     mesh_bones: FxHashMap<(ObjectId, NameId), Option<usize>>,
     ref_bones: FxHashMap<(ObjectId, NameId), Option<usize>>,
     spheres: FxHashMap<(ObjectId, &'static str), [f32; 4]>,
+    vertex_frames: FxHashMap<ObjectId, Option<(Vector, Vector, Rotator)>>,
 }
 
 const POSE_CACHE_LIMIT: usize = 256;
@@ -140,6 +141,13 @@ impl MeshAnimations {
     }
 }
 
+const SPHERE_SLACK: f32 = 1.001;
+
+fn box_sphere(min: Vector, max: Vector) -> [f32; 4] {
+    let center = (min + max) * 0.5;
+    [center.x, center.y, center.z, (max - center).size() * SPHERE_SLACK]
+}
+
 fn transform_sphere(frame: &Frame, [x, y, z, radius]: [f32; 4]) -> [f32; 4] {
     let [x, y, z] = frame.transform_point([x, y, z]);
     let longest = frame.axes.iter().map(|[x, y, z]| x * x + y * y + z * z).fold(0.0, f32::max);
@@ -195,6 +203,15 @@ impl BoneData {
         let sphere = read_primitive_sphere(&loaded.package, &loaded.data, &loaded.package.exports[export]).ok()?;
         self.spheres.insert((mesh, class), sphere);
         Some(sphere)
+    }
+
+    fn vertex_frame(&mut self, store: &ObjectStore, loader: &Loader, mesh: ObjectId) -> Option<(Vector, Vector, Rotator)> {
+        *self.vertex_frames.entry(mesh).or_insert_with(|| {
+            let (package, export) = loader.loaded_export_by_path_of_class(&store.object(mesh).path, VERT_MESH)?;
+            let loaded = loader.package(package);
+            let mesh = read_vert_mesh(&loaded.package, &loaded.data, &loaded.package.exports[export]).ok()?;
+            Some((mesh.scale, mesh.origin, mesh.rot_origin))
+        })
     }
 
     fn read_posed_mesh(&mut self, store: &ObjectStore, loader: &Loader, mesh: ObjectId) -> Option<Arc<PosedMesh>> {
@@ -390,17 +407,28 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn render_bounding_sphere(&mut self, actor: ObjectId) -> Value {
         let Placement { location, rotation, scale, pre_pivot } = self.drawn_placement(actor);
-        let local_to_world = mesh_to_world(location, rotation, scale, pre_pivot, [1.0; 3].into(), [0.0; 3].into(), [0; 3].into());
-        let draw_type = self.draw_type_of(actor);
-        let skeletal = if draw_type == Some(EDrawType::Mesh) { self.skeletal_mesh(actor).and_then(|mesh| Some((mesh, self.posed_mesh(mesh)?))) } else { None };
-        let (frame, saved) = if let Some((mesh, posed)) = skeletal {
-            (self.mesh_to_world(actor, &posed), self.media.bone_data.saved_sphere(&self.store, &self.loader, mesh, SKELETAL_MESH))
-        } else if draw_type == Some(EDrawType::StaticMesh)
-            && let Some(mesh) = self.store.read_or(actor, classes::Actor::StaticMesh, None)
-        {
-            (local_to_world, self.media.bone_data.saved_sphere(&self.store, &self.loader, mesh, STATIC_MESH))
+        let mesh = self.store.read_or(actor, classes::Actor::Mesh, None);
+        let kind = self.animated_mesh(actor).map(|(_, kind)| kind);
+        let drawn_mesh = mesh.zip(kind).filter(|_| self.draw_type_of(actor) == Some(EDrawType::Mesh));
+        let mesh_frame = match drawn_mesh {
+            Some((mesh, MeshKind::Skeletal)) => self.posed_mesh(mesh).map(|posed| (posed.mesh.scale, posed.mesh.origin, posed.mesh.rot_origin)),
+            Some((mesh, MeshKind::Vertex)) => self.media.bone_data.vertex_frame(&self.store, &self.loader, mesh),
+            None => None,
+        };
+        let frame = match mesh_frame {
+            Some((mesh_scale, origin, rot_origin)) => mesh_to_world(location, rotation, scale, pre_pivot, mesh_scale, origin, rot_origin),
+            None => actor_to_world(location, rotation, scale, pre_pivot),
+        };
+        let saved = if self.store.is_a(actor, Kind::Brush) || self.store.is_a(actor, Kind::Projector) {
+            None
+        } else if self.store.is_a(actor, Kind::FluidSurfaceInfo) {
+            let [min, max] = self.fluid_bounds(actor);
+            let [x, y, z, radius] = box_sphere(min, max);
+            Some([x - location.x, y - location.y, z - location.z, radius])
+        } else if let Some(mesh) = mesh {
+            kind.and_then(|kind| self.media.bone_data.saved_sphere(&self.store, &self.loader, mesh, kind.class()))
         } else {
-            (local_to_world, None)
+            self.store.read_or(actor, classes::Actor::StaticMesh, None).and_then(|mesh| self.media.bone_data.saved_sphere(&self.store, &self.loader, mesh, STATIC_MESH))
         };
         let sphere = saved.unwrap_or_else(|| {
             let (radius, height) = self.store.collision_size(actor);
@@ -532,7 +560,7 @@ mod tests {
 
 #[cfg(test)]
 mod sphere_tests {
-    use super::{Frame, UNIT, transform_sphere};
+    use super::{Frame, UNIT, Vector, box_sphere, transform_sphere};
 
     fn near(a: [f32; 4], b: [f32; 4]) -> bool {
         a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-4)
@@ -553,5 +581,75 @@ mod sphere_tests {
     fn a_turn_does_not_change_the_radius() {
         let frame = Frame { axes: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], origin: [0.0; 3] };
         assert!(near(transform_sphere(&frame, [1.0, 0.0, 0.0, 7.0]), [0.0, 1.0, 0.0, 7.0]));
+    }
+
+    #[test]
+    fn a_box_sphere_reaches_past_the_corners_by_a_thousandth() {
+        let sphere = box_sphere(Vector::new(0.0, 160.0, 295.0), Vector::new(200.0, 240.0, 305.0));
+        assert!(near(sphere, [100.0, 200.0, 300.0, 11625f32.sqrt() * 1.001]));
+    }
+}
+
+#[cfg(test)]
+mod render_sphere_tests {
+    use std::sync::Arc;
+
+    use p2_package::Loader;
+    use p2_test_package::{PackageBuilder, PropertyType};
+
+    use crate::{ObjectId, Value, Vm, classes};
+
+    fn placed(vm: &mut Vm<Arc<Loader>>, class: &str, location: [f32; 3]) -> ObjectId {
+        let class = vm.find_class("Fixture", class).unwrap();
+        let actor = vm.new_object(class, None);
+        vm.store.set_vector(actor, classes::Actor::Location, location.into());
+        vm.store.set_vector(actor, classes::Actor::DrawScale3D, [1.0; 3].into());
+        actor
+    }
+
+    fn sphere(vm: &mut Vm<Arc<Loader>>, actor: ObjectId) -> [f32; 4] {
+        match vm.render_bounding_sphere(actor) {
+            Value::Struct(members) => std::array::from_fn(|i| members.get(i).map_or(f32::NAN, crate::interp::float)),
+            _ => [f32::NAN; 4],
+        }
+    }
+
+    #[test]
+    fn the_render_sphere_takes_the_pre_pivot_off_before_the_turn_and_wraps_a_fluid_grid() {
+        let mut package = PackageBuilder::new("Fixture");
+        let vector = package.struct_type("Vector");
+        for member in ["X", "Y", "Z"] {
+            package.property(vector, member, PropertyType::Float, 0);
+        }
+        let actor = package.class("Actor", None);
+        for name in ["Location", "DrawScale3D", "PrePivot"] {
+            package.property(actor, name, PropertyType::Struct(vector), 0);
+        }
+        for name in ["CollisionRadius", "CollisionHeight"] {
+            package.property(actor, name, PropertyType::Float, 0);
+        }
+        let fluid = package.class("FluidSurfaceInfo", Some(actor));
+        package.property(fluid, "FluidGridType", PropertyType::Byte, 0);
+        package.property(fluid, "FluidGridSpacing", PropertyType::Float, 0);
+        for name in ["FluidXSize", "FluidYSize"] {
+            package.property(fluid, name, PropertyType::Int, 0);
+        }
+        let dir = package.write_to_temp("render-bounding-sphere").unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+
+        let plain = placed(&mut vm, "Actor", [100.0, 0.0, 0.0]);
+        vm.store.set_vector(plain, classes::Actor::PrePivot, [0.0, 0.0, 10.0].into());
+        vm.store.set(plain, classes::Actor::CollisionRadius, Value::Float(3.0));
+        vm.store.set(plain, classes::Actor::CollisionHeight, Value::Float(4.0));
+        assert_eq!(sphere(&mut vm, plain), [5.0, 100.0, 0.0, -10.0]);
+
+        let fluid = placed(&mut vm, "FluidSurfaceInfo", [100.0, 200.0, 300.0]);
+        vm.store.set(fluid, classes::FluidSurfaceInfo::FluidGridSpacing, Value::Float(20.0));
+        vm.store.set(fluid, classes::FluidSurfaceInfo::FluidXSize, Value::Int(11));
+        vm.store.set(fluid, classes::FluidSurfaceInfo::FluidYSize, Value::Int(5));
+        let [radius, x, y, z] = sphere(&mut vm, fluid);
+        assert!((radius - 11625f32.sqrt() * 1.001).abs() < 1e-3 && [x, y, z] == [100.0, 200.0, 300.0]);
     }
 }

@@ -104,6 +104,7 @@ pub(in crate::play) struct ParticleFrame {
     pub(in crate::play) plings: Vec<p2_unreal::FluidPling>,
     pub(in crate::play) emitter_changes: Vec<(ObjectId, (EmitterProperties, Option<String>))>,
     pub(in crate::play) emitter_settings: Vec<(ObjectId, p2_particles::EmitterSettings)>,
+    pub(in crate::play) level_lines: Option<Arc<p2_collision::LineOverlay>>,
 }
 
 #[derive(Default)]
@@ -246,7 +247,7 @@ impl RenderFrame {
 
 impl ParticleFrame {
     fn recycle(&mut self) {
-        let Self { forces, beam_ends, fluid_touchers, commands, plings, emitter_changes, emitter_settings } = self;
+        let Self { forces, beam_ends, fluid_touchers, commands, plings, emitter_changes, emitter_settings, level_lines } = self;
         forces.clear();
         beam_ends.clear();
         fluid_touchers.clear();
@@ -254,14 +255,16 @@ impl ParticleFrame {
         plings.clear();
         emitter_changes.clear();
         emitter_settings.clear();
+        *level_lines = None;
     }
 
     fn carry_from(&mut self, old: &mut Self) {
-        let Self { forces: _, beam_ends: _, fluid_touchers: _, commands, plings, emitter_changes, emitter_settings } = old;
+        let Self { forces: _, beam_ends: _, fluid_touchers: _, commands, plings, emitter_changes, emitter_settings, level_lines } = old;
         self.commands.splice(0..0, commands.drain(..));
         self.plings.splice(0..0, plings.drain(..));
         self.emitter_changes.splice(0..0, emitter_changes.drain(..));
         self.emitter_settings.splice(0..0, emitter_settings.drain(..));
+        self.level_lines = self.level_lines.take().or_else(|| level_lines.take());
     }
 }
 

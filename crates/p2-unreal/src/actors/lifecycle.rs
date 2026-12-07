@@ -1,5 +1,5 @@
 use p2_math::Vector;
-use crate::enums::EPhysics;
+use crate::enums::{ENetRole, EPhysics};
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::{ClassId, Error, Kind, ObjectId, LoaderRef, Value, Vm};
 use super::{BEGUN_EVENTS, SPAWN_EVENTS, SpawnExtras};
@@ -93,6 +93,9 @@ impl<L: LoaderRef> Vm<L> {
         if scene {
             self.construct_scene_manager(actor);
         }
+        if self.store.is_a(actor, Kind::InternetLink) {
+            self.construct_link(actor);
+        }
         for (name, text) in &extras.properties {
             self.set_property_text(actor, name, text);
         }
@@ -179,6 +182,7 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(new) = owner {
             self.event(new, crate::states::Event::GainedChild, [Value::Object(Some(actor))])?;
         }
+        self.store.set(actor, classes::Actor::bNetDirty, Value::Bool(true));
         Ok(())
     }
 
@@ -204,6 +208,10 @@ impl<L: LoaderRef> Vm<L> {
         }
         if self.store.is_deleted(actor) {
             return Ok(true);
+        }
+        let role = ENetRole::from_byte(self.store.read_or(actor, classes::Actor::Role, ENetRole::Authority as u8));
+        if role != Some(ENetRole::Authority) && !self.store.read_or(actor, classes::Actor::bNetTemporary, false) {
+            return Ok(false);
         }
         self.store.set(actor, classes::Actor::bPendingDelete, Value::Bool(true));
         self.event(actor, crate::states::Event::EndState, Vec::new())?;
@@ -258,6 +266,7 @@ impl<L: LoaderRef> Vm<L> {
         self.store.set(actor, classes::Actor::bDeleteMe, Value::Bool(true));
         self.store.set(actor, classes::Actor::DeletedOnTick, Value::Int(self.world.frame as i32));
         self.release_hud_movies(actor);
+        self.host.links.close(actor);
         self.store.actor_ids.remove(&actor);
         self.store.dynamic_ids.removed(actor);
         self.relocate(actor);

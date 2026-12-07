@@ -1,19 +1,19 @@
 use std::sync::Arc;
 
 use p2_assets::{fan_triangles, read_level, read_model, read_terrain, read_texture, texture_heights};
-use p2_collision::{Primitive, StaticShape, StaticWorld};
+use p2_collision::{LineShape, Primitive, StaticShape, StaticWorld};
 use p2_package::PackageId;
 use p2_script::{Objects, Source};
 use crate::{Kind, LoaderRef, ObjectId, Vm};
-use super::{LevelMesh, World, brush_corners, face_along};
+use super::{LevelMesh, World, brush_corners, cached, face_along};
 use crate::classes;
 
-fn flag_actor(flags: &mut Vec<bool>, actor: ObjectId) {
+fn actor_slot<T: Clone + Default>(flags: &mut Vec<T>, actor: ObjectId) -> &mut T {
     let i = actor.0 as usize;
     if flags.len() <= i {
-        flags.resize(i + 1, false);
+        flags.resize(i + 1, T::default());
     }
-    flags[i] = true;
+    &mut flags[i]
 }
 
 impl<L: LoaderRef> Vm<L> {
@@ -58,32 +58,40 @@ impl<L: LoaderRef> Vm<L> {
             .with_terrains(terrains, |zone| self.store.read_or(ObjectId(zone), classes::ZoneInfo::bTerrainZone, false));
         self.world = World { map: Some(map), ..World::default() };
         self.hash = crate::hash::CollisionHash::default();
-        let (mut lines, mut boxes) = (Vec::new(), Vec::new());
+        let (mut lines, mut boxes, mut cylinders) = (Vec::new(), Vec::new(), Vec::new());
         let actors: Vec<_> = self.actors().collect();
         for actor in actors {
             if self.store.is_deleted(actor) {
                 continue;
             }
             let world_geometry = [classes::Actor::bStatic, classes::Actor::bWorldGeometry, classes::Actor::bCollideActors].into_iter().all(|f| self.store.read_or(actor, f, false));
-            if !world_geometry || (self.store.is_a(actor, Kind::BlockingVolume) && self.store.read_or(actor, classes::BlockingVolume::bClassBlocker, false)) {
+            if !world_geometry || self.is_class_blocker(actor) {
                 let moving = !self.store.read_or(actor, classes::Actor::bStatic, false);
                 if moving && (self.store.is_a(actor, Kind::Mover) || self.store.read_or(actor, classes::Actor::bWorldGeometry, false)) {
                     self.fill_shape(actor);
-                    flag_actor(&mut self.world.moving_geometry, actor);
+                    *actor_slot(&mut self.world.moving_geometry, actor) = true;
                 }
                 continue;
             }
-            let Some(shape) = self.fill_shape(actor).and_then(|placement| self.placed_shape(actor, &placement)).cloned() else { continue };
+            let blocks_lines = self.store.read_or(actor, classes::Actor::bBlockZeroExtentTraces, false);
+            let Some(shape) = self.fill_shape(actor).and_then(|placement| self.placed_shape(actor, &placement)).cloned() else {
+                if blocks_lines && let Some(LineShape::Cylinder(cylinder)) = self.line_shape(actor) {
+                    cylinders.push(cylinder);
+                    *actor_slot(&mut self.world.static_actors, actor) |= cached::CYLINDER;
+                }
+                continue;
+            };
             let primitive = if shape.model { Primitive::Brush } else { Primitive::StaticMesh };
             if self.store.read_or(actor, classes::Actor::bBlockNonZeroExtentTraces, false) {
                 boxes.push(StaticShape { shape: shape.boxes, primitive, owner: actor.0 });
+                *actor_slot(&mut self.world.static_actors, actor) |= cached::BOX;
             }
-            if self.store.read_or(actor, classes::Actor::bBlockZeroExtentTraces, false) {
+            if blocks_lines {
                 lines.push(StaticShape { shape: shape.lines, primitive, owner: actor.0 });
+                *actor_slot(&mut self.world.static_actors, actor) |= cached::LINE;
             }
-            flag_actor(&mut self.world.static_actors, actor);
         }
-        self.world.statics = Arc::new(statics.with_shapes(lines, boxes));
+        self.world.statics = Arc::new(statics.with_shapes(lines, boxes).with_cylinders(cylinders));
     }
 
     pub(crate) fn level_meshes(&self) -> Vec<LevelMesh> {
@@ -118,5 +126,63 @@ impl<L: LoaderRef> Vm<L> {
         let (location, pre_pivot) = (self.store.vector(volume, classes::Actor::Location), self.store.vector(volume, classes::Actor::PrePivot));
         let axes = self.store.rotator_of(volume, classes::Actor::Rotation).axes();
         Some(brush_corners(&model).map(|p| [0, 1, 2].map(|c| location[c] + (0..3).map(|k| axes[k][c] * (p[k] - pre_pivot[k])).sum::<f32>())).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use p2_collision::{LineShape, MeshCollision, Primitive, StaticShape, StaticWorld};
+    use p2_math::{Rotator, Vector};
+    use p2_test_package::{PackageBuilder, PropertyType};
+
+    use super::{actor_slot, cached};
+    use crate::{LineBlocking, Value, Vm, classes};
+
+    #[test]
+    fn traces_and_the_particle_line_follow_the_live_collision_flags() {
+        let mut package = PackageBuilder::new("Fixture");
+        let vector = package.struct_type("Vector");
+        for member in ["X", "Y", "Z"] {
+            package.property(vector, member, PropertyType::Float, 0);
+        }
+        let class = package.class("Actor", None);
+        package.property(class, "Location", PropertyType::Struct(vector), 0);
+        for name in ["CollisionRadius", "CollisionHeight"] {
+            package.property(class, name, PropertyType::Float, 0);
+        }
+        for name in ["bCollideActors", "bBlockZeroExtentTraces", "bWorldGeometry"] {
+            package.property(class, name, PropertyType::Bool, 0);
+        }
+        let dir = package.write_to_temp("live-collision-flags").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let class = vm.find_class("Fixture", "Actor").unwrap();
+        let [wall, bucket] = [(); 2].map(|()| vm.new_object(class, None));
+        for actor in [wall, bucket] {
+            for flag in [classes::Actor::bCollideActors, classes::Actor::bBlockZeroExtentTraces, classes::Actor::bWorldGeometry] {
+                vm.store.set(actor, flag, Value::Bool(true));
+            }
+        }
+        let slab = Arc::new(MeshCollision::placed([[[-50.0, -50.0, -5.0], [50.0, -50.0, -5.0], [0.0, 50.0, -5.0]]], Vector::ZERO, Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO));
+        let line = StaticShape { shape: slab, primitive: Primitive::StaticMesh, owner: wall.0 };
+        vm.world.statics = Arc::new(StaticWorld::new(None, Vec::new(), None).with_shapes(vec![line], Vec::new()));
+        *actor_slot(&mut vm.world.static_actors, wall) |= cached::LINE;
+        let (from, to) = (Vector::new(0.0, 0.0, 20.0), Vector::new(0.0, 0.0, -20.0));
+        assert!(vm.trace_static_world(from, to, Vector::ZERO).is_some());
+        assert!(vm.static_line_cached(wall) && !vm.static_line_cached(bucket));
+        assert_eq!(vm.particle_line_blocking(wall), LineBlocking::Stops);
+        vm.store.set(wall, classes::Actor::bBlockZeroExtentTraces, Value::Bool(false));
+        assert!(vm.trace_static_world(from, to, Vector::ZERO).is_none());
+        assert_eq!(vm.particle_line_blocking(wall), LineBlocking::Passes);
+
+        vm.store.set(bucket, classes::Actor::Location, Value::Vector([0.0, 0.0, -30.0].into()));
+        vm.store.set(bucket, classes::Actor::CollisionRadius, Value::Float(10.0));
+        assert_eq!(vm.particle_line_blocking(bucket), LineBlocking::Stops);
+        assert!(matches!(vm.line_shape(bucket), Some(LineShape::Cylinder(cylinder)) if cylinder.owner == bucket.0 && cylinder.location.z < -29.0 && cylinder.radius > 9.0));
+        vm.store.set(bucket, classes::Actor::bCollideActors, Value::Bool(false));
+        assert_eq!(vm.particle_line_blocking(bucket), LineBlocking::Passes);
     }
 }

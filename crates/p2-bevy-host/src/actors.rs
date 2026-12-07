@@ -152,7 +152,8 @@ pub fn actor_look(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> u64 {
     let draw_type = drawn_type(vm, actor).map_or(0, |draw_type| draw_type as u8);
     let unlit = vm.store.read_or(lighting_actor(vm, actor), classes::Actor::bUnlit, false);
     let meshes = [vm.store.read_or(actor, classes::Actor::Mesh, None), vm.store.read_or(actor, classes::Actor::StaticMesh, None)].map(|mesh| mesh.map(|mesh| (mesh, None)));
-    look_key(meshes.into_iter().chain(skins), draw_type, unlit)
+    let lods = vm.static_mesh_lods(actor).into_iter().map(|(distance, mesh)| Some((distance.to_bits(), mesh)));
+    look_key(meshes.into_iter().chain(skins), draw_type, unlit) ^ look_key(lods, draw_type, unlit)
 }
 
 pub fn actor_scale(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vector {
@@ -273,6 +274,26 @@ pub struct MeshActor {
     pub accepts_projectors: bool,
     pub special_lit: bool,
     pub baked: bool,
+    pub lod: Option<(Arc<[(f32, usize)]>, Vec<String>)>,
+}
+
+fn static_mesh_lod(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<(Arc<[(f32, usize)]>, Vec<String>)> {
+    let own = vm.store.read_or(actor, classes::Actor::StaticMesh, None);
+    let mut meshes: Vec<ObjectId> = Vec::new();
+    let entries: Arc<[(f32, usize)]> = vm
+        .static_mesh_lods(actor)
+        .into_iter()
+        .map(|(distance, mesh)| {
+            let level = mesh.filter(|&mesh| Some(mesh) != own).map_or(0, |mesh| {
+                1 + meshes.iter().position(|&known| known == mesh).unwrap_or_else(|| {
+                    meshes.push(mesh);
+                    meshes.len() - 1
+                })
+            });
+            (distance, level)
+        })
+        .collect();
+    (!meshes.is_empty()).then(|| (entries, meshes.iter().map(|&mesh| vm.store.object(mesh).path.clone()).collect()))
 }
 
 pub fn mesh_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<MeshActor> {
@@ -295,6 +316,7 @@ pub fn mesh_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<MeshActor>
         accepts_projectors: vm.store.read_or(actor, classes::Actor::bAcceptsProjectors, false),
         special_lit: vm.store.read_or(actor, classes::Actor::bSpecialLit, false),
         baked: vm.store.read_or(actor, classes::Actor::bStatic, false) && !light_changed,
+        lod: static_mesh_lod(vm, actor),
     })
 }
 

@@ -47,6 +47,7 @@ impl Plugin for TonePlugin {
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
+        crate::gpu::stage_encoder::build(app);
         add_libraries(app);
         add_shaders(app, [FILE]);
         app.add_plugins((ExtractComponentPlugin::<ToneEffects>::default(), SunShaftsPlugin))

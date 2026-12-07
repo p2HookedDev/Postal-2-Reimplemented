@@ -25,7 +25,7 @@ pub use terrain::{TerrainParts, TerrainZones, terrain_models};
 pub fn static_collision(
     model: Model,
     terrains: Vec<Terrain>,
-    meshes: Vec<MeshCollision>,
+    meshes: Vec<std::sync::Arc<MeshCollision>>,
     solid_meshes: Vec<MeshCollision>,
     lamp_casters: Vec<[[f32; 3]; 3]>,
     lamp_masked: Vec<MaskedCaster>,

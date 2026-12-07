@@ -1,5 +1,5 @@
 use p2_math::{Rotator, Vector};
-use p2_physics::{HingeDrive, JointCollision, JointFrame, JointKind, PlacedJoint, Steering, Suspension};
+use p2_physics::{HingeDrive, HingeMotor, JointCollision, JointFrame, JointKind, PlacedJoint, Steering, Suspension};
 
 use super::{FORCE_SCALE, TORQUE_SCALE};
 use crate::enums::{EHingeType, EPhysics};
@@ -73,7 +73,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn karma_update_joint(&mut self, joint: ObjectId) {
-        let (Some(&id), Some(kind)) = (self.karma.joints.get(&joint), self.joint_kind(joint)) else { return };
+        let Some(&id) = self.karma.joints.get(&joint) else { return };
+        let Some(kind) = self.joint_kind(joint) else { return };
         if let Some(world) = &mut self.karma.world {
             world.set_joint_kind(id, kind);
         }
@@ -101,6 +102,7 @@ impl<L: LoaderRef> Vm<L> {
         if second_body == Some(first_body) {
             return self.joint_failed(joint, "joins a body to itself");
         }
+        self.karma.hinge_motors.remove(&joint);
         let Some(kind) = self.joint_kind(joint) else { return self.joint_failed(joint, "is a joint kind we do not build") };
         if self.store.read_or(joint, classes::KConstraint::bKForceFrameUpdate, false) {
             self.place_joint_frames(joint, [Some(first), second.filter(|_| second_body.is_some())]);
@@ -137,19 +139,30 @@ impl<L: LoaderRef> Vm<L> {
         self.store.set(joint, classes::KConstraint::bKForceFrameUpdate, Value::Bool(false));
     }
 
-    fn joint_kind(&self, joint: ObjectId) -> Option<JointKind> {
-        let stiffness = self.store.read_or(joint, (classes::KHinge::KStiffness, classes::KConeLimit::KStiffness), 0.0).abs() * TORQUE_SCALE;
+    /// As retail only `HT_Motor` sets a hinge's motor, which then stays on under `HT_Normal` and `HT_Springy` too.
+    fn joint_kind(&mut self, joint: ObjectId) -> Option<JointKind> {
+        let stiffness = self.store.read_or(joint, (classes::KHinge::KStiffness, classes::KConeLimit::KStiffness), 0.0) * TORQUE_SCALE;
         let damping = self.store.read_or(joint, (classes::KHinge::KDamping, classes::KConeLimit::KDamping), 0.0) * TORQUE_SCALE;
         let kind = match JointClass::ALL.into_iter().find(|class| self.store.is_a(joint, class.name()))? {
             JointClass::BallSocket => JointKind::BallSocket,
-            JointClass::Hinge => JointKind::Hinge(match EHingeType::from_byte(self.store.read_or(joint, classes::KHinge::KHingeType, 0u8)) {
-                Some(EHingeType::Springy) if stiffness > 0.0 => {
-                    let wanted = if self.store.read_or(joint, classes::KHinge::KUseAltDesired, false) { classes::KHinge::KAltDesiredAngle } else { classes::KHinge::KDesiredAngle };
-                    HingeDrive::Spring { angle: self.store.read_or(joint, wanted, 0.0) * HINGE_TURN, stiffness, damping }
+            JointClass::Hinge => {
+                let (stiffness, damping) = (stiffness.abs(), damping.abs());
+                let hinge_type = EHingeType::from_byte(self.store.read_or(joint, classes::KHinge::KHingeType, 0u8));
+                if hinge_type == Some(EHingeType::Motor) {
+                    let speed = self.store.read_or(joint, classes::KHinge::KDesiredAngVel, 0.0) * HINGE_TURN;
+                    let max_torque = self.store.read_or(joint, classes::KHinge::KMaxTorque, 0.0).abs() * TORQUE_SCALE;
+                    self.karma.hinge_motors.insert(joint, HingeMotor { speed, max_torque });
                 }
-                Some(EHingeType::Motor) => HingeDrive::Motor { speed: self.store.read_or(joint, classes::KHinge::KDesiredAngVel, 0.0) * HINGE_TURN, max_torque: self.store.read_or(joint, classes::KHinge::KMaxTorque, 0.0) * TORQUE_SCALE },
-                _ => HingeDrive::Free,
-            }),
+                let motor = self.karma.hinge_motors.get(&joint).copied().filter(|motor| motor.max_torque != 0.0);
+                JointKind::Hinge(match hinge_type {
+                    Some(EHingeType::Springy) if stiffness > 0.0 => {
+                        let wanted = if self.store.read_or(joint, classes::KHinge::KUseAltDesired, false) { classes::KHinge::KAltDesiredAngle } else { classes::KHinge::KDesiredAngle };
+                        HingeDrive::Spring { angle: self.store.read_or(joint, wanted, 0.0) * HINGE_TURN, stiffness, damping, motor }
+                    }
+                    Some(EHingeType::Normal | EHingeType::Springy | EHingeType::Motor) => motor.map_or(HingeDrive::Free, HingeDrive::Motor),
+                    Some(EHingeType::Controlled) | None => HingeDrive::Free,
+                })
+            }
             JointClass::ConeLimit => JointKind::ConeLimit { half_angle: self.store.read_or(joint, classes::KConeLimit::KHalfAngle, 0.0) * ANGLE_UNIT, stiffness, damping },
             // A linear spring keeps Karma's numbers: its force and its length both scale by one Karma unit.
             JointClass::CarWheel => JointKind::CarWheel {
@@ -213,5 +226,38 @@ mod tests {
         assert!(near(frame.anchor, [50.0, 0.0, 10.0]) && near(frame.axes[0], [0.0, -1.0, 0.0]) && near(frame.axes[1], [1.0, 0.0, 0.0]), "{frame:?}");
         let world = body_frame(Vector::new(1.0, 2.0, 3.0), axes, None);
         assert!(near(world.anchor, [1.0, 2.0, 3.0]) && near(world.axes[0], [1.0, 0.0, 0.0]), "{world:?}");
+    }
+
+    #[test]
+    fn a_hinge_keeps_its_last_motor_under_normal_and_springy_but_not_controlled() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let actor = package.class("Actor", None);
+        let constraint = package.class("KConstraint", Some(actor));
+        let hinge = package.class("KHinge", Some(constraint));
+        package.property(hinge, "KHingeType", PropertyType::Byte, 0);
+        for name in ["KStiffness", "KDamping", "KDesiredAngle", "KDesiredAngVel", "KMaxTorque"] {
+            package.property(hinge, name, PropertyType::Float, 0);
+        }
+        let dir = package.write_to_temp("karma-hinge-motor").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let class = vm.find_class("Fixture", "KHinge").unwrap();
+        let joint = vm.new_object(class, None);
+        for (field, value) in [(classes::KHinge::KDesiredAngVel, 16384.0), (classes::KHinge::KMaxTorque, -2.0), (classes::KHinge::KStiffness, -3.0), (classes::KHinge::KDamping, -4.0)] {
+            vm.store.set(joint, field, Value::Float(value));
+        }
+        let mut kind = |hinge_type: EHingeType| {
+            vm.store.set(joint, classes::KHinge::KHingeType, Value::Byte(hinge_type as u8));
+            vm.joint_kind(joint)
+        };
+        let motor = HingeMotor { speed: 16384.0 * HINGE_TURN, max_torque: 2.0 * TORQUE_SCALE };
+        assert_eq!(kind(EHingeType::Normal), Some(JointKind::Hinge(HingeDrive::Free)));
+        assert_eq!(kind(EHingeType::Motor), Some(JointKind::Hinge(HingeDrive::Motor(motor))));
+        assert_eq!(kind(EHingeType::Normal), Some(JointKind::Hinge(HingeDrive::Motor(motor))));
+        let spring = HingeDrive::Spring { angle: 0.0, stiffness: 3.0 * TORQUE_SCALE, damping: 4.0 * TORQUE_SCALE, motor: Some(motor) };
+        assert_eq!(kind(EHingeType::Springy), Some(JointKind::Hinge(spring)));
+        assert_eq!(kind(EHingeType::Controlled), Some(JointKind::Hinge(HingeDrive::Free)));
     }
 }

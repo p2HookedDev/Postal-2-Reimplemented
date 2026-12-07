@@ -7,6 +7,8 @@ use crate::{Error, HostCommand, Kind, LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
 
 const LENGTH_SPAWN_LIMIT: usize = 5;
+const CORE_SYSTEM: &str = "Core.System";
+const PATHS_KEY: &str = "Paths";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ParticleCommand<Properties = ()> {
@@ -36,7 +38,7 @@ impl<L: LoaderRef> Vm<L> {
         Ok(Some(match native {
             group::Game::SafeToGoIntoStasis => Value::Bool(this.is_none_or(|this| self.safe_to_go_into_stasis(this, float_arg(args, 0)))),
             group::Game::GetGameMap => {
-                Value::Str(game_map(&self.map_files(), str_arg(args, 0), str_arg(args, 1), int_arg(args, 2)).into())
+                Value::Str(game_map(&self.game_map_files(), str_arg(args, 0), str_arg(args, 1), int_arg(args, 2)).into())
             }
             group::Game::PointToLineDist => {
                 let Some((distance, u)) = point_to_line_dist(v(0), v(1), v(2)) else { return Ok(Some(Value::Bool(false))) };
@@ -167,11 +169,34 @@ impl<L: LoaderRef> Vm<L> {
         Ok(())
     }
 
-    pub(crate) fn map_files(&self) -> Vec<String> {
-        let ext = match self.config_value("URL", "MapExt").unwrap_or_default() {
+    fn map_extension(&self) -> String {
+        match self.config_value("URL", "MapExt").unwrap_or_default() {
             ext if ext.is_empty() => MAP_EXTENSION.to_owned(),
             ext => ext,
-        };
+        }
+    }
+
+    /// As retail: only `Paths` entries holding `*.<MapExt>` (case kept), in ini order, each folder's maps by name.
+    fn game_map_files(&self) -> Vec<String> {
+        let ext = self.map_extension();
+        let pattern = format!("*.{ext}");
+        let mut files = Vec::new();
+        for path in self.config_values(CORE_SYSTEM, PATHS_KEY) {
+            let Some(at) = path.find(&pattern) else { continue };
+            let Ok(entries) = std::fs::read_dir(self.resolve_path(&path[..at])) else { continue };
+            let mut names: Vec<String> = entries
+                .filter_map(|entry| entry.ok().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file())))
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .filter(|name| std::path::Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case(&ext)))
+                .collect();
+            names.sort_by_cached_key(|name| name.to_uppercase());
+            files.extend(names);
+        }
+        files
+    }
+
+    pub(crate) fn map_files(&self) -> Vec<String> {
+        let ext = self.map_extension();
         let mut files: Vec<(&std::path::Path, String)> = self
             .loader
             .package_names()
@@ -271,5 +296,20 @@ mod tests {
         assert_eq!(game_map(&files, "DGT", "MPDGT-Asylum.fuk", -1), "MPDGT-Boneyard.fuk");
         assert_eq!(game_map(&files, "s", "mps-Intifada.fuk", 1), "MPS-RedLight.fuk");
         assert_eq!(game_map(&files, "XX", "", 0), "");
+    }
+
+    #[test]
+    fn game_map_files_walk_the_map_paths_in_ini_order() {
+        let root = std::env::temp_dir().join("p2-game-map-paths");
+        for (folder, name) in [("A", "zeta.fuk"), ("A", "Alpha.fuk"), ("A", "notes.txt"), ("B", "beta.FUK")] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join(name), b"").unwrap();
+        }
+        let loader = p2_package::Loader::new(&std::env::temp_dir(), &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        let path = |folder: &str, pattern: &str| format!("Paths={}/{pattern}", root.join(folder).display());
+        let system = format!("[Core.System]\n{}\n{}\n{}\n", path("B", "*.fuk"), path("A", "*.u"), path("A", "*.fuk"));
+        vm.add_config("System", p2_package::Ini::parse(&system));
+        assert_eq!(vm.game_map_files(), ["beta.FUK", "Alpha.fuk", "zeta.fuk"]);
     }
 }

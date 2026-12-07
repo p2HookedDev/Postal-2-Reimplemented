@@ -18,7 +18,7 @@ use p2_bevy_host::play::{PlaySystems, PlayerInput};
 
 fn played(root: &Path) -> App {
     let mut app = common::played_app();
-    app.insert_resource(Session::new(root.to_path_buf())).add_systems(
+    app.insert_resource(Session::new(root.to_path_buf()).with_fixed_random()).add_systems(
         PostUpdate,
         (|mut session: ResMut<Session>, mut t: SceneTargets, mut view: ResMut<p2_render::world::view::MainView>, mut loaded: Local<bool>| {
             view.viewport = Some((UVec2::ZERO, UVec2::new(1024, 768)));

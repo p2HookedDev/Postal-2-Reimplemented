@@ -8,6 +8,7 @@ use crate::classes;
 
 const DEFAULT_TARGET_RADIUS: f32 = 50.0;
 const PAWN_TARGET_MOVE_TIMER: f32 = 1.2;
+const MOVER_WAIT_SECONDS: f32 = 2.0;
 const LANDING_WAIT_SECONDS: f32 = 4.0;
 const CLEARED_SERPENTINE_TIME: f32 = 999.0;
 const STEADY_SERPENTINE_TIME: f32 = 9999.0;
@@ -21,6 +22,8 @@ const SLOPE_MIN_FLOOR_Z: f64 = 0.7;
 const SLOPE_GOAL_ROOM: f32 = 15.0;
 const ENGINE: &str = "Engine";
 const NAVIGATION_POINT: &str = "NavigationPoint";
+/// Retail's own text, naming the other radius move.
+const NO_RADIUS_MOVE_PAWN: &str = "ERROR--AFPSController::execMoveTowardWithRadius::PAWN NOT A AFPSPawn!";
 
 /// Save games store a move as its place in this list, so the order is part of the save format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -70,8 +73,9 @@ impl<L: LoaderRef> Vm<L> {
             group::Move::ReachedDestination => {
                 let goal = object_arg(args, 0);
                 let reached = goal.is_some_and(|goal| {
-                    let direction = self.store.vector(goal, classes::Actor::Location) - self.store.vector(this, classes::Actor::Location);
-                    self.reached_destination(this, direction, Some(goal))
+                    let location = self.store.vector(this, classes::Actor::Location);
+                    let direction = self.store.vector(goal, classes::Actor::Location) - location;
+                    self.reached_destination(this, location, direction, Some(goal))
                 });
                 return Ok(Some(Value::Bool(reached)));
             }
@@ -81,7 +85,12 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(Some(Value::Bool(current == number)));
             }
             group::Move::MoveTo | group::Move::MoveToWithRadius => {
-                let Some(pawn) = pawn else { return Ok(None) };
+                let Some(pawn) = pawn else {
+                    if native == group::Move::MoveToWithRadius {
+                        self.diagnostics.log.push(NO_RADIUS_MOVE_PAWN.to_owned());
+                    }
+                    return Ok(None);
+                };
                 let radius_version = native == group::Move::MoveToWithRadius;
                 let destination = vec3(args.first());
                 let focus = object_arg(args, 1);
@@ -347,6 +356,8 @@ impl<L: LoaderRef> Vm<L> {
             let factor = if walking { 2.0_f32.max(1.0 / self.store.read_or(pawn, classes::Pawn::WalkingPct, 0.0)) } else { 2.0 };
             factor * distance / (self.max_speed(pawn) * desired) + 1.0
         };
+        let waits_for_mover = self.store.read_or(controller, classes::Controller::bPreparingMove, false) && self.store.read_or(controller, classes::Controller::PendingMover, None).is_some();
+        let timer = if waits_for_mover { timer + MOVER_WAIT_SECONDS } else { timer };
         self.store.set(controller, classes::Controller::MoveTimer, Value::Float(timer));
     }
 
@@ -373,10 +384,10 @@ impl<L: LoaderRef> Vm<L> {
                     return Ok(false);
                 }
                 let radius = (action == LatentMove::MoveTowardWithRadius).then(|| self.store.read_or(controller, classes::FPSController::TargetRadius, 0.0));
-                let step = |vm: &mut Self, to: Vector| vm.move_toward(pawn, to, Some(target), radius);
-                if self.poll_adjust(controller, step)? {
+                if self.poll_adjust(controller, |vm: &mut Self, to: Vector| vm.move_toward(pawn, to, Some(target), radius))? {
                     return Ok(false);
                 }
+                let Some(target) = self.store.read_or(controller, classes::Controller::MoveTarget, None) else { return Ok(false) };
                 let mut destination = self.store.vector(target, classes::Actor::Location);
                 match self.store.physics_of(pawn) {
                     Some(EPhysics::Flying) if self.store.is_a(target, Kind::Pawn) => destination[2] += 0.7 * self.store.read_or(target, classes::Actor::CollisionHeight, 0.0),
@@ -385,7 +396,7 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 self.store.set_vector(controller, classes::Controller::Destination, destination);
                 let desired = self.store.read_or(pawn, classes::Pawn::DesiredSpeed, 0.0);
-                let done = step(self, destination)?;
+                let done = self.move_toward(pawn, destination, Some(target), radius)?;
                 if let Some(target) = self.store.read_or(controller, classes::Controller::MoveTarget, None) {
                     let location = self.store.vector(target, classes::Actor::Location);
                     self.store.set_vector(controller, classes::Controller::Destination, location);
@@ -458,9 +469,9 @@ impl<L: LoaderRef> Vm<L> {
             self.store.rotator_of(pawn, classes::Actor::Rotation).vector()
         } else if distance > 0.0 {
             let heading = direction * (1.0 / distance);
-            match (radius, self.store.read_or(controller, classes::Controller::CurrentPath, None)) {
-                (None, Some(path)) => self.serpentine_heading(pawn, path, heading, destination, distance),
-                _ => heading,
+            match self.store.read_or(controller, classes::Controller::CurrentPath, None) {
+                Some(path) => self.serpentine_heading(pawn, path, heading, destination, distance),
+                None => heading,
             }
         } else {
             direction
@@ -599,13 +610,17 @@ impl<L: LoaderRef> Vm<L> {
         self.store.read_or(actor, classes::Actor::bWorldGeometry, false).then_some(actor)
     }
 
-    pub(crate) fn reached_destination(&self, pawn: ObjectId, direction: Vector, goal: Option<ObjectId>) -> bool {
+    pub(crate) fn reached_destination(&mut self, pawn: ObjectId, from: Vector, direction: Vector, goal: Option<ObjectId>) -> bool {
         let height = self.store.read_or(pawn, classes::Actor::CollisionHeight, 0.0);
         let radius = self.store.read_or(pawn, classes::Actor::CollisionRadius, 0.0);
         let (mut up, mut down, mut reach) = (2.0 * self.default_height(pawn) - height, height, radius);
         if let Some(goal) = goal {
             let goal_height = self.store.read_or(goal, classes::Actor::CollisionHeight, 0.0);
             let goal_radius = self.store.read_or(goal, classes::Actor::CollisionRadius, 0.0);
+            if self.store.is_a(goal, Kind::Ladder) {
+                let ladder = self.store.read_or(pawn, classes::Pawn::OnLadder, None);
+                return ladder.is_some_and(|ladder| direction.dot(self.store.vector(ladder, classes::LadderVolume::ClimbDir)).abs() < height);
+            }
             if self.store.is_a(goal, Kind::NavigationPoint) {
                 up = up.max(goal_height + 2.0 - height + crate::physics::MAX_STEP_HEIGHT);
                 down = down.max(height + 2.0 + crate::physics::MAX_STEP_HEIGHT - goal_height);
@@ -624,7 +639,27 @@ impl<L: LoaderRef> Vm<L> {
             }
             reach += self.store.read_or(pawn, classes::Pawn::DestinationOffset, 0.0);
         }
-        within(direction, reach, up, down)
+        if direction[0] * direction[0] + direction[1] * direction[1] > reach * reach {
+            return false;
+        }
+        let rise = direction[2];
+        let limit = if rise > 0.0 { up } else { down };
+        if rise.abs() <= limit {
+            return true;
+        }
+        rise.abs() <= limit * SLOPE_RISE_SPAN && self.slope_reached(pawn, from, rise, goal)
+    }
+
+    fn slope_reached(&mut self, pawn: ObjectId, at: Vector, rise: f32, goal: Option<ObjectId>) -> bool {
+        let (radius, height) = self.store.collision_size(pawn);
+        let below = at - Vector::new(0.0, 0.0, SLOPE_PROBE_DEPTH);
+        let hit = self.first_hit(at, below, Vector::new(radius, radius, height), Some(pawn), crate::world::trace::WORLD);
+        let floor_z = hit.map_or(0.0, |(_, hit)| hit.normal[2]);
+        let goal_radius = match goal {
+            Some(goal) => self.store.read_or(goal, classes::Actor::CollisionRadius, 0.0),
+            None => self.find_class(ENGINE, NAVIGATION_POINT).ok().and_then(|class| self.store.default_value(class, classes::Actor::CollisionRadius)).as_ref().map_or(0.0, float),
+        };
+        slope_reaches(rise, floor_z, radius, self.default_height(pawn), goal_radius)
     }
 
     fn poll_adjust(&mut self, controller: ObjectId, step: impl Fn(&mut Self, Vector) -> Result<bool, Error>) -> Result<bool, Error> {
@@ -650,7 +685,10 @@ impl<L: LoaderRef> Vm<L> {
     fn reached_goal(&mut self, pawn: ObjectId, direction: Vector, goal: Option<ObjectId>, radius: Option<f32>) -> bool {
         match radius {
             Some(radius) => self.reached_destination_with_radius(pawn, direction, goal, radius),
-            None => self.reached_destination(pawn, direction, goal),
+            None => {
+                let location = self.store.vector(pawn, classes::Actor::Location);
+                self.reached_destination(pawn, location, direction, goal)
+            }
         }
     }
 
@@ -676,14 +714,7 @@ impl<L: LoaderRef> Vm<L> {
             return true;
         }
         let location = self.store.vector(pawn, classes::Actor::Location);
-        let below = location - Vector::new(0.0, 0.0, SLOPE_PROBE_DEPTH);
-        let hit = self.first_hit(location, below, Vector::new(pawn_radius, pawn_radius, height), Some(pawn), crate::world::trace::WORLD);
-        let floor_z = hit.map_or(0.0, |(_, hit)| hit.normal[2]);
-        let goal_radius = match goal {
-            Some(goal) => self.store.read_or(goal, classes::Actor::CollisionRadius, 0.0),
-            None => self.find_class(ENGINE, NAVIGATION_POINT).ok().and_then(|class| self.store.default_value(class, classes::Actor::CollisionRadius)).as_ref().map_or(0.0, float),
-        };
-        slope_reaches(rise, floor_z, pawn_radius, self.default_height(pawn), goal_radius)
+        self.slope_reached(pawn, location, rise, goal)
     }
 
     pub(crate) fn controller_tick(&mut self, controller: ObjectId, delta: f32) -> Result<(), Error> {
@@ -739,14 +770,6 @@ impl<L: LoaderRef> Vm<L> {
     }
 }
 
-fn within(direction: Vector, reach: f32, up: f32, down: f32) -> bool {
-    if direction[0] * direction[0] + direction[1] * direction[1] > reach * reach {
-        return false;
-    }
-    let threshold = if direction[2] > 0.0 { up } else { down };
-    direction[2].abs() <= threshold
-}
-
 fn slope_reaches(rise: f32, floor_z: f32, radius: f32, default_height: f32, goal_radius: f32) -> bool {
     if floor_z >= SLOPE_MAX_FLOOR_Z || f64::from(floor_z) < SLOPE_MIN_FLOOR_Z {
         return false;
@@ -771,6 +794,71 @@ mod tests {
         assert_eq!(latent_action(None, false, false, Some(1.5)), 384);
         assert_eq!(latent_action(None, false, false, Some(0.0)), 384);
         assert_eq!(latent_action(None, false, false, None), 0);
+    }
+
+    fn fixture(name: &str, build: impl FnOnce(&mut p2_test_package::PackageBuilder, i32)) -> Vm<std::sync::Arc<p2_package::Loader>> {
+        let mut package = p2_test_package::PackageBuilder::new("Fixture");
+        let vector = package.struct_type("Vector");
+        for member in ["X", "Y", "Z"] {
+            package.property(vector, member, p2_test_package::PropertyType::Float, 0);
+        }
+        build(&mut package, vector);
+        let dir = package.write_to_temp(name).unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        Vm::new(std::sync::Arc::new(loader))
+    }
+
+    #[test]
+    fn a_move_issued_while_waiting_for_a_mover_gets_two_more_seconds() {
+        use p2_test_package::PropertyType;
+        let mut vm = fixture("move-timer-mover", |package, _| {
+            let actor = package.class("Actor", None);
+            let pawn = package.class("Pawn", Some(actor));
+            package.property(pawn, "DesiredSpeed", PropertyType::Float, 0);
+            let controller = package.class("Controller", Some(actor));
+            package.property(controller, "MoveTimer", PropertyType::Float, 0);
+            package.property(controller, "bPreparingMove", PropertyType::Bool, 0);
+            package.property(controller, "PendingMover", PropertyType::Object, 0);
+        });
+        let pawn = vm.find_class("Fixture", "Pawn").unwrap();
+        let controller = vm.find_class("Fixture", "Controller").unwrap();
+        let (pawn, controller) = (vm.new_object(pawn, None), vm.new_object(controller, None));
+        let timer = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>| {
+            vm.set_move_timer(pawn, controller, 500.0);
+            vm.store.read_or(controller, classes::Controller::MoveTimer, 0.0)
+        };
+        assert_eq!(timer(&mut vm), 0.5);
+        vm.store.set(controller, classes::Controller::bPreparingMove, Value::Bool(true));
+        assert_eq!(timer(&mut vm), 0.5);
+        vm.store.set(controller, classes::Controller::PendingMover, Value::Object(Some(pawn)));
+        assert_eq!(timer(&mut vm), 2.5);
+    }
+
+    #[test]
+    fn a_ladder_is_reached_only_along_the_ladder_the_pawn_climbs() {
+        use p2_test_package::PropertyType;
+        let mut vm = fixture("ladder-reached", |package, vector| {
+            let actor = package.class("Actor", None);
+            package.property(actor, "Location", PropertyType::Struct(vector), 0);
+            for name in ["CollisionRadius", "CollisionHeight"] {
+                package.property(actor, name, PropertyType::Float, 0);
+            }
+            let navigation_point = package.class("NavigationPoint", Some(actor));
+            package.class("Ladder", Some(navigation_point));
+            let pawn = package.class("Pawn", Some(actor));
+            package.property(pawn, "OnLadder", PropertyType::Object, 0);
+            let volume = package.class("LadderVolume", Some(actor));
+            package.property(volume, "ClimbDir", PropertyType::Struct(vector), 0);
+        });
+        let [pawn, ladder, volume] = ["Pawn", "Ladder", "LadderVolume"].map(|name| vm.find_class("Fixture", name).unwrap());
+        let [pawn, ladder, volume] = [pawn, ladder, volume].map(|class| vm.new_object(class, None));
+        vm.store.set(pawn, classes::Actor::CollisionHeight, Value::Float(40.0));
+        assert!(!vm.reached_destination(pawn, Vector::ZERO, Vector::new(0.0, 0.0, 10.0), Some(ladder)));
+        vm.store.set(pawn, classes::Pawn::OnLadder, Value::Object(Some(volume)));
+        vm.store.set(volume, classes::LadderVolume::ClimbDir, Value::Vector(Vector::new(0.0, 0.0, 1.0)));
+        assert!(vm.reached_destination(pawn, Vector::ZERO, Vector::new(500.0, 0.0, 30.0), Some(ladder)));
+        assert!(!vm.reached_destination(pawn, Vector::ZERO, Vector::new(0.0, 0.0, 40.0), Some(ladder)));
     }
 
     #[test]

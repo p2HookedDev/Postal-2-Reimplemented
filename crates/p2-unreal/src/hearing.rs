@@ -9,8 +9,10 @@ const MAX_RADIUS_MULTIPLIER: f32 = 100.0;
 pub(crate) struct HeardSound {
     pub(crate) sound: ObjectId,
     pub(crate) id: i32,
-    /// Volume, radius, pitch.
+    /// Volume, radius as given, pitch.
     pub(crate) parameters: Vector,
+    /// 0 reads as the default radius.
+    pub(crate) radius: f32,
     pub(crate) attenuate: bool,
     pub(crate) allow_pause: bool,
     pub(crate) max_priority: bool,
@@ -29,10 +31,10 @@ impl<L: LoaderRef> Vm<L> {
             let listener_at = self.store.vector(listener, classes::Actor::Location);
             let args = |location| [Value::Object(Some(maker)), Value::Int(heard.id), Value::Object(Some(heard.sound)), Value::Vector(location), Value::Vector(heard.parameters), Value::Bool(heard.attenuate)];
             if player {
-                if !heard.attenuate || self.can_hear_sound(listener_at, maker, at, heard.parameters.y) {
+                if !heard.attenuate || self.can_hear_sound(listener_at, maker, at, heard.radius) {
                     self.event(controller, Event::ClientHearSound, args(at).into_iter().chain([Value::Bool(heard.allow_pause), Value::Bool(heard.max_priority)]))?;
                 }
-            } else if self.can_hear_sound(listener_at, maker, at, heard.parameters.y) {
+            } else if self.can_hear_sound(listener_at, maker, at, heard.radius) {
                 self.event(controller, Event::AIHearSound, args(listener_at))?;
             }
         }

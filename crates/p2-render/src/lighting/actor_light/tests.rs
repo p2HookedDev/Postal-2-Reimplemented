@@ -210,6 +210,7 @@ fn the_brightest_sun_is_picked_and_none_without_sun() {
 }
 
 fn open_level(meshes: Vec<p2_collision::MeshCollision>) -> StaticCollision {
+    let meshes: Vec<_> = meshes.into_iter().map(Arc::new).collect();
     StaticCollision {
         model: Model::default(),
         terrains: Vec::new(),

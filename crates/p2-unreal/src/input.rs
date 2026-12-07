@@ -388,6 +388,18 @@ impl<L: LoaderRef> Vm<L> {
         result
     }
 
+    /// A paused level skips its player's tick, but retail still reads its input into `PlayerInput` and clears it.
+    pub(crate) fn paused_input(&mut self, delta: f32) -> Result<(), Error> {
+        let Some(controller) = self.host.input.player else { return Ok(()) };
+        self.read_input(controller, Some(delta))?;
+        let result = match self.store.read_or(controller, classes::PlayerController::PlayerInput, None) {
+            Some(input) => self.event(input, crate::states::Event::PlayerInput, [Value::Float(delta)]),
+            None => Ok(()),
+        };
+        self.read_input(controller, None)?;
+        result
+    }
+
     fn read_input(&mut self, controller: ObjectId, delta: Option<f32>) -> Result<(), Error> {
         if let Some(delta) = delta {
             let mut next = 0;
@@ -740,6 +752,33 @@ X=Jump
         assert!(!input.keys.contains_key("w"));
         assert_eq!(input.keys.get("x").map(|commands| &*commands.text), Some("Jump"));
         assert_eq!(input.aliases, [("MoveForward".to_owned(), Arc::new(BoundCommands::parse("Axis aBaseY  Speed=+1200.0")))]);
+    }
+
+    #[test]
+    fn a_paused_level_still_hands_the_players_input_to_its_input_object_and_clears_it() {
+        use p2_test_package::token::Token;
+        use p2_test_package::{PackageBuilder, PropertyType, Script};
+        let mut package = PackageBuilder::new("Fixture");
+        let controller = package.class("PlayerController", None);
+        package.property(controller, "PlayerInput", PropertyType::Object, 0);
+        package.property(controller, "aForward", PropertyType::Float, CPF_INPUT);
+        let input = package.class("PlayerInput", None);
+        let seen = package.property(input, "Seen", PropertyType::Float, 0);
+        let event = package.function(input, "PlayerInput", 0);
+        let delta = package.property(event, "DeltaTime", PropertyType::Float, p2_script::flags::CPF_PARM);
+        package.script(event, Script::new().token(Token::Let).token(Token::InstanceVariable).object(seen).token(Token::LocalVariable).object(delta).token(Token::Return).token(Token::Nothing));
+        let dir = package.write_to_temp("paused-input").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let (controller, input) = (vm.find_class("Fixture", "PlayerController").unwrap(), vm.find_class("Fixture", "PlayerInput").unwrap());
+        let (player, input) = (vm.new_object(controller, None), vm.new_object(input, None));
+        vm.store.set(player, classes::PlayerController::PlayerInput, Value::Object(Some(input)));
+        vm.store.set(player, classes::PlayerController::aForward, Value::Float(3.0));
+        vm.set_player(player).unwrap();
+        vm.paused_input(0.25).unwrap();
+        assert_eq!(vm.store.get(input, "Seen"), Some(Value::Float(0.25)));
+        assert_eq!(vm.store.read_or(player, classes::PlayerController::aForward, -1.0_f32), 0.0);
     }
 
     #[test]

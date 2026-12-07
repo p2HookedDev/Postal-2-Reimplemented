@@ -1,5 +1,4 @@
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 
 use p2_math::Vector;
 use rustc_hash::FxHashMap;
@@ -8,7 +7,7 @@ use crate::native_id::group;
 use crate::Prop;
 use crate::interp::float;
 use crate::natives::{bool_arg, float_arg, given, object_arg, vec3};
-use crate::physics::{MAX_STEP_HEIGHT, MIN_FLOOR_Z, MoveHit, Sweep, SweepAgainst, nearly_zero};
+use crate::physics::{MAX_STEP_HEIGHT, MIN_FLOOR_Z, MoveHit, SweepAgainst, nearly_zero};
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::world::trace;
 use crate::{ClassNames, Error, Kind, LoaderRef, ObjectId, ObjectStore, Value, Vm};
@@ -38,6 +37,13 @@ const SKIP_ANCHOR_SHARE: f32 = 0.85;
 const R_FORCED: i32 = 256;
 const ROUTE_CACHE: usize = 16;
 const GOAL_LIST: usize = 4;
+const GOAL_DROP: f32 = 1000.0;
+const VISIT_CAP: i32 = 250;
+const VISIT_CAP_RESET: i32 = 200;
+const MIDDLE_SHARE: f64 = 0.5;
+const MAX_INSERT_STEPS: usize = 500;
+/// Hang guard: a list left over from an uncleared search can loop.
+const MAX_SEARCH_VISITS: usize = 1_000_000;
 
 #[derive(Debug, Clone)]
 struct Spec {
@@ -61,34 +67,11 @@ struct Node {
 }
 
 #[derive(Debug, Default)]
-struct Search {
-    weight: Vec<i32>,
-    previous: Vec<Option<usize>>,
-    queue: BinaryHeap<Reverse<(i32, usize)>>,
-}
-
-impl Search {
-    fn clear(&mut self, count: usize) {
-        self.weight.clear();
-        self.weight.resize(count, UNVISITED);
-        self.previous.clear();
-        self.previous.resize(count, None);
-    }
-}
-
-struct Searched {
-    best: usize,
-    best_weight: f32,
-    search: Search,
-}
-
-#[derive(Debug, Default)]
 pub(crate) struct Graph {
     nodes: Vec<Node>,
     index: FxHashMap<ObjectId, usize>,
     cells: FxHashMap<(i32, i32), Vec<usize>>,
     wide: Vec<usize>,
-    search: Search,
     special_paths: [Option<ObjectId>; GOAL_LIST],
 }
 
@@ -164,11 +147,14 @@ enum Evaluator {
     Inventory(f32),
 }
 
+struct Order {
+    middle: ObjectId,
+    pace: i32,
+}
+
 #[derive(Clone, Copy)]
-struct FoundRoute<'a> {
+struct FoundRoute {
     best: usize,
-    weight: &'a [i32],
-    previous: &'a [Option<usize>],
     start_distance: f32,
     end_distance: f32,
 }
@@ -199,17 +185,23 @@ impl Graph {
     }
 
     fn start_route(&self, store: &mut ObjectStore, controller: ObjectId, found: &FoundRoute) -> Vec<usize> {
-        let FoundRoute { best, weight, previous, end_distance, .. } = *found;
+        let FoundRoute { best, end_distance, .. } = *found;
         let mut route = vec![best];
-        while let Some(&Some(before)) = previous.get(route[route.len() - 1]) {
-            if route.len() > previous.len() {
+        while let Some(&before) = store.read_or(self.nodes[route[route.len() - 1]].actor, classes::NavigationPoint::previousPath, None).and_then(|path| self.index.get(&path)) {
+            if route.len() > self.nodes.len() {
                 break;
             }
             route.push(before);
         }
         route.reverse();
-        store.set(controller, classes::Controller::RouteGoal, Value::Object(Some(self.nodes[best].actor)));
-        store.set(controller, classes::Controller::RouteDist, Value::Float(weight[best] as f32 + end_distance));
+        // As retail, the route overwrites the search list's forward links, so a script reading them sees the route.
+        for (i, &node) in route.iter().enumerate() {
+            store.set(self.nodes[node].actor, classes::NavigationPoint::nextOrdered, Value::Object(route.get(i + 1).map(|&next| self.nodes[next].actor)));
+        }
+        let goal = self.nodes[best].actor;
+        store.set(controller, classes::Controller::RouteGoal, Value::Object(Some(goal)));
+        let weight = store.read_or(goal, classes::NavigationPoint::visitedWeight, UNVISITED);
+        store.set(controller, classes::Controller::RouteDist, Value::Float(weight as f32 + end_distance));
         route
     }
 
@@ -383,7 +375,10 @@ impl<L: LoaderRef> Vm<L> {
             group::Nav::pointReachable => {
                 let reachable = match self.store.read_or(this, classes::Controller::Pawn, None) {
                     Some(pawn) => self.point_reachable(pawn, vec3(args.first()), LineOfSight::Unknown),
-                    None => false,
+                    None => {
+                        self.diagnostics.log.push(format!("Warning: No pawn for pointReachable by {}", self.store.object(this).path));
+                        false
+                    }
                 };
                 Value::Bool(reachable)
             }
@@ -402,12 +397,19 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn clear_paths(&mut self) {
         self.graph();
-        let Some(graph) = &mut self.nav_graph else { return };
-        graph.search.clear(graph.nodes.len());
+        let Some(graph) = &self.nav_graph else { return };
         for node in &graph.nodes {
             let actor = node.actor;
             if self.store.read_or(actor, classes::NavigationPoint::bEndPoint, false) {
                 self.store.set(actor, classes::NavigationPoint::bEndPoint, Value::Bool(false));
+            }
+            if self.store.read_or(actor, classes::NavigationPoint::visitedWeight, 0) != UNVISITED {
+                self.store.set(actor, classes::NavigationPoint::visitedWeight, Value::Int(UNVISITED));
+            }
+            for link in [classes::NavigationPoint::nextOrdered, classes::NavigationPoint::prevOrdered, classes::NavigationPoint::previousPath] {
+                if self.store.read_or(actor, link, None).is_some() {
+                    self.store.set(actor, link, Value::Object(None));
+                }
             }
             let extra = self.store.read_or(actor, classes::NavigationPoint::ExtraCost, 0);
             if self.store.read_or(actor, classes::NavigationPoint::cost, 0) != extra {
@@ -492,7 +494,8 @@ impl<L: LoaderRef> Vm<L> {
         Ok(Some(path))
     }
 
-    fn breadth_path_to(&mut self, graph: &mut Graph, pawn: ObjectId, start: usize, start_weight: i32, evaluator: Evaluator) -> Result<Searched, Error> {
+    /// As retail the sorted search list is never shortened, so scripts can read it afterwards.
+    fn breadth_path_to(&mut self, graph: &Graph, pawn: ObjectId, start: ObjectId, evaluator: Evaluator) -> Result<(Option<ObjectId>, f32), Error> {
         let can_crouch = self.store.read_or(pawn, classes::Pawn::bCanCrouch, false);
         let (radius, height) = match can_crouch {
             true => self.crouch_size(pawn),
@@ -503,72 +506,119 @@ impl<L: LoaderRef> Vm<L> {
         let crouch_cost = 1.1 / self.store.read_or(pawn, classes::Pawn::WalkingPct, 0.0);
         let default_height = self.store.object(pawn).class.and_then(|c| self.store.default_value(c, classes::Actor::CollisionHeight)).as_ref().map_or(0.0, float);
         let flags = move_flags(&self.store, pawn);
-        let mut search = std::mem::take(&mut graph.search);
-        if search.weight.len() != graph.nodes.len() {
-            search.clear(graph.nodes.len());
-        }
-        search.weight[start] = start_weight;
-        search.queue.clear();
-        search.queue.push(Reverse((start_weight, start)));
         let (mut best, mut best_weight) = (start, match evaluator { Evaluator::Inventory(least) => least, _ => 0.0 });
-        let mut visits = 0;
-        while let Some(Reverse((w, current))) = search.queue.pop() {
-            if w != search.weight[current] {
-                continue;
-            }
-            let actor = graph.nodes[current].actor;
+        let mut order = Order { middle: start, pace: 1 };
+        let (mut middle_steps, mut visits) = (0, 0);
+        let mut current = Some(start);
+        for _ in 0..MAX_SEARCH_VISITS {
+            let Some(node) = current else { break };
             let value = match evaluator {
-                Evaluator::EndPoint => if self.store.read_or(actor, classes::NavigationPoint::bEndPoint, false) { 1.0 } else { 0.0 },
+                Evaluator::EndPoint => if self.store.read_or(node, classes::NavigationPoint::bEndPoint, false) { 1.0 } else { 0.0 },
                 Evaluator::Random => self.rng.frand(),
-                Evaluator::Inventory(_) => self.inventory_weight(actor, pawn, search.weight[current], best_weight)?,
+                Evaluator::Inventory(_) => {
+                    let visited = self.store.read_or(node, classes::NavigationPoint::visitedWeight, UNVISITED);
+                    self.inventory_weight(node, pawn, visited, best_weight)?
+                }
             };
-            let blocked = self.store.read_or(actor, classes::NavigationPoint::bBlocked, false);
+            let blocked = self.store.read_or(node, classes::NavigationPoint::bBlocked, false);
             if value > best_weight && !blocked {
                 best_weight = value;
-                best = current;
+                best = node;
             }
             if best_weight >= 1.0 {
                 break;
             }
-            let over = visits > 250;
+            let over = visits > VISIT_CAP;
             visits += 1;
             if over {
                 if best_weight > 0.0 {
                     break;
                 }
-                visits = 200;
+                visits = VISIT_CAP_RESET;
             }
-            if blocked || hurt_by_volume(&self.store, pawn, actor) {
-                continue;
-            }
-            for spec in &graph.nodes[current].specs {
-                let supported = spec.radius >= radius && spec.height >= height && spec.flags & flags == spec.flags && spec.max_landing <= max_fall;
-                if !supported || spec.end == current {
-                    continue;
-                }
-                let end_actor = graph.nodes[spec.end].actor;
-                let cost = self.store.read_or(end_actor, classes::NavigationPoint::cost, 0);
-                let edge = if spec.forced && self.store.read_or(end_actor, classes::NavigationPoint::bSpecialForced, false) {
-                    let args = [Value::Object(Some(pawn)), Value::Object(Some(spec.object))];
-                    let special = match self.event_value(end_actor, crate::states::Event::SpecialCost, args)? {
-                        Some(Value::Int(cost)) => cost,
-                        _ => 0,
+            let specs = graph.index.get(&node).map(|&i| &graph.nodes[i].specs);
+            if !blocked && !hurt_by_volume(&self.store, pawn, node) {
+                for spec in specs.into_iter().flatten() {
+                    let end = graph.nodes[spec.end].actor;
+                    let supported = spec.radius >= radius && spec.height >= height && spec.flags & flags == spec.flags && spec.max_landing <= max_fall;
+                    if !supported || end == node {
+                        continue;
+                    }
+                    let cost = self.store.read_or(end, classes::NavigationPoint::cost, 0);
+                    let edge = if spec.forced && self.store.read_or(end, classes::NavigationPoint::bSpecialForced, false) {
+                        let args = [Value::Object(Some(pawn)), Value::Object(Some(spec.object))];
+                        let special = match self.event_value(end, crate::states::Event::SpecialCost, args)? {
+                            Some(Value::Int(cost)) => cost,
+                            _ => 0,
+                        };
+                        special.saturating_add(spec.distance)
+                    } else if (spec.height as f32) < default_height {
+                        (spec.distance as f32 * crouch_cost + cost as f32) as i32
+                    } else {
+                        cost + spec.distance
                     };
-                    special.saturating_add(spec.distance)
-                } else if (spec.height as f32) < default_height {
-                    (spec.distance as f32 * crouch_cost + cost as f32) as i32
-                } else {
-                    cost + spec.distance
-                };
-                let next = search.weight[current].saturating_add(edge);
-                if next < search.weight[spec.end] {
-                    search.weight[spec.end] = next;
-                    search.previous[spec.end] = Some(current);
-                    search.queue.push(Reverse((next, spec.end)));
+                    let next = self.store.read_or(node, classes::NavigationPoint::visitedWeight, UNVISITED).saturating_add(edge);
+                    if next < self.store.read_or(end, classes::NavigationPoint::visitedWeight, UNVISITED) && !self.relist(end, node, next, &mut order) {
+                        return Ok((None, best_weight));
+                    }
+                }
+            }
+            order.pace += 1;
+            while middle_steps < (f64::from(order.pace) * MIDDLE_SHARE) as i32 {
+                middle_steps += 1;
+                if let Some(next) = self.store.read_or(order.middle, classes::NavigationPoint::nextOrdered, None) {
+                    order.middle = next;
+                }
+            }
+            current = self.store.read_or(node, classes::NavigationPoint::nextOrdered, None);
+        }
+        Ok((Some(best), best_weight))
+    }
+
+    fn relist(&mut self, end: ObjectId, from: ObjectId, weight: i32, order: &mut Order) -> bool {
+        let middle_weight = self.store.read_or(order.middle, classes::NavigationPoint::visitedWeight, UNVISITED);
+        self.store.set(end, classes::NavigationPoint::previousPath, Value::Object(Some(from)));
+        match self.store.read_or(end, classes::NavigationPoint::prevOrdered, None) {
+            None => order.pace += if middle_weight < weight { 1 } else { -1 },
+            Some(before) => {
+                let after = self.store.read_or(end, classes::NavigationPoint::nextOrdered, None);
+                self.store.set(before, classes::NavigationPoint::nextOrdered, Value::Object(after));
+                if let Some(after) = after {
+                    self.store.set(after, classes::NavigationPoint::prevOrdered, Value::Object(Some(before)));
+                }
+                if order.middle == end {
+                    if weight < self.store.read_or(before, classes::NavigationPoint::visitedWeight, UNVISITED) {
+                        order.middle = before;
+                    }
+                } else if middle_weight < self.store.read_or(end, classes::NavigationPoint::visitedWeight, UNVISITED) && weight < middle_weight {
+                    order.pace -= 1;
                 }
             }
         }
-        Ok(Searched { best, best_weight, search })
+        self.store.set(end, classes::NavigationPoint::visitedWeight, Value::Int(weight));
+        let mut place = if self.store.read_or(order.middle, classes::NavigationPoint::visitedWeight, UNVISITED) < weight { order.middle } else { from };
+        let mut steps = 0;
+        let following = loop {
+            match self.store.read_or(place, classes::NavigationPoint::nextOrdered, None) {
+                Some(next) if self.store.read_or(next, classes::NavigationPoint::visitedWeight, UNVISITED) < weight => {
+                    if steps > MAX_INSERT_STEPS {
+                        return false;
+                    }
+                    place = next;
+                    steps += 1;
+                }
+                following => break following,
+            }
+        };
+        if following != Some(end) {
+            if let Some(following) = following {
+                self.store.set(following, classes::NavigationPoint::prevOrdered, Value::Object(Some(end)));
+            }
+            self.store.set(end, classes::NavigationPoint::nextOrdered, Value::Object(following));
+            self.store.set(place, classes::NavigationPoint::nextOrdered, Value::Object(Some(end)));
+            self.store.set(end, classes::NavigationPoint::prevOrdered, Value::Object(Some(place)));
+        }
+        true
     }
 
     fn inventory_weight(&mut self, spot: ObjectId, pawn: ObjectId, visited: i32, best: f32) -> Result<f32, Error> {
@@ -599,12 +649,17 @@ impl<L: LoaderRef> Vm<L> {
         let mut end_distance = 0.0;
         if let Some(goal) = goal {
             goal_location = self.store.vector(goal, classes::Actor::Location);
-            if self.store.physics_of(pawn) == Some(EPhysics::Walking) {
+            if self.store.physics_of(pawn) == Some(EPhysics::Walking) && !self.immovable(pawn) {
                 let (radius, height) = self.store.collision_size(pawn);
-                let hit = self.sweep(pawn, Sweep { start: goal_location, delta: [0.0, 0.0, -1000.0].into(), radius, height }, SweepAgainst::WORLD, None);
-                goal_location[2] -= 1000.0 * hit.time;
+                let places_freely = !self.store.read_or(pawn, classes::Actor::bCollideWorld, false) && !self.store.read_or(pawn, classes::Actor::bCollideWhenPlacing, false);
+                let mut spot = goal_location;
+                if places_freely || crate::find_spot::find_spot(&mut crate::find_spot::Placing { vm: self, moved: Some(pawn) }, Vector::new(radius, radius, height), &mut spot) {
+                    self.test_move(pawn, &mut spot, Vector::new(0.0, 0.0, -GOAL_DROP));
+                    goal_location = spot;
+                }
             }
-            if let Some(&node) = self.graph().index.get(&goal) {
+            let node = self.graph().index.get(&goal).copied();
+            if let Some(node) = node {
                 end_anchor = Some(node);
             } else if self.store.is_a(goal, Kind::Pawn) && self.valid_anchor(goal) {
                 let anchor = self.store.read_or(goal, classes::Pawn::Anchor, None).and_then(|a| self.graph().index.get(&a).copied());
@@ -658,13 +713,15 @@ impl<L: LoaderRef> Vm<L> {
             let end_actor = self.graph().nodes[end].actor;
             self.store.set(end_actor, classes::NavigationPoint::bEndPoint, Value::Bool(true));
         }
-        let mut graph = self.nav_graph.take().unwrap_or_default();
-        let searched = self.breadth_path_to(&mut graph, pawn, start, start_distance as i32, evaluator);
+        let start_actor = self.graph().nodes[start].actor;
+        self.store.set(start_actor, classes::NavigationPoint::visitedWeight, Value::Int(start_distance as i32));
+        let graph = self.nav_graph.take().unwrap_or_default();
+        let searched = self.breadth_path_to(&graph, pawn, start_actor, evaluator);
         self.nav_graph = Some(graph);
-        let Searched { best, best_weight, search } = searched?;
-        self.set_route_cache(controller, pawn, &FoundRoute { best, weight: &search.weight, previous: &search.previous, start_distance, end_distance });
-        if let Some(graph) = &mut self.nav_graph {
-            graph.search = search;
+        let (best, best_weight) = searched?;
+        let best = best.and_then(|best| self.graph().index.get(&best).copied());
+        if let Some(best) = best {
+            self.set_route_cache(controller, pawn, &FoundRoute { best, start_distance, end_distance });
         }
         Ok(best_weight)
     }
@@ -672,7 +729,7 @@ impl<L: LoaderRef> Vm<L> {
     fn same_anchor_route(&mut self, controller: ObjectId, pawn: ObjectId, anchor: usize, goal: Option<ObjectId>, goal_location: Vector) -> f32 {
         let (node_actor, node_location) = (self.graph().nodes[anchor].actor, self.graph().nodes[anchor].location);
         let location = self.store.vector(pawn, classes::Actor::Location);
-        let first = if self.reached_destination(pawn, node_location - location, goal) {
+        let first = if self.reached_destination(pawn, location, node_location - location, goal) {
             if goal.is_none() {
                 return 0.0;
             }
@@ -742,10 +799,11 @@ impl<L: LoaderRef> Vm<L> {
         self.set_zone(pawn, ZoneEvents::Silent, OldZone::Region)
     }
 
-    pub(crate) fn valid_anchor(&self, pawn: ObjectId) -> bool {
+    pub(crate) fn valid_anchor(&mut self, pawn: ObjectId) -> bool {
         let Some(anchor) = self.store.read_or(pawn, classes::Pawn::Anchor, None) else { return false };
+        let location = self.store.vector(pawn, classes::Actor::Location);
         !self.store.read_or(anchor, classes::NavigationPoint::bBlocked, false)
-            && self.reached_destination(pawn, self.store.vector(anchor, classes::Actor::Location) - self.store.vector(pawn, classes::Actor::Location), Some(anchor))
+            && self.reached_destination(pawn, location, self.store.vector(anchor, classes::Actor::Location) - location, Some(anchor))
     }
 
     fn set_route_cache(&mut self, controller: ObjectId, pawn: ObjectId, found: &FoundRoute) {
@@ -895,7 +953,7 @@ impl<L: LoaderRef> Vm<L> {
         let reached = 'reach: {
             for _ in 0..WALK_STEPS {
                 let direction = to - location;
-                if self.reached_destination(pawn, direction, goal) {
+                if self.reached_destination(pawn, location, direction, goal) {
                     break 'reach true;
                 }
                 let (step, threshold) = test_step(direction, step_size);
@@ -998,7 +1056,7 @@ impl<L: LoaderRef> Vm<L> {
         let reached = 'walk: {
             for _ in 0..WALK_STEPS {
                 let direction = to - location;
-                if self.reached_destination(pawn, direction, goal) {
+                if self.reached_destination(pawn, location, direction, goal) {
                     break 'walk true;
                 }
                 if hurt {
@@ -1169,10 +1227,56 @@ mod tests {
     }
 
     #[test]
-    fn clearing_a_search_forgets_every_weight_and_step() {
-        let mut search = Search { weight: vec![5, 7], previous: vec![Some(1), None], queue: BinaryHeap::new() };
-        search.clear(3);
-        assert_eq!(search.weight, vec![UNVISITED; 3]);
-        assert_eq!(search.previous, vec![None; 3]);
+    fn a_search_leaves_its_sorted_list_and_route_on_the_nodes_until_cleared() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let actor = package.class("Actor", None);
+        let nav = package.class("NavigationPoint", Some(actor));
+        for name in ["visitedWeight", "cost", "ExtraCost"] {
+            package.property(nav, name, PropertyType::Int, 0);
+        }
+        for name in ["nextOrdered", "prevOrdered", "previousPath"] {
+            package.property(nav, name, PropertyType::Object, 0);
+        }
+        package.property(nav, "bEndPoint", PropertyType::Bool, 0);
+        package.class("Pawn", Some(actor));
+        let dir = package.write_to_temp("nav-ordered-list").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let nav = vm.find_class("Fixture", "NavigationPoint").unwrap();
+        let pawn = vm.find_class("Fixture", "Pawn").unwrap();
+        let [a, b, c, d] = [(); 4].map(|()| vm.new_object(nav, None));
+        let pawn = vm.new_object(pawn, None);
+        let spec = |end: usize, distance: i32| Spec { object: pawn, end, distance, radius: 0, height: 0, flags: 0, max_landing: 0, forced: false };
+        let node = |actor: ObjectId, specs: Vec<Spec>| Node { actor, location: Vector::ZERO, radius: 0.0, height: 0.0, specs };
+        let graph = Graph {
+            nodes: vec![node(a, vec![spec(1, 10), spec(2, 5)]), node(b, vec![spec(3, 1)]), node(c, vec![spec(1, 2)]), node(d, Vec::new())],
+            index: [a, b, c, d].into_iter().enumerate().map(|(i, n)| (n, i)).collect(),
+            ..Graph::default()
+        };
+        vm.nav_graph = Some(graph);
+        vm.clear_paths();
+        vm.store.set(d, classes::NavigationPoint::bEndPoint, Value::Bool(true));
+        vm.store.set(a, classes::NavigationPoint::visitedWeight, Value::Int(0));
+        let graph = vm.nav_graph.take().unwrap();
+        let found = vm.breadth_path_to(&graph, pawn, a, Evaluator::EndPoint).unwrap();
+        vm.nav_graph = Some(graph);
+        assert_eq!(found, (Some(d), 1.0));
+        let links = |vm: &Vm<std::sync::Arc<p2_package::Loader>>, field: crate::native::Field<Option<ObjectId>>| [a, b, c, d].map(|n| vm.store.read_or(n, field, None));
+        assert_eq!(links(&vm, classes::NavigationPoint::nextOrdered), [Some(c), Some(d), Some(b), None]);
+        assert_eq!(links(&vm, classes::NavigationPoint::prevOrdered), [None, Some(c), Some(a), Some(b)]);
+        assert_eq!(links(&vm, classes::NavigationPoint::previousPath), [None, Some(c), Some(a), Some(b)]);
+        assert_eq!([a, b, c, d].map(|n| vm.store.read_or(n, classes::NavigationPoint::visitedWeight, 0)), [0, 7, 5, 8]);
+        vm.store.set(c, classes::NavigationPoint::nextOrdered, Value::Object(Some(d)));
+        let graph = vm.nav_graph.take().unwrap();
+        let route = graph.start_route(&mut vm.store, pawn, &FoundRoute { best: 3, start_distance: 0.0, end_distance: 0.0 });
+        vm.nav_graph = Some(graph);
+        assert_eq!(route, [0, 2, 1, 3]);
+        assert_eq!(links(&vm, classes::NavigationPoint::nextOrdered), [Some(c), Some(d), Some(b), None]);
+        vm.clear_paths();
+        assert_eq!(links(&vm, classes::NavigationPoint::nextOrdered), [None; 4]);
+        assert_eq!(links(&vm, classes::NavigationPoint::previousPath), [None; 4]);
+        assert_eq!([a, b, c, d].map(|n| vm.store.read_or(n, classes::NavigationPoint::visitedWeight, 0)), [UNVISITED; 4]);
     }
 }

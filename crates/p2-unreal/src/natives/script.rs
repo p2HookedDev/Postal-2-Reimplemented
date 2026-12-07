@@ -12,8 +12,7 @@ const CPF_CONST: u32 = 0x2;
 pub(super) fn text_native(native: group::Text, args: &mut [Value]) -> Value {
     match native {
         group::Text::SplitString => {
-            let (text, delims) = (str_arg(args, 0), str_arg(args, 1));
-            // Retail splits on any one of the delimiter characters, skips empty pieces and appends to the array it is given.
+            let (text, delims) = (before_nul(str_arg(args, 0)), before_nul(str_arg(args, 1)));
             let found: Vec<Value> = text.split(|c| delims.contains(c)).filter(|piece| !piece.is_empty()).map(|piece| Value::Str(piece.into())).collect();
             let mut pieces = match args.get_mut(2) {
                 Some(Value::Array(existing)) => std::mem::take(existing),
@@ -25,8 +24,7 @@ pub(super) fn text_native(native: group::Text, args: &mut [Value]) -> Value {
             Value::Int(count)
         }
         group::Text::SplitStringSingle => {
-            let (text, delim) = (str_arg(args, 0), str_arg(args, 1));
-            // Retail returns false only for an empty text; without the delimiter the whole text becomes the head.
+            let (text, delim) = (before_nul(str_arg(args, 0)), before_nul(str_arg(args, 1)));
             let split = (!text.is_empty()).then(|| text.find(delim).map_or((text, ""), |at| (&text[..at], &text[at + delim.len()..])));
             let found = split.is_some();
             let (head, rest) = split.map_or((String::new(), String::new()), |(head, rest)| (head.to_owned(), rest.to_owned()));
@@ -48,32 +46,52 @@ pub(crate) fn pure_text(native: group::PureText, args: &[Value]) -> Value {
         group::PureText::LessEqual_StrStr => Value::Bool(str_order(args).is_le()),
         group::PureText::GreaterEqual_StrStr => Value::Bool(str_order(args).is_ge()),
         group::PureText::ComplementEqual_StrStr => Value::Bool(units(str_arg(args, 0)).map(ascii_lower).eq(units(str_arg(args, 1)).map(ascii_lower))),
-        group::PureText::Len => Value::Int(str_arg(args, 0).chars().count() as i32),
-        group::PureText::Caps => Value::Str(str_arg(args, 0).to_ascii_uppercase().into()),
-        group::PureText::Locs => Value::Str(str_arg(args, 0).to_ascii_lowercase().into()),
-        group::PureText::Left => Value::Str(chars_from(str_arg(args, 0), 0, int_arg(args, 1).max(0) as usize).into()),
+        group::PureText::Len => Value::Int(str_arg(args, 0).encode_utf16().count() as i32),
+        group::PureText::Caps => Value::Str(before_nul(str_arg(args, 0)).to_ascii_uppercase().into()),
+        group::PureText::Left => {
+            let text: Vec<u16> = str_arg(args, 0).encode_utf16().collect();
+            Value::Str(counted_copy(&text[..(int_arg(args, 1).max(0) as usize).min(text.len())]).into())
+        }
         group::PureText::Right => {
-            let text = str_arg(args, 0);
-            let count = text.chars().count();
-            Value::Str(chars_from(text, count.saturating_sub(int_arg(args, 1).max(0) as usize), usize::MAX).into())
+            let text: Vec<u16> = str_arg(args, 0).encode_utf16().collect();
+            Value::Str(String::from_utf16_lossy(until_nul(&text[text.len().saturating_sub(int_arg(args, 1).max(0) as usize)..])).into())
         }
         group::PureText::Mid => {
-            let text = str_arg(args, 0);
-            let len = text.chars().count() as u32;
-            // Retail clamps start and end as unsigned: a negative start gives "", a start plus count below zero reads to the end.
+            let text: Vec<u16> = str_arg(args, 0).encode_utf16().collect();
+            let len = text.len() as u32;
+            // Retail clamps as unsigned: a negative start gives "", a start plus count below zero reads to the end.
             let start = int_arg(args, 1) as u32;
             let end = start.wrapping_add((if given(args, 2) { int_arg(args, 2) } else { MID_DEFAULT_COUNT }) as u32);
             let from = start.min(len);
             let to = if end < from { from } else { end.min(len) };
-            Value::Str(chars_from(text, from as usize, (to - from) as usize).into())
+            Value::Str(counted_copy(&text[from as usize..to as usize]).into())
         }
         group::PureText::Asc => Value::Int(str_arg(args, 0).encode_utf16().next().map_or(0, i32::from)),
         group::PureText::Chr => Value::Str(match int_arg(args, 0) as u16 {
             0 => String::new(),
             unit => char::from_u32(u32::from(unit)).unwrap_or(char::REPLACEMENT_CHARACTER).to_string(),
         }.into()),
-        group::PureText::InStr => Value::Int(str_arg(args, 0).find(str_arg(args, 1)).map_or(-1, |at| str_arg(args, 0)[..at].chars().count() as i32)),
+        group::PureText::InStr => {
+            let (text, wanted): (Vec<u16>, Vec<u16>) = (units(str_arg(args, 0)).collect(), units(str_arg(args, 1)).collect());
+            Value::Int(if wanted.is_empty() { 0 } else { text.windows(wanted.len()).position(|at| at == wanted).map_or(-1, |at| at as i32) })
+        }
     }
+}
+
+fn before_nul(text: &str) -> &str {
+    text.find('\0').map_or(text, |at| &text[..at])
+}
+
+fn until_nul(units: &[u16]) -> &[u16] {
+    &units[..units.iter().position(|&unit| unit == 0).unwrap_or(units.len())]
+}
+
+/// A counted copy stops at a NUL and fills the rest of the count with NULs, as retail's does.
+fn counted_copy(units: &[u16]) -> String {
+    let copied = until_nul(units);
+    let mut copy = String::from_utf16_lossy(copied);
+    copy.extend(std::iter::repeat_n('\0', units.len() - copied.len()));
+    copy
 }
 
 fn units(text: &str) -> impl Iterator<Item = u16> {
@@ -86,12 +104,6 @@ fn str_order(args: &[Value]) -> std::cmp::Ordering {
 
 fn ascii_lower(unit: u16) -> u16 {
     u8::try_from(unit).map_or(unit, |byte| u16::from(byte.to_ascii_lowercase()))
-}
-
-fn chars_from(text: &str, start: usize, count: usize) -> &str {
-    let byte = |text: &str, chars: usize| text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at);
-    let rest = &text[byte(text, start)..];
-    &rest[..byte(rest, count)]
 }
 
 pub(super) fn random_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Random, args: &[Value]) -> Value {
@@ -132,30 +144,20 @@ pub(super) fn reflect_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Reflec
         }.into()),
         group::Reflect::SetPropertyText => {
             if let Some(this) = this.filter(|&this| public_property_flags(vm, this, str_arg(args, 0)).is_some_and(|flags| flags & CPF_CONST == 0)) {
-                vm.set_property_text(this, str_arg(args, 0), str_arg(args, 1));
+                vm.import_property_text(this, str_arg(args, 0), str_arg(args, 1));
             }
             return Ok(None);
         }
         group::Reflect::FindObject => {
             let class = object_arg(args, 1).map(|class| vm.store.name(vm.store.object(class).name).to_owned()).unwrap_or_default();
-            Value::Object(vm.find_object_by_path(str_arg(args, 0), &class))
+            Value::Object(vm.resolve_name(str_arg(args, 0)).and_then(|path| vm.find_object_by_path(&path, &class)))
         }
         group::Reflect::DynamicLoadObject => {
-            let path = match str_arg(args, 0).to_owned() {
-                name if name.len() > 4 && name.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("ini:")) => vm.ini_name(&name[4..]).unwrap_or(name),
-                name => name,
-            };
-            let Some(class) = object_arg(args, 1) else { return Ok(Some(Value::Object(None))) };
+            let (Some(class), Some(path)) = (object_arg(args, 1), vm.resolve_name(str_arg(args, 0))) else { return Ok(Some(Value::Object(None))) };
+            let Some((package, _)) = path.split_once('.') else { return Ok(Some(Value::Object(None))) };
+            vm.load_package(package);
             let class_name = vm.store.name(vm.store.object(class).name).to_owned();
             if class_name.eq_ignore_ascii_case(CLASS) {
-                let package = if path.contains('.') { None } else { vm.class_package(&path) };
-                let path = match package {
-                    Some(package) => format!("{package}.{path}"),
-                    None => path,
-                };
-                if let Some((package, _)) = path.split_once('.') {
-                    vm.load_package(package);
-                }
                 let stub = vm.stub(&path, CLASS);
                 match vm.class_of_object(stub)? {
                     Some(_) => Value::Object(Some(stub)),
@@ -164,20 +166,15 @@ pub(super) fn reflect_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Reflec
                         Value::Object(None)
                     }
                 }
-            } else if path.contains('.') {
-                vm.load_package(path.split('.').next().unwrap_or_default());
-                match vm.export_class(&path, &class_name) {
-                    Some(Some(class)) => Value::Object(Some(vm.stub(&path, &class))),
-                    Some(None) => {
-                        if !bool_arg(args, 2) {
-                            vm.diagnostics.log.push(format!("DynamicLoadObject: {path} not found"));
-                        }
-                        Value::Object(None)
-                    }
-                    None => Value::Object(Some(vm.stub(&path, &class_name))),
-                }
             } else {
-                Value::Object(None)
+                let found = match vm.export_class(&path, &class_name) {
+                    Some(Some(export_class)) => Some(vm.stub(&path, &export_class)).filter(|&found| vm.store.is_a(found, class_name.as_str()) || vm.stub_is_a(found, &class_name)),
+                    _ => None,
+                };
+                if found.is_none() && !bool_arg(args, 2) {
+                    vm.diagnostics.log.push(format!("DynamicLoadObject: {path} not found"));
+                }
+                Value::Object(found)
             }
         }
         group::Reflect::IsA => {
@@ -191,7 +188,7 @@ pub(super) fn reflect_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Reflec
             };
             let (test, parent) = (class(vm, 0)?, class(vm, 1)?);
             Value::Bool(match (test, parent) {
-                (Some(test), Some(parent)) => vm.class_is_a(test, vm.store.class(parent).name),
+                (Some(test), Some(parent)) => vm.store.ancestors(test).any(|class| class == parent),
                 _ => false,
             })
         }
@@ -213,17 +210,21 @@ pub(super) fn state_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::State, t
         group::State::GotoState => {
             if let Some(this) = this {
                 let state = if matches!(args.first(), Some(Value::Map)) { vm.state_name(this) } else { name_arg(args, 0) };
-                vm.goto_state(this, state, name_arg(args, 1))?;
+                if vm.has_state_frame(this) {
+                    vm.goto_state(this, state, name_arg(args, 1))?;
+                } else if state != NameId::NONE && state != vm.script.lookups.class_names.auto {
+                    vm.log_missing_state(state);
+                }
             }
             return Ok(None);
         }
         // A stateless object's state is its class: retail reports the class name and IsInState walks the class chain.
-        group::State::GetStateName => Value::Name(match this {
+        group::State::GetStateName => Value::Name(match this.filter(|&this| vm.has_state_frame(this)) {
             Some(this) if vm.state_name(this) == NameId::NONE => vm.store.object(this).class.map_or(NameId::NONE, |class| vm.store.class(class).name),
             Some(this) => vm.state_name(this),
             None => NameId::NONE,
         }),
-        group::State::IsInState => Value::Bool(match this {
+        group::State::IsInState => Value::Bool(match this.filter(|&this| vm.has_state_frame(this)) {
             Some(this) if vm.state_name(this) == NameId::NONE => vm.store.object(this).class.is_some_and(|class| vm.class_is_a(class, name_arg(args, 0))),
             Some(this) => vm.is_in_state(this, name_arg(args, 0))?,
             None => false,
@@ -247,7 +248,7 @@ pub(super) fn state_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::State, t
             return Ok(None);
         }
         group::State::Disable | group::State::Enable => {
-            let (Some(this), Some(&Value::Name(probe))) = (this, args.first()) else { return Ok(None) };
+            let (Some(this), Some(&Value::Name(probe))) = (this.filter(|&this| vm.has_state_frame(this)), args.first()) else { return Ok(None) };
             let Some(bit) = crate::states::probe_bit(vm.store.name(probe)) else { return Ok(None) };
             vm.script.states.stir(this);
             let disabled = vm.script.states.probes_disabled.entry(this).or_insert(0);
@@ -260,6 +261,7 @@ pub(super) fn state_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::State, t
         }
         group::State::Initialize if this.is_some_and(|this| vm.store.is_a(this, Kind::Interaction)) => {
             if let Some(this) = this {
+                vm.init_execution(this);
                 vm.event(this, crate::states::Event::Initialized, Vec::new())?;
             }
             return Ok(None);
@@ -320,6 +322,8 @@ pub(super) fn lifetime_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Lifet
 
 #[cfg(test)]
 mod tests {
+    use p2_test_package::{PackageBuilder, PropertyType, Script};
+
     use super::*;
 
     fn s(text: &str) -> Value {
@@ -352,7 +356,26 @@ mod tests {
         assert_eq!(pure_text(group::PureText::Asc, &[Value::Str("".into())]), Value::Int(0));
         assert_eq!(pure_text(group::PureText::Asc, &[Value::Str("\u{e9}x".into())]), Value::Int(233));
         assert_eq!(pure_text(group::PureText::Caps, &[Value::Str("ab\u{e9}\u{df}z".into())]), s("AB\u{e9}\u{df}Z"));
-        assert_eq!(pure_text(group::PureText::Locs, &[Value::Str("AB\u{c9}Z".into())]), s("ab\u{c9}z"));
+    }
+
+    #[test]
+    fn text_counts_sixteen_bit_units_and_copies_stop_at_nul() {
+        let text = pure_text;
+        let wide = "a\u{1F600}b";
+        assert_eq!(text(group::PureText::Len, &[s(wide)]), Value::Int(4));
+        assert_eq!(text(group::PureText::Len, &[s("ab\0c")]), Value::Int(4));
+        assert_eq!(text(group::PureText::Left, &[s(wide), Value::Int(3)]), s("a\u{1F600}"));
+        assert_eq!(text(group::PureText::Right, &[s(wide), Value::Int(1)]), s("b"));
+        assert_eq!(text(group::PureText::Mid, &[s(wide), Value::Int(3), Value::Int(1)]), s("b"));
+        assert_eq!(text(group::PureText::InStr, &[s(wide), s("b")]), Value::Int(3));
+        assert_eq!(text(group::PureText::Left, &[s("ab\0cd"), Value::Int(4)]), s("ab\0\0"));
+        assert_eq!(text(group::PureText::Mid, &[s("ab\0cd"), Value::Int(1), Value::Int(3)]), s("b\0\0"));
+        assert_eq!(text(group::PureText::Right, &[s("ab\0cd"), Value::Int(4)]), s("b"));
+        assert_eq!(text(group::PureText::InStr, &[s("ab\0cd"), s("c")]), Value::Int(-1));
+        assert_eq!(text(group::PureText::InStr, &[s("abc"), s("c\0x")]), Value::Int(2));
+        assert_eq!(text(group::PureText::InStr, &[s(""), s("")]), Value::Int(0));
+        assert_eq!(text(group::PureText::Caps, &[s("ab\0cd")]), s("AB"));
+        assert_eq!(text(group::PureText::Asc, &[s("\u{1F600}")]), Value::Int(0xD83D));
     }
 
     fn strs(texts: &[&str]) -> Vec<Value> {
@@ -392,5 +415,118 @@ mod tests {
         assert_eq!(cmp(group::PureText::LessEqual_StrStr, "B", "a"), Value::Bool(true));
         assert_eq!(cmp(group::PureText::ComplementEqual_StrStr, "\u{c9}A", "\u{c9}a"), Value::Bool(true));
         assert_eq!(cmp(group::PureText::ComplementEqual_StrStr, "\u{c9}", "\u{e9}"), Value::Bool(false));
+    }
+
+    fn load(packages: &[PackageBuilder], dir: &str) -> Vm<std::sync::Arc<p2_package::Loader>> {
+        let dirs: Vec<_> = packages.iter().map(|package| package.write_to_temp(dir).unwrap()).collect();
+        let mut loader = p2_package::Loader::new(&dirs[0], &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        Vm::new(std::sync::Arc::new(loader))
+    }
+
+    #[test]
+    fn a_script_made_object_has_no_state_frame_until_initialize() {
+        let mut package = PackageBuilder::new("Fixture");
+        let class = package.class("Interaction", None);
+        let state = package.state(class, "Open");
+        let begin = package.name("Begin");
+        package.script(state, Script::new().token(p2_test_package::token::Token::Stop).label_table(&[(begin, 0)]));
+        let mut vm = load(&[package], "state-frame");
+        let class = vm.find_class("Fixture", "Interaction").unwrap();
+        let object = vm.new_object(class, None);
+        let (open, touch) = (vm.intern("Open"), vm.intern("Touch"));
+        let call = |vm: &mut Vm<_>, native: group::State, args: &[Value]| state_native(vm, native, Some(object), args).unwrap();
+        call(&mut vm, group::State::GotoState, &[Value::Name(open), Value::Name(NameId::NONE)]);
+        assert_eq!(vm.state_name(object), NameId::NONE);
+        assert_eq!(call(&mut vm, group::State::GetStateName, &[]), Some(Value::Name(NameId::NONE)));
+        call(&mut vm, group::State::Disable, &[Value::Name(touch)]);
+        assert!(!vm.script.states.probes_disabled.contains_key(&object));
+        assert!(vm.is_probing(object, 13).unwrap());
+
+        call(&mut vm, group::State::Initialize, &[]);
+        call(&mut vm, group::State::GotoState, &[Value::Name(open), Value::Name(NameId::NONE)]);
+        assert_eq!(call(&mut vm, group::State::GetStateName, &[]), Some(Value::Name(open)));
+        call(&mut vm, group::State::Disable, &[Value::Name(touch)]);
+        assert!(vm.script.states.probes_disabled.contains_key(&object));
+        call(&mut vm, group::State::Initialize, &[]);
+        assert_eq!(vm.state_name(object), NameId::NONE);
+        assert!(!vm.script.states.probes_disabled.contains_key(&object));
+    }
+
+    #[test]
+    fn set_property_text_imports_as_retail_and_lists_export_quoted() {
+        let mut package = PackageBuilder::new("Fixture");
+        let class = package.class("Thing", None);
+        package.int_property(class, "Count", 0);
+        package.property(class, "Speed", PropertyType::Float, 0);
+        package.property(class, "bOn", PropertyType::Bool, 0);
+        package.property(class, "Tag", PropertyType::Name, 0);
+        package.array_property(class, "Items", PropertyType::Int, 0);
+        package.property(class, "Other", PropertyType::Object, 0);
+        let mut vm = load(&[package], "property-text");
+        let class = vm.find_class("Fixture", "Thing").unwrap();
+        let thing = vm.new_object(class, None);
+        let set = |vm: &mut Vm<_>, name: &str, text: &str| {
+            reflect_native(vm, group::Reflect::SetPropertyText, Some(thing), &[s(name), s(text)]).unwrap();
+            vm.store.get(thing, name)
+        };
+        assert_eq!(set(&mut vm, "Count", "12abc"), Some(Value::Int(12)));
+        assert_eq!(set(&mut vm, "Count", " 5"), Some(Value::Int(12)));
+        assert_eq!(set(&mut vm, "Count", "-3"), Some(Value::Int(-3)));
+        assert_eq!(set(&mut vm, "Speed", "1.5x"), Some(Value::Float(1.5)));
+        assert_eq!(set(&mut vm, "Speed", "junk"), Some(Value::Float(0.0)));
+        assert_eq!(set(&mut vm, "bOn", "True"), Some(Value::Bool(true)));
+        assert_eq!(set(&mut vm, "bOn", "yes"), Some(Value::Bool(true)));
+        assert_eq!(set(&mut vm, "bOn", "0"), Some(Value::Bool(false)));
+        let foo = vm.intern("Foo");
+        assert_eq!(set(&mut vm, "Tag", "Foo Bar"), Some(Value::Name(foo)));
+        assert_eq!(set(&mut vm, "Tag", ""), Some(Value::Name(NameId::NONE)));
+        let found = set(&mut vm, "Other", "Class'Fixture.Thing'");
+        assert!(matches!(found, Some(Value::Object(Some(_)))));
+        assert_eq!(set(&mut vm, "Other", "Nowhere'Fixture.Thing'"), found);
+        assert_eq!(set(&mut vm, "Other", "None"), Some(Value::Object(None)));
+        assert_eq!(set(&mut vm, "Items", "(1, 2)"), Some(Value::Array(vec![Value::Int(1), Value::Int(0)])));
+        assert_eq!(set(&mut vm, "Items", "(4,5)"), Some(Value::Array(vec![Value::Int(4), Value::Int(5)])));
+        assert_eq!(reflect_native(&mut vm, group::Reflect::GetPropertyText, Some(thing), &[s("Items")]).unwrap(), Some(s("(4,5)")));
+    }
+
+    #[test]
+    fn find_and_load_give_none_for_another_class_or_no_package() {
+        let mut package = PackageBuilder::new("Fixture");
+        let class = package.class("Thing", None);
+        package.int_property(class, "Count", 0);
+        let mut vm = load(&[package], "find-and-load");
+        let thing = vm.find_class("Fixture", "Thing").unwrap();
+        let [thing_class, class_class] = [Value::Object(Some(vm.class_object(thing))), Value::Object(Some(vm.stub("Core.Class", "Class")))];
+        let call = |vm: &mut Vm<_>, native: group::Reflect, args: &[Value]| reflect_native(vm, native, None, args).unwrap();
+        let none = Some(Value::Object(None));
+        assert_eq!(call(&mut vm, group::Reflect::FindObject, &[s("Fixture.Thing.Count"), thing_class.clone()]), none);
+        assert_eq!(call(&mut vm, group::Reflect::DynamicLoadObject, &[s("Fixture.Thing.Count"), thing_class.clone()]), none);
+        assert_eq!(call(&mut vm, group::Reflect::DynamicLoadObject, &[s("Nowhere.Thing"), thing_class]), none);
+        assert_eq!(call(&mut vm, group::Reflect::DynamicLoadObject, &[s("Thing"), class_class.clone()]), none);
+        assert!(matches!(call(&mut vm, group::Reflect::DynamicLoadObject, &[s("Fixture.Thing"), class_class.clone()]), Some(Value::Object(Some(_)))));
+        let mut user = p2_package::Ini::default();
+        user.set("Menu", "Root", "Fixture.Thing");
+        vm.add_config("User", user);
+        assert!(matches!(call(&mut vm, group::Reflect::DynamicLoadObject, &[s("usr:Menu.Root"), class_class.clone()]), Some(Value::Object(Some(_)))));
+        assert_eq!(call(&mut vm, group::Reflect::DynamicLoadObject, &[s("usr:Menu.Missing"), class_class]), none);
+    }
+
+    #[test]
+    fn class_is_child_of_compares_classes_not_names() {
+        let packages = ["Alpha", "Beta"].map(|name| {
+            let mut package = PackageBuilder::new(name);
+            let base = package.class("Base", None);
+            package.class("Child", Some(base));
+            package
+        });
+        let mut vm = load(&packages, "class-is-child-of");
+        let [child, base, other] = [("Alpha", "Child"), ("Alpha", "Base"), ("Beta", "Base")].map(|(package, name)| {
+            let class = vm.find_class(package, name).unwrap();
+            Value::Object(Some(vm.class_object(class)))
+        });
+        let is_child = |vm: &mut Vm<_>, test: &Value, parent: &Value| reflect_native(vm, group::Reflect::ClassIsChildOf, None, &[test.clone(), parent.clone()]).unwrap();
+        assert_eq!(is_child(&mut vm, &child, &base), Some(Value::Bool(true)));
+        assert_eq!(is_child(&mut vm, &child, &other), Some(Value::Bool(false)));
     }
 }

@@ -165,12 +165,6 @@ fn truncate(x: f32) -> i32 {
     if (-2_147_483_648.0..2_147_483_648.0).contains(&x) { x as i32 } else { i32::MIN }
 }
 
-/// A table of sin(k · 2π / 16384) read at (i >> 2) & 16383, so i is an angle of 65536 per turn (unverified).
-fn sin_tab(i: i32) -> f32 {
-    let step = (i >> 2) & 0x3fff;
-    (f64::from(step) * std::f64::consts::TAU / 16384.0).sin() as f32
-}
-
 /// In single precision as retail: trunc(time · 35 · 65536 / divisor + phase · 256).
 fn pulse_angle(time: f32, divisor: i32, phase: u8) -> i32 {
     truncate(time * 35.0 * 65536.0 / divisor as f32 + (i32::from(phase) << 8) as f32)
@@ -178,7 +172,7 @@ fn pulse_angle(time: f32, divisor: i32, phase: u8) -> i32 {
 
 pub(crate) fn light_type_scale(light_type: LightType, period: u8, phase: u8, time: f32, rand: f32, strobe: bool) -> f32 {
     let pulse = |amplitude: f32, base: f32| {
-        let s = f64::from(sin_tab(pulse_angle(time, i32::from(period.max(1)), phase)));
+        let s = f64::from(p2_math::table_sin(pulse_angle(time, i32::from(period.max(1)), phase)));
         (s * f64::from(amplitude) + f64::from(base)) as f32
     };
     match light_type {
@@ -699,7 +693,7 @@ mod tests {
         assert_eq!(light_type_scale(LightType::Strobe, 32, 0, 0.0, 0.0, true), 0.0);
         assert_eq!(light_type_scale(LightType::Strobe, 32, 0, 0.0, 0.0, false), 1.0);
         assert_eq!(truncate(3e9), i32::MIN);
-        assert_eq!(sin_tab(i32::MIN), 0.0);
+        assert_eq!(p2_math::table_sin(i32::MIN), 0.0);
     }
 
     #[test]

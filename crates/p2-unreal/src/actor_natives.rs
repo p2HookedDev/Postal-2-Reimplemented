@@ -32,7 +32,7 @@ fn lod_deleted(distance: f32, mesh: Option<ObjectId>, (d, m): (f32, Option<Objec
     (distance != 0.0 && d == distance) || (mesh.is_some() && m == mesh)
 }
 
-// MaxParticles stands for MaxActiveParticles, which the emitter's initialisation copies from it.
+// MaxParticles stands for MaxActiveParticles, which the emitter's initialisation copies from it; before that it is 0.
 fn spawn_count(requested: i32, max: i32) -> i32 {
     requested.min(max).max(0)
 }
@@ -56,6 +56,7 @@ pub struct MovieState {
     pub height: i32,
     pub plays: u32,
     pub frame_rate: i32,
+    pub needs_power_of_two: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -87,7 +88,6 @@ pub struct ActorFx {
     pub person_hits: Vec<PersonHit>,
     pub heads_lost: Vec<HeadLoss>,
     pub fluid_hits: Vec<FluidHit>,
-    lods: FxHashMap<ObjectId, Vec<(f32, Option<ObjectId>)>>,
     pub(crate) emitters: crate::emitter::HostEmitters,
 }
 
@@ -99,7 +99,6 @@ impl ActorFx {
         self.following.retain(|projector, actor| !gone.contains(projector) && !gone.contains(actor));
         self.movies.retain(|id, _| !gone.contains(id));
         self.movie_textures.retain(|texture, movie| !gone.contains(texture) && !gone.contains(movie));
-        self.lods.retain(|id, _| !gone.contains(id));
         self.plings.clear();
     }
 }
@@ -239,9 +238,8 @@ impl<L: LoaderRef> Vm<L> {
         self.actor_fx.rendered.remove(&projector);
     }
 
-    /// The actors keep the projection until level time reaches the end (never for a lifetime of 0), out of reach of a later detach.
     pub(crate) fn abandon_projected_actors(&mut self, projector: ObjectId, lifetime: f32) {
-        let end = if lifetime > 0.0 { self.level_seconds() + lifetime } else { f32::INFINITY };
+        let end = if lifetime == 0.0 { f32::INFINITY } else { self.level_seconds() + lifetime };
         let kept = self.actor_fx.projected.extract_if(.., |&mut (p, _)| p == projector).map(|(_, actor)| (actor, end));
         self.actor_fx.abandoned.extend(kept);
         self.actor_fx.following.remove(&projector);
@@ -331,7 +329,8 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             group::Actor::SpawnParticle if self.store.is_a(this, self.script.lookups.class_names.particle_emitter) => {
-                let max = self.store.read_or(this, classes::ParticleEmitter::MaxParticles, 0);
+                let initialized = self.store.read_or(this, classes::ParticleEmitter::Initialized, false);
+                let max = if initialized { self.store.read_or(this, classes::ParticleEmitter::MaxParticles, 0) } else { 0 };
                 let amount = spawn_count(int_arg(args, 0), max);
                 let offset = self.store.vector(this, classes::ParticleEmitter::StartLocationOffset);
                 for _ in 0..amount {
@@ -424,30 +423,38 @@ impl<L: LoaderRef> Vm<L> {
         None
     }
 
+    pub fn static_mesh_lods(&self, actor: ObjectId) -> Vec<(f32, Option<ObjectId>)> {
+        let Some(Value::Array(entries)) = self.store.get(actor, classes::Actor::StaticMeshLOD) else { return Vec::new() };
+        entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Value::Struct(members) => match members.as_slice() {
+                    [Value::Float(distance), Value::Object(mesh), ..] => Some((*distance, *mesh)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn lod_native(&mut self, native: group::Lod, this: ObjectId, args: &[Value]) -> Option<Value> {
-        let value = match native {
-            group::Lod::SetLodStaticMesh => {
-                let (distance, mesh) = (float_arg(args, 0), object_arg(args, 1));
-                let list = self.actor_fx.lods.entry(this).or_default();
-                match list.iter_mut().find(|(d, _)| *d == distance) {
-                    Some(entry) => entry.1 = mesh,
-                    None => list.push((distance, mesh)),
-                }
-                return None;
-            }
-            group::Lod::ClearLodStaticMesh => {
-                self.actor_fx.lods.remove(&this);
-                return None;
-            }
-            group::Lod::DeleteLodStaticMesh => {
-                let (distance, mesh) = (float_arg(args, 0), object_arg(args, 1));
-                let list = self.actor_fx.lods.entry(this).or_default();
-                let before = list.len();
-                list.retain(|&entry| !lod_deleted(distance, mesh, entry));
-                Value::Int((before - list.len()) as i32)
-            }
-        };
-        Some(value)
+        let (distance, mesh) = (float_arg(args, 0), object_arg(args, 1));
+        let before = self.static_mesh_lods(this);
+        let mut lods = before.clone();
+        match native {
+            group::Lod::SetLodStaticMesh => match lods.iter_mut().find(|(d, _)| *d == distance) {
+                Some(entry) => entry.1 = mesh,
+                None => lods.push((distance, mesh)),
+            },
+            group::Lod::ClearLodStaticMesh => lods.clear(),
+            group::Lod::DeleteLodStaticMesh => lods.retain(|&entry| !lod_deleted(distance, mesh, entry)),
+        }
+        let deleted = before.len().saturating_sub(lods.len());
+        if lods != before {
+            let entries = lods.into_iter().map(|(distance, mesh)| Value::Struct(vec![Value::Float(distance), Value::Object(mesh)])).collect();
+            self.store.set(this, classes::Actor::StaticMeshLOD, Value::Array(entries));
+        }
+        (native == group::Lod::DeleteLodStaticMesh).then_some(Value::Int(deleted as i32))
     }
 
     pub(crate) fn karma_state_native(&mut self, native: group::KarmaState, this: ObjectId, args: &mut [Value]) -> Option<Value> {
@@ -507,6 +514,7 @@ impl<L: LoaderRef> Vm<L> {
                     height: previous.1,
                     plays: previous.2.wrapping_add(1),
                     frame_rate: if given(args, 3) { int_arg(args, 3) } else { DEFAULT_MOVIE_FRAME_RATE },
+                    needs_power_of_two: false,
                 };
                 self.actor_fx.movies.insert(this, state);
                 return Ok(None);
@@ -543,7 +551,7 @@ impl<L: LoaderRef> Vm<L> {
                 let playing = !file.is_empty();
                 let plays = if playing { previous.wrapping_add(1) } else { previous };
                 let frame_rate = self.store.read_or(this, classes::MovieTexture::FrameRate, 0);
-                self.actor_fx.movies.insert(movie, MovieState { file, looping: true, playing, plays, frame_rate, ..MovieState::default() });
+                self.actor_fx.movies.insert(movie, MovieState { file, looping: true, playing, plays, frame_rate, needs_power_of_two: true, ..MovieState::default() });
                 self.actor_fx.movie_textures.insert(this, movie);
                 return Ok(None);
             }
@@ -604,6 +612,70 @@ mod tests {
         assert!(!lod_deleted(0.0, b, (0.0, a)));
     }
 
+    fn one_class_vm(folder: &str, class: &str, build: impl FnOnce(&mut p2_test_package::PackageBuilder, i32)) -> (Vm<std::sync::Arc<p2_package::Loader>>, ObjectId) {
+        let mut package = p2_test_package::PackageBuilder::new("Fixture");
+        let declared = package.class(class, None);
+        build(&mut package, declared);
+        let dir = package.write_to_temp(folder).unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let class = vm.find_class("Fixture", class).unwrap();
+        let object = vm.new_object(class, None);
+        vm.store.next_stamp();
+        (vm, object)
+    }
+
+    #[test]
+    fn lod_natives_edit_the_actors_own_list_and_mark_it_drawn() {
+        use p2_test_package::PropertyType;
+        let (mut vm, actor) = one_class_vm("lod-natives-list", "Actor", |package, actor| {
+            let lod = package.struct_type("LodSM");
+            package.property(lod, "Distance", PropertyType::Float, 0);
+            package.property(lod, "StaticMesh", PropertyType::Object, 0);
+            package.array_property(actor, "StaticMeshLOD", PropertyType::Struct(lod), 0);
+        });
+        let (far, near) = (Some(vm.stub("Meshes.Far", "StaticMesh")), Some(vm.stub("Meshes.Near", "StaticMesh")));
+        let lod = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>, native: group::Lod, distance: f32, mesh: Option<ObjectId>| {
+            vm.lod_native(native, actor, &[Value::Float(distance), Value::Object(mesh)])
+        };
+        lod(&mut vm, group::Lod::SetLodStaticMesh, 500.0, far);
+        lod(&mut vm, group::Lod::SetLodStaticMesh, 800.0, far);
+        lod(&mut vm, group::Lod::SetLodStaticMesh, 500.0, near);
+        assert_eq!(vm.static_mesh_lods(actor), [(500.0, near), (800.0, far)]);
+        assert_eq!(vm.store.object(actor).drawn(), vm.store.stamp());
+        vm.store.next_stamp();
+        assert_eq!(lod(&mut vm, group::Lod::DeleteLodStaticMesh, 300.0, None), Some(Value::Int(0)));
+        assert!(vm.store.object(actor).drawn() < vm.store.stamp());
+        assert_eq!(lod(&mut vm, group::Lod::DeleteLodStaticMesh, 0.0, far), Some(Value::Int(1)));
+        lod(&mut vm, group::Lod::ClearLodStaticMesh, 0.0, None);
+        assert!(vm.static_mesh_lods(actor).is_empty());
+    }
+
+    #[test]
+    fn a_particle_emitter_spawns_nothing_before_its_first_tick() {
+        use p2_test_package::PropertyType;
+        let (mut vm, emitter) = one_class_vm("particle-spawn-before-tick", "ParticleEmitter", |package, particles| {
+            let vector = package.struct_type("Vector");
+            for member in ["X", "Y", "Z"] {
+                package.property(vector, member, PropertyType::Float, 0);
+            }
+            package.property(particles, "StartLocationOffset", PropertyType::Struct(vector), 0);
+            package.property(particles, "Initialized", PropertyType::Bool, 0);
+            for name in ["MaxParticles", "ActiveParticles"] {
+                package.property(particles, name, PropertyType::Int, 0);
+            }
+        });
+        vm.store.set(emitter, classes::ParticleEmitter::MaxParticles, Value::Int(10));
+        let spawned = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>| {
+            vm.actor_native(group::Actor::SpawnParticle, emitter, &mut [Value::Int(3)]).unwrap();
+            vm.store.read_or(emitter, classes::ParticleEmitter::ActiveParticles, -1)
+        };
+        assert_eq!(spawned(&mut vm), 0);
+        vm.store.set(emitter, classes::ParticleEmitter::Initialized, Value::Bool(true));
+        assert_eq!(spawned(&mut vm), 3);
+    }
+
     #[test]
     fn a_fluid_hit_is_where_the_script_says_the_ground_was() {
         let at = |x: f32| Value::Vector(Vector::new(x, 2.0, 3.0));
@@ -630,6 +702,20 @@ mod tests {
         assert!(on_receiver(Vector::new(110.0, 10.0, 60.0), center, extent));
         assert!(!on_receiver(Vector::new(120.0, 10.0, 60.0), center, extent));
         assert!(!on_receiver(Vector::new(100.0, 50.0, 60.0), center, extent));
+    }
+
+    #[test]
+    fn an_abandoned_projection_ends_at_once_for_a_negative_lifetime_and_never_for_zero() {
+        let loader = p2_package::Loader::new(&std::env::temp_dir(), &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        let (projector, actor) = (ObjectId::from_index(1), ObjectId::from_index(2));
+        for (lifetime, kept) in [(-1.0, false), (0.0, true), (5.0, true)] {
+            vm.actor_fx.projected.push((projector, actor));
+            vm.abandon_projected_actors(projector, lifetime);
+            vm.prune_abandoned_projections();
+            assert_eq!(vm.actor_fx.abandoned.iter().any(|&(held, _)| held == actor), kept, "{lifetime}");
+            vm.actor_fx.abandoned.clear();
+        }
     }
 
     #[test]

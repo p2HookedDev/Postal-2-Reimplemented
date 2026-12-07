@@ -50,6 +50,7 @@ impl Plugin for SunShaftsPlugin {
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
+        crate::gpu::stage_encoder::build(app);
         add_shaders(app, [FILE]);
         app.add_plugins(ExtractComponentPlugin::<SunShafts>::default());
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {

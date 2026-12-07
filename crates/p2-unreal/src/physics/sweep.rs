@@ -1,8 +1,8 @@
 use p2_collision::{Primitive, mesh_box_check, pull_back_units, segment_cylinder};
-use p2_math::Vector;
+use p2_math::{Rotator, Vector};
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::world::trace;
-use crate::{Error, Kind, LoaderRef, ObjectId, Vm};
+use crate::{Error, Kind, LoaderRef, ObjectId, Value, Vm};
 use super::{Bases, CYLINDER_PULL_BACK, MOVE_TEST_ADJUST, MoveHit, Sweep, SweepActors, SweepAgainst, nearly_zero};
 use crate::classes;
 
@@ -135,18 +135,27 @@ impl<L: LoaderRef> Vm<L> {
 
     /// A refused move keeps its hit, as retail: physics sees no wall from the refusal, only `moved` is false.
     pub(crate) fn move_actor_outcome(&mut self, actor: ObjectId, delta: Vector, bases: Bases) -> Result<MoveOutcome, Error> {
+        let rotation = self.store.rotator_of(actor, classes::Actor::Rotation);
+        self.move_actor_turning(actor, delta, rotation, bases)
+    }
+
+    pub(crate) fn move_actor_turning(&mut self, actor: ObjectId, delta: Vector, rotation: Rotator, bases: Bases) -> Result<MoveOutcome, Error> {
         if self.immovable(actor) {
             return Ok(MoveOutcome { hit: MoveHit::NONE, moved: false });
         }
         let start = self.store.vector(actor, classes::Actor::Location);
-        if nearly_zero(delta) {
+        let old_rotation = self.store.rotator_of(actor, classes::Actor::Rotation);
+        let turning = rotation != old_rotation;
+        if nearly_zero(delta) && !(turning && self.store.array_words(actor, classes::Actor::Attached).is_some_and(|words| !words.is_empty())) {
             self.store.set_vector(actor, classes::Actor::Location, start + delta);
+            if turning {
+                self.store.set(actor, classes::Actor::Rotation, Value::Rotator(rotation));
+            }
             self.relocate(actor);
             self.volume_moved(actor);
             return Ok(MoveOutcome { hit: MoveHit::NONE, moved: true });
         }
         if self.is_encroacher(actor) {
-            let rotation = self.store.rotator_of(actor, classes::Actor::Rotation);
             let moved = self.move_encroacher(actor, start + delta, rotation)?;
             return Ok(MoveOutcome { hit: MoveHit::NONE, moved });
         }
@@ -154,11 +163,13 @@ impl<L: LoaderRef> Vm<L> {
         let world = self.store.read_or(actor, classes::Actor::bCollideWorld, false);
         let mut touches = Vec::new();
         let against = SweepAgainst { world, actors: SweepActors::All, ignore_bases: bases == Bases::Ignore };
-        let (moved, hit) = self.adjusted_sweep(actor, start, delta, against, collides.then_some(&mut touches));
+        let (moved, hit) = if nearly_zero(delta) { (Vector::ZERO, MoveHit::NONE) } else { self.adjusted_sweep(actor, start, delta, against, collides.then_some(&mut touches)) };
         self.store.set_vector(actor, classes::Actor::Location, start + moved);
+        if turning {
+            self.store.set(actor, classes::Actor::Rotation, Value::Rotator(rotation));
+        }
         self.relocate(actor);
-        let rotation = self.store.rotator_of(actor, classes::Actor::Rotation);
-        if !self.carry_attached(actor, start, moved, rotation, rotation)? {
+        if !self.carry_attached(actor, start, moved, old_rotation, rotation)? {
             return Ok(MoveOutcome { hit, moved: false });
         }
         self.update_relative_location(actor);

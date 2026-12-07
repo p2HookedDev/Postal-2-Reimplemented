@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use p2_package::Ini;
+use p2_package::{Ini, NAME_CLASS};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::config::{tuple_fields, unquote};
+use crate::config::unquote;
 use crate::input::INPUT_SECTION;
 use crate::native_id::group;
 use crate::interp::float;
@@ -20,6 +20,13 @@ const MAP_FILE_SUFFIX: &str = ".fuk";
 const DEFAULT_PLAYER_SECTION: &str = "DefaultPlayer";
 const DEFAULT_PORT: &str = "7777";
 const LINE_END: &[u8] = b"\r\n";
+const PUBLIC_SECTION: &str = "Public";
+const OBJECT_KEY: &str = "Object";
+const CORE_PACKAGE: &str = "Core";
+const NOT_LANGUAGES: [&str; 3] = ["dll", "u", "ilk"];
+const LANGUAGE_CLASS: &str = "Core.Language";
+const TEXTURE_CLASS: &str = "Texture";
+const OPEN_ARCHIVE: i32 = 1;
 
 static INI_CACHE: Mutex<BTreeMap<PathBuf, Option<Arc<Ini>>>> = Mutex::new(BTreeMap::new());
 static REGISTRY_CACHE: Mutex<BTreeMap<(PathBuf, String), Arc<[RegistryEntry]>>> = Mutex::new(BTreeMap::new());
@@ -33,9 +40,11 @@ struct RegistryEntry {
     description: String,
 }
 
-fn decode(bytes: &[u8]) -> String {
-    match bytes.strip_prefix(&[0xFF, 0xFE]) {
-        Some(rest) if bytes.len().is_multiple_of(2) => String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|&pair| u16::from_le_bytes(pair)).collect::<Vec<_>>()),
+pub(crate) fn decode(bytes: &[u8]) -> String {
+    let units = |rest: &[u8], unit: fn([u8; 2]) -> u16| String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|&pair| unit(pair)).collect::<Vec<_>>());
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] if bytes.len().is_multiple_of(2) => units(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] if bytes.len().is_multiple_of(2) => units(rest, u16::from_be_bytes),
         _ => bytes.iter().map(|&byte| char::from(byte)).collect(),
     }
 }
@@ -55,18 +64,22 @@ fn load_ini(path: &Path) -> Option<Arc<Ini>> {
     ini
 }
 
+/// As retail, a key matches anywhere in the line, so `Class=` also matches inside `MetaClass=`.
 fn registry_entry(value: &str) -> RegistryEntry {
-    let mut entry = RegistryEntry::default();
-    for (key, value) in tuple_fields(value) {
-        match key.to_ascii_lowercase().as_str() {
-            "name" => value.clone_into(&mut entry.name),
-            "class" => value.clone_into(&mut entry.class),
-            "metaclass" => value.clone_into(&mut entry.meta_class),
-            "description" => value.clone_into(&mut entry.description),
-            _ => {}
+    let value = value.strip_prefix('(').unwrap_or(value);
+    let value = value.strip_suffix(')').unwrap_or(value);
+    let lower = value.to_ascii_lowercase();
+    let field = |key: &str| {
+        let Some(at) = lower.find(&key.to_ascii_lowercase()) else { return String::new() };
+        let rest = &value[at + key.len()..];
+        match rest.strip_prefix('"') {
+            Some(quoted) => quoted.split('"').next(),
+            None => rest.split([' ', '\t', '\r', '\n', ',']).next(),
         }
-    }
-    entry
+        .unwrap_or_default()
+        .to_owned()
+    };
+    RegistryEntry { name: field("Name="), class: field("Class="), meta_class: field("MetaClass="), description: field("Description=") }
 }
 
 pub(crate) fn subtitle_index(tags: Option<&Value>, tag: &str) -> Option<i32> {
@@ -147,20 +160,23 @@ fn registry(dir: &Path, language: &str) -> Arc<[RegistryEntry]> {
     {
         return entries.clone();
     }
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+    let mut files: Vec<(String, String)> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(INTERNATIONAL) || e.eq_ignore_ascii_case(language)))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter_map(|name| name.rsplit_once('.').map(|(stem, extension)| (stem.to_owned(), extension.to_owned())))
         .collect();
-    paths.sort_by_cached_key(|path| path.file_name().map(std::ffi::OsStr::to_ascii_lowercase));
+    files.sort_by_cached_key(|(stem, extension)| format!("{stem}.{extension}").to_uppercase());
     let mut entries = Vec::new();
-    for path in paths {
-        if let Some(ini) = load_ini(&path) {
-            entries.extend(ini.get_all("Public", "Object").map(registry_entry));
+    for (stem, _) in files.iter().filter(|(_, extension)| extension.eq_ignore_ascii_case(INTERNATIONAL)) {
+        let localized = load_ini(&dir.join(format!("{stem}.{language}"))).filter(|ini| !ini.section(PUBLIC_SECTION).is_empty());
+        if let Some(ini) = localized.or_else(|| load_ini(&dir.join(format!("{stem}.{INTERNATIONAL}")))) {
+            entries.extend(ini.get_all(PUBLIC_SECTION, OBJECT_KEY).map(registry_entry));
         }
     }
+    let languages = files.iter().filter(|(stem, extension)| stem.eq_ignore_ascii_case(CORE_PACKAGE) && !NOT_LANGUAGES.iter().any(|not| extension.eq_ignore_ascii_case(not)));
+    entries.extend(languages.map(|(_, extension)| RegistryEntry { name: extension.clone(), class: NAME_CLASS.to_owned(), meta_class: LANGUAGE_CLASS.to_owned(), description: String::new() }));
     let entries: Arc<[RegistryEntry]> = entries.into();
     if let Ok(mut cache) = REGISTRY_CACHE.lock() {
         cache.insert(key, entries.clone());
@@ -176,19 +192,19 @@ fn wildcard(pattern: &str, name: &str) -> bool {
             Some((&c, rest)) => n.split_first().is_some_and(|(&d, tail)| (c == '?' || c.eq_ignore_ascii_case(&d)) && go(rest, tail)),
         }
     }
-    let (p, n): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
-    go(&p, &n)
+    let n: Vec<char> = name.chars().collect();
+    let matches = |pattern: &str| go(&pattern.chars().collect::<Vec<_>>(), &n);
+    // As on Windows, a trailing ".*" also matches a name without a dot, so "*.*" matches every name.
+    matches(pattern) || pattern.strip_suffix(".*").is_some_and(matches)
 }
 
 fn eval_curve(points: &[(f32, f32)], x: f32) -> f32 {
     match points {
-        [] => 0.0,
-        [first, ..] if x <= first.0 => first.1,
-        [.., last] if x >= last.0 => last.1,
-        _ => points
-            .windows(2)
-            .find(|w| x < w[1].0)
-            .map_or(0.0, |w| if w[1].0 > w[0].0 { w[0].1 + (w[1].1 - w[0].1) * (x - w[0].0) / (w[1].0 - w[0].0) } else { w[1].1 }),
+        [first, .., last] if first.0 <= x && x <= last.0 => points.windows(2).find(|w| x <= w[1].0).map_or(0.0, |w| {
+            let alpha = (x - w[0].0) / (w[1].0 - w[0].0);
+            (w[1].1 - w[0].1) * alpha + w[0].1
+        }),
+        _ => 0.0,
     }
 }
 
@@ -320,14 +336,12 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn util_native(&mut self, native: group::Util, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
         let value = match native {
-            group::Util::Floor => Value::Float(float_arg(args, 0).floor()),
+            // Retail floors through a 32-bit int: out of range or NaN gives i32::MIN.
+            group::Util::Floor => Value::Float(match f64::from(float_arg(args, 0)).floor() {
+                floored if (-2_147_483_648.0..2_147_483_648.0).contains(&floored) => floored as i32,
+                _ => i32::MIN,
+            } as f32),
             group::Util::Localize => Value::Str(self.localize(str_arg(args, 0), str_arg(args, 1), str_arg(args, 2)).into()),
-            group::Util::GetLanguage => Value::Str(self.language().into()),
-            group::Util::GetDisplayLanguage => Value::Str(str_arg(args, 0).into()),
-            group::Util::SetLanguage => {
-                self.set_language(str_arg(args, 0));
-                Value::Bool(true)
-            }
             group::Util::InterpCurveEval => Value::Float(eval_curve(&curve_points(args.first()), float_arg(args, 1))),
             group::Util::LoadFileToString => {
                 let loaded = std::fs::read(self.read_path(str_arg(args, 1))).ok().map(|bytes| decode(&bytes));
@@ -335,7 +349,7 @@ impl<L: LoaderRef> Vm<L> {
                 set_out(args, 0, Value::Str(loaded.unwrap_or_default().into()));
                 Value::Bool(found)
             }
-            group::Util::SaveStringToFile => Value::Bool(std::fs::write(self.write_path(str_arg(args, 1)), encode(str_arg(args, 0))).is_ok()),
+            group::Util::SaveStringToFile => Value::Bool(!str_arg(args, 0).is_empty() && std::fs::write(self.write_path(str_arg(args, 1)), encode(str_arg(args, 0))).is_ok()),
             group::Util::FindFiles => {
                 let pattern = str_arg(args, 0).replace('\\', "/");
                 let (folder, file_pattern) = pattern.rsplit_once('/').unwrap_or((".", &pattern));
@@ -349,19 +363,22 @@ impl<L: LoaderRef> Vm<L> {
                     .filter_map(|entry| entry.file_name().into_string().ok())
                     .filter(|name| wildcard(file_pattern, name))
                     .collect();
-                names.sort_by_key(|name| name.to_ascii_lowercase());
+                names.sort_by_cached_key(|name| name.to_uppercase());
                 names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
                 Value::Array(names.into_iter().map(|name| Value::Str(name.into())).collect())
             }
             group::Util::OpenLog => {
                 if let Some(this) = this {
-                    let path = self.write_path(&format!("{}.txt", str_arg(args, 0).replace(['\\', '.'], "_")));
+                    let name = format!("{}.txt", str_arg(args, 0).replace(['\\', '.'], "_"));
+                    let path = self.write_path(&name);
                     let opened = std::fs::OpenOptions::new().create(true).append(true).open(&path).is_ok();
                     if opened {
                         self.host.logs.insert(this, path);
                     } else {
                         self.host.logs.remove(&this);
                     }
+                    self.store.set(this, classes::FileLog::LogFileName, Value::Str(name.into()));
+                    self.store.set(this, classes::FileLog::LogAr, Value::Int(if opened { OPEN_ARCHIVE } else { 0 }));
                 }
                 return Ok(None);
             }
@@ -378,6 +395,7 @@ impl<L: LoaderRef> Vm<L> {
             group::Util::CloseLog => {
                 if let Some(this) = this {
                     self.host.logs.remove(&this);
+                    self.store.set(this, classes::FileLog::LogAr, Value::Int(0));
                 }
                 return Ok(None);
             }
@@ -423,7 +441,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             group::Util::ResetKeyboard => {
                 if this.is_some_and(|this| self.store.read_or(this, classes::PlayerController::Player, None).is_some()) {
-                    self.reset_key_bindings();
+                    self.reset_key_bindings()?;
                 }
                 return Ok(None);
             }
@@ -440,7 +458,7 @@ impl<L: LoaderRef> Vm<L> {
         self.loader.find("engine").and_then(Path::parent).map(Path::to_path_buf)
     }
 
-    fn resolve_path(&self, path: &str) -> PathBuf {
+    pub(crate) fn resolve_path(&self, path: &str) -> PathBuf {
         let path = PathBuf::from(path.replace('\\', "/"));
         match (path.is_absolute(), self.system_dir()) {
             (false, Some(dir)) => dir.join(path),
@@ -456,18 +474,11 @@ impl<L: LoaderRef> Vm<L> {
         data_read_path(self.options.data_dir.as_deref(), path).unwrap_or_else(|| self.resolve_path(path))
     }
 
-    fn set_language(&mut self, language: &str) {
-        if !language.eq_ignore_ascii_case(&self.language()) {
-            self.host.configs.language = Some(language.to_owned());
-        }
-    }
-
     fn language(&self) -> String {
-        let language = self.host.configs.language.clone().or_else(|| self.config_value(ENGINE_SECTION, LANGUAGE_KEY));
-        language.filter(|l| !l.is_empty()).unwrap_or_else(|| INTERNATIONAL.to_owned())
+        self.config_value(ENGINE_SECTION, LANGUAGE_KEY).filter(|l| !l.is_empty()).unwrap_or_else(|| INTERNATIONAL.to_owned())
     }
 
-    fn localize(&self, section: &str, key: &str, package: &str) -> String {
+    pub(crate) fn localize(&mut self, section: &str, key: &str, package: &str) -> String {
         let language = self.language();
         if let Some(dir) = self.system_dir() {
             for extension in [language.as_str(), INTERNATIONAL] {
@@ -476,19 +487,22 @@ impl<L: LoaderRef> Vm<L> {
                 }
             }
         }
+        let language = if language.eq_ignore_ascii_case(INTERNATIONAL) { language.as_str() } else { INTERNATIONAL };
+        self.diagnostics.log.push(format!("No localization: {package}.{section}.{key} ({language})"));
         format!("<?{language}?{package}.{section}.{key}?>")
     }
 
     fn next_skin_entry(&self, prefix: &str, current: &str, dir: i32) -> Option<RegistryEntry> {
         let entries = registry(&self.system_dir()?, &self.language());
-        let textures: Vec<&RegistryEntry> = entries.iter().filter(|e| e.class.eq_ignore_ascii_case("Texture")).collect();
+        let textures: Vec<&RegistryEntry> = entries.iter().filter(|e| e.class.eq_ignore_ascii_case(TEXTURE_CLASS) && e.meta_class.is_empty()).collect();
         let index = next_skin(textures.iter().map(|e| e.name.as_str()), prefix, current, dir)?;
         textures.get(index).map(|e| (*e).clone())
     }
 
     fn registry_entry(&self, class: &str, index: i32) -> Option<RegistryEntry> {
+        let meta_class = if class.contains('.') { class.to_owned() } else { format!("{}.{class}", self.class_package(class)?) };
         let entries = registry(&self.system_dir()?, &self.language());
-        entries.iter().filter(|e| e.meta_class.eq_ignore_ascii_case(class)).nth(usize::try_from(index).ok()?).cloned()
+        entries.iter().filter(|e| e.class.eq_ignore_ascii_case(NAME_CLASS) && e.meta_class.eq_ignore_ascii_case(&meta_class)).nth(usize::try_from(index).ok()?).cloned()
     }
 
     fn map_stems(&self) -> Vec<String> {
@@ -506,11 +520,12 @@ impl<L: LoaderRef> Vm<L> {
         step_map(&prefixed_maps(self.map_files(), prefix), map_name, dir)
     }
 
-    fn reset_key_bindings(&mut self) {
-        let Some(defaults) = self.system_dir().and_then(|dir| load_ini(&dir.join("DefUser.ini"))) else { return };
+    fn reset_key_bindings(&mut self) -> Result<(), Error> {
+        let Some(defaults) = self.system_dir().and_then(|dir| load_ini(&dir.join("DefUser.ini"))) else { return Ok(()) };
         for (key, value) in defaults.section(INPUT_SECTION) {
-            self.set_command(&format!("{INPUT_SECTION} {key} {value}"));
+            self.set_command(&format!("{INPUT_SECTION} {key} {value}"))?;
         }
+        Ok(())
     }
 }
 
@@ -669,11 +684,15 @@ mod tests {
     }
 
     #[test]
-    fn curve_clamps_and_interpolates() {
-        let points = [(0.0, 0.0), (1.0, 10.0), (3.0, 30.0)];
+    fn curve_interpolates_inside_and_answers_zero_outside() {
+        let points = [(0.0, 5.0), (1.0, 10.0), (3.0, 30.0)];
         assert_eq!(eval_curve(&points, -1.0), 0.0);
+        assert_eq!(eval_curve(&points, 0.0), 5.0);
+        assert_eq!(eval_curve(&points, 1.0), 10.0);
         assert_eq!(eval_curve(&points, 2.0), 20.0);
-        assert_eq!(eval_curve(&points, 9.0), 30.0);
+        assert_eq!(eval_curve(&points, 3.0), 30.0);
+        assert_eq!(eval_curve(&points, 9.0), 0.0);
+        assert_eq!(eval_curve(&[(0.0, 5.0)], 0.0), 0.0);
         assert_eq!(eval_curve(&[], 1.0), 0.0);
     }
 
@@ -697,12 +716,78 @@ mod tests {
         assert!(wildcard("*.fuk", "Foo.FUK"));
         assert!(wildcard("a?c*", "abcd"));
         assert!(!wildcard("*.fuk", "foo.u"));
+        assert!(wildcard("*.*", "README"));
+        assert!(wildcard("Foo.*", "foo"));
+        assert!(!wildcard("Foo.*", "foobar"));
     }
 
     #[test]
     fn registry_line() {
         let entry = registry_entry("(Name=Pkg.Cls,Class=Class,MetaClass=Engine.Pawn,Description=\"A, b\")");
         assert_eq!((entry.name.as_str(), entry.meta_class.as_str(), entry.description.as_str()), ("Pkg.Cls", "Engine.Pawn", "A, b"));
+        let entry = registry_entry("(Name=Pkg.Cls,MetaClass=Engine.Pawn,Class=Class,Description=Two words)");
+        assert_eq!((entry.class.as_str(), entry.description.as_str()), ("Engine.Pawn", "Two"));
+    }
+
+    #[test]
+    fn the_registry_reads_one_file_per_package_and_lists_core_languages() {
+        let dir = std::env::temp_dir().join("p2-util-natives-registry");
+        std::fs::create_dir_all(&dir).expect("making the test folder");
+        for (file, text) in [
+            ("A.int", "[Public]\nObject=(Name=A.Int,Class=Class,MetaClass=Engine.Pawn)\n"),
+            ("A.det", "[Public]\nObject=(Name=A.Det,Class=Class,MetaClass=Engine.Pawn)\n"),
+            ("B.int", "[Public]\nObject=(Name=B.Int,Class=Class,MetaClass=Engine.Pawn)\n"),
+            ("B.det", "[Other]\nKey=1\n"),
+            ("Core.int", ""),
+            ("Core.u", ""),
+        ] {
+            std::fs::write(dir.join(file), text).expect("writing a test file");
+        }
+        let names = |language: &str| registry(&dir, language).iter().map(|entry| (entry.name.clone(), entry.meta_class.clone())).collect::<Vec<_>>();
+        let pawn = |name: &str| (name.to_owned(), "Engine.Pawn".to_owned());
+        let language = ("int".to_owned(), LANGUAGE_CLASS.to_owned());
+        assert_eq!(names("int"), [pawn("A.Int"), pawn("B.Int"), language.clone()]);
+        assert_eq!(names("det"), [pawn("A.Det"), pawn("B.Int"), language]);
+    }
+
+    #[test]
+    fn get_next_int_finds_a_short_meta_class_in_any_package() {
+        let mut package = p2_test_package::PackageBuilder::new("Engine");
+        package.class("Pawn", None);
+        let dir = package.write_to_temp("registry-int-meta-class").unwrap();
+        let lines = "[Public]\nObject=(Name=Extras.Hero,Class=Class,MetaClass=Engine.Pawn)\nObject=(Name=Extras.Skin,Class=Texture,MetaClass=Engine.Pawn)\n";
+        std::fs::write(dir.join("Extras.int"), lines).unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let next = |vm: &mut Vm<_>, class: &str, index: i32| vm.call_native("GetNextInt", None, &mut [Value::Str(class.into()), Value::Int(index)]).unwrap();
+        assert_eq!(next(&mut vm, "Pawn", 0), Some(Value::Str("Extras.Hero".into())));
+        assert_eq!(next(&mut vm, "engine.pawn", 0), Some(Value::Str("Extras.Hero".into())));
+        assert_eq!(next(&mut vm, "Pawn", 1), Some(Value::Str("".into())));
+        assert_eq!(next(&mut vm, "Missing", 0), Some(Value::Str("".into())));
+    }
+
+    #[test]
+    fn floor_save_and_localize_follow_retail() {
+        let empty = std::env::temp_dir();
+        let loader = p2_package::Loader::new(&empty, &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        let call = |vm: &mut Vm<_>, name: &str, args: &mut [Value]| vm.call_native(name, None, args).unwrap();
+        assert_eq!(call(&mut vm, "Floor", &mut [Value::Float(-1.5)]), Some(Value::Float(-2.0)));
+        assert_eq!(call(&mut vm, "Floor", &mut [Value::Float(1e10)]), Some(Value::Float(-2_147_483_648.0)));
+        assert_eq!(call(&mut vm, "Floor", &mut [Value::Float(f32::NAN)]), Some(Value::Float(-2_147_483_648.0)));
+        assert_eq!(call(&mut vm, "SaveStringToFile", &mut [Value::Str("".into()), Value::Str("p2-empty.txt".into())]), Some(Value::Bool(false)));
+        let mut system = Ini::default();
+        system.set(ENGINE_SECTION, LANGUAGE_KEY, "det");
+        vm.add_config("System", system);
+        let text = |text: &str| Value::Str(text.into());
+        assert_eq!(call(&mut vm, "Localize", &mut [text("Sec"), text("Key"), text("Pkg")]), Some(text("<?int?Pkg.Sec.Key?>")));
+    }
+
+    #[test]
+    fn utf16_files_read_in_either_byte_order() {
+        assert_eq!(decode(&[0xFE, 0xFF, 0, b'h', 0, b'i']), "hi");
+        assert_eq!(decode(&[0xFE, 0xFF, 0]), "\u{FE}\u{FF}\0");
     }
 
     #[test]

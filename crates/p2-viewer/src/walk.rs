@@ -40,7 +40,7 @@ fn sweep(world: &WalkLevel, start: Vector, end: Vector) -> Option<Hit> {
     let knee = Vector::new(0.0, 0.0, STEP - HALF_HEIGHT);
     let (from, to) = (start + knee, end + knee);
     let terrain = level.terrains.iter().filter_map(|t| terrain_line_check(t, from, to, Sides::Both));
-    let mesh = mesh_line_check(&level.meshes, from, to);
+    let mesh = mesh_line_check(level.meshes.iter().map(|mesh| &**mesh), from, to);
     bsp.into_iter().chain(terrain).chain(mesh).min_by(|a, b| a.time.total_cmp(&b.time))
 }
 

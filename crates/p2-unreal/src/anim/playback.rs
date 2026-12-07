@@ -4,6 +4,8 @@ use super::{AnimChannel, DEFAULT_SEQUENCE_RATE, MIN_SPEED_RATE, MeshKind, Playba
 use crate::anim::MAX_PASSES;
 use crate::classes;
 
+const FREEZE_MIN_FRAMES: f32 = 1e-4;
+
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn update_animation(&mut self, actor: ObjectId, delta: f32) -> Result<(), Error> {
         let vertex = self.instance(actor).is_some_and(|instance| instance.kind == MeshKind::Vertex);
@@ -84,7 +86,7 @@ impl<L: LoaderRef> Vm<L> {
         Ok(())
     }
 
-    /// A controller waits on whatever pawn it holds at each poll; none means finished.
+    /// Retail's end test is inverted for a vertex mesh, so its `FinishAnim` returns mid one-shot; ours waits.
     pub(crate) fn anim_finished(&self, waiter: ObjectId, channel: i32) -> bool {
         let Some(actor) = self.anim_poll_target(waiter) else { return true };
         self.animated_mesh(actor).is_none()
@@ -104,6 +106,42 @@ impl<L: LoaderRef> Vm<L> {
         if !self.anim_finished(this, channel) {
             self.script.latent.sleep = Some(0.0);
             self.script.latent.finish_anim = Some((this, channel));
+        }
+    }
+
+    pub(super) fn set_anim_frame(&mut self, actor: ObjectId, channel: i32, frame: f32) {
+        let vertex = self.animated_mesh(actor).is_some_and(|(_, kind)| kind == MeshKind::Vertex);
+        let state = if vertex { self.valid_channel(actor, 0) } else { self.channel_mut(actor, channel) };
+        if let Some(state) = state {
+            state.frame = frame;
+        }
+    }
+
+    pub(super) fn stop_animating(&mut self, actor: ObjectId) {
+        let Some(instance) = self.instance_mut(actor) else { return };
+        let vertex = instance.kind == MeshKind::Vertex;
+        for state in &mut instance.channels {
+            state.rate = 0.0;
+            if vertex {
+                state.sequence = NameId::NONE;
+                state.frame = 0.0;
+            } else {
+                state.tween_rate = 0.0;
+            }
+        }
+    }
+
+    pub(super) fn freeze_anim_at(&mut self, actor: ObjectId, time: f32, channel: i32) {
+        if self.skeletal_mesh(actor).is_none() {
+            return;
+        }
+        let Some(sequence) = self.channel(actor, channel).map(|state| state.sequence) else { return };
+        let frames = self.find_sequence_with(actor, sequence, |s| s.frames).map_or(0.0, |(_, frames)| frames);
+        let at = if frames > FREEZE_MIN_FRAMES { time / frames } else { time };
+        if let Some(state) = self.channel_mut(actor, channel) {
+            state.frame = if at > 1.0 { 1.0 } else { at.max(0.0) };
+            state.rate = 0.0;
+            state.tween_rate = 0.0;
         }
     }
 

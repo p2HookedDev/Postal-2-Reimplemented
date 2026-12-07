@@ -44,16 +44,29 @@ impl World {
 
     fn wake_body(&mut self, handle: RigidBodyHandle) {
         let dormant = self.dormant.remove(&handle);
+        let held = self.held.remove(&handle);
         if let Some(body) = self.bodies.get_mut(handle) {
             if dormant {
                 body.set_body_type(RigidBodyType::Dynamic, false);
                 body.recompute_mass_properties_from_colliders(&self.colliders);
             }
+            if let Some((linvel, angvel)) = held {
+                body.set_linvel(linvel, false);
+                body.set_angvel(angvel, false);
+            }
             body.wake_up(true);
         }
     }
 
+    /// Unlike `sleep`, the body keeps its motion for its next wake, as Karma's disable does.
+    pub fn disable(&mut self, id: BodyId) {
+        let Some(motion) = self.bodies.get(id.0).filter(|_| !self.dormant.contains(&id.0)).map(|body| (body.linvel(), body.angvel())) else { return };
+        self.sleep(id);
+        self.held.insert(id.0, motion);
+    }
+
     pub fn sleep(&mut self, id: BodyId) {
+        self.held.remove(&id.0);
         if let Some(body) = self.bodies.get_mut(id.0) {
             body.set_linvel(Vector::ZERO, false);
             body.set_angvel(Vector::ZERO, false);

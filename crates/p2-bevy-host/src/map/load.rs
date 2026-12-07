@@ -58,9 +58,20 @@ fn begin_loads(
     mut failed: MessageWriter<MapFailed>,
 ) {
     let Some(LoadMap { package, url }) = loads.read().last().cloned() else { return };
+    let travel = url.is_some();
     match session.begin_load(&package, url, &mut t) {
         Ok(()) => next.set(MapState::Loading),
+        Err(error) if travel && t.play.world().is_some() => keep_level(&mut t, &error),
         Err(error) => fail_load(&mut failed, &mut next, &package, error),
+    }
+}
+
+/// As retail, a travel whose map cannot be opened leaves the level running and tells its player why.
+fn keep_level(t: &mut SceneTargets, error: &LoadError) {
+    bevy::log::warn!("travel: {error}");
+    let told = t.play.world_mut().and_then(|world| world.with_vm(|vm| vm.travel_failed(&error.to_string())));
+    if let Some(Err(error)) = told {
+        bevy::log::warn!("ClientTravelFailed: {error}");
     }
 }
 

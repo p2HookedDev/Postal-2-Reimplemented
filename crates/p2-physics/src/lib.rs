@@ -16,7 +16,7 @@ mod ragdoll;
 mod stepping;
 
 pub use hit::{Hit, Throw};
-pub use joints::{HingeDrive, JointCollision, JointFrame, JointId, JointKind, PlacedJoint, Steering, Suspension};
+pub use joints::{HingeDrive, HingeMotor, JointCollision, JointFrame, JointId, JointKind, PlacedJoint, Steering, Suspension};
 pub use parts::{Parts, SegmentHit};
 pub use ragdoll::{JointLimit, JointParams, PartParams, RagdollParams, shapes_inertia};
 
@@ -158,6 +158,7 @@ struct Hooks {
     started: Mutex<Vec<Started>>,
     impacts: Mutex<Vec<Impact>>,
     disabled: FxHashSet<(RigidBodyHandle, RigidBodyHandle)>,
+    disabled_statics: FxHashSet<(RigidBodyHandle, ColliderHandle)>,
     level_only: FxHashSet<RigidBodyHandle>,
     no_level: FxHashSet<RigidBodyHandle>,
     movers: FxHashSet<RigidBodyHandle>,
@@ -234,6 +235,12 @@ impl PhysicsHooks for Hooks {
         {
             return None;
         }
+        if !self.disabled_statics.is_empty() {
+            let off = |body: Option<RigidBodyHandle>, other: ColliderHandle| body.is_some_and(|b| self.disabled_statics.contains(&(b, other)));
+            if off(context.rigid_body1, context.collider2) || off(context.rigid_body2, context.collider1) {
+                return None;
+            }
+        }
         if !self.ever_joined.is_empty() {
             let passes = |body: Option<RigidBodyHandle>, other: ColliderHandle| body.is_some_and(|b| self.ever_joined.contains(&b)) && self.loose_only.contains(&other);
             if passes(context.rigid_body1, context.collider2) || passes(context.rigid_body2, context.collider1) {
@@ -272,11 +279,14 @@ pub struct World {
     hooks: Hooks,
     /// Dormant bodies stay fixed until woken: Rapier alone would wake a sleeping body as soon as its first contacts appear.
     dormant: FxHashSet<RigidBodyHandle>,
+    /// The linear and angular velocity a disabled body takes back when woken; Rapier zeroes a fixed body's.
+    held: FxHashMap<RigidBodyHandle, (Vector, Vector)>,
     forced: Vec<RigidBodyHandle>,
     level: Vec<ColliderHandle>,
     started: Vec<Started>,
     moving: FxHashMap<RigidBodyHandle, Pose>,
     cones: Vec<ragdoll::Cone>,
+    side_motors: FxHashMap<ImpulseJointHandle, ImpulseJointHandle>,
     ragdolls: Vec<ragdoll::Resting>,
     ground: Option<RigidBodyHandle>,
     pub rest_broken: [u32; 2],
@@ -315,11 +325,13 @@ impl World {
             ccd: CCDSolver::new(),
             hooks: Hooks::default(),
             dormant: FxHashSet::default(),
+            held: FxHashMap::default(),
             forced: Vec::new(),
             level: Vec::new(),
             started: Vec::new(),
             moving: FxHashMap::default(),
             cones: Vec::new(),
+            side_motors: FxHashMap::default(),
             ragdolls: Vec::new(),
             ground: None,
             rest_broken: [0; 2],
@@ -683,6 +695,87 @@ mod tests {
         }
         let velocity = world.velocity(body).unwrap();
         assert!((velocity[0] - 1.0).abs() < 0.01, "velocity {velocity:?}");
+    }
+
+    #[test]
+    fn a_force_or_torque_never_wakes_a_resting_body() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        floor(&mut world);
+        let body = world.add_body(&crate_box([100.0, -50.0, 16.0].into()));
+        for _ in 0..131 {
+            world.step(STEP);
+        }
+        assert!(world.is_sleeping(body));
+        let rest = world.pose(body).unwrap().0;
+        world.add_force(body, [5000.0, 0.0, 0.0].into(), None);
+        world.add_torque(body, [0.0, 0.0, 5000.0].into());
+        world.step(STEP);
+        assert!(world.is_sleeping(body) && world.pose(body).unwrap().0 == rest);
+    }
+
+    #[test]
+    fn a_disabled_body_takes_its_motion_back_when_woken_and_a_slept_one_does_not() {
+        let mut world = World::new([0.0; 3].into());
+        let body = world.add_body(&crate_box([0.0; 3].into()));
+        world.set_velocity(body, [100.0, 0.0, 0.0].into());
+        world.disable(body);
+        world.step(0.1);
+        assert_eq!(world.pose(body).unwrap().0, [0.0; 3].into());
+        world.wake(body);
+        assert_eq!(world.velocity(body), Some(p2_math::Vector::new(100.0, 0.0, 0.0)));
+        world.sleep(body);
+        world.wake(body);
+        assert_eq!(world.velocity(body), Some(p2_math::Vector::ZERO));
+    }
+
+    #[test]
+    fn a_ragdoll_velocity_wakes_no_part_and_a_disabled_part_holds_it() {
+        let mut world = World::new([0.0; 3].into());
+        let [awake, disabled] = [0.0, 100.0].map(|x| world.add_body(&crate_box([x, 0.0, 0.0].into())));
+        world.disable(disabled);
+        let velocity = p2_math::Vector::new(50.0, 0.0, 0.0);
+        world.set_ragdoll_velocity(&[awake, disabled], velocity);
+        assert!(world.is_sleeping(disabled) && world.velocity(awake) == Some(velocity));
+        world.wake(disabled);
+        assert_eq!(world.velocity(disabled), Some(velocity));
+    }
+
+    #[test]
+    fn a_body_falls_through_a_static_model_once_their_pair_is_off() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        let slab = world.add_static_hull(&slab_corners(0.0)).unwrap();
+        let [through, kept] = [-50.0, 50.0].map(|x| world.add_body(&crate_box([x, 0.0, 100.0].into())));
+        world.set_pair_collision(Solid::Body(through), Solid::Static(slab), false);
+        for _ in 0..60 {
+            world.step(STEP);
+        }
+        let z = |id| world.pose(id).unwrap().0.z;
+        assert!(z(through) < -40.0 && z(kept) > 10.0, "through at {}, kept at {}", z(through), z(kept));
+        world.remove_static(slab);
+        assert!(world.hooks.disabled_statics.is_empty());
+    }
+
+    #[test]
+    fn a_touch_or_a_joint_constrains_a_body() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        floor(&mut world);
+        let [resting, flying, hung] = [[0.0, 0.0, 16.0], [200.0, 0.0, 500.0], [400.0, 0.0, 500.0]].map(|at| world.add_body(&crate_box(at.into())));
+        let frame = JointFrame { anchor: [0.0; 3].into(), axes: [[1.0, 0.0, 0.0].into(), [0.0, 1.0, 0.0].into()] };
+        world.add_joint(&PlacedJoint { first: hung, second: None, frames: [frame, JointFrame { anchor: [400.0, 0.0, 500.0].into(), ..frame }], kind: JointKind::BallSocket, collision: JointCollision::Kept });
+        world.step(STEP);
+        assert!(world.is_constrained(resting) && world.is_constrained(hung) && !world.is_constrained(flying));
+    }
+
+    #[test]
+    fn a_tensor_set_without_an_offset_keeps_the_centre_of_mass() {
+        let mut world = World::new([0.0; 3].into());
+        let offset = p2_math::Vector::from([10.0, 0.0, -5.0]);
+        let tensor = [1000.0, 0.0, 0.0, 1000.0, 0.0, 1000.0];
+        let id = world.add_body(&BodyParams { inertia: Inertia::Tensor(tensor), com_offset: offset, ..crate_box([0.0; 3].into()) });
+        world.set_inertia(id, tensor.map(|x| x * 2.0), None);
+        assert_eq!(from_rapier(world.bodies[id.0].local_center_of_mass()), offset);
+        world.set_inertia(id, tensor, Some(p2_math::Vector::ZERO));
+        assert_eq!(from_rapier(world.bodies[id.0].local_center_of_mass()), p2_math::Vector::ZERO);
     }
 
     #[test]

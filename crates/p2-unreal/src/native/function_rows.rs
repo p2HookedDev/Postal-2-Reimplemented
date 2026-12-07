@@ -19,71 +19,21 @@ const GAME_INFO: &str = "GameInfo";
 const HUD: &str = "HUD";
 const INTERACTION: &str = "Interaction";
 const INTERACTION_MASTER: &str = "InteractionMaster";
-const INTERNET_LINK: &str = "InternetLink";
 const LEVEL_INFO: &str = "LevelInfo";
 const KVEHICLE: &str = "KVehicle";
 const PAWN: &str = "Pawn";
 const PLAYER_CONTROLLER: &str = "PlayerController";
-const PLAYER_INPUT: &str = "PlayerInput";
 const STATIONARY_WEAPONS: &str = "StationaryWeapons";
-const TCP_LINK: &str = "TcpLink";
-const UDP_LINK: &str = "UdpLink";
 const WARP_ZONE_INFO: &str = "WarpZoneInfo";
-const WEB_REQUEST: &str = "WebRequest";
-const WEB_RESPONSE: &str = "WebResponse";
 
-const BIND_PORT: &str = "BindPort";
 const CLIENT_MESSAGE: &str = "ClientMessage";
-const DRAW_3D_LINE: &str = "Draw3DLine";
-const READ_BINARY: &str = "ReadBinary";
-const READ_TEXT: &str = "ReadText";
-const RECEIVED_BINARY: &str = "ReceivedBinary";
-const RECEIVED_LINE: &str = "ReceivedLine";
-const RECEIVED_TEXT: &str = "ReceivedText";
 const RENDER_OVERLAYS: &str = "RenderOverlays";
-const SEND_BINARY: &str = "SendBinary";
-const SEND_TEXT: &str = "SendText";
 
-/// Keyed by (declaring class, function name). A `Stub` keeps its route; any other reason leaves the function unbound.
-pub const NOT_ROUTED: &[(&str, &str, Why)] = &[
-    (HUD, DRAW_3D_LINE, Why::Stub("drawn as Canvas.Draw3DLine in its LineColor; retail's HUD body is not compared")),
-    (INTERNET_LINK, "GameSpyGameName", Why::Network),
-    (INTERNET_LINK, "GameSpyValidate", Why::Network),
-    (INTERNET_LINK, "GetLastError", Why::Network),
-    (INTERNET_LINK, "GetLocalIP", Why::Network),
-    (INTERNET_LINK, "IpAddrToString", Why::Network),
-    (INTERNET_LINK, "IsDataPending", Why::Network),
-    (INTERNET_LINK, "ParseURL", Why::Network),
-    (INTERNET_LINK, "Resolve", Why::Network),
-    (INTERNET_LINK, "StringToIpAddr", Why::Network),
-    (TCP_LINK, BIND_PORT, Why::Network),
-    (TCP_LINK, "Close", Why::Network),
-    (TCP_LINK, "IsConnected", Why::Network),
-    (TCP_LINK, "Listen", Why::Network),
-    (TCP_LINK, "Open", Why::Network),
-    (TCP_LINK, READ_BINARY, Why::Network),
-    (TCP_LINK, READ_TEXT, Why::Network),
-    (TCP_LINK, SEND_BINARY, Why::Network),
-    (TCP_LINK, SEND_TEXT, Why::Network),
-    (UDP_LINK, BIND_PORT, Why::Network),
-    (UDP_LINK, READ_BINARY, Why::Network),
-    (UDP_LINK, READ_TEXT, Why::Network),
-    (UDP_LINK, SEND_BINARY, Why::Network),
-    (UDP_LINK, SEND_TEXT, Why::Network),
-    (WEB_REQUEST, "AddVariable", Why::Network),
-    (WEB_REQUEST, "DecodeBase64", Why::Network),
-    (WEB_REQUEST, "GetVariable", Why::Network),
-    (WEB_REQUEST, "GetVariableCount", Why::Network),
-    (WEB_REQUEST, "GetVariableNumber", Why::Network),
-    (WEB_RESPONSE, "ClearSubst", Why::Network),
-    (WEB_RESPONSE, "GetHTTPExpiration", Why::Network),
-    (WEB_RESPONSE, "IncludeBinaryFile", Why::Network),
-    (WEB_RESPONSE, "IncludeUHTM", Why::Network),
-    (WEB_RESPONSE, "LoadParsedUHTM", Why::Network),
-    (WEB_RESPONSE, "Subst", Why::Network),
-];
+const DEMO_ONLY: &str = "retail sends it only from demo recording and playback (DEMOREC, DEMOPLAY), a net-driver feature our engine lacks, so it is never sent";
 
-/// Events the VM or its host send by their script name rather than through the VM's event list.
+/// A `Stub` keeps its route; any other reason leaves the function unbound.
+pub const NOT_ROUTED: &[(&str, &str, Why)] = &[];
+
 pub const EVENTS_SENT_BY_NAME: &[&str] = &[
     "AddInteraction",
     "Desireability",
@@ -95,6 +45,7 @@ pub const EVENTS_SENT_BY_NAME: &[&str] = &[
     "PostLogin",
     "Process_KeyEvent",
     "Process_KeyType",
+    "Process_Message",
     "Process_PostRender",
     "Process_PreRender",
     "Process_Tick",
@@ -105,69 +56,47 @@ pub const EVENTS_NOT_SENT: &[(&str, &str, Why)] = &[
     ("Commandlet", "Main", Why::Editor),
     (ACTOR, "BeginEvent", Why::Script),
     (ACTOR, "BroadcastLocalizedMessage", Why::Script),
-    (ACTOR, "DemoPlaySound", Why::Network),
+    (ACTOR, "DemoPlaySound", Why::Stub(DEMO_ONLY)),
     (ACTOR, "EndEvent", Why::Script),
     (ACTOR, "FinishedInterpolation", Why::Script),
     (ACTOR, "KilledBy", Why::Script),
-    (ACTOR, "PostEditChange", Why::Editor),
     (ACTOR, "PostTeleport", Why::Script),
     (ACTOR, "PreTeleport", Why::Script),
-    (ACTOR, "TornOff", Why::Network),
+    (ACTOR, "TornOff", Why::Stub(DEMO_ONLY)),
     (ACTOR, "Trigger", Why::Script),
     (ACTOR, "UnTrigger", Why::Script),
     (ACTOR, "UsedBy", Why::Script),
     ("Console", "Message", Why::Script),
     (CONTROLLER, RENDER_OVERLAYS, Why::Script),
-    (GAME_INFO, "Broadcast", Why::Script),
+    (GAME_INFO, "Broadcast", Why::Network),
     (GAME_INFO, "BroadcastLocalized", Why::Script),
     (GAME_INFO, "GameEnding", Why::Script),
-    (GAME_INFO, "GetBeaconText", Why::Network),
+    (GAME_INFO, "GetBeaconText", Why::Script),
     (GAME_INFO, "PreLogin", Why::Network),
     (HUD, "ShowUpgradeMenu", Why::Script),
     (INTERACTION, "ConnectFailure", Why::Network),
-    (INTERACTION_MASTER, "Process_Message", Why::Script),
     (INTERACTION_MASTER, "RemoveInteraction", Why::Script),
     (INTERACTION_MASTER, "SetFocusTo", Why::Script),
     ("Inventory", RENDER_OVERLAYS, Why::Script),
     (KVEHICLE, "KDriverEnter", Why::Script),
     (KVEHICLE, "KDriverLeave", Why::Script),
-    (KVEHICLE, "KVehicleUpdateParams", Why::Script),
-    (LEVEL_INFO, "ServerTravel", Why::Script),
+    (LEVEL_INFO, "ServerTravel", Why::Network),
     (LEVEL_INFO, "SteamStatsReady", Why::Stub("retail sends it when Steam's stats arrive; we have no Steam client, so none ever arrive")),
     ("NavigationPoint", "Accept", Why::Script),
     (PAWN, CLIENT_MESSAGE, Why::Script),
     (PAWN, "SetAnimAction", Why::Script),
     (PAWN, "StopPlayFiring", Why::Script),
-    (PLAYER_CONTROLLER, CLIENT_MESSAGE, Why::Script),
-    (PLAYER_CONTROLLER, "ClientTravel", Why::Network),
-    (PLAYER_CONTROLLER, "ClientTravelFailed", Why::Network),
-    (PLAYER_CONTROLLER, "ProgressCommand", Why::Network),
+    (PLAYER_CONTROLLER, "ClientTravel", Why::Script),
     (PLAYER_CONTROLLER, "ReceiveLocalizedMessage", Why::Script),
-    (PLAYER_CONTROLLER, "SetProgressMessage", Why::Network),
-    (PLAYER_CONTROLLER, "SetProgressTime", Why::Network),
     (PLAYER_CONTROLLER, "TeamMessage", Why::Script),
-    (PLAYER_INPUT, PLAYER_INPUT, Why::Script),
-    (STATIONARY_WEAPONS, "Activated", Why::Script),
-    (STATIONARY_WEAPONS, "Deactivated", Why::Script),
+    (STATIONARY_WEAPONS, "Activated", Why::Network),
+    (STATIONARY_WEAPONS, "Deactivated", Why::Network),
     (WARP_ZONE_INFO, "ForceGenerate", Why::Script),
     ("Weapon", RENDER_OVERLAYS, Why::Script),
-    ("WeaponAttachment", "ThirdPersonEffects", Why::Script),
+    ("WeaponAttachment", "ThirdPersonEffects", Why::Network),
     ("FPSController", "ReviveFromStasis", Why::Script),
     ("FPSGameInfo", RENDER_OVERLAYS, Why::Script),
     (FPS_PAWN, "RotateTowards", Why::Script),
-    (INTERNET_LINK, "ResolveFailed", Why::Network),
-    (INTERNET_LINK, "Resolved", Why::Network),
-    (TCP_LINK, "Accepted", Why::Network),
-    (TCP_LINK, "Closed", Why::Network),
-    (TCP_LINK, "Opened", Why::Network),
-    (TCP_LINK, RECEIVED_BINARY, Why::Network),
-    (TCP_LINK, RECEIVED_LINE, Why::Network),
-    (TCP_LINK, RECEIVED_TEXT, Why::Network),
-    (UDP_LINK, RECEIVED_BINARY, Why::Network),
-    (UDP_LINK, RECEIVED_LINE, Why::Network),
-    (UDP_LINK, RECEIVED_TEXT, Why::Network),
-    (WEB_RESPONSE, SEND_BINARY, Why::Network),
-    (WEB_RESPONSE, SEND_TEXT, Why::Network),
 ];
 
 #[cfg(test)]

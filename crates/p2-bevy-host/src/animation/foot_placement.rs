@@ -15,8 +15,7 @@ use rustc_hash::FxHashSet;
 use super::drawn_pose::{Layer, apply_layers, base_pose, mesh_place, posed_origin, turn_about};
 use super::{Animated, AnimatedMesh, AnimationSystems, Poses, animate};
 use p2_host::settings::{ModernLevel, modern_on, modern_turned_off};
-use crate::map::LevelStatics;
-use crate::play::Play;
+use crate::play::{LevelStatics, Play};
 
 const STEP: f32 = 24.0;
 const RANGE: f32 = 2048.0;

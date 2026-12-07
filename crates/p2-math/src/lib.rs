@@ -102,6 +102,12 @@ pub fn turn(units: i32) -> f32 {
     radians(units & 0xffff)
 }
 
+/// Retail's sine table: 16384 steps per turn, read at (units >> 2) & 16383; the table holds sin(k · 2π / 16384) (unverified).
+#[inline]
+pub fn table_sin(units: i32) -> f32 {
+    (f64::from((units >> 2) & 0x3fff) * std::f64::consts::TAU / 16384.0).sin() as f32
+}
+
 #[inline]
 pub fn axes_at(radians: [f32; 3]) -> [Vector; 3] {
     let [(sp, cp), (sy, cy), (sr, cr)] = radians.map(f32::sin_cos);
@@ -508,6 +514,14 @@ mod tests {
         assert!(near(Rotator::new(0, 16384, 0).rotate(Vector::new(1.0, 0.0, 0.0)), Vector::new(0.0, 1.0, 0.0)));
         assert!(near(Rotator::new(16384, 0, 0).vector(), Vector::new(0.0, 0.0, 1.0)));
         assert!(near(Rotator::new(0, 0, 16384).axes()[1], Vector::new(0.0, 0.0, -1.0)));
+    }
+
+    #[test]
+    fn the_sine_table_steps_every_four_units() {
+        assert_eq!(table_sin(3), 0.0);
+        assert_eq!(table_sin(QUARTER_TURN), 1.0);
+        assert_eq!(table_sin(-QUARTER_TURN), -1.0);
+        assert_eq!(table_sin(65536 + 4), table_sin(4));
     }
 
     #[test]

@@ -20,7 +20,7 @@ enum Command {
     ToggleFullscreen,
     FullscreenWindowed,
     SetRes,
-    ViewportSetting,
+    Picture(Picture),
     Cinematics,
     CinematicsRatio,
     SetMouse,
@@ -68,9 +68,9 @@ const COMMANDS: [(&str, Form, Command); 43] = [
     ("setfullscreenwindowed", Form::Whole, Command::FullscreenWindowed),
     ("setres", Form::Args, Command::SetRes),
     ("setrenderdeviceogl", Form::Args, Command::Ignored),
-    ("brightness", Form::Args, Command::ViewportSetting),
-    ("contrast", Form::Args, Command::ViewportSetting),
-    ("gamma", Form::Args, Command::ViewportSetting),
+    ("brightness", Form::Word, Command::Picture(Picture::Brightness)),
+    ("contrast", Form::Word, Command::Picture(Picture::Contrast)),
+    ("gamma", Form::Word, Command::Picture(Picture::Gamma)),
     ("cinematics", Form::Word, Command::Cinematics),
     ("cinematicsratio", Form::Word, Command::CinematicsRatio),
     ("setmouse", Form::Args, Command::SetMouse),
@@ -114,6 +114,57 @@ fn console_word(command: &str) -> Option<(Command, &str)> {
         };
         matched.then(|| (parsed, &command[word.len() + usize::from(matches!(form, Form::Args))..]))
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Picture {
+    Brightness,
+    Contrast,
+    Gamma,
+}
+
+const PICTURE_STEP: f32 = 0.1;
+
+impl Picture {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Brightness => "Brightness",
+            Self::Contrast => "Contrast",
+            Self::Gamma => "Gamma",
+        }
+    }
+
+    fn value(self, arg: &str, now: f32) -> f32 {
+        let (wrap_at, wrap_to, reset, low, high) = match self {
+            Self::Brightness => (0.9, 0.0, 0.5, 0.0, 1.0),
+            Self::Contrast => (0.9, 0.0, 0.5, 0.0, 2.0),
+            Self::Gamma => (2.4, 0.5, 1.7, 0.5, 2.5),
+        };
+        let arg = arg.trim();
+        if arg.starts_with('+') {
+            if now >= wrap_at { wrap_to } else { now + PICTURE_STEP }
+        } else if arg.is_empty() {
+            reset
+        } else {
+            crate::config::atof(arg).clamp(low, high)
+        }
+    }
+
+    fn message(self, value: f32) -> String {
+        match self {
+            Self::Gamma => format!("{} {value:.1}", self.key()),
+            Self::Brightness | Self::Contrast => format!("{} {}", self.key(), (value * 10.0) as i32),
+        }
+    }
+}
+
+fn picture_command<L: LoaderRef>(vm: &mut Vm<L>, picture: Picture, arg: &str) -> Result<(), Error> {
+    let key = picture.key();
+    let now = vm.viewport_setting(key).trim().parse().unwrap_or(0.0);
+    let value = picture.value(arg, now);
+    vm.set_command(&format!("{} {key} {value}", crate::VIEWPORT_MANAGER))?;
+    let Some(player) = vm.player() else { return Ok(()) };
+    vm.event(player, crate::states::Event::ClientMessage, [Value::Str(picture.message(value).into()), Value::Name(NameId::NONE)])
 }
 
 const ENGINE_PACKAGE: &str = "engine";
@@ -164,13 +215,30 @@ fn seconds() -> f64 {
     START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() + 16_777_216.0
 }
 
+const MASTERLESS_INTERACTION: &str = "Attempt to execute a console command through an Interaction that is without a master";
+
 const SOCIAL_URLS: [&str; 3] = ["https://www.facebook.com/rwsstudiosllc", "https://twitter.com/RWSstudios", "http://www.runningwithscissors.com/"];
 
 pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Platform, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
     let value = match native {
         group::Platform::ConsoleCommand => {
-            let (answer, handled) = console_command(vm, str_arg(args, 0))?;
-            if this.is_some_and(|this| vm.store.is_a(this, Kind::Interaction)) { Value::Bool(handled) } else { Value::Str(answer.into()) }
+            let interaction = this.filter(|&this| vm.store.is_a(this, Kind::Interaction));
+            if interaction.is_some_and(|interaction| vm.store.read_or(interaction, classes::Interaction::Master, None).is_none()) {
+                vm.diagnostics.log.push(MASTERLESS_INTERACTION.to_owned());
+                return Ok(Some(Value::Bool(false)));
+            }
+            let chain = match this {
+                Some(actor) if interaction.is_none() && !vm.store.is_a(actor, Kind::PlayerController) => ExecChain::Engine,
+                _ => ExecChain::Viewport,
+            };
+            let (answer, handled) = console_command(vm, str_arg(args, 0), chain)?;
+            if interaction.is_none() {
+                return Ok(Some(Value::Str(answer.into())));
+            }
+            if !answer.is_empty() {
+                vm.process_message(&answer, crate::client::LOG_MESSAGE_LIFE)?;
+            }
+            Value::Bool(handled)
         }
         group::Platform::IsDemoBuild | group::Platform::PlatformIsSteamDeck | group::Platform::PlatformIsMacOS | group::Platform::PlatformIsUnix | group::Platform::IsSteamBuild => Value::Bool(false),
         group::Platform::SteamOwnsDLC | group::Platform::SteamOwnsGame => Value::Bool(u32::try_from(int_arg(args, 0)).is_ok_and(|app| vm.options.steam_apps.contains(&app))),
@@ -233,9 +301,10 @@ pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Platf
         group::Platform::Log => {
             let tag = name_arg(args, 1);
             let tag = if tag == NameId::NONE { SCRIPT_LOG } else { vm.store.name(tag) };
-            let text = LOG_TIMING.lock().map_or_else(|_| str_arg(args, 0).to_owned(), |mut timing| timing.text(str_arg(args, 0), seconds()));
+            let now = seconds();
+            let text = LOG_TIMING.lock().map_or_else(|_| str_arg(args, 0).to_owned(), |mut timing| timing.text(str_arg(args, 0), now));
             if !suppressed(vm, tag) {
-                let line = format!("{tag}: {text}");
+                let line = if bool_arg(args, 2) { format!("{tag}: [{now:.6}] {text}") } else { format!("{tag}: {text}") };
                 vm.diagnostics.log.push(line);
             }
             return Ok(None);
@@ -272,13 +341,21 @@ fn reset_config<L: LoaderRef>(vm: &mut Vm<L>, class: ClassId) {
     vm.reload_config(class);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExecChain {
+    Engine,
+    Viewport,
+}
+
 #[expect(clippy::too_many_lines, reason = "one arm per console command word of the table")]
-fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(String, bool), Error> {
-    if let Some(answer) = vm.input_command(command) {
+fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str, chain: ExecChain) -> Result<(String, bool), Error> {
+    if chain == ExecChain::Viewport
+        && let Some(answer) = vm.input_command(command)
+    {
         return Ok((answer, true));
     }
     let Some((parsed, rest)) = console_word(command) else {
-        if !vm.player_console_exec(command)? {
+        if chain == ExecChain::Engine || !vm.player_console_exec(command)? {
             vm.diagnostics.log.push(format!("ConsoleCommand: {command}"));
             return Ok((String::new(), false));
         }
@@ -308,12 +385,11 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
             String::new()
         }
         Command::SetRes => {
-            vm.set_res(rest);
+            vm.set_res(rest)?;
             String::new()
         }
-        Command::ViewportSetting => {
-            let (name, value) = command.split_once(' ').unwrap_or_default();
-            vm.set_command(&format!("{} {name} {value}", crate::VIEWPORT_MANAGER));
+        Command::Picture(picture) => {
+            picture_command(vm, picture, rest)?;
             String::new()
         }
         Command::Cinematics => {
@@ -339,11 +415,11 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
         }
         Command::NetSpeed => {
             let speed: i32 = rest.trim().parse().unwrap_or(0);
-            vm.set_command(&format!("Engine.Player ConfiguredInternetSpeed {speed}"));
+            vm.set_command(&format!("Engine.Player ConfiguredInternetSpeed {speed}"))?;
             String::new()
         }
         Command::Disconnect => {
-            vm.host.commands.push(HostCommand::Travel(crate::entry::ENTRY_MAP.to_owned()));
+            vm.host.commands.push(HostCommand::Travel(format!("{}?{}", crate::entry::ENTRY_MAP, crate::travel::DISCONNECT)));
             String::new()
         }
         Command::ShowMouse | Command::HideMouse => {
@@ -379,7 +455,7 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
         Command::GmTime => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs()).to_string(),
         Command::IsKeyBind => (if vm.is_key_bound(rest) { "1" } else { "0" }).to_owned(),
         Command::Set => {
-            vm.set_command(rest);
+            vm.set_command(rest)?;
             String::new()
         }
         Command::Get => vm.get_command(rest),
@@ -429,11 +505,60 @@ mod tests {
     }
 
     #[test]
+    fn picture_settings_step_wrap_reset_and_clamp_like_retail() {
+        use super::{Command, Picture, console_word};
+        assert_eq!(console_word("Brightness"), Some((Command::Picture(Picture::Brightness), "")));
+        assert!((Picture::Brightness.value(" +", 0.5) - 0.6).abs() < 1e-6);
+        assert_eq!(Picture::Brightness.value("+", 0.9), 0.0);
+        assert_eq!(Picture::Brightness.value("", 0.2), 0.5);
+        assert_eq!(Picture::Contrast.value(" 5", 0.0), 2.0);
+        assert_eq!(Picture::Contrast.value(" 1.25x", 0.0), 1.25);
+        assert_eq!(Picture::Gamma.value("+", 2.4), 0.5);
+        assert_eq!(Picture::Gamma.value(" 0.1", 1.0), 0.5);
+        assert_eq!(Picture::Gamma.value("", 0.0), 1.7);
+        assert_eq!([Picture::Brightness.message(0.69), Picture::Contrast.message(2.0), Picture::Gamma.message(1.7)], ["Brightness 6", "Contrast 20", "Gamma 1.7"]);
+    }
+
+    #[test]
     fn console_command_says_whether_it_ran() {
         let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
         let mut vm = Vm::new(&loader);
-        assert_eq!(super::console_command(&mut vm, "flush").unwrap(), (String::new(), true));
-        assert_eq!(super::console_command(&mut vm, "nosuchcommand").unwrap(), (String::new(), false));
+        assert_eq!(super::console_command(&mut vm, "flush", super::ExecChain::Viewport).unwrap(), (String::new(), true));
+        assert_eq!(super::console_command(&mut vm, "nosuchcommand", super::ExecChain::Viewport).unwrap(), (String::new(), false));
+    }
+
+    #[test]
+    fn a_masterless_interaction_runs_no_command_and_an_actor_asks_only_the_engine() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let interaction = package.class("Interaction", None);
+        package.property(interaction, "Master", PropertyType::Object, 0);
+        package.class("Actor", None);
+        let dir = package.write_to_temp("console-callers").unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let [interaction, actor] = ["Interaction", "Actor"].map(|name| {
+            let class = vm.find_class("Fixture", name).unwrap();
+            vm.new_object(class, None)
+        });
+        let ask = |vm: &mut Vm<std::sync::Arc<Loader>>, this: crate::ObjectId, text: &str| vm.call_native("ConsoleCommand", Some(this), &mut [Value::Str(text.into())]).unwrap();
+        assert_eq!(ask(&mut vm, interaction, "CINEMATICS 1"), Some(Value::Bool(false)));
+        assert_eq!(vm.cinematics(), None);
+        assert_eq!(ask(&mut vm, actor, "ISKEYDOWN 18"), Some(Value::Str(String::new().into())));
+        assert_eq!(super::console_command(&mut vm, "ISKEYDOWN 18", super::ExecChain::Viewport).unwrap(), ("0".to_owned(), true));
+        assert_eq!(ask(&mut vm, actor, "CINEMATICS 1"), Some(Value::Str(String::new().into())));
+        assert_eq!(vm.cinematics(), Some(1.66));
+    }
+
+    #[test]
+    fn a_log_with_a_timestamp_puts_the_engine_seconds_after_the_tag() {
+        let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        vm.call_native("Log", None, &mut [Value::Str("hello".to_owned().into()), Value::Name(crate::NameId::NONE), Value::Bool(true)]).unwrap();
+        let line = vm.diagnostics.log.last().unwrap();
+        let stamp = line.strip_prefix("ScriptLog: [").and_then(|rest| rest.strip_suffix("] hello")).unwrap();
+        assert_eq!(stamp.split_once('.').map(|(_, decimals)| decimals.len()), Some(6));
     }
 
     #[test]

@@ -15,7 +15,7 @@ use rustc_hash::FxHashMap;
 pub struct StaticCollision {
     pub model: Model,
     pub terrains: Vec<Terrain>,
-    pub meshes: Vec<MeshCollision>,
+    pub meshes: Vec<Arc<MeshCollision>>,
     pub mesh_set: MeshSet,
     pub solid_meshes: Vec<MeshCollision>,
     pub solid_set: MeshSet,

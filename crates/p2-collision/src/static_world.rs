@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use p2_assets::{Model, Terrain};
 use p2_math::Vector;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
-    BspHulls, Hit, MeshCollision, Primitive, Sides, box_check, fast_line_check, line_check_node, mesh_box_check, mesh_box_overlaps, mesh_line_check, mesh_line_check_at, point_check, point_zone,
-    pull_back, pull_back_units, terrain_box_check, terrain_line_check, zone_hops,
+    BspHulls, CYLINDER_PULL_BACK, Hit, MeshCollision, Primitive, Sides, box_check, fast_line_check, line_check_node, line_pull_back_units, mesh_box_check, mesh_box_overlaps, mesh_line_check,
+    mesh_line_check_at, point_check, point_zone, pull_back, pull_back_units, segment_cylinder, terrain_box_check, terrain_line_check, zone_hops,
 };
 
 const GRID_CELL: f32 = 512.0;
@@ -22,10 +22,87 @@ pub enum Struck {
     Actor(u32),
 }
 
+#[derive(Clone)]
 pub struct StaticShape {
     pub shape: Arc<MeshCollision>,
     pub primitive: Primitive,
     pub owner: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StaticCylinder {
+    pub owner: u32,
+    pub location: Vector,
+    pub radius: f32,
+    pub height: f32,
+}
+
+impl StaticCylinder {
+    fn bounds(&self) -> (Vector, Vector) {
+        let reach = Vector::new(self.radius, self.radius, self.height);
+        (self.location - reach, self.location + reach)
+    }
+
+    fn line_check(&self, start: Vector, end: Vector) -> Option<Hit> {
+        let hit = segment_cylinder(start, end, self.location, self.radius, self.height)?;
+        Some(pull_back(start, end, hit, CYLINDER_PULL_BACK * (end - start).size()))
+    }
+}
+
+#[derive(Clone)]
+pub enum LineShape {
+    Mesh(StaticShape),
+    Cylinder(StaticCylinder),
+}
+
+impl LineShape {
+    pub fn owner(&self) -> u32 {
+        match self {
+            Self::Mesh(shape) => shape.owner,
+            Self::Cylinder(cylinder) => cylinder.owner,
+        }
+    }
+
+    fn line_check(&self, start: Vector, end: Vector) -> Option<Hit> {
+        match self {
+            Self::Mesh(shape) => mesh_line_check([&*shape.shape], start, end).map(|hit| pull_back(start, end, hit, line_pull_back_units(shape.primitive, (end - start).size()))),
+            Self::Cylinder(cylinder) => cylinder.line_check(start, end),
+        }
+    }
+}
+
+impl PartialEq for LineShape {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Mesh(a), Self::Mesh(b)) => Arc::ptr_eq(&a.shape, &b.shape) && a.primitive == b.primitive && a.owner == b.owner,
+            (Self::Cylinder(a), Self::Cylinder(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Default, Clone, PartialEq)]
+pub struct LineSource {
+    pub owners: Vec<u32>,
+    pub shapes: Vec<LineShape>,
+    pub level_only: bool,
+}
+
+#[derive(Default)]
+pub struct LineOverlay {
+    off: FxHashSet<u32>,
+    shapes: Vec<LineShape>,
+    sources: FxHashMap<u32, LineSource>,
+}
+
+impl LineOverlay {
+    pub fn new(off: FxHashSet<u32>, shapes: Vec<LineShape>, sources: FxHashMap<u32, LineSource>) -> Self {
+        Self { off, shapes, sources }
+    }
+
+    pub fn source(&self, source: u32) -> Option<&LineSource> {
+        self.sources.get(&source)
+    }
 }
 
 struct StaticTerrain {
@@ -44,8 +121,10 @@ pub struct StaticWorld {
     terrains: Vec<StaticTerrain>,
     lines: Vec<StaticShape>,
     boxes: Vec<StaticShape>,
+    cylinders: Vec<StaticCylinder>,
     line_grid: ShapeGrid,
     box_grid: ShapeGrid,
+    cylinder_grid: ShapeGrid,
 }
 
 fn earliest<T>(a: &(T, Hit), b: &(T, Hit)) -> Ordering {
@@ -71,13 +150,24 @@ impl StaticWorld {
     }
 
     pub fn with_shapes(mut self, lines: Vec<StaticShape>, boxes: Vec<StaticShape>) -> Self {
-        (self.line_grid, self.box_grid) = (ShapeGrid::new(&lines), ShapeGrid::new(&boxes));
+        let bounds = |shapes: &[StaticShape]| ShapeGrid::new(shapes.iter().map(|shape| shape.shape.bounds()));
+        (self.line_grid, self.box_grid) = (bounds(&lines), bounds(&boxes));
         (self.lines, self.boxes) = (lines, boxes);
+        self
+    }
+
+    pub fn with_cylinders(mut self, cylinders: Vec<StaticCylinder>) -> Self {
+        self.cylinder_grid = ShapeGrid::new(cylinders.iter().map(StaticCylinder::bounds));
+        self.cylinders = cylinders;
         self
     }
 
     pub fn terrains(&self) -> impl Iterator<Item = &Terrain> {
         self.terrains.iter().map(|t| &t.terrain)
+    }
+
+    pub fn terrain_owned_by(&self, owner: u32) -> Option<&Terrain> {
+        self.terrains.iter().find(|t| t.owner == owner).map(|t| &t.terrain)
     }
 
     pub fn box_owners(&self) -> impl Iterator<Item = u32> {
@@ -119,10 +209,37 @@ impl StaticWorld {
         self.model.as_ref().is_some_and(|model| point_check(model, &self.hulls, location, extent).is_some())
     }
 
-    /// The first hit of the level and its static world geometry, and for a line on the BSP the node it hit.
-    pub fn trace(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Struck, Hit, Option<usize>)> {
-        let meshes = self.meshes(start, end, extent).map(|(owner, hit)| (Struck::Actor(owner), hit, None));
+    pub fn trace(&self, start: Vector, end: Vector, extent: Vector, keep: impl Fn(u32) -> bool) -> Option<(Struck, Hit, Option<usize>)> {
+        let meshes = self.meshes(start, end, extent, keep).map(|(owner, hit)| (Struck::Actor(owner), hit, None));
         self.level(start, end, extent).into_iter().chain(meshes).min_by(|a, b| a.1.time.total_cmp(&b.1.time))
+    }
+
+    pub fn line_now(&self, start: Vector, end: Vector, overlay: &LineOverlay, source: Option<&LineSource>) -> Option<Hit> {
+        let (owners, own_shapes, level_only): (&[u32], &[LineShape], bool) = match source {
+            Some(source) => (&source.owners, &source.shapes, source.level_only),
+            None => (&[], &[], false),
+        };
+        let level = self.level(start, end, Vector::ZERO);
+        let reach = level.as_ref().map_or(1.0, |(_, hit, _)| hit.time);
+        let level = level.filter(|(struck, ..)| self.struck_owner(*struck).is_none_or(|owner| !owners.contains(&owner))).map(|(_, hit, _)| hit);
+        if level_only {
+            return level;
+        }
+        let keep = |owner: u32| !overlay.off.contains(&owner) && !owners.contains(&owner);
+        let meshes = self.meshes(start, end, Vector::ZERO, keep).map(|(_, hit)| hit);
+        let cylinders = self.cylinder_grid.with_near(start, end, 0.0, |near| {
+            near.iter().map(|&i| &self.cylinders[i]).filter(|cylinder| keep(cylinder.owner)).filter_map(|cylinder| cylinder.line_check(start, end)).min_by(|a, b| a.time.total_cmp(&b.time))
+        });
+        let added = overlay.shapes.iter().chain(own_shapes).filter(|shape| !owners.contains(&shape.owner())).filter_map(|shape| shape.line_check(start, end));
+        let actors = meshes.into_iter().chain(cylinders).chain(added).filter(|hit| hit.time <= reach);
+        level.into_iter().chain(actors).min_by(|a, b| a.time.total_cmp(&b.time))
+    }
+
+    fn struck_owner(&self, struck: Struck) -> Option<u32> {
+        match struck {
+            Struck::Bsp => self.level_owner,
+            Struck::Actor(owner) => Some(owner),
+        }
     }
 
     pub fn level(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Struck, Hit, Option<usize>)> {
@@ -136,30 +253,28 @@ impl StaticWorld {
         bsp.into_iter().chain(terrain).min_by(|a, b| a.1.time.total_cmp(&b.1.time))
     }
 
-    /// The static world geometry: the line shapes for a line, else the box shapes.
-    pub fn meshes(&self, start: Vector, end: Vector, extent: Vector) -> Option<(u32, Hit)> {
+    pub fn meshes(&self, start: Vector, end: Vector, extent: Vector, keep: impl Fn(u32) -> bool) -> Option<(u32, Hit)> {
         if extent != Vector::ZERO {
-            return self.mesh_boxes(start, end, extent);
+            return self.mesh_boxes(start, end, extent, keep);
         }
         let length = (end - start).size();
-        self.line_grid
-            .with_near(start, end, 0.0, |near| {
-                let (hit, index, _) = mesh_line_check_at(near.iter().map(|&i| &*self.lines[i].shape), start, end)?;
-                Some((self.lines[*near.get(index)?].owner, hit))
-            })
-            .map(|(owner, hit)| (owner, pull_back(start, end, hit, pull_back_units(Primitive::StaticMesh, length))))
+        let keep = &keep;
+        self.line_grid.with_near(start, end, 0.0, |near| {
+            let kept = || near.iter().map(move |&i| &self.lines[i]).filter(move |shape| keep(shape.owner));
+            let (hit, index, _) = mesh_line_check_at(kept().map(|shape| &*shape.shape), start, end)?;
+            let shape = kept().nth(index)?;
+            Some((shape.owner, pull_back(start, end, hit, line_pull_back_units(shape.primitive, length))))
+        })
     }
 
-    /// The terrains and the box shapes, without the BSP.
-    pub fn terrain_and_boxes(&self, start: Vector, end: Vector, extent: Vector) -> Option<(u32, Hit)> {
+    pub fn terrain_and_boxes(&self, start: Vector, end: Vector, extent: Vector, keep: impl Fn(u32) -> bool) -> Option<(u32, Hit)> {
         let terrain = self.terrain_hits(start, end, LEVEL_PULL_BACK, |t| terrain_box_check(t, start, end, extent));
-        terrain.chain(self.mesh_boxes(start, end, extent)).min_by(earliest)
+        terrain.chain(self.mesh_boxes(start, end, extent, keep)).min_by(earliest)
     }
 
-    /// The terrains and the line shapes, without the BSP and without pulling the hit back.
-    pub fn lines(&self, start: Vector, end: Vector) -> Option<Hit> {
+    pub fn lines(&self, start: Vector, end: Vector, keep: impl Fn(u32) -> bool) -> Option<Hit> {
         let terrain = self.terrain_hits(start, end, 0.0, |t| terrain_line_check(t, start, end, Sides::FrontOnly)).map(|(_, hit)| hit);
-        let mesh = self.line_grid.with_near(start, end, 0.0, |near| mesh_line_check(near.iter().map(|&i| &*self.lines[i].shape), start, end));
+        let mesh = self.line_grid.with_near(start, end, 0.0, |near| mesh_line_check(near.iter().map(|&i| &self.lines[i]).filter(|shape| keep(shape.owner)).map(|shape| &*shape.shape), start, end));
         terrain.chain(mesh).min_by(|a, b| a.time.total_cmp(&b.time))
     }
 
@@ -175,11 +290,12 @@ impl StaticWorld {
         })
     }
 
-    fn mesh_boxes(&self, start: Vector, end: Vector, extent: Vector) -> Option<(u32, Hit)> {
+    fn mesh_boxes(&self, start: Vector, end: Vector, extent: Vector, keep: impl Fn(u32) -> bool) -> Option<(u32, Hit)> {
         let length = (end - start).size();
         self.box_grid.with_near(start, end, extent.x.max(extent.y), |near| {
             near.iter()
                 .map(|&i| &self.boxes[i])
+                .filter(|shape| keep(shape.owner))
                 .filter_map(|shape| mesh_box_check([&*shape.shape], start, end, extent).map(|hit| (shape.owner, pull_back(start, end, hit, pull_back_units(shape.primitive, length)))))
                 .min_by(earliest)
         })
@@ -229,10 +345,10 @@ struct ShapeGrid {
 }
 
 impl ShapeGrid {
-    fn new(shapes: &[StaticShape]) -> Self {
-        let mut grid = Self { count: shapes.len(), ..Self::default() };
-        for (index, placed) in shapes.iter().enumerate() {
-            let (min, max) = placed.shape.bounds();
+    fn new(bounds: impl Iterator<Item = (Vector, Vector)>) -> Self {
+        let mut grid = Self::default();
+        for (index, (min, max)) in bounds.enumerate() {
+            grid.count = index + 1;
             match grid_cells(min, max) {
                 Some((xs, ys)) => {
                     for x in xs {
@@ -323,24 +439,57 @@ mod tests {
         let (above, below) = (at(2.5, 1.5, 400.0), at(2.5, 1.5, -400.0));
         let struck = |zone_owners: Vec<Option<u32>>, holds: bool| {
             let world = StaticWorld::new(None, zone_owners, Some(1)).with_terrains([(test_terrain(), 9)], |zone| holds && zone == 7);
-            world.trace(above, below, Vector::ZERO).map(|(struck, ..)| struck)
+            world.trace(above, below, Vector::ZERO, |_| true).map(|(struck, ..)| struck)
         };
         assert_eq!(struck(vec![Some(7)], true), Some(Struck::Actor(9)));
         assert_eq!(struck(vec![Some(7)], false), None);
         assert_eq!(struck(Vec::new(), true), None);
     }
 
+    fn slab(x: f32, y: f32, z: f32) -> Arc<MeshCollision> {
+        Arc::new(MeshCollision::placed([[[x - 50.0, y - 50.0, z], [x + 50.0, y - 50.0, z], [x, y + 50.0, z]]], Vector::ZERO, Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO))
+    }
+
     #[test]
     fn lines_see_only_the_line_shapes_and_boxes_only_the_box_shapes() {
-        let slab = |z: f32| Arc::new(MeshCollision::placed([[[-50.0, -50.0, z], [50.0, -50.0, z], [0.0, 50.0, z]]], Vector::ZERO, Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO));
-        let line = StaticShape { shape: slab(-5.0), primitive: Primitive::StaticMesh, owner: 3 };
-        let boxed = StaticShape { shape: slab(5.0), primitive: Primitive::StaticMesh, owner: 4 };
+        let line = StaticShape { shape: slab(0.0, 0.0, -5.0), primitive: Primitive::StaticMesh, owner: 3 };
+        let boxed = StaticShape { shape: slab(0.0, 0.0, 5.0), primitive: Primitive::StaticMesh, owner: 4 };
         let world = StaticWorld::new(None, Vec::new(), None).with_shapes(vec![line], vec![boxed]);
         let (from, to) = (Vector::new(0.0, 0.0, 20.0), Vector::new(0.0, 0.0, -20.0));
-        let (struck, hit, _) = world.trace(from, to, Vector::ZERO).expect("the line shape");
+        let (struck, hit, _) = world.trace(from, to, Vector::ZERO, |_| true).expect("the line shape");
         assert!(struck == Struck::Actor(3) && hit.location.z < 0.0, "{struck:?} {hit:?}");
-        let (struck, hit, _) = world.trace(from, to, Vector::new(1.0, 1.0, 1.0)).expect("the box shape");
+        let (struck, hit, _) = world.trace(from, to, Vector::new(1.0, 1.0, 1.0), |_| true).expect("the box shape");
         assert!(struck == Struck::Actor(4) && hit.location.z > 0.0, "{struck:?} {hit:?}");
         assert_eq!(world.box_owners().collect::<Vec<_>>(), [4]);
+        assert!(world.trace(from, to, Vector::ZERO, |owner| owner != 3).is_none());
+    }
+
+    #[test]
+    fn the_particle_line_follows_the_overlay_and_pulls_back_from_a_brush_half_a_unit() {
+        let brush = StaticShape { shape: slab(0.0, 0.0, -5.0), primitive: Primitive::Brush, owner: 3 };
+        let post = StaticCylinder { owner: 6, location: Vector::new(0.0, 0.0, -30.0), radius: 10.0, height: 5.0 };
+        let world = StaticWorld::new(None, Vec::new(), None).with_shapes(vec![brush], Vec::new()).with_cylinders(vec![post]);
+        let (from, to) = (Vector::new(0.0, 0.0, 20.0), Vector::new(0.0, 0.0, -60.0));
+        let z = |overlay: &LineOverlay, source: Option<&LineSource>| world.line_now(from, to, overlay, source).map(|hit| hit.location.z);
+        assert!(z(&LineOverlay::default(), None).is_some_and(|z| (z + 4.5).abs() < 1e-3));
+        let off = |owners: &[u32]| owners.iter().copied().collect::<FxHashSet<u32>>();
+        assert!(z(&LineOverlay::new(off(&[3]), Vec::new(), FxHashMap::default()), None).is_some_and(|z| (-25.5..-24.5).contains(&z)));
+        let urn = LineShape::Mesh(StaticShape { shape: slab(0.0, 0.0, -40.0), primitive: Primitive::StaticMesh, owner: 8 });
+        let overlay = LineOverlay::new(off(&[3, 6]), vec![urn], FxHashMap::default());
+        assert!(z(&overlay, None).is_some_and(|z| (z + 39.0).abs() < 1e-3));
+        assert_eq!(z(&overlay, Some(&LineSource { owners: vec![8], ..LineSource::default() })), None);
+    }
+
+    #[test]
+    fn the_particle_line_skips_its_owners_but_never_reaches_past_the_level() {
+        let (above, below) = (at(2.5, 1.5, 400.0), at(2.5, 1.5, -400.0));
+        let world = StaticWorld::new(None, vec![Some(7)], Some(1)).with_terrains([(test_terrain(), 9)], |zone| zone == 7);
+        let shape = |z: f32| LineShape::Mesh(StaticShape { shape: slab(above.x, above.y, z), primitive: Primitive::StaticMesh, owner: 5 });
+        let underground = LineOverlay::new(FxHashSet::default(), vec![shape(below.z + 10.0)], FxHashMap::default());
+        let ground = world.line_now(above, below, &underground, None).expect("the terrain");
+        assert_eq!(world.line_now(above, below, &underground, Some(&LineSource { owners: vec![9], ..LineSource::default() })), None);
+        let overhead = LineOverlay::new(FxHashSet::default(), vec![shape(above.z - 10.0)], FxHashMap::default());
+        assert!(world.line_now(above, below, &overhead, None).is_some_and(|hit| hit.time < ground.time));
+        assert_eq!(world.line_now(above, below, &overhead, Some(&LineSource { level_only: true, ..LineSource::default() })), Some(ground));
     }
 }

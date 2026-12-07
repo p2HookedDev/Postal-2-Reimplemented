@@ -82,7 +82,7 @@ impl MoveHit {
     pub(crate) const NONE: Self = Self { time: 1.0, normal: Vector::ZERO, actor: None };
 }
 
-pub(crate) const CYLINDER_PULL_BACK: f32 = 0.001;
+pub(crate) use p2_collision::CYLINDER_PULL_BACK;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Toward {
@@ -197,6 +197,7 @@ mod base;
 mod falling;
 pub(crate) use falling::fall_velocity;
 mod pawn;
+pub(crate) use pawn::PawnStep;
 mod rotation;
 mod sweep;
 mod walking;
@@ -238,5 +239,13 @@ mod tests {
     fn corner_slides_along_the_crease() {
         let wall = two_wall_adjust([1.0, 0.0, 0.0].into(), [10.0, 10.0, 0.0].into(), [0.0, -1.0, 0.0].into(), [-0.7, -0.7, 0.0].into(), 0.5);
         assert!((wall[0] - 5.0).abs() < 1e-4 && wall[1].abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_wide_corner_slides_along_the_new_wall_unless_that_turns_back() {
+        let slide = two_wall_adjust([1.0, 0.0, 0.0].into(), [10.0, 10.0, 0.0].into(), [0.0, -1.0, 0.0].into(), [0.6, -0.8, 0.0].into(), 0.5);
+        assert!((slide[0] - 5.0).abs() < 1e-4 && slide[1].abs() < 1e-4 && slide[2].abs() < 1e-4, "{slide:?}");
+        let back = two_wall_adjust([-1.0, 0.0, 0.0].into(), [10.0, 10.0, 0.0].into(), [0.0, -1.0, 0.0].into(), [0.6, -0.8, 0.0].into(), 0.5);
+        assert_eq!(back, Vector::ZERO);
     }
 }

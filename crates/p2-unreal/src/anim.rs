@@ -116,7 +116,7 @@ pub(crate) enum MeshKind {
 }
 
 impl MeshKind {
-    fn class(self) -> &'static str {
+    pub(crate) fn class(self) -> &'static str {
         match self {
             Self::Skeletal => SKELETAL_MESH,
             Self::Vertex => VERT_MESH,
@@ -242,6 +242,9 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn is_probing(&mut self, object: ObjectId, bit: u32) -> Result<bool, Error> {
         let Some(class) = self.store.object(object).class else { return Ok(false) };
+        if !self.has_state_frame(object) {
+            return Ok(true);
+        }
         let class = (self.store.class(class).package, self.store.class(class).export);
         let node = self.script.states.of(object).map_or(class, |s| s.state);
         let (class_probe, _) = self.probe_masks(class)?;
@@ -284,8 +287,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn keep_anim_on_new_mesh(&mut self, actor: ObjectId) {
-        let Some((mesh, kind)) = self.animated_mesh_kept(actor) else { return };
-        if let Some(instance) = self.media.anims.instances.get_mut(actor).filter(|instance| instance.kind == kind) {
+        let Some((mesh, MeshKind::Skeletal)) = self.animated_mesh_kept(actor) else { return };
+        if let Some(instance) = self.media.anims.instances.get_mut(actor).filter(|instance| instance.kind == MeshKind::Skeletal) {
             instance.retarget(mesh);
         }
     }
@@ -364,6 +367,32 @@ mod tests {
         assert_eq!(instance.linked, [ObjectId(7)]);
         assert_eq!(instance.channels, [channel]);
         assert!(instance.bone_scales.is_empty() && instance.bone_controls.is_empty());
+    }
+
+    #[test]
+    fn a_kept_relink_keeps_only_a_skeletal_animation() {
+        use crate::Value;
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let actor = package.class("Actor", None);
+        package.property(actor, "Mesh", PropertyType::Object, 0);
+        let dir = package.write_to_temp("keep-anim-kind").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let class = vm.find_class("Fixture", "Actor").unwrap();
+        for kind in [MeshKind::Skeletal, MeshKind::Vertex] {
+            let [pawn, old, new] = [(); 3].map(|()| vm.new_object(class, None));
+            for mesh in [old, new] {
+                vm.media.anims.mesh_kinds.insert(mesh, Some(kind));
+            }
+            vm.store.set(pawn, classes::Actor::Mesh, Value::Object(Some(old)));
+            assert!(vm.ensure_instance(pawn));
+            vm.store.set(pawn, classes::Actor::Mesh, Value::Object(Some(new)));
+            vm.keep_anim_on_new_mesh(pawn);
+            let kept = vm.media.anims.instances.get(pawn).map(|instance| instance.mesh);
+            assert_eq!(kept, Some(if kind == MeshKind::Skeletal { new } else { old }));
+        }
     }
 }
 

@@ -8,8 +8,9 @@ use super::*;
 use super::fluids::camera_view;
 use super::spawned::{ModelBuild, ModelKey, SpawnModel, actor_image, static_model_key};
 use crate::emitter_changes::apply_command;
+use crate::play::ParticleSight;
 use p2_render::effects::particle_frame::{Blast, DrawnActor, DrawnEmitter, DrawnParticles, EmitterLook, EmitterShape, Liquid, LiquidRole, MeshEmitterLook, OCCLUSION_MARGIN, Pour};
-use p2_collision::StaticWorld;
+use p2_collision::{LineOverlay, LineSource, StaticWorld};
 mod mesh_particles;
 mod sprites;
 mod bounds;
@@ -91,9 +92,8 @@ struct EmitterDraw {
     texture: Option<String>,
 }
 
-/// Retail's particle line: the level and its static world geometry, no movers.
-pub(super) fn particle_collision(world: &StaticWorld, start: Vector, end: Vector) -> Option<CollisionHit> {
-    let (_, hit, _) = world.trace(start, end, Vector::ZERO)?;
+pub(super) fn particle_collision(world: &StaticWorld, lines: &LineOverlay, source: Option<&LineSource>, start: Vector, end: Vector) -> Option<CollisionHit> {
+    let hit = world.line_now(start, end, lines, source)?;
     Some(CollisionHit { location: hit.location, normal: hit.normal })
 }
 
@@ -234,12 +234,11 @@ impl Particles {
         self.actors.iter().find(|p| p.parent == parent).map(|p| (p.actor, p.name.as_str()))
     }
 
-    pub(crate) fn drawn_actors(&self) -> impl Iterator<Item = ObjectId> + '_ {
-        self.actors.iter().filter(|p| p.drawn).map(|p| p.actor)
-    }
-
-    pub(crate) fn simulated_actors(&self) -> impl Iterator<Item = ObjectId> + '_ {
-        self.actors.iter().map(|p| p.actor)
+    pub(super) fn publish_sight(&self, sight: &mut ParticleSight) {
+        sight.simulated.clear();
+        sight.simulated.extend(self.actors.iter().map(|p| p.actor));
+        sight.drawn.clear();
+        sight.drawn.extend(self.actors.iter().filter(|p| p.drawn).map(|p| p.actor));
     }
 
     pub fn particle_counts(&self) -> (usize, usize) {
@@ -358,11 +357,15 @@ pub(super) struct ParticleParams<'w, 's> {
     commands: Commands<'w, 's>,
     times: ResMut<'w, FrameTimes>,
     zones: Query<'w, 's, &'static mut ZoneCulled>,
+    sight: Option<ResMut<'w, ParticleSight>>,
 }
 
 pub(super) fn present_particles(mut t: ParticleParams) {
     let started = std::time::Instant::now();
     update_particles(&mut t);
+    if let Some(sight) = t.sight.as_deref_mut() {
+        t.particles.publish_sight(sight);
+    }
     t.times.add("particles", started);
 }
 
@@ -378,6 +381,7 @@ fn update_particles(t: &mut ParticleParams) {
     let view = camera_view(camera, world.origin());
     let eye = Vec3::from_array(view.location.into());
     let collision = t.view.statics.as_deref().map(|statics| Arc::clone(statics.world()));
+    let lines = world.level_lines();
     let leaves = collision.as_deref().and_then(|world| world.model.as_ref()).filter(|model| !model.leaves.is_empty());
     let mut removed = Vec::new();
     let beam_ends = world.beam_ends();
@@ -433,7 +437,8 @@ fn update_particles(t: &mut ParticleParams) {
         true
     });
     let simulate = |(p, slot): (&mut ParticleActor, &mut DrawnActor)| {
-        let mut collide = |start: Vector, end: Vector| collision.as_deref().and_then(|world| particle_collision(world, start, end));
+        let source = lines.source(p.actor.0);
+        let mut collide = |start: Vector, end: Vector| collision.as_deref().and_then(|world| particle_collision(world, &lines, source, start, end));
         if let Some(step) = p.turn.step {
             p.simulation.tick_colliding(step, p.turn.owner, &mut collide);
         }

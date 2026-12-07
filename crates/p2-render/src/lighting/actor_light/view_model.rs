@@ -172,6 +172,7 @@ mod tests {
     const DOWN: Rotator = Rotator { pitch: -16384, yaw: 0, roll: 0 };
 
     fn level(meshes: Vec<MeshCollision>) -> StaticCollision {
+        let meshes: Vec<_> = meshes.into_iter().map(Arc::new).collect();
         StaticCollision {
             model: Model::default(),
             terrains: Vec::new(),

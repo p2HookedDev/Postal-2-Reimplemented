@@ -151,7 +151,7 @@ fn floor_mesh(repeat: f32) -> Mesh {
 fn floor_collision() -> StaticCollision {
     let corner = |x: f32, y: f32| [x, y, FLOOR];
     let floor = [[corner(-400.0, -400.0), corner(400.0, -400.0), corner(400.0, 400.0)], [corner(-400.0, -400.0), corner(400.0, 400.0), corner(-400.0, 400.0)]];
-    let meshes = vec![MeshCollision::placed(floor, Vector::ZERO, Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO)];
+    let meshes = vec![Arc::new(MeshCollision::placed(floor, Vector::ZERO, Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO))];
     StaticCollision {
         model: p2_assets::Model::default(),
         terrains: Vec::new(),

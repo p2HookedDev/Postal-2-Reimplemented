@@ -14,24 +14,24 @@ impl<L: LoaderRef> Vm<L> {
         match native {
             group::Karma::KSetSkelVel => {
                 if !live {
-                    self.diagnostics.log.push("(Karma:) KSetSkelVelocity: Ragdoll not initialised.".to_owned());
+                    self.ragdoll_refused("KSetSkelVelocity", this);
                     return Some(Ok(None));
                 }
                 let velocity = crate::natives::vec3(args.first());
-                let (Some(world), Some(ragdoll)) = (self.karma.world.as_mut(), self.karma.ragdolls.live.get(&this)) else { return Some(Ok(None)) };
-                world.wake_ragdoll(&ragdoll.all);
-                for &id in ragdoll.all.iter() {
-                    world.set_velocity(id, velocity);
+                if let (Some(world), Some(ragdoll)) = (self.karma.world.as_mut(), self.karma.ragdolls.live.get(&this)) {
+                    world.set_ragdoll_velocity(&ragdoll.all, velocity);
                 }
                 Some(Ok(None))
             }
             group::Karma::KFreezeRagdoll => {
                 if !live {
-                    self.diagnostics.log.push("(Karma:) KFreezeRagdoll: Ragdoll not initialised.".to_owned());
+                    self.ragdoll_refused("KFreezeRagdoll", this);
                     return Some(Ok(None));
                 }
+                let bounds = self.ragdoll_box(this);
                 self.end_ragdoll(this, Corpse::Kept);
-                self.karma.ragdolls.frozen.insert(this);
+                self.karma.ragdolls.frozen.insert(this, bounds);
+                self.relocate(this);
                 Some(Ok(None))
             }
             group::Karma::KWake if live => {
@@ -66,13 +66,11 @@ impl<L: LoaderRef> Vm<L> {
                     _ => None,
                 };
                 let seen = self.take_hit(this);
-                let (Some(world), Some(ragdoll)) = (self.karma.world.as_mut(), self.karma.ragdolls.live.get(&this)) else { return Some(Ok(None)) };
-                let target = if let Some(index) = named {
-                    index.and_then(|i| ragdoll.bodies.get(i).copied().flatten()).or_else(|| ragdoll.parts.nearest_body(at))
-                } else if ragdoll.fresh {
-                    ragdoll.bodies.iter().flatten().next().copied()
-                } else {
-                    ragdoll.parts.nearest_body(at)
+                let (Some(world), Some(ragdoll)) = (self.karma.world.as_mut(), self.karma.ragdolls.live.get_mut(&this)) else { return Some(Ok(None)) };
+                let last_hit = ragdoll.last_hit.take();
+                let target = match named {
+                    Some(index) => index.and_then(|i| ragdoll.bodies.get(i).copied().flatten()).or_else(|| ragdoll.parts.nearest_body(at)),
+                    None => last_hit.filter(|id| ragdoll.all.contains(id)).or_else(|| ragdoll.bodies.iter().flatten().next().copied()),
                 };
                 if let Some(id) = target {
                     match seen {
@@ -84,6 +82,11 @@ impl<L: LoaderRef> Vm<L> {
             }
             _ => None,
         }
+    }
+
+    fn ragdoll_refused(&mut self, native: &str, actor: ObjectId) {
+        let why = if self.skeletal_mesh(actor).is_some() { "Ragdoll not initialised." } else { "No skeletal mesh." };
+        self.diagnostics.log.push(format!("(Karma:) {native}: {why}"));
     }
 
     pub(crate) fn hit_seen(&mut self, victim: ObjectId, args: &[Value]) {

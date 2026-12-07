@@ -63,7 +63,7 @@ fn monday(root: &Path, threaded: bool, script: fn(u32) -> (Vec<&'static str>, [f
         .init_asset::<AudioSource>()
         .init_resource::<MainView>()
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)))
-        .insert_resource(Session::new(root.to_path_buf()))
+        .insert_resource(Session::new(root.to_path_buf()).with_fixed_random())
         .insert_resource(Holder { frame: 0, url: None, loading: false })
         .insert_resource(OtherWork(0.0))
         .add_systems(Update, (|mut play: ResMut<Play>| play.wait_for_tick()).before(PlaySystems::Tick))
@@ -163,6 +163,22 @@ fn shown(app: &mut App) -> Shown {
 
 type State = Vec<(String, Vec<String>)>;
 
+/// What the host's particle report writes back into the VM: a threaded run hears it one VM frame later.
+const EMITTER_REPORTED: [&str; 7] = ["BoundingBox", "GlobalOffset", "TimeTillReset", "AllParticlesDead", "Disabled", "InactiveTime", "ActiveParticles"];
+
+fn zeroed(value: p2_unreal::Value) -> p2_unreal::Value {
+    use p2_unreal::Value;
+    match value {
+        Value::Byte(_) => Value::Byte(0),
+        Value::Int(_) => Value::Int(0),
+        Value::Bool(_) => Value::Bool(false),
+        Value::Float(_) => Value::Float(0.0),
+        Value::Vector(_) => Value::Vector([0.0; 3].into()),
+        Value::Struct(members) => Value::Struct(members.into_iter().map(zeroed).collect()),
+        other => other,
+    }
+}
+
 fn vm_state(app: &mut App) -> State {
     let mut vm = app.world_mut().resource_mut::<Play>().take_vm().expect("a played VM");
     for id in vm.object_ids() {
@@ -172,6 +188,16 @@ fn vm_state(app: &mut App) -> State {
         if matches!(vm.store.get(id, "AttachmentBone"), Some(p2_unreal::Value::Name(bone)) if vm.store.name(bone) != "None") {
             vm.store.set(id, "Location", p2_unreal::Value::Vector([0.0; 3].into()));
             vm.store.set(id, "Rotation", p2_unreal::Value::Rotator([0; 3].into()));
+            if let Some(region) = vm.store.get(id, "Region") {
+                vm.store.set(id, "Region", zeroed(region));
+            }
+        }
+        if vm.store.is_a(id, "Emitter") || vm.store.is_a(id, "ParticleEmitter") {
+            for name in EMITTER_REPORTED {
+                if let Some(value) = vm.store.get(id, name) {
+                    vm.store.set(id, name, zeroed(value));
+                }
+            }
         }
     }
     vm.object_ids().map(|id| (vm.store.object(id).path.clone(), vm.store.properties(id).iter().map(|p| format!("{p:?}")).collect())).collect()

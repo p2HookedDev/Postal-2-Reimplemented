@@ -16,8 +16,14 @@ pub struct JointFrame {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum HingeDrive {
     Free,
-    Spring { angle: f32, stiffness: f32, damping: f32 },
-    Motor { speed: f32, max_torque: f32 },
+    Spring { angle: f32, stiffness: f32, damping: f32, motor: Option<HingeMotor> },
+    Motor(HingeMotor),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HingeMotor {
+    pub speed: f32,
+    pub max_torque: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,20 +108,21 @@ impl World {
             _ => None,
         };
         self.cones.retain(|cone| [cone.parent, cone.child] != bodies);
+        let side_motor = match kind {
+            JointKind::Hinge(HingeDrive::Spring { motor, .. }) => motor,
+            _ => None,
+        };
+        self.set_side_motor(id, side_motor);
         let Some(joint) = self.impulse_joints.get_mut(id.0, true) else { return };
         let data = &mut joint.data;
         match (kind, softness) {
             (JointKind::Hinge(HingeDrive::Free), _) => data.motor_axes.remove(JointAxesMask::ANG_X),
-            (JointKind::Hinge(HingeDrive::Spring { angle, stiffness, damping }), _) => {
+            (JointKind::Hinge(HingeDrive::Spring { angle, stiffness, damping, .. }), _) => {
                 data.set_motor_model(JointAxis::AngX, MotorModel::ForceBased)
                     .set_motor_position(JointAxis::AngX, angle, stiffness, damping)
                     .set_motor_max_force(JointAxis::AngX, f32::MAX);
             }
-            (JointKind::Hinge(HingeDrive::Motor { speed, max_torque }), _) => {
-                data.set_motor_model(JointAxis::AngX, MotorModel::AccelerationBased)
-                    .set_motor_velocity(JointAxis::AngX, speed, MOTOR_GRIP)
-                    .set_motor_max_force(JointAxis::AngX, max_torque);
-            }
+            (JointKind::Hinge(HingeDrive::Motor(motor)), _) => drive(data, motor),
             (JointKind::ConeLimit { half_angle, stiffness, .. }, Some(softness)) if stiffness > 0.0 && half_angle > 0.0 => {
                 _ = data.set_limits(JointAxis::AngY, [-half_angle, half_angle]).set_limits(JointAxis::AngZ, [-half_angle, half_angle]).set_softness(softness);
                 let [parent_frame, child_frame] = frames;
@@ -137,7 +144,21 @@ impl World {
         }
     }
 
+    /// Rapier gives an axis one motor, so a motor beside a hinge spring runs on a second joint with the same frames.
+    fn set_side_motor(&mut self, id: JointId, motor: Option<HingeMotor>) {
+        if let Some(side) = self.side_motors.remove(&id.0) {
+            self.impulse_joints.remove(side, true);
+        }
+        let (Some(motor), Some(joint)) = (motor, self.impulse_joints.get(id.0)) else { return };
+        let (first, second) = (joint.body1(), joint.body2());
+        let mut data = GenericJointBuilder::new(JointAxesMask::empty()).local_frame1(joint.data.local_frame1).local_frame2(joint.data.local_frame2).build();
+        drive(&mut data, motor);
+        let side = self.impulse_joints.insert(first, second, data, true);
+        self.side_motors.insert(id.0, side);
+    }
+
     pub fn remove_joint(&mut self, id: JointId) {
+        self.set_side_motor(id, None);
         if let Some(joint) = self.impulse_joints.remove(id.0, true) {
             let bodies = [joint.body1(), joint.body2()];
             self.cones.retain(|cone| [cone.parent, cone.child] != bodies);
@@ -176,6 +197,12 @@ impl World {
         let ease: f32 = bodies.iter().filter_map(|&b| self.bodies.get(b)).map(inertia).filter(|&i| i > 0.0).map(f32::recip).sum();
         SpringCoefficients::new((stiffness * ease).sqrt() / std::f32::consts::TAU, damping * (ease / stiffness).sqrt() / 2.0)
     }
+}
+
+fn drive(data: &mut GenericJoint, HingeMotor { speed, max_torque }: HingeMotor) {
+    data.set_motor_model(JointAxis::AngX, MotorModel::AccelerationBased)
+        .set_motor_velocity(JointAxis::AngX, speed, MOTOR_GRIP)
+        .set_motor_max_force(JointAxis::AngX, max_torque);
 }
 
 #[cfg(test)]
@@ -259,7 +286,7 @@ mod tests {
     fn a_springy_hinge_turns_the_world_the_wanted_way_against_its_body() {
         let mut world = World::new([0.0; 3].into());
         let body = world.add_body(&crate_at([0.0; 3]));
-        let kind = JointKind::Hinge(HingeDrive::Spring { angle: 0.5, stiffness: 2.0e5, damping: 2.0e4 });
+        let kind = JointKind::Hinge(HingeDrive::Spring { angle: 0.5, stiffness: 2.0e5, damping: 2.0e4, motor: None });
         world.add_joint(&PlacedJoint { first: body, second: None, frames: [frame([0.0; 3]); 2], kind, collision: JointCollision::Kept });
         for _ in 0..240 {
             world.step(1.0 / 60.0);
@@ -274,7 +301,7 @@ mod tests {
         let mut world = World::new([0.0; 3].into());
         let (sin, cos) = 0.15f32.sin_cos();
         let body = world.add_body(&BodyParams { rotation: [sin, 0.0, 0.0, cos], ..crate_at([0.0; 3]) });
-        let kind = JointKind::Hinge(HingeDrive::Spring { angle: 0.0, stiffness: 2.0e5, damping: 2.0e4 });
+        let kind = JointKind::Hinge(HingeDrive::Spring { angle: 0.0, stiffness: 2.0e5, damping: 2.0e4, motor: None });
         world.add_joint(&PlacedJoint { first: body, second: None, frames: [frame([0.0; 3]); 2], kind, collision: JointCollision::Kept });
         for _ in 0..120 {
             world.step(1.0 / 60.0);
@@ -282,6 +309,23 @@ mod tests {
         let [x, _, _, w] = world.pose(body).expect("the body is in the world").1;
         let angle = 2.0 * x.atan2(w);
         assert!((angle - 0.3).abs() < 0.02, "turned {angle} rad");
+    }
+
+    #[test]
+    fn a_motor_beside_a_hinge_spring_turns_the_body_until_dropped() {
+        let mut world = World::new([0.0; 3].into());
+        let body = world.add_body(&crate_at([0.0; 3]));
+        let motor = Some(HingeMotor { speed: 1.0, max_torque: 1.0e6 });
+        let kind = JointKind::Hinge(HingeDrive::Spring { angle: 0.0, stiffness: 1.0, damping: 0.0, motor });
+        let id = world.add_joint(&PlacedJoint { first: body, second: None, frames: [frame([0.0; 3]); 2], kind, collision: JointCollision::Kept });
+        for _ in 0..60 {
+            world.step(1.0 / 60.0);
+        }
+        let [x, _, _, w] = world.pose(body).expect("the body is in the world").1;
+        let angle = 2.0 * x.atan2(w);
+        assert!(angle.abs() > 0.5, "turned {angle} rad");
+        world.set_joint_kind(id, JointKind::Hinge(HingeDrive::Free));
+        assert!(world.side_motors.is_empty() && world.impulse_joints.len() == 1);
     }
 
     #[test]

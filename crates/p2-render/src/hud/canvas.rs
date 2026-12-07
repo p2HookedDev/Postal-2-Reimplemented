@@ -227,7 +227,7 @@ impl CanvasPainter {
                         }
                     }
                 }
-                CanvasItem::Actor { .. } | CanvasItem::Portal { .. } => {}
+                CanvasItem::Actor { .. } | CanvasItem::Portal { .. } | CanvasItem::WorldLine { .. } => {}
                 CanvasItem::Line { from, to, color: c } => {
                     painter.line_segment([rect.min + egui::vec2(from[0], from[1]), rect.min + egui::vec2(to[0], to[1])], egui::Stroke::new(1.0, color(*c)));
                 }

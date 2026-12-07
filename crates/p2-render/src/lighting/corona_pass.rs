@@ -50,6 +50,7 @@ impl Plugin for CoronaPassPlugin {
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
+        crate::gpu::stage_encoder::build(app);
         add_shaders(app, [FILE]);
         app.add_plugins(ExtractComponentPlugin::<CoronaQuads>::default())
             .add_systems(PostUpdate, follow_coronas.after(TransformSystems::Propagate).after(VisibilitySystems::VisibilityPropagate));

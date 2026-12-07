@@ -46,6 +46,8 @@ fn actor_package() -> (PackageBuilder, i32, i32) {
     for name in ["bJustTeleported", "bCollideActors", "bBlockActors", "bBlockNonZeroExtentTraces", "bAlwaysTick"] {
         package.property(actor, name, PropertyType::Bool, 0);
     }
+    package.property(actor, "bMovable", PropertyType::Bool, 0);
+    package.default_value(actor, "bMovable", DefaultValue::Bool(true));
     (package, actor, vector)
 }
 

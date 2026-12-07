@@ -324,54 +324,69 @@ impl<L: LoaderRef> Vm<L> {
         self.start_new_physics(pawn, left, iterations)
     }
 
-    pub(super) fn step_up(&mut self, pawn: ObjectId, grav_dir: Vector, desired_dir: Vector, step: Vector, mut hit: MoveHit, depth: u32) -> Result<(), Error> {
+    pub(crate) fn step_up(&mut self, actor: ObjectId, grav_dir: Vector, desired_dir: Vector, step: Vector, mut hit: MoveHit, depth: u32) -> Result<(), Error> {
+        let pawn = self.store.is_a(actor, Kind::Pawn);
         let down = grav_dir * MAX_STEP_HEIGHT;
         if hit.normal[2].abs() < MAX_STEP_SIDE_Z {
-            self.move_actor(pawn, down * (-1.0), Bases::Block)?;
-            hit = self.move_actor(pawn, step, Bases::Block)?;
-        } else if hit.normal[2] >= MIN_FLOOR_Z || self.store.physics_of(pawn) != Some(EPhysics::Walking) {
+            self.move_actor(actor, down * (-1.0), Bases::Block)?;
+            hit = self.move_actor(actor, step, Bases::Block)?;
+        } else if !pawn || hit.normal[2] >= MIN_FLOOR_Z || self.store.physics_of(actor) != Some(EPhysics::Walking) {
             let climb = step + [0.0, 0.0, step.size() * hit.normal[2]].into();
-            hit = self.move_actor(pawn, climb, Bases::Block)?;
+            hit = self.move_actor(actor, climb, Bases::Block)?;
         }
         if hit.time < 1.0 {
             let pushed = hit.actor.filter(|&d| {
-                self.is_human_controlled(pawn) && self.store.is_a(d, Kind::Decoration) && self.store.read_or(d, classes::Decoration::bPushable, false) && hit.normal.dot(desired_dir) < -0.9
+                pawn && self.is_human_controlled(actor) && self.store.is_a(d, Kind::Decoration) && self.store.read_or(d, classes::Decoration::bPushable, false) && hit.normal.dot(desired_dir) < -0.9
             });
             if let Some(decoration) = pushed {
-                self.store.set(pawn, classes::Pawn::bNoVelocityUpdate, Value::Bool(true));
-                let mass = self.store.read_or(pawn, classes::Actor::Mass, 0.0);
+                self.store.set(actor, classes::Pawn::bNoVelocityUpdate, Value::Bool(true));
+                let mass = self.store.read_or(actor, classes::Actor::Mass, 0.0);
                 let share = mass / (mass + self.store.read_or(decoration, classes::Actor::Mass, 0.0));
                 if share.is_finite() {
-                    self.store.set_vector(pawn, classes::Actor::Velocity, self.store.vector(pawn, classes::Actor::Velocity) * share);
+                    self.store.set_vector(actor, classes::Actor::Velocity, self.store.vector(actor, classes::Actor::Velocity) * share);
                 }
-                self.process_hit_wall(pawn, hit.normal, Some(decoration))?;
-                if self.store.physics_of(pawn) == Some(EPhysics::Falling) {
+                self.process_hit_wall(actor, hit.normal, Some(decoration))?;
+                if self.store.physics_of(actor) == Some(EPhysics::Falling) {
                     return Ok(());
                 }
             } else if hit.normal[2].abs() < MAX_STEP_SIDE_Z && step.dot(step) * hit.time > STEP_AGAIN_SQUARED && depth < 4 {
-                let landed = self.move_actor(pawn, down, Bases::Block)?;
-                return self.step_up(pawn, grav_dir, desired_dir, step * (1.0 - landed.time), landed, depth + 1);
+                // The depth cap is ours: a step blocked under a low ceiling could otherwise repeat forever.
+                let landed = self.move_actor(actor, down, Bases::Block)?;
+                return self.step_up(actor, grav_dir, desired_dir, step * (1.0 - landed.time), landed, depth + 1);
             }
-            self.process_hit_wall(pawn, hit.normal, hit.actor)?;
-            if self.store.physics_of(pawn) == Some(EPhysics::Falling) {
+            self.process_hit_wall(actor, hit.normal, hit.actor)?;
+            if self.store.physics_of(actor) == Some(EPhysics::Falling) {
                 return Ok(());
             }
             let wall = Vector::new(hit.normal[0], hit.normal[1], 0.0).safe_normal();
             let mut slide = (step - (wall * step.dot(wall))) * (1.0 - hit.time);
             if slide.dot(step) >= 0.0 {
-                let again = self.move_actor(pawn, slide, Bases::Block)?;
+                let again = self.move_actor(actor, slide, Bases::Block)?;
                 if again.time < 1.0 {
-                    self.process_hit_wall(pawn, again.normal, again.actor)?;
-                    if self.store.physics_of(pawn) == Some(EPhysics::Falling) {
+                    self.process_hit_wall(actor, again.normal, again.actor)?;
+                    if self.store.physics_of(actor) == Some(EPhysics::Falling) {
                         return Ok(());
                     }
                     slide = two_wall_adjust(desired_dir, slide, again.normal, wall, again.time);
-                    self.move_actor(pawn, slide, Bases::Block)?;
+                    self.move_actor(actor, slide, Bases::Block)?;
                 }
             }
         }
-        self.move_actor(pawn, down, Bases::Block)?;
+        self.move_actor(actor, down, Bases::Block)?;
         Ok(())
+    }
+
+    pub(crate) fn smooth_hit_wall(&mut self, actor: ObjectId, hit_normal: Vector, wall: Option<ObjectId>) -> Result<(), Error> {
+        let mut normal = hit_normal;
+        if let Some(controller) = self.store.read_or(actor, classes::Pawn::Controller, None).filter(|_| self.store.is_a(actor, Kind::Pawn)) {
+            if self.store.physics_of(actor) == Some(EPhysics::Walking) {
+                normal[2] = 0.0;
+            }
+            if self.event_bool(controller, crate::states::Event::NotifyHitWall, [Value::Vector(normal), Value::Object(wall)])? {
+                return Ok(());
+            }
+        }
+        self.event(actor, crate::states::Event::HitWall, [Value::Vector(normal), Value::Object(wall)])
     }
 
     pub(super) fn process_hit_wall(&mut self, pawn: ObjectId, hit_normal: Vector, wall: Option<ObjectId>) -> Result<(), Error> {

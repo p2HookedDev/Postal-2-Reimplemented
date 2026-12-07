@@ -14,6 +14,7 @@ use crate::stats::{LINE_COLOR, StatFlow, StatRow, StatTime, TITLE_COLOR, stat_ro
 
 const CHAR_WIDTH: f32 = 8.0;
 const CHAR_HEIGHT: f32 = 16.0;
+const UNDERSCORE: char = '_';
 const PORTAL_FOV: f32 = 90.0;
 const PIXEL_CENTRE: f32 = 0.5;
 const FRAME_RATE_MARGIN: i32 = 16;
@@ -171,9 +172,13 @@ impl<L: LoaderRef> Vm<L> {
             return self.draw_actor(args);
         }
         if matches!(native, group::Canvas::Draw3DLine)
-            && let Some(canvas) = this
+            && let Some(this) = this
         {
-            return self.draw_3d_line(canvas, args);
+            if !self.store.is_a(this, Kind::HUD) {
+                return self.draw_3d_line(this, args);
+            }
+            self.draw_world_line(this, args);
+            return Ok(None);
         }
         if matches!(native, group::Canvas::WorldToScreen)
             && let Some(this) = this
@@ -197,13 +202,22 @@ impl<L: LoaderRef> Vm<L> {
         let Some(fov) = self.player_fov() else { return Ok(None) };
         let ends = [vec3(args.first()), vec3(args.get(1))];
         if let Some((from, to)) = project_line(ends, eye, rotation, fov, self.media.canvas.size) {
-            let line_color = match args.get(2) {
-                Some(Value::Struct(members)) => color_members(members),
-                _ => self.store.color_of(canvas, classes::Canvas::DrawColor),
-            };
+            let line_color = self.store.color_of(canvas, classes::Canvas::DrawColor);
             self.media.canvas.items.push(CanvasItem::Line { from, to, color: line_color.unwrap_or([255; 4]) });
         }
         Ok(None)
+    }
+
+    fn draw_world_line(&mut self, hud: ObjectId, args: &[Value]) {
+        let owner = self.store.read_or(hud, classes::HUD::PlayerOwner, None);
+        if owner.and_then(|owner| self.store.read_or(owner, classes::PlayerController::Player, None)).is_none() {
+            return;
+        }
+        let color = match args.get(2) {
+            Some(Value::Struct(members)) => color_members(members),
+            _ => None,
+        };
+        self.media.canvas.items.push(CanvasItem::WorldLine { from: vec3(args.first()), to: vec3(args.get(1)), color: color.unwrap_or([255; 4]) });
     }
 
     fn draw_actor(&mut self, args: &[Value]) -> Result<Option<Value>, Error> {
@@ -254,7 +268,7 @@ impl Canvas {
     }
 
     fn canvas_font(&mut self, store: &ObjectStore, canvas: ObjectId, font: Option<ObjectId>) -> CanvasFont {
-        let scale = [store.read_or(canvas, classes::Canvas::FontScaleX, 0.0), store.read_or(canvas, classes::Canvas::FontScaleY, 0.0)].map(|s| if s == 0.0 { 1.0 } else { s });
+        let scale = [store.read_or(canvas, classes::Canvas::FontScaleX, 0.0), store.read_or(canvas, classes::Canvas::FontScaleY, 0.0)];
         let font = font.and_then(|font| self.fonts.get(&font).cloned().flatten().map(|found| (self.canvas_path(store, font), found)));
         CanvasFont { font, scale, space: [store.read_or(canvas, classes::Canvas::SpaceX, 0.0), store.read_or(canvas, classes::Canvas::SpaceY, 0.0)] }
     }
@@ -392,6 +406,15 @@ impl CanvasFont {
         }
     }
 
+    fn clipped_glyph(&self, c: char) -> Option<(char, [i32; 2])> {
+        let Some((_, font)) = self.font.as_ref().filter(|(_, font)| !font.is_remapped) else { return self.glyph_size(c).map(|size| (c, size)) };
+        let (c, glyph) = match font.characters.get(u32::from(c) as usize) {
+            Some(glyph) => (c, glyph),
+            None => (UNDERSCORE, font.characters.get(u32::from(UNDERSCORE) as usize)?),
+        };
+        Some((c, [glyph.u_size, glyph.v_size]))
+    }
+
     fn advance(&self, width: i32) -> i32 {
         let kerning = self.font.as_ref().map_or(0, |(_, font)| font.kerning);
         ((width as f32 + self.space[0] + kerning as f32) * self.scale[0]) as i32
@@ -425,8 +448,8 @@ impl CanvasFont {
                 let Some(next) = chars.next() else { break };
                 c = next;
             }
-            let Some([width, height]) = self.glyph_size(c) else { continue };
-            if x + width > 0 && x as f32 <= clip[0] && at[1] + height > 0 && at[1] as f32 <= clip[1] {
+            let Some((c, [width, height])) = self.clipped_glyph(c) else { continue };
+            if width > 0 && height > 0 && x + width > 0 && x as f32 <= clip[0] && at[1] + height > 0 && at[1] as f32 <= clip[1] {
                 start.get_or_insert(x);
                 if marked {
                     underlined.push(count);
@@ -497,7 +520,7 @@ fn inset_hud_items(items: &mut [CanvasItem], inset: f32, narrowed: f32) {
             }
             CanvasItem::Tile { position, .. } => position[0] += inset,
             CanvasItem::Portal { rect, .. } => rect[0] += inset,
-            CanvasItem::Actor { .. } | CanvasItem::Line { .. } => {}
+            CanvasItem::Actor { .. } | CanvasItem::Line { .. } | CanvasItem::WorldLine { .. } => {}
         }
     }
 }
@@ -606,6 +629,18 @@ mod clip_tests {
     }
 
     #[test]
+    fn a_clipped_code_past_the_font_draws_its_underscore_and_an_empty_glyph_only_spaces() {
+        use p2_assets::{Font, FontCharacter};
+        let glyph = |u_size| FontCharacter { start_u: 0, start_v: 0, u_size, v_size: 10, texture: 0 };
+        let mut characters = vec![glyph(5); 128];
+        characters[usize::from(b'b')] = glyph(0);
+        let font = Font { characters, textures: Vec::new(), kerning: 0, remap: Vec::new(), is_remapped: false };
+        let font = CanvasFont { font: Some(("F".into(), std::sync::Arc::new(font))), scale: [1.0; 2], space: [1.0, 0.0] };
+        assert_eq!(font.clip_text("a\u{100}", [0, 0], [100.0; 2], false), ("a_".to_owned(), Some(0), Vec::new()));
+        assert_eq!(font.clip_text("bc", [0, 0], [100.0; 2], false), ("c".to_owned(), Some(1), Vec::new()));
+    }
+
+    #[test]
     fn a_world_line_is_projected_and_cut_at_the_near_plane() {
         let size = [200.0, 100.0];
         let line = |a: [f32; 3], b: [f32; 3]| super::project_line([a.into(), b.into()], [0.0; 3].into(), [0; 3].into(), 90.0, size);
@@ -637,5 +672,32 @@ mod clip_tests {
         let Some(centered) = font.wrapped_print("aa", [0.0; 2], [40.0, 100.0], Align::Center) else { panic!() };
         assert_eq!(lines(&centered), vec![("aa".to_owned(), 12, 0.0)]);
         assert!(font.wrapped_print("aa", [0.0; 2], [-1.0, 100.0], Align::Left).is_none());
+    }
+
+    #[test]
+    fn a_hud_line_goes_to_the_world_only_for_an_owner_with_a_viewport() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        use crate::{Value, Vm, classes};
+        let mut package = PackageBuilder::new("Fixture");
+        let hud = package.class("HUD", None);
+        package.property(hud, "PlayerOwner", PropertyType::Object, 0);
+        let controller = package.class("PlayerController", None);
+        package.property(controller, "Player", PropertyType::Object, 0);
+        let dir = package.write_to_temp("hud-world-line").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let [hud, controller] = ["HUD", "PlayerController"].map(|name| {
+            let class = vm.find_class("Fixture", name).unwrap();
+            vm.new_object(class, None)
+        });
+        vm.store.set(hud, classes::HUD::PlayerOwner, Value::Object(Some(controller)));
+        let color = Value::Struct(vec![Value::Byte(30), Value::Byte(20), Value::Byte(10), Value::Byte(40)]);
+        let mut args = [Value::Vector([1.0, 2.0, 3.0].into()), Value::Vector([4.0, 5.0, 6.0].into()), color];
+        vm.call_native("Draw3DLine", Some(hud), &mut args).unwrap();
+        assert!(vm.media.canvas.items.is_empty());
+        vm.store.set(controller, classes::PlayerController::Player, Value::Object(Some(controller)));
+        vm.call_native("Draw3DLine", Some(hud), &mut args).unwrap();
+        assert_eq!(vm.media.canvas.items, [CanvasItem::WorldLine { from: [1.0, 2.0, 3.0].into(), to: [4.0, 5.0, 6.0].into(), color: [10, 20, 30, 40] }]);
     }
 }

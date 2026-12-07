@@ -43,7 +43,8 @@ pub(crate) struct Ragdolls {
     assets: Option<FxHashMap<String, Arc<KarmaAsset>>>,
     live: BTreeMap<ObjectId, Ragdoll>,
     kept: FxHashMap<ObjectId, (Arc<PosedMesh>, Arc<[Frame]>)>,
-    frozen: FxHashSet<ObjectId>,
+    /// A frozen ragdoll keeps its parts' last box as its collision box, whatever its Physics becomes.
+    frozen: FxHashMap<ObjectId, Option<(Vector, Vector)>>,
     failed: FxHashSet<ObjectId>,
     tick: u64,
     hits: Vec<SeenHit>,
@@ -89,6 +90,7 @@ struct Ragdoll {
     scales: ResolvedScales,
     cut_refused: bool,
     root_offset: Option<(usize, Frame)>,
+    last_hit: Option<BodyId>,
 }
 
 #[derive(Default)]
@@ -151,15 +153,21 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn ragdoll_box(&self, actor: ObjectId) -> Option<(Vector, Vector)> {
-        self.karma.ragdolls.live.get(&actor)?.parts.bounds()
+        let ragdolls = &self.karma.ragdolls;
+        match ragdolls.live.get(&actor) {
+            Some(ragdoll) => ragdoll.parts.bounds(),
+            None => ragdolls.frozen.get(&actor).copied().flatten(),
+        }
     }
 
-    pub(crate) fn ragdoll_line_check(&self, actor: ObjectId, start: Vector, end: Vector) -> Option<Option<p2_collision::Hit>> {
+    pub(crate) fn ragdoll_line_check(&mut self, actor: ObjectId, start: Vector, end: Vector) -> Option<Option<p2_collision::Hit>> {
         if self.store.physics_of(actor) != Some(EPhysics::KarmaRagDoll) {
             return None;
         }
-        let Some(ragdoll) = self.karma.ragdolls.live.get(&actor) else { return Some(None) };
-        Some(ragdoll.parts.segment_hit(start, end).map(|hit| p2_collision::Hit {
+        let Some(ragdoll) = self.karma.ragdolls.live.get_mut(&actor) else { return Some(None) };
+        let hit = ragdoll.parts.segment_hit(start, end);
+        ragdoll.last_hit = hit.map(|hit| hit.body);
+        Some(hit.map(|hit| p2_collision::Hit {
             time: hit.time,
             location: [0, 1, 2].map(|i| start[i] + (end[i] - start[i]) * hit.time).into(),
             normal: hit.normal,

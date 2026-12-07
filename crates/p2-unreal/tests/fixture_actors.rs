@@ -37,6 +37,8 @@ fn actor_package() -> (PackageBuilder, i32) {
         package.property(actor, name, PropertyType::Float, 0);
     }
     package.property(actor, "bJustTeleported", PropertyType::Bool, 0);
+    package.property(actor, "bMovable", PropertyType::Bool, 0);
+    package.default_value(actor, "bMovable", DefaultValue::Bool(true));
     (package, actor)
 }
 

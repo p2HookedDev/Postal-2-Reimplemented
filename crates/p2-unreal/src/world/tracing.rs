@@ -1,18 +1,40 @@
 use std::sync::Arc;
-use p2_assets::read_static_mesh_materials;
-use p2_collision::{Hit, Primitive, Struck, mesh_box_check, mesh_line_check, mesh_line_check_at, pull_back, pull_back_units, segment_cylinder, segment_near_box};
+use p2_assets::{layer_alpha, read_palette, read_static_mesh_materials, read_texture};
+use p2_collision::{Hit, LineShape, Primitive, StaticCylinder, StaticShape, Struck, line_pull_back_units, mesh_box_check, mesh_line_check, mesh_line_check_at, pull_back, pull_back_units, segment_cylinder, segment_near_box};
 use p2_math::Vector;
+use p2_script::{Objects, Source};
 use crate::native_id::group;
 use crate::natives::vector_arg;
 use crate::physics::CYLINDER_PULL_BACK;
 use crate::{Error, LoaderRef, ObjectId, Value, Vm};
-use super::trace;
+use super::{LineBlocking, trace};
 use crate::classes;
 
 const OWNER_CHAIN: usize = 64;
 const ACTOR_CHECK_PAST_BSP: f32 = 5.0;
 const ACTOR_CHECK_PAST_TERRAIN: f32 = 20.0;
 const ACTOR_CHECK_EPSILON: f32 = 1e-4;
+const TERRAIN_LAYERS: usize = 32;
+
+struct LayerAlpha {
+    texture: ObjectId,
+    alpha: Option<Arc<(u32, u32, Vec<u8>)>>,
+}
+
+fn strongest_layer(layers: &[LayerAlpha], (x, y): (usize, usize), (width, height): (usize, usize)) -> Option<ObjectId> {
+    let mut best = None;
+    let mut most = 0;
+    for layer in layers {
+        let alpha = layer.alpha.as_deref().map_or(0, |(w, h, alpha)| {
+            let (w, h) = (*w as usize, *h as usize);
+            alpha.get(x * w / width.max(1) + y * h / height.max(1) * w).copied().unwrap_or(0)
+        });
+        if alpha > most {
+            (most, best) = (alpha, Some(layer.texture));
+        }
+    }
+    best
+}
 
 fn actor_check_share(start: Vector, level_hit: &Hit, past: f32) -> f32 {
     let distance = (level_hit.location - start).size();
@@ -43,7 +65,14 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn trace_static_world_actor(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit, Option<usize>)> {
-        self.world.statics.trace(start, end, extent).map(|(struck, hit, node)| (self.struck_actor(struck), hit, node))
+        self.world.statics.trace(start, end, extent, |owner| self.static_blocks(owner, extent)).map(|(struck, hit, node)| (self.struck_actor(struck), hit, node))
+    }
+
+    /// The static world is built before play begins: its shapes block only while their owners' live flags say so.
+    fn static_blocks(&self, owner: u32, extent: Vector) -> bool {
+        let actor = ObjectId(owner);
+        let blocks_traces = if extent == Vector::ZERO { classes::Actor::bBlockZeroExtentTraces } else { classes::Actor::bBlockNonZeroExtentTraces };
+        !self.store.is_deleted(actor) && self.store.read_or(actor, classes::Actor::bCollideActors, false) && self.store.read_or(actor, blocks_traces, false)
     }
 
     fn trace_level(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit, Option<usize>)> {
@@ -51,11 +80,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn trace_static_meshes(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit)> {
-        self.world.statics.meshes(start, end, extent).map(|(owner, hit)| (Some(ObjectId(owner)), hit))
+        self.world.statics.meshes(start, end, extent, |owner| self.static_blocks(owner, extent)).map(|(owner, hit)| (Some(ObjectId(owner)), hit))
     }
 
     pub(crate) fn trace_boxes(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit)> {
-        self.world.statics.terrain_and_boxes(start, end, extent).map(|(owner, hit)| (Some(ObjectId(owner)), hit))
+        self.world.statics.terrain_and_boxes(start, end, extent, |owner| self.static_blocks(owner, extent)).map(|(owner, hit)| (Some(ObjectId(owner)), hit))
     }
 
     pub(crate) fn trace_bsp(&self, start: Vector, end: Vector, extent: Vector) -> Option<Hit> {
@@ -66,7 +95,8 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn world_encroached(&mut self, location: Vector, extent: Vector, ignored: Option<ObjectId>) -> bool {
         let reach = extent.x.max(extent.y);
         let statics = &self.world.statics;
-        if statics.bsp_encroached(location, extent) || statics.terrain_encroached(location, extent) || statics.boxes_overlap(location, extent, |owner| self.should_trace(ObjectId(owner), None, trace::WORLD)) {
+        let traced = |owner: u32| self.static_blocks(owner, extent) && self.should_trace(ObjectId(owner), None, trace::WORLD);
+        if statics.bsp_encroached(location, extent) || statics.terrain_encroached(location, extent) || statics.boxes_overlap(location, extent, traced) {
             return true;
         }
         if self.world.moving_geometry.is_empty() {
@@ -96,7 +126,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn world_trace_can_hit(&self, actor: ObjectId) -> bool {
         Some(actor) == self.level
-            || self.world.is_static(actor)
+            || self.world.cached(actor, super::cached::LINE | super::cached::BOX)
             || self.store.is_a(actor, crate::Kind::Mover)
             || self.store.is_a(actor, crate::Kind::TerrainInfo)
             || self.store.read_or(actor, classes::Actor::bWorldGeometry, false)
@@ -124,10 +154,43 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn trace_lines(&self, start: Vector, end: Vector) -> Option<Hit> {
-        self.world.statics.lines(start, end)
+        self.world.statics.lines(start, end, |owner| self.static_blocks(owner, Vector::ZERO))
     }
 
-    pub(crate) fn owner_chain(&self, actor: ObjectId) -> impl Iterator<Item = ObjectId> {
+    pub fn particle_line_blocking(&self, actor: ObjectId) -> LineBlocking {
+        use crate::Kind;
+        let flags = [classes::Actor::bCollideActors, classes::Actor::bBlockZeroExtentTraces, classes::Actor::bWorldGeometry];
+        if self.store.is_deleted(actor)
+            || !flags.into_iter().all(|flag| self.store.read_or(actor, flag, false))
+            || self.store.read_or(actor, classes::Actor::bOnlyAffectPawns, false)
+            || self.store.is_a(actor, Kind::Pawn)
+            || self.store.is_a(actor, Kind::Mover)
+        {
+            LineBlocking::Passes
+        } else if self.is_class_blocker(actor) {
+            LineBlocking::ByClass
+        } else {
+            LineBlocking::Stops
+        }
+    }
+
+    pub fn static_line_cached(&self, actor: ObjectId) -> bool {
+        self.world.cached(actor, super::cached::LINE | super::cached::CYLINDER)
+    }
+
+    pub fn line_shape(&mut self, actor: ObjectId) -> Option<LineShape> {
+        if let Some(shape) = self.fill_shape(actor).and_then(|placement| self.placed_shape(actor, &placement)) {
+            let primitive = if shape.model { Primitive::Brush } else { Primitive::StaticMesh };
+            return Some(LineShape::Mesh(StaticShape { shape: Arc::clone(&shape.lines), primitive, owner: actor.0 }));
+        }
+        if self.store.is_a(actor, self.script.lookups.class_names.fluid_surface_info) {
+            return None;
+        }
+        let (radius, height) = self.store.collision_size(actor);
+        Some(LineShape::Cylinder(StaticCylinder { owner: actor.0, location: self.store.vector(actor, classes::Actor::Location), radius, height }))
+    }
+
+    pub fn owner_chain(&self, actor: ObjectId) -> impl Iterator<Item = ObjectId> {
         std::iter::successors(Some(actor), |&at| self.store.read_or(at, classes::Actor::Owner, None)).take(OWNER_CHAIN)
     }
 
@@ -185,14 +248,15 @@ impl<L: LoaderRef> Vm<L> {
         best
     }
 
-    pub(crate) fn keep_line_of_sight(&mut self, source: Option<ObjectId>, from: Vector, items: &mut Vec<Value>) {
-        items.retain(|item| match item {
-            &Value::Object(Some(object)) => {
-                let to = self.store.vector(object, classes::Actor::Location);
-                self.first_hit(from, to, Vector::ZERO, source, trace::WORLD).is_none_or(|(actor, _)| actor == Some(object))
-            }
-            _ => false,
+    /// It stops at the first primitive found, not the nearest.
+    pub(crate) fn first_found_is(&mut self, source: Option<ObjectId>, from: Vector, actor: ObjectId) -> bool {
+        let to = self.store.vector(actor, classes::Actor::Location);
+        let mut found = None;
+        self.line_check_each(from, to, Vector::ZERO, source, trace::WORLD, |hit, _| {
+            found = Some(hit);
+            true
         });
+        found.is_none_or(|hit| hit == Some(actor))
     }
 
     pub(crate) fn any_hit(&mut self, start: Vector, end: Vector, extent: Vector, source: Option<ObjectId>, flags: u32) -> bool {
@@ -271,9 +335,10 @@ impl<L: LoaderRef> Vm<L> {
         for (slot, owner) in source_owners.iter_mut().zip(source.into_iter().flat_map(|s| self.owner_chain(s))) {
             *slot = Some(owner);
         }
+        let static_shape = if zero_extent { super::cached::LINE } else { super::cached::BOX };
         for entry in &candidates {
             let actor = entry.actor;
-            if self.world.is_static(actor)
+            if self.world.cached(actor, static_shape)
                 || Some(actor) == source
                 || self.store.is_deleted(actor)
                 || !self.store.read_or(actor, classes::Actor::bCollideActors, false)
@@ -294,7 +359,7 @@ impl<L: LoaderRef> Vm<L> {
                 let near = segment_near_box(start, end, min - extent, max + extent);
                 near.then(|| self.fill_shape(actor).and_then(|placement| self.placed_shape(actor, &placement))).flatten().and_then(|shape| {
                     let primitive = if shape.model { Primitive::Brush } else { Primitive::StaticMesh };
-                    let units = if zero_extent && shape.model { 0.5 } else { pull_back_units(primitive, length) };
+                    let units = if zero_extent { line_pull_back_units(primitive, length) } else { pull_back_units(primitive, length) };
                     if zero_extent { mesh_line_check([&*shape.lines], start, end) } else { mesh_box_check([&*shape.boxes], start, end, extent) }
                         .map(|hit| pull_back(start, end, hit, units))
                 })
@@ -354,10 +419,49 @@ impl<L: LoaderRef> Vm<L> {
             *slot = Value::Vector(hit.normal);
         }
         if matches!(args.get(6), Some(Value::Object(_))) {
-            let material = if extent == Vector::ZERO { self.hit_material(actor, start, end, hit.location, node) } else { None };
+            let material = match actor {
+                Some(terrain) if self.store.is_a(terrain, crate::Kind::TerrainInfo) => self.terrain_material(terrain, hit.location),
+                _ if extent == Vector::ZERO => self.hit_material(actor, start, end, hit.location, node),
+                _ => None,
+            };
             args[6] = Value::Object(material);
         }
         Ok(Some(Value::Object(actor)))
+    }
+
+    fn terrain_material(&mut self, actor: ObjectId, location: Vector) -> Option<ObjectId> {
+        let statics = Arc::clone(&self.world.statics);
+        let terrain = statics.terrain_owned_by(actor.0)?;
+        let layers: Vec<LayerAlpha> = (1..TERRAIN_LAYERS)
+            .filter_map(|i| {
+                let Value::Struct(parts) = self.store.element_of(actor, classes::TerrainInfo::Layers, i)? else { return None };
+                let &[Value::Object(Some(texture)), Value::Object(alpha_map), ..] = parts.as_slice() else { return None };
+                Some(LayerAlpha { texture, alpha: alpha_map.and_then(|map| self.alpha_map(map)) })
+            })
+            .collect();
+        let quad = |k: usize, size: usize| ((location[k] - terrain.location[k]) / terrain.scale[k] + (size / 2) as f32).floor().clamp(0.0, size.saturating_sub(2) as f32) as usize;
+        let texture = strongest_layer(&layers, (quad(0, terrain.width), quad(1, terrain.height)), (terrain.width, terrain.height))?;
+        self.load_stub(texture);
+        Some(texture)
+    }
+
+    fn alpha_map(&mut self, map: ObjectId) -> Option<Arc<(u32, u32, Vec<u8>)>> {
+        if let Some(known) = self.world.terrain_alphas.get(&map) {
+            return known.clone();
+        }
+        let loader = self.loader.clone();
+        let alpha = self.export_of(map).and_then(|(package, export)| {
+            let loaded = loader.package(package);
+            let texture = read_texture(&mut Objects::new(&*loader), Source { package: &loaded.package, data: &loaded.data }, export).ok()?;
+            let palette = texture.palette.and_then(|palette| {
+                let found = loader.resolve_loaded(package, palette)?;
+                let loaded = loader.package(found.package);
+                read_palette(&loaded.package, &loaded.data, loaded.package.exports.get(found.export?)?).ok()
+            });
+            layer_alpha(&texture, palette.as_deref()).map(Arc::new)
+        });
+        self.world.terrain_alphas.insert(map, alpha.clone());
+        alpha
     }
 
     fn hit_material(&mut self, actor: Option<ObjectId>, start: Vector, end: Vector, location: Vector, node: Option<usize>) -> Option<ObjectId> {
@@ -422,5 +526,22 @@ impl<L: LoaderRef> Vm<L> {
                 _ => Value::Map,
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use crate::ObjectId;
+    use super::{LayerAlpha, strongest_layer};
+
+    #[test]
+    fn a_terrain_hit_takes_the_texture_of_the_strongest_layer() {
+        let layer = |texture, alpha: [u8; 4]| LayerAlpha { texture: ObjectId(texture), alpha: Some(Arc::new((2, 2, alpha.to_vec()))) };
+        let layers = [layer(2, [10, 90, 0, 0]), layer(3, [10, 90, 0, 255]), LayerAlpha { texture: ObjectId(4), alpha: None }];
+        assert_eq!(strongest_layer(&layers, (0, 0), (4, 4)), Some(ObjectId(2)));
+        assert_eq!(strongest_layer(&layers, (2, 0), (4, 4)), Some(ObjectId(2)));
+        assert_eq!(strongest_layer(&layers, (3, 3), (4, 4)), Some(ObjectId(3)));
+        assert_eq!(strongest_layer(&layers, (0, 2), (4, 4)), None);
     }
 }

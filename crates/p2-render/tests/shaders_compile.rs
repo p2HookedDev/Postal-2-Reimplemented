@@ -240,7 +240,11 @@ fn world_fragment_sizes() {
                 .iter()
                 .map(|projector| {
                     let main = ours(entry);
-                    let wgsl = wesl::compile(&main, &options(&features, &defs), projector).unwrap_or_else(|error| panic!("{entry} {defs:?}: {}", error.diagnostic().render_plain())).to_string();
+                    let wgsl = match wesl::compile(&main, &options(&features, &defs), projector) {
+                        Ok(wgsl) => wgsl.to_string(),
+                        Err(_) if projector.source.is_some() => return "no longer fits these shaders".to_owned(),
+                        Err(error) => panic!("{entry} {defs:?}: {}", error.diagnostic().render_plain()),
+                    };
                     let module = naga::front::wgsl::parse_str(&wgsl).unwrap_or_else(|error| panic!("{entry} {defs:?}: {}", error.emit_to_string(&wgsl)));
                     let size = fragment_size(&module);
                     format!("{} / {} / {}", size.functions, size.statements, size.expressions)

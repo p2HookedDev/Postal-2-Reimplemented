@@ -9,7 +9,7 @@ use p2_script::flags::{CLASS_CONFIG, CPF_CONFIG, CPF_GLOBAL_CONFIG, CPF_NATIVE, 
 use p2_script::{FieldLayout, StructLayout, Type};
 
 use crate::input::{INPUT_CLASS, INPUT_SECTION};
-use crate::{ClassId, Error, HostCommand, LoaderRef, NameId, ObjectId, Value, Vm};
+use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
 
 const SETTINGS: &str = "settings";
 pub(crate) const USER: &str = "user";
@@ -19,6 +19,10 @@ const SCREEN_FLASHES: &str = "ScreenFlashes";
 pub const RENDER_DEVICE: &str = "ini:Engine.Engine.RenderDevice";
 pub(crate) const NONE_TEXT: &str = p2_package::NAME_NONE;
 const UNEXPORTED_MEMBER: &str = "Class";
+const INI_PREFIX: &str = "ini:";
+const USER_PREFIX: &str = "usr:";
+const PRIMITIVE: &str = "Primitive";
+const KVEHICLE: &str = "KVehicle";
 
 #[derive(Clone, Copy)]
 pub(crate) enum ConfigSection<'a> {
@@ -33,8 +37,6 @@ pub(crate) struct Configs {
     audio: AudioSettings,
     no_screen_flashes: bool,
     enums: FxHashMap<String, Arc<[String]>>,
-    /// The language a script set this run; retail keeps it in memory only.
-    pub(crate) language: Option<String>,
 }
 
 impl Configs {
@@ -182,8 +184,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn command_class_path(&self, path: &str) -> String {
-        match path.get(..4).filter(|prefix| prefix.eq_ignore_ascii_case("ini:")) {
-            Some(_) => self.ini_name(&path[4..]).unwrap_or_default(),
+        match path.get(..INI_PREFIX.len()).filter(|prefix| prefix.eq_ignore_ascii_case(INI_PREFIX)) {
+            Some(_) => self.ini_name(&path[INI_PREFIX.len()..]).unwrap_or_default(),
             None => path.to_owned(),
         }
     }
@@ -244,22 +246,157 @@ impl<L: LoaderRef> Vm<L> {
         format!("{}'{}'", self.store.name(object.class_name), object.path)
     }
 
+    /// As retail: a static array gives its first element, a dynamic one "(a,b)" with strings and names quoted.
     pub(crate) fn property_text(&self, object: ObjectId, name: &str) -> String {
-        let Some(value) = self.store.get(object, name) else { return String::new() };
-        let class = self.store.object(object).class;
-        let field = class.and_then(|class| Some((&self.store.class(class).layout, self.store.property_index(class, name)?)));
-        let ty = field.map(|(layout, index)| &layout.properties[index].ty);
-        let enum_value = |byte: u8| field.and_then(|(layout, index)| layout.enum_names(index)?.get(usize::from(byte)).cloned());
-        if let Value::Byte(byte) = value
-            && let Some(name) = enum_value(byte)
+        let Some(class) = self.store.object(object).class else { return String::new() };
+        let Some(index) = self.store.property_index(class, name) else { return String::new() };
+        let layout = &self.store.class(class).layout;
+        let field = &layout.properties[index];
+        let value = if field.array_dim > 1 { self.store.element_of(object, name, 0) } else { self.store.get(object, name) };
+        let Some(value) = value else { return String::new() };
+        let enum_names = layout.enum_names(index);
+        match (&field.ty, &value) {
+            (Type::Array(inner), Value::Array(items)) => {
+                let items: Vec<String> = items
+                    .iter()
+                    .map(|item| match (&**inner, item) {
+                        (Type::Str | Type::String, Value::Str(text)) => format!("\"{text}\""),
+                        (Type::Name, &Value::Name(name)) => format!("\"{}\"", self.store.name(name)),
+                        (inner, item) => self.item_text(inner, None, item),
+                    })
+                    .collect();
+                format!("({})", items.join(","))
+            }
+            (ty, value) => self.item_text(ty, enum_names, value),
+        }
+    }
+
+    fn item_text(&self, ty: &Type, enum_names: Option<&[String]>, value: &Value) -> String {
+        if let &Value::Byte(byte) = value
+            && let Some(name) = enum_names.and_then(|names| names.get(usize::from(byte)))
         {
-            return name;
+            return name.clone();
         }
-        match (ty, &value) {
-            (Some(Type::Object | Type::Class), &Value::Object(Some(object))) => self.object_export_text(object),
-            (Some(ty), Value::Vector(_) | Value::Rotator(_) | Value::Struct(_)) => self.export_text(ty, &value),
-            _ => self.value_text(&value),
+        match (ty, value) {
+            (Type::Object | Type::Class, &Value::Object(Some(object))) => self.object_export_text(object),
+            (_, Value::Vector(_) | Value::Rotator(_) | Value::Struct(_)) => self.export_text(ty, value),
+            _ => self.value_text(value),
         }
+    }
+
+    pub(crate) fn import_property_text(&mut self, object: ObjectId, name: &str, text: &str) {
+        let Some(class) = self.store.object(object).class else { return };
+        let Some(index) = self.store.property_index(class, name) else { return };
+        let layout = Arc::clone(&self.store.class(class).layout);
+        let field = &layout.properties[index];
+        let (Some(value), _) = self.import_text(&field.ty, layout.enum_names(index), text, Port::Plain) else { return };
+        if field.array_dim > 1 {
+            self.store.set_element(object, name, 0, value);
+        } else {
+            self.store.set(object, name, value);
+        }
+    }
+
+    fn import_text<'t>(&mut self, ty: &Type, enum_names: Option<&[String]>, text: &'t str, port: Port) -> (Option<Value>, Option<&'t str>) {
+        let digits = |text: &'t str| text.trim_start_matches(|c: char| c.is_ascii_digit());
+        match ty {
+            Type::Int => match text.chars().next() {
+                Some(first) if first == '-' || first.is_ascii_digit() => (Some(Value::Int(atoi(text))), Some(text.trim_start_matches(|c: char| c == '-' || c.is_ascii_digit()))),
+                _ => (None, Some(text)),
+            },
+            Type::Float => (Some(Value::Float(atof(text))), Some(text.trim_start_matches(|c| !matches!(c, '\0' | ',' | ')' | '\r' | '\n')))),
+            Type::Byte => {
+                let mut rest = text;
+                if let Some(names) = enum_names {
+                    let Some((token, after)) = read_token(text, TokenDots::End) else { return (None, None) };
+                    if let Some(index) = names.iter().position(|name| name.eq_ignore_ascii_case(&token)) {
+                        return (Some(Value::Byte(index as u8)), Some(after));
+                    }
+                    rest = after;
+                }
+                match rest.chars().next() {
+                    Some(first) if first.is_ascii_digit() => (Some(Value::Byte(atoi(rest) as u8)), Some(digits(rest))),
+                    _ => (None, Some(rest)),
+                }
+            }
+            Type::Bool => {
+                let Some((token, rest)) = read_token(text, TokenDots::End) else { return (None, None) };
+                let value = match token.to_ascii_lowercase().as_str() {
+                    "1" | "true" => Some(true),
+                    "0" | "false" => Some(false),
+                    _ => None,
+                };
+                (value.map(Value::Bool), Some(rest))
+            }
+            Type::Str | Type::String if port == Port::Plain => (Some(Value::Str(text.into())), Some("")),
+            Type::Str | Type::String => match read_token(text, TokenDots::Allowed) {
+                Some((token, rest)) => (Some(Value::Str(token.into())), Some(rest)),
+                None => (None, None),
+            },
+            Type::Name => match read_token(text, TokenDots::End) {
+                Some((token, rest)) => (Some(Value::Name(if token.is_empty() { NameId::NONE } else { self.intern(&token) })), Some(rest)),
+                None => (None, None),
+            },
+            Type::Object | Type::Class => self.import_object_text(text),
+            Type::Array(inner) => {
+                if !text.starts_with('(') {
+                    return (None, None);
+                }
+                let (mut items, mut rest) = (Vec::new(), text);
+                let end = loop {
+                    rest = &rest[1..];
+                    if let Some(after) = rest.strip_prefix(')') {
+                        break Some(after);
+                    }
+                    let (value, after) = self.import_text(inner, None, rest, Port::Delimited);
+                    items.push(value.unwrap_or_else(|| crate::zero_slot(inner, 1)));
+                    let Some(after) = after else { break None };
+                    rest = after;
+                    if !rest.starts_with(',') {
+                        break rest.strip_prefix(')');
+                    }
+                };
+                (Some(Value::Array(items)), end)
+            }
+            other => (self.import(other, text), Some("")),
+        }
+    }
+
+    fn import_object_text<'t>(&mut self, text: &'t str) -> (Option<Value>, Option<&'t str>) {
+        let Some((token, after)) = read_token(text, TokenDots::Allowed) else { return (None, None) };
+        if token.eq_ignore_ascii_case(NONE_TEXT) {
+            return (Some(Value::Object(None)), Some(after));
+        }
+        let after = after.trim_start_matches(' ');
+        let Some(quoted) = after.strip_prefix('\'') else { return (Some(Value::Object(self.find_in_any_package(&token, ""))), Some(after)) };
+        let Some((path, rest)) = read_token(quoted, TokenDots::Allowed) else { return (None, None) };
+        let class = token.rsplit('.').next().unwrap_or_default();
+        // Retail always has the class of classes and the native mesh classes, which no script package declares.
+        let known = class.eq_ignore_ascii_case(p2_package::NAME_CLASS)
+            || crate::interp::intrinsic_subclasses(PRIMITIVE).iter().any(|intrinsic| intrinsic.eq_ignore_ascii_case(class))
+            || match token.split_once('.') {
+                Some((package, name)) => self.find_class(package, name).is_ok(),
+                None => self.class_package(&token).is_some(),
+            };
+        let Some(rest) = rest.strip_prefix('\'').filter(|_| known) else { return (None, None) };
+        let found = self.find_in_any_package(&path, class).or_else(|| {
+            self.load_package(path.split('.').next().unwrap_or_default());
+            self.find_object_by_path(&path, class)
+        });
+        (Some(Value::Object(found)), Some(rest))
+    }
+
+    fn find_in_any_package(&mut self, path: &str, class: &str) -> Option<ObjectId> {
+        if path.contains('.') {
+            return self.find_object_by_path(path, class);
+        }
+        let packages: Vec<String> = self.loader.package_names().filter_map(|package| self.loader.loaded_id(package)).map(|id| self.loader.package(id).name.clone()).collect();
+        for package in packages {
+            if let Some(found) = self.find_object_by_path(&format!("{package}.{path}"), class) {
+                return Some(found);
+            }
+        }
+        None
     }
 
     pub(crate) fn set_property_text(&mut self, object: ObjectId, name: &str, text: &str) {
@@ -302,9 +439,24 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         match self.export_class(path, class) {
-            Some(Some(class)) => Some(self.stub(path, &class)),
+            Some(Some(export_class)) => Some(self.stub(path, &export_class)).filter(|&found| of_class(self, found)),
             _ => None,
         }
+    }
+
+    pub(crate) fn resolve_name(&self, name: &str) -> Option<String> {
+        let user = match name.get(..INI_PREFIX.len()) {
+            Some(prefix) if prefix.eq_ignore_ascii_case(INI_PREFIX) => false,
+            Some(prefix) if prefix.eq_ignore_ascii_case(USER_PREFIX) => true,
+            _ => return Some(name.to_owned()),
+        };
+        let reference = &name[INI_PREFIX.len()..];
+        if !user {
+            return self.ini_name(reference);
+        }
+        let (section, key) = reference.rsplit_once('.')?;
+        let files = &self.host.configs.files;
+        [SETTINGS, USER].into_iter().filter_map(|file| files.get(file)).find_map(|ini| ini.get(section, key)).map(str::to_owned)
     }
 
     pub(crate) fn config_section(&self, from: Option<ClassId>, name: &str, flags: u32, section: &str) -> String {
@@ -375,31 +527,32 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    pub fn set_command(&mut self, query: &str) {
+    pub fn set_command(&mut self, query: &str) -> Result<(), Error> {
         let mut parts = query.trim().splitn(3, ' ');
-        let (Some(path), Some(property), text) = (parts.next(), parts.next(), parts.next().unwrap_or("").trim()) else { return };
+        let (Some(path), Some(property), text) = (parts.next(), parts.next(), parts.next().unwrap_or("").trim()) else { return Ok(()) };
         let path = self.command_class_path(path);
         if [INPUT_CLASS, INPUT_SECTION].iter().any(|input| path.eq_ignore_ascii_case(input)) {
             self.save_setting(INPUT_SECTION, property, text);
             self.rebind_keys();
-            return;
+            return Ok(());
         }
-        let Some((package, class)) = path.split_once('.') else { return };
+        let Some((package, class)) = path.split_once('.') else { return Ok(()) };
         let Ok(class) = self.find_class(package, class) else {
             self.save_setting(&path, property, text);
-            return;
+            return Ok(());
         };
-        let Some(index) = self.store.property_index(class, property) else { return };
+        let Some(index) = self.store.property_index(class, property) else { return Ok(()) };
         let field = &self.store.class(class).layout.properties[index];
         let (ty, config) = (field.ty.clone(), field.flags & CPF_CONFIG != 0);
-        let Some(value) = self.import(&ty, text) else { return };
-        let field = self.store.memory.get(self.store.class(class).mem).fields[index];
-        self.store.memory.write_field(&field, &mut self.store.classes[class.0 as usize].defaults, value.clone());
+        let Some(value) = self.import(&ty, text) else { return Ok(()) };
         let class_name = self.store.name(self.store.class(class).name).to_owned();
         let objects: Vec<_> = self.object_ids().filter(|&o| self.store.is_a(o, &class_name)).collect();
         for object in objects {
             self.store.set(object, property, value.clone());
+            self.post_edit_change(object)?;
         }
+        let field = self.store.memory.get(self.store.class(class).mem).fields[index];
+        self.store.memory.write_field(&field, &mut self.store.classes[class.0 as usize].defaults, value.clone());
         if property.eq_ignore_ascii_case("SubSound") {
             self.media.subtitle_sounds = crate::util_natives::SubtitleSounds::default();
         }
@@ -407,6 +560,22 @@ impl<L: LoaderRef> Vm<L> {
             let text = self.value_text(&value);
             self.save_setting(&path, property, &text);
         }
+        Ok(())
+    }
+
+    /// An edited actor drops its empty `Attached` slots and hears `PostEditChange`; a `KVehicle` and a mover then do their own part.
+    fn post_edit_change(&mut self, object: ObjectId) -> Result<(), Error> {
+        if !self.store.is_a(object, Kind::Actor) {
+            return Ok(());
+        }
+        self.store.edit_words(object, crate::classes::Actor::Attached, |words| words.retain(|&word| crate::memory::object(word).is_some()));
+        self.event(object, crate::states::Event::PostEditChange, Vec::new())?;
+        if self.store.is_a(object, KVEHICLE) {
+            self.event(object, crate::states::Event::KVehicleUpdateParams, Vec::new())?;
+        } else if self.store.is_a(object, Kind::Mover) {
+            self.mover_edit_change(object);
+        }
+        Ok(())
     }
 
     pub fn viewport_setting(&mut self, key: &str) -> String {
@@ -434,7 +603,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     /// `SetRes WxH[xDepth][w|f]`: `w` windowed, `f` fullscreen; size saved to that mode's viewport keys (unverified).
-    pub(crate) fn set_res(&mut self, text: &str) {
+    /// Retail reports every applied mode, so a mode the window already has is reported here: no resize will follow.
+    pub(crate) fn set_res(&mut self, text: &str) -> Result<(), Error> {
         let text = text.trim().to_ascii_lowercase();
         let fullscreen = match text.chars().last() {
             Some('w') => false,
@@ -447,15 +617,21 @@ impl<L: LoaderRef> Vm<L> {
             _ => None,
         };
         if let Some(size) = size {
-            self.save_viewport_size(size, fullscreen);
+            self.save_viewport_size(size, fullscreen)?;
         }
+        let unchanged = size.filter(|&size| self.host.viewport == Some((size, fullscreen)));
         self.request_window(size, fullscreen);
+        match unchanged {
+            Some(size) => self.changed_resolution(size, fullscreen),
+            None => Ok(()),
+        }
     }
 
-    fn save_viewport_size(&mut self, size: [u32; 2], fullscreen: bool) {
+    fn save_viewport_size(&mut self, size: [u32; 2], fullscreen: bool) -> Result<(), Error> {
         for (key, value) in viewport_size_keys(fullscreen).into_iter().zip(size) {
-            self.set_command(&format!("{VIEWPORT_MANAGER} {key} {value}"));
+            self.set_command(&format!("{VIEWPORT_MANAGER} {key} {value}"))?;
         }
+        Ok(())
     }
 
     /// The script reads the screen's aspect from the ini, so every resize writes the real size there, as retail.
@@ -464,12 +640,19 @@ impl<L: LoaderRef> Vm<L> {
         if size.contains(&0) || self.host.viewport == Some((size, fullscreen)) {
             return Ok(());
         }
-        self.host.viewport = Some((size, fullscreen));
+        let first = self.host.viewport.replace((size, fullscreen)).is_none();
         let saved = viewport_size_keys(fullscreen).map(|key| self.viewport_setting(&key).trim().parse::<u32>().ok());
-        if saved == size.map(Some) {
+        let stale = saved != size.map(Some);
+        if stale {
+            self.save_viewport_size(size, fullscreen)?;
+        }
+        if first && !stale {
             return Ok(());
         }
-        self.save_viewport_size(size, fullscreen);
+        self.changed_resolution(size, fullscreen)
+    }
+
+    fn changed_resolution(&mut self, size: [u32; 2], fullscreen: bool) -> Result<(), Error> {
         let Some(player) = self.player() else { return Ok(()) };
         let [x, y] = size.map(|value| Value::Int(i32::try_from(value).unwrap_or(i32::MAX)));
         self.event(player, crate::states::Event::ChangedResolution, [x, y, Value::Bool(fullscreen)])
@@ -601,6 +784,81 @@ impl<L: LoaderRef> Vm<L> {
 
 pub(crate) fn unquote(value: &str) -> &str {
     value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Port {
+    Plain,
+    Delimited,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TokenDots {
+    Allowed,
+    End,
+}
+
+fn read_token(text: &str, dots: TokenDots) -> Option<(String, &str)> {
+    if let Some(quoted) = text.strip_prefix('"') {
+        let (mut token, mut chars) = (String::new(), quoted.char_indices());
+        while let Some((at, c)) = chars.next() {
+            match c {
+                '"' => return Some((token, &quoted[at + 1..])),
+                '\0' | '\r' | '\n' => return None,
+                '\\' => match chars.next() {
+                    Some((_, '\\')) => token.push('\\'),
+                    high => {
+                        let digit = |c: Option<(usize, char)>| c.and_then(|(_, c)| c.to_digit(16)).unwrap_or(0);
+                        let low = chars.next();
+                        token.extend(char::from_u32((digit(high) << 4) | digit(low)));
+                    }
+                },
+                c => token.push(c),
+            }
+        }
+        return None;
+    }
+    let Some(first) = text.chars().next() else { return Some((String::new(), text)) };
+    if !first.is_ascii_alphanumeric() {
+        return Some((first.to_string(), text));
+    }
+    let end = text.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || (dots == TokenDots::Allowed && c == '.'))).unwrap_or(text.len());
+    Some((text[..end].to_owned(), &text[end..]))
+}
+
+/// The C runtime's `atoi`: an optional sign and the digits after it, wrapping past 32 bits (unverified).
+pub(crate) fn atoi(text: &str) -> i32 {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let value = digits.bytes().take_while(u8::is_ascii_digit).fold(0_i32, |total, digit| total.wrapping_mul(10).wrapping_add(i32::from(digit - b'0')));
+    if negative { value.wrapping_neg() } else { value }
+}
+
+pub(crate) fn atof(text: &str) -> f32 {
+    let text = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+    let bytes = text.as_bytes();
+    let digits = |from: usize| bytes.get(from..).map_or(0, |rest| rest.iter().take_while(|byte| byte.is_ascii_digit()).count());
+    let mut end = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+    let whole = digits(end);
+    end += whole;
+    let mut fraction = 0;
+    if bytes.get(end) == Some(&b'.') {
+        fraction = digits(end + 1);
+        end += 1 + fraction;
+    }
+    if whole + fraction == 0 {
+        return 0.0;
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
+        let exponent = digits(end + 1 + sign);
+        if exponent > 0 {
+            end += 1 + sign + exponent;
+        }
+    }
+    text[..end].parse::<f64>().map_or(0.0, |value| value as f32)
 }
 
 pub(crate) fn tuple_fields(text: &str) -> impl Iterator<Item = (&str, &str)> {
@@ -756,8 +1014,8 @@ MusicVolume=0.5
         let user = Ini::parse("[Engine.Input]\nW=MoveForward\nSpace=Jump\n");
         let mut vm = Vm::new(&loader);
         vm.add_config("User", user.clone());
-        vm.set_command("Input W Jump");
-        vm.set_command("input Space ");
+        vm.set_command("Input W Jump").unwrap();
+        vm.set_command("input Space ").unwrap();
         assert_eq!((vm.key_binding("w"), vm.key_binding("space")), (Some("Jump"), None));
         let saved = vm.take_changed_settings().expect("the binding is saved");
         let mut restarted = Vm::new(&loader);
@@ -820,5 +1078,73 @@ MusicVolume=0.5
         assert!(vm.take_changed_settings().is_none());
         vm.note_viewport([0, 0]).expect("noted");
         assert_eq!(vm.viewport_setting("FullscreenViewportY"), "1440");
+    }
+
+    fn fixture_vm(package: &p2_test_package::PackageBuilder, dir: &str) -> Vm<std::sync::Arc<Loader>> {
+        let dir = package.write_to_temp(dir).unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        Vm::new(std::sync::Arc::new(loader))
+    }
+
+    #[test]
+    fn set_tells_each_live_actor_and_puts_a_mover_back_on_its_key() {
+        use crate::classes;
+        use p2_test_package::token::Token;
+        use p2_test_package::{PackageBuilder, PropertyType, Script};
+        let mut package = PackageBuilder::new("Fixture");
+        let vector = package.struct_type("Vector");
+        for member in ["X", "Y", "Z"] {
+            package.property(vector, member, PropertyType::Float, 0);
+        }
+        let actor = package.class("Actor", None);
+        package.property(actor, "Location", PropertyType::Struct(vector), 0);
+        let edits = package.int_property(actor, "Edits", 0);
+        let edited = package.function(actor, "PostEditChange", 0);
+        package.script(edited, Script::new().token(Token::Let).token(Token::InstanceVariable).object(edits).token(Token::IntConst).int(1).token(Token::Return).token(Token::Nothing));
+        let mover = package.class("Mover", Some(actor));
+        package.property(mover, "KeyNum", PropertyType::Byte, 0);
+        for name in ["BasePos", "OldPos"] {
+            package.property(mover, name, PropertyType::Struct(vector), 0);
+        }
+        let mut vm = fixture_vm(&package, "set-post-edit-change");
+        let (actor, mover) = (vm.find_class("Fixture", "Actor").unwrap(), vm.find_class("Fixture", "Mover").unwrap());
+        let (plain, door) = (vm.new_object(actor, None), vm.new_object(mover, None));
+        vm.store.set(door, classes::Actor::Location, Value::Vector([10.0, 0.0, 0.0].into()));
+        vm.store.set(door, classes::Mover::OldPos, Value::Vector([4.0, 0.0, 0.0].into()));
+        vm.set_command("Fixture.Mover KeyNum 9").unwrap();
+        assert_eq!([plain, door].map(|object| vm.store.get(object, "Edits")), [Some(Value::Int(0)), Some(Value::Int(1))]);
+        assert_eq!(vm.store.read_or(door, classes::Mover::KeyNum, 0_u8), 7);
+        assert_eq!([classes::Mover::BasePos, classes::Actor::Location].map(|property| vm.store.vector(door, property)), [p2_math::Vector::new(6.0, 0.0, 0.0); 2]);
+        assert_eq!(vm.store.default_value(mover, classes::Mover::KeyNum), Some(Value::Byte(9)));
+    }
+
+    #[test]
+    fn every_mode_change_after_the_first_window_tells_the_player_even_at_the_saved_size() {
+        use p2_script::flags::CPF_PARM;
+        use p2_test_package::token::Token;
+        use p2_test_package::{PackageBuilder, PropertyType, Script};
+        let mut package = PackageBuilder::new("Fixture");
+        let class = package.class("PlayerController", None);
+        let width = package.int_property(class, "Width", 0);
+        let changed = package.function(class, "ChangedResolution", 0);
+        let new_x = package.int_property(changed, "NewX", CPF_PARM);
+        package.int_property(changed, "NewY", CPF_PARM);
+        package.property(changed, "bFullscreen", PropertyType::Bool, CPF_PARM);
+        package.script(changed, Script::new().token(Token::Let).token(Token::InstanceVariable).object(width).token(Token::LocalVariable).object(new_x).token(Token::Return).token(Token::Nothing));
+        let mut vm = fixture_vm(&package, "changed-resolution");
+        let system = "[Engine.Engine]\nViewportManager=WinDrv.WindowsClient\n\
+                      [WinDrv.WindowsClient]\nStartupFullscreen=False\nWindowedViewportX=800\nWindowedViewportY=600\n";
+        vm.add_config("System", Ini::parse(system));
+        let class = vm.find_class("Fixture", "PlayerController").unwrap();
+        let player = vm.new_object(class, None);
+        vm.set_player(player).unwrap();
+        vm.note_viewport([800, 600]).unwrap();
+        assert_eq!(vm.store.get(player, "Width"), Some(Value::Int(0)));
+        vm.note_viewport([1024, 768]).unwrap();
+        assert_eq!(vm.store.get(player, "Width"), Some(Value::Int(1024)));
+        vm.store.set(player, "Width", Value::Int(0));
+        vm.set_res("1024x768w").unwrap();
+        assert_eq!(vm.store.get(player, "Width"), Some(Value::Int(1024)));
     }
 }

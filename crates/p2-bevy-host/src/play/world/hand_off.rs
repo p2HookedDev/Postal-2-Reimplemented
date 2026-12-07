@@ -113,6 +113,10 @@ impl PlayWorld {
         std::mem::take(&mut self.frame.particles.emitter_settings)
     }
 
+    pub fn level_lines(&self) -> Arc<p2_collision::LineOverlay> {
+        Arc::clone(&self.level_lines)
+    }
+
     pub fn screen_effects(&self) -> Option<&p2_unreal::ScreenEffects> {
         self.frame.render.screen.as_ref()
     }

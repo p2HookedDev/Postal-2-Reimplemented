@@ -110,7 +110,7 @@ impl<L: LoaderRef> Vm<L> {
         self.animated_mesh(actor).filter(|&(_, kind)| kind == MeshKind::Skeletal).map(|(mesh, _)| mesh)
     }
 
-    pub(super) fn animated_mesh(&self, actor: ObjectId) -> Option<(ObjectId, MeshKind)> {
+    pub(crate) fn animated_mesh(&self, actor: ObjectId) -> Option<(ObjectId, MeshKind)> {
         let mesh = self.store.read_or(actor, classes::Actor::Mesh, None)?;
         let kind = match self.media.anims.mesh_kinds.get(&mesh) {
             Some(&known) => known,

@@ -1,4 +1,4 @@
-use p2_math::{Rotator, Vector};
+use p2_math::{QUARTER_TURN, Rotator, Vector, table_sin};
 use crate::native_id::group;
 use crate::interp::{float, int};
 use crate::native_id::{Native, NativeGroup};
@@ -213,28 +213,49 @@ fn increment(native: group::Increment, args: &mut [Value]) -> Option<Value> {
 }
 
 fn vector_out(native: group::VectorOut, args: &mut [Value]) -> Option<Value> {
-    match native {
+    let (first, axes) = match native {
         group::VectorOut::GetAxes if args.len() >= 4 => {
-            let [x, y, z] = rot3(args.first()).axes();
-            args[1] = Value::Vector(x);
-            args[2] = Value::Vector(y);
-            args[3] = Value::Vector(z);
+            let [pitch, yaw, roll] = turn_matrices(rot3(args.first()));
+            (1, [roll, pitch, yaw].into_iter().fold(IDENTITY, multiply_coords))
         }
         group::VectorOut::GetUnAxes if args.len() >= 4 => {
-            let m = rot3(args.first()).axes();
-            for (k, slot) in args.iter_mut().skip(1).take(3).enumerate() {
-                *slot = Value::Vector([m[0][k], m[1][k], m[2][k]].into());
-            }
+            let [pitch, yaw, roll] = turn_matrices(rot3(args.first())).map(transpose);
+            (1, [yaw, pitch, roll].into_iter().fold(IDENTITY, multiply_coords))
         }
-        group::VectorOut::Invert if args.len() >= 3 => {
-            let m = [vec3(args.first()), vec3(args.get(1)), vec3(args.get(2))];
-            for (k, slot) in args.iter_mut().take(3).enumerate() {
-                *slot = Value::Vector([m[0][k], m[1][k], m[2][k]].into());
-            }
-        }
+        group::VectorOut::Invert if args.len() >= 3 => (0, inverse([vec3(args.first()), vec3(args.get(1)), vec3(args.get(2))])),
         _ => return None,
+    };
+    for (slot, axis) in args.iter_mut().skip(first).zip(axes) {
+        *slot = Value::Vector(axis);
     }
     Some(Value::Int(0))
+}
+
+const IDENTITY: [Vector; 3] = [Vector::new(1.0, 0.0, 0.0), Vector::new(0.0, 1.0, 0.0), Vector::new(0.0, 0.0, 1.0)];
+
+/// Retail builds these from its sine table, not exact trig: the pitch, yaw and roll matrices, each as three rows.
+fn turn_matrices(rotation: Rotator) -> [[Vector; 3]; 3] {
+    let [(sp, cp), (sy, cy), (sr, cr)] = [rotation.pitch, rotation.yaw, rotation.roll].map(|units| (table_sin(units), table_sin(units.wrapping_add(QUARTER_TURN))));
+    [
+        [Vector::new(cp, 0.0, -sp), Vector::new(0.0, 1.0, 0.0), Vector::new(sp, 0.0, cp)],
+        [Vector::new(cy, -sy, 0.0), Vector::new(sy, cy, 0.0), Vector::new(0.0, 0.0, 1.0)],
+        [Vector::new(1.0, 0.0, 0.0), Vector::new(0.0, cr, sr), Vector::new(0.0, -sr, cr)],
+    ]
+}
+
+fn multiply_coords(axes: [Vector; 3], rows: [Vector; 3]) -> [Vector; 3] {
+    axes.map(|a| Vector::from(rows.map(|row| a.z * row.z + a.y * row.y + a.x * row.x)))
+}
+
+fn transpose(m: [Vector; 3]) -> [Vector; 3] {
+    [0, 1, 2].map(|k| Vector::new(m[0][k], m[1][k], m[2][k]))
+}
+
+fn inverse([x, y, z]: [Vector; 3]) -> [Vector; 3] {
+    let cofactors = [y.cross(z), z.cross(x), x.cross(y)];
+    let det = x.dot(cofactors[0]);
+    let scale = 1.0 / if det == 0.0 { 1.0 } else { det };
+    transpose(cofactors).map(|axis| axis * scale)
 }
 
 /// The game divides by multiplying with the reciprocal; a zero divisor only warns and writes no result.
@@ -323,6 +344,28 @@ mod tests {
         assert_eq!(operate(Native::FClamp, &mut [Value::Float(-1.0), Value::Float(0.0), Value::Float(-1.0)]), Some(Value::Float(0.0)));
         assert_eq!(operate(Native::FClamp, &mut [Value::Float(f32::NAN), Value::Float(2.0), Value::Float(3.0)]), Some(Value::Float(2.0)));
         assert_eq!(operate(Native::FClamp, &mut [Value::Float(9.0), Value::Float(2.0), Value::Float(3.0)]), Some(Value::Float(3.0)));
+    }
+
+    #[test]
+    fn axes_use_the_sine_table_and_invert_is_the_true_inverse() {
+        let axes = |native: Native, rotation: Rotator| {
+            let mut args = [Value::Rotator(rotation), Value::Int(0), Value::Int(0), Value::Int(0)];
+            assert_eq!(operate(native, &mut args), Some(Value::Int(0)));
+            [1, 2, 3].map(|i| vec3(args.get(i)))
+        };
+        let near = |a: Vector, b: Vector| (a - b).size() < 4e-4;
+        assert_eq!(axes(Native::GetAxes, Rotator::new(0, 3, 0))[0], Vector::new(1.0, 0.0, 0.0));
+        for rotation in [Rotator::new(4000, -9000, 2000), Rotator::new(-12000, 30000, -15000), Rotator::new(8192, 16384, 32000)] {
+            let (got, unaxes) = (axes(Native::GetAxes, rotation), axes(Native::GetUnAxes, rotation));
+            assert!((0..3).all(|k| near(got[k], rotation.axes()[k])), "{rotation:?}");
+            assert!((0..3).all(|k| near(unaxes[k], transpose(got)[k])), "{rotation:?}");
+        }
+        let mut args = [Vector::new(1.0, 1.0, 0.0), Vector::new(0.0, 4.0, 0.0), Vector::new(0.0, 0.0, 1.0)].map(Value::Vector);
+        assert_eq!(operate(Native::Invert, &mut args), Some(Value::Int(0)));
+        assert_eq!(args, [Vector::new(1.0, -0.25, 0.0), Vector::new(0.0, 0.25, 0.0), Vector::new(0.0, 0.0, 1.0)].map(Value::Vector));
+        let mut args = [Vector::ZERO; 3].map(Value::Vector);
+        operate(Native::Invert, &mut args);
+        assert_eq!(args, [Vector::ZERO; 3].map(Value::Vector));
     }
 
     #[test]

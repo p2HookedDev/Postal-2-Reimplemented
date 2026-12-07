@@ -26,6 +26,7 @@ mod matinee;
 mod screen;
 mod karma;
 mod limbs;
+mod links;
 mod memory;
 mod mover;
 mod movement_natives;
@@ -61,11 +62,13 @@ mod travel;
 mod util_natives;
 mod deco_list;
 mod volumes;
+mod web;
 pub use volumes::{coords_of, warp_clip_plane, warp_view};
 mod profiling;
 mod script_trace;
 pub use script_trace::{LoggedCall, ScriptFrame, ScriptTracing, Slice};
 mod world;
+pub use world::LineBlocking;
 mod class_load;
 mod host_api;
 mod objects;
@@ -273,6 +276,8 @@ pub(crate) struct HostIo {
     pub(crate) silent_song: Option<SilentSong>,
     pub(crate) save_dir: Option<std::path::PathBuf>,
     pub(crate) saved_slots: FxHashSet<i32>,
+    pub(crate) links: links::Links,
+    pub(crate) web: web::Web,
 }
 
 #[derive(Default)]
