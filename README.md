@@ -46,8 +46,8 @@ game plays the same; the engine under it is new, faster and fixed.
 - **New physics:** ragdolls and props rebuilt on [Rapier](https://rapier.rs). Bodies settle and rest on every visible
   surface.
 - **Liquid blood:** blood pools, spreads, runs down slopes, drips off edges and leaves footprints.
-- **Optional modern graphics:** reflections, real glass, better shadows, ambient occlusion, bloom, anti-aliasing and
-  more, each with its own quality setting. The original look stays the default.
+- **Optional modern graphics:** reflections, real glass, better shadows, ambient occlusion, bounce light, god rays,
+  bloom, anti-aliasing and more, each with its own quality setting. The original look stays the default.
 - **Photo mode:** with its own camera and image controls.
 - **Easy start:** a launcher finds your Steam or GOG install. Settings and saves are kept outside the game folder.
 
@@ -106,7 +106,8 @@ cargo run -p p2-viewer
 cargo run -p p2-dump -- <package file>
 ```
 
-In the game, Esc releases the mouse and F10 opens the diagnostics overlay.
+In the game, Esc releases the mouse, F10 opens the diagnostics overlay, F11 saves a diagnostics dump and F7 records a
+performance trace.
 
 ### Tests
 
@@ -144,6 +145,14 @@ and cleaning up code.
 
 Never commit game files (packages, maps, textures, sounds, binaries) or decompiled code. Assets load from the install at
 run time.
+
+## Credits
+
+- [NVForever](https://github.com/LootJunkieAzza/NVForever) by LootJunkieAzza, a Rust and Bevy reimplementation of
+  Fallout: New Vegas (GPL-3.0-or-later). The modern look's ambient occlusion, bounce light, god rays and terrain
+  layer blending, the GPU poll thread, the mesh index and the single-threaded schedule setup are adapted from its
+  code. Each adapted file names it at the top or above the adapted function.
+- [Bevy](https://bevy.org) and [Rapier](https://rapier.rs), the engine and physics this project is built on.
 
 ## License
 
