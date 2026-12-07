@@ -23,7 +23,7 @@ use bevy::log::info;
 use bevy::material::AlphaMode;
 use bevy::math::{Quat, Vec3};
 use bevy::mesh::Mesh3d;
-use bevy::pbr::{ContactShadows, ExtendedMaterial, MaterialExtension, MeshMaterial3d, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel, StandardMaterial};
+use bevy::pbr::{ContactShadows, ExtendedMaterial, MaterialExtension, MeshMaterial3d, ScreenSpaceAmbientOcclusion, StandardMaterial};
 use bevy::pbr::wireframe::WireframePlugin;
 use bevy::time::Time;
 use bevy::transform::TransformSystems;
@@ -257,19 +257,14 @@ pub fn apply(
             2 => camera.remove::<Fxaa>().insert(Smaa { preset: SmaaPreset::High }),
             _ => camera.remove::<(Fxaa, Smaa)>(),
         };
-        if contact > 0 {
+        if contact > 0 && ao == 0 {
             camera.insert(sun_contact_shadows(contact));
         } else {
             camera.remove::<ContactShadows>();
         }
         let screen_reflections = settings.modern_level(ModernLevel::Reflections) > 0 || crate::lighting::bounce::strength(settings.modern_level(ModernLevel::Indirect)).is_some();
-        if screen_reflections {
-            camera.insert((DepthPrepass, NormalPrepass));
-        }
-        if ao > 0 {
-            camera.insert(ssao(ao));
-        } else if screen_reflections {
-            camera.remove::<ScreenSpaceAmbientOcclusion>();
+        if screen_reflections || ao > 0 {
+            camera.insert((DepthPrepass, NormalPrepass)).remove::<ScreenSpaceAmbientOcclusion>();
         } else {
             camera.remove::<(ScreenSpaceAmbientOcclusion, NormalPrepass)>();
         }
@@ -294,15 +289,6 @@ pub fn bloom(level: u8) -> ModernBloom {
         threshold: 0.35,
         threshold_softness: 1.0,
     }
-}
-
-fn ssao(level: u8) -> ScreenSpaceAmbientOcclusion {
-    let quality_level = match level {
-        1 => ScreenSpaceAmbientOcclusionQualityLevel::Low,
-        2 => ScreenSpaceAmbientOcclusionQualityLevel::Medium,
-        _ => ScreenSpaceAmbientOcclusionQualityLevel::High,
-    };
-    ScreenSpaceAmbientOcclusion { quality_level, radius: 32.0, constant_object_thickness: 12.0 }
 }
 
 #[derive(Component)]

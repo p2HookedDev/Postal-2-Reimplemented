@@ -9,7 +9,7 @@ const BEVY: &str = "0.20.0";
 const PROJECTOR: &str = "projector";
 const BEFORE_BATCH_TWO: &str = "e4a32cfb";
 
-const ENTRIES: [(&str, &[&str]); 78] = [
+const ENTRIES: [(&str, &[&str]); 80] = [
     ("particle", &["P2_PARTICLE_LEVELS", "SKY_VIEW"]),
     ("actor_light", &["SKY_VIEW"]),
     ("sun_levels", &[]),
@@ -80,6 +80,8 @@ const ENTRIES: [(&str, &[&str]); 78] = [
     ("modern_bloom", &[]),
     ("liquid_layer", &[]),
     ("decal_bins", &[]),
+    ("screen_ao", &[]),
+    ("sky_light", &[]),
     ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_HARDWARE_2X2"]),
     ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_GAUSSIAN", "CONTACT_SHADOWS"]),
     ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_GAUSSIAN", "SHADOW_SOFT"]),

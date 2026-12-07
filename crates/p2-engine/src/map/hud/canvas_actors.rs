@@ -1,4 +1,5 @@
 use crate::map::*;
+use crate::map::spawned::{ModelBuild, ModelKey, SpawnModel, build_skeletal_model};
 use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::prelude::Component;
 use bevy::mesh::Mesh3d;
@@ -262,17 +263,31 @@ impl Session {
         if t.hud.failed_canvas_meshes.contains(&path) {
             return None;
         }
-        let game = open_game(&mut self.library, self.map_system.as_deref())?;
-        let Some((mesh, mesh_id, mut sections, handles)) = skeletal_sections(game, &mut t.assets, &self.materials, &path, &skins) else {
+        let restyled = t.hud.restyled_canvas.remove(&actor);
+        let key = ModelKey::Skeletal { path: path.clone(), skins: skins.clone() };
+        if !t.spawned.spawn_models.contains_key(&key) {
+            let game = open_game(&mut self.library, self.map_system.as_deref())?;
+            // A restyled actor was on screen last frame, so it is rebuilt at once; a new one is built off the main
+            // thread like a world actor's model and shows when the build is taken in (canvas builds first).
+            if restyled {
+                let model = build_skeletal_model(game, &mut t.assets, &self.materials, &self.vm_animations, &mut self.animations, &path, &skins);
+                t.spawned.spawn_models.insert(key.clone(), model);
+            } else {
+                if !t.spawned.spawn_builds.iter().any(|build| build.key == key) {
+                    t.spawned.spawn_builds.insert(0, ModelBuild::start(game, &t.assets, &self.vm_animations, &self.animations, key));
+                }
+                return None;
+            }
+        }
+        let Some(Some(SpawnModel::Skeletal { mesh, sections, animated })) = t.spawned.spawn_models.get(&key) else {
             bevy::log::warn!("HUD actor {actor:?}: skeletal mesh {path} not built");
             t.hud.failed_canvas_meshes.insert(path);
             return None;
         };
-        let mesh = Arc::new(mesh);
+        let (mesh, mut sections) = (Arc::clone(mesh), sections.clone());
         bevy::log::info!("HUD actor {actor:?}: {path}, {} sections, overlay slot {slot}", sections.len());
         let follow = FollowActor { skeletal: Some((mesh.scale, mesh.origin, mesh.rot_origin)), ..follow };
-        let posed = self.vm_animations.animate(&mut self.animations, game, mesh_id, handles, &mesh, &[IDLE_ANIMATION]);
-        if let Some((mut item, _)) = posed {
+        if let Some(mut item) = animated.clone() {
             item.actor = Some(actor);
             if let Some(joints) = t.play.world().and_then(|world| crate::animation::first_joints(&mut item, world)) {
                 for skin in sections.iter_mut().filter_map(|section| section.skin.as_mut()).filter(|skin| skin.bind.len() == joints.len()) {

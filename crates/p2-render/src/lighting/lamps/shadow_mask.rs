@@ -42,11 +42,12 @@ pub(super) const MASK_PASS_DEF: &str = "LAMP_MASK_PASS";
 const GROUP_SIDE: u32 = 8;
 const SUN_ROWS_FROM: u32 = 1;
 const SUN_PIXELS: u32 = 4;
+pub(super) const AO_PIXELS: u32 = 4;
 
 #[derive(Resource, Clone, Default, ExtractResource)]
 #[extract_app(RenderApp)]
 pub(super) struct ShadowMask {
-    image: Option<Handle<Image>>,
+    pub(super) image: Option<Handle<Image>>,
     size: UVec2,
     softness: u8,
 }
@@ -60,7 +61,7 @@ impl MaterialAtlas for ShadowMask {
 }
 
 #[derive(Resource)]
-struct MaskPipeline {
+pub(super) struct MaskPipeline {
     sun: BindGroupLayoutDescriptor,
     sun_contact: BindGroupLayoutDescriptor,
     layout: BindGroupLayoutDescriptor,
@@ -91,7 +92,7 @@ impl MaskKey {
 
 #[derive(Default)]
 /// Keyed on the textures: Bevy makes new prepass depth and cascade views every frame, so the groups hold their own.
-struct MaskGroups {
+pub(super) struct MaskGroups {
     sun: Option<(([TextureId; 2], [BufferId; 2], Option<BufferId>), BindGroup)>,
     textures: Option<((TextureId, [TextureViewId; 3]), BindGroup)>,
 }
@@ -140,8 +141,12 @@ fn mask_image(size: UVec2) -> Image {
     image
 }
 
-fn mask_height(rows: u32) -> u32 {
+pub(super) fn ao_rows_from(rows: u32) -> u32 {
     SUN_ROWS_FROM + rows.div_ceil(SUN_PIXELS)
+}
+
+pub(super) fn mask_height(rows: u32) -> u32 {
+    ao_rows_from(rows) + rows.div_ceil(2).div_ceil(AO_PIXELS)
 }
 
 fn init_mask_pipeline(mut commands: Commands) {
@@ -220,7 +225,7 @@ fn queue_mask_pipeline(
 
 fn unmark_mask(mask: Res<ShadowMask>, images: Res<RenderAssets<GpuImage>>, queue: Res<RenderQueue>) {
     let Some(image) = mask.image.as_ref().and_then(|image| images.get(image)) else { return };
-    write_rows(&queue, image, 0, &[[0.0; 4]]);
+    write_rows(&queue, image, 0, &[[0.0; 4]; 5]);
 }
 
 fn ready_pipeline<'a>(pipeline: &MaskPipeline, cache: &'a PipelineCache, key: MaskKey) -> Option<&'a ComputePipeline> {
@@ -229,7 +234,7 @@ fn ready_pipeline<'a>(pipeline: &MaskPipeline, cache: &'a PipelineCache, key: Ma
 }
 
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
-fn cast_shadows(
+pub(super) fn cast_shadows(
     view: ViewQuery<
         (&ViewPrepassTextures, &ViewUniformOffset, &ViewLightsUniformOffset, &ViewShadowBindings, Option<&ViewContactShadowsUniformOffset>, Option<&ShadowFilteringMethod>),
         With<WorldCamera>,
@@ -329,9 +334,16 @@ mod tests {
     #[test]
     fn the_mask_holds_a_header_row_and_the_suns_rows_and_takes_the_pass_writes() {
         let image = mask_image(UVec2::new(2560, 1440));
-        assert_eq!((image.texture_descriptor.size.width, image.texture_descriptor.size.height), (2560, 1 + 360));
+        assert_eq!((image.texture_descriptor.size.width, image.texture_descriptor.size.height), (2560, 1 + 360 + 180));
         assert!(image.texture_descriptor.usage.contains(TextureUsages::STORAGE_BINDING));
-        assert_eq!(mask_height(5), 1 + 2);
+        assert_eq!(mask_height(5), 1 + 2 + 1);
+        assert_eq!(ao_rows_from(5), 1 + 2);
+    }
+
+    #[test]
+    fn the_ao_rows_hold_as_many_half_rows_a_texel_as_the_shaders_read() {
+        let lit = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_shadow.wesl"));
+        assert_eq!(shader_const(lit, "SCREEN_AO_PIXELS"), f64::from(AO_PIXELS));
     }
 
     #[test]

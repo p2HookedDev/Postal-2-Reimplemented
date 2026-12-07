@@ -140,7 +140,7 @@ fn place_camera(
     view: Res<MainView>,
     facts: Res<FrameFacts>,
     mut cameras: Query<
-        (Entity, &mut Camera, &mut Transform, &SceneView, &mut Projection, Has<OcclusionCulling>, Has<ScreenSpaceAmbientOcclusion>),
+        (Entity, &mut Camera, &mut Transform, &SceneView, &mut Projection, Has<OcclusionCulling>, Has<NormalPrepass>),
         Without<SkyRoot>,
     >,
     mut sky_roots: Query<&mut Transform, (With<SkyRoot>, Without<SceneView>)>,
@@ -149,7 +149,7 @@ fn place_camera(
     let view_fov = view.view_fov(&facts);
     let viewport = view.bevy_viewport();
     let mut eye = None;
-    for (entity, mut camera, mut transform, scene_view, mut projection, culled, ssao) in &mut cameras {
+    for (entity, mut camera, mut transform, scene_view, mut projection, culled, normals) in &mut cameras {
         view.set_fov(&mut projection, view_fov);
         set_camera(&mut camera, viewport.is_some(), viewport.as_ref());
         let fills = view.occlusion_culling
@@ -160,7 +160,7 @@ fn place_camera(
         if fills && !culled {
             commands.entity(entity).insert((DepthPrepass, OcclusionCulling));
         } else if !fills && culled {
-            if ssao {
+            if normals {
                 commands.entity(entity).remove::<OcclusionCulling>();
             } else {
                 commands.entity(entity).remove::<(DepthPrepass, OcclusionCulling)>();

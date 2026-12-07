@@ -29,6 +29,7 @@ pub(super) struct TileGridScratch {
     made_from: Vec<u32>,
     spans: Vec<Span>,
     counts: Vec<i32>,
+    pub(super) names: usize,
 }
 
 pub(super) fn tile_grid_rows(eye: Vec3, tiles: &[MoverTile], rows: &mut Vec<[f32; 4]>, scratch: &mut TileGridScratch) -> bool {
@@ -38,7 +39,7 @@ pub(super) fn tile_grid_rows(eye: Vec3, tiles: &[MoverTile], rows: &mut Vec<[f32
         let read = tiles.iter().flat_map(|tile| [tile.lamp_at.x, tile.lamp_at.z, tile.axis.x, tile.axis.z, tile.tan_half, tile.near, tile.lamp_radius]);
         low.to_array().into_iter().chain(read).map(f32::to_bits)
     };
-    let TileGridScratch { made_from, spans, counts } = scratch;
+    let TileGridScratch { made_from, spans, counts, names } = scratch;
     if rows.len() == GRID_TEXELS && made_from.iter().copied().eq(inputs()) {
         return false;
     }
@@ -63,6 +64,7 @@ pub(super) fn tile_grid_rows(eye: Vec3, tiles: &[MoverTile], rows: &mut Vec<[f32
         *count = running;
         total += running as usize;
     }
+    *names = total;
     let fits = total <= MOST_NAMES;
     let mut start = 0;
     for (column, next) in counts[..COLUMNS].iter_mut().enumerate() {

@@ -46,6 +46,7 @@ const SIGHT_HOLD_SECONDS: f32 = 0.5;
 const SHADOW_MOVERS: &str = "lamp shadow movers";
 const SHADOW_TILES: &str = "lamp shadow tiles";
 const SHADOW_CASTERS: &str = "lamp shadow casters";
+const SHADOW_GRID_NAMES: &str = "lamp shadow grid names";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Lit {
@@ -85,6 +86,7 @@ struct Primary {
 #[derive(Clone, Copy)]
 struct WallCheck {
     lamp: u32,
+    lamp_at: Vec3,
     from: Vec3,
     at: f32,
     clear: bool,
@@ -156,10 +158,11 @@ fn shadow_box(min: Vec3, max: Vec3, lamps: impl Iterator<Item = (Vec3, f32)>) ->
     (low, high)
 }
 
-fn count_shadows(movers: usize, held: &MoverTiles) {
+fn count_shadows(movers: usize, held: &MoverTiles, grid_names: usize) {
     trace_sink::counter(SHADOW_MOVERS, movers as f64);
     trace_sink::counter(SHADOW_TILES, held.tiles.len() as f64);
     trace_sink::counter(SHADOW_CASTERS, held.casters.len() as f64);
+    trace_sink::counter(SHADOW_GRID_NAMES, grid_names as f64);
 }
 
 fn reach_zones(level: &StaticCollision, origin: Vec3, min: Vec3, max: Vec3) -> Vec<u8> {
@@ -381,8 +384,8 @@ fn faded(fade: f32, fading: Fading, dt: f32) -> f32 {
     }
 }
 
-fn fresh(check: &WallCheck, middle: Vec3, now: f32) -> bool {
-    check.from.distance_squared(middle) < RECHECK_UNITS * RECHECK_UNITS && now - check.at < RECHECK_SECONDS
+fn fresh(check: &WallCheck, lamp_at: Vec3, middle: Vec3, now: f32) -> bool {
+    (check.from == middle && check.lamp_at == lamp_at) || (check.from.distance_squared(middle) < RECHECK_UNITS * RECHECK_UNITS && now - check.at < RECHECK_SECONDS)
 }
 
 fn world_min_max(aabb: &Aabb, placed: &GlobalTransform) -> (Vec3, Vec3) {
@@ -480,11 +483,11 @@ impl MoverState {
         let age = |check: &Option<WallCheck>| check.map_or(f32::MIN, |check| check.at);
         let slot = self.walls.iter().position(|check| check.is_some_and(|check| check.lamp == lamp.lamp))
             .unwrap_or_else(|| (0..WALL_SLOTS).min_by(|&a, &b| age(&self.walls[a]).total_cmp(&age(&self.walls[b]))).unwrap_or(0));
-        if let Some(check) = self.walls[slot].filter(|check| check.lamp == lamp.lamp && fresh(check, middle, now)) {
+        if let Some(check) = self.walls[slot].filter(|check| check.lamp == lamp.lamp && fresh(check, lamp.at, middle, now)) {
             return check.clear;
         }
         let clear = level.is_none_or(|(level, origin)| lamp_reaches(level, origin, lamp.at, middle));
-        self.walls[slot] = Some(WallCheck { lamp: lamp.lamp, from: middle, at: now, clear });
+        self.walls[slot] = Some(WallCheck { lamp: lamp.lamp, lamp_at: lamp.at, from: middle, at: now, clear });
         clear
     }
 }
@@ -872,7 +875,7 @@ pub(super) fn pick_mover_tiles(
         take_if_new(&mut held.casters, &mut next.casters, |a, b| caster_key(a) == caster_key(b)),
         take_if_new(&mut held.joints, &mut next.joints, |a, b| a.to_cols_array().map(f32::to_bits) == b.to_cols_array().map(f32::to_bits)),
     ];
-    count_shadows(state.numbers.len(), held);
+    count_shadows(state.numbers.len(), held, state.tile_grid.names);
     if changed.into_iter().any(|changed| changed) {
         out.set_changed();
     }
@@ -1109,10 +1112,19 @@ mod tests {
 
     #[test]
     fn a_wall_check_holds_until_the_mover_moves_or_time_passes() {
-        let check = WallCheck { lamp: 0, from: Vec3::ZERO, at: 1.0, clear: true };
-        assert!(fresh(&check, Vec3::new(10.0, 0.0, 0.0), 1.2));
-        assert!(!fresh(&check, Vec3::new(20.0, 0.0, 0.0), 1.1));
-        assert!(!fresh(&check, Vec3::ZERO, 1.3));
+        let lamp_at = Vec3::new(0.0, 100.0, 0.0);
+        let check = WallCheck { lamp: 0, lamp_at, from: Vec3::ZERO, at: 1.0, clear: true };
+        assert!(fresh(&check, lamp_at, Vec3::new(10.0, 0.0, 0.0), 1.2));
+        assert!(!fresh(&check, lamp_at, Vec3::new(20.0, 0.0, 0.0), 1.1));
+        assert!(!fresh(&check, lamp_at, Vec3::new(1.0, 0.0, 0.0), 1.3));
+        assert!(!fresh(&check, lamp_at + Vec3::X, Vec3::ZERO, 1.3));
+    }
+
+    #[test]
+    fn a_wall_check_between_points_that_have_not_moved_never_expires() {
+        let lamp_at = Vec3::new(0.0, 100.0, 0.0);
+        let check = WallCheck { lamp: 0, lamp_at, from: Vec3::ZERO, at: 1.0, clear: true };
+        assert!(fresh(&check, lamp_at, Vec3::ZERO, 60.0));
     }
 
     #[test]

@@ -10,13 +10,14 @@ import bevy_pbr::render::pbr_functions::visibility_range_dither;
 import package::p2_render::projector::{actor_target, cluster_ranges, decal_list, pool_mirror, project, splat_pool};
 import package::p2_render::color::to_linear;
 import package::p2_render::modern::{
-    Around, actor_highlight, actor_sun, allows_gloss, ambient_occlusion, direct_occlusion, is_modern, lit_surface, sky_from_ambient, surface_of,
+    Around, actor_highlight, actor_sun, allows_gloss, direct_occlusion, is_modern, lit_surface, sky_from_ambient, surface_of,
 };
 import package::p2_render::modern_base::to_eye;
 import package::p2_render::sun_shadow::{ROOFED_SKY, SKY_FACING_FADE, SUN_FACING_FADE, ShadowLookup, sun_found, sun_index, world_lookup};
 import package::p2_render::lamp_shadow::{add_lamp, lamp_shown, no_lamps};
 import package::p2_render::lamp_falloff::spot_cone;
-import package::p2_render::surface::{add_dynamic, material_sun_visibility, modern_light, shade_surface};
+import package::p2_render::lamp_shadow::screen_header;
+import package::p2_render::surface::{add_dynamic, captured_sky, material_screen, material_screen_ao, material_sun_visibility, modern_light, shade_surface};
 import package::p2_render::layer_bindings::{apply_layers, combined_base, fogged_light, light_pass_fog, lit_color, post_lighting, projected_base_uv};
 import package::p2_render::layer_types::{ActorShading, HardwareLight, ShaderLayers};
 import package::p2_render::tone_curve::pbr_neutral;
@@ -63,10 +64,10 @@ fn eye_sky(slot: u32, count: u32) -> f32 {
     return 1.0;
 }
 
-fn overlay_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, ao: f32, gloss: bool, slot: u32, ambient: vec3<f32>, count: u32) -> vec3<f32> {
+fn overlay_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, screen: vec3<f32>, screen_index: u32, gloss: bool, slot: u32, ambient: vec3<f32>, count: u32) -> vec3<f32> {
     let surface = surface_of(0.0);
     let eye = to_eye(position);
-    var around = Around(vec3(0.0), vec3(0.0, 1.0, 0.0), ambient, vec3(0.0), vec3(0.0), vec3(0.0));
+    var around = Around(vec3(0.0), vec3(0.0, 1.0, 0.0), ambient, vec3(0.0), vec3(0.0), vec3(0.0), captured_sky(screen_index, screen_header(screen_index), position, normal, gloss, surface.x));
     var seen = vec3(0.0, 1.0, 1.0);
     var lamps = no_lamps();
     var fill_count = 0.0;
@@ -77,7 +78,7 @@ fn overlay_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, ao:
             let facing = dot(normal, way);
             around.sun_color = light.color.rgb;
             around.to_sun = way;
-            seen = vec3(light.color.a * saturate(facing / SUN_FACING_FADE), mix(1.0, light.color.a, saturate(facing / SKY_FACING_FADE)), mix(ROOFED_SKY, 1.0, light.attenuation.x));
+            seen = vec3(light.color.a * screen.y * saturate(facing / SUN_FACING_FADE), mix(1.0, light.color.a, saturate(facing / SKY_FACING_FADE)), mix(ROOFED_SKY, 1.0, light.attenuation.x));
         } else if light.kind == FILL_KIND {
             around.sky += light.color.rgb;
             fill_count += 1.0;
@@ -104,7 +105,7 @@ fn overlay_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, ao:
     if fill_count == 0.0 && any(around.sun_color > vec3(0.0)) {
         sky_from_ambient(&around, normal);
     }
-    return lit_surface(color, position, normal, seen, ao, gloss, lamps, surface, around);
+    return lit_surface(color, position, normal, seen, screen.x, screen.z, gloss, lamps, surface, around);
 }
 
 fn light_at(light: HardwareLight, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
@@ -191,7 +192,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         }
         if eye_share > 0.0 {
             let gloss = allows_gloss(flag) && !darken;
-            let surface = overlay_surface(select(base.rgb, vec3(1.0), darken), in.world_position.xyz, normal, ambient_occlusion(pbr_input.frag_coord.xy), gloss, slot, (*lighting).ambient, count);
+            let surface = overlay_surface(select(base.rgb, vec3(1.0), darken), in.world_position.xyz, normal, material_screen_ao(in, pbr_input.frag_coord.xy), material_screen(in), gloss, slot, (*lighting).ambient, count);
             lit = mix(lit, add_dynamic((*shading).layers, surface, base.rgb, darken, dynamic), eye_share);
         }
     } else {
@@ -205,10 +206,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         var sun = 1.0;
         var direct_ao = 1.0;
         if modern {
-            let ao = ambient_occlusion(pbr_input.frag_coord.xy);
-            light *= ao;
-            direct_ao = direct_occlusion(ao);
-            sun = material_sun_visibility(in, sun_id, in.world_position, normal, pbr_input.frag_coord.xy);
+            let screen = material_screen_ao(in, pbr_input.frag_coord.xy);
+            light *= screen.x;
+            direct_ao = direct_occlusion(screen.x);
+            sun = material_sun_visibility(in, sun_id, in.world_position, normal, pbr_input.frag_coord.xy) * screen.y;
         }
         for (var i = 0u; i < count; i++) {
             var one = light_at((*lighting).lights[i], in.world_position.xyz, normal);

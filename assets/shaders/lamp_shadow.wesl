@@ -13,6 +13,8 @@ import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d
 import bevy_pbr::render::{pbr_bindings::material_indices, mesh_bindings::mesh};
 @if(DEPTH_PREPASS)
 import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
+@if(BINDLESS && DEPTH_PREPASS)
+import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
 
 @if(LAMP_MASK_PASS)
 @group(1) @binding(3) var pass_book: texture_2d<f32>;
@@ -395,29 +397,160 @@ fn lamp_movers(book: Book, lamp: LampAt, position: vec3<f32>, ground: vec3<f32>,
 
 const SCREEN_SUN_FROM: u32 = 1u;
 const SCREEN_SUN_PIXELS: u32 = 4u;
+const SCREEN_AO_PIXELS: u32 = 4u;
+const SCREEN_AO_WRITTEN: u32 = 3u;
+const SCREEN_AO_DEPTH_SHARE: f32 = 0.08;
+const SCREEN_AO_DEPTH_UNITS: f32 = 10.0;
+const SCREEN_AO_LEAST_WEIGHT: f32 = 1e-3;
+const SCREEN_DEPTH_LEAST: f32 = 1e-6;
 
-@if(BINDLESS && DEPTH_PREPASS)
-fn screen_written(screen: u32, pixel: vec2<u32>) -> bool {
+const SCREEN_WRITTEN: u32 = 1u;
+const SCREEN_AO_ROWS: u32 = 2u;
+const SCREEN_SKY_PUBLISHED: u32 = 4u;
+
+// Read once a pixel: whether the screen texture was written for this view this frame, and which of its parts.
+fn screen_header(screen: u32) -> u32 {
+@if(BINDLESS && DEPTH_PREPASS) {
     let size = textureDimensions(bindless_textures_2d[screen]);
     let rows = textureDimensions(depth_prepass_texture).y;
-    if size.y != SCREEN_SUN_FROM + (rows + SCREEN_SUN_PIXELS - 1u) / SCREEN_SUN_PIXELS || any(pixel >= vec2(size.x, rows)) {
-        return false;
+    let sun_rows = (rows + SCREEN_SUN_PIXELS - 1u) / SCREEN_SUN_PIXELS;
+    let ao_rows = ((rows + 1u) / 2u + SCREEN_AO_PIXELS - 1u) / SCREEN_AO_PIXELS;
+    if size.y != SCREEN_SUN_FROM + sun_rows + ao_rows || size.x != textureDimensions(depth_prepass_texture).x {
+        return 0u;
     }
-    return textureLoad(bindless_textures_2d[screen], vec2(0u, 0u), 0).x == 1.0
+    let written = textureLoad(bindless_textures_2d[screen], vec2(0u, 0u), 0).x == 1.0
         && all(textureLoad(bindless_textures_2d[screen], vec2(1u, 0u), 0) == view.clip_from_world[0])
         && all(textureLoad(bindless_textures_2d[screen], vec2(2u, 0u), 0) == view.clip_from_world[3]);
+    if !written {
+        return 0u;
+    }
+    let ao = select(0u, SCREEN_AO_ROWS, textureLoad(bindless_textures_2d[screen], vec2(SCREEN_AO_WRITTEN, 0u), 0).x == 1.0);
+    let sky = select(0u, SCREEN_SKY_PUBLISHED, textureLoad(bindless_textures_2d[screen], vec2(SCREEN_SKY_WRITTEN, 0u), 0).x == 1.0);
+    return SCREEN_WRITTEN | ao | sky;
+}
+    return 0u;
 }
 
 @if(SCREEN_SUN)
-fn screen_sun(in: VertexOutput, frag: vec2<f32>) -> vec3<f32> {
+fn screen_sun(in: VertexOutput, frag: vec2<f32>, header: u32) -> vec3<f32> {
     let screen = material_indices[mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu].normal_map_texture;
     let pixel = vec2<u32>(frag);
-    if !screen_written(screen, pixel) {
+    if (header & SCREEN_WRITTEN) == 0u {
         return vec3(1.0);
     }
     let row = SCREEN_SUN_FROM + pixel.y / SCREEN_SUN_PIXELS;
     let held = u32(textureLoad(bindless_textures_2d[screen], vec2(pixel.x, row), 0)[pixel.y % SCREEN_SUN_PIXELS]);
     return vec3<f32>(vec3(held, held >> 8u, held >> 16u) & vec3(255u)) / 255.0;
+}
+
+@if(BINDLESS && DEPTH_PREPASS)
+fn screen_distance(pixel: vec2<u32>) -> f32 {
+    return -depth_ndc_to_view_z(max(textureLoad(depth_prepass_texture, pixel, 0), SCREEN_DEPTH_LEAST));
+}
+
+@if(BINDLESS && DEPTH_PREPASS)
+fn screen_ao_texel(screen: u32, at: vec2<u32>, ao_from: u32) -> vec3<f32> {
+    let held = u32(textureLoad(bindless_textures_2d[screen], vec2(at.x, ao_from + at.y / SCREEN_AO_PIXELS), 0)[at.y % SCREEN_AO_PIXELS]);
+    return vec3<f32>(vec3(held, held >> 8u, held >> 16u) & vec3(255u)) / 255.0;
+}
+
+// Half-res texel h was computed at pixel 2h, so a pixel blends the two texels on each axis it lies between.
+fn screen_ao(screen: u32, frag: vec2<f32>, header: u32) -> vec3<f32> {
+@if(BINDLESS && DEPTH_PREPASS) {
+    if (header & SCREEN_AO_ROWS) == 0u {
+        return vec3(1.0);
+    }
+    let pixel = vec2<u32>(frag);
+    let full = textureDimensions(depth_prepass_texture);
+    let last = (full + 1u) / 2u - 1u;
+    let ao_from = SCREEN_SUN_FROM + (full.y + SCREEN_SUN_PIXELS - 1u) / SCREEN_SUN_PIXELS;
+    let own = screen_distance(pixel);
+    let tolerance = SCREEN_AO_DEPTH_SHARE * own + SCREEN_AO_DEPTH_UNITS;
+    let low = pixel / 2u;
+    let between = vec2<f32>(pixel % 2u) * 0.5;
+    var sum = vec3(0.0);
+    var weight = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let corner = vec2(i & 1u, i >> 1u);
+        let share = mix(1.0 - between, between, vec2<f32>(corner));
+        if share.x * share.y <= 0.0 {
+            continue;
+        }
+        let texel = min(low + corner, last);
+        let w = share.x * share.y * saturate(1.0 - abs(screen_distance(min(texel * 2u, full - 1u)) - own) / tolerance);
+        if w > 0.0 {
+            sum += screen_ao_texel(screen, texel, ao_from) * w;
+            weight += w;
+        }
+    }
+    if weight < SCREEN_AO_LEAST_WEIGHT {
+        return screen_ao_texel(screen, min(low, last), ao_from);
+    }
+    return sum / weight;
+}
+    return vec3(1.0);
+}
+
+const SCREEN_SKY_WRITTEN: u32 = 4u;
+const SCREEN_SKY_SH: u32 = 8u;
+const SCREEN_SKY_MIPS: u32 = 12u;
+const SCREEN_SKY_SIZE: u32 = 16u;
+const SCREEN_SKY_SHARE: f32 = 0.5;
+
+fn sky_octahedral(d: vec3<f32>) -> vec2<f32> {
+    let n = d / (abs(d.x) + abs(d.y) + abs(d.z));
+    let side = select(vec2(-1.0), vec2(1.0), n.xz >= vec2(0.0));
+    return select(n.xz, (1.0 - abs(n.zx)) * side, n.y < 0.0) * 0.5 + 0.5;
+}
+
+fn screen_sky_mean(screen: u32, header: u32) -> vec3<f32> {
+@if(BINDLESS && DEPTH_PREPASS) {
+    if (header & SCREEN_SKY_PUBLISHED) != 0u {
+        return textureLoad(bindless_textures_2d[screen], vec2(SCREEN_SKY_SH, 0u), 0).rgb;
+    }
+}
+    return vec3(0.0);
+}
+
+fn screen_sky_fill(screen: u32, normal: vec3<f32>, header: u32) -> vec4<f32> {
+@if(BINDLESS && DEPTH_PREPASS) {
+    if (header & SCREEN_SKY_PUBLISHED) != 0u {
+        let l0 = textureLoad(bindless_textures_2d[screen], vec2(SCREEN_SKY_SH, 0u), 0);
+        let y = textureLoad(bindless_textures_2d[screen], vec2(SCREEN_SKY_SH + 1u, 0u), 0).rgb;
+        let z = textureLoad(bindless_textures_2d[screen], vec2(SCREEN_SKY_SH + 2u, 0u), 0).rgb;
+        let x = textureLoad(bindless_textures_2d[screen], vec2(SCREEN_SKY_SH + 3u, 0u), 0).rgb;
+        let fill = l0.rgb + (y * normal.y + z * normal.z + x * normal.x) * (2.0 / 3.0);
+        return vec4(max(fill, vec3(0.0)), saturate(l0.a / SCREEN_SKY_SHARE));
+    }
+}
+    return vec4(0.0);
+}
+
+fn screen_sky_reflect(screen: u32, dir: vec3<f32>, mip: u32, header: u32) -> vec4<f32> {
+@if(BINDLESS && DEPTH_PREPASS) {
+    if (header & SCREEN_SKY_PUBLISHED) != 0u {
+        let size = SCREEN_SKY_SIZE >> mip;
+        var start = SCREEN_SKY_MIPS;
+        for (var m = 0u; m < mip; m++) {
+            start += (SCREEN_SKY_SIZE >> m) * (SCREEN_SKY_SIZE >> m);
+        }
+        let at = sky_octahedral(dir) * f32(size) - 0.5;
+        let low = floor(at);
+        let f = at - low;
+        let last = vec2(i32(size) - 1);
+        var sum = vec4(0.0);
+        for (var i = 0u; i < 4u; i++) {
+            let corner = vec2(i & 1u, i >> 1u);
+            let texel = vec2<u32>(clamp(vec2<i32>(low) + vec2<i32>(corner), vec2(0), last));
+            let w = mix(1.0 - f, f, vec2<f32>(corner));
+            let held = textureLoad(bindless_textures_2d[screen], vec2(start + texel.y * size + texel.x, 0u), 0);
+            let weight = w.x * w.y * held.a;
+            sum += vec4(held.rgb * weight, weight);
+        }
+        return vec4(sum.rgb / max(sum.a, 1e-4), sum.a);
+    }
+}
+    return vec4(0.0);
 }
 
 @if(CACHED_LAMPS)

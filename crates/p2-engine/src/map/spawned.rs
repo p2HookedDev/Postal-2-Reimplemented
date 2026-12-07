@@ -131,9 +131,9 @@ pub(super) fn keep_static_meshes(meshes: &mut Assets<Mesh>, model: Option<&Spawn
     keep_sections_for_relighting(meshes, sections);
 }
 
-fn build_skeletal_model(
+pub(super) fn build_skeletal_model<S: SceneAssets>(
     game: &mut Game,
-    t: &mut PendingAssets,
+    t: &mut S,
     materials: &MaterialCache,
     vm_animations: &VmAnimations,
     animations: &mut HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>,
@@ -292,6 +292,7 @@ impl Session {
                     t.commands.entity(entity).despawn();
                 }
             }
+            t.hud.restyled_canvas.extend(t.hud.canvas_actors.iter().map(|shown| shown.actor).filter(|actor| restyled.contains(actor)));
             t.hud.canvas_actors.retain(|shown| {
                 let keep = !restyled.contains(&shown.actor);
                 if !keep {

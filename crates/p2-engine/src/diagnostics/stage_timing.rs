@@ -277,10 +277,10 @@ fn log_scene_counts(
     );
 }
 
-#[cfg(feature = "gpu-timers")]
+#[cfg(any(feature = "gpu-timers", debug_assertions))]
 const STALE_PASS: std::time::Duration = std::time::Duration::from_secs(2);
 
-#[cfg(feature = "gpu-timers")]
+#[cfg(any(feature = "gpu-timers", debug_assertions))]
 fn log_gpu_timing(store: Option<Res<DiagnosticsStore>>, time: Res<Time<Real>>, mut since: Local<f32>, mut frames: Local<u32>) {
     *frames += 1;
     if !a_second_passed(&mut since, time.delta_secs()) {
@@ -326,8 +326,13 @@ impl Plugin for StageTimingPlugin {
         app.insert_resource(Clock::<MAIN_CLOCK>(clocks.main.clone()));
         app.insert_resource(Clock::<UPDATE_CLOCK>(clocks.update.clone()));
         app.insert_resource(clocks);
-        #[cfg(feature = "gpu-timers")]
-        app.add_plugins(RenderDiagnosticsPlugin).add_systems(Update, log_gpu_timing);
+        #[cfg(any(feature = "gpu-timers", debug_assertions))]
+        {
+            if !app.is_plugin_added::<RenderDiagnosticsPlugin>() {
+                app.add_plugins(RenderDiagnosticsPlugin);
+            }
+            app.add_systems(Update, log_gpu_timing);
+        }
         app.add_systems(Update, (log_stage_timing, log_scene_counts, log_frame_times));
         #[cfg(feature = "profile")]
         {

@@ -65,6 +65,16 @@ fn ao_with_bounce(ao: f32, albedo: vec3<f32>) -> vec3<f32> {
     return max(vec3(ao), ((ao * a + b) * ao + c) * ao);
 }
 
+struct CapturedSky {
+    fill: vec4<f32>,
+    reflected: vec4<f32>,
+    mean: vec3<f32>,
+}
+
+fn no_captured_sky() -> CapturedSky {
+    return CapturedSky(vec4(0.0), vec4(0.0), vec3(0.0));
+}
+
 struct Around {
     sun_color: vec3<f32>,
     to_sun: vec3<f32>,
@@ -72,11 +82,25 @@ struct Around {
     sky: vec3<f32>,
     fills: vec3<f32>,
     glow: vec3<f32>,
+    captured: CapturedSky,
+}
+
+const CAPTURED_LEAST: f32 = 1e-4;
+const CAPTURED_HORIZON_FADE: f32 = 0.1;
+
+// The captured sky brings hue and direction; its mean is matched to the flat sky's brightness.
+fn captured_scale(around: Around) -> f32 {
+    return dot(around.sky, LUMINANCE) / max(dot(around.captured.mean, LUMINANCE), CAPTURED_LEAST);
+}
+
+fn sky_fills(around: Around) -> vec3<f32> {
+    let reach = dot(around.fills, LUMINANCE) / max(dot(sqrt(around.sky), LUMINANCE), CAPTURED_LEAST);
+    return mix(around.fills, sqrt(around.captured.fill.rgb * captured_scale(around)) * reach, around.captured.fill.a);
 }
 
 fn view_around(normal: vec3<f32>, lamps: LampLight, surface: vec3<f32>) -> Around {
     let special = surface.z > 0.5;
-    var around = Around(vec3(0.0), vec3(0.0, 1.0, 0.0), lights.ambient_color.rgb, vec3(0.0), vec3(0.0), vec3(0.0));
+    var around = Around(vec3(0.0), vec3(0.0, 1.0, 0.0), lights.ambient_color.rgb, vec3(0.0), vec3(0.0), vec3(0.0), no_captured_sky());
     let sun = sun_index();
     if sun < lights.n_directional_lights {
         around.sun_color = select(lights.directional_lights[sun].color.rgb, vec3(0.0), special);
@@ -116,7 +140,7 @@ struct Lit {
     reflection_weight: vec3<f32>,
 }
 
-fn surface_light(albedo: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen: vec3<f32>, ao: f32, gloss: bool, lamps: LampLight, surface: vec3<f32>, around: Around) -> Lit {
+fn surface_light(albedo: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen: vec3<f32>, ao: f32, screen_sky: f32, gloss: bool, lamps: LampLight, surface: vec3<f32>, around: Around) -> Lit {
     let special = surface.z > 0.5;
     let sun_color = around.sun_color;
     let to_sun = around.to_sun;
@@ -129,16 +153,16 @@ fn surface_light(albedo: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen
     let eye = to_eye(position);
     let reflected = reflect(-eye, normal);
     let probed = lamps.sky.x >= 0.0;
-    let open = select(seen.z, saturate((seen.z - ROOFED_SKY) / (1.0 - ROOFED_SKY)), probed);
+    let open = min(select(seen.z, saturate((seen.z - ROOFED_SKY) / (1.0 - ROOFED_SKY)), probed), screen_sky);
     let sky_seen = select(mix(SKY_SHADOWED, 1.0, seen.y) * open, 1.0, special);
     let zone = select(around.ambient, vec3(0.0), probed) + around.glow;
-    let sky = around.sky;
-    let fills = around.fills;
+    let sky = mix(around.sky, around.captured.reflected.rgb * captured_scale(around), around.captured.reflected.a * saturate(reflected.y / CAPTURED_HORIZON_FADE));
+    let fills = sky_fills(around);
     let ground = GROUND_ALBEDO * sun_color;
     let facing = saturate(dot(normal, to_sun));
-    var env = (zone * zone + mix(ground, sky, saturate(reflected.y * 0.5 + 0.5)) * seen.z) * mix(REFLECTION_SHADOWED, 1.0, seen.y * saturate(facing / SKY_FACING_FADE));
+    var env = (zone * zone + mix(ground, sky, saturate(reflected.y * 0.5 + 0.5)) * min(seen.z, screen_sky)) * mix(REFLECTION_SHADOWED, 1.0, seen.y * saturate(facing / SKY_FACING_FADE));
     if probed {
-        env = zone * zone + sky * saturate(lamps.sky.x + dot(lamps.sky.yzw, reflected)) + lamps.bounce;
+        env = zone * zone + sky * min(saturate(lamps.sky.x + dot(lamps.sky.yzw, reflected)), screen_sky) + lamps.bounce;
     }
     let shown_color = sqrt(albedo);
     let hue = shown_color / max(max(shown_color.r, max(shown_color.g, shown_color.b)), 1e-3);
@@ -173,24 +197,24 @@ fn surface_light(albedo: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen
 }
 
 fn modern_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen: vec3<f32>, ao: f32, gloss: bool, lamps: LampLight, surface: vec3<f32>) -> vec3<f32> {
-    return lit_surface(color, position, normal, seen, ao, gloss, lamps, surface, view_around(normal, lamps, surface));
+    return lit_surface(color, position, normal, seen, ao, 1.0, gloss, lamps, surface, view_around(normal, lamps, surface));
 }
 
-fn lit_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen: vec3<f32>, ao: f32, gloss: bool, lamps: LampLight, surface: vec3<f32>, around: Around) -> vec3<f32> {
+fn lit_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen: vec3<f32>, ao: f32, screen_sky: f32, gloss: bool, lamps: LampLight, surface: vec3<f32>, around: Around) -> vec3<f32> {
     let display = to_display(color);
-    let lit = surface_light(display * display, position, normal, seen, ao, gloss, lamps, surface, around);
+    let lit = surface_light(display * display, position, normal, seen, ao, screen_sky, gloss, lamps, surface, around);
     return to_linear(sqrt(max(lit.matte + lit.shine, vec3(0.0))));
 }
 
-fn modern_glass(color: vec4<f32>, position: vec3<f32>, normal: vec3<f32>, seen: vec3<f32>, ao: f32, gloss: bool, lamps: LampLight, surface: vec3<f32>, mirror: vec4<f32>, mirrors: bool) -> vec4<f32> {
+fn modern_glass(color: vec4<f32>, position: vec3<f32>, normal: vec3<f32>, seen: vec3<f32>, ao: f32, screen_sky: f32, gloss: bool, lamps: LampLight, surface: vec3<f32>, mirror: vec4<f32>, mirrors: bool) -> vec4<f32> {
     let display = to_display(color.rgb);
     let albedo = display * display;
     let around = view_around(normal, lamps, surface);
     let shining = select(surface, vec3(surface.xy, -MIRROR_REFLECTANCE), mirrors);
-    let lit = surface_light(select(albedo, vec3(1.0), mirrors), position, normal, seen, ao, gloss, lamps, shining, around);
+    let lit = surface_light(select(albedo, vec3(1.0), mirrors), position, normal, seen, ao, screen_sky, gloss, lamps, shining, around);
     var behind = lit.matte;
     if mirrors {
-        behind = surface_light(albedo, position, normal, vec3(0.0, seen.y, 0.0), ao, false, lamps, surface, around).matte;
+        behind = surface_light(albedo, position, normal, vec3(0.0, seen.y, 0.0), ao, screen_sky, false, lamps, surface, around).matte;
     }
     let matte = to_linear(sqrt(max(behind, vec3(0.0))));
     let shine = lit.shine + (mirror.rgb * lit.reflection_weight - lit.reflection) * mirror.a;

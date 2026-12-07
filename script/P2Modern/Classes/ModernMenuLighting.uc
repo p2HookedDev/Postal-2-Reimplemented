@@ -64,7 +64,7 @@ defaultproperties
 	Helps(2)="How soft shadow edges are; contact hardening keeps them sharp where things touch the ground."
 	Helps(3)="Shadows from lamps and other lights in the level."
 	Helps(4)="Larger lamps give wider, softer highlights on surfaces."
-	Helps(5)="Small sharp shadows where objects touch the ground and walls."
+	Helps(5)="Small shadows where objects touch the ground and walls; softer with ambient occlusion on."
 	Helps(6)="Darkens corners, creases and gaps out of direct sunlight."
-	Helps(7)="Light bounced around the level brightens shaded areas; Ultra adds bounce light from what is on screen."
+	Helps(7)="Bounced light brightens shaded areas; High tints it with the sky colours, Ultra adds screen bounce light."
 }

@@ -5,7 +5,7 @@ import bevy_pbr::render::{
 import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::layer_bindings::lit_color;
 import package::p2_render::layer_types::ShaderLayers;
-import package::p2_render::modern::{GLASS_CLASS, Lit, allows_gloss, ambient_occlusion, classed_surface, mirrors_screen, modern_glass, surface_light, view_around, with_light};
+import package::p2_render::modern::{AO_STRENGTH, CapturedSky, GLASS_CLASS, Lit, allows_gloss, classed_surface, mirrors_screen, modern_glass, sky_fills, surface_light, view_around, with_light};
 import package::p2_render::modern_base::{LUMINANCE, LampLight, modern_bits, to_eye};
 @if(GLASS_MIRROR && DEPTH_PREPASS)
 import bevy_pbr::{
@@ -19,7 +19,7 @@ import bevy_pbr::{
 import package::p2_render::sun_shadow::{ShadowLookup, sun_faced, sun_seen_from, sun_visibility, world_lookup};
 import package::p2_render::relief::base_relief;
 import package::p2_render::sun_levels::LevelSource;
-import package::p2_render::lamp_shadow::lamp_light;
+import package::p2_render::lamp_shadow::{lamp_light, screen_ao, screen_header, screen_sky_fill, screen_sky_mean, screen_sky_reflect};
 @if(SCREEN_SUN)
 import package::p2_render::lamp_shadow::screen_sun;
 @if(CACHED_LAMPS)
@@ -45,16 +45,49 @@ fn material_sun_visibility(in: VertexOutput, sun: u32, position: vec4<f32>, norm
     return sun_visibility(material_levels(in), sun, position, normal, frag_coord);
 }
 
+fn mixed_screen_ao(screen: u32, frag_coord: vec2<f32>, header: u32) -> vec3<f32> {
+    let read = screen_ao(screen, frag_coord, header);
+    return vec3(mix(1.0, read.x, AO_STRENGTH), read.yz);
+}
+
+fn material_screen_ao(in: VertexOutput, frag_coord: vec2<f32>) -> vec3<f32> {
+    let screen = material_screen(in);
+    return mixed_screen_ao(screen, frag_coord, screen_header(screen));
+}
+
+fn material_screen(in: VertexOutput) -> u32 {
+@if(BINDLESS) {
+    return material_indices[mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu].normal_map_texture;
+}
+@else {
+    return 0u;
+}
+}
+
+const SKY_MATTE_MIP: u32 = 2u;
+const SKY_MATTE_ROUGHNESS: f32 = 0.5;
+
+fn captured_sky(screen: u32, header: u32, position: vec3<f32>, normal: vec3<f32>, gloss: bool, rough: f32) -> CapturedSky {
+    var sky = CapturedSky(screen_sky_fill(screen, normal, header), vec4(0.0), screen_sky_mean(screen, header));
+    if gloss {
+        sky.reflected = screen_sky_reflect(screen, reflect(-to_eye(position), normal), select(0u, SKY_MATTE_MIP, rough >= SKY_MATTE_ROUGHNESS), header);
+    }
+    return sky;
+}
+
 struct ModernLight {
     position: vec3<f32>,
     seen: vec3<f32>,
     occlusion: f32,
+    sky: f32,
     gloss: bool,
     lamps: LampLight,
     surface: vec3<f32>,
     pool: Pool,
     glow: vec3<f32>,
     view: u32,
+    screen: u32,
+    header: u32,
 }
 
 // debug_view.rs holds the same number.
@@ -78,8 +111,11 @@ fn pooled_surface(surface: vec3<f32>, pool: Pool) -> vec3<f32> {
 
 fn modern_light(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, bumped: vec3<f32>, cast_normal: vec3<f32>, flag: f32, blend: vec4<f32>, darken: bool, pool: Pool, lookup: ShadowLookup) -> ModernLight {
     let position = pbr_input.world_position.xyz;
+    let screen_index = material_screen(in);
+    let header = screen_header(screen_index);
+    let screen = mixed_screen_ao(screen_index, pbr_input.frag_coord.xy, header);
 @if(SCREEN_SUN)
-    var seen = sun_faced(sun, normal, screen_sun(in, pbr_input.frag_coord.xy));
+    var seen = sun_faced(sun, normal, screen_sun(in, pbr_input.frag_coord.xy, header));
 @else
     var seen = sun_seen_from(material_levels(in), sun, pbr_input.world_position, normal, pbr_input.frag_coord.xy, lookup);
 @if(CACHED_LAMPS) {
@@ -88,6 +124,7 @@ fn modern_light(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f3
         seen.z = mix(ROOFED_SKY, 1.0, sky);
     }
 }
+    seen.x *= screen.y;
     var standing = pool;
     if darken {
         standing = no_pool(normal);
@@ -96,7 +133,7 @@ fn modern_light(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f3
     let surface = pooled_surface(classed_surface(flag, blend), standing);
     let lamps = lamp_light(in, position, wet_normal(bumped, standing), cast_normal, gloss, surface, flag, lookup);
     let view = (modern_bits(flag) >> DEBUG_VIEW_SHIFT) & 15u;
-    return ModernLight(position, seen, ambient_occlusion(pbr_input.frag_coord.xy), gloss, lamps, surface, standing, vec3(0.0), view);
+    return ModernLight(position, seen, screen.x, screen.z, gloss, lamps, surface, standing, vec3(0.0), view, screen_index, header);
 }
 
 fn add_dynamic(layers: ShaderLayers, lit: vec3<f32>, color: vec3<f32>, darken: bool, dynamic: vec3<f32>) -> vec3<f32> {
@@ -116,7 +153,7 @@ fn shade_surface(incoming: ModernLight, layers: ShaderLayers, color: vec4<f32>, 
     if see_through && !darken {
         let mirror = glass_mirror(incoming, layers, normal);
         let mirrors = mirrors_screen(see_through, layers.blend.y);
-        let glass = modern_glass(color, incoming.position, normal, incoming.seen, incoming.occlusion, incoming.gloss, incoming.lamps, incoming.surface, mirror, mirrors);
+        let glass = modern_glass(color, incoming.position, normal, incoming.seen, incoming.occlusion, incoming.sky, incoming.gloss, incoming.lamps, incoming.surface, mirror, mirrors);
         return vec4(with_light(glass.rgb, color.rgb, dynamic), glass.a);
     }
     let wet = wet_color(color.rgb, incoming.pool);
@@ -192,14 +229,16 @@ fn debug_shade(incoming: ModernLight, color: vec4<f32>, normal: vec3<f32>, dynam
         return color;
     }
     let lamps = incoming.lamps;
-    let around = view_around(normal, lamps, incoming.surface);
+    var around = view_around(normal, lamps, incoming.surface);
+    around.captured = captured_sky(incoming.screen, incoming.header, incoming.position, normal, incoming.gloss, incoming.surface.x);
+    let fills = sky_fills(around);
     var shown = vec3(0.0);
     switch incoming.view {
         case 2u: { shown = grey * sqrt(around.sun_color) * (saturate(dot(normal, around.to_sun)) * incoming.seen.x); }
-        case 3u: { shown = vec3(incoming.seen.z); }
+        case 3u: { shown = vec3(min(incoming.seen.z, incoming.sky)); }
         case 4u: { shown = grey * lamps.diffuse; }
         case 5u: { shown = vec3(0.25 * DEBUG_GREY * dot(lamps.diffuse, LUMINANCE)) + vec3(DEBUG_GREY * dot(lamps.unshadowed, LUMINANCE), 0.0, 0.0); }
-        case 6u: { shown = grey * sqrt(around.fills * around.fills + lamps.bounce); }
+        case 6u: { shown = grey * sqrt(fills * fills + lamps.bounce); }
         case 7u: { shown = vec3(incoming.occlusion); }
         case 8u: { shown = normal * 0.5 + 0.5; }
         case CACHED_LAMPS_VIEW: { shown = vec3(DEBUG_GREY * dot(lamps.cached, LUMINANCE)); }
@@ -212,7 +251,8 @@ fn pooled_surface_lit(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, 
     let display = to_display(color);
     var around = view_around(normal, incoming.lamps, incoming.surface);
     around.glow = incoming.glow;
-    let lit = surface_light(display * display, position, normal, incoming.seen, incoming.occlusion, incoming.gloss, incoming.lamps, incoming.surface, around);
+    around.captured = captured_sky(incoming.screen, incoming.header, position, normal, incoming.gloss, incoming.surface.x);
+    let lit = surface_light(display * display, position, normal, incoming.seen, incoming.occlusion, incoming.sky, incoming.gloss, incoming.lamps, incoming.surface, around);
     var shine = lit.shine;
     if incoming.pool.wet > 0.0 {
         shine = pool_shine(lit, incoming.pool, reflect(-to_eye(position), normal));
@@ -230,7 +270,8 @@ fn pooled_unlit(color: vec3<f32>, normal: vec3<f32>, incoming: ModernLight) -> v
     let display = to_display(color);
     var around = view_around(normal, incoming.lamps, incoming.surface);
     around.glow = incoming.glow;
-    let lit = surface_light(display * display, incoming.position, normal, incoming.seen, incoming.occlusion, incoming.gloss, incoming.lamps, incoming.surface, around);
+    around.captured = captured_sky(incoming.screen, incoming.header, incoming.position, normal, incoming.gloss, incoming.surface.x);
+    let lit = surface_light(display * display, incoming.position, normal, incoming.seen, incoming.occlusion, incoming.sky, incoming.gloss, incoming.lamps, incoming.surface, around);
     return to_linear(sqrt(display * display + pool_shine(lit, incoming.pool, reflect(-to_eye(incoming.position), normal)) * incoming.pool.wet)) + incoming.pool.glow;
 }
 

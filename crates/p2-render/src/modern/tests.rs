@@ -125,9 +125,6 @@ fn the_modern_flag_holds_each_effect_and_round_trips() {
 fn view_effects_scale_with_their_levels() {
     assert!((bloom(5).intensity - 0.1).abs() < 1e-6 && (bloom(10).intensity - 0.2).abs() < 1e-6);
     assert_eq!([1, 2].map(|level| sun_contact_shadows(level).linear_steps), [8, 16]);
-    assert!(matches!(ssao(1).quality_level, ScreenSpaceAmbientOcclusionQualityLevel::Low));
-    assert!(matches!(ssao(2).quality_level, ScreenSpaceAmbientOcclusionQualityLevel::Medium));
-    assert!(matches!(ssao(3).quality_level, ScreenSpaceAmbientOcclusionQualityLevel::High));
 }
 
 #[test]

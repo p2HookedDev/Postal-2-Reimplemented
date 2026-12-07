@@ -7,8 +7,10 @@ pub mod grid;
 mod mover_pass;
 mod mover_pick;
 mod movers;
+mod screen_ao;
 mod shadow_mask;
 mod sky;
+mod sky_light;
 mod tile_grid;
 pub mod visibility;
 
@@ -341,7 +343,7 @@ pub(crate) fn bake_for_load(environment: &LightEnvironment, collision: &StaticCo
     let (side, probe_level) = (lamp_quality((levels & 255) as u8).atlas_side, (levels >> 8 & 255) as u8);
     let world = world_triangles(collision, origin);
     let inputs = bake_cache::BakeInputs { environment, collision, world: &world, surfaces, origin, side, probe_level };
-    let place = bake_cache::folder().zip(bake_cache::exe_stamp().map(|stamp| bake_cache::key(&inputs, stamp)));
+    let place = bake_cache::folder().map(|folder| (folder, bake_cache::key(&inputs, bake_cache::code_stamp())));
     let (baked, how) = match place.as_ref().and_then(|(folder, key)| bake_cache::load::<bake_cache::Baked>(folder, *key)) {
         Some(mut baked) => {
             baked.lamps.lights = map_lamps(environment);
@@ -465,7 +467,7 @@ fn follow_lamps(
         let (keyed, stopped) = (collision.clone(), cancel.clone());
         let open = move |from: Vec3, way: Vec3| reaches_sky(&collision, p2_bevy_assets::from_bevy(from).into(), p2_bevy_assets::from_bevy(way).into());
         let traced = move || {
-            let place = bake_cache::folder().zip(bake_cache::exe_stamp()).map(|(folder, stamp)| (folder, bake_cache::sky_key(&keyed, &surfaces, &patches, stamp)));
+            let place = bake_cache::folder().map(|folder| (folder, bake_cache::sky_key(&keyed, &surfaces, &patches, bake_cache::code_stamp())));
             if let Some(cached) = place.as_ref().and_then(|(folder, key)| bake_cache::load::<SkyBake>(folder, *key)) {
                 return cached;
             }
@@ -738,6 +740,8 @@ impl Plugin for LampsPlugin {
         ]);
         decal_bins::build(app);
         shadow_mask::build(app);
+        screen_ao::build(app);
+        sky_light::build(app);
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render.init_resource::<PlainTilesDrawn>();
             render.init_resource::<BookRecords>();

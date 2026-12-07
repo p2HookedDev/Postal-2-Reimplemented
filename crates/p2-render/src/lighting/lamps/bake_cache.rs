@@ -1,7 +1,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::OnceLock;
 
 use bevy::math::Vec3;
 use serde::de::DeserializeOwned;
@@ -39,10 +39,30 @@ pub(super) fn folder() -> Option<PathBuf> {
     Some(p2_host::game_dir::config_folder()?.join("bake-cache"))
 }
 
-pub(super) fn exe_stamp() -> Option<[u64; 2]> {
-    let file = std::fs::metadata(std::env::current_exe().ok()?).ok()?;
-    let modified = file.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    Some([file.len(), modified.as_nanos() as u64])
+/// The bakes' own code: a cached bake stays good across builds until this code changes. A change elsewhere that
+/// alters what is baked raises `VERSION`.
+const BAKE_SOURCES: [&str; 12] = [
+    include_str!("../lamps.rs"),
+    include_str!("atlas.rs"),
+    include_str!("bake_cache.rs"),
+    include_str!("cells.rs"),
+    include_str!("faces.rs"),
+    include_str!("grid.rs"),
+    include_str!("sky.rs"),
+    include_str!("visibility.rs"),
+    include_str!("../probes.rs"),
+    include_str!("../probes/bake.rs"),
+    include_str!("../../world/level_collision.rs"),
+    include_str!("../../../../p2-render-cpu/src/lighting.rs"),
+];
+
+pub(super) fn code_stamp() -> u64 {
+    static STAMP: OnceLock<u64> = OnceLock::new();
+    *STAMP.get_or_init(|| {
+        let mut hash = DefaultHasher::new();
+        BAKE_SOURCES.hash(&mut hash);
+        hash.finish()
+    })
 }
 
 fn hash_floats(hash: &mut DefaultHasher, values: &[f32]) {
@@ -50,7 +70,7 @@ fn hash_floats(hash: &mut DefaultHasher, values: &[f32]) {
     hash.write(bytemuck::cast_slice(values));
 }
 
-pub(super) fn key(inputs: &BakeInputs, stamp: [u64; 2]) -> u64 {
+pub(super) fn key(inputs: &BakeInputs, stamp: u64) -> u64 {
     let BakeInputs { environment, collision, world, surfaces, origin, side, probe_level } = inputs;
     let mut hash = DefaultHasher::new();
     (VERSION, stamp, side, probe_level, world.terrain_from).hash(&mut hash);
@@ -81,7 +101,7 @@ fn hash_surfaces(hash: &mut DefaultHasher, surfaces: &[ShadowSurface]) {
     }
 }
 
-pub(super) fn sky_key(collision: &StaticCollision, surfaces: &[ShadowSurface], patches: &[(u32, [u32; 2])], stamp: [u64; 2]) -> u64 {
+pub(super) fn sky_key(collision: &StaticCollision, surfaces: &[ShadowSurface], patches: &[(u32, [u32; 2])], stamp: u64) -> u64 {
     let mut hash = DefaultHasher::new();
     (VERSION, "sky", stamp, patches, collision.meshes.len()).hash(&mut hash);
     for mesh in &collision.meshes {
@@ -214,7 +234,7 @@ mod tests {
         assert_eq!(sky(&setup.surfaces, &[(0, [0, 0])], setup.stamp), base);
         assert_ne!(sky(&setup.surfaces, &[(0, [8, 0])], setup.stamp), base);
         assert_ne!(sky(&[], &[(0, [0, 0])], setup.stamp), base);
-        assert_ne!(sky(&setup.surfaces, &[(0, [0, 0])], [1000, 2001]), base);
+        assert_ne!(sky(&setup.surfaces, &[(0, [0, 0])], 1001), base);
     }
 
     #[test]
@@ -253,7 +273,7 @@ mod tests {
         origin: Vec3,
         side: u32,
         probe_level: u8,
-        stamp: [u64; 2],
+        stamp: u64,
     }
 
     impl Setup {
@@ -274,7 +294,7 @@ mod tests {
             };
             let world = WorldTriangles { triangles: TRIANGLES.to_vec(), albedos: vec![[0.3; 3]; 2], terrain_from: 2 };
             let surface = ShadowSurface { origin: [0.0; 3], u: [1.0, 0.0, 0.0], v: [0.0, 1.0, 0.0], normal: [0.0, 0.0, 1.0], size: [16, 8], sides: Sides::One };
-            Self { environment, collision, world, surfaces: vec![surface], origin: Vec3::ZERO, side: 4096, probe_level: 1, stamp: [1000, 2000] }
+            Self { environment, collision, world, surfaces: vec![surface], origin: Vec3::ZERO, side: 4096, probe_level: 1, stamp: 1000 }
         }
 
         fn key(&self) -> u64 {
@@ -312,7 +332,7 @@ mod tests {
             |setup| setup.origin.y = 1.0,
             |setup| setup.side = 8192,
             |setup| setup.probe_level = 2,
-            |setup| setup.stamp[1] += 1,
+            |setup| setup.stamp += 1,
         ];
         for (index, change) in changes.into_iter().enumerate() {
             let mut setup = Setup::new();
