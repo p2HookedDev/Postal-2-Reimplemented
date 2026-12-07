@@ -47,6 +47,23 @@ fn constant<L: LoaderRef>(value: Value) -> ExprFn<L> {
     expr_fn(move |_, _, _, _| Ok(value.clone()))
 }
 
+/// Holds the object `object_const` gave, with the generation of its map then: travel clears the map.
+fn object_literal<L: LoaderRef>(reference: i32) -> ExprFn<L> {
+    let held = AtomicU64::new(0);
+    expr_fn(move |_, vm, frame, _| {
+        let generation = u64::from(vm.script.lookups.object_const_generation);
+        let found = held.load(Ordering::Relaxed);
+        if found >> 32 == generation && found as u32 != 0 {
+            return Ok(Value::Object(Some(ObjectId(found as u32 - 1))));
+        }
+        let value = vm.object_const(frame.function.package, reference);
+        if let Value::Object(Some(object)) = value {
+            held.store((generation << 32) | u64::from(object.0 + 1), Ordering::Relaxed);
+        }
+        Ok(value)
+    })
+}
+
 fn unsupported<L: LoaderRef>(expr: &Expr) -> ExprFn<L> {
     let message: String = format!("{expr:?}").chars().take(60).collect();
     expr_fn(move |_, _, _, _| Err(Error::Unsupported(message.clone())))
@@ -435,10 +452,7 @@ impl<L: LoaderRef> Code<L> {
                 let name = *name;
                 expr_fn(move |_, vm, frame, _| Ok(Value::Name(vm.name_const(frame, link, name))))
             }
-            Expr::ObjectConst(reference) => {
-                let reference = *reference;
-                expr_fn(move |_, vm, frame, _| Ok(vm.object_const(frame.function.package, reference)))
-            }
+            Expr::ObjectConst(reference) => object_literal(*reference),
             Expr::LocalVariable(_) => {
                 let place = self.place(whole);
                 expr_fn(move |code, vm, frame, context| match linked(frame, link) {
@@ -790,6 +804,31 @@ mod tests {
         let inner = code.expr(&Expr::BoolVariable(Box::new(Expr::IntOne)));
         assert_eq!(inner, 0);
         assert_eq!(code.exprs.len(), 1);
+    }
+
+    #[test]
+    fn an_object_literal_answers_as_the_constant_map_and_asks_it_again_after_travel() {
+        use p2_test_package::{PackageBuilder, Script, token::Token};
+        let mut package = PackageBuilder::new("Fixture");
+        let class = package.class("Thing", None);
+        let pick = package.function(class, "Pick", 0);
+        package.script(pick, Script::new().token(Token::Return).token(Token::ObjectConst).object(class));
+        let dir = package.write_to_temp("object-literal").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let class = vm.find_class("Fixture", "Thing").unwrap();
+        let thing = vm.new_object(class, None);
+        let function = vm.find_function(class, "Pick").unwrap().unwrap();
+        let first = vm.call(&function, Some(thing), class, []).unwrap();
+        let key = *vm.script.lookups.object_consts.keys().next().unwrap();
+        assert_eq!(first, Some(Value::Object(Some(vm.script.lookups.object_consts[&key]))));
+        assert_eq!(vm.call(&function, Some(thing), class, []).unwrap(), first);
+
+        vm.script.lookups.object_consts.clear();
+        vm.script.lookups.object_const_generation += 1;
+        vm.script.lookups.object_consts.insert(key, thing);
+        assert_eq!(vm.call(&function, Some(thing), class, []).unwrap(), Some(Value::Object(Some(thing))));
     }
 
     #[test]

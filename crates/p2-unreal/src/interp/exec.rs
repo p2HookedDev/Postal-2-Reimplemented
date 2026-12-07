@@ -17,7 +17,7 @@ impl<L: LoaderRef> Vm<L> {
     pub(super) fn iterate_items(&mut self, function: &Function, target: Option<ObjectId>, values: &[Value]) -> Result<Vec<Value>, Error> {
         let iterated = match function.native_id {
             Some(native) => match native.group() {
-                NativeGroup::Iterator(native) => Ok(natives::iterate(self, native, target, values)),
+                NativeGroup::Iterator(native) => Ok(natives::iterate(self, native, target, values, ObjectId(0))),
                 _ => Err(Error::unknown_native(native)),
             },
             None => Err(Error::UnknownNative(function.object_name.clone())),
@@ -54,8 +54,8 @@ impl<L: LoaderRef> Vm<L> {
             return false;
         }
         walk.first_new = made;
-        let items = natives::iterate(self, walk.native, walk.target, &walk.args);
-        iteration.items.extend(items.into_iter().filter(|item| matches!(item, &Value::Object(Some(o)) if o.0 >= first_new)));
+        let items = natives::iterate(self, walk.native, walk.target, &walk.args, ObjectId(first_new));
+        iteration.items.extend(items);
         iteration.next < iteration.items.len()
     }
 

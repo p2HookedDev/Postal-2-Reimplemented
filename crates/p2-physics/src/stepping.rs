@@ -42,7 +42,7 @@ impl World {
         }
     }
 
-    fn wake_body(&mut self, handle: RigidBodyHandle) {
+    pub(crate) fn wake_body(&mut self, handle: RigidBodyHandle) {
         let dormant = self.dormant.remove(&handle);
         let held = self.held.remove(&handle);
         if let Some(body) = self.bodies.get_mut(handle) {

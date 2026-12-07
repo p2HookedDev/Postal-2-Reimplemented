@@ -18,7 +18,7 @@ macro_rules! properties {
 
 properties!(
     bAllowZThrow, bMeleeDamage, BobTime, bValue, bWindowVisible, ExplosionMag, ExplosionRadius, FadeInTimePercent, FadeOutTimePercent, MaxAlpha,
-    MinAlpha, MyHead, MyMarker, OverlaySizeFactor, OverlayStyle, OverlayXPos, OverlayYPos, Prop, QuantityPerHit, UseLife,
+    MinAlpha, MyBody, MyHead, MyMarker, OverlaySizeFactor, OverlayStyle, OverlayXPos, OverlayYPos, Prop, QuantityPerHit, UseLife,
 );
 
 macro_rules! kinds {

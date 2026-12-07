@@ -1,36 +1,21 @@
 use p2_script::{Objects, Resolve, Source};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PanningType {
-    Linear,
-    Circular,
-    Gestation,
-    WavyX,
-    WavyY,
-}
-
-impl PanningType {
-    pub fn from_byte(byte: u8) -> Option<Self> {
-        Some(match byte {
-            0 => Self::Linear,
-            1 => Self::Circular,
-            2 => Self::Gestation,
-            3 => Self::WavyX,
-            4 => Self::WavyY,
-            _ => return None,
-        })
+p2_math::retail_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PanningType or None {
+        Linear = 0,
+        Circular = 1,
+        Gestation = 2,
+        WavyX = 3,
+        WavyY = 4,
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TimingType {
-    FrameRateSync,
-    RealTimeScroll,
-}
-
-impl TimingType {
-    pub fn from_byte(byte: u8) -> Self {
-        if byte == 0 { Self::FrameRateSync } else { Self::RealTimeScroll }
+p2_math::retail_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TimingType or Self::RealTimeScroll {
+        FrameRateSync = 0,
+        RealTimeScroll = 1,
     }
 }
 

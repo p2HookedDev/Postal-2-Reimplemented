@@ -80,6 +80,7 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.class(class).is_actor() {
             self.store.actor_ids.insert(id);
             self.store.dynamic_ids.added(id);
+            self.world.scene_managers.joined(id);
         }
         let name = self.store.object(id).name;
         if let Some(slot) = self.store.class(class).name_slot {
@@ -215,6 +216,21 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_load_object_reads_a_package_a_borrowed_loader_cannot_take() {
+        let mut assets = PackageBuilder::new("SideAssets");
+        let thing = assets.class("Thing", None);
+        assets.int_property(thing, "Count", 0);
+        let dir = assets.write_to_temp("side-package").unwrap();
+        let loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        let mut vm = Vm::new(&loader);
+        let class = vm.stub("Core.IntProperty", "Class");
+        let load = |vm: &mut Vm<&Loader>, path: &str| vm.call_native("DynamicLoadObject", None, &mut [Value::Str(path.into()), Value::Object(Some(class))]).unwrap();
+        assert!(matches!(load(&mut vm, "SideAssets.Count"), Some(Value::Object(Some(_)))));
+        assert_eq!(load(&mut vm, "SideAssets.Missing"), Some(Value::Object(None)));
+        assert_eq!(load(&mut vm, "Nowhere.Count"), Some(Value::Object(None)));
+    }
+
+    #[test]
     fn an_overlay_answers_every_subclass_lookup_and_needs_both_functions() {
         let mut package = PackageBuilder::new("Pages");
         let page = package.class("Page", None);
@@ -237,5 +253,45 @@ mod tests {
         assert!(vm.overlay_function(("Pages", "Page", "AddHelpItem"), ("Pages", "Graft", "AddHelpItem")));
         assert_eq!(found(&mut vm, "Options"), ours, "the cached retail lookup is dropped");
         assert_eq!(found(&mut vm, "Page"), ours);
+    }
+
+    #[test]
+    fn the_running_scene_is_the_actor_walks_through_spawns_removals_and_a_stub_loaded_late() {
+        use p2_test_package::PropertyType;
+        use crate::{Kind, classes, object::Stamp};
+        let mut package = PackageBuilder::new("Fixture");
+        let actor = package.class("Actor", None);
+        package.property(actor, "bDeleteMe", PropertyType::Bool, 0);
+        let scene = package.class("SceneManager", Some(actor));
+        package.property(scene, "bIsRunning", PropertyType::Bool, 0);
+        let dir = package.write_to_temp("running-scene").unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let (actor, scene) = (vm.find_class("Fixture", "Actor").unwrap(), vm.find_class("Fixture", "SceneManager").unwrap());
+        let walked = |vm: &Vm<Arc<Loader>>| vm.actors().find(|&a| vm.store.is_a(a, Kind::SceneManager) && !vm.store.is_deleted(a) && vm.store.read_or(a, classes::SceneManager::bIsRunning, false));
+        let both = |vm: &mut Vm<Arc<Loader>>| (vm.running_scene(), walked(vm));
+        let run = |vm: &mut Vm<Arc<Loader>>, scene| {
+            vm.store.set(scene, classes::SceneManager::bIsRunning, Value::Bool(true));
+        };
+        let late = vm.stub("Fixture.LateScene", "SceneManager");
+        vm.new_object(actor, None);
+        let [first, second] = [(); 2].map(|()| vm.new_object(scene, None));
+        assert_eq!(both(&mut vm), (None, None));
+        run(&mut vm, second);
+        assert_eq!(both(&mut vm), (Some(second), Some(second)));
+        run(&mut vm, first);
+        assert_eq!(both(&mut vm), (Some(first), Some(first)));
+        vm.store.actor_ids.remove(&first);
+        assert_eq!(both(&mut vm), (Some(second), Some(second)));
+
+        let defaults = vm.store.class(scene).defaults.clone();
+        vm.store.objects[late.0 as usize].class = Some(scene);
+        if let Some((_, slot)) = vm.store.mem_mut(late, Stamp::Drawn) {
+            *slot = defaults;
+        }
+        vm.set_header(late, scene);
+        run(&mut vm, late);
+        assert_eq!(both(&mut vm), (Some(late), Some(late)));
     }
 }

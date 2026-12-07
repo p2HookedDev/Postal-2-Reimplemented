@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use p2_assets::pose::{Frame, LocalBone, MeshDirection, actor_to_world, blend_local, bone_frames, channel_weight, controlled, mesh_direction, mesh_to_world, subtree, tween_pose};
-use p2_assets::{MeshAnimation, SkeletalMesh, read_mesh_animation, read_primitive_sphere, read_skeletal_mesh, read_vert_mesh};
+use p2_assets::pose::{ChannelLayer, Frame, LocalBone, MeshDirection, actor_to_world, bone_frames, channel_weight, controlled, lay_channel, mesh_direction, mesh_to_world, subtree};
+use p2_assets::{MeshAnimation, SKELETAL_MESH_CLASS, SkeletalMesh, VERT_MESH_CLASS, read_mesh_animation, read_primitive_sphere, read_skeletal_mesh, read_vert_mesh};
 
 use p2_math::{Rotator, Vector};
 use p2_package::{Loader, PackageId};
@@ -50,8 +50,6 @@ pub(crate) struct BoneData {
 
 const POSE_CACHE_LIMIT: usize = 256;
 pub(crate) const MESH_ANIMATION: &str = "MeshAnimation";
-pub(crate) const SKELETAL_MESH: &str = "SkeletalMesh";
-pub(crate) const VERT_MESH: &str = "VertMesh";
 pub(crate) const STATIC_MESH: &str = "StaticMesh";
 pub(crate) const MODEL: &str = "Model";
 
@@ -207,7 +205,7 @@ impl BoneData {
 
     fn vertex_frame(&mut self, store: &ObjectStore, loader: &Loader, mesh: ObjectId) -> Option<(Vector, Vector, Rotator)> {
         *self.vertex_frames.entry(mesh).or_insert_with(|| {
-            let (package, export) = loader.loaded_export_by_path_of_class(&store.object(mesh).path, VERT_MESH)?;
+            let (package, export) = loader.loaded_export_by_path_of_class(&store.object(mesh).path, VERT_MESH_CLASS)?;
             let loaded = loader.package(package);
             let mesh = read_vert_mesh(&loaded.package, &loaded.data, &loaded.package.exports[export]).ok()?;
             Some((mesh.scale, mesh.origin, mesh.rot_origin))
@@ -215,7 +213,7 @@ impl BoneData {
     }
 
     fn read_posed_mesh(&mut self, store: &ObjectStore, loader: &Loader, mesh: ObjectId) -> Option<Arc<PosedMesh>> {
-        let read = loader.loaded_export_by_path_of_class(&store.object(mesh).path, SKELETAL_MESH).and_then(|(id, export)| {
+        let read = loader.loaded_export_by_path_of_class(&store.object(mesh).path, SKELETAL_MESH_CLASS).and_then(|(id, export)| {
             let loaded = loader.package(id);
             let mesh = read_skeletal_mesh(&loaded.package, &loaded.data, &loaded.package.exports[export]).ok()?;
             let names = mesh.bones.iter().map(|b| loaded.package.name(b.name).to_ascii_lowercase()).collect();
@@ -315,10 +313,11 @@ impl<L: LoaderRef> Vm<L> {
 
     fn local_bone_pose(&mut self, actor: ObjectId, mesh_object: ObjectId, mesh: &PosedMesh) -> Option<Vec<LocalBone>> {
         let bind: Vec<LocalBone> = mesh.mesh.bones.iter().map(|b| (b.orientation, b.position)).collect();
-        let mut local: Option<Vec<LocalBone>> = None;
+        let (mut local, mut posed, mut laid) = (bind.clone(), Vec::with_capacity(bind.len()), false);
         for channel in 0.. {
             let Some((state, animation)) = self.anim_channel(actor, channel).map(|(s, a)| (s.clone(), a)) else { break };
-            if channel > 0 && state.blend_alpha <= 0.0 {
+            let weight = channel_weight(state.blend_alpha, state.frame, state.blend_in_time);
+            if channel > 0 && weight <= 0.0 {
                 continue;
             }
             let Some(animation_object) = animation else { continue };
@@ -327,24 +326,17 @@ impl<L: LoaderRef> Vm<L> {
             let frames = animation.animation.sequences[sequence].num_frames.max(1) as f32;
             let pose = animation.animation.pose_at(sequence, state.frame.max(0.0) * frames);
             let tracks = self.media.bone_data.bone_map(mesh_object, mesh, animation_object, &animation);
-            let mut posed: Vec<LocalBone> = tracks.iter().zip(&bind).map(|(&track, &bound)| track.and_then(|t| pose.get(t)).unwrap_or(bound)).collect();
-            if let Some((from, weight)) = state.tween() {
-                tween_pose(from, &mut posed, weight);
-            }
-            if channel == 0 {
-                local = Some(posed);
-            } else {
-                let base = local.get_or_insert_with(|| bind.clone());
-                for ((over, under), track) in posed.iter_mut().zip(base.iter()).zip(tracks.iter()) {
-                    if track.is_none() {
-                        *over = *under;
-                    }
-                }
+            posed.clear();
+            posed.extend(tracks.iter().zip(&bind).map(|(&track, &bound)| track.and_then(|t| pose.get(t)).unwrap_or(bound)));
+            let bones = (channel > 0).then(|| {
                 let start = (state.blend_bone != NameId::NONE).then(|| self.media.bone_data.mesh_bone(&self.store, mesh_object, mesh, state.blend_bone)).flatten();
-                blend_local(base, &posed, channel_weight(state.blend_alpha, state.frame, state.blend_in_time), &subtree(&mesh.parents, start));
-            }
+                subtree(&mesh.parents, start)
+            });
+            let tween = state.tween().map(|(from, weight)| (&from[..], weight));
+            lay_channel(&mut local, &mut posed, ChannelLayer { tracks: &tracks, tween, blend: bones.as_deref().map(|bones| (weight, bones)) });
+            laid = true;
         }
-        local
+        laid.then_some(local)
     }
 
     fn pose_world_bone_frames(&mut self, actor: ObjectId, mesh_object: ObjectId, mesh: &PosedMesh) -> Vec<Frame> {

@@ -131,7 +131,7 @@ mod tests {
     use p2_test_package::{PackageBuilder, PropertyType};
 
     use super::super::{Playback, Sequence};
-    use crate::bones::{SKELETAL_MESH, VERT_MESH};
+    use p2_assets::{SKELETAL_MESH_CLASS, VERT_MESH_CLASS};
     use crate::native_id::group;
     use crate::{NameId, ObjectId, Value, Vm, classes};
 
@@ -156,7 +156,7 @@ mod tests {
 
     #[test]
     fn freeze_anim_at_holds_a_skeletal_channel_at_its_share_of_the_sequence_and_skips_a_vertex_mesh() {
-        let (mut vm, actor, idle) = meshed_actor("anim-freeze-skeletal", SKELETAL_MESH);
+        let (mut vm, actor, idle) = meshed_actor("anim-freeze-skeletal", SKELETAL_MESH_CLASS);
         vm.play(actor, 0, idle, 1.0, 0.0, Playback::Looping);
         vm.anim_native(group::Anim::FreezeAnimAt, actor, &mut [Value::Float(7.0)]).unwrap();
         let state = vm.channel(actor, 0).cloned().unwrap();
@@ -164,7 +164,7 @@ mod tests {
         vm.anim_native(group::Anim::FreezeAnimAt, actor, &mut [Value::Float(30.0)]).unwrap();
         assert_eq!(vm.channel(actor, 0).map(|state| state.frame), Some(1.0));
 
-        let (mut vm, actor, idle) = meshed_actor("anim-freeze-vertex", VERT_MESH);
+        let (mut vm, actor, idle) = meshed_actor("anim-freeze-vertex", VERT_MESH_CLASS);
         vm.play(actor, 0, idle, 1.0, 0.0, Playback::Looping);
         let playing = vm.channel(actor, 0).cloned();
         vm.anim_native(group::Anim::FreezeAnimAt, actor, &mut [Value::Float(7.0)]).unwrap();
@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn a_vertex_mesh_stops_without_its_sequence_and_ignores_the_skeletal_channel_natives() {
-        let (mut vm, actor, idle) = meshed_actor("anim-vertex-stop", VERT_MESH);
+        let (mut vm, actor, idle) = meshed_actor("anim-vertex-stop", VERT_MESH_CLASS);
         vm.play(actor, 0, idle, 1.0, 0.0, Playback::Once);
         vm.play(actor, 0, idle, 1.0, 0.5, Playback::Once);
         assert_eq!(vm.anim_native(group::Anim::IsTweening, actor, &mut []).unwrap(), Some(Value::Bool(false)));
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn play_anim_at_sets_a_vertex_mesh_frame_whatever_the_channel() {
-        let (mut vm, actor, idle) = meshed_actor("anim-vertex-play-at", VERT_MESH);
+        let (mut vm, actor, idle) = meshed_actor("anim-vertex-play-at", VERT_MESH_CLASS);
         let mut args = [Value::Name(idle), Value::Float(1.0), Value::Float(0.0), Value::Int(2), Value::Float(0.4)];
         vm.anim_native(group::Anim::PlayAnimAt, actor, &mut args).unwrap();
         assert_eq!(vm.channel(actor, 0).map(|state| state.frame), Some(0.4));

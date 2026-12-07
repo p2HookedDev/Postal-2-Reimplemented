@@ -1,16 +1,13 @@
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use p2_script::{StructLayout, Type};
-use rustc_hash::FxHashMap;
-
-use super::{own_count, type_text};
-use crate::{ClassId, Error, LoaderRef, Vm};
+use p2_unreal::native::{own_count, type_text};
+use p2_unreal::{ClassId, LoaderRef, Vm};
 
 const DWORD: u32 = 4;
 const BOOL_BITS: u32 = 32;
-/// A string or a dynamic array: data pointer, count and capacity.
 const ARRAY_SIZE: u32 = 12;
-/// An object and a function name.
 const DELEGATE_SIZE: u32 = 8;
 
 struct Placed {
@@ -19,8 +16,7 @@ struct Placed {
     size: u32,
 }
 
-/// UE2's link step from `start`: a byte packs, anything else starts on a dword, and a bool takes the next bit of the
-/// bool just before it while one is left. A class's size rounds up to a dword, so a subclass starts on one.
+/// Link rule: a byte packs, others start on a dword, a bool takes the previous bool's next free bit.
 fn lay_out<'a>(properties: impl Iterator<Item = (&'a Type, u32)>, start: u32) -> (Vec<Placed>, u32) {
     let (mut end, mut last_bool, mut placed) = (start, None, Vec::new());
     for (ty, dim) in properties {
@@ -64,39 +60,36 @@ fn struct_size(layout: &StructLayout) -> u32 {
     lay_out(layout.properties.iter().map(|p| (&p.ty, p.array_dim.max(1))), 0).1.next_multiple_of(DWORD)
 }
 
-impl<L: LoaderRef> Vm<L> {
-    /// Retail's byte layout of every native class by UE2's link rules, tab separated: a `class` line (package, name,
-    /// super, size) and then one line per field it declares (offset, bit mask of a bool, size, script type).
-    pub fn retail_layout(&mut self) -> Result<String, Error> {
-        let classes = self.native_classes()?;
-        let mut sizes: FxHashMap<ClassId, u32> = FxHashMap::default();
-        let mut out = String::from("# class\tpackage\tname\tsuper\tsize\n# field\tname\toffset\tmask\tsize\ttype\n");
-        for (package, id) in classes {
-            let chain: Vec<ClassId> = std::iter::successors(Some(id), |&c| self.store.class(c).super_class).collect();
-            for &class in chain.iter().rev() {
-                if sizes.contains_key(&class) {
-                    continue;
-                }
-                let info = self.store.class(class);
-                let super_layout = info.super_class.map(|s| &*self.store.class(s).layout);
-                let start = info.super_class.map_or(0, |s| sizes[&s]);
-                let own = &info.layout.properties[..own_count(&info.layout, super_layout)];
-                let end = lay_out(own.iter().map(|p| (&p.ty, p.array_dim.max(1))), start).1;
-                sizes.insert(class, end.next_multiple_of(DWORD));
+pub(crate) fn retail_layout(vm: &mut Vm<impl LoaderRef>) -> Result<String, p2_unreal::Error> {
+    let classes = vm.native_classes()?;
+    let store = &vm.store;
+    let mut sizes: HashMap<ClassId, u32> = HashMap::new();
+    let mut out = String::from("# class\tpackage\tname\tsuper\tsize\n# field\tname\toffset\tmask\tsize\ttype\n");
+    for (package, id) in classes {
+        let chain: Vec<ClassId> = std::iter::successors(Some(id), |&c| store.class(c).super_class).collect();
+        for &class in chain.iter().rev() {
+            if sizes.contains_key(&class) {
+                continue;
             }
-            let info = self.store.class(id);
-            let super_name = info.super_class.map_or("", |s| self.store.name(self.store.class(s).name));
+            let info = store.class(class);
+            let super_layout = info.super_class.map(|s| &*store.class(s).layout);
             let start = info.super_class.map_or(0, |s| sizes[&s]);
-            let super_layout = info.super_class.map(|s| &*self.store.class(s).layout);
             let own = &info.layout.properties[..own_count(&info.layout, super_layout)];
-            let (placed, _) = lay_out(own.iter().map(|p| (&p.ty, p.array_dim.max(1))), start);
-            let _ = writeln!(out, "class\t{package}\t{}\t{super_name}\t{:#x}", self.store.name(info.name), sizes[&id]);
-            for (property, place) in own.iter().zip(&placed) {
-                let _ = writeln!(out, "field\t{}\t{:#x}\t{:#x}\t{}\t{}", property.name, place.offset, place.mask, place.size, type_text(&property.ty));
-            }
+            let end = lay_out(own.iter().map(|p| (&p.ty, p.array_dim.max(1))), start).1;
+            sizes.insert(class, end.next_multiple_of(DWORD));
         }
-        Ok(out)
+        let info = store.class(id);
+        let super_name = info.super_class.map_or("", |s| store.name(store.class(s).name));
+        let start = info.super_class.map_or(0, |s| sizes[&s]);
+        let super_layout = info.super_class.map(|s| &*store.class(s).layout);
+        let own = &info.layout.properties[..own_count(&info.layout, super_layout)];
+        let (placed, _) = lay_out(own.iter().map(|p| (&p.ty, p.array_dim.max(1))), start);
+        let _ = writeln!(out, "class\t{package}\t{}\t{super_name}\t{:#x}", store.name(info.name), sizes[&id]);
+        for (property, place) in own.iter().zip(&placed) {
+            let _ = writeln!(out, "field\t{}\t{:#x}\t{:#x}\t{}\t{}", property.name, place.offset, place.mask, place.size, type_text(&property.ty));
+        }
     }
+    Ok(out)
 }
 
 #[cfg(test)]

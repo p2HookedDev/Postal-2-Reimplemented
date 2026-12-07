@@ -7,26 +7,14 @@ use crate::Error;
 const LOCATION: &str = "Location";
 const ROTATION: &str = "Rotation";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum EDrawType {
-    Sprite = 1,
-    Mesh = 2,
-    StaticMesh = 8,
-    Particle = 10,
-    AntiPortal = 11,
-}
-
-impl EDrawType {
-    pub fn from_byte(byte: u8) -> Option<Self> {
-        Some(match byte {
-            1 => Self::Sprite,
-            2 => Self::Mesh,
-            8 => Self::StaticMesh,
-            10 => Self::Particle,
-            11 => Self::AntiPortal,
-            _ => return None,
-        })
+p2_math::retail_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum EDrawType or None {
+        Sprite = 1,
+        Mesh = 2,
+        StaticMesh = 8,
+        Particle = 10,
+        AntiPortal = 11,
     }
 }
 

@@ -4,6 +4,8 @@ pub use p2_handoff::{ERenderStyle, FluidType};
 use crate::{LoaderRef, ObjectId, Vm};
 use crate::classes;
 
+const DT_NONE: u8 = 0;
+
 p2_math::retail_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum EPhysics or None {
@@ -81,7 +83,19 @@ p2_math::retail_enum! {
 impl<L: LoaderRef> Vm<L> {
 
     pub fn draw_type_of(&self, actor: ObjectId) -> Option<EDrawType> {
-        EDrawType::from_byte(self.store.read_or(actor, classes::Actor::DrawType, 0u8))
+        EDrawType::from_byte(self.store.read_or(actor, classes::Actor::DrawType, DT_NONE))
+    }
+
+    /// A corona actor shows its corona alone, never its mesh or sprite.
+    pub fn drawn_type(&self, actor: ObjectId) -> Option<EDrawType> {
+        self.draw_type_of(actor).filter(|_| !self.store.read_or(actor, classes::Actor::bCorona, false))
+    }
+
+    /// A corona actor the view filter meets keeps `DT_None` as its draw type from then on.
+    pub fn filter_corona(&mut self, actor: ObjectId) {
+        if self.store.read_or(actor, classes::Actor::bCorona, false) && self.store.read_or(actor, classes::Actor::DrawType, DT_NONE) != DT_NONE {
+            self.store.set(actor, classes::Actor::DrawType, crate::Value::Byte(DT_NONE));
+        }
     }
 }
 
@@ -182,5 +196,31 @@ mod tests {
         for &prop in ESceneProp::ALL {
             assert_eq!(ESceneProp::from_byte(prop as u8), Some(prop));
         }
+    }
+
+    #[test]
+    fn a_corona_actor_draws_nothing_and_the_filter_writes_dt_none() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let class = package.class("Actor", None);
+        package.property(class, "bCorona", PropertyType::Bool, 0);
+        package.property(class, "DrawType", PropertyType::Byte, 0);
+        let dir = package.write_to_temp("corona-drawn-type").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let class = vm.find_class("Fixture", "Actor").unwrap();
+        let [lamp, sign] = [(); 2].map(|()| vm.new_object(class, None));
+        for actor in [lamp, sign] {
+            vm.store.set(actor, classes::Actor::DrawType, crate::Value::Byte(EDrawType::StaticMesh as u8));
+            vm.filter_corona(actor);
+        }
+        vm.store.set(lamp, classes::Actor::bCorona, crate::Value::Bool(true));
+        assert_eq!([lamp, sign].map(|actor| vm.drawn_type(actor)), [None, Some(EDrawType::StaticMesh)]);
+        assert_eq!(vm.draw_type_of(lamp), Some(EDrawType::StaticMesh));
+        for actor in [lamp, sign] {
+            vm.filter_corona(actor);
+        }
+        assert_eq!([lamp, sign].map(|actor| vm.draw_type_of(actor)), [None, Some(EDrawType::StaticMesh)]);
     }
 }

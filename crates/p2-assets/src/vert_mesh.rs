@@ -5,6 +5,8 @@ use crate::Error;
 use crate::mesh_animation::read_sequence;
 use crate::read::{array, invalid, skip_array, skip_primitive, unsigned, vec3};
 
+pub const VERT_MESH_CLASS: &str = "VertMesh";
+
 const VERTEX_STREAM_STRIDE: usize = 40;
 const BOX_STRIDE: usize = 25;
 const SPHERE_STRIDE: usize = 16;

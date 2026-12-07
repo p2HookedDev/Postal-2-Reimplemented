@@ -12,7 +12,7 @@ pub(in crate::play) struct Glide {
 }
 
 impl Glide {
-    pub(in crate::play) fn pick<T, U>(self, from: T, mid: T, to: T, mix: impl Fn(T, T, f32) -> U) -> U {
+    pub(in crate::play) fn pick<T, U>(self, from: T, mid: T, to: T, mix: impl FnOnce(T, T, f32) -> U) -> U {
         if self.to_newest > 0.0 { mix(mid, to, self.to_newest) } else { mix(from, mid, self.to_mid) }
     }
 }

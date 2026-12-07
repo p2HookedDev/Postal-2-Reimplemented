@@ -172,7 +172,7 @@ impl CanvasPainter {
         let (sharp_hud, sharp_text, per_point) = (modern.sharp_hud, modern.sharp_text, ctx.pixels_per_point());
         for item in items {
             match item {
-                CanvasItem::Text { text, position, scale, color: c, font, clip, underlined } => {
+                CanvasItem::Text { text, position, scale, space, color: c, font, clip, underlined } => {
                     let path = font.as_deref().unwrap_or_default();
                     if !self.fonts.contains_key(path) {
                         let read = match font.as_deref() {
@@ -199,9 +199,11 @@ impl CanvasPainter {
                     match fonts.get(path).and_then(Option::as_ref) {
                         Some(painted) => {
                             let (mut x, underline) = (0.0, painted.font.glyph('_'));
-                            for (at, glyph) in text.chars().enumerate().filter_map(|(at, ch)| painted.font.glyph(ch).map(|glyph| (at, glyph))) {
-                                let under = underline.filter(|_| underlined.contains(&at)).map(|line| (line, line.u_size.min(glyph.u_size)));
-                                for (drawn, width) in std::iter::once((glyph, glyph.u_size)).chain(under) {
+                            for (at, entry) in text.chars().enumerate().map(|(at, ch)| (at, painted.font.character(ch))) {
+                                let advance = entry.map_or(0, |entry| entry.u_size);
+                                let glyph = entry.filter(|entry| entry.u_size > 0 && entry.v_size > 0).map(|glyph| (glyph, glyph.u_size));
+                                let under = glyph.and(underline).filter(|_| underlined.contains(&at)).map(|line| (line, line.u_size.min(advance)));
+                                for (drawn, width) in glyph.into_iter().chain(under) {
                                     let Some(Some((id, texels))) = painted.pages.get(usize::from(drawn.texture)) else { continue };
                                     let area = egui::Rect::from_min_size(origin + egui::vec2(x, 0.0), egui::vec2(width as f32 * scale[0], drawn.v_size as f32 * scale[1]));
                                     let uv = egui::Rect::from_min_size(
@@ -218,7 +220,7 @@ impl CanvasPainter {
                                     };
                                     painter.image(id, area, uv, color(*c));
                                 }
-                                x += (glyph.u_size + painted.font.kerning) as f32 * scale[0];
+                                x += ((advance as f32 + *space + painted.font.kerning as f32) * scale[0]).trunc();
                             }
                         }
                         None => {
@@ -347,6 +349,39 @@ mod tests {
         assert_eq!(painted(&mut source), 1);
         assert_eq!(painted(&mut source), 1);
         assert_eq!(source.asked, 2);
+    }
+
+    struct Glyphs;
+
+    impl CanvasSource for Glyphs {
+        fn texture(&mut self, _: &str, _: &mut Assets<Image>) -> Option<Option<CanvasImage>> {
+            Some(None)
+        }
+
+        fn font(&mut self, _: &str, images: &mut Assets<Image>) -> Option<Option<CanvasFont>> {
+            let glyph = |u_size| p2_assets::FontCharacter { start_u: 0, start_v: 0, u_size, v_size: 10, texture: 0 };
+            let mut characters = vec![glyph(5); 128];
+            characters[usize::from(b'b')] = glyph(0);
+            let font = Font { characters, textures: Vec::new(), kerning: 1, remap: Vec::new(), is_remapped: false };
+            Some(Some(CanvasFont { font, pages: vec![Some(CanvasImage { image: images.add(Image::default()), texels: egui::vec2(64.0, 64.0) })] }))
+        }
+    }
+
+    #[test]
+    fn each_glyph_advances_by_width_spacing_and_kerning_in_whole_pixels_and_an_empty_glyph_still_advances() {
+        let mut world = bevy::ecs::world::World::new();
+        world.init_resource::<bevy_egui::EguiUserTextures>();
+        let mut state = bevy::ecs::system::SystemState::<EguiContexts>::new(&mut world);
+        let mut contexts = state.get_mut(&mut world).expect("the egui stores");
+        let mut images = Assets::<Image>::default();
+        let text = [CanvasItem::Text { text: "abc".to_owned(), position: [0.0; 2], scale: [1.5, 1.0], space: 2.0, color: [255; 4], font: Some("F".into()), clip: None, underlined: Vec::new() }];
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 480.0));
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let mut stores = CanvasStores { contexts: &mut contexts, images: &mut images };
+        CanvasPainter::default().paint(&ctx, rect, &text, &ModernView::default(), &mut Glyphs, &mut stores);
+        let lefts: Vec<f32> = ctx.end_pass().shapes.iter().map(|clipped| clipped.shape.visual_bounding_rect().min.x).collect();
+        assert_eq!(lefts, [0.0, 16.0]);
     }
 
     #[test]

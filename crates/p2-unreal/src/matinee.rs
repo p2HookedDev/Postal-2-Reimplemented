@@ -4,7 +4,7 @@ use crate::natives::vec3;
 use crate::enums::{ECamOrientation, EPathStyle, ESAStatus, ESceneProp};
 use crate::screen::{COLOR_CHANNELS, FLASH_SCALE};
 
-use crate::{Encroachment, Error, Kind, LoaderRef, NameId, ObjectId, Prop, Value, Vm};
+use crate::{Encroachment, Error, Kind, LoaderRef, NameId, ObjectId, ObjectStore, Prop, Value, Vm};
 use crate::classes;
 
 const SAMPLES: usize = 100;
@@ -26,6 +26,20 @@ const FOV_RANGE: &str = "FOV";
 const SCENE_SPEED_RANGE: &str = "SceneSpeed";
 const GAME_SPEED_RANGE: &str = "GameSpeed";
 const SHAKE_RANGE: &str = "Shake";
+
+#[derive(Default)]
+pub(crate) struct SceneManagers {
+    scanned_to: u32,
+    ids: Vec<ObjectId>,
+}
+
+impl SceneManagers {
+    pub(crate) fn joined(&mut self, actor: ObjectId) {
+        if actor.0 < self.scanned_to {
+            *self = Self::default();
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Orientation {
@@ -290,8 +304,19 @@ impl<L: LoaderRef> Vm<L> {
         Ok(())
     }
 
-    pub(crate) fn sound_in_scene(&self, actor: Option<ObjectId>) -> bool {
-        actor.is_some() && self.actors().any(|actor| self.store.is_a(actor, Kind::SceneManager) && !self.store.is_deleted(actor) && self.store.read_or(actor, classes::SceneManager::bIsRunning, false))
+    pub(crate) fn sound_in_scene(&mut self, actor: Option<ObjectId>) -> bool {
+        actor.is_some() && self.running_scene().is_some()
+    }
+
+    pub(crate) fn running_scene(&mut self) -> Option<ObjectId> {
+        self.scene_manager(|store, scene| !store.is_deleted(scene) && store.read(scene, classes::SceneManager::bIsRunning))
+    }
+
+    pub(crate) fn scene_manager(&mut self, test: impl Fn(&ObjectStore, ObjectId) -> bool) -> Option<ObjectId> {
+        let (store, scenes) = (&self.store, &mut self.world.scene_managers);
+        scenes.ids.extend(store.actor_ids.range(ObjectId(scenes.scanned_to)..).copied().filter(|&actor| store.is_a(actor, Kind::SceneManager)));
+        scenes.scanned_to = store.objects.len() as u32;
+        scenes.ids.iter().copied().find(|&scene| store.actor_ids.contains(&scene) && test(store, scene))
     }
 
     pub(crate) fn scene_tick(&mut self, scene: ObjectId, delta: f32) -> Result<(), Error> {

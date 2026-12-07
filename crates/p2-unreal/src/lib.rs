@@ -89,7 +89,7 @@ use p2_script::{Layouts, StructLayout, Type};
 pub use anim::{AnimChannel, BoneControl, BoneDirection};
 pub use bones::MeshAnimations;
 pub use game_natives::ParticleCommand;
-pub use natives::{AUDIO_DEFAULT_RADIUS, orthogonal_rotation};
+pub use natives::{orthogonal_rotation, sound_radius};
 pub use screen::{CameraEffect, Flash, MotionBlur, Overlay, ScreenEffects, Title};
 pub use save::{SaveError, SaveGame, save_file_name, save_map};
 pub use actors::Encroachment;
@@ -98,7 +98,7 @@ pub use travel::{ETravelType, TravelUrl};
 pub use limbs::SeveredLimb;
 pub use stats::StatTime;
 pub use show::{RenderMode, SHOW_ACTORS, SHOW_CORONAS, SHOW_FOG, SHOW_PARTICLES, SHOW_SKY, SHOW_TERRAIN, show_bit_on};
-pub use gaps::{GapUse, RetailGaps, UnknownUse, script_properties, script_writes};
+pub use gaps::{GapUse, RetailGaps, UnknownUse, property_owner_and_name, script_properties};
 pub use native::{NativeRead, ROWS};
 pub use props::{ClassName, Kind, Prop, PropertyName, Slot};
 pub use profiling::{FunctionProfiling, FunctionTime};
@@ -196,11 +196,18 @@ pub struct Class {
     class_slot: Option<usize>,
     per_object_config: Option<String>,
     abstract_class: bool,
+    /// By-name slot of each header field whose native class it lacks, keyed `class << 16 | own`.
+    foreign_slots: std::sync::OnceLock<Box<[(u32, u32)]>>,
+    input_slots: std::sync::OnceLock<Box<[u32]>>,
 }
 
 impl Class {
     pub(crate) fn is_actor(&self) -> bool {
         self.resolved.kinds() & (1 << Kind::Actor as u32) != 0
+    }
+
+    fn slot_named(&self, name: &str) -> Option<usize> {
+        self.index.get(name).copied().or_else(|| lower_lookup(self.lower_index.get_or_init(|| lowercase_index(&self.layout)), name))
     }
 }
 
@@ -419,12 +426,13 @@ pub(crate) struct Lookups {
     pub(crate) members: FxHashMap<(ClassId, PackageId, i32), Option<usize>>,
     pub(crate) names: FxHashMap<(PackageId, usize), NameId>,
     pub(crate) object_consts: FxHashMap<(PackageId, i32), ObjectId>,
+    pub(crate) object_const_generation: u32,
     pub(crate) class_objects: FxHashMap<ObjectId, Option<ClassId>>,
     pub(crate) hole_splats: FxHashMap<u32, Option<ClassId>>,
     pub(crate) casts: FxHashMap<(ClassId, PackageId, i32, bool), bool>,
     pub(crate) cast_targets: FxHashMap<(PackageId, i32), NameId>,
-    pub(crate) class_tests: FxHashMap<ClassId, FxHashMap<ClassId, bool>>,
-    pub(crate) functions: FxHashMap<(ClassId, Option<(PackageId, usize)>, NameId), Option<Arc<interp::Function>>>,
+    pub(crate) class_tests: FxHashMap<ClassId, Vec<u8>>,
+    pub(crate) functions: FxHashMap<(ClassId, u32, NameId), Option<Arc<interp::Function>>>,
     pub(crate) function_table: Vec<Arc<interp::Function>>,
     pub(crate) state_keys: FxHashMap<(PackageId, usize), u32>,
     pub(crate) super_states: FxHashMap<(PackageId, usize), Option<(PackageId, usize)>>,

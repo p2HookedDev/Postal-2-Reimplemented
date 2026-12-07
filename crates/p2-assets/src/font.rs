@@ -22,7 +22,8 @@ pub struct FontCharacter {
 }
 
 impl Font {
-    pub fn glyph(&self, c: char) -> Option<&FontCharacter> {
+    /// An empty glyph is returned too: it draws nothing but still takes its spacing.
+    pub fn character(&self, c: char) -> Option<&FontCharacter> {
         let code = u16::try_from(u32::from(c)).ok()?;
         let index = if self.is_remapped {
             let first = self.remap.partition_point(|&(from, _)| from < code);
@@ -30,7 +31,11 @@ impl Font {
         } else {
             code
         };
-        self.characters.get(usize::from(index)).filter(|g| g.u_size > 0 && g.v_size > 0)
+        self.characters.get(usize::from(index))
+    }
+
+    pub fn glyph(&self, c: char) -> Option<&FontCharacter> {
+        self.character(c).filter(|g| g.u_size > 0 && g.v_size > 0)
     }
 }
 
@@ -61,5 +66,14 @@ mod tests {
         assert_eq!(font.glyph('A').map(|g| g.start_u), Some(1));
         assert_eq!(font.glyph('C').map(|g| g.start_u), Some(0));
         assert!(font.glyph('B').is_none());
+    }
+
+    #[test]
+    fn an_empty_glyph_has_an_entry_but_no_glyph() {
+        let glyph = |u_size| FontCharacter { start_u: 0, start_v: 0, u_size, v_size: 1, texture: 0 };
+        let font = Font { characters: vec![glyph(0), glyph(1)], textures: Vec::new(), kerning: 0, remap: Vec::new(), is_remapped: false };
+        assert_eq!(font.character('\0').map(|g| g.u_size), Some(0));
+        assert!(font.glyph('\0').is_none());
+        assert!(font.character('\u{2}').is_none());
     }
 }

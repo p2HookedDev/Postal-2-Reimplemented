@@ -7,16 +7,21 @@ import bevy_pbr::{
     },
 };
 import package::p2_render::projector::{cluster_ranges, decal_list, mesh_target, project};
-import package::p2_render::layer_bindings::{apply_layers, combined_base, post_lighting, projected_base_uv};
+import package::p2_render::layer_bindings::{apply_layers, combined_base, divides, moved_base_uv, moved_rows, moving_base, post_lighting, MOVING_BASE};
 import package::p2_render::material_layers::material_layers;
 
 @fragment
 fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     let layers = material_layers(vertex_output);
+    let base_rows = moved_rows(vertex_output, layers.moving_row, MOVING_BASE, layers.base_u, layers.base_v);
+    let moved = layers.moving_row != 0u && !divides(base_rows);
     var projected = vertex_output;
 @if(VERTEX_UVS_A)
-    projected.uv = projected_base_uv(mat2x4(layers.base_u, layers.base_v), vertex_output.uv);
+    projected.uv = moved_base_uv(base_rows, moved, vertex_output.uv);
     var pbr_input = pbr_input_from_standard_material(projected, is_front);
+    if moved {
+        pbr_input.material.uv_transform = moving_base(base_rows);
+    }
     pbr_input.material.base_color = combined_base(vertex_output, pbr_input, layers);
     let base_alpha = pbr_input.material.base_color.a;
     pbr_input.material.base_color = alpha_discard(

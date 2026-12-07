@@ -3,89 +3,46 @@ use p2_math::{Rotator, Vector};
 use p2_assets::{StaticMesh, StaticMeshInstance};
 use p2_math::Rng;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum LightType {
-    None = 0,
-    Steady = 1,
-    Pulse = 2,
-    Blink = 3,
-    Flicker = 4,
-    Strobe = 5,
-    BackdropLight = 6,
-    SubtlePulse = 7,
-    TexturePaletteOnce = 8,
-    TexturePaletteLoop = 9,
-}
-
-impl LightType {
-    pub fn from_byte(byte: u8) -> Self {
-        match byte {
-            1 => Self::Steady,
-            2 => Self::Pulse,
-            3 => Self::Blink,
-            4 => Self::Flicker,
-            5 => Self::Strobe,
-            6 => Self::BackdropLight,
-            7 => Self::SubtlePulse,
-            8 => Self::TexturePaletteOnce,
-            9 => Self::TexturePaletteLoop,
-            _ => Self::None,
-        }
+p2_math::retail_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum LightType or Self::None {
+        None = 0,
+        Steady = 1,
+        Pulse = 2,
+        Blink = 3,
+        Flicker = 4,
+        Strobe = 5,
+        BackdropLight = 6,
+        SubtlePulse = 7,
+        TexturePaletteOnce = 8,
+        TexturePaletteLoop = 9,
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum LightEffect {
-    None = 0,
-    TorchWaver = 1,
-    FireWaver = 2,
-    WateryShimmer = 3,
-    Searchlight = 4,
-    SlowWave = 5,
-    FastWave = 6,
-    CloudCast = 7,
-    StaticSpot = 8,
-    Shock = 9,
-    Disco = 10,
-    Warp = 11,
-    Spotlight = 12,
-    NonIncidence = 13,
-    Shell = 14,
-    OmniBumpMap = 15,
-    Interference = 16,
-    Cylinder = 17,
-    Rotor = 18,
-    Unused = 19,
-    Sunlight = 20,
-}
-
-impl LightEffect {
-    pub fn from_byte(byte: u8) -> Self {
-        match byte {
-            1 => Self::TorchWaver,
-            2 => Self::FireWaver,
-            3 => Self::WateryShimmer,
-            4 => Self::Searchlight,
-            5 => Self::SlowWave,
-            6 => Self::FastWave,
-            7 => Self::CloudCast,
-            8 => Self::StaticSpot,
-            9 => Self::Shock,
-            10 => Self::Disco,
-            11 => Self::Warp,
-            12 => Self::Spotlight,
-            13 => Self::NonIncidence,
-            14 => Self::Shell,
-            15 => Self::OmniBumpMap,
-            16 => Self::Interference,
-            17 => Self::Cylinder,
-            18 => Self::Rotor,
-            19 => Self::Unused,
-            20 => Self::Sunlight,
-            _ => Self::None,
-        }
+p2_math::retail_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum LightEffect or Self::None {
+        None = 0,
+        TorchWaver = 1,
+        FireWaver = 2,
+        WateryShimmer = 3,
+        Searchlight = 4,
+        SlowWave = 5,
+        FastWave = 6,
+        CloudCast = 7,
+        StaticSpot = 8,
+        Shock = 9,
+        Disco = 10,
+        Warp = 11,
+        Spotlight = 12,
+        NonIncidence = 13,
+        Shell = 14,
+        OmniBumpMap = 15,
+        Interference = 16,
+        Cylinder = 17,
+        Rotor = 18,
+        Unused = 19,
+        Sunlight = 20,
     }
 }
 

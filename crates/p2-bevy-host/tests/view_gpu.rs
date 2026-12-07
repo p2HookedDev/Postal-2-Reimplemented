@@ -811,34 +811,43 @@ mod monday {
         Some(frame)
     }
 
-    fn main_thread_costs(app: &mut App, changes: &[(&str, &str)], frames: u32) -> (f64, Vec<(&'static str, f64)>) {
+    fn main_thread_costs(app: &mut App, changes: &[(&str, &str)], frames: u32) -> (f64, Vec<(&'static str, f64)>, Vec<(&'static str, f64)>) {
+        use p2_host::frame_times::FrameTimes;
+        use std::collections::BTreeMap;
         app.insert_resource(player_settings(changes).expect("the settings file"));
         for _ in 0..30 {
             app.update();
         }
-        let before = app.world().resource::<p2_host::frame_times::FrameTimes>().totals.clone();
+        let times = app.world().resource::<FrameTimes>();
+        let (main_before, vm_before) = (times.totals.clone(), times.vm_totals.clone());
         let start = std::time::Instant::now();
         for _ in 0..frames {
             app.update();
         }
         let frame = start.elapsed().as_secs_f64() * 1000.0 / f64::from(frames);
-        let after = &app.world().resource::<p2_host::frame_times::FrameTimes>().totals;
-        let mut spans: Vec<(&'static str, f64)> = after.iter().map(|(&name, &total)| (name, (total - before.get(name).copied().unwrap_or_default()).as_secs_f64() * 1000.0 / f64::from(frames))).filter(|&(_, ms)| ms >= 0.005).collect();
-        spans.sort_by(|a, b| b.1.total_cmp(&a.1));
-        (frame, spans)
+        let per_frame = |after: &BTreeMap<&'static str, Duration>, before: &BTreeMap<&'static str, Duration>| {
+            let mut spans: Vec<(&'static str, f64)> = after.iter().map(|(&name, &total)| (name, (total - before.get(name).copied().unwrap_or_default()).as_secs_f64() * 1000.0 / f64::from(frames))).filter(|&(_, ms)| ms >= 0.005).collect();
+            spans.sort_by(|a, b| b.1.total_cmp(&a.1));
+            spans
+        };
+        let times = app.world().resource::<FrameTimes>();
+        (frame, per_frame(&times.totals, &main_before), per_frame(&times.vm_totals, &vm_before))
+    }
+
+    fn show(spans: &[(&str, f64)]) -> String {
+        spans.iter().map(|(name, ms)| format!("{name} {ms:.3}")).collect::<Vec<_>>().join(", ")
     }
 
     pub(crate) fn fight_liquids_cost() -> Option<()> {
         let (mut app, _, _) = fight_scene(UVec2::new(3840, 2160), false)?;
-        let show = |spans: &[(&str, f64)]| spans.iter().map(|(name, ms)| format!("{name} {ms:.3}")).collect::<Vec<_>>().join(", ");
-        let (on, on_spans) = main_thread_costs(&mut app, &[], 120);
+        let (on, on_spans, _) = main_thread_costs(&mut app, &[], 120);
         let mut gpu: Vec<_> = pass_costs(&mut app, 10, 60).into_iter().collect();
         gpu.sort_by(|a, b| b.1.total_cmp(&a.1));
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 120.0)));
         let fast = pass_costs(&mut app, 10, 120);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)));
         eprintln!("LIQUIDS at 120 frames a game second: liquid_layer {:.3} ms a frame, opaque {:.3}", fast.get("liquid_layer").copied().unwrap_or(0.0), fast.get("main_opaque_pass_3d").copied().unwrap_or(0.0));
-        let (off, off_spans) = main_thread_costs(&mut app, &[("ModernLiquids", "0")], 120);
+        let (off, off_spans, _) = main_thread_costs(&mut app, &[("ModernLiquids", "0")], 120);
         let mut gpu_off: Vec<_> = pass_costs(&mut app, 10, 60).into_iter().collect();
         gpu_off.sort_by(|a, b| b.1.total_cmp(&a.1));
         eprintln!("LIQUIDS frame as set {on:.2} ms, liquids off {off:.2} ms, difference {:+.2} ms", on - off);
@@ -846,6 +855,58 @@ mod monday {
         eprintln!("LIQUIDS main thread off: {}", show(&off_spans));
         eprintln!("LIQUIDS GPU as set, {:.2} ms in all: {}", gpu.iter().map(|(_, ms)| ms).sum::<f64>(), gpu.iter().map(|(name, ms)| format!("{name} {ms:.3}")).collect::<Vec<_>>().join(", "));
         eprintln!("LIQUIDS GPU off, {:.2} ms in all: {}", gpu_off.iter().map(|(_, ms)| ms).sum::<f64>(), gpu_off.iter().map(|(name, ms)| format!("{name} {ms:.3}")).collect::<Vec<_>>().join(", "));
+        Some(())
+    }
+
+    pub(crate) fn heavy_map_cost() -> Option<()> {
+        use bevy::camera::visibility::ViewVisibility;
+        use bevy::ecs::prelude::Query;
+        use bevy::render::RenderApp;
+        use bevy::render::mesh::{RenderMesh, RenderMeshBufferInfo};
+        use bevy::render::render_asset::RenderAssets;
+        use p2_math::{Rotator, Vector};
+        use p2_render::lighting::lamps::MoverTiles;
+        use p2_render::world::view::{SceneViewSystems, ShownScene};
+        let (mut app, target) = host_map(UVec2::new(3840, 2160), player_settings(&[])?, p2_render::modern::ModernGraphicsPlugin, Path::new("Maps").join("Hospital.fuk"))?;
+        app.world_mut().resource_mut::<MainView>().occlusion_culling = true;
+        let place = |shown: Res<ShownScene>, mut views: Query<&mut SceneView>| {
+            let eye = SceneView::look_from(Vector::new(-766.0, -161.0, 598.0), Rotator { pitch: 0, yaw: 12288, roll: 0 }, shown.origin);
+            views.iter_mut().for_each(|mut view| *view = eye);
+        };
+        app.add_systems(Update, place.after(PlaySystems::Tick).before(SceneViewSystems::Place));
+        first_frame(&mut app, &target);
+        let started = std::time::Instant::now();
+        let mut quiet = 0;
+        while quiet < 120 {
+            assert!(started.elapsed() < Duration::from_secs(900), "Hospital never finished loading and compiling its pipelines");
+            app.update();
+            let loaded = app.world().resource::<Session>().loading().is_none() && app.world().resource::<Play>().world().is_some();
+            quiet = if loaded && !common::compiling(&app) { quiet + 1 } else { 0 };
+        }
+        for _ in 0..600 {
+            app.update();
+        }
+        let world = app.world_mut();
+        let meshes: Vec<_> = world.query::<(&Mesh3d, &ViewVisibility)>().iter(world).map(|(mesh, seen)| (mesh.0.id(), seen.get())).collect();
+        let shown: Vec<_> = meshes.iter().filter(|(_, seen)| *seen).collect();
+        let tiles = app.world().get_resource::<MoverTiles>().map(MoverTiles::counts);
+        let uploaded = app.get_sub_app(RenderApp).expect("the render app").world().resource::<RenderAssets<RenderMesh>>();
+        let triangles: u32 = shown
+            .iter()
+            .filter_map(|(mesh, _)| {
+                let mesh = uploaded.get(*mesh)?;
+                Some(match mesh.buffer_info { RenderMeshBufferInfo::Indexed { count, .. } => count, RenderMeshBufferInfo::NonIndexed => mesh.vertex_count } / 3)
+            })
+            .sum();
+        eprintln!("HEAVY {} of {} meshes shown, {triangles} triangles in them; mover tiles and the most on a lamp {tiles:?}", shown.len(), meshes.len());
+        let (frame, main, vm) = main_thread_costs(&mut app, &[], 600);
+        let mut gpu: Vec<_> = pass_costs(&mut app, 30, 600).into_iter().collect();
+        gpu.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let gpu: Vec<_> = gpu.iter().map(|(name, ms)| (name.as_str(), *ms)).collect();
+        eprintln!("HEAVY frame {frame:.2} ms");
+        eprintln!("HEAVY main thread: {}", show(&main));
+        eprintln!("HEAVY VM: {}", show(&vm));
+        eprintln!("HEAVY every GPU span, {:.2} ms in all: {}", gpu.iter().map(|(_, ms)| ms).sum::<f64>(), show(&gpu));
         Some(())
     }
 
@@ -1104,6 +1165,12 @@ fn monday_fight_projector_ab() {
 #[ignore = "benchmark: prints only; needs a GPU, the game and the player's settings file"]
 fn monday_fight_liquids_cost() {
     monday::fight_liquids_cost();
+}
+
+#[test]
+#[ignore = "benchmark: prints only; needs a GPU, the game and the player's settings file"]
+fn heavy_map_4k_cost() {
+    monday::heavy_map_cost();
 }
 
 #[test]

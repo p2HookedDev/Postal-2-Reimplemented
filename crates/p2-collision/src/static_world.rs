@@ -174,6 +174,10 @@ impl StaticWorld {
         self.boxes.iter().map(|shape| shape.owner)
     }
 
+    pub fn line_owners(&self) -> impl Iterator<Item = u32> {
+        self.lines.iter().map(|shape| shape.owner)
+    }
+
     pub fn zone(&self, point: Vector) -> u8 {
         self.model.as_ref().map_or(0, |model| point_zone(model, point))
     }
@@ -461,6 +465,7 @@ mod tests {
         let (struck, hit, _) = world.trace(from, to, Vector::new(1.0, 1.0, 1.0), |_| true).expect("the box shape");
         assert!(struck == Struck::Actor(4) && hit.location.z > 0.0, "{struck:?} {hit:?}");
         assert_eq!(world.box_owners().collect::<Vec<_>>(), [4]);
+        assert_eq!(world.line_owners().collect::<Vec<_>>(), [3]);
         assert!(world.trace(from, to, Vector::ZERO, |owner| owner != 3).is_none());
     }
 

@@ -63,6 +63,21 @@ fn a_pling_lands_where_the_vertex_is_drawn_on_odd_rows() {
 }
 
 #[test]
+fn a_reinit_keeps_the_waves_only_while_the_vertex_count_holds() {
+    let mut surface = square(5);
+    surface.pling(Vector::ZERO, 30.0, 96.0);
+    let settings = FluidSettings { spacing: 40.0, ..surface.settings };
+    surface.reinitialize(FluidSurface::new(settings, Vector::new(10.0, 0.0, 0.0), Vec::new(), 2));
+    assert_eq!((surface.height(2, 2), surface.settings.spacing), (1.0, 40.0));
+    assert_eq!(surface.origin, Vector::new(-70.0, -80.0, 0.0));
+    surface.tick(0.0, false, &[]);
+    surface.reinitialize(FluidSurface::new(square(6).settings, Vector::ZERO, vec![-1], 1));
+    assert_eq!((peak(&surface), surface.settings.x_size, surface.warmed_up, surface.is_clamped(0)), (0.0, 6, true, false));
+    surface.reinitialize(FluidSurface::new(square(6).settings, Vector::ZERO, vec![-1], 1));
+    assert!(surface.is_clamped(0));
+}
+
+#[test]
 fn an_edge_takes_no_kick() {
     let mut surface = square(5);
     surface.pling_vertex(0, 2, 30.0);

@@ -4163,6 +4163,7 @@ dependencies = [
  "p2-package",
  "p2-render-cpu",
  "p2-script",
+ "p2-test-package",
  "p2-unreal",
 ]
 

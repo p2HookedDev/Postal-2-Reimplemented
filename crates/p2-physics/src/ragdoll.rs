@@ -60,10 +60,19 @@ const LIMIT_DAMPING: f32 = 5.0;
 const CONE_HOLD: f32 = 0.3;
 const CONE_RESTING: f32 = 1.0;
 
+/// A mid-rest one-step freeze makes a limb held only while frozen slide at once, not on a later wake.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rest {
+    Settling,
+    Frozen,
+    Woken,
+}
+
 pub(crate) struct Resting {
     parts: Vec<RigidBodyHandle>,
     marks: Vec<Pose>,
     steps: u32,
+    rest: Rest,
 }
 
 /// Rapier limits swing per axis, a box reaching about 1.4 times past Karma's elliptical cone.
@@ -245,16 +254,22 @@ impl World {
                 }
             }
         }
-        self.ragdolls.push(Resting { parts: bodies.iter().map(|id| id.0).collect(), marks: Vec::new(), steps: 0 });
+        self.ragdolls.push(Resting { parts: bodies.iter().map(|id| id.0).collect(), marks: Vec::new(), steps: 0, rest: Rest::Settling });
         bodies
     }
 
     pub(crate) fn settle_ragdolls(&mut self) {
-        let mut settled = Vec::new();
+        let (mut frozen, mut woken) = (Vec::new(), Vec::new());
         for ragdoll in &mut self.ragdolls {
+            if ragdoll.rest == Rest::Frozen {
+                ragdoll.rest = Rest::Woken;
+                woken.extend(&ragdoll.parts);
+                continue;
+            }
             let awake = |&part: &RigidBodyHandle| self.bodies.get(part).filter(|body| body.is_dynamic() && !body.is_sleeping()).map(|body| *body.position());
             let Some(poses) = ragdoll.parts.iter().map(awake).collect::<Option<Vec<Pose>>>() else {
                 ragdoll.marks.clear();
+                ragdoll.rest = Rest::Settling;
                 continue;
             };
             let moved = ragdoll.marks.iter().zip(&poses).any(|(mark, pose)| mark.translation.distance(pose.translation) > REST_REACH);
@@ -262,16 +277,26 @@ impl World {
             if ragdoll.marks.len() != poses.len() || moved || turned {
                 self.rest_broken[0] += u32::from(moved);
                 self.rest_broken[1] += u32::from(turned && !moved);
-                (ragdoll.marks, ragdoll.steps) = (poses, 0);
+                (ragdoll.marks, ragdoll.steps, ragdoll.rest) = (poses, 0, Rest::Settling);
             } else {
                 ragdoll.steps += 1;
-                if ragdoll.steps >= REST_STEPS {
-                    settled.extend(&ragdoll.parts);
+                match ragdoll.rest {
+                    Rest::Settling if ragdoll.steps >= REST_STEPS / 2 => {
+                        frozen.extend(&ragdoll.parts);
+                        ragdoll.rest = Rest::Frozen;
+                    }
+                    Rest::Woken if ragdoll.steps >= REST_STEPS => frozen.extend(&ragdoll.parts),
+                    _ => {}
                 }
             }
         }
-        for handle in settled {
+        for handle in frozen {
             self.sleep(BodyId(handle));
+        }
+        for handle in woken {
+            if self.dormant.contains(&handle) && !self.out_of_collision(handle) {
+                self.wake_body(handle);
+            }
         }
     }
 

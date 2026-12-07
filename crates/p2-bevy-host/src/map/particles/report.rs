@@ -16,6 +16,7 @@ pub(super) fn emitter_report(p: &ParticleActor) -> EmitterReport {
         auto_disabled: e.auto_disabled(),
         global_offset: e.global_offset(),
             active_particles: i32::try_from(e.active_particles()).unwrap_or(i32::MAX),
+            particle_index: i32::try_from(e.particle_index()).unwrap_or(i32::MAX),
     });
     EmitterReport {
         actor: p.actor,

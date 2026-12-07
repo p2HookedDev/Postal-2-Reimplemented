@@ -57,147 +57,81 @@ pub enum Blending {
     Invisible,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OscillationType {
-    Pan,
-    Stretch,
-    StretchRepeat,
-    Other,
-}
-
-impl OscillationType {
-    fn from_byte(value: u8) -> Self {
-        match value {
-            0 => Self::Pan,
-            1 => Self::Stretch,
-            2 => Self::StretchRepeat,
-            _ => Self::Other,
-        }
+p2_math::retail_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum OscillationType or Self::Other {
+        Pan = 0,
+        Stretch = 1,
+        StretchRepeat = 2,
+        Other = 3,
     }
 }
 
-/// How many transformed coordinates a projected `TexModifier` keeps; the last of them divides the others.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TexCoordCount {
-    Two,
-    Three,
-    Four,
-}
-
-impl TexCoordCount {
-    fn from_byte(value: u8) -> Option<Self> {
-        match value {
-            0 => Some(Self::Two),
-            1 => Some(Self::Three),
-            2 => Some(Self::Four),
-            _ => None,
-        }
+p2_math::retail_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TexCoordCount or None {
+        Two = 0,
+        Three = 1,
+        Four = 2,
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OutputBlending {
-    Normal,
-    Masked,
-    Modulate,
-    Translucent,
-    Invisible,
-    Brighten,
-    Darken,
-}
-
-impl OutputBlending {
-    fn from_byte(value: u8) -> Self {
-        match value {
-            0 => Self::Normal,
-            1 => Self::Masked,
-            2 => Self::Modulate,
-            3 => Self::Translucent,
-            5 => Self::Brighten,
-            6 => Self::Darken,
-            _ => Self::Invisible,
-        }
+p2_math::retail_enum! {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum OutputBlending or Self::Invisible {
+        Normal = 0,
+        Masked = 1,
+        Modulate = 2,
+        Translucent = 3,
+        Invisible = 4,
+        Brighten = 5,
+        Darken = 6,
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FrameBufferBlending {
-    Overwrite,
-    Modulate,
-    AlphaBlend,
-    AlphaModulate,
-    Translucent,
-    Darken,
-    Brighten,
-    Invisible,
+p2_math::retail_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum FrameBufferBlending or Self::Invisible {
+        Overwrite = 0,
+        Modulate = 1,
+        AlphaBlend = 2,
+        AlphaModulate = 3,
+        Translucent = 4,
+        Darken = 5,
+        Brighten = 6,
+        Invisible = 7,
+    }
 }
 
 impl FrameBufferBlending {
-    fn from_byte(value: u8) -> Self {
-        match value {
-            0 => Self::Overwrite,
-            1 => Self::Modulate,
-            2 => Self::AlphaBlend,
-            3 => Self::AlphaModulate,
-            4 => Self::Translucent,
-            5 => Self::Darken,
-            6 => Self::Brighten,
-            _ => Self::Invisible,
-        }
-    }
-
     pub fn byte(self) -> u8 {
         self as u8
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum ColorOperation {
-    Material1,
-    Material2,
-    Multiply,
-    Add,
-    Subtract,
-    AlphaBlendWithMask,
-    AddWithMaskModulation,
-    Mask,
-    Other,
-}
-
-impl ColorOperation {
-    fn from_byte(value: u8) -> Self {
-        match value {
-            0 => Self::Material1,
-            1 => Self::Material2,
-            2 => Self::Multiply,
-            3 => Self::Add,
-            4 => Self::Subtract,
-            5 => Self::AlphaBlendWithMask,
-            6 => Self::AddWithMaskModulation,
-            7 => Self::Mask,
-            _ => Self::Other,
-        }
+p2_math::retail_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    pub enum ColorOperation or Self::Other {
+        Material1 = 0,
+        Material2 = 1,
+        Multiply = 2,
+        Add = 3,
+        Subtract = 4,
+        AlphaBlendWithMask = 5,
+        AddWithMaskModulation = 6,
+        Mask = 7,
+        Other = 8,
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum AlphaOperation {
-    Mask,
-    Multiply,
-    Add,
-    Material1,
-    Material2,
-}
-
-impl AlphaOperation {
-    fn from_byte(value: u8) -> Self {
-        match value {
-            0 => Self::Mask,
-            1 => Self::Multiply,
-            2 => Self::Add,
-            3 => Self::Material1,
-            _ => Self::Material2,
-        }
+p2_math::retail_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    pub enum AlphaOperation or Self::Material2 {
+        Mask = 0,
+        Multiply = 1,
+        Add = 2,
+        Material1 = 3,
+        Material2 = 4,
     }
 }
 
@@ -334,21 +268,13 @@ pub struct Depth {
     pub test: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FadeKind {
-    Linear,
-    Sinusoidal,
-    /// Any other `ColorFadeType` byte: retail draws `Color1` alone.
-    Other,
-}
-
-impl FadeKind {
-    pub fn from_byte(byte: u8) -> Self {
-        match byte {
-            0 => Self::Linear,
-            1 => Self::Sinusoidal,
-            _ => Self::Other,
-        }
+p2_math::retail_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum FadeKind or Self::Other {
+        Linear = 0,
+        Sinusoidal = 1,
+        /// Any other `ColorFadeType` byte: retail draws `Color1` alone.
+        Other = 2,
     }
 }
 

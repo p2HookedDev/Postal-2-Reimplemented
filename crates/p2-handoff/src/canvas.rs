@@ -7,9 +7,8 @@ use crate::ObjectId;
 #[derive(Debug, Clone, PartialEq)]
 pub enum CanvasItem {
     Tile { material: Arc<str>, position: [f32; 2], size: [f32; 2], uv: [f32; 4], color: [u8; 4], style: u8 },
-    /// `clip` is the box (min x, min y, max x, max y) glyphs are cut at; `underlined` indexes the hot-key characters
-    /// of `text`, each also drawn with the font's underscore under it.
-    Text { text: String, position: [f32; 2], scale: [f32; 2], color: [u8; 4], font: Option<Arc<str>>, clip: Option<[f32; 4]>, underlined: Vec<usize> },
+    /// Each character, empty glyphs too, advances by (width + `space` + kerning) x scale in whole pixels.
+    Text { text: String, position: [f32; 2], scale: [f32; 2], space: f32, color: [u8; 4], font: Option<Arc<str>>, clip: Option<[f32; 4]>, underlined: Vec<usize> },
     Actor { actor: ObjectId, wireframe: bool, clear_z: bool, fov: f32, location: Vector, rotation: Rotator, scale: Vector, view: Option<(Vector, Rotator)> },
     /// In window pixels, drawn over the scene without a depth test.
     Line { from: [f32; 2], to: [f32; 2], color: [u8; 4] },
@@ -64,7 +63,7 @@ mod slot_tests {
     #[test]
     fn back_to_back_calls_share_a_slot() {
         let call = |clear_z: bool, fov: f32| CanvasItem::Actor { actor: ObjectId::from_index(1), wireframe: false, clear_z, fov, location: [0.0; 3].into(), rotation: [0; 3].into(), scale: [1.0; 3].into(), view: None };
-        let text = CanvasItem::Text { text: String::new(), position: [0.0; 2], scale: [1.0; 2], color: [0; 4], font: None, clip: None, underlined: Vec::new() };
+        let text = CanvasItem::Text { text: String::new(), position: [0.0; 2], scale: [1.0; 2], space: 0.0, color: [0; 4], font: None, clip: None, underlined: Vec::new() };
         let items = [call(false, 0.0), call(false, 0.0), call(false, 0.0), text, call(false, 0.0), call(true, 0.0), call(false, 60.0)];
         assert_eq!(call_slots(&items), [0, 0, 0, 1, 2, 3]);
     }
@@ -72,7 +71,7 @@ mod slot_tests {
     #[test]
     fn each_slot_takes_the_fov_and_clear_z_of_its_first_call() {
         let call = |clear_z: bool, fov: f32| CanvasItem::Actor { actor: ObjectId::from_index(1), wireframe: false, clear_z, fov, location: [0.0; 3].into(), rotation: [0; 3].into(), scale: [1.0; 3].into(), view: None };
-        let text = || CanvasItem::Text { text: String::new(), position: [0.0; 2], scale: [1.0; 2], color: [0; 4], font: None, clip: None, underlined: Vec::new() };
+        let text = || CanvasItem::Text { text: String::new(), position: [0.0; 2], scale: [1.0; 2], space: 0.0, color: [0; 4], font: None, clip: None, underlined: Vec::new() };
         let plan = |fov: f32, clear_z: bool| SlotPlan { fov, clear_z };
         let cases = [
             (vec![call(true, 85.0)], vec![plan(85.0, true)]),

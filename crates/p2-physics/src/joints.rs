@@ -157,6 +157,21 @@ impl World {
         self.side_motors.insert(id.0, side);
     }
 
+    pub fn hinge_angle(&self, id: JointId) -> Option<f32> {
+        let joint = self.impulse_joints.get(id.0)?;
+        let turn = |body: RigidBodyHandle, frame: &Pose| Some(self.bodies.get(body)?.position().rotation * frame.rotation);
+        let between = turn(joint.body1(), &joint.data.local_frame1)?.inverse() * turn(joint.body2(), &joint.data.local_frame2)?;
+        Some(2.0 * between.x.atan2(between.w))
+    }
+
+    pub fn set_hinge_motor(&mut self, id: JointId, motor: Option<HingeMotor>) {
+        let Some(joint) = self.impulse_joints.get_mut(id.0, false) else { return };
+        match motor {
+            Some(motor) => drive(&mut joint.data, motor),
+            None => joint.data.motor_axes.remove(JointAxesMask::ANG_X),
+        }
+    }
+
     pub fn remove_joint(&mut self, id: JointId) {
         self.set_side_motor(id, None);
         if let Some(joint) = self.impulse_joints.remove(id.0, true) {
@@ -326,6 +341,22 @@ mod tests {
         assert!(angle.abs() > 0.5, "turned {angle} rad");
         world.set_joint_kind(id, JointKind::Hinge(HingeDrive::Free));
         assert!(world.side_motors.is_empty() && world.impulse_joints.len() == 1);
+    }
+
+    #[test]
+    fn a_hinge_reads_the_angle_its_rewritten_motor_turned_it_through() {
+        let mut world = World::new([0.0; 3].into());
+        let (sin, cos) = 0.2f32.sin_cos();
+        let body = world.add_body(&BodyParams { rotation: [sin, 0.0, 0.0, cos], ..crate_at([0.0; 3]) });
+        let kind = JointKind::Hinge(HingeDrive::Free);
+        let id = world.add_joint(&PlacedJoint { first: body, second: None, frames: [frame([0.0; 3]); 2], kind, collision: JointCollision::Kept });
+        assert!(world.hinge_angle(id).is_some_and(|angle| angle.abs() < 1e-4));
+        world.set_hinge_motor(id, Some(HingeMotor { speed: 1.0, max_torque: 1.0e6 }));
+        for _ in 0..60 {
+            world.step(1.0 / 60.0);
+        }
+        let angle = world.hinge_angle(id).expect("a hinge");
+        assert!((angle - 1.0).abs() < 0.1, "turned {angle} rad");
     }
 
     #[test]

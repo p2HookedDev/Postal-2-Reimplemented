@@ -5,6 +5,7 @@ use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::image::Image;
 use bevy::time::Time;
 use p2_bevy_assets::library::{ImageAnimation, Picture};
+use rustc_hash::FxHashSet;
 
 pub(crate) struct AnimatedImagesPlugin;
 
@@ -15,11 +16,19 @@ impl Plugin for AnimatedImagesPlugin {
 }
 
 #[derive(Resource, Default)]
-pub struct AnimatedImages(Vec<(AssetId<Image>, ImageAnimation)>);
+pub struct AnimatedImages {
+    animations: Vec<(AssetId<Image>, ImageAnimation)>,
+    images: FxHashSet<AssetId<Image>>,
+}
 
 impl AnimatedImages {
     pub fn add(&mut self, image: AssetId<Image>, animation: ImageAnimation) {
-        self.0.push((image, animation));
+        self.animations.push((image, animation));
+        self.images.insert(image);
+    }
+
+    pub fn animates(&self, image: AssetId<Image>) -> bool {
+        self.images.contains(&image)
     }
 
     pub fn add_picture(&mut self, images: &mut Assets<Image>, picture: Picture) -> Handle<Image> {
@@ -34,7 +43,9 @@ impl AnimatedImages {
 
 pub fn animate_images(time: Res<Time>, facts: Res<crate::world::frame_facts::FrameFacts>, mut animated: ResMut<AnimatedImages>, mut images: ResMut<Assets<Image>>) {
     let delta = if facts.paused { 0.0 } else { time.delta_secs() };
-    animated.0.retain_mut(|(id, animation)| {
+    let AnimatedImages { animations, images: animating } = &mut *animated;
+    let count = animations.len();
+    animations.retain_mut(|(id, animation)| {
         if !animation.tick(delta) {
             return images.contains(*id);
         }
@@ -44,4 +55,7 @@ pub fn animate_images(time: Res<Time>, facts: Res<crate::world::frame_facts::Fra
         }
         true
     });
+    if animations.len() < count {
+        animating.retain(|id| images.contains(*id));
+    }
 }

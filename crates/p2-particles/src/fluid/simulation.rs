@@ -27,6 +27,18 @@ impl FluidSurface {
         }
     }
 
+    /// As retail, the waves stay only while the vertex count holds; else the grid starts flat with no clamps.
+    pub fn reinitialize(&mut self, fresh: Self) {
+        let Self { settings, origin, verts, scratch, drawn, latest, alpha, clamped, height_limit, .. } = fresh;
+        (self.settings, self.origin, self.height_limit) = (settings, origin, height_limit);
+        if verts[0].len() == self.verts[0].len() {
+            self.clamped = clamped;
+        } else {
+            (self.verts, self.scratch, self.drawn, self.latest, self.alpha) = (verts, scratch, drawn, latest, alpha);
+            self.clamped.clear();
+        }
+    }
+
     pub fn height(&self, x: i32, y: i32) -> f32 {
         self.verts[self.latest][self.index(x, y)]
     }

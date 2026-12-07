@@ -12,6 +12,9 @@ fn gain_is_full_inside_the_radius_then_inverse() {
     assert_eq!(distance_gain(0.0, 200.0, 0.9), 1.0);
     assert_eq!(distance_gain(200.0, 200.0, 0.9), 1.0);
     assert!((distance_gain(400.0, 200.0, 0.9) - 1.0 / 1.9).abs() < 1e-6);
+    for (distance, rolloff) in [(0.0, 1.0), (1.0, 1.0), (300.0, 1.0), (1.0, 0.5), (5.0, 0.5), (1.0, 2.0)] {
+        assert!((0.0..=1.0).contains(&distance_gain(distance, -5.0, rolloff)), "{distance} {rolloff}");
+    }
 }
 
 #[test]
@@ -66,11 +69,32 @@ fn only_the_cameras_draw_never_the_sun_alone() {
     camera.sort_unstable();
     let seen: [&[Entity]; 2] = [&camera, &overlay];
     let shadow_only = EntityHashSet::from_iter([e(20)]);
-    assert!(camera_drew(&seen, &shadow_only, e(3), Some(e(10))));
-    assert!(camera_drew(&seen, &shadow_only, e(7), None));
-    assert!(!camera_drew(&seen, &shadow_only, e(4), Some(e(10))));
-    assert!(!camera_drew(&seen, &shadow_only, e(5), Some(e(20))));
-    assert!(!camera_drew(&[], &EntityHashSet::default(), e(1), None));
+    let mut drawn = DrawnEntities::default();
+    drawn.fill(&seen);
+    assert!(camera_drew(&drawn, &seen, &shadow_only, e(3), Some(e(10))));
+    assert!(camera_drew(&drawn, &seen, &shadow_only, e(7), None));
+    assert!(!camera_drew(&drawn, &seen, &shadow_only, e(4), Some(e(10))));
+    assert!(!camera_drew(&drawn, &seen, &shadow_only, e(5), Some(e(20))));
+    drawn.fill(&[]);
+    assert!(!camera_drew(&drawn, &[], &EntityHashSet::default(), e(1), None));
+}
+
+#[test]
+fn the_drawn_entity_table_answers_as_the_sorted_lists_do() {
+    use bevy::ecs::entity::EntityGeneration;
+    let e = |n| Entity::from_raw_u32(n).unwrap();
+    let later = |n| Entity::from_index_and_generation(e(n).index(), EntityGeneration::FIRST.after_versions(1));
+    let mut camera = [e(1), e(3), later(5), e(9)];
+    camera.sort_unstable();
+    let movers = [e(2), later(9)];
+    let mut drawn = DrawnEntities::default();
+    let lists: [&[&[Entity]]; 3] = [&[&camera], &[&camera, &[e(40)]], &[&camera, &movers]];
+    for seen in lists {
+        drawn.fill(seen);
+        for entity in (0..12).flat_map(|n| [e(n), later(n)]).chain([e(40)]) {
+            assert_eq!(drawn.holds(seen, entity), seen.iter().any(|meshes| meshes.binary_search(&entity).is_ok()), "{entity:?}");
+        }
+    }
 }
 
 #[derive(Resource, Default)]
@@ -389,11 +413,13 @@ fn glided_bones_keep_their_length_while_they_turn() {
     use p2_assets::pose::Frame;
     let quarter = Frame { axes: [[0.0, 2.0, 0.0], [-2.0, 0.0, 0.0], [0.0, 0.0, 2.0]], origin: [4.0, 0.0, 0.0] };
     let from = vec![Frame { axes: [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]], origin: [0.0; 3] }];
-    let half = glided_bones(&from, &[quarter], 0.5);
+    let mut half = vec![quarter; 3];
+    glide_bones(&from, &[quarter], 0.5, &mut half);
     let axis = half[0].axes[0];
     assert!((axis[0] - 2f32.sqrt()).abs() < 1e-5 && (axis[1] - 2f32.sqrt()).abs() < 1e-5, "{axis:?}");
-    assert_eq!(half[0].origin, [2.0, 0.0, 0.0]);
-    assert_eq!(glided_bones(&[], &[quarter], 0.5), vec![quarter]);
+    assert_eq!((half.len(), half[0].origin), (1, [2.0, 0.0, 0.0]));
+    glide_bones(&[], &[quarter], 0.5, &mut half);
+    assert_eq!(half, vec![quarter]);
 }
 
 #[test]

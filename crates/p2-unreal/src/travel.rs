@@ -26,6 +26,7 @@ const PLAYER_CONTROLLER: &str = "PlayerController";
 const CORE: &str = "Core";
 const ERRORS: &str = "Errors";
 const URL_FAILED: &str = "UrlFailed";
+const PACKAGE_NOT_FOUND: &str = "PackageNotFound";
 const DISCONNECTED: &str = "Disconnected";
 const CONNECT_LOST: &str = "ConnectLost";
 /// The menu command retail's disconnect reports (unverified: read from the string beside its error names).
@@ -240,20 +241,12 @@ impl<L: LoaderRef> Vm<L> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ETravelType {
-    Absolute,
-    Partial,
-    Relative,
-}
-
-impl ETravelType {
-    pub(crate) fn from_byte(value: u8) -> Self {
-        match value {
-            0 => Self::Absolute,
-            1 => Self::Partial,
-            _ => Self::Relative,
-        }
+p2_math::retail_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ETravelType or Self::Relative {
+        Absolute = 0,
+        Partial = 1,
+        Relative = 2,
     }
 }
 
@@ -297,6 +290,10 @@ impl<L: LoaderRef> Vm<L> {
         self.set_progress("", &failed, error)?;
         let Some(player) = self.player() else { return Ok(()) };
         self.event(player, crate::states::Event::ClientTravelFailed, [Value::Str(error.into())])
+    }
+
+    pub fn package_not_found_text(&mut self, package: &str) -> String {
+        self.localize(ERRORS, PACKAGE_NOT_FOUND, CORE).replacen("%s", package, 1)
     }
 
     pub(crate) fn disconnected(&mut self) -> Result<(), Error> {
@@ -394,6 +391,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         self.store.object_ids.retain(|_, id| !gone.contains(id));
         self.script.lookups.object_consts.clear();
+        self.script.lookups.object_const_generation = self.script.lookups.object_const_generation.wrapping_add(1);
         self.script.lookups.class_objects.clear();
         self.store.actor_ids.clear();
         self.store.dynamic_ids.clear();
@@ -606,6 +604,18 @@ mod tests {
         assert_eq!([read(&vm, "LastLine"), read(&vm, "TimeOut"), read(&vm, "Failed"), read(&vm, "Commands")], [Some(Value::Int(1)), Some(Value::Float(0.0)), Some(Value::Int(1)), Some(Value::Int(0))]);
         vm.disconnected().unwrap();
         assert_eq!(read(&vm, "Commands"), Some(Value::Int(1)));
+    }
+
+    #[test]
+    fn a_package_no_search_path_holds_reads_as_retails_error() {
+        let mut package = p2_test_package::PackageBuilder::new("Engine");
+        package.class("Actor", None);
+        let dir = package.write_to_temp("package-not-found").unwrap();
+        std::fs::write(dir.join("Core.int"), "[Errors]\nPackageNotFound=Can't find file for package '%s'\n").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        assert_eq!(vm.package_not_found_text("Extras"), "Can't find file for package 'Extras'");
     }
 
     #[test]

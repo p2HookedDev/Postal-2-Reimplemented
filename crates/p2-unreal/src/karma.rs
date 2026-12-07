@@ -46,6 +46,8 @@ pub(crate) struct Karma {
     static_actors: FxHashMap<StaticId, ObjectId>,
     joints: FxHashMap<ObjectId, p2_physics::JointId>,
     hinge_motors: FxHashMap<ObjectId, p2_physics::HingeMotor>,
+    /// Each hinge's angle in script units, counted on through whole turns from the pose it was joined in.
+    hinge_angles: FxHashMap<ObjectId, f32>,
     found: Vec<ObjectId>,
     gone: Vec<ObjectId>,
     following: Vec<(ObjectId, BodyId)>,
@@ -216,6 +218,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         bodies.clear();
         self.karma.following = bodies;
+        self.karma_hinges_tick();
         errors.extend(self.karma_joint_forces());
         for impact in impacts {
             let Some(actor) = self.karma_solid_actor(impact.body) else { continue };

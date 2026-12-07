@@ -66,12 +66,24 @@ fn begin_loads(
     }
 }
 
-/// As retail, a travel whose map cannot be opened leaves the level running and tells its player why.
-fn keep_level(t: &mut SceneTargets, error: &LoadError) {
+pub(super) fn keep_level(t: &mut SceneTargets, error: &LoadError) {
     bevy::log::warn!("travel: {error}");
-    let told = t.play.world_mut().and_then(|world| world.with_vm(|vm| vm.travel_failed(&error.to_string())));
+    let told = t.play.world_mut().and_then(|world| {
+        world.with_vm(|vm| {
+            let text = load_map_text(vm, error);
+            vm.travel_failed(&text)
+        })
+    });
     if let Some(Err(error)) = told {
         bevy::log::warn!("ClientTravelFailed: {error}");
+    }
+}
+
+/// A package no search path holds gets retail's text (unverified for the map load's own flags); any other failure, ours.
+fn load_map_text(vm: &mut Vm<Arc<Loader>>, error: &LoadError) -> String {
+    match error {
+        LoadError::Resolve(ResolveError::PackageNotFound(package)) | LoadError::Play { source: ResolveError::PackageNotFound(package), .. } => vm.package_not_found_text(package),
+        _ => error.to_string(),
     }
 }
 
@@ -119,24 +131,26 @@ pub(super) fn spawn_play_loader<T: Send + 'static>(
     map: &str,
     played: Option<Loader>,
     progress: Arc<LoadProgress>,
-    then: impl FnOnce(Arc<Loader>, PackageId) -> Result<T, LoadError> + Send + 'static,
-) -> std::thread::JoinHandle<Result<T, LoadError>> {
+    then: impl FnOnce(Result<(Arc<Loader>, PackageId), LoadError>) -> Result<T, LoadFailed> + Send + 'static,
+) -> std::thread::JoinHandle<Result<T, LoadFailed>> {
     let (system, map) = (game.system.clone(), map.to_owned());
     std::thread::Builder::new()
         .name("map loading".into())
         .stack_size(p2_unreal::SCRIPT_STACK)
         .spawn(move || {
             let started = std::time::Instant::now();
-            let loader = match played {
-                Some(loader) => loader,
-                None => Game::script_loader(&system, p2_host::game_dir::config_folder())?,
-            };
-            let (loader, id) = Game::add_map(loader, &map, &progress)?;
-            bevy::log::info!("load: {map} packages read in {} ms", started.elapsed().as_millis());
-            then(loader, id)
+            let loaded = match played {
+                Some(loader) => Ok(loader),
+                None => Game::script_loader(&system, p2_host::game_dir::config_folder()),
+            }
+            .and_then(|loader| Game::add_map(loader, &map, &progress));
+            if loaded.is_ok() {
+                bevy::log::info!("load: {map} packages read in {} ms", started.elapsed().as_millis());
+            }
+            then(loaded.map_err(LoadError::from))
         })
-        .map_err(LoadError::Thread)
-        .unwrap_or_else(|error| std::thread::spawn(move || Err(error)))
+        .map_err(|error| LoadFailed::from(LoadError::Thread(error)))
+        .unwrap_or_else(|failed| std::thread::spawn(move || Err(failed)))
 }
 
 pub(super) fn configs(game: &Game) -> Vec<(&'static str, Ini)> {

@@ -51,13 +51,16 @@ fn church_heads_sit_on_bodies() {
     let mut loader = Loader::open(&dir.join("System")).unwrap();
     loader.load_scripts().unwrap();
     let map = loader.load("Church").unwrap();
-    let mut actors = Vec::new();
+    let (mut actors, mut head_ids) = (Vec::new(), Vec::new());
     {
         let mut vm = Vm::new(&loader);
         let game = vm.find_class("GameTypes", "AWPGameInfo").unwrap();
         assert!(vm.begin_play(map, game, "").unwrap().is_empty());
         for object in vm.object_ids() {
             if let Some(actor) = skeletal_actor(&vm, object) {
+                if vm.store.is_a(object, "Head") {
+                    head_ids.push(object);
+                }
                 actors.push(actor);
             }
         }
@@ -70,7 +73,7 @@ fn church_heads_sit_on_bodies() {
         Some((mesh, names))
     };
     let (mut heads, mut seated) = (0, 0);
-    for head in actors.iter().filter(|a| a.attached_to.is_some()) {
+    for head in actors.iter().filter(|a| a.attached_to.is_some() && head_ids.contains(&a.object)) {
         let Some((base, bone)) = &head.attached_to else { continue };
         let Some(body) = actors.iter().find(|a| a.object == *base) else { continue };
         let (Some((body_mesh, bones)), Some((head_mesh, _))) = (mesh(&body.mesh), mesh(&head.mesh)) else { continue };

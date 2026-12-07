@@ -312,7 +312,7 @@ impl Canvas {
                 if let Some(start) = start {
                     let color = color(store);
                     let crop = Some([org[0], org[1], org[0] + clip[0], org[1] + clip[1]]);
-                    self.items.push(CanvasItem::Text { text: kept, position: [(org[0] + start as f32).round(), (org[1] + at[1] as f32).round()], scale: font.scale, color, font: font.path(), clip: crop, underlined });
+                    self.items.push(CanvasItem::Text { text: kept, position: [(org[0] + start as f32).round(), (org[1] + at[1] as f32).round()], scale: font.scale, space: font.space[0], color, font: font.path(), clip: crop, underlined });
                 }
             }
             group::Canvas::DrawText => {
@@ -396,7 +396,7 @@ impl CanvasFont {
     }
 
     fn line_item(&self, line: WrappedLine, org: [f32; 2], color: [u8; 4]) -> CanvasItem {
-        CanvasItem::Text { text: line.text, position: [(org[0] + line.x as f32).round(), (org[1] + line.y.trunc()).round()], scale: self.scale, color, font: self.path(), clip: None, underlined: Vec::new() }
+        CanvasItem::Text { text: line.text, position: [(org[0] + line.x as f32).round(), (org[1] + line.y.trunc()).round()], scale: self.scale, space: self.space[0], color, font: self.path(), clip: None, underlined: Vec::new() }
     }
 
     fn glyph_size(&self, c: char) -> Option<[i32; 2]> {
@@ -407,10 +407,11 @@ impl CanvasFont {
     }
 
     fn clipped_glyph(&self, c: char) -> Option<(char, [i32; 2])> {
-        let Some((_, font)) = self.font.as_ref().filter(|(_, font)| !font.is_remapped) else { return self.glyph_size(c).map(|size| (c, size)) };
-        let (c, glyph) = match font.characters.get(u32::from(c) as usize) {
+        let Some((_, font)) = &self.font else { return self.glyph_size(c).map(|size| (c, size)) };
+        let (c, glyph) = match font.character(c) {
             Some(glyph) => (c, glyph),
-            None => (UNDERSCORE, font.characters.get(u32::from(UNDERSCORE) as usize)?),
+            None if !font.is_remapped => (UNDERSCORE, font.character(UNDERSCORE)?),
+            None => return None,
         };
         Some((c, [glyph.u_size, glyph.v_size]))
     }
@@ -437,10 +438,8 @@ impl CanvasFont {
         size
     }
 
-    /// With `hot_key`, an `&` is not drawn and underlines the character after it, unless that is another `&`; a
-    /// trailing `&` ends the text.
     fn clip_text(&self, text: &str, at: [i32; 2], clip: [f32; 2], hot_key: bool) -> (String, Option<i32>, Vec<usize>) {
-        let (mut kept, mut start, mut x, mut underlined, mut count) = (String::new(), None, at[0], Vec::new(), 0);
+        let (mut kept, mut start, mut x, mut underlined, mut drawn_len) = (Vec::new(), None, at[0], Vec::new(), 0);
         let mut chars = text.chars().peekable();
         while let Some(mut c) = chars.next() {
             let marked = hot_key && c == '&' && chars.peek() != Some(&'&');
@@ -449,17 +448,23 @@ impl CanvasFont {
                 c = next;
             }
             let Some((c, [width, height])) = self.clipped_glyph(c) else { continue };
-            if width > 0 && height > 0 && x + width > 0 && x as f32 <= clip[0] && at[1] + height > 0 && at[1] as f32 <= clip[1] {
+            let drawn = width > 0 && height > 0 && x + width > 0 && x as f32 <= clip[0] && at[1] + height > 0 && at[1] as f32 <= clip[1];
+            if drawn {
                 start.get_or_insert(x);
+            }
+            if start.is_some() {
                 if marked {
-                    underlined.push(count);
+                    underlined.push(kept.len());
                 }
                 kept.push(c);
-                count += 1;
+                if drawn {
+                    drawn_len = kept.len();
+                }
             }
             x += self.advance(width);
         }
-        (kept, start, underlined)
+        underlined.retain(|&at| at < drawn_len);
+        (kept[..drawn_len].iter().collect(), start, underlined)
     }
 
     // Text stops at its first newline, as in retail.
@@ -591,7 +596,7 @@ mod clip_tests {
     #[test]
     fn only_a_tile_across_the_narrowed_canvas_fills_the_window() {
         let tile = |position: [f32; 2], size: [f32; 2], uv: [f32; 4]| CanvasItem::Tile { material: "t".into(), position, size, uv, color: [255; 4], style: 1 };
-        let text = |position: [f32; 2]| CanvasItem::Text { text: "a".to_owned(), position, scale: [1.0; 2], color: [255; 4], font: None, clip: Some([position[0] - 5.0, 0.0, position[0] + 95.0, 50.0]), underlined: Vec::new() };
+        let text = |position: [f32; 2]| CanvasItem::Text { text: "a".to_owned(), position, scale: [1.0; 2], space: 0.0, color: [255; 4], font: None, clip: Some([position[0] - 5.0, 0.0, position[0] + 95.0, 50.0]), underlined: Vec::new() };
         let mut items = vec![tile([0.0, 0.0], [100.0, 50.0], [0.0, 0.0, 200.0, 100.0]), tile([0.0, 0.0], [20.0, 20.0], [0.0, 0.0, 20.0, 20.0]), tile([80.0, 0.0], [20.0, 20.0], [0.0, 0.0, 20.0, 20.0]), text([5.0, 5.0])];
         inset_hud_items(&mut items, 10.0, 100.0);
         assert_eq!(items, vec![tile([0.0, 0.0], [120.0, 50.0], [-20.0, 0.0, 240.0, 100.0]), tile([10.0, 0.0], [20.0, 20.0], [0.0, 0.0, 20.0, 20.0]), tile([90.0, 0.0], [20.0, 20.0], [0.0, 0.0, 20.0, 20.0]), text([15.0, 5.0])]);
@@ -638,6 +643,8 @@ mod clip_tests {
         let font = CanvasFont { font: Some(("F".into(), std::sync::Arc::new(font))), scale: [1.0; 2], space: [1.0, 0.0] };
         assert_eq!(font.clip_text("a\u{100}", [0, 0], [100.0; 2], false), ("a_".to_owned(), Some(0), Vec::new()));
         assert_eq!(font.clip_text("bc", [0, 0], [100.0; 2], false), ("c".to_owned(), Some(1), Vec::new()));
+        assert_eq!(font.clip_text("ab&c", [0, 0], [100.0; 2], true), ("abc".to_owned(), Some(0), vec![2]));
+        assert_eq!(font.clip_text("abc", [0, 0], [3.0, 100.0], false), ("a".to_owned(), Some(0), Vec::new()));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::enums::{EPhysics, FluidType};
 use crate::native_id::group;
 use crate::natives::{bool_arg, float_arg, given, int_arg, name_arg, object_arg, optional_float, rot3, set_out, str_arg, text_arg, vec3};
-use crate::{BoneDirection, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, ParticleCommand, Prop, Value, Vm};
+use crate::{BoneDirection, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, ParticleCommand, ProjectorEvent, Prop, Value, Vm};
 use crate::classes;
 
 const ENGINE: &str = "Engine";
@@ -27,12 +27,12 @@ const CACHE_SECTION: &str = "Cache";
 
 const MAX_QUEUED: usize = 256;
 const FLASHBANG_RADIUS: f32 = 255.0;
+const FLUID_MAX_SIDE: i32 = 256;
 
 fn lod_deleted(distance: f32, mesh: Option<ObjectId>, (d, m): (f32, Option<ObjectId>)) -> bool {
     (distance != 0.0 && d == distance) || (mesh.is_some() && m == mesh)
 }
 
-// MaxParticles stands for MaxActiveParticles, which the emitter's initialisation copies from it; before that it is 0.
 fn spawn_count(requested: i32, max: i32) -> i32 {
     requested.min(max).max(0)
 }
@@ -85,6 +85,7 @@ pub struct ActorFx {
     movies: FxHashMap<ObjectId, MovieState>,
     movie_textures: FxHashMap<ObjectId, ObjectId>,
     pub plings: Vec<FluidPling>,
+    pub fluid_inits: Vec<ObjectId>,
     pub person_hits: Vec<PersonHit>,
     pub heads_lost: Vec<HeadLoss>,
     pub fluid_hits: Vec<FluidHit>,
@@ -100,6 +101,7 @@ impl ActorFx {
         self.movies.retain(|id, _| !gone.contains(id));
         self.movie_textures.retain(|texture, movie| !gone.contains(texture) && !gone.contains(movie));
         self.plings.clear();
+        self.fluid_inits.retain(|surface| !gone.contains(surface));
     }
 }
 
@@ -112,6 +114,11 @@ impl<L: LoaderRef> Vm<L> {
         for movie in [self.store.read_or(hud, classes::HUD::Movie, None), texture_movie].into_iter().flatten() {
             self.actor_fx.movies.remove(&movie);
         }
+    }
+
+    /// `MaxParticles` stands in for `MaxActiveParticles`, which emitter initialisation copies from it (0 before).
+    pub(crate) fn max_active_particles(&self, emitter: ObjectId) -> i32 {
+        if self.store.read_or(emitter, classes::ParticleEmitter::Initialized, false) { self.store.read_or(emitter, classes::ParticleEmitter::MaxParticles, 0) } else { 0 }
     }
 
     pub(crate) fn kill_emitter(&mut self, emitter: ObjectId) {
@@ -232,6 +239,24 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
+    pub(crate) fn attach_projector(&mut self, projector: ObjectId) {
+        self.attach_static_meshes(projector);
+        self.host.commands.push(HostCommand::Projector(ProjectorEvent::Attach(projector)));
+    }
+
+    pub(crate) fn detach_projector(&mut self, projector: ObjectId) {
+        self.detach_projected_actors(projector);
+        self.host.commands.push(HostCommand::Projector(ProjectorEvent::Detach(projector)));
+    }
+
+    pub(crate) fn reinit_fluid_surface(&mut self, surface: ObjectId) {
+        for side in [classes::FluidSurfaceInfo::FluidXSize, classes::FluidSurfaceInfo::FluidYSize] {
+            let size = self.store.read_or(surface, side, 0);
+            self.store.set(surface, side, Value::Int(size.clamp(0, FLUID_MAX_SIDE)));
+        }
+        self.actor_fx.fluid_inits.push(surface);
+    }
+
     pub(crate) fn detach_projected_actors(&mut self, projector: ObjectId) {
         self.actor_fx.projected.retain(|&(p, _)| p != projector);
         self.actor_fx.following.remove(&projector);
@@ -329,8 +354,7 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             group::Actor::SpawnParticle if self.store.is_a(this, self.script.lookups.class_names.particle_emitter) => {
-                let initialized = self.store.read_or(this, classes::ParticleEmitter::Initialized, false);
-                let max = if initialized { self.store.read_or(this, classes::ParticleEmitter::MaxParticles, 0) } else { 0 };
+                let max = self.max_active_particles(this);
                 let amount = spawn_count(int_arg(args, 0), max);
                 let offset = self.store.vector(this, classes::ParticleEmitter::StartLocationOffset);
                 for _ in 0..amount {

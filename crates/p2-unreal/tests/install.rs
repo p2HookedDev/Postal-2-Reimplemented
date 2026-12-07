@@ -2,7 +2,7 @@ mod common;
 
 use common::{game_dir, ini, loader, object_of, system_ini};
 
-use p2_math::Rotator;
+use p2_math::{QUARTER_TURN, Rotator, table_sin};
 use p2_package::Loader;
 use p2_unreal::{Encroachment, FunctionProfiling, HostCommand, InteractionOrder, NameId, ObjectId, ParticleCommand, PlayedSound, Value, Vm};
 use p2_unreal::classes;
@@ -776,9 +776,12 @@ fn player_input_moves_the_pawn() {
         assert!(errors.is_empty(), "{:?}", errors.iter().map(|(a, e)| format!("{a}: {e}")).collect::<Vec<_>>());
     };
     let axes = |vm: &Vm<&Loader>| {
-        let angle = |member| int_of(vm, pawn, &["Rotation", member]) as f32 * std::f32::consts::TAU / 65536.0;
-        let (pitch, yaw) = (angle("Pitch"), angle("Yaw"));
-        ([pitch.cos() * yaw.cos(), pitch.cos() * yaw.sin()], [-yaw.sin(), yaw.cos()])
+        let sin_cos = |member| {
+            let units = int_of(vm, pawn, &["Rotation", member]);
+            (table_sin(units), table_sin(units.wrapping_add(QUARTER_TURN)))
+        };
+        let ((_, pitch_cos), (yaw_sin, yaw_cos)) = (sin_cos("Pitch"), sin_cos("Yaw"));
+        ([pitch_cos * yaw_cos, pitch_cos * yaw_sin], [-yaw_sin, yaw_cos])
     };
     let acceleration = |vm: &Vm<&Loader>| vector_of(vm, pawn, "Acceleration", None);
 
@@ -1210,7 +1213,9 @@ fn church_ai_pawns_walk() {
 #[test]
 fn get_game_map_steps_through_multiplayer_maps() {
     let Some(loader) = loader() else { return };
+    let Some(dir) = game_dir() else { return };
     let mut vm = Vm::new(&loader);
+    vm.add_config("System", ini(&dir, "Postal2.ini"));
     let mut game_map = |code: &str, previous: &str, dir: i32| {
         let mut args = [Value::Str(code.into()), Value::Str(previous.into()), Value::Int(dir)];
         match vm.call_native("GetGameMap", None, &mut args).unwrap() {

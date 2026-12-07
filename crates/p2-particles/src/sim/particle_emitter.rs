@@ -122,6 +122,10 @@ impl ParticleEmitter {
         self.active_particles
     }
 
+    pub fn particle_index(&self) -> usize {
+        self.particle_index
+    }
+
     pub fn inactive_for(&self) -> f32 {
         if self.inactive { self.inactive_time } else { 0.0 }
     }

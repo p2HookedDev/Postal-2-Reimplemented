@@ -9,13 +9,12 @@ use p2_script::{ScriptObject, Source, StructLayout, Type, class_name, read_expor
 
 use crate::interp::is_native_declaration;
 use crate::memory::{self, Shape, StructKind};
-use crate::{ClassId, Error, LoaderRef, NameId, ObjectId, ObjectStore, PropertyName, Vm};
+use crate::{Class, ClassId, Error, LoaderRef, NameId, ObjectId, ObjectStore, PropertyName, Vm};
 
 pub mod classes;
 mod function_rows;
 mod functions;
 mod mirror;
-mod retail;
 mod rows;
 
 use classes::CLASSES;
@@ -174,7 +173,7 @@ impl Typed for Untyped {}
 impl<T: Typed> PropertyName for Field<T> {
     fn slot_in(self, store: &ObjectStore, class: ClassId) -> Option<usize> {
         let class_info = store.class(class);
-        self.slot_among(&class_info.natives, class_info.layout.properties.len()).or_else(|| store.property_index(class, self.declared().name))
+        self.slot_among(&class_info.natives, class_info.layout.properties.len()).or_else(|| foreign_slot(class_info, self.id()))
     }
 
     fn is_resolved(self) -> bool {
@@ -212,6 +211,15 @@ impl<T: Typed> PropertyName for (Field<T>, Field<T>) {
     fn word_in(self, store: &ObjectStore, class: ClassId) -> Option<(u32, Shape)> {
         either(self, store, class).word_in(store, class)
     }
+}
+
+fn foreign_slot(class: &Class, (native, own): (u16, u16)) -> Option<usize> {
+    let slots = class.foreign_slots.get_or_init(|| {
+        let lacked = CLASSES.iter().enumerate().filter(|&(at, _)| !class.natives.contains(&(at as u16)));
+        lacked.flat_map(|(at, header)| header.fields.iter().enumerate().filter_map(move |(index, field)| Some((((at as u32) << 16) | index as u32, class.slot_named(field.name)? as u32)))).collect()
+    });
+    let key = (u32::from(native) << 16) | u32::from(own);
+    slots.binary_search_by_key(&key, |&(key, _)| key).ok().map(|at| slots[at].1 as usize)
 }
 
 fn either<T>((first, second): (Field<T>, Field<T>), store: &ObjectStore, class: ClassId) -> Field<T> {
@@ -302,7 +310,7 @@ impl ObjectStore {
 const BOOL: &str = "bool";
 const ELEMENTS: &str = "super::Elements";
 
-fn type_text(ty: &Type) -> String {
+pub fn type_text(ty: &Type) -> String {
     match ty {
         Type::Byte => "byte".into(),
         Type::Int => "int".into(),
@@ -347,7 +355,7 @@ fn caseless(a: &str, b: &str) -> std::cmp::Ordering {
     a.bytes().map(|c| c.to_ascii_lowercase()).cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
 }
 
-fn own_count(layout: &StructLayout, super_layout: Option<&StructLayout>) -> usize {
+pub fn own_count(layout: &StructLayout, super_layout: Option<&StructLayout>) -> usize {
     layout.properties.len() - super_layout.map_or(0, |s| s.properties.len())
 }
 
@@ -394,8 +402,7 @@ fn ident(name: &str) -> String {
 }
 
 impl<L: LoaderRef> Vm<L> {
-    /// Every class the native packages mark native, in the header's order.
-    fn native_classes(&mut self) -> Result<Vec<(&'static str, ClassId)>, Error> {
+    pub fn native_classes(&mut self) -> Result<Vec<(&'static str, ClassId)>, Error> {
         let mut found = Vec::new();
         for package in PACKAGES {
             let id = self.loader.loaded_id(package).ok_or_else(|| Error::PackageNotLoaded(package.to_owned()))?;
@@ -495,5 +502,34 @@ impl<L: LoaderRef> Vm<L> {
              \n\
              pub const FUNCTIONS: &[NativeFunction] = &[\n{table}];\n"
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use p2_test_package::{PackageBuilder, PropertyType};
+
+    use crate::{PropertyName, Vm, classes};
+
+    #[test]
+    fn a_header_field_in_a_class_without_its_native_class_takes_the_by_name_slot() {
+        let mut package = PackageBuilder::new("Fixture");
+        let class = package.class("Thing", None);
+        package.int_property(class, "Count", 0);
+        package.property(class, "bdeleteme", PropertyType::Bool, 0);
+        package.property(class, "Tag", PropertyType::Name, 0);
+        let dir = package.write_to_temp("foreign-native-slots").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let class = vm.find_class("Fixture", "Thing").unwrap();
+        let fields = [(classes::Actor::bDeleteMe.erase(), "bDeleteMe"), (classes::Actor::Tag.erase(), "Tag"), (classes::Actor::Location.erase(), "Location")];
+        for (field, name) in fields {
+            assert_eq!(field.slot_in(&vm.store, class), vm.store.property_index(class, name));
+        }
+        assert!(classes::Actor::bDeleteMe.slot_in(&vm.store, class).is_some());
+        assert!(classes::Actor::Location.slot_in(&vm.store, class).is_none());
     }
 }

@@ -10,7 +10,12 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn update_animation(&mut self, actor: ObjectId, delta: f32) -> Result<(), Error> {
         let vertex = self.instance(actor).is_some_and(|instance| instance.kind == MeshKind::Vertex);
         let mut index = 0;
-        while self.instance(actor).is_some_and(|instance| index < instance.channels.len()) {
+        loop {
+            // Script may change the mesh only in a notify or AnimEnd, so it is read again after each.
+            let mut animated = self.animated_mesh(actor);
+            if !self.instance_with(actor, animated).is_some_and(|instance| index < instance.channels.len()) {
+                break;
+            }
             if let Some(state) = self.channel_mut(actor, index as i32)
                 && let Some((target, left)) = state.blending
                 && delta > 0.0
@@ -21,11 +26,11 @@ impl<L: LoaderRef> Vm<L> {
             }
             let mut remaining = delta;
             for _ in 0..MAX_PASSES {
-                if remaining <= 0.0 || self.store.is_deleted(actor) || !self.is_animating(actor, index as i32) {
+                if remaining <= 0.0 || self.store.is_deleted(actor) || !self.is_animating_with(actor, animated, index as i32) {
                     break;
                 }
                 let velocity = self.store.vector(actor, classes::Actor::Velocity);
-                let Some(state) = self.channel_mut(actor, index as i32) else { break };
+                let Some(state) = self.channel_mut_with(actor, animated, index as i32) else { break };
                 let old = state.frame;
                 let notify_disabled = state.notify_disabled;
                 let end = if old < 0.0 {
@@ -45,7 +50,7 @@ impl<L: LoaderRef> Vm<L> {
                         && !notify_disabled
                         && let Some((time, notify)) = self.next_notify(actor, animation, sequence, old, new)
                     {
-                        if let Some(state) = self.channel_mut(actor, index as i32) {
+                        if let Some(state) = self.channel_mut_with(actor, animated, index as i32) {
                             state.frame = time;
                         }
                         remaining = leftover(remaining, new - time, new - old);
@@ -54,10 +59,11 @@ impl<L: LoaderRef> Vm<L> {
                                 instance.notify_channel = index as i32;
                             }
                             self.run_notify(actor, notify)?;
+                            animated = self.animated_mesh(actor);
                         }
                         continue;
                     }
-                    let Some(state) = self.channel_mut(actor, index as i32) else { break };
+                    let Some(state) = self.channel_mut_with(actor, animated, index as i32) else { break };
                     if state.frame < state.last {
                         break;
                     }
@@ -79,6 +85,7 @@ impl<L: LoaderRef> Vm<L> {
                 };
                 if end && !notify_disabled {
                     self.notify_anim_end(actor, index)?;
+                    animated = self.animated_mesh(actor);
                 }
             }
             index += 1;
@@ -238,6 +245,10 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(super) fn is_animating(&self, actor: ObjectId, channel: i32) -> bool {
         self.draw_type_of(actor) == Some(EDrawType::Mesh) && self.channel(actor, channel).is_some_and(channel_animating)
+    }
+
+    fn is_animating_with(&self, actor: ObjectId, animated: Option<(ObjectId, MeshKind)>, channel: i32) -> bool {
+        self.draw_type_of(actor) == Some(EDrawType::Mesh) && self.channel_with(actor, animated, channel).is_some_and(channel_animating)
     }
 
     pub(crate) fn set_anim_sequence(&mut self, actor: ObjectId, channel: i32, sequence: NameId) {

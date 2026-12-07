@@ -163,8 +163,7 @@ fn shown(app: &mut App) -> Shown {
 
 type State = Vec<(String, Vec<String>)>;
 
-/// What the host's particle report writes back into the VM: a threaded run hears it one VM frame later.
-const EMITTER_REPORTED: [&str; 7] = ["BoundingBox", "GlobalOffset", "TimeTillReset", "AllParticlesDead", "Disabled", "InactiveTime", "ActiveParticles"];
+const EMITTER_REPORTED: [&str; 8] = ["BoundingBox", "GlobalOffset", "TimeTillReset", "AllParticlesDead", "Disabled", "InactiveTime", "ActiveParticles", "ParticleIndex"];
 
 fn zeroed(value: p2_unreal::Value) -> p2_unreal::Value {
     use p2_unreal::Value;

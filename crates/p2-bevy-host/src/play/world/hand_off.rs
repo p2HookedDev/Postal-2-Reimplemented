@@ -92,6 +92,10 @@ impl PlayWorld {
         std::mem::take(&mut self.frame.particles.plings)
     }
 
+    pub(crate) fn take_fluid_inits(&mut self) -> Vec<crate::actors::FluidActor> {
+        std::mem::take(&mut self.frame.particles.fluid_inits)
+    }
+
     pub fn fluid_touchers(&self, surface: ObjectId) -> &[p2_particles::FluidToucher] {
         self.frame.particles.fluid_touchers.iter().find(|(s, _)| *s == surface).map_or(&[][..], |(_, touchers)| touchers.as_slice())
     }

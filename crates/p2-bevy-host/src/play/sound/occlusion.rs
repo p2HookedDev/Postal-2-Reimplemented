@@ -1,5 +1,5 @@
 use bevy::ecs::prelude::Component;
-use p2_assets::Model;
+use p2_collision::StaticWorld;
 use p2_math::Vector;
 use p2_unreal::ObjectId;
 use crate::play::PlayWorld;
@@ -48,13 +48,12 @@ impl Muffling {
 }
 
 impl PlayWorld {
-    /// The VM's answer for a live actor's sound; others, actor-less or destroyed, take the default occlusion: a clear BSP line.
-    pub(super) fn muffle(&self, model: &Model, listener: Vector, actor: Option<ObjectId>, sound: Vector) -> Option<f32> {
+    pub(super) fn muffle(&self, statics: &StaticWorld, listener: Vector, actor: Option<ObjectId>, sound: Vector) -> Option<f32> {
         let audio = &self.frame.audio;
         match actor.and_then(|actor| audio.muffling.binary_search_by_key(&actor, |&(id, _)| id).ok()) {
             Some(index) => audio.muffling[index].1,
-            None if p2_collision::fast_line_check(model, listener, sound) => None,
-            None => audio.zone_multipliers.get(usize::from(p2_collision::point_zone(model, sound))).copied(),
+            None if statics.fast_line_clear(listener, sound) => None,
+            None => audio.zone_multipliers.get(usize::from(statics.zone(sound))).copied(),
         }
     }
 }
@@ -88,7 +87,8 @@ mod tests {
         let mut world = PlayWorld::with_actors([]);
         world.frame.audio.muffling = vec![(live, Some(0.5))];
         world.frame.audio.zone_multipliers = vec![0.25];
-        let (open, solid) = (Model { root_outside: true, ..Model::default() }, Model::default());
+        let level = |model| StaticWorld::new(Some(model), Vec::new(), None);
+        let (open, solid) = (level(p2_assets::Model { root_outside: true, ..p2_assets::Model::default() }), level(p2_assets::Model::default()));
         let (listener, sound) = (Vector::ZERO, Vector::new(100.0, 0.0, 0.0));
         assert_eq!(world.muffle(&open, listener, Some(live), sound), Some(0.5));
         assert_eq!(world.muffle(&open, listener, Some(gone), sound), None);

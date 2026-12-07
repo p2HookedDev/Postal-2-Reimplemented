@@ -24,11 +24,57 @@ enum Place {
     Always,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Layer {
+    Traced,
+    StaticWorld,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Gather {
+    All,
+    Traced,
+}
+
 #[derive(Debug, Default)]
-pub(crate) struct CollisionHash {
+struct Grid {
     cells: FxHashMap<(i32, i32), Vec<ObjectId>>,
     always: Vec<ObjectId>,
-    placed: FxHashMap<ObjectId, Place>,
+}
+
+impl Grid {
+    fn add(&mut self, actor: ObjectId, place: Place) {
+        match place {
+            Place::Always => self.always.push(actor),
+            Place::Cells(range) => {
+                for c in place_cells(range) {
+                    self.cells.entry(c).or_default().push(actor);
+                }
+            }
+        }
+    }
+
+    fn take(&mut self, actor: ObjectId, place: Place) {
+        match place {
+            Place::Always => self.always.retain(|&a| a != actor),
+            Place::Cells(range) => {
+                for c in place_cells(range) {
+                    if let Some(list) = self.cells.get_mut(&c)
+                        && let Some(i) = list.iter().position(|&a| a == actor)
+                    {
+                        list.swap_remove(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct CollisionHash {
+    traced: Grid,
+    static_world: Grid,
+    placed: FxHashMap<ObjectId, (Layer, Place)>,
     stamps: Vec<u32>,
     stamp: u32,
     spare: Vec<Vec<Entry>>,
@@ -58,49 +104,40 @@ fn place_cells([x0, x1, y0, y1]: [i32; 4]) -> impl Iterator<Item = (i32, i32)> {
 }
 
 impl CollisionHash {
-    pub(crate) fn insert(&mut self, actor: ObjectId, location: Vector, radius: f32) -> bool {
+    fn grid(&mut self, layer: Layer) -> &mut Grid {
+        match layer {
+            Layer::Traced => &mut self.traced,
+            Layer::StaticWorld => &mut self.static_world,
+        }
+    }
+
+    fn insert(&mut self, actor: ObjectId, location: Vector, radius: f32, layer: Layer) -> bool {
         let place = place_of(location, radius);
-        if self.placed.get(&actor) == Some(&place) {
+        if self.placed.get(&actor) == Some(&(layer, place)) {
             return false;
         }
         self.remove(actor);
-        match place {
-            Place::Always => self.always.push(actor),
-            Place::Cells(range) => {
-                for c in place_cells(range) {
-                    self.cells.entry(c).or_default().push(actor);
-                }
-            }
-        }
-        self.placed.insert(actor, place);
+        self.grid(layer).add(actor, place);
+        self.placed.insert(actor, (layer, place));
         true
     }
 
     pub(crate) fn remove(&mut self, actor: ObjectId) {
-        let Some(place) = self.placed.remove(&actor) else { return };
-        match place {
-            Place::Always => self.always.retain(|&a| a != actor),
-            Place::Cells(range) => {
-                for c in place_cells(range) {
-                    if let Some(list) = self.cells.get_mut(&c)
-                        && let Some(i) = list.iter().position(|&a| a == actor)
-                    {
-                        list.swap_remove(i);
-                    }
-                }
-            }
-        }
+        let Some((layer, place)) = self.placed.remove(&actor) else { return };
+        self.grid(layer).take(actor, place);
     }
 
-    fn gather(&mut self, keys: impl Iterator<Item = (i32, i32)>) -> Vec<Entry> {
+    fn gather(&mut self, keys: impl Iterator<Item = (i32, i32)>, gather: Gather) -> Vec<Entry> {
         self.stamp = self.stamp.wrapping_add(1);
         if self.stamp == 0 {
             self.stamps.fill(0);
             self.stamp = 1;
         }
         let mut found = self.spare.pop().unwrap_or_default();
-        let (cells, stamps, stamp) = (&self.cells, &mut self.stamps, self.stamp);
-        for &actor in keys.filter_map(|c| cells.get(&c)).flatten().chain(&self.always) {
+        let (traced, stamps, stamp) = (&self.traced, &mut self.stamps, self.stamp);
+        let world = (gather == Gather::All).then_some(&self.static_world);
+        let cells = keys.flat_map(|c| traced.cells.get(&c).into_iter().chain(world.and_then(|w| w.cells.get(&c)))).flatten();
+        for &actor in cells.chain(&traced.always).chain(world.into_iter().flat_map(|w| &w.always)) {
             let i = actor.0 as usize;
             if stamps.len() <= i {
                 stamps.resize(i + 1, 0);
@@ -113,39 +150,43 @@ impl CollisionHash {
         found
     }
 
-    pub(crate) fn near(&mut self, min: [f32; 2], max: [f32; 2]) -> Vec<Entry> {
+    pub(crate) fn near(&mut self, min: [f32; 2], max: [f32; 2], gather: Gather) -> Vec<Entry> {
         let (x0, x1) = (cell(min[0] - CELL), cell(max[0] + CELL));
         let (y0, y1) = (cell(min[1] - CELL), cell(max[1] + CELL));
         let cells = (i64::from(x1) - i64::from(x0) + 1).saturating_mul(i64::from(y1) - i64::from(y0) + 1);
         if cells > self.placed.len() as i64 {
-            let overlaps = |place: &Place| match *place {
-                Place::Always => true,
-                Place::Cells([a0, a1, b0, b1]) => a0 <= x1 && x0 <= a1 && b0 <= y1 && y0 <= b1,
+            let overlaps = |&(layer, place): &(Layer, Place)| {
+                (gather == Gather::All || layer == Layer::Traced)
+                    && match place {
+                        Place::Always => true,
+                        Place::Cells([a0, a1, b0, b1]) => a0 <= x1 && x0 <= a1 && b0 <= y1 && y0 <= b1,
+                    }
             };
             let mut found = self.spare.pop().unwrap_or_default();
             found.extend(self.placed.iter().filter(|(_, place)| overlaps(place)).map(|(&actor, _)| Entry { actor, blocks: false }));
             return found;
         }
-        self.gather(place_cells([x0, x1, y0, y1]))
+        self.gather(place_cells([x0, x1, y0, y1]), gather)
     }
 
     pub(crate) fn near_segment(&mut self, a: [f32; 2], b: [f32; 2], pad: f32) -> Vec<Entry> {
-        self.gather(segment_cells(a, b, pad + CELL, CELL))
+        self.gather(segment_cells(a, b, pad + CELL, CELL), Gather::Traced)
     }
 }
 
 impl<L: LoaderRef> Vm<L> {
-    fn hash_read(&self, actor: ObjectId) -> Option<(ObjectId, Vector, Option<f32>)> {
+    fn hash_read(&self, actor: ObjectId) -> Option<(ObjectId, Vector, Option<f32>, Layer)> {
         if self.store.is_deleted(actor) || !self.store.read_or(actor, classes::Actor::bCollideActors, false) {
             return None;
         }
         let world = self.world.cached(actor, crate::world::cached::LINE) && self.world.cached(actor, crate::world::cached::BOX);
+        let layer = if world { Layer::StaticWorld } else { Layer::Traced };
         if let Some((min, max)) = self.ragdoll_box(actor) {
             let half = (max.x - min.x).max(max.y - min.y) * 0.5;
-            return Some((actor, (min + max) * 0.5, Some(half)));
+            return Some((actor, (min + max) * 0.5, Some(half), layer));
         }
         let reach = if world { Some(self.store.read_or(actor, classes::Actor::CollisionRadius, 0.0)) } else { self.placed_reach(actor) };
-        Some((actor, self.store.vector(actor, classes::Actor::Location), reach))
+        Some((actor, self.store.vector(actor, classes::Actor::Location), reach, layer))
     }
 
     pub(crate) fn collision_hash(&mut self) -> &mut CollisionHash {
@@ -154,10 +195,10 @@ impl<L: LoaderRef> Vm<L> {
             let mut hash = CollisionHash::default();
             let read: Vec<_> = self.actors().map(|actor| self.hash_read(actor)).collect();
             self.count_n(Work::HashActor, read.len());
-            for (actor, location, reach) in read.into_iter().flatten() {
+            for (actor, location, reach, layer) in read.into_iter().flatten() {
                 self.count(Work::HashEntry);
                 let radius = reach.unwrap_or_else(|| self.collision_reach(actor));
-                hash.insert(actor, location, radius);
+                hash.insert(actor, location, radius, layer);
             }
             hash.built = true;
             self.hash = hash;
@@ -169,7 +210,7 @@ impl<L: LoaderRef> Vm<L> {
     pub fn collision_hash_census(&self) -> (usize, usize, usize) {
         let hash = &self.hash;
         let stale = hash.placed.keys().filter(|&&actor| self.store.is_deleted(actor) || !self.store.read_or(actor, classes::Actor::bCollideActors, false)).count();
-        (hash.placed.len(), hash.always.len(), stale)
+        (hash.placed.len(), hash.traced.always.len() + hash.static_world.always.len(), stale)
     }
 
     pub(crate) fn relocate(&mut self, actor: ObjectId) {
@@ -183,9 +224,9 @@ impl<L: LoaderRef> Vm<L> {
         self.count(Work::HashActor);
         match self.hash_read(actor) {
             None => self.hash.remove(actor),
-            Some((_, location, reach)) => {
+            Some((_, location, reach, layer)) => {
                 let radius = reach.unwrap_or_else(|| self.moved_reach(actor));
-                if self.hash.insert(actor, location, radius) {
+                if self.hash.insert(actor, location, radius, layer) {
                     self.count(Work::HashEntry);
                 }
             }
@@ -200,8 +241,12 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn colliders_near(&mut self, min: [f32; 2], max: [f32; 2], radius: f32) -> Vec<Entry> {
+        self.entries_near(min, max, radius, Gather::All)
+    }
+
+    pub(crate) fn entries_near(&mut self, min: [f32; 2], max: [f32; 2], radius: f32, gather: Gather) -> Vec<Entry> {
         let (min, max) = ([min[0] - radius, min[1] - radius], [max[0] + radius, max[1] + radius]);
-        let found = self.collision_hash().near(min, max);
+        let found = self.collision_hash().near(min, max, gather);
         self.current_entries(found)
     }
 
@@ -253,19 +298,19 @@ mod tests {
     }
 
     fn found(hash: &mut CollisionHash, at: [f32; 2]) -> Vec<ObjectId> {
-        hash.near(at, at).into_iter().map(|e| e.actor).collect()
+        hash.near(at, at, Gather::All).into_iter().map(|e| e.actor).collect()
     }
 
     fn entries(hash: &CollisionHash, actor: ObjectId) -> usize {
-        hash.cells.values().flatten().chain(&hash.always).filter(|&&a| a == actor).count()
+        [&hash.traced, &hash.static_world].into_iter().flat_map(|grid| grid.cells.values().flatten().chain(&grid.always)).filter(|&&a| a == actor).count()
     }
 
     #[test]
     fn wide_actors_fill_the_cells_they_cover() {
         let mut hash = CollisionHash::default();
         let (wide, huge) = (ObjectId(1), ObjectId(2));
-        hash.insert(wide, [0.0; 3].into(), 1000.0);
-        hash.insert(huge, [0.0; 3].into(), 5000.0);
+        hash.insert(wide, [0.0; 3].into(), 1000.0, Layer::Traced);
+        hash.insert(huge, [0.0; 3].into(), 5000.0, Layer::Traced);
         assert!(found(&mut hash, [990.0, -990.0]).contains(&wide));
         assert!(!found(&mut hash, [3000.0, 0.0]).contains(&wide));
         assert!(found(&mut hash, [100_000.0, 0.0]).contains(&huge));
@@ -275,14 +320,14 @@ mod tests {
     fn relocated_actors_leave_their_old_cells() {
         let mut hash = CollisionHash::default();
         for (actor, radius) in [(ObjectId(1), 50.0), (ObjectId(2), 1000.0)] {
-            hash.insert(actor, [0.0; 3].into(), radius);
-            assert!(hash.insert(actor, [10_000.0, 10_000.0, 0.0].into(), radius));
+            hash.insert(actor, [0.0; 3].into(), radius, Layer::Traced);
+            assert!(hash.insert(actor, [10_000.0, 10_000.0, 0.0].into(), radius, Layer::Traced));
             assert!(found(&mut hash, [10_000.0, 10_000.0]).contains(&actor));
             assert!(!found(&mut hash, [0.0, 0.0]).contains(&actor));
         }
         let huge = ObjectId(3);
-        hash.insert(huge, [0.0; 3].into(), 5000.0);
-        hash.insert(huge, [0.0; 3].into(), 50.0);
+        hash.insert(huge, [0.0; 3].into(), 5000.0, Layer::Traced);
+        hash.insert(huge, [0.0; 3].into(), 50.0, Layer::Traced);
         assert!(!found(&mut hash, [100_000.0, 0.0]).contains(&huge));
         assert_eq!(entries(&hash, huge), 1);
     }
@@ -291,9 +336,9 @@ mod tests {
     fn removed_actors_are_not_found() {
         let mut hash = CollisionHash::default();
         let (narrow, wide, huge) = (ObjectId(1), ObjectId(2), ObjectId(3));
-        hash.insert(narrow, [0.0; 3].into(), 50.0);
-        hash.insert(wide, [0.0; 3].into(), 1000.0);
-        hash.insert(huge, [0.0; 3].into(), 5000.0);
+        hash.insert(narrow, [0.0; 3].into(), 50.0, Layer::Traced);
+        hash.insert(wide, [0.0; 3].into(), 1000.0, Layer::Traced);
+        hash.insert(huge, [0.0; 3].into(), 5000.0, Layer::Traced);
         for actor in [narrow, wide, huge, ObjectId(4)] {
             hash.remove(actor);
         }
@@ -305,8 +350,8 @@ mod tests {
     fn unchanged_relocate_keeps_one_entry() {
         let mut hash = CollisionHash::default();
         let actor = ObjectId(1);
-        assert!(hash.insert(actor, [10.0, 10.0, 0.0].into(), 50.0));
-        assert!(!hash.insert(actor, [20.0, 30.0, 5.0].into(), 50.0));
+        assert!(hash.insert(actor, [10.0, 10.0, 0.0].into(), 50.0, Layer::Traced));
+        assert!(!hash.insert(actor, [20.0, 30.0, 5.0].into(), 50.0, Layer::Traced));
         assert_eq!(entries(&hash, actor), 1);
         assert_eq!(found(&mut hash, [0.0, 0.0]), [actor]);
     }
@@ -315,17 +360,39 @@ mod tests {
     fn a_box_of_many_cells_finds_what_its_cells_hold() {
         let (mut few, mut many) = (CollisionHash::default(), CollisionHash::default());
         for (actor, x, radius) in [(1, 0.0, 50.0), (2, 600.0, 50.0), (3, 5000.0, 50.0), (4, 900.0, 1000.0), (5, 0.0, 5000.0)] {
-            few.insert(ObjectId(actor), [x, 0.0, 0.0].into(), radius);
-            many.insert(ObjectId(actor), [x, 0.0, 0.0].into(), radius);
+            few.insert(ObjectId(actor), [x, 0.0, 0.0].into(), radius, Layer::Traced);
+            many.insert(ObjectId(actor), [x, 0.0, 0.0].into(), radius, Layer::Traced);
         }
         for n in 0..40 {
-            many.insert(ObjectId(100 + n), [100_000.0 + n as f32 * 1000.0, 100_000.0, 0.0].into(), 50.0);
+            many.insert(ObjectId(100 + n), [100_000.0 + n as f32 * 1000.0, 100_000.0, 0.0].into(), 50.0, Layer::Traced);
         }
         let sorted = |hash: &mut CollisionHash| {
-            let mut actors: Vec<ObjectId> = hash.near([0.0, 0.0], [256.0, 256.0]).into_iter().map(|e| e.actor).collect();
+            let mut actors: Vec<ObjectId> = hash.near([0.0, 0.0], [256.0, 256.0], Gather::All).into_iter().map(|e| e.actor).collect();
             actors.sort_unstable();
             actors
         };
         assert_eq!(sorted(&mut few), sorted(&mut many));
+    }
+
+    #[test]
+    fn traced_gathers_leave_out_the_static_world_layer_alone() {
+        let mut hash = CollisionHash::default();
+        let (pawn, wall, huge_wall, prop) = (ObjectId(1), ObjectId(2), ObjectId(3), ObjectId(4));
+        hash.insert(pawn, [10.0, 10.0, 0.0].into(), 50.0, Layer::Traced);
+        hash.insert(wall, [300.0, 10.0, 0.0].into(), 50.0, Layer::StaticWorld);
+        hash.insert(huge_wall, [0.0; 3].into(), 5000.0, Layer::StaticWorld);
+        hash.insert(prop, [600.0, 10.0, 0.0].into(), 1000.0, Layer::Traced);
+        let actors = |entries: Vec<Entry>| {
+            let mut actors: Vec<ObjectId> = entries.into_iter().map(|e| e.actor).collect();
+            actors.sort_unstable();
+            actors
+        };
+        assert_eq!(actors(hash.near([0.0, 0.0], [400.0, 20.0], Gather::All)), [pawn, wall, huge_wall, prop]);
+        assert_eq!(actors(hash.near([0.0, 0.0], [400.0, 20.0], Gather::Traced)), [pawn, prop]);
+        assert_eq!(actors(hash.near([-1e6, -1e6], [1e6, 1e6], Gather::Traced)), [pawn, prop]);
+        assert_eq!(actors(hash.near_segment([0.0, 10.0], [400.0, 10.0], 0.0)), [pawn, prop]);
+        hash.insert(wall, [300.0, 10.0, 0.0].into(), 50.0, Layer::Traced);
+        assert_eq!(actors(hash.near_segment([0.0, 10.0], [400.0, 10.0], 0.0)), [pawn, wall, prop]);
+        assert_eq!(entries(&hash, wall), 1);
     }
 }

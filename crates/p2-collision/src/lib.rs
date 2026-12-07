@@ -51,16 +51,32 @@ pub fn point_leaf(model: &Model, point: Vector) -> Option<usize> {
 }
 
 pub fn box_zones(model: &Model, min: Vector, max: Vector) -> Vec<u8> {
-    let mut zones: Vec<u8> = box_leaves(model, min, max).into_iter().filter_map(|leaf| u8::try_from(model.leaves[leaf].zone).ok()).collect();
-    zones.sort_unstable();
-    zones.dedup();
-    zones
+    let mut seen = [0u64; 4];
+    each_box_leaf(model, min, max, |leaf| {
+        if let Ok(zone) = u8::try_from(model.leaves[leaf].zone) {
+            seen[usize::from(zone / 64)] |= 1 << (zone % 64);
+        }
+    });
+    (0..=u8::MAX).filter(|&zone| seen[usize::from(zone / 64)] >> (zone % 64) & 1 != 0).collect()
 }
 
 pub fn box_leaves(model: &Model, min: Vector, max: Vector) -> Vec<usize> {
-    let (center, extent) = ((min + max) * 0.5, (max - min) * 0.5);
     let mut leaves = Vec::new();
-    let mut stack: Vec<usize> = if model.nodes.is_empty() { Vec::new() } else { vec![0] };
+    each_box_leaf(model, min, max, |leaf| leaves.push(leaf));
+    leaves
+}
+
+thread_local! {
+    static LEAF_STACK: std::cell::Cell<Vec<usize>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+fn each_box_leaf(model: &Model, min: Vector, max: Vector, mut found: impl FnMut(usize)) {
+    let (center, extent) = ((min + max) * 0.5, (max - min) * 0.5);
+    let mut stack = LEAF_STACK.take();
+    stack.clear();
+    if !model.nodes.is_empty() {
+        stack.push(0);
+    }
     let mut visits = 0;
     while let Some(i) = stack.pop().filter(|_| visits < model.nodes.len()) {
         visits += 1;
@@ -71,11 +87,15 @@ pub fn box_leaves(model: &Model, min: Vector, max: Vector) -> Vec<usize> {
             match (touches, child(n, side)) {
                 (false, _) => {}
                 (true, Some(child)) => stack.push(child),
-                (true, None) => leaves.extend(usize::try_from(n.leaves[side as usize]).ok().filter(|&leaf| leaf < model.leaves.len())),
+                (true, None) => {
+                    if let Some(leaf) = usize::try_from(n.leaves[side as usize]).ok().filter(|&leaf| leaf < model.leaves.len()) {
+                        found(leaf);
+                    }
+                }
             }
         }
     }
-    leaves
+    LEAF_STACK.set(stack);
 }
 
 fn extent_reach(normal: Vector, extent: Vector) -> f32 {

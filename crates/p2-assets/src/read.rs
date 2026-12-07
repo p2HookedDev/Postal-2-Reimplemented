@@ -66,15 +66,6 @@ pub(crate) fn skip_lazy_array(r: &mut Reader) -> Result<(), Error> {
     seek_forward(r, skip, offset)
 }
 
-pub(crate) fn lazy_span(r: &mut Reader) -> Result<std::ops::Range<usize>, Error> {
-    let (skip, offset) = lazy_skip(r)?;
-    let count = count(r)?;
-    let start = r.pos();
-    r.bytes(count)?;
-    seek_forward(r, skip, offset)?;
-    Ok(start..start + count)
-}
-
 pub(crate) fn lazy_bytes<'a>(r: &mut Reader<'a>) -> Result<&'a [u8], Error> {
     let (skip, offset) = lazy_skip(r)?;
     let count = count(r)?;
@@ -104,7 +95,6 @@ mod tests {
         let backwards = [0, 0, 0, 0, 0];
         assert!(skip_lazy_array(&mut Reader::new(&backwards)).is_err());
         assert!(lazy_bytes(&mut Reader::new(&backwards)).is_err());
-        assert!(lazy_span(&mut Reader::new(&backwards)).is_err());
         let empty = [5, 0, 0, 0, 0];
         assert!(lazy_bytes(&mut Reader::new(&empty)).unwrap().is_empty());
     }

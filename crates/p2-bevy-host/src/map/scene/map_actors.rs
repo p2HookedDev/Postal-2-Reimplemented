@@ -19,7 +19,7 @@ pub(super) struct MapActors {
     pub(super) emitters: Vec<(ObjectId, EmitterActor)>,
     pub(super) sprites: Vec<SpriteActor>,
     pub(super) coronas: Vec<CoronaActor>,
-    pub(super) fluids: Vec<fluids::FluidActor>,
+    pub(super) fluids: Vec<FluidActor>,
 }
 
 pub(super) fn read_map_actors(started: StartedVm) -> MapActors {
@@ -75,7 +75,7 @@ pub(super) fn read_map_actors(started: StartedVm) -> MapActors {
         })
         .collect();
     let cull_tags: Vec<p2_unreal::Value> = vm.actors().flat_map(|volume| vm.cull_tags_of(volume)).collect();
-    let floors: FxHashSet<ObjectId> = vm.static_world().box_owners().map(ObjectId::from_index).collect();
+    let (floors, line_blockers): (FxHashSet<ObjectId>, FxHashSet<ObjectId>) = (vm.static_world().box_owners().map(ObjectId::from_index).collect(), vm.static_world().line_owners().map(ObjectId::from_index).collect());
     let mut undrawn: BTreeMap<(u8, String), usize> = BTreeMap::new();
     for object in vm.actors().filter(|&o| !vm.store.is_deleted(o)) {
         let effects = projectors.len() + antiportal_paths.len() + emitters.len() + sprites.len() + coronas.len() + fluids.len();
@@ -85,7 +85,7 @@ pub(super) fn read_map_actors(started: StartedVm) -> MapActors {
         sprites.extend(sprite_actor(&vm, object));
         coronas.extend(corona_actor(&vm, object));
         let seed = fluids.len() as u32 + 1;
-        fluids.extend(fluids::fluid_actor(&vm, object, seed));
+        fluids.extend(fluid_actor(&vm, object, seed));
         let drew_effect = projectors.len() + antiportal_paths.len() + emitters.len() + sprites.len() + coronas.len() + fluids.len() != effects;
         if let Some(actor) = skeletal_actor(&vm, object) {
             if let Some((base, _)) = actor.attached_to {
@@ -117,7 +117,7 @@ pub(super) fn read_map_actors(started: StartedVm) -> MapActors {
         };
         let instance = (!actor.lighting.unlit).then_some((actor.instance, lighting));
         let fixed = (!actor.movable).then_some(Placement { location: actor.location, rotation: actor.rotation, scale: actor.scale, pre_pivot: actor.pre_pivot });
-        let (placement, floor) = (fixed.filter(|_| actor.blocks), fixed.filter(|_| floors.contains(&actor.object)));
+        let (placement, floor) = (fixed.filter(|_| line_blockers.contains(&actor.object)), fixed.filter(|_| floors.contains(&actor.object)));
         let aimed_at = matches!(vm.store.get(actor.object, classes::Actor::Tag), Some(p2_unreal::Value::Name(tag)) if project_tags.contains(&tag));
         let cullable = vm.store.get(actor.object, classes::Actor::Tag).is_some_and(|tag| cull_tags.contains(&tag));
         let distant = vm.store.read_or(actor.object, classes::Actor::CullDistance, 0.0) != 0.0;

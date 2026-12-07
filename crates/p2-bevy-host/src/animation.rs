@@ -16,7 +16,7 @@ use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes, entity_aabb
 use bevy::mesh::{Mesh, Mesh3d};
 use bevy::time::Time;
 use p2_math::{Rotator, Vector};
-use p2_assets::pose::{MeshDirection, blend_local, controlled, subtree, tween_pose};
+use p2_assets::pose::{ChannelLayer, MeshDirection, controlled, lay_channel, subtree};
 use p2_assets::{MeshAnimation, SkeletalMesh};
 use p2_bevy_assets::{bone_matrices, frame_matrix, scaled_bone_matrices_into, to_bevy, unreal_mesh_matrix, unreal_to_bevy};
 use p2_unreal::ObjectId;
@@ -387,26 +387,14 @@ fn pose_mesh(item: &mut AnimatedMesh, work: &PoseWork, shown_times: &[f32], elap
             let mut local = std::mem::take(&mut item.local_scratch);
             let mut channel_pose = std::mem::take(&mut item.channel_scratch);
             local.clear();
+            local.extend(item.mesh.bones.iter().map(|bone| (bone.orientation, bone.position)));
             let based = actor_pose.base.is_some();
-            if !based {
-                local.extend(item.mesh.bones.iter().map(|bone| (bone.orientation, bone.position)));
-            }
             for (index, (channel, alpha, bone)) in pose_channels(actor_pose).enumerate() {
                 let map = Arc::clone(item.vm_bone_maps.entry(Arc::clone(&channel.animation.path)).or_insert_with(|| map_bones(&item.bone_names, &channel.animation.bone_names).into()));
-                let is_base = based && index == 0;
-                let pose = if is_base { &mut local } else { &mut channel_pose };
-                item.local_pose(&channel.animation.animation, channel.sequence, shown(index, channel), &map, pose);
-                if let Some((from, weight)) = &channel.tween {
-                    tween_pose(from, pose, *weight);
-                }
-                if !is_base {
-                    for ((over, under), track) in channel_pose.iter_mut().zip(&local).zip(map.iter()) {
-                        if track.is_none() {
-                            *over = *under;
-                        }
-                    }
-                    blend_local(&mut local, &channel_pose, alpha, &item.subtree(bone));
-                }
+                item.local_pose(&channel.animation.animation, channel.sequence, shown(index, channel), &map, &mut channel_pose);
+                let bones = (!based || index > 0).then(|| item.subtree(bone));
+                let tween = channel.tween.as_ref().map(|(from, weight)| (&from[..], *weight));
+                lay_channel(&mut local, &mut channel_pose, ChannelLayer { tracks: &map, tween, blend: bones.as_deref().map(|bones| (alpha, bones)) });
             }
             if let Some(pin) = root_pin
                 && let Some(root) = local.first_mut()
@@ -781,7 +769,7 @@ mod tests {
         let base = vec![([0.0, 0.0, 0.0, 1.0], [0.0; 3]); 2];
         let over = vec![([0.0, 0.0, 0.0, 1.0], [10.0, 0.0, 0.0]); 2];
         let mut blended = base.clone();
-        blend_local(&mut blended, &over, 0.5, &[false, true]);
+        p2_assets::pose::blend_local(&mut blended, &over, 0.5, &[false, true]);
         assert_eq!(blended[0], base[0]);
         assert_eq!(blended[1].1, [5.0, 0.0, 0.0]);
     }

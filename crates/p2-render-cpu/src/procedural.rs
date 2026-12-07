@@ -35,60 +35,31 @@ pub struct WaterSim {
     rng: u32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-enum DropType {
-    FixedDepth = 0,
-    PhaseSpot = 1,
-    ShallowSpot = 2,
-    HalfAmpl = 3,
-    RandomMover = 4,
-    FixedRandomSpot = 5,
-    WhirlyThing = 6,
-    BigWhirly = 7,
-    HorizontalLine = 8,
-    VerticalLine = 9,
-    DiagonalLine1 = 0xa,
-    DiagonalLine2 = 0xb,
-    HorizontalOsc = 0xc,
-    VerticalOsc = 0xd,
-    DiagonalOsc1 = 0xe,
-    DiagonalOsc2 = 0xf,
-    RainDrops = 0x10,
-    AreaClamp = 0x11,
-    LeakyTap = 0x12,
-    DrippyTap = 0x13,
-    WhirlyThingBack = 0x40,
-    BigWhirlyBack = 0x41,
-}
-
-impl DropType {
-    fn from_byte(byte: u8) -> Option<Self> {
-        Some(match byte {
-            0 => Self::FixedDepth,
-            1 => Self::PhaseSpot,
-            2 => Self::ShallowSpot,
-            3 => Self::HalfAmpl,
-            4 => Self::RandomMover,
-            5 => Self::FixedRandomSpot,
-            6 => Self::WhirlyThing,
-            7 => Self::BigWhirly,
-            8 => Self::HorizontalLine,
-            9 => Self::VerticalLine,
-            0xa => Self::DiagonalLine1,
-            0xb => Self::DiagonalLine2,
-            0xc => Self::HorizontalOsc,
-            0xd => Self::VerticalOsc,
-            0xe => Self::DiagonalOsc1,
-            0xf => Self::DiagonalOsc2,
-            0x10 => Self::RainDrops,
-            0x11 => Self::AreaClamp,
-            0x12 => Self::LeakyTap,
-            0x13 => Self::DrippyTap,
-            0x40 => Self::WhirlyThingBack,
-            0x41 => Self::BigWhirlyBack,
-            _ => return None,
-        })
+p2_math::retail_enum! {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum DropType or None {
+        FixedDepth = 0,
+        PhaseSpot = 1,
+        ShallowSpot = 2,
+        HalfAmpl = 3,
+        RandomMover = 4,
+        FixedRandomSpot = 5,
+        WhirlyThing = 6,
+        BigWhirly = 7,
+        HorizontalLine = 8,
+        VerticalLine = 9,
+        DiagonalLine1 = 0xa,
+        DiagonalLine2 = 0xb,
+        HorizontalOsc = 0xc,
+        VerticalOsc = 0xd,
+        DiagonalOsc1 = 0xe,
+        DiagonalOsc2 = 0xf,
+        RainDrops = 0x10,
+        AreaClamp = 0x11,
+        LeakyTap = 0x12,
+        DrippyTap = 0x13,
+        WhirlyThingBack = 0x40,
+        BigWhirlyBack = 0x41,
     }
 }
 

@@ -10,6 +10,7 @@ use bevy::render::texture::GpuImage;
 use p2_assets::FadeLayer;
 use p2_assets::combiner::MAX_STAGES;
 use crate::lighting::actor_light::ActorLitMaterial;
+use crate::effects::animated_images::AnimatedImages;
 use crate::effects::particle_material::ParticleMaterial;
 use crate::world::shader_layers::{divides, projected_uv_rows};
 
@@ -85,6 +86,7 @@ pub(super) struct RowSink<'a> {
     row: u32,
     texels: &'a mut [[f32; 4]],
     changed: &'a mut bool,
+    animated: &'a AnimatedImages,
 }
 
 impl RowSink<'_> {
@@ -130,6 +132,19 @@ pub(crate) struct Part<M, P> {
 pub(crate) struct RowsPart<M> {
     bound: fn(&M) -> (u32, Option<AssetId<Image>>),
     bind: fn(&mut M, u32, Option<Handle<Image>>),
+    /// Whether the material reads its moves from the rows now; else they are written into it.
+    takes: fn(&M, &AnimatedImages) -> bool,
+}
+
+/// The depth prepass cuts a masked base through its bound transform.
+fn unmasked(mode: AlphaMode, _: impl FnOnce() -> bool) -> bool {
+    !matches!(mode, AlphaMode::Mask(_))
+}
+
+/// Also the shadow pass cuts a blended base through its bound transform, and a material binds an animated picture's
+/// newest texture only when it is prepared again, as each written move prepares it.
+fn uncut_and_still(mode: AlphaMode, animates: impl FnOnce() -> bool) -> bool {
+    matches!(mode, AlphaMode::Opaque | AlphaMode::Multiply) && !animates()
 }
 
 pub(crate) trait MovingParts: Asset + Sized {
@@ -154,19 +169,35 @@ impl MovingParts for ParticleMaterial {
 }
 
 macro_rules! layered_moving_parts {
-    ($($material:ty $({ $rows:ident })?),*) => {$(
+    ($($material:ty $({ rows: $takes:ident })?),*) => {$(
         impl MovingParts for $material {
             const BASE: Option<Part<Self, StandardMaterial>> = Some(Part { get: |material| &material.base, get_mut: |material| &mut material.base });
             const LAYERS: Option<Part<Self, ShaderLayers>> =
                 Some(Part { get: |material| &material.extension.layers, get_mut: |material| &mut material.extension.layers });
-            $(const $rows: Option<RowsPart<Self>> = Some(RowsPart {
+            $(const ROWS: Option<RowsPart<Self>> = Some(RowsPart {
                 bound: |material| (material.extension.layers.moving_row, material.extension.moving.as_ref().map(Handle::id)),
                 bind: |material, row, image| (material.extension.layers.moving_row, material.extension.moving) = (row, image),
+                takes: |material, animated| {
+                    let (base, layered) = (&material.base, &material.extension);
+                    $takes(base.alpha_mode, || {
+                        [&base.base_color_texture, &base.emissive_texture, &layered.detail, &layered.specular, &layered.flat_specular, &layered.stage_cube]
+                            .into_iter()
+                            .chain([&layered.stage_0, &layered.stage_1, &layered.stage_2, &layered.stage_3, &layered.stage_4, &layered.stage_5, &layered.stage_6, &layered.stage_7])
+                            .flatten()
+                            .any(|image| animated.animates(image.id()))
+                    })
+                },
             });)?
         }
     )*};
 }
-layered_moving_parts!(TerrainLayerMaterial, LightmappedMaterial, MeshLitMaterial { ROWS }, BlendedMaterial, ActorLitMaterial);
+layered_moving_parts!(
+    TerrainLayerMaterial { rows: uncut_and_still },
+    LightmappedMaterial { rows: uncut_and_still },
+    MeshLitMaterial { rows: unmasked },
+    BlendedMaterial { rows: uncut_and_still },
+    ActorLitMaterial
+);
 
 /// An `AssetMut` marks its asset changed only when written through, so an unchanged material is not uploaded.
 fn write_part<M: MovingParts, P>(store: &mut Assets<M>, id: AssetId<M>, part: Option<Part<M, P>>, differs: impl Fn(&P) -> bool, set: impl FnOnce(&mut P)) -> bool {
@@ -185,9 +216,7 @@ fn write_specular_uv<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>, uv: 
 
 fn write_row_moves<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>, part: &RowsPart<M>, row: Option<RowSink<'_>>, moving: &Moving, seconds: f64, images: &Assets<Image>) -> Option<bool> {
     let Some(material) = store.get(id) else { return Some(false) };
-    // The depth prepass cuts a masked material with its bound UV transform, so that one keeps the written moves.
-    let masked = M::BASE.is_some_and(|base| matches!((base.get)(material).alpha_mode, AlphaMode::Mask(_)));
-    let mut row = row.filter(|_| !masked);
+    let mut row = row.filter(|row| (part.takes)(material, row.animated));
     let wanted = row.as_ref().map_or((0, None), |row| (row.row, Some(row.image.id())));
     if (part.bound)(material) != wanted {
         let layers = M::LAYERS.map(|layers| *(layers.get)(material));
@@ -250,7 +279,7 @@ pub(super) fn write_moving<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>
 
 pub(super) fn animate_materials(
     (time, facts, mut clock): (Res<Time>, Res<FrameFacts>, bevy::ecs::system::Local<f64>),
-    (mut animated, mut shared, device): (ResMut<AnimatedMaterials>, ResMut<MovingRows>, Option<Res<RenderDevice>>),
+    (mut animated, mut shared, device, pictures): (ResMut<AnimatedMaterials>, ResMut<MovingRows>, Option<Res<RenderDevice>>, Res<AnimatedImages>),
     mut images: ResMut<Assets<Image>>,
     mut stores: MaterialStores,
 ) {
@@ -275,7 +304,7 @@ pub(super) fn animate_materials(
             if texels.len() < start + MOVING_TEXELS {
                 texels.resize(start + MOVING_TEXELS, [0.0; 4]);
             }
-            RowSink { image, row: index + 1, texels: &mut texels[start..start + MOVING_TEXELS], changed: &mut changed }
+            RowSink { image, row: index + 1, texels: &mut texels[start..start + MOVING_TEXELS], changed: &mut changed, animated: &pictures }
         });
         let kept = stores.write(*material, moving, *clock, &images, row);
         if !kept && let Some(index) = rows.remove(material) {
@@ -326,9 +355,9 @@ mod tests {
         Moving::Uv { modifiers: vec![UvModifier::Panner { direction: [1.0, 0.0], rate: 1.0 }], image: Handle::<Image>::default().id() }
     }
 
-    fn write(store: &mut Assets<MeshLitMaterial>, id: AssetId<MeshLitMaterial>, image: &Handle<Image>, texels: &mut [[f32; 4]], seconds: f64) -> bool {
+    fn write<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>, image: &Handle<Image>, texels: &mut [[f32; 4]], seconds: f64) -> bool {
         let mut changed = false;
-        let row = RowSink { image, row: 1, texels, changed: &mut changed };
+        let row = RowSink { image, row: 1, texels, changed: &mut changed, animated: &AnimatedImages::default() };
         assert!(write_moving(store, id, &panned(), seconds, &Assets::default(), Some(row)));
         changed
     }
@@ -369,6 +398,23 @@ mod tests {
         let drawn = store.get(id).expect("the material stays");
         assert_eq!(drawn.extension.layers.moving_row, 0);
         assert_eq!(drawn.base.uv_transform.translation.x, panned_u(0.25)[2]);
+    }
+
+    #[test]
+    fn a_lightmapped_material_reads_its_rows_only_while_no_pass_cuts_its_base() {
+        for (alpha_mode, rows) in [(AlphaMode::Opaque, true), (AlphaMode::Multiply, true), (AlphaMode::Blend, false), (AlphaMode::Mask(0.5), false), (AlphaMode::Add, false)] {
+            let mut store = Assets::<LightmappedMaterial>::default();
+            let base = StandardMaterial { alpha_mode, ..StandardMaterial::default() };
+            let id = store.add(LightmappedMaterial { base, extension: BakedLight::default() }).id();
+            let mut texels = [[0.0; 4]; MOVING_TEXELS];
+            assert_eq!(write(&mut store, id, &Handle::default(), &mut texels, 0.25), rows, "{alpha_mode:?}");
+            let drawn = store.get(id).expect("the material stays");
+            assert_eq!(drawn.extension.layers.moving_row, u32::from(rows), "{alpha_mode:?}");
+            let bound_x = if rows { 0.0 } else { panned_u(0.25)[2] };
+            assert_eq!(drawn.base.uv_transform.translation.x, bound_x, "{alpha_mode:?}");
+        }
+        assert!(!uncut_and_still(AlphaMode::Opaque, || true));
+        assert!(unmasked(AlphaMode::Blend, || true) && !unmasked(AlphaMode::Mask(0.5), || false));
     }
 
     #[test]

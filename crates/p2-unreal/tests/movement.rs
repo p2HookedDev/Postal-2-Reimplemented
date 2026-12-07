@@ -332,7 +332,6 @@ fn suburbs_view_path_while_walking() {
     let (loader, id) = load(&dir, "Suburbs-3");
     let mut player = Player::start(&loader, &dir, id);
     let home = player.vector("Location");
-    let ground_speed = player.float("GroundSpeed");
     let yaw = (0..32).map(|i| i * 2048).find(|&yaw| player.clear_run(heading(yaw), 900.0)).expect("no open flat direction");
     let runs: [(&str, fn(usize) -> f32, [f32; 2], i32, usize, bool); 7] = [
         ("60 Hz straight", |_| DT, [0.0, 0.0], 0, 80, true),
@@ -350,7 +349,8 @@ fn suburbs_view_path_while_walking() {
         let (speed, height, accel, steep) = view_path_stats(&samples, 25..frames);
         eprintln!("{name}: speed {:.2}..{:.2}, camera height less bob changes by {height:.4}, largest acceleration {accel:.0}, {steep} frames on steep floor", speed[0], speed[1]);
         if open {
-            assert!(speed[1] - ground_speed < 0.5 && ground_speed - speed[0] < 0.5, "{name}: speed {speed:?}");
+            let ground_speed = player.float("GroundSpeed");
+            assert!(speed[1] - ground_speed < 0.5 && ground_speed - speed[0] < 0.5, "{name}: speed {speed:?}, ground speed {ground_speed}");
             assert!(height < 0.01, "{name}: camera height less bob changed by {height}");
             assert!(accel < 1300.0, "{name}: camera acceleration {accel}");
             assert!(samples[25..].iter().all(|s| (s.eye_height - player.float("BaseEyeHeight")).abs() < 0.01 && !s.just_landed));

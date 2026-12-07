@@ -4,7 +4,7 @@ use p2_package::PackageId;
 use p2_script::flags::STATE_AUTO;
 use p2_script::{ScriptObject, read_export};
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use crate::interp::Function;
 use crate::{ClassId, Error, Kind, NameId, ObjectId, LoaderRef, Value, Vm, classes};
@@ -102,11 +102,11 @@ pub(crate) struct Latent {
 pub(crate) struct States {
     objects: Vec<Option<ObjectState>>,
     keys: Vec<u32>,
-    pub probes_disabled: FxHashMap<ObjectId, u64>,
+    probes_disabled: Vec<u64>,
     pub in_end_state: FxHashSet<ObjectId>,
     pub changed: FxHashSet<ObjectId>,
-    /// Non-actors given a script state frame; actors always have one.
     framed: FxHashSet<ObjectId>,
+    pub fresh: FxHashSet<ObjectId>,
     generations: u32,
     rested: Vec<u64>,
 }
@@ -142,6 +142,21 @@ impl States {
         self.rested[index] = at.map_or(0, |at| at + 1);
     }
 
+    pub(crate) fn probes_disabled(&self, object: ObjectId) -> u64 {
+        self.probes_disabled.get(object.0 as usize).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn set_probes_disabled(&mut self, object: ObjectId, mask: u64) {
+        let index = object.0 as usize;
+        if self.probes_disabled.len() <= index {
+            if mask == 0 {
+                return;
+            }
+            self.probes_disabled.resize(index + 1, 0);
+        }
+        self.probes_disabled[index] = mask;
+    }
+
     pub(crate) fn enter(&mut self, object: ObjectId, entry: ObjectState) {
         self.stir(object);
         let index = object.0 as usize;
@@ -173,11 +188,12 @@ impl States {
     pub(crate) fn forget(&mut self, gone: &FxHashSet<ObjectId>) {
         for &object in gone {
             self.leave(object);
+            self.set_probes_disabled(object, 0);
         }
-        self.probes_disabled.retain(|id, _| !gone.contains(id));
         self.in_end_state.retain(|id| !gone.contains(id));
         self.changed.retain(|id| !gone.contains(id));
         self.framed.retain(|id| !gone.contains(id));
+        self.fresh.retain(|id| !gone.contains(id));
     }
 }
 
@@ -228,8 +244,8 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn find_object_function_id(&mut self, object: ObjectId, name: NameId) -> Result<Option<Arc<Function>>, Error> {
         let Some(class) = self.store.object(object).class else { return Ok(None) };
-        let start = self.script.states.of(object).map(|s| s.state);
-        if let Some(found) = self.script.lookups.functions.get(&(class, start, name)) {
+        let (start, key) = self.script.states.of(object).map_or((None, 0), |s| (Some(s.state), s.key));
+        if let Some(found) = self.script.lookups.functions.get(&(class, key, name)) {
             return Ok(found.clone());
         }
         self.count(crate::profiling::Work::FunctionSearch);
@@ -246,7 +262,7 @@ impl<L: LoaderRef> Vm<L> {
         if found.is_none() {
             found = self.find_function_id(class, name)?;
         }
-        self.script.lookups.functions.insert((class, start, name), found.clone());
+        self.script.lookups.functions.insert((class, key, name), found.clone());
         Ok(found)
     }
 
@@ -255,11 +271,11 @@ impl<L: LoaderRef> Vm<L> {
         self.store.is_a(object, Kind::Actor) || self.script.states.framed.contains(&object)
     }
 
-    /// A fresh frame: out of any state without `EndState`, latent work dropped, every probe back on.
     pub(crate) fn init_execution(&mut self, object: ObjectId) {
         self.script.states.leave(object);
-        self.script.states.probes_disabled.remove(&object);
+        self.script.states.set_probes_disabled(object, 0);
         self.script.states.framed.insert(object);
+        self.script.states.fresh.insert(object);
     }
 
     pub(crate) fn log_missing_state(&mut self, state: NameId) {
@@ -324,7 +340,8 @@ impl<L: LoaderRef> Vm<L> {
             }
             None => self.script.states.leave(object),
         }
-        self.script.states.probes_disabled.remove(&object);
+        self.script.states.set_probes_disabled(object, 0);
+        self.script.states.fresh.remove(&object);
         self.script.states.stir(object);
         if changed && target.is_some() {
             self.script.states.changed.remove(&object);
@@ -655,17 +672,51 @@ mod fixture_tests {
         let (open, missing) = (vm.intern("Open"), vm.intern("Missing"));
         let touch = 1_u64 << 13;
         vm.goto_state(door, open, NameId::NONE).unwrap();
-        vm.script.states.probes_disabled.insert(door, touch);
+        vm.script.states.set_probes_disabled(door, touch);
         vm.script.states.changed.clear();
         vm.goto_state(door, open, NameId::NONE).unwrap();
-        assert_eq!(vm.script.states.probes_disabled.get(&door), Some(&touch));
+        assert_eq!(vm.script.states.probes_disabled(door), touch);
         assert!(!vm.script.states.changed.contains(&door));
         assert_eq!(vm.script.states.of(door).and_then(|s| s.code), Some(0));
 
         vm.goto_state(door, missing, NameId::NONE).unwrap();
         assert_eq!(vm.state_name(door), NameId::NONE);
-        assert!(!vm.script.states.probes_disabled.contains_key(&door));
+        assert_eq!(vm.script.states.probes_disabled(door), 0);
         assert!(!vm.script.states.changed.contains(&door));
+    }
+
+    #[test]
+    fn a_fresh_frame_probes_every_name_then_the_class_masks_apply_outside_a_state_and_the_states_inside_it() {
+        let mut package = PackageBuilder::new("Fixture");
+        let class = package.class("Door", None);
+        package.probe(class, 13);
+        let open = package.state(class, "Open");
+        package.probe(open, 36);
+        let shut = package.state(class, "Shut");
+        let begin = package.name("Begin");
+        for state in [open, shut] {
+            package.script(state, Script::new().token(Token::Stop).label_table(&[(begin, 0)]));
+        }
+
+        let mut vm = load(&package, "probe-masks");
+        let class = vm.find_class("Fixture", "Door").unwrap();
+        let doors = [(); 2].map(|()| vm.new_object(class, None));
+        let (open, shut) = (vm.intern("Open"), vm.intern("Shut"));
+        let probing = |vm: &mut Vm<Arc<Loader>>, door| [13, 15, 36].map(|bit| vm.is_probing(door, bit).unwrap());
+        for door in doors {
+            vm.init_execution(door);
+            assert_eq!(probing(&mut vm, door), [true; 3]);
+        }
+        for door in doors {
+            vm.goto_state(door, open, NameId::NONE).unwrap();
+            assert_eq!(probing(&mut vm, door), [true, false, true]);
+        }
+        vm.goto_state(doors[0], shut, NameId::NONE).unwrap();
+        assert_eq!(probing(&mut vm, doors[0]), [false; 3]);
+        vm.goto_state(doors[0], NameId::NONE, NameId::NONE).unwrap();
+        assert_eq!(probing(&mut vm, doors[0]), [true, false, false]);
+        vm.script.states.set_probes_disabled(doors[1], 1 << 36);
+        assert_eq!(probing(&mut vm, doors[1]), [true, false, false]);
     }
 
     #[test]

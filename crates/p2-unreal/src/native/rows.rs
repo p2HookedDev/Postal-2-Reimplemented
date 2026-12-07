@@ -477,11 +477,9 @@ rows! {
     }
     KHinge {
         vm: [
-            KHingeType, KStiffness, KDamping, KDesiredAngVel, KMaxTorque, KDesiredAngle, KAltDesiredAngle,
-            KUseAltDesired,
+            KHingeType, KStiffness, KDamping, KDesiredAngVel, KMaxTorque, KDesiredAngle, KProportionalGap,
+            KAltDesiredAngle, KUseAltDesired, KCurrentAngle,
         ],
-        script: [KCurrentAngle],
-        unused: [KProportionalGap],
     }
     KTire {
         unused: [
@@ -643,11 +641,11 @@ rows! {
             RelativeWarmupTime, Texture,
         ],
         load: [UseCollisionPlanes, CollisionPlanes],
-        vm: [Owner, ActiveParticles],
+        vm: [Owner, ActiveParticles, ParticleIndex, Initialized],
         editor: [ResetAfterChange, Name],
         // Retail scales a collision direction by ExtentMultiplier (as RealExtentMultiplier) and then discards it.
         internal: [
-            Initialized, Inactive, InactiveTime, Particles, ParticleIndex, PPSFraction, BoundingBox, RealDisableFogging,
+            Inactive, InactiveTime, Particles, PPSFraction, BoundingBox, RealDisableFogging,
             AllParticlesDead, WarmedUp, OtherIndex, InitialDelay, GlobalOffset, TimeTillReset, MaxActiveParticles,
             CurrentCollisionSoundIndex, MaxSizeScale, KillPending, ExtentMultiplier, RealExtentMultiplier,
         ],

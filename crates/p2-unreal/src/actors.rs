@@ -97,7 +97,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn place_attachment(&mut self, actor: ObjectId, location: Vector, axes: [Vector; 3]) {
-        if self.store.is_deleted(actor) || self.store.read_or(actor, classes::Actor::Base, None).is_none() || !self.on_bone(actor) {
+        if self.store.is_deleted(actor) || self.bone_attachment(actor).is_none() {
             return;
         }
         self.store.set_undrawn(actor, classes::Actor::Location, Value::Vector(location));

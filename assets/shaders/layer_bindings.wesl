@@ -245,6 +245,13 @@ fn projected_base_uv(rows: mat2x4<f32>, uv: vec2<f32>) -> vec2<f32> {
     return divided_uv(rows[0], rows[1], uv);
 }
 
+fn moved_base_uv(rows: mat2x4<f32>, moved: bool, uv: vec2<f32>) -> vec2<f32> {
+    if moved {
+        return (moving_base(rows) * vec3(uv, 1.0)).xy;
+    }
+    return projected_base_uv(rows, uv);
+}
+
 // Must match `p2_assets::combiner::Source` codes and `ARG_COMPLEMENT` in `shader_layers.rs`.
 const ARG_CURRENT: u32 = 0u;
 const ARG_TEXTURE: u32 = 1u;

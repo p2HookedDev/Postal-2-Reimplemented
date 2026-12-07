@@ -177,34 +177,35 @@ pub struct WorldZoneVolumes {
 }
 
 impl WorldZoneVolumes {
-    pub fn of(walk: &VisibleZones, origin: Vec3) -> Self {
-        walk.zone_sets().map_or_else(Self::default, |(planes, volumes, occluders)| Self::from_sets(planes, volumes, occluders, origin))
+    pub fn fill(&mut self, walk: &VisibleZones, origin: Vec3) {
+        self.sets.clear();
+        self.planes.clear();
+        if let Some((planes, volumes, occluders)) = walk.zone_sets() {
+            self.fill_sets(planes, volumes, occluders, origin);
+        }
     }
 
-    fn from_sets(planes: &[Plane], volumes: &[Vec<std::ops::Range<usize>>], occluders: &[Vec<std::ops::Range<usize>>], origin: Vec3) -> Self {
+    fn fill_sets(&mut self, planes: &[Plane], volumes: &[Vec<std::ops::Range<usize>>], occluders: &[Vec<std::ops::Range<usize>>], origin: Vec3) {
         let set_count: usize = volumes.iter().chain(occluders).map(Vec::len).sum();
         if ZONE_COUNT + set_count > MAX_ZONE_SETS || planes.len() > MAX_ZONE_PLANES {
-            return Self::default();
+            return;
         }
-        let mut sets = vec![[0; 4]; ZONE_COUNT];
+        let sets = &mut self.sets;
+        sets.resize(ZONE_COUNT, [0; 4]);
         let push = |sets: &mut Vec<[u32; 4]>, ranges: Option<&Vec<std::ops::Range<usize>>>| {
             let (first, ranges) = (sets.len() as u32, ranges.map_or(&[][..], Vec::as_slice));
             sets.extend(ranges.iter().map(|range| [range.start as u32, range.len() as u32, 0, 0]));
             [first, ranges.len() as u32]
         };
         for zone in 0..ZONE_COUNT {
-            let [first_volume, volume_count] = push(&mut sets, volumes.get(zone));
-            let [first_occluder, occluder_count] = push(&mut sets, occluders.get(zone));
+            let [first_volume, volume_count] = push(sets, volumes.get(zone));
+            let [first_occluder, occluder_count] = push(sets, occluders.get(zone));
             sets[zone] = [first_volume, volume_count, first_occluder, occluder_count];
         }
-        let planes = planes
-            .iter()
-            .map(|plane| {
-                let normal = Vec3::from(p2_bevy_assets::to_bevy(plane.normal));
-                normal.extend(-plane.d - normal.dot(origin))
-            })
-            .collect();
-        Self { sets, planes }
+        self.planes.extend(planes.iter().map(|plane| {
+            let normal = Vec3::from(p2_bevy_assets::to_bevy(plane.normal));
+            normal.extend(-plane.d - normal.dot(origin))
+        }));
     }
 }
 
@@ -458,7 +459,8 @@ mod tests {
         let mut volumes = vec![Vec::new(); 2];
         volumes[1].push(0..1);
         let occluders = vec![std::iter::once(0..2).collect()];
-        let out = WorldZoneVolumes::from_sets(&[plane, plane], &volumes, &occluders, origin);
+        let mut out = WorldZoneVolumes::default();
+        out.fill_sets(&[plane, plane], &volumes, &occluders, origin);
         let first = ZONE_COUNT as u32;
         assert_eq!(out.sets[0], [first, 0, first, 1]);
         assert_eq!(out.sets[1], [first + 1, 1, first + 2, 0]);
@@ -468,13 +470,21 @@ mod tests {
         assert_eq!(inside(Vec3::new(3.0, 4.0, 10.0)), 0.0);
         assert!(inside(Vec3::new(0.0, 0.0, 11.0)) > 0.0);
         assert!(inside(Vec3::new(0.0, 0.0, 9.0)) < 0.0);
+        let mut reused = WorldZoneVolumes { sets: vec![[7; 4]; 300], planes: vec![Vec4::ONE; 3] };
+        reused.fill(&VisibleZones::default(), origin);
+        assert!(reused == WorldZoneVolumes::default());
+        reused.fill_sets(&[plane, plane], &volumes, &occluders, origin);
+        assert!(reused == out);
     }
 
     #[test]
     fn zone_volumes_over_the_caps_are_left_out() {
         let planes = vec![Plane::from([1.0, 0.0, 0.0, 0.0]); MAX_ZONE_PLANES + 1];
-        assert!(WorldZoneVolumes::from_sets(&planes, &[std::iter::once(0..1).collect()], &[], Vec3::ZERO).sets.is_empty());
+        let mut out = WorldZoneVolumes::default();
+        out.fill_sets(&planes, &[std::iter::once(0..1).collect()], &[], Vec3::ZERO);
+        assert!(out.sets.is_empty());
         let sets = vec![vec![0..1; MAX_ZONE_SETS]];
-        assert!(WorldZoneVolumes::from_sets(&planes[..1], &sets, &[], Vec3::ZERO).sets.is_empty());
+        out.fill_sets(&planes[..1], &sets, &[], Vec3::ZERO);
+        assert!(out.sets.is_empty());
     }
 }

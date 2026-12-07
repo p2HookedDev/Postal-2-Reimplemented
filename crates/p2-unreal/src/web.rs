@@ -105,19 +105,22 @@ impl<L: LoaderRef> Vm<L> {
 
     fn include_template(&mut self, response: ObjectId, filename: &str, out: Option<&mut String>) -> Result<(), Error> {
         let (root, name) = filename.rsplit_once(SEPARATORS).unwrap_or(("", filename));
-        self.include_text(response, root, name, out).map(drop)
+        self.include_text(response, root, name, out, &mut Vec::new()).map(drop)
     }
 
-    /// Emits one template to `out`, or through `SendText` when there is none. Retail sends an include even when the
-    /// result is returned as a string, and loops forever on a comment with no end; ours appends and emits the rest.
-    fn include_text(&mut self, response: ObjectId, root: &str, name: &str, mut out: Option<&mut String>) -> Result<bool, Error> {
+    /// Unlike retail: includes append to a returned string, an unclosed comment ends it, a self-include stays text.
+    fn include_text(&mut self, response: ObjectId, root: &str, name: &str, mut out: Option<&mut String>, open: &mut Vec<PathBuf>) -> Result<bool, Error> {
         let folder = self.response_text(response, classes::WebResponse::IncludePath);
         let path = if name.starts_with(SEPARATORS) { web_path(&folder, name) } else { web_path(&web_path(&folder, root), name) };
         let Some(file) = self.valid_web_file(&folder, &path) else { return Ok(false) };
-        let Ok(bytes) = std::fs::read(file) else {
+        if open.contains(&file) {
+            return Ok(false);
+        }
+        let Ok(bytes) = std::fs::read(&file) else {
             self.diagnostics.log.push(format!("WebServer: Unable to open include file {path}"));
             return Ok(false);
         };
+        open.push(file);
         let text = crate::util_natives::decode(&bytes);
         let charset = self.response_text(response, classes::WebResponse::CharSet);
         self.host.web.replacements.entry(response).or_default().insert(CHARSET.to_owned(), charset);
@@ -129,12 +132,13 @@ impl<L: LoaderRef> Vm<L> {
                     self.emit(response, &value, &mut out)?;
                 }
                 Piece::Include { file, comment } => {
-                    if !self.include_text(response, root, file, out.as_deref_mut())? {
+                    if !self.include_text(response, root, file, out.as_deref_mut(), open)? {
                         self.emit(response, comment, &mut out)?;
                     }
                 }
             }
         }
+        open.pop();
         Ok(true)
     }
 
@@ -276,6 +280,11 @@ fn http_date(seconds: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use p2_package::Loader;
+    use p2_test_package::{PackageBuilder, PropertyType};
+
     use super::*;
 
     #[test]
@@ -319,5 +328,27 @@ mod tests {
     fn web_paths_join_with_one_separator() {
         assert_eq!(web_path("../Web/", "/inc/a.uhtm"), "../Web/inc/a.uhtm");
         assert_eq!(web_path(&web_path("../Web", ""), "a.uhtm"), "../Web/a.uhtm");
+    }
+
+    #[test]
+    fn an_include_of_an_open_template_stays_text_and_a_repeated_include_reads_again() {
+        let mut package = PackageBuilder::new("WebFixture");
+        let class = package.class("WebResponse", None);
+        for name in ["IncludePath", "CharSet"] {
+            package.property(class, name, PropertyType::Str, 0);
+        }
+        let dir = package.write_to_temp("web-includes").unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let class = vm.find_class("WebFixture", "WebResponse").unwrap();
+        let response = vm.new_object(class, None);
+        let web = dir.join("web");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::write(web.join("a.uhtm"), "a<!-- #include file=\"b.inc\" -->|<!-- #include file=\"b.inc\" -->").unwrap();
+        std::fs::write(web.join("b.inc"), "b<!-- #include file=\"a.uhtm\" -->").unwrap();
+        vm.store.set(response, classes::WebResponse::IncludePath, Value::Str(web.display().to_string().into()));
+        let parsed = vm.web_native(group::Web::LoadParsedUHTM, response, &mut [Value::Str("a.uhtm".into())]).unwrap();
+        assert_eq!(parsed, Some(Value::Str("ab<!-- #include file=\"a.uhtm\" -->|b<!-- #include file=\"a.uhtm\" -->".into())));
     }
 }

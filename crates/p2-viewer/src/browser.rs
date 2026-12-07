@@ -15,12 +15,13 @@ use bevy::time::Time;
 use bevy::transform::components::Transform;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, EguiTextureHandle, egui};
 use p2_assets::{read_palette, read_skeletal_mesh, read_sound, read_static_mesh, read_static_mesh_materials, read_texture};
-use p2_bevy_assets::{TextureDecode, rotator_matrix, skin_points, texture_image, to_bevy, unreal_mesh_matrix, unreal_to_bevy};
+use p2_bevy_assets::{TextureDecode, rotator_matrix, texture_image, to_bevy, unreal_mesh_matrix, unreal_to_bevy};
 use p2_package::{MAP_EXTENSION, Package};
 use p2_script::Source;
 
 use crate::ViewerState;
 use crate::controls::ViewerInput;
+use crate::skinning::skin_points;
 use p2_bevy_host::animation::{Animated, AnimationSystems, FreeRunPoses};
 use p2_host::game_dir_form::GameDirForm;
 use p2_bevy_assets::library::Library;
@@ -88,7 +89,7 @@ impl Kind {
         match self {
             Self::Texture => "Texture",
             Self::StaticMesh => "StaticMesh",
-            Self::SkeletalMesh => "SkeletalMesh",
+            Self::SkeletalMesh => p2_assets::SKELETAL_MESH_CLASS,
             Self::Level => "Level",
             Self::Sound => "Sound",
         }

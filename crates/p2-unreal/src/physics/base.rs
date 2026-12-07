@@ -3,7 +3,7 @@ use crate::enums::EPhysics;
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm, Kind};
 use super::{
-    Bases, FIND_BASE_DEPTH, MAX_BASE_CHAIN, MAX_OWNER_CHAIN, Sweep, SweepAgainst, attached_turn, carried_motion,
+    Bases, FIND_BASE_DEPTH, MAX_BASE_CHAIN, Sweep, SweepAgainst, attached_turn, carried_motion,
     keeps_base, stops,
 };
 use crate::classes;
@@ -99,7 +99,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn in_owner_chain(&self, actor: ObjectId, other: ObjectId) -> bool {
-        std::iter::successors(self.store.read_or(actor, classes::Actor::Owner, None), |&o| self.store.read_or(o, classes::Actor::Owner, None)).take(MAX_OWNER_CHAIN).any(|o| o == other)
+        self.owner_chain(actor).skip(1).any(|o| o == other)
     }
 
     pub(crate) fn set_base(&mut self, actor: ObjectId, base: Option<ObjectId>, floor: Vector) -> Result<(), Error> {
@@ -145,6 +145,11 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn on_bone(&self, actor: ObjectId) -> bool {
         self.store.read_or(actor, classes::Actor::AttachmentBone, NameId::NONE) != NameId::NONE
+    }
+
+    pub fn bone_attachment(&self, actor: ObjectId) -> Option<(ObjectId, NameId)> {
+        let base = self.store.read_or(actor, classes::Actor::Base, None)?;
+        Some((base, self.store.read_or(actor, classes::Actor::AttachmentBone, NameId::NONE))).filter(|&(_, bone)| bone != NameId::NONE)
     }
 
     pub(crate) fn set_physics(&mut self, actor: ObjectId, physics: EPhysics, floor: Option<(Option<ObjectId>, Vector)>) -> Result<(), Error> {

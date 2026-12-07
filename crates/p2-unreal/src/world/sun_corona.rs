@@ -40,13 +40,10 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn sky_seen(&mut self, target: ObjectId, from: Vector, to: Vector) -> bool {
-        match self.first_hit(from, to, Vector::ZERO, Some(target), trace::PROJ_TARGETS) {
-            None => true,
-            Some((Some(hit), _)) if hit == target => true,
-            Some((hit @ Some(_), _)) if hit == self.level => {
-                let node = self.trace_static_world_actor(from, to, Vector::ZERO).and_then(|(.., node)| node);
-                self.world.statics.model.as_ref().zip(node).is_some_and(|(model, node)| p2_collision::is_sky(model, node))
-            }
+        match self.first_hit_and_node(from, to, Vector::ZERO, Some(target), trace::PROJ_TARGETS) {
+            (None, _) => true,
+            (Some((Some(hit), _)), _) if hit == target => true,
+            (Some((hit @ Some(_), _)), node) if hit == self.level => self.world.statics.model.as_ref().zip(node).is_some_and(|(model, node)| p2_collision::is_sky(model, node)),
             _ => false,
         }
     }

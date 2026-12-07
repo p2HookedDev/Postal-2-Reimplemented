@@ -379,6 +379,23 @@ mod tests {
     }
 
     #[test]
+    fn box_zones_are_the_sorted_unique_zones_of_box_leaves() {
+        let mut model = floor();
+        let split = BspNode { plane: [1.0, 0.0, 0.0, 0.0], ..model.nodes[0] };
+        (model.nodes[0].front, model.nodes[0].back) = (Some(1), Some(2));
+        model.nodes.extend([BspNode { leaves: [0, 4], ..split }, BspNode { leaves: [1, 3], ..split }]);
+        model.leaves = [200, 70, 3, 70, 300].map(|zone| p2_assets::Leaf { zone, permeating: 0, volumetric: 0, visible_zones: 0 }).to_vec();
+        let cases: [(Vector, Vector, &[u8]); 3] = [(v(-5.0, -5.0, -5.0), v(5.0, 5.0, 5.0), &[70, 200]), (v(-5.0, -5.0, 5.0), v(5.0, 5.0, 10.0), &[200]), (v(1.0, -5.0, -10.0), v(5.0, 5.0, -5.0), &[70])];
+        for (min, max, zones) in cases {
+            let mut old: Vec<u8> = crate::box_leaves(&model, min, max).into_iter().filter_map(|leaf| u8::try_from(model.leaves[leaf].zone).ok()).collect();
+            old.sort_unstable();
+            old.dedup();
+            assert_eq!(crate::box_zones(&model, min, max), old);
+            assert_eq!(crate::box_zones(&model, min, max), zones);
+        }
+    }
+
+    #[test]
     fn a_point_on_a_plane_takes_its_front_side() {
         let model = floor();
         assert!(!point_solid(&model, v(0.0, 0.0, 0.0)));

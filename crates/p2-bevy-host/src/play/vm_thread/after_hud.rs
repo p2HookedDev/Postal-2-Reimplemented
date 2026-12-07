@@ -168,6 +168,8 @@ impl Simulation {
             })
             .collect();
         frame.particles.plings.append(&mut self.vm.actor_fx.plings);
+        let edited = std::mem::take(&mut self.vm.actor_fx.fluid_inits);
+        frame.particles.fluid_inits.extend(edited.into_iter().filter_map(|surface| crate::actors::fluid_actor(&self.vm, surface, surface.0 + 1)));
         frame.render.person_hits.append(&mut self.vm.actor_fx.person_hits);
         frame.render.heads_lost.append(&mut self.vm.actor_fx.heads_lost);
         frame.render.severed_limbs.extend(self.vm.severed_limbs());

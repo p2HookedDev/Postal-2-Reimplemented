@@ -2,7 +2,6 @@ pub use p2_handoff::orthogonal_rotation;
 use p2_math::{Rotator, Vector};
 use crate::interp::{float, int, truthy};
 use crate::native_id::{Native, NativeGroup, group};
-use rustc_hash::FxHashMap;
 use crate::{ClassId, Error, LoaderRef, NameId, ObjectId, ObjectStore, Value, Vm};
 use crate::natives::actor::mesh_native;
 use crate::natives::actor::placement_native;
@@ -23,7 +22,11 @@ mod media;
 mod platform;
 mod script;
 
-pub const AUDIO_DEFAULT_RADIUS: f32 = 80.0;
+pub(crate) const AUDIO_DEFAULT_RADIUS: f32 = 80.0;
+
+pub fn sound_radius(radius: f32) -> f32 {
+    if radius == 0.0 { AUDIO_DEFAULT_RADIUS } else { radius }
+}
 
 pub(crate) fn call<L: LoaderRef>(vm: &mut Vm<L>, name: &str, native: Option<Native>, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
     let Some(native) = native else { return Err(Error::UnknownNative(name.to_owned())) };
@@ -79,13 +82,21 @@ pub(crate) fn walks_actor_list(native: group::Iterator) -> bool {
 /// Matches by class identity, not name, as retail: a same-named class from another package never matches.
 struct ClassFilter {
     class: Option<ClassId>,
-    tested: FxHashMap<ClassId, bool>,
+    tested: Vec<u8>,
 }
 
 impl ClassFilter {
     fn admits(&mut self, store: &ObjectStore, object: ObjectId) -> bool {
         let Some(class) = self.class else { return true };
-        store.object(object).class.is_some_and(|of| *self.tested.entry(of).or_insert_with(|| store.ancestors(of).any(|c| c == class)))
+        let Some(of) = store.object(object).class else { return false };
+        let at = of.0 as usize;
+        if self.tested.len() <= at {
+            self.tested.resize(at + 1, 0);
+        }
+        if self.tested[at] == 0 {
+            self.tested[at] = 1 + u8::from(store.ancestors(of).any(|c| c == class));
+        }
+        self.tested[at] == 2
     }
 
     fn live(&mut self, store: &ObjectStore, candidates: impl Iterator<Item = ObjectId>, keep: impl Fn(ObjectId) -> bool) -> Vec<Value> {
@@ -129,7 +140,7 @@ impl TouchingWalk {
     pub(crate) fn of<L: LoaderRef>(vm: &mut Vm<L>, native: Option<Native>, this: Option<ObjectId>, args: &[Value]) -> Option<Self> {
         let (Some(Native::TouchingActors), Some(source)) = (native, this) else { return None };
         let class = filter_class(vm, args)?;
-        Some(Self { source, filter: ClassFilter { class, tested: FxHashMap::default() } })
+        Some(Self { source, filter: ClassFilter { class, tested: Vec::new() } })
     }
 
     pub(crate) fn next(&mut self, store: &ObjectStore, index: &mut usize) -> Option<ObjectId> {
@@ -163,18 +174,18 @@ fn within(store: &ObjectStore, centre: Vector, object: ObjectId, radius: f32) ->
     (store.vector(object, classes::Actor::Location) - centre).size_squared() < radius * radius
 }
 
-/// Actor-list walkers yield every live actor of the class here; `walk_admits` tests the rest as the walk reaches each one.
-pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: group::Iterator, this: Option<ObjectId>, args: &[Value]) -> Vec<Value> {
+pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: group::Iterator, this: Option<ObjectId>, args: &[Value], from: ObjectId) -> Vec<Value> {
     let Some(class) = filter_class(vm, args) else { return Vec::new() };
     let tested = class.and_then(|class| vm.script.lookups.class_tests.remove(&class)).unwrap_or_default();
     let mut filter = ClassFilter { class, tested };
     let items = match native {
         group::Iterator::DynamicActors => {
             let dynamic = vm.dynamic_actors();
-            filter.live(&vm.store, dynamic.into_iter(), |_| true)
+            let start = dynamic.partition_point(|&actor| actor < from);
+            filter.live(&vm.store, dynamic[start..].iter().copied(), |_| true)
         }
         group::Iterator::AllActors | group::Iterator::ChildActors | group::Iterator::BasedActors | group::Iterator::RadiusActors | group::Iterator::VisibleActors | group::Iterator::ZoneActors => {
-            filter.live(&vm.store, vm.store.actor_ids.iter().copied(), |_| true)
+            filter.live(&vm.store, vm.store.actor_ids.range(from..).copied(), |_| true)
         }
         group::Iterator::TouchingActors => Vec::new(),
         group::Iterator::CollidingActors | group::Iterator::VisibleCollidingActors => {
@@ -413,14 +424,39 @@ mod route_tests {
         }
         let found = |vm: &mut Vm<std::sync::Arc<Loader>>, native: group::Iterator, this: Option<ObjectId>, class: ClassId| {
             let args = [Value::Object(Some(vm.class_object(class))), Value::Name(NameId::NONE)];
-            let items = iterate(vm, native, this, &args);
+            let items = iterate(vm, native, this, &args, ObjectId(0));
             items.into_iter().filter(|item| matches!(item, &Value::Object(Some(object)) if walk_admits(vm, native, this, &args, object))).collect::<Vec<_>>()
         };
         assert_eq!(found(&mut vm, group::Iterator::AllActors, None, ours), [Value::Object(Some(checkpoint))]);
         let children = [pawn, weapon, ammo, checkpoint].map(|object| Value::Object(Some(object)));
         assert_eq!(found(&mut vm, group::Iterator::ChildActors, Some(pawn), actor), children);
         let every_actor = [Value::Object(Some(vm.class_object(actor)))];
-        assert!(iterate(&mut vm, group::Iterator::ChildActors, Some(pawn), &every_actor).contains(&Value::Object(Some(stranger))));
+        assert!(iterate(&mut vm, group::Iterator::ChildActors, Some(pawn), &every_actor, ObjectId(0)).contains(&Value::Object(Some(stranger))));
+    }
+
+    #[test]
+    fn a_walk_from_an_id_yields_the_tail_of_the_whole_walk() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let actor = package.class("Actor", None);
+        package.property(actor, "bDeleteMe", PropertyType::Bool, 0);
+        package.property(actor, "bStatic", PropertyType::Bool, 0);
+        let dir = package.write_to_temp("walk-from-id").unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let class = vm.find_class("Fixture", "Actor").unwrap();
+        let actors = [(); 6].map(|()| vm.new_object(class, None));
+        vm.store.set(actors[4], classes::Actor::bDeleteMe, Value::Bool(true));
+        let args = [Value::Object(Some(vm.class_object(class)))];
+        for native in [group::Iterator::AllActors, group::Iterator::DynamicActors] {
+            let whole = iterate(&mut vm, native, None, &args, ObjectId(0));
+            assert_eq!(whole.len(), 5);
+            for from in actors {
+                let tail: Vec<Value> = whole.iter().filter(|item| matches!(item, &&Value::Object(Some(object)) if object >= from)).cloned().collect();
+                assert_eq!(iterate(&mut vm, native, None, &args, from), tail);
+            }
+        }
     }
 
     #[test]
@@ -438,7 +474,7 @@ mod route_tests {
         let wanted = vm.intern("Wanted");
         vm.store.set(first, classes::Actor::Tag, Value::Name(wanted));
         let args = [Value::Object(None), Value::Name(wanted)];
-        let items = iterate(&mut vm, group::Iterator::AllActors, None, &args);
+        let items = iterate(&mut vm, group::Iterator::AllActors, None, &args, ObjectId(0));
         assert!([first, second].iter().all(|&object| items.contains(&Value::Object(Some(object)))));
         assert!(!walk_admits(&mut vm, group::Iterator::AllActors, None, &args, second));
         vm.store.set(second, classes::Actor::Tag, Value::Name(wanted));

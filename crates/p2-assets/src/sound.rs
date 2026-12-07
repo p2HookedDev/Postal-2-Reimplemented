@@ -3,7 +3,7 @@ use std::ops::Range;
 use p2_package::{Export, Package};
 
 use crate::Error;
-use crate::read::{invalid, lazy_bytes, lazy_span};
+use crate::read::{invalid, lazy_bytes};
 
 #[derive(Debug, Clone)]
 pub struct Sound {
@@ -79,12 +79,6 @@ pub fn read_sound_duration(pkg: &Package, file: &[u8], export: &Export) -> Resul
     let mut r = pkg.native_reader(file, export)?;
     pkg.read_name(&mut r)?;
     Ok(wave_duration(lazy_bytes(&mut r)?))
-}
-
-pub fn sound_file_span(pkg: &Package, file: &[u8], export: &Export) -> Result<Range<usize>, Error> {
-    let mut r = pkg.native_reader(file, export)?;
-    pkg.read_name(&mut r)?;
-    lazy_span(&mut r)
 }
 
 pub fn read_sound(pkg: &Package, file: &[u8], export: &Export) -> Result<Sound, Error> {

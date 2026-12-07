@@ -266,7 +266,7 @@ impl<L: LoaderRef> Vm<L> {
                 class: self.full_class_name(class),
                 mem,
                 state,
-                probes_disabled: self.script.states.probes_disabled.get(&o).copied().unwrap_or(0),
+                probes_disabled: self.script.states.probes_disabled(o),
             });
         }
         SaveGame { map: self.map_name.clone(), options: self.url_options.clone(), names, externals, objects }
@@ -334,12 +334,14 @@ impl<L: LoaderRef> Vm<L> {
             }
             if saved.state.is_some() || saved.probes_disabled != 0 {
                 self.init_execution(id);
+                // A save keeps no probe mask: the loaded frame takes its state's or its class's.
+                self.script.states.fresh.remove(&id);
             }
             if let Some(state) = &saved.state {
                 self.restore_state(id, state, &reference, &name);
             }
             if saved.probes_disabled != 0 {
-                self.script.states.probes_disabled.insert(id, saved.probes_disabled);
+                self.script.states.set_probes_disabled(id, saved.probes_disabled);
             }
             // Saves written before the show flags existed hold 0, which would hide the HUD.
             if self.store.is_a(id, Kind::PlayerController) && self.store.read_or(id, classes::PlayerController::ShowFlags, 0) == 0 {

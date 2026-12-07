@@ -41,16 +41,16 @@ pub use model::{
 };
 pub use mesh_animation::{AnalogTrack, AnimNotify, AnimSequence, MeshAnimation, PoseAt, NamedBone, read_mesh_animation};
 pub use procedural::{WaterDrop, WetParams, read_wet_params};
-pub use skeletal_mesh::{AttachAlias, Bone, Influence, SkelMeshSection, SkeletalMesh, Wedge, read_primitive_sphere, read_skeletal_mesh};
+pub use skeletal_mesh::{AttachAlias, Bone, Influence, SKELETAL_MESH_CLASS, SkelMeshSection, SkeletalMesh, Wedge, read_primitive_sphere, read_skeletal_mesh};
 pub use static_mesh::{
     MeshSection, StaticMesh, StaticMeshInstance, StaticMeshLight, read_static_mesh, read_static_mesh_instance, read_static_mesh_materials,
 };
 pub use surface_class::SurfaceClass;
-pub use sound::{Sound, read_sound, read_sound_duration, riff_chunks, sound_file_span, wave_duration_by};
+pub use sound::{Sound, read_sound, read_sound_duration, riff_chunks, wave_duration_by};
 pub use terrain::{Terrain, TerrainLayer, read_terrain};
 pub use terrain_deco::{DecoLayer, DecoMaps, Decoration};
 pub use texture::{LOD_SET_LIGHT_MAP, Mip, TexelMap, Texture, TextureAnimation, TextureFormat, read_palette, read_texture, mip_rgba, layer_alpha, sample_nearest, texture_bgra, texture_heights};
-pub use vert_mesh::{VertFace, VertMesh, VertSequence, VertWedge, read_vert_mesh};
+pub use vert_mesh::{VERT_MESH_CLASS, VertFace, VertMesh, VertSequence, VertWedge, read_vert_mesh};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

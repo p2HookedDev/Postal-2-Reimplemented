@@ -160,12 +160,13 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    pub(crate) fn ragdoll_line_check(&mut self, actor: ObjectId, start: Vector, end: Vector) -> Option<Option<p2_collision::Hit>> {
+    /// Only hits within the first `share` count: retail's actor check ends just past the level's hit.
+    pub(crate) fn ragdoll_line_check(&mut self, actor: ObjectId, start: Vector, end: Vector, share: f32) -> Option<Option<p2_collision::Hit>> {
         if self.store.physics_of(actor) != Some(EPhysics::KarmaRagDoll) {
             return None;
         }
         let Some(ragdoll) = self.karma.ragdolls.live.get_mut(&actor) else { return Some(None) };
-        let hit = ragdoll.parts.segment_hit(start, end);
+        let hit = ragdoll.parts.segment_hit(start, end).filter(|hit| hit.time <= share);
         ragdoll.last_hit = hit.map(|hit| hit.body);
         Some(hit.map(|hit| p2_collision::Hit {
             time: hit.time,

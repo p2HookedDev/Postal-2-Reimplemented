@@ -1,7 +1,7 @@
 use bevy::asset::Handle;
 use bevy::mesh::Mesh;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
-use p2_assets::{SkeletalMesh, StaticMesh, read_skeletal_mesh, read_vert_mesh};
+use p2_assets::{SKELETAL_MESH_CLASS, SkeletalMesh, StaticMesh, VERT_MESH_CLASS, read_skeletal_mesh, read_vert_mesh};
 use p2_bevy_assets::library::Game;
 use p2_bevy_assets::{character_smoothing, skeletal_mesh_to_meshes, skin_bind, smoothed_skeletal_mesh, static_mesh_to_meshes};
 use p2_package::PackageId;
@@ -42,8 +42,6 @@ pub(super) fn use_uv_stream(section: &mut Mesh, mesh: &StaticMesh, found: Option
     }
 }
 
-const SKELETAL_MESH: &str = "SkeletalMesh";
-
 pub fn skeletal_sections<S: SceneAssets>(
     game: &mut Game,
     t: &mut S,
@@ -51,11 +49,11 @@ pub fn skeletal_sections<S: SceneAssets>(
     path: &str,
     skins: &[Option<SkinMaterial>],
 ) -> Option<(SkeletalMesh, PackageId, Vec<SectionView>, Vec<Handle<Mesh>>)> {
-    let (mesh_id, mesh_export) = game.export_by_path_of_class(path, SKELETAL_MESH)?;
+    let (mesh_id, mesh_export) = game.export_by_path_of_class(path, SKELETAL_MESH_CLASS)?;
     let mesh = {
         let (pkg, file) = game.data(mesh_id);
         let export = &pkg.exports[mesh_export];
-        (pkg.object_name(export.class_index) == Some(SKELETAL_MESH)).then(|| read_skeletal_mesh(pkg, file, export).ok()).flatten()?
+        (pkg.object_name(export.class_index) == Some(SKELETAL_MESH_CLASS)).then(|| read_skeletal_mesh(pkg, file, export).ok()).flatten()?
     };
     let (sections, handles) = skeletal_mesh_sections(game, t, cache, &mesh, mesh_id, skins, Skinning::Gpu);
     Some((mesh, mesh_id, sections, handles))
@@ -98,10 +96,8 @@ pub fn skeletal_mesh_sections<S: SceneAssets>(
     (sections, handles)
 }
 
-const VERT_MESH: &str = "VertMesh";
-
 pub fn vertex_model<S: SceneAssets>(game: &mut Game, t: &mut S, cache: &MaterialCache, path: &str, skins: &[Option<SkinMaterial>]) -> Option<VertexModel> {
-    let (mesh_id, mesh_export) = game.export_by_path_of_class(path, VERT_MESH)?;
+    let (mesh_id, mesh_export) = game.export_by_path_of_class(path, VERT_MESH_CLASS)?;
     let (mesh, sequences) = {
         let (pkg, file) = game.data(mesh_id);
         let mesh = read_vert_mesh(pkg, file, &pkg.exports[mesh_export]).ok()?;

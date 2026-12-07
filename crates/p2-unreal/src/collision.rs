@@ -149,7 +149,7 @@ impl<L: LoaderRef> Vm<L> {
         self.shape_reach_at(actor, found)
     }
 
-    fn shape_reach_at(&mut self, actor: ObjectId, (primitive, brush, placement): (ObjectId, bool, Placement)) -> Option<(Vector, Vector)> {
+    pub(crate) fn shape_reach_at(&mut self, actor: ObjectId, (primitive, brush, placement): (ObjectId, bool, Placement)) -> Option<(Vector, Vector)> {
         if let Some(shape) = self.placed_shape(actor, &placement) {
             let [(a, b), (c, d)] = [shape.boxes.bounds(), shape.lines.bounds()];
             let Bounds { min, max } = Bounds { min: a, max: b }.union(Bounds { min: c, max: d });

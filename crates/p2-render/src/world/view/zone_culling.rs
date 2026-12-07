@@ -131,6 +131,12 @@ impl Backdrops {
     }
 }
 
+#[derive(Default)]
+struct FilledVolumes {
+    main: WorldZoneVolumes,
+    children: Vec<WorldZoneVolumes>,
+}
+
 #[derive(Clone, Copy)]
 struct Backdrop {
     plane: Plane,
@@ -184,7 +190,7 @@ fn zone_visibility(
         Option<Res<PortalViews>>,
         Option<Res<MainView>>,
     ),
-    (mut child_volumes, mut backdrop_seen, mut backdrops): (Option<ResMut<ChildZoneVolumes>>, Option<ResMut<BackdropSeen>>, bevy::ecs::system::Local<Backdrops>),
+    (mut child_volumes, mut backdrop_seen, mut backdrops, mut filled): (Option<ResMut<ChildZoneVolumes>>, Option<ResMut<BackdropSeen>>, bevy::ecs::system::Local<Backdrops>, bevy::ecs::system::Local<FilledVolumes>),
 ) {
     shadow_only.0.clear();
     let model = collision.model();
@@ -205,7 +211,10 @@ fn zone_visibility(
     };
     trace_sink::counter(PORTAL_VOLUMES, seen.opened() as f64);
     if let Some(volumes) = zone_volumes.as_mut() {
-        volumes.set_if_neq(WorldZoneVolumes::of(seen, shown.origin));
+        filled.main.fill(seen, shown.origin);
+        if **volumes != filled.main {
+            std::mem::swap(&mut **volumes, &mut filled.main);
+        }
     }
     if let Some(backdrop) = backdrop_seen.as_mut() {
         let eye = cameras.iter().next().map(|(transform, _)| Vector::from(to_bevy(transform.translation - shown.origin)));
@@ -268,7 +277,14 @@ fn zone_visibility(
     }
     let far = &far_walks[..far_used];
     if let Some(volumes) = child_volumes.as_mut() {
-        volumes.set_if_neq(ChildZoneVolumes(far.iter().map(|walk| WorldZoneVolumes::of(walk, shown.origin)).collect()));
+        let children = &mut filled.children;
+        children.resize_with(far.len(), WorldZoneVolumes::default);
+        for (held, walk) in children.iter_mut().zip(far) {
+            held.fill(walk, shown.origin);
+        }
+        if volumes.0 != *children {
+            std::mem::swap(&mut volumes.0, children);
+        }
     }
     let mut seen_bits = [0u32; 8];
     for zone in 0..=u8::MAX {

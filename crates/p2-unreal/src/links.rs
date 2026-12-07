@@ -411,8 +411,8 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 Value::Bool(sent != Some(false))
             }
-            // Retail answers the other way round: true when the send fails.
-            N::SendBinary => Value::Bool(self.host.links.send_to(link, ip_arg(args, 0), &bytes_arg(args, 2)[..count_arg(args, 1)]) == Some(true)),
+            // Retail's inverted answer: true when the send fails, false when it is sent or there is no socket.
+            N::SendBinary => Value::Bool(self.host.links.send_to(link, ip_arg(args, 0), &bytes_arg(args, 2)[..count_arg(args, 1)]) == Some(false)),
             N::ReadText => {
                 set_out(args, 1, Value::Str(String::new().into()));
                 let Some((bytes, from)) = self.host.links.receive_from(link, DATAGRAM_TEXT_BYTES) else { return Value::Int(0) };
@@ -979,7 +979,9 @@ mod tests {
         assert_eq!(call(&mut vm, group::Link::ReadText, two, &mut read), Value::Int(4));
         assert_eq!(read, [ip_value(Ipv4Addr::LOCALHOST, ports[0]), Value::Str("ping".into())]);
         let mut bytes = [ip_value(Ipv4Addr::LOCALHOST, ports[1]), Value::Int(2), byte_array(&[7, 8, 9])];
-        assert_eq!(call(&mut vm, group::Link::SendBinary, one, &mut bytes), Value::Bool(true));
+        let unbound = manual_link(&mut vm, udp);
+        assert_eq!(call(&mut vm, group::Link::SendBinary, unbound, &mut bytes.clone()), Value::Bool(false));
+        assert_eq!(call(&mut vm, group::Link::SendBinary, one, &mut bytes), Value::Bool(false));
         let mut read = [Value::Map, Value::Int(BYTES as i32), Value::Map];
         until(|| call(&mut vm, group::Link::ReadBinary, two, &mut read) == Value::Int(2));
         assert_eq!(read[2], byte_array(&[7, 8]));

@@ -6,13 +6,14 @@ use p2_script::Type;
 use p2_script::flags::{CPF_INPUT, CPF_OPTIONAL_PARM, FUNC_EXEC};
 
 use p2_assets::pose::mesh_to_world;
+use p2_assets::{SKELETAL_MESH_CLASS, VERT_MESH_CLASS};
 pub use p2_handoff::DEFAULT_FOV;
 use p2_math::{Rotator, Vector};
-use crate::bones::{MODEL, SKELETAL_MESH, STATIC_MESH, VERT_MESH};
+use crate::bones::{MODEL, STATIC_MESH};
 use crate::collision::Placement;
 use crate::enums::EDrawType;
 use crate::object::Stamp;
-use crate::{Kind, Prop};
+use crate::Prop;
 use crate::{Error, LoaderRef, ObjectId, Value, Vm, zero_slot};
 use crate::classes;
 
@@ -178,7 +179,7 @@ impl<L: LoaderRef> Vm<L> {
         let Some((actor, location, rotation)) = self.calc_view(player, (None, Vector::ZERO, [0; 3].into()))? else { return Ok(None) };
         let interpolating = [Some(player), self.store.read_or(player, classes::Controller::Pawn, None)].into_iter().flatten().any(|actor| self.store.read_or(actor, classes::Actor::bInterpolating, false));
         let cutscene = self.store.read_or(player, classes::Actor::bInterpolating, false)
-            && self.actors().any(|actor| self.store.is_a(actor, Kind::SceneManager) && !self.store.is_deleted(actor) && self.store.read_or(actor, classes::SceneManager::Viewer, None) == Some(player));
+            && self.scene_manager(|store, scene| !store.is_deleted(scene) && store.read_or(scene, classes::SceneManager::Viewer, None) == Some(player)).is_some();
         let bob_time = self.store.read_or(player, classes::Controller::Pawn, None).map_or(0.0, |pawn| self.store.read_or(pawn, Prop::BobTime, 0.0));
         Ok(Some(PlayerView { actor, location, rotation, behind: self.store.read_or(player, classes::PlayerController::bBehindView, false), interpolating, cutscene, bob_time }))
     }
@@ -215,16 +216,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn view_chain(&self, actor: ObjectId) -> impl Iterator<Item = ObjectId> {
-        std::iter::successors(Some(actor), |&at| self.base_by_bone(at)).take(9).flat_map(|at| self.owner_chain(at)).skip(1)
-    }
-
-    fn base_by_bone(&self, actor: ObjectId) -> Option<ObjectId> {
-        let base = self.store.read_or(actor, classes::Actor::Base, None)?;
-        matches!(self.store.get(actor, classes::Actor::AttachmentBone), Some(Value::Name(bone)) if bone != crate::NameId::NONE).then_some(base)
+        std::iter::successors(Some(actor), |&at| self.bone_attachment(at).map(|(base, _)| base)).take(9).flat_map(|at| self.owner_chain(at)).skip(1)
     }
 
     fn bone_base(&self, actor: ObjectId) -> Option<ObjectId> {
-        self.base_by_bone(actor).filter(|&base| self.skeletal_mesh(base).is_some())
+        self.bone_attachment(actor).map(|(base, _)| base).filter(|&base| self.skeletal_mesh(base).is_some())
     }
 
     fn filtered_alone(&self, actor: ObjectId, view: Option<&PlayerView>, scene: ViewScene) -> bool {
@@ -266,8 +262,8 @@ impl<L: LoaderRef> Vm<L> {
         let primitives = [classes::Actor::Mesh, classes::Actor::StaticMesh, classes::Actor::Brush].map(|property| self.store.read_or(actor, property, None::<ObjectId>));
         let primitive = match primitives {
             [Some(mesh), ..] => match self.skeletal_mesh(actor).and_then(|skeletal| self.posed_mesh(skeletal)) {
-                Some(posed) => Some((mesh, SKELETAL_MESH, self.mesh_to_world(actor, &posed))),
-                None => Some((mesh, VERT_MESH, actor_frame)),
+                Some(posed) => Some((mesh, SKELETAL_MESH_CLASS, self.mesh_to_world(actor, &posed))),
+                None => Some((mesh, VERT_MESH_CLASS, actor_frame)),
             },
             [None, Some(mesh), _] => Some((mesh, STATIC_MESH, actor_frame)),
             [None, None, Some(brush)] => Some((brush, MODEL, actor_frame)),
@@ -539,10 +535,10 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn input_slot(&self, object: ObjectId, name: &str, ty: &Type) -> Option<usize> {
-        let class = self.store.object(object).class?;
-        self.store.class(class).layout.properties.iter().position(|f| {
-            f.flags & CPF_INPUT != 0 && f.name.eq_ignore_ascii_case(name) && std::mem::discriminant(&f.ty) == std::mem::discriminant(ty)
-        })
+        let class = self.store.class(self.store.object(object).class?);
+        let properties = &class.layout.properties;
+        let inputs = class.input_slots.get_or_init(|| (0..properties.len() as u32).filter(|&i| properties[i as usize].flags & CPF_INPUT != 0).collect());
+        inputs.iter().map(|&i| i as usize).find(|&i| properties[i].name.eq_ignore_ascii_case(name) && std::mem::discriminant(&properties[i].ty) == std::mem::discriminant(ty))
     }
 
     fn script_console_exec(&mut self, object: ObjectId, command: &str) -> Result<bool, Error> {
@@ -779,6 +775,30 @@ X=Jump
         vm.paused_input(0.25).unwrap();
         assert_eq!(vm.store.get(input, "Seen"), Some(Value::Float(0.25)));
         assert_eq!(vm.store.read_or(player, classes::PlayerController::aForward, -1.0_f32), 0.0);
+    }
+
+    #[test]
+    fn an_input_slot_is_the_first_input_property_of_that_name_and_type_in_layout_order() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let controller = package.class("PlayerController", None);
+        package.property(controller, "aTurn", PropertyType::Float, 0);
+        package.property(controller, "bFire", PropertyType::Float, CPF_INPUT);
+        package.property(controller, "bfire", PropertyType::Byte, CPF_INPUT);
+        package.property(controller, "ATURN", PropertyType::Float, CPF_INPUT);
+        package.property(controller, "aturn", PropertyType::Float, CPF_INPUT);
+        let dir = package.write_to_temp("input-slots").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let class = vm.find_class("Fixture", "PlayerController").unwrap();
+        let player = vm.new_object(class, None);
+        let properties = &vm.store.class(class).layout.properties;
+        let scan = |name: &str, ty: &Type| properties.iter().position(|f| f.flags & CPF_INPUT != 0 && f.name.eq_ignore_ascii_case(name) && std::mem::discriminant(&f.ty) == std::mem::discriminant(ty));
+        assert!(scan("aturn", &Type::Float).is_some() && scan("BFIRE", &Type::Byte).is_some());
+        for (name, ty) in [("aturn", Type::Float), ("BFIRE", Type::Byte), ("bFire", Type::Float), ("aTurn", Type::Byte), ("aLookUp", Type::Float)] {
+            assert_eq!(vm.input_slot(player, name, &ty), scan(name, &ty));
+        }
     }
 
     #[test]

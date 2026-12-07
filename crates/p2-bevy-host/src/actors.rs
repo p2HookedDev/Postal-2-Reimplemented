@@ -13,8 +13,10 @@ use p2_particles::{EmitterKind, EmitterProperties, EmitterSettings, PropertyValu
 use p2_unreal::{ERenderStyle, Kind, LoaderRef, NameId, ObjectId, Prop, PropertyName, Value, Vm};
 use p2_unreal::classes;
 
+mod fluid;
+pub(crate) use fluid::{FluidActor, fluid_actor};
+
 const TEXTURE_CLASS: &str = "Texture";
-const VERT_MESH_CLASS: &str = "VertMesh";
 
 pub fn antiportal_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<(String, MeshPlacement)> {
     if vm.draw_type_of(actor) != Some(EDrawType::AntiPortal) || vm.store.read_or(actor, classes::Actor::bHidden, false) || vm.store.is_deleted(actor) {
@@ -149,7 +151,7 @@ fn made_tint(vm: &Vm<impl LoaderRef>, skin: ObjectId) -> Option<[u8; 4]> {
 
 pub fn actor_look(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> u64 {
     let skins = vm.store.objects_of(actor, classes::Actor::Skins).map(|skin| skin.map(|skin| (skin, made_tint(vm, skin))));
-    let draw_type = drawn_type(vm, actor).map_or(0, |draw_type| draw_type as u8);
+    let draw_type = vm.drawn_type(actor).map_or(0, |draw_type| draw_type as u8);
     let unlit = vm.store.read_or(lighting_actor(vm, actor), classes::Actor::bUnlit, false);
     let meshes = [vm.store.read_or(actor, classes::Actor::Mesh, None), vm.store.read_or(actor, classes::Actor::StaticMesh, None)].map(|mesh| mesh.map(|mesh| (mesh, None)));
     let lods = vm.static_mesh_lods(actor).into_iter().map(|(distance, mesh)| Some((distance.to_bits(), mesh)));
@@ -180,7 +182,7 @@ pub fn skeletal_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Skelet
     let (location, rotation, scale, pre_pivot) = actor_placement(vm, actor);
     Some(SkeletalActor {
         object: actor,
-        attached_to: attached_bone(vm, actor).map(|(base, bone)| (base, vm.store.name(bone).to_owned())),
+        attached_to: vm.bone_attachment(actor).map(|(base, bone)| (base, vm.store.name(bone).to_owned())),
         relative_location: vm.store.vector(actor, classes::Actor::RelativeLocation),
         relative_rotation: vm.store.rotator_of(actor, classes::Actor::RelativeRotation),
         mesh,
@@ -195,8 +197,7 @@ pub fn skeletal_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Skelet
 
 /// Retail draws a vertex mesh only while the actor has a `Texture` or its zone or level an environment map.
 pub fn vertex_mesh_gated(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> bool {
-    let Some(mesh) = vm.store.read_or(actor, classes::Actor::Mesh, None).filter(|_| drawn_type(vm, actor) == Some(EDrawType::Mesh)) else { return false };
-    if !vm.store.is_a(mesh, VERT_MESH_CLASS) && !vm.stub_is_a(mesh, VERT_MESH_CLASS) {
+    if vm.drawn_type(actor) != Some(EDrawType::Mesh) || vm.vertex_mesh(actor).is_none() {
         return false;
     }
     let maps = [vm.zone_at(vm.store.location(actor)), vm.level()].map(|info| info.and_then(|info| vm.store.read_or(info, classes::ZoneInfo::EnvironmentMap, None)));
@@ -207,13 +208,8 @@ fn vertex_draw_gate_open(texture: Option<ObjectId>, environment_maps: [Option<Ob
     texture.is_some() || environment_maps.iter().any(Option::is_some)
 }
 
-fn drawn_type(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<EDrawType> {
-    // A corona actor shows its corona alone in a game, never its mesh or sprite, as retail does.
-    vm.draw_type_of(actor).filter(|_| !vm.store.read_or(actor, classes::Actor::bCorona, false))
-}
-
 fn drawn_path(vm: &Vm<impl LoaderRef>, actor: ObjectId, draw_type: EDrawType, property: impl PropertyName) -> Option<String> {
-    if drawn_type(vm, actor) != Some(draw_type) || vm.store.is_deleted(actor) {
+    if vm.drawn_type(actor) != Some(draw_type) || vm.store.is_deleted(actor) {
         return None;
     }
     object_path(vm, actor, property)
@@ -237,15 +233,8 @@ pub struct BoneAttachment {
     pub relative_rotation: Rotator,
 }
 
-fn attached_bone(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<(ObjectId, NameId)> {
-    match (vm.store.get(actor, classes::Actor::Base), vm.store.get(actor, classes::Actor::AttachmentBone)) {
-        (Some(Value::Object(Some(base))), Some(Value::Name(bone))) if bone != NameId::NONE => Some((base, bone)),
-        _ => None,
-    }
-}
-
 pub fn bone_attachment(vm: &Vm<impl LoaderRef>, actor: ObjectId, names: &mut FxHashMap<NameId, Arc<str>>) -> Option<BoneAttachment> {
-    let (base, bone_id) = attached_bone(vm, actor)?;
+    let (base, bone_id) = vm.bone_attachment(actor)?;
     let bone = names.entry(bone_id).or_insert_with(|| Arc::from(vm.store.name(bone_id).to_ascii_lowercase()));
     Some(BoneAttachment {
         base,
@@ -266,7 +255,6 @@ pub struct MeshActor {
     pub pre_pivot: Vector,
     pub instance: Option<String>,
     pub lighting: ActorLighting,
-    pub blocks: bool,
     pub forced_zone_tag: Option<NameId>,
     pub skins: Vec<Option<SkinMaterial>>,
     pub object: ObjectId,
@@ -308,7 +296,6 @@ pub fn mesh_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<MeshActor>
         pre_pivot,
         instance: object_path(vm, actor, classes::Actor::StaticMeshInstance).filter(|_| !light_changed),
         lighting: actor_lighting(vm, actor),
-        blocks: vm.store.read_or(actor, classes::Actor::bCollideActors, false) && vm.store.read_or(actor, classes::Actor::bBlockActors, false),
         forced_zone_tag: Some(vm.store.read_or(actor, classes::Actor::ForcedVisibilityZoneTag, NameId::NONE)).filter(|&tag| tag != NameId::NONE),
         skins: skin_materials(vm, actor),
         object: actor,
@@ -412,7 +399,7 @@ pub fn ambient_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Ambient
         volume: f32::from(vm.store.read_or(actor, classes::Actor::SoundVolume, 128u8)) / 255.0,
         pitch: f32::from(vm.store.read_or(actor, classes::Actor::SoundPitch, 64u8)) / 64.0,
         attached: false,
-        occlusion: p2_unreal::ESoundOcclusion::from_byte(vm.store.read_or(actor, classes::Actor::SoundOcclusion, 0u8)),
+        occlusion: p2_unreal::ESoundOcclusion::of(vm, Some(actor)),
     })
 }
 
@@ -500,22 +487,13 @@ fn property_value(vm: &Vm<impl LoaderRef>, value: &Value) -> PropertyValue {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProjectorBlending {
-    None = 0,
-    Modulate = 1,
-    AlphaBlend = 2,
-    Add = 3,
-}
-
-impl ProjectorBlending {
-    fn from_byte(op: u8) -> Self {
-        match op {
-            1 => Self::Modulate,
-            2 => Self::AlphaBlend,
-            3 => Self::Add,
-            _ => Self::None,
-        }
+p2_math::retail_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ProjectorBlending or Self::None {
+        None = 0,
+        Modulate = 1,
+        AlphaBlend = 2,
+        Add = 3,
     }
 }
 

@@ -136,6 +136,28 @@ fn blend_bone(base: &mut LocalBone, over: &LocalBone, alpha: f32) {
     *base = (rotation, [0, 1, 2].map(|i| base.1[i] + (over.1[i] - base.1[i]) * alpha));
 }
 
+pub struct ChannelLayer<'a> {
+    pub tracks: &'a [Option<usize>],
+    pub tween: Option<(&'a [LocalBone], f32)>,
+    pub blend: Option<(f32, &'a [bool])>,
+}
+
+pub fn lay_channel(local: &mut Vec<LocalBone>, posed: &mut Vec<LocalBone>, channel: ChannelLayer) {
+    if let Some((from, weight)) = channel.tween {
+        tween_pose(from, posed, weight);
+    }
+    let Some((weight, bones)) = channel.blend else {
+        std::mem::swap(local, posed);
+        return;
+    };
+    for ((over, under), track) in posed.iter_mut().zip(local.iter()).zip(channel.tracks) {
+        if track.is_none() {
+            *over = *under;
+        }
+    }
+    blend_local(local, posed, weight, bones);
+}
+
 pub fn tween_pose(from: &[LocalBone], pose: &mut [LocalBone], weight: f32) {
     if from.len() != pose.len() {
         return;
@@ -328,6 +350,49 @@ mod tests {
         let mut pose = [target];
         tween_pose(&[target, target], &mut pose, 0.0);
         assert_eq!(pose[0], target);
+    }
+
+    #[test]
+    fn a_later_channel_keeps_untracked_bones_and_blends_from_its_blend_bone() {
+        let identity = [0.0, 0.0, 0.0, 1.0];
+        let half = std::f32::consts::FRAC_PI_4;
+        let turned = [0.0, 0.0, half.sin(), half.cos()];
+        let bind = vec![(identity, [0.0; 3]); 4];
+        let parents = [0, 0, 1, 1];
+        let base_sample = vec![(identity, [1.0, 0.0, 0.0]), (turned, [2.0, 0.0, 0.0]), (identity, [3.0, 0.0, 0.0]), (identity, [4.0, 0.0, 0.0])];
+        let over_sample = vec![(turned, [9.0, 0.0, 0.0]), (turned, [9.0, 0.0, 0.0]), (turned, [10.0, 0.0, 0.0]), bind[3]];
+        let tracks = [Some(0), Some(1), Some(2), None];
+        let kept = vec![(identity, [0.0, 6.0, 0.0]); 4];
+        let bones = subtree(&parents, Some(1));
+
+        let mut old = base_sample.clone();
+        let mut over = over_sample.clone();
+        tween_pose(&kept, &mut over, 0.25);
+        for ((over, under), track) in over.iter_mut().zip(&old).zip(&tracks) {
+            if track.is_none() {
+                *over = *under;
+            }
+        }
+        blend_local(&mut old, &over, 0.5, &bones);
+
+        let (mut local, mut posed) = (bind, base_sample.clone());
+        lay_channel(&mut local, &mut posed, ChannelLayer { tracks: &tracks, tween: None, blend: None });
+        posed.clone_from(&over_sample);
+        lay_channel(&mut local, &mut posed, ChannelLayer { tracks: &tracks, tween: Some((&kept[..], 0.25)), blend: Some((0.5, &bones[..])) });
+        assert_eq!(local, old);
+        assert_eq!(local[0], base_sample[0], "outside the blend bone's subtree");
+        assert_eq!(local[3], base_sample[3], "a bone the later channel has no track for");
+        assert!((local[2].1[0] - 2.75).abs() < 1e-4 && (local[2].1[1] - 2.25).abs() < 1e-4, "{:?}", local[2]);
+    }
+
+    #[test]
+    fn a_later_channel_without_a_base_blends_over_the_bind_pose() {
+        let identity = [0.0, 0.0, 0.0, 1.0];
+        let bind = vec![(identity, [0.0; 3]); 2];
+        let (mut local, mut posed) = (bind.clone(), vec![(identity, [8.0, 0.0, 0.0]); 2]);
+        lay_channel(&mut local, &mut posed, ChannelLayer { tracks: &[Some(0), Some(1)], tween: None, blend: Some((0.25, &[false, true][..])) });
+        assert_eq!(local[0], bind[0]);
+        assert_eq!(local[1].1, [2.0, 0.0, 0.0]);
     }
 
     #[test]

@@ -167,10 +167,12 @@ pub(super) fn reflect_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Reflec
                     }
                 }
             } else {
-                let found = match vm.export_class(&path, &class_name) {
-                    Some(Some(export_class)) => Some(vm.stub(&path, &export_class)).filter(|&found| vm.store.is_a(found, class_name.as_str()) || vm.stub_is_a(found, &class_name)),
-                    _ => None,
+                // A loader that cannot take more packages still reads the package file from disk.
+                let export_class = match vm.export_class(&path, &class_name) {
+                    Some(export_class) => export_class,
+                    None => vm.side_export(&path).map(|(side, export)| side.package.object_name(side.package.exports[export].class_index).unwrap_or(CLASS).to_owned()),
                 };
+                let found = export_class.map(|export_class| vm.stub(&path, &export_class)).filter(|&found| vm.store.is_a(found, class_name.as_str()) || vm.stub_is_a(found, &class_name));
                 if found.is_none() && !bool_arg(args, 2) {
                     vm.diagnostics.log.push(format!("DynamicLoadObject: {path} not found"));
                 }
@@ -251,12 +253,13 @@ pub(super) fn state_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::State, t
             let (Some(this), Some(&Value::Name(probe))) = (this.filter(|&this| vm.has_state_frame(this)), args.first()) else { return Ok(None) };
             let Some(bit) = crate::states::probe_bit(vm.store.name(probe)) else { return Ok(None) };
             vm.script.states.stir(this);
-            let disabled = vm.script.states.probes_disabled.entry(this).or_insert(0);
-            if native == group::State::Disable {
-                *disabled |= 1 << bit;
-            } else {
-                *disabled &= !(1 << bit);
-            }
+            let (disabled, mask) = (vm.script.states.probes_disabled(this), 1_u64 << bit);
+            let disabled = match native {
+                group::State::Disable => disabled | mask,
+                _ if vm.script.states.fresh.contains(&this) && vm.state_probes(this)? & mask == 0 => disabled,
+                _ => disabled & !mask,
+            };
+            vm.script.states.set_probes_disabled(this, disabled);
             return Ok(None);
         }
         group::State::Initialize if this.is_some_and(|this| vm.store.is_a(this, Kind::Interaction)) => {
@@ -428,29 +431,35 @@ mod tests {
     fn a_script_made_object_has_no_state_frame_until_initialize() {
         let mut package = PackageBuilder::new("Fixture");
         let class = package.class("Interaction", None);
+        package.probe(class, 8);
         let state = package.state(class, "Open");
         let begin = package.name("Begin");
         package.script(state, Script::new().token(p2_test_package::token::Token::Stop).label_table(&[(begin, 0)]));
         let mut vm = load(&[package], "state-frame");
         let class = vm.find_class("Fixture", "Interaction").unwrap();
         let object = vm.new_object(class, None);
-        let (open, touch) = (vm.intern("Open"), vm.intern("Touch"));
+        let (open, touch, timer) = (vm.intern("Open"), vm.intern("Touch"), vm.intern("Timer"));
         let call = |vm: &mut Vm<_>, native: group::State, args: &[Value]| state_native(vm, native, Some(object), args).unwrap();
         call(&mut vm, group::State::GotoState, &[Value::Name(open), Value::Name(NameId::NONE)]);
         assert_eq!(vm.state_name(object), NameId::NONE);
         assert_eq!(call(&mut vm, group::State::GetStateName, &[]), Some(Value::Name(NameId::NONE)));
         call(&mut vm, group::State::Disable, &[Value::Name(touch)]);
-        assert!(!vm.script.states.probes_disabled.contains_key(&object));
+        assert_eq!(vm.script.states.probes_disabled(object), 0);
         assert!(vm.is_probing(object, 13).unwrap());
 
         call(&mut vm, group::State::Initialize, &[]);
+        for name in [touch, timer] {
+            call(&mut vm, group::State::Disable, &[Value::Name(name)]);
+            call(&mut vm, group::State::Enable, &[Value::Name(name)]);
+        }
+        assert_eq!([13, 8, 36].map(|bit| vm.is_probing(object, bit).unwrap()), [false, true, true]);
         call(&mut vm, group::State::GotoState, &[Value::Name(open), Value::Name(NameId::NONE)]);
         assert_eq!(call(&mut vm, group::State::GetStateName, &[]), Some(Value::Name(open)));
         call(&mut vm, group::State::Disable, &[Value::Name(touch)]);
-        assert!(vm.script.states.probes_disabled.contains_key(&object));
+        assert_ne!(vm.script.states.probes_disabled(object), 0);
         call(&mut vm, group::State::Initialize, &[]);
         assert_eq!(vm.state_name(object), NameId::NONE);
-        assert!(!vm.script.states.probes_disabled.contains_key(&object));
+        assert_eq!(vm.script.states.probes_disabled(object), 0);
     }
 
     #[test]

@@ -66,6 +66,7 @@ pub use spawned::SpawnedActors;
 use spawned::SpawnTargets;
 use hud::canvas_actors::HudParams;
 pub use fluids::Fluids;
+pub(crate) use crate::actors::{FluidActor, fluid_actor};
 pub use scene::animate_mesh_with;
 use scene::{bsp_only, gradient_column, gradient_image, projector_shape, projector_spans, projector_tag, scene_preparer, texture_rgba};
 pub use scene::projector_box;
@@ -339,7 +340,24 @@ const TRAVEL_FRAMES: usize = 5;
 struct PendingLoad {
     package: String,
     progress: Arc<LoadProgress>,
-    task: std::thread::JoinHandle<Result<scene::PreparedScene, LoadError>>,
+    task: std::thread::JoinHandle<Result<scene::PreparedScene, LoadFailed>>,
+}
+
+struct LoadFailed {
+    error: LoadError,
+    left: Option<Box<LeftLevel>>,
+}
+
+struct LeftLevel {
+    vm: Vm<Arc<Loader>>,
+    loader: Arc<Loader>,
+    origin: Vec3,
+}
+
+impl From<LoadError> for LoadFailed {
+    fn from(error: LoadError) -> Self {
+        Self { error, left: None }
+    }
 }
 
 pub(crate) struct StartedVm {
@@ -568,17 +586,25 @@ impl Session {
                 }
             }
         }
+        let left = url.as_ref().and_then(|_| t.play.world()).map(|world| (Arc::clone(world.loader()), world.origin()));
         let previous = url.as_ref().and_then(|_| t.play.take_vm());
         let played = previous.as_ref().map(|vm| Loader::clone(vm.loader()));
         let configs = configs(game);
         let progress = Arc::new(LoadProgress::default());
         let thread_progress = Arc::clone(&progress);
         let fixed_random = self.fixed_random;
-        let task = spawn_play_loader(game, map_name, played, Arc::clone(&progress), move |loader, id| {
+        let task = spawn_play_loader(game, map_name, played, Arc::clone(&progress), move |loaded| {
+            let (loader, id) = match loaded {
+                Ok(loaded) => loaded,
+                Err(error) => {
+                    let left = previous.zip(left).map(|(vm, (loader, origin))| Box::new(LeftLevel { vm, loader, origin }));
+                    return Err(LoadFailed { error, left });
+                }
+            };
             let started = std::time::Instant::now();
             let vm = start_vm(previous, url.as_deref(), loader, id, configs, &thread_progress, fixed_random);
             bevy::log::info!("load: VM started in {} ms", started.elapsed().as_millis());
-            prepare(vm, &thread_progress)
+            Ok(prepare(vm, &thread_progress)?)
         });
         self.pending = Some(PendingLoad { package: package.to_owned(), progress, task });
         Ok(())
@@ -599,7 +625,8 @@ impl Session {
         let PendingLoad { package, task, .. } = self.pending.take()?;
         let prepared = match task.join() {
             Ok(Ok(prepared)) => prepared,
-            Ok(Err(error)) => return Some(Err(error)),
+            Ok(Err(LoadFailed { error, left: Some(left) })) => return Some(Ok(self.take_back(left, &error, t))),
+            Ok(Err(LoadFailed { error, left: None })) => return Some(Err(error)),
             Err(_) => return Some(Err(LoadError::Panicked { package })),
         };
         let left: Vec<Entity> = t.hud.canvas_actors.drain(..).map(|shown| shown.entity).collect();
@@ -614,6 +641,14 @@ impl Session {
         let shown = self.show_scene(prepared, t);
         bevy::log::info!("load: scene shown in {} ms (main thread)", started.elapsed().as_millis());
         Some(shown)
+    }
+
+    fn take_back(&self, left: Box<LeftLevel>, error: &LoadError, t: &mut SceneTargets) -> String {
+        let LeftLevel { vm, loader, origin } = *left;
+        let player = vm.player().map(|controller| (controller, vm.store.read_or(controller, p2_unreal::classes::Controller::Pawn, None)));
+        t.play.set(Some(PlayWorld::new(vm, loader, -origin, player, self.root.join("Music"))));
+        load::keep_level(t, error);
+        error.to_string()
     }
 }
 

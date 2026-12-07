@@ -40,7 +40,7 @@ pub(crate) struct PreparedScene {
     coronas: Vec<CoronaActor>,
     actor_textures: FxHashMap<String, Option<ActorTexture>>,
     projector_images: FxHashMap<String, Option<(Handle<Image>, Vec2, Option<FinalBlend>)>>,
-    fluids: Vec<fluids::FluidActor>,
+    fluids: Vec<FluidActor>,
     status: String,
     hud: HudAssets,
     switches: Vec<((PackageId, usize), SwitchImage)>,

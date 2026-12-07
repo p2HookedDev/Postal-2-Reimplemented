@@ -118,7 +118,7 @@ pub(super) struct Job {
     pub(super) sounding: Vec<ObjectId>,
     pub(super) emitter_reports: Vec<p2_unreal::emitter::EmitterReport>,
     pub(super) vm_profile: VmProfile,
-    pub(super) beam_tags: Vec<((ObjectId, usize), Vec<String>)>,
+    pub(super) beam_tags: Arc<[((ObjectId, usize), Vec<String>)]>,
     pub(super) movie_status: Vec<MovieStatus>,
     pub(super) sight: Option<FrameSight>,
 }

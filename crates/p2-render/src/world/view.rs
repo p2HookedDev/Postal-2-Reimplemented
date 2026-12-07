@@ -128,6 +128,7 @@ impl Plugin for MainViewPlugin {
             .init_resource::<LevelCollision>()
             .init_resource::<AnimatedMaterials>()
             .init_resource::<MovingRows>()
+            .init_resource::<crate::effects::animated_images::AnimatedImages>()
             .init_resource::<ActorMaterialCache>()
             .init_resource::<crate::hud::canvas::CanvasPainter>()
             .configure_sets(Update, (MainViewSystems::Apply, MainViewSystems::Camera).chain())
@@ -469,7 +470,8 @@ fn apply_change(
     world.finish();
 }
 
-pub fn two_zone_model() -> p2_assets::Model {
+#[cfg(test)]
+pub(crate) fn two_zone_model() -> p2_assets::Model {
     let node = p2_assets::BspNode {
         plane: [0.0, 0.0, 1.0, 0.0],
         node_flags: 0,

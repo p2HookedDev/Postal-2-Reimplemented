@@ -208,6 +208,9 @@ fn shortest_turn(from: i32, to: i32) -> i32 {
 
 impl LookAhead {
     fn track_in_flight(&mut self, sent: [f32; 2], shown: Option<p2_unreal::PlayerView>, inline: bool) {
+        if inline {
+            self.in_flight = sent;
+        }
         if let Some(view) = shown {
             self.learn(&view);
         }
@@ -358,11 +361,49 @@ struct DrawnActors<'w, 's> {
     shadow_only: Res<'w, ShadowOnly>,
     movers: Res<'w, MoversSeen>,
     mark_sight: MarkSight<'w, 's>,
+    drawn_entities: Local<'s, DrawnEntities>,
+}
+
+#[derive(Default)]
+struct DrawnEntities {
+    at: Vec<Option<Entity>>,
+    filled: Vec<usize>,
+    clashed: bool,
+}
+
+impl DrawnEntities {
+    fn fill(&mut self, seen: &[&[Entity]]) {
+        for index in self.filled.drain(..) {
+            self.at[index] = None;
+        }
+        self.clashed = false;
+        for &entity in seen.iter().copied().flatten() {
+            let index = entity.index_u32() as usize;
+            if index >= self.at.len() {
+                self.at.resize(index + 1, None);
+            }
+            match self.at[index] {
+                Some(held) if held != entity => self.clashed = true,
+                Some(_) => {}
+                None => {
+                    self.at[index] = Some(entity);
+                    self.filled.push(index);
+                }
+            }
+        }
+    }
+
+    fn holds(&self, seen: &[&[Entity]], entity: Entity) -> bool {
+        if self.clashed {
+            return seen.iter().any(|meshes| meshes.binary_search(&entity).is_ok());
+        }
+        self.at.get(entity.index_u32() as usize).is_some_and(|held| *held == Some(entity))
+    }
 }
 
 /// Not `ViewVisibility`, which shadow cascades set too: modern shadows must not change `LastRenderTime`.
-fn camera_drew(seen: &[&[Entity]], shadow_only: &bevy::ecs::entity::EntityHashSet, entity: Entity, root: Option<Entity>) -> bool {
-    !root.is_some_and(|root| shadow_only.contains(&root)) && seen.iter().any(|meshes| meshes.binary_search(&entity).is_ok())
+fn camera_drew(drawn: &DrawnEntities, seen: &[&[Entity]], shadow_only: &bevy::ecs::entity::EntityHashSet, entity: Entity, root: Option<Entity>) -> bool {
+    !root.is_some_and(|root| shadow_only.contains(&root)) && drawn.holds(seen, entity)
 }
 
 fn gather_input(time: Res<Time>, mut play: ResMut<Play>, mut input: ResMut<PlayerInput>) {
@@ -433,12 +474,13 @@ fn look_ahead(play: Res<Play>, input: Res<PlayerInput>, mut play_cameras: PlayCa
 }
 
 fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, backlog: &mut InputBacklog, times: &FrameTimes, step: f32, canvas: HudCanvas) -> Job {
-    let DrawnActors { models, attached, cameras: drawing_cameras, shadow_only, movers, mut mark_sight } = drawn;
+    let DrawnActors { models, attached, cameras: drawing_cameras, shadow_only, movers, mut mark_sight, mut drawn_entities } = drawn;
     world.followed.clear();
     world.visible.clear();
     let mut meshes: Vec<&[Entity]> = drawing_cameras.iter().filter(|(camera, _)| camera.is_active).map(|(_, seen)| seen.get(TypeId::of::<Mesh3d>())).collect();
     meshes.push(&movers.drawn);
-    let drew = |entity, parent: Option<&ChildOf>| camera_drew(&meshes, &shadow_only.0, entity, parent.map(ChildOf::parent));
+    drawn_entities.fill(&meshes);
+    let drew = |entity, parent: Option<&ChildOf>| camera_drew(&drawn_entities, &meshes, &shadow_only.0, entity, parent.map(ChildOf::parent));
     let mut frame = world.spare.take().unwrap_or_default();
     let JobBuffers { mut held, mut followed, visible: mut seen, mut casting, mut placed, mut watched } = std::mem::take(&mut frame.job_buffers);
     casting.clear();
@@ -482,7 +524,7 @@ fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, back
         sounding: Vec::new(),
         emitter_reports: std::mem::take(&mut world.emitter_reports),
         vm_profile: times.vm_profile,
-        beam_tags: world.beam_tags.clone(),
+        beam_tags: Arc::clone(&world.beam_tags),
         movie_status: std::mem::take(&mut world.movie_status),
         sight,
     }

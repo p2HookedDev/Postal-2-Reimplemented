@@ -99,6 +99,8 @@ impl<L: LoaderRef> Vm<L> {
             class_slot,
             per_object_config,
             abstract_class: class.flags & CLASS_ABSTRACT != 0,
+            foreign_slots: std::sync::OnceLock::new(),
+            input_slots: std::sync::OnceLock::new(),
         });
         self.store.class_ids.insert((package, export), id);
         self.store.class_by_name.entry(name).or_insert(id);

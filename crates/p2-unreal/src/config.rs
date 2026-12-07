@@ -563,17 +563,26 @@ impl<L: LoaderRef> Vm<L> {
         Ok(())
     }
 
-    /// An edited actor drops its empty `Attached` slots and hears `PostEditChange`; a `KVehicle` and a mover then do their own part.
     fn post_edit_change(&mut self, object: ObjectId) -> Result<(), Error> {
         if !self.store.is_a(object, Kind::Actor) {
             return Ok(());
         }
         self.store.edit_words(object, crate::classes::Actor::Attached, |words| words.retain(|&word| crate::memory::object(word).is_some()));
         self.event(object, crate::states::Event::PostEditChange, Vec::new())?;
+        // Retail reads an actor's primitive afresh and rebuilds a brush's bounds; our cached shapes are dropped instead.
+        self.forget_placed_shape(object);
+        self.volume_moved(object);
         if self.store.is_a(object, KVEHICLE) {
             self.event(object, crate::states::Event::KVehicleUpdateParams, Vec::new())?;
         } else if self.store.is_a(object, Kind::Mover) {
             self.mover_edit_change(object);
+        } else if self.store.is_a(object, Kind::Projector) {
+            self.detach_projector(object);
+            self.attach_projector(object);
+        } else if self.store.is_a(object, Kind::SceneManager) {
+            self.prepare_path(object);
+        } else if self.store.is_a(object, Kind::FluidSurfaceInfo) {
+            self.reinit_fluid_surface(object);
         }
         Ok(())
     }
@@ -1117,6 +1126,30 @@ MusicVolume=0.5
         assert_eq!(vm.store.read_or(door, classes::Mover::KeyNum, 0_u8), 7);
         assert_eq!([classes::Mover::BasePos, classes::Actor::Location].map(|property| vm.store.vector(door, property)), [p2_math::Vector::new(6.0, 0.0, 0.0); 2]);
         assert_eq!(vm.store.default_value(mover, classes::Mover::KeyNum), Some(Value::Byte(9)));
+    }
+
+    #[test]
+    fn set_casts_an_edited_projector_again_and_rebuilds_an_edited_fluid_grid() {
+        use crate::{ProjectorEvent, classes};
+        let mut package = p2_test_package::PackageBuilder::new("Fixture");
+        let actor = package.class("Actor", None);
+        let projector = package.class("Projector", Some(actor));
+        package.int_property(projector, "MaxTraceDistance", 0);
+        let fluid = package.class("FluidSurfaceInfo", Some(actor));
+        for name in ["FluidXSize", "FluidYSize"] {
+            package.int_property(fluid, name, 0);
+        }
+        let mut vm = fixture_vm(&package, "set-class-edits");
+        let [projector, fluid] = ["Projector", "FluidSurfaceInfo"].map(|name| {
+            let class = vm.find_class("Fixture", name).unwrap();
+            vm.new_object(class, None)
+        });
+        vm.set_command("Fixture.Projector MaxTraceDistance 30").unwrap();
+        let cast: Vec<ProjectorEvent> = vm.host.commands.iter().filter_map(|command| if let HostCommand::Projector(event) = command { Some(*event) } else { None }).collect();
+        assert_eq!(cast, [ProjectorEvent::Detach(projector), ProjectorEvent::Attach(projector)]);
+        vm.set_command("Fixture.FluidSurfaceInfo FluidXSize 300").unwrap();
+        assert_eq!(vm.store.read_or(fluid, classes::FluidSurfaceInfo::FluidXSize, 0), 256);
+        assert_eq!(vm.actor_fx.fluid_inits, [fluid]);
     }
 
     #[test]

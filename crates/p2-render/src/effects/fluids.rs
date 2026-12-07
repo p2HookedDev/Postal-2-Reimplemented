@@ -3,7 +3,7 @@ use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::color::Color;
 use bevy::ecs::hierarchy::ChildOf;
-use bevy::ecs::prelude::{Add, Changed, Commands, Component, On, Query, ResMut};
+use bevy::ecs::prelude::{Add, Changed, Commands, Component, Entity, On, Query, ResMut};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::math::Vec3;
 use bevy::mesh::{Indices, Mesh, Mesh3d, PrimitiveTopology, VertexAttributeValues};
@@ -27,6 +27,7 @@ pub struct FluidDrawn {
 #[derive(Component)]
 struct FluidDraw {
     mesh: Handle<Mesh>,
+    bounding_box: Option<Entity>,
 }
 
 #[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -43,12 +44,15 @@ impl Plugin for FluidPlugin {
 fn add_fluid_draw(
     add: On<Add<FluidDrawn>>,
     mut commands: Commands,
-    fluids: Query<&FluidDrawn>,
+    fluids: Query<(&FluidDrawn, Option<&FluidDraw>)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ActorMaterials,
 ) {
     let entity = add.event().entity;
-    let Ok(fluid) = fluids.get(entity) else { return };
+    let Ok((fluid, old)) = fluids.get(entity) else { return };
+    if let Some(lines) = old.and_then(|old| old.bounding_box) {
+        commands.entity(lines).try_despawn();
+    }
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
     fill_fluid(&mut mesh, &fluid.vertices, &fluid.indices);
     let mesh = meshes.add(mesh);
@@ -56,13 +60,13 @@ fn add_fluid_draw(
     section.no_scene_lights = true;
     section.two_sided = true;
     let material = materials.material(ActorLook::Fluid, &section);
-    let mut draw = commands.entity(entity);
-    draw.insert((Mesh3d(mesh.clone()), NoFrustumCulling, FluidDraw { mesh }));
-    material.insert(&mut draw);
-    if let Some((min, max)) = fluid.bounding_box {
+    let bounding_box = fluid.bounding_box.map(|(min, max)| {
         let lines = StandardMaterial { base_color: Color::WHITE, unlit: true, ..StandardMaterial::default() };
-        commands.spawn((Mesh3d(meshes.add(box_lines(min, max))), MeshMaterial3d(materials.materials.add(lines)), Transform::default(), ChildOf(entity)));
-    }
+        commands.spawn((Mesh3d(meshes.add(box_lines(min, max))), MeshMaterial3d(materials.materials.add(lines)), Transform::default(), ChildOf(entity))).id()
+    });
+    let mut draw = commands.entity(entity);
+    draw.insert((Mesh3d(mesh.clone()), NoFrustumCulling, FluidDraw { mesh, bounding_box }));
+    material.insert(&mut draw);
 }
 
 fn box_lines(min: Vector, max: Vector) -> Mesh {
@@ -131,8 +135,7 @@ mod tests {
         FluidVertex { position: Vector::new(x, 0.0, 0.0), normal: Vector::new(0.0, 0.0, 1.0), alpha: 255, uv: [0.0; 2] }
     }
 
-    #[test]
-    fn a_surface_handed_over_gets_a_mesh_that_follows_its_vertices() {
+    fn fluid_app() -> App {
         let mut app = App::new();
         app.add_plugins((bevy::MinimalPlugins, bevy::asset::AssetPlugin::default(), FluidPlugin))
             .init_asset::<Mesh>()
@@ -141,9 +144,17 @@ mod tests {
             .init_asset::<crate::world::mesh_light::MeshLitMaterial>()
             .init_resource::<crate::world::view::ActorMaterialCache>()
             .init_resource::<crate::world::view::AnimatedMaterials>();
-        let images = MaterialImages::default();
-        let drawn = FluidDrawn { images, vertices: vec![vertex(0.0), vertex(1.0), vertex(2.0)], indices: vec![0, 1, 2], seconds: 0.0, bounding_box: None };
-        let fluid = app.world_mut().spawn(drawn).id();
+        app
+    }
+
+    fn surface(bounding_box: Option<(Vector, Vector)>) -> FluidDrawn {
+        FluidDrawn { images: MaterialImages::default(), vertices: vec![vertex(0.0), vertex(1.0), vertex(2.0)], indices: vec![0, 1, 2], seconds: 0.0, bounding_box }
+    }
+
+    #[test]
+    fn a_surface_handed_over_gets_a_mesh_that_follows_its_vertices() {
+        let mut app = fluid_app();
+        let fluid = app.world_mut().spawn(surface(None)).id();
         app.update();
         let first_x = |app: &App| {
             let mesh = app.world().get::<Mesh3d>(fluid).expect("a mesh on the surface");
@@ -157,6 +168,18 @@ mod tests {
         app.world_mut().get_mut::<FluidDrawn>(fluid).expect("the surface").vertices[0] = vertex(5.0);
         app.update();
         assert_eq!(first_x(&app), [5.0, 1.0, 2.0]);
+    }
+
+    #[test]
+    fn a_surface_added_again_keeps_one_bounding_box() {
+        let mut app = fluid_app();
+        let bounds = Some((Vector::new(-1.0, -1.0, -1.0), Vector::new(1.0, 1.0, 1.0)));
+        let fluid = app.world_mut().spawn(surface(bounds)).id();
+        app.update();
+        app.world_mut().entity_mut(fluid).remove::<FluidDrawn>().insert(surface(bounds));
+        app.update();
+        let mut children = app.world_mut().query::<&ChildOf>();
+        assert_eq!(children.iter(app.world()).filter(|child| child.parent() == fluid).count(), 1);
     }
 
     #[test]

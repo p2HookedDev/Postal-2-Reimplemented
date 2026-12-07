@@ -16,5 +16,8 @@ p2-math.workspace = true
 p2-render-cpu.workspace = true
 p2-unreal.workspace = true
 
+[dev-dependencies]
+p2-test-package.workspace = true
+
 [lints]
 workspace = true

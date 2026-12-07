@@ -1,8 +1,8 @@
 use std::sync::Arc;
-use p2_assets::{read_skeletal_mesh, read_vert_mesh};
-use p2_package::PackageId;
-use crate::{LoaderRef, NameId, ObjectId, Vm};
-use crate::bones::{MESH_ANIMATION, SKELETAL_MESH, VERT_MESH};
+use p2_assets::{SKELETAL_MESH_CLASS, VERT_MESH_CLASS, read_skeletal_mesh, read_vert_mesh};
+use p2_package::{Loader, PackageId};
+use crate::{LoaderRef, NameId, ObjectId, ObjectStore, Vm};
+use crate::bones::MESH_ANIMATION;
 use super::{MeshKind, Sequence};
 use crate::classes;
 
@@ -59,7 +59,7 @@ impl<L: LoaderRef> Vm<L> {
                 Some(sequences)
             })
             .or_else(|| {
-                let (id, export) = loader.loaded_export_by_path_of_class(&path, VERT_MESH)?;
+                let (id, export) = loader.loaded_export_by_path_of_class(&path, VERT_MESH_CLASS)?;
                 let loaded = loader.package(id);
                 let mesh = read_vert_mesh(&loaded.package, &loaded.data, loaded.package.exports.get(export)?).ok()?;
                 let sequences: Arc<[Sequence]> = mesh
@@ -95,7 +95,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let phase = self.profile_start();
         let (loader, path) = (self.loader.clone(), self.store.object(mesh).path.clone());
-        let found = loader.loaded_export_by_path_of_class(&path, SKELETAL_MESH).and_then(|(id, export)| {
+        let found = loader.loaded_export_by_path_of_class(&path, SKELETAL_MESH_CLASS).and_then(|(id, export)| {
             let loaded = loader.package(id);
             let entry = loaded.package.exports.get(export)?;
             let skeletal = read_skeletal_mesh(&loaded.package, &loaded.data, entry).ok()?;
@@ -110,38 +110,32 @@ impl<L: LoaderRef> Vm<L> {
         self.animated_mesh(actor).filter(|&(_, kind)| kind == MeshKind::Skeletal).map(|(mesh, _)| mesh)
     }
 
+    pub fn vertex_mesh(&self, actor: ObjectId) -> Option<ObjectId> {
+        self.animated_mesh(actor).filter(|&(_, kind)| kind == MeshKind::Vertex).map(|(mesh, _)| mesh)
+    }
+
     pub(crate) fn animated_mesh(&self, actor: ObjectId) -> Option<(ObjectId, MeshKind)> {
         let mesh = self.store.read_or(actor, classes::Actor::Mesh, None)?;
-        let kind = match self.media.anims.mesh_kinds.get(&mesh) {
-            Some(&known) => known,
-            None => self.mesh_kind(mesh),
-        };
+        let kind = self.media.anims.mesh_kinds.get(&mesh).copied().unwrap_or_else(|| mesh_kind(&self.store, &self.loader, mesh));
         Some((mesh, kind?))
     }
 
     pub(super) fn animated_mesh_kept(&mut self, actor: ObjectId) -> Option<(ObjectId, MeshKind)> {
         let mesh = self.store.read_or(actor, classes::Actor::Mesh, None)?;
-        let kind = match self.media.anims.mesh_kinds.get(&mesh) {
-            Some(&known) => known,
-            None => {
-                let known = self.mesh_kind(mesh);
-                self.media.anims.mesh_kinds.insert(mesh, known);
-                known
-            }
-        };
+        let kind = *self.media.anims.mesh_kinds.entry(mesh).or_insert_with(|| mesh_kind(&self.store, &self.loader, mesh));
         Some((mesh, kind?))
-    }
-
-    fn mesh_kind(&self, mesh: ObjectId) -> Option<MeshKind> {
-        let object = self.store.object(mesh);
-        let class = self.store.name(object.class_name);
-        let general = ["Mesh", "LodMesh", "Primitive"].iter().any(|c| class.eq_ignore_ascii_case(c));
-        [MeshKind::Skeletal, MeshKind::Vertex].into_iter().find(|kind| {
-            class.eq_ignore_ascii_case(kind.class()) || (general && self.loader.loaded_export_by_path_of_class(&object.path, kind.class()).is_some())
-        })
     }
 
     pub(crate) fn has_animation(&self, actor: ObjectId) -> bool {
         self.media.anims.instances.get(actor).is_some()
     }
+}
+
+fn mesh_kind(store: &ObjectStore, loader: &Loader, mesh: ObjectId) -> Option<MeshKind> {
+    let object = store.object(mesh);
+    let class = store.name(object.class_name);
+    let general = ["Mesh", "LodMesh", "Primitive"].iter().any(|c| class.eq_ignore_ascii_case(c));
+    [MeshKind::Skeletal, MeshKind::Vertex].into_iter().find(|kind| {
+        class.eq_ignore_ascii_case(kind.class()) || (general && loader.loaded_export_by_path_of_class(&object.path, kind.class()).is_some())
+    })
 }

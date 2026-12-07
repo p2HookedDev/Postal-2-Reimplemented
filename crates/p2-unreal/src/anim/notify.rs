@@ -1,7 +1,7 @@
 use p2_assets::pose::Frame;
 use p2_math::{Rotator, Vector, rotate_by};
 use p2_package::PackageId;
-use crate::natives::{AUDIO_DEFAULT_RADIUS, orthogonal_rotation};
+use crate::natives::{orthogonal_rotation, sound_radius};
 use crate::{Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, PlayedSound, Value, Vm};
 use crate::classes;
 
@@ -35,8 +35,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn attach_sub_action(&mut self, notify: ObjectId) {
         let Some(sub_action) = self.store.read_or(notify, classes::AnimNotify_MatSubAction::SubAction, None) else { return };
-        let running = |vm: &Self, a: ObjectId| !vm.store.is_deleted(a) && vm.store.is_a(a, Kind::SceneManager) && vm.store.read_or(a, classes::SceneManager::bIsRunning, false);
-        let Some(scene) = self.actors().find(|&a| running(self, a)) else { return };
+        let Some(scene) = self.running_scene() else { return };
         let mut list = match self.store.get(scene, classes::SceneManager::SubActions) {
             Some(Value::Array(list)) => list,
             _ => Vec::new(),
@@ -72,14 +71,12 @@ impl<L: LoaderRef> Vm<L> {
         }
         if self.store.is_a(notify, sound) {
             if let Some(sound) = self.store.read_or(notify, classes::AnimNotify_Sound::Sound, None) {
-                let radius = match self.store.read_or(notify, classes::AnimNotify_Sound::Radius, 0) {
-                    0 => AUDIO_DEFAULT_RADIUS,
-                    radius => radius as f32,
-                };
+                let radius = sound_radius(self.store.read_or(notify, classes::AnimNotify_Sound::Radius, 0) as f32);
                 let volume = (self.store.read_or(notify, classes::AnimNotify_Sound::Volume, 0.0) * self.audio().sound_volume).clamp(0.0, 1.0);
                 let sound = self.store.object(sound).path.clone();
                 self.subtitle_insert_sound(Some(owner), &sound);
-                self.host.commands.push(HostCommand::Sound(PlayedSound { actor: Some(owner), sound, slot: 0, volume, radius, pitch: 1.0, attenuate: true, no_override: false, allow_pause: true, occlusion: crate::ESoundOcclusion::of(self, Some(owner)), flashbang: None, location: None, max_priority: false, in_scene: self.sound_in_scene(Some(owner)), place: crate::SoundPlace::FollowsActor }));
+                let in_scene = self.sound_in_scene(Some(owner));
+                self.host.commands.push(HostCommand::Sound(PlayedSound { actor: Some(owner), sound, slot: 0, volume, radius, pitch: 1.0, attenuate: true, no_override: false, allow_pause: true, occlusion: crate::ESoundOcclusion::of(self, Some(owner)), flashbang: None, location: None, max_priority: false, in_scene, place: crate::SoundPlace::FollowsActor }));
             }
             return Ok(());
         }

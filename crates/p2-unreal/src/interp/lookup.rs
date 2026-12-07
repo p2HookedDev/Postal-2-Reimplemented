@@ -14,12 +14,12 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn find_function_id(&mut self, class: ClassId, name: NameId) -> Result<Option<Arc<Function>>, Error> {
-        if let Some(found) = self.script.lookups.functions.get(&(class, None, name)) {
+        if let Some(found) = self.script.lookups.functions.get(&(class, 0, name)) {
             return Ok(found.clone());
         }
         let text = self.store.name(name).to_owned();
         let found = self.search_function(class, &text)?;
-        self.script.lookups.functions.insert((class, None, name), found.clone());
+        self.script.lookups.functions.insert((class, 0, name), found.clone());
         Ok(found)
     }
 

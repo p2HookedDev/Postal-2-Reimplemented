@@ -80,7 +80,7 @@ impl<L: LoaderRef> Vm<L> {
                     Some(Value::Vector(momentum)) => clamp_throw(momentum),
                     _ => Vector::ZERO,
                 };
-                let body = self.store.read_or(this, "MyBody", None);
+                let body = self.store.read_or(this, Prop::MyBody, None);
                 self.karma.boltons.stash(body, Throw::Momentum(momentum));
             }
             BoltonHook::DestroyHeadBoltons => {

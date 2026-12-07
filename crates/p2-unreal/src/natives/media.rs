@@ -1,7 +1,7 @@
 use p2_math::Vector;
 use crate::native_id::group;
 use crate::{Error, HostCommand, Kind, LoaderRef, MusicCommand, ObjectId, PlayedSound, ProjectorEvent, SilentSong, SoundPlace, Value, Vm};
-use super::{AUDIO_DEFAULT_RADIUS, bool_arg, float_arg, given, int_arg, object_arg, optional_bool, optional_float, str_arg, text_arg, vec3};
+use super::{AUDIO_DEFAULT_RADIUS, bool_arg, float_arg, given, int_arg, object_arg, optional_bool, optional_float, sound_radius, str_arg, text_arg, vec3};
 use crate::classes;
 use crate::hearing::HeardSound;
 
@@ -56,11 +56,10 @@ pub(super) fn presentation_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::P
         group::Presentation::AttachProjector | group::Presentation::DetachProjector => {
             if let Some(this) = this {
                 if native == group::Presentation::AttachProjector {
-                    vm.attach_static_meshes(this);
+                    vm.attach_projector(this);
                 } else {
-                    vm.detach_projected_actors(this);
+                    vm.detach_projector(this);
                 }
-                vm.host.commands.push(HostCommand::Projector(if native == group::Presentation::AttachProjector { ProjectorEvent::Attach(this) } else { ProjectorEvent::Detach(this) }));
             }
             return Ok(None);
         }
@@ -106,7 +105,7 @@ fn heard_sound<L: LoaderRef>(vm: &Vm<L>, native: group::Sound, this: ObjectId, a
         sound,
         id: this.0 as i32 * 16 + slot * 2 + i32::from(optional_bool(args, 3).unwrap_or(false)),
         parameters: Vector::new(volume, radius, pitch),
-        radius: if radius == 0.0 { AUDIO_DEFAULT_RADIUS } else { radius },
+        radius: sound_radius(radius),
         attenuate: optional_bool(args, 6).unwrap_or(!owned),
         allow_pause: optional_bool(args, 7).unwrap_or(true),
         max_priority: optional_bool(args, 8).unwrap_or(false),
@@ -130,10 +129,7 @@ fn client_hear_sound<L: LoaderRef>(vm: &mut Vm<L>, this: Option<ObjectId>, args:
         sound,
         slot,
         volume: (parameters[0] * vm.audio().sound_volume).clamp(0.0, 1.0),
-        radius: match parameters[1] {
-            0.0 => AUDIO_DEFAULT_RADIUS,
-            radius => radius,
-        },
+        radius: sound_radius(parameters[1]),
         pitch: parameters[2],
         attenuate: !unpositioned,
         no_override,
@@ -173,6 +169,7 @@ fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: group::Sound, this: Option<O
         actor: this.filter(|_| attenuate),
         fade_in: float_arg(args, 1),
         volume,
+        // Unlike a sound's exactly-0 rule, the audio device gives attenuated music the default radius at 0 or below.
         radius: if attenuate && radius <= 0.0 { AUDIO_DEFAULT_RADIUS } else { radius },
         pitch: if attenuate && given(args, 4) { float_arg(args, 4) } else { 1.0 },
         legacy: optional_bool(args, 7).unwrap_or(true),
@@ -207,6 +204,11 @@ mod tests {
     fn a_sound_id_splits_into_slot_and_no_override() {
         assert_eq!(sound_id_slot(5 * 16 + 3 * 2 + 1), (3, true));
         assert_eq!(sound_id_slot(7 * 16 + 6 * 2), (6, false));
+    }
+
+    #[test]
+    fn only_a_radius_of_exactly_zero_takes_the_default() {
+        assert_eq!([0.0, -0.0, -5.0, 0.5, 300.0].map(sound_radius), [AUDIO_DEFAULT_RADIUS, AUDIO_DEFAULT_RADIUS, -5.0, 0.5, 300.0]);
     }
 
     #[test]

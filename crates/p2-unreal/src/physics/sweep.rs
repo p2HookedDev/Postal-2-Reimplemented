@@ -1,5 +1,6 @@
 use p2_collision::{Primitive, mesh_box_check, pull_back_units, segment_cylinder};
 use p2_math::{Rotator, Vector};
+use crate::hash::Gather;
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::world::trace;
 use crate::{Error, Kind, LoaderRef, ObjectId, Value, Vm};
@@ -56,7 +57,7 @@ impl<L: LoaderRef> Vm<L> {
         let blocks_traces = if extent == Vector::ZERO { classes::Actor::bBlockZeroExtentTraces } else { classes::Actor::bBlockNonZeroExtentTraces };
         if actors != SweepActors::None && flags != 0 {
             let (low, high) = ([0, 1, 2].map(|i| start[i].min(end[i])), [0, 1, 2].map(|i| start[i].max(end[i])));
-            let nearby = self.colliders_near([low[0], low[1]], [high[0], high[1]], radius);
+            let nearby = self.entries_near([low[0], low[1]], [high[0], high[1]], radius, Gather::Traced);
             self.count(crate::profiling::Work::Sweep);
             self.count_n(crate::profiling::Work::SweepCandidate, nearby.len());
             let blocking = self.blocking(mover);

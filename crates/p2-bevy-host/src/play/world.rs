@@ -134,7 +134,7 @@ pub struct PlayWorld {
     pub(super) followed: FxHashSet<ObjectId>,
     pub(super) visible: FxHashSet<ObjectId>,
     pub(super) watched: FxHashSet<ObjectId>,
-    pub(crate) beam_tags: Vec<((ObjectId, usize), Vec<String>)>,
+    pub(crate) beam_tags: Arc<[((ObjectId, usize), Vec<String>)]>,
     pub(crate) emitter_reports: Vec<p2_unreal::emitter::EmitterReport>,
     pub(crate) movie_status: Vec<MovieStatus>,
     pub(super) level_lines: Arc<p2_collision::LineOverlay>,
@@ -155,9 +155,11 @@ fn channels(pose: &ActorPose) -> impl Iterator<Item = &ChannelPose> {
     pose.base.iter().chain(pose.blends.iter().map(|(channel, ..)| channel))
 }
 
-pub(super) fn glided_bones(from: &[p2_assets::pose::Frame], to: &[p2_assets::pose::Frame], t: f32) -> Vec<p2_assets::pose::Frame> {
+pub(super) fn glide_bones(from: &[p2_assets::pose::Frame], to: &[p2_assets::pose::Frame], t: f32, out: &mut Vec<p2_assets::pose::Frame>) {
+    out.clear();
     if from.len() != to.len() {
-        return to.to_vec();
+        out.extend_from_slice(to);
+        return;
     }
     let mix = |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t);
     let length = |v: [f32; 3]| v.iter().map(|c| c * c).sum::<f32>().sqrt();
@@ -166,7 +168,7 @@ pub(super) fn glided_bones(from: &[p2_assets::pose::Frame], to: &[p2_assets::pos
         let (wanted, has) = (length(a) + (length(b) - length(a)) * t, length(between));
         if has > 0.0 { between.map(|c| c * wanted / has) } else { b }
     };
-    from.iter().zip(to).map(|(a, b)| p2_assets::pose::Frame { axes: [0, 1, 2].map(|i| turned(a.axes[i], b.axes[i])), origin: mix(a.origin, b.origin) }).collect()
+    out.extend(from.iter().zip(to).map(|(a, b)| p2_assets::pose::Frame { axes: [0, 1, 2].map(|i| turned(a.axes[i], b.axes[i])), origin: mix(a.origin, b.origin) }));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -206,7 +208,7 @@ impl PlayWorld {
             canvas_models: FxHashMap::default(),
             origin: -center,
             followed: FxHashSet::default(),
-            beam_tags: Vec::new(),
+            beam_tags: Arc::new([]),
             emitter_reports: Vec::new(),
             movie_status: Vec::new(),
             level_lines: Arc::default(),

@@ -6,76 +6,52 @@ const MIN_SPARKS: i32 = 4;
 const MAX_SPARKS: i32 = 0x2000;
 const FIRST_CHILD_KIND: u8 = 0x1f;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-enum SparkKind {
-    Burn = 0,
-    Sparkle = 1,
-    Pulse = 2,
-    Signal = 3,
-    Blaze = 4,
-    OzHasSpoken = 5,
-    Cone = 6,
-    BlazeRight = 7,
-    BlazeLeft = 8,
-    Cylinder = 9,
-    Cylinder3D = 0xa,
-    Lissajous = 0xb,
-    Jugglers = 0xc,
-    Emit = 0xd,
-    Fountain = 0xe,
-    Flocks = 0xf,
-    Eels = 0x10,
-    Organic = 0x11,
-    WanderOrganic = 0x12,
-    RandomCloud = 0x13,
-    CustomCloud = 0x14,
-    LocalCloud = 0x15,
-    Stars = 0x16,
-    LineLightning = 0x17,
-    RampLightning = 0x18,
-    SphereLightning = 0x19,
-    Wheel = 0x1a,
-    Gametes = 0x1b,
-    Sprinkler = 0x1c,
-    // A Lissajous painted with no vertical or no horizontal speed.
-    LissajousX = 0x1d,
-    LissajousY = 0x1e,
-    BlazeChild = 0x20,
-    EmitChild = 0x21,
-    ConeChild = 0x22,
-    OrganicChild = 0x23,
-    CloudChild = 0x24,
-    CustomCloudChild = 0x25,
-    EelChild = 0x26,
-    WheelChild = 0x27,
-    SprinklerChild = 0x28,
-    FadeChild = 0x29,
-    FountainChild = 0x2a,
-    GameteChild = 0x2b,
-}
-
-const SAVED_KINDS: [SparkKind; 0x1f] = {
-    use SparkKind::*;
-    [
-        Burn, Sparkle, Pulse, Signal, Blaze, OzHasSpoken, Cone, BlazeRight, BlazeLeft, Cylinder, Cylinder3D, Lissajous, Jugglers, Emit, Fountain, Flocks, Eels,
-        Organic, WanderOrganic, RandomCloud, CustomCloud, LocalCloud, Stars, LineLightning, RampLightning, SphereLightning, Wheel, Gametes, Sprinkler,
-        LissajousX, LissajousY,
-    ]
-};
-
-const CHILD_KINDS: [SparkKind; 12] = {
-    use SparkKind::*;
-    [BlazeChild, EmitChild, ConeChild, OrganicChild, CloudChild, CustomCloudChild, EelChild, WheelChild, SprinklerChild, FadeChild, FountainChild, GameteChild]
-};
-
-impl SparkKind {
-    fn from_byte(byte: u8) -> Option<Self> {
-        match byte {
-            0..=0x1e => Some(SAVED_KINDS[usize::from(byte)]),
-            0x20..=0x2b => Some(CHILD_KINDS[usize::from(byte - 0x20)]),
-            _ => None,
-        }
+p2_math::retail_enum! {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum SparkKind or None {
+        Burn = 0,
+        Sparkle = 1,
+        Pulse = 2,
+        Signal = 3,
+        Blaze = 4,
+        OzHasSpoken = 5,
+        Cone = 6,
+        BlazeRight = 7,
+        BlazeLeft = 8,
+        Cylinder = 9,
+        Cylinder3D = 0xa,
+        Lissajous = 0xb,
+        Jugglers = 0xc,
+        Emit = 0xd,
+        Fountain = 0xe,
+        Flocks = 0xf,
+        Eels = 0x10,
+        Organic = 0x11,
+        WanderOrganic = 0x12,
+        RandomCloud = 0x13,
+        CustomCloud = 0x14,
+        LocalCloud = 0x15,
+        Stars = 0x16,
+        LineLightning = 0x17,
+        RampLightning = 0x18,
+        SphereLightning = 0x19,
+        Wheel = 0x1a,
+        Gametes = 0x1b,
+        Sprinkler = 0x1c,
+        LissajousX = 0x1d,
+        LissajousY = 0x1e,
+        BlazeChild = 0x20,
+        EmitChild = 0x21,
+        ConeChild = 0x22,
+        OrganicChild = 0x23,
+        CloudChild = 0x24,
+        CustomCloudChild = 0x25,
+        EelChild = 0x26,
+        WheelChild = 0x27,
+        SprinklerChild = 0x28,
+        FadeChild = 0x29,
+        FountainChild = 0x2a,
+        GameteChild = 0x2b,
     }
 }
 

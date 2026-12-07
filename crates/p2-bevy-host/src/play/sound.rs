@@ -1,7 +1,6 @@
 use super::*;
 use bevy::audio::AddAudioSource;
 use bevy::ecs::query::Or;
-use p2_render::world::level_collision::LevelCollision;
 use p2_unreal::{ESoundOcclusion, SoundPlace};
 
 mod occlusion;
@@ -97,7 +96,7 @@ fn start_sounds(
     mut book: ResMut<SoundBook>,
     mut sources: ResMut<Assets<AudioSource>>,
     mut panned: ResMut<Assets<PannedSound>>,
-    collision: Option<Res<LevelCollision>>,
+    statics: Option<Res<LevelStatics>>,
     cameras: Query<&Transform, With<SceneView>>,
     playing: Query<(Entity, Has<SceneSound>), (Or<(With<AudioPlayer>, With<AudioPlayer<PannedSound>>)>, Without<MovieSound>)>,
 ) {
@@ -116,7 +115,7 @@ fn start_sounds(
         book.voices.retain(|_, entity| !stopped.contains(entity));
     }
     let eye = cameras.iter().next().copied();
-    let level = collision.as_ref().and_then(|collision| collision.model()).zip(world.view_location());
+    let level = statics.as_deref().map(|statics| &**statics.world()).zip(world.view_location());
     let mut hearing = Hearing { eye, level, generation, panned: &mut panned, stereo: world.frame.audio.stereo, rolloff: world.frame.audio.rolloff };
     apply_music_commands(&mut commands, world, &mut book, &mut sources, &mut hearing);
     play_world_sounds(&mut commands, world, &mut book, &mut sources, hearing);
@@ -133,7 +132,7 @@ struct PlainSound;
 
 struct Hearing<'a> {
     eye: Option<Transform>,
-    level: Option<(&'a p2_assets::Model, p2_math::Vector)>,
+    level: Option<(&'a p2_collision::StaticWorld, p2_math::Vector)>,
     generation: u64,
     panned: &'a mut Assets<PannedSound>,
     stereo: Stereo,
@@ -365,7 +364,7 @@ pub(crate) struct SoundSources(pub(crate) Vec<ObjectId>);
 fn heard_volume(
     time: Res<Time>,
     play: Res<Play>,
-    collision: Option<Res<LevelCollision>>,
+    statics: Option<Res<LevelStatics>>,
     cameras: Query<&Transform, (With<SceneView>, Without<HeardSound>)>,
     mut sounds: Query<(&mut HeardSound, &mut AudioSink, Option<&mut Muffling>, Option<&Channel>)>,
     mut sources: ResMut<SoundSources>,
@@ -374,7 +373,7 @@ fn heard_volume(
     let (Some(world), Some(camera)) = (&play.world, cameras.iter().next()) else { return };
     let view = world.view_location();
     let listener_velocity = world.view_target_velocity();
-    let level = collision.as_ref().and_then(|collision| collision.model()).zip(view);
+    let level = statics.as_deref().map(|statics| &**statics.world()).zip(view);
     for (mut heard, mut sink, muffling, channel) in &mut sounds {
         let follows = heard.place == SoundPlace::FollowsActor;
         if heard.centred {
@@ -384,11 +383,10 @@ fn heard_volume(
         }
         heard.pan.set(side_of(camera, heard.position, world.frame.audio.stereo));
         let mut radius = heard.radius;
-        if let (Some(mut muffling), Some((model, listener))) = (muffling, level) {
-            // The VM answers at the actor's place and only for this world's actors; other sounds take the line from where they are.
+        if let (Some(mut muffling), Some((statics, listener))) = (muffling, level) {
             let actor = heard.actor.filter(|_| follows && channel.is_some_and(|channel| channel.generation == play.generation));
             sources.0.extend(actor);
-            let muffle = world.muffle(model, listener, actor, world.level_position(heard.position));
+            let muffle = world.muffle(statics, listener, actor, world.level_position(heard.position));
             radius = muffling.heard_radius(muffle, radius, time.delta_secs());
         }
         let mut speed = heard.speed;
@@ -492,7 +490,7 @@ fn play_ambients(commands: &mut Commands, world: &mut PlayWorld, book: &mut Soun
     for (actor, ambient, path) in ambients.drain(..) {
         heard_now.insert(actor);
         let position = world.scene_position(ambient.location);
-        let radius = if ambient.radius > 0.0 { ambient.radius } else { p2_unreal::AUDIO_DEFAULT_RADIUS };
+        let radius = p2_unreal::sound_radius(ambient.radius);
         let speed = pitch_factor(ambient.pitch);
         let pan = book.ambients.get(&actor).map_or_else(|| hearing.pan((!ambient.attached).then_some(position)), |playing| playing.pan.clone());
         let heard = HeardSound { actor: Some(actor), position, volume: ambient.volume, radius, fade: 1.0, speed, centred: ambient.attached, stream: StreamFade::No, pan: pan.clone(), place: SoundPlace::FollowsActor };
@@ -628,9 +626,9 @@ fn play_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut SoundB
         let heard_at = position.map(|position| world.scene_position(position)).filter(|_| played.attenuate);
         let mut muffling = Muffling::new();
         let mut radius = played.radius;
-        if let (Some(at), Some((model, listener))) = (position.filter(|_| played.attenuate && played.occlusion != ESoundOcclusion::None), hearing.level) {
+        if let (Some(at), Some((statics, listener))) = (position.filter(|_| played.attenuate && played.occlusion != ESoundOcclusion::None), hearing.level) {
             let followed = played.actor.filter(|_| played.place == SoundPlace::FollowsActor);
-            radius = muffling.heard_radius(world.muffle(model, listener, followed, at), radius, 0.0);
+            radius = muffling.heard_radius(world.muffle(statics, listener, followed, at), radius, 0.0);
         }
         let gain = listener_gain(camera, heard_at, radius, hearing.rolloff);
         let mode = if loaded.looping { PlaybackSettings::LOOP } else { PlaybackSettings::DESPAWN };
@@ -666,8 +664,9 @@ fn play_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut SoundB
     }
 }
 
+/// Retail passes a negative radius on; the clamp keeps its gain from going negative or unbounded.
 pub(crate) fn distance_gain(distance: f32, radius: f32, rolloff: f32) -> f32 {
-    radius / (radius + rolloff * (distance.max(radius) - radius))
+    (radius / (radius + rolloff * (distance.max(radius) - radius))).clamp(0.0, 1.0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -29,11 +29,10 @@ pub struct ParticleReport {
     pub time_till_reset: f32,
     pub warmed_up: bool,
     pub all_particles_dead: bool,
-    /// Disabled by its own `AutoDestroy`, which the game writes into the script object once.
     pub auto_disabled: bool,
     pub global_offset: Vector,
-    /// Slots used since the emitter's last reset, as retail's `ActiveParticles` counts them.
     pub active_particles: i32,
+    pub particle_index: i32,
 }
 
 #[derive(Debug, Default)]
@@ -44,6 +43,7 @@ pub(crate) struct HostEmitters {
     settings_changed: Vec<ObjectId>,
     ticks: u64,
     active_holds: FxHashMap<ObjectId, ActiveHold>,
+    spare: Vec<ObjectId>,
 }
 
 #[derive(Debug, Default)]
@@ -103,16 +103,20 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         self.note_emitter_settings(actor);
-        let emitters = self.store.object_list(actor, classes::Emitter::Emitters);
+        let mut emitters = std::mem::take(&mut self.actor_fx.emitters.spare);
+        emitters.clear();
+        emitters.extend(self.store.objects_of(actor, classes::Emitter::Emitters).flatten());
         own_emitters(&mut self.store, actor, &emitters);
+        let has_emitters = !emitters.is_empty();
         let host = &mut self.actor_fx.emitters;
+        host.spare = emitters;
         let Ok(at) = host.reports.binary_search_by_key(&actor, |report| report.actor) else { return Ok(()) };
         let report = &host.reports[at];
         write_back(&mut self.store, &mut host.disabled, report);
         write_active_particles(&mut self.store, &mut host.active_holds, host.ticks, report);
         let (finished, cylinder) = (report.finished, report.cylinder);
         self.actor_force_collision(actor, cylinder)?;
-        if finished && !emitters.is_empty() && self.store.read_or(actor, classes::Emitter::AutoDestroy, false) {
+        if finished && has_emitters && self.store.read_or(actor, classes::Emitter::AutoDestroy, false) {
             self.destroy(actor)?;
         }
         Ok(())
@@ -158,6 +162,10 @@ fn own_emitters(store: &mut ObjectStore, actor: ObjectId, emitters: &[ObjectId])
         projectors |= store.read_or(emitter, classes::ParticleEmitter::AcceptsProjectors, false);
         let real_fogless = fogless || store.read_or(emitter, classes::ParticleEmitter::DisableFogging, false);
         store.set_unstamped(emitter, classes::ParticleEmitter::Owner, Value::Object(Some(actor)));
+        if !store.read_or(emitter, classes::ParticleEmitter::Initialized, false) {
+            let max = store.read_or(emitter, classes::ParticleEmitter::MaxParticles, 0);
+            store.set_unstamped(emitter, classes::ParticleEmitter::MaxActiveParticles, Value::Int(max));
+        }
         store.set_unstamped(emitter, classes::ParticleEmitter::Initialized, Value::Bool(true));
         store.set_unstamped(emitter, classes::ParticleEmitter::RealDisableFogging, Value::Bool(real_fogless));
     }
@@ -191,7 +199,6 @@ fn write_back(store: &mut ObjectStore, disabled: &mut FxHashSet<ObjectId>, repor
     store.set_unstamped(report.actor, classes::Emitter::TimeTillReset, Value::Float(report.time_till_reset));
 }
 
-/// Any VM write to a particle emitter (a spawn or reset native, a script) keeps the VM's count until a report can hold it.
 fn write_active_particles(store: &mut ObjectStore, holds: &mut FxHashMap<ObjectId, ActiveHold>, tick: u64, report: &EmitterReport) {
     for p in &report.emitters {
         let hold = holds.entry(p.emitter).or_default();
@@ -201,6 +208,7 @@ fn write_active_particles(store: &mut ObjectStore, holds: &mut FxHashMap<ObjectI
         hold.looked_at = store.stamp();
         if tick >= hold.until {
             store.set_unstamped(p.emitter, classes::ParticleEmitter::ActiveParticles, Value::Int(p.active_particles));
+            store.set_unstamped(p.emitter, classes::ParticleEmitter::ParticleIndex, Value::Int(p.particle_index));
         }
     }
 }
@@ -230,7 +238,9 @@ mod tests {
             package.property(particles, name, PropertyType::Bool, 0);
         }
         package.property(particles, "Owner", PropertyType::Object, 0);
-        package.property(particles, "ActiveParticles", PropertyType::Int, 0);
+        for name in ["ActiveParticles", "ParticleIndex", "MaxParticles", "MaxActiveParticles"] {
+            package.property(particles, name, PropertyType::Int, 0);
+        }
         for name in ["InactiveTime", "InitialDelay", "TimeTillReset"] {
             package.property(particles, name, PropertyType::Float, 0);
         }
@@ -248,14 +258,14 @@ mod tests {
 
     fn report(actor: ObjectId, emitter: ObjectId, inactive_time: f32) -> EmitterReport {
         let global_offset = Vector::new(1.0, 2.0, 3.0);
-        let p = ParticleReport { emitter, inactive: true, inactive_time, initial_delay: 0.25, time_till_reset: 2.0, warmed_up: true, all_particles_dead: false, auto_disabled: false, global_offset, active_particles: 0 };
+        let p = ParticleReport { emitter, inactive: true, inactive_time, initial_delay: 0.25, time_till_reset: 2.0, warmed_up: true, all_particles_dead: false, auto_disabled: false, global_offset, active_particles: 0, particle_index: 0 };
         EmitterReport { actor, finished: false, cylinder: None, bounding_box: None, global_offset, time_till_reset: 4.0, emitters: vec![p] }
     }
 
     fn hosted_tick(vm: &mut Vm<std::sync::Arc<p2_package::Loader>>, actor: ObjectId, particles: ObjectId, active: i32) -> i32 {
         vm.store.next_stamp();
         let mut sent = report(actor, particles, 0.5);
-        sent.emitters[0].active_particles = active;
+        (sent.emitters[0].active_particles, sent.emitters[0].particle_index) = (active, active % 4);
         vm.set_emitter_reports(vec![sent]);
         vm.emitter_tick(actor).unwrap();
         vm.store.read_or(particles, classes::ParticleEmitter::ActiveParticles, 0)
@@ -303,6 +313,17 @@ mod tests {
         assert_eq!([3, 4, 5].map(|active| hosted_tick(&mut vm, actor, particles, active)), [0, 0, 5], "a newly reported emitter waits out the report's lag");
         assert!(vm.store.set(particles, classes::ParticleEmitter::ActiveParticles, Value::Int(9)));
         assert_eq!([6, 7, 10].map(|active| hosted_tick(&mut vm, actor, particles, active)), [9, 9, 10], "a spawn the host has not stepped yet keeps the VM's count");
+        assert_eq!(vm.store.read_or(particles, classes::ParticleEmitter::ParticleIndex, -1), 2, "the slot comes back with the count");
+    }
+
+    #[test]
+    fn the_first_tick_initialises_the_cap_from_max_particles_once() {
+        let (mut vm, actor, particles) = emitter_vm("emitter-tick-max-active");
+        vm.store.set(particles, classes::ParticleEmitter::MaxParticles, Value::Int(6));
+        vm.emitter_tick(actor).unwrap();
+        vm.store.set(particles, classes::ParticleEmitter::MaxParticles, Value::Int(9));
+        vm.emitter_tick(actor).unwrap();
+        assert_eq!(vm.store.read_or(particles, classes::ParticleEmitter::MaxActiveParticles, 0), 6);
     }
 
     #[test]

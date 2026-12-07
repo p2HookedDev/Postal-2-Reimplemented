@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::hash_map::Entry;
 
 use bevy::camera::Projection;
 use bevy::camera::primitives::{Aabb, Frustum};
@@ -10,9 +9,8 @@ use p2_collision::StaticWorld;
 use p2_render::world::scene::ZoneCulled;
 use p2_render::world::view::{BackdropSeen, ChildZoneVolumes, ShownScene};
 use p2_render::world::world_pass::{WorldSeenZones, WorldZoneVolumes};
-use p2_unreal::{NameId, Value, ViewScene, classes};
+use p2_unreal::{NameId, ViewScene, classes};
 
-const DT_NONE: u8 = 0;
 const TOUCHING: f32 = 1.0;
 const WHOLLY_INSIDE: f32 = -1.0;
 
@@ -161,10 +159,81 @@ impl MarkSight<'_, '_> {
 pub(in crate::play) struct RenderMarks {
     level: Option<Arc<StaticWorld>>,
     frame: u64,
-    held: FxHashMap<ObjectId, Held>,
+    held: HeldTable,
+    visible: ObjectBits,
+    followed: ObjectBits,
     candidates: Vec<(ObjectId, Look)>,
     bases: Vec<ObjectId>,
     pub(in crate::play) marked: FxHashSet<ObjectId>,
+}
+
+const NO_ENTRY: u32 = u32::MAX;
+
+#[derive(Default)]
+struct HeldTable {
+    slots: Vec<u32>,
+    entries: Vec<(ObjectId, Held)>,
+}
+
+impl HeldTable {
+    fn clear(&mut self) {
+        self.slots.clear();
+        self.entries.clear();
+    }
+
+    fn index_of(&self, actor: ObjectId) -> Option<usize> {
+        self.slots.get(actor.0 as usize).filter(|&&slot| slot != NO_ENTRY).map(|&slot| slot as usize)
+    }
+
+    fn get_mut(&mut self, actor: ObjectId) -> Option<&mut Held> {
+        let index = self.index_of(actor)?;
+        Some(&mut self.entries[index].1)
+    }
+
+    fn push(&mut self, actor: ObjectId, held: Held) -> &mut Held {
+        let at = actor.0 as usize;
+        if at >= self.slots.len() {
+            self.slots.resize(at + 1, NO_ENTRY);
+        }
+        let index = self.entries.len();
+        self.slots[at] = index as u32;
+        self.entries.push((actor, held));
+        &mut self.entries[index].1
+    }
+
+    fn retain_used(&mut self, frame: u64) {
+        let Self { slots, entries } = self;
+        entries.retain(|(actor, held)| {
+            let kept = held.used == frame;
+            if !kept {
+                slots[actor.0 as usize] = NO_ENTRY;
+            }
+            kept
+        });
+        for (index, (actor, _)) in entries.iter().enumerate() {
+            slots[actor.0 as usize] = index as u32;
+        }
+    }
+}
+
+#[derive(Default)]
+struct ObjectBits(Vec<u64>);
+
+impl ObjectBits {
+    fn fill<'a>(&mut self, ids: impl IntoIterator<Item = &'a ObjectId>) {
+        self.0.fill(0);
+        for id in ids {
+            let word = id.0 as usize / 64;
+            if word >= self.0.len() {
+                self.0.resize(word + 1, 0);
+            }
+            self.0[word] |= 1 << (id.0 % 64);
+        }
+    }
+
+    fn contains(&self, id: ObjectId) -> bool {
+        self.0.get(id.0 as usize / 64).is_some_and(|word| word & (1 << (id.0 % 64)) != 0)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -214,20 +283,26 @@ impl RenderMarks {
             };
             Held { since: stamp, used: frame, look, forced: store.read_or(actor, classes::Actor::ForcedVisibilityZoneTag, NameId::NONE), shape: None }
         };
-        let modeled = |actor: ObjectId| job.followed.contains(&actor) && !sent.get(&actor).is_some_and(|sent| sent.frame.vertex_mesh_gated);
+        if job.sight.is_some() {
+            self.visible.fill(&job.visible);
+            self.followed.fill(&job.followed);
+        }
+        let (visible, followed) = (&self.visible, &self.followed);
+        let modeled = |actor: ObjectId| followed.contains(actor) && !sent.get(&actor).is_some_and(|sent| sent.frame.vertex_mesh_gated);
         let mut touched = 0;
         for actor in vm.actors() {
             touched += 1;
             let written = vm.store.object(actor).written();
-            let held = match self.held.entry(actor) {
-                Entry::Occupied(held) if written < held.get().since => held.into_mut(),
-                Entry::Occupied(held) => {
-                    let held = held.into_mut();
-                    let shape = held.shape.take().filter(|shape| vm.store.object(actor).drawn() < shape.at && shape.cylinder == vm.store.collision_size(actor));
-                    *held = Held { shape, ..read(actor) };
+            let held = match self.held.index_of(actor) {
+                Some(index) => {
+                    let held = &mut self.held.entries[index].1;
+                    if written >= held.since {
+                        let shape = held.shape.take().filter(|shape| vm.store.object(actor).drawn() < shape.at && shape.cylinder == vm.store.collision_size(actor));
+                        *held = Held { shape, ..read(actor) };
+                    }
                     held
                 }
-                Entry::Vacant(entry) => entry.insert(read(actor)),
+                None => self.held.push(actor, read(actor)),
             };
             held.used = frame;
             let candidate = match held.look {
@@ -235,7 +310,7 @@ impl RenderMarks {
                 Look::Corona => true,
                 look => job.sight.as_ref().is_some_and(|sight| {
                     held.shape.as_ref().is_none_or(|shape| sight.reaches(&shape.zones))
-                        && !job.visible.contains(&actor)
+                        && !visible.contains(actor)
                         && !(look == Look::Particles && sight.simulated.binary_search(&actor).is_ok())
                         && !modeled(actor)
                 }),
@@ -244,8 +319,8 @@ impl RenderMarks {
                 self.candidates.push((actor, held.look));
             }
         }
-        if self.held.len() > touched {
-            self.held.retain(|_, held| held.used == frame);
+        if self.held.entries.len() > touched {
+            self.held.retain_used(frame);
         }
     }
 }
@@ -260,11 +335,11 @@ impl Simulation {
         let view_tag = view.and_then(|view| self.vm.zone_at(view.location)).map(|zone| self.vm.store.read_or(zone, classes::Actor::Tag, NameId::NONE));
         for &(actor, look) in &marks.candidates {
             let corona = look == Look::Corona;
-            if corona && self.vm.store.read_or(actor, classes::Actor::DrawType, DT_NONE) != DT_NONE {
-                self.vm.store.set(actor, classes::Actor::DrawType, Value::Byte(DT_NONE));
+            if corona {
+                self.vm.filter_corona(actor);
             }
             let Some(sight) = job.sight.as_ref().filter(|_| !job.visible.contains(&actor)) else { continue };
-            let Some(held) = marks.held.get_mut(&actor) else { continue };
+            let Some(held) = marks.held.get_mut(actor) else { continue };
             let shape = held.shape.get_or_insert_with(|| {
                 let bounds = self.vm.render_box(actor);
                 let zones = self.vm.static_world().box_zones(bounds[0], bounds[1]);
@@ -318,6 +393,32 @@ mod tests {
         let walk = walk_of(&right_of_zero, &behind_ten);
         assert!(!in_view_volumes(&walk, 3, Vec3::new(11.0, 0.0, 0.0), Vec3::new(12.0, 1.0, 1.0)));
         assert!(in_view_volumes(&walk, 3, Vec3::new(9.0, 0.0, 0.0), Vec3::new(12.0, 1.0, 1.0)));
+    }
+
+    #[test]
+    fn the_held_table_keeps_and_drops_entries_as_a_map_would() {
+        let held = |used| Held { since: 0, used, look: Look::Primitive, forced: NameId::NONE, shape: None };
+        let mut table = HeldTable::default();
+        for id in [5, 2, 9, 7] {
+            table.push(ObjectId(id), held(1));
+        }
+        for id in [2, 7] {
+            table.get_mut(ObjectId(id)).expect("pushed").used = 2;
+        }
+        table.retain_used(2);
+        let kept: Vec<u32> = (0..12).filter(|&id| table.get_mut(ObjectId(id)).is_some()).collect();
+        assert_eq!(kept, [2, 7]);
+        table.push(ObjectId(5), held(3));
+        assert!(table.get_mut(ObjectId(5)).is_some_and(|held| held.used == 3) && table.get_mut(ObjectId(7)).is_some_and(|held| held.used == 2));
+    }
+
+    #[test]
+    fn object_bits_hold_exactly_the_last_ids_filled() {
+        let mut bits = ObjectBits::default();
+        bits.fill(&[ObjectId(3), ObjectId(64), ObjectId(200)]);
+        bits.fill(&[ObjectId(64), ObjectId(130)]);
+        let held: Vec<u32> = (0..300).filter(|&id| bits.contains(ObjectId(id))).collect();
+        assert_eq!(held, [64, 130]);
     }
 
     #[test]

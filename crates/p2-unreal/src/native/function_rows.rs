@@ -1,10 +1,6 @@
-//! The retail natives and events we do not handle, each with its reason; every other one is routed or sent.
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
-    /// Only network play uses it.
     Network,
-    /// Only the editor or the command-line tools use it.
     Editor,
     /// Retail's C++ never sends this event; scripts call it, and our VM runs them.
     Script,
@@ -28,8 +24,6 @@ const WARP_ZONE_INFO: &str = "WarpZoneInfo";
 
 const CLIENT_MESSAGE: &str = "ClientMessage";
 const RENDER_OVERLAYS: &str = "RenderOverlays";
-
-const DEMO_ONLY: &str = "retail sends it only from demo recording and playback (DEMOREC, DEMOPLAY), a net-driver feature our engine lacks, so it is never sent";
 
 /// A `Stub` keeps its route; any other reason leaves the function unbound.
 pub const NOT_ROUTED: &[(&str, &str, Why)] = &[];
@@ -56,13 +50,13 @@ pub const EVENTS_NOT_SENT: &[(&str, &str, Why)] = &[
     ("Commandlet", "Main", Why::Editor),
     (ACTOR, "BeginEvent", Why::Script),
     (ACTOR, "BroadcastLocalizedMessage", Why::Script),
-    (ACTOR, "DemoPlaySound", Why::Stub(DEMO_ONLY)),
+    (ACTOR, "DemoPlaySound", Why::Network),
     (ACTOR, "EndEvent", Why::Script),
     (ACTOR, "FinishedInterpolation", Why::Script),
     (ACTOR, "KilledBy", Why::Script),
     (ACTOR, "PostTeleport", Why::Script),
     (ACTOR, "PreTeleport", Why::Script),
-    (ACTOR, "TornOff", Why::Stub(DEMO_ONLY)),
+    (ACTOR, "TornOff", Why::Network),
     (ACTOR, "Trigger", Why::Script),
     (ACTOR, "UnTrigger", Why::Script),
     (ACTOR, "UsedBy", Why::Script),

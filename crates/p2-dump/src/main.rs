@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod retail_layout;
+mod script_writes;
+
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -279,7 +282,7 @@ fn rig_check(pkg: &Package, data: &[u8], asset_path: &Path, mesh_name: &str, out
     let export = pkg
         .exports
         .iter()
-        .find(|export| p2_script::class_name(pkg, export) == "SkeletalMesh" && pkg.name(export.object_name).eq_ignore_ascii_case(mesh_name))
+        .find(|export| p2_script::class_name(pkg, export) == p2_assets::SKELETAL_MESH_CLASS && pkg.name(export.object_name).eq_ignore_ascii_case(mesh_name))
         .with_context(|| format!("no skeletal mesh {mesh_name}"))?;
     let mesh = p2_assets::read_skeletal_mesh(pkg, data, export)?;
     let parents: Vec<usize> = mesh.bones.iter().map(|bone| bone.parent).collect();
@@ -362,6 +365,12 @@ struct WalkTally {
 
 const OUTSIDE_EXAMPLES: usize = 4;
 
+fn volume_margins(seen: &VisibleZones, zone: u8, point: Vector) -> Vec<(f32, usize)> {
+    let Some((planes, volumes, _)) = seen.zone_sets() else { return Vec::new() };
+    let volumes = volumes.get(usize::from(zone)).map_or(&[][..], Vec::as_slice);
+    volumes.iter().map(|volume| (planes[volume.clone()].iter().map(|plane| plane.distance(point)).fold(f32::INFINITY, f32::min), volume.len())).collect()
+}
+
 fn walk_check(pkg: &Package, data: &[u8], loader: &Loader, out: &mut impl Write) -> anyhow::Result<()> {
     let model = level_model(pkg, data)?;
     let portals = ZonePortals::new(&model, Vec::new());
@@ -439,7 +448,7 @@ fn walk_check(pkg: &Package, data: &[u8], loader: &Loader, out: &mut impl Write)
                                     tally.outside_examples.push(format!(
                                         "eye {:.1} {:.1} {:.1} in zone {zone} looking {:.3} {:.3} {:.3} (view {:.0} {:.0}), polygon zones {zones:?} flags {:#x} at {distance:.1}, margins by volume {:?}",
                                         eye.x, eye.y, eye.z, direction.x, direction.y, direction.z, forward.x, forward.y, polygon.poly_flags,
-                                        seen.volume_margins(zones[0], at)
+                                        volume_margins(&seen, zones[0], at)
                                     ));
                                 }
                             }
@@ -647,7 +656,7 @@ fn dump_script_writes(install: &Path, out: &mut impl Write) -> anyhow::Result<()
         let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         let pkg = Package::parse(&data).with_context(|| format!("parsing {}", path.display()))?;
         let mut found = Vec::new();
-        p2_unreal::script_writes(&pkg, &data, &mut found);
+        script_writes::script_writes(&pkg, &data, &mut found);
         for (class, field, writer) in found {
             writers.entry((class, field)).or_default().insert(writer);
         }
@@ -668,7 +677,7 @@ fn native_layouts(install: &Path, mode: &str, out: &Path) -> anyhow::Result<()> 
     let text = match mode {
         GEN_NATIVE => vm.native_header()?,
         GEN_NATIVE_FUNCTIONS => vm.native_functions_header()?,
-        _ => vm.retail_layout()?,
+        _ => retail_layout::retail_layout(&mut vm)?,
     };
     std::fs::write(out, text).with_context(|| format!("writing {}", out.display()))
 }

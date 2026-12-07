@@ -4,6 +4,8 @@ use p2_package::{Export, Package, Reader};
 use crate::Error;
 use crate::read::{array, invalid, skip_array, skip_box, skip_lazy_array, skip_primitive, unsigned, vec3, vec4};
 
+pub const SKELETAL_MESH_CLASS: &str = "SkeletalMesh";
+
 #[derive(Debug, Clone)]
 pub struct SkeletalMesh {
     pub materials: Vec<i32>,

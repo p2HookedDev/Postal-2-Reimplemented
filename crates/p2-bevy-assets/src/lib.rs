@@ -18,10 +18,7 @@ pub use quality::{
     TextureQuality, character_smoothing, set_character_smoothing, set_terrain_detail, set_texture_quality, terrain_detail,
     texture_quality,
 };
-pub use skin::{
-    bone_matrices, frame_matrix, scaled_bone_matrices, scaled_bone_matrices_into, skeletal_mesh_to_meshes, skin_bind,
-    skin_points,
-};
+pub use skin::{bone_matrices, frame_matrix, scaled_bone_matrices, scaled_bone_matrices_into, skeletal_mesh_to_meshes, skin_bind};
 pub use smooth::smoothed_skeletal_mesh;
 pub use terrain::{SectorVertices, alpha_map_image, terrain_layer_mesh, terrain_sector_vertices, terrain_vertex_color};
 pub use texture::{

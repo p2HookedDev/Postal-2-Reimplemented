@@ -72,6 +72,7 @@ pub enum PropertyType {
     Byte,
     Bool,
     Name,
+    Str,
     Object,
     Struct(i32),
 }
@@ -162,6 +163,7 @@ impl PackageBuilder {
             PropertyType::Byte => (TagKind::Byte, Some(NONE)),
             PropertyType::Bool => (TagKind::Bool, None),
             PropertyType::Name => (TagKind::Name, None),
+            PropertyType::Str => (TagKind::Str, None),
             PropertyType::Object => (TagKind::Object, Some(NONE)),
             PropertyType::Struct(reference) => (TagKind::Struct, Some(reference)),
         };

@@ -3,6 +3,7 @@
 mod browser;
 mod controls;
 mod game_dir;
+mod skinning;
 mod walk;
 
 use bevy::DefaultPlugins;

@@ -13,7 +13,7 @@ import package::p2_render::modern::{is_modern, is_see_through};
 import package::p2_render::sun_shadow::{sun_found, sun_index, world_lookup};
 import package::p2_render::surface::{modern_light, modern_surface, pooled_unlit};
 import package::p2_render::color::{to_display, to_linear};
-import package::p2_render::layer_bindings::{apply_layers_uv, combined_base, divides, fogged_light, light_pass_fog, lit_color, moved_rows, moving_base, post_lighting, projected_base_uv, transformed_uv, MOVING_BASE};
+import package::p2_render::layer_bindings::{apply_layers_uv, combined_base, divides, fogged_light, light_pass_fog, lit_color, moved_base_uv, moved_rows, moving_base, post_lighting, transformed_uv, MOVING_BASE};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::glow::tag_glow;
 
@@ -27,13 +27,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let layers = material_layers(in);
     let base_rows = moved_rows(in, layers.moving_row, MOVING_BASE, layers.base_u, layers.base_v);
     let moved = layers.moving_row != 0u && !divides(base_rows);
-@if(VERTEX_UVS_A) {
-    if moved {
-        plain.uv = (moving_base(base_rows) * vec3(in.uv, 1.0)).xy;
-    } else {
-        plain.uv = projected_base_uv(base_rows, in.uv);
-    }
-}
+@if(VERTEX_UVS_A)
+    plain.uv = moved_base_uv(base_rows, moved, in.uv);
     var pbr_input = pbr_input_from_standard_material(plain, is_front);
     if moved {
         pbr_input.material.uv_transform = moving_base(base_rows);

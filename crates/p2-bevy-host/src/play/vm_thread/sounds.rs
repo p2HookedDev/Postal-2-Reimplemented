@@ -125,15 +125,14 @@ impl Simulation {
         let listener = view.map(|view| (view.location, vm.zone_number(view.location)));
         for actor in vm.actors() {
             let Some(ambient) = crate::actors::ambient_actor(vm, actor) else { continue };
-            let radius = if ambient.radius > 0.0 { ambient.radius } else { p2_unreal::AUDIO_DEFAULT_RADIUS };
             let beyond = listener.is_some_and(|(listener, listener_zone)| {
-                let (distance, reach) = ((ambient.location - listener).size(), radius * AUDIO_MAX_RADIUS_MULTIPLIER);
+                let (distance, reach) = ((ambient.location - listener).size(), ambient.radius.abs() * AUDIO_MAX_RADIUS_MULTIPLIER);
                 distance > reach || distance > reach * p2_collision::radius_multiplier(vm.zone_hops_between(vm.zone_number_of(actor), listener_zone))
             });
             if beyond {
                 continue;
             }
-            let attached = view.and_then(|view| view.actor).is_some_and(|target| owner_chain_holds(vm, actor, target));
+            let attached = view.and_then(|view| view.actor).is_some_and(|target| vm.is_owned_by(actor, target));
             let path = ambient_paths.entry(ambient.sound).or_insert_with(|| {
                 let path: Arc<str> = Arc::from(vm.store.object(ambient.sound).path.as_str());
                 new_paths.push(Arc::clone(&path));
@@ -151,12 +150,6 @@ impl Simulation {
         frame.rolloff = self.vm.audio().rolloff;
         frame.stereo = if self.vm.audio().reverse_stereo { sound::Stereo::Reversed } else { sound::Stereo::Normal };
     }
-}
-
-const LONGEST_OWNER_CHAIN: usize = 16;
-
-fn owner_chain_holds(vm: &Vm<Arc<Loader>>, actor: ObjectId, target: ObjectId) -> bool {
-    std::iter::successors(Some(actor), |&held| vm.store.read_or(held, classes::Actor::Owner, None)).take(LONGEST_OWNER_CHAIN).any(|held| held == target)
 }
 
 const SONG_EXTENSION: &str = "ogg";

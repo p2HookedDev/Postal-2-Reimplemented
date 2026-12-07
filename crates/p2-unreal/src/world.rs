@@ -29,6 +29,7 @@ pub(crate) struct World {
     terrain_alphas: FxHashMap<ObjectId, Option<Arc<(u32, u32, Vec<u8>)>>>,
     pub(crate) primitives: crate::collision::Primitives,
     pub(crate) frame: u64,
+    pub(crate) scene_managers: crate::matinee::SceneManagers,
 }
 
 impl World {
@@ -112,6 +113,7 @@ pub(crate) mod trace {
     pub(crate) const ONLY_PROJ_ACTOR: u32 = 0x20;
     pub(crate) const BLOCKING: u32 = 0x40;
     pub(crate) const LEVEL_GEOMETRY: u32 = 0x80;
+    pub(crate) const STOP_AT_FIRST_HIT: u32 = 0x200;
     pub(crate) const CORONA: u32 = 0x2000;
     pub(crate) const WORLD: u32 = MOVERS | LEVEL | LEVEL_GEOMETRY;
     pub(crate) const PROJ_TARGETS: u32 = 0xbf;

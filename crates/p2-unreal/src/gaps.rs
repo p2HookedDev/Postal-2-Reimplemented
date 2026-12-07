@@ -135,46 +135,10 @@ pub fn script_properties(pkg: &Package, data: &[u8], found: &mut impl Extend<(St
             });
         }
     }
-    found.extend(references.into_iter().filter_map(|reference| owner_and_name(pkg, reference)));
+    found.extend(references.into_iter().filter_map(|reference| property_owner_and_name(pkg, reference)));
 }
 
-/// Adds each (class, property, writer) triple, class and property lowercase, where the package's script code assigns
-/// an instance property, an element or member of one, or resizes one; the writer is `Outer.Function`. Out parameters
-/// are not followed.
-pub fn script_writes(pkg: &Package, data: &[u8], found: &mut impl Extend<(String, String, String)>) {
-    const CODE_CLASSES: [&str; 2] = ["Function", "State"];
-    for (export, entry) in pkg.exports.iter().enumerate() {
-        if !pkg.object_name(entry.class_index).is_some_and(|class| CODE_CLASSES.contains(&class)) {
-            continue;
-        }
-        let Ok(Some(object)) = read_export(pkg, data, export) else { continue };
-        let Some(code) = object.as_struct() else { continue };
-        let Ok(statements) = decode_script(pkg, &code.script, code.script_size) else { continue };
-        let writer = format!("{}.{}", pkg.object_name(entry.package_index).unwrap_or_default(), pkg.name(entry.object_name));
-        let mut targets = FxHashSet::default();
-        for statement in &statements {
-            statement.expr.visit(&mut |expr| match expr {
-                Expr::Let { target, .. } | Expr::LetBool { target, .. } | Expr::LetDelegate { target, .. } => targets.extend(written_property(target)),
-                Expr::DynArrayInsert { array, .. } | Expr::DynArrayRemove { array, .. } => targets.extend(written_property(array)),
-                _ => {}
-            });
-        }
-        found.extend(targets.into_iter().filter_map(|reference| owner_and_name(pkg, reference)).map(|(class, name)| (class, name, writer.clone())));
-    }
-}
-
-fn written_property(target: &Expr) -> Option<i32> {
-    match target {
-        Expr::InstanceVariable(reference) => Some(*reference),
-        Expr::BoolVariable(inner) | Expr::DynArrayLength(inner) | Expr::Linked { expr: inner, .. } => written_property(inner),
-        Expr::ArrayElement { array, .. } | Expr::DynArrayElement { array, .. } => written_property(array),
-        Expr::StructMember { value, .. } => written_property(value),
-        Expr::Context { member, .. } => written_property(member),
-        _ => None,
-    }
-}
-
-fn owner_and_name(pkg: &Package, reference: i32) -> Option<(String, String)> {
+pub fn property_owner_and_name(pkg: &Package, reference: i32) -> Option<(String, String)> {
     let index = (reference.unsigned_abs() as usize).checked_sub(1)?;
     let outer = if reference > 0 { pkg.exports.get(index)?.package_index } else { pkg.imports.get(index)?.package_index };
     Some((pkg.object_name(outer)?.to_ascii_lowercase(), pkg.object_name(reference)?.to_ascii_lowercase()))
@@ -214,28 +178,5 @@ mod tests {
         let mut found = FxHashSet::default();
         script_properties(&package, &bytes, &mut found);
         assert_eq!(found, FxHashSet::from_iter([("spawner".to_owned(), "spawnrate".to_owned())]));
-    }
-
-    #[test]
-    fn only_assigned_properties_count_as_written_with_their_function() {
-        let mut builder = PackageBuilder::new("Fixture");
-        let class = builder.class("Spawner", None);
-        let rate = builder.int_property(class, "SpawnRate", 0);
-        let read = builder.int_property(class, "OnlyRead", 0);
-        let function = builder.function(class, "Run", 0);
-        builder.script(
-            function,
-            Script::new()
-                .token(Token::Let)
-                .token(Token::InstanceVariable)
-                .object(rate)
-                .token(Token::InstanceVariable)
-                .object(read),
-        );
-        let bytes = builder.bytes();
-        let package = Package::parse(&bytes).unwrap();
-        let mut found = Vec::new();
-        script_writes(&package, &bytes, &mut found);
-        assert_eq!(found, vec![("spawner".to_owned(), "spawnrate".to_owned(), "Spawner.Run".to_owned())]);
     }
 }

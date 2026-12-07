@@ -3,14 +3,14 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use p2_assets::pose::LocalBone;
+use p2_assets::{SKELETAL_MESH_CLASS, VERT_MESH_CLASS};
 use p2_package::PackageId;
 use p2_script::{ScriptObject, read_export};
 
 use p2_math::{Rotator, Vector};
 
-use crate::bones::{SKELETAL_MESH, VERT_MESH};
 use crate::object_table::ObjectTable;
-use crate::{Error, LoaderRef, NameId, ObjectId, Vm};
+use crate::{ClassId, Error, LoaderRef, NameId, ObjectId, Vm};
 use crate::classes;
 
 mod natives;
@@ -118,8 +118,8 @@ pub(crate) enum MeshKind {
 impl MeshKind {
     pub(crate) fn class(self) -> &'static str {
         match self {
-            Self::Skeletal => SKELETAL_MESH,
-            Self::Vertex => VERT_MESH,
+            Self::Skeletal => SKELETAL_MESH_CLASS,
+            Self::Vertex => VERT_MESH_CLASS,
         }
     }
 }
@@ -164,7 +164,8 @@ pub(crate) struct Anims {
     instances: ObjectTable<Box<Instance>>,
     sequences: FxHashMap<ObjectId, Option<Arc<[Sequence]>>>,
     default_anims: FxHashMap<ObjectId, Option<ObjectId>>,
-    probe_masks: FxHashMap<(PackageId, usize), (u64, u64)>,
+    class_probes: Vec<Option<(u64, u64)>>,
+    state_probes: Vec<Option<(u64, u64)>>,
     notify_objects: FxHashMap<(PackageId, usize), Option<ObjectId>>,
     mesh_kinds: FxHashMap<ObjectId, Option<MeshKind>>,
 }
@@ -179,6 +180,23 @@ impl Anims {
     pub(crate) fn forget_skeletal_meshes(&mut self) {
         self.mesh_kinds.clear();
     }
+
+    fn probe_slot(&mut self, slot: ProbeSlot) -> &mut Option<(u64, u64)> {
+        let (list, at) = match slot {
+            ProbeSlot::Class(class) => (&mut self.class_probes, class.0 as usize),
+            ProbeSlot::State(key) => (&mut self.state_probes, key as usize),
+        };
+        if list.len() <= at {
+            list.resize(at + 1, None);
+        }
+        &mut list[at]
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ProbeSlot {
+    Class(ClassId),
+    State(u32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -241,20 +259,28 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn is_probing(&mut self, object: ObjectId, bit: u32) -> Result<bool, Error> {
-        let Some(class) = self.store.object(object).class else { return Ok(false) };
+        if self.store.object(object).class.is_none() {
+            return Ok(false);
+        }
         if !self.has_state_frame(object) {
             return Ok(true);
         }
-        let class = (self.store.class(class).package, self.store.class(class).export);
-        let node = self.script.states.of(object).map_or(class, |s| s.state);
-        let (class_probe, _) = self.probe_masks(class)?;
-        let (probe, ignore) = self.probe_masks(node)?;
-        let disabled = self.script.states.probes_disabled.get(&object).copied().unwrap_or(0);
-        Ok((class_probe | probe) & ignore & !disabled & (1 << bit) != 0)
+        let probes = if self.script.states.fresh.contains(&object) { u64::MAX } else { self.state_probes(object)? };
+        Ok(probes & !self.script.states.probes_disabled(object) & (1 << bit) != 0)
     }
 
-    fn probe_masks(&mut self, node: (PackageId, usize)) -> Result<(u64, u64), Error> {
-        if let Some(&masks) = self.media.anims.probe_masks.get(&node) {
+    pub(crate) fn state_probes(&mut self, object: ObjectId) -> Result<u64, Error> {
+        let Some(class) = self.store.object(object).class else { return Ok(0) };
+        let class_masks = self.probe_masks(ProbeSlot::Class(class), (self.store.class(class).package, self.store.class(class).export))?;
+        let (probe, ignore) = match self.script.states.of(object).map(|s| (s.key, s.state)) {
+            Some((key, state)) => self.probe_masks(ProbeSlot::State(key), state)?,
+            None => class_masks,
+        };
+        Ok((class_masks.0 | probe) & ignore)
+    }
+
+    fn probe_masks(&mut self, slot: ProbeSlot, node: (PackageId, usize)) -> Result<(u64, u64), Error> {
+        if let Some(masks) = *self.media.anims.probe_slot(slot) {
             return Ok(masks);
         }
         let loaded = self.loader.package(node.0);
@@ -263,7 +289,7 @@ impl<L: LoaderRef> Vm<L> {
             Some(ScriptObject::Class(class)) => (class.base.probe_mask, class.base.ignore_mask),
             _ => (0, u64::MAX),
         };
-        self.media.anims.probe_masks.insert(node, masks);
+        *self.media.anims.probe_slot(slot) = Some(masks);
         Ok(masks)
     }
 
@@ -274,6 +300,12 @@ impl<L: LoaderRef> Vm<L> {
     fn instance(&self, actor: ObjectId) -> Option<&Instance> {
         let instance: &Instance = self.media.anims.instances.get(actor)?;
         (Some((instance.mesh, instance.kind)) == self.animated_mesh(actor)).then_some(instance)
+    }
+
+    /// `instance` with `animated_mesh` already read: valid until script runs again.
+    fn instance_with(&self, actor: ObjectId, animated: Option<(ObjectId, MeshKind)>) -> Option<&Instance> {
+        let instance: &Instance = self.media.anims.instances.get(actor)?;
+        (Some((instance.mesh, instance.kind)) == animated).then_some(instance)
     }
 
     fn instance_mut(&mut self, actor: ObjectId) -> Option<&mut Instance> {
@@ -298,8 +330,19 @@ impl<L: LoaderRef> Vm<L> {
         instance.channels.get(instance.slot(channel)?)
     }
 
+    fn channel_with(&self, actor: ObjectId, animated: Option<(ObjectId, MeshKind)>, channel: i32) -> Option<&AnimChannel> {
+        let instance = self.instance_with(actor, animated)?;
+        instance.channels.get(instance.slot(channel)?)
+    }
+
     pub(crate) fn channel_mut(&mut self, actor: ObjectId, channel: i32) -> Option<&mut AnimChannel> {
-        let (mesh, _) = self.animated_mesh_kept(actor)?;
+        let animated = self.animated_mesh_kept(actor);
+        self.channel_mut_with(actor, animated, channel)
+    }
+
+    /// Call only after a `channel_mut` has cached the instance's mesh since the cache was last cleared.
+    fn channel_mut_with(&mut self, actor: ObjectId, animated: Option<(ObjectId, MeshKind)>, channel: i32) -> Option<&mut AnimChannel> {
+        let (mesh, _) = animated?;
         let instance = self.media.anims.instances.get_mut(actor).filter(|i| i.mesh == mesh)?;
         let slot = instance.slot(channel)?;
         instance.channels.get_mut(slot)
@@ -393,6 +436,62 @@ mod tests {
             let kept = vm.media.anims.instances.get(pawn).map(|instance| instance.mesh);
             assert_eq!(kept, Some(if kind == MeshKind::Skeletal { new } else { old }));
         }
+    }
+
+    #[test]
+    fn a_pass_steps_each_channel_of_the_mesh_and_leaves_a_mesh_without_an_instance_unread() {
+        use crate::Value;
+        use crate::enums::EDrawType;
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let actor = package.class("Actor", None);
+        package.property(actor, "Mesh", PropertyType::Object, 0);
+        package.property(actor, "DrawType", PropertyType::Byte, 0);
+        let dir = package.write_to_temp("animation-pass").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let class = vm.find_class("Fixture", "Actor").unwrap();
+        let [pawn, mesh, other] = [(); 3].map(|()| vm.new_object(class, None));
+        vm.media.anims.mesh_kinds.insert(mesh, Some(MeshKind::Skeletal));
+        vm.store.set(pawn, classes::Actor::Mesh, Value::Object(Some(mesh)));
+        vm.store.set(pawn, classes::Actor::DrawType, Value::Byte(EDrawType::Mesh as u8));
+        let channels = [
+            AnimChannel { sequence: NameId(5), rate: 0.5, frame: 0.25, last: 0.75, looping: true, blending: Some((1.0, 0.25)), ..AnimChannel::default() },
+            AnimChannel { sequence: NameId(6), rate: 2.0, frame: 0.625, last: 0.75, ..AnimChannel::default() },
+        ];
+        for (index, channel) in (0..).zip(channels) {
+            *vm.valid_channel(pawn, index).unwrap() = channel;
+        }
+        vm.update_animation(pawn, 0.125).unwrap();
+        let state = |vm: &Vm<Arc<p2_package::Loader>>, index| vm.channel(pawn, index).map(|c| (c.frame, c.rate, c.blend_alpha, c.blending));
+        assert_eq!(state(&vm, 0), Some((0.3125, 0.5, 0.5, Some((1.0, 0.125)))));
+        assert_eq!(state(&vm, 1), Some((0.75, 0.0, 0.0, None)));
+
+        vm.store.set(pawn, classes::Actor::Mesh, Value::Object(Some(other)));
+        vm.update_animation(pawn, 0.125).unwrap();
+        assert!(!vm.media.anims.mesh_kinds.contains_key(&other));
+    }
+
+    #[test]
+    fn a_pass_caches_the_mesh_kind_again_after_a_loader_change_cleared_it() {
+        use crate::Value;
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let actor = package.class("Actor", None);
+        package.property(actor, "Mesh", PropertyType::Object, 0);
+        let dir = package.write_to_temp("animation-pass-kind").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let class = vm.find_class("Fixture", "Actor").unwrap();
+        let pawn = vm.new_object(class, None);
+        let body = vm.stub("Fixture.Body", SKELETAL_MESH_CLASS);
+        vm.store.set(pawn, classes::Actor::Mesh, Value::Object(Some(body)));
+        assert!(vm.valid_channel(pawn, 0).is_some());
+        vm.media.anims.forget_skeletal_meshes();
+        vm.update_animation(pawn, 0.125).unwrap();
+        assert_eq!(vm.media.anims.mesh_kinds.get(&body), Some(&Some(MeshKind::Skeletal)));
     }
 }
 

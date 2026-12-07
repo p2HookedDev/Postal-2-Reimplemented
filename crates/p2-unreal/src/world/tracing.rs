@@ -5,15 +5,17 @@ use p2_math::Vector;
 use p2_script::{Objects, Source};
 use crate::native_id::group;
 use crate::natives::vector_arg;
+use crate::collision::Placement;
+use crate::hash::Gather;
 use crate::physics::CYLINDER_PULL_BACK;
 use crate::{Error, LoaderRef, ObjectId, Value, Vm};
 use super::{LineBlocking, trace};
 use crate::classes;
 
-const OWNER_CHAIN: usize = 64;
 const ACTOR_CHECK_PAST_BSP: f32 = 5.0;
 const ACTOR_CHECK_PAST_TERRAIN: f32 = 20.0;
 const ACTOR_CHECK_EPSILON: f32 = 1e-4;
+const GATHER_PAST_UNITS: f32 = 8.0;
 const TERRAIN_LAYERS: usize = 32;
 
 struct LayerAlpha {
@@ -39,6 +41,11 @@ fn strongest_layer(layers: &[LayerAlpha], (x, y): (usize, usize), (width, height
 fn actor_check_share(start: Vector, level_hit: &Hit, past: f32) -> f32 {
     let distance = (level_hit.location - start).size();
     (level_hit.time * (distance + past) / (distance + ACTOR_CHECK_EPSILON)).min(1.0)
+}
+
+fn gather_end(start: Vector, end: Vector, length: f32, share: f32) -> Vector {
+    let gathered = share + CYLINDER_PULL_BACK + GATHER_PAST_UNITS / length;
+    if gathered < 1.0 { start.lerp(end, gathered) } else { end }
 }
 
 fn keep_earliest(best: &mut Option<(Option<ObjectId>, Hit)>, actor: Option<ObjectId>, hit: Hit) -> bool {
@@ -102,11 +109,14 @@ impl<L: LoaderRef> Vm<L> {
         if self.world.moving_geometry.is_empty() {
             return false;
         }
-        let nearby = self.collision_hash().near([location.x - reach, location.y - reach], [location.x + reach, location.y + reach]);
+        let nearby = self.collision_hash().near([location.x - reach, location.y - reach], [location.x + reach, location.y + reach], Gather::Traced);
         let found = nearby.iter().any(|e| {
             Some(e.actor) != ignored && self.world.is_moving_geometry(e.actor) && {
-                self.fill_shape(e.actor);
-                self.moving_geometry_encroached(e.actor, location, extent)
+                let placed = self.primitive_placement(e.actor);
+                if let Some(found) = placed {
+                    self.fill_shape_at(e.actor, found);
+                }
+                self.moving_geometry_encroached(e.actor, placed.map(|(.., placement)| placement), location, extent)
             }
         });
         self.give_entries(nearby);
@@ -136,7 +146,7 @@ impl<L: LoaderRef> Vm<L> {
         self.world.statics.bsp_encroached(location, extent)
     }
 
-    fn moving_geometry_encroached(&self, actor: ObjectId, location: Vector, extent: Vector) -> bool {
+    fn moving_geometry_encroached(&self, actor: ObjectId, placement: Option<Placement>, location: Vector, extent: Vector) -> bool {
         if self.store.is_deleted(actor)
             || !self.store.read_or(actor, classes::Actor::bCollideActors, false)
             || !self.store.read_or(actor, classes::Actor::bBlockNonZeroExtentTraces, false)
@@ -144,8 +154,8 @@ impl<L: LoaderRef> Vm<L> {
         {
             return false;
         }
-        match self.primitive_placement(actor) {
-            Some((_, _, placement)) => self.placed_shape(actor, &placement).is_some_and(|shape| p2_collision::mesh_box_overlaps([&*shape.boxes], location, extent)),
+        match placement {
+            Some(placement) => self.placed_shape(actor, &placement).is_some_and(|shape| p2_collision::mesh_box_overlaps([&*shape.boxes], location, extent)),
             None => {
                 let (radius, height) = self.store.collision_size(actor);
                 crate::actors::cylinders_meet(self.store.vector(actor, classes::Actor::Location), location, radius + extent.x, height + extent.z)
@@ -191,10 +201,10 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn owner_chain(&self, actor: ObjectId) -> impl Iterator<Item = ObjectId> {
-        std::iter::successors(Some(actor), |&at| self.store.read_or(at, classes::Actor::Owner, None)).take(OWNER_CHAIN)
+        std::iter::successors(Some(actor), |&at| self.store.read_or(at, classes::Actor::Owner, None)).take(self.store.objects.len())
     }
 
-    pub(crate) fn is_owned_by(&self, actor: ObjectId, owner: ObjectId) -> bool {
+    pub fn is_owned_by(&self, actor: ObjectId, owner: ObjectId) -> bool {
         self.owner_chain(actor).any(|at| at == owner)
     }
 
@@ -243,9 +253,13 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn first_hit(&mut self, start: Vector, end: Vector, extent: Vector, source: Option<ObjectId>, flags: u32) -> Option<(Option<ObjectId>, Hit)> {
+        self.first_hit_and_node(start, end, extent, source, flags).0
+    }
+
+    pub(super) fn first_hit_and_node(&mut self, start: Vector, end: Vector, extent: Vector, source: Option<ObjectId>, flags: u32) -> (Option<(Option<ObjectId>, Hit)>, Option<usize>) {
         let mut best = None;
-        self.line_check_each(start, end, extent, source, flags, |actor, hit| keep_earliest(&mut best, actor, hit));
-        best
+        let node = self.line_check_each(start, end, extent, source, flags, |actor, hit| keep_earliest(&mut best, actor, hit));
+        (best, node)
     }
 
     /// It stops at the first primitive found, not the nearest.
@@ -261,7 +275,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn any_hit(&mut self, start: Vector, end: Vector, extent: Vector, source: Option<ObjectId>, flags: u32) -> bool {
         let mut blocked = false;
-        self.line_check_each(start, end, extent, source, flags, |_, _| {
+        self.line_check_each(start, end, extent, source, flags | trace::STOP_AT_FIRST_HIT, |_, _| {
             blocked = true;
             true
         });
@@ -310,7 +324,8 @@ impl<L: LoaderRef> Vm<L> {
         let timed = self.diagnostics.count_work.then(std::time::Instant::now);
         self.count(crate::profiling::Work::Trace);
         let level = if flags & trace::LEVEL == 0 { None } else { self.trace_level(start, end, extent) };
-        let meshes = if flags & trace::LEVEL_GEOMETRY == 0 { None } else { self.trace_static_meshes(start, end, extent).map(|(actor, hit)| (actor, hit, None)) };
+        let stopped = level.is_some() && flags & trace::STOP_AT_FIRST_HIT != 0;
+        let meshes = if flags & trace::LEVEL_GEOMETRY == 0 || stopped { None } else { self.trace_static_meshes(start, end, extent).map(|(actor, hit)| (actor, hit, None)) };
         let actor_share = level.as_ref().map_or(1.0, |(actor, hit, _)| actor_check_share(start, hit, if *actor == self.level { ACTOR_CHECK_PAST_BSP } else { ACTOR_CHECK_PAST_TERRAIN }));
         let level_hit = level.into_iter().chain(meshes).min_by(|a, b| a.1.time.total_cmp(&b.1.time));
         let timed = timed.map(|started| {
@@ -320,7 +335,7 @@ impl<L: LoaderRef> Vm<L> {
         let node = level_hit.and_then(|(.., node)| node);
         if let Some((actor, hit, _)) = level_hit {
             reach = hit.time;
-            if visit(actor, hit) {
+            if visit(actor, hit) || stopped {
                 return node;
             }
         }
@@ -330,11 +345,9 @@ impl<L: LoaderRef> Vm<L> {
         let zero_extent = extent == Vector::ZERO;
         let blocks_traces = if zero_extent { classes::Actor::bBlockZeroExtentTraces } else { classes::Actor::bBlockNonZeroExtentTraces };
         let length = (end - start).size();
-        let candidates = self.colliders_along([start.x, start.y], [end.x, end.y], extent.x.max(extent.y));
-        let mut source_owners = [None; OWNER_CHAIN];
-        for (slot, owner) in source_owners.iter_mut().zip(source.into_iter().flat_map(|s| self.owner_chain(s))) {
-            *slot = Some(owner);
-        }
+        let ragdolls = zero_extent && !self.karma.ragdolls.is_empty();
+        let gathered = gather_end(start, end, length, if ragdolls { actor_share } else { reach });
+        let candidates = self.colliders_along([start.x, start.y], [gathered.x, gathered.y], extent.x.max(extent.y));
         let static_shape = if zero_extent { super::cached::LINE } else { super::cached::BOX };
         for entry in &candidates {
             let actor = entry.actor;
@@ -343,21 +356,23 @@ impl<L: LoaderRef> Vm<L> {
                 || self.store.is_deleted(actor)
                 || !self.store.read_or(actor, classes::Actor::bCollideActors, false)
                 || !self.store.read_or(actor, blocks_traces, false)
-                || source_owners.iter().map_while(|&owner| owner).any(|owner| owner == actor)
+                || source.is_some_and(|source| self.is_owned_by(source, actor))
                 || !self.should_trace(actor, source, flags)
             {
                 continue;
             }
             self.count(crate::profiling::Work::TraceCandidate);
-            let ragdoll = if zero_extent { self.ragdoll_line_check(actor, start, end) } else { None };
+            let ragdoll = if zero_extent { self.ragdoll_line_check(actor, start, end, actor_share) } else { None };
             if ragdoll.is_some() {
                 self.count(crate::profiling::Work::TraceRagdoll);
             }
             let hit = if let Some(hit) = ragdoll {
                 hit
-            } else if let Some((min, max)) = self.shape_reach(actor) {
+            } else if let Some(found) = self.primitive_placement(actor)
+                && let Some((min, max)) = self.shape_reach_at(actor, found)
+            {
                 let near = segment_near_box(start, end, min - extent, max + extent);
-                near.then(|| self.fill_shape(actor).and_then(|placement| self.placed_shape(actor, &placement))).flatten().and_then(|shape| {
+                near.then(|| self.fill_shape_at(actor, found).and_then(|placement| self.placed_shape(actor, &placement))).flatten().and_then(|shape| {
                     let primitive = if shape.model { Primitive::Brush } else { Primitive::StaticMesh };
                     let units = if zero_extent { line_pull_back_units(primitive, length) } else { pull_back_units(primitive, length) };
                     if zero_extent { mesh_line_check([&*shape.lines], start, end) } else { mesh_box_check([&*shape.boxes], start, end, extent) }
@@ -400,8 +415,7 @@ impl<L: LoaderRef> Vm<L> {
         };
         let extent = vector_arg(args, 5).unwrap_or(Vector::ZERO);
         let flags = if actors { trace::PROJ_TARGETS } else { trace::WORLD };
-        let mut first = None;
-        let node = self.line_check_each(start, end, extent, this, flags, |actor, hit| keep_earliest(&mut first, actor, hit));
+        let (first, node) = self.first_hit_and_node(start, end, extent, this, flags);
         let Some((actor, hit)) = first else {
             // A miss still writes the zeroed result: scripts keeping `HitLocation` see (0, 0, 0), not the previous hit.
             for slot in args.iter_mut().take(2) {
@@ -479,9 +493,7 @@ impl<L: LoaderRef> Vm<L> {
         let shape = self.fill_shape(mesh_actor).and_then(|placement| self.placed_shape(mesh_actor, &placement))?;
         let (_, _, triangle) = mesh_line_check_at([&*shape.lines], start, end)?;
         let slot = shape.lines.slot(triangle)? as usize;
-        if let Some(Value::Array(skins)) = self.store.get(mesh_actor, classes::Actor::Skins)
-            && let Some(&Value::Object(Some(skin))) = skins.get(slot)
-        {
+        if let Some(Value::Object(Some(skin))) = self.store.element_of(mesh_actor, classes::Actor::Skins, slot) {
             self.load_stub(skin);
             return Some(skin);
         }
@@ -543,5 +555,47 @@ mod tests {
         assert_eq!(strongest_layer(&layers, (2, 0), (4, 4)), Some(ObjectId(2)));
         assert_eq!(strongest_layer(&layers, (3, 3), (4, 4)), Some(ObjectId(3)));
         assert_eq!(strongest_layer(&layers, (0, 2), (4, 4)), None);
+    }
+
+    #[test]
+    fn the_actor_gather_reaches_past_every_pulled_back_hit_it_can_keep() {
+        use p2_math::Vector;
+        use super::gather_end;
+        let (start, end) = (Vector::new(-100.0, 20.0, 5.0), Vector::new(49_900.0, 20.0, 5.0));
+        let length = (end - start).size();
+        let reach = 0.25;
+        let farthest_raw_hit = start.lerp(end, reach + 4.0 / length + crate::physics::CYLINDER_PULL_BACK);
+        let gathered = gather_end(start, end, length, reach);
+        assert!(gathered.x > farthest_raw_hit.x && gathered.x < end.x, "{gathered:?}");
+        assert_eq!(gather_end(start, end, length, 1.0), end);
+        assert_eq!(gather_end(start, end, length, f32::NAN), end);
+        assert_eq!(gather_end(start, start, 0.0, 0.0), start);
+        let short = Vector::new(-90.0, 20.0, 5.0);
+        assert_eq!(gather_end(start, short, 10.0, 0.5), short);
+    }
+
+    #[test]
+    fn the_owner_chain_has_no_depth_limit_and_an_owner_loop_ends() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        use crate::{Value, Vm, classes};
+        let mut package = PackageBuilder::new("Fixture");
+        let class = package.class("Actor", None);
+        package.property(class, "Owner", PropertyType::Object, 0);
+        let dir = package.write_to_temp("owner-chain-depth").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let class = vm.find_class("Fixture", "Actor").unwrap();
+        let chain: Vec<ObjectId> = (0..100).map(|_| vm.new_object(class, None)).collect();
+        for pair in chain.windows(2) {
+            vm.store.set(pair[0], classes::Actor::Owner, Value::Object(Some(pair[1])));
+        }
+        assert!(vm.is_owned_by(chain[0], chain[99]));
+        assert!(vm.is_owned_by(chain[5], chain[5]));
+        assert!(!vm.is_owned_by(chain[99], chain[0]));
+        assert!(vm.in_owner_chain(chain[0], chain[99]) && !vm.in_owner_chain(chain[5], chain[5]));
+        vm.store.set(chain[99], classes::Actor::Owner, Value::Object(Some(chain[0])));
+        let stranger = vm.new_object(class, None);
+        assert!(!vm.is_owned_by(chain[0], stranger));
     }
 }

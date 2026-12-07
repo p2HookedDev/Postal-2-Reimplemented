@@ -177,7 +177,7 @@ impl ZonePortals {
     }
 
     pub fn visible(&self, eye: Vector, zone: u8, view: &[Plane], seen: &mut VisibleZones) {
-        let VisibleZones { walked, capped, planes, volumes, open, occluders, antiportals_used, actors_used, antiportal_sides, portal_sides, whole, queue } =
+        let VisibleZones { walked, capped, planes, volumes, open, occluders, antiportals_used, actors_used, antiportal_sides, portal_sides, whole, queue, clip_scratch } =
             seen;
         *walked = false;
         *capped = false;
@@ -260,8 +260,8 @@ impl ZonePortals {
                     planes.extend_from_within(volume.clone());
                     true
                 } else {
-                    let clipped = clip(&portal.polygon, &planes[volume.clone()]);
-                    through(eye, &clipped, &portal.plane, side, planes)
+                    let clipped = clip(&portal.polygon, &planes[volume.clone()], clip_scratch);
+                    through(eye, clipped, &portal.plane, side, planes)
                 };
                 if !opens {
                     continue;
@@ -303,6 +303,7 @@ pub struct VisibleZones {
     portal_sides: Vec<f32>,
     whole: Vec<bool>,
     queue: VecDeque<(u8, usize)>,
+    clip_scratch: [Vec<Vector>; 2],
 }
 
 impl VisibleZones {
@@ -321,13 +322,6 @@ impl VisibleZones {
     #[expect(clippy::type_complexity, reason = "the walk's own layout, read as it is")]
     pub fn zone_sets(&self) -> Option<(&[Plane], &[Vec<Range<usize>>], &[Vec<Range<usize>>])> {
         self.walked.then_some((self.planes.as_slice(), self.volumes.as_slice(), self.occluders.as_slice()))
-    }
-
-    /// For each view volume of `zone`: how far `point` lies inside its nearest plane (negative: outside), and its
-    /// plane count. For checking the walk against sight lines.
-    pub fn volume_margins(&self, zone: u8, point: Vector) -> Vec<(f32, usize)> {
-        let volumes = self.volumes.get(usize::from(zone)).map_or(&[][..], Vec::as_slice);
-        volumes.iter().map(|volume| (self.planes[volume.clone()].iter().map(|plane| plane.distance(point)).fold(f32::INFINITY, f32::min), volume.len())).collect()
     }
 
     pub fn sees(&self, zone: u8, min: Vector, max: Vector) -> bool {
@@ -395,13 +389,15 @@ fn hull(points: &[Vector], plane: Plane) -> Vec<Vector> {
     chain
 }
 
-fn clip(polygon: &[Vector], planes: &[Plane]) -> Vec<Vector> {
-    let mut out = polygon.to_vec();
+fn clip<'a>(polygon: &[Vector], planes: &[Plane], [out, input]: &'a mut [Vec<Vector>; 2]) -> &'a [Vector] {
+    out.clear();
+    out.extend_from_slice(polygon);
     for plane in planes {
         if out.len() < 3 {
             break;
         }
-        let input = std::mem::take(&mut out);
+        std::mem::swap(out, input);
+        out.clear();
         for (i, &a) in input.iter().enumerate() {
             let b = input[(i + 1) % input.len()];
             let (da, db) = (plane.distance(a), plane.distance(b));
@@ -662,6 +658,37 @@ mod tests {
         assert!(seen.reached(3));
         assert!(seen.sees(3, [10.0, 2.5, -0.1].into(), [10.2, 2.7, 0.1].into()));
         assert!(!seen.sees(3, [10.0, -0.1, -0.1].into(), [10.2, 0.1, 0.1].into()));
+    }
+
+    #[test]
+    fn a_clip_through_kept_scratch_matches_a_clip_into_new_polygons() {
+        let fresh = |polygon: &[Vector], planes: &[Plane]| {
+            let mut out = polygon.to_vec();
+            for plane in planes {
+                if out.len() < 3 {
+                    break;
+                }
+                let input = std::mem::take(&mut out);
+                for (i, &a) in input.iter().enumerate() {
+                    let b = input[(i + 1) % input.len()];
+                    let (da, db) = (plane.distance(a), plane.distance(b));
+                    if da >= 0.0 {
+                        out.push(a);
+                    }
+                    if (da >= 0.0) != (db >= 0.0) {
+                        out.push(a.lerp(b, da / (da - db)));
+                    }
+                }
+            }
+            out
+        };
+        let planes = [[0.0, 1.0, 0.3, 0.2], [0.0, -0.7, 1.0, 0.45], [0.2, 0.1, -1.0, 0.6], [0.0, 1.0, 0.0, -5.0]].map(Plane::from);
+        let mut scratch = [vec![Vector::new(9.0, 9.0, 9.0); 7], Vec::new()];
+        for count in 0..=planes.len() {
+            for polygon in [door().polygon, rect(1.0, [-3.0, 0.5], 2.0)] {
+                assert_eq!(clip(&polygon, &planes[..count], &mut scratch), fresh(&polygon, &planes[..count]).as_slice());
+            }
+        }
     }
 
     #[test]

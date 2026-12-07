@@ -10,7 +10,7 @@ import bevy_pbr::{
 };
 import package::p2_render::projector::{cluster_ranges, decal_list, no_pool, pool_at, pool_mirror, project, wet_color, NO_PROJECTORS, POOL_BASE_TONE, TARGET_BSP};
 import package::p2_render::dynamic_light::{LE_NONE, LE_NON_INCIDENCE};
-import package::p2_render::layer_bindings::{apply_layers_uv, combined_base, lit_color, post_lighting, projected_base_uv, transformed_uv};
+import package::p2_render::layer_bindings::{apply_layers_uv, combined_base, divides, lit_color, moved_base_uv, moved_rows, moving_base, post_lighting, transformed_uv, MOVING_BASE};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::modern::{is_modern, is_see_through, with_light};
@@ -48,10 +48,15 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 @if(VERTEX_COLORS)
     plain.color = vec4(1.0);
     let layers = material_layers(plain);
+    let base_rows = moved_rows(plain, layers.moving_row, MOVING_BASE, layers.base_u, layers.base_v);
+    let moved = layers.moving_row != 0u && !divides(base_rows);
     var projected = plain;
 @if(VERTEX_UVS_A)
-    projected.uv = projected_base_uv(mat2x4(layers.base_u, layers.base_v), plain.uv);
+    projected.uv = moved_base_uv(base_rows, moved, plain.uv);
     var pbr_input = pbr_input_from_standard_material(projected, is_front);
+    if moved {
+        pbr_input.material.uv_transform = moving_base(base_rows);
+    }
     let base_uv = transformed_uv(plain, pbr_input);
     pbr_input.material.base_color = combined_base(vertex_output, pbr_input, layers);
     let base_alpha = pbr_input.material.base_color.a;

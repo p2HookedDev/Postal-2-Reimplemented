@@ -13,7 +13,6 @@ const MAX_STEP_SIDE_Z: f32 = 0.08;
 const MAX_SUBSTEP: f32 = 0.05;
 pub(crate) const MAX_ITERATIONS: u32 = 8;
 const MAX_BASE_CHAIN: usize = 64;
-const MAX_OWNER_CHAIN: usize = 16;
 const BRAKE_STEP: f32 = 0.03;
 pub(crate) const STEP_AGAIN_SQUARED: f32 = 144.0;
 const SLOPE_SLIDE_FRICTION: f32 = 3.3;

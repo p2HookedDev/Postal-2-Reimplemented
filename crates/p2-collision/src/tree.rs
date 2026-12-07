@@ -110,10 +110,17 @@ impl TriangleTree {
         &self.order
     }
 
-    /// As `along`, but each triangle comes as its place in `order`, for a caller that keeps its triangles in walk order.
-    pub fn along_slots(&self, start: Vector, end: Vector, mut limit: f32, mut visit: impl FnMut(usize) -> f32) {
+    pub fn along_slots(&self, start: Vector, end: Vector, limit: f32, visit: impl FnMut(usize) -> f32) {
+        self.walk(start, end, limit, |bounds| bounds, visit);
+    }
+
+    pub fn along_swept(&self, start: Vector, end: Vector, extent: Vector, limit: f32, mut visit: impl FnMut(usize) -> f32) {
+        self.walk(start, end, limit, |bounds| Bounds { min: bounds.min - extent, max: bounds.max + extent }, |slot| visit(self.order[slot] as usize));
+    }
+
+    fn walk(&self, start: Vector, end: Vector, mut limit: f32, grown: impl Fn(Bounds) -> Bounds, mut visit: impl FnMut(usize) -> f32) {
         let inverse = [0, 1, 2].map(|i| 1.0 / (end[i] - start[i]));
-        let entry = |node: u32, limit: f32| box_entry(self.nodes[node as usize].bounds, start, inverse, limit).map(|time| (node, time));
+        let entry = |node: u32, limit: f32| box_entry(grown(self.nodes[node as usize].bounds), start, inverse, limit).map(|time| (node, time));
         if self.nodes.is_empty() {
             return;
         }
