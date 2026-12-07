@@ -24,9 +24,10 @@ use rustc_hash::FxHashMap;
 use super::LampAtlas;
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
 use super::atlas::{GUARD_TEXELS, NEAR, BookRecords, PlainTilesDrawn, record_timed, write_rows};
-use super::cells::{HEADER_TEXELS, RECORD_TEXELS, TILE_GRID_FROM_END, TILES_FROM_END};
+use super::cells::{HEADER_TEXELS, RECORD_TEXELS, DIRECTION_CELLS_FROM_END, TILES_FROM_END};
 use super::faces::DETAIL_UNIT;
 use super::movers::{Drawn, MOST_MOVER_TILES, MoverCaster, MoverTile, MoverTiles};
+use super::direction_cells::LampRange;
 
 pub(super) const FILE: &str = "mover_caster.wesl";
 const MOVER_CASTER_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
@@ -90,25 +91,9 @@ fn forget_under(held: &mut FxHashMap<(u32, u32), Held>, square: &Held) {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct LampRange {
-    lamp: u32,
-    first: u32,
-    count: u32,
-}
-
-fn lamp_ranges(tiles: &[MoverTile]) -> impl Iterator<Item = LampRange> + '_ {
-    let mut first = 0;
-    tiles.chunk_by(|a, b| a.lamp == b.lamp).map(move |run| {
-        let range = LampRange { lamp: run[0].lamp, first, count: run.len() as u32 };
-        first += range.count;
-        range
-    })
-}
-
 fn changed_ranges<'a>(before: &'a [LampRange], now: &'a [LampRange]) -> impl Iterator<Item = (u32, [f32; 4])> + 'a {
     let lost = before.iter().filter(move |old| now.iter().all(|range| range.lamp != old.lamp)).map(|old| (old.lamp, [0.0; 4]));
-    let fresh = now.iter().filter(move |range| !before.contains(range)).map(|range| (range.lamp, [range.first as f32, range.count as f32, 0.0, 0.0]));
+    let fresh = now.iter().filter(move |range| !before.contains(range)).map(|range| (range.lamp, range.texel()));
     lost.chain(fresh)
 }
 
@@ -120,7 +105,7 @@ struct CasterLayouts {
 
 #[derive(Default)]
 pub(super) struct MoverDraw {
-    tile_grid: Vec<[f32; 4]>,
+    cell_rows: Vec<[f32; 4]>,
     tile_row: Vec<[f32; 4]>,
     layouts: Option<CasterLayouts>,
     pipelines: [FxHashMap<MeshVertexBufferLayoutRef, Option<CachedRenderPipelineId>>; 2],
@@ -129,7 +114,6 @@ pub(super) struct MoverDraw {
     key: Option<(usize, AssetId<Image>, AssetId<Image>)>,
     held: FxHashMap<(u32, u32), Held>,
     ranges: Vec<LampRange>,
-    next_ranges: Vec<LampRange>,
     by_mover: Vec<usize>,
     bytes: Vec<u8>,
     row: Vec<[f32; 4]>,
@@ -313,22 +297,21 @@ pub(super) fn draw_mover_tiles(
         state.key = Some(key);
         state.held.clear();
         state.ranges.clear();
-        state.tile_grid.clear();
+        state.cell_rows.clear();
         state.tile_row.clear();
     }
     let height = book_image.texture_descriptor.size.height;
-    if !movers.tile_grid.is_empty() && state.tile_grid != movers.tile_grid {
-        write_rows(&queue, book_image, height.saturating_sub(TILE_GRID_FROM_END), &movers.tile_grid);
-        state.tile_grid.clone_from(&movers.tile_grid);
+    let cells = &movers.tile_cells;
+    if !cells.rows.is_empty() && state.cell_rows != cells.rows {
+        write_rows(&queue, book_image, height.saturating_sub(DIRECTION_CELLS_FROM_END), &cells.rows);
+        state.cell_rows.clone_from(&cells.rows);
     }
     let tiles = &movers.tiles[..movers.tiles.len().min(MOST_MOVER_TILES)];
-    state.next_ranges.clear();
-    state.next_ranges.extend(lamp_ranges(tiles));
-    for (lamp, texel) in changed_ranges(&state.ranges, &state.next_ranges) {
+    for (lamp, texel) in changed_ranges(&state.ranges, &cells.ranges) {
         records.set(bake, book.id(), HEADER_TEXELS + lamp as usize * RECORD_TEXELS + 5, texel);
     }
     records.write(&queue, book_image);
-    std::mem::swap(&mut state.ranges, &mut state.next_ranges);
+    state.ranges.clone_from(&cells.ranges);
     if tiles.is_empty() {
         return;
     }
@@ -416,6 +399,7 @@ pub(super) fn draw_mover_tiles(
 mod tests {
     use bevy::math::{Mat4, Vec3};
 
+    use super::super::direction_cells::lamp_ranges;
     use super::*;
 
     fn tile(lamp: u32) -> MoverTile {
@@ -440,13 +424,6 @@ mod tests {
         for (at, (got, want)) in floats.iter().zip(expected).enumerate() {
             assert!((got - want).abs() < 1e-5, "float {at}: {got} against {want}");
         }
-    }
-
-    #[test]
-    fn each_lamp_gets_the_run_of_tiles_it_owns_in_the_row() {
-        let tiles = [2, 2, 5, 7, 7, 7].map(tile);
-        let runs: Vec<(u32, u32, u32)> = lamp_ranges(&tiles).map(|range| (range.lamp, range.first, range.count)).collect();
-        assert_eq!(runs, [(2, 0, 2), (5, 2, 1), (7, 3, 3)]);
     }
 
     #[test]

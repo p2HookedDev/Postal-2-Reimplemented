@@ -60,7 +60,6 @@ impl Plugin for ModernGraphicsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<crate::post::debug_view::DebugView>();
         app.add_plugins(crate::lighting::lamps::LampsPlugin);
-        app.add_plugins(crate::lighting::probes::ProbesPlugin);
         app.add_plugins(SunCachePlugin);
         app.add_plugins(crate::hud::overlay_sun::OverlaySunPlugin);
         app.add_plugins(crate::hud::slot_pass::SlotPassPlugin);
@@ -71,7 +70,7 @@ impl Plugin for ModernGraphicsPlugin {
             (
                 apply.run_if(resource_changed::<Settings>),
                 (follow_map_lights, sun_shadows, follow_sun).chain(),
-                view_ambient.after(crate::lighting::probes::follow_probes),
+                view_ambient,
                 (watch_props, sun_casters).chain(),
                 overlay_light.after(apply).after(sun_shadows),
                 follow_view_light.after(apply).after(view_ambient),
@@ -529,8 +528,7 @@ fn overlay_light(
     }
 }
 
-/// Our shaders read the ambient light's alpha as the probe spacing, so a camera with Bevy's default draws black.
-/// `Hdr` too: a mirror camera made at a map load came after `apply`'s last run.
+/// Our shaders read the zone ambient from the ambient light, so a camera keeping Bevy's default is lit wrong.
 fn follow_view_light(
     mut commands: Commands,
     scenes: Query<(&AmbientLight, Option<&ShadowFilteringMethod>, Has<Hdr>), (With<SceneView>, Without<OverlayCamera>, Without<ChildCamera>)>,
@@ -561,7 +559,6 @@ pub fn view_ambient(
     settings: Res<Settings>,
     shown: Option<Res<ShownScene>>,
     level: Res<LevelCollision>,
-    probes: Option<Res<crate::lighting::probes::ProbeAtlas>>,
     mut cameras: Query<(&SceneView, &mut AmbientLight)>,
 ) {
     let environment = shown.as_deref().and_then(|shown| Some((shown, shown.lighting.as_deref()?))).filter(|_| settings.modern_graphics());
@@ -572,7 +569,7 @@ pub fn view_ambient(
                 let position = p2_bevy_assets::to_bevy(view.position - shown.origin);
                 let zone = level.model().map_or(0, |model| p2_collision::point_zone(model, position.into()));
                 let [r, g, b] = environment.zone_ambients.get(usize::from(zone)).copied().unwrap_or_default();
-                let target = LinearRgba::new(r, g, b, probes.as_ref().map_or(0.0, |probes| probes.spacing));
+                let target = LinearRgba::new(r, g, b, 0.0);
                 let color = if ambient.brightness == 1.0 { blend_light(ambient.color.to_linear(), target, step) } else { target };
                 AmbientLight { color: Color::LinearRgba(color), brightness: 1.0, affects_lightmapped_meshes: false }
             }

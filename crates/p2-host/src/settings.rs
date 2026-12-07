@@ -332,7 +332,7 @@ impl ModernLevel {
             Self::LampShadows => (MODERN_LAMP_SHADOWS, 3, 4),
             Self::ContactShadows => (MODERN_CONTACT_SHADOWS, 1, 2),
             Self::Ao => (MODERN_AO, 2, 3),
-            Self::Indirect => (MODERN_INDIRECT, 2, 3),
+            Self::Indirect => (MODERN_INDIRECT, 1, 2),
             Self::AntiAliasing => (MODERN_ANTI_ALIASING, 2, 2),
             Self::Bloom => (MODERN_BLOOM, 5, 10),
             Self::Sharpen => (MODERN_SHARPEN, 4, 10),
@@ -633,9 +633,9 @@ mod tests {
     #[test]
     fn modern_levels_read_numbers_with_the_high_preset_as_default() {
         let high = ModernLevel::ALL.map(|level| with("True", level, "").modern_level(level));
-        assert_eq!(high, [3, 4, 3, 1, 2, 2, 2, 5, 4, 5, 2, 0, 5, 2, 10, 1, 1, 5, 1, 1, 1, 1, 1, 0, 4, 1, 5, 5, 0, 1, 6, 0, 0, 5, 1, 0, 0, 0, 0, 5, 5, 5, 2, 5, 5, 0, 4, 5, 0, 0, 1, 1, 1, 1]);
+        assert_eq!(high, [3, 4, 3, 1, 2, 1, 2, 5, 4, 5, 2, 0, 5, 2, 10, 1, 1, 5, 1, 1, 1, 1, 1, 0, 4, 1, 5, 5, 0, 1, 6, 0, 0, 5, 1, 0, 0, 0, 0, 5, 5, 5, 2, 5, 5, 0, 4, 5, 0, 0, 1, 1, 1, 1]);
         let top = ModernLevel::ALL.map(|level| with("True", level, "99").modern_level(level));
-        assert_eq!(top, [4, 5, 4, 2, 3, 3, 2, 10, 10, 10, 10, 10, 10, 3, 10, 1, 1, 10, 1, 1, 2, 1, 1, 10, 10, 1, 10, 10, 0, 1, 10, 0, 0, 10, 1, 1, 99, 36, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 3, 1, 1, 1, 1]);
+        assert_eq!(top, [4, 5, 4, 2, 3, 2, 2, 10, 10, 10, 10, 10, 10, 3, 10, 1, 1, 10, 1, 1, 2, 1, 1, 10, 10, 1, 10, 10, 0, 1, 10, 0, 0, 10, 1, 1, 99, 36, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 3, 1, 1, 1, 1]);
         assert!(ModernLevel::ALL.iter().all(|&level| with("False", level, "1").modern_level(level) == 0));
         assert_eq!(with("True", ModernLevel::TemporalAa, "True").modern_level(ModernLevel::TemporalAa), 0);
         assert_eq!(with("True", ModernLevel::Wounds, "False").modern_level(ModernLevel::Wounds), 0);

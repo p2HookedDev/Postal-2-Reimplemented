@@ -7,7 +7,6 @@ use p2_render::world::level::{
     bsp_groups, mark_restyled, resolve_mesh_paths, static_collision, static_models, switched_images, terrain_models,
 };
 use p2_render::lighting::lamps::LoadBake;
-use p2_render::world::level_collision::LevelAlbedos;
 use p2_assets::{FinalBlend, FrameBufferBlending, poly_flags};
 use p2_render::world::view::{ChildView, Through};
 use p2_math::{Rotator, Vector};
@@ -138,7 +137,7 @@ impl ScenePhase {
             Self::Terrain => "terrain, waited for",
             Self::BspAndHud => "BSP and HUD, waited for",
             Self::Rest => "rest",
-            Self::Bake => "lamps and probes",
+            Self::Bake => "lamps",
         }
     }
 
@@ -154,7 +153,7 @@ impl ScenePhase {
             Self::Terrain => 150.0,
             Self::BspAndHud => 0.0,
             Self::Rest => 1.0,
-            Self::Bake => 2200.0,
+            Self::Bake => 1900.0,
         }
     }
 }
@@ -365,17 +364,17 @@ impl PreparedScene {
         });
         let (terrain, terrain_assets) = terrain.map_err(|_| LoadError::Panicked { package: package.to_owned() })?;
         t.merge(terrain_assets);
-        let TerrainParts { models: terrain_drawn, sky_models: terrain_sky, static_terrains, terrain_albedos, terrain_sectors, terrains, hidden_terrains, drawn_decorations } = terrain;
+        let TerrainParts { models: terrain_drawn, sky_models: terrain_sky, static_terrains, terrain_sectors, terrains, hidden_terrains, drawn_decorations } = terrain;
         phase(ScenePhase::Terrain);
         let environment = Arc::new(lights.with_terrain(terrain_sectors));
         missing += static_missing;
-        let StaticParts { models: static_drawn, sky_models: static_sky, mut followers, collisions, solid_meshes, lamp_casters, lamp_caster_albedos, lamp_masked, lit_actors, .. } = parts;
+        let StaticParts { models: static_drawn, sky_models: static_sky, mut followers, collisions, solid_meshes, lamp_casters, lamp_masked, lit_actors, .. } = parts;
         followers.extend(pawn_parts.followers);
         let (animated_meshes, vertex_meshes) = (pawn_parts.animated, pawn_parts.vertex_meshes);
         let (attached, drawn_pawns, drawn_attachments) = (pawn_parts.attached, pawn_parts.drawn_pawns, pawn_parts.drawn_attachments);
         let (bsp, hud, bsp_assets) = bsp.join().map_err(|_| LoadError::Panicked { package: package.to_owned() })?;
         let BspBuilt { parts, drawn, polygons } = bsp;
-        let BspParts { mut models, mut sky_models, textured, lit, min, max, atlases, masked_casters: mut lamp_masked_all, material_albedos, shadow_surfaces } =
+        let BspParts { mut models, mut sky_models, textured, lit, min, max, atlases, masked_casters: mut lamp_masked_all, shadow_surfaces } =
             parts.ok_or_else(|| LoadError::NoPolygons { name: name.clone() })?;
         t.merge(bsp_assets);
         for (atlas, handle) in model.light_map_textures.iter().zip(&atlases).filter(|(atlas, _)| !atlas.has_texels()) {
@@ -420,7 +419,6 @@ impl PreparedScene {
                 solid_meshes,
                 lamp_casters,
                 lamp_masked_all,
-                LevelAlbedos { bsp: material_albedos, casters: lamp_caster_albedos, terrains: terrain_albedos },
             )),
             fogs: zone_fogs,
             actors: followers,
@@ -436,7 +434,7 @@ impl PreparedScene {
         let baked = bake_lamps(&mut scene);
         phase(ScenePhase::Bake);
         match (times.last_mut(), baked) {
-            (Some(field), Some(LoadBake::Baked { lamps, probes })) => *field = format!("lamps {} ms, probes {} ms", lamps.as_millis(), probes.as_millis()),
+            (Some(field), Some(LoadBake::Baked { lamps })) => *field = format!("lamps {} ms", lamps.as_millis()),
             (Some(field), Some(LoadBake::Cached)) => field.push_str(" from cache"),
             _ => {}
         }

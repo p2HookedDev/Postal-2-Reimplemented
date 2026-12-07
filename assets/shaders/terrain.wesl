@@ -209,8 +209,11 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     var texture = vec3(0.0);
     // Modern: the layers' surface is blended first and lit once, adapted from NVForever's terrain.wesl.
     var surface_color = vec3(0.0);
-    var surface_normal = normal;
-    for (var k = 0u; k < count; k += 1u) {
+    var surface_normal = vec3(0.0);
+    // Blended top-down, each layer weighted by the share left uncovered; layers under an opaque one go unsampled.
+    var uncovered = 1.0;
+    for (var i = 0u; i < count; i += 1u) {
+        let k = select(i, count - 1u - i, modern);
         var alpha = 1.0;
         if k > 0u {
             alpha = layer_alpha(vertex_output, k, alpha_uv, alpha_dx, alpha_dy);
@@ -245,12 +248,18 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         pbr_input.material.base_color = vec4(texel.rgb, 1.0);
         let wet = wet_color(texel.rgb, pool);
         if modern {
-            surface_color = mix(surface_color, wet, alpha);
-            surface_normal = mix(surface_normal, bumped, alpha);
+            let weight = alpha * uncovered;
+            surface_color += wet * weight;
+            surface_normal += bumped * weight;
+            texture += texel.rgb * weight;
+            uncovered -= weight;
+            if uncovered <= 0.0 {
+                break;
+            }
         } else {
             color = mix(color, retail_lit(wet, vertex_light), alpha);
+            texture = mix(texture, pbr_input.material.base_color.rgb, alpha);
         }
-        texture = mix(texture, pbr_input.material.base_color.rgb, alpha);
     }
 @if(!RETAIL_LIGHT)
     if modern {

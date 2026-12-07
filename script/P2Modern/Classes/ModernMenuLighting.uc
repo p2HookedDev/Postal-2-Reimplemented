@@ -26,8 +26,8 @@ function CreateMenuContents()
 	Combo.AddItem(LevelNames[3]);
 	Combo = AddLevelCombo(6, "ModernAO", 2, 3);
 	AddNames(Combo, 0, 3);
-	Combo = AddLevelCombo(7, "ModernIndirect", 2, 3);
-	AddNames(Combo, 0, 1);
+	Combo = AddLevelCombo(7, "ModernIndirect", 1, 2);
+	AddNames(Combo, 0, 0);
 	Combo.AddItem(LevelNames[3]);
 	Combo.AddItem(LevelNames[4]);
 	AddBack();
@@ -66,5 +66,5 @@ defaultproperties
 	Helps(4)="Larger lamps give wider, softer highlights on surfaces."
 	Helps(5)="Small shadows where objects touch the ground and walls; softer with ambient occlusion on."
 	Helps(6)="Darkens corners, creases and gaps out of direct sunlight."
-	Helps(7)="Bounced light brightens shaded areas; High tints it with the sky colours, Ultra adds screen bounce light."
+	Helps(7)="High lights shaded areas with the colours of the sky; Ultra adds screen bounce light."
 }

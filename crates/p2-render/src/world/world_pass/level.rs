@@ -2,6 +2,7 @@ use super::*;
 use super::cull::cull_world;
 use super::draw::{draw_bucket, material_group};
 use super::queue::{first_bucket, shadow_pipelines, with_buckets};
+use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::camera::Exposure;
 use bevy::diagnostic::FrameCount;
 use bevy::pbr::PrepassViewBindGroup;
@@ -23,6 +24,7 @@ const CASTER_STRIDE: u64 = 256;
 const CASTER_SIZE: u64 = 144;
 const LEVEL_LIGHT_KEY: MeshPipelineKey = MeshPipelineKey::DEPTH_PREPASS.union(MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC).union(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO);
 const EMULATION: &str = "UNCLIPPED_DEPTH_ORTHO_EMULATION";
+const LEVEL_SPAN: &str = "sun level casters";
 const COPY_LABEL: &str = "sun level copy";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -269,7 +271,10 @@ fn draw_level(sources: LevelSources, context: &mut RenderContext<'_, '_>) {
     let Some(copy) = copy else { return };
     let copy_group = device.create_bind_group(COPY_LABEL, &cache.get_bind_group_layout(&layouts.copy), &BindGroupEntries::with_indices(((1, scratch),)));
 
+    let diagnostics = context.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
     let encoder = context.command_encoder();
+    let span = diagnostics.time_span(encoder, LEVEL_SPAN);
     {
         let raw = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("sun level"),
@@ -307,6 +312,7 @@ fn draw_level(sources: LevelSources, context: &mut RenderContext<'_, '_>) {
         }
     }
     copy_to_tile(encoder, &device, &target.texture_view, (copy, &copy_group), layout.tile_corner(drawing as u32), size);
+    span.end(encoder);
 }
 
 fn copy_to_tile(encoder: &mut CommandEncoder, device: &RenderDevice, atlas: &TextureView, (copy, group): (&RenderPipeline, &BindGroup), [x, y]: [u32; 2], size: u32) {

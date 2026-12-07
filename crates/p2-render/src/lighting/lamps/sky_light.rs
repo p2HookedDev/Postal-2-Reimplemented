@@ -50,7 +50,7 @@ const MIPS: u32 = 5;
 const DOWN_MIPS: usize = MIPS as usize - 1;
 const PUBLISHED_WIDTH: u32 = 353;
 const RATE: f32 = 0.1;
-const SKY_LEVEL: u8 = 2;
+const SKY_LEVEL: u8 = 1;
 
 pub(super) fn build(app: &mut App) {
     add_shaders(app, [FILE]);
@@ -354,5 +354,11 @@ mod tests {
         assert_eq!(shader_const(shader, "GROUP_SIDE"), f64::from(GROUP_SIDE));
         assert_eq!(shader_const(shader, "MAP_SIDE"), f64::from(MAP_SIDE));
         assert_eq!(shader_const(shader, "MIP_SIDE"), f64::from(MIP_SIDE));
+    }
+
+    #[test]
+    fn rust_structs_match_the_shader_structs() {
+        use crate::gpu::shader_layouts::shader_layout;
+        shader_layout!(SkyParams as "SkyParams" in FILE, { frame_size, reset, rate });
     }
 }

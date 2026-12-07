@@ -12,7 +12,6 @@ use rustc_hash::FxHashMap;
 use super::{MaterialCache, PendingAssets, SceneAssets, SectionChunks, sections_of_static_mesh};
 use super::static_meshes::grid_cell;
 use crate::lighting::actor_light::keep_for_relighting;
-use crate::world::level_collision::GREY_ALBEDO;
 use crate::world::scene::{MaterialImages, ModelView, SectionView, ZoneCulled, merged_box, points_box};
 
 struct TerrainSurface<'a> {
@@ -213,7 +212,6 @@ pub struct TerrainParts {
     pub models: Vec<ModelView>,
     pub sky_models: Vec<ModelView>,
     pub static_terrains: Vec<p2_assets::Terrain>,
-    pub terrain_albedos: Vec<[f32; 3]>,
     pub terrain_sectors: Vec<crate::lighting::terrain_light::TerrainSector>,
     pub terrains: usize,
     pub hidden_terrains: usize,
@@ -232,7 +230,6 @@ pub fn terrain_models(
     let mut terrains = 0;
     let mut hidden_terrains = 0;
     let mut static_terrains = Vec::new();
-    let mut terrain_albedos = Vec::new();
     let mut decorations = Vec::new();
     let mut terrain_sectors = Vec::new();
     for mut terrain in terrain_infos {
@@ -247,8 +244,6 @@ pub fn terrain_models(
             continue;
         }
         terrains += 1;
-        let base = terrain.layers.iter().find(|layer| layer.texture != 0).and_then(|layer| cache.images(game, t, id, layer.texture));
-        terrain_albedos.push(base.map_or(GREY_ALBEDO, |base| base.albedo));
         let zone = p2_collision::point_zone(zones.model, terrain.location);
         let in_sky = zones.sky_zone == Some(zone);
         if !in_sky && !zones.terrain_zones.get(usize::from(zone)).copied().unwrap_or(true) {
@@ -321,7 +316,7 @@ pub fn terrain_models(
         let drawn_by = if in_sky { &mut sky_models } else { &mut models };
         drawn_by.extend(decorated);
     }
-    TerrainParts { models, sky_models, static_terrains, terrain_albedos, terrain_sectors, terrains, hidden_terrains, drawn_decorations }
+    TerrainParts { models, sky_models, static_terrains, terrain_sectors, terrains, hidden_terrains, drawn_decorations }
 }
 
 #[cfg(test)]

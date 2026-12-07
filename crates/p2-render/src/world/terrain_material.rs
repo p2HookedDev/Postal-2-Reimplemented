@@ -267,4 +267,10 @@ mod tests {
         let many = vec![layer(&a, &b); MAX_LAYERS + 2];
         assert_eq!(TerrainLayers::new(&many, Vec3::ZERO).params.count.x, MAX_LAYERS as u32);
     }
+
+    #[test]
+    fn rust_structs_match_the_shader_structs() {
+        use crate::gpu::shader_layouts::shader_layout;
+        shader_layout!(TerrainParams as "TerrainParams" in TERRAIN_FILE, { u, v, count, sky_eye, sky_turn });
+    }
 }

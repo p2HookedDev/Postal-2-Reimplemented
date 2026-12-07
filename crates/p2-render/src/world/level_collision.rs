@@ -6,7 +6,6 @@ use bevy::ecs::prelude::Resource;
 use bevy::image::Image;
 use bevy::math::Vec3;
 use bevy::mesh::{Mesh, VertexAttributeValues};
-use bevy::render::render_resource::TextureFormat;
 use bevy::transform::components::Transform;
 use p2_assets::{Model, Terrain, fan_triangles, poly_flags};
 use p2_collision::{BspHulls, Hit, MeshCollision, MeshSet, Sides, line_check, terrain_line_check};
@@ -23,7 +22,6 @@ pub struct StaticCollision {
     pub solid_set: MeshSet,
     pub lamp_casters: Vec<[[f32; 3]; 3]>,
     pub lamp_masked: Vec<MaskedCaster>,
-    pub albedos: LevelAlbedos,
 }
 
 impl StaticCollision {
@@ -50,56 +48,10 @@ impl StaticCollision {
     }
 }
 
-#[derive(Default)]
-pub struct LevelAlbedos {
-    pub bsp: FxHashMap<i32, [f32; 3]>,
-    pub casters: Vec<[f32; 3]>,
-    pub terrains: Vec<[f32; 3]>,
-}
-
 pub struct MaskedCaster {
     pub image: Handle<Image>,
     pub cutoff: f32,
     pub triangles: Vec<[[f32; 5]; 3]>,
-}
-
-pub(crate) const GREY_ALBEDO: [f32; 3] = [0.3; 3];
-const MEAN_SAMPLES: usize = 4096;
-
-pub(crate) fn mean_albedo(image: &Image) -> [f32; 3] {
-    let Some(data) = image.data.as_deref() else { return GREY_ALBEDO };
-    let (width, height) = (image.texture_descriptor.size.width as usize, image.texture_descriptor.size.height as usize);
-    let mut sum = Vec3::ZERO;
-    let mut count = 0.0;
-    let mut add = |r: f32, g: f32, b: f32| {
-        sum += Vec3::new(r * r, g * g, b * b);
-        count += 1.0;
-    };
-    let wide = |bits: u16, shift: u16, mask: u16| f32::from((bits >> shift) & mask) / f32::from(mask);
-    let block = |stride: usize, colors_at: usize, add: &mut dyn FnMut(f32, f32, f32)| {
-        let blocks = width.div_ceil(4) * height.div_ceil(4);
-        for chunk in data.chunks_exact(stride).take(blocks).step_by((blocks / MEAN_SAMPLES).max(1)) {
-            for at in [colors_at, colors_at + 2] {
-                let bits = u16::from_le_bytes([chunk[at], chunk[at + 1]]);
-                add(wide(bits, 11, 31), wide(bits, 5, 63), wide(bits, 0, 31));
-            }
-        }
-    };
-    match image.texture_descriptor.format {
-        TextureFormat::Bc1RgbaUnormSrgb | TextureFormat::Bc1RgbaUnorm => block(8, 0, &mut add),
-        TextureFormat::Bc2RgbaUnormSrgb | TextureFormat::Bc2RgbaUnorm | TextureFormat::Bc3RgbaUnormSrgb | TextureFormat::Bc3RgbaUnorm => block(16, 8, &mut add),
-        format @ (TextureFormat::Rgba8UnormSrgb | TextureFormat::Rgba8Unorm | TextureFormat::Bgra8UnormSrgb | TextureFormat::Bgra8Unorm) => {
-            let bgra = matches!(format, TextureFormat::Bgra8UnormSrgb | TextureFormat::Bgra8Unorm);
-            let texels = width * height;
-            for texel in data.as_chunks::<4>().0.iter().take(texels).step_by((texels / MEAN_SAMPLES).max(1)) {
-                let channel = |index: usize| f32::from(texel[index]) / 255.0;
-                let (r, b) = if bgra { (channel(2), channel(0)) } else { (channel(0), channel(2)) };
-                add(r, channel(1), b);
-            }
-        }
-        _ => return GREY_ALBEDO,
-    }
-    if count == 0.0 { GREY_ALBEDO } else { (sum / count).to_array() }
 }
 
 pub(crate) fn masked_triangles(mesh: &Mesh, transform: &Transform) -> Vec<[[f32; 5]; 3]> {
@@ -255,18 +207,6 @@ mod tests {
     use crate::effects::particle_throw::next_unit;
     use bevy::asset::RenderAssetUsages;
     use bevy::mesh::{Indices, PrimitiveTopology};
-    use bevy::render::render_resource::{Extent3d, TextureDimension};
-
-    #[test]
-    fn the_mean_is_taken_in_linear_light() {
-        let size = Extent3d { width: 2, height: 1, depth_or_array_layers: 1 };
-        let pixels = vec![255, 0, 0, 255, 0, 0, 0, 255];
-        let image = Image::new(size, TextureDimension::D2, pixels, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
-        assert_eq!(mean_albedo(&image), [0.5, 0.0, 0.0]);
-        let mut unknown = image;
-        unknown.texture_descriptor.format = TextureFormat::R8Unorm;
-        assert_eq!(mean_albedo(&unknown), GREY_ALBEDO);
-    }
 
     #[test]
     fn masked_triangles_are_placed_and_keep_their_uvs() {
@@ -281,7 +221,7 @@ mod tests {
     #[test]
     fn only_surface_hits_see_meshes_that_block_nothing() {
         let slab = MeshCollision::placed([[[-50.0, -50.0, 5.0], [50.0, -50.0, 5.0], [0.0, 50.0, 5.0]]], Vector::ZERO, p2_math::Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO);
-        let level = crate::world::level::static_collision(Model::default(), Vec::new(), Vec::new(), vec![slab], Vec::new(), Vec::new(), LevelAlbedos::default());
+        let level = crate::world::level::static_collision(Model::default(), Vec::new(), Vec::new(), vec![slab], Vec::new(), Vec::new());
         let (from, to) = (Vector::new(0.0, 0.0, 20.0), Vector::new(0.0, 0.0, -20.0));
         assert!(level.first_hit(from, to).is_none());
         assert!(level.light_passes(from, to));

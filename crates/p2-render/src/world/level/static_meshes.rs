@@ -16,7 +16,7 @@ use super::{MaterialCache, PendingAssets, SceneAssets, SkinMaterial};
 use super::mesh_sections::use_uv_stream;
 use crate::lighting::actor_light::{ActorLit, LightEnvironment, MeshLighting, keep_for_relighting};
 use crate::world::components::{FollowActor, StaticMeshLod};
-use crate::world::level_collision::{GREY_ALBEDO, MaskedCaster, masked_triangles};
+use crate::world::level_collision::{MaskedCaster, masked_triangles};
 use crate::world::scene::{ModelView, MovingModel, SectionView, ZoneCulled, merged_box, points_box};
 
 const CELL: f32 = 2048.0;
@@ -77,7 +77,6 @@ pub struct StaticParts {
     pub collisions: Vec<MeshCollision>,
     pub solid_meshes: Vec<MeshCollision>,
     pub lamp_casters: Vec<[[f32; 3]; 3]>,
-    pub lamp_caster_albedos: Vec<[f32; 3]>,
     pub lamp_masked: Vec<MaskedCaster>,
     batches: BTreeMap<BatchKey, (SectionView, MeshBatch, ([f32; 3], [f32; 3]))>,
     pub lit_actors: usize,
@@ -163,9 +162,10 @@ fn static_mesh_models(
             let mut solid = Vec::new();
             for (index, triangle) in placed.triangles().iter().enumerate() {
                 let opaque = |slot: &usize| views.get(*slot).is_some_and(|view| view.alpha_mode == AlphaMode::Opaque);
-                let Some(slot) = placed.slot(index).map(|slot| slot as usize).filter(opaque) else { continue };
+                if placed.slot(index).map(|slot| slot as usize).filter(opaque).is_none() {
+                    continue;
+                }
                 parts.lamp_casters.push(*triangle);
-                parts.lamp_caster_albedos.push(textures.get(slot).and_then(Option::as_ref).map_or(GREY_ALBEDO, |found| found.albedo));
                 if collision.is_none() {
                     solid.push(*triangle);
                 }

@@ -7,7 +7,7 @@ use p2_assets::{Blending, RenderState};
 use bevy::mesh::Mesh;
 use crate::world::scene::MaterialImages;
 use crate::world::scene::ModelView;
-use crate::world::level_collision::{LevelAlbedos, StaticCollision};
+use crate::world::level_collision::StaticCollision;
 
 fn drawn_as(state: RenderState) -> SectionView {
     SectionView::textured(Handle::default(), Some(MaterialImages { state, ..MaterialImages::default() }))
@@ -140,7 +140,6 @@ fn a_moving_actor_is_in_the_zones_where_it_is() {
         solid_set: p2_collision::MeshSet::default(),
         lamp_casters: Vec::new(),
         lamp_masked: Vec::new(),
-        albedos: LevelAlbedos::default(),
     };
     app.insert_resource(LevelCollision(Some(Arc::new(collision))));
     app.insert_resource(ShownScene { sky_zone: Some(2), ..Default::default() });

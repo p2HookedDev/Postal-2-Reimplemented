@@ -153,7 +153,6 @@ pub fn view_model_lighting(environment: &LightEnvironment, map: &MapLights, leve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::level_collision::LevelAlbedos;
     use crate::gpu::shaders::shader_const;
 
     #[test]
@@ -183,7 +182,6 @@ mod tests {
             meshes,
             lamp_casters: Vec::new(),
             lamp_masked: Vec::new(),
-            albedos: LevelAlbedos::default(),
         }
     }
 

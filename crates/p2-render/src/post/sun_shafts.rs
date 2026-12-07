@@ -142,3 +142,12 @@ fn draw_sun_shafts(
         ScreenStep { label: stage.label, pipeline: render_pipeline, bind_group }.draw_into(&mut ctx, &[into], offset.0);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rust_structs_match_the_shader_structs() {
+        use crate::gpu::shader_layouts::shader_layout;
+        shader_layout!(super::SunShafts as "Shafts" in super::FILE, { sun });
+    }
+}

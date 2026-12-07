@@ -1,6 +1,5 @@
 import package::p2_render::modern_base::{LUMINANCE, LampLight, fresnel_five, ggx, modern_bits, to_eye};
 import package::p2_render::sun_shadow::{SHADOW_BIAS, SHADOW_NORMAL_OFFSET, SOFT_EDGE_UNITS, SUN_FACING_FADE, ShadowLookup, disk_turn, held_lookup, vogel_tap};
-import package::p2_render::probes::read_probes;
 import package::p2_render::lamp_falloff::{lamp_radial, spot_cone};
 import bevy_pbr::render::{
     forward_io::VertexOutput,
@@ -24,7 +23,7 @@ import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
 @group(1) @binding(5) var pass_atlas_sampler: sampler;
 
 fn no_lamps() -> LampLight {
-    return LampLight(vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec4(-1.0, 0.0, 0.0, 0.0), vec3(0.0), vec3(0.0));
+    return LampLight(vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
 }
 
 // Constants here mirror `lamps.rs`, the files under `lamps/` and `material_class.rs`.
@@ -45,7 +44,7 @@ const BOOK_SIZED: u32 = 1048576u;
 const BOOK_WIDTH: u32 = 2048u;
 const BOOK_HEADER: u32 = 3u;
 const BOOK_RECORD: u32 = 7u;
-const TILE_GRID_FROM_END: u32 = 18u;
+const DIRECTION_CELLS_FROM_END: u32 = 18u;
 const DECAL_BINS_FROM_END: u32 = 275u;
 const TILES_FROM_END: u32 = 1u;
 const DETAIL_UNIT: f32 = 64.0;
@@ -217,25 +216,17 @@ fn detail_face(book: Book, record: u32, face: u32) -> vec3<f32> {
     return vec3(vec2(f32(at & 255u), f32((at >> 8u) & 255u)) * DETAIL_UNIT, DETAIL_UNIT * f32(1u << (at >> 16u)));
 }
 
-const TILE_GRID_SIDE: u32 = 128u;
-const TILE_NAMES_FROM: u32 = 8193u;
-const TEST_ALL: f32 = -1.0;
 const REACH_WIDENING: f32 = 1.4143;
 
-fn tile_column(book: Book, position: vec3<f32>) -> vec2<f32> {
-    let row = (book.size.y - TILE_GRID_FROM_END) * BOOK_WIDTH;
-    let grid = book_texel(book, row);
-    let column = floor((position.xz - grid.xy) / max(grid.z, 1.0));
-    if grid.w <= 0.0 || any(column < vec2(0.0)) || any(column >= vec2(f32(TILE_GRID_SIDE))) {
-        return vec2(0.0, TEST_ALL);
-    }
-    let at = u32(column.y) * TILE_GRID_SIDE + u32(column.x);
-    let pair = book_texel(book, row + 1u + at / 2u);
-    return select(pair.xy, pair.zw, at % 2u == 1u);
+fn cell_slot(book: Book, slot: u32) -> u32 {
+    return u32(book_texel(book, (book.size.y - DIRECTION_CELLS_FROM_END) * BOOK_WIDTH + slot / 4u)[slot % 4u]);
 }
 
-fn tile_name(book: Book, slot: u32) -> u32 {
-    return u32(book_texel(book, (book.size.y - TILE_GRID_FROM_END) * BOOK_WIDTH + TILE_NAMES_FROM + slot / 4u)[slot % 4u]);
+fn direction_cell(from_lamp: vec3<f32>, side: u32) -> u32 {
+    let face = cube_face(from_lamp);
+    let seen = face_view(from_lamp, face);
+    let at = min(vec2<u32>((seen.xy / seen.z * 0.5 + 0.5) * f32(side)), vec2(side - 1u));
+    return (face * side + at.y) * side + at.x;
 }
 
 fn mover_tile_shadow(book: Book, at: u32, lit: f32, from_lamp: vec3<f32>, normal: vec3<f32>, lamp_radius: f32, distance_to: f32, tilt: f32, side: f32, lookup: ShadowLookup) -> f32 {
@@ -267,36 +258,22 @@ fn mover_tile_shadow(book: Book, at: u32, lit: f32, from_lamp: vec3<f32>, normal
     return min(lit, mix(1.0, shade, saturate(square.w)));
 }
 
-fn mover_shadow(book: Book, held: vec4<f32>, column: vec2<f32>, position: vec3<f32>, normal: vec3<f32>, lamp_position: vec3<f32>, lamp_radius: f32, distance_to: f32, tilt: f32, side: f32, lookup: ShadowLookup) -> f32 {
-    let start = u32(held.x);
-    let end = start + u32(held.y);
+// `held`: first tile, tile count, slot of its cell starts, cells along a face edge (0: test all).
+fn mover_shadow(book: Book, held: vec4<f32>, position: vec3<f32>, normal: vec3<f32>, lamp_position: vec3<f32>, lamp_radius: f32, distance_to: f32, tilt: f32, side: f32, lookup: ShadowLookup) -> f32 {
     let row = (book.size.y - TILES_FROM_END) * BOOK_WIDTH;
     let from_lamp = position - lamp_position;
     var lit = 1.0;
-    if column.y == TEST_ALL {
-        for (var tile = start; tile < end && lit > 0.0; tile++) {
+    if held.w <= 0.0 {
+        let end = u32(held.x) + u32(held.y);
+        for (var tile = u32(held.x); tile < end && lit > 0.0; tile++) {
             lit = mover_tile_shadow(book, row + tile * 2u, lit, from_lamp, normal, lamp_radius, distance_to, tilt, side, lookup);
         }
         return lit;
     }
-    let first = u32(column.x);
-    let last = first + u32(column.y);
-    var low = first;
-    var high = last;
-    while low < high {
-        let middle = (low + high) / 2u;
-        if tile_name(book, middle) < start {
-            low = middle + 1u;
-        } else {
-            high = middle;
-        }
-    }
-    for (var slot = low; slot < last && lit > 0.0; slot++) {
-        let tile = tile_name(book, slot);
-        if tile >= end {
-            break;
-        }
-        lit = mover_tile_shadow(book, row + tile * 2u, lit, from_lamp, normal, lamp_radius, distance_to, tilt, side, lookup);
+    let cell = u32(held.z) + direction_cell(from_lamp, u32(held.w));
+    let end = cell_slot(book, cell + 1u);
+    for (var slot = cell_slot(book, cell); slot < end && lit > 0.0; slot++) {
+        lit = mover_tile_shadow(book, row + cell_slot(book, slot) * 2u, lit, from_lamp, normal, lamp_radius, distance_to, tilt, side, lookup);
     }
     return lit;
 }
@@ -351,8 +328,6 @@ fn lamp_at(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, eye_at
     return at;
 }
 
-const COLUMN_UNREAD: vec2<f32> = vec2(0.0, -2.0);
-
 fn shadow_tilt(ground: vec3<f32>, to_lamp: vec3<f32>) -> f32 {
     let faces = dot(ground, to_lamp);
     return min(sqrt(saturate(1.0 - faces * faces)) / max(faces, 0.1), 4.0);
@@ -366,7 +341,7 @@ fn plain_tile(packed: u32, unit: f32) -> vec3<f32> {
     return vec3(vec2(f32(packed & 255u), f32((packed >> 8u) & 255u)) * unit, unit * f32(1u << level));
 }
 
-fn lamp_shadows(book: Book, lamp: LampAt, position: vec3<f32>, ground: vec3<f32>, side: f32, unit: f32, column: ptr<function, vec2<f32>>, movers_near: bool, lookup: ShadowLookup) -> vec2<f32> {
+fn lamp_shadows(book: Book, lamp: LampAt, position: vec3<f32>, ground: vec3<f32>, side: f32, unit: f32, lookup: ShadowLookup) -> vec2<f32> {
     let tilt = shadow_tilt(ground, lamp.to_lamp);
     let face = cube_face(position - lamp.position);
     let detail = detail_face(book, lamp.record, face);
@@ -378,21 +353,18 @@ fn lamp_shadows(book: Book, lamp: LampAt, position: vec3<f32>, ground: vec3<f32>
         walled = tile_shadow(book, plain.xy, plain.z, face, true, position, ground, lamp.position, lamp.radius, lamp.distance_to, tilt, side, lookup);
     }
     var movers = 1.0;
-    if walled > 0.0 && movers_near {
-        movers = lamp_movers(book, lamp, position, ground, tilt, side, column, lookup);
+    if walled > 0.0 {
+        movers = lamp_movers(book, lamp, position, ground, tilt, side, lookup);
     }
     return vec2(walled, movers);
 }
 
-fn lamp_movers(book: Book, lamp: LampAt, position: vec3<f32>, ground: vec3<f32>, tilt: f32, side: f32, column: ptr<function, vec2<f32>>, lookup: ShadowLookup) -> f32 {
+fn lamp_movers(book: Book, lamp: LampAt, position: vec3<f32>, ground: vec3<f32>, tilt: f32, side: f32, lookup: ShadowLookup) -> f32 {
     let held = book_texel(book, lamp.record + 5u);
     if held.y <= 0.0 {
         return 1.0;
     }
-    if (*column).y == COLUMN_UNREAD.y {
-        *column = tile_column(book, position);
-    }
-    return mover_shadow(book, held, *column, position, ground, lamp.position, lamp.radius, lamp.distance_to, tilt, side, lookup);
+    return mover_shadow(book, held, position, ground, lamp.position, lamp.radius, lamp.distance_to, tilt, side, lookup);
 }
 
 const SCREEN_SUN_FROM: u32 = 1u;
@@ -403,6 +375,7 @@ const SCREEN_AO_DEPTH_SHARE: f32 = 0.08;
 const SCREEN_AO_DEPTH_UNITS: f32 = 10.0;
 const SCREEN_AO_LEAST_WEIGHT: f32 = 1e-3;
 const SCREEN_DEPTH_LEAST: f32 = 1e-6;
+const SCREEN_DEPTH_UNREAD: f32 = -1.0;
 
 const SCREEN_WRITTEN: u32 = 1u;
 const SCREEN_AO_ROWS: u32 = 2u;
@@ -432,8 +405,7 @@ fn screen_header(screen: u32) -> u32 {
 }
 
 @if(SCREEN_SUN)
-fn screen_sun(in: VertexOutput, frag: vec2<f32>, header: u32) -> vec3<f32> {
-    let screen = material_indices[mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu].normal_map_texture;
+fn screen_sun(screen: u32, frag: vec2<f32>, header: u32) -> vec3<f32> {
     let pixel = vec2<u32>(frag);
     if (header & SCREEN_WRITTEN) == 0u {
         return vec3(1.0);
@@ -444,8 +416,8 @@ fn screen_sun(in: VertexOutput, frag: vec2<f32>, header: u32) -> vec3<f32> {
 }
 
 @if(BINDLESS && DEPTH_PREPASS)
-fn screen_distance(pixel: vec2<u32>) -> f32 {
-    return -depth_ndc_to_view_z(max(textureLoad(depth_prepass_texture, pixel, 0), SCREEN_DEPTH_LEAST));
+fn screen_distance(depth: f32) -> f32 {
+    return -depth_ndc_to_view_z(max(depth, SCREEN_DEPTH_LEAST));
 }
 
 @if(BINDLESS && DEPTH_PREPASS)
@@ -454,8 +426,7 @@ fn screen_ao_texel(screen: u32, at: vec2<u32>, ao_from: u32) -> vec3<f32> {
     return vec3<f32>(vec3(held, held >> 8u, held >> 16u) & vec3(255u)) / 255.0;
 }
 
-// Half-res texel h was computed at pixel 2h, so a pixel blends the two texels on each axis it lies between.
-fn screen_ao(screen: u32, frag: vec2<f32>, header: u32) -> vec3<f32> {
+fn screen_ao(screen: u32, frag: vec2<f32>, header: u32, depth: f32) -> vec3<f32> {
 @if(BINDLESS && DEPTH_PREPASS) {
     if (header & SCREEN_AO_ROWS) == 0u {
         return vec3(1.0);
@@ -464,7 +435,11 @@ fn screen_ao(screen: u32, frag: vec2<f32>, header: u32) -> vec3<f32> {
     let full = textureDimensions(depth_prepass_texture);
     let last = (full + 1u) / 2u - 1u;
     let ao_from = SCREEN_SUN_FROM + (full.y + SCREEN_SUN_PIXELS - 1u) / SCREEN_SUN_PIXELS;
-    let own = screen_distance(pixel);
+    var own_depth = depth;
+    if own_depth == SCREEN_DEPTH_UNREAD {
+        own_depth = textureLoad(depth_prepass_texture, pixel, 0);
+    }
+    let own = screen_distance(own_depth);
     let tolerance = SCREEN_AO_DEPTH_SHARE * own + SCREEN_AO_DEPTH_UNITS;
     let low = pixel / 2u;
     let between = vec2<f32>(pixel % 2u) * 0.5;
@@ -477,7 +452,12 @@ fn screen_ao(screen: u32, frag: vec2<f32>, header: u32) -> vec3<f32> {
             continue;
         }
         let texel = min(low + corner, last);
-        let w = share.x * share.y * saturate(1.0 - abs(screen_distance(min(texel * 2u, full - 1u)) - own) / tolerance);
+        let at = min(texel * 2u, full - 1u);
+        var there = own;
+        if any(at != pixel) {
+            there = screen_distance(textureLoad(depth_prepass_texture, at, 0));
+        }
+        let w = share.x * share.y * saturate(1.0 - abs(there - own) / tolerance);
         if w > 0.0 {
             sum += screen_ao_texel(screen, texel, ao_from) * w;
             weight += w;
@@ -503,19 +483,18 @@ fn sky_octahedral(d: vec3<f32>) -> vec2<f32> {
     return select(n.xz, (1.0 - abs(n.zx)) * side, n.y < 0.0) * 0.5 + 0.5;
 }
 
-fn screen_sky_mean(screen: u32, header: u32) -> vec3<f32> {
+fn screen_sky_mean(screen: u32, header: u32) -> vec4<f32> {
 @if(BINDLESS && DEPTH_PREPASS) {
     if (header & SCREEN_SKY_PUBLISHED) != 0u {
-        return textureLoad(bindless_textures_2d[screen], vec2(SCREEN_SKY_SH, 0u), 0).rgb;
+        return textureLoad(bindless_textures_2d[screen], vec2(SCREEN_SKY_SH, 0u), 0);
     }
 }
-    return vec3(0.0);
+    return vec4(0.0);
 }
 
-fn screen_sky_fill(screen: u32, normal: vec3<f32>, header: u32) -> vec4<f32> {
+fn screen_sky_fill(screen: u32, normal: vec3<f32>, header: u32, l0: vec4<f32>) -> vec4<f32> {
 @if(BINDLESS && DEPTH_PREPASS) {
     if (header & SCREEN_SKY_PUBLISHED) != 0u {
-        let l0 = textureLoad(bindless_textures_2d[screen], vec2(SCREEN_SKY_SH, 0u), 0);
         let y = textureLoad(bindless_textures_2d[screen], vec2(SCREEN_SKY_SH + 1u, 0u), 0).rgb;
         let z = textureLoad(bindless_textures_2d[screen], vec2(SCREEN_SKY_SH + 2u, 0u), 0).rgb;
         let x = textureLoad(bindless_textures_2d[screen], vec2(SCREEN_SKY_SH + 3u, 0u), 0).rgb;
@@ -697,12 +676,6 @@ fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: 
     var unshaded = vec3(0.0);
     var given = vec3(0.0);
     var reaching = vec3(0.0);
-    var column = COLUMN_UNREAD;
-    var movers_near = true;
-    if list.y > 2u && unit >= 1.0 && book.size.y >= 8u {
-        column = tile_column(book, position);
-        movers_near = column.y != 0.0;
-    }
 @if(CACHED_LAMPS)
     var four = vec4(1.0);
     var id_group = 0xffffffffu;
@@ -738,13 +711,13 @@ fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: 
             if from_cache {
 @if(CACHED_LAMPS) {
                 if visible < CACHED_LIT {
-                    through = lamp_shadows(book, lamp, position, ground, side, unit, &column, movers_near, lookup);
-                } else if movers_near {
-                    through.y = lamp_movers(book, lamp, position, ground, shadow_tilt(ground, lamp.to_lamp), side, &column, lookup);
+                    through = lamp_shadows(book, lamp, position, ground, side, unit, lookup);
+                } else {
+                    through.y = lamp_movers(book, lamp, position, ground, shadow_tilt(ground, lamp.to_lamp), side, lookup);
                 }
 }
             } else {
-                through = lamp_shadows(book, lamp, position, ground, side, unit, &column, movers_near, lookup);
+                through = lamp_shadows(book, lamp, position, ground, side, unit, lookup);
             }
             shadow *= through.x;
             walled = shadow;
@@ -768,7 +741,6 @@ fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: 
     }
     // A mover's shadow takes its lamp's share of the linear light; in display light one of four lamps would take 44 %.
     sum.diffuse = unshaded * sqrt(reaching / max(given, vec3(1e-8)));
-    read_probes(in, position, normal, &sum, lookup.offset);
     return sum;
 }
 

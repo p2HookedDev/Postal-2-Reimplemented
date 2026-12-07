@@ -28,7 +28,7 @@ sliders and boxes. It is our code, not retail's; it uses only the stock Shell me
 - `ModernMenuLighting` extends `ModernMenuPage`: `ModernSunShadows` (0 Off to 4 Ultra), `ModernShadowDistance`
   (slider 1 to 5), `ModernLampShadows` (0 Off to 4 Ultra), `ModernLampSize` (slider 0 to 10; no preset writes it, so
   a change keeps the preset), `ModernContactShadows` (0 Off, 1 Low, 2 High), `ModernAO` (0 Off to 3 High),
-  `ModernIndirect` (0 Off, 1 Low, 2 High).
+  `ModernIndirect` (0 Off, 1 High: sky light from the frame, 2 Ultra: plus screen bounce).
 - `ModernMenuImage` extends `ModernMenuPage`: `ModernAntiAliasing` (0 Off, 1 FXAA, 2 SMAA), `ModernBloom` and
   `ModernSharpen` (sliders 0 to 10).
 - `ModernMenuEffects` extends `ModernMenuPage`: sliders 0 to 10 for `ModernGodRays`, `ModernVignette`,

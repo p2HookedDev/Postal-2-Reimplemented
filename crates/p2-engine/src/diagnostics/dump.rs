@@ -239,6 +239,6 @@ mod tests {
     #[test]
     fn shots_are_numbered_and_named_with_dashes() {
         assert_eq!(shot_name(0, DebugView::Off), "00-off.png");
-        assert_eq!(shot_name(6, DebugView::Bounce), "06-bounce-and-probes.png");
+        assert_eq!(shot_name(6, DebugView::SkyFill), "06-sky-fill.png");
     }
 }

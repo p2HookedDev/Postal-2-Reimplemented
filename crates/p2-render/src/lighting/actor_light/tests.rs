@@ -32,7 +32,6 @@ fn light_world(zone_ambients: Vec<[f32; 3]>) -> bevy::ecs::world::World {
         solid_set: p2_collision::MeshSet::default(),
         lamp_casters: Vec::new(),
         lamp_masked: Vec::new(),
-        albedos: crate::world::level_collision::LevelAlbedos::default(),
     };
     world.insert_resource(LevelCollision(Some(Arc::new(collision))));
     world.init_resource::<Time>();
@@ -222,7 +221,6 @@ fn open_level(meshes: Vec<p2_collision::MeshCollision>) -> StaticCollision {
         meshes,
         lamp_casters: Vec::new(),
         lamp_masked: Vec::new(),
-        albedos: crate::world::level_collision::LevelAlbedos::default(),
     }
 }
 
@@ -389,4 +387,12 @@ fn glow_vertices_add_the_ambient_as_the_cpu_path_does() {
             assert_eq!(color[3], 1.0);
         }
     }
+}
+
+#[test]
+fn rust_structs_match_the_shader_structs() {
+    use crate::gpu::shader_layouts::shader_layout;
+    shader_layout!(ActorShading as "ActorShading" in crate::gpu::shaders::LAYER_TYPES_FILE, { lighting, layers, overlay, reach, free, glow });
+    shader_layout!(SkinnedLighting as "Lighting" in crate::gpu::shaders::LAYER_TYPES_FILE, { ambient, count, lights });
+    shader_layout!(HardwareLightUniform as "HardwareLight" in crate::gpu::shaders::LAYER_TYPES_FILE, { position, direction, kind, color, attenuation });
 }

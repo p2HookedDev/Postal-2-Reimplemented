@@ -47,7 +47,7 @@ const GATHERED_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const LIGHT_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const LIGHT_MIPS: u32 = 4;
 const STRENGTH: f32 = 0.25;
-const SCREEN_BOUNCE_LEVEL: u8 = 3;
+const SCREEN_BOUNCE_LEVEL: u8 = 2;
 
 const SCALED: BlendState = BlendState {
     color: BlendComponent { src_factor: BlendFactor::Constant, dst_factor: BlendFactor::Zero, operation: BlendOperation::Add },

@@ -115,9 +115,9 @@ impl Inertia {
     }
 }
 
-/// Karma's contact compliance (0.005, corrected at 6 per second) as a spring: about 5.5 Hz, damping ratio 2.6. Its
-/// joints are five times stiffer, so a contact that fights a joint gives way. Only level contacts take it: between
-/// bodies it lets corpses sink into each other.
+/// Karma's contact softness (0.005 plus the world epsilon, corrected at 6 per second) as a spring: about 5.5 Hz for a
+/// body of mass 1, damping ratio 2.6, while its joints carry the epsilon alone and are about 300 times stiffer. Only
+/// level contacts take it: between bodies it lets corpses sink into each other.
 const KARMA_CONTACT: SpringCoefficients<Real> = SpringCoefficients { natural_frequency: 5.5, damping_ratio: 2.6 };
 
 /// Retail multiplies a prop's restitution with the other side's, and the level's is zero, so props never bounce off
@@ -616,7 +616,8 @@ mod tests {
             world.step(STEP);
         }
         let z = world.pose(body).unwrap().0.z;
-        assert!((z - 16.0).abs() < 2.0, "{z}");
+        let retail_sag = 10.0 * 950.0 / (std::f32::consts::TAU * KARMA_CONTACT.natural_frequency).powi(2);
+        assert!((z - (16.0 - retail_sag)).abs() < 2.0, "{z}");
     }
 
     #[test]

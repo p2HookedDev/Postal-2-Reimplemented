@@ -281,7 +281,7 @@ fn log_scene_counts(
 const STALE_PASS: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[cfg(any(feature = "gpu-timers", debug_assertions))]
-fn log_gpu_timing(store: Option<Res<DiagnosticsStore>>, time: Res<Time<Real>>, mut since: Local<f32>, mut frames: Local<u32>) {
+fn log_gpu_timing(store: Option<Res<DiagnosticsStore>>, clock: Option<Res<p2_render::gpu::frame_timer::GpuFrameClock>>, time: Res<Time<Real>>, mut since: Local<f32>, mut frames: Local<u32>) {
     *frames += 1;
     if !a_second_passed(&mut since, time.delta_secs()) {
         return;
@@ -300,12 +300,15 @@ fn log_gpu_timing(store: Option<Res<DiagnosticsStore>>, time: Res<Time<Real>>, m
         .collect();
     list.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut rank = 0;
-    list.retain(|(_, name)| {
+    let (shown, rest): (Vec<_>, Vec<_>) = list.into_iter().partition(|(_, name)| {
         rank += 1;
         rank <= 14 || name == p2_render::lighting::lamps::LAMP_SHADOW_SPAN
     });
-    let list: Vec<String> = list.iter().map(|(ms, name)| format!("{name} {ms:.2}")).collect();
-    bevy::log::info!("gpu ms per frame by pass, nested passes overlap: {}", list.join(", "));
+    let shown: Vec<String> = shown.iter().map(|(ms, name)| format!("{name} {ms:.2}")).collect();
+    let rest_ms: f64 = rest.iter().map(|(ms, _)| ms).sum();
+    let whole = clock.map(|clock| clock.take()).filter(|times| times.frames > 0);
+    let whole = whole.map_or_else(String::new, |times| format!("; whole frame from first to last command {:.2} ({} frames read)", times.milliseconds / f64::from(times.frames), times.frames));
+    bevy::log::info!("gpu ms per frame by pass, nested passes overlap: {}; {} other passes {rest_ms:.2}{whole}", shown.join(", "), rest.len());
 }
 
 impl Plugin for StageTimingPlugin {
@@ -331,6 +334,7 @@ impl Plugin for StageTimingPlugin {
             if !app.is_plugin_added::<RenderDiagnosticsPlugin>() {
                 app.add_plugins(RenderDiagnosticsPlugin);
             }
+            app.add_plugins(p2_render::gpu::frame_timer::FrameTimerPlugin);
             app.add_systems(Update, log_gpu_timing);
         }
         app.add_systems(Update, (log_stage_timing, log_scene_counts, log_frame_times));

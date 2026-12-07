@@ -474,4 +474,10 @@ mod tests {
             assert_eq!(sprite_blend(None, ERenderStyle::from_byte(style)), SpriteBlend::Opaque);
         }
     }
+
+    #[test]
+    fn rust_structs_match_the_shader_structs() {
+        use crate::gpu::shader_layouts::shader_layout;
+        shader_layout!(super::ParticleParams as "Params" in super::FILE, { style, alpha_ref, alpha_test, blend_frames, fogged, soft, lit, uv });
+    }
 }

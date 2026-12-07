@@ -7,6 +7,8 @@ use bevy::mesh::Mesh;
 use bevy::render::RenderApp;
 use bevy::render::extract_resource::ExtractResource;
 
+use super::direction_cells::DirectionCells;
+
 pub(super) const MOST_MOVER_TILES: usize = 1024;
 
 pub(super) const TILE_MARGIN: f32 = 1.1;
@@ -60,7 +62,7 @@ pub struct MoverTiles {
     pub(super) tiles: Vec<MoverTile>,
     pub(super) casters: Vec<MoverCaster>,
     pub(super) joints: Vec<Mat4>,
-    pub(super) tile_grid: Vec<[f32; 4]>,
+    pub(super) tile_cells: DirectionCells,
 }
 
 impl MoverTiles {

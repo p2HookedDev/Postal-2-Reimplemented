@@ -41,6 +41,8 @@ const MIP_PIXELS: f32 = 4.0;
 const SIDE_BASE: f32 = 0.55;
 const SIDE_UP: f32 = 0.95;
 const WORLD_UP = vec3<f32>(0.0, 1.0, 0.0);
+const EVEN_SIDES = vec3<f32>(0.0);
+const NONE_SKIPPED: f32 = 0.0;
 const AO_STRENGTH: f32 = 0.92;
 const AO_FADE_FROM: f32 = 4000.0;
 const AO_FADE_TO: f32 = 7000.0;
@@ -81,6 +83,11 @@ const CONTACT_FACING_LEAST: f32 = 0.02;
 const CONTACT_FACING_FULL: f32 = 0.14;
 const DENOISE_TOLERANCE: f32 = 0.03;
 const DENOISE_EDGE_TAP: f32 = 0.5;
+const DENOISE_REACH: u32 = 2u;
+const GROUP_THREADS: u32 = GROUP_SIDE * GROUP_SIDE;
+const TILE_WIDE: u32 = GROUP_SIDE + 2u * DENOISE_REACH;
+const TILE_TEXELS: u32 = TILE_WIDE * (GROUP_SIDE * SCREEN_AO_PIXELS + 2u * DENOISE_REACH);
+const TILE_ROUNDS: u32 = (TILE_TEXELS + GROUP_THREADS - 1u) / GROUP_THREADS;
 const STEP_REJECT: f32 = 0.2;
 const NO_STEP: f32 = 3.4e38;
 
@@ -112,6 +119,11 @@ struct Slice {
     sin_g: f32,
     cos_g: f32,
     share: f32,
+}
+
+struct Taps {
+    front: vec3<f32>,
+    back: vec3<f32>,
 }
 
 // Reverse-Z: the second-farthest of the block, so a surface covering at most half of it does not grow.
@@ -184,15 +196,18 @@ fn depth_near(q: vec2<f32>, mip: u32) -> vec3<f32> {
     return vec3((vec2<f32>(cell) + 0.5) * scale, textureLoad(pyramid, cell, level).r);
 }
 
-fn horizon_sample(m: March, q: vec2<f32>, lowest: f32, mip: u32) -> vec2<f32> {
+fn tap_offset(here: vec3<f32>, q: vec2<f32>, mip: u32) -> vec3<f32> {
     if any(q < vec2(0.0)) || any(q >= vec2<f32>(params.full_size)) {
-        return vec2(lowest, 0.0);
+        return vec3(0.0);
     }
     let found = depth_near(q, mip);
     if found.z <= 0.0 {
-        return vec2(lowest, 0.0);
+        return vec3(0.0);
     }
-    let raw = view_position(found.xy, found.z) - m.at.here;
+    return view_position(found.xy, found.z) - here;
+}
+
+fn horizon_sample(m: March, raw: vec3<f32>, lowest: f32) -> vec2<f32> {
     let raw_dd = dot(raw, raw);
     if raw_dd < 1e-8 {
         return vec2(lowest, 0.0);
@@ -219,67 +234,119 @@ fn slice_of(dir: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> Slice {
     return Slice(tangent, gamma, sin(gamma), cos(gamma), share);
 }
 
-fn horizon_angles(m: March, dir: vec2<f32>, s: Slice) -> vec2<f32> {
-    var ahead = -s.sin_g;
-    var behind = s.sin_g;
+fn step_reach(m: March, j: u32) -> f32 {
+    let f = (f32(j) + m.at.offset) / f32(m.steps);
+    return m.first + f * f * (m.on_screen - m.first);
+}
+
+fn taps_at(p: Pixel, dir: vec2<f32>, reach: f32, levels: u32) -> Taps {
+    let mip = min(u32(max(floor(log2(reach / MIP_PIXELS)), 0.0)), levels);
+    return Taps(tap_offset(p.here, p.centre + dir * reach, mip), tap_offset(p.here, p.centre - dir * reach, mip));
+}
+
+fn walked(m: March, h: vec2<f32>, t: Taps, s: Slice) -> vec2<f32> {
+    return vec2(raised(h.x, horizon_sample(m, t.front, -s.sin_g), -s.sin_g, m.rise), raised(h.y, horizon_sample(m, t.back, s.sin_g), s.sin_g, m.rise));
+}
+
+fn walk(m: March, start: vec2<f32>, dir: vec2<f32>, s: Slice, skipped: f32) -> vec2<f32> {
+    var h = start;
     let levels = textureNumLevels(pyramid);
     for (var j = 0u; j < m.steps; j++) {
-        let f = (f32(j) + m.at.offset) / f32(m.steps);
-        let reach = m.first + f * f * (m.on_screen - m.first);
-        let mip = min(u32(max(floor(log2(reach / MIP_PIXELS)), 0.0)), levels);
-        ahead = raised(ahead, horizon_sample(m, m.at.centre + dir * reach, -s.sin_g, mip), -s.sin_g, m.rise);
-        behind = raised(behind, horizon_sample(m, m.at.centre - dir * reach, s.sin_g, mip), s.sin_g, m.rise);
+        let reach = step_reach(m, j);
+        if reach > skipped {
+            h = walked(m, h, taps_at(m.at, dir, reach, levels), s);
+        }
     }
-    return vec2(max(-acos(clamp(behind, -1.0, 1.0)), s.gamma - HALF_PI), min(acos(clamp(ahead, -1.0, 1.0)), s.gamma + HALF_PI));
+    return h;
+}
+
+fn horizon_angles(h: vec2<f32>, s: Slice) -> vec2<f32> {
+    return vec2(max(-acos(clamp(h.y, -1.0, 1.0)), s.gamma - HALF_PI), min(acos(clamp(h.x, -1.0, 1.0)), s.gamma + HALF_PI));
 }
 
 fn visible_arc(h: f32, s: Slice) -> f32 {
     return 0.25 * (s.cos_g - cos(2.0 * h - s.gamma) + 2.0 * h * s.sin_g);
 }
 
+fn slice_dir(p: Pixel, k: u32, slices: u32) -> vec2<f32> {
+    let phi = (f32(k) + p.rotation) * PI / f32(slices);
+    return vec2(cos(phi), sin(phi));
+}
+
+fn arc_shares(h: vec2<f32>, s: Slice, up: vec3<f32>) -> vec2<f32> {
+    let lean = dot(s.tangent, up);
+    let weights = SIDE_BASE + SIDE_UP * max(vec2(-lean, lean), vec2(0.0));
+    return s.share * vec2(
+        weights.x * visible_arc(h.x, s) + weights.y * visible_arc(h.y, s),
+        weights.x * visible_arc(s.gamma - HALF_PI, s) + weights.y * visible_arc(s.gamma + HALF_PI, s),
+    );
+}
+
 // Divided by the same slices with nothing in the way, so open ground is exactly 1 at any slice count.
+fn open_share(sum: vec2<f32>) -> f32 {
+    if sum.y <= 1e-5 {
+        return 1.0;
+    }
+    return clamp(sum.x / sum.y, 0.0, 1.0);
+}
+
 fn visibility(m: March, slices: u32, up: vec3<f32>) -> f32 {
-    var visible = 0.0;
-    var open = 0.0;
+    var sum = vec2(0.0);
     for (var k = 0u; k < slices; k++) {
-        let phi = (f32(k) + m.at.rotation) * PI / f32(slices);
-        let dir = vec2(cos(phi), sin(phi));
+        let dir = slice_dir(m.at, k, slices);
         let s = slice_of(dir, m.at.normal, m.at.eye);
-        let h = horizon_angles(m, dir, s);
-        let lean = dot(s.tangent, up);
-        let weights = SIDE_BASE + SIDE_UP * max(vec2(-lean, lean), vec2(0.0));
-        visible += s.share * (weights.x * visible_arc(h.x, s) + weights.y * visible_arc(h.y, s));
-        open += s.share * (weights.x * visible_arc(s.gamma - HALF_PI, s) + weights.y * visible_arc(s.gamma + HALF_PI, s));
+        sum += arc_shares(horizon_angles(walk(m, vec2(-s.sin_g, s.sin_g), dir, s, NONE_SKIPPED), s), s, up);
     }
-    if open <= 1e-5 {
-        return 1.0;
-    }
-    return clamp(visible / open, 0.0, 1.0);
+    return open_share(sum);
 }
 
-fn ambient(p: Pixel) -> f32 {
-    let fade = 1.0 - smoothstep(AO_FADE_FROM, AO_FADE_TO, p.dist);
-    let on_screen = screen_reach(params.radius, p.dist, AO_SCREEN_SHARE);
-    if fade <= 0.0 || on_screen < AO_FIRST_REACH {
-        return 1.0;
+// Within the occlusion's reach the sky reuses its taps, then walks on alone; both need the same slices.
+fn shared_visibility(ao: March, sky: March, up: vec3<f32>) -> vec2<f32> {
+    var near = vec2(0.0);
+    var far = vec2(0.0);
+    let levels = textureNumLevels(pyramid);
+    for (var k = 0u; k < SKY_SLICES; k++) {
+        let dir = slice_dir(ao.at, k, SKY_SLICES);
+        let s = slice_of(dir, ao.at.normal, ao.at.eye);
+        var ao_h = vec2(-s.sin_g, s.sin_g);
+        var sky_h = ao_h;
+        for (var j = 0u; j < ao.steps; j++) {
+            let t = taps_at(ao.at, dir, step_reach(ao, j), levels);
+            ao_h = walked(ao, ao_h, t, s);
+            sky_h = walked(sky, sky_h, t, s);
+        }
+        near += arc_shares(horizon_angles(ao_h, s), s, EVEN_SIDES);
+        far += arc_shares(horizon_angles(walk(sky, sky_h, dir, s, ao.on_screen), s), s, up);
     }
-    let bias = min(length(p.here) * DEPTH_BIAS, params.radius * DEPTH_BIAS_MOST);
-    let march = March(p, bias, params.radius, AO_FALLOFF_FROM, AO_THIN_DECAY, AO_RISE, params.steps, AO_FIRST_REACH, on_screen);
-    // No up: both sides of a slice weigh the same.
-    let open = visibility(march, params.slices, vec3(0.0));
-    return mix(1.0, 1.0 - AO_STRENGTH * (1.0 - open), fade);
+    return vec2(open_share(near), open_share(far));
 }
 
-fn sky_visibility(p: Pixel) -> f32 {
-    let fade = 1.0 - smoothstep(SKY_FADE_FROM, SKY_FADE_TO, p.dist);
-    let on_screen = screen_reach(params.sky_radius, p.dist, SKY_SCREEN_SHARE);
-    if fade <= 0.0 || on_screen < SKY_LEAST_REACH {
-        return 1.0;
-    }
-    let bias = min(length(p.here) * DEPTH_BIAS, params.sky_radius * DEPTH_BIAS_MOST);
-    let march = March(p, bias, params.sky_radius, SKY_FALLOFF_FROM, SKY_DECAY, SKY_RISE, SKY_STEPS, SKY_FIRST_REACH, on_screen);
+// Ambient occlusion in x, sky visibility in y.
+fn ambient_and_sky(p: Pixel) -> vec2<f32> {
+    let ao_fade = 1.0 - smoothstep(AO_FADE_FROM, AO_FADE_TO, p.dist);
+    let ao_reach = screen_reach(params.radius, p.dist, AO_SCREEN_SHARE);
+    let ao_bias = min(length(p.here) * DEPTH_BIAS, params.radius * DEPTH_BIAS_MOST);
+    let ao = March(p, ao_bias, params.radius, AO_FALLOFF_FROM, AO_THIN_DECAY, AO_RISE, params.steps, AO_FIRST_REACH, ao_reach);
+    let sky_fade = 1.0 - smoothstep(SKY_FADE_FROM, SKY_FADE_TO, p.dist);
+    let sky_reach = screen_reach(params.sky_radius, p.dist, SKY_SCREEN_SHARE);
+    let sky_bias = min(length(p.here) * DEPTH_BIAS, params.sky_radius * DEPTH_BIAS_MOST);
+    let sky = March(p, sky_bias, params.sky_radius, SKY_FALLOFF_FROM, SKY_DECAY, SKY_RISE, SKY_STEPS, SKY_FIRST_REACH, sky_reach);
     let up = normalize((view.view_from_world * vec4(WORLD_UP, 0.0)).xyz);
-    return mix(1.0, visibility(march, SKY_SLICES, up), fade);
+    let ao_on = !(ao_fade <= 0.0 || ao_reach < AO_FIRST_REACH);
+    let sky_on = params.sky_on == 1u && !(sky_fade <= 0.0 || sky_reach < SKY_LEAST_REACH);
+    var open = vec2(1.0);
+    if ao_on && sky_on && params.slices == SKY_SLICES {
+        open = shared_visibility(ao, sky, up);
+    } else {
+        if ao_on {
+            open.x = visibility(ao, params.slices, EVEN_SIDES);
+        }
+        if sky_on {
+            open.y = visibility(sky, SKY_SLICES, up);
+        }
+    }
+    let lit = vec2(mix(1.0, 1.0 - AO_STRENGTH * (1.0 - open.x), ao_fade), mix(1.0, open.y, sky_fade));
+    return select(vec2(1.0), lit, vec2(ao_on, sky_on));
 }
 
 fn sun_contact(p: Pixel) -> f32 {
@@ -366,10 +433,7 @@ fn occlusion(@builtin(global_invocation_id) id: vec3<u32>) {
     let rotation = (f32(turn) + 0.5) / PATTERN_CELLS;
     let offset = (f32((turn * 7u + 5u) & 15u) + 0.5) / PATTERN_CELLS;
     let p = Pixel(centre, here, eye, normal, rotation, offset, -here.z);
-    var held = vec3(ambient(p), 1.0, 1.0);
-    if params.sky_on == 1u {
-        held.y = sky_visibility(p);
-    }
+    var held = vec3(ambient_and_sky(p), 1.0);
     if params.contact_steps > 0u && params.sun_view.w > 0.0 {
         held.z = sun_contact(p);
     }
@@ -383,14 +447,21 @@ fn axis_slope(z: f32, before: f32, after: f32) -> f32 {
     return select(0.0, select(z - before, after - z, ahead < back), min(back, ahead) <= max(z * STEP_REJECT, 1e-6));
 }
 
+var<workgroup> tile: array<vec4<f32>, TILE_TEXELS>;
+
+fn tile_tap(at: vec2<i32>) -> vec4<f32> {
+    return tile[u32(at.y) * TILE_WIDE + u32(at.x)];
+}
+
 // Depth is affine on screen for a plane under reverse-Z, so the plane's distance at a tap is own * z / expected.
-fn denoised(half: vec2<u32>) -> vec3<f32> {
+fn denoised(half: vec2<u32>, origin: vec2<i32>) -> vec3<f32> {
     let texel = vec2<i32>(min(half * 2u, params.full_size - 1u));
     let z = textureLoad(depth, texel, 0);
     if z <= 0.0 {
         return vec3(1.0);
     }
-    let own = textureLoad(occluded, half, 0).y;
+    let mid = vec2<i32>(half) - origin;
+    let own = tile_tap(mid).y;
     let slope = vec2(
         axis_slope(z, depth_checked(texel - vec2(1, 0)), depth_checked(texel + vec2(1, 0))),
         axis_slope(z, depth_checked(texel - vec2(0, 1)), depth_checked(texel + vec2(0, 1))),
@@ -399,16 +470,17 @@ fn denoised(half: vec2<u32>) -> vec3<f32> {
     let full_last = vec2<i32>(params.full_size) - 1;
     var sum = vec3(0.0);
     var weight = 0.0;
-    for (var y = -2; y <= 2; y++) {
-        for (var x = -2; x <= 2; x++) {
+    let reach = i32(DENOISE_REACH);
+    for (var y = -reach; y <= reach; y++) {
+        for (var x = -reach; x <= reach; x++) {
             let at = clamp(vec2<i32>(half) + vec2(x, y), vec2(0), last);
             let expected = z + dot(slope, vec2<f32>(min(at * 2, full_last) - texel));
             if expected <= 0.0 {
                 continue;
             }
             let plane = own * z / expected;
-            let tap = textureLoad(occluded, at, 0);
-            let spatial = select(1.0, DENOISE_EDGE_TAP, abs(x) == 2) * select(1.0, DENOISE_EDGE_TAP, abs(y) == 2);
+            let tap = tile_tap(mid + vec2(x, y));
+            let spatial = select(1.0, DENOISE_EDGE_TAP, abs(x) == reach) * select(1.0, DENOISE_EDGE_TAP, abs(y) == reach);
             let w = spatial * max(1.0 - abs(tap.y - plane) / (DENOISE_TOLERANCE * plane + 1.0), 0.0);
             sum += tap.xwz * w;
             weight += w;
@@ -418,10 +490,19 @@ fn denoised(half: vec2<u32>) -> vec3<f32> {
 }
 
 @compute @workgroup_size(GROUP_SIDE, GROUP_SIDE, 1)
-fn pack(@builtin(global_invocation_id) id: vec3<u32>) {
+fn pack(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) chunk: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     if all(id.xy == vec2(0u)) {
         textureStore(screen, AO_WRITTEN_TEXEL, vec4(1.0, 0.0, 0.0, 0.0));
     }
+    let origin = vec2<i32>(chunk.xy * vec2(GROUP_SIDE, GROUP_SIDE * SCREEN_AO_PIXELS)) - i32(DENOISE_REACH);
+    let last = vec2<i32>(params.half_size) - 1;
+    for (var sweep = 0u; sweep < TILE_ROUNDS; sweep++) {
+        let i = lane + sweep * GROUP_THREADS;
+        if i < TILE_TEXELS {
+            tile[i] = textureLoad(occluded, clamp(origin + vec2<i32>(vec2(i % TILE_WIDE, i / TILE_WIDE)), vec2(0), last), 0);
+        }
+    }
+    workgroupBarrier();
     let groups = (params.half_size.y + SCREEN_AO_PIXELS - 1u) / SCREEN_AO_PIXELS;
     if id.x >= params.half_size.x || id.y >= groups {
         return;
@@ -430,7 +511,7 @@ fn pack(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var c = 0u; c < SCREEN_AO_PIXELS; c++) {
         let half = vec2(id.x, id.y * SCREEN_AO_PIXELS + c);
         if half.y < params.half_size.y {
-            let bytes = vec3<u32>(round(saturate(denoised(half)) * 255.0));
+            let bytes = vec3<u32>(round(saturate(denoised(half, origin)) * 255.0));
             packed[c] = f32(bytes.x | (bytes.y << 8u) | (bytes.z << 16u));
         }
     }

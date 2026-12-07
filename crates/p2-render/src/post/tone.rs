@@ -217,4 +217,10 @@ mod tests {
         assert_eq!(sun_on_screen(clip_from_world, Vec3::NEG_Z, Vec3::Z), None);
         assert_eq!(sun_on_screen(clip_from_world, Vec3::NEG_Z, Vec3::new(1.0, 0.0, -0.05).normalize()), None);
     }
+
+    #[test]
+    fn rust_structs_match_the_shader_structs() {
+        use crate::gpu::shader_layouts::shader_layout;
+        shader_layout!(ToneEffects as "Post" in FILE, { sun, tint, grade, lens, balance });
+    }
 }

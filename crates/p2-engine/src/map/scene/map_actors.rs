@@ -210,6 +210,7 @@ fn static_mesh_lod(vm: &Vm<Arc<Loader>>, actor: ObjectId) -> Option<(Arc<[(f32, 
 
 /// A visible actor no drawer of ours took; level brushes and volumes are drawn as BSP or not at all. Retail draws
 /// nothing for an anti-portal (an occluder) or a static mesh actor without a mesh: spawners switch to that on purpose.
+/// A corona actor shows only its corona.
 fn note_undrawn(vm: &Vm<Arc<Loader>>, object: ObjectId, undrawn: &mut BTreeMap<(u8, String), usize>) {
     let draw_type = vm.store.read_or(object, classes::Actor::DrawType, 0u8);
     let level_brush = vm.store.is_a(object, Kind::Brush) && !vm.store.is_a(object, Kind::Mover);
@@ -218,7 +219,7 @@ fn note_undrawn(vm: &Vm<Arc<Loader>>, object: ObjectId, undrawn: &mut BTreeMap<(
         Some(p2_assets::EDrawType::StaticMesh) => vm.store.read_or(object, classes::Actor::StaticMesh, None).is_none(),
         _ => false,
     };
-    if draw_type == 0 || level_brush || draws_nothing || vm.store.read_or(object, classes::Actor::bHidden, false) {
+    if draw_type == 0 || level_brush || draws_nothing || vm.store.read_or(object, classes::Actor::bHidden, false) || vm.store.read_or(object, classes::Actor::bCorona, false) {
         return;
     }
     let Some(class) = vm.store.object(object).class else { return };

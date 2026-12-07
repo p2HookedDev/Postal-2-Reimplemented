@@ -421,4 +421,10 @@ mod tests {
         assert_eq!(sheen(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/reflections.wesl"))), lit);
         assert_eq!(sheen(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/liquid_look.wesl"))), lit);
     }
+
+    #[test]
+    fn rust_structs_match_the_shader_structs() {
+        use crate::gpu::shader_layouts::shader_layout;
+        shader_layout!(Reflections as "Reflections" in REFLECTIONS_FILE, { clip_from_view, view_from_clip, view_from_world, look, puddles, puddle_count, in_frame, from_frame });
+    }
 }

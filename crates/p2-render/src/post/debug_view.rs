@@ -13,7 +13,7 @@ pub enum DebugView {
     SkySeen = 3,
     Lamps = 4,
     UnshadowedLamps = 5,
-    Bounce = 6,
+    SkyFill = 6,
     Occlusion = 7,
     Normals = 8,
     Albedo = 9,
@@ -23,7 +23,7 @@ pub enum DebugView {
 
 impl DebugView {
     pub const ALL: [Self; 12] = [
-        Self::Off, Self::Lighting, Self::Sun, Self::SkySeen, Self::Lamps, Self::UnshadowedLamps, Self::Bounce, Self::Occlusion, Self::Normals,
+        Self::Off, Self::Lighting, Self::Sun, Self::SkySeen, Self::Lamps, Self::UnshadowedLamps, Self::SkyFill, Self::Occlusion, Self::Normals,
         Self::Albedo, Self::GlassMirror, Self::CachedLamps,
     ];
 
@@ -35,7 +35,7 @@ impl DebugView {
             Self::SkySeen => "sky seen",
             Self::Lamps => "lamps",
             Self::UnshadowedLamps => "unshadowed lamps",
-            Self::Bounce => "bounce and probes",
+            Self::SkyFill => "sky fill",
             Self::Occlusion => "occlusion",
             Self::Normals => "normals",
             Self::Albedo => "albedo",

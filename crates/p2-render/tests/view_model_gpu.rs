@@ -21,7 +21,7 @@ use bevy::render::view::{DebandDither, Msaa, Tonemapping};
 use p2_assets::Model;
 use p2_collision::{BspHulls, MeshSet};
 use p2_host::settings::{MODERN_GRAPHICS, Settings};
-use p2_render::world::level_collision::{LevelAlbedos, LevelCollision, StaticCollision};
+use p2_render::world::level_collision::{LevelCollision, StaticCollision};
 use p2_render::world::view::{CASTER_LAYER, OVERLAY_LAYERS, SUN_VIEW_LAYER, ShownScene};
 use p2_render::lighting::actor_light::{ActorLightPlugin, ActorLitMaterial, HardwareLighting, LightEnvironment, SkinnedLighting, view_model_lighting};
 use p2_render::lighting::lamps::LampsPlugin;
@@ -49,7 +49,6 @@ fn light_at_the_eye() -> (SkinnedLighting, Arc<LightEnvironment>, StaticCollisio
         solid_set: MeshSet::default(),
         lamp_casters: Vec::new(),
         lamp_masked: Vec::new(),
-        albedos: LevelAlbedos::default(),
     };
     (view_model_lighting(&environment, &MapLights::new(&environment), &level, Vec3::ZERO, Vector::ZERO, 0.0), environment, level)
 }

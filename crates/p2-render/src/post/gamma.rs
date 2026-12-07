@@ -342,4 +342,10 @@ mod tests {
             .validate(&module)
             .expect("validates");
     }
+
+    #[test]
+    fn rust_structs_match_the_shader_structs() {
+        use crate::gpu::shader_layouts::shader_layout;
+        shader_layout!(HudRamp as "Params" in FILE, { ramp });
+    }
 }

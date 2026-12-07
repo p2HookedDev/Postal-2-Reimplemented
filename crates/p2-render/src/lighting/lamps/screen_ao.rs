@@ -383,4 +383,10 @@ mod tests {
         assert_eq!(contact_strength(1.0), 1.0);
         assert!((contact_strength(0.5 * (CONTACT_FADE_FROM + CONTACT_FADE_TO)) - 0.5).abs() < 1e-5);
     }
+
+    #[test]
+    fn rust_structs_match_the_shader_structs() {
+        use crate::gpu::shader_layouts::shader_layout;
+        shader_layout!(AoParams as "AoParams" in FILE, { sun_view, half_size, full_size, slices, steps, contact_steps, sky_on, ao_from, radius, sky_radius });
+    }
 }

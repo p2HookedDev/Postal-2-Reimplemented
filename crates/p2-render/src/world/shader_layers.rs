@@ -368,4 +368,11 @@ mod tests {
         assert_eq!(lit(Some(false), MAX_STAGES), 0);
         assert_eq!(lit(None, MAX_STAGES), 0);
     }
+
+    #[test]
+    fn rust_structs_match_the_shader_structs() {
+        use crate::gpu::shader_layouts::shader_layout;
+        shader_layout!(StageData as "StageData" in crate::gpu::shaders::LAYER_TYPES_FILE, { ops, args, u, v });
+        shader_layout!(ShaderLayers as "ShaderLayers" in crate::gpu::shaders::LAYER_TYPES_FILE, { detail, specular, specular_u, specular_v, blend, stage_count, moving_row, static_light_1x, factor, base_u, base_v, stages });
+    }
 }

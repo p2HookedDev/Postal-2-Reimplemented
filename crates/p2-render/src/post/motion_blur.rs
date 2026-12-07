@@ -173,4 +173,10 @@ mod tests {
         assert_eq!(new_frame_share(bullet_time, 0.5), 1.0);
         assert_eq!(new_frame_share(p2_vm::MotionBlur { blur_alpha: 128, alpha: 0.0 }, 0.0), 1.0);
     }
+
+    #[test]
+    fn rust_structs_match_the_shader_structs() {
+        use crate::gpu::shader_layouts::shader_layout;
+        shader_layout!(SceneBlur as "Blur" in FILE, { weight });
+    }
 }

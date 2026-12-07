@@ -387,7 +387,7 @@ mod tests {
     }
 
     fn two_zone_collision() -> LevelCollision {
-        use crate::world::level_collision::{LevelAlbedos, StaticCollision};
+        use crate::world::level_collision::StaticCollision;
         let model = two_zone_model();
         let collision = StaticCollision {
             hulls: p2_collision::BspHulls::new(&model),
@@ -399,7 +399,6 @@ mod tests {
             solid_set: p2_collision::MeshSet::default(),
             lamp_casters: Vec::new(),
             lamp_masked: Vec::new(),
-            albedos: LevelAlbedos::default(),
         };
         LevelCollision(Some(Arc::new(collision)))
     }

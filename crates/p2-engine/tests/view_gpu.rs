@@ -277,7 +277,7 @@ mod monday {
             ("ModernContactShadows", "0"),
             ("ModernContactShadows", "1"),
             ("ModernAO", "0"),
-            ("ModernIndirect", "2"),
+            ("ModernIndirect", "1"),
             ("ModernReflections", "0"),
             ("ModernMaterials", "0"),
             ("ModernRelief", "False"),
@@ -694,7 +694,7 @@ mod monday {
     pub(crate) fn fight_cost_by_row() -> Option<()> {
         const ROWS: [(&str, &str); 8] = [
             ("ModernSunShadows", "0"),
-            ("ModernIndirect", "2"),
+            ("ModernIndirect", "1"),
             ("ModernAO", "0"),
             ("ModernContactShadows", "0"),
             ("ModernReflections", "0"),
@@ -770,7 +770,7 @@ mod monday {
             ("ModernAO", "0"),
             ("ModernRelief", "False"),
             ("ModernSpecular", "False"),
-            ("ModernIndirect", "2"),
+            ("ModernIndirect", "1"),
             ("ModernReflections", "0"),
             ("ModernTemporalAA", "False"),
             ("ModernGraphics", "False"),

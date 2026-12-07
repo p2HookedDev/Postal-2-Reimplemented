@@ -5,43 +5,33 @@ use std::sync::OnceLock;
 
 use bevy::math::Vec3;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use super::LampJobResult;
-use super::atlas::{WorldTriangles, world_triangles};
+use super::atlas::world_triangles;
 use super::grid::{ShadowSurface, Sides};
 use crate::lighting::actor_light::LightEnvironment;
 use crate::world::level_collision::StaticCollision;
-use crate::lighting::probes::ProbeBake;
 
 const MAGIC: &[u8; 4] = b"P2LB";
 /// Raise with any change to what is cached.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const KEPT_FILES: usize = 16;
-
-#[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Baked {
-    pub(super) lamps: LampJobResult,
-    pub(super) probes: Option<(i32, Option<ProbeBake>)>,
-}
 
 pub(super) struct BakeInputs<'a> {
     pub(super) environment: &'a LightEnvironment,
     pub(super) collision: &'a StaticCollision,
-    pub(super) world: &'a WorldTriangles,
+    pub(super) world: &'a [[[f32; 3]; 3]],
     pub(super) surfaces: &'a [ShadowSurface],
     pub(super) origin: Vec3,
     pub(super) side: u32,
-    pub(super) probe_level: u8,
 }
 
 pub(super) fn folder() -> Option<PathBuf> {
     Some(p2_host::game_dir::config_folder()?.join("bake-cache"))
 }
 
-/// The bakes' own code: a cached bake stays good across builds until this code changes. A change elsewhere that
-/// alters what is baked raises `VERSION`.
-const BAKE_SOURCES: [&str; 12] = [
+/// A cached bake stays good until this code changes; a change elsewhere that alters bakes raises `VERSION`.
+const BAKE_SOURCES: [&str; 10] = [
     include_str!("../lamps.rs"),
     include_str!("atlas.rs"),
     include_str!("bake_cache.rs"),
@@ -50,8 +40,6 @@ const BAKE_SOURCES: [&str; 12] = [
     include_str!("grid.rs"),
     include_str!("sky.rs"),
     include_str!("visibility.rs"),
-    include_str!("../probes.rs"),
-    include_str!("../probes/bake.rs"),
     include_str!("../../world/level_collision.rs"),
     include_str!("../../../../p2-render-cpu/src/lighting.rs"),
 ];
@@ -71,16 +59,16 @@ fn hash_floats(hash: &mut DefaultHasher, values: &[f32]) {
 }
 
 pub(super) fn key(inputs: &BakeInputs, stamp: u64) -> u64 {
-    let BakeInputs { environment, collision, world, surfaces, origin, side, probe_level } = inputs;
+    let BakeInputs { environment, collision, world, surfaces, origin, side } = inputs;
     let mut hash = DefaultHasher::new();
-    (VERSION, stamp, side, probe_level, world.terrain_from).hash(&mut hash);
+    (VERSION, stamp, side).hash(&mut hash);
     let mut lights: Vec<_> = environment.lights.iter().collect();
     lights.sort_unstable_by_key(|&(number, _)| *number);
     format!("{:?}", (lights, &environment.zone_ambients, environment.level_brightness, &environment.sun, &environment.suns)).hash(&mut hash);
     let model = &collision.model;
     (model.nodes.len(), model.zones.len(), model.leaves.len(), collision.lamp_masked.len(), surfaces.len()).hash(&mut hash);
     let origin = origin.to_array();
-    for values in [model.points.as_flattened(), model.vectors.as_flattened(), world.triangles.as_flattened().as_flattened(), world.albedos.as_flattened(), &origin[..]] {
+    for values in [model.points.as_flattened(), model.vectors.as_flattened(), world.as_flattened().as_flattened(), &origin[..]] {
         hash_floats(&mut hash, values);
     }
     for node in &model.nodes {
@@ -110,7 +98,7 @@ pub(super) fn sky_key(collision: &StaticCollision, surfaces: &[ShadowSurface], p
     let model = &collision.model;
     model.surfaces.iter().for_each(|surface| surface.poly_flags.hash(&mut hash));
     let world = world_triangles(collision, Vec3::ZERO);
-    for values in [model.points.as_flattened(), model.vectors.as_flattened(), world.triangles.as_flattened().as_flattened()] {
+    for values in [model.points.as_flattened(), model.vectors.as_flattened(), world.as_flattened().as_flattened()] {
         hash_floats(&mut hash, values);
     }
     for node in &model.nodes {
@@ -176,19 +164,20 @@ mod tests {
     use p2_render_cpu::MeshLight;
     use rustc_hash::FxHashMap;
 
+    use super::super::LampJobResult;
     use super::super::atlas::lamp_bake;
     use super::super::sky::SkyBake;
     use super::super::visibility::{PatchJob, VisibilityPlan};
     use super::*;
-    use crate::world::level_collision::{LevelAlbedos, MaskedCaster};
+    use crate::world::level_collision::MaskedCaster;
 
     const TRIANGLES: [[[f32; 3]; 3]; 2] = [[[0.0; 3], [64.0, 0.0, 0.0], [0.0, 64.0, 0.0]], [[0.0, 0.0, 32.0], [64.0, 0.0, 32.0], [0.0, 64.0, 32.0]]];
 
-    fn baked() -> Baked {
+    fn baked() -> LampJobResult {
         let mut bake = lamp_bake(&TRIANGLES, &[], &[([10.0, 10.0, 16.0], 128.0), ([500.0, 0.0, 0.0], 64.0)]);
         bake.records = vec![[1.0, 2.0, 3.0, 4.0]; 3];
         let job = PatchJob { origin: [1.0; 3], groups: 2, u: [0.5; 3], list: 7, v: [0.25; 3], size: 16, normal: [0.0, 0.0, 1.0], atlas: 65537 };
-        let lamps = LampJobResult {
+        LampJobResult {
             lights: Vec::new(),
             zones_reach: vec![(vec![1, 3], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), (Vec::new(), [0.5; 6])],
             bake: Some(bake),
@@ -196,8 +185,7 @@ mod tests {
             listed: "cells of 128 units".to_owned(),
             visibility: Some(VisibilityPlan { size: [64, 32], jobs: vec![job; 3] }),
             patches: vec![(0, [0, 0]), (2, [8, 16])],
-        };
-        Baked { lamps, probes: Some((128, Some(ProbeBake { spacing: 256.0, pixels: (0..=255).collect() }))) }
+        }
     }
 
     fn temp_folder(name: &str) -> PathBuf {
@@ -211,11 +199,11 @@ mod tests {
         let folder = temp_folder("round-trip");
         let original = baked();
         save(&folder, 42, &original).unwrap();
-        let mut loaded = load::<Baked>(&folder, 42).unwrap();
+        let mut loaded = load::<LampJobResult>(&folder, 42).unwrap();
         assert_eq!(postcard::to_stdvec(&loaded).unwrap(), postcard::to_stdvec(&original).unwrap());
-        let bake = loaded.lamps.bake.as_mut().unwrap();
+        let bake = loaded.bake.as_mut().unwrap();
         bake.restore(&TRIANGLES, &[]);
-        assert_eq!(bake.vertices, original.lamps.bake.as_ref().unwrap().vertices);
+        assert_eq!(bake.vertices, original.bake.as_ref().unwrap().vertices);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -247,11 +235,11 @@ mod tests {
         flipped[bytes.len() / 2] ^= 0x10;
         for damaged in [flipped, bytes[..bytes.len() - 3].to_vec(), bytes[..10].to_vec(), Vec::new()] {
             std::fs::write(&path, damaged).unwrap();
-            assert!(load::<Baked>(&folder, 7).is_none());
+            assert!(load::<LampJobResult>(&folder, 7).is_none());
         }
         std::fs::write(file(&folder, 8), &bytes).unwrap();
-        assert!(load::<Baked>(&folder, 8).is_none());
-        assert!(load::<Baked>(&folder, 9).is_none());
+        assert!(load::<LampJobResult>(&folder, 8).is_none());
+        assert!(load::<LampJobResult>(&folder, 9).is_none());
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -268,11 +256,10 @@ mod tests {
     struct Setup {
         environment: LightEnvironment,
         collision: StaticCollision,
-        world: WorldTriangles,
+        world: Vec<[[f32; 3]; 3]>,
         surfaces: Vec<ShadowSurface>,
         origin: Vec3,
         side: u32,
-        probe_level: u8,
         stamp: u64,
     }
 
@@ -290,11 +277,9 @@ mod tests {
                 solid_set: p2_collision::MeshSet::default(),
                 lamp_casters: Vec::new(),
                 lamp_masked: vec![MaskedCaster { image: Handle::default(), cutoff: 0.5, triangles: vec![[[0.0; 5], [1.0; 5], [2.0; 5]]] }],
-                albedos: LevelAlbedos::default(),
             };
-            let world = WorldTriangles { triangles: TRIANGLES.to_vec(), albedos: vec![[0.3; 3]; 2], terrain_from: 2 };
             let surface = ShadowSurface { origin: [0.0; 3], u: [1.0, 0.0, 0.0], v: [0.0, 1.0, 0.0], normal: [0.0, 0.0, 1.0], size: [16, 8], sides: Sides::One };
-            Self { environment, collision, world, surfaces: vec![surface], origin: Vec3::ZERO, side: 4096, probe_level: 1, stamp: 1000 }
+            Self { environment, collision, world: TRIANGLES.to_vec(), surfaces: vec![surface], origin: Vec3::ZERO, side: 4096, stamp: 1000 }
         }
 
         fn key(&self) -> u64 {
@@ -305,7 +290,6 @@ mod tests {
                 surfaces: &self.surfaces,
                 origin: self.origin,
                 side: self.side,
-                probe_level: self.probe_level,
             };
             key(&inputs, self.stamp)
         }
@@ -315,7 +299,7 @@ mod tests {
     fn every_input_changes_the_key() {
         let base = Setup::new().key();
         assert_eq!(Setup::new().key(), base);
-        let changes: [fn(&mut Setup); 17] = [
+        let changes: [fn(&mut Setup); 14] = [
             |setup| setup.environment.lights.get_mut(&3).unwrap().radius = 33.0,
             |setup| setup.environment.lights.get_mut(&9).unwrap().location.x = 1.0,
             |setup| setup.environment.level_brightness = 0.5,
@@ -324,14 +308,11 @@ mod tests {
             |setup| setup.collision.lamp_masked[0].cutoff = 0.25,
             |setup| setup.collision.lamp_masked[0].triangles[0][1][3] = 9.0,
             |setup| setup.collision.model.points.push([1.0; 3]),
-            |setup| setup.world.triangles[1][2][0] = 5.0,
-            |setup| setup.world.albedos[0][0] = 0.9,
-            |setup| setup.world.terrain_from = 1,
+            |setup| setup.world[1][2][0] = 5.0,
             |setup| setup.surfaces[0].size[0] = 17,
             |setup| setup.surfaces[0].sides = Sides::Two,
             |setup| setup.origin.y = 1.0,
             |setup| setup.side = 8192,
-            |setup| setup.probe_level = 2,
             |setup| setup.stamp += 1,
         ];
         for (index, change) in changes.into_iter().enumerate() {

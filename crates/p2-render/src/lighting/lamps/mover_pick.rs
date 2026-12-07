@@ -16,7 +16,7 @@ use rustc_hash::FxHashMap;
 use super::cells::Buckets;
 use super::faces::{DETAIL_UNIT, FINEST_TEXEL, FaceBook};
 use super::movers::{Drawn, MOST_MOVER_TILES, MoverCaster, MoverTile, MoverTiles, TILE_MARGIN, WIDEST_TILE};
-use super::tile_grid::{TileGridScratch, tile_grid_rows};
+use super::direction_cells::{CellScratch, direction_cells};
 use super::{DetailSquares, Lamp, LampAtlas, MOVER_FADE_SECONDS, Placed, lamp_falloff, lamp_quality, scene_eye};
 use crate::world::components::{ActorModel, BaseModel, FollowActor, FollowBone, MOVER_LAYER, RESTING_PROP_LAYER, SceneView};
 use p2_host::frame_times::FrameTimes;
@@ -158,11 +158,11 @@ fn shadow_box(min: Vec3, max: Vec3, lamps: impl Iterator<Item = (Vec3, f32)>) ->
     (low, high)
 }
 
-fn count_shadows(movers: usize, held: &MoverTiles, grid_names: usize) {
+fn count_shadows(movers: usize, held: &MoverTiles, cell_names: usize) {
     trace_sink::counter(SHADOW_MOVERS, movers as f64);
     trace_sink::counter(SHADOW_TILES, held.tiles.len() as f64);
     trace_sink::counter(SHADOW_CASTERS, held.casters.len() as f64);
-    trace_sink::counter(SHADOW_GRID_NAMES, grid_names as f64);
+    trace_sink::counter(SHADOW_GRID_NAMES, cell_names as f64);
 }
 
 fn reach_zones(level: &StaticCollision, origin: Vec3, min: Vec3, max: Vec3) -> Vec<u8> {
@@ -277,7 +277,7 @@ pub(super) struct PickState {
     scored: Vec<Lit>,
     order: Vec<(f32, Entity)>,
     numbers: FxHashMap<Entity, u32>,
-    tile_grid: TileGridScratch,
+    tile_cells: CellScratch,
     skins: Skins,
 }
 
@@ -690,11 +690,14 @@ impl PickState {
     }
 }
 
-fn empty(out: &mut ResMut<MoverTiles>) {
+fn empty(out: &mut ResMut<MoverTiles>, cells: &mut CellScratch) {
     if !out.tiles.is_empty() || !out.casters.is_empty() || !out.joints.is_empty() {
         out.tiles.clear();
         out.casters.clear();
         out.joints.clear();
+        out.tile_cells.rows.clear();
+        out.tile_cells.ranges.clear();
+        *cells = CellScratch::default();
     }
 }
 
@@ -830,9 +833,9 @@ pub(super) fn pick_mover_tiles(
         state.recheck.clear();
     }
     timed("mover tiles: boxes");
-    let Some(book) = squares.book.as_mut() else { return empty(&mut out) };
+    let Some(book) = squares.book.as_mut() else { return empty(&mut out, &mut state.tile_cells) };
     let shadow_level = settings.modern_level(ModernLevel::LampShadows);
-    let Some(eye) = scene_eye(&cameras, lamp_quality(shadow_level).texel_pixels) else { return empty(&mut out) };
+    let Some(eye) = scene_eye(&cameras, lamp_quality(shadow_level).texel_pixels) else { return empty(&mut out, &mut state.tile_cells) };
     let (now, dt) = (time.elapsed_secs(), time.delta_secs());
     let most_extras = match shadow_level {
         0..=2 => 0,
@@ -854,7 +857,7 @@ pub(super) fn pick_mover_tiles(
     let next = &mut *next;
     state.fill_tiles(next);
     timed("mover tiles: tiles");
-    let grid_changed = tile_grid_rows(eye.at, &next.tiles, &mut out.bypass_change_detection().tile_grid, &mut state.tile_grid);
+    let cells_changed = direction_cells(&next.tiles, &mut out.bypass_change_detection().tile_cells, &mut state.tile_cells);
     timed("mover tiles: grid");
     state.number_members();
     for &(entity, mover) in &state.numbered {
@@ -870,12 +873,12 @@ pub(super) fn pick_mover_tiles(
     }
     let held = out.bypass_change_detection();
     let changed = [
-        grid_changed,
+        cells_changed,
         take_if_new(&mut held.tiles, &mut next.tiles, |a, b| tile_key(a) == tile_key(b)),
         take_if_new(&mut held.casters, &mut next.casters, |a, b| caster_key(a) == caster_key(b)),
         take_if_new(&mut held.joints, &mut next.joints, |a, b| a.to_cols_array().map(f32::to_bits) == b.to_cols_array().map(f32::to_bits)),
     ];
-    count_shadows(state.numbers.len(), held, state.tile_grid.names);
+    count_shadows(state.numbers.len(), held, state.tile_cells.names);
     if changed.into_iter().any(|changed| changed) {
         out.set_changed();
     }

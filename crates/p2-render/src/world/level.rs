@@ -1,7 +1,7 @@
 use p2_assets::{Model, Terrain};
 use p2_collision::{BspHulls, MeshCollision, MeshSet};
 
-use crate::world::level_collision::{LevelAlbedos, MaskedCaster, StaticCollision};
+use crate::world::level_collision::{MaskedCaster, StaticCollision};
 use crate::world::scene::Scene;
 
 mod assets;
@@ -29,7 +29,6 @@ pub fn static_collision(
     solid_meshes: Vec<MeshCollision>,
     lamp_casters: Vec<[[f32; 3]; 3]>,
     lamp_masked: Vec<MaskedCaster>,
-    albedos: LevelAlbedos,
 ) -> StaticCollision {
     StaticCollision {
         hulls: BspHulls::new(&model),
@@ -41,7 +40,6 @@ pub fn static_collision(
         solid_meshes,
         lamp_casters,
         lamp_masked,
-        albedos,
     }
 }
 

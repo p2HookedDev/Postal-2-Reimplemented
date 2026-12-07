@@ -354,4 +354,11 @@ mod tests {
         assert!(fog_density(5, false, 2.0, Some(1.0)) > 0.0);
         assert!(fog_density(10, false, 0.0, Some(1.0)) > fog_density(3, false, 0.0, Some(1.0)));
     }
+
+    #[test]
+    fn rust_structs_match_the_shader_structs() {
+        use crate::gpu::shader_layouts::shader_layout;
+        shader_layout!(FogLamp as "FogLamp" in FILE, { place, color, along });
+        shader_layout!(LampFog as "LampFog" in FILE, { view_from_clip, lamps, look, viewport });
+    }
 }

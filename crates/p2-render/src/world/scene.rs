@@ -116,8 +116,6 @@ pub struct MaterialImages {
     pub detail: Option<Handle<Image>>,
     pub specular: Option<(Handle<Image>, p2_bevy_assets::library::SpecularParams)>,
     pub stages: Option<Arc<crate::world::shader_layers::StageImages>>,
-    /// The base image's mean colour, for light bounced off the surface.
-    pub albedo: [f32; 3],
     pub state: RenderState,
 }
 

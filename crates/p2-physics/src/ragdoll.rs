@@ -3,6 +3,7 @@
 use rapier3d::prelude::*;
 use rustc_hash::FxHashSet;
 
+use crate::level_contact::ONE_SIDED;
 use crate::{BodyId, Shape, World, body_collider, body_pair, collider, pose, to_rapier};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +47,8 @@ pub struct RagdollParams {
 
 pub(crate) const SLEEP_SPEED: f32 = 7.07;
 const REST_REACH: f32 = SLEEP_SPEED * SLEEP_TIME;
+const SPAWN_LIFT_MOST: f32 = 64.0;
+const SPAWN_CLEARANCE: f32 = 1.0;
 const REST_TURN: f32 = 0.1;
 const REST_STEPS: u32 = (SLEEP_TIME / crate::STEP + 0.5) as u32;
 const PILE_REACH: f32 = 2.0;
@@ -167,7 +170,38 @@ impl World {
         }
     }
 
+    /// How far a corpse must rise so that no part's axis starts under the floor below it: on a thin floor the
+    /// underside would otherwise take such a part through.
+    fn spawn_lift(&self, parts: &[PartParams]) -> f32 {
+        let top = parts.iter().map(|part| part.location.z).fold(f32::MIN, f32::max);
+        let ends = parts.iter().flat_map(|part| {
+            let turn = Rotation::from_array(part.rotation);
+            part.shapes.iter().flat_map(move |shape| match shape {
+                Shape::Capsule(a, b, _) => vec![*a, *b],
+                Shape::Sphere(centre, _) => vec![*centre],
+                _ => Vec::new(),
+            })
+            .map(move |end| to_rapier(part.location) + turn * to_rapier(end))
+        });
+        let depth = |end: Vector| {
+            let reach = top - end.z;
+            let ray = Ray::new(Vector::new(end.x, end.y, top), Vector::NEG_Z);
+            let floor = self.colliders.iter().filter(|(_, collider)| collider.user_data == ONE_SIDED).filter_map(|(_, collider)| collider.shape().cast_ray(collider.position(), &ray, reach, true)).min_by(f32::total_cmp)?;
+            Some(reach - floor)
+        };
+        ends.filter(|end| end.z < top).filter_map(depth).fold(0.0, f32::max).min(SPAWN_LIFT_MOST)
+    }
+
     pub fn add_ragdoll(&mut self, params: &RagdollParams) -> Vec<BodyId> {
+        let lift = self.spawn_lift(&params.parts);
+        let lifted;
+        let params = if lift > 0.0 {
+            let parts = params.parts.iter().map(|part| PartParams { location: part.location + p2_math::Vector::new(0.0, 0.0, lift + SPAWN_CLEARANCE), ..part.clone() }).collect();
+            lifted = RagdollParams { parts, ..params.clone() };
+            &lifted
+        } else {
+            params
+        };
         let masses = stabilize(&params.parts, &params.joints);
         let mut activation = RigidBodyActivation::active();
         activation.normalized_linear_threshold = SLEEP_SPEED / self.parameters.length_unit;
@@ -793,5 +827,53 @@ mod tests {
 
     fn rotate(q: [f32; 4], v: p2_math::Vector) -> p2_math::Vector {
         (Rotation::from_array(q) * Vector::from_array(v.into())).to_array().into()
+    }
+
+    fn slab(world: &mut World, thickness: f32) {
+        const CELL: f32 = 64.0;
+        const SIDE: u32 = 41;
+        let half = (SIDE - 1) as f32 * CELL / 2.0;
+        let grid = move |z: f32| (0..SIDE * SIDE).map(move |k| [(k % SIDE) as f32 * CELL - half, (k / SIDE) as f32 * CELL - half, z]);
+        let vertices: Vec<[f32; 3]> = grid(0.0).chain(grid(-thickness)).collect();
+        let under = SIDE * SIDE;
+        let mut triangles = Vec::new();
+        for j in 0..SIDE - 1 {
+            for i in 0..SIDE - 1 {
+                let [a, b, c, d] = [j * SIDE + i, j * SIDE + i + 1, (j + 1) * SIDE + i + 1, (j + 1) * SIDE + i];
+                triangles.extend([[a, b, c], [a, c, d], [under + a, under + c, under + b], [under + a, under + d, under + c]]);
+            }
+        }
+        world.add_static_mesh(&vertices, triangles).unwrap();
+    }
+
+    fn lowest_on_a_one_unit_slab(speed: f32) -> f32 {
+        let cone = JointLimit::Cone { swing: Some([0.7, 0.7]), twist: Some(0.3) };
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        slab(&mut world, 1.0);
+        let bodies = world.add_ragdoll(&chain(100.0, cone, [0.0, 0.0, -speed].into()));
+        for _ in 0..300 {
+            world.step(1.0 / 60.0);
+        }
+        bodies
+            .iter()
+            .flat_map(|&b| {
+                let (location, rotation) = world.pose(b).unwrap();
+                [[0.0; 3], [40.0, 0.0, 0.0]].map(|end| location.z + rotate(rotation, end.into()).z)
+            })
+            .fold(f32::MAX, f32::min)
+    }
+
+    #[test]
+    fn light_limbs_dropped_on_a_one_unit_slab_stay_on_top() {
+        let lowest = lowest_on_a_one_unit_slab(0.0);
+        assert!(lowest >= 0.0, "an axis end rests {lowest} under the top face");
+    }
+
+    #[test]
+    fn light_limbs_thrown_onto_a_one_unit_slab_stay_on_top() {
+        for speed in [600.0, 1200.0] {
+            let lowest = lowest_on_a_one_unit_slab(speed);
+            assert!(lowest >= 0.0, "thrown at {speed}: an axis end rests {lowest} under the top face");
+        }
     }
 }

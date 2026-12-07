@@ -11,7 +11,6 @@ use p2_package::PackageId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::SceneAssets;
-use crate::world::level_collision::mean_albedo;
 use crate::world::scene::{MaterialImages, ModelView, WorldPassUse};
 use crate::world::shader_layers::{STAGE_CUBE, STAGE_TEXTURES, StageCoords, StageImages, StageSlot};
 
@@ -100,7 +99,6 @@ impl MaterialCache {
         entry_cell(&self.images, source)
             .get_or_init(|| {
                 let SourceLayers { picture, glow } = game.source_layers(source, TextureDecode::Keep)?;
-                let albedo = mean_albedo(picture.image());
                 let handle = t.add_picture(picture);
                 let glow = glow.map(|glow| t.add_image(glow));
                 let detail = source.detail.and_then(|key| {
@@ -112,7 +110,7 @@ impl MaterialCache {
                     Some((cube, specular_params(source)?))
                 });
                 let stages = source.stages.and_then(|combiner| self.stage_images(game, t, combiner)).map(Arc::new);
-                Some(MaterialImages { image: handle, glow, detail, specular, stages, albedo, state: RenderState::default() })
+                Some(MaterialImages { image: handle, glow, detail, specular, stages, state: RenderState::default() })
             })
             .clone()
     }

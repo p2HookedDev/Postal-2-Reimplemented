@@ -130,7 +130,6 @@ mod tests {
             solid_set: p2_collision::MeshSet::default(),
             lamp_casters: Vec::new(),
             lamp_masked: Vec::new(),
-            albedos: Default::default(),
         };
 
         let mut body = Body { center: start.into(), ..Body::default() };

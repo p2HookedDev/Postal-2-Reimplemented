@@ -10,7 +10,6 @@ use p2_assets::{Model, ModelPolygon, poly_flags};
 use p2_bevy_assets::{TextureDecode, model_polygons_to_mesh, texture_image, to_bevy};
 use p2_bevy_assets::library::Game;
 use p2_package::PackageId;
-use rustc_hash::FxHashMap;
 use super::{MaterialCache, PendingAssets, SceneAssets};
 use super::static_meshes::grid_cell;
 use crate::lighting::lamps::grid::{ShadowSurface, chart_polygons};
@@ -66,7 +65,6 @@ pub struct BspParts {
     pub max: Vec3,
     pub atlases: Vec<Option<Handle<Image>>>,
     pub masked_casters: Vec<MaskedCaster>,
-    pub material_albedos: FxHashMap<i32, [f32; 3]>,
     pub shadow_surfaces: Arc<[ShadowSurface]>,
 }
 
@@ -105,7 +103,6 @@ pub fn bsp_models(
     let (mut textured, mut lit) = (0, 0);
     let (mut models, mut sky_models) = (Vec::new(), Vec::new());
     let mut masked_casters = Vec::new();
-    let mut material_albedos = FxHashMap::default();
     for (BspKey { in_sky, material, atlas, flags, zones, .. }, polygons) in groups {
         let (in_sky, material, atlas, flags) = (*in_sky, *material, *atlas, *flags);
         let mut found = cache.images(game, t, id, material);
@@ -114,9 +111,6 @@ pub fn bsp_models(
             state.two_sided |= flags & TWO_SIDED_DRAW != 0;
         }
         textured += polygons.len() * usize::from(found.is_some());
-        if let Some(albedo) = found.as_ref().map(|found| found.albedo) {
-            material_albedos.insert(material, albedo);
-        }
         let masked = found.as_ref().filter(|_| !in_sky).and_then(|found| match crate::world::scene::alpha_mode(&found.state) {
             AlphaMode::Mask(cutoff @ ..=1.0) => Some((found.image.clone(), cutoff)),
             _ => None,
@@ -152,5 +146,5 @@ pub fn bsp_models(
             drawn_by.push(ModelView { sections: vec![section], instances: vec![Transform::IDENTITY], zone, casts: !in_sky });
         }
     }
-    BspParts { models, sky_models, textured, lit, min, max, atlases, masked_casters, material_albedos, shadow_surfaces: surfaces.into() }
+    BspParts { models, sky_models, textured, lit, min, max, atlases, masked_casters, shadow_surfaces: surfaces.into() }
 }

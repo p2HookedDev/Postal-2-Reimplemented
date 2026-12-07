@@ -8,7 +8,7 @@ use bevy::app::{App, Update};
 use bevy::asset::{Assets, RenderAssetUsages};
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{Camera, Camera3d, Exposure, RenderTarget};
-use bevy::color::{Alpha, Color, LinearRgba};
+use bevy::color::{Color, LinearRgba};
 use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d};
 use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
@@ -25,17 +25,16 @@ use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::view::{DebandDither, Msaa, Tonemapping};
 use p2_collision::{BspHulls, MeshCollision, MeshSet};
-use p2_host::settings::{MODERN_GRAPHICS, MODERN_INDIRECT, MODERN_LIQUIDS, Settings};
+use p2_host::settings::{MODERN_GRAPHICS, MODERN_LIQUIDS, Settings};
 use p2_math::{Rotator, Vector};
 use p2_particles::{SpriteParticle, StripPoint};
 use p2_render::lighting::actor_light::LightEnvironment;
 use p2_render::world::frame_facts::FrameFacts;
-use p2_render::world::level_collision::{LevelAlbedos, LevelCollision, StaticCollision};
+use p2_render::world::level_collision::{LevelCollision, StaticCollision};
 use p2_render::world::lightmapped::{BakedLight, LightmappedMaterial, LightmappedPlugin};
 use p2_render::effects::liquids::LiquidsPlugin;
 use p2_render::modern::view_ambient;
 use p2_render::effects::particle_frame::{DrawnActor, DrawnEmitter, DrawnParticles, EmitterShape, Liquid, LiquidRole, Pour};
-use p2_render::lighting::probes::ProbesPlugin;
 use p2_render::world::view::{CASTER_LAYER, SUN_VIEW_LAYER, SceneView, ShownScene};
 use p2_render::{MainPassExtraSystems, RenderFollowSystems};
 use p2_render_cpu::{LightEffect, MeshLight};
@@ -163,7 +162,6 @@ fn floor_collision() -> StaticCollision {
         meshes,
         lamp_casters: floor.to_vec(),
         lamp_masked: Vec::new(),
-        albedos: LevelAlbedos::default(),
     }
 }
 
@@ -213,12 +211,11 @@ fn decal_box(x: f32, y: f32, side: f32) -> Transform {
 fn blood_scene(ground: Floor, sun_way: Vec3) -> Vec<u8> {
     let mut app = App::new();
     common::headless_renderer(&mut app);
-    app.add_plugins((LightmappedPlugin, LiquidsPlugin, ProbesPlugin));
+    app.add_plugins((LightmappedPlugin, LiquidsPlugin));
     app.add_systems(Update, view_ambient.after(RenderFollowSystems));
     app.insert_resource(Settings::read(|query| match query {
         MODERN_GRAPHICS => "True".to_owned(),
         MODERN_LIQUIDS => "10".to_owned(),
-        MODERN_INDIRECT => "1".to_owned(),
         _ => String::new(),
     }));
     let sun_light = MeshLight { effect: LightEffect::Sunlight, rotation: Vector::new(sun_way.x, sun_way.z, sun_way.y).rotation(), brightness: 128.0, ..MeshLight::default() };
@@ -297,14 +294,14 @@ fn blood_scene(ground: Floor, sun_way: Vec3) -> Vec<u8> {
         app.update();
         let now = latest.lock().expect("lock").clone();
         let floor_drawn = now.len() == (W * H * 4) as usize && now[floor_pixel..floor_pixel + 3] != [43, 44, 47];
-        let probed = app.world().get::<AmbientLight>(camera).is_some_and(|ambient| ambient.color.alpha() > 0.0);
-        settled = if floor_drawn && probed && !common::compiling(&app) { settled + 1 } else { 0 };
+        let ambient_set = app.world().get::<AmbientLight>(camera).is_some_and(|ambient| ambient.brightness == 1.0);
+        settled = if floor_drawn && ambient_set && !common::compiling(&app) { settled + 1 } else { 0 };
         if settled >= 180 {
             return now;
         }
         assert!(
             start.elapsed() < Duration::from_secs(120),
-            "the scene never settled: floor drawn {floor_drawn}, probes baked {probed}, compiling {}",
+            "the scene never settled: floor drawn {floor_drawn}, zone ambient set {ambient_set}, compiling {}",
             common::compiling(&app)
         );
     }

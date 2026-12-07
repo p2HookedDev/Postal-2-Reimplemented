@@ -1,11 +1,13 @@
+#[path = "support/wesl_sources.rs"]
+mod wesl_sources;
+
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use wesl::syntax::{ModulePath, PathOrigin};
-use wesl::{CompileOptions, Feature};
+use wesl_sources::{BEVY, Sources, options, ours};
 
-const BEVY: &str = "0.20.0";
 const PROJECTOR: &str = "projector";
 const BEFORE_BATCH_TWO: &str = "e4a32cfb";
 
@@ -92,56 +94,6 @@ const ENTRIES: [(&str, &[&str]); 80] = [
     ("reflections_prepass", &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS", "ACTOR_SHADING"]),
 ];
 
-const CONSTANTS: &str = "const MATERIAL_BIND_GROUP = 3;
-const MAX_CASCADES_PER_LIGHT = 4;
-const MAX_DIRECTIONAL_LIGHTS = 10;
-const MAX_RECT_LIGHTS = 8;
-const PER_OBJECT_BUFFER_BATCH_SIZE = 128;
-const SAMPLES_PER_SLICE_SIDE = 3;
-const SLICE_COUNT = 4;
-const SORTED_FRAGMENT_MAX_COUNT = 8;
-const SCREEN_SPACE_SPECULAR_TRANSMISSION_BLUR_TAPS = 8;
-const TONEMAPPING_LUT_TEXTURE_BINDING_INDEX = 20;
-const TONEMAPPING_LUT_SAMPLER_BINDING_INDEX = 21;
-const AVAILABLE_STORAGE_BUFFER_BINDINGS = 8;
-";
-
-fn registry() -> Option<PathBuf> {
-    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| std::env::var_os("USERPROFILE").map(|home| Path::new(&home).join(".cargo")))?;
-    let sources = std::fs::read_dir(home.join("registry").join("src")).ok()?;
-    sources.flatten().map(|entry| entry.path()).find(|index| index.join(format!("bevy_pbr-{BEVY}")).is_dir())
-}
-
-struct Sources {
-    registry: PathBuf,
-    vendor: PathBuf,
-    ours: PathBuf,
-}
-
-impl wesl::Resolver for Sources {
-    fn resolve_source<'a>(&'a self, path: &ModulePath) -> Result<Cow<'a, str>, wesl::error::ResolveError> {
-        let missing = |why: &str| wesl::error::ResolveError::ModuleNotFound(path.clone(), why.to_string());
-        let file = match &path.origin {
-            PathOrigin::Package(package) => {
-                let package = package.rsplit('/').next().unwrap_or(package);
-                if package == "constants" && path.components.is_empty() {
-                    return Ok(Cow::Borrowed(CONSTANTS));
-                }
-                // A crate patched from vendor/ is never fetched into the registry.
-                let vendored = self.vendor.join(package).join("src");
-                let root = if vendored.is_dir() { vendored } else { self.registry.join(format!("{package}-{BEVY}")).join("src") };
-                root.join(path.components.join("/"))
-            }
-            PathOrigin::Absolute => match path.components.split_first() {
-                Some((first, rest)) if first == "p2_render" => self.ours.join(rest.join("/")),
-                _ => return Err(missing("not ours")),
-            },
-            _ => return Err(missing("relative path")),
-        };
-        std::fs::read_to_string(file.with_extension("wesl")).map(Cow::Owned).map_err(|error| missing(&error.to_string()))
-    }
-}
-
 struct Projector<'a> {
     sources: &'a Sources,
     source: Option<String>,
@@ -197,32 +149,6 @@ fn fragment_size(module: &naga::Module) -> Size {
     size
 }
 
-fn options(extra: &[&str], entry: &[&str]) -> CompileOptions {
-    let mut options = CompileOptions { imports: true, condcomp: true, visibility: false, ..Default::default() };
-    let base = [
-        "VERTEX_POSITIONS",
-        "VERTEX_NORMALS",
-        "VERTEX_UVS",
-        "VERTEX_UVS_A",
-        "VERTEX_UVS_B",
-        "VERTEX_COLORS",
-        "VERTEX_OUTPUT_INSTANCE_INDEX",
-        "PER_OBJECT_BUFFER_BATCH_SIZE",
-        "MAX_CASCADES_PER_LIGHT",
-        "MAX_DIRECTIONAL_LIGHTS",
-        "MAX_RECT_LIGHTS",
-        "AVAILABLE_STORAGE_BUFFER_BINDINGS",
-        "CLUSTERED_FORWARD_DEBUG_Z_SLICES",
-        "SIXTEEN_BYTE_ALIGNMENT",
-        "DISTANCE_FOG",
-        "PBR_SPECULAR_TEXTURES_SUPPORTED",
-    ];
-    for name in base.iter().chain(extra).chain(entry) {
-        options.features.flags.insert((*name).to_string(), Feature::Enable);
-    }
-    options
-}
-
 #[test]
 fn the_suns_soft_edge_keeps_its_accepted_width() {
     assert!(include_str!("../../../assets/shaders/sun_shadow.wesl").contains("const SOFT_EDGE_UNITS: f32 = 1.5;"));
@@ -230,12 +156,10 @@ fn the_suns_soft_edge_keeps_its_accepted_width() {
 
 #[test]
 fn engine_shaders_compose_and_validate() {
-    let Some(registry) = registry() else {
+    let Some(sources) = Sources::find() else {
         eprintln!("skipped: bevy_pbr-{BEVY} not in the cargo registry");
         return;
     };
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let sources = Sources { registry, vendor: root.join("vendor"), ours: root.join("assets/shaders") };
     let feature_sets: [&[&str]; 9] = [
         &[],
         &["BINDLESS"],
@@ -250,9 +174,7 @@ fn engine_shaders_compose_and_validate() {
     let mut failures = Vec::new();
     for (entry, defs) in ENTRIES {
         for features in feature_sets {
-            let mut components = vec!["p2_render".to_string()];
-            components.extend(entry.split('/').map(str::to_string));
-            let main = ModulePath { origin: PathOrigin::Absolute, components };
+            let main = ours(entry);
             let wgsl = match wesl::compile(&main, &options(features, defs), &sources) {
                 Ok(compiled) => compiled.to_string(),
                 Err(error) => {
@@ -283,12 +205,11 @@ fn engine_shaders_compose_and_validate() {
 #[test]
 #[ignore = "prints sizes; run with --ignored --nocapture"]
 fn world_fragment_sizes() {
-    let Some(registry) = registry() else {
+    let Some(sources) = Sources::find() else {
         eprintln!("skipped: bevy_pbr-{BEVY} not in the cargo registry");
         return;
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let sources = Sources { registry, vendor: root.join("vendor"), ours: root.join("assets/shaders") };
     let shown = std::process::Command::new("git").arg("show").arg(format!("{BEFORE_BATCH_TWO}:assets/shaders/{PROJECTOR}.wesl")).current_dir(&root).output().expect("git runs");
     assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
     let projectors = [Projector { sources: &sources, source: None }, Projector { sources: &sources, source: Some(String::from_utf8(shown.stdout).expect("utf-8")) }];
@@ -302,7 +223,7 @@ fn world_fragment_sizes() {
             let sizes: Vec<String> = projectors
                 .iter()
                 .map(|projector| {
-                    let main = ModulePath { origin: PathOrigin::Absolute, components: vec!["p2_render".to_string(), entry.to_string()] };
+                    let main = ours(entry);
                     let wgsl = wesl::compile(&main, &options(&features, &defs), projector).unwrap_or_else(|error| panic!("{entry} {defs:?}: {}", error.diagnostic().render_plain())).to_string();
                     let module = naga::front::wgsl::parse_str(&wgsl).unwrap_or_else(|error| panic!("{entry} {defs:?}: {}", error.emit_to_string(&wgsl)));
                     let size = fragment_size(&module);

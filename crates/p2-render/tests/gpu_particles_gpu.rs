@@ -29,7 +29,7 @@ use p2_render::MainPassExtraSystems;
 use p2_render::world::frame_facts::FrameFacts;
 use p2_render::effects::debris::DebrisPlugin;
 use p2_render::effects::gpu_particles::GpuParticlesPlugin;
-use p2_render::world::level_collision::{LevelAlbedos, LevelCollision, StaticCollision};
+use p2_render::world::level_collision::{LevelCollision, StaticCollision};
 use p2_render::effects::particle_frame::{Blast, DrawnActor, DrawnEmitter, DrawnParticles, EmitterLook};
 use p2_render::world::view::SceneView;
 
@@ -81,7 +81,6 @@ fn floor_under() -> StaticCollision {
         meshes,
         lamp_casters: Vec::new(),
         lamp_masked: Vec::new(),
-        albedos: LevelAlbedos::default(),
     }
 }
 

@@ -124,7 +124,7 @@ defaultproperties
 	PresetValues(2)=1
 	PresetValues(3)=0
 	PresetValues(4)=0
-	PresetValues(5)=1
+	PresetValues(5)=0
 	PresetValues(6)=1
 	PresetValues(7)=4
 	PresetValues(8)=3
@@ -144,7 +144,7 @@ defaultproperties
 	PresetValues(20)=3
 	PresetValues(21)=1
 	PresetValues(22)=2
-	PresetValues(23)=2
+	PresetValues(23)=1
 	PresetValues(24)=2
 	PresetValues(25)=5
 	PresetValues(26)=4
@@ -154,7 +154,7 @@ defaultproperties
 	PresetValues(29)=4
 	PresetValues(30)=2
 	PresetValues(31)=3
-	PresetValues(32)=3
+	PresetValues(32)=2
 	PresetValues(33)=2
 	PresetValues(34)=5
 	PresetValues(35)=4

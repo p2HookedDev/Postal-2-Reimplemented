@@ -325,4 +325,13 @@ mod tests {
         let layer = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/liquid_layer.wesl"));
         assert_eq!(["EMIT_FROM", "MOST_EMITS", "EMIT_WORDS"].map(|name| shader_const(layer, name) as u32), [EMIT_FROM, MOST_EMITS, EMIT_WORDS]);
     }
+
+    #[test]
+    fn rust_structs_match_the_shader_structs() {
+        use crate::gpu::shader_layouts::shader_layout;
+        shader_layout!(super::LayerStep as "Step" in super::FILE, { seconds, film, drying, pull, damping, seed, elapsed, pad });
+        shader_layout!(super::super::layer::LayerSlot as "Slot" in super::FILE, { around, first_source, sources, atlas_x, atlas_y, mid, first_kick, kicks, plane, down });
+        shader_layout!(super::super::layer::LayerSource as "Source" in super::FILE, { x, y, radius, amount, kind, adds, seed, z, grade_x, grade_y });
+        shader_layout!(super::super::kicks::Kick as "Kick" in super::FILE, { x, y, z, reach, crater, push, way_x, way_y, age, wave, probe, kind });
+    }
 }

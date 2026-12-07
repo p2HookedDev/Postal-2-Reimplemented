@@ -11,7 +11,7 @@ mod screen_ao;
 mod shadow_mask;
 mod sky;
 mod sky_light;
-mod tile_grid;
+mod direction_cells;
 pub mod visibility;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -141,7 +141,7 @@ pub(crate) fn is_lamp(light: &MeshLight) -> bool {
     !light.dynamic && !light.special_lit && light.effect != LightEffect::Sunlight && light.color(1.0).iter().sum::<f32>() > 0.0
 }
 
-pub(crate) fn map_lamps(environment: &LightEnvironment) -> Vec<MeshLight> {
+fn map_lamps(environment: &LightEnvironment) -> Vec<MeshLight> {
     let mut lamps: Vec<MeshLight> = environment.lights.values().filter(|light| is_lamp(light)).copied().collect();
     lamps.sort_by(|a, b| <[f32; 3]>::from(a.location).partial_cmp(&<[f32; 3]>::from(b.location)).unwrap_or(std::cmp::Ordering::Equal));
     lamps
@@ -298,7 +298,7 @@ static LOAD_LEVELS: AtomicU32 = AtomicU32::new(0);
 const LOAD_MODERN: u32 = 1 << 16;
 
 pub(crate) fn set_load_light_levels(settings: Res<Settings>) {
-    let levels = u32::from(settings.modern_level(ModernLevel::LampShadows)) | u32::from(settings.modern_level(ModernLevel::Indirect).min(crate::lighting::probes::FINEST_PROBES)) << 8;
+    let levels = u32::from(settings.modern_level(ModernLevel::LampShadows));
     LOAD_LEVELS.store(if settings.modern_graphics() { levels | LOAD_MODERN } else { 0 }, Ordering::Relaxed);
 }
 
@@ -323,7 +323,6 @@ impl<K: PartialEq, T> Prebaked<K, T> {
 #[derive(Default)]
 pub struct LightBakes {
     lamps: Prebaked<u32, LampJobResult>,
-    pub(crate) probes: Prebaked<i32, Option<crate::lighting::probes::ProbeBake>>,
 }
 
 pub fn bakes_at_load() -> bool {
@@ -332,37 +331,29 @@ pub fn bakes_at_load() -> bool {
 
 pub enum LoadBake {
     Cached,
-    Baked { lamps: Duration, probes: Duration },
+    Baked { lamps: Duration },
 }
 
 pub(crate) fn bake_for_load(environment: &LightEnvironment, collision: &StaticCollision, surfaces: &[ShadowSurface], origin: Vec3) -> Option<(Arc<LightBakes>, LoadBake)> {
     if !bakes_at_load() {
         return None;
     }
-    let levels = LOAD_LEVELS.load(Ordering::Relaxed);
-    let (side, probe_level) = (lamp_quality((levels & 255) as u8).atlas_side, (levels >> 8 & 255) as u8);
+    let side = lamp_quality((LOAD_LEVELS.load(Ordering::Relaxed) & 255) as u8).atlas_side;
     let world = world_triangles(collision, origin);
-    let inputs = bake_cache::BakeInputs { environment, collision, world: &world, surfaces, origin, side, probe_level };
+    let inputs = bake_cache::BakeInputs { environment, collision, world: &world, surfaces, origin, side };
     let place = bake_cache::folder().map(|folder| (folder, bake_cache::key(&inputs, bake_cache::code_stamp())));
-    let (baked, how) = match place.as_ref().and_then(|(folder, key)| bake_cache::load::<bake_cache::Baked>(folder, *key)) {
+    let (baked, how) = match place.as_ref().and_then(|(folder, key)| bake_cache::load::<LampJobResult>(folder, *key)) {
         Some(mut baked) => {
-            baked.lamps.lights = map_lamps(environment);
-            if let Some(bake) = &mut baked.lamps.bake {
-                bake.restore(&world.triangles, &collision.lamp_masked);
+            baked.lights = map_lamps(environment);
+            if let Some(bake) = &mut baked.bake {
+                bake.restore(&world, &collision.lamp_masked);
             }
             (baked, LoadBake::Cached)
         }
         None => {
-            let ((lamps, lamp_time), (probes, probe_time)) = std::thread::scope(|scope| {
-                let probes = scope.spawn(|| {
-                    let start = Instant::now();
-                    (crate::lighting::probes::prebake(environment, collision, &world, origin, probe_level), start.elapsed())
-                });
-                let start = Instant::now();
-                let lamps = lamp_job(environment, collision, &world.triangles, surfaces, origin, side);
-                ((lamps, start.elapsed()), probes.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
-            });
-            let baked = bake_cache::Baked { lamps, probes };
+            let start = Instant::now();
+            let baked = lamp_job(environment, collision, &world, surfaces, origin, side);
+            let lamps = start.elapsed();
             if let Some((folder, key)) = place {
                 let copy = baked.clone();
                 let saving = std::thread::Builder::new().name("bake cache".into()).spawn(move || {
@@ -374,11 +365,10 @@ pub(crate) fn bake_for_load(environment: &LightEnvironment, collision: &StaticCo
                     bevy::log::warn_once!("the lamp bake cache was not saved: no thread ({error})");
                 }
             }
-            (baked, LoadBake::Baked { lamps: lamp_time, probes: probe_time })
+            (baked, LoadBake::Baked { lamps })
         }
     };
-    let probes = baked.probes.map_or_else(Prebaked::default, |(columns, bake)| Prebaked::new(columns, bake));
-    Some((Arc::new(LightBakes { lamps: Prebaked::new(side, baked.lamps), probes }), how))
+    Some((Arc::new(LightBakes { lamps: Prebaked::new(side, baked) }), how))
 }
 
 fn lamp_zone(light: &MeshLight, model: &Model, lit_zones: &[u8]) -> ZoneCulled {
@@ -441,7 +431,7 @@ fn follow_lamps(
             let (origin, surfaces) = (shown.origin, shown.shadow_surfaces.clone());
             job.ready = shown.light_bakes.as_ref().and_then(|bakes| bakes.lamps.take(&side));
             if job.ready.is_none() {
-                job.task = Some(AsyncComputeTaskPool::get().spawn(async move { lamp_job(&environment, &collision, &if side > 0 { world_triangles(&collision, origin).triangles } else { Vec::new() }, &surfaces, origin, side) }));
+                job.task = Some(AsyncComputeTaskPool::get().spawn(async move { lamp_job(&environment, &collision, &if side > 0 { world_triangles(&collision, origin) } else { Vec::new() }, &surfaces, origin, side) }));
             }
         }
     }
@@ -537,7 +527,6 @@ impl<A: Asset> AddedMaterials<'_, '_, A> {
 #[derive(Clone, Copy)]
 pub(crate) enum MaterialSlot {
     Occlusion,
-    MetallicRoughness,
     Anisotropy,
     DepthMap,
     NormalMap,
@@ -549,7 +538,6 @@ impl MaterialSlot {
     fn of(self, material: &StandardMaterial) -> Option<&Handle<Image>> {
         match self {
             Self::Occlusion => material.occlusion_texture.as_ref(),
-            Self::MetallicRoughness => material.metallic_roughness_texture.as_ref(),
             Self::Anisotropy => material.anisotropy_texture.as_ref(),
             Self::DepthMap => material.depth_map.as_ref(),
             Self::NormalMap => material.normal_map_texture.as_ref(),
@@ -561,7 +549,6 @@ impl MaterialSlot {
     fn of_mut(self, material: &mut StandardMaterial) -> &mut Option<Handle<Image>> {
         match self {
             Self::Occlusion => &mut material.occlusion_texture,
-            Self::MetallicRoughness => &mut material.metallic_roughness_texture,
             Self::Anisotropy => &mut material.anisotropy_texture,
             Self::DepthMap => &mut material.depth_map,
             Self::NormalMap => &mut material.normal_map_texture,

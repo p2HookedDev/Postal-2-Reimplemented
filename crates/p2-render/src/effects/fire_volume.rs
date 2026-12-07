@@ -310,4 +310,11 @@ mod tests {
         assert_eq!(fires_of(&fires).volumes[MAX_VOLUMES - 1].extent, Vec4::new(2.0, 2.0, 2.0, 0.0));
         assert_eq!(fires_of(&FireVolumes { volumes: Vec::new(), ..fires }).count, 0);
     }
+
+    #[test]
+    fn rust_structs_match_the_shader_structs() {
+        use crate::gpu::shader_layouts::shader_layout;
+        shader_layout!(Volume as "Volume" in FILE, { centre, extent, tint });
+        shader_layout!(Fires as "Fires" in FILE, { volumes, count, steps, octaves, seconds });
+    }
 }

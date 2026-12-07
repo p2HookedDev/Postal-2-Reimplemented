@@ -29,7 +29,7 @@ use super::cells::{BOOK_WIDTH, HEADER_TEXELS, RECORD_TEXELS};
 use super::faces::{DETAIL_UNIT, FaceSlot, atlas_height};
 use super::mover_pass::{NEAREST, pipeline, view_rows};
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
-use crate::world::level_collision::{GREY_ALBEDO, MaskedCaster, StaticCollision};
+use crate::world::level_collision::{MaskedCaster, StaticCollision};
 
 pub(super) const FILE: &str = "lamp_atlas.wesl";
 pub(super) const ATLAS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
@@ -320,25 +320,12 @@ pub(super) fn lamp_bake(triangles: &[[[f32; 3]; 3]], masked: &[MaskedCaster], la
     bake
 }
 
-pub(crate) struct WorldTriangles {
-    pub(crate) triangles: Vec<[[f32; 3]; 3]>,
-    pub(crate) albedos: Vec<[f32; 3]>,
-    pub(crate) terrain_from: usize,
-}
-
-pub(crate) fn world_triangles(collision: &StaticCollision, origin: Vec3) -> WorldTriangles {
+pub(crate) fn world_triangles(collision: &StaticCollision, origin: Vec3) -> Vec<[[f32; 3]; 3]> {
     let moved = |point: [f32; 3]| -> [f32; 3] { (Vec3::from(p2_bevy_assets::to_bevy(Vector::from(point))) + origin).into() };
-    let albedos = &collision.albedos;
-    let known = |found: Option<&[f32; 3]>| found.copied().unwrap_or(GREY_ALBEDO);
     let bsp = collision.model.polygons().into_iter().filter(|polygon| polygon.poly_flags & OPEN_POLYGONS == 0).flat_map(|polygon| {
-        let albedo = known(albedos.bsp.get(&polygon.material));
-        fan_triangles(polygon.positions.len()).map(|[a, b, c]| ([polygon.positions[a], polygon.positions[b], polygon.positions[c]], albedo)).collect::<Vec<_>>()
+        fan_triangles(polygon.positions.len()).map(|[a, b, c]| [polygon.positions[a], polygon.positions[b], polygon.positions[c]]).collect::<Vec<_>>()
     });
-    let mut walked: Vec<([[f32; 3]; 3], [f32; 3])> = bsp.chain(collision.lamp_casters.iter().enumerate().map(|(index, triangle)| (*triangle, known(albedos.casters.get(index))))).collect();
-    let terrain_from = walked.len();
-    walked.extend(collision.terrains.iter().enumerate().flat_map(|(index, terrain)| terrain_triangles(terrain).map(move |triangle| (triangle, known(albedos.terrains.get(index))))));
-    let (triangles, albedos): (Vec<_>, Vec<_>) = walked.into_iter().map(|(triangle, albedo)| (triangle.map(moved), albedo)).unzip();
-    WorldTriangles { triangles, albedos, terrain_from }
+    bsp.chain(collision.lamp_casters.iter().copied()).chain(collision.terrains.iter().flat_map(terrain_triangles)).map(|triangle| triangle.map(moved)).collect()
 }
 
 pub(super) fn world_masked(collision: &StaticCollision, origin: Vec3) -> Vec<MaskedCaster> {

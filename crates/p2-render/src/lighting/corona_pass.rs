@@ -292,4 +292,10 @@ mod tests {
         assert_eq!(drawn.quads[0].right, Vec4::new(0.5, 0.0, 0.0, 0.0));
         assert!(corona_quads(Vec::new()).is_none());
     }
+
+    #[test]
+    fn rust_structs_match_the_shader_structs() {
+        use crate::gpu::shader_layouts::shader_layout;
+        shader_layout!(CoronaQuad as "Quad" in FILE, { center, right, up, color });
+    }
 }

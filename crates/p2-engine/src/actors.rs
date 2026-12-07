@@ -41,8 +41,7 @@ pub struct CoronaActor {
 }
 
 fn corona_texture(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<ObjectId> {
-    let lit = vm.store.read_or(actor, classes::Actor::LightType, 0u8) != 0;
-    if !vm.store.read_or(actor, classes::Actor::bCorona, false) || !lit || vm.store.read_or(actor, classes::Actor::bDeleteMe, false) || vm.store.is_deleted(actor) {
+    if !vm.store.read_or(actor, classes::Actor::bCorona, false) || vm.store.read_or(actor, classes::Actor::bDeleteMe, false) || vm.store.is_deleted(actor) {
         return None;
     }
     let texture = vm.store.objects_of(actor, classes::Actor::Skins).next().flatten()?;
@@ -146,7 +145,7 @@ fn made_tint(vm: &Vm<impl LoaderRef>, skin: ObjectId) -> Option<[u8; 4]> {
 
 pub fn actor_look(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> u64 {
     let skins = vm.store.objects_of(actor, classes::Actor::Skins).map(|skin| skin.map(|skin| (skin, made_tint(vm, skin))));
-    let draw_type = vm.store.read_or(actor, classes::Actor::DrawType, 0u8);
+    let draw_type = drawn_type(vm, actor).map_or(0, |draw_type| draw_type as u8);
     let unlit = vm.store.read_or(lighting_actor(vm, actor), classes::Actor::bUnlit, false);
     let meshes = [vm.store.read_or(actor, classes::Actor::Mesh, None), vm.store.read_or(actor, classes::Actor::StaticMesh, None)].map(|mesh| mesh.map(|mesh| (mesh, None)));
     look_key(meshes.into_iter().chain(skins), draw_type, unlit)
@@ -192,7 +191,7 @@ pub fn skeletal_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Skelet
 /// Retail draws a vertex mesh only while its actor has a `Texture` or its zone or the level has an environment map,
 /// though it binds none of them. The zone is the one at the actor's location.
 pub fn vertex_mesh_gated(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> bool {
-    let Some(mesh) = vm.store.read_or(actor, classes::Actor::Mesh, None).filter(|_| vm.draw_type_of(actor) == Some(EDrawType::Mesh)) else { return false };
+    let Some(mesh) = vm.store.read_or(actor, classes::Actor::Mesh, None).filter(|_| drawn_type(vm, actor) == Some(EDrawType::Mesh)) else { return false };
     if !vm.store.is_a(mesh, VERT_MESH_CLASS) && !vm.stub_is_a(mesh, VERT_MESH_CLASS) {
         return false;
     }
@@ -204,8 +203,13 @@ fn vertex_draw_gate_open(texture: Option<ObjectId>, environment_maps: [Option<Ob
     texture.is_some() || environment_maps.iter().any(Option::is_some)
 }
 
+fn drawn_type(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<EDrawType> {
+    // A corona actor shows its corona alone in a game, never its mesh or sprite, as retail does.
+    vm.draw_type_of(actor).filter(|_| !vm.store.read_or(actor, classes::Actor::bCorona, false))
+}
+
 fn drawn_path(vm: &Vm<impl LoaderRef>, actor: ObjectId, draw_type: EDrawType, property: impl PropertyName) -> Option<String> {
-    if vm.draw_type_of(actor) != Some(draw_type) || vm.store.is_deleted(actor) {
+    if drawn_type(vm, actor) != Some(draw_type) || vm.store.is_deleted(actor) {
         return None;
     }
     object_path(vm, actor, property)
@@ -552,7 +556,7 @@ pub fn projector_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Proje
 
 #[cfg(test)]
 mod tests {
-    use super::{CombineOps, CombinedSkin, Kind, LiquidRole, SkinMaterial, TintedSkin, Value, Vm, classes, liquid_role, look_key, skin_material, vertex_draw_gate_open};
+    use super::{CombineOps, CombinedSkin, EDrawType, Kind, LiquidRole, SkinMaterial, TintedSkin, Value, Vm, actor_look, classes, corona_actor, liquid_role, look_key, skin_material, sprite_actor, vertex_draw_gate_open};
     use p2_test_package::{PackageBuilder, PropertyType};
 
     #[test]
@@ -603,6 +607,33 @@ mod tests {
 
         let tinted = TintedSkin { material: "Skins.Gary".into(), color: [0; 4], two_sided: false, alpha_blend: true };
         assert_eq!(skin_material(&vm, made), SkinMaterial::Tinted(tinted));
+    }
+
+    #[test]
+    fn a_corona_actor_draws_its_corona_without_a_light_type_and_never_its_sprite() {
+        let mut package = PackageBuilder::new("Bulbs");
+        let actor = package.class("Actor", None);
+        for (name, kind) in [("DrawType", PropertyType::Byte), ("bCorona", PropertyType::Bool), ("Texture", PropertyType::Object)] {
+            package.property(actor, name, kind, 0);
+        }
+        package.array_property(actor, "Skins", PropertyType::Object, 0);
+        let dir = package.write_to_temp("corona-actor-sprite").expect("the package is written");
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).expect("the folder is read");
+        loader.load("Bulbs").expect("the package loads");
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let class = vm.find_class("Bulbs", "Actor").expect("the class is found");
+        let bulb = vm.new_object(class, None);
+        let (icon, flare) = (vm.stub("Engine.S_Light", "Texture"), vm.stub("LensFlar.flare7", "Texture"));
+        vm.store.set(bulb, classes::Actor::DrawType, Value::Byte(EDrawType::Sprite as u8));
+        vm.store.set(bulb, classes::Actor::Texture, Value::Object(Some(icon)));
+        vm.store.set(bulb, classes::Actor::Skins, Value::Array(vec![Value::Object(Some(flare))]));
+        assert!(sprite_actor(&vm, bulb).is_some() && corona_actor(&vm, bulb).is_none());
+        let plain_look = actor_look(&vm, bulb);
+
+        vm.store.set(bulb, classes::Actor::bCorona, Value::Bool(true));
+        assert!(sprite_actor(&vm, bulb).is_none());
+        assert_eq!(corona_actor(&vm, bulb).map(|corona| corona.texture), Some("LensFlar.flare7".to_owned()));
+        assert_ne!(actor_look(&vm, bulb), plain_look);
     }
 
     #[test]

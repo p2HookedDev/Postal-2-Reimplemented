@@ -1,6 +1,6 @@
 import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::modern_base::{DIELECTRIC_F0, LUMINANCE, LampLight, MODERN_ON, NO_GLOSS, fresnel_five, ggx, modern_bits, to_eye};
-import package::p2_render::sun_shadow::{ROOFED_SKY, SKY_FACING_FADE, casts_shadow, is_sun, sun_index};
+import package::p2_render::sun_shadow::{SKY_FACING_FADE, casts_shadow, is_sun, sun_index};
 import bevy_pbr::render::{
     mesh_view_bindings::{view, lights},
     pbr_types,
@@ -98,7 +98,7 @@ fn sky_fills(around: Around) -> vec3<f32> {
     return mix(around.fills, sqrt(around.captured.fill.rgb * captured_scale(around)) * reach, around.captured.fill.a);
 }
 
-fn view_around(normal: vec3<f32>, lamps: LampLight, surface: vec3<f32>) -> Around {
+fn view_around(normal: vec3<f32>, surface: vec3<f32>) -> Around {
     let special = surface.z > 0.5;
     var around = Around(vec3(0.0), vec3(0.0, 1.0, 0.0), lights.ambient_color.rgb, vec3(0.0), vec3(0.0), vec3(0.0), no_captured_sky());
     let sun = sun_index();
@@ -112,12 +112,7 @@ fn view_around(normal: vec3<f32>, lamps: LampLight, surface: vec3<f32>) -> Aroun
             let fill = lights.directional_lights[i].color.rgb;
             around.sky += fill;
             fill_count += 1.0;
-            let way = lights.directional_lights[i].direction_to_light;
-            var sees = 1.0;
-            if lamps.sky.x >= 0.0 && !special {
-                sees = saturate((lamps.sky.x + dot(lamps.sky.yzw, way)) / max(0.5 + 0.5 * way.y, 0.1));
-            }
-            around.fills += sqrt(fill) * (saturate(dot(normal, way)) * sees);
+            around.fills += sqrt(fill) * saturate(dot(normal, lights.directional_lights[i].direction_to_light));
         }
     }
     around.sky /= max(fill_count, 1.0);
@@ -152,18 +147,14 @@ fn surface_light(albedo: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen
     let f0 = mix(vec3(dielectric), albedo, metal);
     let eye = to_eye(position);
     let reflected = reflect(-eye, normal);
-    let probed = lamps.sky.x >= 0.0;
-    let open = min(select(seen.z, saturate((seen.z - ROOFED_SKY) / (1.0 - ROOFED_SKY)), probed), screen_sky);
+    let open = min(seen.z, screen_sky);
     let sky_seen = select(mix(SKY_SHADOWED, 1.0, seen.y) * open, 1.0, special);
-    let zone = select(around.ambient, vec3(0.0), probed) + around.glow;
+    let zone = around.ambient + around.glow;
     let sky = mix(around.sky, around.captured.reflected.rgb * captured_scale(around), around.captured.reflected.a * saturate(reflected.y / CAPTURED_HORIZON_FADE));
     let fills = sky_fills(around);
     let ground = GROUND_ALBEDO * sun_color;
     let facing = saturate(dot(normal, to_sun));
-    var env = (zone * zone + mix(ground, sky, saturate(reflected.y * 0.5 + 0.5)) * min(seen.z, screen_sky)) * mix(REFLECTION_SHADOWED, 1.0, seen.y * saturate(facing / SKY_FACING_FADE));
-    if probed {
-        env = zone * zone + sky * min(saturate(lamps.sky.x + dot(lamps.sky.yzw, reflected)), screen_sky) + lamps.bounce;
-    }
+    var env = (zone * zone + mix(ground, sky, saturate(reflected.y * 0.5 + 0.5)) * open) * mix(REFLECTION_SHADOWED, 1.0, seen.y * saturate(facing / SKY_FACING_FADE));
     let shown_color = sqrt(albedo);
     let hue = shown_color / max(max(shown_color.r, max(shown_color.g, shown_color.b)), 1e-3);
     let tint = mix(hue, vec3(1.0), max(smoothstep(0.4, 0.8, 1.0 - rough), metal));
@@ -179,7 +170,7 @@ fn surface_light(albedo: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen
     let share = vec3(1.0) - (matte_f0 + (max(vec3(1.0 - matte_rough), matte_f0) - matte_f0) * fresnel_five(nv));
     // AO stands for sky and ambient occlusion; the sun already has its own shadow, so it takes none.
     let direct_light = ambient + sqrt(sun_color) * (facing * direct) + lamps.diffuse * sqrt(direct_occlusion(occlusion));
-    let shown = min(sqrt(direct_light * direct_light + lamps.bounce * occlusion), vec3(DIFFUSE_LIMIT));
+    let shown = min(direct_light, vec3(DIFFUSE_LIMIT));
     var lit = Lit(shown * shown * albedo * share * select(1.0 - metal, 1.0, classed), vec3(0.0), vec3(0.0), vec3(0.0));
     if gloss {
         let spec = sun_color * direct * ggx(normal, to_sun, eye, facing, saturate(a + SUN_DISC), f0);
@@ -197,7 +188,7 @@ fn surface_light(albedo: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen
 }
 
 fn modern_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen: vec3<f32>, ao: f32, gloss: bool, lamps: LampLight, surface: vec3<f32>) -> vec3<f32> {
-    return lit_surface(color, position, normal, seen, ao, 1.0, gloss, lamps, surface, view_around(normal, lamps, surface));
+    return lit_surface(color, position, normal, seen, ao, 1.0, gloss, lamps, surface, view_around(normal, surface));
 }
 
 fn lit_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen: vec3<f32>, ao: f32, screen_sky: f32, gloss: bool, lamps: LampLight, surface: vec3<f32>, around: Around) -> vec3<f32> {
@@ -209,7 +200,7 @@ fn lit_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen: v
 fn modern_glass(color: vec4<f32>, position: vec3<f32>, normal: vec3<f32>, seen: vec3<f32>, ao: f32, screen_sky: f32, gloss: bool, lamps: LampLight, surface: vec3<f32>, mirror: vec4<f32>, mirrors: bool) -> vec4<f32> {
     let display = to_display(color.rgb);
     let albedo = display * display;
-    let around = view_around(normal, lamps, surface);
+    let around = view_around(normal, surface);
     let shining = select(surface, vec3(surface.xy, -MIRROR_REFLECTANCE), mirrors);
     let lit = surface_light(select(albedo, vec3(1.0), mirrors), position, normal, seen, ao, screen_sky, gloss, lamps, shining, around);
     var behind = lit.matte;

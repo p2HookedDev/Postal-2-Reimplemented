@@ -25,14 +25,13 @@ use bevy::render::view::{DebandDither, Msaa, Tonemapping};
 use p2_assets::{BspNode, Model, Zone};
 use p2_collision::{BspHulls, MeshSet};
 use p2_host::settings::{MODERN_GRAPHICS, MODERN_INDIRECT, MODERN_LAMP_SHADOWS, Settings};
-use p2_render::world::level_collision::{LevelAlbedos, LevelCollision, StaticCollision};
+use p2_render::world::level_collision::{LevelCollision, StaticCollision};
 use p2_render::world::view::{FollowActor, MOVER_LAYER, SUN_VIEW_LAYER, SceneView, ShownScene};
 use p2_render::lighting::actor_light::LightEnvironment;
 use p2_render::lighting::lamps::{Lamp, LampAtlas, LampsPlugin};
 use p2_render::world::mesh_light::{DynamicLit, MeshLightPlugin, MeshLitMaterial};
 use p2_render::modern::view_ambient;
 use p2_vm::ObjectId;
-use p2_render::lighting::probes::ProbesPlugin;
 use p2_math::Vector;
 use p2_render_cpu::MeshLight;
 use rustc_hash::FxHashMap;
@@ -41,7 +40,6 @@ const SIZE: u32 = 64;
 
 struct Room {
     lamp_shadows: &'static str,
-    indirect: &'static str,
     lamp: Vec3,
     lamp_radius: f32,
     casters: Vec<[[f32; 3]; 3]>,
@@ -91,27 +89,24 @@ fn ready(app: &mut App, room: &Room, ground: &Handle<MeshLitMaterial>) -> bool {
     lamps > 0
         && material.base.anisotropy_texture.is_some()
         && (room.lamp_shadows == "0" || material.base.occlusion_texture.is_some())
-        && (room.indirect == "0" || material.base.metallic_roughness_texture.is_some())
 }
 
 fn render(room: &Room) -> Vec<u8> {
     render_with_faces(room).0
 }
 
-/// Scenes sharing the GPU finish their atlas, mover and probe passes late and at different times; one at a time they
-/// settle as they do in play.
 static ONE_SCENE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn render_with_faces(room: &Room) -> (Vec<u8>, bool) {
     let _turn = ONE_SCENE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut app = App::new();
     common::headless_renderer(&mut app);
-    app.add_plugins((MeshLightPlugin, LampsPlugin, ProbesPlugin, RenderDiagnosticsPlugin));
+    app.add_plugins((MeshLightPlugin, LampsPlugin, RenderDiagnosticsPlugin));
     app.add_systems(Update, view_ambient);
     app.insert_resource(Settings::read(|query| match query {
         MODERN_GRAPHICS => "True".to_owned(),
         MODERN_LAMP_SHADOWS => room.lamp_shadows.to_owned(),
-        MODERN_INDIRECT => room.indirect.to_owned(),
+        MODERN_INDIRECT => "0".to_owned(),
         _ => String::new(),
     }));
     let lamp = MeshLight { location: Vector::from(unreal(room.lamp.to_array())), brightness: 128.0, radius: room.lamp_radius, ..MeshLight::default() };
@@ -134,7 +129,6 @@ fn render_with_faces(room: &Room) -> (Vec<u8>, bool) {
         solid_set: MeshSet::default(),
         lamp_casters: room.casters.iter().map(|triangle| triangle.map(unreal)).collect(),
         lamp_masked: Vec::new(),
-        albedos: LevelAlbedos::default(),
     };
     app.insert_resource(LevelCollision(Some(Arc::new(collision))));
     app.finish();
@@ -230,7 +224,6 @@ fn blocked_floor(lamp_shadows: &'static str) -> Room {
     let (near, far, height) = (-10.0, -400.0, 50.0);
     Room {
         lamp_shadows,
-        indirect: "0",
         lamp: Vec3::new(0.0, 0.0, 100.0),
         lamp_radius: 11.0,
         casters: vec![
@@ -249,7 +242,6 @@ fn blocked_floor_seen_close() -> Room {
     let (near, far, height, floor) = (-10.0, -400.0, 150.0, 400.0);
     Room {
         lamp_shadows: "3",
-        indirect: "0",
         lamp: Vec3::new(0.0, 0.0, 200.0),
         lamp_radius: 20.0,
         casters: vec![
@@ -264,32 +256,6 @@ fn blocked_floor_seen_close() -> Room {
         view: 512,
         mover: None, fill: None,
     }
-}
-
-fn closed_box(half: f32) -> Vec<[[f32; 3]; 3]> {
-    let mut triangles = Vec::new();
-    for axis in 0..3 {
-        for side in [-half, half] {
-            let corner = |u: f32, v: f32| {
-                let mut point = [0.0; 3];
-                point[axis] = side;
-                point[(axis + 1) % 3] = u;
-                point[(axis + 2) % 3] = v;
-                point
-            };
-            triangles.push([corner(-half, -half), corner(half, -half), corner(half, half)]);
-            triangles.push([corner(-half, -half), corner(half, half), corner(-half, half)]);
-        }
-    }
-    triangles
-}
-
-fn lit_room(indirect: &'static str) -> Room {
-    Room { lamp_shadows: "3", indirect, lamp: Vec3::new(0.0, 0.0, -300.0), lamp_radius: 39.0, casters: closed_box(520.0), camera_z: 400.0, ground_half: 100.0, ambients: [0.0; 2], view: SIZE, mover: None, fill: None }
-}
-
-fn ambient_room(indirect: &'static str, ambients: [f32; 2]) -> Room {
-    Room { lamp_shadows: "0", indirect, lamp: Vec3::new(0.0, 0.0, -3000.0), lamp_radius: 1.0, casters: closed_box(520.0), camera_z: 400.0, ground_half: 100.0, ambients, view: SIZE, mover: None, fill: None }
 }
 
 #[test]
@@ -322,7 +288,6 @@ fn floor_under_a_mover(mover: Option<(f32, f32, Hung)>) -> Room {
     let floor = 400.0;
     Room {
         lamp_shadows: "3",
-        indirect: "0",
         lamp: Vec3::new(0.0, 0.0, 200.0),
         lamp_radius: 20.0,
         casters: vec![[[-floor, -floor, 0.0], [floor, -floor, 0.0], [floor, floor, 0.0]], [[-floor, -floor, 0.0], [floor, floor, 0.0], [-floor, floor, 0.0]]],
@@ -412,26 +377,4 @@ fn without_lamp_shadows_the_blocked_side_is_as_bright_as_the_open_side() {
     let (open, blocked) = (red(&frame, 48, SIZE / 2), red(&frame, 15, SIZE / 2));
     assert!(open > 20, "the open floor is not lit: {open}");
     assert!(blocked.abs_diff(open) <= 3, "a lamp shadow with lamp shadows off: blocked {blocked}, open {open}");
-}
-
-#[test]
-#[ignore = "needs a GPU"]
-fn bounce_light_reaches_a_surface_the_lamp_does_not_face() {
-    let with = red(&render(&lit_room("2")), SIZE / 2, SIZE / 2);
-    let without = red(&render(&lit_room("0")), SIZE / 2, SIZE / 2);
-    assert!(with > without + 15, "no bounce light from the probes: with {with}, without {without}");
-}
-
-#[test]
-#[ignore = "needs a GPU"]
-fn probes_light_a_surface_with_its_own_zones_ambient() {
-    let centre = |room: &Room| red(&render(room), SIZE / 2, SIZE / 2);
-    let (dim, bright) = (0.2, 0.45);
-    let view = centre(&ambient_room("0", [dim, dim]));
-    let probed = centre(&ambient_room("2", [dim, dim]));
-    assert!(view > 10 && probed.abs_diff(view) <= 4, "probes change a surface lit by its zone alone: probes {probed}, view {view}");
-    let brighter_view = centre(&ambient_room("0", [bright, bright]));
-    let brighter_zone = centre(&ambient_room("2", [dim, bright]));
-    assert!(brighter_view > view + 15, "the brighter ambient is not brighter: {brighter_view}, {view}");
-    assert!(brighter_zone.abs_diff(brighter_view) <= 4, "the floor does not take its own zone's ambient: probes {brighter_zone}, its zone through the view {brighter_view}, the eye's {view}");
 }

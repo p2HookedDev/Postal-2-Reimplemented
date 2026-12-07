@@ -22,7 +22,6 @@ const RADIUS: f32 = 192.0;
 const THICKNESS: f32 = 32.0;
 const MAX_REACH_PIXELS: f32 = 192.0;
 const DEPTH_LIKENESS: f32 = 0.05;
-const NORMAL_LIKENESS: f32 = 16.0;
 const MIP_TEXEL_PIXELS: f32 = 2.0;
 const MIP_WIDTH_PER_SPREAD: f32 = 0.7;
 const STEP_SPREAD: f32 = 0.55;
@@ -56,6 +55,19 @@ fn world_normal(texel: vec2<i32>) -> vec3<f32> {
 
 fn view_normal(texel: vec2<i32>) -> vec3<f32> {
     return normalize((view.view_from_world * vec4(world_normal(texel), 0.0)).xyz);
+}
+
+// The scene camera's reversed-z infinite perspective stores depth as near / -view z.
+fn view_z(z: f32) -> f32 {
+    return -view.clip_from_view[3][2] / z;
+}
+
+fn facing_likeness(normal: vec3<f32>, texel: vec2<i32>) -> f32 {
+    let cos1 = max(dot(normal, world_normal(texel)), 1e-4);
+    let cos2 = cos1 * cos1;
+    let cos4 = cos2 * cos2;
+    let cos8 = cos4 * cos4;
+    return cos8 * cos8;
 }
 
 fn sector_bits(lo: f32, hi: f32) -> u32 {
@@ -197,7 +209,7 @@ fn widen(in: FullscreenOutput) -> @location(0) vec4<f32> {
             }
             let off_plane = abs(dot(plane, view_position(full, at_z) - here));
             let near = f32((3 - abs(x)) * (3 - abs(y)));
-            let weight = near * max(1.0 - off_plane / tolerance, 0.0) * pow(max(dot(normal, world_normal(full)), 1e-4), NORMAL_LIKENESS);
+            let weight = near * max(1.0 - off_plane / tolerance, 0.0) * facing_likeness(normal, full);
             sum += vec4(textureLoad(source, at, 0).rgb * weight, weight);
         }
     }
@@ -211,8 +223,8 @@ fn tap(centre: vec2<i32>, offset: vec2<i32>, here_z: f32, normal: vec3<f32>) -> 
     if z <= 0.0 {
         return vec4(0.0);
     }
-    let like_depth = exp(-abs(view_position(full, z).z - here_z) / (DEPTH_LIKENESS * abs(here_z)));
-    let like_facing = pow(max(dot(normal, world_normal(full)), 1e-4), NORMAL_LIKENESS);
+    let like_depth = exp(-abs(view_z(z) - here_z) / (DEPTH_LIKENESS * abs(here_z)));
+    let like_facing = facing_likeness(normal, full);
     let weight = like_depth * like_facing;
     return vec4(textureLoad(source, at, 0).rgb * weight, weight);
 }
@@ -233,7 +245,11 @@ fn composite(in: FullscreenOutput) -> @location(0) vec4<f32> {
     if z <= 0.0 {
         return vec4(0.0);
     }
-    let here_z = view_position(texel, z).z;
+    let share = reflectance(textureLoad(frame, texel, 0).rgb);
+    if all(share == vec3(0.0)) {
+        return vec4(0.0);
+    }
+    let here_z = view_z(z);
     let normal = world_normal(texel);
     let centre = (texel - corner()) / 2;
     var sum = tap(centre, vec2(0), here_z, normal);
@@ -244,5 +260,5 @@ fn composite(in: FullscreenOutput) -> @location(0) vec4<f32> {
     if sum.w < 1e-4 {
         return vec4(0.0);
     }
-    return vec4(sum.rgb / sum.w * reflectance(textureLoad(frame, texel, 0).rgb), 0.0);
+    return vec4(sum.rgb / sum.w * share, 0.0);
 }

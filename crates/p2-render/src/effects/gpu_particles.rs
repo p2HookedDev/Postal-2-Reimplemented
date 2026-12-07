@@ -22,6 +22,7 @@ use bevy::render::render_resource::{
     SamplerBindingType, SamplerDescriptor, ShaderStages, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat, TextureId, TextureSampleType,
     TextureViewId, VertexState, binding_types,
 };
+use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::render_resource::ShaderType;
 use bevy::render::render_resource::encase::ShaderSize;
 use bevy::render::render_phase::TrackedRenderPass;
@@ -522,6 +523,9 @@ fn gpu_particles(
     });
     let offsets = [offset.offset, lights_offset.offset];
     let encoder = stage.encoder(device);
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(encoder, LABEL);
     {
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some(STEP_LABEL), timestamp_writes: None });
         pass.set_pipeline(simulate);
@@ -549,6 +553,8 @@ fn gpu_particles(
     } else {
         pass.draw(first * 6..end * 6, 0..1);
     }
+    drop(pass);
+    span.end(encoder);
 }
 
 #[cfg(test)]
@@ -619,5 +625,13 @@ mod tests {
         let push = push_of(&Blast { at: Vector::new(1.0, 2.0, 3.0), radius: 48.0, push: 450.0, way: Vector::ZERO }, Vec3::new(10.0, 0.0, 0.0));
         assert_eq!((push.place.w, push.speed.x), (48.0, 450.0));
         assert_eq!(push.place.truncate(), Vec3::from(to_bevy(Vector::new(1.0, 2.0, 3.0))) + Vec3::new(10.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn rust_structs_match_the_shader_structs() {
+        use crate::gpu::shader_layouts::shader_layout;
+        shader_layout!(Droplet as "Droplet" in FILE, { place, velocity, colour, rect, shape, rest, light });
+        shader_layout!(Push as "Push" in FILE, { place, speed });
+        shader_layout!(Frame as "Frame" in FILE, { seconds, count, pushes, first, push });
     }
 }
