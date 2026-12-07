@@ -10,7 +10,7 @@ bevy_render = { path = "vendor/bevy_render" }
 [workspace.package]
 edition = "2024"
 rust-version = "1.97.1"
-license = "MIT"
+license = "GPL-3.0-or-later"
 repository = "https://github.com/p2HookedDev/Postal-2-Reimplemented"
 
 [workspace.dependencies]

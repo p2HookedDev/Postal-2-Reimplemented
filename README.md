@@ -147,7 +147,7 @@ run time.
 
 ## License
 
-[MIT](LICENSE). It covers this source code only, not POSTAL 2 or its data.
+[GPL-3.0-or-later](LICENSE), copyright (c) 2026. It covers this source code only, not POSTAL 2 or its data.
 
 POSTAL 2 and its logo are trademarks of their owners. The logo above is loaded from Steam and is not part of this
 repository. This project is not affiliated with or endorsed by them.
