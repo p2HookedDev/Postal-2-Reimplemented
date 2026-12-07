@@ -8,6 +8,8 @@ use crate::object::Stamp;
 use crate::Prop;
 use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, ObjectId, Value, Vm};
 
+const DEFAULT_GAME: &str = "Engine.Engine.DefaultGame";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TravelUrl {
     pub map: String,
@@ -174,7 +176,13 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn url_game_class(&mut self, url: &str) -> Option<ClassId> {
-        let path = url.split(['?', '#']).find_map(|option| option.get(..5)?.eq_ignore_ascii_case("Game=").then(|| &option[5..]))?;
+        let path = url.rsplit(['?', '#']).find_map(|option| option.get(..5)?.eq_ignore_ascii_case("Game=").then(|| &option[5..]))?;
+        let (package, name) = path.split_once('.')?;
+        self.find_class(package, name).ok()
+    }
+
+    pub fn default_game_class(&mut self) -> Option<ClassId> {
+        let path = self.ini_name(DEFAULT_GAME)?;
         let (package, name) = path.split_once('.')?;
         self.find_class(package, name).ok()
     }

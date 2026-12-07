@@ -158,8 +158,6 @@ pub(super) struct JobBuffers {
     pub(super) watched: Vec<ObjectId>,
 }
 
-pub(super) const HUD_PERIOD: f32 = 1.0 / 61.0;
-
 impl VmFrame {
     pub(super) fn recycle(mut self, step: f32) -> Self {
         self.sound_files.clear();
@@ -217,8 +215,6 @@ pub(super) struct Simulation {
     pub(super) view_key: ViewKey,
     pub(super) hud_kept: Arc<[CanvasItem]>,
     pub(super) hud_view: Option<p2_vm::PlayerView>,
-    pub(super) hud_canvas: HudCanvas,
-    pub(super) hud_age: f32,
     pub(super) hud_looks: FxHashMap<ObjectId, u64>,
     pub(super) seen: usize,
     pub(super) logged: FxHashSet<String>,

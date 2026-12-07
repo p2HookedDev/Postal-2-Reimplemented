@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use p2_bevy_assets::library::{PARADISE_LOST_FOLDER, SYSTEM_FOLDER};
 
-const REQUIRED: &[&[&str]] = &[&["Core.u"], &["Engine.u"], &["Postal2.ini", "Default.ini"]];
+const INIS: [&str; 2] = ["Postal2.ini", "Default.ini"];
+const SCRIPTS: [(&str, &str); 2] = [("Core", "Core.u"), ("Engine", "Engine.u")];
 
 const STEAM_APP_ID: u32 = 223470;
 
@@ -44,7 +45,14 @@ pub fn validate(dir: &Path) -> Result<InstallInfo, InstallError> {
 
 fn missing_file(dir: &Path) -> Option<&'static str> {
     let system = dir.join(SYSTEM_FOLDER);
-    REQUIRED.iter().find(|names| !names.iter().any(|name| system.join(name).is_file())).map(|names| names[0])
+    if !INIS.iter().any(|name| system.join(name).is_file()) {
+        return Some(INIS[0]);
+    }
+    let loader = p2_package::Loader::open(&system).ok();
+    SCRIPTS
+        .into_iter()
+        .find(|(package, file)| !system.join(file).is_file() && loader.as_ref().and_then(|loader| loader.find(package)).is_none())
+        .map(|(_, file)| file)
 }
 
 impl InstallInfo {
@@ -155,6 +163,16 @@ mod tests {
     }
 
     const VALID: [&str; 3] = [r"System\Core.u", r"System\Engine.u", r"System\Postal2.ini"];
+
+    #[test]
+    fn a_mod_finds_core_and_engine_through_its_ini_paths() {
+        let dir = fake_install("game-paths", &[r"Scripts\Core.u", r"Scripts\Engine.u"]);
+        fs::create_dir_all(dir.join("System")).unwrap();
+        fs::write(dir.join(r"System\Postal2.ini"), "[Core.System]\nPaths=..\\Scripts\\*.u\n").unwrap();
+        assert!(validate(&dir).is_ok_and(|info| info.dir == dir));
+        fs::write(dir.join(r"System\Postal2.ini"), "[Core.System]\nPaths=..\\System\\*.u\n").unwrap();
+        assert!(matches!(validate(&dir), Err(InstallError::NotAnInstall { missing: "Core.u" })));
+    }
 
     #[test]
     fn valid_install() {

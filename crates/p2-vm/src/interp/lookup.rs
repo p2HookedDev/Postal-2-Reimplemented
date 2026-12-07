@@ -104,6 +104,7 @@ impl<L: LoaderRef> Vm<L> {
         let native_id = if is_native_declaration(native, flags) { crate::native_id::Native::from_name(&object_name) } else { None };
         let mem = self.store.memory.of(&layout);
         let hook = crate::script_hooks::ScriptHook::of(&object_name, params.len());
+        let probe = crate::states::probe_bit(&object_name);
         let mut labels = FxHashMap::default();
         for statement in &statements {
             if let Expr::LabelTable(table) = &statement.expr {
@@ -128,6 +129,7 @@ impl<L: LoaderRef> Vm<L> {
             native_id,
             fast: native_id.filter(|native| native.is_fast()),
             hook,
+            probe,
             links: (0..links).map(|_| AtomicU64::new(UNLINKED)).collect(),
             index: u32::try_from(self.script.lookups.function_table.len()).unwrap_or(u32::MAX),
             labels,

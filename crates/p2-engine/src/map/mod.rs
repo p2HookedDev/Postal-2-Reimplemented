@@ -397,9 +397,9 @@ fn start_vm(
         },
         None => {
             let game_options = p2_vm::TravelUrl::parse(options).options_text();
-            let game_class = match url.and_then(|url| vm.url_game_class(url)) {
+            let game_class = match url.and_then(|url| vm.url_game_class(url)).or_else(|| vm.default_game_class()) {
                 Some(class) => Ok(class),
-                None => vm.find_class("GameTypes", "AWPGameInfo").or_else(|_| vm.find_class("Engine", "GameInfo")),
+                None => vm.find_class("Engine", "GameInfo"),
             };
             match game_class.map(|class| vm.begin_play(id, class, &game_options)) {
                 Ok(Ok(errors)) => errors.len(),

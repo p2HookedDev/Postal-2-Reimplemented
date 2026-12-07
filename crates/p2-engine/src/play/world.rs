@@ -230,8 +230,6 @@ impl PlayWorld {
             view_key: Default::default(),
             hud_kept: Arc::default(),
             hud_view: None,
-            hud_canvas: HudCanvas::default(),
-            hud_age: 0.0,
             hud_looks: FxHashMap::default(),
             unmeshed: Default::default(),
             emitterless: Default::default(),

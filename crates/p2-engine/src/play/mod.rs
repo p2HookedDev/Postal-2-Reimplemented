@@ -59,7 +59,6 @@ pub(crate) use sound::MovieSound;
 
 const MAX_STEP: f32 = 0.1;
 
-const TICK_PERIOD: f32 = 1.0 / 120.0;
 
 const STEP_FRAMES: usize = 12;
 
@@ -132,7 +131,6 @@ pub struct Play {
     clock: StepClock,
     frame_clock: StepClock,
     unstepped: f32,
-    tick_debt: f32,
     pub smooth_step: bool,
     waited: f32,
     backlog: InputBacklog,
@@ -155,14 +153,6 @@ impl InputBacklog {
     }
 }
 
-/// How this frame's job ran: on the main thread, due this frame, and whether a new VM frame was shown.
-#[derive(Clone, Copy)]
-struct JobRun {
-    inline: bool,
-    due: bool,
-    new: bool,
-}
-
 impl Default for Play {
     fn default() -> Self {
         Self {
@@ -173,7 +163,6 @@ impl Default for Play {
             clock: StepClock::default(),
             frame_clock: StepClock::default(),
             unstepped: 0.0,
-            tick_debt: 0.0,
             smooth_step: true,
             waited: 0.0,
             backlog: InputBacklog::default(),
@@ -219,18 +208,11 @@ fn shortest_turn(from: i32, to: i32) -> i32 {
 impl LookAhead {
     /// The mouse move a job carries that the shown frame does not show yet: what was sent, until the frame that took it
     /// is shown.
-    fn track_in_flight(&mut self, sent: [f32; 2], shown: Option<p2_vm::PlayerView>, run: JobRun) {
-        if run.inline {
-            self.in_flight = sent;
-        }
+    fn track_in_flight(&mut self, sent: [f32; 2], shown: Option<p2_vm::PlayerView>, inline: bool) {
         if let Some(view) = shown {
             self.learn(&view);
         }
-        if run.due {
-            self.in_flight = if run.inline { [0.0; 2] } else { sent };
-        } else if run.new {
-            self.in_flight = [0.0; 2];
-        }
+        self.in_flight = if inline { [0.0; 2] } else { sent };
     }
 
     fn learn(&mut self, view: &p2_vm::PlayerView) {
@@ -290,7 +272,6 @@ impl Play {
         self.clock = StepClock::default();
         self.frame_clock = StepClock::default();
         self.unstepped = 0.0;
-        self.tick_debt = 0.0;
         self.waited = 0.0;
         self.backlog = InputBacklog::default();
         self.look = LookAhead::default();
@@ -387,7 +368,6 @@ fn gather_input(time: Res<Time>, mut play: ResMut<Play>, mut input: ResMut<Playe
     play.backlog.mouse = [0, 1].map(|i| play.backlog.mouse[i] + input.mouse[i]);
     let frame_step = if play.smooth_step { play.frame_clock.step(time.delta_secs()) } else { time.delta_secs().min(MAX_STEP) };
     play.unstepped += frame_step;
-    play.tick_debt = (play.tick_debt + time.delta_secs()).min(TICK_PERIOD * 2.0);
     world.shown.frame(frame_step);
     world.frame_time = frame_step;
 }
@@ -409,15 +389,10 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
         return;
     }
     let inline = !threaded || !world.presented;
-    let due = inline || play.tick_debt >= TICK_PERIOD;
-    let (mut job, mut sent) = (None, [0.0; 2]);
-    if due {
-        play.tick_debt = (play.tick_debt - TICK_PERIOD).max(0.0);
-        let waited = std::mem::take(&mut play.waited);
-        let step = if play.smooth_step { play.clock.step(waited) } else { waited.min(MAX_STEP) };
-        sent = play.backlog.mouse;
-        job = Some(next_job(world, drawn, &input, &mut play.backlog, &times, step, canvas));
-    }
+    let waited = std::mem::take(&mut play.waited);
+    let step = if play.smooth_step { play.clock.step(waited) } else { waited.min(MAX_STEP) };
+    let sent = play.backlog.mouse;
+    let mut job = Some(next_job(world, drawn, &input, &mut play.backlog, &times, step, canvas));
     if inline
         && world.frame.kept.travel.is_none()
         && let Some(job) = job.take()
@@ -431,7 +406,7 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
     {
         world.start(job, JobThread::Worker);
     }
-    play.look.track_in_flight(sent, world.frame.view.filter(|_| new), JobRun { inline, due, new });
+    play.look.track_in_flight(sent, world.frame.view.filter(|_| new), inline);
     if !new {
         return;
     }

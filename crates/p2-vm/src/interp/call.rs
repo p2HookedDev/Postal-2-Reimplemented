@@ -161,7 +161,11 @@ impl<L: LoaderRef> Vm<L> {
             let field = self.store.memory.get(function.mem).fields[param];
             self.store.memory.write_field(&field, &mut locals, value);
         }
-        let (value, locals) = self.run_locals(function, context, class, locals)?;
+        let probing = match (function.probe, context) {
+            (Some(bit), Some(object)) => self.is_probing(object, bit)?,
+            _ => true,
+        };
+        let (value, locals) = if probing { self.run_locals(function, context, class, locals)? } else { (function.zero_return(), locals) };
         for &(param, place) in outs.iter().rev() {
             let field = self.store.memory.get(function.mem).fields[param];
             let final_value = self.store.memory.read_field(&field, &locals);

@@ -69,12 +69,8 @@ impl Simulation {
         }
     }
 
-    pub(in crate::play) fn draw_hud(&mut self, frame: &mut VmFrame, canvas: HudCanvas, step: f32) {
-        self.hud_age += step;
-        let due = self.hud_age >= HUD_PERIOD || frame.pointer != Pointer::Captured || self.hud_canvas != canvas || self.hud_kept.is_empty();
-        if due && frame.kept.travel.is_none() {
-            self.hud_age = 0.0;
-            self.hud_canvas = canvas;
+    pub(in crate::play) fn draw_hud(&mut self, frame: &mut VmFrame, canvas: HudCanvas) {
+        if frame.kept.travel.is_none() {
             self.hud_kept = self.hud(canvas).into();
             self.hud_view = self.view;
         }

@@ -110,7 +110,7 @@ impl Simulation {
             .filter_map(|command| if let HostCommand::Travel(url) = command { Some(url) } else { None })
             .last();
         let started = Instant::now();
-        self.draw_hud(&mut frame, job.canvas, job.step);
+        self.draw_hud(&mut frame, job.canvas);
         frame.times.push(("hud scripts", started.elapsed()));
         let started = Instant::now();
         self.read_after_hud(&mut frame, &job.watched, job.forces, photo);

@@ -146,11 +146,7 @@ impl<L: LoaderRef> Vm<L> {
         if singular && let Some(object) = this
             && !self.script.in_singular.insert(object)
         {
-            let value = function.return_value.map(|index| {
-                let field = &function.layout.properties[index];
-                zero_slot(&field.ty, field.array_dim)
-            });
-            return Ok((value, args));
+            return Ok((function.zero_return(), args));
         }
         let bolton = match function.hook {
             Some(ScriptHook::Bolton(hook)) => this.map(|object| (hook, object)),

@@ -38,6 +38,7 @@ pub struct Function {
     pub(crate) fast: Option<crate::native_id::Native>,
     pub(crate) native_id: Option<crate::native_id::Native>,
     pub(crate) hook: Option<crate::script_hooks::ScriptHook>,
+    pub(crate) probe: Option<u32>,
     pub(crate) links: Box<[AtomicU64]>,
     pub(crate) index: u32,
     pub(crate) labels: FxHashMap<NameId, u32>,
@@ -93,6 +94,13 @@ fn is_native_declaration(native: u16, flags: u32) -> bool {
 }
 
 impl Function {
+    pub(crate) fn zero_return(&self) -> Option<Value> {
+        self.return_value.map(|index| {
+            let field = &self.layout.properties[index];
+            crate::zero_slot(&field.ty, field.array_dim)
+        })
+    }
+
     pub(crate) fn is_native(&self) -> bool {
         is_native_declaration(self.native, self.flags)
     }

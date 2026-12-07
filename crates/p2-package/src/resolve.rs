@@ -170,7 +170,12 @@ impl Loader {
         let is_script = |path: &PathBuf| path.extension().is_some_and(|e| e.eq_ignore_ascii_case("u"));
         let names: Vec<Caseless> = self.files.iter().filter(|(_, path)| is_script(path)).map(|(n, _)| n.clone()).collect();
         for name in names {
-            self.load(&name.0)?;
+            match self.load(&name.0) {
+                Err(ResolveError::Parse { source: Error::BadTag(_) | Error::Eof { offset: 0, .. }, .. }) => {}
+                loaded => {
+                    loaded?;
+                }
+            }
         }
         Ok(())
     }
@@ -450,6 +455,17 @@ mod tests {
         let loader = Loader::open_with(&system, &[format!("{}/*.u", extra.display())]).unwrap();
         assert!(loader.find("P2Modern").is_some_and(|path| path.starts_with(&extra)));
         assert!(loader.find("Shell").is_some_and(|path| path.starts_with(&system)));
+    }
+
+    #[test]
+    fn script_load_passes_over_a_file_that_is_no_package() {
+        let root = std::env::temp_dir().join(format!("p2-loader-placeholder-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("samplefile.u"), b"").unwrap();
+        std::fs::write(root.join("Notes.u"), b"not a package at all").unwrap();
+        let mut loader = Loader::new(&root, &["*.u".to_owned()]).unwrap();
+        assert!(loader.load_scripts().is_ok());
+        assert!(loader.loaded_id("samplefile").is_none());
     }
 
     #[test]
