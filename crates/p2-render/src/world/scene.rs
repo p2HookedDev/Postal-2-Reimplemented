@@ -71,7 +71,7 @@ pub struct Scene {
     pub antiportals: Vec<AntiportalActor>,
     pub light_maps: Vec<Option<Handle<Image>>>,
     pub shadow_surfaces: Arc<[crate::lighting::lamps::grid::ShadowSurface]>,
-    pub warps: Vec<crate::world::view::WarpView>,
+    pub child_scenes: Vec<crate::world::view::ChildView>,
 }
 
 pub struct Sky {

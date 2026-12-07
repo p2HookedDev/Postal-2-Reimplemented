@@ -426,7 +426,7 @@ fn show_model(t: &mut SceneTargets, sections: Vec<SectionView>, placement: Trans
         antiportals: Vec::new(),
         light_maps: Vec::new(),
         shadow_surfaces: Default::default(),
-        warps: Vec::new(),
+        child_scenes: Vec::new(),
     })));
     textured
 }

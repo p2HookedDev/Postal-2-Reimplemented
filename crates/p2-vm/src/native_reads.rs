@@ -134,10 +134,11 @@ native_reads! {
     WarpZoneInfo {
         drawn: [],
         tick: [],
-        load: [],
+        // The other side's iWarpZone is the zone its warp scene starts in.
+        load: [iWarpZone],
         vm: [],
         editor: [],
-        gap: [iWarpZone => "the BSP walk finds the warp zone's sub-scene by this zone number; warp portals are not drawn yet"],
+        gap: [],
     }
     Projector {
         drawn: [],

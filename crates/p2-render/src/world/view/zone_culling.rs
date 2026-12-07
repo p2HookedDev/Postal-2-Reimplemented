@@ -1,6 +1,6 @@
 use super::*;
 use super::sky_copies::InSky;
-use super::warp_portals::{MAX_LIVE_PORTALS, WarpSight, far_walk_view};
+use super::child_scenes::{ChildSight, MAX_CHILD_SCENES, far_walk_view, shows_to};
 
 pub(super) struct ZoneCullingPlugin;
 
@@ -75,9 +75,9 @@ fn zone_visibility(
     mut world_seen: ResMut<WorldSeenZones>,
     mut walk: bevy::ecs::system::Local<VisibleZones>,
     mut only_shadows: bevy::ecs::system::Local<bevy::utils::Parallel<Vec<Entity>>>,
-    (portals, mut warp_sight, mut far_walks): (
-        Query<(Entity, &WarpPortal)>,
-        Option<ResMut<WarpSight>>,
+    (scenes, mut child_sight, mut far_walks): (
+        Query<(Entity, &ChildScene)>,
+        Option<ResMut<ChildSight>>,
         bevy::ecs::system::Local<Vec<VisibleZones>>,
     ),
 ) {
@@ -102,22 +102,27 @@ fn zone_visibility(
         bevy::log::warn_once!("portal walk passed its cap: no zone culling at such views");
     }
     let mut far_used = 0;
-    if let Some(sight) = warp_sight.as_mut()
-        && !(sight.0.is_empty() && portals.is_empty())
+    if let Some(sight) = child_sight.as_mut()
+        && !(sight.0.is_empty() && scenes.is_empty())
     {
         sight.0.clear();
         if let (Some(zone_portals), Some((transform, projection))) = (&shown.portals, cameras.iter().next()) {
             let frustum = projection.compute_frustum(&GlobalTransform::from(*transform));
-            for (entity, portal) in &portals {
-                if sight.0.len() == MAX_LIVE_PORTALS || !seen.reached(portal.zone) || !frustum.intersects_obb_identity(&Aabb::from_min_max(portal.min, portal.max)) {
-                    continue;
-                }
+            let mut nearest: Vec<(f32, Entity)> = scenes
+                .iter()
+                .filter(|(_, scene)| seen.reached(scene.zone) && shows_to(scene, transform, shown.origin) && frustum.intersects_obb_identity(&Aabb::from_min_max(scene.min, scene.max)))
+                .map(|(entity, scene)| (transform.translation.distance_squared((scene.min + scene.max) / 2.0), entity))
+                .collect();
+            nearest.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            let room = MAX_CHILD_SCENES - usize::from(shown.sky_zone.is_some());
+            for (_, entity) in nearest.into_iter().take(room) {
+                let Ok((_, scene)) = scenes.get(entity) else { continue };
                 sight.0.push(entity);
-                let (eye, planes) = far_walk_view(portal, transform, projection, shown.origin);
+                let (eye, planes) = far_walk_view(scene, transform, projection, shown.origin);
                 if far_walks.len() == far_used {
                     far_walks.push(VisibleZones::default());
                 }
-                zone_portals.visible(eye, portal.other_zone, &planes, &mut far_walks[far_used]);
+                zone_portals.visible(eye, scene.far_zone, &planes, &mut far_walks[far_used]);
                 far_used += 1;
             }
         }

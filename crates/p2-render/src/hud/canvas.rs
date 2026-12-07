@@ -113,14 +113,21 @@ impl CanvasPainter {
         }
     }
 
-    pub fn paint_overlay(&mut self, ctx: &egui::Context, rect: egui::Rect, overlay: Overlay, source: &mut impl CanvasSource, stores: &mut CanvasStores) {
+    /// Painted in the lowest canvas layer when there is one: over the world, under the first-person models and the
+    /// HUD, which retail draws after the flash.
+    pub fn paint_overlay(&mut self, ctx: &egui::Context, rect: egui::Rect, overlay: Overlay, view: &mut MainView, source: &mut impl CanvasSource, stores: &mut CanvasStores) {
         let Overlay { flash_scale: scale, flash_fog: fog, titles } = overlay;
-        let shapes = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, "matinee".into())).with_clip_rect(rect);
         let cover = (1.0 - scale).clamp(0.0, 1.0);
-        if cover > 0.0 {
-            let [r, g, b] = fog.map(p2_math::color_byte);
-            shapes.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(r, g, b, p2_math::color_byte(cover)));
+        if cover <= 0.0 && titles.is_empty() {
+            return;
         }
+        let under_hud = view.canvas_layers.first().and_then(|&layer| stores.contexts.ctx_for_entity_mut(layer).ok()).cloned();
+        if under_hud.is_some()
+            && let Some(below) = view.canvas_below.first_mut()
+        {
+            *below = true;
+        }
+        let shapes = under_hud.as_ref().unwrap_or(ctx).layer_painter(egui::LayerId::new(egui::Order::Middle, "matinee".into())).with_clip_rect(rect);
         for OverlayTitle { material, color: [r, g, b, a], size, at: [x, y], alpha } in titles {
             let Some((id, texels)) = self.texture(&material, source, stores) else { continue };
             let width = size * rect.width();
@@ -129,6 +136,10 @@ impl CanvasPainter {
             let area = egui::Rect::from_center_size(centre, egui::vec2(width, height));
             let tint = egui::Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * alpha.clamp(0.0, 1.0)) as u8);
             shapes.image(id, area, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+        }
+        if cover > 0.0 {
+            let [r, g, b] = fog.map(p2_math::color_byte);
+            shapes.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(r, g, b, p2_math::color_byte(cover)));
         }
     }
 
@@ -323,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn a_flash_covers_the_scene_and_a_title_waits_for_its_texture() {
+    fn a_flash_covers_the_scene_and_its_titles_and_a_title_waits_for_its_texture() {
         let mut world = bevy::ecs::world::World::new();
         world.init_resource::<bevy_egui::EguiUserTextures>();
         let mut state = bevy::ecs::system::SystemState::<EguiContexts>::new(&mut world);
@@ -334,15 +345,39 @@ mod tests {
         let overlay = Overlay { flash_scale: 0.25, flash_fog: [1.0; 3], titles: vec![title] };
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 480.0));
         let ctx = egui::Context::default();
+        let mut view = MainView::default();
         let mut painted = |source: &mut Reads| {
             ctx.begin_pass(egui::RawInput::default());
             let mut stores = CanvasStores { contexts: &mut contexts, images: &mut images };
-            painter.paint_overlay(&ctx, rect, overlay.clone(), source, &mut stores);
-            ctx.end_pass().shapes.len()
+            painter.paint_overlay(&ctx, rect, overlay.clone(), &mut view, source, &mut stores);
+            ctx.end_pass().shapes
         };
         let mut source = Reads { asked: 0, ready: false };
-        assert_eq!(painted(&mut source), 1);
+        assert_eq!(painted(&mut source).len(), 1);
         source.ready = true;
-        assert_eq!(painted(&mut source), 2);
+        let shapes = painted(&mut source);
+        assert_eq!(shapes.len(), 2);
+        assert!(matches!(shapes.last().map(|clipped| &clipped.shape), Some(egui::Shape::Rect(_))));
+    }
+
+    #[test]
+    fn a_flash_lands_in_the_lowest_canvas_layer_under_the_hud() {
+        let mut world = bevy::ecs::world::World::new();
+        world.init_resource::<bevy_egui::EguiUserTextures>();
+        let layer = world.spawn(bevy_egui::EguiContext::default()).id();
+        let mut state = bevy::ecs::system::SystemState::<EguiContexts>::new(&mut world);
+        let mut contexts = state.get_mut(&mut world).expect("the egui stores");
+        let below = contexts.ctx_for_entity_mut(layer).expect("the layer's context").clone();
+        let (hud, rect) = (egui::Context::default(), egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 480.0)));
+        let mut view = MainView { canvas_layers: vec![layer], ..MainView::default() };
+        let mut images = Assets::<Image>::default();
+        below.begin_pass(egui::RawInput::default());
+        hud.begin_pass(egui::RawInput::default());
+        let mut stores = CanvasStores { contexts: &mut contexts, images: &mut images };
+        let overlay = Overlay { flash_scale: 0.5, flash_fog: [0.0; 3], titles: Vec::new() };
+        CanvasPainter::default().paint_overlay(&hud, rect, overlay, &mut view, &mut Reads { asked: 0, ready: true }, &mut stores);
+        assert!(view.canvas_below[0], "the lowest layer is not turned on");
+        assert!(hud.end_pass().shapes.is_empty());
+        assert_eq!(below.end_pass().shapes.len(), 1);
     }
 }

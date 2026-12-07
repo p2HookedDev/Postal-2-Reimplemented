@@ -3,6 +3,7 @@ use crate::states::{EVENT_NAMES, Event};
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::{ClassId, Error, HostCommand, InteractionOrder, Kind, NameId, ObjectId, LoaderRef, Prop, Value, Vm};
 use super::{MAX_TICK, MIN_TICK, add_time};
+use rustc_hash::FxHashSet;
 
 const INTERACTIONS: &str = "interactions";
 
@@ -175,14 +176,16 @@ impl<L: LoaderRef> Vm<L> {
         let phase = self.profile_start();
         let mut errors = if paused { Vec::new() } else { self.karma_tick(delta) };
         self.profile_phase("karma", phase);
+        let mut pending: FxHashSet<ObjectId> = actors.iter().copied().collect();
+        let mut waiting = Vec::new();
         for actor in actors {
-            let started = self.profile_start();
-            if let Err(e) = self.tick_actor(actor, delta) {
-                errors.push((self.store.object(actor).path.clone(), e));
-            }
-            if let Some(started) = started {
-                let class = self.store.names[self.store.object(actor).class_name.0 as usize].as_str();
-                add_time(self.diagnostics.tick_profile.get_or_insert_default(), class, started.elapsed());
+            self.tick_after_owner(actor, delta, &mut pending, &mut waiting, &mut errors);
+        }
+        let mut ticked = true;
+        while ticked && !waiting.is_empty() {
+            ticked = false;
+            for actor in std::mem::take(&mut waiting).into_iter().rev() {
+                ticked |= self.tick_after_owner(actor, delta, &mut pending, &mut waiting, &mut errors);
             }
         }
         if let Err(e) = self.subtitle_tick() {
@@ -197,6 +200,29 @@ impl<L: LoaderRef> Vm<L> {
         }
         self.profile_phase(INTERACTIONS, phase);
         errors
+    }
+
+    /// Owners tick before what they own, and a pawn's controller before the pawn; an actor whose owner has not
+    /// ticked yet this frame waits for a later pass.
+    fn tick_after_owner(&mut self, actor: ObjectId, delta: f32, pending: &mut FxHashSet<ObjectId>, waiting: &mut Vec<ObjectId>, errors: &mut Vec<(String, Error)>) -> bool {
+        if self.store.is_deleted(actor) {
+            return false;
+        }
+        let waits_for = |vm: &Self, property: Prop| vm.store.object_of(actor, property).is_some_and(|other| pending.contains(&other) && !vm.store.is_deleted(other));
+        if waits_for(self, Prop::Owner) || (self.store.is_a(actor, Kind::Pawn) && waits_for(self, Prop::Controller)) {
+            waiting.push(actor);
+            return false;
+        }
+        pending.remove(&actor);
+        let started = self.profile_start();
+        if let Err(e) = self.tick_actor(actor, delta) {
+            errors.push((self.store.object(actor).path.clone(), e));
+        }
+        if let Some(started) = started {
+            let class = self.store.names[self.store.object(actor).class_name.0 as usize].as_str();
+            add_time(self.diagnostics.tick_profile.get_or_insert_default(), class, started.elapsed());
+        }
+        true
     }
 
     pub fn class_of_object(&mut self, object: ObjectId) -> Result<Option<ClassId>, Error> {

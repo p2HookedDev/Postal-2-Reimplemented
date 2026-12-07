@@ -8,11 +8,15 @@ sliders and boxes. It is our code, not retail's; it uses only the stock Shell me
 
 ## Classes
 
-- `ModernMenuOptions` extends retail `Shell.MenuOptions`: the stock page, its last row (Back) relabelled
-  "Modern Graphics", a fresh Back below it. The host swaps it in for `Shell.MenuOptions`.
-- `ModernMenuMain` extends retail `Shell.MenuMain`: adds the POSTAL 4 banner, or the Paradise Lost one when POSTAL 4
-  is owned, without retail's Steam build check. The host answers `SteamOwnsGame` / `SteamOwnsDLC` from Steam's
-  installed apps.
+- `ModernMenuGraft` extends retail `Shell.BaseMenuBig`: its `AddHelpItem` answers retail's `ShellMenuCW.AddHelpItem`
+  on every page (through the host's function overlay): it calls `ModernMenuRows.AddRows`, then retail's.
+- `ModernMenuRows`: "Modern Graphics" above Back on any options page (a `MenuOptions` subclass, or a page with
+  retail's Video and Audio labels; else on the stock Performance page), "Photo Mode" above the last row of the
+  in-game page the game info names. `ModernGraphicsChoice` and `PhotoModeChoice` are the rows; each acts on its own
+  click.
+- `ModernMenuMain` extends retail `Shell.MenuMain`: its `AddSocialIcons` answers retail's (overlay) and adds the
+  POSTAL 4 banner, or the Paradise Lost one when POSTAL 4 is owned, without retail's Steam build check. The host
+  answers `SteamOwnsGame` / `SteamOwnsDLC` from Steam's installed apps.
 - `ModernMenuPage` extends `Shell.ShellMenuCW`: the shared base. Each row is one render device key, read with
   `get ini:Engine.Engine.RenderDevice <Key>` on open (empty reads as the High preset value, old `True` / `False` as
   High / 0) and written with `set ini:Engine.Engine.RenderDevice <Key> <Value>` on change: combos and sliders write a

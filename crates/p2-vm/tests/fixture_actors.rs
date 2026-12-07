@@ -110,9 +110,9 @@ fn falling_pawn_stops_at_terminal_velocity() {
     assert_near(velocity, [0.0, 0.0, -2500.0]);
 }
 
-#[test]
-fn tick_level_runs_tick_events_in_spawn_order_with_the_clamped_delta() {
+fn ticker_package() -> PackageBuilder {
     let (mut package, actor) = actor_package();
+    package.property(actor, "Owner", PropertyType::Object, 0);
     let ticker = package.class("Ticker", Some(actor));
     let partner = package.property(ticker, "Partner", PropertyType::Object, 0);
     let mark = package.property(ticker, "Mark", PropertyType::Int, 0);
@@ -126,8 +126,12 @@ fn tick_level_runs_tick_events_in_spawn_order_with_the_clamped_delta() {
     let set_mark = context_skip_and_size.token(Token::InstanceVariable).object(mark).token(Token::Let).token(Token::InstanceVariable).object(mark).token(Token::IntConst).int(1);
     let keep_delta = set_mark.token(Token::Let).token(Token::InstanceVariable).object(last_delta).token(Token::LocalVariable).object(delta);
     package.script(tick, keep_delta.token(Token::Return).token(Token::Nothing));
+    package
+}
 
-    let mut vm = load_fixture(&package, "actors-tick-level");
+#[test]
+fn tick_level_runs_tick_events_in_spawn_order_with_the_clamped_delta() {
+    let mut vm = load_fixture(&ticker_package(), "actors-tick-level");
     let class = vm.find_class("Fixture", "Ticker").unwrap();
     let first = vm.spawn(class, None, [None, None]).unwrap().unwrap();
     let second = vm.spawn(class, None, [None, None]).unwrap().unwrap();
@@ -140,4 +144,21 @@ fn tick_level_runs_tick_events_in_spawn_order_with_the_clamped_delta() {
     assert_eq!(vm.store.get(second, "Seen"), Some(Value::Int(1)));
     assert_eq!(vm.store.get(first, "LastDelta"), Some(Value::Float(0.4)));
     assert_eq!(vm.store.get(second, "LastDelta"), Some(Value::Float(0.4)));
+}
+
+#[test]
+fn tick_level_ticks_an_owner_before_what_it_owns() {
+    let mut vm = load_fixture(&ticker_package(), "actors-tick-owner-first");
+    let class = vm.find_class("Fixture", "Ticker").unwrap();
+    let owned = vm.spawn(class, None, [None, None]).unwrap().unwrap();
+    let owner = vm.spawn(class, None, [None, None]).unwrap().unwrap();
+    assert!(vm.store.set(owned, "Partner", Value::Object(Some(owner))));
+    assert!(vm.store.set(owner, "Partner", Value::Object(Some(owned))));
+    assert!(vm.store.set(owned, "Owner", Value::Object(Some(owner))));
+
+    let errors = vm.tick_level(1.0);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(vm.store.get(owner, "Seen"), Some(Value::Int(0)));
+    assert_eq!(vm.store.get(owned, "Seen"), Some(Value::Int(1)));
+    assert_eq!(vm.store.get(owned, "LastDelta"), Some(Value::Float(0.4)));
 }

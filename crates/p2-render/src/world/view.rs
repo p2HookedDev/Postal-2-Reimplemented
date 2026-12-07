@@ -75,8 +75,9 @@ mod zone_culling;
 mod sky_copies;
 mod mover_sight;
 mod shown;
-mod warp_portals;
-pub use warp_portals::{WarpCamera, WarpMaterial, WarpPortal, WarpView};
+mod child_scenes;
+pub use child_scenes::{ChildCamera, ChildScene, ChildSceneMaterial, ChildView, Through};
+pub(crate) use child_scenes::MAX_CHILD_SCENES;
 pub use mover_sight::{MoverSightPlugin, MoversSeen};
 pub use sections::spawn_actor_sections;
 use materials::{SectionMaterials, scene_section_material};
@@ -148,7 +149,7 @@ impl Plugin for MainViewPlugin {
                 Update,
                 (SceneViewSystems::Place, SceneViewSystems::Fog, SceneViewSystems::Zones, SceneViewSystems::Light).chain().in_set(MainViewSystems::Camera),
             )
-            .add_plugins((camera::ViewCameraPlugin, warp_portals::WarpPortalPlugin, fog::FogPlugin, zone_culling::ZoneCullingPlugin, MoverSightPlugin, ExtractComponentPlugin::<OverlayCamera>::default()));
+            .add_plugins((camera::ViewCameraPlugin, child_scenes::ChildScenePlugin, fog::FogPlugin, zone_culling::ZoneCullingPlugin, MoverSightPlugin, ExtractComponentPlugin::<OverlayCamera>::default()));
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render
                 .init_resource::<RenderMovingRows>()
@@ -297,7 +298,7 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>
         Projection::Perspective(PerspectiveProjection { near: NEAR_CLIPPING_PLANE, far: 500_000.0, ..Default::default() }),
         Transform::default(),
         SceneView::default(),
-        RenderLayers::from_layers(&[0, SKY_LAYER, crate::world::components::WARP_LAYER]),
+        RenderLayers::from_layers(&[0, SKY_LAYER, crate::world::components::CHILD_SCENE_LAYER]),
         crate::world::world_pass::WorldCamera,
         // Bevy 0.20's sun cascades miss their camera for fade-in ranges and fall back to this origin.
         ShadowLodOrigin,
@@ -365,8 +366,8 @@ fn apply_change(
         commands.entity(entity).despawn();
     }
     let SceneChange::Show(scene) = change else { return };
-    let Scene { models, center, sky, start, collision, fogs, actors, attachments, lighting, light_bakes, antiportals, light_maps, shadow_surfaces, warps } = *scene;
-    commands.insert_resource(warp_portals::PendingWarps(warps));
+    let Scene { models, center, sky, start, collision, fogs, actors, attachments, lighting, light_bakes, antiportals, light_maps, shadow_surfaces, child_scenes } = *scene;
+    commands.insert_resource(child_scenes::PendingChildScenes(child_scenes));
     let sky_zone = sky.as_ref().map(|sky| sky.zone);
     let (sky, sky_models) = sky.map_or((None, Vec::new()), |sky| (Some((sky.position - center, sky.rotation)), sky.models));
     let portals = collision.as_ref().map(|collision| Arc::new(ZonePortals::new(&collision.model, antiportals)));

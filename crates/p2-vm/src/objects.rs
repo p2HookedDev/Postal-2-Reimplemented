@@ -24,15 +24,19 @@ impl<L: LoaderRef> Vm<L> {
         self.load_class(id, export)
     }
 
-    pub fn redirect_class(&mut self, from: (&str, &str), to: (&str, &str)) -> bool {
-        let Ok(to) = self.find_class(to.0, to.1) else { return false };
-        let Ok(from) = self.find_class(from.0, from.1) else { return false };
-        self.store.class_redirects.push((from, to));
+    /// Every virtual call that would run `retail`, from any subclass, runs `ours`; a `Super` call inside ours is a
+    /// final call, so it still reaches retail's. `(package, class, function)` each.
+    pub fn overlay_function(&mut self, retail: (&str, &str, &str), ours: (&str, &str, &str)) -> bool {
+        let (Some(from), Some(to)) = (self.class_function(retail), self.class_function(ours)) else { return false };
+        self.script.overlays.insert(from, to);
+        self.script.lookups.functions.clear();
         true
     }
 
-    pub(crate) fn redirected(&self, class: ClassId) -> ClassId {
-        self.store.class_redirects.iter().find(|(from, _)| *from == class).map_or(class, |&(_, to)| to)
+    fn class_function(&mut self, (package, class, function): (&str, &str, &str)) -> Option<(PackageId, usize)> {
+        let class = self.find_class(package, class).ok()?;
+        let (package, export) = (self.store.class(class).package, self.store.class(class).export);
+        self.find_child(package, export, function, false).ok().flatten()
     }
 
     pub fn new_object(&mut self, class: ClassId, name: Option<&str>) -> ObjectId {
@@ -206,5 +210,30 @@ mod tests {
         assert!(vm.loader().loaded_id("LateAssets").is_some());
         assert!(matches!(found, Some(Value::Object(Some(_)))), "{found:?}");
         assert!(vm.loader().loaded_id("EarlyScripts").is_some());
+    }
+
+    #[test]
+    fn an_overlay_answers_every_subclass_lookup_and_needs_both_functions() {
+        let mut package = PackageBuilder::new("Pages");
+        let page = package.class("Page", None);
+        package.function(page, "AddHelpItem", 0);
+        package.class("Options", Some(page));
+        let graft = package.class("Graft", Some(page));
+        package.function(graft, "AddHelpItem", 0);
+        let dir = package.write_to_temp("function-overlay").unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let found = |vm: &mut Vm<Arc<Loader>>, class: &str| {
+            let class = vm.find_class("Pages", class).unwrap();
+            vm.find_function(class, "AddHelpItem").unwrap().map(|function| (function.package, function.export))
+        };
+        let (retail, ours) = (found(&mut vm, "Page"), found(&mut vm, "Graft"));
+        assert_ne!(retail, ours);
+        assert_eq!(found(&mut vm, "Options"), retail);
+        assert!(!vm.overlay_function(("Pages", "Page", "Missing"), ("Pages", "Graft", "AddHelpItem")));
+        assert!(vm.overlay_function(("Pages", "Page", "AddHelpItem"), ("Pages", "Graft", "AddHelpItem")));
+        assert_eq!(found(&mut vm, "Options"), ours, "the cached retail lookup is dropped");
+        assert_eq!(found(&mut vm, "Page"), ours);
     }
 }

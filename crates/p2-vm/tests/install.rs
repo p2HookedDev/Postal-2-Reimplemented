@@ -1861,3 +1861,38 @@ fn console_cheat_gives_weapons() {
     vm.call_native("ConsoleCommand", Some(controller), &mut [Value::Str("PackNHeat".into()), Value::Bool(false)]).unwrap();
     assert!(count(&vm) > before + 10, "{} weapons before, {} after; log {:?}", before, count(&vm), vm.diagnostics.log.iter().rev().take(8).collect::<Vec<_>>());
 }
+
+#[test]
+#[ignore = "reads the install; prints the start map's scene timeline to read"]
+fn start_map_scene_timeline() {
+    let Some(dir) = game_dir() else { return };
+    let system = system_ini(&dir);
+    let map = system.get("URL", "LocalMap").expect("a start map in Postal2.ini").trim_end_matches(".fuk").to_owned();
+    let (loader, id) = common::load(&dir, &map);
+    let mut vm = Vm::new(&loader);
+    vm.add_config("System", system);
+    vm.add_config("User", ini(&dir, "User.ini"));
+    let game = vm.default_game_class().expect("the install's game class");
+    vm.begin_play(id, game, "").unwrap();
+    vm.init_client().unwrap();
+    let (player, _) = vm.login("").unwrap().expect("a player");
+    let scenes: Vec<ObjectId> = vm.object_ids().filter(|&o| vm.store.is_a(o, "SceneManager")).collect();
+    let level = object_of(&vm, player, "Level").expect("the level");
+    let mut last = String::new();
+    for tick in 0..240 {
+        let errors = vm.tick_level(1.0 / 60.0);
+        let running: Vec<String> = scenes
+            .iter()
+            .filter(|&&s| vm.store.get(s, "bIsRunning") == Some(Value::Bool(true)))
+            .map(|&s| {
+                let action = object_of(&vm, s, "CurrentAction").map(|a| vm.store.object(a).path.clone()).unwrap_or_default();
+                format!("{} t {:.2}/{:.2} {}", vm.store.object(s).path, float_of(&vm, s, &["CurrentTime"]), float_of(&vm, s, &["TotalSceneTime"]), action)
+            })
+            .collect();
+        let line = format!("scenes {running:?} flash {:.3}", float_of(&vm, player, &["FlashScale", "X"]));
+        if line != last || !errors.is_empty() {
+            eprintln!("TICK {tick} time {:.3} {line} errors {}", float_of(&vm, level, &["TimeSeconds"]), errors.len());
+            last = line;
+        }
+    }
+}

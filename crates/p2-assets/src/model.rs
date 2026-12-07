@@ -175,6 +175,7 @@ pub mod poly_flags {
     pub const TRANSLUCENT: u32 = 0x0000_0004;
     pub const TWO_SIDED: u32 = 0x0000_0100;
     pub const UNLIT: u32 = 0x0040_0000;
+    pub const MIRROR: u32 = 0x2000_0000;
 }
 
 #[derive(Debug, Clone)]

@@ -23,7 +23,6 @@ pub struct ObjectStore {
     pub(crate) class_by_name: FxHashMap<NameId, ClassId>,
     pub(crate) class_exports: FxHashMap<PackageId, FxHashMap<String, usize>>,
     pub(crate) name_counters: FxHashMap<ClassId, u32>,
-    pub(crate) class_redirects: Vec<(ClassId, ClassId)>,
     pub(crate) memory: memory::MemLayouts,
     pub(crate) work: profiling::Counters,
     pub(crate) count_work: bool,

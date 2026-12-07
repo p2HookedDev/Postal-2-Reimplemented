@@ -500,6 +500,112 @@ mod monday {
         Some(pictures)
     }
 
+    #[derive(Clone, Copy)]
+    pub(crate) enum Window {
+        Mirror,
+        Warp,
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    pub(crate) enum ChildScenes {
+        Drawn,
+        Hidden,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(crate) enum Look {
+        Classic,
+        /// The player's own Settings.ini with the modern look's plugin.
+        Players,
+    }
+
+    /// A map seen from 160 units off its first mirror or warp portal, on the given side of its plane; also whether a
+    /// child scene camera drew.
+    pub(crate) fn child_scene_picture(size: UVec2, map: &str, window: Window, side: f32, children: ChildScenes, look: Look) -> Option<(Vec<u8>, bool)> {
+        use bevy::camera::visibility::Visibility;
+        use bevy::ecs::prelude::{Query, With};
+        use bevy::math::Vec3;
+        use p2_render::world::view::{ChildCamera, ChildScene, MainViewSystems, SceneViewSystems, Through};
+        let (mut app, target) = match look {
+            Look::Classic => host_map(size, p2_host::settings::Settings::default(), (), Path::new("Maps").join(map))?,
+            Look::Players => host_map(size, player_settings(&[])?, p2_render::modern::ModernGraphicsPlugin, Path::new("Maps").join(map))?,
+        };
+        let face_it = move |scenes: Query<&ChildScene>, mut eyes: Query<&mut Transform, With<SceneView>>| {
+            let Some((scene, normal)) = scenes.iter().find_map(|scene| match (window, scene.through) {
+                (Window::Mirror, Through::Mirror { normal, .. }) => Some((scene, normal)),
+                (Window::Warp, Through::Warp { this_side, .. }) => Some((scene, this_side[3])),
+                _ => None,
+            }) else {
+                return;
+            };
+            let normal = Vec3::from(p2_bevy_assets::to_bevy(normal)).normalize_or_zero() * side;
+            let centre = (scene.min + scene.max) / 2.0;
+            let up = if normal.y.abs() > 0.9 { Vec3::Z } else { Vec3::Y };
+            for mut eye in &mut eyes {
+                *eye = Transform::from_translation(centre + normal * 160.0).looking_at(centre, up);
+            }
+        };
+        app.add_systems(Update, face_it.after(SceneViewSystems::Place).before(SceneViewSystems::Fog));
+        if children == ChildScenes::Hidden {
+            let hide = |mut scenes: Query<&mut Visibility, With<ChildScene>>| scenes.iter_mut().for_each(|mut shown| *shown = Visibility::Hidden);
+            app.add_systems(Update, hide.after(MainViewSystems::Camera));
+        }
+        let latest = Arc::new(Mutex::new(Vec::new()));
+        let store = latest.clone();
+        app.world_mut().spawn(Readback::texture(target.clone())).observe(move |event: On<ReadbackComplete>| {
+            store.lock().expect("lock").clone_from(&event.data);
+        });
+        first_frame(&mut app, &target);
+        let mut drew = false;
+        let frames = match look {
+            Look::Classic => 240,
+            Look::Players => 1200,
+        };
+        for _ in 0..frames {
+            app.update();
+            let world = app.world_mut();
+            drew |= world.query::<(&Camera, &ChildCamera)>().iter(world).any(|(camera, _)| camera.is_active);
+        }
+        let frame = latest.lock().expect("lock").clone();
+        assert_eq!(frame.len(), (size.x * size.y * 4) as usize, "the frame read back");
+        Some((frame, drew))
+    }
+
+    pub(crate) struct Sample {
+        pub frame: usize,
+        pub picture: Option<Vec<u8>>,
+        pub flash: Option<(f32, [f32; 3], usize)>,
+        pub cutscene: bool,
+        pub level_time: Option<f32>,
+    }
+
+    /// The install's start map (its ini's `LocalMap`) played for `frames` frames at 60 a second: the screen flash
+    /// and cutscene state every 10 frames, a picture every 30.
+    pub(crate) fn start_map_samples(size: UVec2, frames: usize) -> Option<Vec<Sample>> {
+        let root = common::game_dir()?;
+        let ini = p2_package::Ini::read(root.join("System").join("Postal2.ini")).expect("the install's Postal2.ini");
+        let map = ini.get("URL", "LocalMap").expect("a start map in Postal2.ini").to_owned();
+        let (mut app, target) = host_map(size, p2_host::settings::Settings::default(), (), Path::new("Maps").join(&map))?;
+        let latest = Arc::new(Mutex::new(Vec::new()));
+        let store = latest.clone();
+        app.world_mut().spawn(Readback::texture(target.clone())).observe(move |event: On<ReadbackComplete>| {
+            store.lock().expect("lock").clone_from(&event.data);
+        });
+        first_frame(&mut app, &target);
+        let mut samples = Vec::new();
+        for frame in 1..=frames {
+            app.update();
+            if frame % 10 != 0 {
+                continue;
+            }
+            let world = app.world().resource::<Play>().world();
+            let flash = world.and_then(|world| world.screen_overlay()).map(|overlay| (overlay.flash_scale, overlay.flash_fog, overlay.titles.len()));
+            let picture = (frame % 30 == 0).then(|| latest.lock().expect("lock").clone());
+            samples.push(Sample { frame, picture, flash, cutscene: world.is_some_and(|world| world.cutscene()), level_time: world.map(|world| world.level_time()) });
+        }
+        Some(samples)
+    }
+
     pub(crate) fn fight_picture(size: UVec2) -> Option<Vec<u8>> {
         let (mut app, _, target) = fight_scene(size, false)?;
         let latest = Arc::new(Mutex::new(Vec::new()));
@@ -738,6 +844,42 @@ fn map_start_pictures() {
         let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("map_start_{name}.rgba"));
         std::fs::write(&path, &frame).expect("the picture written");
         eprintln!("PICTURE {} {}x{}", path.display(), size.x, size.y);
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU and the game; writes pictures to look at and prints the screen flash"]
+fn start_map_fades() {
+    let size = bevy::math::UVec2::new(320, 180);
+    let Some(samples) = monday::start_map_samples(size, 900) else { return };
+    for sample in samples {
+        eprintln!("SAMPLE frame {} level time {:?} flash {:?} cutscene {}", sample.frame, sample.level_time, sample.flash, sample.cutscene);
+        if let Some(picture) = sample.picture.filter(|picture| !picture.is_empty()) {
+            let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("start_{:04}.rgba", sample.frame));
+            std::fs::write(&path, picture).expect("the picture written");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU and the game; writes a picture to look at"]
+fn child_scene_pictures() {
+    use monday::{ChildScenes, Look, Window};
+    let size = bevy::math::UVec2::new(monday::W, monday::H);
+    let shots = [
+        ("Hospital.fuk", Window::Mirror, 1.0, ChildScenes::Drawn, Look::Classic, "mirror_hospital"),
+        ("Hospital.fuk", Window::Mirror, 1.0, ChildScenes::Hidden, Look::Classic, "mirror_hospital_without"),
+        ("DogPound.fuk", Window::Warp, 1.0, ChildScenes::Drawn, Look::Classic, "warp_dogpound_front"),
+        ("DogPound.fuk", Window::Warp, -1.0, ChildScenes::Drawn, Look::Classic, "warp_dogpound_back"),
+        ("Hospital.fuk", Window::Mirror, 1.0, ChildScenes::Drawn, Look::Players, "mirror_hospital_modern"),
+        ("DogPound.fuk", Window::Warp, 1.0, ChildScenes::Drawn, Look::Players, "warp_dogpound_modern"),
+    ];
+    for (map, window, side, children, look, name) in shots {
+        let Some((frame, drew)) = monday::child_scene_picture(size, map, window, side, children, look) else { return };
+        let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.rgba"));
+        std::fs::write(&path, &frame).expect("the picture written");
+        eprintln!("PICTURE {} {}x{}", path.display(), size.x, size.y);
+        assert!(drew, "no child scene camera drew for {name}");
     }
 }
 

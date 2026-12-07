@@ -98,7 +98,12 @@ fn render(room: &Room) -> Vec<u8> {
     render_with_faces(room).0
 }
 
+/// Scenes sharing the GPU finish their atlas, mover and probe passes late and at different times; one at a time they
+/// settle as they do in play.
+static ONE_SCENE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 fn render_with_faces(room: &Room) -> (Vec<u8>, bool) {
+    let _turn = ONE_SCENE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut app = App::new();
     common::headless_renderer(&mut app);
     app.add_plugins((MeshLightPlugin, LampsPlugin, ProbesPlugin, RenderDiagnosticsPlugin));
@@ -196,22 +201,23 @@ fn render_with_faces(room: &Room) -> (Vec<u8>, bool) {
     let mut settled = None;
     for frame in 0.. {
         app.update();
+        let device = app.sub_app(bevy::render::RenderApp).world().resource::<bevy::render::renderer::RenderDevice>();
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU finishes the frame");
         let centre = frames.lock().expect("lock").last().map(|last| {
             let at = ((room.view / 2 * room.view + room.view / 2) * 4) as usize;
             [last[at], last[at + 1], last[at + 2], last[at + 3]]
         });
         let drawn = centre.is_some_and(|[r, _, b, _]| r == b) && frames.lock().expect("lock").len() > 3;
         let is_ready = ready(&mut app, room, &ground);
-        assert!(start.elapsed() < Duration::from_secs(60), "the scene never settled: centre {centre:?}, ready {is_ready}, compiling {}", common::compiling(&app));
-        if settled.is_none() && drawn && is_ready {
+        let timed = room.lamp_shadows == "0" || app.world().resource::<DiagnosticsStore>().iter().any(|diagnostic| diagnostic.path().as_str() == "render/lamp_shadows/elapsed_gpu");
+        assert!(start.elapsed() < Duration::from_secs(60), "the scene never settled: centre {centre:?}, ready {is_ready}, lamp shadows timed {timed}, compiling {}", common::compiling(&app));
+        if settled.is_none() && drawn && is_ready && timed {
             settled = Some(frame);
         }
         if settled.is_some_and(|settled| frame > settled + 40) && !common::compiling(&app) && start.elapsed() > Duration::from_millis(700) {
             break;
         }
     }
-    let timed = app.world().resource::<DiagnosticsStore>().iter().any(|diagnostic| diagnostic.path().as_str() == "render/lamp_shadows/elapsed_gpu");
-    assert!(timed || room.lamp_shadows == "0", "the lamp shadow passes left no GPU time");
     let frames = frames.lock().expect("lock");
     (frames.last().expect("no frame read back").clone(), app.world().resource::<LampAtlas>().has_detail_faces())
 }

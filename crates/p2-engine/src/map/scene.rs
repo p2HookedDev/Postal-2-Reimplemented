@@ -8,7 +8,8 @@ use p2_render::world::level::{
 };
 use p2_render::lighting::lamps::LoadBake;
 use p2_render::world::level_collision::LevelAlbedos;
-use p2_assets::{FinalBlend, FrameBufferBlending};
+use p2_assets::{FinalBlend, FrameBufferBlending, poly_flags};
+use p2_render::world::view::{ChildView, Through};
 use p2_math::{Rotator, Vector};
 mod mesh_sections;
 mod projectors;
@@ -54,31 +55,47 @@ pub(super) fn sky_zone_info(vm: &Vm<impl p2_vm::LoaderRef>, map: &str) -> Option
     Some(location_rotation(vm, sky))
 }
 
-fn warp_views(vm: &Vm<impl p2_vm::LoaderRef>, map: &str, model: &Model) -> Vec<p2_render::world::view::WarpView> {
+fn child_views(vm: &Vm<impl p2_vm::LoaderRef>, map: &str, model: &Model) -> Vec<ChildView> {
     let prefix = format!("{}.", map.to_ascii_lowercase());
     let warps: Vec<ObjectId> = vm
         .actors()
         .filter(|&o| !vm.store.is_deleted(o) && vm.store.object(o).path.to_ascii_lowercase().starts_with(&prefix) && vm.store.is_a(o, "WarpZoneInfo"))
         .collect();
-    if warps.is_empty() {
+    let mirrors = model.surfaces.iter().any(|surface| surface.poly_flags & poly_flags::MIRROR != 0);
+    if warps.is_empty() && !mirrors {
         return Vec::new();
     }
     let polygons = model.polygons();
+    let shape = |polygon: &p2_assets::ModelPolygon| polygon.positions.iter().map(|&point| Vec3::from(to_bevy(point))).collect::<Vec<_>>();
     let coords = |o: ObjectId| p2_vm::coords_of(vm.store.get(o, "WarpCoords").as_ref());
     let zone_of = |o: ObjectId| p2_collision::point_zone(model, location_rotation(vm, o).0);
-    warps
+    let mut views: Vec<ChildView> = warps
         .iter()
         .filter_map(|&this| {
             let other = vm.store.object_of(this, "OtherSideActor")?;
             let zone = zone_of(this);
             let portal = |polygon: &&p2_assets::ModelPolygon| {
-                polygon.poly_flags & p2_assets::poly_flags::PORTAL != 0
+                polygon.poly_flags & poly_flags::PORTAL != 0
                     && model.nodes.get(polygon.node).is_some_and(|node| node.zones[0] != node.zones[1] && node.zones.contains(&zone))
             };
-            let polygons = polygons.iter().filter(portal).map(|polygon| polygon.positions.iter().map(|&point| Vec3::from(to_bevy(point))).collect()).collect();
-            Some(p2_render::world::view::WarpView { this_side: coords(this), other_side: coords(other), zone, other_zone: zone_of(other), polygons })
+            let far_zone = u8::try_from(vm.store.int_of(other, p2_vm::Prop::iWarpZone)).ok()?;
+            let polygons = polygons.iter().filter(portal).map(shape).collect();
+            Some(ChildView { through: Through::Warp { this_side: coords(this), other_side: coords(other) }, zone, far_zone, polygons })
         })
-        .collect()
+        .collect();
+    let mut faces: BTreeMap<(usize, u8), Vec<&p2_assets::ModelPolygon>> = BTreeMap::new();
+    for polygon in polygons.iter().filter(|polygon| polygon.poly_flags & poly_flags::MIRROR != 0) {
+        if let Some(node) = model.nodes.get(polygon.node) {
+            faces.entry((polygon.surface, node.zones[1])).or_default().push(polygon);
+        }
+    }
+    views.extend(faces.into_iter().filter_map(|((_, zone), face)| {
+        let first = face.first()?;
+        let normal = Vector::from(first.normal).safe_normal();
+        let d = normal.dot(Vector::from(*first.positions.first()?));
+        Some(ChildView { through: Through::Mirror { normal, d }, zone, far_zone: zone, polygons: face.into_iter().map(shape).collect() })
+    }));
+    views
 }
 
 pub(super) const SCENE_START: f32 = 0.1;
@@ -268,7 +285,7 @@ impl PreparedScene {
         let map_name = map_name(package);
         let sky_info = sky_zone_info(&started.vm, map_name);
         let sky_zone = sky_info.map(|(location, _)| p2_collision::point_zone(&model, location));
-        let warps = warp_views(&started.vm, map_name, &model);
+        let child_scenes = child_views(&started.vm, map_name, &model);
         let bsp = spawn_bsp_and_hud(game, t, &materials, model.clone(), sky_zone, id, HudAssets::wanted(&started.vm, painted))?;
         phase(ScenePhase::Hud);
 
@@ -402,7 +419,7 @@ impl PreparedScene {
             antiportals,
             light_maps: atlases,
             shadow_surfaces,
-            warps,
+            child_scenes,
         };
         phase(ScenePhase::Rest);
         let baked = bake_lamps(&mut scene);

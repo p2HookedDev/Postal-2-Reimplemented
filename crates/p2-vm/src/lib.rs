@@ -272,6 +272,7 @@ pub(crate) struct ScriptRuntime {
     pub(crate) functions: FxHashMap<(PackageId, usize), Arc<interp::Function>>,
     pub(crate) lookups: Lookups,
     pub(crate) children: FxHashMap<(PackageId, usize), FxHashMap<(String, bool), (PackageId, usize)>>,
+    pub(crate) overlays: FxHashMap<(PackageId, usize), (PackageId, usize)>,
     pub(crate) script_depth: u32,
     pub(crate) in_singular: FxHashSet<ObjectId>,
     pub(crate) slot_lists: std::sync::Mutex<FxHashMap<(ClassId, &'static str), props::SlotList>>,

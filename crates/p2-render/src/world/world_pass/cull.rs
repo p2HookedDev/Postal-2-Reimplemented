@@ -30,7 +30,7 @@ pub(super) fn prepare_world_views(
     mut commands: Commands,
     mut pass: ResMut<WorldPass>,
     queue: Res<RenderQueue>,
-    cameras: Query<(Entity, &ExtractedView, Option<&WorldCullSlot>, bevy::ecs::query::Has<crate::world::view::WarpCamera>), With<WorldCamera>>,
+    cameras: Query<(Entity, &ExtractedView, Option<&WorldCullSlot>, bevy::ecs::query::Has<crate::world::view::ChildCamera>), With<WorldCamera>>,
     seen_zones: Option<Res<WorldSeenZones>>,
     casts: Option<Res<WorldCasts>>,
     frame: Option<Res<SunLevelFrame>>,

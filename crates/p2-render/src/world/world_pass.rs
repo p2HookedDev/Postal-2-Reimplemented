@@ -77,7 +77,7 @@ use cull::prepare_world_views;
 use draw::{DrawWorld, DrawWorldDepthOnly, DrawWorldPrepass};
 
 const CELL: f32 = 2048.0;
-const MAX_VIEWS: usize = 5;
+const MAX_VIEWS: usize = 2 + crate::world::view::MAX_CHILD_SCENES;
 const VIEW_STRIDE: u64 = 256;
 const VIEW_SIZE: u64 = 144;
 const ARGS_SIZE: u64 = 20;

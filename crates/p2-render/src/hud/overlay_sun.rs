@@ -1,6 +1,6 @@
 use bevy::app::{App, Plugin};
 use bevy::camera::visibility::RenderLayers;
-use bevy::ecs::prelude::{Entity, Query, With, Without};
+use bevy::ecs::prelude::{Entity, Or, Query, With, Without};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::system::SystemChangeTick;
 use bevy::pbr::{ExtractedDirectionalLight, LightEntity, ViewLightEntities, prepare_lights};
@@ -8,7 +8,7 @@ use bevy::render::view::{ExtractedView, RenderShadowMapVisibleEntities, RenderVi
 use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::world::components::OVERLAY_LAYERS;
-use crate::world::view::OverlayCamera;
+use crate::world::view::{ChildCamera, OverlayCamera};
 use crate::world::world_pass::WorldCamera;
 
 pub(crate) struct OverlaySunPlugin;
@@ -18,7 +18,7 @@ impl Plugin for OverlaySunPlugin {
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render.add_systems(
                 Render,
-                (share_sun_cascades.before(prepare_lights), hold_overlay_sun_passes.after(prepare_lights)).in_set(RenderSystems::CreateViews),
+                (share_sun_cascades.before(prepare_lights), hold_shared_sun_passes.after(prepare_lights)).in_set(RenderSystems::CreateViews),
             );
         }
     }
@@ -28,11 +28,12 @@ fn one_shadowed_sun<'a>(mut shadowed: impl Iterator<Item = &'a ExtractedDirectio
     shadowed.next().is_some() && shadowed.next().is_none()
 }
 
-/// `prepare_lights` unwraps a view's entry for every shadowed sun, so overlays get an empty list rather than a panic.
+/// `prepare_lights` unwraps a view's entry for every shadowed sun, so overlays get an empty list, not a panic.
 fn share_sun_cascades(
     mut lights: Query<&mut ExtractedDirectionalLight>,
-    scenes: Query<Entity, (With<WorldCamera>, Without<crate::world::view::WarpCamera>)>,
+    scenes: Query<Entity, (With<WorldCamera>, Without<ChildCamera>)>,
     overlays: Query<(Entity, Option<&RenderLayers>), With<OverlayCamera>>,
+    children: Query<Entity, With<ChildCamera>>,
 ) {
     if !one_shadowed_sun(lights.iter().filter(|light| light.shadow_maps_enabled)) {
         return;
@@ -50,15 +51,19 @@ fn share_sun_cascades(
             light.cascades.insert(overlay, if draws { cascades.clone() } else { Vec::new() });
             light.frusta.insert(overlay, if draws { frusta.clone() } else { Vec::new() });
         }
+        for child in &children {
+            light.cascades.insert(child, cascades.clone());
+            light.frusta.insert(child, frusta.clone());
+        }
     }
 }
 
-fn hold_overlay_sun_passes(
+fn hold_shared_sun_passes(
     ticks: SystemChangeTick,
     lights: Query<&ExtractedDirectionalLight>,
     light_views: Query<(&LightEntity, Option<&ExtractedView>)>,
     mut visible: Query<&mut RenderShadowMapVisibleEntities>,
-    mut overlays: Query<&mut ViewLightEntities, With<OverlayCamera>>,
+    mut overlays: Query<&mut ViewLightEntities, Or<(With<OverlayCamera>, With<ChildCamera>)>>,
 ) {
     if !one_shadowed_sun(lights.iter().filter(|light| light.shadow_maps_enabled)) {
         return;
@@ -170,7 +175,7 @@ mod tests {
         let spot = world.spawn(LightEntity::Spot { light_entity: sun }).id();
         let overlay = world.spawn((OverlayCamera(0), ViewLightEntities { lights: vec![cascade, spot] })).id();
         let scene_view = world.spawn((WorldCamera, ViewLightEntities { lights: vec![cascade, spot] })).id();
-        world.run_system_once(hold_overlay_sun_passes).expect("runs");
+        world.run_system_once(hold_shared_sun_passes).expect("runs");
         assert_eq!(world.get::<ViewLightEntities>(overlay).map(|views| views.lights.clone()), Some(vec![spot]));
         assert_eq!(world.get::<ViewLightEntities>(scene_view).map(|views| views.lights.clone()), Some(vec![cascade, spot]));
     }
@@ -193,9 +198,24 @@ mod tests {
         };
         let cascade = world.spawn((LightEntity::Directional { light_entity: sun, cascade_index: 0 }, view)).id();
         world.spawn((OverlayCamera(0), ViewLightEntities { lights: vec![cascade] }));
-        world.run_system_once(hold_overlay_sun_passes).expect("runs");
+        world.run_system_once(hold_shared_sun_passes).expect("runs");
         let seen = world.get::<RenderShadowMapVisibleEntities>(sun).and_then(|seen| seen.subviews.get(&retained).map(|(_, list)| list.get::<Mesh3d>().is_none()));
         assert_eq!(seen, Some(true));
+    }
+
+    #[test]
+    fn a_mirror_camera_gets_the_scene_cascades_and_drops_its_own_cascade_views() {
+        let mut world = World::new();
+        let scene = world.spawn(WorldCamera).id();
+        let sun = world.spawn(shadowed_sun(scene)).id();
+        let cascade = world.spawn(LightEntity::Directional { light_entity: sun, cascade_index: 0 }).id();
+        let child = world.spawn((WorldCamera, ChildCamera(bevy::asset::Handle::default()), RenderLayers::layer(0), ViewLightEntities { lights: vec![cascade] })).id();
+        world.run_system_once(share_sun_cascades).expect("runs");
+        let light = world.get::<ExtractedDirectionalLight>(sun);
+        assert_eq!(light.and_then(|light| light.cascades.get(&child)).map(Vec::len), Some(2));
+        assert_eq!(light.and_then(|light| light.frusta.get(&child)).map(Vec::len), Some(2));
+        world.run_system_once(hold_shared_sun_passes).expect("runs");
+        assert_eq!(world.get::<ViewLightEntities>(child).map(|views| views.lights.len()), Some(0));
     }
 
     #[test]
@@ -206,7 +226,7 @@ mod tests {
         world.spawn(shadowed_sun(scene));
         let cascade = world.spawn(LightEntity::Directional { light_entity: sun, cascade_index: 0 }).id();
         let overlay = world.spawn((OverlayCamera(0), ViewLightEntities { lights: vec![cascade] })).id();
-        world.run_system_once(hold_overlay_sun_passes).expect("runs");
+        world.run_system_once(hold_shared_sun_passes).expect("runs");
         assert_eq!(world.get::<ViewLightEntities>(overlay).map(|views| views.lights.clone()), Some(vec![cascade]));
     }
 }

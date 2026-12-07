@@ -131,7 +131,7 @@ impl<L: LoaderRef> Vm<L> {
         };
         Ok(match class {
             Some(class) => {
-                let object = self.new_object(self.redirected(class), name.as_deref());
+                let object = self.new_object(class, name.as_deref());
                 self.store.set(object, Prop::Outer, Value::Object(outer));
                 Value::Object(Some(object))
             }

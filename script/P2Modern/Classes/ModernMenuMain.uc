@@ -1,28 +1,22 @@
-// Retail shows the POSTAL 4 or Paradise Lost banner only in a Steam build; ours asks the host what Steam owns.
+// Runs on retail's page object, so it may call only functions retail's MenuMain has.
 class ModernMenuMain extends MenuMain;
-
-function CreateMenuContents()
-{
-	TitleTexture = Default.TitleTexture;
-	Super.CreateMenuContents();
-}
 
 function AddSocialIcons()
 {
+	local Texture BannerTexture;
+	local ShellBitmapSocial Banner;
+
 	Super.AddSocialIcons();
 
 	if (!PlatformIsWindows() || Root.WinWidth == 0 || Root.WinHeight == 0)
 		return;
 
 	if (!GetLevel().SteamOwnsGame(P4_GAME_APPID))
-		Postal4Icon = AddBanner(Postal4Texture);
+		BannerTexture = Postal4Texture;
 	else if (!GetLevel().SteamOwnsDLC(PL_DLC_APPID))
-		ParadiseLostIcon = AddBanner(ParadiseLostTexture);
-}
-
-function ShellBitmapSocial AddBanner(Texture BannerTexture)
-{
-	local ShellBitmapSocial Banner;
+		BannerTexture = ParadiseLostTexture;
+	else
+		return;
 
 	Banner = ShellBitmapSocial(Root.CreateWindow(class'ShellBitmapSocial', Root.WinWidth * 0.02, Root.WinHeight * 0.92 - 255, 300, 235));
 	Banner.bStretch = true;
@@ -31,5 +25,9 @@ function ShellBitmapSocial AddBanner(Texture BannerTexture)
 	Banner.R.W = BannerTexture.USize;
 	Banner.R.H = BannerTexture.VSize;
 	Banner.MyMenu = Self;
-	return Banner;
+
+	if (BannerTexture == Postal4Texture)
+		Postal4Icon = Banner;
+	else
+		ParadiseLostIcon = Banner;
 }

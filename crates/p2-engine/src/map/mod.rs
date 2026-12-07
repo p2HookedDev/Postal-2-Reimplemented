@@ -70,6 +70,10 @@ use scene::{bsp_only, gradient_column, gradient_image, projector_shape, projecto
 pub use scene::projector_box;
 
 const P2_MODERN: &str = "P2Modern";
+const SHELL: &str = "Shell";
+/// Retail functions every menu page of a retail-derived shell runs, and our class whose same-named function answers
+/// them: `AddHelpItem` once a page's rows are built (our rows join there), `AddSocialIcons` on the main page (banner).
+const MENU_OVERLAYS: [((&str, &str), &str); 2] = [(("ShellMenuCW", "AddHelpItem"), "ModernMenuGraft"), (("MenuMain", "AddSocialIcons"), "ModernMenuMain")];
 
 pub struct MapPlugin;
 
@@ -350,11 +354,11 @@ fn start_vm(
             for (name, ini) in configs {
                 vm.add_config(name, ini);
             }
-            for (retail, ours) in [("MenuOptions", "ModernMenuOptions"), ("MenuMain", "ModernMenuMain"), ("MenuGame", "ModernMenuGame")] {
-                if vm.redirect_class(("Shell", retail), (P2_MODERN, ours)) {
-                    bevy::log::info!("modern menu: P2Modern.{ours} found, {retail} swapped");
+            for (retail, ours) in MENU_OVERLAYS {
+                if vm.overlay_function((SHELL, retail.0, retail.1), (P2_MODERN, ours, retail.1)) {
+                    bevy::log::info!("modern menu: P2Modern.{ours}.{} answers {}.{}", retail.1, retail.0, retail.1);
                 } else {
-                    bevy::log::info!("modern menu: P2Modern.{ours} not found, retail {retail}");
+                    bevy::log::info!("modern menu: P2Modern.{ours} not found, retail {}.{}", retail.0, retail.1);
                 }
             }
             vm.options.steam_apps = p2_host::install::steam_installed_apps();
@@ -575,7 +579,7 @@ impl Session {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{LeftCanvasActor, MapScoped, despawn_map_scoped, map_package, start_map};
+    use super::{LeftCanvasActor, MENU_OVERLAYS, MapScoped, despawn_map_scoped, map_package, start_map};
 
     #[test]
     fn map_names_become_package_paths() {
@@ -610,5 +614,21 @@ mod tests {
         assert_eq!(start_map(args(&["Nope", "-log", "x=1"]), &root), None);
         assert_eq!(start_map(args(&[file.as_str()]), &root), None);
         assert_eq!(start_map(Vec::new(), &root), None);
+    }
+
+    #[test]
+    fn a_menu_overlay_class_declares_only_the_function_it_answers() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../script/P2Modern/P2Modern.u");
+        let package = p2_package::Package::parse(&std::fs::read(path).expect("our P2Modern.u")).expect("parsing P2Modern.u");
+        for ((_, function), class) in MENU_OVERLAYS {
+            let at = package.exports.iter().position(|export| export.package_index == 0 && package.name(export.object_name) == class).expect("the overlay class");
+            let declared: Vec<&str> = package
+                .exports
+                .iter()
+                .filter(|export| export.package_index == at as i32 + 1 && package.object_name(export.class_index) != Some("TextBuffer"))
+                .map(|export| package.name(export.object_name))
+                .collect();
+            assert_eq!(declared, [function], "P2Modern.{class} runs on the retail page object, which has none of its other members");
+        }
     }
 }

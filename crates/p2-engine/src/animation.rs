@@ -26,7 +26,7 @@ use p2_render::effects::liquids::kicks::body_kicks;
 use p2_render::effects::liquids::{LiquidMover, LiquidMovers, MoverPart, PlayerBob, Side};
 use p2_render::world::frame_facts::FrameFacts;
 use p2_render::lighting::lamps::MoverTiles;
-use p2_render::world::view::{ActorModel, FollowActor, WarpCamera};
+use p2_render::world::view::{ActorModel, ChildCamera, FollowActor};
 use p2_render::world::world_pass::WorldCamera;
 use p2_render::world::scene::{SkinJoint, ZoneCulled};
 use p2_host::frame_times::FrameTimes;
@@ -100,7 +100,7 @@ fn publish_liquid_movers(
     settings: Option<Res<Settings>>,
     joints: Query<&ChildOf, With<SkinJoint>>,
     sections: Query<(&Visibility, Has<CanvasDrawn>, &GlobalTransform)>,
-    eyes: Query<&GlobalTransform, (With<WorldCamera>, Without<WarpCamera>)>,
+    eyes: Query<&GlobalTransform, (With<WorldCamera>, Without<ChildCamera>)>,
     movers: Option<ResMut<LiquidMovers>>,
     mut near: Local<Vec<(f32, LiquidMover)>>,
 ) {

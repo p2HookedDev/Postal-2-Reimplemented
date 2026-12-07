@@ -25,7 +25,7 @@ pub const RESTING_PROP_LAYER: usize = 11;
 
 pub const UNSEEN_LAYER: usize = 12;
 
-pub const WARP_LAYER: usize = 13;
+pub const CHILD_SCENE_LAYER: usize = 13;
 
 #[derive(Component)]
 pub struct SunShadow;

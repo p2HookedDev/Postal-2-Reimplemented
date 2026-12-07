@@ -29,7 +29,8 @@ impl<L: LoaderRef> Vm<L> {
         while let Some(class) = next {
             next = self.store.class(class).super_class;
             let (package, export) = (self.store.class(class).package, self.store.class(class).export);
-            if let Some((package, export)) = self.find_child(package, export, name, false)? {
+            if let Some(found) = self.find_child(package, export, name, false)? {
+                let (package, export) = self.script.overlays.get(&found).copied().unwrap_or(found);
                 return self.load_function(package, export).map(Some);
             }
         }

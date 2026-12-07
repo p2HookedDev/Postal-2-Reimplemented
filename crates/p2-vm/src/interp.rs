@@ -495,17 +495,6 @@ mod tests {
     }
 
     #[test]
-    fn class_redirect_needs_its_target() {
-        let loader = p2_package::Loader::new(&std::env::temp_dir(), &[]).unwrap();
-        let mut vm = Vm::new(&loader);
-        assert!(!vm.redirect_class(("Shell", "MenuOptions"), ("P2Modern", "ModernMenuOptions")));
-        assert_eq!(vm.redirected(ClassId(3)), ClassId(3));
-        vm.store.class_redirects.push((ClassId(3), ClassId(9)));
-        assert_eq!(vm.redirected(ClassId(3)), ClassId(9));
-        assert_eq!(vm.redirected(ClassId(4)), ClassId(4));
-    }
-
-    #[test]
     fn cast_link_holds_its_class_only() {
         let (pawn, head) = (ClassId(7), ClassId(8));
         for keeps in [false, true] {
