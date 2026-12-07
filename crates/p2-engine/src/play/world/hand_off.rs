@@ -86,6 +86,10 @@ impl PlayWorld {
         self.frame.corona_blocked.binary_search(&light).is_ok()
     }
 
+    pub fn mover_muffled(&self, actor: Option<ObjectId>) -> bool {
+        actor.is_some_and(|actor| self.frame.mover_muffled.binary_search(&actor).is_ok())
+    }
+
     pub fn take_material_switches(&mut self) -> Vec<(String, Option<String>)> {
         std::mem::take(&mut self.frame.kept.material_switches)
     }

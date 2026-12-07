@@ -216,6 +216,8 @@ fn fast_small_sphere_does_not_tunnel() {
             asleep: false,
             stay_upright: false,
             allow_yaw: false,
+            inertia: p2_physics::Inertia::Shape,
+            com_offset: Default::default(),
         });
         world.set_velocity(body, velocity.into());
         let mut lowest = f32::MAX;

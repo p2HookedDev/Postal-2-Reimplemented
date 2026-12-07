@@ -306,6 +306,8 @@ impl<L: LoaderRef> Vm<L> {
             asleep: false,
             stay_upright: false,
             allow_yaw: false,
+            inertia: p2_physics::Inertia::Shape,
+            com_offset: Vector::ZERO,
         };
         self.karma_world();
         let Some(world) = self.karma.world.as_mut() else { return };

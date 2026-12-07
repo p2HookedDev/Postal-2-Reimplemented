@@ -62,7 +62,9 @@ fn with_material(builder: ColliderBuilder, friction: f32, restitution: f32) -> C
 }
 
 fn body_collider(builder: ColliderBuilder, friction: f32, restitution: f32) -> ColliderBuilder {
-    with_material(builder, friction, restitution).active_events(ActiveEvents::COLLISION_EVENTS).active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS)
+    with_material(builder, friction, restitution)
+        .active_events(ActiveEvents::COLLISION_EVENTS)
+        .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS | ActiveHooks::MODIFY_SOLVER_CONTACTS)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -94,7 +96,29 @@ pub struct BodyParams {
     pub asleep: bool,
     pub stay_upright: bool,
     pub allow_yaw: bool,
+    pub inertia: Inertia,
+    pub com_offset: p2_math::Vector,
 }
+
+/// A tensor is per unit of mass, in Unreal units squared, ordered xx, xy, xz, yy, yz, zz in the body's frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Inertia {
+    Shape,
+    Spherical,
+    Tensor([f32; 6]),
+}
+
+impl Inertia {
+    pub fn sphere_of(tensor: [f32; 6]) -> Self {
+        let moment = tensor[0].max(tensor[3]).max(tensor[5]);
+        Self::Tensor([moment, 0.0, 0.0, moment, 0.0, moment])
+    }
+}
+
+/// Karma's contact compliance (0.005, corrected at 6 per second) as a spring: about 5.5 Hz, damping ratio 2.6. Its
+/// joints are five times stiffer, so a contact that fights a joint gives way. Only level contacts take it: between
+/// bodies it lets corpses sink into each other.
+const KARMA_CONTACT: SpringCoefficients<Real> = SpringCoefficients { natural_frequency: 5.5, damping_ratio: 2.6 };
 
 /// Retail multiplies a prop's restitution with the other side's, and the level's is zero, so props never bounce off
 /// it. Our own effects (cut limbs, debris) keep their bounce off the level.
@@ -121,14 +145,13 @@ pub struct Impact {
 
 struct Started {
     colliders: [ColliderHandle; 2],
-    point: Vector,
-    normal: Vector,
     velocities: [Vector; 2],
 }
 
 #[derive(Default)]
 struct Hooks {
     started: Mutex<Vec<Started>>,
+    impacts: Mutex<Vec<Impact>>,
     disabled: FxHashSet<(RigidBodyHandle, RigidBodyHandle)>,
     level_only: FxHashSet<RigidBodyHandle>,
     no_level: FxHashSet<RigidBodyHandle>,
@@ -150,19 +173,43 @@ pub enum Contacts {
     LevelOnly,
 }
 
+impl Hooks {
+    /// As Karma's contact callback, every step before the solve: both bodies hear the relative speed at the pair's
+    /// fastest contact point, the same velocity (second body's minus the first's) and the normal toward the first.
+    fn record_impacts(&self, context: &ContactModificationContext) {
+        let ModifiableContacts::Rigid(contacts) = &context.contacts else { return };
+        let dynamic = |body: Option<RigidBodyHandle>| body.filter(|&handle| context.bodies.get(handle).is_some_and(RigidBody::is_dynamic));
+        let (first, second, normal) = match (dynamic(context.rigid_body1), dynamic(context.rigid_body2)) {
+            (Some(_), _) => (context.rigid_body1, context.rigid_body2, -*contacts.normal),
+            (None, Some(_)) => (context.rigid_body2, context.rigid_body1, *contacts.normal),
+            (None, None) => return,
+        };
+        let velocity = |body: Option<RigidBodyHandle>, point: Vector| body.and_then(|handle| context.bodies.get(handle)).map_or(Vector::ZERO, |body| body.velocity_at_point(point));
+        let fastest = contacts
+            .solver_contacts
+            .iter()
+            .map(|contact| (contact.anchor1, velocity(second, contact.anchor1) - velocity(first, contact.anchor1)))
+            .max_by(|a, b| a.1.length_squared().total_cmp(&b.1.length_squared()));
+        let Some((point, relative)) = fastest else { return };
+        let mut impacts = self.impacts.lock().unwrap_or_else(PoisonError::into_inner);
+        for (this, other) in [(first, second), (second, first)] {
+            if let Some(body) = dynamic(this) {
+                impacts.push(Impact { body: BodyId(body), other: other.map(BodyId), position: from_rapier(point), velocity: from_rapier(relative), normal: from_rapier(normal) });
+            }
+        }
+    }
+}
+
 impl EventHandler for Hooks {
     fn handle_collision_event(&self, bodies: &RigidBodySet, colliders: &ColliderSet, event: CollisionEvent, pair: Option<&ContactPair>) {
         let (CollisionEvent::Started(..), Some(pair)) = (event, pair) else { return };
-        let Some((manifold, contact)) = pair.find_deepest_contact() else { return };
-        let Some(first) = colliders.get(pair.collider1) else { return };
-        let point = first.position().transform_point(contact.local_p1);
         let velocity = |c: ColliderHandle| {
             let body = colliders.get(c).and_then(Collider::parent).and_then(|h| bodies.get(h));
             body.map_or(Vector::ZERO, RigidBody::linvel)
         };
         let colliders = [pair.collider1, pair.collider2];
         let velocities = colliders.map(velocity);
-        self.started.lock().unwrap_or_else(PoisonError::into_inner).push(Started { colliders, point, normal: manifold.data.normal, velocities });
+        self.started.lock().unwrap_or_else(PoisonError::into_inner).push(Started { colliders, velocities });
     }
 
     fn handle_contact_force_event(&self, _: Real, _: &RigidBodySet, _: &ColliderSet, _: &ContactPair, _: Real) {}
@@ -196,6 +243,7 @@ impl PhysicsHooks for Hooks {
 
     fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
         level_contact::push_to_front(context);
+        self.record_impacts(context);
     }
 }
 
@@ -226,6 +274,7 @@ pub struct World {
     pub wakes: u32,
     owed: f32,
     before: FxHashMap<RigidBodyHandle, Pose>,
+    motion: FxHashMap<RigidBodyHandle, stepping::Motion>,
 }
 
 impl World {
@@ -234,7 +283,7 @@ impl World {
     }
 
     pub fn with_threads(gravity: p2_math::Vector, threads: usize) -> Self {
-        let parameters = IntegrationParameters { length_unit: UNITS_PER_METER, ..IntegrationParameters::default() };
+        let parameters = IntegrationParameters { length_unit: UNITS_PER_METER, static_contact_softness: KARMA_CONTACT, ..IntegrationParameters::default() };
         let mut pipeline = PhysicsPipeline::new();
         pipeline.configure_thread_pool(threads).ok();
         Self {
@@ -263,6 +312,7 @@ impl World {
             wakes: 0,
             owed: 0.0,
             before: FxHashMap::default(),
+            motion: FxHashMap::default(),
         }
     }
 
@@ -373,6 +423,8 @@ mod tests {
             asleep: false,
             stay_upright: false,
             allow_yaw: false,
+            inertia: Inertia::Shape,
+            com_offset: p2_math::Vector::ZERO,
         }
     }
 
@@ -414,7 +466,20 @@ mod tests {
         let (p2_math::Vector { x, y, z }, _) = world.pose(body).unwrap();
         assert!((z - 16.0).abs() < 2.0 && x.abs() < 1.0 && y.abs() < 1.0, "rests at {x} {y} {z}");
         let hit = impacts.first().expect("impact");
-        assert!(hit.body == body && hit.other.is_none() && hit.velocity[2] < -300.0 && hit.normal[2] > 0.9, "{hit:?}");
+        assert!(hit.body == body && hit.other.is_none() && hit.velocity[2] > 300.0 && hit.normal[2] > 0.9, "{hit:?}");
+    }
+
+    #[test]
+    fn a_box_sliding_on_the_floor_reports_its_contact_every_step() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        floor(&mut world);
+        let body = world.add_body(&crate_box([0.0, 0.0, 17.0].into()));
+        for _ in 0..30 {
+            world.step(1.0 / 60.0);
+        }
+        world.set_velocity(body, [600.0, 0.0, 0.0].into());
+        let fast = (0..3).filter(|_| world.step(1.0 / 60.0).iter().any(|hit| hit.body == body && hit.velocity.size() > 300.0)).count();
+        assert_eq!(fast, 3);
     }
 
     #[test]
@@ -520,5 +585,66 @@ mod tests {
         world.step(0.2);
         let (_, [x, y, z, w]) = world.pose(body).unwrap();
         assert!(x.abs() < 1e-4 && y.abs() < 1e-4 && z.abs() < 1e-4 && (w.abs() - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_still_prop_sleeps_only_after_a_fifth_of_a_second_awake() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        floor(&mut world);
+        let body = world.add_body(&crate_box([100.0, -50.0, 16.0].into()));
+        for _ in 0..11 {
+            world.step(STEP);
+            assert!(!world.is_sleeping(body));
+        }
+        for _ in 0..120 {
+            world.step(STEP);
+        }
+        assert!(world.is_sleeping(body));
+        world.wake(body);
+        for _ in 0..11 {
+            world.step(STEP);
+            assert!(!world.is_sleeping(body));
+        }
+    }
+
+    #[test]
+    fn a_box_with_its_centre_under_the_floor_is_pushed_out() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        floor(&mut world);
+        let body = world.add_body(&crate_box([100.0, -50.0, -4.0].into()));
+        for _ in 0..60 {
+            world.step(STEP);
+        }
+        let z = world.pose(body).unwrap().0.z;
+        assert!((z - 16.0).abs() < 2.0, "{z}");
+    }
+
+    #[test]
+    fn a_force_given_every_frame_acts_for_the_frame_time_only() {
+        let mut world = World::new([0.0; 3].into());
+        let body = world.add_body(&crate_box([0.0; 3].into()));
+        for _ in 0..24 {
+            world.add_force(body, [100.0, 0.0, 0.0].into(), None);
+            world.step(STEP / 4.0);
+        }
+        let velocity = world.velocity(body).unwrap();
+        assert!((velocity[0] - 1.0).abs() < 0.01, "velocity {velocity:?}");
+    }
+
+    #[test]
+    fn spherical_inertia_has_equal_principal_moments() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        let id = world.add_body(&BodyParams { shapes: vec![Shape::Box([100.0, 10.0, 10.0].into())], inertia: Inertia::Spherical, ..crate_box([0.0; 3].into()) });
+        let moments = world.bodies[id.0].mass_properties().local_mprops.principal_inertia();
+        assert!((moments.x - moments.y).abs() < 1e-3 && (moments.y - moments.z).abs() < 1e-3, "{moments:?}");
+    }
+
+    #[test]
+    fn com_offset_moves_the_centre_of_mass() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        let offset = p2_math::Vector::from([10.0, 0.0, -5.0]);
+        let tensor = Inertia::sphere_of([1000.0, 0.0, 0.0, 2000.0, 0.0, 500.0]);
+        let id = world.add_body(&BodyParams { inertia: tensor, com_offset: offset, ..crate_box([0.0; 3].into()) });
+        assert_eq!(from_rapier(world.bodies[id.0].local_center_of_mass()), offset);
     }
 }

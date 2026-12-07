@@ -20,10 +20,14 @@ impl Muffling {
         Self { occlusion, from: 0.0, to: None, elapsed: GLIDE_SECONDS }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "the level, its cached zone steps, the two places and the clock")]
-    pub(super) fn heard_radius(&mut self, level: &StaticCollision, steps: &mut ZoneSteps, generation: u64, sound: Vector, listener: Vector, radius: f32, seconds: f32) -> f32 {
+    pub(super) fn traces_movers(&self) -> bool {
+        matches!(self.occlusion, ESoundOcclusion::StaticMeshes | ESoundOcclusion::All)
+    }
+
+    pub(super) fn heard_radius(&mut self, level: &StaticCollision, steps: &mut ZoneSteps, generation: u64, line: Line, radius: f32, seconds: f32) -> f32 {
         let mut target = radius;
-        if !audible(level, self.occlusion, sound, listener) {
+        let Line { sound, listener, .. } = line;
+        if !audible(level, self.occlusion, line) {
             let zones = [sound, listener].map(|at| p2_collision::point_zone(&level.model, at));
             target *= p2_collision::radius_multiplier(steps.between(level, generation, zones)) * HIDDEN_SHARE;
         }
@@ -73,11 +77,19 @@ impl ZoneSteps {
     }
 }
 
-fn audible(level: &StaticCollision, occlusion: ESoundOcclusion, sound: Vector, listener: Vector) -> bool {
+/// The line from a sound to its listener; `behind_mover` is the VM's answer for movers, which only it can trace.
+#[derive(Clone, Copy)]
+pub(super) struct Line {
+    pub(super) sound: Vector,
+    pub(super) listener: Vector,
+    pub(super) behind_mover: bool,
+}
+
+fn audible(level: &StaticCollision, occlusion: ESoundOcclusion, Line { sound, listener, behind_mover }: Line) -> bool {
     match occlusion {
         ESoundOcclusion::None => true,
         ESoundOcclusion::Default | ESoundOcclusion::Bsp => p2_collision::line_check(&level.model, sound, listener).is_none(),
-        ESoundOcclusion::StaticMeshes | ESoundOcclusion::All => level.first_hit(sound, listener).is_none(),
+        ESoundOcclusion::StaticMeshes | ESoundOcclusion::All => !behind_mover && level.first_hit(sound, listener).is_none(),
     }
 }
 

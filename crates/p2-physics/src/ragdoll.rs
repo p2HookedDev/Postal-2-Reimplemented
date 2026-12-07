@@ -227,7 +227,7 @@ impl World {
     }
 
     pub(crate) fn dormant_pile(&self, handle: RigidBodyHandle) -> Vec<RigidBodyHandle> {
-        let is_dormant = |ragdoll: &Resting| ragdoll.parts.iter().any(|part| self.dormant.contains(part));
+        let is_dormant = |ragdoll: &Resting| ragdoll.parts.iter().any(|&part| self.dormant.contains(&part) && !self.out_of_collision(part));
         let Some(first) = self.ragdolls.iter().position(|ragdoll| ragdoll.parts.contains(&handle)).filter(|_| self.ragdolls.iter().any(is_dormant)) else {
             return Vec::new();
         };
@@ -347,6 +347,24 @@ impl World {
         for &id in bodies {
             self.wake(id);
         }
+    }
+
+    /// As retail, parts leave collision, so no contact or waking neighbour enables them; a script wake still does.
+    pub fn disable_ragdoll(&mut self, bodies: &[BodyId]) {
+        for &id in bodies {
+            self.sleep(id);
+            let Some(body) = self.bodies.get(id.0) else { continue };
+            for &handle in body.colliders() {
+                if let Some(collider) = self.colliders.get_mut(handle) {
+                    collider.set_collision_groups(InteractionGroups::none());
+                }
+            }
+        }
+    }
+
+    pub(crate) fn out_of_collision(&self, handle: RigidBodyHandle) -> bool {
+        let colliders = self.bodies.get(handle).map_or(&[][..], RigidBody::colliders);
+        colliders.iter().filter_map(|&c| self.colliders.get(c)).any(|c| c.collision_groups() == InteractionGroups::none())
     }
 
     fn overlapping(&self, a: BodyId, b: BodyId) -> bool {
@@ -645,6 +663,8 @@ mod tests {
             asleep: false,
             stay_upright: false,
             allow_yaw: false,
+            inertia: crate::Inertia::Shape,
+            com_offset: p2_math::Vector::ZERO,
         });
         for _ in 0..180 {
             world.step(1.0 / 60.0);
@@ -745,6 +765,30 @@ mod tests {
             let z = origin(&world, b)[2];
             assert!((3.0..12.0).contains(&z), "part at height {z}");
         }
+    }
+
+    #[test]
+    fn a_disabled_ragdoll_holds_still_without_collision_until_a_wake() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        floor(&mut world);
+        let cone = JointLimit::Cone { swing: Some([0.7, 0.7]), twist: Some(0.3) };
+        let disabled = world.add_ragdoll(&chain(14.0, cone, [0.0; 3].into()));
+        world.disable_ragdoll(&disabled);
+        let held: Vec<p2_math::Vector> = disabled.iter().map(|&b| origin(&world, b)).collect();
+        let falling = world.add_ragdoll(&chain(60.0, cone, [0.0; 3].into()));
+        for _ in 0..90 {
+            world.step(1.0 / 30.0);
+        }
+        for &b in &falling {
+            let z = origin(&world, b).z;
+            assert!(z < 12.0, "part at height {z} landed on the disabled ragdoll");
+        }
+        world.wake_ragdoll(&falling);
+        world.step(1.0 / 30.0);
+        assert!(disabled.iter().all(|&b| world.is_sleeping(b)));
+        assert_eq!(disabled.iter().map(|&b| origin(&world, b)).collect::<Vec<_>>(), held);
+        world.wake_ragdoll(&disabled);
+        assert!(disabled.iter().all(|&b| !world.is_sleeping(b)));
     }
 
     fn rotate(q: [f32; 4], v: p2_math::Vector) -> p2_math::Vector {

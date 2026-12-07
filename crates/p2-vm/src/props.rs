@@ -41,7 +41,7 @@ properties!(
     ConstantAcceleration, ControllerList, CrouchHeight, CrouchRadius, CurrentPath, DeathCrawlHeight, DeathCrawlRadius, DesiredRotation, DesiredSpeed,
     Destination, DestinationOffset, Disabled, EffectClass, Emitters, Enemy, Floor, FocalPoint, Focus, Game, Gravity,
     GroundFriction, GroundSpeed, Health, HearingThreshold, Instigator, KarmaMaxSpeed, KeyNum, KillZ,
-    KMass, KLinearDamping, KAngularDamping, KFriction, KRestitution, GroundPitchTime,
+    KMass, bKNonSphericalInertia, KInertiaTensor, KCOMOffset, KLinearDamping, KAngularDamping, KFriction, KRestitution, GroundPitchTime,
     KImpactThreshold, KParams, KSkeleton, KStartEnabled, LastSeeingPos, LastSeenPos, LastSeenTime, LatentFloat,
     Level, Mass, MaxDesiredSpeed, MaxSpeed, MeleeRange, MinHitWall, MovementAnims, MovementBlendStartTime,
     MoverGlideType, MoveTarget, MoveTimer, NetMode, nextController, NextPathRadius, NextSwitchCountdown, NextURL,
@@ -129,7 +129,7 @@ macro_rules! kinds {
 
 kinds!(
     Actor, Pawn, Controller, PlayerController, Brush, Mover, Projectile, KConstraint, Volume, BlockingVolume,
-    SceneManager, FPSPawn, NavigationPoint, AIController, Decoration, LevelInfo, KarmaParamsSkel, PhysicsVolume,
+    SceneManager, FPSPawn, NavigationPoint, AIController, Decoration, LevelInfo, KarmaParamsSkel, KarmaParamsRBFull, PhysicsVolume,
     FluidPuddle, FluidTrail, FluidFlowTrail, FluidDripTrail, FluidFeeder, FluidDripFeeder, FluidSplashEmitter, Emitter, Projector, Movie, CameraTitle, CameraOverlay, MotionBlur, FireEmitter, XMuzzleFlashEmitter, MuzzleFlashAttachment,
     ActionMoveCamera, SubActionOrientation, SubActionFade, SubActionFOV, SubActionSceneSpeed, SubActionGameSpeed, SubActionCameraShake, SubActionTrigger, SubActionCameraEffect, SubActionTitle, SubActionSceneProps, Door, Pickup,
     PersonController, BloodPuddle, Modifier, Shader, Combiner, MaterialSwitch, FluidSurfaceInfo,

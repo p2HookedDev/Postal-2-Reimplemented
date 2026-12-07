@@ -87,8 +87,6 @@ pub struct ActorFx {
     pub person_hits: Vec<PersonHit>,
     pub heads_lost: Vec<HeadLoss>,
     pub fluid_hits: Vec<FluidHit>,
-    com_offsets: FxHashMap<ObjectId, Vector>,
-    inertia: FxHashMap<ObjectId, [Vector; 2]>,
     lods: FxHashMap<ObjectId, Vec<(f32, Option<ObjectId>)>>,
 }
 
@@ -98,8 +96,6 @@ impl ActorFx {
         self.following.retain(|projector, actor| !gone.contains(projector) && !gone.contains(actor));
         self.movies.retain(|id, _| !gone.contains(id));
         self.movie_textures.retain(|texture, movie| !gone.contains(texture) && !gone.contains(movie));
-        self.com_offsets.retain(|id, _| !gone.contains(id));
-        self.inertia.retain(|id, _| !gone.contains(id));
         self.lods.retain(|id, _| !gone.contains(id));
         self.plings.clear();
     }
@@ -356,20 +352,29 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn karma_state_native(&mut self, native: Native, this: ObjectId, args: &mut [Value]) -> Result<Option<Value>, Error> {
         match native {
-            Native::KSetCOMOffset => {
-                self.actor_fx.com_offsets.insert(this, vec3(args.first()));
+            Native::KSetCOMOffset | Native::KSetInertiaTensor => {
+                let Some(params) = self.store.object_of(this, Prop::KParams).filter(|&k| self.store.is_a(k, Kind::KarmaParamsRBFull)) else {
+                    return Ok(None);
+                };
+                if native == Native::KSetCOMOffset {
+                    self.store.set_vector(params, Prop::KCOMOffset, vec3(args.first()));
+                } else {
+                    for (i, x) in [vec3(args.first()), vec3(args.get(1))].into_iter().flat_map(<[f32; 3]>::from).enumerate() {
+                        self.store.set_element(params, Prop::KInertiaTensor, i, Value::Float(x));
+                    }
+                }
+                self.karma_refresh_inertia(this);
             }
             Native::KGetCOMOffset => {
-                let offset = self.actor_fx.com_offsets.get(&this).copied().unwrap_or_default();
-                set_out(args, 0, Value::Vector(offset));
-            }
-            Native::KSetInertiaTensor => {
-                self.actor_fx.inertia.insert(this, [vec3(args.first()), vec3(args.get(1))]);
+                if let Some((_, com_offset)) = self.karma_mass_frame(this) {
+                    set_out(args, 0, Value::Vector(com_offset));
+                }
             }
             Native::KGetInertiaTensor => {
-                let tensor = self.actor_fx.inertia.get(&this).copied().unwrap_or_default();
-                for (n, row) in tensor.into_iter().enumerate() {
-                    set_out(args, n, Value::Vector(row));
+                // Retail fills the first vector with elements 3-5 and the second with 0-2, the reverse of KSetInertiaTensor.
+                if let Some((t, _)) = self.karma_mass_frame(this) {
+                    set_out(args, 0, Value::Vector(Vector::new(t[3], t[4], t[5])));
+                    set_out(args, 1, Value::Vector(Vector::new(t[0], t[1], t[2])));
                 }
             }
             Native::KGetConstraintForce => {
@@ -517,6 +522,50 @@ mod tests {
     fn right_edge_at_ninety_degrees_is_forty_five_degrees_right_on_the_near_plane() {
         let d = screen_to_near_plane([640.0, 240.0], [640.0, 480.0], 90.0, [0; 3].into());
         assert!((d[0] - NEAR_CLIPPING_PLANE).abs() < 1e-5 && (d[0] - d[1]).abs() < 1e-5 && d[2].abs() < 1e-5);
+    }
+
+    fn karma_params_vm() -> (Vm<std::sync::Arc<p2_package::Loader>>, ObjectId, ObjectId, ObjectId) {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let vector = package.struct_type("Vector");
+        for member in ["X", "Y", "Z"] {
+            package.property(vector, member, PropertyType::Float, 0);
+        }
+        let actor = package.class("Actor", None);
+        package.property(actor, "KParams", PropertyType::Object, 0);
+        package.property(actor, "DrawScale", PropertyType::Float, 0);
+        let params = package.class("KarmaParams", None);
+        let full = package.class("KarmaParamsRBFull", Some(params));
+        package.property(full, "KCOMOffset", PropertyType::Struct(vector), 0);
+        let dir = package.write_to_temp("karma-rbfull-com").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let [actor, params, full] = ["Actor", "KarmaParams", "KarmaParamsRBFull"].map(|name| {
+            let class = vm.find_class("Fixture", name).unwrap();
+            vm.new_object(class, None)
+        });
+        vm.store.set(actor, Prop::DrawScale, Value::Float(2.0));
+        (vm, actor, params, full)
+    }
+
+    #[test]
+    fn k_set_com_offset_moves_an_rbfull_centre_of_mass_and_skips_plain_params() {
+        let (mut vm, actor, plain, full) = karma_params_vm();
+        let offset = Vector::new(1.0, -2.0, 0.5);
+        vm.store.set(actor, Prop::KParams, Value::Object(Some(full)));
+        vm.karma_state_native(Native::KSetCOMOffset, actor, &mut [Value::Vector(offset)]).unwrap();
+        let mut out = [Value::Vector(Vector::ZERO)];
+        vm.karma_state_native(Native::KGetCOMOffset, actor, &mut out).unwrap();
+        assert!(matches!(out[0], Value::Vector(v) if v == offset));
+        assert_eq!(vm.karma_inertia(actor).1, offset * 2.0 * p2_physics::UNITS_PER_METER);
+
+        vm.store.set(actor, Prop::KParams, Value::Object(Some(plain)));
+        vm.karma_state_native(Native::KSetCOMOffset, actor, &mut [Value::Vector(Vector::new(9.0, 9.0, 9.0))]).unwrap();
+        let mut untouched = [Value::Vector(Vector::ZERO)];
+        vm.karma_state_native(Native::KGetCOMOffset, actor, &mut untouched).unwrap();
+        assert!(matches!(untouched[0], Value::Vector(v) if v == Vector::ZERO));
+        assert_eq!(vm.store.vector(full, Prop::KCOMOffset), offset);
     }
 
     #[test]

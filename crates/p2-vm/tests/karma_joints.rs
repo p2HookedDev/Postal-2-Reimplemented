@@ -30,6 +30,7 @@ fn anchor_gap(vm: &Vm<&Loader>, joint: ObjectId, bodies: [Option<ObjectId>; 2]) 
 struct Joined {
     joint: ObjectId,
     bodies: [Option<ObjectId>; 2],
+    start: f32,
     worst: f32,
 }
 
@@ -47,9 +48,12 @@ fn pushed_joints(map: &str, dir: &std::path::Path) -> Vec<Settled> {
     let mut joined: Vec<Joined> = vm
         .actors()
         .filter(|&a| vm.store.is_a(a, "KConstraint"))
-        .map(|joint| Joined { joint, bodies: ["KConstraintActor1", "KConstraintActor2"].map(|name| object_of(&vm, joint, name)), worst: 0.0 })
+        .map(|joint| Joined { joint, bodies: ["KConstraintActor1", "KConstraintActor2"].map(|name| object_of(&vm, joint, name)), start: 0.0, worst: 0.0 })
         .filter(|joined| joined.bodies[0].is_some())
         .collect();
+    for j in &mut joined {
+        j.start = anchor_gap(&vm, j.joint, j.bodies);
+    }
     let seconds: Vec<Option<Vector>> = joined.iter().map(|j| j.bodies[1].map(|b| Vector::from(vector(&vm, b, "Location")))).collect();
     for j in &joined {
         let Some(first) = j.bodies[0] else { continue };
@@ -74,7 +78,7 @@ fn pushed_joints(map: &str, dir: &std::path::Path) -> Vec<Settled> {
             let moved = j.bodies[1].zip(second_at).map(|(b, at)| (Vector::from(vector(&vm, b, "Location")) - at).size());
             let path = |actor: Option<ObjectId>| actor.map_or("world".to_owned(), |a| vm.store.object(a).path.clone());
             Settled {
-                line: format!("{} {} + {}: worst gap {:.1}, second moved {moved:?}", vm.store.object(j.joint).path, path(j.bodies[0]), path(j.bodies[1]), j.worst),
+                line: format!("{} {} + {}: start gap {:.1}, worst gap {:.1}, second moved {moved:?}", vm.store.object(j.joint).path, path(j.bodies[0]), path(j.bodies[1]), j.start, j.worst),
                 end_gap: anchor_gap(&vm, j.joint, j.bodies),
             }
         })

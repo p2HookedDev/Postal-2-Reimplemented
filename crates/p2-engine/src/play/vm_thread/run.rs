@@ -96,7 +96,7 @@ impl Simulation {
         self.draw_hud(&mut frame, job.canvas);
         frame.part("hud scripts", started);
         let started = Instant::now();
-        self.read_after_hud(&mut frame, &job.watched, job.forces, photo);
+        self.read_after_hud(&mut frame, &job.watched, &job.sounding, job.forces, photo);
         frame.part("vm read after hud", started);
         frame.profile = self.vm.diagnostics.tick_profile.take().unwrap_or_default();
         let vm_time = frame.times.iter().filter(|(name, _)| !name.starts_with("after hud: ")).map(|(_, time)| *time).sum();

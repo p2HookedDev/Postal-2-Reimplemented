@@ -39,6 +39,7 @@ pub struct VmFrame {
     pub(super) fluid_hits: Vec<p2_vm::FluidHit>,
     pub(super) fluid_touchers: Vec<(ObjectId, Vec<p2_particles::FluidToucher>)>,
     pub(super) corona_blocked: Vec<ObjectId>,
+    pub(super) mover_muffled: Vec<ObjectId>,
     pub(super) fov: Option<f32>,
     pub(super) screen: Option<p2_vm::ScreenEffects>,
     pub(super) movies: Vec<(String, ObjectId, p2_vm::MovieState)>,
@@ -209,6 +210,7 @@ impl VmFrame {
         self.fluid_hits.clear();
         self.fluid_touchers.clear();
         self.corona_blocked.clear();
+        self.mover_muffled.clear();
         self.movies.clear();
         self.times.clear();
         self.profile.clear();
@@ -232,6 +234,7 @@ pub(super) struct Job {
     pub(super) casting: FxHashSet<ObjectId>,
     pub(super) placed: Vec<(ObjectId, BoneFrame)>,
     pub(super) watched: Vec<ObjectId>,
+    pub(super) sounding: Vec<ObjectId>,
     pub(super) finished: Vec<ObjectId>,
     pub(super) vm_profile: VmProfile,
     pub(super) forces: bool,

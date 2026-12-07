@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use p2_assets::{KMeshProps, read_kmesh_props, read_static_mesh};
 use p2_package::Package;
-use p2_physics::{Blocks, BodyId, BodyParams, Bounce, Impact, Shape, StaticId, World};
+use p2_physics::{Blocks, BodyId, BodyParams, Bounce, Impact, Inertia, Shape, StaticId, UNITS_PER_METER, World};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use p2_math::{Rotator, Vector, quat_to_rotator, rotator_to_quat};
@@ -22,8 +22,8 @@ use crate::{Error, LoaderRef, ObjectId, Value, Vm, Prop};
 pub(crate) const IMPULSE_SCALE: f32 = 0.01;
 const MAX_KARMA_TICK: f32 = 0.05;
 const OLD_CORPSE_TICKS: u32 = 1000;
-const FORCE_SCALE: f32 = p2_physics::UNITS_PER_METER;
-const TORQUE_SCALE: f32 = p2_physics::UNITS_PER_METER * p2_physics::UNITS_PER_METER;
+const FORCE_SCALE: f32 = UNITS_PER_METER;
+const TORQUE_SCALE: f32 = UNITS_PER_METER * UNITS_PER_METER;
 
 #[derive(Default)]
 pub(crate) struct Karma {
@@ -250,6 +250,7 @@ impl<L: LoaderRef> Vm<L> {
             return None;
         };
         let shapes = self.karma_shapes(actor);
+        let (inertia, com_offset) = self.karma_inertia(actor);
         let body = BodyParams {
             shapes,
             location,
@@ -263,6 +264,8 @@ impl<L: LoaderRef> Vm<L> {
             asleep: !params.start_enabled,
             stay_upright: params.stay_upright,
             allow_yaw: params.allow_rotate,
+            inertia,
+            com_offset,
         };
         self.karma_world();
         let world = self.karma.world.as_mut()?;
@@ -270,6 +273,38 @@ impl<L: LoaderRef> Vm<L> {
         self.karma.bodies.insert(actor, Body { id, location, rotation });
         self.karma.actors.insert(id, actor);
         Some(id)
+    }
+
+    /// Retail's tensor and centre-of-mass offset are in Karma units per unit of mass and grow with `DrawScale`.
+    pub(crate) fn karma_inertia(&mut self, actor: ObjectId) -> (Inertia, Vector) {
+        let non_spherical = self.store.object_of(actor, Prop::KParams).is_some_and(|k| self.store.flag_of(k, Prop::bKNonSphericalInertia));
+        let Some((tensor, com_offset)) = self.karma_mass_frame(actor) else {
+            return (if non_spherical { Inertia::Shape } else { Inertia::Spherical }, Vector::ZERO);
+        };
+        let scale = self.store.float_of(actor, Prop::DrawScale) * UNITS_PER_METER;
+        let tensor = tensor.map(|x| x * scale * scale);
+        let inertia = if non_spherical { Inertia::Tensor(tensor) } else { Inertia::sphere_of(tensor) };
+        (inertia, com_offset * scale)
+    }
+
+    /// Unscaled, from `KarmaParamsRBFull` or else the static mesh's Karma properties; none without `KParams`.
+    pub(crate) fn karma_mass_frame(&mut self, actor: ObjectId) -> Option<([f32; 6], Vector)> {
+        let params = self.store.object_of(actor, Prop::KParams)?;
+        if self.store.is_a(params, crate::Kind::KarmaParamsRBFull) {
+            let tensor = std::array::from_fn(|i| self.store.element_of(params, Prop::KInertiaTensor, i).as_ref().map_or(0.0, float));
+            return Some((tensor, self.store.vector(params, Prop::KCOMOffset)));
+        }
+        let mesh = self.store.object_of(actor, Prop::StaticMesh).and_then(|mesh| self.karma_mesh(mesh))?;
+        let props = mesh.props.as_ref()?;
+        Some((props.inertia_tensor, props.com_nudge.into()))
+    }
+
+    pub(crate) fn karma_refresh_inertia(&mut self, actor: ObjectId) {
+        let Some(id) = self.karma.bodies.get(&actor).map(|body| body.id) else { return };
+        let (Inertia::Tensor(tensor), com_offset) = self.karma_inertia(actor) else { return };
+        if let Some(world) = &mut self.karma.world {
+            world.set_inertia(id, tensor, com_offset);
+        }
     }
 
     pub(crate) fn karma_world(&mut self) {

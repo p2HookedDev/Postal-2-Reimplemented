@@ -37,7 +37,8 @@ pub(crate) fn push_to_front(context: &mut ContactModificationContext) {
     if low >= 0.0 {
         return;
     }
-    let Some(radius) = radius else {
+    let reach = radius.or_else(|| part.shape().as_support_map().map(|shape| front.dot(ends[0] - shape.support_point(part.position(), -front))));
+    let Some(radius) = reach else {
         contacts.solver_contacts.clear();
         return;
     };

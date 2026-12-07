@@ -157,6 +157,11 @@ impl<L: LoaderRef> Vm<L> {
         self.any_hit(eye, light, Vector::ZERO, None, trace::WORLD)
     }
 
+    /// Whether a mover lies on the line from a sound to its listener; the sounding actor itself is skipped.
+    pub fn mover_between(&mut self, sound: Vector, listener: Vector, source: ObjectId) -> bool {
+        self.any_hit(sound, listener, Vector::ZERO, Some(source), trace::MOVERS)
+    }
+
     pub fn zones_seen_from(&self, eye: Vector) -> u64 {
         let Some(model) = self.world.model.as_ref() else { return u64::MAX };
         let Some(leaf) = p2_collision::point_leaf(model, eye).and_then(|leaf| model.leaves.get(leaf)) else { return u64::MAX };

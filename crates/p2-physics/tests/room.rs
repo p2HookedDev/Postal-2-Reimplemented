@@ -299,6 +299,8 @@ fn a_prop_with_its_origin_under_the_floor_stays_on_it() {
         asleep: false,
         stay_upright: false,
         allow_yaw: false,
+        inertia: p2_physics::Inertia::Shape,
+        com_offset: p2_math::Vector::ZERO,
     });
     for _ in 0..180 {
         world.step(STEP);
@@ -336,6 +338,8 @@ fn a_ball_dropped_into_an_open_cabin_mover_lands_inside() {
         asleep: false,
         stay_upright: false,
         allow_yaw: false,
+        inertia: p2_physics::Inertia::Shape,
+        com_offset: p2_math::Vector::ZERO,
     });
     for _ in 0..120 {
         world.step(STEP);
@@ -361,6 +365,8 @@ fn a_body_with_half_gravity_falls_half_as_far() {
             asleep: false,
             stay_upright: false,
             allow_yaw: false,
+            inertia: p2_physics::Inertia::Shape,
+            com_offset: p2_math::Vector::ZERO,
         })
     };
     let (full, half) = (ball(&mut world, 0.0), ball(&mut world, 100.0));

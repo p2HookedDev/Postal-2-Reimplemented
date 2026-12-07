@@ -10,6 +10,8 @@ use crate::{Error, LoaderRef, ObjectId, Prop, Value, Vm};
 const KARMA_UNIT: f32 = p2_physics::UNITS_PER_METER;
 /// Script angles and turn rates count 65536 to a full turn.
 const ANGLE_UNIT: f32 = std::f32::consts::TAU / 65536.0;
+/// Script hinge angles count the first body's turn against the second; ours count the second's against the first.
+const HINGE_TURN: f32 = -ANGLE_UNIT;
 const FRAME_PROPS: [[Prop; 3]; 2] = [[Prop::KPos1, Prop::KPriAxis1, Prop::KSecAxis1], [Prop::KPos2, Prop::KPriAxis2, Prop::KSecAxis2]];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,9 +146,9 @@ impl<L: LoaderRef> Vm<L> {
             JointClass::Hinge => JointKind::Hinge(match EHingeType::from_byte(self.store.byte_of(joint, Prop::KHingeType)) {
                 Some(EHingeType::Springy) if stiffness > 0.0 => {
                     let wanted = if self.store.flag_of(joint, Prop::KUseAltDesired) { Prop::KAltDesiredAngle } else { Prop::KDesiredAngle };
-                    HingeDrive::Spring { angle: self.store.float_of(joint, wanted) * ANGLE_UNIT, stiffness, damping }
+                    HingeDrive::Spring { angle: self.store.float_of(joint, wanted) * HINGE_TURN, stiffness, damping }
                 }
-                Some(EHingeType::Motor) => HingeDrive::Motor { speed: self.store.float_of(joint, Prop::KDesiredAngVel) * ANGLE_UNIT, max_torque: self.store.float_of(joint, Prop::KMaxTorque) * TORQUE_SCALE },
+                Some(EHingeType::Motor) => HingeDrive::Motor { speed: self.store.float_of(joint, Prop::KDesiredAngVel) * HINGE_TURN, max_torque: self.store.float_of(joint, Prop::KMaxTorque) * TORQUE_SCALE },
                 _ => HingeDrive::Free,
             }),
             JointClass::ConeLimit => JointKind::ConeLimit { half_angle: self.store.float_of(joint, Prop::KHalfAngle) * ANGLE_UNIT, stiffness, damping },

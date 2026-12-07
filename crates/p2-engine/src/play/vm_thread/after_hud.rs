@@ -27,7 +27,7 @@ impl Simulation {
         );
     }
 
-    pub(in crate::play) fn read_after_hud(&mut self, frame: &mut VmFrame, watched: &[ObjectId], forces: bool, photo: photo::PhotoMode) {
+    pub(in crate::play) fn read_after_hud(&mut self, frame: &mut VmFrame, watched: &[ObjectId], sounding: &[ObjectId], forces: bool, photo: photo::PhotoMode) {
         let mut started = Instant::now();
         let mut part = |frame: &mut VmFrame, name: &'static str| frame.part(name, std::mem::replace(&mut started, Instant::now()));
         self.begin_reads(photo);
@@ -66,7 +66,7 @@ impl Simulation {
         frame.level_time = level_time(vm);
         frame.time_dilation = vm.time_dilation();
         frame.quit = self.quit;
-        self.read_audio(frame);
+        self.read_audio(frame, sounding);
         self.read_settings(frame);
         self.read_zone_fogs(frame);
         frame.volume_fog = self.volume_fog();

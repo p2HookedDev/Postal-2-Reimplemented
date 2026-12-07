@@ -12,7 +12,7 @@ pub struct JointFrame {
     pub axes: [p2_math::Vector; 2],
 }
 
-/// Angles in radians about the primary axis; stiffness per radian, damping per radian per second.
+/// Radians from the pose the hinge was joined in; stiffness per radian, damping per radian per second.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum HingeDrive {
     Free,
@@ -68,13 +68,19 @@ impl World {
             None => *self.ground.get_or_insert_with(|| self.bodies.insert(RigidBodyBuilder::fixed().build())),
         };
         let frame = |f: &JointFrame| Pose::from_parts(to_rapier(f.anchor), axes_rotation(to_rapier(f.axes[0]), to_rapier(f.axes[1])));
+        let [frame1, mut frame2] = joint.frames.each_ref().map(frame);
+        if let JointKind::Hinge(_) = joint.kind {
+            let turn = |body: RigidBodyHandle, frame: &Pose| self.bodies.get(body).map_or(Rotation::IDENTITY, |b| b.position().rotation) * frame.rotation;
+            let between = turn(first, &frame1).inverse() * turn(second, &frame2);
+            frame2.rotation *= Rotation::from_axis_angle(Vector::X, -2.0 * between.x.atan2(between.w));
+        }
         let locked = match joint.kind {
             JointKind::BallSocket => JointAxesMask::LIN_AXES,
             JointKind::Hinge(_) => JointAxesMask::LIN_AXES | JointAxesMask::ANG_Y | JointAxesMask::ANG_Z,
             JointKind::ConeLimit { .. } => JointAxesMask::empty(),
             JointKind::CarWheel { .. } => JointAxesMask::LIN_Y | JointAxesMask::LIN_Z | JointAxesMask::ANG_Z,
         };
-        let data = GenericJointBuilder::new(locked).local_frame1(frame(&joint.frames[0])).local_frame2(frame(&joint.frames[1])).build();
+        let data = GenericJointBuilder::new(locked).local_frame1(frame1).local_frame2(frame2).build();
         let id = JointId(self.impulse_joints.insert(first, second, data, true));
         self.hooks.ever_joined.extend(joint.second.map(|body| body.0).into_iter().chain([first]));
         if joint.collision == JointCollision::Dropped {
@@ -175,6 +181,8 @@ mod tests {
             asleep: false,
             stay_upright: false,
             allow_yaw: false,
+            inertia: crate::Inertia::Shape,
+            com_offset: p2_math::Vector::ZERO,
         }
     }
 
@@ -232,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn a_springy_hinge_turns_its_body_to_the_wanted_angle_about_the_primary_axis() {
+    fn a_springy_hinge_turns_the_world_the_wanted_way_against_its_body() {
         let mut world = World::new([0.0; 3].into());
         let body = world.add_body(&crate_at([0.0; 3]));
         let kind = JointKind::Hinge(HingeDrive::Spring { angle: 0.5, stiffness: 2.0e5, damping: 2.0e4 });
@@ -240,9 +248,24 @@ mod tests {
         for _ in 0..240 {
             world.step(1.0 / 60.0);
         }
-        let [_, y, z, w] = world.pose(body).expect("the body is in the world").1;
-        let angle = 2.0 * w.clamp(-1.0, 1.0).acos();
-        assert!((angle - 0.5).abs() < 0.05 && y.abs() < 1e-3 && z.abs() < 1e-3, "turned {angle} rad, off axis {y} {z}");
+        let [x, y, z, w] = world.pose(body).expect("the body is in the world").1;
+        let angle = 2.0 * x.atan2(w);
+        assert!((angle + 0.5).abs() < 0.05 && y.abs() < 1e-3 && z.abs() < 1e-3, "turned {angle} rad, off axis {y} {z}");
+    }
+
+    #[test]
+    fn a_hinge_counts_its_angle_from_the_pose_it_was_joined_in() {
+        let mut world = World::new([0.0; 3].into());
+        let (sin, cos) = 0.15f32.sin_cos();
+        let body = world.add_body(&BodyParams { rotation: [sin, 0.0, 0.0, cos], ..crate_at([0.0; 3]) });
+        let kind = JointKind::Hinge(HingeDrive::Spring { angle: 0.0, stiffness: 2.0e5, damping: 2.0e4 });
+        world.add_joint(&PlacedJoint { first: body, second: None, frames: [frame([0.0; 3]); 2], kind, collision: JointCollision::Kept });
+        for _ in 0..120 {
+            world.step(1.0 / 60.0);
+        }
+        let [x, _, _, w] = world.pose(body).expect("the body is in the world").1;
+        let angle = 2.0 * x.atan2(w);
+        assert!((angle - 0.3).abs() < 0.02, "turned {angle} rad");
     }
 
     #[test]

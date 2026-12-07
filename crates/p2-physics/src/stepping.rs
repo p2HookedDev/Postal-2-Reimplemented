@@ -1,6 +1,18 @@
 use rapier3d::prelude::*;
 
-use crate::{BodyId, Impact, MOVER_REACH, STEP, World, from_rapier, ragdoll, steps_owed};
+use crate::{BodyId, Impact, MAX_STEPS, MOVER_REACH, STEP, World, ragdoll, steps_owed};
+
+const STILL_SPIN: f32 = 0.032;
+const STILL_ACCELERATION: f32 = 11.2;
+const STILL_SPIN_ACCELERATION: f32 = 0.224;
+const AWAKE_BEFORE_SLEEP: f32 = 0.2;
+
+#[derive(Default)]
+pub(crate) struct Motion {
+    linvel: Vector,
+    angvel: Vector,
+    awake: f32,
+}
 
 impl World {
     pub fn wake(&mut self, id: BodyId) {
@@ -60,6 +72,17 @@ impl World {
         if dt <= 0.0 {
             return;
         }
+        // As Karma, a force acts for the one tick it was given in, however many steps that tick runs.
+        let time = dt.min(MAX_STEPS as f32 * STEP);
+        for handle in self.forced.drain(..) {
+            if let Some(body) = self.bodies.get_mut(handle) {
+                let (force, torque) = (body.user_force(), body.user_torque());
+                body.reset_forces(false);
+                body.reset_torques(false);
+                body.apply_impulse(force * time, false);
+                body.apply_torque_impulse(torque * time, false);
+            }
+        }
         let (steps, owed) = steps_owed(self.owed + dt);
         self.owed = owed;
         if steps == 0 {
@@ -96,6 +119,7 @@ impl World {
             );
             self.hold_cones(STEP);
             self.settle_ragdolls();
+            self.judge_stillness();
             let mut started = std::mem::take(&mut self.started);
             std::mem::swap(&mut *self.hooks.started.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &mut started);
             for s in started.drain(..) {
@@ -107,23 +131,28 @@ impl World {
                         self.wake(BodyId(this));
                     }
                 }
-                for (this, other, normal) in [(0, 1, -s.normal), (1, 0, s.normal)] {
-                    let Some(body) = bodies[this].filter(|&h| self.bodies.get(h).is_some_and(RigidBody::is_dynamic)) else { continue };
-                    impacts.push(Impact {
-                        body: BodyId(body),
-                        other: bodies[other].map(BodyId),
-                        position: from_rapier(s.point),
-                        velocity: from_rapier(s.velocities[this] - s.velocities[other]),
-                        normal: from_rapier(normal),
-                    });
-                }
             }
             self.started = started;
+            impacts.append(&mut self.hooks.impacts.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         }
-        for handle in self.forced.drain(..) {
-            if let Some(body) = self.bodies.get_mut(handle) {
-                body.reset_forces(false);
-                body.reset_torques(false);
+    }
+
+    fn judge_stillness(&mut self) {
+        for (&handle, motion) in &mut self.motion {
+            let Some(body) = self.bodies.get(handle) else { continue };
+            let (linvel, angvel) = (body.linvel(), body.angvel());
+            motion.awake = if body.is_dynamic() && !body.is_sleeping() { motion.awake + STEP } else { 0.0 };
+            let still = motion.awake >= AWAKE_BEFORE_SLEEP
+                && linvel.length() <= ragdoll::SLEEP_SPEED
+                && angvel.length() <= STILL_SPIN
+                && (linvel - motion.linvel).length() <= STILL_ACCELERATION * STEP
+                && (angvel - motion.angvel).length() <= STILL_SPIN_ACCELERATION * STEP;
+            (motion.linvel, motion.angvel) = (linvel, angvel);
+            // An infinite threshold lets Rapier sleep the body on its next step; zero keeps it awake.
+            if (body.activation().normalized_linear_threshold > 0.0) != still
+                && let Some(body) = self.bodies.get_mut(handle)
+            {
+                body.activation_mut().normalized_linear_threshold = if still { f32::INFINITY } else { 0.0 };
             }
         }
     }
@@ -148,7 +177,7 @@ impl World {
         let near: Vec<RigidBodyHandle> = self
             .bodies
             .iter()
-            .filter(|&(handle, body)| self.dormant.contains(&handle) || (body.is_dynamic() && body.is_sleeping()))
+            .filter(|&(handle, body)| (self.dormant.contains(&handle) || (body.is_dynamic() && body.is_sleeping())) && !self.out_of_collision(handle))
             .filter(|(_, body)| body.colliders().iter().filter_map(|&c| colliders.get(c)).map(Collider::compute_aabb).any(|aabb| reach.iter().any(|r| r.intersects(&aabb))))
             .map(|(handle, _)| handle)
             .collect();

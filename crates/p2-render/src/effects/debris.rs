@@ -543,6 +543,8 @@ fn add_piece(world: &mut World, kind: PieceKind, piece: &Piece, velocity: Vector
         asleep: false,
         stay_upright: false,
         allow_yaw: false,
+        inertia: p2_physics::Inertia::Shape,
+        com_offset: Vector::ZERO,
     });
     world.set_velocity(body, velocity);
     world.set_spin(body, spin);

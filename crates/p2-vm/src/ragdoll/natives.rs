@@ -39,6 +39,12 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 Some(Ok(None))
             }
+            Native::KDisableKarma if live => {
+                if let (Some(world), Some(ragdoll)) = (self.karma.world.as_mut(), self.karma.ragdolls.live.get(&this)) {
+                    world.disable_ragdoll(&ragdoll.all);
+                }
+                Some(Ok(None))
+            }
             Native::KAddImpulse if live => {
                 let impulse = crate::natives::vec3(args.first()).map(|c| c * IMPULSE_SCALE);
                 let at = crate::natives::vec3(args.get(1));

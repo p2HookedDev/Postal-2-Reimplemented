@@ -72,7 +72,12 @@ impl Simulation {
         }
     }
 
-    pub(super) fn read_audio(&mut self, frame: &mut VmFrame) {
+    pub(super) fn read_audio(&mut self, frame: &mut VmFrame, sounding: &[ObjectId]) {
+        if let Some(listener) = self.view.as_ref().map(|view| view.location) {
+            let vm = &mut self.vm;
+            frame.mover_muffled.extend(sounding.iter().copied().filter(|&actor| !vm.store.is_deleted(actor) && vm.mover_between(vm.store.location(actor), listener, actor)));
+            frame.mover_muffled.sort_unstable();
+        }
         let (ambient_volume, sound_volume, dilation) = (self.vm.ambient_volume(), self.vm.sound_volume(), self.vm.time_dilation());
         let mut new_paths: Vec<Arc<str>> = Vec::new();
         let (vm, ambient_paths, view) = (&self.vm, &mut self.ambient_paths, self.view.as_ref());

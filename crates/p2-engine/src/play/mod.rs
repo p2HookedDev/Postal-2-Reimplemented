@@ -376,7 +376,7 @@ fn gather_input(time: Res<Time>, mut play: ResMut<Play>, mut input: ResMut<Playe
     world.frame_time = frame_step;
 }
 
-fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<PlayerInput>, drawn: DrawnActors) {
+fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<PlayerInput>, drawn: DrawnActors, sources: Res<sound::SoundSources>) {
     let (threaded, canvas) = (play.threaded, play.canvas);
     let play = &mut *play;
     let Some(world) = play.world.as_mut() else { return };
@@ -396,7 +396,11 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
     let waited = std::mem::take(&mut play.waited);
     let step = if play.smooth_step { play.clock.step(waited) } else { waited.min(MAX_STEP) };
     let sent = play.backlog.mouse;
-    let mut job = Some(next_job(world, drawn, &input, &mut play.backlog, &times, step, canvas));
+    let mut job = next_job(world, drawn, &input, &mut play.backlog, &times, step, canvas);
+    job.sounding.clone_from(&sources.0);
+    job.sounding.sort_unstable();
+    job.sounding.dedup();
+    let mut job = Some(job);
     if inline
         && world.frame.kept.travel.is_none()
         && let Some(job) = job.take()
@@ -470,6 +474,7 @@ fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, back
         casting,
         placed,
         watched,
+        sounding: Vec::new(),
         finished: std::mem::take(&mut world.finished),
         vm_profile: times.vm_profile,
         forces: world.wants_forces,

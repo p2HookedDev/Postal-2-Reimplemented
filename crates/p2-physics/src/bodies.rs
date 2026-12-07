@@ -1,9 +1,13 @@
 use rapier3d::prelude::*;
 
 use crate::{
-    Blocks, BodyId, BodyParams, Bounce, Contacts, Error, LEVEL_FRICTION, LEVEL_RESTITUTION, MOVER_REACH, Shape, StaticId, World, body_collider, body_pair,
-    collider, from_rapier, level_contact, pose, to_rapier, vectors, with_material,
+    Blocks, BodyId, BodyParams, Bounce, Contacts, Error, Inertia, LEVEL_FRICTION, LEVEL_RESTITUTION, MOVER_REACH, STEP, Shape, StaticId, World, body_collider,
+    body_pair, collider, from_rapier, level_contact, pose, stepping::Motion, to_rapier, vectors, with_material,
 };
+
+fn tensor_matrix([xx, xy, xz, yy, yz, zz]: [f32; 6]) -> Matrix {
+    Matrix::from_cols_array(&[xx, xy, xz, xy, yy, yz, xz, yz, zz])
+}
 
 impl World {
     fn add_level(&mut self, collider: ColliderBuilder) -> StaticId {
@@ -59,10 +63,14 @@ impl World {
         if params.asleep {
             body.set_body_type(RigidBodyType::Fixed, false);
         }
+        let activation = body.activation_mut();
+        activation.normalized_linear_threshold = 0.0;
+        activation.time_until_sleep = STEP / 2.0;
         let handle = self.bodies.insert(body);
         if params.asleep {
             self.dormant.insert(handle);
         }
+        self.motion.insert(handle, Motion::default());
         let mut builders: Vec<ColliderBuilder> = params.shapes.iter().filter_map(collider).collect();
         if builders.is_empty() {
             builders.push(ColliderBuilder::ball(1.0));
@@ -86,10 +94,39 @@ impl World {
             self.colliders.insert_with_parent(collider, handle, &mut self.bodies);
         }
         // Rapier applies the mass at the next step; until then an impulse would move nothing.
-        if let Some(body) = self.bodies.get_mut(handle) {
-            body.recompute_mass_properties_from_colliders(&self.colliders);
+        let Some(body) = self.bodies.get_mut(handle) else { return BodyId(handle) };
+        body.recompute_mass_properties_from_colliders(&self.colliders);
+        if params.inertia != Inertia::Shape || params.com_offset != p2_math::Vector::ZERO {
+            let shaped = body.mass_properties().local_mprops;
+            let com = to_rapier(params.com_offset);
+            let props = match params.inertia {
+                Inertia::Shape => MassProperties { local_com: shaped.local_com + com, ..shaped },
+                Inertia::Spherical => {
+                    let m = shaped.reconstruct_inertia_matrix();
+                    MassProperties::new(shaped.local_com + com, shaped.mass(), Vector::splat(m.x_axis.x.max(m.y_axis.y).max(m.z_axis.z)))
+                }
+                Inertia::Tensor(tensor) => MassProperties::with_inertia_matrix(com, shaped.mass(), tensor_matrix(tensor) * shaped.mass()),
+            };
+            self.set_mass_properties(handle, props);
         }
         BodyId(handle)
+    }
+
+    /// The body's mass carries over; the tensor is as in `Inertia::Tensor`.
+    pub fn set_inertia(&mut self, id: BodyId, tensor: [f32; 6], com_offset: p2_math::Vector) {
+        let Some(mass) = self.mass(id) else { return };
+        self.set_mass_properties(id.0, MassProperties::with_inertia_matrix(to_rapier(com_offset), mass, tensor_matrix(tensor) * mass));
+    }
+
+    fn set_mass_properties(&mut self, handle: RigidBodyHandle, props: MassProperties) {
+        let Some(body) = self.bodies.get_mut(handle) else { return };
+        for &collider in body.colliders() {
+            if let Some(collider) = self.colliders.get_mut(collider) {
+                collider.set_mass(0.0);
+            }
+        }
+        body.set_additional_mass_properties(props, false);
+        body.recompute_mass_properties_from_colliders(&self.colliders);
     }
 
     pub fn add_mover(&mut self, shapes: &[Shape], location: p2_math::Vector, rotation: [f32; 4]) -> Result<BodyId, Error> {
@@ -116,6 +153,7 @@ impl World {
         self.hooks.level_only.remove(&id.0);
         self.hooks.movers.remove(&id.0);
         self.hooks.ever_joined.remove(&id.0);
+        self.motion.remove(&id.0);
         self.moving.remove(&id.0);
         self.forget_ragdoll_part(id.0);
         self.take_out_body(id);
@@ -161,18 +199,12 @@ impl World {
 
     pub fn set_mass(&mut self, id: BodyId, mass: f32) {
         let Some(body) = self.bodies.get(id.0) else { return };
-        let old = body.mass();
-        if old <= 0.0 || mass <= 0.0 {
+        let mut props = body.mass_properties().local_mprops;
+        if props.mass() <= 0.0 || mass <= 0.0 {
             return;
         }
-        for &handle in body.colliders() {
-            if let Some(collider) = self.colliders.get_mut(handle) {
-                collider.set_mass(collider.mass() * mass / old);
-            }
-        }
-        if let Some(body) = self.bodies.get_mut(id.0) {
-            body.recompute_mass_properties_from_colliders(&self.colliders);
-        }
+        props.set_mass(mass, true);
+        self.set_mass_properties(id.0, props);
     }
 
     pub fn set_friction(&mut self, id: BodyId, friction: f32) {
@@ -192,6 +224,7 @@ impl World {
 
     pub fn set_sleep(&mut self, id: BodyId, speed: f32, spin: f32, seconds: f32) {
         let length_unit = self.parameters.length_unit;
+        self.motion.remove(&id.0);
         if let Some(body) = self.bodies.get_mut(id.0) {
             let activation = body.activation_mut();
             activation.normalized_linear_threshold = speed / length_unit;

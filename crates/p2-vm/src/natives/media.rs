@@ -80,7 +80,7 @@ fn play_sound<L: LoaderRef>(vm: &mut Vm<L>, this: Option<ObjectId>, args: &[Valu
     let pitch = optional_float(args, 5, 1.0) * dilation;
     let slot = if given(args, 1) { int_arg(args, 1) as u8 } else { 1 };
     let attenuate = optional_bool(args, 6).unwrap_or(true);
-    let played = PlayedSound { actor: this, sound: vm.store.object(sound).path.clone(), slot, volume, radius, pitch, attenuate, no_override: optional_bool(args, 3).unwrap_or(false), allow_pause: optional_bool(args, 7).unwrap_or(true), occlusion: crate::ESoundOcclusion::of(vm, this), flashbang: None, location: None, max_priority: false, in_scene: vm.sound_in_scene(this) };
+    let played = PlayedSound { actor: this, sound: vm.store.object(sound).path.clone(), slot, volume, radius, pitch, attenuate, no_override: optional_bool(args, 3).unwrap_or(false), allow_pause: optional_bool(args, 7).unwrap_or(true), occlusion: crate::ESoundOcclusion::of(vm, this), flashbang: None, location: None, max_priority: optional_bool(args, 8).unwrap_or(false), in_scene: vm.sound_in_scene(this) };
     vm.subtitle_insert_sound(played.actor, &played.sound);
     vm.host.commands.push(HostCommand::Sound(played));
 }
