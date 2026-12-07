@@ -9,12 +9,14 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 mod bodies;
 mod hit;
+mod joints;
 mod level_contact;
 mod parts;
 mod ragdoll;
 mod stepping;
 
 pub use hit::{Hit, Throw};
+pub use joints::{HingeDrive, JointCollision, JointFrame, JointId, JointKind, PlacedJoint, Steering, Suspension};
 pub use parts::{Parts, SegmentHit};
 pub use ragdoll::{JointLimit, JointParams, PartParams, RagdollParams, shapes_inertia};
 
@@ -120,6 +122,7 @@ struct Hooks {
     started: Mutex<Vec<Started>>,
     disabled: FxHashSet<(RigidBodyHandle, RigidBodyHandle)>,
     level_only: FxHashSet<RigidBodyHandle>,
+    no_level: FxHashSet<RigidBodyHandle>,
     movers: FxHashSet<RigidBodyHandle>,
 }
 
@@ -157,6 +160,13 @@ impl PhysicsHooks for Hooks {
         {
             return None;
         }
+        if !self.no_level.is_empty() {
+            let level_mesh = |collider: ColliderHandle| context.colliders.get(collider).is_some_and(|c| c.user_data == level_contact::ONE_SIDED);
+            let off_level = |body: Option<RigidBodyHandle>, other: ColliderHandle| body.is_some_and(|b| self.no_level.contains(&b)) && level_mesh(other);
+            if off_level(context.rigid_body1, context.collider2) || off_level(context.rigid_body2, context.collider1) {
+                return None;
+            }
+        }
         Some(SolverFlags::COMPUTE_RIGID_IMPULSES)
     }
 
@@ -187,6 +197,7 @@ pub struct World {
     moving: FxHashMap<RigidBodyHandle, Pose>,
     cones: Vec<ragdoll::Cone>,
     ragdolls: Vec<ragdoll::Resting>,
+    ground: Option<RigidBodyHandle>,
     pub rest_broken: [u32; 2],
     pub wakes: u32,
     owed: f32,
@@ -223,6 +234,7 @@ impl World {
             moving: FxHashMap::default(),
             cones: Vec::new(),
             ragdolls: Vec::new(),
+            ground: None,
             rest_broken: [0; 2],
             wakes: 0,
             owed: 0.0,

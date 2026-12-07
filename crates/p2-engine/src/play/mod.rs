@@ -40,7 +40,7 @@ use crate::actors::{
 };
 use p2_render::world::components::FollowBone;
 use p2_render::hud::canvas::{Overlay, OverlayTitle};
-use p2_render::world::components::{ActorModel, CanvasDrawn, FollowActor, OverlayLook, SceneView};
+use p2_render::world::components::{ActorModel, CanvasDrawn, FollowActor, OverlayLook, SceneView, StaticMeshLod};
 use p2_render::world::view::{MoversSeen, ShadowOnly};
 use p2_host::frame_times::{FrameTimes, VmProfile, end_frame};
 
@@ -477,7 +477,7 @@ fn follow_actors(
     mut commands: Commands,
     play: Res<Play>,
     mut times: ResMut<FrameTimes>,
-    mut models: Query<(&mut FollowActor, &mut Transform, &mut Visibility, Has<CanvasDrawn>), Without<SceneView>>,
+    mut models: Query<(&mut FollowActor, &mut Transform, &mut Visibility, Has<CanvasDrawn>, Option<&StaticMeshLod>), Without<SceneView>>,
     roots: Query<(Entity, &ActorModel)>,
 ) {
     let started = Instant::now();
@@ -487,12 +487,14 @@ fn follow_actors(
             commands.entity(entity).despawn();
         }
     }
-    for (mut follow, mut transform, mut shown, canvas_drawn) in &mut models {
-        if !(follow.is_added() || world.changed(follow.actor) || world.shown.places.glides(follow.actor)) {
+    let viewer = world.frame.view.as_ref().and_then(|view| world.actor(view.actor?)).map(|viewer| viewer.location);
+    for (mut follow, mut transform, mut shown, canvas_drawn, lod) in &mut models {
+        if lod.is_none() && !(follow.is_added() || world.changed(follow.actor) || world.shown.places.glides(follow.actor)) {
             continue;
         }
         let Some(actor) = world.actor(follow.actor) else { continue };
-        let hidden = actor.gone || (!canvas_drawn && actor.hidden);
+        let distance = viewer.map(|viewer| (actor.location - viewer).size());
+        let hidden = actor.gone || (!canvas_drawn && actor.hidden) || lod.is_some_and(|lod| !lod.drawn_at(distance));
         shown.set_if_neq(if hidden { Visibility::Hidden } else { Visibility::Inherited });
         if follow.scale != actor.scale {
             follow.scale = actor.scale;

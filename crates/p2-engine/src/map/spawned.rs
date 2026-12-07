@@ -432,6 +432,7 @@ pub(super) struct ProjectionParams<'w, 's> {
     untagged: Query<'w, 's, (Entity, AnyOf<(&'static FollowActor, &'static FollowBone)>), (Without<CanvasDrawn>, Without<MeshTag>)>,
     images: ResMut<'w, Assets<Image>>,
     animated: ResMut<'w, AnimatedImages>,
+    collision: Option<Res<'w, LevelCollision>>,
     commands: Commands<'w, 's>,
     times: ResMut<'w, FrameTimes>,
 }
@@ -501,7 +502,9 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
             ProjectorEvent::Attach(actor) => {
                 let Some(projector) = projector else { continue };
                 let Some((image, size, final_blend)) = cached_projector_image(&mut projectors.decal_images, Some(&mut *game), |picture| t.animated.add_picture(&mut t.images, picture), &projector.texture) else { continue };
-                let transform = Transform::from_translation(origin) * projector_transform(&projector, size);
+                let spans = projector_spans(&projector, size, t.collision.as_deref().and_then(LevelCollision::model));
+                let frustum_box = projector_box(projector.location, projector.rotation, spans.side, spans.frustum);
+                let transform = Transform::from_translation(origin) * frustum_box;
                 let mover = projector.follows.and_then(|mover| {
                     let world = t.play.world().filter(|world| !world.is_gone(mover))?;
                     let (location, rotation) = world.tick_place(mover)?;
@@ -515,9 +518,16 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
                     projector.blending,
                     projector.material_blending
                 );
-                let gradient = projector.gradient.as_deref().and_then(|path| gradient_image(game, path, &projector, size)).map(|image| t.images.add(image));
-                let decal = ClusteredDecal { base_color_texture: Some(image), emissive_texture: gradient, tag, ..Default::default() };
+                let column = projector.gradient.as_deref().and_then(|path| gradient_column(game, path));
+                let mut gradient = |span| column.as_deref().map(|column| t.images.add(gradient_image(column, projector.max_trace, span)));
+                let decal = ClusteredDecal { base_color_texture: Some(image.clone()), emissive_texture: gradient(spans.frustum), tag, ..Default::default() };
                 let entity = t.commands.spawn((MapScoped, decal, transform, p2_render::effects::wounds::DecalAge::new(tag, projector.life, &projector.texture))).id();
+                let frustum_from_box = frustum_box.to_matrix().inverse();
+                for span in spans.bsp_only {
+                    let piece = Transform::from_matrix(frustum_from_box * projector_box(projector.location, projector.rotation, spans.side, span).to_matrix());
+                    let decal = ClusteredDecal { base_color_texture: Some(image.clone()), emissive_texture: gradient(span), tag: bsp_only(tag), ..Default::default() };
+                    t.commands.spawn((decal, piece, p2_render::effects::wounds::DecalAge::new(bsp_only(tag), projector.life, &projector.texture), ChildOf(entity)));
+                }
                 if let Some(old) = projectors.dynamic_decals.insert(actor, entity) {
                     t.commands.entity(old).despawn();
                 }

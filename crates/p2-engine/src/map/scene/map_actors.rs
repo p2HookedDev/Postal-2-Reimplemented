@@ -111,6 +111,7 @@ pub(super) fn read_map_actors(started: StartedVm, model: &Model) -> MapActors {
             zone,
             glow: actor.lighting.glow,
             special_lit: actor.special_lit,
+            baked: actor.baked,
         };
         let instance = (!actor.lighting.unlit).then_some((actor.instance, lighting));
         let fixed = (!actor.movable).then_some(Placement { location: actor.location, rotation: actor.rotation, scale: actor.scale, pre_pivot: actor.pre_pivot });
@@ -118,13 +119,14 @@ pub(super) fn read_map_actors(started: StartedVm, model: &Model) -> MapActors {
         let aimed_at = matches!(vm.store.get(actor.object, p2_vm::Prop::Tag), Some(p2_vm::Value::Name(tag)) if project_tags.contains(&tag));
         let cullable = vm.store.get(actor.object, p2_vm::Prop::Tag).is_some_and(|tag| cull_tags.contains(&tag));
         let distant = vm.store.float_of(actor.object, p2_vm::Prop::CullDistance) != 0.0;
-        let own_model = (!actor.accepts_projectors || aimed_at || cullable || distant) && actor.forced_zone_tag.is_none();
+        let lod = static_mesh_lod(&vm, actor.object).filter(|_| actor.forced_zone_tag.is_none());
+        let own_model = (!actor.accepts_projectors || aimed_at || cullable || distant || lod.is_some()) && actor.forced_zone_tag.is_none();
         let follow =
             (actor.movable || own_model).then_some(FollowActor { actor: actor.object, scale: actor.scale, pre_pivot: actor.pre_pivot, skeletal: None });
         let only_from = actor.forced_zone_tag.as_ref().map(|tag| {
             (0..=u8::MAX).filter(|&zone| zone_tags.get(usize::from(zone)).is_some_and(|zone_tag| zone_tag.as_ref() == Some(tag))).collect::<Vec<_>>()
         });
-        mesh_paths.entry((actor.static_mesh, actor.skins)).or_default().push(MeshPlacing { transform, instance, placement, follow, fixed, only_from });
+        place_mesh(&mut mesh_paths, (actor.static_mesh, actor.skins), MeshPlacing { transform, instance, placement, follow, fixed, only_from, lod: None }, lod);
     }
     for ((draw_type, class), actors) in &undrawn {
         let shown_as = DRAW_TYPE_NAMES.get(usize::from(*draw_type)).copied().unwrap_or("an unknown draw type");
@@ -158,6 +160,52 @@ pub(super) fn read_map_model(pkg: &Package, file: &[u8], package: &str) -> Resul
 
 const DRAW_TYPE_NAMES: [&str; 13] =
     ["None", "Sprite", "Mesh", "Brush", "RopeSprite", "VerticalSprite", "Terraform", "SpriteAnimOnce", "StaticMesh", "DrawType", "Particle", "AntiPortal", "FluidSurface"];
+
+/// With LOD levels each level mesh is a model of its own beside the actor's mesh, which alone collides and casts lamp shadows.
+fn place_mesh(
+    mesh_paths: &mut BTreeMap<(String, Vec<Option<SkinMaterial>>), Vec<MeshPlacing<Option<String>>>>,
+    (mesh, skins): (String, Vec<Option<SkinMaterial>>),
+    mut placing: MeshPlacing<Option<String>>,
+    lod: Option<(Arc<[(f32, usize)]>, Vec<String>)>,
+) {
+    if let Some((entries, meshes)) = lod {
+        let level = |level| Some(p2_render::world::components::StaticMeshLod { entries: Arc::clone(&entries), level });
+        for (index, path) in meshes.into_iter().enumerate() {
+            let at_level = MeshPlacing { instance: placing.instance.clone(), placement: None, fixed: None, only_from: None, lod: level(index + 1), ..placing };
+            mesh_paths.entry((path, skins.clone())).or_default().push(at_level);
+        }
+        placing.lod = level(0);
+    }
+    mesh_paths.entry((mesh, skins)).or_default().push(placing);
+}
+
+/// Each `StaticMeshLOD` entry's distance and level (0 for the actor's own mesh, else 1 + the index of its mesh path);
+/// none when no entry names another mesh. Read once: no game script changes the list.
+fn static_mesh_lod(vm: &Vm<Arc<Loader>>, actor: ObjectId) -> Option<(Arc<[(f32, usize)]>, Vec<String>)> {
+    let Some(p2_vm::Value::Array(entries)) = vm.store.get(actor, p2_vm::Prop::StaticMeshLOD) else { return None };
+    let own = vm.store.object_of(actor, p2_vm::Prop::StaticMesh);
+    let mut meshes: Vec<ObjectId> = Vec::new();
+    let entries: Arc<[(f32, usize)]> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            p2_vm::Value::Struct(members) => match members.as_slice() {
+                [p2_vm::Value::Float(distance), p2_vm::Value::Object(mesh), ..] => Some((*distance, (*mesh).filter(|&mesh| Some(mesh) != own))),
+                _ => None,
+            },
+            _ => None,
+        })
+        .map(|(distance, mesh)| {
+            let level = mesh.map_or(0, |mesh| {
+                1 + meshes.iter().position(|&known| known == mesh).unwrap_or_else(|| {
+                    meshes.push(mesh);
+                    meshes.len() - 1
+                })
+            });
+            (distance, level)
+        })
+        .collect();
+    (!meshes.is_empty()).then(|| (entries, meshes.iter().map(|&mesh| vm.store.object(mesh).path.clone()).collect()))
+}
 
 /// A visible actor no drawer of ours took; level brushes and volumes are drawn as BSP or not at all.
 fn note_undrawn(vm: &Vm<Arc<Loader>>, object: ObjectId, undrawn: &mut BTreeMap<(u8, String), usize>) {

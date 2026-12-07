@@ -65,11 +65,11 @@ pub(crate) struct Resting {
 
 /// Rapier limits swing per axis, a box reaching about 1.4 times past Karma's elliptical cone.
 pub(crate) struct Cone {
-    parent: RigidBodyHandle,
-    child: RigidBodyHandle,
-    parent_frame: Rotation,
-    child_frame: Rotation,
-    half_angles: [f32; 2],
+    pub(crate) parent: RigidBodyHandle,
+    pub(crate) child: RigidBodyHandle,
+    pub(crate) parent_frame: Rotation,
+    pub(crate) child_frame: Rotation,
+    pub(crate) half_angles: [f32; 2],
 }
 
 fn swing_excess(d: Vector, [about_y, about_z]: [f32; 2]) -> Option<(f32, Vector)> {
@@ -361,7 +361,7 @@ impl World {
     }
 }
 
-fn axes_rotation(primary: Vector, orthogonal: Vector) -> Rotation {
+pub(crate) fn axes_rotation(primary: Vector, orthogonal: Vector) -> Rotation {
     let x = primary.try_normalize().unwrap_or(Vector::X);
     let y = (orthogonal - x * orthogonal.dot(x)).try_normalize().unwrap_or_else(|| x.any_orthonormal_vector());
     Rotation::from_mat3(&Mat3::from_cols(x, y, x.cross(y)))

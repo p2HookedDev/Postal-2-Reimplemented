@@ -82,16 +82,17 @@ pub(crate) fn brightest_sun<'a>(lights: impl IntoIterator<Item = &'a MeshLight>,
         })
 }
 
-/// Which lights may light an actor: retail adds a light only when its `bSpecialLit` equals the actor's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LightPick {
-    Plain,
-    SpecialLit,
+pub struct LightPick {
+    pub special_lit: bool,
+    pub baked: bool,
 }
 
 impl LightPick {
-    pub fn of(special_lit: bool) -> Self {
-        if special_lit { Self::SpecialLit } else { Self::Plain }
+    pub const PLAIN: Self = Self { special_lit: false, baked: false };
+
+    fn takes(self, light: &MeshLight) -> bool {
+        light.special_lit == self.special_lit && !(self.baked && light.bakes())
     }
 }
 
@@ -101,6 +102,7 @@ pub struct MeshLighting {
     pub zone: u8,
     pub glow: u8,
     pub special_lit: bool,
+    pub baked: bool,
 }
 
 pub fn mesh_sphere(mesh: &StaticMesh) -> (Vector, f32) {
@@ -180,7 +182,7 @@ impl LightEnvironment {
     #[expect(clippy::too_many_arguments, reason = "the lit sphere, its leaves and the actor's light pick")]
     pub fn hardware_lights(&self, model: &Model, leaves: &[usize], center: Vector, radius: f32, max: usize, walls: Walls, pick: LightPick) -> Vec<HardwareLight> {
         let listed = leaf_lights(model, leaves);
-        let candidates = listed.iter().filter_map(|light| self.lights.get(light)).filter(|light| light.special_lit == (pick == LightPick::SpecialLit));
+        let candidates = listed.iter().filter_map(|light| self.lights.get(light)).filter(|light| pick.takes(light));
         relevant_lights(model, candidates, center, radius, max, walls)
             .iter()
             .filter_map(|light| HardwareLight::new(light, self.level_brightness, center, radius))
@@ -189,7 +191,7 @@ impl LightEnvironment {
 
     pub fn mesh_colors(&self, model: &Model, mesh: &StaticMesh, sphere: (Vector, f32), instance: Option<&StaticMeshInstance>, lighting: &MeshLighting, level_time: f32) -> Vec<[u8; 4]> {
         let ambient = hardware_ambient(self.ambient(lighting.zone, ambient_glow(lighting.glow, level_time)));
-        self.mesh_light(model, mesh, sphere, instance, &lighting.placement, LightPick::of(lighting.special_lit)).iter().map(|vertex| vertex.with_ambient(ambient)).collect()
+        self.mesh_light(model, mesh, sphere, instance, &lighting.placement, LightPick { special_lit: lighting.special_lit, baked: lighting.baked }).iter().map(|vertex| vertex.with_ambient(ambient)).collect()
     }
 
     pub fn mesh_light(&self, model: &Model, mesh: &StaticMesh, sphere: (Vector, f32), instance: Option<&StaticMeshInstance>, placement: &MeshPlacement, pick: LightPick) -> Vec<VertexLight> {
@@ -205,7 +207,7 @@ impl LightEnvironment {
         let ambient = actor_ambient(leaves_ambient(model, &leaves, &self.zone_ambients), glow);
         let [r, g, b] = hardware_ambient(ambient).map(|c| c / 255.0);
         // Skinned actors do not carry their `bSpecialLit` yet; the default (off) takes only plain lights.
-        let lights = self.hardware_lights(model, &leaves, center, radius, max_lights, Walls::Checked, LightPick::Plain);
+        let lights = self.hardware_lights(model, &leaves, center, radius, max_lights, Walls::Checked, LightPick::PLAIN);
         let mut out = SkinnedLighting { ambient: Vec3::new(r, g, b), count: lights.len() as u32, lights: [HardwareLightUniform::default(); MAX_HARDWARE_LIGHTS] };
         for (gpu, light) in out.lights.iter_mut().zip(&lights) {
             *gpu = HardwareLightUniform::new(light, origin);
@@ -759,9 +761,9 @@ fn relight_vertices(lit: &ActorLit, frame: ActorPlace, target: &Handle<Mesh>, wo
         let placement = MeshPlacement { location: frame.location, rotation: frame.rotation, scale: (*scale), pre_pivot: (*pre_pivot) };
         let zone = p2_collision::point_zone(world.model, frame.location);
         let vertices = if frame.glow == 255 {
-            glow_vertices(&world.environment.mesh_light(world.model, source, *sphere, None, &placement, LightPick::Plain), world.environment.zone_ambient(zone))
+            glow_vertices(&world.environment.mesh_light(world.model, source, *sphere, None, &placement, LightPick::PLAIN), world.environment.zone_ambient(zone))
         } else {
-            let lighting = MeshLighting { placement, zone, glow: frame.glow, special_lit: false };
+            let lighting = MeshLighting { placement, zone, glow: frame.glow, special_lit: false, baked: false };
             VertexColors { color: lighting_colors(&world.environment.mesh_colors(world.model, source, *sphere, None, &lighting, world.level_time)), zone_tint: None }
         };
         colors.insert(lit.actor, vertices);

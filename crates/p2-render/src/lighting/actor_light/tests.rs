@@ -190,6 +190,16 @@ fn map_light(effect: LightEffect, brightness: f32, x: f32) -> MeshLight {
 }
 
 #[test]
+fn a_baked_static_mesh_takes_only_the_lights_its_colours_do_not_hold() {
+    let plain = MeshLight::default();
+    let baked = LightPick { special_lit: false, baked: true };
+    assert!(!baked.takes(&plain));
+    assert!(baked.takes(&MeshLight { dynamic: true, ..plain }) && baked.takes(&MeshLight { changed: true, ..plain }));
+    assert!(LightPick::PLAIN.takes(&plain));
+    assert!(!LightPick::PLAIN.takes(&MeshLight { special_lit: true, dynamic: true, ..plain }));
+}
+
+#[test]
 fn the_brightest_sun_is_picked_and_none_without_sun() {
     let lights = [map_light(LightEffect::None, 255.0, 1.0), map_light(LightEffect::Sunlight, 64.0, 2.0), map_light(LightEffect::Sunlight, 200.0, 3.0), map_light(LightEffect::Sunlight, 100.0, 4.0)];
     let (picked, sun) = brightest_sun(&lights, 1.0).expect("a sun");

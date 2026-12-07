@@ -94,6 +94,7 @@ pub(crate) enum Event {
     Initialized,
     FellOutOfWorld,
     KExcessiveJointError,
+    KForceExceed,
     StartCrouch,
     EndCrouch,
     PostLoadGame,
@@ -128,7 +129,7 @@ pub(crate) enum Event {
     MonitoredPawnAlert,
 }
 
-pub(crate) const EVENT_NAMES: [&str; 94] = [
+pub(crate) const EVENT_NAMES: [&str; 95] = [
     "Tick", "Timer", "PlayerTick", "Touch", "UnTouch", "Bump", "HitWall", "Landed", "Falling", "BeginState", "EndState",
     "BaseChange", "Attach", "Detach", "AnimEnd", "EndedRotation", "EncroachingOn", "EncroachedBy", "UpdateEyeHeight",
     "MayFall", "NotifyBump", "NotifyLanded", "NotifyHitWall", "Destroyed", "GainedChild", "LostChild", "HearNoise",
@@ -137,7 +138,7 @@ pub(crate) const EVENT_NAMES: [&str; 94] = [
     "HitPathGoal", "InitInputSystem", "TravelPreAccept", "AcceptInventory", "TravelPostAccept", "InitGame",
     "ComeOutOfStasis", "SceneStarted", "SceneEnded", "TriggerEvent", "AddCameraEffect", "RemoveCameraEffect", "PlayDying",
     "PlayLandingAnimation", "PlayJump", "PlayFalling", "CallSubtitle", "Initialized", "FellOutOfWorld",
-    "KExcessiveJointError", "StartCrouch", "EndCrouch", "PostLoadGame", "PreClientTravel", "ActorLeaving", "ZoneChange",
+    "KExcessiveJointError", "KForceExceed", "StartCrouch", "EndCrouch", "PostLoadGame", "PreClientTravel", "ActorLeaving", "ZoneChange",
     "ActorEntered", "ActorLeavingVolume", "PhysicsVolumeChange", "ActorEnteredVolume", "PawnLeavingVolume",
     "NotifyPhysicsVolumeChange", "PawnEnteredVolume", "NotifyHeadVolumeChange", "HeadVolumeChange", "SeePlayer",
     "SeeMonster", "Spawned", "PreBeginPlay", "BeginPlay", "PostBeginPlay", "SetInitialState", "PostNetBeginPlay",
@@ -625,7 +626,7 @@ mod event_tests {
             DetachFromBone, GiveMomentum, SuggestMovePreparation, SetWalking, LongFall, HitPathGoal, InitInputSystem,
             TravelPreAccept, AcceptInventory, TravelPostAccept, InitGame, ComeOutOfStasis, SceneStarted, SceneEnded,
             TriggerEvent, AddCameraEffect, RemoveCameraEffect, PlayDying, PlayLandingAnimation, PlayJump, PlayFalling,
-            CallSubtitle, Initialized, FellOutOfWorld, KExcessiveJointError, StartCrouch, EndCrouch, PostLoadGame,
+            CallSubtitle, Initialized, FellOutOfWorld, KExcessiveJointError, KForceExceed, StartCrouch, EndCrouch, PostLoadGame,
             PreClientTravel, ActorLeaving, ZoneChange, ActorEntered, ActorLeavingVolume, PhysicsVolumeChange,
             ActorEnteredVolume, PawnLeavingVolume, NotifyPhysicsVolumeChange, PawnEnteredVolume, NotifyHeadVolumeChange,
             HeadVolumeChange, SeePlayer, SeeMonster, Spawned, PreBeginPlay, BeginPlay, PostBeginPlay, SetInitialState,

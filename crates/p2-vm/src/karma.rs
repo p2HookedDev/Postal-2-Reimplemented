@@ -1,3 +1,4 @@
+mod joints;
 mod shapes;
 
 use std::collections::BTreeMap;
@@ -37,6 +38,7 @@ pub(crate) struct Karma {
     meshes: ObjectTable<Option<Arc<MeshShape>>>,
     movers: FxHashMap<ObjectId, Option<Body>>,
     statics: FxHashMap<ObjectId, Vec<StaticId>>,
+    joints: FxHashMap<ObjectId, p2_physics::JointId>,
 }
 
 impl Karma {
@@ -127,9 +129,11 @@ impl<L: LoaderRef> Vm<L> {
         for actor in gone {
             self.remove_karma_body(actor);
         }
+        let (joints, actors): (Vec<ObjectId>, Vec<ObjectId>) = actors.into_iter().partition(|&o| self.store.is_a(o, crate::Kind::KConstraint));
         for &actor in &actors {
             self.karma_body(actor);
         }
+        self.karma_joints_tick(joints);
         self.ragdolls_before_step(ragdolls);
         self.ragdoll_leftover_hits();
         let mut errors = self.limbs_before_step(flying, delta.min(MAX_KARMA_TICK));
@@ -161,6 +165,7 @@ impl<L: LoaderRef> Vm<L> {
                 errors.push((self.store.object(actor).path.clone(), e));
             }
         }
+        errors.extend(self.karma_joint_forces());
         for impact in impacts {
             let Some(&actor) = self.karma.actors.get(&impact.body) else { continue };
             let threshold = self.store.object_of(actor, Prop::KParams).map_or(f32::MAX, |k| self.store.float_of(k, Prop::KImpactThreshold));

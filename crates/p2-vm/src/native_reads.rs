@@ -70,14 +70,12 @@ native_reads! {
             LightType, LightHue, LightSaturation, LightRadius, LightPeriod, LightPhase, LightEffect, LightBrightness,
             LightCone, bDynamicLight, bSpecialLit, AmbientSound, SoundRadius, SoundVolume, SoundPitch, SoundOcclusion,
         ],
-        // Script classes again: explosions and splats.
-        load: [AntiPortal, LifeSpan, ExplosionRadius, ExplosionMag, UseLife],
+        // Only the editor sets bLightChanged and its bake clears it, and no game script changes StaticMeshLOD; the rest are
+        // script classes again: explosions and splats.
+        load: [bLightChanged, StaticMeshLOD, AntiPortal, LifeSpan, ExplosionRadius, ExplosionMag, UseLife],
         vm: [AttachTag, bShouldBaseAtStartup],
         editor: [bStaticLighting, ColLocation, bHiddenEd, bHiddenEdGroup, bEdShouldSnap, bPathColliding, bDirectional],
-        gap: [
-            bLightChanged => "the actor side is read at load; a changed light still bakes into instances and is not a hardware light, where FDynamicLight counts it with the dynamic ones",
-            StaticMeshLOD => "RenderStaticMesh draws GetLODStaticMesh(distance from the view actor) in realtime views: the entry with the largest Distance not beyond it",
-        ],
+        gap: [],
     }
     Pawn { drawn: [Controller], tick: [], load: [], vm: [], editor: [], gap: [] }
     Controller { drawn: [bIsPlayer], tick: [], load: [], vm: [], editor: [], gap: [] }
@@ -129,14 +127,11 @@ native_reads! {
         tick: [],
         load: [
             ProjTexture, MaxTraceDistance, FOV, FrameBufferBlendingOp, MaterialBlendingOp, bProjectBSP, bProjectTerrain,
-            bProjectStaticMesh, bProjectActor, bProjectOnUnlit, ProjectTag, bGradient, GradientTexture,
+            bProjectStaticMesh, bProjectActor, bProjectOnUnlit, ProjectTag, bGradient, GradientTexture, bClipBSP,
         ],
         vm: [],
         editor: [bProjectOnParallelBSP, bProjectOnAlpha],
-        gap: [
-            bProjectParticles => "an emitter puts up to four projectors whose box meets its bounds on its particles",
-            bClipBSP => "BSP attach clips each node polygon to the frustum; unclipped, the whole polygon takes it",
-        ],
+        gap: [bProjectParticles => "an emitter puts up to four projectors whose box meets its bounds on its particles"],
     }
     Mover {
         drawn: [],
@@ -148,17 +143,7 @@ native_reads! {
     }
     NavigationPoint { drawn: [], tick: [], load: [], vm: [], editor: [ProscribedPaths, ForcedPaths, bPathsChanged], gap: [] }
     Brush { drawn: [], tick: [], load: [], vm: [], editor: [MainScale, PostScale], gap: [] }
-    KConstraint {
-        drawn: [],
-        tick: [],
-        load: [],
-        vm: [],
-        editor: [],
-        gap: [
-            bKDisableCollision => "joint start: the joined bodies, or the body and the level, stop colliding; map-placed joints are not simulated",
-            KStiffness => "hinge limits and cone limit stiffness, set at joint start and when script updates the joint; map-placed joints are not simulated",
-        ],
-    }
+    KConstraint { drawn: [], tick: [KForceThreshold], load: [bKDisableCollision], vm: [KStiffness], editor: [], gap: [] }
     Pickup { drawn: [], tick: [], load: [], vm: [], editor: [bAmbientGlow], gap: [] }
     FluidSurfaceInfo {
         drawn: [],

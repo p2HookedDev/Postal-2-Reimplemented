@@ -24,6 +24,16 @@ p2_math::retail_enum! {
 }
 
 p2_math::retail_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum EHingeType or None {
+        Normal = 0,
+        Springy = 1,
+        Motor = 2,
+        Controlled = 3,
+    }
+}
+
+p2_math::retail_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub enum ESoundOcclusion or Self::Default {
         #[default]

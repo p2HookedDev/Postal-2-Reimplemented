@@ -1357,7 +1357,7 @@ fn turning_over_decals(gpu_clustering: bool, decal_box: impl Fn(f32, f32, f32) -
 #[test]
 #[ignore = "needs a GPU"]
 fn decals_stay_while_the_camera_turns() {
-    let splat = |x: f32, z: f32, side: f32| p2_engine::map::projector_box([x, z, 0.0].into(), [-16384, 0, 0].into(), side, 32.0);
+    let splat = |x: f32, z: f32, side: f32| p2_engine::map::projector_box([x, z, 0.0].into(), [-16384, 0, 0].into(), side, (-2.0, 32.0));
     let at_the_face = |x: f32, z: f32, side: f32| floor_decal_box(x, z, side, 0.0, 32.0);
     for (name, gpu, make) in [("GPU clustering", true, &splat as &dyn Fn(f32, f32, f32) -> Transform), ("box face on the floor", false, &at_the_face), ("CPU clustering", false, &splat)] {
         let DecalCheck { missing, extra, unstable, checked } = turning_over_decals(gpu, make);

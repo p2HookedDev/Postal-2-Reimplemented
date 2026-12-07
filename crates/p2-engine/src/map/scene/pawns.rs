@@ -65,7 +65,7 @@ pub(super) fn pawn_models(
                 skeletal: Some((mesh.scale, mesh.origin, mesh.rot_origin)),
             };
             let lit = ActorLit::skeletal(a.object, &mesh, a.scale, &a.lighting);
-            parts.followers.push(MovingModel { sections: own_sections, transform: unreal_to_bevy(body), follow, lit });
+            parts.followers.push(MovingModel { sections: own_sections, transform: unreal_to_bevy(body), follow, lit, lod: None });
             for attachment in attachments.get(&a.object).into_iter().flatten() {
                 let Some((_, bone)) = &attachment.attached_to else { continue };
                 let Some(index) = bone_names.iter().position(|n| n.eq_ignore_ascii_case(bone)) else { continue };
@@ -102,7 +102,7 @@ pub(super) fn pawn_models(
             parts.animated.push(item);
             let follow = FollowBone { mesh_scale: mesh.scale, origin: mesh.origin, rot_origin: mesh.rot_origin, ..follow };
             let lit = ActorLit::skeletal(follow.base, &mesh, follow.scale, &lighting);
-            parts.attached.push(MovingModel { sections: sections.clone(), transform: crate::animation::follow_transform(&follow, follow.body, bone), follow, lit });
+            parts.attached.push(MovingModel { sections: sections.clone(), transform: crate::animation::follow_transform(&follow, follow.body, bone), follow, lit, lod: None });
             parts.drawn_attachments += 1;
         }
     }

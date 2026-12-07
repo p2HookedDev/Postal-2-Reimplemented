@@ -76,6 +76,29 @@ pub fn frustum_meets_box(planes: &[Plane; 6], center: Vector, extent: Vector) ->
     })
 }
 
+/// `bClipBSP`: whether a BSP polygon the frustum meets is cut to the frustum or takes the projection whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BspClip {
+    Frustum,
+    WholePolygon,
+}
+
+impl BspClip {
+    pub fn of(clip_bsp: bool) -> Self {
+        if clip_bsp { Self::Frustum } else { Self::WholePolygon }
+    }
+}
+
+/// The span along `axis`, from `location`, of the polygons the frustum meets: unclipped, each is drawn whole.
+pub fn whole_polygon_reach<'a>(frustum: &Frustum, location: Vector, axis: Vector, polygons: impl IntoIterator<Item = &'a [Vector]>) -> Option<(f32, f32)> {
+    polygons
+        .into_iter()
+        .filter(|polygon| frustum.planes.iter().all(|plane| polygon.iter().any(|&v| plane.dot(v) >= 0.0)))
+        .flatten()
+        .map(|&v| (v - location).dot(axis))
+        .fold(None, |span: Option<(f32, f32)>, d| Some(span.map_or((d, d), |(near, far)| (near.min(d), far.max(d)))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,5 +152,16 @@ mod tests {
     fn zero_planes_meet_everything() {
         let zero = Plane { normal: Vector::ZERO, w: 0.0 };
         assert!(frustum_meets_box(&[zero; 6], Vector::new(1e5, 0.0, 0.0), Vector::new(1.0, 1.0, 1.0)));
+    }
+
+    #[test]
+    fn whole_polygons_reach_past_the_frustum_they_meet() {
+        let f = frustum(&shape(0));
+        let quad = |x0: f32, x1: f32, z: f32| [Vector::new(x0, -10.0, z), Vector::new(x1, -10.0, z), Vector::new(x1, 10.0, z), Vector::new(x0, 10.0, z)];
+        let (long, behind, aside) = (quad(300.0, 900.0, 0.0), quad(50.0, 300.0, 0.0), quad(300.0, 900.0, 90.0));
+        let reach = |polygons: &[&[Vector]]| whole_polygon_reach(&f, Vector::new(100.0, 0.0, 0.0), Vector::new(1.0, 0.0, 0.0), polygons.iter().copied());
+        assert_eq!(reach(&[&long]), Some((200.0, 800.0)));
+        assert_eq!(reach(&[&long, &behind]), Some((-50.0, 800.0)));
+        assert_eq!(reach(&[&aside]), None);
     }
 }

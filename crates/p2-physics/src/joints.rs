@@ -1,0 +1,261 @@
+use rapier3d::prelude::*;
+
+use crate::ragdoll::{Cone, axes_rotation};
+use crate::{BodyId, World, body_pair, from_rapier, to_rapier};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct JointId(ImpulseJointHandle);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JointFrame {
+    pub anchor: p2_math::Vector,
+    pub axes: [p2_math::Vector; 2],
+}
+
+/// Angles in radians about the primary axis; stiffness per radian, damping per radian per second.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HingeDrive {
+    Free,
+    Spring { angle: f32, stiffness: f32, damping: f32 },
+    Motor { speed: f32, max_torque: f32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Steering {
+    Locked,
+    Held,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Suspension {
+    pub rest: f32,
+    pub travel: [f32; 2],
+    pub stiffness: f32,
+    pub damping: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum JointKind {
+    BallSocket,
+    Hinge(HingeDrive),
+    ConeLimit { half_angle: f32, stiffness: f32, damping: f32 },
+    /// First frame's primary axis steers and carries the suspension; second frame's secondary axis is the axle.
+    CarWheel { suspension: Suspension, steering: Steering },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JointCollision {
+    Kept,
+    Dropped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlacedJoint {
+    pub first: BodyId,
+    pub second: Option<BodyId>,
+    pub frames: [JointFrame; 2],
+    pub kind: JointKind,
+    pub collision: JointCollision,
+}
+
+const MOTOR_GRIP: f32 = 1.0e4;
+
+impl World {
+    pub fn add_joint(&mut self, joint: &PlacedJoint) -> JointId {
+        let first = joint.first.0;
+        let second = match joint.second {
+            Some(body) => body.0,
+            None => *self.ground.get_or_insert_with(|| self.bodies.insert(RigidBodyBuilder::fixed().build())),
+        };
+        let frame = |f: &JointFrame| Pose::from_parts(to_rapier(f.anchor), axes_rotation(to_rapier(f.axes[0]), to_rapier(f.axes[1])));
+        let locked = match joint.kind {
+            JointKind::BallSocket => JointAxesMask::LIN_AXES,
+            JointKind::Hinge(_) => JointAxesMask::LIN_AXES | JointAxesMask::ANG_Y | JointAxesMask::ANG_Z,
+            JointKind::ConeLimit { .. } => JointAxesMask::empty(),
+            JointKind::CarWheel { .. } => JointAxesMask::LIN_Y | JointAxesMask::LIN_Z | JointAxesMask::ANG_Z,
+        };
+        let data = GenericJointBuilder::new(locked).local_frame1(frame(&joint.frames[0])).local_frame2(frame(&joint.frames[1])).build();
+        let id = JointId(self.impulse_joints.insert(first, second, data, true));
+        if joint.collision == JointCollision::Dropped {
+            match joint.second {
+                Some(_) => self.hooks.disabled.insert(body_pair(first, second)),
+                None => self.hooks.no_level.insert(first),
+            };
+        }
+        self.set_joint_kind(id, joint.kind);
+        id
+    }
+
+    pub fn set_joint_kind(&mut self, id: JointId, kind: JointKind) {
+        let Some(joint) = self.impulse_joints.get(id.0) else { return };
+        let bodies = [joint.body1(), joint.body2()];
+        let frames = [joint.data.local_frame1.rotation, joint.data.local_frame2.rotation];
+        let softness = match kind {
+            JointKind::ConeLimit { stiffness, damping, .. } => Some(self.limit_softness(bodies, stiffness, damping)),
+            _ => None,
+        };
+        self.cones.retain(|cone| [cone.parent, cone.child] != bodies);
+        let Some(joint) = self.impulse_joints.get_mut(id.0, true) else { return };
+        let data = &mut joint.data;
+        match (kind, softness) {
+            (JointKind::Hinge(HingeDrive::Free), _) => data.motor_axes.remove(JointAxesMask::ANG_X),
+            (JointKind::Hinge(HingeDrive::Spring { angle, stiffness, damping }), _) => {
+                data.set_motor_model(JointAxis::AngX, MotorModel::ForceBased)
+                    .set_motor_position(JointAxis::AngX, angle, stiffness, damping)
+                    .set_motor_max_force(JointAxis::AngX, f32::MAX);
+            }
+            (JointKind::Hinge(HingeDrive::Motor { speed, max_torque }), _) => {
+                data.set_motor_model(JointAxis::AngX, MotorModel::AccelerationBased)
+                    .set_motor_velocity(JointAxis::AngX, speed, MOTOR_GRIP)
+                    .set_motor_max_force(JointAxis::AngX, max_torque);
+            }
+            (JointKind::ConeLimit { half_angle, stiffness, .. }, Some(softness)) if stiffness > 0.0 && half_angle > 0.0 => {
+                _ = data.set_limits(JointAxis::AngY, [-half_angle, half_angle]).set_limits(JointAxis::AngZ, [-half_angle, half_angle]).set_softness(softness);
+                let [parent_frame, child_frame] = frames;
+                self.cones.push(Cone { parent: bodies[0], child: bodies[1], parent_frame, child_frame, half_angles: [half_angle; 2] });
+            }
+            (JointKind::ConeLimit { .. }, _) => data.limit_axes.remove(JointAxesMask::ANG_Y | JointAxesMask::ANG_Z),
+            (JointKind::CarWheel { suspension, steering }, _) => {
+                let [low, high] = suspension.travel;
+                data.locked_axes.set(JointAxesMask::ANG_X, steering == Steering::Locked);
+                data.set_limits(JointAxis::LinX, [low, high.max(low)])
+                    .set_motor_model(JointAxis::LinX, MotorModel::ForceBased)
+                    .set_motor_position(JointAxis::LinX, suspension.rest, suspension.stiffness, suspension.damping)
+                    .set_motor_max_force(JointAxis::LinX, f32::MAX)
+                    .set_motor_model(JointAxis::AngX, MotorModel::AccelerationBased)
+                    .set_motor_velocity(JointAxis::AngX, 0.0, MOTOR_GRIP)
+                    .set_motor_max_force(JointAxis::AngX, f32::MAX);
+            }
+            (JointKind::BallSocket, _) => {}
+        }
+    }
+
+    pub fn remove_joint(&mut self, id: JointId) {
+        if let Some(joint) = self.impulse_joints.remove(id.0, true) {
+            let bodies = [joint.body1(), joint.body2()];
+            self.cones.retain(|cone| [cone.parent, cone.child] != bodies);
+        }
+    }
+
+    /// The force and torque the joint's locked axes put on a body over the last substep, in world axes; limits and
+    /// motors are not counted.
+    pub fn joint_load(&self, id: JointId) -> Option<[p2_math::Vector; 2]> {
+        let joint = self.impulse_joints.get(id.0)?;
+        let turn = self.bodies.get(joint.body1())?.position().rotation * joint.data.local_frame1.rotation;
+        let per_second = self.parameters.num_solver_iterations as f32 / self.parameters.dt;
+        let i = joint.impulses;
+        Some([Vector::new(i[0], i[1], i[2]), Vector::new(i[3], i[4], i[5])].map(|v| from_rapier(turn * v * per_second)))
+    }
+
+    /// Rapier's limits take a frequency, so the spring is turned into one against the joined bodies' mean inertia.
+    fn limit_softness(&self, bodies: [RigidBodyHandle; 2], stiffness: f32, damping: f32) -> SpringCoefficients<Real> {
+        let inertia = |body: &RigidBody| body.mass_properties().local_mprops.principal_inertia().element_sum() / 3.0;
+        let ease: f32 = bodies.iter().filter_map(|&b| self.bodies.get(b)).map(inertia).filter(|&i| i > 0.0).map(f32::recip).sum();
+        SpringCoefficients::new((stiffness * ease).sqrt() / std::f32::consts::TAU, damping * (ease / stiffness).sqrt() / 2.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BodyParams, Shape};
+
+    fn crate_at(location: [f32; 3]) -> BodyParams {
+        BodyParams {
+            shapes: vec![Shape::Box([10.0; 3].into())],
+            location: location.into(),
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            mass: 1.0,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            friction: 0.5,
+            restitution: 0.0,
+            asleep: false,
+            stay_upright: false,
+            allow_yaw: false,
+        }
+    }
+
+    fn frame(anchor: [f32; 3]) -> JointFrame {
+        JointFrame { anchor: anchor.into(), axes: [[1.0, 0.0, 0.0].into(), [0.0, 1.0, 0.0].into()] }
+    }
+
+    fn pendulum(world: &mut World, height: f32, collision: JointCollision) -> BodyId {
+        let body = world.add_body(&crate_at([100.0, 0.0, height]));
+        let frames = [frame([-100.0, 0.0, 0.0]), frame([0.0, 0.0, height])];
+        world.add_joint(&PlacedJoint { first: body, second: None, frames, kind: JointKind::BallSocket, collision });
+        body
+    }
+
+    fn lowest(world: &mut World, body: BodyId) -> f32 {
+        (0..90).fold(f32::MAX, |low, _| {
+            world.step(1.0 / 60.0);
+            low.min(world.pose(body).map_or(f32::MAX, |(at, _)| at.z))
+        })
+    }
+
+    #[test]
+    fn a_body_hung_from_the_world_swings_on_its_anchor() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        let body = pendulum(&mut world, 200.0, JointCollision::Kept);
+        let low = lowest(&mut world, body);
+        let (at, _) = world.pose(body).expect("the body is in the world");
+        let reach = (at - p2_math::Vector::new(0.0, 0.0, 200.0)).size();
+        assert!((reach - 100.0).abs() < 2.0 && low < 150.0, "{reach} from the anchor, lowest {low}");
+    }
+
+    #[test]
+    fn dropped_collision_lets_a_body_joined_to_the_world_swing_through_the_level() {
+        let floor = [[-2000.0, -2000.0, 0.0], [2000.0, -2000.0, 0.0], [2000.0, 2000.0, 0.0], [-2000.0, 2000.0, 0.0]];
+        let mut low = [0.0; 2];
+        for (collision, low) in [JointCollision::Kept, JointCollision::Dropped].into_iter().zip(&mut low) {
+            let mut world = World::new([0.0, 0.0, -950.0].into());
+            world.add_static_mesh(&floor, vec![[0, 1, 2], [0, 2, 3]]).expect("a floor");
+            let body = pendulum(&mut world, 20.0, collision);
+            *low = lowest(&mut world, body);
+        }
+        assert!(low[0] > 0.0 && low[1] < -40.0, "lowest with the level {}, without {}", low[0], low[1]);
+    }
+
+    #[test]
+    fn a_springy_hinge_turns_its_body_to_the_wanted_angle_about_the_primary_axis() {
+        let mut world = World::new([0.0; 3].into());
+        let body = world.add_body(&crate_at([0.0; 3]));
+        let kind = JointKind::Hinge(HingeDrive::Spring { angle: 0.5, stiffness: 2.0e5, damping: 2.0e4 });
+        world.add_joint(&PlacedJoint { first: body, second: None, frames: [frame([0.0; 3]); 2], kind, collision: JointCollision::Kept });
+        for _ in 0..240 {
+            world.step(1.0 / 60.0);
+        }
+        let [_, y, z, w] = world.pose(body).expect("the body is in the world").1;
+        let angle = 2.0 * w.clamp(-1.0, 1.0).acos();
+        assert!((angle - 0.5).abs() < 0.05 && y.abs() < 1e-3 && z.abs() < 1e-3, "turned {angle} rad, off axis {y} {z}");
+    }
+
+    #[test]
+    fn a_car_wheel_sags_on_its_suspension_until_the_spring_carries_its_weight() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        let body = world.add_body(&crate_at([0.0; 3]));
+        let up = JointFrame { anchor: [0.0; 3].into(), axes: [[0.0, 0.0, 1.0].into(), [0.0, 1.0, 0.0].into()] };
+        let suspension = Suspension { rest: 0.0, travel: [-50.0, 50.0], stiffness: 95.0, damping: 20.0 };
+        let kind = JointKind::CarWheel { suspension, steering: Steering::Locked };
+        world.add_joint(&PlacedJoint { first: body, second: None, frames: [up; 2], kind, collision: JointCollision::Kept });
+        for _ in 0..180 {
+            world.step(1.0 / 60.0);
+        }
+        let (at, _) = world.pose(body).expect("the body is in the world");
+        assert!((at.z + 10.0).abs() < 1.0 && at.x.abs() < 0.1 && at.y.abs() < 0.1, "{at:?}");
+    }
+
+    #[test]
+    fn a_still_hanging_body_loads_its_joint_with_its_weight() {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        let body = world.add_body(&crate_at([0.0; 3]));
+        let frames = [frame([0.0, 0.0, 100.0]); 2];
+        let id = world.add_joint(&PlacedJoint { first: body, second: None, frames, kind: JointKind::BallSocket, collision: JointCollision::Kept });
+        for _ in 0..60 {
+            world.step(1.0 / 60.0);
+        }
+        let [force, _] = world.joint_load(id).expect("the joint is in the world");
+        assert!((force.size() - 950.0).abs() < 50.0, "{force:?}");
+    }
+}

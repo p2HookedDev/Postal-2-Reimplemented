@@ -1,4 +1,4 @@
-use crate::world::components::FollowActor;
+use crate::world::components::{FollowActor, StaticMeshLod};
 use crate::world::level_collision::StaticCollision;
 use std::sync::Arc;
 
@@ -47,6 +47,7 @@ pub struct MovingModel<F> {
     pub transform: Transform,
     pub follow: F,
     pub lit: Option<ActorLit>,
+    pub lod: Option<StaticMeshLod>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

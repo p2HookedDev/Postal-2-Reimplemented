@@ -380,12 +380,19 @@ fn apply_change(
     let root = commands.spawn((MapModel, Transform::from_translation(-center), Visibility::default())).id();
     let attachments_root = commands.spawn((MapModel, Transform::from_translation(-center), Visibility::default())).id();
     let sky_root = commands.spawn((MapModel, SkyRoot, Transform::from_translation(-center), Visibility::default())).id();
-    for MovingModel { sections, transform, follow, lit } in attachments {
+    for MovingModel { sections, transform, follow, lit, .. } in attachments {
         spawn_actor_sections(&mut commands, attachments_root, sections, transform, (follow.actor, follow), (&mut section_materials.actors, ActorLook::Follower), lit, ());
     }
-    for MovingModel { sections, transform, follow, lit } in actors {
+    for MovingModel { sections, transform, follow, lit, lod } in actors {
         let parent = commands.spawn((MapModel, ActorModel(follow.actor), Transform::from_translation(-center), Visibility::default())).id();
-        spawn_actor_sections(&mut commands, parent, sections, transform, (follow.actor, follow), (&mut section_materials.actors, ActorLook::Follower), lit, ());
+        let look = (&mut section_materials.actors, ActorLook::Follower);
+        match lod {
+            Some(lod) => {
+                let shown = if lod.drawn_at(None) { Visibility::Inherited } else { Visibility::Hidden };
+                spawn_actor_sections(&mut commands, parent, sections, transform, (follow.actor, follow), look, lit, (lod, shown));
+            }
+            None => spawn_actor_sections(&mut commands, parent, sections, transform, (follow.actor, follow), look, lit, ()),
+        }
     }
     let world_supported = world.supported();
     let caster = SectionMaterial::Standard(section_materials.actors.materials.add(StandardMaterial { cull_mode: None, double_sided: true, ..Default::default() }));

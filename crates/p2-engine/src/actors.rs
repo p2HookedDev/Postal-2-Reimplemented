@@ -236,18 +236,20 @@ pub struct MeshActor {
     pub movable: bool,
     pub accepts_projectors: bool,
     pub special_lit: bool,
+    pub baked: bool,
 }
 
 pub fn mesh_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<MeshActor> {
     let static_mesh = drawn_path(vm, actor, EDrawType::StaticMesh, Prop::StaticMesh).filter(|_| !hidden_static(vm, actor))?;
     let (location, rotation, scale, pre_pivot) = actor_placement(vm, actor);
+    let light_changed = vm.store.flag_of(actor, Prop::bLightChanged);
     Some(MeshActor {
         static_mesh,
         location,
         rotation,
         scale,
         pre_pivot,
-        instance: object_path(vm, actor, Prop::StaticMeshInstance).filter(|_| !vm.store.flag_of(actor, Prop::bLightChanged)),
+        instance: object_path(vm, actor, Prop::StaticMeshInstance).filter(|_| !light_changed),
         lighting: actor_lighting(vm, actor),
         blocks: vm.store.flag_of(actor, Prop::bCollideActors) && vm.store.flag_of(actor, Prop::bBlockActors),
         forced_zone_tag: Some(vm.store.name_of(actor, Prop::ForcedVisibilityZoneTag)).filter(|&tag| tag != p2_vm::NameId::NONE),
@@ -256,6 +258,7 @@ pub fn mesh_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<MeshActor>
         movable: !vm.store.flag_of(actor, Prop::bStatic),
         accepts_projectors: vm.store.flag_of(actor, Prop::bAcceptsProjectors),
         special_lit: vm.store.flag_of(actor, Prop::bSpecialLit),
+        baked: vm.store.flag_of(actor, Prop::bStatic) && !light_changed,
     })
 }
 
@@ -304,6 +307,7 @@ pub fn light_values(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> MeshLight {
         radius: vm.store.float_of(actor, Prop::LightRadius),
         cone: vm.store.byte_of(actor, Prop::LightCone),
         dynamic: vm.store.flag_of(actor, Prop::bDynamicLight),
+        changed: !vm.store.flag_of(actor, Prop::bDynamicLight) && vm.store.flag_of(actor, Prop::bLightChanged),
         special_lit: vm.store.flag_of(actor, Prop::bSpecialLit),
         corona: if is_corona(vm, actor) { CORONA_SIZE * draw_scale(vm, actor) } else { 0.0 },
     }
@@ -457,6 +461,7 @@ pub struct ProjectorActor {
     pub follows: Option<ObjectId>,
     pub life: f32,
     pub gradient: Option<String>,
+    pub bsp_clip: p2_vm::projector::BspClip,
 }
 
 pub const PROJECT_BSP: u8 = 1;
@@ -497,6 +502,7 @@ pub fn projector_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Proje
         tagged: vm.store.name_of(actor, Prop::ProjectTag) != p2_vm::NameId::NONE,
         follows: vm.projector_follows(actor),
         gradient: vm.store.flag_of(actor, Prop::bGradient).then(|| object_path(vm, actor, Prop::GradientTexture)).flatten(),
+        bsp_clip: p2_vm::projector::BspClip::of(vm.store.flag_of(actor, Prop::bClipBSP)),
     })
 }
 

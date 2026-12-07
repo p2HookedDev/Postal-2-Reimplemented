@@ -107,6 +107,7 @@ pub struct MeshLight {
     pub radius: f32,
     pub cone: u8,
     pub dynamic: bool,
+    pub changed: bool,
     pub special_lit: bool,
     pub corona: f32,
 }
@@ -127,9 +128,16 @@ impl Default for MeshLight {
             radius: 64.0,
             cone: 128,
             dynamic: false,
+            changed: false,
             special_lit: false,
             corona: 0.0,
         }
+    }
+}
+
+impl MeshLight {
+    pub fn bakes(&self) -> bool {
+        !self.dynamic && !self.changed
     }
 }
 
@@ -354,7 +362,7 @@ pub struct HardwareLight {
     pub color: [f32; 3],
     pub range: f32,
     pub attenuation: [f32; 2],
-    pub dynamic: bool,
+    pub bakes: bool,
 }
 
 fn radial_falloff(distance: f32, radius: f32) -> f32 {
@@ -383,7 +391,7 @@ impl HardwareLight {
             color: color.map(|c| c * scale),
             range: light.world_radius(),
             attenuation: [1.0, 0.0],
-            dynamic: light.dynamic,
+            bakes: light.bakes(),
         };
         if kind != HardwareKind::Directional {
             let to_center = center - light.location;
@@ -428,7 +436,7 @@ impl HardwareLight {
 }
 
 pub fn needs_relight(instance: &StaticMeshInstance, lights: &[Option<MeshLight>]) -> bool {
-    instance.lights.iter().zip(lights).any(|(info, light)| light.is_none_or(|l| l.dynamic) == info.applied)
+    instance.lights.iter().zip(lights).any(|(info, light)| light.is_none_or(|l| !l.bakes()) == info.applied)
 }
 
 pub fn static_mesh_lighting(
@@ -440,7 +448,7 @@ pub fn static_mesh_lighting(
 ) -> Vec<[u8; 4]> {
     let mut colors = vec![[0u8; 4]; world.len()];
     for (info, light) in instance.lights.iter().zip(lights) {
-        let Some(light) = light.filter(|l| !l.dynamic) else { continue };
+        let Some(light) = light.filter(MeshLight::bakes) else { continue };
         let color = light.color(level_brightness).map(|c| c * 0.5);
         let light = light.prepare();
         for (index, (&(position, normal), out)) in world.iter().zip(&mut colors).enumerate() {
@@ -509,7 +517,7 @@ pub fn static_mesh_light(
 ) -> Vec<VertexLight> {
     let fitting = instance.filter(|instance| instance_fits(mesh, instance));
     let relight = fitting.is_some_and(|instance| needs_relight(instance, lights));
-    let applies = |light: &HardwareLight| fitting.is_none() || light.dynamic;
+    let applies = |light: &HardwareLight| fitting.is_none() || !light.bakes;
     let world = if relight || hardware.iter().any(applies) { placement.world_vertices(mesh) } else { Vec::new() };
     let colors = match fitting {
         Some(instance) if relight => static_mesh_lighting(mesh, instance, lights, &world, level_brightness),
@@ -631,6 +639,21 @@ mod tests {
         let expected = (hardware.sample([0.0; 3].into(), [0.0, 0.0, 1.0].into())[0] * 255.0 + 25.5).floor();
         assert_eq!(f32::from(lit[0][0]), expected, "{lit:?}");
         assert!(lit[0][0] > 100, "{lit:?}");
+    }
+
+    #[test]
+    fn a_changed_light_leaves_the_saved_colours_for_a_hardware_light() {
+        let mesh = StaticMesh { positions: vec![[0.0; 3]], normals: vec![[0.0, 0.0, 1.0]], colors: vec![[255; 4]], ..StaticMesh::default() };
+        let light = MeshLight { location: [0.0, 0.0, 100.0].into(), radius: 7.0, brightness: 255.0, changed: true, ..MeshLight::default() };
+        let applied = |applied| p2_assets::StaticMeshLight { actor: 1, visibility: vec![0b1], applied };
+        let instance = StaticMeshInstance { colors: vec![[40, 40, 40, 255]], lights: vec![applied(true)] };
+        let placement = MeshPlacement { location: [0.0; 3].into(), rotation: [0; 3].into(), scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into() };
+        assert!(needs_relight(&instance, &[Some(light)]));
+        assert_eq!(static_mesh_lighting(&mesh, &instance, &[Some(light)], &placement.world_vertices(&mesh), 1.0)[0][..3], [0, 0, 0]);
+        let hardware = HardwareLight::new(&light, 1.0, [0.0; 3].into(), 50.0).unwrap();
+        assert!(!hardware.bakes);
+        assert!(static_mesh_light(&mesh, Some(&instance), &[Some(light)], &placement, 1.0, &[hardware])[0].rest[0] > 50.0);
+        assert!(!needs_relight(&instance, &[Some(MeshLight { changed: false, ..light })]));
     }
 
     #[test]

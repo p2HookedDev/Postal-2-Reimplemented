@@ -16,7 +16,7 @@ fn mesh_placement(loader: &Loader, actor: &MeshActor) -> ((PackageId, i32), Mesh
 
 #[test]
 fn splat_surface_lies_inside_the_decal_box() {
-    let local = projector_box([100.0, 200.0, 50.0].into(), [-16384, 0, 0].into(), 64.0, 32.0).to_matrix().inverse();
+    let local = projector_box([100.0, 200.0, 50.0].into(), [-16384, 0, 0].into(), 64.0, (-2.0, 32.0)).to_matrix().inverse();
     let surface = local.transform_point3(Vec3::new(100.0, 50.0, 200.0));
     assert!(surface.z.abs() < 0.5 - 1.0 / 34.0 + 1e-4, "surface at local z {}", surface.z);
     assert!((local.transform_point3(Vec3::new(100.0, 50.0 - 32.0, 200.0)).z + 0.5).abs() < 1e-4);
@@ -138,7 +138,7 @@ fn suburbs3_static_meshes_not_black() {
         let Some(resolved) = loader.resolve(mesh.0, mesh.1).ok().flatten() else { continue };
         let LoadedPackage { package: pkg, data, .. } = loader.package(resolved.package);
         let mesh = read_static_mesh(pkg, data, &pkg.exports[resolved.export.unwrap()]).unwrap();
-        let lighting = MeshLighting { placement, zone: p2_collision::point_zone(&model, placement.location), glow: 0, special_lit: false };
+        let lighting = MeshLighting { placement, zone: p2_collision::point_zone(&model, placement.location), glow: 0, special_lit: false, baked: false };
         if instance.colors.len() != mesh.positions.len() {
             continue;
         }
@@ -213,7 +213,7 @@ fn suburbs3_brightness_balance() {
         let Some(resolved) = loader.resolve(mesh.0, mesh.1).ok().flatten() else { continue };
         let LoadedPackage { package: pkg, data, .. } = loader.package(resolved.package);
         let mesh = read_static_mesh(pkg, data, &pkg.exports[resolved.export.unwrap()]).unwrap();
-        let lighting = MeshLighting { placement, zone: p2_collision::point_zone(&model, placement.location), glow: 0, special_lit: false };
+        let lighting = MeshLighting { placement, zone: p2_collision::point_zone(&model, placement.location), glow: 0, special_lit: false, baked: false };
         let drawn = mean_shown(&environment.mesh_colors(&model, &mesh, mesh_sphere(&mesh), instance.as_ref(), &lighting, 0.0));
         if instance.is_some_and(|i| i.colors.len() == mesh.positions.len()) {
             (lit, lit_sum) = (lit + 1, lit_sum + drawn);
@@ -267,7 +267,7 @@ fn props_without_baked_light_not_black() {
             let Some(resolved) = loader.resolve(mesh.0, mesh.1).ok().flatten() else { continue };
             let LoadedPackage { package: pkg, data, .. } = loader.package(resolved.package);
             let mesh = read_static_mesh(pkg, data, &pkg.exports[resolved.export.unwrap()]).unwrap();
-            let lighting = MeshLighting { placement, zone: p2_collision::point_zone(&model, placement.location), glow: 0, special_lit: false };
+            let lighting = MeshLighting { placement, zone: p2_collision::point_zone(&model, placement.location), glow: 0, special_lit: false, baked: false };
             let after = shown(&environment.mesh_colors(&model, &mesh, mesh_sphere(&mesh), instance.as_ref(), &lighting, 0.0));
             if instance.as_ref().is_some_and(|instance| instance_fits(&mesh, instance)) {
                 statics.push((placement.location, after));
@@ -346,7 +346,7 @@ fn window_alpha_from_opacity_mask() {
 #[test]
 fn a_projector_gradient_spans_the_inner_rows_over_the_trace() {
     let column: Vec<[u8; 4]> = (0..64u8).map(|row| [127, 127, 127, 255 - row * 4]).collect();
-    let fade = projectors::gradient_fade(&column, 1000, 1000.0);
+    let fade = projectors::gradient_fade(&column, 1000, (-2.0, 1000.0));
     assert!(fade.windows(2).all(|pair| pair[0][3] >= pair[1][3]));
     let (near, far) = (fade[0][3], fade[fade.len() - 1][3]);
     assert!((251..=253).contains(&near) && (4..=7).contains(&far), "{near} {far}");
@@ -369,12 +369,69 @@ fn projector_tag_takes_the_innermost_final_blend() {
         follows: None,
         life: 0.0,
         gradient: None,
+        bsp_clip: p2_vm::projector::BspClip::Frustum,
     };
     let splat =Some(FinalBlend { blending: FrameBufferBlending::AlphaBlend, alpha_ref: Some(10) });
     assert_eq!(projector_tag(&projector(ProjectorBlending::None), splat), PROJECTOR | ALPHA_TEST | 10 << 22 | 2);
     assert_eq!(projector_tag(&projector(ProjectorBlending::Modulate), splat), PROJECTOR | 1 << 8 | 4);
     assert_eq!(projector_tag(&projector(ProjectorBlending::None), None), PROJECTOR | 4);
     assert_eq!(projector_tag(&ProjectorActor { tagged: true, ..projector(ProjectorBlending::None) }, None), PROJECTOR | TAGGED | 4);
+}
+
+#[test]
+fn an_unclipped_projection_runs_on_along_its_bsp_polygons_alone() {
+    use crate::actors::{PROJECT_BSP, PROJECT_ON_UNLIT, PROJECT_STATIC_MESH};
+    use p2_render::effects::decal_tag::TARGETS_SHIFT;
+    let wall = [[-50.0, 0.0, -10.0], [300.0, 0.0, -10.0], [300.0, 0.0, 10.0], [-50.0, 0.0, 10.0]];
+    let surface = p2_assets::BspSurface { material: 0, poly_flags: 0, base: 0, normal: 0, texture_u: 0, texture_v: 0, brush_poly: None, actor: 0, plane: [0.0; 4], light_map_scale: 1.0 };
+    let node = p2_assets::BspNode {
+        plane: [0.0; 4],
+        node_flags: 0,
+        vert_pool: 0,
+        surface: 0,
+        back: None,
+        front: None,
+        coplanar: None,
+        collision_bound: None,
+        render_bound: None,
+        zones: [0; 2],
+        num_vertices: 4,
+        leaves: [0; 2],
+        section: None,
+        first_vertex: 0,
+        light_map: None,
+    };
+    let model = Model {
+        points: wall.to_vec(),
+        verts: (0..4).map(|point| p2_assets::Vert { point, side: None }).collect(),
+        surfaces: vec![surface],
+        nodes: vec![node],
+        ..Default::default()
+    };
+    let projector = |bsp_clip| ProjectorActor {
+        texture: String::new(),
+        location: Vector::default(),
+        rotation: Rotator::default(),
+        draw_scale: 1.0,
+        max_trace: 100,
+        fov: 0,
+        blending: ProjectorBlending::Modulate,
+        material_blending: ProjectorBlending::None,
+        targets: crate::actors::ProjectTargets(PROJECT_BSP | PROJECT_STATIC_MESH),
+        tagged: false,
+        follows: None,
+        life: 0.0,
+        gradient: None,
+        bsp_clip,
+    };
+    let spans = |bsp_clip| projector_spans(&projector(bsp_clip), Vec2::splat(64.0), Some(&model));
+    let whole = spans(p2_vm::projector::BspClip::WholePolygon);
+    let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+    assert!((whole.side - 64.0).abs() < 1e-3 && near(whole.frustum, (-2.0, 100.0)), "{whole:?}");
+    assert!(whole.bsp_only.len() == 2 && near(whole.bsp_only[0], (-50.0, -2.0)) && near(whole.bsp_only[1], (100.0, 300.0)), "{whole:?}");
+    assert!(spans(p2_vm::projector::BspClip::Frustum).bsp_only.is_empty());
+    let tag = PROJECTOR | u32::from(PROJECT_BSP | PROJECT_STATIC_MESH | PROJECT_ON_UNLIT) << TARGETS_SHIFT;
+    assert_eq!(bsp_only(tag), PROJECTOR | u32::from(PROJECT_BSP | PROJECT_ON_UNLIT) << TARGETS_SHIFT);
 }
 
 #[test]

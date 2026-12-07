@@ -103,6 +103,9 @@ properties!(
     bProjectOnParallelBSP, bProjectOnAlpha, SavedPos, SavedRot, WorldRaytraceKey, BrushRaytraceKey, bAutoDoor,
     bDynamicLightMover, ProscribedPaths, ForcedPaths, bPathsChanged, MainScale, PostScale, bKDisableCollision, KStiffness,
     bAmbientGlow, TestRipple, TestRippleSpeed, TestRippleRadius, TestRippleStrength, ClampTerrain, OscillationRate,
+    KConstraintActor1, KConstraintActor2, KPos1, KPriAxis1, KSecAxis1, KPos2, KPriAxis2, KSecAxis2, bKForceFrameUpdate,
+    KHingeType, KDamping, KDesiredAngVel, KMaxTorque, KDesiredAngle, KAltDesiredAngle, KUseAltDesired, KHalfAngle,
+    KForceThreshold, bKSteeringLocked, KSuspLowLimit, KSuspHighLimit, KSuspStiffness, KSuspDamping, KSuspRef,
 );
 
 pub(crate) fn property_names() -> impl Iterator<Item = &'static str> {

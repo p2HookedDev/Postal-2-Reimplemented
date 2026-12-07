@@ -372,8 +372,17 @@ impl<L: LoaderRef> Vm<L> {
                     set_out(args, n, Value::Vector(row));
                 }
             }
-            Native::KGetConstraintForce | Native::KGetConstraintTorque => set_out(args, 0, Value::Vector(Vector::ZERO)),
-            Native::KUpdateConstraintParams => {}
+            Native::KGetConstraintForce => {
+                if let Some([force, _]) = self.karma_joint_load(this) {
+                    set_out(args, 0, Value::Vector(force));
+                }
+            }
+            Native::KGetConstraintTorque => {
+                if let Some([_, torque]) = self.karma_joint_load(this) {
+                    set_out(args, 0, Value::Vector(torque));
+                }
+            }
+            Native::KUpdateConstraintParams => self.karma_update_joint(this),
             _ => return Err(Error::unknown_native(native)),
         }
         Ok(None)

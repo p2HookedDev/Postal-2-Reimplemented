@@ -15,7 +15,7 @@ use p2_render_cpu::{AntiportalActor, MeshPlacement, instance_fits};
 use super::{MaterialCache, PendingAssets, SceneAssets, SkinMaterial};
 use super::mesh_sections::use_uv_stream;
 use crate::lighting::actor_light::{ActorLit, LightEnvironment, MeshLighting, keep_for_relighting};
-use crate::world::components::FollowActor;
+use crate::world::components::{FollowActor, StaticMeshLod};
 use crate::world::level_collision::{GREY_ALBEDO, MaskedCaster, masked_triangles};
 use crate::world::scene::{ModelView, MovingModel, SectionView, ZoneCulled, merged_box, points_box};
 
@@ -40,6 +40,7 @@ pub struct MeshPlacing<I> {
     pub follow: Option<FollowActor>,
     pub fixed: Option<Placement>,
     pub only_from: Option<Vec<u8>>,
+    pub lod: Option<StaticMeshLod>,
 }
 
 pub(super) fn placed_box(local: Option<([f32; 3], [f32; 3])>, transform: &Transform) -> Option<([f32; 3], [f32; 3])> {
@@ -137,7 +138,7 @@ fn static_mesh_models(
     let local_box = points_box(mesh.positions.iter().map(|&p| to_bevy(p)));
     let mut unlit: [Vec<(Transform, Option<ZoneCulled>)>; 2] = Default::default();
     let mut shared: Option<Arc<StaticMesh>> = None;
-    for MeshPlacing { transform, instance, placement, follow, fixed, only_from } in placements {
+    for MeshPlacing { transform, instance, placement, follow, fixed, only_from, lod } in placements {
         let collision = placement.map(|Placement { location, rotation, scale, pre_pivot }| MeshCollision::new(&mesh, location, rotation, scale, pre_pivot));
         let world_box = placed_box(local_box, &transform);
         let zones = world_box.map_or_else(Vec::new, |(min, max)| p2_collision::box_zones(level.model, min.into(), max.into()));
@@ -194,7 +195,7 @@ fn static_mesh_models(
                 ActorLit::static_mesh(follow.actor, mesh, lighting.placement.scale, lighting.placement.pre_pivot)
                     .baked_at(lighting.placement.location, lighting.placement.rotation, lighting.glow)
             });
-            parts.followers.push(MovingModel { sections: sections(t, lighting.as_deref(), relight.is_some(), mirrored, &|_| true), transform, follow, lit: relight });
+            parts.followers.push(MovingModel { sections: sections(t, lighting.as_deref(), relight.is_some(), mirrored, &|_| true), transform, follow, lit: relight, lod });
             continue;
         }
         parts.lit_actors += usize::from(lighting.is_some());
@@ -252,12 +253,12 @@ pub fn resolve_mesh_paths(
         let skins = skins.iter().map(|skin| skin.as_ref().and_then(SkinMaterial::path).and_then(&mut export).unwrap_or((id, 0))).collect();
         let actors = actors
             .into_iter()
-            .map(|MeshPlacing { transform, instance, placement, follow, fixed, only_from }| {
+            .map(|MeshPlacing { transform, instance, placement, follow, fixed, only_from, lod }| {
                 let instance = instance.map(|(path, lighting)| {
                     let reference = path.and_then(|path| export(&path)).filter(|&(p, _)| p == id).map(|(_, reference)| reference);
                     (reference, lighting)
                 });
-                MeshPlacing { transform, instance, placement, follow, fixed, only_from }
+                MeshPlacing { transform, instance, placement, follow, fixed, only_from, lod }
             })
             .collect::<Vec<_>>();
         placements.entry((mesh, skins)).or_default().extend(actors);
