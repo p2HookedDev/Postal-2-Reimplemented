@@ -44,24 +44,7 @@ impl Simulation {
                 Err(error) => bevy::log::warn!("view: {error}"),
             }
         }
-        let commands: Vec<_> = self.vm.take_commands(|command| matches!(command, HostCommand::Sound(_) | HostCommand::Music(_))).collect();
-        let at = |actor: Option<ObjectId>| actor.map(|actor| self.vm.store.location(actor));
-        for command in commands {
-            match command {
-                HostCommand::Sound(played) => {
-                    let position = played.location.or_else(|| at(played.actor));
-                    frame.kept.sounds.push((played, position));
-                }
-                HostCommand::Music(command) => {
-                    let (actor, song) = match &command {
-                        MusicCommand::Play { actor, song, .. } => (*actor, song_bytes(&mut self.songs, &self.music_dir, song)),
-                        _ => (None, None),
-                    };
-                    frame.music.push((command, at(actor), song));
-                }
-                _ => {}
-            }
-        }
+        self.take_audio_commands(&mut frame);
         // Unmarked actors put POSTAL 2's pawns into stasis; photo mode's free camera marks nothing so it wakes no one.
         let photo = photo::PhotoMode::read(&mut self.vm);
         for &actor in job.visible.iter().filter(|_| !photo.active) {
@@ -122,6 +105,32 @@ impl Simulation {
         self.log_work(vm_time, functions);
         frame.job_buffers = JobBuffers { held: job.held, followed: job.followed, visible: job.visible, casting: job.casting, placed: job.placed, watched: job.watched };
         frame
+    }
+
+    fn take_audio_commands(&mut self, frame: &mut VmFrame) {
+        let commands: Vec<_> = self.vm.take_commands(|command| matches!(command, HostCommand::Sound(_) | HostCommand::Music(_) | HostCommand::StopSounds(_))).collect();
+        let at = |actor: Option<ObjectId>| actor.map(|actor| self.vm.store.location(actor));
+        for command in commands {
+            match command {
+                HostCommand::Sound(played) => {
+                    let position = played.location.or_else(|| at(played.actor));
+                    frame.kept.sounds.push((played, position));
+                }
+                HostCommand::Music(command) => {
+                    let (actor, song) = match &command {
+                        MusicCommand::Play { actor, song, .. } => (*actor, song_bytes(&mut self.songs, &self.music_dir, song)),
+                        _ => (None, None),
+                    };
+                    frame.music.push((command, at(actor), song));
+                }
+                HostCommand::StopSounds(stop) => {
+                    frame.kept.sounds.retain(|(played, _)| !stop.stops(played.in_scene));
+                    frame.music.retain(|(command, ..)| !matches!(command, MusicCommand::Play { in_scene, .. } if stop.stops(*in_scene)));
+                    frame.kept.sound_stop = frame.kept.sound_stop.max(Some(stop));
+                }
+                _ => {}
+            }
+        }
     }
 
     fn read_pose(&mut self, actor: ObjectId, frame: &mut VmFrame) {

@@ -69,9 +69,12 @@ p2_math::retail_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ERenderStyle or None {
         None = 0,
+        Normal = 1,
         Masked = 2,
         Translucent = 3,
         Modulated = 4,
+        Alpha = 5,
+        Particle = 6,
     }
 }
 
@@ -108,9 +111,26 @@ pub(crate) enum EProbe {
 p2_math::retail_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum ESAStatus or None {
+        Waiting = 0,
         Running = 1,
         Ending = 2,
         Expired = 3,
+    }
+}
+
+p2_math::retail_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum EPathStyle or None {
+        Linear = 0,
+        Bezier = 1,
+    }
+}
+
+p2_math::retail_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum ESceneProp or None {
+        LetPlayerSkip = 0,
+        Looping = 1,
     }
 }
 
@@ -170,6 +190,12 @@ mod tests {
         }
         for &orientation in ECamOrientation::ALL {
             assert_eq!(ECamOrientation::from_byte(orientation as u8), Some(orientation));
+        }
+        for &style in EPathStyle::ALL {
+            assert_eq!(EPathStyle::from_byte(style as u8), Some(style));
+        }
+        for &prop in ESceneProp::ALL {
+            assert_eq!(ESceneProp::from_byte(prop as u8), Some(prop));
         }
     }
 }

@@ -20,6 +20,7 @@ pub struct VmFrame {
     pub(super) zone_sounds: Option<Vec<ZoneSound>>,
     pub(super) volume_fog: Option<p2_render::world::scene::ZoneFog>,
     pub(super) audio_channels: usize,
+    pub(super) stereo: sound::Stereo,
     pub(super) music: Vec<(MusicCommand, Option<Vector>, Option<Arc<[u8]>>)>,
     pub(super) actor_changes: Vec<(ObjectId, ActorSnapshot)>,
     pub(super) poses: FxHashMap<ObjectId, Option<ActorPose>>,
@@ -38,7 +39,7 @@ pub struct VmFrame {
     pub(super) fluid_touchers: Vec<(ObjectId, Vec<p2_particles::FluidToucher>)>,
     pub(super) corona_blocked: Vec<ObjectId>,
     pub(super) fov: Option<f32>,
-    pub(super) overlay: Option<Overlay>,
+    pub(super) screen: Option<p2_vm::ScreenEffects>,
     pub(super) movies: Vec<(String, ObjectId, p2_vm::MovieState)>,
     pub(super) paused: bool,
     pub(super) time_dilation: f32,
@@ -65,11 +66,12 @@ pub(super) struct Kept {
     pub(super) zone_fogs: Option<Vec<Option<p2_render::world::scene::ZoneFog>>>,
     pub(super) set_mouse: Option<[f32; 2]>,
     pub(super) screenshot: bool,
+    pub(super) sound_stop: Option<p2_vm::SoundStop>,
 }
 
 impl Kept {
     fn clear(&mut self) {
-        let Self { travel, spawned, projections, particles, sounds, plings, material_switches, emitter_changes, window, projector_actors, settings, zone_fogs, set_mouse, screenshot } = self;
+        let Self { travel, spawned, projections, particles, sounds, plings, material_switches, emitter_changes, window, projector_actors, settings, zone_fogs, set_mouse, screenshot, sound_stop } = self;
         spawned.clear();
         projections.clear();
         particles.clear();
@@ -77,16 +79,19 @@ impl Kept {
         plings.clear();
         material_switches.clear();
         emitter_changes.clear();
-        (*travel, *window, *projector_actors, *settings, *zone_fogs, *set_mouse, *screenshot) = (None, None, None, None, None, None, false);
+        (*travel, *window, *projector_actors, *settings, *zone_fogs, *set_mouse, *screenshot, *sound_stop) = (None, None, None, None, None, None, false, None);
     }
 
     pub(super) fn carry_from(&mut self, old: &mut Self) {
         // No `..`: a new field fails to compile here until it says how it carries.
-        let Self { travel, spawned, projections, particles, sounds, plings, material_switches, emitter_changes, window, projector_actors, settings, zone_fogs, set_mouse, screenshot } = old;
+        let Self { travel, spawned, projections, particles, sounds, plings, material_switches, emitter_changes, window, projector_actors, settings, zone_fogs, set_mouse, screenshot, sound_stop } = old;
         self.travel = self.travel.take().or_else(|| travel.take());
         self.spawned.splice(0..0, spawned.drain(..));
         self.projections.splice(0..0, projections.drain(..));
         self.particles.splice(0..0, particles.drain(..));
+        if let Some(stop) = self.sound_stop {
+            sounds.retain(|(played, _)| !stop.stops(played.in_scene));
+        }
         self.sounds.splice(0..0, sounds.drain(..));
         self.plings.splice(0..0, plings.drain(..));
         self.material_switches.splice(0..0, material_switches.drain(..));
@@ -97,6 +102,7 @@ impl Kept {
         self.zone_fogs = self.zone_fogs.take().or_else(|| zone_fogs.take());
         self.set_mouse = self.set_mouse.take().or_else(|| set_mouse.take());
         self.screenshot |= *screenshot;
+        self.sound_stop = self.sound_stop.max(*sound_stop);
     }
 }
 
@@ -187,7 +193,7 @@ impl VmFrame {
         self.times.clear();
         self.profile.clear();
         self.kept.clear();
-        Self { step, view: None, hud_view: None, zone_sounds: None, pointer: Pointer::Captured, fov: None, overlay: None, quit: false, ..self }
+        Self { step, view: None, hud_view: None, zone_sounds: None, pointer: Pointer::Captured, fov: None, screen: None, quit: false, ..self }
     }
 }
 

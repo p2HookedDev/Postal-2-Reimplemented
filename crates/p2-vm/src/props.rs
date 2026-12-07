@@ -63,7 +63,7 @@ properties!(
     bLetPlayerFastForward, MatineeFastForwardSpeed, NextSceneTag, bLooping, OldPawn, CamOrientation, CameraShake,
     FlashFog, bFadeOut, EventName, CameraEffect, StartAlpha, EndAlpha, Alpha, DisableAfterDuration, Prop, bValue,
     MinAlpha, MaxAlpha, FadeInTimePercent, FadeOutTimePercent, OverlayMaterial, OverlaySizeFactor, OverlayXPos,
-    OverlayYPos, OverlayStyle, PathList, End, RouteCache, bBlocked, bCanCrouch, MaxFallSpeed, ExtraCost, RouteDist,
+    OverlayYPos, OverlayStyle, FinalEffect, BlurAlpha, PathList, End, RouteCache, bBlocked, bCanCrouch, MaxFallSpeed, ExtraCost, RouteDist,
     bCanWalk, NextNode, HomeNodeLists, PathNodeList, Buoyancy, bWaterVolume, bBounceVelocity, CullTag, FluidFriction, bNoPhysicalLadder,
     LadderSpeed, bTrailerSameRotation, bTrailerPrePivot, Inventory, bTravel, ForceType,
     bOwnerNoSee, bOnlyOwnerSee, bDynamicLight, bSpecialLit,
@@ -130,7 +130,7 @@ macro_rules! kinds {
 kinds!(
     Actor, Pawn, Controller, PlayerController, Brush, Mover, Projectile, KConstraint, Volume, BlockingVolume,
     SceneManager, FPSPawn, NavigationPoint, AIController, Decoration, LevelInfo, KarmaParamsSkel, PhysicsVolume,
-    FluidPuddle, FluidTrail, FluidFlowTrail, FluidDripTrail, FluidFeeder, FluidDripFeeder, FluidSplashEmitter, Emitter, Projector, Movie, CameraTitle, FireEmitter, XMuzzleFlashEmitter, MuzzleFlashAttachment,
+    FluidPuddle, FluidTrail, FluidFlowTrail, FluidDripTrail, FluidFeeder, FluidDripFeeder, FluidSplashEmitter, Emitter, Projector, Movie, CameraTitle, CameraOverlay, MotionBlur, FireEmitter, XMuzzleFlashEmitter, MuzzleFlashAttachment,
     ActionMoveCamera, SubActionOrientation, SubActionFade, SubActionFOV, SubActionSceneSpeed, SubActionGameSpeed, SubActionCameraShake, SubActionTrigger, SubActionCameraEffect, SubActionTitle, SubActionSceneProps, Door, Pickup,
     PersonController, BloodPuddle, Modifier, Shader, Combiner, MaterialSwitch, FluidSurfaceInfo,
     Light, HUD, StripEmitter, SuperSpriteEmitter, MeshEmitter, BeamEmitter, ParticleEmitter, ZoneInfo, WarpZoneInfo,

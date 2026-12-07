@@ -1,5 +1,6 @@
 use super::*;
 use bevy::audio::AddAudioSource;
+use bevy::ecs::query::Or;
 use p2_render::world::level_collision::{LevelCollision, StaticCollision};
 use p2_vm::ESoundOcclusion;
 
@@ -94,18 +95,32 @@ fn start_sounds(
     collision: Option<Res<LevelCollision>>,
     mut steps: ResMut<ZoneSteps>,
     cameras: Query<&Transform, With<SceneView>>,
+    playing: Query<(Entity, Has<SceneSound>), (Or<(With<AudioPlayer>, With<AudioPlayer<PannedSound>>)>, Without<MovieSound>)>,
 ) {
     let generation = play.generation;
     if book.generation != generation {
         *book = SoundBook { generation, ..Default::default() };
     }
     let Some(world) = play.world.as_mut().filter(|world| world.fresh) else { return };
+    if let Some(stop) = world.frame.kept.sound_stop.take() {
+        let looping: FxHashSet<Entity> = book.ambients.values().map(|ambient| ambient.entity).chain(book.zone_sounds.values().map(|zone| zone.entity)).collect();
+        let stopped: FxHashSet<Entity> = playing.iter().filter(|&(entity, in_scene)| !looping.contains(&entity) && stop.stops(in_scene)).map(|(entity, _)| entity).collect();
+        for &entity in &stopped {
+            commands.entity(entity).despawn();
+        }
+        book.songs.retain(|_, entity| !stopped.contains(entity));
+        book.voices.retain(|_, entity| !stopped.contains(entity));
+    }
     let eye = cameras.iter().next().copied();
     let level = collision.as_ref().and_then(|collision| collision.0.as_deref()).zip(world.view_location());
-    let mut hearing = Hearing { eye, level, steps: &mut steps, generation, panned: &mut panned };
+    let mut hearing = Hearing { eye, level, steps: &mut steps, generation, panned: &mut panned, stereo: world.frame.stereo };
     apply_music_commands(&mut commands, world, &mut book, &mut sources, &mut hearing);
     play_world_sounds(&mut commands, world, &mut book, &mut sources, hearing);
 }
+
+/// Started while a scene was running: skipping a scene stops it.
+#[derive(Component)]
+struct SceneSound;
 
 struct Hearing<'a> {
     eye: Option<Transform>,
@@ -113,13 +128,14 @@ struct Hearing<'a> {
     steps: &'a mut ZoneSteps,
     generation: u64,
     panned: &'a mut Assets<PannedSound>,
+    stereo: Stereo,
 }
 
 impl Hearing<'_> {
     fn pan(&self, at: Option<Vec3>) -> Pan {
         let pan = Pan::default();
         if let (Some(at), Some(eye)) = (at, &self.eye) {
-            pan.set(side_of(eye, at));
+            pan.set(side_of(eye, at, self.stereo));
         }
         pan
     }
@@ -354,7 +370,7 @@ fn heard_volume(
         } else if let Some((location, _)) = heard.actor.and_then(|actor| world.place(actor)) {
             heard.position = world.scene_position(location);
         }
-        heard.pan.set(side_of(camera, heard.position));
+        heard.pan.set(side_of(camera, heard.position, world.frame.stereo));
         let mut radius = heard.radius;
         if let (Some(mut muffling), Some((level, listener))) = (muffling, level) {
             radius = muffling.heard_radius(level, &mut steps, play.generation, world.level_position(heard.position), listener, radius, time.delta_secs());
@@ -391,7 +407,7 @@ fn apply_music_commands(commands: &mut Commands, world: &mut PlayWorld, book: &m
     let (camera, generation) = (hearing.eye.map(|eye| eye.translation), hearing.generation);
     for (command, position, song) in std::mem::take(&mut world.frame.music) {
         match command {
-            MusicCommand::Play { handle, actor, volume, radius, pitch, fade_in, legacy, .. } => {
+            MusicCommand::Play { handle, actor, volume, radius, pitch, fade_in, legacy, in_scene, .. } => {
                 let Some(bytes) = song else { continue };
                 let heard_at = position.map(|position| world.scene_position(position)).filter(|_| radius > 0.0);
                 let gain = listener_gain(camera, heard_at, radius);
@@ -416,6 +432,9 @@ fn apply_music_commands(commands: &mut Commands, world: &mut PlayWorld, book: &m
                     }
                     None => commands.spawn((AudioPlayer::new(sources.add(AudioSource { bytes })), settings, Song(generation), BaseVolume(volume * gain))).id(),
                 };
+                if in_scene {
+                    commands.entity(entity).insert(SceneSound);
+                }
                 if let Some(old) = book.songs.insert(handle, entity) {
                     stop_fading(commands, old, 0.0);
                 }
@@ -559,7 +578,10 @@ fn play_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut SoundB
         if let Some(duration) = played.flashbang {
             book.flashbang_until = Some(world.seconds + if duration > 0.0 { duration } else { loaded.duration });
             let settings = PlaybackSettings::DESPAWN.with_volume(Volume::Linear(played.volume)).with_speed(pitch_factor(played.pitch));
-            commands.spawn((hearing.panned(&loaded.bytes, &Pan::default()), settings));
+            let mut flashbang = commands.spawn((hearing.panned(&loaded.bytes, &Pan::default()), settings));
+            if played.in_scene {
+                flashbang.insert(SceneSound);
+            }
             continue;
         }
         let voice = played.actor.filter(|_| played.slot != 0).map(|actor| (actor, played.slot));
@@ -597,6 +619,9 @@ fn play_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut SoundB
         if played.allow_pause {
             commands.entity(entity).insert(Pausable);
         }
+        if played.in_scene {
+            commands.entity(entity).insert(SceneSound);
+        }
         if let Some(voice) = voice {
             book.voices.insert(voice, entity);
         }
@@ -609,8 +634,20 @@ pub(crate) fn distance_gain(distance: f32, radius: f32) -> f32 {
     radius / (radius + ROLLOFF * (distance.max(radius) - radius))
 }
 
-fn side_of(camera: &Transform, at: Vec3) -> f32 {
-    (at - camera.translation).normalize_or_zero().dot(camera.rotation * Vec3::X)
+/// The sound option that swaps left and right for every placed sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Stereo {
+    #[default]
+    Normal,
+    Reversed,
+}
+
+fn side_of(camera: &Transform, at: Vec3, stereo: Stereo) -> f32 {
+    let side = (at - camera.translation).normalize_or_zero().dot(camera.rotation * Vec3::X);
+    match stereo {
+        Stereo::Normal => side,
+        Stereo::Reversed => -side,
+    }
 }
 
 const SPEED_OF_SOUND: f32 = 343.3;
@@ -664,11 +701,12 @@ mod tests {
     #[test]
     fn a_sound_to_the_cameras_right_is_on_the_right_however_the_camera_turns() {
         let ahead = Transform::from_xyz(10.0, 0.0, 10.0);
-        assert_eq!(side_of(&ahead, Vec3::new(20.0, 0.0, 10.0)), 1.0);
-        assert_eq!(side_of(&ahead, Vec3::new(10.0, 0.0, 0.0)), 0.0);
+        assert_eq!(side_of(&ahead, Vec3::new(20.0, 0.0, 10.0), Stereo::Normal), 1.0);
+        assert_eq!(side_of(&ahead, Vec3::new(20.0, 0.0, 10.0), Stereo::Reversed), -1.0);
+        assert_eq!(side_of(&ahead, Vec3::new(10.0, 0.0, 0.0), Stereo::Normal), 0.0);
         let turned = ahead.looking_to(Vec3::X, Vec3::Y);
-        assert!((side_of(&turned, Vec3::new(10.0, 0.0, 20.0)) - 1.0).abs() < 1e-5);
-        assert!((side_of(&turned, Vec3::new(10.0, 0.0, 0.0)) + 1.0).abs() < 1e-5);
+        assert!((side_of(&turned, Vec3::new(10.0, 0.0, 20.0), Stereo::Normal) - 1.0).abs() < 1e-5);
+        assert!((side_of(&turned, Vec3::new(10.0, 0.0, 0.0), Stereo::Normal) + 1.0).abs() < 1e-5);
     }
 
     #[test]

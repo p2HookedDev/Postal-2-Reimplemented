@@ -20,6 +20,7 @@ mod injuries;
 mod input;
 pub mod interp;
 mod matinee;
+mod screen;
 mod karma;
 mod limbs;
 mod memory;
@@ -68,7 +69,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub use actor_natives::{ActorFx, FluidHit, FluidPling, HeadLoss, MovieState, NEAR_CLIPPING_PLANE, PersonHit};
 pub use canvas::{CanvasItem, SlotPlan, call_slots, slot_plans};
 pub use enums::{ERenderStyle, ESoundOcclusion, FluidType};
-pub use input::{KeyChange, PlayerView, ViewScene};
+pub use input::{DEFAULT_FOV, KeyChange, PlayerView, ViewScene};
 pub use config::{RENDER_DEVICE, VIEWPORT_MANAGER, WindowRequest, ini_truthy};
 use p2_script::{Layouts, StructLayout, Type};
 
@@ -76,7 +77,7 @@ pub use anim::{AnimChannel, BoneControl, BoneDirection};
 pub use bones::MeshAnimations;
 pub use game_natives::ParticleCommand;
 pub use natives::{AUDIO_DEFAULT_RADIUS, orthogonal_rotation};
-pub use matinee::{ScreenOverlay, TitleOverlay};
+pub use screen::{CameraEffect, Flash, MotionBlur, Overlay, ScreenEffects, Title};
 pub use save::{SaveError, SaveGame, save_file_name, save_map};
 pub use actors::Encroachment;
 pub use client::{InteractionOrder, Pointer, VideoMode};
@@ -322,6 +323,21 @@ pub enum HostCommand {
     SaveGame { slot: i32, save: Box<SaveGame> },
     OpenUrl(String),
     Screenshot,
+    StopSounds(SoundStop),
+}
+
+/// Which playing sounds and songs a stop ends: those started while a scene ran (a skipped scene), or all of them
+/// (the audio restart the sound menu asks for).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SoundStop {
+    Scene,
+    All,
+}
+
+impl SoundStop {
+    pub fn stops(self, in_scene: bool) -> bool {
+        self == Self::All || in_scene
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,6 +357,7 @@ pub enum MusicCommand {
         radius: f32,
         pitch: f32,
         legacy: bool,
+        in_scene: bool,
     },
     Stop { handle: i32, fade_out: f32 },
     StopAll { fade_out: f32 },
@@ -363,6 +380,8 @@ pub struct PlayedSound {
     /// Where the sound starts when no actor carries it.
     pub location: Option<p2_math::Vector>,
     pub max_priority: bool,
+    /// Started with an actor while a scene was running: skipping a scene stops it.
+    pub in_scene: bool,
 }
 
 #[derive(Default)]

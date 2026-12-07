@@ -3,7 +3,7 @@ use bevy::ecs::prelude::Resource;
 use bevy::image::Image;
 use bevy_egui::{EguiContexts, EguiTextureHandle, egui};
 use p2_assets::Font;
-use p2_vm::{CanvasItem, ERenderStyle, call_slots};
+use p2_vm::{CameraEffect, CanvasItem, ERenderStyle, Flash, Overlay, ScreenEffects, Title, call_slots};
 use rustc_hash::FxHashMap;
 use crate::world::modern_view::ModernView;
 use crate::world::view::MainView;
@@ -32,22 +32,6 @@ pub trait CanvasSource {
 pub struct CanvasStores<'a, 'w, 's> {
     pub contexts: &'a mut EguiContexts<'w, 's>,
     pub images: &'a mut Assets<Image>,
-}
-
-#[derive(Clone, PartialEq)]
-pub struct Overlay {
-    pub flash_scale: f32,
-    pub flash_fog: [f32; 3],
-    pub titles: Vec<OverlayTitle>,
-}
-
-#[derive(Clone, PartialEq)]
-pub struct OverlayTitle {
-    pub material: String,
-    pub color: [u8; 4],
-    pub size: f32,
-    pub at: [f32; 2],
-    pub alpha: f32,
 }
 
 struct PaintedFont {
@@ -113,12 +97,8 @@ impl CanvasPainter {
         }
     }
 
-    /// Painted in the lowest canvas layer when there is one: over the world, under the first-person models and the
-    /// HUD, which retail draws after the flash.
-    pub fn paint_overlay(&mut self, ctx: &egui::Context, rect: egui::Rect, overlay: Overlay, view: &mut MainView, source: &mut impl CanvasSource, stores: &mut CanvasStores) {
-        let Overlay { flash_scale: scale, flash_fog: fog, titles } = overlay;
-        let cover = (1.0 - scale).clamp(0.0, 1.0);
-        if cover <= 0.0 && titles.is_empty() {
+    pub fn paint_screen_effects(&mut self, ctx: &egui::Context, rect: egui::Rect, screen: &ScreenEffects, view: &mut MainView, source: &mut impl CanvasSource, stores: &mut CanvasStores) {
+        if screen.flash.is_none() && screen.effects.is_empty() {
             return;
         }
         let under_hud = view.canvas_layers.first().and_then(|&layer| stores.contexts.ctx_for_entity_mut(layer).ok()).cloned();
@@ -128,18 +108,28 @@ impl CanvasPainter {
             *below = true;
         }
         let shapes = under_hud.as_ref().unwrap_or(ctx).layer_painter(egui::LayerId::new(egui::Order::Middle, "matinee".into())).with_clip_rect(rect);
-        for OverlayTitle { material, color: [r, g, b, a], size, at: [x, y], alpha } in titles {
-            let Some((id, texels)) = self.texture(&material, source, stores) else { continue };
-            let width = size * rect.width();
-            let height = width * texels.y / texels.x.max(1.0);
-            let centre = rect.min + egui::vec2(x * rect.width(), y * rect.height());
-            let area = egui::Rect::from_center_size(centre, egui::vec2(width, height));
-            let tint = egui::Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * alpha.clamp(0.0, 1.0)) as u8);
-            shapes.image(id, area, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+        let tint = |[r, g, b, a]: [u8; 4], alpha: f32| egui::Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * alpha.clamp(0.0, 1.0)) as u8);
+        let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        for effect in &screen.effects {
+            match effect {
+                CameraEffect::MotionBlur(_) => {}
+                CameraEffect::Overlay(Overlay { material, colour, alpha }) => {
+                    let Some((id, _)) = self.texture(material, source, stores) else { continue };
+                    shapes.image(id, rect, whole, tint(*colour, *alpha));
+                }
+                CameraEffect::Title(Title { material, colour, size, at: [x, y], alpha, .. }) => {
+                    let Some((id, texels)) = self.texture(material, source, stores) else { continue };
+                    // Retail divides by the screen's shape as a whole number: 2:1 and wider screens halve the title.
+                    let width = (size * rect.width()).trunc() / (rect.width() / rect.height()).trunc().max(1.0);
+                    let height = width * texels.y / texels.x.max(1.0);
+                    let centre = rect.min + egui::vec2(x * rect.width(), y * rect.height());
+                    shapes.image(id, egui::Rect::from_center_size(centre, egui::vec2(width, height)), whole, tint(*colour, *alpha));
+                }
+            }
         }
-        if cover > 0.0 {
-            let [r, g, b] = fog.map(p2_math::color_byte);
-            shapes.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(r, g, b, p2_math::color_byte(cover)));
+        if let Some(Flash { colour, alpha }) = screen.flash {
+            let [r, g, b] = colour.map(p2_math::color_byte);
+            shapes.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(r, g, b, p2_math::color_byte(alpha)));
         }
     }
 
@@ -341,15 +331,15 @@ mod tests {
         let mut contexts = state.get_mut(&mut world).expect("the egui stores");
         let mut images = Assets::<Image>::default();
         let mut painter = CanvasPainter::default();
-        let title = OverlayTitle { material: "t".to_owned(), color: [255; 4], size: 0.5, at: [0.5; 2], alpha: 1.0 };
-        let overlay = Overlay { flash_scale: 0.25, flash_fog: [1.0; 3], titles: vec![title] };
+        let title = Title { material: "t".to_owned(), colour: [255; 4], size: 0.5, at: [0.5; 2], style: Some(ERenderStyle::Alpha), alpha: 1.0 };
+        let overlay = ScreenEffects { effects: vec![CameraEffect::Title(title)], flash: Some(Flash { colour: [1.0; 3], alpha: 0.75 }) };
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 480.0));
         let ctx = egui::Context::default();
         let mut view = MainView::default();
         let mut painted = |source: &mut Reads| {
             ctx.begin_pass(egui::RawInput::default());
             let mut stores = CanvasStores { contexts: &mut contexts, images: &mut images };
-            painter.paint_overlay(&ctx, rect, overlay.clone(), &mut view, source, &mut stores);
+            painter.paint_screen_effects(&ctx, rect, &overlay, &mut view, source, &mut stores);
             ctx.end_pass().shapes
         };
         let mut source = Reads { asked: 0, ready: false };
@@ -374,8 +364,8 @@ mod tests {
         below.begin_pass(egui::RawInput::default());
         hud.begin_pass(egui::RawInput::default());
         let mut stores = CanvasStores { contexts: &mut contexts, images: &mut images };
-        let overlay = Overlay { flash_scale: 0.5, flash_fog: [0.0; 3], titles: Vec::new() };
-        CanvasPainter::default().paint_overlay(&hud, rect, overlay, &mut view, &mut Reads { asked: 0, ready: true }, &mut stores);
+        let overlay = ScreenEffects { effects: Vec::new(), flash: Some(Flash { colour: [0.0; 3], alpha: 0.5 }) };
+        CanvasPainter::default().paint_screen_effects(&hud, rect, &overlay, &mut view, &mut Reads { asked: 0, ready: true }, &mut stores);
         assert!(view.canvas_below[0], "the lowest layer is not turned on");
         assert!(hud.end_pass().shapes.is_empty());
         assert_eq!(below.end_pass().shapes.len(), 1);

@@ -197,14 +197,14 @@ pub(crate) struct ScreenStep<'a> {
 }
 
 impl ScreenStep<'_> {
-    pub(crate) fn draw_into(self, ctx: &mut RenderContext<'_, '_>, view: &TextureView, offset: u32) {
+    pub(crate) fn draw_into(self, ctx: &mut RenderContext<'_, '_>, targets: &[&TextureView], offset: u32) {
         let diagnostics = ctx.diagnostic_recorder();
         let diagnostics = diagnostics.as_deref();
         let span = diagnostics.time_span(ctx.command_encoder(), self.label);
         {
             let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
                 label: Some(self.label),
-                color_attachments: &[Some(RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+                color_attachments: &targets.iter().map(|&view| Some(RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: Operations::default() })).collect::<Vec<_>>(),
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,

@@ -15,6 +15,23 @@ fn gain_is_full_inside_the_radius_then_inverse() {
 }
 
 #[test]
+fn a_skip_drops_the_scene_sounds_an_untaken_frame_still_holds() {
+    let sound = |in_scene| {
+        let played = PlayedSound { actor: None, sound: String::new(), slot: 0, volume: 1.0, radius: 1.0, pitch: 1.0, attenuate: false, no_override: false, allow_pause: true, occlusion: p2_vm::ESoundOcclusion::Default, flashbang: None, location: None, max_priority: false, in_scene };
+        (played, None)
+    };
+    let mut old = Kept { sounds: vec![sound(true), sound(false)], ..Default::default() };
+    let mut new = Kept { sounds: vec![sound(true)], sound_stop: Some(p2_vm::SoundStop::Scene), ..Default::default() };
+    new.carry_from(&mut old);
+    assert_eq!(new.sounds.iter().map(|(played, _)| played.in_scene).collect::<Vec<_>>(), [false, true]);
+    assert_eq!(new.sound_stop, Some(p2_vm::SoundStop::Scene));
+    let mut restarted = Kept { sound_stop: Some(p2_vm::SoundStop::All), ..Default::default() };
+    restarted.carry_from(&mut new);
+    assert!(restarted.sounds.is_empty());
+    assert_eq!(restarted.sound_stop, Some(p2_vm::SoundStop::All));
+}
+
+#[test]
 fn ambient_gain_takes_the_sound_volume_setting_too() {
     assert!((ambient_gain(1.0, 1.0, 0.1) - 0.1).abs() < 1e-6);
     assert_eq!(ambient_gain(1.0, 2.0, 1.0), 1.0);
@@ -117,7 +134,7 @@ fn steps_are_even_over_alternating_frame_times() {
 fn the_look_runs_ahead_only_while_every_tick_turns_alike() {
     let mut look = LookAhead::default();
     let mut rotation = p2_math::Rotator { pitch: 0, yaw: 65000, roll: 0 };
-    let view = |rotation, interpolating| p2_vm::PlayerView { actor: None, location: p2_math::Vector::ZERO, rotation, behind: false, interpolating, bob_time: 0.0 };
+    let view = |rotation, interpolating| p2_vm::PlayerView { actor: None, location: p2_math::Vector::ZERO, rotation, behind: false, interpolating, cutscene: interpolating, bob_time: 0.0 };
     for interpolating in [true, false] {
         look.learn(&view(rotation, interpolating));
         for _ in 0..LOOK_SAMPLES {

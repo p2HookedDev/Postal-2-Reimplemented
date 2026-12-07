@@ -281,15 +281,15 @@ impl<L: LoaderRef> Vm<L> {
             Native::ScreenToWorld => {
                 let Vector { x, y, .. } = vec3(args.first());
                 let (_, rotation) = self.camera();
-                let fov = self.player().map_or(90.0, |p| self.store.float_of(p, Prop::FovAngle));
+                let fov = self.player_fov().unwrap_or(crate::DEFAULT_FOV);
                 let (width, height) = self.media.canvas.object.map_or((0, 0), |c| (self.store.int_of(c, Prop::SizeX), self.store.int_of(c, Prop::SizeY)));
-                Value::Vector(screen_to_near_plane([x, y], [width as f32, height as f32], if fov > 0.0 { fov } else { 90.0 }, rotation))
+                Value::Vector(screen_to_near_plane([x, y], [width as f32, height as f32], fov, rotation))
             }
             Native::PlayFlashbangSound => {
                 if let Some(sound) = object_arg(args, 0) {
                     let volume = self.sound_volume().clamp(0.0, 1.0);
                     let sound = self.store.object(sound).path.clone();
-                    let played = crate::PlayedSound { actor: Some(this), sound, slot: 0, volume, radius: crate::natives::AUDIO_DEFAULT_RADIUS, pitch: 1.0, attenuate: false, no_override: false, allow_pause: true, occlusion: crate::ESoundOcclusion::None, flashbang: Some(float_arg(args, 1).max(0.0)), location: None, max_priority: false };
+                    let played = crate::PlayedSound { actor: Some(this), sound, slot: 0, volume, radius: crate::natives::AUDIO_DEFAULT_RADIUS, pitch: 1.0, attenuate: false, no_override: false, allow_pause: true, occlusion: crate::ESoundOcclusion::None, flashbang: Some(float_arg(args, 1).max(0.0)), location: None, max_priority: false, in_scene: self.sound_in_scene(Some(this)) };
                     self.subtitle_insert_sound(played.actor, &played.sound);
                     self.host.commands.push(HostCommand::Sound(played));
                 }

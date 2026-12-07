@@ -23,6 +23,7 @@ pub struct FrameFacts {
     pub glows: Vec<GlowSource>,
     pub fov: f32,
     pub volume_fog: Option<ZoneFog>,
+    pub motion_blur: Option<p2_vm::MotionBlur>,
 }
 
 impl FrameFacts {

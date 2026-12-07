@@ -6,11 +6,13 @@ use rustc_hash::FxHashMap;
 use p2_script::flags::{CPF_CONFIG, CPF_GLOBAL_CONFIG};
 use p2_script::{StructLayout, Type};
 
+use crate::input::{INPUT_CLASS, INPUT_SECTION};
 use crate::{ClassId, Error, HostCommand, LoaderRef, NameId, ObjectId, Value, Vm};
 
 const SETTINGS: &str = "settings";
 const USER: &str = "user";
 pub const VIEWPORT_MANAGER: &str = "ini:Engine.Engine.ViewportManager";
+const SCREEN_FLASHES: &str = "ScreenFlashes";
 pub const RENDER_DEVICE: &str = "ini:Engine.Engine.RenderDevice";
 pub(crate) const NONE_TEXT: &str = p2_package::NAME_NONE;
 
@@ -36,7 +38,14 @@ pub(crate) struct Configs {
     files: BTreeMap<String, Ini>,
     changed: bool,
     audio: AudioSettings,
+    no_screen_flashes: bool,
     enums: FxHashMap<String, Arc<[String]>>,
+}
+
+impl Configs {
+    pub(crate) fn screen_flashes(&self) -> bool {
+        !self.no_screen_flashes
+    }
 }
 
 struct AudioSettings {
@@ -44,24 +53,31 @@ struct AudioSettings {
     sound_volume: f32,
     ambient_volume: f32,
     channels: usize,
+    reverse_stereo: bool,
 }
 
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { music_volume: 1.0, sound_volume: 1.0, ambient_volume: 1.0, channels: 32 }
+        Self { music_volume: 1.0, sound_volume: 1.0, ambient_volume: 1.0, channels: 32, reverse_stereo: false }
     }
 }
 
 impl<L: LoaderRef> Vm<L> {
     pub fn add_config(&mut self, name: &str, ini: Ini) {
-        if name.eq_ignore_ascii_case(USER) {
-            self.host.input.bind(&ini);
-        }
         self.host.configs.files.insert(name.to_ascii_lowercase(), ini);
-        self.refresh_audio_settings();
+        if [USER, SETTINGS].iter().any(|bound| name.eq_ignore_ascii_case(bound)) {
+            self.rebind_keys();
+        }
+        self.refresh_cached_settings();
     }
 
-    fn refresh_audio_settings(&mut self) {
+    fn rebind_keys(&mut self) {
+        let files = &self.host.configs.files;
+        let layers: Vec<&Ini> = [USER, SETTINGS].iter().filter_map(|name| files.get(*name)).collect();
+        self.host.input.bind(&layers);
+    }
+
+    fn refresh_cached_settings(&mut self) {
         let value = |key: &str| self.config_value("ALAudio.ALAudioSubsystem", key);
         let volume = |key: &str| value(key).and_then(|v| v.trim().parse().ok()).unwrap_or(1.0);
         let audio = AudioSettings {
@@ -69,8 +85,11 @@ impl<L: LoaderRef> Vm<L> {
             sound_volume: volume("SoundVolume"),
             ambient_volume: volume("AmbientVolume"),
             channels: value("Channels").and_then(|v| v.trim().parse().ok()).unwrap_or(32),
+            reverse_stereo: value("ReverseStereo").is_some_and(|v| ini_truthy(v.trim())),
         };
         self.host.configs.audio = audio;
+        let flashes = self.config_value(&self.command_class_path(VIEWPORT_MANAGER), SCREEN_FLASHES);
+        self.host.configs.no_screen_flashes = !flashes.is_some_and(|value| ini_truthy(value.trim()));
     }
 
     pub fn take_changed_settings(&mut self) -> Option<Ini> {
@@ -109,6 +128,10 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn audio_channels(&self) -> usize {
         self.host.configs.audio.channels
+    }
+
+    pub fn reverse_stereo(&self) -> bool {
+        self.host.configs.audio.reverse_stereo
     }
 
     pub(crate) fn ini_name(&self, reference: &str) -> Option<String> {
@@ -287,6 +310,11 @@ impl<L: LoaderRef> Vm<L> {
         let mut parts = query.trim().splitn(3, ' ');
         let (Some(path), Some(property), text) = (parts.next(), parts.next(), parts.next().unwrap_or("").trim()) else { return };
         let path = self.command_class_path(path);
+        if [INPUT_CLASS, INPUT_SECTION].iter().any(|input| path.eq_ignore_ascii_case(input)) {
+            self.save_setting(INPUT_SECTION, property, text);
+            self.rebind_keys();
+            return;
+        }
         let Some((package, class)) = path.split_once('.') else { return };
         let Ok(class) = self.find_class(package, class) else {
             self.save_setting(&path, property, text);
@@ -381,7 +409,7 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn save_setting(&mut self, section: &str, key: &str, value: &str) {
         self.host.configs.files.entry(SETTINGS.to_owned()).or_default().set(section, key, value);
         self.host.configs.changed = true;
-        self.refresh_audio_settings();
+        self.refresh_cached_settings();
     }
 
     pub(crate) fn save_config(&mut self, object: ObjectId, defaults: bool) {
@@ -414,7 +442,7 @@ impl<L: LoaderRef> Vm<L> {
                     let texts: Vec<String> = items.iter().map(|item| self.export_text(inner, item)).collect();
                     self.host.configs.files.entry(SETTINGS.to_owned()).or_default().set_all(&section, &name, &texts);
                     self.host.configs.changed = true;
-                    self.refresh_audio_settings();
+                    self.refresh_cached_settings();
                 }
                 (_, Some(Value::Array(items))) if dim > 1 => {
                     for (i, item) in items.iter().enumerate() {
@@ -623,6 +651,34 @@ MusicVolume=0.1
 MusicVolume=0
 "));
         assert_eq!(play(&mut vm, 0.0), (Some(Value::Int(0)), vec![]));
+    }
+
+    #[test]
+    fn a_key_set_from_the_controls_menu_is_bound_at_once_and_after_a_restart() {
+        let empty = std::env::temp_dir();
+        let loader = Loader::new(&empty, &[]).unwrap();
+        let user = Ini::parse("[Engine.Input]\nW=MoveForward\nSpace=Jump\n");
+        let mut vm = Vm::new(&loader);
+        vm.add_config("User", user.clone());
+        vm.set_command("Input W Jump");
+        vm.set_command("input Space ");
+        assert_eq!((vm.key_binding("w"), vm.key_binding("space")), (Some("Jump"), None));
+        let saved = vm.take_changed_settings().expect("the binding is saved");
+        let mut restarted = Vm::new(&loader);
+        restarted.add_config("User", user);
+        restarted.add_config("Settings", saved);
+        assert_eq!((restarted.key_binding("w"), restarted.key_binding("space")), (Some("Jump"), None));
+    }
+
+    #[test]
+    fn screen_flashes_follow_the_client_section_and_are_off_without_the_key() {
+        let empty = std::env::temp_dir();
+        let loader = Loader::new(&empty, &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        vm.add_config("System", Ini::parse("[Engine.Engine]\nViewportManager=WinDrv.WindowsClient\n"));
+        assert!(!vm.host.configs.screen_flashes());
+        vm.add_config("System", Ini::parse("[Engine.Engine]\nViewportManager=WinDrv.WindowsClient\n[WinDrv.WindowsClient]\nScreenFlashes=True\n"));
+        assert!(vm.host.configs.screen_flashes());
     }
 
     #[test]

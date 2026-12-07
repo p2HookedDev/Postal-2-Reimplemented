@@ -417,7 +417,7 @@ impl PlayWorld {
     }
 
     pub fn cutscene(&self) -> bool {
-        self.frame.view.as_ref().is_some_and(|view| view.interpolating)
+        self.frame.view.as_ref().is_some_and(|view| view.cutscene)
     }
 
     pub fn drawn(&self, actor: ObjectId) -> bool {

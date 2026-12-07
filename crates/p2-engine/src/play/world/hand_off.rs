@@ -94,8 +94,8 @@ impl PlayWorld {
         std::mem::take(&mut self.frame.kept.emitter_changes)
     }
 
-    pub fn screen_overlay(&self) -> Option<Overlay> {
-        self.frame.overlay.clone()
+    pub fn screen_effects(&self) -> Option<&p2_vm::ScreenEffects> {
+        self.frame.screen.as_ref()
     }
 
     pub fn take_set_mouse(&mut self) -> Option<[f32; 2]> {

@@ -7,7 +7,7 @@ use p2_script::flags::{CPF_INPUT, CPF_OPTIONAL_PARM, FUNC_EXEC};
 
 use p2_math::{Rotator, Vector};
 use crate::object::Stamp;
-use crate::Prop;
+use crate::{Kind, Prop};
 use crate::{Error, LoaderRef, ObjectId, Value, Vm, zero_slot};
 
 /// Retail builds a mirror's, warp's or sky's scene with no view actor, so there the owner rule sees no owner.
@@ -23,9 +23,15 @@ pub struct PlayerView {
     pub location: Vector,
     pub rotation: Rotator,
     pub behind: bool,
+    /// The controller or its pawn is interpolating: retail's script stops mouse look on this.
     pub interpolating: bool,
+    /// A scene films through this controller: it is interpolating and some scene's viewer.
+    pub cutscene: bool,
     pub bob_time: f32,
 }
+
+/// The player controller's field of view when the game has set none (retail's class default).
+pub const DEFAULT_FOV: f32 = 85.0;
 
 const AXIS_RATE: f32 = 20.0;
 const ANALOG_SCALE: f32 = 0.01;
@@ -112,6 +118,10 @@ impl BoundCommands {
     }
 }
 
+/// The class console `set` names for key bindings, and the ini section they live in.
+pub(crate) const INPUT_CLASS: &str = "Input";
+pub(crate) const INPUT_SECTION: &str = "Engine.Input";
+
 #[derive(Debug, Default)]
 pub(crate) struct Input {
     keys: FxHashMap<String, Arc<BoundCommands>>,
@@ -127,10 +137,11 @@ impl Input {
         self.player = None;
     }
 
-    pub(crate) fn bind(&mut self, user: &Ini) {
+    /// Each layer's keys replace the ones before it; an empty key unbinds it.
+    pub(crate) fn bind(&mut self, layers: &[&Ini]) {
         self.keys.clear();
         self.aliases.clear();
-        for (key, value) in user.section("Engine.Input") {
+        for (key, value) in layers.iter().flat_map(|ini| ini.section(INPUT_SECTION)) {
             if key.to_ascii_lowercase().starts_with("aliases[") {
                 let (mut command, mut alias) = (String::new(), String::new());
                 for (name, text) in crate::config::tuple_fields(value) {
@@ -143,7 +154,9 @@ impl Input {
                 if !command.is_empty() && !alias.is_empty() && !alias.eq_ignore_ascii_case(crate::config::NONE_TEXT) {
                     self.aliases.push((alias, Arc::new(BoundCommands::parse(&command))));
                 }
-            } else if !value.is_empty() {
+            } else if value.is_empty() {
+                self.keys.remove(&key.to_ascii_lowercase());
+            } else {
                 self.keys.insert(key.to_ascii_lowercase(), Arc::new(BoundCommands::parse(value)));
             }
         }
@@ -172,8 +185,15 @@ impl<L: LoaderRef> Vm<L> {
         let location = crate::natives::vec3(out.get(1));
         let rotation = crate::natives::rot3(out.get(2));
         let interpolating = [Some(player), self.store.object_of(player, Prop::Pawn)].into_iter().flatten().any(|actor| self.store.flag_of(actor, Prop::bInterpolating));
+        let cutscene = self.store.flag_of(player, Prop::bInterpolating)
+            && self.actors().any(|actor| self.store.is_a(actor, Kind::SceneManager) && !self.store.is_deleted(actor) && self.store.object_of(actor, Prop::Viewer) == Some(player));
         let bob_time = self.store.object_of(player, Prop::Pawn).map_or(0.0, |pawn| self.store.float_of(pawn, Prop::BobTime));
-        Ok(Some(PlayerView { actor, location, rotation, behind: self.store.flag_of(player, Prop::bBehindView), interpolating, bob_time }))
+        Ok(Some(PlayerView { actor, location, rotation, behind: self.store.flag_of(player, Prop::bBehindView), interpolating, cutscene, bob_time }))
+    }
+
+    pub fn player_fov(&self) -> Option<f32> {
+        let fov = self.store.float_of(self.player()?, Prop::FovAngle);
+        (fov > 0.0).then_some(fov)
     }
 
     pub fn filtered_from_view(&self, actor: ObjectId, view: Option<&PlayerView>, scene: ViewScene, hud_drawn: &[ObjectId]) -> bool {
@@ -584,7 +604,7 @@ mod tests {
         vm.store.set(pawn, Prop::bOwnerNoSee, Value::Bool(true));
         vm.store.set(weapon, Prop::bOnlyOwnerSee, Value::Bool(true));
         vm.store.set(hidden, Prop::bHidden, Value::Bool(true));
-        let view = PlayerView { actor: Some(controller), location: Vector::default(), rotation: Rotator::default(), behind: false, interpolating: false, bob_time: 0.0 };
+        let view = PlayerView { actor: Some(controller), location: Vector::default(), rotation: Rotator::default(), behind: false, interpolating: false, cutscene: false, bob_time: 0.0 };
         let filtered = |scene| [pawn, weapon, hidden].map(|actor| vm.filtered_from_view(actor, Some(&view), scene, &[]));
         assert_eq!(filtered(ViewScene::Main), [true, false, true]);
         assert_eq!(filtered(ViewScene::Child), [false, true, true]);
@@ -618,9 +638,16 @@ mod tests {
              Aliases[32]=(Command=\"\",Alias=\"None\")\nW=MoveForward\nX=\n",
         );
         let mut input = Input::default();
-        input.bind(&ini);
+        input.bind(&[&ini]);
         assert_eq!(input.keys.get("w").map(|commands| &*commands.text), Some("MoveForward"));
         assert!(!input.keys.contains_key("x"));
+        let rebound = Ini::parse("[Engine.Input]
+W=
+X=Jump
+");
+        input.bind(&[&ini, &rebound]);
+        assert!(!input.keys.contains_key("w"));
+        assert_eq!(input.keys.get("x").map(|commands| &*commands.text), Some("Jump"));
         assert_eq!(input.aliases, [("MoveForward".to_owned(), Arc::new(BoundCommands::parse("Axis aBaseY  Speed=+1200.0")))]);
     }
 

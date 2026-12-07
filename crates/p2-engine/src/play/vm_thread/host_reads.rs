@@ -101,16 +101,6 @@ impl Simulation {
         Some(CanvasMesh { path, skins, follow })
     }
 
-    pub(in crate::play) fn screen_overlay(&self) -> Option<Overlay> {
-        let overlay = self.vm.screen_overlay(self.vm.player()?);
-        let titles = overlay
-            .titles
-            .iter()
-            .filter_map(|t| Some(OverlayTitle { material: self.vm.store.object(t.material?).path.clone(), color: t.color, size: t.size, at: [t.x, t.y], alpha: t.alpha }))
-            .collect();
-        Some(Overlay { flash_scale: overlay.flash_scale, flash_fog: overlay.flash_fog, titles })
-    }
-
     pub(in crate::play) fn actor_pose(&mut self, actor: ObjectId) -> Option<ActorPose> {
         self.vm.anim_channel(actor, 0)?;
         let base = self.pose_of(actor, 0);

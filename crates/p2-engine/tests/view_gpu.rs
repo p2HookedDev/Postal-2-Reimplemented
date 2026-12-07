@@ -666,7 +666,7 @@ mod monday {
                 continue;
             }
             let world = app.world().resource::<Play>().world();
-            let flash = world.and_then(|world| world.screen_overlay()).map(|overlay| (overlay.flash_scale, overlay.flash_fog, overlay.titles.len()));
+            let flash = world.and_then(|world| world.screen_effects()).map(|screen| (screen.flash.map_or(0.0, |flash| flash.alpha), screen.flash.map_or([0.0; 3], |flash| flash.colour), screen.effects.len()));
             let picture = (frame % 30 == 0).then(|| latest.lock().expect("lock").clone());
             samples.push(Sample { frame, picture, flash, cutscene: world.is_some_and(|world| world.cutscene()), level_time: world.map(|world| world.level_time()) });
         }

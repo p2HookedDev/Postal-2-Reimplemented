@@ -300,7 +300,7 @@ fn reflect(
             &BindGroupEntries::sequential((post.source, &pipeline.sampler, depth, normals, uniform)),
         )
     });
-    ScreenStep { label: LABEL, pipeline: render_pipeline, bind_group }.draw_into(&mut ctx, post.destination, offset.0);
+    ScreenStep { label: LABEL, pipeline: render_pipeline, bind_group }.draw_into(&mut ctx, &[post.destination], offset.0);
 }
 
 #[cfg(test)]

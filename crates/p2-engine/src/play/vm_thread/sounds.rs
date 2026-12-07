@@ -91,6 +91,7 @@ impl Simulation {
         frame.zone_sounds = self.view.and_then(|view| self.zone_sounds(view.location));
         self.send_sound_files(frame, &new_paths);
         frame.audio_channels = self.vm.audio_channels();
+        frame.stereo = if self.vm.reverse_stereo() { sound::Stereo::Reversed } else { sound::Stereo::Normal };
     }
 }
 

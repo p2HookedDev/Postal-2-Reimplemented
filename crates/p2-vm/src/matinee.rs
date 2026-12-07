@@ -1,7 +1,8 @@
 use p2_math::{RETAIL_UNITS_PER_TURN, Rotator, Vector};
 use crate::interp::{float, int};
 use crate::natives::vec3;
-use crate::enums::{ECamOrientation, ESAStatus};
+use crate::enums::{ECamOrientation, EPathStyle, ESAStatus, ESceneProp};
+use crate::screen::{COLOR_CHANNELS, FLASH_SCALE};
 
 use crate::{Encroachment, Error, Kind, LoaderRef, NameId, ObjectId, Prop, Value, Vm};
 
@@ -10,18 +11,89 @@ const LAST_SAMPLE: i32 = SAMPLES as i32 - 1;
 const MIN_PCT: f32 = 1e-4;
 const MAX_PCT: f32 = 100.0;
 const SKIP_MARGIN: f32 = 0.01;
+// A linear move's control points sit a third of the way in from each end; retail's divisor is unread (unverified).
+const LINEAR_CONTROL_SPLIT: f32 = 3.0;
 const CAM_ORIENTATION: &str = "CamOrientation";
 const PREV_ORIENTATION: &str = "PrevOrientation";
 const ORIENTATIONS: [&str; 2] = [CAM_ORIENTATION, PREV_ORIENTATION];
-const ORIENTATION_MODE: [&str; 2] = [CAM_ORIENTATION, CAM_ORIENTATION];
-const LOOK_AT: [&str; 2] = [CAM_ORIENTATION, "LookAt"];
-const STARTING_ROTATION: [&str; 2] = [CAM_ORIENTATION, "StartingRotation"];
 const ROT_INTERPOLATOR: &str = "RotInterpolator";
 const AXES: [&str; 3] = ["X", "Y", "Z"];
-const FLASH_SCALE: [&str; 2] = ["FlashScale", AXES[0]];
 const RANGE_MIN: &str = "Min";
 const RANGE_MAX: &str = "Max";
-const COLOR_CHANNELS: [&str; 4] = ["R", "G", "B", "A"];
+const FADE_COLOR: &str = "FadeColor";
+const FOV_RANGE: &str = "FOV";
+const SCENE_SPEED_RANGE: &str = "SceneSpeed";
+const GAME_SPEED_RANGE: &str = "GameSpeed";
+const SHAKE_RANGE: &str = "Shake";
+
+#[derive(Clone, Copy)]
+enum Orientation {
+    Mode,
+    LookAt,
+    LookAtTag,
+    EaseInTime,
+    ReversePitch,
+    ReverseYaw,
+    ReverseRoll,
+    Action,
+    PctInStart,
+    PctInEnd,
+    PctInDuration,
+    StartingRotation,
+}
+
+impl Orientation {
+    const REVERSE: [Self; 3] = [Self::ReversePitch, Self::ReverseYaw, Self::ReverseRoll];
+
+    fn of(self, holder: &'static str) -> [&'static str; 2] {
+        let member = match self {
+            Self::Mode => "CamOrientation",
+            Self::LookAt => "LookAt",
+            Self::LookAtTag => "LookAtTag",
+            Self::EaseInTime => "EaseIntime",
+            Self::ReversePitch => "bReversePitch",
+            Self::ReverseYaw => "bReverseYaw",
+            Self::ReverseRoll => "bReverseRoll",
+            Self::Action => "MA",
+            Self::PctInStart => "PctInStart",
+            Self::PctInEnd => "PctInEnd",
+            Self::PctInDuration => "PctInDuration",
+            Self::StartingRotation => "StartingRotation",
+        };
+        [holder, member]
+    }
+
+    fn current(self) -> [&'static str; 2] {
+        self.of(CAM_ORIENTATION)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SubAction {
+    Orientation,
+    Fade,
+    Fov,
+    SceneSpeed,
+    GameSpeed,
+    CameraShake,
+    Trigger,
+    CameraEffect,
+    Title,
+    SceneProps,
+}
+
+const SUB_ACTIONS: [(Kind, SubAction); 10] = [
+    (Kind::SubActionOrientation, SubAction::Orientation),
+    (Kind::SubActionFade, SubAction::Fade),
+    (Kind::SubActionFOV, SubAction::Fov),
+    (Kind::SubActionSceneSpeed, SubAction::SceneSpeed),
+    (Kind::SubActionGameSpeed, SubAction::GameSpeed),
+    (Kind::SubActionCameraShake, SubAction::CameraShake),
+    (Kind::SubActionTrigger, SubAction::Trigger),
+    (Kind::SubActionCameraEffect, SubAction::CameraEffect),
+    (Kind::SubActionTitle, SubAction::Title),
+    (Kind::SubActionSceneProps, SubAction::SceneProps),
+];
 
 #[derive(Clone, Copy)]
 enum Interpolator {
@@ -45,24 +117,6 @@ impl Interpolator {
         };
         [ROT_INTERPOLATOR, member]
     }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ScreenOverlay {
-    pub flash_scale: f32,
-    pub flash_fog: [f32; 3],
-    pub titles: Vec<TitleOverlay>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct TitleOverlay {
-    pub material: Option<ObjectId>,
-    pub color: [u8; 4],
-    pub size: f32,
-    pub x: f32,
-    pub y: f32,
-    pub style: u8,
-    pub alpha: f32,
 }
 
 fn rotation(v: Vector) -> [f32; 3] {
@@ -138,14 +192,14 @@ impl<L: LoaderRef> Vm<L> {
         let Some(to) = self.next_action(scene, from).filter(|&to| to != from) else { return Vec::new() };
         let (Some(start), Some(end)) = (self.store.object_of(from, Prop::IntPoint), self.store.object_of(to, Prop::IntPoint)) else { return Vec::new() };
         let (p0, p3) = (self.store.vector(start, Prop::Location), self.store.vector(end, Prop::Location));
-        let bezier_style = self.store.is_a(to, Kind::ActionMoveCamera) && self.store.byte_of(to, Prop::PathStyle) != 0;
+        let bezier_style = self.store.is_a(to, Kind::ActionMoveCamera) && EPathStyle::from_byte(self.store.byte_of(to, Prop::PathStyle)) == Some(EPathStyle::Bezier);
         let (p1, p2) = if bezier_style {
             ((p0 + self.store.vector(from, Prop::StartControlPoint)), (p3 + self.store.vector(to, Prop::EndControlPoint)))
         } else {
             let difference = p3 - p0;
             let length = difference.size();
             let direction = if length * length > 1e-8 { difference * (1.0 / length) } else { difference };
-            let third = direction * (length / 3.0);
+            let third = direction * (length / LINEAR_CONTROL_SPLIT);
             ((p0 + third), (p3 - third))
         };
         let (samples, length) = bezier([p0, p1, p2, p3], SAMPLES);
@@ -183,15 +237,15 @@ impl<L: LoaderRef> Vm<L> {
             for sub_action in self.store.object_list(action, Prop::SubActions) {
                 let delay = self.store.float_of(sub_action, Prop::Delay);
                 let (first, last) = ((delay + start) / total, (delay + start + self.store.float_of(sub_action, Prop::Duration)) / total);
-                self.store.set(sub_action, Prop::Status, Value::Byte(0));
+                self.store.set(sub_action, Prop::Status, Value::Byte(ESAStatus::Waiting as u8));
                 self.store.set(sub_action, Prop::PctStarting, Value::Float(first));
                 self.store.set(sub_action, Prop::PctEnding, Value::Float(last));
                 self.store.set(sub_action, Prop::PctDuration, Value::Float(last - first));
                 if self.store.is_a(sub_action, Kind::SubActionOrientation) {
-                    let ease_end = self.float_at(sub_action, &[CAM_ORIENTATION, "EaseIntime"]) / total + first;
-                    self.store.set_path(sub_action, &[CAM_ORIENTATION, "PctInStart"], Value::Float(first));
-                    self.store.set_path(sub_action, &[CAM_ORIENTATION, "PctInEnd"], Value::Float(ease_end));
-                    self.store.set_path(sub_action, &[CAM_ORIENTATION, "PctInDuration"], Value::Float(ease_end - first));
+                    let ease_end = self.float_at(sub_action, &Orientation::EaseInTime.current()) / total + first;
+                    for (member, value) in [(Orientation::PctInStart, first), (Orientation::PctInEnd, ease_end), (Orientation::PctInDuration, ease_end - first)] {
+                        self.store.set_path(sub_action, &member.current(), Value::Float(value));
+                    }
                 }
                 all.push(Value::Object(Some(sub_action)));
             }
@@ -222,13 +276,12 @@ impl<L: LoaderRef> Vm<L> {
     fn scene_ended(&mut self, scene: ObjectId) -> Result<(), Error> {
         self.store.set(scene, Prop::bIsRunning, Value::Bool(false));
         self.store.set(scene, Prop::bIsSceneStarted, Value::Bool(false));
-        self.store.set_path(scene, &[PREV_ORIENTATION, "MA"], Value::Int(0));
+        self.store.set_path(scene, &Orientation::Action.of(PREV_ORIENTATION), Value::Int(0));
         self.event(scene, crate::states::Event::SceneEnded, Vec::new())?;
         for action in self.store.object_list(scene, Prop::Actions) {
             for sub_action in self.store.object_list(action, Prop::SubActions) {
-                let looks = self.store.get_path(sub_action, &ORIENTATION_MODE) == Some(Value::Byte(ECamOrientation::LookAtActor as u8));
-                if self.store.is_a(sub_action, Kind::SubActionOrientation) && looks {
-                    self.store.set_path(sub_action, &LOOK_AT, Value::Object(None));
+                if self.store.is_a(sub_action, Kind::SubActionOrientation) && self.orientation_mode(sub_action) == Some(ECamOrientation::LookAtActor) {
+                    self.store.set_path(sub_action, &Orientation::LookAt.current(), Value::Object(None));
                 }
             }
         }
@@ -240,6 +293,10 @@ impl<L: LoaderRef> Vm<L> {
             self.store.set(level, Prop::TimeDilation, speed);
         }
         Ok(())
+    }
+
+    pub(crate) fn sound_in_scene(&self, actor: Option<ObjectId>) -> bool {
+        actor.is_some() && self.actors().any(|actor| self.store.is_a(actor, Kind::SceneManager) && !self.store.is_deleted(actor) && self.store.flag_of(actor, Prop::bIsRunning))
     }
 
     pub(crate) fn scene_tick(&mut self, scene: ObjectId, delta: f32) -> Result<(), Error> {
@@ -270,6 +327,7 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.flag_of(scene, Prop::bLetPlayerSkip) && viewer_controller && self.store.byte_of(viewer, Prop::bWantsToSkip) != 0 {
             self.store.set(viewer, Prop::bWantsToSkip, Value::Byte(0));
             self.store.set(scene, Prop::CurrentTime, Value::Float(total - SKIP_MARGIN));
+            self.host.commands.push(crate::HostCommand::StopSounds(crate::SoundStop::Scene));
         }
         let pct = self.store.float_of(scene, Prop::CurrentTime) / total;
         self.store.set(scene, Prop::PctSceneComplete, Value::Float(pct));
@@ -345,26 +403,28 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    fn change_orientation(&mut self, scene: ObjectId, mut orientation: Value) {
-        let Value::Struct(members) = &mut orientation else { return };
-        let looks = members.first() == Some(&Value::Byte(ECamOrientation::LookAtActor as u8));
-        if looks
-            && members.get(1) == Some(&Value::Object(None))
-            && let Some(&Value::Name(tag)) = members.get(2)
+    fn orientation_mode(&self, holder: ObjectId) -> Option<ECamOrientation> {
+        self.store.get_path(holder, &Orientation::Mode.current()).and_then(|v| ECamOrientation::from_byte(int(&v) as u8))
+    }
+
+    fn change_orientation(&mut self, scene: ObjectId, sub_action: ObjectId) {
+        let Some(orientation) = self.store.get(sub_action, Prop::CamOrientation) else { return };
+        self.store.set(scene, Prop::CamOrientation, orientation);
+        if self.orientation_mode(scene) == Some(ECamOrientation::LookAtActor)
+            && self.store.get_path(scene, &Orientation::LookAt.current()) == Some(Value::Object(None))
+            && let Some(Value::Name(tag)) = self.store.get_path(scene, &Orientation::LookAtTag.current())
             && tag != NameId::NONE
         {
             let found = self.actors().find(|&o| self.store.is_a(o, Kind::Actor) && !self.store.is_deleted(o) && self.store.get(o, Prop::Tag) == Some(Value::Name(tag)));
             if let Some(found) = found {
-                members[1] = Value::Object(Some(found));
+                self.store.set_path(scene, &Orientation::LookAt.current(), Value::Object(Some(found)));
             }
         }
-        let ease = members.get(3).map_or(0.0, float);
-        self.store.set(scene, Prop::CamOrientation, orientation);
         if let Some(viewer) = self.store.object_of(scene, Prop::Viewer) {
             let rotation = self.store.rotator_of(viewer, Prop::Rotation);
-            self.store.set_path(scene, &STARTING_ROTATION, Value::Rotator(rotation));
+            self.store.set_path(scene, &Orientation::StartingRotation.current(), Value::Rotator(rotation));
         }
-        self.start_rotation_interpolator(scene, ease);
+        self.start_rotation_interpolator(scene, self.float_at(scene, &Orientation::EaseInTime.current()));
     }
 
     fn action_from_pct(&self, scene: ObjectId, pct: f32) -> Option<ObjectId> {
@@ -424,7 +484,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn scene_rotation(&mut self, scene: ObjectId, location: Vector, current: Rotator, action: Option<ObjectId>, pct: f32) -> Rotator {
         let along = self.action_pct(scene, pct);
-        let mode = self.store.get_path(scene, &ORIENTATION_MODE).and_then(|v| ECamOrientation::from_byte(int(&v) as u8));
+        let mode = self.orientation_mode(scene);
         let mut target = <[i32; 3]>::from(current).map(|c| c as f32);
         match (mode, action) {
             (Some(ECamOrientation::FacePath), Some(action)) => {
@@ -436,7 +496,7 @@ impl<L: LoaderRef> Vm<L> {
                 target = rotation(((p2 - p1) * fraction) + ((p1 - p0) * (1.0 - fraction)));
             }
             (Some(ECamOrientation::LookAtActor), _) => {
-                if let Some(Value::Object(Some(look_at))) = self.store.get_path(scene, &LOOK_AT) {
+                if let Some(Value::Object(Some(look_at))) = self.store.get_path(scene, &Orientation::LookAt.current()) {
                     target = rotation(self.store.vector(look_at, Prop::Location) - location);
                 }
             }
@@ -450,9 +510,9 @@ impl<L: LoaderRef> Vm<L> {
             _ => {}
         }
         let alpha = self.float_at(scene, &Interpolator::Value.path());
-        let start = vec3(self.store.get_path(scene, &STARTING_ROTATION));
+        let start = vec3(self.store.get_path(scene, &Orientation::StartingRotation.current()));
         let shake = self.store.vector(scene, Prop::CameraShake);
-        let reverse = ["bReversePitch", "bReverseYaw", "bReverseRoll"].map(|flag| self.store.get_path(scene, &[CAM_ORIENTATION, flag]).is_some_and(|v| int(&v) != 0));
+        let reverse = Orientation::REVERSE.map(|flag| self.store.get_path(scene, &flag.current()).is_some_and(|v| int(&v) != 0));
         [0, 1, 2].map(|i| {
             let mut difference = target[i] - start[i];
             if reverse[i] {
@@ -517,47 +577,50 @@ impl<L: LoaderRef> Vm<L> {
         if !running {
             return Ok(());
         }
+        let Some(&(_, kind)) = SUB_ACTIONS.iter().find(|&&(class, _)| self.store.is_a(sub_action, class)) else { return Ok(()) };
         let viewer = self.store.object_of(scene, Prop::Viewer);
         let controller = viewer.filter(|&viewer| self.store.is_a(viewer, Kind::PlayerController));
-        if self.store.is_a(sub_action, Kind::SubActionOrientation) {
-            if let Some(orientation) = self.store.get(sub_action, Prop::CamOrientation) {
-                self.change_orientation(scene, orientation);
+        match (kind, controller) {
+            (SubAction::Orientation, _) => {
+                self.change_orientation(scene, sub_action);
+                self.store.set(sub_action, Prop::Status, Value::Byte(ESAStatus::Expired as u8));
             }
-            self.store.set(sub_action, Prop::Status, Value::Byte(ESAStatus::Expired as u8));
-        } else if self.store.is_a(sub_action, Kind::SubActionFade) {
-            if let Some(controller) = controller {
+            (SubAction::Fade, Some(controller)) => {
                 let colour: [f32; 3] = std::array::from_fn(|i| {
-                    self.store.get_path(sub_action, &["FadeColor", COLOR_CHANNELS[i]]).map_or(0.0, |v| int(&v) as f32) / 255.0
+                    self.store.get_path(sub_action, &[FADE_COLOR, COLOR_CHANNELS[i]]).map_or(0.0, |v| int(&v) as f32) / 255.0
                 });
                 self.set_vector(controller, Prop::FlashFog, colour.into());
                 let alpha = self.sub_action_progress(sub_action, pct);
                 let scene_scale = if self.store.flag_of(sub_action, Prop::bFadeOut) { 1.0 - alpha } else { alpha };
                 self.store.set_path(controller, &FLASH_SCALE, Value::Float(scene_scale));
             }
-        } else if self.store.is_a(sub_action, Kind::SubActionFOV) {
-            if let Some(controller) = controller {
+            (SubAction::Fov, Some(controller)) => {
                 let current = self.store.float_of(controller, Prop::FovAngle);
-                let fov = self.range_value(sub_action, "FOV", current, pct);
+                let fov = self.range_value(sub_action, FOV_RANGE, current, pct);
                 self.store.set(controller, Prop::FovAngle, Value::Float(fov));
             }
-        } else if self.store.is_a(sub_action, Kind::SubActionSceneSpeed) {
-            let speed = self.range_value(sub_action, "SceneSpeed", self.store.float_of(scene, Prop::SceneSpeed), pct);
-            self.store.set(scene, Prop::SceneSpeed, Value::Float(speed));
-        } else if self.store.is_a(sub_action, Kind::SubActionGameSpeed) {
-            let current = self.level().map_or(1.0, |level| self.store.float_of(level, Prop::TimeDilation));
-            let speed = self.range_value(sub_action, "GameSpeed", current, pct);
-            self.store.set(scene, Prop::TimeDilation, Value::Float(speed));
-        } else if self.store.is_a(sub_action, Kind::SubActionCameraShake) {
-            let shake = AXES.map(|axis| (self.float_at(sub_action, &["Shake", axis, RANGE_MIN]), self.float_at(sub_action, &["Shake", axis, RANGE_MAX])));
-            let offset = shake.map(|(min, max)| min + (max - min) * self.rng.frand());
-            let total = self.store.vector(scene, Prop::CameraShake) + offset.into();
-            self.set_vector(scene, Prop::CameraShake, total);
-        } else if self.store.is_a(sub_action, Kind::SubActionTrigger) {
-            let event = self.store.get(sub_action, Prop::EventName).unwrap_or(Value::Name(NameId::NONE));
-            let args = vec![event, Value::Object(viewer), Value::Object(self.store.object_of(scene, Prop::OldPawn))];
-            self.event(scene, crate::states::Event::TriggerEvent, args)?;
-        } else if self.store.is_a(sub_action, Kind::SubActionCameraEffect) {
-            if let (Some(controller), Some(effect)) = (controller, self.store.object_of(sub_action, Prop::CameraEffect)) {
+            (SubAction::SceneSpeed, _) => {
+                let speed = self.range_value(sub_action, SCENE_SPEED_RANGE, self.store.float_of(scene, Prop::SceneSpeed), pct);
+                self.store.set(scene, Prop::SceneSpeed, Value::Float(speed));
+            }
+            (SubAction::GameSpeed, _) => {
+                let current = self.level().map_or(1.0, |level| self.store.float_of(level, Prop::TimeDilation));
+                let speed = self.range_value(sub_action, GAME_SPEED_RANGE, current, pct);
+                self.store.set(scene, Prop::TimeDilation, Value::Float(speed));
+            }
+            (SubAction::CameraShake, _) => {
+                let shake = AXES.map(|axis| (self.float_at(sub_action, &[SHAKE_RANGE, axis, RANGE_MIN]), self.float_at(sub_action, &[SHAKE_RANGE, axis, RANGE_MAX])));
+                let offset = shake.map(|(min, max)| min + (max - min) * self.rng.frand());
+                let total = self.store.vector(scene, Prop::CameraShake) + offset.into();
+                self.set_vector(scene, Prop::CameraShake, total);
+            }
+            (SubAction::Trigger, _) => {
+                let event = self.store.get(sub_action, Prop::EventName).unwrap_or(Value::Name(NameId::NONE));
+                let args = vec![event, Value::Object(viewer), Value::Object(self.store.object_of(scene, Prop::OldPawn))];
+                self.event(scene, crate::states::Event::TriggerEvent, args)?;
+            }
+            (SubAction::CameraEffect, Some(controller)) => {
+                let Some(effect) = self.store.object_of(sub_action, Prop::CameraEffect) else { return Ok(()) };
                 let (start, end) = (self.store.float_of(sub_action, Prop::StartAlpha), self.store.float_of(sub_action, Prop::EndAlpha));
                 let length = self.store.float_of(sub_action, Prop::PctDuration);
                 let alpha = if length <= 0.0 { end } else { (pct - self.store.float_of(sub_action, Prop::PctStarting)) / length * (end - start) + start };
@@ -566,16 +629,17 @@ impl<L: LoaderRef> Vm<L> {
                 let keep = alpha > 0.0 && !(ending && self.store.flag_of(sub_action, Prop::DisableAfterDuration));
                 self.show_camera_effect(controller, effect, keep)?;
             }
-        } else if self.store.is_a(sub_action, Kind::SubActionTitle) {
-            self.update_title(sub_action, controller, pct)?;
-        } else if self.store.is_a(sub_action, Kind::SubActionSceneProps) {
-            let property = match self.store.byte_of(sub_action, Prop::Prop) {
-                0 => Prop::bLetPlayerSkip,
-                1 => Prop::bLooping,
-                _ => return Ok(()),
-            };
-            let value = self.store.flag_of(sub_action, Prop::bValue);
-            self.store.set(scene, property, Value::Bool(value));
+            (SubAction::Title, Some(controller)) => self.update_title(sub_action, controller, pct)?,
+            (SubAction::SceneProps, _) => {
+                let property = match ESceneProp::from_byte(self.store.byte_of(sub_action, Prop::Prop)) {
+                    Some(ESceneProp::LetPlayerSkip) => Prop::bLetPlayerSkip,
+                    Some(ESceneProp::Looping) => Prop::bLooping,
+                    None => return Ok(()),
+                };
+                let value = self.store.flag_of(sub_action, Prop::bValue);
+                self.store.set(scene, property, Value::Bool(value));
+            }
+            (SubAction::Fade | SubAction::Fov | SubAction::CameraEffect | SubAction::Title, None) => {}
         }
         Ok(())
     }
@@ -588,8 +652,8 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    fn update_title(&mut self, sub_action: ObjectId, controller: Option<ObjectId>, pct: f32) -> Result<(), Error> {
-        let (Some(controller), Some(effect)) = (controller, self.store.object_of(sub_action, Prop::CameraEffect)) else { return Ok(()) };
+    fn update_title(&mut self, sub_action: ObjectId, controller: ObjectId, pct: f32) -> Result<(), Error> {
+        let Some(effect) = self.store.object_of(sub_action, Prop::CameraEffect) else { return Ok(()) };
         let (min, max) = (self.store.float_of(sub_action, Prop::MinAlpha), self.store.float_of(sub_action, Prop::MaxAlpha));
         let length = self.store.float_of(sub_action, Prop::PctDuration);
         let alpha = if length <= 0.0 {
@@ -609,31 +673,6 @@ impl<L: LoaderRef> Vm<L> {
         self.store.set(effect, Prop::Alpha, Value::Float(alpha));
         let ending = ESAStatus::from_byte(self.store.byte_of(sub_action, Prop::Status)) == Some(ESAStatus::Ending);
         self.show_camera_effect(controller, effect, alpha > 0.0 && !ending)
-    }
-
-    pub fn screen_overlay(&self, controller: ObjectId) -> ScreenOverlay {
-        let titles = self
-            .store.object_list(controller, Prop::CameraEffects)
-            .into_iter()
-            .filter(|&effect| self.store.is_a(effect, Kind::CameraTitle))
-            .map(|effect| {
-                let channel = |name: &str| self.store.get_path(effect, &["OverlayColor", name]).map_or(0, |v| int(&v) as u8);
-                TitleOverlay {
-                    material: self.store.object_of(effect, Prop::OverlayMaterial),
-                    color: COLOR_CHANNELS.map(channel),
-                    size: self.store.float_of(effect, Prop::OverlaySizeFactor),
-                    x: self.store.float_of(effect, Prop::OverlayXPos),
-                    y: self.store.float_of(effect, Prop::OverlayYPos),
-                    style: self.store.byte_of(effect, Prop::OverlayStyle),
-                    alpha: self.store.float_of(effect, Prop::Alpha),
-                }
-            })
-            .collect();
-        ScreenOverlay {
-            flash_scale: self.float_at(controller, &FLASH_SCALE),
-            flash_fog: self.store.vector(controller, Prop::FlashFog).into(),
-            titles,
-        }
     }
 }
 

@@ -128,7 +128,7 @@ fn draw_hud_ramp(
     let bind_group = groups.get_or_make(entity, (post.source.id(), uniforms), || {
         ctx.render_device().create_bind_group(LABEL, &pipeline_cache.get_bind_group_layout(&pipeline.layout), &BindGroupEntries::sequential((post.source, uniform)))
     });
-    ScreenStep { label: LABEL, pipeline: render_pipeline, bind_group }.draw_into(&mut ctx, post.destination, offset.0);
+    ScreenStep { label: LABEL, pipeline: render_pipeline, bind_group }.draw_into(&mut ctx, &[post.destination], offset.0);
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]

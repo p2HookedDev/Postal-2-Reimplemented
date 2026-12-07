@@ -39,7 +39,6 @@ use crate::actors::{
     emitter_properties, emitters_disabled, location_rotation, mesh_actor, object_path, projector_actor, skeletal_actor, skin_materials,
 };
 use p2_render::world::components::FollowBone;
-use p2_render::hud::canvas::{Overlay, OverlayTitle};
 use p2_render::world::components::{ActorModel, CanvasDrawn, FollowActor, Mirrored, OverlayLook, SceneView, StaticMeshLod};
 use p2_render::world::view::{MoversSeen, ShadowOnly};
 use p2_host::frame_times::{FrameTimes, VmProfile, end_frame};
@@ -550,6 +549,7 @@ fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_fa
             facts.person_hits.clear();
             facts.heads_lost.clear();
             facts.fluid_hits.clear();
+            facts.motion_blur = None;
         }
         return;
     };
@@ -581,6 +581,12 @@ fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_fa
     facts.glows.extend_from_slice(world.glows());
     facts.fov = world.fov().unwrap_or(0.0);
     facts.volume_fog = world.volume_fog();
+    facts.motion_blur = world.screen_effects().and_then(|screen| {
+        screen.effects.iter().find_map(|effect| match effect {
+            p2_vm::CameraEffect::MotionBlur(blur) => Some(*blur),
+            p2_vm::CameraEffect::Overlay(_) | p2_vm::CameraEffect::Title(_) => None,
+        })
+    });
 }
 
 fn publish_zone_fogs(mut play: ResMut<Play>, mut fogs: MessageWriter<p2_render::world::scene::ZoneFogs>) {

@@ -207,12 +207,12 @@ impl MainView {
         match self.modern.photo_fov {
             Some(degrees) => f32::from(degrees),
             None if facts.fov > 0.0 => facts.fov,
-            None => 90.0,
+            None => p2_vm::DEFAULT_FOV,
         }
     }
 
     fn vertical_fov(&self, degrees: f32) -> f32 {
-        let aspect = self.bevy_viewport().map_or(1.0, |viewport| viewport.physical_size.x as f32 / viewport.physical_size.y.max(1) as f32);
+        let aspect = self.viewport.map_or(1.0, |(_, size)| size.x as f32 / size.y.max(1) as f32);
         crate::world::modern_view::vertical_fov(degrees, aspect)
     }
 

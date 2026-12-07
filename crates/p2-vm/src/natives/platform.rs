@@ -35,6 +35,7 @@ enum Command {
     IsKeyBind,
     Set,
     Get,
+    SoundReboot,
 }
 
 #[derive(Clone, Copy)]
@@ -45,7 +46,7 @@ enum Form {
     Prefix,
 }
 
-const COMMANDS: [(&str, Form, Command); 38] = [
+const COMMANDS: [(&str, Form, Command); 39] = [
     ("getping", Form::Whole, Command::Zero),
     ("getcurrentdisplaynumber", Form::Whole, Command::Zero),
     ("getrenderdeviceogl", Form::Whole, Command::Zero),
@@ -84,6 +85,7 @@ const COMMANDS: [(&str, Form, Command); 38] = [
     ("iskeybind", Form::Args, Command::IsKeyBind),
     ("set", Form::Args, Command::Set),
     ("get", Form::Args, Command::Get),
+    ("sound_reboot", Form::Whole, Command::SoundReboot),
 ];
 
 /// The first entry that matches, in table order, and the text after its word (after the space for `Form::Args`).
@@ -272,6 +274,10 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
             String::new()
         }
         Command::Get => vm.get_command(rest),
+        Command::SoundReboot => {
+            vm.host.commands.push(HostCommand::StopSounds(crate::SoundStop::All));
+            String::new()
+        }
     };
     Ok((answer, true))
 }
@@ -292,6 +298,7 @@ mod tests {
         assert_eq!(console_word("Cinematics"), Some((Command::Cinematics, "")));
         assert_eq!(console_word("cinematicsratio 1.5"), Some((Command::CinematicsRatio, " 1.5")));
         assert_eq!(console_word("ToggleIMEnow"), Some((Command::Ignored, "now")));
+        assert_eq!(console_word("SOUND_REBOOT"), Some((Command::SoundReboot, "")));
         assert_eq!(console_word("set A B C"), Some((Command::Set, "A B C")));
     }
 

@@ -403,7 +403,7 @@ fn update_particles(t: &mut ParticleParams) {
         if p.turn.step.is_some() {
             for hit in p.simulation.hit_sounds() {
                 let Some(sound) = p.simulation.emitters()[hit.emitter].props().sounds[hit.sound].sound.clone() else { continue };
-                let played = PlayedSound { actor: None, sound, slot: 0, volume: hit.volume, radius: hit.radius, pitch: hit.pitch, attenuate: true, no_override: false, allow_pause: true, occlusion: ESoundOcclusion::Default, flashbang: None, location: Some(hit.location), max_priority: false };
+                let played = PlayedSound { actor: None, sound, slot: 0, volume: hit.volume, radius: hit.radius, pitch: hit.pitch, attenuate: true, no_override: false, allow_pause: true, occlusion: ESoundOcclusion::Default, flashbang: None, location: Some(hit.location), max_priority: false, in_scene: false };
                 world.play_sound(played);
             }
         }

@@ -53,8 +53,8 @@ fn frame(session: &mut Session, ctx: &egui::Context, rect: egui::Rect, contexts:
     t.hud.movies.update(&session.root, contexts, &mut t.play, &mut t.commands, &mut t.assets, &mut t.painter);
     let mut stores = CanvasStores { contexts, images: &mut t.assets.images };
     let mut source = LibraryReads { session, hud: &mut t.hud };
-    if let Some(overlay) = t.play.world().and_then(PlayWorld::screen_overlay) {
-        t.painter.paint_overlay(ctx, rect, overlay, &mut t.view, &mut source, &mut stores);
+    if let Some(screen) = t.play.world().and_then(PlayWorld::screen_effects) {
+        t.painter.paint_screen_effects(ctx, rect, screen, &mut t.view, &mut source, &mut stores);
     }
     if !items.is_empty() {
         t.painter.paint_canvas(ctx, rect, &items, &mut t.view, &mut source, &mut stores);
