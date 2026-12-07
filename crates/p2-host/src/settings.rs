@@ -5,20 +5,40 @@ use p2_bevy_assets::TextureQuality;
 use p2_package::{Ini, ini_truthy};
 use rustc_hash::FxHashMap;
 
-fn settings_file() -> Option<PathBuf> {
-    Some(crate::game_dir::config_folder()?.join("Settings.ini"))
+use crate::game_dir::{game_folder, user_data};
+use crate::window::ENGINE_SECTION;
+
+pub const SETTINGS_FILE: &str = "Settings.ini";
+const DEVICES: [&str; 3] = ["RenderDevice", "AudioDevice", "ViewportManager"];
+
+pub fn machine_sections(engine: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    std::iter::once(ENGINE_SECTION.to_owned()).chain(DEVICES.into_iter().filter_map(engine)).map(|section| section.to_ascii_lowercase()).collect()
+}
+
+fn read_settings(folder: Option<PathBuf>) -> Ini {
+    Ini::from_bytes(&folder.and_then(|folder| std::fs::read(folder.join(SETTINGS_FILE)).ok()).unwrap_or_default())
 }
 
 pub fn load_settings() -> Ini {
-    let bytes = settings_file().and_then(|file| std::fs::read(file).ok()).unwrap_or_default();
-    Ini::from_bytes(&bytes)
+    let mut settings = read_settings(game_folder());
+    settings.overlay(read_settings(user_data()));
+    settings
 }
 
-pub fn save_settings(settings: &Ini) {
-    let saved = settings_file().ok_or_else(|| std::io::Error::other("no config folder")).and_then(|file| {
-        if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+pub fn save_settings(settings: &Ini, machine: &[String]) {
+    let shared = |section: &str| machine.contains(&section.to_ascii_lowercase());
+    let mut every_game = settings.clone();
+    every_game.retain_sections(shared);
+    write_settings(user_data(), &every_game);
+    let mut this_game = settings.clone();
+    this_game.retain_sections(|section| !shared(section));
+    write_settings(game_folder(), &this_game);
+}
+
+fn write_settings(folder: Option<PathBuf>, settings: &Ini) {
+    let saved = folder.ok_or_else(|| std::io::Error::other("no settings folder")).and_then(|folder| {
+        std::fs::create_dir_all(&folder)?;
+        let file = folder.join(SETTINGS_FILE);
         let temp = file.with_extension("tmp");
         std::fs::write(&temp, settings.to_text())?;
         std::fs::rename(&temp, &file)
@@ -574,6 +594,13 @@ mod tests {
         }
         assert_eq!(settings.texture_quality(), TextureQuality { detail: [1, 3, 0, 0, 0], min_lod: 2, max_lod: 9, anisotropy: 4, trilinear: false, detail_textures: true, no_fractal_anim: false });
         assert_eq!(settings.display_number(), 2);
+    }
+
+    #[test]
+    fn the_engine_and_its_devices_are_shared() {
+        let system = Ini::parse("[Engine.Engine]\nRenderDevice=D3DDrv.D3DRenderDevice\nAudioDevice=ALAudio.ALAudioSubsystem\nViewportManager=WinDrv.WindowsClient\n");
+        let machine = machine_sections(|key| system.get(ENGINE_SECTION, key).map(str::to_owned));
+        assert_eq!(machine, ["engine.engine", "d3ddrv.d3drenderdevice", "alaudio.alaudiosubsystem", "windrv.windowsclient"]);
     }
 
     #[test]

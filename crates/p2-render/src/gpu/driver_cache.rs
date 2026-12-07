@@ -51,7 +51,7 @@ fn open_driver_cache(mut commands: Commands, device: Res<RenderDevice>, adapter:
     if !device.features().contains(WgpuFeatures::PIPELINE_CACHE) {
         return;
     }
-    let (Some(key), Some(folder)) = (wgpu::util::pipeline_cache_key(&adapter), p2_host::game_dir::config_folder()) else {
+    let (Some(key), Some(folder)) = (wgpu::util::pipeline_cache_key(&adapter), p2_host::game_dir::user_data()) else {
         return;
     };
     let path = folder.join("pipeline-cache").join(format!("{key}.bin"));

@@ -84,6 +84,27 @@ impl Ini {
         entries.splice(at..at, values.iter().map(|value| (key.to_owned(), value.clone())));
     }
 
+    pub fn retain_sections(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        let sections = &mut self.sections;
+        self.order.retain(|name| {
+            let kept = keep(&name.0);
+            if !kept {
+                sections.remove(name);
+            }
+            kept
+        });
+    }
+
+    /// Each section `top` holds replaces this ini's section of that name.
+    pub fn overlay(&mut self, top: Self) {
+        let Self { mut sections, order } = top;
+        for name in order {
+            if let Some(entries) = sections.remove(&name) {
+                *self.entries_mut(&name.0) = entries;
+            }
+        }
+    }
+
     pub fn to_text(&self) -> String {
         let mut text = String::new();
         for name in &self.order {
@@ -162,6 +183,18 @@ mod tests {
         assert_eq!(ini.get_all("b", "Z").collect::<Vec<_>>(), ["1"]);
         ini.set_all("A", "x", &[]);
         assert_eq!(ini.get("A", "x"), None);
+    }
+
+    #[test]
+    fn sections_split_apart_and_overlay_back() {
+        let mut ini = Ini::parse("[A]\nx=1\n[B]\ny=2\n");
+        let mut shared = ini.clone();
+        shared.retain_sections(|section| section.eq_ignore_ascii_case("a"));
+        ini.retain_sections(|section| !section.eq_ignore_ascii_case("a"));
+        assert_eq!((shared.get("A", "x"), shared.get("B", "y"), ini.get("A", "x")), (Some("1"), None, None));
+        ini.set("B", "z", "3");
+        ini.overlay(Ini::parse("[a]\nx=4\n[b]\ny=5\n"));
+        assert_eq!(ini.to_text(), "[B]\ny=5\n\n[a]\nx=4\n\n");
     }
 
     #[test]

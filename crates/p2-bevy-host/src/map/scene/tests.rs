@@ -27,7 +27,7 @@ fn splat_surface_lies_inside_the_decal_box() {
 #[ignore = "survey: prints only"]
 fn splat_textures_survey() {
     let Some(root) = std::env::var_os("P2_GAME_DIR").map(PathBuf::from) else { return };
-    let mut library = Library::new(p2_host::game_dir::config_folder());
+    let mut library = Library::new(p2_host::game_dir::user_data());
     let map = Path::new("Maps").join("Suburbs-3.fuk").display().to_string();
     let (game, _) = library.open(&root, &map).unwrap();
     for (path, blending) in [
@@ -320,7 +320,7 @@ fn props_without_baked_light_not_black() {
 #[test]
 fn window_alpha_from_opacity_mask() {
     let Some(root) = std::env::var_os("P2_GAME_DIR").map(PathBuf::from) else { return };
-    let mut library = Library::new(p2_host::game_dir::config_folder());
+    let mut library = Library::new(p2_host::game_dir::user_data());
     let map = Path::new("Maps").join("Suburbs-3.fuk").display().to_string();
     let (game, _) = library.open(&root, &map).unwrap();
     let (package, export) = game.export_by_path("P2R_Tex_D.window_house_innertrans").expect("window shader");
@@ -439,7 +439,7 @@ fn an_unclipped_projection_runs_on_along_its_bsp_polygons_alone() {
 #[test]
 fn textureless_invisible_shader_hides_its_section() {
     let Some(root) = std::env::var_os("P2_GAME_DIR").map(PathBuf::from) else { return };
-    let mut library = Library::new(p2_host::game_dir::config_folder());
+    let mut library = Library::new(p2_host::game_dir::user_data());
     let map = Path::new("Maps").join("Suburbs-3.fuk").display().to_string();
     let (game, _) = library.open(&root, &map).unwrap();
     let (package, export) = game.export_by_path("P2R_Tex_D.Weapons.fake").expect("protest sign's invisible shader");

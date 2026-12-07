@@ -254,7 +254,7 @@ mod monday {
     }
 
     fn player_settings(changes: &[(&str, &str)]) -> Option<p2_host::settings::Settings> {
-        let path = Path::new(&std::env::var_os("APPDATA")?).join("p2-reimplemented").join("Settings.ini");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin/debug/UserData").join(p2_host::settings::SETTINGS_FILE);
         let text = std::fs::read_to_string(path).ok()?;
         let value = |key: &str| {
             let changed = changes.iter().find(|(name, _)| *name == key).map(|&(_, value)| value.to_owned());

@@ -8,7 +8,7 @@ use p2_unreal::{ObjectId, Value, Vm};
 #[test]
 fn our_menu_rows_load_and_answer_the_retail_page_functions() {
     let Some(dir) = game_dir() else { return };
-    let Some(own) = p2_host::game_dir::config_folder().map(|dir| dir.join("Packages")) else { return };
+    let own = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../script/P2Modern");
     if !own.join("P2Modern.u").is_file() {
         eprintln!("P2Modern.u not built, skipping");
         return;
@@ -25,7 +25,7 @@ fn our_menu_rows_load_and_answer_the_retail_page_functions() {
 }
 
 fn options_page_gets_our_row(system: &std::path::Path, ini: &str, game: Option<(&str, &str)>, options_class: Option<&str>) {
-    let Some(own) = p2_host::game_dir::config_folder().map(|dir| dir.join("Packages")) else { return };
+    let own = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../script/P2Modern");
     if !own.join("P2Modern.u").is_file() {
         eprintln!("P2Modern.u not built, skipping");
         return;

@@ -55,7 +55,7 @@ mod tests {
     #[test]
     fn entry_progress_bar() {
         let Some(root) = std::env::var_os("P2_GAME_DIR").map(std::path::PathBuf::from) else { return };
-        let mut library = p2_bevy_assets::library::Library::new(p2_host::game_dir::config_folder());
+        let mut library = p2_bevy_assets::library::Library::new(p2_host::game_dir::user_data());
         let entry = std::path::Path::new("Maps").join("Entry.fuk").display().to_string();
         let (game, id) = library.open(&root, &entry).unwrap();
         let (bar, _) = read_progress_bar(game, id).expect("no progress bar");

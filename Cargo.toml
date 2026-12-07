@@ -40,7 +40,6 @@ rayon = "1"
 lz4_flex = "0.14"
 bevy = { version = "0.20", default-features = false }
 bevy_egui = { version = "0.43", default-features = false, features = ["render", "default_fonts"] }
-dirs = "7"
 rfd = "0.17"
 arboard = { version = "3.7", default-features = false }
 rodio = { version = "0.22", default-features = false }

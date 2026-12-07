@@ -407,7 +407,7 @@ fn start_vm(
         }
     };
     crate::play::photo::clear_photo_active(&mut vm);
-    if fresh && let Some(dir) = crate::saves::save_dir() {
+    if let Some(dir) = crate::saves::save_dir() {
         vm.options.data_dir = dir.parent().map(Path::to_path_buf);
         vm.set_save_dir(dir);
     }
@@ -519,7 +519,7 @@ impl Session {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
-            library: Library::new(p2_host::game_dir::config_folder()),
+            library: Library::new(p2_host::game_dir::user_data()),
             map: None,
             map_system: None,
             pending: None,
@@ -573,6 +573,7 @@ impl Session {
 
     pub fn begin_load(&mut self, package: &str, url: Option<String>, t: &mut SceneTargets) -> Result<(), LoadError> {
         let (game, id) = self.library.open(&self.root, package)?;
+        p2_host::game_dir::enter_game(&self.root, &game.system);
         let prepare = scene_preparer(game, id, package, t);
         let map_name = map_name(package);
         let canvas = t.play.canvas();

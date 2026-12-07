@@ -27,7 +27,6 @@ use crate::play::{Play, RevealHold};
 
 const DUMP_HOLD_LIMIT: f32 = 30.0;
 const NEAREST_LAMPS: usize = 40;
-const SETTINGS_FILE: &str = "Settings.ini";
 const MB: f64 = 1024.0 * 1024.0;
 
 #[derive(Resource, Default)]
@@ -142,8 +141,9 @@ fn start(sources: &ReportSources<'_, '_>, summary: &str) -> Option<PathBuf> {
     if let Err(error) = std::fs::write(&report, text) {
         bevy::log::warn!("writing {}: {error}", report.display());
     }
-    if let Some(settings) = p2_host::game_dir::config_folder().map(|config| config.join(SETTINGS_FILE)) {
-        copy_into(&settings, &folder);
+    let settings = folder.join(p2_host::settings::SETTINGS_FILE);
+    if let Err(error) = std::fs::write(&settings, p2_host::settings::load_settings().to_text()) {
+        bevy::log::warn!("writing {}: {error}", settings.display());
     }
     Some(folder)
 }

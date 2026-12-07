@@ -27,7 +27,7 @@ pub(super) struct BakeInputs<'a> {
 }
 
 pub(super) fn folder() -> Option<PathBuf> {
-    Some(p2_host::game_dir::config_folder()?.join("bake-cache"))
+    Some(p2_host::game_dir::game_folder()?.join("bake-cache"))
 }
 
 /// A cached bake stays good until this code changes; a change elsewhere that alters bakes raises `VERSION`.

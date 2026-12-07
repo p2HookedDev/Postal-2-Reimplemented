@@ -1,4 +1,5 @@
 /target
+/bin
 
 # Game data must never be committed
 *.u

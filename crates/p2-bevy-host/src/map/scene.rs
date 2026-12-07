@@ -169,6 +169,7 @@ pub(super) fn scene_preparer(game: &Game, id: PackageId, package: &str, t: &Scen
 impl Session {
     pub(super) fn start_map(&mut self, package: &str, t: &mut SceneTargets) -> Result<String, LoadError> {
         let (game, id) = self.library.open(&self.root, package)?;
+        p2_host::game_dir::enter_game(&self.root, &game.system);
         let prepare = scene_preparer(game, id, package, t);
         let map_name = map_name(package);
         let (loader, id) = play_loader(game, map_name).map_err(|source| LoadError::Play { package: package.to_owned(), source })?;

@@ -197,7 +197,8 @@ impl Simulation {
     fn read_settings(&mut self, frame: &mut VmFrame) {
         let changed = self.vm.take_changed_settings();
         if let Some(settings) = &changed {
-            p2_host::settings::save_settings(settings);
+            let machine = p2_host::settings::machine_sections(|key| self.vm.config_value(p2_host::window::ENGINE_SECTION, key));
+            p2_host::settings::save_settings(settings, &machine);
         }
         if changed.is_some() || !std::mem::replace(&mut self.settings_sent, true) {
             let vm = &mut self.vm;

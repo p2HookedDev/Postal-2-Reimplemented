@@ -22,7 +22,7 @@ pub const PARADISE_LOST_FOLDER: &str = "Paradise Lost";
 
 pub struct Library {
     games: FxHashMap<PathBuf, Game>,
-    config_folder: Option<PathBuf>,
+    user_data: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -317,8 +317,8 @@ fn export_index(reference: i32) -> Option<usize> {
 }
 
 impl Library {
-    pub fn new(config_folder: Option<PathBuf>) -> Self {
-        Self { games: FxHashMap::default(), config_folder }
+    pub fn new(user_data: Option<PathBuf>) -> Self {
+        Self { games: FxHashMap::default(), user_data }
     }
 
     pub fn system_of(root: &Path, package: &str) -> PathBuf {
@@ -339,7 +339,7 @@ impl Library {
         let game = match self.games.entry(system.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(Game { loader: Game::script_loader(&system, self.config_folder.clone())?, system, layouts: LayoutCache::default(), stage_programs: FxHashMap::default(), textures: FxHashMap::default() })
+                entry.insert(Game { loader: Game::script_loader(&system, self.user_data.clone())?, system, layouts: LayoutCache::default(), stage_programs: FxHashMap::default(), textures: FxHashMap::default() })
             }
         };
 
@@ -355,9 +355,9 @@ impl Library {
 }
 
 impl Game {
-    pub fn script_loader(system: &Path, config_folder: Option<PathBuf>) -> Result<Loader, ResolveError> {
+    pub fn script_loader(system: &Path, user_data: Option<PathBuf>) -> Result<Loader, ResolveError> {
         let beside_exe = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf()));
-        let own: Vec<String> = [config_folder, beside_exe]
+        let own: Vec<String> = [user_data, beside_exe]
             .into_iter()
             .flatten()
             .map(|dir| dir.join("Packages").join("*.u").to_string_lossy().into_owned())

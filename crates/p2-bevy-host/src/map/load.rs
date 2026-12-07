@@ -123,7 +123,7 @@ fn drop_failed_map(mut failed: MessageReader<MapFailed>, mut session: ResMut<Ses
 }
 
 pub(super) fn play_loader(game: &Game, map: &str) -> Result<(Arc<Loader>, PackageId), ResolveError> {
-    Game::add_map(Game::script_loader(&game.system, p2_host::game_dir::config_folder())?, map, &LoadProgress::default())
+    Game::add_map(Game::script_loader(&game.system, p2_host::game_dir::user_data())?, map, &LoadProgress::default())
 }
 
 pub(super) fn spawn_play_loader<T: Send + 'static>(
@@ -141,7 +141,7 @@ pub(super) fn spawn_play_loader<T: Send + 'static>(
             let started = std::time::Instant::now();
             let loaded = match played {
                 Some(loader) => Ok(loader),
-                None => Game::script_loader(&system, p2_host::game_dir::config_folder()),
+                None => Game::script_loader(&system, p2_host::game_dir::user_data()),
             }
             .and_then(|loader| Game::add_map(loader, &map, &progress));
             if loaded.is_ok() {

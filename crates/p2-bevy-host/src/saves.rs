@@ -7,11 +7,11 @@ use bevy::tasks::{IoTaskPool, Task, block_on};
 use p2_unreal::{SaveGame, TravelUrl, save_file_name};
 
 pub fn save_dir() -> Option<PathBuf> {
-    Some(p2_host::game_dir::config_folder()?.join("Save"))
+    Some(p2_host::game_dir::game_folder()?.join("Save"))
 }
 
 fn save_file(slot: i32) -> std::io::Result<PathBuf> {
-    Ok(save_dir().ok_or_else(|| std::io::Error::other("no config folder"))?.join(save_file_name(slot)))
+    Ok(save_dir().ok_or_else(|| std::io::Error::other("no game folder"))?.join(save_file_name(slot)))
 }
 
 pub fn load_slot(url: &str) -> Option<i32> {

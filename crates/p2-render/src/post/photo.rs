@@ -68,7 +68,7 @@ fn take_screenshot(mut commands: Commands, mut requests: MessageReader<Screensho
     if requests.read().count() == 0 {
         return;
     }
-    let Some(folder) = p2_host::game_dir::config_folder().map(|folder| folder.join("Screenshots")) else { return };
+    let Some(folder) = p2_host::game_dir::game_folder().map(|folder| folder.join("Screenshots")) else { return };
     if let Err(error) = std::fs::create_dir_all(&folder) {
         bevy::log::warn!("screenshot folder {}: {error}", folder.display());
         return;
