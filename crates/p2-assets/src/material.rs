@@ -195,11 +195,18 @@ pub struct SpecularLayer {
     pub mask_is_diffuse: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TexRotation {
+    Fixed,
+    Constant,
+    Oscillating { rate: [i32; 3], amplitude: [i32; 3], phase: [i32; 3] },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UvModifier {
     Panner { direction: [f32; 2], rate: f32 },
     Scaler { scale: [f32; 2], offset: [f32; 2] },
-    Rotator { rotation: [i32; 3], constant: bool, offset: [f32; 2] },
+    Rotator { rotation: [i32; 3], kind: TexRotation, offset: [f32; 2] },
     Oscillator { rate: [f32; 2], phase: [f32; 2], amplitude: [f32; 2], kind: [OscillationType; 2], offset: [f32; 2] },
 }
 
@@ -231,8 +238,18 @@ impl UvModifier {
                 [[1.0, 0.0, du], [0.0, 1.0, dv]]
             }
             Self::Scaler { scale, offset } => [[scale[0], 0.0, offset[0]], [0.0, scale[1], offset[1]]],
-            Self::Rotator { rotation, constant, offset } => {
-                let rotation = if constant { rotation.map(|r| ((f64::from(r) * seconds) as i64 & 0xffff) as i32) } else { rotation };
+            Self::Rotator { rotation, kind, offset } => {
+                let rotation = match kind {
+                    TexRotation::Fixed => rotation,
+                    TexRotation::Constant => rotation.map(|r| ((f64::from(r) * seconds) as i64 & 0xffff) as i32),
+                    TexRotation::Oscillating { rate, amplitude, phase } => std::array::from_fn(|axis| {
+                        // Retail adds the whole-number phase to the fraction of a turn, so it only shifts by whole turns.
+                        let turns = rate[axis] as f32 * seconds as f32 / 65535.0;
+                        let at = turns - turns.trunc() + phase[axis] as f32;
+                        let swing = (f64::from(at) * std::f64::consts::TAU).sin() as f32 * amplitude[axis] as f32;
+                        rotation[axis].wrapping_add(swing as i32)
+                    }),
+                };
                 let [x, y, z] = p2_math::axes_at(rotation.map(p2_math::radians));
                 around([[x.x, y.x, z.x], [x.y, y.y, z.y]], pivot(offset))
             }
@@ -604,8 +621,16 @@ fn tex_modifier(class: MaterialKind, object: &ObjectProperties, state: &mut Rend
         MaterialKind::TexRotator => {
             let offset = [float(U_OFFSET), float(V_OFFSET)];
             let rotation = object.rotator("Rotation");
-            let constant = byte("TexRotationType") == 1;
-            state.uv.push(UvModifier::Rotator { rotation, constant, offset });
+            let kind = match byte("TexRotationType") {
+                1 => TexRotation::Constant,
+                2 => TexRotation::Oscillating {
+                    rate: object.rotator("OscillationRate"),
+                    amplitude: object.rotator("OscillationAmplitude"),
+                    phase: object.rotator("OscillationPhase"),
+                },
+                _ => TexRotation::Fixed,
+            };
+            state.uv.push(UvModifier::Rotator { rotation, kind, offset });
         }
         MaterialKind::TexOscillator => {
             state.uv.push(UvModifier::Oscillator {
@@ -673,10 +698,19 @@ mod tests {
 
     #[test]
     fn rotator_turns_around_pivot() {
-        let rotator = UvModifier::Rotator { rotation: [0, 16384, 0], constant: false, offset: [128.0, 128.0] };
+        let rotator = UvModifier::Rotator { rotation: [0, 16384, 0], kind: TexRotation::Fixed, offset: [128.0, 128.0] };
         let m = rotator.matrix(0.0, [256.0, 256.0]);
         let (u, v) = (1.0, 0.5);
         let (u, v) = (m[0][0] * u + m[0][1] * v + m[0][2], m[1][0] * u + m[1][1] * v + m[1][2]);
         assert!((u - 0.5).abs() < 1e-5 && (v - 1.0).abs() < 1e-5, "{u} {v}");
+    }
+
+    #[test]
+    fn oscillating_rotator_swings_by_its_amplitude() {
+        let kind = TexRotation::Oscillating { rate: [0, 16384, 0], amplitude: [0, 16384, 0], phase: [0; 3] };
+        let swinging = UvModifier::Rotator { rotation: [0; 3], kind, offset: [128.0, 128.0] };
+        let turned = UvModifier::Rotator { rotation: [0, 16384, 0], kind: TexRotation::Fixed, offset: [128.0, 128.0] };
+        let (a, b) = (swinging.matrix(65535.0 / 65536.0, [256.0; 2]), turned.matrix(0.0, [256.0; 2]));
+        assert!(a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| (x - y).abs() < 1e-3), "{a:?} {b:?}");
     }
 }

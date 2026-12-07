@@ -350,6 +350,14 @@ impl PreparedScene {
         let BspParts { mut models, mut sky_models, textured, lit, min, max, atlases, masked_casters: mut lamp_masked_all, material_albedos, shadow_surfaces } =
             parts.ok_or_else(|| LoadError::NoPolygons { name: name.clone() })?;
         t.merge(bsp_assets);
+        for (atlas, handle) in model.light_map_textures.iter().zip(&atlases).filter(|(atlas, _)| !atlas.has_texels()) {
+            let Some(handle) = handle else { continue };
+            let zone_ambient = |zone: i32| u8::try_from(zone).map(|zone| environment.zone_ambient(zone)).unwrap_or_default();
+            let texture = p2_render_cpu::runtime_atlas(&model, atlas, |light| environment.lights.get(&light).copied(), zone_ambient, environment.level_brightness);
+            if let Some(image) = p2_bevy_assets::texture_image(&texture, None, p2_bevy_assets::TextureDecode::Keep) {
+                t.add_image_as(handle.clone(), image);
+            }
+        }
         models.extend(terrain_drawn);
         models.extend(static_drawn);
         sky_models.extend(terrain_sky);

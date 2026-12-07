@@ -2,7 +2,7 @@ use super::{
     ActorForce, Collide, Emitter, FirstUpdate, MeshParticle, Others, Owner, ParticleEmitter, SpawnContext,
     SpriteParticle, View, Hits, HitSound,
 };
-use super::spawn::spawn_hits;
+use super::spawn::{spawn_branches, spawn_hits};
 use crate::math::{Rotator, Vector};
 use crate::props::{EmitterProperties, EmitterSettings};
 use crate::Rng;
@@ -112,10 +112,17 @@ impl Emitter {
                         e.handle_actor_force(force, dt);
                     }
                 }
+                let branches = std::mem::take(&mut e.beam_points.branches);
+                let branch_target = e.props.beam.branch_emitter.map(|target| target.min(count - 1));
                 if !self.hits.spawns.is_empty() {
                     let scale = e.props.use_spawned_velocity_scale.then_some(e.props.spawned_velocity_scale_range);
                     let target = e.props.spawn_from_other_emitter.unwrap_or(0).min(count - 1);
                     spawn_hits(&mut self.emitters, target, &self.hits.spawns, scale, &owner, &mut self.rng);
+                }
+                if let Some(target) = branch_target
+                    && !branches.is_empty()
+                {
+                    spawn_branches(&mut self.emitters, target, &branches, &owner, &mut self.rng);
                 }
             } else if e.props.auto_reset && !self.settings.auto_reset {
                 if e.time_till_reset - dt <= 0.0 {

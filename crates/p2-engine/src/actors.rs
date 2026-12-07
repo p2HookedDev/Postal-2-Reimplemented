@@ -87,11 +87,23 @@ pub struct SkeletalActor {
 }
 
 pub fn actor_lighting(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> ActorLighting {
+    let lit = lighting_actor(vm, actor);
     ActorLighting {
-        unlit: vm.store.flag_of(actor, Prop::bUnlit),
-        glow: vm.store.byte_of(actor, Prop::AmbientGlow),
+        unlit: vm.store.flag_of(lit, Prop::bUnlit),
+        glow: vm.store.byte_of(lit, Prop::AmbientGlow),
         max_lights: vm.store.byte_or(actor, Prop::MaxLights, DEFAULT_MAX_LIGHTS),
     }
+}
+
+/// Whose `bUnlit` and `AmbientGlow` light the actor: its base's, down the chain, while `bUseLightingFromBase` is set.
+pub fn lighting_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> ObjectId {
+    let mut lit = actor;
+    while vm.store.flag_of(lit, Prop::bUseLightingFromBase)
+        && let Some(base) = vm.store.object_of(lit, Prop::Base)
+    {
+        lit = base;
+    }
+    lit
 }
 
 pub(crate) fn object_path(vm: &Vm<impl LoaderRef>, object: ObjectId, property: Prop) -> Option<String> {
@@ -122,7 +134,7 @@ fn skin_material(vm: &Vm<impl LoaderRef>, skin: ObjectId) -> SkinMaterial {
 pub fn actor_look(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> u64 {
     let skins = vm.store.objects_of(actor, Prop::Skins);
     let draw_type = vm.store.byte_of(actor, Prop::DrawType);
-    let unlit = vm.store.flag_of(actor, Prop::bUnlit);
+    let unlit = vm.store.flag_of(lighting_actor(vm, actor), Prop::bUnlit);
     look_key([vm.store.object_of(actor, Prop::Mesh), vm.store.object_of(actor, Prop::StaticMesh)].into_iter().chain(skins), draw_type, unlit)
 }
 
@@ -208,6 +220,7 @@ pub fn bone_attachment(vm: &Vm<impl LoaderRef>, actor: ObjectId, names: &mut FxH
 }
 
 #[derive(Clone)]
+#[expect(clippy::struct_excessive_bools, reason = "independent retail flags of one placed mesh")]
 pub struct MeshActor {
     pub static_mesh: String,
     pub location: Vector,
@@ -222,6 +235,7 @@ pub struct MeshActor {
     pub object: ObjectId,
     pub movable: bool,
     pub accepts_projectors: bool,
+    pub special_lit: bool,
 }
 
 pub fn mesh_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<MeshActor> {
@@ -233,7 +247,7 @@ pub fn mesh_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<MeshActor>
         rotation,
         scale,
         pre_pivot,
-        instance: object_path(vm, actor, Prop::StaticMeshInstance),
+        instance: object_path(vm, actor, Prop::StaticMeshInstance).filter(|_| !vm.store.flag_of(actor, Prop::bLightChanged)),
         lighting: actor_lighting(vm, actor),
         blocks: vm.store.flag_of(actor, Prop::bCollideActors) && vm.store.flag_of(actor, Prop::bBlockActors),
         forced_zone_tag: Some(vm.store.name_of(actor, Prop::ForcedVisibilityZoneTag)).filter(|&tag| tag != p2_vm::NameId::NONE),
@@ -241,6 +255,7 @@ pub fn mesh_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<MeshActor>
         object: actor,
         movable: !vm.store.flag_of(actor, Prop::bStatic),
         accepts_projectors: vm.store.flag_of(actor, Prop::bAcceptsProjectors),
+        special_lit: vm.store.flag_of(actor, Prop::bSpecialLit),
     })
 }
 

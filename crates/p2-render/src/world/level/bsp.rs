@@ -81,8 +81,13 @@ pub fn bsp_models(
     let atlases: Vec<Option<Handle<Image>>> = model
         .light_map_textures
         .iter()
-        .map(|atlas| atlas.texture().and_then(|texture| texture_image(&texture, None, TextureDecode::Keep)))
-        .map(|image| image.map(|image| t.add_image(image)))
+        .map(|atlas| {
+            if atlas.has_texels() {
+                atlas.texture().and_then(|texture| texture_image(&texture, None, TextureDecode::Keep)).map(|image| t.add_image(image))
+            } else {
+                Some(t.reserve_image())
+            }
+        })
         .collect();
     let points =
         groups.values().flatten().flat_map(|(p, _)| &p.positions).map(|&p| Vec3::from(to_bevy(p)));

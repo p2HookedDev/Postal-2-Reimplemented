@@ -74,7 +74,9 @@ pub(super) fn read_map_actors(started: StartedVm, model: &Model) -> MapActors {
         })
         .collect();
     let cull_tags: Vec<p2_vm::Value> = vm.actors().flat_map(|volume| vm.cull_tags_of(volume)).collect();
+    let mut undrawn: BTreeMap<(u8, String), usize> = BTreeMap::new();
     for object in vm.actors().filter(|&o| !vm.store.is_deleted(o)) {
+        let effects = projectors.len() + antiportal_paths.len() + emitters.len() + sprites.len() + coronas.len() + fluids.len();
         projectors.extend(projector_actor(&vm, object));
         antiportal_paths.extend(antiportal_actor(&vm, object));
         emitters.extend(emitter_actor(&vm, object).map(|emitter| (object, emitter)));
@@ -82,6 +84,7 @@ pub(super) fn read_map_actors(started: StartedVm, model: &Model) -> MapActors {
         coronas.extend(corona_actor(&vm, object));
         let seed = fluids.len() as u32 + 1;
         fluids.extend(fluids::fluid_actor(&vm, object, seed));
+        let drew_effect = projectors.len() + antiportal_paths.len() + emitters.len() + sprites.len() + coronas.len() + fluids.len() != effects;
         if let Some(actor) = skeletal_actor(&vm, object) {
             if let Some((base, _)) = actor.attached_to {
                 attachments.entry(base).or_default().push(actor);
@@ -90,7 +93,12 @@ pub(super) fn read_map_actors(started: StartedVm, model: &Model) -> MapActors {
             pawns.entry((actor.mesh.clone(), actor.skins.clone())).or_default().push(actor);
             continue;
         }
-        let Some(actor) = mesh_actor(&vm, object) else { continue };
+        let Some(actor) = mesh_actor(&vm, object) else {
+            if !drew_effect {
+                note_undrawn(&vm, object, &mut undrawn);
+            }
+            continue;
+        };
         let transform = unreal_transform(actor.location, actor.rotation, actor.scale, actor.pre_pivot);
         let zone = p2_collision::point_zone(model, actor.location);
         let lighting = MeshLighting {
@@ -102,6 +110,7 @@ pub(super) fn read_map_actors(started: StartedVm, model: &Model) -> MapActors {
             },
             zone,
             glow: actor.lighting.glow,
+            special_lit: actor.special_lit,
         };
         let instance = (!actor.lighting.unlit).then_some((actor.instance, lighting));
         let fixed = (!actor.movable).then_some(Placement { location: actor.location, rotation: actor.rotation, scale: actor.scale, pre_pivot: actor.pre_pivot });
@@ -116,6 +125,10 @@ pub(super) fn read_map_actors(started: StartedVm, model: &Model) -> MapActors {
             (0..=u8::MAX).filter(|&zone| zone_tags.get(usize::from(zone)).is_some_and(|zone_tag| zone_tag.as_ref() == Some(tag))).collect::<Vec<_>>()
         });
         mesh_paths.entry((actor.static_mesh, actor.skins)).or_default().push(MeshPlacing { transform, instance, placement, follow, fixed, only_from });
+    }
+    for ((draw_type, class), actors) in &undrawn {
+        let shown_as = DRAW_TYPE_NAMES.get(usize::from(*draw_type)).copied().unwrap_or("an unknown draw type");
+        bevy::log::info!("retail gaps: {actors} visible {class} actors drawn as {shown_as} in retail, not drawn by us");
     }
     for &object in &zone_actors {
         zone_fogs.push(object.and_then(|object| zone_fog(&vm, object)));
@@ -141,4 +154,18 @@ pub(super) fn read_map_model(pkg: &Package, file: &[u8], package: &str) -> Resul
     let model = model.ok_or_else(|| LoadError::NoModel { name: name.clone() })?;
     let model = read_model(pkg, file, model).map_err(|source| LoadError::Level { name: name.clone(), source })?;
     Ok((name, model))
+}
+
+const DRAW_TYPE_NAMES: [&str; 13] =
+    ["None", "Sprite", "Mesh", "Brush", "RopeSprite", "VerticalSprite", "Terraform", "SpriteAnimOnce", "StaticMesh", "DrawType", "Particle", "AntiPortal", "FluidSurface"];
+
+/// A visible actor no drawer of ours took; level brushes and volumes are drawn as BSP or not at all.
+fn note_undrawn(vm: &Vm<Arc<Loader>>, object: ObjectId, undrawn: &mut BTreeMap<(u8, String), usize>) {
+    let draw_type = vm.store.byte_of(object, p2_vm::Prop::DrawType);
+    let level_brush = vm.store.is_a(object, Kind::Brush) && !vm.store.is_a(object, Kind::Mover);
+    if draw_type == 0 || level_brush || vm.store.flag_of(object, p2_vm::Prop::bHidden) {
+        return;
+    }
+    let Some(class) = vm.store.object(object).class else { return };
+    *undrawn.entry((draw_type, vm.store.name(vm.store.class(class).name).to_owned())).or_default() += 1;
 }

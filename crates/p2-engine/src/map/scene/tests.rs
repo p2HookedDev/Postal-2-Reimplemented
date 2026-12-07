@@ -138,7 +138,7 @@ fn suburbs3_static_meshes_not_black() {
         let Some(resolved) = loader.resolve(mesh.0, mesh.1).ok().flatten() else { continue };
         let LoadedPackage { package: pkg, data, .. } = loader.package(resolved.package);
         let mesh = read_static_mesh(pkg, data, &pkg.exports[resolved.export.unwrap()]).unwrap();
-        let lighting = MeshLighting { placement, zone: p2_collision::point_zone(&model, placement.location), glow: 0 };
+        let lighting = MeshLighting { placement, zone: p2_collision::point_zone(&model, placement.location), glow: 0, special_lit: false };
         if instance.colors.len() != mesh.positions.len() {
             continue;
         }
@@ -213,7 +213,7 @@ fn suburbs3_brightness_balance() {
         let Some(resolved) = loader.resolve(mesh.0, mesh.1).ok().flatten() else { continue };
         let LoadedPackage { package: pkg, data, .. } = loader.package(resolved.package);
         let mesh = read_static_mesh(pkg, data, &pkg.exports[resolved.export.unwrap()]).unwrap();
-        let lighting = MeshLighting { placement, zone: p2_collision::point_zone(&model, placement.location), glow: 0 };
+        let lighting = MeshLighting { placement, zone: p2_collision::point_zone(&model, placement.location), glow: 0, special_lit: false };
         let drawn = mean_shown(&environment.mesh_colors(&model, &mesh, mesh_sphere(&mesh), instance.as_ref(), &lighting, 0.0));
         if instance.is_some_and(|i| i.colors.len() == mesh.positions.len()) {
             (lit, lit_sum) = (lit + 1, lit_sum + drawn);
@@ -267,7 +267,7 @@ fn props_without_baked_light_not_black() {
             let Some(resolved) = loader.resolve(mesh.0, mesh.1).ok().flatten() else { continue };
             let LoadedPackage { package: pkg, data, .. } = loader.package(resolved.package);
             let mesh = read_static_mesh(pkg, data, &pkg.exports[resolved.export.unwrap()]).unwrap();
-            let lighting = MeshLighting { placement, zone: p2_collision::point_zone(&model, placement.location), glow: 0 };
+            let lighting = MeshLighting { placement, zone: p2_collision::point_zone(&model, placement.location), glow: 0, special_lit: false };
             let after = shown(&environment.mesh_colors(&model, &mesh, mesh_sphere(&mesh), instance.as_ref(), &lighting, 0.0));
             if instance.as_ref().is_some_and(|instance| instance_fits(&mesh, instance)) {
                 statics.push((placement.location, after));

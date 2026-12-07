@@ -141,6 +141,11 @@ impl EmitterProperties {
         read!(lookup, "HFScaleRepeats", p.beam.high_scale_repeats, f);
         read!(lookup, "UseHighFrequencyScale", p.beam.use_high_scale, b);
         read!(lookup, "NoiseDeterminesEndPoint", p.beam.noise_determines_end_point, b);
+        read!(lookup, "UseBranching", p.beam.use_branching, b);
+        read!(lookup, "BranchProbability", p.beam.branch_probability, range);
+        read!(lookup, "BranchEmitter", p.beam.branch_emitter, other_emitter);
+        read!(lookup, "BranchSpawnAmountRange", p.beam.branch_spawn_amount, range);
+        read!(lookup, "LinkupLifetime", p.beam.linkup_lifetime, b);
         p
     }
 }

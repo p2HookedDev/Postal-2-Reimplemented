@@ -2,7 +2,7 @@ use super::*;
 use super::draw::{particle_color, size_scale, subdivision};
 use crate::props::{CoordinateSystem, DirectionUsage, DrawStyle, EmitterKind};
 use crate::props::{RangeVector, RotationSource};
-use crate::props::{ColorKey, Range, SizeKey};
+use crate::props::{BeamProperties, ColorKey, Range, SizeKey};
 
 fn drawn() -> EmitterProperties {
     EmitterProperties { seconds_before_inactive: 0.0, ..EmitterProperties::default() }
@@ -465,4 +465,38 @@ fn drag_along_actors_push_particles() {
     assert_eq!(e.particles[0].velocity, before, "out of range");
     e.handle_actor_force(&force(-50.0), 0.1);
     assert!((e.particles[0].velocity[0] - before[0] - 2.5).abs() < 1e-3, "{:?}", e.particles[0].velocity);
+}
+
+#[test]
+fn beam_branches_spawn_in_the_other_emitter_with_the_beams_lifetime() {
+    let beam = EmitterProperties {
+        kind: EmitterKind::Beam,
+        beam: BeamProperties {
+            high_points: 4,
+            use_branching: true,
+            branch_probability: Range::new(1.0, 1.0),
+            branch_emitter: Some(1),
+            branch_spawn_amount: Range::new(2.0, 2.0),
+            linkup_lifetime: true,
+            ..BeamProperties::default()
+        },
+        max_particles: 1,
+        respawn_dead_particles: false,
+        automatic_initial_spawning: false,
+        initial_particles_per_second: 1000.0,
+        lifetime_range: Range::new(5.0, 5.0),
+        ..drawn()
+    };
+    let branches = EmitterProperties {
+        max_particles: 10,
+        respawn_dead_particles: false,
+        automatic_initial_spawning: false,
+        lifetime_range: Range::new(30.0, 30.0),
+        ..drawn()
+    };
+    let mut emitter = Emitter::new(EmitterSettings::default(), vec![beam, branches], 1);
+    emitter.tick(1.0 / 60.0, Vector::ZERO, Rotator::ZERO);
+    let lives: Vec<f32> = emitter.emitters()[1].particles.iter().filter(|p| p.active).map(|p| p.max_lifetime).collect();
+    assert_eq!(lives.len(), 6, "{lives:?}");
+    assert!(lives.iter().all(|&life| (life - 5.0).abs() < 1e-6), "{lives:?}");
 }

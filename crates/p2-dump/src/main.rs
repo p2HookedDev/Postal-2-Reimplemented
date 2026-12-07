@@ -19,7 +19,7 @@ const SYSTEM_FOLDER: &str = "System";
 const SKY_ZONE_INFO: &str = "SkyZoneInfo";
 const LOCATION: &str = "Location";
 
-const USAGE: &str = "usage: p2-dump <package> [--props | --code | --reach | --zones | --surfaces | --texture <name> | --walk | --above | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners";
+const USAGE: &str = "usage: p2-dump --native-reads | p2-dump <package> [--props | --code | --reach | --zones | --surfaces | --texture <name> | --walk | --above | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners";
 
 const MATERIAL: &str = "Material";
 const COMBINER: &str = "Combiner";
@@ -525,12 +525,25 @@ fn above_probe(pkg: &Package, data: &[u8], loader: &Loader, out: &mut impl Write
     Ok(())
 }
 
+const NATIVE_READS_FLAG: &str = "--native-reads";
+
+fn native_reads(out: &mut impl Write) -> anyhow::Result<()> {
+    for &(class, property, read) in p2_vm::NATIVE_READS {
+        let reader = if let p2_vm::NativeRead::Gap(reader) = read { reader } else { "" };
+        writeln!(out, "{class:?}\t{property:?}\t{}\t{reader}", read.label())?;
+    }
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args_os().skip(1);
     let path = args.next().context(USAGE)?;
     let mode = args.next();
     let mode = mode.as_ref().and_then(|m| m.to_str());
     let mut out = BufWriter::new(std::io::stdout().lock());
+    if path == NATIVE_READS_FLAG {
+        return native_reads(&mut out);
+    }
     match mode {
         Some("--shaders") => return shader_census(Path::new(&path), &script_loader(Path::new(&path))?, &mut out),
         Some("--combiners") => return combiner_census(Path::new(&path), &script_loader(Path::new(&path))?, &mut out),

@@ -30,7 +30,8 @@ pub use level::{Level, Url, read_level};
 use material::MAX_MATERIAL_DEPTH;
 pub use material::{BaseTexture, MaterialWalk, StopKind, Blending, AlphaOperation, ColorOperation, CombineOps, DetailLayer, FrameBufferBlending, GlowLayer, OscillationType, SpecularLayer, Combiner, FinalBlend, RenderState, UvMatrix, UvModifier, base_texture, read_combiner, read_cubemap_faces, uv_matrix};
 pub use model::{
-    Aabb, BspNode, BspSection, BspSurface, BspVertex, Leaf, LightMap, LightMapTexture, Model, ModelPolygon, Poly, Vert,
+    RUNTIME_LIGHT_MAP_SIZE,
+    Aabb, BspNode, BspSection, BspSurface, BspVertex, Leaf, LightBitmap, LightMap, LightMapTexture, Model, ModelPolygon, Poly, Vert,
     Zone, fan_triangles, poly_flags, read_model, read_polys,
 };
 pub use mesh_animation::{AnalogTrack, AnimNotify, AnimSequence, MeshAnimation, PoseAt, NamedBone, read_mesh_animation};

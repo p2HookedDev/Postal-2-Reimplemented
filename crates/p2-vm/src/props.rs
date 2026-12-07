@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use crate::memory::{Field, Shape};
+use crate::native_reads::DRAWN;
 use crate::object::Span;
 use crate::{ClassId, NameId, ObjectStore};
 
@@ -29,7 +30,7 @@ properties!(
     TimeSeconds,
 
     AccelRate, AdjustLoc, AirControl, AirSpeed, Alertness, Anchor, AnimAction, Attach, Attached, AttachmentBone,
-    AvgPhysicsTime, bAdjacentZoneHearing, bAdjusting, bAdvancedTactics, bAllowStasis, BaseEyeHeight,
+    AttachTag, AvgPhysicsTime, bAdjacentZoneHearing, bAdjusting, bAdvancedTactics, bAllowStasis, BaseEyeHeight,
     BaseMovementRate, BasePos, BaseRot, bBehindView, bBlockKarma, bBounce, bCanFly, bCanJump, bCanStrafe,
     bCanWalkOffLedges, bCrawler, bDoTorsoTwist, bEnemyInfoValid, bFixedRotationDir, bForceNoStrafing, bHidden,
     bIgnoreTimeDilation, bInitializeAnimation, bInterpolating, bIsCrouched, bIsDeathCrawling, bIsPlayer, bIsWalking,
@@ -96,18 +97,17 @@ properties!(
     MonitoredPawn, MonitorStartLoc, MonitorMaxDistSq, Stimulus, bPropagatesSound, bMuffledHearing, bAroundCornerHearing,
     markedWarpZone, MyHead, HitDamageType, TakeHitLocation,
     ExplosionRadius, ExplosionMag, UseLife,
+    bLightChanged, bUseLightingFromBase, StaticMeshLOD, bShouldBaseAtStartup, bStaticLighting, ColLocation, bHiddenEd,
+    bHiddenEdGroup, bEdShouldSnap, bPathColliding, bDirectional, bPathsRebuilt, ResetAfterChange, BranchProbability,
+    BranchSpawnAmountRange, LinkupLifetime, BranchEmitter, bFogZone, iWarpZone, bProjectParticles, bClipBSP,
+    bProjectOnParallelBSP, bProjectOnAlpha, SavedPos, SavedRot, WorldRaytraceKey, BrushRaytraceKey, bAutoDoor,
+    bDynamicLightMover, ProscribedPaths, ForcedPaths, bPathsChanged, MainScale, PostScale, bKDisableCollision, KStiffness,
+    bAmbientGlow, TestRipple, TestRippleSpeed, TestRippleRadius, TestRippleStrength, ClampTerrain, OscillationRate,
 );
 
-pub(crate) const DRAWN: &[Prop] = &[
-    Prop::Location, Prop::Rotation, Prop::DrawScale, Prop::DrawScale3D, Prop::PrePivot, Prop::Velocity, Prop::Owner,
-    Prop::Controller, Prop::bIsPlayer, Prop::TimeDilation, Prop::bDeleteMe, Prop::bHidden, Prop::bOwnerNoSee,
-    Prop::bOnlyOwnerSee, Prop::Base, Prop::AttachmentBone, Prop::RelativeLocation, Prop::RelativeRotation, Prop::Emitters,
-    Prop::Disabled, Prop::Mesh, Prop::StaticMesh, Prop::Skins, Prop::DrawType, Prop::bUnlit, Prop::AmbientGlow,
-    Prop::MaxLights, Prop::StaticMeshInstance, Prop::bCollideActors, Prop::bBlockActors, Prop::ForcedVisibilityZoneTag,
-    Prop::bStatic, Prop::bAcceptsProjectors, Prop::Texture, Prop::Style, Prop::Tag, Prop::bCorona,
-    Prop::CullDistance, Prop::MyType, Prop::bOnFire, Prop::Material1, Prop::Material2, Prop::Mask, Prop::CombineOperation,
-    Prop::AlphaOperation, Prop::InvertMask, Prop::Modulate2X, Prop::Modulate4X,
-];
+pub(crate) fn property_names() -> impl Iterator<Item = &'static str> {
+    PROPERTY_NAMES.iter().copied()
+}
 
 macro_rules! kinds {
     ($($name:ident),* $(,)?) => {
@@ -124,7 +124,8 @@ kinds!(
     FluidPuddle, FluidTrail, FluidFlowTrail, FluidDripTrail, FluidFeeder, FluidDripFeeder, FluidSplashEmitter, Emitter, Projector, Movie, CameraTitle, FireEmitter, XMuzzleFlashEmitter, MuzzleFlashAttachment,
     ActionMoveCamera, SubActionOrientation, SubActionFade, SubActionFOV, SubActionSceneSpeed, SubActionGameSpeed, SubActionCameraShake, SubActionTrigger, SubActionCameraEffect, SubActionTitle, SubActionSceneProps, Door, Pickup,
     PersonController, BloodPuddle, Modifier, Shader, Combiner, MaterialSwitch, FluidSurfaceInfo,
-    Light, HUD, StripEmitter, SuperSpriteEmitter, MeshEmitter, BeamEmitter,
+    Light, HUD, StripEmitter, SuperSpriteEmitter, MeshEmitter, BeamEmitter, ParticleEmitter, ZoneInfo, WarpZoneInfo,
+    TexRotator,
 );
 
 #[derive(Debug, Default)]

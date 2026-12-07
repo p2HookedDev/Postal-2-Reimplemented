@@ -3,6 +3,7 @@
 mod actor_lights;
 pub mod corona;
 mod flipbook;
+mod light_map;
 mod lighting;
 mod procedural;
 mod zones;
@@ -13,5 +14,6 @@ pub use lighting::{LightEffect, LightType, MAX_HARDWARE_LIGHTS,
     VertexLight, needs_relight, static_mesh_light, static_mesh_lighting,
 };
 pub use flipbook::FlipbookClock;
+pub use light_map::{light_map_texels, runtime_atlas};
 pub use procedural::{WetClock, WetSim};
 pub use zones::{AntiportalActor, Plane, VisibleZones, ZonePortals};

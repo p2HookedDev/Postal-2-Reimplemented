@@ -125,7 +125,21 @@ pub struct LightMap {
     pub base: [f32; 3],
     pub axis_x: [f32; 3],
     pub axis_y: [f32; 3],
+    pub bitmaps: Vec<LightBitmap>,
 }
+
+/// One light's shadow over part of a light map: a set bit is a lit lumel, low bit first.
+#[derive(Debug, Clone)]
+pub struct LightBitmap {
+    pub light: i32,
+    pub bits: Vec<u8>,
+    pub rows: i32,
+    pub stride: i32,
+    pub min: [i32; 2],
+    pub max: [i32; 2],
+}
+
+pub const RUNTIME_LIGHT_MAP_SIZE: i32 = 512;
 
 #[derive(Debug, Clone)]
 pub struct LightMapTexture {
@@ -283,6 +297,20 @@ impl LightMapTexture {
         }
         Some((TextureFormat::from_byte(self.format).ok()?, width, height))
     }
+
+    pub fn has_texels(&self) -> bool {
+        !self.data[0].is_empty()
+    }
+
+    pub fn size(&self) -> [i32; 2] {
+        if self.has_texels() { [self.width, self.height] } else { [RUNTIME_LIGHT_MAP_SIZE; 2] }
+    }
+
+    pub fn runtime_texture(data: Vec<u8>) -> Texture {
+        let size = RUNTIME_LIGHT_MAP_SIZE as u32;
+        let mips = vec![Mip { width: size, height: size, data }];
+        Texture { format: TextureFormat::Rgba8, palette: None, mips, masked: false, clamp: [false; 2], lod_set: crate::texture::LOD_SET_LIGHT_MAP, animation: None }
+    }
 }
 
 impl Model {
@@ -294,7 +322,7 @@ impl Model {
         let map = self.light_maps.get(node.light_map?)?;
         let atlas_index = usize::try_from(map.texture).ok()?;
         let atlas = self.light_map_textures.get(atlas_index)?;
-        let (width, height) = (atlas.width as f32, atlas.height as f32);
+        let [width, height] = atlas.size().map(|s| s as f32);
         if width <= 0.0 || height <= 0.0 {
             return None;
         }
@@ -468,18 +496,21 @@ fn read_light_map(r: &mut Reader) -> Result<LightMap, Error> {
     let base = vec3(r)?;
     let axis_x = vec3(r)?;
     let axis_y = vec3(r)?;
-    array(r, |r| {
-        r.compact()?;
+    let bitmaps = array(r, |r| {
+        let light = r.compact()?;
         let n = count(r)?;
-        r.bytes(n)?;
-        r.bytes(8)?;
+        let bits = r.bytes(n)?.to_vec();
         r.i32()?;
-        r.bytes(16)?;
-        Ok(())
+        let rows = r.i32()?;
+        // Stride since package version 91, bounds since 107; both below MIN_VERSION.
+        let stride = r.i32()?;
+        let min = [r.i32()?, r.i32()?];
+        let max = [r.i32()?, r.i32()?];
+        Ok(LightBitmap { light, bits, rows, stride, min, max })
     })?;
     r.compact()?;
     r.i32()?;
-    Ok(LightMap { texture, surface, zone, offset, size, world_to_light_map, base, axis_x, axis_y })
+    Ok(LightMap { texture, surface, zone, offset, size, world_to_light_map, base, axis_x, axis_y, bitmaps })
 }
 
 fn read_light_map_texture(r: &mut Reader) -> Result<LightMapTexture, Error> {
@@ -568,7 +599,7 @@ mod tests {
     #[test]
     fn unlit_section_has_no_light_map() {
         let atlas = LightMapTexture { light_maps: vec![0], format: 3, width: 4, height: 4, data: [Vec::new(), Vec::new()] };
-        let map = LightMap { texture: 0, surface: 0, zone: 0, offset: [0; 2], size: [4; 2], world_to_light_map: [0.0; 16], base: [0.0; 3], axis_x: [0.0; 3], axis_y: [0.0; 3] };
+        let map = LightMap { texture: 0, surface: 0, zone: 0, offset: [0; 2], size: [4; 2], world_to_light_map: [0.0; 16], base: [0.0; 3], axis_x: [0.0; 3], axis_y: [0.0; 3], bitmaps: Vec::new() };
         let polygon = ModelPolygon { node: 0, surface: 0, material: 0, poly_flags: 0, normal: [0.0; 3], positions: vec![[0.0; 3]], uvs: vec![[0.0; 2]] };
         let node = BspNode {
             plane: [0.0; 4],

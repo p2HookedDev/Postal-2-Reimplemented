@@ -176,7 +176,7 @@ fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_vm::Playe
         attachment: bone_attachment(vm, actor, names),
         emitters_disabled: emitters_disabled(vm, actor),
         look: actor_look(vm, actor),
-        glow: vm.store.byte_of(actor, Prop::AmbientGlow),
+        glow: vm.store.byte_of(crate::actors::lighting_actor(vm, actor), Prop::AmbientGlow),
         cull_distance: vm.store.float_of(actor, Prop::CullDistance),
         fluid: p2_vm::FluidType::from_byte(vm.store.byte_of(actor, Prop::MyType)),
         burning: vm.store.flag_of(actor, Prop::bOnFire),

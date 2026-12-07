@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::enums::EPhysics;
 use crate::object::{Span, Stamp};
-use crate::props::DRAWN;
+use crate::native_reads::DRAWN;
 use crate::{Class, ClassId, ClassName, NameId, Object, ObjectId, Prop, PropertyName, Value, actors, lower_lookup, lowercase_index, memory, profiling};
 
 #[derive(Default)]

@@ -19,13 +19,22 @@ pub struct Beam {
 
 const MAX_BEAM_POINTS: usize = 1024;
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Branch {
+    pub(super) at: Vector,
+    pub(super) time: f32,
+    pub(super) count: usize,
+    pub(super) life: Option<(f32, f32)>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct BeamPoints {
     low: usize,
     high: usize,
     points: Vec<BeamPoint>,
-    traces: Vec<usize>,
+    traces: Vec<(usize, f32)>,
     lows: Vec<Vector>,
+    pub(super) branches: Vec<Branch>,
 }
 
 impl BeamPoints {
@@ -35,7 +44,7 @@ impl BeamPoints {
         }
         let count = |n: i32| usize::try_from(n).unwrap_or(0).clamp(1, MAX_BEAM_POINTS);
         let (low, high) = (count(props.beam.low_points), count(props.beam.high_points));
-        Self { low, high, points: vec![BeamPoint::default(); slots * high], traces: Vec::new(), lows: Vec::with_capacity(low) }
+        Self { low, high, points: vec![BeamPoint::default(); slots * high], traces: Vec::new(), lows: Vec::with_capacity(low), branches: Vec::new() }
     }
 
     pub(super) fn of_slot(&self, slot: usize) -> &[BeamPoint] {
@@ -78,29 +87,32 @@ fn scale_fraction(i: usize, count: usize, repeats: f32) -> f32 {
 }
 
 impl ParticleEmitter {
-    pub(super) fn beam_spawned(&mut self, index: usize, rng: &mut Rng) {
+    pub(super) fn beam_spawned(&mut self, index: usize, time: f32, rng: &mut Rng) {
         if self.props.kind == EmitterKind::Beam {
-            self.fill_beam(index, None, rng);
+            self.fill_beam(index, time, None, rng);
             if self.props.beam.end_by == BeamEnd::TraceOffset {
-                self.beam_points.traces.push(index);
+                self.beam_points.traces.push((index, time));
             }
         }
     }
 
     pub(super) fn trace_beams(&mut self, collide: &mut Collide, rng: &mut Rng) {
         let mut traces = std::mem::take(&mut self.beam_points.traces);
-        for &index in &traces {
-            self.fill_beam(index, Some(&mut *collide), rng);
+        for &(index, time) in &traces {
+            self.fill_beam(index, time, Some(&mut *collide), rng);
         }
         traces.clear();
         self.beam_points.traces = traces;
     }
 
-    fn fill_beam(&mut self, index: usize, collide: Option<&mut Collide>, rng: &mut Rng) {
+    fn fill_beam(&mut self, index: usize, time: f32, collide: Option<&mut Collide>, rng: &mut Rng) {
         let beam = &self.props.beam;
         let Some(p) = self.particles.get_mut(index) else { return };
         let (low, high) = (self.beam_points.low, self.beam_points.high);
         let location = p.location;
+        let life = beam.linkup_lifetime.then_some((p.time, p.max_lifetime));
+        // A traced beam branches from its traced points only: retail branches once per spawn.
+        let branching = beam.use_branching && beam.branch_emitter.is_some() && (collide.is_some() || beam.end_by != BeamEnd::TraceOffset);
         // With no end point entries retail leaves the end at zero and pins to the world origin.
         let nowhere = (Vector::ZERO, Some(Vector::ZERO));
         let (mut end, mut pin) = match beam.end_by {
@@ -148,6 +160,10 @@ impl ParticleEmitter {
             let t = (low - 1) as f32 * along;
             let (from, to) = (lows[segment.min(low - 1)], lows[(segment + 1).min(low - 1)]);
             *point = BeamPoint { location: ((from * (1.0 - t)) + (to * t)) + noise, fraction: i as f32 * step };
+            if branching && beam.branch_probability.rand(rng) >= rng.frand() {
+                let count = usize::try_from(beam.branch_spawn_amount.rand(rng) as i32).unwrap_or(0);
+                self.beam_points.branches.push(Branch { at: point.location, time, count, life });
+            }
             along += step;
             if low_step <= along {
                 along -= low_step;

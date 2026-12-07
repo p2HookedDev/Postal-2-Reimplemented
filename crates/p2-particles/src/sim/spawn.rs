@@ -1,6 +1,7 @@
 use super::{
     CollisionHit, FirstUpdate, MAX_SPAWN_PASSES, Others, Owner, Particle, ParticleEmitter, SpawnContext, basefx,
 };
+use super::beam::Branch;
 use crate::math::{Rotator, Vector};
 use crate::math::vrand;
 use p2_math::{QUARTER_TURN, RETAIL_UNITS_PER_TURN};
@@ -79,7 +80,7 @@ impl ParticleEmitter {
         }
         for _ in 0..passes {
             self.all_particles_dead = false;
-            self.beam_spawned(index, rng);
+            self.beam_spawned(index, time, rng);
         }
     }
 
@@ -244,6 +245,25 @@ pub(super) fn spawn_hits(emitters: &mut [ParticleEmitter], target: usize, hits: 
     for &(hit, step, count) in hits {
         for _ in 0..count {
             other.spawn_on_surface(hit, step, scale, SpawnContext { owner, rng: &mut *rng, others: &others });
+        }
+    }
+}
+
+pub(super) fn spawn_branches(emitters: &mut [ParticleEmitter], target: usize, branches: &[Branch], owner: &Owner, rng: &mut Rng) {
+    let (before, rest) = emitters.split_at_mut(target);
+    let Some((other, after)) = rest.split_first_mut() else { return };
+    if other.particles.is_empty() {
+        return;
+    }
+    let others = Others { before, after };
+    for branch in branches {
+        for _ in 0..branch.count {
+            let index = other.particle_index;
+            other.spawn_particle(index, branch.time, FirstUpdate::Run, Some(branch.at), SpawnContext { owner, rng: &mut *rng, others: &others });
+            if let (Some((time, max_lifetime)), Some(p)) = (branch.life, other.particles.get_mut(index)) {
+                (p.time, p.max_lifetime) = (time, max_lifetime);
+            }
+            other.advance_slot();
         }
     }
 }

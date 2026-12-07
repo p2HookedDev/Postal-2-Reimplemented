@@ -401,10 +401,14 @@ fn start_vm(
                 Some(class) => Ok(class),
                 None => vm.find_class("Engine", "GameInfo"),
             };
-            match game_class.map(|class| vm.begin_play(id, class, &game_options)) {
+            let started = match game_class.map(|class| vm.begin_play(id, class, &game_options)) {
                 Ok(Ok(errors)) => errors.len(),
                 _ => 1,
+            };
+            for line in vm.diagnostics.retail_gaps.take().iter().flat_map(p2_vm::RetailGaps::lines) {
+                bevy::log::info!("{line}");
             }
+            started
         }
     };
     progress.set(0.08);

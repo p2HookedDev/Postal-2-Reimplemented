@@ -36,6 +36,8 @@ mod pawn_anim;
 mod physics;
 mod projectile;
 pub mod projector;
+mod gaps;
+mod native_reads;
 mod props;
 mod ragdoll;
 mod save;
@@ -78,6 +80,8 @@ pub use actors::Encroachment;
 pub use client::{InteractionOrder, Pointer, VideoMode};
 pub use travel::{ETravelType, TravelUrl};
 pub use limbs::SeveredLimb;
+pub use gaps::{GapUse, RetailGaps, UnknownUse};
+pub use native_reads::{NATIVE_READS, NativeRead};
 pub use props::{ClassName, Kind, Prop, PropertyName, Slot};
 pub use profiling::{FunctionProfiling, FunctionTime};
 
@@ -212,6 +216,7 @@ impl LoaderRef for &Loader {
 pub struct Diagnostics {
     pub log: Vec<String>,
     pub missing_natives: std::collections::BTreeMap<String, usize>,
+    pub retail_gaps: Option<RetailGaps>,
     pub trace: Option<Vec<String>>,
     pub tick_profile: Option<FxHashMap<String, std::time::Duration>>,
     pub count_work: bool,

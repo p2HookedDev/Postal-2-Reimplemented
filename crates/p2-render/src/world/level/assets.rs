@@ -79,6 +79,10 @@ impl PendingAssets {
         handle
     }
 
+    pub fn reserve_image(&self) -> Handle<Image> {
+        self.image_ids.reserve_handle().typed::<Image>()
+    }
+
     pub fn insert(
         self,
         meshes: &mut Assets<Mesh>,

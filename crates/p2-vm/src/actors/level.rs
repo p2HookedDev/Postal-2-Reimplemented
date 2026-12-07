@@ -1,6 +1,7 @@
+use crate::enums::EPhysics;
 use crate::states::{EVENT_NAMES, Event};
 use crate::volumes::{OldZone, ZoneEvents};
-use crate::{ClassId, Error, HostCommand, InteractionOrder, Kind, ObjectId, LoaderRef, Prop, Value, Vm};
+use crate::{ClassId, Error, HostCommand, InteractionOrder, Kind, NameId, ObjectId, LoaderRef, Prop, Value, Vm};
 use super::{MAX_TICK, MIN_TICK, add_time};
 
 const INTERACTIONS: &str = "interactions";
@@ -60,6 +61,7 @@ impl<L: LoaderRef> Vm<L> {
         options: &str,
     ) -> Result<Vec<(String, &'static str, Error)>, Error> {
         let actors = self.load_level(map)?;
+        self.diagnostics.retail_gaps = Some(self.retail_gaps(&actors));
         let level = self.level.ok_or_else(|| Error::Unsupported("map without a LevelInfo".to_owned()))?;
         self.url_options = crate::TravelUrl::parse(options).options;
         crate::natives::update_time(self, level);
@@ -105,6 +107,25 @@ impl<L: LoaderRef> Vm<L> {
                 {
                     errors.push((self.store.object(actor).path.clone(), "DecoList", e));
                 }
+            }
+        }
+        let live = |vm: &Self, actor: ObjectId, name: Prop| if vm.store.is_deleted(actor) { NameId::NONE } else { vm.store.name_of(actor, name) };
+        let tags: Vec<_> = actors.iter().map(|&actor| live(self, actor, Prop::Tag)).collect();
+        for &actor in &actors {
+            if let Some(base) = attach_target(live(self, actor, Prop::AttachTag), &actors, &tags)
+                && let Err(e) = self.set_base(actor, Some(base), [0.0, 0.0, 1.0].into())
+            {
+                errors.push((self.store.object(actor).path.clone(), "AttachTag", e));
+            }
+        }
+        for &actor in &actors {
+            let bases_itself = !self.store.is_deleted(actor)
+                && self.store.name_of(actor, Prop::AttachTag) == NameId::NONE
+                && self.store.flag_of(actor, Prop::bCollideWorld)
+                && self.store.flag_of(actor, Prop::bShouldBaseAtStartup)
+                && matches!(EPhysics::from_byte(self.store.byte_of(actor, Prop::Physics)), Some(EPhysics::None | EPhysics::Rotating));
+            if bases_itself && let Err(e) = self.find_base(actor) {
+                errors.push((self.store.object(actor).path.clone(), "bShouldBaseAtStartup", e));
             }
         }
         self.store.set(level, Prop::bStartup, Value::Bool(false));
@@ -191,5 +212,28 @@ impl<L: LoaderRef> Vm<L> {
         };
         self.script.lookups.class_objects.insert(object, class);
         Ok(class)
+    }
+}
+
+/// The actor holding `AttachTag` rides on the first level actor whose `Tag` matches it, not the reverse.
+fn attach_target(wanted: NameId, actors: &[ObjectId], tags: &[NameId]) -> Option<ObjectId> {
+    if wanted == NameId::NONE {
+        return None;
+    }
+    tags.iter().position(|&tag| tag == wanted).map(|i| actors[i])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::attach_target;
+    use crate::{NameId, ObjectId};
+
+    #[test]
+    fn attach_tag_picks_the_first_tagged_actor() {
+        let actors = [ObjectId(10), ObjectId(11), ObjectId(12)];
+        let tags = [NameId(5), NameId(7), NameId(7)];
+        assert_eq!(attach_target(NameId(7), &actors, &tags), Some(ObjectId(11)));
+        assert_eq!(attach_target(NameId(9), &actors, &tags), None);
+        assert_eq!(attach_target(NameId::NONE, &actors, &[NameId::NONE; 3]), None);
     }
 }

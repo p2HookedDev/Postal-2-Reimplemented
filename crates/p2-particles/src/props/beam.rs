@@ -29,6 +29,7 @@ pub struct BeamScale {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[expect(clippy::struct_excessive_bools, reason = "independent retail switches of the beam emitter")]
 pub struct BeamProperties {
     pub end_by: BeamEnd,
     pub distance_range: Range,
@@ -47,6 +48,11 @@ pub struct BeamProperties {
     pub high_scale_repeats: f32,
     pub use_high_scale: bool,
     pub noise_determines_end_point: bool,
+    pub use_branching: bool,
+    pub branch_probability: Range,
+    pub branch_emitter: Option<usize>,
+    pub branch_spawn_amount: Range,
+    pub linkup_lifetime: bool,
 }
 
 impl Default for BeamProperties {
@@ -70,6 +76,11 @@ impl Default for BeamProperties {
             high_scale_repeats: 0.0,
             use_high_scale: false,
             noise_determines_end_point: false,
+            use_branching: false,
+            branch_probability: Range::new(0.0, 0.0),
+            branch_emitter: None,
+            branch_spawn_amount: Range::new(0.0, 0.0),
+            linkup_lifetime: false,
         }
     }
 }
