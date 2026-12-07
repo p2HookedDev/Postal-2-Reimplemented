@@ -9,6 +9,8 @@ use crate::Prop;
 use crate::interp::float;
 use crate::natives::{bool_arg, float_arg, given, object_arg, vec3};
 use crate::physics::{MAX_STEP_HEIGHT, MIN_FLOOR_Z, MoveHit, Sweep, SweepAgainst, nearly_zero};
+use crate::volumes::{OldZone, ZoneEvents};
+use crate::world::trace;
 use crate::{ClassNames, Error, Kind, LoaderRef, ObjectId, ObjectStore, Value, Vm};
 use crate::classes;
 
@@ -349,7 +351,7 @@ impl<L: LoaderRef> Vm<L> {
             group::Nav::FindPathTo => Value::Object(self.find_path(this, None, vec3(args.first()), path_reset(args, 1))?),
             group::Nav::FindRandomDest => {
                 let Some(pawn) = self.store.read_or(this, classes::Controller::Pawn, None) else { return Ok(Some(Value::Object(None))) };
-                let weight = self.find_path_toward(this, pawn, None, Vector::ZERO, Evaluator::Random, path_reset(args, 0))?;
+                let weight = self.find_path_toward(this, pawn, None, Vector::ZERO, Evaluator::Random, PathReset::Clear)?;
                 let goal = self.store.read_or(this, classes::Controller::RouteGoal, None).filter(|&g| weight > 0.0 && self.store.is_a(g, Kind::NavigationPoint));
                 Value::Object(goal)
             }
@@ -373,7 +375,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             group::Nav::pointReachable => {
                 let reachable = match self.store.read_or(this, classes::Controller::Pawn, None) {
-                    Some(pawn) => self.point_reachable(pawn, vec3(args.first()), false),
+                    Some(pawn) => self.point_reachable(pawn, vec3(args.first()), LineOfSight::Unknown),
                     None => false,
                 };
                 Value::Bool(reachable)
@@ -581,6 +583,11 @@ impl<L: LoaderRef> Vm<L> {
         self.store.set(pawn, classes::Pawn::NextPathRadius, Value::Float(0.0));
         let specified_end = evaluator == Evaluator::EndPoint;
         let mut goal_location = goal_location;
+        let mut goal = goal;
+        if let Some(falling) = goal.filter(|&g| self.store.physics_of(pawn) != Some(EPhysics::Flying) && self.store.is_a(g, Kind::Pawn) && self.store.physics_of(g) == Some(EPhysics::Falling)) {
+            goal_location = self.store.vector(falling, classes::Actor::Location);
+            goal = None;
+        }
         let mut end_anchor = None;
         let mut end_distance = 0.0;
         if let Some(goal) = goal {
@@ -622,7 +629,8 @@ impl<L: LoaderRef> Vm<L> {
                 anchor = Some(found);
             }
             if end_anchor.is_none() && specified_end {
-                let Some(found) = self.find_end_anchor(pawn, goal, goal_location) else {
+                let accept_nearby = goal.is_some_and(|g| self.store.is_a(g, Kind::Pawn)) && self.store.is_a(controller, Kind::AIController);
+                let Some(found) = self.find_end_anchor(pawn, goal, goal_location, accept_nearby)? else {
                     if let Some(decoration) = goal.filter(|&goal| self.store.is_a(goal, Kind::Decoration)) {
                         self.event(decoration, "NotReachableBy", [Value::Object(Some(pawn))])?;
                     }
@@ -681,8 +689,8 @@ impl<L: LoaderRef> Vm<L> {
         for (_, candidate) in self.nav_graph.as_ref().map_or_else(Vec::new, |graph| graph.nodes_near(&self.store, location)) {
             let node = &self.graph().nodes[candidate];
             let (actor, node_location, node_height) = (node.actor, node.location, node.height);
-            let visible = self.trace_world(node_location, location, Vector::ZERO).is_none()
-                || self.trace_world(Vector::new(node_location.x, node_location.y, node_location.z + node_height), Vector::new(location.x, location.y, location.z + height), Vector::ZERO).is_none();
+            let visible = !self.any_hit(location, node_location, Vector::ZERO, Some(pawn), trace::WORLD)
+                || !self.any_hit(Vector::new(location.x, location.y, location.z + height), Vector::new(node_location.x, node_location.y, node_location.z + node_height), Vector::ZERO, Some(pawn), trace::WORLD);
             if visible && self.actor_reachable(pawn, actor, LineOfSight::Known, AnchorCheck::Skipped) {
                 return Some(candidate);
             }
@@ -690,24 +698,41 @@ impl<L: LoaderRef> Vm<L> {
         None
     }
 
-    fn find_end_anchor(&mut self, pawn: ObjectId, goal: Option<ObjectId>, goal_location: Vector) -> Option<usize> {
+    fn find_end_anchor(&mut self, pawn: ObjectId, goal: Option<ObjectId>, goal_location: Vector, accept_nearby: bool) -> Result<Option<usize>, Error> {
         let height = self.store.read_or(pawn, classes::Actor::CollisionHeight, 0.0);
         let goal_top = Vector::new(goal_location.x, goal_location.y, goal_location.z + goal.map_or(0.0, |g| self.store.read_or(g, classes::Actor::CollisionHeight, 0.0)));
-        let target = goal.map_or(goal_location, |goal| self.store.vector(goal, classes::Actor::Location));
+        let home = self.store.vector(pawn, classes::Actor::Location);
+        let (mut found, mut nearby) = (None, None);
         for (_, candidate) in self.nav_graph.as_ref().map_or_else(Vec::new, |graph| graph.nodes_near(&self.store, goal_location)) {
             let node = &self.graph().nodes[candidate];
             let (node_location, node_height) = (node.location, node.height);
-            let visible = self.trace_world(goal_location, node_location, Vector::ZERO).is_none()
-                || self.trace_world(goal_top, Vector::new(node_location.x, node_location.y, node_location.z + node_height), Vector::ZERO).is_none();
-            if !visible {
+            let node_top = Vector::new(node_location.x, node_location.y, node_location.z + node_height);
+            if self.any_hit(node_location, goal_location, Vector::ZERO, Some(pawn), trace::WORLD) && self.any_hit(node_top, goal_top, Vector::ZERO, Some(pawn), trace::WORLD) {
                 continue;
             }
-            let standing = [node_location.x, node_location.y, node_location.z + height - node_height];
-            if self.walk_reachable(pawn, standing.into(), target, goal) {
-                return Some(candidate);
+            self.place_for_reach_test(pawn, Vector::new(node_location.x, node_location.y, node_location.z + height - node_height))?;
+            let reached = match goal {
+                Some(goal) => self.actor_reachable(pawn, goal, LineOfSight::Known, AnchorCheck::Skipped),
+                None => self.point_reachable(pawn, goal_location, LineOfSight::Known),
+            };
+            if reached {
+                found = Some(candidate);
+                break;
+            }
+            if accept_nearby && nearby.is_none() {
+                nearby = Some(candidate);
             }
         }
-        None
+        if self.store.vector(pawn, classes::Actor::Location) != home {
+            self.place_for_reach_test(pawn, home)?;
+        }
+        Ok(found.or(nearby))
+    }
+
+    fn place_for_reach_test(&mut self, pawn: ObjectId, at: Vector) -> Result<(), Error> {
+        self.store.set_vector(pawn, classes::Actor::Location, at);
+        self.relocate(pawn);
+        self.set_zone(pawn, ZoneEvents::Silent, OldZone::Region)
     }
 
     pub(crate) fn valid_anchor(&self, pawn: ObjectId) -> bool {
@@ -729,7 +754,7 @@ impl<L: LoaderRef> Vm<L> {
                 let along = (start_location - next_location).size();
                 let skip = to_pawn < SKIP_ANCHOR_DISTANCE
                     && to_pawn < (along + found.start_distance) * SKIP_ANCHOR_SHARE
-                    && self.trace_world(next_location, location, Vector::ZERO).is_none()
+                    && !self.any_hit(location, next_location, Vector::ZERO, Some(controller), trace::WORLD)
                     && self.actor_reachable(pawn, next, LineOfSight::Known, AnchorCheck::Skipped);
                 first = usize::from(skip);
             }
@@ -768,8 +793,13 @@ impl<L: LoaderRef> Vm<L> {
             return false;
         }
         if sight == LineOfSight::Unknown {
-            let eyes = [location[0], location[1], location[2] + self.store.read_or(pawn, classes::Pawn::EyeHeight, 0.0)];
-            if self.trace_world_actor(eyes.into(), there, Vector::ZERO).is_some_and(|(actor, ..)| actor != Some(target)) {
+            let eyes = [location[0], location[1], location[2] + self.store.read_or(pawn, classes::Pawn::BaseEyeHeight, 0.0)];
+            let blocked = if self.world_trace_can_hit(target) {
+                self.first_hit(eyes.into(), there, Vector::ZERO, Some(pawn), trace::WORLD).is_some_and(|(actor, _)| actor != Some(target))
+            } else {
+                self.any_hit(eyes.into(), there, Vector::ZERO, Some(pawn), trace::WORLD)
+            };
+            if blocked {
                 return false;
             }
         }
@@ -783,22 +813,22 @@ impl<L: LoaderRef> Vm<L> {
         self.reachable(pawn, location, to, Some(target))
     }
 
-    fn fitted_destination(&self, pawn: ObjectId, point: Vector) -> Vector {
+    fn fitted_destination(&mut self, pawn: ObjectId, point: Vector) -> Vector {
         let (radius, height) = self.store.collision_size(pawn);
         let mut spot = point;
-        let fits = self.store.read_or(pawn, classes::Actor::bCollideWorld, false) && crate::find_spot::find_spot(self, Vector::new(radius, radius, height), &mut spot);
+        let fits = self.store.read_or(pawn, classes::Actor::bCollideWorld, false) && crate::find_spot::find_spot(&mut crate::find_spot::Placing { vm: self, moved: Some(pawn) }, Vector::new(radius, radius, height), &mut spot);
         if fits { spot } else { point }
     }
 
-    pub(crate) fn point_reachable(&mut self, pawn: ObjectId, point: Vector, known_visible: bool) -> bool {
+    pub(crate) fn point_reachable(&mut self, pawn: ObjectId, point: Vector, sight: LineOfSight) -> bool {
         let location = self.store.vector(pawn, classes::Actor::Location);
         let (dx, dy) = (point[0] - location[0], point[1] - location[1]);
         if dx * dx + dy * dy > REACH_DISTANCE_SQUARED {
             return false;
         }
-        if !known_visible {
-            let eyes = [location[0], location[1], location[2] + self.store.read_or(pawn, classes::Pawn::EyeHeight, 0.0)];
-            if self.trace_world(eyes.into(), point, Vector::ZERO).is_some() {
+        if sight == LineOfSight::Unknown {
+            let eyes = [location[0], location[1], location[2] + self.store.read_or(pawn, classes::Pawn::BaseEyeHeight, 0.0)];
+            if self.any_hit(eyes.into(), point, Vector::ZERO, Some(pawn), trace::WORLD) {
                 return false;
             }
         }

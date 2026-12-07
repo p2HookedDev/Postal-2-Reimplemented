@@ -206,6 +206,7 @@ pub struct Class {
     name_slot: Option<usize>,
     class_slot: Option<usize>,
     per_object_config: Option<String>,
+    abstract_class: bool,
 }
 
 impl Class {

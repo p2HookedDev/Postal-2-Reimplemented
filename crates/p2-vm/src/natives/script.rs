@@ -275,17 +275,37 @@ pub(super) fn lifetime_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Lifet
                 Some(&Value::Object(Some(class))) => vm.class_of_object(class)?,
                 _ => None,
             };
-            let Some(class) = class else { return Ok(Some(Value::Object(None))) };
-            let owner = object_arg(args, 1);
-            let given = |index: usize| args.get(index).filter(|value| is_struct_value(value)).cloned();
-            let placement = [
-                given(3).or_else(|| this.and_then(|this| vm.store.get(this, classes::Actor::Location))),
-                given(4).or_else(|| this.and_then(|this| vm.store.get(this, classes::Actor::Rotation))),
-            ];
-            let instigator = this.and_then(|this| vm.store.read_or(this, classes::Actor::Instigator, None));
-            let actor = vm.spawn_actor(class, owner, instigator, placement)?;
-            if let (Some(actor), Some(tag @ Value::Name(_))) = (actor, args.get(2)) {
-                vm.store.set(actor, classes::Actor::Tag, tag.clone());
+            let property_lists = [classes::Actor::SpawnPropertyText, classes::Actor::SpawnPropertyValue];
+            let spawner = this.filter(|_| bool_arg(args, 6));
+            let properties = spawner.map_or_else(Vec::new, |this| {
+                let [names, values] = property_lists.map(|field| match vm.store.get(this, field) {
+                    Some(Value::Array(list)) => list,
+                    _ => Vec::new(),
+                });
+                (0..names.len().min(values.len())).map(|i| (str_arg(&names, i).to_owned(), str_arg(&values, i).to_owned())).collect()
+            });
+            let actor = match class {
+                Some(class) => {
+                    let given = |index: usize| args.get(index).filter(|value| is_struct_value(value)).cloned();
+                    let placement = [
+                        given(3).or_else(|| this.and_then(|this| vm.store.get(this, classes::Actor::Location))),
+                        given(4).or_else(|| this.and_then(|this| vm.store.get(this, classes::Actor::Rotation))),
+                    ];
+                    let instigator = this.and_then(|this| vm.store.read_or(this, classes::Actor::Instigator, None));
+                    let extras = crate::actors::SpawnExtras { skin: object_arg(args, 5), properties };
+                    vm.spawn_actor_with(class, object_arg(args, 1), instigator, placement, extras)?
+                }
+                None => None,
+            };
+            if let Some(this) = spawner {
+                for field in property_lists {
+                    vm.store.set(this, field, Value::Array(Vec::new()));
+                }
+            }
+            if let (Some(actor), Some(&Value::Name(tag))) = (actor, args.get(2))
+                && tag != NameId::NONE
+            {
+                vm.store.set(actor, classes::Actor::Tag, Value::Name(tag));
             }
             Value::Object(actor)
         }

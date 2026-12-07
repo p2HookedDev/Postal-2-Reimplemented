@@ -105,7 +105,7 @@ impl<L: LoaderRef> Vm<L> {
             let mut test = ((acceleration.safe_normal() * (air_control * accel_rate)) + self.store.vector(pawn, classes::Actor::Velocity)) * delta;
             test[2] = 0.0;
             let at = self.store.vector(pawn, classes::Actor::Location);
-            if self.trace_world(at, at + test, [radius, radius, height].into()).is_some() {
+            if self.any_hit(at, at + test, [radius, radius, height].into(), Some(pawn), crate::world::trace::WORLD) {
                 air_control = 0.0;
             }
         }

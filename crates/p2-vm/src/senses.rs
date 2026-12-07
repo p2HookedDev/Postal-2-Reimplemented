@@ -4,6 +4,7 @@ use crate::enums::EProbe;
 use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm, Kind};
 use crate::classes;
 use crate::native::Field;
+use crate::world::trace;
 
 const SIGHT_CHECK_SECONDS: f32 = 0.1;
 const SIGHT_IDLE_SECONDS: f32 = 0.2;
@@ -84,7 +85,7 @@ impl<L: LoaderRef> Vm<L> {
         Ok(())
     }
 
-    fn can_hear(&self, listener: ObjectId, noise: Vector, loudness: f32, other: ObjectId) -> bool {
+    fn can_hear(&mut self, listener: ObjectId, noise: Vector, loudness: f32, other: ObjectId) -> bool {
         let Some(instigator) = self.store.read_or(other, classes::Actor::Instigator, None) else { return false };
         let Some(pawn) = self.store.read_or(listener, classes::Controller::Pawn, None) else { return false };
         if self.store.read_or(instigator, classes::Pawn::Controller, None).is_none() {
@@ -111,10 +112,14 @@ impl<L: LoaderRef> Vm<L> {
             return false;
         }
         let eyes = Vector::new(at.x, at.y, at.z + self.store.read_or(pawn, classes::Pawn::BaseEyeHeight, 0.0));
-        let Some(from_eyes) = self.trace_bsp(eyes, noise, Vector::ZERO) else { return true };
+        if self.fast_line_clear(eyes, noise) {
+            return true;
+        }
         if self.store.read_or(pawn, classes::Pawn::bMuffledHearing, false) && distance_squared * MUFFLED_DISTANCE < perceived {
-            let from_noise = self.trace_bsp(noise, eyes, Vector::ZERO).map_or(from_eyes.location, |hit| hit.location);
-            let wall = (from_eyes.location - from_noise).dot(from_eyes.location - from_noise);
+            // A missed line keeps the previous result's location, which starts at the origin.
+            let from_eyes = self.first_hit(eyes, noise, Vector::ZERO, Some(listener), trace::LEVEL).map_or(Vector::ZERO, |(_, hit)| hit.location);
+            let from_noise = self.first_hit(noise, eyes, Vector::ZERO, Some(listener), trace::LEVEL).map_or(from_eyes, |(_, hit)| hit.location);
+            let wall = (from_eyes - from_noise).dot(from_eyes - from_noise);
             if distance_squared * MUFFLED_DISTANCE + wall * wall < perceived {
                 return true;
             }
@@ -123,7 +128,7 @@ impl<L: LoaderRef> Vm<L> {
             return false;
         }
         let corners = self.sound_corners(at, self.store.vector(other, classes::Actor::Location), perceived * CORNER_REACH);
-        corners.into_iter().any(|corner| self.trace_bsp(noise, corner, Vector::ZERO).is_none() && self.trace_bsp(eyes, corner, Vector::ZERO).is_none())
+        corners.into_iter().any(|corner| self.fast_line_clear(noise, corner) && self.fast_line_clear(eyes, corner))
     }
 
     fn sound_corners(&self, listener: Vector, maker: Vector, reach: f32) -> Vec<Vector> {
@@ -151,7 +156,17 @@ impl<L: LoaderRef> Vm<L> {
         if Some(target) == pawn {
             view[2] += self.store.read_or(target, classes::Pawn::BaseEyeHeight, 0.0);
         }
-        let clear = |vm: &Self, from: Vector| vm.trace_world(from, view, Vector::ZERO).is_none();
+        let world_target = self.world_trace_can_hit(other);
+        let clear = |vm: &mut Self, point: Vector| {
+            if !world_target {
+                return !vm.any_hit(view, point, Vector::ZERO, Some(controller), trace::WORLD);
+            }
+            // The BSP and terrain are tested first and end the line, so they block a mover or mesh target even from behind it.
+            match vm.first_hit(view, point, Vector::ZERO, Some(controller), trace::LEVEL) {
+                Some((hit, _)) => hit == Some(other),
+                None => vm.first_hit(view, point, Vector::ZERO, Some(controller), trace::MOVERS | trace::LEVEL_GEOMETRY).is_none_or(|(hit, _)| hit == Some(other)),
+            }
+        };
         let location = self.store.vector(other, classes::Actor::Location);
         let offset = location - self.store.vector(target, classes::Actor::Location);
         let distance_squared = offset.dot(offset);
@@ -268,7 +283,7 @@ impl<L: LoaderRef> Vm<L> {
             seen_at,
             self.store.read_or(trigger, classes::LineOfSightTrigger::RequiredViewDir, 0.0),
         );
-        (in_view && self.trace_world(eye, seen_at, Vector::ZERO).is_none()).then_some(player)
+        (in_view && !self.any_hit(eye, seen_at, Vector::ZERO, Some(trigger), trace::WORLD)).then_some(player)
     }
 
     fn sight_paused(&self) -> bool {
@@ -329,11 +344,9 @@ impl<L: LoaderRef> Vm<L> {
         if self.sight_paused() {
             return Ok(());
         }
-        let dilation = self.time_dilation();
-        let seconds = if dilation > 0.0 { delta / dilation } else { delta };
         let counter = self.store.read_or(controller, classes::Controller::SightCounter, 0.0);
         let counter = if counter < 0.0 { counter + SIGHT_IDLE_SECONDS } else { counter };
-        self.store.set(controller, classes::Controller::SightCounter, Value::Float(counter - seconds));
+        self.store.set(controller, classes::Controller::SightCounter, Value::Float(counter - delta));
         let Some(pawn) = self.store.read_or(controller, classes::Controller::Pawn, None).filter(|&p| !self.store.is_deleted(p)) else { return Ok(()) };
         if !self.store.read_or(pawn, classes::Actor::bHidden, false) {
             self.show_self(controller)?;

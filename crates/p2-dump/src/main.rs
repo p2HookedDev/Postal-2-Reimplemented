@@ -26,9 +26,10 @@ const SCRIPT_WRITES: &str = "--script-writes";
 const DEFAULT_INI: &str = "Default.ini";
 const EDITOR_SECTION: &str = "Editor.EditorEngine";
 const EDIT_PACKAGES: &str = "EditPackages";
-const USAGE: &str = "usage: p2-dump --native-reads | p2-dump <package> [--props | --code | --reach | --zones | --surfaces | --texture <name> | --walk | --above | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners | p2-dump <install folder> --gen-native | --gen-native-functions | --retail-layout <out file> | p2-dump <install folder> --script-reads | --script-writes";
+const USAGE: &str = "usage: p2-dump --native-reads | p2-dump <package> [--props | --code | --reach | --zones | --terrain | --surfaces | --texture <name> | --walk | --above | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners | p2-dump <install folder> --gen-native | --gen-native-functions | --retail-layout <out file> | p2-dump <install folder> --script-reads | --script-writes";
 
 const MATERIAL: &str = "Material";
+const TERRAIN_ZONE: &str = "bTerrainZone";
 const COMBINER: &str = "Combiner";
 const MODIFIER_CLASSES: [&str; 13] = [
     "FinalBlend", "ColorModifier", "OpacityModifier", "MaterialSwitch", "MatTypeModifier", "TexCoordSource", "TexMatrix",
@@ -480,6 +481,28 @@ fn walk_check(pkg: &Package, data: &[u8], loader: &Loader, out: &mut impl Write)
     Ok(())
 }
 
+fn terrain_zones(pkg: &Package, data: &[u8], loader: &Loader, out: &mut impl Write) -> anyhow::Result<()> {
+    let model = level_model(pkg, data)?;
+    let mut objects = Objects::new(loader);
+    let src = Source { package: pkg, data };
+    let level_info = pkg.exports.iter().position(|export| p2_script::class_name(pkg, export) == "LevelInfo");
+    let level_flag = terrain_flag(&mut objects, src, level_info);
+    writeln!(out, "terrain location zone zone_actor bTerrainZone (LevelInfo bTerrainZone {level_flag:?})")?;
+    for (index, export) in pkg.exports.iter().enumerate().filter(|(_, export)| p2_script::class_name(pkg, export) == "TerrainInfo") {
+        let location = objects.read(src, index).ok().and_then(|object| location_of(&object)).unwrap_or(Vector::ZERO);
+        let zone = p2_collision::point_zone(&model, location);
+        let actor = usize::try_from(model.zones.get(usize::from(zone)).map_or(0, |zone| zone.actor)).ok().and_then(|actor| actor.checked_sub(1));
+        let actor_name = actor.and_then(|actor| pkg.exports.get(actor)).map_or("LevelInfo", |export| pkg.name(export.object_name));
+        let flag = if actor.is_some() { terrain_flag(&mut objects, src, actor) } else { level_flag };
+        writeln!(out, "{} {:.0} {:.0} {:.0} {zone} {actor_name} {flag:?}", pkg.name(export.object_name), location.x, location.y, location.z)?;
+    }
+    Ok(())
+}
+
+fn terrain_flag<'a>(objects: &mut Objects<'a, Loader>, src: Source<'a>, index: Option<usize>) -> Option<bool> {
+    index.and_then(|index| objects.read(src, index).ok()).map(|object| object.bool(TERRAIN_ZONE))
+}
+
 fn light_reaches(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Result<()> {
     let model = level_model(pkg, data)?;
     for numbers in stdin_numbers() {
@@ -675,6 +698,7 @@ fn main() -> anyhow::Result<()> {
         Some("--props") => dump_properties(&pkg, &data, &mut out)?,
         Some("--reach") => light_reaches(&pkg, &data, &mut out)?,
         Some("--zones") => zone_survey(&pkg, &data, &mut out)?,
+        Some("--terrain") => terrain_zones(&pkg, &data, &folder_loader()?, &mut out)?,
         Some("--surfaces") => surface_census(&pkg, &data, &folder_loader()?, &mut out)?,
         Some("--texture") => texture_texels(&pkg, &data, &folder_loader()?, &args.next().context(USAGE)?.to_string_lossy(), &mut out)?,
         Some("--walk") => walk_check(&pkg, &data, &folder_loader()?, &mut out)?,

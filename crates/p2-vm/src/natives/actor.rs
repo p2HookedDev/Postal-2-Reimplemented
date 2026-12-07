@@ -1,4 +1,3 @@
-use crate::enums::EPhysics;
 use crate::native_id::group;
 use crate::physics::Bases;
 use crate::senses::SightCheck;
@@ -19,7 +18,7 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Plac
         }
         group::Placement::Move => {
             let Some(this) = this else { return Ok(Some(Value::Bool(false))) };
-            Value::Bool(move_by(vm, this, vec3(args.first()))?)
+            Value::Bool(vm.move_actor_outcome(this, vec3(args.first()), Bases::Block)?.moved)
         }
         group::Placement::SetRotation => {
             let Some(this) = this else { return Ok(Some(Value::Bool(false))) };
@@ -205,39 +204,14 @@ fn set_relative_location<L: LoaderRef>(vm: &mut Vm<L>, this: ObjectId, relative:
     Ok(moved)
 }
 
-fn immovable<L: LoaderRef>(vm: &Vm<L>, this: ObjectId) -> bool {
-    vm.store.read_or(this, classes::Actor::bStatic, false) || !vm.store.read_or(this, classes::Actor::bMovable, false)
-}
-
-fn move_by<L: LoaderRef>(vm: &mut Vm<L>, this: ObjectId, delta: Vector) -> Result<bool, Error> {
-    if immovable(vm, this) {
-        return Ok(false);
-    }
-    if vm.is_encroacher(this) {
-        let to = vm.store.vector(this, classes::Actor::Location) + delta;
-        let rotation = vm.store.rotator_of(this, classes::Actor::Rotation);
-        if vm.check_encroachment(this, to, rotation)? {
-            return Ok(false);
-        }
-    }
-    Ok(vm.move_actor(this, delta, Bases::Block)?.time > 0.0)
-}
-
 fn set_rotation<L: LoaderRef>(vm: &mut Vm<L>, this: ObjectId, rotation: Rotator) -> Result<bool, Error> {
-    if immovable(vm, this) {
+    if vm.immovable(this) {
         return Ok(false);
     }
     if rotation == vm.store.rotator_of(this, classes::Actor::Rotation) {
         return Ok(true);
     }
-    let full_move = vm.store.objects_of(this, classes::Actor::Attached).flatten().next().is_some() || vm.store.physics_of(this) == Some(EPhysics::MovingBrush);
-    if full_move && vm.is_encroacher(this) {
-        let location = vm.store.vector(this, classes::Actor::Location);
-        if vm.check_encroachment(this, location, rotation)? {
-            return Ok(false);
-        }
-    }
-    if !set_actor_properties(vm, group::Placement::SetRotation, this, &[Value::Rotator(rotation)])? {
+    if !vm.turn_actor(this, rotation)? {
         return Ok(false);
     }
     update_relative_rotation(vm, this);
@@ -254,8 +228,7 @@ fn update_relative_rotation<L: LoaderRef>(vm: &mut Vm<L>, this: ObjectId) {
     }
 }
 
-/// False when an attached actor refused the turn and the rotation was put back.
-fn set_actor_properties<L: LoaderRef>(vm: &mut Vm<L>, native: group::Placement, this: ObjectId, args: &[Value]) -> Result<bool, Error> {
+fn set_actor_properties<L: LoaderRef>(vm: &mut Vm<L>, native: group::Placement, this: ObjectId, args: &[Value]) -> Result<(), Error> {
     let properties: &[_] = match native {
         group::Placement::SetCollision => &[classes::Actor::bCollideActors.erase(), classes::Actor::bBlockActors.erase(), classes::Actor::bBlockPlayers.erase()],
         group::Placement::SetCollisionSize => &[classes::Actor::CollisionRadius.erase(), classes::Actor::CollisionHeight.erase()],
@@ -263,12 +236,10 @@ fn set_actor_properties<L: LoaderRef>(vm: &mut Vm<L>, native: group::Placement, 
         group::Placement::SetDrawScale3D => &[classes::Actor::DrawScale3D.erase()],
         group::Placement::SetStaticMesh => &[classes::Actor::StaticMesh.erase()],
         group::Placement::SetDrawType => &[classes::Actor::DrawType.erase()],
-        group::Placement::SetRotation => &[classes::Actor::Rotation.erase()],
         _ => &[],
     };
     // Collision turned off untouches before the flags change, as retail.
     let collided = (native == group::Placement::SetCollision).then(|| vm.store.read_or(this, classes::Actor::bCollideActors, false));
-    let turned_from = (native == group::Placement::SetRotation).then(|| vm.store.rotator_of(this, classes::Actor::Rotation));
     if let Some(was) = collided {
         let now = match args.first() {
             Some(Value::Bool(now)) => *now,
@@ -281,23 +252,19 @@ fn set_actor_properties<L: LoaderRef>(vm: &mut Vm<L>, native: group::Placement, 
             vm.store.set(this, property, value.clone());
         }
     }
-    if matches!(native, group::Placement::SetRotation | group::Placement::SetDrawScale | group::Placement::SetDrawScale3D) {
+    if matches!(native, group::Placement::SetDrawScale | group::Placement::SetDrawScale3D) {
         vm.volume_moved(this);
     }
     let collision = matches!(native, group::Placement::SetCollision | group::Placement::SetCollisionSize);
-    let reshaped = matches!(native, group::Placement::SetDrawScale | group::Placement::SetDrawScale3D | group::Placement::SetStaticMesh | group::Placement::SetDrawType | group::Placement::SetRotation);
+    let reshaped = matches!(native, group::Placement::SetDrawScale | group::Placement::SetDrawScale3D | group::Placement::SetStaticMesh | group::Placement::SetDrawType);
     if collision || (reshaped && !vm.store.read_or(this, classes::Actor::bStatic, false)) {
         vm.relocate(this);
     }
-    let carried = match turned_from {
-        Some(old_rotation) => vm.turn_attached(this, old_rotation)?,
-        None => true,
-    };
     if let Some(was) = collided {
         let now = vm.store.read_or(this, classes::Actor::bCollideActors, false);
         vm.set_collision_after(this, was, now)?;
     }
-    Ok(carried)
+    Ok(())
 }
 
 fn world_rotation(base: Rotator, relative: Rotator) -> Rotator {

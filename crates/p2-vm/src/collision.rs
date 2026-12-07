@@ -330,20 +330,37 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn is_blocked_by(&self, actor: ObjectId, other: ObjectId) -> bool {
-        self.blocking(actor).blocked_by(self.blocking(other))
+        self.blocked_by_actor(self.blocking(actor), other)
+    }
+
+    pub(crate) fn blocked_by_actor(&self, mine: Blocking, other: ObjectId) -> bool {
+        if self.store.read_or(other, classes::Actor::bWorldGeometry, false) {
+            return mine.collide_world;
+        }
+        let other_blocks = |for_player: bool| self.store.read_or(other, if for_player { classes::Actor::bBlockPlayers } else { classes::Actor::bBlockActors }, false);
+        if self.brush_or_encroacher(other) {
+            return mine.collide_world && other_blocks(mine.player);
+        }
+        if mine.brush_or_encroacher {
+            return self.store.read_or(other, classes::Actor::bCollideWorld, false) && mine.blocks(self.is_player_pawn(other));
+        }
+        other_blocks(mine.fast) && mine.blocks(self.is_player_pawn(other) || self.store.is_a(other, Kind::Projectile))
     }
 
     pub(crate) fn blocking(&self, actor: ObjectId) -> Blocking {
         let player = self.is_player_pawn(actor);
         Blocking {
-            world_geometry: self.store.read_or(actor, classes::Actor::bWorldGeometry, false),
             collide_world: self.store.read_or(actor, classes::Actor::bCollideWorld, false),
-            brush_or_encroacher: (self.store.read_or(actor, classes::Actor::Brush, None).is_some() && self.store.is_a(actor, Kind::Brush)) || self.is_encroacher(actor),
+            brush_or_encroacher: self.brush_or_encroacher(actor),
             player,
             fast: player || self.store.is_a(actor, Kind::Projectile),
             block_actors: self.store.read_or(actor, classes::Actor::bBlockActors, false),
             block_players: self.store.read_or(actor, classes::Actor::bBlockPlayers, false),
         }
+    }
+
+    fn brush_or_encroacher(&self, actor: ObjectId) -> bool {
+        (self.store.read_or(actor, classes::Actor::Brush, None).is_some() && self.store.is_a(actor, Kind::Brush)) || self.is_encroacher(actor)
     }
 
     /// `bAllowOnlySpecifiedClasses` is read as retail; its comment suggests the reverse (unverified).
@@ -542,7 +559,6 @@ fn local_extent(extent: Vector, axes: &[Vector; 3], scale: Vector) -> Vector {
 #[derive(Debug, Clone, Copy)]
 #[expect(clippy::struct_excessive_bools, reason = "the flags retail's IsBlockedBy reads")]
 pub(crate) struct Blocking {
-    world_geometry: bool,
     collide_world: bool,
     brush_or_encroacher: bool,
     player: bool,
@@ -552,18 +568,8 @@ pub(crate) struct Blocking {
 }
 
 impl Blocking {
-    pub(crate) fn blocked_by(self, other: Self) -> bool {
-        let blocks = |a: Self, for_player: bool| if for_player { a.block_players } else { a.block_actors };
-        if other.world_geometry {
-            return self.collide_world;
-        }
-        if other.brush_or_encroacher {
-            return self.collide_world && blocks(other, self.player);
-        }
-        if self.brush_or_encroacher {
-            return other.collide_world && blocks(self, other.player);
-        }
-        blocks(other, self.fast) && blocks(self, other.fast)
+    fn blocks(self, for_player: bool) -> bool {
+        if for_player { self.block_players } else { self.block_actors }
     }
 }
 

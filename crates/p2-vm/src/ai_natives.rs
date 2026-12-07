@@ -4,6 +4,7 @@ use crate::native_id::group;
 use crate::natives::{float_arg, object_arg, vec3};
 use crate::physics::{Bases, MoveHit};
 use crate::senses::SightCheck;
+use crate::world::trace;
 use crate::{Error, Kind, LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
 
@@ -117,7 +118,7 @@ impl<L: LoaderRef> Vm<L> {
         best
     }
 
-    fn assisted_aim_target(&self, weapon: ObjectId, start: Vector) -> Option<ObjectId> {
+    fn assisted_aim_target(&mut self, weapon: ObjectId, start: Vector) -> Option<ObjectId> {
         let level = self.level?;
         let auto_aim = self.store.read_or(level, classes::LevelInfo::Game, None).map_or(1.0, |game| self.store.read_or(game, classes::GameInfo::AutoAim, 0.0));
         let assist = 1.0 - auto_aim;
@@ -128,8 +129,11 @@ impl<L: LoaderRef> Vm<L> {
             None => self.store.rotator_of(instigator, classes::Actor::Rotation),
         };
         let now = self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0);
-        self.object_ids().filter(|&o| self.store.is_a(o, Kind::Pawn)).find(|&pawn| {
-            if now - self.store.read_or(pawn, classes::Actor::LastRenderTime, 0.0) >= AIM_RENDERED_SECONDS || !matches!(self.store.get(pawn, classes::Pawn::Health), Some(Value::Int(health)) if health > 0) {
+        self.object_ids().find(|&pawn| {
+            if !self.store.is_a(pawn, Kind::Pawn)
+                || now - self.store.read_or(pawn, classes::Actor::LastRenderTime, 0.0) >= AIM_RENDERED_SECONDS
+                || !matches!(self.store.get(pawn, classes::Pawn::Health), Some(Value::Int(health)) if health > 0)
+            {
                 return false;
             }
             let location = self.store.vector(pawn, classes::Actor::Location);
@@ -139,7 +143,7 @@ impl<L: LoaderRef> Vm<L> {
             let pitch_off = to.dot(Rotator::new(view.pitch, target.yaw, 0).vector()).clamp(-1.0, 1.0).acos();
             yaw_off < self.store.read_or(pawn, classes::Actor::CollisionRadius, 0.0) * yaw_limit
                 && pitch_off < self.store.read_or(pawn, classes::Actor::CollisionHeight, 0.0) * pitch_limit
-                && self.trace_world(start, location, Vector::ZERO).is_none()
+                && !self.any_hit(start, location, Vector::ZERO, Some(weapon), trace::WORLD)
         })
     }
 
@@ -171,7 +175,8 @@ impl<L: LoaderRef> Vm<L> {
         }
         let ahead = flat * (1.0 / distance);
         let goal = self.store.read_or(controller, classes::Controller::MoveTarget, None).and_then(|t| self.level_geometry(t));
-        let blocker = |vm: &Self, from: Vector| vm.trace_world_actor(from, destination, Vector::ZERO).and_then(|(actor, ..)| actor.or(vm.level));
+        let blocked = |vm: &mut Self, from: Vector, to: Vector, extent: Vector| vm.any_hit(from, to, extent, Some(pawn), trace::WORLD);
+        let blocker = |vm: &mut Self, from: Vector| vm.first_hit(from, destination, Vector::ZERO, Some(pawn), trace::WORLD).and_then(|(actor, _)| actor.or(vm.level));
         let mut step = radius * WALL_STEP_FACTOR + WALL_STEP_BASE;
         if blocker(self, view) != goal {
             step += radius;
@@ -189,9 +194,9 @@ impl<L: LoaderRef> Vm<L> {
         let out = ahead * WALL_OUT;
         let extent = Vector::new(radius, radius, height);
         if physics == Some(EPhysics::Walking) && self.store.read_or(pawn, classes::Pawn::bCanJump, false) {
-            let rise = self.trace_world(location, location + Vector::new(0.0, 0.0, JUMP_HEIGHT), extent).map_or(1.0, |hit| hit.time);
+            let rise = self.first_hit(location, location + Vector::new(0.0, 0.0, JUMP_HEIGHT), extent, Some(pawn), trace::WORLD).map_or(1.0, |(_, hit)| hit.time);
             let top = location + Vector::new(0.0, 0.0, JUMP_HEIGHT * rise);
-            if rise > 0.5 && self.trace_world(top, top + out, extent).is_none() {
+            if rise > 0.5 && !blocked(self, top, top + out, extent) {
                 let away = Vector::new(-hit_normal.x, -hit_normal.y, 0.0);
                 let mut velocity = away * self.store.read_or(pawn, classes::Pawn::GroundSpeed, 0.0);
                 velocity[2] = self.store.read_or(pawn, classes::Pawn::JumpZ, 0.0);
@@ -202,12 +207,10 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(true);
             }
         }
-        let clear = |vm: &Self, aside: Vector| {
-            vm.trace_world(location, location + aside, extent).is_none() && vm.trace_world(location + aside, location + aside + out, extent).is_none()
-        };
+        let clear = |vm: &mut Self, aside: Vector| !blocked(vm, location, location + aside, extent) && !blocked(vm, location + aside, location + aside + out, extent);
         side *= step;
         if !clear(self, side) {
-            if one_side || self.trace_world(view - check, destination, Vector::ZERO).is_some() {
+            if one_side || blocked(self, view - check, destination, Vector::ZERO) {
                 return Ok(false);
             }
             side *= -1.0;
@@ -219,7 +222,7 @@ impl<L: LoaderRef> Vm<L> {
         Ok(true)
     }
 
-    fn pick_3d_wall_adjust(&self, controller: ObjectId, pawn: ObjectId) -> Option<Vector> {
+    fn pick_3d_wall_adjust(&mut self, controller: ObjectId, pawn: ObjectId) -> Option<Vector> {
         let location = self.store.vector(pawn, classes::Actor::Location);
         let (radius, height) = self.store.collision_size(pawn);
         let view = location + Vector::new(0.0, 0.0, self.store.read_or(pawn, classes::Pawn::BaseEyeHeight, 0.0));
@@ -228,10 +231,9 @@ impl<L: LoaderRef> Vm<L> {
         let flat = Vector::new(to.x, to.y, 0.0);
         let extent = Vector::new(radius, radius, height);
         let goal = self.store.read_or(controller, classes::Controller::MoveTarget, None).and_then(|t| self.level_geometry(t));
-        let blocker = |from: Vector| self.trace_world_actor(from, destination, Vector::ZERO).and_then(|(actor, ..)| actor.or(self.level));
-        let clear = |step: Vector, probe: Vector| {
-            self.trace_world(location, location + step, extent).is_none() && self.trace_world(location + step, location + step + probe, extent).is_none()
-        };
+        let blocked = |vm: &mut Self, from: Vector, to: Vector, extent: Vector| vm.any_hit(from, to, extent, Some(pawn), trace::WORLD);
+        let blocker = |vm: &mut Self, from: Vector| vm.first_hit(from, destination, Vector::ZERO, Some(pawn), trace::WORLD).and_then(|(actor, _)| actor.or(vm.level));
+        let clear = |vm: &mut Self, step: Vector, probe: Vector| !blocked(vm, location, location + step, extent) && !blocked(vm, location + step, location + step + probe, extent);
         let up = Vector::new(0.0, 0.0, height);
         let mut tried_down = None;
         if to.z < height {
@@ -244,7 +246,7 @@ impl<L: LoaderRef> Vm<L> {
                 let down = location.z < destination.z;
                 tried_down = Some(down);
                 let vertical = if down { -up } else { up };
-                if clear(vertical, flat.safe_normal() * radius) {
+                if clear(self, vertical, flat.safe_normal() * radius) {
                     return Some(location + vertical);
                 }
             }
@@ -254,35 +256,35 @@ impl<L: LoaderRef> Vm<L> {
             return None;
         }
         let ahead = flat * (1.0 / distance);
-        if to.z > 0.0 && blocker(view) != goal && self.trace_world(location, location + up * 2.0, extent).is_none() {
+        if to.z > 0.0 && blocker(self, view) != goal && !blocked(self, location, location + up * 2.0, extent) {
             return Some(location + up);
         }
         let mut side = Vector::new(ahead.y, -ahead.x, 0.0);
         let mut check = side * (WALL_CHECK_SIDE * radius);
-        let one_side = blocker(view + check) != goal;
+        let one_side = blocker(self, view + check) != goal;
         if one_side {
             side *= -1.0;
             check *= -1.0;
-            if blocker(view + check) != goal {
+            if blocker(self, view + check) != goal {
                 return None;
             }
         }
         let out = ahead * WALL_OUT;
         side *= radius * WALL_STEP_FACTOR + WALL_STEP_BASE;
-        if clear(side, out) {
+        if clear(self, side, out) {
             return Some(location + side);
         }
         if !one_side {
-            if self.trace_world(view - check, destination, Vector::ZERO).is_some() {
+            if blocked(self, view - check, destination, Vector::ZERO) {
                 return None;
             }
-            if clear(-side, out) {
+            if clear(self, -side, out) {
                 return Some(location - side);
             }
         }
         [(false, up), (true, -up)]
             .into_iter()
-            .find(|&(down, vertical)| tried_down != Some(down) && clear(vertical, out))
+            .find(|&(down, vertical)| tried_down != Some(down) && clear(self, vertical, out))
             .map(|(_, vertical)| location + vertical)
     }
 
@@ -316,7 +318,8 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn move_smooth(&mut self, actor: ObjectId, delta: Vector) -> Result<bool, Error> {
         let step = |vm: &mut Self, by: Vector| -> Result<MoveHit, Error> { vm.move_actor(actor, by, Bases::Block) };
-        let hit = step(self, delta)?;
+        let first = self.move_actor_outcome(actor, delta, Bases::Block)?;
+        let hit = first.hit;
         if hit.time < 1.0 {
             let up = -delta.safe_normal()[2];
             if hit.normal[2].abs() >= SLIDE_NORMAL_Z || up >= SLIDE_UP || up <= SLIDE_DOWN {
@@ -331,7 +334,7 @@ impl<L: LoaderRef> Vm<L> {
                 }
             }
         }
-        Ok(hit.time > 0.0)
+        Ok(first.moved)
     }
 }
 

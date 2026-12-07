@@ -602,6 +602,9 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn karma_native(&mut self, native: group::Karma, this: ObjectId, args: &mut [Value]) -> Result<Option<Value>, Error> {
+        if matches!(native, group::Karma::KWake | group::Karma::KAddImpulse) && self.store.read_or(this, classes::Actor::bStasis, false) {
+            self.store.set(this, classes::Actor::bStasis, Value::Bool(false));
+        }
         if let Some(result) = self.ragdoll_native(native, this, args) {
             return result;
         }

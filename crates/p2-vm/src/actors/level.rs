@@ -117,6 +117,9 @@ impl<L: LoaderRef> Vm<L> {
                 if let Err(e) = self.event(actor, event, Vec::new()) {
                     errors.push((self.store.object(actor).path.clone(), EVENT_NAMES[event as usize], e));
                 }
+                if post_begin_play {
+                    self.volume_list_may_change(actor);
+                }
                 if post_begin_play && self.store.is_a(actor, Kind::SceneManager) && !self.store.is_deleted(actor) {
                     self.prepare_path(actor);
                 }
@@ -160,10 +163,10 @@ impl<L: LoaderRef> Vm<L> {
         self.store.count_work = self.diagnostics.count_work;
         self.world.frame += 1;
         let (delta, paused) = self.advance_level_time(real);
-        let actors = self.tick_list(paused);
         let phase = self.profile_start();
         let mut errors = if paused { Vec::new() } else { self.karma_tick(delta) };
         self.profile_phase("karma", phase);
+        let actors = self.tick_list(paused);
         self.tick_actor_list(actors, delta, &mut errors);
         if let Err(e) = self.subtitle_tick() {
             errors.push(("subtitles".to_owned(), e));
@@ -224,25 +227,46 @@ impl<L: LoaderRef> Vm<L> {
         actors
     }
 
-    /// `actors` is sorted by id, as the dynamic actor list keeps it.
     pub(crate) fn tick_actor_list(&mut self, mut actors: Vec<ObjectId>, delta: f32, errors: &mut Vec<(String, Error)>) {
+        let paused = self.paused();
+        let mut seen = ObjectId::from_index(self.store.objects.len() as u32);
         let mut pending = std::mem::take(&mut self.store.dynamic_ids.pending);
         pending.clear();
         pending.resize(actors.len(), true);
         let mut waiting = Vec::new();
-        for &actor in &actors {
+        let mut next = 0;
+        while let Some(&actor) = actors.get(next) {
+            next += 1;
             self.tick_after_owner(actor, &actors, &mut pending, delta, &mut waiting, errors);
+            self.join_spawned(&mut seen, paused, &mut actors, &mut pending);
         }
         let mut ticked = true;
         while ticked && !waiting.is_empty() {
             ticked = false;
             for actor in std::mem::take(&mut waiting).into_iter().rev() {
                 ticked |= self.tick_after_owner(actor, &actors, &mut pending, delta, &mut waiting, errors);
+                let joined = actors.len();
+                self.join_spawned(&mut seen, paused, &mut actors, &mut pending);
+                waiting.extend_from_slice(&actors[joined..]);
             }
         }
         actors.clear();
         self.store.dynamic_ids.spare = actors;
         self.store.dynamic_ids.pending = pending;
+    }
+
+    /// New ids only grow, so actors created since `seen` sort after every id already in `actors`.
+    fn join_spawned(&self, seen: &mut ObjectId, paused: bool, actors: &mut Vec<ObjectId>, pending: &mut Vec<bool>) {
+        let end = ObjectId::from_index(self.store.objects.len() as u32);
+        if *seen == end {
+            return;
+        }
+        let ticks = |&actor: &ObjectId| {
+            !self.store.is_deleted(actor) && !self.store.read_or(actor, classes::Actor::bStatic, false) && (!paused || self.store.read_or(actor, classes::Actor::bAlwaysTick, false))
+        };
+        actors.extend(self.store.actor_ids.range(*seen..end).copied().filter(ticks));
+        pending.resize(actors.len(), true);
+        *seen = end;
     }
 
     /// Owners tick before what they own, and a pawn's controller before the pawn; an actor whose owner has not

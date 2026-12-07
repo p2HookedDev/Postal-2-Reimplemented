@@ -170,8 +170,8 @@ impl<L: LoaderRef> Vm<L> {
                 remaining = 0.0;
                 let (floor, location) = (self.store.vector(pawn, classes::Pawn::Floor), self.store.vector(pawn, classes::Actor::Location));
                 let foot = location - (floor * height);
-                let hit = self.trace_world(foot, foot - (floor * SPIDER_FOOT_CHECK), Vector::ZERO);
-                let (distance, actor) = hit.map_or((SPIDER_FOOT_CHECK, None), |h| (h.time * SPIDER_FOOT_CHECK, self.level));
+                let hit = self.first_hit(foot, foot - (floor * SPIDER_FOOT_CHECK), Vector::ZERO, Some(pawn), crate::world::trace::WORLD);
+                let (distance, actor) = hit.map_or((SPIDER_FOOT_CHECK, None), |(actor, h)| (h.time * SPIDER_FOOT_CHECK, actor));
                 self.store.read_or(pawn, classes::Actor::Base, None) != actor || !(SPIDER_MIN_FLOOR_DIST..=SPIDER_MAX_FLOOR_DIST).contains(&distance)
             } else {
                 let step_start = self.store.vector(pawn, classes::Actor::Location);
@@ -219,9 +219,8 @@ impl<L: LoaderRef> Vm<L> {
         let location = self.store.vector(pawn, classes::Actor::Location);
         let (radius, height) = self.store.collision_size(pawn);
         for direction in FLOOR_DIRECTIONS {
-            if let Some(hit) = self.trace_world(location, location - (direction * MAX_STEP_HEIGHT), [radius, radius, height].into()) {
-                let level = self.level;
-                self.set_base(pawn, level, hit.normal)?;
+            if let Some((floor, hit)) = self.first_hit(location, location - (direction * MAX_STEP_HEIGHT), [radius, radius, height].into(), None, crate::world::trace::WORLD) {
+                self.set_base(pawn, floor, hit.normal)?;
                 return Ok(true);
             }
         }

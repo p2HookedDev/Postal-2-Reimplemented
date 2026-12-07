@@ -1,4 +1,5 @@
 use p2_math::Vector;
+use crate::find_spot::Placing;
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::{Error, Kind, ObjectId, LoaderRef, Value, Vm};
 use super::{Encroachment, cylinders_meet, encroachment_tested, far_move_tests};
@@ -21,15 +22,13 @@ impl<L: LoaderRef> Vm<L> {
             .into_iter()
             .filter(|&other| Some(other) != self.level && !self.is_joined_to(other, actor))
             .collect();
+        let rotation = self.store.rotator_of(actor, classes::Actor::Rotation);
         for &other in &found {
             if self.store.is_deleted(other) || !self.is_blocked_by(actor, other) {
                 continue;
             }
-            if encroacher && !self.is_encroacher(other) {
-                let still = self.at_location(actor, at, |vm| if vm.store.is_a(other, Kind::Volume) { vm.shapes_overlap(actor, other) } else { vm.primitive_overlaps(actor, other) });
-                if !still {
-                    continue;
-                }
+            if encroacher && !self.is_encroacher(other) && self.pushed_clear(actor, other, at, rotation)? {
+                continue;
             }
             if self.event_bool(actor, crate::states::Event::EncroachingOn, [Value::Object(Some(other))])? {
                 return Ok(true);
@@ -94,7 +93,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn far_move_actor(&mut self, actor: ObjectId, location: Vector, encroachment: Encroachment) -> Result<bool, Error> {
-        if self.store.read_or(actor, classes::Actor::bStatic, false) || !self.store.read_or(actor, classes::Actor::bMovable, false) {
+        if self.immovable(actor) {
             return Ok(false);
         }
         let flags = [classes::Actor::bCollideWorld, classes::Actor::bCollideWhenPlacing, classes::Actor::bSkipEncroachmentCheck].map(|name| self.store.read_or(actor, name, false));
@@ -102,7 +101,7 @@ impl<L: LoaderRef> Vm<L> {
         let mut to = location;
         if fit {
             let (radius, height) = self.store.collision_size(actor);
-            if !crate::find_spot::find_spot(self, Vector::new(radius, radius, height), &mut to) {
+            if !crate::find_spot::find_spot(&mut Placing { vm: self, moved: Some(actor) }, Vector::new(radius, radius, height), &mut to) {
                 return Ok(false);
             }
         }

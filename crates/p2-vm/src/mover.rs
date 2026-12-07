@@ -4,7 +4,7 @@ use p2_math::{Rotator, Vector};
 use crate::enums::EPhysics;
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::interp::{float, int};
-use crate::physics::Bases;
+use crate::physics::{Bases, nearly_zero};
 use crate::{Encroachment, Error, Kind, LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
 
@@ -81,7 +81,13 @@ impl<L: LoaderRef> Vm<L> {
         Some(self.store.memory.get(id).head.map(|(word, shape)| crate::memory::scalar(words.get((base + word) as usize).copied().unwrap_or(0), shape)))
     }
 
-    fn move_encroacher(&mut self, mover: ObjectId, location: Vector, rotation: Rotator) -> Result<bool, Error> {
+    pub(crate) fn move_encroacher(&mut self, mover: ObjectId, location: Vector, rotation: Rotator) -> Result<bool, Error> {
+        if self.immovable(mover) {
+            return Ok(false);
+        }
+        if nearly_zero(location - self.store.vector(mover, classes::Actor::Location)) && rotation == self.store.rotator_of(mover, classes::Actor::Rotation) {
+            return Ok(true);
+        }
         if self.check_encroachment(mover, location, rotation)? {
             return Ok(false);
         }
@@ -97,24 +103,13 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn check_encroachment(&mut self, mover: ObjectId, location: Vector, rotation: Rotator) -> Result<bool, Error> {
-        let (old_location, old_rotation) = (self.store.vector(mover, classes::Actor::Location), self.store.rotator_of(mover, classes::Actor::Rotation));
         let overlapped = self.posed(mover, location, rotation, |vm| vm.encroached_blockers(mover));
         for &other in &overlapped {
             if self.store.is_deleted(other) {
                 continue;
             }
-            if !self.is_encroacher(other) {
-                let at = self.store.vector(other, classes::Actor::Location);
-                let mut push = location - old_location;
-                if rotation != old_rotation {
-                    let swung = location + turned(old_rotation, rotation, at - old_location);
-                    push += (swung - at) * ROTATION_PUSH;
-                }
-                self.move_smooth(other, push)?;
-                if !self.posed(mover, location, rotation, |vm| vm.primitive_overlaps(mover, other)) {
-                    self.posed(mover, location, rotation, |vm| vm.move_actor(other, push * (-1.0), Bases::Block))?;
-                    continue;
-                }
+            if !self.is_encroacher(other) && self.pushed_clear(mover, other, location, rotation)? {
+                continue;
             }
             if self.event_bool(mover, crate::states::Event::EncroachingOn, [Value::Object(Some(other))])? {
                 return Ok(true);
@@ -126,6 +121,23 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         Ok(false)
+    }
+
+    pub(crate) fn pushed_clear(&mut self, mover: ObjectId, other: ObjectId, location: Vector, rotation: Rotator) -> Result<bool, Error> {
+        let (old_location, old_rotation) = (self.store.vector(mover, classes::Actor::Location), self.store.rotator_of(mover, classes::Actor::Rotation));
+        let at = self.store.vector(other, classes::Actor::Location);
+        let mut push = location - old_location;
+        if rotation != old_rotation {
+            let swung = location + turned(old_rotation, rotation, at - old_location);
+            push += (swung - at) * ROTATION_PUSH;
+        }
+        self.move_smooth(other, push)?;
+        let volume = self.store.is_a(other, Kind::Volume);
+        if self.posed(mover, location, rotation, |vm| if volume { vm.shapes_overlap(mover, other) } else { vm.primitive_overlaps(mover, other) }) {
+            return Ok(false);
+        }
+        self.posed(mover, location, rotation, |vm| vm.move_actor(other, push * (-1.0), Bases::Block))?;
+        Ok(true)
     }
 
     fn encroached_blockers(&mut self, mover: ObjectId) -> Vec<ObjectId> {
@@ -140,7 +152,7 @@ impl<L: LoaderRef> Vm<L> {
                 && self.store.is_a(other, Kind::Actor)
                 && !self.store.is_a(other, Kind::Brush)
                 && !self.is_joined_to(other, mover)
-                && blocking.blocked_by(self.blocking(other))
+                && self.blocked_by_actor(blocking, other)
                 && self.primitive_overlaps(mover, other)
             {
                 found.push(other);

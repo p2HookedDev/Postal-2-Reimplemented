@@ -1,24 +1,30 @@
 use p2_collision::Hit;
 use p2_math::Vector;
 
-use crate::{LoaderRef, Vm};
+use crate::{LoaderRef, ObjectId, Vm};
 
 pub(crate) trait WorldQuery {
-    fn encroached(&self, location: Vector, extent: Vector) -> bool;
-    fn trace(&self, start: Vector, end: Vector, extent: Vector) -> Option<Hit>;
+    fn encroached(&mut self, location: Vector, extent: Vector) -> bool;
+    fn trace(&mut self, start: Vector, end: Vector, extent: Vector) -> Option<Hit>;
 }
 
-impl<L: LoaderRef> WorldQuery for Vm<L> {
-    fn encroached(&self, location: Vector, extent: Vector) -> bool {
-        self.world_encroached(location, extent)
+/// The world as seen by `moved`, the actor being placed (none for a spawn), which never meets itself.
+pub(crate) struct Placing<'a, L> {
+    pub(crate) vm: &'a mut Vm<L>,
+    pub(crate) moved: Option<ObjectId>,
+}
+
+impl<L: LoaderRef> WorldQuery for Placing<'_, L> {
+    fn encroached(&mut self, location: Vector, extent: Vector) -> bool {
+        self.vm.world_encroached(location, extent, self.moved)
     }
 
-    fn trace(&self, start: Vector, end: Vector, extent: Vector) -> Option<Hit> {
-        self.trace_world(start, end, extent)
+    fn trace(&mut self, start: Vector, end: Vector, extent: Vector) -> Option<Hit> {
+        self.vm.first_world_hit(start, end, extent, self.moved)
     }
 }
 
-pub(crate) fn find_spot(world: &impl WorldQuery, extent: Vector, location: &mut Vector) -> bool {
+pub(crate) fn find_spot(world: &mut impl WorldQuery, extent: Vector, location: &mut Vector) -> bool {
     if !world.encroached(*location, extent) {
         return true;
     }
@@ -62,7 +68,7 @@ pub(crate) fn find_spot(world: &impl WorldQuery, extent: Vector, location: &mut 
     true
 }
 
-pub(crate) fn check_slice(world: &impl WorldQuery, extent: Vector, location: &mut Vector, slice_blocked: &mut bool) -> bool {
+pub(crate) fn check_slice(world: &mut impl WorldQuery, extent: Vector, location: &mut Vector, slice_blocked: &mut bool) -> bool {
     let slice = Vector::new(extent.x, extent.y, 1.0);
     if world.encroached(*location, slice) {
         *slice_blocked = true;
@@ -112,11 +118,11 @@ mod tests {
     }
 
     impl WorldQuery for Fake {
-        fn encroached(&self, l: Vector, e: Vector) -> bool {
+        fn encroached(&mut self, l: Vector, e: Vector) -> bool {
             l.z - e.z < self.floor || l.x + e.x > self.wall[0] || l.y + e.y > self.wall[1]
         }
 
-        fn trace(&self, s: Vector, end: Vector, e: Vector) -> Option<Hit> {
+        fn trace(&mut self, s: Vector, end: Vector, e: Vector) -> Option<Hit> {
             let (a, b) = (s.z - e.z - self.floor, end.z - e.z - self.floor);
             (a >= 0.0 && b < 0.0).then(|| {
                 let time = a / (a - b);
@@ -135,52 +141,52 @@ mod tests {
     #[test]
     fn a_free_spot_is_kept() {
         let mut at = Vector::new(0.0, 0.0, 100.0);
-        assert!(find_spot(&Fake { floor: 0.0, wall: OPEN }, EXTENT, &mut at));
+        assert!(find_spot(&mut Fake { floor: 0.0, wall: OPEN }, EXTENT, &mut at));
         assert_eq!(at, Vector::new(0.0, 0.0, 100.0));
     }
 
     #[test]
     fn a_zero_extent_in_solid_fails() {
         let mut at = Vector::new(0.0, 0.0, -5.0);
-        assert!(!find_spot(&Fake { floor: 0.0, wall: OPEN }, Vector::ZERO, &mut at));
+        assert!(!find_spot(&mut Fake { floor: 0.0, wall: OPEN }, Vector::ZERO, &mut at));
     }
 
     #[test]
     fn a_box_sunk_in_the_floor_is_lifted_by_the_slice() {
         let mut at = Vector::new(0.0, 0.0, 20.0);
-        assert!(find_spot(&Fake { floor: 0.0, wall: OPEN }, EXTENT, &mut at));
+        assert!(find_spot(&mut Fake { floor: 0.0, wall: OPEN }, EXTENT, &mut at));
         assert!(near(at, Vector::new(0.0, 0.0, 27.0)), "{at:?}");
     }
 
     #[test]
     fn two_clear_corners_shift_away_from_a_wall() {
         let mut at = Vector::new(0.0, 0.0, 40.0);
-        assert!(find_spot(&Fake { floor: 0.0, wall: [5.0, f32::INFINITY] }, EXTENT, &mut at));
+        assert!(find_spot(&mut Fake { floor: 0.0, wall: [5.0, f32::INFINITY] }, EXTENT, &mut at));
         assert!(near(at, Vector::new(-12.1, 0.0, 40.0)), "{at:?}");
     }
 
     #[test]
     fn one_clear_corner_doubles_its_shift() {
         let mut at = Vector::new(0.0, 0.0, 40.0);
-        assert!(find_spot(&Fake { floor: 0.0, wall: [5.0, 5.0] }, EXTENT, &mut at));
+        assert!(find_spot(&mut Fake { floor: 0.0, wall: [5.0, 5.0] }, EXTENT, &mut at));
         assert!(near(at, Vector::new(-12.1, -12.1, 40.0)), "{at:?}");
     }
 
     #[test]
     fn no_clear_corner_fails() {
         let mut at = Vector::new(0.0, 0.0, 0.0);
-        assert!(!find_spot(&Fake { floor: 100.0, wall: OPEN }, EXTENT, &mut at));
+        assert!(!find_spot(&mut Fake { floor: 100.0, wall: OPEN }, EXTENT, &mut at));
     }
 
     #[test]
     fn the_lowering_slice_paths_raise_by_the_trace_up() {
         let mut at = Vector::new(0.0, 0.0, 60.0);
         let mut blocked = false;
-        assert!(check_slice(&Fake { floor: 0.0, wall: OPEN }, EXTENT, &mut at, &mut blocked));
+        assert!(check_slice(&mut Fake { floor: 0.0, wall: OPEN }, EXTENT, &mut at, &mut blocked));
         assert!(!blocked);
         assert!(near(at, Vector::new(0.0, 0.0, 60.0)), "{at:?}");
         let mut at = Vector::new(0.0, 0.0, 40.0);
-        assert!(check_slice(&Fake { floor: 0.0, wall: OPEN }, EXTENT, &mut at, &mut blocked));
+        assert!(check_slice(&mut Fake { floor: 0.0, wall: OPEN }, EXTENT, &mut at, &mut blocked));
         assert!(near(at, Vector::new(0.0, 0.0, 52.0)), "{at:?}");
     }
 }

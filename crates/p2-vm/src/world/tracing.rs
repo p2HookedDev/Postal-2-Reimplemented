@@ -1,11 +1,11 @@
 use std::sync::Arc;
-use p2_assets::read_static_mesh_materials;
+use p2_assets::{Terrain, read_static_mesh_materials};
 use p2_collision::{Hit, Primitive, Sides, box_check, line_check_node, mesh_box_check, mesh_line_check, mesh_line_check_at, pull_back, pull_back_units, segment_cylinder, segment_near_box, terrain_box_check, terrain_line_check};
 use p2_math::Vector;
 use crate::native_id::group;
 use crate::natives::vector_arg;
 use crate::{Error, LoaderRef, ObjectId, Value, Vm};
-use super::trace;
+use super::{WorldTerrain, trace};
 use crate::classes;
 
 const OWNER_CHAIN: usize = 64;
@@ -26,31 +26,51 @@ impl<L: LoaderRef> Vm<L> {
         self.trace_world_actor(start, end, extent).map(|(_, hit, _)| hit)
     }
 
-    /// The first world hit, its actor (the level for BSP and terrain) and, for a line on the BSP, the node it hit.
+    pub(crate) fn fast_line_clear(&self, start: Vector, end: Vector) -> bool {
+        self.world.model.as_ref().is_none_or(|model| p2_collision::fast_line_check(model, start, end))
+    }
+
+    /// The first world hit, its actor (the level for BSP, the `TerrainInfo` for terrain) and, for a line on the BSP, the node it hit.
     pub(crate) fn trace_world_actor(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit, Option<usize>)> {
+        let meshes = self.trace_static_meshes(start, end, extent).map(|(actor, hit)| (actor, hit, None));
+        self.trace_level(start, end, extent).into_iter().chain(meshes).min_by(|a, b| a.1.time.total_cmp(&b.1.time))
+    }
+
+    fn trace_level(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit, Option<usize>)> {
         if extent != Vector::ZERO {
             let bsp = self.trace_bsp(start, end, extent).map(|hit| (self.level, hit));
-            return bsp.into_iter().chain(self.trace_boxes(start, end, extent)).min_by(earliest).map(|(actor, hit)| (actor, hit, None));
+            let terrain = self.terrain_hits(start, end, 0.5, |t| terrain_box_check(t, start, end, extent)).map(|(actor, hit)| (Some(actor), hit));
+            return bsp.into_iter().chain(terrain).min_by(earliest).map(|(actor, hit)| (actor, hit, None));
+        }
+        let bsp = self.world.model.as_ref().and_then(|model| line_check_node(model, start, end)).map(|(hit, node)| (self.level, pull_back(start, end, hit, 0.5), node));
+        let terrain = self.terrain_hits(start, end, 0.5, |t| terrain_line_check(t, start, end, Sides::FrontOnly)).map(|(actor, hit)| (Some(actor), hit, None));
+        bsp.into_iter().chain(terrain).min_by(|a, b| a.1.time.total_cmp(&b.1.time))
+    }
+
+    fn trace_static_meshes(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit)> {
+        if extent != Vector::ZERO {
+            return self.trace_mesh_boxes(start, end, extent);
         }
         let world = &self.world;
         let length = (end - start).size();
-        let bsp = world.model.as_ref().and_then(|model| line_check_node(model, start, end)).map(|(hit, node)| (self.level, pull_back(start, end, hit, 0.5), node));
-        let terrain = world.terrains.iter().filter_map(|t| terrain_line_check(t, start, end, Sides::FrontOnly)).map(|hit| (self.level, pull_back(start, end, hit, 0.5), None));
-        let mesh = world
+        world
             .line_grid
             .with_near(start, end, 0.0, |near| {
                 let (hit, index, _) = mesh_line_check_at(near.iter().map(|&i| &*world.lines[i].shape), start, end)?;
                 Some((world.lines[*near.get(index)?].actor, hit))
             })
-            .map(|(actor, hit)| (Some(actor), pull_back(start, end, hit, pull_back_units(Primitive::StaticMesh, length)), None));
-        bsp.into_iter().chain(terrain).chain(mesh).min_by(|a, b| a.1.time.total_cmp(&b.1.time))
+            .map(|(actor, hit)| (Some(actor), pull_back(start, end, hit, pull_back_units(Primitive::StaticMesh, length))))
     }
 
     pub(crate) fn trace_boxes(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit)> {
+        let terrain = self.terrain_hits(start, end, 0.5, |t| terrain_box_check(t, start, end, extent)).map(|(actor, hit)| (Some(actor), hit));
+        terrain.chain(self.trace_mesh_boxes(start, end, extent)).min_by(earliest)
+    }
+
+    fn trace_mesh_boxes(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit)> {
         let world = &self.world;
         let length = (end - start).size();
-        let terrain = world.terrains.iter().filter_map(|t| terrain_box_check(t, start, end, extent)).map(|hit| (self.level, pull_back(start, end, hit, 0.5)));
-        let shape = world.box_grid.with_near(start, end, extent.x.max(extent.y), |near| {
+        world.box_grid.with_near(start, end, extent.x.max(extent.y), |near| {
             near.iter()
                 .map(|&i| &world.boxes[i])
                 .filter_map(|w| {
@@ -58,24 +78,101 @@ impl<L: LoaderRef> Vm<L> {
                     mesh_box_check([&*w.shape], start, end, extent).map(|hit| (Some(w.actor), pull_back(start, end, hit, pull_back_units(primitive, length))))
                 })
                 .min_by(earliest)
-        });
-        terrain.chain(shape).min_by(earliest)
+        })
     }
 
     pub(crate) fn trace_bsp(&self, start: Vector, end: Vector, extent: Vector) -> Option<Hit> {
         self.world.model.as_ref().and_then(|model| box_check(model, &self.world.hulls, start, end, extent))
     }
 
-    pub(crate) fn world_encroached(&self, location: Vector, extent: Vector) -> bool {
-        let bsp = self.world.model.as_ref().is_some_and(|model| p2_collision::point_check(model, &self.world.hulls, location, extent).is_some());
-        bsp || self.world.box_grid.with_near(location, location, extent.x.max(extent.y), |near| {
-            p2_collision::mesh_box_overlaps(near.iter().map(|&i| &*self.world.boxes[i].shape), location, extent)
+    /// `ignored` is the actor being placed: retail takes it out of the collision hash before testing.
+    pub(crate) fn world_encroached(&mut self, location: Vector, extent: Vector, ignored: Option<ObjectId>) -> bool {
+        let reach = extent.x.max(extent.y);
+        if self.bsp_encroached(location, extent)
+            || self.terrain_encroached(location, extent)
+            || self.world.box_grid.with_near(location, location, reach, |near| {
+                let traced = near.iter().map(|&i| &self.world.boxes[i]).filter(|w| self.should_trace(w.actor, None, trace::WORLD));
+                p2_collision::mesh_box_overlaps(traced.map(|w| &*w.shape), location, extent)
+            })
+        {
+            return true;
+        }
+        if self.world.moving_geometry.is_empty() {
+            return false;
+        }
+        let nearby = self.collision_hash().near([location.x - reach, location.y - reach], [location.x + reach, location.y + reach]);
+        let found = nearby.iter().any(|e| {
+            Some(e.actor) != ignored && self.world.is_moving_geometry(e.actor) && {
+                self.fill_shape(e.actor);
+                self.moving_geometry_encroached(e.actor, location, extent)
+            }
+        });
+        self.give_entries(nearby);
+        found
+    }
+
+    /// The first `trace::WORLD` hit of a line with no source, leaving out `ignored` as `world_encroached` does.
+    pub(crate) fn first_world_hit(&mut self, start: Vector, end: Vector, extent: Vector, ignored: Option<ObjectId>) -> Option<Hit> {
+        let mut best = None;
+        self.line_check_each(start, end, extent, None, trace::WORLD, |actor, hit| {
+            if ignored.is_none() || actor != ignored {
+                keep_earliest(&mut best, actor, hit);
+            }
+            false
+        });
+        best.map(|(_, hit)| hit)
+    }
+
+    /// Whether a `trace::WORLD` line can report `actor`: only the level, terrain, world geometry and movers block it.
+    pub(crate) fn world_trace_can_hit(&self, actor: ObjectId) -> bool {
+        Some(actor) == self.level
+            || self.world.is_static(actor)
+            || self.store.is_a(actor, crate::Kind::Mover)
+            || self.store.is_a(actor, crate::Kind::TerrainInfo)
+            || self.store.read_or(actor, classes::Actor::bWorldGeometry, false)
+    }
+
+    pub(crate) fn bsp_encroached(&self, location: Vector, extent: Vector) -> bool {
+        self.world.model.as_ref().is_some_and(|model| p2_collision::point_check(model, &self.world.hulls, location, extent).is_some())
+    }
+
+    fn terrain_encroached(&self, location: Vector, extent: Vector) -> bool {
+        let up = Vector::new(0.0, 0.0, extent.z);
+        let (top, bottom, flat) = (location + up, location - up, Vector::new(extent.x, extent.y, 0.0));
+        self.collidable_terrains().any(|t| terrain_box_check(&t.terrain, top, bottom, flat).is_some_and(|hit| self.zone_at(pull_back(top, bottom, hit, 0.5).location + up) == t.zone))
+    }
+
+    fn moving_geometry_encroached(&self, actor: ObjectId, location: Vector, extent: Vector) -> bool {
+        if self.store.is_deleted(actor)
+            || !self.store.read_or(actor, classes::Actor::bCollideActors, false)
+            || !self.store.read_or(actor, classes::Actor::bBlockNonZeroExtentTraces, false)
+            || !self.should_trace(actor, None, trace::WORLD)
+        {
+            return false;
+        }
+        match self.primitive_placement(actor) {
+            Some((_, _, placement)) => self.placed_shape(actor, &placement).is_some_and(|shape| p2_collision::mesh_box_overlaps([&*shape.boxes], location, extent)),
+            None => {
+                let (radius, height) = self.store.collision_size(actor);
+                crate::actors::cylinders_meet(self.store.vector(actor, classes::Actor::Location), location, radius + extent.x, height + extent.z)
+            }
+        }
+    }
+
+    pub(super) fn collidable_terrains(&self) -> impl Iterator<Item = &WorldTerrain> {
+        self.world.terrains.iter().filter(|t| t.zone.is_some_and(|zone| self.store.read_or(zone, classes::ZoneInfo::bTerrainZone, false)))
+    }
+
+    fn terrain_hits(&self, start: Vector, end: Vector, pull: f32, check: impl Fn(&Terrain) -> Option<Hit>) -> impl Iterator<Item = (ObjectId, Hit)> {
+        self.collidable_terrains().filter_map(move |t| {
+            let hit = pull_back(start, end, check(&t.terrain)?, pull);
+            (self.zone_at(hit.location) == t.zone).then_some((t.actor, hit))
         })
     }
 
     pub(crate) fn trace_lines(&self, start: Vector, end: Vector) -> Option<Hit> {
         let world = &self.world;
-        let terrain = world.terrains.iter().filter_map(|t| terrain_line_check(t, start, end, Sides::FrontOnly));
+        let terrain = self.terrain_hits(start, end, 0.0, |t| terrain_line_check(t, start, end, Sides::FrontOnly)).map(|(_, hit)| hit);
         let mesh = world.line_grid.with_near(start, end, 0.0, |near| mesh_line_check(near.iter().map(|&i| &*world.lines[i].shape), start, end));
         terrain.chain(mesh).min_by(|a, b| a.time.total_cmp(&b.time))
     }
@@ -208,7 +305,12 @@ impl<L: LoaderRef> Vm<L> {
         let mut reach = 1.0;
         let timed = self.diagnostics.count_work.then(std::time::Instant::now);
         self.count(crate::profiling::Work::Trace);
-        let level_hit = if flags & (trace::LEVEL | trace::LEVEL_GEOMETRY) != 0 { self.trace_world_actor(start, end, extent) } else { None };
+        let level_hit = match flags & (trace::LEVEL | trace::LEVEL_GEOMETRY) {
+            0 => None,
+            trace::LEVEL => self.trace_level(start, end, extent),
+            trace::LEVEL_GEOMETRY => self.trace_static_meshes(start, end, extent).map(|(actor, hit)| (actor, hit, None)),
+            _ => self.trace_world_actor(start, end, extent),
+        };
         let timed = timed.map(|started| {
             self.count_n(crate::profiling::Work::TraceWorldMicros, started.elapsed().as_micros() as usize);
             std::time::Instant::now()
@@ -314,16 +416,17 @@ impl<L: LoaderRef> Vm<L> {
             *slot = Value::Vector(hit.normal);
         }
         if matches!(args.get(6), Some(Value::Object(_))) {
-            let material = if extent == Vector::ZERO { self.hit_material(actor, start, end, node) } else { None };
+            let material = if extent == Vector::ZERO { self.hit_material(actor, start, end, hit.location, node) } else { None };
             args[6] = Value::Object(material);
         }
         Ok(Some(Value::Object(actor)))
     }
 
-    fn hit_material(&mut self, actor: Option<ObjectId>, start: Vector, end: Vector, node: Option<usize>) -> Option<ObjectId> {
+    fn hit_material(&mut self, actor: Option<ObjectId>, start: Vector, end: Vector, location: Vector, node: Option<usize>) -> Option<ObjectId> {
         if actor.is_some() && actor == self.level {
             let model = self.world.model.as_ref()?;
-            let material = model.surfaces.get(model.nodes.get(node?)?.surface)?.material;
+            let node = p2_collision::coplanar_node_at(model, node?, location)?;
+            let material = model.surfaces.get(model.nodes.get(node)?.surface)?.material;
             let map = self.world.map?;
             let loader = self.loader.clone();
             let id = self.object_ref(&loader.package(map).package, map, material)?;

@@ -20,6 +20,13 @@ struct WorldShape {
     actor: ObjectId,
 }
 
+struct WorldTerrain {
+    terrain: Terrain,
+    actor: ObjectId,
+    /// None when its zone has no `ZoneInfo`: that terrain never collides.
+    zone: Option<ObjectId>,
+}
+
 const GRID_CELL: f32 = 512.0;
 const GRID_MAX_CELLS: i64 = 256;
 
@@ -116,12 +123,13 @@ pub(crate) struct World {
     zone_hops: Vec<u8>,
     hulls: BspHulls,
     zone_actors: Vec<Option<ObjectId>>,
-    terrains: Vec<Terrain>,
+    terrains: Vec<WorldTerrain>,
     boxes: Vec<WorldShape>,
     lines: Vec<WorldShape>,
     box_grid: ShapeGrid,
     line_grid: ShapeGrid,
     static_actors: Vec<bool>,
+    moving_geometry: Vec<bool>,
     mesh_materials: FxHashMap<ObjectId, Option<(PackageId, Arc<[i32]>)>>,
     pub(crate) primitives: crate::collision::Primitives,
     pub(crate) frame: u64,
@@ -130,6 +138,10 @@ pub(crate) struct World {
 impl World {
     pub(crate) fn is_static(&self, actor: ObjectId) -> bool {
         self.static_actors.get(actor.0 as usize).copied().unwrap_or_default()
+    }
+
+    fn is_moving_geometry(&self, actor: ObjectId) -> bool {
+        self.moving_geometry.get(actor.0 as usize).copied().unwrap_or_default()
     }
 }
 
@@ -166,14 +178,18 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn zone_at(&self, point: Vector) -> Option<ObjectId> {
-        self.region_at(point).0
+        self.zone_actor(self.zone_number(point))
     }
 
     pub(crate) fn region_at(&self, point: Vector) -> (Option<ObjectId>, i32, u8) {
         let Some(model) = self.world.model.as_ref() else { return (self.level(), -1, 0) };
         let zone = p2_collision::point_zone(model, point);
         let leaf = p2_collision::point_leaf(model, point).and_then(|leaf| i32::try_from(leaf).ok()).unwrap_or(-1);
-        (self.world.zone_actors.get(usize::from(zone)).copied().flatten().or_else(|| self.level()), leaf, zone)
+        (self.zone_actor(zone), leaf, zone)
+    }
+
+    fn zone_actor(&self, zone: u8) -> Option<ObjectId> {
+        self.world.zone_actors.get(usize::from(zone)).copied().flatten().or_else(|| self.level())
     }
 
     pub(crate) fn has_zones(&self) -> bool {

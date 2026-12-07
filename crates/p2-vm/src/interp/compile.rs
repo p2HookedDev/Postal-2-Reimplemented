@@ -242,8 +242,9 @@ impl<L: LoaderRef> Code<L> {
                 stmt_fn(move |code, vm, frame| {
                     vm.count(Work::Statement);
                     let this = frame.this;
-                    let Value::Name(label) = code.eval(label, vm, frame, this)? else { return Ok(Flow::Return(None)) };
-                    Ok(frame.function.labels.get(&label).map_or(Flow::Return(None), |&offset| Flow::Jump(offset as u16)))
+                    let (Value::Name(label), Some(object)) = (code.eval(label, vm, frame, this)?, this) else { return Ok(Flow::Return(None)) };
+                    let running = (frame.function.package, frame.function.export);
+                    Ok(vm.goto_label(object, label, Some(running))?.map_or(Flow::Next, Flow::Goto))
                 })
             }
             Expr::Assert { line, condition } => {

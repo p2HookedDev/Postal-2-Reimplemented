@@ -8,6 +8,12 @@ use crate::classes;
 
 const WALL_NORMAL_Z: f32 = 0.7;
 
+#[derive(Clone, Copy)]
+pub(crate) struct MoveOutcome {
+    pub hit: MoveHit,
+    pub moved: bool,
+}
+
 fn move_trace_flags(collide_actors: bool, collide_world: bool) -> u32 {
     let actors = if collide_actors { trace::PAWNS | trace::VOLUMES | trace::OTHERS } else { 0 };
     actors | if collide_world { trace::WORLD } else { 0 }
@@ -84,7 +90,7 @@ impl<L: LoaderRef> Vm<L> {
                 {
                     continue;
                 }
-                let blocks = blocking.blocked_by(self.blocking(other)) && self.class_blocks(other, mover);
+                let blocks = self.blocked_by_actor(blocking, other) && self.class_blocks(other, mover);
                 if blocks && self.is_based_on(other, mover) {
                     continue;
                 }
@@ -124,12 +130,25 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn move_actor(&mut self, actor: ObjectId, delta: Vector, bases: Bases) -> Result<MoveHit, Error> {
+        Ok(self.move_actor_outcome(actor, delta, bases)?.hit)
+    }
+
+    /// A refused move keeps its hit, as retail: physics sees no wall from the refusal, only `moved` is false.
+    pub(crate) fn move_actor_outcome(&mut self, actor: ObjectId, delta: Vector, bases: Bases) -> Result<MoveOutcome, Error> {
+        if self.immovable(actor) {
+            return Ok(MoveOutcome { hit: MoveHit::NONE, moved: false });
+        }
         let start = self.store.vector(actor, classes::Actor::Location);
         if nearly_zero(delta) {
             self.store.set_vector(actor, classes::Actor::Location, start + delta);
             self.relocate(actor);
             self.volume_moved(actor);
-            return Ok(MoveHit::NONE);
+            return Ok(MoveOutcome { hit: MoveHit::NONE, moved: true });
+        }
+        if self.is_encroacher(actor) {
+            let rotation = self.store.rotator_of(actor, classes::Actor::Rotation);
+            let moved = self.move_encroacher(actor, start + delta, rotation)?;
+            return Ok(MoveOutcome { hit: MoveHit::NONE, moved });
         }
         let collides = self.store.read_or(actor, classes::Actor::bCollideActors, false);
         let world = self.store.read_or(actor, classes::Actor::bCollideWorld, false);
@@ -140,7 +159,7 @@ impl<L: LoaderRef> Vm<L> {
         self.relocate(actor);
         let rotation = self.store.rotator_of(actor, classes::Actor::Rotation);
         if !self.carry_attached(actor, start, moved, rotation, rotation)? {
-            return Ok(MoveHit { time: 0.0, ..hit });
+            return Ok(MoveOutcome { hit, moved: false });
         }
         self.update_relative_location(actor);
         if let Some(other) = hit.actor
@@ -168,7 +187,7 @@ impl<L: LoaderRef> Vm<L> {
             self.end_touches(actor)?;
         }
         self.set_zone(actor, ZoneEvents::Sent, OldZone::Region)?;
-        Ok(hit)
+        Ok(MoveOutcome { hit, moved: hit.time > 0.0 })
     }
 
     pub(crate) fn adjusted_sweep(&mut self, actor: ObjectId, start: Vector, delta: Vector, against: SweepAgainst, touches: Option<&mut Vec<MoveHit>>) -> (Vector, MoveHit) {

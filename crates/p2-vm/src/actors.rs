@@ -18,10 +18,16 @@ fn add_time(profile: &mut rustc_hash::FxHashMap<String, std::time::Duration>, na
     }
 }
 
-const SPAWN_EVENTS: [Event; 3] = [Event::Spawned, Event::PreBeginPlay, Event::BeginPlay];
-const BEGUN_EVENTS: [Event; 3] = [Event::PostBeginPlay, Event::SetInitialState, Event::PostNetBeginPlay];
+const SPAWN_EVENTS: [Event; 2] = [Event::PreBeginPlay, Event::BeginPlay];
+const BEGUN_EVENTS: [Event; 2] = [Event::PostBeginPlay, Event::SetInitialState];
 const MIN_TICK: f32 = 0.0005;
 const MAX_TICK: f32 = 0.4;
+
+#[derive(Debug, Default)]
+pub(crate) struct SpawnExtras {
+    pub(crate) skin: Option<ObjectId>,
+    pub(crate) properties: Vec<(String, String)>,
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct DynamicActors {
@@ -116,11 +122,9 @@ struct OverlapSide {
     blocks_extent: bool,
 }
 
-/// Retail's overlap rejects, before its shape test. Retail tests Owner one way only, and reads
-/// `bBlockNonZeroExtentTraces` here, not `bCollideActors`.
-fn overlap_allowed(a: OverlapSide, b: OverlapSide, related: bool) -> bool {
+/// Retail's overlap rejects, before its shape test. Retail reads `bBlockNonZeroExtentTraces` here, not `bCollideActors`.
+fn overlap_allowed(a: OverlapSide, b: OverlapSide) -> bool {
     !(a.brush && b.brush)
-        && !related
         && !(a.encroacher && b.encroacher)
         && (!a.only_affect_pawns || b.pawn)
         && (!b.only_affect_pawns || a.pawn)
@@ -198,34 +202,31 @@ mod tests {
 
     #[test]
     fn spawn_event_order() {
-        let names = |events: [crate::states::Event; 3]| events.map(|event| crate::states::EVENT_NAMES[event as usize]);
-        assert_eq!(names(SPAWN_EVENTS), ["Spawned", "PreBeginPlay", "BeginPlay"]);
-        assert_eq!(names(BEGUN_EVENTS), ["PostBeginPlay", "SetInitialState", "PostNetBeginPlay"]);
+        let names = |events: [crate::states::Event; 2]| events.map(|event| crate::states::EVENT_NAMES[event as usize]);
+        assert_eq!(names(SPAWN_EVENTS), ["PreBeginPlay", "BeginPlay"]);
+        assert_eq!(names(BEGUN_EVENTS), ["PostBeginPlay", "SetInitialState"]);
     }
 
     #[test]
     fn overlap_rejects() {
         let plain = OverlapSide { blocks_extent: true, ..OverlapSide::default() };
         let allowed = overlap_allowed;
-        assert!(allowed(plain, plain, false));
-        assert!(!allowed(plain, plain, true));
-        assert!(!allowed(plain, plain, true));
-        assert!(!allowed(plain, plain, true));
+        assert!(allowed(plain, plain));
         let brush = OverlapSide { brush: true, ..plain };
-        assert!(!allowed(brush, brush, false));
-        assert!(allowed(brush, plain, false));
+        assert!(!allowed(brush, brush));
+        assert!(allowed(brush, plain));
         let encroacher = OverlapSide { encroacher: true, ..plain };
-        assert!(!allowed(encroacher, encroacher, false));
-        assert!(allowed(encroacher, plain, false));
+        assert!(!allowed(encroacher, encroacher));
+        assert!(allowed(encroacher, plain));
         let pawns_only = OverlapSide { only_affect_pawns: true, ..plain };
         let pawn = OverlapSide { pawn: true, ..plain };
-        assert!(!allowed(pawns_only, plain, false));
-        assert!(!allowed(plain, pawns_only, false));
-        assert!(allowed(pawns_only, pawn, false));
-        assert!(allowed(pawn, pawns_only, false));
+        assert!(!allowed(pawns_only, plain));
+        assert!(!allowed(plain, pawns_only));
+        assert!(allowed(pawns_only, pawn));
+        assert!(allowed(pawn, pawns_only));
         let no_extent = OverlapSide::default();
-        assert!(!allowed(no_extent, plain, false));
-        assert!(!allowed(plain, no_extent, false));
+        assert!(!allowed(no_extent, plain));
+        assert!(!allowed(plain, no_extent));
     }
 
     #[test]

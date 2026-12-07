@@ -4,11 +4,13 @@ use p2_assets::{BspNode, Model, StaticMesh, Terrain, poly_flags};
 use p2_math::{Bounds, Plane, Rotator, Vector};
 
 mod extent;
+mod fast_line;
 mod primitive;
 mod reach;
 mod sweep;
 mod tree;
 pub use extent::{BspHulls, box_check, point_check, point_solid};
+pub use fast_line::fast_line_check;
 pub use reach::{light_zones, radius_multiplier, zone_hops};
 pub use primitive::{Primitive, pull_back, pull_back_units, segment_cylinder, world_to_local};
 pub use tree::{TriangleTree, segment_near_box};
@@ -92,6 +94,33 @@ pub fn line_check_node(model: &Model, start: Vector, end: Vector) -> Option<(Hit
     let entry = Entry { normal: Vector::new(0.0, 0.0, 1.0), node: None };
     let (time, entry) = check(model, 0, model.root_outside, a, b, entry, model.nodes.len().min(MAX_TREE_DEPTH))?;
     Some((Hit { time, location: start.lerp(end, time), normal: entry.normal }, entry.node))
+}
+
+pub fn coplanar_node_at(model: &Model, node: usize, point: Vector) -> Option<usize> {
+    std::iter::successors(Some(node), |&i| model.nodes.get(i)?.coplanar).take(model.nodes.len()).find(|&i| polygon_holds(model, i, point))
+}
+
+fn polygon_holds(model: &Model, index: usize, point: Vector) -> bool {
+    let Some(node) = model.nodes.get(index) else { return false };
+    let [x, y, z, _] = model.surfaces.get(node.surface).map_or([0.0; 4], |surface| surface.plane);
+    let normal = Vector::new(x, y, z);
+    let corner = |i: usize| model.verts.get(node.vert_pool + i).and_then(|vert| model.points.get(vert.point)).map(|&p| Vector::from(p));
+    let count = usize::from(node.num_vertices);
+    if count == 0 {
+        return true;
+    }
+    let Some(mut previous) = corner(count - 1) else { return false };
+    let mut side = 0.0;
+    for i in 0..count {
+        let Some(current) = corner(i) else { return false };
+        let distance = normal.cross(current - previous).dot(point - current);
+        if (distance < 0.0 && side > 0.0) || (distance > 0.0 && side < 0.0) {
+            return false;
+        }
+        side = distance;
+        previous = current;
+    }
+    true
 }
 
 #[derive(Clone, Copy)]
@@ -688,5 +717,33 @@ pub(crate) mod tests {
         assert!(diagonal <= 18, "{diagonal} quads");
         let back: Vec<usize> = terrain_rows(&terrain, at(7.9, 5.9, 0.0), at(0.2, 0.1, 0.0), [0.0; 2]).map(|(_, y, _)| y).collect();
         assert_eq!(back, [5, 4, 3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn the_coplanar_polygon_holding_the_point_is_found() {
+        let node = |vert_pool: usize, coplanar: Option<usize>| BspNode {
+            plane: [0.0, 0.0, 1.0, 0.0],
+            node_flags: 0,
+            vert_pool,
+            surface: 0,
+            back: None,
+            front: None,
+            coplanar,
+            collision_bound: None,
+            render_bound: None,
+            zones: [0; 2],
+            num_vertices: 4,
+            leaves: [-1; 2],
+            section: None,
+            first_vertex: 0,
+            light_map: None,
+        };
+        let surface = p2_assets::BspSurface { material: 0, poly_flags: 0, base: 0, normal: 0, texture_u: 0, texture_v: 0, brush_poly: None, actor: 0, plane: [0.0, 0.0, 1.0, 0.0], light_map_scale: 32.0 };
+        let points = vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [100.0, 100.0, 0.0], [0.0, 100.0, 0.0], [200.0, 0.0, 0.0], [200.0, 100.0, 0.0]];
+        let verts = [0, 1, 2, 3, 1, 2, 5, 4].map(|point| p2_assets::Vert { point, side: None }).to_vec();
+        let model = Model { points, verts, nodes: vec![node(0, Some(1)), node(4, None)], surfaces: vec![surface], ..Model::default() };
+        assert_eq!(coplanar_node_at(&model, 0, Vector::new(50.0, 50.0, 0.5)), Some(0));
+        assert_eq!(coplanar_node_at(&model, 0, Vector::new(150.0, 50.0, -0.5)), Some(1));
+        assert_eq!(coplanar_node_at(&model, 0, Vector::new(250.0, 50.0, 0.0)), None);
     }
 }

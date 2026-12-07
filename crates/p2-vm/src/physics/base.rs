@@ -28,8 +28,14 @@ impl<L: LoaderRef> Vm<L> {
             }
             let motion = carried_motion(delta, old_rotation, rotation, self.store.vector(other, classes::Actor::RelativeLocation));
             let own = self.store.rotator_of(other, classes::Actor::Rotation);
-            self.store.set(other, classes::Actor::Rotation, Value::Rotator([0, 1, 2].map(|c| own[c].wrapping_add(turn[c])).into()));
-            self.move_actor(other, motion, Bases::Ignore)?;
+            let own_turned: Rotator = [0, 1, 2].map(|c| own[c].wrapping_add(turn[c])).into();
+            if self.is_encroacher(other) {
+                let to = self.store.vector(other, classes::Actor::Location) + motion;
+                self.move_encroacher(other, to, own_turned)?;
+            } else {
+                self.store.set(other, classes::Actor::Rotation, Value::Rotator(own_turned));
+                self.move_actor(other, motion, Bases::Ignore)?;
+            }
             if self.is_blocked_by(other, base)
                 && self.primitive_overlaps(base, other)
                 && self.event_bool(base, crate::states::Event::EncroachingOn, [Value::Object(Some(other))])?
@@ -60,6 +66,10 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.objects_of(actor, classes::Actor::Attached).flatten().next().is_none() {
             return Ok(true);
         }
+        self.turned_in_place(actor, old_rotation)
+    }
+
+    pub(super) fn turned_in_place(&mut self, actor: ObjectId, old_rotation: Rotator) -> Result<bool, Error> {
         let (location, rotation) = (self.store.vector(actor, classes::Actor::Location), self.store.rotator_of(actor, classes::Actor::Rotation));
         if !self.carry_attached(actor, location, Vector::ZERO, old_rotation, rotation)? {
             return Ok(false);
@@ -69,6 +79,10 @@ impl<L: LoaderRef> Vm<L> {
         }
         self.set_zone(actor, ZoneEvents::Sent, OldZone::Region)?;
         Ok(true)
+    }
+
+    pub(crate) fn immovable(&self, actor: ObjectId) -> bool {
+        self.store.read_or(actor, classes::Actor::bStatic, false) || !self.store.read_or(actor, classes::Actor::bMovable, false)
     }
 
     pub(crate) fn is_based_on(&self, actor: ObjectId, other: ObjectId) -> bool {
@@ -83,7 +97,7 @@ impl<L: LoaderRef> Vm<L> {
             .any(|b| b == other || (tag != 0 && self.store.read_or(b, classes::Actor::JoinedTag, 0) == tag))
     }
 
-    pub(super) fn in_owner_chain(&self, actor: ObjectId, other: ObjectId) -> bool {
+    pub(crate) fn in_owner_chain(&self, actor: ObjectId, other: ObjectId) -> bool {
         std::iter::successors(self.store.read_or(actor, classes::Actor::Owner, None), |&o| self.store.read_or(o, classes::Actor::Owner, None)).take(MAX_OWNER_CHAIN).any(|o| o == other)
     }
 

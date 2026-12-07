@@ -1,7 +1,8 @@
 use p2_math::Vector;
+use crate::enums::EPhysics;
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::{ClassId, Error, Kind, ObjectId, LoaderRef, Value, Vm};
-use super::{BEGUN_EVENTS, SPAWN_EVENTS};
+use super::{BEGUN_EVENTS, SPAWN_EVENTS, SpawnExtras};
 use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
@@ -53,9 +54,25 @@ impl<L: LoaderRef> Vm<L> {
         class: ClassId,
         owner: Option<ObjectId>,
         instigator: Option<ObjectId>,
-        mut placement: [Option<Value>; 2],
+        placement: [Option<Value>; 2],
     ) -> Result<Option<ObjectId>, Error> {
-        if let Some(value) = &placement[0] {
+        self.spawn_actor_with(class, owner, instigator, placement, SpawnExtras::default())
+    }
+
+    pub(crate) fn spawn_actor_with(
+        &mut self,
+        class: ClassId,
+        owner: Option<ObjectId>,
+        instigator: Option<ObjectId>,
+        mut placement: [Option<Value>; 2],
+        extras: SpawnExtras,
+    ) -> Result<Option<ObjectId>, Error> {
+        let advanced = !extras.properties.is_empty();
+        let fixed = self.store.default_flag(class, classes::Actor::bStatic) || self.store.default_flag(class, classes::Actor::bNoDelete);
+        if !self.store.class(class).is_actor() || (fixed && !advanced) || self.store.class(class).abstract_class {
+            return Ok(None);
+        }
+        if !advanced && let Some(value) = &placement[0] {
             let default_float = |vm: &Self, name: crate::native::Field<f32>| match vm.store.default_value(class, name) {
                 Some(Value::Float(value)) => value,
                 _ => 0.0,
@@ -63,7 +80,7 @@ impl<L: LoaderRef> Vm<L> {
             if self.store.default_flag(class, classes::Actor::bCollideWorld) || self.store.default_flag(class, classes::Actor::bCollideWhenPlacing) {
                 let (radius, height) = (default_float(self, classes::Actor::CollisionRadius), default_float(self, classes::Actor::CollisionHeight));
                 let mut location = crate::natives::vec3(Some(value));
-                if !crate::find_spot::find_spot(self, Vector::new(radius, radius, height), &mut location) {
+                if !crate::find_spot::find_spot(&mut crate::find_spot::Placing { vm: self, moved: None }, Vector::new(radius, radius, height), &mut location) {
                     let name = self.store.name(self.store.class(class).name).to_owned();
                     self.diagnostics.log.push(format!("SpawnActor failed because {name} won't fit at the specified location"));
                     return Ok(None);
@@ -72,6 +89,9 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         let actor = self.new_object(class, None);
+        for (name, text) in &extras.properties {
+            self.set_property_text(actor, name, text);
+        }
         self.instance_emitters(actor);
         if self.store.is_a(actor, self.script.lookups.class_names.hud) {
             self.construct_hud_movies(actor)?;
@@ -82,6 +102,14 @@ impl<L: LoaderRef> Vm<L> {
         }
         self.store.set(actor, classes::Actor::Level, Value::Object(self.level));
         self.store.set(actor, classes::Actor::Tag, Value::Name(self.store.class(class).name));
+        self.store.set(actor, classes::Actor::Region, Value::Struct(vec![Value::Object(self.level), Value::Int(-1), Value::Byte(0)]));
+        if let Some(skin) = extras.skin {
+            let word = crate::memory::object_word(Some(skin));
+            self.store.edit_words(actor, classes::Actor::Skins, |skins| match skins.first_mut() {
+                Some(first) => *first = word,
+                None => skins.push(word),
+            });
+        }
         let [location, rotation] = placement.map(|value| value.filter(|value| matches!(value, Value::Struct(_) | Value::Vector(_) | Value::Rotator(_))));
         if let Some(location) = location {
             self.store.set(actor, classes::Actor::Location, location);
@@ -89,6 +117,8 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(rotation) = rotation {
             self.store.set(actor, classes::Actor::Rotation, rotation);
         }
+        let level_volume = self.level.and_then(|level| self.store.read_or(level, classes::Actor::PhysicsVolume, None));
+        self.store.set(actor, classes::Actor::PhysicsVolume, Value::Object(level_volume));
         self.set_owner(actor, owner)?;
         self.store.set(actor, classes::Actor::Instigator, Value::Object(instigator));
         self.relocate(actor);
@@ -103,7 +133,7 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(None);
         }
         let at = self.store.vector(actor, classes::Actor::Location);
-        if self.actor_encroachment(actor, at)? {
+        if !advanced && self.actor_encroachment(actor, at)? {
             self.diagnostics.log.push(format!("SpawnActor failed because {} was encroaching", self.store.object(actor).path));
             self.destroy(actor)?;
             return Ok(None);
@@ -113,7 +143,19 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             self.event(actor, event, Vec::new())?;
+            self.volume_list_may_change(actor);
         }
+        if self.store.is_deleted(actor) {
+            return Ok(None);
+        }
+        let bases_itself = self.store.read_or(actor, classes::Actor::Base, None).is_none()
+            && self.store.read_or(actor, classes::Actor::bCollideWorld, false)
+            && self.store.read_or(actor, classes::Actor::bShouldBaseAtStartup, false)
+            && matches!(self.store.physics_of(actor), Some(EPhysics::None | EPhysics::Rotating));
+        if bases_itself {
+            self.find_base(actor)?;
+        }
+        self.event(actor, crate::states::Event::PostNetBeginPlay, Vec::new())?;
         if self.store.is_deleted(actor) {
             return Ok(None);
         }
@@ -156,11 +198,13 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.is_deleted(actor) {
             return Ok(true);
         }
+        self.store.set(actor, classes::Actor::bPendingDelete, Value::Bool(true));
         self.event(actor, crate::states::Event::EndState, Vec::new())?;
         if self.store.is_deleted(actor) {
             return Ok(true);
         }
         self.event(actor, crate::states::Event::Destroyed, Vec::new())?;
+        self.volume_list_may_change(actor);
         if self.store.read_or(actor, classes::Actor::Base, None).is_some() {
             self.set_base(actor, None, [0.0, 0.0, 1.0].into())?;
             if self.store.is_deleted(actor) {

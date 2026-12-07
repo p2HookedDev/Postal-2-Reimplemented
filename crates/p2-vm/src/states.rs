@@ -58,7 +58,7 @@ events! {
     FellOutOfWorld, KExcessiveJointError, KForceExceed, StartCrouch, EndCrouch, PostLoadGame, PreClientTravel,
     ActorLeaving, ZoneChange, ActorEntered, ActorLeavingVolume, PhysicsVolumeChange, ActorEnteredVolume,
     PawnLeavingVolume, NotifyPhysicsVolumeChange, PawnEnteredVolume, NotifyHeadVolumeChange, HeadVolumeChange,
-    SeePlayer, SeeMonster, Spawned, PreBeginPlay, BeginPlay, PostBeginPlay, SetInitialState, PostNetBeginPlay,
+    SeePlayer, SeeMonster, PreBeginPlay, BeginPlay, PostBeginPlay, SetInitialState, PostNetBeginPlay,
     PreSaveGame, PostSaveGame, StartDeathCrawl, EndDeathCrawl, SpecialHandling, SpecialCost, NotifyHitMover,
     PrepareForMove, MonitoredPawnAlert, PlayerSeesMe, ChangedResolution, PostTouch, IsRunning, IsWalking, IsStanding,
     PhysPlayRunning, PhysPlayWalking, PhysPlayStanding, WorldSpaceOverlays, PreLoadGame,
@@ -162,6 +162,11 @@ impl States {
         }
     }
 
+    fn next_generation(&mut self) -> u32 {
+        self.generations = self.generations.wrapping_add(1);
+        self.generations
+    }
+
     pub(crate) fn forget(&mut self, gone: &FxHashSet<ObjectId>) {
         for &object in gone {
             self.leave(object);
@@ -242,7 +247,17 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn goto_state(&mut self, object: ObjectId, state: NameId, label: NameId) -> Result<(), Error> {
-        let Some(class) = self.store.object(object).class else { return Ok(()) };
+        if state != self.state_name(object) && !self.switch_state(object, state)? {
+            return Ok(());
+        }
+        let label = if label == NameId::NONE { self.script.lookups.class_names.begin } else { label };
+        self.goto_label(object, label, None).map(drop)
+    }
+
+    /// Whether the code goes on to the label: false when no state was entered or `EndState` or `BeginState` went
+    /// to another state first.
+    fn switch_state(&mut self, object: ObjectId, state: NameId) -> Result<bool, Error> {
+        let Some(class) = self.store.object(object).class else { return Ok(false) };
         let auto = state == self.script.lookups.class_names.auto;
         let (target, state) = if auto {
             match self.auto_state(class)? {
@@ -256,7 +271,6 @@ impl<L: LoaderRef> Vm<L> {
             if found.is_none() {
                 let line = format!("Attempt to go to non-existent state {}", self.store.name(state));
                 self.diagnostics.log.push(line);
-                return Ok(());
             }
             (found, state)
         };
@@ -269,21 +283,18 @@ impl<L: LoaderRef> Vm<L> {
             self.script.states.in_end_state.remove(&object);
             ended?;
             if self.script.states.changed.contains(&object) {
-                return Ok(());
+                return Ok(false);
             }
         }
-        self.script.states.generations = self.script.states.generations.wrapping_add(1);
-        let generation = self.script.states.generations;
+        let generation = self.script.states.next_generation();
         match target {
             Some(target) => {
-                let label = if label == NameId::NONE { self.script.lookups.class_names.begin } else { label };
-                let (code_state, code) = self.find_label(target, label)?;
                 let key = self.state_key(target);
                 let entry = ObjectState {
                     state: target,
                     name: state,
-                    code_state,
-                    code,
+                    code_state: target,
+                    code: None,
                     sleep: None,
                     finish_anim: None,
                     finish_interpolation: None,
@@ -298,12 +309,37 @@ impl<L: LoaderRef> Vm<L> {
         self.script.states.probes_disabled.remove(&object);
         self.script.states.stir(object);
         if changed && target.is_some() {
+            self.script.states.changed.remove(&object);
             self.event(object, Event::BeginState, Vec::new())?;
+            if self.script.states.changed.contains(&object) {
+                return Ok(false);
+            }
         }
         if target.is_some() {
             self.script.states.changed.insert(object);
         }
-        Ok(())
+        Ok(target.is_some())
+    }
+
+    /// The label's statement index when it lies in `running`, the block already executing; otherwise the state
+    /// code moves to the label in the current state or its nearest super state, with the latent action cleared.
+    pub(crate) fn goto_label(&mut self, object: ObjectId, label: NameId, running: Option<(PackageId, usize)>) -> Result<Option<usize>, Error> {
+        let Some(state) = self.script.states.of(object).map(|s| s.state) else { return Ok(None) };
+        let (code_state, code) = self.find_label(state, label)?;
+        if code.is_some() && running == Some(code_state) {
+            return Ok(code);
+        }
+        let generation = self.script.states.next_generation();
+        if let Some(entry) = self.script.states.of_mut(object) {
+            entry.code_state = code_state;
+            entry.code = code;
+            entry.sleep = None;
+            entry.finish_anim = None;
+            entry.finish_interpolation = None;
+            entry.latent_move = None;
+            entry.generation = generation;
+        }
+        Ok(None)
     }
 
     pub fn tick(&mut self, object: ObjectId, delta: f32) -> Result<(), Error> {
@@ -323,11 +359,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let mut changes = 0;
         loop {
-            if changes == MAX_STATE_CHANGES {
-                return Ok(());
-            }
-            changes += 1;
-            let Some((start, code_state, generation)) = self.script.states.of(object).map(|s| (s.code, s.code_state, s.generation)) else { return Ok(()) };
+            let Some((start, code_state, generation, state)) = self.script.states.of(object).map(|s| (s.code, s.code_state, s.generation, s.state)) else { return Ok(()) };
             let Some(mut pc) = start else { return Ok(()) };
             let code = self.load_function(code_state.0, code_state.1)?;
             let mut frame = self.state_frame(&code, object)?;
@@ -371,6 +403,12 @@ impl<L: LoaderRef> Vm<L> {
                     entry.code = None;
                 }
                 return Ok(());
+            }
+            if self.script.states.of(object).map(|s| s.state) != Some(state) {
+                changes += 1;
+                if changes == MAX_STATE_CHANGES {
+                    return Ok(());
+                }
             }
         }
     }
@@ -474,6 +512,9 @@ impl<L: LoaderRef> Vm<L> {
             self.count(crate::profiling::Work::EventNotProbed);
             return Ok(None);
         }
+        if self.store.is_deleted(object) {
+            return Ok(None);
+        }
         let Some(function) = self.find_object_function_id(object, name)? else {
             self.count(crate::profiling::Work::EventNoFunction);
             return Ok(None);
@@ -551,5 +592,75 @@ mod event_tests {
         assert_eq!(probe_bit(EVENT_NAMES[Touch as usize]), Some(13));
         assert_eq!(probe_bit(EVENT_NAMES[PhysicsVolumeChange as usize]), Some(12));
         assert_eq!(probe_bit(EVENT_NAMES[NotifyHeadVolumeChange as usize]), Some(51));
+    }
+}
+
+#[cfg(test)]
+mod fixture_tests {
+    use std::sync::Arc;
+
+    use p2_package::Loader;
+    use p2_script::flags::CPF_PARM;
+    use p2_test_package::token::Token;
+    use p2_test_package::{PackageBuilder, PropertyType, Script};
+
+    use crate::{NameId, Value, Vm};
+
+    fn load(package: &PackageBuilder, dir: &str) -> Vm<Arc<Loader>> {
+        let dir = package.write_to_temp(dir).unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        Vm::new(Arc::new(loader))
+    }
+
+    #[test]
+    fn a_goto_to_the_current_state_keeps_disabled_probes_and_one_to_a_missing_state_leaves_the_state() {
+        let mut package = PackageBuilder::new("Fixture");
+        let class = package.class("Door", None);
+        let state = package.state(class, "Open");
+        let begin = package.name("Begin");
+        package.script(state, Script::new().token(Token::Stop).label_table(&[(begin, 0)]));
+
+        let mut vm = load(&package, "goto-state");
+        let class = vm.find_class("Fixture", "Door").unwrap();
+        let door = vm.new_object(class, None);
+        let (open, missing) = (vm.intern("Open"), vm.intern("Missing"));
+        let touch = 1_u64 << 13;
+        vm.goto_state(door, open, NameId::NONE).unwrap();
+        vm.script.states.probes_disabled.insert(door, touch);
+        vm.script.states.changed.clear();
+        vm.goto_state(door, open, NameId::NONE).unwrap();
+        assert_eq!(vm.script.states.probes_disabled.get(&door), Some(&touch));
+        assert!(!vm.script.states.changed.contains(&door));
+        assert_eq!(vm.script.states.of(door).and_then(|s| s.code), Some(0));
+
+        vm.goto_state(door, missing, NameId::NONE).unwrap();
+        assert_eq!(vm.state_name(door), NameId::NONE);
+        assert!(!vm.script.states.probes_disabled.contains_key(&door));
+        assert!(!vm.script.states.changed.contains(&door));
+    }
+
+    #[test]
+    fn an_event_skips_a_deleted_object_and_a_direct_call_does_not() {
+        let mut package = PackageBuilder::new("Fixture");
+        let class = package.class("Thing", None);
+        let count = package.int_property(class, "Count", 0);
+        package.property(class, "bDeleteMe", PropertyType::Bool, 0);
+        package.default_int(class, "Count", 1);
+        let set_count = package.function(class, "SetCount", 0);
+        let new_count = package.int_property(set_count, "NewCount", CPF_PARM);
+        let assign = Script::new().token(Token::Let).token(Token::InstanceVariable).object(count).token(Token::LocalVariable).object(new_count);
+        package.script(set_count, assign.token(Token::Return).token(Token::Nothing));
+
+        let mut vm = load(&package, "deleted-events");
+        let class = vm.find_class("Fixture", "Thing").unwrap();
+        let thing = vm.new_object(class, None);
+        assert!(vm.store.set(thing, "bDeleteMe", Value::Bool(true)));
+        vm.event(thing, "SetCount", [Value::Int(5)]).unwrap();
+        assert_eq!(vm.store.get(thing, "Count"), Some(Value::Int(1)));
+
+        let function = vm.find_function(class, "SetCount").unwrap().unwrap();
+        vm.call(&function, Some(thing), class, [Value::Int(5)]).unwrap();
+        assert_eq!(vm.store.get(thing, "Count"), Some(Value::Int(5)));
     }
 }

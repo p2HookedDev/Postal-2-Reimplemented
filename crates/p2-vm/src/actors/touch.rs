@@ -18,8 +18,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn may_overlap_from(&self, side: OverlapSide, actor: ObjectId, other: ObjectId) -> bool {
-        overlap_allowed(side, self.overlap_side(other), false)
-            && self.store.read_or(actor, classes::Actor::Owner, None) != Some(other)
+        overlap_allowed(side, self.overlap_side(other))
             && actor != other
             && !self.is_joined_to(actor, other)
             && !self.is_joined_to(other, actor)
@@ -43,7 +42,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let at = self.store.vector(actor, classes::Actor::Location);
         let (radius, height) = self.store.collision_size(actor);
-        let blocks = self.store.read_or(actor, classes::Actor::bBlockActors, false);
+        let blocking = self.blocking(actor);
         let side = self.overlap_side(actor);
         let by_primitive = self.overlaps_by_primitive(actor);
         let cylinders = |vm: &Self, other: ObjectId| {
@@ -55,9 +54,11 @@ impl<L: LoaderRef> Vm<L> {
                 && !vm.store.is_deleted(other)
                 && vm.store.is_a(other, Kind::Actor)
                 && vm.store.read_or(other, classes::Actor::bCollideActors, false)
-                && !(blocks && vm.store.read_or(other, classes::Actor::bBlockActors, false))
+                && !vm.blocked_by_actor(blocking, other)
                 && (by_primitive || cylinders(vm, other) || vm.overlaps_by_primitive(other))
                 && vm.may_overlap_from(side, actor, other)
+                // A swept move never begins a touch with the mover's owners; an encroacher does not sweep.
+                && (side.encroacher || !vm.in_owner_chain(actor, other) || vm.touches(actor, other))
         };
         let nearby = self.colliders_near([at[0], at[1]], [at[0], at[1]], radius);
         self.count(crate::profiling::Work::Touch);
@@ -200,5 +201,30 @@ mod tests {
         assert_eq!(missing_from(&before, &ids(&[2, 4, 1, 5])).count(), 0);
         assert_eq!(missing_from(&[], &now).count(), 0);
         assert_eq!(missing_from(&now, &[]).collect::<Vec<_>>(), now);
+    }
+
+    #[test]
+    fn an_actor_may_overlap_its_owner_but_not_its_base() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        use crate::{Value, Vm, classes};
+        let mut package = PackageBuilder::new("Fixture");
+        let class = package.class("Actor", None);
+        for name in ["Owner", "Base"] {
+            package.property(class, name, PropertyType::Object, 0);
+        }
+        package.property(class, "bBlockNonZeroExtentTraces", PropertyType::Bool, 0);
+        let dir = package.write_to_temp("overlap-owner").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let class = vm.find_class("Fixture", "Actor").unwrap();
+        let [item, owner] = [(); 2].map(|()| vm.new_object(class, None));
+        for actor in [item, owner] {
+            vm.store.set(actor, classes::Actor::bBlockNonZeroExtentTraces, Value::Bool(true));
+        }
+        vm.store.set(item, classes::Actor::Owner, Value::Object(Some(owner)));
+        assert!(vm.may_overlap(item, owner) && vm.may_overlap(owner, item));
+        vm.store.set(item, classes::Actor::Base, Value::Object(Some(owner)));
+        assert!(!vm.may_overlap(item, owner) && !vm.may_overlap(owner, item));
     }
 }

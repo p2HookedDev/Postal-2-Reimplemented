@@ -1,4 +1,5 @@
-use crate::enums::EPhysics;
+use p2_math::Rotator;
+use crate::enums::{EDrawType, EPhysics};
 use crate::{Error, LoaderRef, ObjectId, Value, Vm, Kind};
 use super::{Toward, fixed_turn};
 use crate::classes;
@@ -70,7 +71,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn actor_rotation(&mut self, actor: ObjectId, delta: f32) -> Result<(), Error> {
         let rate = self.store.rotator_of(actor, classes::Actor::RotationRate);
-        if rate == [0; 3].into() || self.store.read_or(actor, classes::Actor::bInterpolating, false) {
+        if rate == [0; 3].into() || self.store.read_or(actor, classes::Actor::bInterpolating, false) || self.immovable(actor) {
             return Ok(());
         }
         let to_desired = self.store.read_or(actor, classes::Actor::bRotateToDesired, false);
@@ -88,12 +89,32 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         if rotation != current {
-            self.store.set(actor, classes::Actor::Rotation, Value::Rotator(rotation));
-            self.volume_moved(actor);
+            self.turn_actor(actor, rotation)?;
         }
-        if to_desired && rotation == desired {
+        if !self.store.is_deleted(actor)
+            && self.store.read_or(actor, classes::Actor::bRotateToDesired, false)
+            && self.store.rotator_of(actor, classes::Actor::Rotation) == self.store.rotator_of(actor, classes::Actor::DesiredRotation)
+        {
             self.event(actor, crate::states::Event::EndedRotation, Vec::new())?;
         }
         Ok(())
+    }
+
+    /// A move by no distance to a new rotation; false when an encroached or carried actor refused it.
+    pub(crate) fn turn_actor(&mut self, actor: ObjectId, rotation: Rotator) -> Result<bool, Error> {
+        let carries = self.store.objects_of(actor, classes::Actor::Attached).flatten().next().is_some();
+        let solid_mesh = self.store.read_or(actor, classes::Actor::bBlockActors, false)
+            && self.draw_type_of(actor) == Some(EDrawType::StaticMesh)
+            && !self.store.read_or(actor, classes::Actor::bUseCylinderCollision, false);
+        let full_move = carries || solid_mesh;
+        if full_move && self.is_encroacher(actor) {
+            let location = self.store.vector(actor, classes::Actor::Location);
+            return self.move_encroacher(actor, location, rotation);
+        }
+        let old_rotation = self.store.rotator_of(actor, classes::Actor::Rotation);
+        self.store.set(actor, classes::Actor::Rotation, Value::Rotator(rotation));
+        self.volume_moved(actor);
+        self.relocate(actor);
+        if full_move { self.turned_in_place(actor, old_rotation) } else { Ok(true) }
     }
 }

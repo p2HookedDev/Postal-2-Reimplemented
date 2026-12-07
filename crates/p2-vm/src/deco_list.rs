@@ -62,9 +62,8 @@ impl<L: LoaderRef> Vm<L> {
         }
         let start = self.store.vector(actor, classes::Actor::Location);
         let end = start - Vector::new(0.0, 0.0, FLOOR_TRACE);
-        let Some(hit) = self.trace_world(start, end, extent) else { return Ok(false) };
-        let on_level = self.trace_bsp(start, end, extent).is_some_and(|bsp| bsp.time <= hit.time);
-        if on_level && self.world_encroached(hit.location, extent) {
+        let Some((floor, hit)) = self.first_hit(start, end, extent, Some(actor), crate::world::trace::WORLD) else { return Ok(false) };
+        if floor.is_some() && floor == self.level && self.bsp_encroached(hit.location, extent) {
             return Ok(false);
         }
         self.far_move_actor(actor, hit.location, Encroachment::Checked)?;

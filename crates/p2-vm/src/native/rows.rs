@@ -522,6 +522,7 @@ rows! {
         vm: [
             TimeSeconds, TimeSecondsAlways, Year, Month, Day, DayOfWeek, Hour, Minute, Second, Millisecond, Pauser,
             bStartup, NetMode, Game, NavigationPointList, ControllerList, NextURL, NextSwitchCountdown,
+            bPhysicsVolumesInitialized, PhysicsVolumeList,
         ],
         script: [
             PauseDelay, Author, IdealPlayerCountMax, LevelEnterText, bPlayersOnly, bHighDetailMode, bDropDetail,
@@ -535,7 +536,7 @@ rows! {
             SinglePlayerTeamSize, SelectedGroups, HideFromMenus, bLonePlayer, WireframeTexture, WhiteSquareTexture,
             LargeVertex, Title,
         ],
-        internal: [bPhysicsVolumesInitialized, DefaultGameType, PhysicsVolumeList],
+        internal: [DefaultGameType],
         unused: [bGrabBagCompatible, LocalizedPkg, bAggressiveLOD, PlayerDoppler, bNeverPrecache],
     }
     LevelSummary {
@@ -722,11 +723,11 @@ rows! {
         load: [bDistanceFog, DistanceFogColor, DistanceFogStart, DistanceFogEnd],
         vm: [
             ZoneVelocity, Gravity, GroundFriction, TerminalVelocity, Priority, FluidFriction, bBounceVelocity,
-            bWaterVolume, CullTag, bPainCausing, DamageType, DamagePerSec,
+            bWaterVolume, CullTag, bPainCausing, DamageType, DamagePerSec, NextPhysicsVolume,
         ],
         script: [
             EntrySound, ExitSound, EntryActor, ExitActor, ViewFlash, ViewFog, bDestructive, bNoInventory,
-            bMoveProjectiles, bNeutralZone, PainTimer, NextPhysicsVolume,
+            bMoveProjectiles, bNeutralZone, PainTimer,
         ],
     }
     // Retail's pickup code reads only bOnlyReplicateHidden, for net play.

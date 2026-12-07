@@ -11,6 +11,7 @@ use crate::{
 
 pub(crate) const CLASS: &str = p2_package::NAME_CLASS;
 const CLASS_PROPERTY: &str = p2_package::NAME_CLASS;
+const CLASS_ABSTRACT: u32 = 0x1;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn load_class(&mut self, package: PackageId, export: usize) -> Result<ClassId, Error> {
@@ -97,6 +98,7 @@ impl<L: LoaderRef> Vm<L> {
             name_slot,
             class_slot,
             per_object_config,
+            abstract_class: class.flags & CLASS_ABSTRACT != 0,
         });
         self.store.class_ids.insert((package, export), id);
         self.store.class_by_name.entry(name).or_insert(id);

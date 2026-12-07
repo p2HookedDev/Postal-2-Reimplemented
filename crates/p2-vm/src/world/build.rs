@@ -3,8 +3,16 @@ use p2_collision::BspHulls;
 use p2_package::PackageId;
 use p2_script::{Objects, Source};
 use crate::{Kind, LoaderRef, ObjectId, Vm};
-use super::{LevelMesh, ShapeGrid, World, WorldShape, brush_corners, face_along};
+use super::{LevelMesh, ShapeGrid, World, WorldShape, WorldTerrain, brush_corners, face_along};
 use crate::classes;
+
+fn flag_actor(flags: &mut Vec<bool>, actor: ObjectId) {
+    let i = actor.0 as usize;
+    if flags.len() <= i {
+        flags.resize(i + 1, false);
+    }
+    flags[i] = true;
+}
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn build_world(&mut self, map: PackageId) {
@@ -34,10 +42,10 @@ impl<L: LoaderRef> Vm<L> {
             });
             if let Some(heights) = heights {
                 terrain.vertices = terrain.vertices_from_heights(&heights);
-                terrains.push(terrain);
-            } else if terrain.heightmap == 0 && !terrain.vertices.is_empty() {
-                terrains.push(terrain);
+            } else if terrain.heightmap != 0 || terrain.vertices.is_empty() {
+                continue;
             }
+            terrains.push(WorldTerrain { terrain, actor: object, zone: None });
         }
         let zone_refs: Vec<i32> = model.as_ref().map(|model| model.zones.iter().map(|zone| zone.actor).collect()).unwrap_or_default();
         let zone_actors = zone_refs
@@ -47,11 +55,23 @@ impl<L: LoaderRef> Vm<L> {
         let hulls = model.as_ref().map(BspHulls::new).unwrap_or_default();
         let zone_hops = model.as_ref().map(p2_collision::zone_hops).unwrap_or_default();
         self.world = World { map: Some(map), model, zone_hops, hulls, zone_actors, terrains, ..World::default() };
+        for i in 0..self.world.terrains.len() {
+            let zone = self.zone_at(self.world.terrains[i].terrain.location).filter(|&zone| Some(zone) != self.level);
+            self.world.terrains[i].zone = zone;
+        }
         self.hash = crate::hash::CollisionHash::default();
         let actors: Vec<_> = self.actors().collect();
         for actor in actors {
+            if self.store.is_deleted(actor) {
+                continue;
+            }
             let world_geometry = [classes::Actor::bStatic, classes::Actor::bWorldGeometry, classes::Actor::bCollideActors].into_iter().all(|f| self.store.read_or(actor, f, false));
-            if !world_geometry || self.store.is_deleted(actor) || (self.store.is_a(actor, Kind::BlockingVolume) && self.store.read_or(actor, classes::BlockingVolume::bClassBlocker, false)) {
+            if !world_geometry || (self.store.is_a(actor, Kind::BlockingVolume) && self.store.read_or(actor, classes::BlockingVolume::bClassBlocker, false)) {
+                let moving = !self.store.read_or(actor, classes::Actor::bStatic, false);
+                if moving && (self.store.is_a(actor, Kind::Mover) || self.store.read_or(actor, classes::Actor::bWorldGeometry, false)) {
+                    self.fill_shape(actor);
+                    flag_actor(&mut self.world.moving_geometry, actor);
+                }
                 continue;
             }
             let Some(shape) = self.fill_shape(actor).and_then(|placement| self.placed_shape(actor, &placement)).cloned() else { continue };
@@ -61,11 +81,7 @@ impl<L: LoaderRef> Vm<L> {
             if self.store.read_or(actor, classes::Actor::bBlockZeroExtentTraces, false) {
                 self.world.lines.push(WorldShape { shape: shape.lines, model: shape.model, actor });
             }
-            let i = actor.0 as usize;
-            if self.world.static_actors.len() <= i {
-                self.world.static_actors.resize(i + 1, false);
-            }
-            self.world.static_actors[i] = true;
+            flag_actor(&mut self.world.static_actors, actor);
         }
         self.world.box_grid = ShapeGrid::new(&self.world.boxes);
         self.world.line_grid = ShapeGrid::new(&self.world.lines);
@@ -90,7 +106,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             meshes.push(LevelMesh { vertices: positions, triangles });
         }
-        for terrain in &self.world.terrains {
+        for terrain in self.collidable_terrains().map(|t| &t.terrain) {
             let triangles = terrain.karma_triangles().into_iter().map(|t| t.map(|i| i as u32)).collect();
             meshes.push(LevelMesh { vertices: terrain.vertices.clone(), triangles });
         }

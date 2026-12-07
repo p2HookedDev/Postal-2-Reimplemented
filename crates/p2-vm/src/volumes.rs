@@ -59,20 +59,34 @@ impl<L: LoaderRef> Vm<L> {
         Ok(Some(best))
     }
 
+    fn physics_volume_list(&mut self) -> Option<ObjectId> {
+        let level = self.level?;
+        if !self.store.read_or(level, classes::LevelInfo::bPhysicsVolumesInitialized, false) {
+            let volumes: Vec<ObjectId> = self.actors().filter(|&a| self.store.is_a(a, Kind::PhysicsVolume)).collect();
+            let mut head = None;
+            for volume in volumes {
+                self.store.set(volume, classes::PhysicsVolume::NextPhysicsVolume, Value::Object(head));
+                head = Some(volume);
+            }
+            self.store.set(level, classes::LevelInfo::PhysicsVolumeList, Value::Object(head));
+            self.store.set(level, classes::LevelInfo::bPhysicsVolumesInitialized, Value::Bool(true));
+        }
+        self.store.read_or(level, classes::LevelInfo::PhysicsVolumeList, None)
+    }
+
+    fn physics_volumes_from(&self, head: Option<ObjectId>) -> impl Iterator<Item = ObjectId> + '_ {
+        std::iter::successors(head, move |&volume| self.store.read_or(volume, classes::PhysicsVolume::NextPhysicsVolume, None)).take(self.store.actor_ids.len())
+    }
+
     fn refresh_volume_table(&mut self) {
         let frame = self.world.frame;
         if self.world.primitives.volume_table_frame == Some(frame) {
             return;
         }
-        let volumes = match &self.world.primitives.physics_volumes {
-            Some(list) => Arc::clone(list),
-            None => {
-                let mut list: Vec<ObjectId> = self.actors().filter(|&a| self.store.is_a(a, Kind::PhysicsVolume)).collect();
-                list.reverse();
-                let list: Arc<[ObjectId]> = list.into();
-                self.world.primitives.physics_volumes = Some(Arc::clone(&list));
-                list
-            }
+        let head = self.physics_volume_list();
+        let volumes = match self.world.primitives.physics_volumes.take() {
+            Some(list) if self.physics_volumes_from(head).eq(list.iter().copied()) => list,
+            _ => self.physics_volumes_from(head).collect(),
         };
         let mut table = std::mem::take(&mut self.world.primitives.volume_table);
         table.clear();
@@ -86,6 +100,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         self.world.primitives.volume_table = table;
         self.world.primitives.volume_table_frame = Some(frame);
+        self.world.primitives.physics_volumes = Some(volumes);
     }
 
     pub fn encompasses(&mut self, volume: ObjectId, point: Vector) -> bool {
@@ -128,6 +143,13 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn volume_moved(&mut self, actor: ObjectId) {
         if let Some(place) = self.world.primitives.volumes.get_mut(&actor) {
             place.checked = None;
+            self.world.primitives.volume_table_frame = None;
+        }
+    }
+
+    /// Retail script edits the level's physics volume list only from a volume's `PostBeginPlay` and `Destroyed`.
+    pub(crate) fn volume_list_may_change(&mut self, actor: ObjectId) {
+        if self.store.is_a(actor, Kind::PhysicsVolume) {
             self.world.primitives.volume_table_frame = None;
         }
     }

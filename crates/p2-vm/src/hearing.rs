@@ -1,6 +1,7 @@
 use p2_math::Vector;
 use crate::states::Event;
-use crate::{Error, Kind, LoaderRef, ObjectId, Value, Vm};
+use crate::world::trace;
+use crate::{ESoundOcclusion, Error, Kind, LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
 
 /// A listener hears a sound out to this many times its radius.
@@ -28,17 +29,35 @@ impl<L: LoaderRef> Vm<L> {
             let listener = if player { Some(self.view_target(controller)) } else { self.store.read_or(controller, classes::Controller::Pawn, None) };
             let Some(listener) = listener else { continue };
             let listener_at = self.store.vector(listener, classes::Actor::Location);
-            let hears = can_hear(listener_at, at, heard.parameters.y);
             let args = |location| [Value::Object(Some(maker)), Value::Int(heard.id), Value::Object(Some(heard.sound)), Value::Vector(location), Value::Vector(heard.parameters), Value::Bool(heard.attenuate)];
             if player {
-                if hears || !heard.attenuate {
+                if !heard.attenuate || self.can_hear_sound(listener_at, maker, at, heard.parameters.y) {
                     self.event(controller, Event::ClientHearSound, args(at).into_iter().chain([Value::Bool(heard.allow_pause), Value::Bool(heard.max_priority)]))?;
                 }
-            } else if hears {
+            } else if self.can_hear_sound(listener_at, maker, at, heard.parameters.y) {
                 self.event(controller, Event::AIHearSound, args(listener_at))?;
             }
         }
         Ok(())
+    }
+
+    fn can_hear_sound(&mut self, listener: Vector, maker: ObjectId, sound: Vector, radius: f32) -> bool {
+        let within = |radius: f32| {
+            let reach = radius * MAX_RADIUS_MULTIPLIER;
+            (listener - sound).size_squared() < reach * reach
+        };
+        within(radius)
+            && (self.audible_at(sound, listener, maker) || within(radius * p2_collision::radius_multiplier(self.zone_hops_between(self.zone_number(listener), self.zone_number(sound)))))
+    }
+
+    fn audible_at(&mut self, sound: Vector, listener: Vector, maker: ObjectId) -> bool {
+        let lines_clear = |vm: &mut Self| !vm.any_hit(listener, sound, Vector::ZERO, Some(maker), trace::WORLD);
+        match ESoundOcclusion::of(self, Some(maker)) {
+            ESoundOcclusion::Default | ESoundOcclusion::Bsp => self.fast_line_clear(listener, sound),
+            ESoundOcclusion::StaticMeshes => lines_clear(self),
+            ESoundOcclusion::All => self.fast_line_clear(listener, sound) && lines_clear(self),
+            ESoundOcclusion::None => true,
+        }
     }
 
     /// An empty `ViewTarget` falls back to the pawn unless it is destroyed or pending delete, else to the controller.
@@ -55,11 +74,4 @@ impl<L: LoaderRef> Vm<L> {
         self.store.set(player, classes::PlayerController::ViewTarget, Value::Object(Some(target)));
         target
     }
-}
-
-/// Retail scales the radius by a zone-pair multiplier when the sound fails an audibility test; without the zone
-/// distance table that multiplier is 1, so the test cannot change the outcome and is skipped.
-fn can_hear(listener: Vector, maker: Vector, radius: f32) -> bool {
-    let reach = radius * MAX_RADIUS_MULTIPLIER;
-    (listener - maker).size_squared() < reach * reach
 }

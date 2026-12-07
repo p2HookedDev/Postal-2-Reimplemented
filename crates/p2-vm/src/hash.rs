@@ -208,9 +208,11 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
+    /// Sorted by actor; `blocks` is left unset, as no line check reads it.
     pub(crate) fn colliders_along(&mut self, a: [f32; 2], b: [f32; 2], radius: f32) -> Vec<Entry> {
-        let found = self.collision_hash().near_segment(a, b, radius);
-        self.current_entries(found)
+        let mut found = self.collision_hash().near_segment(a, b, radius);
+        found.sort_unstable_by_key(|e| e.actor);
+        found
     }
 
     pub(crate) fn colliders_near(&mut self, min: [f32; 2], max: [f32; 2], radius: f32) -> Vec<Entry> {
