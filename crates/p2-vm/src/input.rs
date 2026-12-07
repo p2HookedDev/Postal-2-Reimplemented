@@ -10,6 +10,13 @@ use crate::object::Stamp;
 use crate::Prop;
 use crate::{Error, LoaderRef, ObjectId, Value, Vm, zero_slot};
 
+/// Retail builds a mirror's, warp's or sky's scene with no view actor, so there the owner rule sees no owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewScene {
+    Main,
+    Child,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlayerView {
     pub actor: Option<ObjectId>,
@@ -169,10 +176,10 @@ impl<L: LoaderRef> Vm<L> {
         Ok(Some(PlayerView { actor, location, rotation, behind: self.store.flag_of(player, Prop::bBehindView), interpolating, bob_time }))
     }
 
-    pub fn filtered_from_view(&self, actor: ObjectId, view: Option<&PlayerView>, hud_drawn: &[ObjectId]) -> bool {
+    pub fn filtered_from_view(&self, actor: ObjectId, view: Option<&PlayerView>, scene: ViewScene, hud_drawn: &[ObjectId]) -> bool {
         let mut at = actor;
         for _ in 0..8 {
-            if self.filtered_alone(at, view) {
+            if self.filtered_alone(at, view, scene) {
                 return true;
             }
             match self.bone_base(at) {
@@ -197,12 +204,16 @@ impl<L: LoaderRef> Vm<L> {
         self.base_by_bone(actor).filter(|&base| self.skeletal_mesh(base).is_some())
     }
 
-    fn filtered_alone(&self, actor: ObjectId, view: Option<&PlayerView>) -> bool {
+    fn filtered_alone(&self, actor: ObjectId, view: Option<&PlayerView>, scene: ViewScene) -> bool {
         if self.store.flag_of(actor, Prop::bHidden) {
             return true;
         }
         let viewer = view.and_then(|view| view.actor);
-        let owner_filtered = if viewer.is_some_and(|viewer| self.is_owned_by(actor, viewer)) {
+        let owner = match scene {
+            ViewScene::Main => viewer,
+            ViewScene::Child => None,
+        };
+        let owner_filtered = if owner.is_some_and(|owner| self.is_owned_by(actor, owner)) {
             self.store.flag_of(actor, Prop::bOwnerNoSee) && !view.is_some_and(|view| view.behind)
         } else {
             self.store.flag_of(actor, Prop::bOnlyOwnerSee)
@@ -550,6 +561,33 @@ mod tests {
         vm.store.set(head, Prop::AttachmentBone, Value::Name(bone));
         assert_eq!(vm.view_chain(hat).collect::<Vec<_>>(), [wearer, head, body, player]);
         assert_eq!(vm.view_chain(player).count(), 0);
+    }
+
+    #[test]
+    fn a_child_scene_has_no_viewer_so_it_draws_the_players_pawn_and_not_its_owner_only_things() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let class = package.class("Actor", None);
+        package.property(class, "Owner", PropertyType::Object, 0);
+        for name in ["bHidden", "bOwnerNoSee", "bOnlyOwnerSee"] {
+            package.property(class, name, PropertyType::Bool, 0);
+        }
+        let dir = package.write_to_temp("child-scene-owner").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let class = vm.find_class("Fixture", "Actor").unwrap();
+        let [controller, pawn, weapon, hidden] = [(); 4].map(|()| vm.new_object(class, None));
+        for (actor, owner) in [(pawn, controller), (weapon, pawn)] {
+            vm.store.set(actor, Prop::Owner, Value::Object(Some(owner)));
+        }
+        vm.store.set(pawn, Prop::bOwnerNoSee, Value::Bool(true));
+        vm.store.set(weapon, Prop::bOnlyOwnerSee, Value::Bool(true));
+        vm.store.set(hidden, Prop::bHidden, Value::Bool(true));
+        let view = PlayerView { actor: Some(controller), location: Vector::default(), rotation: Rotator::default(), behind: false, interpolating: false, bob_time: 0.0 };
+        let filtered = |scene| [pawn, weapon, hidden].map(|actor| vm.filtered_from_view(actor, Some(&view), scene, &[]));
+        assert_eq!(filtered(ViewScene::Main), [true, false, true]);
+        assert_eq!(filtered(ViewScene::Child), [false, true, true]);
     }
 
     #[test]

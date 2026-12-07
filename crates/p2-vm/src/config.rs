@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 use p2_script::flags::{CPF_CONFIG, CPF_GLOBAL_CONFIG};
 use p2_script::{StructLayout, Type};
 
-use crate::{ClassId, HostCommand, LoaderRef, NameId, ObjectId, Value, Vm};
+use crate::{ClassId, Error, HostCommand, LoaderRef, NameId, ObjectId, Value, Vm};
 
 const SETTINGS: &str = "settings";
 const USER: &str = "user";
@@ -350,12 +350,32 @@ impl<L: LoaderRef> Vm<L> {
             _ => None,
         };
         if let Some(size) = size {
-            let mode = if fullscreen { "Fullscreen" } else { "Windowed" };
-            for (axis, value) in ["X", "Y"].into_iter().zip(size) {
-                self.set_command(&format!("{VIEWPORT_MANAGER} {mode}Viewport{axis} {value}"));
-            }
+            self.save_viewport_size(size, fullscreen);
         }
         self.request_window(size, fullscreen);
+    }
+
+    fn save_viewport_size(&mut self, size: [u32; 2], fullscreen: bool) {
+        for (key, value) in viewport_size_keys(fullscreen).into_iter().zip(size) {
+            self.set_command(&format!("{VIEWPORT_MANAGER} {key} {value}"));
+        }
+    }
+
+    /// The script reads the screen's aspect from the ini, so the window's real size goes there on every resize, as in retail.
+    pub fn note_viewport(&mut self, size: [u32; 2]) -> Result<(), Error> {
+        let fullscreen = self.is_fullscreen();
+        if size.contains(&0) || self.host.viewport == Some((size, fullscreen)) {
+            return Ok(());
+        }
+        self.host.viewport = Some((size, fullscreen));
+        let saved = viewport_size_keys(fullscreen).map(|key| self.viewport_setting(&key).trim().parse::<u32>().ok());
+        if saved == size.map(Some) {
+            return Ok(());
+        }
+        self.save_viewport_size(size, fullscreen);
+        let Some(player) = self.player() else { return Ok(()) };
+        let [x, y] = size.map(|value| Value::Int(i32::try_from(value).unwrap_or(i32::MAX)));
+        self.event(player, crate::states::Event::ChangedResolution, [x, y, Value::Bool(fullscreen)])
     }
 
     pub(crate) fn save_setting(&mut self, section: &str, key: &str, value: &str) {
@@ -511,6 +531,11 @@ pub(crate) fn split_top_level(text: &str) -> Vec<&str> {
     parts
 }
 
+fn viewport_size_keys(fullscreen: bool) -> [String; 2] {
+    let mode = if fullscreen { "Fullscreen" } else { "Windowed" };
+    ["X", "Y"].map(|axis| format!("{mode}Viewport{axis}"))
+}
+
 #[cfg(test)]
 mod tests {
     use p2_package::{Ini, Loader};
@@ -626,5 +651,22 @@ MusicVolume=0
         run(&mut vm, "ToggleFullScreen");
         assert_eq!(vm.take_commands(|command| matches!(command, HostCommand::Window(_))).collect::<Vec<_>>(), [HostCommand::Window(WindowRequest { size: None, fullscreen: false, borderless: true })]);
         assert_eq!(run(&mut vm, "GetFullScreen"), "False".into());
+    }
+
+    #[test]
+    fn the_real_window_size_replaces_a_stale_one_in_the_ini() {
+        let empty = std::env::temp_dir();
+        let loader = Loader::new(&empty, &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        let system = "[Engine.Engine]\nViewportManager=WinDrv.WindowsClient\n\
+                      [WinDrv.WindowsClient]\nStartupFullscreen=True\nFullscreenViewportX=1024\nFullscreenViewportY=768\n";
+        vm.add_config("System", Ini::parse(system));
+        vm.note_viewport([2560, 1440]).expect("noted");
+        assert_eq!([vm.viewport_setting("FullscreenViewportX"), vm.viewport_setting("FullscreenViewportY")], ["2560", "1440"]);
+        assert!(vm.take_changed_settings().is_some_and(|saved| saved.get("WinDrv.WindowsClient", "FullscreenViewportX") == Some("2560")));
+        vm.note_viewport([2560, 1440]).expect("noted");
+        assert!(vm.take_changed_settings().is_none());
+        vm.note_viewport([0, 0]).expect("noted");
+        assert_eq!(vm.viewport_setting("FullscreenViewportY"), "1440");
     }
 }

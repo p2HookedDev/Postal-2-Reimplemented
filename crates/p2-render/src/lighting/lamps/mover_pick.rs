@@ -199,14 +199,14 @@ pub(super) struct PickState {
 #[derive(Default)]
 struct BuiltSkin {
     joints: Vec<Entity>,
-    inverse: AssetId<SkinnedMeshInverseBindposes>,
     matrices: Vec<Mat4>,
+    placed: Range<u32>,
 }
 
 #[derive(Default)]
 struct Skins {
-    last: FxHashMap<Entity, BuiltSkin>,
-    now: FxHashMap<Entity, BuiltSkin>,
+    last: FxHashMap<(Entity, AssetId<SkinnedMeshInverseBindposes>), BuiltSkin>,
+    now: FxHashMap<(Entity, AssetId<SkinnedMeshInverseBindposes>), BuiltSkin>,
 }
 
 fn lamp_score(lamp: &Lit, middle: Vec3) -> f32 {
@@ -345,18 +345,19 @@ fn resize(book: &mut FaceBook, held: Option<Square>, level: usize) -> Option<Squ
 }
 
 fn skin_joints(
-    caster: Entity,
     skin: &SkinnedMesh,
     bindposes: &Assets<SkinnedMeshInverseBindposes>,
     joints: &Query<Ref<GlobalTransform>>,
     skins: &mut Skins,
     into: &mut Vec<Mat4>,
 ) -> Option<Range<u32>> {
-    let last = skins.last.get_mut(&caster).map(std::mem::take);
+    let skeleton = (*skin.joints.first()?, skin.inverse_bindposes.id());
+    if let Some(built) = skins.now.get(&skeleton) {
+        return Some(built.placed.clone());
+    }
+    let last = skins.last.remove(&skeleton);
     let still = last.as_ref().is_some_and(|built| {
-        built.inverse == skin.inverse_bindposes.id()
-            && built.joints == skin.joints
-            && skin.joints.iter().all(|&joint| joints.get(joint).is_ok_and(|placed| !placed.is_changed()))
+        built.joints == skin.joints && skin.joints.iter().all(|&joint| joints.get(joint).is_ok_and(|placed| !placed.is_changed()))
     });
     let mut built = last.unwrap_or_default();
     if !still {
@@ -366,12 +367,13 @@ fn skin_joints(
             built.matrices.push(joints.get(joint).ok()?.to_matrix() * *bind);
         }
         built.joints.clone_from(&skin.joints);
-        built.inverse = skin.inverse_bindposes.id();
     }
-    let start = into.len();
+    let start = into.len() as u32;
     into.extend_from_slice(&built.matrices);
-    skins.now.insert(caster, built);
-    Some(start as u32..into.len() as u32)
+    built.placed = start..into.len() as u32;
+    let placed = built.placed.clone();
+    skins.now.insert(skeleton, built);
+    Some(placed)
 }
 
 impl MoverState {
@@ -738,7 +740,7 @@ pub(super) fn pick_mover_tiles(
     for &(entity, mover) in &state.numbered {
         let Ok((_, _, mesh, _, placed, .., skinned, _)) = meshes.get(entity) else { continue };
         let posed = match skinned {
-            Some(skin) => match skin_joints(entity, skin, &bindposes, &joints, &mut state.skins, &mut next.joints) {
+            Some(skin) => match skin_joints(skin, &bindposes, &joints, &mut state.skins, &mut next.joints) {
                 Some(range) => Some(range),
                 None => continue,
             },
@@ -763,6 +765,24 @@ pub(super) fn pick_mover_tiles(
 mod tests {
     use super::*;
     use bevy::math::{Quat, Vec3A};
+
+    #[test]
+    fn the_sections_of_one_model_share_its_joints() {
+        use bevy::ecs::{system::RunSystemOnce, world::World};
+        let mut world = World::new();
+        let joints = vec![world.spawn(GlobalTransform::from_xyz(1.0, 0.0, 0.0)).id(), world.spawn(GlobalTransform::IDENTITY).id()];
+        let mut bindposes = Assets::<SkinnedMeshInverseBindposes>::default();
+        let skin = SkinnedMesh { inverse_bindposes: bindposes.add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY; 2])), joints };
+        world.insert_resource(bindposes);
+        let built = world.run_system_once(move |bindposes: Res<Assets<SkinnedMeshInverseBindposes>>, joints: Query<Ref<GlobalTransform>>| {
+            let (mut skins, mut into) = (Skins::default(), Vec::new());
+            let sections = [(); 2].map(|()| skin_joints(&skin, &bindposes, &joints, &mut skins, &mut into));
+            (sections, into)
+        });
+        let ([body, legs], matrices) = built.expect("system runs");
+        assert_eq!((body, legs), (Some(0..2), Some(0..2)));
+        assert_eq!(matrices, [Mat4::from_translation(Vec3::X), Mat4::IDENTITY]);
+    }
 
     fn lamp(at: Vec3, spot: Option<(Vec3, f32)>) -> Lit {
         Lit { lamp: 0, at, range: 1000.0, strength: 2.0, spot, score: 0.0 }

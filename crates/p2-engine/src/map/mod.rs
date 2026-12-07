@@ -460,7 +460,7 @@ fn spawn_actor_root(commands: &mut Commands, actor: ObjectId, origin: Vec3) -> E
 }
 
 fn shown_place(play: &Play, actor: ObjectId) -> Option<(bool, (p2_math::Vector, p2_math::Rotator))> {
-    play.world().and_then(|world| Some((world.actor(actor).is_some_and(|f| f.gone || f.hidden), world.tick_place(actor)?)))
+    play.world().and_then(|world| Some((world.actor(actor).is_some_and(|f| f.gone || f.hidden()), world.tick_place(actor)?)))
 }
 
 fn map_name(package: &str) -> &str {

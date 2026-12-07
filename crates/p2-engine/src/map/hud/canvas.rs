@@ -36,6 +36,7 @@ fn frame(session: &mut Session, ctx: &egui::Context, rect: egui::Rect, contexts:
     let started = std::time::Instant::now();
     t.hud.start_frame(started);
     t.play.set_canvas_size([rect.width(), rect.height()]);
+    t.play.set_window_pixels(t.view.viewport.map_or([0, 0], |(_, size)| size.to_array()));
     t.play.set_hud_inset(if t.view.modern.safe_area { p2_render::world::modern_view::hud_area(rect).min.x - rect.min.x } else { 0.0 });
     t.view.hide_canvas_layers();
     if t.play.world().is_some_and(|world| !world.presented()) {

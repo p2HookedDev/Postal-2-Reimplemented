@@ -319,7 +319,7 @@ fn the_main_view_and_an_overlay_camera_take_their_fov_in_the_frame_it_is_written
         let overlay = world.query::<(&Projection, &OverlayCamera)>().iter(world).find(|(_, camera)| camera.0 == 0).map(|(projection, _)| fov(projection));
         (main, overlay)
     };
-    let vertical = |degrees: f32| Some(crate::world::modern_view::vertical_fov(degrees, 800.0 / 600.0, false));
+    let vertical = |degrees: f32| Some(crate::world::modern_view::vertical_fov(degrees, 800.0 / 600.0));
     app.update();
     assert_eq!(fovs(&mut app), (vertical(45.0), vertical(30.0)));
 }

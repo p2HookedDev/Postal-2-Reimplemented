@@ -131,6 +131,7 @@ impl Plugin for MainViewPlugin {
             .add_systems(Startup, (setup, steady_decal_order))
             .add_systems(Update, (apply_change, follow_msaa).chain().in_set(MainViewSystems::Apply))
             .add_systems(Update, animate_materials.after(MainViewSystems::Camera))
+            .add_systems(PostUpdate, sections::mirrored_winding.after(bevy::transform::TransformSystems::Propagate))
             .add_systems(
                 PostUpdate,
                 (
@@ -212,7 +213,7 @@ impl MainView {
 
     fn vertical_fov(&self, degrees: f32) -> f32 {
         let aspect = self.bevy_viewport().map_or(1.0, |viewport| viewport.physical_size.x as f32 / viewport.physical_size.y.max(1) as f32);
-        crate::world::modern_view::vertical_fov(degrees, aspect, self.modern.wide)
+        crate::world::modern_view::vertical_fov(degrees, aspect)
     }
 
     fn set_fov(&self, projection: &mut Mut<Projection>, degrees: f32) {

@@ -40,7 +40,7 @@ use crate::actors::{
 };
 use p2_render::world::components::FollowBone;
 use p2_render::hud::canvas::{Overlay, OverlayTitle};
-use p2_render::world::components::{ActorModel, CanvasDrawn, FollowActor, OverlayLook, SceneView, StaticMeshLod};
+use p2_render::world::components::{ActorModel, CanvasDrawn, FollowActor, Mirrored, OverlayLook, SceneView, StaticMeshLod};
 use p2_render::world::view::{MoversSeen, ShadowOnly};
 use p2_host::frame_times::{FrameTimes, VmProfile, end_frame};
 
@@ -159,7 +159,7 @@ impl Default for Play {
             world: None,
             generation: 0,
             threaded: true,
-            canvas: HudCanvas { size: [1024.0, 768.0], hud_inset: 0.0 },
+            canvas: HudCanvas { size: [1024.0, 768.0], hud_inset: 0.0, window_pixels: [0, 0] },
             clock: StepClock::default(),
             frame_clock: StepClock::default(),
             unstepped: 0.0,
@@ -312,12 +312,17 @@ impl Play {
     pub fn set_hud_inset(&mut self, inset: f32) {
         self.canvas.hud_inset = inset;
     }
+
+    pub fn set_window_pixels(&mut self, pixels: [u32; 2]) {
+        self.canvas.window_pixels = pixels;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct HudCanvas {
     pub size: [f32; 2],
     pub hud_inset: f32,
+    pub window_pixels: [u32; 2],
 }
 
 #[derive(SystemParam)]
@@ -477,7 +482,7 @@ fn follow_actors(
     mut commands: Commands,
     play: Res<Play>,
     mut times: ResMut<FrameTimes>,
-    mut models: Query<(&mut FollowActor, &mut Transform, &mut Visibility, Has<CanvasDrawn>, Option<&StaticMeshLod>), Without<SceneView>>,
+    mut models: Query<(Entity, &mut FollowActor, &mut Transform, &mut Visibility, Has<CanvasDrawn>, Option<&StaticMeshLod>, Has<Mirrored>), Without<SceneView>>,
     roots: Query<(Entity, &ActorModel)>,
 ) {
     let started = Instant::now();
@@ -488,14 +493,22 @@ fn follow_actors(
         }
     }
     let viewer = world.frame.view.as_ref().and_then(|view| world.actor(view.actor?)).map(|viewer| viewer.location);
-    for (mut follow, mut transform, mut shown, canvas_drawn, lod) in &mut models {
+    for (entity, mut follow, mut transform, mut shown, canvas_drawn, lod, was_mirrored) in &mut models {
         if lod.is_none() && !(follow.is_added() || world.changed(follow.actor) || world.shown.places.glides(follow.actor)) {
             continue;
         }
         let Some(actor) = world.actor(follow.actor) else { continue };
         let distance = viewer.map(|viewer| (actor.location - viewer).size());
-        let hidden = actor.gone || (!canvas_drawn && actor.hidden) || lod.is_some_and(|lod| !lod.drawn_at(distance));
+        let mirrored = !canvas_drawn && actor.seen == Seen::InChildScenes;
+        let hidden = actor.gone || (!canvas_drawn && actor.seen == Seen::Nowhere) || lod.is_some_and(|lod| !lod.drawn_at(distance));
         shown.set_if_neq(if hidden { Visibility::Hidden } else { Visibility::Inherited });
+        if mirrored != was_mirrored {
+            if mirrored {
+                commands.entity(entity).try_insert(Mirrored);
+            } else {
+                commands.entity(entity).try_remove::<Mirrored>();
+            }
+        }
         if follow.scale != actor.scale {
             follow.scale = actor.scale;
         }

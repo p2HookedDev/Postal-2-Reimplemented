@@ -1,7 +1,13 @@
 use super::*;
 use bevy::asset::{Asset, RenderAssetUsages};
-use bevy::camera::{ImageRenderTarget, RenderTarget};
+use bevy::camera::primitives::Frustum;
+use bevy::camera::visibility::VisibilitySystems;
+use bevy::camera::{ImageRenderTarget, RenderTarget, SubCameraView, Viewport};
+use bevy::shape::ViewFrustum;
 use bevy::ecs::change_detection::Ref;
+use bevy::ecs::lifecycle::RemovedComponents;
+use bevy::ecs::world::EntityWorldMut;
+use bevy::math::Mat4;
 use bevy::mesh::{Mesh, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin};
 use bevy::reflect::TypePath;
@@ -11,12 +17,13 @@ use p2_render_cpu::Plane;
 use p2_vm::{warp_clip_plane, warp_view};
 
 use crate::gpu::shaders::{add_shaders, shader_handle};
-use crate::world::components::CHILD_SCENE_LAYER;
-use super::zone_culling::walk_view;
+use crate::world::components::{CHILD_SCENE_LAYER, MIRRORED_LAYER, Mirrored};
+use super::zone_culling::{move_draws, walk_view};
 
 const CHILD_FILE: &str = "child_scene.wesl";
 const CHILD_SHADER: Handle<Shader> = shader_handle(CHILD_FILE);
 const OVER_THE_SURFACE: (i32, f32) = (16, 1.0);
+const RECT_PAD: f32 = 2.0;
 
 /// Retail's stencil allows 8 child scenes a frame, the sky's among them.
 pub(crate) const MAX_CHILD_SCENES: usize = 8;
@@ -57,6 +64,7 @@ pub struct ChildScene {
     pub far_zone: u8,
     pub min: Vec3,
     pub max: Vec3,
+    pub points: Vec<Vec3>,
     pub material: Handle<ChildSceneMaterial>,
 }
 
@@ -116,7 +124,9 @@ impl Plugin for ChildScenePlugin {
         app.init_resource::<ChildSight>()
             .init_resource::<ChildCameras>()
             .add_systems(Update, spawn_child_scenes.after(MainViewSystems::Apply).before(SceneViewSystems::Zones))
-            .add_systems(Update, aim_child_cameras.after(SceneViewSystems::Zones).in_set(MainViewSystems::Camera));
+            .add_systems(Update, aim_child_cameras.after(SceneViewSystems::Zones).in_set(MainViewSystems::Camera))
+            .add_systems(PostUpdate, mirrored_draws.before(VisibilitySystems::CheckVisibility))
+            .add_systems(PostUpdate, child_frusta.after(VisibilitySystems::UpdateFrusta).before(VisibilitySystems::CheckVisibility));
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
@@ -138,6 +148,7 @@ fn child_camera(image: Handle<Image>) -> impl Bundle {
         world_clusters(),
         DistanceFog { color: Color::NONE, ..Default::default() },
         AmbientLight { affects_lightmapped_meshes: false, ..Default::default() },
+        ShadowFilteringMethod::default(),
         ChildCamera(image),
         MapModel,
     )
@@ -169,7 +180,8 @@ fn spawn_child_scenes(
         })
         .collect();
     for child in std::mem::take(&mut pending.0) {
-        let Some((min, max)) = child.polygons.iter().flatten().map(|&point| point + shown.origin).fold(None, |bounds: Option<(Vec3, Vec3)>, point| {
+        let points: Vec<Vec3> = child.polygons.iter().flatten().map(|&point| point + shown.origin).collect();
+        let Some((min, max)) = points.iter().fold(None, |bounds: Option<(Vec3, Vec3)>, &point| {
             Some(bounds.map_or((point, point), |(min, max)| (min.min(point), max.max(point))))
         }) else {
             continue;
@@ -186,7 +198,7 @@ fn spawn_child_scenes(
             Transform::from_translation(shown.origin),
             Visibility::Hidden,
             RenderLayers::layer(CHILD_SCENE_LAYER),
-            ChildScene { through: child.through, zone: child.zone, far_zone: child.far_zone, min, max, material },
+            ChildScene { through: child.through, zone: child.zone, far_zone: child.far_zone, min, max, points, material },
         ));
     }
 }
@@ -231,6 +243,45 @@ fn view_clip_plane(through: &Through, origin: Vec3, placed: &Transform) -> Vec4 
     normal.extend(-normal.dot(point))
 }
 
+fn screen_rect(points: &[Vec3], eye: &Transform, clip_from_view: Mat4, size: UVec2) -> Option<(UVec2, UVec2)> {
+    let clip_from_world = clip_from_view * eye.to_matrix().inverse();
+    let (mut low, mut high) = (Vec2::MAX, Vec2::MIN);
+    for &point in points {
+        let clip = clip_from_world * point.extend(1.0);
+        if clip.w <= f32::EPSILON {
+            return None;
+        }
+        let pixel = Vec2::new(clip.x / clip.w + 1.0, 1.0 - clip.y / clip.w) * 0.5 * size.as_vec2();
+        (low, high) = (low.min(pixel), high.max(pixel));
+    }
+    if points.is_empty() {
+        return None;
+    }
+    let low = (low - RECT_PAD).floor().clamp(Vec2::ZERO, (size - UVec2::ONE).as_vec2());
+    let high = (high + RECT_PAD).ceil().clamp(low + 1.0, size.as_vec2());
+    Some((low.as_uvec2(), (high - low).as_uvec2()))
+}
+
+/// Bevy builds a frustum from the projection without the sub view, so an off-centre rectangle would cull wrongly.
+fn child_frusta(mut cameras: Query<(&Camera, &GlobalTransform, &Projection, &mut Frustum), With<ChildCamera>>) {
+    for (camera, transform, projection, mut frustum) in &mut cameras {
+        if camera.is_active && camera.sub_camera_view.is_some() {
+            let clip_from_world = camera.clip_from_view() * transform.affine().inverse();
+            *frustum = Frustum(ViewFrustum::from_clip_from_world_custom_far(&clip_from_world, &transform.translation(), &transform.back(), projection.far()));
+        }
+    }
+}
+
+fn mirrored_draws(mut commands: Commands, mirrored: Query<Entity, With<Mirrored>>, mut unmirrored: RemovedComponents<Mirrored>) {
+    let moves = mirrored.iter().map(|entity| (entity, 0, MIRRORED_LAYER)).chain(unmirrored.read().map(|entity| (entity, MIRRORED_LAYER, 0)));
+    for (entity, from, to) in moves {
+        commands.entity(entity).queue_silenced(move |mut entity: EntityWorldMut| {
+            let root = entity.id();
+            entity.world_scope(|world| move_draws(world, root, from, to));
+        });
+    }
+}
+
 pub(super) fn shows_to(scene: &ChildScene, eye: &Transform, origin: Vec3) -> bool {
     scene.through.shows_to(to_unreal(eye.translation, origin))
 }
@@ -272,15 +323,26 @@ fn aim_child_cameras(
         let placed = child_eye(&scene.through, shown.origin, eye);
         transform.set_if_neq(placed);
         if turned_on || eye_layers.is_changed() {
-            layers.set_if_neq(RenderLayers::clone(eye_layers).without(CHILD_SCENE_LAYER));
+            layers.set_if_neq(RenderLayers::clone(eye_layers).without(CHILD_SCENE_LAYER).with(MIRRORED_LAYER));
         }
         if turned_on || eye_fog.is_changed() {
             *fog = DistanceFog::clone(eye_fog);
         }
+        let rect = screen_rect(&scene.points, eye, eye_projection.get_clip_from_view(), *size);
+        let (at, part) = match (rect, scene.through) {
+            (Some((at, part)), Through::Mirror { .. }) => (UVec2::new(size.x - at.x - part.x, at.y), part),
+            (Some(rect), Through::Warp { .. }) => rect,
+            (None, _) => (UVec2::ZERO, *size),
+        };
+        let sub = SubCameraView { full_size: *size, offset: at.as_vec2(), size: part };
+        if camera.sub_camera_view != Some(sub) {
+            camera.sub_camera_view = Some(sub);
+            camera.viewport = Some(Viewport { physical_position: at, physical_size: part, ..Default::default() });
+        }
+        // Bevy sets the aspect from the viewport; the sub view's matrix takes the full size's.
         if let Projection::Perspective(lens) = eye_projection {
             let wanted = PerspectiveProjection { near_clip_plane: view_clip_plane(&scene.through, shown.origin, &placed), ..lens.clone() };
             let same = matches!(&*projection, Projection::Perspective(now) if now.fov == wanted.fov
-                && now.aspect_ratio == wanted.aspect_ratio
                 && now.near == wanted.near
                 && now.far == wanted.far
                 && now.near_clip_plane == wanted.near_clip_plane);
@@ -316,7 +378,45 @@ mod tests {
     }
 
     fn scene(through: Through) -> ChildScene {
-        ChildScene { through, zone: 1, far_zone: 2, min: Vec3::ZERO, max: Vec3::ZERO, material: Handle::default() }
+        ChildScene { through, zone: 1, far_zone: 2, min: Vec3::ZERO, max: Vec3::ZERO, points: Vec::new(), material: Handle::default() }
+    }
+
+    #[test]
+    fn the_surface_rectangle_draws_its_pixels_where_the_full_view_would() {
+        use bevy::camera::CameraProjection;
+        let size = UVec2::new(1600, 900);
+        let lens = PerspectiveProjection { fov: 1.2, aspect_ratio: 16.0 / 9.0, near: 1.0, ..Default::default() };
+        let eye = Transform::from_xyz(3.0, 1.0, 2.0).looking_to(Vec3::new(0.2, -0.1, -1.0), Vec3::Y);
+        let points = [[-2.0, 0.0, -20.0], [3.0, 0.5, -25.0], [0.5, 4.0, -18.0]].map(Vec3::from);
+        let (at, part) = screen_rect(&points, &eye, lens.get_clip_from_view(), size).expect("in front of the eye");
+        assert!(part.x < size.x / 2 && part.y < size.y / 2, "{at} {part}");
+        let sub = lens.get_clip_from_view_for_sub(&SubCameraView { full_size: size, offset: at.as_vec2(), size: part });
+        let pixel = |clip_from_view: Mat4, area: Vec2, point: Vec3| {
+            let clip = clip_from_view * eye.to_matrix().inverse() * point.extend(1.0);
+            Vec2::new(clip.x / clip.w + 1.0, 1.0 - clip.y / clip.w) * 0.5 * area
+        };
+        for point in points {
+            let full = pixel(lens.get_clip_from_view(), size.as_vec2(), point);
+            let within = pixel(sub, part.as_vec2(), point);
+            assert!((full - (within + at.as_vec2())).length() < 0.01, "{full} {within}");
+            assert!(within.cmpge(Vec2::ZERO).all() && within.cmple(part.as_vec2()).all(), "{within}");
+        }
+        let behind = [points[0], eye.translation - *eye.forward()];
+        assert_eq!(screen_rect(&behind, &eye, lens.get_clip_from_view(), size), None);
+    }
+
+    #[test]
+    fn a_mirrored_model_draws_only_in_child_scenes_until_unmarked() {
+        use crate::world::components::CASTER_LAYER;
+        let mut world = bevy::ecs::world::World::new();
+        let model = world.spawn(Mirrored).id();
+        let draw = world.spawn((RenderLayers::from_layers(&[0, CASTER_LAYER]), ChildOf(model))).id();
+        let system = world.register_system(mirrored_draws);
+        world.run_system(system).expect("runs");
+        assert_eq!(world.get::<RenderLayers>(draw), Some(&RenderLayers::from_layers(&[MIRRORED_LAYER, CASTER_LAYER])));
+        world.entity_mut(model).remove::<Mirrored>();
+        world.run_system(system).expect("runs");
+        assert_eq!(world.get::<RenderLayers>(draw), Some(&RenderLayers::from_layers(&[0, CASTER_LAYER])));
     }
 
     #[test]

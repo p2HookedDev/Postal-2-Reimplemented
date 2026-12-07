@@ -1,8 +1,8 @@
 use super::*;
 use super::drawn_pose::told_bone;
 use bevy::camera::visibility::RenderLayers;
-use p2_render::world::components::{CanvasDrawn, UNSEEN_LAYER};
-use crate::play::{BoneFrame, axes_matrix};
+use p2_render::world::components::{CanvasDrawn, Mirrored, UNSEEN_LAYER};
+use crate::play::{BoneFrame, Seen, axes_matrix};
 
 pub(crate) fn follow_transform(follow: &FollowBone, body: Mat4, bone: Mat4) -> Transform {
     follow_transform_at(follow, follow_frame(follow, body, bone))
@@ -25,10 +25,10 @@ pub(super) fn follow_bones(
     mut commands: Commands,
     poses: Res<Poses>,
     mut play: ResMut<Play>,
-    mut attached: Query<(Entity, Ref<FollowBone>, &mut Transform, &mut Visibility, Option<&RenderLayers>)>,
+    mut attached: Query<(Entity, Ref<FollowBone>, &mut Transform, &mut Visibility, Option<&RenderLayers>, Has<Mirrored>)>,
 ) {
     let mut world = play.world_mut();
-    for (entity, follow, mut transform, mut shown, layers) in &mut attached {
+    for (entity, follow, mut transform, mut shown, layers, was_mirrored) in &mut attached {
         let world = world.as_deref_mut();
         let base = world.as_deref().and_then(|world| world.actor(follow.base));
         let own = world.as_deref().and_then(|world| world.actor(follow.actor));
@@ -48,8 +48,16 @@ pub(super) fn follow_bones(
             continue;
         }
         if base.is_some() || own.is_some() {
-            let hidden = base.is_some_and(|base| base.hidden) || own.is_some_and(|own| own.hidden);
-            shown.set_if_neq(if hidden { Visibility::Hidden } else { Visibility::Inherited });
+            let seen = [base, own].into_iter().flatten().map(|frame| frame.seen).max().unwrap_or(Seen::Everywhere);
+            shown.set_if_neq(if seen == Seen::Nowhere { Visibility::Hidden } else { Visibility::Inherited });
+            let mirrored = seen == Seen::InChildScenes;
+            if mirrored != was_mirrored {
+                if mirrored {
+                    commands.entity(entity).try_insert(Mirrored);
+                } else {
+                    commands.entity(entity).try_remove::<Mirrored>();
+                }
+            }
         }
         let Some(&bone) = poses.bones.get(&follow.base).and_then(|pose| pose.get(follow.bone)) else { continue };
         let placed = base.zip(world.as_deref().and_then(|world| world.place(follow.base)));

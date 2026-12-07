@@ -16,6 +16,15 @@ pub(crate) use shown::Shown;
 pub(crate) use tick_clock::TickClock;
 pub(super) use tick_clock::Glide;
 
+/// Retail's owner rule hides the viewer's own pawn from the main view only; mirrors and warp portals still draw it.
+/// Ordered from drawn the most to the least.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Seen {
+    Everywhere,
+    InChildScenes,
+    Nowhere,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct ActorSnapshot {
     pub(in crate::play) location: Vector,
@@ -25,7 +34,7 @@ pub struct ActorSnapshot {
     pub velocity: Vector,
     pub time_scale: f32,
     pub gone: bool,
-    pub hidden: bool,
+    pub seen: Seen,
     pub attachment: Option<BoneAttachment>,
     pub emitters_disabled: Vec<bool>,
     pub look: u64,
@@ -54,6 +63,12 @@ pub struct Spawned {
     pub restyled: bool,
 }
 
+impl ActorSnapshot {
+    pub fn hidden(&self) -> bool {
+        self.seen != Seen::Everywhere
+    }
+}
+
 #[cfg(test)]
 impl ActorSnapshot {
     pub(crate) fn kept_at(location: [f32; 3], on: Option<ObjectId>) -> Self {
@@ -72,7 +87,7 @@ impl ActorSnapshot {
             velocity: [0.0; 3].into(),
             time_scale: 1.0,
             gone: false,
-            hidden: false,
+            seen: Seen::Everywhere,
             attachment,
             emitters_disabled: Vec::new(),
             look: 0,

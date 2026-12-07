@@ -169,6 +169,7 @@ fn casters_carry_the_caster_layers_only_in_the_world() {
     assert!(caster_layers(&still, false, false) == world);
     let overlay = RenderLayers::layer(OVERLAY_LAYERS[0]);
     assert!(caster_layers(&overlay, true, true) == overlay);
+    assert!(caster_layers(&RenderLayers::from_layers(&[MIRRORED_LAYER, CASTER_LAYER, MOVER_LAYER]), true, true) == RenderLayers::layer(MIRRORED_LAYER));
     let sky = RenderLayers::layer(SKY_LAYER);
     assert!(caster_layers(&sky, true, false) == sky);
     let view = RenderLayers::from_layers(&[0, SUN_VIEW_LAYER]);
@@ -190,17 +191,14 @@ fn no_caster_lands_on_the_sun_view_layer() {
 fn overlays_see_the_sun_only_under_modern_with_at_most_one_casting_sun() {
     let settings = |on: &'static str| Settings::read(move |query| if query == MODERN_GRAPHICS { on.to_owned() } else { String::new() });
     let mut world = World::new();
-    let ambient = AmbientLight { color: Color::LinearRgba(LinearRgba::new(0.1, 0.2, 0.3, 4.0)), brightness: 1.0, affects_lightmapped_meshes: false };
-    world.spawn((SceneView::default(), ambient.clone(), ShadowFilteringMethod::Hardware2x2));
+    world.spawn(SceneView::default());
     let own = RenderLayers::layer(OVERLAY_LAYERS[0]);
-    let overlay = world.spawn((OverlayCamera(0), own.clone(), AmbientLight::default(), ShadowFilteringMethod::Gaussian)).id();
+    let overlay = world.spawn((OverlayCamera(0), own.clone())).id();
     world.spawn(DirectionalLight { shadow_maps_enabled: true, ..DirectionalLight::default() });
     let layers = |world: &World| world.get::<RenderLayers>(overlay).cloned();
     world.insert_resource(settings("True"));
     world.run_system_once(overlay_light).expect("runs");
     assert_eq!(layers(&world), Some(own.clone().with(SUN_VIEW_LAYER)));
-    assert_eq!(world.get::<ShadowFilteringMethod>(overlay).copied(), Some(ShadowFilteringMethod::Hardware2x2));
-    assert!(world.get::<AmbientLight>(overlay).is_some_and(|light| light.color == ambient.color && light.brightness == ambient.brightness));
     let second = world.spawn(DirectionalLight { shadow_maps_enabled: true, ..DirectionalLight::default() }).id();
     world.run_system_once(overlay_light).expect("runs");
     assert_eq!(layers(&world), Some(own.clone()));
@@ -217,6 +215,21 @@ fn overlays_see_the_sun_only_under_modern_with_at_most_one_casting_sun() {
     world.insert_resource(settings("False"));
     world.run_system_once(overlay_light).expect("runs");
     assert_eq!(layers(&world), Some(own));
+}
+
+#[test]
+fn weapon_and_mirror_cameras_take_the_eyes_ambient_shadow_filter_and_hdr() {
+    let mut world = World::new();
+    let ambient = AmbientLight { color: Color::LinearRgba(LinearRgba::new(0.1, 0.2, 0.3, 4.0)), brightness: 1.0, affects_lightmapped_meshes: false };
+    world.spawn((SceneView::default(), ambient.clone(), ShadowFilteringMethod::Hardware2x2, Hdr));
+    let overlay = world.spawn((OverlayCamera(0), AmbientLight::default(), ShadowFilteringMethod::Gaussian)).id();
+    let mirror = world.spawn((ChildCamera(bevy::asset::Handle::default()), AmbientLight::default(), ShadowFilteringMethod::Gaussian)).id();
+    world.run_system_once(follow_view_light).expect("runs");
+    for camera in [overlay, mirror] {
+        assert_eq!(world.get::<ShadowFilteringMethod>(camera).copied(), Some(ShadowFilteringMethod::Hardware2x2));
+        assert!(world.get::<AmbientLight>(camera).is_some_and(|light| light.color == ambient.color && light.brightness == ambient.brightness));
+        assert!(world.get::<Hdr>(camera).is_some());
+    }
 }
 
 #[test]

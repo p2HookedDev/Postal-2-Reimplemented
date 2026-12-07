@@ -67,9 +67,11 @@ fn sky_weight(up: f32) -> f32 {
     if up > 0.0 { 0.35 + 0.65 * up } else { 0.2 }
 }
 
+/// `triangles` are in the tree's walk order; `source` gives each one's index in the world's list.
 struct Bvh {
     tree: p2_collision::TriangleTree,
     triangles: Vec<[Vec3; 3]>,
+    source: Vec<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,13 +82,16 @@ enum Stop {
 
 impl Bvh {
     fn new(triangles: &[[[f32; 3]; 3]]) -> Self {
-        Self { tree: p2_collision::TriangleTree::new(triangles), triangles: triangles.iter().map(|triangle| triangle.map(Vec3::from)).collect() }
+        let tree = p2_collision::TriangleTree::new(triangles);
+        let source = tree.order().to_vec();
+        Self { triangles: source.iter().map(|&index| triangles[index as usize].map(Vec3::from)).collect(), tree, source }
     }
 
+    /// The hit's distance and its triangle's place in `triangles`.
     fn trace(&self, from: Vec3, way: Vec3, far: f32, stop: Stop) -> Option<(f32, u32)> {
         let mut best: Option<(f32, u32)> = None;
         let end = from + way * far;
-        self.tree.along(from.to_array().into(), end.to_array().into(), 1.0, |index| {
+        self.tree.along_slots(from.to_array().into(), end.to_array().into(), 1.0, |index| {
             if stop == Stop::AtFirst && best.is_some() {
                 return -1.0;
             }
@@ -234,7 +239,7 @@ fn bake_probe(world: &ProbeWorld,bvh: &Bvh, bins: &LampBins, ways: &[Vec3; RAYS]
                 let normal = (b - a).cross(c - a).normalize_or_zero();
                 let normal = if normal.dot(way) > 0.0 { -normal } else { normal };
                 let at = point + way * distance + normal * SURFACE_MARGIN;
-                let albedo = world.albedos.get(index as usize).copied().unwrap_or(GREY_ALBEDO);
+                let albedo = world.albedos.get(bvh.source[index as usize] as usize).copied().unwrap_or(GREY_ALBEDO);
                 probe.bounce += Vec3::from(albedo) * light_at(world, bvh, bins, at, normal);
             }
         }
@@ -248,7 +253,7 @@ fn bake_probe(world: &ProbeWorld,bvh: &Bvh, bins: &LampBins, ways: &[Vec3; RAYS]
 }
 
 fn terrain_above(bvh: &Bvh, terrain_from: usize, point: Vec3) -> bool {
-    bvh.trace(point, Vec3::Y, FAR, Stop::AtNearest).is_some_and(|(_, index)| index as usize >= terrain_from)
+    bvh.trace(point, Vec3::Y, FAR, Stop::AtNearest).is_some_and(|(_, index)| bvh.source[index as usize] as usize >= terrain_from)
 }
 
 fn fill_closed(probes: &mut [(IVec3, Probe)]) {

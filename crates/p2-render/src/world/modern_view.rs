@@ -15,7 +15,6 @@ const PANINI_PER_LEVEL: f32 = 0.1;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "four switches of the view, each its own setting")]
 pub struct ModernView {
-    pub(crate) wide: bool,
     pub(crate) bars: bool,
     pub safe_area: bool,
     pub sharp_hud: bool,
@@ -36,7 +35,6 @@ fn follow_settings(settings: Option<Res<Settings>>, facts: Res<FrameFacts>, view
     let wide = modern_level(settings.as_deref(), ModernLevel::WideView) > 0;
     let sharp = modern_level(settings.as_deref(), ModernLevel::SharpHud);
     let wanted = ModernView {
-        wide,
         bars: wide && facts.cutscene,
         safe_area: modern_level(settings.as_deref(), ModernLevel::HudSafeArea) > 0,
         sharp_hud: sharp > 0,
@@ -48,9 +46,8 @@ fn follow_settings(settings: Option<Res<Settings>>, facts: Res<FrameFacts>, view
     }
 }
 
-/// Unreal's field of view is horizontal; `wide` keeps the vertical one at 16:9's so the horizontal one grows.
-pub(crate) fn vertical_fov(degrees: f32, aspect: f32, wide: bool) -> f32 {
-    let aspect = if wide { aspect.min(WIDEST) } else { aspect };
+/// Unreal's field of view is horizontal; retail's script already widens it for the screen's aspect.
+pub(crate) fn vertical_fov(degrees: f32, aspect: f32) -> f32 {
     2.0 * ((degrees.to_radians() / 2.0).tan() / aspect).atan()
 }
 
@@ -87,12 +84,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_wider_screen_widens_the_view_and_keeps_its_height() {
-        let sixteen_nine = vertical_fov(90.0, WIDEST, true);
-        assert_eq!(sixteen_nine, vertical_fov(90.0, WIDEST, false));
-        assert_eq!(vertical_fov(90.0, 32.0 / 9.0, true), sixteen_nine);
-        assert!(vertical_fov(90.0, 32.0 / 9.0, false) < sixteen_nine);
-        assert_eq!(vertical_fov(90.0, 4.0 / 3.0, true), vertical_fov(90.0, 4.0 / 3.0, false));
+    fn the_horizontal_view_is_kept_at_any_aspect() {
+        assert!((vertical_fov(90.0, 1.0) - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        assert!(vertical_fov(90.0, 32.0 / 9.0) < vertical_fov(90.0, WIDEST));
     }
 
     #[test]
@@ -113,7 +107,7 @@ mod tests {
     #[test]
     fn panini_is_off_at_zero_and_zooms_in_to_fill_the_frame() {
         assert_eq!(panini(0, 1.5, 2.4), Vec3::ZERO);
-        let warp = panini(10, vertical_fov(110.0, 21.0 / 9.0, true), 21.0 / 9.0);
+        let warp = panini(10, vertical_fov(110.0, 21.0 / 9.0), 21.0 / 9.0);
         assert_eq!(warp.x, 1.0);
         assert!(warp.z > 0.0 && warp.z < 1.0, "{warp}");
     }

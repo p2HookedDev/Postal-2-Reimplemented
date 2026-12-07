@@ -128,9 +128,10 @@ pub(crate) enum Event {
     PrepareForMove,
     MonitoredPawnAlert,
     PlayerSeesMe,
+    ChangedResolution,
 }
 
-pub(crate) const EVENT_NAMES: [&str; 96] = [
+pub(crate) const EVENT_NAMES: [&str; 97] = [
     "Tick", "Timer", "PlayerTick", "Touch", "UnTouch", "Bump", "HitWall", "Landed", "Falling", "BeginState", "EndState",
     "BaseChange", "Attach", "Detach", "AnimEnd", "EndedRotation", "EncroachingOn", "EncroachedBy", "UpdateEyeHeight",
     "MayFall", "NotifyBump", "NotifyLanded", "NotifyHitWall", "Destroyed", "GainedChild", "LostChild", "HearNoise",
@@ -144,7 +145,7 @@ pub(crate) const EVENT_NAMES: [&str; 96] = [
     "NotifyPhysicsVolumeChange", "PawnEnteredVolume", "NotifyHeadVolumeChange", "HeadVolumeChange", "SeePlayer",
     "SeeMonster", "Spawned", "PreBeginPlay", "BeginPlay", "PostBeginPlay", "SetInitialState", "PostNetBeginPlay",
     "PreSaveGame", "PostSaveGame", "StartDeathCrawl", "EndDeathCrawl", "SpecialHandling", "SpecialCost", "NotifyHitMover",
-    "PrepareForMove", "MonitoredPawnAlert", "PlayerSeesMe",
+    "PrepareForMove", "MonitoredPawnAlert", "PlayerSeesMe", "ChangedResolution",
 ];
 
 pub trait EventKey {
@@ -632,7 +633,7 @@ mod event_tests {
             ActorEnteredVolume, PawnLeavingVolume, NotifyPhysicsVolumeChange, PawnEnteredVolume, NotifyHeadVolumeChange,
             HeadVolumeChange, SeePlayer, SeeMonster, Spawned, PreBeginPlay, BeginPlay, PostBeginPlay, SetInitialState,
             PostNetBeginPlay, PreSaveGame, PostSaveGame, StartDeathCrawl, EndDeathCrawl, SpecialHandling,
-            SpecialCost, NotifyHitMover, PrepareForMove, MonitoredPawnAlert, PlayerSeesMe,
+            SpecialCost, NotifyHitMover, PrepareForMove, MonitoredPawnAlert, PlayerSeesMe, ChangedResolution,
         ];
         assert_eq!(all.len(), EVENT_NAMES.len());
         for (index, event) in all.into_iter().enumerate() {

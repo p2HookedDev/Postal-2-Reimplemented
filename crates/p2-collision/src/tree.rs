@@ -1,6 +1,11 @@
 use p2_math::{Bounds, Vector};
 
 const LEAF_TRIANGLES: usize = 8;
+const BINS: usize = 12;
+const STEP_COST: f32 = 1.0;
+/// Below this depth the split picks the cheapest walk; deeper ones halve, so every walk fits in `STACK`.
+const CHEAPEST_DEPTH: usize = 64;
+const STACK: usize = 128;
 
 const SEGMENT_MARGIN: f32 = 1.0;
 
@@ -34,8 +39,8 @@ impl TriangleTree {
     pub fn new<const CORNERS: usize>(triangles: &[[[f32; 3]; CORNERS]]) -> Self {
         let mut tree = Self { nodes: Vec::new(), order: (0..triangles.len() as u32).collect() };
         if !triangles.is_empty() {
-            let middles: Vec<[f32; 3]> = triangles.iter().map(|corners| [0, 1, 2].map(|axis| corners.iter().map(|corner| corner[axis]).sum::<f32>())).collect();
-            tree.build(triangles, &middles, 0, triangles.len());
+            let boxes: Vec<Bounds> = triangles.iter().map(|corners| Bounds::from_points(corners.iter().map(|&corner| Vector::from(corner)))).collect();
+            tree.build(&boxes, 0, triangles.len(), 0);
         }
         tree
     }
@@ -44,33 +49,19 @@ impl TriangleTree {
         self.nodes.first().map(|root| root.bounds)
     }
 
-    fn build<const CORNERS: usize>(&mut self, triangles: &[[[f32; 3]; CORNERS]], middles: &[[f32; 3]], first: usize, count: usize) {
-        let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-        for &triangle in &self.order[first..first + count] {
-            for corner in &triangles[triangle as usize] {
-                for (axis, &value) in corner.iter().enumerate() {
-                    min[axis] = min[axis].min(value);
-                    max[axis] = max[axis].max(value);
-                }
-            }
-        }
+    fn build(&mut self, boxes: &[Bounds], first: usize, count: usize, depth: usize) {
+        let bounds = self.order[first..first + count].iter().fold(Bounds::EMPTY, |all, &triangle| all.union(boxes[triangle as usize]));
         let index = self.nodes.len();
-        self.nodes.push(Node { bounds: Bounds { min: min.into(), max: max.into() }, first: first as u32, count: count as u32 });
-        if count <= LEAF_TRIANGLES {
-            return;
-        }
-        let axis = (0..3).fold(0, |longest, axis| if max[axis] - min[axis] > max[longest] - min[longest] { axis } else { longest });
-        let middle = |triangle: u32| middles[triangle as usize][axis];
-        let half = count / 2;
-        self.order[first..first + count].select_nth_unstable_by(half, |&a, &b| middle(a).total_cmp(&middle(b)));
-        self.build(triangles, middles, first, half);
+        self.nodes.push(Node { bounds, first: first as u32, count: count as u32 });
+        let Some(left) = split(&mut self.order[first..first + count], boxes, bounds, depth) else { return };
+        self.build(boxes, first, left, depth + 1);
         self.nodes[index].first = self.nodes.len() as u32;
         self.nodes[index].count = 0;
-        self.build(triangles, middles, first + half, count - half);
+        self.build(boxes, first + left, count - left, depth + 1);
     }
 
     pub fn any(&self, min: Vector, max: Vector, mut visit: impl FnMut(usize) -> bool) -> bool {
-        let mut stack = [0u32; 64];
+        let mut stack = [0u32; STACK];
         let mut top = usize::from(!self.nodes.is_empty());
         while top > 0 {
             top -= 1;
@@ -95,14 +86,23 @@ impl TriangleTree {
         false
     }
 
-    pub fn along(&self, start: Vector, end: Vector, mut limit: f32, mut visit: impl FnMut(usize) -> f32) {
+    pub fn along(&self, start: Vector, end: Vector, limit: f32, mut visit: impl FnMut(usize) -> f32) {
+        self.along_slots(start, end, limit, |slot| visit(self.order[slot] as usize));
+    }
+
+    pub fn order(&self) -> &[u32] {
+        &self.order
+    }
+
+    /// As `along`, but each triangle comes as its place in `order`, for a caller that keeps its triangles in walk order.
+    pub fn along_slots(&self, start: Vector, end: Vector, mut limit: f32, mut visit: impl FnMut(usize) -> f32) {
         let inverse = [0, 1, 2].map(|i| 1.0 / (end[i] - start[i]));
         let entry = |node: u32, limit: f32| self.nodes[node as usize].entry(start, inverse, limit).map(|time| (node, time));
         if self.nodes.is_empty() {
             return;
         }
         let Some(root) = entry(0, limit) else { return };
-        let mut stack = [root; 64];
+        let mut stack = [root; STACK];
         let mut top = 1;
         while top > 0 {
             top -= 1;
@@ -120,12 +120,72 @@ impl TriangleTree {
                 }
             } else {
                 let first = node.first as usize;
-                for &triangle in &self.order[first..first + node.count as usize] {
-                    limit = visit(triangle as usize);
+                for slot in first..first + node.count as usize {
+                    limit = visit(slot);
                 }
             }
         }
     }
+}
+
+fn half_area(bounds: Bounds) -> f32 {
+    let [x, y, z] = [0, 1, 2].map(|axis| bounds.max[axis] - bounds.min[axis]);
+    x * y + y * z + z * x
+}
+
+fn box_middle(bounds: Bounds) -> Vector {
+    (bounds.min + bounds.max) * 0.5
+}
+
+fn split(triangles: &mut [u32], boxes: &[Bounds], bounds: Bounds, depth: usize) -> Option<usize> {
+    let count = triangles.len();
+    let centres = Bounds::from_points(triangles.iter().map(|&triangle| box_middle(boxes[triangle as usize])));
+    let bin_of = |triangle: u32, axis: usize| {
+        let (low, size) = (centres.min[axis], centres.max[axis] - centres.min[axis]);
+        (((box_middle(boxes[triangle as usize])[axis] - low) / size * BINS as f32) as usize).min(BINS - 1)
+    };
+    let mut cheapest: Option<(f32, usize, usize)> = None;
+    for axis in (0..3).filter(|&axis| depth < CHEAPEST_DEPTH && centres.max[axis] > centres.min[axis]) {
+        let mut bins = [(0, Bounds::EMPTY); BINS];
+        for &triangle in triangles.iter() {
+            let bin = &mut bins[bin_of(triangle, axis)];
+            *bin = (bin.0 + 1, bin.1.union(boxes[triangle as usize]));
+        }
+        let mut above = [0.0; BINS];
+        let (mut held, mut held_box) = (0, Bounds::EMPTY);
+        for bin in (1..BINS).rev() {
+            (held, held_box) = (held + bins[bin].0, held_box.union(bins[bin].1));
+            above[bin] = if held > 0 { held as f32 * half_area(held_box) } else { 0.0 };
+        }
+        let (mut held, mut held_box) = (0, Bounds::EMPTY);
+        for bin in 0..BINS - 1 {
+            (held, held_box) = (held + bins[bin].0, held_box.union(bins[bin].1));
+            let cost = held as f32 * half_area(held_box) + above[bin + 1];
+            if held > 0 && held < count && cheapest.is_none_or(|(least, ..)| cost < least) {
+                cheapest = Some((cost, axis, bin));
+            }
+        }
+    }
+    if let Some((cost, axis, last)) = cheapest {
+        if count <= LEAF_TRIANGLES && count as f32 <= STEP_COST + cost / half_area(bounds).max(f32::MIN_POSITIVE) {
+            return None;
+        }
+        let mut left = 0;
+        for at in 0..count {
+            if bin_of(triangles[at], axis) <= last {
+                triangles.swap(at, left);
+                left += 1;
+            }
+        }
+        return Some(left);
+    }
+    if count <= LEAF_TRIANGLES {
+        return None;
+    }
+    let axis = (0..3).fold(0, |longest, axis| if centres.max[axis] - centres.min[axis] > centres.max[longest] - centres.min[longest] { axis } else { longest });
+    let half = count / 2;
+    triangles.select_nth_unstable_by(half, |&a, &b| box_middle(boxes[a as usize])[axis].total_cmp(&box_middle(boxes[b as usize])[axis]));
+    Some(half)
 }
 
 #[cfg(test)]
@@ -162,6 +222,17 @@ mod tests {
         let visited = visits(&tree, Vector::new(-100.0, 3250.0, 0.5), Vector::new(6500.0, 3250.0, 0.5), 0.0);
         assert!((1..=LEAF_TRIANGLES).contains(&visited.len()), "{visited:?}");
         assert!(visited.iter().all(|triangle| triangle % 64 < 10), "{visited:?}");
+    }
+
+    #[test]
+    fn long_walls_across_a_floor_leave_drops_beside_them_a_short_walk() {
+        let cell = |x: f32, y: f32| [[x * 100.0, y * 100.0, 0.0], [x * 100.0 + 100.0, y * 100.0, 0.0], [x * 100.0, y * 100.0 + 100.0, 0.0]];
+        let wall = |y: f32| [[0.0, y, 500.0], [6400.0, y, 500.0], [0.0, y, 900.0]];
+        let mut triangles: Vec<[[f32; 3]; 3]> = (0..64).flat_map(|y| (0..64).map(move |x| cell(x as f32, y as f32))).collect();
+        triangles.extend((0..256).map(|wall_at| wall(wall_at as f32 * 25.0 + 12.0)));
+        let tree = TriangleTree::new(&triangles);
+        let walked: usize = (0..64).map(|drop| visits(&tree, Vector::new(drop as f32 * 100.0 + 31.0, 3205.0, 300.0), Vector::new(drop as f32 * 100.0 + 31.0, 3205.0, -50.0), 1.0).len()).sum();
+        assert!(walked < 64 * 4, "{walked} triangles for 64 drops");
     }
 
     #[test]

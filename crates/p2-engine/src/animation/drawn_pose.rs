@@ -7,7 +7,7 @@ use super::foot_placement::Feet;
 use super::hit_reaction::Flinches;
 use super::{AnimatedMesh, Poses};
 use p2_render::world::components::FollowActor;
-use crate::play::PlayWorld;
+use crate::play::{PlayWorld, Seen};
 
 pub(super) struct Layer<T> {
     pub(super) people: FxHashMap<ObjectId, T>,
@@ -53,7 +53,7 @@ pub(super) fn apply_layers(feet: Res<Feet>, flinches: Res<Flinches>, mut poses: 
 }
 
 pub(super) fn mesh_place(world: &PlayWorld, item: &AnimatedMesh, actor: ObjectId) -> Option<Mat4> {
-    let frame = world.actor(actor).filter(|frame| !frame.hidden && !frame.gone)?;
+    let frame = world.actor(actor).filter(|frame| frame.seen != Seen::Nowhere && !frame.gone)?;
     if world.ragdolled(actor) || !matches!(world.pose(actor), Some(Some(_))) {
         return None;
     }

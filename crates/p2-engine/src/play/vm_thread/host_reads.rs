@@ -38,7 +38,9 @@ impl Simulation {
         let (owner_only, now) = vm.store.reading_drawn(|| {
             let owner_only = vm.store.flag_of(actor, Prop::bOwnerNoSee) || vm.store.flag_of(actor, Prop::bOnlyOwnerSee);
             let mut frame = actor_frame(vm, actor, view, hud_drawn, names);
-            frame.hidden |= view_key.hidden_pawn.is_some_and(|pawn| hangs_on(vm, actor, pawn));
+            if view_key.hidden_pawn.is_some_and(|pawn| hangs_on(vm, actor, pawn)) {
+                frame.seen = Seen::Nowhere;
+            }
             (owner_only, frame)
         });
         let (read_at, steady) = (self.mark, now.attachment.is_none() && !owner_only);
@@ -78,7 +80,10 @@ impl Simulation {
         frame.hud_view = self.hud_view;
     }
 
-    pub(in crate::play) fn hud(&mut self, HudCanvas { size: [width, height], hud_inset }: HudCanvas) -> Vec<CanvasItem> {
+    pub(in crate::play) fn hud(&mut self, HudCanvas { size: [width, height], hud_inset, window_pixels }: HudCanvas) -> Vec<CanvasItem> {
+        if let Err(error) = self.vm.note_viewport(window_pixels) {
+            bevy::log::warn!("ChangedResolution: {error}");
+        }
         let Some(controller) = self.player else { return Vec::new() };
         self.vm.set_hud_inset(hud_inset);
         self.vm.render_hud(controller, width, height).unwrap_or_else(|error| {
@@ -164,6 +169,11 @@ fn hangs_on(vm: &Vm<Arc<Loader>>, actor: ObjectId, pawn: ObjectId) -> bool {
 
 fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_vm::PlayerView>, hud_drawn: &[ObjectId], names: &mut FxHashMap<p2_vm::NameId, Arc<str>>) -> ActorSnapshot {
     let (location, rotation) = location_rotation(vm, actor);
+    let seen = match [p2_vm::ViewScene::Main, p2_vm::ViewScene::Child].map(|scene| vm.filtered_from_view(actor, view, scene, hud_drawn)) {
+        [false, _] => Seen::Everywhere,
+        [true, false] => Seen::InChildScenes,
+        [true, true] => Seen::Nowhere,
+    };
     ActorSnapshot {
         location,
         rotation,
@@ -172,7 +182,7 @@ fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_vm::Playe
         velocity: vm.velocity(actor),
         time_scale: vm.particle_time_scale(actor),
         gone: vm.store.is_deleted(actor),
-        hidden: vm.filtered_from_view(actor, view, hud_drawn),
+        seen,
         attachment: bone_attachment(vm, actor, names),
         emitters_disabled: emitters_disabled(vm, actor),
         look: actor_look(vm, actor),

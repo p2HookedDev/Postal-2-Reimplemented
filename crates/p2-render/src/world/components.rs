@@ -27,6 +27,13 @@ pub const UNSEEN_LAYER: usize = 12;
 
 pub const CHILD_SCENE_LAYER: usize = 13;
 
+/// Drawn only by mirror and warp portal cameras: the viewer's own pawn, which the main view hides by the owner rule.
+pub const MIRRORED_LAYER: usize = 14;
+
+/// Moves an entity's draws from the world layer to `MIRRORED_LAYER`.
+#[derive(Component)]
+pub struct Mirrored;
+
 #[derive(Component)]
 pub struct SunShadow;
 

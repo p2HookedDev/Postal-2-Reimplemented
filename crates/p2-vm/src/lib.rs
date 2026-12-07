@@ -66,7 +66,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub use actor_natives::{ActorFx, FluidHit, FluidPling, HeadLoss, MovieState, NEAR_CLIPPING_PLANE, PersonHit};
 pub use canvas::{CanvasItem, SlotPlan, call_slots, slot_plans};
 pub use enums::{ERenderStyle, ESoundOcclusion, FluidType};
-pub use input::{KeyChange, PlayerView};
+pub use input::{KeyChange, PlayerView, ViewScene};
 pub use config::{RENDER_DEVICE, VIEWPORT_MANAGER, WindowRequest, ini_truthy};
 use p2_script::{Layouts, StructLayout, Type};
 
@@ -259,6 +259,7 @@ pub(crate) struct HostIo {
     pub(crate) client: client::Client,
     pub(crate) configs: config::Configs,
     pub(crate) fullscreen: Option<bool>,
+    pub(crate) viewport: Option<([u32; 2], bool)>,
     pub(crate) music_handle: i32,
     pub(crate) save_dir: Option<std::path::PathBuf>,
     pub(crate) saved_slots: FxHashSet<i32>,

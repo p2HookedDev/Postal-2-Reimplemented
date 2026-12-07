@@ -30,11 +30,11 @@ use bevy::transform::components::Transform;
 use p2_math::Vector;
 use p2_render_cpu::MeshLight;
 
-use crate::world::components::{CASTER_LAYER, CanvasDrawn, FollowActor, FollowBone, MOVER_LAYER, OVERLAY_LAYERS, RESTING_PROP_LAYER, STATIC_CASTER_LAYER, SUN_VIEW_LAYER, SceneView, SunShadow, UNSEEN_LAYER};
+use crate::world::components::{CASTER_LAYER, CanvasDrawn, FollowActor, FollowBone, MIRRORED_LAYER, MOVER_LAYER, OVERLAY_LAYERS, RESTING_PROP_LAYER, STATIC_CASTER_LAYER, SUN_VIEW_LAYER, SceneView, SunShadow, UNSEEN_LAYER};
 use p2_host::settings::{MODERN_RELIEF, MODERN_SPECULAR, ModernLevel, Settings};
 use crate::world::material_class::level_bits;
 use crate::world::level_collision::LevelCollision;
-use crate::world::view::{HudCamera, NoSunCast, OverlayCamera};
+use crate::world::view::{ChildCamera, HudCamera, NoSunCast, OverlayCamera};
 use crate::lighting::actor_light::{ActorLitMaterial, HardwareLighting, SunSet, settle_step};
 use crate::world::blended::OpaqueDecals;
 use crate::world::lightmapped::{BakedLight, LightmappedMaterial};
@@ -71,7 +71,8 @@ impl Plugin for ModernGraphicsPlugin {
                 (follow_map_lights, sun_shadows, follow_sun).chain(),
                 view_ambient.after(crate::lighting::probes::follow_probes),
                 (watch_props, sun_casters).chain(),
-                overlay_light.after(apply).after(sun_shadows).after(view_ambient),
+                overlay_light.after(apply).after(sun_shadows),
+                follow_view_light.after(apply).after(view_ambient),
             )
                 .in_set(ModernGraphicsSystems::Apply),
         );
@@ -530,15 +531,33 @@ fn sun_view_cascades(mut suns: Query<&mut Cascades, With<SunShadow>>, views: Que
 fn overlay_light(
     settings: Res<Settings>,
     suns: Query<&DirectionalLight>,
-    scenes: Query<(&AmbientLight, Option<&ShadowFilteringMethod>), (With<SceneView>, Without<OverlayCamera>)>,
-    mut overlays: Query<(&mut RenderLayers, &mut AmbientLight, &mut ShadowFilteringMethod), (With<OverlayCamera>, Without<SceneView>)>,
+    scenes: Query<(), (With<SceneView>, Without<OverlayCamera>)>,
+    mut overlays: Query<&mut RenderLayers, (With<OverlayCamera>, Without<SceneView>)>,
 ) {
-    let scene = scenes.single().ok();
-    let sees_sun = scene.is_some() && settings.modern_graphics() && suns.iter().filter(|sun| sun.shadow_maps_enabled).count() <= 1;
-    for (mut layers, mut own_ambient, mut own_filter) in &mut overlays {
+    let sees_sun = !scenes.is_empty() && settings.modern_graphics() && suns.iter().filter(|sun| sun.shadow_maps_enabled).count() <= 1;
+    for mut layers in &mut overlays {
         let wanted = if sees_sun { layers.clone().with(SUN_VIEW_LAYER) } else { layers.clone().without(SUN_VIEW_LAYER) };
         layers.set_if_neq(wanted);
-        let Some((ambient, filter)) = scene else { continue };
+    }
+}
+
+/// Our shaders read the ambient light's alpha as the probe spacing, so a camera with Bevy's default draws black.
+/// `Hdr` too: a mirror camera made at a map load came after `apply`'s last run.
+fn follow_view_light(
+    mut commands: Commands,
+    scenes: Query<(&AmbientLight, Option<&ShadowFilteringMethod>, Has<Hdr>), (With<SceneView>, Without<OverlayCamera>, Without<ChildCamera>)>,
+    mut followers: Query<(Entity, &mut AmbientLight, &mut ShadowFilteringMethod, Has<Hdr>), (Or<(With<OverlayCamera>, With<ChildCamera>)>, Without<SceneView>)>,
+) {
+    let Ok((ambient, filter, hdr)) = scenes.single() else { return };
+    for (entity, mut own_ambient, mut own_filter, own_hdr) in &mut followers {
+        if hdr != own_hdr {
+            let mut camera = commands.entity(entity);
+            if hdr {
+                camera.insert(Hdr);
+            } else {
+                camera.remove::<Hdr>();
+            }
+        }
         own_filter.set_if_neq(filter.copied().unwrap_or_default());
         if own_ambient.color != ambient.color || own_ambient.brightness != ambient.brightness {
             *own_ambient = ambient.clone();
@@ -670,7 +689,8 @@ fn is_see_through(entity: &EntityWorldMut) -> bool {
 }
 
 fn caster_layers(layers: &RenderLayers, casts: bool, mover: bool) -> RenderLayers {
-    let world = layers.intersects(&RenderLayers::from_layers(&[0, CASTER_LAYER, UNSEEN_LAYER])) && !layers.intersects(&RenderLayers::from_layers(&OVERLAY_LAYERS));
+    let world = layers.intersects(&RenderLayers::from_layers(&[0, CASTER_LAYER, UNSEEN_LAYER]))
+        && !layers.intersects(&RenderLayers::from_layers(&OVERLAY_LAYERS).with(MIRRORED_LAYER));
     let casts = casts && world;
     let on_layer = |layers: RenderLayers, layer: usize, wanted: bool| if wanted { layers.with(layer) } else { layers.without(layer) };
     let tagged = on_layer(on_layer(layers.clone(), CASTER_LAYER, casts), MOVER_LAYER, casts && mover);

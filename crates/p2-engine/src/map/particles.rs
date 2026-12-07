@@ -225,7 +225,7 @@ impl Particles {
                         format!("{:?} {name}: {} live{paused}", e.props().kind, e.live_particles())
                     })
                     .collect();
-                let hidden = actor.hidden;
+                let hidden = actor.hidden();
                 Some((angle, ParticleReport { name: p.name.clone(), distance, hidden, unseen: !p.drawn, zone_culled: !p.zone_seen, overlay: p.overlay, emitters }))
             })
             .collect();
@@ -283,7 +283,7 @@ fn emitter_turn(place: Option<(Vector, p2_math::Rotator)>, actor: &crate::play::
         place: place.map(|(location, _)| location),
         step: (step > 0.0 && place.is_some()).then_some(step * actor.time_scale),
         shown,
-        hidden: actor.hidden || place.is_none(),
+        hidden: actor.hidden() || place.is_none(),
         here: Vec3::from(to_bevy(location)),
         seen: false,
         seen_box: None,

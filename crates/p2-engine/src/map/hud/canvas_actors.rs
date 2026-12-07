@@ -120,7 +120,7 @@ impl Session {
                 }
                 continue;
             };
-            let visibility = if base.slot.is_none() || actor.hidden { Visibility::Hidden } else { Visibility::Inherited };
+            let visibility = if base.slot.is_none() || actor.hidden() { Visibility::Hidden } else { Visibility::Inherited };
             if *shown != visibility {
                 *shown = visibility;
             }

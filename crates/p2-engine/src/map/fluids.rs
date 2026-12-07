@@ -168,7 +168,7 @@ fn update_fluids(t: &mut FluidParams) {
             fluid.surface.pling(pling.position, pling.strength, pling.radius);
         }
         if let Some(actor) = world.actor(fluid.object) {
-            let shown = !(actor.gone || actor.hidden);
+            let shown = !(actor.gone || actor.hidden());
             if shown != fluid.shown {
                 fluid.shown = shown;
                 t.commands.entity(fluid.entity).try_insert(if shown { Visibility::Inherited } else { Visibility::Hidden });
