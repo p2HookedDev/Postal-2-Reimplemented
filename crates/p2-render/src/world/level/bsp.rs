@@ -6,7 +6,7 @@ use bevy::material::AlphaMode;
 use bevy::math::{UVec2, Vec3};
 use bevy::mesh::Mesh;
 use bevy::transform::components::Transform;
-use p2_assets::{Blending, Model, ModelPolygon, poly_flags};
+use p2_assets::{Model, ModelPolygon, poly_flags};
 use p2_bevy_assets::{TextureDecode, model_polygons_to_mesh, texture_image, to_bevy};
 use p2_bevy_assets::library::Game;
 use p2_package::PackageId;
@@ -15,7 +15,9 @@ use super::{MaterialCache, PendingAssets, SceneAssets};
 use super::static_meshes::grid_cell;
 use crate::lighting::lamps::grid::{ShadowSurface, chart_polygons};
 use crate::world::level_collision::{MaskedCaster, masked_triangles};
-use crate::world::scene::{MaterialImages, ModelView, SectionView, ZoneCulled, points_box};
+use crate::world::scene::{MaterialImages, ModelView, SectionSource, SectionView, ZoneCulled, points_box};
+
+const TWO_SIDED_DRAW: u32 = poly_flags::TWO_SIDED | poly_flags::PORTAL;
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub struct BspKey {
@@ -23,26 +25,26 @@ pub struct BspKey {
     material: i32,
     atlas: Option<usize>,
     flags: u32,
-    zones: Option<Vec<u8>>,
+    pub(crate) zones: Option<Vec<u8>>,
     cell: [i32; 2],
 }
 
-/// Skips invisible surfaces, portals and the fake backdrops a sky zone shows through (unverified).
+/// A portal that is not invisible draws like a two-sided surface, as in retail.
 pub fn bsp_groups<'a>(
     model: &Model,
     polygons: &'a [ModelPolygon],
     sky_zone: Option<u8>,
 ) -> BTreeMap<BspKey, Vec<(&'a ModelPolygon, Option<Vec<[f32; 2]>>)>> {
     let backdrop = if sky_zone.is_some() { poly_flags::FAKE_BACKDROP } else { 0 };
-    let hidden = poly_flags::INVISIBLE | poly_flags::PORTAL | backdrop;
-    let drawing = poly_flags::MASKED | poly_flags::TRANSLUCENT | poly_flags::TWO_SIDED;
+    let hidden = poly_flags::INVISIBLE | backdrop;
+    let drawing = poly_flags::TRANSLUCENT | TWO_SIDED_DRAW | poly_flags::UNLIT;
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for polygon in polygons.iter().filter(|p| p.poly_flags & hidden == 0) {
         let node = model.nodes.get(polygon.node);
         let in_sky = sky_zone.is_some_and(|zone| node.is_some_and(|node| node.zones[1] == zone));
         let translucent = polygon.poly_flags & poly_flags::TRANSLUCENT != 0;
         let zones = node.filter(|_| !in_sky).map(|node| {
-            let mut zones = if polygon.poly_flags & poly_flags::TWO_SIDED == 0 { vec![node.zones[1]] } else { node.zones.to_vec() };
+            let mut zones = if polygon.poly_flags & TWO_SIDED_DRAW == 0 { vec![node.zones[1]] } else { node.zones.to_vec() };
             zones.sort_unstable();
             zones.dedup();
             zones
@@ -102,13 +104,9 @@ pub fn bsp_models(
     for (BspKey { in_sky, material, atlas, flags, zones, .. }, polygons) in groups {
         let (in_sky, material, atlas, flags) = (*in_sky, *material, *atlas, *flags);
         let mut found = cache.images(game, t, id, material);
+        // The masked and translucent flags change nothing on a level surface in retail: its material sets the blend.
         if let Some(MaterialImages { state, .. }) = &mut found {
-            if flags & poly_flags::TRANSLUCENT != 0 {
-                state.blending = Some(Blending::Additive);
-            } else if flags & poly_flags::MASKED != 0 {
-                state.blending = Some(Blending::Masked);
-            }
-            state.two_sided |= flags & poly_flags::TWO_SIDED != 0;
+            state.two_sided |= flags & TWO_SIDED_DRAW != 0;
         }
         textured += polygons.len() * usize::from(found.is_some());
         if let Some(albedo) = found.as_ref().map(|found| found.albedo) {
@@ -118,7 +116,8 @@ pub fn bsp_models(
             AlphaMode::Mask(cutoff @ ..=1.0) => Some((found.image.clone(), cutoff)),
             _ => None,
         });
-        let lightmap = atlas.and_then(|atlas| atlases.get(atlas).cloned().flatten());
+        let unlit = flags & poly_flags::UNLIT != 0;
+        let lightmap = atlas.and_then(|atlas| atlases.get(atlas).cloned().flatten()).filter(|_| !unlit);
         let reads_grid = !in_sky && lightmap.is_some() && !found.as_ref().is_some_and(|found| found.state.unlit);
         lit += polygons.len() * usize::from(lightmap.is_some());
         let size = found.as_ref().and_then(|found| t.image_size(&found.image)).unwrap_or(UVec2::splat(128));
@@ -141,7 +140,9 @@ pub fn bsp_models(
             let zone = zone.map(|(zones, (min, max))| ZoneCulled { zones, min, max, only_from: None });
             let chunks = if flags & poly_flags::TRANSLUCENT == 0 { crate::world::world_pass::chunks_of(&mut mesh) } else { None };
             let section = SectionView::textured(t.add_mesh(mesh), found.clone());
-            let section = SectionView { no_scene_lights: true, lightmap: lightmap.clone().filter(|_| !section.fullbright), chunks, bsp_node, ..section };
+            let fullbright = section.fullbright || unlit;
+            let source = if in_sky { SectionSource::Other } else { SectionSource::LevelBsp };
+            let section = SectionView { no_scene_lights: true, fullbright, source, lightmap: lightmap.clone().filter(|_| !fullbright), chunks, bsp_node, ..section };
             let drawn_by = if in_sky { &mut sky_models } else { &mut models };
             drawn_by.push(ModelView { sections: vec![section], instances: vec![Transform::IDENTITY], zone, casts: !in_sky });
         }

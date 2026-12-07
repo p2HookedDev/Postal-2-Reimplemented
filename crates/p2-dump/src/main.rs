@@ -19,7 +19,7 @@ const SYSTEM_FOLDER: &str = "System";
 const SKY_ZONE_INFO: &str = "SkyZoneInfo";
 const LOCATION: &str = "Location";
 
-const USAGE: &str = "usage: p2-dump <package> [--props | --code | --reach | --zones | --walk | --above | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners";
+const USAGE: &str = "usage: p2-dump <package> [--props | --code | --reach | --zones | --surfaces | --texture <name> | --walk | --above | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners";
 
 const MATERIAL: &str = "Material";
 const COMBINER: &str = "Combiner";
@@ -186,6 +186,75 @@ fn zone_survey(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Resu
         for (key, (count, nearest, low, high)) in leaks {
             writeln!(out, "    {key:?}: {count} {nearest:.0} {low:.0} {high:.0}")?;
         }
+    }
+    Ok(())
+}
+
+fn texture_texels(pkg: &Package, data: &[u8], loader: &Loader, name: &str, out: &mut impl Write) -> anyhow::Result<()> {
+    let index = pkg.exports.iter().position(|export| pkg.name(export.object_name) == name).context("no export of that name")?;
+    let mut objects = Objects::new(loader);
+    let texture = p2_assets::read_texture(&mut objects, Source { package: pkg, data }, index)?;
+    let palette = match texture.palette {
+        Some(palette) => Some(p2_assets::read_palette(pkg, data, pkg.exports.get(usize::try_from(palette - 1)?).context("palette is not an export")?)?),
+        None => None,
+    };
+    let (width, height, texels) = p2_assets::mip_rgba(&texture, 0, palette.as_deref()).context("mip 0 does not decode")?;
+    writeln!(out, "{name}: {:?} {width} x {height}, masked {}, clamp {:?}", texture.format, texture.masked, texture.clamp)?;
+    for y in 0..height {
+        let row = &texels[(y * width) as usize..((y + 1) * width) as usize];
+        writeln!(out, "row {y}: {}", row.iter().map(|[r, g, b, a]| format!("{r},{g},{b},{a}")).collect::<Vec<_>>().join(" "))?;
+    }
+    Ok(())
+}
+
+const PAN_FLAGS: u32 = 0x0000_0600;
+const SAMPLE_MATERIALS: usize = 4;
+
+fn surface_census(pkg: &Package, data: &[u8], loader: &Loader, out: &mut impl Write) -> anyhow::Result<()> {
+    let model = level_model(pkg, data)?;
+    let sky_zones = sky_zone_infos(pkg, &model);
+    let mut zone_of: BTreeMap<usize, u8> = BTreeMap::new();
+    for node in model.nodes.iter().filter(|node| node.num_vertices > 0) {
+        zone_of.entry(node.surface).or_insert(node.zones[1]);
+    }
+    let in_sky = |surface: usize| sky_zones.contains(&zone_of[&surface]);
+    let sky = zone_of.keys().filter(|&&surface| in_sky(surface)).count();
+    writeln!(out, "surfaces {} level {} sky {sky}", zone_of.len(), zone_of.len() - sky)?;
+    for bit in (0..32).map(|shift| 1u32 << shift) {
+        let with: Vec<usize> = zone_of.keys().copied().filter(|&surface| model.surfaces[surface].poly_flags & bit != 0).collect();
+        if with.is_empty() {
+            continue;
+        }
+        let on_sky = with.iter().filter(|&&surface| in_sky(surface)).count();
+        let hidden = poly_flags::INVISIBLE | poly_flags::PORTAL | poly_flags::FAKE_BACKDROP;
+        let shown = with.iter().filter(|&&surface| !in_sky(surface) && model.surfaces[surface].poly_flags & hidden == 0).count();
+        let mut materials: Vec<&str> = Vec::new();
+        for name in with.iter().map(|&surface| pkg.object_name(model.surfaces[surface].material).unwrap_or("-")) {
+            if materials.len() < SAMPLE_MATERIALS && !materials.contains(&name) {
+                materials.push(name);
+            }
+        }
+        writeln!(out, "flag {bit:#010x} level {} shown {shown} sky {on_sky} materials {}", with.len() - on_sky, materials.join(","))?;
+    }
+    let drawn_portals = zone_of.keys().filter(|&&surface| model.surfaces[surface].poly_flags & (poly_flags::PORTAL | poly_flags::INVISIBLE) == poly_flags::PORTAL).count();
+    writeln!(out, "portals drawn {drawn_portals}")?;
+    let mut pan_zones: BTreeMap<u8, usize> = BTreeMap::new();
+    for (&surface, &zone) in &zone_of {
+        if model.surfaces[surface].poly_flags & PAN_FLAGS != 0 {
+            *pan_zones.entry(zone).or_default() += 1;
+        }
+    }
+    let mut objects = Objects::new(loader);
+    let src = Source { package: pkg, data };
+    for (zone, surfaces) in pan_zones {
+        let actor = usize::try_from(model.zones.get(usize::from(zone)).map_or(0, |zone| zone.actor)).ok().and_then(|actor| actor.checked_sub(1));
+        let Some(index) = actor else {
+            writeln!(out, "pan zone {zone} no actor surfaces {surfaces}")?;
+            continue;
+        };
+        let object = objects.read(src, index)?;
+        let class = p2_script::class_name(pkg, &pkg.exports[index]);
+        writeln!(out, "pan zone {zone} {class} u {} v {} surfaces {surfaces}", object.float("TexUPanSpeed"), object.float("TexVPanSpeed"))?;
     }
     Ok(())
 }
@@ -475,6 +544,8 @@ fn main() -> anyhow::Result<()> {
         Some("--props") => dump_properties(&pkg, &data, &mut out)?,
         Some("--reach") => light_reaches(&pkg, &data, &mut out)?,
         Some("--zones") => zone_survey(&pkg, &data, &mut out)?,
+        Some("--surfaces") => surface_census(&pkg, &data, &folder_loader()?, &mut out)?,
+        Some("--texture") => texture_texels(&pkg, &data, &folder_loader()?, &args.next().context(USAGE)?.to_string_lossy(), &mut out)?,
         Some("--walk") => walk_check(&pkg, &data, &folder_loader()?, &mut out)?,
         Some("--above") => above_probe(&pkg, &data, &folder_loader()?, &mut out)?,
         Some("--rig") => {

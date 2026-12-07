@@ -160,13 +160,15 @@ struct DecalWalk {
     base_color_texture_index: i32,
     normal_map_texture_index: i32,
     metallic_roughness_texture_index: i32,
+    gradient_texture_index: i32,
     uv: vec2<f32>,
+    depth: f32,
     tag: u32,
     world_position: vec3<f32>,
 }
 
 fn decal_walk(list: DecalList, world: vec3<f32>) -> DecalWalk {
-    return DecalWalk(list.start - 1, -1, -1, -1, -1, vec2(0.0), 0u, world);
+    return DecalWalk(list.start - 1, -1, -1, -1, -1, -1, vec2(0.0), 0.0, 0u, world);
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
@@ -179,7 +181,9 @@ fn decal_holds(walk: ptr<function, DecalWalk>, decal: i32) -> bool {
     (*walk).base_color_texture_index = i32(mesh_view_bindings::clustered_decals.decals[decal].base_color_texture_index);
     (*walk).normal_map_texture_index = i32(mesh_view_bindings::clustered_decals.decals[decal].normal_map_texture_index);
     (*walk).metallic_roughness_texture_index = i32(mesh_view_bindings::clustered_decals.decals[decal].metallic_roughness_texture_index);
+    (*walk).gradient_texture_index = i32(mesh_view_bindings::clustered_decals.decals[decal].emissive_texture_index);
     (*walk).uv = local.xy * vec2(1.0, -1.0) + vec2(0.5);
+    (*walk).depth = 0.5 - local.z;
     (*walk).tag = mesh_view_bindings::clustered_decals.decals[decal].tag;
     return true;
 }
@@ -1220,7 +1224,7 @@ fn project(pbr_input: PbrInput, list: DecalList, texture: vec3<f32>, color: vec4
     var shine = 1.0;
     var drawn = false;
     while next_pasted_decal(&walk, list, pooled) {
-        let texel = projector_texel(pbr_input, walk.tag, walk.base_color_texture_index, walk.decal, walk.uv, surface);
+        var texel = projector_texel(pbr_input, walk.tag, walk.base_color_texture_index, walk.decal, walk.uv, surface);
         if texel.a < 0.0 {
             continue;
         }
@@ -1230,7 +1234,19 @@ fn project(pbr_input: PbrInput, list: DecalList, texture: vec3<f32>, color: vec4
             shine = clamp(dot(frame, LUMA) / max(dot(base, LUMA), 0.04), 0.0, 2.0);
             drawn = true;
         }
-        let projected = to_display(texel.rgb);
+        var projected = to_display(texel.rgb);
+        if walk.gradient_texture_index >= 0 {
+            // The gradient fades a modulating projection to its colour, an alpha blend's alpha, an added one to black.
+            let fade = decal_texel(walk.gradient_texture_index, vec2(0.5, walk.depth));
+            let mode = walk.tag & 0x7u;
+            if mode == FB_MODULATE {
+                projected = mix(fade.rgb, projected, fade.a);
+            } else if mode == FB_ALPHA_BLEND {
+                texel.a *= fade.a;
+            } else if mode == FB_TRANSLUCENT {
+                projected *= fade.a;
+            }
+        }
         let material = (walk.tag >> 8u) & 0x3u;
         var src = projected;
         if material == PB_MODULATE {

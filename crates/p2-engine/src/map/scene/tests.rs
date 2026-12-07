@@ -344,6 +344,16 @@ fn window_alpha_from_opacity_mask() {
     assert!(drawn.iter().zip(&diffuse).all(|(d, c)| d[..3] == c[..3]));
 }
 #[test]
+fn a_projector_gradient_spans_the_inner_rows_over_the_trace() {
+    let column: Vec<[u8; 4]> = (0..64u8).map(|row| [127, 127, 127, 255 - row * 4]).collect();
+    let fade = projectors::gradient_fade(&column, 1000, 1000.0);
+    assert!(fade.windows(2).all(|pair| pair[0][3] >= pair[1][3]));
+    let (near, far) = (fade[0][3], fade[fade.len() - 1][3]);
+    assert!((251..=253).contains(&near) && (4..=7).contains(&far), "{near} {far}");
+    assert!(fade.iter().all(|texel| texel[..3] == [127; 3]));
+}
+
+#[test]
 fn projector_tag_takes_the_innermost_final_blend() {
     let projector = |material_blending| ProjectorActor {
         texture: String::new(),
@@ -358,8 +368,9 @@ fn projector_tag_takes_the_innermost_final_blend() {
         tagged: false,
         follows: None,
         life: 0.0,
+        gradient: None,
     };
-    let splat = Some(FinalBlend { blending: FrameBufferBlending::AlphaBlend, alpha_ref: Some(10) });
+    let splat =Some(FinalBlend { blending: FrameBufferBlending::AlphaBlend, alpha_ref: Some(10) });
     assert_eq!(projector_tag(&projector(ProjectorBlending::None), splat), PROJECTOR | ALPHA_TEST | 10 << 22 | 2);
     assert_eq!(projector_tag(&projector(ProjectorBlending::Modulate), splat), PROJECTOR | 1 << 8 | 4);
     assert_eq!(projector_tag(&projector(ProjectorBlending::None), None), PROJECTOR | 4);

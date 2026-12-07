@@ -2,6 +2,7 @@ use super::*;
 use super::animated_materials::{Moving, MovingParts, RowSink, write_moving};
 use bevy::asset::AssetId;
 use crate::lighting::actor_light::ActorLitMaterial;
+use crate::world::scene::SectionSource;
 use crate::effects::particle_material::ParticleMaterial;
 
 const ROUGHNESS: f32 = 0.8;
@@ -258,7 +259,7 @@ pub(super) fn scene_section_material(
     } else if let Some(alpha_map) = &section.alpha_map {
         let extension = TerrainLayer { sky: in_sky, ..TerrainLayer::new(alpha_map.clone(), &section.layers) };
         SectionMaterial::Terrain(stores.terrain_layers.add(TerrainLayerMaterial { base: section.layers.lit(standard), extension }))
-    } else if section.lightmap.is_some() {
+    } else if section.lightmap.is_some() || (section.source == SectionSource::LevelBsp && section.fullbright) {
         SectionMaterial::Lightmapped(stores.lightmapped.add(LightmappedMaterial { base: section.layers.lit(standard), extension: BakedLight { sky: in_sky, ..BakedLight::new(&section.layers) } }))
     } else if vertex_lit {
         SectionMaterial::MeshLit(stores.actors.mesh_lit.add(MeshLitMaterial { base: section.layers.lit(standard), extension: DynamicLit { sky: in_sky, ..DynamicLit::new(&section.layers) } }))

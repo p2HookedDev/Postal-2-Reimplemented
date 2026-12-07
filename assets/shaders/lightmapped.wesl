@@ -3,6 +3,7 @@ import bevy_pbr::{
         pbr_functions::alpha_discard,
         pbr_fragment::pbr_input_from_standard_material,
         forward_io::{VertexOutput, FragmentOutput},
+        pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
         mesh_view_bindings::{view, clustered_lights},
         clustered_forward as clustering,
     },
@@ -61,8 +62,9 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     var out: FragmentOutput;
     let color = pbr_input.material.base_color;
     let normal = normalize(pbr_input.world_normal);
+    let unlit = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u;
     let sun = sun_index();
-    let modern = is_modern(layers.detail.z) && sun_found(sun);
+    let modern = !unlit && is_modern(layers.detail.z) && sun_found(sun);
     let darken = layers.blend.x != 0.0;
     let glass = modern && is_see_through(pbr_input.material.flags);
     let pooled = !darken && !glass;
@@ -77,14 +79,17 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         surface = shaded.rgb;
         alpha = shaded.a;
     } else {
-        surface = lit_color(layers, select(wet_color(color.rgb, pool), color.rgb, darken), view.exposure * pbr_input.lightmap_light);
+        let light = select(view.exposure * pbr_input.lightmap_light, vec3(1.0), unlit);
+        surface = lit_color(layers, select(wet_color(color.rgb, pool), color.rgb, darken), light);
     }
     let layered = apply_layers(plain, vec4(surface, alpha), base_alpha, pbr_input, layers);
     var lit = layered.rgb;
 
     var passes = vec3(0.0);
-    for (var i = ranges.first_point_light_index_offset; i < ranges.first_spot_light_index_offset; i++) {
-        passes += light_pass(clustering::get_clusterable_object_id(i), pbr_input.world_position.xyz, normal);
+    if !unlit {
+        for (var i = ranges.first_point_light_index_offset; i < ranges.first_spot_light_index_offset; i++) {
+            passes += light_pass(clustering::get_clusterable_object_id(i), pbr_input.world_position.xyz, normal);
+        }
     }
     if any(passes > vec3(0.0)) {
         let shown = select(color.rgb, wet_color(color.rgb, pool), pooled);

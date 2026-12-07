@@ -441,6 +441,7 @@ pub struct ProjectorActor {
     pub tagged: bool,
     pub follows: Option<ObjectId>,
     pub life: f32,
+    pub gradient: Option<String>,
 }
 
 pub const PROJECT_BSP: u8 = 1;
@@ -480,6 +481,7 @@ pub fn projector_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Proje
         .fold(0, |bits, (_, _, bit)| bits | bit)),
         tagged: vm.store.name_of(actor, Prop::ProjectTag) != p2_vm::NameId::NONE,
         follows: vm.projector_follows(actor),
+        gradient: vm.store.flag_of(actor, Prop::bGradient).then(|| object_path(vm, actor, Prop::GradientTexture)).flatten(),
     })
 }
 

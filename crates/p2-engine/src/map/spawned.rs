@@ -515,7 +515,8 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
                     projector.blending,
                     projector.material_blending
                 );
-                let decal = ClusteredDecal { base_color_texture: Some(image), tag, ..Default::default() };
+                let gradient = projector.gradient.as_deref().and_then(|path| gradient_image(game, path, &projector, size)).map(|image| t.images.add(image));
+                let decal = ClusteredDecal { base_color_texture: Some(image), emissive_texture: gradient, tag, ..Default::default() };
                 let entity = t.commands.spawn((MapScoped, decal, transform, p2_render::effects::wounds::DecalAge::new(tag, projector.life, &projector.texture))).id();
                 if let Some(old) = projectors.dynamic_decals.insert(actor, entity) {
                     t.commands.entity(old).despawn();

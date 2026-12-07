@@ -114,6 +114,7 @@ fn sector_sections(
             chunks,
             world_pass: crate::world::scene::WorldPassUse::Drawn,
             bsp_node: None,
+            source: crate::world::scene::SectionSource::Other,
             terrain_layer: None,
         }
     };

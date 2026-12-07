@@ -126,7 +126,14 @@ pub struct SectionView {
     pub chunks: Option<Arc<[crate::world::world_pass::Chunk]>>,
     pub world_pass: WorldPassUse,
     pub bsp_node: Option<usize>,
+    pub source: SectionSource,
     pub terrain_layer: Option<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SectionSource {
+    LevelBsp,
+    Other,
 }
 
 #[derive(Clone)]
@@ -188,6 +195,7 @@ impl SectionView {
             chunks: None,
             world_pass: WorldPassUse::Drawn,
             bsp_node: None,
+            source: SectionSource::Other,
             terrain_layer: None,
         }
     }
@@ -198,13 +206,14 @@ impl SectionView {
 
     pub fn material_key(&self) -> String {
         format!(
-            "{:?} {:?} {} {:?} {} {:?} {} {:?} {:?} {:?} {:?}",
+            "{:?} {:?} {} {:?} {} {:?} {:?} {} {:?} {:?} {:?} {:?}",
             self.texture.as_ref().map(Handle::id),
             self.glow.as_ref().map(Handle::id),
             self.layers.key(),
             self.alpha_mode,
             self.no_scene_lights,
             self.lightmap.is_some(),
+            self.source,
             self.two_sided,
             self.uv,
             self.tint,

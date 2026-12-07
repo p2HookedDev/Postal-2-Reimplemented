@@ -79,6 +79,7 @@ properties!(
     Bone, StaticMeshInstance, AntiPortal,
     Texture,
     Actions, StartControlPoint, EndControlPoint, FluidXSize, FluidYSize, FluidGridSpacing, FluidGridType, ProjTexture, FOV, MaxTraceDistance,
+    bGradient, GradientTexture,
     Material, Material1, Material2, Diffuse, SelfIllumination, CombineOperation, AlphaOperation, Mask, InvertMask, Modulate2X,
     Modulate4X,
     ForcedVisibilityZoneTag, bAcceptsProjectors, AmbientHue, AmbientSaturation, AmbientBrightness, bDistanceFog,

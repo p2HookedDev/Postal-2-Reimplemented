@@ -90,6 +90,16 @@ fn opaque_bsp_splits_by_zone_but_for_zone_0() {
 }
 
 #[test]
+fn a_portal_draws_from_both_zones_unless_invisible() {
+    let model = Model { nodes: vec![bsp_node([3, 4])], ..Model::default() };
+    let polygon = |poly_flags| ModelPolygon { node: 0, surface: 0, material: 1, poly_flags, normal: [0.0; 3], positions: vec![[0.0; 3]], uvs: Vec::new() };
+    let polygons = [polygon(poly_flags::PORTAL), polygon(poly_flags::PORTAL | poly_flags::INVISIBLE)];
+    let groups = bsp_groups(&model, &polygons, None);
+    assert_eq!(groups.values().map(Vec::len).sum::<usize>(), 1);
+    assert!(groups.keys().all(|key| key.zones.as_deref() == Some(&[3, 4][..])));
+}
+
+#[test]
 fn only_translucent_bsp_splits_by_place() {
     let node = bsp_node([1, 1]);
     let model = Model { nodes: vec![node], ..Model::default() };
