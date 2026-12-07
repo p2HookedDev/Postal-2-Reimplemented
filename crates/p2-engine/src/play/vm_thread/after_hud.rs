@@ -23,8 +23,7 @@ impl Simulation {
             self.lights
                 .iter()
                 .filter(|&&actor| vm.store.flag_of(actor, Prop::bDynamicLight))
-                .filter_map(|&actor| crate::actors::mesh_light(vm, actor))
-                .map(|light| clock.animate(light, now)),
+                .filter_map(|&actor| Some((actor, clock.animate(crate::actors::mesh_light(vm, actor)?, now)))),
         );
     }
 

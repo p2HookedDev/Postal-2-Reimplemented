@@ -94,7 +94,7 @@ impl PlayWorld {
     }
 
     pub(crate) fn present_step(&mut self, step: f32) {
-        self.frame.step = step;
+        (self.frame.step, self.frame_time) = (step, step);
     }
 
     pub(crate) fn read_pose(&mut self, actor: ObjectId, pose: Option<ActorPose>) {
@@ -125,6 +125,8 @@ pub struct PlayWorld {
     pub(crate) movie_status: Vec<MovieStatus>,
     pub(super) seconds: f32,
     pub(super) fresh: bool,
+    /// This frame's own step, so what the host moves itself (particles) moves every frame, not every presented tick.
+    pub(super) frame_time: f32,
 }
 
 const GLIDE_REACH: f32 = 600.0;
@@ -258,6 +260,7 @@ impl PlayWorld {
             watched: FxHashSet::default(),
             seconds: 0.0,
             fresh: false,
+            frame_time: 0.0,
         }
     }
 

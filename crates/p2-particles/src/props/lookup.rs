@@ -113,6 +113,8 @@ impl EmitterProperties {
         read!(lookup, "MinSquaredVelocity", p.min_squared_velocity, f);
         read!(lookup, "AlphaTest", p.alpha_test, b);
         read!(lookup, "AlphaRef", p.alpha_ref, i);
+        read!(lookup, "ZTest", p.z_test, b);
+        read!(lookup, "ZWrite", p.z_write, b);
         read!(lookup, "DisableFogging", p.disable_fogging, b);
         read!(lookup, "LocationShapeExtend", p.location_shape_extend, by_index(ShapeExtend::BY_INDEX, ShapeExtend::Other));
         read!(lookup, "LineStart", p.line_start, v3);

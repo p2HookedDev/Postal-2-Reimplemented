@@ -18,12 +18,13 @@ pub enum DebugView {
     Normals = 8,
     Albedo = 9,
     GlassMirror = 10,
+    CachedLamps = 11,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Off, Self::Lighting, Self::Sun, Self::SkySeen, Self::Lamps, Self::UnshadowedLamps, Self::Bounce, Self::Occlusion, Self::Normals,
-        Self::Albedo, Self::GlassMirror,
+        Self::Albedo, Self::GlassMirror, Self::CachedLamps,
     ];
 
     pub fn name(self) -> &'static str {
@@ -39,6 +40,7 @@ impl DebugView {
             Self::Normals => "normals",
             Self::Albedo => "albedo",
             Self::GlassMirror => "glass mirror",
+            Self::CachedLamps => "cached lamp visibility",
         }
     }
 
@@ -64,5 +66,6 @@ mod tests {
     fn the_shader_reads_the_view_where_it_is_packed() {
         assert_eq!(crate::gpu::shaders::shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/surface.wesl")), "DEBUG_VIEW_SHIFT"), f64::from(DEBUG_VIEW_SHIFT));
         assert_eq!(crate::gpu::shaders::shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/surface.wesl")), "GLASS_VIEW"), f64::from(DebugView::GlassMirror as u8));
+        assert_eq!(crate::gpu::shaders::shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/surface.wesl")), "CACHED_LAMPS_VIEW"), f64::from(DebugView::CachedLamps as u8));
     }
 }

@@ -389,6 +389,7 @@ fn gather_input(time: Res<Time>, mut play: ResMut<Play>, mut input: ResMut<Playe
     play.unstepped += frame_step;
     play.tick_debt = (play.tick_debt + time.delta_secs()).min(TICK_PERIOD * 2.0);
     world.shown.frame(frame_step);
+    world.frame_time = frame_step;
 }
 
 fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<PlayerInput>, drawn: DrawnActors) {
@@ -400,6 +401,7 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
         if held {
             play.waited = 0.0;
             play.backlog.drop_held_input();
+            world.frame_time = 0.0;
         }
         world.changed.clear();
         world.frame.step = 0.0;
@@ -543,8 +545,10 @@ fn publish_actor_frames(play: Res<Play>, mut lit: Query<(&p2_render::lighting::a
     }
 }
 
-fn publish_frame_lights(play: Res<Play>, frame: ResMut<p2_render::lighting::bsp_light::FrameLights>) {
-    p2_render::lighting::bsp_light::FrameLights::publish(frame, play.world().map_or(&[][..], |world| world.dynamic_lights()));
+fn publish_frame_lights(play: Res<Play>, frame: ResMut<p2_render::lighting::bsp_light::FrameLights>, mut lights: Local<Vec<p2_render_cpu::MeshLight>>) {
+    lights.clear();
+    lights.extend(play.world().into_iter().flat_map(PlayWorld::dynamic_lights));
+    p2_render::lighting::bsp_light::FrameLights::publish(frame, &lights);
 }
 
 fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_facts::FrameFacts>, mut culls: Local<FxHashMap<ObjectId, f32>>, mut generation: Local<Option<u64>>) {

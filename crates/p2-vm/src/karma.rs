@@ -62,10 +62,11 @@ impl<L: LoaderRef> Vm<L> {
         let slow = self.karma.ragdolls.bodies().filter(|&(_, id)| !world.is_sleeping(id) && world.is_slow(id)).count();
         let (old, old_awake) = self.karma.ragdolls.bodies_older_than(OLD_CORPSE_TICKS).fold((0, 0), |(parts, awake), id| (parts + 1, awake + usize::from(!world.is_sleeping(id))));
         let (limbs, _, limbs_awake) = count(&mut self.karma.limbs.bodies());
-        let flying = self.karma.limbs.bodies().filter(|&(actor, _)| self.store.physics_of(actor) == Some(EPhysics::Projectile)).count();
+        let flying = |class| self.karma.limbs.bodies().filter(|&(actor, _)| self.store.physics_of(actor) == Some(EPhysics::Projectile) && self.store.is_a(actor, class)).count();
+        let (limbs_flying, boltons_flying) = (flying(self.script.lookups.class_names.limb), flying(self.script.lookups.class_names.bolton_part));
         let (others, _, others_awake) = count(&mut self.karma.bodies.iter().map(|(&actor, body)| (actor, body.id)));
         format!(
-            "{ragdolls} ragdolls of {parts} parts ({parts_awake} awake, {slow} of them slow; over {OLD_CORPSE_TICKS} ticks old: {old} parts, {old_awake} awake), {wakes} wake calls, rest broken {moved} times by a move and {turned} by a turn, {limbs} limbs and bolt-ons ({limbs_awake} awake, {flying} flying), {others} other bodies ({others_awake} awake)"
+            "{ragdolls} ragdolls of {parts} parts ({parts_awake} awake, {slow} of them slow; over {OLD_CORPSE_TICKS} ticks old: {old} parts, {old_awake} awake), {wakes} wake calls, rest broken {moved} times by a move and {turned} by a turn, {limbs} limbs and bolt-ons ({limbs_awake} awake; flying: {limbs_flying} limbs, {boltons_flying} bolt-ons), {others} other bodies ({others_awake} awake)"
         )
     }
 }

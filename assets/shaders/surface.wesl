@@ -59,6 +59,8 @@ struct ModernLight {
 
 // debug_view.rs holds the same number.
 const DEBUG_VIEW_SHIFT: u32 = 12u;
+// Matches `CachedLamps` in `debug_view.rs`.
+const CACHED_LAMPS_VIEW: u32 = 11u;
 const DEBUG_GREY: f32 = 0.5;
 
 const POOL_REFLECTANCE: f32 = 0.02;
@@ -200,6 +202,7 @@ fn debug_shade(incoming: ModernLight, color: vec4<f32>, normal: vec3<f32>, dynam
         case 6u: { shown = grey * sqrt(around.fills * around.fills + lamps.bounce); }
         case 7u: { shown = vec3(incoming.occlusion); }
         case 8u: { shown = normal * 0.5 + 0.5; }
+        case CACHED_LAMPS_VIEW: { shown = vec3(DEBUG_GREY * dot(lamps.cached, LUMINANCE)); }
         default: {}
     }
     return vec4(to_linear(shown), color.a);

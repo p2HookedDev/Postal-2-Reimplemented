@@ -137,6 +137,16 @@ pub struct ParticleParams {
 const UV_IDENTITY: [Vec4; 2] = [Vec4::X, Vec4::Y];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ParticleDepth {
+    pub test: bool,
+    pub write: bool,
+}
+
+impl ParticleDepth {
+    pub const TESTED: Self = Self { test: true, write: false };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ParticleShape {
     Sprites,
     MeshSection { two_sided: bool },
@@ -156,7 +166,7 @@ pub struct ParticleMaterial {
     #[sampler(6)]
     pub sun_levels: Option<Handle<Image>>,
     pub style: DrawStyle,
-    pub no_depth: bool,
+    pub depth: ParticleDepth,
     pub soft_edge: bool,
     pub light: SpriteLight,
     pub sky: bool,
@@ -168,7 +178,7 @@ pub struct SharedParticleKey {
     texture: AssetId<Image>,
     sprites: AssetId<ShaderBuffer>,
     params: [u32; 5],
-    no_depth: bool,
+    depth: ParticleDepth,
     soft_edge: bool,
     light: SpriteLight,
     sky: bool,
@@ -182,7 +192,7 @@ impl ParticleMaterial {
             texture: self.texture.id(),
             sprites: self.sprites.id(),
             params: [style, alpha_ref.to_bits(), alpha_test, blend_frames, fogged],
-            no_depth: self.no_depth,
+            depth: self.depth,
             soft_edge: self.soft_edge,
             light: self.light,
             sky: self.sky,
@@ -203,7 +213,7 @@ impl ParticleMaterial {
             uv: UV_IDENTITY,
         };
         let soft_edge = props.use_direction_as == DirectionUsage::None && props.draw_style != DrawStyle::Regular;
-        Self { texture, params, sprites: PARTICLE_SPRITES, sun_levels: None, style: props.draw_style, no_depth: false, soft_edge, light: sprite_light(props.draw_style, "", props.use_direction_as), sky: false, shape: ParticleShape::Sprites }
+        Self { texture, params, sprites: PARTICLE_SPRITES, sun_levels: None, style: props.draw_style, depth: ParticleDepth { test: props.z_test, write: props.z_write }, soft_edge, light: sprite_light(props.draw_style, "", props.use_direction_as), sky: false, shape: ParticleShape::Sprites }
     }
 
     pub(crate) fn sprite(texture: Handle<Image>, blend: SpriteBlend) -> Self {
@@ -215,13 +225,13 @@ impl ParticleMaterial {
             SpriteBlend::Modulated => (DrawStyle::Modulated, 0.0, 0),
         };
         let params = ParticleParams { style: style as u32, alpha_ref, alpha_test, blend_frames: 0, fogged: 1, soft: 0.0, lit: 0, uv: UV_IDENTITY };
-        Self { texture, params, sprites: PARTICLE_SPRITES, sun_levels: None, style, no_depth: false, soft_edge: false, light: SpriteLight::SelfLit, sky: false, shape: ParticleShape::Sprites }
+        Self { texture, params, sprites: PARTICLE_SPRITES, sun_levels: None, style, depth: ParticleDepth::TESTED, soft_edge: false, light: SpriteLight::SelfLit, sky: false, shape: ParticleShape::Sprites }
     }
 
     pub fn corona(texture: Handle<Image>) -> Self {
         let mut material = Self::sprite(texture, SpriteBlend::Translucent);
         material.params.fogged = 0;
-        material.no_depth = true;
+        material.depth.test = false;
         material.sprites = CORONA_COLORS;
         material
     }
@@ -293,7 +303,7 @@ pub(crate) fn sprite_blend(blending: Option<Blending>, style: Option<ERenderStyl
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ParticleKey {
     style: DrawStyle,
-    no_depth: bool,
+    depth: ParticleDepth,
     tagged_color: bool,
     sky: bool,
     shape: ParticleShape,
@@ -301,7 +311,7 @@ pub struct ParticleKey {
 
 impl From<&ParticleMaterial> for ParticleKey {
     fn from(material: &ParticleMaterial) -> Self {
-        Self { style: material.style, no_depth: material.no_depth, tagged_color: material.sprites.id() == CORONA_COLORS.id(), sky: material.sky, shape: material.shape }
+        Self { style: material.style, depth: material.depth, tagged_color: material.sprites.id() == CORONA_COLORS.id(), sky: material.sky, shape: material.shape }
     }
 }
 
@@ -353,8 +363,11 @@ impl Material for ParticleMaterial {
         }
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
             depth.bias = DepthBiasState { constant: PARTICLE_DEPTH_BIAS.0, slope_scale: PARTICLE_DEPTH_BIAS.1, clamp: 0.0 };
-            if key.bind_group_data.no_depth {
+            if !key.bind_group_data.depth.test {
                 depth.depth_compare = CompareFunction::Always.into();
+            }
+            if key.bind_group_data.depth.write {
+                depth.depth_write_enabled = true.into();
             }
         }
         if let Some(target) = descriptor.fragment.as_mut().and_then(|fragment| fragment.targets.first_mut()).and_then(Option::as_mut) {
@@ -384,10 +397,17 @@ pub(crate) fn particle_blend(style: DrawStyle) -> BlendState {
 #[cfg(test)]
 mod tests {
     use super::{
-        Blending, DirectionUsage, DrawStyle, Handle, LIT_LYING, ParticleMaterial, ERenderStyle, SOFT_UNITS_PER_LEVEL, SpriteBlend, modern_params,
-        sprite_blend, takes_light,
+        Blending, DirectionUsage, DrawStyle, Handle, LIT_LYING, ParticleDepth, ParticleMaterial, ERenderStyle, SOFT_UNITS_PER_LEVEL, SpriteBlend,
+        modern_params, sprite_blend, takes_light,
     };
     use p2_particles::EmitterProperties;
+
+    #[test]
+    fn an_emitter_draws_with_its_own_depth_test_and_depth_write() {
+        let depth = |z_test, z_write| ParticleMaterial::new(Handle::default(), &EmitterProperties { z_test, z_write, ..EmitterProperties::default() }).depth;
+        assert_eq!(depth(true, false), ParticleDepth::TESTED);
+        assert_eq!(depth(false, true), ParticleDepth { test: false, write: true });
+    }
 
     #[test]
     fn the_shader_tells_a_lying_sprite_by_the_same_number() {

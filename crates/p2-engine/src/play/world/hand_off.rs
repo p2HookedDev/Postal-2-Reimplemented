@@ -21,8 +21,12 @@ impl PlayWorld {
         self.watched.iter().copied()
     }
 
-    pub fn dynamic_lights(&self) -> &[p2_render_cpu::MeshLight] {
-        &self.frame.dynamic_lights
+    /// Each light at its actor's shown place, which glides between ticks; the tick's place when it is not shown.
+    pub fn dynamic_lights(&self) -> impl Iterator<Item = p2_render_cpu::MeshLight> + '_ {
+        self.frame.dynamic_lights.iter().map(|&(actor, light)| match self.place(actor) {
+            Some((location, rotation)) => p2_render_cpu::MeshLight { location, rotation, ..light },
+            None => light,
+        })
     }
 
     pub fn glows(&self) -> &[p2_render::world::frame_facts::GlowSource] {
@@ -125,9 +129,9 @@ impl PlayWorld {
         self.frame.pointer
     }
 
-    /// Returns 0 after the first call in a frame, so a frame's step is simulated once.
-    pub fn take_step(&mut self) -> f32 {
-        let step = std::mem::take(&mut self.frame.step);
+    /// This frame's own step, 0 after the first call in a frame (so it is simulated once) and while paused.
+    pub fn take_frame_time(&mut self) -> f32 {
+        let step = std::mem::take(&mut self.frame_time);
         if self.frame.paused { 0.0 } else { step }
     }
 

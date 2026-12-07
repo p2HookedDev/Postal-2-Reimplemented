@@ -20,6 +20,7 @@ struct LampLight {
     bounce: vec3<f32>,
     sky: vec4<f32>,
     unshadowed: vec3<f32>,
+    cached: vec3<f32>,
 }
 
 fn fresnel_five(cosine: f32) -> f32 {

@@ -28,7 +28,7 @@ pub struct VmFrame {
     pub(super) hud: Arc<[CanvasItem]>,
     pub(super) canvas_models: Vec<(ObjectId, CanvasModel)>,
     pub(super) forces: Vec<ActorForce>,
-    pub(super) dynamic_lights: Vec<p2_render_cpu::MeshLight>,
+    pub(super) dynamic_lights: Vec<(ObjectId, p2_render_cpu::MeshLight)>,
     pub(super) glows: Vec<p2_render::world::frame_facts::GlowSource>,
     pub(super) level_time: f32,
     pub(super) person_hits: Vec<p2_vm::PersonHit>,

@@ -22,7 +22,7 @@ import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
 @group(1) @binding(5) var pass_atlas_sampler: sampler;
 
 fn no_lamps() -> LampLight {
-    return LampLight(vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec4(-1.0, 0.0, 0.0, 0.0), vec3(0.0));
+    return LampLight(vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec4(-1.0, 0.0, 0.0, 0.0), vec3(0.0), vec3(0.0));
 }
 
 // Constants here mirror `lamps.rs`, the files under `lamps/` and `material_class.rs`.
@@ -612,6 +612,7 @@ fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: 
         let lamp_gives = lamp.shown * (lamp.facing * walled);
         unshaded += lamp_gives;
         sum.unshadowed += select(vec3(0.0), lamp_gives, unit < 1.0);
+        sum.cached += select(vec3(0.0), lamp_gives, from_cache && unit >= 1.0);
         given += lamp_gives * lamp_gives;
         reaching += lamp_gives * lamp_gives * (shadow / max(walled, 1e-4));
         if shadow <= 0.0 {

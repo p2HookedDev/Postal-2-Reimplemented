@@ -404,3 +404,13 @@ fn cull_distances_are_rebuilt_only_for_a_new_world_or_a_changed_actor() {
     world.run_system(system).expect("the facts are published");
     assert_eq!(facts(&world), (built.wrapping_add(1), Some(800.0)));
 }
+
+#[test]
+fn a_dynamic_light_is_drawn_at_its_actors_shown_place() {
+    let (carried, alone) = (ObjectId::from_index(1), ObjectId::from_index(2));
+    let mut world = PlayWorld::with_actors([(carried, ActorSnapshot::kept_at([30.0, 0.0, 0.0], None))]);
+    let tick = p2_render_cpu::MeshLight { location: [10.0, 0.0, 0.0].into(), ..p2_render_cpu::MeshLight::default() };
+    world.frame.dynamic_lights = vec![(carried, tick), (alone, tick)];
+    let shown: Vec<p2_math::Vector> = world.dynamic_lights().map(|light| light.location).collect();
+    assert_eq!(shown, vec![world.place(carried).expect("a shown actor").0, tick.location]);
+}
