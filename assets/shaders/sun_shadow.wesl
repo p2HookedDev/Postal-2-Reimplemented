@@ -227,11 +227,18 @@ fn cascade_shadow(atlas: LevelAtlas, shade: ShadowSource, position: vec3<f32>, n
         rim = (SOFT_EDGE_MOST_TEXELS + 1.0) * texel;
     }
 }
+    let clip = view.clip_from_world * vec4(position, 1.0);
+    let pixel = (clip.xy / clip.w * 0.5 + 0.5) * view.viewport.zw;
+    let turn = disk_turn(pixel);
+    let spin = mat2x2<f32>(cos(turn), sin(turn), -sin(turn), cos(turn));
+    // Turned like the disk: fixed reads miss the same leaf gaps every frame and draw texel squares.
+    let ring = spin * vec2(rim, 0.0);
+    let across = vec2(-ring.y, ring.x);
     let settled = shadow_tap(atlas, shade, local.xy, vec2(0.0), local.z, slope)
-        + shadow_tap(atlas, shade, local.xy, vec2(rim, 0.0), local.z, slope)
-        + shadow_tap(atlas, shade, local.xy, vec2(0.0, rim), local.z, slope)
-        + shadow_tap(atlas, shade, local.xy, vec2(-rim, 0.0), local.z, slope)
-        + shadow_tap(atlas, shade, local.xy, vec2(0.0, -rim), local.z, slope);
+        + shadow_tap(atlas, shade, local.xy, ring, local.z, slope)
+        + shadow_tap(atlas, shade, local.xy, across, local.z, slope)
+        + shadow_tap(atlas, shade, local.xy, -ring, local.z, slope)
+        + shadow_tap(atlas, shade, local.xy, -across, local.z, slope);
     if !held && settled < 1e-3 {
         return 0.0;
     }
@@ -252,10 +259,6 @@ fn cascade_shadow(atlas: LevelAtlas, shade: ShadowSource, position: vec3<f32>, n
         }
         return lit / f32(HELD_EDGE_TAPS);
     }
-    let clip = view.clip_from_world * vec4(position, 1.0);
-    let pixel = (clip.xy / clip.w * 0.5 + 0.5) * view.viewport.zw;
-    let turn = disk_turn(pixel);
-    let spin = mat2x2<f32>(cos(turn), sin(turn), -sin(turn), cos(turn));
     var lit = 0.0;
     lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[0] * radius, local.z, slope);
     lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[1] * radius, local.z, slope);
