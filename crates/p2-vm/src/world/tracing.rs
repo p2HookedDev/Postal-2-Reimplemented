@@ -174,6 +174,14 @@ impl<L: LoaderRef> Vm<L> {
         self.world.model.as_ref().map_or(0, |model| p2_collision::point_zone(model, point))
     }
 
+    /// Portal steps between the zones of two points; 255 when no portals join them.
+    pub fn zone_hops(&self, a: Vector, b: Vector) -> u8 {
+        let Some(model) = self.world.model.as_ref() else { return 0 };
+        let count = model.zones.len().max(1);
+        let [a, b] = [a, b].map(|at| usize::from(p2_collision::point_zone(model, at)));
+        if a < count && b < count { self.world.zone_hops[a * count + b] } else { u8::MAX }
+    }
+
     fn line_check_each(
         &mut self,
         start: Vector,

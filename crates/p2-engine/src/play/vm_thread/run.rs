@@ -118,7 +118,7 @@ impl Simulation {
                 }
                 HostCommand::Music(command) => {
                     let (actor, song) = match &command {
-                        MusicCommand::Play { actor, song, .. } => (*actor, song_bytes(&mut self.songs, &self.music_dir, song)),
+                        MusicCommand::Play { actor, song, .. } => (*actor, song_bytes(&mut self.songs, &self.music_dir, self.vm.loader(), song)),
                         _ => (None, None),
                     };
                     frame.music.push((command, at(actor), song));

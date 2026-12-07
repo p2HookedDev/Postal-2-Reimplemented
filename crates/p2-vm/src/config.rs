@@ -54,11 +54,12 @@ struct AudioSettings {
     ambient_volume: f32,
     channels: usize,
     reverse_stereo: bool,
+    rolloff: f32,
 }
 
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { music_volume: 1.0, sound_volume: 1.0, ambient_volume: 1.0, channels: 32, reverse_stereo: false }
+        Self { music_volume: 1.0, sound_volume: 1.0, ambient_volume: 1.0, channels: 32, reverse_stereo: false, rolloff: 1.0 }
     }
 }
 
@@ -86,8 +87,10 @@ impl<L: LoaderRef> Vm<L> {
             ambient_volume: volume("AmbientVolume"),
             channels: value("Channels").and_then(|v| v.trim().parse().ok()).unwrap_or(32),
             reverse_stereo: value("ReverseStereo").is_some_and(|v| ini_truthy(v.trim())),
+            rolloff: Some(volume("Rolloff")).filter(|rolloff| *rolloff > 0.0).unwrap_or(1.0),
         };
         self.host.configs.audio = audio;
+        self.play_silent_song();
         let flashes = self.config_value(&self.command_class_path(VIEWPORT_MANAGER), SCREEN_FLASHES);
         self.host.configs.no_screen_flashes = !flashes.is_some_and(|value| ini_truthy(value.trim()));
     }
@@ -132,6 +135,10 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn reverse_stereo(&self) -> bool {
         self.host.configs.audio.reverse_stereo
+    }
+
+    pub fn rolloff(&self) -> f32 {
+        self.host.configs.audio.rolloff
     }
 
     pub(crate) fn ini_name(&self, reference: &str) -> Option<String> {
@@ -629,6 +636,22 @@ mod tests {
     }
 
     #[test]
+    fn rolloff_is_the_setting_and_one_when_not_above_zero() {
+        let empty = std::env::temp_dir();
+        let loader = Loader::new(&empty, &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        assert_eq!(vm.rolloff(), 1.0);
+        vm.add_config("System", Ini::parse("[ALAudio.ALAudioSubsystem]
+Rolloff=0.900000
+"));
+        assert_eq!(vm.rolloff(), 0.9);
+        vm.add_config("System", Ini::parse("[ALAudio.ALAudioSubsystem]
+Rolloff=0
+"));
+        assert_eq!(vm.rolloff(), 1.0);
+    }
+
+    #[test]
     fn music_volume_is_the_setting_unless_overridden() {
         let empty = std::env::temp_dir();
         let loader = Loader::new(&empty, &[]).unwrap();
@@ -651,6 +674,17 @@ MusicVolume=0.1
 MusicVolume=0
 "));
         assert_eq!(play(&mut vm, 0.0), (Some(Value::Int(0)), vec![]));
+        let raise = |vm: &mut Vm<&Loader>| {
+            vm.add_config("System", Ini::parse("[ALAudio.ALAudioSubsystem]
+MusicVolume=0.5
+"));
+            vm.take_commands(|command| matches!(command, HostCommand::Music(_))).count()
+        };
+        assert_eq!(raise(&mut vm), 1);
+        assert_eq!(raise(&mut vm), 0);
+        assert_eq!(vm.call_native("ConsoleCommand", None, &mut [Value::Str("SOUND_REBOOT".into())]).unwrap(), Some(Value::Str(String::new().into())));
+        let restarted: Vec<_> = vm.take_commands(|command| matches!(command, HostCommand::Music(_) | HostCommand::StopSounds(_))).collect();
+        assert!(matches!(restarted.as_slice(), [HostCommand::StopSounds(_), HostCommand::Music(crate::MusicCommand::Play { .. })]));
     }
 
     #[test]

@@ -9,9 +9,9 @@ use super::sound::distance_gain;
 
 #[test]
 fn gain_is_full_inside_the_radius_then_inverse() {
-    assert_eq!(distance_gain(0.0, 200.0), 1.0);
-    assert_eq!(distance_gain(200.0, 200.0), 1.0);
-    assert!((distance_gain(400.0, 200.0) - 1.0 / 1.9).abs() < 1e-6);
+    assert_eq!(distance_gain(0.0, 200.0, 0.9), 1.0);
+    assert_eq!(distance_gain(200.0, 200.0, 0.9), 1.0);
+    assert!((distance_gain(400.0, 200.0, 0.9) - 1.0 / 1.9).abs() < 1e-6);
 }
 
 #[test]
@@ -440,4 +440,13 @@ fn a_ticks_step_reaches_the_frame_that_shows_it_and_no_later_frame() {
     assert_eq!(world.step(), 0.025);
     world.fresh = false;
     assert_eq!((world.step(), world.game_step()), (0.0, 0.0));
+}
+
+#[test]
+fn a_zone_adopts_the_same_sound_or_a_song_whose_name_holds_its_own() {
+    let sound = ZoneSoundName::Sound(ObjectId::from_index(3));
+    assert!(sound.adopts(&ZoneSoundName::Sound(ObjectId::from_index(3))));
+    assert!(!sound.adopts(&ZoneSoundName::Sound(ObjectId::from_index(4))));
+    assert!(ZoneSoundName::Song("dogpound.ogg".into()).adopts(&ZoneSoundName::Song("dogpound".into())));
+    assert!(!sound.adopts(&ZoneSoundName::Song("dogpound".into())));
 }

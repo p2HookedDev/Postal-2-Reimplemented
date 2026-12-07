@@ -276,6 +276,10 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str) -> Result<(Strin
         Command::Get => vm.get_command(rest),
         Command::SoundReboot => {
             vm.host.commands.push(HostCommand::StopSounds(crate::SoundStop::All));
+            if let Some(silent) = vm.host.silent_song.as_mut() {
+                silent.playing = false;
+            }
+            vm.play_silent_song();
             String::new()
         }
     };

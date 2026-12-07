@@ -21,6 +21,7 @@ pub struct VmFrame {
     pub(super) volume_fog: Option<p2_render::world::scene::ZoneFog>,
     pub(super) audio_channels: usize,
     pub(super) stereo: sound::Stereo,
+    pub(super) rolloff: f32,
     pub(super) music: Vec<(MusicCommand, Option<Vector>, Option<Arc<[u8]>>)>,
     pub(super) actor_changes: Vec<(ObjectId, ActorSnapshot)>,
     pub(super) poses: FxHashMap<ObjectId, Option<ActorPose>>,
@@ -144,8 +145,27 @@ pub(crate) struct MovieStatus {
     pub(crate) playing: bool,
 }
 
+/// What a zone entry plays: a sound object, or a song by its name in lower case.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum ZoneSoundName {
+    Sound(ObjectId),
+    Song(String),
+}
+
+impl ZoneSoundName {
+    /// Retail's zone adopts a playing source of the same sound, or a song whose name holds the entry's.
+    pub(super) fn adopts(&self, entry: &Self) -> bool {
+        match (self, entry) {
+            (Self::Sound(playing), Self::Sound(entry)) => playing == entry,
+            (Self::Song(playing), Self::Song(entry)) => playing.contains(entry.as_str()),
+            _ => false,
+        }
+    }
+}
+
 pub(super) struct ZoneSound {
     pub(super) key: (ObjectId, usize),
+    pub(super) name: ZoneSoundName,
     pub(super) sound: Option<String>,
     pub(super) song: Option<Arc<[u8]>>,
     pub(super) volume: f32,

@@ -1,5 +1,5 @@
 use crate::native_id::Native;
-use crate::{Error, HostCommand, LoaderRef, MusicCommand, ObjectId, PlayedSound, Prop, ProjectorEvent, Value, Vm};
+use crate::{Error, HostCommand, LoaderRef, MusicCommand, ObjectId, PlayedSound, Prop, ProjectorEvent, SilentSong, Value, Vm};
 use super::{AUDIO_DEFAULT_RADIUS, bool_arg, float_arg, given, int_arg, object_arg, optional_bool, optional_float, str_arg, text_arg, vec3};
 
 pub(super) fn sound_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
@@ -16,6 +16,7 @@ pub(super) fn sound_native<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: O
             play_music(vm, native, this, args)
         }
         Native::StopAllMusic => {
+            vm.host.silent_song = None;
             vm.host.commands.push(HostCommand::Music(MusicCommand::StopAll { fade_out: float_arg(args, 0) }));
             return Ok(None);
         }
@@ -124,6 +125,10 @@ fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectI
     let music_volume = if override_volume > 0.0 { override_volume } else { vm.music_volume() };
     let volume = if attenuate { optional_float(args, 2, actor_float(vm, this, Prop::TransientSoundVolume)) * music_volume } else { music_volume };
     let volume = volume.clamp(0.0, 1.0);
+    let song = text_arg(args, 0);
+    if !attenuate {
+        vm.host.silent_song = (volume == 0.0 && !song.is_empty()).then(|| SilentSong { song: song.clone(), fade_in: float_arg(args, 1), playing: false });
+    }
     if volume == 0.0 {
         return Value::Int(0);
     }
@@ -131,7 +136,7 @@ fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectI
     let radius = if attenuate { optional_float(args, 3, actor_float(vm, this, Prop::TransientSoundRadius)) } else { 0.0 };
     let play = MusicCommand::Play {
         handle: vm.host.music_handle,
-        song: text_arg(args, 0),
+        song,
         actor: this.filter(|_| attenuate),
         fade_in: float_arg(args, 1),
         volume,
@@ -139,9 +144,22 @@ fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: Native, this: Option<ObjectI
         pitch: if attenuate && given(args, 4) { float_arg(args, 4) } else { 1.0 },
         legacy: optional_bool(args, 7).unwrap_or(true),
         in_scene: vm.sound_in_scene(this),
+        allow_pause: if attenuate { optional_bool(args, 6).unwrap_or(true) } else { optional_bool(args, 3).unwrap_or(false) },
     };
     vm.host.commands.push(HostCommand::Music(play));
     Value::Int(vm.host.music_handle)
+}
+
+impl<L: LoaderRef> Vm<L> {
+    pub(crate) fn play_silent_song(&mut self) {
+        let volume = self.music_volume().clamp(0.0, 1.0);
+        let Some(silent) = self.host.silent_song.as_mut().filter(|silent| !silent.playing && volume > 0.0) else { return };
+        silent.playing = true;
+        let (song, fade_in) = (silent.song.clone(), silent.fade_in);
+        self.host.music_handle += 1;
+        let play = MusicCommand::Play { handle: self.host.music_handle, song, actor: None, fade_in, volume, radius: 0.0, pitch: 1.0, legacy: true, in_scene: false, allow_pause: false };
+        self.host.commands.push(HostCommand::Music(play));
+    }
 }
 
 fn actor_float<L: LoaderRef>(vm: &Vm<L>, this: Option<ObjectId>, property: Prop) -> f32 {

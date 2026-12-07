@@ -265,6 +265,7 @@ pub(crate) struct HostIo {
     pub(crate) fullscreen: Option<bool>,
     pub(crate) viewport: Option<([u32; 2], bool)>,
     pub(crate) music_handle: i32,
+    pub(crate) silent_song: Option<SilentSong>,
     pub(crate) save_dir: Option<std::path::PathBuf>,
     pub(crate) saved_slots: FxHashSet<i32>,
 }
@@ -346,6 +347,15 @@ pub enum ProjectorEvent {
     Detach(ObjectId),
 }
 
+/// A song asked for while music was off. Retail keeps its name and starts it once the music volume is raised; the
+/// script never learns its handle, so an audio restart starts it again.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SilentSong {
+    pub(crate) song: String,
+    pub(crate) fade_in: f32,
+    pub(crate) playing: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum MusicCommand {
     Play {
@@ -358,6 +368,7 @@ pub enum MusicCommand {
         pitch: f32,
         legacy: bool,
         in_scene: bool,
+        allow_pause: bool,
     },
     Stop { handle: i32, fade_out: f32 },
     StopAll { fade_out: f32 },

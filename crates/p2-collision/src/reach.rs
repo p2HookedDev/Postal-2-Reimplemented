@@ -49,6 +49,13 @@ pub fn light_zones(model: &Model, start: Vector, radius: f32) -> Vec<u8> {
     zones
 }
 
+const ZONE_RADIUS_FACTOR: f32 = 0.85;
+
+/// A factor raised to the square of the portal steps between zones; unjoined zones (255 steps) get nothing.
+pub fn radius_multiplier(hops: u8) -> f32 {
+    ZONE_RADIUS_FACTOR.powf(f32::from(hops) * f32::from(hops))
+}
+
 pub fn zone_hops(model: &Model) -> Vec<u8> {
     hops_between(model.zones.len().max(1), model.nodes.iter().filter(|node| node.is_portal(&model.surfaces)).map(|node| node.zones))
 }
@@ -87,6 +94,14 @@ mod tests {
         assert_eq!(&hops[10..15], [255, 1, 0, 1, 255]);
         assert_eq!(hops[4 * 5 + 4], 0);
         assert_eq!(hops[4 * 5 + 1], 255);
+    }
+
+    #[test]
+    fn a_sound_reaches_less_far_the_more_portals_lie_between() {
+        assert_eq!(radius_multiplier(0), 1.0);
+        assert!((radius_multiplier(1) - 0.85).abs() < 1e-6);
+        assert!((radius_multiplier(2) - 0.85f32.powi(4)).abs() < 1e-6);
+        assert_eq!(radius_multiplier(u8::MAX), 0.0);
     }
 
     #[test]

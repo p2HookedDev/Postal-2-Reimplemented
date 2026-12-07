@@ -4,7 +4,6 @@ use p2_render::world::level_collision::StaticCollision;
 use p2_vm::ESoundOcclusion;
 
 const HIDDEN_SHARE: f32 = 0.35;
-const ZONE_FACTOR: f32 = 0.85;
 const GLIDE_SECONDS: f32 = 1.0;
 const LEAST_RADIUS: f32 = 1.0;
 
@@ -26,8 +25,7 @@ impl Muffling {
         let mut target = radius;
         if !audible(level, self.occlusion, sound, listener) {
             let zones = [sound, listener].map(|at| p2_collision::point_zone(&level.model, at));
-            let hops = f32::from(steps.between(level, generation, zones));
-            target *= ZONE_FACTOR.powf(hops * hops) * HIDDEN_SHARE;
+            target *= p2_collision::radius_multiplier(steps.between(level, generation, zones)) * HIDDEN_SHARE;
         }
         self.glide(target, seconds)
     }

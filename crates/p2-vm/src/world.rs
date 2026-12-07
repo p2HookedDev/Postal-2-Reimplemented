@@ -111,6 +111,7 @@ thread_local! {
 pub(crate) struct World {
     map: Option<PackageId>,
     model: Option<Model>,
+    zone_hops: Vec<u8>,
     hulls: BspHulls,
     zone_actors: Vec<Option<ObjectId>>,
     terrains: Vec<Terrain>,

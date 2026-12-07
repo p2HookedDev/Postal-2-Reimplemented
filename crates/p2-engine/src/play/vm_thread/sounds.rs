@@ -27,7 +27,7 @@ impl Simulation {
                     Some(p2_vm::Value::Float(volume)) => *volume,
                     _ => 0.0,
                 };
-                let song = song_name.and_then(|name| song_bytes(&mut self.songs, &self.music_dir, name));
+                let song = song_name.and_then(|name| song_bytes(&mut self.songs, &self.music_dir, vm.loader(), name));
                 if sound.is_none() && song.is_none() {
                     continue;
                 }
@@ -36,7 +36,11 @@ impl Simulation {
                     Some(p2_vm::Value::Float(value)) => *value,
                     _ => 0.0,
                 };
-                heard.push((ZoneSound { key: (source, index), sound: None, song, volume: volume.clamp(0.0, 1.0), pitch, fade_in: float(3), fade_out: float(4) }, sound));
+                let name = match (sound, song_name) {
+                    (Some(sound), _) => ZoneSoundName::Sound(sound),
+                    (None, name) => ZoneSoundName::Song(name.map(|name| name.to_lowercase()).unwrap_or_default()),
+                };
+                heard.push((ZoneSound { key: (source, index), name, sound: None, song, volume: volume.clamp(0.0, 1.0), pitch, fade_in: float(3), fade_out: float(4) }, sound));
             }
         }
         if heard.iter().map(|(zone_sound, _)| (zone_sound.key, zone_sound.volume.to_bits())).eq(self.zone_keys.iter().copied()) {
@@ -75,7 +79,11 @@ impl Simulation {
         for actor in vm.actors() {
             let Some(ambient) = crate::actors::ambient_actor(vm, actor) else { continue };
             let radius = if ambient.radius > 0.0 { ambient.radius } else { p2_vm::AUDIO_DEFAULT_RADIUS };
-            if view.is_some_and(|view| (ambient.location - view.location).size() > radius * AUDIO_MAX_RADIUS_MULTIPLIER) {
+            let beyond = view.is_some_and(|view| {
+                let (distance, reach) = ((ambient.location - view.location).size(), radius * AUDIO_MAX_RADIUS_MULTIPLIER);
+                distance > reach || distance > reach * p2_collision::radius_multiplier(vm.zone_hops(ambient.location, view.location))
+            });
+            if beyond {
                 continue;
             }
             let attached = view.and_then(|view| view.actor).is_some_and(|target| owner_chain_holds(vm, actor, target));
@@ -91,6 +99,7 @@ impl Simulation {
         frame.zone_sounds = self.view.and_then(|view| self.zone_sounds(view.location));
         self.send_sound_files(frame, &new_paths);
         frame.audio_channels = self.vm.audio_channels();
+        frame.rolloff = self.vm.rolloff();
         frame.stereo = if self.vm.reverse_stereo() { sound::Stereo::Reversed } else { sound::Stereo::Normal };
     }
 }
@@ -102,16 +111,27 @@ fn owner_chain_holds(vm: &Vm<Arc<Loader>>, actor: ObjectId, target: ObjectId) ->
 }
 
 /// A song's file, read and probed once a map for zone songs and `PlayMusic` alike.
-pub(super) fn song_bytes(songs: &mut FxHashMap<String, Option<Arc<[u8]>>>, music_dir: &Path, song: &str) -> Option<Arc<[u8]>> {
+pub(super) fn song_bytes(songs: &mut FxHashMap<String, Option<Arc<[u8]>>>, music_dir: &Path, loader: &Loader, song: &str) -> Option<Arc<[u8]>> {
     if song.is_empty() {
         return None;
     }
-    songs.entry(song.to_owned()).or_insert_with(|| read_song(music_dir, song)).clone()
+    songs.entry(song.to_owned()).or_insert_with(|| read_song(music_dir, loader, song)).clone()
 }
 
-fn read_song(music_dir: &Path, song: &str) -> Option<Arc<[u8]>> {
-    let file = if Path::new(song).extension().is_some() { song.to_owned() } else { format!("{song}.ogg") };
-    match std::fs::read(music_dir.join(&file)) {
+const SONG_EXTENSION: &str = "ogg";
+
+/// As retail: the music folder first, then the folders of the ini's search paths for `.ogg` files.
+fn song_path(music_dir: &Path, loader: &Loader, song: &str) -> Option<PathBuf> {
+    let file = if Path::new(song).extension().is_some() { song.to_owned() } else { format!("{song}.{SONG_EXTENSION}") };
+    let in_music = Some(music_dir.join(&file)).filter(|path| path.is_file());
+    in_music.or_else(|| {
+        let found = loader.find(Path::new(&file).file_stem()?.to_str()?)?;
+        found.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(SONG_EXTENSION)).then(|| found.to_path_buf())
+    })
+}
+
+fn read_song(music_dir: &Path, loader: &Loader, song: &str) -> Option<Arc<[u8]>> {
+    match song_path(music_dir, loader, song).map_or_else(|| Err(std::io::ErrorKind::NotFound.into()), std::fs::read) {
         Ok(bytes) => {
             let bytes: Arc<[u8]> = bytes.into();
             let opened = opens(&bytes);
@@ -124,5 +144,27 @@ fn read_song(music_dir: &Path, song: &str) -> Option<Arc<[u8]>> {
             bevy::log::warn!("music {song} not found");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_song_missing_from_the_music_folder_is_found_on_an_ogg_search_path() {
+        let root = std::env::temp_dir().join(format!("p2-song-path-{}", std::process::id()));
+        let (system, music, extra) = (root.join("System"), root.join("Music"), root.join("ModMusic"));
+        for dir in [&system, &music, &extra] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(music.join("Here.ogg"), b"").unwrap();
+        std::fs::write(extra.join("Away.ogg"), b"").unwrap();
+        std::fs::write(extra.join("Package.u"), b"").unwrap();
+        let loader = Loader::new(&system, &[r"..\ModMusic\*.ogg".to_owned(), r"..\ModMusic\*.u".to_owned()]).unwrap();
+        assert_eq!(song_path(&music, &loader, "Here"), Some(music.join("Here.ogg")));
+        assert_eq!(song_path(&music, &loader, "away.ogg").and_then(|path| path.file_name().map(|name| name.to_ascii_lowercase())), Some("away.ogg".into()));
+        assert_eq!(song_path(&music, &loader, "Package"), None);
+        assert_eq!(song_path(&music, &loader, "Nowhere"), None);
     }
 }
