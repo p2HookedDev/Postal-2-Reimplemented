@@ -152,6 +152,10 @@ impl PackageBuilder {
         self.exports[export as usize - 1].object_flags |= flags;
     }
 
+    pub fn private(&mut self, export: i32) {
+        self.exports[export as usize - 1].object_flags &= !RF_PUBLIC;
+    }
+
     pub fn class_flags(&mut self, class: i32, flags: u32) {
         if let Kind::Class { flags: own, .. } = &mut self.exports[class as usize - 1].kind {
             *own = flags;
@@ -198,14 +202,13 @@ impl PackageBuilder {
         self.declare(class, 0, 0, name, Kind::Enum { names })
     }
 
-    /// A class this package imports from another, as packages import the classes only native code declares.
-    pub fn import_class(&mut self, package: &str, name: &str) -> i32 {
-        let (core, package_class, class_class) = (self.name(NAME_CORE), self.name(NAME_PACKAGE), self.name(NAME_CLASS));
+    pub fn import(&mut self, package: &str, (class_package, class_name): (&str, &str), name: &str) -> i32 {
+        let (core, package_class) = (self.name(NAME_CORE), self.name(NAME_PACKAGE));
         let package = self.name(package);
         self.imports.push(Import { class_package: core, class_name: package_class, outer: 0, name: package });
         let outer = -(self.imports.len() as i32);
-        let name = self.name(name);
-        self.imports.push(Import { class_package: core, class_name: class_class, outer, name });
+        let (class_package, class_name, name) = (self.name(class_package), self.name(class_name), self.name(name));
+        self.imports.push(Import { class_package, class_name, outer, name });
         -(self.imports.len() as i32)
     }
 

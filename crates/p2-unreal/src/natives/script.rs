@@ -8,9 +8,9 @@ use crate::native_id::group;
 use crate::{Error, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
 use super::{bool_arg, float_arg, given, int_arg, is_struct_value, name_arg, object_arg, set_out, str_arg};
 use crate::classes;
+use crate::objects::TargetFailure;
 use p2_package::flags::RF_PUBLIC;
 
-const CLASS: &str = p2_package::NAME_CLASS;
 const MID_DEFAULT_COUNT: i32 = 65535;
 const CPF_CONST: u32 = 0x2;
 
@@ -224,30 +224,12 @@ pub(super) fn reflect_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Reflec
         }
         group::Reflect::DynamicLoadObject => {
             let (Some(class), Some(path)) = (object_arg(args, 1), vm.resolve_name(str_arg(args, 0))) else { return Ok(Some(Value::Object(None))) };
-            let Some((package, _)) = path.split_once('.') else { return Ok(Some(Value::Object(None))) };
-            vm.load_package(package);
             let class_name = vm.store.name(vm.store.object(class).name).to_owned();
-            if class_name.eq_ignore_ascii_case(CLASS) {
-                let stub = vm.stub(&path, CLASS);
-                match vm.class_of_object(stub)? {
-                    Some(_) => Value::Object(Some(stub)),
-                    None => {
-                        vm.diagnostics.log.push(format!("DynamicLoadObject: class {path} not found"));
-                        Value::Object(None)
-                    }
-                }
-            } else {
-                // A loader that cannot take more packages still reads the package file from disk.
-                let export_class = match vm.export_class(&path, &class_name) {
-                    Some(export_class) => export_class,
-                    None => vm.side_export(&path).map(|(side, export)| side.package.object_name(side.package.exports[export].class_index).unwrap_or(CLASS).to_owned()),
-                };
-                let found = export_class.map(|export_class| vm.stub(&path, &export_class)).filter(|&found| vm.store.is_a(found, class_name.as_str()) || vm.stub_is_a(found, &class_name));
-                if found.is_none() && !bool_arg(args, 2) {
-                    vm.diagnostics.log.push(format!("DynamicLoadObject: {path} not found"));
-                }
-                Value::Object(found)
+            let found = vm.static_load_object(&path, &class_name, TargetFailure::Skipped)?;
+            if found.is_none() && !bool_arg(args, 2) {
+                vm.diagnostics.log.push(format!("DynamicLoadObject: {path} not found"));
             }
+            Value::Object(found)
         }
         group::Reflect::IsA => {
             let class = name_arg(args, 0);

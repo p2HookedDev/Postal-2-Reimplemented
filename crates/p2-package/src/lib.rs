@@ -10,7 +10,7 @@ pub use ini::{Ini, file_bytes, file_text, ini_truthy};
 pub use object::{ObjectData, Property, PropertyTag, TAG_FIXED_SIZES, TAG_SIZE_IN_U8, TagKind, TagValue};
 pub use reader::Reader;
 pub use memmap2::Mmap;
-pub use resolve::{DEFAULT_INI, ExportsByName, LoadedPackage, Loader, PackageId, ResolveError, Resolved, import_path, map_file, mirrored_path, search_paths, system_ini_path, system_ini_source};
+pub use resolve::{DEFAULT_INI, ExportsByName, NAME_LOD_MESH, NAME_MESH, LoadedPackage, Loader, PackageId, ResolveError, Resolved, import_path, map_file, mirrored_path, search_paths, system_ini_path, system_ini_source};
 
 pub const PACKAGE_TAG: u32 = 0x9e2a_83c1;
 pub const MAP_EXTENSION: &str = "fuk";

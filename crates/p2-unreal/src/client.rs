@@ -100,11 +100,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn engine_class(&mut self, which: EngineClass) -> Result<ClassId, Error> {
-        let configured = self.ini_name(&format!("{}.{}", crate::config::ENGINE_SECTION, which.name())).and_then(|path| {
-            let (package, name) = path.split_once('.')?;
-            self.load_package(package);
-            self.find_class(package, name).ok()
-        });
+        let configured = self.ini_name(&format!("{}.{}", crate::config::ENGINE_SECTION, which.name())).and_then(|path| self.static_load_class(&path));
         match configured.filter(|&class| self.extends(class, which)) {
             Some(class) => Ok(class),
             None => self.find_class(ENGINE, which.name()),

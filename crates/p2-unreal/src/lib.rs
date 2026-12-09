@@ -247,6 +247,7 @@ pub struct Diagnostics {
     pub(crate) script_trace: Option<script_trace::ScriptTrace>,
     /// What each loaded package's script code names, decoded once: a package does not change while the game runs.
     pub(crate) script_named: FxHashMap<PackageId, FxHashSet<(String, String)>>,
+    pub(crate) failed_imports: FxHashSet<(PackageId, usize)>,
 }
 
 impl Diagnostics {

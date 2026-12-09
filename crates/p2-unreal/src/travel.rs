@@ -416,12 +416,12 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn url_game_class(&mut self, url: &str) -> Option<ClassId> {
         let path = url.rsplit(['?', '#']).find_map(game_option)?;
-        self.game_class_at(path)
+        self.static_load_class(path)
     }
 
     pub fn default_game_class(&mut self) -> Option<ClassId> {
         let path = self.ini_name(DEFAULT_GAME)?;
-        self.game_class_at(&path)
+        self.static_load_class(&path)
     }
 
     pub(crate) fn level_game_class(&mut self, level: ObjectId, url: &TravelUrl) -> Option<ClassId> {
@@ -429,15 +429,10 @@ impl<L: LoaderRef> Vm<L> {
             return None;
         }
         match self.store.get(level, classes::LevelInfo::DefaultGameType) {
-            Some(Value::Str(path)) if !path.is_empty() => self.game_class_at(&path),
+            Some(Value::Str(path)) if !path.is_empty() => self.static_load_class(&path),
             _ if crate::is_entry_map(&self.map_name) => self.find_class(ENGINE, GAME_INFO).ok(),
             _ => None,
         }
-    }
-
-    fn game_class_at(&mut self, path: &str) -> Option<ClassId> {
-        let (package, name) = path.split_once('.')?;
-        self.find_class(package, name).ok()
     }
 
     pub fn set_loader(&mut self, loader: L) {
@@ -445,6 +440,8 @@ impl<L: LoaderRef> Vm<L> {
         self.loader = loader;
         self.media.anims.forget_skeletal_meshes();
         self.media.bone_data.parsed = crate::bones::MeshAnimations::default();
+        // Package ids follow load order, so a new loader may give a reported id to another package.
+        self.diagnostics.failed_imports.clear();
     }
 
     pub(crate) fn arrive(&mut self, pawn: ObjectId) -> Result<Vec<ObjectId>, Error> {

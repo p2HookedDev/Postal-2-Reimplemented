@@ -6,6 +6,13 @@ use crate::{ClassId, Error, LoaderRef, Object, ObjectId, Value, Vm, class_export
 
 pub(crate) const TRANSIENT: &str = "Transient.";
 
+/// What a remap target that fails does to a load by path: retail's throwing loads end there, the others go on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TargetFailure {
+    Skipped,
+    Ends,
+}
+
 impl<L: LoaderRef> Vm<L> {
     pub fn find_class(&mut self, package: &str, name: &str) -> Result<ClassId, Error> {
         let id = self.loader.loaded_id(package).ok_or_else(|| Error::PackageNotLoaded(package.to_owned()))?;
@@ -172,6 +179,48 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
+    pub(crate) fn static_load_object(&mut self, path: &str, class_name: &str, failure: TargetFailure) -> Result<Option<ObjectId>, Error> {
+        if let Some(found) = self.load_by_path(path, class_name)? {
+            return Ok(Some(found));
+        }
+        let Some((outer, name)) = path.rsplit_once('.') else { return Ok(None) };
+        let outer = outer.rsplit_once('.').map_or(outer, |(_, last)| last);
+        let loader = self.loader.clone();
+        for target in loader.remap_targets(outer) {
+            match self.load_by_path(&format!("{target}.{name}"), class_name)? {
+                Some(found) => return Ok(Some(found)),
+                None if failure == TargetFailure::Ends => return Ok(None),
+                None => {}
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn static_load_class(&mut self, path: &str) -> Option<ClassId> {
+        let class = self.static_load_object(path, crate::class_load::CLASS, TargetFailure::Ends).ok()??;
+        self.class_of_object(class).ok()?
+    }
+
+    fn load_by_path(&mut self, path: &str, class_name: &str) -> Result<Option<ObjectId>, Error> {
+        let Some((package, name)) = path.split_once('.') else { return Ok(None) };
+        self.load_package(package);
+        let from_file = if class_name.eq_ignore_ascii_case(crate::class_load::CLASS) {
+            match self.find_class(package, name) {
+                Ok(class) => Some(self.class_object(class)),
+                Err(Error::ClassNotFound(_) | Error::PackageNotLoaded(_)) => None,
+                Err(e) => return Err(e),
+            }
+        } else {
+            // A loader that cannot take more packages still reads the package file from disk.
+            let export_class = match self.export_class(path, class_name) {
+                Some(export_class) => export_class,
+                None => self.side_export(path).map(|(side, export)| side.package.object_name(side.package.exports[export].class_index).unwrap_or(crate::class_load::CLASS).to_owned()),
+            };
+            export_class.map(|export_class| self.stub(path, &export_class)).filter(|&found| self.store.is_a(found, class_name) || self.stub_is_a(found, class_name))
+        };
+        Ok(from_file.or_else(|| self.store.object_ids.get(&self.object_key(path, class_name)).copied().filter(|&found| self.store.is_a(found, class_name))))
+    }
+
     pub(crate) fn load_stub(&mut self, object: ObjectId) {
         if self.store.object(object).class.is_none()
             && let Some((package, export)) = self.export_of(object)
@@ -218,7 +267,7 @@ mod tests {
     use p2_package::Loader;
     use p2_test_package::PackageBuilder;
 
-    use crate::{Value, Vm};
+    use crate::{ObjectId, Value, Vm};
 
     fn per_object_package(name: &str) -> (PackageBuilder, i32, i32) {
         use p2_script::flags::{CLASS_CONFIG, CLASS_PER_OBJECT_CONFIG, CPF_CONFIG};
@@ -301,6 +350,31 @@ mod tests {
         assert!(matches!(load(&mut vm, "SideAssets.Count"), Some(Value::Object(Some(_)))));
         assert_eq!(load(&mut vm, "SideAssets.Missing"), Some(Value::Object(None)));
         assert_eq!(load(&mut vm, "Nowhere.Count"), Some(Value::Object(None)));
+    }
+
+    #[test]
+    fn dynamic_load_object_finds_an_old_path_in_a_remap_target_and_skips_a_missing_one() {
+        let (mut vm, _) = crate::class_load::tests::remap_vm("remap-dynamic-load", "Old=New
+Old=Missing
+Gone=New
+");
+        let class = vm.stub("Core.Class", "Class");
+        let thing = vm.find_class("New", "Thing").unwrap();
+        let thing = vm.class_object(thing);
+        let call = |vm: &mut Vm<Arc<Loader>>, native: &str, path: &str, class: ObjectId| match vm.call_native(native, None, &mut [Value::Str(path.into()), Value::Object(Some(class))]).unwrap() {
+            Some(Value::Object(found)) => found.map(|found| vm.store.object(found).path.clone()),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(call(&mut vm, "DynamicLoadObject", "Old.Thing", class).as_deref(), Some("New.Thing"));
+        assert_eq!(call(&mut vm, "DynamicLoadObject", "Gone.Thing", class).as_deref(), Some("New.Thing"));
+        assert_eq!(call(&mut vm, "DynamicLoadObject", "Old.Prop", thing).as_deref(), Some("New.Prop"));
+        assert_eq!(call(&mut vm, "DynamicLoadObject", "Old.Nothing", thing), None);
+        assert_eq!(call(&mut vm, "FindObject", "Old.Thing", class), None);
+        assert_eq!(vm.static_load_object("Old.Thing", crate::class_load::CLASS, super::TargetFailure::Ends).unwrap(), None);
+        let thing_class = vm.find_class("New", "Thing").unwrap();
+        let made = vm.new_object(thing_class, Some("Made"));
+        let made_path = vm.store.object(made).path.clone();
+        assert_eq!(call(&mut vm, "DynamicLoadObject", &made_path, thing), Some(made_path));
     }
 
     #[test]

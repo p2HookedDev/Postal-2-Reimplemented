@@ -1427,7 +1427,7 @@ fn viewport_size_keys(fullscreen: bool) -> [String; 2] {
 
 #[cfg(test)]
 mod tests {
-    use p2_package::{Ini, Loader};
+    use p2_package::{Ini, Loader, NAME_CLASS, NAME_CORE};
     use p2_script::flags::CLASS_CONFIG;
 
     use super::{CPF_EDIT, CPF_TRANSIENT, ConfigFile, ConfigFiles, EngineClass, FieldLayout, INPUT_SECTION, ObjectClass, Port, StructLayout, Type, TypeDetail, UNRECOGNIZED_CLASS, UNRECOGNIZED_PROPERTY, WindowRequest, split_top_level, tuple_fields};
@@ -1686,7 +1686,7 @@ mod tests {
         let mut vm = fixture_vm(&package, "config-class-import");
         let pawn = vm.find_class("Fixture", "Pawn").unwrap();
         let pawn = Value::Object(Some(vm.class_object(pawn)));
-        let actors = ObjectClass { class: p2_package::NAME_CLASS.into(), meta_class: Some("Actor".into()) };
+        let actors = ObjectClass { class: NAME_CLASS.into(), meta_class: Some("Actor".into()) };
         let classes = TypeDetail { enum_names: None, class: Some(&actors) };
         let mut import = |text: &str, start: Value| imported(&mut vm, &Type::Class, classes, text, Port::Plain, start);
         assert_eq!(import("Class'Fixture.Pawn'", Value::Object(None)), (pawn.clone(), Some("".into())));
@@ -1709,7 +1709,7 @@ mod tests {
     fn a_reference_to_a_class_only_native_code_declares_is_found_loaded_and_saved() {
         use p2_test_package::PropertyType;
         let mut package = p2_test_package::PackageBuilder::new("Fixture");
-        let sound = package.import_class("Engine", "Sound");
+        let sound = package.import("Engine", (NAME_CORE, NAME_CLASS), "Sound");
         package.object(sound, "Line");
         let class = package.class("Thing", None);
         package.class_flags(class, CLASS_CONFIG);
@@ -2349,7 +2349,7 @@ MusicVolume=0.5
         let [engine, canvas] = ["GameEngine", "Canvas"].map(|name| package.class(name, None));
         package.class("MyEngine", Some(engine));
         package.class("MyCanvas", Some(canvas));
-        let native_input = package.import_class("Engine", "Input");
+        let native_input = package.import("Engine", (NAME_CORE, NAME_CLASS), "Input");
         let mine = package.class("MyInput", Some(native_input));
         package.class("TheirInput", Some(mine));
         package.class("Unrelated", None);
@@ -2451,7 +2451,7 @@ MusicVolume=0.5
         }
         let dir = base.write_to_temp("localized-inherited").unwrap();
         let mut package = PackageBuilder::new("Fixture");
-        let parent = package.import_class("Base", "Parent");
+        let parent = package.import("Base", (NAME_CORE, NAME_CLASS), "Parent");
         let child = package.class("Child", Some(parent));
         package.class_flags(child, crate::class_load::CLASS_LOCALIZED);
         std::fs::write(dir.join("Base.int"), "[Parent]\nTitle=Parent title\nHint=Parent hint\n").unwrap();

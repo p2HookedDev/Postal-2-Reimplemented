@@ -9,8 +9,8 @@ use crate::{Error, Export, Ini, NAME_CLASS, NAME_CORE, NAME_PACKAGE, Package, sp
 
 const MAX_IMPORT_DEPTH: usize = 64;
 const PACKAGE_REMAP: &str = "PackageRemap";
-const NAME_MESH: &str = "Mesh";
-const NAME_LOD_MESH: &str = "LodMesh";
+pub const NAME_MESH: &str = "Mesh";
+pub const NAME_LOD_MESH: &str = "LodMesh";
 const SYSTEM_SECTION: &str = "Core.System";
 const PATHS_KEY: &str = "Paths";
 const EXE_EXTENSION: &str = "exe";
@@ -309,17 +309,17 @@ impl Loader {
         let loaded = Arc::clone(&self.packages[id.0]);
         let top = loaded.package.name(top);
         self.load(top)?;
-        match self.resolve_loaded_import(id, index, 0) {
+        match self.resolve_loaded_import(id, index) {
             Err(ResolveError::ObjectNotFound { .. }) => {
                 self.load_remap_targets(top)?;
-                self.resolve_loaded_import(id, index, 0)
+                self.resolve_loaded_import(id, index)
             }
             resolved => resolved,
         }
     }
 
     /// Retail looks the section up newest first, so the last target listed is tried first.
-    fn remap_targets<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a str> + use<'a> {
+    pub fn remap_targets<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a str> + use<'a> {
         self.package_remap.get(&name as &dyn Text).into_iter().flatten().rev().map(String::as_str)
     }
 
@@ -342,7 +342,7 @@ impl Loader {
             1.. if (reference as usize) <= self.package(id).package.exports.len() => {
                 Some(Resolved { package: id, export: Some(reference as usize - 1) })
             }
-            ..=-1 => self.resolve_loaded_import(id, reference.unsigned_abs() as usize - 1, 0).ok(),
+            ..=-1 => self.resolve_loaded_import(id, reference.unsigned_abs() as usize - 1).ok(),
             _ => None,
         }
     }
@@ -479,7 +479,11 @@ impl Loader {
         Err(ResolveError::BadImport(import_path(pkg, index)))
     }
 
-    fn resolve_loaded_import(&self, id: PackageId, index: usize, depth: usize) -> Result<Resolved, ResolveError> {
+    pub fn resolve_loaded_import(&self, id: PackageId, index: usize) -> Result<Resolved, ResolveError> {
+        self.resolve_import_at(id, index, 0)
+    }
+
+    fn resolve_import_at(&self, id: PackageId, index: usize, depth: usize) -> Result<Resolved, ResolveError> {
         let cached = self.resolved_imports[id.0].get(index).ok_or(ResolveError::BadReference(-(index as i32) - 1))?;
         if let Some(&resolved) = cached.get() {
             return Ok(resolved);
@@ -503,7 +507,7 @@ impl Loader {
                 let package = self.loaded_id(object_name).ok_or_else(|| ResolveError::PackageNotFound(object_name.to_owned()))?;
                 return Ok(Resolved { package, export: None });
             }
-            n @ ..0 => self.resolve_loaded_import(id, n.unsigned_abs() as usize - 1, depth + 1)?,
+            n @ ..0 => self.resolve_import_at(id, n.unsigned_abs() as usize - 1, depth + 1)?,
             _ => return Err(ResolveError::BadImport(import_path(pkg, index))),
         };
 
