@@ -5,6 +5,7 @@ use std::sync::Arc;
 pub use p2_handoff::WindowRequest;
 use p2_package::{Ini, PackageId};
 pub use p2_package::ini_truthy;
+pub(crate) use p2_package::atoi;
 use rustc_hash::{FxHashMap, FxHashSet};
 use p2_script::flags::{CPF_CONFIG, CPF_EDIT, CPF_GLOBAL_CONFIG, CPF_NATIVE, CPF_TRANSIENT};
 use p2_script::{FieldLayout, ObjectClass, StructLayout, Type};
@@ -13,12 +14,15 @@ use crate::client::EngineClass;
 use crate::input::{INPUT_CLASS, INPUT_SECTION};
 use crate::memory::Mem;
 use crate::object::Stamp;
+use crate::objects::TargetFailure;
 use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, Value, Vm, classes};
 
 pub(crate) const USER: &str = "User";
 pub(crate) const SYSTEM: &str = "System";
 const SYSTEM_INI: &str = "System.ini";
 const USER_INI: &str = "User.ini";
+const SAVED_GAME_INFO_INI: &str = "SavedGameInfo.ini";
+const MODERN_PREFIX: &str = "Modern";
 pub(crate) const DEF_USER_INI: &str = "DefUser.ini";
 const INI_EXTENSION: &str = ".ini";
 /// Retail keeps a config name's own extension when a dot sits this many characters, or one more, from its end.
@@ -67,6 +71,7 @@ enum ConsoleTarget {
 #[derive(Clone, Default)]
 pub struct ConfigFiles {
     pub user_ini: Option<String>,
+    pub saved_game_ini: Option<String>,
     /// Where the copy of each ini the game writes is kept; the install's own file is never written.
     pub copies_dir: Option<PathBuf>,
     pub machine: Ini,
@@ -136,7 +141,8 @@ impl Configs {
         let chars: Vec<char> = config.chars().collect();
         let dotted = chars.len() > EXTENSION_DOT && [EXTENSION_DOT, EXTENSION_DOT + 1].iter().any(|back| chars.get(chars.len() - back) == Some(&'.'));
         let name = if dotted { config.to_owned() } else { format!("{config}{INI_EXTENSION}") };
-        let aliases = [(USER_INI, self.own_name(ConfigFile::User)), (SYSTEM_INI, self.own_name(ConfigFile::System))];
+        let saved_games = self.paths.saved_game_ini.as_deref().unwrap_or(SAVED_GAME_INFO_INI);
+        let aliases = [(USER_INI, self.own_name(ConfigFile::User)), (SYSTEM_INI, self.own_name(ConfigFile::System)), (SAVED_GAME_INFO_INI, saved_games)];
         aliases.into_iter().find(|(alias, _)| name.eq_ignore_ascii_case(alias)).map_or(name, |(_, file)| file.to_owned())
     }
 
@@ -242,6 +248,47 @@ impl<L: LoaderRef> Vm<L> {
                 }
             }
         }
+    }
+
+    /// Moves the settings an earlier build kept in one file into the ini each section belongs to: the System folder's ini
+    /// that holds it, else the file of the class it names, else the system ini. The host keeps them as our copies.
+    pub fn migrate_legacy_settings(&mut self) {
+        let legacy = self.host.configs.paths.legacy.clone();
+        let inis = self.install_inis();
+        for section in legacy.section_names() {
+            let held = inis.iter().find(|name| self.config_file(name).ini.has_section(section)).cloned();
+            let class = || section.split_once('.').and_then(|(package, name)| self.class_config_name(package, name));
+            let file = held.or_else(class).unwrap_or_else(|| SYSTEM.to_owned());
+            if self.config_file(&file).from_copy {
+                continue;
+            }
+            let mut keys: Vec<&str> = Vec::new();
+            for (key, _) in legacy.section(section) {
+                if !keys.iter().any(|seen| seen.eq_ignore_ascii_case(key)) {
+                    keys.push(key);
+                }
+            }
+            for key in keys {
+                let values: Vec<String> = legacy.get_all(section, key).map(str::to_owned).collect();
+                self.write_config(&file, section, key, &values);
+            }
+        }
+        self.host.configs.paths.legacy = Ini::default();
+        self.rebind_keys();
+        self.refresh_cached_settings();
+    }
+
+    fn install_inis(&self) -> Vec<String> {
+        let configs = &self.host.configs;
+        let own = [ConfigFile::System, ConfigFile::User].map(|file| configs.own_name(file).to_owned());
+        let skip: Vec<&str> = DEFAULT_INIS.iter().map(|(_, file)| *file).chain(own.iter().map(String::as_str)).collect();
+        let entries = std::fs::read_dir(self.loader.system_dir()).into_iter().flatten().filter_map(|entry| entry.ok()?.file_name().into_string().ok());
+        let mut found: Vec<String> = entries
+            .filter(|name| name.len() > INI_EXTENSION.len() && name.get(name.len() - INI_EXTENSION.len()..).is_some_and(|end| end.eq_ignore_ascii_case(INI_EXTENSION)))
+            .filter(|name| !skip.iter().any(|skip| name.eq_ignore_ascii_case(skip)))
+            .collect();
+        found.sort_by_key(|name| name.to_ascii_lowercase());
+        own.into_iter().chain(found).collect()
     }
 
     fn write_config(&mut self, config: &str, section: &str, key: &str, values: &[String]) {
@@ -450,6 +497,10 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn console_target(&mut self, class: &str, property: &str) -> ConsoleTarget {
+        let modern = property.get(..MODERN_PREFIX.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(MODERN_PREFIX));
+        if modern && class.eq_ignore_ascii_case(RENDER_DEVICE) {
+            return ConsoleTarget::Ini(ConfigFile::System, p2_handoff::MODERN_SETTINGS_SECTION.to_owned());
+        }
         let path = self.resolve_name(class).unwrap_or_default();
         let native_input = [INPUT_CLASS, INPUT_SECTION].iter().any(|name| path.eq_ignore_ascii_case(name));
         let found = match path.split_once('.') {
@@ -758,10 +809,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn find_or_load(&mut self, path: &str, class: &str) -> Option<ObjectId> {
-        self.find_in_any_package(path, class).or_else(|| {
-            self.load_package(path.split('.').next().unwrap_or_default());
-            self.find_object_by_path(path, class)
-        })
+        self.find_in_any_package(path, class).or_else(|| self.static_load_object(path, class, TargetFailure::Skipped).ok().flatten())
     }
 
     fn find_in_any_package(&mut self, path: &str, class: &str) -> Option<ObjectId> {
@@ -1340,16 +1388,6 @@ fn read_token(text: &str, dots: TokenDots, max: usize) -> Option<(String, &str)>
     (end + 1 < max).then(|| (text[..end].to_owned(), &text[end..]))
 }
 
-/// The C runtime's `atoi`: an optional sign and the digits after it, wrapping past 32 bits (unverified).
-pub(crate) fn atoi(text: &str) -> i32 {
-    let (negative, digits) = match text.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, text.strip_prefix('+').unwrap_or(text)),
-    };
-    let value = digits.bytes().take_while(u8::is_ascii_digit).fold(0_i32, |total, digit| total.wrapping_mul(10).wrapping_add(i32::from(digit - b'0')));
-    if negative { value.wrapping_neg() } else { value }
-}
-
 pub(crate) fn atof(text: &str) -> f32 {
     let text = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
     let bytes = text.as_bytes();
@@ -1547,6 +1585,145 @@ mod tests {
         assert_eq!(vm.config_file("Footsteps").ini.get("Engine.Thing", "Count"), Some("3"));
         let size = std::fs::metadata(system.join("Default.ini")).unwrap().len() as i32;
         assert_eq!(vm.call_native("FileSize", None, &mut [Value::Str("Default.ini".into())]).unwrap(), Some(Value::Int(size)));
+    }
+
+    #[test]
+    fn the_one_file_of_an_earlier_build_moves_into_the_file_each_section_belongs_to() {
+        let (system, copies) = temp_game("config-legacy-migrate");
+        let mut package = p2_test_package::PackageBuilder::new("Engine");
+        let class = package.class("Steps", None);
+        package.class_flags(class, CLASS_CONFIG);
+        package.class_config(class, "Footsteps");
+        package.int_property(class, "Count", super::CPF_CONFIG);
+        std::fs::write(system.join("Engine.u"), package.bytes()).unwrap();
+        std::fs::write(system.join("Postal2.exe"), b"").unwrap();
+        std::fs::write(system.join("Postal2.ini"), "[Core.System]
+Paths=*.u
+[URL]
+Port=7777
+").unwrap();
+        std::fs::write(system.join("User.ini"), "[DefaultPlayer]
+Name=Dude
+").unwrap();
+        std::fs::write(system.join("SavedGameInfo.ini"), "[FPSGame.SlotInfoMgr]
+Slots=(Name=\"Old\")
+").unwrap();
+        std::fs::write(system.join("Default.ini"), "[FPSGame.SlotInfoMgr]
+Slots=
+").unwrap();
+        let install: Vec<Vec<u8>> = ["Postal2.ini", "User.ini", "SavedGameInfo.ini", "Default.ini"].map(|name| std::fs::read(system.join(name)).unwrap()).into();
+        let legacy = Ini::parse("[FPSGame.SlotInfoMgr]
+Slots=(Name=\"A\")
+Slots=(Name=\"B\")
+[Engine.Steps]
+Count=3
+[URL]
+Port=1
+[DefaultPlayer]
+Name=Saved
+[Nobody.Owns]
+Key=V
+");
+        let mut loader = Loader::open(&system).unwrap();
+        loader.load_scripts().unwrap();
+        let loader = std::sync::Arc::new(loader);
+        let mut vm = Vm::new(std::sync::Arc::clone(&loader));
+        vm.set_config_files(ConfigFiles { copies_dir: Some(copies.clone()), legacy, ..ConfigFiles::default() });
+        vm.migrate_legacy_settings();
+        let written = vm.take_changed_configs();
+        let copy = |name: &str| written.iter().find(|changed| changed.copy.as_ref().is_some_and(|copy| copy.ends_with(name))).map(|changed| changed.text.clone()).unwrap_or_default();
+        assert_eq!(copy("SavedGameInfo.ini").get_all("FPSGame.SlotInfoMgr", "Slots").collect::<Vec<_>>(), ["(Name=\"A\")", "(Name=\"B\")"]);
+        assert_eq!(copy("Footsteps.ini").get("Engine.Steps", "Count"), Some("3"));
+        assert_eq!((copy("Postal2.ini").get("URL", "Port"), copy("Postal2.ini").get("Nobody.Owns", "Key")), (Some("1"), Some("V")));
+        assert_eq!(copy("User.ini").get("DefaultPlayer", "Name"), Some("Saved"));
+        assert!(!copy("Postal2.ini").has_section("FPSGame.SlotInfoMgr"));
+        let steps = vm.find_class("Engine", "Steps").unwrap();
+        assert_eq!(vm.store.default_value(steps, "Count"), Some(Value::Int(3)));
+        keep_copies(written);
+        let mut vm = Vm::new(loader);
+        vm.set_config_files(ConfigFiles { copies_dir: Some(copies), ..ConfigFiles::default() });
+        assert_eq!(vm.config_file("SavedGameInfo").ini.get_all("FPSGame.SlotInfoMgr", "Slots").count(), 2, "the save slots stay listed");
+        let after: Vec<Vec<u8>> = ["Postal2.ini", "User.ini", "SavedGameInfo.ini", "Default.ini"].map(|name| std::fs::read(system.join(name)).unwrap()).into();
+        assert_eq!(after, install, "the install's files are never written");
+    }
+
+    #[test]
+    fn the_migration_leaves_a_file_our_copy_already_holds() {
+        let (system, copies) = temp_game("config-legacy-newer-copy");
+        std::fs::write(system.join("Postal2.exe"), b"").unwrap();
+        std::fs::write(system.join("Postal2.ini"), "[URL]
+Port=7777
+").unwrap();
+        std::fs::write(system.join("User.ini"), "[DefaultPlayer]
+Name=Dude
+").unwrap();
+        std::fs::create_dir_all(copies.join("System")).unwrap();
+        std::fs::write(copies.join("System").join("User.ini"), "[DefaultPlayer]
+Name=Newer
+").unwrap();
+        let loader = Loader::open(&system).unwrap();
+        let mut vm = Vm::new(&loader);
+        let legacy = Ini::parse("[DefaultPlayer]
+Name=Saved
+[URL]
+Port=1
+");
+        vm.set_config_files(ConfigFiles { copies_dir: Some(copies), legacy, ..ConfigFiles::default() });
+        vm.migrate_legacy_settings();
+        assert_eq!(vm.config_value(ConfigFile::User, "DefaultPlayer", "Name").as_deref(), Some("Newer"));
+        assert_eq!(vm.config_value(ConfigFile::System, "URL", "Port").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn a_config_object_in_a_remapped_package_loads_from_the_target() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let (system, _) = temp_game("config-remap");
+        let mut engine = PackageBuilder::new("Engine");
+        let class = engine.class("Thing", None);
+        engine.class_flags(class, CLASS_CONFIG);
+        engine.property(class, "Target", PropertyType::Object, super::CPF_CONFIG);
+        let mut new = PackageBuilder::new("New");
+        new.class("Prop", None);
+        for (file, package) in [("Engine.u", &engine), ("New.u", &new)] {
+            std::fs::write(system.join(file), package.bytes()).unwrap();
+        }
+        std::fs::write(system.join("Postal2.exe"), b"").unwrap();
+        std::fs::write(system.join("Postal2.ini"), "[Core.System]
+Paths=*.u
+[PackageRemap]
+Old=New
+[Engine.Thing]
+Target=Class'Old.Prop'
+").unwrap();
+        let mut loader = Loader::open(&system).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        vm.set_config_files(ConfigFiles::default());
+        let (thing, prop) = (vm.find_class("Engine", "Thing").unwrap(), vm.find_class("New", "Prop").unwrap());
+        assert_eq!(vm.store.default_value(thing, "Target"), Some(Value::Object(Some(vm.class_object(prop)))));
+    }
+
+    #[test]
+    fn modern_settings_keep_their_section_when_another_device_is_chosen_and_saved_games_follow_the_launch_option() {
+        let (system, copies) = temp_game("config-modern-section");
+        std::fs::write(system.join("Postal2.exe"), b"").unwrap();
+        std::fs::write(system.join("Postal2.ini"), "[Engine.Engine]
+RenderDevice=D3DDrv.D3DRenderDevice
+[D3DDrv.D3DRenderDevice]
+ModernBloom=7
+").unwrap();
+        std::fs::write(system.join("Slots.ini"), "[FPSGame.SlotInfoMgr]
+Slots=(Name=\"A\")
+").unwrap();
+        let loader = Loader::open(&system).unwrap();
+        let mut vm = Vm::new(&loader);
+        vm.set_config_files(ConfigFiles { copies_dir: Some(copies), saved_game_ini: Some("Slots.ini".into()), ..ConfigFiles::default() });
+        assert_eq!(vm.get_command("ini:Engine.Engine.RenderDevice ModernBloom"), "7");
+        vm.set_command("ini:Engine.Engine.RenderDevice ModernBloom 3").unwrap();
+        vm.save_setting(super::SYSTEM, super::ENGINE_SECTION, "RenderDevice", "OpenGLDrv.OpenGLRenderDevice");
+        assert_eq!(vm.get_command("ini:Engine.Engine.RenderDevice ModernBloom"), "3");
+        assert_eq!(vm.config_value(ConfigFile::System, p2_handoff::MODERN_SETTINGS_SECTION, "ModernBloom").as_deref(), Some("3"));
+        assert_eq!(vm.config_file("SavedGameInfo").ini.get("FPSGame.SlotInfoMgr", "Slots"), Some("(Name=\"A\")"));
     }
 
     #[test]

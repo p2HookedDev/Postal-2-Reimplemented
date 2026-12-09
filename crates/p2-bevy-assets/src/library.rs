@@ -38,6 +38,7 @@ pub struct Game {
     layouts: LayoutCache,
     stage_programs: FxHashMap<(PackageId, usize), Option<StageProgram<StageInput>>>,
     textures: FxHashMap<(PackageId, usize), Arc<ParsedTexture>>,
+    relaunches: u32,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -64,6 +65,10 @@ pub enum LoadError {
     NoModel { name: String },
     #[error("{name}: no drawn polygons")]
     NoPolygons { name: String },
+    #[error("the Entry map could not be loaded: the settings were reset to the defaults, start again")]
+    EntryReset,
+    #[error("the Entry map could not be loaded")]
+    EntryFailed,
 }
 
 #[derive(Debug, Default)]
@@ -341,12 +346,21 @@ impl Library {
 
     pub fn open(&mut self, root: &Path, package: &str) -> Result<(&mut Game, PackageId), LoadError> {
         let system = Self::system_of(root, package);
+        let relaunches = p2_package::relaunches();
+        let built = || -> Result<Game, LoadError> {
+            let copies = self.user_data.as_deref().map(|data| game_folder_of(data, root, &system));
+            let loader = Game::script_loader(&system, self.user_data.clone(), copies.as_deref())?;
+            Ok(Game { loader, system: system.clone(), layouts: LayoutCache::default(), stage_programs: FxHashMap::default(), textures: FxHashMap::default(), relaunches })
+        };
         let game = match self.games.entry(system.clone()) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                let copies = self.user_data.as_deref().map(|data| game_folder_of(data, root, &system));
-                entry.insert(Game { loader: Game::script_loader(&system, self.user_data.clone(), copies.as_deref())?, system, layouts: LayoutCache::default(), stage_programs: FxHashMap::default(), textures: FxHashMap::default() })
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                let game = entry.into_mut();
+                if game.relaunches != relaunches {
+                    *game = built()?;
+                }
+                game
             }
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(built()?),
         };
 
         let path = root.join(package);
@@ -368,7 +382,7 @@ impl Game {
             .flatten()
             .map(|dir| dir.join("Packages").join("*.u").to_string_lossy().into_owned())
             .collect();
-        let mut loader = Loader::open_with_ini(system, p2_package::system_ini_path(system, None), copies, &own)?;
+        let mut loader = Loader::open_with_ini(system, p2_package::system_ini_path(system, p2_package::launch_options_for(system).ini.as_deref()), copies, &own)?;
         loader.load_scripts()?;
         Ok(loader)
     }

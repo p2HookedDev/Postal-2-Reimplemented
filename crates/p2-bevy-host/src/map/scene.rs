@@ -168,13 +168,15 @@ pub(super) fn scene_preparer(game: &Game, id: PackageId, package: &str, t: &Scen
 
 impl Session {
     pub(super) fn start_map(&mut self, package: &str, t: &mut SceneTargets) -> Result<String, LoadError> {
+        let system = Library::system_of(&self.root, package);
+        p2_host::inis::start_game(&self.root, &system);
         let (game, id) = self.library.open(&self.root, package)?;
         p2_host::game_dir::enter_game(&self.root, &game.system);
         let prepare = scene_preparer(game, id, package, t);
         let map_name = map_name(package);
         let (loader, id) = play_loader(game, map_name).map_err(|source| LoadError::Play { package: package.to_owned(), source })?;
         let progress = Arc::new(LoadProgress::default());
-        let started = start_vm(None, None, loader, id, configs(), &progress, self.fixed_random);
+        let started = start_vm(None, None, loader, id, configs(&system), &progress, self.fixed_random);
         let prepared = prepare(started, &progress)?;
         self.show_scene(prepared, t)
     }
@@ -275,6 +277,11 @@ impl PreparedScene {
         painted: &HashSet<String>,
         progress: &LoadProgress,
     ) -> Result<Self, LoadError> {
+        match started.entry_failure {
+            Some(p2_host::inis::EntryFailure::Reset) => return Err(LoadError::EntryReset),
+            Some(p2_host::inis::EntryFailure::Failed) => return Err(LoadError::EntryFailed),
+            None => {}
+        }
         let (game, t) = (&mut built, &mut assets);
         let (clock, mut lap, mut times) = (std::time::Instant::now(), std::time::Instant::now(), Vec::new());
         let bakes = p2_render::lighting::lamps::bakes_at_load();

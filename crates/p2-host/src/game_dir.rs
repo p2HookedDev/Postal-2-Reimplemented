@@ -17,6 +17,7 @@ pub fn user_data() -> Option<PathBuf> {
 }
 
 pub fn enter_game(root: &Path, system: &Path) {
+    crate::inis::start_game(root, system);
     let folder = user_data().map(|data| game_folder_of(&data, root, system));
     *GAME_FOLDER.write().unwrap_or_else(PoisonError::into_inner) = folder;
 }

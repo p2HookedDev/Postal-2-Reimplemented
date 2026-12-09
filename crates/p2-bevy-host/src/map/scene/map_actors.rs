@@ -40,7 +40,7 @@ pub(super) fn read_map_actors(started: StartedVm) -> MapActors {
     let mut sprites = Vec::new();
     let mut coronas = Vec::new();
     let mut fluids = Vec::new();
-    let StartedVm { mut vm, loader, id, script_errors, player } = started;
+    let StartedVm { mut vm, loader, id, script_errors, player, .. } = started;
     let LoadedPackage { package: pkg, data, .. } = loader.package(id);
     for (index, export) in pkg.exports.iter().enumerate() {
         let Ok(object) = vm.load_object(id, index) else { continue };

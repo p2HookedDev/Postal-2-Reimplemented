@@ -20,7 +20,23 @@ enum Import {
     Missing,
 }
 
+fn config_file_name(name: &str) -> String {
+    match name {
+        "" | p2_package::NAME_NONE => crate::config::SYSTEM.to_owned(),
+        name => name.to_owned(),
+    }
+}
+
 impl<L: LoaderRef> Vm<L> {
+    /// A class's config file as its export names it, read without linking the class, which would load its config.
+    pub(crate) fn class_config_name(&mut self, package: &str, name: &str) -> Option<String> {
+        let (id, export) = self.class_export(package, name).ok()?;
+        let loader = self.loader.clone();
+        let loaded = loader.package(id);
+        let Ok(Some(ScriptObject::Class(class))) = read_export(&loaded.package, &loaded.data, export) else { return None };
+        Some(config_file_name(loaded.package.name(class.config_name)))
+    }
+
     pub(crate) fn load_class(&mut self, package: PackageId, export: usize) -> Result<ClassId, Error> {
         self.load_class_at(package, export, 0)
     }
@@ -61,10 +77,7 @@ impl<L: LoaderRef> Vm<L> {
         let tags = read_properties(source.package, &mut r, &layout)?;
         self.apply(source.package, package, &layout, mem_layout, &mut defaults, tags.values);
         let class_path = format!("{}.{}", loaded.name, source.package.name(entry.object_name));
-        let config_file = match source.package.name(class.config_name) {
-            "" | p2_package::NAME_NONE => "System".to_owned(),
-            name => name.to_owned(),
-        };
+        let config_file = config_file_name(source.package.name(class.config_name));
         let config = class.flags & CLASS_CONFIG != 0;
         if config {
             if let Some(super_class) = super_class.filter(|&super_class| self.config_propagated(super_class, package)) {

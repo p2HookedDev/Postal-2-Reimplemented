@@ -120,6 +120,11 @@ pub fn system_ini_source(system_dir: &Path, system_ini: &Path) -> PathBuf {
     if system_ini.is_file() { system_ini.to_path_buf() } else { system_dir.join(DEFAULT_INI) }
 }
 
+pub fn system_ini_file(system_dir: &Path, system_ini: &Path, copies: Option<&Path>) -> PathBuf {
+    let copy = system_ini.file_name().zip(copies).and_then(|(name, copies)| mirrored_path(system_dir, copies, &name.to_string_lossy()));
+    copy.filter(|copy| copy.is_file()).unwrap_or_else(|| system_ini_source(system_dir, system_ini))
+}
+
 /// A System-relative path placed under `mirror`, which stands for the System folder's parent; `None` when the path
 /// leaves that folder or names a drive.
 pub fn mirrored_path(system_dir: &Path, mirror: &Path, path: &str) -> Option<PathBuf> {
@@ -173,8 +178,7 @@ impl Loader {
     /// copied, as retail reads the file it writes, and each `Paths` folder's mirror is searched before the folder.
     pub fn open_with_ini(system_dir: &Path, system_ini: PathBuf, copies: Option<&Path>, extra: &[String]) -> Result<Self, ResolveError> {
         let mirror = |path: &str| copies.and_then(|copies| mirrored_path(system_dir, copies, path));
-        let copy = system_ini.file_name().and_then(|name| mirror(&name.to_string_lossy())).filter(|copy| copy.is_file());
-        let file = copy.unwrap_or_else(|| system_ini_source(system_dir, &system_ini));
+        let file = system_ini_file(system_dir, &system_ini, copies);
         let text = std::fs::read(&file).map_err(|source| ResolveError::Io { path: file, source })?;
         let text = crate::ini::file_text(&text);
         let listed = search_paths(&text);

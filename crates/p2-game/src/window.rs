@@ -13,18 +13,18 @@ use p2_host::window::{Display, apply_window, note_video_modes, present_mode, vid
 use p2_host::game_dir::known_game_dir;
 use p2_unreal::Pointer;
 
-use crate::launcher::{GameState, system_ini};
+use p2_host::inis::system_ini;
+
+use crate::launcher::GameState;
 
 pub(crate) fn sound_on() -> bool {
-    let system = known_game_dir().and_then(|root| system_ini(&root).ok()).unwrap_or_default();
-    let settings = settings::load_settings();
-    p2_host::audio::use_sound(|section, key| settings.get(section, key).or_else(|| system.get(section, key)).map(str::to_owned), std::env::args().skip(1))
+    let system = known_game_dir().map(|root| system_ini(&root)).unwrap_or_default();
+    p2_host::audio::use_sound(|section, key| system.get(section, key).map(str::to_owned), std::env::args().skip(1))
 }
 
 pub(crate) fn primary_window() -> Window {
-    let system = known_game_dir().and_then(|root| system_ini(&root).ok()).unwrap_or_default();
-    let settings = settings::load_settings();
-    let start = Display::read(|section, key| settings.get(section, key).or_else(|| system.get(section, key)).map(str::to_owned));
+    let system = known_game_dir().map(|root| system_ini(&root)).unwrap_or_default();
+    let start = Display::read(|section, key| system.get(section, key).map(str::to_owned));
     let mut window = Window {
         title: "POSTAL 2".into(),
         present_mode: present_mode(start.vsync, start.triple_buffering && start.window.fullscreen),

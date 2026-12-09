@@ -149,7 +149,7 @@ fn start(sources: &ReportSources<'_, '_>, summary: &str) -> Option<PathBuf> {
         }
     }
     let settings = folder.join(p2_host::settings::SETTINGS_FILE);
-    if let Err(error) = std::fs::write(&settings, p2_host::settings::load_settings().to_text()) {
+    if let Err(error) = std::fs::write(&settings, p2_host::settings::read_settings(p2_host::game_dir::user_data()).to_text()) {
         bevy::log::warn!("writing {}: {error}", settings.display());
     }
     Some(folder)

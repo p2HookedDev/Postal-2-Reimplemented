@@ -6,7 +6,7 @@ use p2_bevy_assets::library::SYSTEM_FOLDER;
 use p2_package::{Ini, ini_truthy};
 use rustc_hash::FxHashMap;
 
-use crate::game_dir::{game_folder, user_data};
+use crate::game_dir::game_folder;
 use crate::window::ENGINE_SECTION;
 
 pub const SETTINGS_FILE: &str = "Settings.ini";
@@ -15,7 +15,17 @@ const TEMP_EXTENSION: &str = "tmp";
 const DEVICES: [&str; 3] = ["RenderDevice", "AudioDevice", "ViewportManager"];
 
 pub fn machine_sections(engine: impl Fn(&str) -> Option<String>) -> Vec<String> {
-    std::iter::once(ENGINE_SECTION.to_owned()).chain(DEVICES.into_iter().filter_map(engine)).map(|section| section.to_ascii_lowercase()).collect()
+    let fixed = [ENGINE_SECTION, p2_handoff::MODERN_SETTINGS_SECTION].map(str::to_owned);
+    fixed.into_iter().chain(DEVICES.into_iter().filter_map(engine)).map(|section| section.to_ascii_lowercase()).collect()
+}
+
+const LEGACY_MOVED: &str = "Settings.ini.before-per-file";
+
+pub fn retire_legacy_settings(folder: &Path) {
+    let file = folder.join(SETTINGS_FILE);
+    if file.is_file() {
+        crate::inis::move_aside(&file, LEGACY_MOVED);
+    }
 }
 
 pub fn read_settings(folder: Option<PathBuf>) -> Ini {
@@ -27,15 +37,9 @@ pub fn read_settings(folder: Option<PathBuf>) -> Ini {
     }
 }
 
-pub fn load_settings() -> Ini {
-    let mut settings = read_settings(game_folder());
-    settings.overlay(read_settings(user_data()));
-    settings
-}
-
 /// From `[Engine.Engine]` only the device choices are shared, never a game's own menu or game class.
-pub fn machine_settings() -> Ini {
-    let mut shared = read_settings(user_data());
+pub fn machine_settings(data: Option<PathBuf>) -> Ini {
+    let mut shared = read_settings(data);
     shared.retain_keys(shared_key);
     shared
 }
@@ -51,9 +55,8 @@ fn machine_keys(written: &Ini, machine: &[String]) -> Ini {
     keys
 }
 
-pub fn share_machine_keys(written: &Ini, machine: &[String]) {
-    let Some(data) = user_data() else { return };
-    let mut shared = read_settings(Some(data.clone()));
+pub fn share_machine_keys(data: &Path, written: &Ini, machine: &[String]) {
+    let mut shared = read_settings(Some(data.to_path_buf()));
     shared.overlay_keys(&machine_keys(written, machine), |_, _| true);
     write_ini(&data.join(SETTINGS_FILE), &shared);
 }
@@ -641,7 +644,7 @@ mod tests {
     fn the_engine_and_its_devices_are_shared() {
         let system = Ini::parse("[Engine.Engine]\nRenderDevice=D3DDrv.D3DRenderDevice\nAudioDevice=ALAudio.ALAudioSubsystem\nViewportManager=WinDrv.WindowsClient\n");
         let machine = machine_sections(|key| system.get(ENGINE_SECTION, key).map(str::to_owned));
-        assert_eq!(machine, ["engine.engine", "d3ddrv.d3drenderdevice", "alaudio.alaudiosubsystem", "windrv.windowsclient"]);
+        assert_eq!(machine, ["engine.engine", "d3ddrv.d3drenderdevice", "d3ddrv.d3drenderdevice", "alaudio.alaudiosubsystem", "windrv.windowsclient"]);
     }
 
     #[test]

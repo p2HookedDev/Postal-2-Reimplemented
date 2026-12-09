@@ -154,21 +154,56 @@ pub(super) fn spawn_play_loader<T: Send + 'static>(
         .unwrap_or_else(|failed| std::thread::spawn(move || Err(failed)))
 }
 
-pub(super) fn configs() -> p2_unreal::ConfigFiles {
+pub(super) fn configs(system: &Path) -> p2_unreal::ConfigFiles {
     let copies_dir = p2_host::game_dir::game_folder();
-    let (machine, legacy) = (p2_host::settings::machine_settings(), p2_host::settings::read_settings(copies_dir.clone()));
-    p2_unreal::ConfigFiles { machine, legacy, copies_dir, ..p2_unreal::ConfigFiles::default() }
+    let launch = p2_package::launch_options_for(system);
+    let (machine, legacy) = (p2_host::settings::machine_settings(p2_host::game_dir::user_data()), p2_host::settings::read_settings(copies_dir.clone()));
+    p2_unreal::ConfigFiles { user_ini: launch.user_ini.clone(), saved_game_ini: launch.saved_game_ini.clone(), machine, legacy, copies_dir }
+}
+
+pub(super) fn set_configs(vm: &mut Vm<Arc<Loader>>, configs: p2_unreal::ConfigFiles) {
+    let migrate = configs.legacy.section_names().next().is_some();
+    vm.set_config_files(configs);
+    if migrate {
+        vm.migrate_legacy_settings();
+        keep_changed_configs(vm);
+        if let Some(folder) = p2_host::game_dir::game_folder() {
+            p2_host::settings::retire_legacy_settings(&folder);
+        }
+    }
+}
+
+pub(crate) fn keep_changed_configs(vm: &mut Vm<Arc<Loader>>) -> bool {
+    let changed = vm.take_changed_configs();
+    for config in &changed {
+        if let Some(copy) = &config.copy {
+            p2_host::settings::write_ini(copy, &config.text);
+        }
+        if config.file == Some(p2_unreal::ConfigFile::System)
+            && let Some(data) = p2_host::game_dir::user_data()
+        {
+            let machine = p2_host::settings::machine_sections(|key| vm.config_value(p2_unreal::ConfigFile::System, p2_host::window::ENGINE_SECTION, key));
+            p2_host::settings::share_machine_keys(&data, &config.written, &machine);
+        }
+    }
+    !changed.is_empty()
 }
 
 const DEFAULT_LEVEL_STEPS: i64 = 2500;
 const MAP_BYTES_PER_STEP: u64 = 3000;
 const PHASE_FILL_LIMIT: f32 = 0.99;
 
-pub(super) fn level_loading_steps(ini: Option<&str>, map_file_size: impl FnOnce() -> Option<u64>) -> i64 {
+/// Without a `[LevelLoadingData]` count, retail takes the map's size in the Maps folder beside the System folder,
+/// wherever the map was found.
+pub(super) fn level_loading_steps(ini: Option<&str>, system_dir: &Path, map: &str) -> i64 {
     match ini {
-        Some(steps) => steps.trim().parse().unwrap_or(0),
-        None => map_file_size().filter(|&size| size > 0).map_or(DEFAULT_LEVEL_STEPS, |size| i64::try_from(size / MAP_BYTES_PER_STEP).unwrap_or(i64::MAX)),
+        Some(steps) => i64::from(p2_package::atoi(steps.trim_start())),
+        None => std::fs::metadata(system_dir.join("..").join(map_package(map))).map_or(DEFAULT_LEVEL_STEPS, |file| size_steps(file.len())),
     }
+}
+
+pub(super) fn size_steps(size: u64) -> i64 {
+    i64::try_from(size / MAP_BYTES_PER_STEP).unwrap_or(i64::MAX)
 }
 
 pub(super) fn phase_fill(steps: usize, total: i64) -> f32 {
@@ -186,12 +221,22 @@ mod tests {
     use bevy::state::prelude::State;
 
     #[test]
-    fn level_loading_steps_follow_the_ini_then_the_map_size() {
-        assert_eq!(level_loading_steps(Some(" 1954 "), || Some(9_000_000)), 1954);
-        assert_eq!(level_loading_steps(Some("x"), || Some(9_000_000)), 0);
-        assert_eq!(level_loading_steps(None, || Some(5_862_000)), 1954);
-        assert_eq!(level_loading_steps(None, || None), DEFAULT_LEVEL_STEPS);
-        assert_eq!(level_loading_steps(None, || Some(0)), DEFAULT_LEVEL_STEPS);
+    fn level_loading_steps_follow_the_ini_then_the_map_in_the_fixed_maps_folder() {
+        let root = std::env::temp_dir().join(format!("p2-level-loading-{}", std::process::id()));
+        let (system, maps, other) = (root.join("System"), root.join("Maps"), root.join("Other"));
+        for dir in [&system, &maps, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(maps.join("Town.fuk"), vec![0_u8; 6_000]).unwrap();
+        std::fs::write(other.join("Far.fuk"), vec![0_u8; 6_000]).unwrap();
+        std::fs::write(maps.join("Empty.fuk"), b"").unwrap();
+        assert_eq!(level_loading_steps(Some(" 1954x"), &system, "Town"), 1954);
+        assert_eq!(level_loading_steps(Some("x"), &system, "Town"), 0);
+        assert_eq!(level_loading_steps(Some("-3"), &system, "Town"), -3);
+        assert_eq!(level_loading_steps(None, &system, "Town"), 2);
+        assert_eq!(level_loading_steps(None, &system, "Far"), DEFAULT_LEVEL_STEPS);
+        assert_eq!(level_loading_steps(None, &system, "Empty"), 0);
+        assert_eq!(size_steps(5_862_000), 1954);
     }
 
     #[test]

@@ -43,6 +43,11 @@ impl<L: LoaderRef> Vm<L> {
         self.entry = EntryLevel::default();
     }
 
+    pub fn entry_loads(&mut self) -> bool {
+        self.load_package(ENTRY_MAP);
+        self.loader.loaded_id(ENTRY_MAP).is_some()
+    }
+
     pub fn load_entry(&mut self) -> Result<Vec<(String, &'static str, Error)>, Error> {
         if self.entry.level.is_some() {
             return Ok(Vec::new());

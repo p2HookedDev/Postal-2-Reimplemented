@@ -60,6 +60,7 @@ pub use hud::Hud;
 pub use hud::canvas::CanvasArea;
 pub use load::{LoadMap, MapFailed, MapLoadPlugin, MapState};
 use load::{configs, play_loader, spawn_play_loader};
+pub(crate) use load::keep_changed_configs;
 use movie::Movies;
 pub use particles::{ParticleReport, Particles};
 pub use spawned::SpawnedActors;
@@ -376,6 +377,7 @@ pub(crate) struct StartedVm {
     id: PackageId,
     script_errors: usize,
     player: Option<(ObjectId, Option<ObjectId>)>,
+    entry_failure: Option<p2_host::inis::EntryFailure>,
 }
 
 fn start_vm(
@@ -402,7 +404,7 @@ fn start_vm(
             if !fixed_random {
                 vm.seed_random_from_clock();
             }
-            vm.set_config_files(configs);
+            load::set_configs(&mut vm, configs);
             for (retail, ours) in MENU_OVERLAYS {
                 if vm.overlay_function((SHELL, retail.0, retail.1), (P2_MODERN, ours, retail.1)) {
                     bevy::log::info!("modern menu: P2Modern.{ours}.{} answers {}.{}", retail.1, retail.0, retail.1);
@@ -421,10 +423,10 @@ fn start_vm(
     }
     let options = url.and_then(|url| url.find(['?', '#']).map(|i| &url[i..])).unwrap_or_default();
     let save = url.and_then(crate::saves::load_slot).and_then(|slot| {
-        let save = crate::saves::read(slot).map_err(|e| e.to_string()).and_then(|data| p2_unreal::SaveGame::decode(&data).map_err(|e| e.to_string()));
+        let save = crate::saves::read(slot).map_err(|e| e.to_string()).and_then(|data| p2_unreal::SaveGame::decode(&data).map(|save| (save, data.len())).map_err(|e| e.to_string()));
         match save {
-            Ok(save) if save.map.eq_ignore_ascii_case(&loader.package(id).name) => Some(save),
-            Ok(save) => {
+            Ok((save, size)) if save.map.eq_ignore_ascii_case(&loader.package(id).name) => Some((save, size)),
+            Ok((save, _)) => {
                 bevy::log::warn!("load: slot {slot} is of map {}, not the one loaded", save.map);
                 None
             }
@@ -434,27 +436,40 @@ fn start_vm(
             }
         }
     });
-    let entry_errors = if p2_unreal::is_entry_map(&loader.package(id).name) { 0 } else { vm.load_entry().map_or(1, |errors| errors.len()) };
+    let entry_errors = if p2_unreal::is_entry_map(&loader.package(id).name) {
+        0
+    } else {
+        match load_entry(&mut vm) {
+            Ok(errors) => errors,
+            Err(failure) => return StartedVm { vm, loader, id, script_errors: 1, player: None, entry_failure: Some(failure) },
+        }
+    };
+    let level_loading = |steps: i64| {
+        let bar = Arc::clone(progress);
+        p2_unreal::LevelLoading { actors: 0, on_actor: Box::new(move |actors| bar.set(VM_START + (VM_ACTORS_READ - VM_START) * load::phase_fill(actors, steps))) }
+    };
     let script_errors = entry_errors + match &save {
-        Some(save) => match vm.restore(id, save) {
-            Ok(()) => {
-                bevy::log::info!("load: {} restored from {url:?}", save.map);
-                for line in vm.diagnostics.log.iter().filter(|line| line.starts_with("Load:")) {
-                    bevy::log::warn!("{line}");
+        Some((save, size)) => {
+            vm.options.level_loading = Some(level_loading(load::size_steps(u64::try_from(*size).unwrap_or(u64::MAX))));
+            match vm.restore(id, save) {
+                Ok(()) => {
+                    bevy::log::info!("load: {} restored from {url:?}", save.map);
+                    for line in vm.diagnostics.log.iter().filter(|line| line.starts_with("Load:")) {
+                        bevy::log::warn!("{line}");
+                    }
+                    0
                 }
-                0
+                Err(error) => {
+                    bevy::log::warn!("load: {error}");
+                    1
+                }
             }
-            Err(error) => {
-                bevy::log::warn!("load: {error}");
-                1
-            }
-        },
+        }
         None => {
             let map = loader.package(id).name.clone();
-            let steps = load::level_loading_steps(vm.config_value(p2_unreal::ConfigFile::System, p2_unreal::LEVEL_LOADING_DATA, &map).as_deref(), || Some(std::fs::metadata(loader.find(&map)?).ok()?.len()));
-            let bar = Arc::clone(progress);
-            let on_actor = Box::new(move |actors| bar.set(VM_START + (VM_ACTORS_READ - VM_START) * load::phase_fill(actors, steps)));
-            vm.options.level_loading = Some(p2_unreal::LevelLoading { actors: 0, on_actor });
+            let key = map.split('.').next().unwrap_or_default();
+            let steps = load::level_loading_steps(vm.config_value(p2_unreal::ConfigFile::System, p2_unreal::LEVEL_LOADING_DATA, key).as_deref(), loader.system_dir(), key);
+            vm.options.level_loading = Some(level_loading(steps));
             let game_options = p2_unreal::TravelUrl::parse(options).options_text();
             let game_class = match url.and_then(|url| vm.url_game_class(url)).or_else(|| vm.default_game_class()) {
                 Some(class) => Ok(class),
@@ -493,7 +508,21 @@ fn start_vm(
     }
     vm.prewarm();
     progress.set(scene::SCENE_START);
-    StartedVm { vm, loader, id, script_errors, player }
+    StartedVm { vm, loader, id, script_errors, player, entry_failure: None }
+}
+
+fn load_entry(vm: &mut Vm<Arc<Loader>>) -> Result<usize, p2_host::inis::EntryFailure> {
+    let system = vm.loader().system_dir().to_path_buf();
+    let inis = p2_host::inis::GameInis::new(&system, p2_host::game_dir::game_folder(), p2_package::launch_options_for(&system));
+    if !vm.entry_loads() {
+        let failure = inis.entry_failed();
+        if failure == p2_host::inis::EntryFailure::Reset {
+            p2_package::relaunch();
+        }
+        return Err(failure);
+    }
+    inis.entry_loaded();
+    Ok(vm.load_entry().map_or(1, |errors| errors.len()))
 }
 
 fn open_game<'a>(library: &'a mut Library, system: Option<&Path>) -> Option<&'a mut Game> {
@@ -585,6 +614,8 @@ impl Session {
     }
 
     pub fn begin_load(&mut self, package: &str, url: Option<String>, t: &mut SceneTargets) -> Result<(), LoadError> {
+        let system = Library::system_of(&self.root, package);
+        p2_host::inis::start_game(&self.root, &system);
         let (game, id) = self.library.open(&self.root, package)?;
         p2_host::game_dir::enter_game(&self.root, &game.system);
         let prepare = scene_preparer(game, id, package, t);
@@ -603,7 +634,7 @@ impl Session {
         let left = url.as_ref().and_then(|_| t.play.world()).map(|world| (Arc::clone(world.loader()), world.origin()));
         let previous = url.as_ref().and_then(|_| t.play.take_vm());
         let played = previous.as_ref().map(|vm| Loader::clone(vm.loader()));
-        let configs = configs();
+        let configs = configs(&system);
         let progress = Arc::new(LoadProgress::default());
         let thread_progress = Arc::clone(&progress);
         let fixed_random = self.fixed_random;

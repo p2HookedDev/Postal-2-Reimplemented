@@ -15,6 +15,11 @@ pub(crate) enum TargetFailure {
 
 impl<L: LoaderRef> Vm<L> {
     pub fn find_class(&mut self, package: &str, name: &str) -> Result<ClassId, Error> {
+        let (id, export) = self.class_export(package, name)?;
+        self.load_class(id, export)
+    }
+
+    pub(crate) fn class_export(&mut self, package: &str, name: &str) -> Result<(PackageId, usize), Error> {
         let id = self.loader.loaded_id(package).ok_or_else(|| Error::PackageNotLoaded(package.to_owned()))?;
         if !self.store.class_exports.contains_key(&id) {
             let phase = self.profile_start();
@@ -29,7 +34,7 @@ impl<L: LoaderRef> Vm<L> {
             .get(&id)
             .and_then(|index| index.get(&name.to_ascii_lowercase()).copied())
             .ok_or_else(|| Error::ClassNotFound(format!("{package}.{name}")))?;
-        self.load_class(id, export)
+        Ok((id, export))
     }
 
     /// A `Super` call inside the replacement is final, so it still reaches the retail function.

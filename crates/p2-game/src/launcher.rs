@@ -12,9 +12,9 @@ use bevy::state::prelude::{AppExtStates, NextState, OnEnter, States, in_state};
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use p2_host::game_dir::{known_game_dir, save_game_dir};
 use p2_host::game_dir_form::GameDirForm;
+use p2_host::inis::system_ini;
 use p2_host::install;
 use p2_bevy_host::map::{CanvasArea, Hud, LoadMap, MapFailed, MapSystems, Particles, Session, SpawnedActors, map_package, start_map, url_map};
-use p2_package::Ini;
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) enum GameState {
@@ -44,16 +44,11 @@ impl Plugin for LauncherPlugin {
     }
 }
 
-pub(crate) fn system_ini(root: &Path) -> anyhow::Result<Ini> {
-    let ini = root.join("System").join("Postal2.ini");
-    Ini::read(&ini).with_context(|| ini.display().to_string())
-}
-
 fn new_game(root: &Path) -> anyhow::Result<(String, Option<String>, Session)> {
-    let system = system_ini(root)?;
+    let system = system_ini(root);
     let url = match start_map(std::env::args().skip(1), root) {
         Some(url) => url,
-        None => system.get("URL", "LocalMap").context("no [URL] LocalMap in Postal2.ini")?.to_owned(),
+        None => system.get("URL", "LocalMap").context("no [URL] LocalMap in the system ini")?.to_owned(),
     };
     let options = (url_map(&url) != url).then(|| url.clone());
     Ok((map_package(url_map(&url)), options, Session::new(root.to_path_buf())))

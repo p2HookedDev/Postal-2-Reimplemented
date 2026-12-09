@@ -66,6 +66,10 @@ impl Ini {
         self.sections.get(&section as &dyn Text).map_or(&[], Vec::as_slice)
     }
 
+    pub fn section_names(&self) -> impl Iterator<Item = &str> {
+        self.order.iter().map(|name| &*name.0)
+    }
+
     pub fn has_section(&self, section: &str) -> bool {
         self.sections.contains_key(&section as &dyn Text)
     }
@@ -168,6 +172,16 @@ pub fn file_bytes(text: &str) -> Vec<u8> {
 
 pub fn ini_truthy(text: &str) -> bool {
     text.eq_ignore_ascii_case("true") || text == "1"
+}
+
+/// The C runtime's `atoi`: an optional sign and the digits after it, wrapping past 32 bits (unverified).
+pub fn atoi(text: &str) -> i32 {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let value = digits.bytes().take_while(u8::is_ascii_digit).fold(0_i32, |total, digit| total.wrapping_mul(10).wrapping_add(i32::from(digit - b'0')));
+    if negative { value.wrapping_neg() } else { value }
 }
 
 #[cfg(test)]
