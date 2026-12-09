@@ -67,7 +67,7 @@ impl<L: LoaderRef> Vm<L> {
         let canvas = match self.media.canvas.object {
             Some(canvas) => canvas,
             None => {
-                let class = self.find_class("Engine", "Canvas")?;
+                let class = self.engine_class(crate::client::EngineClass::Canvas)?;
                 let canvas = self.new_object(class, None);
                 self.media.canvas.object = Some(canvas);
                 canvas

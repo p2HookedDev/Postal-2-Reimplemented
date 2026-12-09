@@ -41,8 +41,9 @@ impl<L: LoaderRef> Vm<L> {
         };
         Ok(match class {
             Some(class) => {
-                let object = self.new_object(class, name.as_deref());
+                let object = self.allocate_object(class, name.as_deref());
                 self.store.set(object, classes::Object::Outer, Value::Object(outer));
+                self.load_made_object_config(object, class);
                 Value::Object(Some(object))
             }
             None => Value::Object(None),

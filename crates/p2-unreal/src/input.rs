@@ -124,11 +124,12 @@ impl BoundCommands {
 
 pub(crate) const INPUT_CLASS: &str = "Input";
 pub(crate) const INPUT_SECTION: &str = "Engine.Input";
+pub(crate) const ALIASES: &str = "Aliases";
 
 #[derive(Debug, Default)]
 pub(crate) struct Input {
     keys: FxHashMap<String, Arc<BoundCommands>>,
-    aliases: Vec<(String, Arc<BoundCommands>)>,
+    aliases: std::collections::BTreeMap<usize, (String, Arc<BoundCommands>)>,
     player: Option<ObjectId>,
     held: Vec<Arc<str>>,
     taken: Vec<Arc<str>>,
@@ -141,29 +142,40 @@ impl Input {
         self.player = None;
     }
 
-    pub(crate) fn bind(&mut self, layers: &[&Ini]) {
+    pub(crate) fn bind(&mut self, layers: &[&Ini], sections: &[String]) {
         self.keys.clear();
         self.aliases.clear();
-        for (key, value) in layers.iter().flat_map(|ini| ini.section(INPUT_SECTION)) {
-            if key.to_ascii_lowercase().starts_with("aliases[") {
-                let (mut command, mut alias) = (String::new(), String::new());
-                for (name, text) in crate::config::tuple_fields(value) {
-                    match name.to_ascii_lowercase().as_str() {
-                        "command" => text.clone_into(&mut command),
-                        "alias" => text.clone_into(&mut alias),
-                        _ => {}
-                    }
-                }
-                if !command.is_empty() && !alias.is_empty() && !alias.eq_ignore_ascii_case(crate::config::NONE_TEXT) {
-                    self.aliases.push((alias, Arc::new(BoundCommands::parse(&command))));
-                }
-            } else if value.is_empty() {
-                self.keys.remove(&key.to_ascii_lowercase());
-            } else {
-                self.keys.insert(key.to_ascii_lowercase(), Arc::new(BoundCommands::parse(value)));
-            }
+        for (key, value) in sections.iter().flat_map(|section| layers.iter().flat_map(move |ini| ini.section(section))) {
+            self.bind_key(key, value);
         }
     }
+
+    pub(crate) fn bind_key(&mut self, key: &str, value: &str) {
+        if let Some(slot) = alias_slot(key) {
+            let (mut command, mut alias) = (String::new(), String::new());
+            for (name, text) in crate::config::tuple_fields(value) {
+                match name.to_ascii_lowercase().as_str() {
+                    "command" => text.clone_into(&mut command),
+                    "alias" => text.clone_into(&mut alias),
+                    _ => {}
+                }
+            }
+            if !command.is_empty() && !alias.is_empty() && !alias.eq_ignore_ascii_case(crate::config::NONE_TEXT) {
+                self.aliases.insert(slot, (alias, Arc::new(BoundCommands::parse(&command))));
+            } else {
+                self.aliases.remove(&slot);
+            }
+        } else if value.is_empty() {
+            self.keys.remove(&key.to_ascii_lowercase());
+        } else {
+            self.keys.insert(key.to_ascii_lowercase(), Arc::new(BoundCommands::parse(value)));
+        }
+    }
+}
+
+fn alias_slot(key: &str) -> Option<usize> {
+    let (name, rest) = key.split_once('[')?;
+    name.eq_ignore_ascii_case(ALIASES).then(|| rest.strip_suffix(']')?.trim().parse().ok()).flatten()
 }
 
 impl<L: LoaderRef> Vm<L> {
@@ -529,7 +541,7 @@ impl<L: LoaderRef> Vm<L> {
                 Ok(true)
             }
             InputCommand::Word(ref word) if !self.host.input.in_alias => {
-                let Some((_, commands)) = self.host.input.aliases.iter().find(|(alias, _)| alias.eq_ignore_ascii_case(word)) else {
+                let Some((_, commands)) = self.host.input.aliases.values().find(|(alias, _)| alias.eq_ignore_ascii_case(word)) else {
                     return Ok(false);
                 };
                 let commands = Arc::clone(commands);
@@ -745,17 +757,26 @@ mod tests {
              Aliases[32]=(Command=\"\",Alias=\"None\")\nW=MoveForward\nX=\n",
         );
         let mut input = Input::default();
-        input.bind(&[&ini]);
+        let native = [INPUT_SECTION.to_owned()];
+        input.bind(&[&ini], &native);
         assert_eq!(input.keys.get("w").map(|commands| &*commands.text), Some("MoveForward"));
         assert!(!input.keys.contains_key("x"));
         let rebound = Ini::parse("[Engine.Input]
 W=
 X=Jump
 ");
-        input.bind(&[&ini, &rebound]);
+        input.bind(&[&ini, &rebound], &native);
         assert!(!input.keys.contains_key("w"));
         assert_eq!(input.keys.get("x").map(|commands| &*commands.text), Some("Jump"));
-        assert_eq!(input.aliases, [("MoveForward".to_owned(), Arc::new(BoundCommands::parse("Axis aBaseY  Speed=+1200.0")))]);
+        assert_eq!(input.aliases, [(2, ("MoveForward".to_owned(), Arc::new(BoundCommands::parse("Axis aBaseY  Speed=+1200.0"))))].into());
+        let sub = Ini::parse("[Engine.Input]\nAliases[1]=(Command=\"Fire\",Alias=\"Shoot\")\nAliases[2]=(Command=\"Jump\",Alias=\"Hop\")\nW=Fire\n\
+                              [Mine.MyInput]\nAliases[2]=(Command=\"Duck\",Alias=\"Hop\")\nAliases[1]=(Command=\"\",Alias=\"None\")\nX=Duck\n");
+        input.bind(&[&sub], &[INPUT_SECTION.to_owned(), "Mine.MyInput".to_owned()]);
+        assert_eq!(["w", "x"].map(|key| input.keys.get(key).map(|commands| commands.text.to_string())), [Some("Fire".to_owned()), Some("Duck".to_owned())]);
+        assert_eq!(input.aliases, [(2, ("Hop".to_owned(), Arc::new(BoundCommands::parse("Duck"))))].into());
+        input.bind_key("Aliases[2]", "(Command=\"\",Alias=\"None\")");
+        input.bind_key("W", "");
+        assert!(input.aliases.is_empty() && !input.keys.contains_key("w"));
     }
 
     #[test]

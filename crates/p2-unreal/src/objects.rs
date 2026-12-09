@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use p2_package::PackageId;
 use p2_script::read_properties;
-use crate::config::ConfigSection;
 use crate::object::Stamp;
 use crate::{ClassId, Error, LoaderRef, Object, ObjectId, Value, Vm, class_export_index, editor_only, interp, memory};
 
@@ -41,6 +40,24 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn new_object(&mut self, class: ClassId, name: Option<&str>) -> ObjectId {
+        let object = self.allocate_object(class, name);
+        self.load_made_object_config(object, class);
+        object
+    }
+
+    /// Retail reads a per-object config as the object is made, so a `new` sets the outer that picks the file first.
+    pub(crate) fn load_made_object_config(&mut self, object: ObjectId, class: ClassId) {
+        if !self.store.class(class).reads_object_config() {
+            return;
+        }
+        let mut mem = self.store.object(object).mem().clone();
+        self.load_object_config(object, class, &mut mem);
+        if let Some((_, slot)) = self.store.mem_mut(object, Stamp::Drawn) {
+            *slot = mem;
+        }
+    }
+
+    pub(crate) fn allocate_object(&mut self, class: ClassId, name: Option<&str>) -> ObjectId {
         let keyed = |path: String| {
             let key = path.to_ascii_lowercase();
             (path, key)
@@ -56,13 +73,8 @@ impl<L: LoaderRef> Vm<L> {
                 }
             },
         };
-        let name = &path[TRANSIENT.len()..];
-        let mut mem = self.store.class(class).defaults.clone();
-        if let Some(file) = self.store.class(class).per_object_config.clone() {
-            let (layout, mem_layout) = (Arc::clone(&self.store.class(class).layout), self.store.class(class).mem);
-            self.load_config(&file, ConfigSection::Object(name), &layout, mem_layout, &mut mem);
-        }
-        let name = self.intern(name);
+        let mem = self.store.class(class).defaults.clone();
+        let name = self.intern(&path[TRANSIENT.len()..]);
         let object = Object::new(name, self.store.class(class).name, path, Some(class), mem);
         let id = ObjectId(self.store.objects.len() as u32);
         self.store.objects.push(object);
@@ -184,6 +196,9 @@ impl<L: LoaderRef> Vm<L> {
         let class = self.load_class(class_package, class_export)?;
         let layout = Arc::clone(&self.store.class(class).layout);
         let mut properties = self.store.class(class).defaults.clone();
+        if self.store.class(class).reads_object_config() {
+            self.load_object_config(id, class, &mut properties);
+        }
         let mut r = pkg.export_reader(&loaded.data, entry)?;
         let tags = read_properties(pkg, &mut r, &layout)?;
         self.apply(pkg, package, &layout, self.store.class(class).mem, &mut properties, tags.values);
@@ -204,6 +219,57 @@ mod tests {
     use p2_test_package::PackageBuilder;
 
     use crate::{Value, Vm};
+
+    fn per_object_package(name: &str) -> (PackageBuilder, i32, i32) {
+        use p2_script::flags::{CLASS_CONFIG, CLASS_PER_OBJECT_CONFIG, CPF_CONFIG};
+        let mut package = PackageBuilder::new(name);
+        let object = package.class("Object", None);
+        package.property(object, "Outer", p2_test_package::PropertyType::Object, 0);
+        let browser = package.class("Browser", Some(object));
+        package.class_flags(browser, CLASS_CONFIG | CLASS_PER_OBJECT_CONFIG);
+        for property in ["Count", "Extra"] {
+            package.int_property(browser, property, CPF_CONFIG);
+        }
+        (package, object, browser)
+    }
+
+    fn per_object_vm(package: &PackageBuilder, dir: &str) -> Vm<Arc<Loader>> {
+        let dir = package.write_to_temp(dir).unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        Vm::new(Arc::new(loader))
+    }
+
+    #[test]
+    fn a_per_object_config_object_from_a_package_reads_its_outers_ini_before_its_saved_properties() {
+        let (mut package, _, browser) = per_object_package("Menus");
+        let saved = package.object(browser, "Saved");
+        package.default_int(saved, "Count", 9);
+        let mut vm = per_object_vm(&package, "per-object-package");
+        vm.add_config("Menus", p2_package::Ini::parse("[Saved]\nCount=3\nExtra=4\n"));
+        let id = vm.loader().loaded_id("Menus").unwrap();
+        let saved = vm.load_object(id, saved as usize - 1).unwrap();
+        assert_eq!(["Count", "Extra"].map(|name| vm.store.get(saved, name)), [9, 4].map(|n| Some(Value::Int(n))));
+    }
+
+    #[test]
+    fn new_sets_the_outer_before_a_per_object_config_picks_its_ini() {
+        use p2_test_package::{Script, token::Token};
+        let (mut package, object, browser) = per_object_package("Fixture");
+        let maker = package.class("Maker", Some(object));
+        let make = package.function(maker, "Make", 0);
+        let name = package.name("Mine") as i32;
+        let new = Script::new().token(Token::Return).token(Token::New).token(Token::SelfObject).token(Token::NameConst).object(name);
+        package.script(make, new.token(Token::Nothing).token(Token::ObjectConst).object(browser));
+        let mut vm = per_object_vm(&package, "per-object-new");
+        vm.add_config("System", p2_package::Ini::parse("[Mine]\nCount=3\n"));
+        vm.add_config("Menu", p2_package::Ini::parse("[Mine]\nCount=5\n"));
+        let maker = vm.find_class("Fixture", "Maker").unwrap();
+        let menu = vm.new_object(maker, Some("Menu"));
+        let function = vm.find_function(maker, "Make").unwrap().unwrap();
+        let Some(Value::Object(Some(made))) = vm.call(&function, Some(menu), maker, []).unwrap() else { panic!("new made nothing") };
+        assert_eq!([vm.store.get(made, "Count"), vm.store.get(made, "Outer")], [Some(Value::Int(5)), Some(Value::Object(Some(menu)))]);
+    }
 
     #[test]
     fn dynamic_load_object_loads_a_package_the_map_did_not() {

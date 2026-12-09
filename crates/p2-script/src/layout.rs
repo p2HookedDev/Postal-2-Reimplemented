@@ -232,9 +232,13 @@ where
             }
             child = next;
         }
-        if base.field.super_field != 0 {
-            let (super_src, super_export) = reference(resolver, src, base.field.super_field)?;
-            let parent = self.layout_in(resolver, super_src, super_export)?;
+        let parent = match reference(resolver, src, base.field.super_field) {
+            Ok((super_src, super_export)) => Some(self.layout_in(resolver, super_src, super_export)?),
+            // A class may extend one that only native code declares; it then inherits no script properties.
+            Err(Error::Unresolved { .. }) if defaults_offset.is_some() || base.field.super_field == 0 => None,
+            Err(error) => return Err(error),
+        };
+        if let Some(parent) = parent {
             let offset = properties.len() as u32;
             enum_names.extend(parent.enum_names.iter().map(|(&index, names)| (index + offset, Arc::clone(names))));
             object_classes.extend(parent.object_classes.iter().map(|(&index, class)| (index + offset, class.clone())));

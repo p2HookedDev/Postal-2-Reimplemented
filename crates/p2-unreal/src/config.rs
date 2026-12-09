@@ -3,14 +3,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use p2_handoff::WindowRequest;
-use p2_package::Ini;
+use p2_package::{Ini, PackageId};
 pub use p2_package::ini_truthy;
-use rustc_hash::FxHashMap;
-use p2_script::flags::{CLASS_CONFIG, CPF_CONFIG, CPF_EDIT, CPF_GLOBAL_CONFIG, CPF_NATIVE, CPF_TRANSIENT};
+use rustc_hash::{FxHashMap, FxHashSet};
+use p2_script::flags::{CPF_CONFIG, CPF_EDIT, CPF_GLOBAL_CONFIG, CPF_NATIVE, CPF_TRANSIENT};
 use p2_script::{FieldLayout, ObjectClass, StructLayout, Type};
 
+use crate::client::EngineClass;
 use crate::input::{INPUT_CLASS, INPUT_SECTION};
-use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
+use crate::memory::Mem;
+use crate::object::Stamp;
+use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, Value, Vm, classes};
 
 pub(crate) const USER: &str = "User";
 pub(crate) const SYSTEM: &str = "System";
@@ -24,6 +27,10 @@ pub const VIEWPORT_MANAGER: &str = "ini:Engine.Engine.ViewportManager";
 const SCREEN_FLASHES: &str = "ScreenFlashes";
 pub const RENDER_DEVICE: &str = "ini:Engine.Engine.RenderDevice";
 pub const LEVEL_LOADING_DATA: &str = "LevelLoadingData";
+pub(crate) const ENGINE_SECTION: &str = "Engine.Engine";
+const DEFAULT_INIS: [(&str, &str); 2] = [(SYSTEM, p2_package::DEFAULT_INI), (USER, DEF_USER_INI)];
+const UNRECOGNIZED_CLASS: &str = "Unrecognized class ";
+const UNRECOGNIZED_PROPERTY: &str = "Unrecognized property ";
 pub(crate) const NONE_TEXT: &str = p2_package::NAME_NONE;
 const UNEXPORTED_MEMBER: &str = "Class";
 const INI_PREFIX: &str = "ini:";
@@ -43,6 +50,19 @@ pub(crate) enum ConfigSection<'a> {
     Object(&'a str),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ConfigOf {
+    Defaults(ClassId),
+    Object(ObjectId),
+}
+
+enum ConsoleTarget {
+    Property(ClassId, usize),
+    /// A class retail has but our engine lacks (a device, the input class), kept as its ini section.
+    Ini(ConfigFile, String),
+    Unrecognized(String),
+}
+
 #[derive(Clone, Default)]
 pub struct ConfigFiles {
     pub user_ini: Option<String>,
@@ -56,6 +76,15 @@ pub struct ConfigFiles {
 pub enum ConfigFile {
     System,
     User,
+}
+
+impl ConfigFile {
+    fn config_name(self) -> &'static str {
+        match self {
+            Self::System => SYSTEM,
+            Self::User => USER,
+        }
+    }
 }
 
 pub struct ChangedConfig {
@@ -92,6 +121,7 @@ pub(crate) struct Configs {
     audio: AudioSettings,
     no_screen_flashes: bool,
     enums: FxHashMap<String, Arc<[String]>>,
+    propagated: FxHashMap<ClassId, FxHashSet<PackageId>>,
 }
 
 impl Configs {
@@ -220,8 +250,18 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn rebind_keys(&mut self) {
+        let sections = self.input_sections();
         let layers: Vec<&Ini> = self.host.configs.ini(ConfigFile::User).into_iter().collect();
-        self.host.input.bind(&layers);
+        self.host.input.bind(&layers, &sections);
+    }
+
+    fn input_sections(&mut self) -> Vec<String> {
+        let mut sections = vec![INPUT_SECTION.to_owned()];
+        if let Ok(class) = self.engine_class(EngineClass::Input) {
+            let levels: Vec<String> = self.store.ancestors(class).map(|level| self.full_class_name(level)).collect();
+            sections.extend(levels.into_iter().rev().filter(|name| !name.eq_ignore_ascii_case(INPUT_SECTION)));
+        }
+        sections
     }
 
     fn refresh_cached_settings(&mut self) {
@@ -278,44 +318,87 @@ impl<L: LoaderRef> Vm<L> {
         self.write_config(file, section, key, &values);
     }
 
-    pub(crate) fn class_config(&self, class: ClassId) -> Option<(String, bool)> {
-        let class = self.store.class(class);
-        let loaded = self.loader.package(class.package);
-        let p2_script::ScriptObject::Class(script) = p2_script::read_export(&loaded.package, &loaded.data, class.export).ok()?? else { return None };
-        let file = match loaded.package.name(script.config_name) {
-            "" | p2_package::NAME_NONE => SYSTEM,
-            name => name,
-        };
-        Some((file.to_owned(), script.flags & CLASS_CONFIG != 0))
+    pub(crate) fn load_config_chain(&mut self, file: &str, class: ClassId, object: Option<&str>, mem: &mut Mem) {
+        let chain: Vec<ClassId> = self.store.ancestors(class).take_while(|&level| self.store.class(level).config).collect();
+        for level in chain.into_iter().rev() {
+            self.load_config_level(file, level, object, mem);
+        }
     }
 
-    pub(crate) fn reload_config(&mut self, class: ClassId) {
-        let derives = |vm: &Self, id: ClassId| vm.store.ancestors(id).any(|ancestor| ancestor == class);
-        let classes: Vec<ClassId> = (0..self.store.classes.len()).map(|index| ClassId(index as u32)).filter(|&id| derives(self, id)).collect();
-        for id in classes {
-            let Some((file, true)) = self.class_config(id) else { continue };
-            let path = self.full_class_name(id);
-            let (layout, mem_layout, super_class) = (Arc::clone(&self.store.class(id).layout), self.store.class(id).mem, self.store.class(id).super_class);
-            let mut defaults = self.store.class(id).defaults.clone();
-            self.load_config(&file, ConfigSection::Class { path: &path, super_class }, &layout, mem_layout, &mut defaults);
-            self.store.classes[id.0 as usize].defaults = defaults;
+    fn load_config_level(&mut self, file: &str, level: ClassId, object: Option<&str>, mem: &mut Mem) {
+        let class = self.store.class(level);
+        let (layout, mem_layout, super_class) = (Arc::clone(&class.layout), class.mem, class.super_class);
+        let path = self.full_class_name(level);
+        let section = object.map_or(ConfigSection::Class { path: &path, super_class }, ConfigSection::Object);
+        self.load_config(file, section, &layout, mem_layout, mem);
+    }
+
+    pub(crate) fn load_object_config(&mut self, object: ObjectId, class: ClassId, mem: &mut Mem) {
+        let file = self.config_file_of(class, Some(object));
+        let name = self.store.name(self.store.object(object).name).to_owned();
+        self.load_config_level(&file, class, Some(&name), mem);
+    }
+
+    /// Retail keeps a per-object config in the ini named after the object's outer, unless that is the transient package.
+    fn config_file_of(&self, class: ClassId, object: Option<ObjectId>) -> String {
+        let outer = object.filter(|_| self.store.class(class).per_object_config).and_then(|object| match self.store.read_or(object, classes::Object::Outer, None) {
+            Some(outer) => Some(self.store.name(self.store.object(outer).name).to_owned()),
+            None => {
+                let (outer, _) = self.store.object(object).path.rsplit_once('.')?;
+                let name = outer.rsplit('.').next().unwrap_or(outer);
+                let transient = crate::objects::TRANSIENT.strip_suffix('.').is_some_and(|transient| name.eq_ignore_ascii_case(transient));
+                (!transient).then(|| name.to_owned())
+            }
+        });
+        outer.unwrap_or_else(|| self.store.class(class).config_name.clone())
+    }
+
+    fn derives(&self, class: ClassId, base: ClassId) -> bool {
+        self.store.ancestors(class).any(|ancestor| ancestor == base)
+    }
+
+    fn reload_class_configs(&mut self, base: ClassId) {
+        let loaded: Vec<PackageId> = self.loader.package_names().filter_map(|package| self.loader.loaded_id(package)).collect();
+        self.host.configs.propagated.entry(base).or_default().extend(loaded);
+        let classes: Vec<ClassId> = (0..self.store.classes.len()).map(|index| ClassId(index as u32)).filter(|&class| self.derives(class, base)).collect();
+        for class in classes {
+            let file = self.store.class(class).config_name.clone();
+            let mut defaults = self.store.class(class).defaults.clone();
+            self.load_config_chain(&file, class, None, &mut defaults);
+            self.store.classes[class.0 as usize].defaults = defaults;
         }
-        let objects: Vec<ObjectId> = self.object_ids().filter(|&o| self.store.object(o).class.is_some_and(|id| derives(self, id))).collect();
-        for object in objects {
-            let Some(id) = self.store.object(object).class else { continue };
-            let Some((file, true)) = self.class_config(id) else { continue };
-            let (path, name) = (self.full_class_name(id), self.store.name(self.store.object(object).name).to_owned());
-            let (layout, mem_layout, super_class) = (Arc::clone(&self.store.class(id).layout), self.store.class(id).mem, self.store.class(id).super_class);
-            let section = if self.store.class(id).per_object_config.is_some() { ConfigSection::Object(&name) } else { ConfigSection::Class { path: &path, super_class } };
-            let mut mem = self.store.object(object).mem().clone();
-            self.load_config(&file, section, &layout, mem_layout, &mut mem);
-            for (index, field) in layout.properties.iter().enumerate().filter(|(_, f)| f.flags & CPF_CONFIG != 0) {
-                let slot = self.store.memory.get(mem_layout).fields[index];
-                let value = self.store.memory.read_field(&slot, &mem);
-                self.store.set(object, &*field.name, value);
+    }
+
+    /// Retail held every class of a loaded package, so one we load later that such a reload covered reads the same way.
+    pub(crate) fn config_propagated(&self, super_class: ClassId, package: PackageId) -> bool {
+        let propagated = &self.host.configs.propagated;
+        !propagated.is_empty() && self.store.ancestors(super_class).any(|ancestor| propagated.get(&ancestor).is_some_and(|packages| packages.contains(&package)))
+    }
+
+    pub(crate) fn reset_config(&mut self, class: ClassId) -> Result<(), Error> {
+        let file = self.store.class(class).config_name.clone();
+        let Some(&(_, defaults)) = DEFAULT_INIS.iter().find(|(name, _)| file.eq_ignore_ascii_case(name)) else { return Ok(()) };
+        let path = self.full_class_name(class);
+        if let Ok(ini) = Ini::read(self.loader.system_dir().join(defaults)) {
+            for (key, value) in ini.section(&path) {
+                self.set_config_string(&file, &path, key, value);
             }
         }
+        self.reload_class_configs(class);
+        let objects: Vec<ObjectId> = self.object_ids().filter(|&object| self.store.object(object).class.is_some_and(|of| self.derives(of, class))).collect();
+        for object in objects {
+            let Some(of) = self.store.object(object).class else { continue };
+            let file = self.config_file_of(of, Some(object));
+            let name = self.store.class(of).per_object_config.then(|| self.store.name(self.store.object(object).name).to_owned());
+            let mut mem = self.store.object(object).mem().clone();
+            self.load_config_chain(&file, of, name.as_deref(), &mut mem);
+            if let Some((_, slot)) = self.store.mem_mut(object, Stamp::Drawn) {
+                *slot = mem;
+            }
+            self.post_edit_change(object)?;
+        }
         self.refresh_cached_settings();
+        Ok(())
     }
 
     pub(crate) fn add_default_player_options(&self, url: &mut crate::TravelUrl) {
@@ -345,13 +428,56 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn get_command(&mut self, query: &str) -> String {
-        let Some((path, property)) = query.trim().split_once(' ') else { return String::new() };
-        let (path, property) = (self.command_class_path(path), property.trim());
-        let Some((package, class)) = path.split_once('.') else { return String::new() };
-        match self.find_class(package, class) {
-            Ok(class) => self.store.default_value(class, property).map_or_else(String::new, |value| self.value_text(&value)),
-            Err(_) => self.config_value(ConfigFile::System, &path, property).unwrap_or_default(),
+        let (class, rest) = parse_token(query);
+        let (property, _) = parse_token(rest);
+        match self.console_target(&class, &property) {
+            ConsoleTarget::Property(class, index) => self.default_text(class, index),
+            ConsoleTarget::Ini(file, section) => self.config_value(file, &section, &property).unwrap_or_default(),
+            ConsoleTarget::Unrecognized(warning) => warning,
         }
+    }
+
+    fn console_target(&mut self, class: &str, property: &str) -> ConsoleTarget {
+        let path = self.resolve_name(class).unwrap_or_default();
+        let native_input = [INPUT_CLASS, INPUT_SECTION].iter().any(|name| path.eq_ignore_ascii_case(name));
+        let found = match path.split_once('.') {
+            _ if native_input => None,
+            Some((package, name)) => self.find_class(package, name).ok(),
+            None => self.class_package(&path).and_then(|package| self.find_class(&package, &path).ok()),
+        };
+        let (file, section) = match found {
+            Some(found) if self.extends(found, EngineClass::Input) => (ConfigFile::User, self.full_class_name(found)),
+            Some(found) => {
+                return match self.store.property_index(found, property) {
+                    Some(index) => ConsoleTarget::Property(found, index),
+                    None => ConsoleTarget::Unrecognized(format!("{UNRECOGNIZED_PROPERTY}{property}")),
+                };
+            }
+            None if native_input => (ConfigFile::User, INPUT_SECTION.to_owned()),
+            None => match self.engine_device(&path) {
+                Some(device) => (ConfigFile::System, device),
+                None => return ConsoleTarget::Unrecognized(format!("{UNRECOGNIZED_CLASS}{class}")),
+            },
+        };
+        let known = if file == ConfigFile::User { self.input_property(property) } else { !property.is_empty() };
+        if known { ConsoleTarget::Ini(file, section) } else { ConsoleTarget::Unrecognized(format!("{UNRECOGNIZED_PROPERTY}{property}")) }
+    }
+
+    fn engine_device(&self, path: &str) -> Option<String> {
+        let ini = self.host.configs.ini(ConfigFile::System)?;
+        let named = |value: &str| value.rsplit_once('.').is_some_and(|(_, name)| value.eq_ignore_ascii_case(path) || (!path.contains('.') && name.eq_ignore_ascii_case(path)));
+        ini.section(ENGINE_SECTION).iter().find(|(_, value)| named(value)).map(|(_, value)| value.clone())
+    }
+
+    fn default_text(&self, class: ClassId, index: usize) -> String {
+        let class = self.store.class(class);
+        let field = &class.layout.properties[index];
+        let slot = self.store.memory.get(class.mem).fields[index];
+        let first = match self.store.memory.read_field(&slot, &class.defaults) {
+            Value::Array(items) if field.array_dim > 1 => items.into_iter().next(),
+            value => Some(value),
+        };
+        first.map_or_else(String::new, |value| self.item_text(&field.ty, class.layout.enum_names(index), &value, Port::Plain))
     }
 
     pub(crate) fn value_text(&self, value: &Value) -> String {
@@ -713,7 +839,7 @@ impl<L: LoaderRef> Vm<L> {
         format!("{}.{}", self.loader.package(class.package).name, self.store.name(class.name))
     }
 
-    pub(crate) fn load_config(&mut self, file: &str, owner: ConfigSection, layout: &StructLayout, mem_layout: crate::memory::LayoutId, defaults: &mut crate::memory::Mem) {
+    pub(crate) fn load_config(&mut self, file: &str, owner: ConfigSection, layout: &StructLayout, mem_layout: crate::memory::LayoutId, defaults: &mut Mem) {
         let file_key = self.config_file(file).name.to_ascii_lowercase();
         let sections: Vec<(usize, String)> = layout
             .properties
@@ -845,40 +971,48 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    pub fn set_command(&mut self, query: &str) -> Result<(), Error> {
-        let mut parts = query.trim().splitn(3, ' ');
-        let (Some(path), Some(property), text) = (parts.next(), parts.next(), parts.next().unwrap_or("").trim()) else { return Ok(()) };
-        let path = self.command_class_path(path);
-        if [INPUT_CLASS, INPUT_SECTION].iter().any(|input| path.eq_ignore_ascii_case(input)) {
-            self.save_setting(USER, INPUT_SECTION, property, text);
-            self.rebind_keys();
-            return Ok(());
+    pub fn set_command(&mut self, query: &str) -> Result<String, Error> {
+        let (class, rest) = parse_token(query);
+        let (property, rest) = parse_token(rest);
+        let text = rest.trim_start_matches(' ');
+        match self.console_target(&class, &property) {
+            ConsoleTarget::Property(class, index) => self.set_class_property(class, index, text)?,
+            ConsoleTarget::Ini(file, section) => {
+                self.save_setting(file.config_name(), &section, &property, text);
+                // Retail sets the live input object when it is of the class named; it reads no ini again.
+                if file == ConfigFile::User && self.input_sections().iter().any(|live| live.eq_ignore_ascii_case(&section)) {
+                    self.host.input.bind_key(&property, text);
+                }
+            }
+            ConsoleTarget::Unrecognized(warning) => return Ok(warning),
         }
-        let Some((package, class)) = path.split_once('.') else { return Ok(()) };
-        let Ok(class) = self.find_class(package, class) else {
-            self.save_setting(SYSTEM, &path, property, text);
-            return Ok(());
-        };
-        let Some(index) = self.store.property_index(class, property) else { return Ok(()) };
-        let field = &self.store.class(class).layout.properties[index];
-        let (ty, config) = (field.ty.clone(), field.flags & CPF_CONFIG != 0);
-        let Some(value) = self.import(&ty, text) else { return Ok(()) };
-        let class_name = self.store.name(self.store.class(class).name).to_owned();
-        let objects: Vec<_> = self.object_ids().filter(|&o| self.store.is_a(o, &class_name)).collect();
+        Ok(String::new())
+    }
+
+    /// Retail sets every object of the class and tells it, then the defaults, then saves the whole class whether or not
+    /// the property is config.
+    fn set_class_property(&mut self, class: ClassId, index: usize, text: &str) -> Result<(), Error> {
+        let layout = Arc::clone(&self.store.class(class).layout);
+        let field = &layout.properties[index];
+        let objects: Vec<ObjectId> = self.object_ids().filter(|&object| self.store.object(object).class.is_some_and(|of| self.derives(of, class))).collect();
         for object in objects {
-            self.store.set(object, property, value.clone());
+            self.import_property_text(object, &field.name, text);
             self.post_edit_change(object)?;
         }
-        let field = self.store.memory.get(self.store.class(class).mem).fields[index];
-        self.store.memory.write_field(&field, &mut self.store.classes[class.0 as usize].defaults, value.clone());
-        if property.eq_ignore_ascii_case("SubSound") {
+        let slot = self.store.memory.get(self.store.class(class).mem).fields[index];
+        let mut value = self.store.memory.read_field(&slot, &self.store.class(class).defaults);
+        let element = match &mut value {
+            Value::Array(items) if field.array_dim > 1 => items.first_mut(),
+            value => Some(value),
+        };
+        if let Some(element) = element {
+            self.import_text(&field.ty, TypeDetail::of(&layout, index), text, Port::Plain, element);
+        }
+        self.store.memory.write_field(&slot, &mut self.store.classes[class.0 as usize].defaults, value);
+        if field.name.eq_ignore_ascii_case("SubSound") {
             self.media.subtitle_sounds = crate::util_natives::SubtitleSounds::default();
         }
-        if config {
-            let text = self.value_text(&value);
-            let file = self.class_config(class).map_or_else(|| SYSTEM.to_owned(), |(file, _)| file);
-            self.save_setting(&file, &path, property, &text);
-        }
+        self.save_config(ConfigOf::Defaults(class));
         Ok(())
     }
 
@@ -886,7 +1020,7 @@ impl<L: LoaderRef> Vm<L> {
         if !self.store.is_a(object, Kind::Actor) {
             return Ok(());
         }
-        self.store.edit_words(object, crate::classes::Actor::Attached, |words| words.retain(|&word| crate::memory::object(word).is_some()));
+        self.store.edit_words(object, classes::Actor::Attached, |words| words.retain(|&word| crate::memory::object(word).is_some()));
         self.event(object, crate::states::Event::PostEditChange, Vec::new())?;
         // Retail reads an actor's primitive afresh and rebuilds a brush's bounds; our cached shapes are dropped instead.
         self.forget_placed_shape(object);
@@ -987,75 +1121,50 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn save_setting(&mut self, file: &str, section: &str, key: &str, value: &str) {
-        self.write_config(file, section, key, &[value.to_owned()]);
+        self.set_config_string(file, section, key, value);
         self.refresh_cached_settings();
     }
 
-    /// As retail, a class saves to its own ini and refreshes only the classes that read that ini.
-    pub(crate) fn save_config(&mut self, object: ObjectId, defaults: bool) {
-        let Some(class) = self.store.object(object).class else { return };
-        let Some((file, _)) = self.class_config(class) else { return };
-        let file_name = self.host.configs.file_name(&file);
+    pub(crate) fn save_config(&mut self, of: ConfigOf) {
+        let (class, object) = match of {
+            ConfigOf::Defaults(class) => (class, None),
+            ConfigOf::Object(object) => match self.store.object(object).class {
+                Some(class) => (class, Some(object)),
+                None => return,
+            },
+        };
+        let file = self.config_file_of(class, object);
+        let per_object = object.filter(|_| self.store.class(class).per_object_config).map(|object| self.store.name(self.store.object(object).name).to_owned());
         let own = self.full_class_name(class);
-        let per_object = !defaults && self.store.class(class).per_object_config.is_some();
-        let object_name = self.store.name(self.store.object(object).name).to_owned();
-        let layout = Arc::clone(&self.store.class(class).layout);
-        let fields: Vec<_> = layout
-            .properties
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.flags & CPF_CONFIG != 0)
-            .map(|(index, f)| {
-                let section = if per_object { object_name.clone() } else { self.config_section(Some(class), &f.name, f.flags, &own) };
-                (index, f.name.to_string(), f.array_dim, f.ty.clone(), section)
-            })
-            .collect();
-        let configured: Vec<ClassId> = (0..self.store.classes.len())
-            .map(|index| ClassId(index as u32))
-            .filter(|&class| self.store.class(class).layout.properties.iter().any(|f| f.flags & CPF_CONFIG != 0))
-            .filter(|&class| self.class_config(class).is_some_and(|(other, _)| self.host.configs.file_name(&other).eq_ignore_ascii_case(&file_name)))
-            .collect();
-        for (index, name, dim, ty, section) in fields {
-            let value = if defaults { self.store.default_value(class, &name) } else { self.store.get(object, name.as_str()) };
-            if let Some(value) = &value {
-                self.refresh_config_defaults(&configured, &name, &section, value);
-            }
-            let enum_names = layout.enum_names(index);
-            match (&ty, value) {
-                (Type::Array(inner), Some(Value::Array(items))) => {
-                    let texts: Vec<String> = items.iter().map(|item| self.item_text(inner, enum_names, item, Port::Plain)).collect();
-                    self.write_config(&file, &section, &name, &texts);
-                    self.refresh_cached_settings();
+        let (layout, mem_layout) = (Arc::clone(&self.store.class(class).layout), self.store.class(class).mem);
+        let mem = match object {
+            Some(object) => self.store.object(object).mem().clone(),
+            None => self.store.class(class).defaults.clone(),
+        };
+        for (index, field) in layout.properties.iter().enumerate().filter(|(_, field)| field.flags & CPF_CONFIG != 0) {
+            let section = per_object.clone().unwrap_or_else(|| self.config_section(Some(class), &field.name, field.flags, &own));
+            let slot = self.store.memory.get(mem_layout).fields[index];
+            let names = layout.enum_names(index);
+            match (&field.ty, self.store.memory.read_field(&slot, &mem)) {
+                (Type::Array(inner), Value::Array(items)) => {
+                    let texts: Vec<String> = items.iter().map(|item| self.item_text(inner, names, item, Port::Plain)).collect();
+                    self.write_config(&file, &section, &field.name, &texts);
                 }
-                (_, Some(Value::Array(items))) if dim > 1 => {
+                (ty, Value::Array(items)) if field.array_dim > 1 => {
                     for (i, item) in items.iter().enumerate() {
-                        let text = self.item_text(&ty, enum_names, item, Port::Plain);
-                        self.save_setting(&file, &section, &format!("{name}[{i}]"), &text);
+                        let text = self.item_text(ty, names, item, Port::Plain);
+                        self.set_config_string(&file, &section, &format!("{}[{i}]", field.name), &text);
                     }
                 }
-                (Type::Struct(_), Some(value)) | (_, Some(value @ (Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Byte(_) | Value::Str(_) | Value::Name(_) | Value::Object(_)))) => {
-                    let text = self.item_text(&ty, enum_names, &value, Port::Plain);
-                    self.save_setting(&file, &section, &name, &text);
+                (ty, value) => {
+                    let text = self.item_text(ty, names, &value, Port::Plain);
+                    self.set_config_string(&file, &section, &field.name, &text);
                 }
-                _ => {}
             }
         }
-    }
-
-    fn refresh_config_defaults(&mut self, classes: &[ClassId], name: &str, section: &str, value: &Value) {
-        for &class in classes {
-            let Some(field) = self.store.class(class).layout.properties.iter().position(|f| f.flags & CPF_CONFIG != 0 && f.name.eq_ignore_ascii_case(name))
-            else {
-                continue;
-            };
-            let flags = self.store.class(class).layout.properties[field].flags;
-            let own = self.full_class_name(class);
-            if !self.config_section(Some(class), name, flags, &own).eq_ignore_ascii_case(section) {
-                continue;
-            }
-            let slot = self.store.memory.get(self.store.class(class).mem).fields[field];
-            self.store.memory.write_field(&slot, &mut self.store.classes[class.0 as usize].defaults, value.clone());
-        }
+        let base = self.store.ancestors(class).skip(1).take_while(|&ancestor| self.store.class(ancestor).config).last().unwrap_or(class);
+        self.reload_class_configs(base);
+        self.refresh_cached_settings();
     }
 
     pub(crate) fn import(&mut self, ty: &Type, text: &str) -> Option<Value> {
@@ -1259,6 +1368,26 @@ pub(crate) fn split_top_level(text: &str) -> Vec<&str> {
     parts
 }
 
+fn parse_token(text: &str) -> (String, &str) {
+    let text = text.trim_start_matches([' ', '\t']);
+    let Some(quoted) = text.strip_prefix('"') else {
+        let end = text.find([' ', '\t']).unwrap_or(text.len());
+        return (text[..end].to_owned(), &text[end..]);
+    };
+    let (mut token, mut chars) = (String::new(), quoted.char_indices());
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '"' => return (token, &quoted[at + 1..]),
+            '\\' => match chars.next() {
+                Some((_, kept)) => token.push(kept),
+                None => break,
+            },
+            c => token.push(c),
+        }
+    }
+    (token, "")
+}
+
 fn viewport_size_keys(fullscreen: bool) -> [String; 2] {
     let mode = if fullscreen { "Fullscreen" } else { "Windowed" };
     ["X", "Y"].map(|axis| format!("{mode}Viewport{axis}"))
@@ -1267,8 +1396,9 @@ fn viewport_size_keys(fullscreen: bool) -> [String; 2] {
 #[cfg(test)]
 mod tests {
     use p2_package::{Ini, Loader};
+    use p2_script::flags::CLASS_CONFIG;
 
-    use super::{CPF_EDIT, CPF_TRANSIENT, ConfigFile, ConfigFiles, FieldLayout, ObjectClass, Port, StructLayout, Type, TypeDetail, WindowRequest, split_top_level, tuple_fields};
+    use super::{CPF_EDIT, CPF_TRANSIENT, ConfigFile, ConfigFiles, EngineClass, FieldLayout, INPUT_SECTION, ObjectClass, Port, StructLayout, Type, TypeDetail, UNRECOGNIZED_CLASS, UNRECOGNIZED_PROPERTY, WindowRequest, split_top_level, tuple_fields};
     use crate::{HostCommand, LoaderRef, NameId, Value, Vm};
 
     fn system_written<L: LoaderRef>(vm: &mut Vm<L>) -> Ini {
@@ -1296,7 +1426,7 @@ mod tests {
     fn array_fixture(dir: &std::path::Path) {
         let mut package = p2_test_package::PackageBuilder::new("Engine");
         let class = package.class("Thing", None);
-        package.class_flags(class, super::CLASS_CONFIG);
+        package.class_flags(class, CLASS_CONFIG);
         package.array_property(class, "Items", p2_test_package::PropertyType::Int, super::CPF_CONFIG);
         std::fs::write(dir.join("Engine.u"), package.bytes()).unwrap();
     }
@@ -1393,7 +1523,7 @@ mod tests {
         let mut package = p2_test_package::PackageBuilder::new("Engine");
         for (name, config) in [("Slots", "SavedGameInfo"), ("Pawn", "User"), ("Game", "System")] {
             let class = package.class(name, None);
-            package.class_flags(class, super::CLASS_CONFIG);
+            package.class_flags(class, CLASS_CONFIG);
             package.class_config(class, config);
             package.int_property(class, "Count", super::CPF_CONFIG);
         }
@@ -1550,7 +1680,7 @@ mod tests {
         let sound = package.import_class("Engine", "Sound");
         package.object(sound, "Line");
         let class = package.class("Thing", None);
-        package.class_flags(class, super::CLASS_CONFIG);
+        package.class_flags(class, CLASS_CONFIG);
         package.property(class, "Song", PropertyType::ObjectOf(sound), super::CPF_CONFIG);
         let mut vm = fixture_vm(&package, "config-native-class");
         let mut import = |text: &str| imported(&mut vm, &Type::Object, TypeDetail::default(), text, Port::Plain, Value::Int(1));
@@ -1580,7 +1710,7 @@ mod tests {
         package.property(entry, "Kind", PropertyType::Enum(stat), 0);
         package.int_property(entry, "Value", 0);
         let class = package.class("Thing", None);
-        package.class_flags(class, super::CLASS_CONFIG);
+        package.class_flags(class, CLASS_CONFIG);
         package.property(class, "Level", PropertyType::Enum(stat), super::CPF_CONFIG);
         package.array_property(class, "Levels", PropertyType::Enum(stat), super::CPF_CONFIG);
         package.property(class, "Stat", PropertyType::Struct(entry), super::CPF_CONFIG);
@@ -1610,10 +1740,10 @@ mod tests {
         assert_eq!(get(&vm, "Names"), strings(["", "b", ""]));
         assert_eq!(get(&vm, "Speeds"), Some(Value::Array(vec![Value::Float(0.0), Value::Float(2.5)])));
         vm.add_config("System", Ini::parse("[Engine.Thing]\nLevel=STAT_None\n"));
-        vm.reload_config(class);
+        vm.reset_config(class).unwrap();
         assert_eq!([get(&vm, "Level"), get(&vm, "Levels")], [Some(Value::Byte(0)), Some(Value::Array(Vec::new()))]);
         vm.add_config("System", Ini::parse("[Engine.Thing]\nNames[1]=\nSpeeds[1]=\nCounts[1]=\n"));
-        vm.reload_config(class);
+        vm.reset_config(class).unwrap();
         assert_eq!(get(&vm, "Names"), strings(["", "", ""]));
         assert_eq!(get(&vm, "Speeds"), Some(Value::Array(vec![Value::Float(0.0), Value::Float(0.0)])));
         assert_eq!(get(&vm, "Counts"), Some(Value::Array(vec![Value::Int(0), Value::Int(4)])));
@@ -1649,7 +1779,7 @@ mod tests {
 
     #[test]
     fn config_values_load_and_save_as_retail_text() {
-        use super::{CLASS_CONFIG, CPF_CONFIG};
+        use super::CPF_CONFIG;
         use p2_test_package::{DefaultValue, PackageBuilder, PropertyType};
         let mut package = PackageBuilder::new("Engine");
         let color = package.struct_type("Color");
@@ -1696,7 +1826,7 @@ mod tests {
         let mut package = p2_test_package::PackageBuilder::new("Engine");
         let actor = package.class("Actor", None);
         let class = package.class("Thing", None);
-        package.class_flags(class, super::CLASS_CONFIG);
+        package.class_flags(class, CLASS_CONFIG);
         package.property(class, "Any", PropertyType::Object, super::CPF_CONFIG);
         package.property(class, "One", PropertyType::ObjectOf(actor), super::CPF_CONFIG);
         package.array_property(class, "Many", PropertyType::ObjectOf(actor), super::CPF_CONFIG);
@@ -1716,7 +1846,7 @@ Many=Engine.Thing
     fn a_config_array_empties_when_its_section_lacks_the_key_and_stays_without_the_section() {
         let mut package = p2_test_package::PackageBuilder::new("Engine");
         let class = package.class("Thing", None);
-        package.class_flags(class, super::CLASS_CONFIG);
+        package.class_flags(class, CLASS_CONFIG);
         package.array_property(class, "Items", p2_test_package::PropertyType::Int, super::CPF_CONFIG);
         package.int_property(class, "Count", super::CPF_CONFIG);
         let mut vm = fixture_vm(&package, "config-array-section");
@@ -1724,7 +1854,7 @@ Many=Engine.Thing
         let class = vm.find_class("Engine", "Thing").unwrap();
         let reload = |vm: &mut Vm<_>, text: &str| {
             vm.add_config("System", Ini::parse(text));
-            vm.reload_config(class);
+            vm.reset_config(class).unwrap();
             [vm.store.default_value(class, "Items"), vm.store.default_value(class, "Count")]
         };
         assert_eq!(reload(&mut vm, "[Other]\nItems=9\n"), [Some(Value::Array(vec![Value::Int(3)])), Some(Value::Int(4))]);
@@ -1750,7 +1880,7 @@ Slots=(Name=\"A\")
     fn a_duplicated_key_binds_and_sets_its_last_line() {
         let mut package = p2_test_package::PackageBuilder::new("Engine");
         let class = package.class("Thing", None);
-        package.class_flags(class, super::CLASS_CONFIG);
+        package.class_flags(class, CLASS_CONFIG);
         package.int_property(class, "Count", super::CPF_CONFIG);
         let dir = package.write_to_temp("config-last-line").unwrap();
         let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
@@ -1879,6 +2009,7 @@ MusicVolume=0.5
         let loader = Loader::new(&empty, &[]).unwrap();
         let user = Ini::parse("[Engine.Input]\nW=MoveForward\nSpace=Jump\n");
         let mut vm = Vm::new(&loader);
+        vm.host.configs.enums.insert(crate::client::INPUT_KEYS.to_owned(), ["IK_W", "IK_Space"].map(str::to_owned).into());
         vm.add_config("User", user);
         vm.set_command("Input W Jump").unwrap();
         vm.set_command("input Space ").unwrap();
@@ -2037,5 +2168,213 @@ MusicVolume=0.5
         vm.store.set(player, "Width", Value::Int(0));
         vm.set_res("1024x768w").unwrap();
         assert_eq!(vm.store.get(player, "Width"), Some(Value::Int(1024)));
+    }
+
+    fn system_value<L: LoaderRef>(vm: &Vm<L>, section: &str, key: &str) -> Option<String> {
+        vm.config_value(ConfigFile::System, section, key)
+    }
+
+    #[test]
+    fn a_save_reloads_every_subclass_from_its_own_ini_with_the_ancestor_sections_first() {
+        let mut package = p2_test_package::PackageBuilder::new("Engine");
+        let base = package.class("Base", None);
+        package.int_property(base, "Count", super::CPF_CONFIG);
+        package.default_int(base, "Count", 1);
+        let child = package.class("Child", Some(base));
+        package.default_int(child, "Count", 5);
+        let steps = package.class("Steps", Some(base));
+        package.class_config(steps, "Steps");
+        let late = package.class("Late", Some(base));
+        package.default_int(late, "Count", 6);
+        for class in [base, child, steps, late] {
+            package.class_flags(class, CLASS_CONFIG);
+        }
+        let mut vm = fixture_vm(&package, "config-save-propagates");
+        vm.add_config("Steps", Ini::parse("[Engine.Base]\nCount=9\n"));
+        let [base, child, steps] = ["Base", "Child", "Steps"].map(|name| vm.find_class("Engine", name).unwrap());
+        let count = |vm: &Vm<_>, class| vm.store.default_value(class, "Count");
+        assert_eq!([count(&vm, child), count(&vm, steps)], [Some(Value::Int(5)), Some(Value::Int(1))]);
+        let object = vm.new_object(base, None);
+        vm.store.set(object, "Count", Value::Int(3));
+        vm.call_native("SaveConfig", Some(object), &mut []).unwrap();
+        assert_eq!(system_value(&vm, "Engine.Base", "Count").as_deref(), Some("3"));
+        let late = vm.find_class("Engine", "Late").unwrap();
+        assert_eq!([base, child, steps, late].map(|class| count(&vm, class)), [3, 3, 9, 3].map(|n| Some(Value::Int(n))));
+    }
+
+    #[test]
+    fn reset_copies_the_default_ini_section_and_reloads_subclasses_and_each_object() {
+        use p2_test_package::Script;
+        use p2_test_package::token::Token;
+        let mut package = p2_test_package::PackageBuilder::new("Fixture");
+        let actor = package.class("Actor", None);
+        let edits = package.int_property(actor, "Edits", 0);
+        let edited = package.function(actor, "PostEditChange", 0);
+        package.script(edited, Script::new().token(Token::Let).token(Token::InstanceVariable).object(edits).token(Token::IntConst).int(1).token(Token::Return).token(Token::Nothing));
+        let base = package.class("Base", Some(actor));
+        package.int_property(base, "Count", super::CPF_CONFIG);
+        let child = package.class("Child", Some(base));
+        package.default_int(child, "Count", 5);
+        let saved = package.class("Saved", Some(actor));
+        package.class_config(saved, "SavedGameInfo");
+        package.int_property(saved, "Count", super::CPF_CONFIG);
+        for class in [base, child, saved] {
+            package.class_flags(class, CLASS_CONFIG);
+        }
+        let mut vm = fixture_vm(&package, "config-reset");
+        std::fs::write(vm.loader.system_dir().join(p2_package::DEFAULT_INI), "[Fixture.Base]\nCount=2\n[Fixture.Saved]\nCount=4\n").unwrap();
+        vm.add_config("System", Ini::parse("[Fixture.Base]\nCount=7\n"));
+        let [base, child, saved] = ["Base", "Child", "Saved"].map(|name| vm.find_class("Fixture", name).unwrap());
+        let objects = [base, child].map(|class| vm.new_object(class, None));
+        vm.call_native("ResetConfig", Some(objects[0]), &mut []).unwrap();
+        assert_eq!(system_value(&vm, "Fixture.Base", "Count").as_deref(), Some("2"));
+        assert_eq!([base, child].map(|class| vm.store.default_value(class, "Count")), [2, 2].map(|n| Some(Value::Int(n))));
+        let expected = [Some(Value::Int(2)), Some(Value::Int(1))];
+        assert_eq!(objects.map(|object| [vm.store.get(object, "Count"), vm.store.get(object, "Edits")]), [expected.clone(), expected]);
+        let other = vm.new_object(saved, None);
+        vm.call_native("ResetConfig", Some(other), &mut []).unwrap();
+        assert_eq!(vm.store.get(other, "Edits"), Some(Value::Int(0)));
+    }
+
+    #[test]
+    fn console_set_and_get_find_a_bare_class_import_and_export_as_retail_and_save_the_whole_class() {
+        use p2_test_package::PropertyType;
+        let mut package = p2_test_package::PackageBuilder::new("Fixture");
+        let level = package.enumeration("ELevel", &["LEVEL_Low", "LEVEL_High"]);
+        let color = package.struct_type("Color");
+        for member in ["R", "G"] {
+            package.property(color, member, PropertyType::Byte, 0);
+        }
+        let holder = package.class("Holder", None);
+        package.int_property(holder, "Shared", super::CPF_CONFIG | super::CPF_GLOBAL_CONFIG);
+        let dude = package.class("Dude", Some(holder));
+        package.int_property(dude, "Count", super::CPF_CONFIG);
+        package.property(dude, "Level", PropertyType::Enum(level), super::CPF_CONFIG);
+        package.property(dude, "Tint", PropertyType::Struct(color), super::CPF_CONFIG);
+        let names = package.property(dude, "Names", PropertyType::Str, super::CPF_CONFIG);
+        package.array_dim(names, 2);
+        package.int_property(dude, "Plain", 0);
+        package.default_int(dude, "Count", 2);
+        for class in [holder, dude] {
+            package.class_flags(class, CLASS_CONFIG);
+        }
+        let mut vm = fixture_vm(&package, "console-set-get");
+        let [holder, dude] = ["Holder", "Dude"].map(|name| vm.find_class("Fixture", name).unwrap());
+        assert_eq!(vm.set_command("Dude Shared 4").unwrap(), "");
+        assert_eq!([system_value(&vm, "Fixture.Holder", "Shared"), system_value(&vm, "Fixture.Dude", "Shared")], [Some("4".into()), None]);
+        assert_eq!(vm.store.default_value(holder, "Shared"), Some(Value::Int(4)));
+        assert_eq!(system_value(&vm, "Fixture.Dude", "Count").as_deref(), Some("2"));
+        vm.set_command("\"Fixture.Dude\" Level LEVEL_High").unwrap();
+        vm.set_command("Dude Tint (G=7)").unwrap();
+        vm.set_command("Dude Names  two words").unwrap();
+        assert_eq!(vm.store.default_value(dude, "Names"), Some(Value::Array(vec![Value::Str("two words".into()), Value::Str("".into())])));
+        let get = |vm: &mut Vm<_>, query: &str| vm.get_command(query);
+        assert_eq!(["Dude Level", "Dude Tint", "dude names", "Dude Plain"].map(|query| get(&mut vm, query)), ["LEVEL_High", "(R=0,G=7)", "two words", "0"]);
+        assert_eq!(system_value(&vm, "Fixture.Dude", "Names[0]").as_deref(), Some("two words"));
+        vm.take_changed_configs();
+        vm.set_command("Dude Plain 3").unwrap();
+        assert_eq!(system_written(&mut vm).get("Fixture.Dude", "Level"), Some("LEVEL_High"), "a property without config still saves the class");
+        assert_eq!(vm.set_command("Nowhere Count 1").unwrap(), "Unrecognized class Nowhere");
+        assert_eq!(get(&mut vm, "Dude Missing"), "Unrecognized property Missing");
+        assert!(vm.take_changed_configs().is_empty());
+    }
+
+    #[test]
+    fn a_per_object_config_lives_in_the_ini_of_its_outer_and_needs_the_class_config_flag() {
+        use p2_test_package::PropertyType;
+        let mut package = p2_test_package::PackageBuilder::new("Fixture");
+        let object = package.class("Object", None);
+        package.property(object, "Outer", PropertyType::Object, 0);
+        let browser = package.class("Browser", Some(object));
+        package.class_flags(browser, CLASS_CONFIG | p2_script::flags::CLASS_PER_OBJECT_CONFIG);
+        package.int_property(browser, "Count", super::CPF_CONFIG);
+        package.default_int(browser, "Count", 1);
+        let loose = package.class("Loose", Some(object));
+        package.class_flags(loose, p2_script::flags::CLASS_PER_OBJECT_CONFIG);
+        package.int_property(loose, "Count", super::CPF_CONFIG);
+        package.default_int(loose, "Count", 1);
+        let mut vm = fixture_vm(&package, "config-per-object-outer");
+        vm.add_config("System", Ini::parse("[Mine]\nCount=3\n[Free]\nCount=4\n[Lone]\nCount=5\n"));
+        vm.add_config("Menu", Ini::parse("[Mine]\nCount=5\n"));
+        let [object, browser, loose] = ["Object", "Browser", "Loose"].map(|name| vm.find_class("Fixture", name).unwrap());
+        let menu = vm.new_object(object, Some("Menu"));
+        let mine = vm.allocate_object(browser, Some("Mine"));
+        vm.store.set(mine, crate::classes::Object::Outer, Value::Object(Some(menu)));
+        vm.load_made_object_config(mine, browser);
+        let (free, lone) = (vm.new_object(browser, Some("Free")), vm.new_object(loose, Some("Lone")));
+        assert_eq!([mine, free, lone].map(|object| vm.store.get(object, "Count")), [5, 4, 1].map(|n| Some(Value::Int(n))));
+        vm.store.set(mine, "Count", Value::Int(8));
+        vm.call_native("SaveConfig", Some(mine), &mut []).unwrap();
+        let written = vm.take_changed_configs();
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].text.get("Mine", "Count"), Some("8"));
+        assert_eq!(written[0].file, None);
+    }
+
+    #[test]
+    fn the_engine_classes_and_the_key_bind_section_follow_the_system_ini() {
+        let mut package = p2_test_package::PackageBuilder::new("Engine");
+        let [engine, canvas] = ["GameEngine", "Canvas"].map(|name| package.class(name, None));
+        package.class("MyEngine", Some(engine));
+        package.class("MyCanvas", Some(canvas));
+        let native_input = package.import_class("Engine", "Input");
+        let mine = package.class("MyInput", Some(native_input));
+        package.class("TheirInput", Some(mine));
+        package.class("Unrelated", None);
+        let mut vm = fixture_vm(&package, "engine-classes");
+        vm.host.configs.enums.insert(crate::client::INPUT_KEYS.to_owned(), ["IK_None", "IK_W", "IK_X"].map(str::to_owned).into());
+        let chosen = |vm: &mut Vm<_>| [EngineClass::GameEngine, EngineClass::Canvas, EngineClass::Input].map(|which| vm.engine_class(which).ok().map(|class| vm.full_class_name(class)));
+        assert_eq!(chosen(&mut vm), [Some("Engine.GameEngine".to_owned()), Some("Engine.Canvas".to_owned()), None]);
+        let binds = |vm: &Vm<_>| ["w", "x"].map(|key| vm.key_binding(key).map(str::to_owned));
+        let user = "[Engine.Input]\nW=Fire\nX=Walk\n[Engine.MyInput]\nW=Jump\n[Engine.TheirInput]\nX=Run\n";
+        vm.add_config("User", Ini::parse(user));
+        assert_eq!(binds(&vm), [Some("Fire".to_owned()), Some("Walk".to_owned())]);
+        vm.add_config("System", Ini::parse("[Engine.Engine]\nGameEngine=Engine.MyEngine\nCanvas=Engine.MyEngine\nInput=Engine.TheirInput\n"));
+        assert_eq!(chosen(&mut vm), [Some("Engine.MyEngine".to_owned()), Some("Engine.Canvas".to_owned()), Some("Engine.TheirInput".to_owned())]);
+        vm.add_config("User", Ini::parse(user));
+        assert_eq!(binds(&vm), [Some("Jump".to_owned()), Some("Run".to_owned())]);
+        assert_eq!(vm.set_command("Input W Duck").unwrap(), "");
+        assert_eq!([INPUT_SECTION, "Engine.MyInput"].map(|section| vm.config_value(ConfigFile::User, section, "W")), [Some("Duck".to_owned()), Some("Jump".to_owned())]);
+        assert_eq!((vm.get_command("Engine.Input W"), vm.key_binding("w")), ("Duck".to_owned(), Some("Duck")));
+        vm.set_command("MyInput X Crouch").unwrap();
+        assert_eq!((vm.config_value(ConfigFile::User, "Engine.MyInput", "X").as_deref(), vm.key_binding("x")), (Some("Crouch"), Some("Crouch")));
+        assert_eq!(vm.set_command("input Foo Bar").unwrap(), format!("{UNRECOGNIZED_PROPERTY}Foo"));
+        assert_eq!(vm.get_command("Unrelated W"), format!("{UNRECOGNIZED_PROPERTY}W"));
+        assert_eq!(vm.config_value(ConfigFile::User, INPUT_SECTION, "Foo"), None);
+    }
+
+    #[test]
+    fn a_class_only_native_code_declares_is_found_by_its_bare_name_and_needs_a_property() {
+        let empty = std::env::temp_dir();
+        let loader = Loader::new(&empty, &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        vm.add_config("System", Ini::parse("[Engine.Engine]\nViewportManager=WinDrv.WindowsClient\nLanguage=int\n[WinDrv.WindowsClient]\nBrightness=0.5\n"));
+        assert_eq!(vm.get_command("WindowsClient Brightness"), "0.5");
+        assert_eq!(vm.set_command("windowsclient Brightness 0.7").unwrap(), "");
+        assert_eq!(system_value(&vm, "WinDrv.WindowsClient", "Brightness").as_deref(), Some("0.7"));
+        assert_eq!(vm.set_command("ini:Engine.Engine.ViewportManager").unwrap(), UNRECOGNIZED_PROPERTY);
+        assert_eq!(vm.get_command("int Brightness"), format!("{UNRECOGNIZED_CLASS}int"));
+        assert_eq!(system_value(&vm, "WinDrv.WindowsClient", ""), None);
+    }
+
+    #[test]
+    fn the_opengl_box_and_the_first_run_reset_write_the_system_ini_as_retail() {
+        let empty = std::env::temp_dir();
+        let loader = Loader::new(&empty, &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        vm.add_config("System", Ini::parse("[Engine.Engine]\nRenderDevice=D3DDrv.D3DRenderDevice\n[FirstRun]\nFirstRun=5100\nFirstRun=5100\n"));
+        let mut run = |command: &str| match vm.call_native("ConsoleCommand", None, &mut [Value::Str(command.into())]) {
+            Ok(Some(Value::Str(answer))) => answer,
+            other => panic!("{command}: {other:?}"),
+        };
+        assert_eq!(run("GETRENDERDEVICEOGL"), "0".into());
+        run("SETRENDERDEVICEOGL 1");
+        assert_eq!(run("getrenderdeviceogl"), "1".into());
+        run("SetRenderDeviceOgl");
+        assert_eq!(run("GETRENDERDEVICEOGL"), "0".into());
+        run("ResetFirstRun");
+        let saved = system_written(&mut vm);
+        assert_eq!(saved.get("Engine.Engine", "RenderDevice"), Some("D3DDrv.D3DRenderDevice"));
+        assert_eq!(saved.get_all("FirstRun", "FirstRun").collect::<Vec<_>>(), ["5100", "0"]);
     }
 }

@@ -58,10 +58,13 @@ impl<L: LoaderRef> Vm<L> {
             "" | p2_package::NAME_NONE => "System".to_owned(),
             name => name.to_owned(),
         };
-        if class.flags & CLASS_CONFIG != 0 {
+        let config = class.flags & CLASS_CONFIG != 0;
+        if config {
+            if let Some(super_class) = super_class.filter(|&super_class| self.config_propagated(super_class, package)) {
+                self.load_config_chain(&config_file, super_class, None, &mut defaults);
+            }
             self.load_config(&config_file, ConfigSection::Class { path: &class_path, super_class }, &layout, mem_layout, &mut defaults);
         }
-        let per_object_config = (class.flags & CLASS_PER_OBJECT_CONFIG != 0).then_some(config_file);
 
         let name = self.intern(source.package.name(entry.object_name));
         let class_object = self.stub(&class_path, CLASS);
@@ -97,7 +100,9 @@ impl<L: LoaderRef> Vm<L> {
             class_object: Some(class_object),
             name_slot,
             class_slot,
-            per_object_config,
+            config_name: config_file,
+            config,
+            per_object_config: class.flags & CLASS_PER_OBJECT_CONFIG != 0,
             abstract_class: class.flags & CLASS_ABSTRACT != 0,
             foreign_slots: std::sync::OnceLock::new(),
             input_slots: std::sync::OnceLock::new(),

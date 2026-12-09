@@ -194,7 +194,9 @@ pub struct Class {
     class_object: Option<ObjectId>,
     name_slot: Option<usize>,
     class_slot: Option<usize>,
-    per_object_config: Option<String>,
+    config_name: String,
+    config: bool,
+    per_object_config: bool,
     abstract_class: bool,
     /// By-name slot of each header field whose native class it lacks, keyed `class << 16 | own`.
     foreign_slots: std::sync::OnceLock<Box<[(u32, u32)]>>,
@@ -204,6 +206,11 @@ pub struct Class {
 impl Class {
     pub(crate) fn is_actor(&self) -> bool {
         self.resolved.kinds() & (1 << Kind::Actor as u32) != 0
+    }
+
+    /// Retail loads nothing for a class without its config flag, per-object config included.
+    pub(crate) fn reads_object_config(&self) -> bool {
+        self.config && self.per_object_config
     }
 
     fn slot_named(&self, name: &str) -> Option<usize> {

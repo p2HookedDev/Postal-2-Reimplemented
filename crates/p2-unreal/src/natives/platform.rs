@@ -1,11 +1,15 @@
 use crate::native_id::group;
 
-use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
+use crate::{Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
 use super::{bool_arg, int_arg, milliseconds_since_2000, name_arg, str_arg};
 use crate::classes;
+use crate::config::{ConfigFile, ConfigOf, ENGINE_SECTION};
 use crate::travel::TravelItems;
 
 const FIRST_RUN: &str = "FirstRun";
+const RENDER_DEVICE_KEY: &str = "RenderDevice";
+const OPENGL_DEVICE: &str = "OpenGLDrv.OpenGLRenderDevice";
+const D3D_DEVICE: &str = "D3DDrv.D3DRenderDevice";
 const BUILD_DATE: &str = "Apr 17 2023 17:33:07";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +23,8 @@ enum Command {
     ToggleFullscreen,
     FullscreenWindowed,
     SetRes,
+    RenderDeviceOgl,
+    SetRenderDeviceOgl,
     Picture(Picture),
     Cinematics,
     CinematicsRatio,
@@ -57,7 +63,7 @@ enum Form {
 const COMMANDS: [(&str, Form, Command); 43] = [
     ("getping", Form::Whole, Command::Zero),
     ("getcurrentdisplaynumber", Form::Whole, Command::Zero),
-    ("getrenderdeviceogl", Form::Whole, Command::Zero),
+    ("getrenderdeviceogl", Form::Whole, Command::RenderDeviceOgl),
     ("getcurrentres", Form::Whole, Command::CurrentRes),
     ("getfullscreen", Form::Whole, Command::Fullscreen),
     ("getcurrentcolordepth", Form::Whole, Command::ColorDepth),
@@ -66,7 +72,7 @@ const COMMANDS: [(&str, Form, Command); 43] = [
     ("togglefullscreen", Form::Whole, Command::ToggleFullscreen),
     ("setfullscreenwindowed", Form::Whole, Command::FullscreenWindowed),
     ("setres", Form::Args, Command::SetRes),
-    ("setrenderdeviceogl", Form::Args, Command::Ignored),
+    ("setrenderdeviceogl", Form::Word, Command::SetRenderDeviceOgl),
     ("brightness", Form::Word, Command::Picture(Picture::Brightness)),
     ("contrast", Form::Word, Command::Picture(Picture::Contrast)),
     ("gamma", Form::Word, Command::Picture(Picture::Gamma)),
@@ -171,7 +177,6 @@ const SCRIPT_LOG: &str = "ScriptLog";
 const SCRIPT_WARNING: &str = "ScriptWarning";
 const CORE_SYSTEM: &str = "Core.System";
 const SUPPRESS: &str = "Suppress";
-const DEFAULT_INIS: [(&str, &str); 2] = [(crate::config::SYSTEM, p2_package::DEFAULT_INI), (crate::config::USER, crate::config::DEF_USER_INI)];
 
 static LOG_TIMING: std::sync::Mutex<LogTiming> = std::sync::Mutex::new(LogTiming { depth: -1, begun: [0.0; TIMING_BLOCKS], last: None });
 
@@ -259,13 +264,17 @@ pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Platf
         }
         group::Platform::SaveConfig | group::Platform::StaticSaveConfig => {
             if let Some(this) = this {
-                vm.save_config(this, native == group::Platform::StaticSaveConfig);
+                let of = match vm.store.object(this).class {
+                    Some(class) if native == group::Platform::StaticSaveConfig => ConfigOf::Defaults(class),
+                    _ => ConfigOf::Object(this),
+                };
+                vm.save_config(of);
             }
             return Ok(None);
         }
         group::Platform::ResetConfig => {
             if let Some(class) = this.and_then(|this| vm.store.object(this).class) {
-                reset_config(vm, class);
+                vm.reset_config(class)?;
             }
             return Ok(None);
         }
@@ -319,19 +328,7 @@ fn system_folder_ini<L: LoaderRef>(vm: &Vm<L>, file: &str) -> Option<p2_package:
 }
 
 fn suppressed<L: LoaderRef>(vm: &Vm<L>, tag: &str) -> bool {
-    vm.config_values(crate::config::ConfigFile::System, CORE_SYSTEM, SUPPRESS).any(|name| name.trim().eq_ignore_ascii_case(tag))
-}
-
-fn reset_config<L: LoaderRef>(vm: &mut Vm<L>, class: ClassId) {
-    let Some((file, _)) = vm.class_config(class) else { return };
-    let Some(&(_, defaults)) = DEFAULT_INIS.iter().find(|(name, _)| file.eq_ignore_ascii_case(name)) else { return };
-    let path = vm.full_class_name(class);
-    if let Some(ini) = system_folder_ini(vm, defaults) {
-        for (key, value) in ini.section(&path) {
-            vm.set_config_string(&file, &path, key, value);
-        }
-    }
-    vm.reload_config(class);
+    vm.config_values(ConfigFile::System, CORE_SYSTEM, SUPPRESS).any(|name| name.trim().eq_ignore_ascii_case(tag))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -379,6 +376,15 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str, chain: ExecChain
         }
         Command::SetRes => {
             vm.set_res(rest)?;
+            String::new()
+        }
+        Command::RenderDeviceOgl => {
+            let device = vm.config_value(ConfigFile::System, ENGINE_SECTION, RENDER_DEVICE_KEY);
+            (if device.is_some_and(|device| device.eq_ignore_ascii_case(OPENGL_DEVICE)) { "1" } else { "0" }).to_owned()
+        }
+        Command::SetRenderDeviceOgl => {
+            let device = if crate::config::atoi(rest.trim_start()) == 0 { D3D_DEVICE } else { OPENGL_DEVICE };
+            vm.set_config_string(crate::config::SYSTEM, ENGINE_SECTION, RENDER_DEVICE_KEY, device);
             String::new()
         }
         Command::Picture(picture) => {
@@ -447,10 +453,7 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str, chain: ExecChain
         }
         Command::GmTime => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs()).to_string(),
         Command::IsKeyBind => (if vm.is_key_bound(rest) { "1" } else { "0" }).to_owned(),
-        Command::Set => {
-            vm.set_command(rest)?;
-            String::new()
-        }
+        Command::Set => vm.set_command(rest)?,
         Command::Get => vm.get_command(rest),
         Command::SoundReboot => {
             vm.host.commands.push(HostCommand::StopSounds(crate::SoundStop::All));

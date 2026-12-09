@@ -367,11 +367,12 @@ impl PackageBuilder {
 }
 
 fn write_export(export: &Declared, next: i32, out: &mut Vec<u8>) {
+    if matches!(export.kind, Kind::Object) {
+        write_tags(export, out);
+        return;
+    }
     if !matches!(export.kind, Kind::Class { .. }) {
         compact(out, NONE);
-    }
-    if matches!(export.kind, Kind::Object) {
-        return;
     }
     compact(out, export.super_field);
     compact(out, next);
@@ -435,6 +436,10 @@ fn write_class(export: &Declared, flags: u32, config: i32, out: &mut Vec<u8>) {
     compact(out, 0);
     compact(out, config);
     compact(out, 0);
+    write_tags(export, out);
+}
+
+fn write_tags(export: &Declared, out: &mut Vec<u8>) {
     for (name, tag) in &export.defaults {
         compact(out, *name as i32);
         out.extend_from_slice(tag);

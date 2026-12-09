@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap;
 
 use crate::Prop;
 use crate::enums::EInputAction;
-use crate::{Error, LoaderRef, ObjectId, Value, Vm};
+use crate::{ClassId, Error, LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
 
 const PROCESS_MESSAGE: &str = "Process_Message";
@@ -35,6 +35,26 @@ pub(crate) struct Client {
 
 const CINEMATICS_RATIO: f32 = 1.66;
 const GAME_ENGINE: &str = "GameEngine";
+const CANVAS: &str = "Canvas";
+const ENGINE: &str = "Engine";
+pub(crate) const INPUT_KEYS: &str = "Engine.Interactions.EInputKey";
+
+#[derive(Clone, Copy)]
+pub(crate) enum EngineClass {
+    GameEngine,
+    Canvas,
+    Input,
+}
+
+impl EngineClass {
+    fn name(self) -> &'static str {
+        match self {
+            Self::GameEngine => GAME_ENGINE,
+            Self::Canvas => CANVAS,
+            Self::Input => crate::input::INPUT_CLASS,
+        }
+    }
+}
 
 impl<L: LoaderRef> Vm<L> {
     pub fn init_client(&mut self) -> Result<(), Error> {
@@ -73,10 +93,34 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(engine) = self.host.client.engine {
             return Ok(engine);
         }
-        let class = self.find_class("Engine", GAME_ENGINE)?;
+        let class = self.engine_class(EngineClass::GameEngine)?;
         let engine = self.new_object(class, None);
         self.host.client.engine = Some(engine);
         Ok(engine)
+    }
+
+    pub(crate) fn engine_class(&mut self, which: EngineClass) -> Result<ClassId, Error> {
+        let configured = self.ini_name(&format!("{}.{}", crate::config::ENGINE_SECTION, which.name())).and_then(|path| {
+            let (package, name) = path.split_once('.')?;
+            self.load_package(package);
+            self.find_class(package, name).ok()
+        });
+        match configured.filter(|&class| self.extends(class, which)) {
+            Some(class) => Ok(class),
+            None => self.find_class(ENGINE, which.name()),
+        }
+    }
+
+    /// A script class may extend an Engine class only native code declares, so its top loaded class has no parent
+    /// here and the parent its package imports decides.
+    pub(crate) fn extends(&self, class: ClassId, which: EngineClass) -> bool {
+        let native_parent = || {
+            let root = self.store.class(self.store.ancestors(class).last()?);
+            let loaded = self.loader.package(root.package);
+            let index = loaded.package.exports.get(root.export)?.super_index;
+            (index < 0).then(|| p2_package::import_path(&loaded.package, index.unsigned_abs() as usize - 1))
+        };
+        self.class_is_a(class, which.name()) || native_parent().is_some_and(|path| path.eq_ignore_ascii_case(&format!("{ENGINE}.{}", which.name())))
     }
 
     pub fn set_mouse_position(&mut self, x: f32, y: f32) {
@@ -224,9 +268,15 @@ impl<L: LoaderRef> Vm<L> {
         self.host.client.key_codes.get(&key.to_ascii_lowercase()).copied()
     }
 
+    pub(crate) fn input_property(&mut self, property: &str) -> bool {
+        self.load_keys();
+        let name = property.split_once('[').map_or(property, |(name, _)| name);
+        name.eq_ignore_ascii_case(crate::input::ALIASES) || (name.len() == property.len() && self.host.client.key_codes.contains_key(&property.to_ascii_lowercase()))
+    }
+
     fn load_keys(&mut self) {
         if self.host.client.keys.is_none() {
-            let names = self.enum_names("Engine.Interactions.EInputKey");
+            let names = self.enum_names(INPUT_KEYS);
             let names: Arc<[String]> = names.map(|names| names.iter().map(|name| name.strip_prefix("IK_").unwrap_or(name).to_owned()).collect()).unwrap_or_default();
             let mut codes = FxHashMap::default();
             for (code, name) in names.iter().enumerate() {
