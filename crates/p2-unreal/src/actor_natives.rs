@@ -302,7 +302,7 @@ impl<L: LoaderRef> Vm<L> {
         let cache_ext = self.config_value(CORE_SYSTEM, CACHE_EXT_KEY).unwrap_or_else(|| DEFAULT_CACHE_EXT.to_owned());
         std::fs::rename(dir.join(format!("{guid}{cache_ext}")), self.system_path(&format!("{folder}{name}"))?).ok()?;
         ini.set(CACHE_SECTION, guid, "");
-        std::fs::write(&ini_path, ini.to_text()).ok()
+        std::fs::write(&ini_path, p2_package::file_bytes(&ini.to_text())).ok()
     }
 
     pub(crate) fn construct_hud_movies(&mut self, hud: ObjectId) -> Result<(), Error> {

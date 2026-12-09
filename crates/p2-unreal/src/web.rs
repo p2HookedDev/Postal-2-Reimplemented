@@ -121,7 +121,7 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(false);
         };
         open.push(file);
-        let text = crate::util_natives::decode(&bytes);
+        let text = p2_package::file_text(&bytes);
         let charset = self.response_text(response, classes::WebResponse::CharSet);
         self.host.web.replacements.entry(response).or_default().insert(CHARSET.to_owned(), charset);
         for piece in template_pieces(&text) {

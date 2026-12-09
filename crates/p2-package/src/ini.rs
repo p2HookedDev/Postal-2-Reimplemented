@@ -12,19 +12,24 @@ pub struct Ini {
 }
 
 impl Ini {
+    /// Retail's reader: lines split at CR or LF and never trimmed, a header only when `[` and `]` are the line's ends,
+    /// a key line split at its first `=`, one pair of surrounding quotes dropped from a value, nothing read past a NUL.
     pub fn parse(text: &str) -> Self {
         let mut ini = Self::default();
         let mut current: Option<&str> = None;
-        for line in text.lines().map(str::trim) {
+        let text = text.split_once('\0').map_or(text, |(text, _)| text);
+        for line in text.split(['\r', '\n']).filter(|line| !line.is_empty()) {
             if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-                let name = name.trim();
                 ini.entries_mut(name);
                 current = Some(name);
             } else if let (Some(section), Some((key, value))) = (current, line.split_once('='))
-                && !line.starts_with(';')
                 && let Some(entries) = ini.sections.get_mut(&section as &dyn Text)
             {
-                entries.push((key.trim().to_owned(), value.trim().to_owned()));
+                let value = match value.strip_prefix('"') {
+                    Some(inner) if value.ends_with('"') => inner.strip_suffix('"').unwrap_or(inner),
+                    _ => value,
+                };
+                entries.push((key.to_owned(), value.to_owned()));
             }
         }
         ini
@@ -45,11 +50,11 @@ impl Ini {
     }
 
     pub fn get(&self, section: &str, key: &str) -> Option<&str> {
-        self.section(section).iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_str())
+        self.section(section).iter().rev().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_str())
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Self {
-        Self::parse(&ini_text(bytes))
+        Self::parse(&file_text(bytes))
     }
 
     pub fn get_all<'a>(&'a self, section: &str, key: &str) -> impl Iterator<Item = &'a str> + use<'a> {
@@ -118,17 +123,19 @@ impl Ini {
     }
 }
 
-pub(crate) fn ini_text(bytes: &[u8]) -> String {
-    let utf16 = |unit: fn([u8; 2]) -> u16| {
-        let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|pair| unit(*pair)).collect();
-        String::from_utf16_lossy(&units)
-    };
+/// A file's text as retail reads it: UTF-16 after a byte order mark when the size is even, else one char per byte.
+pub fn file_text(bytes: &[u8]) -> String {
+    let units = |rest: &[u8], unit: fn([u8; 2]) -> u16| String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|&pair| unit(pair)).collect::<Vec<_>>());
     match bytes {
-        [0xFF, 0xFE, ..] => utf16(u16::from_le_bytes),
-        [0xFE, 0xFF, ..] => utf16(u16::from_be_bytes),
-        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
-        _ => String::from_utf8_lossy(bytes).into_owned(),
+        [0xFF, 0xFE, rest @ ..] if bytes.len().is_multiple_of(2) => units(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] if bytes.len().is_multiple_of(2) => units(rest, u16::from_be_bytes),
+        _ => bytes.iter().map(|&byte| char::from(byte)).collect(),
     }
+}
+
+/// Text as retail writes a file: one byte per char, or little-endian UTF-16 after a byte order mark when a char needs it.
+pub fn file_bytes(text: &str) -> Vec<u8> {
+    text.chars().map(u8::try_from).collect::<Result<_, _>>().unwrap_or_else(|_| [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect())
 }
 
 pub fn ini_truthy(text: &str) -> bool {
@@ -140,14 +147,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sections_keys_and_repeats() {
-        let ini = Ini::parse("top=ignored\n[Engine.GameInfo]\nGoreLevel=0\n; comment=1\n[engine.gameinfo]\n\
-                              Paths = a \nPaths=b\nbroken line\n[Empty]\n");
-        assert_eq!(ini.get("ENGINE.GAMEINFO", "gorelevel"), Some("0"));
+    fn lines_read_as_retail_reads_them() {
+        let ini = Ini::parse(
+            "top=ignored\r[Engine.GameInfo]\r\nGoreLevel=0\n;RenderDevice=x\n  [Indented]\nKey = 1\n Lead=2\nTrail=3 \n\
+             Quoted=\"a b\"\nHalf=\"a\nLone=\"\nbroken line\n[engine.gameinfo]\nPaths=a\nPaths=b\nGoreLevel=1\n[Empty]\n\0[After]\nx=1\n",
+        );
+        assert_eq!(
+            ini.to_text(),
+            "[Engine.GameInfo]\nGoreLevel=0\n;RenderDevice=x\nKey = 1\n Lead=2\nTrail=3 \nQuoted=a b\nHalf=\"a\nLone=\n\
+             Paths=a\nPaths=b\nGoreLevel=1\n\n[Empty]\n\n"
+        );
+        assert_eq!(ini.get("ENGINE.GAMEINFO", "gorelevel"), Some("1"));
         assert_eq!(ini.get_all("Engine.GameInfo", "Paths").collect::<Vec<_>>(), ["a", "b"]);
-        assert_eq!(ini.get("Engine.GameInfo", "comment"), None);
+        assert_eq!((ini.get("Engine.GameInfo", "Key"), ini.get("Engine.GameInfo", "Lead")), (None, None));
         assert_eq!(ini.get("Nope", "Paths"), None);
-        assert!(ini.section("Empty").is_empty());
+    }
+
+    #[test]
+    fn written_text_reads_back_unchanged() {
+        let mut ini = Ini::default();
+        for (key, value) in [("Key ", " spaced "), (";Note", "x"), ("Empty", ""), ("Struct", "(A=\"b\",C=1)")] {
+            ini.set("Section", key, value);
+        }
+        ini.set("Other", "x", "\u{E9}\u{263A}");
+        let again = Ini::from_bytes(&file_bytes(&ini.to_text()));
+        assert_eq!(again.to_text(), ini.to_text());
+        assert_eq!(again.get("Section", "Key "), Some(" spaced "));
     }
 
     #[test]
@@ -198,13 +223,26 @@ mod tests {
     }
 
     #[test]
-    fn from_bytes_decodes_by_byte_order_mark() {
+    fn from_bytes_decodes_as_retail() {
         let text = "[A]\r\nx=\u{427}\u{443}\r\n";
         let utf16 = |mark: [u8; 2], unit: fn(u16) -> [u8; 2]| -> Vec<u8> { mark.into_iter().chain(text.encode_utf16().flat_map(unit)).collect() };
-        let marked = [&[0xEFu8, 0xBB, 0xBF][..], text.as_bytes()].concat();
-        for bytes in [utf16([0xFF, 0xFE], u16::to_le_bytes), utf16([0xFE, 0xFF], u16::to_be_bytes), marked, text.as_bytes().to_vec()] {
+        for bytes in [utf16([0xFF, 0xFE], u16::to_le_bytes), utf16([0xFE, 0xFF], u16::to_be_bytes)] {
             assert_eq!(Ini::from_bytes(&bytes).get("A", "x"), Some("\u{427}\u{443}"));
         }
+        assert_eq!(Ini::from_bytes(b"[A]\r\nx=\xE9\r\n").get("A", "x"), Some("\u{E9}"));
+        assert_eq!(Ini::from_bytes(&[[0xEF, 0xBB, 0xBF].as_slice(), b"[A]\nx=1\n"].concat()).get("A", "x"), None);
         assert_eq!(Ini::from_bytes(&[]).get("A", "x"), None);
+    }
+
+    #[test]
+    fn file_text_and_bytes_follow_retail() {
+        assert_eq!(file_text(&[0xFE, 0xFF, 0, b'h', 0, b'i']), "hi");
+        assert_eq!(file_text(&[0xFE, 0xFF, 0]), "\u{FE}\u{FF}\0");
+        assert_eq!(file_text(&[0xFF, 0xFE, b'h', 0, b'i', 0]), "hi");
+        assert_eq!(file_text(&[0xFF, 0xFE, b'h']), "\u{FF}\u{FE}h");
+        assert_eq!(file_text(&[b'a', 0xE9]), "a\u{E9}");
+        assert_eq!(file_bytes("a\u{E9}"), [b'a', 0xE9]);
+        assert_eq!(file_bytes("\u{263A}"), [0xFF, 0xFE, 0x3A, 0x26]);
+        assert_eq!(file_text(&file_bytes("x\u{263A}")), "x\u{263A}");
     }
 }

@@ -6,11 +6,11 @@ mod reader;
 mod resolve;
 
 pub use caseless::{Caseless, Text};
-pub use ini::{Ini, ini_truthy};
+pub use ini::{Ini, file_bytes, file_text, ini_truthy};
 pub use object::{ObjectData, Property, PropertyTag, TAG_FIXED_SIZES, TAG_SIZE_IN_U8, TagKind, TagValue};
 pub use reader::Reader;
 pub use memmap2::Mmap;
-pub use resolve::{ExportsByName, LoadedPackage, Loader, PackageId, ResolveError, Resolved, import_path, map_file, search_paths};
+pub use resolve::{DEFAULT_INI, ExportsByName, LoadedPackage, Loader, PackageId, ResolveError, Resolved, import_path, map_file, search_paths, system_ini_path, system_ini_source};
 
 pub const PACKAGE_TAG: u32 = 0x9e2a_83c1;
 pub const MAP_EXTENSION: &str = "fuk";

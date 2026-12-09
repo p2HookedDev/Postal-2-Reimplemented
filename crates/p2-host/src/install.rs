@@ -2,8 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use p2_bevy_assets::library::{PARADISE_LOST_FOLDER, SYSTEM_FOLDER};
+use p2_package::{DEFAULT_INI, system_ini_path, system_ini_source};
 
-const INIS: [&str; 2] = ["Postal2.ini", "Default.ini"];
 const SCRIPTS: [(&str, &str); 2] = [("Core", "Core.u"), ("Engine", "Engine.u")];
 
 const STEAM_APP_ID: u32 = 223470;
@@ -45,8 +45,8 @@ pub fn validate(dir: &Path) -> Result<InstallInfo, InstallError> {
 
 fn missing_file(dir: &Path) -> Option<&'static str> {
     let system = dir.join(SYSTEM_FOLDER);
-    if !INIS.iter().any(|name| system.join(name).is_file()) {
-        return Some(INIS[0]);
+    if !system_ini_source(&system, &system_ini_path(&system, None)).is_file() {
+        return Some(DEFAULT_INI);
     }
     let loader = p2_package::Loader::open(&system).ok();
     SCRIPTS
@@ -162,16 +162,26 @@ mod tests {
         dir
     }
 
-    const VALID: [&str; 3] = [r"System\Core.u", r"System\Engine.u", r"System\Postal2.ini"];
+    const VALID: [&str; 3] = [r"System\Core.u", r"System\Engine.u", r"System\Default.ini"];
 
     #[test]
     fn a_mod_finds_core_and_engine_through_its_ini_paths() {
-        let dir = fake_install("game-paths", &[r"Scripts\Core.u", r"Scripts\Engine.u"]);
+        let dir = fake_install("game-paths", &[r"Scripts\Core.u", r"Scripts\Engine.u", r"System\Postal2.exe"]);
         fs::create_dir_all(dir.join("System")).unwrap();
         fs::write(dir.join(r"System\Postal2.ini"), "[Core.System]\nPaths=..\\Scripts\\*.u\n").unwrap();
         assert!(validate(&dir).is_ok_and(|info| info.dir == dir));
         fs::write(dir.join(r"System\Postal2.ini"), "[Core.System]\nPaths=..\\System\\*.u\n").unwrap();
         assert!(matches!(validate(&dir), Err(InstallError::NotAnInstall { missing: "Core.u" })));
+    }
+
+    #[test]
+    fn an_install_whose_system_ini_is_named_after_its_exe() {
+        let dir = fake_install("exe-ini", &[r"Scripts\Core.u", r"Scripts\Engine.u", r"System\ParadiseLost.exe"]);
+        assert!(matches!(validate(&dir), Err(InstallError::NotAnInstall { missing: DEFAULT_INI })));
+        fs::write(dir.join(r"System\Default.ini"), "[Core.System]\nPaths=..\\System\\*.u\n").unwrap();
+        assert!(matches!(validate(&dir), Err(InstallError::NotAnInstall { missing: "Core.u" })));
+        fs::write(dir.join(r"System\ParadiseLost.ini"), "[Core.System]\nPaths=..\\Scripts\\*.u\n").unwrap();
+        assert!(validate(&dir).is_ok_and(|info| info.dir == dir));
     }
 
     #[test]
@@ -183,7 +193,7 @@ mod tests {
 
     #[test]
     fn missing_engine_is_not_an_install() {
-        let dir = fake_install("no-engine", &[r"System\Core.u", r"System\Postal2.ini"]);
+        let dir = fake_install("no-engine", &[r"System\Core.u", r"System\Default.ini"]);
         let error = validate(&dir).unwrap_err();
         assert!(matches!(error, InstallError::NotAnInstall { missing: "Engine.u" }));
         assert!(error.to_string().starts_with("This folder is not a POSTAL 2 install"));

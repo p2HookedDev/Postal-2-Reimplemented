@@ -2,10 +2,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use p2_package::{Ini, NAME_CLASS};
+use p2_package::{Ini, NAME_CLASS, file_bytes, file_text};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::config::unquote;
 use crate::input::INPUT_SECTION;
 use crate::native_id::group;
 use crate::interp::float;
@@ -40,26 +39,13 @@ struct RegistryEntry {
     description: String,
 }
 
-pub(crate) fn decode(bytes: &[u8]) -> String {
-    let units = |rest: &[u8], unit: fn([u8; 2]) -> u16| String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|&pair| unit(pair)).collect::<Vec<_>>());
-    match bytes {
-        [0xFF, 0xFE, rest @ ..] if bytes.len().is_multiple_of(2) => units(rest, u16::from_le_bytes),
-        [0xFE, 0xFF, rest @ ..] if bytes.len().is_multiple_of(2) => units(rest, u16::from_be_bytes),
-        _ => bytes.iter().map(|&byte| char::from(byte)).collect(),
-    }
-}
-
-fn encode(text: &str) -> Vec<u8> {
-    text.chars().map(u8::try_from).collect::<Result<_, _>>().unwrap_or_else(|_| [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect())
-}
-
 fn load_ini(path: &Path) -> Option<Arc<Ini>> {
     let mut cache = INI_CACHE.lock().ok()?;
     // Get before insert: entry() would allocate the key on every hit.
     if let Some(ini) = cache.get(path) {
         return ini.clone();
     }
-    let ini = std::fs::read(path).ok().map(|bytes| Arc::new(Ini::parse(&decode(&bytes))));
+    let ini = std::fs::read(path).ok().map(|bytes| Arc::new(Ini::from_bytes(&bytes)));
     cache.insert(path.to_path_buf(), ini.clone());
     ini
 }
@@ -344,12 +330,12 @@ impl<L: LoaderRef> Vm<L> {
             group::Util::Localize => Value::Str(self.localize(str_arg(args, 0), str_arg(args, 1), str_arg(args, 2)).into()),
             group::Util::InterpCurveEval => Value::Float(eval_curve(&curve_points(args.first()), float_arg(args, 1))),
             group::Util::LoadFileToString => {
-                let loaded = std::fs::read(self.read_path(str_arg(args, 1))).ok().map(|bytes| decode(&bytes));
+                let loaded = std::fs::read(self.read_path(str_arg(args, 1))).ok().map(|bytes| file_text(&bytes));
                 let found = loaded.is_some();
                 set_out(args, 0, Value::Str(loaded.unwrap_or_default().into()));
                 Value::Bool(found)
             }
-            group::Util::SaveStringToFile => Value::Bool(!str_arg(args, 0).is_empty() && std::fs::write(self.write_path(str_arg(args, 1)), encode(str_arg(args, 0))).is_ok()),
+            group::Util::SaveStringToFile => Value::Bool(!str_arg(args, 0).is_empty() && std::fs::write(self.write_path(str_arg(args, 1)), file_bytes(str_arg(args, 0))).is_ok()),
             group::Util::FindFiles => {
                 let pattern = str_arg(args, 0).replace('\\', "/");
                 let (folder, file_pattern) = pattern.rsplit_once('/').unwrap_or((".", &pattern));
@@ -482,7 +468,7 @@ impl<L: LoaderRef> Vm<L> {
         let language = self.language();
         if let Some(dir) = self.system_dir() {
             for extension in [language.as_str(), INTERNATIONAL] {
-                if let Some(value) = load_ini(&dir.join(format!("{package}.{extension}"))).and_then(|ini| ini.get(section, key).map(|v| unquote(v).to_owned())) {
+                if let Some(value) = load_ini(&dir.join(format!("{package}.{extension}"))).and_then(|ini| ini.get(section, key).map(str::to_owned)) {
                     return value;
                 }
             }
@@ -785,27 +771,22 @@ mod tests {
     }
 
     #[test]
-    fn utf16_files_read_in_either_byte_order() {
-        assert_eq!(decode(&[0xFE, 0xFF, 0, b'h', 0, b'i']), "hi");
-        assert_eq!(decode(&[0xFE, 0xFF, 0]), "\u{FE}\u{FF}\0");
+    fn localize_returns_the_value_as_the_ini_reads_it() {
+        let dir = std::env::temp_dir().join(format!("p2-localize-quotes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Engine.u"), b"").unwrap();
+        std::fs::write(dir.join("Pkg.int"), "[Sec]\nKey=\"\"Word\"\"\n").unwrap();
+        let loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        let mut vm = Vm::new(&loader);
+        assert_eq!(vm.localize("Sec", "Key", "Pkg"), "\"Word\"");
     }
 
     #[test]
-    fn kill_message_and_utf16() {
+    fn kill_message_names_killer_and_victim() {
         assert_eq!(parse_kill_message("A", "B", "%k beat %o"), "A beat B");
         assert_eq!(parse_kill_message("A", "B", "%k and %k"), "A and %k");
         assert_eq!(parse_kill_message("%o", "B", "%k died"), "B died");
         assert_eq!(parse_kill_message("A", "B", "nobody"), "");
-        assert_eq!(decode(&[0xFF, 0xFE, b'h', 0, b'i', 0]), "hi");
-        assert_eq!(decode(&[0xFF, 0xFE, b'h']), "\u{FF}\u{FE}h");
-        assert_eq!(decode(&[b'a', 0xE9]), "a\u{E9}");
-    }
-
-    #[test]
-    fn saved_text_is_ansi_unless_a_char_needs_utf16() {
-        assert_eq!(encode("a\u{E9}"), [b'a', 0xE9]);
-        assert_eq!(encode("\u{263A}"), [0xFF, 0xFE, 0x3A, 0x26]);
-        assert_eq!(decode(&encode("x\u{263A}")), "x\u{263A}");
     }
 
     #[test]

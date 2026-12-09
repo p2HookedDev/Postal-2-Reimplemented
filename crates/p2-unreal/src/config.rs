@@ -115,8 +115,8 @@ impl<L: LoaderRef> Vm<L> {
         let settings = files.get(SETTINGS).filter(|settings| settings.get(section, key).is_some());
         let live = settings.or_else(|| files.get(&file.to_ascii_lowercase()));
         let mut values: Vec<String> = live.map(|ini| ini.get_all(section, key).map(str::to_owned).collect()).unwrap_or_default();
-        match values.first_mut() {
-            Some(first) => value.clone_into(first),
+        match values.last_mut() {
+            Some(last) => value.clone_into(last),
             None => values.push(value.to_owned()),
         }
         self.host.configs.files.entry(SETTINGS.to_owned()).or_default().set_all(section, key, &values);
@@ -507,9 +507,9 @@ impl<L: LoaderRef> Vm<L> {
             let texts: Vec<String> = match (&field.ty, field.array_dim) {
                 (Type::Array(_), _) => values(&field.name),
                 (_, dim) if dim > 1 => (0..dim)
-                    .map(|i| values(&format!("{}[{i}]", field.name)).into_iter().next().unwrap_or_default())
+                    .map(|i| values(&format!("{}[{i}]", field.name)).pop().unwrap_or_default())
                     .collect(),
-                _ => values(&field.name).into_iter().take(1).collect(),
+                _ => values(&field.name).pop().into_iter().collect(),
             };
             if !texts.is_empty() {
                 found.push((index, texts));
@@ -932,6 +932,24 @@ Slots=(Name=\"A\")
         vm.read_config_file("SavedGameInfo");
         vm.read_config_file("Missing");
         assert_eq!(vm.config_value("FPSGame.SlotInfoMgr", "Slots").as_deref(), Some("(Name=\"A\")"));
+    }
+
+    #[test]
+    fn a_duplicated_key_binds_and_sets_its_last_line() {
+        let mut package = p2_test_package::PackageBuilder::new("Engine");
+        let class = package.class("Thing", None);
+        package.class_flags(class, super::CLASS_CONFIG);
+        package.int_property(class, "Count", super::CPF_CONFIG);
+        let dir = package.write_to_temp("config-last-line").unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        vm.add_config("System", Ini::parse("[Engine.Thing]\nCount=1\nCount=2\n"));
+        let class = vm.find_class("Engine", "Thing").unwrap();
+        assert_eq!(vm.store.default_value(class, "Count"), Some(Value::Int(2)));
+        vm.set_config_string("System", "Engine.Thing", "Count", "3");
+        assert_eq!(vm.config_value("Engine.Thing", "Count").as_deref(), Some("3"));
+        assert_eq!(vm.config_values("Engine.Thing", "Count").collect::<Vec<_>>(), ["1", "3"]);
     }
 
     #[test]

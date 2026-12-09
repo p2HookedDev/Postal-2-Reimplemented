@@ -11,6 +11,12 @@ const MAX_IMPORT_DEPTH: usize = 64;
 const PACKAGE_REMAP: &str = "PackageRemap";
 const NAME_MESH: &str = "Mesh";
 const NAME_LOD_MESH: &str = "LodMesh";
+const SYSTEM_SECTION: &str = "Core.System";
+const PATHS_KEY: &str = "Paths";
+const EXE_EXTENSION: &str = "exe";
+const INI_EXTENSION: &str = "ini";
+const PREFERRED_EXE: &str = "Postal2";
+pub const DEFAULT_INI: &str = "Default.ini";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ResolveError {
@@ -85,6 +91,7 @@ pub struct LoadedPackage {
 pub struct Loader {
     files: FxHashMap<Caseless, PathBuf>,
     system_dir: PathBuf,
+    system_ini: PathBuf,
     /// Each `Paths` entry split at its `*`: the text before it (the whole entry when it has none) and the extension.
     search: Vec<(String, Option<String>)>,
     packages: Vec<Arc<LoadedPackage>>,
@@ -96,7 +103,35 @@ pub struct Loader {
 }
 
 pub fn search_paths(ini: &str) -> Vec<String> {
-    Ini::parse(ini).get_all("Core.System", "Paths").map(str::to_owned).collect()
+    Ini::parse(ini).get_all(SYSTEM_SECTION, PATHS_KEY).map(str::to_owned).collect()
+}
+
+/// Retail's system ini, named so even while the file is missing: the `INI=` file, else the one named after the game's
+/// exe. An exe whose ini lists `Paths` comes first, then `Postal2`; with no exe at all the name is `Postal2.ini`.
+pub fn system_ini_path(system_dir: &Path, explicit: Option<&str>) -> PathBuf {
+    match explicit {
+        Some(name) => system_dir.join(name),
+        None => exe_named_ini(system_dir),
+    }
+}
+
+pub fn system_ini_source(system_dir: &Path, system_ini: &Path) -> PathBuf {
+    if system_ini.is_file() { system_ini.to_path_buf() } else { system_dir.join(DEFAULT_INI) }
+}
+
+fn exe_named_ini(system_dir: &Path) -> PathBuf {
+    std::fs::read_dir(system_dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(EXE_EXTENSION)))
+        .map(|exe| exe.with_extension(INI_EXTENSION))
+        .min_by_key(|ini| {
+            let lists_paths = Ini::read(ini).is_ok_and(|ini| ini.get(SYSTEM_SECTION, PATHS_KEY).is_some());
+            let stem = ini.file_stem().map(|stem| stem.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            (!lists_paths, !stem.eq_ignore_ascii_case(PREFERRED_EXE), stem)
+        })
+        .unwrap_or_else(|| system_dir.join(PREFERRED_EXE).with_extension(INI_EXTENSION))
 }
 
 fn package_remap(ini: &str) -> FxHashMap<Caseless, Vec<String>> {
@@ -113,13 +148,16 @@ impl Loader {
     }
 
     pub fn open_with(system_dir: &Path, extra: &[String]) -> Result<Self, ResolveError> {
-        let postal2 = system_dir.join("Postal2.ini");
-        let ini = if postal2.is_file() { postal2 } else { system_dir.join("Default.ini") };
-        let text = std::fs::read(&ini).map_err(|source| ResolveError::Io { path: ini, source })?;
-        let text = crate::ini::ini_text(&text);
+        Self::open_with_ini(system_dir, system_ini_path(system_dir, None), extra)
+    }
+
+    pub fn open_with_ini(system_dir: &Path, system_ini: PathBuf, extra: &[String]) -> Result<Self, ResolveError> {
+        let file = system_ini_source(system_dir, &system_ini);
+        let text = std::fs::read(&file).map_err(|source| ResolveError::Io { path: file, source })?;
+        let text = crate::ini::file_text(&text);
         let mut paths = search_paths(&text);
         paths.extend_from_slice(extra);
-        Ok(Self { package_remap: package_remap(&text), ..Self::new(system_dir, &paths)? })
+        Ok(Self { package_remap: package_remap(&text), system_ini, ..Self::new(system_dir, &paths)? })
     }
 
     pub fn new(system_dir: &Path, search_paths: &[String]) -> Result<Self, ResolveError> {
@@ -152,6 +190,21 @@ impl Loader {
     pub fn find_file(&self, name: &str) -> Option<PathBuf> {
         let at = |text: &str| Some(self.system_dir.join(text.replace('\\', "/"))).filter(|path| path.is_file());
         at(name).or_else(|| self.search.iter().find_map(|(folder, extension)| at(&format!("{folder}{name}")).or_else(|| at(&format!("{folder}{name}{}", extension.as_deref()?)))))
+    }
+
+    pub fn system_dir(&self) -> &Path {
+        &self.system_dir
+    }
+
+    pub fn system_ini(&self) -> &Path {
+        &self.system_ini
+    }
+
+    pub fn search_folders(&self) -> impl Iterator<Item = PathBuf> + use<'_> {
+        self.search.iter().map(|(prefix, _)| {
+            let folder = prefix.rfind(['/', '\\']).map_or("", |at| &prefix[..=at]);
+            self.system_dir.join(folder.replace('\\', "/"))
+        })
     }
 
     pub fn package_names(&self) -> impl Iterator<Item = &str> {
@@ -244,7 +297,8 @@ impl Loader {
         let targets: Vec<String> = self.remap_targets(name).map(str::to_owned).collect();
         for target in targets {
             match self.load(&target) {
-                Err(ResolveError::PackageNotFound(_) | ResolveError::Frozen(_)) => {}
+                Err(ResolveError::PackageNotFound(_)) => break,
+                Err(ResolveError::Frozen(_)) => {}
                 loaded => {
                     loaded?;
                 }
@@ -423,27 +477,39 @@ impl Loader {
             _ => return Err(ResolveError::BadImport(import_path(pkg, index))),
         };
 
-        let find_in = |package: PackageId, outer: Option<usize>| {
+        let search = |package: PackageId, outer: Option<usize>, class: &str| {
             let source = self.package(package);
-            let export = source.find_export(object_name, class_name, class_package, outer).or_else(|| {
-                if class_name.eq_ignore_ascii_case(NAME_MESH) { source.find_export(object_name, NAME_LOD_MESH, class_package, outer) } else { None }
-            })?;
-            Some((package, export))
-        };
-        let found = find_in(outer.package, outer.export).or_else(|| match outer.export {
-            // No outer export: the import sits directly in its top-level package, the only case retail remaps.
-            None => self.remap_targets(&self.package(outer.package).name).filter_map(|target| self.loaded_id(target)).find_map(|package| find_in(package, None)),
-            Some(_) => None,
-        });
-        let class = || format!("{class_package}.{class_name}");
-        let path = || import_path(pkg, index);
-        match found {
-            Some((package, export)) if self.package(package).package.exports[export].object_flags & RF_PUBLIC != 0 => {
-                Ok(Resolved { package, export: Some(export) })
+            match source.find_export(object_name, class, class_package, outer) {
+                Some(export) if source.package.exports[export].object_flags & RF_PUBLIC == 0 => {
+                    Err(ResolveError::Private { class: format!("{class_package}.{class}"), path: import_path(pkg, index) })
+                }
+                found => Ok(found.map(|export| Resolved { package, export: Some(export) })),
             }
-            Some(_) => Err(ResolveError::Private { class: class(), path: path() }),
-            None => Err(ResolveError::ObjectNotFound { class: class(), path: path() }),
+        };
+        let mut found = search(outer.package, outer.export, class_name)?;
+        // Retail searches a Mesh import again as LodMesh and keeps that class: a LodMesh hit wins, remaps find LodMesh only.
+        let class_name = if class_name.eq_ignore_ascii_case(NAME_MESH) {
+            found = search(outer.package, outer.export, NAME_LOD_MESH)?.or(found);
+            NAME_LOD_MESH
+        } else {
+            class_name
+        };
+        // No outer export: the import sits directly in its top-level package, the only case retail remaps.
+        if found.is_none() && outer.export.is_none() {
+            for target in self.remap_targets(&self.package(outer.package).name) {
+                let Some(package) = self.loaded_id(target) else {
+                    if self.find(target).is_none() {
+                        return Err(ResolveError::PackageNotFound(target.to_owned()));
+                    }
+                    break;
+                };
+                found = search(package, None, class_name)?;
+                if found.is_some() {
+                    break;
+                }
+            }
         }
+        found.ok_or_else(|| ResolveError::ObjectNotFound { class: format!("{class_package}.{class_name}"), path: import_path(pkg, index) })
     }
 }
 
@@ -502,8 +568,43 @@ mod tests {
     #[test]
     fn search_paths_from_core_system_only() {
         let ini = "[Engine.Engine]\nPaths=nope\n[Core.System]\nCachePath=..\\Cache\nPaths=..\\System\\*.u\n\
-                   paths = ..\\Maps\\*.fuk\n[Other]\nPaths=..\\x\\*.y\n";
+                   paths=..\\Maps\\*.fuk\nPaths =..\\Spaced\\*.u\n[Other]\nPaths=..\\x\\*.y\n";
         assert_eq!(search_paths(ini), ["..\\System\\*.u", "..\\Maps\\*.fuk"]);
+    }
+
+    #[test]
+    fn the_system_ini_is_named_after_the_game_exe() {
+        let root = std::env::temp_dir().join(format!("p2-system-ini-{}", std::process::id()));
+        let folder = |name: &str, files: &[(&str, &str)]| {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (file, text) in files {
+                std::fs::write(dir.join(file), text).unwrap();
+            }
+            dir
+        };
+        let paths = "[Core.System]\nPaths=..\\System\\*.u\n";
+        let base = folder("base", &[("Postal2.exe", ""), ("Postal2.ini", paths), ("Launcher.exe", ""), ("Launcher.ini", "[Launcher]\nx=1\n"), (DEFAULT_INI, paths)]);
+        assert_eq!(system_ini_path(&base, None), base.join("Postal2.ini"));
+        let edition = folder("edition", &[("ParadiseLost.exe", ""), ("ParadiseLost.ini", paths), (DEFAULT_INI, paths)]);
+        assert_eq!(system_ini_path(&edition, None), edition.join("ParadiseLost.ini"));
+        let both = folder("both", &[("ParadiseLost.exe", ""), ("ParadiseLost.ini", paths), ("Postal2.exe", ""), ("Postal2.ini", paths)]);
+        assert_eq!(system_ini_path(&both, None), both.join("Postal2.ini"));
+        let fresh = folder("fresh", &[("Postal2.exe", ""), ("Launcher.exe", ""), ("Launcher.ini", "[Launcher]\nx=1\n"), ("Loose.ini", paths)]);
+        assert_eq!(system_ini_path(&fresh, None), fresh.join("Postal2.ini"));
+        assert_eq!(system_ini_path(&fresh, Some("Loose.ini")), fresh.join("Loose.ini"));
+        assert_eq!(system_ini_source(&fresh, &fresh.join("Loose.ini")), fresh.join("Loose.ini"));
+        assert_eq!(system_ini_path(&base, Some("Missing.ini")), base.join("Missing.ini"));
+        assert_eq!(system_ini_source(&base, &base.join("Missing.ini")), base.join(DEFAULT_INI));
+        let no_exe = folder("no-exe", &[(DEFAULT_INI, paths)]);
+        assert_eq!(system_ini_path(&no_exe, None), no_exe.join("Postal2.ini"));
+        let loader = Loader::open(&edition).unwrap();
+        assert_eq!((loader.system_dir(), loader.system_ini()), (edition.as_path(), edition.join("ParadiseLost.ini").as_path()));
+        assert_eq!(loader.search_folders().collect::<Vec<_>>(), [edition.join("../System/")]);
+        let lone = folder("lone", &[("ParadiseLost.exe", ""), (DEFAULT_INI, "[Core.System]\nPaths=..\\Maps\\*.fuk\n")]);
+        let loader = Loader::open(&lone).unwrap();
+        assert_eq!(loader.system_ini(), lone.join("ParadiseLost.ini"), "a missing exe-named ini keeps its name");
+        assert_eq!(loader.search_folders().collect::<Vec<_>>(), [lone.join("../Maps/")], "and is read from Default.ini");
     }
 
     #[test]
@@ -530,7 +631,7 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         std::fs::write(system.join("Postal2.ini"), "[Core.System]\nPaths=..\\System\\*.u\n").unwrap();
-        for file in [system.join("Shell.u"), extra.join("Shell.u"), extra.join("P2Modern.u")] {
+        for file in [system.join("Postal2.exe"), system.join("Shell.u"), extra.join("Shell.u"), extra.join("P2Modern.u")] {
             std::fs::write(file, b"").unwrap();
         }
         let loader = Loader::open_with(&system, &[format!("{}/*.u", extra.display())]).unwrap();
@@ -606,30 +707,53 @@ mod tests {
 
     #[test]
     fn a_missing_import_is_found_in_the_last_listed_remap_target_holding_it() {
-        let mut loader = Loader { package_remap: package_remap("[PackageRemap]\nOld=Early\nold=New\nOld=Missing\n"), ..Loader::default() };
+        let mut loader = Loader { package_remap: package_remap("[PackageRemap]\nOld=Missing\nOld=Early\nold=New\n"), ..Loader::default() };
         add(&mut loader, "Old", &[], &[]);
-        with_thing(&mut loader, "Early", NAME_MESH);
-        let new = with_thing(&mut loader, "New", NAME_MESH);
+        with_thing(&mut loader, "Early", NAME_LOD_MESH);
+        let new = with_thing(&mut loader, "New", NAME_LOD_MESH);
         let map = importer(&mut loader);
         assert_eq!(loader.resolve_import(map, 1).unwrap(), Resolved { package: new, export: Some(0) });
     }
 
     #[test]
-    fn a_mesh_import_finds_a_lod_mesh() {
+    fn the_import_fails_at_the_first_missing_remap_target() {
+        let mut loader = Loader { package_remap: package_remap("[PackageRemap]\nOld=Early\nOld=Missing\n"), ..Loader::default() };
+        add(&mut loader, "Old", &[], &[]);
+        with_thing(&mut loader, "Early", NAME_LOD_MESH);
+        let map = importer(&mut loader);
+        assert!(matches!(loader.resolve_import(map, 1), Err(ResolveError::PackageNotFound(target)) if target == "Missing"));
+    }
+
+    #[test]
+    fn a_mesh_import_is_searched_again_as_lod_mesh() {
         let mut loader = Loader::default();
         let old = with_thing(&mut loader, "Old", NAME_LOD_MESH);
         let map = importer(&mut loader);
         assert_eq!(loader.resolve_loaded(map, -2), Some(Resolved { package: old, export: Some(0) }));
+
+        let classes = [(NAME_CORE, NAME_PACKAGE, 0, "Engine"), (NAME_CORE, NAME_CLASS, -1, NAME_MESH), (NAME_CORE, NAME_CLASS, -1, NAME_LOD_MESH)];
+        for lod_mesh_flags in [RF_PUBLIC, 0] {
+            let mut loader = Loader::default();
+            let old = add(&mut loader, "Old", &classes, &[(-2, "Thing"), (-3, "Thing")]);
+            Arc::get_mut(&mut loader.packages[old.0]).unwrap().package.exports[1].object_flags = lod_mesh_flags;
+            let map = importer(&mut loader);
+            let resolved = loader.resolve_import(map, 1);
+            if lod_mesh_flags == RF_PUBLIC {
+                assert_eq!(resolved.unwrap(), Resolved { package: old, export: Some(1) });
+            } else {
+                assert!(matches!(resolved, Err(ResolveError::Private { class, .. }) if class == "Engine.LodMesh"));
+            }
+        }
     }
 
     #[test]
     fn without_a_remap_target_holding_it_the_import_still_fails() {
-        for ini in ["", "[PackageRemap]\nOld=Missing\nOther=New\n"] {
+        for ini in ["", "[PackageRemap]\nOther=New\n", "[PackageRemap]\nOld=New\n"] {
             let mut loader = Loader { package_remap: package_remap(ini), ..Loader::default() };
             add(&mut loader, "Old", &[], &[]);
             with_thing(&mut loader, "New", NAME_MESH);
             let map = importer(&mut loader);
-            assert!(matches!(loader.resolve_import(map, 1), Err(ResolveError::ObjectNotFound { .. })));
+            assert!(matches!(loader.resolve_import(map, 1), Err(ResolveError::ObjectNotFound { class, .. }) if class == "Engine.LodMesh"));
         }
     }
 }

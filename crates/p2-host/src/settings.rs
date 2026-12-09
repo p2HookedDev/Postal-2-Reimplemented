@@ -16,7 +16,12 @@ pub fn machine_sections(engine: impl Fn(&str) -> Option<String>) -> Vec<String> 
 }
 
 fn read_settings(folder: Option<PathBuf>) -> Ini {
-    Ini::from_bytes(&folder.and_then(|folder| std::fs::read(folder.join(SETTINGS_FILE)).ok()).unwrap_or_default())
+    let bytes = folder.and_then(|folder| std::fs::read(folder.join(SETTINGS_FILE)).ok()).unwrap_or_default();
+    // Earlier builds wrote this file as UTF-8; the next save writes it in the ini encoding retail reads.
+    match std::str::from_utf8(&bytes) {
+        Ok(text) if !text.is_ascii() => Ini::parse(text),
+        _ => Ini::from_bytes(&bytes),
+    }
 }
 
 pub fn load_settings() -> Ini {
@@ -40,7 +45,7 @@ fn write_settings(folder: Option<PathBuf>, settings: &Ini) {
         std::fs::create_dir_all(&folder)?;
         let file = folder.join(SETTINGS_FILE);
         let temp = file.with_extension("tmp");
-        std::fs::write(&temp, settings.to_text())?;
+        std::fs::write(&temp, p2_package::file_bytes(&settings.to_text()))?;
         std::fs::rename(&temp, &file)
     });
     if let Err(error) = saved {
@@ -726,5 +731,18 @@ mod tests {
         assert_eq!(msaa("False", "4", "3"), 1);
         assert_eq!(msaa("True", "4", "8"), 1);
         assert_eq!(msaa("True", "3", ""), 1);
+    }
+
+    #[test]
+    fn settings_saved_as_utf8_or_as_retail_encodes_read_back() {
+        let folder = std::env::temp_dir().join(format!("p2-settings-encoding-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let read = |bytes: &[u8]| {
+            std::fs::write(folder.join(SETTINGS_FILE), bytes).unwrap();
+            read_settings(Some(folder.clone())).get("S", "Name").map(str::to_owned)
+        };
+        assert_eq!(read("[S]\nName=Andr\u{e9}\n".as_bytes()).as_deref(), Some("Andr\u{e9}"));
+        assert_eq!(read(&p2_package::file_bytes("[S]\nName=Andr\u{e9}\n")).as_deref(), Some("Andr\u{e9}"));
+        assert_eq!(read(&p2_package::file_bytes("[S]\nName=\u{416}\n")).as_deref(), Some("\u{416}"));
     }
 }
