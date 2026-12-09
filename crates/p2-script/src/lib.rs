@@ -15,7 +15,7 @@ use flags::{CPF_COMMENT_STRING, CPF_NET, FUNC_NET};
 
 pub use bytecode::{Callee, Expr, Statement, cast_name, decode_script, decode_script_linked};
 pub use disasm::{NativeName, disassemble, native_names};
-pub use layout::{FieldLayout, LayoutCache, Layouts, Resolve, Source, StructLayout, Type};
+pub use layout::{FieldLayout, LayoutCache, Layouts, ObjectClass, Resolve, Source, StructLayout, Type};
 pub use object::{Layer, ObjectProperties, Objects};
 pub use value::{Properties, PropertyValue, SkipReason, SkippedTag, StoredValue, read_properties};
 

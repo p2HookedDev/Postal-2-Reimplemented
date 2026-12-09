@@ -74,6 +74,8 @@ pub enum PropertyType {
     Name,
     Str,
     Object,
+    ObjectOf(i32),
+    Enum(i32),
     Struct(i32),
 }
 
@@ -93,7 +95,9 @@ enum Kind {
     Function { flags: u32 },
     State,
     Struct,
-    Property { flags: u32, reference: Option<i32> },
+    Property { flags: u32, reference: Option<i32>, dim: i32 },
+    Enum { names: Vec<usize> },
+    Object,
 }
 
 struct Declared {
@@ -165,10 +169,39 @@ impl PackageBuilder {
             PropertyType::Name => (TagKind::Name, None),
             PropertyType::Str => (TagKind::Str, None),
             PropertyType::Object => (TagKind::Object, Some(NONE)),
+            PropertyType::ObjectOf(class) => (TagKind::Object, Some(class)),
+            PropertyType::Enum(enumeration) => (TagKind::Byte, Some(enumeration)),
             PropertyType::Struct(reference) => (TagKind::Struct, Some(reference)),
         };
         let class = self.core_class(property_class_name(Some(kind)));
-        self.declare(class, 0, owner, name, Kind::Property { flags, reference })
+        self.declare(class, 0, owner, name, Kind::Property { flags, reference, dim: 1 })
+    }
+
+    pub fn array_dim(&mut self, property: i32, dim: i32) {
+        if let Kind::Property { dim: declared, .. } = &mut self.exports[property as usize - 1].kind {
+            *declared = dim;
+        }
+    }
+
+    pub fn enumeration(&mut self, name: &str, values: &[&str]) -> i32 {
+        let class = self.core_class("Enum");
+        let names = values.iter().map(|value| self.name(value)).collect();
+        self.declare(class, 0, 0, name, Kind::Enum { names })
+    }
+
+    /// A class this package imports from another, as packages import the classes only native code declares.
+    pub fn import_class(&mut self, package: &str, name: &str) -> i32 {
+        let (core, package_class, class_class) = (self.name(NAME_CORE), self.name(NAME_PACKAGE), self.name(NAME_CLASS));
+        let package = self.name(package);
+        self.imports.push(Import { class_package: core, class_name: package_class, outer: 0, name: package });
+        let outer = -(self.imports.len() as i32);
+        let name = self.name(name);
+        self.imports.push(Import { class_package: core, class_name: class_class, outer, name });
+        -(self.imports.len() as i32)
+    }
+
+    pub fn object(&mut self, class: i32, name: &str) -> i32 {
+        self.declare(class, 0, 0, name, Kind::Object)
     }
 
     pub fn struct_type(&mut self, name: &str) -> i32 {
@@ -317,9 +350,9 @@ impl PackageBuilder {
 
     pub fn array_property(&mut self, owner: i32, name: &str, element: PropertyType, flags: u32) -> i32 {
         let class = self.core_class(property_class_name(Some(TagKind::Array)));
-        let array = self.declare(class, 0, owner, name, Kind::Property { flags, reference: Some(NONE) });
+        let array = self.declare(class, 0, owner, name, Kind::Property { flags, reference: Some(NONE), dim: 1 });
         let inner = self.property(array, name, element, 0);
-        self.exports[array as usize - 1].kind = Kind::Property { flags, reference: Some(inner) };
+        self.exports[array as usize - 1].kind = Kind::Property { flags, reference: Some(inner), dim: 1 };
         array
     }
 }
@@ -328,11 +361,14 @@ fn write_export(export: &Declared, next: i32, out: &mut Vec<u8>) {
     if !matches!(export.kind, Kind::Class { .. }) {
         compact(out, NONE);
     }
+    if matches!(export.kind, Kind::Object) {
+        return;
+    }
     compact(out, export.super_field);
     compact(out, next);
     match export.kind {
-        Kind::Property { flags, reference } => {
-            out.extend(1_i32.to_le_bytes());
+        Kind::Property { flags, reference, dim } => {
+            out.extend(dim.to_le_bytes());
             out.extend(flags.to_le_bytes());
             compact(out, NONE);
             if let Some(reference) = reference {
@@ -340,6 +376,13 @@ fn write_export(export: &Declared, next: i32, out: &mut Vec<u8>) {
             }
         }
         Kind::Struct => write_struct(export, out),
+        Kind::Enum { ref names } => {
+            compact(out, names.len() as i32);
+            for &name in names {
+                compact(out, name as i32);
+            }
+        }
+        Kind::Object => {}
         Kind::Function { flags } => {
             write_struct(export, out);
             out.extend([0; 3]);

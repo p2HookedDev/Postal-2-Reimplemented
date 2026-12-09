@@ -1,3 +1,5 @@
+/// Declared `var()`: the script compiler gives exactly these properties an editor category.
+pub const CPF_EDIT: u32 = 0x1;
 pub const CPF_INPUT: u32 = 0x4;
 pub const CPF_OPTIONAL_PARM: u32 = 0x10;
 pub const CPF_NET: u32 = 0x20;

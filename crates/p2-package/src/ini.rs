@@ -66,6 +66,10 @@ impl Ini {
         self.sections.get(&section as &dyn Text).map_or(&[], Vec::as_slice)
     }
 
+    pub fn has_section(&self, section: &str) -> bool {
+        self.sections.contains_key(&section as &dyn Text)
+    }
+
     pub fn set(&mut self, section: &str, key: &str, value: &str) {
         let entries = self.entries_mut(section);
         let mut seen = false;
