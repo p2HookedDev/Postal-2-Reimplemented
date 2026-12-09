@@ -7,6 +7,11 @@ fn main() {
     println!("cargo:rustc-env=P2_COMMIT={}", commit());
     let Some(profile_dir) = std::env::var_os("OUT_DIR").map(PathBuf::from).and_then(|out| Some(out.ancestors().nth(3)?.to_path_buf())) else { return };
     copy_dlls(&profile_dir);
+    let modern = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../script/P2Modern/P2Modern.u");
+    println!("cargo:rerun-if-changed={}", modern.display());
+    if modern.is_file() {
+        copy_if_newer(&modern, &profile_dir.join("Packages").join("P2Modern.u"));
+    }
 }
 
 fn copy_dlls(profile_dir: &Path) {
@@ -23,12 +28,18 @@ fn copy_dlls(profile_dir: &Path) {
     for dll in found {
         println!("cargo:rerun-if-changed={}", dll.display());
         if let Some(name) = dll.file_name() {
-            let to = profile_dir.join(name);
-            let stale = std::fs::metadata(&to).and_then(|to| to.modified()).ok() < std::fs::metadata(&dll).and_then(|from| from.modified()).ok();
-            if stale && let Err(error) = std::fs::copy(&dll, &to) {
-                println!("cargo:warning=could not copy {}: {error}", dll.display());
-            }
+            copy_if_newer(&dll, &profile_dir.join(name));
         }
+    }
+}
+
+fn copy_if_newer(from: &Path, to: &Path) {
+    let stale = std::fs::metadata(to).and_then(|to| to.modified()).ok() < std::fs::metadata(from).and_then(|from| from.modified()).ok();
+    if !stale {
+        return;
+    }
+    if let Err(error) = to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::copy(from, to)) {
+        println!("cargo:warning=could not copy {}: {error}", from.display());
     }
 }
 

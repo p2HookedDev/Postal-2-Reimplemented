@@ -73,6 +73,7 @@ To build, from the install
 2. In `System\Postal2.ini`, add `EditPackages=P2Modern` at the end of the first `EditPackages` list.
 3. From `System`, run `UCC.exe make`. UCC builds only packages whose `.u` is missing, so move any old
    `System\P2Modern.u` aside first.
-4. Move the built `System\P2Modern.u` to `%APPDATA%\p2-reimplemented\Packages\`.
+4. Move the built `System\P2Modern.u` over `script\P2Modern\P2Modern.u` in this repository. `cargo build` puts it
+   in `target\<build>\Packages\`, and the build script puts it in `bin\<build>\Packages\`.
 5. Take the `EditPackages=P2Modern` line out of `Postal2.ini` again (or put back a copy made before step 2).
 
