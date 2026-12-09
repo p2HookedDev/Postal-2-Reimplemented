@@ -474,7 +474,17 @@ impl<L: LoaderRef> Vm<L> {
         format!("{}.{}", self.loader.package(class.package).name, self.store.name(class.name))
     }
 
+    /// As retail, a `config(Name)` with no file added by the host reads `Name.ini` in the System folder.
+    fn read_config_file(&mut self, file: &str) {
+        let key = file.to_ascii_lowercase();
+        if !self.host.configs.files.contains_key(&key) {
+            let ini = self.system_dir().and_then(|dir| Ini::read(dir.join(format!("{file}.ini"))).ok()).unwrap_or_default();
+            self.host.configs.files.insert(key, ini);
+        }
+    }
+
     pub(crate) fn load_config(&mut self, file: &str, owner: ConfigSection, layout: &StructLayout, mem_layout: crate::memory::LayoutId, defaults: &mut crate::memory::Mem) {
+        self.read_config_file(file);
         let empty = Ini::default();
         let file = self.host.configs.files.get(&file.to_ascii_lowercase()).unwrap_or(&empty);
         let settings = self.host.configs.files.get(SETTINGS).unwrap_or(&empty);
@@ -906,6 +916,22 @@ mod tests {
 
     use super::{Type, WindowRequest, split_top_level, tuple_fields};
     use crate::{HostCommand, Value, Vm};
+
+    #[test]
+    fn a_config_name_reads_its_ini_from_the_system_folder() {
+        let mut package = p2_test_package::PackageBuilder::new("Engine");
+        package.class("Actor", None);
+        let dir = package.write_to_temp("config-named-ini").unwrap();
+        std::fs::write(dir.join("SavedGameInfo.ini"), "[FPSGame.SlotInfoMgr]
+Slots=(Name=\"A\")
+").unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        vm.read_config_file("SavedGameInfo");
+        vm.read_config_file("Missing");
+        assert_eq!(vm.config_value("FPSGame.SlotInfoMgr", "Slots").as_deref(), Some("(Name=\"A\")"));
+    }
 
     #[test]
     fn splits_outside_brackets_and_quotes() {

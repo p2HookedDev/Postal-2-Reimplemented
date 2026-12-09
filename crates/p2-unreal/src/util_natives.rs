@@ -454,7 +454,7 @@ impl<L: LoaderRef> Vm<L> {
         Ok(Some(value))
     }
 
-    fn system_dir(&self) -> Option<PathBuf> {
+    pub(crate) fn system_dir(&self) -> Option<PathBuf> {
         self.loader.find("engine").and_then(Path::parent).map(Path::to_path_buf)
     }
 

@@ -45,8 +45,9 @@ impl Session {
 }
 
 fn request_travel(mut play: ResMut<Play>, session: Res<Session>, mut loads: MessageWriter<LoadMap>) {
-    let Some(url) = play.world_mut().and_then(PlayWorld::take_travel) else { return };
-    let Some(package) = travel_package(&url).or_else(|| session.map().map(str::to_owned)) else { return };
+    let Some(world) = play.world_mut() else { return };
+    let Some(url) = world.take_travel() else { return };
+    let Some(package) = travel_package(&url).map(|package| found_map(world.loader(), &session.root, package)).or_else(|| session.map().map(str::to_owned)) else { return };
     loads.write(LoadMap { package, url: Some(url) });
 }
 

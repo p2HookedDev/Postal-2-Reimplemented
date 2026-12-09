@@ -289,9 +289,18 @@ pub struct Projectors {
     decal_images: FxHashMap<String, Option<(Handle<Image>, Vec2, Option<p2_assets::FinalBlend>)>>,
 }
 
+const MAP_EXTENSION: &str = "fuk";
+
 pub fn map_package(name: &str) -> String {
-    let stem = name.len().checked_sub(4).filter(|&cut| name.is_char_boundary(cut) && name[cut..].eq_ignore_ascii_case(".fuk")).map_or(name, |cut| &name[..cut]);
-    Path::new("Maps").join(format!("{stem}.fuk")).display().to_string()
+    let stem = Path::new(name).extension().filter(|extension| extension.eq_ignore_ascii_case(MAP_EXTENSION)).and_then(|_| Path::new(name).file_stem()?.to_str()).unwrap_or(name);
+    Path::new("Maps").join(format!("{stem}.{MAP_EXTENSION}")).display().to_string()
+}
+
+/// As retail, travel takes the map the search paths find first under that name, in whatever folder it is.
+fn found_map(loader: &Loader, root: &Path, package: String) -> String {
+    let found = loader.find(map_name(&package)).filter(|found| found.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(MAP_EXTENSION)));
+    let Some(found) = found.map(|found| std::path::absolute(found).unwrap_or_else(|_| found.to_path_buf())) else { return package };
+    found.strip_prefix(root).unwrap_or(&found).display().to_string()
 }
 
 pub fn start_map(args: impl IntoIterator<Item = String>, root: &Path) -> Option<String> {
@@ -657,13 +666,28 @@ impl Session {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{LeftCanvasActor, MENU_OVERLAYS, MapScoped, despawn_map_scoped, map_package, start_map};
+    use super::{LeftCanvasActor, MENU_OVERLAYS, MapScoped, despawn_map_scoped, found_map, map_package, start_map};
 
     #[test]
     fn map_names_become_package_paths() {
         let expected = PathBuf::from("Maps").join("Startup.fuk").display().to_string();
         assert_eq!(map_package("Startup.fuk"), expected);
         assert_eq!(map_package("Startup"), expected);
+    }
+
+    #[test]
+    fn travel_takes_the_map_the_search_paths_find() {
+        let base = std::env::temp_dir().join(format!("p2-found-map-{}", std::process::id()));
+        let (root, shared) = (base.join("Game"), base.join("Shared"));
+        for dir in [root.join("System"), root.join("Maps"), shared.join("Maps")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(root.join("Maps").join("Own.fuk"), b"").unwrap();
+        std::fs::write(shared.join("Maps").join("Base.fuk"), b"").unwrap();
+        let loader = p2_package::Loader::new(&root.join("System"), &[r"..\Maps\*.fuk".into(), r"..\..\Shared\Maps\*.fuk".into()]).unwrap();
+        assert_eq!(found_map(&loader, &root, map_package("Own")), map_package("Own"));
+        assert_eq!(found_map(&loader, &root, map_package("Base")), shared.join("Maps").join("Base.fuk").display().to_string());
+        assert_eq!(found_map(&loader, &root, map_package("Missing")), map_package("Missing"));
     }
 
     #[test]
