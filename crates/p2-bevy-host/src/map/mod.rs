@@ -292,14 +292,13 @@ pub struct Projectors {
 const MAP_EXTENSION: &str = "fuk";
 
 pub fn map_package(name: &str) -> String {
-    let stem = Path::new(name).extension().filter(|extension| extension.eq_ignore_ascii_case(MAP_EXTENSION)).and_then(|_| Path::new(name).file_stem()?.to_str()).unwrap_or(name);
+    let stem = name.rsplit_once('.').filter(|(_, extension)| extension.eq_ignore_ascii_case(MAP_EXTENSION)).map_or(name, |(stem, _)| stem);
     Path::new("Maps").join(format!("{stem}.{MAP_EXTENSION}")).display().to_string()
 }
 
-/// As retail, travel takes the map the search paths find first under that name, in whatever folder it is.
-fn found_map(loader: &Loader, root: &Path, package: String) -> String {
-    let found = loader.find(map_name(&package)).filter(|found| found.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(MAP_EXTENSION)));
-    let Some(found) = found.map(|found| std::path::absolute(found).unwrap_or_else(|_| found.to_path_buf())) else { return package };
+fn found_map(loader: &Loader, root: &Path, map: &str) -> String {
+    let found = loader.find_file(map).filter(|found| found.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(MAP_EXTENSION)));
+    let Some(found) = found.map(|found| std::path::absolute(&found).unwrap_or(found)) else { return map_package(map) };
     found.strip_prefix(root).unwrap_or(&found).display().to_string()
 }
 
@@ -318,13 +317,13 @@ pub fn url_map(url: &str) -> &str {
     url.split(['?', '#']).next().unwrap_or(url)
 }
 
-pub fn travel_package(url: &str) -> Option<String> {
+pub fn travel_map(url: &str) -> Option<String> {
     if let Some(map) = crate::saves::load_slot(url).and_then(crate::saves::saved_map) {
-        return Some(map_package(&map));
+        return Some(map);
     }
     let map = p2_unreal::TravelUrl::parse(url).map;
     let name = map.trim();
-    (!name.is_empty()).then(|| map_package(name))
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 fn despawn_map_scoped(world: &mut bevy::ecs::world::World) {
@@ -685,9 +684,10 @@ mod tests {
         std::fs::write(root.join("Maps").join("Own.fuk"), b"").unwrap();
         std::fs::write(shared.join("Maps").join("Base.fuk"), b"").unwrap();
         let loader = p2_package::Loader::new(&root.join("System"), &[r"..\Maps\*.fuk".into(), r"..\..\Shared\Maps\*.fuk".into()]).unwrap();
-        assert_eq!(found_map(&loader, &root, map_package("Own")), map_package("Own"));
-        assert_eq!(found_map(&loader, &root, map_package("Base")), shared.join("Maps").join("Base.fuk").display().to_string());
-        assert_eq!(found_map(&loader, &root, map_package("Missing")), map_package("Missing"));
+        assert_eq!(found_map(&loader, &root, "Own"), map_package("Own"));
+        assert_eq!(found_map(&loader, &root, "Own.fuk"), map_package("Own"));
+        assert_eq!(found_map(&loader, &root, "Base"), shared.join("Maps").join("Base.fuk").display().to_string());
+        assert_eq!(found_map(&loader, &root, "Missing"), map_package("Missing"));
     }
 
     #[test]

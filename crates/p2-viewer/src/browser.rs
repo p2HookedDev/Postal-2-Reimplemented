@@ -26,7 +26,7 @@ use p2_bevy_host::animation::{Animated, AnimationSystems, FreeRunPoses};
 use p2_host::game_dir_form::GameDirForm;
 use p2_bevy_assets::library::Library;
 use p2_bevy_host::map::{
-    CanvasArea, MapSystems, SceneTargets, Session, animate_mesh_with, travel_package,
+    CanvasArea, MapSystems, SceneTargets, Session, animate_mesh_with, map_package, travel_map,
 };
 use p2_render::world::level::{MaterialCache, SectionChunks, Skinning, sections_of_static_mesh, skeletal_mesh_sections};
 use p2_render::world::scene::{ModelView, Scene, SectionView};
@@ -282,7 +282,7 @@ impl Browser {
     }
 
     fn travel_actions(&mut self, url: &str) -> Vec<Action> {
-        let index = match travel_package(url) {
+        let index = match travel_map(url).map(|map| map_package(&map)) {
             None => self.open.as_ref().map(|open| open.index),
             Some(package) => self.packages.iter().position(|p| p.eq_ignore_ascii_case(&package)),
         };

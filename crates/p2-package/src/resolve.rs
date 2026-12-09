@@ -81,6 +81,9 @@ pub struct LoadedPackage {
 #[derive(Debug, Default, Clone)]
 pub struct Loader {
     files: FxHashMap<Caseless, PathBuf>,
+    system_dir: PathBuf,
+    /// Each `Paths` entry split at its `*`: the text before it (the whole entry when it has none) and the extension.
+    search: Vec<(String, Option<String>)>,
     packages: Vec<Arc<LoadedPackage>>,
     ids: FxHashMap<Caseless, PackageId>,
     ids_by_address: FxHashMap<usize, PackageId>,
@@ -108,8 +111,13 @@ impl Loader {
 
     pub fn new(system_dir: &Path, search_paths: &[String]) -> Result<Self, ResolveError> {
         let mut files = FxHashMap::default();
+        let mut search = Vec::new();
         for pattern in search_paths {
-            let Some((dir, ext)) = pattern.split_once('*') else { continue };
+            let Some((dir, ext)) = pattern.split_once('*') else {
+                search.push((pattern.clone(), None));
+                continue;
+            };
+            search.push((dir.to_owned(), Some(ext.to_owned())));
             let dir = system_dir.join(dir.replace('\\', "/"));
             let ext = ext.to_ascii_lowercase();
             let entries = match std::fs::read_dir(&dir) {
@@ -125,7 +133,12 @@ impl Loader {
                 }
             }
         }
-        Ok(Self { files, ..Self::default() })
+        Ok(Self { files, system_dir: system_dir.to_path_buf(), search, ..Self::default() })
+    }
+
+    pub fn find_file(&self, name: &str) -> Option<PathBuf> {
+        let at = |text: &str| Some(self.system_dir.join(text.replace('\\', "/"))).filter(|path| path.is_file());
+        at(name).or_else(|| self.search.iter().find_map(|(folder, extension)| at(&format!("{folder}{name}")).or_else(|| at(&format!("{folder}{name}{}", extension.as_deref()?)))))
     }
 
     pub fn package_names(&self) -> impl Iterator<Item = &str> {
@@ -439,6 +452,22 @@ mod tests {
         let ini = "[Engine.Engine]\nPaths=nope\n[Core.System]\nCachePath=..\\Cache\nPaths=..\\System\\*.u\n\
                    paths = ..\\Maps\\*.fuk\n[Other]\nPaths=..\\x\\*.y\n";
         assert_eq!(search_paths(ini), ["..\\System\\*.u", "..\\Maps\\*.fuk"]);
+    }
+
+    #[test]
+    fn a_written_name_is_found_in_retail_order() {
+        let root = std::env::temp_dir().join(format!("p2-loader-find-file-{}", std::process::id()));
+        let system = root.join("System");
+        for (dir, file) in [("System", "Here.fuk"), ("Textures", "Same.utx"), ("Maps", "Same.fuk"), ("Extra", "Loose.fuk")] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join(file), b"").unwrap();
+        }
+        let loader = Loader::new(&system, &[r"..\Textures\*.utx".into(), r"..\Maps\*.fuk".into(), r"..\Extra\".into()]).unwrap();
+        assert_eq!(loader.find_file("Same"), Some(system.join("../Textures/Same.utx")));
+        assert_eq!(loader.find_file("Same.fuk"), Some(system.join("../Maps/Same.fuk")));
+        assert_eq!(loader.find_file("Loose.fuk"), Some(system.join("../Extra/Loose.fuk")));
+        assert_eq!(loader.find_file("Loose"), None);
+        assert_eq!(loader.find_file("Here.fuk"), Some(system.join("Here.fuk")));
     }
 
     #[test]
