@@ -55,6 +55,10 @@ impl<L: LoaderRef> Vm<L> {
             }
             if self.store.is_a(object, Kind::Actor) {
                 actors.push(object);
+                if let Some(loading) = &mut self.options.level_loading {
+                    loading.actors += 1;
+                    (loading.on_actor)(loading.actors);
+                }
             }
             if self.store.is_a(object, Kind::SceneManager) {
                 self.construct_scene_manager(object);
@@ -71,7 +75,13 @@ impl<L: LoaderRef> Vm<L> {
         game_class: ClassId,
         options: &str,
     ) -> Result<Vec<(String, &'static str, Error)>, Error> {
-        let mut actors = self.load_level(map)?;
+        let loaded = self.load_level(map);
+        let loading = self.options.level_loading.take();
+        let mut actors = loaded?;
+        if let Some(loading) = loading {
+            let map_name = self.map_name.clone();
+            self.set_config_string(crate::config::SYSTEM, crate::config::LEVEL_LOADING_DATA, &map_name, &loading.actors.to_string());
+        }
         self.diagnostics.retail_gaps = Some(self.retail_gaps(&actors));
         let level = self.level.ok_or_else(|| Error::Unsupported("map without a LevelInfo".to_owned()))?;
         let mut url = TravelUrl::parse(options);

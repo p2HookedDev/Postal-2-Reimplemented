@@ -344,6 +344,8 @@ pub(crate) fn map_shown(session: Option<Res<Session>>, play: Option<Res<Play>>) 
 }
 
 const TRAVEL_FRAMES: usize = 5;
+const VM_START: f32 = 0.03;
+const VM_ACTORS_READ: f32 = 0.08;
 
 struct PendingLoad {
     package: String,
@@ -382,10 +384,10 @@ fn start_vm(
     loader: Arc<Loader>,
     id: PackageId,
     configs: Vec<(&'static str, Ini)>,
-    progress: &LoadProgress,
+    progress: &Arc<LoadProgress>,
     fixed_random: bool,
 ) -> StartedVm {
-    progress.set(0.03);
+    progress.set(VM_START);
     let fresh = previous.is_none();
     let mut vm = match previous {
         Some(mut vm) => {
@@ -450,6 +452,11 @@ fn start_vm(
             }
         },
         None => {
+            let map = loader.package(id).name.clone();
+            let steps = load::level_loading_steps(vm.config_value(p2_unreal::LEVEL_LOADING_DATA, &map).as_deref(), || Some(std::fs::metadata(loader.find(&map)?).ok()?.len()));
+            let bar = Arc::clone(progress);
+            let on_actor = Box::new(move |actors| bar.set(VM_START + (VM_ACTORS_READ - VM_START) * load::phase_fill(actors, steps)));
+            vm.options.level_loading = Some(p2_unreal::LevelLoading { actors: 0, on_actor });
             let game_options = p2_unreal::TravelUrl::parse(options).options_text();
             let game_class = match url.and_then(|url| vm.url_game_class(url)).or_else(|| vm.default_game_class()) {
                 Some(class) => Ok(class),
@@ -465,7 +472,7 @@ fn start_vm(
             started
         }
     };
-    progress.set(0.08);
+    progress.set(VM_ACTORS_READ);
     if fresh && let Err(error) = vm.init_client().and_then(|()| vm.add_viewport_interaction(P2_MODERN, "ModernPhotoMode")) {
         bevy::log::warn!("client: {error}");
     }

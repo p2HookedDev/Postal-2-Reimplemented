@@ -164,12 +164,46 @@ pub(super) fn configs(game: &Game) -> Vec<(&'static str, Ini)> {
         .collect()
 }
 
+const DEFAULT_LEVEL_STEPS: i64 = 2500;
+const MAP_BYTES_PER_STEP: u64 = 3000;
+const PHASE_FILL_LIMIT: f32 = 0.99;
+
+pub(super) fn level_loading_steps(ini: Option<&str>, map_file_size: impl FnOnce() -> Option<u64>) -> i64 {
+    match ini {
+        Some(steps) => steps.trim().parse().unwrap_or(0),
+        None => map_file_size().filter(|&size| size > 0).map_or(DEFAULT_LEVEL_STEPS, |size| i64::try_from(size / MAP_BYTES_PER_STEP).unwrap_or(i64::MAX)),
+    }
+}
+
+pub(super) fn phase_fill(steps: usize, total: i64) -> f32 {
+    if total <= 0 {
+        return 0.0;
+    }
+    (steps as f32 / total as f32).min(PHASE_FILL_LIMIT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use bevy::asset::AssetApp;
     use bevy::ecs::message::Messages;
     use bevy::state::prelude::State;
+
+    #[test]
+    fn level_loading_steps_follow_the_ini_then_the_map_size() {
+        assert_eq!(level_loading_steps(Some(" 1954 "), || Some(9_000_000)), 1954);
+        assert_eq!(level_loading_steps(Some("x"), || Some(9_000_000)), 0);
+        assert_eq!(level_loading_steps(None, || Some(5_862_000)), 1954);
+        assert_eq!(level_loading_steps(None, || None), DEFAULT_LEVEL_STEPS);
+        assert_eq!(level_loading_steps(None, || Some(0)), DEFAULT_LEVEL_STEPS);
+    }
+
+    #[test]
+    fn phase_fill_clamps_below_full() {
+        assert!((phase_fill(977, 1954) - 0.5).abs() < 1e-6);
+        assert!((phase_fill(5000, 1954) - PHASE_FILL_LIMIT).abs() < 1e-6);
+        assert!(phase_fill(10, 0).abs() < f32::EPSILON);
+    }
 
     fn host() -> App {
         use bevy::app::PluginGroup;

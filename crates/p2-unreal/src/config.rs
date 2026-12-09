@@ -17,6 +17,7 @@ pub(crate) const SYSTEM: &str = "system";
 pub const VIEWPORT_MANAGER: &str = "ini:Engine.Engine.ViewportManager";
 const SCREEN_FLASHES: &str = "ScreenFlashes";
 pub const RENDER_DEVICE: &str = "ini:Engine.Engine.RenderDevice";
+pub const LEVEL_LOADING_DATA: &str = "LevelLoadingData";
 pub(crate) const NONE_TEXT: &str = p2_package::NAME_NONE;
 const UNEXPORTED_MEMBER: &str = "Class";
 const INI_PREFIX: &str = "ini:";
