@@ -43,6 +43,7 @@ const CONFIG_VALUE_MAX: usize = 1023;
 const TOKEN_MAX: usize = 1024;
 const STRING_TOKEN_MAX: usize = 4096;
 const MEMBER_NAME_MAX: usize = 63;
+pub(crate) const CPF_LOCALIZED: u32 = 0x8000;
 
 #[derive(Clone, Copy)]
 pub(crate) enum ConfigSection<'a> {
@@ -334,22 +335,33 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn load_object_config(&mut self, object: ObjectId, class: ClassId, mem: &mut Mem) {
-        let file = self.config_file_of(class, Some(object));
         let name = self.store.name(self.store.object(object).name).to_owned();
-        self.load_config_level(&file, class, Some(&name), mem);
+        if self.store.class(class).config {
+            let file = self.config_file_of(class, Some(object));
+            self.load_config_level(&file, class, Some(&name), mem);
+        }
+        if self.store.class(class).localized
+            && let Some(outer) = self.outer_name(object)
+        {
+            let (layout, mem_layout) = (Arc::clone(&self.store.class(class).layout), self.store.class(class).mem);
+            self.load_localized(&name, &outer, &layout, mem_layout, mem);
+        }
+    }
+
+    fn outer_name(&self, object: ObjectId) -> Option<String> {
+        match self.store.read_or(object, classes::Object::Outer, None) {
+            Some(outer) => Some(self.store.name(self.store.object(outer).name).to_owned()),
+            None => {
+                let (outer, _) = self.store.object(object).path.rsplit_once('.')?;
+                Some(outer.rsplit('.').next().unwrap_or(outer).to_owned())
+            }
+        }
     }
 
     /// Retail keeps a per-object config in the ini named after the object's outer, unless that is the transient package.
     fn config_file_of(&self, class: ClassId, object: Option<ObjectId>) -> String {
-        let outer = object.filter(|_| self.store.class(class).per_object_config).and_then(|object| match self.store.read_or(object, classes::Object::Outer, None) {
-            Some(outer) => Some(self.store.name(self.store.object(outer).name).to_owned()),
-            None => {
-                let (outer, _) = self.store.object(object).path.rsplit_once('.')?;
-                let name = outer.rsplit('.').next().unwrap_or(outer);
-                let transient = crate::objects::TRANSIENT.strip_suffix('.').is_some_and(|transient| name.eq_ignore_ascii_case(transient));
-                (!transient).then(|| name.to_owned())
-            }
-        });
+        let transient = crate::objects::TRANSIENT.strip_suffix('.').unwrap_or_default();
+        let outer = object.filter(|_| self.store.class(class).per_object_config).and_then(|object| self.outer_name(object)).filter(|name| !name.eq_ignore_ascii_case(transient));
         outer.unwrap_or_else(|| self.store.class(class).config_name.clone())
     }
 
@@ -909,6 +921,26 @@ impl<L: LoaderRef> Vm<L> {
                 }
             };
             self.store.memory.write_field(&slot, defaults, value);
+        }
+    }
+
+    /// A missing or empty value keeps the current one.
+    pub(crate) fn load_localized(&mut self, section: &str, package: &str, layout: &StructLayout, mem_layout: crate::memory::LayoutId, mem: &mut Mem) {
+        for (index, field) in layout.properties.iter().enumerate().filter(|(_, field)| field.flags & CPF_LOCALIZED != 0) {
+            let slot = self.store.memory.get(mem_layout).fields[index];
+            let detail = TypeDetail::of(layout, index);
+            let mut value = self.store.memory.read_field(&slot, mem);
+            let elements: Vec<&mut Value> = match &mut value {
+                Value::Array(items) if field.array_dim > 1 => items.iter_mut().collect(),
+                value => vec![value],
+            };
+            for (at, element) in elements.into_iter().enumerate() {
+                let key = if field.array_dim > 1 { format!("{}[{at}]", field.name) } else { field.name.to_string() };
+                let Some(text) = self.localized(section, &key, package).filter(|text| !text.is_empty()) else { continue };
+                let text = text.char_indices().nth(CONFIG_VALUE_MAX).map_or(text.as_str(), |(at, _)| &text[..at]);
+                self.import_text(&field.ty, detail, text, Port::Plain, element);
+            }
+            self.store.memory.write_field(&slot, mem, value);
         }
     }
 
@@ -2376,5 +2408,102 @@ MusicVolume=0.5
         let saved = system_written(&mut vm);
         assert_eq!(saved.get("Engine.Engine", "RenderDevice"), Some("D3DDrv.D3DRenderDevice"));
         assert_eq!(saved.get_all("FirstRun", "FirstRun").collect::<Vec<_>>(), ["5100", "0"]);
+    }
+
+    #[test]
+    fn localized_defaults_read_the_language_file_then_the_int_file() {
+        use p2_test_package::PropertyType;
+        let mut package = p2_test_package::PackageBuilder::new("Fixture");
+        let thing = package.class("Thing", None);
+        package.class_flags(thing, crate::class_load::CLASS_LOCALIZED);
+        for name in ["Title", "Hint"] {
+            package.property(thing, name, PropertyType::Str, super::CPF_LOCALIZED);
+        }
+        let names = package.property(thing, "Names", PropertyType::Str, super::CPF_LOCALIZED);
+        package.array_dim(names, 2);
+        for name in ["Count", "Level"] {
+            package.int_property(thing, name, super::CPF_LOCALIZED);
+            package.default_int(thing, name, 2);
+        }
+        let plain = package.class("Plain", None);
+        package.property(plain, "Title", PropertyType::Str, super::CPF_LOCALIZED);
+        let dir = package.write_to_temp("localized-defaults").unwrap();
+        std::fs::write(dir.join("Fixture.int"), "[Thing]\nTitle=Int title\nHint=Int hint\nNames[1]=Second\nCount=7\nLevel=7\n[Plain]\nTitle=Never\n").unwrap();
+        std::fs::write(dir.join("Fixture.det"), "[Thing]\nTitle=Det title\nCount=\n").unwrap();
+        let mut vm = fixture_vm(&package, "localized-defaults");
+        vm.add_config("System", Ini::parse("[Engine.Engine]\nLanguage=det\n"));
+        let [thing, plain] = ["Thing", "Plain"].map(|name| vm.find_class("Fixture", name).unwrap());
+        let text = |text: &str| Some(Value::Str(text.into()));
+        assert_eq!(["Title", "Hint"].map(|name| vm.store.default_value(thing, name)), [text("Det title"), text("Int hint")]);
+        assert_eq!(vm.store.default_value(thing, "Names"), Some(Value::Array(vec![Value::Str("".into()), Value::Str("Second".into())])));
+        assert_eq!(["Count", "Level"].map(|name| vm.store.default_value(thing, name)), [2, 7].map(|n| Some(Value::Int(n))), "an empty value keeps the default");
+        assert_eq!(vm.store.default_value(plain, "Title"), text(""), "a class without the localized flag reads nothing");
+    }
+
+    #[test]
+    fn a_subclass_in_another_package_keeps_its_parents_localized_values_unless_its_own_section_has_them() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut base = PackageBuilder::new("Base");
+        let parent = base.class("Parent", None);
+        base.class_flags(parent, crate::class_load::CLASS_LOCALIZED);
+        for name in ["Title", "Hint"] {
+            base.property(parent, name, PropertyType::Str, super::CPF_LOCALIZED);
+        }
+        let dir = base.write_to_temp("localized-inherited").unwrap();
+        let mut package = PackageBuilder::new("Fixture");
+        let parent = package.import_class("Base", "Parent");
+        let child = package.class("Child", Some(parent));
+        package.class_flags(child, crate::class_load::CLASS_LOCALIZED);
+        std::fs::write(dir.join("Base.int"), "[Parent]\nTitle=Parent title\nHint=Parent hint\n").unwrap();
+        std::fs::write(dir.join("Fixture.int"), "[Child]\nHint=Child hint\n").unwrap();
+        let mut vm = fixture_vm(&package, "localized-inherited");
+        let [parent, child] = [("Base", "Parent"), ("Fixture", "Child")].map(|(package, name)| vm.find_class(package, name).unwrap());
+        let values = |class| ["Title", "Hint"].map(|name| vm.store.default_value(class, name));
+        let text = |text: &str| Some(Value::Str(text.into()));
+        assert_eq!(values(child), [text("Parent title"), text("Child hint")]);
+        assert_eq!(values(parent), [text("Parent title"), text("Parent hint")]);
+    }
+
+    #[test]
+    fn a_per_object_instance_reads_its_own_section_of_its_outers_file() {
+        use p2_test_package::PropertyType;
+        let mut package = p2_test_package::PackageBuilder::new("Fixture");
+        let object = package.class("Object", None);
+        package.property(object, "Outer", PropertyType::Object, 0);
+        let entry = package.class("Entry", Some(object));
+        package.class_flags(entry, p2_script::flags::CLASS_PER_OBJECT_CONFIG | crate::class_load::CLASS_LOCALIZED);
+        package.property(entry, "Caption", PropertyType::Str, super::CPF_LOCALIZED);
+        let dir = package.write_to_temp("localized-per-object").unwrap();
+        std::fs::write(dir.join("Fixture.int"), "[Entry]\nCaption=Class caption\n").unwrap();
+        std::fs::write(dir.join("Menu.int"), "[Mine]\nCaption=Mine caption\n").unwrap();
+        let mut vm = fixture_vm(&package, "localized-per-object");
+        let [object, entry] = ["Object", "Entry"].map(|name| vm.find_class("Fixture", name).unwrap());
+        let menu = vm.new_object(object, Some("Menu"));
+        let mine = vm.allocate_object(entry, Some("Mine"));
+        vm.store.set(mine, crate::classes::Object::Outer, Value::Object(Some(menu)));
+        vm.load_made_object_config(mine, entry);
+        assert_eq!([vm.store.get(mine, "Caption"), vm.store.default_value(entry, "Caption")], ["Mine caption", "Class caption"].map(|text| Some(Value::Str(text.into()))));
+    }
+
+    #[test]
+    fn a_per_object_instance_reads_its_config_then_its_localized_values() {
+        use p2_test_package::PropertyType;
+        let mut package = p2_test_package::PackageBuilder::new("Fixture");
+        let object = package.class("Object", None);
+        package.property(object, "Outer", PropertyType::Object, 0);
+        let both = package.class("Both", Some(object));
+        package.class_flags(both, CLASS_CONFIG | p2_script::flags::CLASS_PER_OBJECT_CONFIG | crate::class_load::CLASS_LOCALIZED);
+        package.int_property(both, "Count", super::CPF_CONFIG);
+        package.property(both, "Caption", PropertyType::Str, super::CPF_CONFIG | super::CPF_LOCALIZED);
+        let dir = package.write_to_temp("localized-after-config").unwrap();
+        std::fs::write(dir.join("Menu.int"), "[Mine]\nCaption=Localized caption\n").unwrap();
+        let mut vm = fixture_vm(&package, "localized-after-config");
+        vm.add_config("Menu", Ini::parse("[Mine]\nCount=5\nCaption=Config caption\n"));
+        let [object, both] = ["Object", "Both"].map(|name| vm.find_class("Fixture", name).unwrap());
+        let menu = vm.new_object(object, Some("Menu"));
+        let mine = vm.allocate_object(both, Some("Mine"));
+        vm.store.set(mine, crate::classes::Object::Outer, Value::Object(Some(menu)));
+        vm.load_made_object_config(mine, both);
+        assert_eq!([vm.store.get(mine, "Count"), vm.store.get(mine, "Caption")], [Some(Value::Int(5)), Some(Value::Str("Localized caption".into()))]);
     }
 }

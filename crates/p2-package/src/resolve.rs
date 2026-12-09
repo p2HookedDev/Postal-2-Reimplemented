@@ -94,6 +94,7 @@ pub struct Loader {
     system_ini: PathBuf,
     /// Each `Paths` entry split at its `*`: the text before it (the whole entry when it has none) and the extension.
     search: Vec<(String, Option<String>)>,
+    paths: Vec<String>,
     packages: Vec<Arc<LoadedPackage>>,
     ids: FxHashMap<Caseless, PackageId>,
     ids_by_address: FxHashMap<usize, PackageId>,
@@ -176,9 +177,10 @@ impl Loader {
         let file = copy.unwrap_or_else(|| system_ini_source(system_dir, &system_ini));
         let text = std::fs::read(&file).map_err(|source| ResolveError::Io { path: file, source })?;
         let text = crate::ini::file_text(&text);
-        let mut paths: Vec<String> = search_paths(&text).into_iter().flat_map(|path| [mirror(&path).map(|copy| copy.to_string_lossy().into_owned()), Some(path)]).flatten().collect();
+        let listed = search_paths(&text);
+        let mut paths: Vec<String> = listed.iter().flat_map(|path| [mirror(path).map(|copy| copy.to_string_lossy().into_owned()), Some(path.clone())]).flatten().collect();
         paths.extend_from_slice(extra);
-        Ok(Self { package_remap: package_remap(&text), system_ini, ..Self::new(system_dir, &paths)? })
+        Ok(Self { package_remap: package_remap(&text), system_ini, paths: listed, ..Self::new(system_dir, &paths)? })
     }
 
     pub fn new(system_dir: &Path, search_paths: &[String]) -> Result<Self, ResolveError> {
@@ -205,7 +207,7 @@ impl Loader {
                 }
             }
         }
-        Ok(Self { files, system_dir: system_dir.to_path_buf(), search, ..Self::default() })
+        Ok(Self { files, system_dir: system_dir.to_path_buf(), search, paths: search_paths.to_vec(), ..Self::default() })
     }
 
     pub fn find_file(&self, name: &str) -> Option<PathBuf> {
@@ -219,6 +221,10 @@ impl Loader {
 
     pub fn system_ini(&self) -> &Path {
         &self.system_ini
+    }
+
+    pub fn paths(&self) -> &[String] {
+        &self.paths
     }
 
     pub fn search_folders(&self) -> impl Iterator<Item = PathBuf> + use<'_> {
@@ -659,6 +665,7 @@ mod tests {
         let loader = Loader::open_with_ini(&system, system_ini_path(&system, None), Some(&copies), &[]).unwrap();
         assert_eq!((loader.find("Town"), loader.find("Farm")), (Some(copies.join("Maps").join("Town.fuk").as_path()), Some(system.join("../Maps").join("Farm.fuk").as_path())));
         assert_eq!(loader.system_ini(), system.join("Postal2.ini"));
+        assert_eq!(loader.paths(), ["..\\Maps\\*.fuk"], "retail's list holds no copy folder");
         assert!(loader.package_remap.contains_key(&"old" as &dyn Text), "the system ini is read from its copy");
         let mut loader = loader;
         std::fs::write(copies.join("Maps/Moved.fuk"), "copy").unwrap();

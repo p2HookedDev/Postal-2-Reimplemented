@@ -16,7 +16,6 @@ use crate::classes;
 const INTERNATIONAL: &str = "int";
 const ENGINE_SECTION: &str = "Engine.Engine";
 const LANGUAGE_KEY: &str = "Language";
-const ENGINE_PACKAGE: &str = "engine";
 const MAP_FILE_SUFFIX: &str = ".fuk";
 const DEFAULT_PLAYER_SECTION: &str = "DefaultPlayer";
 const DEFAULT_PORT: &str = "7777";
@@ -24,13 +23,14 @@ const LINE_END: &[u8] = b"\r\n";
 const PUBLIC_SECTION: &str = "Public";
 const OBJECT_KEY: &str = "Object";
 const CORE_PACKAGE: &str = "Core";
+const WILDCARD_EXTENSION: &str = "*.";
 const NOT_LANGUAGES: [&str; 3] = ["dll", "u", "ilk"];
 const LANGUAGE_CLASS: &str = "Core.Language";
 const TEXTURE_CLASS: &str = "Texture";
 const OPEN_ARCHIVE: i32 = 1;
 
 static INI_CACHE: Mutex<BTreeMap<PathBuf, Option<Arc<Ini>>>> = Mutex::new(BTreeMap::new());
-static REGISTRY_CACHE: Mutex<BTreeMap<(PathBuf, String), Arc<[RegistryEntry]>>> = Mutex::new(BTreeMap::new());
+static REGISTRY_CACHE: Mutex<BTreeMap<(PathBuf, Vec<String>, String), Arc<[RegistryEntry]>>> = Mutex::new(BTreeMap::new());
 static CLIPBOARD: Mutex<String> = Mutex::new(String::new());
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -141,30 +141,47 @@ fn next_skin<'a>(names: impl Iterator<Item = &'a str>, prefix: &str, current: &s
     if take_next { first } else { last }
 }
 
-fn registry(dir: &Path, language: &str) -> Arc<[RegistryEntry]> {
-    let key = (dir.to_path_buf(), language.to_owned());
+/// The files a System-relative pattern names, in the upper-case name order Windows lists them in.
+fn find_files(system_dir: &Path, pattern: &str) -> Vec<String> {
+    let pattern = pattern.replace('\\', "/");
+    let (folder, file_pattern) = pattern.rsplit_once('/').unwrap_or(("", &pattern));
+    let mut names: Vec<String> = std::fs::read_dir(system_dir.join(folder))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| wildcard(file_pattern, name))
+        .collect();
+    names.sort_by_cached_key(|name| name.to_uppercase());
+    names
+}
+
+/// As retail, each `Paths` entry holding `*.` lists `<text before it>*.int`, so a folder listed twice is read twice,
+/// and each file is read as that text glued to the file's name, with the language's extension first.
+fn registry(system_dir: &Path, paths: &[String], language: &str) -> Arc<[RegistryEntry]> {
+    let key = (system_dir.to_path_buf(), paths.to_vec(), language.to_owned());
     if let Ok(cache) = REGISTRY_CACHE.lock()
         && let Some(entries) = cache.get(&key)
     {
         return entries.clone();
     }
-    let mut files: Vec<(String, String)> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter_map(|name| name.rsplit_once('.').map(|(stem, extension)| (stem.to_owned(), extension.to_owned())))
-        .collect();
-    files.sort_by_cached_key(|(stem, extension)| format!("{stem}.{extension}").to_uppercase());
     let mut entries = Vec::new();
-    for (stem, _) in files.iter().filter(|(_, extension)| extension.eq_ignore_ascii_case(INTERNATIONAL)) {
-        let localized = load_ini(&dir.join(format!("{stem}.{language}"))).filter(|ini| !ini.section(PUBLIC_SECTION).is_empty());
-        if let Some(ini) = localized.or_else(|| load_ini(&dir.join(format!("{stem}.{INTERNATIONAL}")))) {
-            entries.extend(ini.get_all(PUBLIC_SECTION, OBJECT_KEY).map(registry_entry));
+    for prefix in paths.iter().filter_map(|entry| entry.find(WILDCARD_EXTENSION).map(|at| &entry[..at])) {
+        for name in find_files(system_dir, &format!("{prefix}{WILDCARD_EXTENSION}{INTERNATIONAL}")) {
+            let stem = format!("{prefix}{}", &name[..name.len() - INTERNATIONAL.len() - 1]);
+            let public = |extension: &str| load_ini(&system_dir.join(format!("{stem}.{extension}").replace('\\', "/"))).filter(|ini| ini.has_section(PUBLIC_SECTION));
+            if let Some(ini) = public(language).or_else(|| public(INTERNATIONAL)) {
+                entries.extend(ini.get_all(PUBLIC_SECTION, OBJECT_KEY).map(registry_entry));
+            }
         }
     }
-    let languages = files.iter().filter(|(stem, extension)| stem.eq_ignore_ascii_case(CORE_PACKAGE) && !NOT_LANGUAGES.iter().any(|not| extension.eq_ignore_ascii_case(not)));
-    entries.extend(languages.map(|(_, extension)| RegistryEntry { name: extension.clone(), class: NAME_CLASS.to_owned(), meta_class: LANGUAGE_CLASS.to_owned(), description: String::new() }));
+    let languages = find_files(system_dir, &format!("{CORE_PACKAGE}.*")).into_iter().filter_map(|file| {
+        let (_, extension) = file.rsplit_once('.')?;
+        let (_, name) = file.split_once('.')?;
+        (!NOT_LANGUAGES.iter().any(|not| extension.eq_ignore_ascii_case(not))).then(|| name.to_owned())
+    });
+    entries.extend(languages.map(|name| RegistryEntry { name, class: NAME_CLASS.to_owned(), meta_class: LANGUAGE_CLASS.to_owned(), description: String::new() }));
     let entries: Arc<[RegistryEntry]> = entries.into();
     if let Ok(mut cache) = REGISTRY_CACHE.lock() {
         cache.insert(key, entries.clone());
@@ -422,11 +439,6 @@ impl<L: LoaderRef> Vm<L> {
         Ok(Some(value))
     }
 
-    /// The registry still reads the folder `Engine.u` came from, not every `Paths` folder as retail does.
-    fn registry_dir(&self) -> Option<PathBuf> {
-        self.loader.find(ENGINE_PACKAGE).and_then(Path::parent).map(Path::to_path_buf)
-    }
-
     pub(crate) fn resolve_path(&self, path: &str) -> PathBuf {
         let path = PathBuf::from(path.replace('\\', "/"));
         if path.is_absolute() { path } else { self.loader.system_dir().join(path) }
@@ -456,21 +468,23 @@ impl<L: LoaderRef> Vm<L> {
         Some(&self.host.configs.language).filter(|l| !l.is_empty()).map_or_else(|| INTERNATIONAL.to_owned(), String::clone)
     }
 
+    pub(crate) fn localized(&self, section: &str, key: &str, package: &str) -> Option<String> {
+        let (language, dir) = (self.language(), self.loader.system_dir());
+        [language.as_str(), INTERNATIONAL].into_iter().find_map(|extension| load_ini(&dir.join(format!("{package}.{extension}")))?.get(section, key).map(str::to_owned))
+    }
+
     pub(crate) fn localize(&mut self, section: &str, key: &str, package: &str) -> String {
-        let language = self.language();
-        let dir = self.loader.system_dir();
-        for extension in [language.as_str(), INTERNATIONAL] {
-            if let Some(value) = load_ini(&dir.join(format!("{package}.{extension}"))).and_then(|ini| ini.get(section, key).map(str::to_owned)) {
-                return value;
-            }
+        if let Some(value) = self.localized(section, key, package) {
+            return value;
         }
+        let language = self.language();
         let language = if language.eq_ignore_ascii_case(INTERNATIONAL) { language.as_str() } else { INTERNATIONAL };
         self.diagnostics.log.push(format!("No localization: {package}.{section}.{key} ({language})"));
         format!("<?{language}?{package}.{section}.{key}?>")
     }
 
     fn next_skin_entry(&self, prefix: &str, current: &str, dir: i32) -> Option<RegistryEntry> {
-        let entries = registry(&self.registry_dir()?, &self.language());
+        let entries = registry(self.loader.system_dir(), self.loader.paths(), &self.language());
         let textures: Vec<&RegistryEntry> = entries.iter().filter(|e| e.class.eq_ignore_ascii_case(TEXTURE_CLASS) && e.meta_class.is_empty()).collect();
         let index = next_skin(textures.iter().map(|e| e.name.as_str()), prefix, current, dir)?;
         textures.get(index).map(|e| (*e).clone())
@@ -478,7 +492,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn registry_entry(&self, class: &str, index: i32) -> Option<RegistryEntry> {
         let meta_class = if class.contains('.') { class.to_owned() } else { format!("{}.{class}", self.class_package(class)?) };
-        let entries = registry(&self.registry_dir()?, &self.language());
+        let entries = registry(self.loader.system_dir(), self.loader.paths(), &self.language());
         entries.iter().filter(|e| e.class.eq_ignore_ascii_case(NAME_CLASS) && e.meta_class.eq_ignore_ascii_case(&meta_class)).nth(usize::try_from(index).ok()?).cloned()
     }
 
@@ -720,11 +734,35 @@ mod tests {
         ] {
             std::fs::write(dir.join(file), text).expect("writing a test file");
         }
-        let names = |language: &str| registry(&dir, language).iter().map(|entry| (entry.name.clone(), entry.meta_class.clone())).collect::<Vec<_>>();
+        let names = |language: &str| registry(&dir, &["*.u".into()], language).iter().map(|entry| (entry.name.clone(), entry.meta_class.clone())).collect::<Vec<_>>();
         let pawn = |name: &str| (name.to_owned(), "Engine.Pawn".to_owned());
         let language = ("int".to_owned(), LANGUAGE_CLASS.to_owned());
         assert_eq!(names("int"), [pawn("A.Int"), pawn("B.Int"), language.clone()]);
         assert_eq!(names("det"), [pawn("A.Det"), pawn("B.Int"), language]);
+    }
+
+    #[test]
+    fn the_registry_walks_every_paths_entry_in_order_and_keeps_repeats() {
+        let root = std::env::temp_dir().join(format!("p2-util-natives-registry-paths-{}", std::process::id()));
+        let (system, extra) = (root.join("System"), root.join("Extra"));
+        let object = |name: &str| format!("[Public]\nObject=(Name={name},Class=Class,MetaClass=Engine.Pawn)\n");
+        for (file, text) in [
+            (system.join("A.int"), object("A.Int")),
+            (system.join("Core.int"), String::new()),
+            (system.join("Core.det"), String::new()),
+            (system.join("Core.u"), String::new()),
+            (extra.join("B.int"), object("B.Int")),
+            (extra.join("B.det"), "[Public]\n".to_owned()),
+            (extra.join("C.int"), object("C.Int")),
+            (extra.join("C.det"), "[Other]\nKey=1\n".to_owned()),
+        ] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let paths = ["..\\Extra\\*.u", "*.u", "..\\Extra\\*.utx", "..\\Extra\\Loose.u", "..\\Extra\\B*.u"].map(str::to_owned);
+        let names = |language: &str| registry(&system, &paths, language).iter().map(|entry| entry.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names("int"), ["B.Int", "C.Int", "A.Int", "B.Int", "C.Int", "det", "int"]);
+        assert_eq!(names("det"), ["C.Int", "A.Int", "C.Int", "det", "int"], "a language file with the section wins even when empty");
     }
 
     #[test]

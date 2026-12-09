@@ -12,6 +12,7 @@ use crate::{
 pub(crate) const CLASS: &str = p2_package::NAME_CLASS;
 const CLASS_PROPERTY: &str = p2_package::NAME_CLASS;
 const CLASS_ABSTRACT: u32 = 0x1;
+pub(crate) const CLASS_LOCALIZED: u32 = 0x20;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn load_class(&mut self, package: PackageId, export: usize) -> Result<ClassId, Error> {
@@ -65,6 +66,10 @@ impl<L: LoaderRef> Vm<L> {
             }
             self.load_config(&config_file, ConfigSection::Class { path: &class_path, super_class }, &layout, mem_layout, &mut defaults);
         }
+        let localized = class.flags & CLASS_LOCALIZED != 0;
+        if localized {
+            self.load_localized(source.package.name(entry.object_name), &loaded.name, &layout, mem_layout, &mut defaults);
+        }
 
         let name = self.intern(source.package.name(entry.object_name));
         let class_object = self.stub(&class_path, CLASS);
@@ -103,6 +108,7 @@ impl<L: LoaderRef> Vm<L> {
             config_name: config_file,
             config,
             per_object_config: class.flags & CLASS_PER_OBJECT_CONFIG != 0,
+            localized,
             abstract_class: class.flags & CLASS_ABSTRACT != 0,
             foreign_slots: std::sync::OnceLock::new(),
             input_slots: std::sync::OnceLock::new(),
