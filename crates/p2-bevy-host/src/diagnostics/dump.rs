@@ -141,6 +141,13 @@ fn start(sources: &ReportSources<'_, '_>, summary: &str) -> Option<PathBuf> {
     if let Err(error) = std::fs::write(&report, text) {
         bevy::log::warn!("writing {}: {error}", report.display());
     }
+    for copy in p2_host::settings::config_copies() {
+        if let Some(name) = copy.file_name()
+            && let Err(error) = std::fs::copy(&copy, folder.join(name))
+        {
+            bevy::log::warn!("copying {}: {error}", copy.display());
+        }
+    }
     let settings = folder.join(p2_host::settings::SETTINGS_FILE);
     if let Err(error) = std::fs::write(&settings, p2_host::settings::load_settings().to_text()) {
         bevy::log::warn!("writing {}: {error}", settings.display());

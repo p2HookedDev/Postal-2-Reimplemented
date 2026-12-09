@@ -174,7 +174,7 @@ impl Session {
         let map_name = map_name(package);
         let (loader, id) = play_loader(game, map_name).map_err(|source| LoadError::Play { package: package.to_owned(), source })?;
         let progress = Arc::new(LoadProgress::default());
-        let started = start_vm(None, None, loader, id, configs(game), &progress, self.fixed_random);
+        let started = start_vm(None, None, loader, id, configs(), &progress, self.fixed_random);
         let prepared = prepare(started, &progress)?;
         self.show_scene(prepared, t)
     }

@@ -104,12 +104,36 @@ impl Ini {
         });
     }
 
+    pub fn retain_keys(&mut self, keep: impl Fn(&str, &str) -> bool) {
+        for (name, entries) in &mut self.sections {
+            entries.retain(|(key, _)| keep(&name.0, key));
+        }
+    }
+
     /// Each section `top` holds replaces this ini's section of that name.
     pub fn overlay(&mut self, top: Self) {
         let Self { mut sections, order } = top;
         for name in order {
             if let Some(entries) = sections.remove(&name) {
                 *self.entries_mut(&name.0) = entries;
+            }
+        }
+    }
+
+    /// Each key `top` holds replaces this ini's lines of that key, in the sections `keep` takes; `keep` is also told
+    /// whether this ini holds the section.
+    pub fn overlay_keys(&mut self, top: &Self, keep: impl Fn(&str, bool) -> bool) {
+        for name in &top.order {
+            let Some(entries) = top.sections.get(name).filter(|_| keep(&name.0, self.sections.contains_key(name))) else { continue };
+            let mut keys: Vec<&str> = Vec::new();
+            for (key, _) in entries {
+                if !keys.iter().any(|seen| seen.eq_ignore_ascii_case(key)) {
+                    keys.push(key);
+                }
+            }
+            for key in keys {
+                let values: Vec<String> = entries.iter().filter(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, value)| value.clone()).collect();
+                self.set_all(&name.0, key, &values);
             }
         }
     }
@@ -165,6 +189,34 @@ mod tests {
         assert_eq!(ini.get_all("Engine.GameInfo", "Paths").collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!((ini.get("Engine.GameInfo", "Key"), ini.get("Engine.GameInfo", "Lead")), (None, None));
         assert_eq!(ini.get("Nope", "Paths"), None);
+    }
+
+    #[test]
+    fn overlaid_keys_replace_only_their_own_lines_in_the_sections_kept() {
+        let mut base = Ini::parse("[A]
+Keep=1
+List=x
+List=y
+[B]
+One=1
+");
+        base.overlay_keys(&Ini::parse("[a]
+list=z
+New=2
+[B]
+One=9
+[C]
+Three=3
+"), |section, held| held && !section.eq_ignore_ascii_case("B"));
+        assert_eq!(base.to_text(), "[A]
+Keep=1
+list=z
+New=2
+
+[B]
+One=1
+
+");
     }
 
     #[test]

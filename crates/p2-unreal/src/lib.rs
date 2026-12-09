@@ -83,7 +83,7 @@ pub use actor_natives::{ActorFx, FluidHit, FluidPling, HeadLoss, MovieState, NEA
 pub use canvas::{CanvasItem, SlotPlan, call_slots, slot_plans};
 pub use enums::{ERenderStyle, ESoundOcclusion, FluidType};
 pub use input::{DEFAULT_FOV, KeyChange, PlayerView, ViewScene};
-pub use config::{AudioSettings, LEVEL_LOADING_DATA, RENDER_DEVICE, VIEWPORT_MANAGER, WindowRequest, ini_truthy};
+pub use config::{AudioSettings, ChangedConfig, ConfigFile, ConfigFiles, LEVEL_LOADING_DATA, RENDER_DEVICE, VIEWPORT_MANAGER, WindowRequest, ini_truthy};
 use p2_script::{Layouts, StructLayout, Type};
 
 pub use anim::{AnimChannel, BoneControl, BoneDirection};

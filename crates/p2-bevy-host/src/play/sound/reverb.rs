@@ -176,7 +176,7 @@ pub(in crate::play) struct ReverbChoice {
 
 impl ReverbChoice {
     pub(in crate::play) fn choose<L: LoaderRef>(&mut self, vm: &mut Vm<L>, listener: Vector) -> Option<ReverbSetting> {
-        if !vm.config_value(AUDIO_SECTION, USE_EAX).is_some_and(|value| p2_unreal::ini_truthy(value.trim())) {
+        if !vm.config_value(p2_unreal::ConfigFile::System, AUDIO_SECTION, USE_EAX).is_some_and(|value| p2_unreal::ini_truthy(value.trim())) {
             return None;
         }
         let effect = vm.zone_at(listener).and_then(|zone| vm.store.read_or(zone, classes::ZoneInfo::ZoneEffect, None)).filter(|&effect| !vm.store.is_deleted(effect));

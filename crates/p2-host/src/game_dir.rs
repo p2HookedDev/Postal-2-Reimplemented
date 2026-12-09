@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::{PoisonError, RwLock};
 
+use p2_bevy_assets::library::game_folder_of;
+
 const USER_DATA: &str = "UserData";
 const GAME_DIR_FILE: &str = "game_dir.txt";
 
@@ -12,11 +14,6 @@ pub fn is_game_dir(path: &Path) -> bool {
 
 pub fn user_data() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.join(USER_DATA))
-}
-
-pub fn game_folder_of(user_data: &Path, root: &Path, system: &Path) -> PathBuf {
-    let inside = system.parent().and_then(|game| game.strip_prefix(root).ok()).unwrap_or(Path::new(""));
-    user_data.join(root.file_name().unwrap_or_default()).join(inside)
 }
 
 pub fn enter_game(root: &Path, system: &Path) {

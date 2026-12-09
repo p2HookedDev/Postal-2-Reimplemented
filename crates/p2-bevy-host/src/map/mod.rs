@@ -18,7 +18,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use p2_assets::{MeshAnimation, Model, SkeletalMesh, StaticMesh, read_font, read_level, read_mesh_animation, read_model, read_static_mesh, read_static_mesh_materials, read_terrain};
 use p2_render_cpu::MeshPlacement;
 use p2_bevy_assets::{bone_matrices, rotator_matrix, to_bevy, unreal_mesh_matrix, unreal_to_bevy, unreal_transform};
-use p2_package::{Ini, LoadedPackage, Loader, Package, PackageId};
+use p2_package::{LoadedPackage, Loader, Package, PackageId};
 use p2_particles::{Emitter, SpriteParticle};
 use p2_unreal::{CanvasItem, Kind, ObjectId, ParticleCommand, ProjectorEvent, Vm};
 
@@ -383,7 +383,7 @@ fn start_vm(
     url: Option<&str>,
     loader: Arc<Loader>,
     id: PackageId,
-    configs: Vec<(&'static str, Ini)>,
+    configs: p2_unreal::ConfigFiles,
     progress: &Arc<LoadProgress>,
     fixed_random: bool,
 ) -> StartedVm {
@@ -402,9 +402,7 @@ fn start_vm(
             if !fixed_random {
                 vm.seed_random_from_clock();
             }
-            for (name, ini) in configs {
-                vm.add_config(name, ini);
-            }
+            vm.set_config_files(configs);
             for (retail, ours) in MENU_OVERLAYS {
                 if vm.overlay_function((SHELL, retail.0, retail.1), (P2_MODERN, ours, retail.1)) {
                     bevy::log::info!("modern menu: P2Modern.{ours}.{} answers {}.{}", retail.1, retail.0, retail.1);
@@ -453,7 +451,7 @@ fn start_vm(
         },
         None => {
             let map = loader.package(id).name.clone();
-            let steps = load::level_loading_steps(vm.config_value(p2_unreal::LEVEL_LOADING_DATA, &map).as_deref(), || Some(std::fs::metadata(loader.find(&map)?).ok()?.len()));
+            let steps = load::level_loading_steps(vm.config_value(p2_unreal::ConfigFile::System, p2_unreal::LEVEL_LOADING_DATA, &map).as_deref(), || Some(std::fs::metadata(loader.find(&map)?).ok()?.len()));
             let bar = Arc::clone(progress);
             let on_actor = Box::new(move |actors| bar.set(VM_START + (VM_ACTORS_READ - VM_START) * load::phase_fill(actors, steps)));
             vm.options.level_loading = Some(p2_unreal::LevelLoading { actors: 0, on_actor });
@@ -605,7 +603,7 @@ impl Session {
         let left = url.as_ref().and_then(|_| t.play.world()).map(|world| (Arc::clone(world.loader()), world.origin()));
         let previous = url.as_ref().and_then(|_| t.play.take_vm());
         let played = previous.as_ref().map(|vm| Loader::clone(vm.loader()));
-        let configs = configs(game);
+        let configs = configs();
         let progress = Arc::new(LoadProgress::default());
         let thread_progress = Arc::clone(&progress);
         let fixed_random = self.fixed_random;

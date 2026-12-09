@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use p2_handoff::WindowRequest;
@@ -11,9 +12,14 @@ use p2_script::{FieldLayout, ObjectClass, StructLayout, Type};
 use crate::input::{INPUT_CLASS, INPUT_SECTION};
 use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
 
-const SETTINGS: &str = "settings";
-pub(crate) const USER: &str = "user";
-pub(crate) const SYSTEM: &str = "system";
+pub(crate) const USER: &str = "User";
+pub(crate) const SYSTEM: &str = "System";
+const SYSTEM_INI: &str = "System.ini";
+const USER_INI: &str = "User.ini";
+pub(crate) const DEF_USER_INI: &str = "DefUser.ini";
+const INI_EXTENSION: &str = ".ini";
+/// Retail keeps a config name's own extension when a dot sits this many characters, or one more, from its end.
+const EXTENSION_DOT: usize = 4;
 pub const VIEWPORT_MANAGER: &str = "ini:Engine.Engine.ViewportManager";
 const SCREEN_FLASHES: &str = "ScreenFlashes";
 pub const RENDER_DEVICE: &str = "ini:Engine.Engine.RenderDevice";
@@ -37,10 +43,52 @@ pub(crate) enum ConfigSection<'a> {
     Object(&'a str),
 }
 
+#[derive(Clone, Default)]
+pub struct ConfigFiles {
+    pub user_ini: Option<String>,
+    /// Where the copy of each ini the game writes is kept; the install's own file is never written.
+    pub copies_dir: Option<PathBuf>,
+    pub machine: Ini,
+    pub legacy: Ini,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigFile {
+    System,
+    User,
+}
+
+pub struct ChangedConfig {
+    pub file: Option<ConfigFile>,
+    pub copy: Option<PathBuf>,
+    pub text: Ini,
+    pub written: Ini,
+}
+
+#[derive(Default)]
+struct ConfigText {
+    name: String,
+    ini: Ini,
+    from_copy: bool,
+    saved: bool,
+    written: Vec<(String, String)>,
+}
+
+impl ConfigText {
+    fn mark_written(&mut self, section: &str, key: &str) {
+        self.saved = true;
+        if !self.written.iter().any(|(s, k)| s.eq_ignore_ascii_case(section) && k.eq_ignore_ascii_case(key)) {
+            self.written.push((section.to_owned(), key.to_owned()));
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Configs {
-    files: BTreeMap<String, Ini>,
-    changed: bool,
+    files: BTreeMap<String, ConfigText>,
+    paths: ConfigFiles,
+    system_ini: Option<String>,
+    pub(crate) language: String,
     audio: AudioSettings,
     no_screen_flashes: bool,
     enums: FxHashMap<String, Arc<[String]>>,
@@ -49,6 +97,31 @@ pub(crate) struct Configs {
 impl Configs {
     pub(crate) fn screen_flashes(&self) -> bool {
         !self.no_screen_flashes
+    }
+
+    /// Retail's file for a config name: `.ini` added unless the name has a short extension, then `User` and `System`
+    /// mapped to the user and system inis.
+    fn file_name(&self, config: &str) -> String {
+        let chars: Vec<char> = config.chars().collect();
+        let dotted = chars.len() > EXTENSION_DOT && [EXTENSION_DOT, EXTENSION_DOT + 1].iter().any(|back| chars.get(chars.len() - back) == Some(&'.'));
+        let name = if dotted { config.to_owned() } else { format!("{config}{INI_EXTENSION}") };
+        let aliases = [(USER_INI, self.own_name(ConfigFile::User)), (SYSTEM_INI, self.own_name(ConfigFile::System))];
+        aliases.into_iter().find(|(alias, _)| name.eq_ignore_ascii_case(alias)).map_or(name, |(_, file)| file.to_owned())
+    }
+
+    fn own_name(&self, file: ConfigFile) -> &str {
+        match file {
+            ConfigFile::System => self.system_ini.as_deref().unwrap_or(SYSTEM_INI),
+            ConfigFile::User => self.paths.user_ini.as_deref().unwrap_or(USER_INI),
+        }
+    }
+
+    fn own_file(&self, name: &str) -> Option<ConfigFile> {
+        [ConfigFile::System, ConfigFile::User].into_iter().find(|&file| name.eq_ignore_ascii_case(self.own_name(file)))
+    }
+
+    fn ini(&self, file: ConfigFile) -> Option<&Ini> {
+        self.files.get(&self.own_name(file).to_ascii_lowercase()).map(|text| &text.ini)
     }
 }
 
@@ -68,22 +141,91 @@ impl Default for AudioSettings {
 }
 
 impl<L: LoaderRef> Vm<L> {
+    pub fn set_config_files(&mut self, files: ConfigFiles) {
+        self.host.configs.system_ini = self.loader.system_ini().file_name().map(|name| name.to_string_lossy().into_owned());
+        self.host.configs.paths = files;
+        self.host.configs.files.clear();
+        for config in [USER, SYSTEM] {
+            self.config_file(config);
+        }
+        self.read_language();
+        self.rebind_keys();
+        self.refresh_cached_settings();
+    }
+
+    pub fn config_files(&self) -> &ConfigFiles {
+        &self.host.configs.paths
+    }
+
     pub fn add_config(&mut self, name: &str, ini: Ini) {
-        self.host.configs.files.insert(name.to_ascii_lowercase(), ini);
-        if [USER, SETTINGS].iter().any(|bound| name.eq_ignore_ascii_case(bound)) {
-            self.rebind_keys();
+        let name = self.host.configs.file_name(name);
+        let own = self.host.configs.own_file(&name);
+        self.host.configs.files.insert(name.to_ascii_lowercase(), ConfigText { name, ini, ..ConfigText::default() });
+        match own {
+            Some(ConfigFile::System) => self.read_language(),
+            Some(ConfigFile::User) => self.rebind_keys(),
+            None => {}
         }
         self.refresh_cached_settings();
     }
 
+    fn config_file(&mut self, config: &str) -> &mut ConfigText {
+        let name = self.host.configs.file_name(config);
+        let key = name.to_ascii_lowercase();
+        let text = (!self.host.configs.files.contains_key(&key)).then(|| self.config_text(name));
+        self.host.configs.files.entry(key).or_insert_with(|| text.unwrap_or_default())
+    }
+
+    fn config_text(&self, name: String) -> ConfigText {
+        let configs = &self.host.configs;
+        let dir = self.loader.system_dir();
+        let own = configs.own_file(&name);
+        let copy = configs.paths.copies_dir.as_ref().and_then(|copies| p2_package::mirrored_path(dir, copies, &name)).filter(|copy| copy.is_file());
+        let from_copy = copy.is_some();
+        let source = copy.unwrap_or_else(|| match (dir.join(&name), own) {
+            (install, Some(ConfigFile::System)) => p2_package::system_ini_source(dir, &install),
+            (install, Some(ConfigFile::User)) if !install.is_file() => dir.join(DEF_USER_INI),
+            (install, _) => install,
+        });
+        let mut ini = Ini::read(source).unwrap_or_default();
+        if !from_copy {
+            ini.overlay_keys(&configs.paths.legacy, |_, held| held);
+        }
+        if own == Some(ConfigFile::System) {
+            ini.overlay_keys(&configs.paths.machine, |_, _| true);
+        }
+        ConfigText { name, ini, from_copy, ..ConfigText::default() }
+    }
+
+    fn lay_legacy_sections(&mut self, file_key: &str, sections: &[(usize, String)]) {
+        let Configs { files, paths, .. } = &mut self.host.configs;
+        let Some(text) = files.get_mut(file_key).filter(|text| !text.from_copy) else { return };
+        for (_, section) in sections {
+            if text.ini.has_section(section) || !paths.legacy.has_section(section) {
+                continue;
+            }
+            text.ini.overlay_keys(&paths.legacy, |name, _| name.eq_ignore_ascii_case(section));
+            if text.saved {
+                for (key, _) in paths.legacy.section(section) {
+                    text.mark_written(section, key);
+                }
+            }
+        }
+    }
+
+    fn write_config(&mut self, config: &str, section: &str, key: &str, values: &[String]) {
+        let file = self.config_file(config);
+        file.ini.set_all(section, key, values);
+        file.mark_written(section, key);
+    }
+
     fn rebind_keys(&mut self) {
-        let files = &self.host.configs.files;
-        let layers: Vec<&Ini> = [USER, SETTINGS].iter().filter_map(|name| files.get(*name)).collect();
+        let layers: Vec<&Ini> = self.host.configs.ini(ConfigFile::User).into_iter().collect();
         self.host.input.bind(&layers);
     }
 
     fn refresh_cached_settings(&mut self) {
-        let value = |key: &str| self.config_value("ALAudio.ALAudioSubsystem", key);
+        let value = |key: &str| self.config_value(ConfigFile::System, "ALAudio.ALAudioSubsystem", key);
         let volume = |key: &str| value(key).and_then(|v| v.trim().parse().ok()).unwrap_or(1.0);
         let audio = AudioSettings {
             music_volume: volume("MusicVolume"),
@@ -95,38 +237,45 @@ impl<L: LoaderRef> Vm<L> {
         };
         self.host.configs.audio = audio;
         self.play_silent_song();
-        let flashes = self.config_value(&self.command_class_path(VIEWPORT_MANAGER), SCREEN_FLASHES);
+        let flashes = self.config_value(ConfigFile::System, &self.command_class_path(VIEWPORT_MANAGER), SCREEN_FLASHES);
         self.host.configs.no_screen_flashes = !flashes.is_some_and(|value| ini_truthy(value.trim()));
     }
 
-    pub fn take_changed_settings(&mut self) -> Option<Ini> {
-        std::mem::take(&mut self.host.configs.changed).then(|| self.host.configs.files.get(SETTINGS).cloned().unwrap_or_default())
+    pub fn take_changed_configs(&mut self) -> Vec<ChangedConfig> {
+        let system_dir = self.loader.system_dir();
+        let configs = &mut self.host.configs;
+        let own = [ConfigFile::System, ConfigFile::User].map(|file| (file, configs.own_name(file).to_ascii_lowercase()));
+        let copies = configs.paths.copies_dir.as_deref();
+        let changed = configs.files.iter_mut().filter(|(_, text)| !text.written.is_empty());
+        changed
+            .map(|(key, text)| {
+                let mut written = Ini::default();
+                for (section, line) in std::mem::take(&mut text.written) {
+                    let values: Vec<String> = text.ini.get_all(&section, &line).map(str::to_owned).collect();
+                    written.set_all(&section, &line, &values);
+                }
+                let file = own.iter().find(|(_, name)| name == key).map(|(file, _)| *file);
+                let copy = copies.and_then(|copies| p2_package::mirrored_path(system_dir, copies, &text.name));
+                ChangedConfig { file, copy, text: text.ini.clone(), written }
+            })
+            .collect()
     }
 
-    pub fn config_value(&self, section: &str, key: &str) -> Option<String> {
-        let files = &self.host.configs.files;
-        let first = [SETTINGS, SYSTEM].into_iter().filter_map(|name| files.get(name));
-        first.chain(files.values()).find_map(|ini| ini.get(section, key)).map(str::to_owned)
+    pub fn config_value(&self, file: ConfigFile, section: &str, key: &str) -> Option<String> {
+        self.host.configs.ini(file)?.get(section, key).map(str::to_owned)
     }
 
-    pub(crate) fn config_values(&self, section: &str, key: &str) -> impl Iterator<Item = &str> {
-        let files = &self.host.configs.files;
-        let first = [SETTINGS, SYSTEM].into_iter().filter_map(|name| files.get(name));
-        let ini = first.chain(files.values()).find(|ini| ini.get(section, key).is_some());
-        ini.into_iter().flat_map(move |ini| ini.get_all(section, key))
+    pub(crate) fn config_values(&self, file: ConfigFile, section: &str, key: &str) -> impl Iterator<Item = &str> {
+        self.host.configs.ini(file).into_iter().flat_map(move |ini| ini.get_all(section, key))
     }
 
     pub(crate) fn set_config_string(&mut self, file: &str, section: &str, key: &str, value: &str) {
-        let files = &self.host.configs.files;
-        let settings = files.get(SETTINGS).filter(|settings| settings.get(section, key).is_some());
-        let live = settings.or_else(|| files.get(&file.to_ascii_lowercase()));
-        let mut values: Vec<String> = live.map(|ini| ini.get_all(section, key).map(str::to_owned).collect()).unwrap_or_default();
+        let mut values: Vec<String> = self.config_file(file).ini.get_all(section, key).map(str::to_owned).collect();
         match values.last_mut() {
             Some(last) => value.clone_into(last),
             None => values.push(value.to_owned()),
         }
-        self.host.configs.files.entry(SETTINGS.to_owned()).or_default().set_all(section, key, &values);
-        self.host.configs.changed = true;
+        self.write_config(file, section, key, &values);
     }
 
     pub(crate) fn class_config(&self, class: ClassId) -> Option<(String, bool)> {
@@ -170,13 +319,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn add_default_player_options(&self, url: &mut crate::TravelUrl) {
-        let files = &self.host.configs.files;
-        for ini in [SETTINGS, USER].into_iter().filter_map(|name| files.get(name)) {
-            for (key, value) in ini.section("DefaultPlayer") {
-                let set = url.options.iter().any(|option| option.split('=').next().is_some_and(|k| k.trim().eq_ignore_ascii_case(key)));
-                if !set {
-                    url.options.push(format!("{key}={value}"));
-                }
+        let Some(user) = self.host.configs.ini(ConfigFile::User) else { return };
+        for (key, value) in user.section("DefaultPlayer") {
+            let set = url.options.iter().any(|option| option.split('=').next().is_some_and(|k| k.trim().eq_ignore_ascii_case(key)));
+            if !set {
+                url.options.push(format!("{key}={value}"));
             }
         }
     }
@@ -187,7 +334,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn ini_name(&self, reference: &str) -> Option<String> {
         let (section, key) = reference.rsplit_once('.')?;
-        self.config_value(section, key)
+        self.config_value(ConfigFile::System, section, key)
     }
 
     fn command_class_path(&self, path: &str) -> String {
@@ -203,7 +350,7 @@ impl<L: LoaderRef> Vm<L> {
         let Some((package, class)) = path.split_once('.') else { return String::new() };
         match self.find_class(package, class) {
             Ok(class) => self.store.default_value(class, property).map_or_else(String::new, |value| self.value_text(&value)),
-            Err(_) => self.config_value(&path, property).unwrap_or_default(),
+            Err(_) => self.config_value(ConfigFile::System, &path, property).unwrap_or_default(),
         }
     }
 
@@ -548,8 +695,7 @@ impl<L: LoaderRef> Vm<L> {
             return self.ini_name(reference);
         }
         let (section, key) = reference.rsplit_once('.')?;
-        let files = &self.host.configs.files;
-        [SETTINGS, USER].into_iter().filter_map(|file| files.get(file)).find_map(|ini| ini.get(section, key)).map(str::to_owned)
+        self.config_value(ConfigFile::User, section, key)
     }
 
     pub(crate) fn config_section(&self, from: Option<ClassId>, name: &str, flags: u32, section: &str) -> String {
@@ -567,17 +713,8 @@ impl<L: LoaderRef> Vm<L> {
         format!("{}.{}", self.loader.package(class.package).name, self.store.name(class.name))
     }
 
-    /// As retail, a `config(Name)` with no file added by the host reads `Name.ini` in the System folder.
-    fn read_config_file(&mut self, file: &str) {
-        let key = file.to_ascii_lowercase();
-        if !self.host.configs.files.contains_key(&key) {
-            let ini = self.system_dir().and_then(|dir| Ini::read(dir.join(format!("{file}.ini"))).ok()).unwrap_or_default();
-            self.host.configs.files.insert(key, ini);
-        }
-    }
-
     pub(crate) fn load_config(&mut self, file: &str, owner: ConfigSection, layout: &StructLayout, mem_layout: crate::memory::LayoutId, defaults: &mut crate::memory::Mem) {
-        self.read_config_file(file);
+        let file_key = self.config_file(file).name.to_ascii_lowercase();
         let sections: Vec<(usize, String)> = layout
             .properties
             .iter()
@@ -588,22 +725,19 @@ impl<L: LoaderRef> Vm<L> {
                 ConfigSection::Object(name) => (index, name.to_owned()),
             })
             .collect();
+        self.lay_legacy_sections(&file_key, &sections);
         for (index, section) in &sections {
-            self.migrate_saved_texts(section, layout, *index);
+            self.migrate_saved_texts(&file_key, section, layout, *index);
         }
         let empty = Ini::default();
-        let file = self.host.configs.files.get(&file.to_ascii_lowercase()).unwrap_or(&empty);
-        let settings = self.host.configs.files.get(SETTINGS).unwrap_or(&empty);
-        let values = |section: &str, key: &str| {
-            let ini = if settings.get(section, key).is_some() { settings } else { file };
-            ini.get_all(section, key).map(str::to_owned).collect::<Vec<_>>()
-        };
+        let file = self.host.configs.files.get(&file_key).map_or(&empty, |text| &text.ini);
+        let values = |section: &str, key: &str| file.get_all(section, key).map(str::to_owned).collect::<Vec<_>>();
         let mut found: Vec<(usize, Vec<Option<String>>)> = Vec::new();
         for (index, section) in &sections {
             let (index, field) = (*index, &layout.properties[*index]);
             let section = section.as_str();
             // As retail, a dynamic array whose section exists is replaced, and emptied when the key is missing.
-            if !file.has_section(section) && !settings.has_section(section) {
+            if !file.has_section(section) {
                 continue;
             }
             let last = |key: &str| values(section, key).pop();
@@ -653,9 +787,9 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     /// Earlier builds saved enum values as numbers and objects as bare paths, which retail's import does not read;
-    /// such values in our saved settings are rewritten once into retail's text.
-    fn migrate_saved_texts(&mut self, section: &str, layout: &StructLayout, index: usize) {
-        if !self.host.configs.files.get(SETTINGS).is_some_and(|settings| settings.has_section(section)) {
+    /// such values an ini took from those saved settings are rewritten once into retail's text.
+    fn migrate_saved_texts(&mut self, file: &str, section: &str, layout: &StructLayout, index: usize) {
+        if !self.host.configs.paths.legacy.has_section(section) {
             return;
         }
         let field = &layout.properties[index];
@@ -669,15 +803,18 @@ impl<L: LoaderRef> Vm<L> {
         };
         let detail = TypeDetail::of(layout, index);
         for key in keys {
-            let Some(settings) = self.host.configs.files.get(SETTINGS) else { return };
-            let texts: Vec<String> = settings.get_all(section, &key).map(str::to_owned).collect();
+            let configs = &self.host.configs;
+            let texts: Vec<String> = configs.paths.legacy.get_all(section, &key).map(str::to_owned).collect();
+            let current: Vec<&str> = configs.files.get(file).map(|text| text.ini.get_all(section, &key).collect()).unwrap_or_default();
+            if texts.is_empty() || current != texts {
+                continue;
+            }
             let migrated: Vec<Option<String>> = texts.iter().map(|text| self.retail_saved_text(ty, detail, text)).collect();
             if migrated.iter().all(Option::is_none) {
                 continue;
             }
             let texts: Vec<String> = texts.into_iter().zip(migrated).map(|(text, migrated)| migrated.unwrap_or(text)).collect();
-            self.host.configs.files.entry(SETTINGS.to_owned()).or_default().set_all(section, &key, &texts);
-            self.host.configs.changed = true;
+            self.write_config(file, section, &key, &texts);
         }
     }
 
@@ -713,13 +850,13 @@ impl<L: LoaderRef> Vm<L> {
         let (Some(path), Some(property), text) = (parts.next(), parts.next(), parts.next().unwrap_or("").trim()) else { return Ok(()) };
         let path = self.command_class_path(path);
         if [INPUT_CLASS, INPUT_SECTION].iter().any(|input| path.eq_ignore_ascii_case(input)) {
-            self.save_setting(INPUT_SECTION, property, text);
+            self.save_setting(USER, INPUT_SECTION, property, text);
             self.rebind_keys();
             return Ok(());
         }
         let Some((package, class)) = path.split_once('.') else { return Ok(()) };
         let Ok(class) = self.find_class(package, class) else {
-            self.save_setting(&path, property, text);
+            self.save_setting(SYSTEM, &path, property, text);
             return Ok(());
         };
         let Some(index) = self.store.property_index(class, property) else { return Ok(()) };
@@ -739,7 +876,8 @@ impl<L: LoaderRef> Vm<L> {
         }
         if config {
             let text = self.value_text(&value);
-            self.save_setting(&path, property, &text);
+            let file = self.class_config(class).map_or_else(|| SYSTEM.to_owned(), |(file, _)| file);
+            self.save_setting(&file, &path, property, &text);
         }
         Ok(())
     }
@@ -848,14 +986,16 @@ impl<L: LoaderRef> Vm<L> {
         self.event(player, crate::states::Event::ChangedResolution, [x, y, Value::Bool(fullscreen)])
     }
 
-    pub(crate) fn save_setting(&mut self, section: &str, key: &str, value: &str) {
-        self.host.configs.files.entry(SETTINGS.to_owned()).or_default().set(section, key, value);
-        self.host.configs.changed = true;
+    pub(crate) fn save_setting(&mut self, file: &str, section: &str, key: &str, value: &str) {
+        self.write_config(file, section, key, &[value.to_owned()]);
         self.refresh_cached_settings();
     }
 
+    /// As retail, a class saves to its own ini and refreshes only the classes that read that ini.
     pub(crate) fn save_config(&mut self, object: ObjectId, defaults: bool) {
         let Some(class) = self.store.object(object).class else { return };
+        let Some((file, _)) = self.class_config(class) else { return };
+        let file_name = self.host.configs.file_name(&file);
         let own = self.full_class_name(class);
         let per_object = !defaults && self.store.class(class).per_object_config.is_some();
         let object_name = self.store.name(self.store.object(object).name).to_owned();
@@ -873,6 +1013,7 @@ impl<L: LoaderRef> Vm<L> {
         let configured: Vec<ClassId> = (0..self.store.classes.len())
             .map(|index| ClassId(index as u32))
             .filter(|&class| self.store.class(class).layout.properties.iter().any(|f| f.flags & CPF_CONFIG != 0))
+            .filter(|&class| self.class_config(class).is_some_and(|(other, _)| self.host.configs.file_name(&other).eq_ignore_ascii_case(&file_name)))
             .collect();
         for (index, name, dim, ty, section) in fields {
             let value = if defaults { self.store.default_value(class, &name) } else { self.store.get(object, name.as_str()) };
@@ -883,19 +1024,18 @@ impl<L: LoaderRef> Vm<L> {
             match (&ty, value) {
                 (Type::Array(inner), Some(Value::Array(items))) => {
                     let texts: Vec<String> = items.iter().map(|item| self.item_text(inner, enum_names, item, Port::Plain)).collect();
-                    self.host.configs.files.entry(SETTINGS.to_owned()).or_default().set_all(&section, &name, &texts);
-                    self.host.configs.changed = true;
+                    self.write_config(&file, &section, &name, &texts);
                     self.refresh_cached_settings();
                 }
                 (_, Some(Value::Array(items))) if dim > 1 => {
                     for (i, item) in items.iter().enumerate() {
                         let text = self.item_text(&ty, enum_names, item, Port::Plain);
-                        self.save_setting(&section, &format!("{name}[{i}]"), &text);
+                        self.save_setting(&file, &section, &format!("{name}[{i}]"), &text);
                     }
                 }
                 (Type::Struct(_), Some(value)) | (_, Some(value @ (Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Byte(_) | Value::Str(_) | Value::Name(_) | Value::Object(_)))) => {
                     let text = self.item_text(&ty, enum_names, &value, Port::Plain);
-                    self.save_setting(&section, &name, &text);
+                    self.save_setting(&file, &section, &name, &text);
                 }
                 _ => {}
             }
@@ -1128,8 +1268,160 @@ fn viewport_size_keys(fullscreen: bool) -> [String; 2] {
 mod tests {
     use p2_package::{Ini, Loader};
 
-    use super::{CPF_EDIT, CPF_TRANSIENT, FieldLayout, ObjectClass, Port, StructLayout, Type, TypeDetail, WindowRequest, split_top_level, tuple_fields};
+    use super::{CPF_EDIT, CPF_TRANSIENT, ConfigFile, ConfigFiles, FieldLayout, ObjectClass, Port, StructLayout, Type, TypeDetail, WindowRequest, split_top_level, tuple_fields};
     use crate::{HostCommand, LoaderRef, NameId, Value, Vm};
+
+    fn system_written<L: LoaderRef>(vm: &mut Vm<L>) -> Ini {
+        let written = vm.take_changed_configs().into_iter().find(|changed| changed.file == Some(ConfigFile::System));
+        written.expect("the system ini is written").text
+    }
+
+    fn keep_copies(written: Vec<super::ChangedConfig>) {
+        for changed in written {
+            let copy = changed.copy.expect("a copies folder is set");
+            std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            std::fs::write(copy, p2_package::file_bytes(&changed.text.to_text())).unwrap();
+        }
+    }
+
+    fn temp_game(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("p2-{name}-{}", std::process::id()));
+        let (system, copies) = (root.join("System"), root.join("Copies"));
+        for dir in [&system, &copies] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        (system, copies)
+    }
+
+    fn array_fixture(dir: &std::path::Path) {
+        let mut package = p2_test_package::PackageBuilder::new("Engine");
+        let class = package.class("Thing", None);
+        package.class_flags(class, super::CLASS_CONFIG);
+        package.array_property(class, "Items", p2_test_package::PropertyType::Int, super::CPF_CONFIG);
+        std::fs::write(dir.join("Engine.u"), package.bytes()).unwrap();
+    }
+
+    fn game_vm(system: &std::path::Path, copies: &std::path::Path) -> Vm<std::sync::Arc<Loader>> {
+        let mut loader = Loader::open(system).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        vm.set_config_files(ConfigFiles { copies_dir: Some(copies.to_path_buf()), ..ConfigFiles::default() });
+        vm
+    }
+
+    #[test]
+    fn a_saved_ini_is_read_back_from_its_copy_with_an_emptied_array_still_empty_and_the_install_untouched() {
+        let (system, copies) = temp_game("config-copy-on-write");
+        array_fixture(&system);
+        let install = "[Core.System]\nPaths=*.u\n[Engine.Thing]\nItems=1\nItems=2\n";
+        std::fs::write(system.join("Postal2.ini"), install).unwrap();
+        std::fs::write(system.join("Postal2.exe"), b"").unwrap();
+        let mut vm = game_vm(&system, &copies);
+        let class = vm.find_class("Engine", "Thing").unwrap();
+        assert_eq!(vm.store.default_value(class, "Items"), Some(Value::Array(vec![Value::Int(1), Value::Int(2)])));
+        let object = vm.new_object(class, None);
+        vm.store.set(object, "Items", Value::Array(Vec::new()));
+        vm.call_native("SaveConfig", Some(object), &mut []).unwrap();
+        let written = vm.take_changed_configs();
+        assert_eq!(written.iter().map(|changed| changed.copy.clone()).collect::<Vec<_>>(), [Some(copies.join("System").join("Postal2.ini"))]);
+        keep_copies(written);
+        assert_eq!(std::fs::read_to_string(system.join("Postal2.ini")).unwrap(), install);
+        let mut restarted = game_vm(&system, &copies);
+        let class = restarted.find_class("Engine", "Thing").unwrap();
+        assert_eq!(restarted.store.default_value(class, "Items"), Some(Value::Array(Vec::new())));
+    }
+
+    #[test]
+    fn native_reads_take_each_key_from_its_own_ini_only() {
+        let empty = std::env::temp_dir();
+        let loader = Loader::new(&empty, &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        vm.add_config("User", Ini::parse("[URL]\nPort=1\n[DefaultPlayer]\nName=User\n"));
+        vm.add_config("Selectors", Ini::parse("[URL]\nPort=2\n[Engine.Engine]\nLanguage=det\n"));
+        vm.add_config("System", Ini::parse("[DefaultPlayer]\nName=System\nTeam=1\n"));
+        assert_eq!(vm.config_value(ConfigFile::System, "URL", "Port"), None);
+        assert_eq!(vm.config_value(ConfigFile::User, "DefaultPlayer", "Name").as_deref(), Some("User"));
+        assert_eq!(vm.resolve_name("usr:DefaultPlayer.Team"), None);
+        assert_eq!(vm.host.configs.language, "");
+        vm.add_config("System", Ini::parse("[Engine.Engine]\nLanguage=est\n"));
+        vm.set_config_string("System", "Engine.Engine", "Language", "det");
+        assert_eq!(vm.host.configs.language, "est");
+    }
+
+    #[test]
+    fn config_names_find_retail_files() {
+        let empty = std::env::temp_dir();
+        let loader = Loader::new(&empty, &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        vm.host.configs.system_ini = Some("Postal2.ini".into());
+        let configs = &vm.host.configs;
+        let names = ["System", "postal2", "User", "Settings", "Foo.int", "Pkg.html", "a.b", "Long.name"].map(|config| configs.file_name(config));
+        assert_eq!(names, ["Postal2.ini", "postal2.ini", "User.ini", "Settings.ini", "Foo.int", "Pkg.html", "a.b.ini", "Long.name"]);
+        vm.add_config("Postal2", Ini::parse("[Engine.Engine]\nLanguage=det\n"));
+        assert_eq!(vm.config_value(ConfigFile::System, "Engine.Engine", "Language").as_deref(), Some("det"));
+    }
+
+    #[test]
+    fn a_config_name_reads_the_install_ini_of_its_own_system_folder_not_our_saved_settings() {
+        let (system, copies) = temp_game("config-own-folder");
+        let mut package = p2_test_package::PackageBuilder::new("Engine");
+        package.class("Actor", None);
+        std::fs::create_dir_all(system.join("../Scripts")).unwrap();
+        std::fs::write(system.join("../Scripts/Engine.u"), package.bytes()).unwrap();
+        std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=..\\Scripts\\*.u\n").unwrap();
+        std::fs::write(system.join("Settings.ini"), "[Engine.Thing]\nCount=1\n").unwrap();
+        std::fs::write(copies.join("Settings.ini"), "[Engine.Thing]\nCount=2\n").unwrap();
+        let mut loader = Loader::open(&system).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let files = ConfigFiles { copies_dir: Some(copies.clone()), legacy: Ini::parse("[Other]\nCount=4\n"), ..ConfigFiles::default() };
+        vm.set_config_files(files.clone());
+        assert_eq!(vm.config_file("Settings").ini.get("Engine.Thing", "Count"), Some("1"));
+        std::fs::create_dir_all(copies.join("System")).unwrap();
+        std::fs::write(copies.join("System/Settings.ini"), "[Engine.Thing]\nCount=5\n").unwrap();
+        std::fs::write(copies.join("System/Footsteps.ini"), "[Engine.Thing]\nCount=3\n").unwrap();
+        vm.set_config_files(files);
+        assert_eq!(vm.config_file("Settings").ini.get("Engine.Thing", "Count"), Some("5"));
+        assert_eq!(vm.config_file("Footsteps").ini.get("Engine.Thing", "Count"), Some("3"));
+        let size = std::fs::metadata(system.join("Default.ini")).unwrap().len() as i32;
+        assert_eq!(vm.call_native("FileSize", None, &mut [Value::Str("Default.ini".into())]).unwrap(), Some(Value::Int(size)));
+    }
+
+    #[test]
+    fn settings_an_earlier_build_saved_reach_the_file_each_class_reads() {
+        let (system, copies) = temp_game("config-legacy-files");
+        let mut package = p2_test_package::PackageBuilder::new("Engine");
+        for (name, config) in [("Slots", "SavedGameInfo"), ("Pawn", "User"), ("Game", "System")] {
+            let class = package.class(name, None);
+            package.class_flags(class, super::CLASS_CONFIG);
+            package.class_config(class, config);
+            package.int_property(class, "Count", super::CPF_CONFIG);
+        }
+        std::fs::write(system.join("Engine.u"), package.bytes()).unwrap();
+        std::fs::write(system.join("Postal2.exe"), b"").unwrap();
+        std::fs::write(system.join("Postal2.ini"), "[Core.System]\nPaths=*.u\n[URL]\nPort=7777\n").unwrap();
+        std::fs::write(system.join("User.ini"), "[DefaultPlayer]\nName=Dude\n").unwrap();
+        std::fs::write(system.join("SavedGameInfo.ini"), "[Engine.Slots]\nCount=1\n").unwrap();
+        let legacy = Ini::parse("[Engine.Slots]\nCount=7\n[Engine.Pawn]\nCount=8\n[Engine.Game]\nCount=9\n[URL]\nPort=1\n[DefaultPlayer]\nName=Saved\n");
+        let mut loader = Loader::open(&system).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        vm.set_config_files(ConfigFiles { copies_dir: Some(copies), legacy, ..ConfigFiles::default() });
+        vm.set_config_string(super::SYSTEM, "LevelLoadingData", "Map", "Town");
+        let count = |vm: &mut Vm<_>, class: &str| {
+            let class = vm.find_class("Engine", class).unwrap();
+            vm.store.default_value(class, "Count")
+        };
+        assert_eq!([count(&mut vm, "Slots"), count(&mut vm, "Pawn"), count(&mut vm, "Game")], [Some(Value::Int(7)), Some(Value::Int(8)), Some(Value::Int(9))]);
+        assert_eq!(vm.config_value(ConfigFile::System, "URL", "Port").as_deref(), Some("1"));
+        assert_eq!(vm.config_value(ConfigFile::User, "DefaultPlayer", "Name").as_deref(), Some("Saved"));
+        assert_eq!(vm.config_value(ConfigFile::System, "Engine.Pawn", "Count"), None);
+        assert_eq!(vm.config_value(ConfigFile::User, "Engine.Pawn", "Count").as_deref(), Some("8"));
+        let written = vm.take_changed_configs();
+        let system_copy = written.iter().find(|changed| changed.file == Some(ConfigFile::System)).expect("the system ini is written");
+        assert_eq!(system_copy.text.get("Engine.Game", "Count"), Some("9"), "a class loaded after the first write still reaches our copy");
+        assert!(!system_copy.text.has_section("Engine.Slots") && !system_copy.text.has_section("Engine.Pawn"));
+    }
 
     fn imported<L: LoaderRef>(vm: &mut Vm<L>, ty: &Type, detail: TypeDetail<'_>, text: &str, port: Port, start: Value) -> (Value, Option<String>) {
         let mut slot = start;
@@ -1272,10 +1564,10 @@ mod tests {
         assert_eq!(vm.store.default_value(class, "Song"), Some(Value::Object(Some(line))));
         let object = vm.new_object(class, None);
         vm.call_native("StaticSaveConfig", Some(object), &mut []).unwrap();
-        let saved = vm.take_changed_settings().expect("saved");
+        let saved = system_written(&mut vm);
         assert_eq!(saved.get("Fixture.Thing", "Song"), Some("Sound'Fixture.Line'"));
         let mut restarted = fixture_vm(&package, "config-native-class");
-        restarted.add_config("Settings", saved);
+        restarted.add_config("System", saved);
         let class = restarted.find_class("Fixture", "Thing").unwrap();
         let Some(Value::Object(Some(song))) = restarted.store.default_value(class, "Song") else { panic!("no song") };
         assert_eq!(restarted.store.object(song).path, "Fixture.Line");
@@ -1317,8 +1609,7 @@ mod tests {
         assert_eq!(get(&vm, "Stat"), Some(Value::Struct(vec![Value::Byte(1), Value::Int(2)])));
         assert_eq!(get(&vm, "Names"), strings(["", "b", ""]));
         assert_eq!(get(&vm, "Speeds"), Some(Value::Array(vec![Value::Float(0.0), Value::Float(2.5)])));
-        vm.add_config("System", Ini::parse("[Other]\nLevels=STAT_Kills\n"));
-        vm.add_config("Settings", Ini::parse("[Engine.Thing]\nLevel=STAT_None\n"));
+        vm.add_config("System", Ini::parse("[Engine.Thing]\nLevel=STAT_None\n"));
         vm.reload_config(class);
         assert_eq!([get(&vm, "Level"), get(&vm, "Levels")], [Some(Value::Byte(0)), Some(Value::Array(Vec::new()))]);
         vm.add_config("System", Ini::parse("[Engine.Thing]\nNames[1]=\nSpeeds[1]=\nCounts[1]=\n"));
@@ -1335,8 +1626,9 @@ mod tests {
         let class = stat_fixture(&mut package);
         package.property(class, "Target", PropertyType::Object, super::CPF_CONFIG);
         let mut vm = fixture_vm(&package, "config-saved-migration");
-        vm.add_config("System", Ini::parse("[Engine.Thing]\nStat=(Kind=1,Value=5)\n"));
-        vm.add_config("Settings", Ini::parse("[Engine.Thing]\nLevel=1\nLevels=1\nLevels=STAT_None\nStats=(Kind=1,Value=2)\nStats=(Kind=STAT_None,Value=3)\nTarget=Engine.Thing\n"));
+        std::fs::write(vm.loader.system_dir().join(super::SYSTEM_INI), "[Engine.Thing]\nStat=(Kind=1,Value=5)\nLevel=2\n").unwrap();
+        let legacy = Ini::parse("[Engine.Thing]\nLevel=1\nLevels=1\nLevels=STAT_None\nStats=(Kind=1,Value=2)\nStats=(Kind=STAT_None,Value=3)\nTarget=Engine.Thing\n");
+        vm.set_config_files(ConfigFiles { legacy, ..ConfigFiles::default() });
         let class = vm.find_class("Engine", "Thing").unwrap();
         let thing = Value::Object(Some(vm.class_object(class)));
         let get = |vm: &Vm<_>, name: &str| vm.store.default_value(class, name);
@@ -1346,13 +1638,13 @@ mod tests {
         assert_eq!(get(&vm, "Levels"), Some(Value::Array(vec![Value::Byte(1), Value::Byte(0)])));
         assert_eq!(get(&vm, "Stats"), Some(Value::Array(vec![stat(1, 2), stat(0, 3)])));
         assert_eq!(get(&vm, "Target"), Some(thing));
-        let saved = vm.take_changed_settings().expect("rewritten");
+        let saved = system_written(&mut vm);
         let saved = |key: &str| saved.get_all("Engine.Thing", key).map(str::to_owned).collect::<Vec<_>>();
         assert_eq!(saved("Level"), ["STAT_Kills"]);
         assert_eq!(saved("Levels"), ["STAT_Kills", "STAT_None"]);
         assert_eq!(saved("Stats"), ["(Kind=STAT_Kills,Value=2)", "(Kind=STAT_None,Value=3)"]);
         assert_eq!(saved("Target"), ["Class'Engine.Thing'"]);
-        assert_eq!(vm.config_value("Engine.Thing", "Stat").as_deref(), Some("(Kind=1,Value=5)"));
+        assert_eq!(vm.config_value(ConfigFile::System, "Engine.Thing", "Stat").as_deref(), Some("(Kind=1,Value=5)"));
     }
 
     #[test]
@@ -1393,7 +1685,7 @@ mod tests {
         assert_eq!(get(&vm, "Tint"), Some(Value::Struct(vec![Value::Byte(1), Value::Byte(2)])));
         let object = vm.new_object(class, None);
         vm.call_native("StaticSaveConfig", Some(object), &mut []).unwrap();
-        let saved = vm.take_changed_settings().expect("saved");
+        let saved = system_written(&mut vm);
         let saved = |key: &str| saved.get("Engine.Thing", key).map(str::to_owned);
         assert_eq!([saved("Target"), saved("Tint"), saved("Msg")], [Some("Class'Engine.Thing'".into()), Some("(R=1,G=2)".into()), Some("Say \"hi\"".into())]);
     }
@@ -1450,9 +1742,8 @@ Slots=(Name=\"A\")
         let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
         loader.load_scripts().unwrap();
         let mut vm = Vm::new(std::sync::Arc::new(loader));
-        vm.read_config_file("SavedGameInfo");
-        vm.read_config_file("Missing");
-        assert_eq!(vm.config_value("FPSGame.SlotInfoMgr", "Slots").as_deref(), Some("(Name=\"A\")"));
+        assert_eq!(vm.config_file("SavedGameInfo").ini.get("FPSGame.SlotInfoMgr", "Slots"), Some("(Name=\"A\")"));
+        assert_eq!(vm.config_file("Missing").ini.to_text(), "");
     }
 
     #[test]
@@ -1469,8 +1760,8 @@ Slots=(Name=\"A\")
         let class = vm.find_class("Engine", "Thing").unwrap();
         assert_eq!(vm.store.default_value(class, "Count"), Some(Value::Int(2)));
         vm.set_config_string("System", "Engine.Thing", "Count", "3");
-        assert_eq!(vm.config_value("Engine.Thing", "Count").as_deref(), Some("3"));
-        assert_eq!(vm.config_values("Engine.Thing", "Count").collect::<Vec<_>>(), ["1", "3"]);
+        assert_eq!(vm.config_value(ConfigFile::System, "Engine.Thing", "Count").as_deref(), Some("3"));
+        assert_eq!(vm.config_values(ConfigFile::System, "Engine.Thing", "Count").collect::<Vec<_>>(), ["1", "3"]);
     }
 
     #[test]
@@ -1527,7 +1818,7 @@ Slots=(Name=\"A\")
         for name in ["SaveConfig", "StaticSaveConfig"] {
             assert_eq!(vm.call_native(name, Some(stub), &mut []).unwrap(), None);
         }
-        assert!(vm.take_changed_settings().is_none());
+        assert!(vm.take_changed_configs().is_empty());
     }
 
     #[test]
@@ -1588,14 +1879,15 @@ MusicVolume=0.5
         let loader = Loader::new(&empty, &[]).unwrap();
         let user = Ini::parse("[Engine.Input]\nW=MoveForward\nSpace=Jump\n");
         let mut vm = Vm::new(&loader);
-        vm.add_config("User", user.clone());
+        vm.add_config("User", user);
         vm.set_command("Input W Jump").unwrap();
         vm.set_command("input Space ").unwrap();
         assert_eq!((vm.key_binding("w"), vm.key_binding("space")), (Some("Jump"), None));
-        let saved = vm.take_changed_settings().expect("the binding is saved");
+        let [saved] = <[_; 1]>::try_from(vm.take_changed_configs()).ok().expect("only the user ini is saved");
+        assert_eq!(saved.file, Some(ConfigFile::User));
+        let saved = saved.text;
         let mut restarted = Vm::new(&loader);
-        restarted.add_config("User", user);
-        restarted.add_config("Settings", saved);
+        restarted.add_config("User", saved);
         assert_eq!((restarted.key_binding("w"), restarted.key_binding("space")), (Some("Jump"), None));
     }
 
@@ -1626,9 +1918,9 @@ MusicVolume=0.5
         run(&mut vm, "set ini:Engine.Engine.ViewportManager Brightness 0.7");
         run(&mut vm, "Gamma 1.2");
         assert_eq!(run(&mut vm, "get ini:Engine.Engine.ViewportManager Brightness"), "0.7".into());
-        let saved = vm.take_changed_settings().expect("settings not changed");
+        let saved = system_written(&mut vm);
         assert_eq!((saved.get("WinDrv.WindowsClient", "Brightness"), saved.get("WinDrv.WindowsClient", "Gamma")), (Some("0.7"), Some("1.2")));
-        assert!(vm.take_changed_settings().is_none());
+        assert!(vm.take_changed_configs().is_empty());
         assert_eq!(run(&mut vm, "GetFullScreen"), "False".into());
         run(&mut vm, "SetRes 1280x720x32f");
         assert_eq!(vm.take_commands(|command| matches!(command, HostCommand::Window(_))).collect::<Vec<_>>(), [HostCommand::Window(WindowRequest { size: Some([1280, 720]), fullscreen: true, borderless: true })]);
@@ -1648,9 +1940,9 @@ MusicVolume=0.5
         vm.add_config("System", Ini::parse(system));
         vm.note_viewport([2560, 1440]).expect("noted");
         assert_eq!([vm.viewport_setting("FullscreenViewportX"), vm.viewport_setting("FullscreenViewportY")], ["2560", "1440"]);
-        assert!(vm.take_changed_settings().is_some_and(|saved| saved.get("WinDrv.WindowsClient", "FullscreenViewportX") == Some("2560")));
+        assert_eq!(system_written(&mut vm).get("WinDrv.WindowsClient", "FullscreenViewportX"), Some("2560"));
         vm.note_viewport([2560, 1440]).expect("noted");
-        assert!(vm.take_changed_settings().is_none());
+        assert!(vm.take_changed_configs().is_empty());
         vm.note_viewport([0, 0]).expect("noted");
         assert_eq!(vm.viewport_setting("FullscreenViewportY"), "1440");
     }

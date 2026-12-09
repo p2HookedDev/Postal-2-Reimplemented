@@ -232,7 +232,7 @@ fn names_extension(after_dot: &str, extension: &str) -> bool {
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn url_defaults(&self) -> UrlDefaults {
-        let value = |key: &str| self.config_value(URL_SECTION, key).unwrap_or_default();
+        let value = |key: &str| self.config_value(crate::config::ConfigFile::System, URL_SECTION, key).unwrap_or_default();
         UrlDefaults {
             parts: UrlParts { host: value(URL_HOST), port: atoi(&value(URL_PORT)), map: value(URL_MAP), portal: value(URL_PORTAL) },
             protocol: value(URL_PROTOCOL),

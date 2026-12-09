@@ -1,7 +1,8 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use bevy::ecs::prelude::{Local, Res};
 use p2_bevy_assets::TextureQuality;
+use p2_bevy_assets::library::SYSTEM_FOLDER;
 use p2_package::{Ini, ini_truthy};
 use rustc_hash::FxHashMap;
 
@@ -9,13 +10,15 @@ use crate::game_dir::{game_folder, user_data};
 use crate::window::ENGINE_SECTION;
 
 pub const SETTINGS_FILE: &str = "Settings.ini";
+const INI_EXTENSION: &str = "ini";
+const TEMP_EXTENSION: &str = "tmp";
 const DEVICES: [&str; 3] = ["RenderDevice", "AudioDevice", "ViewportManager"];
 
 pub fn machine_sections(engine: impl Fn(&str) -> Option<String>) -> Vec<String> {
     std::iter::once(ENGINE_SECTION.to_owned()).chain(DEVICES.into_iter().filter_map(engine)).map(|section| section.to_ascii_lowercase()).collect()
 }
 
-fn read_settings(folder: Option<PathBuf>) -> Ini {
+pub fn read_settings(folder: Option<PathBuf>) -> Ini {
     let bytes = folder.and_then(|folder| std::fs::read(folder.join(SETTINGS_FILE)).ok()).unwrap_or_default();
     // Earlier builds wrote this file as UTF-8; the next save writes it in the ini encoding retail reads.
     match std::str::from_utf8(&bytes) {
@@ -30,26 +33,44 @@ pub fn load_settings() -> Ini {
     settings
 }
 
-pub fn save_settings(settings: &Ini, machine: &[String]) {
-    let shared = |section: &str| machine.contains(&section.to_ascii_lowercase());
-    let mut every_game = settings.clone();
-    every_game.retain_sections(shared);
-    write_settings(user_data(), &every_game);
-    let mut this_game = settings.clone();
-    this_game.retain_sections(|section| !shared(section));
-    write_settings(game_folder(), &this_game);
+/// From `[Engine.Engine]` only the device choices are shared, never a game's own menu or game class.
+pub fn machine_settings() -> Ini {
+    let mut shared = read_settings(user_data());
+    shared.retain_keys(shared_key);
+    shared
 }
 
-fn write_settings(folder: Option<PathBuf>, settings: &Ini) {
-    let saved = folder.ok_or_else(|| std::io::Error::other("no settings folder")).and_then(|folder| {
-        std::fs::create_dir_all(&folder)?;
-        let file = folder.join(SETTINGS_FILE);
-        let temp = file.with_extension("tmp");
-        std::fs::write(&temp, p2_package::file_bytes(&settings.to_text()))?;
-        std::fs::rename(&temp, &file)
+fn shared_key(section: &str, key: &str) -> bool {
+    !section.eq_ignore_ascii_case(ENGINE_SECTION) || DEVICES.iter().any(|device| device.eq_ignore_ascii_case(key))
+}
+
+fn machine_keys(written: &Ini, machine: &[String]) -> Ini {
+    let mut keys = written.clone();
+    keys.retain_sections(|section| machine.contains(&section.to_ascii_lowercase()));
+    keys.retain_keys(shared_key);
+    keys
+}
+
+pub fn share_machine_keys(written: &Ini, machine: &[String]) {
+    let Some(data) = user_data() else { return };
+    let mut shared = read_settings(Some(data.clone()));
+    shared.overlay_keys(&machine_keys(written, machine), |_, _| true);
+    write_ini(&data.join(SETTINGS_FILE), &shared);
+}
+
+pub fn config_copies() -> Vec<PathBuf> {
+    let entries = game_folder().and_then(|folder| std::fs::read_dir(folder.join(SYSTEM_FOLDER)).ok()).into_iter().flatten();
+    entries.filter_map(|entry| Some(entry.ok()?.path())).filter(|path| path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(INI_EXTENSION))).collect()
+}
+
+pub fn write_ini(file: &Path, ini: &Ini) {
+    let temp = file.with_extension(TEMP_EXTENSION);
+    let saved = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
+        std::fs::write(&temp, p2_package::file_bytes(&ini.to_text()))?;
+        std::fs::rename(&temp, file)
     });
     if let Err(error) = saved {
-        bevy::log::warn!("saving settings: {error}");
+        bevy::log::warn!("saving {}: {error}", file.display());
     }
 }
 
@@ -538,6 +559,21 @@ pub fn modern_turned_off(key: ModernLevel) -> impl FnMut(Option<Res<Settings>>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_game_keeps_its_own_menu_and_game_class_and_takes_only_the_device_keys_written() {
+        let written = Ini::parse("[Engine.Engine]\nBaseMenu=Shell.Root\nDefaultGame=Game.Info\nRenderDevice=D3DDrv.D3DRenderDevice\n[D3DDrv.D3DRenderDevice]\nUseVSync=False\n[LevelLoadingData]\nMap=Town\n");
+        let machine = machine_sections(|key| (key == "RenderDevice").then(|| "D3DDrv.D3DRenderDevice".to_owned()));
+        let mut other = Ini::parse("[Engine.Engine]\nBaseMenu=Other.Root\nDefaultGame=Other.Info\nRenderDevice=Old\n[D3DDrv.D3DRenderDevice]\nUseVSync=True\nUseTripleBuffering=True\n");
+        other.overlay_keys(&machine_keys(&written, &machine), |_, _| true);
+        let value = |section: &str, key: &str| other.get(section, key).map(str::to_owned);
+        assert_eq!([value(ENGINE_SECTION, "BaseMenu"), value(ENGINE_SECTION, "DefaultGame"), value(ENGINE_SECTION, "RenderDevice")], [Some("Other.Root".into()), Some("Other.Info".into()), Some("D3DDrv.D3DRenderDevice".into())]);
+        assert_eq!([value("D3DDrv.D3DRenderDevice", "UseVSync"), value("D3DDrv.D3DRenderDevice", "UseTripleBuffering")], [Some("False".into()), Some("True".into())]);
+        assert!(!other.has_section("LevelLoadingData"));
+        let mut earlier = Ini::parse("[Engine.Engine]\nBaseMenu=Shell.Root\nAudioDevice=ALAudio.ALAudioSubsystem\n");
+        earlier.retain_keys(shared_key);
+        assert_eq!(earlier.to_text(), "[Engine.Engine]\nAudioDevice=ALAudio.ALAudioSubsystem\n\n");
+    }
 
     #[derive(bevy::ecs::resource::Resource, Default)]
     struct Ran {

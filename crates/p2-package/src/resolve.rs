@@ -119,6 +119,23 @@ pub fn system_ini_source(system_dir: &Path, system_ini: &Path) -> PathBuf {
     if system_ini.is_file() { system_ini.to_path_buf() } else { system_dir.join(DEFAULT_INI) }
 }
 
+/// A System-relative path placed under `mirror`, which stands for the System folder's parent; `None` when the path
+/// leaves that folder or names a drive.
+pub fn mirrored_path(system_dir: &Path, mirror: &Path, path: &str) -> Option<PathBuf> {
+    let mut parts = vec![system_dir.file_name()?.to_string_lossy().into_owned()];
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part if part.contains(':') => return None,
+            part => parts.push(part.to_owned()),
+        }
+    }
+    Some(parts.iter().fold(mirror.to_path_buf(), |dir, part| dir.join(part)))
+}
+
 fn exe_named_ini(system_dir: &Path) -> PathBuf {
     std::fs::read_dir(system_dir)
         .into_iter()
@@ -148,14 +165,18 @@ impl Loader {
     }
 
     pub fn open_with(system_dir: &Path, extra: &[String]) -> Result<Self, ResolveError> {
-        Self::open_with_ini(system_dir, system_ini_path(system_dir, None), extra)
+        Self::open_with_ini(system_dir, system_ini_path(system_dir, None), None, extra)
     }
 
-    pub fn open_with_ini(system_dir: &Path, system_ini: PathBuf, extra: &[String]) -> Result<Self, ResolveError> {
-        let file = system_ini_source(system_dir, &system_ini);
+    /// `copies` mirrors the System folder's parent with the files the game wrote: the system ini is read from there once
+    /// copied, as retail reads the file it writes, and each `Paths` folder's mirror is searched before the folder.
+    pub fn open_with_ini(system_dir: &Path, system_ini: PathBuf, copies: Option<&Path>, extra: &[String]) -> Result<Self, ResolveError> {
+        let mirror = |path: &str| copies.and_then(|copies| mirrored_path(system_dir, copies, path));
+        let copy = system_ini.file_name().and_then(|name| mirror(&name.to_string_lossy())).filter(|copy| copy.is_file());
+        let file = copy.unwrap_or_else(|| system_ini_source(system_dir, &system_ini));
         let text = std::fs::read(&file).map_err(|source| ResolveError::Io { path: file, source })?;
         let text = crate::ini::file_text(&text);
-        let mut paths = search_paths(&text);
+        let mut paths: Vec<String> = search_paths(&text).into_iter().flat_map(|path| [mirror(&path).map(|copy| copy.to_string_lossy().into_owned()), Some(path)]).flatten().collect();
         paths.extend_from_slice(extra);
         Ok(Self { package_remap: package_remap(&text), system_ini, ..Self::new(system_dir, &paths)? })
     }
@@ -222,8 +243,11 @@ impl Loader {
         if self.frozen {
             return Err(ResolveError::Frozen(name.to_owned()));
         }
-        let (key, path) = self.files.get_key_value(&name as &dyn Text).ok_or_else(|| ResolveError::PackageNotFound(name.to_owned()))?;
-        let (key, path) = (key.clone(), path.clone());
+        // As retail, a package file put in a `Paths` folder after the start is found when first loaded.
+        let (key, path) = match self.files.get_key_value(&name as &dyn Text) {
+            Some((key, path)) => (key.clone(), path.clone()),
+            None => (Caseless(name.into()), self.find_file(name).ok_or_else(|| ResolveError::PackageNotFound(name.to_owned()))?),
+        };
         let data = map_file(&path).map_err(|source| ResolveError::Io { path: path.clone(), source })?;
         let package = Package::parse(&data).map_err(|source| ResolveError::Parse { path: path.clone(), source })?;
 
@@ -566,6 +590,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_system_relative_path_mirrors_under_the_copies_folder_and_never_leaves_it() {
+        let (system, copies) = (Path::new("Game/System"), Path::new("Copies"));
+        assert_eq!(mirrored_path(system, copies, "..\\Maps\\*.fuk"), Some(copies.join("Maps").join("*.fuk")));
+        assert_eq!(mirrored_path(system, copies, "./User.ini"), Some(copies.join("System").join("User.ini")));
+        assert_eq!(mirrored_path(system, copies, "../../Other/x.u"), None);
+        assert_eq!(mirrored_path(system, copies, "C:\\Cache"), None);
+    }
+
+    #[test]
     fn search_paths_from_core_system_only() {
         let ini = "[Engine.Engine]\nPaths=nope\n[Core.System]\nCachePath=..\\Cache\nPaths=..\\System\\*.u\n\
                    paths=..\\Maps\\*.fuk\nPaths =..\\Spaced\\*.u\n[Other]\nPaths=..\\x\\*.y\n";
@@ -605,6 +638,32 @@ mod tests {
         let loader = Loader::open(&lone).unwrap();
         assert_eq!(loader.system_ini(), lone.join("ParadiseLost.ini"), "a missing exe-named ini keeps its name");
         assert_eq!(loader.search_folders().collect::<Vec<_>>(), [lone.join("../Maps/")], "and is read from Default.ini");
+    }
+
+    #[test]
+    fn the_game_copies_win_over_the_install_and_a_package_added_later_is_found() {
+        let root = std::env::temp_dir().join(format!("p2-loader-copies-{}", std::process::id()));
+        let (system, copies) = (root.join("Game").join("System"), root.join("Copies"));
+        let files = [
+            (system.join("Postal2.exe"), ""),
+            (system.join("Postal2.ini"), "[Core.System]\nPaths=..\\Maps\\*.fuk\n"),
+            (root.join("Game/Maps/Town.fuk"), "install"),
+            (root.join("Game/Maps/Farm.fuk"), "install"),
+            (copies.join("Maps/Town.fuk"), "copy"),
+            (copies.join("System/Postal2.ini"), "[Core.System]\nPaths=..\\Maps\\*.fuk\n[PackageRemap]\nOld=Town\n"),
+        ];
+        for (file, text) in files {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let loader = Loader::open_with_ini(&system, system_ini_path(&system, None), Some(&copies), &[]).unwrap();
+        assert_eq!((loader.find("Town"), loader.find("Farm")), (Some(copies.join("Maps").join("Town.fuk").as_path()), Some(system.join("../Maps").join("Farm.fuk").as_path())));
+        assert_eq!(loader.system_ini(), system.join("Postal2.ini"));
+        assert!(loader.package_remap.contains_key(&"old" as &dyn Text), "the system ini is read from its copy");
+        let mut loader = loader;
+        std::fs::write(copies.join("Maps/Moved.fuk"), "copy").unwrap();
+        assert!(loader.find("Moved").is_none());
+        assert!(matches!(loader.load("Moved"), Err(ResolveError::Parse { path, .. }) if path == copies.join("Maps/Moved.fuk")));
     }
 
     #[test]

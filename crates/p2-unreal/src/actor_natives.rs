@@ -5,6 +5,7 @@ use p2_math::{Rotator, Vector};
 use p2_package::Ini;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::config::ConfigFile;
 use crate::enums::{EPhysics, FluidType};
 use crate::native_id::group;
 use crate::natives::{bool_arg, float_arg, given, int_arg, name_arg, object_arg, optional_float, rot3, set_out, str_arg, text_arg, vec3};
@@ -16,7 +17,6 @@ const MOVIE_CLASS: &str = "Movie";
 const MOVIE_PROPERTY: &str = "Movie";
 const DEFAULT_MOVIE_FRAME_RATE: i32 = 30;
 
-const ENGINE_PACKAGE: &str = "engine";
 const CORE_SYSTEM: &str = "Core.System";
 const CACHE_PATH_KEY: &str = "CachePath";
 const CACHE_EXT_KEY: &str = "CacheExt";
@@ -280,29 +280,35 @@ impl<L: LoaderRef> Vm<L> {
         self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0))
     }
 
-    fn system_path(&self, path: &str) -> Option<PathBuf> {
-        Some(self.loader.find(ENGINE_PACKAGE)?.parent()?.join(path.replace('\\', "/")))
+    fn copied_path(&self, path: &str) -> Option<PathBuf> {
+        p2_package::mirrored_path(self.loader.system_dir(), self.config_files().copies_dir.as_ref()?, path)
     }
 
-    fn cache_dir(&self) -> Option<PathBuf> {
-        self.system_path(&self.config_value(CORE_SYSTEM, CACHE_PATH_KEY)?)
+    fn cache_ini(&self, cache: &str) -> Option<Ini> {
+        let copy = self.copied_path(cache).map(|dir| dir.join(CACHE_INI)).filter(|file| file.is_file());
+        Ini::read(copy.unwrap_or_else(|| self.resolve_path(cache).join(CACHE_INI))).ok()
     }
 
+    /// Ours copies where retail moves: the install's cached file stays, its entry blanked in our copy of the list.
     fn move_cache_entry(&self, guid: &str, new_name: &str) -> Option<()> {
-        let dir = self.cache_dir()?;
-        let ini_path = dir.join(CACHE_INI);
-        let mut ini = Ini::read(&ini_path).ok()?;
+        let cache = self.config_value(ConfigFile::System, CORE_SYSTEM, CACHE_PATH_KEY)?;
+        let mut ini = self.cache_ini(&cache)?;
         let original = ini.get(CACHE_SECTION, guid)?.to_owned();
         let name = if new_name.is_empty() { original.as_str() } else { new_name };
         let name = name.rsplit(['/', '\\', ':']).next().unwrap_or(name);
         let extension = &name[name.rfind('.')?..];
         let ends_with_extension = |path: &&str| path.len().checked_sub(extension.len()).and_then(|at| path.get(at..)).is_some_and(|end| end.eq_ignore_ascii_case(extension));
-        let search = self.config_values(CORE_SYSTEM, PATHS_KEY).find(ends_with_extension)?;
+        let search = self.config_values(ConfigFile::System, CORE_SYSTEM, PATHS_KEY).find(ends_with_extension)?;
         let folder = search.rfind(['/', '\\', ':']).map_or("", |at| &search[..=at]);
-        let cache_ext = self.config_value(CORE_SYSTEM, CACHE_EXT_KEY).unwrap_or_else(|| DEFAULT_CACHE_EXT.to_owned());
-        std::fs::rename(dir.join(format!("{guid}{cache_ext}")), self.system_path(&format!("{folder}{name}"))?).ok()?;
+        let cache_ext = self.config_value(ConfigFile::System, CORE_SYSTEM, CACHE_EXT_KEY).unwrap_or_else(|| DEFAULT_CACHE_EXT.to_owned());
+        let file = format!("{guid}{cache_ext}");
+        let (copied_cache, target) = (self.copied_path(&cache)?, self.copied_path(&format!("{folder}{name}"))?);
+        let source = Some(copied_cache.join(&file)).filter(|copied| copied.is_file()).unwrap_or_else(|| self.resolve_path(&cache).join(&file));
+        std::fs::create_dir_all(target.parent()?).ok()?;
+        std::fs::copy(source, target).ok()?;
         ini.set(CACHE_SECTION, guid, "");
-        std::fs::write(&ini_path, p2_package::file_bytes(&ini.to_text())).ok()
+        std::fs::create_dir_all(&copied_cache).ok()?;
+        std::fs::write(copied_cache.join(CACHE_INI), p2_package::file_bytes(&ini.to_text())).ok()
     }
 
     pub(crate) fn construct_hud_movies(&mut self, hud: ObjectId) -> Result<(), Error> {
@@ -396,7 +402,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             group::Actor::GetCacheEntry => {
                 let entry = usize::try_from(int_arg(args, 0)).ok().and_then(|n| {
-                    let ini = Ini::read(self.cache_dir()?.join(CACHE_INI)).ok()?;
+                    let ini = self.cache_ini(&self.config_value(ConfigFile::System, CORE_SYSTEM, CACHE_PATH_KEY)?)?;
                     ini.section(CACHE_SECTION).iter().filter(|(_, file)| !file.is_empty()).nth(n).cloned()
                 });
                 let (guid, file) = entry.clone().unwrap_or_default();
@@ -615,6 +621,28 @@ fn screen_to_near_plane(pixel: [f32; 2], size: [f32; 2], fov: f32, rotation: Rot
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cache_entry_moves_into_our_copies_and_never_changes_the_install() {
+        let root = std::env::temp_dir().join(format!("p2-cache-move-{}", std::process::id()));
+        let (system, cache, copies) = (root.join("System"), root.join("Cache"), root.join("Copies"));
+        for dir in [&system, &cache, &copies] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let list = "[Cache]\nABC=Town.fuk\n";
+        std::fs::write(cache.join(CACHE_INI), list).unwrap();
+        std::fs::write(cache.join("ABC.uxx"), b"map").unwrap();
+        let loader = p2_package::Loader::new(&system, &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        vm.set_config_files(crate::ConfigFiles { copies_dir: Some(copies.clone()), ..crate::ConfigFiles::default() });
+        vm.add_config("System", Ini::parse("[Core.System]\nCachePath=../Cache\nPaths=../Maps/*.fuk\n"));
+        assert_eq!(vm.move_cache_entry("ABC", ""), Some(()));
+        assert_eq!(std::fs::read(copies.join("Maps/Town.fuk")).unwrap(), b"map");
+        assert_eq!((std::fs::read_to_string(cache.join(CACHE_INI)).unwrap(), std::fs::read(cache.join("ABC.uxx")).unwrap()), (list.to_owned(), b"map".to_vec()));
+        assert!(!root.join("Maps").exists());
+        assert_eq!(vm.cache_ini("../Cache").and_then(|ini| ini.get(CACHE_SECTION, "ABC").map(str::to_owned)).as_deref(), Some(""));
+        assert_eq!(vm.move_cache_entry("ABC", ""), None);
+    }
 
     #[test]
     fn a_particle_spawn_is_clamped_to_the_emitter_size() {

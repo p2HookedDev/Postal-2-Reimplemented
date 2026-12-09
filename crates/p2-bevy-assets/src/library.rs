@@ -20,6 +20,11 @@ const MAX_HOPS: usize = 16;
 pub const SYSTEM_FOLDER: &str = "System";
 pub const PARADISE_LOST_FOLDER: &str = "Paradise Lost";
 
+pub fn game_folder_of(user_data: &Path, root: &Path, system: &Path) -> PathBuf {
+    let inside = system.parent().and_then(|game| game.strip_prefix(root).ok()).unwrap_or(Path::new(""));
+    user_data.join(root.file_name().unwrap_or_default()).join(inside)
+}
+
 pub struct Library {
     games: FxHashMap<PathBuf, Game>,
     user_data: Option<PathBuf>,
@@ -339,7 +344,8 @@ impl Library {
         let game = match self.games.entry(system.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(Game { loader: Game::script_loader(&system, self.user_data.clone())?, system, layouts: LayoutCache::default(), stage_programs: FxHashMap::default(), textures: FxHashMap::default() })
+                let copies = self.user_data.as_deref().map(|data| game_folder_of(data, root, &system));
+                entry.insert(Game { loader: Game::script_loader(&system, self.user_data.clone(), copies.as_deref())?, system, layouts: LayoutCache::default(), stage_programs: FxHashMap::default(), textures: FxHashMap::default() })
             }
         };
 
@@ -355,14 +361,14 @@ impl Library {
 }
 
 impl Game {
-    pub fn script_loader(system: &Path, user_data: Option<PathBuf>) -> Result<Loader, ResolveError> {
+    pub fn script_loader(system: &Path, user_data: Option<PathBuf>, copies: Option<&Path>) -> Result<Loader, ResolveError> {
         let beside_exe = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf()));
         let own: Vec<String> = [user_data, beside_exe]
             .into_iter()
             .flatten()
             .map(|dir| dir.join("Packages").join("*.u").to_string_lossy().into_owned())
             .collect();
-        let mut loader = Loader::open_with(system, &own)?;
+        let mut loader = Loader::open_with_ini(system, p2_package::system_ini_path(system, None), copies, &own)?;
         loader.load_scripts()?;
         Ok(loader)
     }

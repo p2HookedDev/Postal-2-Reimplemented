@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use p2_package::{Ini, NAME_CLASS, file_bytes, file_text};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::config::ConfigFile;
 use crate::input::INPUT_SECTION;
 use crate::native_id::group;
 use crate::interp::float;
@@ -15,6 +16,7 @@ use crate::classes;
 const INTERNATIONAL: &str = "int";
 const ENGINE_SECTION: &str = "Engine.Engine";
 const LANGUAGE_KEY: &str = "Language";
+const ENGINE_PACKAGE: &str = "engine";
 const MAP_FILE_SUFFIX: &str = ".fuk";
 const DEFAULT_PLAYER_SECTION: &str = "DefaultPlayer";
 const DEFAULT_PORT: &str = "7777";
@@ -223,26 +225,6 @@ fn step_map(maps: &[String], current: &str, dir: i32) -> String {
     usize::try_from(next).ok().and_then(|i| maps.get(i)).cloned().unwrap_or_default()
 }
 
-fn data_path(data_dir: Option<&Path>, path: &str) -> Option<PathBuf> {
-    let path = PathBuf::from(path.replace('\\', "/"));
-    if path.is_absolute() {
-        return None;
-    }
-    Some(data_dir?.join("System").join(path))
-}
-
-fn data_write_path(data_dir: Option<&Path>, path: &str) -> Option<PathBuf> {
-    let path = data_path(data_dir, path)?;
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    Some(path)
-}
-
-fn data_read_path(data_dir: Option<&Path>, path: &str) -> Option<PathBuf> {
-    data_path(data_dir, path).filter(|path| path.exists())
-}
-
 fn parse_kill_message(killer: &str, victim: &str, message: &str) -> String {
     let replace = |text: &str, tag: &str, name: &str| text.split_once(tag).map(|(head, tail)| format!("{head}{name}{tail}"));
     let killed = replace(message, "%k", killer);
@@ -335,12 +317,12 @@ impl<L: LoaderRef> Vm<L> {
                 set_out(args, 0, Value::Str(loaded.unwrap_or_default().into()));
                 Value::Bool(found)
             }
-            group::Util::SaveStringToFile => Value::Bool(!str_arg(args, 0).is_empty() && std::fs::write(self.write_path(str_arg(args, 1)), file_bytes(str_arg(args, 0))).is_ok()),
+            group::Util::SaveStringToFile => Value::Bool(!str_arg(args, 0).is_empty() && self.write_path(str_arg(args, 1)).is_some_and(|path| std::fs::write(path, file_bytes(str_arg(args, 0))).is_ok())),
             group::Util::FindFiles => {
                 let pattern = str_arg(args, 0).replace('\\', "/");
                 let (folder, file_pattern) = pattern.rsplit_once('/').unwrap_or((".", &pattern));
                 let (files, dirs) = (bool_arg(args, 1), bool_arg(args, 2));
-                let folders = [data_path(self.options.data_dir.as_deref(), folder), Some(self.resolve_path(folder))];
+                let folders = [self.data_path(folder), Some(self.resolve_path(folder))];
                 let mut names: Vec<String> = folders
                     .into_iter()
                     .flatten()
@@ -357,8 +339,8 @@ impl<L: LoaderRef> Vm<L> {
                 if let Some(this) = this {
                     let name = format!("{}.txt", str_arg(args, 0).replace(['\\', '.'], "_"));
                     let path = self.write_path(&name);
-                    let opened = std::fs::OpenOptions::new().create(true).append(true).open(&path).is_ok();
-                    if opened {
+                    let opened = path.as_ref().is_some_and(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).is_ok());
+                    if let Some(path) = path.filter(|_| opened) {
                         self.host.logs.insert(this, path);
                     } else {
                         self.host.logs.remove(&this);
@@ -392,13 +374,13 @@ impl<L: LoaderRef> Vm<L> {
             group::Util::GetURLMap | group::Util::GetMapFileName => Value::Str(self.map_name.clone().into()),
             group::Util::GetMapName => Value::Str(self.get_map_name(str_arg(args, 0), str_arg(args, 1), int_arg(args, 2)).into()),
             group::Util::DoesMapExist => Value::Bool(self.map_exists(str_arg(args, 0))),
-            group::Util::GetAddressURL => Value::Str(format!(":{}", self.config_value("URL", "Port").unwrap_or_else(|| DEFAULT_PORT.to_owned())).into()),
+            group::Util::GetAddressURL => Value::Str(format!(":{}", self.config_value(ConfigFile::System, "URL", "Port").unwrap_or_else(|| DEFAULT_PORT.to_owned())).into()),
             group::Util::GetNetworkNumber | group::Util::GetPlayerNetworkAddress => Value::Str(String::new().into()),
-            group::Util::GetDefaultURL => Value::Str(self.config_value(DEFAULT_PLAYER_SECTION, str_arg(args, 0)).unwrap_or_default().into()),
+            group::Util::GetDefaultURL => Value::Str(self.config_value(ConfigFile::User, DEFAULT_PLAYER_SECTION, str_arg(args, 0)).unwrap_or_default().into()),
             group::Util::UpdateURL => {
                 crate::travel::add_option(&mut self.last_url_options, &format!("{}={}", str_arg(args, 0), str_arg(args, 1)));
                 if bool_arg(args, 2) {
-                    self.save_setting(DEFAULT_PLAYER_SECTION, str_arg(args, 0), str_arg(args, 1));
+                    self.save_setting(crate::config::USER, DEFAULT_PLAYER_SECTION, str_arg(args, 0), str_arg(args, 1));
                 }
                 return Ok(None);
             }
@@ -440,37 +422,46 @@ impl<L: LoaderRef> Vm<L> {
         Ok(Some(value))
     }
 
-    pub(crate) fn system_dir(&self) -> Option<PathBuf> {
-        self.loader.find("engine").and_then(Path::parent).map(Path::to_path_buf)
+    /// The registry still reads the folder `Engine.u` came from, not every `Paths` folder as retail does.
+    fn registry_dir(&self) -> Option<PathBuf> {
+        self.loader.find(ENGINE_PACKAGE).and_then(Path::parent).map(Path::to_path_buf)
     }
 
     pub(crate) fn resolve_path(&self, path: &str) -> PathBuf {
         let path = PathBuf::from(path.replace('\\', "/"));
-        match (path.is_absolute(), self.system_dir()) {
-            (false, Some(dir)) => dir.join(path),
-            _ => path,
-        }
+        if path.is_absolute() { path } else { self.loader.system_dir().join(path) }
     }
 
-    fn write_path(&self, path: &str) -> PathBuf {
-        data_write_path(self.options.data_dir.as_deref(), path).unwrap_or_else(|| self.resolve_path(path))
+    fn data_path(&self, path: &str) -> Option<PathBuf> {
+        p2_package::mirrored_path(self.loader.system_dir(), self.options.data_dir.as_deref()?, path)
+    }
+
+    fn write_path(&self, path: &str) -> Option<PathBuf> {
+        let path = self.data_path(path)?;
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        Some(path)
     }
 
     fn read_path(&self, path: &str) -> PathBuf {
-        data_read_path(self.options.data_dir.as_deref(), path).unwrap_or_else(|| self.resolve_path(path))
+        self.data_path(path).filter(|path| path.exists()).unwrap_or_else(|| self.resolve_path(path))
+    }
+
+    pub(crate) fn read_language(&mut self) {
+        self.host.configs.language = self.config_value(ConfigFile::System, ENGINE_SECTION, LANGUAGE_KEY).unwrap_or_default();
     }
 
     fn language(&self) -> String {
-        self.config_value(ENGINE_SECTION, LANGUAGE_KEY).filter(|l| !l.is_empty()).unwrap_or_else(|| INTERNATIONAL.to_owned())
+        Some(&self.host.configs.language).filter(|l| !l.is_empty()).map_or_else(|| INTERNATIONAL.to_owned(), String::clone)
     }
 
     pub(crate) fn localize(&mut self, section: &str, key: &str, package: &str) -> String {
         let language = self.language();
-        if let Some(dir) = self.system_dir() {
-            for extension in [language.as_str(), INTERNATIONAL] {
-                if let Some(value) = load_ini(&dir.join(format!("{package}.{extension}"))).and_then(|ini| ini.get(section, key).map(str::to_owned)) {
-                    return value;
-                }
+        let dir = self.loader.system_dir();
+        for extension in [language.as_str(), INTERNATIONAL] {
+            if let Some(value) = load_ini(&dir.join(format!("{package}.{extension}"))).and_then(|ini| ini.get(section, key).map(str::to_owned)) {
+                return value;
             }
         }
         let language = if language.eq_ignore_ascii_case(INTERNATIONAL) { language.as_str() } else { INTERNATIONAL };
@@ -479,7 +470,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn next_skin_entry(&self, prefix: &str, current: &str, dir: i32) -> Option<RegistryEntry> {
-        let entries = registry(&self.system_dir()?, &self.language());
+        let entries = registry(&self.registry_dir()?, &self.language());
         let textures: Vec<&RegistryEntry> = entries.iter().filter(|e| e.class.eq_ignore_ascii_case(TEXTURE_CLASS) && e.meta_class.is_empty()).collect();
         let index = next_skin(textures.iter().map(|e| e.name.as_str()), prefix, current, dir)?;
         textures.get(index).map(|e| (*e).clone())
@@ -487,7 +478,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn registry_entry(&self, class: &str, index: i32) -> Option<RegistryEntry> {
         let meta_class = if class.contains('.') { class.to_owned() } else { format!("{}.{class}", self.class_package(class)?) };
-        let entries = registry(&self.system_dir()?, &self.language());
+        let entries = registry(&self.registry_dir()?, &self.language());
         entries.iter().filter(|e| e.class.eq_ignore_ascii_case(NAME_CLASS) && e.meta_class.eq_ignore_ascii_case(&meta_class)).nth(usize::try_from(index).ok()?).cloned()
     }
 
@@ -507,7 +498,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn reset_key_bindings(&mut self) -> Result<(), Error> {
-        let Some(defaults) = self.system_dir().and_then(|dir| load_ini(&dir.join("DefUser.ini"))) else { return Ok(()) };
+        let Some(defaults) = load_ini(&self.loader.system_dir().join(crate::config::DEF_USER_INI)) else { return Ok(()) };
         for (key, value) in defaults.section(INPUT_SECTION) {
             self.set_command(&format!("{INPUT_SECTION} {key} {value}"))?;
         }
@@ -790,17 +781,23 @@ mod tests {
     }
 
     #[test]
-    fn writes_go_to_the_data_folder_and_read_back() {
-        let data = std::env::temp_dir().join("p2-util-natives-data-folder");
-        let written = data_write_path(Some(&data), "Sub\\Note.txt").expect("a relative path has a data path");
-        assert_eq!(written, data.join("System").join("Sub/Note.txt"));
+    fn writes_stay_in_the_data_folder_and_never_reach_the_install() {
+        let root = std::env::temp_dir().join(format!("p2-util-natives-data-{}", std::process::id()));
+        let (system, data) = (root.join("System"), root.join("Data"));
+        std::fs::create_dir_all(&system).expect("making the test folder");
+        let loader = p2_package::Loader::new(&system, &[]).expect("an empty loader");
+        let mut vm = Vm::new(&loader);
+        let saved = vm.call_native("SaveStringToFile", None, &mut [Value::Str("hi".into()), Value::Str("Note.txt".into())]).expect("the native runs");
+        assert_eq!(saved, Some(Value::Bool(false)));
+        assert!(!system.join("Note.txt").exists());
+        vm.options.data_dir = Some(data.clone());
+        let written = vm.write_path("Sub\\Note.txt").expect("a relative path has a data path");
+        assert_eq!(written, data.join("System").join("Sub").join("Note.txt"));
         assert!(written.parent().is_some_and(Path::is_dir));
         std::fs::write(&written, "hi").expect("writing the test file");
-        assert_eq!(data_read_path(Some(&data), "Sub/Note.txt"), Some(written));
-        assert_eq!(data_read_path(Some(&data), "Sub/Other.txt"), None);
+        assert_eq!(vm.read_path("Sub/Note.txt"), written);
+        assert_eq!(vm.read_path("Sub/Other.txt"), system.join("Sub/Other.txt"));
         let absolute = std::env::temp_dir().join("x.txt").display().to_string();
-        assert_eq!(data_write_path(Some(&data), &absolute), None);
-        assert_eq!(data_write_path(None, "Note.txt"), None);
-        assert_eq!(data_read_path(None, "Note.txt"), None);
+        assert_eq!([vm.write_path(&absolute), vm.write_path("..\\..\\..\\Escape.txt")], [None, None]);
     }
 }

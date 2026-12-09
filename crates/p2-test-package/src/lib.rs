@@ -91,7 +91,7 @@ pub enum DefaultValue {
 }
 
 enum Kind {
-    Class { flags: u32 },
+    Class { flags: u32, config: i32 },
     Function { flags: u32 },
     State,
     Struct,
@@ -145,7 +145,7 @@ impl PackageBuilder {
     }
 
     pub fn class(&mut self, name: &str, parent: Option<i32>) -> i32 {
-        self.declare(0, parent.unwrap_or(0), 0, name, Kind::Class { flags: 0 })
+        self.declare(0, parent.unwrap_or(0), 0, name, Kind::Class { flags: 0, config: NONE })
     }
 
     pub fn object_flags(&mut self, export: i32, flags: u32) {
@@ -153,7 +153,16 @@ impl PackageBuilder {
     }
 
     pub fn class_flags(&mut self, class: i32, flags: u32) {
-        self.exports[class as usize - 1].kind = Kind::Class { flags };
+        if let Kind::Class { flags: own, .. } = &mut self.exports[class as usize - 1].kind {
+            *own = flags;
+        }
+    }
+
+    pub fn class_config(&mut self, class: i32, name: &str) {
+        let name = self.name(name) as i32;
+        if let Kind::Class { config, .. } = &mut self.exports[class as usize - 1].kind {
+            *config = name;
+        }
     }
 
     pub fn int_property(&mut self, owner: i32, name: &str, flags: u32) -> i32 {
@@ -392,10 +401,10 @@ fn write_export(export: &Declared, next: i32, out: &mut Vec<u8>) {
             write_struct(export, out);
             write_state(export, out);
         }
-        Kind::Class { flags } => {
+        Kind::Class { flags, config } => {
             write_struct(export, out);
             write_state(export, out);
-            write_class(export, flags, out);
+            write_class(export, flags, config, out);
         }
     }
 }
@@ -418,13 +427,13 @@ fn write_state(export: &Declared, out: &mut Vec<u8>) {
     out.extend(0_u32.to_le_bytes());
 }
 
-fn write_class(export: &Declared, flags: u32, out: &mut Vec<u8>) {
+fn write_class(export: &Declared, flags: u32, config: i32, out: &mut Vec<u8>) {
     out.extend(flags.to_le_bytes());
     out.extend([0; 16]);
     compact(out, 0);
     compact(out, 0);
     compact(out, 0);
-    compact(out, NONE);
+    compact(out, config);
     compact(out, 0);
     for (name, tag) in &export.defaults {
         compact(out, *name as i32);

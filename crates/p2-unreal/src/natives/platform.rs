@@ -1,5 +1,4 @@
 use crate::native_id::group;
-use std::path::{Path, PathBuf};
 
 use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
 use super::{bool_arg, int_arg, milliseconds_since_2000, name_arg, str_arg};
@@ -167,13 +166,12 @@ fn picture_command<L: LoaderRef>(vm: &mut Vm<L>, picture: Picture, arg: &str) ->
     vm.event(player, crate::states::Event::ClientMessage, [Value::Str(picture.message(value).into()), Value::Name(NameId::NONE)])
 }
 
-const ENGINE_PACKAGE: &str = "engine";
 const TIMING_BLOCKS: usize = 50;
 const SCRIPT_LOG: &str = "ScriptLog";
 const SCRIPT_WARNING: &str = "ScriptWarning";
 const CORE_SYSTEM: &str = "Core.System";
 const SUPPRESS: &str = "Suppress";
-const DEFAULT_INIS: [(&str, &str); 2] = [(crate::config::SYSTEM, "Default.ini"), (crate::config::USER, "DefUser.ini")];
+const DEFAULT_INIS: [(&str, &str); 2] = [(crate::config::SYSTEM, p2_package::DEFAULT_INI), (crate::config::USER, crate::config::DEF_USER_INI)];
 
 static LOG_TIMING: std::sync::Mutex<LogTiming> = std::sync::Mutex::new(LogTiming { depth: -1, begun: [0.0; TIMING_BLOCKS], last: None });
 
@@ -272,11 +270,7 @@ pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Platf
             return Ok(None);
         }
         group::Platform::FileSize => {
-            let path = PathBuf::from(str_arg(args, 0).replace('\\', "/"));
-            let path = match vm.loader.find(ENGINE_PACKAGE).and_then(Path::parent) {
-                Some(dir) if path.is_relative() => dir.join(path),
-                _ => path,
-            };
+            let path = vm.resolve_path(str_arg(args, 0));
             Value::Int(std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).map_or(-1, |m| m.len() as i32))
         }
         group::Platform::GetEntryLevel => Value::Object(vm.entry_level().or(vm.level())),
@@ -321,12 +315,11 @@ pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Platf
 }
 
 fn system_folder_ini<L: LoaderRef>(vm: &Vm<L>, file: &str) -> Option<p2_package::Ini> {
-    let dir = vm.loader.find(ENGINE_PACKAGE).and_then(Path::parent)?;
-    p2_package::Ini::read(dir.join(file)).ok()
+    p2_package::Ini::read(vm.loader.system_dir().join(file)).ok()
 }
 
 fn suppressed<L: LoaderRef>(vm: &Vm<L>, tag: &str) -> bool {
-    vm.config_values(CORE_SYSTEM, SUPPRESS).any(|name| name.trim().eq_ignore_ascii_case(tag))
+    vm.config_values(crate::config::ConfigFile::System, CORE_SYSTEM, SUPPRESS).any(|name| name.trim().eq_ignore_ascii_case(tag))
 }
 
 fn reset_config<L: LoaderRef>(vm: &mut Vm<L>, class: ClassId) {
@@ -410,7 +403,7 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str, chain: ExecChain
         Command::SupportedResolution => vm.supported_resolution(&command.to_ascii_lowercase()),
         Command::FileTime => vm.file_time_text(rest.trim()),
         Command::ResetFirstRun => {
-            vm.save_setting(FIRST_RUN, FIRST_RUN, "0");
+            vm.save_setting(crate::config::SYSTEM, FIRST_RUN, FIRST_RUN, "0");
             String::new()
         }
         Command::NetSpeed => {

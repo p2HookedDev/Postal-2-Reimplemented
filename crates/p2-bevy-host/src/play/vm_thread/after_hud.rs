@@ -195,12 +195,17 @@ impl Simulation {
     }
 
     fn read_settings(&mut self, frame: &mut VmFrame) {
-        let changed = self.vm.take_changed_settings();
-        if let Some(settings) = &changed {
-            let machine = p2_host::settings::machine_sections(|key| self.vm.config_value(p2_host::window::ENGINE_SECTION, key));
-            p2_host::settings::save_settings(settings, &machine);
+        let changed = self.vm.take_changed_configs();
+        for config in &changed {
+            if let Some(copy) = &config.copy {
+                p2_host::settings::write_ini(copy, &config.text);
+            }
+            if config.file == Some(p2_unreal::ConfigFile::System) {
+                let machine = p2_host::settings::machine_sections(|key| self.vm.config_value(p2_unreal::ConfigFile::System, p2_host::window::ENGINE_SECTION, key));
+                p2_host::settings::share_machine_keys(&config.written, &machine);
+            }
         }
-        if changed.is_some() || !std::mem::replace(&mut self.settings_sent, true) {
+        if !changed.is_empty() || !std::mem::replace(&mut self.settings_sent, true) {
             let vm = &mut self.vm;
             frame.kept.settings = Some(p2_host::settings::Settings::read(|query| vm.get_command(query)));
         }

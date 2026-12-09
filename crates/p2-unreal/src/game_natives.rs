@@ -1,6 +1,7 @@
 use p2_math::Vector;
 use p2_package::MAP_EXTENSION;
 use crate::native_id::group;
+use crate::config::ConfigFile;
 use crate::natives::{float_arg, int_arg, set_out, str_arg, vec3};
 
 use crate::{Error, HostCommand, Kind, LoaderRef, ObjectId, Value, Vm};
@@ -177,7 +178,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn map_extension(&self) -> String {
-        match self.config_value("URL", "MapExt").unwrap_or_default() {
+        match self.config_value(ConfigFile::System, "URL", "MapExt").unwrap_or_default() {
             ext if ext.is_empty() => MAP_EXTENSION.to_owned(),
             ext => ext,
         }
@@ -188,7 +189,7 @@ impl<L: LoaderRef> Vm<L> {
         let ext = self.map_extension();
         let pattern = format!("*.{ext}");
         let mut files = Vec::new();
-        for path in self.config_values(CORE_SYSTEM, PATHS_KEY) {
+        for path in self.config_values(ConfigFile::System, CORE_SYSTEM, PATHS_KEY) {
             let Some(at) = path.find(&pattern) else { continue };
             let Ok(entries) = std::fs::read_dir(self.resolve_path(&path[..at])) else { continue };
             let mut names: Vec<String> = entries

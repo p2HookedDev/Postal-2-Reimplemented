@@ -124,7 +124,7 @@ fn drop_failed_map(mut failed: MessageReader<MapFailed>, mut session: ResMut<Ses
 }
 
 pub(super) fn play_loader(game: &Game, map: &str) -> Result<(Arc<Loader>, PackageId), ResolveError> {
-    Game::add_map(Game::script_loader(&game.system, p2_host::game_dir::user_data())?, map, &LoadProgress::default())
+    Game::add_map(Game::script_loader(&game.system, p2_host::game_dir::user_data(), p2_host::game_dir::game_folder().as_deref())?, map, &LoadProgress::default())
 }
 
 pub(super) fn spawn_play_loader<T: Send + 'static>(
@@ -142,7 +142,7 @@ pub(super) fn spawn_play_loader<T: Send + 'static>(
             let started = std::time::Instant::now();
             let loaded = match played {
                 Some(loader) => Ok(loader),
-                None => Game::script_loader(&system, p2_host::game_dir::user_data()),
+                None => Game::script_loader(&system, p2_host::game_dir::user_data(), p2_host::game_dir::game_folder().as_deref()),
             }
             .and_then(|loader| Game::add_map(loader, &map, &progress));
             if loaded.is_ok() {
@@ -154,14 +154,10 @@ pub(super) fn spawn_play_loader<T: Send + 'static>(
         .unwrap_or_else(|failed| std::thread::spawn(move || Err(failed)))
 }
 
-pub(super) fn configs(game: &Game) -> Vec<(&'static str, Ini)> {
-    let read = |names: &[&str]| {
-        names.iter().find_map(|name| std::fs::read(game.system.join(name)).ok()).map(|bytes| Ini::from_bytes(&bytes))
-    };
-    [("System", read(&["Postal2.ini", "Default.ini"])), ("User", read(&["User.ini", "DefUser.ini"])), ("Selectors", read(&["Selectors.ini"])), ("Subtitles", read(&["Subtitles.ini"])), ("Settings", Some(p2_host::settings::load_settings()))]
-        .into_iter()
-        .filter_map(|(name, ini)| Some((name, ini?)))
-        .collect()
+pub(super) fn configs() -> p2_unreal::ConfigFiles {
+    let copies_dir = p2_host::game_dir::game_folder();
+    let (machine, legacy) = (p2_host::settings::machine_settings(), p2_host::settings::read_settings(copies_dir.clone()));
+    p2_unreal::ConfigFiles { machine, legacy, copies_dir, ..p2_unreal::ConfigFiles::default() }
 }
 
 const DEFAULT_LEVEL_STEPS: i64 = 2500;
