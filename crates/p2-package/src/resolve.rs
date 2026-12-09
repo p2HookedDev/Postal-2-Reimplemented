@@ -8,6 +8,9 @@ use crate::flags::RF_PUBLIC;
 use crate::{Error, Export, Ini, NAME_CLASS, NAME_CORE, NAME_PACKAGE, Package, split_path};
 
 const MAX_IMPORT_DEPTH: usize = 64;
+const PACKAGE_REMAP: &str = "PackageRemap";
+const NAME_MESH: &str = "Mesh";
+const NAME_LOD_MESH: &str = "LodMesh";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ResolveError {
@@ -89,10 +92,19 @@ pub struct Loader {
     ids_by_address: FxHashMap<usize, PackageId>,
     resolved_imports: Vec<Box<[OnceLock<Resolved>]>>,
     frozen: bool,
+    package_remap: FxHashMap<Caseless, Vec<String>>,
 }
 
 pub fn search_paths(ini: &str) -> Vec<String> {
     Ini::parse(ini).get_all("Core.System", "Paths").map(str::to_owned).collect()
+}
+
+fn package_remap(ini: &str) -> FxHashMap<Caseless, Vec<String>> {
+    let mut remap: FxHashMap<Caseless, Vec<String>> = FxHashMap::default();
+    for (from, to) in Ini::parse(ini).section(PACKAGE_REMAP) {
+        remap.entry(Caseless(from.as_str().into())).or_default().push(to.clone());
+    }
+    remap
 }
 
 impl Loader {
@@ -104,9 +116,10 @@ impl Loader {
         let postal2 = system_dir.join("Postal2.ini");
         let ini = if postal2.is_file() { postal2 } else { system_dir.join("Default.ini") };
         let text = std::fs::read(&ini).map_err(|source| ResolveError::Io { path: ini, source })?;
-        let mut paths = search_paths(&crate::ini::ini_text(&text));
+        let text = crate::ini::ini_text(&text);
+        let mut paths = search_paths(&text);
         paths.extend_from_slice(extra);
-        Self::new(system_dir, &paths)
+        Ok(Self { package_remap: package_remap(&text), ..Self::new(system_dir, &paths)? })
     }
 
     pub fn new(system_dir: &Path, search_paths: &[String]) -> Result<Self, ResolveError> {
@@ -211,8 +224,33 @@ impl Loader {
         }
         let top = self.top_package(id, index)?;
         let loaded = Arc::clone(&self.packages[id.0]);
-        self.load(loaded.package.name(top))?;
-        self.resolve_loaded_import(id, index, 0)
+        let top = loaded.package.name(top);
+        self.load(top)?;
+        match self.resolve_loaded_import(id, index, 0) {
+            Err(ResolveError::ObjectNotFound { .. }) => {
+                self.load_remap_targets(top)?;
+                self.resolve_loaded_import(id, index, 0)
+            }
+            resolved => resolved,
+        }
+    }
+
+    /// Retail looks the section up newest first, so the last target listed is tried first.
+    fn remap_targets<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a str> + use<'a> {
+        self.package_remap.get(&name as &dyn Text).into_iter().flatten().rev().map(String::as_str)
+    }
+
+    fn load_remap_targets(&mut self, name: &str) -> Result<(), ResolveError> {
+        let targets: Vec<String> = self.remap_targets(name).map(str::to_owned).collect();
+        for target in targets {
+            match self.load(&target) {
+                Err(ResolveError::PackageNotFound(_) | ResolveError::Frozen(_)) => {}
+                loaded => {
+                    loaded?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn resolve_loaded(&self, id: PackageId, reference: i32) -> Option<Resolved> {
@@ -279,8 +317,12 @@ impl Loader {
                 .imports
                 .iter()
                 .filter(|import| import.package_index == 0)
-                .map(|import| pkg.name(import.object_name).to_owned())
+                .flat_map(|import| {
+                    let name = pkg.name(import.object_name);
+                    std::iter::once(name).chain(self.remap_targets(name))
+                })
                 .filter(|name| self.find(name).is_some())
+                .map(str::to_owned)
                 .collect();
             for name in names {
                 let next = self.load(&name)?;
@@ -381,13 +423,23 @@ impl Loader {
             _ => return Err(ResolveError::BadImport(import_path(pkg, index))),
         };
 
-        let source = self.package(outer.package);
-        let found = source.find_export(object_name, class_name, class_package, outer.export);
+        let find_in = |package: PackageId, outer: Option<usize>| {
+            let source = self.package(package);
+            let export = source.find_export(object_name, class_name, class_package, outer).or_else(|| {
+                if class_name.eq_ignore_ascii_case(NAME_MESH) { source.find_export(object_name, NAME_LOD_MESH, class_package, outer) } else { None }
+            })?;
+            Some((package, export))
+        };
+        let found = find_in(outer.package, outer.export).or_else(|| match outer.export {
+            // No outer export: the import sits directly in its top-level package, the only case retail remaps.
+            None => self.remap_targets(&self.package(outer.package).name).filter_map(|target| self.loaded_id(target)).find_map(|package| find_in(package, None)),
+            Some(_) => None,
+        });
         let class = || format!("{class_package}.{class_name}");
         let path = || import_path(pkg, index);
         match found {
-            Some(export) if source.package.exports[export].object_flags & RF_PUBLIC != 0 => {
-                Ok(Resolved { package: outer.package, export: Some(export) })
+            Some((package, export)) if self.package(package).package.exports[export].object_flags & RF_PUBLIC != 0 => {
+                Ok(Resolved { package, export: Some(export) })
             }
             Some(_) => Err(ResolveError::Private { class: class(), path: path() }),
             None => Err(ResolveError::ObjectNotFound { class: class(), path: path() }),
@@ -502,5 +554,82 @@ mod tests {
         let mut loader = Loader { files: [(Caseless("Engine".into()), PathBuf::from("Engine.u"))].into_iter().collect(), ..Loader::default() };
         loader.freeze();
         assert!(matches!(loader.load("Engine"), Err(ResolveError::Frozen(name)) if name == "Engine"));
+    }
+
+    fn add(loader: &mut Loader, name: &str, imports: &[(&str, &str, i32, &str)], exports: &[(i32, &str)]) -> PackageId {
+        let mut names: Vec<crate::Name> = Vec::new();
+        let mut intern = |text: &str| {
+            names.iter().position(|name| name.text == text).unwrap_or_else(|| {
+                names.push(crate::Name { text: text.to_owned(), flags: 0 });
+                names.len() - 1
+            })
+        };
+        let imports: Vec<crate::Import> = imports
+            .iter()
+            .map(|&(class_package, class_name, package_index, object)| crate::Import {
+                class_package: intern(class_package),
+                class_name: intern(class_name),
+                package_index,
+                object_name: intern(object),
+            })
+            .collect();
+        let exports: Vec<Export> = exports
+            .iter()
+            .map(|&(class_index, object)| Export { class_index, super_index: 0, package_index: 0, object_name: intern(object), object_flags: RF_PUBLIC, serial_size: 0, serial_offset: 0 })
+            .collect();
+        let summary = crate::Summary {
+            version: 118,
+            licensee: 2,
+            package_flags: 0,
+            name_count: names.len(),
+            name_offset: 0,
+            export_count: exports.len(),
+            export_offset: 0,
+            import_count: imports.len(),
+            import_offset: 0,
+            guid: [0; 16],
+            generations: Vec::new(),
+        };
+        let package = Package { summary, names, imports, exports };
+        let data = memmap2::MmapMut::map_anon(1).unwrap().make_read_only().unwrap();
+        let loaded = LoadedPackage { name: name.to_owned(), path: PathBuf::from(name), exports_by_name: ExportsByName::new(&package), package, data };
+        loader.push(Caseless(name.into()), Arc::new(loaded))
+    }
+
+    fn with_thing(loader: &mut Loader, name: &str, class: &str) -> PackageId {
+        add(loader, name, &[(NAME_CORE, NAME_PACKAGE, 0, "Engine"), (NAME_CORE, NAME_CLASS, -1, class)], &[(-2, "Thing")])
+    }
+
+    fn importer(loader: &mut Loader) -> PackageId {
+        add(loader, "Map", &[(NAME_CORE, NAME_PACKAGE, 0, "Old"), ("Engine", NAME_MESH, -1, "Thing")], &[])
+    }
+
+    #[test]
+    fn a_missing_import_is_found_in_the_last_listed_remap_target_holding_it() {
+        let mut loader = Loader { package_remap: package_remap("[PackageRemap]\nOld=Early\nold=New\nOld=Missing\n"), ..Loader::default() };
+        add(&mut loader, "Old", &[], &[]);
+        with_thing(&mut loader, "Early", NAME_MESH);
+        let new = with_thing(&mut loader, "New", NAME_MESH);
+        let map = importer(&mut loader);
+        assert_eq!(loader.resolve_import(map, 1).unwrap(), Resolved { package: new, export: Some(0) });
+    }
+
+    #[test]
+    fn a_mesh_import_finds_a_lod_mesh() {
+        let mut loader = Loader::default();
+        let old = with_thing(&mut loader, "Old", NAME_LOD_MESH);
+        let map = importer(&mut loader);
+        assert_eq!(loader.resolve_loaded(map, -2), Some(Resolved { package: old, export: Some(0) }));
+    }
+
+    #[test]
+    fn without_a_remap_target_holding_it_the_import_still_fails() {
+        for ini in ["", "[PackageRemap]\nOld=Missing\nOther=New\n"] {
+            let mut loader = Loader { package_remap: package_remap(ini), ..Loader::default() };
+            add(&mut loader, "Old", &[], &[]);
+            with_thing(&mut loader, "New", NAME_MESH);
+            let map = importer(&mut loader);
+            assert!(matches!(loader.resolve_import(map, 1), Err(ResolveError::ObjectNotFound { .. })));
+        }
     }
 }
