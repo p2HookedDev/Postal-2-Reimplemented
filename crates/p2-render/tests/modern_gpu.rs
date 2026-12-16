@@ -97,6 +97,11 @@ fn ground_under_and_beside(modern: bool, ground_kind: Ground) -> (u8, u8) {
 }
 
 fn ground_with_flag(flag: f32, ground_kind: Ground) -> (u8, u8) {
+    let last = ground_picture(flag, ground_kind, SIZE);
+    (last[((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize], last[((4 * SIZE + 4) * 4) as usize])
+}
+
+fn ground_picture(flag: f32, ground_kind: Ground, size: u32) -> Vec<u8> {
     let actor = ground_kind == Ground::Actor;
     let seen = RenderLayers::from_layers(&[0, SUN_VIEW_LAYER]);
     let mut app = App::new();
@@ -127,7 +132,7 @@ fn ground_with_flag(flag: f32, ground_kind: Ground) -> (u8, u8) {
     app.finish();
     app.cleanup();
     let world = app.world_mut();
-    let mut target = Image::new_target_texture(SIZE, SIZE, TextureFormat::Rgba8UnormSrgb, None);
+    let mut target = Image::new_target_texture(size, size, TextureFormat::Rgba8UnormSrgb, None);
     target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let target = world.resource_mut::<Assets<Image>>().add(target);
     let frames = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
@@ -194,7 +199,7 @@ fn ground_with_flag(flag: f32, ground_kind: Ground) -> (u8, u8) {
         }
     }
     world.spawn(common::pool_sun(LinearRgba::rgb(SUN_TERM, SUN_TERM, SUN_TERM), Vec3::NEG_Y));
-    let red = |frame: &[u8], x: u32, y: u32| frame[((y * SIZE + x) * 4) as usize];
+    let red = |frame: &[u8], x: u32, y: u32| frame[((y * size + x) * 4) as usize];
     let mut shown = None;
     let start = std::time::Instant::now();
     for frame in 0.. {
@@ -202,7 +207,7 @@ fn ground_with_flag(flag: f32, ground_kind: Ground) -> (u8, u8) {
         common::update_and_wait(&mut app);
         let frames = frames.lock().expect("lock");
         // Either corner: the BSP control roofs the near one.
-        let drawn = |last: &[u8]| [4, SIZE - 5].iter().any(|&at| ![0, CLEAR].contains(&red(last, at, at)));
+        let drawn = |last: &[u8]| [4, size - 5].iter().any(|&at| ![0, CLEAR].contains(&red(last, at, at)));
         if shown.is_none() && frames.last().is_some_and(|last| drawn(last)) {
             shown = Some(frame);
         }
@@ -212,17 +217,26 @@ fn ground_with_flag(flag: f32, ground_kind: Ground) -> (u8, u8) {
     }
     let frames = frames.lock().expect("lock");
     let last = frames.last().expect("no frame read back");
-    let pixel = |x: u32, y: u32| &last[((y * SIZE + x) * 4) as usize..((y * SIZE + x) * 4 + 4) as usize];
-    assert!(shown.is_some(), "the ground never drew: pixel (4, 4) {:?}, centre {:?}", pixel(4, 4), pixel(SIZE / 2, SIZE / 2));
-    (red(last, SIZE / 2, SIZE / 2), red(last, 4, 4))
+    let pixel = |x: u32, y: u32| &last[((y * size + x) * 4) as usize..((y * size + x) * 4 + 4) as usize];
+    assert!(shown.is_some(), "the ground never drew: pixel (4, 4) {:?}, centre {:?}", pixel(4, 4), pixel(size / 2, size / 2));
+    last.clone()
 }
 
 #[test]
 #[ignore = "needs a GPU"]
-fn a_static_mesh_takes_the_pool_suns_shadow_under_a_level_caster() {
+fn a_static_mesh_takes_the_suns_shadow_from_the_cube_atlas() {
     let (under, beside) = ground_with_flag(7.0, Ground::StaticMesh);
     assert!(beside > 0, "the ground did not draw");
-    assert!(under + 10 < beside, "no sun shadow on a static mesh: under {under}, beside {beside}");
+    assert!(under + 10 < beside, "no atlas sun shadow on a static mesh: under {under}, beside {beside}");
+}
+
+#[test]
+#[ignore = "needs a GPU; writes a picture to look at"]
+fn the_suns_shadow_from_the_cube_atlas_picture() {
+    let frame = ground_picture(7.0, Ground::StaticMesh, 512);
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("sun_atlas.rgba");
+    std::fs::write(&path, &frame).expect("the picture written");
+    eprintln!("PICTURE {} 512x512", path.display());
 }
 
 #[test]

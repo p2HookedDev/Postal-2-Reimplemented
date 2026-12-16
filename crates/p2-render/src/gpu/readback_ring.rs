@@ -33,11 +33,6 @@ impl ReadbackRing {
         Self { slots: std::array::from_fn(|_| slot()), writing: None, copies: 0 }
     }
 
-    /// The copies made so far; the newest copy's number.
-    pub(crate) fn copies(&self) -> u64 {
-        self.copies
-    }
-
     fn free(&self) -> Option<usize> {
         self.slots.iter().position(|slot| slot.state.load(Ordering::Acquire) == FREE)
     }

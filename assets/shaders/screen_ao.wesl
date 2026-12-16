@@ -2,7 +2,7 @@
 import bevy_render::view::View;
 import package::p2_render::screen_reads::SCREEN_AO_PIXELS;
 import package::p2_render::screen_pass::{pattern, view_at, viewport_uv};
-import package::p2_render::lamp_book::{book_header, bound_book, entry_lamp, lamp_brightness, lamp_color, lamp_fade, lamp_list, lamp_place, lamp_spot, lamp_spot_scale, list_word, screen_across, screen_run, screen_word};
+import package::p2_render::lamp_book::{book_header, bound_book, lamp_brightness, lamp_color, lamp_fade, lamp_list, lamp_place, lamp_spot, lamp_spot_scale, list_word};
 import package::p2_render::lamp_falloff::{lamp_radial, spot_cone};
 
 struct AoParams {
@@ -393,8 +393,7 @@ struct ContactStep {
 }
 
 // The one contact shadow marches toward the pixel's direct light: the sun and every lamp in reach, each by its
-// unshadowed brightness; lights from opposite sides weaken it. Where the lamp screen holds the pixel, its lamps are the
-// tile's entries in the pixel's list, so a lamp the screen found dark over the whole tile does not pull the way.
+// unshadowed brightness; lights from opposite sides weaken it.
 fn contact_way(p: Pixel) -> vec4<f32> {
     let world = (view.world_from_view * vec4(p.here, 1.0)).xyz;
     let normal = (view.world_from_view * vec4(p.normal, 0.0)).xyz;
@@ -411,19 +410,8 @@ fn contact_way(p: Pixel) -> vec4<f32> {
     let book = bound_book(vec2(0.0));
     let header = book_header(book);
     let list = lamp_list(book, header, world);
-    var walk = vec3(list.x, min(list.y, CONTACT_MOST_LAMPS), 0u);
-    let across = screen_across(book, view.frame_count, view.clip_from_world[3]);
-    if across != 0u {
-        let run = screen_run(book, across, vec2<u32>(p.centre), list.x).xyz;
-        walk = select(walk, run, run.z != 0u);
-    }
-    for (var i = 0u; i < walk.y; i++) {
-        var lamp = header.lamp_count;
-        if walk.z == 0u {
-            lamp = list_word(book, walk.x + i);
-        } else {
-            lamp = entry_lamp(screen_word(book, walk.x + i), walk.z, lamp);
-        }
+    for (var i = 0u; i < min(list.y, CONTACT_MOST_LAMPS); i++) {
+        let lamp = list_word(book, list.x + i);
         if lamp >= header.lamp_count {
             continue;
         }

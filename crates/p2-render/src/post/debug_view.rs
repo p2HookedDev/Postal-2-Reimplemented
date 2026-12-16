@@ -24,16 +24,14 @@ pub enum DebugView {
     Albedo = 9,
     GlassMirror = 10,
     PoolSun = 11,
-    LampScreen = 12,
-    LampPages = 13,
     Contact = 14,
     Direct = 15,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 14] = [
         Self::Off, Self::Lighting, Self::Sun, Self::SkySeen, Self::Lamps, Self::UnshadowedLamps, Self::SkyFill, Self::Occlusion, Self::Normals,
-        Self::Albedo, Self::GlassMirror, Self::PoolSun, Self::LampScreen, Self::LampPages, Self::Contact, Self::Direct,
+        Self::Albedo, Self::GlassMirror, Self::PoolSun, Self::Contact, Self::Direct,
     ];
 
     pub fn name(self) -> &'static str {
@@ -50,8 +48,6 @@ impl DebugView {
             Self::Albedo => "albedo",
             Self::GlassMirror => "glass mirror",
             Self::PoolSun => "pool sun",
-            Self::LampScreen => "lamp screen visibility",
-            Self::LampPages => "lamp pages",
             Self::Contact => "contact shadow",
             Self::Direct => "direct light",
         }
@@ -82,8 +78,6 @@ mod tests {
         let views = [
             ("GLASS_VIEW", DebugView::GlassMirror),
             ("POOL_SUN_VIEW", DebugView::PoolSun),
-            ("LAMP_SCREEN_VIEW", DebugView::LampScreen),
-            ("LAMP_PAGES_VIEW", DebugView::LampPages),
             ("CONTACT_VIEW", DebugView::Contact),
             ("DIRECT_VIEW", DebugView::Direct),
         ];

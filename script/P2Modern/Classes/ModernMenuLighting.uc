@@ -25,7 +25,7 @@ function CreateMenuContents()
 	Combo = AddLevelCombo(0, QualityKey, 3, 4);
 	AddNames(Combo, 0, 4);
 	AddLevelSlider(1, "ModernShadowDistance", 1, 5, 4);
-	Combo = AddLevelCombo(2, "ModernShadowSoftness", 1, 2);
+	Combo = AddLevelCombo(2, "ModernShadowSoftness", 0, 2);
 	for (i = 0; i < ArrayCount(SoftnessNames); i++)
 		Combo.AddItem(SoftnessNames[i]);
 	AddLevelSlider(3, "ModernLampSize", 0, 10, 5);
@@ -53,7 +53,7 @@ defaultproperties
 	TitleText="Shadows and Lighting"
 	BackHelp="Return to the Modern Graphics menu."
 
-	SoftnessNames(0)="Sharper"
+	SoftnessNames(0)="Sharp"
 	SoftnessNames(1)="Realistic"
 	SoftnessNames(2)="Softer"
 
@@ -67,7 +67,7 @@ defaultproperties
 
 	Helps(0)="Shadows from the sun and every lamp; higher is sharper near you and uses more video memory."
 	Helps(1)="How far away sun shadows are drawn."
-	Helps(2)="How soft shadow edges are. Realistic follows the size of each lamp and the sun; Sharper and Softer halve or double it."
+	Helps(2)="How soft shadow edges are. Sharp keeps every edge crisp; Realistic follows the size of each lamp and the sun; Softer doubles it."
 	Helps(3)="Larger lamps give wider, softer highlights on surfaces."
 	Helps(4)="Small shadows where objects touch the ground and walls, from the sun and lamps."
 	Helps(5)="Darkens corners, creases and gaps."

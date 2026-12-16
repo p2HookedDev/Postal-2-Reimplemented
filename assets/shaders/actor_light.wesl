@@ -95,7 +95,7 @@ fn overlay_surface(color: vec3<f32>, position: vec3<f32>, sun_at: vec3<f32>, nor
             let facing = dot(normal, way);
             around.sun_color = light.color.rgb;
             around.to_sun = way;
-            // The eye's sun share from line checks until the pool serves the sun, then the pool's in free space.
+            // Line checks give the sun share until the atlas serves the sun.
             var share = light.color.a;
             if facing > 0.0 && pool_serves_sun(book) {
                 share = pool_sun(book, sun_at, normal);

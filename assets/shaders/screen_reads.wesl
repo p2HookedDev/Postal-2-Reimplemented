@@ -36,7 +36,7 @@ const SCREEN_PROBE_UNITS: f32 = 2.0;
 const SCREEN_PROBE_SHARE: f32 = 0.005;
 
 // A blended draw reads the screen passes only where it lies on the prepass surface.
-@if(SCREEN_SUN || SCREEN_LAMPS)
+@if(SCREEN_SUN)
 fn on_screen_surface(frag: vec4<f32>) -> bool {
 @if(SCREEN_PROBED && BINDLESS && DEPTH_PREPASS) {
     let own = screen_distance(frag.z);

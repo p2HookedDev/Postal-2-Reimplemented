@@ -13,16 +13,14 @@ use bevy::pbr::{ExtendedMaterial, Material, MaterialExtension, MeshMaterial3d, S
 use bevy::math::{Mat4, Vec3};
 use bevy::mesh::Mesh;
 use bevy::render::extract_resource::ExtractResourcePlugin;
-use bevy::render::{ExtractSchedule, MainWorld, Render, RenderApp, RenderStartup};
+use bevy::render::{ExtractSchedule, MainWorld, Render, RenderApp};
 use bevy::transform::TransformSystems;
 use rustc_hash::FxHashMap;
 
 use super::LampRenderSystems;
-use super::mover_pass::{self, draw_caster_pages};
+use super::mover_pass;
 use super::mover_pick::pick_mover_casts;
-use super::page_bounds::{self, init_page_bounds};
-use super::page_pool::run_page_pool;
-use super::resting::{RestingProps, RestingRetry, list_resting_props, stale_resting_pages};
+use super::resting::{RestingProps, list_resting_props};
 use crate::gpu::shaders::add_shaders;
 use crate::lighting::actor_light::HardwareLighting;
 use crate::world::blended::OpaqueDecals;
@@ -180,7 +178,6 @@ fn extract_mover_casts(main: Res<MainWorld>, mut render: ResMut<MoverCasts>) {
     render.sunlit.clone_from(&casts.sunlit);
 }
 
-/// People's and props' shadows from lamps: mover and lamp pairs picked in the main world, drawn into the shadow pages each frame.
 pub(super) struct MoverCastsPlugin;
 
 impl Plugin for MoverCastsPlugin {
@@ -191,13 +188,11 @@ impl Plugin for MoverCastsPlugin {
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
-        add_shaders(app, [mover_pass::FILE, page_bounds::FILE]);
+        add_shaders(app, [mover_pass::FILE]);
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
-            render.init_resource::<RestingRetry>().init_resource::<MoverCasts>();
+            render.init_resource::<MoverCasts>().init_resource::<mover_pass::CasterShare>().init_resource::<mover_pass::CubeAtlasState>();
             render.add_systems(ExtractSchedule, extract_mover_casts);
-            render.add_systems(RenderStartup, init_page_bounds);
-            render.add_systems(Render, stale_resting_pages.in_set(LampRenderSystems::Pages).before(run_page_pool));
-            render.add_systems(Render, draw_caster_pages.in_set(LampRenderSystems::Pages).after(run_page_pool));
+            render.add_systems(Render, mover_pass::draw_cube_atlas.in_set(LampRenderSystems::Atlas));
         }
     }
 }

@@ -190,7 +190,6 @@ pub const MODERN_PRESET: &str = "ini:Engine.Engine.RenderDevice ModernPreset";
 pub const MODERN_SHADOW_QUALITY: &str = "ini:Engine.Engine.RenderDevice ModernShadowQuality";
 pub const MODERN_SHADOWS: &str = "ini:Engine.Engine.RenderDevice ModernSunShadows";
 pub const MODERN_SHADOW_DISTANCE: &str = "ini:Engine.Engine.RenderDevice ModernShadowDistance";
-/// Sharper, Realistic or Softer: a scale on the size of each light the shadows' edges are cast from.
 pub const MODERN_SHADOW_SOFTNESS: &str = "ini:Engine.Engine.RenderDevice ModernShadowSoftness";
 pub const MODERN_LAMP_SHADOWS: &str = "ini:Engine.Engine.RenderDevice ModernLampShadows";
 pub const MODERN_CONTACT_SHADOWS: &str = "ini:Engine.Engine.RenderDevice ModernContactShadows";
@@ -259,8 +258,7 @@ const PHOTO_TWINS: [(ModernLevel, ModernLevel); 6] = [
 const PHOTO_FOV_LEAST: u8 = 10;
 
 pub const NEUTRAL_LEVEL: u8 = 5;
-/// Shadow softness's default: each light's own size, between Sharper (0) and Softer (2).
-pub const REALISTIC_SOFTNESS: u8 = 1;
+pub const SHARP_SOFTNESS: u8 = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModernLevel {
@@ -431,7 +429,7 @@ impl ModernLevel {
             Self::PhotoSharpen => (MODERN_PHOTO_SHARPEN, 4, 10),
             Self::PhotoWarmth => (MODERN_PHOTO_WARMTH, NEUTRAL_LEVEL, 10),
             Self::PhotoHidePlayer => (MODERN_PHOTO_HIDE_PLAYER, 0, 1),
-            Self::ShadowSoftness => (MODERN_SHADOW_SOFTNESS, REALISTIC_SOFTNESS, 2),
+            Self::ShadowSoftness => (MODERN_SHADOW_SOFTNESS, SHARP_SOFTNESS, 2),
             Self::PickupGlow => (MODERN_PICKUP_GLOW, 1, 1),
             Self::ScreenBlood => (MODERN_SCREEN_BLOOD, 1, 1),
             Self::Gore => (MODERN_GORE, 1, 1),
@@ -715,7 +713,7 @@ mod tests {
     #[test]
     fn modern_levels_read_numbers_with_the_high_preset_as_default() {
         let high = ModernLevel::ALL.map(|level| with("True", level, "").modern_level(level));
-        assert_eq!(high, [3, 4, 3, 1, 2, 1, 2, 5, 4, 5, 2, 0, 5, 2, 10, 1, 1, 5, 1, 1, 1, 1, 1, 0, 4, 1, 5, 5, 0, 1, 6, 0, 0, 5, 1, 0, 0, 0, 0, 5, 5, 5, 2, 5, 5, 0, 4, 5, 0, 1, 1, 1, 1, 1, 3]);
+        assert_eq!(high, [3, 4, 3, 1, 2, 1, 2, 5, 4, 5, 2, 0, 5, 2, 10, 1, 1, 5, 1, 1, 1, 1, 1, 0, 4, 1, 5, 5, 0, 1, 6, 0, 0, 5, 1, 0, 0, 0, 0, 5, 5, 5, 2, 5, 5, 0, 4, 5, 0, 0, 1, 1, 1, 1, 3]);
         let top = ModernLevel::ALL.map(|level| with("True", level, "99").modern_level(level));
         assert_eq!(top, [4, 5, 4, 2, 3, 2, 2, 10, 10, 10, 10, 10, 10, 3, 10, 1, 1, 10, 1, 1, 2, 1, 1, 10, 10, 1, 10, 10, 0, 1, 10, 0, 0, 10, 1, 1, 99, 36, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 2, 1, 1, 1, 1, 4]);
         assert!(ModernLevel::ALL.iter().all(|&level| with("False", level, "1").modern_level(level) == 0));

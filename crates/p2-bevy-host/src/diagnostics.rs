@@ -39,7 +39,6 @@ use rustc_hash::FxHashMap;
 use p2_host::settings::{MODERN_RELIEF, MODERN_SPECULAR, ModernLevel, Settings};
 use crate::map::{Particles, Session};
 use p2_host::frame_times::{FrameTimes, VmProfile};
-use p2_render::lighting::lamps::PoolCounts;
 use p2_render::world::components::{FollowActor, FollowBone, StaticActor};
 use p2_render::world::view::SceneView;
 use crate::play::Play;
@@ -312,7 +311,6 @@ fn write_file(
     time: Res<Time<Real>>,
     log: Res<DiagnosticsLog>,
     particles: Option<Res<Particles>>,
-    pool: Option<Res<PoolCounts>>,
     mut overlay: ResMut<OverlayPanel>,
     mut since: Local<Option<(f32, u32)>>,
     mut file: Local<Option<std::fs::File>>,
@@ -327,34 +325,6 @@ fn write_file(
     (*seconds, *frames) = (0.0, 0);
     let (actors, live) = particles.map_or((0, 0), |particles| particles.particle_counts());
     overlay.summary = format!("frame {ms:.1} ms ({:.0} fps) | particle actors {actors}, live particles {live}", 1000.0 / ms.max(0.001));
-    if let Some(tally) = pool.map(|pool| pool.take()).filter(|tally| tally.lists > 0 || tally.overlays > 0) {
-        let line = format!(
-            "lamp pages in the last second: {} request lists; most in one: asked {} (and {} blend-band pages) of {} marked, with floor and wait pages {}, new {}, left waiting {}; drawn {}, redrawn {}, evicted {}; resident {} of {} slots; pinned owners {} of {}; mover overlays up to {} of {}; screen run words up to {}, inline tiles up to {}; lamp screen pixels walked {} listed lamps, {} lighting them, {} shadow lookups (the frame with the most); readback up to {} ms",
-            tally.lists,
-            tally.asked,
-            tally.band,
-            tally.marked,
-            tally.wanted,
-            tally.fresh,
-            tally.waiting,
-            tally.drawn,
-            tally.redrawn,
-            tally.evicted,
-            tally.resident,
-            tally.slots,
-            tally.pinned,
-            tally.owners,
-            tally.overlays,
-            tally.overlay_room,
-            tally.run_words,
-            tally.inline_tiles,
-            tally.walked[0],
-            tally.walked[1],
-            tally.walked[2],
-            tally.oldest.as_millis()
-        ) + &tally.top.iter().filter(|&&(_, pages, _)| pages > 0).map(|&(lamp, pages, radius)| format!("; lamp {lamp} (radius {radius:.0}) {pages} pages")).collect::<String>();
-        let _ = write!(overlay.summary, "\n{line}");
-    }
     log.record(Level::INFO, "diagnostics", &format!("summary frame_ms={ms:.1} particle_actors={actors} live_particles={live}"));
     let text = log.take_pending();
     let Some(path) = file_path() else { return };

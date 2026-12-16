@@ -4,21 +4,19 @@ pub(super) mod book;
 mod book_binding;
 mod brightness;
 mod cells;
+mod cube_atlas;
 mod decal_bins;
 pub mod grid;
-mod lamp_screen;
 mod mover_pass;
 mod mover_pick;
 mod movers;
-mod page_bounds;
-mod page_pool;
 mod resting;
-mod pages;
 mod screen_ao;
 mod shadow_mask;
 mod sky;
 mod sky_light;
 mod sun_leaves;
+mod sun_screen;
 mod sun_squares;
 pub(crate) use sky_light::sky_light_on;
 
@@ -60,8 +58,7 @@ use crate::modern::linear_light;
 use crate::world::terrain_material::{TerrainLayer, TerrainLayers};
 use crate::world::view::ShownScene;
 use atlas::{ATLAS_UNITS, LampBake, LampStates, lamp_bake, new_atlas, world_masked, world_triangles, write_lamp_states};
-use mover_pass::StaticCastersReady;
-use book::{BookData, LampRecord, PoolParams, screen_buffers};
+use book::{BookData, LampRecord};
 pub(crate) use book::LampBuffers;
 pub(crate) use book_binding::{LampBound, PoolBound, PoolReads, add_fallback, follow_pool, lamp_bound};
 pub(crate) use brightness::{LampBrightness, LampClock};
@@ -74,12 +71,14 @@ use sky_light::SkyLightPlugin;
 use sun_leaves::SunLeavesPlugin;
 use cells::{CellLamp, book_data, lamp_cells, level_bounds};
 pub use movers::MoverCasts;
-pub use page_pool::{PoolCounts, PoolTally};
 use movers::MoverCastsPlugin;
 use grid::{PatchBox, ShadowSurface, cut, patch_box};
 use sky::{SkyBake, bake_sky};
 
 pub const LAMP_SHADOW_SPAN: &str = "lamp_shadows";
+const MOST_ATLAS_WIDTH: u32 = 16384;
+const MOST_ATLAS_HEIGHT: u32 = 32768;
+const CUBE_TOP_SIDE: u32 = 2048;
 
 /// Constants here mirror `lamp_tiles.wesl` and `lamp_loop.wesl`.
 const LAMP_SEEN_RADII: f32 = 30.0;
@@ -137,21 +136,13 @@ fn scene_eye(cameras: &Query<(&Transform, &Projection, &Camera), With<SceneView>
 
 static MOST_ATLAS_SIDE: AtomicU32 = AtomicU32::new(u32::MAX);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct LampQuality {
-    atlas_side: u32,
-    texel_pixels: f32,
-}
-
-fn lamp_quality(level: u8) -> LampQuality {
-    let (atlas_side, texel_pixels) = match level {
-        0 => (0, 2.0),
-        1 => (4096, 2.0),
-        2 => (4096, 1.5),
-        3 => (8192, 1.0),
-        _ => (8192, 0.75),
+fn atlas_side(level: u8) -> u32 {
+    let side = match level {
+        0 => 0,
+        1 | 2 => 4096,
+        _ => 8192,
     };
-    LampQuality { atlas_side: atlas_side.min(MOST_ATLAS_SIDE.load(Ordering::Relaxed)), texel_pixels }
+    side.min(MOST_ATLAS_SIDE.load(Ordering::Relaxed))
 }
 
 pub(crate) fn is_lamp(light: &MeshLight) -> bool {
@@ -229,30 +220,13 @@ pub struct LampAtlas {
     side: u32,
     book: Option<LampBuffers>,
     lamps: usize,
-    /// The main camera's size the lamp screen buffers were made for.
-    screen: UVec2,
-    /// Pixels a page texel may span, which the states turn into the pool's footprint for the main view.
-    texel_pixels: f32,
-    pool: PoolParams,
-    pool_side: u32,
-    pool_rows: u32,
-    pages: Option<Arc<pages::PageLayout>>,
+    light_scale: f32,
+    pub(super) cube_top: u32,
+    /// Each lamp's zones as a bit mask, all set where they are not known.
+    pub(super) lamp_zones: Arc<[[u32; 8]]>,
 }
 
 impl LampAtlas {
-    pub(super) fn pool_on(&self) -> bool {
-        self.pool_side > 0 && self.pages.is_some()
-    }
-
-    pub(super) fn pool_slots(&self) -> u32 {
-        (self.pool_side / pages::PAGE_TEXELS) * (self.pool_rows / pages::PAGE_TEXELS)
-    }
-
-    pub(super) fn static_slots(&self) -> u32 {
-        let slots = self.pool_slots();
-        slots - pages::overlay_slots(slots)
-    }
-
     pub(crate) fn pool_reads(&self) -> PoolReads {
         let (lists, states) = self.book.as_ref().map(|book| (book.lists.clone(), book.states.clone())).unwrap_or_default();
         PoolReads { lists, states, atlas: self.wanted() }
@@ -376,7 +350,7 @@ pub(crate) fn bake_for_load(environment: &LightEnvironment, collision: &StaticCo
     if !bakes_at_load() {
         return None;
     }
-    let side = lamp_quality((LOAD_LEVELS.load(Ordering::Relaxed) & 255) as u8).atlas_side;
+    let side = atlas_side((LOAD_LEVELS.load(Ordering::Relaxed) & 255) as u8);
     let (world, sunlit) = world_triangles(collision, origin, sky_zone);
     let (baked, how) = cached_lamp_job(environment, collision, (&world, sunlit), surfaces, origin, side);
     Some((Arc::new(LightBakes { lamps: Prebaked::new(side, baked) }), how))
@@ -438,10 +412,10 @@ fn follow_lamps(
     lamps: Query<Entity, With<Lamp>>,
 ) {
     let modern = settings.modern_graphics();
-    let quality = lamp_quality(settings.modern_level(ModernLevel::ShadowQuality));
+    let side = atlas_side(settings.modern_level(ModernLevel::ShadowQuality));
     let environment = shown.as_deref().and_then(|shown| shown.lighting.clone()).filter(|_| modern);
     let collision = level.as_ref().and_then(|level| level.0.clone());
-    let key = environment.as_ref().zip(collision.as_ref()).map(|(environment, collision)| (Arc::as_ptr(environment).addr(), Arc::as_ptr(collision).addr(), quality.atlas_side));
+    let key = environment.as_ref().zip(collision.as_ref()).map(|(environment, collision)| (Arc::as_ptr(environment).addr(), Arc::as_ptr(collision).addr(), side));
     if job.key != key {
         job.key = key;
         job.task = None;
@@ -453,7 +427,7 @@ fn follow_lamps(
         *sky = LampSky::default();
         atlas.bake = None;
         atlas.book = None;
-        (atlas.pages, atlas.pool_side, atlas.pool_rows) = (None, 0, 0);
+        atlas.lamp_zones = Arc::default();
         let side = key.map_or(0, |(_, _, side)| side);
         atlas.side = side;
         for entity in &lamps {
@@ -470,10 +444,9 @@ fn follow_lamps(
             }
         }
     }
-    let band = f32::from(u8::from(pages::pixel_band(quality.texel_pixels)));
-    let pool = PoolParams { footprint: 0.0, light_scale: light_size_scale(settings.modern_level(ModernLevel::ShadowSoftness)), band, on: f32::from(u8::from(atlas.pool_on())) };
-    if (atlas.texel_pixels, atlas.pool) != (quality.texel_pixels, pool) {
-        (atlas.texel_pixels, atlas.pool) = (quality.texel_pixels, pool);
+    let light_scale = light_size_scale(settings.modern_level(ModernLevel::ShadowSoftness));
+    if atlas.light_scale != light_scale {
+        atlas.light_scale = light_scale;
     }
     let finished = job.sky.take_if(|(thread, _)| thread.is_finished());
     let sky_bake = finished.and_then(|(thread, _)| thread.join().inspect_err(|_| bevy::log::warn_once!("the sky bake stopped with a panic: lamps get no sky light this map")).ok());
@@ -486,7 +459,7 @@ fn follow_lamps(
         return;
     }
     let (Some(environment), Some(shown), Some(model)) = (environment, shown.as_deref(), level.as_ref().and_then(|level| level.model())) else { return };
-    let Some(LampJobResult { lights, zones: map, bake, book: mut data, listed, patches }) = job.ready.take().or_else(|| job.task.take().map(block_on)) else { return };
+    let Some(LampJobResult { lights, zones: map, bake, book: data, listed, patches }) = job.ready.take().or_else(|| job.task.take().map(block_on)) else { return };
     if let Some(collision) = collision.filter(|_| !patches.is_empty()) {
         let surfaces = shown.shadow_surfaces.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -521,69 +494,26 @@ fn follow_lamps(
         bevy::log::info!("modern lamps: {}, {:.1} zones a lamp on average, {unknown} inside solid with no zone known; {listed}", map.len(), zones as f32 / map.len() as f32);
     }
     let side = atlas.side;
-    let pages = bake.as_ref().and_then(|_| page_layout(&data, side / ATLAS_UNITS)).map(|layout| {
-        place_pages(&mut data, &layout);
-        Arc::new(layout)
-    });
     let most = MOST_ATLAS_SIDE.load(Ordering::Relaxed);
-    (atlas.pool_side, atlas.pool_rows) = if pages.is_some() { ((2 * side).min(most).min(pages::MOST_POOL_WIDTH), most.min(pages::MOST_POOL_HEIGHT)) } else { (0, 0) };
-    let words = pages.as_ref().map_or(data.lists.len(), |layout| layout.table_end as usize);
-    atlas.book = Some(LampBuffers::of(&data, words, atlas.screen, &mut shader_buffers));
+    atlas.cube_top = (side / 4).clamp(cube_atlas::SMALLEST_SIDE, CUBE_TOP_SIDE);
+    atlas.book = Some(LampBuffers::of(&data, &mut shader_buffers));
+    atlas.lamp_zones = Arc::from(data.zone_masks.as_slice());
     atlas.lamps = map.len();
-    atlas.pages = pages;
-    // The pool's size follows the quality alone: a map keeps the last map's texture, whose pages its table never names.
-    let size = UVec2::new(atlas.pool_side, atlas.pool_rows);
+    // The size follows the quality alone, so a new map reuses the texture.
+    let size = UVec2::new((2 * side).min(most).min(MOST_ATLAS_WIDTH), (4 * side).min(most).min(MOST_ATLAS_HEIGHT));
     let kept = atlas.image.take().filter(|image| images.get(image).is_some_and(|image| image.size() == size));
-    atlas.image = (atlas.pool_rows > 0).then(|| kept.unwrap_or_else(|| new_atlas(&mut images, size.to_array(), TextureFormat::R16Float)));
-    let cells_end = atlas.pages.as_ref().map_or(data.lists.len(), |layout| layout.table_start as usize);
+    atlas.image = bake.is_some().then(|| kept.unwrap_or_else(|| new_atlas(&mut images, size.to_array(), TextureFormat::R16Float)));
     atlas.bake = bake.map(|mut bake| {
-        bake.keep_book(data.header, &data.records, &data.lists[data.header.cells_start as usize..cells_end]);
+        bake.keep_book(data.header, &data.records, &data.lists[data.header.cells_start as usize..]);
         Arc::new(bake)
     });
-}
-
-/// Remakes the lamp screen buffers for a new camera size, and grows the runs in place to what a frame asked for.
-fn fit_lamp_screen(
-    cameras: Query<&Camera, With<SceneView>>,
-    asked: Option<Res<lamp_screen::RunWordsAsked>>,
-    mut atlas: ResMut<LampAtlas>,
-    mut shader_buffers: ResMut<Assets<ShaderBuffer>>,
-) {
-    if let Some(size) = cameras.iter().next().and_then(Camera::physical_target_size).filter(|&size| size != atlas.screen) {
-        atlas.screen = size;
-        if let Some(buffers) = atlas.book.as_mut() {
-            [buffers.screen_tiles, buffers.screen_blocks] = screen_buffers(size, &mut shader_buffers);
-        }
-    }
-    let (Some(asked), Some(buffers)) = (asked, &atlas.book) else { return };
-    let runs = shader_buffers.get(&buffers.screen_blocks).map_or(0, ShaderBuffer::buffer_size);
-    let grown = lamp_screen::grown_runs(runs, asked.get());
-    if grown > runs
-        && let Some(mut blocks) = shader_buffers.get_mut(&buffers.screen_blocks)
-    {
-        blocks.resize_buffer(grown);
-    }
 }
 
 /// The widest scale on a lamp's light size: the cell lists' margins hold it, so no softness needs a new bake.
 const SOFTER_LIGHT_SIZE: f32 = 2.0;
 
-/// The scale Shadow softness puts on every lamp's light size: Sharper (none: hard, every texel a pixel wide or less),
-/// Realistic, Softer.
 fn light_size_scale(softness: u8) -> f32 {
     [0.0, 1.0, SOFTER_LIGHT_SIZE][usize::from(softness.min(2))]
-}
-
-/// Each lamp that holds its own shadow, then each sun square, gets its page table after the cell lists, within the book.
-fn page_layout(data: &BookData, unit: u32) -> Option<pages::PageLayout> {
-    let reaches: Vec<Option<f32>> = (0u32..).zip(&data.records).map(|(lamp, record)| (record.shadow_owner == lamp).then_some(record.shadow_reach)).collect();
-    pages::PageLayout::new(data.lists.len() as u32..cells::MOST_BOOK_WORDS as u32, unit, &reaches, pages::SUN_SQUARES)
-}
-
-fn place_pages(data: &mut BookData, layout: &pages::PageLayout) {
-    for (record, pages) in data.records.iter_mut().zip(&layout.lamps) {
-        record.pages = pages.map_or(UVec2::ZERO, |pages| UVec2::new(pages.first, u32::from(pages.levels)));
-    }
 }
 
 pub(crate) fn material_added<A: Asset>(events: Option<&Messages<AssetEvent<A>>>, cursor: &mut MessageCursor<AssetEvent<A>>) -> bool {
@@ -655,7 +585,7 @@ impl MaterialAtlas for LampAtlas {
         self.bake.as_ref().and_then(|_| self.image.clone())
     }
 
-    /// A map without lamps keeps the fallback book, screen and decal bins, but its sun squares' page tables and states.
+    /// A map without lamps keeps the fallback book and decal bins, but its lists and its states, which hold the sun squares.
     fn bound_buffers(&self) -> Option<LampBuffers> {
         let book = self.book.clone().unwrap_or_default();
         Some(if self.lamps > 0 { book } else { LampBuffers { lists: book.lists, states: book.states, ..LampBuffers::default() } })
@@ -723,7 +653,7 @@ pub(crate) enum LampSystems {
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LampRenderSystems {
-    Pages,
+    Atlas,
     States,
 }
 
@@ -733,30 +663,24 @@ impl Plugin for LampsPlugin {
         app.init_resource::<LampSky>();
         app.add_systems(Startup, add_fallback);
         app.configure_sets(Update, (LampSystems::Spawn, LampSystems::Brightness).chain().in_set(crate::RenderFollowSystems));
-        app.add_systems(Update, (follow_lamps, fit_lamp_screen).chain().in_set(LampSystems::Spawn));
+        app.add_systems(Update, follow_lamps.in_set(LampSystems::Spawn));
         follow_atlas::<LampAtlas>(app);
         app.add_systems(PostUpdate, follow_atlas_binding::<LampSky, BakedLight>.after(AtlasSizeSystems).before(AssetEventSystems));
         app.add_plugins((ExtractResourcePlugin::<LampAtlas>::default(), LampBrightnessPlugin, MoverCastsPlugin));
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
-        app.add_plugins((DecalBinsPlugin, ShadowMaskPlugin, SunLeavesPlugin, ScreenAoPlugin, SkyLightPlugin, lamp_screen::LampScreenPlugin));
-        let counts = PoolCounts::default();
-        app.insert_resource(counts.clone());
+        app.add_plugins((DecalBinsPlugin, ShadowMaskPlugin, SunLeavesPlugin, ScreenAoPlugin, SkyLightPlugin, sun_screen::SunScreenPlugin));
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
-            render.insert_resource(counts);
-            render.configure_sets(Render, (LampRenderSystems::Pages, LampRenderSystems::States).chain().in_set(RenderSystems::PrepareResources));
-            render.init_resource::<StaticCastersReady>();
+            render.configure_sets(Render, (LampRenderSystems::Atlas, LampRenderSystems::States).chain().in_set(RenderSystems::PrepareResources));
             render.init_resource::<LampStates>();
-            render.init_resource::<pages::PageDraws>();
-            render.init_resource::<page_pool::PoolState>();
-            render.add_systems(Render, (page_pool::run_page_pool.in_set(LampRenderSystems::Pages), write_lamp_states.in_set(LampRenderSystems::States)));
+            render.add_systems(Render, write_lamp_states.in_set(LampRenderSystems::States));
         }
     }
 
     fn finish(&self, app: &mut App) {
         if let Some(device) = app.world().get_resource::<RenderDevice>() {
-            // A power of two, so the page pool's slots across are a power of two too and a slot's corner is a mask and a shift.
+            // A power of two, which the atlas's tile sides and its sun tiles divide evenly.
             MOST_ATLAS_SIDE.store(1 << device.limits().max_texture_dimension_2d.ilog2(), Ordering::Relaxed);
         }
     }
@@ -825,11 +749,9 @@ mod tests {
 
     #[test]
     fn the_lamp_level_sets_the_atlas_side() {
-        let table: Vec<u32> = (0..=4).map(lamp_quality).map(|quality| quality.atlas_side).collect();
+        let table: Vec<u32> = (0..=4).map(atlas_side).collect();
         assert_eq!(table, [0, 4096, 4096, 8192, 8192]);
-        let texels: Vec<f32> = (1..=4).map(lamp_quality).map(|quality| quality.texel_pixels).collect();
-        assert_eq!(texels, [2.0, 1.5, 1.0, 0.75]);
-        assert_eq!(lamp_quality(9), lamp_quality(4));
+        assert_eq!(atlas_side(9), atlas_side(4));
     }
 
     #[test]

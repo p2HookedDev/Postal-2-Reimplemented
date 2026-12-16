@@ -99,10 +99,6 @@ pub struct TerrainLayers {
     pub lamp_lists: Handle<ShaderBuffer>,
     #[storage(138, read_only, binding_array(152))]
     pub lamp_states: Handle<ShaderBuffer>,
-    #[storage(139, read_only, binding_array(153))]
-    pub screen_tiles: Handle<ShaderBuffer>,
-    #[storage(140, read_only, binding_array(154))]
-    pub screen_blocks: Handle<ShaderBuffer>,
     #[storage(141, read_only, binding_array(155))]
     pub decal_bins: Handle<ShaderBuffer>,
     pub sky: bool,

@@ -87,8 +87,6 @@ impl Plugin for ShaderLibraryPlugin {
             "material_tables.wesl",
             "lamp_book.wesl",
             "lamp_tiles.wesl",
-            "page_marks.wesl",
-            "lamp_pages.wesl",
             "lamp_cache.wesl",
             LAMP_LOOP_FILE,
             "lamp_fragment.wesl",
@@ -174,7 +172,6 @@ pub(crate) enum ShaderDef {
     PoolMirror,
     GlassMirror,
     ScreenSun,
-    ScreenLamps,
     ScreenProbed,
     CachedLamps,
     RetailLight,
@@ -184,7 +181,6 @@ pub(crate) enum ShaderDef {
     CombinerStages,
     SubgroupLamps,
     ClipDistances,
-    PageBounds,
 }
 
 impl ShaderDef {
@@ -199,7 +195,6 @@ impl ShaderDef {
             Self::PoolMirror => "POOL_MIRROR",
             Self::GlassMirror => "GLASS_MIRROR",
             Self::ScreenSun => "SCREEN_SUN",
-            Self::ScreenLamps => "SCREEN_LAMPS",
             Self::ScreenProbed => "SCREEN_PROBED",
             Self::CachedLamps => "CACHED_LAMPS",
             Self::RetailLight => "RETAIL_LIGHT",
@@ -209,7 +204,6 @@ impl ShaderDef {
             Self::CombinerStages => "COMBINER_STAGES",
             Self::SubgroupLamps => "SUBGROUP_LAMPS",
             Self::ClipDistances => "CLIP_DISTANCES",
-            Self::PageBounds => "PAGE_BOUNDS",
         }
     }
 }
@@ -274,7 +268,6 @@ pub(crate) enum Mark {
     GlassMirror,
     EarlyDepth,
     ScreenSun(Prepassed),
-    ScreenLamps,
     RetailLight,
     DebugViews,
     Class(LayersHeld),
@@ -301,7 +294,6 @@ impl Mark {
         Self::GlassMirror,
         Self::EarlyDepth,
         Self::ScreenSun(Prepassed::Own),
-        Self::ScreenLamps,
         Self::RetailLight,
         Self::DebugViews,
         Self::Class(LayersHeld::Alone),
@@ -339,7 +331,6 @@ pub(crate) fn apply_marks(descriptor: &mut RenderPipelineDescriptor, mesh_key: M
             Mark::GlassMirror => mark_glass_mirror(descriptor, mesh_key, key),
             Mark::EarlyDepth => test_depth_early(descriptor, mesh_key, key),
             Mark::ScreenSun(prepassed) => mark_over_screen(descriptor, mesh_key, key, prepassed, ShaderDef::ScreenSun),
-            Mark::ScreenLamps => mark_over_screen(descriptor, mesh_key, key, Prepassed::Own, ShaderDef::ScreenLamps),
             Mark::RetailLight => push_fragment_def(descriptor, key.light == LightSource::Retail, ShaderDef::RetailLight),
             Mark::DebugViews => push_fragment_def(descriptor, key.debug == DebugShading::Compiled, ShaderDef::DebugViews),
             Mark::Class(held) => write_class_in_prepass(descriptor, held),
@@ -416,7 +407,7 @@ pub(crate) fn sky_view_defs(descriptor: &mut RenderPipelineDescriptor) {
     }
 }
 
-/// The normal map slot holds lamp screen shadows; Bevy's def for one would stop back faces flipping normals.
+/// The normal map slot holds the screen texture; Bevy's def for one would stop back faces flipping normals.
 fn unmark_normal_map(descriptor: &mut RenderPipelineDescriptor) {
     if let Some(fragment) = descriptor.fragment.as_mut() {
         fragment.shader_defs.retain(|def| !matches!(def, ShaderDefVal::Bool(name, _) if name.starts_with("STANDARD_MATERIAL_NORMAL_MAP")));
@@ -622,35 +613,33 @@ mod tests {
     }
 
     #[test]
-    fn only_the_world_cameras_opaque_and_masked_surfaces_read_the_screen_sun_and_lamps_and_blended_ones_probe_it() {
+    fn only_the_world_cameras_opaque_and_masked_surfaces_read_the_screen_sun_and_blended_ones_probe_it() {
         use bevy::render::render_resource::VertexState;
         let world = world();
         let both =MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::BLEND_OPAQUE;
         let bindless: &[&str] = &["BINDLESS"];
-        for (mark, screen) in [(Mark::ScreenSun(Prepassed::Own), ShaderDef::ScreenSun), (Mark::ScreenLamps, ShaderDef::ScreenLamps)] {
-            let marked = |mesh_key: MeshPipelineKey, key: SkyKey, vertex: &[&'static str], fragment: &[&'static str]| {
-                let mut descriptor = RenderPipelineDescriptor {
-                    vertex: VertexState { shader_defs: vertex.iter().map(|&def| ShaderDefVal::from(def)).collect(), ..Default::default() },
-                    fragment: Some(FragmentState { shader_defs: fragment.iter().map(|&def| ShaderDefVal::from(def)).collect(), ..Default::default() }),
-                    ..Default::default()
-                };
-                apply_marks(&mut descriptor, mesh_key, key, &[mark]);
-                descriptor.fragment.expect("a fragment stage").shader_defs.contains(&ShaderDefVal::from(screen))
+        let marked = |mesh_key: MeshPipelineKey, key: SkyKey, vertex: &[&'static str], fragment: &[&'static str]| {
+            let mut descriptor = RenderPipelineDescriptor {
+                vertex: VertexState { shader_defs: vertex.iter().map(|&def| ShaderDefVal::from(def)).collect(), ..Default::default() },
+                fragment: Some(FragmentState { shader_defs: fragment.iter().map(|&def| ShaderDefVal::from(def)).collect(), ..Default::default() }),
+                ..Default::default()
             };
-            assert!(marked(both, world, &[], bindless));
-            assert!(marked(both | MeshPipelineKey::MAY_DISCARD, world, &[], bindless));
-            assert!(!marked(both, world, &[], &[]));
-            assert!(!marked(both, world, &["PREPASS_PIPELINE"], bindless));
-            assert!(!marked(both, SkyKey { sky: true, ..world }, &[], bindless));
-            assert!(!marked(both, SkyKey { pass: PassState { depth_write: Some(false), ..world.pass }, ..world }, &[], bindless));
-            assert!(!marked(both, SkyKey { pass: PassState { no_depth_test: true, ..world.pass }, ..world }, &[], bindless));
-            assert!(!marked(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::BLEND_OPAQUE, world, &[], bindless));
-            assert!(!marked(both | MeshPipelineKey::from_msaa_samples(4), world, &[], bindless));
-            assert!(marked(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::BLEND_ALPHA, world, &[], bindless));
-        }
+            apply_marks(&mut descriptor, mesh_key, key, &[Mark::ScreenSun(Prepassed::Own)]);
+            descriptor.fragment.expect("a fragment stage").shader_defs.contains(&ShaderDefVal::from(ShaderDef::ScreenSun))
+        };
+        assert!(marked(both, world, &[], bindless));
+        assert!(marked(both | MeshPipelineKey::MAY_DISCARD, world, &[], bindless));
+        assert!(!marked(both, world, &[], &[]));
+        assert!(!marked(both, world, &["PREPASS_PIPELINE"], bindless));
+        assert!(!marked(both, SkyKey { sky: true, ..world }, &[], bindless));
+        assert!(!marked(both, SkyKey { pass: PassState { depth_write: Some(false), ..world.pass }, ..world }, &[], bindless));
+        assert!(!marked(both, SkyKey { pass: PassState { no_depth_test: true, ..world.pass }, ..world }, &[], bindless));
+        assert!(!marked(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::BLEND_OPAQUE, world, &[], bindless));
+        assert!(!marked(both | MeshPipelineKey::from_msaa_samples(4), world, &[], bindless));
+        assert!(marked(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::BLEND_ALPHA, world, &[], bindless));
         let probed = |mesh_key: MeshPipelineKey| {
             let mut descriptor = RenderPipelineDescriptor { fragment: Some(FragmentState { shader_defs: vec![ShaderDef::Bindless.into()], ..Default::default() }), ..Default::default() };
-            apply_marks(&mut descriptor, mesh_key, world, &[Mark::ScreenSun(Prepassed::Own), Mark::ScreenLamps]);
+            apply_marks(&mut descriptor, mesh_key, world, &[Mark::ScreenSun(Prepassed::Own)]);
             let defs = &descriptor.fragment.expect("a fragment stage").shader_defs;
             defs.iter().filter(|&def| *def == ShaderDefVal::from(ShaderDef::ScreenProbed)).count()
         };
@@ -676,12 +665,6 @@ mod tests {
         assert!(!marked(Mark::ACTOR, prepassed | MeshPipelineKey::BLEND_ALPHA, Some(Face::Back)));
         assert!(marked(Mark::TERRAIN_LAYER, prepassed | MeshPipelineKey::BLEND_ALPHA, None));
         assert!(marked(Mark::TERRAIN_LAYER, opaque, None));
-    }
-
-    #[test]
-    fn only_the_world_marks_read_the_lamp_screen() {
-        let lamp_screen = [Mark::WORLD, Mark::ACTOR, Mark::TERRAIN, Mark::TERRAIN_LAYER, Mark::DECALS].map(|marks| marks.iter().any(|mark| matches!(mark, Mark::ScreenLamps)));
-        assert_eq!(lamp_screen, [true, false, false, false, false]);
     }
 
     #[test]

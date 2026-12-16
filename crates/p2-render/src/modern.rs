@@ -345,13 +345,9 @@ fn sun_place(direction: Vec3) -> Transform {
 
 const NO_SUN_DIRECTION: Vec3 = Vec3::new(-0.458088, -0.814379, -0.356291);
 
-pub(crate) fn sun_quality(level: u8) -> (usize, usize) {
-    match level {
-        0 | 1 => (1024, 3),
-        2 => (2048, 3),
-        3 => (2048, 4),
-        _ => (4096, 4),
-    }
+/// The sun's level squares the Shadow quality keeps.
+pub(crate) fn sun_levels(level: u8) -> usize {
+    if level >= 3 { 4 } else { 3 }
 }
 
 const MOVER_SHADOW_REACH: f32 = 4096.0;

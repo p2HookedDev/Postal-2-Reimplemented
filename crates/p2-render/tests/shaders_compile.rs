@@ -11,7 +11,7 @@ use wesl_sources::{BEVY, Sources, options, ours};
 const PROJECTOR: &str = "projector";
 const BEFORE_BATCH_TWO: &str = "e4a32cfb";
 
-const ENTRIES: [(&str, &[&str]); 106] = [
+const ENTRIES: [(&str, &[&str]); 100] = [
     ("actor_light", &["ACTOR_SHADING"]),
     ("lightmapped", &["LIGHTMAP"]),
     ("mesh_light", &[]),
@@ -99,10 +99,7 @@ const ENTRIES: [(&str, &[&str]); 106] = [
     ("screen_ao", &["LAMP_PASS_BINDINGS"]),
     ("screen_header", &[]),
     ("sky_light", &[]),
-    ("lamp_screen", &["LAMP_PASS_BINDINGS", "PAGE_BOUNDS"]),
-    ("sun_screen", &["LAMP_PASS_BINDINGS", "PAGE_BOUNDS"]),
-    ("page_scatter", &[]),
-    ("page_bounds", &[]),
+    ("sun_screen", &["LAMP_PASS_BINDINGS"]),
     ("reflections_prepass", &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS"]),
     ("reflections_prepass", &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS", "ACTOR_SHADING"]),
     ("lightmapped", &["LIGHTMAP", "COMBINER_STAGES"]),
@@ -112,12 +109,9 @@ const ENTRIES: [(&str, &[&str]); 106] = [
     ("blended", &["COMBINER_STAGES"]),
     ("actor_light", &["ACTOR_SHADING", "COMBINER_STAGES"]),
     ("actor_light", &["OVERLAY_ACTOR", "ACTOR_SHADING", "COMBINER_STAGES", "SUBGROUP_LAMPS"]),
-    ("lightmapped", &["LIGHTMAP", "SCREEN_LAMPS"]),
-    ("lightmapped", &["LIGHTMAP", "SCREEN_LAMPS", "DEBUG_VIEWS"]),
-    ("lightmapped", &["LIGHTMAP", "VERTEX_COLORS", "CACHED_LAMPS", "SCREEN_LAMPS"]),
-    ("lightmapped", &["LIGHTMAP", "VERTEX_COLORS", "CACHED_LAMPS", "SCREEN_LAMPS", "DEBUG_VIEWS", "SUBGROUP_LAMPS"]),
-    ("mesh_light", &["SCREEN_LAMPS"]),
-    ("mesh_light", &["VERTEX_COLORS", "SCREEN_LAMPS", "DEBUG_VIEWS", "SUBGROUP_LAMPS"]),
+    ("lightmapped", &["LIGHTMAP", "DEBUG_VIEWS"]),
+    ("lightmapped", &["LIGHTMAP", "VERTEX_COLORS", "CACHED_LAMPS", "DEBUG_VIEWS", "SUBGROUP_LAMPS"]),
+    ("mesh_light", &["VERTEX_COLORS", "DEBUG_VIEWS", "SUBGROUP_LAMPS"]),
 ];
 
 struct Projector<'a> {

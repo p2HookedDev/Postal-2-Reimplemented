@@ -20,8 +20,6 @@ import package::p2_render::sun_shadow::{sun_faced, sun_seen};
 import package::p2_render::shadow_common::{ROOFED_SKY, ShadowLookup, world_lookup};
 import package::p2_render::relief::base_relief;
 import package::p2_render::lamp_fragment::lamp_light;
-@if(DEBUG_VIEWS)
-import package::p2_render::lamp_loop::strongest_lamp;
 import package::p2_render::screen_reads::{SCREEN_DEPTH_UNREAD, screen_ao, screen_header, screen_sky_fill, screen_sky_mean, screen_sky_reflect};
 @if(SCREEN_SUN)
 import package::p2_render::screen_reads::{on_screen_surface, screen_sun};
@@ -93,8 +91,6 @@ struct ModernLight {
 // debug_view.rs holds the same numbers.
 const DEBUG_VIEW_SHIFT: u32 = 12u;
 const POOL_SUN_VIEW: u32 = 11u;
-const LAMP_SCREEN_VIEW: u32 = 12u;
-const LAMP_PAGES_VIEW: u32 = 13u;
 const CONTACT_VIEW: u32 = 14u;
 const DIRECT_VIEW: u32 = 15u;
 const DEBUG_GREY: f32 = 0.5;
@@ -117,7 +113,7 @@ fn pooled_surface(surface: vec3<f32>, pool: Pool) -> vec3<f32> {
 }
 
 fn modern_light(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, bumped: vec3<f32>, cast_normal: vec3<f32>, flag: f32, blend: vec4<f32>, darken: bool, pool: Pool, lookup: ShadowLookup) -> ModernLight {
-    return modern_lamps(modern_seen(in, pbr_input, sun, normal, flag, lookup), in, normal, bumped, cast_normal, flag, blend, darken, pool, lookup);
+    return modern_lamps(modern_seen(in, pbr_input, sun, normal, flag, lookup), in, normal, bumped, cast_normal, flag, blend, darken, pool);
 }
 
 fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, flag: f32, lookup: ShadowLookup) -> ModernLight {
@@ -169,7 +165,7 @@ fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32
     return light;
 }
 
-fn modern_lamps(seen: ModernLight, in: VertexOutput, normal: vec3<f32>, bumped: vec3<f32>, cast_normal: vec3<f32>, flag: f32, blend: vec4<f32>, darken: bool, pool: Pool, lookup: ShadowLookup) -> ModernLight {
+fn modern_lamps(seen: ModernLight, in: VertexOutput, normal: vec3<f32>, bumped: vec3<f32>, cast_normal: vec3<f32>, flag: f32, blend: vec4<f32>, darken: bool, pool: Pool) -> ModernLight {
     var light = seen;
     var standing = pool;
     if darken {
@@ -179,7 +175,7 @@ fn modern_lamps(seen: ModernLight, in: VertexOutput, normal: vec3<f32>, bumped: 
     light.surface = pooled_surface(classed_surface(flag, blend), standing);
     light.lit_normal = wet_normal(bumped, standing);
     light.shine_gain = shine_gain(standing, light.position, light.lit_normal);
-    light.lamps = in_contact(lamp_light(in, light.position, light.lit_normal, cast_normal, light.gloss, light.surface, flag, lookup), light.contact);
+    light.lamps = in_contact(lamp_light(in, light.position, light.lit_normal, cast_normal, light.gloss, light.surface, flag), light.contact);
     light.pool = standing;
     light.glow = vec3(0.0);
     return light;
@@ -229,7 +225,7 @@ fn shade_wet(incoming: ModernLight, layers: ShaderLayers, color: vec4<f32>, wet:
 fn modern_surface(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, layers: ShaderLayers, color: vec4<f32>, wet: vec3<f32>, darken: bool, see_through: bool, pool: Pool, glow: vec3<f32>, dynamic: vec3<f32>, base_uv: vec2<f32>) -> vec4<f32> {
     let seen = modern_seen(in, pbr_input, sun, normal, layers.detail.z, world_lookup());
     let bumped = base_relief(in, pbr_input, normal, layers.detail.z, base_uv);
-    var incoming = modern_lamps(seen, in, normal, bumped, normal, layers.detail.z, layers.blend, darken, pool, world_lookup());
+    var incoming = modern_lamps(seen, in, normal, bumped, normal, layers.detail.z, layers.blend, darken, pool);
     incoming.glow = glow;
     return shade_wet(incoming, layers, color, wet, bumped, darken, see_through, dynamic);
 }
@@ -308,16 +304,6 @@ fn debug_shade(incoming: ModernLight, color: vec4<f32>, normal: vec3<f32>, dynam
         case 6u: { shown = grey * fills; }
         case 7u: { shown = vec3(incoming.occlusion); }
         case 8u: { shown = normal * 0.5 + 0.5; }
-        // The strongest lamp's shadow as drawn in red and blue (the lamp screen's, or on a BSP light map the editor's
-        // bits), the pool's inline lookup in green: grey where they agree, blue where neither drew one.
-        case LAMP_SCREEN_VIEW: {
-@if(DEBUG_VIEWS)
-            shown = select(vec3(strongest_lamp.screen_shadow, strongest_lamp.shadow, strongest_lamp.screen_shadow), vec3(0.1, 0.2, 0.9), strongest_lamp.screen_shadow < 0.0);
-        }
-        case LAMP_PAGES_VIEW: {
-@if(DEBUG_VIEWS)
-            shown = strongest_lamp.page;
-        }
         // The sun's shadow as drawn, from the screen sun where it is written, in red and blue; the inline lookup's in
         // green: grey where they agree.
         case POOL_SUN_VIEW: {

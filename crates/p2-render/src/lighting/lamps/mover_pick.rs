@@ -538,7 +538,7 @@ pub(super) fn pick_mover_casts(
     let Some(bake) = atlas.bake.as_deref() else { return empty(&mut out) };
     let Some(eye) = scene_eye(&cameras) else { return empty(&mut out) };
     let walls = level.as_deref().and_then(|level| level.0.as_deref()).zip(shown.as_deref().map(|shown| shown.origin));
-    let toward_sun = suns.iter().filter(|_| atlas.pool_on()).find(|(_, casts)| casts.0).map(|(place, _)| place.back().as_vec3()).filter(|toward| toward.y > 0.0);
+    let toward_sun = suns.iter().filter(|_| atlas.image.is_some()).find(|(_, casts)| casts.0).map(|(place, _)| place.back().as_vec3()).filter(|toward| toward.y > 0.0);
     let sight = Sight::new(cameras.iter().next().map(|(transform, projection, _)| (transform, projection)), child_sight.as_deref(), seen_zones.as_deref(), walls, toward_sun);
 
     state.choose_lamps(eye, time.delta_secs(), &sight, bake);
