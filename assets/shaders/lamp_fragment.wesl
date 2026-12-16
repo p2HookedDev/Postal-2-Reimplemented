@@ -3,12 +3,14 @@ import package::p2_render::modern_base::{LampLight, to_eye};
 import package::p2_render::shadow_common::ShadowLookup;
 import package::p2_render::lamp_book::{Book, book_header, book_of, lamp_list};
 @if(CACHED_LAMPS)
-import package::p2_render::lamp_cache::{fragment_book, fragment_header, fragment_patch, patch_zones, retail_walk};
+import package::p2_render::lamp_cache::{fragment_book, fragment_header, fragment_patch, patch_zones};
 import package::p2_render::lamp_loop::{lamp_sum, no_lamps};
 @if(SCREEN_LAMPS || DEBUG_VIEWS)
 import package::p2_render::lamp_book::screen_across;
 @if(SCREEN_LAMPS)
 import package::p2_render::lamp_book::screen_run;
+@if(SCREEN_LAMPS)
+import package::p2_render::screen_reads::on_screen_surface;
 @if(DEBUG_VIEWS)
 import package::p2_render::lamp_book::screen_visibility;
 @if(DEBUG_VIEWS)
@@ -24,29 +26,21 @@ fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: 
 @else
     let header = book_header(book);
 @if(CACHED_LAMPS)
-    var zones = patch_zones(book, header, fragment_patch);
+    let zones = patch_zones(book, header, fragment_patch);
 @else
-    var zones = vec2(0u);
-    var walk = vec4(0u);
-@if(CACHED_LAMPS)
-    walk = retail_walk(in, book, header, fragment_patch, position);
-    let retail = walk.w != 0u;
-    if retail {
-        zones = vec2(0u);
-    } else {
-        let list = lamp_list(book, header, position);
-        walk = vec4(list, 0u, 0u);
+    let zones = vec2(0u);
+    let list = lamp_list(book, header, position);
+    var walk = vec4(list, 0u, 0u);
 @if(SCREEN_LAMPS) {
-        let across = screen_across(book, view.frame_count, view.clip_from_world[3]);
-        if across != 0u {
-            let run = screen_run(book, across, vec2<u32>(in.position.xy), list.x);
-            walk = select(walk, run, run.z != 0u);
-        }
-}
+    let across = screen_across(book, view.frame_count, view.clip_from_world[3]);
+    if across != 0u && on_screen_surface(in.position) {
+        let run = screen_run(book, across, vec2<u32>(in.position.xy), list.x);
+        walk = select(walk, run, run.z != 0u);
     }
+}
     let lamps = lamp_sum(book, walk, header.lamp_count, zones, position, normal, ground, gloss, surface.x, flag, lookup, view.world_position.xyz, to_eye(position));
 @if(DEBUG_VIEWS) {
-    if strongest_lamp.strength > 0.0 && !retail {
+    if strongest_lamp.strength > 0.0 {
         strongest_lamp.screen_shadow = screen_shadow(book, vec2<u32>(in.position.xy), strongest_lamp.record);
     }
 }

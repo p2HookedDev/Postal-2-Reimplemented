@@ -3,7 +3,7 @@ use std::mem;
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::math::{UVec2, UVec3, Vec3, Vec4};
 use bevy::render::render_resource::ShaderType;
-use bevy::render::storage::ShaderBuffer;
+use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 
 use super::cells::{BOOK_WIDTH, DECAL_BIN_ROWS};
 use super::lamp_screen::screen_bytes;
@@ -25,7 +25,6 @@ pub(super) struct BookHeader {
     pub surfaces_start: u32,
     pub patches_start: u32,
     pub cells_start: u32,
-    pub light_maps_start: u32,
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -106,6 +105,14 @@ pub(crate) struct LampBuffers {
 fn filled(label: &'static str, mut bytes: Vec<u8>) -> ShaderBuffer {
     bytes.resize(bytes.len().max(SMALLEST_BUFFER), 0);
     ShaderBuffer { label: label.into(), ..ShaderBuffer::new(bytes, RenderAssetUsages::RENDER_WORLD) }
+}
+
+/// `buffer` grown to `size` bytes past its data, which the GPU zeroes rather than the CPU sending them.
+fn longer(mut buffer: ShaderBuffer, size: u64) -> ShaderBuffer {
+    if let ShaderBufferData::Initialized { buffer_size, .. } = &mut buffer.data {
+        *buffer_size = (*buffer_size).max(size);
+    }
+    buffer
 }
 
 /// The GPU zeroes a buffer made without data.
@@ -208,11 +215,12 @@ pub(super) fn states_bytes(head: &StatesHead, data: &StatesData) -> Vec<u8> {
 }
 
 impl LampBuffers {
-    pub(super) fn of(data: &BookData, screen: UVec2, buffers: &mut Assets<ShaderBuffer>) -> Self {
+    /// `words`: the lists' whole length, past `data.lists` the page table, which starts empty and is zeroed by the GPU.
+    pub(super) fn of(data: &BookData, words: usize, screen: UVec2, buffers: &mut Assets<ShaderBuffer>) -> Self {
         let [screen_tiles, screen_blocks] = screen_buffers(screen, buffers);
         Self {
             book: buffers.add(filled("lamp book", [&shader_bytes(&data.header)[..], &shader_bytes(&data.records), bytemuck::cast_slice(&data.zone_masks)].concat())),
-            lists: buffers.add(filled("lamp lists", bytemuck::cast_slice(&data.lists).to_vec())),
+            lists: buffers.add(longer(filled("lamp lists", bytemuck::cast_slice(&data.lists).to_vec()), 4 * words as u64)),
             states: buffers.add(filled("lamp states", states_bytes(&StatesHead::default(), &StatesData::new(data.records.len())))),
             screen_tiles,
             screen_blocks,
@@ -233,7 +241,7 @@ mod tests {
 
     #[test]
     fn rust_structs_match_the_shader_structs() {
-        shader_layout!(BookHeader as "BookHeader" in FILE, { grid_origin, cell, grid_sides, lamp_count, surfaces_start, patches_start, cells_start, light_maps_start });
+        shader_layout!(BookHeader as "BookHeader" in FILE, { grid_origin, cell, grid_sides, lamp_count, surfaces_start, patches_start, cells_start });
         shader_layout!(LampRecord as "LampRecord" in FILE, { position, radius, color, spot_axis, spot_scale, spot_offset, source_size, pages, shadow_size, shadow_reach, shadow_owner });
         shader_layout!(LampState as "LampState" in FILE, { fade, brightness });
         shader_layout!(SquareRecord as "SunSquare" in FILE, { right, middle_x, up, middle_y, toward, half_width, height, first, levels, finest });

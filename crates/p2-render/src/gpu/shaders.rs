@@ -175,6 +175,7 @@ pub(crate) enum ShaderDef {
     GlassMirror,
     ScreenSun,
     ScreenLamps,
+    ScreenProbed,
     CachedLamps,
     RetailLight,
     DebugViews,
@@ -199,6 +200,7 @@ impl ShaderDef {
             Self::GlassMirror => "GLASS_MIRROR",
             Self::ScreenSun => "SCREEN_SUN",
             Self::ScreenLamps => "SCREEN_LAMPS",
+            Self::ScreenProbed => "SCREEN_PROBED",
             Self::CachedLamps => "CACHED_LAMPS",
             Self::RetailLight => "RETAIL_LIGHT",
             Self::DebugViews => "DEBUG_VIEWS",
@@ -466,11 +468,14 @@ fn test_depth_early(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPip
 }
 
 fn mark_over_screen(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey, prepassed: Prepassed, def: ShaderDef) {
-    let screen = mesh_key.contains(MeshPipelineKey::NORMAL_PREPASS) && mesh_key.msaa_samples() == 1;
+    let screen = mesh_key.contains(MeshPipelineKey::NORMAL_PREPASS) && mesh_key.msaa_samples() == 1 && fragment_has(descriptor, ShaderDef::Bindless);
     // A draw without its own depth write and test may sit over another surface's prepass pixel.
     let own_depth = matches!(prepassed, Prepassed::Coplanar) || (key.pass.depth_write != Some(false) && !key.pass.no_depth_test);
-    let wanted = screen && own_depth && over_prepass(descriptor, mesh_key, key, prepassed) && fragment_has(descriptor, ShaderDef::Bindless);
+    let wanted = screen && own_depth && over_prepass(descriptor, mesh_key, key, prepassed);
     push_fragment_def(descriptor, wanted, def);
+    let probed = screen && !wanted && matches!(prepassed, Prepassed::Own) && is_alpha_blend(mesh_key) && !key.sky && is_main(descriptor) && mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS);
+    push_fragment_def(descriptor, probed, def);
+    push_fragment_def(descriptor, probed && !fragment_has(descriptor, ShaderDef::ScreenProbed), ShaderDef::ScreenProbed);
 }
 
 pub(crate) fn mark_cached_lamps(descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef) {
@@ -617,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_world_cameras_opaque_and_masked_surfaces_read_the_screen_sun_and_lamps() {
+    fn only_the_world_cameras_opaque_and_masked_surfaces_read_the_screen_sun_and_lamps_and_blended_ones_probe_it() {
         use bevy::render::render_resource::VertexState;
         let world = world();
         let both =MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::BLEND_OPAQUE;
@@ -641,8 +646,15 @@ mod tests {
             assert!(!marked(both, SkyKey { pass: PassState { no_depth_test: true, ..world.pass }, ..world }, &[], bindless));
             assert!(!marked(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::BLEND_OPAQUE, world, &[], bindless));
             assert!(!marked(both | MeshPipelineKey::from_msaa_samples(4), world, &[], bindless));
-            assert!(!marked(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::BLEND_ALPHA, world, &[], bindless));
+            assert!(marked(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::BLEND_ALPHA, world, &[], bindless));
         }
+        let probed = |mesh_key: MeshPipelineKey| {
+            let mut descriptor = RenderPipelineDescriptor { fragment: Some(FragmentState { shader_defs: vec![ShaderDef::Bindless.into()], ..Default::default() }), ..Default::default() };
+            apply_marks(&mut descriptor, mesh_key, world, &[Mark::ScreenSun(Prepassed::Own), Mark::ScreenLamps]);
+            let defs = &descriptor.fragment.expect("a fragment stage").shader_defs;
+            defs.iter().filter(|&def| *def == ShaderDefVal::from(ShaderDef::ScreenProbed)).count()
+        };
+        assert_eq!([probed(both), probed(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::BLEND_ALPHA)], [0, 1], "a blended draw probes the prepass, once");
     }
 
     #[test]

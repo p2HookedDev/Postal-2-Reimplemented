@@ -8,6 +8,7 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{Camera, Camera3d, RenderTarget};
 use bevy::color::LinearRgba;
 use bevy::ecs::observer::On;
+use bevy::ecs::world::World;
 use bevy::image::Image;
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::math::{Quat, Vec3};
@@ -22,7 +23,12 @@ use p2_render::lighting::actor_light::{ActorLitMaterial, HardwareLightUniform, H
 use p2_render::world::mesh_light::{DynamicLit, MeshLitMaterial};
 use bevy::light::AmbientLight;
 use p2_handoff::ObjectId;
+use p2_assets::LightMap;
 use p2_host::settings::{MODERN_GRAPHICS, Settings};
+use p2_render::lighting::lamps::grid::{ShadowSurface, Sides};
+use p2_render::world::lightmapped::{BakedLight, LightmappedMaterial, LightmappedPlugin};
+use p2_math::Rotator;
+use p2_render_cpu::{LightEffect, MeshLight};
 use p2_render::lighting::actor_light::LightEnvironment;
 use p2_render::lighting::lamps::LampsPlugin;
 use p2_render::world::view::{FollowActor, MOVER_LAYER, SUN_VIEW_LAYER, SceneView, ShownScene};
@@ -49,6 +55,41 @@ enum Ground {
     StaticMesh,
     Indoor,
     Actor,
+    Bsp(SunRoof),
+}
+
+const SUNLIGHT: i32 = 5;
+
+#[derive(Clone, Copy, PartialEq)]
+enum SunRoof {
+    Open,
+    OverNearHalf,
+}
+
+fn near_half_roof() -> Vec<[[f32; 3]; 3]> {
+    let corner = |x: f32, z: f32| [x, 10.0, z];
+    vec![[corner(2.0, -40.0), corner(40.0, -40.0), corner(40.0, 40.0)], [corner(2.0, -40.0), corner(40.0, 40.0), corner(2.0, 40.0)]]
+}
+
+fn spawn_bsp_ground(world: &mut World, base: StandardMaterial, flag: f32, placed: Transform) {
+    let mut extension = BakedLight::default();
+    extension.layers.detail.z = flag;
+    let material = world.resource_mut::<Assets<LightmappedMaterial>>().add(LightmappedMaterial { base, extension });
+    let grid = |x: f32, z: f32| [0.0, (x + 30.0) / 16.0, (z + 30.0) / 16.0, 2.0];
+    let mut charted = quad(30.0, 0.0, 1.0);
+    charted.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![grid(-30.0, 30.0), grid(30.0, 30.0), grid(30.0, -30.0), grid(-30.0, -30.0)]);
+    let charted = world.resource_mut::<Assets<Mesh>>().add(charted);
+    world.spawn((Mesh3d(charted), MeshMaterial3d(material), placed));
+}
+
+fn ground_light_map() -> LightMap {
+    let mut world_to_light_map = [0.0; 16];
+    (world_to_light_map[0], world_to_light_map[5], world_to_light_map[12], world_to_light_map[13]) = (1.0 / 7.5, 1.0 / 7.5, 4.0, 4.0);
+    LightMap { texture: 0, surface: 0, zone: 0, offset: [0; 2], size: [8, 8], world_to_light_map, base: [-30.0, -30.0, 0.0], axis_x: [7.5, 0.0, 0.0], axis_y: [0.0, 7.5, 0.0], bitmaps: Vec::new() }
+}
+
+fn ground_chart() -> ShadowSurface {
+    ShadowSurface { origin: [-30.0, 0.0, -30.0], u: [1.0, 0.0, 0.0], v: [0.0, 0.0, 1.0], normal: [0.0, 1.0, 0.0], size: [5, 5], sides: Sides::One }
 }
 
 fn ground_under_and_beside(modern: bool, ground_kind: Ground) -> (u8, u8) {
@@ -60,12 +101,29 @@ fn ground_with_flag(flag: f32, ground_kind: Ground) -> (u8, u8) {
     let seen = RenderLayers::from_layers(&[0, SUN_VIEW_LAYER]);
     let mut app = App::new();
     common::headless_renderer(&mut app);
-    app.add_plugins((p2_render::world::mesh_light::MeshLightPlugin, p2_render::lighting::actor_light::ActorLightPlugin, LampsPlugin, WorldPassPlugin));
+    app.add_plugins((p2_render::world::mesh_light::MeshLightPlugin, p2_render::lighting::actor_light::ActorLightPlugin, LightmappedPlugin, LampsPlugin, WorldPassPlugin));
+    let bsp = matches!(ground_kind, Ground::Bsp(_));
     app.insert_resource(Settings::read(|query| if query == MODERN_GRAPHICS { "True".to_owned() } else { String::new() }));
-    let environment = LightEnvironment::new(FxHashMap::default(), vec![[0.0; 3]], 1.0);
-    app.insert_resource(ShownScene { lighting: Some(Arc::new(environment)), ..ShownScene::default() });
-    let level_casters = if ground_kind == Ground::StaticMesh { common::roof(CASTER_HALF, CASTER_HEIGHT).to_vec() } else { Vec::new() };
-    app.insert_resource(common::level_casting(&level_casters));
+    let mut lights = FxHashMap::default();
+    if bsp {
+        let down = Rotator { pitch: -16384, yaw: 0, roll: 0 };
+        lights.insert(SUNLIGHT, MeshLight { effect: LightEffect::Sunlight, brightness: 128.0, rotation: down, ..MeshLight::default() });
+    }
+    let environment = LightEnvironment::new(lights, vec![[0.0; 3]], 1.0);
+    let shadow_surfaces: Arc<[ShadowSurface]> = if bsp { Arc::new([ground_chart()]) } else { Arc::new([]) };
+    app.insert_resource(ShownScene { lighting: Some(Arc::new(environment)), shadow_surfaces, ..ShownScene::default() });
+    let level_casters = match ground_kind {
+        Ground::StaticMesh => common::roof(CASTER_HALF, CASTER_HEIGHT).to_vec(),
+        Ground::Bsp(SunRoof::OverNearHalf) => near_half_roof(),
+        _ => Vec::new(),
+    };
+    let mut level = common::level_casting(&level_casters);
+    if bsp
+        && let Some(collision) = level.0.as_mut().and_then(Arc::get_mut)
+    {
+        collision.model.light_maps = vec![ground_light_map()];
+    }
+    app.insert_resource(level);
     app.finish();
     app.cleanup();
     let world = app.world_mut();
@@ -116,6 +174,8 @@ fn ground_with_flag(flag: f32, ground_kind: Ground) -> (u8, u8) {
         extension.layers.detail.z = flag;
         let material = world.resource_mut::<Assets<ActorLitMaterial>>().add(ActorLitMaterial { base, extension });
         world.spawn((Mesh3d(ground), MeshMaterial3d(material), facing_up, seen));
+    } else if bsp {
+        spawn_bsp_ground(world, base, flag, facing_up);
     } else {
         let material = world.resource_mut::<Assets<MeshLitMaterial>>().add(MeshLitMaterial { base, extension });
         world.spawn((Mesh3d(ground), MeshMaterial3d(material), facing_up));
@@ -125,7 +185,7 @@ fn ground_with_flag(flag: f32, ground_kind: Ground) -> (u8, u8) {
     let over = facing_up.with_translation(Vec3::new(0.0, CASTER_HEIGHT, 0.0));
     match ground_kind {
         Ground::StaticMesh => {}
-        Ground::Actor => {
+        Ground::Actor | Ground::Bsp(_) => {
             let actor = FollowActor { actor: ObjectId::from_index(1), scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
             world.spawn((Mesh3d(caster), MeshMaterial3d(plain), over, RenderLayers::layer(MOVER_LAYER), actor));
         }
@@ -141,7 +201,9 @@ fn ground_with_flag(flag: f32, ground_kind: Ground) -> (u8, u8) {
         assert!(start.elapsed() < std::time::Duration::from_secs(60), "never settled: compiling {}", common::compiling(&app));
         common::update_and_wait(&mut app);
         let frames = frames.lock().expect("lock");
-        if shown.is_none() && frames.last().is_some_and(|last| ![0, CLEAR].contains(&red(last, 4, 4))) {
+        // Either corner: the BSP control roofs the near one.
+        let drawn = |last: &[u8]| [4, SIZE - 5].iter().any(|&at| ![0, CLEAR].contains(&red(last, at, at)));
+        if shown.is_none() && frames.last().is_some_and(|last| drawn(last)) {
             shown = Some(frame);
         }
         if shown.is_some_and(|shown| frame > shown + common::POOL_FRAMES) && !common::compiling(&app) {
@@ -200,4 +262,14 @@ fn gloss_adds_light_and_never_takes_it() {
     let (_, glossy) = ground_with_flag(1.0, Ground::StaticMesh);
     let (_, matte) = ground_with_flag(5.0, Ground::StaticMesh);
     assert!(glossy >= matte, "gloss darkened the ground: gloss {glossy}, no gloss {matte}");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_bsp_ground_takes_a_movers_sun_shadow_and_its_baked_shadow() {
+    let (under, beside) = ground_under_and_beside(true, Ground::Bsp(SunRoof::Open));
+    assert!(beside > 20, "the sun does not light the BSP ground: {beside}");
+    assert!(under + 10 < beside, "no sun shadow on the BSP ground: under {under}, beside {beside}");
+    let (_, roofed) = ground_under_and_beside(true, Ground::Bsp(SunRoof::OverNearHalf));
+    assert!(roofed + 10 < beside, "the roof's baked sun shadow does not reach the BSP ground: {roofed} under it against {beside}");
 }

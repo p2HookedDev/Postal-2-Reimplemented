@@ -247,7 +247,7 @@ fn lying_light(position: vec3<f32>, frag_coord: vec4<f32>, emitter: vec3<f32>, l
         return particle_light(position, frag_coord, emitter);
     }
     let facing = select(-normal, normal, dot(normal, view.world_position.xyz - position) >= 0.0);
-    let seen = sun_seen(particle_book(), sun_index(), position, facing, world_lookup());
+    let seen = sun_seen(particle_book(), sun_index(), position, facing, world_lookup(), -1.0);
     let lamp_light = LampLight(lamps, vec3(0.0), vec3(0.0), vec3(0.0));
     let white = modern_surface(vec3(1.0), position, facing, seen, 1.0, false, lamp_light, surface_of(0.0));
     return to_display(white);

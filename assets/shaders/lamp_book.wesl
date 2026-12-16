@@ -23,7 +23,6 @@ struct BookHeader {
     surfaces_start: u32,
     patches_start: u32,
     cells_start: u32,
-    light_maps_start: u32,
 }
 
 struct LampRecord {
@@ -213,7 +212,7 @@ fn book_header(book: Book) -> BookHeader {
     let a = bitcast<vec4<f32>>(book_quad(book, 0u));
     let b = book_quad(book, 1u);
     let c = book_quad(book, 2u);
-    return BookHeader(a.xyz, a.w, b.xyz, b.w, c.x, c.y, c.z, c.w);
+    return BookHeader(a.xyz, a.w, b.xyz, b.w, c.x, c.y, c.z);
 }
 
 fn lamp_place(book: Book, lamp: u32) -> vec4<f32> {
@@ -416,6 +415,8 @@ fn decal_bin(book: Book, index: u32) -> vec4<f32> {
 }
 }
 
+const CELL_BLOCK: u32 = 4u;
+
 fn lamp_list(book: Book, header: BookHeader, position: vec3<f32>) -> vec2<u32> {
     if header.lamp_count == 0u {
         return vec2(0u);
@@ -425,66 +426,13 @@ fn lamp_list(book: Book, header: BookHeader, position: vec3<f32>) -> vec2<u32> {
         return vec2(0u);
     }
     let at = vec3<u32>(cell);
-    let size = header.grid_sides;
-    let word = header.cells_start + 2u * ((at.z * size.y + at.y) * size.x + at.x);
+    let blocks = (header.grid_sides + vec3(CELL_BLOCK - 1u)) / CELL_BLOCK;
+    let block = at / CELL_BLOCK;
+    let first = list_word(book, header.cells_start + (block.z * blocks.y + block.y) * blocks.x + block.x);
+    if first == 0u {
+        return vec2(0u);
+    }
+    let inner = at % CELL_BLOCK;
+    let word = first + 2u * ((inner.z * CELL_BLOCK + inner.y) * CELL_BLOCK + inner.x);
     return vec2(list_word(book, word), list_word(book, word + 1u));
-}
-
-// Constants here mirror `retail_shadows.rs`: the retail shadows' section in the lamp lists.
-const SECTION_HEAD_WORDS: u32 = 4u;
-const LIGHT_MAP_WORDS: u32 = 16u;
-const ENTRY_WORDS: u32 = 4u;
-const RETAIL_PLANE_UNITS: f32 = 2.0;
-// The most light maps a pixel tests in its cell.
-const RETAIL_CELL_MOST: u32 = 16u;
-
-// Where light map `map`'s words start, 0 when the book has no retail shadows or no such light map.
-fn light_map_record(book: Book, header: BookHeader, map: u32) -> u32 {
-    if header.light_maps_start == header.cells_start || map >= list_word(book, header.light_maps_start + 1u) {
-        return 0u;
-    }
-    return header.light_maps_start + SECTION_HEAD_WORDS + LIGHT_MAP_WORDS * map;
-}
-
-fn light_map_lumel(book: Book, record: u32, position: vec3<f32>) -> vec2<f32> {
-    let u = bitcast<vec4<f32>>(vec4(list_word(book, record), list_word(book, record + 1u), list_word(book, record + 2u), list_word(book, record + 3u)));
-    let v = bitcast<vec4<f32>>(vec4(list_word(book, record + 4u), list_word(book, record + 5u), list_word(book, record + 6u), list_word(book, record + 7u)));
-    return vec2(dot(u.xyz, position) + u.w, dot(v.xyz, position) + v.w);
-}
-
-// A word's low and high halves.
-fn word_halves(word: u32) -> vec2<f32> {
-    return vec2<f32>(vec2(word & 0xffffu, word >> 16u));
-}
-
-// Whether `position` lies on a BSP light map: its lamps' shadows come from the editor's bits there, so it needs no lamp
-// screen and no pool pages.
-fn on_retail_light_map(book: Book, header: BookHeader, position: vec3<f32>) -> bool {
-    if header.light_maps_start == header.cells_start {
-        return false;
-    }
-    let cell = floor((position - header.grid_origin) / header.cell);
-    if !all((cell >= vec3(0.0)) & (cell < vec3<f32>(header.grid_sides))) {
-        return false;
-    }
-    let at = vec3<u32>(cell);
-    let sides = header.grid_sides;
-    let word = list_word(book, header.light_maps_start) + 2u * ((at.z * sides.y + at.y) * sides.x + at.x);
-    let first = list_word(book, word);
-    let count = min(list_word(book, word + 1u), RETAIL_CELL_MOST);
-    for (var i = 0u; i < count; i++) {
-        let record = light_map_record(book, header, list_word(book, first + i));
-        if record == 0u {
-            continue;
-        }
-        let plane = bitcast<vec4<f32>>(vec4(list_word(book, record + 12u), list_word(book, record + 13u), list_word(book, record + 14u), list_word(book, record + 15u)));
-        if abs(dot(plane.xyz, position) + plane.w) > RETAIL_PLANE_UNITS {
-            continue;
-        }
-        let lumel = light_map_lumel(book, record, position);
-        if all(lumel >= vec2(0.0)) && all(lumel <= word_halves(list_word(book, record + 10u))) {
-            return true;
-        }
-    }
-    return false;
 }

@@ -21,7 +21,7 @@ use super::{LampAtlas, LampBrightness, LampFalloff};
 use super::book::{BookHeader, LAMPS_AT, LampRecord, OVERLAYS_AT, PoolParams, STATES_HEAD_BYTES, StatesData, StatesHead, squares_bytes};
 use super::lamp_screen::{OverlaySlots, TableScatter};
 use super::page_pool::{PoolState, SunSource};
-use super::cells::BOOK_WIDTH;
+use super::cells::{BOOK_WIDTH, cell_word};
 use crate::gpu::screen_pass::shader_bytes;
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
 use crate::world::level_collision::{MaskedCaster, StaticCollision};
@@ -270,9 +270,13 @@ impl LampBake {
         let at = |point: Vec3| ((point - grid_origin) / cell).floor();
         let (first, last) = (at(low).max(Vec3::ZERO), at(high).min(sides.as_vec3() - 1.0));
         let (first, end) = if first.cmple(last).all() { (first.as_uvec3(), last.as_uvec3() + 1) } else { (UVec3::ZERO, UVec3::ZERO) };
-        let cells = (first.z..end.z).flat_map(move |z| (first.y..end.y).flat_map(move |y| (first.x..end.x).map(move |x| 2 * ((z * sides.y + y) * sides.x + x) as usize)));
-        let list = move |&[start, count]: &[u32; 2]| self.cells.get(start.checked_sub(cells_start)? as usize..)?.get(..count as usize);
-        cells.flat_map(move |cell| self.cells.get(cell..).and_then(<[u32]>::first_chunk).and_then(list).unwrap_or_default()).copied()
+        let cells = (first.z..end.z).flat_map(move |z| (first.y..end.y).flat_map(move |y| (first.x..end.x).map(move |x| UVec3::new(x, y, z))));
+        let word = move |at: u32| self.cells.get(at.checked_sub(cells_start)? as usize).copied();
+        let list = move |at: UVec3| {
+            let pair = cell_word(&self.header, at, word)?;
+            self.cells.get(word(pair)?.checked_sub(cells_start)? as usize..)?.get(..word(pair + 1)? as usize)
+        };
+        cells.flat_map(move |at| list(at).unwrap_or_default()).copied()
     }
 
     /// Whether a lamp whose shadow `owner`'s pages hold lights a point of the box around `center`, `half` its sides. A
@@ -619,7 +623,10 @@ mod tests {
         assert!(bake.casts_on(4, Vec3::splat(15.0), half), "no cell lists kept: nothing is ruled out");
         let header = BookHeader { cell: 100.0, grid_sides: UVec3::new(2, 1, 1), cells_start: 10, ..BookHeader::default() };
         let records = [0, 1, 2, 3, 4, 4].map(|shadow_owner| LampRecord { shadow_owner, ..LampRecord::default() });
-        bake.keep_book(header, &records, &[14, 2, 0, 0, 3, 5]);
+        let mut cells = vec![0; 129];
+        cells[..3].copy_from_slice(&[11, 139, 2]);
+        cells.extend([3, 5]);
+        bake.keep_book(header, &records, &cells);
         assert!(lights(&bake, 3, inside(10.0)) && lights(&bake, 5, inside(10.0)) && !lights(&bake, 4, inside(10.0)));
         assert_eq!((bake.shadow_owner(5), bake.shadow_owner(3), bake.shadow_owner(9)), (4, 3, 9));
         assert!(!lights(&bake, 3, inside(110.0)), "the second cell lists no lamp");

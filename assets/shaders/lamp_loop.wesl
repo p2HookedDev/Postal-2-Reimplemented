@@ -7,10 +7,6 @@ import package::p2_render::lamp_tiles::{PixelShadow, owner_point, paged_shadow};
 import package::p2_render::lamp_book::{ENTRY_CODE_SHIFT, code_visibility, entry_lamp, screen_word};
 @if(DEBUG_VIEWS)
 import package::p2_render::lamp_book::lamp_pages;
-@if(CACHED_LAMPS)
-import package::p2_render::lamp_book::ENTRY_WORDS;
-@if(CACHED_LAMPS)
-import package::p2_render::lamp_cache::{RETAIL_WALK, retail_lamp, retail_visibility};
 @if(DEBUG_VIEWS)
 import package::p2_render::lamp_tiles::{PagedLamp, page_view};
 
@@ -30,6 +26,11 @@ const LAMP_SIZE_TOP: f32 = 10.0;
 const LAMP_GLOSS_FROM: f32 = 0.03;
 // A lamp under a tenth of the pixel's brightest lamp's light keeps a sharp edge: its penumbra does not show beside it.
 const SEARCH_LEAST_SHARE: f32 = 0.1;
+// A lamp below this share of the pixel's brightest takes the faint shadow: one tap, no search, no filter.
+const FAINT_SHARE: f32 = 0.25;
+// A lamp below this share of the pixel's brightest reads lit: its shadow would change the pixel by less than that share,
+// under one step of the screen's tones, so it asks for no pages and no lookup.
+const UNSEEN_SHARE: f32 = 0.01;
 
 struct LampAt {
     record: u32,
@@ -102,8 +103,7 @@ var<private> strongest_lamp: StrongestLamp;
 
 // The loop over one point's lamps, free of vertex and view inputs so a fragment and a compute shader can both call it.
 // `walk`: a list in the lamp lists, its first word and length with z 0; or the pixel's lamp screen run, its first word
-// and entry count, the bit of the pixel's list in the entries, and the pixel's place in its tile; or a light map's
-// retail shadow entries, their first word and count with w RETAIL_WALK. `zones`: the portal
+// and entry count, the bit of the pixel's list in the entries, and the pixel's place in its tile. `zones`: the portal
 // zones on the pixel's BSP patch's two sides, 0 off the patches.
 fn lamp_sum(book: Book, walk: vec4<u32>, lamps: u32, zones: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, ground: vec3<f32>, gloss: bool, rough: f32, flag: f32, lookup: ShadowLookup, eye_at: vec3<f32>, eye: vec3<f32>) -> LampLight {
 @if(SUBGROUP_LAMPS) {
@@ -126,10 +126,6 @@ fn lamp_walk(book: Book, walk: vec4<u32>, lamps: u32, zones: vec2<u32>, position
     let screen = walk.z != 0u;
 @else
     let screen = false;
-@if(CACHED_LAMPS)
-    let retail = walk.w == RETAIL_WALK;
-@else
-    let retail = false;
     let zoned = all(zones != vec2(0u));
 @if(DEBUG_VIEWS)
     strongest_lamp = StrongestLamp(vec3(0.0), 0.0, 0u, 0.0, 0.0);
@@ -149,9 +145,6 @@ fn lamp_walk(book: Book, walk: vec4<u32>, lamps: u32, zones: vec2<u32>, position
             record = entry_lamp(entry, walk.z, lamps);
             code = entry >> ENTRY_CODE_SHIFT;
 }
-        } else if retail {
-@if(CACHED_LAMPS)
-            record = retail_lamp(book, walk.x + ENTRY_WORDS * i);
         } else {
             record = list_word(book, walk.x + i);
         }
@@ -174,14 +167,11 @@ fn lamp_walk(book: Book, walk: vec4<u32>, lamps: u32, zones: vec2<u32>, position
         if screen {
 @if(SCREEN_LAMPS)
             shadow *= code_visibility(book, walk.x + walk.y, code, walk.w);
-        } else if retail {
-@if(CACHED_LAMPS)
-            shadow *= retail_visibility(book, walk.x + ENTRY_WORDS * i);
-        } else if paged {
+        } else if paged && lamp.share >= UNSEEN_SHARE * brightest {
             let owner = lamp_shadow(book, lamp.record).owner;
             // The lamps of one fixture share one shadow: the lamp before in the list may have read it already.
             if owner != last_owner {
-                last_paged = paged_shadow(book, owner_point(book, owner, position, ground, PixelShadow(footprint, lamp.share >= SEARCH_LEAST_SHARE * brightest, pool)), lookup);
+                last_paged = paged_shadow(book, owner_point(book, owner, position, ground, PixelShadow(footprint, lamp.share >= SEARCH_LEAST_SHARE * brightest, lamp.share < FAINT_SHARE * brightest, pool)), lookup);
                 last_owner = owner;
             }
             shadow *= last_paged;
@@ -192,18 +182,13 @@ fn lamp_walk(book: Book, walk: vec4<u32>, lamps: u32, zones: vec2<u32>, position
         if strength > strongest_lamp.strength {
             let owner = lamp_shadow(book, lamp.record).owner;
             let pages = lamp_pages(book, owner);
-            let pixel = PixelShadow(footprint, lamp.share >= SEARCH_LEAST_SHARE * brightest, pool);
+            let pixel = PixelShadow(footprint, lamp.share >= SEARCH_LEAST_SHARE * brightest, lamp.share < FAINT_SHARE * brightest, pool);
             let page = page_view(book, PagedLamp(pages.x, pages.y, lamp_place(book, owner).xyz, 0.0, 0.0, 0.0, false, 0.0), position, book.side, pixel);
             var looked_up = last_paged;
-            if screen || retail {
+            if screen {
                 looked_up = paged_shadow(book, owner_point(book, owner, position, ground, pixel), lookup);
             }
-            var drawn = -1.0;
-@if(CACHED_LAMPS)
-            if retail {
-                drawn = retail_visibility(book, walk.x + ENTRY_WORDS * i);
-            }
-            strongest_lamp = StrongestLamp(page, strength, lamp.record, looked_up, drawn);
+            strongest_lamp = StrongestLamp(page, strength, lamp.record, looked_up, -1.0);
         }
 }
         sum.diffuse += lamp_gives;

@@ -64,6 +64,8 @@ pub struct PoolTally {
     pub marked: u32,
     pub run_words: u32,
     pub inline_tiles: u32,
+    /// The lamp screen's most in one frame: lamps its pixels listed, lamps that lit them, and shadow lookups.
+    pub walked: [u32; 3],
     pub wanted: u32,
     pub fresh: u32,
     pub waiting: u32,
@@ -647,6 +649,9 @@ pub(super) fn run_page_pool(
         tally.marked = tally.marked.max(requests.marked);
         tally.run_words = tally.run_words.max(requests.run_words);
         tally.inline_tiles = tally.inline_tiles.max(requests.inline_tiles);
+        if requests.walked[0] > tally.walked[0] {
+            tally.walked = requests.walked;
+        }
         if wanted_count > tally.wanted {
             tally.top = top_lamps(wanted(), |lamp| bake.casters(lamp).map_or(0.0, |casters| casters.radius));
         }

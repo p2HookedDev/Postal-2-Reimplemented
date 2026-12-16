@@ -1,6 +1,6 @@
 import bevy_render::view::View;
 import package::p2_render::lamp_book::{
-    Book, PoolParams, SCREEN_TILE_SIDE, SKY_SQUARE, SunSquare, book_header, bound_book, on_retail_light_map, pass_atlas, pool_params, pool_serves_sun, square_local, states_eye, sun_square,
+    Book, PoolParams, SCREEN_TILE_SIDE, SKY_SQUARE, SunSquare, bound_book, pass_atlas, pool_params, pool_serves_sun, square_local, states_eye, sun_square,
 };
 import package::p2_render::lamp_pages::face_uv;
 import package::p2_render::lamp_tiles::{
@@ -51,8 +51,6 @@ fn sun(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_i
     // A view without a normal prepass binds one texel: no face then counts as turned to the sun.
     let normal = select(vec3(0.0), normalize(textureLoad(normals, min(pixel, size - 1u), 0).xyz * 2.0 - 1.0), textureDimensions(normals).x > 1u);
     let serves = pool_serves_sun(book) && pool.on != 0.0;
-    // A pixel on a BSP light map takes the sun's shadow from the editor's bits: it reads only the sky here.
-    let retail = live && on_retail_light_map(book, book_header(book), position);
     let writes_sun = textureDimensions(mask).x > 1u;
     if local_index < 6u {
         atomicStore(&tile_box[local_index], 0u);
@@ -89,8 +87,12 @@ fn sun(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_i
     var sun = 0u;
     if live {
         let pick = sun_pick(book, position, eye);
+        // A BSP leaf whose stored lights hold no sun: the sun reaches no point in it, so a pixel there facing the sun
+        // neither reads nor asks for the sun's pages.
+        let faces_sun = dot(normal, sun_square(book, 0u).toward) > 0.0;
+        let leaf_sun = !serves || !faces_sun || leaf_sunlit(position, normal);
         if serves {
-            mark_sun(book, pick, position, normal, footprint, pool, all((pixel & vec2(1u)) == vec2(0u)), retail);
+            mark_sun(book, pick, position, normal, footprint, pool, all((pixel & vec2(1u)) == vec2(0u)), leaf_sun);
         }
         // The screen sun's three bytes as `sun_seen` of `sun_shadow.wesl` keeps them: x the sun's shadow, y the same on
         // a face turned to the sun and lit on one turned from it, z the open sky mixed from ROOFED_SKY. Every level
@@ -101,11 +103,11 @@ fn sun(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_i
             if serves {
                 var sky = f32((verdicts & SKY_OPEN) != 0u);
                 if (verdicts & (SKY_OPEN | SKY_ROOFED)) == 0u {
-                    sky = pool_sky(book, position, normal, PixelShadow(footprint, false, pool));
+                    sky = pool_sky(book, position, normal, PixelShadow(footprint, false, false, pool));
                 }
                 held = vec3(0.0, 1.0, mix(ROOFED_SKY, 1.0, sky));
-                if !retail && dot(normal, sun_square(book, 0u).toward) > 0.0 {
-                    held.x = picked_sun(book, pick, position, normal, PixelShadow(footprint, true, pool), verdicts);
+                if faces_sun && leaf_sun {
+                    held.x = picked_sun(book, pick, position, normal, PixelShadow(footprint, true, false, pool), verdicts);
                     held.y = held.x;
                 }
             } else if !leaf_sunlit(position, normal) {
@@ -128,15 +130,15 @@ fn mark_square(square: SunSquare, position: vec3<f32>, footprint: f32, size: f32
     if max(abs(local.x), abs(local.y)) >= square.half_width {
         return;
     }
-    mark_owner(vec2(square.first, square.levels), 0u, face_uv(vec3(local, square.half_width)), square.half_width, square_footprint(square, footprint), size, pool, sparse, SQUARE_FLOOR, 1u << SQUARE_FLOOR);
+    mark_owner(vec2(square.first, square.levels), 0u, face_uv(vec3(local, square.half_width)), square.half_width, square_footprint(square, footprint), size, pool, sparse, SQUARE_FLOOR, 1u << SQUARE_FLOOR, false);
 }
 
-// The sun's pages a point reads: its square's, and the next square's in the fade band, unless `sky_only`; and the sky
+// The sun's pages a point reads: its square's, and the next square's in the fade band, where `sun` lets it; and the sky
 // square's page under `sky_point`. A surface turned clearly from the sun reads none of the sun's. A wall's farthest sky tap may fall
 // on the next page over, so one pixel in each 2x2 block asks for the page under it too.
-fn mark_sun(book: Book, pick: SunPick, position: vec3<f32>, normal: vec3<f32>, footprint: f32, pool: PoolParams, sparse: bool, sky_only: bool) {
+fn mark_sun(book: Book, pick: SunPick, position: vec3<f32>, normal: vec3<f32>, footprint: f32, pool: PoolParams, sparse: bool, sun: bool) {
     let best = sun_square(book, pick.best);
-    if !sky_only && pick.fade < 1.0 && dot(normal, best.toward) > BACK_FACING {
+    if sun && pick.fade < 1.0 && dot(normal, best.toward) > BACK_FACING {
         mark_square(best, position, footprint, square_lamp(best, pool).size, pool, sparse);
         if pick.blend > 0.0 {
             let next = sun_square(book, pick.next);

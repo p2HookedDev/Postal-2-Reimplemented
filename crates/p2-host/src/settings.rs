@@ -102,7 +102,6 @@ pub const QUERIES: &[&str] = &[
     MODERN_SHADOW_DISTANCE,
     MODERN_SHADOW_SOFTNESS,
     MODERN_LAMP_SHADOWS,
-    MODERN_RETAIL_SHADOWS,
     MODERN_CONTACT_SHADOWS,
     MODERN_AO,
     MODERN_INDIRECT,
@@ -194,8 +193,6 @@ pub const MODERN_SHADOW_DISTANCE: &str = "ini:Engine.Engine.RenderDevice ModernS
 /// Sharper, Realistic or Softer: a scale on the size of each light the shadows' edges are cast from.
 pub const MODERN_SHADOW_SOFTNESS: &str = "ini:Engine.Engine.RenderDevice ModernShadowSoftness";
 pub const MODERN_LAMP_SHADOWS: &str = "ini:Engine.Engine.RenderDevice ModernLampShadows";
-/// No menu row: the BSP's lamp and sun shadows from the editor's own shadow bitmaps in the map, for his look check.
-pub const MODERN_RETAIL_SHADOWS: &str = "ini:Engine.Engine.RenderDevice ModernRetailShadows";
 pub const MODERN_CONTACT_SHADOWS: &str = "ini:Engine.Engine.RenderDevice ModernContactShadows";
 pub const MODERN_AO: &str = "ini:Engine.Engine.RenderDevice ModernAO";
 pub const MODERN_INDIRECT: &str = "ini:Engine.Engine.RenderDevice ModernIndirect";

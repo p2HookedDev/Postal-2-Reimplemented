@@ -47,6 +47,14 @@ fn page_pick(along: f32, levels: u32, footprint: f32, width: f32, pixel_band: f3
     return PagePick(mip, blend);
 }
 
+// Light grazing a surface stretches a shadow texel along the ground by 1 / cos: the pixel's footprint is scaled by that
+// cosine, so the pick keeps a texel no wider than the pixel there too, down to `GRAZED_MOST` (two mips finer at most).
+const GRAZED_MOST: f32 = 0.25;
+
+fn grazed_footprint(footprint: f32, ground: vec3<f32>, toward_light: vec3<f32>) -> f32 {
+    return footprint * clamp(dot(ground, toward_light), GRAZED_MOST, 1.0);
+}
+
 // The pick, read no coarser than `most`.
 fn capped_pick(pick: PagePick, most: u32) -> PagePick {
     if pick.mip >= most {

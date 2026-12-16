@@ -321,9 +321,6 @@ impl PickState {
         }
     }
 
-    /// A mover's lamps are those the lamp cells its box reaches list that light a point of it, each named by the lamp
-    /// whose pages hold its shadow: the bake's cull keeps a lamp behind a wall out. Its one shadow comes from the sun
-    /// where the sun reaches its middle, else from its brightest lamp, held against a new one by `DOMINANT_HOLD`.
     fn choose_lamps(&mut self, eye: Vec3, dt: f32, sight: &Sight, bake: &LampBake) {
         self.near.clear();
         self.near.extend(self.bounds.iter().map(|(&root, bounds)| (bounds.sphere().0.distance(eye), root)).filter(|&(distance, _)| distance <= MOVER_REACH));
@@ -384,10 +381,11 @@ impl PickState {
             let [low, high] = bounds.ends();
             let (center, half) = ((low + high) * 0.5, (high - low) * 0.5);
             let number = self.numbers.len() as u32;
-            mover.dominant = (!mover.sunlit).then(|| dominant_lamp(&mover.scored, shown, mover.dominant)).flatten();
+            // One shadow from one light: a lamp that lights the mover takes it, the sun only where no lamp does.
+            mover.dominant = dominant_lamp(&mover.scored, shown, mover.dominant);
             out.lit.extend(mover.dominant.map(|lamp| MoverLit { mover: number, lamp, center, half, rank: 0 }));
             out.boxes.push((center, half));
-            out.sunlit.push(mover.sunlit);
+            out.sunlit.push(mover.sunlit && mover.dominant.is_none());
             self.numbers.insert(root, number);
         }
         out.lit.sort_unstable_by_key(|lit| (lit.lamp, lit.mover));
@@ -582,7 +580,6 @@ mod tests {
     use super::super::atlas::lamp_bake;
     use super::super::book::{BookHeader, LampRecord};
     use super::super::cells::{CellLamp, book_data, lamp_cells};
-    use super::super::retail_shadows::RetailShadows;
     use bevy::math::{Quat, UVec3, Vec3A};
 
     #[test]
@@ -607,7 +604,10 @@ mod tests {
         let header = BookHeader { grid_origin: Vec3::splat(-1e5), cell: 2e5, grid_sides: UVec3::ONE, ..BookHeader::default() };
         let records: Vec<LampRecord> = (0..=lamps.iter().copied().max().unwrap_or(0)).map(|lamp| LampRecord { shadow_owner: owner(lamp), ..LampRecord::default() }).collect();
         let mut bake = lamp_bake(&[], 0, &[], &[]);
-        bake.keep_book(header, &records, &[&[2, lamps.len() as u32][..], lamps].concat());
+        let mut cells = vec![0; 129];
+        cells[..3].copy_from_slice(&[1, 129, lamps.len() as u32]);
+        cells.extend_from_slice(lamps);
+        bake.keep_book(header, &records, &cells);
         bake
     }
 
@@ -615,7 +615,7 @@ mod tests {
         let records: Vec<LampRecord> = (0u32..).zip(lamps).map(|(lamp, &(position, radius))| LampRecord { position, radius, color: Vec3::ONE, shadow_reach: radius, shadow_owner: lamp, ..LampRecord::default() }).collect();
         let casters: Vec<u32> = (0..walls.len() as u32).collect();
         let cell_lamps: Vec<CellLamp> = records.iter().map(|record| CellLamp::of(record, 16, Some(&casters))).collect();
-        let data = book_data(&lamp_cells(walls, &cell_lamps, 128.0, None), &records, &[], &vec![Vec::new(); records.len()], &[], &RetailShadows::default());
+        let data = book_data(&lamp_cells(walls, &cell_lamps, 128.0, None), &records, &[], &vec![Vec::new(); records.len()], &[]);
         let mut bake = lamp_bake(&[], 0, &[], &[]);
         bake.keep_book(data.header, &records, &data.lists[data.header.cells_start as usize..]);
         bake

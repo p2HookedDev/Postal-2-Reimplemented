@@ -6,7 +6,7 @@ use bevy::ecs::schedule::common_conditions::resource_exists;
 use bevy::state::prelude::{OnEnter, in_state};
 use bevy::window::{CursorGrabMode, CursorOptions, Monitor, PrimaryWindow, Window, WindowMode};
 use bevy_egui::EguiPrimaryContextPass;
-use p2_bevy_host::diagnostics::{SPOT_CHECK_WINDOW, spot_check_asked};
+use p2_bevy_host::diagnostics::{spot_check_asked, spot_check_window};
 use p2_bevy_host::map::Session;
 use p2_bevy_host::play::{Play, PlaySystems};
 use p2_host::settings::{self, Settings};
@@ -27,7 +27,7 @@ pub(crate) fn primary_window() -> Window {
     let system = known_game_dir().map(|root| system_ini(&root)).unwrap_or_default();
     let mut start = Display::read(|section, key| system.get(section, key).map(str::to_owned));
     if spot_check_asked() {
-        start.window = SPOT_CHECK_WINDOW;
+        start.window = spot_check_window(std::env::args());
     }
     let mut window = Window {
         title: "POSTAL 2".into(),

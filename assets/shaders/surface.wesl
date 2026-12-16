@@ -24,10 +24,10 @@ import package::p2_render::lamp_fragment::lamp_light;
 import package::p2_render::lamp_loop::strongest_lamp;
 import package::p2_render::screen_reads::{SCREEN_DEPTH_UNREAD, screen_ao, screen_header, screen_sky_fill, screen_sky_mean, screen_sky_reflect};
 @if(SCREEN_SUN)
-import package::p2_render::screen_reads::screen_sun;
+import package::p2_render::screen_reads::{on_screen_surface, screen_sun};
 import package::p2_render::lamp_book::book_of;
 @if(CACHED_LAMPS)
-import package::p2_render::lamp_cache::{cached_sky, find_patch, retail_sun};
+import package::p2_render::lamp_cache::{cached_sky, find_patch};
 @if(CACHED_LAMPS)
 import package::p2_render::sun_shadow::sun_found;
 @if(CACHED_LAMPS)
@@ -123,29 +123,31 @@ fn modern_light(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f3
 fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, flag: f32, lookup: ShadowLookup) -> ModernLight {
     let screen_index = material_screen(in);
     let header = screen_header(screen_index);
-    // A screen-sun draw is in the depth prepass or lies on what is there (a terrain layer), so the depth stored at its pixel is its own.
+    // A screen-sun draw is in the depth prepass or lies on what is there (a terrain layer, a decal on a wall), so the
+    // depth stored at its pixel is its own.
 @if(SCREEN_SUN)
-    let depth = pbr_input.frag_coord.z;
+    let on_screen = on_screen_surface(pbr_input.frag_coord);
 @else
-    let depth = SCREEN_DEPTH_UNREAD;
-@if(SCREEN_SUN)
-    let sun_texel = screen_sun(screen_index, pbr_input.frag_coord.xy, header);
+    let on_screen = false;
+    let depth = select(SCREEN_DEPTH_UNREAD, pbr_input.frag_coord.z, on_screen);
     let screen = mixed_screen_ao(screen_index, pbr_input.frag_coord.xy, header, depth);
-@if(SCREEN_SUN)
-    var seen = sun_faced(sun, normal, sun_texel);
-@else
-    var seen = sun_seen(book_of(in), sun, pbr_input.world_position.xyz, normal, lookup);
-@if(CACHED_LAMPS) {
+@if(CACHED_LAMPS)
     let sky = cached_sky(in, find_patch(in));
+@else
+    let sky = -1.0;
+    var seen = vec3(0.0);
+    if on_screen {
+@if(SCREEN_SUN)
+        seen = sun_faced(sun, normal, screen_sun(screen_index, pbr_input.frag_coord.xy, header));
+    } else {
+        seen = sun_seen(book_of(in), sun, pbr_input.world_position.xyz, normal, lookup, sky);
+    }
+@if(CACHED_LAMPS) {
     if sky >= 0.0 {
         seen.z = mix(ROOFED_SKY, 1.0, sky);
         if sun_found(sun) && !pool_serves_sun(book_of(in)) {
             seen.x *= smoothstep(SKY_SUN_LEAST, SKY_SUN_FULL, sky);
         }
-    }
-    let retail = retail_sun(in, pbr_input.world_position.xyz);
-    if retail >= 0.0 {
-        seen = sun_faced(sun, normal, vec3(retail, retail, seen.z));
     }
 }
     seen.x *= screen.y;
@@ -158,7 +160,7 @@ fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32
     light.view = (modern_bits(flag) >> DEBUG_VIEW_SHIFT) & 15u;
 @if(DEBUG_VIEWS) {
     if light.view == POOL_SUN_VIEW {
-        inline_sun_seen = sun_seen(book_of(in), sun, pbr_input.world_position.xyz, normal, lookup).x * screen.y;
+        inline_sun_seen = sun_seen(book_of(in), sun, pbr_input.world_position.xyz, normal, lookup, -1.0).x * screen.y;
     }
 }
     light.screen = screen_index;

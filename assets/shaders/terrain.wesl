@@ -161,6 +161,38 @@ fn layer_alpha(in: VertexOutput, k: u32, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<
     return texel.r;
 }
 
+// Modern: a layer is also projected from the two level sides and blended by the normal, so steep ground keeps the
+// texture's proportions instead of stretching it down the slope. Ground up to about 30 degrees takes the top alone.
+const SIDE_SHARPNESS: f32 = 8.0;
+const TOP_ONLY: f32 = 0.98;
+const SIDE_LEAST: f32 = 0.01;
+
+fn with_sides(in: VertexOutput, k: u32, rows: mat2x4<f32>, top: vec4<f32>, position: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, normal: vec3<f32>, mip_scale: f32) -> vec4<f32> {
+    let u = rows[0];
+    let v = rows[1];
+    let up = normalize(cross(u.xyz, v.xyz));
+    let across = normalize(u.xyz - up * dot(u.xyz, up));
+    let along = cross(up, across);
+    let facing = pow(abs(vec3(dot(normal, up), dot(normal, across), dot(normal, along))), vec3(SIDE_SHARPNESS));
+    let weights = facing / max(facing.x + facing.y + facing.z, 1e-6);
+    if weights.x >= TOP_ONLY {
+        return top;
+    }
+    let down = -up * length(v.xyz);
+    var texel = top * weights.x;
+    for (var side = 0u; side < 2u; side++) {
+        let weight = select(weights.z, weights.y, side == 0u);
+        let axis = select(across, along, side == 0u) * length(u.xyz);
+        var seen = top;
+        if weight > SIDE_LEAST {
+            let uv = vec2(dot(axis, position) + u.w, dot(down, position) + v.w);
+            seen = layer_texture(in, k, uv, vec2(dot(axis, dx), dot(down, dx)) * mip_scale, vec2(dot(axis, dy), dot(down, dy)) * mip_scale);
+        }
+        texel += seen * weight;
+    }
+    return texel;
+}
+
 @fragment
 fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var input = vertex_output;
@@ -233,7 +265,11 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         let uv = vec2(dot(u.xyz, position) + u.w, dot(v.xyz, position) + v.w);
         let gx = vec2(dot(u.xyz, position_dx), dot(v.xyz, position_dx));
         let gy = vec2(dot(u.xyz, position_dy), dot(v.xyz, position_dy));
-        let texel = layer_texture(vertex_output, k, uv, gx * mip_scale, gy * mip_scale);
+        var texel = layer_texture(vertex_output, k, uv, gx * mip_scale, gy * mip_scale);
+@if(!RETAIL_LIGHT)
+        if modern {
+            texel = with_sides(vertex_output, k, rows, texel, position, position_dx, position_dy, normal, mip_scale);
+        }
         var bumped = normal;
 @if(!RETAIL_LIGHT)
         if relief_on {

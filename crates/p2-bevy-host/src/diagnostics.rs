@@ -54,7 +54,7 @@ use dump::Dump;
 use p2_render::post::debug_view::DebugView;
 use system_spans::{SpanTiming, SystemSpans, WGPU};
 use stage_timing::a_second_passed;
-pub use spot_check::{SPOT_CHECK_WINDOW, spot_check_asked};
+pub use spot_check::{spot_check_asked, spot_check_window};
 use spot_check::SpotCheck;
 pub use stage_timing::{FrameWindow, StageTimingPlugin, log_frame_times};
 
@@ -329,7 +329,7 @@ fn write_file(
     overlay.summary = format!("frame {ms:.1} ms ({:.0} fps) | particle actors {actors}, live particles {live}", 1000.0 / ms.max(0.001));
     if let Some(tally) = pool.map(|pool| pool.take()).filter(|tally| tally.lists > 0 || tally.overlays > 0) {
         let line = format!(
-            "lamp pages in the last second: {} request lists; most in one: asked {} (and {} blend-band pages) of {} marked, with floor and wait pages {}, new {}, left waiting {}; drawn {}, redrawn {}, evicted {}; resident {} of {} slots; pinned owners {} of {}; mover overlays up to {} of {}; screen run words up to {}, inline tiles up to {}; readback up to {} ms",
+            "lamp pages in the last second: {} request lists; most in one: asked {} (and {} blend-band pages) of {} marked, with floor and wait pages {}, new {}, left waiting {}; drawn {}, redrawn {}, evicted {}; resident {} of {} slots; pinned owners {} of {}; mover overlays up to {} of {}; screen run words up to {}, inline tiles up to {}; lamp screen pixels walked {} listed lamps, {} lighting them, {} shadow lookups (the frame with the most); readback up to {} ms",
             tally.lists,
             tally.asked,
             tally.band,
@@ -348,6 +348,9 @@ fn write_file(
             tally.overlay_room,
             tally.run_words,
             tally.inline_tiles,
+            tally.walked[0],
+            tally.walked[1],
+            tally.walked[2],
             tally.oldest.as_millis()
         ) + &tally.top.iter().filter(|&&(_, pages, _)| pages > 0).map(|&(lamp, pages, radius)| format!("; lamp {lamp} (radius {radius:.0}) {pages} pages")).collect::<String>();
         let _ = write!(overlay.summary, "\n{line}");

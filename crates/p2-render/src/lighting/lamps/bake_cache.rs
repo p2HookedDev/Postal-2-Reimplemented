@@ -172,7 +172,6 @@ mod tests {
     use super::super::LampJobResult;
     use super::super::atlas::lamp_bake;
     use super::super::book::{BookData, BookHeader, LampRecord};
-    use super::super::retail_shadows::RetailShadows;
     use super::super::sky::SkyBake;
     use super::*;
     use crate::world::level_collision::MaskedCaster;
@@ -193,7 +192,6 @@ mod tests {
             },
             listed: "cells of 128 units".to_owned(),
             patches: vec![(0, [0, 0]), (2, [8, 16])],
-            retail: RetailShadows::default(),
         }
     }
 

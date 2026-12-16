@@ -227,6 +227,11 @@ fn an_attachment_leaves_the_view_with_the_model_it_is_on() {
     app.world_mut().entity_mut(body).insert(CastsUnseen);
     app.update();
     assert_eq!(layers(&app, head), RenderLayers::layer(UNSEEN_LAYER), "the body only casts: so does the head");
+    app.world_mut().entity_mut(head).insert(ActorModel(id(2)));
+    app.world_mut().entity_mut(hat).insert(on(id(3), id(2)));
+    app.update();
+    let base = |app: &App, entity| app.world().get::<BaseModel>(entity).and_then(|base| base.0);
+    assert_eq!((base(&app, head), base(&app, hat)), (Some(body), Some(body)), "a head that is a model of its own: its hat still goes with the body");
 }
 
 #[test]

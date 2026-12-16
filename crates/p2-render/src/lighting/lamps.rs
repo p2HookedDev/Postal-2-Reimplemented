@@ -13,7 +13,6 @@ mod movers;
 mod page_bounds;
 mod page_pool;
 mod resting;
-mod retail_shadows;
 mod pages;
 mod screen_ao;
 mod shadow_mask;
@@ -49,7 +48,7 @@ use p2_assets::Model;
 use p2_render_cpu::{LightEffect, MeshLight};
 
 use crate::world::components::{MOVER_LAYER, RESTING_PROP_LAYER, SUN_VIEW_LAYER, SceneView};
-use p2_host::settings::{MODERN_RETAIL_SHADOWS, ModernLevel, Settings};
+use p2_host::settings::{ModernLevel, Settings};
 use crate::world::level_collision::{LevelCollision, StaticCollision};
 use crate::world::view::SeenWithin;
 use crate::world::scene::ZoneCulled;
@@ -78,7 +77,6 @@ pub use movers::MoverCasts;
 pub use page_pool::{PoolCounts, PoolTally};
 use movers::MoverCastsPlugin;
 use grid::{PatchBox, ShadowSurface, cut, patch_box};
-use retail_shadows::{RetailLight, RetailShadows};
 use sky::{SkyBake, bake_sky};
 
 pub const LAMP_SHADOW_SPAN: &str = "lamp_shadows";
@@ -160,10 +158,10 @@ pub(crate) fn is_lamp(light: &MeshLight) -> bool {
     !light.dynamic && !light.special_lit && light.effect != LightEffect::Sunlight && light.color(1.0).iter().sum::<f32>() > 0.0
 }
 
-fn map_lamps(environment: &LightEnvironment) -> (Vec<MeshLight>, Vec<i32>) {
+fn map_lamps(environment: &LightEnvironment) -> Vec<MeshLight> {
     let mut lamps: Vec<(i32, MeshLight)> = environment.lights.iter().filter(|(_, light)| is_lamp(light)).map(|(&key, &light)| (key, light)).collect();
     lamps.sort_by(|(a_key, a), (b_key, b)| <[f32; 3]>::from(a.location).partial_cmp(&<[f32; 3]>::from(b.location)).unwrap_or(std::cmp::Ordering::Equal).then(a_key.cmp(b_key)));
-    lamps.into_iter().map(|(key, light)| (light, key)).unzip()
+    lamps.into_iter().map(|(_, light)| light).collect()
 }
 
 #[derive(Component)]
@@ -270,7 +268,6 @@ struct LampJobResult {
     book: BookData,
     listed: String,
     patches: Vec<(u32, [u32; 2])>,
-    retail: RetailShadows,
 }
 
 #[derive(Resource, Default)]
@@ -278,15 +275,9 @@ pub struct LampSky {
     pub image: Option<Handle<Image>>,
 }
 
-/// The editor's own lamp shadows on the BSP light maps, as `RetailShadows` packs them.
-#[derive(Resource, Default)]
-pub struct LampRetail {
-    pub image: Option<Handle<Image>>,
-}
-
 #[derive(Default)]
 struct LampJob {
-    key: Option<(usize, usize, u32, bool)>,
+    key: Option<(usize, usize, u32)>,
     task: Option<Task<LampJobResult>>,
     ready: Option<LampJobResult>,
     sky: Option<(std::thread::JoinHandle<SkyBake>, Arc<AtomicBool>)>,
@@ -302,7 +293,7 @@ fn patch_zones(model: &Model, patch: &PatchBox, origin: Vec3) -> [u8; 2] {
 }
 
 fn lamp_job(environment: &LightEnvironment, collision: &StaticCollision, (triangles, sunlit): (&[[[f32; 3]; 3]], usize), surfaces: &[ShadowSurface], origin: Vec3, side: u32) -> LampJobResult {
-    let (lamps, keys) = map_lamps(environment);
+    let lamps = map_lamps(environment);
     let fixtures: Vec<_> = lamps.iter().map(|light| crate::lighting::lamp_size::fixture_of(light.location.into(), &collision.fixtures)).collect();
     let owners = crate::lighting::lamp_size::shadow_owners(&lamps.iter().zip(&fixtures).map(|(light, fixture)| (light.location.into(), light.color(1.0).iter().sum(), fixture.map(|(index, _)| index))).collect::<Vec<_>>());
     let reaches = crate::lighting::lamp_size::shadow_reaches(&lamps.iter().map(MeshLight::world_radius).collect::<Vec<_>>(), &owners);
@@ -337,20 +328,8 @@ fn lamp_job(environment: &LightEnvironment, collision: &StaticCollision, (triang
         cells.in_reach,
         patches.len()
     );
-    let retail = match side {
-        0 => RetailShadows::default(),
-        _ => {
-            let lamp_of: rustc_hash::FxHashMap<i32, u32> = keys.iter().zip(0u32..).map(|(&key, lamp)| (key, lamp)).collect();
-            let light_of = |light| match (lamp_of.get(&light), environment.lights.get(&light)) {
-                (Some(&lamp), _) => RetailLight::Lamp(lamp),
-                (None, Some(sun)) if sun.effect == LightEffect::Sunlight && !sun.dynamic => RetailLight::Sun,
-                _ => RetailLight::Other,
-            };
-            RetailShadows::new(&collision.model.light_maps, light_of, origin)
-        }
-    };
-    let book = book_data(&cells, &records, &firsts, &zones, &faced, &retail);
-    LampJobResult { lights: lamps, zones, bake, book, listed, patches, retail }
+    let book = book_data(&cells, &records, &firsts, &zones, &faced);
+    LampJobResult { lights: lamps, zones, bake, book, listed, patches }
 }
 
 static LOAD_LEVELS: AtomicU32 = AtomicU32::new(0);
@@ -399,35 +378,35 @@ pub(crate) fn bake_for_load(environment: &LightEnvironment, collision: &StaticCo
     }
     let side = lamp_quality((LOAD_LEVELS.load(Ordering::Relaxed) & 255) as u8).atlas_side;
     let (world, sunlit) = world_triangles(collision, origin, sky_zone);
-    let inputs = bake_cache::BakeInputs { environment, collision, world: &world, surfaces, origin, side };
-    let place = bake_cache::folder().map(|folder| (folder, bake_cache::key(&inputs, bake_cache::code_stamp())));
-    let (baked, how) = match place.as_ref().and_then(|(folder, key)| bake_cache::load::<LampJobResult>(folder, *key)) {
-        Some(mut baked) => {
-            baked.lights = map_lamps(environment).0;
-            if let Some(bake) = &mut baked.bake {
-                bake.restore(&world, sunlit, &world_masked(collision, origin));
-            }
-            (baked, LoadBake::Cached)
-        }
-        None => {
-            let start = Instant::now();
-            let baked = lamp_job(environment, collision, (&world, sunlit), surfaces, origin, side);
-            let lamps = start.elapsed();
-            if let Some((folder, key)) = place {
-                let copy = baked.clone();
-                let saving = std::thread::Builder::new().name("bake cache".into()).spawn(move || {
-                    if let Err(error) = bake_cache::save(&folder, key, &copy) {
-                        bevy::log::warn_once!("the lamp bake cache was not saved in {}: {error}", folder.display());
-                    }
-                });
-                if let Err(error) = saving {
-                    bevy::log::warn_once!("the lamp bake cache was not saved: no thread ({error})");
-                }
-            }
-            (baked, LoadBake::Baked { lamps })
-        }
-    };
+    let (baked, how) = cached_lamp_job(environment, collision, (&world, sunlit), surfaces, origin, side);
     Some((Arc::new(LightBakes { lamps: Prebaked::new(side, baked) }), how))
+}
+
+fn cached_lamp_job(environment: &LightEnvironment, collision: &StaticCollision, (world, sunlit): (&[[[f32; 3]; 3]], usize), surfaces: &[ShadowSurface], origin: Vec3, side: u32) -> (LampJobResult, LoadBake) {
+    let inputs = bake_cache::BakeInputs { environment, collision, world, surfaces, origin, side };
+    let place = bake_cache::folder().map(|folder| (folder, bake_cache::key(&inputs, bake_cache::code_stamp())));
+    if let Some(mut baked) = place.as_ref().and_then(|(folder, key)| bake_cache::load::<LampJobResult>(folder, *key)) {
+        baked.lights = map_lamps(environment);
+        if let Some(bake) = &mut baked.bake {
+            bake.restore(world, sunlit, &world_masked(collision, origin));
+        }
+        return (baked, LoadBake::Cached);
+    }
+    let start = Instant::now();
+    let baked = lamp_job(environment, collision, (world, sunlit), surfaces, origin, side);
+    let lamps = start.elapsed();
+    if let Some((folder, key)) = place {
+        let copy = baked.clone();
+        let saving = std::thread::Builder::new().name("bake cache".into()).spawn(move || {
+            if let Err(error) = bake_cache::save(&folder, key, &copy) {
+                bevy::log::warn_once!("the lamp bake cache was not saved in {}: {error}", folder.display());
+            }
+        });
+        if let Err(error) = saving {
+            bevy::log::warn_once!("the lamp bake cache was not saved: no thread ({error})");
+        }
+    }
+    (baked, LoadBake::Baked { lamps })
 }
 
 fn lamp_zone(light: &MeshLight, model: &Model, lit_zones: &[u8]) -> ZoneCulled {
@@ -451,7 +430,6 @@ fn follow_lamps(
     level: Option<Res<LevelCollision>>,
     mut atlas: ResMut<LampAtlas>,
     mut sky: ResMut<LampSky>,
-    mut retail: ResMut<LampRetail>,
     mut job: Local<LampJob>,
     mut images: ResMut<Assets<Image>>,
     mut shader_buffers: ResMut<Assets<ShaderBuffer>>,
@@ -463,8 +441,7 @@ fn follow_lamps(
     let quality = lamp_quality(settings.modern_level(ModernLevel::ShadowQuality));
     let environment = shown.as_deref().and_then(|shown| shown.lighting.clone()).filter(|_| modern);
     let collision = level.as_ref().and_then(|level| level.0.clone());
-    let retail_on = settings.flag(MODERN_RETAIL_SHADOWS);
-    let key = environment.as_ref().zip(collision.as_ref()).map(|(environment, collision)| (Arc::as_ptr(environment).addr(), Arc::as_ptr(collision).addr(), quality.atlas_side, retail_on));
+    let key = environment.as_ref().zip(collision.as_ref()).map(|(environment, collision)| (Arc::as_ptr(environment).addr(), Arc::as_ptr(collision).addr(), quality.atlas_side));
     if job.key != key {
         job.key = key;
         job.task = None;
@@ -474,13 +451,11 @@ fn follow_lamps(
             cancel.store(true, Ordering::Relaxed);
         }
         *sky = LampSky::default();
-        *retail = LampRetail::default();
         atlas.bake = None;
         atlas.book = None;
         (atlas.pages, atlas.pool_side, atlas.pool_rows) = (None, 0, 0);
-        let side = key.map_or(0, |(_, _, side, _)| side);
+        let side = key.map_or(0, |(_, _, side)| side);
         atlas.side = side;
-        atlas.image = None;
         for entity in &lamps {
             commands.entity(entity).despawn();
         }
@@ -490,7 +465,7 @@ fn follow_lamps(
             if job.ready.is_none() {
                 job.task = Some(AsyncComputeTaskPool::get().spawn(async move {
                     let (world, sunlit) = if side > 0 { world_triangles(&collision, origin, sky_zone) } else { (Vec::new(), 0) };
-                    lamp_job(&environment, &collision, (&world, sunlit), &surfaces, origin, side)
+                    cached_lamp_job(&environment, &collision, (&world, sunlit), &surfaces, origin, side).0
                 }));
             }
         }
@@ -511,15 +486,7 @@ fn follow_lamps(
         return;
     }
     let (Some(environment), Some(shown), Some(model)) = (environment, shown.as_deref(), level.as_ref().and_then(|level| level.model())) else { return };
-    let Some(LampJobResult { lights, zones: map, bake, book: mut data, listed, patches, retail: shadows }) = job.ready.take().or_else(|| job.task.take().map(block_on)) else { return };
-    if !retail_on {
-        data.header.light_maps_start = data.header.cells_start;
-    } else if !shadows.texels.is_empty() {
-        let [width, height] = shadows.size;
-        let mut image = Image::new(Extent3d { width, height, depth_or_array_layers: 1 }, TextureDimension::D2, shadows.texels, TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD);
-        image.sampler = ImageSampler::linear();
-        retail.image = Some(images.add(image));
-    }
+    let Some(LampJobResult { lights, zones: map, bake, book: mut data, listed, patches }) = job.ready.take().or_else(|| job.task.take().map(block_on)) else { return };
     if let Some(collision) = collision.filter(|_| !patches.is_empty()) {
         let surfaces = shown.shadow_surfaces.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -560,10 +527,14 @@ fn follow_lamps(
     });
     let most = MOST_ATLAS_SIDE.load(Ordering::Relaxed);
     (atlas.pool_side, atlas.pool_rows) = if pages.is_some() { ((2 * side).min(most).min(pages::MOST_POOL_WIDTH), most.min(pages::MOST_POOL_HEIGHT)) } else { (0, 0) };
-    atlas.book = Some(LampBuffers::of(&data, atlas.screen, &mut shader_buffers));
+    let words = pages.as_ref().map_or(data.lists.len(), |layout| layout.table_end as usize);
+    atlas.book = Some(LampBuffers::of(&data, words, atlas.screen, &mut shader_buffers));
     atlas.lamps = map.len();
     atlas.pages = pages;
-    atlas.image = (atlas.pool_rows > 0).then(|| new_atlas(&mut images, [atlas.pool_side, atlas.pool_rows], TextureFormat::R16Float));
+    // The pool's size follows the quality alone: a map keeps the last map's texture, whose pages its table never names.
+    let size = UVec2::new(atlas.pool_side, atlas.pool_rows);
+    let kept = atlas.image.take().filter(|image| images.get(image).is_some_and(|image| image.size() == size));
+    atlas.image = (atlas.pool_rows > 0).then(|| kept.unwrap_or_else(|| new_atlas(&mut images, size.to_array(), TextureFormat::R16Float)));
     let cells_end = atlas.pages.as_ref().map_or(data.lists.len(), |layout| layout.table_start as usize);
     atlas.bake = bake.map(|mut bake| {
         bake.keep_book(data.header, &data.records, &data.lists[data.header.cells_start as usize..cells_end]);
@@ -597,9 +568,10 @@ fn fit_lamp_screen(
 /// The widest scale on a lamp's light size: the cell lists' margins hold it, so no softness needs a new bake.
 const SOFTER_LIGHT_SIZE: f32 = 2.0;
 
-/// The scale Shadow softness puts on every lamp's light size: Sharper, Realistic, Softer.
+/// The scale Shadow softness puts on every lamp's light size: Sharper (none: hard, every texel a pixel wide or less),
+/// Realistic, Softer.
 fn light_size_scale(softness: u8) -> f32 {
-    [0.5, 1.0, SOFTER_LIGHT_SIZE][usize::from(softness.min(2))]
+    [0.0, 1.0, SOFTER_LIGHT_SIZE][usize::from(softness.min(2))]
 }
 
 /// Each lamp that holds its own shadow, then each sun square, gets its page table after the cell lists, within the book.
@@ -612,7 +584,6 @@ fn place_pages(data: &mut BookData, layout: &pages::PageLayout) {
     for (record, pages) in data.records.iter_mut().zip(&layout.lamps) {
         record.pages = pages.map_or(UVec2::ZERO, |pages| UVec2::new(pages.first, u32::from(pages.levels)));
     }
-    data.lists.resize(layout.table_end as usize, 0);
 }
 
 pub(crate) fn material_added<A: Asset>(events: Option<&Messages<AssetEvent<A>>>, cursor: &mut MessageCursor<AssetEvent<A>>) -> bool {
@@ -647,7 +618,6 @@ pub(crate) enum MaterialSlot {
     Occlusion,
     NormalMap,
     SpecularTint,
-    Specular,
 }
 
 impl MaterialSlot {
@@ -656,7 +626,6 @@ impl MaterialSlot {
             Self::Occlusion => material.occlusion_texture.as_ref(),
             Self::NormalMap => material.normal_map_texture.as_ref(),
             Self::SpecularTint => material.specular_tint_texture.as_ref(),
-            Self::Specular => material.specular_texture.as_ref(),
         }
     }
 
@@ -665,7 +634,6 @@ impl MaterialSlot {
             Self::Occlusion => &mut material.occlusion_texture,
             Self::NormalMap => &mut material.normal_map_texture,
             Self::SpecularTint => &mut material.specular_tint_texture,
-            Self::Specular => &mut material.specular_texture,
         }
     }
 }
@@ -696,14 +664,6 @@ impl MaterialAtlas for LampAtlas {
 
 impl MaterialAtlas for LampSky {
     const SLOT: MaterialSlot = MaterialSlot::SpecularTint;
-
-    fn wanted(&self) -> Option<Handle<Image>> {
-        self.image.clone()
-    }
-}
-
-impl MaterialAtlas for LampRetail {
-    const SLOT: MaterialSlot = MaterialSlot::Specular;
 
     fn wanted(&self) -> Option<Handle<Image>> {
         self.image.clone()
@@ -771,12 +731,11 @@ impl Plugin for LampsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LampAtlas>();
         app.init_resource::<LampSky>();
-        app.init_resource::<LampRetail>();
         app.add_systems(Startup, add_fallback);
         app.configure_sets(Update, (LampSystems::Spawn, LampSystems::Brightness).chain().in_set(crate::RenderFollowSystems));
         app.add_systems(Update, (follow_lamps, fit_lamp_screen).chain().in_set(LampSystems::Spawn));
         follow_atlas::<LampAtlas>(app);
-        app.add_systems(PostUpdate, (follow_atlas_binding::<LampSky, BakedLight>, follow_atlas_binding::<LampRetail, BakedLight>).after(AtlasSizeSystems).before(AssetEventSystems));
+        app.add_systems(PostUpdate, follow_atlas_binding::<LampSky, BakedLight>.after(AtlasSizeSystems).before(AssetEventSystems));
         app.add_plugins((ExtractResourcePlugin::<LampAtlas>::default(), LampBrightnessPlugin, MoverCastsPlugin));
         if app.get_sub_app(RenderApp).is_none() {
             return;

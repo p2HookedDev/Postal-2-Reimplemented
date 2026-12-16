@@ -14,7 +14,8 @@ use crate::map::Session;
 use crate::play::Play;
 
 const SPOT_CHECK_ARG: &str = "-spotcheck=";
-pub const SPOT_CHECK_WINDOW: WindowRequest = WindowRequest { size: Some([1920, 1080]), fullscreen: false, borderless: false };
+const SPOT_CHECK_SIZE_ARG: &str = "-spotchecksize=";
+const SPOT_CHECK_SIZE: [u32; 2] = [1920, 1080];
 const SETTLE_SECONDS: f32 = 5.0;
 /// A changed shader rebuilds every material pipeline, and a mesh whose pipeline is not ready is not drawn.
 const MOST_COMPILE_WAIT_SECONDS: f32 = 60.0;
@@ -48,6 +49,14 @@ enum Phase {
     /// One full turn in place: a moving view asks for new shadow pages, which a still one never does.
     Turning { left: f32, frames: Vec<f32> },
     Done,
+}
+
+pub fn spot_check_window(mut args: impl Iterator<Item = String>) -> WindowRequest {
+    let size = args.find_map(|arg| {
+        let (width, height) = arg.strip_prefix(SPOT_CHECK_SIZE_ARG)?.split_once('x')?;
+        Some([width.parse().ok()?, height.parse().ok()?])
+    });
+    WindowRequest { size: Some(size.unwrap_or(SPOT_CHECK_SIZE)), fullscreen: false, borderless: false }
 }
 
 pub fn spot_check_asked() -> bool {
@@ -203,6 +212,14 @@ mod tests {
         assert_eq!(parse_spot("1 2 3 0 1 0 76 9"), None);
         assert_eq!(parse_spot("1 2 3"), None);
         assert_eq!(parse_spot("a 2 3 0 1 0"), None);
+    }
+
+    #[test]
+    fn the_window_is_1080p_unless_a_size_is_given() {
+        let size = |args: &[&str]| spot_check_window(args.iter().map(|arg| (*arg).to_owned())).size;
+        assert_eq!(size(&["game", "-spotcheck=spots.txt"]), Some([1920, 1080]));
+        assert_eq!(size(&["game", "-spotchecksize=2560x1440"]), Some([2560, 1440]));
+        assert_eq!(size(&["game", "-spotchecksize=wide"]), Some([1920, 1080]));
     }
 
     #[test]

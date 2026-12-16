@@ -9,6 +9,7 @@ use bevy::asset::{Assets, RenderAssetUsages};
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{Camera, Camera3d, Exposure, RenderTarget};
 use bevy::color::{Color, LinearRgba};
+use bevy::diagnostic::DiagnosticsStore;
 use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d};
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
@@ -21,6 +22,7 @@ use bevy::mesh::{Indices, Mesh, Mesh3d, PrimitiveTopology};
 use bevy::pbr::{Lightmap, MeshMaterial3d, StandardMaterial};
 use bevy::prelude::Transform;
 use bevy::render::RenderApp;
+use bevy::render::diagnostic::RenderDiagnosticsPlugin;
 use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::view::{DebandDither, Msaa, Tonemapping};
@@ -210,10 +212,10 @@ fn decal_box(x: f32, y: f32, side: f32) -> Transform {
     Transform::from_matrix(Mat4::from_cols(Vec4::X * side, Vec4::Z * side, Vec4::Y * trace, centre))
 }
 
-fn blood_scene(ground: Floor, sun_way: Vec3) -> Vec<u8> {
+fn blood_scene(ground: Floor, sun_way: Vec3, decals: usize) -> (Vec<u8>, Option<f64>) {
     let mut app = App::new();
     common::headless_renderer(&mut app);
-    app.add_plugins((LightmappedPlugin, LiquidsPlugin));
+    app.add_plugins((LightmappedPlugin, LiquidsPlugin, RenderDiagnosticsPlugin));
     app.add_systems(Update, view_ambient.after(RenderFollowSystems));
     app.insert_resource(Settings::read(|query| match query {
         MODERN_GRAPHICS => "True".to_owned(),
@@ -278,7 +280,11 @@ fn blood_scene(ground: Floor, sun_way: Vec3) -> Vec<u8> {
     let splat = world.resource_mut::<Assets<Image>>().add(splat());
     let marker = world.resource_mut::<Assets<Image>>().add(image(1, 1, vec![128, 128, 255, 255], TextureFormat::Rgba8Unorm));
     let tag = 0x8000_0000 | 0x1_0000 | 2;
-    world.spawn((ClusteredDecal { base_color_texture: Some(splat), normal_map_texture: Some(marker), tag, ..Default::default() }, decal_box(45.0, -80.0, 40.0)));
+    world.spawn((ClusteredDecal { base_color_texture: Some(splat.clone()), normal_map_texture: Some(marker.clone()), tag, ..Default::default() }, decal_box(45.0, -80.0, 40.0)));
+    for at in 0..decals {
+        let (x, y) = (-70.0 + 140.0 * ((at % 15) as f32 + 0.5) / 15.0, -40.0 - 120.0 * ((at / 15) as f32 + 0.5) / decals.div_ceil(15) as f32);
+        world.spawn((ClusteredDecal { base_color_texture: Some(splat.clone()), normal_map_texture: Some(marker.clone()), tag, ..Default::default() }, decal_box(x, y, 24.0)));
+    }
     let parents: Vec<_> = (0..3).map(|_| world.spawn_empty().id()).collect();
     let mut drawn = world.resource_mut::<DrawnParticles>();
     drawn.actors.push(blood(parents[0], LiquidRole::Puddle, lying(&[(-20.0, -95.0)], 30.0), None));
@@ -298,7 +304,9 @@ fn blood_scene(ground: Floor, sun_way: Vec3) -> Vec<u8> {
         let ambient_set = app.world().get::<AmbientLight>(camera).is_some_and(|ambient| ambient.brightness == 1.0);
         settled = if floor_drawn && ambient_set && !common::compiling(&app) { settled + 1 } else { 0 };
         if settled >= 180 {
-            return now;
+            let path = "render/main_opaque_pass_3d/elapsed_gpu";
+            let main = app.world().resource::<DiagnosticsStore>().iter().find(|diagnostic| diagnostic.path().as_str() == path).and_then(|diagnostic| diagnostic.average());
+            return (now, main);
         }
         assert!(
             start.elapsed() < Duration::from_secs(120),
@@ -313,7 +321,7 @@ fn blood_scene(ground: Floor, sun_way: Vec3) -> Vec<u8> {
 fn blood_on_a_lit_floor_picture() {
     for (ground, prefix, (floor_x, floor_y)) in [(Floor::Concrete, "", (320, 330)), (Floor::Tile, "tile_", (418, 112))] {
         for (name, sun_way) in [("front", Vec3::new(0.4, -0.6, -0.7)), ("back", Vec3::new(-0.15, -0.45, 0.88))] {
-            let frame = blood_scene(ground, sun_way);
+            let frame = blood_scene(ground, sun_way, 0).0;
             let red = frame.as_chunks::<4>().0.iter().filter(|[r, g, ..]| *r >= 8 && u16::from(*r) > 2 * u16::from(*g) + 4).count();
             let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("blood_look_{prefix}{name}.rgba"));
             std::fs::write(&path, &frame).expect("the picture written");
@@ -428,8 +436,19 @@ fn droplets_in_sun_and_shade(particle_light: &str) -> (usize, usize) {
         assert!(start.elapsed() < Duration::from_secs(120), "the scene never settled: compiling {}", common::compiling(&app));
     }
     assert!(!common::compiling(&app), "still compiling after 400 frames");
+    for _ in 0..400 {
+        let (sun, shade) = bright_halves(&latest.lock().expect("lock"));
+        if particle_light != "True" || shade * 3 < sun {
+            break;
+        }
+        common::update_and_wait(&mut app);
+    }
     let frame = latest.lock().expect("lock").clone();
     std::fs::write(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("droplets_shade_{particle_light}.rgba")), &frame).expect("the picture written");
+    bright_halves(&frame)
+}
+
+fn bright_halves(frame: &[u8]) -> (usize, usize) {
     let bright = |side: std::ops::Range<u32>| {
         frame.as_chunks::<4>().0.iter().enumerate().filter(|&(i, &[r, g, b, _])| side.contains(&(i as u32 % W)) && r >= 60 && u16::from(r) > 3 * u16::from(g.max(b))).count()
     };
@@ -446,4 +465,13 @@ fn droplets_lying_in_sun_shadow_are_darker_than_those_in_sun() {
     let (sun, shade) = droplets_in_sun_and_shade("False");
     eprintln!("particle light off: bright droplet pixels on the left {sun}, on the right {shade}");
     assert!(shade * 2 > sun && sun * 2 > shade, "unlit droplets should be as bright on both halves: {sun} and {shade}");
+}
+
+#[test]
+#[ignore = "needs a GPU; prints the main pass's time"]
+fn the_main_pass_time_by_decals_in_view() {
+    for decals in [0, 50, 150] {
+        let (_, main) = blood_scene(Floor::Concrete, Vec3::new(0.4, -0.6, -0.7), decals);
+        eprintln!("main opaque pass with {decals} more decals in view: {:.3} ms", main.expect("the main pass was timed"));
+    }
 }

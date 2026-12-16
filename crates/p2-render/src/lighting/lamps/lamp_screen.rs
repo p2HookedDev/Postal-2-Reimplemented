@@ -60,8 +60,9 @@ const GROUP_SIDE: u32 = 8;
 const MOST_REQUESTS: u32 = 16384;
 const WORD_BYTES: u64 = 4;
 const WORD_BITS: u64 = 32;
-/// The marks counted, the run words taken and the tiles walked inline, then the listed words.
-const REQUESTS_HEAD: u64 = 3;
+/// The marks counted, the run words taken, the tiles walked inline, the lamps listed, lighting and looked up, then the
+/// listed words.
+const REQUESTS_HEAD: u64 = 6;
 const REQUESTS_BYTES: u64 = WORD_BYTES * (REQUESTS_HEAD + MOST_REQUESTS as u64);
 const SCREEN_HEAD_BYTES: u64 = 64;
 const TILE_BYTES: u64 = 48;
@@ -77,6 +78,8 @@ pub(super) struct PageRequests {
     pub(super) marked: u32,
     pub(super) run_words: u32,
     pub(super) inline_tiles: u32,
+    /// The lamp screen's work: lamps its pixels listed, lamps that lit them, and shadow lookups.
+    pub(super) walked: [u32; 3],
     pub(super) fresh: bool,
     pub(super) age: Duration,
     /// The request copy the words came from, and the one this frame's marks go to.
@@ -88,9 +91,10 @@ impl PageRequests {
     fn read(&mut self, bytes: &[u8]) -> bool {
         let mut words = bytes.as_chunks::<4>().0.iter().map(|bytes| u32::from_le_bytes(*bytes));
         let (Some(marked), Some(run_words), Some(inline_tiles)) = (words.next(), words.next(), words.next()) else { return false };
+        let (Some(listed), Some(lighting), Some(lookups)) = (words.next(), words.next(), words.next()) else { return false };
         self.words.clear();
         self.words.extend(words.take(marked as usize));
-        (self.marked, self.run_words, self.inline_tiles) = (marked, run_words, inline_tiles);
+        (self.marked, self.run_words, self.inline_tiles, self.walked) = (marked, run_words, inline_tiles, [listed, lighting, lookups]);
         true
     }
 }
@@ -480,16 +484,16 @@ mod tests {
     #[test]
     fn the_request_list_holds_its_head_and_as_many_words_as_the_shader_writes() {
         assert_eq!(shader_const(MARKS, "MOST_REQUESTS"), f64::from(MOST_REQUESTS));
-        assert_eq!(REQUESTS_BYTES, 4 * (3 + 16384));
+        assert_eq!(REQUESTS_BYTES, 4 * (6 + 16384));
     }
 
     #[test]
-    fn a_request_list_reads_the_marks_counted_past_its_room_the_run_words_taken_the_inline_tiles_and_its_words() {
-        let list = |head: [u32; 3], words: &[u32]| head.iter().chain(words).flat_map(|word| word.to_le_bytes()).collect::<Vec<u8>>();
+    fn a_request_list_reads_the_marks_counted_past_its_room_the_run_words_taken_the_inline_tiles_the_walk_and_its_words() {
+        let list = |head: [u32; 6], words: &[u32]| head.iter().chain(words).flat_map(|word| word.to_le_bytes()).collect::<Vec<u8>>();
         let mut requests = PageRequests::default();
-        assert!(requests.read(&list([2, 40, 3], &[7, 8, 9])));
-        assert_eq!((requests.marked, requests.run_words, requests.inline_tiles, &requests.words[..]), (2, 40, 3, &[7, 8][..]));
-        let full = list([MOST_REQUESTS + 100, 0, 0], &[5; MOST_REQUESTS as usize]);
+        assert!(requests.read(&list([2, 40, 3, 50, 20, 6], &[7, 8, 9])));
+        assert_eq!((requests.marked, requests.run_words, requests.inline_tiles, requests.walked, &requests.words[..]), (2, 40, 3, [50, 20, 6], &[7, 8][..]));
+        let full = list([MOST_REQUESTS + 100, 0, 0, 0, 0, 0], &[5; MOST_REQUESTS as usize]);
         assert_eq!(full.len() as u64, REQUESTS_BYTES);
         assert!(requests.read(&full));
         assert_eq!((requests.marked, requests.words.len()), (MOST_REQUESTS + 100, MOST_REQUESTS as usize));

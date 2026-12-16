@@ -7,7 +7,6 @@ use rustc_hash::FxHashMap;
 use super::atlas::{FACE_AXES, GUARD_TEXELS, NEAR, face_texels};
 use super::book::{BookData, BookHeader, LampRecord};
 use super::grid::PatchBox;
-use super::retail_shadows::{CellGrid, RetailShadows};
 use super::{LampFalloff, SOFTER_LIGHT_SIZE};
 
 const MOST_CELLS: u64 = 1 << 22;
@@ -24,6 +23,8 @@ const LAMP_SMALLEST: f32 = 0.01;
 const LUMINANCE: [f32; 3] = [0.2126, 0.7152, 0.0722];
 const DIM_SLACK: f32 = 0.9;
 const CELL_SLACK: f32 = 0.5;
+const TILE_TEXELS: usize = 16;
+const BOUND_SLACK: f32 = 1e-4;
 
 pub(super) struct CellLamp<'a> {
     pub position: [f32; 3],
@@ -145,10 +146,21 @@ impl Cube {
         let shadow = owner.shadow.as_ref()?;
         let side = shadow.side as usize;
         let mut depths = vec![1.0; 6 * side * side];
-        for corners in shadow.casters.as_chunks::<3>().0 {
-            let triangle: [[f32; 3]; 3] = std::array::from_fn(|corner| std::array::from_fn(|axis| vertices[corners[corner] as usize][axis] - owner.position[axis]));
+        let tiles = side.div_ceil(TILE_TEXELS);
+        let mut bounds = vec![1.0; 6 * tiles * tiles];
+        let mut triangles: Vec<[[f32; 3]; 3]> = shadow
+            .casters
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|corners| std::array::from_fn(|corner| std::array::from_fn(|axis| vertices[corners[corner] as usize][axis] - owner.position[axis])))
+            .collect();
+        // Nearest first: the farther ones then find their squares already nearer and skip them.
+        triangles.sort_by(|a, b| nearest_corner(a).total_cmp(&nearest_corner(b)));
+        for triangle in &triangles {
             for (face, axes) in FACE_AXES.iter().enumerate() {
-                draw_triangle(&mut depths[face * side * side..(face + 1) * side * side], side, triangle.map(|point| axes.map(|axis| Vec3::from(point).dot(Vec3::from(axis)))), shadow.reach);
+                let (face_depths, face_bounds) = (&mut depths[face * side * side..(face + 1) * side * side], &mut bounds[face * tiles * tiles..(face + 1) * tiles * tiles]);
+                draw_triangle(face_depths, face_bounds, side, triangle.map(|point| axes.map(|axis| Vec3::from(point).dot(Vec3::from(axis)))), shadow.reach);
             }
         }
         let mut levels = vec![depths];
@@ -209,7 +221,13 @@ impl Cube {
     }
 }
 
-fn draw_triangle(depths: &mut [f32], side: usize, corners: [[f32; 3]; 3], radius: f32) {
+fn nearest_corner(triangle: &[[f32; 3]; 3]) -> f32 {
+    triangle.iter().map(|&corner| Vec3::from(corner).length_squared()).fold(f32::MAX, f32::min)
+}
+
+/// `squares` holds a depth for each square of `TILE_TEXELS` texels that none of its texels is beyond: a triangle no
+/// nearer than that changes none of them and is skipped there.
+fn draw_triangle(depths: &mut [f32], squares: &mut [f32], side: usize, corners: [[f32; 3]; 3], radius: f32) {
     let half = 0.5 * side as f32;
     let span = half - GUARD_TEXELS;
     let wide = half / span;
@@ -260,28 +278,97 @@ fn draw_triangle(depths: &mut [f32], side: usize, corners: [[f32; 3]; 3], radius
         (from, along, down > 0.0 || down == 0.0 && across > 0.0)
     });
     let edges = &edges[..count];
-    for y in y0..=y1 {
-        let py = y as f32 + 0.5;
-        let rise = (half - py) / span;
-        for x in x0..=x1 {
-            let px = x as f32 + 0.5;
-            let covered = edges.iter().all(|&(from, along, owns_edge)| {
-                let turn = winding * (along[0] * (py - from[1]) - along[1] * (px - from[0]));
-                turn > 0.0 || turn == 0.0 && owns_edge
-            });
-            if !covered {
-                continue;
+    let inside = |x: i32, y: i32| {
+        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+        edges.iter().all(|&(from, along, owns_edge)| {
+            let turn = winding * (along[0] * (py - from[1]) - along[1] * (px - from[0]));
+            turn > 0.0 || turn == 0.0 && owns_edge
+        })
+    };
+    // Every point of the triangle lies between these depths; the slack covers the texel depths' rounding.
+    let boxed = Vec3::from(std::array::from_fn(|axis| corners.iter().map(|corner| corner[axis].max(0.0)).fold(f32::MAX, f32::min) + corners.iter().map(|corner| corner[axis].min(0.0)).fold(f32::MIN, f32::max)));
+    let nearest = (plane.abs() / normal.length()).max(boxed.length()) / radius * (1.0 - BOUND_SLACK);
+    let farthest = corners.iter().map(|&corner| Vec3::from(corner).length()).fold(0.0, f32::max) / radius * (1.0 + BOUND_SLACK);
+    let (tile, tiles, last_texel) = (TILE_TEXELS as i32, side.div_ceil(TILE_TEXELS), side as i32 - 1);
+    let at = |tile_x: i32, tile_y: i32| tile_y as usize * tiles + tile_x as usize;
+    let mut every_texel_written = true;
+    for tile_y in y0 / tile..=y1 / tile {
+        let open = |squares: &[f32], tile_x: i32| nearest < squares[at(tile_x, tile_y)];
+        if !(x0 / tile..=x1 / tile).any(|tile_x| open(squares, tile_x)) {
+            continue;
+        }
+        for y in (tile_y * tile).max(y0)..=(tile_y * tile + tile - 1).min(y1) {
+            let py = y as f32 + 0.5;
+            let rise = (half - py) / span;
+            let Some((first, last)) = row_span(x0, x1, row_guess(edges, winding, py), |x| inside(x, y)) else { continue };
+            let row = &mut depths[y as usize * side..][..side];
+            let mut x = first;
+            while x <= last {
+                let end = ((x / tile + 1) * tile - 1).min(last);
+                if open(squares, x / tile) {
+                    // Branch-free, so the compiler can work several texels at once.
+                    for (texel, x) in row[x as usize..=end as usize].iter_mut().zip(x..) {
+                        let ray = Vec3::new((x as f32 + 0.5 - half) / span, rise, 1.0);
+                        let slope = normal.dot(ray);
+                        let flat = slope.abs() < 1e-12;
+                        every_texel_written &= !flat;
+                        let depth = plane / slope * ray.length() / radius;
+                        *texel = if flat { *texel } else { texel.min(depth) };
+                    }
+                }
+                x = end + 1;
             }
-            let ray = Vec3::new((px - half) / span, rise, 1.0);
-            let slope = normal.dot(ray);
-            if slope.abs() < 1e-12 {
-                continue;
+        }
+        if !every_texel_written {
+            continue;
+        }
+        // A convex shape covering a square's four corner texels covers all of it.
+        for tile_x in x0 / tile..=x1 / tile {
+            let (left, right) = (tile_x * tile, (tile_x * tile + tile - 1).min(last_texel));
+            let (top, bottom) = (tile_y * tile, (tile_y * tile + tile - 1).min(last_texel));
+            if [(left, top), (right, top), (left, bottom), (right, bottom)].iter().all(|&(x, y)| inside(x, y)) {
+                let bound = &mut squares[at(tile_x, tile_y)];
+                *bound = bound.min(farthest);
             }
-            let depth = plane / slope * ray.length() / radius;
-            let texel = &mut depths[y as usize * side + x as usize];
-            *texel = texel.min(depth);
         }
     }
+}
+
+fn row_guess(edges: &[([f32; 2], [f32; 2], bool)], winding: f32, py: f32) -> (i32, i32) {
+    let (low, high) = edges.iter().fold((f32::MIN, f32::MAX), |(low, high), &(from, along, _)| {
+        let rate = winding * along[1];
+        let at = from[0] + along[0] * (py - from[1]) / along[1];
+        if rate > 0.0 {
+            (low, high.min(at))
+        } else if rate < 0.0 {
+            (low.max(at), high)
+        } else {
+            (low, high)
+        }
+    });
+    ((low - 0.5).ceil() as i32, (high - 0.5).floor() as i32)
+}
+
+/// The covered texels of a row from `x0` to `x1`, given that they are one unbroken run (each edge's test is monotone
+/// along the row, in floats too) and a guess at its ends.
+fn row_span(x0: i32, x1: i32, (first, last): (i32, i32), covered: impl Fn(i32) -> bool) -> Option<(i32, i32)> {
+    let (first, last) = (first.clamp(x0, x1), last.clamp(x0, x1));
+    let (mut first, mut last) = match (covered(first), covered(last)) {
+        (true, true) => (first.min(last), first.max(last)),
+        (true, false) => (first, first),
+        (false, true) => (last, last),
+        (false, false) => {
+            let seed = (x0..=x1).find(|&x| covered(x))?;
+            (seed, seed)
+        }
+    };
+    while first > x0 && covered(first - 1) {
+        first -= 1;
+    }
+    while last < x1 && covered(last + 1) {
+        last += 1;
+    }
+    Some((first, last))
 }
 
 enum Reach {
@@ -420,27 +507,49 @@ pub(super) const DECAL_BIN_ROWS: u32 = 257;
 /// wgpu's default largest storage binding, 128 MiB.
 pub(super) const MOST_BOOK_WORDS: usize = (1 << 27) / 4;
 const PATCH_BACK_ZONE_SHIFT: u32 = 8;
+/// The cells keep their lists in blocks of this many a side; a block listing no lamp takes one word.
+pub(super) const CELL_BLOCK: u32 = 4;
+const BLOCK_CELLS: u32 = CELL_BLOCK * CELL_BLOCK * CELL_BLOCK;
 
-pub(super) fn book_data(cells: &LampCells, records: &[LampRecord], surfaces: &[[u32; 3]], lamp_zones: &[Vec<u8>], patch_zones: &[[u8; 2]], retail: &RetailShadows) -> BookData {
-    let cell_count = cells.lamps.starts.len().saturating_sub(1);
+pub(super) fn cell_word(header: &BookHeader, at: UVec3, word: impl Fn(u32) -> Option<u32>) -> Option<u32> {
+    let blocks = (header.grid_sides + CELL_BLOCK - 1) / CELL_BLOCK;
+    let (block, inner) = (at / CELL_BLOCK, at % CELL_BLOCK);
+    let first = word(header.cells_start + (block.z * blocks.y + block.y) * blocks.x + block.x)?;
+    (first != 0).then(|| first + 2 * ((inner.z * CELL_BLOCK + inner.y) * CELL_BLOCK + inner.x))
+}
+
+pub(super) fn book_data(cells: &LampCells, records: &[LampRecord], surfaces: &[[u32; 3]], lamp_zones: &[Vec<u8>], patch_zones: &[[u8; 2]]) -> BookData {
     let mut lists = surfaces.as_flattened().to_vec();
     let patches_start = lists.len();
     lists.extend(patch_zones.iter().map(|&[front, back]| u32::from(front) | u32::from(back) << PATCH_BACK_ZONE_SHIFT));
-    let light_maps_start = lists.len();
-    let section = retail.words(light_maps_start as u32, &CellGrid { origin: cells.origin, cell: cells.cell, dims: cells.dims });
-    if light_maps_start + section.len() <= MOST_BOOK_WORDS {
-        lists.extend(section);
-    }
     let cells_start = lists.len();
-    lists.resize(cells_start + 2 * cell_count, 0);
-    for cell in 0..cell_count {
-        let lamps = cells.lamps.of(cell);
-        if lamps.is_empty() || lists.len() + lamps.len() > MOST_BOOK_WORDS {
+    let dims = UVec3::from(cells.dims);
+    let blocks = (dims + CELL_BLOCK - 1) / CELL_BLOCK;
+    let block_count = blocks.element_product();
+    lists.resize(cells_start + block_count as usize, 0);
+    for block in 0..block_count {
+        let corner = UVec3::new(block % blocks.x, block / blocks.x % blocks.y, block / (blocks.x * blocks.y)) * CELL_BLOCK;
+        let listed: Vec<(u32, &[u32])> = (0..BLOCK_CELLS)
+            .filter_map(|inner| {
+                let at = corner + UVec3::new(inner % CELL_BLOCK, inner / CELL_BLOCK % CELL_BLOCK, inner / (CELL_BLOCK * CELL_BLOCK));
+                let lamps = at.cmplt(dims).all().then(|| cells.lamps.of(((at.z * dims.y + at.y) * dims.x + at.x) as usize))?;
+                (!lamps.is_empty()).then_some((inner, lamps))
+            })
+            .collect();
+        if listed.is_empty() || lists.len() + 2 * BLOCK_CELLS as usize > MOST_BOOK_WORDS {
             continue;
         }
-        let start = lists.len() as u32;
-        lists[cells_start + 2 * cell..][..2].copy_from_slice(&[start, lamps.len() as u32]);
-        lists.extend_from_slice(lamps);
+        let first = lists.len();
+        lists[cells_start + block as usize] = first as u32;
+        lists.resize(first + 2 * BLOCK_CELLS as usize, 0);
+        for (inner, lamps) in listed {
+            if lists.len() + lamps.len() > MOST_BOOK_WORDS {
+                continue;
+            }
+            let start = lists.len() as u32;
+            lists[first + 2 * inner as usize..][..2].copy_from_slice(&[start, lamps.len() as u32]);
+            lists.extend_from_slice(lamps);
+        }
     }
     let header = BookHeader {
         grid_origin: Vec3::from(cells.origin),
@@ -450,7 +559,6 @@ pub(super) fn book_data(cells: &LampCells, records: &[LampRecord], surfaces: &[[
         surfaces_start: 0,
         patches_start: patches_start as u32,
         cells_start: cells_start as u32,
-        light_maps_start: light_maps_start as u32,
     };
     BookData { header, records: records.to_vec(), zone_masks: lamp_zones.iter().map(|zones| zone_mask(zones)).collect(), lists }
 }
@@ -459,6 +567,16 @@ pub(super) fn book_data(cells: &LampCells, records: &[LampRecord], surfaces: &[[
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_rows_span_is_its_covered_run_whatever_the_guess() {
+        for (start, end) in (0..8).flat_map(|start| (start - 1..8).map(move |end| (start, end))) {
+            let covered = |x: i32| (start..=end).contains(&x);
+            let truth = (start <= end).then_some((start, end));
+            for guess in (-2..10).flat_map(|first| (-2..10).map(move |last| (first, last))) {
+                assert_eq!(row_span(0, 7, guess, covered), truth, "run {start}..={end}, guess {guess:?}");
+            }
+        }
+    }
     #[test]
     fn a_lamps_zone_mask_holds_one_of_a_patchs_zones_exactly_where_its_portals_reach_the_patch() {
         let lamps = [vec![1, 3], Vec::new(), vec![31, 32, 255]];
@@ -700,20 +818,25 @@ mod tests {
     fn the_book_points_each_lit_cell_at_its_lamps() {
         let cells = LampCells { origin: [1.0, 2.0, 3.0], cell: 128.0, dims: [2, 1, 1], lamps: Buckets { starts: vec![0, 0, 5], items: vec![0, 1, 1, 0, 1] }, in_reach: 5 };
         let records = [LampRecord { radius: 7.0, ..LampRecord::default() }, LampRecord { radius: 9.0, ..LampRecord::default() }];
-        let book = book_data(&cells, &records, &[], &[vec![2], Vec::new()], &[], &RetailShadows::default());
+        let book = book_data(&cells, &records, &[], &[vec![2], Vec::new()], &[]);
         let header = BookHeader { grid_origin: Vec3::new(1.0, 2.0, 3.0), cell: 128.0, grid_sides: UVec3::new(2, 1, 1), lamp_count: 2, ..BookHeader::default() };
         assert_eq!(book.header, header);
         assert_eq!(book.records, records);
         assert_eq!(book.zone_masks, [[0b101, 0, 0, 0, 0, 0, 0, 0], [u32::MAX; 8]]);
-        assert_eq!(book.lists, [0, 0, 4, 5, 0, 1, 1, 0, 1]);
+        let block = 1 + 2 * BLOCK_CELLS as usize;
+        assert_eq!((book.lists.len(), &book.lists[..5], &book.lists[block..]), (block + 5, &[1, 0, 0, block as u32, 5][..], &[0, 1, 1, 0, 1][..]));
+        assert!(book.lists[5..block].iter().all(|&word| word == 0));
+        let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_book.wesl"));
+        assert_eq!(crate::gpu::shaders::shader_const(shader, "CELL_BLOCK"), f64::from(CELL_BLOCK));
     }
 
     #[test]
     fn the_book_holds_a_zone_word_a_patch_between_the_surfaces_and_the_cells() {
         let cells = LampCells { dims: [1, 1, 1], lamps: Buckets { starts: vec![0, 1], items: vec![0] }, ..LampCells::default() };
-        let book = book_data(&cells, &[LampRecord::default()], &[[0, 2, 0]], &[Vec::new()], &[[0, 0], [3, 7]], &RetailShadows::default());
+        let book = book_data(&cells, &[LampRecord::default()], &[[0, 2, 0]], &[Vec::new()], &[[0, 0], [3, 7]]);
         assert_eq!((book.header.surfaces_start, book.header.patches_start, book.header.cells_start), (0, 3, 5));
-        assert_eq!(book.lists, [0, 2, 0, 0, 3 | 7 << 8, 7, 1, 0]);
+        let block = 6 + 2 * BLOCK_CELLS as usize;
+        assert_eq!((book.lists.len(), &book.lists[..8], book.lists[block]), (block + 1, &[0, 2, 0, 0, 3 | 7 << 8, 6, block as u32, 1][..], 0));
         let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_cache.wesl"));
         assert_eq!(crate::gpu::shaders::shader_const(shader, "PATCH_BACK_ZONE_SHIFT"), f64::from(PATCH_BACK_ZONE_SHIFT));
     }

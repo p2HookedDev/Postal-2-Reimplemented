@@ -4177,6 +4177,7 @@ dependencies = [
  "anyhow",
  "bevy",
  "bevy_egui",
+ "p2-bevy-assets",
  "p2-bevy-host",
  "p2-dylib-engine",
  "p2-host",

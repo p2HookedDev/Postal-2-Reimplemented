@@ -14,8 +14,10 @@ use p2_host::game_dir::{known_game_dir, save_game_dir};
 use p2_host::game_dir_form::GameDirForm;
 use p2_host::inis::system_ini;
 use p2_host::install;
+use p2_bevy_assets::library::SYSTEM_FOLDER;
+use p2_package::Loader;
 use p2_bevy_host::diagnostics::spot_check_asked;
-use p2_bevy_host::map::{CanvasArea, Hud, LoadMap, MapFailed, MapSystems, Particles, Session, SpawnedActors, map_package, start_map, url_map};
+use p2_bevy_host::map::{CanvasArea, Hud, LoadMap, MapFailed, MapSystems, Particles, Session, SpawnedActors, found_map, start_map, url_map};
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) enum GameState {
@@ -48,12 +50,13 @@ impl Plugin for LauncherPlugin {
 
 fn new_game(root: &Path) -> anyhow::Result<(String, Option<String>, Session)> {
     let system = system_ini(root);
-    let url = match start_map(std::env::args().skip(1), root) {
+    let loader = Loader::open(&root.join(SYSTEM_FOLDER))?;
+    let url = match start_map(std::env::args().skip(1), &loader) {
         Some(url) => url,
         None => system.get("URL", "LocalMap").context("no [URL] LocalMap in the system ini")?.to_owned(),
     };
     let options = (url_map(&url) != url).then(|| url.clone());
-    Ok((map_package(url_map(&url)), options, Session::new(root.to_path_buf())))
+    Ok((found_map(&loader, root, url_map(&url)), options, Session::new(root.to_path_buf())))
 }
 
 fn place_map(

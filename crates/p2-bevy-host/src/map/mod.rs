@@ -296,20 +296,23 @@ pub fn map_package(name: &str) -> String {
     Path::new("Maps").join(format!("{stem}.{MAP_EXTENSION}")).display().to_string()
 }
 
-fn found_map(loader: &Loader, root: &Path, map: &str) -> String {
-    let found = loader.find_file(map).filter(|found| found.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(MAP_EXTENSION)));
-    let Some(found) = found.map(|found| std::path::absolute(&found).unwrap_or(found)) else { return map_package(map) };
+fn searched_map(loader: &Loader, map: &str) -> Option<PathBuf> {
+    loader.find_file(map).filter(|found| found.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(MAP_EXTENSION)))
+}
+
+pub fn found_map(loader: &Loader, root: &Path, map: &str) -> String {
+    let Some(found) = searched_map(loader, map).map(|found| std::path::absolute(&found).unwrap_or(found)) else { return map_package(map) };
     found.strip_prefix(root).unwrap_or(&found).display().to_string()
 }
 
-pub fn start_map(args: impl IntoIterator<Item = String>, root: &Path) -> Option<String> {
+pub fn start_map(args: impl IntoIterator<Item = String>, loader: &Loader) -> Option<String> {
     args.into_iter().find(|arg| {
         let map = url_map(arg);
         let path = Path::new(map);
         if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) || path.is_file() || map.starts_with(['-', '+']) || map.contains('=') {
             return false;
         }
-        root.join(map_package(map)).is_file()
+        searched_map(loader, map).is_some()
     })
 }
 
@@ -739,10 +742,15 @@ mod tests {
 
     #[test]
     fn start_map_skips_what_names_no_map() {
-        let root = std::env::temp_dir().join("p2-game-start-map");
+        let base = std::env::temp_dir().join(format!("p2-game-start-map-{}", std::process::id()));
+        let (root, shared) = (base.join("Game"), base.join("Shared"));
+        for dir in [root.join("System"), root.join("Maps"), shared.join("Maps")] {
+            std::fs::create_dir_all(dir).expect("making the test folders");
+        }
         let maps = root.join("Maps");
-        std::fs::create_dir_all(&maps).expect("making the test Maps folder");
         std::fs::write(maps.join("Church.fuk"), b"").expect("writing the test map");
+        std::fs::write(shared.join("Maps").join("Base.fuk"), b"").expect("writing the shared map");
+        let root = p2_package::Loader::new(&root.join("System"), &[r"..\Maps\*.fuk".into(), r"..\..\Shared\Maps\*.fuk".into()]).expect("the folders are read");
         let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
         let file = maps.join("Church.fuk").display().to_string();
         let skipped = args(&["C:\\Games\\p2-game.exe", file.as_str(), "-windowed", "+connect", "Game=x", "Nope", "Church"]);
@@ -752,6 +760,7 @@ mod tests {
         assert_eq!(start_map(args(&[file.as_str()]), &root), None);
         assert_eq!(start_map(Vec::new(), &root), None);
         assert_eq!(start_map(args(&["Church?Mutator=Pkg.Extra"]), &root).as_deref(), Some("Church?Mutator=Pkg.Extra"));
+        assert_eq!(start_map(args(&["-log", "Base"]), &root).as_deref(), Some("Base"));
         assert_eq!(super::url_map("Church?Mutator=Pkg.Extra"), "Church");
     }
 

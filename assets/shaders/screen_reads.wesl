@@ -30,6 +30,24 @@ fn screen_header(screen: u32) -> u32 {
     return 0u;
 }
 
+// How far a blended draw's fragment may lie from the prepass surface at its pixel and still read the screen passes there:
+// a decal or a painted sheet a few units off its wall.
+const SCREEN_PROBE_UNITS: f32 = 2.0;
+const SCREEN_PROBE_SHARE: f32 = 0.005;
+
+// A blended draw reads the screen passes only where it lies on the prepass surface.
+@if(SCREEN_SUN || SCREEN_LAMPS)
+fn on_screen_surface(frag: vec4<f32>) -> bool {
+@if(SCREEN_PROBED && BINDLESS && DEPTH_PREPASS) {
+    let own = screen_distance(frag.z);
+    let held = screen_distance(textureLoad(depth_prepass_texture, vec2<u32>(frag.xy), 0));
+    return abs(held - own) <= SCREEN_PROBE_UNITS + SCREEN_PROBE_SHARE * own;
+}
+@else {
+    return true;
+}
+}
+
 @if(SCREEN_SUN)
 fn screen_sun(screen: u32, frag: vec2<f32>, header: u32) -> vec3<f32> {
     let pixel = vec2<u32>(frag);

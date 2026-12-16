@@ -176,6 +176,30 @@ fn fragment_size(module: &naga::Module) -> Size {
 }
 
 #[test]
+fn every_stage_attribute_sits_on_its_function() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/shaders");
+    let mut stray = Vec::new();
+    for path in std::fs::read_dir(&folder).expect("the shader folder is read").map(|entry| entry.expect("an entry").path()) {
+        let Ok(source) = std::fs::read_to_string(&path) else { continue };
+        for stage in ["@fragment", "@vertex", "@compute"] {
+            for (at, _) in source.match_indices(stage) {
+                // Only further attributes may come between: a helper put there would take the stage, and WESL drops
+                // the real entry nothing reaches any more.
+                let mut rest = source[at + stage.len()..].trim_start();
+                while let Some(attribute) = rest.strip_prefix('@') {
+                    let name_end = attribute.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(attribute.len());
+                    let after = &attribute[name_end..];
+                    rest = after.strip_prefix('(').map_or(after, |inside| inside.split_once(')').map_or("", |(_, tail)| tail)).trim_start();
+                }
+                if !rest.starts_with("fn ") {
+                    stray.push(format!("{} at byte {at}: {stage}", path.display()));
+                }
+            }
+        }
+    }
+    assert!(stray.is_empty(), "a stage attribute not on a function:\n{}", stray.join("\n"));
+}
+#[test]
 fn the_suns_soft_edge_keeps_its_accepted_width() {
     assert!(include_str!("../../../assets/shaders/shadow_common.wesl").contains("const SOFT_EDGE_UNITS: f32 = 1.5;"));
 }

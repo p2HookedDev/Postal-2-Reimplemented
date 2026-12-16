@@ -4,7 +4,7 @@ import package::p2_render::shadow_common::{
 };
 import package::p2_render::lamp_book::{Book, PoolParams, SKY_SQUARE, SunSquare, lamp_pages, lamp_place, lamp_shadow, list_word, overlay_of, pool_params, square_local, states_eye, sun_square};
 import package::p2_render::lamp_pages::{
-    BOUNDS_TEXELS, PAGE_APRON, PAGE_CONTENT, PAGE_TEXELS, UNDRAWN_BOUNDS, WORD_MIP, WORD_MIP_SHIFT, WORD_PRESENT, WORD_SLOT, capped_pick, face_uv, mip_coord, mip_texel, page_of, page_pick, page_word,
+    BOUNDS_TEXELS, PAGE_APRON, PAGE_CONTENT, PAGE_TEXELS, UNDRAWN_BOUNDS, WORD_MIP, WORD_MIP_SHIFT, WORD_PRESENT, WORD_SLOT, capped_pick, face_uv, grazed_footprint, mip_coord, mip_texel, page_of, page_pick, page_word,
     pages_across,
 };
 @if(LAMP_PASS_BINDINGS)
@@ -239,6 +239,8 @@ struct FacePoint {
 struct PixelShadow {
     footprint: f32,
     search: bool,
+    // A lamp faint beside the pixel's brightest: its shadow shows too little for the edge search and the filter.
+    faint: bool,
     pool: PoolParams,
 }
 
@@ -420,6 +422,18 @@ fn paged_shadow(book: Book, paged: PagedPoint, lookup: ShadowLookup) -> f32 {
     if lamp.square {
         at.offset = min(at.offset, SHADOW_NORMAL_OFFSET_MOST * lookup.offset);
     }
+    // A faint lamp's shadow: one bilinear tap of the mip its light's width picks, soft at a fraction of the cost.
+    if pixel.faint {
+        let mip = capped_pick(page_pick(along, lamp.levels, pixel.footprint, lamp.size, 0.0), most).mip;
+        var frame = sharp;
+        if mip != sharp_mip {
+            frame = page_frame(book, lamp, face, mip, mip_coord(uv, lamp.levels, mip));
+        }
+        if (frame.word & WORD_PRESENT) == 0u {
+            frame = sharp;
+        }
+        return frame_tap(book, lamp, face, page_taps(lamp, at, frame, side, lookup), vec2(0.0), side).x;
+    }
     var width = 0.0;
     var searching = false;
     var search_mip = sharp_mip;
@@ -493,9 +507,11 @@ fn owner_point(book: Book, owner: u32, position: vec3<f32>, ground: vec3<f32>, p
         return PagedPoint();
     }
     let face = cube_face(from_owner);
-    let tilt = shadow_tilt(ground, -from_owner / max(distance_to, 1e-4));
+    let toward = -from_owner / max(distance_to, 1e-4);
+    let tilt = shadow_tilt(ground, toward);
     let lamp = PagedLamp(pages.x, pages.y, place, held.reach, distance_to, held.size * pixel.pool.light_scale, false, 0.0);
-    return PagedPoint(lamp, FacePoint(face, face_view(from_owner, face), face_view(ground, face), tilt, 0.0, 0.0, vec2(0.0), 0.0), pixel);
+    let grazed = PixelShadow(grazed_footprint(pixel.footprint, ground, toward), pixel.search, pixel.faint, pixel.pool);
+    return PagedPoint(lamp, FacePoint(face, face_view(from_owner, face), face_view(ground, face), tilt, 0.0, 0.0, vec2(0.0), 0.0), grazed);
 }
 
 const NO_VERDICT: f32 = -1.0;
@@ -808,7 +824,7 @@ fn square_point(book: Book, square: SunSquare, position: vec3<f32>, normal: vec3
     var lamp = square_lamp(square, pixel.pool);
     lamp.distance_to = abs(depth);
     let at = FacePoint(0u, vec3(square_local(square, position), square.half_width), vec3(tilted, 0.0), shadow_tilt(normal, square.toward), depth, -normal.y / rise, slope, 0.0);
-    return PagedPoint(lamp, at, PixelShadow(square_footprint(square, pixel.footprint), pixel.search, pixel.pool));
+    return PagedPoint(lamp, at, PixelShadow(square_footprint(square, pixel.footprint), pixel.search, false, pixel.pool));
 }
 
 // `blend` toward the next square, `fade` toward lit past the last one's reach.
@@ -883,7 +899,7 @@ fn picked_sun(book: Book, pick: SunPick, position: vec3<f32>, normal: vec3<f32>,
 fn pool_sun(book: Book, position: vec3<f32>, normal: vec3<f32>) -> f32 {
     let eye = states_eye(book).xyz;
     let pool = pool_params(book);
-    return picked_sun(book, sun_pick(book, position, eye), position, normal, PixelShadow(distance(position, eye) * pool.footprint, false, pool), 0u);
+    return picked_sun(book, sun_pick(book, position, eye), position, normal, PixelShadow(distance(position, eye) * pool.footprint, false, false, pool), 0u);
 }
 
 // A sky square tap: the open share of its texels that hold a caster in x, their weight in y; `depth` is the receiver's

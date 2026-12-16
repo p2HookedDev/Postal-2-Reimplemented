@@ -361,15 +361,15 @@ pub(super) fn attachments_with_their_base(
                 }
                 (models.iter().map(|(entity, model)| (model.0, entity)).collect(), bases)
             });
+            // The outermost model up the chain: a hat on a head that is a model of its own still goes with the body,
+            // so they make one mover with one shadow.
             let mut on = follow.base;
+            let mut found = by_actor.get(&on).copied();
             for _ in 0..4 {
-                if by_actor.contains_key(&on) {
-                    break;
-                }
                 let Some(&under) = bases.get(&on) else { break };
                 on = under;
+                found = by_actor.get(&on).copied().or(found);
             }
-            let found = by_actor.get(&on).copied();
             commands.entity(entity).insert(BaseModel(found));
             found
         });

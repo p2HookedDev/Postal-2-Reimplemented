@@ -113,7 +113,7 @@ rows! {
             Location, Rotation, Velocity, RelativeLocation, RelativeRotation, AttachmentBone, Texture, Mesh, StaticMesh,
             StaticMeshInstance, DrawScale, DrawScale3D, PrePivot, Skins, AmbientGlow, MaxLights, Style, bUnlit,
             bUseLightingFromBase, ForcedVisibilityZoneTag, CullDistance, bCollideActors, bBlockActors, bSpecialLit,
-            bCorona, bLightChanged, StaticMeshLOD,
+            bCorona, bLightChanged, StaticMeshLOD, bShadowCast,
         ],
         tick: [
             bDynamicLight, AmbientSound, SoundRadius, SoundVolume, SoundPitch, SoundOcclusion, LightType, LightEffect,
@@ -140,7 +140,7 @@ rows! {
         ],
         scripted: [bActorShadows, MessageClass],
         editor: [
-            LineColor, bShadowCast, bStaticLighting, bAutoAlignToTerrain, ColLocation, bHiddenEd, bHiddenEdGroup,
+            LineColor, bStaticLighting, bAutoAlignToTerrain, ColLocation, bHiddenEd, bHiddenEdGroup,
             bDirectional, bSelected, bEdShouldSnap, bPathColliding, RepSkin, bNetTemporary, bNetOptional,
             bOnlyDirtyReplication, bAlwaysZeroBoneOffset, NetTag, DrawLineActors, NetUpdateFrequency, bNetRelevant,
             bEdSnap, bTempEditor, bObsolete, bPathTemp, bLockLocation, Leaves, bReplicateAnimations, SimAnimChannel,

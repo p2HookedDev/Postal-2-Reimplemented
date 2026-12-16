@@ -1,12 +1,12 @@
 import bevy_render::view::View;
 import package::p2_render::lamp_book::{
     BLOCK_WORDS, Book, CODE_FIRST_BLOCK, CODE_LIT, ENTRY_CODE_SHIFT, ENTRY_MASK_SHIFT, ENTRY_RECORD, PoolParams, SCREEN_HEAD_QUADS, SCREEN_TILE_SIDE, TILE_INLINE, TILE_OWNERS_SHIFT, TILE_QUADS,
-    book_header, bound_book, lamp_brightness, lamp_color, lamp_fade, lamp_list, lamp_pages, lamp_place, lamp_shadow, lamp_spot, lamp_spot_scale, list_word, on_retail_light_map, pass_atlas, pool_params,
+    book_header, bound_book, lamp_brightness, lamp_color, lamp_fade, lamp_list, lamp_pages, lamp_place, lamp_shadow, lamp_spot, lamp_spot_scale, list_word, pass_atlas, pool_params,
     states_eye,
 };
 import package::p2_render::lamp_falloff::{lamp_radial, spot_cone};
-import package::p2_render::lamp_loop::{LAMP_SMALLEST, SEARCH_LEAST_SHARE, lamp_at};
-import package::p2_render::lamp_pages::face_uv;
+import package::p2_render::lamp_loop::{FAINT_SHARE, LAMP_SMALLEST, SEARCH_LEAST_SHARE, UNSEEN_SHARE, lamp_at};
+import package::p2_render::lamp_pages::{face_uv, grazed_footprint};
 import package::p2_render::lamp_tiles::{PixelShadow, cube_face, face_view, owner_point, owner_verdict, paged_shadow};
 import package::p2_render::modern_base::LUMINANCE;
 import package::p2_render::page_marks::{BACK_FACING, mark_owner, requests};
@@ -61,6 +61,8 @@ var<workgroup> owner_codes: array<u32, MOST_TILE_OWNERS>;
 var<workgroup> tile_blocks: atomic<u32>;
 var<workgroup> tile_kept: atomic<u32>;
 var<workgroup> tile_placed: atomic<u32>;
+// The tile's lamps listed, lighting and looked up, summed over its pixels for the frame's counts.
+var<workgroup> tile_walk: array<atomic<u32>, 3>;
 
 // The shading's share at full facing and full cone, before the falloff; brightness held at least 1 so a flickering
 // lamp keeps its pages.
@@ -140,6 +142,9 @@ fn write_tile(workgroup: vec2<u32>, groups: vec2<u32>) {
     if inline_walk {
         atomicAdd(&requests.inline_tiles, 1u);
     }
+    atomicAdd(&requests.listed, atomicLoad(&tile_walk[0]));
+    atomicAdd(&requests.lighting, atomicLoad(&tile_walk[1]));
+    atomicAdd(&requests.lookups, atomicLoad(&tile_walk[2]));
     var owners = 0u;
     for (var at = OWNER_KEYS; at < LAMP_KEYS; at++) {
         owners += u32(atomicLoad(&tile_keys[at]) != NO_KEY);
@@ -189,6 +194,9 @@ fn mark(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_
         atomicStore(&tile_blocks, 0u);
         atomicStore(&tile_kept, 0u);
         atomicStore(&tile_placed, 0u);
+        for (var count = 0u; count < 3u; count++) {
+            atomicStore(&tile_walk[count], 0u);
+        }
         // More lamp records than an entry holds, or no normals to walk the lamps with: every tile is walked inline.
         atomicStore(&tile_over, select(0u, SET_FULL, lamps > ENTRY_RECORD || !facing_known));
     }
@@ -202,8 +210,7 @@ fn mark(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_
     let position = view_at(view.world_from_clip, viewport_uv(vec2<f32>(pixel) + 0.5, view.viewport), z);
     let footprint = distance(position, eye.xyz) * pool.footprint;
     let normal = select(vec3(0.0), normalize(textureLoad(normals, min(pixel, size - 1u), 0).xyz * 2.0 - 1.0), facing_known);
-    // A pixel on a BSP light map takes its lamps' shadows from the editor's bits: it walks no lamps here.
-    let list = select(vec2(0u), lamp_list(book, header, position), live && !on_retail_light_map(book, header, position));
+    let list = select(vec2(0u), lamp_list(book, header, position), live);
     if list.y != 0u {
         let low = vec3<i32>(floor(position));
         let high = vec3<i32>(ceil(position));
@@ -288,20 +295,24 @@ fn mark(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_
     var walked = vec2(0u);
     let dark = vec2(atomicLoad(&owners_dark[0]), atomicLoad(&owners_dark[1]));
     let lit = vec2(atomicLoad(&owners_lit[0]), atomicLoad(&owners_lit[1]));
+    var lighting = 0u;
+    var lookups = 0u;
     for (var i = 0u; i < listed; i++) {
         let record = list_word(book, list.x + i);
         if record >= lamps {
             continue;
         }
-        marked = mark_lamp(book, record, position, normal, footprint, pool, sparse, marked);
-        if !shading {
-            continue;
-        }
         let lamp = lamp_at(book, record, position, normal, view.world_position, stored_fade, RELIEF_MAX_TILT);
-        if lamp.share < LAMP_SMALLEST {
+        let share = dot(lamp.shown, LUMINANCE) * max(lamp.facing, 0.0);
+        let faint = shading && share < FAINT_SHARE * brightest;
+        let unseen = shading && share < UNSEEN_SHARE * brightest;
+        if !unseen {
+            marked = mark_lamp(book, record, position, normal, footprint, pool, sparse, marked, faint);
+        }
+        if !shading || lamp.share < LAMP_SMALLEST {
             continue;
         }
-        let share = dot(lamp.shown, LUMINANCE) * max(lamp.facing, 0.0);
+        lighting++;
         brightest = max(brightest, share);
         let owner = lamp_shadow(book, record).owner;
         let slot = owner_slot(owner);
@@ -313,11 +324,19 @@ fn mark(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_
         var seen = 0.0;
         if any((lit & bit) != vec2(0u)) {
             seen = 1.0;
-        } else if all((dark & bit) == vec2(0u)) {
-            seen = paged_shadow(book, owner_point(book, owner, position, normal, PixelShadow(footprint, share >= SEARCH_LEAST_SHARE * brightest, pool)), world_lookup());
+        } else if any((dark & bit) != vec2(0u)) {
+            seen = 0.0;
+        } else if unseen {
+            seen = 1.0;
+        } else {
+            lookups++;
+            seen = paged_shadow(book, owner_point(book, owner, position, normal, PixelShadow(footprint, share >= SEARCH_LEAST_SHARE * brightest, faint, pool)), world_lookup());
         }
         keep_visibility(slot, local_index, seen);
     }
+    atomicAdd(&tile_walk[0], listed);
+    atomicAdd(&tile_walk[1], lighting);
+    atomicAdd(&tile_walk[2], lookups);
     workgroupBarrier();
     // An owner dark at every pixel that walked it leaves the entries, unless it has no pages and so lights unshadowed;
     // one fully lit at all of them reads lit; any other gets a block of its pixels' bytes.
@@ -371,8 +390,9 @@ fn mark(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_
 
 const NO_OWNER: u32 = 0xffffffffu;
 
-// The owner whose pages are now asked for: `marked` if this lamp asks for none.
-fn mark_lamp(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, footprint: f32, pool: PoolParams, sparse: bool, marked: u32) -> u32 {
+// The owner whose pages are now asked for: `marked` if this lamp asks for none. A `faint` lamp asks for its faint
+// shadow's page alone.
+fn mark_lamp(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, footprint: f32, pool: PoolParams, sparse: bool, marked: u32, faint: bool) -> u32 {
     // Most listed lamps miss the pixel: their place alone rules them out, before the shadow records are read.
     let place = lamp_place(book, lamp);
     let from_lamp = position - place.xyz;
@@ -410,6 +430,7 @@ fn mark_lamp(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, foot
     }
     let face = cube_face(from_owner);
     let seen = face_view(from_owner, face);
-    mark_owner(pages, face, face_uv(seen), seen.z, footprint, owned.size * pool.light_scale, pool, sparse, pages.y - 1u, 0u);
+    let grazed = grazed_footprint(footprint, normal, -from_owner / max(length(from_owner), 1e-4));
+    mark_owner(pages, face, face_uv(seen), seen.z, grazed, owned.size * pool.light_scale, pool, sparse, pages.y - 1u, 0u, faint);
     return held.owner;
 }
