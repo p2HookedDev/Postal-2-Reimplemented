@@ -10,7 +10,7 @@ const SKY_WALL_ALONG: i32 = 3;
 const ROOFED_SKY: f32 = 0.1;
 // A sun level is read where a point lies within this share of its half width from the eye, fading toward the next
 // level from LEVEL_FADE_FROM; past the last level's reach the shadow fades out between these shares of its half width.
-const LEVEL_FADE_FROM: f32 = 0.45;
+const LEVEL_FADE_FROM: f32 = 0.3;
 const LEVEL_USABLE: f32 = 0.75;
 const LAST_LEVEL_FADE_FROM: f32 = 0.55;
 const LAST_LEVEL_FADE_TO: f32 = 0.74;

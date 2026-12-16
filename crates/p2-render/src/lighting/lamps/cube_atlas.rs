@@ -3,8 +3,8 @@
 
 use bevy::math::{Mat4, UVec2, Vec3, Vec4};
 
-/// The smallest face side; the largest is set by Shadow quality.
 pub(super) const SMALLEST_SIDE: u32 = 128;
+const LARGEST_SIDE: u32 = 2048;
 const SMALLEST_ROWS: u32 = 4;
 /// A lamp drops to a smaller side only once its screen size falls under this share of what that side asks.
 const DROP_SHARE: f32 = 0.7;
@@ -103,6 +103,10 @@ impl Shelves {
         Self { shelves }
     }
 
+    pub(super) fn slots(&self) -> usize {
+        self.shelves.iter().map(|shelf| shelf.held.len()).sum()
+    }
+
     pub(super) fn place(&mut self, lamp: u32, side: u32) -> Option<Tile> {
         let block = UVec2::new(3 * side, 2 * side);
         for shelf in self.shelves.iter_mut().filter(|shelf| shelf.side == side) {
@@ -124,12 +128,10 @@ impl Shelves {
     }
 }
 
-/// Blocks for `wanted` lamps (lamp, side), nearest first, and the ones placed anew, to be drawn. A lamp keeps its
-/// block at its side; it shrinks at once; it grows only where a block of the new side has room, keeping its old one
-/// otherwise, so a full atlas never moves a lamp to and fro. A new lamp takes the largest side with room, from its own.
+/// A lamp moves to another side only where that side has room, so a full atlas never moves it to and fro.
 pub(super) fn place_all(shelves: &mut Shelves, held: &mut Vec<(u32, Tile)>, wanted: &[(u32, u32)]) -> Vec<(u32, Tile)> {
     held.retain(|&(lamp, tile)| {
-        let keep = wanted.iter().any(|&(want, side)| want == lamp && side >= tile.side);
+        let keep = wanted.iter().any(|&(want, _)| want == lamp);
         if !keep {
             shelves.free(tile);
         }
@@ -138,7 +140,7 @@ pub(super) fn place_all(shelves: &mut Shelves, held: &mut Vec<(u32, Tile)>, want
     let mut placed = Vec::new();
     for &(lamp, side) in wanted {
         match held.iter().position(|&(kept, _)| kept == lamp) {
-            Some(at) if held[at].1.side < side => {
+            Some(at) if held[at].1.side != side => {
                 if let Some(tile) = shelves.place(lamp, side) {
                     shelves.free(held[at].1);
                     held[at].1 = tile;
@@ -147,14 +149,11 @@ pub(super) fn place_all(shelves: &mut Shelves, held: &mut Vec<(u32, Tile)>, want
             }
             Some(_) => {}
             None => {
-                let mut side = side;
-                while side >= SMALLEST_SIDE {
-                    if let Some(tile) = shelves.place(lamp, side) {
-                        held.push((lamp, tile));
-                        placed.push((lamp, tile));
-                        break;
-                    }
-                    side /= 2;
+                let smaller = std::iter::successors(Some(side), |&side| (side > SMALLEST_SIDE).then_some(side / 2));
+                let larger = std::iter::successors(Some(2 * side), |&side| (side < LARGEST_SIDE).then_some(2 * side));
+                if let Some(tile) = smaller.chain(larger).find_map(|side| shelves.place(lamp, side)) {
+                    held.push((lamp, tile));
+                    placed.push((lamp, tile));
                 }
             }
         }

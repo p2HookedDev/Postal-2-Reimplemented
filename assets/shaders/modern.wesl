@@ -6,7 +6,10 @@ import bevy_pbr::render::{
     pbr_types,
 };
 
-const AO_STRENGTH: f32 = 0.8;
+// The occlusion pass already holds its own strength.
+const AO_STRENGTH: f32 = 1.0;
+// Retail lamps stand in for the room's bounced light too, so occlusion dims part of theirs; the sun's not at all.
+const LAMP_AO_SHARE: f32 = 0.8;
 
 const SKY_SHADOWED: f32 = 0.7;
 const REFLECTION_SHADOWED: f32 = 0.2;
@@ -163,8 +166,7 @@ fn surface_light(albedo: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen
     let matte_f0 = select(f0, vec3(DIELECTRIC_F0), classed);
     let matte_rough = select(rough, DEFAULT_ROUGHNESS, classed);
     let share = vec3(1.0) - (matte_f0 + (max(vec3(1.0 - matte_rough), matte_f0) - matte_f0) * fresnel_five(nv));
-    // AO stands for sky and ambient occlusion: the sun and the lamps have their own shadows and the contact shadow.
-    let direct_light = ambient + sqrt(sun_color) * (facing * direct) + lamps.diffuse;
+    let direct_light = ambient + sqrt(sun_color) * (facing * direct) + lamps.diffuse * sqrt(mix(1.0, occlusion, LAMP_AO_SHARE));
     let shown = min(direct_light, vec3(DIFFUSE_LIMIT));
     var lit = Lit(shown * shown * albedo * share * select(1.0 - metal, 1.0, classed), vec3(0.0), vec3(0.0), vec3(0.0));
     if gloss {

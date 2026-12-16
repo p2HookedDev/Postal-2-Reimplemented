@@ -117,7 +117,7 @@ impl StatesData {
 }
 
 pub(super) const STATES_HEAD_BYTES: u64 = 32;
-pub(super) const LAMPS_AT: u64 = 35 * 16;
+pub(super) const LAMPS_AT: u64 = 51 * 16;
 
 pub(super) fn squares_bytes(data: &StatesData) -> Vec<u8> {
     let mut bytes = shader_bytes(&data.squares);

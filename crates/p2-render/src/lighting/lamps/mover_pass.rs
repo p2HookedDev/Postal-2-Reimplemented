@@ -522,7 +522,7 @@ enum Tiled {
 /// Mirrors `giant_shadow` of `lamp_tiles.wesl`.
 fn giant_tile(at: usize, sun_side: u32, tiled: Tiled) -> (u32, u32) {
     let slot = 2 * (at - SUN_SQUARES) as u32 + u32::from(tiled == Tiled::Movers);
-    (slot % 4 * sun_side, sun_side * 3 / 2 + slot / 4 * sun_side)
+    (slot % 4 * sun_side, sun_side * 5 / 2 + slot / 4 * sun_side)
 }
 fn body_record(caster: &MoverCaster, first_joint: u32) -> [f32; 20] {
     let cutoff = caster.cut.map_or(0.0, |(_, cutoff)| cutoff);
@@ -619,15 +619,13 @@ const CUBE_TEXELS_A_FRAME: u64 = 6 * 2048 * 2048;
 /// A lamp's face side over its sphere's size on screen: a texel about half a pixel, so an edge shows no steps and a
 /// lamp changing side changes no texel that shows.
 const OVERSAMPLE: f32 = 2.0;
-/// Frames a lamp out of sight keeps its tile, two seconds at 60 a second.
-const UNSEEN_GRACE_FRAMES: u32 = 120;
 /// The first frames of a map draw every face waiting, as the loading screen covers them.
 const CUBE_LOADING_FRAMES: u32 = 30;
-/// The side of a level square's static tile in an atlas `width` texels wide: a row holds every level square, at most
-/// 4096 each. Its mover tile, in the row under them, is half as wide, as is the sky's tile beside them; the giant lamp's
-/// tiles in the two rows below are as wide.
+/// In half level square sides; mirrors `atlas_sky` of `lamp_tiles.wesl`.
+const SKY_TILE: (u32, u32) = (4, 7);
+/// Four to a row in two rows, at most 4096; mover tiles, half as wide, fill the row under them.
 pub(super) fn sun_tile_side(width: u32) -> u32 {
-    (1 << (width / SKY_SQUARE as u32).max(1).ilog2()).min(4096)
+    (1 << (width / 4).max(1).ilog2()).min(4096)
 }
 
 #[derive(Resource, Default)]
@@ -661,6 +659,7 @@ pub(super) struct CubeAtlasState {
     giants_wanted: Vec<u32>,
     giants: [Option<u32>; GIANTS],
     seen: FxHashMap<u32, u32>,
+    replaced: Vec<u32>,
 }
 
 impl CubeAtlasState {
@@ -694,15 +693,14 @@ impl CubeAtlasState {
         }
         let clip_from_world = view.clip_from_world.unwrap_or_else(|| view.clip_from_view * view.world_from_view.to_matrix().inverse());
         let mut wanted: Vec<(f32, u32, u32)> = Vec::new();
+        let mut unseen: Vec<(u32, u32, u32)> = Vec::new();
         for (lamp, &(position, radius)) in (0u32..).zip(bake.places()) {
             let Some(casters) = bake.casters(lamp).filter(|_| bake.shadow_owner(lamp) == lamp) else { continue };
             let zoned = zones.get(lamp as usize).is_none_or(|mask| mask.iter().zip(&seen).any(|(lamp_bits, seen_bits)| lamp_bits & seen_bits != 0));
             let (side, frames) = self.sides.get(&lamp).copied().unwrap_or((0, 0));
             if !zoned || eye_fade(position, radius, eye) <= 0.0 || !sphere_in_view(clip_from_world, Vec3::from(casters.position), casters.radius) {
-                // Out of sight a lamp keeps its tile a while, last in rank, so turning back draws nothing again.
-                let seen = self.seen.get(&lamp).copied().unwrap_or(0);
-                if side > 0 && self.frames.saturating_sub(seen) < UNSEEN_GRACE_FRAMES {
-                    wanted.push((0.0, lamp, side));
+                if side > 0 {
+                    unseen.push((self.seen.get(&lamp).copied().unwrap_or(0), lamp, side));
                 }
                 continue;
             }
@@ -713,6 +711,11 @@ impl CubeAtlasState {
         }
         // The largest on screen first: a lamp whose sphere fills the view outranks a small fill lamp nearer the eye.
         wanted.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        // Out of sight a lamp keeps its tile, last in rank, while the band has room, the last seen first: turning back
+        // draws nothing again, and a lamp only loses its tile to one in sight.
+        let room = self.shelves.as_ref().map_or(0, Shelves::slots).saturating_sub(wanted.len());
+        unseen.sort_unstable_by_key(|&(seen, ..)| std::cmp::Reverse(seen));
+        wanted.extend(unseen.into_iter().take(room).map(|(_, lamp, side)| (0.0, lamp, side)));
         self.sides.retain(|lamp, _| wanted.iter().any(|&(_, want, _)| want == *lamp));
         for &(_, lamp, side) in &wanted {
             let held = self.sides.entry(lamp).or_insert((side, 0));
@@ -723,8 +726,12 @@ impl CubeAtlasState {
         let Some(shelves) = self.shelves.as_mut() else { return };
         // A lamp placed anew is unpublished until its six faces are drawn: its old block may already hold another lamp's.
         // One that cast a shadow until now goes first, so its new tier takes its place the same frame.
+        self.replaced.clear();
         for (lamp, tile) in place_all(shelves, &mut self.held, &list) {
             let shadowed = self.published.remove(&lamp).is_some();
+            if shadowed {
+                self.replaced.push(lamp);
+            }
             self.drawn.insert(lamp, 0);
             self.waiting.retain(|&(waits, ..)| waits != lamp);
             let faces = (0..6u8).map(|face| (lamp, face, tile));
@@ -783,7 +790,7 @@ pub(super) fn draw_cube_atlas(
     let size = target.texture_descriptor.size;
     let sun_side = sun_tile_side(size.width);
     cube.sun_side = sun_side;
-    let cube_top = sun_side * 7 / 2;
+    let cube_top = sun_side * 9 / 2;
     let band = (cube_top, size.width, size.height.saturating_sub(cube_top));
     if (cube.bake, cube.band) != (Arc::as_ptr(bake).addr(), band) {
         cube.start(Arc::as_ptr(bake).addr(), band, atlas.cube_top);
@@ -853,9 +860,11 @@ pub(super) fn draw_cube_atlas(
     let budget = if cube.frames <= CUBE_LOADING_FRAMES { u64::MAX } else { CUBE_TEXELS_A_FRAME };
     let mut used = 0u64;
     let mut taken: Vec<u32> = Vec::new();
+    let replaced = &cube.replaced;
     cube.waiting.retain(|&(lamp, face, tile)| {
         let texels = 6 * u64::from(tile.side).pow(2);
-        if !taken.contains(&lamp) && (used == 0 || used + texels <= budget) {
+        // A lamp that cast a shadow until it was placed anew is drawn whole this frame, budget or not: it is never unshadowed.
+        if !taken.contains(&lamp) && (used == 0 || used + texels <= budget || replaced.contains(&lamp)) {
             used += texels;
             taken.push(lamp);
         }
@@ -919,9 +928,9 @@ pub(super) fn draw_cube_atlas(
         let moved = cube.sun[at] != Some(view);
         if moved {
             let page = match at {
-                SKY_SQUARE => tile((2 * sun_side, sun_side), sun_side / 2, &mut page_list),
+                SKY_SQUARE => tile((SKY_TILE.0 * sun_side / 2, SKY_TILE.1 * sun_side / 2), sun_side / 2, &mut page_list),
                 at if at > SKY_SQUARE => tile(giant_tile(at, sun_side, Tiled::Still), sun_side, &mut page_list),
-                at => tile((at as u32 * sun_side, 0), sun_side, &mut page_list),
+                at => tile((at as u32 % 4 * sun_side, at as u32 / 4 * sun_side), sun_side, &mut page_list),
             };
             match view {
                 PageView::Square(square) => {
@@ -968,7 +977,7 @@ pub(super) fn draw_cube_atlas(
         if !(moved || cube.sun_retry & bit != 0 || (movers.is_changed() || resting.is_changed()) && (holds || cube.sun_movers & bit != 0)) {
             continue;
         }
-        let page = if at > SKY_SQUARE { tile(giant_tile(at, sun_side, Tiled::Movers), sun_side, &mut page_list) } else { tile((at as u32 * sun_side / 2, sun_side), sun_side / 2, &mut page_list) };
+        let page = if at > SKY_SQUARE { tile(giant_tile(at, sun_side, Tiled::Movers), sun_side, &mut page_list) } else { tile((at as u32 * sun_side / 2, 2 * sun_side), sun_side / 2, &mut page_list) };
         cube.sun_retry &= !bit;
         for mover in shading {
             let first = by_mover.partition_point(|&caster| movers.casters[caster].mover < mover);

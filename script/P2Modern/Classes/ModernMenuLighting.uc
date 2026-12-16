@@ -3,6 +3,7 @@ class ModernMenuLighting extends ModernMenuPage;
 const QualityKey = "ModernShadowQuality";
 
 var localized string    SoftnessNames[3];
+var localized string    IndirectNames[3];
 
 // An ini from before the one quality row shows the higher of its old sun and lamp shadow levels.
 function int ReadLevel(string Key, int High)
@@ -28,23 +29,21 @@ function CreateMenuContents()
 	Combo = AddLevelCombo(2, "ModernShadowSoftness", 0, 2);
 	for (i = 0; i < ArrayCount(SoftnessNames); i++)
 		Combo.AddItem(SoftnessNames[i]);
-	AddLevelSlider(3, "ModernLampSize", 0, 10, 5);
-	Combo = AddLevelCombo(4, "ModernContactShadows", 1, 2);
+	Combo = AddLevelCombo(3, "ModernContactShadows", 1, 2);
 	AddNames(Combo, 0, 1);
 	Combo.AddItem(LevelNames[3]);
-	Combo = AddLevelCombo(5, "ModernAO", 2, 3);
+	Combo = AddLevelCombo(4, "ModernAO", 2, 3);
 	AddNames(Combo, 0, 3);
-	Combo = AddLevelCombo(6, "ModernIndirect", 1, 2);
-	AddNames(Combo, 0, 0);
-	Combo.AddItem(LevelNames[3]);
-	Combo.AddItem(LevelNames[4]);
+	Combo = AddLevelCombo(5, "ModernIndirect", 1, 2);
+	for (i = 0; i < ArrayCount(IndirectNames); i++)
+		Combo.AddItem(IndirectNames[i]);
 	AddBack();
 	LoadRows();
 }
 
 function RowChanged(int i)
 {
-	if (RowKeys[i] != "ModernShadowSoftness" && RowKeys[i] != "ModernLampSize")
+	if (RowKeys[i] != "ModernShadowSoftness")
 		Super.RowChanged(i);
 }
 
@@ -57,19 +56,21 @@ defaultproperties
 	SoftnessNames(1)="Realistic"
 	SoftnessNames(2)="Softer"
 
+	IndirectNames(0)="Off"
+	IndirectNames(1)="Sky"
+	IndirectNames(2)="Sky and bounce"
+
 	Labels(0)="Shadow quality"
 	Labels(1)="Shadow distance"
 	Labels(2)="Shadow softness"
-	Labels(3)="Light source size"
-	Labels(4)="Contact shadows"
-	Labels(5)="Ambient occlusion"
-	Labels(6)="Indirect lighting"
+	Labels(3)="Contact shadows"
+	Labels(4)="Ambient occlusion"
+	Labels(5)="Indirect lighting"
 
-	Helps(0)="Shadows from the sun and every lamp; higher is sharper near you and uses more video memory."
-	Helps(1)="How far away sun shadows are drawn."
+	Helps(0)="Shadows from the sun and every lamp. Each step up is sharper near you; High and Ultra use about 1 GB of video memory."
+	Helps(1)="How far away sun shadows reach. Farther adds coarser steps further out; the detail near you stays the same."
 	Helps(2)="How soft shadow edges are. Sharp keeps every edge crisp; Realistic follows the size of each lamp and the sun; Softer doubles it."
-	Helps(3)="Larger lamps give wider, softer highlights on surfaces."
-	Helps(4)="Small shadows where objects touch the ground and walls, from the sun and lamps."
-	Helps(5)="Darkens corners, creases and gaps."
-	Helps(6)="High lights shaded areas with the colours of the sky; Ultra adds screen bounce light."
+	Helps(3)="Small shadows where objects touch the ground and walls, from the sun and lamps."
+	Helps(4)="Darkens corners, creases and gaps. Medium and High also dim sky light under roofs and overhangs."
+	Helps(5)="Lights shaded areas with the colours of the sky. Sky and bounce adds light bouncing off nearby surfaces."
 }

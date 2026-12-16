@@ -27,7 +27,7 @@ use crate::lighting::actor_light::reaches_sky;
 use crate::world::view::{ChildSight, ShownScene};
 use crate::world::world_pass::WorldSeenZones;
 
-const MOVER_REACH: f32 = 4096.0;
+const MOVER_REACH: f32 = 8192.0;
 const SUN_DROP: f32 = 512.0;
 const MOST_MOVERS: usize = 256;
 const RECHECK_UNITS: f32 = 16.0;
@@ -133,7 +133,8 @@ struct MoverState {
     unseen: f32,
     reach: Option<ShadowReach>,
     scored: Vec<(u32, Lit)>,
-    scored_for: Option<([u32; 6], u32)>,
+    /// The box, the lamps' generation and the sun's direction it was scored for: a sun that comes or turns scores it again.
+    scored_for: Option<([u32; 6], u32, Option<[u32; 3]>)>,
     sunlit: bool,
     dominant: Option<u32>,
 }
@@ -338,7 +339,7 @@ impl PickState {
             let mover = self.movers.entry(root).or_default();
             mover.in_reach = true;
             let [low, high] = bounds.ends();
-            let scored_for = Some((std::array::from_fn(|at| [low, high][at / 3][at % 3].to_bits()), self.lamps_made));
+            let scored_for = Some((std::array::from_fn(|at| [low, high][at / 3][at % 3].to_bits()), self.lamps_made, sight.sun.map(|sun| sun.to_array().map(f32::to_bits))));
             if mover.scored_for != scored_for {
                 mover.scored_for = scored_for;
                 mover.scored.clear();

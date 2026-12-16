@@ -12,7 +12,6 @@ import bevy_pbr::render::pbr_bindings;
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
 
 const DEPTH_STEP: f32 = 0.001;
-const SHARP_EDGE: vec2<f32> = vec2(0.35, 0.65);
 
 fn atlas_quad(book: Book, side: f32, corner: vec2<f32>) -> vec4<f32> {
     let at = (corner + 1.0) / vec2(side, book.height);
@@ -128,8 +127,10 @@ fn picked_sun(book: Book, pick: SunPick, position: vec3<f32>, normal: vec3<f32>)
     // Two scalars, not a vector written at a loop's index, which a driver has been seen to drop.
     var finer = 1.0;
     var coarser = 1.0;
+    // The sharp kernel as wide in world units on both squares across the band, so the seam changes no edge.
+    let crisp = mix(square_texel(book, pick.best), square_texel(book, min(pick.next, SKY_SQUARE - 1u)), pick.blend);
     for (var round = 0u; round < rounds; round++) {
-        let sun = square_atlas_shadow(book, select(pick.best, pick.next, round > 0u), position, normal);
+        let sun = square_atlas_shadow(book, select(pick.best, pick.next, round > 0u), position, normal, crisp);
         if round == 0u {
             finer = sun;
         } else {
@@ -146,9 +147,7 @@ fn pool_sun(book: Book, position: vec3<f32>, normal: vec3<f32>) -> f32 {
 // The sky map's diagonal four, two along a wall for each step past the first, and two rising from it.
 const SKY_TAPS: u32 = 2u * u32(SKY_WALL_ALONG) + 4u;
 
-// The lamp's shadow read from its cube atlas tile: one gather, the bilinear compare sharpened. Lit where the lamp holds
-// no tile or the point lies past its reach. A face's tile maps the face's 90 degrees edge to edge, faces 0-2 on the
-// tile's top row.
+// Faces 0-2 sit on the tile's top row; lit where the lamp holds no tile or the point lies past its reach.
 fn cube_atlas_shadow(book: Book, owner: u32, position: vec3<f32>, ground: vec3<f32>) -> f32 {
     let tile = lamp_tile(book, owner);
     let held = lamp_shadow(book, owner);
@@ -158,15 +157,16 @@ fn cube_atlas_shadow(book: Book, owner: u32, position: vec3<f32>, ground: vec3<f
         return 1.0;
     }
     let size = held.size * light_scale(book);
+    var near = vec2(1.0, 0.0);
     let giant = giant_of(book, owner);
     if giant < GIANTS {
-        let near = giant_shadow(book, giant, from_owner, ground, size);
-        if near >= 0.0 {
-            return near;
+        near = giant_shadow(book, giant, from_owner, ground, size);
+        if near.y >= 1.0 {
+            return near.x;
         }
     }
     if tile.z == 0u {
-        return 1.0;
+        return mix(1.0, near.x, near.y);
     }
     let side = f32(tile.z);
     let toward = -from_owner / max(distance_to, 1e-4);
@@ -174,43 +174,154 @@ fn cube_atlas_shadow(book: Book, owner: u32, position: vec3<f32>, ground: vec3<f
     let tilt = shadow_tilt(ground, toward);
     let moved = from_owner + ground * (texel * SHADOW_NORMAL_OFFSET);
     let face = cube_face(moved);
-    let coord = face_uv(face_view(moved, face)) * side - 0.5;
+    let seen = face_view(moved, face);
+    let coord = face_uv(seen) * side - 0.5;
     let corner = vec2<f32>(tile.xy) + vec2(f32(face % 3u), f32(face / 3u)) * side;
     let margin = texel * SHADOW_BIAS * (1.0 + 0.5 * tilt) + length(moved) * DEPTH_STEP;
-    return face_lit(book, coord, side, corner, (length(moved) - margin) / held.reach, texel, size, vec2(0.0, held.reach));
+    let grad = face_grad(seen, face_view(ground, face), 2.0 / side, held.reach);
+    let cube = face_lit(book, coord, side, corner, (length(moved) - margin) / held.reach, texel, size, vec2(0.0, held.reach), grad);
+    return mix(cube, near.x, near.y);
 }
 
-// A lamp's lit share at texel `coord` of a face tile: with no light size the bilinear compare sharpened, the edge
-// following the interpolated contour across the texels, crisp and without stair steps where a texel spans several
-// pixels; else the edge a light `size` across casts, S x (receiver - blocker) / blocker wide, filtered half that.
-// `depth` and the casters' depths run from `depths.x` over `depths.y` world units.
-fn face_lit(book: Book, coord: vec2<f32>, side: f32, corner: vec2<f32>, depth: f32, texel: f32, size: f32, depths: vec2<f32>) -> f32 {
+// With no light size the sharp kernel; else a penumbra size x (receiver - blocker) / blocker wide, at most
+// PENUMBRA_MOST_UNITS.
+fn face_lit(book: Book, coord: vec2<f32>, side: f32, corner: vec2<f32>, depth: f32, texel: f32, size: f32, depths: vec2<f32>, grad: vec2<f32>) -> f32 {
     if size <= 0.0 {
-        return smoothstep(SHARP_EDGE.x, SHARP_EDGE.y, tile_lit(book, coord, side, corner, vec4(depth)));
+        return sharp_lit(book, coord, side, corner, depth, grad, SHARP_HALF_TEXELS);
     }
-    let found = tile_casters(book, coord, side, corner, depth, min(0.5 * size / texel, ATLAS_EDGE_MOST_TEXELS));
+    let reach = min(0.5 * size, PENUMBRA_MOST_UNITS) / texel;
+    let found = tile_casters(book, coord, side, corner, depth, grad, min(reach, ATLAS_EDGE_MOST_TEXELS));
     if found.y <= 0.0 || found.y >= f32(4 * SEARCH_TAPS) {
         return select(0.0, 1.0, found.y <= 0.0);
     }
     let blocker = found.x / found.y * depths.y + depths.x;
-    let radius = 0.5 * size * (depth * depths.y + depths.x - blocker) / max(blocker, 1.0) / texel;
-    return tile_filtered(book, coord, side, corner, depth, clamp(radius, 0.5, ATLAS_EDGE_MOST_TEXELS));
+    let radius = min(0.5 * size * (depth * depths.y + depths.x - blocker) / max(blocker, 1.0), PENUMBRA_MOST_UNITS) / texel;
+    return tile_filtered(book, coord, side, corner, depth, grad, clamp(radius, SHARP_HALF_TEXELS, ATLAS_EDGE_MOST_TEXELS));
 }
-// The sun's shadow from level square `at`'s atlas tiles: its static tile and its half as wide mover tile in the row
-// under them, the darker of the two. Not sharpened as a lamp's: a low sun stretches a texel over many pixels, where a
-// sharpened edge shows its steps. Lit where the square's tiles are not drawn or the point lies off the square. A tile
-// stores a caster's height under the square's anchor in `SQUARE_DEPTH_UNITS`.
-fn square_atlas_shadow(book: Book, at: u32, position: vec3<f32>, normal: vec3<f32>) -> f32 {
+// Not sharpened as a lamp's: a low sun stretches a texel over many pixels, where a sharpened edge shows steps.
+fn square_atlas_shadow(book: Book, at: u32, position: vec3<f32>, normal: vec3<f32>, crisp: f32) -> f32 {
     let tiles = sun_tiles(book);
     if ((tiles >> at) & 1u) == 0u {
         return 1.0;
     }
-    let side = f32(tiles >> TILE_SIDE_SHIFT);
-    let tiled = SquareTiles(vec3(f32(at) * side, 0.0, side), vec3(f32(at) * side * 0.5, side, 0.5 * side));
-    let shadow = square_tiles_shadow(book, sun_square(book, at), tiled, position, normal, SUN_SPREAD * light_scale(book));
+    let spread = SUN_SPREAD * light_scale(book);
+    if spread > 0.0 && at < SOFT_SQUARES {
+        return soft_sun(book, at, position, normal, spread);
+    }
+    let shadow = square_tiles_shadow(book, sun_square(book, at), level_tiles(book, at), position, normal, crisp);
     return select(shadow, 1.0, shadow < 0.0);
 }
 
+fn square_texel(book: Book, at: u32) -> f32 {
+    return 2.0 * sun_square(book, at).half_width / f32(sun_tiles(book) >> TILE_SIDE_SHIFT);
+}
+
+// Only the finest squares take a soft edge: farther out it is narrower than their texels.
+const SOFT_SQUARES: u32 = 3u;
+
+// Static tiles four to a row in the top two rows; mover tiles, half as wide, in the row under them.
+fn level_tiles(book: Book, at: u32) -> SquareTiles {
+    let side = f32(sun_tiles(book) >> TILE_SIDE_SHIFT);
+    return SquareTiles(vec3(f32(at % 4u) * side, f32(at / 4u) * side, side), vec3(f32(at) * side * 0.5, 2.0 * side, 0.5 * side));
+}
+
+// The tent's reach in texels: three by three gathers cover it about any point.
+const TENT_TEXELS: f32 = 2.5;
+const LEVEL_STEP: f32 = 2.0;
+
+// Never grain: the edge width from a blocker search on the next coarser square, then a tent filter that wide.
+fn soft_sun(book: Book, at: u32, position: vec3<f32>, normal: vec3<f32>, spread: f32) -> f32 {
+    let tiles = sun_tiles(book);
+    let search = select(at, at + 1u, level_drawn(tiles, at + 1u));
+    let gap = square_gap(book, search, position, normal);
+    if gap < 0.0 {
+        return 1.0;
+    }
+    let width = min(SOFT_EDGE_UNITS + spread * gap, PENUMBRA_MOST_UNITS);
+    let side = f32(tiles >> TILE_SIDE_SHIFT);
+    let texel = 2.0 * sun_square(book, at).half_width / side;
+    let steps = log2(max(width / (TENT_TEXELS * texel), 1.0)) / log2(LEVEL_STEP);
+    var level = at;
+    for (var step = 0u; f32(step) + 1.0 <= steps && level_drawn(tiles, level + 1u); step++) {
+        level += 1u;
+    }
+    let fine = square_tent(book, level, position, normal, width);
+    let rest = select(0.0, fract(steps), level_drawn(tiles, level + 1u) && steps >= f32(level - at));
+    if rest <= 0.0 {
+        return fine;
+    }
+    return mix(fine, square_tent(book, level + 1u, position, normal, width), rest);
+}
+
+// 0 with no caster, -1 off the square or where every caster is wider than the search.
+fn square_gap(book: Book, at: u32, position: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let square = sun_square(book, at);
+    let tiled = level_tiles(book, at);
+    let read = square_read(book, square, tiled.still, position, normal);
+    if read.coord.x < 0.0 {
+        return 0.0;
+    }
+    let found = tile_casters(book, read.coord, tiled.still.z, tiled.still.xy, read.depth, vec2(0.0), 2.0);
+    if found.y <= 0.0 {
+        return 0.0;
+    }
+    return (read.depth - found.x / found.y) * SQUARE_DEPTH_UNITS / max(square.toward.y, LEAST_RISE);
+}
+
+fn level_drawn(tiles: u32, level: u32) -> bool {
+    return level < SKY_SQUARE && ((tiles >> level) & 1u) != 0u;
+}
+
+struct SquareRead {
+    coord: vec2<f32>,
+    depth: f32,
+}
+
+fn square_read(book: Book, square: SunSquare, tile: vec3<f32>, position: vec3<f32>, normal: vec3<f32>) -> SquareRead {
+    let texel = 2.0 * square.half_width / tile.z;
+    let moved = position + normal * (texel * SHADOW_NORMAL_OFFSET);
+    let local = square_local(square, moved);
+    let uv = vec2(local.x, -local.y) / (2.0 * square.half_width) + 0.5;
+    if any(uv <= vec2(0.0)) || any(uv >= vec2(1.0)) {
+        return SquareRead(vec2(-1.0), 0.0);
+    }
+    let rise = max(square.toward.y, LEAST_RISE);
+    let depth = (square.height - moved.y - texel * SHADOW_BIAS * (1.0 + 0.5 * shadow_tilt(normal, square.toward)) / rise) / SQUARE_DEPTH_UNITS;
+    return SquareRead(uv * tile.z - 0.5, depth);
+}
+
+fn square_tent(book: Book, at: u32, position: vec3<f32>, normal: vec3<f32>, width: f32) -> f32 {
+    let square = sun_square(book, at);
+    let tiled = level_tiles(book, at);
+    let still = square_read(book, square, tiled.still, position, normal);
+    let movers = square_read(book, square, tiled.movers, position, normal);
+    if still.coord.x < 0.0 {
+        return 1.0;
+    }
+    let texel = 2.0 * square.half_width / tiled.still.z;
+    return min(tile_tent(book, still.coord, tiled.still.z, tiled.still.xy, still.depth, 0.5 * width / texel), tile_tent(book, movers.coord, tiled.movers.z, tiled.movers.xy, movers.depth, width / texel));
+}
+
+// Each texel weighed by its own distance, so the result moves smoothly and no tap pattern shows.
+fn tile_tent(book: Book, coord: vec2<f32>, side: f32, corner: vec2<f32>, depth: f32, radius: f32) -> f32 {
+    let reach = clamp(radius, 0.75, TENT_TEXELS);
+    let base = floor(coord) - 2.0;
+    var lit = 0.0;
+    var weight = 0.0;
+    for (var row = 0u; row < 3u; row++) {
+        for (var column = 0u; column < 3u; column++) {
+            let at = clamp(base + 2.0 * vec2(f32(column), f32(row)), vec2(0.0), vec2(side - 2.0));
+            let quad = atlas_quad(book, book.side, corner + at);
+            // textureGather's order: (0, 1), (1, 1), (1, 0), (0, 0) from `at`.
+            let across = max(vec4(1.0) - abs(vec4(at.x, at.x + 1.0, at.x + 1.0, at.x) - coord.x) / reach, vec4(0.0));
+            let down = max(vec4(1.0) - abs(vec4(at.y + 1.0, at.y + 1.0, at.y, at.y) - coord.y) / reach, vec4(0.0));
+            let weights = across * down;
+            lit += dot(step(vec4(depth), quad), weights);
+            weight += dot(weights, vec4(1.0));
+        }
+    }
+    return lit / max(weight, 1e-4);
+}
 // The sun's level squares and the sky's are the first; each giant lamp's squares, finest first, follow.
 const GIANTS: u32 = 1u;
 const GIANT_LEVELS: u32 = 3u;
@@ -219,11 +330,9 @@ const GIANT_EDGE: f32 = 0.03;
 const GIANT_FADE: f32 = 0.12;
 const TILE_SIDE_SHIFT: u32 = 12u;
 
-// A giant lamp's shadow from its face windows around the eye, the finer first, each mixed into the next coarser across
-// the band at its edges so no window's border shows: each window's static tile and mover tile side by side, a level
-// square's side each, four to a row in the two rows under the level squares' mover tiles (`giant_tile` of
-// `lamps/mover_pass.rs`). A window's depths run from its own start over its own span. -1 where no window holds the point.
-fn giant_shadow(book: Book, giant: u32, from_owner: vec3<f32>, ground: vec3<f32>, size: f32) -> f32 {
+// Finer windows first, each mixed into the next coarser across its edge band so no border shows: the shadow and its
+// share.
+fn giant_shadow(book: Book, giant: u32, from_owner: vec3<f32>, ground: vec3<f32>, size: f32) -> vec2<f32> {
     let tiles = sun_tiles(book);
     let tile = f32(tiles >> TILE_SIDE_SHIFT);
     var finer = 0.0;
@@ -241,7 +350,8 @@ fn giant_shadow(book: Book, giant: u32, from_owner: vec3<f32>, ground: vec3<f32>
         }
         let texel = 2.0 * seen.z * window.at.z / tile;
         let moved = from_owner + ground * (texel * SHADOW_NORMAL_OFFSET);
-        let uv = (face_uv(face_view(moved, face)) - window.at.xy) / window.at.z + 0.5;
+        let moved_seen = face_view(moved, face);
+        let uv = (face_uv(moved_seen) - window.at.xy) / window.at.z + 0.5;
         let inside = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
         if inside <= GIANT_EDGE {
             continue;
@@ -251,28 +361,27 @@ fn giant_shadow(book: Book, giant: u32, from_owner: vec3<f32>, ground: vec3<f32>
         let margin = texel * SHADOW_BIAS * (1.0 + 0.5 * shadow_tilt(ground, -normalize(from_owner))) + (abs(along) + window.depths.y / 1024.0) / 512.0;
         let depth = (along - margin) / window.depths.y;
         let slot = 2u * (at - SKY_SQUARE - 1u);
-        let corner = vec2(f32(slot % 4u), 1.5 + f32(slot / 4u)) * tile;
+        let corner = vec2(f32(slot % 4u), 2.5 + f32(slot / 4u)) * tile;
         let coord = uv * tile - 0.5;
         let spans = window.depths.xy;
-        let here = min(face_lit(book, coord, tile, corner, depth, texel, size, spans), face_lit(book, coord, tile, corner + vec2(tile, 0.0), depth, texel, size, spans));
+        let grad = face_grad(moved_seen, face_view(ground, face), 2.0 * window.at.z / tile, window.depths.y);
+        let here = min(face_lit(book, coord, tile, corner, depth, texel, size, spans, grad), face_lit(book, coord, tile, corner + vec2(tile, 0.0), depth, texel, size, spans, grad));
         let shadow = mix(here, finer, finer_share);
         let own = smoothstep(GIANT_EDGE, GIANT_FADE, inside);
         if own >= 1.0 {
-            return shadow;
+            return vec2(shadow, 1.0);
         }
         finer = shadow;
         finer_share = own;
     }
-    return select(-1.0, finer, finer_share > 0.0);
+    return vec2(finer, finer_share);
 }
 struct SquareTiles {
     still: vec3<f32>,
     movers: vec3<f32>,
 }
 
-// The shadow from a square's static and mover tiles, the darker of the two; -1 where the point lies off the square. A
-// tile stores a caster's height under the square's anchor in `SQUARE_DEPTH_UNITS`.
-fn square_tiles_shadow(book: Book, square: SunSquare, tiled: SquareTiles, position: vec3<f32>, normal: vec3<f32>, spread: f32) -> f32 {
+fn square_tiles_shadow(book: Book, square: SunSquare, tiled: SquareTiles, position: vec3<f32>, normal: vec3<f32>, crisp: f32) -> f32 {
     let texel = 2.0 * square.half_width / tiled.still.z;
     let tilt = shadow_tilt(normal, square.toward);
     let moved = position + normal * (texel * SHADOW_NORMAL_OFFSET);
@@ -283,36 +392,23 @@ fn square_tiles_shadow(book: Book, square: SunSquare, tiled: SquareTiles, positi
     }
     let rise = max(square.toward.y, LEAST_RISE);
     let depth = (square.height - moved.y - texel * SHADOW_BIAS * (1.0 + 0.5 * tilt) / rise) / SQUARE_DEPTH_UNITS;
-    let edge = SquareEdge(depth, 2.0 * square.half_width, SQUARE_DEPTH_UNITS / rise, spread);
-    return min(square_tile_lit(book, uv, tiled.still.z, tiled.still.xy, edge), square_tile_lit(book, uv, tiled.movers.z, tiled.movers.xy, edge));
+    let still = square_side_lit(book, square, tiled.still, uv, depth, normal, crisp);
+    return min(still, square_side_lit(book, square, tiled.movers, uv, depth, normal, crisp));
 }
 
-// A point read on a sun square's tiles: its depth term, the square's width, the world units along the ray a unit of depth
-// spans, and the edge's widening a unit of the gap to its caster, 0 for a hard edge.
-struct SquareEdge {
-    depth: f32,
-    width: f32,
-    units: f32,
-    spread: f32,
+fn square_side_lit(book: Book, square: SunSquare, tile: vec3<f32>, uv: vec2<f32>, depth: f32, normal: vec3<f32>, crisp: f32) -> f32 {
+    let texel = 2.0 * square.half_width / tile.z;
+    let grad = square_grad(square, normal, texel);
+    return sharp_lit(book, uv * tile.z - 0.5, tile.z, tile.xy, depth, grad, SHARP_HALF_TEXELS * max(crisp / texel, 1.0));
 }
 
-// A caster this far over the point still widens its edge: the blocker search's reach past the least soft edge.
-const SUN_SEARCH_GAP: f32 = 512.0;
-
-// The lit share at `uv` across a square tile `side` texels wide with its corner at `corner`: the bilinear compare, or
-// with a spread the edge the sun's width casts from the casters found over the point.
-fn square_tile_lit(book: Book, uv: vec2<f32>, side: f32, corner: vec2<f32>, edge: SquareEdge) -> f32 {
-    let coord = uv * side - 0.5;
-    if edge.spread <= 0.0 {
-        return tile_lit(book, coord, side, corner, vec4(edge.depth));
-    }
-    let texel = edge.width / side;
-    let found = tile_casters(book, coord, side, corner, edge.depth, min((SOFT_EDGE_UNITS + edge.spread * SUN_SEARCH_GAP) / texel, ATLAS_EDGE_MOST_TEXELS));
-    if found.y <= 0.0 || found.y >= f32(4 * SEARCH_TAPS) {
-        return select(0.0, 1.0, found.y <= 0.0);
-    }
-    let radius = (SOFT_EDGE_UNITS + edge.spread * (edge.depth - found.x / found.y) * edge.units) / texel;
-    return tile_filtered(book, coord, side, corner, edge.depth, clamp(radius, 0.5, ATLAS_EDGE_MOST_TEXELS));
+// The receiver plane's depth change a texel across and a row down, capped where it runs near the light's rays.
+fn square_grad(square: SunSquare, normal: vec3<f32>, texel: f32) -> vec2<f32> {
+    let faces = max(dot(normal, square.toward), 0.05);
+    let across = square.right.y - square.toward.y * dot(normal, square.right) / faces;
+    let down = square.up.y - square.toward.y * dot(normal, square.up) / faces;
+    let cap = GRAD_CAP_TEXELS * texel / max(square.toward.y, LEAST_RISE) / SQUARE_DEPTH_UNITS;
+    return clamp(vec2(-across, down) * texel / SQUARE_DEPTH_UNITS, vec2(-cap), vec2(cap));
 }
 
 fn tile_lit(book: Book, coord: vec2<f32>, side: f32, corner: vec2<f32>, depth: vec4<f32>) -> f32 {
@@ -321,25 +417,79 @@ fn tile_lit(book: Book, coord: vec2<f32>, side: f32, corner: vec2<f32>, depth: v
     return quad_lit(held - base, atlas_quad(book, book.side, corner + base), depth).x;
 }
 
+// Each texel compared at the receiver plane's depth there, so a tap never shades the surface it lies on.
+fn plane_lit(book: Book, coord: vec2<f32>, side: f32, corner: vec2<f32>, depth: f32, grad: vec2<f32>) -> f32 {
+    let held = clamp(coord, vec2(0.0), vec2(side - 2.0));
+    let base = floor(held);
+    let blend = held - base;
+    // textureGather's order: (0, 1), (1, 1), (1, 0), (0, 0) from `base`.
+    let across = vec4(0.0, 1.0, 1.0, 0.0) - blend.x;
+    let down = vec4(1.0, 1.0, 0.0, 0.0) - blend.y;
+    return quad_lit(blend, atlas_quad(book, book.side, corner + base), vec4(depth) + across * grad.x + down * grad.y).x;
+}
+
+const SHARP_HALF_TEXELS: f32 = 0.5;
+const SHARP_RIM_TEXELS: f32 = 1.0;
+const PENUMBRA_MOST_UNITS: f32 = 40.0;
+// The receiver plane's depth slope is capped at this many texels' worth a texel: past it, it is noise.
+const GRAD_CAP_TEXELS: f32 = 16.0;
+
+// All lit or all shaded is no edge; else four bilinear taps on the receiver plane: no steps, no rounded blobs.
+fn sharp_lit(book: Book, coord: vec2<f32>, side: f32, corner: vec2<f32>, depth: f32, grad: vec2<f32>, half: f32) -> f32 {
+    var sum = plane_lit(book, coord, side, corner, depth, grad);
+    var at = vec2(half + SHARP_RIM_TEXELS, 0.0);
+    for (var tap = 0; tap < 4; tap++) {
+        sum += plane_lit(book, coord + at, side, corner, depth + dot(at, grad), grad);
+        at = vec2(-at.y, at.x);
+    }
+    if sum < 1e-3 || sum > 5.0 - 1e-3 {
+        return select(0.0, 1.0, sum > 1.0);
+    }
+    var lit = 0.0;
+    at = vec2(half);
+    for (var tap = 0; tap < 4; tap++) {
+        lit += plane_lit(book, coord + at, side, corner, depth + dot(at, grad), grad);
+        at = vec2(-at.y, at.x);
+    }
+    return 0.25 * lit;
+}
+
+fn face_grad(seen: vec3<f32>, normal: vec3<f32>, step: f32, span: f32) -> vec2<f32> {
+    let ray = seen / max(seen.z, 1e-4);
+    let plane = dot(normal, seen);
+    let here = length(seen);
+    let across = plane_distance(plane, normal, ray + vec3(step, 0.0, 0.0)) - here;
+    let down = plane_distance(plane, normal, ray - vec3(0.0, step, 0.0)) - here;
+    let cap = GRAD_CAP_TEXELS * step * seen.z / span;
+    return clamp(vec2(across, down) / span, vec2(-cap), vec2(cap));
+}
+
+fn plane_distance(plane: f32, normal: vec3<f32>, ray: vec3<f32>) -> f32 {
+    let facing = dot(normal, ray);
+    return plane / select(facing, -1e-6, abs(facing) < 1e-6) * length(ray);
+}
+
 // The most texels a soft edge reaches: past it the fixed taps show copies of the edge.
 const ATLAS_EDGE_MOST_TEXELS: f32 = 12.0;
 const SEARCH_TAPS: i32 = 8;
 const FILTER_TAPS: i32 = 24;
 
-fn tile_casters(book: Book, coord: vec2<f32>, side: f32, corner: vec2<f32>, depth: f32, search: f32) -> vec2<f32> {
+fn tile_casters(book: Book, coord: vec2<f32>, side: f32, corner: vec2<f32>, depth: f32, grad: vec2<f32>, search: f32) -> vec2<f32> {
     var found = vec2(0.0);
     for (var tap = 0; tap < SEARCH_TAPS; tap++) {
-        let held = clamp(coord + vogel_tap(tap, SEARCH_TAPS) * search, vec2(0.0), vec2(side - 2.0));
-        found += quad_casters(atlas_quad(book, book.side, corner + floor(held)), vec4(depth), vec4(1.0));
+        let at = vogel_tap(tap, SEARCH_TAPS) * search;
+        let held = clamp(coord + at, vec2(0.0), vec2(side - 2.0));
+        found += quad_casters(atlas_quad(book, book.side, corner + floor(held)), vec4(depth + dot(at, grad)), vec4(1.0));
     }
     return found;
 }
 
 // Fixed taps, never turned: with no temporal antialiasing a turn stays as grain.
-fn tile_filtered(book: Book, coord: vec2<f32>, side: f32, corner: vec2<f32>, depth: f32, radius: f32) -> f32 {
+fn tile_filtered(book: Book, coord: vec2<f32>, side: f32, corner: vec2<f32>, depth: f32, grad: vec2<f32>, radius: f32) -> f32 {
     var lit = 0.0;
     for (var tap = 0; tap < FILTER_TAPS; tap++) {
-        lit += tile_lit(book, coord + vogel_tap(tap, FILTER_TAPS) * radius, side, corner, vec4(depth));
+        let at = vogel_tap(tap, FILTER_TAPS) * radius;
+        lit += plane_lit(book, coord + at, side, corner, depth + dot(at, grad), grad);
     }
     return lit / f32(FILTER_TAPS);
 }
@@ -352,7 +502,7 @@ fn atlas_sky(book: Book, position: vec3<f32>, normal: vec3<f32>) -> f32 {
     let sky = sun_square(book, SKY_SQUARE);
     let full = f32(tiles >> TILE_SIDE_SHIFT);
     let side = 0.5 * full;
-    let corner = vec2(2.0 * full, full);
+    let corner = vec2(4.0, 7.0) * side;
     let texel = 2.0 * sky.half_width / side;
     let spread = SKY_KERNEL_TEXELS * texel;
     let moved = position + normal * spread;

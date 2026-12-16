@@ -58,8 +58,8 @@ const ZONE_QUADS: u32 = 2u;
 const STATE_QUADS: u32 = 1u;
 const SQUARES_QUAD: u32 = 2u;
 const SQUARE_QUADS: u32 = 4u;
-const SERVED_QUAD: u32 = 34u;
-const LAMP_STATES_QUAD: u32 = 35u;
+const SERVED_QUAD: u32 = 50u;
+const LAMP_STATES_QUAD: u32 = 51u;
 
 // A sun square, an orthographic view the atlas holds a tile of; `level` 1 where drawn. Finest first, then the sky's.
 struct SunSquare {
@@ -73,7 +73,7 @@ struct SunSquare {
     levels: u32,
 }
 
-const SKY_SQUARE: u32 = 4u;
+const SKY_SQUARE: u32 = 8u;
 
 // A storage binding array's element must be a struct.
 struct LampLists {

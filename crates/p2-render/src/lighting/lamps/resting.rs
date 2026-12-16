@@ -113,15 +113,17 @@ pub(super) fn list_resting_props(
     section_casts: SectionCasts,
     mut changes: RestingChanges,
     mut held: ResMut<RestingProps>,
-    (mut next, mut used, mut walked): (Local<Vec<RestingProp>>, Local<FxHashMap<UntypedAssetId, Option<(AlphaMode, Option<AssetId<Image>>)>>>, Local<FxHashSet<Entity>>),
+    (mut next, mut used, mut walked, mut listed_sun): (Local<Vec<RestingProp>>, Local<FxHashMap<UntypedAssetId, Option<(AlphaMode, Option<AssetId<Image>>)>>>, Local<FxHashSet<Entity>>, Local<Option<Vec3>>),
     (atlas, level, shown, suns): (Res<LampAtlas>, Option<Res<LevelCollision>>, Option<Res<ShownScene>>, Query<(&GlobalTransform, &SunCasts), With<SunShadow>>),
 ) {
     let resting = RenderLayers::layer(RESTING_PROP_LAYER);
-    if !changes.any(&resting, &used, &|entity| walked.contains(&entity) || meshes.contains(entity)) && !atlas.is_changed() {
+    // A sun that comes after the props were listed, or turns, lists them again: one listed before it took a lamp or none.
+    let toward_sun = suns.iter().filter(|_| atlas.image.is_some()).find(|(_, casts)| casts.0).map(|(place, _)| place.back().as_vec3()).filter(|toward| toward.y > 0.0);
+    let sun_moved = std::mem::replace(&mut *listed_sun, toward_sun) != toward_sun;
+    if !changes.any(&resting, &used, &|entity| walked.contains(&entity) || meshes.contains(entity)) && !atlas.is_changed() && !sun_moved {
         return;
     }
     let walls = level.as_deref().and_then(|level| level.0.as_deref()).zip(shown.as_deref().map(|shown| shown.origin));
-    let toward_sun = suns.iter().filter(|_| atlas.image.is_some()).find(|(_, casts)| casts.0).map(|(place, _)| place.back().as_vec3()).filter(|toward| toward.y > 0.0);
     let sun_reaches = |at: Vec3| walls.zip(toward_sun).is_some_and(|((level, origin), toward)| reaches_sky(level, p2_bevy_assets::scene_to_unreal(at, origin), p2_bevy_assets::from_bevy(toward).into()));
     let light_of = |center: Vec3, half: Vec3| {
         if sun_reaches(center) {

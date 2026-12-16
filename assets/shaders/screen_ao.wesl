@@ -53,14 +53,15 @@ const NONE_SKIPPED: f32 = 0.0;
 const AO_STRENGTH: f32 = 0.92;
 const AO_FADE_FROM: f32 = 4000.0;
 const AO_FADE_TO: f32 = 7000.0;
-const AO_SCREEN_SHARE: f32 = 80.0 / 1080.0;
+// A smaller cap holds the reach near the camera to a few units, leaving a room's corner only a line.
+const AO_SCREEN_SHARE: f32 = 300.0 / 1080.0;
 const AO_FIRST_REACH: f32 = 1.0;
 const AO_FALLOFF_FROM: f32 = 0.25;
 const AO_THIN_DECAY: f32 = 0.25;
 const AO_RISE: f32 = 1.0;
 const SKY_SLICES: u32 = 2u;
 const SKY_STEPS: u32 = 8u;
-const SKY_SCREEN_SHARE: f32 = AO_SCREEN_SHARE * 1.6;
+const SKY_SCREEN_SHARE: f32 = 128.0 / 1080.0;
 const SKY_FIRST_REACH: f32 = 3.0;
 const SKY_LEAST_REACH: f32 = 4.0;
 const SKY_FALLOFF_FROM: f32 = 0.35;

@@ -5,10 +5,10 @@ use bevy::transform::components::{GlobalTransform, Transform};
 use p2_host::settings::{ModernLevel, Settings};
 
 use super::book::SquareRecord;
-use crate::modern::{shadow_reach, sun_levels};
+use crate::modern::{finest_half_width, shadow_reach};
 use crate::world::components::{SunCasts, SunShadow};
 
-pub(super) const SUN_SQUARES: usize = 5;
+pub(super) const SUN_SQUARES: usize = 9;
 /// Mirrors `lamp_tiles.wesl`: a square's tile stores a caster's height under the square's anchor over this, so R16F
 /// holds a height near the anchor to a small part of a unit.
 pub(super) const SQUARE_DEPTH_UNITS: f32 = 65536.0;
@@ -29,11 +29,11 @@ const ANCHOR_MOVE_AT: f32 = 0.75;
 const SQUARE_STEPS: f32 = 8.0;
 const MIDDLE_MOVE_AT: f32 = 0.75;
 
-/// The level squares' half widths, widest first: the Shadow distance's reach, then a quarter of each, as many as the
-/// Shadow quality keeps.
+/// A texel twice the last at each step, so no step shows.
 pub(super) fn level_half_widths(settings: &Settings) -> impl Iterator<Item = f32> {
     let outermost = shadow_reach(settings.modern_level(ModernLevel::ShadowDistance));
-    std::iter::successors(Some(outermost), |width| Some(width / 4.0)).take(sun_levels(settings.modern_level(ModernLevel::ShadowQuality)))
+    let finest = finest_half_width(settings.modern_level(ModernLevel::ShadowQuality)).min(outermost);
+    std::iter::successors(Some(outermost), |width| Some(width / 2.0)).take_while(move |&width| width >= finest).take(SKY_SQUARE)
 }
 
 #[derive(Resource, Default)]
@@ -173,8 +173,10 @@ mod tests {
 
     #[test]
     fn the_squares_reach_the_shadow_distance_and_shadow_reach_32768_at_distance_5() {
-        assert_eq!(level_half_widths(&settings(1, 1)).collect::<Vec<_>>(), [2048.0, 512.0, 128.0]);
-        assert_eq!(level_half_widths(&settings(4, 5)).collect::<Vec<_>>(), [32768.0, 8192.0, 2048.0, 512.0]);
+        assert_eq!(level_half_widths(&settings(1, 1)).collect::<Vec<_>>(), [2048.0, 1024.0]);
+        assert_eq!(level_half_widths(&settings(4, 3)).collect::<Vec<_>>(), [8192.0, 4096.0, 2048.0, 1024.0, 512.0, 256.0]);
+        assert_eq!(level_half_widths(&settings(3, 5)).collect::<Vec<_>>(), [32768.0, 16384.0, 8192.0, 4096.0, 2048.0, 1024.0, 512.0]);
+        assert_eq!(level_half_widths(&settings(4, 5)).collect::<Vec<_>>(), [32768.0, 16384.0, 8192.0, 4096.0, 2048.0, 1024.0, 512.0, 256.0]);
         let sun = |quality: u8, distance: u8| {
             let mut half_widths: Vec<f32> = level_half_widths(&settings(quality, distance)).collect();
             half_widths.reverse();
@@ -192,7 +194,7 @@ mod tests {
             }
         }
         let far = place_squares(&sun(4, 5), Vec3::ZERO, &[None; SUN_SQUARES]);
-        assert_eq!(far[3].map(|square| square.half_width), Some(32768.0));
+        assert_eq!(far[7].map(|square| square.half_width), Some(32768.0));
         assert_eq!(place_squares(&SunLight::default(), Vec3::ZERO, &[None; SUN_SQUARES]), [None; SUN_SQUARES], "no squares while the sun casts no shadow");
     }
 
