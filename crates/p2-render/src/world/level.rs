@@ -29,6 +29,7 @@ pub fn static_collision(
     solid_meshes: Vec<MeshCollision>,
     lamp_casters: Vec<[[f32; 3]; 3]>,
     lamp_masked: Vec<MaskedCaster>,
+    fixtures: Vec<[[f32; 3]; 2]>,
 ) -> StaticCollision {
     StaticCollision {
         model,
@@ -39,6 +40,7 @@ pub fn static_collision(
         solid_meshes,
         lamp_casters,
         lamp_masked,
+        fixtures,
     }
 }
 

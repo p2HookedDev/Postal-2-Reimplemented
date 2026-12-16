@@ -1,4 +1,8 @@
+use std::ops::Range;
+
 use bevy::ecs::prelude::Resource;
+
+use super::atlas::{GUARD_TEXELS, wanted_level};
 
 /// Mirrors `lamp_pages.wesl`.
 pub(super) const PAGE_TEXELS: u32 = 128;
@@ -7,10 +11,25 @@ pub(super) const PAGE_CONTENT: u32 = PAGE_TEXELS - 2 * PAGE_APRON;
 pub(super) const MOST_LEVELS: u8 = 7;
 const FINEST_UNITS: f32 = 0.25;
 pub(super) const FACES: u32 = 6;
-/// A table word holds the static slot + 1 in its low bits and the movers' overlay slot + 1 above these.
-pub(super) const TABLE_SLOT_BITS: u32 = 16;
 /// A marked word with this bit set is the blend band's next mip, asked for only if room allows.
 pub(super) const OPTIONAL_WORD: u32 = 1 << 31;
+/// A table word names the page the lookups read for its own page, the page itself or its nearest coarser one held:
+/// this bit when one is held, then that page's mip and its static slot.
+pub(super) const WORD_PRESENT: u32 = 1 << 17;
+const WORD_MIP_SHIFT: u32 = 14;
+pub(super) const WORD_SLOT: u32 = (1 << WORD_MIP_SHIFT) - 1;
+
+pub(super) fn table_word(slot: u32, mip: u8) -> u32 {
+    WORD_PRESENT | u32::from(mip) << WORD_MIP_SHIFT | slot
+}
+
+/// Whether a page pick led by the pixel's footprint blends toward the next mip, for a pool whose finest texel spans
+/// `texel_pixels` pixels. A mip change moves a shadow's edge by half a texel at most, which shows only where a texel
+/// is wider than a pixel; elsewhere the second filter and its pages would buy nothing.
+pub(super) fn pixel_band(texel_pixels: f32) -> bool {
+    texel_pixels > 1.0
+}
+
 /// The tallest atlas a pool grows into.
 pub(super) const MOST_POOL_HEIGHT: u32 = 16384;
 /// The widest: the pool takes the atlas's full width, twice the plain faces' layout; 512 MB of R16F at the most.
@@ -68,21 +87,25 @@ pub(super) struct PageLayout {
 }
 
 impl PageLayout {
-    /// Each lamp's radius and plain face content in texels; lamps without pages (no static casters) get `None`.
-    pub(super) fn new(table_start: u32, lamps: impl IntoIterator<Item = Option<(f32, u32)>>) -> Self {
-        let mut next = table_start;
-        let lamps: Vec<_> = lamps
-            .into_iter()
-            .map(|lamp| {
-                let (radius, plain_content) = lamp?;
-                let levels = lamp_levels(radius);
+    /// Each lamp's shadow reach, `None` for a lamp without pages. Tables too long for `room` keep fewer mips, so the
+    /// widest lamps lose their finest first; `None` when even one mip each does not fit. Each floor matches the plain
+    /// face the packer wants for the reach at `unit` texels an atlas unit, before any shrink.
+    pub(super) fn new(room: Range<u32>, unit: u32, reaches: &[Option<f32>]) -> Option<Self> {
+        let words = |most: u8| reaches.iter().flatten().map(|&reach| (FACES * face_words(lamp_levels(reach).min(most))) as usize).sum::<usize>();
+        let most = (1..=MOST_LEVELS).rev().find(|&most| words(most) <= room.len())?;
+        let mut next = room.start;
+        let lamps: Vec<_> = reaches
+            .iter()
+            .map(|&reach| {
+                let reach = reach?;
+                let levels = lamp_levels(reach).min(most);
                 let first = next;
                 next += FACES * face_words(levels);
-                Some(LampPages { first, levels, floor: floor_mip(levels, plain_content) })
+                Some(LampPages { first, levels, floor: floor_mip(levels, (unit << wanted_level(reach)).saturating_sub(2 * GUARD_TEXELS as u32)) })
             })
             .collect();
         let starts = lamps.iter().enumerate().filter_map(|(lamp, pages)| Some((pages.as_ref()?.first, lamp as u32))).collect();
-        Self { lamps, starts, table_start, table_end: next }
+        Some(Self { lamps, starts, table_start: room.start, table_end: next })
     }
 
     pub(super) fn word(&self, key: PageKey) -> Option<u32> {
@@ -181,6 +204,7 @@ pub(super) fn page_crop(levels: u8, key: PageKey) -> [f32; 3] {
 
 #[cfg(test)]
 mod tests {
+    use super::super::atlas::lamp_bake;
     use super::*;
     use crate::gpu::shaders::shader_const;
 
@@ -191,21 +215,18 @@ mod tests {
         assert_eq!(shader_const(SHADER, "PAGE_TEXELS"), f64::from(PAGE_TEXELS));
         assert_eq!(shader_const(SHADER, "PAGE_CONTENT"), f64::from(PAGE_CONTENT));
         assert_eq!(shader_const(SHADER, "PAGE_APRON"), f64::from(PAGE_APRON));
-        let tiles = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_tiles.wesl"));
-        assert_eq!(shader_const(tiles, "TABLE_SLOT_BITS"), f64::from(TABLE_SLOT_BITS));
-        const { assert!(MOST_POOL_WIDTH / PAGE_TEXELS * (MOST_POOL_HEIGHT / PAGE_TEXELS) < 1 << TABLE_SLOT_BITS, "every slot of the largest pool fits its bits") };
     }
 
     /// `page_pick` of `lamp_pages.wesl`: the mip and the blend toward the next.
-    fn page_pick(along: f32, levels: u8, footprint: f32, width: f32) -> (u8, f32) {
+    fn page_pick(along: f32, levels: u8, footprint: f32, width: f32, pixel_band: bool) -> (u8, f32) {
         let band = shader_const(SHADER, "PAGE_BAND") as f32;
         let filter_texels = shader_const(SHADER, "FILTER_TEXELS") as f32;
         let finest = 2.0 * along / (PAGE_CONTENT as f32 * pages_across(levels, 0) as f32);
-        let want = (footprint.max(1e-6) / finest).log2().max((width.max(1e-6) / (filter_texels * finest)).log2());
-        let m = want.clamp(0.0, f32::from(levels - 1));
+        let (by_pixel, by_filter) = ((footprint.max(1e-6) / finest).log2(), (width.max(1e-6) / (filter_texels * finest)).log2());
+        let m = by_pixel.max(by_filter).clamp(0.0, f32::from(levels - 1));
         let mip = (m.floor() as u8).min(levels - 1);
-        let blend = if mip + 1 >= levels { 0.0 } else { ((m.fract() - (1.0 - band)) / band).clamp(0.0, 1.0) };
-        (mip, blend)
+        let banded = (pixel_band || by_filter > by_pixel) && mip + 1 < levels;
+        (mip, if banded { ((m.fract() - (1.0 - band)) / band).clamp(0.0, 1.0) } else { 0.0 })
     }
 
     #[test]
@@ -217,11 +238,24 @@ mod tests {
         let texel = |mip: u8| 2.0 * along / (PAGE_CONTENT as f32 * pages_across(levels, mip) as f32);
         for (eye, mip) in [(200.0, 0), (1000.0, 2), (3000.0, 4)] {
             let footprint = eye * ultra;
-            let (picked, _) = page_pick(along, levels, footprint, 0.0);
+            let (picked, _) = page_pick(along, levels, footprint, 0.0, true);
             assert_eq!(picked, mip, "eye {eye}");
             assert!(texel(picked) <= footprint && footprint < 2.0 * texel(picked), "eye {eye}: texel {} footprint {footprint}", texel(picked));
         }
-        assert!(page_pick(along, levels, 1000.0 * ultra, 0.0).1 > 0.5, "1000 units out sits near mip 3 and blends toward it");
+        assert!(page_pick(along, levels, 1000.0 * ultra, 0.0, true).1 > 0.5, "1000 units out sits near mip 3 and blends toward it");
+    }
+
+    #[test]
+    fn mips_blend_where_a_texel_is_wider_than_a_pixel_or_the_filter_leads_the_pick() {
+        assert_eq!([0.75, 1.0, 1.5, 2.0].map(pixel_band), [false, false, true, true]);
+        let levels = lamp_levels(600.0);
+        let ultra = 2.0 * (58.7f32.to_radians() * 0.5).tan() / 1440.0 * 0.75;
+        let near_next = 1000.0 * ultra;
+        assert_eq!(page_pick(300.0, levels, near_next, 0.0, false), (2, 0.0), "sharp, a texel under a pixel: one mip alone");
+        assert_eq!(page_pick(300.0, levels, near_next, 0.0, true).0, 2);
+        let (mip, blend) = page_pick(300.0, levels, 20.0 * ultra, 2.2, false);
+        assert!(mip == 3 && blend > 0.5, "a soft filter's own mip change still blends: {mip} {blend}");
+        assert!(SHADER.contains("pixel_band > 0.0 || by_filter > by_pixel"), "the shader blends by the same rule");
     }
 
     #[test]
@@ -230,8 +264,33 @@ mod tests {
         let levels = lamp_levels(25.0 * 321.0);
         assert_eq!(levels, MOST_LEVELS);
         for eye in [500.0, 1000.0, 3000.0] {
-            assert_eq!(page_pick(4000.0, levels, eye * ultra, 0.0).0, 0, "eye {eye}");
+            assert_eq!(page_pick(4000.0, levels, eye * ultra, 0.0, false).0, 0, "eye {eye}");
         }
+    }
+
+    /// `page_texel` of `lamp_tiles.wesl` decoding a table word: the held page's mip and its slot's corner in the pool.
+    fn shader_decode(word: u32, pool_side: u32, [present, shift, mip_bits, slot_bits]: [u32; 4]) -> Option<(u8, (u32, u32))> {
+        let across = pool_side / PAGE_TEXELS;
+        let slot = word & slot_bits;
+        (word & present != 0).then_some((((word >> shift) & mip_bits) as u8, ((slot & (across - 1)) * PAGE_TEXELS, (slot >> across.trailing_zeros()) * PAGE_TEXELS)))
+    }
+
+    #[test]
+    fn a_table_word_decodes_in_the_shader_to_the_mip_and_corner_its_page_was_drawn_at() {
+        let tiles = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_tiles.wesl"));
+        assert!(tiles.contains("slots & vec2(across - 1u)") && tiles.contains("slots >> vec2(countTrailingZeros(across))"), "the shader decodes by the same rule");
+        let bits = ["WORD_PRESENT", "WORD_MIP_SHIFT", "WORD_MIP", "WORD_SLOT"].map(|name| shader_const(SHADER, name) as u32);
+        for pool_side in [MOST_POOL_WIDTH / 2, MOST_POOL_WIDTH] {
+            assert!((pool_side / PAGE_TEXELS).is_power_of_two());
+            let draws = PageDraws { pool_side, ..PageDraws::default() };
+            let slots = pool_side / PAGE_TEXELS * (MOST_POOL_HEIGHT / PAGE_TEXELS);
+            for slot in 0..slots - overlay_slots(slots) {
+                for mip in 0..MOST_LEVELS {
+                    assert_eq!(shader_decode(table_word(slot, mip), pool_side, bits), Some((mip, draws.corner(slot))), "slot {slot} mip {mip}");
+                }
+            }
+        }
+        assert_eq!(shader_decode(0, MOST_POOL_WIDTH, bits), None);
     }
 
     #[test]
@@ -253,8 +312,35 @@ mod tests {
     }
 
     #[test]
+    fn floor_matches_the_unshrunk_plain_face() {
+        let near = [[10.0, 0.0, 0.0], [10.0, 5.0, 0.0], [10.0, 0.0, 5.0]];
+        for reach in [100.0, 600.0, 3000.0] {
+            let alone = lamp_bake(&[near], &[], &[([0.0; 3], reach)], &[]);
+            let crowded = lamp_bake(&[near], &[], &vec![([0.0; 3], reach); 600], &[]);
+            for unit in [32, 64] {
+                let face = alone.plain_face(0, unit).unwrap();
+                assert!(crowded.plain_face(0, unit).unwrap() < face, "the crowded packer shrinks");
+                let pages = PageLayout::new(0..u32::MAX, unit, &[Some(reach)]).unwrap().lamps[0].unwrap();
+                assert_eq!(pages.floor, floor_mip(pages.levels, face - 2 * GUARD_TEXELS as u32), "reach {reach}, unit {unit}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_table_past_the_limit_loses_levels_not_the_pool() {
+        let reaches = [Some(5000.0), None, Some(300.0), Some(40.0)];
+        let levels = |layout: &PageLayout| layout.lamps.iter().map(|pages| pages.map(|pages| pages.levels)).collect::<Vec<_>>();
+        assert_eq!(levels(&PageLayout::new(100..u32::MAX, 0, &reaches).unwrap()), [Some(7), None, Some(6), Some(3)]);
+        let capped = PageLayout::new(100..20_100, 0, &reaches).unwrap();
+        assert_eq!(levels(&capped), [Some(6), None, Some(6), Some(3)], "only the widest lamp loses its finest mip");
+        assert!(capped.table_end <= 20_100);
+        assert_eq!(levels(&PageLayout::new(100..300, 0, &reaches).unwrap()), [Some(2), None, Some(2), Some(2)]);
+        assert_eq!(PageLayout::new(100..110, 0, &reaches), None, "no room for one mip each");
+    }
+
+    #[test]
     fn a_page_at_or_finer_than_the_floor_brings_the_floor_page_under_it() {
-        let layout = PageLayout::new(0, [Some((600.0, 512 - 6))]);
+        let layout = PageLayout::new(0..u32::MAX, 128, &[Some(600.0)]).unwrap();
         assert_eq!(layout.lamps[0].map(|pages| (pages.levels, pages.floor)), Some((7, 4)));
         let fine = PageKey { lamp: 0, face: 3, mip: 0, x: 37, y: 50 };
         let floor = PageKey { mip: 4, x: 2, y: 3, ..fine };
@@ -271,7 +357,7 @@ mod tests {
 
     #[test]
     fn every_page_has_its_own_word_and_the_word_gives_the_page_back() {
-        let layout = PageLayout::new(100, [Some((600.0, 0)), None, Some((40.0, 0)), Some((5000.0, 0))]);
+        let layout = PageLayout::new(100..u32::MAX, 0, &[Some(600.0), None, Some(40.0), Some(5000.0)]).unwrap();
         let mut seen = std::collections::BTreeSet::new();
         for (lamp, pages) in layout.lamps.iter().enumerate() {
             let Some(pages) = pages else { continue };

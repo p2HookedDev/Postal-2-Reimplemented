@@ -2,7 +2,7 @@
 import bevy_render::view::View;
 import package::p2_render::screen_reads::SCREEN_AO_PIXELS;
 import package::p2_render::screen_pass::{pattern, view_at, viewport_uv};
-import package::p2_render::lamp_book::{Book, book_header, lamp_brightness, lamp_color, lamp_fade, lamp_list, lamp_place, lamp_spot, lamp_spot_scale, list_word};
+import package::p2_render::lamp_book::{book_header, bound_book, lamp_brightness, lamp_color, lamp_fade, lamp_list, lamp_place, lamp_spot, lamp_spot_scale, list_word};
 import package::p2_render::lamp_falloff::{lamp_radial, spot_cone};
 
 struct AoParams {
@@ -406,7 +406,7 @@ fn contact_way(p: Pixel) -> vec4<f32> {
         weight += sun_share;
         strength += sun_share * params.sun_view.w;
     }
-    let book = Book(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0.0, 0.0);
+    let book = bound_book(vec2(0.0));
     let header = book_header(book);
     let list = lamp_list(book, header, world);
     for (var i = 0u; i < min(list.y, CONTACT_MOST_LAMPS); i++) {
@@ -440,13 +440,13 @@ fn contact_way(p: Pixel) -> vec4<f32> {
 }
 
 fn light_contact(p: Pixel) -> f32 {
+    if p.dist >= CONTACT_FADE_TO {
+        return 1.0;
+    }
     let toward = contact_way(p);
     let sun = toward.xyz;
     let facing = dot(p.normal, sun);
-    if toward.w <= 0.0 {
-        return 1.0;
-    }
-    if facing <= CONTACT_FACING_LEAST || p.dist >= CONTACT_FADE_TO {
+    if toward.w <= 0.0 || facing <= CONTACT_FACING_LEAST {
         return 1.0;
     }
     let grow = vec2(1.0, p.dist);

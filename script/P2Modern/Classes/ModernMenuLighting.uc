@@ -2,7 +2,7 @@ class ModernMenuLighting extends ModernMenuPage;
 
 const QualityKey = "ModernShadowQuality";
 
-var localized string    FilterNames[4];
+var localized string    SoftnessNames[3];
 
 // An ini from before the one quality row shows the higher of its old sun and lamp shadow levels.
 function int ReadLevel(string Key, int High)
@@ -25,9 +25,9 @@ function CreateMenuContents()
 	Combo = AddLevelCombo(0, QualityKey, 3, 4);
 	AddNames(Combo, 0, 4);
 	AddLevelSlider(1, "ModernShadowDistance", 1, 5, 4);
-	Combo = AddLevelCombo(2, "ModernShadowFilter", 0, 3);
-	for (i = 0; i < ArrayCount(FilterNames); i++)
-		Combo.AddItem(FilterNames[i]);
+	Combo = AddLevelCombo(2, "ModernShadowSoftness", 1, 2);
+	for (i = 0; i < ArrayCount(SoftnessNames); i++)
+		Combo.AddItem(SoftnessNames[i]);
 	AddLevelSlider(3, "ModernLampSize", 0, 10, 5);
 	Combo = AddLevelCombo(4, "ModernContactShadows", 1, 2);
 	AddNames(Combo, 0, 1);
@@ -44,7 +44,7 @@ function CreateMenuContents()
 
 function RowChanged(int i)
 {
-	if (RowKeys[i] != "ModernShadowFilter" && RowKeys[i] != "ModernLampSize")
+	if (RowKeys[i] != "ModernShadowSoftness" && RowKeys[i] != "ModernLampSize")
 		Super.RowChanged(i);
 }
 
@@ -53,10 +53,9 @@ defaultproperties
 	TitleText="Shadows and Lighting"
 	BackHelp="Return to the Modern Graphics menu."
 
-	FilterNames(0)="Sharp"
-	FilterNames(1)="Soft"
-	FilterNames(2)="Softer"
-	FilterNames(3)="Contact hardening"
+	SoftnessNames(0)="Sharper"
+	SoftnessNames(1)="Realistic"
+	SoftnessNames(2)="Softer"
 
 	Labels(0)="Shadow quality"
 	Labels(1)="Shadow distance"
@@ -68,7 +67,7 @@ defaultproperties
 
 	Helps(0)="Shadows from the sun and every lamp; higher is sharper near you and uses more video memory."
 	Helps(1)="How far away sun shadows are drawn."
-	Helps(2)="How soft shadow edges are, the same for the sun and lamps; contact hardening keeps them sharp where things touch."
+	Helps(2)="How soft shadow edges are. Realistic follows the size of each lamp and the sun; Sharper and Softer halve or double it."
 	Helps(3)="Larger lamps give wider, softer highlights on surfaces."
 	Helps(4)="Small shadows where objects touch the ground and walls, from the sun and lamps."
 	Helps(5)="Darkens corners, creases and gaps."

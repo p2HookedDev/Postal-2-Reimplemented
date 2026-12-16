@@ -69,8 +69,11 @@ fn march(in: FullscreenOutput) -> @location(0) vec4<f32> {
         if gap > 0.0 {
             let chord = sqrt(gap);
             spans[i] = vec2(max(along - chord, 0.0), min(along + chord, whole));
-            start = min(start, spans[i].x);
-            end = max(end, spans[i].y);
+            // A chord wholly behind the eye or past the wall gives no glow: it must not stretch the march.
+            if spans[i].y > spans[i].x {
+                start = min(start, spans[i].x);
+                end = max(end, spans[i].y);
+            }
         }
     }
     var sum = vec3(0.0);

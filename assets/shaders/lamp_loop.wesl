@@ -1,13 +1,13 @@
 import package::p2_render::modern_base::{LUMINANCE, LampLight, fresnel_five, ggx, modern_bits};
-import package::p2_render::sun_shadow::{SUN_FACING_FADE, ShadowLookup};
+import package::p2_render::shadow_common::{SUN_FACING_FADE, ShadowLookup, shadow_tilt};
 import package::p2_render::lamp_falloff::{lamp_radial, spot_cone};
-import package::p2_render::lamp_book::{BOOK_SIZED, Book, lamp_brightness, lamp_color, lamp_detail_high, lamp_detail_low, lamp_fade, lamp_pages, lamp_place, lamp_source_size, lamp_spot, lamp_spot_scale, lamp_tile, list_word, states_eye, states_plain, states_pool};
-import package::p2_render::lamp_tiles::{PagedLamp, cube_face, detail_face, page_shadow, plain_tile, shadow_tilt, tile_shadow};
+import package::p2_render::lamp_book::{Book, lamp_brightness, lamp_color, lamp_fade, lamp_pages, lamp_place, lamp_shadow, lamp_source_size, lamp_spot, lamp_spot_scale, list_word, states_eye, states_pool};
+import package::p2_render::lamp_tiles::{PagedLamp, PixelShadow, page_shadow};
 @if(DEBUG_VIEWS)
-import package::p2_render::lamp_tiles::{ATLAS_GUARD, face_view, page_view};
+import package::p2_render::lamp_tiles::page_view;
 import package::p2_render::lamp_cache::CachedLamps;
 @if(CACHED_LAMPS)
-import package::p2_render::lamp_cache::{CACHED_GROUP, CACHED_LIT, VISIBLE_LEAST, cached_visibility};
+import package::p2_render::lamp_cache::{CACHED_GROUP, VISIBLE_LEAST, cached_visibility};
 
 fn no_lamps() -> LampLight {
     return LampLight(vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
@@ -23,6 +23,8 @@ const LAMP_SOURCE_SHARE: f32 = 0.08;
 const LAMP_SIZE_SHIFT: u32 = 7u;
 const LAMP_SIZE_TOP: f32 = 10.0;
 const LAMP_GLOSS_FROM: f32 = 0.03;
+// A lamp under a tenth of the pixel's brightest lamp's light keeps a sharp edge: its penumbra does not show beside it.
+const SEARCH_LEAST_SHARE: f32 = 0.1;
 
 struct LampAt {
     record: u32,
@@ -34,13 +36,12 @@ struct LampAt {
     facing: f32,
     cone: f32,
     color: vec3<f32>,
-    tile: u32,
     shown: vec3<f32>,
     share: f32,
 }
 
 fn lamp_at(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, eye_at: vec3<f32>, stored_fade: bool, slack: f32) -> LampAt {
-    var at = LampAt(0u, vec3(0.0), 0.0, 1.0, 0.0, vec3(0.0), 0.0, 0.0, vec3(0.0), 0u, vec3(0.0), 0.0);
+    var at = LampAt(0u, vec3(0.0), 0.0, 1.0, 0.0, vec3(0.0), 0.0, 0.0, vec3(0.0), vec3(0.0), 0.0);
     at.record = lamp;
     let place = lamp_place(book, lamp);
     at.position = place.xyz;
@@ -68,7 +69,6 @@ fn lamp_at(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, eye_at
         return at;
     }
     at.color = lamp_color(book, lamp) * lamp_brightness(book, lamp);
-    at.tile = lamp_tile(book, lamp);
     var cone = 1.0;
     let spot_scale = lamp_spot_scale(book, lamp);
     if spot_scale > 0.0 {
@@ -81,53 +81,27 @@ fn lamp_at(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, eye_at
     return at;
 }
 
-fn lamp_walls(book: Book, lamp: LampAt, position: vec3<f32>, ground: vec3<f32>, tilt: f32, side: f32, unit: f32, lookup: ShadowLookup) -> f32 {
-    let pages = lamp_pages(book, lamp.record);
-    if pages.y > 0u && states_pool(book).w > 0.5 {
-        let paged = page_shadow(book, PagedLamp(pages.x, pages.y, lamp.position, lamp.radius, lamp.distance_to), position, ground, tilt, side, lookup);
-        if paged >= 0.0 {
-            return paged;
-        }
+// A shadow through the pool's pages of `owner`, seen from the owner's place: lit when it has no pages.
+fn owner_shadow(book: Book, owner: u32, position: vec3<f32>, ground: vec3<f32>, side: f32, lookup: ShadowLookup, pixel: PixelShadow) -> f32 {
+    let pages = lamp_pages(book, owner);
+    if pages.y == 0u {
+        return 1.0;
     }
-    let face = cube_face(position - lamp.position);
-    let detail = detail_face(lamp_detail_low(book, lamp.record), lamp_detail_high(book, lamp.record), face);
-    let detailed = detail.z > 0.0;
-    let tile = select(plain_tile(lamp.tile, unit), detail, detailed);
-    var walled = 1.0;
-    if tile.z > 0.0 {
-        walled = tile_shadow(book, tile.xy, tile.z, face, !detailed, position, ground, lamp.position, lamp.radius, lamp.distance_to, tilt, side, lookup);
+    let held = lamp_shadow(book, owner);
+    let place = lamp_place(book, owner).xyz;
+    let to_owner = place - position;
+    let distance_to = length(to_owner);
+    // Past the reach the pages hold no casters.
+    if distance_to >= held.reach {
+        return 1.0;
     }
-    return walled;
+    let tilt = shadow_tilt(ground, to_owner / max(distance_to, 1e-4));
+    return page_shadow(book, PagedLamp(pages.x, pages.y, place, held.reach, distance_to, held.size * states_pool(book).y), position, ground, tilt, side, lookup, pixel);
 }
-
-// The strongest lamp's atlas texel at a point, for the lamp texels view: red plain face, green detail face, blue none;
-// alternate texels darker, so the texel size shows.
-@if(DEBUG_VIEWS)
-var<private> lamp_texel: vec4<f32>;
 
 // The strongest lamp's pool page at a point, for the lamp pages view.
 @if(DEBUG_VIEWS)
 var<private> lamp_page: vec4<f32>;
-
-@if(DEBUG_VIEWS)
-fn texel_shown(book: Book, lamp: LampAt, position: vec3<f32>, unit: f32) -> vec3<f32> {
-    let from_lamp = position - lamp.position;
-    let face = cube_face(from_lamp);
-    let detail = detail_face(lamp_detail_low(book, lamp.record), lamp_detail_high(book, lamp.record), face);
-    let detailed = detail.z > 0.0;
-    let tile = select(plain_tile(lamp.tile, unit), detail, detailed);
-    if tile.z <= 0.0 {
-        return vec3(0.1, 0.2, 0.9);
-    }
-    var low = tile.xy;
-    if !detailed {
-        low += vec2(f32(face % 3u), f32(face / 3u)) * tile.z;
-    }
-    let seen = face_view(from_lamp, face);
-    let at = low + 0.5 * tile.z + vec2(seen.x, -seen.y) / max(seen.z, 1e-4) * (0.5 * tile.z - ATLAS_GUARD);
-    let even = ((i32(floor(at.x)) + i32(floor(at.y))) & 1) == 0;
-    return select(vec3(0.8, 0.15, 0.1), vec3(0.15, 0.8, 0.1), detailed) * select(0.45, 1.0, even);
-}
 
 // The loop over one point's lamps, free of vertex and view inputs so a fragment and a compute shader can both call it.
 fn lamp_sum(book: Book, list: vec2<u32>, lamps: u32, cached: CachedLamps, position: vec3<f32>, normal: vec3<f32>, ground: vec3<f32>, gloss: bool, rough: f32, flag: f32, lookup: ShadowLookup, eye_at: vec3<f32>, eye: vec3<f32>) -> LampLight {
@@ -146,37 +120,31 @@ fn lamp_walk(book: Book, list: vec2<u32>, lamps: u32, cached: CachedLamps, posit
     var sum = no_lamps();
     let sized = min(f32((modern_bits(flag) >> LAMP_SIZE_SHIFT) & 15u) / LAMP_SIZE_TOP, 1.0);
     let side = book.side;
-    let unit = states_plain(book).x;
+    let paged = states_pool(book).w > 0.5;
 @if(CACHED_LAMPS)
-    let from_cache = cached.found;
+    let from_cache = cached.found && paged;
 @else
     let from_cache = false;
 @if(CACHED_LAMPS)
     var four = vec4(1.0);
-@if(DEBUG_VIEWS) {
-    lamp_texel = vec4(0.0);
+@if(DEBUG_VIEWS)
     lamp_page = vec4(0.0);
-}
     let eye_state = states_eye(book);
     let stored_fade = eye_state.w == 1.0 && all(eye_state.xyz == eye_at);
-    let paged = states_pool(book).w > 0.5;
+    var last_owner = 0xffffffffu;
+    var last_paged = 1.0;
+    var brightest = 0.0;
+    let footprint = distance(position, eye_state.xyz) * states_pool(book).x;
     for (var i = 0u; i < min(list.y, lamps); i++) {
-        var visible = 1.0;
 @if(CACHED_LAMPS) {
         if from_cache {
             if i % CACHED_GROUP == 0u {
                 four = cached_visibility(cached, i / CACHED_GROUP);
             }
-            visible = four[i % CACHED_GROUP];
-            if visible < VISIBLE_LEAST {
+            if four[i % CACHED_GROUP] < VISIBLE_LEAST {
                 continue;
             }
         }
-}
-        // The patch cache saw only the plain faces: with the page pool on, its fully lit verdict is not trusted.
-        var walls = !from_cache || paged;
-@if(CACHED_LAMPS) {
-        walls = walls || visible < CACHED_LIT;
 }
         let record = list_word(book, list.x + i);
         if record >= lamps {
@@ -186,40 +154,41 @@ fn lamp_walk(book: Book, list: vec2<u32>, lamps: u32, cached: CachedLamps, posit
         if lamp.share < LAMP_SMALLEST {
             continue;
         }
+        brightest = max(brightest, lamp.share);
         var shadow = saturate(lamp.facing / SUN_FACING_FADE);
         if shadow <= 0.0 {
             continue;
         }
-        if unit >= 1.0 {
-            let tilt = shadow_tilt(ground, lamp.to_lamp);
-            var walled = visible;
-            if walls {
-                walled = lamp_walls(book, lamp, position, ground, tilt, side, unit, lookup);
+        if paged {
+            let owner = lamp_shadow(book, lamp.record).owner;
+            // The lamps of one fixture share one shadow: the lamp before in the list may have read it already.
+            if owner != last_owner {
+                last_paged = owner_shadow(book, owner, position, ground, side, lookup, PixelShadow(footprint, lamp.share >= SEARCH_LEAST_SHARE * brightest));
+                last_owner = owner;
             }
-            shadow *= walled;
+            shadow *= last_paged;
         }
         let lamp_gives = lamp.shown * (lamp.facing * shadow);
 @if(DEBUG_VIEWS) {
         let strength = dot(lamp.shown, vec3(lamp.facing));
-        if unit >= 1.0 && strength > lamp_texel.w {
-            lamp_texel = vec4(texel_shown(book, lamp, position, unit), strength);
-            let pages = lamp_pages(book, lamp.record);
-            lamp_page = vec4(page_view(book, PagedLamp(pages.x, pages.y, lamp.position, lamp.radius, lamp.distance_to), position, side), strength);
+        if strength > lamp_page.w {
+            let owner = lamp_shadow(book, lamp.record).owner;
+            let pages = lamp_pages(book, owner);
+            lamp_page = vec4(page_view(book, PagedLamp(pages.x, pages.y, lamp_place(book, owner).xyz, 0.0, 0.0, 0.0), position, side), strength);
         }
 }
         sum.diffuse += lamp_gives;
-        sum.unshadowed += select(vec3(0.0), lamp_gives, unit < 1.0);
-        sum.cached += select(vec3(0.0), lamp_gives, from_cache && unit >= 1.0);
         if shadow <= 0.0 || !(gloss && lamp.share >= LAMP_GLOSS_FROM) {
             continue;
         }
-        var source = lamp.radius * LAMP_SOURCE_SHARE;
-        if sized > 0.0 && (lamp.tile & BOOK_SIZED) != 0u {
-            source = mix(source, lamp_source_size(book, lamp.record), sized);
-        }
+        // A lamp without a corona has a source size of exactly this share, so the mix leaves it unchanged.
+        let source = mix(lamp.radius * LAMP_SOURCE_SHARE, lamp_source_size(book, lamp.record), sized);
         let a = saturate(rough * rough + source / (2.0 * lamp.distance_to));
         add_gloss(&sum, lamp.color, lamp.x2, lamp.cone, shadow, lamp.facing, lamp.to_lamp, normal, eye, a);
     }
+    // For the debug views: the whole sum when every lamp went unshadowed, or every one came from the patch cache.
+    sum.unshadowed = select(vec3(0.0), sum.diffuse, !paged);
+    sum.cached = select(vec3(0.0), sum.diffuse, from_cache);
     return sum;
 }
 

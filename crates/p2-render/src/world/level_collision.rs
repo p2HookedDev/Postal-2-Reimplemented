@@ -21,6 +21,7 @@ pub struct StaticCollision {
     pub solid_set: MeshSet,
     pub lamp_casters: Vec<[[f32; 3]; 3]>,
     pub lamp_masked: Vec<MaskedCaster>,
+    pub fixtures: Vec<[[f32; 3]; 2]>,
 }
 
 impl StaticCollision {
@@ -220,7 +221,7 @@ mod tests {
     #[test]
     fn only_surface_hits_see_meshes_that_block_nothing() {
         let slab = MeshCollision::placed([[[-50.0, -50.0, 5.0], [50.0, -50.0, 5.0], [0.0, 50.0, 5.0]]], Vector::ZERO, p2_math::Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO);
-        let level = crate::world::level::static_collision(Model::default(), Vec::new(), Vec::new(), vec![slab], Vec::new(), Vec::new());
+        let level = crate::world::level::static_collision(Model::default(), Vec::new(), Vec::new(), vec![slab], Vec::new(), Vec::new(), Vec::new());
         let (from, to) = (Vector::new(0.0, 0.0, 20.0), Vector::new(0.0, 0.0, -20.0));
         assert!(level.first_hit(from, to).is_none());
         assert!(level.light_passes(from, to));

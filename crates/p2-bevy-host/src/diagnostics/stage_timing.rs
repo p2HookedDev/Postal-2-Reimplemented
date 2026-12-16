@@ -230,7 +230,7 @@ pub(super) fn settings_line(settings: &Settings) -> String {
         settings.modern_graphics(),
         settings.modern_level(ModernLevel::ShadowQuality),
         settings.modern_level(ModernLevel::ShadowDistance),
-        settings.modern_level(ModernLevel::ShadowFilter),
+        settings.modern_level(ModernLevel::ShadowSoftness),
         settings.modern_level(ModernLevel::ContactShadows),
         settings.modern_level(ModernLevel::Ao),
         settings.modern_level(ModernLevel::Indirect),

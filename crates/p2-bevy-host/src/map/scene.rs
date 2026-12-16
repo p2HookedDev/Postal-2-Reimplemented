@@ -378,7 +378,7 @@ impl PreparedScene {
         phase(ScenePhase::Terrain);
         let environment = Arc::new(lights.with_terrain(terrain_sectors));
         missing += static_missing;
-        let StaticParts { models: static_drawn, sky_models: static_sky, mut followers, collisions, floors, solid_meshes, lamp_casters, lamp_masked, lit_actors, .. } = parts;
+        let StaticParts { models: static_drawn, sky_models: static_sky, mut followers, collisions, floors, solid_meshes, lamp_casters, lamp_masked, fixtures, lit_actors, .. } = parts;
         let statics = LevelStatics::new(Arc::clone(played.0.static_world()), floors);
         followers.extend(pawn_parts.followers);
         let (animated_meshes, vertex_meshes) = (pawn_parts.animated, pawn_parts.vertex_meshes);
@@ -430,6 +430,7 @@ impl PreparedScene {
                 solid_meshes,
                 lamp_casters,
                 lamp_masked_all,
+                fixtures,
             )),
             fogs: zone_fogs,
             actors: followers,

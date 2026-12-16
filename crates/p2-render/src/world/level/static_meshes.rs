@@ -80,6 +80,7 @@ pub struct StaticParts {
     pub solid_meshes: Vec<MeshCollision>,
     pub lamp_casters: Vec<[[f32; 3]; 3]>,
     pub lamp_masked: Vec<MaskedCaster>,
+    pub fixtures: Vec<[[f32; 3]; 2]>,
     batches: BTreeMap<BatchKey, (SectionView, MeshBatch, ([f32; 3], [f32; 3]))>,
     pub lit_actors: usize,
 }
@@ -164,6 +165,7 @@ fn static_mesh_models(
                     parts.lamp_masked[index].triangles.extend(masked_triangles(section, &transform));
                 }
             }
+            parts.fixtures.extend(crate::lighting::lamp_size::fixture_box(placed.triangles()));
             let mut solid = Vec::new();
             for (index, triangle) in placed.triangles().iter().enumerate() {
                 let opaque = |slot: &usize| views.get(*slot).is_some_and(|view| view.alpha_mode == AlphaMode::Opaque);

@@ -80,6 +80,7 @@ fn floor_under() -> StaticCollision {
         meshes,
         lamp_casters: Vec::new(),
         lamp_masked: Vec::new(),
+        fixtures: Vec::new(),
     }
 }
 

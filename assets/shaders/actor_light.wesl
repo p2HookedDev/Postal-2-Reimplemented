@@ -13,7 +13,8 @@ import package::p2_render::modern::{
     Around, actor_highlight, allows_gloss, is_modern, lit_surface, sky_from_ambient, surface_of,
 };
 import package::p2_render::modern_base::to_eye;
-import package::p2_render::sun_shadow::{ROOFED_SKY, SKY_FACING_FADE, SUN_FACING_FADE, ShadowLookup, sun_index, world_lookup};
+import package::p2_render::sun_shadow::{ROOFED_SKY, SKY_FACING_FADE, sun_index};
+import package::p2_render::shadow_common::{SUN_FACING_FADE, ShadowLookup, world_lookup};
 import package::p2_render::lamp_loop::{add_lamp, lamp_shown, no_lamps};
 import package::p2_render::lamp_book::{Book, book_of, lamp_brightness};
 import package::p2_render::lamp_falloff::spot_cone;
@@ -205,7 +206,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             if world_lit {
                 lit_input.world_position = vec4(within_free(in.world_position.xyz, (*shading).free), 1.0);
                 eye_share = saturate(((*shading).reach - (*shading).free) / POKE_SPAN);
-                lookup = ShadowLookup(0.0, eye_sky(slot, count), floor(in.position.xy));
+                lookup = ShadowLookup(0.0, eye_sky(slot, count));
             }
             var incoming = modern_light(in, lit_input, sun_id, normal, normal, normal, flag, (*shading).layers.blend, darken, wounds, lookup);
             incoming.glow = vec3((*shading).glow);

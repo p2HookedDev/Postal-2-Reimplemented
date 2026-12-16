@@ -10,7 +10,7 @@ import bevy_pbr::{
 };
 import package::p2_render::projector::{cluster_ranges, decal_list, no_pool, pool_at, pool_mirror, project, wet_color, NO_PROJECTORS, POOL_BASE_TONE, TARGET_BSP};
 import package::p2_render::dynamic_light::{LE_NONE, LE_NON_INCIDENCE};
-import package::p2_render::layer_bindings::{apply_layers_uv, combined_base, divides, lit_color, moved_base_uv, moved_rows, moving_base, post_lighting, transformed_uv, MOVING_BASE};
+import package::p2_render::layer_bindings::{apply_layers_uv, clear_texel, combined_base, divides, lit_color, moved_base_uv, moved_rows, moving_base, post_lighting, transformed_uv, MOVING_BASE};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::modern::{is_modern, is_see_through, with_light};
@@ -70,6 +70,11 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 
     var out: FragmentOutput;
     let color = pbr_input.material.base_color;
+@if((P2_SEE_THROUGH || BLEND_PREMULTIPLIED_ALPHA) && !DEBUG_VIEWS) {
+    if clear_texel(plain, pbr_input.material.flags, color, layers.blend.y) {
+        discard;
+    }
+}
     let normal = normalize(pbr_input.world_normal);
     let unlit = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u;
     let sun = sun_index();

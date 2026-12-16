@@ -34,6 +34,11 @@ pub(super) struct LampRecord {
     pub source_size: f32,
     #[serde(skip)]
     pub pages: UVec2,
+    pub shadow_size: f32,
+    /// How far the shadow's pages reach, and the lamp whose pages hold this lamp's shadow (itself, or the brightest
+    /// lamp of its fixture).
+    pub shadow_reach: f32,
+    pub shadow_owner: u32,
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
@@ -71,13 +76,18 @@ fn zeroed(label: &'static str, size: u64) -> ShaderBuffer {
     ShaderBuffer { label: label.into(), ..ShaderBuffer::with_size(size, RenderAssetUsages::RENDER_WORLD) }
 }
 
+/// The states buffer: `eye`, `pool` and `plain`, one state a lamp, then each static pool slot's mover overlay slot + 1.
+pub(super) fn states_bytes(head: &[Vec4; 3], lamps: &[LampState], overlay_of: &[u32]) -> Vec<u8> {
+    [&shader_bytes(head)[..], &shader_bytes(lamps), bytemuck::cast_slice(overlay_of)].concat()
+}
+
 impl LampBuffers {
-    pub(super) fn of(data: &BookData, buffers: &mut Assets<ShaderBuffer>) -> Self {
+    pub(super) fn of(data: &BookData, static_slots: u32, buffers: &mut Assets<ShaderBuffer>) -> Self {
         let states = vec![LampState { brightness: 1.0, ..LampState::default() }; data.records.len()];
         Self {
             book: buffers.add(filled("lamp book", [shader_bytes(&data.header), shader_bytes(&data.records)].concat())),
             lists: buffers.add(filled("lamp lists", bytemuck::cast_slice(&data.lists).to_vec())),
-            states: buffers.add(filled("lamp states", [shader_bytes(&[Vec4::ZERO; 3]), shader_bytes(&states)].concat())),
+            states: buffers.add(filled("lamp states", states_bytes(&[Vec4::ZERO; 3], &states, &vec![0; static_slots as usize]))),
             tiles: buffers.add(zeroed("mover tiles", SMALLEST_BUFFER as u64)),
             cells: buffers.add(zeroed("direction cells", SMALLEST_BUFFER as u64)),
             bins: buffers.add(zeroed("decal bins", DECAL_BIN_TEXELS * Vec4::min_size().get())),
@@ -96,7 +106,7 @@ mod tests {
     #[test]
     fn rust_structs_match_the_shader_structs() {
         shader_layout!(BookHeader as "BookHeader" in FILE, { grid_origin, cell, grid_sides, lamp_count, surfaces_start, patches_start, cells_start, cached_ready });
-        shader_layout!(LampRecord as "LampRecord" in FILE, { position, radius, color, tile, spot_axis, spot_scale, spot_offset, source_size, pages });
+        shader_layout!(LampRecord as "LampRecord" in FILE, { position, radius, color, tile, spot_axis, spot_scale, spot_offset, source_size, pages, shadow_size, shadow_reach, shadow_owner });
         shader_layout!(LampState as "LampState" in FILE, { detail_low, detail_high, fade, brightness });
     }
 
@@ -108,6 +118,8 @@ mod tests {
         assert_eq!(shader_const(shader, "RECORD_QUADS"), quads(LampRecord::min_size().get()));
         assert_eq!(shader_const(shader, "STATES_HEAD_QUADS"), quads(3 * Vec4::min_size().get()));
         assert_eq!(shader_const(shader, "STATE_QUADS"), quads(LampState::min_size().get()));
+        let first = 16 * (shader_const(shader, "STATES_HEAD_QUADS") + 3.0 * shader_const(shader, "STATE_QUADS")) as usize;
+        assert_eq!(states_bytes(&[Vec4::ONE; 3], &[LampState::default(); 3], &[5, 6])[first..], [5u32, 6].map(u32::to_le_bytes).concat());
     }
 
     #[test]
@@ -115,7 +127,7 @@ mod tests {
         let header = shader_bytes(&BookHeader { lamp_count: 3, ..BookHeader::default() });
         assert_eq!(header.len(), 48);
         let records = shader_bytes(&vec![LampRecord { radius: 2.0, ..LampRecord::default() }; 2]);
-        assert_eq!(records.len(), 2 * 64);
+        assert_eq!(records.len(), 2 * 80);
         assert_eq!(records[12..16], 2.0f32.to_le_bytes());
     }
 }

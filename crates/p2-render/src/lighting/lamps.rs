@@ -68,13 +68,14 @@ pub(crate) use book::LampBuffers;
 pub(crate) use book_binding::{LampBound, lamp_bound};
 use book_binding::LampBuffersPlugin;
 pub(crate) use brightness::{LampBrightness, LampClock};
+pub use brightness::LampSolo;
 use brightness::LampBrightnessPlugin;
 use decal_bins::DecalBinsPlugin;
 use screen_ao::ScreenAoPlugin;
 use shadow_mask::ShadowMaskPlugin;
 use sky_light::SkyLightPlugin;
 use sun_leaves::SunLeavesPlugin;
-use cells::{CellLamp, PatchBox, ZoneReach, book_data, lamp_cells};
+use cells::{CellLamp, PatchBox, ZoneReach, book_data, lamp_cells, level_bounds};
 use faces::{Eye, FaceBook, FaceLamp, FaceSlot};
 pub use movers::MoverTiles;
 pub use page_pool::{PoolCounts, PoolTally};
@@ -85,7 +86,7 @@ use visibility::{CachedVisibilityPlugin, PatchJob, VisibilityPlan, cut, pack_blo
 
 pub const LAMP_SHADOW_SPAN: &str = "lamp_shadows";
 
-/// Constants here mirror `lamp_book.wesl`, `lamp_tiles.wesl` and `lamp_loop.wesl`.
+/// Constants here mirror `lamp_tiles.wesl` and `lamp_loop.wesl`.
 const LAMP_SEEN_RADII: f32 = 30.0;
 const SHADOWED_CELL: f32 = 128.0;
 const UNSHADOWED_CELL: f32 = 512.0;
@@ -108,18 +109,15 @@ fn on_threads<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync + Send) ->
     in_bake_pool(|| (0..count).into_par_iter().with_min_len(ITEMS_PER_BATCH).map(work).collect())
 }
 
-/// Set above the tile bits in a lamp record's `tile`.
-const BOOK_SIZED: u32 = 1 << 20;
-
-fn lamp_record(light: &MeshLight, level_brightness: f32, origin: Vec3, tile: u32) -> LampRecord {
+fn lamp_record(light: &MeshLight, level_brightness: f32, origin: Vec3, tile: u32, fixture: Option<f32>) -> LampRecord {
     let (position, spot) = scene_place(light, origin);
-    let sized = if light.corona > 0.0 { BOOK_SIZED } else { 0 };
     let record = LampRecord {
         position,
         radius: light.world_radius(),
         color: Vec3::from(linear_light(light.color(level_brightness))),
-        tile: tile | sized,
+        tile,
         source_size: crate::lighting::lamp_size::lamp_size(light.world_radius(), Some(light.corona), None),
+        shadow_size: crate::lighting::lamp_size::shadow_size(light.world_radius(), light.brightness, light.corona, fixture),
         ..LampRecord::default()
     };
     let Some(spot_axis) = spot else { return record };
@@ -192,6 +190,17 @@ fn spot_cone(share: f32) -> f32 {
     share * share
 }
 
+/// The cosine of the least angle between a spot's axis and a box around the lamp, the box taken as its bounding
+/// sphere: 1 when the box holds the lamp.
+fn nearest_cosine(along: Vec3, low: Vec3, high: Vec3) -> f32 {
+    let (middle, around) = (0.5 * (low + high), 0.5 * (high - low).length());
+    let far = middle.length();
+    if far <= around {
+        return 1.0;
+    }
+    ((along.dot(middle) / far).clamp(-1.0, 1.0).acos() - (around / far).asin()).max(0.0).cos()
+}
+
 pub(crate) fn lamp_falloff(lamp_at: Vec3, range: f32, spot: Option<(Vec3, f32)>, point: Vec3) -> f32 {
     let to_point = point - lamp_at;
     let squared = to_point.length_squared();
@@ -223,7 +232,7 @@ pub struct LampAtlas {
     height: u32,
     book: Option<LampBuffers>,
     faces: Vec<FaceSlot>,
-    /// Pixels a page texel may span, the filter radius in world units, contact hardening 1 or 0, the pool's rows or 0.
+    /// Pixels a page texel may span, the scale on every lamp's light size, 0, the pool's rows or 0.
     pool: Vec4,
     /// World units a page texel may span at one unit from the eye, and the eye, from the main world's camera.
     spread: f32,
@@ -241,6 +250,11 @@ impl LampAtlas {
     pub(super) fn pool_slots(&self) -> u32 {
         (self.pool_side / pages::PAGE_TEXELS) * (self.pool_rows / pages::PAGE_TEXELS)
     }
+
+    pub(super) fn static_slots(&self) -> u32 {
+        let slots = self.pool_slots();
+        slots - pages::overlay_slots(slots)
+    }
 }
 
 impl LampAtlas {
@@ -252,7 +266,6 @@ impl LampAtlas {
 #[derive(Resource, Default)]
 struct DetailSquares {
     bake: usize,
-    made: u32,
     book: Option<FaceBook>,
 }
 
@@ -299,9 +312,19 @@ fn patch_zones(model: &Model, patch: &PatchBox, origin: Vec3) -> [u8; 2] {
 
 fn lamp_job(environment: &LightEnvironment, collision: &StaticCollision, triangles: &[[[f32; 3]; 3]], surfaces: &[ShadowSurface], origin: Vec3, side: u32) -> LampJobResult {
     let lamps = map_lamps(environment);
-    let spheres: Vec<_> = lamps.iter().map(|light| (scene_place(light, origin).0.to_array(), light.world_radius())).collect();
-    let bake = (side > 0).then(|| lamp_bake(triangles, &world_masked(collision, origin), &spheres));
-    let records: Vec<_> = lamps.iter().enumerate().map(|(index, light)| lamp_record(light, environment.level_brightness, origin, bake.as_ref().map_or(UNMAPPED, |bake| bake.tile_bits(index)))).collect();
+    let fixtures: Vec<_> = lamps.iter().map(|light| crate::lighting::lamp_size::fixture_of(light.location.into(), &collision.fixtures)).collect();
+    let owners = crate::lighting::lamp_size::shadow_owners(&lamps.iter().zip(&fixtures).map(|(light, fixture)| (light.location.into(), light.color(1.0).iter().sum(), fixture.map(|(index, _)| index))).collect::<Vec<_>>());
+    let reaches = crate::lighting::lamp_size::shadow_reaches(&lamps.iter().map(MeshLight::world_radius).collect::<Vec<_>>(), &owners);
+    let spheres: Vec<_> = lamps.iter().zip(&reaches).map(|(light, &reach)| (scene_place(light, origin).0.to_array(), reach)).collect();
+    let bake = (side > 0).then(|| lamp_bake(triangles, &world_masked(collision, origin), &spheres, &owners));
+    let records: Vec<_> = lamps
+        .iter()
+        .enumerate()
+        .map(|(index, light)| {
+            let record = lamp_record(light, environment.level_brightness, origin, bake.as_ref().map_or(UNMAPPED, |bake| bake.tile_bits(index)), fixtures[index].map(|(_, size)| size));
+            LampRecord { shadow_reach: reaches[index], shadow_owner: owners[index], ..record }
+        })
+        .collect();
     let surfaces: Vec<_> = surfaces.iter().filter(|_| bake.is_some()).map(|surface| ShadowSurface { origin: (Vec3::from(surface.origin) + origin).to_array(), ..surface.clone() }).collect();
     let (firsts, patches) = cut(&surfaces);
     let zones = on_threads(lamps.len(), |lamp| p2_collision::light_zones(&collision.model, lamps[lamp].location, lamps[lamp].world_radius()));
@@ -311,7 +334,9 @@ fn lamp_job(environment: &LightEnvironment, collision: &StaticCollision, triangl
         let boxes: Vec<PatchBox> = patches.iter().map(|&(surface, corner)| patch_box(&surfaces[surface as usize], corner)).collect();
         let faced = on_threads(boxes.len(), |patch| patch_zones(&collision.model, &boxes[patch], origin));
         let reach = ZoneReach { lamps: &zones, patches: &faced };
-        lamp_cells(bake.as_ref().map_or(&[], |bake| &bake.vertices), &cell_lamps, &boxes, if side > 0 { SHADOWED_CELL } else { UNSHADOWED_CELL }, Some(&reach))
+        let vertices = bake.as_ref().map_or(&[][..], |bake| &bake.vertices);
+        let level = bake.is_some().then(|| level_bounds(vertices, &boxes));
+        lamp_cells(vertices, &cell_lamps, &boxes, if side > 0 { SHADOWED_CELL } else { UNSHADOWED_CELL }, Some(&reach), level)
     };
     let groups: Vec<u32> = (0..patches.len()).map(|patch| cells.patch_lamps.of(patch).len().div_ceil(4) as u32).collect();
     let packed = pack_blocks(&groups);
@@ -483,7 +508,7 @@ fn follow_lamps(
             }
         }
     }
-    let pool = Vec4::new(quality.texel_pixels, softness_radius(settings.modern_level(ModernLevel::ShadowFilter)), f32::from(u8::from(settings.modern_level(ModernLevel::ShadowFilter) == CONTACT_HARDENING)), if atlas.pool_on() { atlas.pool_rows as f32 } else { 0.0 });
+    let pool = Vec4::new(quality.texel_pixels, light_size_scale(settings.modern_level(ModernLevel::ShadowSoftness)), 0.0, if atlas.pool_on() { atlas.pool_rows as f32 } else { 0.0 });
     if atlas.pool != pool {
         atlas.pool = pool;
     }
@@ -534,12 +559,14 @@ fn follow_lamps(
     }
     let side = atlas.side;
     let tallest = MOST_ATLAS_SIDE.load(Ordering::Relaxed).min(pages::MOST_POOL_HEIGHT);
-    let pooled = bake.as_ref().filter(|bake| side > 0 && bake.plain_height(side) + side <= tallest);
-    let pages = pooled.map(|bake| page_layout(&data, bake, side / ATLAS_UNITS)).filter(|layout| layout.table_end as usize <= cells::MOST_BOOK_WORDS).map(|layout| {
+    let pooled = bake.as_ref().filter(|bake| side > 0 && bake.plain_height(side) + pages::PAGE_TEXELS <= tallest);
+    let pages = pooled.and_then(|_| page_layout(&data, side / ATLAS_UNITS)).map(|layout| {
         place_pages(&mut data, &layout);
         Arc::new(layout)
     });
-    let buffers = LampBuffers::of(&data, &mut shader_buffers);
+    atlas.pool_side = if pages.is_some() { (2 * side).min(MOST_ATLAS_SIDE.load(Ordering::Relaxed)).min(pages::MOST_POOL_WIDTH) } else { 0 };
+    atlas.pool_rows = pooled.filter(|_| pages.is_some()).map_or(0, |bake| (tallest - bake.plain_height(side)) / pages::PAGE_TEXELS * pages::PAGE_TEXELS);
+    let buffers = LampBuffers::of(&data, atlas.static_slots(), &mut shader_buffers);
     atlas.book = Some(buffers.clone());
     book.buffers = Some(buffers);
     book.lamps = map.len();
@@ -549,29 +576,26 @@ fn follow_lamps(
         image.sampler = ImageSampler::linear();
         *visibility = LampVisibility { image: Some(images.add(image)), jobs: jobs.into() };
     }
-    atlas.pool_side = if pages.is_some() { (2 * side).min(MOST_ATLAS_SIDE.load(Ordering::Relaxed)).min(pages::MOST_POOL_WIDTH) } else { 0 };
-    atlas.pool_rows = pooled.filter(|_| pages.is_some()).map_or(0, |bake| (tallest - bake.plain_height(side)) / pages::PAGE_TEXELS * pages::PAGE_TEXELS);
     atlas.pages = pages;
     let height = bake.as_ref().map_or(0, |bake| if atlas.pool_side > 0 { bake.plain_height(side) + atlas.pool_rows } else { bake.atlas_height(side) });
     atlas.height = height;
     atlas.image = (height > 0).then(|| new_atlas(&mut images, [side.max(atlas.pool_side), height], TextureFormat::R16Float));
+    let cells_end = atlas.pages.as_ref().map_or(data.lists.len(), |layout| layout.table_start as usize);
     atlas.bake = bake.map(|mut bake| {
-        bake.keep_book(data.header, &data.records);
+        bake.keep_book(data.header, &data.records, &data.lists[data.header.cells_start as usize..cells_end]);
         Arc::new(bake)
     });
 }
 
-const CONTACT_HARDENING: u8 = 3;
-
-/// The page filter's radius in world units for each Shadow softness level: Sharp, Soft, Softer, Contact hardening.
-fn softness_radius(level: u8) -> f32 {
-    [0.0, 2.0, 5.0, 5.0][usize::from(level.min(CONTACT_HARDENING))]
+/// The scale Shadow softness puts on every lamp's light size: Sharper, Realistic, Softer.
+fn light_size_scale(softness: u8) -> f32 {
+    [0.5, 1.0, 2.0][usize::from(softness.min(2))]
 }
 
-/// Each lamp with static casters gets its page table after the cell lists.
-fn page_layout(data: &BookData, bake: &LampBake, unit: u32) -> pages::PageLayout {
-    let content = |face: u32| face.saturating_sub(2 * atlas::GUARD_TEXELS as u32);
-    pages::PageLayout::new(data.lists.len() as u32, data.records.iter().enumerate().map(|(lamp, record)| bake.plain_face(lamp, unit).map(|face| (record.radius, content(face)))))
+/// Each lamp that holds its own shadow gets its page table after the cell lists, within the book.
+fn page_layout(data: &BookData, unit: u32) -> Option<pages::PageLayout> {
+    let reaches: Vec<Option<f32>> = (0u32..).zip(&data.records).map(|(lamp, record)| (record.shadow_owner == lamp).then_some(record.shadow_reach)).collect();
+    pages::PageLayout::new(data.lists.len() as u32..cells::MOST_BOOK_WORDS as u32, unit, &reaches)
 }
 
 fn place_pages(data: &mut BookData, layout: &pages::PageLayout) {
@@ -733,7 +757,7 @@ fn pick_faces(
     }
     let key = Arc::as_ptr(&bake).addr();
     if squares.book.is_none() || squares.bake != key {
-        *squares = DetailSquares { bake: key, made: squares.made + 1, book: Some(FaceBook::new([atlas.side, atlas.height])) };
+        *squares = DetailSquares { bake: key, book: Some(FaceBook::new([atlas.side, atlas.height])) };
     }
     *frames += 1;
     if *frames < FACE_PICK_FRAMES {
@@ -839,7 +863,8 @@ impl Plugin for LampsPlugin {
 
     fn finish(&self, app: &mut App) {
         if let Some(device) = app.world().get_resource::<RenderDevice>() {
-            MOST_ATLAS_SIDE.store(device.limits().max_texture_dimension_2d, Ordering::Relaxed);
+            // A power of two, so the page pool's slots across are a power of two too and a slot's corner is a mask and a shift.
+            MOST_ATLAS_SIDE.store(1 << device.limits().max_texture_dimension_2d.ilog2(), Ordering::Relaxed);
         }
     }
 }
@@ -887,8 +912,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shader_reads_a_lamps_record_as_it_is_written() {
-        assert_eq!(shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_book.wesl")), "BOOK_SIZED"), f64::from(BOOK_SIZED));
+    fn the_shader_reads_the_lamp_size_level_where_the_material_writes_it() {
         assert_eq!(shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_loop.wesl")), "LAMP_SIZE_SHIFT"), f64::from(crate::world::material_class::LEVEL_SHIFT_LAMP_SIZE));
     }
 
@@ -896,21 +920,22 @@ mod tests {
     fn a_lamps_record_holds_its_place_radius_colour_and_tile() {
         let light = MeshLight { location: p2_math::Vector::new(100.0, 200.0, 300.0), radius: 64.0, ..MeshLight::default() };
         let tile = 5 | 9 << 8 | 2 << 16;
-        let record = lamp_record(&light, 1.0, Vec3::new(1.0, 2.0, 3.0), tile);
+        let record = lamp_record(&light, 1.0, Vec3::new(1.0, 2.0, 3.0), tile, None);
         let at = Vec3::from(p2_bevy_assets::to_bevy(light.location)) + Vec3::new(1.0, 2.0, 3.0);
         assert_eq!((record.position, record.radius), (at, light.world_radius()));
         assert_eq!((record.color, record.tile), (Vec3::from(linear_light(light.color(1.0))), tile));
         assert_eq!(record.source_size, light.world_radius() * crate::lighting::lamp_size::LAMP_SOURCE_SHARE);
         assert_eq!((record.spot_axis, record.spot_scale, record.spot_offset), (Vec3::ZERO, 0.0, 0.0));
-        let crowned = lamp_record(&MeshLight { corona: 160.0, ..light }, 1.0, Vec3::ZERO, tile);
+        let crowned = lamp_record(&MeshLight { corona: 160.0, ..light }, 1.0, Vec3::ZERO, tile, Some(30.0));
         assert_eq!(crowned.source_size, crate::lighting::lamp_size::lamp_size(light.world_radius(), Some(160.0), None));
-        assert_eq!(crowned.tile, BOOK_SIZED | tile);
+        assert_eq!((record.shadow_size, crowned.shadow_size), (crate::lighting::lamp_size::shadow_size(light.world_radius(), light.brightness, 0.0, None), 30.0));
+        assert_eq!(crowned.tile, tile);
     }
 
     #[test]
     fn a_spots_record_holds_its_direction_and_cone() {
         let light = MeshLight { effect: LightEffect::Spotlight, cone: 128, ..MeshLight::default() };
-        let record = lamp_record(&light, 1.0, Vec3::ZERO, UNMAPPED);
+        let record = lamp_record(&light, 1.0, Vec3::ZERO, UNMAPPED, None);
         assert_eq!(record.radius, light.world_radius());
         let along = Vec3::from(p2_bevy_assets::to_bevy(light.rotation.vector())).normalize();
         assert!(record.spot_axis.distance(along) < 1e-5);

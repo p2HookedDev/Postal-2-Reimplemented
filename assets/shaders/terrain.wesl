@@ -11,7 +11,8 @@ import package::p2_render::layer_bindings::post_lighting;
 import package::p2_render::modern::with_light;
 import package::p2_render::modern_base::{LUMINANCE, MODERN_ON, NO_RELIEF};
 import package::p2_render::relief::{RELIEF_SKEW_FROM, relief_from, relief_shows, relief_skew};
-import package::p2_render::sun_shadow::{sun_found, sun_index, world_lookup};
+import package::p2_render::sun_shadow::{sun_found, sun_index};
+import package::p2_render::shadow_common::world_lookup;
 import package::p2_render::surface::{debug_shade, modern_light, pooled_surface_lit, retail_lit, shine_gain};
 import package::p2_render::sky_view::sky_true_position;
 @if(BINDLESS)

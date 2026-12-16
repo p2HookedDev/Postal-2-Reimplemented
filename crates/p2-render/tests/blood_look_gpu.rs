@@ -161,6 +161,7 @@ fn floor_collision() -> StaticCollision {
         meshes,
         lamp_casters: floor.to_vec(),
         lamp_masked: Vec::new(),
+        fixtures: Vec::new(),
     }
 }
 

@@ -1,7 +1,7 @@
 import package::p2_render::color::to_display;
 import package::p2_render::sun_shadow::{has_sun, sun_index, sun_map_visibility, sun_seen};
 import package::p2_render::sun_levels::LevelSource;
-import package::p2_render::modern::{ambient_occlusion, modern_surface, sky_view, surface_of};
+import package::p2_render::modern::{modern_surface, sky_view, surface_of};
 import package::p2_render::sky_view::{sky_before_near, sky_clip};
 import package::p2_render::modern_base::LampLight;
 import bevy_pbr::render::{
@@ -248,7 +248,7 @@ fn lying_light(position: vec3<f32>, frag_coord: vec4<f32>, emitter: vec3<f32>, l
     let facing = select(-normal, normal, dot(normal, view.world_position.xyz - position) >= 0.0);
     let seen = sun_seen(LevelSource(0u, 0u), vec4(position, 1.0), facing, frag_coord.xy);
     let lamp_light = LampLight(lamps, vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
-    let white = modern_surface(vec3(1.0), position, facing, seen, ambient_occlusion(frag_coord.xy), false, lamp_light, surface_of(0.0));
+    let white = modern_surface(vec3(1.0), position, facing, seen, 1.0, false, lamp_light, surface_of(0.0));
     return to_display(white);
 }
 

@@ -128,6 +128,7 @@ fn render_with_faces(room: &Room) -> (Vec<u8>, bool) {
         solid_set: MeshSet::default(),
         lamp_casters: room.casters.iter().map(|triangle| triangle.map(unreal)).collect(),
         lamp_masked: Vec::new(),
+        fixtures: Vec::new(),
     };
     app.insert_resource(LevelCollision(Some(Arc::new(collision))));
     app.finish();

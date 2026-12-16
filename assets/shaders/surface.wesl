@@ -16,12 +16,13 @@ import bevy_pbr::{
     },
     ssr::raymarch,
 };
-import package::p2_render::sun_shadow::{ShadowLookup, sun_faced, sun_seen_from, world_lookup};
+import package::p2_render::sun_shadow::{sun_faced, sun_seen_from};
+import package::p2_render::shadow_common::{ShadowLookup, world_lookup};
 import package::p2_render::relief::base_relief;
 import package::p2_render::sun_levels::LevelSource;
 import package::p2_render::lamp_fragment::lamp_light;
 @if(DEBUG_VIEWS)
-import package::p2_render::lamp_loop::{lamp_page, lamp_texel};
+import package::p2_render::lamp_loop::lamp_page;
 import package::p2_render::screen_reads::{SCREEN_DEPTH_UNREAD, screen_ao, screen_header, screen_sky_fill, screen_sky_mean, screen_sky_reflect};
 @if(SCREEN_SUN)
 import package::p2_render::screen_reads::screen_sun;
@@ -98,7 +99,6 @@ struct ModernLight {
 const DEBUG_VIEW_SHIFT: u32 = 12u;
 // Matches `CachedLamps` in `debug_view.rs`.
 const CACHED_LAMPS_VIEW: u32 = 11u;
-const LAMP_TEXELS_VIEW: u32 = 12u;
 const LAMP_PAGES_VIEW: u32 = 13u;
 const CONTACT_VIEW: u32 = 14u;
 const DIRECT_VIEW: u32 = 15u;
@@ -303,10 +303,6 @@ fn debug_shade(incoming: ModernLight, color: vec4<f32>, normal: vec3<f32>, dynam
         case 7u: { shown = vec3(incoming.occlusion); }
         case 8u: { shown = normal * 0.5 + 0.5; }
         case CACHED_LAMPS_VIEW: { shown = vec3(DEBUG_GREY * dot(lamps.cached, LUMINANCE)); }
-        case LAMP_TEXELS_VIEW: {
-@if(DEBUG_VIEWS)
-            shown = lamp_texel.rgb;
-        }
         case LAMP_PAGES_VIEW: {
 @if(DEBUG_VIEWS)
             shown = lamp_page.rgb;

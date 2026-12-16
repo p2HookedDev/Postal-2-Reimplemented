@@ -96,7 +96,7 @@ pub(super) fn advance_dump(
     }
     run.hold = None;
     if run.shot < shots {
-        let name = shot_name(run.shot, DebugView::ALL[run.shot]);
+        let name = shot_name(DebugView::ALL[run.shot]);
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(run.folder.join(name)));
         run.shot += 1;
         return;
@@ -166,8 +166,8 @@ fn folder_name(time: &chrono::NaiveDateTime) -> String {
     time.format("%Y-%m-%d_%H-%M-%S").to_string()
 }
 
-fn shot_name(index: usize, view: DebugView) -> String {
-    format!("{index:02}-{}.png", view.name().replace(' ', "-"))
+fn shot_name(view: DebugView) -> String {
+    format!("{:02}-{}.png", view as u8, view.name().replace(' ', "-"))
 }
 
 impl ReportSources<'_, '_> {
@@ -251,8 +251,8 @@ mod tests {
 
     #[test]
     fn shots_are_numbered_and_named_with_dashes() {
-        assert_eq!(shot_name(0, DebugView::Off), "00-off.png");
-        assert_eq!(shot_name(6, DebugView::SkyFill), "06-sky-fill.png");
+        assert_eq!(shot_name(DebugView::Off), "00-off.png");
+        assert_eq!(shot_name(DebugView::SkyFill), "06-sky-fill.png");
     }
 
     #[test]

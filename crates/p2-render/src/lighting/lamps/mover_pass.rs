@@ -21,14 +21,14 @@ use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::texture::GpuImage;
 use bevy::render::view::ExtractedView;
 use bevy::shader::{Shader, ShaderDefVal};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use super::LampAtlas;
-use super::atlas::{FACE_AXES, GUARD_TEXELS, NEAR, bytes_of, record_timed};
+use super::atlas::{FACE_AXES, GUARD_TEXELS, LampStates, NEAR, bytes_of, record_timed};
 use super::movers::{MoverCaster, MoverLit, MoverTiles};
-use super::page_pool::{PoolCounts, PoolState, write_words};
+use super::page_pool::{PagePool, PoolCounts, PoolState};
 use super::resting::{RestingProp, RestingProps, RestingRetry, touches_page};
-use super::pages::{FACES, TABLE_SLOT_BITS, PAGE_TEXELS, PageDraw, PageDraws, PageKey, PageLayout, overlay_slots, page_crop, pages_across};
+use super::pages::{FACES, PAGE_CONTENT, PAGE_TEXELS, PageDraw, PageDraws, PageKey, PageLayout, overlay_slots, page_crop, pages_across};
 use crate::gpu::shaders::ShaderDef;
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
 use crate::world::view::ChildCamera;
@@ -94,10 +94,6 @@ pub(super) struct MoverDraw {
     cast_records: Option<(Buffer, ())>,
     joints: Option<(Buffer, BindGroup)>,
     slot_places: Option<(Buffer, ())>,
-    /// Each overlaid page's word and the table value written for it, so an unchanged value is not sent again.
-    overlaid: FxHashMap<u32, u32>,
-    /// The pool's request list whose writes were last taken into account.
-    list_seen: u64,
     by_mover: Vec<usize>,
     bytes: Vec<u8>,
 }
@@ -304,21 +300,27 @@ fn caster_draw<'a>(
     Ready::Draw(CasterDraw { pipeline, skin, image, vertices, indices })
 }
 
-/// The part of a face, 0 to 1 across with rows from the top, that a sphere around `center` (from the lamp) can shade.
-pub(super) fn face_rect(center: Vec3, radius: f32, face: usize) -> Option<[f32; 4]> {
+pub(super) fn box_rect(center: Vec3, half: Vec3, face: usize) -> Option<[f32; 4]> {
     let [right, up, axis] = FACE_AXES[face].map(Vec3::from);
-    let (x, y, z) = (center.dot(right), center.dot(up), center.dot(axis));
-    if z + radius <= 0.0 {
+    let span = |along: Vec3| (center.dot(along) - half.dot(along.abs()), center.dot(along) + half.dot(along.abs()));
+    let (near, far) = span(axis);
+    if far <= 0.0 {
         return None;
     }
-    if z - radius <= 0.0 {
-        return Some([0.0, 0.0, 1.0, 1.0]);
-    }
-    let (near, far) = (z - radius, z + radius);
-    let spread = |low: f32, high: f32| [(low / near).min(low / far), (high / near).max(high / far)];
-    let ([u0, u1], [v0, v1]) = (spread(x - radius, x + radius), spread(-y - radius, -y + radius));
+    // A box that crosses the lamp's plane reaches the face's edge on each side it lies on.
+    let spread = |(low, high): (f32, f32)| {
+        if near > 0.0 {
+            [(low / near).min(low / far), (high / near).max(high / far)]
+        } else {
+            [if low < 0.0 { -1.0 } else { low / far }, if high > 0.0 { 1.0 } else { high / far }]
+        }
+    };
+    let ([u0, u1], [v0, v1]) = (spread(span(right)), spread(span(-up)));
     (u0 < 1.0 && u1 > -1.0 && v0 < 1.0 && v1 > -1.0).then(|| [u0, v0, u1, v1].map(|edge| edge.clamp(-1.0, 1.0) * 0.5 + 0.5))
 }
+
+/// A page's apron and the filter's reach past its edge, in pages: a caster this close to a page shades its taps.
+pub(super) const PAGE_EDGE: f32 = 2.0 / PAGE_CONTENT as f32;
 
 #[derive(Debug, PartialEq)]
 struct Overlay {
@@ -386,69 +388,51 @@ impl ReadPages {
     }
 }
 
-/// A page overlaid last frame keeps its slot, so its table word stays the same while it stays overlaid; a new page
-/// takes a slot no kept page holds.
-struct OverlaySlots {
-    last: FxHashMap<u32, u32>,
-    free: Vec<u32>,
+/// Each of the pool's `slots` static slots' overlay slot + 1, 0 where no overlay is drawn over its page.
+fn overlay_of(overlaid: impl Iterator<Item = (u32, u32)>, pages: &PagePool, slots: u32) -> Vec<u32> {
+    let mut of = vec![0; slots as usize];
+    for (held, slot) in overlaid.filter_map(|(word, slot)| Some((pages.held(word)?.0, slot))) {
+        of[held as usize] = slot + 1;
+    }
+    of
 }
 
-impl OverlaySlots {
-    /// `overlaid`: last frame's table values by word, the overlay slot + 1 above the static slot's bits.
-    fn new(planned: impl Iterator<Item = u32>, overlaid: &FxHashMap<u32, u32>, slots: std::ops::Range<u32>) -> Self {
-        let last: FxHashMap<u32, u32> =
-            planned.filter_map(|word| Some((word, (overlaid.get(&word)? >> TABLE_SLOT_BITS).checked_sub(1)?))).filter(|(_, slot)| slots.contains(slot)).collect();
-        let held: FxHashSet<u32> = last.values().copied().collect();
-        let free = slots.rev().filter(|slot| !held.contains(slot)).collect();
-        Self { last, free }
-    }
-
-    fn slot(&self, word: u32) -> Option<u32> {
-        self.last.get(&word).or(self.free.last()).copied()
-    }
-
-    fn take(&mut self, word: u32) {
-        if !self.last.contains_key(&word) {
-            self.free.pop();
-        }
-    }
-}
-
-/// Every page the lookups read this frame that a mover's sphere shades, for every lamp it is lit by; the movers
-/// nearest the eye first, at most `most` pages.
+/// Every page the lookups read this frame that a mover's box shades, for every lamp it is lit by, at most `most`
+/// pages. Every mover's strongest lamp comes before any mover's next one, nearer movers first; a mover and lamp whose
+/// pages no longer fit get none, so a shadow is whole or absent, never cut at a page's edge.
 fn plan_overlays(lit: &[MoverLit], layout: &PageLayout, lamp_at: impl Fn(u32) -> Option<Vec3>, read: &ReadPages, eye: Vec3, most: usize) -> Vec<Overlay> {
     let mut order: Vec<&MoverLit> = lit.iter().collect();
-    order.sort_by(|a, b| a.center.distance_squared(eye).total_cmp(&b.center.distance_squared(eye)));
+    order.sort_by(|a, b| a.rank.cmp(&b.rank).then(a.center.distance_squared(eye).total_cmp(&b.center.distance_squared(eye))));
     let mut planned_at = vec![u32::MAX; read.count];
     let mut planned: Vec<Overlay> = Vec::new();
+    let mut touched: Vec<ReadPage> = Vec::new();
     for pair in order {
         let (Some(pages), Some(at)) = (layout.lamps.get(pair.lamp as usize).copied().flatten(), lamp_at(pair.lamp)) else { continue };
+        touched.clear();
         for face in 0..FACES as u8 {
             let Some(reads) = read.face(pair.lamp, face) else { continue };
-            let Some([u0, v0, u1, v1]) = face_rect(pair.center - at, pair.radius, usize::from(face)) else { continue };
+            let Some([u0, v0, u1, v1]) = box_rect(pair.center - at, pair.half, usize::from(face)) else { continue };
             for (mip, range) in reads.mips.iter().cloned() {
                 let across = pages_across(pages.levels, mip) as f32;
-                let (first, last) = ((v0 * across).floor().max(0.0), (v1 * across).ceil() - 1.0);
+                let (first, last) = ((v0 * across - PAGE_EDGE).floor().max(0.0), (v1 * across + PAGE_EDGE).ceil() - 1.0);
                 if last < first {
                     continue;
                 }
-                for &ReadPage { word, key, index } in reads.rows(range, first as u16, last.min(f32::from(u16::MAX)) as u16) {
-                    let x = f32::from(key.x);
-                    if x + 1.0 <= u0 * across || x >= u1 * across {
-                        continue;
-                    }
-                    let at = &mut planned_at[index as usize];
-                    if let Some(overlay) = planned.get_mut(*at as usize) {
-                        // Pairs are one a mover and lamp and a page has one lamp, so a mover can only repeat back to back.
-                        if overlay.movers.last() != Some(&pair.mover) {
-                            overlay.movers.push(pair.mover);
-                        }
-                    } else if planned.len() < most {
-                        *at = planned.len() as u32;
-                        planned.push(Overlay { word, key, levels: pages.levels, movers: vec![pair.mover] });
-                    }
-                }
+                let rows = reads.rows(range, first as u16, last.min(f32::from(u16::MAX)) as u16);
+                touched.extend(rows.iter().filter(|page| f32::from(page.key.x) + 1.0 > u0 * across - PAGE_EDGE && f32::from(page.key.x) < u1 * across + PAGE_EDGE));
             }
+        }
+        let new = touched.iter().filter(|page| planned_at[page.index as usize] == u32::MAX).count();
+        if planned.len() + new > most {
+            continue;
+        }
+        for &ReadPage { word, key, index } in &touched {
+            let at = &mut planned_at[index as usize];
+            if *at == u32::MAX {
+                *at = planned.len() as u32;
+                planned.push(Overlay { word, key, levels: pages.levels, movers: Vec::new() });
+            }
+            planned[*at as usize].movers.push(pair.mover);
         }
     }
     planned
@@ -479,10 +463,11 @@ fn upload_records<'a>(
 
 /// The pool pages drawn this frame that resting props reach, each with its lamp, and their casts: page indices count
 /// on from `first_page`, bodies from `first_body`. A page whose prop is still loading is left out and retried.
+/// `lit_by`: whether a lamp gives light to any point of a box.
 fn resting_casts<'p>(
     pages: &'p [PageDraw],
     props: &[RestingProp],
-    lamp_of: impl Fn(u32) -> Option<(Vec3, f32)>,
+    (lamp_of, lit_by): (impl Fn(u32) -> Option<(Vec3, f32)>, impl Fn(u32, Vec3, Vec3) -> bool),
     mut resolve: impl FnMut(usize) -> Resolved,
     (casts, retry): (&mut Vec<Cast>, &mut Vec<PageKey>),
     (first_page, first_body): (u32, u32),
@@ -491,12 +476,13 @@ fn resting_casts<'p>(
     let mut reached = Vec::new();
     'pages: for page in pages {
         let Some((lamp_at, radius)) = lamp_of(page.key.lamp) else { continue };
-        let near = near_lamp.entry(page.key.lamp).or_insert_with(|| (0..props.len()).filter(|&at| props[at].center.distance(lamp_at) < radius + props[at].radius).collect());
+        let lit = |prop: &RestingProp| prop.center.distance(lamp_at) < radius + prop.half.length() && lit_by(page.key.lamp, prop.center - prop.half, prop.center + prop.half);
+        let near = near_lamp.entry(page.key.lamp).or_insert_with(|| (0..props.len()).filter(|&at| lit(&props[at])).collect());
         let start = casts.len();
         let index = first_page + reached.len() as u32;
         for &at in near.iter() {
             let prop = &props[at];
-            let Some(rect) = face_rect(prop.center - lamp_at, prop.radius, usize::from(page.key.face)) else { continue };
+            let Some(rect) = box_rect(prop.center - lamp_at, prop.half, usize::from(page.key.face)) else { continue };
             if !touches_page(page.levels, page.key, rect) {
                 continue;
             }
@@ -636,8 +622,8 @@ fn draw_overlays(
     }
 }
 
-/// People's, props' and movers' depth drawn each frame into an overlay of every pool page they shade; the page's
-/// table word carries the overlay's slot beside the static one.
+/// People's, props' and movers' depth drawn each frame into an overlay of every pool page they shade; the lamp states
+/// carry each static slot's overlay slot.
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 pub(super) fn draw_mover_pages(
     movers: Res<MoverTiles>,
@@ -650,31 +636,24 @@ pub(super) fn draw_mover_pages(
     mut stage: ResMut<StageEncoder<Prepared>>,
     recorder: Option<Res<DiagnosticsRecorder>>,
     mut state: Local<MoverDraw>,
-    (counts, resting, mut retry): (Res<PoolCounts>, Res<RestingProps>, ResMut<RestingRetry>),
+    (counts, resting, mut retry, mut lamp_states): (Res<PoolCounts>, Res<RestingProps>, ResMut<RestingRetry>, ResMut<LampStates>),
 ) {
-    let state = &mut *state;
-    let lists = atlas.book.as_ref().and_then(|book| storage.get(&book.lists));
-    let Some((lists, pages)) = lists.and_then(|lists| Some((lists, pool.serving(atlas.pages.as_ref(), lists.buffer.id())?))) else {
-        state.overlaid.clear();
+    let MoverDraw { layouts, pipelines, image_groups, empty_group, page_records, body_records, cast_records, joints, slot_places, by_mover, bytes } = &mut *state;
+    let serving = atlas.book.as_ref().and_then(|book| storage.get(&book.lists)).and_then(|lists| pool.serving(atlas.pages.as_ref(), lists.buffer.id()));
+    let (Some(pages), Some(bake), Some(book)) = (serving, atlas.bake.as_ref(), atlas.book.as_ref()) else { return };
+    let first_overlay = atlas.static_slots();
+    let layouts = layouts.get_or_insert_with(|| caster_layouts(&cache, &device));
+    let target = atlas.image.as_ref().and_then(|image| images.get(image)).filter(|_| atlas.pool_on() && draws.pool_side == atlas.pool_side);
+    let Some((target, clear)) = target.zip(cache.get_render_pipeline(layouts.clear)) else {
+        lamp_states.record_overlays(bake, book.states.id(), vec![0; first_overlay as usize]);
         return;
     };
-    let static_word = |word: u32| pages.held(word).map_or(0, |(slot, _)| slot + 1);
-    let ready = atlas.bake.as_ref().zip(atlas.image.as_ref().and_then(|image| images.get(image))).filter(|_| atlas.pool_on() && draws.pool_side == atlas.pool_side);
-    let Some((bake, target)) = ready else {
-        let mut writes: Vec<(u32, u32)> = state.overlaid.drain().map(|(word, _)| (word, static_word(word))).collect();
-        write_words(&queue, &lists.buffer, &mut writes);
-        return;
-    };
-    let total = atlas.pool_slots();
-    let first_overlay = total - overlay_slots(total);
+    let room = overlay_slots(atlas.pool_slots());
     let eye = views.iter().next().map_or(Vec3::ZERO, |view| view.world_from_view.translation());
     let lamp_at = |lamp: u32| bake.casters(lamp).map(|casters| Vec3::from(casters.position));
     let read = ReadPages::new(pages.layout(), pages.read_words());
-    let planned = plan_overlays(&movers.lit, pages.layout(), lamp_at, &read, eye, overlay_slots(total) as usize);
-    counts.add(|tally| (tally.overlays, tally.overlay_room) = (tally.overlays.max(planned.len() as u32), overlay_slots(total)));
-    let MoverDraw { layouts, pipelines, image_groups, empty_group, page_records, body_records, cast_records, joints, slot_places, overlaid, list_seen, by_mover, bytes } = state;
-    let layouts = layouts.get_or_insert_with(|| caster_layouts(&cache, &device));
-    let Some(clear) = cache.get_render_pipeline(layouts.clear) else { return };
+    let planned = plan_overlays(&movers.lit, pages.layout(), lamp_at, &read, eye, room as usize);
+    counts.add(|tally| (tally.overlays, tally.overlay_room) = (tally.overlays.max(planned.len() as u32), room));
     let sources = Sources { meshes: &meshes, allocator: &allocator, cache: &cache, images: &images, device: &device };
     by_mover.clear();
     by_mover.extend(0..movers.casters.len());
@@ -689,12 +668,11 @@ pub(super) fn draw_mover_pages(
         let (x, y) = draws.corner(slot);
         (x, pool_top + y)
     };
-    let mut slots = OverlaySlots::new(planned.iter().map(|overlay| overlay.word), overlaid, first_overlay..total);
     'pages: for overlay in &planned {
         let Some(casters_of) = bake.casters(overlay.key.lamp) else { continue };
-        let Some(slot) = slots.slot(overlay.word) else { continue };
         let start = casts.len();
         let page = drawn.len() as u32;
+        let slot = first_overlay + page;
         for &mover in &overlay.movers {
             let first = by_mover.partition_point(|&at| movers.casters[at].mover < mover);
             let count = by_mover[first..].partition_point(|&at| movers.casters[at].mover == mover);
@@ -709,25 +687,20 @@ pub(super) fn draw_mover_pages(
                 }
             }
         }
+        if casts.len() == start {
+            continue;
+        }
         page_record(bytes, (Vec3::from(casters_of.position), casters_of.radius), (overlay.key, overlay.levels), slot_place(corner(slot), (size.width, size.height)));
-        slots.take(overlay.word);
         drawn.push((overlay, slot));
     }
-    let now: FxHashMap<u32, u32> = drawn.iter().map(|&(overlay, slot)| (overlay.word, static_word(overlay.word) | ((slot + 1) << TABLE_SLOT_BITS))).collect();
-    // A page the pool wrote this list lost its overlay bits, so it is written again even if the value looks unchanged.
-    let (written, list) = pages.written();
-    let fresh_list = std::mem::replace(list_seen, list) != list;
-    let rewritten = |word: &u32| fresh_list && written.binary_search(word).is_ok();
-    let mut writes: Vec<(u32, u32)> = overlaid.keys().filter(|word| !now.contains_key(word)).map(|&word| (word, static_word(word))).collect();
-    writes.extend(now.iter().filter(|&(word, value)| overlaid.get(word) != Some(value) || rewritten(word)).map(|(&word, &value)| (word, value)));
-    write_words(&queue, &lists.buffer, &mut writes);
-    *overlaid = now;
+    lamp_states.record_overlays(bake, book.states.id(), overlay_of(drawn.iter().map(|&(overlay, slot)| (overlay.word, slot)), pages, first_overlay));
     let mut corners: Vec<(u32, u32)> = drawn.iter().map(|&(_, slot)| corner(slot)).collect();
     let cleared = corners.len();
     let first_resting = movers.casters.len();
     let lamp_of = |lamp: u32| bake.casters(lamp).map(|casters| (Vec3::from(casters.position), casters.radius));
     let resolve = |at: usize| kinds.of(first_resting + at, &resting.0[at].caster, &sources, layouts, pipelines, image_groups);
-    for (page, lamp) in resting_casts(&draws.draws, &resting.0, lamp_of, resolve, (&mut casts, &mut retry.0), (corners.len() as u32, first_resting as u32)) {
+    let lit_by = |lamp: u32, low: Vec3, high: Vec3| bake.casts_from(lamp, low, high);
+    for (page, lamp) in resting_casts(&draws.draws, &resting.0, (lamp_of, lit_by), resolve, (&mut casts, &mut retry.0), (corners.len() as u32, first_resting as u32)) {
         page_record(bytes, lamp, (page.key, page.levels), slot_place(corner(page.slot), (size.width, size.height)));
         corners.push(corner(page.slot));
     }
@@ -824,34 +797,43 @@ mod tests {
     }
 
     #[test]
-    fn an_overlaid_page_keeps_its_slot_and_a_new_page_takes_one_no_kept_page_holds() {
-        let overlaid: FxHashMap<u32, u32> = [(10, 3 | (102 << TABLE_SLOT_BITS)), (11, 4 | (101 << TABLE_SLOT_BITS)), (14, 5 | (200 << TABLE_SLOT_BITS))].into_iter().collect();
-        let mut slots = OverlaySlots::new([11, 12, 13, 14].into_iter(), &overlaid, 100..104);
-        assert_eq!(slots.slot(11), Some(100));
-        let new = slots.slot(12).unwrap();
-        slots.take(12);
-        assert!(new != 100 && (100..104).contains(&new));
-        assert_ne!(slots.slot(13), Some(new));
-        assert_eq!(slots.slot(11), Some(100), "a kept page's slot never moves");
-        assert!((100..104).contains(&slots.slot(14).unwrap()), "a slot outside the overlay range is not kept");
+    fn overlay_of_holds_each_overlaid_static_slots_overlay_slot_and_clears_when_its_page_is_evicted() {
+        let layout = std::sync::Arc::new(PageLayout::new(0..u32::MAX, 0, &[Some(40.0)]).unwrap());
+        let [a, b, c] = [0, 1, 2].map(|x| layout.word(PageKey { lamp: 0, face: 0, mip: 0, x, y: 0 }).unwrap());
+        let mut pool = PagePool::new(layout, 2);
+        pool.frame(&[a, b], &[]);
+        let slot_a = pool.held(a).unwrap().0 as usize;
+        let overlaid = [(a, 7), (c, 9)];
+        let mut expected = [0; 2];
+        expected[slot_a] = 8;
+        assert_eq!(overlay_of(overlaid.into_iter(), &pool, 2), expected, "c is not resident, so it marks no static slot");
+        pool.frame(&[b, c], &[]);
+        assert_eq!(pool.held(c).map(|(slot, _)| slot as usize), Some(slot_a), "c took evicted a's slot");
+        assert_eq!(overlay_of([(a, 7)].into_iter(), &pool, 2), [0, 0]);
+        expected[slot_a] = 10;
+        assert_eq!(overlay_of(overlaid.into_iter(), &pool, 2), expected);
     }
 
     #[test]
     fn a_resting_prop_casts_into_each_drawn_page_it_reaches_and_a_page_with_a_prop_still_loading_is_retried() {
         let caster = MoverCaster { mesh: AssetId::default(), world_from_mesh: Mat4::IDENTITY, joints: None, mover: 0, cut: None };
-        let prop = |x: f32| RestingProp { entity: bevy::ecs::prelude::Entity::from_raw_u32(1).unwrap(), caster: caster.clone(), center: Vec3::new(x, 0.0, 200.0), radius: 10.0 };
+        let prop = |x: f32| RestingProp { entity: bevy::ecs::prelude::Entity::from_raw_u32(1).unwrap(), caster: caster.clone(), center: Vec3::new(x, 0.0, 200.0), half: Vec3::splat(6.0) };
         let props = [prop(0.0), prop(5000.0)];
         let page = |lamp: u32, x: u16| PageDraw { slot: 0, key: PageKey { lamp, face: 4, mip: 0, x, y: 1 }, levels: 2 };
         let pages = [page(0, 1), page(0, 0), page(1, 1)];
         let lamp_of = |lamp: u32| Some((Vec3::new(1000.0 * lamp as f32, 0.0, 0.0), 600.0));
         let (mut casts, mut retry) = (Vec::new(), Vec::new());
-        let reached = resting_casts(&pages, &props, lamp_of, |_| Resolved::Draw(3), (&mut casts, &mut retry), (7, 20));
+        let all = |_, _, _| true;
+        let reached = resting_casts(&pages, &props, (lamp_of, all), |_| Resolved::Draw(3), (&mut casts, &mut retry), (7, 20));
         assert_eq!(reached.iter().map(|(page, _)| page.key).collect::<Vec<_>>(), [pages[0].key, pages[1].key]);
         assert_eq!(casts, [Cast { draw: 3, page: 7, body: 20 }, Cast { draw: 3, page: 8, body: 20 }]);
         assert!(retry.is_empty());
         casts.clear();
-        assert!(resting_casts(&pages, &props, lamp_of, |_| Resolved::Waiting, (&mut casts, &mut retry), (0, 0)).is_empty());
+        assert!(resting_casts(&pages, &props, (lamp_of, all), |_| Resolved::Waiting, (&mut casts, &mut retry), (0, 0)).is_empty());
         assert!(casts.is_empty() && retry == [pages[0].key, pages[1].key]);
+        retry.clear();
+        assert!(resting_casts(&pages, &props, (lamp_of, |_, _, _| false), |_| Resolved::Draw(3), (&mut casts, &mut retry), (0, 0)).is_empty(), "a prop no lamp lights casts into no page");
+        assert!(casts.is_empty() && retry.is_empty());
     }
 
     #[test]
@@ -862,25 +844,33 @@ mod tests {
     }
 
     #[test]
-    fn a_sphere_shades_the_face_it_lies_in_front_of_and_its_rectangle_holds_it() {
-        let ahead = Vec3::new(10.0, -20.0, 200.0);
-        let [u0, v0, u1, v1] = face_rect(ahead, 30.0, 4).unwrap();
-        let (u, v) = (ahead.x / ahead.z * 0.5 + 0.5, -ahead.y / ahead.z * 0.5 + 0.5);
-        assert!(u0 < u && u < u1 && v0 < v && v < v1);
-        for edge in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y] {
-            let rim = ahead + edge * 30.0;
-            let (u, v) = (rim.x / rim.z * 0.5 + 0.5, -rim.y / rim.z * 0.5 + 0.5);
-            assert!(u0 <= u && u <= u1 && v0 <= v && v <= v1, "{edge}");
+    fn a_box_shades_the_faces_it_lies_in_front_of_and_its_rectangle_holds_every_point_of_it() {
+        let (ahead, half) = (Vec3::new(10.0, -20.0, 200.0), Vec3::new(30.0, 10.0, 40.0));
+        let seen = |point: Vec3, face: usize| {
+            let [right, up, axis] = FACE_AXES[face].map(Vec3::from);
+            (point.dot(axis) > 0.0).then(|| (point.dot(right) / point.dot(axis) * 0.5 + 0.5, -point.dot(up) / point.dot(axis) * 0.5 + 0.5))
+        };
+        let points = |center: Vec3| (0..125).map(move |at| center + half * (Vec3::new((at % 5) as f32, (at / 5 % 5) as f32, (at / 25) as f32) * 0.5 - 1.0));
+        let [u0, v0, u1, v1] = box_rect(ahead, half, 4).unwrap();
+        assert!(u1 - u0 < 0.25 && v1 - v0 < 0.1, "tight around a small far box: {u0} {v0} {u1} {v1}");
+        assert_eq!(box_rect(ahead, half, 5), None);
+        for center in [ahead, Vec3::new(25.0, 5.0, 30.0), Vec3::new(-100.0, 60.0, -20.0), Vec3::ZERO] {
+            for face in 0..6 {
+                let rect = box_rect(center, half, face);
+                for (u, v) in points(center).filter_map(|point| seen(point, face)).filter(|&(u, v)| u > 0.0 && u < 1.0 && v > 0.0 && v < 1.0) {
+                    let [u0, v0, u1, v1] = rect.expect("a face that sees a point of the box has a rectangle");
+                    assert!(u0 <= u + 1e-5 && u <= u1 + 1e-5 && v0 <= v + 1e-5 && v <= v1 + 1e-5, "{center} face {face}: {u} {v} outside {u0} {v0} {u1} {v1}");
+                }
+            }
         }
-        assert_eq!(face_rect(ahead, 30.0, 5), None);
-        assert_eq!(face_rect(Vec3::new(0.0, 0.0, 10.0), 30.0, 4), Some([0.0, 0.0, 1.0, 1.0]));
+        assert_eq!(box_rect(Vec3::new(0.0, 0.0, 10.0), half, 4), Some([0.0, 0.0, 1.0, 1.0]));
     }
 
     #[test]
     fn a_mover_overlays_each_read_page_it_touches_once_with_every_mover_on_it_nearest_first_up_to_the_most() {
-        let layout = PageLayout::new(0, [Some((600.0, 0)), Some((600.0, 0))]);
+        let layout = PageLayout::new(0..u32::MAX, 0, &[Some(600.0); 2]).unwrap();
         let lamp_at = |lamp: u32| Some(Vec3::new(1000.0 * lamp as f32, 0.0, 0.0));
-        let pair = |mover: u32, lamp: u32, at: Vec3| MoverLit { mover, lamp, center: at, radius: 20.0 };
+        let pair = |mover: u32, lamp: u32, at: Vec3| MoverLit { mover, lamp, center: at, half: Vec3::splat(12.0), rank: 0 };
         let near = Vec3::new(0.0, 0.0, 100.0);
         let lit = [pair(0, 0, near), pair(1, 0, near), pair(2, 1, Vec3::new(1000.0, 0.0, 100.0))];
         let levels = layout.lamps[0].unwrap().levels;
@@ -902,7 +892,11 @@ mod tests {
         assert!(planned.iter().filter(|overlay| overlay.key.lamp == 0).all(|overlay| overlay.movers == [0, 1]));
         assert!(planned.iter().any(|overlay| overlay.key.lamp == 1 && overlay.movers == [2]));
         assert!(plan_overlays(&lit, &layout, lamp_at, &ReadPages::default(), Vec3::ZERO, usize::MAX).is_empty());
-        let capped = plan_overlays(&lit, &layout, lamp_at, &read, Vec3::ZERO, 2);
-        assert!(capped.len() == 2 && capped.iter().all(|overlay| overlay.key.lamp == 0));
+        let capped = plan_overlays(&lit, &layout, lamp_at, &read, Vec3::ZERO, usize::from(levels));
+        assert!(capped.len() == usize::from(levels) && capped.iter().all(|overlay| overlay.key.lamp == 0 && overlay.movers == [0, 1]), "movers on pages already overlaid join them");
+        assert!(plan_overlays(&lit, &layout, lamp_at, &read, Vec3::ZERO, usize::from(levels) - 1).is_empty(), "a shadow that does not fit whole gets no page");
+        let second = [MoverLit { rank: 1, ..pair(0, 1, Vec3::new(1000.0, 0.0, 100.0)) }, pair(1, 0, near)];
+        let ranked = plan_overlays(&second, &layout, lamp_at, &read, Vec3::new(1000.0, 0.0, 0.0), usize::from(levels));
+        assert!(ranked.len() == usize::from(levels) && ranked.iter().all(|overlay| overlay.key.lamp == 0), "a far mover's strongest lamp goes before a near mover's second");
     }
 }

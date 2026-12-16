@@ -31,7 +31,8 @@ pub(super) struct MoverLit {
     pub(super) mover: u32,
     pub(super) lamp: u32,
     pub(super) center: Vec3,
-    pub(super) radius: f32,
+    pub(super) half: Vec3,
+    pub(super) rank: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]

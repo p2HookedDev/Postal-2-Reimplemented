@@ -176,6 +176,8 @@ pub mod poly_flags {
     pub const TWO_SIDED: u32 = 0x0000_0100;
     pub const UNLIT: u32 = 0x0040_0000;
     pub const MIRROR: u32 = 0x2000_0000;
+    /// Faces a lamp's light passes through: they cast no lamp shadow.
+    pub const OPEN: u32 = INVISIBLE | PORTAL | FAKE_BACKDROP | MASKED | TRANSLUCENT;
 }
 
 #[derive(Debug, Clone)]

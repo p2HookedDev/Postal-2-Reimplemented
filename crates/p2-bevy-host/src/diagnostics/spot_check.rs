@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use bevy::app::AppExit;
 use bevy::ecs::prelude::{MessageWriter, Res, ResMut, Resource};
 use bevy::time::{Real, Time};
-use p2_math::Vector;
+use p2_math::{RETAIL_UNITS_PER_TURN, Vector};
 use p2_render::gpu::compiling::CompilingPipelines;
+use p2_render::lighting::lamps::LampSolo;
 use p2_unreal::{Value, WindowRequest, classes};
 
 use super::dump::Dump;
@@ -18,10 +19,12 @@ const SETTLE_SECONDS: f32 = 5.0;
 /// A changed shader rebuilds every material pipeline, and a mesh whose pipeline is not ready is not drawn.
 const MOST_COMPILE_WAIT_SECONDS: f32 = 60.0;
 const MEASURE_SECONDS: f32 = 10.0;
+const TURN_SECONDS: f32 = 6.0;
 const RESULTS_FILE: &str = "spot_check.txt";
 const SET_LOCATION: &str = "SetLocation";
 
-/// Replays camera spots (unreal location and forward, one spot a line) for timings and an F10 dump at each, then quits.
+/// Replays camera spots (unreal location and forward, one spot a line) for timings standing still, an F10 dump and
+/// timings through one turn in place at each, then quits.
 #[derive(Resource)]
 pub(super) struct SpotCheck {
     spots: Vec<Spot>,
@@ -34,6 +37,7 @@ pub(super) struct SpotCheck {
 struct Spot {
     location: Vector,
     forward: Vector,
+    alone: Option<i32>,
 }
 
 enum Phase {
@@ -41,6 +45,8 @@ enum Phase {
     Settling(f32, f32),
     Measuring { left: f32, frames: Vec<f32> },
     Dumping,
+    /// One full turn in place: a moving view asks for new shadow pages, which a still one never does.
+    Turning { left: f32, frames: Vec<f32> },
     Done,
 }
 
@@ -58,14 +64,19 @@ impl SpotCheck {
 
 fn parse_spot(line: &str) -> Option<Spot> {
     let numbers: Vec<f32> = line.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
-    let [x, y, z, fx, fy, fz] = numbers[..] else { return None };
-    Some(Spot { location: Vector::new(x, y, z), forward: Vector::new(fx, fy, fz) })
+    let (place, alone) = match numbers.split_at_checked(6)? {
+        (place, []) => (place, None),
+        (place, &[light]) => (place, Some(light as i32)),
+        _ => return None,
+    };
+    let &[x, y, z, fx, fy, fz] = place else { return None };
+    Some(Spot { location: Vector::new(x, y, z), forward: Vector::new(fx, fy, fz), alone })
 }
 
 pub(super) fn run_spot_check(
     mut check: ResMut<SpotCheck>,
     mut dump: ResMut<Dump>,
-    mut play: ResMut<Play>,
+    (mut play, mut solo): (ResMut<Play>, ResMut<LampSolo>),
     session: Option<Res<Session>>,
     time: Res<Time<Real>>,
     mut exit: MessageWriter<AppExit>,
@@ -76,7 +87,7 @@ pub(super) fn run_spot_check(
     match &mut check.phase {
         Phase::Loading => {
             if session.is_some_and(|session| state_kind(&session, &play) == StateKind::Playing) {
-                check.phase = next_spot(check, &mut play, &mut exit);
+                check.phase = next_spot(check, (&mut play, &mut solo), &mut exit);
             }
         }
         Phase::Settling(left, waited) => {
@@ -103,20 +114,35 @@ pub(super) fn run_spot_check(
         }
         Phase::Dumping => {
             if !dump.requested && dump.run.is_none() {
-                check.phase = next_spot(check, &mut play, &mut exit);
+                bevy::log::info!(target: "diagnostics", "spot check: turning at spot {}", check.next);
+                check.phase = Phase::Turning { left: TURN_SECONDS, frames: Vec::new() };
+            }
+        }
+        Phase::Turning { left, frames } => {
+            frames.push(delta * 1000.0);
+            *left -= delta;
+            if let Some(&spot) = check.spots.get(check.next.wrapping_sub(1)) {
+                turn_player(&mut play, spot, 1.0 - (*left / TURN_SECONDS).max(0.0));
+            }
+            if *left <= 0.0 {
+                let line = format!("spot {} turning: {}", check.next, frame_stats(frames));
+                bevy::log::info!(target: "diagnostics", "spot check: {line}");
+                check.lines.push(line);
+                check.phase = next_spot(check, (&mut play, &mut solo), &mut exit);
             }
         }
         Phase::Done => {}
     }
 }
 
-fn next_spot(check: &mut SpotCheck, play: &mut Play, exit: &mut MessageWriter<AppExit>) -> Phase {
+fn next_spot(check: &mut SpotCheck, (play, solo): (&mut Play, &mut LampSolo), exit: &mut MessageWriter<AppExit>) -> Phase {
     let Some(&spot) = check.spots.get(check.next) else {
         finish(&check.lines);
         exit.write(AppExit::Success);
         return Phase::Done;
     };
     check.next += 1;
+    solo.0 = spot.alone;
     if !place_player(play, spot) {
         bevy::log::warn!("spot check: could not place the player at spot {}", check.next);
     }
@@ -135,6 +161,12 @@ fn place_player(play: &mut Play, spot: Spot) -> bool {
         })
     });
     matches!(placed, Some(Some(Some(Value::Bool(true)))))
+}
+
+fn turn_player(play: &mut Play, spot: Spot, turned: f32) {
+    let mut rotation = spot.forward.rotation();
+    rotation.yaw += (turned * RETAIL_UNITS_PER_TURN) as i32;
+    play.world_mut().and_then(|world| world.with_vm(|vm| vm.player().map(|player| vm.store.set(player, classes::Actor::Rotation, Value::Rotator(rotation)))));
 }
 
 fn frame_stats(frames: &mut [f32]) -> String {
@@ -166,7 +198,9 @@ mod tests {
 
     #[test]
     fn spot_lines_need_six_numbers() {
-        assert_eq!(parse_spot("1 2 3 0 1 0"), Some(Spot { location: Vector::new(1.0, 2.0, 3.0), forward: Vector::new(0.0, 1.0, 0.0) }));
+        assert_eq!(parse_spot("1 2 3 0 1 0"), Some(Spot { location: Vector::new(1.0, 2.0, 3.0), forward: Vector::new(0.0, 1.0, 0.0), alone: None }));
+        assert_eq!(parse_spot("1 2 3 0 1 0 76").map(|spot| spot.alone), Some(Some(76)));
+        assert_eq!(parse_spot("1 2 3 0 1 0 76 9"), None);
         assert_eq!(parse_spot("1 2 3"), None);
         assert_eq!(parse_spot("a 2 3 0 1 0"), None);
     }

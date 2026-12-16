@@ -329,7 +329,7 @@ fn write_file(
     overlay.summary = format!("frame {ms:.1} ms ({:.0} fps) | particle actors {actors}, live particles {live}", 1000.0 / ms.max(0.001));
     if let Some(tally) = pool.map(|pool| pool.take()).filter(|tally| tally.lists > 0 || tally.overlays > 0) {
         let line = format!(
-            "lamp pages in the last second: {} request lists; most in one: asked {} (and {} blend-band pages), with floor pages {}, new {}, left waiting {}; drawn {}, redrawn {}, evicted {}; resident {} of {} slots; mover overlays up to {} of {}; readback up to {} ms",
+            "lamp pages in the last second: {} request lists; most in one: asked {} (and {} blend-band pages), with floor pages {}, new {}, left waiting {}; drawn {}, redrawn {}, evicted {}; resident {} of {} slots; pinned owners {} of {}; mover overlays up to {} of {}; readback up to {} ms",
             tally.lists,
             tally.asked,
             tally.band,
@@ -341,6 +341,8 @@ fn write_file(
             tally.evicted,
             tally.resident,
             tally.slots,
+            tally.pinned,
+            tally.owners,
             tally.overlays,
             tally.overlay_room,
             tally.oldest.as_millis()

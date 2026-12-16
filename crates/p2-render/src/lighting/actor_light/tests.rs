@@ -31,6 +31,7 @@ fn light_world(zone_ambients: Vec<[f32; 3]>) -> bevy::ecs::world::World {
         solid_set: p2_collision::MeshSet::default(),
         lamp_casters: Vec::new(),
         lamp_masked: Vec::new(),
+        fixtures: Vec::new(),
     };
     world.insert_resource(LevelCollision(Some(Arc::new(collision))));
     world.init_resource::<Time>();
@@ -220,6 +221,7 @@ fn open_level(meshes: Vec<p2_collision::MeshCollision>) -> StaticCollision {
         meshes,
         lamp_casters: Vec::new(),
         lamp_masked: Vec::new(),
+        fixtures: Vec::new(),
     }
 }
 
@@ -293,13 +295,11 @@ fn a_first_room_starts_where_it_is() {
 }
 
 #[test]
-fn the_weapons_soft_edges_stay_wide_and_inside_the_lamp_atlas_guard_band() {
-    let (sun, lamp) = (include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/sun_shadow.wesl")), include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_tiles.wesl")));
+fn the_weapons_soft_sun_edges_stay_wide() {
+    let sun = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/sun_shadow.wesl"));
     let shader_const = crate::gpu::shaders::shader_const;
     assert!((2.5..=3.0).contains(&shader_const(sun, "HELD_EDGE_LEAST_TEXELS")));
     assert!((16.0..=24.0).contains(&shader_const(sun, "HELD_EDGE_TAPS")));
-    assert!(shader_const(lamp, "HELD_LAMP_EDGE_TEXELS") + 1.0 <= shader_const(lamp, "ATLAS_GUARD"));
-    assert!(shader_const(lamp, "LAMP_EDGE_MOST_TEXELS") + 1.0 <= shader_const(lamp, "ATLAS_GUARD"));
 }
 
 #[test]

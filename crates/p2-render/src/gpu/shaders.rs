@@ -85,6 +85,7 @@ impl Plugin for ShaderLibraryPlugin {
             "modern.wesl",
             "modern_base.wesl",
             "relief.wesl",
+            "shadow_common.wesl",
             "sun_shadow.wesl",
             "material_tables.wesl",
             "lamp_book.wesl",
@@ -191,7 +192,7 @@ pub(crate) enum ShaderDef {
     ActorShading,
     SunLevelsPacked,
     OverlayActor,
-    ShadowSoft,
+    ShadowSharper,
     ShadowSofter,
     ShadowContactHardening,
     CombinerStages,
@@ -217,7 +218,7 @@ impl ShaderDef {
             Self::ActorShading => "ACTOR_SHADING",
             Self::SunLevelsPacked => "SUN_LEVELS_PACKED",
             Self::OverlayActor => "OVERLAY_ACTOR",
-            Self::ShadowSoft => "SHADOW_SOFT",
+            Self::ShadowSharper => "SHADOW_SHARPER",
             Self::ShadowSofter => "SHADOW_SOFTER",
             Self::ShadowContactHardening => "SHADOW_CONTACT_HARDENING",
             Self::CombinerStages => "COMBINER_STAGES",
@@ -509,18 +510,18 @@ fn mark_debug_views(descriptor: &mut RenderPipelineDescriptor, key: SkyKey) {
     }
 }
 
-pub(crate) fn shadow_softness_def(softness: u8) -> Option<ShaderDef> {
+/// Every Shadow softness level casts the sun's edges from its size, halved (Sharper) or doubled (Softer).
+pub(crate) fn shadow_softness_defs(softness: u8) -> &'static [ShaderDef] {
     match softness {
-        0 => None,
-        1 => Some(ShaderDef::ShadowSoft),
-        2 => Some(ShaderDef::ShadowSofter),
-        _ => Some(ShaderDef::ShadowContactHardening),
+        0 => &[ShaderDef::ShadowContactHardening, ShaderDef::ShadowSharper],
+        1 => &[ShaderDef::ShadowContactHardening],
+        _ => &[ShaderDef::ShadowContactHardening, ShaderDef::ShadowSofter],
     }
 }
 
 fn mark_shadow_softness(descriptor: &mut RenderPipelineDescriptor, key: SkyKey) {
-    if let (Some(def), Some(fragment)) = (shadow_softness_def(key.shadow_softness), descriptor.fragment.as_mut()) {
-        fragment.shader_defs.push(def.into());
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        fragment.shader_defs.extend(shadow_softness_defs(key.shadow_softness).iter().map(|&def| ShaderDefVal::from(def)));
     }
 }
 

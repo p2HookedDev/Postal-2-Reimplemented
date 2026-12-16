@@ -31,8 +31,9 @@ pub(super) fn folder() -> Option<PathBuf> {
 }
 
 /// A cached bake stays good until this code changes; a change elsewhere that alters bakes raises `VERSION`.
-const BAKE_SOURCES: [&str; 11] = [
+const BAKE_SOURCES: [&str; 12] = [
     include_str!("../lamps.rs"),
+    include_str!("../lamp_size.rs"),
     include_str!("atlas.rs"),
     include_str!("bake_cache.rs"),
     include_str!("book.rs"),
@@ -69,7 +70,7 @@ pub(super) fn key(inputs: &BakeInputs, stamp: u64) -> u64 {
     let model = &collision.model;
     (model.nodes.len(), model.zones.len(), model.leaves.len(), collision.lamp_masked.len(), surfaces.len()).hash(&mut hash);
     let origin = origin.to_array();
-    for values in [model.points.as_flattened(), model.vectors.as_flattened(), world.as_flattened().as_flattened(), &origin[..]] {
+    for values in [model.points.as_flattened(), model.vectors.as_flattened(), world.as_flattened().as_flattened(), &origin[..], collision.fixtures.as_flattened().as_flattened()] {
         hash_floats(&mut hash, values);
     }
     for node in &model.nodes {
@@ -176,7 +177,7 @@ mod tests {
     const TRIANGLES: [[[f32; 3]; 3]; 2] = [[[0.0; 3], [64.0, 0.0, 0.0], [0.0, 64.0, 0.0]], [[0.0, 0.0, 32.0], [64.0, 0.0, 32.0], [0.0, 64.0, 32.0]]];
 
     fn baked() -> LampJobResult {
-        let bake = lamp_bake(&TRIANGLES, &[], &[([10.0, 10.0, 16.0], 128.0), ([500.0, 0.0, 0.0], 64.0)]);
+        let bake = lamp_bake(&TRIANGLES, &[], &[([10.0, 10.0, 16.0], 128.0), ([500.0, 0.0, 0.0], 64.0)], &[]);
         let job = PatchJob { origin: [1.0; 3], groups: 2, u: [0.5; 3], list: 7, v: [0.25; 3], size: 16, normal: [0.0, 0.0, 1.0], atlas: 65537 };
         LampJobResult {
             lights: Vec::new(),
@@ -281,6 +282,7 @@ mod tests {
                 solid_set: p2_collision::MeshSet::default(),
                 lamp_casters: Vec::new(),
                 lamp_masked: vec![MaskedCaster { image: Handle::default(), cutoff: 0.5, triangles: vec![[[0.0; 5], [1.0; 5], [2.0; 5]]] }],
+                fixtures: Vec::new(),
             };
             let surface = ShadowSurface { origin: [0.0; 3], u: [1.0, 0.0, 0.0], v: [0.0, 1.0, 0.0], normal: [0.0, 0.0, 1.0], size: [16, 8], sides: Sides::One };
             Self { environment, collision, world: TRIANGLES.to_vec(), surfaces: vec![surface], origin: Vec3::ZERO, side: 4096, stamp: 1000 }
@@ -303,7 +305,8 @@ mod tests {
     fn every_input_changes_the_key() {
         let base = Setup::new().key();
         assert_eq!(Setup::new().key(), base);
-        let changes: [fn(&mut Setup); 14] = [
+        let changes: [fn(&mut Setup); 15] = [
+            |setup| setup.collision.fixtures.push([[0.0; 3], [8.0; 3]]),
             |setup| setup.environment.lights.get_mut(&3).unwrap().radius = 33.0,
             |setup| setup.environment.lights.get_mut(&9).unwrap().location.x = 1.0,
             |setup| setup.environment.level_brightness = 0.5,

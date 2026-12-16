@@ -17,7 +17,7 @@ use rustc_hash::FxHashMap;
 
 use super::cells::Buckets;
 use super::movers::{MoverCaster, MoverLit, MoverTiles, SectionCasts};
-use super::{Lamp, LampAtlas, Placed, lamp_falloff, lamp_quality, scene_eye};
+use super::{Lamp, LampAtlas, Placed, lamp_quality, lamp_radial, nearest_cosine, scene_eye, spot_cone};
 use crate::world::components::{ActorModel, BaseModel, FollowActor, FollowBone, MOVER_LAYER, SceneView, StaticActor};
 use p2_host::frame_times::FrameTimes;
 use p2_host::settings::{ModernLevel, Settings};
@@ -116,7 +116,7 @@ struct MoverState {
     unseen: f32,
     reach: Option<ShadowReach>,
     scored: Vec<(u32, Lit)>,
-    scored_for: Option<([u32; 3], u32)>,
+    scored_for: Option<([u32; 6], u32)>,
 }
 
 struct MoverBox {
@@ -124,8 +124,12 @@ struct MoverBox {
 }
 
 impl MoverBox {
+    fn ends(&self) -> [Vec3; 2] {
+        [self.bounds.min, self.bounds.max].map(|v| Vec3::from_array(v.into()))
+    }
+
     fn sphere(&self) -> (Vec3, f32) {
-        let [min, max] = [self.bounds.min, self.bounds.max].map(|v| Vec3::from_array(v.into()));
+        let [min, max] = self.ends();
         ((min + max) * 0.5, (max - min).length() * 0.5)
     }
 }
@@ -214,8 +218,14 @@ struct Skins {
     now: FxHashMap<(Entity, AssetId<SkinnedMeshInverseBindposes>), BuiltSkin>,
 }
 
-fn lamp_score(lamp: &Lit, middle: Vec3) -> f32 {
-    lamp.strength * lamp_falloff(lamp.at, lamp.range, lamp.spot, middle)
+/// The most light a lamp gives any point of a box: a spot whose cone misses the box's middle still lights its edge.
+fn lamp_score(lamp: &Lit, low: Vec3, high: Vec3) -> f32 {
+    let reach = lamp.at.clamp(low, high).distance(lamp.at);
+    if reach >= lamp.range {
+        return 0.0;
+    }
+    let cone = lamp.spot.map_or(1.0, |(along, cos)| spot_cone((nearest_cosine(along, low - lamp.at, high - lamp.at) - cos) / (1.0 - cos).max(1e-4)));
+    lamp.strength * lamp_radial(reach / lamp.range) * cone
 }
 
 fn by_score(a: &Lit, b: &Lit) -> std::cmp::Ordering {
@@ -281,7 +291,7 @@ fn skin_joints(
 
 impl MoverState {
     fn in_sight(&mut self, bounds: &MoverBox, lamps_made: u32, sight: &Sight, dt: f32) -> bool {
-        let [low, high] = [bounds.bounds.min, bounds.bounds.max].map(|v| Vec3::from_array(v.into()));
+        let [low, high] = bounds.ends();
         let lamps = self.scored.iter().map(|(_, lit)| lit.lamp);
         let fresh = self.reach.as_ref().is_some_and(|reach| {
             reach.lamps_made == lamps_made && reach.within.0.cmple(low).all() && high.cmple(reach.within.1).all() && reach.lamps.iter().copied().eq(lamps.clone())
@@ -346,7 +356,9 @@ impl PickState {
         }
     }
 
-    fn choose_lamps(&mut self, eye: Vec3, dt: f32, sight: &Sight) {
+    /// `caster_of`: the lamp whose pages hold a lamp's shadow, if the lamp gives light to any point of a box; a lamp
+    /// that gives none casts no shadow of it.
+    fn choose_lamps(&mut self, eye: Vec3, dt: f32, sight: &Sight, caster_of: &dyn Fn(u32, Vec3, Vec3) -> Option<u32>) {
         self.near.clear();
         self.near.extend(self.bounds.iter().map(|(&root, bounds)| (bounds.sphere().0.distance(eye), root)).filter(|&(distance, _)| distance <= MOVER_REACH));
         self.near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
@@ -362,16 +374,24 @@ impl PickState {
             let (middle, radius) = bounds.sphere();
             let mover = self.movers.entry(root).or_default();
             mover.in_reach = true;
-            let scored_for = Some((middle.to_array().map(f32::to_bits), self.lamps_made));
+            let [low, high] = bounds.ends();
+            let scored_for = Some((std::array::from_fn(|at| [low, high][at / 3][at % 3].to_bits()), self.lamps_made));
             if mover.scored_for != scored_for {
                 mover.scored_for = scored_for;
                 mover.scored.clear();
                 mover.scored.extend(self.lamp_grid.near(middle).iter().filter_map(|&index| {
                     let lamp = self.lamps.get(index as usize)?;
-                    let score = lamp_score(lamp, middle);
-                    (score > 0.0).then_some((index, Lit { score, ..*lamp }))
+                    let score = lamp_score(lamp, low, high);
+                    let caster = caster_of(lamp.lamp, low, high).filter(|_| score > 0.0)?;
+                    Some((index, Lit { score, lamp: caster, ..*lamp }))
                 }));
                 mover.scored.sort_unstable_by(|(_, a), (_, b)| by_score(a, b));
+                let mut casters: Vec<u32> = Vec::new();
+                mover.scored.retain(|(_, lit)| {
+                    let new = !casters.contains(&lit.lamp);
+                    casters.extend(new.then_some(lit.lamp));
+                    new
+                });
             }
             if mover.in_sight(bounds, self.lamps_made, sight, dt) {
                 self.order.push(((middle.distance(eye) - radius).max(0.0), root));
@@ -389,10 +409,12 @@ impl PickState {
         let shown = &self.shown;
         for &(_, root) in &self.order {
             let (Some(mover), Some(bounds)) = (self.movers.get(&root), self.bounds.get(&root)) else { continue };
-            let (center, radius) = bounds.sphere();
+            let [low, high] = bounds.ends();
+            let (center, half) = ((low + high) * 0.5, (high - low) * 0.5);
             let number = self.numbers.len() as u32;
             let before = out.lit.len();
-            out.lit.extend(mover.scored.iter().filter(|&&(index, _)| shown.get(index as usize).is_some_and(|&shown| shown)).map(|&(_, lit)| MoverLit { mover: number, lamp: lit.lamp, center, radius }));
+            let lit = mover.scored.iter().filter(|&&(index, _)| shown.get(index as usize).is_some_and(|&shown| shown));
+            out.lit.extend(lit.zip(0..).map(|(&(_, lit), rank)| MoverLit { mover: number, lamp: lit.lamp, center, half, rank }));
             if out.lit.len() > before {
                 self.numbers.insert(root, number);
             }
@@ -554,7 +576,9 @@ pub(super) fn pick_mover_tiles(
     let walls = level.as_deref().and_then(|level| level.0.as_deref()).zip(shown.as_deref().map(|shown| shown.origin));
     let sight = Sight::new(cameras.iter().next().map(|(transform, projection, _)| (transform, projection)), child_sight.as_deref(), seen_zones.as_deref(), walls);
 
-    state.choose_lamps(eye.at, time.delta_secs(), &sight);
+    let bake = atlas.bake.as_deref();
+    let caster_of = |lamp: u32, low: Vec3, high: Vec3| bake.map_or(Some(lamp), |bake| bake.lights(lamp, low, high).then(|| bake.shadow_owner(lamp)));
+    state.choose_lamps(eye.at, time.delta_secs(), &sight, &caster_of);
     timed("mover tiles: lamps");
     let next = &mut *next;
     state.fill_lit(next);
@@ -629,7 +653,7 @@ mod tests {
             let near = grid.near(point);
             assert!(near.windows(2).all(|pair| pair[0] < pair[1]));
             assert!(near.len() < lamps.len() / 2, "{} of {}", near.len(), lamps.len());
-            for (index, _) in lamps.iter().enumerate().filter(|(_, lamp)| lamp_score(lamp, point) > 0.0) {
+            for (index, _) in lamps.iter().enumerate().filter(|(_, lamp)| lamp_score(lamp, point, point) > 0.0) {
                 assert!(near.contains(&(index as u32)), "lamp {index} reaches {point} but is not listed");
             }
         }
@@ -645,25 +669,28 @@ mod tests {
     #[test]
     fn a_lamp_scores_its_strength_at_its_middle_and_nothing_at_its_range() {
         let lit = lamp(Vec3::ZERO, None);
-        assert!((lamp_score(&lit, Vec3::ZERO) - 2.0).abs() < 1e-5);
-        assert!((lamp_score(&lit, Vec3::new(500.0, 0.0, 0.0)) - 1.0).abs() < 1e-5);
-        assert_eq!(lamp_score(&lit, Vec3::new(1000.0, 0.0, 0.0)), 0.0);
+        assert!((lamp_score(&lit, Vec3::ZERO, Vec3::ZERO) - 2.0).abs() < 1e-5);
+        assert!((lamp_score(&lit, Vec3::new(500.0, 0.0, 0.0), Vec3::new(500.0, 0.0, 0.0)) - 1.0).abs() < 1e-5);
+        assert_eq!(lamp_score(&lit, Vec3::new(1000.0, 0.0, 0.0), Vec3::new(1000.0, 0.0, 0.0)), 0.0);
     }
 
     #[test]
     fn a_spot_scores_nothing_outside_its_cone_and_most_along_its_axis() {
         let lit = lamp(Vec3::ZERO, Some((Vec3::NEG_Y, 0.8)));
-        assert_eq!(lamp_score(&lit, Vec3::new(100.0, 0.0, 0.0)), 0.0);
-        let along = lamp_score(&lit, Vec3::new(0.0, -100.0, 0.0));
-        let aside = lamp_score(&lit, Vec3::new(30.0, -100.0, 0.0));
+        assert_eq!(lamp_score(&lit, Vec3::new(100.0, 0.0, 0.0), Vec3::new(100.0, 0.0, 0.0)), 0.0);
+        let along = lamp_score(&lit, Vec3::new(0.0, -100.0, 0.0), Vec3::new(0.0, -100.0, 0.0));
+        let aside = lamp_score(&lit, Vec3::new(30.0, -100.0, 0.0), Vec3::new(30.0, -100.0, 0.0));
         assert!(along > aside && aside > 0.0, "{along} {aside}");
+        let (low, high) = (Vec3::new(60.0, -120.0, -20.0), Vec3::new(140.0, -40.0, 20.0));
+        assert_eq!(lamp_score(&lit, (low + high) * 0.5, (low + high) * 0.5), 0.0);
+        assert!(lamp_score(&lit, low, high) > 0.0);
     }
 
     #[test]
     fn a_mover_scores_its_lamps_again_only_when_it_moves_or_the_lamps_change() {
         let brute = |lamps: &[Lit], middle: Vec3| {
             let mut scored: Vec<Lit> = lamps.iter().filter_map(|lamp| {
-                let score = lamp_score(lamp, middle);
+                let score = lamp_score(lamp, middle - Vec3::splat(20.0), middle + Vec3::splat(20.0));
                 (score > 0.0).then_some(Lit { score, ..*lamp })
             }).collect();
             scored.sort_unstable_by(by_score);
@@ -679,18 +706,18 @@ mod tests {
         place(&mut state, still, Vec3::new(100.0, 0.0, 0.0));
         place(&mut state, moving, Vec3::new(1200.0, 0.0, 0.0));
         let all = Sight { frustum: None, seen_zones: WorldSeenZones::default().0, level: None };
-        state.choose_lamps(Vec3::ZERO, 0.016, &all);
+        state.choose_lamps(Vec3::ZERO, 0.016, &all, &|lamp, _, _| Some(lamp));
         let made = |state: &PickState, mover: Entity| state.movers[&mover].scored_for;
         let still_made = made(&state, still);
         place(&mut state, moving, Vec3::new(400.0, 0.0, 0.0));
-        state.choose_lamps(Vec3::ZERO, 0.016, &all);
+        state.choose_lamps(Vec3::ZERO, 0.016, &all, &|lamp, _, _| Some(lamp));
         assert_eq!(made(&state, still), still_made);
         let held = |state: &PickState, mover: Entity| state.movers[&mover].scored.iter().map(|&(_, lit)| lit).collect::<Vec<Lit>>();
         assert_eq!(held(&state, moving), brute(&state.lamps, Vec3::new(400.0, 0.0, 0.0)));
         state.lamps.truncate(2);
         state.lamp_grid.build(&state.lamps);
         state.lamps_made += 1;
-        state.choose_lamps(Vec3::ZERO, 0.016, &all);
+        state.choose_lamps(Vec3::ZERO, 0.016, &all, &|lamp, _, _| Some(lamp));
         assert_ne!(made(&state, still), still_made);
         for (mover, middle) in [(still, Vec3::new(100.0, 0.0, 0.0)), (moving, Vec3::new(400.0, 0.0, 0.0))] {
             assert_eq!(held(&state, mover), brute(&state.lamps, middle));
@@ -817,7 +844,11 @@ mod tests {
     }
 
     fn picked(state: &mut PickState) -> Vec<MoverLit> {
-        state.choose_lamps(Vec3::ZERO, 0.016, &Sight { frustum: None, seen_zones: WorldSeenZones::default().0, level: None });
+        picked_where(state, &|lamp, _, _| Some(lamp))
+    }
+
+    fn picked_where(state: &mut PickState, caster_of: &dyn Fn(u32, Vec3, Vec3) -> Option<u32>) -> Vec<MoverLit> {
+        state.choose_lamps(Vec3::ZERO, 0.016, &Sight { frustum: None, seen_zones: WorldSeenZones::default().0, level: None }, caster_of);
         let mut out = MoverTiles::default();
         state.fill_lit(&mut out);
         out.lit
@@ -828,10 +859,27 @@ mod tests {
         let corners = [(13, Vec3::new(200.0, 100.0, 200.0)), (11, Vec3::new(-200.0, 100.0, 200.0)), (12, Vec3::new(200.0, 100.0, -200.0)), (10, Vec3::new(-200.0, 100.0, -200.0))];
         let mut state = lamps_at(&corners.map(|(lamp, at)| (lamp, at, 1000.0)), vec![true; 4]);
         let mover = mover_at(Vec3::new(0.0, 0.0, 50.0));
-        let (center, radius) = mover.sphere();
+        let (center, half) = (Vec3::new(0.0, 0.0, 50.0), Vec3::splat(10.0));
         state.bounds.insert(Entity::from_raw_u32(1).unwrap(), mover);
-        let expected: Vec<MoverLit> = (10..14).map(|lamp| MoverLit { mover: 0, lamp, center, radius }).collect();
+        let ranks = [2, 0, 3, 1];
+        let expected: Vec<MoverLit> = (10..14).zip(ranks).map(|(lamp, rank)| MoverLit { mover: 0, lamp, center, half, rank }).collect();
         assert_eq!(picked(&mut state), expected);
+    }
+
+    #[test]
+    fn a_lamp_that_lights_no_point_of_the_movers_box_is_left_out() {
+        let mut state = lamps_at(&[(0, Vec3::new(100.0, 0.0, 0.0), 500.0), (1, Vec3::new(-100.0, 0.0, 0.0), 500.0)], vec![true; 2]);
+        state.bounds.insert(Entity::from_raw_u32(1).unwrap(), mover_at(Vec3::ZERO));
+        let behind_a_wall = |lamp: u32, low: Vec3, high: Vec3| (lamp != 1 || low != Vec3::splat(-10.0) || high != Vec3::splat(10.0)).then_some(lamp);
+        assert_eq!(picked_where(&mut state, &behind_a_wall).iter().map(|lit| lit.lamp).collect::<Vec<_>>(), [0]);
+    }
+
+    #[test]
+    fn lamps_that_share_a_shadow_make_one_pair() {
+        let mut state = lamps_at(&[(0, Vec3::new(100.0, 0.0, 0.0), 500.0), (1, Vec3::new(110.0, 0.0, 0.0), 900.0), (2, Vec3::new(-100.0, 0.0, 0.0), 500.0)], vec![true; 3]);
+        state.bounds.insert(Entity::from_raw_u32(1).unwrap(), mover_at(Vec3::ZERO));
+        let one_fixture = |lamp: u32, _: Vec3, _: Vec3| Some(lamp.max(1));
+        assert_eq!(picked_where(&mut state, &one_fixture).iter().map(|lit| lit.lamp).collect::<Vec<_>>(), [1, 2]);
     }
 
     #[test]

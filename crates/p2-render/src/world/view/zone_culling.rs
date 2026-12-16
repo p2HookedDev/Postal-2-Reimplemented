@@ -480,6 +480,7 @@ mod tests {
             solid_set: p2_collision::MeshSet::default(),
             lamp_casters: Vec::new(),
             lamp_masked: Vec::new(),
+            fixtures: Vec::new(),
         };
         LevelCollision(Some(Arc::new(collision)))
     }

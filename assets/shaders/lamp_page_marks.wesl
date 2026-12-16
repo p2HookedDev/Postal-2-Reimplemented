@@ -1,9 +1,9 @@
 import bevy_render::view::View;
-import package::p2_render::lamp_book::{Book, book_header, lamp_brightness, lamp_color, lamp_fade, lamp_list, lamp_pages, lamp_place, lamp_spot, lamp_spot_scale, list_word, states_eye, states_pool};
+import package::p2_render::lamp_book::{Book, book_header, bound_book, lamp_brightness, lamp_color, lamp_fade, lamp_list, lamp_pages, lamp_place, lamp_shadow, lamp_spot, lamp_spot_scale, list_word, states_eye, states_plain, states_pool};
 import package::p2_render::lamp_falloff::{lamp_radial, spot_cone};
 import package::p2_render::lamp_loop::LAMP_SMALLEST;
 import package::p2_render::lamp_pages::{PagePick, face_uv, mip_coord, page_of, page_pick, page_word};
-import package::p2_render::lamp_tiles::{cube_face, face_view};
+import package::p2_render::lamp_tiles::{SEARCH_SHARE, cube_face, face_view};
 import package::p2_render::modern_base::LUMINANCE;
 import package::p2_render::screen_pass::{view_at, viewport_uv};
 
@@ -19,7 +19,6 @@ struct Requests {
 @group(0) @binding(4) var normals: texture_2d<f32>;
 
 const GROUP_SIDE: u32 = 8u;
-const BLOCK_PIXELS: u32 = 1u;
 const MOST_REQUESTS: u32 = 16384u;
 // The most lamps a group culls from its shared list; a longer list is walked by every pixel.
 const MOST_GROUP_LAMPS: u32 = 256u;
@@ -78,7 +77,7 @@ fn lamp_strength(book: Book, lamp: u32) -> f32 {
 
 // Whether a lamp can mark a page for some point at least `nearest` units from it: the pixel test below at its best.
 fn lamp_may_mark(book: Book, lamps: u32, lamp: u32, nearest: f32) -> bool {
-    if lamp >= lamps || lamp_pages(book, lamp).y == 0u || lamp_fade(book, lamp) <= 0.0 {
+    if lamp >= lamps || lamp_pages(book, lamp_shadow(book, lamp).owner).y == 0u || lamp_fade(book, lamp) <= 0.0 {
         return false;
     }
     let radius = lamp_place(book, lamp).w;
@@ -100,11 +99,12 @@ fn mark(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_
         atomicStore(&group_lamp_count, 0u);
     }
     workgroupBarrier();
-    let pixel = BLOCK_PIXELS * id.xy;
+    let pixel = id.xy;
     let size = textureDimensions(depth);
     let z = textureLoad(depth, min(pixel, size - 1u), 0);
-    let book = Book(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0.0, 0.0);
+    let book = bound_book(vec2(0.0));
     let pool = states_pool(book);
+    let band = states_plain(book).y;
     let live = all(pixel < size) && z > 0.0 && pool.w != 0.0;
     let position = view_at(view.world_from_clip, viewport_uv(vec2<f32>(pixel) + 0.5, view.viewport), z);
     let footprint = distance(position, states_eye(book).xyz) * pool.x;
@@ -144,32 +144,42 @@ fn mark(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_
     if !live || list.y == 0u {
         return;
     }
+    let sparse = all((id.xy & vec2(1u)) == vec2(0u));
+    // The lamps of one fixture sit together in a list and ask for the same pages: once one has asked, the rest skip.
+    var marked = NO_OWNER;
     if one_list {
         let count = atomicLoad(&group_lamp_count);
         for (var i = 0u; i < count; i++) {
-            mark_lamp(book, group_lamps[i], position, normal, footprint, pool);
+            marked = mark_lamp(book, group_lamps[i], position, normal, footprint, pool, band, sparse, marked);
         }
         return;
     }
     for (var i = 0u; i < min(list.y, lamps); i++) {
         let lamp = list_word(book, list.x + i);
         if lamp < lamps {
-            mark_lamp(book, lamp, position, normal, footprint, pool);
+            marked = mark_lamp(book, lamp, position, normal, footprint, pool, band, sparse, marked);
         }
     }
 }
 
-fn mark_lamp(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, footprint: f32, pool: vec4<f32>) {
-    let pages = lamp_pages(book, lamp);
+const NO_OWNER: u32 = 0xffffffffu;
+
+// The owner whose pages are now asked for: `marked` if this lamp asks for none.
+fn mark_lamp(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, footprint: f32, pool: vec4<f32>, band: f32, sparse: bool, marked: u32) -> u32 {
+    let held = lamp_shadow(book, lamp);
+    if held.owner == marked {
+        return marked;
+    }
+    let pages = lamp_pages(book, held.owner);
     if pages.y == 0u {
-        return;
+        return marked;
     }
     let place = lamp_place(book, lamp);
     let from_lamp = position - place.xyz;
     let reach = length(from_lamp);
     let fade = lamp_fade(book, lamp);
     if reach >= place.w || fade <= 0.0 || dot(normal, from_lamp) > -BACK_FACING * reach {
-        return;
+        return marked;
     }
     var cone = 1.0;
     let spot_scale = lamp_spot_scale(book, lamp);
@@ -177,23 +187,36 @@ fn mark_lamp(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, foot
         let spot = lamp_spot(book, lamp);
         let share = dot(spot.xyz, from_lamp / max(reach, 1e-4)) * spot_scale + spot.w;
         if share <= 0.0 {
-            return;
+            return marked;
         }
         cone = spot_cone(share);
     }
     let x = reach / place.w;
     if lamp_strength(book, lamp) * lamp_radial(x, x * x) * cone < LAMP_SMALLEST * MARK_MARGIN {
-        return;
+        return marked;
     }
-    let face = cube_face(from_lamp);
-    let seen = face_view(from_lamp, face);
+    // The pages hold the shadow seen from the owner's place, as far as the owner's reach.
+    let owned = lamp_shadow(book, held.owner);
+    let from_owner = position - lamp_place(book, held.owner).xyz;
+    if length(from_owner) >= owned.reach {
+        return marked;
+    }
+    let face = cube_face(from_owner);
+    let seen = face_view(from_owner, face);
     let uv = face_uv(seen);
-    let widest = page_pick(seen.z, pages.y, footprint, pool.y);
+    let size = owned.size * pool.y;
+    let sharp = page_pick(seen.z, pages.y, footprint, 0.0, band);
+    let widest = page_pick(seen.z, pages.y, footprint, size, band);
+    mark_pick(pages, face, uv, sharp);
+    // The search reads its pick's mip alone, never a blend partner.
+    mark_mip(pages, face, uv, page_pick(seen.z, pages.y, footprint, SEARCH_SHARE * size, 0.0).mip, 0u);
     mark_pick(pages, face, uv, widest);
-    if pool.z != 0.0 {
-        // Contact hardening may read any mip from the sharp pick up to the widest.
-        for (var mip = page_pick(seen.z, pages.y, footprint, 0.0).mip; mip < widest.mip; mip++) {
+    // The filter reads a mip between these only where an edge's width falls there. A page there spans over a hundred
+    // pixels, so one pixel in each 2x2 block asks for it.
+    if sparse {
+        for (var mip = sharp.mip + 1u; mip < widest.mip; mip++) {
             mark_mip(pages, face, uv, mip, 0u);
         }
     }
+    return held.owner;
 }

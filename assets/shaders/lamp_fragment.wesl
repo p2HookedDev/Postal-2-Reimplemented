@@ -1,6 +1,6 @@
 import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::view};
 import package::p2_render::modern_base::{LampLight, to_eye};
-import package::p2_render::sun_shadow::ShadowLookup;
+import package::p2_render::shadow_common::ShadowLookup;
 import package::p2_render::lamp_book::{book_header, book_of, lamp_list};
 import package::p2_render::lamp_cache::no_cached_lamps;
 @if(CACHED_LAMPS)

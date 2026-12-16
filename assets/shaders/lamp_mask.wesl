@@ -1,7 +1,9 @@
 import bevy_pbr::render::mesh_view_bindings::view;
+import package::p2_render::screen_pass::{view_at, viewport_uv};
 import package::p2_render::screen_reads::{SCREEN_SUN_FROM, SCREEN_SUN_PIXELS};
 import package::p2_render::sun_levels::{LevelSource, share_records};
-import package::p2_render::sun_shadow::{ROOFED_SKY, casts_shadow, sun_found, sun_hold, sun_index, world_lookup};
+import package::p2_render::sun_shadow::{ROOFED_SKY, casts_shadow, sun_found, sun_hold, sun_index};
+import package::p2_render::shadow_common::world_lookup;
 
 @group(1) @binding(0) var depth: texture_depth_2d;
 @group(1) @binding(1) var normals: texture_2d<f32>;
@@ -61,7 +63,7 @@ fn sun_bytes(pixel: vec2<u32>) -> u32 {
         return 0u;
     }
     let sun = sun_index();
-    let position = pixel_position(pixel, z);
+    let position = view_at(view.world_from_clip, viewport_uv(vec2<f32>(pixel) + 0.5, view.viewport), z);
     let normal = normalize(packed.xyz * 2.0 - 1.0);
     let hold = sun_hold(LevelSource(0u, 0u), sun, vec4(position, 1.0), normal, vec2<f32>(pixel) + 0.5, world_lookup());
     if hold.movers_read {
@@ -90,10 +92,4 @@ fn leaf_sunlit(point: vec3<f32>) -> bool {
         index = next;
     }
     return true;
-}
-
-fn pixel_position(pixel: vec2<u32>, z: f32) -> vec3<f32> {
-    let uv = (vec2<f32>(pixel) + 0.5 - view.viewport.xy) / view.viewport.zw;
-    let seen = view.world_from_clip * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, z, 1.0);
-    return seen.xyz / seen.w;
 }

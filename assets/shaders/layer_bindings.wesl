@@ -7,7 +7,7 @@ import bevy_pbr::render::{
 };
 import package::p2_render::shader_layers::{detail, glow, specular};
 import package::p2_render::color::{to_display, to_linear};
-import package::p2_render::modern::{is_see_through, mirrors_screen, sky_mask};
+import package::p2_render::modern::{GLASS_CLASS, is_see_through, mirrors_screen, sky_mask};
 import package::p2_render::sky_view::sky_before_near;
 import package::p2_render::layer_types::{ActorShading, ShaderLayers, StageData};
 @if(BINDLESS)
@@ -97,6 +97,14 @@ fn transformed_uv(in: VertexOutput, pbr_input: pbr_types::PbrInput) -> vec2<f32>
 
 fn premultiplied(flags: u32) -> bool {
     return (flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED;
+}
+
+// Adds nothing to the frame, so it needs no lighting; glass's shine and an environment layer still show.
+fn clear_texel(in: VertexOutput, flags: u32, color: vec4<f32>, material_class: f32) -> bool {
+    if !is_see_through(flags) || color.a > 0.0 || material_class == GLASS_CLASS {
+        return false;
+    }
+    return !premultiplied(flags) || (all(color.rgb <= vec3(0.0)) && u32(late_layers(in).specular.x + 0.5) == 0u);
 }
 
 fn apply_layers(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_input: pbr_types::PbrInput, layers: ShaderLayers) -> vec4<f32> {

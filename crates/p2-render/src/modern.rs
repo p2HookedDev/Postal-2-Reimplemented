@@ -196,7 +196,7 @@ fn follow_flag<M: ModernFlagged>(
         cursor.read(events).filter_map(|event| match *event { AssetEvent::Added { id } => Some(id), _ => None }).collect()
     });
     let bits = u32::from(u16::from(modern_flag(&settings)) | level_bits(settings.material_level(), settings.modern_level(ModernLevel::LampSize)) | mirror_bit(&settings) | debug_view.flag_bits())
-        | shadow_softness_bits(settings.modern_level(ModernLevel::ShadowFilter));
+        | shadow_softness_bits(settings.modern_level(ModernLevel::ShadowSoftness));
     let stale: Vec<_> = if settings.is_changed() || debug_view.is_changed() || materials.len() != *known {
         *known = materials.len();
         materials.iter().filter(|(_, material)| material.flag() != bits).map(|(id, _)| id).collect()

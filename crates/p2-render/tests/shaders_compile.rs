@@ -11,11 +11,11 @@ use wesl_sources::{BEVY, Sources, options, ours};
 const PROJECTOR: &str = "projector";
 const BEFORE_BATCH_TWO: &str = "e4a32cfb";
 
-const ENTRIES: [(&str, &[&str]); 107] = [
+const ENTRIES: [(&str, &[&str]); 108] = [
     ("actor_light", &["ACTOR_SHADING", "SHADOW_CONTACT_HARDENING"]),
-    ("lightmapped", &["LIGHTMAP", "SHADOW_SOFTER"]),
+    ("lightmapped", &["LIGHTMAP", "SHADOW_CONTACT_HARDENING", "SHADOW_SOFTER"]),
     ("mesh_light", &["SHADOW_CONTACT_HARDENING"]),
-    ("terrain_layer", &["TERRAIN_LAYER", "SHADOW_SOFT"]),
+    ("terrain_layer", &["TERRAIN_LAYER", "SHADOW_CONTACT_HARDENING", "SHADOW_SHARPER"]),
     ("particle", &["P2_PARTICLE_LEVELS", "SKY_VIEW"]),
     ("actor_light", &["SKY_VIEW", "ACTOR_SHADING"]),
     ("sun_levels", &[]),
@@ -105,11 +105,12 @@ const ENTRIES: [(&str, &[&str]); 107] = [
     ("sky_light", &[]),
     ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_HARDWARE_2X2"]),
     ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_GAUSSIAN"]),
-    ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_GAUSSIAN", "SHADOW_SOFT"]),
-    ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_GAUSSIAN", "SHADOW_SOFTER"]),
+    ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_HARDWARE_2X2", "SHADOW_CONTACT_HARDENING", "SHADOW_SHARPER"]),
+    ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_GAUSSIAN", "SHADOW_CONTACT_HARDENING", "SHADOW_SOFTER"]),
     ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_GAUSSIAN", "SHADOW_CONTACT_HARDENING"]),
     ("lamp_visibility", &["LAMP_MASK_PASS", "SHADOW_FILTER_METHOD_HARDWARE_2X2"]),
     ("lamp_page_marks", &["LAMP_MASK_PASS", "SHADOW_FILTER_METHOD_HARDWARE_2X2"]),
+    ("page_scatter", &[]),
     ("reflections_prepass", &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS"]),
     ("reflections_prepass", &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS", "ACTOR_SHADING"]),
     ("lightmapped", &["LIGHTMAP", "COMBINER_STAGES"]),
@@ -178,7 +179,7 @@ fn fragment_size(module: &naga::Module) -> Size {
 
 #[test]
 fn the_suns_soft_edge_keeps_its_accepted_width() {
-    assert!(include_str!("../../../assets/shaders/sun_shadow.wesl").contains("const SOFT_EDGE_UNITS: f32 = 1.5;"));
+    assert!(include_str!("../../../assets/shaders/shadow_common.wesl").contains("const SOFT_EDGE_UNITS: f32 = 1.5;"));
 }
 
 #[test]

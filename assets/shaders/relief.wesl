@@ -97,18 +97,3 @@ fn base_relief(in: VertexOutput, pbr_input: pbr_types::PbrInput, normal: vec3<f3
     return normal;
 }
 }
-
-struct Relief {
-    normal: vec3<f32>,
-    gloss: f32,
-    shininess: f32,
-}
-
-fn highlight(relief: Relief, to_light: vec3<f32>, eye: vec3<f32>) -> f32 {
-    let facing = dot(relief.normal, to_light);
-    if facing <= 0.0 || relief.gloss <= 0.0 {
-        return 0.0;
-    }
-    let halfway = normalize(to_light + eye);
-    return relief.gloss * pow(max(dot(relief.normal, halfway), 0.0), relief.shininess) * saturate(4.0 * facing);
-}

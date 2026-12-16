@@ -3,7 +3,7 @@ use rustc_hash::FxHashMap;
 
 use super::atlas::FACE_AXES;
 
-/// Mirrors `lamp_tiles.wesl`; a square's corner is stored in these units, 8 bits an axis.
+/// A square's corner is stored in these units, 8 bits an axis.
 pub(super) const DETAIL_UNIT: u32 = 64;
 const LEVELS: usize = 5;
 const ROOTS_ACROSS: u32 = 16;
@@ -298,14 +298,8 @@ impl FaceBook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gpu::shaders::shader_const;
 
     const SIDE: u32 = 8192;
-
-    #[test]
-    fn the_shader_reads_a_detail_corner_in_the_same_unit() {
-        assert_eq!(shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_tiles.wesl")), "DETAIL_UNIT"), f64::from(DETAIL_UNIT));
-    }
 
     fn lamp(number: u32, at: Vec3) -> FaceLamp {
         FaceLamp { number, at, spot: None, reach: [1600.0; 6], plain_face: 64, ahead: None }

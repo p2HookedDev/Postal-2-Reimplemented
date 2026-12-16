@@ -10,10 +10,11 @@ import package::p2_render::dynamic_light::dynamic_light;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 import package::p2_render::modern::{is_modern, is_see_through};
-import package::p2_render::sun_shadow::{sun_found, sun_index, world_lookup};
+import package::p2_render::sun_shadow::{sun_found, sun_index};
+import package::p2_render::shadow_common::world_lookup;
 import package::p2_render::surface::{modern_light, modern_surface, pooled_unlit};
 import package::p2_render::color::{to_display, to_linear};
-import package::p2_render::layer_bindings::{apply_layers_uv, combined_base, divides, fogged_light, light_pass_fog, lit_color, moved_base_uv, moved_rows, moving_base, post_lighting, transformed_uv, MOVING_BASE};
+import package::p2_render::layer_bindings::{apply_layers_uv, clear_texel, combined_base, divides, fogged_light, light_pass_fog, lit_color, moved_base_uv, moved_rows, moving_base, post_lighting, transformed_uv, MOVING_BASE};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::glow::tag_glow;
 
@@ -49,6 +50,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 }
 @if(MAY_DISCARD && !DEBUG_VIEWS)
     _ = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, color);
+@if((P2_SEE_THROUGH || BLEND_PREMULTIPLIED_ALPHA) && !DEBUG_VIEWS) {
+    if clear_texel(in, pbr_input.material.flags, color, layers.blend.y) {
+        discard;
+    }
+}
 @if(VERTEX_COLORS) {
     var light = in.color.rgb;
     let normal = normalize(pbr_input.world_normal);

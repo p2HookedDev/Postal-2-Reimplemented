@@ -2,11 +2,9 @@ import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::modern_base::{DIELECTRIC_F0, LUMINANCE, LampLight, MODERN_ON, NO_GLOSS, fresnel_five, ggx, modern_bits, to_eye};
 import package::p2_render::sun_shadow::{SKY_FACING_FADE, casts_shadow, is_sun, sun_index};
 import bevy_pbr::render::{
-    mesh_view_bindings::{view, lights},
+    mesh_view_bindings::lights,
     pbr_types,
 };
-@if(SCREEN_SPACE_AMBIENT_OCCLUSION)
-import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
 
 const AO_STRENGTH: f32 = 0.8;
 
@@ -253,16 +251,6 @@ fn with_light(lit: vec3<f32>, color: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
         return lit;
     }
     return to_linear(to_display(lit) + to_display(color) * light);
-}
-
-fn ambient_occlusion(frag_coord: vec2<f32>) -> f32 {
-@if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
-    let ssao = textureLoad(screen_space_ambient_occlusion_texture, vec2<i32>(frag_coord - view.viewport.xy), 0i).r;
-    return mix(1.0, ssao, AO_STRENGTH);
-}
-@else {
-    return 1.0;
-}
 }
 
 fn actor_highlight(diffuse: vec3<f32>, normal: vec3<f32>, to_light: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {

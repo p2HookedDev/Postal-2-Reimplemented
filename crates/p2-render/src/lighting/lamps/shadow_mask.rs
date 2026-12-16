@@ -182,7 +182,7 @@ fn size_mask(mut mask: ResMut<ShadowMask>, cameras: Query<(&Camera, Has<NormalPr
 }
 
 fn follow_softness(settings: Option<Res<Settings>>, mut mask: ResMut<ShadowMask>) {
-    let softness = modern_level(settings.as_deref(), ModernLevel::ShadowFilter);
+    let softness = modern_level(settings.as_deref(), ModernLevel::ShadowSoftness);
     if mask.softness != softness {
         mask.softness = softness;
     }
@@ -319,9 +319,9 @@ fn queue_mask_pipeline(
                 label: Some(LABEL.into()),
                 layout: vec![sun.clone(), layout.clone()],
                 shader: MASK_SHADER,
-                shader_defs: [Some(MASK_PASS_DEF), Some("DEPTH_PREPASS"), Some(key.filter), crate::gpu::shaders::shadow_softness_def(key.softness).map(crate::gpu::shaders::ShaderDef::name)]
+                shader_defs: [MASK_PASS_DEF, "DEPTH_PREPASS", key.filter]
                     .into_iter()
-                    .flatten()
+                    .chain(crate::gpu::shaders::shadow_softness_defs(key.softness).iter().map(|def| def.name()))
                     .map(Into::into)
                     .collect(),
                 entry_point: Some("shade".into()),
@@ -338,7 +338,7 @@ fn unmark_mask(mask: Res<ShadowMask>, images: Res<RenderAssets<GpuImage>>, queue
 
 fn ready_pipeline<'a>(pipeline: &MaskPipeline, cache: &'a PipelineCache, key: MaskKey) -> Option<&'a ComputePipeline> {
     let ready = |key: &MaskKey| pipeline.pipelines.get(key).and_then(|id| cache.get_compute_pipeline(*id));
-    ready(&key).or_else(|| (0..=3).map(|softness| MaskKey { softness, ..key }).find_map(|key| ready(&key)))
+    ready(&key).or_else(|| (0..=2).map(|softness| MaskKey { softness, ..key }).find_map(|key| ready(&key)))
 }
 
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]

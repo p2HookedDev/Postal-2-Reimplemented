@@ -13,9 +13,6 @@ const CACHED_BLOCK: f32 = 18.0;
 const CACHED_GROUP: u32 = 4u;
 @if(CACHED_LAMPS)
 const VISIBLE_LEAST: f32 = 0.004;
-// A cached texel spans 16 units and blurs shadow edges, so partly lit texels read the lamp's tile per pixel.
-@if(CACHED_LAMPS)
-const CACHED_LIT: f32 = 1.0 - VISIBLE_LEAST;
 @if(CACHED_LAMPS)
 const SKY_BLOCKS_A_ROW: u32 = 227u;
 

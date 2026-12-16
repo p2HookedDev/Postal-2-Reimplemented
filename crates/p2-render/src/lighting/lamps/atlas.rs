@@ -27,12 +27,11 @@ use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 
 use super::{LAMP_SHADOW_SPAN, LampAtlas, LampBrightness};
-use super::book::{BookHeader, LampRecord, LampState};
+use super::book::{BookHeader, LampRecord, LampState, states_bytes};
 use super::cells::BOOK_WIDTH;
-use super::pages::PAGE_TEXELS;
+use super::pages::{PAGE_TEXELS, pixel_band};
 use super::faces::{DETAIL_UNIT, FaceSlot, atlas_height};
 use super::mover_pass::{NEAREST, pipeline, view_rows};
-use crate::gpu::screen_pass::shader_bytes;
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
 use crate::world::level_collision::{MaskedCaster, StaticCollision};
 use crate::world::view::ChildCamera;
@@ -44,7 +43,7 @@ const LABEL: &str = "lamp atlas";
 const FACE_UNIFORM: Option<NonZero<u64>> = NonZero::new(96);
 const IDENTITY_CROP: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
 
-/// Constants here mirror `lamp_tiles.wesl`; a tile's corner is stored in 8 bits an axis.
+/// `lamp_visibility.wesl` reads a tile's corner in 8 bits an axis.
 pub(super) const ATLAS_UNITS: u32 = 128;
 const ATLAS_ROWS: u32 = ATLAS_UNITS * 3 / 4;
 const TOP_LEVEL: u32 = 3;
@@ -72,7 +71,7 @@ impl Tile {
     }
 }
 
-fn wanted_level(radius: f32) -> u32 {
+pub(super) fn wanted_level(radius: f32) -> u32 {
     if radius <= 256.0 {
         1
     } else if radius <= 1024.0 {
@@ -117,7 +116,6 @@ fn pack(radii: &[f32]) -> Vec<Option<Tile>> {
     tiles
 }
 
-pub(crate) const OPEN_POLYGONS: u32 = poly_flags::INVISIBLE | poly_flags::PORTAL | poly_flags::FAKE_BACKDROP | poly_flags::MASKED | poly_flags::TRANSLUCENT;
 
 pub(crate) fn terrain_triangles(terrain: &Terrain) -> impl Iterator<Item = [[f32; 3]; 3]> + '_ {
     let (width, height) = (terrain.width, terrain.height);
@@ -143,7 +141,6 @@ fn box_near_sphere(Bounds { min, max }: Bounds, center: [f32; 3], radius: f32) -
 struct LampDraw {
     position: [f32; 3],
     radius: f32,
-    tile: Tile,
     first: u32,
     count: u32,
 }
@@ -186,6 +183,14 @@ pub(super) struct LampBake {
     header: Option<BookHeader>,
     #[serde(skip)]
     places: Vec<(Vec3, f32)>,
+    #[serde(skip)]
+    cells: Vec<u32>,
+    /// For each lamp, the lamp whose pages hold its shadow.
+    #[serde(skip)]
+    owners: Vec<u32>,
+    /// The lamps whose shadow another lamp's pages hold, with that lamp: (owner, lamp).
+    #[serde(skip)]
+    joined: Vec<(u32, u32)>,
 }
 
 impl LampBake {
@@ -204,9 +209,41 @@ impl LampBake {
         self.masked_indices = (0..self.masked_vertices.len() as u32).collect();
     }
 
-    pub(super) fn keep_book(&mut self, header: BookHeader, records: &[LampRecord]) {
+    pub(super) fn keep_book(&mut self, header: BookHeader, records: &[LampRecord], cells: &[u32]) {
         self.header = Some(header);
         self.places = records.iter().map(|record| (record.position, record.radius)).collect();
+        self.cells = cells.to_vec();
+        self.owners = records.iter().map(|record| record.shadow_owner).collect();
+        self.joined = (0u32..).zip(&self.owners).filter(|&(lamp, &owner)| owner != lamp).map(|(lamp, &owner)| (owner, lamp)).collect();
+    }
+
+    pub(super) fn shadow_owner(&self, lamp: u32) -> u32 {
+        self.owners.get(lamp as usize).copied().unwrap_or(lamp)
+    }
+
+    /// Whether any lamp whose shadow `owner`'s pages hold lights a point of the box.
+    pub(super) fn casts_from(&self, owner: u32, low: Vec3, high: Vec3) -> bool {
+        self.lights(owner, low, high) || self.joined.iter().any(|&(held_by, lamp)| held_by == owner && self.lights(lamp, low, high))
+    }
+
+    /// Whether a lamp cell the box reaches lists the lamp. A lamp none of them lists gives no light to any point of
+    /// the box, so nothing in the box casts a shadow from it.
+    pub(super) fn lights(&self, lamp: u32, low: Vec3, high: Vec3) -> bool {
+        let Some(header) = self.header.as_ref().filter(|_| !self.cells.is_empty()) else { return true };
+        let sides = header.grid_sides;
+        let cell = |at: Vec3| ((at - header.grid_origin) / header.cell).floor();
+        let (first, last) = (cell(low).max(Vec3::ZERO), cell(high).min(sides.as_vec3() - 1.0));
+        if first.cmpgt(last).any() {
+            return false;
+        }
+        let (first, last) = (first.as_uvec3(), last.as_uvec3());
+        let lists = |x: u32, y: u32, z: u32| {
+            let at = 2 * ((z * sides.y + y) * sides.x + x) as usize;
+            let (Some(&start), Some(&count)) = (self.cells.get(at), self.cells.get(at + 1)) else { return false };
+            let Some(start) = start.checked_sub(header.cells_start) else { return false };
+            self.cells.get(start as usize..(start + count) as usize).is_some_and(|lamps| lamps.contains(&lamp))
+        };
+        (first.z..=last.z).any(|z| (first.y..=last.y).any(|y| (first.x..=last.x).any(|x| lists(x, y, z))))
     }
 
     pub(super) fn ready_header(&self) -> Option<BookHeader> {
@@ -246,8 +283,12 @@ impl LampBake {
     }
 
     pub(super) fn drawn(&self, unit: u32) -> impl Iterator<Item = Option<(u32, &[u32])>> {
-        let mut draws = self.draws.iter();
-        self.tiles.iter().map(move |tile| tile.and_then(|_| draws.next()).map(|draw| (draw.tile.size(unit), &self.indices[draw.first as usize..(draw.first + draw.count) as usize])))
+        self.plain().map(move |plain| plain.map(|(_, draw, tile)| (tile.size(unit), &self.indices[draw.first as usize..(draw.first + draw.count) as usize])))
+    }
+
+    /// For each lamp, its draw's index, the draw and the tile when it has a plain tile.
+    fn plain(&self) -> impl Iterator<Item = Option<(usize, &LampDraw, Tile)>> {
+        self.tiles.iter().zip(&self.draw_index).map(|(&tile, &draw)| Some((draw?, &self.draws[draw?], tile?)))
     }
 }
 
@@ -296,19 +337,18 @@ mod whole_triangles {
     }
 }
 
-fn draw_index(tiles: &[Option<Tile>]) -> Vec<Option<usize>> {
-    let mut next = 0;
-    tiles.iter().map(|tile| tile.map(|_| { next += 1; next - 1 })).collect()
-}
-
-pub(super) fn lamp_bake(triangles: &[[[f32; 3]; 3]], masked: &[MaskedCaster], lamps: &[([f32; 3], f32)]) -> LampBake {
+/// `owners`: each lamp's shadow owner, all lamps their own when empty. Every owner gets its casters for the page pool,
+/// tile or not; another lamp only for its plain tile.
+pub(super) fn lamp_bake(triangles: &[[[f32; 3]; 3]], masked: &[MaskedCaster], lamps: &[([f32; 3], f32)], owners: &[u32]) -> LampBake {
     let radii: Vec<f32> = lamps.iter().map(|&(_, radius)| radius).collect();
     let tiles = pack(&radii);
     let tree = p2_collision::TriangleTree::new(triangles);
     let caster_bounds: Vec<_> = masked.iter().map(|caster| point_bounds(caster.triangles.iter().flatten().copied())).collect();
     let near = super::on_threads(lamps.len(), |lamp| {
         let (position, radius) = lamps[lamp];
-        tiles[lamp]?;
+        if tiles[lamp].is_none() && owners.get(lamp).is_some_and(|&owner| owner as usize != lamp) {
+            return None;
+        }
         let mut found = Vec::new();
         tree.any(position.map(|c| c - radius).into(), position.map(|c| c + radius).into(), |index| {
             if box_near_sphere(point_bounds(triangles[index]), position, radius) {
@@ -334,10 +374,12 @@ pub(super) fn lamp_bake(triangles: &[[[f32; 3]; 3]], masked: &[MaskedCaster], la
     let mut indices = Vec::new();
     let mut draws = Vec::new();
     let (mut masked_triangles, mut masked_ranges) = (Vec::new(), Vec::new());
-    for ((&(position, radius), tile), near) in lamps.iter().zip(&tiles).zip(near) {
-        let (Some(tile), Some((own, groups))) = (*tile, near) else { continue };
+    let mut draw_index = Vec::with_capacity(lamps.len());
+    for (&(position, radius), near) in lamps.iter().zip(near) {
+        draw_index.push(near.is_some().then_some(draws.len()));
+        let Some((own, groups)) = near else { continue };
         let lamp = draws.len();
-        draws.push(LampDraw { position, radius, tile, first: indices.len() as u32, count: own.len() as u32 });
+        draws.push(LampDraw { position, radius, first: indices.len() as u32, count: own.len() as u32 });
         indices.extend(own);
         for (group, near) in groups {
             let (first, count) = (masked_triangles.len() as u32 * 3, near.len() as u32 * 3);
@@ -349,7 +391,7 @@ pub(super) fn lamp_bake(triangles: &[[[f32; 3]; 3]], masked: &[MaskedCaster], la
         vertices: Vec::new(),
         indices,
         draws,
-        draw_index: draw_index(&tiles),
+        draw_index,
         tiles,
         masked_vertices: Vec::new(),
         masked_indices: Vec::new(),
@@ -358,6 +400,9 @@ pub(super) fn lamp_bake(triangles: &[[[f32; 3]; 3]], masked: &[MaskedCaster], la
         masked_images: Vec::new(),
         header: None,
         places: Vec::new(),
+        cells: Vec::new(),
+        owners: Vec::new(),
+        joined: Vec::new(),
     };
     bake.restore(triangles, masked);
     bake
@@ -365,7 +410,7 @@ pub(super) fn lamp_bake(triangles: &[[[f32; 3]; 3]], masked: &[MaskedCaster], la
 
 pub(crate) fn world_triangles(collision: &StaticCollision, origin: Vec3) -> Vec<[[f32; 3]; 3]> {
     let moved = |point: [f32; 3]| -> [f32; 3] { (Vec3::from(p2_bevy_assets::to_bevy(Vector::from(point))) + origin).into() };
-    let bsp = collision.model.polygons().into_iter().filter(|polygon| polygon.poly_flags & OPEN_POLYGONS == 0).flat_map(|polygon| {
+    let bsp = collision.model.polygons().into_iter().filter(|polygon| polygon.poly_flags & poly_flags::OPEN == 0).flat_map(|polygon| {
         fan_triangles(polygon.positions.len()).map(|[a, b, c]| [polygon.positions[a], polygon.positions[b], polygon.positions[c]]).collect::<Vec<_>>()
     });
     bsp.chain(collision.lamp_casters.iter().copied()).chain(collision.terrains.iter().flat_map(terrain_triangles)).map(|triangle| triangle.map(moved)).collect()
@@ -412,11 +457,11 @@ fn face_uniform(bytes: &mut Vec<u8>, draw: &LampDraw, axes: [[f32; 3]; 3], size:
     push_face(bytes, view_rows(axes, draw.position, draw.radius, size, 1.0, 0.0), IDENTITY_CROP);
 }
 
-fn plain_uniforms(draws: &[LampDraw], unit: u32) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(draws.len() * 6 * FACE_STRIDE as usize);
-    for draw in draws {
+fn plain_uniforms(bake: &LampBake, unit: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for (_, draw, tile) in bake.plain().flatten() {
         for axes in FACE_AXES {
-            face_uniform(&mut bytes, draw, axes, draw.tile.size(unit));
+            face_uniform(&mut bytes, draw, axes, tile.size(unit));
         }
     }
     bytes
@@ -627,6 +672,7 @@ struct StatesData {
     pool: Vec4,
     plain: Vec4,
     lamps: Vec<LampState>,
+    overlay_of: Vec<u32>,
 }
 
 #[derive(Resource, Default)]
@@ -643,8 +689,15 @@ impl LampStates {
         if self.key != Some(key) {
             self.key = Some(key);
             self.data.lamps = vec![LampState { brightness: 1.0, ..LampState::default() }; bake.places.len()];
+            self.data.overlay_of.clear();
             self.dirty = true;
         }
+    }
+
+    pub(super) fn record_overlays(&mut self, bake: &Arc<LampBake>, states: AssetId<ShaderBuffer>, overlay_of: Vec<u32>) {
+        self.follow(bake, states);
+        self.dirty |= self.data.overlay_of != overlay_of;
+        self.data.overlay_of = overlay_of;
     }
 
     pub(super) fn lamp(&mut self, bake: &Arc<LampBake>, states: AssetId<ShaderBuffer>, lamp: u32) -> Option<&mut LampState> {
@@ -687,8 +740,8 @@ pub(super) fn write_lamp_states(
     for (state, &(position, radius)) in states.data.lamps.iter_mut().zip(&bake.places) {
         state.fade = eye_fade(position, radius, eye.truncate());
     }
-    (states.data.eye, states.data.pool, states.data.plain) = (eye, pool, Vec4::new((atlas.side / ATLAS_UNITS) as f32, 0.0, 0.0, 0.0));
-    queue.write_buffer(&gpu.buffer, 0, &[shader_bytes(&[states.data.eye, states.data.pool, states.data.plain]), shader_bytes(&states.data.lamps)].concat());
+    (states.data.eye, states.data.pool, states.data.plain) = (eye, pool, Vec4::new((atlas.side / ATLAS_UNITS) as f32, f32::from(u8::from(pixel_band(atlas.pool.x))), 0.0, 0.0));
+    queue.write_buffer(&gpu.buffer, 0, &states_bytes(&[states.data.eye, states.data.pool, states.data.plain], &states.data.lamps, &states.data.overlay_of));
     (states.dirty, states.written) = (false, Some((gpu.buffer.id(), eye, pool)));
 }
 
@@ -750,7 +803,7 @@ pub(super) fn draw_lamp_atlas(
         let vertex_buffer = |label: &'static str, bytes: Vec<u8>| device.create_buffer_with_data(&BufferInitDescriptor { label: Some(label), contents: &bytes, usage: BufferUsages::VERTEX });
         let buffers = gpu.buffers.insert(AtlasBuffers {
             bake: key.0,
-            faces: faces("lamp atlas faces", plain_uniforms(&bake.draws, unit)),
+            faces: faces("lamp atlas faces", plain_uniforms(bake, unit)),
             vertices: vertex_buffer("lamp atlas vertices", bytes_of(&bake.vertices)),
             indices: index_buffer(&bake.indices),
             masked: (!bake.masked_indices.is_empty()).then(|| (vertex_buffer("lamp atlas masked vertices", bytes_of(&bake.masked_vertices)), index_buffer(&bake.masked_indices))),
@@ -758,16 +811,16 @@ pub(super) fn draw_lamp_atlas(
         });
         plain.2.extend(bake.lamps_using(|group| had.get(group) == Some(&false) && buffers.image_groups[group].is_some()));
         let jobs: Vec<TileJob> = bake
-            .draws
-            .iter()
-            .enumerate()
-            .map(|(lamp, draw)| TileJob {
+            .plain()
+            .flatten()
+            .zip(0u64..)
+            .map(|((lamp, draw, tile), at)| TileJob {
                 lamp,
                 faces: &buffers.faces,
                 views: (0..6)
                     .map(|face| {
-                        let (x, y) = face_corner(draw.tile, face, unit);
-                        FaceView { uniform: ((lamp as u64 * 6 + u64::from(face)) * FACE_STRIDE) as u32, x, y, size: draw.tile.size(unit) }
+                        let (x, y) = face_corner(tile, face, unit);
+                        FaceView { uniform: ((at * 6 + u64::from(face)) * FACE_STRIDE) as u32, x, y, size: tile.size(unit) }
                     })
                     .collect(),
                 range: draw.first..draw.first + draw.count,
@@ -832,10 +885,10 @@ mod tests {
 
     #[test]
     fn the_shader_reads_the_atlas_as_it_is_drawn() {
-        let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_tiles.wesl"));
-        assert_eq!(shader_const(shader, "ATLAS_UNITS"), f64::from(ATLAS_UNITS));
+        let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_visibility.wesl"));
         assert_eq!(shader_const(shader, "ATLAS_GUARD") as f32, GUARD_TEXELS);
         assert_eq!(shader_const(shader, "ATLAS_UNMAPPED"), f64::from(UNMAPPED_LEVEL));
+        assert!(shader_const(shader, "LAMP_EDGE_MOST_TEXELS") + 1.0 <= shader_const(shader, "ATLAS_GUARD"));
     }
 
     #[test]
@@ -843,9 +896,27 @@ mod tests {
         let size = FACE_UNIFORM.map_or(0, NonZero::get);
         crate::gpu::shader_layouts::assert_layout(FILE, "Face", size, &["x", "y", "z", "lamp", "terms", "crop"]);
         let near = [[10.0, 0.0, 0.0], [10.0, 5.0, 0.0], [10.0, 0.0, 5.0]];
-        let bytes = plain_uniforms(&lamp_bake(&[near], &[], &[([0.0; 3], 100.0)]).draws, 32);
+        let bytes = plain_uniforms(&lamp_bake(&[near], &[], &[([0.0; 3], 100.0)], &[]), 32);
         let crop: Vec<f32> = bytes[80..size as usize].chunks(4).map(|value| f32::from_le_bytes(value.try_into().unwrap())).collect();
         assert_eq!(crop, IDENTITY_CROP);
+    }
+
+    #[test]
+    fn a_lamp_lights_a_box_when_a_cell_the_box_reaches_lists_it() {
+        let mut bake = lamp_bake(&[], &[], &[], &[]);
+        let inside = |x: f32| (Vec3::new(x, 10.0, 10.0), Vec3::new(x + 10.0, 20.0, 20.0));
+        let lights = |bake: &LampBake, lamp: u32, (low, high): (Vec3, Vec3)| bake.lights(lamp, low, high);
+        assert!(lights(&bake, 4, inside(10.0)), "no cell lists kept: nothing is ruled out");
+        let header = BookHeader { cell: 100.0, grid_sides: bevy::math::UVec3::new(2, 1, 1), cells_start: 10, ..BookHeader::default() };
+        let records = [0, 1, 2, 3, 4, 4].map(|shadow_owner| LampRecord { shadow_owner, ..LampRecord::default() });
+        bake.keep_book(header, &records, &[14, 2, 0, 0, 3, 5]);
+        assert!(lights(&bake, 3, inside(10.0)) && lights(&bake, 5, inside(10.0)) && !lights(&bake, 4, inside(10.0)));
+        assert_eq!((bake.shadow_owner(5), bake.shadow_owner(3), bake.shadow_owner(9)), (4, 3, 9));
+        let (low, high) = inside(10.0);
+        assert!(bake.casts_from(4, low, high) && !bake.casts_from(2, low, high), "a lamp's pages take what the lamps sharing them light");
+        assert!(!lights(&bake, 3, inside(110.0)), "the second cell lists no lamp");
+        assert!(lights(&bake, 3, inside(95.0)), "a box over both cells takes the first cell's lamps");
+        assert!(lights(&bake, 3, inside(-5.0)) && !lights(&bake, 3, inside(-50.0)) && !lights(&bake, 3, inside(250.0)), "outside the grid no lamp is listed");
     }
 
     #[test]
@@ -888,8 +959,21 @@ mod tests {
     }
 
     #[test]
-    fn a_lamp_without_a_tile_is_in_no_draw_and_the_rest_keep_their_order() {
-        assert_eq!(draw_index(&[Some(Tile { x: 0, y: 0, level: 0 }), None, Some(Tile { x: 3, y: 0, level: 0 })]), [Some(0), None, Some(1)]);
+    fn every_owner_with_casters_gets_a_range() {
+        let near = [[10.0, 0.0, 0.0], [10.0, 5.0, 0.0], [10.0, 0.0, 5.0]];
+        let lamps = vec![([0.0; 3], 100.0); 2100];
+        let owners: Vec<u32> = (0..2100).map(|lamp| lamp - lamp % 2).collect();
+        let bake = lamp_bake(&[near], &[], &lamps, &owners);
+        let tiled = bake.tiles.iter().flatten().count();
+        assert!(tiled < lamps.len() && bake.tiles[..tiled].iter().all(Option::is_some), "the packer ran out after {tiled}");
+        for lamp in 0..lamps.len() as u32 {
+            let owner = lamp % 2 == 0;
+            let has_tile = bake.tiles[lamp as usize].is_some();
+            assert_eq!(bake.casters(lamp).map(|casters| casters.solid.len()), (owner || has_tile).then_some(3), "lamp {lamp}");
+        }
+        let plain: Vec<bool> = bake.drawn(32).map(|drawn| drawn.is_some()).collect();
+        assert_eq!(plain, bake.tiles.iter().map(Option::is_some).collect::<Vec<_>>(), "plain draws keep their own lamps");
+        assert_eq!(bake.plain().flatten().count(), tiled);
     }
 
     #[test]
@@ -902,10 +986,10 @@ mod tests {
     #[test]
     fn the_atlas_ends_under_the_tiles_it_holds() {
         let near = [[10.0, 0.0, 0.0], [10.0, 5.0, 0.0], [10.0, 0.0, 5.0]];
-        assert_eq!(lamp_bake(&[near], &[], &[([0.0; 3], 5000.0)]).atlas_height(16384), 2048 + 4096);
-        assert_eq!(lamp_bake(&[near], &[], &[([0.0; 3], 100.0); 2]).atlas_height(16384), 1024 + 4096);
-        assert_eq!(lamp_bake(&[near], &[], &[]).atlas_height(4096), 1024);
-        assert_eq!(lamp_bake(&[near], &[], &vec![([0.0; 3], 5000.0); 504]).atlas_height(8192), 8192);
+        assert_eq!(lamp_bake(&[near], &[], &[([0.0; 3], 5000.0)], &[]).atlas_height(16384), 2048 + 4096);
+        assert_eq!(lamp_bake(&[near], &[], &[([0.0; 3], 100.0); 2], &[]).atlas_height(16384), 1024 + 4096);
+        assert_eq!(lamp_bake(&[near], &[], &[], &[]).atlas_height(4096), 1024);
+        assert_eq!(lamp_bake(&[near], &[], &vec![([0.0; 3], 5000.0); 504], &[]).atlas_height(8192), 8192);
     }
 
     #[test]
@@ -925,7 +1009,7 @@ mod tests {
             MaskedCaster { image: Handle::default(), cutoff: 0.5, triangles: vec![leaf(5.0), leaf(950.0), leaf(-40.0)] },
             MaskedCaster { image: Handle::default(), cutoff: 0.25, triangles: vec![leaf(1990.0), leaf(15.0)] },
         ];
-        let fresh = lamp_bake(&world, &masked, &[([0.0; 3], 100.0), ([2000.0, 0.0, 0.0], 50.0), ([0.0; 3], 0.0)]);
+        let fresh = lamp_bake(&world, &masked, &[([0.0; 3], 100.0), ([2000.0, 0.0, 0.0], 50.0), ([0.0; 3], 0.0)], &[]);
         assert_eq!(fresh.masked_vertices.len(), 12);
         let stored = postcard::to_stdvec(&fresh).unwrap();
         let mut loaded: LampBake = postcard::from_bytes(&stored).unwrap();
@@ -941,7 +1025,7 @@ mod tests {
     fn a_lamp_gets_only_triangles_in_its_reach() {
         let near = [[10.0, 0.0, 0.0], [10.0, 5.0, 0.0], [10.0, 0.0, 5.0]];
         let far = [[900.0, 0.0, 0.0], [900.0, 5.0, 0.0], [900.0, 0.0, 5.0]];
-        let bake = lamp_bake(&[far, near], &[], &[([0.0; 3], 100.0)]);
+        let bake = lamp_bake(&[far, near], &[], &[([0.0; 3], 100.0)], &[]);
         assert_eq!(bake.draws[0].count, 3);
         assert_eq!(bake.indices, [3, 4, 5]);
         assert_eq!(bake.vertices.len(), 6);

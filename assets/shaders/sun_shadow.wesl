@@ -7,32 +7,10 @@ import bevy_pbr::render::{
 import package::p2_render::sun_levels::{
     LevelAtlas, LevelRecord, LevelSource, atlas_quad, level_atlas, level_count, level_local, level_meta, level_record, level_rows_xy, level_tap, level_xy, sky_tap,
 };
+import package::p2_render::shadow_common::{
+    SHADOW_BIAS, SHADOW_NORMAL_OFFSET, SOFT_EDGE_DISK, SOFT_EDGE_LEAST_TEXELS, SOFT_EDGE_MOST_TEXELS, SOFT_EDGE_TAPS, SOFT_EDGE_UNITS, SUN_FACING_FADE, ShadowLookup, held_lookup, shadow_tilt, vogel_tap, world_lookup,
+};
 
-const SHADOW_BIAS: f32 = 1.0;
-const SHADOW_NORMAL_OFFSET: f32 = 1.5;
-@if(SHADOW_SOFTER)
-const SOFT_EDGE_UNITS: f32 = 8.0;
-@if(SHADOW_SOFT && !SHADOW_SOFTER)
-const SOFT_EDGE_UNITS: f32 = 4.0;
-@if(!SHADOW_SOFT && !SHADOW_SOFTER)
-const SOFT_EDGE_UNITS: f32 = 1.5;
-const SOFT_EDGE_LEAST_TEXELS: f32 = 0.75;
-const SOFT_EDGE_MOST_TEXELS: f32 = 8.0;
-const SOFT_EDGE_TAPS: i32 = 12;
-const SOFT_EDGE_DISK: array<vec2<f32>, 12> = array<vec2<f32>, 12>(
-    vec2(0.204124145, 0.000000000),
-    vec2(-0.260699246, 0.238821907),
-    vec2(0.039904120, -0.454687799),
-    vec2(0.328594758, 0.428593224),
-    vec2(-0.603011434, -0.106664010),
-    vec2(0.571224959, -0.363366728),
-    vec2(-0.191062876, 0.710747244),
-    vec2(-0.364379602, -0.701589271),
-    vec2(0.790556879, 0.288709464),
-    vec2(-0.822442295, 0.339492767),
-    vec2(0.396471272, -0.847236998),
-    vec2(0.292982695, 0.934074127),
-);
 const SHADOW_SLOPE_CAP_TEXELS: f32 = 16.0;
 const LEVEL_FADE_FROM: f32 = 0.45;
 const LEVEL_USABLE: f32 = 0.75;
@@ -40,7 +18,6 @@ const SHADOW_NORMAL_OFFSET_MOST: f32 = 8.0;
 const LAST_LEVEL_FADE_FROM: f32 = 0.55;
 const LAST_LEVEL_FADE_TO: f32 = 0.74;
 const MOVER_FADE_FROM: f32 = 0.8;
-const SUN_FACING_FADE: f32 = 0.05;
 const SKY_FACING_FADE: f32 = 0.1;
 const SKY_KERNEL_TEXELS: f32 = 2.0;
 const SKY_FLAT_MOST: f32 = 0.005;
@@ -53,36 +30,6 @@ const SUN_OVERLAP: f32 = 0.1;
 
 const HELD_EDGE_LEAST_TEXELS: f32 = 2.75;
 const HELD_EDGE_TAPS: i32 = 20;
-const GOLDEN_ANGLE: f32 = 2.3999632;
-
-struct ShadowLookup {
-    offset: f32,
-    sky: f32,
-    seed: vec2<f32>,
-}
-
-fn world_lookup() -> ShadowLookup {
-    return ShadowLookup(1.0, 1.0, vec2(0.0));
-}
-
-// Only the first-person weapon's overlay pipelines make a held lookup (offset 0), so others compile its paths out.
-fn held_lookup(lookup: ShadowLookup) -> bool {
-@if(OVERLAY_ACTOR) {
-    return lookup.offset == 0.0;
-}
-@else {
-    return false;
-}
-}
-
-fn disk_turn(seed: vec2<f32>) -> f32 {
-    return 6.2831853 * fract(52.9829189 * fract(dot(seed, vec2(0.06711056, 0.00583715))));
-}
-
-fn vogel_tap(tap: i32, count: i32, turn: f32) -> vec2<f32> {
-    let angle = f32(tap) * GOLDEN_ANGLE + turn;
-    return vec2(cos(angle), sin(angle)) * sqrt((f32(tap) + 0.5) / f32(count));
-}
 
 fn casts_shadow(i: u32) -> bool {
     return (lights.directional_lights[i].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
@@ -118,9 +65,9 @@ fn view_z_of(position: vec4<f32>) -> f32 {
     return dot(vec4(view.view_from_world[0].z, view.view_from_world[1].z, view.view_from_world[2].z, view.view_from_world[3].z), position);
 }
 
-// The low sun level reads one hardware tap unless the shadow filter asks for a softer edge.
+// The low sun level reads one hardware tap when Shadow softness is Sharper, or the pipeline has no softness.
 fn sharp_filter() -> bool {
-@if(SHADOW_FILTER_METHOD_HARDWARE_2X2 && !SHADOW_SOFT && !SHADOW_SOFTER && !SHADOW_CONTACT_HARDENING) {
+@if(SHADOW_FILTER_METHOD_HARDWARE_2X2 && (SHADOW_SHARPER || !SHADOW_CONTACT_HARDENING)) {
     return false;
 }
 @else {
@@ -157,6 +104,12 @@ fn shadow_tap(atlas: LevelAtlas, shade: ShadowSource, uv: vec2<f32>, offset: vec
     return sample_shadow_map_hardware(uv + offset, at, i32(lights.directional_lights[shade.sun].depth_texture_base_index + shade.cascade));
 }
 
+// The sun's size as the widening of an edge a unit of a caster's height; Shadow softness halves or doubles it.
+@if(SHADOW_SHARPER)
+const SUN_SPREAD: f32 = 0.01;
+@if(SHADOW_SOFTER)
+const SUN_SPREAD: f32 = 0.04;
+@if(!SHADOW_SHARPER && !SHADOW_SOFTER)
 const SUN_SPREAD: f32 = 0.02;
 const BLOCKER_TAPS: i32 = 8;
 
@@ -177,7 +130,7 @@ fn caster_gap(atlas: LevelAtlas, shade: ShadowSource, uv: vec2<f32>, depth: f32,
     var sum = 0.0;
     var found = 0.0;
     for (var tap = 0; tap < BLOCKER_TAPS; tap++) {
-        let offset = vogel_tap(tap, BLOCKER_TAPS, 0.0) * reach;
+        let offset = vogel_tap(tap, BLOCKER_TAPS) * reach;
         let receiver = depth + dot(offset, slope);
         let stored = raw_depth(atlas, shade, uv + offset);
         if stored > receiver {
@@ -193,8 +146,7 @@ fn caster_gap(atlas: LevelAtlas, shade: ShadowSource, uv: vec2<f32>, depth: f32,
 
 fn cascade_shadow(atlas: LevelAtlas, shade: ShadowSource, position: vec3<f32>, normal: vec3<f32>, sharp: bool, lookup: ShadowLookup) -> f32 {
     let to_sun = shade.to_sun;
-    let facing = dot(normal, to_sun);
-    let tilt = min(sqrt(saturate(1.0 - facing * facing)) / max(facing, 0.1), 4.0);
+    let tilt = shadow_tilt(normal, to_sun);
     let texel_world = shade.texel_world;
     let margin = texel_world * SHADOW_BIAS * (1.0 + 0.5 * tilt);
     let moved = vec4(position + normal * (min(texel_world * SHADOW_NORMAL_OFFSET, SHADOW_NORMAL_OFFSET_MOST) * lookup.offset) + to_sun * (margin * lookup.offset), 1.0);
@@ -227,12 +179,7 @@ fn cascade_shadow(atlas: LevelAtlas, shade: ShadowSource, position: vec3<f32>, n
         rim = (SOFT_EDGE_MOST_TEXELS + 1.0) * texel;
     }
 }
-    let clip = view.clip_from_world * vec4(position, 1.0);
-    let pixel = (clip.xy / clip.w * 0.5 + 0.5) * view.viewport.zw;
-    let turn = disk_turn(pixel);
-    let spin = mat2x2<f32>(cos(turn), sin(turn), -sin(turn), cos(turn));
-    // Turned like the disk: fixed reads miss the same leaf gaps every frame and draw texel squares.
-    let ring = spin * vec2(rim, 0.0);
+    let ring = vec2(rim, 0.0);
     let across = vec2(-ring.y, ring.x);
     let settled = shadow_tap(atlas, shade, local.xy, vec2(0.0), local.z, slope)
         + shadow_tap(atlas, shade, local.xy, ring, local.z, slope)
@@ -252,26 +199,25 @@ fn cascade_shadow(atlas: LevelAtlas, shade: ShadowSource, position: vec3<f32>, n
     }
 }
     if held {
-        let turn = disk_turn(lookup.seed);
         var lit = 0.0;
         for (var tap = 0; tap < HELD_EDGE_TAPS; tap++) {
-            lit += shadow_tap(atlas, shade, local.xy, vogel_tap(tap, HELD_EDGE_TAPS, turn) * radius, local.z, slope);
+            lit += shadow_tap(atlas, shade, local.xy, vogel_tap(tap, HELD_EDGE_TAPS) * radius, local.z, slope);
         }
         return lit / f32(HELD_EDGE_TAPS);
     }
     var lit = 0.0;
-    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[0] * radius, local.z, slope);
-    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[1] * radius, local.z, slope);
-    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[2] * radius, local.z, slope);
-    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[3] * radius, local.z, slope);
-    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[4] * radius, local.z, slope);
-    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[5] * radius, local.z, slope);
-    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[6] * radius, local.z, slope);
-    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[7] * radius, local.z, slope);
-    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[8] * radius, local.z, slope);
-    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[9] * radius, local.z, slope);
-    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[10] * radius, local.z, slope);
-    lit += shadow_tap(atlas, shade, local.xy, spin * SOFT_EDGE_DISK[11] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, SOFT_EDGE_DISK[0] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, SOFT_EDGE_DISK[1] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, SOFT_EDGE_DISK[2] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, SOFT_EDGE_DISK[3] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, SOFT_EDGE_DISK[4] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, SOFT_EDGE_DISK[5] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, SOFT_EDGE_DISK[6] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, SOFT_EDGE_DISK[7] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, SOFT_EDGE_DISK[8] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, SOFT_EDGE_DISK[9] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, SOFT_EDGE_DISK[10] * radius, local.z, slope);
+    lit += shadow_tap(atlas, shade, local.xy, SOFT_EDGE_DISK[11] * radius, local.z, slope);
     return lit / f32(SOFT_EDGE_TAPS);
 }
 

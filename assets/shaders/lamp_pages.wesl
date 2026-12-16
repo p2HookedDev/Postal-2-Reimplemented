@@ -4,6 +4,11 @@ const PAGE_CONTENT: f32 = 126.0;
 const PAGE_APRON: f32 = 1.0;
 const PAGE_BAND: f32 = 0.25;
 const FILTER_TEXELS: f32 = 2.0;
+// A table word: whether a page is held at or above its own, that page's mip and its static slot.
+const WORD_PRESENT: u32 = 0x20000u;
+const WORD_MIP_SHIFT: u32 = 14u;
+const WORD_MIP: u32 = 7u;
+const WORD_SLOT: u32 = 0x3fffu;
 
 struct PagePick {
     mip: u32,
@@ -24,14 +29,17 @@ fn mip_texel(along: f32, levels: u32, mip: u32) -> f32 {
     return 2.0 * along / (PAGE_CONTENT * f32(pages_across(levels, mip)));
 }
 
-// The coarsest mip whose texel still fits the pixel's footprint and the filter's width; near the next mip's edge the
-// pick blends toward it, so a page change fades instead of stepping.
-fn page_pick(along: f32, levels: u32, footprint: f32, width: f32) -> PagePick {
+// The coarsest mip whose texel still fits the pixel's footprint and the filter's width, blending toward the next mip
+// near its edge where the change would show: a pick led by the filter's width changes at a place that sits still in
+// the world; one led by the pixel shifts an edge by half a texel, seen only with texels wider than a pixel (`pixel_band`).
+fn page_pick(along: f32, levels: u32, footprint: f32, width: f32, pixel_band: f32) -> PagePick {
     let finest = mip_texel(along, levels, 0u);
-    let want = max(log2(max(footprint, 1e-6) / finest), log2(max(width, 1e-6) / (FILTER_TEXELS * finest)));
-    let m = clamp(want, 0.0, f32(levels - 1u));
+    let by_pixel = log2(max(footprint, 1e-6) / finest);
+    let by_filter = log2(max(width, 1e-6) / (FILTER_TEXELS * finest));
+    let m = clamp(max(by_pixel, by_filter), 0.0, f32(levels - 1u));
     let mip = min(u32(floor(m)), levels - 1u);
-    let blend = select(saturate((fract(m) - (1.0 - PAGE_BAND)) / PAGE_BAND), 0.0, mip + 1u >= levels);
+    let banded = (pixel_band > 0.0 || by_filter > by_pixel) && mip + 1u < levels;
+    let blend = select(0.0, saturate((fract(m) - (1.0 - PAGE_BAND)) / PAGE_BAND), banded);
     return PagePick(mip, blend);
 }
 

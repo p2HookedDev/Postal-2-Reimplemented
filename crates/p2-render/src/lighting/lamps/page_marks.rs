@@ -13,10 +13,10 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor, BufferId, BufferUsages, CachedComputePipelineId, CommandEncoder, ComputePassDescriptor,
-    ComputePipelineDescriptor, Extent3d, PipelineCache, ShaderStages, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureId, TextureSampleType, TextureUsages, TextureView,
-    TextureViewDescriptor, binding_types,
+    ComputePipelineDescriptor, Extent3d, PipelineCache, RawBufferVec, ShaderStages, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureId, TextureSampleType, TextureUsages,
+    TextureView, TextureViewDescriptor, binding_types,
 };
-use bevy::render::renderer::{RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, ViewQuery};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue, ViewQuery};
 use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::view::{ViewUniform, ViewUniformOffset, ViewUniforms};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
@@ -25,10 +25,15 @@ use bevy::shader::Shader;
 use super::LampAtlas;
 use super::shadow_mask::MASK_PASS_DEF;
 use crate::gpu::shaders::{add_shaders, shadow_filter_def};
-use crate::gpu::stage_encoder::{BeforeMain, BeforeMainPasses, StageEncoder};
+use crate::gpu::stage_encoder::{BeforeMain, BeforeMainPasses, Prepared, StageEncoder};
 use crate::world::view::ChildCamera;
 use crate::world::world_pass::WorldCamera;
 
+const SCATTER_FILE: &str = "page_scatter.wesl";
+const SCATTER_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(SCATTER_FILE);
+const SCATTER_LABEL: &str = "lamp page table scatter";
+const SCATTER_ENTRY: &str = "scatter";
+const SCATTER_GROUP: u32 = 64;
 const FILE: &str = "lamp_page_marks.wesl";
 const MARKS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 const LABEL: &str = "lamp page marks";
@@ -37,7 +42,6 @@ const REQUESTS_LABEL: &str = "lamp page requests";
 const SPAN: &str = "lamp_page_marks";
 const ENTRY: &str = "mark";
 const GROUP_SIDE: u32 = 8;
-const BLOCK_PIXELS: u32 = 1;
 const MOST_REQUESTS: u32 = 16384;
 const WORD_BYTES: u64 = 4;
 const WORD_BITS: u64 = 32;
@@ -94,6 +98,37 @@ struct MarksPipeline {
     id: CachedComputePipelineId,
 }
 
+/// Scatters the page pool's table changes into the lamp lists buffer: one (word, value) list a frame.
+#[derive(Resource)]
+pub(super) struct TableScatter {
+    layout: BindGroupLayoutDescriptor,
+    id: CachedComputePipelineId,
+    list: RawBufferVec<[u32; 2]>,
+}
+
+impl TableScatter {
+    pub(super) fn ready(&self, cache: &PipelineCache) -> bool {
+        cache.get_compute_pipeline(self.id).is_some()
+    }
+
+    /// Uploads `changes` as one list, after a head that counts them, and scatters them in this frame's prepared passes.
+    pub(super) fn scatter(&mut self, changes: &[(u32, u32)], lists: &Buffer, cache: &PipelineCache, device: &RenderDevice, queue: &RenderQueue, stage: &mut StageEncoder<Prepared>) {
+        let Some(pipeline) = cache.get_compute_pipeline(self.id).filter(|_| !changes.is_empty()) else { return };
+        let list = self.list.values_mut();
+        list.clear();
+        list.push([changes.len() as u32, 0]);
+        list.extend(changes.iter().map(|&(word, value)| [word, value]));
+        self.list.reserve(self.list.len().next_power_of_two(), device);
+        self.list.write_buffer(device, queue);
+        let Some(buffer) = self.list.buffer() else { return };
+        let group = device.create_bind_group(SCATTER_LABEL, &cache.get_bind_group_layout(&self.layout), &BindGroupEntries::sequential((buffer.as_entire_binding(), lists.as_entire_binding())));
+        let mut pass = stage.encoder(device).begin_compute_pass(&ComputePassDescriptor { label: Some(SCATTER_LABEL), timestamp_writes: None });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups((changes.len() as u32).div_ceil(SCATTER_GROUP), 1, 1);
+    }
+}
+
 #[derive(Default)]
 struct MarkGroups {
     marks: Option<(BufferId, Buffer)>,
@@ -106,12 +141,12 @@ pub(super) struct PageMarksPlugin;
 
 impl Plugin for PageMarksPlugin {
     fn build(&self, app: &mut App) {
-        add_shaders(app, [FILE]);
+        add_shaders(app, [FILE, SCATTER_FILE]);
         let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
         render
             .init_resource::<PageRequests>()
             .add_systems(RenderStartup, init_marks)
-            .add_systems(Render, read_requests.in_set(RenderSystems::PrepareResources))
+            .add_systems(Render, read_requests.in_set(RenderSystems::PrepareResources).before(super::LampRenderSystems::Pages))
             .add_systems(RenderGraph, map_requests.in_set(RenderGraphSystems::Finish))
             .add_systems(Core3d, mark_pages.in_set(BeforeMainPasses));
         crate::gpu::stage_encoder::build(app);
@@ -183,6 +218,18 @@ fn init_marks(mut commands: Commands, cache: Res<PipelineCache>, device: Res<Ren
         frame: 0,
         copied: Instant::now(),
     };
+    let scatter = BindGroupLayoutDescriptor::new(
+        SCATTER_LABEL,
+        &BindGroupLayoutEntries::sequential(ShaderStages::COMPUTE, (binding_types::storage_buffer_read_only_sized(false, None), binding_types::storage_buffer_sized(false, None))),
+    );
+    let scatter_id = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some(SCATTER_LABEL.into()),
+        layout: vec![scatter.clone()],
+        shader: SCATTER_SHADER,
+        entry_point: Some(SCATTER_ENTRY.into()),
+        ..Default::default()
+    });
+    commands.insert_resource(TableScatter { layout: scatter, id: scatter_id, list: RawBufferVec::new(BufferUsages::STORAGE) });
     commands.insert_resource(MarksPipeline { no_normals, layout, book, id });
     commands.insert_resource(RequestsRead { requests, slots: std::array::from_fn(|_| slot()), writing: None, frame: 0 });
 }
@@ -281,7 +328,7 @@ fn mark_pages(
         pass.set_pipeline(compute);
         pass.set_bind_group(0, view_group, &[offset.offset]);
         pass.set_bind_group(1, book_group, &[]);
-        pass.dispatch_workgroups(size.width.div_ceil(BLOCK_PIXELS).div_ceil(GROUP_SIDE), size.height.div_ceil(BLOCK_PIXELS).div_ceil(GROUP_SIDE), 1);
+        pass.dispatch_workgroups(size.width.div_ceil(GROUP_SIDE), size.height.div_ceil(GROUP_SIDE), 1);
     }
     span.end(encoder);
     read.copy_out(encoder);
@@ -295,9 +342,10 @@ mod tests {
     const SHADER: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_page_marks.wesl"));
 
     #[test]
-    fn the_pass_dispatches_the_groups_and_blocks_the_shader_declares() {
+    fn the_passes_dispatch_the_groups_the_shaders_declare() {
         assert_eq!(shader_const(SHADER, "GROUP_SIDE"), f64::from(GROUP_SIDE));
-        assert_eq!(shader_const(SHADER, "BLOCK_PIXELS"), f64::from(BLOCK_PIXELS));
+        let scatter = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/page_scatter.wesl"));
+        assert_eq!(shader_const(scatter, "GROUP_SIZE"), f64::from(SCATTER_GROUP));
     }
 
     #[test]

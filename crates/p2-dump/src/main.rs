@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod lamp_reach;
 mod retail_layout;
 mod script_writes;
 
@@ -29,7 +30,7 @@ const SCRIPT_WRITES: &str = "--script-writes";
 const DEFAULT_INI: &str = "Default.ini";
 const EDITOR_SECTION: &str = "Editor.EditorEngine";
 const EDIT_PACKAGES: &str = "EditPackages";
-const USAGE: &str = "usage: p2-dump --native-reads | p2-dump <package> [--props | --code | --reach | --zones | --terrain | --surfaces | --texture <name> | --walk | --above | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners | p2-dump <install folder> --gen-native | --gen-native-functions | --retail-layout <out file> | p2-dump <install folder> --script-reads | --script-writes";
+const USAGE: &str = "usage: p2-dump --native-reads | p2-dump <package> [--props | --code | --reach | --zones | --terrain | --surfaces | --texture <name> | --walk | --above | --lamps-at | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners | p2-dump <install folder> --gen-native | --gen-native-functions | --retail-layout <out file> | p2-dump <install folder> --script-reads | --script-writes";
 
 const MATERIAL: &str = "Material";
 const TERRAIN_ZONE: &str = "bTerrainZone";
@@ -712,6 +713,12 @@ fn main() -> anyhow::Result<()> {
         Some("--texture") => texture_texels(&pkg, &data, &folder_loader()?, &args.next().context(USAGE)?.to_string_lossy(), &mut out)?,
         Some("--walk") => walk_check(&pkg, &data, &folder_loader()?, &mut out)?,
         Some("--above") => above_probe(&pkg, &data, &folder_loader()?, &mut out)?,
+        Some("--lamps-at") => {
+            let mut loader = folder_loader()?;
+            let map = loader.load(&file_stem(Path::new(&path)))?;
+            loader.load_imports(map)?;
+            lamp_reach::lamps_at(&loader, map, stdin_numbers(), &mut out)?;
+        }
         Some("--rig") => {
             let (asset, mesh) = (args.next().context(USAGE)?, args.next().context(USAGE)?);
             rig_check(&pkg, &data, Path::new(&asset), &mesh.to_string_lossy(), &mut out)?;

@@ -138,6 +138,7 @@ fn a_moving_actor_is_in_the_zones_where_it_is() {
         solid_set: p2_collision::MeshSet::default(),
         lamp_casters: Vec::new(),
         lamp_masked: Vec::new(),
+        fixtures: Vec::new(),
     };
     app.insert_resource(LevelCollision(Some(Arc::new(collision))));
     app.insert_resource(ShownScene { sky_zone: Some(2), ..Default::default() });
