@@ -1,15 +1,13 @@
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
-use bevy::math::{UVec2, UVec3, UVec4, Vec2, Vec3, Vec4};
+use bevy::math::{UVec2, UVec3, UVec4, Vec3, Vec4};
 use bevy::render::render_resource::ShaderType;
 use bevy::render::storage::ShaderBuffer;
 
-use super::cells::{BOOK_WIDTH, DECAL_BIN_ROWS, DIRECTION_CELLS_FROM_END, TILES_FROM_END};
-use super::movers::MOST_MOVER_TILES;
+use super::cells::{BOOK_WIDTH, DECAL_BIN_ROWS};
 use crate::gpu::screen_pass::shader_bytes;
 
 /// A binding must hold the shader's whole fixed part and one array element; the fallback buffer is this size too.
 pub(super) const SMALLEST_BUFFER: usize = 256;
-const DIRECTION_CELL_WORDS: u64 = (DIRECTION_CELLS_FROM_END - TILES_FROM_END) as u64 * BOOK_WIDTH as u64 * 4;
 const DECAL_BIN_TEXELS: u64 = DECAL_BIN_ROWS as u64 * BOOK_WIDTH as u64;
 
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -34,7 +32,8 @@ pub(super) struct LampRecord {
     pub spot_scale: f32,
     pub spot_offset: f32,
     pub source_size: f32,
-    pub unused: Vec2,
+    #[serde(skip)]
+    pub pages: UVec2,
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
@@ -43,19 +42,6 @@ pub(super) struct LampState {
     pub detail_high: UVec2,
     pub fade: f32,
     pub brightness: f32,
-    pub held: UVec4,
-}
-
-#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct MoverTileGpu {
-    pub axis: Vec3,
-    pub tan_half: f32,
-    pub right: Vec3,
-    pub size: f32,
-    pub up: Vec3,
-    pub fade: f32,
-    pub corner: Vec2,
-    pub unused: Vec2,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -91,9 +77,9 @@ impl LampBuffers {
         Self {
             book: buffers.add(filled("lamp book", [shader_bytes(&data.header), shader_bytes(&data.records)].concat())),
             lists: buffers.add(filled("lamp lists", bytemuck::cast_slice(&data.lists).to_vec())),
-            states: buffers.add(filled("lamp states", [shader_bytes(&Vec4::ZERO), shader_bytes(&states)].concat())),
-            tiles: buffers.add(zeroed("mover tiles", MOST_MOVER_TILES as u64 * MoverTileGpu::min_size().get())),
-            cells: buffers.add(zeroed("direction cells", DIRECTION_CELL_WORDS * 4)),
+            states: buffers.add(filled("lamp states", [shader_bytes(&[Vec4::ZERO; 3]), shader_bytes(&states)].concat())),
+            tiles: buffers.add(zeroed("mover tiles", SMALLEST_BUFFER as u64)),
+            cells: buffers.add(zeroed("direction cells", SMALLEST_BUFFER as u64)),
             bins: buffers.add(zeroed("decal bins", DECAL_BIN_TEXELS * Vec4::min_size().get())),
         }
     }
@@ -110,9 +96,8 @@ mod tests {
     #[test]
     fn rust_structs_match_the_shader_structs() {
         shader_layout!(BookHeader as "BookHeader" in FILE, { grid_origin, cell, grid_sides, lamp_count, surfaces_start, patches_start, cells_start, cached_ready });
-        shader_layout!(LampRecord as "LampRecord" in FILE, { position, radius, color, tile, spot_axis, spot_scale, spot_offset, source_size, unused });
-        shader_layout!(LampState as "LampState" in FILE, { detail_low, detail_high, fade, brightness, held });
-        shader_layout!(MoverTileGpu as "MoverTileGpu" in FILE, { axis, tan_half, right, size, up, fade, corner, unused });
+        shader_layout!(LampRecord as "LampRecord" in FILE, { position, radius, color, tile, spot_axis, spot_scale, spot_offset, source_size, pages });
+        shader_layout!(LampState as "LampState" in FILE, { detail_low, detail_high, fade, brightness });
     }
 
     #[test]
@@ -121,9 +106,8 @@ mod tests {
         let quads = |size: u64| (size / 16) as f64;
         assert_eq!(shader_const(shader, "BOOK_HEADER_QUADS"), quads(BookHeader::min_size().get()));
         assert_eq!(shader_const(shader, "RECORD_QUADS"), quads(LampRecord::min_size().get()));
-        assert_eq!(shader_const(shader, "STATES_HEAD_QUADS"), quads(Vec4::min_size().get()));
+        assert_eq!(shader_const(shader, "STATES_HEAD_QUADS"), quads(3 * Vec4::min_size().get()));
         assert_eq!(shader_const(shader, "STATE_QUADS"), quads(LampState::min_size().get()));
-        assert_eq!(shader_const(shader, "TILE_QUADS"), quads(MoverTileGpu::min_size().get()));
     }
 
     #[test]

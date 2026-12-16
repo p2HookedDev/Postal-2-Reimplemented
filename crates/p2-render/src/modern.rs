@@ -23,7 +23,7 @@ use bevy::log::info;
 use bevy::material::AlphaMode;
 use bevy::math::{Quat, Vec3};
 use bevy::mesh::Mesh3d;
-use bevy::pbr::{ContactShadows, ExtendedMaterial, MaterialExtension, MeshMaterial3d, ScreenSpaceAmbientOcclusion, StandardMaterial};
+use bevy::pbr::{ExtendedMaterial, MaterialExtension, MeshMaterial3d, ScreenSpaceAmbientOcclusion, StandardMaterial};
 use bevy::pbr::wireframe::WireframePlugin;
 use bevy::time::Time;
 use bevy::transform::TransformSystems;
@@ -221,9 +221,9 @@ pub fn apply(
 ) {
     let bloom_level = settings.modern_level(ModernLevel::Bloom);
     let sharpen = settings.modern_level(ModernLevel::Sharpen);
-    let contact = settings.modern_level(ModernLevel::ContactShadows);
     let ao = settings.modern_level(ModernLevel::Ao);
-    let sun_level = settings.modern_level(ModernLevel::Shadows);
+    let contact = settings.modern_level(ModernLevel::ContactShadows);
+    let sun_level = settings.modern_level(ModernLevel::ShadowQuality);
     commands.insert_resource(DirectionalLightShadowMap { size: sun_quality(sun_level).0 });
     commands.insert_resource(WorldCasts(sun_level > 0));
     for (entity, mut shown, view, hdr, layers) in &mut cameras {
@@ -269,14 +269,9 @@ pub fn apply(
             2 => camera.remove::<Fxaa>().insert(Smaa { preset: SmaaPreset::High }),
             _ => camera.remove::<(Fxaa, Smaa)>(),
         };
-        if contact > 0 && ao == 0 {
-            camera.insert(sun_contact_shadows(contact));
-        } else {
-            camera.remove::<ContactShadows>();
-        }
         let indirect = settings.modern_level(ModernLevel::Indirect);
         let reads_normals = settings.modern_level(ModernLevel::Reflections) > 0 || crate::lighting::bounce::strength(indirect).is_some() || crate::lighting::lamps::sky_light_on(indirect);
-        if reads_normals || ao > 0 {
+        if reads_normals || ao > 0 || contact > 0 {
             camera.insert((DepthPrepass, NormalPrepass)).remove::<ScreenSpaceAmbientOcclusion>();
         } else {
             camera.remove::<(ScreenSpaceAmbientOcclusion, NormalPrepass)>();
@@ -375,13 +370,13 @@ fn settle(transform: &Transform, motion: &mut PropMotion, still: &mut Mut<StillP
     false
 }
 
-fn sun_light(color: [f32; 3], shadows: bool, contact: bool) -> DirectionalLight {
+fn sun_light(color: [f32; 3], shadows: bool) -> DirectionalLight {
     let [r, g, b] = color;
     DirectionalLight {
         color: Color::LinearRgba(LinearRgba::rgb(r, g, b)),
         illuminance: 1.0,
         shadow_maps_enabled: shadows,
-        contact_shadows_enabled: contact,
+        contact_shadows_enabled: false,
         affects_lightmapped_mesh_diffuse: false,
         shadow_depth_bias: 2.0,
         shadow_normal_bias: 2.5,
@@ -391,10 +386,6 @@ fn sun_light(color: [f32; 3], shadows: bool, contact: bool) -> DirectionalLight 
 /// Squared, not `display_to_linear`: the sun's brightness was tuned on this curve.
 pub(crate) fn linear_light(color: [f32; 3]) -> [f32; 3] {
     color.map(|channel| 4.0 * channel * channel)
-}
-
-fn sun_contact_shadows(level: u8) -> ContactShadows {
-    ContactShadows { linear_steps: if level > 1 { 16 } else { 8 }, thickness: 8.0, length: 48.0 }
 }
 
 fn sun_place(direction: Vec3) -> Transform {
@@ -492,9 +483,9 @@ fn sun_shadows(
         return;
     };
     let sun = map.sun.as_ref();
-    let sun_level = settings.modern_level(ModernLevel::Shadows);
+    let sun_level = settings.modern_level(ModernLevel::ShadowQuality);
     let place = sun_place(sun.map_or(NO_SUN_DIRECTION, |(_, hardware)| Vec3::from(p2_bevy_assets::to_bevy(hardware.direction))));
-    let wanted = sun_light(map.sun_color, sun_level > 0 && sun.is_some(), settings.modern_level(ModernLevel::ContactShadows) > 0);
+    let wanted = sun_light(map.sun_color, sun_level > 0 && sun.is_some());
     let cascades = sun_cascades(settings.modern_level(ModernLevel::ShadowDistance));
     let mut found = false;
     for (entity, mut current, mut transform, mut config) in &mut suns {
@@ -610,7 +601,7 @@ fn blend_light(shown: LinearRgba, target: LinearRgba, t: f32) -> LinearRgba {
 }
 
 fn casters_wanted(settings: &Settings) -> bool {
-    settings.modern_level(ModernLevel::Shadows) > 0 || settings.modern_level(ModernLevel::LampShadows) > 0
+    settings.modern_level(ModernLevel::ShadowQuality) > 0
 }
 
 fn sun_casters(

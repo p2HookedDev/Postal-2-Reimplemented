@@ -2,9 +2,12 @@
 import bevy_render::view::View;
 import package::p2_render::screen_reads::SCREEN_AO_PIXELS;
 import package::p2_render::screen_pass::{pattern, view_at, viewport_uv};
+import package::p2_render::lamp_book::{Book, book_header, lamp_brightness, lamp_color, lamp_fade, lamp_list, lamp_place, lamp_spot, lamp_spot_scale, list_word};
+import package::p2_render::lamp_falloff::{lamp_radial, spot_cone};
 
 struct AoParams {
     sun_view: vec4<f32>,
+    sun_light: f32,
     half_size: vec2<u32>,
     full_size: vec2<u32>,
     slices: u32,
@@ -85,6 +88,8 @@ const CONTACT_FADE_FROM: f32 = 160.0;
 const CONTACT_FADE_TO: f32 = 380.0;
 const CONTACT_FACING_LEAST: f32 = 0.02;
 const CONTACT_FACING_FULL: f32 = 0.14;
+const CONTACT_MOST_LAMPS: u32 = 64u;
+const LUMINANCE: vec3<f32> = vec3(0.2126, 0.7152, 0.0722);
 const DENOISE_TOLERANCE: f32 = 0.03;
 const DENOISE_EDGE_TAP: f32 = 0.5;
 const DENOISE_REACH: u32 = 2u;
@@ -362,7 +367,7 @@ fn ambient_and_sky(p: Pixel) -> vec2<f32> {
     let sky_bias = min(length(p.here) * DEPTH_BIAS, params.sky_radius * DEPTH_BIAS_MOST);
     let sky = March(p, sky_bias, params.sky_radius, SKY_FALLOFF_FROM, SKY_DECAY, SKY_RISE, SKY_STEPS, SKY_FIRST_REACH, sky_reach);
     let up = normalize((view.view_from_world * vec4(WORLD_UP, 0.0)).xyz);
-    let ao_on = !(ao_fade <= 0.0 || ao_reach < AO_FIRST_REACH);
+    let ao_on = params.slices > 0u && !(ao_fade <= 0.0 || ao_reach < AO_FIRST_REACH);
     let sky_on = params.sky_on == 1u && !(sky_fade <= 0.0 || sky_reach < SKY_LEAST_REACH);
     var open = vec2(1.0);
     if ao_on && sky_on && params.slices == SKY_SLICES {
@@ -386,9 +391,61 @@ struct ContactStep {
     z: f32,
 }
 
-fn sun_contact(p: Pixel) -> f32 {
+// The one contact shadow marches toward the pixel's direct light: the sun and every lamp in reach, each by its
+// unshadowed brightness; lights from opposite sides weaken it.
+fn contact_way(p: Pixel) -> vec4<f32> {
+    let world = (view.world_from_view * vec4(p.here, 1.0)).xyz;
+    let normal = (view.world_from_view * vec4(p.normal, 0.0)).xyz;
+    var way = vec3(0.0);
+    var weight = 0.0;
+    var strength = 0.0;
     let sun = normalize(params.sun_view.xyz);
+    let sun_share = params.sun_light * max(dot(p.normal, sun), 0.0);
+    if params.sun_view.w > 0.0 && sun_share > 0.0 {
+        way += sun * sun_share;
+        weight += sun_share;
+        strength += sun_share * params.sun_view.w;
+    }
+    let book = Book(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0.0, 0.0);
+    let header = book_header(book);
+    let list = lamp_list(book, header, world);
+    for (var i = 0u; i < min(list.y, CONTACT_MOST_LAMPS); i++) {
+        let lamp = list_word(book, list.x + i);
+        if lamp >= header.lamp_count {
+            continue;
+        }
+        let place = lamp_place(book, lamp);
+        let to_light = place.xyz - world;
+        let x2 = dot(to_light, to_light) / (place.w * place.w);
+        let to_lamp = to_light * inverseSqrt(max(dot(to_light, to_light), 1e-4));
+        let facing = dot(normal, to_lamp);
+        if x2 >= 1.0 || facing <= 0.0 {
+            continue;
+        }
+        var cone = lamp_fade(book, lamp);
+        let spot_scale = lamp_spot_scale(book, lamp);
+        if spot_scale > 0.0 {
+            let spot = lamp_spot(book, lamp);
+            cone *= spot_cone(dot(-spot.xyz, to_lamp) * spot_scale + spot.w);
+        }
+        let share = dot(sqrt(lamp_color(book, lamp) * lamp_brightness(book, lamp)), LUMINANCE) * lamp_radial(sqrt(x2), x2) * cone * facing;
+        way += (view.view_from_world * vec4(to_lamp, 0.0)).xyz * share;
+        weight += share;
+        strength += share;
+    }
+    if weight <= 1e-5 {
+        return vec4(0.0);
+    }
+    return vec4(normalize(way), strength / weight * length(way) / weight);
+}
+
+fn light_contact(p: Pixel) -> f32 {
+    let toward = contact_way(p);
+    let sun = toward.xyz;
     let facing = dot(p.normal, sun);
+    if toward.w <= 0.0 {
+        return 1.0;
+    }
     if facing <= CONTACT_FACING_LEAST || p.dist >= CONTACT_FADE_TO {
         return 1.0;
     }
@@ -452,7 +509,7 @@ fn sun_contact(p: Pixel) -> f32 {
             hit += confidence * CONTACT_HIT;
         }
     }
-    let strength = params.sun_view.w * (1.0 - smoothstep(CONTACT_FADE_FROM, CONTACT_FADE_TO, p.dist)) * smoothstep(CONTACT_FACING_LEAST, CONTACT_FACING_FULL, facing);
+    let strength = toward.w * (1.0 - smoothstep(CONTACT_FADE_FROM, CONTACT_FADE_TO, p.dist)) * smoothstep(CONTACT_FACING_LEAST, CONTACT_FACING_FULL, facing);
     return 1.0 - CONTACT_DARKEST * strength * min(hit, 1.0);
 }
 
@@ -479,8 +536,8 @@ fn occlusion(@builtin(global_invocation_id) id: vec3<u32>) {
     let offset = (f32((turn * 7u + 5u) & 15u) + 0.5) / PATTERN_CELLS;
     let p = Pixel(centre, here, eye, normal, rotation, offset, -here.z);
     var held = vec3(ambient_and_sky(p), 1.0);
-    if params.contact_steps > 0u && params.sun_view.w > 0.0 {
-        held.z = sun_contact(p);
+    if params.contact_steps > 0u {
+        held.z = light_contact(p);
     }
     let safe = select(vec3(1.0), saturate(held), held >= vec3(0.0));
     textureStore(occlusion_out, half, vec4(safe.x, min(p.dist, SKY_DISTANCE), safe.y, safe.z));

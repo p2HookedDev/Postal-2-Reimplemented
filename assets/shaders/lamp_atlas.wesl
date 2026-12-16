@@ -4,6 +4,7 @@ struct Face {
     z: vec4<f32>,
     lamp: vec4<f32>,
     terms: vec4<f32>,
+    crop: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> face: Face;
@@ -18,6 +19,7 @@ fn placed(position: vec3<f32>) -> Output {
     let along = dot(from_lamp, face.z.xyz);
     var out: Output;
     out.clip = vec4(dot(from_lamp, face.x.xyz) * face.terms.x, dot(from_lamp, face.y.xyz) * face.terms.x, face.terms.y * along + face.terms.z, along);
+    out.clip = vec4((out.clip.xy - face.crop.yz * out.clip.w) * face.crop.x, out.clip.zw);
     out.from_lamp = from_lamp;
     return out;
 }

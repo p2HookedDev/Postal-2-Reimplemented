@@ -177,8 +177,6 @@ fn queue_pipeline(cache: &PipelineCache) -> VisibilityPipeline {
                 (5, binding_types::sampler(SamplerBindingType::Filtering)),
                 (12, binding_types::storage_buffer_read_only_sized(false, None)),
                 (13, binding_types::storage_buffer_read_only_sized(false, None)),
-                (14, binding_types::storage_buffer_read_only_sized(false, None)),
-                (15, binding_types::storage_buffer_read_only_sized(false, None)),
             ),
         ),
     );
@@ -227,9 +225,7 @@ pub(super) fn cache_lamp_visibility(
     let (Some(compute), Some(jobs), Some(target), Some(shadows)) = (cache.get_compute_pipeline(pipeline.id), &state.jobs, images.get(target), images.get(shadows)) else {
         return;
     };
-    let (Some(book_buffer), Some(lists), Some(states), Some(tiles), Some(cells)) =
-        (storage.get(&book.book), storage.get(&book.lists), storage.get(&book.states), storage.get(&book.tiles), storage.get(&book.cells))
-    else {
+    let (Some(book_buffer), Some(lists), Some(states)) = (storage.get(&book.book), storage.get(&book.lists), storage.get(&book.states)) else {
         return;
     };
     let batch = next_batch(state.done, visibility.jobs.len());
@@ -245,8 +241,6 @@ pub(super) fn cache_lamp_visibility(
             (5, &shadows.sampler),
             (12, lists.buffer.as_entire_binding()),
             (13, states.buffer.as_entire_binding()),
-            (14, tiles.buffer.as_entire_binding()),
-            (15, cells.buffer.as_entire_binding()),
         )),
     );
     let [x, y, z] = dispatch_shape(batch.len() as u32);

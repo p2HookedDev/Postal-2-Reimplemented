@@ -97,6 +97,7 @@ pub const QUERIES: &[&str] = &[
     NO_FRACTAL_ANIM,
     MODERN_GRAPHICS,
     MODERN_PRESET,
+    MODERN_SHADOW_QUALITY,
     MODERN_SHADOWS,
     MODERN_SHADOW_DISTANCE,
     MODERN_SHADOW_FILTER,
@@ -186,6 +187,7 @@ pub const NORMAL_FLUID_DETAIL: i32 = 5;
 pub const MODERN_GRAPHICS: &str = "ini:Engine.Engine.RenderDevice ModernGraphics";
 
 pub const MODERN_PRESET: &str = "ini:Engine.Engine.RenderDevice ModernPreset";
+pub const MODERN_SHADOW_QUALITY: &str = "ini:Engine.Engine.RenderDevice ModernShadowQuality";
 pub const MODERN_SHADOWS: &str = "ini:Engine.Engine.RenderDevice ModernSunShadows";
 pub const MODERN_SHADOW_DISTANCE: &str = "ini:Engine.Engine.RenderDevice ModernShadowDistance";
 pub const MODERN_SHADOW_FILTER: &str = "ini:Engine.Engine.RenderDevice ModernShadowFilter";
@@ -313,10 +315,11 @@ pub enum ModernLevel {
     ScreenBlood,
     Gore,
     Injuries,
+    ShadowQuality,
 }
 
 impl ModernLevel {
-    pub const ALL: [Self; 54] = [
+    pub const ALL: [Self; 55] = [
         Self::Shadows,
         Self::ShadowDistance,
         Self::LampShadows,
@@ -371,6 +374,7 @@ impl ModernLevel {
         Self::ScreenBlood,
         Self::Gore,
         Self::Injuries,
+        Self::ShadowQuality,
     ];
 
     const fn row(self) -> (&'static str, u8, u8) {
@@ -429,6 +433,7 @@ impl ModernLevel {
             Self::ScreenBlood => (MODERN_SCREEN_BLOOD, 1, 1),
             Self::Gore => (MODERN_GORE, 1, 1),
             Self::Injuries => (MODERN_INJURIES, 1, 1),
+            Self::ShadowQuality => (MODERN_SHADOW_QUALITY, 3, 4),
         }
     }
 }
@@ -518,6 +523,10 @@ impl Settings {
     }
 
     pub fn modern_level(&self, level: ModernLevel) -> u8 {
+        // An ini from before the one shadow quality row keeps the higher of its sun and lamp shadow levels.
+        if level == ModernLevel::ShadowQuality && self.text(MODERN_SHADOW_QUALITY).trim().is_empty() {
+            return self.modern_level(ModernLevel::Shadows).max(self.modern_level(ModernLevel::LampShadows));
+        }
         let (key, high, top) = self.photo_twin(level).unwrap_or(level).row();
         if !self.modern_graphics() {
             return 0;
@@ -703,9 +712,9 @@ mod tests {
     #[test]
     fn modern_levels_read_numbers_with_the_high_preset_as_default() {
         let high = ModernLevel::ALL.map(|level| with("True", level, "").modern_level(level));
-        assert_eq!(high, [3, 4, 3, 1, 2, 1, 2, 5, 4, 5, 2, 0, 5, 2, 10, 1, 1, 5, 1, 1, 1, 1, 1, 0, 4, 1, 5, 5, 0, 1, 6, 0, 0, 5, 1, 0, 0, 0, 0, 5, 5, 5, 2, 5, 5, 0, 4, 5, 0, 0, 1, 1, 1, 1]);
+        assert_eq!(high, [3, 4, 3, 1, 2, 1, 2, 5, 4, 5, 2, 0, 5, 2, 10, 1, 1, 5, 1, 1, 1, 1, 1, 0, 4, 1, 5, 5, 0, 1, 6, 0, 0, 5, 1, 0, 0, 0, 0, 5, 5, 5, 2, 5, 5, 0, 4, 5, 0, 0, 1, 1, 1, 1, 3]);
         let top = ModernLevel::ALL.map(|level| with("True", level, "99").modern_level(level));
-        assert_eq!(top, [4, 5, 4, 2, 3, 2, 2, 10, 10, 10, 10, 10, 10, 3, 10, 1, 1, 10, 1, 1, 2, 1, 1, 10, 10, 1, 10, 10, 0, 1, 10, 0, 0, 10, 1, 1, 99, 36, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 3, 1, 1, 1, 1]);
+        assert_eq!(top, [4, 5, 4, 2, 3, 2, 2, 10, 10, 10, 10, 10, 10, 3, 10, 1, 1, 10, 1, 1, 2, 1, 1, 10, 10, 1, 10, 10, 0, 1, 10, 0, 0, 10, 1, 1, 99, 36, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 3, 1, 1, 1, 1, 4]);
         assert!(ModernLevel::ALL.iter().all(|&level| with("False", level, "1").modern_level(level) == 0));
         assert_eq!(with("True", ModernLevel::TemporalAa, "True").modern_level(ModernLevel::TemporalAa), 0);
         assert_eq!(with("True", ModernLevel::Wounds, "False").modern_level(ModernLevel::Wounds), 0);
@@ -716,6 +725,22 @@ mod tests {
         assert_eq!(with("True", ModernLevel::Ao, "True").modern_level(ModernLevel::Ao), 2);
         assert_eq!(with("True", ModernLevel::Ao, "False").modern_level(ModernLevel::Ao), 0);
         assert_eq!(with("True", ModernLevel::ContactShadows, "True").modern_level(ModernLevel::ContactShadows), 1);
+    }
+
+    #[test]
+    fn shadow_quality_carries_the_higher_of_the_old_sun_and_lamp_levels_until_set() {
+        let quality = |quality: &str, sun: &str, lamps: &str| {
+            Settings::read(|query| match query {
+                MODERN_GRAPHICS => "True".to_owned(),
+                MODERN_SHADOW_QUALITY => quality.to_owned(),
+                MODERN_SHADOWS => sun.to_owned(),
+                MODERN_LAMP_SHADOWS => lamps.to_owned(),
+                _ => String::new(),
+            })
+            .modern_level(ModernLevel::ShadowQuality)
+        };
+        assert_eq!([quality("", "", ""), quality("", "1", "4"), quality("", "2", "0"), quality("", "0", "0")], [3, 4, 2, 0]);
+        assert_eq!([quality("1", "4", "4"), quality("0", "4", "4"), quality("9", "", "")], [1, 0, 4]);
     }
 
     fn photo(master: &str, active: &str, row: &str, twin: &str, fov: &str) -> Settings {

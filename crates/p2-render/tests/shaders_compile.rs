@@ -11,7 +11,7 @@ use wesl_sources::{BEVY, Sources, options, ours};
 const PROJECTOR: &str = "projector";
 const BEFORE_BATCH_TWO: &str = "e4a32cfb";
 
-const ENTRIES: [(&str, &[&str]); 105] = [
+const ENTRIES: [(&str, &[&str]); 107] = [
     ("actor_light", &["ACTOR_SHADING", "SHADOW_CONTACT_HARDENING"]),
     ("lightmapped", &["LIGHTMAP", "SHADOW_SOFTER"]),
     ("mesh_light", &["SHADOW_CONTACT_HARDENING"]),
@@ -46,6 +46,7 @@ const ENTRIES: [(&str, &[&str]); 105] = [
     ("blended", &["SKY_VIEW"]),
     ("level_caster", &[]),
     ("mover_caster", &[]),
+    ("mover_caster", &["CLIP_DISTANCES"]),
     ("actor_light", &["ACTOR_SHADING"]),
     ("actor_light", &["VISIBILITY_RANGE_DITHER", "ACTOR_SHADING"]),
     ("actor_light", &["POOL_MIRROR", "ACTOR_SHADING"]),
@@ -99,15 +100,16 @@ const ENTRIES: [(&str, &[&str]); 105] = [
     ("modern_bloom", &[]),
     ("liquid_layer", &[]),
     ("decal_bins", &[]),
-    ("screen_ao", &[]),
+    ("screen_ao", &["LAMP_MASK_PASS"]),
     ("screen_header", &[]),
     ("sky_light", &[]),
     ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_HARDWARE_2X2"]),
-    ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_GAUSSIAN", "CONTACT_SHADOWS"]),
+    ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_GAUSSIAN"]),
     ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_GAUSSIAN", "SHADOW_SOFT"]),
     ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_GAUSSIAN", "SHADOW_SOFTER"]),
-    ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_GAUSSIAN", "SHADOW_CONTACT_HARDENING", "CONTACT_SHADOWS"]),
+    ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_GAUSSIAN", "SHADOW_CONTACT_HARDENING"]),
     ("lamp_visibility", &["LAMP_MASK_PASS", "SHADOW_FILTER_METHOD_HARDWARE_2X2"]),
+    ("lamp_page_marks", &["LAMP_MASK_PASS", "SHADOW_FILTER_METHOD_HARDWARE_2X2"]),
     ("reflections_prepass", &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS"]),
     ("reflections_prepass", &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS", "ACTOR_SHADING"]),
     ("lightmapped", &["LIGHTMAP", "COMBINER_STAGES"]),

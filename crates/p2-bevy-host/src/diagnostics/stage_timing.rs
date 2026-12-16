@@ -226,11 +226,11 @@ fn log_stage_timing(clocks: Res<StageClocks>, spans: Option<Res<SystemSpans>>, t
 
 pub(super) fn settings_line(settings: &Settings) -> String {
     format!(
-        "modern {}, sun shadows {}, distance {}, lamps {}, contact {}, ao {}, indirect {}, anti-aliasing {}, bloom {}, sharpen {}, relief {}, specular {}, msaa {}",
+        "modern {}, shadow quality {}, distance {}, softness {}, contact {}, ao {}, indirect {}, anti-aliasing {}, bloom {}, sharpen {}, relief {}, specular {}, msaa {}",
         settings.modern_graphics(),
-        settings.modern_level(ModernLevel::Shadows),
+        settings.modern_level(ModernLevel::ShadowQuality),
         settings.modern_level(ModernLevel::ShadowDistance),
-        settings.modern_level(ModernLevel::LampShadows),
+        settings.modern_level(ModernLevel::ShadowFilter),
         settings.modern_level(ModernLevel::ContactShadows),
         settings.modern_level(ModernLevel::Ao),
         settings.modern_level(ModernLevel::Indirect),

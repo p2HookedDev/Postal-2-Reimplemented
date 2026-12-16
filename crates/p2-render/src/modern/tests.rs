@@ -6,7 +6,7 @@ use bevy::pbr::StandardMaterial;
 use super::*;
 use crate::world::view::SKY_LAYER;
 use p2_render_cpu::LightEffect;
-use p2_host::settings::{MODERN_GRAPHICS, MODERN_LAMP_SHADOWS, MODERN_REFLECTION_STRENGTH, MODERN_REFLECTIONS, MODERN_SHADOWS};
+use p2_host::settings::{MODERN_GRAPHICS, MODERN_REFLECTION_STRENGTH, MODERN_REFLECTIONS, MODERN_SHADOW_QUALITY};
 use crate::lighting::actor_light::LightEnvironment;
 use crate::world::terrain_material::{TerrainLayer, TerrainLayers};
 
@@ -126,7 +126,6 @@ fn view_effects_scale_with_their_levels() {
     let total = |level| bloom(level).intensity + bloom(level).low_frequency_boost;
     assert!((total(10) - 0.9).abs() < 1e-6 && (total(5) - 0.45).abs() < 1e-6);
     assert!(bloom(10).threshold <= 0.35 && bloom(10).threshold_softness >= 1.0, "every pixel feeds the haze");
-    assert_eq!([1, 2].map(|level| sun_contact_shadows(level).linear_steps), [8, 16]);
 }
 
 #[test]
@@ -267,17 +266,16 @@ fn every_solid_world_mesh_casts_and_movers_stand_apart() {
 }
 
 #[test]
-fn a_mover_keeps_its_layer_for_the_lamps_with_the_suns_shadows_off() {
-    let settings = |sun: &'static str, lamps: &'static str| {
+fn a_mover_casts_while_shadows_are_on() {
+    let settings = |quality: &'static str| {
         Settings::read(move |query| match query {
             MODERN_GRAPHICS => "True".to_owned(),
-            MODERN_SHADOWS => sun.to_owned(),
-            MODERN_LAMP_SHADOWS => lamps.to_owned(),
+            MODERN_SHADOW_QUALITY => quality.to_owned(),
             _ => String::new(),
         })
     };
     let mut world = World::new();
-    world.insert_resource(settings("0", "3"));
+    world.insert_resource(settings("1"));
     world.init_resource::<SunCacheStale>();
     let follow = FollowActor { actor: p2_handoff::ObjectId::from_index(1), scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
     let prop = world.spawn((Mesh3d::default(), follow)).id();
@@ -285,7 +283,7 @@ fn a_mover_keeps_its_layer_for_the_lamps_with_the_suns_shadows_off() {
     world.run_system(system).unwrap();
     let moves = |world: &World| world.get::<RenderLayers>(prop).is_some_and(|layers| layers.intersects(&RenderLayers::layer(MOVER_LAYER)));
     assert!(moves(&world));
-    world.insert_resource(settings("0", "0"));
+    world.insert_resource(settings("0"));
     world.run_system(system).unwrap();
     assert!(!moves(&world));
 }

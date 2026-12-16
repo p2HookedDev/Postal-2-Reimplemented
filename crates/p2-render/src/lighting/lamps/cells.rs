@@ -434,11 +434,9 @@ pub(super) fn lamp_cells(vertices: &[[f32; 3]], lamps: &[CellLamp], patches: &[P
 }
 
 pub(super) const BOOK_WIDTH: usize = 2048;
-pub(super) const DIRECTION_CELLS_FROM_END: u32 = 18;
-pub(super) const TILES_FROM_END: u32 = 1;
 pub(super) const DECAL_BIN_ROWS: u32 = 257;
 /// wgpu's default largest storage binding, 128 MiB.
-const MOST_BOOK_WORDS: usize = (1 << 27) / 4;
+pub(super) const MOST_BOOK_WORDS: usize = (1 << 27) / 4;
 
 fn list_patch_lamps(lists: &mut Vec<u32>, patch_lamps: &Buckets<u32>, blocks: &[[u32; 2]], most: usize) {
     let patches_start = lists.len();

@@ -13,10 +13,11 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::ExtractComponent;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
-    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayout, BindGroupLayoutEntries, BindGroupLayoutEntryBuilder, BufferId, CachedComputePipelineId, ComputePassDescriptor, ComputePipeline,
-    ComputePipelineDescriptor, PipelineCache, ShaderStages, ShaderType, StorageTextureAccess, TextureDescriptor, TextureDimension, TextureFormat, TextureId,
-    TextureSampleType, TextureUsages, TextureView, TextureViewId, binding_types,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayout, BindGroupLayoutEntries, BindGroupLayoutEntryBuilder, Buffer, BufferDescriptor, BufferId, BufferUsages,
+    CachedComputePipelineId, ComputePassDescriptor, ComputePipeline, ComputePipelineDescriptor, PipelineCache, ShaderStages, ShaderType, StorageTextureAccess, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureId, TextureSampleType, TextureUsages, TextureView, TextureViewId, binding_types,
 };
+use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::texture::{CachedTexture, GpuImage, TextureCache};
 use bevy::render::view::{ExtractedView, ViewUniform, ViewUniformOffset, ViewUniforms};
@@ -24,7 +25,9 @@ use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSy
 use bevy::shader::Shader;
 use p2_host::settings::{ModernLevel, Settings};
 
-use super::shadow_mask::{AO_PIXELS, ShadowMask, ao_rows_from, cast_shadows, mask_height};
+use super::LampAtlas;
+use super::book::SMALLEST_BUFFER;
+use super::shadow_mask::{AO_PIXELS, MASK_PASS_DEF, ShadowMask, ao_rows_from, cast_shadows, mask_height};
 use crate::gpu::screen_pass::{PassUniforms, PassView, ViewBindGroups, add_view_pass, follow_view_pass, mip_view, modern_level, tag_pass_views};
 use crate::gpu::shaders::add_shaders;
 use crate::gpu::stage_encoder::{BeforeMain, BeforeMainPasses, StageEncoder};
@@ -46,6 +49,8 @@ const RADIUS: f32 = 64.0;
 const SKY_RADIUS: f32 = 220.0;
 const CONTACT_FADE_FROM: f32 = 0.03;
 const CONTACT_FADE_TO: f32 = 0.14;
+const BOOK_LABEL: &str = "screen ao lamp book";
+const LUMINANCE: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
 pub(super) struct ScreenAoPlugin;
 
@@ -75,7 +80,8 @@ pub(crate) struct ScreenAo {
 
 fn ao_levels(ao: u8, contact: u8) -> Option<ScreenAo> {
     let (slices, steps, sky) = match ao {
-        0 => return None,
+        0 if contact == 0 => return None,
+        0 => (0, 0, false),
         1 => (1, 4, false),
         2 => (2, 4, true),
         _ => (2, 6, true),
@@ -104,6 +110,7 @@ fn contact_strength(toward_sun_y: f32) -> f32 {
 #[derive(ShaderType)]
 pub(super) struct AoParams {
     sun_view: Vec4,
+    sun_light: f32,
     half_size: UVec2,
     full_size: UVec2,
     slices: u32,
@@ -184,10 +191,16 @@ pub(super) struct StepPipeline {
 
 impl StepPipeline {
     pub(super) fn queue(cache: &PipelineCache, shader: Handle<Shader>, entry: &'static str, layout: BindGroupLayoutDescriptor) -> Self {
+        Self::queue_with(cache, shader, entry, layout, None)
+    }
+
+    /// `book`: a second group holding the lamp book, read as the shadow mask pass reads it.
+    fn queue_with(cache: &PipelineCache, shader: Handle<Shader>, entry: &'static str, layout: BindGroupLayoutDescriptor, book: Option<&BindGroupLayoutDescriptor>) -> Self {
         let id = cache.queue_compute_pipeline(ComputePipelineDescriptor {
             label: Some(entry.into()),
-            layout: vec![layout.clone()],
+            layout: [Some(layout.clone()), book.cloned()].into_iter().flatten().collect(),
             shader,
+            shader_defs: vec![MASK_PASS_DEF.into()],
             entry_point: Some(entry.into()),
             ..Default::default()
         });
@@ -208,11 +221,21 @@ pub(super) struct AoPipeline {
     pyramid: StepPipeline,
     occlusion: StepPipeline,
     pack: StepPipeline,
+    book: BindGroupLayoutDescriptor,
+    no_book: Buffer,
 }
 
-fn init_ao_pipeline(mut commands: Commands, cache: Res<PipelineCache>) {
+fn init_ao_pipeline(mut commands: Commands, cache: Res<PipelineCache>, device: Res<RenderDevice>) {
+    let read = || binding_types::storage_buffer_read_only_sized(false, None);
+    let book = BindGroupLayoutDescriptor::new(BOOK_LABEL, &BindGroupLayoutEntries::with_indices(ShaderStages::COMPUTE, ((3, read()), (12, read()), (13, read()))));
     let queued = |step: Step| StepPipeline::queue(&cache, AO_SHADER, step.entry(), step.layout());
-    commands.insert_resource(AoPipeline { pyramid: queued(Step::Pyramid), occlusion: queued(Step::Occlusion), pack: queued(Step::Pack) });
+    let occlusion = StepPipeline::queue_with(&cache, AO_SHADER, Step::Occlusion.entry(), Step::Occlusion.layout(), Some(&book));
+    let no_book = device.create_buffer(&BufferDescriptor { label: Some(BOOK_LABEL), size: SMALLEST_BUFFER as u64, usage: BufferUsages::STORAGE, mapped_at_creation: false });
+    commands.insert_resource(AoPipeline { pyramid: queued(Step::Pyramid), occlusion, pack: queued(Step::Pack), book, no_book });
+}
+
+fn display_luminance(color: [f32; 3]) -> f32 {
+    color.iter().zip(LUMINANCE).map(|(channel, weight)| channel.max(0.0).sqrt() * weight).sum()
 }
 
 fn prepare_screen_ao(
@@ -226,7 +249,9 @@ fn prepare_screen_ao(
 ) {
     let Some(mut writer) = uniforms.0.get_writer(views.iter().len(), &device, &queue) else { return };
     let brightness = |sun: &ExtractedDirectionalLight| (sun.color.red + sun.color.green + sun.color.blue) * sun.illuminance;
-    let toward_sun = suns.iter().max_by(|a, b| brightness(a).total_cmp(&brightness(b))).map(|sun| sun.transform.back().as_vec3());
+    let brightest = suns.iter().max_by(|a, b| brightness(a).total_cmp(&brightness(b)));
+    let toward_sun = brightest.map(|sun| sun.transform.back().as_vec3());
+    let sun_light = brightest.map_or(0.0, |sun| display_luminance([sun.color.red, sun.color.green, sun.color.blue].map(|channel| channel * sun.illuminance)));
     for (entity, view, camera, ao) in &views {
         let Some(full) = camera.physical_target_size.filter(|size| size.min_element() > 0 && size.max_element() >= 1 << PYRAMID_MIPS) else {
             commands.entity(entity).remove::<ScreenAoView>();
@@ -256,6 +281,7 @@ fn prepare_screen_ao(
         });
         let params = writer.write(&AoParams {
             sun_view,
+            sun_light,
             half_size: half,
             full_size: full,
             slices: ao.slices,
@@ -283,6 +309,8 @@ pub(super) fn shade_ao(
     pipeline: Res<AoPipeline>,
     (view_uniforms, params): (Res<ViewUniforms>, Res<PassUniforms<AoParams>>),
     (mask, images): (Res<ShadowMask>, Res<RenderAssets<GpuImage>>),
+    (atlas, storage): (Res<LampAtlas>, Res<RenderAssets<GpuShaderBuffer>>),
+    mut book_group: Local<Option<([BufferId; 3], BindGroup)>>,
     mut view_groups: Local<ViewBindGroups<(TextureId, TextureViewId, TextureViewId, TextureId, TextureId, BufferId, BufferId), AoGroups>>,
     mut stage: ResMut<StageEncoder<BeforeMain>>,
     ctx: RenderContext,
@@ -342,12 +370,21 @@ pub(super) fn shade_ao(
             ),
         }
     });
+    let book_buffers = atlas.book.as_ref().and_then(|book| Some([storage.get(&book.book)?, storage.get(&book.lists)?, storage.get(&book.states)?].map(|gpu| &gpu.buffer)));
+    let [book, lists, states] = book_buffers.unwrap_or([&pipeline.no_book; 3]);
+    let book_ids = [book.id(), lists.id(), states.id()];
+    if book_group.as_ref().is_none_or(|(held, _)| *held != book_ids) {
+        let entries = BindGroupEntries::with_indices(((3, book.as_entire_binding()), (12, lists.as_entire_binding()), (13, states.as_entire_binding())));
+        *book_group = Some((book_ids, device.create_bind_group(BOOK_LABEL, &cache.get_bind_group_layout(&pipeline.book), &entries)));
+    }
+    let Some((_, book_group)) = book_group.as_ref() else { return };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let encoder = stage.encoder(device);
     let span = diagnostics.time_span(encoder, SPAN);
     {
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some(LABEL), timestamp_writes: None });
+        pass.set_bind_group(1, book_group, &[]);
         let mut run = |compute: &ComputePipeline, group: &BindGroup, offsets: &[u32], pixels: UVec2, side: u32| {
             pass.set_pipeline(compute);
             pass.set_bind_group(0, group, offsets);
@@ -374,8 +411,9 @@ mod tests {
     }
 
     #[test]
-    fn the_ao_level_sets_slices_steps_and_sky_and_contact_rides_only_with_ao() {
-        assert_eq!(ao_levels(0, 2), None);
+    fn the_ao_level_sets_slices_steps_and_sky_and_contact_runs_the_pass_alone() {
+        assert_eq!(ao_levels(0, 0), None);
+        assert_eq!(ao_levels(0, 2), Some(ScreenAo { slices: 0, steps: 0, contact_steps: 12, sky: false }));
         assert_eq!(ao_levels(1, 0), Some(ScreenAo { slices: 1, steps: 4, contact_steps: 0, sky: false }));
         assert_eq!(ao_levels(2, 1), Some(ScreenAo { slices: 2, steps: 4, contact_steps: 8, sky: true }));
         assert_eq!(ao_levels(3, 2), Some(ScreenAo { slices: 2, steps: 6, contact_steps: 12, sky: true }));
@@ -391,6 +429,6 @@ mod tests {
     #[test]
     fn rust_structs_match_the_shader_structs() {
         use crate::gpu::shader_layouts::shader_layout;
-        shader_layout!(AoParams as "AoParams" in FILE, { sun_view, half_size, full_size, slices, steps, contact_steps, sky_on, ao_from, radius, sky_radius });
+        shader_layout!(AoParams as "AoParams" in FILE, { sun_view, sun_light, half_size, full_size, slices, steps, contact_steps, sky_on, ao_from, radius, sky_radius });
     }
 }

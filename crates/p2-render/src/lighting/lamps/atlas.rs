@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use super::{LAMP_SHADOW_SPAN, LampAtlas, LampBrightness};
 use super::book::{BookHeader, LampRecord, LampState};
 use super::cells::BOOK_WIDTH;
+use super::pages::PAGE_TEXELS;
 use super::faces::{DETAIL_UNIT, FaceSlot, atlas_height};
 use super::mover_pass::{NEAREST, pipeline, view_rows};
 use crate::gpu::screen_pass::shader_bytes;
@@ -40,7 +41,8 @@ use crate::world::world_pass::WorldCamera;
 pub(super) const FILE: &str = "lamp_atlas.wesl";
 pub(super) const ATLAS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 const LABEL: &str = "lamp atlas";
-const FACE_UNIFORM: Option<NonZero<u64>> = NonZero::new(80);
+const FACE_UNIFORM: Option<NonZero<u64>> = NonZero::new(96);
+const IDENTITY_CROP: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
 
 /// Constants here mirror `lamp_tiles.wesl`; a tile's corner is stored in 8 bits an axis.
 pub(super) const ATLAS_UNITS: u32 = 128;
@@ -154,6 +156,14 @@ struct MaskedRange {
     count: u32,
 }
 
+/// A lamp's static casters: its draw (which picks its masked ranges), place, reach and solid index range.
+pub(super) struct LampCasters {
+    pub(super) draw: usize,
+    pub(super) position: [f32; 3],
+    pub(super) radius: f32,
+    pub(super) solid: Range<u32>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct LampBake {
     #[serde(skip)]
@@ -208,12 +218,31 @@ impl LampBake {
     }
 
     pub(super) fn atlas_height(&self, side: u32) -> u32 {
-        let rows = self.tiles.iter().flatten().map(|tile| tile.y + (2 << tile.level)).max().unwrap_or(0);
-        atlas_height(side, rows * (side / ATLAS_UNITS))
+        atlas_height(side, self.tile_texels(side))
+    }
+
+    /// The plain faces' rows alone, whole pool slots, for an atlas whose pool replaces the detail squares.
+    pub(super) fn plain_height(&self, side: u32) -> u32 {
+        self.tile_texels(side).next_multiple_of(PAGE_TEXELS)
+    }
+
+    fn tile_texels(&self, side: u32) -> u32 {
+        self.tiles.iter().flatten().map(|tile| tile.y + (2 << tile.level)).max().unwrap_or(0) * (side / ATLAS_UNITS)
     }
 
     pub(super) fn plain_face(&self, lamp: usize, unit: u32) -> Option<u32> {
         Some(self.tiles.get(lamp)?.as_ref()?.size(unit))
+    }
+
+    pub(super) fn casters(&self, lamp: u32) -> Option<LampCasters> {
+        let draw = self.draw_index.get(lamp as usize).copied().flatten()?;
+        let LampDraw { position, radius, first, count, .. } = self.draws[draw];
+        Some(LampCasters { draw, position, radius, solid: first..first + count })
+    }
+
+    fn lamps_using(&self, groups: impl Fn(usize) -> bool) -> Vec<u32> {
+        let uses = |draw: usize| self.masked_ranges.iter().any(|range| range.lamp == draw && groups(range.group));
+        (0u32..).zip(&self.draw_index).filter(|&(_, draw)| draw.is_some_and(uses)).map(|(lamp, _)| lamp).collect()
     }
 
     pub(super) fn drawn(&self, unit: u32) -> impl Iterator<Item = Option<(u32, &[u32])>> {
@@ -362,7 +391,7 @@ pub(crate) fn new_atlas(images: &mut Assets<Image>, [width, height]: [u32; 2], f
     images.add(image)
 }
 
-const FACE_STRIDE: u64 = 256;
+pub(super) const FACE_STRIDE: u64 = 256;
 
 pub(super) const FACE_AXES: [[[f32; 3]; 3]; 6] = [
     [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
@@ -373,10 +402,14 @@ pub(super) const FACE_AXES: [[[f32; 3]; 3]; 6] = [
     [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]],
 ];
 
-fn face_uniform(bytes: &mut Vec<u8>, draw: &LampDraw, axes: [[f32; 3]; 3], size: u32) {
+pub(super) fn push_face(bytes: &mut Vec<u8>, rows: [[f32; 4]; 5], crop: [f32; 4]) {
     let start = bytes.len();
-    bytes.extend(view_rows(axes, draw.position, draw.radius, size, 1.0, 0.0).iter().flatten().flat_map(|value| value.to_le_bytes()));
+    bytes.extend(rows.iter().chain(std::iter::once(&crop)).flatten().flat_map(|value| value.to_le_bytes()));
     bytes.resize(start + FACE_STRIDE as usize, 0);
+}
+
+fn face_uniform(bytes: &mut Vec<u8>, draw: &LampDraw, axes: [[f32; 3]; 3], size: u32) {
+    push_face(bytes, view_rows(axes, draw.position, draw.radius, size, 1.0, 0.0), IDENTITY_CROP);
 }
 
 fn plain_uniforms(draws: &[LampDraw], unit: u32) -> Vec<u8> {
@@ -403,6 +436,7 @@ pub(super) struct AtlasPipelines {
 }
 
 struct AtlasBuffers {
+    bake: usize,
     faces: BindGroup,
     vertices: Buffer,
     indices: Buffer,
@@ -410,16 +444,46 @@ struct AtlasBuffers {
     image_groups: Vec<Option<BindGroup>>,
 }
 
+/// The bake whose plain faces are drawn, a count of plain draws, and the lamps whose masked casters a redraw added,
+/// for the page pool to draw again.
 #[derive(Resource, Default)]
-pub(super) struct PlainTilesDrawn(pub(super) Option<usize>);
+pub(super) struct PlainTilesDrawn(pub(super) Option<usize>, pub(super) u32, pub(super) Vec<u32>);
 
 #[derive(Default)]
 pub(super) struct AtlasDraw {
-    pipelines: Option<AtlasPipelines>,
     drawn: Option<(usize, AssetId<Image>)>,
     waited: u32,
-    buffers: Option<AtlasBuffers>,
     detail: Vec<FaceSlot>,
+}
+
+/// The atlas's pipelines and the bake's caster buffers, shared with the page draws.
+#[derive(Resource, Default)]
+pub(super) struct AtlasGpu {
+    pipelines: Option<AtlasPipelines>,
+    buffers: Option<AtlasBuffers>,
+}
+
+impl AtlasGpu {
+    pub(super) fn ready<'a>(&'a self, cache: &'a PipelineCache, target: &'a GpuImage, bake: &Arc<LampBake>) -> Option<Ready<'a>> {
+        let pipelines = self.pipelines.as_ref()?;
+        let buffers = self.buffers.as_ref().filter(|buffers| buffers.bake == Arc::as_ptr(bake).addr())?;
+        Some(Ready {
+            solid: cache.get_render_pipeline(pipelines.solid)?,
+            masked: cache.get_render_pipeline(pipelines.masked)?,
+            clear: cache.get_render_pipeline(pipelines.clear)?,
+            target,
+            buffers,
+        })
+    }
+
+    pub(super) fn faces_group(&self, device: &RenderDevice, cache: &PipelineCache, label: &'static str, bytes: Vec<u8>) -> Option<BindGroup> {
+        Some(faces_bind_group(device, cache, &self.pipelines.as_ref()?.faces, label, bytes))
+    }
+}
+
+fn faces_bind_group(device: &RenderDevice, cache: &PipelineCache, layout: &BindGroupLayoutDescriptor, label: &'static str, bytes: Vec<u8>) -> BindGroup {
+    let buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some(label), contents: if bytes.is_empty() { &[0; FACE_STRIDE as usize] } else { &bytes }, usage: BufferUsages::UNIFORM });
+    device.create_bind_group(None, &cache.get_bind_group_layout(layout), &BindGroupEntries::single(BufferBinding { buffer: &buffer, offset: 0, size: FACE_UNIFORM }))
 }
 
 fn atlas_pipelines(cache: &PipelineCache) -> AtlasPipelines {
@@ -434,7 +498,7 @@ fn atlas_pipelines(cache: &PipelineCache) -> AtlasPipelines {
     let attribute = |format: VertexFormat, offset: u64, shader_location: u32| VertexAttribute { format, offset, shader_location };
     let solid = pipeline(
         cache,
-        ATLAS_SHADER,
+        (ATLAS_SHADER, Vec::new()),
         LABEL,
         vec![faces.clone()],
         ["vertex", "fragment"],
@@ -443,7 +507,7 @@ fn atlas_pipelines(cache: &PipelineCache) -> AtlasPipelines {
     );
     let masked = pipeline(
         cache,
-        ATLAS_SHADER,
+        (ATLAS_SHADER, Vec::new()),
         "lamp atlas masked",
         vec![faces.clone(), image.clone()],
         ["masked_vertex", "masked_fragment"],
@@ -454,7 +518,7 @@ fn atlas_pipelines(cache: &PipelineCache) -> AtlasPipelines {
         }],
         Some(NEAREST),
     );
-    let clear = pipeline(cache, ATLAS_SHADER, "lamp atlas clear", Vec::new(), ["clear_vertex", "clear_fragment"], Vec::new(), None);
+    let clear = pipeline(cache, (ATLAS_SHADER, Vec::new()), "lamp atlas clear", Vec::new(), ["clear_vertex", "clear_fragment"], Vec::new(), None);
     AtlasPipelines { faces, solid, image, masked, clear }
 }
 
@@ -468,27 +532,22 @@ fn index_bytes(values: &[u32]) -> Vec<u8> {
     values.iter().flat_map(|value| value.to_le_bytes()).collect()
 }
 
-struct FaceView {
-    uniform: u32,
-    x: u32,
-    y: u32,
-    size: u32,
+pub(super) struct FaceView {
+    pub(super) uniform: u32,
+    pub(super) x: u32,
+    pub(super) y: u32,
+    pub(super) size: u32,
 }
 
-enum Before {
-    Keep,
-    Whiten,
+/// Each view is whitened before its casters are drawn.
+pub(super) struct TileJob<'a> {
+    pub(super) lamp: usize,
+    pub(super) faces: &'a BindGroup,
+    pub(super) views: Vec<FaceView>,
+    pub(super) range: Range<u32>,
 }
 
-struct TileJob<'a> {
-    lamp: usize,
-    faces: &'a BindGroup,
-    views: Vec<FaceView>,
-    before: Before,
-    range: Range<u32>,
-}
-
-struct Ready<'a> {
+pub(super) struct Ready<'a> {
     solid: &'a RenderPipeline,
     masked: &'a RenderPipeline,
     clear: &'a RenderPipeline,
@@ -503,20 +562,18 @@ pub(super) fn record_timed(device: &RenderDevice, stage: &mut StageEncoder<Prepa
     span.end(encoder);
 }
 
-fn draw_tiles(encoder: &mut CommandEncoder, ready: &Ready, bake: &LampBake, load: LoadOp<wgpu_types::Color>, jobs: &[TileJob]) {
+pub(super) fn draw_tiles(encoder: &mut CommandEncoder, ready: &Ready, bake: &LampBake, load: LoadOp<wgpu_types::Color>, jobs: &[TileJob]) {
     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some(LABEL),
         color_attachments: &[Some(RenderPassColorAttachment { view: &ready.target.texture_view, depth_slice: None, resolve_target: None, ops: Operations { load, store: StoreOp::Store } })],
         ..Default::default()
     });
     for job in jobs {
-        if matches!(job.before, Before::Whiten) {
-            pass.set_pipeline(ready.clear);
-            for view in &job.views {
-                pass.set_viewport(view.x as f32, view.y as f32, view.size as f32, view.size as f32, 0.0, 1.0);
-                pass.set_scissor_rect(view.x, view.y, view.size, view.size);
-                pass.draw(0..3, 0..1);
-            }
+        pass.set_pipeline(ready.clear);
+        for view in &job.views {
+            pass.set_viewport(view.x as f32, view.y as f32, view.size as f32, view.size as f32, 0.0, 1.0);
+            pass.set_scissor_rect(view.x, view.y, view.size, view.size);
+            pass.draw(0..3, 0..1);
         }
         let solid = (!job.range.is_empty()).then(|| (None, job.range.clone()));
         let masked = ready.buffers.masked.iter().flat_map(|_| &bake.masked_ranges).filter(|range| range.lamp == job.lamp).map(|range| (Some(range.group), range.first..range.first + range.count));
@@ -567,6 +624,8 @@ const FADE_END: f32 = 30.0;
 #[derive(Default)]
 struct StatesData {
     eye: Vec4,
+    pool: Vec4,
+    plain: Vec4,
     lamps: Vec<LampState>,
 }
 
@@ -575,7 +634,7 @@ pub(super) struct LampStates {
     key: Option<(usize, AssetId<ShaderBuffer>)>,
     data: StatesData,
     dirty: bool,
-    written: Option<(BufferId, Vec4)>,
+    written: Option<(BufferId, Vec4, Vec4)>,
 }
 
 impl LampStates {
@@ -609,10 +668,12 @@ pub(super) fn write_lamp_states(
     queue: Res<RenderQueue>,
     mut states: ResMut<LampStates>,
 ) {
+    let view = views.iter().next();
     let (Some(bake), Some(book)) = (&atlas.bake, &atlas.book) else { return };
     let Some(gpu) = storage.get(&book.states) else { return };
     states.follow(bake, book.states.id());
-    let eye = views.iter().next().map_or(Vec4::ZERO, |view| view.world_from_view.translation().extend(1.0));
+    let eye = view.map_or(atlas.eye.extend(1.0), |view| view.world_from_view.translation().extend(1.0));
+    let pool = atlas.pool.with_x(atlas.spread);
     let states = &mut *states;
     if brightness.values.len() == states.data.lamps.len() {
         for (state, &value) in states.data.lamps.iter_mut().zip(&brightness.values) {
@@ -620,15 +681,15 @@ pub(super) fn write_lamp_states(
             state.brightness = value;
         }
     }
-    if !states.dirty && states.written == Some((gpu.buffer.id(), eye)) {
+    if !states.dirty && states.written == Some((gpu.buffer.id(), eye, pool)) {
         return;
     }
     for (state, &(position, radius)) in states.data.lamps.iter_mut().zip(&bake.places) {
         state.fade = eye_fade(position, radius, eye.truncate());
     }
-    states.data.eye = eye;
-    queue.write_buffer(&gpu.buffer, 0, &[shader_bytes(&states.data.eye), shader_bytes(&states.data.lamps)].concat());
-    (states.dirty, states.written) = (false, Some((gpu.buffer.id(), eye)));
+    (states.data.eye, states.data.pool, states.data.plain) = (eye, pool, Vec4::new((atlas.side / ATLAS_UNITS) as f32, 0.0, 0.0, 0.0));
+    queue.write_buffer(&gpu.buffer, 0, &[shader_bytes(&[states.data.eye, states.data.pool, states.data.plain]), shader_bytes(&states.data.lamps)].concat());
+    (states.dirty, states.written) = (false, Some((gpu.buffer.id(), eye, pool)));
 }
 
 fn set_faces(states: &mut LampStates, bake: &Arc<LampBake>, id: AssetId<ShaderBuffer>, lamp: u32, faces: &[FaceSlot]) {
@@ -652,6 +713,7 @@ pub(super) fn draw_lamp_atlas(
     recorder: Option<Res<DiagnosticsRecorder>>,
     mut plain: ResMut<PlainTilesDrawn>,
     mut states: ResMut<LampStates>,
+    mut gpu: ResMut<AtlasGpu>,
     mut state: Local<AtlasDraw>,
 ) {
     let state = &mut *state;
@@ -665,7 +727,8 @@ pub(super) fn draw_lamp_atlas(
         return;
     }
     let unit = atlas.side / ATLAS_UNITS;
-    let pipelines = state.pipelines.get_or_insert_with(|| atlas_pipelines(&cache));
+    let gpu = &mut *gpu;
+    let pipelines = gpu.pipelines.get_or_insert_with(|| atlas_pipelines(&cache));
     let (Some(solid), Some(masked), Some(clear), Some(target)) =
         (cache.get_render_pipeline(pipelines.solid), cache.get_render_pipeline(pipelines.masked), cache.get_render_pipeline(pipelines.clear), images.get(image))
     else {
@@ -676,24 +739,24 @@ pub(super) fn draw_lamp_atlas(
         Some(device.create_bind_group(None, &cache.get_bind_group_layout(&pipelines.image), &BindGroupEntries::sequential((&image.texture_view, &image.sampler))))
     };
     let index_buffer = |indices: &[u32]| device.create_buffer_with_data(&BufferInitDescriptor { label: Some("lamp atlas indices"), contents: &index_bytes(indices), usage: BufferUsages::INDEX });
-    let faces = |label: &'static str, bytes: Vec<u8>| {
-        let buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some(label), contents: if bytes.is_empty() { &[0; FACE_STRIDE as usize] } else { &bytes }, usage: BufferUsages::UNIFORM });
-        device.create_bind_group(None, &cache.get_bind_group_layout(&pipelines.faces), &BindGroupEntries::single(BufferBinding { buffer: &buffer, offset: 0, size: FACE_UNIFORM }))
-    };
+    let faces = |label: &'static str, bytes: Vec<u8>| faces_bind_group(&device, &cache, &pipelines.faces, label, bytes);
     if state.drawn != Some(key) {
         state.waited += 1;
         if state.waited < ATLAS_WAIT_FRAMES && bake.masked_images.iter().any(|image| images.get(image).is_none()) {
             return;
         }
         state.waited = 0;
+        let had: Vec<bool> = gpu.buffers.as_ref().filter(|buffers| buffers.bake == key.0).map(|buffers| buffers.image_groups.iter().map(Option::is_some).collect()).unwrap_or_default();
         let vertex_buffer = |label: &'static str, bytes: Vec<u8>| device.create_buffer_with_data(&BufferInitDescriptor { label: Some(label), contents: &bytes, usage: BufferUsages::VERTEX });
-        let buffers = state.buffers.insert(AtlasBuffers {
+        let buffers = gpu.buffers.insert(AtlasBuffers {
+            bake: key.0,
             faces: faces("lamp atlas faces", plain_uniforms(&bake.draws, unit)),
             vertices: vertex_buffer("lamp atlas vertices", bytes_of(&bake.vertices)),
             indices: index_buffer(&bake.indices),
             masked: (!bake.masked_indices.is_empty()).then(|| (vertex_buffer("lamp atlas masked vertices", bytes_of(&bake.masked_vertices)), index_buffer(&bake.masked_indices))),
             image_groups: bake.masked_images.iter().map(&image_group).collect(),
         });
+        plain.2.extend(bake.lamps_using(|group| had.get(group) == Some(&false) && buffers.image_groups[group].is_some()));
         let jobs: Vec<TileJob> = bake
             .draws
             .iter()
@@ -707,23 +770,22 @@ pub(super) fn draw_lamp_atlas(
                         FaceView { uniform: ((lamp as u64 * 6 + u64::from(face)) * FACE_STRIDE) as u32, x, y, size: draw.tile.size(unit) }
                     })
                     .collect(),
-                before: Before::Keep,
                 range: draw.first..draw.first + draw.count,
             })
             .collect();
         let ready = Ready { solid, masked, clear, target, buffers };
-        record_timed(&device, &mut stage, recorder.as_deref(), |encoder| draw_tiles(encoder, &ready, bake, LoadOp::Clear(wgpu_types::Color::WHITE), &jobs));
+        record_timed(&device, &mut stage, recorder.as_deref(), |encoder| draw_tiles(encoder, &ready, bake, LoadOp::Load, &jobs));
         state.drawn = Some(key);
-        plain.0 = Some(key.0);
+        (plain.0, plain.1) = (Some(key.0), plain.1.wrapping_add(1));
         state.detail.clear();
         return;
     }
-    let late_image = state.buffers.as_ref().is_some_and(|buffers| buffers.image_groups.iter().zip(&bake.masked_images).any(|(made, image)| made.is_none() && images.get(image).is_some()));
+    let late_image = gpu.buffers.as_ref().is_some_and(|buffers| buffers.image_groups.iter().zip(&bake.masked_images).any(|(made, image)| made.is_none() && images.get(image).is_some()));
     if late_image {
         (state.drawn, state.waited) = (None, ATLAS_WAIT_FRAMES);
         return;
     }
-    let (Some(buffers), Some(book)) = (state.buffers.as_mut(), &atlas.book) else { return };
+    let (Some(buffers), Some(book)) = (gpu.buffers.as_mut(), &atlas.book) else { return };
     let (drawn, wanted): (FxHashSet<FaceSlot>, FxHashSet<FaceSlot>) = (state.detail.iter().copied().collect(), atlas.faces.iter().copied().collect());
     let mut fresh: Vec<(usize, FaceSlot)> = atlas.faces.iter().filter(|&slot| !drawn.contains(slot)).filter_map(|&slot| Some((bake.draw_index.get(slot.lamp as usize).copied().flatten()?, slot))).collect();
     let mut changed: Vec<u32> = state.detail.iter().filter(|&slot| !wanted.contains(slot)).chain(fresh.iter().map(|(_, slot)| slot)).map(|slot| slot.lamp).collect();
@@ -749,7 +811,6 @@ pub(super) fn draw_lamp_atlas(
                     .zip(at..)
                     .map(|((_, slot), at)| FaceView { uniform: (at as u64 * FACE_STRIDE) as u32, x: u32::from(slot.x) * DETAIL_UNIT, y: u32::from(slot.y) * DETAIL_UNIT, size: slot.side() })
                     .collect(),
-                before: Before::Whiten,
                 range: bake.draws[lamp].first..bake.draws[lamp].first + bake.draws[lamp].count,
             }
         })
@@ -775,6 +836,16 @@ mod tests {
         assert_eq!(shader_const(shader, "ATLAS_UNITS"), f64::from(ATLAS_UNITS));
         assert_eq!(shader_const(shader, "ATLAS_GUARD") as f32, GUARD_TEXELS);
         assert_eq!(shader_const(shader, "ATLAS_UNMAPPED"), f64::from(UNMAPPED_LEVEL));
+    }
+
+    #[test]
+    fn the_shader_face_is_the_uniform_the_draws_write() {
+        let size = FACE_UNIFORM.map_or(0, NonZero::get);
+        crate::gpu::shader_layouts::assert_layout(FILE, "Face", size, &["x", "y", "z", "lamp", "terms", "crop"]);
+        let near = [[10.0, 0.0, 0.0], [10.0, 5.0, 0.0], [10.0, 0.0, 5.0]];
+        let bytes = plain_uniforms(&lamp_bake(&[near], &[], &[([0.0; 3], 100.0)]).draws, 32);
+        let crop: Vec<f32> = bytes[80..size as usize].chunks(4).map(|value| f32::from_le_bytes(value.try_into().unwrap())).collect();
+        assert_eq!(crop, IDENTITY_CROP);
     }
 
     #[test]

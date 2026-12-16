@@ -1,0 +1,179 @@
+use std::path::PathBuf;
+
+use bevy::app::AppExit;
+use bevy::ecs::prelude::{MessageWriter, Res, ResMut, Resource};
+use bevy::time::{Real, Time};
+use p2_math::Vector;
+use p2_render::gpu::compiling::CompilingPipelines;
+use p2_unreal::{Value, WindowRequest, classes};
+
+use super::dump::Dump;
+use super::{StateKind, state_kind};
+use crate::map::Session;
+use crate::play::Play;
+
+const SPOT_CHECK_ARG: &str = "-spotcheck=";
+pub const SPOT_CHECK_WINDOW: WindowRequest = WindowRequest { size: Some([1920, 1080]), fullscreen: false, borderless: false };
+const SETTLE_SECONDS: f32 = 5.0;
+/// A changed shader rebuilds every material pipeline, and a mesh whose pipeline is not ready is not drawn.
+const MOST_COMPILE_WAIT_SECONDS: f32 = 60.0;
+const MEASURE_SECONDS: f32 = 10.0;
+const RESULTS_FILE: &str = "spot_check.txt";
+const SET_LOCATION: &str = "SetLocation";
+
+/// Replays camera spots (unreal location and forward, one spot a line) for timings and an F10 dump at each, then quits.
+#[derive(Resource)]
+pub(super) struct SpotCheck {
+    spots: Vec<Spot>,
+    next: usize,
+    phase: Phase,
+    lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Spot {
+    location: Vector,
+    forward: Vector,
+}
+
+enum Phase {
+    Loading,
+    Settling(f32, f32),
+    Measuring { left: f32, frames: Vec<f32> },
+    Dumping,
+    Done,
+}
+
+pub fn spot_check_asked() -> bool {
+    std::env::args().any(|arg| arg.starts_with(SPOT_CHECK_ARG))
+}
+
+impl SpotCheck {
+    pub(super) fn from_args(mut args: impl Iterator<Item = String>) -> Option<Self> {
+        let path = args.find_map(|arg| arg.strip_prefix(SPOT_CHECK_ARG).map(PathBuf::from))?;
+        let text = std::fs::read_to_string(&path).inspect_err(|error| bevy::log::warn!("spot check {}: {error}", path.display())).ok()?;
+        Some(Self { spots: text.lines().filter_map(parse_spot).collect(), next: 0, phase: Phase::Loading, lines: Vec::new() })
+    }
+}
+
+fn parse_spot(line: &str) -> Option<Spot> {
+    let numbers: Vec<f32> = line.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
+    let [x, y, z, fx, fy, fz] = numbers[..] else { return None };
+    Some(Spot { location: Vector::new(x, y, z), forward: Vector::new(fx, fy, fz) })
+}
+
+pub(super) fn run_spot_check(
+    mut check: ResMut<SpotCheck>,
+    mut dump: ResMut<Dump>,
+    mut play: ResMut<Play>,
+    session: Option<Res<Session>>,
+    time: Res<Time<Real>>,
+    mut exit: MessageWriter<AppExit>,
+    compiling: Option<Res<CompilingPipelines>>,
+) {
+    let delta = time.delta_secs();
+    let check = &mut *check;
+    match &mut check.phase {
+        Phase::Loading => {
+            if session.is_some_and(|session| state_kind(&session, &play) == StateKind::Playing) {
+                check.phase = next_spot(check, &mut play, &mut exit);
+            }
+        }
+        Phase::Settling(left, waited) => {
+            *left -= delta;
+            let building = compiling.is_some_and(|compiling| compiling.count() > 0);
+            if *left <= 0.0 && building {
+                *waited += delta;
+            }
+            if *left <= 0.0 && (!building || *waited > MOST_COMPILE_WAIT_SECONDS) {
+                bevy::log::info!(target: "diagnostics", "spot check: measuring spot {}", check.next);
+                check.phase = Phase::Measuring { left: MEASURE_SECONDS, frames: Vec::new() };
+            }
+        }
+        Phase::Measuring { left, frames } => {
+            frames.push(delta * 1000.0);
+            *left -= delta;
+            if *left <= 0.0 {
+                let line = format!("spot {}: {}", check.next, frame_stats(frames));
+                bevy::log::info!(target: "diagnostics", "spot check: {line}");
+                check.lines.push(line);
+                dump.requested = true;
+                check.phase = Phase::Dumping;
+            }
+        }
+        Phase::Dumping => {
+            if !dump.requested && dump.run.is_none() {
+                check.phase = next_spot(check, &mut play, &mut exit);
+            }
+        }
+        Phase::Done => {}
+    }
+}
+
+fn next_spot(check: &mut SpotCheck, play: &mut Play, exit: &mut MessageWriter<AppExit>) -> Phase {
+    let Some(&spot) = check.spots.get(check.next) else {
+        finish(&check.lines);
+        exit.write(AppExit::Success);
+        return Phase::Done;
+    };
+    check.next += 1;
+    if !place_player(play, spot) {
+        bevy::log::warn!("spot check: could not place the player at spot {}", check.next);
+    }
+    Phase::Settling(SETTLE_SECONDS, 0.0)
+}
+
+/// The spot is the eye, so the pawn goes one eye height below it.
+fn place_player(play: &mut Play, spot: Spot) -> bool {
+    let placed = play.world_mut().and_then(|world| {
+        world.with_vm(|vm| {
+            let player = vm.player()?;
+            vm.store.set(player, classes::Actor::Rotation, Value::Rotator(spot.forward.rotation()));
+            let pawn = vm.store.read_or(player, classes::Controller::Pawn, None)?;
+            let eye = vm.store.read_or(pawn, classes::Pawn::BaseEyeHeight, 0.0);
+            vm.call_native(SET_LOCATION, Some(pawn), &mut [Value::Vector(spot.location - Vector::new(0.0, 0.0, eye))]).ok()
+        })
+    });
+    matches!(placed, Some(Some(Some(Value::Bool(true)))))
+}
+
+fn frame_stats(frames: &mut [f32]) -> String {
+    frames.sort_by(f32::total_cmp);
+    let at = |share: f32| frames.get(((frames.len() as f32 * share) as usize).min(frames.len().saturating_sub(1))).copied().unwrap_or_default();
+    let mean = frames.iter().sum::<f32>() / frames.len().max(1) as f32;
+    let median = at(0.5);
+    let spikes = frames.iter().filter(|&&ms| ms > 2.0 * median).count();
+    format!(
+        "frames {}, mean {mean:.2} ms, p50 {median:.2}, p95 {:.2}, p99 {:.2}, max {:.2}, over twice the median {spikes}",
+        frames.len(),
+        at(0.95),
+        at(0.99),
+        at(1.0)
+    )
+}
+
+fn finish(lines: &[String]) {
+    let Some(folder) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)) else { return };
+    let path = folder.join(RESULTS_FILE);
+    if let Err(error) = std::fs::write(&path, lines.join("\n") + "\n") {
+        bevy::log::warn!("spot check {}: {error}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spot_lines_need_six_numbers() {
+        assert_eq!(parse_spot("1 2 3 0 1 0"), Some(Spot { location: Vector::new(1.0, 2.0, 3.0), forward: Vector::new(0.0, 1.0, 0.0) }));
+        assert_eq!(parse_spot("1 2 3"), None);
+        assert_eq!(parse_spot("a 2 3 0 1 0"), None);
+    }
+
+    #[test]
+    fn frame_stats_count_spikes_over_twice_the_median() {
+        let mut frames = [5.0, 5.0, 5.0, 6.0, 20.0];
+        assert_eq!(frame_stats(&mut frames), "frames 5, mean 8.20 ms, p50 5.00, p95 20.00, p99 20.00, max 20.00, over twice the median 1");
+    }
+}

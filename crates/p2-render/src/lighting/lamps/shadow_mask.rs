@@ -11,7 +11,6 @@ use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::image::Image;
 use bevy::light::ShadowFilteringMethod;
 use bevy::math::UVec2;
-use bevy::pbr::contact_shadows::{ContactShadows, ContactShadowsBuffer, ContactShadowsUniform, ViewContactShadowsUniformOffset};
 use bevy::pbr::{GpuLights, LATE_SHADOW_PASS, LightMeta, ShadowSamplers, ViewLightsUniformOffset, ViewShadowBindings, per_view_shadow_pass};
 use bevy::platform::collections::HashMap;
 use bevy::render::diagnostic::RecordDiagnostics;
@@ -108,7 +107,6 @@ impl MaterialAtlas for ShadowMask {
 #[derive(Resource)]
 pub(super) struct MaskPipeline {
     sun: BindGroupLayoutDescriptor,
-    sun_contact: BindGroupLayoutDescriptor,
     layout: BindGroupLayoutDescriptor,
     pipelines: HashMap<MaskKey, CachedComputePipelineId>,
 }
@@ -124,20 +122,19 @@ struct HeaderPipeline {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct MaskKey {
     filter: &'static str,
-    contact: bool,
     softness: u8,
 }
 
 impl MaskKey {
-    fn for_view(filter: Option<&ShadowFilteringMethod>, contact: bool, softness: u8) -> Self {
-        Self { filter: shadow_filter_def(filter.copied().unwrap_or_default()), contact, softness }
+    fn for_view(filter: Option<&ShadowFilteringMethod>, softness: u8) -> Self {
+        Self { filter: shadow_filter_def(filter.copied().unwrap_or_default()), softness }
     }
 }
 
 #[derive(Default)]
 /// Keyed on the textures: Bevy makes new prepass depth and cascade views every frame, so the groups hold their own.
 pub(super) struct MaskGroups {
-    sun: Option<(([TextureId; 2], [BufferId; 2], Option<BufferId>), BindGroup)>,
+    sun: Option<(([TextureId; 2], [BufferId; 2]), BindGroup)>,
     textures: Option<((TextureId, [TextureViewId; 3], BufferId), BindGroup)>,
 }
 
@@ -234,21 +231,7 @@ fn init_mask_pipeline(mut commands: Commands) {
             ),
         ),
     );
-    let sun_contact = BindGroupLayoutDescriptor::new(
-        SUN_LABEL,
-        &BindGroupLayoutEntries::with_indices(
-            ShaderStages::COMPUTE,
-            (
-                (0, binding_types::uniform_buffer::<ViewUniform>(true)),
-                (1, binding_types::uniform_buffer::<GpuLights>(true)),
-                (5, binding_types::texture_2d_array(TextureSampleType::Depth)),
-                (6, binding_types::sampler(SamplerBindingType::Comparison)),
-                (16, binding_types::uniform_buffer::<ContactShadowsUniform>(true)),
-                (20, binding_types::texture_2d(TextureSampleType::Depth)),
-            ),
-        ),
-    );
-    commands.insert_resource(MaskPipeline { sun, sun_contact, layout, pipelines: HashMap::default() });
+    commands.insert_resource(MaskPipeline { sun, layout, pipelines: HashMap::default() });
 }
 
 fn init_movers_read(mut commands: Commands, device: Res<RenderDevice>) {
@@ -322,21 +305,21 @@ fn queue_mask_pipeline(
     cache: Res<PipelineCache>,
     mut pipeline: ResMut<MaskPipeline>,
     mask: Res<ShadowMask>,
-    views: Query<(Option<&ShadowFilteringMethod>, Has<ContactShadows>), With<WorldCamera>>,
+    views: Query<Option<&ShadowFilteringMethod>, With<WorldCamera>>,
 ) {
-    let MaskPipeline { sun, sun_contact, layout, pipelines } = &mut *pipeline;
+    let MaskPipeline { sun, layout, pipelines } = &mut *pipeline;
     let softness = mask.softness;
-    let settings = [ShadowFilteringMethod::Hardware2x2, ShadowFilteringMethod::Gaussian].into_iter().flat_map(|filter| [false, true].map(move |contact| MaskKey::for_view(Some(&filter), contact, softness)));
+    let settings = [ShadowFilteringMethod::Hardware2x2, ShadowFilteringMethod::Gaussian].map(|filter| MaskKey::for_view(Some(&filter), softness));
     if views.is_empty() {
         return;
     }
-    for key in settings.chain(views.iter().map(|(filter, contact)| MaskKey::for_view(filter, contact, softness))) {
+    for key in settings.into_iter().chain(views.iter().map(|filter| MaskKey::for_view(filter, softness))) {
         pipelines.entry(key).or_insert_with(|| {
             cache.queue_compute_pipeline(ComputePipelineDescriptor {
                 label: Some(LABEL.into()),
-                layout: vec![if key.contact { sun_contact.clone() } else { sun.clone() }, layout.clone()],
+                layout: vec![sun.clone(), layout.clone()],
                 shader: MASK_SHADER,
-                shader_defs: [Some(MASK_PASS_DEF), Some("DEPTH_PREPASS"), Some(key.filter), key.contact.then_some("CONTACT_SHADOWS"), crate::gpu::shaders::shadow_softness_def(key.softness).map(crate::gpu::shaders::ShaderDef::name)]
+                shader_defs: [Some(MASK_PASS_DEF), Some("DEPTH_PREPASS"), Some(key.filter), crate::gpu::shaders::shadow_softness_def(key.softness).map(crate::gpu::shaders::ShaderDef::name)]
                     .into_iter()
                     .flatten()
                     .map(Into::into)
@@ -361,12 +344,12 @@ fn ready_pipeline<'a>(pipeline: &MaskPipeline, cache: &'a PipelineCache, key: Ma
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 pub(super) fn cast_shadows(
     view: ViewQuery<
-        (&ViewPrepassTextures, &ViewUniformOffset, &ViewLightsUniformOffset, &ViewShadowBindings, Option<&ViewContactShadowsUniformOffset>, Option<&ShadowFilteringMethod>, Has<ChildCamera>),
+        (&ViewPrepassTextures, &ViewUniformOffset, &ViewLightsUniformOffset, &ViewShadowBindings, Option<&ShadowFilteringMethod>, Has<ChildCamera>),
         With<WorldCamera>,
     >,
     cache: Res<PipelineCache>,
     pipeline: Res<MaskPipeline>,
-    (view_uniforms, light_meta, shadow_samplers, contact_buffer): (Res<ViewUniforms>, Res<LightMeta>, Res<ShadowSamplers>, Res<ContactShadowsBuffer>),
+    (view_uniforms, light_meta, shadow_samplers): (Res<ViewUniforms>, Res<LightMeta>, Res<ShadowSamplers>),
     (sun_levels, fallback, leaves): (Res<SunLevelAtlas>, Res<FallbackImage>, Option<Res<SunLeafBuffer>>),
     mask: Res<ShadowMask>,
     images: Res<RenderAssets<GpuImage>>,
@@ -375,10 +358,9 @@ pub(super) fn cast_shadows(
     mut movers: ResMut<MoversRead>,
     ctx: RenderContext,
 ) {
-    let (prepass, offset, lights_offset, shadow_bindings, contact_offset, filter, child) = view.into_inner();
-    let contact = contact_offset.zip(contact_buffer.0.binding()).zip(contact_buffer.0.buffer());
+    let (prepass, offset, lights_offset, shadow_bindings, filter, child) = view.into_inner();
     let (Some(compute), Some(depth), Some(normals), Some(uniform), Some(uniforms), Some(lights), Some(lights_buffer), Some(target), Some(leaves)) = (
-        ready_pipeline(&pipeline, &cache, MaskKey::for_view(filter, contact.is_some(), mask.softness)),
+        ready_pipeline(&pipeline, &cache, MaskKey::for_view(filter, mask.softness)),
         prepass.depth.as_ref().map(|depth| &depth.texture.texture),
         prepass.normal_view(),
         view_uniforms.uniforms.binding(),
@@ -397,25 +379,17 @@ pub(super) fn cast_shadows(
     }
     let levels = sun_levels.image.as_ref().and_then(|image| images.get(image)).unwrap_or(&fallback.d2);
     let cascades = &shadow_bindings.directional_light_depth_texture;
-    let sun_ids = ([depth.id(), cascades.id()], [uniforms.id(), lights_buffer.id()], contact.as_ref().map(|(_, buffer)| buffer.id()));
-    let offsets = [offset.offset, lights_offset.offset, contact.as_ref().map_or(0, |((at, _), _)| at.0)];
-    let offsets = &offsets[..2 + usize::from(contact.is_some())];
+    let sun_ids = ([depth.id(), cascades.id()], [uniforms.id(), lights_buffer.id()]);
+    let offsets = &[offset.offset, lights_offset.offset];
     if groups.sun.as_ref().is_none_or(|(held, _)| *held != sun_ids) {
         let device = ctx.render_device();
         let comparison = &shadow_samplers.directional_light_comparison_sampler;
         let (cascades, depth) = (&depth_view(cascades, TextureViewDimension::D2Array), &depth_view(depth, TextureViewDimension::D2));
-        let made = match contact {
-            Some(((_, settings), _)) => device.create_bind_group(
-                SUN_LABEL,
-                &cache.get_bind_group_layout(&pipeline.sun_contact),
-                &BindGroupEntries::with_indices(((0, uniform), (1, lights), (5, cascades), (6, comparison), (16, settings), (20, depth))),
-            ),
-            None => device.create_bind_group(
-                SUN_LABEL,
-                &cache.get_bind_group_layout(&pipeline.sun),
-                &BindGroupEntries::with_indices(((0, uniform), (1, lights), (5, cascades), (6, comparison), (20, depth))),
-            ),
-        };
+        let made = device.create_bind_group(
+            SUN_LABEL,
+            &cache.get_bind_group_layout(&pipeline.sun),
+            &BindGroupEntries::with_indices(((0, uniform), (1, lights), (5, cascades), (6, comparison), (20, depth))),
+        );
         groups.sun = Some((sun_ids, made));
     }
     let texture_ids = (depth.id(), [normals.id(), target.texture_view.id(), levels.texture_view.id()], leaves.buffer.id());

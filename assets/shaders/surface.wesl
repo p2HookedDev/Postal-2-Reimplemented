@@ -16,12 +16,12 @@ import bevy_pbr::{
     },
     ssr::raymarch,
 };
-import package::p2_render::sun_shadow::{ShadowLookup, sun_faced, sun_seen_from, sun_visibility, world_lookup};
+import package::p2_render::sun_shadow::{ShadowLookup, sun_faced, sun_seen_from, world_lookup};
 import package::p2_render::relief::base_relief;
 import package::p2_render::sun_levels::LevelSource;
 import package::p2_render::lamp_fragment::lamp_light;
 @if(DEBUG_VIEWS)
-import package::p2_render::lamp_loop::lamp_texel;
+import package::p2_render::lamp_loop::{lamp_page, lamp_texel};
 import package::p2_render::screen_reads::{SCREEN_DEPTH_UNREAD, screen_ao, screen_header, screen_sky_fill, screen_sky_mean, screen_sky_reflect};
 @if(SCREEN_SUN)
 import package::p2_render::screen_reads::screen_sun;
@@ -42,10 +42,6 @@ fn material_levels(in: VertexOutput) -> LevelSource {
 @else {
     return LevelSource(0u, 0u);
 }
-}
-
-fn material_sun_visibility(in: VertexOutput, sun: u32, position: vec4<f32>, normal: vec3<f32>, frag_coord: vec2<f32>) -> f32 {
-    return sun_visibility(material_levels(in), sun, position, normal, frag_coord);
 }
 
 fn mixed_screen_ao(screen: u32, frag_coord: vec2<f32>, header: u32, depth: f32) -> vec3<f32> {
@@ -83,6 +79,7 @@ struct ModernLight {
     position: vec3<f32>,
     seen: vec3<f32>,
     occlusion: f32,
+    contact: f32,
     sky: f32,
     gloss: bool,
     lamps: LampLight,
@@ -102,6 +99,9 @@ const DEBUG_VIEW_SHIFT: u32 = 12u;
 // Matches `CachedLamps` in `debug_view.rs`.
 const CACHED_LAMPS_VIEW: u32 = 11u;
 const LAMP_TEXELS_VIEW: u32 = 12u;
+const LAMP_PAGES_VIEW: u32 = 13u;
+const CONTACT_VIEW: u32 = 14u;
+const DIRECT_VIEW: u32 = 15u;
 const DEBUG_GREY: f32 = 0.5;
 
 // With no shadow maps, a texel that sees almost no sky is under a roof: the sun fades out over this much open sky.
@@ -154,6 +154,7 @@ fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32
     light.position = pbr_input.world_position.xyz;
     light.seen = seen;
     light.occlusion = screen.x;
+    light.contact = screen.y;
     light.sky = screen.z;
     light.view = (modern_bits(flag) >> DEBUG_VIEW_SHIFT) & 15u;
     light.screen = screen_index;
@@ -172,10 +173,19 @@ fn modern_lamps(seen: ModernLight, in: VertexOutput, normal: vec3<f32>, bumped: 
     light.surface = pooled_surface(classed_surface(flag, blend), standing);
     light.lit_normal = wet_normal(bumped, standing);
     light.shine_gain = shine_gain(standing, light.position, light.lit_normal);
-    light.lamps = lamp_light(in, light.position, light.lit_normal, cast_normal, light.gloss, light.surface, flag, lookup);
+    light.lamps = in_contact(lamp_light(in, light.position, light.lit_normal, cast_normal, light.gloss, light.surface, flag, lookup), light.contact);
     light.pool = standing;
     light.glow = vec3(0.0);
     return light;
+}
+
+// The one contact shadow darkens every direct light alike, the sun's in `seen.x`, the lamps' here.
+fn in_contact(lamps: LampLight, contact: f32) -> LampLight {
+    var shaded = lamps;
+    shaded.diffuse *= contact;
+    shaded.specular *= contact;
+    shaded.specular_edge *= contact;
+    return shaded;
 }
 
 fn add_dynamic(layers: ShaderLayers, lit: vec3<f32>, color: vec3<f32>, darken: bool, dynamic: vec3<f32>) -> vec3<f32> {
@@ -297,6 +307,12 @@ fn debug_shade(incoming: ModernLight, color: vec4<f32>, normal: vec3<f32>, dynam
 @if(DEBUG_VIEWS)
             shown = lamp_texel.rgb;
         }
+        case LAMP_PAGES_VIEW: {
+@if(DEBUG_VIEWS)
+            shown = lamp_page.rgb;
+        }
+        case CONTACT_VIEW: { shown = vec3(incoming.contact); }
+        case DIRECT_VIEW: { shown = grey * (sqrt(around.sun_color) * (saturate(dot(normal, around.to_sun)) * incoming.seen.x) + lamps.diffuse); }
         default: {}
     }
     return vec4(to_linear(shown), color.a);

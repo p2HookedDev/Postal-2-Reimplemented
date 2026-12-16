@@ -14,6 +14,7 @@ use p2_host::game_dir::{known_game_dir, save_game_dir};
 use p2_host::game_dir_form::GameDirForm;
 use p2_host::inis::system_ini;
 use p2_host::install;
+use p2_bevy_host::diagnostics::spot_check_asked;
 use p2_bevy_host::map::{CanvasArea, Hud, LoadMap, MapFailed, MapSystems, Particles, Session, SpawnedActors, map_package, start_map, url_map};
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -27,6 +28,7 @@ pub(crate) enum GameState {
 pub(crate) struct Launcher {
     installs: Vec<PathBuf>,
     pub failure: Option<String>,
+    auto_play: bool,
 }
 
 pub(crate) struct LauncherPlugin;
@@ -37,7 +39,7 @@ impl Plugin for LauncherPlugin {
         let form = default_install(known_game_dir(), &installs).map(|dir| GameDirForm::new(&dir)).unwrap_or_default();
         app.init_state::<GameState>()
             .insert_resource(form)
-            .insert_resource(Launcher { installs, failure: None })
+            .insert_resource(Launcher { installs, failure: None, auto_play: spot_check_asked() })
             .add_systems(OnEnter(GameState::Launcher), drop_session)
             .add_systems(EguiPrimaryContextPass, launcher.run_if(in_state(GameState::Launcher)))
             .add_systems(EguiPrimaryContextPass, place_map.after(MapSystems::Load).before(MapSystems::Paint).run_if(resource_exists::<Session>));
@@ -132,6 +134,10 @@ fn launcher(
                 quit = ui.button("Quit").clicked();
             });
         });
+    if state.auto_play {
+        play = state.failure.is_none();
+        quit = state.failure.is_some();
+    }
 
     if quit {
         exit.write(AppExit::Success);

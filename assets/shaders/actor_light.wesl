@@ -10,15 +10,15 @@ import bevy_pbr::render::pbr_functions::visibility_range_dither;
 import package::p2_render::projector::{actor_target, cluster_ranges, decal_list, pool_mirror, project, splat_pool};
 import package::p2_render::color::to_linear;
 import package::p2_render::modern::{
-    Around, actor_highlight, actor_sun, allows_gloss, direct_occlusion, is_modern, lit_surface, sky_from_ambient, surface_of,
+    Around, actor_highlight, allows_gloss, is_modern, lit_surface, sky_from_ambient, surface_of,
 };
 import package::p2_render::modern_base::to_eye;
-import package::p2_render::sun_shadow::{ROOFED_SKY, SKY_FACING_FADE, SUN_FACING_FADE, ShadowLookup, sun_found, sun_index, world_lookup};
+import package::p2_render::sun_shadow::{ROOFED_SKY, SKY_FACING_FADE, SUN_FACING_FADE, ShadowLookup, sun_index, world_lookup};
 import package::p2_render::lamp_loop::{add_lamp, lamp_shown, no_lamps};
 import package::p2_render::lamp_book::{Book, book_of, lamp_brightness};
 import package::p2_render::lamp_falloff::spot_cone;
 import package::p2_render::screen_reads::screen_header;
-import package::p2_render::surface::{add_dynamic, captured_sky, material_screen, material_screen_ao, material_sun_visibility, modern_light, shade_surface};
+import package::p2_render::surface::{add_dynamic, captured_sky, material_screen, material_screen_ao, modern_light, shade_surface};
 import package::p2_render::layer_bindings::{apply_layers, combined_base, fogged_light, light_pass_fog, lit_color, post_lighting, projected_base_uv};
 import package::p2_render::layer_types::HardwareLight;
 import package::p2_render::tone_curve::pbr_neutral;
@@ -184,16 +184,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @else
     let world_lit = false;
     let sun_id = sun_index();
-    let sun_on = sun_found(sun_id);
     var pooled = false;
     var mirror = 0.0;
     var light_fog = vec3(0.0);
-    if modern && (sun_on || overlay) {
+    if modern {
         let darken = (*shading).layers.blend.x != 0.0;
         let dynamic = dynamic_light(in.world_position, normal, ranges);
 @if(OVERLAY_ACTOR)
         var eye_share = 1.0;
-        if sun_on && (!overlay || world_lit) {
+        if !overlay || world_lit {
             pooled = !darken;
             let wounds = splat_pool(pbr_input, decals, normal, actor_target(in.instance_index));
 @if(POOL_MIRROR && !OVERLAY_ACTOR)
@@ -226,21 +225,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         if glossy {
             eye = to_eye(in.world_position.xyz);
         }
-        var sun = 1.0;
-        var direct_ao = 1.0;
-        if modern {
-            let screen = material_screen_ao(in, pbr_input.frag_coord.xy);
-            light *= screen.x;
-            direct_ao = direct_occlusion(screen.x);
-            sun = material_sun_visibility(in, sun_id, in.world_position, normal, pbr_input.frag_coord.xy) * screen.y;
-        }
         for (var i = 0u; i < count; i++) {
-            var one = light_at(lamp_scaled((*lighting).lights[i], book), in.world_position.xyz, normal);
+            let one = light_at(lamp_scaled((*lighting).lights[i], book), in.world_position.xyz, normal);
             let kind = (*lighting).lights[i].kind;
-            if kind == SUN_KIND {
-                one *= actor_sun(sun, dot(normal, -(*lighting).lights[i].direction));
-            }
-            light += one * select(direct_ao, 1.0, kind == SUN_KIND);
+            light += one;
             if glossy && any(one > vec3(0.0)) {
                 var to_light = -(*lighting).lights[i].direction;
                 if kind != SUN_KIND {

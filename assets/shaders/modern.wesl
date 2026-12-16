@@ -9,7 +9,6 @@ import bevy_pbr::render::{
 import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
 
 const AO_STRENGTH: f32 = 0.8;
-const DIRECT_AO_SHARE: f32 = 0.5;
 
 const SKY_SHADOWED: f32 = 0.7;
 const REFLECTION_SHADOWED: f32 = 0.2;
@@ -21,7 +20,6 @@ const GROUND_ALBEDO: vec3<f32> = vec3(0.17, 0.14, 0.11);
 const DIFFUSE_LIMIT: f32 = 2.0;
 
 const ACTOR_GLOSS: f32 = 0.1;
-const ACTOR_TERMINATOR_COS: f32 = 0.35;
 const ACTOR_SHININESS: f32 = 20.0;
 
 fn is_modern(flag: f32) -> bool {
@@ -167,8 +165,8 @@ fn surface_light(albedo: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen
     let matte_f0 = select(f0, vec3(DIELECTRIC_F0), classed);
     let matte_rough = select(rough, DEFAULT_ROUGHNESS, classed);
     let share = vec3(1.0) - (matte_f0 + (max(vec3(1.0 - matte_rough), matte_f0) - matte_f0) * fresnel_five(nv));
-    // AO stands for sky and ambient occlusion; the sun already has its own shadow, so it takes none.
-    let direct_light = ambient + sqrt(sun_color) * (facing * direct) + lamps.diffuse * sqrt(direct_occlusion(occlusion));
+    // AO stands for sky and ambient occlusion: the sun and the lamps have their own shadows and the contact shadow.
+    let direct_light = ambient + sqrt(sun_color) * (facing * direct) + lamps.diffuse;
     let shown = min(direct_light, vec3(DIFFUSE_LIMIT));
     var lit = Lit(shown * shown * albedo * share * select(1.0 - metal, 1.0, classed), vec3(0.0), vec3(0.0), vec3(0.0));
     if gloss {
@@ -179,7 +177,7 @@ fn surface_light(albedo: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, seen
         let specular_occlusion = saturate(pow(nv + occlusion, exp2(-16.0 * rough * rough - 1.0)) - 1.0 + occlusion);
         let weight = rough_reflection * (f0 * ab.x + ab.y) * specular_occlusion;
         env *= weight;
-        lit.shine = (spec + env + (lamps.specular * f0 + lamps.specular_edge * (vec3(1.0) - f0)) * specular_occlusion) * cavity;
+        lit.shine = (spec + env + lamps.specular * f0 + lamps.specular_edge * (vec3(1.0) - f0)) * cavity;
         lit.reflection = env * cavity;
         lit.reflection_weight = tint * weight * cavity;
     }
@@ -257,10 +255,6 @@ fn with_light(lit: vec3<f32>, color: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
     return to_linear(to_display(lit) + to_display(color) * light);
 }
 
-fn direct_occlusion(ao: f32) -> f32 {
-    return mix(1.0, ao, DIRECT_AO_SHARE);
-}
-
 fn ambient_occlusion(frag_coord: vec2<f32>) -> f32 {
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
     let ssao = textureLoad(screen_space_ambient_occlusion_texture, vec2<i32>(frag_coord - view.viewport.xy), 0i).r;
@@ -276,6 +270,3 @@ fn actor_highlight(diffuse: vec3<f32>, normal: vec3<f32>, to_light: vec3<f32>, e
     return ACTOR_GLOSS * diffuse * pow(max(dot(normal, halfway), 0.0), ACTOR_SHININESS);
 }
 
-fn actor_sun(sun: f32, facing: f32) -> f32 {
-    return mix(1.0, sun, smoothstep(0.0, ACTOR_TERMINATOR_COS, facing));
-}

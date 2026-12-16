@@ -25,12 +25,15 @@ pub enum DebugView {
     GlassMirror = 10,
     CachedLamps = 11,
     LampTexels = 12,
+    LampPages = 13,
+    Contact = 14,
+    Direct = 15,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::Off, Self::Lighting, Self::Sun, Self::SkySeen, Self::Lamps, Self::UnshadowedLamps, Self::SkyFill, Self::Occlusion, Self::Normals,
-        Self::Albedo, Self::GlassMirror, Self::CachedLamps, Self::LampTexels,
+        Self::Albedo, Self::GlassMirror, Self::CachedLamps, Self::LampTexels, Self::LampPages, Self::Contact, Self::Direct,
     ];
 
     pub fn name(self) -> &'static str {
@@ -48,6 +51,9 @@ impl DebugView {
             Self::GlassMirror => "glass mirror",
             Self::CachedLamps => "cached lamp visibility",
             Self::LampTexels => "lamp texels",
+            Self::LampPages => "lamp pages",
+            Self::Contact => "contact shadow",
+            Self::Direct => "direct light",
         }
     }
 
@@ -75,5 +81,9 @@ mod tests {
         assert_eq!(crate::gpu::shaders::shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/surface.wesl")), "GLASS_VIEW"), f64::from(DebugView::GlassMirror as u8));
         assert_eq!(crate::gpu::shaders::shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/surface.wesl")), "CACHED_LAMPS_VIEW"), f64::from(DebugView::CachedLamps as u8));
         assert_eq!(crate::gpu::shaders::shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/surface.wesl")), "LAMP_TEXELS_VIEW"), f64::from(DebugView::LampTexels as u8));
+        let surface = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/surface.wesl"));
+        for (name, view) in [("LAMP_PAGES_VIEW", DebugView::LampPages), ("CONTACT_VIEW", DebugView::Contact), ("DIRECT_VIEW", DebugView::Direct)] {
+            assert_eq!(crate::gpu::shaders::shader_const(surface, name), f64::from(view as u8));
+        }
     }
 }

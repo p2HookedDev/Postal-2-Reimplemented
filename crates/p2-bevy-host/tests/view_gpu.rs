@@ -264,15 +264,13 @@ mod monday {
     }
 
     pub(crate) fn opaque_cost_by_row() -> Option<()> {
-        const ROWS: [(&str, &str); 25] = [
+        const ROWS: [(&str, &str); 23] = [
             ("ModernGraphics", "False"),
-            ("ModernSunShadows", "0"),
-            ("ModernSunShadows", "1"),
-            ("ModernSunShadows", "2"),
-            ("ModernSunShadows", "3"),
+            ("ModernShadowQuality", "0"),
+            ("ModernShadowQuality", "1"),
+            ("ModernShadowQuality", "2"),
+            ("ModernShadowQuality", "3"),
             ("ModernShadowDistance", "1"),
-            ("ModernLampShadows", "0"),
-            ("ModernLampShadows", "2"),
             ("ModernLampSize", "1"),
             ("ModernContactShadows", "0"),
             ("ModernContactShadows", "1"),
@@ -684,13 +682,12 @@ mod monday {
     }
 
     pub(crate) fn fight_cost_by_row() -> Option<()> {
-        const ROWS: [(&str, &str); 8] = [
-            ("ModernSunShadows", "0"),
+        const ROWS: [(&str, &str); 7] = [
+            ("ModernShadowQuality", "0"),
             ("ModernIndirect", "1"),
             ("ModernAO", "0"),
             ("ModernContactShadows", "0"),
             ("ModernReflections", "0"),
-            ("ModernLampShadows", "0"),
             ("ModernLiquids", "0"),
             ("ModernGraphics", "False"),
         ];
@@ -756,9 +753,8 @@ mod monday {
     }
 
     pub(crate) fn hud_cost_by_row() -> Option<()> {
-        const ROWS: [(&str, &str); 10] = [
-            ("ModernSunShadows", "0"),
-            ("ModernLampShadows", "0"),
+        const ROWS: [(&str, &str); 9] = [
+            ("ModernShadowQuality", "0"),
             ("ModernContactShadows", "0"),
             ("ModernAO", "0"),
             ("ModernRelief", "False"),

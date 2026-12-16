@@ -89,7 +89,7 @@ impl Plugin for ShaderLibraryPlugin {
             "material_tables.wesl",
             "lamp_book.wesl",
             "lamp_tiles.wesl",
-            "lamp_movers.wesl",
+            "lamp_pages.wesl",
             "lamp_cache.wesl",
             LAMP_LOOP_FILE,
             "lamp_fragment.wesl",
@@ -196,6 +196,7 @@ pub(crate) enum ShaderDef {
     ShadowContactHardening,
     CombinerStages,
     SubgroupLamps,
+    ClipDistances,
 }
 
 impl ShaderDef {
@@ -221,6 +222,7 @@ impl ShaderDef {
             Self::ShadowContactHardening => "SHADOW_CONTACT_HARDENING",
             Self::CombinerStages => "COMBINER_STAGES",
             Self::SubgroupLamps => "SUBGROUP_LAMPS",
+            Self::ClipDistances => "CLIP_DISTANCES",
         }
     }
 }

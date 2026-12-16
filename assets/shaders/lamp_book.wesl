@@ -32,7 +32,7 @@ struct LampRecord {
     spot_scale: f32,
     spot_offset: f32,
     source_size: f32,
-    unused: vec2<f32>,
+    pages: vec2<u32>,
 }
 
 struct LampBookData {
@@ -45,36 +45,21 @@ struct LampState {
     detail_high: vec2<u32>,
     fade: f32,
     brightness: f32,
-    held: vec4<u32>,
 }
 
+// `pool`: the page footprint for a unit of eye distance, the filter radius in world units, contact hardening (1 or
+// 0) and the pool's rows (0 when off). `plain`: the plain faces' texels an atlas unit (x); the pool may make the atlas
+// wider than the plain faces' layout.
 struct LampStates {
     eye: vec4<f32>,
+    pool: vec4<f32>,
+    plain: vec4<f32>,
     lamps: array<LampState>,
-}
-
-struct MoverTileGpu {
-    axis: vec3<f32>,
-    tan_half: f32,
-    right: vec3<f32>,
-    size: f32,
-    up: vec3<f32>,
-    fade: f32,
-    corner: vec2<f32>,
-    unused: vec2<f32>,
 }
 
 // A storage binding array's element must be a struct.
 struct LampLists {
     words: array<u32>,
-}
-
-struct MoverTiles {
-    tiles: array<MoverTileGpu>,
-}
-
-struct DirectionCells {
-    slots: array<u32>,
 }
 
 struct DecalBins {
@@ -89,16 +74,13 @@ struct Quads {
 
 const BOOK_HEADER_QUADS: u32 = 3u;
 const RECORD_QUADS: u32 = 4u;
-const STATES_HEAD_QUADS: u32 = 1u;
-const STATE_QUADS: u32 = 3u;
-const TILE_QUADS: u32 = 4u;
+const STATES_HEAD_QUADS: u32 = 3u;
+const STATE_QUADS: u32 = 2u;
 
 @if(BINDLESS && !LAMP_MASK_PASS) {
 @group(3) @binding(150) var<storage, read> lamp_book_array: binding_array<Quads>;
 @group(3) @binding(151) var<storage, read> lamp_lists_array: binding_array<LampLists>;
 @group(3) @binding(152) var<storage, read> lamp_states_array: binding_array<Quads>;
-@group(3) @binding(153) var<storage, read> mover_tiles_array: binding_array<Quads>;
-@group(3) @binding(154) var<storage, read> direction_cells_array: binding_array<DirectionCells>;
 @group(3) @binding(155) var<storage, read> decal_bins_array: binding_array<DecalBins>;
 }
 
@@ -106,8 +88,6 @@ const TILE_QUADS: u32 = 4u;
 @group(3) @binding(136) var<storage, read> lamp_book_data: LampBookData;
 @group(3) @binding(137) var<storage, read> lamp_lists_data: LampLists;
 @group(3) @binding(138) var<storage, read> lamp_states_data: LampStates;
-@group(3) @binding(139) var<storage, read> mover_tiles_data: MoverTiles;
-@group(3) @binding(140) var<storage, read> direction_cells_data: DirectionCells;
 @group(3) @binding(141) var<storage, read> decal_bins_data: DecalBins;
 }
 
@@ -117,8 +97,6 @@ const TILE_QUADS: u32 = 4u;
 @group(1) @binding(5) var pass_atlas_sampler: sampler;
 @group(1) @binding(12) var<storage, read> pass_lamp_lists: LampLists;
 @group(1) @binding(13) var<storage, read> pass_lamp_states: LampStates;
-@group(1) @binding(14) var<storage, read> pass_mover_tiles: MoverTiles;
-@group(1) @binding(15) var<storage, read> pass_direction_cells: DirectionCells;
 }
 
 const BOOK_SIZED: u32 = 1048576u;
@@ -256,6 +234,43 @@ fn states_eye(book: Book) -> vec4<f32> {
 }
 }
 
+// The first page table word in x, the lamp's mip count in y; 0 mips for a lamp without pages.
+fn lamp_pages(book: Book, lamp: u32) -> vec2<u32> {
+@if(LAMP_MASK_PASS) {
+    return pass_lamp_book.records[lamp].pages;
+}
+@elif(BINDLESS) {
+    return lamp_book_array[book.book].q[BOOK_HEADER_QUADS + RECORD_QUADS * lamp + 3u].zw;
+}
+@else {
+    return lamp_book_data.records[lamp].pages;
+}
+}
+
+fn states_plain(book: Book) -> vec4<f32> {
+@if(LAMP_MASK_PASS) {
+    return pass_lamp_states.plain;
+}
+@elif(BINDLESS) {
+    return bitcast<vec4<f32>>(lamp_states_array[book.states].q[2]);
+}
+@else {
+    return lamp_states_data.plain;
+}
+}
+
+fn states_pool(book: Book) -> vec4<f32> {
+@if(LAMP_MASK_PASS) {
+    return pass_lamp_states.pool;
+}
+@elif(BINDLESS) {
+    return bitcast<vec4<f32>>(lamp_states_array[book.states].q[1]);
+}
+@else {
+    return lamp_states_data.pool;
+}
+}
+
 fn lamp_fade(book: Book, lamp: u32) -> f32 {
 @if(LAMP_MASK_PASS) {
     return pass_lamp_states.lamps[lamp].fade;
@@ -277,18 +292,6 @@ fn lamp_brightness(book: Book, lamp: u32) -> f32 {
 }
 @else {
     return lamp_states_data.lamps[lamp].brightness;
-}
-}
-
-fn lamp_held(book: Book, lamp: u32) -> vec4<u32> {
-@if(LAMP_MASK_PASS) {
-    return pass_lamp_states.lamps[lamp].held;
-}
-@elif(BINDLESS) {
-    return lamp_states_array[book.states].q[STATES_HEAD_QUADS + STATE_QUADS * lamp + 2u];
-}
-@else {
-    return lamp_states_data.lamps[lamp].held;
 }
 }
 
@@ -325,47 +328,6 @@ fn list_word(book: Book, index: u32) -> u32 {
 }
 @else {
     return lamp_lists_data.words[index];
-}
-}
-
-// The axis in xyz, the tangent of the half angle in w.
-fn mover_aim(book: Book, tile: u32) -> vec4<f32> {
-@if(LAMP_MASK_PASS) {
-    return vec4(pass_mover_tiles.tiles[tile].axis, pass_mover_tiles.tiles[tile].tan_half);
-}
-@elif(BINDLESS) {
-    return bitcast<vec4<f32>>(mover_tiles_array[book.tiles].q[TILE_QUADS * tile]);
-}
-@else {
-    return vec4(mover_tiles_data.tiles[tile].axis, mover_tiles_data.tiles[tile].tan_half);
-}
-}
-
-fn mover_tile(book: Book, tile: u32) -> MoverTileGpu {
-@if(LAMP_MASK_PASS) {
-    return pass_mover_tiles.tiles[tile];
-}
-@elif(BINDLESS) {
-    let a = bitcast<vec4<f32>>(mover_tiles_array[book.tiles].q[TILE_QUADS * tile]);
-    let b = bitcast<vec4<f32>>(mover_tiles_array[book.tiles].q[TILE_QUADS * tile + 1u]);
-    let c = bitcast<vec4<f32>>(mover_tiles_array[book.tiles].q[TILE_QUADS * tile + 2u]);
-    let d = bitcast<vec4<f32>>(mover_tiles_array[book.tiles].q[TILE_QUADS * tile + 3u]);
-    return MoverTileGpu(a.xyz, a.w, b.xyz, b.w, c.xyz, c.w, d.xy, d.zw);
-}
-@else {
-    return mover_tiles_data.tiles[tile];
-}
-}
-
-fn cell_slot(book: Book, slot: u32) -> u32 {
-@if(LAMP_MASK_PASS) {
-    return pass_direction_cells.slots[slot];
-}
-@elif(BINDLESS) {
-    return direction_cells_array[book.cells].slots[slot];
-}
-@else {
-    return direction_cells_data.slots[slot];
 }
 }
 

@@ -6,6 +6,7 @@ use bevy::ecs::schedule::common_conditions::resource_exists;
 use bevy::state::prelude::{OnEnter, in_state};
 use bevy::window::{CursorGrabMode, CursorOptions, Monitor, PrimaryWindow, Window, WindowMode};
 use bevy_egui::EguiPrimaryContextPass;
+use p2_bevy_host::diagnostics::{SPOT_CHECK_WINDOW, spot_check_asked};
 use p2_bevy_host::map::Session;
 use p2_bevy_host::play::{Play, PlaySystems};
 use p2_host::settings::{self, Settings};
@@ -24,7 +25,10 @@ pub(crate) fn sound_on() -> bool {
 
 pub(crate) fn primary_window() -> Window {
     let system = known_game_dir().map(|root| system_ini(&root)).unwrap_or_default();
-    let start = Display::read(|section, key| system.get(section, key).map(str::to_owned));
+    let mut start = Display::read(|section, key| system.get(section, key).map(str::to_owned));
+    if spot_check_asked() {
+        start.window = SPOT_CHECK_WINDOW;
+    }
     let mut window = Window {
         title: "POSTAL 2".into(),
         present_mode: present_mode(start.vsync, start.triple_buffering && start.window.fullscreen),
@@ -73,7 +77,7 @@ fn apply_display(
     if let Some([x, y]) = world.take_set_mouse() {
         window.set_cursor_position(Some(bevy::math::Vec2::new(x, y)));
     }
-    if let Some(request) = request {
+    if let Some(request) = request.filter(|_| !spot_check_asked()) {
         let display = settings.display_number();
         apply_window(&mut window, &request, monitors.iter().nth(display), display);
     }

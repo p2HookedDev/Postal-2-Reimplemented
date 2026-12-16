@@ -12,6 +12,7 @@ use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 #[cfg(any(feature = "gpu-timers", debug_assertions))]
 use bevy::diagnostic::DiagnosticsStore;
 use bevy::ecs::schedule::IntoScheduleConfigs;
+use bevy::ecs::schedule::common_conditions::resource_exists;
 use bevy::mesh::Mesh3d;
 use bevy::pbr::Shadow;
 #[cfg(any(feature = "gpu-timers", debug_assertions))]
@@ -38,11 +39,13 @@ use rustc_hash::FxHashMap;
 use p2_host::settings::{MODERN_RELIEF, MODERN_SPECULAR, ModernLevel, Settings};
 use crate::map::{Particles, Session};
 use p2_host::frame_times::{FrameTimes, VmProfile};
+use p2_render::lighting::lamps::PoolCounts;
 use p2_render::world::components::{FollowActor, FollowBone, StaticActor};
 use p2_render::world::view::SceneView;
 use crate::play::Play;
 
 mod dump;
+mod spot_check;
 mod system_spans;
 mod stage_timing;
 mod trace;
@@ -51,6 +54,8 @@ use dump::Dump;
 use p2_render::post::debug_view::DebugView;
 use system_spans::{SpanTiming, SystemSpans, WGPU};
 use stage_timing::a_second_passed;
+pub use spot_check::{SPOT_CHECK_WINDOW, spot_check_asked};
+use spot_check::SpotCheck;
 pub use stage_timing::{FrameWindow, StageTimingPlugin, log_frame_times};
 
 const MAX_LINES: usize = 500;
@@ -238,10 +243,13 @@ pub struct DiagnosticsPlugin;
 
 impl Plugin for DiagnosticsPlugin {
     fn build(&self, app: &mut App) {
+        if let Some(check) = SpotCheck::from_args(std::env::args()) {
+            app.insert_resource(check);
+        }
         app.init_resource::<DiagnosticsLog>()
             .init_resource::<OverlayPanel>()
             .init_resource::<Dump>()
-            .add_systems(Update, (log_state, write_file, dump::advance_dump))
+            .add_systems(Update, (log_state, write_file, dump::advance_dump, spot_check::run_spot_check.run_if(resource_exists::<SpotCheck>)))
             .add_systems(Last, flush_on_exit)
             .add_systems(EguiPrimaryContextPass, overlay);
     }
@@ -304,6 +312,7 @@ fn write_file(
     time: Res<Time<Real>>,
     log: Res<DiagnosticsLog>,
     particles: Option<Res<Particles>>,
+    pool: Option<Res<PoolCounts>>,
     mut overlay: ResMut<OverlayPanel>,
     mut since: Local<Option<(f32, u32)>>,
     mut file: Local<Option<std::fs::File>>,
@@ -318,6 +327,26 @@ fn write_file(
     (*seconds, *frames) = (0.0, 0);
     let (actors, live) = particles.map_or((0, 0), |particles| particles.particle_counts());
     overlay.summary = format!("frame {ms:.1} ms ({:.0} fps) | particle actors {actors}, live particles {live}", 1000.0 / ms.max(0.001));
+    if let Some(tally) = pool.map(|pool| pool.take()).filter(|tally| tally.lists > 0 || tally.overlays > 0) {
+        let line = format!(
+            "lamp pages in the last second: {} request lists; most in one: asked {} (and {} blend-band pages), with floor pages {}, new {}, left waiting {}; drawn {}, redrawn {}, evicted {}; resident {} of {} slots; mover overlays up to {} of {}; readback up to {} ms",
+            tally.lists,
+            tally.asked,
+            tally.band,
+            tally.wanted,
+            tally.fresh,
+            tally.waiting,
+            tally.drawn,
+            tally.redrawn,
+            tally.evicted,
+            tally.resident,
+            tally.slots,
+            tally.overlays,
+            tally.overlay_room,
+            tally.oldest.as_millis()
+        ) + &tally.top.iter().filter(|&&(_, pages, _)| pages > 0).map(|&(lamp, pages, radius)| format!("; lamp {lamp} (radius {radius:.0}) {pages} pages")).collect::<String>();
+        let _ = write!(overlay.summary, "\n{line}");
+    }
     log.record(Level::INFO, "diagnostics", &format!("summary frame_ms={ms:.1} particle_actors={actors} live_particles={live}"));
     let text = log.take_pending();
     let Some(path) = file_path() else { return };

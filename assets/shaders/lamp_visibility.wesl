@@ -1,5 +1,5 @@
-import package::p2_render::lamp_book::{Book, lamp_place, lamp_tile, list_word, pass_atlas};
-import package::p2_render::lamp_tiles::{ATLAS_UNITS, plain_tile, shadow_tilt, tile_shadow};
+import package::p2_render::lamp_book::{Book, lamp_place, lamp_tile, list_word, pass_atlas, states_plain};
+import package::p2_render::lamp_tiles::{plain_tile, shadow_tilt, tile_shadow};
 import package::p2_render::sun_shadow::world_lookup;
 
 // Matches `PatchJob` in `lamps/visibility.rs`. Block texel (i, j) is the point `origin + i * u + j * v`.
@@ -30,7 +30,7 @@ fn cache(@builtin(workgroup_id) w: vec3<u32>, @builtin(local_invocation_id) l: v
         return;
     }
     let book = Book(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, f32(textureDimensions(pass_atlas).x), f32(textureDimensions(pass_atlas).y));
-    let unit = book.side / ATLAS_UNITS;
+    let unit = states_plain(book).x;
     let at = vec2(job.atlas & 0xffffu, job.atlas >> 16u) + texel;
     for (var g = 0u; g < job.groups; g++) {
         var shown = vec4(1.0);

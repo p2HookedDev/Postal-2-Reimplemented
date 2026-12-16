@@ -1,16 +1,12 @@
 import bevy_pbr::render::{
     mesh_view_bindings::{view, lights, directional_shadow_textures},
-    mesh_view_types::{DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT, DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT},
+    mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
     shadows,
     shadow_sampling::sample_shadow_map_hardware,
 };
 import package::p2_render::sun_levels::{
     LevelAtlas, LevelRecord, LevelSource, atlas_quad, level_atlas, level_count, level_local, level_meta, level_record, level_rows_xy, level_tap, level_xy, sky_tap,
 };
-@if(CONTACT_SHADOWS)
-import bevy_pbr::render::mesh_view_bindings::contact_shadows_settings;
-@if(CONTACT_SHADOWS && DEPTH_PREPASS)
-import bevy_pbr::{render::{mesh_view_bindings::depth_prepass_texture, utils::interleaved_gradient_noise, view_transformations::position_world_to_ndc}, ssr::raymarch};
 
 const SHADOW_BIAS: f32 = 1.0;
 const SHADOW_NORMAL_OFFSET: f32 = 1.5;
@@ -46,11 +42,6 @@ const LAST_LEVEL_FADE_TO: f32 = 0.74;
 const MOVER_FADE_FROM: f32 = 0.8;
 const SUN_FACING_FADE: f32 = 0.05;
 const SKY_FACING_FADE: f32 = 0.1;
-const CONTACT_NEAR: f32 = 1024.0;
-const CONTACT_FAR: f32 = 2048.0;
-const CONTACT_STEPS_FULL_TO: f32 = 256.0;
-const CONTACT_STEPS_FEW_FROM: f32 = 1024.0;
-const CONTACT_FEWEST_STEPS: f32 = 4.0;
 const SKY_KERNEL_TEXELS: f32 = 2.0;
 const SKY_FLAT_MOST: f32 = 0.005;
 const SKY_SLOPED_LEAST: f32 = 0.02;
@@ -401,27 +392,6 @@ fn mover_sun_map(sun: u32, position: vec4<f32>, normal: vec3<f32>, lookup: Shado
     return first;
 }
 
-fn contact_clear(world_position: vec3<f32>, frag_coord: vec2<f32>, to_sun: vec3<f32>) -> f32 {
-@if(CONTACT_SHADOWS && DEPTH_PREPASS) {
-    if contact_shadows_settings.linear_steps == 0u {
-        return 1.0;
-    }
-    var march = raymarch::depth_ray_march_new_from_depth(vec2<f32>(textureDimensions(depth_prepass_texture)));
-    raymarch::depth_ray_march_from_cs(&march, position_world_to_ndc(world_position));
-    raymarch::depth_ray_march_to_ws(&march, world_position + to_sun * contact_shadows_settings.length);
-    let far = smoothstep(CONTACT_STEPS_FULL_TO, CONTACT_STEPS_FEW_FROM, distance(view.world_position.xyz, world_position));
-    march.linear_steps = u32(mix(f32(contact_shadows_settings.linear_steps), CONTACT_FEWEST_STEPS, far));
-    march.depth_thickness_linear_z = contact_shadows_settings.thickness;
-    march.march_behind_surfaces = true;
-    march.jitter = interleaved_gradient_noise(frag_coord, 0u);
-    let result = raymarch::depth_ray_march_march(&march);
-    if result.hit {
-        return clamp((result.hit_penetration_frac - 0.5) * 2.0, 0.0, 1.0);
-    }
-}
-    return 1.0;
-}
-
 fn sky_open(source: LevelSource, sun: u32, position: vec3<f32>, normal: vec3<f32>) -> f32 {
     if !levels_read(sun) {
         return 1.0;
@@ -504,13 +474,7 @@ fn sun_hold(source: LevelSource, sun: u32, position: vec4<f32>, normal: vec3<f32
         return SunHold(vec3(0.0, 1.0, open), false);
     }
     let map = sun_map(source, sun, position, normal, lookup);
-    var direct = map.shadow;
-    let contact = 1.0 - smoothstep(CONTACT_NEAR, CONTACT_FAR, distance(view.world_position.xyz, position.xyz));
-    // The march and the map see the same casters: the darker of the two, never both, or a person's shadow doubles.
-    if direct > 0.0 && contact > 0.0 {
-        direct = min(direct, mix(1.0, contact_clear(position.xyz, frag_coord, to_sun), contact));
-    }
-    return SunHold(vec3(direct, map.shadow, open), map.movers_read);
+    return SunHold(vec3(map.shadow, map.shadow, open), map.movers_read);
 }
 
 fn sun_faced(sun: u32, normal: vec3<f32>, held: vec3<f32>) -> vec3<f32> {
@@ -536,20 +500,3 @@ fn sun_map_visibility(source: LevelSource, sun: u32, world_position: vec4<f32>, 
     return min(level, shadows::fetch_directional_shadow(sun, world_position, normal, view_z, frag_coord));
 }
 
-fn contact_sun_index() -> u32 {
-    for (var i = 0u; i < lights.n_directional_lights; i += 1u) {
-        if (lights.directional_lights[i].flags & DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT) != 0u {
-            return i;
-        }
-    }
-    return lights.n_directional_lights;
-}
-
-fn sun_visibility(source: LevelSource, sun: u32, world_position: vec4<f32>, normal: vec3<f32>, frag_coord: vec2<f32>) -> f32 {
-    var visibility = sun_map_visibility(source, sun, world_position, normal, frag_coord);
-    let contact_sun = contact_sun_index();
-    if visibility > 0.0 && contact_sun < lights.n_directional_lights {
-        visibility = min(visibility, contact_clear(world_position.xyz, frag_coord, lights.directional_lights[contact_sun].direction_to_light));
-    }
-    return visibility;
-}

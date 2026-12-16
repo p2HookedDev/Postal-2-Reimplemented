@@ -11,9 +11,9 @@ var ShellMenuChoice         ScreenChoice;
 var ShellMenuChoice         MotionChoice;
 var localized string        CustomName;
 
-var string                  PresetKeys[9];
-// Preset P sets PresetKeys[K] to PresetValues[P * 9 + K].
-var int                     PresetValues[36];
+var string                  PresetKeys[8];
+// Preset P sets PresetKeys[K] to PresetValues[P * 8 + K].
+var int                     PresetValues[32];
 
 function CreateMenuContents()
 {
@@ -101,7 +101,7 @@ defaultproperties
 
 	Helps(0)="Turns every new graphics feature on or off; off is the original look."
 	Helps(1)="Sets the shadow, lighting and image rows at once; changing one makes it Custom."
-	Helps(2)="Sun and lamp shadows, shadow filter, light source size, contact shadows, ambient occlusion and indirect lighting."
+	Helps(2)="Shadow quality, distance and softness, light source size, contact shadows, ambient occlusion and indirect lighting."
 	Helps(3)="Antialiasing, bloom and sharpening."
 	Helps(4)="God rays, vignette, chromatic aberration and saturation."
 	Helps(5)="Bump mapping, specular highlights, tessellation and screen space reflections."
@@ -109,53 +109,48 @@ defaultproperties
 	Helps(7)="HUD scaling, widescreen FOV, centred HUD, Panini projection and draw distance fade."
 	Helps(8)="Foot IK and hit reactions."
 
-	PresetKeys(0)="ModernSunShadows"
+	PresetKeys(0)="ModernShadowQuality"
 	PresetKeys(1)="ModernShadowDistance"
-	PresetKeys(2)="ModernLampShadows"
-	PresetKeys(3)="ModernContactShadows"
-	PresetKeys(4)="ModernAO"
-	PresetKeys(5)="ModernIndirect"
-	PresetKeys(6)="ModernAntiAliasing"
-	PresetKeys(7)="ModernBloom"
-	PresetKeys(8)="ModernSharpen"
+	PresetKeys(2)="ModernContactShadows"
+	PresetKeys(3)="ModernAO"
+	PresetKeys(4)="ModernIndirect"
+	PresetKeys(5)="ModernAntiAliasing"
+	PresetKeys(6)="ModernBloom"
+	PresetKeys(7)="ModernSharpen"
 
 	PresetValues(0)=1
 	PresetValues(1)=2
-	PresetValues(2)=1
+	PresetValues(2)=0
 	PresetValues(3)=0
 	PresetValues(4)=0
-	PresetValues(5)=0
-	PresetValues(6)=1
-	PresetValues(7)=4
-	PresetValues(8)=3
+	PresetValues(5)=1
+	PresetValues(6)=4
+	PresetValues(7)=3
 
-	PresetValues(9)=2
-	PresetValues(10)=3
-	PresetValues(11)=2
+	PresetValues(8)=2
+	PresetValues(9)=3
+	PresetValues(10)=1
+	PresetValues(11)=0
 	PresetValues(12)=1
-	PresetValues(13)=0
-	PresetValues(14)=1
-	PresetValues(15)=2
-	PresetValues(16)=5
+	PresetValues(13)=2
+	PresetValues(14)=5
+	PresetValues(15)=4
+
+	PresetValues(16)=3
 	PresetValues(17)=4
+	PresetValues(18)=1
+	PresetValues(19)=2
+	PresetValues(20)=1
+	PresetValues(21)=2
+	PresetValues(22)=5
+	PresetValues(23)=4
 
-	PresetValues(18)=3
-	PresetValues(19)=4
-	PresetValues(20)=3
-	PresetValues(21)=1
-	PresetValues(22)=2
-	PresetValues(23)=1
-	PresetValues(24)=2
+	PresetValues(24)=4
 	PresetValues(25)=5
-	PresetValues(26)=4
-
-	PresetValues(27)=4
-	PresetValues(28)=5
-	PresetValues(29)=4
-	PresetValues(30)=2
-	PresetValues(31)=3
-	PresetValues(32)=2
-	PresetValues(33)=2
-	PresetValues(34)=5
-	PresetValues(35)=4
+	PresetValues(26)=2
+	PresetValues(27)=3
+	PresetValues(28)=2
+	PresetValues(29)=2
+	PresetValues(30)=5
+	PresetValues(31)=4
 }

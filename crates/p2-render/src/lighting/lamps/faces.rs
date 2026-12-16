@@ -176,18 +176,6 @@ impl FaceBook {
         self.held.iter().map(|held| held.slot).collect()
     }
 
-    pub(super) fn take_square(&mut self, level: usize) -> Option<(u16, u16)> {
-        self.take(level, Sight::Seen, &mut std::collections::VecDeque::new())
-    }
-
-    pub(super) fn give_square(&mut self, corner: (u16, u16), level: usize) {
-        self.region.give(corner, level);
-    }
-
-    pub(super) fn top_level(&self) -> usize {
-        self.region.top
-    }
-
     fn held_mut(&mut self, lamp: u32, face: u8) -> Option<&mut Held> {
         let &at = self.places.get(&(lamp, face))?;
         self.held.get_mut(at)
