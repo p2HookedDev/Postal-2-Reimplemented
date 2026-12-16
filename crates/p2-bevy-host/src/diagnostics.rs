@@ -38,7 +38,7 @@ use rustc_hash::FxHashMap;
 use p2_host::settings::{MODERN_RELIEF, MODERN_SPECULAR, ModernLevel, Settings};
 use crate::map::{Particles, Session};
 use p2_host::frame_times::{FrameTimes, VmProfile};
-use p2_render::world::components::{FollowActor, FollowBone};
+use p2_render::world::components::{FollowActor, FollowBone, StaticActor};
 use p2_render::world::view::SceneView;
 use crate::play::Play;
 

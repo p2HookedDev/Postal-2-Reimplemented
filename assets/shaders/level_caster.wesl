@@ -37,7 +37,8 @@ fn prop_vertex_uv(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>) 
 }
 
 fn cut_away(in: Output) {
-    if textureSample(cut_texture, cut_sampler, in.uv).a < caster.cut.x {
+    // The finest mip: a coarse shadow texel would pick a small mip whose averaged alpha fills the gaps between leaves.
+    if textureSampleLevel(cut_texture, cut_sampler, in.uv, 0.0).a < caster.cut.x {
         discard;
     }
 }

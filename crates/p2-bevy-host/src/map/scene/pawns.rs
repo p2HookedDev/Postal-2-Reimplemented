@@ -69,7 +69,7 @@ pub(super) fn pawn_models(
                 skeletal: Some((mesh.scale, mesh.origin, mesh.rot_origin)),
             };
             let lit = ActorLit::mesh_points(a.object, &mesh.positions, (mesh.scale, mesh.origin, mesh.rot_origin), a.scale, &a.lighting);
-            parts.followers.push(MovingModel { sections: own_sections, transform: unreal_to_bevy(body), follow, lit, lod: None });
+            parts.followers.push(MovingModel { sections: own_sections, transform: unreal_to_bevy(body), follow, lit, lod: None, fixed: false });
             for attachment in attachments.get(&a.object).into_iter().flatten() {
                 let Some((_, bone)) = &attachment.attached_to else { continue };
                 let Some(index) = bone_names.iter().position(|n| n.eq_ignore_ascii_case(bone)) else { continue };
@@ -106,7 +106,7 @@ pub(super) fn pawn_models(
             parts.animated.push(item);
             let follow = FollowBone { mesh_scale: mesh.scale, origin: mesh.origin, rot_origin: mesh.rot_origin, ..follow };
             let lit = ActorLit::mesh_points(follow.base, &mesh.positions, (mesh.scale, mesh.origin, mesh.rot_origin), follow.scale, &lighting);
-            parts.attached.push(MovingModel { sections: sections.clone(), transform: crate::animation::follow_transform(&follow, follow.body, bone), follow, lit, lod: None });
+            parts.attached.push(MovingModel { sections: sections.clone(), transform: crate::animation::follow_transform(&follow, follow.body, bone), follow, lit, lod: None, fixed: false });
             parts.drawn_attachments += 1;
         }
     }
@@ -119,7 +119,7 @@ fn vertex_pawns(t: &mut PendingAssets, model: &Arc<VertexModel>, actors: &[Skele
         parts.vertex_meshes.push(VertexMeshItem::new(a.object, Arc::clone(model), handles));
         let follow = FollowActor { actor: a.object, scale: a.scale, pre_pivot: a.pre_pivot, skeletal: Some(model.mesh_frame()) };
         let lit = ActorLit::mesh_points(a.object, &model.mesh.positions, model.mesh_frame(), a.scale, &a.lighting);
-        parts.followers.push(MovingModel { sections, transform: follow.transform(a.location, a.rotation), follow, lit, lod: None });
+        parts.followers.push(MovingModel { sections, transform: follow.transform(a.location, a.rotation), follow, lit, lod: None, fixed: false });
     }
     parts.drawn_pawns += actors.len();
 }

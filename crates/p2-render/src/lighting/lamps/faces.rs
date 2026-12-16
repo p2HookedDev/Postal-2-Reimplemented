@@ -149,11 +149,12 @@ struct Held {
 
 const AHEAD_A_PICK: usize = 3;
 
+// A lamp's plain face is half the top square or the same size, so only top squares sharpen it: most roots go there.
 fn levels_down(place: usize) -> usize {
     match place {
-        0..16 => 0,
-        16..80 => 1,
-        80..336 => 2,
+        0..40 => 0,
+        40..72 => 1,
+        72..136 => 2,
         _ => 3,
     }
 }
@@ -435,8 +436,8 @@ mod tests {
             book.pick(&eye(Vec3::ZERO), crowd(), u32::MAX);
         }
         let count = |level: u8| book.slots().iter().filter(|slot| slot.level == level).count();
-        assert_eq!((count(3), count(2), count(1)), (16, 64, 256));
-        assert!(book.slots().iter().filter(|slot| slot.level == 3).all(|slot| slot.lamp < 16));
+        assert_eq!((count(3), count(2), count(1)), (40, 32, 64));
+        assert!(book.slots().iter().filter(|slot| slot.level == 3).all(|slot| slot.lamp < 40));
     }
 
     #[test]

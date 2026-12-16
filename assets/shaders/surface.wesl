@@ -20,13 +20,15 @@ import package::p2_render::sun_shadow::{ShadowLookup, sun_faced, sun_seen_from, 
 import package::p2_render::relief::base_relief;
 import package::p2_render::sun_levels::LevelSource;
 import package::p2_render::lamp_fragment::lamp_light;
+@if(DEBUG_VIEWS)
+import package::p2_render::lamp_loop::lamp_texel;
 import package::p2_render::screen_reads::{SCREEN_DEPTH_UNREAD, screen_ao, screen_header, screen_sky_fill, screen_sky_mean, screen_sky_reflect};
 @if(SCREEN_SUN)
 import package::p2_render::screen_reads::screen_sun;
 @if(CACHED_LAMPS)
 import package::p2_render::lamp_cache::{cached_sky, find_patch};
 @if(CACHED_LAMPS)
-import package::p2_render::sun_shadow::ROOFED_SKY;
+import package::p2_render::sun_shadow::{ROOFED_SKY, casts_shadow, sun_found};
 import package::p2_render::projector::{Pool, no_pool, pool_blood, wet_color, wet_normal};
 @if(BINDLESS)
 import bevy_pbr::render::{pbr_bindings::material_indices, mesh_bindings::mesh};
@@ -99,7 +101,12 @@ struct ModernLight {
 const DEBUG_VIEW_SHIFT: u32 = 12u;
 // Matches `CachedLamps` in `debug_view.rs`.
 const CACHED_LAMPS_VIEW: u32 = 11u;
+const LAMP_TEXELS_VIEW: u32 = 12u;
 const DEBUG_GREY: f32 = 0.5;
+
+// With no shadow maps, a texel that sees almost no sky is under a roof: the sun fades out over this much open sky.
+const SKY_SUN_LEAST: f32 = 0.02;
+const SKY_SUN_FULL: f32 = 0.15;
 
 const POOL_REFLECTANCE: f32 = 0.02;
 const POOL_LEAST_ROUGHNESS: f32 = 0.06;
@@ -137,6 +144,9 @@ fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32
     let sky = cached_sky(in, find_patch(in));
     if sky >= 0.0 {
         seen.z = mix(ROOFED_SKY, 1.0, sky);
+        if sun_found(sun) && !casts_shadow(sun) {
+            seen.x *= smoothstep(SKY_SUN_LEAST, SKY_SUN_FULL, sky);
+        }
     }
 }
     seen.x *= screen.y;
@@ -283,6 +293,10 @@ fn debug_shade(incoming: ModernLight, color: vec4<f32>, normal: vec3<f32>, dynam
         case 7u: { shown = vec3(incoming.occlusion); }
         case 8u: { shown = normal * 0.5 + 0.5; }
         case CACHED_LAMPS_VIEW: { shown = vec3(DEBUG_GREY * dot(lamps.cached, LUMINANCE)); }
+        case LAMP_TEXELS_VIEW: {
+@if(DEBUG_VIEWS)
+            shown = lamp_texel.rgb;
+        }
         default: {}
     }
     return vec4(to_linear(shown), color.a);

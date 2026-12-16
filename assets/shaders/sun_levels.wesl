@@ -137,7 +137,7 @@ fn level_count(atlas: LevelAtlas) -> u32 {
     if atlas.size.x <= 1u {
         return 0u;
     }
-    return u32(record_block(atlas, 0u).x);
+    return min(u32(record_block(atlas, 0u).x), (atlas.size.x / 2u - HEADER_BLOCKS) / RECORD_BLOCKS);
 }
 
 fn level_first(level: u32) -> u32 {

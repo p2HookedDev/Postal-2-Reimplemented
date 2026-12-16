@@ -37,6 +37,10 @@ pub struct Mirrored;
 #[derive(Component)]
 pub struct SunShadow;
 
+/// A `bStatic` actor's model: it never moves, and the static lamp atlas already casts it.
+#[derive(Component, Clone, Copy)]
+pub struct StaticActor;
+
 #[derive(Component, Clone, Copy)]
 pub struct FollowActor {
     pub actor: ObjectId,

@@ -48,6 +48,7 @@ pub struct MovingModel<F> {
     pub follow: F,
     pub lit: Option<ActorLit>,
     pub lod: Option<StaticMeshLod>,
+    pub fixed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -39,7 +39,7 @@ use crate::actors::{
     emitter_properties, emitters_disabled, location_rotation, mesh_actor, object_path, projector_actor, skeletal_actor, skin_materials,
 };
 use p2_render::world::components::FollowBone;
-use p2_render::world::components::{ActorModel, CanvasDrawn, FollowActor, Mirrored, OverlayLook, SceneView, StaticMeshLod};
+use p2_render::world::components::{ActorModel, CanvasDrawn, FollowActor, Mirrored, OverlayLook, SceneView, StaticActor, StaticMeshLod};
 use p2_render::world::view::{MoversSeen, ShadowOnly};
 use p2_host::frame_times::{FrameTimes, VmProfile, end_frame};
 
@@ -534,7 +534,7 @@ fn follow_actors(
     mut commands: Commands,
     play: Res<Play>,
     mut times: ResMut<FrameTimes>,
-    mut models: Query<(Entity, &mut FollowActor, &mut Transform, &mut Visibility, Has<CanvasDrawn>, Option<&StaticMeshLod>, Has<Mirrored>), Without<SceneView>>,
+    mut models: Query<(Entity, &mut FollowActor, &mut Transform, &mut Visibility, Has<CanvasDrawn>, Option<&StaticMeshLod>, Has<Mirrored>, Has<StaticActor>), Without<SceneView>>,
     roots: Query<(Entity, &ActorModel)>,
     mut actors_were_shown: Local<Option<bool>>,
     mut last_viewer: Local<Option<Option<p2_math::Vector>>>,
@@ -553,9 +553,10 @@ fn follow_actors(
     }
     let viewer = world.frame.view.as_ref().and_then(|view| world.actor(view.actor?)).map(|viewer| viewer.location);
     let viewer_still = last_viewer.replace(viewer) == Some(viewer);
-    for (entity, mut follow, mut transform, mut shown, canvas_drawn, lod, was_mirrored) in &mut models {
+    for (entity, mut follow, mut transform, mut shown, canvas_drawn, lod, was_mirrored, fixed) in &mut models {
+        let resync = flipped || follow.is_added() || world.changed(follow.actor) || world.shown.places.glides(follow.actor);
         // Attached models are also placed by later systems that can miss a frame, so a LOD one never skips.
-        if (lod.is_none() || (viewer_still && !world.attached(follow.actor))) && !(flipped || follow.is_added() || world.changed(follow.actor) || world.shown.places.glides(follow.actor)) {
+        if (lod.is_none() || (viewer_still && !world.attached(follow.actor))) && !resync {
             continue;
         }
         let Some(actor) = world.actor(follow.actor) else { continue };
@@ -569,6 +570,10 @@ fn follow_actors(
             } else {
                 commands.entity(entity).try_remove::<Mirrored>();
             }
+        }
+        // A bStatic actor never moves, so a LOD distance check alone needs no new place.
+        if !resync && fixed && !world.attached(follow.actor) {
+            continue;
         }
         let scale = world.scale(follow.actor);
         if follow.scale != scale {

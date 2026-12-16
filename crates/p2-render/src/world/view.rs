@@ -55,7 +55,7 @@ use p2_assets::UvModifier;
 use p2_bevy_assets::{MODULATE_2X, rotator_matrix, to_bevy};
 
 use crate::lighting::actor_light::{ActorLit, settle_step};
-use crate::world::components::FollowBone;
+use crate::world::components::{FollowBone, StaticActor, StaticMeshLod};
 use crate::world::blended::{BlendedMaterial, OpaqueDecals};
 use crate::world::sky_standard::{SkyStandard, SkyStandardMaterial};
 use crate::world::lightmapped::{BakedLight, LightmappedMaterial};
@@ -392,15 +392,15 @@ fn apply_change(
     for MovingModel { sections, transform, follow, lit, .. } in attachments {
         spawn_actor_sections(&mut commands, attachments_root, sections, transform, (follow.actor, follow), (&mut section_materials.actors, ActorLook::Follower), lit, ());
     }
-    for MovingModel { sections, transform, follow, lit, lod } in actors {
+    for MovingModel { sections, transform, follow, lit, lod, fixed } in actors {
         let parent = commands.spawn((MapModel, ActorModel(follow.actor), Transform::from_translation(-center), Visibility::default())).id();
         let look = (&mut section_materials.actors, ActorLook::Follower);
-        match lod {
-            Some(lod) => {
-                let shown = if lod.drawn_at(None) { Visibility::Inherited } else { Visibility::Hidden };
-                spawn_actor_sections(&mut commands, parent, sections, transform, (follow.actor, follow), look, lit, (lod, shown));
-            }
-            None => spawn_actor_sections(&mut commands, parent, sections, transform, (follow.actor, follow), look, lit, ()),
+        let shown = |lod: &StaticMeshLod| if lod.drawn_at(None) { Visibility::Inherited } else { Visibility::Hidden };
+        match (lod, fixed) {
+            (Some(lod), true) => spawn_actor_sections(&mut commands, parent, sections, transform, (follow.actor, follow), look, lit, (shown(&lod), lod, StaticActor)),
+            (Some(lod), false) => spawn_actor_sections(&mut commands, parent, sections, transform, (follow.actor, follow), look, lit, (shown(&lod), lod)),
+            (None, true) => spawn_actor_sections(&mut commands, parent, sections, transform, (follow.actor, follow), look, lit, StaticActor),
+            (None, false) => spawn_actor_sections(&mut commands, parent, sections, transform, (follow.actor, follow), look, lit, ()),
         }
     }
     let world_supported = world.supported();

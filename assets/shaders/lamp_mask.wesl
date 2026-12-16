@@ -1,15 +1,26 @@
 import bevy_pbr::render::mesh_view_bindings::view;
 import package::p2_render::screen_reads::{SCREEN_SUN_FROM, SCREEN_SUN_PIXELS};
 import package::p2_render::sun_levels::{LevelSource, share_records};
-import package::p2_render::sun_shadow::{sun_hold, sun_index, world_lookup};
+import package::p2_render::sun_shadow::{ROOFED_SKY, casts_shadow, sun_found, sun_hold, sun_index, world_lookup};
 
 @group(1) @binding(0) var depth: texture_depth_2d;
 @group(1) @binding(1) var normals: texture_2d<f32>;
 @group(1) @binding(6) var mask: texture_storage_2d<rgba32float, write>;
 @group(1) @binding(7) var<storage, read_write> movers_seen: atomic<u32>;
 
+struct SunNode {
+    plane: vec4<f32>,
+    next: vec4<u32>,
+}
+
+@group(1) @binding(10) var<storage> sun_nodes: array<SunNode>;
+
 // Matches `lamps/shadow_mask.rs`.
 const GROUP_SIDE: u32 = 8u;
+// Matches `lamps/sun_leaves.rs`.
+const LEAF: u32 = 0x80000000u;
+const SUNLIT: u32 = 1u;
+const LEAF_LIFT: f32 = 2.0;
 
 var<workgroup> suns: array<array<u32, GROUP_SIDE>, GROUP_SIDE>;
 var<workgroup> group_movers: atomic<u32>;
@@ -49,12 +60,36 @@ fn sun_bytes(pixel: vec2<u32>) -> u32 {
     if z <= 0.0 {
         return 0u;
     }
-    let hold = sun_hold(LevelSource(0u, 0u), sun_index(), vec4(pixel_position(pixel, z), 1.0), normalize(packed.xyz * 2.0 - 1.0), vec2<f32>(pixel) + 0.5, world_lookup());
+    let sun = sun_index();
+    let position = pixel_position(pixel, z);
+    let normal = normalize(packed.xyz * 2.0 - 1.0);
+    let hold = sun_hold(LevelSource(0u, 0u), sun, vec4(position, 1.0), normal, vec2<f32>(pixel) + 0.5, world_lookup());
     if hold.movers_read {
         atomicStore(&group_movers, 1u);
     }
-    let bytes = vec3<u32>(round(saturate(hold.held) * 255.0));
+    var held = hold.held;
+    // Without shadow maps a leaf whose stored light list holds no sun stays as dark as a roofed room under them.
+    if sun_found(sun) && !casts_shadow(sun) && !leaf_sunlit(position + normal * LEAF_LIFT) {
+        held = vec3(0.0, 0.0, ROOFED_SKY);
+    }
+    let bytes = vec3<u32>(round(saturate(held) * 255.0));
     return bytes.x | (bytes.y << 8u) | (bytes.z << 16u);
+}
+
+fn leaf_sunlit(point: vec3<f32>) -> bool {
+    var index = 0u;
+    for (var step = 0u; step < arrayLength(&sun_nodes); step++) {
+        let node = sun_nodes[index];
+        let next = node.next[select(1u, 0u, dot(node.plane.xyz, point) >= node.plane.w)];
+        if (next & LEAF) != 0u {
+            return (next & SUNLIT) != 0u;
+        }
+        if next >= arrayLength(&sun_nodes) {
+            return true;
+        }
+        index = next;
+    }
+    return true;
 }
 
 fn pixel_position(pixel: vec2<u32>, z: f32) -> vec3<f32> {

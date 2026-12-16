@@ -247,8 +247,8 @@ fn horizon_sample(m: March, raw: vec3<f32>, lowest: f32) -> vec2<f32> {
     let delta = raw - m.at.eye * m.bias;
     let cosine = dot(delta, m.at.eye) * inverseSqrt(max(dot(delta, delta), 1e-4));
     let weight = 1.0 - smoothstep(m.falloff_from, 1.0, raw_dd / (m.radius * m.radius));
-    let decay = select(m.decay * weight, m.decay, dot(raw, m.at.eye) < 0.0);
-    return vec2(mix(lowest, cosine, weight), decay);
+    // Ground seen far behind an occluder is out of reach, so like the sky it says nothing about the occluder's thickness.
+    return vec2(mix(lowest, cosine, weight), m.decay * weight);
 }
 
 // A lower sample pulls the horizon only part way down, so a thin occluder does not stand for a wall.

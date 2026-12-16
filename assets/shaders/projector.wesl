@@ -232,22 +232,23 @@ fn listed_decal(list: DecalList, at: i32) -> i32 {
 
 struct DecalWalk {
     at: i32,
-    decal: i32,
     base_color_texture_index: i32,
     normal_map_texture_index: i32,
     metallic_roughness_texture_index: i32,
     gradient_texture_index: i32,
     uv: vec2<f32>,
-    depth: f32,
+    height: f32,
     tag: u32,
     world_position: vec3<f32>,
     axis: vec3<f32>,
+    u_axis: vec3<f32>,
+    v_axis: vec3<f32>,
     ahead_at: i32,
     ahead: i32,
 }
 
 fn decal_walk(list: DecalList, world: vec3<f32>) -> DecalWalk {
-    return DecalWalk(list.start - 1, -1, -1, -1, -1, -1, vec2(0.0), 0.0, 0u, world, vec3(0.0), -1, -1);
+    return DecalWalk(list.start - 1, -1, -1, -1, -1, vec2(0.0), 0.0, 0u, world, vec3(0.0), vec3(0.0), vec3(0.0), -1, -1);
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
@@ -275,15 +276,16 @@ fn decal_holds(walk: ptr<function, DecalWalk>, decal: i32, check: bool) -> bool 
 @if(CLUSTERED_DECALS_ARE_USABLE)
 fn take_decal(walk: ptr<function, DecalWalk>, decal: i32, local: vec3<f32>) {
     let m = mesh_view_bindings::clustered_decals.decals[decal].local_from_world;
-    (*walk).decal = decal;
     (*walk).base_color_texture_index = i32(mesh_view_bindings::clustered_decals.decals[decal].base_color_texture_index);
     (*walk).normal_map_texture_index = i32(mesh_view_bindings::clustered_decals.decals[decal].normal_map_texture_index);
     (*walk).metallic_roughness_texture_index = i32(mesh_view_bindings::clustered_decals.decals[decal].metallic_roughness_texture_index);
     (*walk).gradient_texture_index = i32(mesh_view_bindings::clustered_decals.decals[decal].emissive_texture_index);
     (*walk).uv = local.xy * vec2(1.0, -1.0) + vec2(0.5);
-    (*walk).depth = 0.5 - local.z;
+    (*walk).height = local.z;
     (*walk).tag = mesh_view_bindings::clustered_decals.decals[decal].tag;
     (*walk).axis = vec3(m[0].z, m[1].z, m[2].z);
+    (*walk).u_axis = vec3(m[0].x, m[1].x, m[2].x);
+    (*walk).v_axis = vec3(m[0].y, m[1].y, m[2].y);
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
@@ -782,14 +784,13 @@ fn puke_texture(index: i32, ground: vec2<f32>, pixel: f32) -> vec4<f32> {
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
-fn splat_tilt(tag: u32, index: i32, decal: i32, uv: vec2<f32>, size: vec2<u32>) -> vec3<f32> {
+fn splat_tilt(tag: u32, index: i32, u_axis: vec3<f32>, v_axis: vec3<f32>, uv: vec2<f32>, size: vec2<u32>) -> vec3<f32> {
     let pitch = 4.0 / vec2<f32>(size);
     let slope = vec2(
         decal_alpha_soft(index, uv + vec2(pitch.x, 0.0)) - decal_alpha_soft(index, uv - vec2(pitch.x, 0.0)),
         decal_alpha_soft(index, uv + vec2(0.0, pitch.y)) - decal_alpha_soft(index, uv - vec2(0.0, pitch.y))
     ) / (2.0 * pitch) * unfaded(tag);
-    let m = mesh_view_bindings::clustered_decals.decals[decal].local_from_world;
-    return vec3(m[0].x, m[1].x, m[2].x) * slope.x - vec3(m[0].y, m[1].y, m[2].y) * slope.y;
+    return u_axis * slope.x - v_axis * slope.y;
 }
 
 struct SplatSum {
@@ -802,7 +803,7 @@ struct SplatSum {
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
-fn add_blood_splat(sum: ptr<function, SplatSum>, pbr_input: PbrInput, tag: u32, index: i32, decal: i32, axis: vec3<f32>, uv: vec2<f32>, receiver: u32) {
+fn add_blood_splat(sum: ptr<function, SplatSum>, pbr_input: PbrInput, tag: u32, index: i32, axis: vec3<f32>, u_axis: vec3<f32>, v_axis: vec3<f32>, uv: vec2<f32>, receiver: u32) {
     let fade = unfaded(tag);
     // A refused index gives shape -1 below, so the size of entry 0 is never used.
     let size = textureDimensions(mesh_view_bindings::clustered_decal_textures[max(index, 0)]);
@@ -814,7 +815,7 @@ fn add_blood_splat(sum: ptr<function, SplatSum>, pbr_input: PbrInput, tag: u32, 
     let soft = decal_alpha_soft(index, uv);
     var tilt = vec3(0.0);
     if shape > 0.0 && dry < DRY_MASK {
-        tilt = splat_tilt(tag, index, decal, uv, size);
+        tilt = splat_tilt(tag, index, u_axis, v_axis, uv, size);
     }
     let dome = soft * fade;
     (*sum).soak = max((*sum).soak, smoothstep(mix(SPLAT_SOAK_FRESH, SPLAT_SOAK_DRIED, f32(dry) / 15.0), 0.5, dome));
@@ -884,16 +885,13 @@ fn sole_treads(p: vec2<f32>, pixel: f32) -> f32 {
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
-fn add_print(sum: ptr<function, SplatSum>, pbr_input: PbrInput, tag: u32, decal: i32, axis: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, receiver: u32) {
+fn add_print(sum: ptr<function, SplatSum>, pbr_input: PbrInput, tag: u32, axis: vec3<f32>, across: vec3<f32>, along: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>, receiver: u32) {
     let fade = unfaded(tag);
     if fade <= 0.0 || (tag & receiver & TARGETS) == 0u || (receiver & ON_MOVER) != 0u || (receiver & TAGGED) != 0u || normalize(normal).y < PRINT_FLOOR || !faces_projector(axis, normal) {
         return;
     }
     let world = pbr_input.world_position.xyz;
     let pixel = max(2.0 * distance(world, mesh_view_bindings::view.world_position.xyz) / (mesh_view_bindings::view.clip_from_view[1][1] * mesh_view_bindings::view.viewport.w), 1e-4);
-    let m = mesh_view_bindings::clustered_decals.decals[decal].local_from_world;
-    let across = vec3(m[0].x, m[1].x, m[2].x);
-    let along = vec3(m[0].y, m[1].y, m[2].y);
     let size = 1.0 / vec2(length(across), length(along));
     let way = normalize(along);
     let p = (vec2(uv.x, 1.0 - uv.y) - 0.5) * size;
@@ -968,7 +966,7 @@ fn splat_pool(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver:
     var sum = SplatSum(0.0, 0.0, 0.0, vec3(0.0), 0.0, 0.0);
     var walk = decal_walk(list, pbr_input.world_position.xyz);
     while next_pool_decal(&walk, list, false, false) {
-        add_blood_splat(&sum, pbr_input, walk.tag, walk.base_color_texture_index, walk.decal, walk.axis, walk.uv, receiver);
+        add_blood_splat(&sum, pbr_input, walk.tag, walk.base_color_texture_index, walk.axis, walk.u_axis, walk.v_axis, walk.uv, receiver);
     }
     if sum.wet > 0.0 {
         pool = blood_splat(normal, sum, BloodField(1.0, vec3(0.0), BLOOD_GLOSS_MEAN));
@@ -1104,9 +1102,9 @@ fn pool_at(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver: u3
     while next_pool_decal(&walk, whole, true, floor_tiles) {
         if (walk.tag & (PROJECTOR | 0x7u)) != (PROJECTOR | FB_LIQUID) {
             if walk.base_color_texture_index < 0 {
-                add_print(&splats, pbr_input, walk.tag, walk.decal, walk.axis, walk.uv, normal, receiver);
+                add_print(&splats, pbr_input, walk.tag, walk.axis, walk.u_axis, walk.v_axis, walk.uv, normal, receiver);
             } else {
-                add_blood_splat(&splats, pbr_input, walk.tag, walk.base_color_texture_index, walk.decal, walk.axis, walk.uv, receiver);
+                add_blood_splat(&splats, pbr_input, walk.tag, walk.base_color_texture_index, walk.axis, walk.u_axis, walk.v_axis, walk.uv, receiver);
             }
             continue;
         }
@@ -1119,13 +1117,12 @@ fn pool_at(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver: u3
         if nearest.w < 0.0 {
             continue;
         }
-        let m = mesh_view_bindings::clustered_decals.decals[walk.decal].local_from_world;
-        let along_u = normalize(vec3(m[0].x, m[1].x, m[2].x));
-        let along_v = -normalize(vec3(m[0].y, m[1].y, m[2].y));
-        let along_n = normalize(vec3(m[0].z, m[1].z, m[2].z));
+        let along_u = normalize(walk.u_axis);
+        let along_v = -normalize(walk.v_axis);
+        let along_n = normalize(walk.axis);
         let upright = dot(normal, along_n);
         let lean = select(smoothstep(POOL_LEAN_FROM, POOL_LEAN_TO, upright), smoothstep(POOL_FACE_MATCH - POOL_FACE_SOFT, POOL_FACE_MATCH + POOL_FACE_SOFT, upright), wall_tile);
-        let standing = (m * vec4(world, 1.0)).z / max(length(vec3(m[0].z, m[1].z, m[2].z)), 1e-6);
+        let standing = walk.height / max(length(walk.axis), 1e-6);
         if lean <= 0.0 {
             if !wall_tile && abs(normal.y) < POOL_RUN_MOST_RISE {
                 pool = riser_run(pool, index, slot, corner, p, standing, world, normal, along_u, along_v);
@@ -1215,6 +1212,10 @@ fn pool_at(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver: u3
         let oily = kinds.x + kinds.w;
         let bloody = blood * (1.0 - paste);
         let reached = smoothstep(POOL_WEIGHT_FROM, POOL_WEIGHT_TO, weight) * lean;
+        // Unreached, everything below scales to zero and the stain to one: the pool is left as it is.
+        if reached <= 0.0 {
+            continue;
+        }
         let depth_world = (along_u * depth_slope.x + along_v * depth_slope.y) / POOL_TEXEL_UU;
         let pixel = 2.0 * distance(world, mesh_view_bindings::view.world_position.xyz) / (mesh_view_bindings::view.clip_from_view[1][1] * mesh_view_bindings::view.viewport.w);
         let ground = vec2(dot(world, along_u), dot(world, along_v));
@@ -1399,7 +1400,7 @@ fn project(pbr_input: PbrInput, list: DecalList, texture: vec3<f32>, color: vec4
         var projected = to_display(texel.rgb);
         if walk.gradient_texture_index >= 0 {
             // The gradient fades a modulating projection to its colour, an alpha blend's alpha, an added one to black.
-            let fade = decal_texel(walk.gradient_texture_index, vec2(0.5, walk.depth));
+            let fade = decal_texel(walk.gradient_texture_index, vec2(0.5, 0.5 - walk.height));
             let mode = walk.tag & 0x7u;
             if mode == FB_MODULATE {
                 projected = mix(fade.rgb, projected, fade.a);

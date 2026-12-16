@@ -31,7 +31,7 @@ use bevy::transform::components::Transform;
 use p2_math::Vector;
 use p2_render_cpu::MeshLight;
 
-use crate::world::components::{CASTER_LAYER, CanvasDrawn, FollowActor, FollowBone, MIRRORED_LAYER, MOVER_LAYER, OVERLAY_LAYERS, RESTING_PROP_LAYER, STATIC_CASTER_LAYER, SUN_VIEW_LAYER, SceneView, SunShadow, UNSEEN_LAYER};
+use crate::world::components::{CASTER_LAYER, CanvasDrawn, FollowActor, FollowBone, MIRRORED_LAYER, MOVER_LAYER, OVERLAY_LAYERS, RESTING_PROP_LAYER, STATIC_CASTER_LAYER, SUN_VIEW_LAYER, SceneView, StaticActor, SunShadow, UNSEEN_LAYER};
 use p2_host::settings::{MODERN_RELIEF, MODERN_SPECULAR, ModernLevel, Settings};
 use crate::world::material_class::level_bits;
 use crate::world::level_collision::LevelCollision;
@@ -330,7 +330,7 @@ fn watch_props(
     settings: Res<Settings>,
     stale: Res<SunCacheStale>,
     mut commands: Commands,
-    new: Query<(Entity, &FollowActor, &Transform), (Added<FollowActor>, Without<FollowBone>)>,
+    new: Query<(Entity, &FollowActor, &Transform, Has<StaticActor>), (Added<FollowActor>, Without<FollowBone>)>,
     placed: Query<(Entity, Ref<Transform>), With<PropMotion>>,
     mut props: Query<(&Transform, &mut PropMotion, &mut StillProp)>,
     mut settling: Local<EntityHashSet>,
@@ -349,7 +349,11 @@ fn watch_props(
         !still.0
     });
     let map_loading = new.iter().count() > MAP_LOAD_PROPS;
-    for (entity, follow, transform) in &new {
+    for (entity, follow, transform, fixed) in &new {
+        if fixed {
+            commands.entity(entity).try_insert(StillProp(true));
+            continue;
+        }
         if follow.skeletal.is_none() {
             let motion = PropMotion { translation: transform.translation, rotation: transform.rotation, last_moved: now, settled_before: !map_loading };
             commands.entity(entity).try_insert((motion, StillProp(false)));
@@ -643,10 +647,11 @@ fn sun_casters(
             let current = entity.get::<RenderLayers>().cloned().unwrap_or_default();
             let casts = on && !entity.contains::<CanvasDrawn>() && !entity.contains::<NoSunCast>() && !is_see_through(&entity);
             let still = entity.get::<StillProp>().is_some_and(|still| still.0);
-            let mover = (entity.contains::<FollowActor>() || entity.contains::<FollowBone>()) && !still;
+            let fixed = entity.contains::<StaticActor>();
+            let mover = (entity.contains::<FollowActor>() || entity.contains::<FollowBone>()) && !still && !fixed;
             let cast = caster_layers(&current, casts, mover);
             let cached = RenderLayers::layer(STATIC_CASTER_LAYER);
-            let resting = still && cast.intersects(&cached);
+            let resting = still && !fixed && cast.intersects(&cached);
             let wanted = if resting { cast.with(RESTING_PROP_LAYER) } else { cast.without(RESTING_PROP_LAYER) };
             if wanted != current {
                 if wanted.intersects(&cached) != current.intersects(&cached) {

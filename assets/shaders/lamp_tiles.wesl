@@ -1,4 +1,4 @@
-import package::p2_render::sun_shadow::{SHADOW_BIAS, SHADOW_NORMAL_OFFSET, SOFT_EDGE_UNITS, ShadowLookup, disk_turn, held_lookup, vogel_tap};
+import package::p2_render::sun_shadow::{SHADOW_BIAS, SHADOW_NORMAL_OFFSET, SOFT_EDGE_DISK, SOFT_EDGE_TAPS, SOFT_EDGE_UNITS, ShadowLookup, disk_turn, held_lookup, vogel_tap};
 import package::p2_render::lamp_book::Book;
 @if(LAMP_MASK_PASS)
 import package::p2_render::lamp_book::{pass_atlas, pass_atlas_sampler};
@@ -26,8 +26,9 @@ fn atlas_quad(book: Book, side: f32, corner: vec2<f32>) -> vec4<f32> {
 }
 }
 
-const LAMP_EDGE_LEAST_TEXELS: f32 = 1.0;
+const LAMP_EDGE_LEAST_TEXELS: f32 = 0.5;
 const LAMP_EDGE_MOST_TEXELS: f32 = 2.0;
+const LAMP_SETTLE_SHARE: f32 = 0.75;
 const HELD_LAMP_EDGE_TEXELS: f32 = 2.0;
 const HELD_LAMP_TAPS: i32 = 16;
 
@@ -78,7 +79,7 @@ fn face_shadow(book: Book, low: vec2<f32>, size: f32, face: u32, from_lamp: vec3
 
 fn square_shadow(book: Book, low: vec2<f32>, size: f32, span: f32, seen: vec3<f32>, tilted: vec3<f32>, radius: f32, texel_world: f32, margin: f32, side: f32, lookup: ShadowLookup) -> f32 {
     let at = low + 0.5 * size + vec2(seen.x, -seen.y) / max(seen.z, 1e-4) * span;
-    let half = 0.5 * clamp(SOFT_EDGE_UNITS / texel_world, LAMP_EDGE_LEAST_TEXELS, LAMP_EDGE_MOST_TEXELS);
+    let half = clamp(SOFT_EDGE_UNITS / texel_world, LAMP_EDGE_LEAST_TEXELS, LAMP_EDGE_MOST_TEXELS);
     let reach = length(seen);
     let plane = dot(tilted, seen);
     if held_lookup(lookup) {
@@ -91,15 +92,26 @@ fn square_shadow(book: Book, low: vec2<f32>, size: f32, span: f32, seen: vec3<f3
         }
         return shown / f32(HELD_LAMP_TAPS);
     }
-    var lit = vec2(0.0);
+    // The sun's disk, not turned per pixel. Four quads that cover its footprint settle a point all lit or all shaded
+    // first; fewer leave gaps an edge slips through, and those pixels snap to hard texel blocks.
+    let corner_reach = LAMP_SETTLE_SHARE * half;
+    var settled = vec2(0.0);
     for (var corner = 0; corner < 4; corner++) {
-        if corner == 2 && (lit.y < 0.5 || lit.y > 7.5) {
-            return lit.x * 0.5;
+        let by = vec2(select(-corner_reach, corner_reach, corner == 1 || corner == 2), select(-corner_reach, corner_reach, corner % 2 == 1));
+        settled += atlas_blended(book, side, low, size, at + by, receiver_depth(seen, tilted, reach, plane, by, span, texel_world, margin, radius));
+        if corner == 1 && settled.y > 0.5 && settled.y < 7.5 {
+            break;
         }
-        let by = vec2(select(-half, half, corner == 1 || corner == 2), select(-half, half, corner % 2 == 1));
-        lit += atlas_blended(book, side, low, size, at + by, receiver_depth(seen, tilted, reach, plane, by, span, texel_world, margin, radius));
     }
-    return lit.x * 0.25;
+    if settled.y < 0.5 || settled.y > 15.5 {
+        return settled.x * 0.25;
+    }
+    var lit = 0.0;
+    for (var tap = 0; tap < SOFT_EDGE_TAPS; tap++) {
+        let by = SOFT_EDGE_DISK[tap] * half;
+        lit += atlas_blended(book, side, low, size, at + by, receiver_depth(seen, tilted, reach, plane, by, span, texel_world, margin, radius)).x;
+    }
+    return lit / f32(SOFT_EDGE_TAPS);
 }
 
 fn tile_shadow(book: Book, corner: vec2<f32>, size: f32, face: u32, plain: bool, position: vec3<f32>, normal: vec3<f32>, lamp_position: vec3<f32>, lamp_radius: f32, distance_to: f32, tilt: f32, side: f32, lookup: ShadowLookup) -> f32 {

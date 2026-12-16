@@ -10,7 +10,7 @@ use bevy::mesh::Mesh3d;
 use bevy::transform::components::GlobalTransform;
 
 use super::sun_gate::MainSunCasters;
-use crate::world::components::{FollowActor, FollowBone, MOVER_LAYER, SUN_VIEW_LAYER, SunShadow};
+use crate::world::components::{FollowActor, FollowBone, MOVER_LAYER, SUN_VIEW_LAYER, StaticActor, SunShadow};
 use crate::world::view::ChildCamera;
 use crate::world::world_pass::WorldCamera;
 
@@ -25,7 +25,7 @@ type Caster = (
     Has<NoFrustumCulling>,
 );
 type AnyCaster = (Without<NotShadowCaster>, Without<DirectionalLight>, Without<NoCpuCulling>, With<Mesh3d>);
-type MoverCaster = (AnyCaster, Or<(With<FollowActor>, With<FollowBone>)>);
+type MoverCaster = (AnyCaster, Or<(With<FollowActor>, With<FollowBone>)>, Without<StaticActor>);
 
 pub(super) fn see_sun_casters(
     mut suns: Query<

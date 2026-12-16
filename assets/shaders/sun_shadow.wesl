@@ -54,6 +54,8 @@ const CONTACT_FEWEST_STEPS: f32 = 4.0;
 const SKY_KERNEL_TEXELS: f32 = 2.0;
 const SKY_FLAT_MOST: f32 = 0.005;
 const SKY_SLOPED_LEAST: f32 = 0.02;
+const SKY_WALL_REACHES = vec2<f32>(2.0, 4.0);
+const SKY_WALL_ALONG: i32 = 3;
 const ROOFED_SKY: f32 = 0.1;
 
 const SUN_OVERLAP: f32 = 0.1;
@@ -125,8 +127,9 @@ fn view_z_of(position: vec4<f32>) -> f32 {
     return dot(vec4(view.view_from_world[0].z, view.view_from_world[1].z, view.view_from_world[2].z, view.view_from_world[3].z), position);
 }
 
+// The low sun level reads one hardware tap unless the shadow filter asks for a softer edge.
 fn sharp_filter() -> bool {
-@if(SHADOW_FILTER_METHOD_HARDWARE_2X2) {
+@if(SHADOW_FILTER_METHOD_HARDWARE_2X2 && !SHADOW_SOFT && !SHADOW_SOFTER && !SHADOW_CONTACT_HARDENING) {
     return false;
 }
 @else {
@@ -447,8 +450,24 @@ fn sky_open(source: LevelSource, sun: u32, position: vec3<f32>, normal: vec3<f32
         let step = mix(vec2(tap, tap), along, sloped);
         let first = mix(vec2(tap, -tap), 0.5 * (down + step), sloped);
         let second = mix(vec2(-tap, tap), 0.5 * (down - step), sloped);
-        let taps = sky_tap(atlas, record, local.xy + step, depth) + sky_tap(atlas, record, local.xy - step, depth)
+        var taps = sky_tap(atlas, record, local.xy + step, depth) + sky_tap(atlas, record, local.xy - step, depth)
             + sky_tap(atlas, record, local.xy + first, depth) + sky_tap(atlas, record, local.xy + second, depth);
+        // A wall sees the sky out and up: the column above alone steps a map texel at a time across a trunk or card,
+        // so a sloped face also reads columns farther along itself and two taps on the 45 degree rise outward.
+        if sloped > 0.0 {
+            for (var k = 2; k <= SKY_WALL_ALONG; k++) {
+                taps += sloped * (sky_tap(atlas, record, local.xy + f32(k) * along, depth) + sky_tap(atlas, record, local.xy - f32(k) * along, depth));
+            }
+            let out = away * inverseSqrt(max(dot(away, away), 1e-8));
+            for (var k = 0u; k < 2u; k++) {
+                let reach = SKY_WALL_REACHES[k] * spread;
+                let rise = position + out * reach + record.direction_to_light * (reach - record.texel_size);
+                let far = level_local(record, vec4(rise, 1.0));
+                if far.w != 0.0 {
+                    taps += sloped * sky_tap(atlas, record, far.xy, far.z);
+                }
+            }
+        }
         return select(1.0, taps.x / taps.y, taps.y > 0.0);
     }
     return 1.0;

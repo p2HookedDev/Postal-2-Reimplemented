@@ -1,7 +1,7 @@
 use super::*;
 use super::drawn_pose::told_bone;
 use bevy::camera::visibility::RenderLayers;
-use p2_render::world::components::{CanvasDrawn, Mirrored, UNSEEN_LAYER};
+use p2_render::world::components::{CanvasDrawn, Mirrored, StaticActor, UNSEEN_LAYER};
 use crate::play::{BoneFrame, Seen, axes_matrix};
 
 pub(crate) fn follow_transform(follow: &FollowBone, body: Mat4, bone: Mat4) -> Transform {
@@ -77,7 +77,7 @@ pub(super) fn follow_bones(
 pub(super) fn place_attached(
     mut poses: ResMut<Poses>,
     mut play: ResMut<Play>,
-    mut models: Query<(Entity, Ref<FollowActor>, &mut Transform, Has<CanvasDrawn>)>,
+    mut models: Query<(Entity, Ref<FollowActor>, &mut Transform, Has<CanvasDrawn>), Without<StaticActor>>,
     on_bones: Query<&FollowBone>,
     mut buffers: Local<AttachedBuffers>,
 ) {

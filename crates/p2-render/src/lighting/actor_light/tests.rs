@@ -299,6 +299,7 @@ fn the_weapons_soft_edges_stay_wide_and_inside_the_lamp_atlas_guard_band() {
     assert!((2.5..=3.0).contains(&shader_const(sun, "HELD_EDGE_LEAST_TEXELS")));
     assert!((16.0..=24.0).contains(&shader_const(sun, "HELD_EDGE_TAPS")));
     assert!(shader_const(lamp, "HELD_LAMP_EDGE_TEXELS") + 1.0 <= shader_const(lamp, "ATLAS_GUARD"));
+    assert!(shader_const(lamp, "LAMP_EDGE_MOST_TEXELS") + 1.0 <= shader_const(lamp, "ATLAS_GUARD"));
 }
 
 #[test]

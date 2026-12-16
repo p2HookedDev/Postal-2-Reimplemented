@@ -14,6 +14,7 @@ mod screen_ao;
 mod shadow_mask;
 mod sky;
 mod sky_light;
+mod sun_leaves;
 pub(crate) use sky_light::sky_light_on;
 mod direction_cells;
 pub mod visibility;
@@ -68,6 +69,7 @@ use decal_bins::DecalBinsPlugin;
 use screen_ao::ScreenAoPlugin;
 use shadow_mask::ShadowMaskPlugin;
 use sky_light::SkyLightPlugin;
+use sun_leaves::SunLeavesPlugin;
 use cells::{CellLamp, PatchBox, ZoneReach, book_data, lamp_cells};
 use faces::{Eye, FaceBook, FaceLamp, FaceSlot};
 pub use movers::MoverTiles;
@@ -146,7 +148,8 @@ struct LampQuality {
 fn lamp_quality(level: u8) -> LampQuality {
     let (atlas_side, texel_pixels, texels_a_pick) = match level {
         0 => (0, 2.0, 0),
-        1 | 2 => (4096, 2.0, 1 << 20),
+        1 => (2048, 2.0, 1 << 19),
+        2 => (4096, 2.0, 1 << 20),
         3 => (8192, 1.5, 1 << 21),
         _ => (16384, 1.0, 1 << 23),
     };
@@ -745,7 +748,7 @@ impl Plugin for LampsPlugin {
             return;
         }
         add_shaders(app, [atlas::FILE]);
-        app.add_plugins((DecalBinsPlugin, ShadowMaskPlugin, ScreenAoPlugin, SkyLightPlugin));
+        app.add_plugins((DecalBinsPlugin, ShadowMaskPlugin, SunLeavesPlugin, ScreenAoPlugin, SkyLightPlugin));
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render.configure_sets(Render, (LampRenderSystems::Atlas, LampRenderSystems::Visibility, LampRenderSystems::MoverTiles, LampRenderSystems::States).chain().in_set(RenderSystems::PrepareResources));
             render.init_resource::<PlainTilesDrawn>();
@@ -797,7 +800,7 @@ mod tests {
     #[test]
     fn the_lamp_level_sets_the_atlas_side() {
         let table: Vec<u32> = (0..=4).map(lamp_quality).map(|quality| quality.atlas_side).collect();
-        assert_eq!(table, [0, 4096, 4096, 8192, 16384]);
+        assert_eq!(table, [0, 2048, 4096, 8192, 16384]);
         assert_eq!(lamp_quality(9), lamp_quality(4));
     }
 

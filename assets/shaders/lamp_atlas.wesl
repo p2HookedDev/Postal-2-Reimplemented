@@ -50,7 +50,8 @@ fn masked_vertex(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @
 
 @fragment
 fn masked_fragment(in: MaskedOutput) -> @location(0) vec4<f32> {
-    if textureSample(image, image_sampler, in.uv).a < in.cutoff {
+    // The finest mip: a coarse shadow texel would pick a small mip whose averaged alpha fills the gaps between leaves.
+    if textureSampleLevel(image, image_sampler, in.uv, 0.0).a < in.cutoff {
         discard;
     }
     return vec4(length(in.from_lamp) * face.lamp.w, 0.0, 0.0, 1.0);

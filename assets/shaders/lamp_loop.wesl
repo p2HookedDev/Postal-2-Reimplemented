@@ -3,6 +3,8 @@ import package::p2_render::sun_shadow::{SUN_FACING_FADE, ShadowLookup};
 import package::p2_render::lamp_falloff::{lamp_radial, spot_cone};
 import package::p2_render::lamp_book::{BOOK_SIZED, Book, lamp_brightness, lamp_color, lamp_detail_high, lamp_detail_low, lamp_fade, lamp_held, lamp_place, lamp_source_size, lamp_spot, lamp_spot_scale, lamp_tile, list_word, states_eye};
 import package::p2_render::lamp_tiles::{ATLAS_UNITS, cube_face, detail_face, plain_tile, shadow_tilt, tile_shadow};
+@if(DEBUG_VIEWS)
+import package::p2_render::lamp_tiles::{ATLAS_GUARD, face_view};
 import package::p2_render::lamp_movers::mover_shadow;
 import package::p2_render::lamp_cache::CachedLamps;
 @if(CACHED_LAMPS)
@@ -102,6 +104,31 @@ fn lamp_walls(book: Book, lamp: LampAt, position: vec3<f32>, ground: vec3<f32>, 
     return walled;
 }
 
+// The strongest lamp's atlas texel at a point, for the lamp texels view: red plain face, green detail face, blue none;
+// alternate texels darker, so the texel size shows.
+@if(DEBUG_VIEWS)
+var<private> lamp_texel: vec4<f32>;
+
+@if(DEBUG_VIEWS)
+fn texel_shown(lamp: LampAt, position: vec3<f32>, unit: f32) -> vec3<f32> {
+    let from_lamp = position - lamp.position;
+    let face = cube_face(from_lamp);
+    let detail = detail_face(lamp.detail_low, lamp.detail_high, face);
+    let detailed = detail.z > 0.0;
+    let tile = select(plain_tile(lamp.tile, unit), detail, detailed);
+    if tile.z <= 0.0 {
+        return vec3(0.1, 0.2, 0.9);
+    }
+    var low = tile.xy;
+    if !detailed {
+        low += vec2(f32(face % 3u), f32(face / 3u)) * tile.z;
+    }
+    let seen = face_view(from_lamp, face);
+    let at = low + 0.5 * tile.z + vec2(seen.x, -seen.y) / max(seen.z, 1e-4) * (0.5 * tile.z - ATLAS_GUARD);
+    let even = ((i32(floor(at.x)) + i32(floor(at.y))) & 1) == 0;
+    return select(vec3(0.8, 0.15, 0.1), vec3(0.15, 0.8, 0.1), detailed) * select(0.45, 1.0, even);
+}
+
 fn lamp_movers(book: Book, lamp: LampAt, position: vec3<f32>, ground: vec3<f32>, tilt: f32, side: f32, lookup: ShadowLookup) -> f32 {
     let held = lamp.held;
     if held.y == 0u {
@@ -111,19 +138,19 @@ fn lamp_movers(book: Book, lamp: LampAt, position: vec3<f32>, ground: vec3<f32>,
 }
 
 // The loop over one point's lamps, free of vertex and view inputs so a fragment and a compute shader can both call it.
-fn lamp_sum(book: Book, list: vec2<u32>, cached: CachedLamps, position: vec3<f32>, normal: vec3<f32>, ground: vec3<f32>, gloss: bool, rough: f32, flag: f32, lookup: ShadowLookup, eye_at: vec3<f32>, eye: vec3<f32>) -> LampLight {
+fn lamp_sum(book: Book, list: vec2<u32>, lamps: u32, cached: CachedLamps, position: vec3<f32>, normal: vec3<f32>, ground: vec3<f32>, gloss: bool, rough: f32, flag: f32, lookup: ShadowLookup, eye_at: vec3<f32>, eye: vec3<f32>) -> LampLight {
 @if(SUBGROUP_LAMPS) {
     // When every lane walks the same list, walking the broadcast copy lets the compiler load each lamp once a wave.
     // Same lamps in the same order: the sum is the same; the loop is bounded, so a helper lane cannot hang it.
     let lead = subgroupBroadcastFirst(list);
     if subgroupAll(all(list == lead)) {
-        return lamp_walk(book, lead, cached, position, normal, ground, gloss, rough, flag, lookup, eye_at, eye);
+        return lamp_walk(book, lead, lamps, cached, position, normal, ground, gloss, rough, flag, lookup, eye_at, eye);
     }
 }
-    return lamp_walk(book, list, cached, position, normal, ground, gloss, rough, flag, lookup, eye_at, eye);
+    return lamp_walk(book, list, lamps, cached, position, normal, ground, gloss, rough, flag, lookup, eye_at, eye);
 }
 
-fn lamp_walk(book: Book, list: vec2<u32>, cached: CachedLamps, position: vec3<f32>, normal: vec3<f32>, ground: vec3<f32>, gloss: bool, rough: f32, flag: f32, lookup: ShadowLookup, eye_at: vec3<f32>, eye: vec3<f32>) -> LampLight {
+fn lamp_walk(book: Book, list: vec2<u32>, lamps: u32, cached: CachedLamps, position: vec3<f32>, normal: vec3<f32>, ground: vec3<f32>, gloss: bool, rough: f32, flag: f32, lookup: ShadowLookup, eye_at: vec3<f32>, eye: vec3<f32>) -> LampLight {
     var sum = no_lamps();
     let sized = min(f32((modern_bits(flag) >> LAMP_SIZE_SHIFT) & 15u) / LAMP_SIZE_TOP, 1.0);
     let side = book.side;
@@ -137,9 +164,12 @@ fn lamp_walk(book: Book, list: vec2<u32>, cached: CachedLamps, position: vec3<f3
     var reaching = vec3(0.0);
 @if(CACHED_LAMPS)
     var four = vec4(1.0);
+@if(DEBUG_VIEWS) {
+    lamp_texel = vec4(0.0);
+}
     let eye_state = states_eye(book);
     let stored_fade = eye_state.w == 1.0 && all(eye_state.xyz == eye_at);
-    for (var i = 0u; i < list.y; i++) {
+    for (var i = 0u; i < min(list.y, lamps); i++) {
         var visible = 1.0;
 @if(CACHED_LAMPS) {
         if from_cache {
@@ -156,7 +186,11 @@ fn lamp_walk(book: Book, list: vec2<u32>, cached: CachedLamps, position: vec3<f3
 @if(CACHED_LAMPS) {
         walls = walls || visible < CACHED_LIT;
 }
-        let lamp = lamp_at(book, list_word(book, list.x + i), position, normal, eye_at, stored_fade, 0.0, unit >= 1.0, unit >= 1.0 && walls);
+        let record = list_word(book, list.x + i);
+        if record >= lamps {
+            continue;
+        }
+        let lamp = lamp_at(book, record, position, normal, eye_at, stored_fade, 0.0, unit >= 1.0, unit >= 1.0 && walls);
         if lamp.share < LAMP_SMALLEST {
             continue;
         }
@@ -179,6 +213,12 @@ fn lamp_walk(book: Book, list: vec2<u32>, cached: CachedLamps, position: vec3<f3
             shadow = min(shadow, through.y);
         }
         let lamp_gives = lamp.shown * (lamp.facing * walled);
+@if(DEBUG_VIEWS) {
+        let strength = dot(lamp.shown, vec3(lamp.facing));
+        if unit >= 1.0 && strength > lamp_texel.w {
+            lamp_texel = vec4(texel_shown(lamp, position, unit), strength);
+        }
+}
         unshaded += lamp_gives;
         sum.unshadowed += select(vec3(0.0), lamp_gives, unit < 1.0);
         sum.cached += select(vec3(0.0), lamp_gives, from_cache && unit >= 1.0);

@@ -4,7 +4,8 @@ use bevy::asset::{AssetEvent, AssetId, Assets};
 use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::camera::visibility::{InheritedVisibility, RenderLayers, Visibility};
 use bevy::camera::{Camera, Projection};
-use bevy::ecs::prelude::{Added, Changed, ChildOf, Children, DetectChanges, DetectChangesMut, Entity, Local, MessageReader, Or, Query, Ref, RemovedComponents, Res, ResMut, With};
+use bevy::image::Image;
+use bevy::ecs::prelude::{Added, Changed, ChildOf, Children, DetectChanges, DetectChangesMut, Entity, Local, MessageReader, Or, Query, Ref, RemovedComponents, Res, ResMut, With, Without};
 use p2_host::trace_sink;
 use bevy::math::{Mat4, Vec2, Vec3};
 use bevy::mesh::{Mesh, Mesh3d};
@@ -15,10 +16,10 @@ use rustc_hash::FxHashMap;
 
 use super::cells::Buckets;
 use super::faces::{DETAIL_UNIT, FINEST_TEXEL, FaceBook};
-use super::movers::{Drawn, MOST_MOVER_TILES, MoverCaster, MoverTile, MoverTiles, TILE_MARGIN, WIDEST_TILE};
+use super::movers::{Drawn, MOST_MOVER_TILES, MoverCaster, MoverTile, MoverTiles, SectionCasts, TILE_MARGIN, WIDEST_TILE};
 use super::direction_cells::{CellScratch, direction_cells};
 use super::{DetailSquares, Lamp, LampAtlas, MOVER_FADE_SECONDS, Placed, lamp_falloff, lamp_quality, scene_eye};
-use crate::world::components::{ActorModel, BaseModel, FollowActor, FollowBone, MOVER_LAYER, RESTING_PROP_LAYER, SceneView};
+use crate::world::components::{ActorModel, BaseModel, FollowActor, FollowBone, MOVER_LAYER, RESTING_PROP_LAYER, SceneView, StaticActor};
 use p2_host::frame_times::FrameTimes;
 use p2_host::settings::{ModernLevel, Settings};
 use std::time::Instant;
@@ -311,9 +312,9 @@ fn tile_key(tile: &MoverTile) -> (u32, u32, u32, u32, u32, Drawn, [u32; 10]) {
     (mover, lamp, x, y, size, drawn, [lamp_at.x, lamp_at.y, lamp_at.z, lamp_radius, axis.x, axis.y, axis.z, tan_half, near, fade].map(f32::to_bits))
 }
 
-fn caster_key(caster: &MoverCaster) -> (AssetId<Mesh>, [u32; 16], Option<Range<u32>>, u32) {
-    let MoverCaster { mesh, world_from_mesh, joints, mover } = caster;
-    (*mesh, world_from_mesh.to_cols_array().map(f32::to_bits), joints.clone(), *mover)
+fn caster_key(caster: &MoverCaster) -> (AssetId<Mesh>, [u32; 16], Option<Range<u32>>, u32, Option<(AssetId<Image>, u32)>) {
+    let MoverCaster { mesh, world_from_mesh, joints, mover, cut } = caster;
+    (*mesh, world_from_mesh.to_cols_array().map(f32::to_bits), joints.clone(), *mover, cut.map(|(image, cutoff)| (image, cutoff.to_bits())))
 }
 
 fn take_if_new<T>(held: &mut Vec<T>, next: &mut Vec<T>, same: impl Fn(&T, &T) -> bool) -> bool {
@@ -722,9 +723,9 @@ pub(super) fn pick_mover_tiles(
     ),
     meshes: Query<
         (Entity, Option<&ChildOf>, &Mesh3d, &Aabb, &GlobalTransform, &RenderLayers, Option<&Visibility>, Option<&StillProp>, Option<&SkinnedMesh>, Option<&BaseModel>),
-        Or<(With<FollowActor>, With<FollowBone>)>,
+        (Or<(With<FollowActor>, With<FollowBone>)>, Without<StaticActor>),
     >,
-    joints: Query<Ref<GlobalTransform>>,
+    (joints, section_casts): (Query<Ref<GlobalTransform>>, SectionCasts),
     mut bindpose_events: MessageReader<AssetEvent<SkinnedMeshInverseBindposes>>,
     (models, changed_meshes, new_models, children, mut gone): (
         Query<(), With<ActorModel>>,
@@ -732,6 +733,7 @@ pub(super) fn pick_mover_tiles(
             Entity,
             (
                 Or<(With<FollowActor>, With<FollowBone>)>,
+                Without<StaticActor>,
                 Or<(
                     Changed<GlobalTransform>,
                     Changed<Aabb>,
@@ -862,6 +864,7 @@ pub(super) fn pick_mover_tiles(
     state.number_members();
     for &(entity, mover) in &state.numbered {
         let Ok((_, _, mesh, _, placed, .., skinned, _)) = meshes.get(entity) else { continue };
+        let Some(cut) = section_casts.of(entity) else { continue };
         let posed = match skinned {
             Some(skin) => match skin_joints(skin, &bindposes, &joints, &mut state.skins, &mut next.joints) {
                 Some(range) => Some(range),
@@ -869,7 +872,7 @@ pub(super) fn pick_mover_tiles(
             },
             None => None,
         };
-        next.casters.push(MoverCaster { mesh: mesh.0.id(), world_from_mesh: placed.to_matrix(), joints: posed, mover });
+        next.casters.push(MoverCaster { mesh: mesh.0.id(), world_from_mesh: placed.to_matrix(), joints: posed, mover, cut });
     }
     let held = out.bypass_change_detection();
     let changed = [

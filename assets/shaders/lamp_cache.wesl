@@ -1,5 +1,5 @@
 import bevy_pbr::render::forward_io::VertexOutput;
-import package::p2_render::lamp_book::{Book, book_header, book_of, list_word};
+import package::p2_render::lamp_book::{Book, BookHeader, book_header, book_of, list_word};
 @if(BINDLESS)
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
 @if(BINDLESS)
@@ -28,10 +28,9 @@ struct CachedPatch {
 }
 
 @if(CACHED_LAMPS)
-fn cached_patch(in: VertexOutput, book: Book) -> CachedPatch {
+fn cached_patch(in: VertexOutput, book: Book, header: BookHeader) -> CachedPatch {
     var spot = CachedPatch(false, 0u, vec2(0.0), false);
 @if(VERTEX_COLORS) {
-    let header = book_header(book);
     if header.lamp_count == 0u || in.color.w <= 0.5 {
         return spot;
     }
@@ -48,10 +47,16 @@ fn cached_patch(in: VertexOutput, book: Book) -> CachedPatch {
 
 @if(CACHED_LAMPS)
 var<private> fragment_patch: CachedPatch;
+@if(CACHED_LAMPS)
+var<private> fragment_book: Book;
+@if(CACHED_LAMPS)
+var<private> fragment_header: BookHeader;
 
 @if(CACHED_LAMPS)
 fn find_patch(in: VertexOutput) -> CachedPatch {
-    fragment_patch = cached_patch(in, book_of(in));
+    fragment_book = book_of(in);
+    fragment_header = book_header(fragment_book);
+    fragment_patch = cached_patch(in, fragment_book, fragment_header);
     return fragment_patch;
 }
 
@@ -86,16 +91,16 @@ fn no_cached_lamps() -> CachedLamps {
 }
 
 @if(CACHED_LAMPS)
-fn cached_lamps(in: VertexOutput, book: Book, spot: CachedPatch) -> CachedLamps {
+fn cached_lamps(in: VertexOutput, book: Book, header: BookHeader, spot: CachedPatch) -> CachedLamps {
     var cached = no_cached_lamps();
 @if(BINDLESS) {
-    if !spot.found || book_header(book).cached_ready != 1u {
+    if !spot.found || header.cached_ready != 1u {
         return cached;
     }
     let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
     cached.image = material_indices[slot].specular_texture;
     cached.sampling = material_indices[slot].specular_sampler;
-    let quad = book_header(book).patches_start + 4u * spot.number;
+    let quad = header.patches_start + 4u * spot.number;
     let block = vec2(list_word(book, quad), list_word(book, quad + 1u));
     let size = vec2<f32>(textureDimensions(bindless_textures_2d[cached.image]));
     if size.x <= 1.0 {

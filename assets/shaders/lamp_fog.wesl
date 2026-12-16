@@ -58,30 +58,35 @@ fn lamp_glow(lamp: FogLamp, p: vec3<f32>) -> vec3<f32> {
 fn march(in: FullscreenOutput) -> @location(0) vec4<f32> {
     let way = normalize(view_at(fog.view_from_clip, in.uv, 1.0));
     let whole = ray_length(in.uv);
-    let count = u32(fog.look.y);
+    let count = min(u32(fog.look.y), 4u);
     var start = whole;
     var end = 0.0;
+    var spans: array<vec2<f32>, 4>;
     for (var i = 0u; i < count; i++) {
         let lamp = fog.lamps[i];
         let along = dot(way, lamp.place.xyz);
         let gap = along * along - dot(lamp.place.xyz, lamp.place.xyz) + lamp.place.w * lamp.place.w;
         if gap > 0.0 {
             let chord = sqrt(gap);
-            start = min(start, max(along - chord, 0.0));
-            end = max(end, min(along + chord, whole));
+            spans[i] = vec2(max(along - chord, 0.0), min(along + chord, whole));
+            start = min(start, spans[i].x);
+            end = max(end, spans[i].y);
         }
     }
     var sum = vec3(0.0);
     if end > start {
-        let steps = u32(fog.look.z);
+        let steps = i32(fog.look.z);
         let stride = (end - start) / f32(steps);
-        var t = start + stride * (f32(pattern(vec2<u32>(in.position.xy))) + 0.5) / 16.0;
-        for (var s = 0u; s < steps; s++) {
-            let p = way * t;
-            for (var i = 0u; i < count; i++) {
-                sum += lamp_glow(fog.lamps[i], p);
+        let first = start + stride * (f32(pattern(vec2<u32>(in.position.xy))) + 0.5) / 16.0;
+        for (var i = 0u; i < count; i++) {
+            let span = spans[i];
+            if span.y > span.x {
+                let lamp = fog.lamps[i];
+                let last = min(i32(floor((span.y - first) / stride)) + 1, steps - 1);
+                for (var s = max(i32(ceil((span.x - first) / stride)) - 1, 0); s <= last; s++) {
+                    sum += lamp_glow(lamp, way * (first + stride * f32(s)));
+                }
             }
-            t += stride;
         }
         sum *= stride * fog.look.x;
     }

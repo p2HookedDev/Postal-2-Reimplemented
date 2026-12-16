@@ -381,13 +381,12 @@ fn decal_bin(book: Book, index: u32) -> vec4<f32> {
 }
 }
 
-fn lamp_list(book: Book, position: vec3<f32>) -> vec2<u32> {
-    let header = book_header(book);
+fn lamp_list(book: Book, header: BookHeader, position: vec3<f32>) -> vec2<u32> {
     if header.lamp_count == 0u {
         return vec2(0u);
     }
     let cell = floor((position - header.grid_origin) / header.cell);
-    if any(cell < vec3(0.0)) || any(cell >= vec3<f32>(header.grid_sides)) {
+    if !all((cell >= vec3(0.0)) & (cell < vec3<f32>(header.grid_sides))) {
         return vec2(0u);
     }
     let at = vec3<u32>(cell);

@@ -247,7 +247,7 @@ fn log_scene_counts(
     clocks: Res<StageClocks>,
     settings: Option<Res<Settings>>,
     time: Res<Time<Real>>,
-    (meshes, culled): (Query<(&ViewVisibility, Has<FollowActor>, Has<FollowBone>), With<Mesh3d>>, Query<&InheritedVisibility, Without<NoCpuCulling>>),
+    (meshes, culled): (Query<(&ViewVisibility, Has<FollowActor>, Has<FollowBone>, Has<StaticActor>), With<Mesh3d>>, Query<&InheritedVisibility, Without<NoCpuCulling>>),
     (cameras, windows): (Query<&Camera>, Query<&Window>),
     tiles: Option<Res<p2_render::lighting::lamps::MoverTiles>>,
     mut since: Local<f32>,
@@ -262,7 +262,7 @@ fn log_scene_counts(
     let shown = |visible: &ViewVisibility| visible.get();
     let window = windows.iter().next().map_or([0, 0], |window| [window.physical_width(), window.physical_height()]);
     let DrawGroups { opaque, masked, prepass, masked_prepass, shadow, blended, views, shadow_views_drawing, command_buffers, textures, buffers, bind_groups, texture_views } = *clocks.draw_groups.lock().unwrap_or_else(PoisonError::into_inner);
-    let movers = meshes.iter().filter(|(_, actor, bone)| *actor || *bone);
+    let movers = meshes.iter().filter(|(_, actor, bone, fixed)| (*actor || *bone) && !*fixed);
     let (tiles, most_tiles) = tiles.map_or((0, 0), |tiles| tiles.counts());
     let (movers_all, movers_shown) = movers.fold((0, 0), |(all, on), (visible, ..)| (all + 1, on + usize::from(shown(visible))));
     bevy::log::info!(

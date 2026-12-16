@@ -167,7 +167,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let lighting = &(*shading).lighting;
     let book = book_of(in);
     let normal = normalize(in.world_normal);
-    let count = (*lighting).count;
+    let count = min((*lighting).count, 8u);
     let base = pbr_input.material.base_color;
     let flag = (*shading).layers.detail.z;
     let modern = is_modern(flag);

@@ -8,7 +8,7 @@ use bevy::render::render_resource::{BlendComponent, BlendFactor, BlendOperation,
 use bevy::render::renderer::RenderDevice;
 use bevy::render::settings::WgpuFeatures;
 use bevy::light::ShadowFilteringMethod;
-use bevy::shader::{Shader, ShaderDefVal};
+use bevy::shader::{Shader, ShaderDefVal, ValidateShader};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -45,7 +45,10 @@ fn shader_file(name: &str) -> Shader {
         String::new()
     });
     let path = format!("p2_render/{name}");
-    if name.ends_with(".wgsl") { Shader::from_wgsl(source, path) } else { Shader::from_wesl(source, path) }
+    let mut shader = if name.ends_with(".wgsl") { Shader::from_wgsl(source, path) } else { Shader::from_wesl(source, path) };
+    // Unchecked, an index past a buffer's end reads stray memory, and a loop counted by it can hang the GPU.
+    shader.validate_shader = ValidateShader::Enabled;
+    shader
 }
 
 pub(crate) fn add_shaders<'a>(app: &mut App, names: impl IntoIterator<Item = &'a str>) {

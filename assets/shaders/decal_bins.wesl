@@ -31,6 +31,7 @@ const LISTED_SPAN: u32 = 64u;
 const PROJECTOR: u32 = 0x80000000u;
 const FB_LIQUID: u32 = 7u;
 const BOX_SLACK: f32 = 0.001;
+const ROUNDING: f32 = 1e-5;
 
 var<workgroup> nearest: atomic<u32>;
 var<workgroup> farthest: atomic<u32>;
@@ -51,6 +52,14 @@ fn meets(decal: u32) -> bool {
         high = max(high, local);
     }
     return all(high >= vec3(-0.5 - BOX_SLACK)) && all(low <= vec3(0.5 + BOX_SLACK));
+}
+
+// A superset of `meets`: it only rejects what `meets` rejects.
+fn may_meet(decal: u32, middle: vec3<f32>, spread: vec3<f32>) -> bool {
+    let m = decals[decal].local_from_world;
+    let centre = (m * vec4(middle, 1.0)).xyz;
+    let reach = abs(m[0].xyz) * spread.x + abs(m[1].xyz) * spread.y + abs(m[2].xyz) * spread.z + ROUNDING * abs(m[3].xyz);
+    return all(centre + reach >= vec3(-0.5 - BOX_SLACK)) && all(centre - reach <= vec3(0.5 + BOX_SLACK));
 }
 
 @compute @workgroup_size(16, 16, 1)
@@ -94,9 +103,17 @@ fn bin(@builtin(workgroup_id) tile: vec3<u32>, @builtin(local_invocation_id) lan
     }
     workgroupBarrier();
     if near_bits != 0u {
+        var low = corners[0];
+        var high = corners[0];
+        for (var corner = 1u; corner < 8u; corner++) {
+            low = min(low, corners[corner]);
+            high = max(high, corners[corner]);
+        }
+        let middle = (low + high) * 0.5;
+        let spread = (high - low) * 0.5 + ROUNDING * max(abs(low), abs(high));
         for (var decal = index; decal < bins.grid.w; decal += 256u) {
             let tag = decals[decal].tag;
-            if meets(decal) {
+            if may_meet(decal, middle, spread) && meets(decal) {
                 if (tag & (PROJECTOR | 0x7u)) == (PROJECTOR | FB_LIQUID) {
                     atomicOr(&liquid_mask[decal / 32u], 1u << (decal % 32u));
                 } else {

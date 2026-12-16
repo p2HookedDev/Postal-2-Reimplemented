@@ -200,7 +200,7 @@ fn static_mesh_models(
                 ActorLit::static_mesh(follow.actor, mesh, lighting.placement.scale, lighting.placement.pre_pivot)
                     .baked_at(lighting.placement.location, lighting.placement.rotation, lighting.glow)
             });
-            parts.followers.push(MovingModel { sections: sections(t, lighting.as_deref(), relight.is_some(), mirrored, &|_| true), transform, follow, lit: relight, lod });
+            parts.followers.push(MovingModel { sections: sections(t, lighting.as_deref(), relight.is_some(), mirrored, &|_| true), transform, follow, lit: relight, lod, fixed: fixed.is_some() });
             continue;
         }
         parts.lit_actors += usize::from(lighting.is_some());

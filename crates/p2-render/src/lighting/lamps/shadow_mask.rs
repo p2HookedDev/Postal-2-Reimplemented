@@ -32,6 +32,7 @@ use p2_host::settings::{ModernLevel, Settings};
 use super::atlas::write_rows;
 use super::screen_ao::{StepPipeline, UNFILTERED, written};
 use super::sky_light::publish_sky;
+use super::sun_leaves::SunLeafBuffer;
 use super::{AtlasSizeSystems, MaterialAtlas, MaterialSlot, follow_atlas};
 use crate::gpu::screen_pass::{ViewBindGroups, modern_level};
 use crate::gpu::shaders::{add_shaders, shadow_filter_def};
@@ -137,7 +138,7 @@ impl MaskKey {
 /// Keyed on the textures: Bevy makes new prepass depth and cascade views every frame, so the groups hold their own.
 pub(super) struct MaskGroups {
     sun: Option<(([TextureId; 2], [BufferId; 2], Option<BufferId>), BindGroup)>,
-    textures: Option<((TextureId, [TextureViewId; 3]), BindGroup)>,
+    textures: Option<((TextureId, [TextureViewId; 3], BufferId), BindGroup)>,
 }
 
 fn depth_view(texture: &Texture, dimension: TextureViewDimension) -> TextureView {
@@ -216,6 +217,7 @@ fn init_mask_pipeline(mut commands: Commands) {
                 (7, binding_types::storage_buffer_sized(false, None)),
                 (8, binding_types::texture_2d(TextureSampleType::Float { filterable: true })),
                 (9, binding_types::sampler(SamplerBindingType::Filtering)),
+                (10, binding_types::storage_buffer_read_only_sized(false, None)),
             ),
         ),
     );
@@ -365,7 +367,7 @@ pub(super) fn cast_shadows(
     cache: Res<PipelineCache>,
     pipeline: Res<MaskPipeline>,
     (view_uniforms, light_meta, shadow_samplers, contact_buffer): (Res<ViewUniforms>, Res<LightMeta>, Res<ShadowSamplers>, Res<ContactShadowsBuffer>),
-    (sun_levels, fallback): (Res<SunLevelAtlas>, Res<FallbackImage>),
+    (sun_levels, fallback, leaves): (Res<SunLevelAtlas>, Res<FallbackImage>, Option<Res<SunLeafBuffer>>),
     mask: Res<ShadowMask>,
     images: Res<RenderAssets<GpuImage>>,
     mut groups: Local<MaskGroups>,
@@ -375,7 +377,7 @@ pub(super) fn cast_shadows(
 ) {
     let (prepass, offset, lights_offset, shadow_bindings, contact_offset, filter, child) = view.into_inner();
     let contact = contact_offset.zip(contact_buffer.0.binding()).zip(contact_buffer.0.buffer());
-    let (Some(compute), Some(depth), Some(normals), Some(uniform), Some(uniforms), Some(lights), Some(lights_buffer), Some(target)) = (
+    let (Some(compute), Some(depth), Some(normals), Some(uniform), Some(uniforms), Some(lights), Some(lights_buffer), Some(target), Some(leaves)) = (
         ready_pipeline(&pipeline, &cache, MaskKey::for_view(filter, contact.is_some(), mask.softness)),
         prepass.depth.as_ref().map(|depth| &depth.texture.texture),
         prepass.normal_view(),
@@ -384,6 +386,7 @@ pub(super) fn cast_shadows(
         light_meta.view_gpu_lights.binding(),
         light_meta.view_gpu_lights.buffer(),
         mask.image.as_ref().and_then(|image| images.get(image)),
+        leaves,
     ) else {
         return;
     };
@@ -415,7 +418,7 @@ pub(super) fn cast_shadows(
         };
         groups.sun = Some((sun_ids, made));
     }
-    let texture_ids = (depth.id(), [normals.id(), target.texture_view.id(), levels.texture_view.id()]);
+    let texture_ids = (depth.id(), [normals.id(), target.texture_view.id(), levels.texture_view.id()], leaves.buffer.id());
     if groups.textures.as_ref().is_none_or(|(held, _)| *held != texture_ids) {
         let made = ctx.render_device().create_bind_group(
             LABEL,
@@ -427,6 +430,7 @@ pub(super) fn cast_shadows(
                 (7, movers.seen.as_entire_binding()),
                 (8, &levels.texture_view),
                 (9, &levels.sampler),
+                (10, leaves.buffer.as_entire_binding()),
             )),
         );
         groups.textures = Some((texture_ids, made));
