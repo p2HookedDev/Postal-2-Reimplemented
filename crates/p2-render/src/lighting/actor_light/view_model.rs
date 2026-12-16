@@ -7,7 +7,8 @@ use p2_render_cpu::{LightEffect, MAX_HARDWARE_LIGHTS, MeshLight};
 
 use super::{HardwareLightUniform, LightEnvironment, LightKind, SkinnedLighting};
 use crate::world::level_collision::StaticCollision;
-use crate::lighting::lamps::{is_lamp, lamp_falloff, scene_place};
+use crate::lighting::lamp_size::LAMP_SOURCE_SHARE;
+use crate::lighting::lamps::{LampFalloff, is_lamp};
 use crate::lighting::map_lights::MapLights;
 use crate::modern::linear_light;
 
@@ -15,8 +16,6 @@ const SUN_TRACE: f32 = 200_000.0;
 const SUN_SPREAD: f32 = 24.0;
 const LAMP_CHECKS: usize = 12;
 const LAMP_CLEARANCE: f32 = 16.0;
-/// Matches `lamp_loop.wesl`.
-const LAMP_SOURCE_SHARE: f32 = 0.08;
 
 pub(crate) fn reaches_sky(level: &StaticCollision, from: Vector, way: Vector) -> bool {
     let to = from + way * SUN_TRACE;
@@ -54,9 +53,8 @@ fn nearest_lamps<'a>(environment: &'a LightEnvironment, level: &StaticCollision,
         .values()
         .filter(|light| is_lamp(light))
         .filter_map(|light| {
-            let (at, along) = scene_place(light, Vec3::ZERO);
-            let falloff = lamp_falloff(at, light.world_radius(), along.map(|along| (along, light.cone_sine())), seen_from);
-            let strength = falloff * linear_light(light.color(brightness)).iter().sum::<f32>();
+            let (at, falloff) = LampFalloff::of(light, Vec3::ZERO);
+            let strength = falloff.at_point(seen_from - at) * linear_light(light.color(brightness)).iter().sum::<f32>();
             (strength > 0.0).then_some((strength, light))
         })
         .collect();

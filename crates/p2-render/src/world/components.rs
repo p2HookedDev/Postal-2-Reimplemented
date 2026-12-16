@@ -35,7 +35,11 @@ pub const PORTAL_FILL_LAYER: usize = 15;
 pub struct Mirrored;
 
 #[derive(Component)]
+#[require(SunCasts)]
 pub struct SunShadow;
+
+#[derive(Component, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SunCasts(pub bool);
 
 /// A `bStatic` actor's model: it never moves, and the static lamp atlas already casts it.
 #[derive(Component, Clone, Copy)]

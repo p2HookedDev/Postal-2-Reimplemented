@@ -18,7 +18,6 @@ struct LampLight {
     specular: vec3<f32>,
     specular_edge: vec3<f32>,
     unshadowed: vec3<f32>,
-    cached: vec3<f32>,
 }
 
 fn fresnel_five(cosine: f32) -> f32 {

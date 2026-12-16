@@ -14,7 +14,7 @@ use crate::world::level_collision::StaticCollision;
 
 const MAGIC: &[u8; 4] = b"P2LB";
 /// Raise with any change to what is cached.
-const VERSION: u32 = 5;
+const VERSION: u32 = 9;
 const KEPT_FILES: usize = 16;
 
 pub(super) struct BakeInputs<'a> {
@@ -31,19 +31,22 @@ pub(super) fn folder() -> Option<PathBuf> {
 }
 
 /// A cached bake stays good until this code changes; a change elsewhere that alters bakes raises `VERSION`.
-const BAKE_SOURCES: [&str; 12] = [
+const BAKE_SOURCES: [&str; 15] = [
     include_str!("../lamps.rs"),
     include_str!("../lamp_size.rs"),
     include_str!("atlas.rs"),
     include_str!("bake_cache.rs"),
     include_str!("book.rs"),
     include_str!("cells.rs"),
-    include_str!("faces.rs"),
     include_str!("grid.rs"),
     include_str!("sky.rs"),
-    include_str!("visibility.rs"),
+    include_str!("../actor_light/view_model.rs"),
     include_str!("../../world/level_collision.rs"),
     include_str!("../../../../p2-render-cpu/src/lighting.rs"),
+    include_str!("../../../../p2-collision/src/lib.rs"),
+    include_str!("../../../../p2-collision/src/extent.rs"),
+    include_str!("../../../../p2-collision/src/reach.rs"),
+    include_str!("../../../../p2-collision/src/tree.rs"),
 ];
 
 pub(super) fn code_stamp() -> u64 {
@@ -99,7 +102,7 @@ pub(super) fn sky_key(collision: &StaticCollision, surfaces: &[ShadowSurface], p
     }
     let model = &collision.model;
     model.surfaces.iter().for_each(|surface| surface.poly_flags.hash(&mut hash));
-    let world = world_triangles(collision, Vec3::ZERO);
+    let (world, _) = world_triangles(collision, Vec3::ZERO, None);
     for values in [model.points.as_flattened(), model.vectors.as_flattened(), world.as_flattened().as_flattened()] {
         hash_floats(&mut hash, values);
     }
@@ -169,28 +172,28 @@ mod tests {
     use super::super::LampJobResult;
     use super::super::atlas::lamp_bake;
     use super::super::book::{BookData, BookHeader, LampRecord};
+    use super::super::retail_shadows::RetailShadows;
     use super::super::sky::SkyBake;
-    use super::super::visibility::{PatchJob, VisibilityPlan};
     use super::*;
     use crate::world::level_collision::MaskedCaster;
 
     const TRIANGLES: [[[f32; 3]; 3]; 2] = [[[0.0; 3], [64.0, 0.0, 0.0], [0.0, 64.0, 0.0]], [[0.0, 0.0, 32.0], [64.0, 0.0, 32.0], [0.0, 64.0, 32.0]]];
 
     fn baked() -> LampJobResult {
-        let bake = lamp_bake(&TRIANGLES, &[], &[([10.0, 10.0, 16.0], 128.0), ([500.0, 0.0, 0.0], 64.0)], &[]);
-        let job = PatchJob { origin: [1.0; 3], groups: 2, u: [0.5; 3], list: 7, v: [0.25; 3], size: 16, normal: [0.0, 0.0, 1.0], atlas: 65537 };
+        let bake = lamp_bake(&TRIANGLES, TRIANGLES.len(), &[], &[Some(([10.0, 10.0, 16.0], 128.0)), None]);
         LampJobResult {
             lights: Vec::new(),
-            zones_reach: vec![(vec![1, 3], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), (Vec::new(), [0.5; 6])],
+            zones: vec![vec![1, 3], Vec::new()],
             bake: Some(bake),
             book: BookData {
                 header: BookHeader { grid_origin: Vec3::new(0.25, -1.0, 3.5), lamp_count: 2, cells_start: 7, ..BookHeader::default() },
-                records: vec![LampRecord { radius: 3.5, tile: u32::MAX, ..LampRecord::default() }; 2],
+                records: vec![LampRecord { radius: 3.5, ..LampRecord::default() }; 2],
+                zone_masks: vec![[11, 0, 0, 0, 0, 0, 0, 0], [u32::MAX; 8]],
                 lists: vec![1, u32::MAX, 7],
             },
             listed: "cells of 128 units".to_owned(),
-            visibility: Some(VisibilityPlan { size: [64, 32], jobs: vec![job; 3] }),
             patches: vec![(0, [0, 0]), (2, [8, 16])],
+            retail: RetailShadows::default(),
         }
     }
 
@@ -208,9 +211,17 @@ mod tests {
         let mut loaded = load::<LampJobResult>(&folder, 42).unwrap();
         assert_eq!(postcard::to_stdvec(&loaded).unwrap(), postcard::to_stdvec(&original).unwrap());
         let bake = loaded.bake.as_mut().unwrap();
-        bake.restore(&TRIANGLES, &[]);
+        bake.restore(&TRIANGLES, TRIANGLES.len(), &[]);
         assert_eq!(bake.vertices, original.bake.as_ref().unwrap().vertices);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_stamp_covers_the_collision_code_the_bakes_call_and_the_face_caster_ranges() {
+        for name in ["light_zones", "point_zone", "point_solid", "line_check_node", "line_check_at", "terrain_line_check", "along", "reaches_sky", "lamp_bake", "meets_face"] {
+            let defined = format!("fn {name}");
+            assert!(BAKE_SOURCES.iter().any(|source| source.contains(&defined)), "{name}");
+        }
     }
 
     #[test]

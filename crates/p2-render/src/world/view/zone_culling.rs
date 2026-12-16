@@ -6,6 +6,8 @@ use bevy::camera::visibility::ViewVisibility;
 use bevy::light::ClusteredDecal;
 use p2_host::trace_sink::{self, NoteKind};
 
+use crate::world::components::SunCasts;
+use crate::modern::sun_caster_reach;
 use crate::world::world_pass::WorldZoneVolumes;
 
 const PORTAL_VOLUMES: &str = "portal volumes";
@@ -175,7 +177,8 @@ fn zone_visibility(
     shown: Res<ShownScene>,
     collision: Res<LevelCollision>,
     cameras: Query<(&Transform, &Projection), With<SceneView>>,
-    suns: Query<&CascadeShadowConfig, With<SunShadow>>,
+    suns: Query<&SunCasts, With<SunShadow>>,
+    settings: Option<Res<Settings>>,
     layers: Query<&RenderLayers>,
     mut culled: Query<(Entity, &ZoneCulled, &mut Visibility, Option<&Children>, Option<&SeenWithin>, Has<CastsUnseen>)>,
     mut shadow_only: ResMut<ShadowOnly>,
@@ -293,7 +296,7 @@ fn zone_visibility(
         }
     }
     world_seen.set_if_neq(WorldSeenZones(seen_bits));
-    let sun = eye_seen.zip(suns.iter().next().and_then(|config| config.bounds.last().copied()));
+    let sun = eye_seen.filter(|_| suns.iter().any(|casts| casts.0)).zip(settings.as_deref().map(sun_caster_reach));
     let caster = RenderLayers::layer(CASTER_LAYER);
     let cached_caster = RenderLayers::layer(STATIC_CASTER_LAYER);
     let unseen_flips = std::sync::Mutex::new(Vec::new());

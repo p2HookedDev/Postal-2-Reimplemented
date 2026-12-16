@@ -195,12 +195,28 @@ impl Simulation {
     }
 
     fn read_settings(&mut self, frame: &mut VmFrame) {
-        let changed = crate::map::keep_changed_configs(&mut self.vm);
+        let changed = keep_changed_configs(&mut self.vm);
         if changed || !std::mem::replace(&mut self.settings_sent, true) {
             let vm = &mut self.vm;
             frame.kept.settings = Some(p2_host::settings::Settings::read(|query| vm.get_command(query)));
         }
     }
+}
+
+pub(crate) fn keep_changed_configs(vm: &mut Vm<Arc<Loader>>) -> bool {
+    let changed = vm.take_changed_configs();
+    for config in &changed {
+        if let Some(copy) = &config.copy {
+            p2_host::settings::write_ini(copy, &config.text);
+        }
+        if config.file == Some(p2_unreal::ConfigFile::System)
+            && let Some(data) = p2_host::game_dir::user_data()
+        {
+            let machine = p2_host::settings::machine_sections(|key| vm.config_value(p2_unreal::ConfigFile::System, p2_host::window::ENGINE_SECTION, key));
+            p2_host::settings::share_machine_keys(&data, &config.written, &machine);
+        }
+    }
+    !changed.is_empty()
 }
 
 fn open_url(url: &str) {

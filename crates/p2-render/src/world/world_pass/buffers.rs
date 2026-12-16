@@ -59,10 +59,6 @@ pub(super) fn prepass_reads_material(properties: &MaterialProperties) -> bool {
     properties.get_shader(PrepassVertexShader).is_some() || properties.get_shader(PrepassFragmentShader).is_some()
 }
 
-pub(super) fn casts_shadow(section: &WorldSection, alpha_mode: AlphaMode) -> bool {
-    section.casts && matches!(alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_))
-}
-
 pub(super) fn section_uniform(section: &WorldSection, material: &PreparedMaterial, first_vertex: u32, metadata_index: Option<u32>, light_slot: Option<usize>) -> MeshUniform {
     let mut flags = MeshFlags::SHADOW_RECEIVER | MeshFlags::LOD_INDEX_MASK;
     if section.world_from_local.matrix3.determinant().is_sign_positive() {
@@ -108,9 +104,8 @@ pub(super) fn chunk_table(
             push_u32s(&mut chunk_bytes, &[bucket_index as u32]);
             push_vec3(&mut chunk_bytes, half);
             let zoned = if section.zones.is_some() { ZONED } else { 0 };
-            let casts = if casts_shadow(section, bucket.properties.alpha_mode) { CASTS } else { 0 };
             let undrawn = if section.drawn { 0 } else { UNDRAWN };
-            push_u32s(&mut chunk_bytes, &[section_index as u32, first_index, chunk.index_count, base_vertex, zoned | casts | undrawn]);
+            push_u32s(&mut chunk_bytes, &[section_index as u32, first_index, chunk.index_count, base_vertex, zoned | undrawn]);
             let mut zones = [0u32; 8];
             for &zone in section.zones.iter().flatten() {
                 zones[usize::from(zone >> 5)] |= 1 << (zone & 31);

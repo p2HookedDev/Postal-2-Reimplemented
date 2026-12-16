@@ -156,12 +156,14 @@ fn bin(@builtin(workgroup_id) tile: vec3<u32>, @builtin(local_invocation_id) lan
     if index < LIST_TEXELS {
         let count = listed;
         var texel = vec4(0.0);
+        // A lane mask, not a vector written at the loop's index, which a driver has been seen to drop.
         for (var c = 0u; c < 4u; c++) {
             let slot = index * 4u + c;
+            let lane = vec4(c) == vec4(0u, 1u, 2u, 3u);
             if slot == 0u {
-                texel[c] = select(f32(count + liquids_listed * LISTED_SPAN), -1.0, count > MOST_LISTED);
+                texel = select(texel, vec4(select(f32(count + liquids_listed * LISTED_SPAN), -1.0, count > MOST_LISTED)), lane);
             } else if slot - 1u < min(count, MOST_LISTED) {
-                texel[c] = f32(list[slot - 1u]);
+                texel = select(texel, vec4(f32(list[slot - 1u])), lane);
             }
         }
         let start = bins.lists.x + (tile.y * bins.grid.x + tile.x) * LIST_TEXELS;

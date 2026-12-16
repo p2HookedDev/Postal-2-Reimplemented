@@ -3,10 +3,10 @@ use std::f32::consts::TAU;
 use bevy::math::Vec3;
 use serde::{Deserialize, Serialize};
 
-use super::grid::ShadowSurface;
+use super::grid::{PATCH_TEXELS, ShadowSurface, grid_point};
 use super::on_threads;
-use super::visibility::{BLOCK_TEXELS, grid_point};
 
+const BLOCK_TEXELS: u32 = PATCH_TEXELS + 2;
 const SKY_RAYS: usize = 16;
 const SKY_WIDTH: u32 = 4096;
 const SKY_BLOCKS_A_ROW: u32 = SKY_WIDTH / BLOCK_TEXELS;
@@ -89,8 +89,7 @@ pub(super) fn bake_sky(surfaces: &[ShadowSurface], patches: &[(u32, [u32; 2])], 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lighting::lamps::grid::{PATCH_TEXELS, Sides};
-    use crate::lighting::lamps::visibility::cut;
+    use crate::lighting::lamps::grid::{Sides, cut};
     use crate::gpu::shaders::shader_const;
 
     fn floor(size: [u32; 2]) -> ShadowSurface {
@@ -160,6 +159,9 @@ mod tests {
 
     #[test]
     fn the_lit_shader_finds_the_blocks_where_they_are_baked() {
-        assert_eq!(shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_cache.wesl")), "SKY_BLOCKS_A_ROW"), f64::from(SKY_BLOCKS_A_ROW));
+        let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_cache.wesl"));
+        assert_eq!(shader_const(shader, "SKY_BLOCKS_A_ROW"), f64::from(SKY_BLOCKS_A_ROW));
+        assert_eq!(shader_const(shader, "CACHED_PATCH"), f64::from(PATCH_TEXELS));
+        assert_eq!(shader_const(shader, "CACHED_BLOCK"), f64::from(BLOCK_TEXELS));
     }
 }

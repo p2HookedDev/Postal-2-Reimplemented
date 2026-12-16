@@ -13,10 +13,14 @@ import package::p2_render::modern::{
     Around, actor_highlight, allows_gloss, is_modern, lit_surface, sky_from_ambient, surface_of,
 };
 import package::p2_render::modern_base::to_eye;
-import package::p2_render::sun_shadow::{ROOFED_SKY, SKY_FACING_FADE, sun_index};
-import package::p2_render::shadow_common::{SUN_FACING_FADE, ShadowLookup, world_lookup};
+import package::p2_render::sun_shadow::{SKY_FACING_FADE, sun_index};
+import package::p2_render::shadow_common::{ROOFED_SKY, SUN_FACING_FADE, ShadowLookup, world_lookup};
 import package::p2_render::lamp_loop::{add_lamp, lamp_shown, no_lamps};
 import package::p2_render::lamp_book::{Book, book_of, lamp_brightness};
+@if(OVERLAY_ACTOR)
+import package::p2_render::lamp_book::pool_serves_sun;
+@if(OVERLAY_ACTOR)
+import package::p2_render::lamp_tiles::pool_sun;
 import package::p2_render::lamp_falloff::spot_cone;
 import package::p2_render::screen_reads::screen_header;
 import package::p2_render::surface::{add_dynamic, captured_sky, material_screen, material_screen_ao, modern_light, shade_surface};
@@ -77,7 +81,7 @@ fn eye_sky(slot: u32, count: u32) -> f32 {
 }
 
 @if(OVERLAY_ACTOR)
-fn overlay_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, screen: vec3<f32>, screen_index: u32, gloss: bool, slot: u32, ambient: vec3<f32>, count: u32, book: Book) -> vec3<f32> {
+fn overlay_surface(color: vec3<f32>, position: vec3<f32>, sun_at: vec3<f32>, normal: vec3<f32>, screen: vec3<f32>, screen_index: u32, gloss: bool, slot: u32, ambient: vec3<f32>, count: u32, book: Book) -> vec3<f32> {
     let surface = surface_of(0.0);
     let eye = to_eye(position);
     var around = Around(vec3(0.0), vec3(0.0, 1.0, 0.0), ambient, vec3(0.0), vec3(0.0), vec3(0.0), captured_sky(screen_index, screen_header(screen_index), position, normal, gloss, surface.x));
@@ -91,7 +95,12 @@ fn overlay_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, scr
             let facing = dot(normal, way);
             around.sun_color = light.color.rgb;
             around.to_sun = way;
-            seen = vec3(light.color.a * screen.y * saturate(facing / SUN_FACING_FADE), mix(1.0, light.color.a, saturate(facing / SKY_FACING_FADE)), mix(ROOFED_SKY, 1.0, light.attenuation.x));
+            // The eye's sun share from line checks until the pool serves the sun, then the pool's in free space.
+            var share = light.color.a;
+            if facing > 0.0 && pool_serves_sun(book) {
+                share = pool_sun(book, sun_at, normal);
+            }
+            seen = vec3(share * screen.y * saturate(facing / SUN_FACING_FADE), mix(1.0, share, saturate(facing / SKY_FACING_FADE)), mix(ROOFED_SKY, 1.0, light.attenuation.x));
         } else if light.kind == FILL_KIND {
             around.sky += light.color.rgb;
             fill_count += 1.0;
@@ -215,7 +224,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(OVERLAY_ACTOR)
         if eye_share > 0.0 {
             let gloss = allows_gloss(flag) && !darken;
-            let surface = overlay_surface(select(base.rgb, vec3(1.0), darken), in.world_position.xyz, normal, material_screen_ao(in, pbr_input.frag_coord.xy), material_screen(in), gloss, slot, (*lighting).ambient, count, book);
+            let surface = overlay_surface(select(base.rgb, vec3(1.0), darken), in.world_position.xyz, within_free(in.world_position.xyz, (*shading).free), normal, material_screen_ao(in, pbr_input.frag_coord.xy), material_screen(in), gloss, slot, (*lighting).ambient, count, book);
             lit = mix(lit, add_dynamic((*shading).layers, surface, base.rgb, darken, dynamic), eye_share);
         }
     } else {

@@ -263,6 +263,8 @@ pub struct MeshActor {
     pub special_lit: bool,
     pub baked: bool,
     pub lod: Option<(Arc<[(f32, usize)]>, Vec<String>)>,
+    /// `bShadowCast`: retail's lighting build cast shadows from it; the modern lamps and sun follow it.
+    pub shadow_cast: bool,
 }
 
 fn static_mesh_lod(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<(Arc<[(f32, usize)]>, Vec<String>)> {
@@ -304,6 +306,7 @@ pub fn mesh_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<MeshActor>
         special_lit: vm.store.read_or(actor, classes::Actor::bSpecialLit, false),
         baked: vm.store.read_or(actor, classes::Actor::bStatic, false) && !light_changed,
         lod: static_mesh_lod(vm, actor),
+        shadow_cast: vm.store.read_or(actor, classes::Actor::bShadowCast, false),
     })
 }
 

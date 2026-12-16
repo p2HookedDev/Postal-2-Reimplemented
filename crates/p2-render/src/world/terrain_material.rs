@@ -100,9 +100,9 @@ pub struct TerrainLayers {
     #[storage(138, read_only, binding_array(152))]
     pub lamp_states: Handle<ShaderBuffer>,
     #[storage(139, read_only, binding_array(153))]
-    pub mover_tiles: Handle<ShaderBuffer>,
+    pub screen_tiles: Handle<ShaderBuffer>,
     #[storage(140, read_only, binding_array(154))]
-    pub direction_cells: Handle<ShaderBuffer>,
+    pub screen_blocks: Handle<ShaderBuffer>,
     #[storage(141, read_only, binding_array(155))]
     pub decal_bins: Handle<ShaderBuffer>,
     pub sky: bool,
@@ -163,7 +163,7 @@ impl From<&TerrainLayers> for TerrainParams {
 }
 
 pub(crate) const TERRAIN_FILE: &str = "terrain.wesl";
-const TERRAIN_INDICES: &str = "TERRAIN_INDICES";
+pub(crate) const TERRAIN_INDICES: &str = "TERRAIN_INDICES";
 const TERRAIN_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(TERRAIN_FILE);
 
 impl MaterialExtension for TerrainLayers {

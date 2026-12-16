@@ -22,6 +22,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, T
 use bevy::render::storage::ShaderBuffer;
 use bevy::render::view::{DebandDither, Msaa, Tonemapping};
 use p2_host::settings::{MODERN_GRAPHICS, Settings};
+use p2_assets::SurfaceClass;
 use p2_render::world::view::{CASTER_LAYER, SUN_VIEW_LAYER};
 use p2_render::lighting::actor_light::{ActorLightPlugin, ActorLitMaterial, HardwareLightUniform, HardwareLighting, SkinnedLighting};
 use p2_render::world::blended::{BlendedMaterial, BlendedPlugin, OpaqueDecals};
@@ -131,7 +132,6 @@ fn picture(look: Look, surface: fn(&mut World, Look, Handle<Image>)) -> Vec<u8> 
         let sun = DirectionalLight {
             color: Color::LinearRgba(LinearRgba::rgb(0.9, 0.7, 0.4)),
             illuminance: 1.0,
-            shadow_maps_enabled: true,
             affects_lightmapped_mesh_diffuse: false,
             shadow_depth_bias: 0.02,
             ..DirectionalLight::default()
@@ -213,6 +213,7 @@ impl Finish {
             Self::Glass => {
                 base.base_color = Color::srgba(1.0, 0.95, 0.9, 0.6);
                 base.alpha_mode = AlphaMode::Blend;
+                blend.y = f32::from(SurfaceClass::TileOrGlass as u8);
             }
         }
     }

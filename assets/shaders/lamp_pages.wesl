@@ -9,6 +9,10 @@ const WORD_PRESENT: u32 = 0x20000u;
 const WORD_MIP_SHIFT: u32 = 14u;
 const WORD_MIP: u32 = 7u;
 const WORD_SLOT: u32 = 0x3fffu;
+// The page bounds hold a texel a block of the atlas this many texels a side: the block's least and greatest depth as
+// two halves, XORed with this so a block never drawn reads as -65504 to 65504 and settles nothing.
+const BOUNDS_TEXELS: f32 = 8.0;
+const UNDRAWN_BOUNDS: u32 = 0x7bfffbffu;
 
 struct PagePick {
     mip: u32,
@@ -41,6 +45,14 @@ fn page_pick(along: f32, levels: u32, footprint: f32, width: f32, pixel_band: f3
     let banded = (pixel_band > 0.0 || by_filter > by_pixel) && mip + 1u < levels;
     let blend = select(0.0, saturate((fract(m) - (1.0 - PAGE_BAND)) / PAGE_BAND), banded);
     return PagePick(mip, blend);
+}
+
+// The pick, read no coarser than `most`.
+fn capped_pick(pick: PagePick, most: u32) -> PagePick {
+    if pick.mip >= most {
+        return PagePick(most, 0.0);
+    }
+    return pick;
 }
 
 fn page_word(first: u32, levels: u32, face: u32, mip: u32, page: vec2<u32>) -> u32 {

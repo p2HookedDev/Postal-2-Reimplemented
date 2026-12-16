@@ -38,6 +38,7 @@ use crate::lighting::bsp_light::FrameLights;
 use crate::effects::debris::{PieceBirth, PieceBirths, PieceKind};
 use crate::world::frame_facts::FrameFacts;
 use crate::lighting::glow_lights::GlowLights;
+use crate::lighting::lamps::{PoolBound, PoolReads, follow_pool};
 use crate::world::level_collision::LevelCollision;
 use crate::effects::particle_draw::light::{ActorLight, ParticleLights};
 use crate::effects::particle_draw::sprites::{grid_capacity, sprite_grid, upload_records};
@@ -46,7 +47,6 @@ use crate::effects::particle_frame::{DrawnActor, DrawnParticles, Liquid, LiquidR
 use crate::effects::particle_material::PARTICLE_LEVELS;
 use crate::gpu::screen_pass::modern_level;
 use crate::gpu::shaders::{add_libraries, add_shaders, stage_defs};
-use crate::shadows::sun_levels::SunLevelAtlas;
 
 const RIBBON_FILE: &str = "liquid_ribbon.wesl";
 const DROPS_FILE: &str = "liquid_drops.wesl";
@@ -83,11 +83,12 @@ impl Plugin for AirLiquidsPlugin {
         }
         add_libraries(app);
         add_shaders(app, [RIBBON_FILE, DROPS_FILE]);
-        let drops = ShaderBuffer::new(vec![[0u32; DROP_WORDS]], RenderAssetUsages::default());
+        let drops = ShaderBuffer::new(vec![[0u32; DROP_WORDS]], RenderAssetUsages::RENDER_WORLD);
         if let Err(error) = app.world_mut().resource_mut::<Assets<ShaderBuffer>>().insert(AIR_DROPS.id(), drops) {
             bevy::log::error!("liquid drop buffer: {error}");
         }
         app.add_plugins(MaterialPlugin::<LiquidAirMaterial>::default());
+        follow_pool::<LiquidAirMaterial>(app);
         app.init_resource::<AirLiquids>().add_systems(
             PostUpdate,
             (follow_air_lights.run_if(resource_exists::<FrameLights>).run_if(resource_exists::<GlowLights>), fly_liquids)
@@ -108,9 +109,6 @@ pub enum AirPass {
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
 #[bind_group_data(AirPass)]
 pub struct LiquidAirMaterial {
-    #[texture(5)]
-    #[sampler(6)]
-    sun_levels: Option<Handle<Image>>,
     #[texture(11)]
     #[sampler(12)]
     puke_pour: Option<Handle<Image>>,
@@ -119,7 +117,24 @@ pub struct LiquidAirMaterial {
     puke_splat: Option<Handle<Image>>,
     #[storage(15, read_only)]
     drops: Handle<ShaderBuffer>,
+    #[storage(137, read_only)]
+    pool_lists: Handle<ShaderBuffer>,
+    #[storage(138, read_only)]
+    pool_states: Handle<ShaderBuffer>,
+    #[texture(142)]
+    #[sampler(143)]
+    pool: Option<Handle<Image>>,
     pass: AirPass,
+}
+
+impl PoolBound for LiquidAirMaterial {
+    fn pool_reads(&self) -> PoolReads {
+        PoolReads { lists: self.pool_lists.clone(), states: self.pool_states.clone(), atlas: self.pool.clone() }
+    }
+
+    fn bind_pool(&mut self, reads: &PoolReads) {
+        (self.pool_lists, self.pool_states, self.pool) = (reads.lists.clone(), reads.states.clone(), reads.atlas.clone());
+    }
 }
 
 impl From<&LiquidAirMaterial> for AirPass {
@@ -331,7 +346,6 @@ struct AirAssets<'w, 's> {
     meshes: ResMut<'w, Assets<Mesh>>,
     materials: ResMut<'w, Assets<LiquidAirMaterial>>,
     buffers: ResMut<'w, Assets<ShaderBuffer>>,
-    atlas: Option<Res<'w, SunLevelAtlas>>,
     textures: Res<'w, LiquidTextures>,
     drawn: Query<'w, 's, (&'static mut Visibility, &'static Mesh3d, &'static MeshMaterial3d<LiquidAirMaterial>, &'static mut Transform, &'static AirPass)>,
 }
@@ -533,11 +547,10 @@ fn script_drops(actor: &DrawnActor, origin: Vec3, seconds: f32, sources: &FxHash
 }
 
 fn show_mesh(assets: &mut AirAssets, commands: &mut Commands, pass: AirPass, mesh: AirMesh) {
-    let levels = assets.atlas.as_deref().and_then(|atlas| atlas.image.clone());
     let built = mesh.into_mesh();
     let Some((mut visibility, shown, material, ..)) = assets.drawn.iter_mut().find(|(.., drawn)| **drawn == pass) else {
         if let Some(built) = built {
-            let material = air_material(&mut assets.materials, &assets.textures, levels, pass);
+            let material = air_material(&mut assets.materials, &assets.textures, pass);
             commands.spawn((Mesh3d(assets.meshes.add(built)), MeshMaterial3d(material), Transform::IDENTITY, NoFrustumCulling, pass));
         }
         return;
@@ -551,11 +564,10 @@ fn show_mesh(assets: &mut AirAssets, commands: &mut Commands, pass: AirPass, mes
         bevy::log::error!("liquid mesh: {error}");
     }
     mesh_written(MeshWrite::AirLiquid);
-    follow_textures(&mut assets.materials, &assets.textures, levels, &material.0);
+    follow_textures(&mut assets.materials, &assets.textures, &material.0);
 }
 
 fn show_drops(assets: &mut AirAssets, commands: &mut Commands, records: &mut [[u32; DROP_WORDS]]) {
-    let levels = assets.atlas.as_deref().and_then(|atlas| atlas.image.clone());
     let [header, drops @ ..] = records else { return };
     let centre = |record: &[u32; DROP_WORDS]| Vec3::new(f32::from_bits(record[0]), f32::from_bits(record[1]), f32::from_bits(record[2]));
     let bounds = drops.iter().map(centre).fold(None, |bounds: Option<(Vec3, Vec3)>, at| Some(bounds.map_or((at, at), |(min, max)| (min.min(at), max.max(at)))));
@@ -568,13 +580,11 @@ fn show_drops(assets: &mut AirAssets, commands: &mut Commands, records: &mut [[u
         return;
     };
     header[3] = (count as f32).to_bits();
-    if assets.buffers.get(&AIR_DROPS).and_then(ShaderBuffer::cast_slice::<u32>) != Some(records.as_flattened()) {
-        upload_records(&mut assets.buffers, &AIR_DROPS, records);
-    }
+    upload_records(&mut assets.buffers, &AIR_DROPS, records);
     // A transparent mesh sorts by its bounds' centre: the grid's sits at its transform, the middle of the drops.
     let place = Transform::from_translation((min + max) / 2.0);
     let Some((mut visibility, shown, material, mut transform, _)) = found else {
-        let material = air_material(&mut assets.materials, &assets.textures, levels, AirPass::Drops);
+        let material = air_material(&mut assets.materials, &assets.textures, AirPass::Drops);
         commands.spawn((Mesh3d(assets.meshes.add(sprite_grid(grid_capacity(0, count)))), MeshMaterial3d(material), place, NoFrustumCulling, AirPass::Drops));
         mesh_written(MeshWrite::AirLiquid);
         return;
@@ -588,19 +598,18 @@ fn show_drops(assets: &mut AirAssets, commands: &mut Commands, records: &mut [[u
         *grid = sprite_grid(grid_capacity(quads, count));
         mesh_written(MeshWrite::AirLiquid);
     }
-    follow_textures(&mut assets.materials, &assets.textures, levels, &material.0);
+    follow_textures(&mut assets.materials, &assets.textures, &material.0);
 }
 
-fn air_material(materials: &mut Assets<LiquidAirMaterial>, textures: &LiquidTextures, sun_levels: Option<Handle<Image>>, pass: AirPass) -> Handle<LiquidAirMaterial> {
+fn air_material(materials: &mut Assets<LiquidAirMaterial>, textures: &LiquidTextures, pass: AirPass) -> Handle<LiquidAirMaterial> {
     let (puke_pour, puke_splat) = (textures.puke_pour.clone(), textures.puke_splat.clone());
-    materials.add(LiquidAirMaterial { sun_levels, puke_pour, puke_splat, drops: AIR_DROPS, pass })
+    materials.add(LiquidAirMaterial { puke_pour, puke_splat, drops: AIR_DROPS, pool_lists: Handle::default(), pool_states: Handle::default(), pool: None, pass })
 }
 
-fn follow_textures(materials: &mut Assets<LiquidAirMaterial>, textures: &LiquidTextures, levels: Option<Handle<Image>>, material: &Handle<LiquidAirMaterial>) {
+fn follow_textures(materials: &mut Assets<LiquidAirMaterial>, textures: &LiquidTextures, material: &Handle<LiquidAirMaterial>) {
     if let Some(mut material) = materials.get_mut(material)
-        && (material.sun_levels != levels || material.puke_pour != textures.puke_pour || material.puke_splat != textures.puke_splat)
+        && (material.puke_pour != textures.puke_pour || material.puke_splat != textures.puke_splat)
     {
-        material.sun_levels = levels;
         material.puke_pour.clone_from(&textures.puke_pour);
         material.puke_splat.clone_from(&textures.puke_splat);
     }

@@ -305,9 +305,9 @@ macro_rules! layered_material {
             #[storage(138, read_only, binding_array(152))]
             pub lamp_states: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
             #[storage(139, read_only, binding_array(153))]
-            pub mover_tiles: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
+            pub screen_tiles: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
             #[storage(140, read_only, binding_array(154))]
-            pub direction_cells: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
+            pub screen_blocks: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
             #[storage(141, read_only, binding_array(155))]
             pub decal_bins: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
             pub sky: bool,

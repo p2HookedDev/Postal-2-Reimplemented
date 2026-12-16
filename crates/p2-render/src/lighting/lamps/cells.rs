@@ -1,14 +1,17 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use bevy::math::{UVec3, Vec3};
 use p2_math::{Bounds, Vector};
 use rustc_hash::FxHashMap;
 
-use super::atlas::{FACE_AXES, GUARD_TEXELS, NEAR};
+use super::atlas::{FACE_AXES, GUARD_TEXELS, NEAR, face_texels};
 use super::book::{BookData, BookHeader, LampRecord};
-use super::grid::Sides;
-use super::{lamp_radial, nearest_cosine, spot_cone};
+use super::grid::PatchBox;
+use super::retail_shadows::{CellGrid, RetailShadows};
+use super::{LampFalloff, SOFTER_LIGHT_SIZE};
 
 const MOST_CELLS: u64 = 1 << 22;
-/// Lamp and cell pairs the grid may reach, which bounds the load's work and the lists' size.
+/// Lamp and cell pairs the lists may keep after the cull: past it the cells grow.
 const MOST_PAIRS: u64 = 1 << 23;
 /// The shader takes a cell's place apart from 10 bits an axis.
 const MOST_CELLS_AN_AXIS: u32 = 1023;
@@ -24,53 +27,38 @@ const CELL_SLACK: f32 = 0.5;
 
 pub(super) struct CellLamp<'a> {
     pub position: [f32; 3],
-    pub radius: f32,
-    pub face: Option<u32>,
-    pub casters: &'a [u32],
+    pub falloff: LampFalloff,
     pub strength: f32,
-    pub spot: Option<([f32; 3], f32, f32)>,
     pub shadow_owner: u32,
+    pub shadow: Option<CellShadow<'a>>,
+}
+
+pub(super) struct CellShadow<'a> {
+    pub side: u32,
+    pub reach: f32,
+    pub margin: f32,
+    pub casters: &'a [u32],
 }
 
 impl<'a> CellLamp<'a> {
-    pub(super) fn of(record: &LampRecord, face: Option<u32>, casters: &'a [u32]) -> Self {
+    pub(super) fn of(record: &LampRecord, unit: u32, casters: Option<&'a [u32]>) -> Self {
         let strength = record.color.to_array().iter().zip(LUMINANCE).map(|(channel, weight)| channel.max(0.0).sqrt() * weight).sum();
-        let spot = (record.spot_scale > 0.0).then_some((record.spot_axis.to_array(), record.spot_scale, record.spot_offset));
-        Self { position: record.position.to_array(), radius: record.radius, face, casters, strength, spot, shadow_owner: record.shadow_owner }
-    }
-
-    fn most_light(&self, low: [f32; 3], high: [f32; 3], nearest: f32) -> f32 {
-        let falloff = lamp_radial((nearest / self.radius).min(1.0));
-        let cone = self.spot.map_or(1.0, |(along, scale, offset)| spot_cone(nearest_cosine(Vec3::from(along), Vec3::from(low), Vec3::from(high)) * scale + offset));
-        self.strength * falloff * cone
+        let spot = (record.spot_scale > 0.0).then(|| (record.spot_axis, -record.spot_offset / record.spot_scale));
+        let shadow = casters.map(|casters| CellShadow { side: face_texels(unit, record.shadow_reach), reach: record.shadow_reach, margin: SOFTER_LIGHT_SIZE * record.shadow_size, casters });
+        Self { position: record.position.to_array(), falloff: LampFalloff { range: record.radius, spot }, strength, shadow_owner: record.shadow_owner, shadow }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct PatchBox {
-    pub low: [f32; 3],
-    pub high: [f32; 3],
-    pub normal: [f32; 3],
-    pub sides: Sides,
-}
-
-/// A long-reach lamp's coarse shadow tile cannot keep its light out of rooms no portal path reaches.
-pub(super) struct ZoneReach<'a> {
-    pub lamps: &'a [Vec<u8>],
-    pub patches: &'a [[u8; 2]],
-}
-
-impl ZoneReach<'_> {
-    fn reaches(&self, lamp: usize, patch: usize) -> bool {
-        let reached = &self.lamps[lamp];
-        reached.is_empty() || self.patches[patch].iter().any(|zone| *zone == 0 || reached.contains(zone))
+/// The zones a lamp reaches as the shader's 256-bit mask: all of them for a lamp with none known, and zone 0, outside
+/// every portal's zones, for every lamp.
+fn zone_mask(zones: &[u8]) -> [u32; 8] {
+    if zones.is_empty() {
+        return [u32::MAX; 8];
     }
-}
-
-impl PatchBox {
-    fn faces_away(&self, low: [f32; 3], high: [f32; 3]) -> bool {
-        self.sides == Sides::One && (0..3).map(|axis| (self.normal[axis] * low[axis]).min(self.normal[axis] * high[axis])).sum::<f32>() >= 0.0
-    }
+    zones.iter().fold([1, 0, 0, 0, 0, 0, 0, 0], |mut mask, &zone| {
+        mask[usize::from(zone / 32)] |= 1 << (zone % 32);
+        mask
+    })
 }
 
 /// A counting sort: the items of each bucket lie together, in the order the pairs came.
@@ -78,33 +66,25 @@ impl PatchBox {
 pub(super) struct Buckets<T> {
     pub(super) starts: Vec<u32>,
     pub(super) items: Vec<T>,
-    filled: Vec<u32>,
 }
 
 impl<T: Copy + Default> Buckets<T> {
     pub(super) fn of_pairs(buckets: usize, pairs: impl Iterator<Item = (u32, T)> + Clone) -> Self {
-        let mut sorted = Self { starts: Vec::new(), items: Vec::new(), filled: Vec::new() };
-        sorted.fill(buckets, pairs);
-        sorted
-    }
-
-    pub(super) fn fill(&mut self, buckets: usize, pairs: impl Iterator<Item = (u32, T)> + Clone) {
-        self.starts.clear();
-        self.starts.resize(buckets + 1, 0);
+        let mut starts = vec![0; buckets + 1];
         for (bucket, _) in pairs.clone() {
-            self.starts[bucket as usize + 1] += 1;
+            starts[bucket as usize + 1] += 1;
         }
         for bucket in 0..buckets {
-            self.starts[bucket + 1] += self.starts[bucket];
+            starts[bucket + 1] += starts[bucket];
         }
-        self.filled.clone_from(&self.starts);
-        self.items.clear();
-        self.items.resize(self.starts[buckets] as usize, T::default());
+        let mut filled = starts.clone();
+        let mut items = vec![T::default(); starts[buckets] as usize];
         for (bucket, item) in pairs {
-            let slot = &mut self.filled[bucket as usize];
-            self.items[*slot as usize] = item;
+            let slot = &mut filled[bucket as usize];
+            items[*slot as usize] = item;
             *slot += 1;
         }
+        Self { starts, items }
     }
 
     pub(super) fn of(&self, bucket: usize) -> &[T] {
@@ -122,8 +102,6 @@ pub(super) struct LampCells {
     pub dims: [u32; 3],
     pub lamps: Buckets<u32>,
     pub in_reach: u64,
-    pub reach: Vec<[f32; 6]>,
-    pub patch_lamps: Buckets<u32>,
 }
 
 impl LampCells {
@@ -137,7 +115,7 @@ impl LampCells {
 fn grid(lamps: &[CellLamp], level: Option<Bounds>, smallest_cell: f32) -> LampCells {
     let reach = lamps.iter().fold(Bounds::EMPTY, |bounds, lamp| {
         let at = Vector::from(lamp.position);
-        bounds.union(Bounds { min: at.map(|c| c - lamp.radius), max: at.map(|c| c + lamp.radius) })
+        bounds.union(Bounds { min: at.map(|c| c - lamp.falloff.range), max: at.map(|c| c + lamp.falloff.range) })
     });
     let Bounds { min: low, max: high } = if let Some(level) = level.filter(|level| level.overlaps(reach)) {
         Bounds { min: Vector::from(std::array::from_fn(|axis| reach.min[axis].max(level.min[axis] - smallest_cell))), max: Vector::from(std::array::from_fn(|axis| reach.max[axis].min(level.max[axis] + smallest_cell))) }
@@ -147,8 +125,7 @@ fn grid(lamps: &[CellLamp], level: Option<Bounds>, smallest_cell: f32) -> LampCe
     let mut cell = smallest_cell;
     loop {
         let dims: [u32; 3] = std::array::from_fn(|axis| ((high[axis] - low[axis]) / cell).ceil().max(1.0) as u32);
-        let pairs: u64 = lamps.iter().map(|lamp| (0..3).map(|axis| u64::from(dims[axis].min((2.0 * lamp.radius / cell).ceil() as u32 + 1))).product::<u64>()).sum();
-        if dims.iter().all(|&side| side <= MOST_CELLS_AN_AXIS) && dims.iter().map(|&side| u64::from(side)).product::<u64>() <= MOST_CELLS && pairs <= MOST_PAIRS {
+        if dims.iter().all(|&side| side <= MOST_CELLS_AN_AXIS) && dims.iter().map(|&side| u64::from(side)).product::<u64>() <= MOST_CELLS {
             return LampCells { origin: low.into(), cell, dims, ..LampCells::default() };
         }
         cell *= 2.0;
@@ -158,15 +135,20 @@ fn grid(lamps: &[CellLamp], level: Option<Bounds>, smallest_cell: f32) -> LampCe
 struct Cube {
     side: usize,
     levels: Vec<Vec<f32>>,
+    position: Vec3,
+    reach: f32,
+    margin: f32,
 }
 
 impl Cube {
-    fn drawn(side: usize, lamp: &CellLamp, vertices: &[[f32; 3]]) -> Self {
+    fn drawn(owner: &CellLamp, vertices: &[[f32; 3]]) -> Option<Self> {
+        let shadow = owner.shadow.as_ref()?;
+        let side = shadow.side as usize;
         let mut depths = vec![1.0; 6 * side * side];
-        for corners in lamp.casters.as_chunks::<3>().0 {
-            let triangle: [[f32; 3]; 3] = std::array::from_fn(|corner| std::array::from_fn(|axis| vertices[corners[corner] as usize][axis] - lamp.position[axis]));
+        for corners in shadow.casters.as_chunks::<3>().0 {
+            let triangle: [[f32; 3]; 3] = std::array::from_fn(|corner| std::array::from_fn(|axis| vertices[corners[corner] as usize][axis] - owner.position[axis]));
             for (face, axes) in FACE_AXES.iter().enumerate() {
-                draw_triangle(&mut depths[face * side * side..(face + 1) * side * side], side, triangle.map(|point| axes.map(|axis| Vec3::from(point).dot(Vec3::from(axis)))), lamp.radius);
+                draw_triangle(&mut depths[face * side * side..(face + 1) * side * side], side, triangle.map(|point| axes.map(|axis| Vec3::from(point).dot(Vec3::from(axis)))), shadow.reach);
             }
         }
         let mut levels = vec![depths];
@@ -185,21 +167,10 @@ impl Cube {
             levels.push(coarser);
             size = half;
         }
-        Self { side, levels }
+        Some(Self { side, levels, position: Vec3::from(owner.position), reach: shadow.reach, margin: shadow.margin })
     }
 
-    fn reach(&self) -> [f32; 6] {
-        let texels = self.side * self.side;
-        let mut held = Vec::new();
-        std::array::from_fn(|face| {
-            held.clear();
-            held.extend(self.levels[0][face * texels..(face + 1) * texels].iter().copied().filter(|&depth| depth < 1.0));
-            let at = held.len() * 9 / 10;
-            if held.is_empty() { 0.0 } else { *held.select_nth_unstable_by(at, f32::total_cmp).1 }
-        })
-    }
-
-    fn open_to(&self, low: [f32; 3], high: [f32; 3], depth: f32) -> bool {
+    fn open_to(&self, low: Vec3, high: Vec3, depth: f32) -> bool {
         let half = 0.5 * self.side as f32;
         let span = half - GUARD_TEXELS;
         FACE_AXES.iter().enumerate().any(|(face, axes)| {
@@ -324,31 +295,39 @@ fn cell_box(corner: [f32; 3], side: f32) -> ([f32; 3], [f32; 3]) {
     (low, low.map(|at| at + side + 2.0 * CELL_SLACK))
 }
 
+fn box_gap(low: Vec3, high: Vec3, grown: f32) -> f32 {
+    (low - grown).max(-high - grown).max(Vec3::ZERO).length()
+}
+
 fn box_reach(lamp: &CellLamp, cube: Option<&Cube>, low: [f32; 3], high: [f32; 3]) -> Reach {
-    let nearest = |grown: f32| (0..3).map(|axis| (low[axis] - grown).max(-high[axis] - grown).max(0.0)).map(|gap| gap * gap).sum::<f32>().sqrt();
-    let gap = nearest(0.0);
-    if gap >= lamp.radius {
+    if box_gap(low.into(), high.into(), 0.0) >= lamp.falloff.range {
         return Reach::Out;
     }
-    let light = lamp.most_light(low, high, gap);
+    let light = lamp.strength * lamp.falloff.at_box(low.into(), high.into());
     if light < DIM_SLACK * LAMP_SMALLEST {
         return Reach::Dark;
     }
-    let lights = cube.zip(lamp.face).is_none_or(|(cube, face)| {
-        let farthest = (0..3).map(|axis| low[axis].abs().max(high[axis].abs())).map(|reach| reach * reach).sum::<f32>().sqrt().min(lamp.radius);
-        let texel = 2.0 * farthest / face as f32;
-        let grown = texel * LOOKUP_OFFSET_TEXELS;
-        let depth = (nearest(grown) - texel * LOOKUP_MARGIN_TEXELS - farthest * DEPTH_STEP) / lamp.radius;
-        depth <= 0.0 || cube.open_to(low.map(|at| at - grown), high.map(|at| at + grown), depth)
+    let lights = cube.is_none_or(|cube| {
+        let apart = Vec3::from(lamp.position) - cube.position;
+        let (low, high) = (Vec3::from(low) + apart, Vec3::from(high) + apart);
+        let farthest = low.abs().max(high.abs()).length();
+        // Past the owner's reach no shadow falls, and a lamp sharing it may light there.
+        if farthest >= cube.reach && apart.length() + lamp.falloff.range > cube.reach {
+            return true;
+        }
+        let farthest = farthest.min(cube.reach);
+        let texel = 2.0 * farthest / cube.side as f32;
+        let grown = texel * LOOKUP_OFFSET_TEXELS + cube.margin;
+        let depth = (box_gap(low, high, grown) - texel * LOOKUP_MARGIN_TEXELS - farthest * DEPTH_STEP) / cube.reach;
+        depth <= 0.0 || cube.open_to(low - grown, high + grown, depth)
     });
     if lights { Reach::Lit(light) } else { Reach::Dark }
 }
 
-fn lit_cells(grid: &LampCells, buckets: &Buckets<u32>, patches: &[PatchBox], (index, lamp): (usize, &CellLamp), vertices: &[[f32; 3]], zones: Option<&ZoneReach>) -> (Vec<(u32, f32)>, u64, [f32; 6], Vec<u32>) {
-    let cube = lamp.face.map(|face| Cube::drawn(face as usize, lamp, vertices));
+fn lit_cells(grid: &LampCells, lamp: &CellLamp, cube: Option<&Cube>) -> (Vec<(u32, f32)>, u64) {
     let blocks = |axis: usize| {
         let cell = |at: f32| (((at - grid.origin[axis]) / grid.cell).floor().max(0.0) as u32).min(grid.dims[axis] - 1);
-        cell(lamp.position[axis] - lamp.radius) / 2..=cell(lamp.position[axis] + lamp.radius) / 2
+        cell(lamp.position[axis] - lamp.falloff.range) / 2..=cell(lamp.position[axis] + lamp.falloff.range) / 2
     };
     let corner = |cell: [u32; 3]| -> [f32; 3] { std::array::from_fn(|axis| grid.origin[axis] + cell[axis] as f32 * grid.cell - lamp.position[axis]) };
     let (mut lit, mut in_reach) = (Vec::new(), 0);
@@ -357,7 +336,7 @@ fn lit_cells(grid: &LampCells, buckets: &Buckets<u32>, patches: &[PatchBox], (in
             for x in blocks(0) {
                 let block = [2 * x, 2 * y, 2 * z];
                 let (low, high) = cell_box(corner(block), 2.0 * grid.cell);
-                let whole = box_reach(lamp, cube.as_ref(), low, high);
+                let whole = box_reach(lamp, cube, low, high);
                 if matches!(whole, Reach::Out) {
                     continue;
                 }
@@ -367,7 +346,7 @@ fn lit_cells(grid: &LampCells, buckets: &Buckets<u32>, patches: &[PatchBox], (in
                         continue;
                     }
                     let (low, high) = cell_box(corner(cell), grid.cell);
-                    let reach = box_reach(lamp, cube.as_ref().filter(|_| matches!(whole, Reach::Lit(_))), low, high);
+                    let reach = box_reach(lamp, cube.filter(|_| matches!(whole, Reach::Lit(_))), low, high);
                     if matches!(reach, Reach::Out) {
                         continue;
                     }
@@ -379,41 +358,7 @@ fn lit_cells(grid: &LampCells, buckets: &Buckets<u32>, patches: &[PatchBox], (in
             }
         }
     }
-    let mut near: Vec<u32> = lit.iter().flat_map(|&(cell, _)| buckets.of(cell as usize)).copied().collect();
-    near.sort_unstable();
-    near.dedup();
-    near.retain(|&patch| {
-        if zones.is_some_and(|zones| !zones.reaches(index, patch as usize)) {
-            return false;
-        }
-        let patch = &patches[patch as usize];
-        let (low, high) = (std::array::from_fn(|axis| patch.low[axis] - lamp.position[axis]), std::array::from_fn(|axis| patch.high[axis] - lamp.position[axis]));
-        !patch.faces_away(low, high) && matches!(box_reach(lamp, cube.as_ref(), low, high), Reach::Lit(_))
-    });
-    (lit, in_reach, cube.as_ref().map_or([1.0; 6], Cube::reach).map(|share| share * lamp.radius), near)
-}
-
-fn patch_buckets(grid: &LampCells, patches: &[PatchBox]) -> Buckets<u32> {
-    let mut pairs = Vec::new();
-    'patches: for (index, patch) in patches.iter().enumerate() {
-        let mut span = [(0, 0); 3];
-        for (axis, span) in span.iter_mut().enumerate() {
-            let cell = |at: f32| ((at - grid.origin[axis]) / grid.cell).floor();
-            let (low, high) = (cell(patch.low[axis]), cell(patch.high[axis]));
-            if high < 0.0 || low >= grid.dims[axis] as f32 {
-                continue 'patches;
-            }
-            *span = (low.max(0.0) as u32, (high as u32).min(grid.dims[axis] - 1));
-        }
-        for z in span[2].0..=span[2].1 {
-            for y in span[1].0..=span[1].1 {
-                for x in span[0].0..=span[0].1 {
-                    pairs.push((grid.index([x, y, z]) as u32, index as u32));
-                }
-            }
-        }
-    }
-    Buckets::of_pairs(grid.dims.iter().product::<u32>() as usize, pairs.iter().copied())
+    (lit, in_reach)
 }
 
 pub(super) fn level_bounds(vertices: &[[f32; 3]], patches: &[PatchBox]) -> Bounds {
@@ -421,15 +366,38 @@ pub(super) fn level_bounds(vertices: &[[f32; 3]], patches: &[PatchBox]) -> Bound
     Bounds::from_points(vertices.iter().copied().chain(corners).map(Vector::from))
 }
 
-pub(super) fn lamp_cells(vertices: &[[f32; 3]], lamps: &[CellLamp], patches: &[PatchBox], smallest_cell: f32, zones: Option<&ZoneReach>, level: Option<Bounds>) -> LampCells {
+pub(super) fn lamp_cells(vertices: &[[f32; 3]], lamps: &[CellLamp], smallest_cell: f32, level: Option<Bounds>) -> LampCells {
     if lamps.is_empty() {
-        return LampCells { patch_lamps: Buckets { starts: vec![0; patches.len() + 1], ..Buckets::default() }, ..LampCells::default() };
+        return LampCells::default();
     }
-    let mut grid = grid(lamps, level, smallest_cell);
-    let buckets = patch_buckets(&grid, patches);
-    let lit = super::on_threads(lamps.len(), |lamp| lit_cells(&grid, &buckets, patches, (lamp, &lamps[lamp]), vertices, zones));
-    let listed = lit.iter().enumerate().flat_map(|(lamp, (cells, ..))| cells.iter().map(move |&(cell, light)| (cell, (lamp as u32, light))));
-    let Buckets { starts, mut items, .. } = Buckets::of_pairs(grid.dims.iter().product::<u32>() as usize, listed);
+    let sharing = Buckets::of_pairs(lamps.len(), (0u32..).zip(lamps).map(|(lamp, cell_lamp)| (cell_lamp.shadow_owner, lamp)));
+    let mut cell = smallest_cell;
+    let (mut grid, lit) = loop {
+        let grid = grid(lamps, level, cell);
+        let kept = AtomicU64::new(0);
+        // Past the budget the pass is given up: the cells grow and it runs again.
+        let lit = super::on_threads(lamps.len(), |owner| {
+            if kept.load(Ordering::Relaxed) > MOST_PAIRS {
+                return Vec::new();
+            }
+            let cube = Cube::drawn(&lamps[owner], vertices);
+            sharing
+                .of(owner)
+                .iter()
+                .map(|&lamp| {
+                    let (cells, in_reach) = lit_cells(&grid, &lamps[lamp as usize], cube.as_ref());
+                    kept.fetch_add(cells.len() as u64, Ordering::Relaxed);
+                    (lamp, cells, in_reach)
+                })
+                .collect()
+        });
+        if kept.into_inner() <= MOST_PAIRS {
+            break (grid, lit);
+        }
+        cell = 2.0 * grid.cell;
+    };
+    let listed = lit.iter().flatten().flat_map(|(lamp, cells, _)| cells.iter().map(move |&(cell, light)| (cell, (*lamp, light))));
+    let Buckets { starts, mut items } = Buckets::of_pairs(grid.dims.iter().product::<u32>() as usize, listed);
     let owner = |lamp: u32| lamps[lamp as usize].shadow_owner;
     let mut brightest: FxHashMap<u32, f32> = FxHashMap::default();
     for cell in starts.windows(2) {
@@ -442,14 +410,8 @@ pub(super) fn lamp_cells(vertices: &[[f32; 3]], lamps: &[CellLamp], patches: &[P
         // Brightest first, the lamps sharing a shadow together at their brightest one's place: the shader reads it once.
         listed.sort_by(|a, b| brightest[&owner(b.0)].total_cmp(&brightest[&owner(a.0)]).then(owner(a.0).cmp(&owner(b.0))).then(b.1.total_cmp(&a.1)));
     }
-    grid.in_reach = lit.iter().map(|(_, in_reach, ..)| in_reach).sum();
-    grid.reach = lit.iter().map(|&(_, _, reach, _)| reach).collect();
-    grid.lamps = Buckets { starts, items: items.into_iter().map(|(lamp, _)| lamp).collect(), ..Buckets::default() };
-    let pairs = lit.iter().enumerate().flat_map(|(lamp, (.., lit_patches))| lit_patches.iter().map(move |&patch| (patch, lamp as u32)));
-    grid.patch_lamps = Buckets::of_pairs(patches.len(), pairs);
-    for patch in grid.patch_lamps.starts.windows(2) {
-        grid.patch_lamps.items[patch[0] as usize..patch[1] as usize].sort_by_key(|&lamp| owner(lamp));
-    }
+    grid.in_reach = lit.iter().flatten().map(|(.., in_reach)| in_reach).sum();
+    grid.lamps = Buckets { starts, items: items.into_iter().map(|(lamp, _)| lamp).collect() };
     grid
 }
 
@@ -457,29 +419,18 @@ pub(super) const BOOK_WIDTH: usize = 2048;
 pub(super) const DECAL_BIN_ROWS: u32 = 257;
 /// wgpu's default largest storage binding, 128 MiB.
 pub(super) const MOST_BOOK_WORDS: usize = (1 << 27) / 4;
+const PATCH_BACK_ZONE_SHIFT: u32 = 8;
 
-fn list_patch_lamps(lists: &mut Vec<u32>, patch_lamps: &Buckets<u32>, blocks: &[[u32; 2]], most: usize) {
-    let patches_start = lists.len();
-    let patch_count = patch_lamps.starts.len().saturating_sub(1);
-    lists.resize(patches_start + 4 * patch_count, 0);
-    for patch in 0..patch_count {
-        let mut lamps = patch_lamps.of(patch);
-        if lists.len() + lamps.len().next_multiple_of(4) > most {
-            lamps = &[];
-        }
-        let [x, y] = blocks.get(patch).copied().unwrap_or_default();
-        let start = lists.len();
-        lists[patches_start + 4 * patch..][..4].copy_from_slice(&[x, y, start as u32, lamps.len() as u32]);
-        lists.extend_from_slice(lamps);
-        lists.resize(start + lamps.len().next_multiple_of(4), u32::MAX);
-    }
-}
-
-pub(super) fn book_data(cells: &LampCells, records: &[LampRecord], surfaces: &[[u32; 3]], blocks: &[[u32; 2]]) -> BookData {
+pub(super) fn book_data(cells: &LampCells, records: &[LampRecord], surfaces: &[[u32; 3]], lamp_zones: &[Vec<u8>], patch_zones: &[[u8; 2]], retail: &RetailShadows) -> BookData {
     let cell_count = cells.lamps.starts.len().saturating_sub(1);
     let mut lists = surfaces.as_flattened().to_vec();
     let patches_start = lists.len();
-    list_patch_lamps(&mut lists, &cells.patch_lamps, blocks, MOST_BOOK_WORDS.saturating_sub(2 * cell_count));
+    lists.extend(patch_zones.iter().map(|&[front, back]| u32::from(front) | u32::from(back) << PATCH_BACK_ZONE_SHIFT));
+    let light_maps_start = lists.len();
+    let section = retail.words(light_maps_start as u32, &CellGrid { origin: cells.origin, cell: cells.cell, dims: cells.dims });
+    if light_maps_start + section.len() <= MOST_BOOK_WORDS {
+        lists.extend(section);
+    }
     let cells_start = lists.len();
     lists.resize(cells_start + 2 * cell_count, 0);
     for cell in 0..cell_count {
@@ -499,9 +450,9 @@ pub(super) fn book_data(cells: &LampCells, records: &[LampRecord], surfaces: &[[
         surfaces_start: 0,
         patches_start: patches_start as u32,
         cells_start: cells_start as u32,
-        cached_ready: 0,
+        light_maps_start: light_maps_start as u32,
     };
-    BookData { header, records: records.to_vec(), lists }
+    BookData { header, records: records.to_vec(), zone_masks: lamp_zones.iter().map(|zones| zone_mask(zones)).collect(), lists }
 }
 
 #[cfg(test)]
@@ -509,21 +460,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_lamp_lights_only_patches_in_zones_its_portals_reach() {
-        let lamps = [vec![1, 3], Vec::new()];
-        let patches = [[14, 14], [3, 3], [0, 0], [14, 3]];
-        let reach = ZoneReach { lamps: &lamps, patches: &patches };
-        assert_eq!([0, 1, 2, 3].map(|patch| reach.reaches(0, patch)), [false, true, true, true]);
-        assert!((0..4).all(|patch| reach.reaches(1, patch)), "a lamp with no zone list keeps every patch");
+    fn a_lamps_zone_mask_holds_one_of_a_patchs_zones_exactly_where_its_portals_reach_the_patch() {
+        let lamps = [vec![1, 3], Vec::new(), vec![31, 32, 255]];
+        let patches = [[14, 14], [3, 3], [0, 0], [14, 3], [32, 32], [255, 7], [31, 0], [33, 33], [7, 0]];
+        let reaches = |zones: &[u8], sides: &[u8; 2]| zones.is_empty() || sides.iter().any(|&zone| zone == 0 || zones.contains(&zone));
+        for (lamp, zones) in lamps.iter().enumerate() {
+            let mask = zone_mask(zones);
+            for (patch, sides) in patches.iter().enumerate() {
+                let held = sides.iter().any(|&zone| mask[usize::from(zone / 32)] >> (zone % 32) & 1 != 0);
+                assert_eq!(held, reaches(zones, sides), "lamp {lamp}, patch {patch}");
+            }
+        }
     }
 
     fn wall(at: f32) -> Vec<[f32; 3]> {
         vec![[at, -4000.0, -4000.0], [at, 4000.0, -4000.0], [at, 4000.0, 4000.0], [at, -4000.0, -4000.0], [at, 4000.0, 4000.0], [at, -4000.0, 4000.0]]
     }
 
-    fn cells_of(vertices: &[[f32; 3]], face: Option<u32>) -> LampCells {
+    fn open_lamp(position: [f32; 3], radius: f32, shadow_owner: u32) -> CellLamp<'static> {
+        CellLamp { position, falloff: LampFalloff { range: radius, spot: None }, strength: 1.0, shadow_owner, shadow: None }
+    }
+
+    fn owner_at(position: Vec3, shadow_size: f32, casters: &[u32]) -> CellLamp<'_> {
+        let record = LampRecord { position, radius: 1000.0, color: Vec3::ONE, shadow_reach: 1000.0, shadow_size, ..LampRecord::default() };
+        CellLamp::of(&record, 16, Some(casters))
+    }
+
+    fn cells_of(vertices: &[[f32; 3]], shadow_size: f32) -> LampCells {
         let casters: Vec<u32> = (0..vertices.len() as u32).collect();
-        lamp_cells(vertices, &[CellLamp { position: [0.0; 3], radius: 1000.0, face, casters: &casters, strength: 1.0, spot: None, shadow_owner: 0 }], &[], 128.0, None, None)
+        lamp_cells(vertices, &[owner_at(Vec3::ZERO, shadow_size, &casters)], 128.0, None)
     }
 
     fn cell_at(cells: &LampCells, point: [f32; 3]) -> usize {
@@ -532,7 +497,7 @@ mod tests {
 
     #[test]
     fn a_lamp_in_the_open_is_listed_in_every_cell_it_reaches_and_no_other() {
-        let cells = cells_of(&[], Some(64));
+        let cells = cells_of(&[], 0.0);
         assert_eq!(cells.dims, [16, 16, 16]);
         assert_eq!(cells.lamps.of(cell_at(&cells, [10.0, 10.0, 10.0])), [0]);
         assert_eq!(cells.lamps.of(cell_at(&cells, [900.0, 10.0, 10.0])), [0]);
@@ -541,8 +506,8 @@ mod tests {
 
     #[test]
     fn a_cell_lists_its_strongest_lamp_first() {
-        let lamp = |x: f32, strength: f32, shadow_owner: u32| CellLamp { position: [x, 0.0, 0.0], radius: 1000.0, face: None, casters: &[], strength, spot: None, shadow_owner };
-        let cells = lamp_cells(&[], &[lamp(0.0, 0.5, 0), lamp(0.0, 2.0, 1), lamp(800.0, 1.0, 2)], &[], 128.0, None, None);
+        let lamp = |x: f32, strength: f32, shadow_owner: u32| CellLamp { strength, ..open_lamp([x, 0.0, 0.0], 1000.0, shadow_owner) };
+        let cells = lamp_cells(&[], &[lamp(0.0, 0.5, 0), lamp(0.0, 2.0, 1), lamp(800.0, 1.0, 2)], 128.0, None);
         assert_eq!(cells.lamps.of(cell_at(&cells, [10.0, 10.0, 10.0])), [1, 0, 2]);
         assert_eq!(cells.lamps.of(cell_at(&cells, [790.0, 10.0, 10.0])), [2, 1, 0]);
     }
@@ -552,20 +517,31 @@ mod tests {
         let spot = spot_record(Vec3::NEG_Z, 0.5, 4.0);
         let fill = LampRecord { position: LAMP_AT + Vec3::X * 20.0, radius: 1000.0, color: Vec3::splat(0.1), ..LampRecord::default() };
         let other = LampRecord { position: LAMP_AT - Vec3::Z * 300.0, radius: 1000.0, color: Vec3::ONE, shadow_owner: 2, ..LampRecord::default() };
-        let lamps = [spot, fill, other].map(|record| CellLamp::of(&record, None, &[]));
-        let cells = lamp_cells(&[], &lamps, &[], 128.0, None, None);
+        let lamps = [spot, fill, other].map(|record| CellLamp::of(&record, 0, None));
+        let cells = lamp_cells(&[], &lamps, 128.0, None);
         assert_eq!(cells.lamps.of(cell_at(&cells, (LAMP_AT - Vec3::Z * 200.0).to_array())), [0, 1, 2]);
     }
 
     #[test]
-    fn a_wall_takes_the_lamp_off_the_cells_behind_it_and_keeps_those_before_and_across_it() {
-        let cells = cells_of(&wall(300.0), Some(64));
-        assert_eq!(cells.lamps.of(cell_at(&cells, [200.0, 10.0, 10.0])), [0]);
-        assert_eq!(cells.lamps.of(cell_at(&cells, [300.0, 10.0, 10.0])), [0]);
-        assert_eq!(cells.lamps.of(cell_at(&cells, [-900.0, 10.0, 10.0])), [0]);
-        for behind in [[600.0, 10.0, 10.0], [900.0, 10.0, 10.0], [800.0, 300.0, -300.0]] {
-            assert!(cells.lamps.of(cell_at(&cells, behind)).is_empty(), "{behind:?}");
+    fn a_lamp_behind_a_wall_leaves_the_far_rooms_cells() {
+        let cells = cells_of(&wall(300.0), 12.0);
+        for before in [[200.0, 10.0, 10.0], [300.0, 10.0, 10.0], [-900.0, 10.0, 10.0]] {
+            assert_eq!(cells.lamps.of(cell_at(&cells, before)), [0], "{before:?}");
         }
+        for far in [[600.0, 10.0, 10.0], [900.0, 10.0, 10.0], [800.0, 300.0, -300.0]] {
+            assert!(cells.lamps.of(cell_at(&cells, far)).is_empty(), "{far:?}");
+        }
+    }
+
+    #[test]
+    fn a_cell_within_twice_the_shadow_size_of_a_lit_area_stays_listed() {
+        let (vertices, behind_the_wall) = (wall(300.0), [600.0, 10.0, 10.0]);
+        let soft = cells_of(&vertices, 32.0);
+        assert_eq!(soft.lamps.of(cell_at(&soft, behind_the_wall)), [0], "the cell is listed from a margin of 48 units");
+        let casters: Vec<u32> = (0..6).collect();
+        let lamp = owner_at(Vec3::ZERO, 32.0, &casters);
+        let once = lamp_cells(&vertices, &[CellLamp { shadow: lamp.shadow.map(|shadow| CellShadow { margin: 32.0, ..shadow }), ..lamp }], 128.0, None);
+        assert!(once.lamps.of(cell_at(&once, behind_the_wall)).is_empty());
     }
 
     #[test]
@@ -574,25 +550,45 @@ mod tests {
         for (y0, y1, z0, z1) in [(-4000.0, -100.0, -4000.0, 4000.0), (100.0, 4000.0, -4000.0, 4000.0), (-100.0, 100.0, 100.0, 4000.0), (-100.0, 100.0, -4000.0, -100.0)] {
             vertices.extend([[300.0, y0, z0], [300.0, y1, z0], [300.0, y1, z1], [300.0, y0, z0], [300.0, y1, z1], [300.0, y0, z1]]);
         }
-        let cells = cells_of(&vertices, Some(64));
+        let cells = cells_of(&vertices, 0.0);
         assert_eq!(cells.lamps.of(cell_at(&cells, [800.0, 10.0, 10.0])), [0]);
         assert!(cells.lamps.of(cell_at(&cells, [800.0, 600.0, 10.0])).is_empty());
+    }
+
+    #[test]
+    fn a_joined_lamp_follows_its_owners_cube_and_lights_past_its_reach() {
+        let vertices = wall(20.0);
+        let casters: Vec<u32> = (0..vertices.len() as u32).collect();
+        let joined = CellLamp::of(&LampRecord { position: Vec3::X * 40.0, radius: 1000.0, color: Vec3::ONE, ..LampRecord::default() }, 16, None);
+        let cells = lamp_cells(&vertices, &[owner_at(Vec3::ZERO, 12.0, &casters), joined], 128.0, None);
+        assert_eq!(cells.lamps.of(cell_at(&cells, [-500.0, 10.0, 10.0])), [0, 1]);
+        assert!(cells.lamps.of(cell_at(&cells, [900.0, 10.0, 10.0])).is_empty());
+        assert_eq!(cells.lamps.of(cell_at(&cells, [1010.0, 10.0, 10.0])), [1]);
+    }
+
+    #[test]
+    fn the_pair_budget_counts_the_pairs_left_after_the_cull() {
+        let wide = |count: u32| (0..count).map(|lamp| open_lamp([0.0; 3], 4000.0, lamp)).collect::<Vec<_>>();
+        let cells = lamp_cells(&[], &wide(40), 128.0, None);
+        assert!(40 * u64::from(cells.dims.iter().product::<u32>()) > MOST_PAIRS, "forty lamps' bounding cubes hold more pairs than the budget");
+        assert_eq!(cells.cell, 128.0);
+        assert_eq!(lamp_cells(&[], &wide(80), 128.0, None).cell, 256.0);
     }
 
     #[test]
     fn cells_tried_eight_at_a_time_come_out_as_each_tried_alone() {
         let vertices = wall(300.0);
         let casters: Vec<u32> = (0..vertices.len() as u32).collect();
-        let lamp = CellLamp { position: [37.0, -11.0, 5.0], radius: 1000.0, face: Some(64), casters: &casters, strength: 1.0, spot: None, shadow_owner: 0 };
-        let cells = lamp_cells(&vertices, std::slice::from_ref(&lamp), &[], 128.0, None, None);
-        let cube = Cube::drawn(64, &lamp, &vertices);
+        let lamp = owner_at(Vec3::new(37.0, -11.0, 5.0), 12.0, &casters);
+        let cells = lamp_cells(&vertices, std::slice::from_ref(&lamp), 128.0, None);
+        let cube = Cube::drawn(&lamp, &vertices);
         let mut alone = Vec::new();
         for z in 0..cells.dims[2] {
             for y in 0..cells.dims[1] {
                 for x in 0..cells.dims[0] {
                     let corner = std::array::from_fn(|axis| cells.origin[axis] + [x, y, z][axis] as f32 * cells.cell - lamp.position[axis]);
                     let (low, high) = cell_box(corner, cells.cell);
-                    if matches!(box_reach(&lamp, Some(&cube), low, high), Reach::Lit(_)) {
+                    if matches!(box_reach(&lamp, cube.as_ref(), low, high), Reach::Lit(_)) {
                         alone.push(cells.index([x, y, z]));
                     }
                 }
@@ -631,8 +627,8 @@ mod tests {
         let down = spot_record(Vec3::new(0.2, -0.9, -0.38).normalize(), 0.5, 0.6);
         let narrow = spot_record(Vec3::new(-0.7, 0.1, 0.7).normalize(), 0.875, 1.0);
         for (record, most_listed) in [(point_lamp, 1.0), (down, 0.45), (narrow, 0.2)] {
-            let lamp = CellLamp::of(&record, None, &[]);
-            let cells = lamp_cells(&[], std::slice::from_ref(&lamp), &[], 128.0, None, None);
+            let lamp = CellLamp::of(&record, 0, None);
+            let cells = lamp_cells(&[], std::slice::from_ref(&lamp), 128.0, None);
             let (mut listed, mut dropped) = (0, 0);
             for index in 0..cells.lamps.starts.len() - 1 {
                 let at = [index as u32 % cells.dims[0], index as u32 / cells.dims[0] % cells.dims[1], index as u32 / (cells.dims[0] * cells.dims[1])];
@@ -655,15 +651,15 @@ mod tests {
 
     #[test]
     fn a_lamp_without_a_tile_lights_through_walls() {
-        let cells = cells_of(&wall(300.0), None);
+        let cells = lamp_cells(&wall(300.0), &[open_lamp([0.0; 3], 1000.0, 0)], 128.0, None);
         assert_eq!(cells.lamps.of(cell_at(&cells, [900.0, 10.0, 10.0])), [0]);
     }
 
     #[test]
-    fn the_cube_holds_the_distance_to_a_wall_over_the_radius() {
+    fn the_cube_holds_the_distance_to_a_wall_over_the_reach() {
         let vertices = wall(300.0);
         let casters: Vec<u32> = (0..6).collect();
-        let cube = Cube::drawn(64, &CellLamp { position: [0.0; 3], radius: 1000.0, face: Some(64), casters: &casters, strength: 1.0, spot: None, shadow_owner: 0 }, &vertices);
+        let cube = Cube::drawn(&owner_at(Vec3::ZERO, 0.0, &casters), &vertices).unwrap();
         let middle = cube.levels[0][32 * 64 + 32];
         assert!((middle - 0.3).abs() < 0.01, "{middle}");
         assert!(cube.levels[0][64 * 64..2 * 64 * 64].iter().all(|&texel| texel == 1.0));
@@ -671,116 +667,54 @@ mod tests {
     }
 
     #[test]
-    fn a_face_reaches_as_far_as_the_casters_it_sees_and_a_lamp_without_a_tile_its_radius() {
-        let reach = cells_of(&wall(300.0), Some(64)).reach[0];
-        assert!(reach[0] > 300.0 && reach[0] < 520.0, "{reach:?}");
-        assert_eq!(reach[1], 0.0);
-        assert_eq!(cells_of(&wall(300.0), None).reach, [[1000.0; 6]]);
-    }
-
-    #[test]
     fn a_grid_too_large_takes_larger_cells() {
-        let far = |x: f32| CellLamp { position: [x, 0.0, 0.0], radius: 1000.0, face: None, casters: &[], strength: 1.0, spot: None, shadow_owner: 0 };
-        let cells = grid(&[far(0.0), far(200_000.0)], None, 128.0);
+        let cells = grid(&[open_lamp([0.0; 3], 1000.0, 0), open_lamp([200_000.0, 0.0, 0.0], 1000.0, 0)], None, 128.0);
         assert_eq!(cells.cell, 256.0);
         assert!(cells.dims[0] <= MOST_CELLS_AN_AXIS);
     }
 
     #[test]
+    fn a_cube_is_as_wide_as_the_unshrunk_plain_face_was() {
+        let faces = |unit: u32| [100.0, 500.0, 5000.0].map(|shadow_reach| CellLamp::of(&LampRecord { shadow_reach, ..LampRecord::default() }, unit, Some(&[])).shadow.map(|shadow| shadow.side));
+        assert_eq!(faces(32), [Some(64), Some(128), Some(256)]);
+        assert_eq!(faces(64), [Some(128), Some(256), Some(512)]);
+        assert!(CellLamp::of(&LampRecord::default(), 64, None).shadow.is_none());
+    }
+
+    #[test]
     fn a_far_reaching_lamp_keeps_the_grid_within_the_level() {
-        let far = CellLamp { position: [0.0; 3], radius: 200_000.0, face: None, casters: &[], strength: 1.0, spot: None, shadow_owner: 0 };
-        let cells = grid(&[far], Some(level_bounds(&[[-1000.0, -500.0, 0.0], [1000.0, 500.0, 300.0]], &[])), 128.0);
+        let cells = grid(&[open_lamp([0.0; 3], 200_000.0, 0)], Some(level_bounds(&[[-1000.0, -500.0, 0.0], [1000.0, 500.0, 300.0]], &[])), 128.0);
         assert_eq!(cells.cell, 128.0);
         assert_eq!(cells.origin, [-1128.0, -628.0, -128.0]);
         assert_eq!(cells.dims, [18, 10, 5]);
     }
 
     #[test]
-    fn many_wide_lamps_take_larger_cells() {
-        let lamps: Vec<_> = std::iter::repeat_with(|| CellLamp { position: [0.0; 3], radius: 4000.0, face: None, casters: &[], strength: 1.0, spot: None, shadow_owner: 0 }).take(40).collect();
-        let cells = grid(&lamps, None, 128.0);
-        assert_eq!(cells.cell, 256.0);
-    }
-
-    #[test]
     fn the_grid_starts_at_the_lowest_reach_of_its_lamps() {
-        let lamp = |position: [f32; 3], radius: f32| CellLamp { position, radius, face: None, casters: &[], strength: 1.0, spot: None, shadow_owner: 0 };
-        let cells = grid(&[lamp([0.0, 50.0, -10.0], 100.0), lamp([300.0, 0.0, 0.0], 20.0)], None, 128.0);
+        let cells = grid(&[open_lamp([0.0, 50.0, -10.0], 100.0, 0), open_lamp([300.0, 0.0, 0.0], 20.0, 0)], None, 128.0);
         assert_eq!(cells.origin, [-100.0, -50.0, -110.0]);
         assert_eq!(cells.dims, [4, 2, 2]);
     }
 
     #[test]
     fn the_book_points_each_lit_cell_at_its_lamps() {
-        let cells = LampCells { origin: [1.0, 2.0, 3.0], cell: 128.0, dims: [2, 1, 1], lamps: Buckets { starts: vec![0, 0, 5], items: vec![0, 1, 1, 0, 1], ..Buckets::default() }, in_reach: 5, reach: Vec::new(), ..LampCells::default() };
+        let cells = LampCells { origin: [1.0, 2.0, 3.0], cell: 128.0, dims: [2, 1, 1], lamps: Buckets { starts: vec![0, 0, 5], items: vec![0, 1, 1, 0, 1] }, in_reach: 5 };
         let records = [LampRecord { radius: 7.0, ..LampRecord::default() }, LampRecord { radius: 9.0, ..LampRecord::default() }];
-        let book = book_data(&cells, &records, &[], &[]);
+        let book = book_data(&cells, &records, &[], &[vec![2], Vec::new()], &[], &RetailShadows::default());
         let header = BookHeader { grid_origin: Vec3::new(1.0, 2.0, 3.0), cell: 128.0, grid_sides: UVec3::new(2, 1, 1), lamp_count: 2, ..BookHeader::default() };
         assert_eq!(book.header, header);
         assert_eq!(book.records, records);
+        assert_eq!(book.zone_masks, [[0b101, 0, 0, 0, 0, 0, 0, 0], [u32::MAX; 8]]);
         assert_eq!(book.lists, [0, 0, 4, 5, 0, 1, 1, 0, 1]);
     }
 
     #[test]
-    fn the_book_lists_each_patch_lamps_padded_to_four_before_the_cells() {
-        let cells = LampCells { dims: [1, 1, 1], lamps: Buckets { starts: vec![0, 0], ..Buckets::default() }, patch_lamps: Buckets { starts: vec![0, 0, 5], items: vec![0, 1, 2, 3, 4], ..Buckets::default() }, ..LampCells::default() };
-        let book = book_data(&cells, &[LampRecord::default()], &[[0, 2, 0]], &[[0, 0], [36, 18]]);
-        assert_eq!((book.header.surfaces_start, book.header.patches_start, book.header.cells_start), (0, 3, 19));
-        assert_eq!(book.lists[..11], [0, 2, 0, 0, 0, 11, 0, 36, 18, 11, 5]);
-        assert_eq!(book.lists[11..], [0, 1, 2, 3, 4, u32::MAX, u32::MAX, u32::MAX, 0, 0]);
-    }
-
-    #[test]
-    fn a_patch_list_that_would_pass_the_cap_is_left_empty() {
-        let patch_lamps = Buckets { starts: vec![0, 5, 8], items: (0..8).collect(), ..Buckets::default() };
-        let mut lists = vec![9];
-        list_patch_lamps(&mut lists, &patch_lamps, &[[1, 2], [3, 4]], 17);
-        assert_eq!(lists, [9, 1, 2, 9, 5, 3, 4, 17, 0, 0, 1, 2, 3, 4, u32::MAX, u32::MAX, u32::MAX]);
-    }
-
-    fn patch(center: [f32; 3], normal: [f32; 3], sides: Sides) -> PatchBox {
-        let half = [16.0, 144.0, 144.0];
-        PatchBox { low: std::array::from_fn(|axis| center[axis] - half[axis]), high: std::array::from_fn(|axis| center[axis] + half[axis]), normal, sides }
-    }
-
-    #[test]
-    fn a_patch_lists_the_lamps_sharing_a_shadow_together() {
-        let at = |x: f32, owner: u32| CellLamp { position: [x, 0.0, 0.0], radius: 2000.0, face: None, casters: &[], strength: 1.0, spot: None, shadow_owner: owner };
-        let lamps = [at(0.0, 0), at(10.0, 1), at(20.0, 0)];
-        let cells = lamp_cells(&[], &lamps, &[patch([300.0, 0.0, 0.0], TOWARD, Sides::One)], 128.0, None, None);
-        assert_eq!(cells.patch_lamps.of(0), [0, 2, 1]);
-    }
-
-    fn lit_patches(vertices: &[[f32; 3]], patches: &[PatchBox]) -> Vec<usize> {
-        let casters: Vec<u32> = (0..vertices.len() as u32).collect();
-        let cells = lamp_cells(vertices, &[CellLamp { position: [0.0; 3], radius: 2000.0, face: Some(64), casters: &casters, strength: 1.0, spot: None, shadow_owner: 0 }], patches, 128.0, None, None);
-        assert_eq!(cells.patch_lamps.starts.len(), patches.len() + 1);
-        (0..patches.len()).filter(|&patch| cells.patch_lamps.of(patch) == [0]).collect()
-    }
-
-    const TOWARD: [f32; 3] = [-1.0, 0.0, 0.0];
-    const AWAY: [f32; 3] = [1.0, 0.0, 0.0];
-
-    #[test]
-    fn a_patch_in_the_open_is_lit_unless_its_one_side_faces_away() {
-        let at = [300.0, 0.0, 0.0];
-        let patches = [patch(at, TOWARD, Sides::One), patch(at, AWAY, Sides::One), patch(at, AWAY, Sides::Two), patch([2500.0, 0.0, 0.0], TOWARD, Sides::One)];
-        assert_eq!(lit_patches(&[], &patches), [0, 2]);
-    }
-
-    #[test]
-    fn a_wall_keeps_the_lamp_off_the_patches_behind_it() {
-        let patches = [patch([200.0, 0.0, 0.0], TOWARD, Sides::One), patch([300.0, 0.0, 0.0], TOWARD, Sides::One), patch([600.0, 0.0, 0.0], TOWARD, Sides::One)];
-        assert_eq!(lit_patches(&wall(300.0), &patches), [0, 1]);
-    }
-
-    #[test]
-    fn a_doorway_lets_the_lamp_onto_the_patches_it_shines_on_through_it() {
-        let mut vertices = Vec::new();
-        for (y0, y1, z0, z1) in [(-4000.0, -100.0, -4000.0, 4000.0), (100.0, 4000.0, -4000.0, 4000.0), (-100.0, 100.0, 100.0, 4000.0), (-100.0, 100.0, -4000.0, -100.0)] {
-            vertices.extend([[300.0, y0, z0], [300.0, y1, z0], [300.0, y1, z1], [300.0, y0, z0], [300.0, y1, z1], [300.0, y0, z1]]);
-        }
-        let patches = [patch([800.0, 0.0, 0.0], TOWARD, Sides::One), patch([800.0, 700.0, 0.0], TOWARD, Sides::One)];
-        assert_eq!(lit_patches(&vertices, &patches), [0]);
+    fn the_book_holds_a_zone_word_a_patch_between_the_surfaces_and_the_cells() {
+        let cells = LampCells { dims: [1, 1, 1], lamps: Buckets { starts: vec![0, 1], items: vec![0] }, ..LampCells::default() };
+        let book = book_data(&cells, &[LampRecord::default()], &[[0, 2, 0]], &[Vec::new()], &[[0, 0], [3, 7]], &RetailShadows::default());
+        assert_eq!((book.header.surfaces_start, book.header.patches_start, book.header.cells_start), (0, 3, 5));
+        assert_eq!(book.lists, [0, 2, 0, 0, 3 | 7 << 8, 7, 1, 0]);
+        let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_cache.wesl"));
+        assert_eq!(crate::gpu::shaders::shader_const(shader, "PATCH_BACK_ZONE_SHIFT"), f64::from(PATCH_BACK_ZONE_SHIFT));
     }
 }

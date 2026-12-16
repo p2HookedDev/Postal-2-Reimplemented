@@ -31,7 +31,7 @@ use p2_host::settings::{ModernLevel, Settings};
 use crate::world::level_collision::LevelCollision;
 use crate::MainPassExtraSystems;
 use crate::gpu::stage_encoder::{AfterOpaque, StageEncoder};
-use crate::lighting::lamps::{Lamp, Placed, lamp_falloff};
+use crate::lighting::lamps::{Lamp, LampFalloff, Placed};
 use crate::modern::linear_light;
 use crate::gpu::screen_pass::{
     HalfThenFull, PassUniformOffset, PassUniforms, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, half_texture, modern_level,
@@ -102,15 +102,13 @@ pub(crate) struct LampFog {
 struct FogSource {
     at: Vec3,
     color: Vec3,
-    range: f32,
-    spot: Option<(Vec3, f32)>,
+    falloff: LampFalloff,
 }
 
 fn view_score(source: &FogSource, eye: Vec3, forward: Vec3) -> f32 {
-    let reach = source.range * FOG_REACH;
     let on_view = |point: Vec3| eye + forward * (point - eye).dot(forward).clamp(0.0, VIEW_REACH);
-    let middle = source.spot.map_or(source.at, |(along, _)| source.at + along * (0.5 * reach));
-    let light = [eye, on_view(source.at), on_view(middle)].into_iter().map(|point| lamp_falloff(source.at, reach, source.spot, point)).fold(0.0, f32::max);
+    let middle = source.falloff.spot.map_or(source.at, |(along, _)| source.at + along * (0.5 * source.falloff.range));
+    let light = [eye, on_view(source.at), on_view(middle)].into_iter().map(|point| source.falloff.at_point(point - source.at)).fold(0.0, f32::max);
     light * source.color.element_sum()
 }
 
@@ -154,7 +152,7 @@ fn follow_lamp_fog_settings(
         lamps
             .iter()
             .filter(|(.., seen)| seen.get())
-            .map(|(at, placed, _)| FogSource { at: at.translation, color: placed.color, range: placed.range, spot: placed.spot })
+            .map(|(at, placed, _)| FogSource { at: at.translation, color: placed.color, falloff: LampFalloff { range: placed.falloff.range * FOG_REACH, ..placed.falloff } })
             .collect()
     } else {
         Vec::new()
@@ -182,9 +180,9 @@ fn follow_lamp_fog_settings(
         let view_from_world = world_from_view.inverse();
         let lamps = std::array::from_fn(|index| {
             picked.get(index).map_or(FogLamp::default(), |source| FogLamp {
-                place: view_from_world.transform_point3(source.at).extend(source.range * FOG_REACH),
-                color: source.color.extend(source.spot.map_or(-2.0, |(_, cos)| cos)),
-                along: source.spot.map_or(Vec4::ZERO, |(along, _)| view_from_world.transform_vector3(along).extend(0.0)),
+                place: view_from_world.transform_point3(source.at).extend(source.falloff.range),
+                color: source.color.extend(source.falloff.spot.map_or(-2.0, |(_, cos)| cos)),
+                along: source.falloff.spot.map_or(Vec4::ZERO, |(along, _)| view_from_world.transform_vector3(along).extend(0.0)),
             })
         });
         let viewport = camera.physical_viewport_rect().map_or(Vec4::ZERO, |rect| UVec4::new(rect.min.x, rect.min.y, rect.width(), rect.height()).as_vec4());
@@ -321,7 +319,7 @@ mod tests {
     use super::*;
 
     fn lamp(at: Vec3, strength: f32, spot: Option<(Vec3, f32)>) -> FogSource {
-        FogSource { at, color: Vec3::splat(strength), range: 500.0, spot }
+        FogSource { at, color: Vec3::splat(strength), falloff: LampFalloff { range: 500.0 * FOG_REACH, spot } }
     }
 
     #[test]

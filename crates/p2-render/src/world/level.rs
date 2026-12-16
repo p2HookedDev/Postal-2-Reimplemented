@@ -46,7 +46,7 @@ pub fn static_collision(
 
 pub fn bake_lamps(scene: &mut Scene) -> Option<crate::lighting::lamps::LoadBake> {
     let (Some(collision), Some(environment)) = (&scene.collision, &scene.lighting) else { return None };
-    let (bakes, how) = crate::lighting::lamps::bake_for_load(environment, collision, &scene.shadow_surfaces, -scene.center)?;
+    let (bakes, how) = crate::lighting::lamps::bake_for_load(environment, collision, &scene.shadow_surfaces, -scene.center, scene.sky.as_ref().map(|sky| sky.zone))?;
     scene.light_bakes = Some(bakes);
     Some(how)
 }

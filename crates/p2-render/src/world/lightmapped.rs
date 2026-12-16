@@ -30,7 +30,7 @@ impl MaterialExtension for BakedLight {
         if modern {
             crate::gpu::shaders::mark_cached_lamps(descriptor, layout);
         }
-        // The specular slot carries the cached lamp visibility, which Bevy would otherwise sample as reflectance.
+        // The specular tint slot carries the baked sky, which Bevy would otherwise sample as reflectance.
         if let Some(fragment) = descriptor.fragment.as_mut() {
             fragment.shader_defs.retain(|def| match def {
                 ShaderDefVal::Bool(name, _) => name != "PBR_SPECULAR_TEXTURES_SUPPORTED" && !(modern && (name == "LIGHTMAP" || name == "MULTIPLE_LIGHTMAPS_IN_ARRAY")),

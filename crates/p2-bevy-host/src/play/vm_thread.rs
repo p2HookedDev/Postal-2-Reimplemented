@@ -1,6 +1,7 @@
 use p2_math::Vector;
 use super::*;
 mod after_hud;
+pub(crate) use after_hud::keep_changed_configs;
 mod census;
 mod frame;
 pub use frame::*;

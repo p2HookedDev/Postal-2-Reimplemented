@@ -60,7 +60,6 @@ pub use hud::Hud;
 pub use hud::canvas::CanvasArea;
 pub use load::{LoadMap, MapFailed, MapLoadPlugin, MapState};
 use load::{configs, play_loader, spawn_play_loader};
-pub(crate) use load::keep_changed_configs;
 use movie::Movies;
 pub use particles::{ParticleReport, Particles};
 pub use spawned::SpawnedActors;

@@ -41,6 +41,11 @@ fn screen_sun(screen: u32, frag: vec2<f32>, header: u32) -> vec3<f32> {
     return vec3<f32>(vec3(held, held >> 8u, held >> 16u) & vec3(255u)) / 255.0;
 }
 
+fn screen_sun_word(held: vec3<f32>) -> u32 {
+    let bytes = vec3<u32>(round(saturate(held) * 255.0));
+    return bytes.x | (bytes.y << 8u) | (bytes.z << 16u);
+}
+
 @if(BINDLESS && DEPTH_PREPASS)
 fn screen_distance(depth: f32) -> f32 {
     return -depth_ndc_to_view_z(max(depth, SCREEN_DEPTH_LEAST));

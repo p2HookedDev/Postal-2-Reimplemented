@@ -6,13 +6,13 @@ use bevy::ecs::change_detection::DetectChangesMut;
 use bevy::ecs::prelude::{Commands, Component, Entity, Local, Query, Res, ResMut, With};
 use bevy::ecs::system::SystemParam;
 use bevy::light::{PointLight, SpotLight};
-use bevy::math::Vec3;
 use bevy::camera::visibility::RenderLayers;
 use bevy::transform::components::Transform;
 use p2_render_cpu::MeshLight;
 
 use crate::world::components::{OVERLAY_LAYERS, SKY_LAYER};
 use crate::lighting::glow_lights::GlowLights;
+use crate::lighting::lamps::place;
 use crate::world::view::ShownScene;
 
 #[derive(Component)]
@@ -51,14 +51,6 @@ pub(crate) fn gpu_light(light: &MeshLight, level_brightness: f32) -> Option<Bevy
             affects_lightmapped_mesh_diffuse: false,
             ..PointLight::default()
         })),
-    }
-}
-
-pub(crate) fn place(light: &MeshLight, gpu: &BevyLight, origin: Vec3) -> Transform {
-    let at = Transform::from_translation(Vec3::from(p2_bevy_assets::to_bevy(light.location)) + origin);
-    match gpu {
-        BevyLight::Point(_) => at,
-        BevyLight::Spot(_) => at.looking_to(Vec3::from(p2_bevy_assets::to_bevy(light.rotation.vector())), Vec3::Y),
     }
 }
 
@@ -118,7 +110,7 @@ pub(crate) fn dynamic_lights(
             continue;
         };
         let light = &frame[index];
-        transform.set_if_neq(place(light, &gpu, shown.origin));
+        transform.set_if_neq(place(light, shown.origin));
         match (gpu, point, spot) {
             (BevyLight::Point(new), Some(mut point), _) => {
                 if (point.color, point.range, point.shadow_depth_bias) != (new.color, new.range, new.shadow_depth_bias) {
@@ -133,8 +125,7 @@ pub(crate) fn dynamic_lights(
         }
     }
     for (index, gpu) in points.chain(spots) {
-        let at = place(&frame[index], &gpu, shown.origin);
-        spawn(&mut commands, gpu, at);
+        spawn(&mut commands, gpu, place(&frame[index], shown.origin));
     }
 }
 

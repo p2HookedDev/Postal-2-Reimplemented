@@ -26,7 +26,7 @@ use bevy::shader::Shader;
 use p2_host::settings::{ModernLevel, Settings};
 
 use super::screen_ao::{StepPipeline, UNFILTERED, shade_ao, written};
-use super::shadow_mask::ShadowMask;
+use super::shadow_mask::ScreenTexture;
 use crate::MainPassExtraSystems;
 use crate::gpu::screen_pass::{PassUniforms, PassView, ViewBindGroups, add_view_pass, follow_view_pass, mip_view, modern_level, tag_pass_views};
 use crate::gpu::shaders::add_shaders;
@@ -214,7 +214,7 @@ fn prepare_sky_light(
     mut commands: Commands,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mask: Res<ShadowMask>,
+    mask: Res<ScreenTexture>,
     mut uniforms: ResMut<PassUniforms<SkyParams>>,
     mut views: Query<(Entity, &ExtractedCamera, &SkyLight, Option<&mut SkyLightView>), With<WorldCamera>>,
 ) {
@@ -241,7 +241,7 @@ pub(super) fn publish_sky(
     view: ViewQuery<&SkyLightView, With<WorldCamera>>,
     cache: Res<PipelineCache>,
     pipeline: Res<SkyPipeline>,
-    (mask, images): (Res<ShadowMask>, Res<RenderAssets<GpuImage>>),
+    (mask, images): (Res<ScreenTexture>, Res<RenderAssets<GpuImage>>),
     mut view_groups: Local<ViewBindGroups<(TextureViewId, [TextureId; 3]), [BindGroup; 2]>>,
     mut stage: ResMut<StageEncoder<BeforeMain>>,
     ctx: RenderContext,

@@ -7,10 +7,12 @@ use bevy::app::{App, Update};
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{Camera, Camera3d, ClearColorConfig, RenderTarget};
-use bevy::color::Color;
+use bevy::color::{Color, LinearRgba};
+use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::diagnostic::DiagnosticsStore;
 use bevy::ecs::observer::On;
 use bevy::ecs::query::With;
+use bevy::ecs::world::World;
 use bevy::image::Image;
 use bevy::light::{AmbientLight, CascadeShadowConfigBuilder, DirectionalLight};
 use bevy::math::{Mat4, Vec3};
@@ -22,18 +24,21 @@ use bevy::render::diagnostic::RenderDiagnosticsPlugin;
 use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::view::{DebandDither, Msaa, Tonemapping};
-use p2_assets::{BspNode, Model, Zone};
+use p2_assets::{BspNode, LightBitmap, LightMap, Model, Zone};
 use p2_collision::MeshSet;
-use p2_host::settings::{MODERN_GRAPHICS, MODERN_INDIRECT, MODERN_LAMP_SHADOWS, Settings};
+use p2_host::settings::{MODERN_GRAPHICS, MODERN_INDIRECT, MODERN_RETAIL_SHADOWS, MODERN_SHADOW_QUALITY, Settings};
 use p2_render::world::level_collision::{LevelCollision, StaticCollision};
 use p2_render::world::view::{FollowActor, MOVER_LAYER, SUN_VIEW_LAYER, SceneView, ShownScene};
 use p2_render::lighting::actor_light::LightEnvironment;
-use p2_render::lighting::lamps::{Lamp, LampAtlas, LampsPlugin};
+use p2_render::lighting::lamps::grid::{ShadowSurface, Sides};
+use p2_render::lighting::lamps::{Lamp, LampsPlugin, PoolCounts, PoolTally};
+use p2_render::world::lightmapped::{BakedLight, LightmappedMaterial, LightmappedPlugin};
 use p2_render::world::mesh_light::{DynamicLit, MeshLightPlugin, MeshLitMaterial};
+use p2_render::world::world_pass::{WorldCamera, WorldPassPlugin};
 use p2_render::modern::view_ambient;
 use p2_handoff::ObjectId;
 use p2_math::Vector;
-use p2_render_cpu::MeshLight;
+use p2_render_cpu::{LightEffect, MeshLight};
 use rustc_hash::FxHashMap;
 
 const SIZE: u32 = 64;
@@ -49,6 +54,14 @@ struct Room {
     view: u32,
     mover: Option<(f32, f32, Hung)>,
     fill: Option<Vec3>,
+    /// A BSP floor whose light map holds the lamp's retail shadow: these bits of each row lit, lowest first.
+    retail: Option<u8>,
+    /// The sun's brightness, straight down, and the bits of each row of its retail shadow on the BSP floor.
+    sun: Option<(f32, u8)>,
+    /// More lamps like the first, at these places.
+    ring: Vec<Vec3>,
+    /// The BSP floor's shadows from its retail bits, as `ModernRetailShadows` turns them on.
+    retail_on: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -82,45 +95,104 @@ fn zones_split_below_the_eye(eye_zone: u8, floor_zone: u8) -> Model {
     Model { nodes: vec![node], zones: vec![Zone { actor: 0, connectivity: [0; 4], last_render_time: 0.0 }; 3], root_outside: true, ..Model::default() }
 }
 
-fn ready(app: &mut App, room: &Room, ground: &Handle<MeshLitMaterial>) -> bool {
-    let world = app.world_mut();
-    let lamps = world.query_filtered::<(), With<Lamp>>().iter(world).count();
-    let Some(material) = world.resource::<Assets<MeshLitMaterial>>().get(ground) else { return false };
-    lamps > 0
-        && material.base.anisotropy_texture.is_some()
-        && (room.lamp_shadows == "0" || material.base.occlusion_texture.is_some())
+/// The floor's light map: 100 units a lumel, eight across, the floor's middle at its middle; one bitmap of lamp 0.
+const SUNLIGHT: i32 = 5;
+
+fn floor_light_map(lit: u8, sun: Option<u8>) -> LightMap {
+    let mut world_to_light_map = [0.0; 16];
+    (world_to_light_map[0], world_to_light_map[9], world_to_light_map[12], world_to_light_map[13]) = (0.01, 0.01, 4.0, 4.0);
+    let bitmap = |light: i32, lit: u8| LightBitmap { light, bits: vec![lit; 8], rows: 8, stride: 1, min: [0, 0], max: [7, 7] };
+    let bitmaps = std::iter::once(bitmap(0, lit)).chain(sun.map(|lit| bitmap(SUNLIGHT, lit))).collect();
+    LightMap { texture: 0, surface: 0, zone: 1, offset: [0; 2], size: [8, 8], world_to_light_map, base: [-400.0, 0.0, -400.0], axis_x: [100.0, 0.0, 0.0], axis_y: [0.0, 0.0, 100.0], bitmaps }
 }
 
-fn render(room: &Room) -> Vec<u8> {
-    render_with_faces(room).0
+fn floor_chart(half: f32) -> ShadowSurface {
+    let side = (2.0 * half / 16.0) as u32 + 1;
+    ShadowSurface { origin: [-half, -half, 0.0], u: [1.0, 0.0, 0.0], v: [0.0, 1.0, 0.0], normal: [0.0, 0.0, 1.0], size: [side; 2], sides: Sides::One }
+}
+
+enum Ground {
+    Lit(Handle<MeshLitMaterial>),
+    Bsp(Handle<LightmappedMaterial>),
+}
+
+fn ready(app: &mut App, room: &Room, ground: &Ground) -> bool {
+    let world = app.world_mut();
+    let lamps = world.query_filtered::<(), With<Lamp>>().iter(world).count();
+    let bound = match ground {
+        Ground::Lit(ground) => world.resource::<Assets<MeshLitMaterial>>().get(ground).map(|material| material.base.occlusion_texture.is_some()),
+        Ground::Bsp(ground) => world.resource::<Assets<LightmappedMaterial>>().get(ground).map(|material| material.base.occlusion_texture.is_some() && (!room.retail_on || material.base.specular_texture.is_some())),
+    };
+    lamps > 0 && bound.is_some_and(|bound| room.lamp_shadows == "0" || bound)
+}
+
+fn spawn_floor(world: &mut World, room: &Room, base: StandardMaterial, mesh: Handle<Mesh>, ground: &Handle<MeshLitMaterial>) -> Ground {
+    if room.retail.is_none() {
+        world.spawn((Mesh3d(mesh), MeshMaterial3d(ground.clone()), Transform::default()));
+        return Ground::Lit(ground.clone());
+    }
+    let mut bsp = BakedLight::default();
+    bsp.layers.detail.z = 7.0;
+    let material = world.resource_mut::<Assets<LightmappedMaterial>>().add(LightmappedMaterial { base, extension: bsp });
+    let half = room.ground_half;
+    let corner = |x: f32, y: f32| [0.0, (x + half) / 16.0, (y + half) / 16.0, 2.0];
+    let mut floor = common::quad(half, 0.0, [1.0; 4]);
+    floor.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![corner(-half, -half), corner(half, -half), corner(half, half), corner(-half, half)]);
+    let floor = world.resource_mut::<Assets<Mesh>>().add(floor);
+    world.spawn((Mesh3d(floor), MeshMaterial3d(material.clone()), Transform::default()));
+    Ground::Bsp(material)
 }
 
 static ONE_SCENE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-fn render_with_faces(room: &Room) -> (Vec<u8>, bool) {
-    let _turn = ONE_SCENE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut app = App::new();
-    common::headless_renderer(&mut app);
-    app.add_plugins((MeshLightPlugin, LampsPlugin, RenderDiagnosticsPlugin));
-    app.add_systems(Update, view_ambient);
-    app.insert_resource(Settings::read(|query| match query {
-        MODERN_GRAPHICS => "True".to_owned(),
-        MODERN_LAMP_SHADOWS => room.lamp_shadows.to_owned(),
-        MODERN_INDIRECT => "0".to_owned(),
-        _ => String::new(),
-    }));
+fn room_scene(room: &Room) -> (ShownScene, Model) {
     let lamp = MeshLight { location: Vector::from(unreal(room.lamp.to_array())), brightness: 128.0, radius: room.lamp_radius, ..MeshLight::default() };
     let mut lights = FxHashMap::default();
     lights.insert(0, lamp);
+    if room.sun.is_some() {
+        lights.insert(SUNLIGHT, MeshLight { effect: LightEffect::Sunlight, ..lamp });
+    }
     if let Some(at) = room.fill {
         lights.insert(1, MeshLight { location: Vector::from(unreal(at.to_array())), ..lamp });
+    }
+    for (key, at) in (10..).zip(&room.ring) {
+        lights.insert(key, MeshLight { location: Vector::from(unreal(at.to_array())), ..lamp });
     }
     let mut shown = ShownScene::default();
     let [eye, floor] = room.ambients;
     shown.lighting = Some(Arc::new(LightEnvironment::new(lights, vec![[0.0; 3], [floor; 3], [eye; 3]], 1.0)));
+    let mut model = zones_split_below_the_eye(2, 1);
+    if let Some(lit) = room.retail {
+        shown.shadow_surfaces = Arc::new([floor_chart(room.ground_half)]);
+        model.light_maps = vec![floor_light_map(lit, room.sun.map(|(_, bits)| bits))];
+    }
+    (shown, model)
+}
+
+/// The last frame, what the page pool counted over every frame, and the lamp screen's average GPU time in ms.
+struct Drawn {
+    frame: Vec<u8>,
+    tally: PoolTally,
+    lamp_screen_ms: Option<f64>,
+}
+
+fn render(room: &Room) -> Drawn {
+    let _turn = ONE_SCENE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = App::new();
+    common::headless_renderer(&mut app);
+    app.add_plugins((MeshLightPlugin, LightmappedPlugin, LampsPlugin, WorldPassPlugin, RenderDiagnosticsPlugin));
+    app.add_systems(Update, view_ambient);
+    app.insert_resource(Settings::read(|query| match query {
+        MODERN_GRAPHICS => "True".to_owned(),
+        MODERN_SHADOW_QUALITY => room.lamp_shadows.to_owned(),
+        MODERN_INDIRECT => "0".to_owned(),
+        MODERN_RETAIL_SHADOWS if room.retail_on => "True".to_owned(),
+        _ => String::new(),
+    }));
+    let (shown, model) = room_scene(room);
     app.insert_resource(shown);
     let collision = StaticCollision {
-        model: zones_split_below_the_eye(2, 1),
+        model,
         terrains: Vec::new(),
         meshes: Vec::new(),
         mesh_set: MeshSet::default(),
@@ -153,6 +225,7 @@ fn render_with_faces(room: &Room) -> (Vec<u8>, bool) {
         RenderLayers::from_layers(&[0, SUN_VIEW_LAYER]),
         SceneView { position: Vec3::new(0.0, 0.0, room.camera_z), ..SceneView::default() },
         AmbientLight { brightness: 0.0, ..AmbientLight::default() },
+        (WorldCamera, DepthPrepass, NormalPrepass),
     ));
     let mesh = world.resource_mut::<Assets<Mesh>>().add(common::quad(room.ground_half, 0.0, [1.0; 4]));
     let mut extension = DynamicLit::default();
@@ -165,8 +238,8 @@ fn render_with_faces(room: &Room) -> (Vec<u8>, bool) {
         RenderAssetUsages::default(),
     ));
     let base = StandardMaterial { base_color_texture: Some(texture), ..StandardMaterial::default() };
-    let ground = world.resource_mut::<Assets<MeshLitMaterial>>().add(MeshLitMaterial { base, extension });
-    world.spawn((Mesh3d(mesh), MeshMaterial3d(ground.clone()), Transform::default()));
+    let ground = world.resource_mut::<Assets<MeshLitMaterial>>().add(MeshLitMaterial { base: base.clone(), extension });
+    let floor_drawn = spawn_floor(world, room, base, mesh, &ground);
     if let Some((half, height, hung)) = room.mover {
         let mut mesh = common::quad(half, 0.0, [1.0; 4]);
         let corners = mesh.count_vertices();
@@ -175,7 +248,7 @@ fn render_with_faces(room: &Room) -> (Vec<u8>, bool) {
         match hung {
             Hung::ByItsPlace => {
                 let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
-                world.spawn((Mesh3d(mesh), MeshMaterial3d(ground.clone()), Transform::from_xyz(0.0, 0.0, height), cast, actor));
+                world.spawn((Mesh3d(mesh), MeshMaterial3d(ground), Transform::from_xyz(0.0, 0.0, height), cast, actor));
             }
             Hung::ByAJoint => {
                 mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(vec![[0; 4]; corners]));
@@ -183,11 +256,12 @@ fn render_with_faces(room: &Room) -> (Vec<u8>, bool) {
                 let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
                 let joint = world.spawn(Transform::from_xyz(0.0, 0.0, height)).id();
                 let inverse_bindposes = world.resource_mut::<Assets<SkinnedMeshInverseBindposes>>().add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
-                world.spawn((Mesh3d(mesh), MeshMaterial3d(ground.clone()), Transform::default(), cast, actor, SkinnedMesh { inverse_bindposes, joints: vec![joint] }));
+                world.spawn((Mesh3d(mesh), MeshMaterial3d(ground), Transform::default(), cast, actor, SkinnedMesh { inverse_bindposes, joints: vec![joint] }));
             }
         }
     }
-    let no_sun = DirectionalLight { color: Color::BLACK, illuminance: 1.0, shadow_maps_enabled: false, affects_lightmapped_mesh_diffuse: false, ..DirectionalLight::default() };
+    let sun = room.sun.map_or(0.0, |(bright, _)| bright);
+    let no_sun = DirectionalLight { color: Color::LinearRgba(LinearRgba::rgb(sun, sun, sun)), illuminance: 1.0, shadow_maps_enabled: false, affects_lightmapped_mesh_diffuse: false, ..DirectionalLight::default() };
     let cascades = CascadeShadowConfigBuilder { overlap_proportion: 0.1, ..CascadeShadowConfigBuilder::default() }.build();
     world.spawn((no_sun, cascades, Transform::default().looking_to(Vec3::NEG_Z, Vec3::Y), RenderLayers::from_layers(&[SUN_VIEW_LAYER, MOVER_LAYER])));
 
@@ -202,7 +276,7 @@ fn render_with_faces(room: &Room) -> (Vec<u8>, bool) {
             [last[at], last[at + 1], last[at + 2], last[at + 3]]
         });
         let drawn = centre.is_some_and(|[r, _, b, _]| r == b) && frames.lock().expect("lock").len() > 3;
-        let is_ready = ready(&mut app, room, &ground);
+        let is_ready = ready(&mut app, room, &floor_drawn);
         let timed = room.lamp_shadows == "0" || app.world().resource::<DiagnosticsStore>().iter().any(|diagnostic| diagnostic.path().as_str() == "render/lamp_shadows/elapsed_gpu");
         assert!(start.elapsed() < Duration::from_secs(60), "the scene never settled: centre {centre:?}, ready {is_ready}, lamp shadows timed {timed}, compiling {}", common::compiling(&app));
         if settled.is_none() && drawn && is_ready && timed {
@@ -212,8 +286,12 @@ fn render_with_faces(room: &Room) -> (Vec<u8>, bool) {
             break;
         }
     }
-    let frames = frames.lock().expect("lock");
-    (frames.last().expect("no frame read back").clone(), app.world().resource::<LampAtlas>().has_detail_faces())
+    Drawn { frame: frames.lock().expect("lock").pop().expect("no frame read back"), tally: app.world().resource::<PoolCounts>().take(), lamp_screen_ms: gpu_ms(&app, "lamp_screen") }
+}
+
+fn gpu_ms(app: &App, span: &str) -> Option<f64> {
+    let path = format!("render/{span}/elapsed_gpu");
+    app.world().resource::<DiagnosticsStore>().iter().find(|diagnostic| diagnostic.path().as_str() == path).and_then(|diagnostic| diagnostic.average())
 }
 
 fn red(frame: &[u8], x: u32, y: u32) -> u32 {
@@ -234,7 +312,7 @@ fn blocked_floor(lamp_shadows: &'static str) -> Room {
         ground_half: 400.0,
         ambients: [0.0; 2],
         view: SIZE,
-        mover: None, fill: None,
+        mover: None, fill: None, retail: None, sun: None, ring: Vec::new(), retail_on: false,
     }
 }
 
@@ -254,14 +332,14 @@ fn blocked_floor_seen_close() -> Room {
         ground_half: 400.0,
         ambients: [0.0; 2],
         view: 512,
-        mover: None, fill: None,
+        mover: None, fill: None, retail: None, sun: None, ring: Vec::new(), retail_on: false,
     }
 }
 
 #[test]
 #[ignore = "needs a GPU"]
 fn a_lamp_lights_the_floor_and_its_atlas_shadows_the_blocked_side() {
-    let frame = render(&blocked_floor("3"));
+    let frame = render(&blocked_floor("3")).frame;
     let (under, open, blocked) = (red(&frame, SIZE / 2, SIZE / 2), red(&frame, 48, SIZE / 2), red(&frame, 15, SIZE / 2));
     assert!(under > 40, "the floor under the lamp is not lit: {under}");
     assert!(blocked + 30 < open, "no atlas shadow behind the blocker: blocked {blocked}, open {open}, under {under}");
@@ -269,14 +347,13 @@ fn a_lamp_lights_the_floor_and_its_atlas_shadows_the_blocked_side() {
 
 #[test]
 #[ignore = "needs a GPU"]
-fn a_face_seen_close_gets_a_detail_square_that_shades_the_blocked_side() {
+fn a_floor_seen_close_is_shaded_on_the_blocked_side() {
     let room = blocked_floor_seen_close();
-    let (frame, detailed) = render_with_faces(&room);
+    let frame = render(&room).frame;
     let red = |x: u32| u32::from(frame[((room.view / 2 * room.view + x) * 4) as usize]);
     let (under, open, blocked) = (red(room.view / 2), red(140), red(20));
-    assert!(detailed, "no detail face for a lamp whose plain tile would show its texels");
     assert!(under > 40, "the floor under the lamp is not lit: {under}");
-    assert!(blocked + 30 < open, "no shadow from the detail face behind the blocker: blocked {blocked}, open {open}, under {under}");
+    assert!(blocked + 30 < open, "no shadow behind the blocker: blocked {blocked}, open {open}, under {under}");
 }
 
 fn linear_centre(frame: &[u8]) -> f32 {
@@ -297,13 +374,17 @@ fn floor_under_a_mover(mover: Option<(f32, f32, Hung)>) -> Room {
         view: 512,
         mover,
         fill: None,
+        retail: None,
+        sun: None,
+        ring: Vec::new(),
+        retail_on: false,
     }
 }
 
 fn a_mover_shades_only_the_floor_under_it(hung: Hung) {
     let middle_row = |frame: &[u8], x: u32| u32::from(frame[((256 * 512 + x) * 4) as usize]);
-    let open = render(&floor_under_a_mover(None));
-    let shaded = render(&floor_under_a_mover(Some((20.0, 100.0, hung))));
+    let open = render(&floor_under_a_mover(None)).frame;
+    let shaded = render(&floor_under_a_mover(Some((20.0, 100.0, hung)))).frame;
     let (under, beside) = (middle_row(&shaded, 256), middle_row(&shaded, 480));
     assert!(middle_row(&open, 256) > 40, "the floor under the lamp is not lit: {}", middle_row(&open, 256));
     assert!(under + 30 < middle_row(&open, 256), "the mover casts no shadow under it: {under} against {} without it", middle_row(&open, 256));
@@ -329,7 +410,7 @@ fn a_mover_near_the_floor_leaves_the_ambient_light_under_it_to_ssao() {
         let under = |height: f32| {
             let mut room = floor_under_a_mover(Some((20.0, height, Hung::ByItsPlace)));
             (room.ambients, room.camera_z) = ([0.5; 2], eye);
-            linear_centre(&render(&room))
+            linear_centre(&render(&room).frame)
         };
         let (far, near) = (under(100.0), under(12.0));
         assert!(far > 0.02, "the ambient light does not reach the floor seen from {eye}: {far}");
@@ -342,10 +423,10 @@ fn a_mover_near_the_floor_leaves_the_ambient_light_under_it_to_ssao() {
 fn a_shadow_takes_its_lamps_share_of_the_light_and_no_more() {
     let aside = Vec3::new(150.0, 0.0, 200.0);
     let mover = Some((20.0, 100.0, Hung::ByItsPlace));
-    let alone = linear_centre(&render(&floor_under_a_mover(None)));
-    let other = linear_centre(&render(&Room { lamp: aside, ..floor_under_a_mover(None) }));
-    let both = linear_centre(&render(&Room { fill: Some(aside), ..floor_under_a_mover(None) }));
-    let shaded = linear_centre(&render(&Room { fill: Some(aside), ..floor_under_a_mover(mover) }));
+    let alone = linear_centre(&render(&floor_under_a_mover(None)).frame);
+    let other = linear_centre(&render(&Room { lamp: aside, ..floor_under_a_mover(None) }).frame);
+    let both = linear_centre(&render(&Room { fill: Some(aside), ..floor_under_a_mover(None) }).frame);
+    let shaded = linear_centre(&render(&Room { fill: Some(aside), ..floor_under_a_mover(mover) }).frame);
     let share = other / (alone + other);
     let summed = other / (alone.sqrt() + other.sqrt()).powi(2);
     assert!(alone > 0.02 && other > 0.01 && share - summed > 0.1, "the lamps do not tell the two rules apart: {alone}, {other}");
@@ -363,9 +444,9 @@ fn a_lamp_a_wall_hides_adds_no_light_to_what_another_lamp_lights() {
         room.casters.extend(hiding);
         room
     };
-    let alone = linear_centre(&render(&walled(None)));
-    let open = linear_centre(&render(&Room { fill: Some(aside), ..floor_under_a_mover(None) }));
-    let hidden = linear_centre(&render(&walled(Some(aside))));
+    let alone = linear_centre(&render(&walled(None)).frame);
+    let open = linear_centre(&render(&Room { fill: Some(aside), ..floor_under_a_mover(None) }).frame);
+    let hidden = linear_centre(&render(&walled(Some(aside))).frame);
     assert!(alone > 0.02 && open > 1.3 * alone, "the second lamp adds too little to tell: alone {alone}, both {open}");
     assert!((hidden / alone - 1.0).abs() < 0.05, "a lamp behind a wall changes the floor's light: {hidden} against {alone} without it ({open} with it in the open)");
 }
@@ -373,8 +454,74 @@ fn a_lamp_a_wall_hides_adds_no_light_to_what_another_lamp_lights() {
 #[test]
 #[ignore = "needs a GPU"]
 fn without_lamp_shadows_the_blocked_side_is_as_bright_as_the_open_side() {
-    let frame = render(&blocked_floor("0"));
+    let frame = render(&blocked_floor("0")).frame;
     let (open, blocked) = (red(&frame, 48, SIZE / 2), red(&frame, 15, SIZE / 2));
     assert!(open > 20, "the open floor is not lit: {open}");
     assert!(blocked.abs_diff(open) <= 3, "a lamp shadow with lamp shadows off: blocked {blocked}, open {open}");
+}
+
+fn retail_floor(lamp_shadows: &'static str) -> Room {
+    Room { casters: Vec::new(), retail: Some(0x0f), retail_on: true, ..blocked_floor(lamp_shadows) }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_bsp_floor_takes_its_lamps_shadow_from_the_editors_bits() {
+    let Drawn { frame, tally, .. } = render(&retail_floor("3"));
+    let plain = render(&Room { retail: None, ..retail_floor("3") }).tally;
+    assert!(tally.marked == 0 && plain.marked > 0, "the lamp screen still asks pages for the BSP floor: {} marked, {} as a plain floor", tally.marked, plain.marked);
+    let (under, lit, unlit) = (red(&frame, SIZE / 2 - 4, SIZE / 2), red(&frame, 15, SIZE / 2), red(&frame, 48, SIZE / 2));
+    assert!(lit > 20 && under > 20, "the lit half of the floor is dark: {lit}, under the lamp {under}");
+    assert!(unlit + 20 < lit, "the floor ignores its bits: unlit half {unlit}, lit half {lit}, with nothing in the lamp's way");
+    let off = render(&retail_floor("0")).frame;
+    let (lit, unlit) = (red(&off, 15, SIZE / 2), red(&off, 48, SIZE / 2));
+    assert!(lit > 20 && lit.abs_diff(unlit) <= 3, "with lamp shadows off the bits still shade: {unlit} against {lit}");
+}
+
+#[test]
+#[ignore = "needs a GPU; prints the lamp screen's time"]
+fn the_lamp_screen_costs_less_over_a_bsp_floor() {
+    let ring: Vec<Vec3> = (0..7).map(|at| Vec3::new(150.0 * (at as f32 * 0.9).cos(), 150.0 * (at as f32 * 0.9).sin(), 100.0)).collect();
+    for lamps in [1, 8] {
+        let timed = |retail| {
+            let room = Room { view: 1024, retail, ring: ring[..lamps - 1].to_vec(), ..retail_floor("3") };
+            render(&room).lamp_screen_ms.expect("the lamp screen was timed")
+        };
+        let (plain, bsp) = (timed(None), timed(Some(0x0f)));
+        eprintln!("lamp screen at 1024x1024, {lamps} lamps: {plain:.3} ms over a plain floor, {bsp:.3} ms over a BSP floor with retail shadows");
+        assert!(bsp < plain, "the BSP floor costs the lamp screen as much: {bsp} ms against {plain} ms with {lamps} lamps");
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_bsp_floor_takes_the_suns_shadow_from_the_editors_bits() {
+    let room = Room { lamp_radius: 1.0, sun: Some((1.0, 0xf0)), ..retail_floor("3") };
+    let frame = render(&room).frame;
+    let (shaded, lit) = (red(&frame, 15, SIZE / 2), red(&frame, 48, SIZE / 2));
+    assert!(lit > 20 && shaded + 20 < lit, "the floor ignores its sun bits: {shaded} where they are unlit, {lit} where lit");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_mover_shades_a_bsp_floor_under_it() {
+    a_mover_shades_the_bsp_floor(false);
+}
+
+#[test]
+#[ignore = "needs a GPU; fails until each mover and resting prop has its own shadow map"]
+fn with_retail_shadows_a_mover_still_shades_the_bsp_floor() {
+    a_mover_shades_the_bsp_floor(true);
+}
+
+fn a_mover_shades_the_bsp_floor(retail_on: bool) {
+    let middle_row = |frame: &[u8], x: u32| u32::from(frame[((256 * 512 + x) * 4) as usize]);
+    // Below the zone split, so the floor patches' zone check keeps the lamp.
+    let bsp = |mover| Room { lamp: Vec3::new(0.0, 0.0, 190.0), retail: Some(0xff), retail_on, ..floor_under_a_mover(mover) };
+    let open = render(&bsp(None)).frame;
+    let shaded = render(&bsp(Some((20.0, 100.0, Hung::ByItsPlace)))).frame;
+    let (under, beside) = (middle_row(&shaded, 256), middle_row(&shaded, 480));
+    assert!(middle_row(&open, 256) > 40, "the BSP floor under the lamp is not lit: {}", middle_row(&open, 256));
+    assert!(under + 30 < middle_row(&open, 256), "the mover casts no shadow on the BSP floor: {under} against {} without it", middle_row(&open, 256));
+    assert!(beside.abs_diff(middle_row(&open, 480)) <= 3, "the mover's shadow reaches the open floor: {beside} against {}", middle_row(&open, 480));
 }

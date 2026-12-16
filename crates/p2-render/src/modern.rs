@@ -5,20 +5,17 @@ use bevy::app::{App, Plugin, PostUpdate, Update};
 use bevy::asset::{Asset, AssetEvent, AssetEventSystems, AssetId, Assets};
 use bevy::camera::{Camera, Camera3d, CameraOutputMode, ClearColorConfig};
 use bevy::camera::Hdr;
-use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
+use bevy::camera::visibility::RenderLayers;
 use bevy::color::{Color, LinearRgba};
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::ecs::change_detection::{DetectChanges, DetectChangesMut};
 use bevy::ecs::entity::EntityHashSet;
 use bevy::ecs::prelude::{Added, Changed, Commands, Component, Entity, Has, Local, Mut, Or, Query, Ref, Res, ResMut, SystemSet, With, Without};
 use bevy::ecs::message::{MessageCursor, Messages};
-use bevy::ecs::schedule::{IntoScheduleConfigs, ScheduleCleanupPolicy};
+use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::schedule::common_conditions::{resource_changed, resource_exists_and_changed};
 use bevy::ecs::world::EntityWorldMut;
-use bevy::light::{
-    AmbientLight, CascadeShadowConfig, CascadeShadowConfigBuilder, Cascades, DirectionalLight, DirectionalLightShadowMap, ShadowFilteringMethod, SimulationLightSystems,
-    check_dir_light_mesh_visibility,
-};
+use bevy::light::{AmbientLight, CascadeShadowConfig, DirectionalLight, DirectionalLightShadowMap};
 use bevy::log::info;
 use bevy::material::AlphaMode;
 use bevy::math::{Quat, Vec3};
@@ -26,15 +23,15 @@ use bevy::mesh::Mesh3d;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MeshMaterial3d, ScreenSpaceAmbientOcclusion, StandardMaterial};
 use bevy::pbr::wireframe::WireframePlugin;
 use bevy::time::Time;
-use bevy::transform::TransformSystems;
 use bevy::transform::components::Transform;
 use p2_math::Vector;
 use p2_render_cpu::MeshLight;
 
-use crate::world::components::{CASTER_LAYER, CanvasDrawn, FollowActor, FollowBone, MIRRORED_LAYER, MOVER_LAYER, OVERLAY_LAYERS, RESTING_PROP_LAYER, STATIC_CASTER_LAYER, SUN_VIEW_LAYER, SceneView, StaticActor, SunShadow, UNSEEN_LAYER};
+use crate::world::components::{CASTER_LAYER, CanvasDrawn, FollowActor, FollowBone, MIRRORED_LAYER, MOVER_LAYER, OVERLAY_LAYERS, RESTING_PROP_LAYER, STATIC_CASTER_LAYER, SUN_VIEW_LAYER, SceneView, StaticActor, SunCasts, SunShadow, UNSEEN_LAYER};
 use p2_host::settings::{MODERN_RELIEF, MODERN_SPECULAR, ModernLevel, Settings};
 use crate::world::material_class::level_bits;
 use crate::world::level_collision::LevelCollision;
+use crate::world::frame_facts::FrameFacts;
 use crate::world::view::{ChildCamera, HudCamera, NoSunCast, OverlayCamera};
 use crate::lighting::actor_light::{ActorLitMaterial, HardwareLighting, SunSet, settle_step};
 use crate::world::blended::OpaqueDecals;
@@ -44,9 +41,7 @@ use crate::post::modern_bloom::ModernBloom;
 use bevy::render::render_resource::BlendState;
 use crate::world::mesh_light::{DynamicLit, MeshLitMaterial};
 use crate::effects::particle_material::ParticleMaterial;
-use crate::shadows::sun_cache::{SunCachePlugin, SunCacheStale, follow_sun};
 use crate::world::terrain_material::{TerrainLayerMaterial, TerrainMaterial};
-use crate::world::world_pass::WorldCasts;
 use crate::world::view::ShownScene;
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -59,9 +54,9 @@ pub struct ModernGraphicsPlugin;
 impl Plugin for ModernGraphicsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<crate::post::debug_view::DebugView>();
+        // No light keeps a Bevy shadow map, yet Bevy still allocates the directional depth array at this size.
+        app.insert_resource(DirectionalLightShadowMap { size: 1 });
         app.add_plugins(crate::lighting::lamps::LampsPlugin);
-        app.add_plugins(SunCachePlugin);
-        app.add_plugins(crate::hud::overlay_sun::OverlaySunPlugin);
         app.add_plugins(crate::hud::slot_pass::SlotPassPlugin);
         app.add_plugins(WireframePlugin::default());
         app.add_systems(Update, crate::lighting::lamps::set_load_light_levels.run_if(resource_exists_and_changed::<Settings>));
@@ -69,17 +64,13 @@ impl Plugin for ModernGraphicsPlugin {
             Update,
             (
                 apply.run_if(resource_changed::<Settings>),
-                (follow_map_lights, sun_shadows, follow_sun).chain(),
+                (follow_map_lights, sun_shadows).chain(),
                 view_ambient,
                 (watch_props, sun_casters).chain(),
                 overlay_light.after(apply).after(sun_shadows),
                 follow_view_light.after(apply).after(view_ambient),
             )
                 .in_set(ModernGraphicsSystems::Apply),
-        );
-        app.add_systems(
-            PostUpdate,
-            sun_view_cascades.after(SimulationLightSystems::UpdateDirectionalLightCascades).before(SimulationLightSystems::UpdateLightFrusta),
         );
         app.add_systems(
             PostUpdate,
@@ -92,24 +83,6 @@ impl Plugin for ModernGraphicsPlugin {
             )
                 .before(AssetEventSystems),
         );
-    }
-
-    // In cleanup, after Bevy's light plugin has added the system this replaces.
-    fn cleanup(&self, app: &mut App) {
-        if app.remove_systems_in_set(PostUpdate, check_dir_light_mesh_visibility, ScheduleCleanupPolicy::RemoveSystemsOnly).is_ok_and(|removed| removed > 0) {
-            app.init_resource::<sun_gate::MainSunCasters>();
-            app.add_systems(PostUpdate, sun_gate::gate_sun_casters.before(sun_sight::see_sun_casters));
-            app.add_systems(
-                PostUpdate,
-                sun_sight::see_sun_casters
-                    .in_set(SimulationLightSystems::CheckLightVisibility)
-                    .after(VisibilitySystems::CalculateBounds)
-                    .after(TransformSystems::Propagate)
-                    .after(SimulationLightSystems::UpdateLightFrusta)
-                    .after(VisibilitySystems::CheckVisibility)
-                    .before(VisibilitySystems::MarkNewlyHiddenEntitiesInvisible),
-            );
-        }
     }
 }
 
@@ -138,16 +111,6 @@ pub fn modern_flag(settings: &Settings) -> u8 {
     }
     let off = |on: bool, bit: u8| if on { 0 } else { bit };
     MODERN_ON | off(settings.modern_effect(MODERN_RELIEF), NO_RELIEF) | off(settings.modern_effect(MODERN_SPECULAR), NO_GLOSS)
-}
-
-const SHADOW_SOFTNESS_SHIFT: u32 = 16;
-
-fn shadow_softness_bits(level: u8) -> u32 {
-    u32::from(level.min(3)) << SHADOW_SOFTNESS_SHIFT
-}
-
-pub(crate) fn shadow_softness(flag: u32) -> u8 {
-    ((flag >> SHADOW_SOFTNESS_SHIFT) & 3) as u8
 }
 
 trait ModernFlagged: Asset {
@@ -195,8 +158,7 @@ fn follow_flag<M: ModernFlagged>(
     let added: Vec<AssetId<M>> = events.as_deref().map_or_else(Vec::new, |events| {
         cursor.read(events).filter_map(|event| match *event { AssetEvent::Added { id } => Some(id), _ => None }).collect()
     });
-    let bits = u32::from(u16::from(modern_flag(&settings)) | level_bits(settings.material_level(), settings.modern_level(ModernLevel::LampSize)) | mirror_bit(&settings) | debug_view.flag_bits())
-        | shadow_softness_bits(settings.modern_level(ModernLevel::ShadowSoftness));
+    let bits = u32::from(u16::from(modern_flag(&settings)) | level_bits(settings.material_level(), settings.modern_level(ModernLevel::LampSize)) | mirror_bit(&settings) | debug_view.flag_bits());
     let stale: Vec<_> = if settings.is_changed() || debug_view.is_changed() || materials.len() != *known {
         *known = materials.len();
         materials.iter().filter(|(_, material)| material.flag() != bits).map(|(id, _)| id).collect()
@@ -223,9 +185,6 @@ pub fn apply(
     let sharpen = settings.modern_level(ModernLevel::Sharpen);
     let ao = settings.modern_level(ModernLevel::Ao);
     let contact = settings.modern_level(ModernLevel::ContactShadows);
-    let sun_level = settings.modern_level(ModernLevel::ShadowQuality);
-    commands.insert_resource(DirectionalLightShadowMap { size: sun_quality(sun_level).0 });
-    commands.insert_resource(WorldCasts(sun_level > 0));
     for (entity, mut shown, view, hdr, layers) in &mut cameras {
         let mut camera = commands.entity(entity);
         // Every camera on the view's target, so they share its frame: Bevy shares one only while `Hdr` agrees.
@@ -277,7 +236,6 @@ pub fn apply(
             camera.remove::<(ScreenSpaceAmbientOcclusion, NormalPrepass)>();
         }
         camera.insert(DepthPrepass);
-        camera.insert(if sun_level == 1 { ShadowFilteringMethod::Hardware2x2 } else { ShadowFilteringMethod::Gaussian });
         let current = layers.cloned().unwrap_or_default();
         let wanted = if settings.modern_graphics() { current.clone().with(SUN_VIEW_LAYER) } else { current.clone().without(SUN_VIEW_LAYER) };
         if wanted != current {
@@ -309,21 +267,22 @@ struct FillSun;
 pub struct StillProp(pub bool);
 
 const PROP_SETTLE_SECONDS: f32 = 2.0;
-const MAP_LOAD_PROPS: usize = 50;
+/// A prop at rest wakes only once it leaves its resting place by more than this: physics settling jitters by less, and
+/// each wake and settle redraws every shadow page it touches.
+const PROP_WAKE_UNITS: f32 = 1.0;
+const PROP_WAKE_RADIANS: f32 = 0.02;
+/// Props the level places in its first moments start at rest, rather than all settling at once two seconds in.
+const PLACED_AT_LOAD_SECONDS: f32 = 1.0;
 
 #[derive(Component)]
 pub struct PropMotion {
     translation: Vec3,
     rotation: Quat,
     last_moved: f32,
-    settled_before: bool,
 }
 
-#[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 fn watch_props(
-    time: Res<Time>,
-    settings: Res<Settings>,
-    stale: Res<SunCacheStale>,
+    (time, settings, facts): (Res<Time>, Res<Settings>, Res<FrameFacts>),
     mut commands: Commands,
     new: Query<(Entity, &FollowActor, &Transform, Has<StaticActor>), (Added<FollowActor>, Without<FollowBone>)>,
     placed: Query<(Entity, Ref<Transform>), With<PropMotion>>,
@@ -338,49 +297,40 @@ fn watch_props(
     settling.extend(placed.iter().filter(|(_, transform)| every || transform.is_changed()).map(|(entity, _)| entity));
     settling.retain(|&entity| {
         let Ok((transform, mut motion, mut still)) = props.get_mut(entity) else { return false };
-        if settle(transform, &mut motion, &mut still, now) {
-            stale.mark();
-        }
+        settle(transform, &mut motion, &mut still, now);
         !still.0
     });
-    let map_loading = new.iter().count() > MAP_LOAD_PROPS;
     for (entity, follow, transform, fixed) in &new {
         if fixed {
             commands.entity(entity).try_insert(StillProp(true));
             continue;
         }
         if follow.skeletal.is_none() {
-            let motion = PropMotion { translation: transform.translation, rotation: transform.rotation, last_moved: now, settled_before: !map_loading };
-            commands.entity(entity).try_insert((motion, StillProp(false)));
-            settling.insert(entity);
+            let at_load = facts.level_time < PLACED_AT_LOAD_SECONDS;
+            let motion = PropMotion { translation: transform.translation, rotation: transform.rotation, last_moved: now };
+            commands.entity(entity).try_insert((motion, StillProp(at_load)));
+            if !at_load {
+                settling.insert(entity);
+            }
         }
     }
 }
 
-fn settle(transform: &Transform, motion: &mut PropMotion, still: &mut Mut<StillProp>, now: f32) -> bool {
-    if transform.translation != motion.translation || transform.rotation != motion.rotation {
+fn settle(transform: &Transform, motion: &mut PropMotion, still: &mut Mut<StillProp>, now: f32) {
+    if transform.translation.distance(motion.translation) > PROP_WAKE_UNITS || transform.rotation.angle_between(motion.rotation) > PROP_WAKE_RADIANS {
         motion.translation = transform.translation;
         motion.rotation = transform.rotation;
         motion.last_moved = now;
         still.set_if_neq(StillProp(false));
     } else if now - motion.last_moved > PROP_SETTLE_SECONDS {
         still.set_if_neq(StillProp(true));
-        return !std::mem::replace(&mut motion.settled_before, true);
     }
-    false
 }
 
-fn sun_light(color: [f32; 3], shadows: bool) -> DirectionalLight {
+/// The shadow atlas draws the sun's shadows, so Bevy draws no shadow map for it.
+fn sun_light(color: [f32; 3]) -> DirectionalLight {
     let [r, g, b] = color;
-    DirectionalLight {
-        color: Color::LinearRgba(LinearRgba::rgb(r, g, b)),
-        illuminance: 1.0,
-        shadow_maps_enabled: shadows,
-        contact_shadows_enabled: false,
-        affects_lightmapped_mesh_diffuse: false,
-        shadow_depth_bias: 2.0,
-        shadow_normal_bias: 2.5,
-    }
+    DirectionalLight { color: Color::LinearRgba(LinearRgba::rgb(r, g, b)), illuminance: 1.0, shadow_maps_enabled: false, affects_lightmapped_mesh_diffuse: false, ..DirectionalLight::default() }
 }
 
 /// Squared, not `display_to_linear`: the sun's brightness was tuned on this curve.
@@ -404,29 +354,19 @@ pub(crate) fn sun_quality(level: u8) -> (usize, usize) {
     }
 }
 
-const MOVER_CASCADES: usize = 3;
-
 const MOVER_SHADOW_REACH: f32 = 4096.0;
 
 const SHADOW_REACH: [f32; 5] = [2048.0, 4096.0, 8192.0, 16384.0, 32768.0];
-const FIRST_CASCADE_FAR: f32 = 400.0;
 
-/// Also what `sun_shadow.wesl` tells the sun from the fills by while it draws no shadow map.
-const SUN_OVERLAP: f32 = 0.1;
+/// Only a tag: `sun_shadow.wesl` tells the sun from the fills by this cascade overlap; Bevy draws no cascade for it.
+pub const SUN_OVERLAP: f32 = 0.1;
 
 pub(crate) fn shadow_reach(level: u8) -> f32 {
     SHADOW_REACH[usize::from(level.clamp(1, 5) - 1)]
 }
 
-fn sun_cascades(distance_level: u8) -> CascadeShadowConfig {
-    CascadeShadowConfigBuilder {
-        num_cascades: MOVER_CASCADES,
-        minimum_distance: 1.0,
-        maximum_distance: shadow_reach(distance_level).min(MOVER_SHADOW_REACH),
-        first_cascade_far_bound: FIRST_CASCADE_FAR,
-        overlap_proportion: SUN_OVERLAP,
-    }
-    .build()
+pub(crate) fn sun_caster_reach(settings: &Settings) -> f32 {
+    shadow_reach(settings.modern_level(ModernLevel::ShadowDistance)).min(MOVER_SHADOW_REACH)
 }
 
 const MAX_FILL_SUNS: usize = 4;
@@ -470,7 +410,7 @@ fn sun_shadows(
     settings: Res<Settings>,
     map: Option<Res<MapLights>>,
     mut commands: Commands,
-    mut suns: Query<(Entity, &mut DirectionalLight, &mut Transform, &mut CascadeShadowConfig), With<SunShadow>>,
+    mut suns: Query<(Entity, &mut DirectionalLight, &mut Transform, &mut SunCasts), With<SunShadow>>,
     fills: Query<Entity, With<FillSun>>,
     mut last_fills: Local<Vec<(Vec3, [f32; 3])>>,
     time: Res<Time>,
@@ -485,26 +425,24 @@ fn sun_shadows(
     let sun = map.sun.as_ref();
     let sun_level = settings.modern_level(ModernLevel::ShadowQuality);
     let place = sun_place(sun.map_or(NO_SUN_DIRECTION, |(_, hardware)| Vec3::from(p2_bevy_assets::to_bevy(hardware.direction))));
-    let wanted = sun_light(map.sun_color, sun_level > 0 && sun.is_some());
-    let cascades = sun_cascades(settings.modern_level(ModernLevel::ShadowDistance));
+    let (wanted, casts) = (sun_light(map.sun_color), SunCasts(sun_level > 0 && sun.is_some()));
     let mut found = false;
-    for (entity, mut current, mut transform, mut config) in &mut suns {
+    for (entity, mut current, mut transform, mut casting) in &mut suns {
         if std::mem::replace(&mut found, true) {
             commands.entity(entity).despawn();
             continue;
         }
         let color = Color::LinearRgba(blend_light(current.color.to_linear(), wanted.color.to_linear(), settle_step(time.delta_secs(), ZONE_AMBIENT_BLEND_SECONDS)));
-        if current.color != color || current.contact_shadows_enabled != wanted.contact_shadows_enabled || current.shadow_maps_enabled != wanted.shadow_maps_enabled {
+        casting.set_if_neq(casts);
+        if current.color != color || current.shadow_maps_enabled {
             *current = DirectionalLight { color, ..wanted };
-        }
-        if config.bounds != cascades.bounds {
-            *config = cascades.clone();
         }
         transform.set_if_neq(place);
     }
     if !found {
         let layers = RenderLayers::from_layers(&[SUN_VIEW_LAYER, MOVER_LAYER]);
-        commands.spawn((SunShadow, wanted, place, cascades, layers));
+        let tag = CascadeShadowConfig { overlap_proportion: SUN_OVERLAP, ..CascadeShadowConfig::default() };
+        commands.spawn((SunShadow, casts, wanted, place, tag, layers));
     }
     if *last_fills != map.fills {
         for entity in &fills {
@@ -519,21 +457,12 @@ fn sun_shadows(
     }
 }
 
-fn sun_view_cascades(mut suns: Query<&mut Cascades, With<SunShadow>>, views: Query<(), With<SceneView>>) {
-    for mut cascades in &mut suns {
-        if cascades.cascades.keys().any(|&camera| !views.contains(camera)) {
-            cascades.cascades.retain(|&camera, _| views.contains(camera));
-        }
-    }
-}
-
 fn overlay_light(
     settings: Res<Settings>,
-    suns: Query<&DirectionalLight>,
     scenes: Query<(), (With<SceneView>, Without<OverlayCamera>)>,
     mut overlays: Query<&mut RenderLayers, (With<OverlayCamera>, Without<SceneView>)>,
 ) {
-    let sees_sun = !scenes.is_empty() && settings.modern_graphics() && suns.iter().filter(|sun| sun.shadow_maps_enabled).count() <= 1;
+    let sees_sun = !scenes.is_empty() && settings.modern_graphics();
     for mut layers in &mut overlays {
         let wanted = if sees_sun { layers.clone().with(SUN_VIEW_LAYER) } else { layers.clone().without(SUN_VIEW_LAYER) };
         layers.set_if_neq(wanted);
@@ -543,11 +472,11 @@ fn overlay_light(
 /// Our shaders read the zone ambient from the ambient light, so a camera keeping Bevy's default is lit wrong.
 fn follow_view_light(
     mut commands: Commands,
-    scenes: Query<(&AmbientLight, Option<&ShadowFilteringMethod>, Has<Hdr>), (With<SceneView>, Without<OverlayCamera>, Without<ChildCamera>)>,
-    mut followers: Query<(Entity, &mut AmbientLight, &mut ShadowFilteringMethod, Has<Hdr>), (Or<(With<OverlayCamera>, With<ChildCamera>)>, Without<SceneView>)>,
+    scenes: Query<(&AmbientLight, Has<Hdr>), (With<SceneView>, Without<OverlayCamera>, Without<ChildCamera>)>,
+    mut followers: Query<(Entity, &mut AmbientLight, Has<Hdr>), (Or<(With<OverlayCamera>, With<ChildCamera>)>, Without<SceneView>)>,
 ) {
-    let Ok((ambient, filter, hdr)) = scenes.single() else { return };
-    for (entity, mut own_ambient, mut own_filter, own_hdr) in &mut followers {
+    let Ok((ambient, hdr)) = scenes.single() else { return };
+    for (entity, mut own_ambient, own_hdr) in &mut followers {
         if hdr != own_hdr {
             let mut camera = commands.entity(entity);
             if hdr {
@@ -556,7 +485,6 @@ fn follow_view_light(
                 camera.remove::<Hdr>();
             }
         }
-        own_filter.set_if_neq(filter.copied().unwrap_or_default());
         if own_ambient.color != ambient.color || own_ambient.brightness != ambient.brightness {
             *own_ambient = ambient.clone();
         }
@@ -606,7 +534,6 @@ fn casters_wanted(settings: &Settings) -> bool {
 
 fn sun_casters(
     settings: Res<Settings>,
-    stale: Res<SunCacheStale>,
     mut on_before: Local<bool>,
     mut commands: Commands,
     all: Query<Entity, With<Mesh3d>>,
@@ -633,7 +560,6 @@ fn sun_casters(
         return;
     }
     let mut retag = |entity: Entity| {
-        let stale = stale.clone();
         commands.entity(entity).queue_silenced(move |mut entity: EntityWorldMut| {
             let current = entity.get::<RenderLayers>().cloned().unwrap_or_default();
             let casts = on && !entity.contains::<CanvasDrawn>() && !entity.contains::<NoSunCast>() && !is_see_through(&entity);
@@ -645,9 +571,6 @@ fn sun_casters(
             let resting = still && !fixed && cast.intersects(&cached);
             let wanted = if resting { cast.with(RESTING_PROP_LAYER) } else { cast.without(RESTING_PROP_LAYER) };
             if wanted != current {
-                if wanted.intersects(&cached) != current.intersects(&cached) {
-                    stale.mark_near();
-                }
                 entity.insert(wanted);
             }
         });
@@ -695,8 +618,6 @@ fn caster_layers(layers: &RenderLayers, casts: bool, mover: bool) -> RenderLayer
     on_layer(tagged, STATIC_CASTER_LAYER, casts && !mover)
 }
 
-pub(crate) mod sun_gate;
-mod sun_sight;
 
 #[cfg(test)]
 mod tests;

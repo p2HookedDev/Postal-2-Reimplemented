@@ -480,7 +480,9 @@ pub(crate) fn lamps_at(loader: &Loader, map: PackageId, lines: impl Iterator<Ite
     let (pkg, data) = (&loaded.package, &loaded.data[..]);
     let model = crate::level_model(pkg, data)?;
     let (world, lamps) = read_world(loader, pkg, data, &model)?;
-    writeln!(out, "{} lights, {} static mesh actors ({} fixed), {} BSP polygons ({} cast)", lamps.len(), world.actors.len(), world.actors.iter().filter(|actor| actor.fixed).count(), world.polygons.len(), world.solid.len())?;
+    let fixed = world.actors.iter().filter(|actor| actor.fixed);
+    let (fixed_count, casting) = (fixed.clone().count(), fixed.filter(|actor| actor.shadow_cast).count());
+    writeln!(out, "{} lights, {} static mesh actors ({fixed_count} fixed, {casting} of them bShadowCast), {} BSP polygons ({} cast)", lamps.len(), world.actors.len(), world.polygons.len(), world.solid.len())?;
     let permeated = model.leaves.iter().filter(|leaf| leaf.permeating >= 0).count();
     writeln!(out, "model lights list {} entries; {} of {} leaves name a permeating list", model.lights.len(), permeated, model.leaves.len())?;
     let mut tallies: HashMap<(usize, i32), Tally> = HashMap::new();

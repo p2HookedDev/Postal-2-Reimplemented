@@ -31,6 +31,39 @@ impl ShadowSurface {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PatchBox {
+    pub low: [f32; 3],
+    pub high: [f32; 3],
+    pub normal: [f32; 3],
+    pub sides: Sides,
+}
+
+pub(super) fn cut(surfaces: &[ShadowSurface]) -> (Vec<[u32; 3]>, Vec<(u32, [u32; 2])>) {
+    let (mut firsts, mut patches) = (Vec::with_capacity(surfaces.len()), Vec::new());
+    for (index, surface) in surfaces.iter().enumerate() {
+        let [across, down] = surface.size.map(|side| side.div_ceil(PATCH_TEXELS));
+        firsts.push([patches.len() as u32, across, u32::from(surface.sides == Sides::Two)]);
+        for pv in 0..down {
+            patches.extend((0..across).map(|pu| (index as u32, [pu * PATCH_TEXELS, pv * PATCH_TEXELS])));
+        }
+    }
+    (firsts, patches)
+}
+
+pub(super) fn grid_point(surface: &ShadowSurface, [u, v]: [f32; 2]) -> Vec3 {
+    Vec3::from(surface.origin) + (Vec3::from(surface.u) * u + Vec3::from(surface.v) * v) * LAMP_TEXEL
+}
+
+pub(super) fn patch_box(surface: &ShadowSurface, corner: [u32; 2]) -> PatchBox {
+    let end = [0, 1].map(|axis| (corner[axis] + PATCH_TEXELS).min(surface.size[axis]) as f32);
+    let [u, v] = corner.map(|at| at as f32);
+    let points = [[u, v], [end[0], v], [u, end[1]], end].map(|at| grid_point(surface, at));
+    let low = points.iter().fold(Vec3::MAX, |low, &point| low.min(point)) - LAMP_TEXEL;
+    let high = points.iter().fold(Vec3::MIN, |high, &point| high.max(point)) + LAMP_TEXEL;
+    PatchBox { low: low.to_array(), high: high.to_array(), normal: surface.normal, sides: surface.sides }
+}
+
 struct Chart {
     normal: Vec3,
     u: Vec3,
@@ -151,5 +184,25 @@ mod tests {
         let (surfaces, _) = chart_polygons(&slanted.iter().collect::<Vec<_>>());
         assert!(inside(&surfaces[0], &slanted));
         assert!(Vec3::from(surfaces[0].normal).dot(Vec3::from(surfaces[0].u)).abs() < 1e-5);
+    }
+
+    fn surface(size: [u32; 2]) -> ShadowSurface {
+        ShadowSurface { origin: [10.0, 20.0, 30.0], u: [1.0, 0.0, 0.0], v: [0.0, 0.0, 1.0], normal: [0.0, -1.0, 0.0], size, sides: Sides::One }
+    }
+
+    #[test]
+    fn surfaces_are_cut_into_patches_row_by_row() {
+        let (firsts, patches) = cut(&[surface([40, 17]), ShadowSurface { sides: Sides::Two, ..surface([3, 3]) }]);
+        assert_eq!(firsts, [[0, 3, 0], [6, 1, 1]]);
+        assert_eq!(patches.len(), 7);
+        assert_eq!(patches[4], (0, [16, 16]));
+        assert_eq!(patches[6], (1, [0, 0]));
+    }
+
+    #[test]
+    fn a_patch_box_is_its_texels_grown_by_a_guard_texel() {
+        let last = patch_box(&surface([40, 10]), [32, 0]);
+        assert_eq!(last.low, [10.0 + 31.0 * 16.0, 4.0, 14.0]);
+        assert_eq!(last.high, [10.0 + 41.0 * 16.0, 36.0, 30.0 + 11.0 * 16.0]);
     }
 }

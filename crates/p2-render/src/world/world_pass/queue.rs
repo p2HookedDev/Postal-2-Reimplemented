@@ -21,10 +21,6 @@ pub(super) fn with_buckets<R>(world: &mut World, work: impl FnOnce(&mut World, &
     Some(result)
 }
 
-pub(super) fn first_bucket(world: &World) -> Option<Entity> {
-    world.resource::<WorldPass>().built.as_ref().and_then(|built| built.buckets.first()).map(|bucket| bucket.entity)
-}
-
 fn queue_main(world: &mut World, buckets: &[Bucket], view: RetainedViewEntity, view_key: MeshPipelineKey) {
     let msaa = Msaa::from_samples(view_key.msaa_samples());
     let draw_opaque = world.resource::<DrawFunctions<Opaque3d>>().read().id::<DrawWorld>();
@@ -109,50 +105,13 @@ fn queue_prepass(world: &mut World, buckets: &[Bucket], view: RetainedViewEntity
     }
 }
 
-pub(super) fn shadow_pipelines(world: &mut World, buckets: &[Bucket], light_key: MeshPipelineKey) -> Vec<(usize, CachedRenderPipelineId, bool)> {
-    let mut items = Vec::new();
-    for (index, bucket) in buckets.iter().enumerate() {
-        if !bucket.casts || !bucket.properties.shadows_enabled {
-            continue;
-        }
-        let mut mesh_key = light_key | bucket.mesh_bits;
-        if bucket.mask {
-            mesh_key |= MeshPipelineKey::MAY_DISCARD;
-        }
-        if prepass_reads_material(&bucket.properties) {
-            mesh_key |= MeshPipelineKey::PREPASS_READS_MATERIAL;
-        }
-        let only_depth = depth_only(world, bucket, mesh_key);
-        let Some(specialize) = bucket.properties.prepass_specialize else { continue };
-        match specialize(world, &erased_key(bucket, mesh_key), &bucket.layout, &bucket.properties) {
-            Ok(pipeline) => items.push((index, pipeline, only_depth)),
-            Err(error) => error!("world pass: {error}"),
-        }
-    }
-    items
-}
-
-fn redraw_levels(world: &World) {
-    if let Some(stale) = world.get_resource::<StaticShadowsStale>() {
-        stale.mark();
-    }
-}
-
 pub(super) fn queue_world(
     world: &mut World,
     cameras: &mut QueryState<(&ExtractedView, Option<&Msaa>), With<WorldCamera>>,
 ) {
-    let before = first_bucket(world);
     rebuild_if_stale(world);
-    if first_bucket(world) != before {
-        redraw_levels(world);
-    }
     world.resource_mut::<ModifiedMeshes>().0.clear();
     if world.resource::<WorldPass>().built.is_none() {
-        let level_draws = world.get_resource::<SunLevelFrame>().is_some_and(|frame| frame.drawing.is_some());
-        if level_draws && world.get_resource::<WorldDraws>().is_some_and(|draws| !draws.sections.is_empty()) {
-            redraw_levels(world);
-        }
         return;
     }
     world.resource_scope(|world, mut pass: Mut<WorldPass>| {
@@ -177,5 +136,4 @@ pub(super) fn queue_world(
         });
         world.resource_mut::<WorldPass>().queued.insert(view, (view_key, prepass_key));
     }
-    level::queue_level(world);
 }

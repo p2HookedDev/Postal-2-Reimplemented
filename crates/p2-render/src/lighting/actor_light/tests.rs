@@ -295,14 +295,6 @@ fn a_first_room_starts_where_it_is() {
 }
 
 #[test]
-fn the_weapons_soft_sun_edges_stay_wide() {
-    let sun = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/sun_shadow.wesl"));
-    let shader_const = crate::gpu::shaders::shader_const;
-    assert!((2.5..=3.0).contains(&shader_const(sun, "HELD_EDGE_LEAST_TEXELS")));
-    assert!((16.0..=24.0).contains(&shader_const(sun, "HELD_EDGE_TAPS")));
-}
-
-#[test]
 fn the_weapon_takes_its_glow_as_the_retail_path_does() {
     let environment = Arc::new(LightEnvironment::new(FxHashMap::default(), vec![[0.1, 0.2, 0.3]], 1.0));
     let level = open_level(Vec::new());

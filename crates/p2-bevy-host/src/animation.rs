@@ -25,7 +25,7 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use p2_render::effects::liquids::kicks::body_kicks;
 use p2_render::effects::liquids::{LiquidMover, LiquidMovers, MoverPart, PlayerBob, Side};
 use p2_render::world::frame_facts::FrameFacts;
-use p2_render::lighting::lamps::MoverTiles;
+use p2_render::lighting::lamps::MoverCasts;
 use p2_render::world::view::{ActorModel, ChildCamera, FollowActor};
 use p2_render::world::world_pass::WorldCamera;
 use p2_render::world::scene::{SkinJoint, ZoneCulled};
@@ -565,7 +565,7 @@ fn pose_joints(
     new_joints: Query<(Entity, &SkinJoint), Added<SkinJoint>>,
     mut transforms: Query<&mut Transform, With<SkinJoint>>,
     (models, on_hud): (Query<(&ActorModel, &Visibility), With<ZoneCulled>>, Query<&FollowActor, With<CanvasDrawn>>),
-    lamp_tiles: Option<Res<MoverTiles>>,
+    lamp_tiles: Option<Res<MoverCasts>>,
     mut hidden: Local<FxHashSet<ObjectId>>,
     mut unposed: Local<FxHashSet<ObjectId>>,
     mut shown_again: Local<Vec<ObjectId>>,

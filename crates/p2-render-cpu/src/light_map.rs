@@ -78,6 +78,16 @@ pub fn light_map_texels(map: &LightMap, plane: [f32; 4], two_sided: bool, ambien
     texels
 }
 
+/// One light's shadow over a light map as retail smooths it: the region's first lumel, its size, and a byte a lumel
+/// of the region row by row, 254 fully lit.
+pub fn smoothed_shadow(bitmap: &LightBitmap, map: &LightMap) -> Option<([usize; 2], [usize; 2], Vec<u8>)> {
+    let region = Region::of(bitmap, map.size.map(|side| usize::try_from(side).unwrap_or(0)))?;
+    let shadow = smooth(&bitmap.bits, &region);
+    let row = shadow.len() / region.rows.max(1);
+    let texels = (0..region.height).flat_map(|y| (0..region.width).map(move |x| (x, y))).map(|(x, y)| shadow.get(y * row + x).copied().unwrap_or(0)).collect();
+    Some(([region.min_x, region.min_y], [region.width, region.height], texels))
+}
+
 fn smooth(bits: &[u8], region: &Region) -> Vec<u8> {
     let width = region.stride * 8;
     if region.height == 1 {
@@ -241,6 +251,17 @@ mod tests {
         assert_eq!([shadow[8 + 1], shadow[8 + 2], shadow[2], shadow[8 + 4]], [51, 31, 19, 0]);
         let full = bitmap(vec![0xff; 3], 3, [7, 2]);
         assert!(smooth(&full.bits, &region).iter().all(|&v| v == 254));
+    }
+
+    #[test]
+    fn a_smoothed_shadow_holds_its_region_alone_row_by_row() {
+        let map = LightMap { texture: 0, surface: 0, zone: 0, offset: [0; 2], size: [8, 4], world_to_light_map: [0.0; 16], base: [0.0; 3], axis_x: [1.0, 0.0, 0.0], axis_y: [0.0, 1.0, 0.0], bitmaps: Vec::new() };
+        let lone = LightBitmap { min: [2, 1], max: [4, 3], ..bitmap(vec![0, 0b10, 0], 3, [0, 0]) };
+        let (min, size, texels) = smoothed_shadow(&lone, &map).expect("region fits");
+        assert_eq!((min, size), ([2, 1], [3, 3]));
+        assert_eq!(texels.len(), 9);
+        assert_eq!([texels[3], texels[4], texels[1], texels[5]], [31, 51, 31, 31]);
+        assert_eq!(smoothed_shadow(&LightBitmap { max: [9, 3], ..lone }, &map), None, "a region past the light map");
     }
 
     #[test]

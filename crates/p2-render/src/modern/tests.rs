@@ -132,11 +132,8 @@ fn view_effects_scale_with_their_levels() {
 fn sun_shadow_quality_follows_its_levels() {
     assert_eq!([1, 2, 3, 4].map(sun_quality), [(1024, 3), (2048, 3), (2048, 4), (4096, 4)]);
     assert_eq!([1, 2, 3, 4, 5].map(shadow_reach), [2048.0, 4096.0, 8192.0, 16384.0, 32768.0]);
-    let farthest = sun_cascades(5);
-    assert_eq!(farthest.bounds.len(), 3);
-    assert!((farthest.bounds[0] - FIRST_CASCADE_FAR).abs() < 1.0 && (farthest.bounds[2] - 4096.0).abs() < 1.0);
-    assert!((sun_cascades(1).bounds[2] - 2048.0).abs() < 1.0);
-    assert!((sun_cascades(1).overlap_proportion - SUN_OVERLAP).abs() < 1e-6);
+    let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/sun_shadow.wesl"));
+    assert_eq!(crate::gpu::shaders::shader_const(shader, "SUN_OVERLAP") as f32, SUN_OVERLAP);
 }
 
 #[test]
@@ -186,45 +183,31 @@ fn no_caster_lands_on_the_sun_view_layer() {
 }
 
 #[test]
-fn overlays_see_the_sun_only_under_modern_with_at_most_one_casting_sun() {
+fn overlays_see_the_sun_only_under_modern() {
     let settings = |on: &'static str| Settings::read(move |query| if query == MODERN_GRAPHICS { on.to_owned() } else { String::new() });
     let mut world = World::new();
     world.spawn(SceneView::default());
     let own = RenderLayers::layer(OVERLAY_LAYERS[0]);
     let overlay = world.spawn((OverlayCamera(0), own.clone())).id();
-    world.spawn(DirectionalLight { shadow_maps_enabled: true, ..DirectionalLight::default() });
+    world.spawn(DirectionalLight::default());
     let layers = |world: &World| world.get::<RenderLayers>(overlay).cloned();
     world.insert_resource(settings("True"));
     world.run_system_once(overlay_light).expect("runs");
     assert_eq!(layers(&world), Some(own.clone().with(SUN_VIEW_LAYER)));
-    let second = world.spawn(DirectionalLight { shadow_maps_enabled: true, ..DirectionalLight::default() }).id();
-    world.run_system_once(overlay_light).expect("runs");
-    assert_eq!(layers(&world), Some(own.clone()));
-    if let Some(mut light) = world.get_mut::<DirectionalLight>(second) {
-        light.shadow_maps_enabled = false;
-    }
-    world.run_system_once(overlay_light).expect("runs");
-    assert_eq!(layers(&world), Some(own.clone().with(SUN_VIEW_LAYER)));
-    for mut light in world.query::<&mut DirectionalLight>().iter_mut(&mut world) {
-        light.shadow_maps_enabled = false;
-    }
-    world.run_system_once(overlay_light).expect("runs");
-    assert_eq!(layers(&world), Some(own.clone().with(SUN_VIEW_LAYER)), "an unshadowed sun lights the weapon as it lights the world");
     world.insert_resource(settings("False"));
     world.run_system_once(overlay_light).expect("runs");
     assert_eq!(layers(&world), Some(own));
 }
 
 #[test]
-fn weapon_and_mirror_cameras_take_the_eyes_ambient_shadow_filter_and_hdr() {
+fn weapon_and_mirror_cameras_take_the_eyes_ambient_and_hdr() {
     let mut world = World::new();
     let ambient = AmbientLight { color: Color::LinearRgba(LinearRgba::new(0.1, 0.2, 0.3, 4.0)), brightness: 1.0, affects_lightmapped_meshes: false };
-    world.spawn((SceneView::default(), ambient.clone(), ShadowFilteringMethod::Hardware2x2, Hdr));
-    let overlay = world.spawn((OverlayCamera(0), AmbientLight::default(), ShadowFilteringMethod::Gaussian)).id();
-    let mirror = world.spawn((ChildCamera(bevy::asset::Handle::default()), AmbientLight::default(), ShadowFilteringMethod::Gaussian)).id();
+    world.spawn((SceneView::default(), ambient.clone(), Hdr));
+    let overlay = world.spawn((OverlayCamera(0), AmbientLight::default())).id();
+    let mirror = world.spawn((ChildCamera(bevy::asset::Handle::default()), AmbientLight::default())).id();
     world.run_system_once(follow_view_light).expect("runs");
     for camera in [overlay, mirror] {
-        assert_eq!(world.get::<ShadowFilteringMethod>(camera).copied(), Some(ShadowFilteringMethod::Hardware2x2));
         assert!(world.get::<AmbientLight>(camera).is_some_and(|light| light.color == ambient.color && light.brightness == ambient.brightness));
         assert!(world.get::<Hdr>(camera).is_some());
     }
@@ -245,7 +228,6 @@ fn every_solid_world_mesh_casts_and_movers_stand_apart() {
     let settings = |on: &'static str| Settings::read(move |query| if query == MODERN_GRAPHICS { on.to_owned() } else { String::new() });
     let mut world = World::new();
     world.insert_resource(settings("True"));
-    world.init_resource::<SunCacheStale>();
     let follow = FollowActor { actor: p2_handoff::ObjectId::from_index(1), scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
     let floor = world.spawn(Mesh3d::default()).id();
     let prop = world.spawn((Mesh3d::default(), follow)).id();
@@ -276,7 +258,6 @@ fn a_mover_casts_while_shadows_are_on() {
     };
     let mut world = World::new();
     world.insert_resource(settings("1"));
-    world.init_resource::<SunCacheStale>();
     let follow = FollowActor { actor: p2_handoff::ObjectId::from_index(1), scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
     let prop = world.spawn((Mesh3d::default(), follow)).id();
     let system = world.register_system(sun_casters);

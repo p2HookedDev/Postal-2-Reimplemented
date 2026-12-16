@@ -2,7 +2,7 @@
 import bevy_render::view::View;
 import package::p2_render::screen_reads::SCREEN_AO_PIXELS;
 import package::p2_render::screen_pass::{pattern, view_at, viewport_uv};
-import package::p2_render::lamp_book::{book_header, bound_book, lamp_brightness, lamp_color, lamp_fade, lamp_list, lamp_place, lamp_spot, lamp_spot_scale, list_word};
+import package::p2_render::lamp_book::{book_header, bound_book, entry_lamp, lamp_brightness, lamp_color, lamp_fade, lamp_list, lamp_place, lamp_spot, lamp_spot_scale, list_word, screen_across, screen_run, screen_word};
 import package::p2_render::lamp_falloff::{lamp_radial, spot_cone};
 
 struct AoParams {
@@ -88,6 +88,7 @@ const CONTACT_FADE_FROM: f32 = 160.0;
 const CONTACT_FADE_TO: f32 = 380.0;
 const CONTACT_FACING_LEAST: f32 = 0.02;
 const CONTACT_FACING_FULL: f32 = 0.14;
+// Caps the cell list walk only: the lamp screen places a tile's entries in no fixed order, so a cap there would flicker.
 const CONTACT_MOST_LAMPS: u32 = 64u;
 const LUMINANCE: vec3<f32> = vec3(0.2126, 0.7152, 0.0722);
 const DENOISE_TOLERANCE: f32 = 0.03;
@@ -392,7 +393,8 @@ struct ContactStep {
 }
 
 // The one contact shadow marches toward the pixel's direct light: the sun and every lamp in reach, each by its
-// unshadowed brightness; lights from opposite sides weaken it.
+// unshadowed brightness; lights from opposite sides weaken it. Where the lamp screen holds the pixel, its lamps are the
+// tile's entries in the pixel's list, so a lamp the screen found dark over the whole tile does not pull the way.
 fn contact_way(p: Pixel) -> vec4<f32> {
     let world = (view.world_from_view * vec4(p.here, 1.0)).xyz;
     let normal = (view.world_from_view * vec4(p.normal, 0.0)).xyz;
@@ -409,8 +411,19 @@ fn contact_way(p: Pixel) -> vec4<f32> {
     let book = bound_book(vec2(0.0));
     let header = book_header(book);
     let list = lamp_list(book, header, world);
-    for (var i = 0u; i < min(list.y, CONTACT_MOST_LAMPS); i++) {
-        let lamp = list_word(book, list.x + i);
+    var walk = vec3(list.x, min(list.y, CONTACT_MOST_LAMPS), 0u);
+    let across = screen_across(book, view.frame_count, view.clip_from_world[3]);
+    if across != 0u {
+        let run = screen_run(book, across, vec2<u32>(p.centre), list.x).xyz;
+        walk = select(walk, run, run.z != 0u);
+    }
+    for (var i = 0u; i < walk.y; i++) {
+        var lamp = header.lamp_count;
+        if walk.z == 0u {
+            lamp = list_word(book, walk.x + i);
+        } else {
+            lamp = entry_lamp(screen_word(book, walk.x + i), walk.z, lamp);
+        }
         if lamp >= header.lamp_count {
             continue;
         }
@@ -614,7 +627,8 @@ fn pack(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) chu
         let half = vec2(id.x, id.y * SCREEN_AO_PIXELS + c);
         if half.y < params.half_size.y {
             let bytes = vec3<u32>(round(saturate(denoised(half, origin)) * 255.0));
-            packed[c] = f32(bytes.x | (bytes.y << 8u) | (bytes.z << 16u));
+            // A lane mask, not a vector written at the loop's index, which a driver has been seen to drop.
+            packed = select(packed, vec4(f32(bytes.x | (bytes.y << 8u) | (bytes.z << 16u))), vec4(c) == vec4(0u, 1u, 2u, 3u));
         }
     }
     textureStore(screen, vec2(id.x, params.ao_from + id.y), packed);

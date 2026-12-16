@@ -58,6 +58,7 @@ pub use world::*;
 use sound::{AUDIO_MAX_RADIUS_MULTIPLIER, ambient_gain, pitch_factor};
 pub(crate) use sound::MovieSound;
 pub(crate) use statics::LevelStatics;
+pub(crate) use vm_thread::keep_changed_configs;
 
 const MAX_STEP: f32 = 0.1;
 

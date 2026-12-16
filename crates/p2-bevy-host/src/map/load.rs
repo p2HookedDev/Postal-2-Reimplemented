@@ -166,27 +166,11 @@ pub(super) fn set_configs(vm: &mut Vm<Arc<Loader>>, configs: p2_unreal::ConfigFi
     vm.set_config_files(configs);
     if migrate {
         vm.migrate_legacy_settings();
-        keep_changed_configs(vm);
+        crate::play::keep_changed_configs(vm);
         if let Some(folder) = p2_host::game_dir::game_folder() {
             p2_host::settings::retire_legacy_settings(&folder);
         }
     }
-}
-
-pub(crate) fn keep_changed_configs(vm: &mut Vm<Arc<Loader>>) -> bool {
-    let changed = vm.take_changed_configs();
-    for config in &changed {
-        if let Some(copy) = &config.copy {
-            p2_host::settings::write_ini(copy, &config.text);
-        }
-        if config.file == Some(p2_unreal::ConfigFile::System)
-            && let Some(data) = p2_host::game_dir::user_data()
-        {
-            let machine = p2_host::settings::machine_sections(|key| vm.config_value(p2_unreal::ConfigFile::System, p2_host::window::ENGINE_SECTION, key));
-            p2_host::settings::share_machine_keys(&data, &config.written, &machine);
-        }
-    }
-    !changed.is_empty()
 }
 
 const DEFAULT_LEVEL_STEPS: i64 = 2500;

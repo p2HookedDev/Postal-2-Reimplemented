@@ -249,7 +249,7 @@ fn log_scene_counts(
     time: Res<Time<Real>>,
     (meshes, culled): (Query<(&ViewVisibility, Has<FollowActor>, Has<FollowBone>, Has<StaticActor>), With<Mesh3d>>, Query<&InheritedVisibility, Without<NoCpuCulling>>),
     (cameras, windows): (Query<&Camera>, Query<&Window>),
-    tiles: Option<Res<p2_render::lighting::lamps::MoverTiles>>,
+    tiles: Option<Res<p2_render::lighting::lamps::MoverCasts>>,
     mut since: Local<f32>,
 ) {
     if let Some(settings) = settings.as_ref().filter(|settings| settings.is_changed()) {

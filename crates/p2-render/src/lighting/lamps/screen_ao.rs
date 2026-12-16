@@ -27,7 +27,7 @@ use p2_host::settings::{ModernLevel, Settings};
 
 use super::LampAtlas;
 use super::book::SMALLEST_BUFFER;
-use super::shadow_mask::{AO_PIXELS, MASK_PASS_DEF, ShadowMask, ao_rows_from, cast_shadows, mask_height};
+use super::shadow_mask::{AO_PIXELS, PASS_BINDINGS_DEF, ScreenTexture, ao_rows_from, mask_height};
 use crate::gpu::screen_pass::{PassUniforms, PassView, ViewBindGroups, add_view_pass, follow_view_pass, mip_view, modern_level, tag_pass_views};
 use crate::gpu::shaders::add_shaders;
 use crate::gpu::stage_encoder::{BeforeMain, BeforeMainPasses, StageEncoder};
@@ -64,7 +64,7 @@ impl Plugin for ScreenAoPlugin {
             .init_gpu_resource::<PassUniforms<AoParams>>()
             .add_systems(RenderStartup, init_ao_pipeline)
             .add_systems(Render, prepare_screen_ao.in_set(RenderSystems::PrepareResources))
-            .add_systems(Core3d, shade_ao.in_set(BeforeMainPasses).after(cast_shadows));
+            .add_systems(Core3d, shade_ao.in_set(BeforeMainPasses));
     }
 }
 
@@ -194,13 +194,13 @@ impl StepPipeline {
         Self::queue_with(cache, shader, entry, layout, None)
     }
 
-    /// `book`: a second group holding the lamp book, read as the shadow mask pass reads it.
+    /// `book`: a second group holding the lamp book, read as the lamp screen pass reads it.
     fn queue_with(cache: &PipelineCache, shader: Handle<Shader>, entry: &'static str, layout: BindGroupLayoutDescriptor, book: Option<&BindGroupLayoutDescriptor>) -> Self {
         let id = cache.queue_compute_pipeline(ComputePipelineDescriptor {
             label: Some(entry.into()),
             layout: [Some(layout.clone()), book.cloned()].into_iter().flatten().collect(),
             shader,
-            shader_defs: vec![MASK_PASS_DEF.into()],
+            shader_defs: vec![PASS_BINDINGS_DEF.into()],
             entry_point: Some(entry.into()),
             ..Default::default()
         });
@@ -227,7 +227,7 @@ pub(super) struct AoPipeline {
 
 fn init_ao_pipeline(mut commands: Commands, cache: Res<PipelineCache>, device: Res<RenderDevice>) {
     let read = || binding_types::storage_buffer_read_only_sized(false, None);
-    let book = BindGroupLayoutDescriptor::new(BOOK_LABEL, &BindGroupLayoutEntries::with_indices(ShaderStages::COMPUTE, ((3, read()), (12, read()), (13, read()))));
+    let book = BindGroupLayoutDescriptor::new(BOOK_LABEL, &BindGroupLayoutEntries::with_indices(ShaderStages::COMPUTE, ((3, read()), (12, read()), (13, read()), (14, read()), (15, read()))));
     let queued = |step: Step| StepPipeline::queue(&cache, AO_SHADER, step.entry(), step.layout());
     let occlusion = StepPipeline::queue_with(&cache, AO_SHADER, Step::Occlusion.entry(), Step::Occlusion.layout(), Some(&book));
     let no_book = device.create_buffer(&BufferDescriptor { label: Some(BOOK_LABEL), size: SMALLEST_BUFFER as u64, usage: BufferUsages::STORAGE, mapped_at_creation: false });
@@ -308,9 +308,9 @@ pub(super) fn shade_ao(
     cache: Res<PipelineCache>,
     pipeline: Res<AoPipeline>,
     (view_uniforms, params): (Res<ViewUniforms>, Res<PassUniforms<AoParams>>),
-    (mask, images): (Res<ShadowMask>, Res<RenderAssets<GpuImage>>),
+    (mask, images): (Res<ScreenTexture>, Res<RenderAssets<GpuImage>>),
     (atlas, storage): (Res<LampAtlas>, Res<RenderAssets<GpuShaderBuffer>>),
-    mut book_group: Local<Option<([BufferId; 3], BindGroup)>>,
+    mut book_group: Local<Option<([BufferId; 5], BindGroup)>>,
     mut view_groups: Local<ViewBindGroups<(TextureId, TextureViewId, TextureViewId, TextureId, TextureId, BufferId, BufferId), AoGroups>>,
     mut stage: ResMut<StageEncoder<BeforeMain>>,
     ctx: RenderContext,
@@ -370,11 +370,12 @@ pub(super) fn shade_ao(
             ),
         }
     });
-    let book_buffers = atlas.book.as_ref().and_then(|book| Some([storage.get(&book.book)?, storage.get(&book.lists)?, storage.get(&book.states)?].map(|gpu| &gpu.buffer)));
-    let [book, lists, states] = book_buffers.unwrap_or([&pipeline.no_book; 3]);
-    let book_ids = [book.id(), lists.id(), states.id()];
+    let book_buffers = atlas.book.as_ref().and_then(|book| Some([storage.get(&book.book)?, storage.get(&book.lists)?, storage.get(&book.states)?, storage.get(&book.screen_tiles)?, storage.get(&book.screen_blocks)?].map(|gpu| &gpu.buffer)));
+    let bound = book_buffers.unwrap_or([&pipeline.no_book; 5]);
+    let book_ids = bound.map(Buffer::id);
     if book_group.as_ref().is_none_or(|(held, _)| *held != book_ids) {
-        let entries = BindGroupEntries::with_indices(((3, book.as_entire_binding()), (12, lists.as_entire_binding()), (13, states.as_entire_binding())));
+        let [book, lists, states, tiles, blocks] = bound.map(|buffer| buffer.as_entire_binding());
+        let entries = BindGroupEntries::with_indices(((3, book), (12, lists), (13, states), (14, tiles), (15, blocks)));
         *book_group = Some((book_ids, device.create_bind_group(BOOK_LABEL, &cache.get_bind_group_layout(&pipeline.book), &entries)));
     }
     let Some((_, book_group)) = book_group.as_ref() else { return };

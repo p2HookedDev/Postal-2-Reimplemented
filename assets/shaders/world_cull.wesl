@@ -22,12 +22,10 @@ struct CullView {
     planes: array<vec4<f32>, 6>,
     first_args: u32,
     first_count: u32,
-    casters_only: u32,
     view_volumes: u32,
     seen_zones: array<vec4<u32>, 2>,
 }
 
-const CASTS: u32 = 1u;
 const ZONED: u32 = 2u;
 const UNDRAWN: u32 = 4u;
 // A floor or wall flush with a portal lies on its volume's plane; rounding must not put it outside.
@@ -99,10 +97,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let chunk = &chunks[id.x];
-    if view.casters_only != 0u && ((*chunk).flags & CASTS) == 0u {
-        return;
-    }
-    if view.casters_only == 0u && ((*chunk).flags & UNDRAWN) != 0u {
+    if ((*chunk).flags & UNDRAWN) != 0u {
         return;
     }
     for (var i = 0u; i < 6u; i++) {

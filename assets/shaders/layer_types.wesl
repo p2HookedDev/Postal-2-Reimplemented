@@ -47,8 +47,8 @@ struct LayerIndices {
     lamp_book: u32,
     lamp_lists: u32,
     lamp_states: u32,
-    mover_tiles: u32,
-    direction_cells: u32,
+    screen_tiles: u32,
+    screen_blocks: u32,
     decal_bins: u32,
 }
 

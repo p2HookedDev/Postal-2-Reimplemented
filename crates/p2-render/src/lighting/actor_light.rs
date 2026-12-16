@@ -12,7 +12,7 @@ use bevy::mesh::{Mesh, Mesh3d, MeshTag, MeshVertexAttribute, MeshVertexBufferLay
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MeshMaterial3d, StandardMaterial};
 use bevy::reflect::Reflect;
 use bevy::render::render_resource::{RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
-use bevy::shader::{Shader, ShaderDefVal, ShaderRef};
+use bevy::shader::{Shader, ShaderRef};
 use p2_math::{Bounds, Rotator, Vector};
 use p2_assets::{Model, StaticMesh, StaticMeshInstance};
 use p2_render_cpu::{HardwareKind, HardwareLight, LightEffect, MeshLight, MeshPlacement, VertexLight, Walls, actor_ambient, ambient_glow, hardware_ambient, leaf_lights, leaves_ambient, relevant_lights, static_mesh_light};
@@ -31,7 +31,7 @@ use bevy::transform::components::Transform;
 use crate::world::scene::SectionView;
 use crate::world::level_collision::{LevelCollision, StaticCollision};
 use crate::world::shader_layers::{Layers, ShaderLayers};
-use crate::gpu::shaders::{Mark, ShaderDef, add_material, apply_marks};
+use crate::gpu::shaders::{Mark, add_material, apply_marks, is_main};
 
 use p2_render_cpu::MAX_HARDWARE_LIGHTS;
 use crate::gpu::shaders::SkyKey;
@@ -377,7 +377,7 @@ fn glow_vertices(light: &[VertexLight], [zr, zg, zb]: [f32; 3]) -> VertexColors 
 }
 
 pub(crate) fn glow_vertex(descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef) {
-    let main = !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from(ShaderDef::PrepassPipeline));
+    let main = is_main(descriptor);
     let Ok(zone_tint) = layout.0.get_layout(&[ATTRIBUTE_ZONE_TINT.at_shader_location(8)]) else { return };
     let Some(buffer) = descriptor.vertex.buffers.first_mut().filter(|_| main && layout.0.contains(Mesh::ATTRIBUTE_COLOR)) else { return };
     buffer.attributes.extend(zone_tint.attributes);

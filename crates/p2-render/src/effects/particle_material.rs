@@ -31,8 +31,7 @@ use p2_host::settings::{ModernLevel, Settings};
 use crate::effects::particle_draw::ParticleDrawSystems;
 use crate::effects::particle_frame::DrawnParticles;
 use crate::gpu::shaders::{add_libraries, add_shaders, stage_defs};
-use crate::lighting::lamps::AddedMaterials;
-use crate::shadows::sun_levels::SunLevelAtlas;
+use crate::lighting::lamps::{AddedMaterials, PoolBound, PoolReads, follow_pool};
 use crate::world::scene::SectionView;
 use crate::world::view::{AnimatedMaterials, SectionMaterial, cull_for};
 
@@ -44,7 +43,7 @@ pub(crate) const PARTICLE_SPRITES: Handle<ShaderBuffer> = uuid_handle!("3b8e5f1a
 
 pub(crate) const RECORD_WORDS: usize = 20;
 
-/// `sun_levels.wesl` reads the material's bindings 5 and 6.
+/// The sun lookup reads the material's bindings 137, 138, 142 and 143, with no caster search.
 pub(crate) const PARTICLE_LEVELS: &str = "P2_PARTICLE_LEVELS";
 
 pub struct ParticlePlugin;
@@ -58,13 +57,14 @@ impl Plugin for ParticlePlugin {
         }
         add_libraries(app);
         add_shaders(app, [FILE]);
-        let sprites = ShaderBuffer::new(vec![[0u32; RECORD_WORDS]], RenderAssetUsages::default());
+        let sprites = ShaderBuffer::new(vec![[0u32; RECORD_WORDS]], RenderAssetUsages::RENDER_WORLD);
         if let Err(error) = app.world_mut().resource_mut::<Assets<ShaderBuffer>>().insert(PARTICLE_SPRITES.id(), sprites) {
             bevy::log::error!("particle sprite buffer: {error}");
         }
         app.add_plugins(MaterialPlugin::<ParticleMaterial>::default());
+        follow_pool::<ParticleMaterial>(app);
         app.sub_app_mut(RenderApp).add_systems(Render, warm_light_siblings.in_set(RenderSystems::Queue));
-        app.init_resource::<Settings>().add_systems(PostUpdate, (follow_modern_levels, follow_sun_levels, follow_projector_textures).before(AssetEventSystems));
+        app.init_resource::<Settings>().add_systems(PostUpdate, (follow_modern_levels, follow_projector_textures).before(AssetEventSystems));
     }
 }
 
@@ -80,11 +80,6 @@ fn follow_projector_textures(
         known.clone_from(&projectors.textures);
     }
     added.refresh(changed, &mut materials, |material| material.projector_textures != projectors.textures, |material| material.projector_textures.clone_from(&projectors.textures));
-}
-
-fn follow_sun_levels(atlas: Option<Res<SunLevelAtlas>>, mut added: AddedMaterials<ParticleMaterial>, mut materials: ResMut<Assets<ParticleMaterial>>) {
-    let Some(atlas) = atlas else { return };
-    added.refresh(atlas.is_changed(), &mut materials, |material| material.sun_levels != atlas.image, |material| material.sun_levels.clone_from(&atlas.image));
 }
 
 const SOFT_UNITS_PER_LEVEL: f32 = 6.0;
@@ -181,12 +176,16 @@ pub struct ParticleMaterial {
     pub params: ParticleParams,
     #[storage(4, read_only)]
     pub sprites: Handle<ShaderBuffer>,
-    #[texture(5)]
-    #[sampler(6)]
-    pub sun_levels: Option<Handle<Image>>,
     #[texture(7, dimension = "2d_array")]
     #[sampler(8)]
     pub projector_textures: Option<Handle<Image>>,
+    #[storage(137, read_only)]
+    pub(crate) pool_lists: Handle<ShaderBuffer>,
+    #[storage(138, read_only)]
+    pub(crate) pool_states: Handle<ShaderBuffer>,
+    #[texture(142)]
+    #[sampler(143)]
+    pub(crate) pool: Option<Handle<Image>>,
     pub style: DrawStyle,
     pub depth: ParticleDepth,
     pub soft_edge: bool,
@@ -235,7 +234,7 @@ impl ParticleMaterial {
             uv: UV_IDENTITY,
         };
         let soft_edge = props.use_direction_as == DirectionUsage::None && props.draw_style != DrawStyle::Regular;
-        Self { texture, params, sprites: PARTICLE_SPRITES, sun_levels: None, projector_textures: None, style: props.draw_style, depth: ParticleDepth { test: props.z_test, write: props.z_write }, soft_edge, light: sprite_light(props.draw_style, "", props.use_direction_as), sky: false, shape: ParticleShape::Sprites }
+        Self { params, style: props.draw_style, depth: ParticleDepth { test: props.z_test, write: props.z_write }, soft_edge, light: sprite_light(props.draw_style, "", props.use_direction_as), ..Self::sprite(texture, SpriteBlend::Opaque) }
     }
 
     pub(crate) fn sprite(texture: Handle<Image>, blend: SpriteBlend) -> Self {
@@ -247,7 +246,17 @@ impl ParticleMaterial {
             SpriteBlend::Modulated => (DrawStyle::Modulated, 0.0, 0),
         };
         let params = ParticleParams { style: style as u32, alpha_ref, alpha_test, blend_frames: 0, fogged: 1, soft: 0.0, lit: 0, uv: UV_IDENTITY };
-        Self { texture, params, sprites: PARTICLE_SPRITES, sun_levels: None, projector_textures: None, style, depth: ParticleDepth::TESTED, soft_edge: false, light: SpriteLight::SelfLit, sky: false, shape: ParticleShape::Sprites }
+        Self { texture, params, sprites: PARTICLE_SPRITES, projector_textures: None, pool_lists: Handle::default(), pool_states: Handle::default(), pool: None, style, depth: ParticleDepth::TESTED, soft_edge: false, light: SpriteLight::SelfLit, sky: false, shape: ParticleShape::Sprites }
+    }
+}
+
+impl PoolBound for ParticleMaterial {
+    fn pool_reads(&self) -> PoolReads {
+        PoolReads { lists: self.pool_lists.clone(), states: self.pool_states.clone(), atlas: self.pool.clone() }
+    }
+
+    fn bind_pool(&mut self, reads: &PoolReads) {
+        (self.pool_lists, self.pool_states, self.pool) = (reads.lists.clone(), reads.states.clone(), reads.atlas.clone());
     }
 }
 

@@ -1,7 +1,6 @@
 use std::any::TypeId;
 use std::num::NonZero;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::app::{App, Plugin};
 use bevy::asset::uuid::Uuid;
@@ -29,7 +28,7 @@ use bevy::pbr::{
     LIGHTMAPS_PER_SLAB,
     MeshFlags, MeshPipeline, MeshPipelineKey,
     MeshTransforms, MeshUniform, PreparedMaterial, PrepassFragmentShader, PrepassPipeline, PrepassVertexShader, SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup, SetPrepassEmptyMaterialBindGroup, SetPrepassViewBindGroup,
-    SetPrepassViewEmptyBindGroup, Shadow, ViewKeyCache, ViewKeyPrepassCache, alpha_mode_pipeline_key,
+    SetPrepassViewEmptyBindGroup, ViewKeyCache, ViewKeyPrepassCache, alpha_mode_pipeline_key,
 };
 use bevy::platform::collections::HashMap;
 use bevy::render::erased_render_asset::ErasedRenderAssets;
@@ -66,16 +65,13 @@ mod build;
 mod queue;
 mod cull;
 mod draw;
-mod level;
-use bevy::render::render_resource::CachedRenderPipelineId;
-use crate::shadows::sun_levels::SunLevelFrame;
 use buffers::{
-    CullBuffers, casts_shadow, chunk_table, cull_buffers, cull_pipeline, lightmap_arrays_usable, lightmap_slots, mesh_bind_groups,
+    CullBuffers, chunk_table, cull_buffers, cull_pipeline, lightmap_arrays_usable, lightmap_slots, mesh_bind_groups,
     prepass_reads_material, push_u32s, section_uniform,
 };
 use build::{extract_modified_meshes, rebuild_if_stale};
 use queue::queue_world;
-use cull::prepare_world_views;
+use cull::{cull_views, prepare_world_views};
 use draw::{DrawWorld, DrawWorldDepthOnly, DrawWorldPrepass};
 
 const CELL: f32 = 2048.0;
@@ -85,7 +81,6 @@ const VIEW_SIZE: u64 = 144;
 const ARGS_SIZE: u64 = 20;
 const COUNT_SIZE: u64 = 4;
 const WORKGROUP: u32 = 64;
-const CASTS: u32 = 1;
 const ZONED: u32 = 2;
 const UNDRAWN: u32 = 4;
 const WAIT_LOG_FRAMES: u32 = 300;
@@ -153,10 +148,6 @@ pub struct WorldSection {
     pub drawn: bool,
     pub zones: Option<Vec<u8>>,
 }
-
-#[derive(Resource, Clone, Copy, Default, ExtractResource)]
-#[extract_app(RenderApp)]
-pub struct WorldCasts(pub bool);
 
 #[derive(Resource, Clone, Copy, PartialEq, Eq, ExtractResource)]
 #[extract_app(RenderApp)]
@@ -279,16 +270,6 @@ impl WorldTargets<'_, '_> {
 #[extract_app(RenderApp)]
 pub struct WorldCamera;
 
-#[derive(Resource, Clone, Default, ExtractResource)]
-#[extract_app(RenderApp)]
-pub struct StaticShadowsStale(pub Arc<AtomicBool>);
-
-impl StaticShadowsStale {
-    pub fn mark(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
 #[derive(Component)]
 pub(crate) struct WorldBucketIndex(usize);
 
@@ -320,7 +301,6 @@ struct Bucket {
     slabs: MeshSlabs,
     index_format: IndexFormat,
     mask: bool,
-    casts: bool,
     first_draw: u32,
     draws: u32,
     mesh_group: usize,
@@ -354,7 +334,6 @@ pub(crate) struct WorldPass {
     pipeline: Option<(BindGroupLayoutDescriptor, CachedComputePipelineId)>,
     queued: HashMap<RetainedViewEntity, (MeshPipelineKey, Option<MeshPipelineKey>)>,
     waited_frames: u32,
-    level: level::LevelDraw,
 }
 
 #[derive(Resource, Default)]
@@ -364,7 +343,7 @@ pub struct WorldPassPlugin;
 
 impl Plugin for WorldPassPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<WorldDraws>().init_resource::<WorldAssets>().init_resource::<WorldSeenZones>().init_resource::<WorldZoneVolumes>().init_resource::<WorldCasts>();
+        app.init_resource::<WorldDraws>().init_resource::<WorldAssets>().init_resource::<WorldSeenZones>().init_resource::<WorldZoneVolumes>();
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
@@ -373,7 +352,6 @@ impl Plugin for WorldPassPlugin {
             ExtractResourcePlugin::<WorldDraws>::default(),
             ExtractResourcePlugin::<WorldSeenZones>::default(),
             ExtractResourcePlugin::<WorldZoneVolumes>::default(),
-            ExtractResourcePlugin::<WorldCasts>::default(),
             ExtractComponentPlugin::<WorldCamera>::default(),
         ));
     }
@@ -388,14 +366,12 @@ impl Plugin for WorldPassPlugin {
             .add_render_command::<Opaque3dPrepass, DrawWorldPrepass>()
             .add_render_command::<Opaque3dPrepass, DrawWorldDepthOnly>()
             .add_render_command::<AlphaMask3dPrepass, DrawWorldPrepass>()
-            .add_render_command::<Shadow, DrawWorldPrepass>()
-            .add_render_command::<Shadow, DrawWorldDepthOnly>()
             .add_systems(ExtractSchedule, extract_modified_meshes)
             .add_systems(Render, queue_world.in_set(RenderSystems::QueueMeshes))
             .add_systems(Render, prepare_world_views.in_set(RenderSystems::PrepareResources))
             .add_systems(
                 Core3d,
-                level::cull_and_draw_level
+                cull_views
                     .before(Core3dSystems::Prepass)
                     .before(bevy::pbr::per_view_shadow_pass::<{ bevy::pbr::EARLY_SHADOW_PASS }>)
                     .before(bevy::pbr::shared_shadow_pass::<{ bevy::pbr::EARLY_SHADOW_PASS }>),
@@ -407,7 +383,7 @@ impl Plugin for WorldPassPlugin {
 mod tests {
     use super::*;
     use super::buffers::world_center_half;
-    use super::cull::{Planes, view_planes};
+    use super::cull::view_planes;
     use bevy::asset::RenderAssetUsages;
     use bevy::camera::CameraProjection;
 
@@ -444,7 +420,7 @@ mod tests {
     #[test]
     fn planes_keep_what_the_camera_sees_and_drop_what_is_behind_it() {
         let clip = bevy::camera::PerspectiveProjection { near: 1.0, ..Default::default() }.get_clip_from_view();
-        let planes = view_planes(clip, Planes::Frustum);
+        let planes = view_planes(clip);
         let seen = |point: Vec3| planes.iter().all(|plane| plane.truncate().dot(point) + plane.w >= 0.0);
         assert!(seen(Vec3::new(0.0, 0.0, -100.0)));
         assert!(seen(Vec3::new(0.0, 0.0, -100_000.0)));

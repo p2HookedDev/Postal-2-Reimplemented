@@ -2,7 +2,7 @@ import bevy_pbr::render::mesh_view_bindings::{view, lights};
 import package::p2_render::color::{blood_body, to_display, to_linear};
 import package::p2_render::depth_surface::{eye_distance, normal_at, on_surface, world_at};
 import package::p2_render::sun_shadow::{sun_index, sun_map_visibility};
-import package::p2_render::sun_levels::LevelSource;
+import package::p2_render::lamp_book::particle_book;
 
 struct Droplet {
     place: vec4<f32>,
@@ -235,7 +235,7 @@ fn lit(in: DropletOutput) -> vec3<f32> {
     let sun = sun_index();
     if in.light.w > 0.0 && sun < lights.n_directional_lights {
         let to_sun = lights.directional_lights[sun].direction_to_light;
-        let seen = sun_map_visibility(LevelSource(0u, 0u), sun, vec4(in.world, 1.0), to_sun, in.position.xy);
+        let seen = sun_map_visibility(particle_book(), sun, in.world, to_sun);
         light = min(light + to_display(lights.directional_lights[sun].color.rgb) * (seen * in.light.w), vec3(LIGHT_LIMIT));
     }
     return to_linear(in.colour.rgb * light);

@@ -4,10 +4,9 @@ use bevy::asset::{AssetApp, Assets, Handle};
 use bevy::mesh::{Mesh, MeshVertexBufferLayoutRef};
 use bevy::pbr::{Material, MaterialPlugin, MeshPipelineKey};
 use bevy::render::RenderApp;
-use bevy::render::render_resource::{BlendComponent, BlendFactor, BlendOperation, CompareFunction, PolygonMode, RenderPipelineDescriptor, TextureFormat};
+use bevy::render::render_resource::{BlendComponent, BlendFactor, BlendOperation, CompareFunction, PolygonMode, RenderPipelineDescriptor};
 use bevy::render::renderer::RenderDevice;
 use bevy::render::settings::WgpuFeatures;
-use bevy::light::ShadowFilteringMethod;
 use bevy::shader::{Shader, ShaderDefVal, ValidateShader};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
@@ -15,7 +14,6 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::post::reflections::{LayersHeld, write_class_in_prepass};
-use crate::shadows::sun_levels::atlas_format;
 use crate::world::shader_layers::{PassState, ShaderLayers};
 
 /// Whether the device draws triangles as lines; a pipeline asking for it without the feature fails to build.
@@ -64,10 +62,8 @@ const PROJECTOR_FILE: &str = "projector.wesl";
 const SKY_VERTEX_FILE: &str = "sky_vertex.wesl";
 pub(crate) const GLOW_VERTEX_FILE: &str = "glow_vertex.wesl";
 pub(crate) const LAYER_TYPES_FILE: &str = "layer_types.wesl";
-const SUN_LEVELS_FILE: &str = "sun_levels.wesl";
 const PROJECTOR_SHADER: Handle<Shader> = shader_handle(PROJECTOR_FILE);
 const SKY_VERTEX_SHADER: Handle<Shader> = shader_handle(SKY_VERTEX_FILE);
-const SUN_LEVELS_SHADER: Handle<Shader> = shader_handle(SUN_LEVELS_FILE);
 const LAMP_LOOP_FILE: &str = "lamp_loop.wesl";
 const LAMP_LOOP_SHADER: Handle<Shader> = shader_handle(LAMP_LOOP_FILE);
 
@@ -87,9 +83,11 @@ impl Plugin for ShaderLibraryPlugin {
             "relief.wesl",
             "shadow_common.wesl",
             "sun_shadow.wesl",
+            "sun_leaves.wesl",
             "material_tables.wesl",
             "lamp_book.wesl",
             "lamp_tiles.wesl",
+            "page_marks.wesl",
             "lamp_pages.wesl",
             "lamp_cache.wesl",
             LAMP_LOOP_FILE,
@@ -107,7 +105,6 @@ impl Plugin for ShaderLibraryPlugin {
             "material_layers.wesl",
             LAYER_TYPES_FILE,
             "depth_surface.wesl",
-            SUN_LEVELS_FILE,
             "sky_view.wesl",
             SKY_VERTEX_FILE,
             "mesh_vertex.wesl",
@@ -123,11 +120,10 @@ impl Plugin for ShaderLibraryPlugin {
         }
         let features = app.world().get_resource::<RenderDevice>().map_or(WgpuFeatures::empty(), RenderDevice::features);
         let half_floats = features.contains(WgpuFeatures::SHADER_F16);
-        let sun_levels_packed = atlas_format(features) == TextureFormat::Rgba8Unorm;
         let subgroups = features.contains(WgpuFeatures::SUBGROUP);
         WIRE_FILL.store(features.contains(WgpuFeatures::POLYGON_MODE_LINE), Ordering::Relaxed);
         let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
-        for (handle, def, on) in [(PROJECTOR_SHADER, ShaderDef::HalfFloats, half_floats), (SUN_LEVELS_SHADER, ShaderDef::SunLevelsPacked, sun_levels_packed), (LAMP_LOOP_SHADER, ShaderDef::SubgroupLamps, subgroups)] {
+        for (handle, def, on) in [(PROJECTOR_SHADER, ShaderDef::HalfFloats, half_floats), (LAMP_LOOP_SHADER, ShaderDef::SubgroupLamps, subgroups)] {
             if let Some(mut shader) = shaders.get_mut(handle.id()) {
                 shader.shader_defs.push(ShaderDefVal::Bool(def.name().into(), on));
             }
@@ -154,14 +150,6 @@ where
     app.add_plugins(MaterialPlugin::<M>::default());
 }
 
-pub(crate) fn shadow_filter_def(filter: ShadowFilteringMethod) -> &'static str {
-    match filter {
-        ShadowFilteringMethod::Hardware2x2 => "SHADOW_FILTER_METHOD_HARDWARE_2X2",
-        ShadowFilteringMethod::Gaussian => "SHADOW_FILTER_METHOD_GAUSSIAN",
-        ShadowFilteringMethod::Temporal => "SHADOW_FILTER_METHOD_TEMPORAL",
-    }
-}
-
 #[cfg(test)]
 pub(crate) fn shader_const(source: &str, name: &str) -> f64 {
     let head = format!("const {name}:");
@@ -186,18 +174,16 @@ pub(crate) enum ShaderDef {
     PoolMirror,
     GlassMirror,
     ScreenSun,
+    ScreenLamps,
     CachedLamps,
     RetailLight,
     DebugViews,
     ActorShading,
-    SunLevelsPacked,
     OverlayActor,
-    ShadowSharper,
-    ShadowSofter,
-    ShadowContactHardening,
     CombinerStages,
     SubgroupLamps,
     ClipDistances,
+    PageBounds,
 }
 
 impl ShaderDef {
@@ -212,18 +198,16 @@ impl ShaderDef {
             Self::PoolMirror => "POOL_MIRROR",
             Self::GlassMirror => "GLASS_MIRROR",
             Self::ScreenSun => "SCREEN_SUN",
+            Self::ScreenLamps => "SCREEN_LAMPS",
             Self::CachedLamps => "CACHED_LAMPS",
             Self::RetailLight => "RETAIL_LIGHT",
             Self::DebugViews => "DEBUG_VIEWS",
             Self::ActorShading => "ACTOR_SHADING",
-            Self::SunLevelsPacked => "SUN_LEVELS_PACKED",
             Self::OverlayActor => "OVERLAY_ACTOR",
-            Self::ShadowSharper => "SHADOW_SHARPER",
-            Self::ShadowSofter => "SHADOW_SOFTER",
-            Self::ShadowContactHardening => "SHADOW_CONTACT_HARDENING",
             Self::CombinerStages => "COMBINER_STAGES",
             Self::SubgroupLamps => "SUBGROUP_LAMPS",
             Self::ClipDistances => "CLIP_DISTANCES",
+            Self::PageBounds => "PAGE_BOUNDS",
         }
     }
 }
@@ -244,7 +228,6 @@ pub struct SkyKey {
     pub pass: PassState,
     pub debug: DebugShading,
     pub overlay: bool,
-    pub shadow_softness: u8,
     pub stages: bool,
 }
 
@@ -258,7 +241,6 @@ impl SkyKey {
             pass: PassState::default(),
             debug: if crate::post::debug_view::debug_view_on(modern_flag) { DebugShading::Compiled } else { DebugShading::Off },
             overlay: false,
-            shadow_softness: crate::modern::shadow_softness(modern_flag),
             stages: false,
         }
     }
@@ -289,14 +271,22 @@ pub(crate) enum Mark {
     PoolMirror,
     GlassMirror,
     EarlyDepth,
-    ScreenSun,
+    ScreenSun(Prepassed),
+    ScreenLamps,
     RetailLight,
     DebugViews,
     Class(LayersHeld),
     Sky,
     Overlay,
-    ShadowSoftness,
     Stages,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Prepassed {
+    Own,
+    /// Read only where one side is drawn: the prepass turns a two-sided back face's normal, actor light does not.
+    OneSided,
+    Coplanar,
 }
 
 impl Mark {
@@ -308,12 +298,12 @@ impl Mark {
         Self::PoolMirror,
         Self::GlassMirror,
         Self::EarlyDepth,
-        Self::ScreenSun,
+        Self::ScreenSun(Prepassed::Own),
+        Self::ScreenLamps,
         Self::RetailLight,
         Self::DebugViews,
         Self::Class(LayersHeld::Alone),
         Self::Sky,
-        Self::ShadowSoftness,
         Self::Stages,
     ];
     pub(crate) const ACTOR: &'static [Self] = &[
@@ -323,15 +313,16 @@ impl Mark {
         Self::Class(LayersHeld::InActorShading),
         Self::PoolMirror,
         Self::EarlyDepth,
+        Self::ScreenSun(Prepassed::OneSided),
         Self::DebugViews,
         Self::Sky,
         Self::Overlay,
-        Self::ShadowSoftness,
         Self::Stages,
     ];
     pub(crate) const TERRAIN: &'static [Self] =
-        &[Self::NoNormalMap, Self::BothSides, Self::PoolMirror, Self::ScreenSun, Self::RetailLight, Self::DebugViews, Self::Sky, Self::ShadowSoftness];
-    pub(crate) const TERRAIN_LAYER: &'static [Self] = &[Self::Pass, Self::NoNormalMap, Self::PoolMirror, Self::RetailLight, Self::DebugViews, Self::Sky, Self::ShadowSoftness, Self::Stages];
+        &[Self::NoNormalMap, Self::BothSides, Self::PoolMirror, Self::ScreenSun(Prepassed::Own), Self::RetailLight, Self::DebugViews, Self::Sky];
+    pub(crate) const TERRAIN_LAYER: &'static [Self] =
+        &[Self::Pass, Self::NoNormalMap, Self::PoolMirror, Self::ScreenSun(Prepassed::Coplanar), Self::RetailLight, Self::DebugViews, Self::Sky, Self::Stages];
     pub(crate) const DECALS: &'static [Self] = &[Self::NoNormalMap, Self::Sky, Self::Stages];
 }
 
@@ -341,19 +332,33 @@ pub(crate) fn apply_marks(descriptor: &mut RenderPipelineDescriptor, mesh_key: M
             Mark::Pass => apply_pass(descriptor, key.pass),
             Mark::NoNormalMap => unmark_normal_map(descriptor),
             Mark::BothSides => cast_both_sides(descriptor, mesh_key),
-            Mark::SeeThrough => mark_see_through(descriptor, mesh_key),
-            Mark::PoolMirror => mark_pool_mirror(descriptor, mesh_key, key),
+            Mark::SeeThrough => push_fragment_def(descriptor, is_alpha_blend(mesh_key), ShaderDef::SeeThrough),
+            Mark::PoolMirror => push_fragment_def(descriptor, pool_mirror(mesh_key, key), ShaderDef::PoolMirror),
             Mark::GlassMirror => mark_glass_mirror(descriptor, mesh_key, key),
             Mark::EarlyDepth => test_depth_early(descriptor, mesh_key, key),
-            Mark::ScreenSun => mark_screen_sun(descriptor, mesh_key, key),
-            Mark::RetailLight => mark_retail_light(descriptor, key),
-            Mark::DebugViews => mark_debug_views(descriptor, key),
+            Mark::ScreenSun(prepassed) => mark_over_screen(descriptor, mesh_key, key, prepassed, ShaderDef::ScreenSun),
+            Mark::ScreenLamps => mark_over_screen(descriptor, mesh_key, key, Prepassed::Own, ShaderDef::ScreenLamps),
+            Mark::RetailLight => push_fragment_def(descriptor, key.light == LightSource::Retail, ShaderDef::RetailLight),
+            Mark::DebugViews => push_fragment_def(descriptor, key.debug == DebugShading::Compiled, ShaderDef::DebugViews),
             Mark::Class(held) => write_class_in_prepass(descriptor, held),
             Mark::Sky => mark_sky(descriptor, key),
-            Mark::Overlay => mark_overlay(descriptor, key),
-            Mark::Stages => mark_stages(descriptor, key),
-            Mark::ShadowSoftness => mark_shadow_softness(descriptor, key),
+            Mark::Overlay => push_fragment_def(descriptor, key.overlay, ShaderDef::OverlayActor),
+            Mark::Stages => push_fragment_def(descriptor, key.stages, ShaderDef::CombinerStages),
         }
+    }
+}
+
+pub(crate) fn is_main(descriptor: &RenderPipelineDescriptor) -> bool {
+    !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from(ShaderDef::PrepassPipeline))
+}
+
+fn fragment_has(descriptor: &RenderPipelineDescriptor, def: ShaderDef) -> bool {
+    descriptor.fragment.as_ref().is_some_and(|fragment| fragment.shader_defs.contains(&ShaderDefVal::from(def)))
+}
+
+fn push_fragment_def(descriptor: &mut RenderPipelineDescriptor, wanted: bool, def: ShaderDef) {
+    if wanted && let Some(fragment) = descriptor.fragment.as_mut() {
+        fragment.shader_defs.push(def.into());
     }
 }
 
@@ -371,7 +376,7 @@ fn apply_pass(descriptor: &mut RenderPipelineDescriptor, pass: PassState) {
     if pass.wire && WIRE_FILL.load(Ordering::Relaxed) {
         descriptor.primitive.polygon_mode = PolygonMode::Line;
     }
-    let main = !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from(ShaderDef::PrepassPipeline));
+    let main = is_main(descriptor);
     if let Some(depth) = descriptor.depth_stencil.as_mut() {
         if let Some(write) = pass.depth_write {
             depth.depth_write_enabled = Some(write);
@@ -389,9 +394,8 @@ fn mark_sky(descriptor: &mut RenderPipelineDescriptor, key: SkyKey) {
 }
 
 pub(crate) fn sky_vertex(descriptor: &mut RenderPipelineDescriptor) {
-    let prepass = descriptor.vertex.shader_defs.contains(&ShaderDefVal::from(ShaderDef::PrepassPipeline));
+    descriptor.vertex.entry_point = Some(if is_main(descriptor) { "vertex" } else { "prepass_vertex" }.into());
     descriptor.vertex.shader = SKY_VERTEX_SHADER;
-    descriptor.vertex.entry_point = Some(if prepass { "prepass_vertex" } else { "vertex" }.into());
     sky_view_defs(descriptor);
 }
 
@@ -417,23 +421,8 @@ fn unmark_normal_map(descriptor: &mut RenderPipelineDescriptor) {
     }
 }
 
-fn mark_see_through(descriptor: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {
-    if is_alpha_blend(key)
-        && let Some(fragment) = descriptor.fragment.as_mut()
-    {
-        fragment.shader_defs.push(ShaderDef::SeeThrough.into());
-    }
-}
-
-fn mark_pool_mirror(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey) {
-    if key.mirror
-        && !key.sky
-        && mesh_key.msaa_samples() == 1
-        && mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == MeshPipelineKey::BLEND_OPAQUE
-        && let Some(fragment) = descriptor.fragment.as_mut()
-    {
-        fragment.shader_defs.push(ShaderDef::PoolMirror.into());
-    }
+fn pool_mirror(mesh_key: MeshPipelineKey, key: SkyKey) -> bool {
+    key.mirror && !key.sky && mesh_key.msaa_samples() == 1 && mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == MeshPipelineKey::BLEND_OPAQUE
 }
 
 /// Glass blends minus the frame's alpha squared; the negative alpha tells the reflections pass to skip the pixel.
@@ -457,88 +446,36 @@ fn mark_glass_mirror(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPi
     }
 }
 
-fn over_prepass(descriptor: &RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey) -> bool {
-    let main = !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from(ShaderDef::PrepassPipeline));
+fn over_prepass(descriptor: &RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey, prepassed: Prepassed) -> bool {
     let opaque = mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == MeshPipelineKey::BLEND_OPAQUE;
-    main && opaque && !key.sky && mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS)
+    let held = match prepassed {
+        Prepassed::Own => opaque,
+        Prepassed::OneSided => opaque && descriptor.primitive.cull_mode.is_some(),
+        Prepassed::Coplanar => true,
+    };
+    is_main(descriptor) && held && !key.sky && mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS)
 }
 
 fn test_depth_early(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey) {
     let discards = mesh_key.intersects(MeshPipelineKey::MAY_DISCARD | MeshPipelineKey::VISIBILITY_RANGE_DITHER);
-    if discards && over_prepass(descriptor, mesh_key, key)
+    if discards && over_prepass(descriptor, mesh_key, key, Prepassed::Own)
         && let Some(depth) = descriptor.depth_stencil.as_mut()
     {
         depth.depth_write_enabled = Some(false);
     }
 }
 
-fn mark_screen_sun(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey) {
+fn mark_over_screen(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey, prepassed: Prepassed, def: ShaderDef) {
     let screen = mesh_key.contains(MeshPipelineKey::NORMAL_PREPASS) && mesh_key.msaa_samples() == 1;
-    if screen
-        && over_prepass(descriptor, mesh_key, key)
-        && let Some(fragment) = descriptor.fragment.as_mut()
-        && fragment.shader_defs.contains(&ShaderDefVal::from(ShaderDef::Bindless))
-    {
-        fragment.shader_defs.push(ShaderDef::ScreenSun.into());
-    }
+    // A draw without its own depth write and test may sit over another surface's prepass pixel.
+    let own_depth = matches!(prepassed, Prepassed::Coplanar) || (key.pass.depth_write != Some(false) && !key.pass.no_depth_test);
+    let wanted = screen && own_depth && over_prepass(descriptor, mesh_key, key, prepassed) && fragment_has(descriptor, ShaderDef::Bindless);
+    push_fragment_def(descriptor, wanted, def);
 }
 
 pub(crate) fn mark_cached_lamps(descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef) {
-    let main = !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from(ShaderDef::PrepassPipeline));
-    if main
-        && layout.0.contains(Mesh::ATTRIBUTE_COLOR)
-        && let Some(fragment) = descriptor.fragment.as_mut()
-        && fragment.shader_defs.contains(&ShaderDefVal::from(ShaderDef::Bindless))
-    {
-        fragment.shader_defs.push(ShaderDef::CachedLamps.into());
-    }
-}
-
-fn mark_retail_light(descriptor: &mut RenderPipelineDescriptor, key: SkyKey) {
-    if key.light == LightSource::Retail
-        && let Some(fragment) = descriptor.fragment.as_mut()
-    {
-        fragment.shader_defs.push(ShaderDef::RetailLight.into());
-    }
-}
-
-fn mark_debug_views(descriptor: &mut RenderPipelineDescriptor, key: SkyKey) {
-    if key.debug == DebugShading::Compiled
-        && let Some(fragment) = descriptor.fragment.as_mut()
-    {
-        fragment.shader_defs.push(ShaderDef::DebugViews.into());
-    }
-}
-
-/// Every Shadow softness level casts the sun's edges from its size, halved (Sharper) or doubled (Softer).
-pub(crate) fn shadow_softness_defs(softness: u8) -> &'static [ShaderDef] {
-    match softness {
-        0 => &[ShaderDef::ShadowContactHardening, ShaderDef::ShadowSharper],
-        1 => &[ShaderDef::ShadowContactHardening],
-        _ => &[ShaderDef::ShadowContactHardening, ShaderDef::ShadowSofter],
-    }
-}
-
-fn mark_shadow_softness(descriptor: &mut RenderPipelineDescriptor, key: SkyKey) {
-    if let Some(fragment) = descriptor.fragment.as_mut() {
-        fragment.shader_defs.extend(shadow_softness_defs(key.shadow_softness).iter().map(|&def| ShaderDefVal::from(def)));
-    }
-}
-
-fn mark_stages(descriptor: &mut RenderPipelineDescriptor, key: SkyKey) {
-    if key.stages
-        && let Some(fragment) = descriptor.fragment.as_mut()
-    {
-        fragment.shader_defs.push(ShaderDef::CombinerStages.into());
-    }
-}
-
-fn mark_overlay(descriptor: &mut RenderPipelineDescriptor, key: SkyKey) {
-    if key.overlay
-        && let Some(fragment) = descriptor.fragment.as_mut()
-    {
-        fragment.shader_defs.push(ShaderDef::OverlayActor.into());
-    }
+    let wanted = is_main(descriptor) && layout.0.contains(Mesh::ATTRIBUTE_COLOR) && fragment_has(descriptor, ShaderDef::Bindless);
+    push_fragment_def(descriptor, wanted, ShaderDef::CachedLamps);
 }
 
 /// A level's faces look inward, so from the sun a sealed room's roof is a back face.
@@ -553,6 +490,10 @@ mod tests {
     use super::*;
     use bevy::render::render_resource::FragmentState;
 
+    fn world() -> SkyKey {
+        SkyKey { sky: false, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, stages: false }
+    }
+
     #[test]
     fn a_lit_pipeline_keeps_no_normal_map_def() {
         let defs = ["STANDARD_MATERIAL_NORMAL_MAP", "STANDARD_MATERIAL_NORMAL_MAP_UV_B", "VERTEX_UVS"].map(ShaderDefVal::from).to_vec();
@@ -565,14 +506,14 @@ mod tests {
     fn only_an_unblended_world_pipeline_with_the_flag_writes_the_pool_record() {
         let marked = |mesh_key: MeshPipelineKey, key: SkyKey| {
             let mut descriptor = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..Default::default() };
-            mark_pool_mirror(&mut descriptor, mesh_key, key);
+            apply_marks(&mut descriptor, mesh_key, key, &[Mark::PoolMirror]);
             descriptor.fragment.expect("a fragment stage").shader_defs.contains(&ShaderDefVal::from("POOL_MIRROR"))
         };
-        let world = SkyKey { sky: false, mirror: true, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0, stages: false };
+        let world = SkyKey { sky: false, mirror: true, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, stages: false };
         assert!(marked(MeshPipelineKey::BLEND_OPAQUE, world));
         assert!(marked(MeshPipelineKey::BLEND_OPAQUE | MeshPipelineKey::MAY_DISCARD, world));
-        assert!(!marked(MeshPipelineKey::BLEND_OPAQUE, SkyKey { sky: false, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0, stages: false }));
-        assert!(!marked(MeshPipelineKey::BLEND_OPAQUE, SkyKey { sky: true, mirror: true, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0, stages: false }));
+        assert!(!marked(MeshPipelineKey::BLEND_OPAQUE, SkyKey { sky: false, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, stages: false }));
+        assert!(!marked(MeshPipelineKey::BLEND_OPAQUE, SkyKey { sky: true, mirror: true, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, stages: false }));
         for blend in [
             MeshPipelineKey::BLEND_ALPHA,
             MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA,
@@ -582,7 +523,7 @@ mod tests {
             assert!(!marked(blend, world));
         }
         let mut depth_only = RenderPipelineDescriptor::default();
-        mark_pool_mirror(&mut depth_only, MeshPipelineKey::BLEND_OPAQUE, world);
+        apply_marks(&mut depth_only, MeshPipelineKey::BLEND_OPAQUE, world, &[Mark::PoolMirror]);
         assert!(depth_only.fragment.is_none());
     }
 
@@ -599,7 +540,7 @@ mod tests {
             assert_eq!(def, alpha != Some(BlendState::ALPHA_BLENDING.alpha));
             def
         };
-        let glass = SkyKey { sky: false, mirror: true, light: LightSource::Modern, glass: true, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0, stages: false };
+        let glass = SkyKey { sky: false, mirror: true, light: LightSource::Modern, glass: true, pass: PassState::default(), debug: DebugShading::Off, overlay: false, stages: false };
         let over = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE;
         assert!(marked(over | MeshPipelineKey::BLEND_ALPHA, glass));
         assert!(!marked(over | MeshPipelineKey::BLEND_ALPHA, SkyKey { glass: false, ..glass }));
@@ -664,40 +605,71 @@ mod tests {
             test_depth_early(&mut descriptor, mesh_key, key);
             descriptor.depth_stencil.and_then(|depth| depth.depth_write_enabled) == Some(true)
         };
-        let world = SkyKey { sky: false, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0, stages: false };
+        let world = world();
         let prepass = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::BLEND_OPAQUE;
         assert!(!writes(prepass | MeshPipelineKey::MAY_DISCARD, world, &[]));
         assert!(!writes(prepass | MeshPipelineKey::VISIBILITY_RANGE_DITHER, world, &[]));
         assert!(writes(prepass, world, &[]));
         assert!(writes(MeshPipelineKey::BLEND_OPAQUE | MeshPipelineKey::MAY_DISCARD, world, &[]));
         assert!(writes(prepass | MeshPipelineKey::MAY_DISCARD, world, &["PREPASS_PIPELINE"]));
-        assert!(writes(prepass | MeshPipelineKey::MAY_DISCARD, SkyKey { sky: true, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0, stages: false }, &[]));
+        assert!(writes(prepass | MeshPipelineKey::MAY_DISCARD, SkyKey { sky: true, ..world }, &[]));
         assert!(writes(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE | MeshPipelineKey::MAY_DISCARD, world, &[]));
     }
 
     #[test]
-    fn only_the_world_cameras_opaque_and_masked_surfaces_read_the_screen_sun() {
+    fn only_the_world_cameras_opaque_and_masked_surfaces_read_the_screen_sun_and_lamps() {
         use bevy::render::render_resource::VertexState;
-        let marked = |mesh_key: MeshPipelineKey, key: SkyKey, vertex: &[&'static str], fragment: &[&'static str]| {
+        let world = world();
+        let both =MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::BLEND_OPAQUE;
+        let bindless: &[&str] = &["BINDLESS"];
+        for (mark, screen) in [(Mark::ScreenSun(Prepassed::Own), ShaderDef::ScreenSun), (Mark::ScreenLamps, ShaderDef::ScreenLamps)] {
+            let marked = |mesh_key: MeshPipelineKey, key: SkyKey, vertex: &[&'static str], fragment: &[&'static str]| {
+                let mut descriptor = RenderPipelineDescriptor {
+                    vertex: VertexState { shader_defs: vertex.iter().map(|&def| ShaderDefVal::from(def)).collect(), ..Default::default() },
+                    fragment: Some(FragmentState { shader_defs: fragment.iter().map(|&def| ShaderDefVal::from(def)).collect(), ..Default::default() }),
+                    ..Default::default()
+                };
+                apply_marks(&mut descriptor, mesh_key, key, &[mark]);
+                descriptor.fragment.expect("a fragment stage").shader_defs.contains(&ShaderDefVal::from(screen))
+            };
+            assert!(marked(both, world, &[], bindless));
+            assert!(marked(both | MeshPipelineKey::MAY_DISCARD, world, &[], bindless));
+            assert!(!marked(both, world, &[], &[]));
+            assert!(!marked(both, world, &["PREPASS_PIPELINE"], bindless));
+            assert!(!marked(both, SkyKey { sky: true, ..world }, &[], bindless));
+            assert!(!marked(both, SkyKey { pass: PassState { depth_write: Some(false), ..world.pass }, ..world }, &[], bindless));
+            assert!(!marked(both, SkyKey { pass: PassState { no_depth_test: true, ..world.pass }, ..world }, &[], bindless));
+            assert!(!marked(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::BLEND_OPAQUE, world, &[], bindless));
+            assert!(!marked(both | MeshPipelineKey::from_msaa_samples(4), world, &[], bindless));
+            assert!(!marked(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::BLEND_ALPHA, world, &[], bindless));
+        }
+    }
+
+    #[test]
+    fn one_sided_opaque_actors_and_any_terrain_layer_over_the_prepass_read_the_screen_sun() {
+        use bevy::render::render_resource::{Face, PrimitiveState};
+        let marked = |marks: &[Mark], mesh_key: MeshPipelineKey, cull_mode: Option<Face>| {
             let mut descriptor = RenderPipelineDescriptor {
-                vertex: VertexState { shader_defs: vertex.iter().map(|&def| ShaderDefVal::from(def)).collect(), ..Default::default() },
-                fragment: Some(FragmentState { shader_defs: fragment.iter().map(|&def| ShaderDefVal::from(def)).collect(), ..Default::default() }),
+                primitive: PrimitiveState { cull_mode, ..Default::default() },
+                fragment: Some(FragmentState { shader_defs: vec![ShaderDef::Bindless.into()], ..Default::default() }),
                 ..Default::default()
             };
-            mark_screen_sun(&mut descriptor, mesh_key, key);
-            descriptor.fragment.expect("a fragment stage").shader_defs.contains(&ShaderDefVal::from("SCREEN_SUN"))
+            apply_marks(&mut descriptor, mesh_key, world(), marks);
+            fragment_has(&descriptor, ShaderDef::ScreenSun)
         };
-        let world = SkyKey { sky: false, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0, stages: false };
-        let both = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::BLEND_OPAQUE;
-        let bindless: &[&str] = &["BINDLESS"];
-        assert!(marked(both, world, &[], bindless));
-        assert!(marked(both | MeshPipelineKey::MAY_DISCARD, world, &[], bindless));
-        assert!(!marked(both, world, &[], &[]));
-        assert!(!marked(both, world, &["PREPASS_PIPELINE"], bindless));
-        assert!(!marked(both, SkyKey { sky: true, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0, stages: false }, &[], bindless));
-        assert!(!marked(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::BLEND_OPAQUE, world, &[], bindless));
-        assert!(!marked(both | MeshPipelineKey::from_msaa_samples(4), world, &[], bindless));
-        assert!(!marked(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::BLEND_ALPHA, world, &[], bindless));
+        let prepassed = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS;
+        let opaque = prepassed | MeshPipelineKey::BLEND_OPAQUE;
+        assert!(marked(Mark::ACTOR, opaque, Some(Face::Back)));
+        assert!(!marked(Mark::ACTOR, opaque, None));
+        assert!(!marked(Mark::ACTOR, prepassed | MeshPipelineKey::BLEND_ALPHA, Some(Face::Back)));
+        assert!(marked(Mark::TERRAIN_LAYER, prepassed | MeshPipelineKey::BLEND_ALPHA, None));
+        assert!(marked(Mark::TERRAIN_LAYER, opaque, None));
+    }
+
+    #[test]
+    fn only_the_world_marks_read_the_lamp_screen() {
+        let lamp_screen = [Mark::WORLD, Mark::ACTOR, Mark::TERRAIN, Mark::TERRAIN_LAYER, Mark::DECALS].map(|marks| marks.iter().any(|mark| matches!(mark, Mark::ScreenLamps)));
+        assert_eq!(lamp_screen, [true, false, false, false, false]);
     }
 
     #[test]
@@ -734,7 +706,6 @@ mod tests {
         };
         let modern = u32::from(crate::modern::MODERN_ON) | u32::from(crate::modern::POOL_MIRROR);
         assert_eq!(marked(modern | u32::from(DebugView::Lamps.flag_bits())), (true, true));
-        assert_eq!(marked(modern | u32::from(DebugView::CachedLamps.flag_bits())), (true, true));
         assert_eq!(marked(modern), (false, false));
         assert_eq!(marked(u32::from(DebugView::Off.flag_bits())), (false, false));
     }

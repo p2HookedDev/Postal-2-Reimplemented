@@ -17,7 +17,7 @@ pub use lighting::{LightEffect, LightType, MAX_HARDWARE_LIGHTS,
     VertexLight, needs_relight, static_mesh_light, static_mesh_lighting,
 };
 pub use flipbook::FlipbookClock;
-pub use light_map::{light_map_texels, runtime_atlas};
+pub use light_map::{light_map_texels, runtime_atlas, smoothed_shadow};
 pub use fire::FireSim;
 pub use ice::IceSim;
 pub use procedural::{WaterSim, WetClock, WetSim};

@@ -28,7 +28,7 @@ import package::p2_render::color::to_display;
 @if(!PREPASS_PIPELINE)
 import package::p2_render::sun_shadow::{sun_index, sun_map_visibility};
 @if(!PREPASS_PIPELINE)
-import package::p2_render::surface::material_levels;
+import package::p2_render::lamp_book::book_of;
 
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
@@ -38,6 +38,8 @@ import bevy_core_pipeline::oit::draw::oit_draw;
 
 @if(BINDLESS)
 import bevy_pbr::render::mesh_bindings::mesh;
+@if(BINDLESS)
+import package::p2_render::material_tables::terrain_indices;
 
 // Matches `Loose::tints` in `debris.rs`: the linear tint, then the sprite's display colour and the sun's share in `w`.
 struct PieceTint {
@@ -50,7 +52,6 @@ struct DebrisTints {
     at: array<PieceTint>,
 }
 @group(3) @binding(101) var<storage, read> tint_buffers: binding_array<DebrisTints>;
-@group(3) @binding(102) var<storage> tint_indices: array<u32>;
 }
 @else {
 @group(3) @binding(100) var<storage, read> tints: array<PieceTint>;
@@ -67,7 +68,7 @@ fn sunlit(in: VertexOutput, piece: PieceTint) -> vec4<f32> {
         return piece.tint;
     }
     let to_sun = lights.directional_lights[sun].direction_to_light;
-    let seen = sun_map_visibility(material_levels(in), sun, in.world_position, to_sun, in.position.xy);
+    let seen = sun_map_visibility(book_of(in), sun, in.world_position.xyz, to_sun);
     let lit = linear_to_srgb(piece.tint.rgb) + piece.sun.rgb * to_display(lights.directional_lights[sun].color.rgb) * (seen * piece.sun.w);
     return vec4(srgb_to_linear(min(lit, piece.sun.rgb * LIGHT_LIMIT)), piece.tint.a);
 }
@@ -80,7 +81,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     visibility_range_dither(in.position, in.visibility_range_dither);
 
 @if(BINDLESS)
-    let piece = tint_buffers[tint_indices[mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu]].at[get_tag(in.instance_index)];
+    let piece = tint_buffers[terrain_indices[mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu][0]].at[get_tag(in.instance_index)];
 @else
     let piece = tints[get_tag(in.instance_index)];
     var pbr_input = pbr_input_from_standard_material(in, is_front);

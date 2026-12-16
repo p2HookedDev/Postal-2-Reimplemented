@@ -42,6 +42,8 @@ pub struct MeshPlacing<I> {
     pub fixed: Option<Placement>,
     pub only_from: Option<Vec<u8>>,
     pub lod: Option<StaticMeshLod>,
+    /// A fixed mesh's retail `bShadowCast`: only these cast the lamps' and the sun's static shadows.
+    pub shadow_cast: bool,
 }
 
 pub(super) fn placed_box(local: Option<([f32; 3], [f32; 3])>, transform: &Transform) -> Option<([f32; 3], [f32; 3])> {
@@ -140,7 +142,7 @@ fn static_mesh_models(
     let local_box = points_box(mesh.positions.iter().map(|&p| to_bevy(p)));
     let mut unlit: [Vec<(Transform, Option<ZoneCulled>)>; 2] = Default::default();
     let mut shared: Option<Arc<StaticMesh>> = None;
-    for MeshPlacing { transform, instance, placement, floor, follow, fixed, only_from, lod } in placements {
+    for MeshPlacing { transform, instance, placement, floor, follow, fixed, only_from, lod, shadow_cast } in placements {
         let collision = placement.map(|Placement { location, rotation, scale, pre_pivot }| Arc::new(MeshCollision::new(&mesh, location, rotation, scale, pre_pivot)));
         if let Some(Placement { location, rotation, scale, pre_pivot }) = floor {
             parts.floors.push(collision.clone().unwrap_or_else(|| Arc::new(MeshCollision::new(&mesh, location, rotation, scale, pre_pivot))));
@@ -156,7 +158,7 @@ fn static_mesh_models(
                 built = MeshCollision::new(&mesh, location, rotation, scale, pre_pivot);
                 &built
             };
-            for (section, view) in base.iter().zip(&views) {
+            for (section, view) in base.iter().zip(&views).filter(|_| shadow_cast) {
                 if let (AlphaMode::Mask(cutoff @ ..=1.0), Some(image)) = (view.alpha_mode, &view.texture) {
                     let index = parts.lamp_masked.iter().position(|caster| caster.image.id() == image.id()).unwrap_or_else(|| {
                         parts.lamp_masked.push(MaskedCaster { image: image.clone(), cutoff, triangles: Vec::new() });
@@ -172,7 +174,9 @@ fn static_mesh_models(
                 if placed.slot(index).map(|slot| slot as usize).filter(opaque).is_none() {
                     continue;
                 }
-                parts.lamp_casters.push(*triangle);
+                if shadow_cast {
+                    parts.lamp_casters.push(*triangle);
+                }
                 if collision.is_none() {
                     solid.push(*triangle);
                 }
@@ -260,12 +264,12 @@ pub fn resolve_mesh_paths(
         let skins = skins.iter().map(|skin| skin.as_ref().and_then(SkinMaterial::path).and_then(&mut export).unwrap_or((id, 0))).collect();
         let actors = actors
             .into_iter()
-            .map(|MeshPlacing { transform, instance, placement, floor, follow, fixed, only_from, lod }| {
+            .map(|MeshPlacing { transform, instance, placement, floor, follow, fixed, only_from, lod, shadow_cast }| {
                 let instance = instance.map(|(path, lighting)| {
                     let reference = path.and_then(|path| export(&path)).filter(|&(p, _)| p == id).map(|(_, reference)| reference);
                     (reference, lighting)
                 });
-                MeshPlacing { transform, instance, placement, floor, follow, fixed, only_from, lod }
+                MeshPlacing { transform, instance, placement, floor, follow, fixed, only_from, lod, shadow_cast }
             })
             .collect::<Vec<_>>();
         placements.entry((mesh, skins)).or_default().extend(actors);

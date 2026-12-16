@@ -10,7 +10,7 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{Camera, Camera3d, Exposure, RenderTarget};
 use bevy::color::{Color, LinearRgba};
 use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d};
-use bevy::core_pipeline::prepass::DepthPrepass;
+use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::ecs::observer::On;
 use bevy::ecs::schedule::IntoScheduleConfigs;
@@ -29,6 +29,7 @@ use p2_host::settings::{MODERN_GRAPHICS, MODERN_LIQUIDS, Settings};
 use p2_math::{Rotator, Vector};
 use p2_particles::{SpriteParticle, StripPoint};
 use p2_render::lighting::actor_light::LightEnvironment;
+use p2_render::lighting::lamps::LampsPlugin;
 use p2_render::world::frame_facts::FrameFacts;
 use p2_render::world::level_collision::{LevelCollision, StaticCollision};
 use p2_render::world::lightmapped::{BakedLight, LightmappedMaterial, LightmappedPlugin};
@@ -36,6 +37,7 @@ use p2_render::effects::liquids::LiquidsPlugin;
 use p2_render::modern::view_ambient;
 use p2_render::effects::particle_frame::{DrawnActor, DrawnEmitter, DrawnParticles, EmitterShape, Liquid, LiquidRole, Pour};
 use p2_render::world::view::{CASTER_LAYER, SUN_VIEW_LAYER, SceneView, ShownScene};
+use p2_render::world::world_pass::{WorldCamera, WorldPassPlugin};
 use p2_render::{MainPassExtraSystems, RenderFollowSystems};
 use p2_render_cpu::{LightEffect, MeshLight};
 use p2_handoff::FluidType;
@@ -257,7 +259,6 @@ fn blood_scene(ground: Floor, sun_way: Vec3) -> Vec<u8> {
     let sun = DirectionalLight {
         color: Color::LinearRgba(LinearRgba::rgb(1.0, 0.95, 0.85)),
         illuminance: 1.0,
-        shadow_maps_enabled: true,
         affects_lightmapped_mesh_diffuse: false,
         shadow_depth_bias: 0.02,
         ..DirectionalLight::default()
@@ -342,7 +343,7 @@ fn droplets_in_sun_and_shade(particle_light: &str) -> (usize, usize) {
     use p2_render::effects::particle_frame::EmitterLook;
     let mut app = App::new();
     common::headless_renderer(&mut app);
-    app.add_plugins((LightmappedPlugin, ParticleDrawPlugin, GpuParticlesPlugin, DebrisPlugin));
+    app.add_plugins((LightmappedPlugin, ParticleDrawPlugin, GpuParticlesPlugin, DebrisPlugin, LampsPlugin, WorldPassPlugin));
     let light = particle_light.to_owned();
     app.insert_resource(Settings::read(move |query| match query {
         MODERN_GRAPHICS => "True".to_owned(),
@@ -356,7 +357,10 @@ fn droplets_in_sun_and_shade(particle_light: &str) -> (usize, usize) {
     app.insert_resource(ShownScene { lighting: Some(Arc::new(LightEnvironment::new(lights, vec![[0.06, 0.06, 0.07]], 1.0))), ..ShownScene::default() });
     app.insert_resource(FrameFacts { in_play: true, game_step: 1.0 / 60.0, ..FrameFacts::default() });
     app.insert_resource(DrawnParticles::default());
-    app.insert_resource(LevelCollision(Some(Arc::new(floor_collision()))));
+    // The roof over the right half is the sun's only caster, so the droplets on the floor take no shade from the floor.
+    let roof = |x: f32, z: f32| p2_bevy_assets::from_bevy([x, FLOOR + 40.0, z]);
+    let lamp_casters = vec![[roof(0.0, -160.0), roof(200.0, -160.0), roof(200.0, 40.0)], [roof(0.0, -160.0), roof(200.0, 40.0), roof(0.0, 40.0)]];
+    app.insert_resource(LevelCollision(Some(Arc::new(StaticCollision { lamp_casters, ..floor_collision() }))));
     app.sub_app_mut(RenderApp).configure_sets(
         Core3d,
         MainPassExtraSystems::GpuParticles.in_set(Core3dSystems::MainPass).after(main_opaque_pass_3d).before(main_transparent_pass_3d),
@@ -384,16 +388,12 @@ fn droplets_in_sun_and_shade(particle_light: &str) -> (usize, usize) {
         Transform::from_xyz(0.0, FLOOR + 90.0, 0.0).looking_at(Vec3::new(0.0, FLOOR, -60.0), Vec3::Y),
         SceneView::default(),
         seen.clone(),
+        (WorldCamera, NormalPrepass),
     ));
-    let sun = DirectionalLight { color: Color::LinearRgba(LinearRgba::rgb(1.0, 0.95, 0.85)), illuminance: 1.0, shadow_maps_enabled: true, shadow_depth_bias: 0.02, ..DirectionalLight::default() };
-    let cascades = CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.1, maximum_distance: 400.0, first_cascade_far_bound: 60.0, overlap_proportion: 0.1 };
-    world.spawn((sun, cascades.build(), Transform::default().looking_to(sun_way, Vec3::Y), RenderLayers::from_layers(&[SUN_VIEW_LAYER, CASTER_LAYER])));
+    world.spawn(common::pool_sun(LinearRgba::rgb(1.0, 0.95, 0.85), sun_way));
     let grey = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial { base_color: Color::srgb(0.02, 0.02, 0.02), unlit: true, ..Default::default() });
     let floor = world.resource_mut::<Assets<Mesh>>().add(floor_mesh(1.0));
-    world.spawn((Mesh3d(floor), MeshMaterial3d(grey.clone()), Transform::default(), seen));
-    let roof = world.resource_mut::<Assets<Mesh>>().add(common::quad(100.0, 0.0, [1.0; 4]));
-    let over_right = Transform::from_xyz(100.0, FLOOR + 40.0, -60.0).with_rotation(bevy::math::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
-    world.spawn((Mesh3d(roof), MeshMaterial3d(grey), over_right, RenderLayers::layer(CASTER_LAYER)));
+    world.spawn((Mesh3d(floor), MeshMaterial3d(grey), Transform::default(), seen));
     let red = world.resource_mut::<Assets<Image>>().add(image(2, 2, [255, 0, 0, 255].repeat(4), TextureFormat::Rgba8UnormSrgb));
     let props = EmitterProperties { draw_style: DrawStyle::AlphaBlend, ..EmitterProperties::default() };
     let sides = [-30.0f32, 30.0];
@@ -424,9 +424,10 @@ fn droplets_in_sun_and_shade(particle_light: &str) -> (usize, usize) {
             }
         }
         app.world_mut().resource_mut::<FrameFacts>().level_time += 1.0 / 60.0;
-        app.update();
+        common::update_and_wait(&mut app);
         assert!(start.elapsed() < Duration::from_secs(120), "the scene never settled: compiling {}", common::compiling(&app));
     }
+    assert!(!common::compiling(&app), "still compiling after 400 frames");
     let frame = latest.lock().expect("lock").clone();
     std::fs::write(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("droplets_shade_{particle_light}.rgba")), &frame).expect("the picture written");
     let bright = |side: std::ops::Range<u32>| {
@@ -441,7 +442,7 @@ fn droplets_lying_in_sun_shadow_are_darker_than_those_in_sun() {
     let (sun, shade) = droplets_in_sun_and_shade("True");
     eprintln!("particle light on: bright droplet pixels in sun {sun}, in shade {shade}");
     assert!(sun > 2000, "too few droplets drawn in the sun: {sun}");
-    assert!(shade * 3 < sun, "droplets in shade stay bright: {shade} bright pixels against {sun} in the sun");
+    assert!(shade * 3 < sun, "droplets in the pool sun's shade stay bright: {shade} bright pixels against {sun} in the sun");
     let (sun, shade) = droplets_in_sun_and_shade("False");
     eprintln!("particle light off: bright droplet pixels on the left {sun}, on the right {shade}");
     assert!(shade * 2 > sun && sun * 2 > shade, "unlit droplets should be as bright on both halves: {sun} and {shade}");

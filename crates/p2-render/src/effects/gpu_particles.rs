@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use bevy::app::{App, Plugin, PostUpdate};
+use bevy::app::{App, Plugin, PostUpdate, Startup};
 use bevy::asset::{AssetId, Handle};
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::schedule::Core3d;
@@ -9,9 +9,8 @@ use bevy::ecs::message::MessageWriter;
 use bevy::ecs::prelude::{Commands, Component, Has, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::image::Image;
-use bevy::light::ShadowFilteringMethod;
 use bevy::math::{Vec3, Vec4};
-use bevy::pbr::{GpuLights, LightMeta, ShadowSamplers, ViewLightsUniformOffset, ViewShadowBindings};
+use bevy::pbr::{GpuLights, LightMeta, ViewLightsUniformOffset};
 use bevy::render::extract_component::ExtractComponent;
 use bevy::render::globals::{GlobalsBuffer, GlobalsUniform};
 use bevy::render::render_asset::RenderAssets;
@@ -27,6 +26,7 @@ use bevy::render::render_resource::ShaderType;
 use bevy::render::render_resource::encase::ShaderSize;
 use bevy::render::render_phase::TrackedRenderPass;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::render::texture::{FallbackImage, GpuImage};
 use bevy::render::view::{ExtractedView, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
@@ -42,18 +42,18 @@ use crate::effects::debris::PieceBirths;
 use crate::world::frame_facts::FrameFacts;
 use crate::effects::liquids::LiquidSpray;
 use crate::effects::particle_draw::{ParticleDrawSystems, ParticleDraws, draw_particles};
-use crate::shadows::sun_levels::SunLevelAtlas;
+use crate::lighting::lamps::{LampAtlas, add_fallback};
 use crate::effects::particle_frame::{Blast, DrawnParticles, push_from_person_hits};
 use crate::effects::particle_material::PARTICLE_LEVELS;
 use crate::effects::particle_throw::{Gore, LONGEST_DROPLET_LIFE, Spawner};
 use crate::gpu::screen_pass::{PassView, ViewBindGroups, add_view_pass, follow_view_pass, modern_level, shader_bytes, tag_pass_views};
-use crate::gpu::shaders::{add_libraries, add_shaders, shadow_filter_def};
+use crate::gpu::shaders::{add_libraries, add_shaders};
 
 const FILE: &str = "gpu_particles.wesl";
 const LABEL: &str = "gpu particles";
 const STEP_LABEL: &str = "gpu particles step";
 const SUN_LABEL: &str = "gpu particles sun";
-const SUN_LEVELS_LABEL: &str = "gpu particles sun levels";
+const POOL_LABEL: &str = "gpu particles sun pool";
 const NONE_LABEL: &str = "gpu particles none";
 const DROPLET_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 /// Constants here mirror `gpu_particles.wesl`.
@@ -91,7 +91,7 @@ impl Plugin for GpuParticlesPlugin {
         add_libraries(app);
         add_shaders(app, [FILE]);
         add_view_pass::<GpuDroplets>(app);
-        app.add_message::<LiquidSpray>();
+        app.add_message::<LiquidSpray>().add_systems(Startup, add_fallback);
         app.init_resource::<Spawner>().init_resource::<PieceBirths>().add_systems(
             PostUpdate,
             (
@@ -255,18 +255,11 @@ pub struct DropletPipeline {
 
 #[derive(Default)]
 struct DropletGroups {
-    sun: ViewBindGroups<(TextureViewId, [BufferId; 3])>,
+    sun: ViewBindGroups<[BufferId; 3]>,
     stepped: ViewBindGroups<(BufferId, TextureId, BufferId)>,
     shown: ViewBindGroups<(TextureId, BufferId, [TextureViewId; TEXTURE_SLOTS])>,
     none: ViewBindGroups<()>,
-    levels: ViewBindGroups<TextureViewId>,
-}
-
-fn droplet_filter(filter: Option<&ShadowFilteringMethod>) -> ShadowFilteringMethod {
-    match filter.copied().unwrap_or_default() {
-        ShadowFilteringMethod::Hardware2x2 => ShadowFilteringMethod::Hardware2x2,
-        _ => ShadowFilteringMethod::Gaussian,
-    }
+    levels: ViewBindGroups<(TextureViewId, [BufferId; 2])>,
 }
 
 #[derive(Component)]
@@ -311,8 +304,6 @@ fn init_droplet_pipeline(mut commands: Commands, device: Res<RenderDevice>) {
             (
                 (0, binding_types::uniform_buffer::<ViewUniform>(true)),
                 (1, binding_types::uniform_buffer::<GpuLights>(true)),
-                (5, binding_types::texture_2d_array(TextureSampleType::Depth)),
-                (6, binding_types::sampler(SamplerBindingType::Comparison)),
                 (11, binding_types::uniform_buffer::<GlobalsUniform>(false)),
             ),
         ),
@@ -330,10 +321,15 @@ fn init_droplet_pipeline(mut commands: Commands, device: Res<RenderDevice>) {
     );
     let none_layout = BindGroupLayoutDescriptor::new(NONE_LABEL, &[]);
     let levels_layout = BindGroupLayoutDescriptor::new(
-        SUN_LEVELS_LABEL,
+        POOL_LABEL,
         &BindGroupLayoutEntries::with_indices(
             ShaderStages::FRAGMENT,
-            ((5, binding_types::texture_2d(TextureSampleType::Float { filterable: true })), (6, binding_types::sampler(SamplerBindingType::Filtering))),
+            (
+                (137, binding_types::storage_buffer_read_only_sized(false, None)),
+                (138, binding_types::storage_buffer_read_only_sized(false, None)),
+                (142, binding_types::texture_2d(TextureSampleType::Float { filterable: true })),
+                (143, binding_types::sampler(SamplerBindingType::Filtering)),
+            ),
         ),
     );
     let draw_layout = BindGroupLayoutDescriptor::new(
@@ -367,10 +363,10 @@ fn init_droplet_pipeline(mut commands: Commands, device: Res<RenderDevice>) {
 }
 
 impl SpecializedRenderPipeline for DropletPipeline {
-    type Key = (TextureFormat, &'static str);
+    type Key = TextureFormat;
 
-    fn specialize(&self, (format, filter): Self::Key) -> RenderPipelineDescriptor {
-        let shader_defs = vec![PARTICLE_LEVELS.into(), filter.into()];
+    fn specialize(&self, format: Self::Key) -> RenderPipelineDescriptor {
+        let shader_defs = vec![PARTICLE_LEVELS.into()];
         RenderPipelineDescriptor {
             label: Some(LABEL.into()),
             layout: vec![self.sun_layout.clone(), self.draw_layout.clone(), self.none_layout.clone(), self.levels_layout.clone()],
@@ -394,9 +390,9 @@ fn prepare_pools(
     mut pipeline: ResMut<DropletPipeline>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut views: Query<(Entity, &ExtractedView, &GpuDroplets, Option<&mut DropletPool>, Option<&ShadowFilteringMethod>)>,
+    mut views: Query<(Entity, &ExtractedView, &GpuDroplets, Option<&mut DropletPool>)>,
 ) {
-    for (entity, view, droplets, pool, filter) in &mut views {
+    for (entity, view, droplets, pool) in &mut views {
         if pipeline.simulate.is_none() {
             pipeline.simulate = Some(cache.queue_compute_pipeline(ComputePipelineDescriptor {
                 label: Some(STEP_LABEL.into()),
@@ -407,7 +403,7 @@ fn prepare_pools(
                 ..Default::default()
             }));
         }
-        let draw = pipelines.specialize(&cache, &pipeline, (view.target_format, shadow_filter_def(droplet_filter(filter))));
+        let draw = pipelines.specialize(&cache, &pipeline, view.target_format);
         let mut created = None;
         let pool = match pool.filter(|pool| pool.size == droplets.pool && pool.map == droplets.map) {
             Some(pool) => pool.into_inner(),
@@ -446,17 +442,18 @@ fn prepare_pools(
 
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 fn gpu_particles(
-    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &ViewUniformOffset, &ViewLightsUniformOffset, &ViewShadowBindings, &DropletPool, &GpuDroplets)>,
+    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &ViewUniformOffset, &ViewLightsUniformOffset, &DropletPool, &GpuDroplets)>,
     cache: Res<PipelineCache>,
     pipeline: Res<DropletPipeline>,
-    (view_uniforms, light_meta, shadow_samplers, globals): (Res<ViewUniforms>, Res<LightMeta>, Res<ShadowSamplers>, Res<GlobalsBuffer>),
-    (images, fallback, atlas): (Res<RenderAssets<GpuImage>>, Res<FallbackImage>, Option<Res<SunLevelAtlas>>),
+    (view_uniforms, light_meta, globals): (Res<ViewUniforms>, Res<LightMeta>, Res<GlobalsBuffer>),
+    (images, fallback): (Res<RenderAssets<GpuImage>>, Res<FallbackImage>),
+    (buffers, lamps): (Res<RenderAssets<GpuShaderBuffer>>, Option<Res<LampAtlas>>),
     mut groups: Local<DropletGroups>,
     mut stage: ResMut<StageEncoder<AfterOpaque>>,
     ctx: RenderContext,
 ) {
     let entity = view.entity();
-    let (target, prepass, offset, lights_offset, shadows, pool, droplets) = view.into_inner();
+    let (target, prepass, offset, lights_offset, pool, droplets) = view.into_inner();
     let (first, live) = pool.span;
     if live == 0 {
         return;
@@ -476,15 +473,17 @@ fn gpu_particles(
         return;
     };
     let texture = |slot: usize| &droplets.textures.get(slot).and_then(|&id| images.get(id)).unwrap_or(&fallback.d2).texture_view;
-    let atlas = atlas.as_deref().and_then(|atlas| atlas.image.as_ref()).and_then(|image| images.get(image)).unwrap_or(&fallback.d2);
-    let cascades = &shadows.directional_light_depth_texture_view;
+    let reads = lamps.map(|lamps| lamps.pool_reads()).unwrap_or_default();
+    let buffer = |handle: &Handle<ShaderBuffer>| buffers.get(handle).or_else(|| buffers.get(&Handle::default()));
+    let (Some(lists), Some(states)) = (buffer(&reads.lists), buffer(&reads.states)) else { return };
+    let pool_atlas = reads.atlas.as_ref().and_then(|image| images.get(image)).unwrap_or(&fallback.d2);
     let device = ctx.render_device();
     let DropletGroups { sun, stepped, shown, none, levels } = &mut *groups;
-    let sun = sun.get_or_make(entity, (cascades.id(), [uniforms, lights_buffer, globals_buffer]), || {
+    let sun = sun.get_or_make(entity, [uniforms, lights_buffer, globals_buffer], || {
         device.create_bind_group(
             SUN_LABEL,
             &cache.get_bind_group_layout(&pipeline.sun_layout),
-            &BindGroupEntries::with_indices(((0, uniform), (1, lights), (5, cascades), (6, &shadow_samplers.directional_light_comparison_sampler), (11, globals_binding))),
+            &BindGroupEntries::with_indices(((0, uniform), (1, lights), (11, globals_binding))),
         )
     });
     let stepped = stepped.get_or_make(entity, (pool.buffer.id(), depth_texture, pool.frame.id()), || {
@@ -495,11 +494,16 @@ fn gpu_particles(
         )
     });
     let none = none.get_or_make(entity, (), || device.create_bind_group(NONE_LABEL, &cache.get_bind_group_layout(&pipeline.none_layout), &[]));
-    let levels = levels.get_or_make(entity, atlas.texture_view.id(), || {
+    let levels = levels.get_or_make(entity, (pool_atlas.texture_view.id(), [lists.buffer.id(), states.buffer.id()]), || {
         device.create_bind_group(
-            SUN_LEVELS_LABEL,
+            POOL_LABEL,
             &cache.get_bind_group_layout(&pipeline.levels_layout),
-            &BindGroupEntries::with_indices(((5, &atlas.texture_view), (6, &atlas.sampler))),
+            &BindGroupEntries::with_indices((
+                (137, lists.buffer.as_entire_binding()),
+                (138, states.buffer.as_entire_binding()),
+                (142, &pool_atlas.texture_view),
+                (143, &pool_atlas.sampler),
+            )),
         )
     });
     let shown = shown.get_or_make(entity, (depth_texture, pool.buffer.id(), std::array::from_fn(|slot| texture(slot).id())), || {

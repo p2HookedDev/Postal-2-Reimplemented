@@ -1,17 +1,19 @@
+use std::sync::Arc;
+
 use bevy::asset::{AssetId, Handle};
-use bevy::ecs::prelude::{Local, Query, Res, ResMut, With, Without};
+use bevy::ecs::prelude::{DetectChanges, Local, Query, Res, ResMut, Resource, With, Without};
 use bevy::image::Image;
-use bevy::math::Vec3;
+use bevy::math::{Mat4, Vec3};
 use bevy::mesh::{Mesh, MeshVertexBufferLayoutRef, VertexBufferLayout};
-use bevy::render::diagnostic::DiagnosticsRecorder;
-use bevy::render::mesh::allocator::{MeshAllocator, MeshBufferSlice};
+use bevy::render::diagnostic::{DiagnosticsRecorder, RecordDiagnostics};
+use bevy::render::mesh::allocator::MeshAllocator;
 use bevy::render::mesh::{RenderMesh, RenderMeshBufferInfo};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_phase::TrackedRenderPass;
 use bevy::render::render_resource::binding_types::{sampler, storage_buffer_read_only_sized, texture_2d};
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer,
-    BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, CommandEncoder, FragmentState, IndexFormat, LoadOp,
+    BufferDescriptor, BufferId, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, CommandEncoder, FragmentState, IndexFormat, LoadOp,
     Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, SamplerBindingType,
     ShaderStages, StoreOp, TextureFormat, TextureSampleType, TextureViewId, VertexFormat, VertexState, VertexStepMode,
 };
@@ -23,12 +25,14 @@ use bevy::render::view::ExtractedView;
 use bevy::shader::{Shader, ShaderDefVal};
 use rustc_hash::FxHashMap;
 
-use super::LampAtlas;
-use super::atlas::{FACE_AXES, GUARD_TEXELS, LampStates, NEAR, bytes_of, record_timed};
-use super::movers::{MoverCaster, MoverLit, MoverTiles};
-use super::page_pool::{PagePool, PoolCounts, PoolState};
-use super::resting::{RestingProp, RestingProps, RestingRetry, touches_page};
-use super::pages::{FACES, PAGE_CONTENT, PAGE_TEXELS, PageDraw, PageDraws, PageKey, PageLayout, overlay_slots, page_crop, pages_across};
+use super::{LAMP_SHADOW_SPAN, LampAtlas};
+use super::atlas::{FACE_AXES, LampBake, LampCasters, LampStates, MaskedRange, NEAR, SUN_CELL_MIPS, SunNear};
+use super::movers::{MoverCaster, MoverLit, MoverCasts};
+use super::page_bounds::PageBounds;
+use super::page_pool::{PoolCounts, PoolState};
+use super::resting::{PropLight, RestingProp, RestingProps, RestingRetry, touches_page};
+use super::pages::{FACES, PAGE_CONTENT, PAGE_TEXELS, PageDraw, PageDraws, PageKey, PageLayout, SUN_SQUARES, overlay_slots, page_crop, pages_across};
+use super::sun_squares::{SKY_SQUARE, Square};
 use crate::gpu::shaders::ShaderDef;
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
 use crate::world::view::ChildCamera;
@@ -36,7 +40,9 @@ use crate::world::world_pass::WorldCamera;
 
 pub(super) const FILE: &str = "mover_caster.wesl";
 const MOVER_CASTER_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
-const LABEL: &str = "mover pages";
+const LABEL: &str = "lamp pages";
+const FRAGMENT: &str = "fragment";
+const MASKED_FRAGMENT: &str = "masked_fragment";
 
 const PAGE_SIZE: u64 = 112;
 const BODY_SIZE: u64 = 80;
@@ -44,7 +50,7 @@ const CAST_SIZE: u64 = 8;
 const JOINT_SIZE: u64 = 64;
 
 const MIN: BlendComponent = BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Min };
-pub(super) const NEAREST: BlendState = BlendState { color: MIN, alpha: MIN };
+const NEAREST: BlendState = BlendState { color: MIN, alpha: MIN };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Skin {
@@ -66,80 +72,160 @@ impl Placing {
     }
 }
 
-pub(super) fn view_rows(axes: [[f32; 3]; 3], lamp_at: [f32; 3], radius: f32, size: u32, tan_half: f32, first_joint: f32) -> [[f32; 4]; 5] {
-    let half = 0.5 * size as f32;
-    let depth_a = radius / (radius - NEAR).max(1.0);
-    let [[ax, ay, az], [bx, by, bz], [cx, cy, cz]] = axes;
-    let [px, py, pz] = lamp_at;
-    [[ax, ay, az, 0.0], [bx, by, bz, 0.0], [cx, cy, cz, 0.0], [px, py, pz, 1.0 / radius], [(half - GUARD_TEXELS) / half / tan_half, depth_a, -NEAR * depth_a, first_joint]]
-}
-
 struct CasterLayouts {
     caster: BindGroupLayoutDescriptor,
     joints: BindGroupLayoutDescriptor,
     empty: BindGroupLayoutDescriptor,
     image: BindGroupLayoutDescriptor,
-    clear: CachedRenderPipelineId,
+    pages: [CachedRenderPipelineId; 3],
     placing: Placing,
 }
+
+struct StaticCasters {
+    bake: usize,
+    vertices: Buffer,
+    indices: Buffer,
+    masked: Option<Buffer>,
+    /// The masked groups whose texture had not loaded when the casters went up.
+    unloaded: Vec<usize>,
+}
+
+/// The bake whose static casters are up with the page pipelines ready, and the lamps whose masked casters a late
+/// texture added, for the page pool to draw again; any late texture adds the sun squares' too.
+#[derive(Resource, Default)]
+pub(super) struct StaticCastersReady {
+    pub(super) bake: Option<usize>,
+    pub(super) late: Vec<u32>,
+    pub(super) squares_late: bool,
+}
+
+/// The static casters wait this many frames for their masked textures before going up without the ones still loading.
+const STATIC_WAIT_FRAMES: u32 = 240;
 
 #[derive(Default)]
 pub(super) struct MoverDraw {
     layouts: Option<CasterLayouts>,
+    statics: Option<StaticCasters>,
+    waited: u32,
     pipelines: [FxHashMap<MeshVertexBufferLayoutRef, Option<CachedRenderPipelineId>>; 4],
     image_groups: FxHashMap<AssetId<Image>, (TextureViewId, BindGroup)>,
     empty_group: Option<BindGroup>,
     page_records: Option<(Buffer, ())>,
     body_records: Option<(Buffer, ())>,
     cast_records: Option<(Buffer, ())>,
+    records_group: Option<([BufferId; 3], BindGroup)>,
     joints: Option<(Buffer, BindGroup)>,
-    slot_places: Option<(Buffer, ())>,
     by_mover: Vec<usize>,
-    bytes: Vec<u8>,
+    page_list: Vec<[[f32; 4]; 7]>,
+    bodies: Bodies,
+    corners: Vec<(u32, u32)>,
+    runs: Vec<Run>,
+    static_pages: Vec<PageDraw>,
+    casts: Vec<Cast>,
+    sun_near: [SunNear; SUN_SQUARES],
+    /// The bake and square each `sun_near` was kept for.
+    sun_near_for: [Option<(usize, Square)>; SUN_SQUARES],
+    sun_ranges: Vec<(Option<usize>, std::ops::Range<u32>)>,
+    plan: OverlayPlan,
+    overlaid: Vec<(u32, u32)>,
+    near_lamp: FxHashMap<u32, (bool, Vec<usize>)>,
+    records: Vec<[u32; 2]>,
 }
 
-pub(super) fn pipeline(
-    cache: &PipelineCache,
-    (shader, shader_defs): (Handle<Shader>, Vec<ShaderDefVal>),
-    label: &'static str,
-    layout: Vec<BindGroupLayoutDescriptor>,
-    [vertex, fragment]: [&'static str; 2],
-    buffers: Vec<VertexBufferLayout>,
-    blend: Option<BlendState>,
-) -> CachedRenderPipelineId {
-    cache.queue_render_pipeline(RenderPipelineDescriptor {
-        label: Some(label.into()),
+#[derive(Default)]
+struct Bodies {
+    list: Vec<[f32; 20]>,
+    resting_listed: bool,
+    resting_written: Option<BufferId>,
+    of_caster: Vec<u32>,
+    joints: Vec<Mat4>,
+    joint_at: FxHashMap<(u32, u32), u32>,
+}
+
+impl Bodies {
+    fn gather(&mut self, casts: &mut [Cast], movers: &MoverCasts, resting: &[RestingProp]) {
+        if !self.resting_listed {
+            self.list.clear();
+            self.list.extend(resting.iter().map(|prop| body_record(&prop.caster, 0)));
+            (self.resting_listed, self.resting_written) = (true, None);
+        }
+        self.list.truncate(resting.len());
+        self.of_caster.clear();
+        self.of_caster.resize(movers.casters.len(), u32::MAX);
+        self.joints.clear();
+        self.joint_at.clear();
+        for cast in casts {
+            let at = cast.body as usize;
+            if self.of_caster[at] == u32::MAX {
+                let caster = &movers.casters[at];
+                let first_joint = caster.joints.clone().map_or(0, |range| {
+                    *self.joint_at.entry((range.start, range.end)).or_insert_with(|| {
+                        let first = self.joints.len() as u32;
+                        self.joints.extend_from_slice(movers.joints.get(range.start as usize..range.end as usize).unwrap_or_default());
+                        first
+                    })
+                });
+                self.of_caster[at] = self.list.len() as u32;
+                self.list.push(body_record(caster, first_joint));
+            }
+            cast.body = self.of_caster[at];
+        }
+    }
+}
+
+fn page_pipeline(placing: Placing, layout: Vec<BindGroupLayoutDescriptor>, [vertex, fragment]: [&'static str; 2], buffers: Vec<VertexBufferLayout>, blend: Option<BlendState>) -> RenderPipelineDescriptor {
+    let shader_defs = placing.defs();
+    RenderPipelineDescriptor {
+        label: Some(LABEL.into()),
         layout,
-        vertex: VertexState { shader: shader.clone(), shader_defs: shader_defs.clone(), entry_point: Some(vertex.into()), buffers, ..Default::default() },
+        vertex: VertexState { shader: MOVER_CASTER_SHADER, shader_defs: shader_defs.clone(), entry_point: Some(vertex.into()), buffers, ..Default::default() },
         fragment: Some(FragmentState {
-            shader,
+            shader: MOVER_CASTER_SHADER,
             shader_defs,
             entry_point: Some(fragment.into()),
             targets: vec![Some(ColorTargetState { format: TextureFormat::R16Float, blend, write_mask: ColorWrites::ALL })],
             ..Default::default()
         }),
         ..Default::default()
-    })
+    }
+}
+
+fn page_pipelines(placing: Placing, [caster, empty, image]: [&BindGroupLayoutDescriptor; 3]) -> [RenderPipelineDescriptor; 3] {
+    let vertices = |formats: &[VertexFormat]| vec![VertexBufferLayout::from_vertex_formats(VertexStepMode::Vertex, formats.iter().copied())];
+    let clear = match placing {
+        Placing::Viewports => "clear_vertex",
+        Placing::ClipDistances => "placed_clear_vertex",
+    };
+    [
+        page_pipeline(placing, vec![caster.clone()], [clear, "clear_fragment"], Vec::new(), None),
+        page_pipeline(placing, vec![caster.clone()], ["static_vertex", FRAGMENT], vertices(&[VertexFormat::Float32x3]), Some(NEAREST)),
+        page_pipeline(
+            placing,
+            vec![caster.clone(), empty.clone(), image.clone()],
+            ["static_masked_vertex", MASKED_FRAGMENT],
+            vertices(&[VertexFormat::Float32x3, VertexFormat::Float32x2, VertexFormat::Float32]),
+            Some(NEAREST),
+        ),
+    ]
 }
 
 fn caster_layouts(cache: &PipelineCache, device: &RenderDevice) -> CasterLayouts {
     let placing = if device.features().contains(WgpuFeatures::CLIP_DISTANCES) { Placing::ClipDistances } else { Placing::Viewports };
-    let (clear_vertex, clear_buffers) = match placing {
-        Placing::Viewports => ("clear_vertex", Vec::new()),
-        Placing::ClipDistances => ("placed_clear_vertex", vec![VertexBufferLayout::from_vertex_formats(VertexStepMode::Instance, [VertexFormat::Float32x4])]),
-    };
+    let caster = BindGroupLayoutDescriptor::new(
+        "mover_caster",
+        &BindGroupLayoutEntries::sequential(ShaderStages::VERTEX, (storage_buffer_read_only_sized(false, None), storage_buffer_read_only_sized(false, None), storage_buffer_read_only_sized(false, None))),
+    );
+    let empty = BindGroupLayoutDescriptor::new("mover_caster_empty", &[]);
+    let image = BindGroupLayoutDescriptor::new(
+        "mover_caster_image",
+        &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering))),
+    );
     CasterLayouts {
-        caster: BindGroupLayoutDescriptor::new(
-            "mover_caster",
-            &BindGroupLayoutEntries::sequential(ShaderStages::VERTEX, (storage_buffer_read_only_sized(false, None), storage_buffer_read_only_sized(false, None), storage_buffer_read_only_sized(false, None))),
-        ),
+        pages: page_pipelines(placing, [&caster, &empty, &image]).map(|descriptor| cache.queue_render_pipeline(descriptor)),
+        caster,
         joints: BindGroupLayoutDescriptor::new("mover_caster_joints", &BindGroupLayoutEntries::single(ShaderStages::VERTEX, storage_buffer_read_only_sized(false, None))),
-        empty: BindGroupLayoutDescriptor::new("mover_caster_empty", &[]),
-        image: BindGroupLayoutDescriptor::new(
-            "mover_caster_image",
-            &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering))),
-        ),
-        clear: pipeline(cache, (MOVER_CASTER_SHADER, placing.defs()), "mover page clear", Vec::new(), [clear_vertex, "clear_fragment"], clear_buffers, None),
+        empty,
+        image,
         placing,
     }
 }
@@ -156,15 +242,15 @@ fn caster_pipeline(cache: &PipelineCache, layouts: &CasterLayouts, layout: &Mesh
     let entries = if masked {
         attributes.push(Mesh::ATTRIBUTE_UV_0.at_shader_location(3));
         groups.push(layouts.image.clone());
-        [if skin == Skin::Rigid { "rigid_masked_vertex" } else { "skinned_masked_vertex" }, "masked_fragment"]
+        [if skin == Skin::Rigid { "rigid_masked_vertex" } else { "skinned_masked_vertex" }, MASKED_FRAGMENT]
     } else {
         if skin == Skin::Rigid {
             groups.pop();
         }
-        [entry, "fragment"]
+        [entry, FRAGMENT]
     };
     let buffer = layout.0.get_layout(&attributes).ok()?;
-    Some(pipeline(cache, (MOVER_CASTER_SHADER, layouts.placing.defs()), LABEL, groups, entries, vec![buffer], Some(NEAREST)))
+    Some(cache.queue_render_pipeline(page_pipeline(layouts.placing, groups, entries, vec![buffer], Some(NEAREST))))
 }
 
 fn kept<'a, G>(slot: &'a mut Option<(Buffer, G)>, device: &RenderDevice, label: &'static str, size: u64, usage: BufferUsages, group: impl FnOnce(&Buffer) -> G) -> &'a (Buffer, G) {
@@ -188,8 +274,8 @@ struct CasterDraw<'a> {
     pipeline: &'a RenderPipeline,
     skin: Skin,
     image: Option<AssetId<Image>>,
-    vertices: MeshBufferSlice<'a>,
-    indices: Option<(MeshBufferSlice<'a>, IndexFormat, u32)>,
+    vertices: (&'a Buffer, std::ops::Range<u32>),
+    indices: Option<(&'a Buffer, IndexFormat, std::ops::Range<u32>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -245,7 +331,6 @@ struct Cast {
     body: u32,
 }
 
-/// One draw call: `instances` index the cast records, `page` aims the viewport when pages are placed by viewports.
 #[derive(Debug, PartialEq, Eq)]
 struct Run {
     draw: u32,
@@ -292,12 +377,65 @@ fn caster_draw<'a>(
     let indices = match mesh.buffer_info {
         RenderMeshBufferInfo::Indexed { count, index_format } => match sources.allocator.mesh_index_slice(&caster.mesh) {
             Some(_) if count == 0 => return Ready::Never,
-            Some(indices) => Some((indices, index_format, count)),
+            Some(indices) => Some((indices.buffer, index_format, indices.range.start..indices.range.start + count)),
             None => return Ready::Waiting,
         },
         RenderMeshBufferInfo::NonIndexed => None,
     };
-    Ready::Draw(CasterDraw { pipeline, skin, image, vertices, indices })
+    Ready::Draw(CasterDraw { pipeline, skin, image, vertices: (vertices.buffer, vertices.range), indices })
+}
+
+/// A lamp face's static draws, its solid casters then each of its lamp's masked ranges; with no face, a sun square's
+/// masked ones: its solid casters draw a page at a time.
+fn static_draws<'a>(bake: &'a LampBake, face: Option<(&'a LampCasters, usize)>, statics: &'a StaticCasters, (solid, masked): (&'a RenderPipeline, &'a RenderPipeline)) -> impl Iterator<Item = CasterDraw<'a>> {
+    let (solid, ranges): (_, &[MaskedRange]) = match face {
+        Some((casters, face)) => {
+            let indices = casters.faces[face]..casters.faces[face + 1];
+            let draw = (!indices.is_empty()).then_some(CasterDraw { pipeline: solid, skin: Skin::Rigid, image: None, vertices: (&statics.vertices, 0..0), indices: Some((&statics.indices, IndexFormat::Uint32, indices)) });
+            (draw, bake.masked_of(casters))
+        }
+        None => (None, &[]),
+    };
+    let masked = statics.masked.iter().flat_map(move |vertices| {
+        ranges.iter().map(move |range| CasterDraw {
+            pipeline: masked,
+            skin: Skin::Rigid,
+            image: Some(bake.masked_images[range.group].id()),
+            vertices: (vertices, range.first..range.first + range.count),
+            indices: None,
+        })
+    });
+    solid.into_iter().chain(masked)
+}
+
+/// Uploads the bake's static casters once their masked textures have loaded or the wait is over; a texture that loads
+/// after that names the lamps whose casters it adds in `late`.
+fn follow_static(statics: &mut Option<StaticCasters>, waited: &mut u32, ready: &mut StaticCastersReady, bake: &Arc<LampBake>, images: &RenderAssets<GpuImage>, device: &RenderDevice) {
+    let key = Arc::as_ptr(bake).addr();
+    let loaded = |group: usize| images.get(&bake.masked_images[group]).is_some();
+    if let Some(casters) = statics.as_mut().filter(|casters| casters.bake == key) {
+        let late: Vec<usize> = casters.unloaded.extract_if(.., |group| loaded(*group)).collect();
+        if !late.is_empty() {
+            ready.late.extend(bake.lamps_using(|group| late.contains(&group)));
+            ready.squares_late = true;
+        }
+        return;
+    }
+    *waited += 1;
+    let unloaded: Vec<usize> = (0..bake.masked_images.len()).filter(|&group| !loaded(group)).collect();
+    if *waited < STATIC_WAIT_FRAMES && !unloaded.is_empty() {
+        return;
+    }
+    *waited = 0;
+    let buffer = |label: &'static str, contents: &[u8], usage: BufferUsages| device.create_buffer_with_data(&BufferInitDescriptor { label: Some(label), contents, usage });
+    *statics = Some(StaticCasters {
+        bake: key,
+        vertices: buffer("lamp static vertices", bytemuck::cast_slice(&bake.vertices), BufferUsages::VERTEX),
+        indices: buffer("lamp static indices", bytemuck::cast_slice(&bake.indices), BufferUsages::INDEX),
+        masked: (!bake.masked_vertices.is_empty()).then(|| buffer("lamp static masked vertices", bytemuck::cast_slice(&bake.masked_vertices), BufferUsages::VERTEX)),
+        unloaded,
+    });
+    ready.bake = Some(key);
 }
 
 pub(super) fn box_rect(center: Vec3, half: Vec3, face: usize) -> Option<[f32; 4]> {
@@ -319,6 +457,23 @@ pub(super) fn box_rect(center: Vec3, half: Vec3, face: usize) -> Option<[f32; 4]
     (u0 < 1.0 && u1 > -1.0 && v0 < 1.0 && v1 > -1.0).then(|| [u0, v0, u1, v1].map(|edge| edge.clamp(-1.0, 1.0) * 0.5 + 0.5))
 }
 
+/// Where an owner's pages see their casters from: a lamp's place and radius, or a sun square.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum PageView {
+    Lamp { at: Vec3, radius: f32 },
+    Square(Square),
+}
+
+impl PageView {
+    /// The part of a face of the owner's pages that a box around `center` with `half` its sides shades.
+    pub(super) fn rect(&self, face: u8, center: Vec3, half: Vec3) -> Option<[f32; 4]> {
+        match self {
+            Self::Lamp { at, .. } => box_rect(center - *at, half, usize::from(face)),
+            Self::Square(square) => square.rect(center, half),
+        }
+    }
+}
+
 /// A page's apron and the filter's reach past its edge, in pages: a caster this close to a page shades its taps.
 pub(super) const PAGE_EDGE: f32 = 2.0 / PAGE_CONTENT as f32;
 
@@ -327,7 +482,8 @@ struct Overlay {
     word: u32,
     key: PageKey,
     levels: u8,
-    movers: Vec<u32>,
+    /// Its movers in `OverlayPlan::movers`.
+    movers: std::ops::Range<u32>,
 }
 
 /// A page the lookups read; `index` counts all read pages.
@@ -340,7 +496,7 @@ struct ReadPage {
 
 /// The pages the lookups read, by lamp and face, each list in page-word order: mip, row, column.
 #[derive(Default)]
-struct ReadPages {
+pub(super) struct ReadPages {
     faces: FxHashMap<(u32, u8), FaceReads>,
     count: usize,
 }
@@ -362,25 +518,34 @@ impl FaceReads {
 }
 
 impl ReadPages {
-    fn new(layout: &PageLayout, words: &[u32]) -> Self {
-        let mut faces: FxHashMap<(u32, u8), FaceReads> = FxHashMap::default();
-        for (word, key) in words.iter().filter_map(|&word| Some((word, layout.key(word)?))) {
-            faces.entry((key.lamp, key.face)).or_default().pages.push(ReadPage { word, key, index: 0 });
+    /// `pages` in word order, which keeps each face's pages together in page-word order.
+    pub(super) fn new(pages: &[(u32, PageKey)]) -> Self {
+        let mut read = Self::default();
+        for face in pages.chunk_by(|(_, a), (_, b)| (a.lamp, a.face) == (b.lamp, b.face)) {
+            read.set_face((face[0].1.lamp, face[0].1.face), face);
         }
-        let mut count = 0;
-        for face in faces.values_mut() {
-            face.pages.sort_unstable_by_key(|page| (page.key.mip, page.key.y, page.key.x));
-            for page in &mut face.pages {
-                page.index = count;
-                count += 1;
+        read
+    }
+
+    /// Puts one face's read pages, in word order, in place of its old ones: as many keep their indices, any other count
+    /// counts on from the pages already read.
+    pub(super) fn set_face(&mut self, (lamp, face): (u32, u8), pages: &[(u32, PageKey)]) {
+        let reads = self.faces.entry((lamp, face)).or_default();
+        let first = match reads.pages.first() {
+            Some(page) if reads.pages.len() == pages.len() => page.index,
+            _ => {
+                self.count += pages.len();
+                (self.count - pages.len()) as u32
             }
-            let mut start = 0;
-            face.mips = face.pages.chunk_by(|a, b| a.key.mip == b.key.mip).map(|run| {
-                start += run.len();
-                (run[0].key.mip, start - run.len()..start)
-            }).collect();
-        }
-        Self { faces, count: count as usize }
+        };
+        reads.pages.clear();
+        reads.pages.extend(pages.iter().zip(first..).map(|(&(word, key), index)| ReadPage { word, key, index }));
+        let mut start = 0;
+        reads.mips.clear();
+        reads.mips.extend(reads.pages.chunk_by(|a, b| a.key.mip == b.key.mip).map(|run| {
+            start += run.len();
+            (run[0].key.mip, start - run.len()..start)
+        }));
     }
 
     fn face(&self, lamp: u32, face: u8) -> Option<&FaceReads> {
@@ -388,119 +553,149 @@ impl ReadPages {
     }
 }
 
-/// Each of the pool's `slots` static slots' overlay slot + 1, 0 where no overlay is drawn over its page.
-fn overlay_of(overlaid: impl Iterator<Item = (u32, u32)>, pages: &PagePool, slots: u32) -> Vec<u32> {
-    let mut of = vec![0; slots as usize];
-    for (held, slot) in overlaid.filter_map(|(word, slot)| Some((pages.held(word)?.0, slot))) {
-        of[held as usize] = slot + 1;
-    }
-    of
+/// The overlays planned this frame with their movers, and the scratch that plans them, kept across frames.
+#[derive(Default)]
+struct OverlayPlan {
+    overlays: Vec<Overlay>,
+    movers: Vec<u32>,
+    order: Vec<MoverLit>,
+    planned_at: Vec<u32>,
+    touched: Vec<ReadPage>,
+    /// (overlay, mover) in plan order.
+    pairs: Vec<(u32, u32)>,
 }
 
-/// Every page the lookups read this frame that a mover's box shades, for every lamp it is lit by, at most `most`
-/// pages. Every mover's strongest lamp comes before any mover's next one, nearer movers first; a mover and lamp whose
-/// pages no longer fit get none, so a shadow is whole or absent, never cut at a page's edge.
-fn plan_overlays(lit: &[MoverLit], layout: &PageLayout, lamp_at: impl Fn(u32) -> Option<Vec3>, read: &ReadPages, eye: Vec3, most: usize) -> Vec<Overlay> {
-    let mut order: Vec<&MoverLit> = lit.iter().collect();
-    order.sort_by(|a, b| a.rank.cmp(&b.rank).then(a.center.distance_squared(eye).total_cmp(&b.center.distance_squared(eye))));
-    let mut planned_at = vec![u32::MAX; read.count];
-    let mut planned: Vec<Overlay> = Vec::new();
-    let mut touched: Vec<ReadPage> = Vec::new();
-    for pair in order {
-        let (Some(pages), Some(at)) = (layout.lamps.get(pair.lamp as usize).copied().flatten(), lamp_at(pair.lamp)) else { continue };
-        touched.clear();
-        for face in 0..FACES as u8 {
-            let Some(reads) = read.face(pair.lamp, face) else { continue };
-            let Some([u0, v0, u1, v1]) = box_rect(pair.center - at, pair.half, usize::from(face)) else { continue };
-            for (mip, range) in reads.mips.iter().cloned() {
-                let across = pages_across(pages.levels, mip) as f32;
-                let (first, last) = ((v0 * across - PAGE_EDGE).floor().max(0.0), (v1 * across + PAGE_EDGE).ceil() - 1.0);
-                if last < first {
-                    continue;
+impl OverlayPlan {
+    /// Every page the lookups read this frame that a mover's box shades, for every lamp or sun square it is lit by, at
+    /// most `most` pages. Every mover's strongest lamp comes before any mover's next one, nearer movers first; a mover
+    /// and lamp whose pages no longer fit get none, so a shadow is whole or absent, never cut at a page's edge.
+    fn plan(&mut self, lit: impl IntoIterator<Item = MoverLit>, layout: &PageLayout, view_of: impl Fn(u32) -> Option<PageView>, read: &ReadPages, eye: Vec3, most: usize) {
+        let Self { overlays, movers, order, planned_at, touched, pairs } = self;
+        order.clear();
+        order.extend(lit);
+        order.sort_by(|a, b| a.rank.cmp(&b.rank).then(a.center.distance_squared(eye).total_cmp(&b.center.distance_squared(eye))));
+        planned_at.clear();
+        planned_at.resize(read.count, u32::MAX);
+        overlays.clear();
+        pairs.clear();
+        for pair in order.iter() {
+            let (Some(pages), Some(view)) = (layout.lamps.get(pair.lamp as usize).copied().flatten(), view_of(pair.lamp)) else { continue };
+            touched.clear();
+            for face in 0..FACES as u8 {
+                let Some(reads) = read.face(pair.lamp, face) else { continue };
+                let Some(rect @ [_, v0, _, v1]) = view.rect(face, pair.center, pair.half) else { continue };
+                for (mip, range) in reads.mips.iter().cloned() {
+                    let across = pages_across(pages.levels, mip) as f32;
+                    let (first, last) = ((v0 * across - PAGE_EDGE).floor().max(0.0), (v1 * across + PAGE_EDGE).ceil() - 1.0);
+                    if last < first {
+                        continue;
+                    }
+                    let rows = reads.rows(range, first as u16, last.min(f32::from(u16::MAX)) as u16);
+                    touched.extend(rows.iter().filter(|page| touches_page(pages.levels, page.key, rect)));
                 }
-                let rows = reads.rows(range, first as u16, last.min(f32::from(u16::MAX)) as u16);
-                touched.extend(rows.iter().filter(|page| f32::from(page.key.x) + 1.0 > u0 * across - PAGE_EDGE && f32::from(page.key.x) < u1 * across + PAGE_EDGE));
+            }
+            let new = touched.iter().filter(|page| planned_at[page.index as usize] == u32::MAX).count();
+            if overlays.len() + new > most {
+                continue;
+            }
+            for &ReadPage { word, key, index } in touched.iter() {
+                let at = &mut planned_at[index as usize];
+                if *at == u32::MAX {
+                    *at = overlays.len() as u32;
+                    overlays.push(Overlay { word, key, levels: pages.levels, movers: 0..0 });
+                }
+                pairs.push((*at, pair.mover));
             }
         }
-        let new = touched.iter().filter(|page| planned_at[page.index as usize] == u32::MAX).count();
-        if planned.len() + new > most {
-            continue;
+        // A counting sort by overlay, which keeps each overlay's movers in plan order.
+        for &(at, _) in pairs.iter() {
+            overlays[at as usize].movers.end += 1;
         }
-        for &ReadPage { word, key, index } in &touched {
-            let at = &mut planned_at[index as usize];
-            if *at == u32::MAX {
-                *at = planned.len() as u32;
-                planned.push(Overlay { word, key, levels: pages.levels, movers: Vec::new() });
-            }
-            planned[*at as usize].movers.push(pair.mover);
+        let mut start = 0;
+        for overlay in overlays.iter_mut() {
+            let count = overlay.movers.end;
+            overlay.movers = start..start;
+            start += count;
+        }
+        movers.clear();
+        movers.resize(pairs.len(), 0);
+        for &(at, mover) in pairs.iter() {
+            let range = &mut overlays[at as usize].movers;
+            movers[range.end as usize] = mover;
+            range.end += 1;
         }
     }
-    planned
+
+    fn movers(&self, overlay: &Overlay) -> &[u32] {
+        &self.movers[overlay.movers.start as usize..overlay.movers.end as usize]
+    }
 }
 
-/// Uploads the page records already in `bytes`, then the bodies' and the casts', and binds the three.
-fn upload_records<'a>(
+/// Uploads the page records, then the bodies', the resting props' only when listed again or the buffer grew, and the
+/// casts', and binds the three, again only when one of their buffers grew.
+fn upload_records<'g>(
     (device, queue, layout): (&RenderDevice, &RenderQueue, &BindGroupLayout),
-    (pages, bodies, casts): (&mut Option<(Buffer, ())>, &mut Option<(Buffer, ())>, &mut Option<(Buffer, ())>),
-    bytes: &mut Vec<u8>,
-    casters: impl Iterator<Item = &'a MoverCaster>,
+    (pages, body_records, casts, group): (&mut Option<(Buffer, ())>, &mut Option<(Buffer, ())>, &mut Option<(Buffer, ())>, &'g mut Option<([BufferId; 3], BindGroup)>),
+    (page_list, bodies, resting): (&[[[f32; 4]; 7]], &mut Bodies, usize),
     records: &[[u32; 2]],
-) -> BindGroup {
-    let (page_buffer, ()) = kept(pages, device, "mover page views", (bytes.len() as u64).max(PAGE_SIZE), BufferUsages::STORAGE, |_| ());
-    queue.write_buffer(page_buffer, 0, bytes);
-    bytes.clear();
-    for caster in casters {
-        body_record(bytes, caster);
-    }
-    let (body_buffer, ()) = kept(bodies, device, "mover page bodies", (bytes.len() as u64).max(BODY_SIZE), BufferUsages::STORAGE, |_| ());
-    queue.write_buffer(body_buffer, 0, bytes);
-    bytes.clear();
-    bytes.extend(records.as_flattened().iter().flat_map(|value| value.to_le_bytes()));
-    let (cast_buffer, ()) = kept(casts, device, "mover page casts", (bytes.len() as u64).max(CAST_SIZE), BufferUsages::STORAGE, |_| ());
-    queue.write_buffer(cast_buffer, 0, bytes);
-    device.create_bind_group(None, layout, &BindGroupEntries::sequential((page_buffer.as_entire_binding(), body_buffer.as_entire_binding(), cast_buffer.as_entire_binding())))
+) -> &'g BindGroup {
+    let (page_buffer, ()) = kept(pages, device, "mover page views", (size_of_val(page_list) as u64).max(PAGE_SIZE), BufferUsages::STORAGE, |_| ());
+    queue.write_buffer(page_buffer, 0, bytemuck::cast_slice(page_list));
+    let (body_buffer, ()) = kept(body_records, device, "mover page bodies", (size_of_val(&bodies.list[..]) as u64).max(BODY_SIZE), BufferUsages::STORAGE, |_| ());
+    let first = if bodies.resting_written == Some(body_buffer.id()) { resting } else { 0 };
+    queue.write_buffer(body_buffer, first as u64 * BODY_SIZE, bytemuck::cast_slice(&bodies.list[first..]));
+    bodies.resting_written = Some(body_buffer.id());
+    let (cast_buffer, ()) = kept(casts, device, "mover page casts", (size_of_val(records) as u64).max(CAST_SIZE), BufferUsages::STORAGE, |_| ());
+    queue.write_buffer(cast_buffer, 0, bytemuck::cast_slice(records));
+    let ids = [page_buffer.id(), body_buffer.id(), cast_buffer.id()];
+    *group = group.take().filter(|(made, _)| *made == ids);
+    &group
+        .get_or_insert_with(|| (ids, device.create_bind_group(None, layout, &BindGroupEntries::sequential((page_buffer.as_entire_binding(), body_buffer.as_entire_binding(), cast_buffer.as_entire_binding())))))
+        .1
 }
 
-/// The pool pages drawn this frame that resting props reach, each with its lamp, and their casts: page indices count
-/// on from `first_page`, bodies from `first_body`. A page whose prop is still loading is left out and retried.
-/// `lit_by`: whether a lamp gives light to any point of a box.
-fn resting_casts<'p>(
-    pages: &'p [PageDraw],
+/// The casts of resting props into the pool pages drawn this frame, whose page records come first in their order;
+/// their bodies come first, in the props' order. A prop still loading waits in `retry` until it resolves, then its box
+/// goes to `ready` if it casts. `lit_by`: whether a prop casts into an owner's pages.
+fn resting_casts(
+    pages: &[PageDraw],
     props: &[RestingProp],
-    (lamp_of, lit_by): (impl Fn(u32) -> Option<(Vec3, f32)>, impl Fn(u32, Vec3, Vec3) -> bool),
+    (view_of, lit_by): (impl Fn(u32) -> Option<PageView>, impl Fn(u32, &RestingProp) -> bool),
     mut resolve: impl FnMut(usize) -> Resolved,
-    (casts, retry): (&mut Vec<Cast>, &mut Vec<PageKey>),
-    (first_page, first_body): (u32, u32),
-) -> Vec<(&'p PageDraw, (Vec3, f32))> {
-    let mut near_lamp: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
-    let mut reached = Vec::new();
-    'pages: for page in pages {
-        let Some((lamp_at, radius)) = lamp_of(page.key.lamp) else { continue };
-        let lit = |prop: &RestingProp| prop.center.distance(lamp_at) < radius + prop.half.length() && lit_by(page.key.lamp, prop.center - prop.half, prop.center + prop.half);
-        let near = near_lamp.entry(page.key.lamp).or_insert_with(|| (0..props.len()).filter(|&at| lit(&props[at])).collect());
-        let start = casts.len();
-        let index = first_page + reached.len() as u32;
+    (casts, retry, near_lamp): (&mut Vec<Cast>, &mut RestingRetry, &mut FxHashMap<u32, (bool, Vec<usize>)>),
+) {
+    retry.waiting.retain(|&entity| {
+        let Ok(at) = props.binary_search_by_key(&entity, |prop| prop.entity) else { return false };
+        let resolved = resolve(at);
+        retry.ready.extend(matches!(resolved, Resolved::Draw(_)).then_some((props[at].center, props[at].half)));
+        matches!(resolved, Resolved::Waiting | Resolved::Unknown)
+    });
+    for (filled, _) in near_lamp.values_mut() {
+        *filled = false;
+    }
+    for (page, index) in pages.iter().zip(0u32..) {
+        let Some(view) = view_of(page.key.lamp) else { continue };
+        let (filled, near) = near_lamp.entry(page.key.lamp).or_default();
+        if !*filled {
+            near.clear();
+            near.extend((0..props.len()).filter(|&at| lit_by(page.key.lamp, &props[at])));
+            *filled = true;
+        }
         for &at in near.iter() {
             let prop = &props[at];
-            let Some(rect) = box_rect(prop.center - lamp_at, prop.half, usize::from(page.key.face)) else { continue };
+            let Some(rect) = view.rect(page.key.face, prop.center, prop.half) else { continue };
             if !touches_page(page.levels, page.key, rect) {
                 continue;
             }
             match resolve(at) {
-                Resolved::Draw(draw) => casts.push(Cast { draw, page: index, body: first_body + at as u32 }),
+                Resolved::Draw(draw) => casts.push(Cast { draw, page: index, body: at as u32 }),
                 Resolved::Never => {}
                 Resolved::Waiting | Resolved::Unknown => {
-                    casts.truncate(start);
-                    retry.push(page.key);
-                    continue 'pages;
+                    retry.waiting.insert(prop.entity);
                 }
             }
         }
-        if casts.len() > start {
-            reached.push((page, (lamp_at, radius)));
-        }
     }
-    reached
 }
 
 /// The scale and offset that move a page's clip position into its slot at `corner` of a `size` target:
@@ -510,21 +705,31 @@ fn slot_place((x, y): (u32, u32), (width, height): (u32, u32)) -> [f32; 4] {
     [page / width, page / height, (2.0 * x as f32 + page) / width - 1.0, 1.0 - (2.0 * y as f32 + page) / height]
 }
 
-fn page_record(bytes: &mut Vec<u8>, (lamp_at, radius): (Vec3, f32), (key, levels): (PageKey, u8), place: [f32; 4]) {
-    let mut rows = view_rows(FACE_AXES[usize::from(key.face)], lamp_at.to_array(), radius, PAGE_TEXELS, 1.0, 0.0);
-    rows[4][0] = 1.0;
+/// The page's whole view, a lamp's 90 degree face with no guard texels or a sun square, cropped to the page and its
+/// apron, and its `place`.
+fn page_record(view: PageView, (key, levels): (PageKey, u8), place: [f32; 4]) -> [[f32; 4]; 7] {
+    let [right, up, axis, at, depth] = match view {
+        PageView::Lamp { at, radius } => {
+            let depth_a = radius / (radius - NEAR).max(1.0);
+            let [right, up, axis] = FACE_AXES[usize::from(key.face)].map(|[a, b, c]| [a, b, c, 0.0]);
+            [right, up, axis, at.extend(1.0 / radius).to_array(), [0.0, depth_a, -NEAR * depth_a, 0.0]]
+        }
+        PageView::Square(square) => square.page_rows(),
+    };
     let [scale, x, y] = page_crop(levels, key);
-    bytes.extend(rows.iter().flatten().chain(&[scale, x, y, 0.0]).chain(&place).flat_map(|value| value.to_le_bytes()));
+    [right, up, axis, at, depth, [scale, x, y, 0.0], place]
 }
 
-fn body_record(bytes: &mut Vec<u8>, caster: &MoverCaster) {
-    let first_joint = caster.joints.as_ref().map_or(0, |joints| joints.start) as f32;
+fn body_record(caster: &MoverCaster, first_joint: u32) -> [f32; 20] {
     let cutoff = caster.cut.map_or(0.0, |(_, cutoff)| cutoff);
-    bytes.extend(caster.world_from_mesh.to_cols_array().iter().chain(&[cutoff, first_joint, 0.0, 0.0]).flat_map(|value| value.to_le_bytes()));
+    let mut record = [0.0; 20];
+    record[..16].copy_from_slice(&caster.world_from_mesh.to_cols_array());
+    record[16..18].copy_from_slice(&[cutoff, first_joint as f32]);
+    record
 }
 
 /// A counting sort by draw, so each draw is one instanced call over consecutive records.
-fn group_casts(casts: &[Cast], draws: usize) -> (Vec<[u32; 2]>, Vec<Run>) {
+fn group_casts(casts: &[Cast], draws: usize, records: &mut Vec<[u32; 2]>, runs: &mut Vec<Run>) {
     let mut starts = vec![0u32; draws + 1];
     for cast in casts {
         starts[cast.draw as usize + 1] += 1;
@@ -532,32 +737,24 @@ fn group_casts(casts: &[Cast], draws: usize) -> (Vec<[u32; 2]>, Vec<Run>) {
     for at in 1..starts.len() {
         starts[at] += starts[at - 1];
     }
-    let runs = starts.windows(2).zip(0..).filter(|(range, _)| range[0] < range[1]).map(|(range, draw)| Run { draw, page: 0, instances: range[0]..range[1] }).collect();
-    let mut records = vec![[0; 2]; casts.len()];
+    runs.extend(starts.windows(2).zip(0..).filter(|(range, _)| range[0] < range[1]).map(|(range, draw)| Run { draw, page: 0, instances: range[0]..range[1] }));
+    records.clear();
+    records.resize(casts.len(), [0; 2]);
     for cast in casts {
         let next = &mut starts[cast.draw as usize];
         records[*next as usize] = [cast.page, cast.body];
         *next += 1;
     }
-    (records, runs)
 }
 
-/// The first `cleared` pages are overlays, cleared before drawing; the pages after them are pool pages drawn this
-/// frame, which the resting props draw over.
-#[derive(Clone, Copy)]
-enum Aim<'a> {
-    Viewports { corners: &'a [(u32, u32)], cleared: usize },
-    /// Each overlay slot's `slot_place` as an instance buffer, their count and the pool's first row.
-    Atlas { places: &'a Buffer, cleared: u32, pool_top: u32 },
-}
-
+/// Clears every page, `corners` holding each page record's slot, then draws the runs.
 #[expect(clippy::too_many_arguments, reason = "one render pass, its target and everything it binds")]
-fn draw_overlays(
+fn draw_pages(
     encoder: &mut CommandEncoder,
     device: &RenderDevice,
     target: &GpuImage,
     clear: &RenderPipeline,
-    aim: Aim,
+    (placing, corners): (Placing, &[(u32, u32)]),
     (draws, runs): (&[CasterDraw], &[Run]),
     records: &BindGroup,
     joints: Option<&BindGroup>,
@@ -574,27 +771,20 @@ fn draw_overlays(
         pass.set_scissor_rect(x, y, PAGE_TEXELS, PAGE_TEXELS);
     };
     pass.set_render_pipeline(clear);
-    match aim {
-        Aim::Viewports { corners, cleared } => {
-            for &corner in &corners[..cleared] {
+    pass.set_bind_group(0, records, &[]);
+    match placing {
+        Placing::Viewports => {
+            for &corner in corners {
                 aim_at(&mut pass, corner);
                 pass.draw(0..3, 0..1);
             }
         }
-        Aim::Atlas { places, cleared, pool_top } => {
-            let size = target.texture_descriptor.size;
-            pass.set_scissor_rect(0, pool_top, size.width, size.height - pool_top);
-            if cleared > 0 {
-                pass.set_vertex_buffer(0, places.slice(..));
-                pass.draw(0..3, 0..cleared);
-            }
-        }
+        Placing::ClipDistances => pass.draw(0..3, 0..corners.len() as u32),
     }
     let mut aimed = None;
     for run in runs {
         let draw = &draws[run.draw as usize];
         pass.set_render_pipeline(draw.pipeline);
-        pass.set_bind_group(0, records, &[]);
         if let (Skin::Skinned, Some(joints)) = (draw.skin, joints) {
             pass.set_bind_group(1, joints, &[]);
         }
@@ -604,85 +794,166 @@ fn draw_overlays(
             }
             pass.set_bind_group(2, image, &[]);
         }
-        if let Aim::Viewports { corners, .. } = aim
-            && aimed != Some(run.page)
-        {
+        if placing == Placing::Viewports && aimed != Some(run.page) {
             aimed = Some(run.page);
             aim_at(&mut pass, corners[run.page as usize]);
         }
-        pass.set_vertex_buffer(0, draw.vertices.buffer.slice(..));
+        let (vertices, range) = &draw.vertices;
+        pass.set_vertex_buffer(0, vertices.slice(..));
         let instances = run.instances.clone();
         match &draw.indices {
-            Some((indices, format, count)) => {
-                pass.set_index_buffer(indices.buffer.slice(..), *format);
-                pass.draw_indexed(indices.range.start..indices.range.start + count, draw.vertices.range.start as i32, instances);
+            Some((indices, format, indexed)) => {
+                pass.set_index_buffer(indices.slice(..), *format);
+                pass.draw_indexed(indexed.clone(), range.start as i32, instances);
             }
-            None => pass.draw(draw.vertices.range.clone(), instances),
+            None => pass.draw(range.clone(), instances),
         }
     }
 }
 
-/// People's, props' and movers' depth drawn each frame into an overlay of every pool page they shade; the lamp states
-/// carry each static slot's overlay slot.
+/// Each pool page drawn this frame from the bake's static casters, with the props at rest over it, and people's,
+/// props' and movers' depth in an overlay of every pool page they shade; the lamp states carry each static slot's
+/// overlay slot. One clear takes every page, and each lamp face's static casters draw once over its pages.
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
-pub(super) fn draw_mover_pages(
-    movers: Res<MoverTiles>,
+#[expect(clippy::too_many_lines, reason = "the static casters' upload, the page and overlay records and the one caster pass")]
+pub(super) fn draw_caster_pages(
+    movers: Res<MoverCasts>,
     atlas: Res<LampAtlas>,
     pool: Res<PoolState>,
-    draws: Res<PageDraws>,
+    (mut draws, mut ready): (ResMut<PageDraws>, ResMut<StaticCastersReady>),
     (images, meshes, allocator, storage): (Res<RenderAssets<GpuImage>>, Res<RenderAssets<RenderMesh>>, Res<MeshAllocator>, Res<RenderAssets<GpuShaderBuffer>>),
     (cache, device, queue): (Res<PipelineCache>, Res<RenderDevice>, Res<RenderQueue>),
     views: Query<&ExtractedView, (With<WorldCamera>, Without<ChildCamera>)>,
     mut stage: ResMut<StageEncoder<Prepared>>,
     recorder: Option<Res<DiagnosticsRecorder>>,
     mut state: Local<MoverDraw>,
-    (counts, resting, mut retry, mut lamp_states): (Res<PoolCounts>, Res<RestingProps>, ResMut<RestingRetry>, ResMut<LampStates>),
+    (counts, resting, mut retry, mut lamp_states, mut bounds): (Res<PoolCounts>, Res<RestingProps>, ResMut<RestingRetry>, ResMut<LampStates>, ResMut<PageBounds>),
 ) {
-    let MoverDraw { layouts, pipelines, image_groups, empty_group, page_records, body_records, cast_records, joints, slot_places, by_mover, bytes } = &mut *state;
-    let serving = atlas.book.as_ref().and_then(|book| storage.get(&book.lists)).and_then(|lists| pool.serving(atlas.pages.as_ref(), lists.buffer.id()));
-    let (Some(pages), Some(bake), Some(book)) = (serving, atlas.bake.as_ref(), atlas.book.as_ref()) else { return };
-    let first_overlay = atlas.static_slots();
+    let MoverDraw { layouts, statics, waited, pipelines, image_groups, empty_group, page_records, body_records, cast_records, records_group, joints, by_mover, page_list, bodies, corners, runs, static_pages, casts, sun_near, sun_near_for, sun_ranges, plan, overlaid, near_lamp, records } = &mut *state;
+    bodies.resting_listed &= !resting.is_changed();
     let layouts = layouts.get_or_insert_with(|| caster_layouts(&cache, &device));
-    let target = atlas.image.as_ref().and_then(|image| images.get(image)).filter(|_| atlas.pool_on() && draws.pool_side == atlas.pool_side);
-    let Some((target, clear)) = target.zip(cache.get_render_pipeline(layouts.clear)) else {
-        lamp_states.record_overlays(bake, book.states.id(), vec![0; first_overlay as usize]);
+    let (Some(bake), Some(book), Some(image)) = (atlas.bake.as_ref(), atlas.book.as_ref(), atlas.image.as_ref()) else {
+        ready.bake = None;
+        *statics = None;
+        image_groups.clear();
         return;
     };
+    // A bind group holds its texture alive: an older map's go with its casters.
+    if statics.as_ref().is_some_and(|casters| casters.bake != Arc::as_ptr(bake).addr()) {
+        image_groups.clear();
+    }
+    let pages_ready = layouts.pages.map(|id| cache.get_render_pipeline(id));
+    let image = images.get(image);
+    if image.is_some() && pages_ready.iter().all(Option::is_some) {
+        follow_static(statics, waited, &mut ready, bake, &images, &device);
+    }
+    let Some(pages) = storage.get(&book.lists).and_then(|lists| pool.serving(atlas.pages.as_ref(), lists.buffer.id())) else { return };
+    let first_overlay = atlas.static_slots();
+    let target = image.filter(|_| atlas.pool_on() && draws.pool_side == atlas.pool_side);
+    let statics = statics.as_ref().filter(|casters| casters.bake == Arc::as_ptr(bake).addr());
+    let (Some(target), [Some(clear), Some(solid), Some(masked)], Some(statics)) = (target, pages_ready, statics) else {
+        draws.dropped |= !draws.draws.is_empty();
+        overlaid.clear();
+        lamp_states.record_overlays(bake, book.states.id(), first_overlay, overlaid);
+        return;
+    };
+    draws.dropped = false;
     let room = overlay_slots(atlas.pool_slots());
     let eye = views.iter().next().map_or(Vec3::ZERO, |view| view.world_from_view.translation());
-    let lamp_at = |lamp: u32| bake.casters(lamp).map(|casters| Vec3::from(casters.position));
-    let read = ReadPages::new(pages.layout(), pages.read_words());
-    let planned = plan_overlays(&movers.lit, pages.layout(), lamp_at, &read, eye, room as usize);
-    counts.add(|tally| (tally.overlays, tally.overlay_room) = (tally.overlays.max(planned.len() as u32), room));
+    let layout = pages.layout();
+    let view_of = |owner: u32| match bake.casters(owner) {
+        Some(casters) => Some(PageView::Lamp { at: Vec3::from(casters.position), radius: casters.radius }),
+        None => pool.squares[layout.square(owner)?].map(PageView::Square),
+    };
+    // A mover the sun reaches casts its one shadow into the sun squares whose pixels can show it.
+    let sun_reached = &movers.sunlit;
+    let sunlit = (0..SKY_SQUARE).filter_map(|at| Some((at, pool.squares[at]?, pool.squares[..at].iter().rev().find_map(|finer| *finer)))).flat_map(|(at, square, finer)| {
+        let lit = (0u32..).zip(&movers.boxes).filter(move |&(mover, &(center, half))| sun_reached.get(mover as usize).is_some_and(|&sun| sun) && square.reads_box(finer.as_ref(), eye, center, half));
+        lit.map(move |(mover, &(center, half))| MoverLit { mover, lamp: layout.square_owner(at), center, half, rank: 0 })
+    });
+    plan.plan(movers.lit.iter().copied().chain(sunlit), layout, view_of, pages.read_pages(), eye, room as usize);
+    counts.add(|tally| (tally.overlays, tally.overlay_room) = (tally.overlays.max(plan.overlays.len() as u32), room));
     let sources = Sources { meshes: &meshes, allocator: &allocator, cache: &cache, images: &images, device: &device };
     by_mover.clear();
     by_mover.extend(0..movers.casters.len());
     by_mover.sort_unstable_by_key(|&at| (movers.casters[at].mover, at));
-    bytes.clear();
+    page_list.clear();
     let mut kinds = Draws::new(movers.casters.len() + resting.0.len());
-    let mut casts: Vec<Cast> = Vec::new();
-    let mut drawn: Vec<(&Overlay, u32)> = Vec::new();
     let size = target.texture_descriptor.size;
-    let pool_top = size.height - atlas.pool_rows;
-    let corner = |slot: u32| {
-        let (x, y) = draws.corner(slot);
-        (x, pool_top + y)
-    };
-    'pages: for overlay in &planned {
-        let Some(casters_of) = bake.casters(overlay.key.lamp) else { continue };
+    let place = |slot: u32| slot_place(draws.corner(slot), (size.width, size.height));
+    corners.clear();
+    runs.clear();
+    static_pages.clear();
+    static_pages.extend(draws.draws.iter().copied().filter(|page| view_of(page.key.lamp).is_some()));
+    static_pages.sort_unstable_by_key(|page| (page.key.lamp, page.key.face));
+    // A square's runs hold while it and the bake stay; they are kept again only for a square with pages to draw.
+    for (at, square) in pool.squares.iter().copied().enumerate() {
+        let kept_for = square.map(|square| (Arc::as_ptr(bake).addr(), square));
+        let owner = layout.square_owner(at);
+        if let Some((_, square)) = kept_for
+            && sun_near_for[at] != kept_for
+            && static_pages.iter().any(|page| page.key.lamp == owner)
+        {
+            bake.sun_near(|center, half| square.rect(center, half).is_some(), &mut sun_near[at]);
+            sun_near_for[at] = kept_for;
+        }
+    }
+    for face_pages in static_pages.chunk_by(|a, b| (a.key.lamp, a.key.face) == (b.key.lamp, b.key.face)) {
+        let (key, first) = (face_pages[0].key, corners.len() as u32);
+        let Some(view) = view_of(key.lamp) else { continue };
+        for page in face_pages {
+            page_list.push(page_record(view, (page.key, page.levels), place(page.slot)));
+            if let (PageView::Square(square), Some(near)) = (view, layout.square(key.lamp).map(|at| &sun_near[at])) {
+                let at = corners.len() as u32;
+                let touches = |center, half| square.rect(center, half).is_some_and(|rect| touches_page(page.levels, page.key, rect));
+                bake.sun_ranges(near, page.key.mip < SUN_CELL_MIPS, touches, sun_ranges);
+                for (group, vertices) in sun_ranges.iter().cloned() {
+                    let draw = match (group, &statics.masked) {
+                        (None, _) => CasterDraw { pipeline: solid, skin: Skin::Rigid, image: None, vertices: (&statics.vertices, vertices), indices: None },
+                        (Some(group), Some(buffer)) if image_group(bake.masked_images[group].id(), &sources, layouts, image_groups) => {
+                            CasterDraw { pipeline: masked, skin: Skin::Rigid, image: Some(bake.masked_images[group].id()), vertices: (buffer, vertices), indices: None }
+                        }
+                        _ => continue,
+                    };
+                    runs.push(Run { draw: kinds.list.len() as u32, page: at, instances: at..at + 1 });
+                    kinds.list.push(draw);
+                }
+            }
+            corners.push(draws.corner(page.slot));
+        }
+        for draw in static_draws(bake, bake.casters(key.lamp).map(|casters| (casters, usize::from(key.face))), statics, (solid, masked)) {
+            if draw.image.is_some_and(|image| !image_group(image, &sources, layouts, image_groups)) {
+                continue;
+            }
+            let (at, pages) = (kinds.list.len() as u32, first..corners.len() as u32);
+            match layouts.placing {
+                Placing::Viewports => runs.extend(pages.map(|page| Run { draw: at, page, instances: page..page + 1 })),
+                Placing::ClipDistances => runs.push(Run { draw: at, page: first, instances: pages }),
+            }
+            kinds.list.push(draw);
+        }
+    }
+    casts.clear();
+    overlaid.clear();
+    let mut drawn = 0;
+    for overlay in &plan.overlays {
+        let Some(view) = view_of(overlay.key.lamp) else { continue };
         let start = casts.len();
-        let page = drawn.len() as u32;
-        let slot = first_overlay + page;
-        for &mover in &overlay.movers {
+        let page = corners.len() as u32;
+        let slot = first_overlay + drawn;
+        // A mover with a caster still loading casts on no page this frame, the same on each, so its shadow stays whole
+        // and the page's other movers keep theirs.
+        'movers: for &mover in plan.movers(overlay) {
             let first = by_mover.partition_point(|&at| movers.casters[at].mover < mover);
             let count = by_mover[first..].partition_point(|&at| movers.casters[at].mover == mover);
+            let mover_start = casts.len();
             for &at in &by_mover[first..first + count] {
                 match kinds.of(at, &movers.casters[at], &sources, layouts, pipelines, image_groups) {
                     Resolved::Draw(draw) => casts.push(Cast { draw, page, body: at as u32 }),
                     Resolved::Never => {}
                     Resolved::Waiting | Resolved::Unknown => {
-                        casts.truncate(start);
-                        continue 'pages;
+                        casts.truncate(mover_start);
+                        continue 'movers;
                     }
                 }
             }
@@ -690,83 +961,107 @@ pub(super) fn draw_mover_pages(
         if casts.len() == start {
             continue;
         }
-        page_record(bytes, (Vec3::from(casters_of.position), casters_of.radius), (overlay.key, overlay.levels), slot_place(corner(slot), (size.width, size.height)));
-        drawn.push((overlay, slot));
+        page_list.push(page_record(view, (overlay.key, overlay.levels), place(slot)));
+        corners.push(draws.corner(slot));
+        drawn += 1;
+        overlaid.extend(pages.held(overlay.word).map(|(held, _)| (held, slot + 1)));
     }
-    lamp_states.record_overlays(bake, book.states.id(), overlay_of(drawn.iter().map(|&(overlay, slot)| (overlay.word, slot)), pages, first_overlay));
-    let mut corners: Vec<(u32, u32)> = drawn.iter().map(|&(_, slot)| corner(slot)).collect();
-    let cleared = corners.len();
+    lamp_states.record_overlays(bake, book.states.id(), first_overlay, overlaid);
+    let mover_casts = casts.len();
     let first_resting = movers.casters.len();
-    let lamp_of = |lamp: u32| bake.casters(lamp).map(|casters| (Vec3::from(casters.position), casters.radius));
     let resolve = |at: usize| kinds.of(first_resting + at, &resting.0[at].caster, &sources, layouts, pipelines, image_groups);
-    let lit_by = |lamp: u32, low: Vec3, high: Vec3| bake.casts_from(lamp, low, high);
-    for (page, lamp) in resting_casts(&draws.draws, &resting.0, (lamp_of, lit_by), resolve, (&mut casts, &mut retry.0), (corners.len() as u32, first_resting as u32)) {
-        page_record(bytes, lamp, (page.key, page.levels), slot_place(corner(page.slot), (size.width, size.height)));
-        corners.push(corner(page.slot));
-    }
-    if casts.is_empty() {
+    // A resting prop casts its one shadow: into the sun squares where the sun reaches it, else into its brightest lamp's pages.
+    let lit_by = |owner: u32, prop: &RestingProp| match layout.square(owner) {
+        Some(at) => prop.light == PropLight::Sun && pool.squares[at].is_some_and(|square| square.rect(prop.center, prop.half).is_some()),
+        None => prop.light == PropLight::Lamp(owner) && bake.casts_on(owner, prop.center, prop.half),
+    };
+    resting_casts(static_pages, &resting.0, (view_of, lit_by), resolve, (&mut *casts, &mut retry, near_lamp));
+    if corners.is_empty() {
         return;
     }
-    let (records, runs) = match layouts.placing {
-        Placing::Viewports => (
-            casts.iter().map(|cast| [cast.page, cast.body]).collect(),
-            casts.iter().zip(0..).map(|(cast, at)| Run { draw: cast.draw, page: cast.page, instances: at..at + 1 }).collect(),
-        ),
-        Placing::ClipDistances => group_casts(&casts, kinds.list.len()),
-    };
-    let bodies = movers.casters.iter().chain(resting.0.iter().map(|prop| &prop.caster));
-    let record_group = upload_records((&device, &queue, &cache.get_bind_group_layout(&layouts.caster)), (page_records, body_records, cast_records), bytes, bodies, &records);
+    bodies.gather(&mut casts[..mover_casts], &movers, &resting.0);
+    match layouts.placing {
+        Placing::Viewports => {
+            records.clear();
+            records.extend(casts.iter().map(|cast| [cast.page, cast.body]));
+            runs.extend(casts.iter().zip(0..).map(|(cast, at)| Run { draw: cast.draw, page: cast.page, instances: at..at + 1 }));
+        }
+        Placing::ClipDistances => group_casts(casts, kinds.list.len(), records, runs),
+    }
+    let record_group = upload_records((&device, &queue, &cache.get_bind_group_layout(&layouts.caster)), (page_records, body_records, cast_records, records_group), (page_list, &mut *bodies, resting.0.len()), records);
     let joint_group = if kinds.list.iter().any(|draw| draw.skin == Skin::Skinned) {
         let joint_layout = cache.get_bind_group_layout(&layouts.joints);
-        bytes.clear();
-        bytes.extend(movers.joints.iter().flat_map(|joint| joint.to_cols_array()).flat_map(f32::to_le_bytes));
-        let (joint_buffer, group) = kept(joints, &device, "mover page joints", (bytes.len() as u64).max(JOINT_SIZE), BufferUsages::STORAGE, |buffer| {
+        let (joint_buffer, group) = kept(joints, &device, "mover page joints", (size_of_val(&bodies.joints[..]) as u64).max(JOINT_SIZE), BufferUsages::STORAGE, |buffer| {
             device.create_bind_group(None, &joint_layout, &BindGroupEntries::single(buffer.as_entire_binding()))
         });
-        queue.write_buffer(joint_buffer, 0, bytes);
+        queue.write_buffer(joint_buffer, 0, bytemuck::cast_slice(&bodies.joints));
         Some(group)
     } else {
         None
     };
     let empty = empty_group.get_or_insert_with(|| device.create_bind_group(None, &cache.get_bind_group_layout(&layouts.empty), &[]));
-    let aim = match layouts.placing {
-        Placing::Viewports => Aim::Viewports { corners: &corners, cleared },
-        Placing::ClipDistances => {
-            let places = bytes_of(&corners[..cleared].iter().map(|&at| slot_place(at, (size.width, size.height))).collect::<Vec<_>>());
-            let (buffer, ()) = kept(slot_places, &device, "mover page slots", (places.len() as u64).max(PAGE_SIZE), BufferUsages::VERTEX, |_| ());
-            queue.write_buffer(buffer, 0, &places);
-            Aim::Atlas { places: buffer, cleared: cleared as u32, pool_top }
-        }
-    };
-    record_timed(&device, &mut stage, recorder.as_deref(), |encoder| draw_overlays(encoder, &device, target, clear, aim, (&kinds.list, &runs), &record_group, joint_group, (empty, image_groups)));
+    let (encoder, recorder) = (stage.encoder(&device), recorder.as_deref());
+    let span = recorder.time_span(encoder, LAMP_SHADOW_SPAN);
+    draw_pages(encoder, &device, target, clear, (layouts.placing, corners), (&kinds.list, runs), record_group, joint_group, (empty, image_groups));
+    bounds.write(corners, target, (&cache, &device, &queue), encoder);
+    span.end(encoder);
 }
 
 #[cfg(test)]
 mod tests {
-    use bevy::math::Mat4;
+    use bevy::math::{Mat4, Vec2, Vec4};
 
     use super::*;
+    use crate::lighting::lamps::pages::{PAGE_APRON, SQUARE_LEVELS, SUN_SQUARES};
+    use crate::lighting::lamps::sun_squares::{SQUARE_DEPTH_UNITS, eye_over, low_sun, place_squares, sun_of};
     use crate::gpu::shaders::shader_const;
+
+    const SHADER: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/mover_caster.wesl"));
+
+    #[test]
+    fn the_static_pipelines_step_over_the_bakes_vertices() {
+        let layout = BindGroupLayoutDescriptor::new("test", &[]);
+        for placing in [Placing::Viewports, Placing::ClipDistances] {
+            let [_, solid, masked] = page_pipelines(placing, [&layout; 3]);
+            assert_eq!([solid, masked].map(|pipeline| pipeline.vertex.buffers[0].array_stride), [size_of::<[f32; 3]>() as u64, size_of::<[f32; 6]>() as u64]);
+        }
+    }
 
     #[test]
     fn a_page_record_holds_the_faces_view_its_crop_and_its_placing_and_a_body_record_the_casters_transform_cutoff_and_first_joint() {
-        let floats = |bytes: &[u8]| -> Vec<f32> { bytes.as_chunks::<4>().0.iter().map(|chunk| f32::from_le_bytes(*chunk)).collect() };
-        let overlay = Overlay { word: 0, key: PageKey { lamp: 0, face: 4, mip: 0, x: 1, y: 0 }, levels: 2, movers: vec![0] };
-        let mut bytes = Vec::new();
-        page_record(&mut bytes, (Vec3::new(1.0, 2.0, 3.0), 108.0), (overlay.key, overlay.levels), [0.25, 0.5, -0.75, 0.125]);
-        assert_eq!(bytes.len(), PAGE_SIZE as usize);
-        let page = floats(&bytes);
+        let overlay = Overlay { word: 0, key: PageKey { lamp: 0, face: 4, mip: 0, x: 1, y: 0 }, levels: 2, movers: 0..1 };
+        let page = page_record(PageView::Lamp { at: Vec3::new(1.0, 2.0, 3.0), radius: 108.0 }, (overlay.key, overlay.levels), [0.25, 0.5, -0.75, 0.125]);
+        assert_eq!(size_of_val(&page), PAGE_SIZE as usize);
+        let page = page.as_flattened();
+        assert_eq!(&page[..12], FACE_AXES[4].map(|[a, b, c]| [a, b, c, 0.0]).as_flattened());
         assert_eq!(page[12..16], [1.0, 2.0, 3.0, 1.0 / 108.0]);
-        assert_eq!(page[16], 1.0);
         assert_eq!(page[20..23], page_crop(2, overlay.key));
         assert_eq!(page[24..28], [0.25, 0.5, -0.75, 0.125]);
         let caster = MoverCaster { mesh: AssetId::default(), world_from_mesh: Mat4::from_translation(Vec3::new(4.0, 5.0, 6.0)), joints: Some(7..9), mover: 0, cut: Some((AssetId::default(), 0.5)) };
-        bytes.clear();
-        body_record(&mut bytes, &caster);
-        assert_eq!(bytes.len(), BODY_SIZE as usize);
-        let body = floats(&bytes);
+        let body = body_record(&caster, 3);
+        assert_eq!(size_of_val(&body), BODY_SIZE as usize);
         assert_eq!(body[12..15], [4.0, 5.0, 6.0]);
-        assert_eq!(body[16..18], [0.5, 7.0]);
+        assert_eq!(body[16..18], [0.5, 3.0]);
+    }
+
+    #[test]
+    fn the_bodies_hold_the_resting_props_then_each_mover_caster_a_cast_uses_once_with_only_the_joints_it_uses() {
+        let caster = |mover: u32, joints: Option<std::ops::Range<u32>>| MoverCaster { mesh: AssetId::default(), world_from_mesh: Mat4::from_translation(Vec3::splat(mover as f32)), joints, mover, cut: None };
+        let joints = (0..10).map(|at| Mat4::from_translation(Vec3::splat(at as f32))).collect();
+        let movers = MoverCasts { casters: vec![caster(0, Some(2..5)), caster(1, None), caster(2, Some(7..9)), caster(3, Some(2..5))], joints, ..MoverCasts::default() };
+        let mut prop = RestingProp { entity: bevy::ecs::prelude::Entity::from_raw_u32(1).unwrap(), caster: caster(9, None), center: Vec3::ZERO, half: Vec3::ONE, light: PropLight::Unlit };
+        let mut casts: Vec<Cast> = [2, 0, 2, 3].into_iter().zip(0..).map(|(body, page)| Cast { draw: 0, page, body }).collect();
+        let mut bodies = Bodies::default();
+        bodies.gather(&mut casts, &movers, std::slice::from_ref(&prop));
+        assert_eq!(casts.iter().map(|cast| cast.body).collect::<Vec<_>>(), [1, 2, 1, 3], "after the one resting prop, in the order the casts first use them");
+        assert_eq!(bodies.list.iter().map(|body| [body[12], body[17]]).collect::<Vec<_>>(), [[9.0, 0.0], [2.0, 0.0], [0.0, 2.0], [3.0, 2.0]]);
+        assert_eq!(bodies.joints, [7, 8, 2, 3, 4].map(|at| movers.joints[at]), "a range two casters use is uploaded once");
+        prop.caster = caster(6, None);
+        bodies.gather(&mut [], &movers, std::slice::from_ref(&prop));
+        assert_eq!(bodies.list.iter().map(|body| body[12]).collect::<Vec<_>>(), [9.0], "the resting props are listed again only once they change");
+        bodies.resting_listed = false;
+        bodies.gather(&mut [], &movers, std::slice::from_ref(&prop));
+        assert_eq!(bodies.list.iter().map(|body| body[12]).collect::<Vec<_>>(), [6.0]);
     }
 
     fn in_atlas([x, y, w]: [f32; 3], place: [f32; 4]) -> [f32; 2] {
@@ -789,58 +1084,75 @@ mod tests {
     }
 
     #[test]
+    fn a_square_page_record_lands_a_point_on_its_texel_in_the_slot_and_stores_its_height_under_the_anchor() {
+        let light = low_sun();
+        let [right, up, toward] = [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| light * axis);
+        let square = place_squares(&sun_of(light, &[512.0]), eye_over(light, Vec2::new(256.0, -128.0), 40.0), &[None; SUN_SQUARES])[0].unwrap();
+        let (size, corner) = ((8192, 4096), (1024, 640));
+        let place = slot_place(corner, size);
+        for (mip, [a, b, along]) in [(0, [300.0, -100.0, 50.0]), (1, [-200.0, 300.0, -900.0]), (2, [700.0, 250.0, 4000.0])] {
+            let point = a * right + b * up + along * toward;
+            let coord = square.uv(point) * (PAGE_CONTENT * pages_across(SQUARE_LEVELS, mip)) as f32;
+            let page = (coord / PAGE_CONTENT as f32).floor();
+            let key = PageKey { lamp: 0, face: 0, mip, x: page.x as u16, y: page.y as u16 };
+            let record = page_record(PageView::Square(square), (key, SQUARE_LEVELS), place);
+            let row = |at: usize| Vec4::from_array(record[at]);
+            let (from_lamp, crop) = (point - row(3).truncate(), row(5));
+            let along = from_lamp.dot(row(2).truncate()) + row(2).w;
+            let clip = (Vec2::new(from_lamp.dot(row(0).truncate()), from_lamp.dot(row(1).truncate())) - Vec2::new(crop.y, crop.z) * along) * crop.x;
+            let [x, y] = in_atlas([clip.x, clip.y, along], place);
+            let texel = Vec2::new((x + 1.0) * 0.5 * size.0 as f32, (1.0 - y) * 0.5 * size.1 as f32);
+            let expected = Vec2::new(corner.0 as f32, corner.1 as f32) + PAGE_APRON as f32 + coord - page * PAGE_CONTENT as f32;
+            assert!(texel.distance(expected) < 2e-2, "mip {mip}: {texel} against {expected}");
+            assert_eq!(row(4).z, 0.5, "every caster along the light is drawn");
+            let stored = from_lamp.y * row(3).w;
+            assert!((stored - (0.0 - point.y) / SQUARE_DEPTH_UNITS).abs() < 1e-7, "the height under the anchor, at 0 for an eye 40 up: {stored}");
+        }
+    }
+
+    #[test]
     fn casts_of_one_draw_sit_together_in_plan_order_over_consecutive_records() {
         let casts: Vec<Cast> = [2, 1, 2, 1, 3].into_iter().zip(0..).map(|(draw, page)| Cast { draw, page, body: 10 + page }).collect();
-        let (records, runs) = group_casts(&casts, 5);
+        let (mut records, mut runs) = (Vec::new(), Vec::new());
+        group_casts(&casts, 5, &mut records, &mut runs);
         assert_eq!(records, [[1, 11], [3, 13], [0, 10], [2, 12], [4, 14]]);
         assert_eq!(runs, [Run { draw: 1, page: 0, instances: 0..2 }, Run { draw: 2, page: 0, instances: 2..4 }, Run { draw: 3, page: 0, instances: 4..5 }]);
     }
 
     #[test]
-    fn overlay_of_holds_each_overlaid_static_slots_overlay_slot_and_clears_when_its_page_is_evicted() {
-        let layout = std::sync::Arc::new(PageLayout::new(0..u32::MAX, 0, &[Some(40.0)]).unwrap());
-        let [a, b, c] = [0, 1, 2].map(|x| layout.word(PageKey { lamp: 0, face: 0, mip: 0, x, y: 0 }).unwrap());
-        let mut pool = PagePool::new(layout, 2);
-        pool.frame(&[a, b], &[]);
-        let slot_a = pool.held(a).unwrap().0 as usize;
-        let overlaid = [(a, 7), (c, 9)];
-        let mut expected = [0; 2];
-        expected[slot_a] = 8;
-        assert_eq!(overlay_of(overlaid.into_iter(), &pool, 2), expected, "c is not resident, so it marks no static slot");
-        pool.frame(&[b, c], &[]);
-        assert_eq!(pool.held(c).map(|(slot, _)| slot as usize), Some(slot_a), "c took evicted a's slot");
-        assert_eq!(overlay_of([(a, 7)].into_iter(), &pool, 2), [0, 0]);
-        expected[slot_a] = 10;
-        assert_eq!(overlay_of(overlaid.into_iter(), &pool, 2), expected);
-    }
-
-    #[test]
-    fn a_resting_prop_casts_into_each_drawn_page_it_reaches_and_a_page_with_a_prop_still_loading_is_retried() {
+    fn a_resting_prop_casts_into_each_drawn_page_it_reaches_and_one_still_loading_hands_on_its_box_once_it_casts() {
         let caster = MoverCaster { mesh: AssetId::default(), world_from_mesh: Mat4::IDENTITY, joints: None, mover: 0, cut: None };
-        let prop = |x: f32| RestingProp { entity: bevy::ecs::prelude::Entity::from_raw_u32(1).unwrap(), caster: caster.clone(), center: Vec3::new(x, 0.0, 200.0), half: Vec3::splat(6.0) };
-        let props = [prop(0.0), prop(5000.0)];
+        let mut entities = [1, 2].map(|raw| bevy::ecs::prelude::Entity::from_raw_u32(raw).unwrap());
+        entities.sort_unstable();
+        let prop = |entity, x: f32| RestingProp { entity, caster: caster.clone(), center: Vec3::new(x, 0.0, 200.0), half: Vec3::splat(6.0), light: PropLight::Unlit };
+        let props = [prop(entities[0], 0.0), prop(entities[1], 5000.0)];
         let page = |lamp: u32, x: u16| PageDraw { slot: 0, key: PageKey { lamp, face: 4, mip: 0, x, y: 1 }, levels: 2 };
         let pages = [page(0, 1), page(0, 0), page(1, 1)];
-        let lamp_of = |lamp: u32| Some((Vec3::new(1000.0 * lamp as f32, 0.0, 0.0), 600.0));
-        let (mut casts, mut retry) = (Vec::new(), Vec::new());
-        let all = |_, _, _| true;
-        let reached = resting_casts(&pages, &props, (lamp_of, all), |_| Resolved::Draw(3), (&mut casts, &mut retry), (7, 20));
-        assert_eq!(reached.iter().map(|(page, _)| page.key).collect::<Vec<_>>(), [pages[0].key, pages[1].key]);
-        assert_eq!(casts, [Cast { draw: 3, page: 7, body: 20 }, Cast { draw: 3, page: 8, body: 20 }]);
-        assert!(retry.is_empty());
+        let lamp_at = |lamp: u32| Some(PageView::Lamp { at: Vec3::new(1000.0 * lamp as f32, 0.0, 0.0), radius: 600.0 });
+        let (mut casts, mut retry, mut near) = (Vec::new(), RestingRetry::default(), FxHashMap::default());
+        let all = |lamp: u32, prop: &RestingProp| prop.center.distance(Vec3::new(1000.0 * lamp as f32, 0.0, 0.0)) < 600.0 + prop.half.length();
+        resting_casts(&pages, &props, (lamp_at, all), |_| Resolved::Draw(3), (&mut casts, &mut retry, &mut near));
+        assert_eq!(casts, [Cast { draw: 3, page: 0, body: 0 }, Cast { draw: 3, page: 1, body: 0 }], "into the first two pages' records");
+        assert!(retry.waiting.is_empty() && retry.ready.is_empty());
         casts.clear();
-        assert!(resting_casts(&pages, &props, (lamp_of, all), |_| Resolved::Waiting, (&mut casts, &mut retry), (0, 0)).is_empty());
-        assert!(casts.is_empty() && retry == [pages[0].key, pages[1].key]);
-        retry.clear();
-        assert!(resting_casts(&pages, &props, (lamp_of, |_, _, _| false), |_| Resolved::Draw(3), (&mut casts, &mut retry), (0, 0)).is_empty(), "a prop no lamp lights casts into no page");
-        assert!(casts.is_empty() && retry.is_empty());
+        resting_casts(&pages, &props, (lamp_at, all), |_| Resolved::Waiting, (&mut casts, &mut retry, &mut near));
+        assert!(casts.is_empty() && retry.waiting.iter().eq([&props[0].entity]));
+        resting_casts(&[], &props, (lamp_at, all), |_| Resolved::Waiting, (&mut casts, &mut retry, &mut near));
+        assert!(retry.waiting.iter().eq([&props[0].entity]) && retry.ready.is_empty(), "a prop stuck loading draws no page again");
+        resting_casts(&[], &props, (lamp_at, all), |_| Resolved::Never, (&mut casts, &mut retry, &mut near));
+        assert!(retry.waiting.is_empty() && retry.ready.is_empty(), "a prop that loads to cast nothing draws no page again");
+        resting_casts(&pages, &props, (lamp_at, all), |_| Resolved::Waiting, (&mut casts, &mut retry, &mut near));
+        resting_casts(&[], &props, (lamp_at, all), |_| Resolved::Draw(3), (&mut casts, &mut retry, &mut near));
+        assert!(retry.waiting.is_empty() && retry.ready == [(props[0].center, props[0].half)]);
+        retry.ready.clear();
+        resting_casts(&pages, &props, (lamp_at, |_, _| false), |_| Resolved::Draw(3), (&mut casts, &mut retry, &mut near));
+        assert!(casts.is_empty() && retry.waiting.is_empty(), "a prop no lamp lights casts into no page");
     }
 
     #[test]
     fn the_shader_reads_records_of_the_written_sizes() {
-        let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/mover_caster.wesl"));
-        assert_eq!(shader_const(shader, "PAGE_BYTES"), PAGE_SIZE as f64);
-        assert_eq!(shader_const(shader, "BODY_BYTES"), BODY_SIZE as f64);
+        assert_eq!(shader_const(SHADER, "PAGE_BYTES"), PAGE_SIZE as f64);
+        assert_eq!(shader_const(SHADER, "BODY_BYTES"), BODY_SIZE as f64);
     }
 
     #[test]
@@ -868,8 +1180,8 @@ mod tests {
 
     #[test]
     fn a_mover_overlays_each_read_page_it_touches_once_with_every_mover_on_it_nearest_first_up_to_the_most() {
-        let layout = PageLayout::new(0..u32::MAX, 0, &[Some(600.0); 2]).unwrap();
-        let lamp_at = |lamp: u32| Some(Vec3::new(1000.0 * lamp as f32, 0.0, 0.0));
+        let layout = PageLayout::new(0..u32::MAX, 0, &[Some(600.0); 2], 0).unwrap();
+        let lamp_at = |lamp: u32| Some(PageView::Lamp { at: Vec3::new(1000.0 * lamp as f32, 0.0, 0.0), radius: 600.0 });
         let pair = |mover: u32, lamp: u32, at: Vec3| MoverLit { mover, lamp, center: at, half: Vec3::splat(12.0), rank: 0 };
         let near = Vec3::new(0.0, 0.0, 100.0);
         let lit = [pair(0, 0, near), pair(1, 0, near), pair(2, 1, Vec3::new(1000.0, 0.0, 100.0))];
@@ -881,22 +1193,27 @@ mod tests {
                 let corner = (across >= 8).then_some((4, 0, 0));
                 for (face, x, y) in [Some((4, across / 2, across / 2)), corner, Some((5, across / 2, across / 2))].into_iter().flatten() {
                     let key = PageKey { lamp, face, mip, x, y };
-                    words.push(layout.word(key).unwrap());
+                    words.push((layout.word(key).unwrap(), key));
                 }
             }
         }
-        let read = ReadPages::new(&layout, &words);
-        let planned = plan_overlays(&lit, &layout, lamp_at, &read, Vec3::ZERO, usize::MAX);
+        words.sort_unstable();
+        let read = ReadPages::new(&words);
+        let mut plan = OverlayPlan::default();
+        plan.plan(lit, &layout, lamp_at, &read, Vec3::ZERO, usize::MAX);
+        let planned = &plan.overlays;
         assert!(planned.iter().all(|overlay| overlay.key.face == 4 && overlay.key.x == pages_across(levels, overlay.key.mip) as u16 / 2));
         assert_eq!(planned.iter().filter(|overlay| overlay.key.lamp == 0).count(), usize::from(levels), "the centre page at every mip, finest included");
-        assert!(planned.iter().filter(|overlay| overlay.key.lamp == 0).all(|overlay| overlay.movers == [0, 1]));
-        assert!(planned.iter().any(|overlay| overlay.key.lamp == 1 && overlay.movers == [2]));
-        assert!(plan_overlays(&lit, &layout, lamp_at, &ReadPages::default(), Vec3::ZERO, usize::MAX).is_empty());
-        let capped = plan_overlays(&lit, &layout, lamp_at, &read, Vec3::ZERO, usize::from(levels));
-        assert!(capped.len() == usize::from(levels) && capped.iter().all(|overlay| overlay.key.lamp == 0 && overlay.movers == [0, 1]), "movers on pages already overlaid join them");
-        assert!(plan_overlays(&lit, &layout, lamp_at, &read, Vec3::ZERO, usize::from(levels) - 1).is_empty(), "a shadow that does not fit whole gets no page");
+        assert!(planned.iter().filter(|overlay| overlay.key.lamp == 0).all(|overlay| plan.movers(overlay) == [0, 1]));
+        assert!(planned.iter().any(|overlay| overlay.key.lamp == 1 && plan.movers(overlay) == [2]));
+        plan.plan(lit, &layout, lamp_at, &ReadPages::default(), Vec3::ZERO, usize::MAX);
+        assert!(plan.overlays.is_empty());
+        plan.plan(lit, &layout, lamp_at, &read, Vec3::ZERO, usize::from(levels));
+        assert!(plan.overlays.len() == usize::from(levels) && plan.overlays.iter().all(|overlay| overlay.key.lamp == 0 && plan.movers(overlay) == [0, 1]), "movers on pages already overlaid join them");
+        plan.plan(lit, &layout, lamp_at, &read, Vec3::ZERO, usize::from(levels) - 1);
+        assert!(plan.overlays.is_empty(), "a shadow that does not fit whole gets no page");
         let second = [MoverLit { rank: 1, ..pair(0, 1, Vec3::new(1000.0, 0.0, 100.0)) }, pair(1, 0, near)];
-        let ranked = plan_overlays(&second, &layout, lamp_at, &read, Vec3::new(1000.0, 0.0, 0.0), usize::from(levels));
-        assert!(ranked.len() == usize::from(levels) && ranked.iter().all(|overlay| overlay.key.lamp == 0), "a far mover's strongest lamp goes before a near mover's second");
+        plan.plan(second, &layout, lamp_at, &read, Vec3::new(1000.0, 0.0, 0.0), usize::from(levels));
+        assert!(plan.overlays.len() == usize::from(levels) && plan.overlays.iter().all(|overlay| overlay.key.lamp == 0), "a far mover's strongest lamp goes before a near mover's second");
     }
 }

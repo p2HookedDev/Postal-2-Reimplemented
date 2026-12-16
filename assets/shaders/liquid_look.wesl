@@ -1,6 +1,6 @@
 import package::p2_render::color::{BLOOD_BODY, BLOOD_SIGMA, blood_body, to_display, to_linear};
 import package::p2_render::sun_shadow::{sun_index, sun_map_visibility};
-import package::p2_render::sun_levels::LevelSource;
+import package::p2_render::lamp_book::particle_book;
 import package::p2_render::noise::pcg;
 import package::p2_render::room_glint::glint_room;
 import bevy_pbr::render::{
@@ -202,7 +202,7 @@ fn air_shade(world: vec3<f32>, n: vec3<f32>, thickness: f32, look: vec4<f32>, em
     let sun = sun_index();
     if sun < lights.n_directional_lights {
         to_sun = lights.directional_lights[sun].direction_to_light;
-        let seen = sun_map_visibility(LevelSource(0u, 0u), sun, vec4(world, 1.0), n, frag_coord.xy);
+        let seen = sun_map_visibility(particle_book(), sun, world, n);
         sun_light = lights.directional_lights[sun].color.rgb * seen;
         light += to_display(sun_light) * SUN_BODY;
     }

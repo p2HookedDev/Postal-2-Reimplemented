@@ -39,7 +39,7 @@ use bevy::ecs::message::Messages;
 use bevy::ecs::system::{EntityCommands, SystemParam};
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats, Image};
 use bevy::light::cluster::{ClusterConfig, ClusterZConfig, GlobalClusterSettings};
-use bevy::light::{AmbientLight, CascadeShadowConfig, ShadowFilteringMethod};
+use bevy::light::{AmbientLight, ShadowFilteringMethod};
 use bevy::render::{ExtractSchedule, Render, RenderApp, RenderSystems};
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::material::AlphaMode;

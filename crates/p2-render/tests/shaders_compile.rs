@@ -11,14 +11,13 @@ use wesl_sources::{BEVY, Sources, options, ours};
 const PROJECTOR: &str = "projector";
 const BEFORE_BATCH_TWO: &str = "e4a32cfb";
 
-const ENTRIES: [(&str, &[&str]); 108] = [
-    ("actor_light", &["ACTOR_SHADING", "SHADOW_CONTACT_HARDENING"]),
-    ("lightmapped", &["LIGHTMAP", "SHADOW_CONTACT_HARDENING", "SHADOW_SOFTER"]),
-    ("mesh_light", &["SHADOW_CONTACT_HARDENING"]),
-    ("terrain_layer", &["TERRAIN_LAYER", "SHADOW_CONTACT_HARDENING", "SHADOW_SHARPER"]),
+const ENTRIES: [(&str, &[&str]); 106] = [
+    ("actor_light", &["ACTOR_SHADING"]),
+    ("lightmapped", &["LIGHTMAP"]),
+    ("mesh_light", &[]),
+    ("terrain_layer", &["TERRAIN_LAYER"]),
     ("particle", &["P2_PARTICLE_LEVELS", "SKY_VIEW"]),
     ("actor_light", &["SKY_VIEW", "ACTOR_SHADING"]),
-    ("sun_levels", &[]),
     ("sky_view", &[]),
     ("sky_vertex", &["SKY_VIEW"]),
     ("glow_vertex", &[]),
@@ -44,7 +43,6 @@ const ENTRIES: [(&str, &[&str]); 108] = [
     ("terrain_layer", &["TERRAIN_LAYER", "DEBUG_VIEWS"]),
     ("actor_light", &["DEBUG_VIEWS", "ACTOR_SHADING"]),
     ("blended", &["SKY_VIEW"]),
-    ("level_caster", &[]),
     ("mover_caster", &[]),
     ("mover_caster", &["CLIP_DISTANCES"]),
     ("actor_light", &["ACTOR_SHADING"]),
@@ -75,8 +73,8 @@ const ENTRIES: [(&str, &[&str]); 108] = [
     ("mesh_light", &["P2_SEE_THROUGH", "GLASS_MIRROR", "VIEW_TRANSMISSION_TEXTURE"]),
     ("mesh_light", &["PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA", "P2_SEE_THROUGH", "GLASS_MIRROR", "VIEW_TRANSMISSION_TEXTURE"]),
     ("particle", &["P2_PARTICLE_LEVELS"]),
-    ("debris", &[]),
-    ("debris", &["SHADOW_FILTER_METHOD_GAUSSIAN"]),
+    ("debris", &["TERRAIN_INDICES"]),
+    ("debris", &["TERRAIN_INDICES", "SHADOW_FILTER_METHOD_GAUSSIAN"]),
     ("particle", &["P2_PARTICLE_LEVELS"]),
     ("particle", &["PARTICLE_MESH", "P2_PARTICLE_LEVELS"]),
     ("particle", &["P2_PARTICLE_LEVELS", "DEPTH_PREPASS"]),
@@ -92,25 +90,19 @@ const ENTRIES: [(&str, &[&str]); 108] = [
     ("bounce", &["QUAD_TAPS"]),
     ("fire_volume", &[]),
     ("gpu_particles", &["P2_PARTICLE_LEVELS"]),
-    ("gpu_particles", &["P2_PARTICLE_LEVELS", "SHADOW_FILTER_METHOD_HARDWARE_2X2"]),
-    ("gpu_particles", &["P2_PARTICLE_LEVELS", "SHADOW_FILTER_METHOD_GAUSSIAN"]),
     ("liquid_ribbon", &["P2_PARTICLE_LEVELS"]),
     ("liquid_drops", &["P2_PARTICLE_LEVELS"]),
     ("liquid_drops", &["P2_PARTICLE_LEVELS", "DEPTH_PREPASS"]),
     ("modern_bloom", &[]),
     ("liquid_layer", &[]),
     ("decal_bins", &[]),
-    ("screen_ao", &["LAMP_MASK_PASS"]),
+    ("screen_ao", &["LAMP_PASS_BINDINGS"]),
     ("screen_header", &[]),
     ("sky_light", &[]),
-    ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_HARDWARE_2X2"]),
-    ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_GAUSSIAN"]),
-    ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_HARDWARE_2X2", "SHADOW_CONTACT_HARDENING", "SHADOW_SHARPER"]),
-    ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_GAUSSIAN", "SHADOW_CONTACT_HARDENING", "SHADOW_SOFTER"]),
-    ("lamp_mask", &["LAMP_MASK_PASS", "DEPTH_PREPASS", "SHADOW_FILTER_METHOD_GAUSSIAN", "SHADOW_CONTACT_HARDENING"]),
-    ("lamp_visibility", &["LAMP_MASK_PASS", "SHADOW_FILTER_METHOD_HARDWARE_2X2"]),
-    ("lamp_page_marks", &["LAMP_MASK_PASS", "SHADOW_FILTER_METHOD_HARDWARE_2X2"]),
+    ("lamp_screen", &["LAMP_PASS_BINDINGS", "PAGE_BOUNDS"]),
+    ("sun_screen", &["LAMP_PASS_BINDINGS", "PAGE_BOUNDS"]),
     ("page_scatter", &[]),
+    ("page_bounds", &[]),
     ("reflections_prepass", &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS"]),
     ("reflections_prepass", &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS", "ACTOR_SHADING"]),
     ("lightmapped", &["LIGHTMAP", "COMBINER_STAGES"]),
@@ -120,6 +112,12 @@ const ENTRIES: [(&str, &[&str]); 108] = [
     ("blended", &["COMBINER_STAGES"]),
     ("actor_light", &["ACTOR_SHADING", "COMBINER_STAGES"]),
     ("actor_light", &["OVERLAY_ACTOR", "ACTOR_SHADING", "COMBINER_STAGES", "SUBGROUP_LAMPS"]),
+    ("lightmapped", &["LIGHTMAP", "SCREEN_LAMPS"]),
+    ("lightmapped", &["LIGHTMAP", "SCREEN_LAMPS", "DEBUG_VIEWS"]),
+    ("lightmapped", &["LIGHTMAP", "VERTEX_COLORS", "CACHED_LAMPS", "SCREEN_LAMPS"]),
+    ("lightmapped", &["LIGHTMAP", "VERTEX_COLORS", "CACHED_LAMPS", "SCREEN_LAMPS", "DEBUG_VIEWS", "SUBGROUP_LAMPS"]),
+    ("mesh_light", &["SCREEN_LAMPS"]),
+    ("mesh_light", &["VERTEX_COLORS", "SCREEN_LAMPS", "DEBUG_VIEWS", "SUBGROUP_LAMPS"]),
 ];
 
 struct Projector<'a> {
@@ -188,7 +186,7 @@ fn engine_shaders_compose_and_validate() {
         eprintln!("skipped: bevy_pbr-{BEVY} not in the cargo registry");
         return;
     };
-    let feature_sets: [&[&str]; 11] = [
+    let feature_sets: [&[&str]; 9] = [
         &[],
         &["BINDLESS"],
         &["LIGHTMAP"],
@@ -198,8 +196,6 @@ fn engine_shaders_compose_and_validate() {
         &["BINDLESS", "DEPTH_PREPASS", "NORMAL_PREPASS", "SCREEN_SPACE_AMBIENT_OCCLUSION", "CONTACT_SHADOWS", "SCREEN_SUN"],
         &["CLUSTERED_DECALS_ARE_USABLE"],
         &["CLUSTERED_DECALS_ARE_USABLE", "HALF_FLOATS"],
-        &["SUN_LEVELS_PACKED"],
-        &["BINDLESS", "DEPTH_PREPASS", "NORMAL_PREPASS", "SCREEN_SPACE_AMBIENT_OCCLUSION", "CONTACT_SHADOWS", "SCREEN_SUN", "SUN_LEVELS_PACKED"],
     ];
     let mut failures = Vec::new();
     for (entry, defs) in ENTRIES {

@@ -6,11 +6,11 @@ use bevy::app::App;
 use bevy::asset::{Assets, RenderAssetUsages};
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{Camera, Camera3d, RenderTarget};
-use bevy::color::{Color, LinearRgba};
+use bevy::color::LinearRgba;
 use bevy::ecs::observer::On;
 use bevy::image::Image;
-use bevy::light::{CascadeShadowConfigBuilder, DirectionalLight};
-use bevy::math::Vec3;
+use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
+use bevy::math::{Quat, Vec3};
 use bevy::mesh::{Mesh, Mesh3d};
 use bevy::pbr::{MeshMaterial3d, StandardMaterial};
 use bevy::prelude::Transform;
@@ -21,15 +21,20 @@ use bevy::math::Vec4;
 use p2_render::lighting::actor_light::{ActorLitMaterial, HardwareLightUniform, HardwareLighting, SkinnedLighting};
 use p2_render::world::mesh_light::{DynamicLit, MeshLitMaterial};
 use bevy::light::AmbientLight;
-use p2_render::world::view::{CASTER_LAYER, MOVER_LAYER, STATIC_CASTER_LAYER, SUN_VIEW_LAYER, SceneView};
-use p2_render::shadows::sun_cache::{CachedSunLevel, SunCachePlugin, SunCacheStale};
-use p2_render::modern::StillProp;
+use p2_handoff::ObjectId;
+use p2_host::settings::{MODERN_GRAPHICS, Settings};
+use p2_render::lighting::actor_light::LightEnvironment;
+use p2_render::lighting::lamps::LampsPlugin;
+use p2_render::world::view::{FollowActor, MOVER_LAYER, SUN_VIEW_LAYER, SceneView, ShownScene};
 use p2_render::world::world_pass::{WorldCamera, WorldPassPlugin};
+use rustc_hash::FxHashMap;
 
 const SUN_LESS: f32 = 0.3;
 const SUN_TERM: f32 = 0.2;
 
 const SIZE: u32 = 64;
+const CASTER_HALF: f32 = 3.0;
+const CASTER_HEIGHT: f32 = 5.0;
 
 const CLEAR: u8 = 43;
 
@@ -37,6 +42,8 @@ fn quad(half: f32, z: f32, light: f32) -> Mesh {
     common::quad(half, z, [light, light, light, 1.0])
 }
 
+/// The ground, and what stands between it and the sun: a level caster over a static mesh, a mover over an actor, and over
+/// the indoor ground a mesh that is neither, so it casts no sun shadow.
 #[derive(Clone, Copy, PartialEq)]
 enum Ground {
     StaticMesh,
@@ -53,7 +60,12 @@ fn ground_with_flag(flag: f32, ground_kind: Ground) -> (u8, u8) {
     let seen = RenderLayers::from_layers(&[0, SUN_VIEW_LAYER]);
     let mut app = App::new();
     common::headless_renderer(&mut app);
-    app.add_plugins((p2_render::world::mesh_light::MeshLightPlugin, p2_render::lighting::actor_light::ActorLightPlugin));
+    app.add_plugins((p2_render::world::mesh_light::MeshLightPlugin, p2_render::lighting::actor_light::ActorLightPlugin, LampsPlugin, WorldPassPlugin));
+    app.insert_resource(Settings::read(|query| if query == MODERN_GRAPHICS { "True".to_owned() } else { String::new() }));
+    let environment = LightEnvironment::new(FxHashMap::default(), vec![[0.0; 3]], 1.0);
+    app.insert_resource(ShownScene { lighting: Some(Arc::new(environment)), ..ShownScene::default() });
+    let level_casters = if ground_kind == Ground::StaticMesh { common::roof(CASTER_HALF, CASTER_HEIGHT).to_vec() } else { Vec::new() };
+    app.insert_resource(common::level_casting(&level_casters));
     app.finish();
     app.cleanup();
     let world = app.world_mut();
@@ -72,10 +84,12 @@ fn ground_with_flag(flag: f32, ground_kind: Ground) -> (u8, u8) {
         Tonemapping::None,
         DebandDither::Disabled,
         Msaa::Off,
-        Transform::from_xyz(0.0, 0.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(0.0, 20.0, 0.0).looking_at(Vec3::ZERO, Vec3::Z),
         seen.clone(),
         AmbientLight { brightness: 0.0, ..AmbientLight::default() },
+        (WorldCamera, SceneView::default(), DepthPrepass, NormalPrepass),
     ));
+    let facing_up = Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
     let baked = if ground_kind == Ground::Indoor { SUN_LESS } else { SUN_LESS + SUN_TERM };
     let ground = world.resource_mut::<Assets<Mesh>>().add(quad(30.0, 0.0, (2.0 * baked).powf(2.2)));
     let mut extension = DynamicLit::default();
@@ -93,7 +107,7 @@ fn ground_with_flag(flag: f32, ground_kind: Ground) -> (u8, u8) {
         let mut lighting = SkinnedLighting { ambient: Vec3::splat(0.1), count: 1, ..Default::default() };
         lighting.lights[0] = HardwareLightUniform {
             position: Vec4::new(0.0, 0.0, 0.0, 1e6),
-            direction: Vec3::new(0.0, 0.0, -1.0),
+            direction: Vec3::NEG_Y,
             kind: 2,
             color: Vec4::new(0.5, 0.5, 0.5, 0.0),
             attenuation: Vec4::new(1.0, 0.0, 0.0, 0.0),
@@ -101,45 +115,36 @@ fn ground_with_flag(flag: f32, ground_kind: Ground) -> (u8, u8) {
         let mut extension = HardwareLighting { lighting, ..Default::default() };
         extension.layers.detail.z = flag;
         let material = world.resource_mut::<Assets<ActorLitMaterial>>().add(ActorLitMaterial { base, extension });
-        world.spawn((Mesh3d(ground), MeshMaterial3d(material), Transform::default(), seen));
+        world.spawn((Mesh3d(ground), MeshMaterial3d(material), facing_up, seen));
     } else {
         let material = world.resource_mut::<Assets<MeshLitMaterial>>().add(MeshLitMaterial { base, extension });
-        world.spawn((Mesh3d(ground), MeshMaterial3d(material), Transform::default()));
+        world.spawn((Mesh3d(ground), MeshMaterial3d(material), facing_up));
     }
-    let caster = world.resource_mut::<Assets<Mesh>>().add(quad(3.0, 5.0, 1.0));
+    let caster = world.resource_mut::<Assets<Mesh>>().add(quad(CASTER_HALF, 0.0, 1.0));
     let plain = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
-    let caster_layer = if ground_kind == Ground::Indoor { 3 } else { CASTER_LAYER };
-    world.spawn((Mesh3d(caster), MeshMaterial3d(plain), Transform::default(), RenderLayers::layer(caster_layer)));
-    let sun = DirectionalLight {
-        color: Color::LinearRgba(LinearRgba::rgb(SUN_TERM, SUN_TERM, SUN_TERM)),
-        illuminance: 1.0,
-        shadow_maps_enabled: true,
-        affects_lightmapped_mesh_diffuse: false,
-        shadow_depth_bias: 0.02,
-        ..DirectionalLight::default()
-    };
-    let cascades = |count: usize| CascadeShadowConfigBuilder {
-        num_cascades: count,
-        minimum_distance: 0.1,
-        maximum_distance: 60.0,
-        first_cascade_far_bound: 60.0 / count as f32,
-        overlap_proportion: 0.1,
-    };
-    let down = Transform::default().looking_to(Vec3::NEG_Z, Vec3::Y);
-    world.spawn((sun, cascades(4).build(), down, RenderLayers::from_layers(&[SUN_VIEW_LAYER, CASTER_LAYER])));
+    let over = facing_up.with_translation(Vec3::new(0.0, CASTER_HEIGHT, 0.0));
+    match ground_kind {
+        Ground::StaticMesh => {}
+        Ground::Actor => {
+            let actor = FollowActor { actor: ObjectId::from_index(1), scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
+            world.spawn((Mesh3d(caster), MeshMaterial3d(plain), over, RenderLayers::layer(MOVER_LAYER), actor));
+        }
+        Ground::Indoor => {
+            world.spawn((Mesh3d(caster), MeshMaterial3d(plain), over, RenderLayers::layer(3)));
+        }
+    }
+    world.spawn(common::pool_sun(LinearRgba::rgb(SUN_TERM, SUN_TERM, SUN_TERM), Vec3::NEG_Y));
     let red = |frame: &[u8], x: u32, y: u32| frame[((y * SIZE + x) * 4) as usize];
     let mut shown = None;
     let start = std::time::Instant::now();
     for frame in 0.. {
-        if start.elapsed() > std::time::Duration::from_secs(60) {
-            break;
-        }
-        app.update();
+        assert!(start.elapsed() < std::time::Duration::from_secs(60), "never settled: compiling {}", common::compiling(&app));
+        common::update_and_wait(&mut app);
         let frames = frames.lock().expect("lock");
         if shown.is_none() && frames.last().is_some_and(|last| ![0, CLEAR].contains(&red(last, 4, 4))) {
             shown = Some(frame);
         }
-        if shown.is_some_and(|shown| frame > shown + 30) {
+        if shown.is_some_and(|shown| frame > shown + common::POOL_FRAMES) && !common::compiling(&app) {
             break;
         }
     }
@@ -152,10 +157,10 @@ fn ground_with_flag(flag: f32, ground_kind: Ground) -> (u8, u8) {
 
 #[test]
 #[ignore = "needs a GPU"]
-fn a_static_mesh_takes_the_suns_shadow_under_modern() {
+fn a_static_mesh_takes_the_pool_suns_shadow_under_a_level_caster() {
     let (under, beside) = ground_with_flag(7.0, Ground::StaticMesh);
     assert!(beside > 0, "the ground did not draw");
-    assert!(under + 10 < beside, "no shadow on a static mesh: under {under}, beside {beside}");
+    assert!(under + 10 < beside, "no sun shadow on a static mesh: under {under}, beside {beside}");
 }
 
 #[test]
@@ -168,18 +173,18 @@ fn retail_path_has_no_shadow() {
 
 #[test]
 #[ignore = "needs a GPU"]
-fn an_actor_receives_a_dynamic_casters_shadow() {
-    let (under, beside) = ground_under_and_beside(true, Ground::Actor);
-    assert!(beside > 0, "the model did not draw");
-    assert!(under + 10 < beside, "no shadow on the actor: under {under}, beside {beside}");
-}
-
-#[test]
-#[ignore = "needs a GPU"]
 fn modern_sunlit_ground_is_neither_black_nor_blown_out() {
     let (under, beside) = ground_with_flag(5.0, Ground::StaticMesh);
     assert!((20..250).contains(&beside), "sunlit ground out of range: {beside}");
     assert!(under < beside, "the shadow is not darker than the sunlit ground: under {under}, beside {beside}");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn an_actor_takes_a_movers_sun_shadow() {
+    let (under, beside) = ground_under_and_beside(true, Ground::Actor);
+    assert!(beside > 0, "the model did not draw");
+    assert!(under + 10 < beside, "no sun shadow on the actor: under {under}, beside {beside}");
 }
 
 #[test]
@@ -195,97 +200,4 @@ fn gloss_adds_light_and_never_takes_it() {
     let (_, glossy) = ground_with_flag(1.0, Ground::StaticMesh);
     let (_, matte) = ground_with_flag(5.0, Ground::StaticMesh);
     assert!(glossy >= matte, "gloss darkened the ground: gloss {glossy}, no gloss {matte}");
-}
-
-#[test]
-#[ignore = "needs a GPU"]
-fn a_cached_sun_level_keeps_its_shadow_until_it_redraws() {
-    let seen = RenderLayers::from_layers(&[0, SUN_VIEW_LAYER]);
-    let mut app = App::new();
-    common::headless_renderer(&mut app);
-    app.add_plugins((p2_render::world::mesh_light::MeshLightPlugin, p2_render::lighting::actor_light::ActorLightPlugin, SunCachePlugin, WorldPassPlugin));
-    app.finish();
-    app.cleanup();
-    let world = app.world_mut();
-    let mut target = Image::new_target_texture(SIZE, SIZE, TextureFormat::Rgba8UnormSrgb, None);
-    target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
-    let target = world.resource_mut::<Assets<Image>>().add(target);
-    let frames = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
-    let store = frames.clone();
-    world.spawn(Readback::texture(target.clone())).observe(move |event: On<ReadbackComplete>| {
-        store.lock().expect("lock").push(event.data.clone());
-    });
-    world.spawn((
-        Camera3d::default(),
-        Camera::default(),
-        RenderTarget::Image(target.into()),
-        Tonemapping::None,
-        DebandDither::Disabled,
-        Msaa::Off,
-        Transform::from_xyz(0.0, 0.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y),
-        seen,
-        SceneView::default(),
-        AmbientLight { brightness: 0.0, ..AmbientLight::default() },
-        WorldCamera,
-    ));
-    let ground = world.resource_mut::<Assets<Mesh>>().add(quad(30.0, 0.0, 1.0));
-    let mut extension = DynamicLit::default();
-    extension.layers.detail.z = 7.0;
-    let material = world.resource_mut::<Assets<MeshLitMaterial>>().add(MeshLitMaterial { base: StandardMaterial::default(), extension });
-    world.spawn((Mesh3d(ground), MeshMaterial3d(material), Transform::default()));
-    let caster = world.resource_mut::<Assets<Mesh>>().add(quad(3.0, 5.0, 1.0));
-    let settled = world.resource_mut::<Assets<MeshLitMaterial>>().add(MeshLitMaterial { base: StandardMaterial::default(), extension: DynamicLit::default() });
-    let caster = world.spawn((Mesh3d(caster), MeshMaterial3d(settled), Transform::default(), RenderLayers::layer(STATIC_CASTER_LAYER), StillProp(true))).id();
-    let down = Transform::default().looking_to(Vec3::NEG_Z, Vec3::Y);
-    let sun = DirectionalLight {
-        color: Color::LinearRgba(LinearRgba::rgb(0.5, 0.5, 0.5)),
-        illuminance: 1.0,
-        shadow_maps_enabled: true,
-        affects_lightmapped_mesh_diffuse: false,
-        ..DirectionalLight::default()
-    };
-    let config = CascadeShadowConfigBuilder { num_cascades: 3, minimum_distance: 0.1, maximum_distance: 60.0, first_cascade_far_bound: 15.0, overlap_proportion: 0.1 };
-    world.spawn((sun, config.build(), down, RenderLayers::from_layers(&[SUN_VIEW_LAYER, MOVER_LAYER])));
-    world.spawn((CachedSunLevel::new(512.0), down));
-
-    let red = |frame: &[u8], x: u32, y: u32| frame[((y * SIZE + x) * 4) as usize];
-    let read = |frames: &Arc<Mutex<Vec<Vec<u8>>>>| frames.lock().expect("lock").last().map(|last| (red(last, SIZE / 2, SIZE / 2), red(last, 4, 4)));
-    let start = std::time::Instant::now();
-    let (mut under, mut beside) = (0, 0);
-    while start.elapsed() < std::time::Duration::from_secs(60) {
-        app.update();
-        if let Some(seen) = read(&frames) {
-            (under, beside) = seen;
-            if beside != 0 && beside != CLEAR && under + 20 < beside {
-                break;
-            }
-        }
-    }
-    assert!(under + 20 < beside, "the level never drew the caster: under {under}, beside {beside}");
-    for _ in 0..20 {
-        app.update();
-    }
-    let drawn = read(&frames).expect("no frame read back");
-    assert!(drawn.0 + 20 < drawn.1, "the shadow did not stay: {drawn:?}");
-
-    app.world_mut().despawn(caster);
-    for _ in 0..20 {
-        app.update();
-    }
-    let kept = read(&frames).expect("no frame read back");
-    assert!(kept.0 + 20 < kept.1, "the cached layer was lost: {kept:?}");
-
-    app.world().resource::<SunCacheStale>().mark();
-    let start = std::time::Instant::now();
-    while start.elapsed() < std::time::Duration::from_secs(5) {
-        app.update();
-        if read(&frames).is_some_and(|seen| seen.0 + 5 >= seen.1) {
-            break;
-        }
-    }
-    for _ in 0..20 {
-        app.update();
-    }
-    let redrawn = read(&frames).expect("no frame read back");
-    assert!(redrawn.0 + 5 >= redrawn.1, "the redraw kept a caster that is gone: {redrawn:?}");
 }

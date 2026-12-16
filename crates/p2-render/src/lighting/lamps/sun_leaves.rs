@@ -17,7 +17,7 @@ use crate::world::level_collision::{LevelCollision, StaticCollision};
 use crate::world::view::ShownScene;
 
 const LABEL: &str = "sun leaves";
-// Matches `lamp_mask.wesl`.
+// Matches `sun_leaves.wesl`.
 const LEAF: u32 = 0x8000_0000;
 const SUNLIT: u32 = 1;
 

@@ -16,34 +16,26 @@ import bevy_pbr::{
     },
     ssr::raymarch,
 };
-import package::p2_render::sun_shadow::{sun_faced, sun_seen_from};
-import package::p2_render::shadow_common::{ShadowLookup, world_lookup};
+import package::p2_render::sun_shadow::{sun_faced, sun_seen};
+import package::p2_render::shadow_common::{ROOFED_SKY, ShadowLookup, world_lookup};
 import package::p2_render::relief::base_relief;
-import package::p2_render::sun_levels::LevelSource;
 import package::p2_render::lamp_fragment::lamp_light;
 @if(DEBUG_VIEWS)
-import package::p2_render::lamp_loop::lamp_page;
+import package::p2_render::lamp_loop::strongest_lamp;
 import package::p2_render::screen_reads::{SCREEN_DEPTH_UNREAD, screen_ao, screen_header, screen_sky_fill, screen_sky_mean, screen_sky_reflect};
 @if(SCREEN_SUN)
 import package::p2_render::screen_reads::screen_sun;
+import package::p2_render::lamp_book::book_of;
 @if(CACHED_LAMPS)
-import package::p2_render::lamp_cache::{cached_sky, find_patch};
+import package::p2_render::lamp_cache::{cached_sky, find_patch, retail_sun};
 @if(CACHED_LAMPS)
-import package::p2_render::sun_shadow::{ROOFED_SKY, casts_shadow, sun_found};
+import package::p2_render::sun_shadow::sun_found;
+@if(CACHED_LAMPS)
+import package::p2_render::lamp_book::pool_serves_sun;
 import package::p2_render::projector::{Pool, no_pool, pool_blood, wet_color, wet_normal};
 @if(BINDLESS)
 import bevy_pbr::render::{pbr_bindings::material_indices, mesh_bindings::mesh};
 import package::p2_render::room_glint::glint_room;
-
-fn material_levels(in: VertexOutput) -> LevelSource {
-@if(BINDLESS) {
-    let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
-    return LevelSource(material_indices[slot].depth_map_texture, material_indices[slot].depth_map_sampler);
-}
-@else {
-    return LevelSource(0u, 0u);
-}
-}
 
 fn mixed_screen_ao(screen: u32, frag_coord: vec2<f32>, header: u32, depth: f32) -> vec3<f32> {
     let read = screen_ao(screen, frag_coord, header, depth);
@@ -63,6 +55,9 @@ fn material_screen(in: VertexOutput) -> u32 {
     return 0u;
 }
 }
+
+@if(DEBUG_VIEWS)
+var<private> inline_sun_seen: f32;
 
 const SKY_MATTE_MIP: u32 = 2u;
 const SKY_MATTE_ROUGHNESS: f32 = 0.5;
@@ -95,10 +90,10 @@ struct ModernLight {
     shine_gain: vec3<f32>,
 }
 
-// debug_view.rs holds the same number.
+// debug_view.rs holds the same numbers.
 const DEBUG_VIEW_SHIFT: u32 = 12u;
-// Matches `CachedLamps` in `debug_view.rs`.
-const CACHED_LAMPS_VIEW: u32 = 11u;
+const POOL_SUN_VIEW: u32 = 11u;
+const LAMP_SCREEN_VIEW: u32 = 12u;
 const LAMP_PAGES_VIEW: u32 = 13u;
 const CONTACT_VIEW: u32 = 14u;
 const DIRECT_VIEW: u32 = 15u;
@@ -128,7 +123,7 @@ fn modern_light(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f3
 fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, flag: f32, lookup: ShadowLookup) -> ModernLight {
     let screen_index = material_screen(in);
     let header = screen_header(screen_index);
-    // A screen-sun draw is opaque over the depth prepass, so the depth stored at its pixel is its own.
+    // A screen-sun draw is in the depth prepass or lies on what is there (a terrain layer), so the depth stored at its pixel is its own.
 @if(SCREEN_SUN)
     let depth = pbr_input.frag_coord.z;
 @else
@@ -139,14 +134,18 @@ fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32
 @if(SCREEN_SUN)
     var seen = sun_faced(sun, normal, sun_texel);
 @else
-    var seen = sun_seen_from(material_levels(in), sun, pbr_input.world_position, normal, pbr_input.frag_coord.xy, lookup);
+    var seen = sun_seen(book_of(in), sun, pbr_input.world_position.xyz, normal, lookup);
 @if(CACHED_LAMPS) {
     let sky = cached_sky(in, find_patch(in));
     if sky >= 0.0 {
         seen.z = mix(ROOFED_SKY, 1.0, sky);
-        if sun_found(sun) && !casts_shadow(sun) {
+        if sun_found(sun) && !pool_serves_sun(book_of(in)) {
             seen.x *= smoothstep(SKY_SUN_LEAST, SKY_SUN_FULL, sky);
         }
+    }
+    let retail = retail_sun(in, pbr_input.world_position.xyz);
+    if retail >= 0.0 {
+        seen = sun_faced(sun, normal, vec3(retail, retail, seen.z));
     }
 }
     seen.x *= screen.y;
@@ -157,6 +156,11 @@ fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32
     light.contact = screen.y;
     light.sky = screen.z;
     light.view = (modern_bits(flag) >> DEBUG_VIEW_SHIFT) & 15u;
+@if(DEBUG_VIEWS) {
+    if light.view == POOL_SUN_VIEW {
+        inline_sun_seen = sun_seen(book_of(in), sun, pbr_input.world_position.xyz, normal, lookup).x * screen.y;
+    }
+}
     light.screen = screen_index;
     light.header = header;
     light.sun = sun;
@@ -302,10 +306,21 @@ fn debug_shade(incoming: ModernLight, color: vec4<f32>, normal: vec3<f32>, dynam
         case 6u: { shown = grey * fills; }
         case 7u: { shown = vec3(incoming.occlusion); }
         case 8u: { shown = normal * 0.5 + 0.5; }
-        case CACHED_LAMPS_VIEW: { shown = vec3(DEBUG_GREY * dot(lamps.cached, LUMINANCE)); }
+        // The strongest lamp's shadow as drawn in red and blue (the lamp screen's, or on a BSP light map the editor's
+        // bits), the pool's inline lookup in green: grey where they agree, blue where neither drew one.
+        case LAMP_SCREEN_VIEW: {
+@if(DEBUG_VIEWS)
+            shown = select(vec3(strongest_lamp.screen_shadow, strongest_lamp.shadow, strongest_lamp.screen_shadow), vec3(0.1, 0.2, 0.9), strongest_lamp.screen_shadow < 0.0);
+        }
         case LAMP_PAGES_VIEW: {
 @if(DEBUG_VIEWS)
-            shown = lamp_page.rgb;
+            shown = strongest_lamp.page;
+        }
+        // The sun's shadow as drawn, from the screen sun where it is written, in red and blue; the inline lookup's in
+        // green: grey where they agree.
+        case POOL_SUN_VIEW: {
+@if(DEBUG_VIEWS)
+            shown = vec3(incoming.seen.x, inline_sun_seen, incoming.seen.x);
         }
         case CONTACT_VIEW: { shown = vec3(incoming.contact); }
         case DIRECT_VIEW: { shown = grey * (sqrt(around.sun_color) * (saturate(dot(normal, around.to_sun)) * incoming.seen.x) + lamps.diffuse); }

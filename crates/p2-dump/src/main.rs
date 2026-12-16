@@ -30,7 +30,7 @@ const SCRIPT_WRITES: &str = "--script-writes";
 const DEFAULT_INI: &str = "Default.ini";
 const EDITOR_SECTION: &str = "Editor.EditorEngine";
 const EDIT_PACKAGES: &str = "EditPackages";
-const USAGE: &str = "usage: p2-dump --native-reads | p2-dump <package> [--props | --code | --reach | --zones | --terrain | --surfaces | --texture <name> | --walk | --above | --lamps-at | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners | p2-dump <install folder> --gen-native | --gen-native-functions | --retail-layout <out file> | p2-dump <install folder> --script-reads | --script-writes";
+const USAGE: &str = "usage: p2-dump --native-reads | p2-dump <package> [--props | --code | --reach | --zones | --terrain | --surfaces | --light-maps | --texture <name> | --walk | --above | --lamps-at | --rig <.ka file> <mesh>] | p2-dump <folder> --shaders | --combiners | p2-dump <install folder> --gen-native | --gen-native-functions | --retail-layout <out file> | p2-dump <install folder> --script-reads | --script-writes";
 
 const MATERIAL: &str = "Material";
 const TERRAIN_ZONE: &str = "bTerrainZone";
@@ -513,6 +513,42 @@ fn terrain_flag<'a>(objects: &mut Objects<'a, Loader>, src: Source<'a>, index: O
     index.and_then(|index| objects.read(src, index).ok()).map(|object| object.bool(TERRAIN_ZONE))
 }
 
+fn light_map_census(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Result<()> {
+    let model = level_model(pkg, data)?;
+    let lumel = |map: &p2_assets::LightMap| (1.0 / Vector::new(map.world_to_light_map[0], map.world_to_light_map[4], map.world_to_light_map[8]).size()).round() as u32;
+    let mut by_lumel: BTreeMap<u32, (usize, u64)> = BTreeMap::new();
+    let mut by_count: BTreeMap<usize, usize> = BTreeMap::new();
+    let (mut bitmap_lumels, mut lights) = (0u64, std::collections::BTreeSet::new());
+    for map in &model.light_maps {
+        let area = u64::try_from(map.size[0].max(0) * map.size[1].max(0)).unwrap_or(0);
+        let entry = by_lumel.entry(lumel(map)).or_default();
+        *entry = (entry.0 + 1, entry.1 + area);
+        *by_count.entry(map.bitmaps.len()).or_default() += 1;
+        for bitmap in &map.bitmaps {
+            lights.insert(bitmap.light);
+            bitmap_lumels += u64::try_from((bitmap.max[0] - bitmap.min[0] + 1).max(0) * (bitmap.max[1] - bitmap.min[1] + 1).max(0)).unwrap_or(0);
+        }
+    }
+    let corner_error = model.light_maps.iter().fold(0.0f32, |worst, map| {
+        let (base, x, y) = (Vector::from(map.base), Vector::from(map.axis_x), Vector::from(map.axis_y));
+        let off = |point: Vector, want: [f32; 2]| {
+            let [u, v] = map.lumel(point.into(), 1.0);
+            (u - want[0]).abs().max((v - want[1]).abs())
+        };
+        worst.max(off(base, [0.0, 0.0])).max(off(base + x, [1.0, 0.0])).max(off(base + y, [0.0, 1.0]))
+    });
+    writeln!(out, "base and axes against the lumel transform: worst {corner_error} lumels")?;
+    let atlases: Vec<String> = model.light_map_textures.iter().map(|atlas| format!("{:?}", atlas.size())).collect();
+    writeln!(out, "light maps {}, atlases {} {}, lights with bitmaps {}, bitmap lumels {bitmap_lumels}", model.light_maps.len(), atlases.len(), atlases.first().map_or("-", String::as_str), lights.len())?;
+    for (size, (maps, area)) in by_lumel {
+        writeln!(out, "lumel {size} units: {maps} light maps, {area} lumels")?;
+    }
+    for (count, maps) in by_count {
+        writeln!(out, "{count} bitmaps: {maps} light maps")?;
+    }
+    Ok(())
+}
+
 fn light_reaches(pkg: &Package, data: &[u8], out: &mut impl Write) -> anyhow::Result<()> {
     let model = level_model(pkg, data)?;
     for numbers in stdin_numbers() {
@@ -710,6 +746,7 @@ fn main() -> anyhow::Result<()> {
         Some("--zones") => zone_survey(&pkg, &data, &mut out)?,
         Some("--terrain") => terrain_zones(&pkg, &data, &folder_loader()?, &mut out)?,
         Some("--surfaces") => surface_census(&pkg, &data, &folder_loader()?, &mut out)?,
+        Some("--light-maps") => light_map_census(&pkg, &data, &mut out)?,
         Some("--texture") => texture_texels(&pkg, &data, &folder_loader()?, &args.next().context(USAGE)?.to_string_lossy(), &mut out)?,
         Some("--walk") => walk_check(&pkg, &data, &folder_loader()?, &mut out)?,
         Some("--above") => above_probe(&pkg, &data, &folder_loader()?, &mut out)?,

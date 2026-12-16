@@ -10,11 +10,11 @@ use bevy::image::Image;
 use bevy::light::NotShadowCaster;
 use bevy::material::AlphaMode;
 use bevy::math::{EulerRot, Mat3, Mat4, Quat, Vec3, Vec4};
-use bevy::mesh::{Indices, Mesh, Mesh3d, MeshTag, PrimitiveTopology};
-use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin, MeshMaterial3d, StandardMaterial};
+use bevy::mesh::{Indices, Mesh, Mesh3d, MeshTag, MeshVertexBufferLayoutRef, PrimitiveTopology};
+use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPlugin, MeshMaterial3d, StandardMaterial};
 use bevy::reflect::Reflect;
 use bevy::render::RenderApp;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderRef};
 use bevy::time::Time;
@@ -31,9 +31,10 @@ use crate::world::level_collision::{LevelCollision, LevelTriangles};
 use crate::effects::particle_draw::ParticleDrawSystems;
 use crate::effects::particle_frame::{Blast, DrawnParticles};
 use crate::effects::particle_throw::next_unit;
-use crate::gpu::shaders::{add_shaders};
+use crate::gpu::shaders::{add_shaders, stage_defs};
 use crate::gpu::slot_buffer::SlotBuffer;
-use crate::shadows::sun_levels::SunLevelAtlas;
+use crate::lighting::lamps::{PoolBound, PoolReads, follow_pool};
+use crate::world::terrain_material::TERRAIN_INDICES;
 
 const PIECES_PER_LEVEL: usize = 64;
 const SLOTS: usize = 2 * 10 * PIECES_PER_LEVEL;
@@ -80,6 +81,7 @@ impl Plugin for DebrisPlugin {
         let mut debris = Debris::default();
         debris.loose.tints.upload(&mut app.world_mut().resource_mut::<Assets<ShaderBuffer>>());
         app.add_plugins(MaterialPlugin::<ExtendedMaterial<StandardMaterial, DebrisTint>>::default());
+        follow_pool::<ExtendedMaterial<StandardMaterial, DebrisTint>>(app);
         app.init_resource::<PieceBirths>().insert_resource(debris).add_systems(
             PostUpdate,
             (
@@ -91,14 +93,39 @@ impl Plugin for DebrisPlugin {
     }
 }
 
+/// The shadow atlas rides in the occlusion slot; the index table is laid out as the terrain's.
 #[derive(Asset, AsBindGroup, Reflect, Clone)]
-#[bindless(index_table(range(100..101), binding(102)))]
+#[bindless(index_table(range(100..142), binding(134)))]
 struct DebrisTint {
     #[storage(100, read_only, binding_array(101))]
     tints: Handle<ShaderBuffer>,
+    #[storage(137, read_only, binding_array(151))]
+    lamp_lists: Handle<ShaderBuffer>,
+    #[storage(138, read_only, binding_array(152))]
+    lamp_states: Handle<ShaderBuffer>,
+}
+
+impl PoolBound for ExtendedMaterial<StandardMaterial, DebrisTint> {
+    fn pool_reads(&self) -> PoolReads {
+        PoolReads { lists: self.extension.lamp_lists.clone(), states: self.extension.lamp_states.clone(), atlas: self.base.occlusion_texture.clone() }
+    }
+
+    fn bind_pool(&mut self, reads: &PoolReads) {
+        (self.extension.lamp_lists, self.extension.lamp_states, self.base.occlusion_texture) = (reads.lists.clone(), reads.states.clone(), reads.atlas.clone());
+    }
 }
 
 impl MaterialExtension for DebrisTint {
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        stage_defs(descriptor, TERRAIN_INDICES.into());
+        Ok(())
+    }
+
     fn fragment_shader() -> ShaderRef {
         ShaderRef::Handle(DEBRIS_SHADER)
     }
@@ -412,7 +439,6 @@ struct Debris {
     triangles: Option<LevelTriangles>,
     meshes: FxHashMap<(PieceKind, [u32; 4]), Handle<Mesh>>,
     materials: FxHashMap<(AssetId<Image>, bool), Handle<ExtendedMaterial<StandardMaterial, DebrisTint>>>,
-    levels: Option<Handle<Image>>,
     origin: Vec3,
     eye: Vec3,
 }
@@ -439,7 +465,7 @@ impl Debris {
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<ExtendedMaterial<StandardMaterial, DebrisTint>>,
     ) {
-        let Self { loose, triangles, meshes: held_meshes, materials: held_materials, levels, eye, .. } = self;
+        let Self { loose, triangles, meshes: held_meshes, materials: held_materials, eye, .. } = self;
         let Some(triangles) = triangles.as_ref() else { return };
         if !loose.make_room(birth.parent, birth.kind, cap) {
             return;
@@ -459,14 +485,13 @@ impl Debris {
                 materials.add(ExtendedMaterial {
                     base: StandardMaterial {
                         base_color_texture: Some(birth.image.clone()),
-                        depth_map: levels.clone(),
                         alpha_mode: traits.alpha_mode,
                         unlit: true,
                         double_sided: true,
                         cull_mode: None,
                         ..Default::default()
                     },
-                    extension: DebrisTint { tints: DEBRIS_TINTS },
+                    extension: DebrisTint { tints: DEBRIS_TINTS, lamp_lists: Handle::default(), lamp_states: Handle::default() },
                 })
             })
             .clone();
@@ -657,7 +682,6 @@ fn start_pieces(
     mut debris: ResMut<Debris>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ExtendedMaterial<StandardMaterial, DebrisTint>>>,
-    atlas: Option<Res<SunLevelAtlas>>,
 ) {
     let setting = settings.modern_level(ModernLevel::GpuParticles);
     let map = drawn.as_deref().map_or(0, |drawn| drawn.level);
@@ -665,15 +689,6 @@ fn start_pieces(
     if map != debris.map {
         debris.clear();
         debris.map = map;
-    }
-    let levels = atlas.as_deref().and_then(|atlas| atlas.image.clone());
-    if levels != debris.levels {
-        for held in debris.materials.values() {
-            if let Some(mut material) = materials.get_mut(held) {
-                material.base.depth_map.clone_from(&levels);
-            }
-        }
-        debris.levels = levels;
     }
     let born = std::mem::take(&mut births.0);
     let mut suns = std::mem::take(&mut births.1).into_iter().peekable();

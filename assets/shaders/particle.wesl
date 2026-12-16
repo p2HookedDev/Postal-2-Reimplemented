@@ -1,6 +1,7 @@
 import package::p2_render::color::to_display;
 import package::p2_render::sun_shadow::{has_sun, sun_index, sun_map_visibility, sun_seen};
-import package::p2_render::sun_levels::LevelSource;
+import package::p2_render::shadow_common::world_lookup;
+import package::p2_render::lamp_book::particle_book;
 import package::p2_render::modern::{modern_surface, sky_view, surface_of};
 import package::p2_render::sky_view::{sky_before_near, sky_clip};
 import package::p2_render::modern_base::LampLight;
@@ -235,7 +236,7 @@ fn particle_light(position: vec3<f32>, frag_coord: vec4<f32>, emitter: vec3<f32>
     let sun = sun_index();
     if sun < lights.n_directional_lights {
         let to_sun = lights.directional_lights[sun].direction_to_light;
-        let seen = sun_map_visibility(LevelSource(0u, 0u), sun, vec4(position, 1.0), to_sun, frag_coord.xy);
+        let seen = sun_map_visibility(particle_book(), sun, position, to_sun);
         light += to_display(lights.directional_lights[sun].color.rgb) * (seen * PUFF_SUN);
     }
     return min(light, vec3(LIGHT_LIMIT));
@@ -246,8 +247,8 @@ fn lying_light(position: vec3<f32>, frag_coord: vec4<f32>, emitter: vec3<f32>, l
         return particle_light(position, frag_coord, emitter);
     }
     let facing = select(-normal, normal, dot(normal, view.world_position.xyz - position) >= 0.0);
-    let seen = sun_seen(LevelSource(0u, 0u), vec4(position, 1.0), facing, frag_coord.xy);
-    let lamp_light = LampLight(lamps, vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
+    let seen = sun_seen(particle_book(), sun_index(), position, facing, world_lookup());
+    let lamp_light = LampLight(lamps, vec3(0.0), vec3(0.0), vec3(0.0));
     let white = modern_surface(vec3(1.0), position, facing, seen, 1.0, false, lamp_light, surface_of(0.0));
     return to_display(white);
 }

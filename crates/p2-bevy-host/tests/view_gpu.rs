@@ -458,7 +458,7 @@ mod monday {
         let start = std::time::Instant::now();
         let costs = pass_costs(app, 90, 60);
         let frame = start.elapsed().as_secs_f64() * 1000.0 / 150.0;
-        let tiles = app.world().get_resource::<p2_render::lighting::lamps::MoverTiles>().map(p2_render::lighting::lamps::MoverTiles::counts);
+        let tiles = app.world().get_resource::<p2_render::lighting::lamps::MoverCasts>().map(p2_render::lighting::lamps::MoverCasts::counts);
         let opaque = costs.get("main_opaque_pass_3d").copied().unwrap_or(0.0);
         eprintln!("COST frame {frame:.2}, opaque {opaque:.2}, ssao {:.2}, shadow mask {:.2}; mover tiles and the most on a lamp {tiles:?}", costs.get("ssao").copied().unwrap_or(0.0), costs.get("lamp_shadow_mask").copied().unwrap_or(0.0));
         opaque
@@ -861,7 +861,7 @@ mod monday {
         use bevy::render::mesh::{RenderMesh, RenderMeshBufferInfo};
         use bevy::render::render_asset::RenderAssets;
         use p2_math::{Rotator, Vector};
-        use p2_render::lighting::lamps::MoverTiles;
+        use p2_render::lighting::lamps::MoverCasts;
         use p2_render::world::view::{SceneViewSystems, ShownScene};
         let (mut app, target) = host_map(UVec2::new(3840, 2160), player_settings(&[])?, p2_render::modern::ModernGraphicsPlugin, Path::new("Maps").join("Hospital.fuk"))?;
         app.world_mut().resource_mut::<MainView>().occlusion_culling = true;
@@ -885,7 +885,7 @@ mod monday {
         let world = app.world_mut();
         let meshes: Vec<_> = world.query::<(&Mesh3d, &ViewVisibility)>().iter(world).map(|(mesh, seen)| (mesh.0.id(), seen.get())).collect();
         let shown: Vec<_> = meshes.iter().filter(|(_, seen)| *seen).collect();
-        let tiles = app.world().get_resource::<MoverTiles>().map(MoverTiles::counts);
+        let tiles = app.world().get_resource::<MoverCasts>().map(MoverCasts::counts);
         let uploaded = app.get_sub_app(RenderApp).expect("the render app").world().resource::<RenderAssets<RenderMesh>>();
         let triangles: u32 = shown
             .iter()

@@ -1,7 +1,6 @@
 const SHADOW_BIAS: f32 = 1.0;
 const SHADOW_NORMAL_OFFSET: f32 = 1.5;
 const SOFT_EDGE_UNITS: f32 = 1.5;
-const SOFT_EDGE_LEAST_TEXELS: f32 = 0.75;
 const SOFT_EDGE_MOST_TEXELS: f32 = 8.0;
 const SOFT_EDGE_TAPS: i32 = 12;
 const SOFT_EDGE_DISK: array<vec2<f32>, 12> = array<vec2<f32>, 12>(
@@ -19,6 +18,20 @@ const SOFT_EDGE_DISK: array<vec2<f32>, 12> = array<vec2<f32>, 12>(
     vec2(0.292982695, 0.934074127),
 );
 const SUN_FACING_FADE: f32 = 0.05;
+// The open-sky term's kernel, read alike from the sky map and the pool's sky square, and its floor under a roof.
+const SKY_KERNEL_TEXELS: f32 = 2.0;
+const SKY_FLAT_MOST: f32 = 0.005;
+const SKY_SLOPED_LEAST: f32 = 0.02;
+const SKY_WALL_REACHES = vec2<f32>(2.0, 4.0);
+const SKY_WALL_ALONG: i32 = 3;
+const ROOFED_SKY: f32 = 0.1;
+// A sun level is read where a point lies within this share of its half width from the eye, fading toward the next
+// level from LEVEL_FADE_FROM; past the last level's reach the shadow fades out between these shares of its half width.
+const LEVEL_FADE_FROM: f32 = 0.45;
+const LEVEL_USABLE: f32 = 0.75;
+const LAST_LEVEL_FADE_FROM: f32 = 0.55;
+const LAST_LEVEL_FADE_TO: f32 = 0.74;
+const SHADOW_NORMAL_OFFSET_MOST: f32 = 8.0;
 const GOLDEN_ANGLE: f32 = 2.3999632;
 
 struct ShadowLookup {

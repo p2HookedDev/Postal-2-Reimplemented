@@ -8,7 +8,7 @@ struct FullscreenOutput {
 
 struct PrefilterOutput {
     @location(0) light: vec4<f32>,
-    @location(1) depth_normal: vec4<f32>,
+    @location(1) depth_normal: vec2<u32>,
 }
 
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -17,7 +17,7 @@ struct PrefilterOutput {
 @group(0) @binding(3) var normals: texture_2d<f32>;
 @group(0) @binding(4) var<uniform> view: View;
 @group(0) @binding(5) var frame: texture_2d<f32>;
-@group(0) @binding(6) var depth_normal: texture_2d<f32>;
+@group(0) @binding(6) var depth_normal: texture_2d<u32>;
 
 const PI: f32 = 3.14159265;
 const HALF_PI: f32 = 1.57079633;
@@ -59,6 +59,20 @@ fn world_normal(packed: vec3<f32>) -> vec3<f32> {
     return normalize(packed * 2.0 - 1.0);
 }
 
+// Octahedral, two snorm16 halves; the input need not be unit length.
+fn pack_normal(n: vec3<f32>) -> u32 {
+    let p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+    let folded = (1.0 - abs(p.yx)) * select(vec2(-1.0), vec2(1.0), p >= vec2(0.0));
+    return pack2x16snorm(select(p, folded, n.z < 0.0));
+}
+
+fn unpack_normal(packed: u32) -> vec3<f32> {
+    let e = unpack2x16snorm(packed);
+    let z = 1.0 - abs(e.x) - abs(e.y);
+    let xy = e - select(vec2(-1.0), vec2(1.0), e >= vec2(0.0)) * max(-z, 0.0);
+    return normalize(vec3(xy, z));
+}
+
 fn view_normal(world: vec3<f32>) -> vec3<f32> {
     return normalize((view.view_from_world * vec4(world, 0.0)).xyz);
 }
@@ -95,12 +109,12 @@ fn prefilter(in: FullscreenOutput) -> PrefilterOutput {
     let size = vec2<i32>(textureDimensions(depth));
     let first = vec2<i32>(in.position.xy) * 2 + corner();
     var sum = vec4(0.0);
-    var surface = vec4(0.0);
+    var surface = vec2(0u);
     for (var i = 0; i < 4; i++) {
         let at = min(first + box_corner(i), size - 1);
         let z = textureLoad(depth, at, 0);
         if i == 0 {
-            surface = vec4(z, textureLoad(normals, at, 0).xyz);
+            surface = vec2(bitcast<u32>(z), pack_normal(textureLoad(normals, at, 0).xyz * 2.0 - 1.0));
         }
         if z > 0.0 {
             sum += vec4(textureLoad(source, at, 0).rgb, 1.0);
@@ -134,13 +148,13 @@ fn gather(in: FullscreenOutput) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(in.position.xy);
     let size = vec2<i32>(textureDimensions(depth));
     let texel = min(vec2<i32>(pixel * 2u) + corner(), size - 1);
-    let surface = textureLoad(depth_normal, pixel, 0);
-    let z = surface.x;
+    let surface = textureLoad(depth_normal, pixel, 0).xy;
+    let z = bitcast<f32>(surface.x);
     if z <= 0.0 {
         return vec4(0.0);
     }
     let here = view_position(texel, z);
-    let normal = view_normal(world_normal(surface.yzw));
+    let normal = view_normal(unpack_normal(surface.y));
     let eye = normalize(-here);
     let reach = min(RADIUS * view.clip_from_view[1][1] * 0.5 * view.viewport.w / -here.z, MAX_REACH_PIXELS);
     if reach < 2.0 {
@@ -202,13 +216,13 @@ fn widen(in: FullscreenOutput) -> @location(0) vec4<f32> {
     let centre = vec2<i32>(in.position.xy);
     let full_size = vec2<i32>(textureDimensions(depth));
     let texel = min(centre * 2 + corner(), full_size - 1);
-    let surface = textureLoad(depth_normal, centre, 0);
-    let z = surface.x;
+    let surface = textureLoad(depth_normal, centre, 0).xy;
+    let z = bitcast<f32>(surface.x);
     if z <= 0.0 {
         return vec4(0.0);
     }
     let here = view_position(texel, z);
-    let normal = world_normal(surface.yzw);
+    let normal = unpack_normal(surface.y);
     let plane = view_normal(normal);
     let tolerance = PLANE_LIKENESS * abs(here.z) + PLANE_FLOOR;
     let size = vec2<i32>(textureDimensions(source));
@@ -217,13 +231,14 @@ fn widen(in: FullscreenOutput) -> @location(0) vec4<f32> {
         for (var x = -2; x <= 2; x++) {
             let at = clamp(centre + vec2(x, y) * WIDEN_STRIDE, vec2(0), size - 1);
             let full = min(at * 2 + corner(), full_size - 1);
-            let other = textureLoad(depth_normal, at, 0);
-            if other.x <= 0.0 {
+            let other = textureLoad(depth_normal, at, 0).xy;
+            let other_z = bitcast<f32>(other.x);
+            if other_z <= 0.0 {
                 continue;
             }
-            let off_plane = abs(dot(plane, view_position(full, other.x) - here));
+            let off_plane = abs(dot(plane, view_position(full, other_z) - here));
             let near = f32((3 - abs(x)) * (3 - abs(y)));
-            let weight = near * max(1.0 - off_plane / tolerance, 0.0) * facing_likeness(normal, world_normal(other.yzw));
+            let weight = near * max(1.0 - off_plane / tolerance, 0.0) * facing_likeness(normal, unpack_normal(other.y));
             sum += vec4(textureLoad(source, at, 0).rgb * weight, weight);
         }
     }
@@ -234,17 +249,17 @@ fn tap_texel(centre: vec2<i32>, offset: vec2<i32>) -> vec2<i32> {
     return clamp(centre + offset, vec2(0), vec2<i32>(textureDimensions(source)) - 1);
 }
 
-fn weigh(surface: vec4<f32>, light: vec3<f32>, here_z: f32, normal: vec3<f32>) -> vec4<f32> {
-    let like_depth = exp(-abs(view_z(surface.x) - here_z) / (DEPTH_LIKENESS * abs(here_z)));
-    let like_facing = facing_likeness(normal, world_normal(surface.yzw));
+fn weigh(surface: vec2<u32>, light: vec3<f32>, here_z: f32, normal: vec3<f32>) -> vec4<f32> {
+    let like_depth = exp(-abs(view_z(bitcast<f32>(surface.x)) - here_z) / (DEPTH_LIKENESS * abs(here_z)));
+    let like_facing = facing_likeness(normal, unpack_normal(surface.y));
     let weight = like_depth * like_facing;
     return vec4(light * weight, weight);
 }
 
 fn tap(centre: vec2<i32>, offset: vec2<i32>, here_z: f32, normal: vec3<f32>) -> vec4<f32> {
     let at = tap_texel(centre, offset);
-    let surface = textureLoad(depth_normal, at, 0);
-    if surface.x <= 0.0 {
+    let surface = textureLoad(depth_normal, at, 0).xy;
+    if bitcast<f32>(surface.x) <= 0.0 {
         return vec4(0.0);
     }
     return weigh(surface, textureLoad(source, at, 0).rgb, here_z, normal);
@@ -261,7 +276,7 @@ fn own_taps(centre: vec2<i32>, here_z: f32, normal: vec3<f32>) -> vec4<f32> {
 
 @if(QUAD_TAPS)
 struct Fetched {
-    surface: vec4<f32>,
+    surface: vec2<u32>,
     light: vec3<f32>,
 }
 
@@ -281,7 +296,7 @@ struct QuadTaps {
 @if(QUAD_TAPS)
 fn fetch_tap(centre: vec2<i32>, offset: vec2<i32>) -> Fetched {
     let at = tap_texel(centre, offset);
-    return Fetched(textureLoad(depth_normal, at, 0), textureLoad(source, at, 0).rgb);
+    return Fetched(textureLoad(depth_normal, at, 0).xy, textureLoad(source, at, 0).rgb);
 }
 
 // Runs before any lane returns so all four answer the broadcasts; lane = x parity + 2 * y parity.
@@ -311,7 +326,7 @@ fn quad_taps(pixel: vec2<u32>, centre: vec2<i32>) -> QuadTaps {
 
 @if(QUAD_TAPS)
 fn quad_tap(fetched: Fetched, here_z: f32, normal: vec3<f32>) -> vec4<f32> {
-    if fetched.surface.x <= 0.0 {
+    if bitcast<f32>(fetched.surface.x) <= 0.0 {
         return vec4(0.0);
     }
     return weigh(fetched.surface, fetched.light, here_z, normal);

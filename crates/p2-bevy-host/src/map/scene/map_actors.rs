@@ -127,7 +127,7 @@ pub(super) fn read_map_actors(started: StartedVm) -> MapActors {
         let only_from = actor.forced_zone_tag.as_ref().map(|tag| {
             (0..=u8::MAX).filter(|&zone| zone_tags.get(usize::from(zone)).is_some_and(|zone_tag| zone_tag.as_ref() == Some(tag))).collect::<Vec<_>>()
         });
-        place_mesh(&mut mesh_paths, (actor.static_mesh, actor.skins), MeshPlacing { transform, instance, placement, floor, follow, fixed, only_from, lod: None }, lod);
+        place_mesh(&mut mesh_paths, (actor.static_mesh, actor.skins), MeshPlacing { transform, instance, placement, floor, follow, fixed, only_from, lod: None, shadow_cast: actor.shadow_cast }, lod);
     }
     for ((draw_type, class), actors) in &undrawn {
         let shown_as = DRAW_TYPE_NAMES.get(usize::from(*draw_type)).copied().unwrap_or("an unknown draw type");

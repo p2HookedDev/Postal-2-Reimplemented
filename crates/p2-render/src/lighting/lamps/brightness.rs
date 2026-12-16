@@ -50,6 +50,7 @@ pub(super) struct LampBrightnessPlugin;
 
 impl Plugin for LampBrightnessPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<FrameFacts>();
         app.init_resource::<LampClock>();
         app.init_resource::<LampBrightness>();
         app.init_resource::<LampSolo>();

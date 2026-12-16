@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bevy::app::{App, Plugin};
@@ -8,13 +8,11 @@ use bevy::render::render_resource::CommandEncoderDescriptor;
 use bevy::render::renderer::{PendingCommandBuffers, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
+use crate::gpu::readback_ring::ReadbackRing;
+
 const LABEL: &str = "whole frame timestamps";
 const TIMESTAMPS: u32 = 2;
 const STAMPS_BYTES: u64 = TIMESTAMPS as u64 * 8;
-const SLOTS: usize = 3;
-const FREE: u8 = 0;
-const WAITING: u8 = 1;
-const MAPPED: u8 = 2;
 
 #[derive(Clone, Copy, Default)]
 pub struct GpuFrameTimes {
@@ -37,29 +35,24 @@ impl GpuFrameClock {
     }
 }
 
-struct ReadSlot {
-    buffer: wgpu::Buffer,
-    state: Arc<AtomicU8>,
-}
-
 #[derive(Resource)]
 struct FrameTimer {
     queries: wgpu::QuerySet,
     resolve: wgpu::Buffer,
-    slots: [ReadSlot; SLOTS],
-    writing: Option<usize>,
+    read: ReadbackRing,
+    started: bool,
     tick_milliseconds: f64,
 }
 
 impl FrameTimer {
     fn new(device: &RenderDevice, queue: &RenderQueue) -> Self {
         let device = device.wgpu_device();
-        let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(LABEL), size: STAMPS_BYTES, usage, mapped_at_creation: false });
+        let usage = wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC;
         Self {
             queries: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some(LABEL), ty: wgpu::QueryType::Timestamp, count: TIMESTAMPS }),
-            resolve: buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
-            slots: std::array::from_fn(|_| ReadSlot { buffer: buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ), state: Arc::default() }),
-            writing: None,
+            resolve: device.create_buffer(&wgpu::BufferDescriptor { label: Some(LABEL), size: STAMPS_BYTES, usage, mapped_at_creation: false }),
+            read: ReadbackRing::new(device, LABEL, STAMPS_BYTES),
+            started: false,
             tick_milliseconds: f64::from(queue.get_timestamp_period()) / 1e6,
         }
     }
@@ -96,47 +89,40 @@ impl Plugin for FrameTimerPlugin {
 
 fn read_finished(timer: Option<Res<FrameTimer>>, clock: Res<GpuFrameClock>) {
     let Some(timer) = timer else { return };
-    for slot in timer.slots.iter().filter(|slot| slot.state.load(Ordering::Acquire) == MAPPED) {
-        let ticks = slot.buffer.get_mapped_range(..).ok().and_then(|view| match view.as_chunks::<8>().0 {
+    timer.read.drain(|bytes, _, _| {
+        let ticks = match bytes.as_chunks::<8>().0 {
             [start, end] => u64::from_le_bytes(*end).checked_sub(u64::from_le_bytes(*start)),
             _ => None,
-        });
+        };
         if let Some(ticks) = ticks.filter(|&ticks| ticks > 0) {
             clock.add(ticks as f64 * timer.tick_milliseconds);
         }
-        slot.buffer.unmap();
-        slot.state.store(FREE, Ordering::Release);
-    }
+        ControlFlow::Continue(())
+    });
 }
 
 fn stamp_start(timer: Option<ResMut<FrameTimer>>, device: Res<RenderDevice>, mut pending: ResMut<PendingCommandBuffers>) {
     let Some(mut timer) = timer else { return };
-    timer.writing = timer.slots.iter().position(|slot| slot.state.load(Ordering::Acquire) == FREE);
-    if timer.writing.is_some() {
+    timer.started = timer.read.has_free();
+    if timer.started {
         let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor { label: Some(LABEL) });
         timer.stamp(&mut encoder, 0);
         pending.push_encoder(encoder, LABEL);
     }
 }
 
-fn stamp_end(timer: Option<Res<FrameTimer>>, device: Res<RenderDevice>, mut pending: ResMut<PendingCommandBuffers>) {
-    let Some(timer) = timer else { return };
-    let Some(slot) = timer.writing.map(|index| &timer.slots[index]) else { return };
+fn stamp_end(timer: Option<ResMut<FrameTimer>>, device: Res<RenderDevice>, mut pending: ResMut<PendingCommandBuffers>) {
+    let Some(mut timer) = timer.filter(|timer| timer.started) else { return };
+    let timer = &mut *timer;
     let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor { label: Some(LABEL) });
     timer.stamp(&mut encoder, 1);
     encoder.resolve_query_set(&timer.queries, 0..TIMESTAMPS, &timer.resolve, 0);
-    encoder.copy_buffer_to_buffer(&timer.resolve, 0, &slot.buffer, 0, STAMPS_BYTES);
-    slot.state.store(WAITING, Ordering::Release);
+    timer.read.copy_in(&mut encoder, &timer.resolve, STAMPS_BYTES);
     pending.push_encoder(encoder, LABEL);
 }
 
 fn map_written(timer: Option<ResMut<FrameTimer>>) {
-    let Some(mut timer) = timer else { return };
-    let Some(index) = timer.writing.take() else { return };
-    let slot = &timer.slots[index];
-    if slot.state.load(Ordering::Acquire) != WAITING {
-        return;
+    if let Some(mut timer) = timer {
+        timer.read.map_written();
     }
-    let state = slot.state.clone();
-    slot.buffer.map_async(wgpu::MapMode::Read, .., move |result| state.store(if result.is_ok() { MAPPED } else { FREE }, Ordering::Release));
 }

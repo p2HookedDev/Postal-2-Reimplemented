@@ -10,7 +10,8 @@ use bevy::camera::{Camera, Camera3d, RenderTarget};
 use bevy::color::{Color, LinearRgba};
 use bevy::ecs::observer::On;
 use bevy::image::Image;
-use bevy::light::{AmbientLight, CascadeShadowConfigBuilder, DirectionalLight};
+use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
+use bevy::light::AmbientLight;
 use bevy::math::{Quat, Vec3};
 use bevy::mesh::{Mesh, Mesh3d};
 use bevy::pbr::{MeshMaterial3d, StandardMaterial};
@@ -21,8 +22,9 @@ use bevy::render::view::{DebandDither, Msaa, Tonemapping};
 use p2_assets::Model;
 use p2_collision::MeshSet;
 use p2_host::settings::{MODERN_GRAPHICS, Settings};
-use p2_render::world::level_collision::{LevelCollision, StaticCollision};
-use p2_render::world::view::{CASTER_LAYER, OVERLAY_LAYERS, SUN_VIEW_LAYER, ShownScene};
+use p2_render::world::level_collision::StaticCollision;
+use p2_render::world::view::{OVERLAY_LAYERS, SUN_VIEW_LAYER, SceneView, ShownScene};
+use p2_render::world::world_pass::{WorldCamera, WorldPassPlugin};
 use p2_render::lighting::actor_light::{ActorLightPlugin, ActorLitMaterial, HardwareLighting, LightEnvironment, SkinnedLighting, view_model_lighting};
 use p2_render::lighting::lamps::LampsPlugin;
 use p2_render::lighting::map_lights::MapLights;
@@ -74,7 +76,7 @@ fn world_and_overlay(sun_blocked: bool) -> (u8, u8) {
 }
 
 fn world_and_weapon(sun_blocked: bool, overlay_field: u32) -> (u8, u8) {
-    let (mut lighting, environment, level) = light_at_the_eye();
+    let (mut lighting, environment, _) = light_at_the_eye();
     assert_eq!(lighting.count, 2, "the sun and the lamp were not picked");
     let sun = lighting.lights[0];
     if sun_blocked {
@@ -82,11 +84,13 @@ fn world_and_weapon(sun_blocked: bool, overlay_field: u32) -> (u8, u8) {
     }
     let mut app = App::new();
     common::headless_renderer(&mut app);
-    app.add_plugins((MeshLightPlugin, ActorLightPlugin, LampsPlugin));
+    app.add_plugins((MeshLightPlugin, ActorLightPlugin, LampsPlugin, WorldPassPlugin));
     app.insert_resource(Settings::read(|query| if query == MODERN_GRAPHICS { "True".to_owned() } else { String::new() }));
     let shown = ShownScene { lighting: Some(environment), ..Default::default() };
     app.insert_resource(shown);
-    app.insert_resource(LevelCollision(Some(Arc::new(level))));
+    // Over the eye too: the weapon takes the sun where the eye is.
+    let roof = if sun_blocked { common::roof(4.0, 30.0).to_vec() } else { Vec::new() };
+    app.insert_resource(common::level_casting(&roof));
     app.finish();
     app.cleanup();
     let (world_frames, overlay_frames) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
@@ -97,7 +101,8 @@ fn world_and_weapon(sun_blocked: bool, overlay_field: u32) -> (u8, u8) {
     let facing_up = Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
     let camera = (Camera3d::default(), Camera::default(), Tonemapping::None, DebandDither::Disabled, Msaa::Off, eye);
     let ambient = AmbientLight { color: Color::LinearRgba(LinearRgba::new(ZONE, ZONE, ZONE, 0.0)), brightness: 1.0, affects_lightmapped_meshes: false };
-    world.spawn((camera.clone(), RenderTarget::Image(world_image.into()), RenderLayers::from_layers(&[0, SUN_VIEW_LAYER]), ambient));
+    let pool_view = (WorldCamera, SceneView::default(), DepthPrepass, NormalPrepass);
+    world.spawn((camera.clone(), RenderTarget::Image(world_image.into()), RenderLayers::from_layers(&[0, SUN_VIEW_LAYER]), ambient, pool_view));
     let overlay = RenderLayers::layer(OVERLAY_LAYERS[0]);
     world.spawn((camera, RenderTarget::Image(overlay_image.into()), overlay.clone()));
 
@@ -111,33 +116,18 @@ fn world_and_weapon(sun_blocked: bool, overlay_field: u32) -> (u8, u8) {
     let actor = world.resource_mut::<Assets<ActorLitMaterial>>().add(ActorLitMaterial { base: StandardMaterial::default(), extension });
     world.spawn((Mesh3d(quad), MeshMaterial3d(actor), facing_up, overlay));
 
-    let sun_light = DirectionalLight {
-        color: Color::LinearRgba(LinearRgba::rgb(sun.color.x, sun.color.y, sun.color.z)),
-        illuminance: 1.0,
-        shadow_maps_enabled: true,
-        affects_lightmapped_mesh_diffuse: false,
-        shadow_depth_bias: 0.02,
-        ..DirectionalLight::default()
-    };
-    let cascades = CascadeShadowConfigBuilder { num_cascades: 2, minimum_distance: 0.1, maximum_distance: 60.0, first_cascade_far_bound: 30.0, overlap_proportion: 0.1 };
-    let along = Transform::default().looking_to(sun.direction, Vec3::Z);
-    world.spawn((sun_light, cascades.build(), along, RenderLayers::from_layers(&[SUN_VIEW_LAYER, CASTER_LAYER])));
-    if sun_blocked {
-        let roof = world.resource_mut::<Assets<Mesh>>().add(common::quad(4.0, 0.0, [1.0; 4]));
-        let plain = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
-        world.spawn((Mesh3d(roof), MeshMaterial3d(plain), facing_up.with_translation(Vec3::new(0.0, 5.0, 0.0)), RenderLayers::layer(CASTER_LAYER)));
-    }
+    world.spawn(common::pool_sun(LinearRgba::rgb(sun.color.x, sun.color.y, sun.color.z), sun.direction));
 
     let start = Instant::now();
     let mut settled = None;
     for frame in 0.. {
-        app.update();
+        common::update_and_wait(&mut app);
         let shown = [centre(&world_frames), centre(&overlay_frames)];
         assert!(start.elapsed() < Duration::from_secs(60), "the quads never drew: {shown:?}, compiling {}", common::compiling(&app));
         if settled.is_none() && shown.iter().all(|seen| seen.is_some_and(|red| ![0, CLEAR].contains(&red))) && !common::compiling(&app) {
             settled = Some(frame);
         }
-        if settled.is_some_and(|settled| frame > settled + 30) {
+        if settled.is_some_and(|settled| frame > settled + common::POOL_FRAMES) && !common::compiling(&app) {
             break;
         }
     }
@@ -156,10 +146,11 @@ fn the_weapon_takes_the_light_a_world_surface_takes_in_the_open() {
 #[test]
 #[ignore = "needs a GPU"]
 fn the_weapon_loses_the_sun_where_the_world_does() {
-    let (open, _) = world_and_overlay(false);
+    let (open, open_overlay) = world_and_overlay(false);
     let (world, overlay) = world_and_overlay(true);
-    assert!(world + 20 < open, "the sun was not blocked in the world: {world}, open {open}");
-    assert!(world.abs_diff(overlay) <= 12, "world {world}, overlay {overlay}");
+    assert!(world + 20 < open, "the pool's sun was not blocked in the world: {world}, open {open}");
+    // The weapon is lit as at the eye, the world as at the ground: under the roof their open sky differs, their sun not.
+    assert!(overlay + 20 < open_overlay, "the weapon kept the sun under the roof over the eye: {overlay}, open {open_overlay}");
 }
 
 #[test]

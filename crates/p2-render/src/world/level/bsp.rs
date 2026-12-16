@@ -93,10 +93,11 @@ pub fn bsp_models(
     let charted: Vec<&ModelPolygon> = groups.iter().filter(|(key, _)| !key.in_sky).flat_map(|(_, polygons)| polygons.iter().map(|(p, _)| *p)).collect();
     let (surfaces, chart_ids) = chart_polygons(&charted);
     let mut chart_ids = chart_ids.into_iter();
-    let grid_color = |chart: &Option<u32>, point: [f32; 3]| match chart.and_then(|id| surfaces.get(id as usize).map(|surface| (id, surface))) {
+    // Alpha: 0 off the charts, 1 on a chart, 2 + its light map's number on a chart with one.
+    let grid_color = |&(chart, light_map): &(Option<u32>, Option<usize>), point: [f32; 3]| match chart.and_then(|id| surfaces.get(id as usize).map(|surface| (id, surface))) {
         Some((id, surface)) => {
             let [u, v] = surface.texel(point);
-            [id as f32, u, v, 1.0]
+            [id as f32, u, v, light_map.map_or(1.0, |map| (map + 2) as f32)]
         }
         None => [0.0; 4],
     };
@@ -128,7 +129,8 @@ pub fn bsp_models(
             parts.entry(sorted.then_some(polygon.0.node)).or_default().push((polygon, chart));
         }
         for (bsp_node, polygons) in parts {
-            let mut mesh = model_polygons_to_mesh(polygons.iter().map(|((p, uvs), chart)| (*p, uvs.as_deref(), *chart)), scale, grid_color);
+            let light_map = |polygon: &ModelPolygon| model.nodes.get(polygon.node).and_then(|node| node.light_map);
+            let mut mesh = model_polygons_to_mesh(polygons.iter().map(|((p, uvs), chart)| (*p, uvs.as_deref(), (*chart, uvs.as_ref().and(light_map(p))))), scale, grid_color);
             if !reads_grid {
                 mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR);
             }

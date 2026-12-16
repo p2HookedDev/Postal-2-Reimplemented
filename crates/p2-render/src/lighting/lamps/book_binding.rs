@@ -1,18 +1,12 @@
-use bevy::app::{App, Plugin, PostUpdate, Startup};
-use bevy::asset::{AssetEventSystems, Assets, Handle, RenderAssetUsages};
-use bevy::ecs::change_detection::DetectChanges;
+use bevy::app::{App, PostUpdate, Startup};
+use bevy::asset::{Asset, AssetEventSystems, Assets, Handle, RenderAssetUsages};
 use bevy::ecs::prelude::{Local, Res, ResMut};
 use bevy::ecs::schedule::IntoScheduleConfigs;
-use bevy::pbr::{ExtendedMaterial, MaterialExtension, StandardMaterial};
+use bevy::image::Image;
 use bevy::render::storage::ShaderBuffer;
 
 use super::book::{LampBuffers, SMALLEST_BUFFER};
-use super::{AddedMaterials, AtlasSizeSystems, LampBook};
-use crate::lighting::actor_light::HardwareLighting;
-use crate::world::blended::OpaqueDecals;
-use crate::world::lightmapped::BakedLight;
-use crate::world::mesh_light::DynamicLit;
-use crate::world::terrain_material::{TerrainLayer, TerrainLayers};
+use super::{AddedMaterials, LampAtlas};
 
 /// A material extension carrying the six lamp buffers as storage bindings 136-141.
 pub(crate) trait LampBound {
@@ -29,8 +23,8 @@ macro_rules! lamp_bound {
                     book: self.lamp_book.clone(),
                     lists: self.lamp_lists.clone(),
                     states: self.lamp_states.clone(),
-                    tiles: self.mover_tiles.clone(),
-                    cells: self.direction_cells.clone(),
+                    screen_tiles: self.screen_tiles.clone(),
+                    screen_blocks: self.screen_blocks.clone(),
                     bins: self.decal_bins.clone(),
                 }
             }
@@ -39,8 +33,8 @@ macro_rules! lamp_bound {
                 self.lamp_book.clone_from(&buffers.book);
                 self.lamp_lists.clone_from(&buffers.lists);
                 self.lamp_states.clone_from(&buffers.states);
-                self.mover_tiles.clone_from(&buffers.tiles);
-                self.direction_cells.clone_from(&buffers.cells);
+                self.screen_tiles.clone_from(&buffers.screen_tiles);
+                self.screen_blocks.clone_from(&buffers.screen_blocks);
                 self.decal_bins.clone_from(&buffers.bins);
             }
         }
@@ -49,44 +43,71 @@ macro_rules! lamp_bound {
 pub(crate) use lamp_bound;
 
 /// Materials default every lamp buffer to `Handle::default()`; this asset makes that handle bindable.
-fn add_fallback(buffers: Option<ResMut<Assets<ShaderBuffer>>>) {
+pub(crate) fn add_fallback(buffers: Option<ResMut<Assets<ShaderBuffer>>>) {
     let Some(mut buffers) = buffers else { return };
     let fallback = ShaderBuffer::new(vec![0u8; SMALLEST_BUFFER], RenderAssetUsages::RENDER_WORLD);
     // Only an index id can be stale; this one is a uuid.
     let _ = buffers.insert(&Handle::<ShaderBuffer>::default(), fallback);
 }
 
-fn follow_book<E: MaterialExtension + LampBound>(
-    book: Res<LampBook>,
-    materials: Option<ResMut<Assets<ExtendedMaterial<StandardMaterial, E>>>>,
-    mut added: AddedMaterials<ExtendedMaterial<StandardMaterial, E>>,
-    mut bound: Local<Option<LampBuffers>>,
-) {
-    let wanted = book.buffers.clone().filter(|_| book.lamps > 0).unwrap_or_default();
-    let moved = book.is_changed() && bound.as_ref() != Some(&wanted);
-    let Some(mut materials) = materials else { return };
-    added.refresh(moved, &mut materials, |material| material.extension.lamp_buffers() != wanted, |material| material.extension.bind_lamp_buffers(&wanted));
-    *bound = Some(wanted);
+/// What the sun's lookup in the page pool reads: the page tables in the lists, the states and the pool's atlas.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PoolReads {
+    pub(crate) lists: Handle<ShaderBuffer>,
+    pub(crate) states: Handle<ShaderBuffer>,
+    pub(crate) atlas: Option<Handle<Image>>,
 }
 
-/// The lamp buffers on every lamp-reading material, and the zero buffer they start on.
-pub(super) struct LampBuffersPlugin;
+/// A material that looks the sun up in the page pool through bindings of its own, not the six lamp buffers.
+pub(crate) trait PoolBound: Asset {
+    fn pool_reads(&self) -> PoolReads;
 
-impl Plugin for LampBuffersPlugin {
-    fn build(&self, app: &mut App) {
-        app.add_systems(Startup, add_fallback);
-        app.add_systems(
-            PostUpdate,
-            (
-                follow_book::<BakedLight>,
-                follow_book::<DynamicLit>,
-                follow_book::<HardwareLighting>,
-                follow_book::<TerrainLayers>,
-                follow_book::<TerrainLayer>,
-                follow_book::<OpaqueDecals>,
-            )
-                .after(AtlasSizeSystems)
-                .before(AssetEventSystems),
-        );
+    fn bind_pool(&mut self, reads: &PoolReads);
+}
+
+fn follow_pool_reads<M: PoolBound>(atlas: Option<Res<LampAtlas>>, materials: Option<ResMut<Assets<M>>>, mut added: AddedMaterials<M>, mut held: Local<PoolReads>) {
+    let reads = atlas.map(|atlas| atlas.pool_reads()).unwrap_or_default();
+    let moved = *held != reads;
+    *held = reads;
+    let Some(mut materials) = materials else { return };
+    added.refresh(moved, &mut materials, |material| material.pool_reads() != *held, |material| material.bind_pool(&held));
+}
+
+/// Keeps a material on the map's pool, and on the fallback buffer where no lamps plugin or pool is.
+pub(crate) fn follow_pool<M: PoolBound>(app: &mut App) {
+    app.add_systems(Startup, add_fallback).add_systems(PostUpdate, follow_pool_reads::<M>.before(AssetEventSystems));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::marker::PhantomData;
+    use std::sync::Arc;
+
+    use bevy::asset::uuid::Uuid;
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::ecs::world::World;
+
+    use super::*;
+    use crate::effects::particle_material::{ParticleMaterial, SpriteBlend};
+    use crate::lighting::lamps::MaterialAtlas;
+    use crate::lighting::lamps::atlas::lamp_bake;
+
+    #[test]
+    fn a_map_without_lamps_binds_its_sun_squares_page_tables_and_states_but_no_lamp_book_screen_or_decal_bins() {
+        let buffer = |id: u128| Handle::Uuid(Uuid::from_u128(id), PhantomData);
+        let book = LampBuffers { book: buffer(1), lists: buffer(2), states: buffer(3), screen_tiles: buffer(4), screen_blocks: buffer(5), bins: buffer(6) };
+        let atlas = LampAtlas { bake: Some(Arc::new(lamp_bake(&[], 0, &[], &[]))), book: Some(book), image: Some(Handle::Uuid(Uuid::from_u128(7), PhantomData)), ..LampAtlas::default() };
+        let LampBuffers { lists, states, .. } = atlas.book.clone().unwrap_or_default();
+        let reads = PoolReads { lists: lists.clone(), states: states.clone(), atlas: atlas.image.clone() };
+        assert_eq!(atlas.pool_reads(), reads);
+        assert_eq!(atlas.bound_buffers(), Some(LampBuffers { lists, states, ..LampBuffers::default() }));
+        let lit = LampAtlas { lamps: 2, ..atlas.clone() };
+        assert_eq!(lit.bound_buffers(), atlas.book);
+        let mut world = World::new();
+        world.insert_resource(atlas);
+        world.init_resource::<Assets<ParticleMaterial>>();
+        let handle = world.resource_mut::<Assets<ParticleMaterial>>().add(ParticleMaterial::sprite(Handle::default(), SpriteBlend::Alpha));
+        world.run_system_once(follow_pool_reads::<ParticleMaterial>).expect("the pool follow runs");
+        assert_eq!(world.resource::<Assets<ParticleMaterial>>().get(&handle).map(PoolBound::pool_reads), Some(reads));
     }
 }

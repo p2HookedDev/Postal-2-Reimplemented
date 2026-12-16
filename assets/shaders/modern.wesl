@@ -1,6 +1,6 @@
 import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::modern_base::{DIELECTRIC_F0, LUMINANCE, LampLight, MODERN_ON, NO_GLOSS, fresnel_five, ggx, modern_bits, to_eye};
-import package::p2_render::sun_shadow::{SKY_FACING_FADE, casts_shadow, is_sun, sun_index};
+import package::p2_render::sun_shadow::{SKY_FACING_FADE, is_sun, sun_index};
 import bevy_pbr::render::{
     mesh_view_bindings::lights,
     pbr_types,
@@ -103,7 +103,7 @@ fn view_around(normal: vec3<f32>, surface: vec3<f32>, sun: u32) -> Around {
     }
     var fill_count = 0.0;
     for (var i = 0u; i < lights.n_directional_lights; i += 1u) {
-        if !casts_shadow(i) && !is_sun(i) && (lights.directional_lights[i].cascades_overlap_proportion > 0.5) == special {
+        if !is_sun(i) && (lights.directional_lights[i].cascades_overlap_proportion > 0.5) == special {
             let fill = lights.directional_lights[i].color.rgb;
             around.sky += fill;
             fill_count += 1.0;
