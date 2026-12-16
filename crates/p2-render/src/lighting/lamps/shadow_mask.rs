@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use bevy::app::{App, PostUpdate};
+use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::camera::{Camera, CameraUpdateSystems};
 use bevy::core_pipeline::prepass::{NormalPrepass, ViewPrepassTextures};
@@ -144,25 +144,30 @@ fn depth_view(texture: &Texture, dimension: TextureViewDimension) -> TextureView
     texture.create_view(&TextureViewDescriptor { dimension: Some(dimension), aspect: TextureAspect::DepthOnly, ..Default::default() })
 }
 
-pub(super) fn build(app: &mut App) {
-    app.init_resource::<ShadowMask>();
-    app.add_systems(PostUpdate, (size_mask.after(CameraUpdateSystems).in_set(AtlasSizeSystems), follow_softness));
-    follow_atlas::<ShadowMask>(app);
-    app.add_plugins(ExtractResourcePlugin::<ShadowMask>::default());
-    add_shaders(app, [FILE, HEADER_FILE]);
-    let sight = SunOnScreen::default();
-    app.insert_resource(sight.clone());
-    let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
-    render
-        .insert_resource(sight)
-        .add_systems(RenderStartup, (init_mask_pipeline, init_movers_read, init_header_pipeline))
-        .add_systems(Render, (queue_mask_pipeline, unmark_mask, read_movers).in_set(RenderSystems::PrepareResources))
-        .add_systems(RenderGraph, map_movers.in_set(RenderGraphSystems::Finish))
-        .add_systems(
-            Core3d,
-            (cast_shadows.in_set(BeforeMainPasses).after(per_view_shadow_pass::<LATE_SHADOW_PASS>), mark_header.in_set(BeforeMainPasses).after(publish_sky)),
-        );
-    crate::gpu::stage_encoder::build(app);
+/// The screen-space sun shadow mask and the screen texture header.
+pub(super) struct ShadowMaskPlugin;
+
+impl Plugin for ShadowMaskPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<ShadowMask>();
+        app.add_systems(PostUpdate, (size_mask.after(CameraUpdateSystems).in_set(AtlasSizeSystems), follow_softness));
+        follow_atlas::<ShadowMask>(app);
+        app.add_plugins(ExtractResourcePlugin::<ShadowMask>::default());
+        add_shaders(app, [FILE, HEADER_FILE]);
+        let sight = SunOnScreen::default();
+        app.insert_resource(sight.clone());
+        let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
+        render
+            .insert_resource(sight)
+            .add_systems(RenderStartup, (init_mask_pipeline, init_movers_read, init_header_pipeline))
+            .add_systems(Render, (queue_mask_pipeline, unmark_mask, read_movers).in_set(RenderSystems::PrepareResources))
+            .add_systems(RenderGraph, map_movers.in_set(RenderGraphSystems::Finish))
+            .add_systems(
+                Core3d,
+                (cast_shadows.in_set(BeforeMainPasses).after(per_view_shadow_pass::<LATE_SHADOW_PASS>), mark_header.in_set(BeforeMainPasses).after(publish_sky)),
+            );
+        crate::gpu::stage_encoder::build(app);
+    }
 }
 
 fn size_mask(mut mask: ResMut<ShadowMask>, cameras: Query<(&Camera, Has<NormalPrepass>, &Msaa), With<WorldCamera>>, mut images: ResMut<Assets<Image>>) {
@@ -507,13 +512,13 @@ mod tests {
 
     #[test]
     fn the_ao_rows_hold_as_many_half_rows_a_texel_as_the_shaders_read() {
-        let lit = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_shadow.wesl"));
+        let lit = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/screen_reads.wesl"));
         assert_eq!(shader_const(lit, "SCREEN_AO_PIXELS"), f64::from(AO_PIXELS));
     }
 
     #[test]
     fn the_suns_rows_sit_where_the_shaders_read_them() {
-        let lit = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_shadow.wesl"));
+        let lit = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/screen_reads.wesl"));
         assert_eq!(shader_const(lit, "SCREEN_SUN_FROM"), f64::from(SUN_ROWS_FROM));
         assert_eq!(shader_const(lit, "SCREEN_SUN_PIXELS"), f64::from(SUN_PIXELS));
         assert_eq!(SUN_PIXELS, 4, "a channel for each pixel row of a texel");
@@ -522,7 +527,7 @@ mod tests {
 
     #[test]
     fn the_header_texel_sits_where_the_shaders_read_it_between_the_sky_flag_and_the_sky_light() {
-        let lit = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_shadow.wesl"));
+        let lit = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/screen_reads.wesl"));
         let texel = f64::from(HEADER_TEXEL);
         assert_eq!(shader_const(lit, "SCREEN_HEADER"), texel);
         assert!(shader_const(lit, "SCREEN_SKY_WRITTEN") < texel && texel < shader_const(lit, "SCREEN_SKY_SH"));

@@ -19,11 +19,10 @@ struct Bins {
 @group(0) @binding(0) var depth: texture_depth_2d;
 @group(0) @binding(1) var<uniform> view: View;
 @group(0) @binding(2) var<storage, read> decals: array<Decal>;
-@group(0) @binding(3) var book: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(3) var<storage, read_write> bin_rows: array<vec4<f32>>;
 @group(0) @binding(4) var<uniform> bins: Bins;
 
 // Matches `lamps/cells.rs` and `decal_bins.rs`.
-const BOOK_WIDTH: u32 = 2048u;
 const LIST_TEXELS: u32 = 16u;
 const HEAD_TEXELS: u32 = 4u;
 const MOST_LISTED: u32 = 63u;
@@ -41,10 +40,6 @@ var<workgroup> liquid_mask: array<atomic<u32>, MASK_WORDS>;
 var<workgroup> list: array<u32, 64>;
 var<workgroup> listed: u32;
 var<workgroup> liquids_listed: u32;
-
-fn book_at(texel: u32) -> vec2<u32> {
-    return vec2(texel % BOOK_WIDTH, texel / BOOK_WIDTH);
-}
 
 fn meets(decal: u32) -> bool {
     let m = decals[decal].local_from_world;
@@ -137,9 +132,9 @@ fn bin(@builtin(workgroup_id) tile: vec3<u32>, @builtin(local_invocation_id) lan
     workgroupBarrier();
     if all(tile.xy == vec2(0u)) && index == LIST_TEXELS {
         let head = bins.lists.x - HEAD_TEXELS;
-        textureStore(book, book_at(head), vec4(f32(bins.grid.x), f32(side), f32(bins.grid.w), 1.0));
-        textureStore(book, book_at(head + 1u), view.clip_from_world[0]);
-        textureStore(book, book_at(head + 2u), view.clip_from_world[3]);
+        bin_rows[head] = vec4(f32(bins.grid.x), f32(side), f32(bins.grid.w), 1.0);
+        bin_rows[head + 1u] = view.clip_from_world[0];
+        bin_rows[head + 2u] = view.clip_from_world[3];
     }
     if index < LIST_TEXELS {
         let count = listed;
@@ -153,6 +148,6 @@ fn bin(@builtin(workgroup_id) tile: vec3<u32>, @builtin(local_invocation_id) lan
             }
         }
         let start = bins.lists.x + (tile.y * bins.grid.x + tile.x) * LIST_TEXELS;
-        textureStore(book, book_at(start + index), texel);
+        bin_rows[start + index] = texel;
     }
 }

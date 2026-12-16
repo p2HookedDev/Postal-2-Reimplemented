@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use bevy::app::{App, PostUpdate};
+use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::{AssetId, Handle};
 use bevy::core_pipeline::core_3d::main_opaque_pass_3d;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
@@ -52,22 +52,26 @@ const PUBLISHED_WIDTH: u32 = 353;
 const RATE: f32 = 0.1;
 const SKY_LEVEL: u8 = 1;
 
-pub(super) fn build(app: &mut App) {
-    add_shaders(app, [FILE]);
-    add_view_pass::<SkyLight>(app);
-    app.add_systems(PostUpdate, follow_sky_light_settings.after(tag_pass_views));
-    let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
-    render
-        .init_gpu_resource::<PassUniforms<SkyParams>>()
-        .add_systems(RenderStartup, init_sky_pipeline)
-        .add_systems(Render, prepare_sky_light.in_set(RenderSystems::PrepareResources))
-        .add_systems(
-            Core3d,
-            (
-                publish_sky.in_set(BeforeMainPasses).after(shade_ao),
-                capture_sky.in_set(Core3dSystems::MainPass).after(main_opaque_pass_3d).before(MainPassExtraSystems::Bounce),
-            ),
-        );
+pub(super) struct SkyLightPlugin;
+
+impl Plugin for SkyLightPlugin {
+    fn build(&self, app: &mut App) {
+        add_shaders(app, [FILE]);
+        add_view_pass::<SkyLight>(app);
+        app.add_systems(PostUpdate, follow_sky_light_settings.after(tag_pass_views));
+        let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
+        render
+            .init_gpu_resource::<PassUniforms<SkyParams>>()
+            .add_systems(RenderStartup, init_sky_pipeline)
+            .add_systems(Render, prepare_sky_light.in_set(RenderSystems::PrepareResources))
+            .add_systems(
+                Core3d,
+                (
+                    publish_sky.in_set(BeforeMainPasses).after(shade_ao),
+                    capture_sky.in_set(Core3dSystems::MainPass).after(main_opaque_pass_3d).before(MainPassExtraSystems::Bounce),
+                ),
+            );
+    }
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, ExtractComponent)]

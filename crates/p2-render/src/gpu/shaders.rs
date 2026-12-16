@@ -65,6 +65,8 @@ const SUN_LEVELS_FILE: &str = "sun_levels.wesl";
 const PROJECTOR_SHADER: Handle<Shader> = shader_handle(PROJECTOR_FILE);
 const SKY_VERTEX_SHADER: Handle<Shader> = shader_handle(SKY_VERTEX_FILE);
 const SUN_LEVELS_SHADER: Handle<Shader> = shader_handle(SUN_LEVELS_FILE);
+const LAMP_LOOP_FILE: &str = "lamp_loop.wesl";
+const LAMP_LOOP_SHADER: Handle<Shader> = shader_handle(LAMP_LOOP_FILE);
 
 pub(crate) struct ShaderLibraryPlugin;
 
@@ -81,7 +83,14 @@ impl Plugin for ShaderLibraryPlugin {
             "modern_base.wesl",
             "relief.wesl",
             "sun_shadow.wesl",
-            "lamp_shadow.wesl",
+            "material_tables.wesl",
+            "lamp_book.wesl",
+            "lamp_tiles.wesl",
+            "lamp_movers.wesl",
+            "lamp_cache.wesl",
+            LAMP_LOOP_FILE,
+            "lamp_fragment.wesl",
+            "screen_reads.wesl",
             "lamp_falloff.wesl",
             "reflections_prepass.wesl",
             "color.wesl",
@@ -111,9 +120,10 @@ impl Plugin for ShaderLibraryPlugin {
         let features = app.world().get_resource::<RenderDevice>().map_or(WgpuFeatures::empty(), RenderDevice::features);
         let half_floats = features.contains(WgpuFeatures::SHADER_F16);
         let sun_levels_packed = atlas_format(features) == TextureFormat::Rgba8Unorm;
+        let subgroups = features.contains(WgpuFeatures::SUBGROUP);
         WIRE_FILL.store(features.contains(WgpuFeatures::POLYGON_MODE_LINE), Ordering::Relaxed);
         let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
-        for (handle, def, on) in [(PROJECTOR_SHADER, ShaderDef::HalfFloats, half_floats), (SUN_LEVELS_SHADER, ShaderDef::SunLevelsPacked, sun_levels_packed)] {
+        for (handle, def, on) in [(PROJECTOR_SHADER, ShaderDef::HalfFloats, half_floats), (SUN_LEVELS_SHADER, ShaderDef::SunLevelsPacked, sun_levels_packed), (LAMP_LOOP_SHADER, ShaderDef::SubgroupLamps, subgroups)] {
             if let Some(mut shader) = shaders.get_mut(handle.id()) {
                 shader.shader_defs.push(ShaderDefVal::Bool(def.name().into(), on));
             }
@@ -181,6 +191,8 @@ pub(crate) enum ShaderDef {
     ShadowSoft,
     ShadowSofter,
     ShadowContactHardening,
+    CombinerStages,
+    SubgroupLamps,
 }
 
 impl ShaderDef {
@@ -204,6 +216,8 @@ impl ShaderDef {
             Self::ShadowSoft => "SHADOW_SOFT",
             Self::ShadowSofter => "SHADOW_SOFTER",
             Self::ShadowContactHardening => "SHADOW_CONTACT_HARDENING",
+            Self::CombinerStages => "COMBINER_STAGES",
+            Self::SubgroupLamps => "SUBGROUP_LAMPS",
         }
     }
 }
@@ -225,6 +239,7 @@ pub struct SkyKey {
     pub debug: DebugShading,
     pub overlay: bool,
     pub shadow_softness: u8,
+    pub stages: bool,
 }
 
 impl SkyKey {
@@ -238,11 +253,12 @@ impl SkyKey {
             debug: if crate::post::debug_view::debug_view_on(modern_flag) { DebugShading::Compiled } else { DebugShading::Off },
             overlay: false,
             shadow_softness: crate::modern::shadow_softness(modern_flag),
+            stages: false,
         }
     }
 
     pub(crate) fn of_layers(sky: bool, layers: &ShaderLayers) -> Self {
-        Self::of_modern_flag(sky, layers.detail.z as u32)
+        Self { stages: layers.stage_count > 0, ..Self::of_modern_flag(sky, layers.detail.z as u32) }
     }
 }
 
@@ -274,6 +290,7 @@ pub(crate) enum Mark {
     Sky,
     Overlay,
     ShadowSoftness,
+    Stages,
 }
 
 impl Mark {
@@ -291,6 +308,7 @@ impl Mark {
         Self::Class(LayersHeld::Alone),
         Self::Sky,
         Self::ShadowSoftness,
+        Self::Stages,
     ];
     pub(crate) const ACTOR: &'static [Self] = &[
         Self::Pass,
@@ -303,11 +321,12 @@ impl Mark {
         Self::Sky,
         Self::Overlay,
         Self::ShadowSoftness,
+        Self::Stages,
     ];
     pub(crate) const TERRAIN: &'static [Self] =
         &[Self::NoNormalMap, Self::BothSides, Self::PoolMirror, Self::ScreenSun, Self::RetailLight, Self::DebugViews, Self::Sky, Self::ShadowSoftness];
-    pub(crate) const TERRAIN_LAYER: &'static [Self] = &[Self::Pass, Self::NoNormalMap, Self::PoolMirror, Self::RetailLight, Self::DebugViews, Self::Sky, Self::ShadowSoftness];
-    pub(crate) const DECALS: &'static [Self] = &[Self::NoNormalMap, Self::Sky];
+    pub(crate) const TERRAIN_LAYER: &'static [Self] = &[Self::Pass, Self::NoNormalMap, Self::PoolMirror, Self::RetailLight, Self::DebugViews, Self::Sky, Self::ShadowSoftness, Self::Stages];
+    pub(crate) const DECALS: &'static [Self] = &[Self::NoNormalMap, Self::Sky, Self::Stages];
 }
 
 pub(crate) fn apply_marks(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey, marks: &[Mark]) {
@@ -326,6 +345,7 @@ pub(crate) fn apply_marks(descriptor: &mut RenderPipelineDescriptor, mesh_key: M
             Mark::Class(held) => write_class_in_prepass(descriptor, held),
             Mark::Sky => mark_sky(descriptor, key),
             Mark::Overlay => mark_overlay(descriptor, key),
+            Mark::Stages => mark_stages(descriptor, key),
             Mark::ShadowSoftness => mark_shadow_softness(descriptor, key),
         }
     }
@@ -499,6 +519,14 @@ fn mark_shadow_softness(descriptor: &mut RenderPipelineDescriptor, key: SkyKey) 
     }
 }
 
+fn mark_stages(descriptor: &mut RenderPipelineDescriptor, key: SkyKey) {
+    if key.stages
+        && let Some(fragment) = descriptor.fragment.as_mut()
+    {
+        fragment.shader_defs.push(ShaderDef::CombinerStages.into());
+    }
+}
+
 fn mark_overlay(descriptor: &mut RenderPipelineDescriptor, key: SkyKey) {
     if key.overlay
         && let Some(fragment) = descriptor.fragment.as_mut()
@@ -534,11 +562,11 @@ mod tests {
             mark_pool_mirror(&mut descriptor, mesh_key, key);
             descriptor.fragment.expect("a fragment stage").shader_defs.contains(&ShaderDefVal::from("POOL_MIRROR"))
         };
-        let world = SkyKey { sky: false, mirror: true, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0 };
+        let world = SkyKey { sky: false, mirror: true, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0, stages: false };
         assert!(marked(MeshPipelineKey::BLEND_OPAQUE, world));
         assert!(marked(MeshPipelineKey::BLEND_OPAQUE | MeshPipelineKey::MAY_DISCARD, world));
-        assert!(!marked(MeshPipelineKey::BLEND_OPAQUE, SkyKey { sky: false, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0 }));
-        assert!(!marked(MeshPipelineKey::BLEND_OPAQUE, SkyKey { sky: true, mirror: true, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0 }));
+        assert!(!marked(MeshPipelineKey::BLEND_OPAQUE, SkyKey { sky: false, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0, stages: false }));
+        assert!(!marked(MeshPipelineKey::BLEND_OPAQUE, SkyKey { sky: true, mirror: true, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0, stages: false }));
         for blend in [
             MeshPipelineKey::BLEND_ALPHA,
             MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA,
@@ -565,7 +593,7 @@ mod tests {
             assert_eq!(def, alpha != Some(BlendState::ALPHA_BLENDING.alpha));
             def
         };
-        let glass = SkyKey { sky: false, mirror: true, light: LightSource::Modern, glass: true, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0 };
+        let glass = SkyKey { sky: false, mirror: true, light: LightSource::Modern, glass: true, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0, stages: false };
         let over = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE;
         assert!(marked(over | MeshPipelineKey::BLEND_ALPHA, glass));
         assert!(!marked(over | MeshPipelineKey::BLEND_ALPHA, SkyKey { glass: false, ..glass }));
@@ -630,14 +658,14 @@ mod tests {
             test_depth_early(&mut descriptor, mesh_key, key);
             descriptor.depth_stencil.and_then(|depth| depth.depth_write_enabled) == Some(true)
         };
-        let world = SkyKey { sky: false, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0 };
+        let world = SkyKey { sky: false, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0, stages: false };
         let prepass = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::BLEND_OPAQUE;
         assert!(!writes(prepass | MeshPipelineKey::MAY_DISCARD, world, &[]));
         assert!(!writes(prepass | MeshPipelineKey::VISIBILITY_RANGE_DITHER, world, &[]));
         assert!(writes(prepass, world, &[]));
         assert!(writes(MeshPipelineKey::BLEND_OPAQUE | MeshPipelineKey::MAY_DISCARD, world, &[]));
         assert!(writes(prepass | MeshPipelineKey::MAY_DISCARD, world, &["PREPASS_PIPELINE"]));
-        assert!(writes(prepass | MeshPipelineKey::MAY_DISCARD, SkyKey { sky: true, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0 }, &[]));
+        assert!(writes(prepass | MeshPipelineKey::MAY_DISCARD, SkyKey { sky: true, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0, stages: false }, &[]));
         assert!(writes(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE | MeshPipelineKey::MAY_DISCARD, world, &[]));
     }
 
@@ -653,14 +681,14 @@ mod tests {
             mark_screen_sun(&mut descriptor, mesh_key, key);
             descriptor.fragment.expect("a fragment stage").shader_defs.contains(&ShaderDefVal::from("SCREEN_SUN"))
         };
-        let world = SkyKey { sky: false, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0 };
+        let world = SkyKey { sky: false, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0, stages: false };
         let both = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::BLEND_OPAQUE;
         let bindless: &[&str] = &["BINDLESS"];
         assert!(marked(both, world, &[], bindless));
         assert!(marked(both | MeshPipelineKey::MAY_DISCARD, world, &[], bindless));
         assert!(!marked(both, world, &[], &[]));
         assert!(!marked(both, world, &["PREPASS_PIPELINE"], bindless));
-        assert!(!marked(both, SkyKey { sky: true, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0 }, &[], bindless));
+        assert!(!marked(both, SkyKey { sky: true, mirror: false, light: LightSource::Retail, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, shadow_softness: 0, stages: false }, &[], bindless));
         assert!(!marked(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::BLEND_OPAQUE, world, &[], bindless));
         assert!(!marked(both | MeshPipelineKey::from_msaa_samples(4), world, &[], bindless));
         assert!(!marked(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::BLEND_ALPHA, world, &[], bindless));

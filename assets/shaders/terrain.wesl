@@ -18,6 +18,8 @@ import package::p2_render::sky_view::sky_true_position;
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
 @if(BINDLESS)
 import bevy_pbr::render::mesh_bindings::mesh;
+@if(BINDLESS)
+import package::p2_render::material_tables::terrain_indices;
 
 const MAX_LAYERS: u32 = 8u;
 
@@ -31,7 +33,6 @@ struct TerrainParams {
 
 @if(BINDLESS) {
 @group(3) @binding(133) var<storage> params_array: array<TerrainParams>;
-@group(3) @binding(134) var<storage> terrain_indices: array<array<u32, 33>>;
 }
 @else {
 @group(3) @binding(100) var<uniform> params_data: TerrainParams;

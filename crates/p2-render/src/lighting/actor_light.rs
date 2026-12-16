@@ -19,6 +19,7 @@ use p2_render_cpu::{HardwareKind, HardwareLight, LightEffect, MeshLight, MeshPla
 use p2_bevy_assets::{lighting_colors, set_vertex_colors, to_bevy, unreal_mesh_matrix};
 use p2_handoff::ObjectId;
 
+use crate::lighting::lamps::LampClock;
 use crate::lighting::map_lights::MapLights;
 use crate::world::frame_facts::FrameFacts;
 use crate::world::mesh_light::MeshLitMaterial;
@@ -522,6 +523,18 @@ fn same_light(a: &HardwareLightUniform, b: &HardwareLightUniform) -> bool {
     a.kind == b.kind && a.position.truncate().distance(b.position.truncate()) < SAME_LIGHT_DISTANCE
 }
 
+/// A lamp's light carries its number plus one in w; blending moves w, so tags are made after it.
+fn tag_lamps(mut lighting: SkinnedLighting, lamps: Option<&LampClock>) -> SkinnedLighting {
+    let Some(lamps) = lamps else { return lighting };
+    let count = (lighting.count as usize).min(MAX_HARDWARE_LIGHTS);
+    for light in &mut lighting.lights[..count] {
+        if [LightKind::Point, LightKind::Spot, LightKind::Lamp].map(|kind| kind as u32).contains(&light.kind) {
+            light.color.w = lamps.number(light.position.truncate()).map_or(0.0, |number| number as f32 + 1.0);
+        }
+    }
+    lighting
+}
+
 pub fn blend_lighting(shown: &SkinnedLighting, target: &SkinnedLighting, t: f32) -> SkinnedLighting {
     let count = |lighting: &SkinnedLighting| (lighting.count as usize).min(MAX_HARDWARE_LIGHTS);
     let (old, new) = (&shown.lights[..count(shown)], &target.lights[..count(target)]);
@@ -582,6 +595,7 @@ pub(crate) struct ActorLightFrame<'w> {
     map_lights: Option<Res<'w, MapLights>>,
     view: Option<Res<'w, MainView>>,
     look: Option<Res<'w, OverlayLook>>,
+    lamps: Option<Res<'w, LampClock>>,
 }
 
 #[derive(SystemParam)]
@@ -603,6 +617,7 @@ struct RelightWorld<'a> {
     eye: Option<Vector>,
     level_time: f32,
     settings: Option<&'a Settings>,
+    lamps: Option<&'a LampClock>,
 }
 
 struct StartingMaterial<'a> {
@@ -657,7 +672,7 @@ pub(crate) fn light_actors(
         .and_then(|look| look.0)
         .or_else(|| cameras.iter().next().copied())
         .map(|view| p2_bevy_assets::scene_to_unreal(view.translation, origin));
-    let mut world = RelightWorld { environment, level, model: &level.model, origin, map_lights, view_models, eye, level_time: frames.facts.level_time, settings: frames.settings.as_deref() };
+    let mut world = RelightWorld { environment, level, model: &level.model, origin, map_lights, view_models, eye, level_time: frames.facts.level_time, settings: frames.settings.as_deref(), lamps: frames.lamps.as_deref() };
     let canvas_below = frames.view.as_deref().map_or([false; OVERLAY_LAYERS.len()], |view| view.canvas_below);
     if !canvases.is_empty() {
         hud_bases.extend(
@@ -800,6 +815,7 @@ fn relight_tint(lit: &ActorLit, fade: &mut ActorLightFade, still: bool, mark: Ov
         }
         _ => world.environment.skinned_lighting(world.model, frame.location, lit.radius, lit_glow, lit.max_lights, world.origin),
     };
+    let target = tag_lamps(target, world.lamps);
     fade.target = Some(target);
     let (reach, glow, reach_arrived) = match view_model {
         Some(_) if mark == OverlayMark::WorldLit => {
@@ -832,7 +848,7 @@ fn relight_tint(lit: &ActorLit, fade: &mut ActorLightFade, still: bool, mark: Ov
         return Some(handle);
     };
     let drawn = assets.lit_materials.get(handle).map(|m| (&m.extension.lighting, (m.extension.overlay, m.extension.reach, m.extension.free, m.extension.glow)));
-    let stepped = fade_step(drawn.map(|(lighting, _)| lighting), fade.shown.as_ref(), &target, steps.light);
+    let stepped = fade_step(drawn.map(|(lighting, _)| lighting), fade.shown.as_ref(), &target, steps.light, |lighting| tag_lamps(lighting, world.lamps));
     fade.shown = Some(stepped.shown);
     if (stepped.write || drawn.is_some_and(|(_, drawn)| drawn != marks)) && let Some(mut material) = assets.lit_materials.get_mut(handle) {
         material.extension.lighting = stepped.shown;
@@ -863,8 +879,8 @@ struct LightFade {
     write: bool,
 }
 
-fn fade_step(drawn: Option<&SkinnedLighting>, shown: Option<&SkinnedLighting>, target: &SkinnedLighting, step: f32) -> LightFade {
-    let lighting = shown.or(drawn).map_or(*target, |shown| blend_lighting(shown, target, step));
+fn fade_step(drawn: Option<&SkinnedLighting>, shown: Option<&SkinnedLighting>, target: &SkinnedLighting, step: f32, tag: impl Fn(SkinnedLighting) -> SkinnedLighting) -> LightFade {
+    let lighting = tag(shown.or(drawn).map_or(*target, |shown| blend_lighting(shown, target, step)));
     let arrived = lighting == *target;
     let write = drawn.is_some_and(|drawn| if arrived { *drawn != lighting } else { !looks_the_same(drawn, &lighting) });
     LightFade { shown: lighting, arrived, write }

@@ -19,11 +19,12 @@ import bevy_pbr::{
 import package::p2_render::sun_shadow::{ShadowLookup, sun_faced, sun_seen_from, sun_visibility, world_lookup};
 import package::p2_render::relief::base_relief;
 import package::p2_render::sun_levels::LevelSource;
-import package::p2_render::lamp_shadow::{SCREEN_DEPTH_UNREAD, lamp_light, screen_ao, screen_header, screen_sky_fill, screen_sky_mean, screen_sky_reflect};
+import package::p2_render::lamp_fragment::lamp_light;
+import package::p2_render::screen_reads::{SCREEN_DEPTH_UNREAD, screen_ao, screen_header, screen_sky_fill, screen_sky_mean, screen_sky_reflect};
 @if(SCREEN_SUN)
-import package::p2_render::lamp_shadow::screen_sun;
+import package::p2_render::screen_reads::screen_sun;
 @if(CACHED_LAMPS)
-import package::p2_render::lamp_shadow::{cached_sky, find_patch};
+import package::p2_render::lamp_cache::{cached_sky, find_patch};
 @if(CACHED_LAMPS)
 import package::p2_render::sun_shadow::ROOFED_SKY;
 import package::p2_render::projector::{Pool, no_pool, pool_blood, wet_color, wet_normal};

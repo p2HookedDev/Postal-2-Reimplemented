@@ -1,4 +1,4 @@
-/// Must match `lamp_shadow.wesl`.
+/// Must match `lamp_loop.wesl`.
 pub(crate) const LAMP_SOURCE_SHARE: f32 = 0.08;
 const CORONA_SHARE: f32 = 0.05;
 const LARGEST_SHARE: f32 = 0.25;

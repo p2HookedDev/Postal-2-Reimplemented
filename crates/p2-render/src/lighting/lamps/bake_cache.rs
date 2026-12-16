@@ -14,7 +14,7 @@ use crate::world::level_collision::StaticCollision;
 
 const MAGIC: &[u8; 4] = b"P2LB";
 /// Raise with any change to what is cached.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const KEPT_FILES: usize = 16;
 
 pub(super) struct BakeInputs<'a> {
@@ -31,10 +31,11 @@ pub(super) fn folder() -> Option<PathBuf> {
 }
 
 /// A cached bake stays good until this code changes; a change elsewhere that alters bakes raises `VERSION`.
-const BAKE_SOURCES: [&str; 10] = [
+const BAKE_SOURCES: [&str; 11] = [
     include_str!("../lamps.rs"),
     include_str!("atlas.rs"),
     include_str!("bake_cache.rs"),
+    include_str!("book.rs"),
     include_str!("cells.rs"),
     include_str!("faces.rs"),
     include_str!("grid.rs"),
@@ -166,6 +167,7 @@ mod tests {
 
     use super::super::LampJobResult;
     use super::super::atlas::lamp_bake;
+    use super::super::book::{BookData, BookHeader, LampRecord};
     use super::super::sky::SkyBake;
     use super::super::visibility::{PatchJob, VisibilityPlan};
     use super::*;
@@ -174,14 +176,17 @@ mod tests {
     const TRIANGLES: [[[f32; 3]; 3]; 2] = [[[0.0; 3], [64.0, 0.0, 0.0], [0.0, 64.0, 0.0]], [[0.0, 0.0, 32.0], [64.0, 0.0, 32.0], [0.0, 64.0, 32.0]]];
 
     fn baked() -> LampJobResult {
-        let mut bake = lamp_bake(&TRIANGLES, &[], &[([10.0, 10.0, 16.0], 128.0), ([500.0, 0.0, 0.0], 64.0)]);
-        bake.records = vec![[1.0, 2.0, 3.0, 4.0]; 3];
+        let bake = lamp_bake(&TRIANGLES, &[], &[([10.0, 10.0, 16.0], 128.0), ([500.0, 0.0, 0.0], 64.0)]);
         let job = PatchJob { origin: [1.0; 3], groups: 2, u: [0.5; 3], list: 7, v: [0.25; 3], size: 16, normal: [0.0, 0.0, 1.0], atlas: 65537 };
         LampJobResult {
             lights: Vec::new(),
             zones_reach: vec![(vec![1, 3], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), (Vec::new(), [0.5; 6])],
             bake: Some(bake),
-            book: vec![[0.25, -1.0, 3.5, f32::MAX]; 5],
+            book: BookData {
+                header: BookHeader { grid_origin: Vec3::new(0.25, -1.0, 3.5), lamp_count: 2, cells_start: 7, ..BookHeader::default() },
+                records: vec![LampRecord { radius: 3.5, tile: u32::MAX, ..LampRecord::default() }; 2],
+                lists: vec![1, u32::MAX, 7],
+            },
             listed: "cells of 128 units".to_owned(),
             visibility: Some(VisibilityPlan { size: [64, 32], jobs: vec![job; 3] }),
             patches: vec![(0, [0, 0]), (2, [8, 16])],

@@ -1,4 +1,5 @@
-import package::p2_render::lamp_shadow::{ATLAS_UNITS, BOOK_HEADER, BOOK_RECORD, Book, book_texel, pass_atlas, pass_book, plain_tile, shadow_tilt, tile_shadow};
+import package::p2_render::lamp_book::{Book, lamp_place, lamp_tile, list_word, pass_atlas};
+import package::p2_render::lamp_tiles::{ATLAS_UNITS, plain_tile, shadow_tilt, tile_shadow};
 import package::p2_render::sun_shadow::world_lookup;
 
 // Matches `PatchJob` in `lamps/visibility.rs`. Block texel (i, j) is the point `origin + i * u + j * v`.
@@ -19,6 +20,7 @@ struct PatchJob {
 const GROUP_SIDE: u32 = 8u;
 const BLOCK_TILES: u32 = 3u;
 const MOST_GROUPS: u32 = 65535u;
+const EMPTY_SLOT: u32 = 0xffffffffu;
 
 @compute @workgroup_size(GROUP_SIDE, GROUP_SIDE, 1)
 fn cache(@builtin(workgroup_id) w: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>) {
@@ -27,30 +29,28 @@ fn cache(@builtin(workgroup_id) w: vec3<u32>, @builtin(local_invocation_id) l: v
     if any(texel >= vec2(job.size)) {
         return;
     }
-    let book = Book(0u, 0u, 0u, textureDimensions(pass_book), f32(textureDimensions(pass_atlas).x), f32(textureDimensions(pass_atlas).y));
+    let book = Book(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, f32(textureDimensions(pass_atlas).x), f32(textureDimensions(pass_atlas).y));
     let unit = book.side / ATLAS_UNITS;
     let at = vec2(job.atlas & 0xffffu, job.atlas >> 16u) + texel;
     for (var g = 0u; g < job.groups; g++) {
-        let four = book_texel(book, job.list + g);
         var shown = vec4(1.0);
         for (var c = 0u; c < 4u; c++) {
-            shown[c] = lamp_visibility(book, four[c], job, vec2<f32>(texel), unit);
+            shown[c] = lamp_visibility(book, list_word(book, job.list + 4u * g + c), job, vec2<f32>(texel), unit);
         }
         textureStore(visibility, at + vec2(g * job.size, 0u), shown);
     }
 }
 
-fn lamp_visibility(book: Book, slot: f32, job: PatchJob, texel: vec2<f32>, unit: f32) -> f32 {
-    if slot < 0.0 {
+fn lamp_visibility(book: Book, slot: u32, job: PatchJob, texel: vec2<f32>, unit: f32) -> f32 {
+    if slot == EMPTY_SLOT {
         return 1.0;
     }
-    let record = BOOK_HEADER + u32(slot) * BOOK_RECORD;
-    let place = book_texel(book, record);
-    let tile = plain_tile(u32(book_texel(book, record + 1u).w), unit);
+    let place = lamp_place(book, slot);
+    let tile = plain_tile(lamp_tile(book, slot), unit);
     if tile.z <= 0.0 {
         return 1.0;
     }
-    let radius = abs(place.w);
+    let radius = place.w;
     var seen = 0.0;
     for (var quarter = 0u; quarter < 4u; quarter++) {
         let by = texel + vec2(f32(quarter % 2u), f32(quarter / 2u)) * 0.5 - 0.25;

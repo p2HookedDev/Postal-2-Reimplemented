@@ -1,27 +1,35 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use bevy::asset::{AssetId, Handle};
+use bevy::app::{App, Plugin, PostUpdate};
+use bevy::asset::{AssetEventSystems, AssetId, Handle};
 use bevy::ecs::prelude::{Local, Res, ResMut};
+use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::image::Image;
 use bevy::math::Vec3;
 use bevy::render::diagnostic::DiagnosticsRecorder;
+use bevy::render::extract_resource::ExtractResourcePlugin;
+use bevy::render::{Render, RenderApp};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferBinding, BufferInitDescriptor, BufferUsages, CachedComputePipelineId, ComputePassDescriptor,
     ComputePipelineDescriptor, PipelineCache, SamplerBindingType, ShaderStages, StorageTextureAccess, TextureFormat, TextureSampleType, binding_types,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::render::texture::GpuImage;
 use bevy::light::ShadowFilteringMethod;
 use bevy::shader::Shader;
 
-use super::atlas::{BookRecords, PlainTilesDrawn, record_timed};
+use super::atlas::{PlainTilesDrawn, record_timed};
+use crate::gpu::screen_pass::shader_bytes;
 use super::cells::PatchBox;
 use super::grid::{LAMP_TEXEL, PATCH_TEXELS, ShadowSurface, Sides};
 use super::shadow_mask::MASK_PASS_DEF;
 use crate::gpu::shaders::shadow_filter_def;
-use super::{LampAtlas, LampVisibility};
+use super::{AtlasSizeSystems, LampAtlas, LampRenderSystems, LampSky, LampVisibility, follow_atlas_binding};
+use crate::gpu::shaders::add_shaders;
+use crate::world::lightmapped::BakedLight;
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
 
 pub(super) const FILE: &str = "lamp_visibility.wesl";
@@ -36,7 +44,6 @@ const BLOCK_TILES: u32 = BLOCK_TEXELS.div_ceil(GROUP_SIDE);
 const MOST_GROUPS: u32 = 65535;
 const JOBS_A_FRAME: usize = 4096;
 const JOB_BYTES: u64 = size_of::<PatchJob>() as u64;
-const READY_TEXEL: usize = 2;
 
 /// Laid out as the visibility shader reads it (64 bytes); `atlas` packs x in the low 16 bits, y in the high.
 #[repr(C)]
@@ -105,22 +112,22 @@ pub(super) fn pack_blocks(groups: &[u32]) -> Option<([u32; 2], Vec<[u32; 2]>)> {
     (x > 0 && u64::from(VISIBILITY_WIDTH) * u64::from(height) * 4 <= MOST_VISIBILITY_BYTES).then_some(([VISIBILITY_WIDTH, height], places))
 }
 
-pub(super) fn patch_jobs(surfaces: &[ShadowSurface], patches: &[(u32, [u32; 2])], patch_texels: &[[f32; 4]]) -> Vec<PatchJob> {
+pub(super) fn patch_jobs(surfaces: &[ShadowSurface], patches: &[(u32, [u32; 2])], quads: &[[u32; 4]]) -> Vec<PatchJob> {
     patches
         .iter()
-        .zip(patch_texels)
-        .filter(|(_, texel)| texel[2] > 0.0)
-        .map(|(&(surface, corner), &[x, y, groups, list])| {
+        .zip(quads)
+        .filter(|(_, quad)| quad[3] > 0)
+        .map(|(&(surface, corner), &[x, y, list, count])| {
             let surface = &surfaces[surface as usize];
             PatchJob {
                 origin: grid_point(surface, corner.map(|at| at as f32 - 0.5)).to_array(),
-                groups: groups as u32,
+                groups: count.div_ceil(4),
                 u: (Vec3::from(surface.u) * LAMP_TEXEL).to_array(),
-                list: list as u32,
+                list,
                 v: (Vec3::from(surface.v) * LAMP_TEXEL).to_array(),
                 size: BLOCK_TEXELS,
                 normal: surface.normal,
-                atlas: x as u32 | (y as u32) << 16,
+                atlas: x | y << 16,
             }
         })
         .collect()
@@ -151,7 +158,7 @@ struct VisibilityPipeline {
 #[derive(Default)]
 pub(super) struct VisibilityCache {
     pipeline: Option<VisibilityPipeline>,
-    key: Option<(usize, usize, AssetId<Image>, AssetId<Image>)>,
+    key: Option<(usize, usize, AssetId<Image>, AssetId<ShaderBuffer>)>,
     jobs: Option<Buffer>,
     done: usize,
 }
@@ -165,9 +172,13 @@ fn queue_pipeline(cache: &PipelineCache) -> VisibilityPipeline {
             (
                 (0, binding_types::storage_buffer_read_only_sized(false, None)),
                 (1, binding_types::texture_storage_2d(TextureFormat::Rgba8Unorm, StorageTextureAccess::WriteOnly)),
-                (3, binding_types::texture_2d(TextureSampleType::Float { filterable: false })),
+                (3, binding_types::storage_buffer_read_only_sized(false, None)),
                 (4, binding_types::texture_2d(TextureSampleType::Float { filterable: true })),
                 (5, binding_types::sampler(SamplerBindingType::Filtering)),
+                (12, binding_types::storage_buffer_read_only_sized(false, None)),
+                (13, binding_types::storage_buffer_read_only_sized(false, None)),
+                (14, binding_types::storage_buffer_read_only_sized(false, None)),
+                (15, binding_types::storage_buffer_read_only_sized(false, None)),
             ),
         ),
     );
@@ -193,7 +204,7 @@ pub(super) fn cache_lamp_visibility(
     queue: Res<RenderQueue>,
     mut stage: ResMut<StageEncoder<Prepared>>,
     recorder: Option<Res<DiagnosticsRecorder>>,
-    mut records: ResMut<BookRecords>,
+    storage: Res<RenderAssets<GpuShaderBuffer>>,
     mut state: Local<VisibilityCache>,
 ) {
     let (Some(bake), Some(shadows), Some(book), Some(target)) = (&atlas.bake, &atlas.image, &atlas.book, &visibility.image) else { return };
@@ -202,7 +213,7 @@ pub(super) fn cache_lamp_visibility(
         return;
     }
     let state = &mut *state;
-    let key = (bake_key, Arc::as_ptr(&visibility.jobs).addr(), target.id(), book.id());
+    let key = (bake_key, Arc::as_ptr(&visibility.jobs).addr(), target.id(), book.book.id());
     if state.key != Some(key) {
         state.key = Some(key);
         state.done = 0;
@@ -213,7 +224,12 @@ pub(super) fn cache_lamp_visibility(
         return;
     }
     let pipeline = state.pipeline.get_or_insert_with(|| queue_pipeline(&cache));
-    let (Some(compute), Some(jobs), Some(target), Some(book_image), Some(shadows)) = (cache.get_compute_pipeline(pipeline.id), &state.jobs, images.get(target), images.get(book), images.get(shadows)) else {
+    let (Some(compute), Some(jobs), Some(target), Some(shadows)) = (cache.get_compute_pipeline(pipeline.id), &state.jobs, images.get(target), images.get(shadows)) else {
+        return;
+    };
+    let (Some(book_buffer), Some(lists), Some(states), Some(tiles), Some(cells)) =
+        (storage.get(&book.book), storage.get(&book.lists), storage.get(&book.states), storage.get(&book.tiles), storage.get(&book.cells))
+    else {
         return;
     };
     let batch = next_batch(state.done, visibility.jobs.len());
@@ -224,9 +240,13 @@ pub(super) fn cache_lamp_visibility(
         &BindGroupEntries::with_indices((
             (0, BufferBinding { buffer: jobs, offset: batch.start as u64 * JOB_BYTES, size: None }),
             (1, &target.texture_view),
-            (3, &book_image.texture_view),
+            (3, book_buffer.buffer.as_entire_binding()),
             (4, &shadows.texture_view),
             (5, &shadows.sampler),
+            (12, lists.buffer.as_entire_binding()),
+            (13, states.buffer.as_entire_binding()),
+            (14, tiles.buffer.as_entire_binding()),
+            (15, cells.buffer.as_entire_binding()),
         )),
     );
     let [x, y, z] = dispatch_shape(batch.len() as u32);
@@ -241,9 +261,28 @@ pub(super) fn cache_lamp_visibility(
     if state.done < visibility.jobs.len() {
         return;
     }
-    let Some(&[surfaces, patches, _, last]) = bake.records.get(READY_TEXEL) else { return };
-    records.set(bake, book.id(), READY_TEXEL, [surfaces, patches, 1.0, last]);
-    records.write(&queue, book_image);
+    if let Some(header) = bake.ready_header() {
+        queue.write_buffer(&book_buffer.buffer, 0, &shader_bytes(&header));
+    }
+}
+
+/// Each lamp's visibility cached per BSP texel and the sky seen per texel, made on the GPU once a bake is drawn.
+pub(super) struct CachedVisibilityPlugin;
+
+impl Plugin for CachedVisibilityPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<LampVisibility>();
+        app.init_resource::<LampSky>();
+        app.add_systems(PostUpdate, (follow_atlas_binding::<LampVisibility, BakedLight>, follow_atlas_binding::<LampSky, BakedLight>).after(AtlasSizeSystems).before(AssetEventSystems));
+        app.add_plugins(ExtractResourcePlugin::<LampVisibility>::default());
+        if app.get_sub_app(RenderApp).is_none() {
+            return;
+        }
+        add_shaders(app, [FILE]);
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.add_systems(Render, cache_lamp_visibility.in_set(LampRenderSystems::Visibility));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -289,7 +328,7 @@ mod tests {
     #[test]
     fn a_job_starts_half_a_texel_before_its_patch() {
         let surfaces = [surface([40, 40])];
-        let jobs = patch_jobs(&surfaces, &[(0, [0, 0]), (0, [16, 16])], &[[0.0, 0.0, 0.0, 9.0], [36.0, 18.0, 2.0, 9.0]]);
+        let jobs = patch_jobs(&surfaces, &[(0, [0, 0]), (0, [16, 16])], &[[0, 0, 9, 0], [36, 18, 9, 8]]);
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].origin, [10.0 + 15.5 * 16.0, 20.0, 30.0 + 15.5 * 16.0]);
         assert_eq!((jobs[0].groups, jobs[0].list, jobs[0].size, jobs[0].atlas), (2, 9, 18, 36 | 18 << 16));
@@ -305,7 +344,7 @@ mod tests {
         const { assert!(BLOCK_TILES * GROUP_SIDE >= BLOCK_TEXELS) };
         assert_eq!(dispatch_shape(4096), [9, 4096, 1]);
         assert_eq!(dispatch_shape(70000), [9, 65535, 2]);
-        let lit = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_shadow.wesl"));
+        let lit = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_cache.wesl"));
         assert_eq!(shader_const(lit, "CACHED_PATCH"), f64::from(PATCH_TEXELS));
         assert_eq!(shader_const(lit, "CACHED_BLOCK"), f64::from(BLOCK_TEXELS));
     }

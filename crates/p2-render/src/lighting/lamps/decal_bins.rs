@@ -1,6 +1,6 @@
 //! Bevy lists a decal in too many clusters for 256-unit liquid tiles, so decals are binned per screen tile.
 
-use bevy::app::App;
+use bevy::app::{App, Plugin};
 use bevy::asset::Handle;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::schedule::Core3d;
@@ -11,18 +11,16 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor, BufferId, BufferUsages,
-    CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor, PipelineCache, ShaderStages, StorageTextureAccess, TextureFormat,
-    TextureId, TextureSampleType, TextureViewId, binding_types,
+    CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor, PipelineCache, ShaderStages, TextureId, TextureSampleType, binding_types,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
-use bevy::render::texture::GpuImage;
+use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::view::{ViewUniform, ViewUniformOffset, ViewUniforms};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 
 use super::LampAtlas;
-use super::atlas::write_rows;
-use super::cells::{BOOK_WIDTH, DECAL_BIN_ROWS, DECAL_BINS_FROM_END};
+use super::cells::{BOOK_WIDTH, DECAL_BIN_ROWS};
 use crate::gpu::shaders::{add_shaders};
 use crate::gpu::stage_encoder::{BeforeMain, BeforeMainPasses, StageEncoder};
 use crate::world::world_pass::WorldCamera;
@@ -32,6 +30,7 @@ const BINS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 const LABEL: &str = "decal bins";
 /// Constants here mirror `decal_bins.wesl` and `projector.wesl`.
 const HEAD_TEXELS: u32 = 4;
+const HEAD_BYTES: usize = 16;
 const LIST_TEXELS: u32 = 16;
 const TILE_PIXELS: u32 = 16;
 const MOST_TILES: u32 = 32_768;
@@ -45,14 +44,18 @@ struct BinPipeline {
     params: Buffer,
 }
 
-pub(super) fn build(app: &mut App) {
-    add_shaders(app, [FILE]);
-    let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
-    render
-        .add_systems(RenderStartup, init_bin_pipeline)
-        .add_systems(Render, (queue_bin_pipeline, unmark_bins).in_set(RenderSystems::PrepareResources))
-        .add_systems(Core3d, bin_decals.in_set(BeforeMainPasses));
-    crate::gpu::stage_encoder::build(app);
+pub(super) struct DecalBinsPlugin;
+
+impl Plugin for DecalBinsPlugin {
+    fn build(&self, app: &mut App) {
+        add_shaders(app, [FILE]);
+        let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
+        render
+            .add_systems(RenderStartup, init_bin_pipeline)
+            .add_systems(Render, (queue_bin_pipeline, unmark_bins).in_set(RenderSystems::PrepareResources))
+            .add_systems(Core3d, bin_decals.in_set(BeforeMainPasses));
+        crate::gpu::stage_encoder::build(app);
+    }
 }
 
 fn init_bin_pipeline(mut commands: Commands, device: Res<RenderDevice>) {
@@ -64,7 +67,7 @@ fn init_bin_pipeline(mut commands: Commands, device: Res<RenderDevice>) {
                 binding_types::texture_2d(TextureSampleType::Depth),
                 binding_types::uniform_buffer::<ViewUniform>(true),
                 binding_types::storage_buffer_read_only_sized(false, None),
-                binding_types::texture_storage_2d(TextureFormat::Rgba32Float, StorageTextureAccess::WriteOnly),
+                binding_types::storage_buffer_sized(false, None),
                 binding_types::uniform_buffer_sized(false, None),
             ),
         ),
@@ -86,10 +89,9 @@ fn queue_bin_pipeline(cache: Res<PipelineCache>, mut pipeline: ResMut<BinPipelin
     }
 }
 
-fn unmark_bins(atlas: Res<LampAtlas>, images: Res<RenderAssets<GpuImage>>, queue: Res<RenderQueue>) {
-    let Some(book) = atlas.book.as_ref().and_then(|book| images.get(book)) else { return };
-    let Some(row) = book.texture_descriptor.size.height.checked_sub(DECAL_BINS_FROM_END) else { return };
-    write_rows(&queue, book, row, &[[0.0; 4]]);
+fn unmark_bins(atlas: Res<LampAtlas>, storage: Res<RenderAssets<GpuShaderBuffer>>, queue: Res<RenderQueue>) {
+    let Some(bins) = atlas.book.as_ref().and_then(|book| storage.get(&book.bins)) else { return };
+    queue.write_buffer(&bins.buffer, 0, &[0; HEAD_BYTES]);
 }
 
 fn tile_grid(width: u32, height: u32) -> (u32, u32, u32) {
@@ -107,11 +109,11 @@ fn bin_decals(
     pipeline: Res<BinPipeline>,
     view_uniforms: Res<ViewUniforms>,
     atlas: Res<LampAtlas>,
-    images: Res<RenderAssets<GpuImage>>,
+    storage: Res<RenderAssets<GpuShaderBuffer>>,
     decals: Res<DecalsBuffer>,
     listed: Res<RenderClusteredDecals>,
     queue: Res<RenderQueue>,
-    mut group: Local<Option<((TextureId, BufferId, BufferId, TextureViewId), BindGroup)>>,
+    mut group: Local<Option<((TextureId, BufferId, BufferId, BufferId), BindGroup)>>,
     mut written: Local<Option<(BufferId, [u32; 8])>>,
     mut stage: ResMut<StageEncoder<BeforeMain>>,
     ctx: RenderContext,
@@ -122,32 +124,30 @@ fn bin_decals(
     if count == 0 || count > MOST_DECALS || multisampled {
         return;
     }
-    let (Some(compute), Some(depth), Some(depth_texture), Some(uniform), Some(uniforms), Some(decal_buffer), Some(book)) = (
+    let (Some(compute), Some(depth), Some(depth_texture), Some(uniform), Some(uniforms), Some(decal_buffer), Some(bins)) = (
         pipeline.pipeline.and_then(|id| cache.get_compute_pipeline(id)),
         prepass.depth_only_view(),
         prepass.depth.as_ref().map(|depth| depth.texture.texture.id()),
         view_uniforms.uniforms.binding(),
         view_uniforms.uniforms.buffer().map(|buffer| buffer.id()),
         decals.buffer(),
-        atlas.book.as_ref().and_then(|book| images.get(book)),
+        atlas.book.as_ref().and_then(|book| storage.get(&book.bins)),
     ) else {
         return;
     };
-    let Some(row) = book.texture_descriptor.size.height.checked_sub(DECAL_BINS_FROM_END) else { return };
     let (side, across, down) = tile_grid(prepass.size.width, prepass.size.height);
-    let lists = row * BOOK_WIDTH as u32 + HEAD_TEXELS;
-    let params = [across, down, side, count as u32, lists, 0, 0, 0];
+    let params = [across, down, side, count as u32, HEAD_TEXELS, 0, 0, 0];
     let wanted = Some((pipeline.params.id(), params));
     if *written != wanted {
         queue.write_buffer(&pipeline.params, 0, bytemuck::cast_slice(&params));
         *written = wanted;
     }
-    let key = (depth_texture, uniforms, decal_buffer.id(), book.texture_view.id());
+    let key = (depth_texture, uniforms, decal_buffer.id(), bins.buffer.id());
     if group.as_ref().is_none_or(|(held, _)| *held != key) {
         let made = ctx.render_device().create_bind_group(
             LABEL,
             &cache.get_bind_group_layout(&pipeline.layout),
-            &BindGroupEntries::sequential((depth, uniform, decal_buffer.as_entire_binding(), &book.texture_view, pipeline.params.as_entire_binding())),
+            &BindGroupEntries::sequential((depth, uniform, decal_buffer.as_entire_binding(), bins.buffer.as_entire_binding(), pipeline.params.as_entire_binding())),
         );
         *group = Some((key, made));
     }
@@ -183,7 +183,6 @@ mod tests {
         assert_eq!(shader_const(bins, "PROJECTOR"), shader_const(projector, "PROJECTOR"));
         assert_eq!(shader_const(bins, "FB_LIQUID"), shader_const(projector, "FB_LIQUID"));
         assert_eq!(shader_const(bins, "MASK_WORDS"), (MOST_DECALS / 32) as f64);
-        assert_eq!(shader_const(bins, "BOOK_WIDTH"), BOOK_WIDTH as f64);
     }
 
     #[test]

@@ -160,6 +160,6 @@ mod tests {
 
     #[test]
     fn the_lit_shader_finds_the_blocks_where_they_are_baked() {
-        assert_eq!(shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_shadow.wesl")), "SKY_BLOCKS_A_ROW"), f64::from(SKY_BLOCKS_A_ROW));
+        assert_eq!(shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_cache.wesl")), "SKY_BLOCKS_A_ROW"), f64::from(SKY_BLOCKS_A_ROW));
     }
 }

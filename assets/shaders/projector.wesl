@@ -14,7 +14,7 @@ import bevy_pbr::render::{mesh_bindings::mesh, pbr_bindings::material_indices};
 import bevy_pbr::decal::clustered::get_view_z;
 import package::p2_render::modern_base::LUMINANCE;
 import package::p2_render::color::{BLOOD_BODY, BLOOD_SIGMA, blood_body, to_display, to_linear};
-import package::p2_render::lamp_shadow::{BOOK_WIDTH, Book, DECAL_BINS_FROM_END, book_of, book_texel};
+import package::p2_render::lamp_book::{Book, book_of, decal_bin};
 import package::p2_render::noise::{pcg, shape_noise};
 
 @if(HALF_FLOATS) enable f16;
@@ -157,7 +157,7 @@ fn held_decals(list: DecalList, world: vec3<f32>) -> DecalList {
 
 fn round_decals(list: DecalList, at: i32, last: i32) -> vec4<i32> {
     if list.binned >= 0 {
-        return vec4<i32>(book_texel(list.book, u32(list.binned) + u32(at + 1) / 4u));
+        return vec4<i32>(decal_bin(list.book, u32(list.binned) + u32(at + 1) / 4u));
     }
     let ats = vec4<u32>(min(vec4(at) + vec4(0, 1, 2, 3), vec4(last - 1)));
     return vec4<i32>(vec4(
@@ -186,20 +186,19 @@ fn decal_list(in: VertexOutput, pbr_input: PbrInput, ranges: ClusterableObjectIn
     let world = pbr_input.world_position.xyz;
     let book = book_of(in);
     let clusters = cluster_decals(book, ranges);
-    if !binned || clusters.end == clusters.start || book.size.x != BOOK_WIDTH || book.size.y < DECAL_BINS_FROM_END {
+    if !binned || clusters.end == clusters.start {
         return held_decals(clusters, world);
     }
-    let head = (book.size.y - DECAL_BINS_FROM_END) * BOOK_WIDTH;
     // Loaded before the test, as `||` branches and would fetch them one after another.
-    let grid = book_texel(book, head);
-    let clip_x = book_texel(book, head + 1u);
-    let clip_w = book_texel(book, head + 2u);
+    let grid = decal_bin(book, 0u);
+    let clip_x = decal_bin(book, 1u);
+    let clip_w = decal_bin(book, 2u);
     if grid.w != 1.0 || any(clip_x != mesh_view_bindings::view.clip_from_world[0]) || any(clip_w != mesh_view_bindings::view.clip_from_world[3]) {
         return held_decals(clusters, world);
     }
     let tile = vec2<u32>(pbr_input.frag_coord.xy / grid.y);
-    let start = head + BIN_HEAD_TEXELS + (tile.y * u32(grid.x) + tile.x) * BIN_LIST_TEXELS;
-    let counts = book_texel(book, start).x;
+    let start = BIN_HEAD_TEXELS + (tile.y * u32(grid.x) + tile.x) * BIN_LIST_TEXELS;
+    let counts = decal_bin(book, start).x;
     if counts < 0.0 {
         return held_decals(clusters, world);
     }
@@ -228,7 +227,7 @@ fn listed_decal(list: DecalList, at: i32) -> i32 {
         return i32(clustered_forward::get_clusterable_object_id(u32(at)));
     }
     let entry = u32(at) + 1u;
-    return i32(book_texel(list.book, u32(list.binned) + entry / 4u)[entry % 4u]);
+    return i32(decal_bin(list.book, u32(list.binned) + entry / 4u)[entry % 4u]);
 }
 
 struct DecalWalk {

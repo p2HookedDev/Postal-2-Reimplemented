@@ -1,6 +1,6 @@
 // The occlusion, sun contact and sky visibility maths are ported from NVForever (GPL-3.0-or-later).
 import bevy_render::view::View;
-import package::p2_render::lamp_shadow::SCREEN_AO_PIXELS;
+import package::p2_render::screen_reads::SCREEN_AO_PIXELS;
 import package::p2_render::screen_pass::{pattern, view_at, viewport_uv};
 
 struct AoParams {

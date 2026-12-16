@@ -134,25 +134,25 @@ fn dropped_light_fades_out() {
 #[test]
 fn fade_without_light_starts_at_target() {
     let target = lighting(0.4, &[light(0.0, 0.5)]);
-    assert_eq!(fade_step(None, None, &target, 0.1), LightFade { shown: target, arrived: true, write: false });
+    assert_eq!(fade_step(None, None, &target, 0.1, std::convert::identity), LightFade { shown: target, arrived: true, write: false });
 }
 
 #[test]
 fn fade_at_target_writes_nothing() {
     let target = lighting(0.4, &[light(0.0, 0.5)]);
-    assert_eq!(fade_step(Some(&target), Some(&target), &target, 0.1), LightFade { shown: target, arrived: true, write: false });
+    assert_eq!(fade_step(Some(&target), Some(&target), &target, 0.1, std::convert::identity), LightFade { shown: target, arrived: true, write: false });
 }
 
 #[test]
 fn fade_arrival_writes_an_unseen_difference() {
     let (target, drawn) = (lighting(0.4, &[light(0.0, 0.5)]), lighting(0.4 + 0.5 / 255.0, &[light(0.0, 0.5)]));
-    assert_eq!(fade_step(Some(&drawn), Some(&target), &target, 0.1), LightFade { shown: target, arrived: true, write: true });
+    assert_eq!(fade_step(Some(&drawn), Some(&target), &target, 0.1, std::convert::identity), LightFade { shown: target, arrived: true, write: true });
 }
 
 #[test]
 fn fade_skips_an_unseen_step() {
     let (start, target) = (lighting(0.2, &[light(0.0, 0.5)]), lighting(0.8, &[light(0.0, 0.5)]));
-    let fade = fade_step(Some(&start), Some(&start), &target, 0.001);
+    let fade = fade_step(Some(&start), Some(&start), &target, 0.001, std::convert::identity);
     assert!(!fade.arrived && !fade.write);
     assert!((fade.shown.ambient.x - 0.2006).abs() < 1e-6);
 }
@@ -160,7 +160,7 @@ fn fade_skips_an_unseen_step() {
 #[test]
 fn fade_writes_a_visible_step() {
     let (start, target) = (lighting(0.2, &[light(0.0, 0.5)]), lighting(0.8, &[light(0.0, 0.5)]));
-    let fade = fade_step(Some(&start), Some(&start), &target, 0.5);
+    let fade = fade_step(Some(&start), Some(&start), &target, 0.5, std::convert::identity);
     assert!(!fade.arrived && fade.write);
     assert!((fade.shown.ambient.x - 0.5).abs() < 1e-6);
 }
@@ -171,7 +171,7 @@ fn fade_arrives_in_bounded_steps() {
     let (mut drawn, mut shown) = (Some(lighting(0.2, &[light(0.0, 0.2)])), None);
     let step = settle_step(1.0 / 60.0, LIGHT_SETTLE_SECONDS);
     let arrived_after = (1..=300).find(|_| {
-        let fade = fade_step(drawn.as_ref(), shown.as_ref(), &target, step);
+        let fade = fade_step(drawn.as_ref(), shown.as_ref(), &target, step, std::convert::identity);
         shown = Some(fade.shown);
         if fade.write {
             drawn = Some(fade.shown);
@@ -180,7 +180,7 @@ fn fade_arrives_in_bounded_steps() {
     });
     assert!(arrived_after.is_some());
     assert_eq!(drawn, Some(target));
-    assert_eq!(fade_step(drawn.as_ref(), shown.as_ref(), &target, step), LightFade { shown: target, arrived: true, write: false });
+    assert_eq!(fade_step(drawn.as_ref(), shown.as_ref(), &target, step, std::convert::identity), LightFade { shown: target, arrived: true, write: false });
 }
 
 fn map_light(effect: LightEffect, brightness: f32, x: f32) -> MeshLight {
@@ -294,7 +294,7 @@ fn a_first_room_starts_where_it_is() {
 
 #[test]
 fn the_weapons_soft_edges_stay_wide_and_inside_the_lamp_atlas_guard_band() {
-    let (sun, lamp) = (include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/sun_shadow.wesl")), include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_shadow.wesl")));
+    let (sun, lamp) = (include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/sun_shadow.wesl")), include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_tiles.wesl")));
     let shader_const = crate::gpu::shaders::shader_const;
     assert!((2.5..=3.0).contains(&shader_const(sun, "HELD_EDGE_LEAST_TEXELS")));
     assert!((16.0..=24.0).contains(&shader_const(sun, "HELD_EDGE_TAPS")));

@@ -3,40 +3,46 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use bevy::asset::{AssetId, Assets, Handle, RenderAssetUsages};
-use bevy::ecs::prelude::{Local, Res, ResMut, Resource};
+use bevy::ecs::prelude::{Local, Query, Res, ResMut, Resource, With, Without};
 use bevy::image::Image;
-use bevy::math::Vec3;
+use bevy::math::{UVec2, UVec4, Vec3, Vec4};
 use bevy::mesh::VertexBufferLayout;
 use bevy::render::diagnostic::{DiagnosticsRecorder, RecordDiagnostics};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer_sized};
 use bevy::render::render_resource::{
-    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferBinding, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferBinding, BufferId, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId,
     CommandEncoder, Extent3d, IndexFormat, LoadOp, Operations, Origin3d, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
     SamplerBindingType, ShaderStages, StoreOp, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
     VertexAttribute, VertexFormat, VertexStepMode,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::render::texture::GpuImage;
+use bevy::render::view::ExtractedView;
 use bevy::shader::Shader;
 use p2_assets::{Terrain, fan_triangles, poly_flags};
 use p2_math::{Bounds, Vector};
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 
-use super::{LAMP_SHADOW_SPAN, LampAtlas};
-use super::cells::{BOOK_WIDTH, HEADER_TEXELS, RECORD_TEXELS};
+use super::{LAMP_SHADOW_SPAN, LampAtlas, LampBrightness};
+use super::book::{BookHeader, LampRecord, LampState};
+use super::cells::BOOK_WIDTH;
 use super::faces::{DETAIL_UNIT, FaceSlot, atlas_height};
 use super::mover_pass::{NEAREST, pipeline, view_rows};
+use crate::gpu::screen_pass::shader_bytes;
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
 use crate::world::level_collision::{MaskedCaster, StaticCollision};
+use crate::world::view::ChildCamera;
+use crate::world::world_pass::WorldCamera;
 
 pub(super) const FILE: &str = "lamp_atlas.wesl";
 pub(super) const ATLAS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 const LABEL: &str = "lamp atlas";
 const FACE_UNIFORM: Option<NonZero<u64>> = NonZero::new(80);
 
-/// Constants here mirror `lamp_shadow.wesl`; a tile's corner is stored in 8 bits an axis.
+/// Constants here mirror `lamp_tiles.wesl`; a tile's corner is stored in 8 bits an axis.
 pub(super) const ATLAS_UNITS: u32 = 128;
 const ATLAS_ROWS: u32 = ATLAS_UNITS * 3 / 4;
 const TOP_LEVEL: u32 = 3;
@@ -166,7 +172,10 @@ pub(super) struct LampBake {
     masked_triangles: Vec<u32>,
     #[serde(skip)]
     masked_images: Vec<Handle<Image>>,
-    pub(super) records: Vec<[f32; 4]>,
+    #[serde(skip)]
+    header: Option<BookHeader>,
+    #[serde(skip)]
+    places: Vec<(Vec3, f32)>,
 }
 
 impl LampBake {
@@ -185,9 +194,13 @@ impl LampBake {
         self.masked_indices = (0..self.masked_vertices.len() as u32).collect();
     }
 
-    pub(super) fn keep_record_rows(&mut self, book: &[[f32; 4]]) {
-        let rows = (HEADER_TEXELS + self.tiles.len() * RECORD_TEXELS).div_ceil(BOOK_WIDTH);
-        self.records = book.iter().copied().chain(std::iter::repeat([0.0; 4])).take(rows * BOOK_WIDTH).collect();
+    pub(super) fn keep_book(&mut self, header: BookHeader, records: &[LampRecord]) {
+        self.header = Some(header);
+        self.places = records.iter().map(|record| (record.position, record.radius)).collect();
+    }
+
+    pub(super) fn ready_header(&self) -> Option<BookHeader> {
+        self.header.as_ref().map(|header| BookHeader { cached_ready: 1, ..*header })
     }
 
     pub(super) fn tile_bits(&self, lamp: usize) -> u32 {
@@ -314,7 +327,8 @@ pub(super) fn lamp_bake(triangles: &[[[f32; 3]; 3]], masked: &[MaskedCaster], la
         masked_ranges,
         masked_triangles,
         masked_images: Vec::new(),
-        records: Vec::new(),
+        header: None,
+        places: Vec::new(),
     };
     bake.restore(triangles, masked);
     bake
@@ -531,7 +545,7 @@ fn draw_tiles(encoder: &mut CommandEncoder, ready: &Ready, bake: &LampBake, load
     }
 }
 
-pub(super) fn write_rows(queue: &RenderQueue, book: &GpuImage, row: u32, texels: &[[f32; 4]]) {
+pub(super) fn write_rows(queue: &RenderQueue, image: &GpuImage, row: u32, texels: &[[f32; 4]]) {
     let whole = texels.len() / BOOK_WIDTH;
     let (full, rest) = texels.split_at(whole * BOOK_WIDTH);
     for (row, texels, rows) in [(row, full, whole), (row + whole as u32, rest, 1)] {
@@ -539,7 +553,7 @@ pub(super) fn write_rows(queue: &RenderQueue, book: &GpuImage, row: u32, texels:
             continue;
         }
         queue.write_texture(
-            TexelCopyTextureInfo { texture: &book.texture, mip_level: 0, origin: Origin3d { x: 0, y: row, z: 0 }, aspect: TextureAspect::All },
+            TexelCopyTextureInfo { texture: &image.texture, mip_level: 0, origin: Origin3d { x: 0, y: row, z: 0 }, aspect: TextureAspect::All },
             &bytes_of(texels),
             TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((texels.len() / rows * 16) as u32), rows_per_image: None },
             Extent3d { width: (texels.len() / rows) as u32, height: rows as u32, depth_or_array_layers: 1 },
@@ -547,43 +561,84 @@ pub(super) fn write_rows(queue: &RenderQueue, book: &GpuImage, row: u32, texels:
     }
 }
 
-#[derive(Resource, Default)]
-pub(super) struct BookRecords {
-    key: Option<(usize, AssetId<Image>)>,
-    texels: Vec<[f32; 4]>,
-    dirty: Option<Range<usize>>,
+const FADE_START: f32 = 21.0;
+const FADE_END: f32 = 30.0;
+
+#[derive(Default)]
+struct StatesData {
+    eye: Vec4,
+    lamps: Vec<LampState>,
 }
 
-impl BookRecords {
-    pub(super) fn set(&mut self, bake: &Arc<LampBake>, book: AssetId<Image>, index: usize, texel: [f32; 4]) {
-        let key = (Arc::as_ptr(bake).addr(), book);
+#[derive(Resource, Default)]
+pub(super) struct LampStates {
+    key: Option<(usize, AssetId<ShaderBuffer>)>,
+    data: StatesData,
+    dirty: bool,
+    written: Option<(BufferId, Vec4)>,
+}
+
+impl LampStates {
+    fn follow(&mut self, bake: &Arc<LampBake>, states: AssetId<ShaderBuffer>) {
+        let key = (Arc::as_ptr(bake).addr(), states);
         if self.key != Some(key) {
             self.key = Some(key);
-            self.texels.clone_from(&bake.records);
-            self.dirty = None;
+            self.data.lamps = vec![LampState { brightness: 1.0, ..LampState::default() }; bake.places.len()];
+            self.dirty = true;
         }
-        let Some(held) = self.texels.get_mut(index) else { return };
-        if held.map(f32::to_bits) == texel.map(f32::to_bits) {
-            return;
-        }
-        *held = texel;
-        self.dirty = Some(self.dirty.take().map_or(index..index + 1, |dirty| dirty.start.min(index)..dirty.end.max(index + 1)));
     }
 
-    pub(super) fn write(&mut self, queue: &RenderQueue, book: &GpuImage) {
-        let Some(dirty) = self.dirty.take() else { return };
-        let rows = dirty.start / BOOK_WIDTH..(dirty.end - 1) / BOOK_WIDTH + 1;
-        write_rows(queue, book, rows.start as u32, &self.texels[rows.start * BOOK_WIDTH..rows.end * BOOK_WIDTH]);
+    pub(super) fn lamp(&mut self, bake: &Arc<LampBake>, states: AssetId<ShaderBuffer>, lamp: u32) -> Option<&mut LampState> {
+        self.follow(bake, states);
+        self.dirty = true;
+        self.data.lamps.get_mut(lamp as usize)
     }
 }
 
-fn set_faces(records: &mut BookRecords, bake: &Arc<LampBake>, book: AssetId<Image>, lamp: u32, faces: &[FaceSlot]) {
-    let mut packed = [[0.0f32; 4]; 2];
-    for slot in faces.iter().filter(|slot| slot.lamp == lamp) {
-        packed[usize::from(slot.face) / 4][usize::from(slot.face) % 4] = slot.packed();
+fn eye_fade(position: Vec3, radius: f32, eye: Vec3) -> f32 {
+    let reach = (position - eye).length() * (1.0 / (radius * radius)).sqrt();
+    let t = ((reach - FADE_START) / (FADE_END - FADE_START)).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+pub(super) fn write_lamp_states(
+    atlas: Res<LampAtlas>,
+    brightness: Res<LampBrightness>,
+    storage: Res<RenderAssets<GpuShaderBuffer>>,
+    views: Query<&ExtractedView, (With<WorldCamera>, Without<ChildCamera>)>,
+    queue: Res<RenderQueue>,
+    mut states: ResMut<LampStates>,
+) {
+    let (Some(bake), Some(book)) = (&atlas.bake, &atlas.book) else { return };
+    let Some(gpu) = storage.get(&book.states) else { return };
+    states.follow(bake, book.states.id());
+    let eye = views.iter().next().map_or(Vec4::ZERO, |view| view.world_from_view.translation().extend(1.0));
+    let states = &mut *states;
+    if brightness.values.len() == states.data.lamps.len() {
+        for (state, &value) in states.data.lamps.iter_mut().zip(&brightness.values) {
+            states.dirty |= state.brightness != value;
+            state.brightness = value;
+        }
     }
-    for (at, texel) in packed.into_iter().enumerate() {
-        records.set(bake, book, HEADER_TEXELS + lamp as usize * RECORD_TEXELS + 3 + at, texel);
+    if !states.dirty && states.written == Some((gpu.buffer.id(), eye)) {
+        return;
+    }
+    for (state, &(position, radius)) in states.data.lamps.iter_mut().zip(&bake.places) {
+        state.fade = eye_fade(position, radius, eye.truncate());
+    }
+    states.data.eye = eye;
+    queue.write_buffer(&gpu.buffer, 0, &[shader_bytes(&states.data.eye), shader_bytes(&states.data.lamps)].concat());
+    (states.dirty, states.written) = (false, Some((gpu.buffer.id(), eye)));
+}
+
+fn set_faces(states: &mut LampStates, bake: &Arc<LampBake>, id: AssetId<ShaderBuffer>, lamp: u32, faces: &[FaceSlot]) {
+    let mut packed = [0; 6];
+    for slot in faces.iter().filter(|slot| slot.lamp == lamp) {
+        packed[usize::from(slot.face)] = slot.packed() as u32;
+    }
+    if let Some(state) = states.lamp(bake, id, lamp) {
+        state.detail_low = UVec4::from_slice(&packed[..4]);
+        state.detail_high = UVec2::from_slice(&packed[4..]);
     }
 }
 
@@ -593,11 +648,10 @@ pub(super) fn draw_lamp_atlas(
     images: Res<RenderAssets<GpuImage>>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
-    queue: Res<RenderQueue>,
     mut stage: ResMut<StageEncoder<Prepared>>,
     recorder: Option<Res<DiagnosticsRecorder>>,
     mut plain: ResMut<PlainTilesDrawn>,
-    mut records: ResMut<BookRecords>,
+    mut states: ResMut<LampStates>,
     mut state: Local<AtlasDraw>,
 ) {
     let state = &mut *state;
@@ -669,7 +723,7 @@ pub(super) fn draw_lamp_atlas(
         (state.drawn, state.waited) = (None, ATLAS_WAIT_FRAMES);
         return;
     }
-    let (Some(buffers), Some(book)) = (state.buffers.as_mut(), atlas.book.as_ref().and_then(|book| images.get(book))) else { return };
+    let (Some(buffers), Some(book)) = (state.buffers.as_mut(), &atlas.book) else { return };
     let (drawn, wanted): (FxHashSet<FaceSlot>, FxHashSet<FaceSlot>) = (state.detail.iter().copied().collect(), atlas.faces.iter().copied().collect());
     let mut fresh: Vec<(usize, FaceSlot)> = atlas.faces.iter().filter(|&slot| !drawn.contains(slot)).filter_map(|&slot| Some((bake.draw_index.get(slot.lamp as usize).copied().flatten()?, slot))).collect();
     let mut changed: Vec<u32> = state.detail.iter().filter(|&slot| !wanted.contains(slot)).chain(fresh.iter().map(|(_, slot)| slot)).map(|slot| slot.lamp).collect();
@@ -704,11 +758,8 @@ pub(super) fn draw_lamp_atlas(
         let ready = Ready { solid, masked, clear, target, buffers };
         record_timed(&device, &mut stage, recorder.as_deref(), |encoder| draw_tiles(encoder, &ready, bake, LoadOp::Load, &jobs));
     }
-    if let Some(book_id) = atlas.book.as_ref().map(Handle::id) {
-        for lamp in changed {
-            set_faces(&mut records, bake, book_id, lamp, &atlas.faces);
-        }
-        records.write(&queue, book);
+    for lamp in changed {
+        set_faces(&mut states, bake, book.states.id(), lamp, &atlas.faces);
     }
     state.detail.clone_from(&atlas.faces);
 }
@@ -720,10 +771,17 @@ mod tests {
 
     #[test]
     fn the_shader_reads_the_atlas_as_it_is_drawn() {
-        let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_shadow.wesl"));
+        let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_tiles.wesl"));
         assert_eq!(shader_const(shader, "ATLAS_UNITS"), f64::from(ATLAS_UNITS));
         assert_eq!(shader_const(shader, "ATLAS_GUARD") as f32, GUARD_TEXELS);
         assert_eq!(shader_const(shader, "ATLAS_UNMAPPED"), f64::from(UNMAPPED_LEVEL));
+    }
+
+    #[test]
+    fn a_lamp_fades_out_between_21_and_30_radii_from_the_eye() {
+        let fade = |distance: f32| eye_fade(Vec3::new(distance, 0.0, 0.0), 10.0, Vec3::ZERO);
+        assert_eq!((fade(0.0), fade(210.0), fade(300.0), fade(400.0)), (1.0, 1.0, 0.0, 0.0));
+        assert!((fade(255.0) - 0.5).abs() < 1e-5);
     }
 
     #[test]

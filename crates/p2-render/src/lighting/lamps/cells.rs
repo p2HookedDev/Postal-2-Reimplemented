@@ -1,14 +1,15 @@
-use bevy::math::Vec3;
+use bevy::math::{UVec3, Vec3};
 use p2_math::{Bounds, Vector};
 
 use super::atlas::{FACE_AXES, GUARD_TEXELS, NEAR};
+use super::book::{BookData, BookHeader, LampRecord};
 use super::grid::Sides;
 use super::{lamp_radial, spot_cone};
 
 const MOST_CELLS: u64 = 1 << 22;
 /// The shader takes a cell's place apart from 10 bits an axis.
 const MOST_CELLS_AN_AXIS: u32 = 1023;
-/// Constants here mirror `lamp_shadow.wesl`.
+/// Constants here mirror `lamp_book.wesl`.
 const LOOKUP_OFFSET_TEXELS: f32 = 1.5;
 const LOOKUP_MARGIN_TEXELS: f32 = 4.5;
 const LOOKUP_REACH_TEXELS: f32 = 1.0;
@@ -28,11 +29,10 @@ pub(super) struct CellLamp<'a> {
 }
 
 impl<'a> CellLamp<'a> {
-    pub(super) fn of(record: &[[f32; 4]; RECORD_TEXELS], face: Option<u32>, casters: &'a [u32]) -> Self {
-        let [[x, y, z, radius], [r, g, b, _], [along_x, along_y, scale, offset], ..] = *record;
-        let strength = [r, g, b].iter().zip(LUMINANCE).map(|(channel, weight)| channel.max(0.0).sqrt() * weight).sum();
-        let along = [along_x, along_y, (1.0 - along_x * along_x - along_y * along_y).max(0.0).sqrt().copysign(scale)];
-        Self { position: [x, y, z], radius: radius.abs(), face, casters, strength, spot: (radius < 0.0).then_some((along, scale.abs(), offset)) }
+    pub(super) fn of(record: &LampRecord, face: Option<u32>, casters: &'a [u32]) -> Self {
+        let strength = record.color.to_array().iter().zip(LUMINANCE).map(|(channel, weight)| channel.max(0.0).sqrt() * weight).sum();
+        let spot = (record.spot_scale > 0.0).then_some((record.spot_axis.to_array(), record.spot_scale, record.spot_offset));
+        Self { position: record.position.to_array(), radius: record.radius, face, casters, strength, spot }
     }
 
     fn most_light(&self, low: [f32; 3], high: [f32; 3], nearest: f32) -> f32 {
@@ -433,58 +433,62 @@ pub(super) fn lamp_cells(vertices: &[[f32; 3]], lamps: &[CellLamp], patches: &[P
     grid
 }
 
-pub(super) const RECORD_TEXELS: usize = 7;
-pub(super) const HEADER_TEXELS: usize = 3;
 pub(super) const BOOK_WIDTH: usize = 2048;
 pub(super) const DIRECTION_CELLS_FROM_END: u32 = 18;
 pub(super) const TILES_FROM_END: u32 = 1;
 pub(super) const DECAL_BIN_ROWS: u32 = 257;
-pub(super) const DECAL_BINS_FROM_END: u32 = DIRECTION_CELLS_FROM_END + DECAL_BIN_ROWS;
-/// Under 2^24, so every offset the book stores as f32 is exact.
-const MOST_BOOK_TEXELS: usize = (1 << 24) - DECAL_BINS_FROM_END as usize * BOOK_WIDTH;
+/// wgpu's default largest storage binding, 128 MiB.
+const MOST_BOOK_WORDS: usize = (1 << 27) / 4;
 
-fn list_patch_lamps(texels: &mut Vec<[f32; 4]>, patch_lamps: &Buckets<u32>, blocks: &[[u32; 2]], most: usize) {
-    let patches_start = texels.len();
+fn list_patch_lamps(lists: &mut Vec<u32>, patch_lamps: &Buckets<u32>, blocks: &[[u32; 2]], most: usize) {
+    let patches_start = lists.len();
     let patch_count = patch_lamps.starts.len().saturating_sub(1);
-    texels.resize(patches_start + patch_count, [0.0; 4]);
+    lists.resize(patches_start + 4 * patch_count, 0);
     for patch in 0..patch_count {
         let mut lamps = patch_lamps.of(patch);
-        if texels.len() + lamps.len().div_ceil(4) > most {
+        if lists.len() + lamps.len().next_multiple_of(4) > most {
             lamps = &[];
         }
         let [x, y] = blocks.get(patch).copied().unwrap_or_default();
-        texels[patches_start + patch] = [x as f32, y as f32, lamps.len().div_ceil(4) as f32, texels.len() as f32];
-        texels.extend(lamps.chunks(4).map(|four| std::array::from_fn(|at| four.get(at).map_or(-1.0, |&lamp| lamp as f32))));
+        let start = lists.len();
+        lists[patches_start + 4 * patch..][..4].copy_from_slice(&[x, y, start as u32, lamps.len() as u32]);
+        lists.extend_from_slice(lamps);
+        lists.resize(start + lamps.len().next_multiple_of(4), u32::MAX);
     }
 }
 
-pub(super) fn book_texels(cells: &LampCells, records: &[[[f32; 4]; RECORD_TEXELS]], surfaces: &[[u32; 3]], blocks: &[[u32; 2]]) -> Vec<[f32; 4]> {
-    let surfaces_start = HEADER_TEXELS + records.len() * RECORD_TEXELS;
-    let patches_start = surfaces_start + surfaces.len();
+pub(super) fn book_data(cells: &LampCells, records: &[LampRecord], surfaces: &[[u32; 3]], blocks: &[[u32; 2]]) -> BookData {
     let cell_count = cells.lamps.starts.len().saturating_sub(1);
-    let [x, y, z] = cells.origin;
-    let mut texels = vec![[x, y, z, cells.cell], [cells.dims[0] as f32, cells.dims[1] as f32, cells.dims[2] as f32, 0.0], [surfaces_start as f32, patches_start as f32, 0.0, 0.0]];
-    texels.extend(records.iter().flatten());
-    texels.extend(surfaces.iter().map(|&[first, across, two_sided]| [first as f32, across as f32, two_sided as f32, 0.0]));
-    list_patch_lamps(&mut texels, &cells.patch_lamps, blocks, MOST_BOOK_TEXELS.saturating_sub(cell_count));
-    let cells_start = texels.len();
-    texels[1][3] = cells_start as f32;
-    texels.resize(cells_start + cell_count, [0.0; 4]);
+    let mut lists = surfaces.as_flattened().to_vec();
+    let patches_start = lists.len();
+    list_patch_lamps(&mut lists, &cells.patch_lamps, blocks, MOST_BOOK_WORDS.saturating_sub(2 * cell_count));
+    let cells_start = lists.len();
+    lists.resize(cells_start + 2 * cell_count, 0);
     for cell in 0..cell_count {
         let lamps = cells.lamps.of(cell);
-        if lamps.is_empty() || texels.len() + lamps.len().div_ceil(4) > MOST_BOOK_TEXELS {
+        if lamps.is_empty() || lists.len() + lamps.len() > MOST_BOOK_WORDS {
             continue;
         }
-        texels[cells_start + cell] = [texels.len() as f32, lamps.len() as f32, 0.0, 0.0];
-        texels.extend(lamps.chunks(4).map(|four| std::array::from_fn(|at| four.get(at).map_or(0.0, |&lamp| lamp as f32))));
+        let start = lists.len() as u32;
+        lists[cells_start + 2 * cell..][..2].copy_from_slice(&[start, lamps.len() as u32]);
+        lists.extend_from_slice(lamps);
     }
-    texels
+    let header = BookHeader {
+        grid_origin: Vec3::from(cells.origin),
+        cell: cells.cell,
+        grid_sides: UVec3::from(cells.dims),
+        lamp_count: records.len() as u32,
+        surfaces_start: 0,
+        patches_start: patches_start as u32,
+        cells_start: cells_start as u32,
+        cached_ready: 0,
+    };
+    BookData { header, records: records.to_vec(), lists }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gpu::shaders::shader_const;
 
     #[test]
     fn a_lamp_lights_only_patches_in_zones_its_portals_reach() {
@@ -493,22 +497,6 @@ mod tests {
         let reach = ZoneReach { lamps: &lamps, patches: &patches };
         assert_eq!([0, 1, 2, 3].map(|patch| reach.reaches(0, patch)), [false, true, true, true]);
         assert!((0..4).all(|patch| reach.reaches(1, patch)), "a lamp with no zone list keeps every patch");
-    }
-
-    #[test]
-    fn the_shader_reads_the_book_as_it_is_written() {
-        let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_shadow.wesl"));
-        let pairs = [
-            ("BOOK_WIDTH", BOOK_WIDTH as u32),
-            ("BOOK_HEADER", HEADER_TEXELS as u32),
-            ("BOOK_RECORD", RECORD_TEXELS as u32),
-            ("DIRECTION_CELLS_FROM_END", DIRECTION_CELLS_FROM_END),
-            ("TILES_FROM_END", TILES_FROM_END),
-            ("DECAL_BINS_FROM_END", DECAL_BINS_FROM_END),
-        ];
-        for (name, value) in pairs {
-            assert_eq!(shader_const(shader, name), f64::from(value), "{name}");
-        }
     }
 
     fn wall(at: f32) -> Vec<[f32; 3]> {
@@ -587,31 +575,31 @@ mod tests {
         assert_eq!(listed, alone);
     }
 
-    fn shader_share(record: &[[f32; 4]; RECORD_TEXELS], point: Vec3) -> f32 {
-        let [[x, y, z, radius], [r, g, b, _], [along_x, along_y, scale, offset], ..] = *record;
-        let to_light = Vec3::new(x, y, z) - point;
-        let x2 = to_light.length_squared() / (radius * radius);
+    fn shader_share(record: &LampRecord, point: Vec3) -> f32 {
+        let to_light = record.position - point;
+        let x2 = to_light.length_squared() / (record.radius * record.radius);
         if x2 >= 1.0 {
             return 0.0;
         }
         let mut cone = 1.0;
-        if radius < 0.0 {
-            let along = Vec3::new(along_x, along_y, (1.0 - along_x * along_x - along_y * along_y).max(0.0).sqrt() * scale.signum());
-            let share = ((-along).dot(to_light / to_light.length().max(0.01)) * scale.abs() + offset).clamp(0.0, 1.0);
+        if record.spot_scale > 0.0 {
+            let share = ((-record.spot_axis).dot(to_light / to_light.length().max(0.01)) * record.spot_scale + record.spot_offset).clamp(0.0, 1.0);
             cone = share * share;
         }
-        let shown = Vec3::new(r, g, b).map(f32::sqrt) * ((1.0 - x2 * (3.0 - 2.0 * x2.sqrt())) * cone);
+        let shown = record.color.map(f32::sqrt) * ((1.0 - x2 * (3.0 - 2.0 * x2.sqrt())) * cone);
         shown.dot(Vec3::from(LUMINANCE))
     }
 
-    fn spot_record(along: Vec3, sine: f32, color: f32) -> [[f32; 4]; RECORD_TEXELS] {
+    const LAMP_AT: Vec3 = Vec3::new(30.0, -20.0, 10.0);
+
+    fn spot_record(along: Vec3, sine: f32, color: f32) -> LampRecord {
         let scale = 1.0 / (1.0 - sine);
-        [[30.0, -20.0, 10.0, -1000.0], [color; 4], [along.x, along.y, scale.copysign(along.z), -sine * scale], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]]
+        LampRecord { position: LAMP_AT, radius: 1000.0, color: Vec3::splat(color), spot_axis: along, spot_scale: scale, spot_offset: -sine * scale, ..LampRecord::default() }
     }
 
     #[test]
     fn a_cell_loses_only_a_lamp_the_shader_would_skip_at_every_point_of_it() {
-        let point_lamp = [[30.0, -20.0, 10.0, 1000.0], [0.05; 4], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]];
+        let point_lamp = LampRecord { position: LAMP_AT, radius: 1000.0, color: Vec3::splat(0.05), ..LampRecord::default() };
         let down = spot_record(Vec3::new(0.2, -0.9, -0.38).normalize(), 0.5, 0.6);
         let narrow = spot_record(Vec3::new(-0.7, 0.1, 0.7).normalize(), 0.875, 1.0);
         for (record, most_listed) in [(point_lamp, 1.0), (down, 0.45), (narrow, 0.2)] {
@@ -679,38 +667,31 @@ mod tests {
     }
 
     #[test]
-    fn the_book_points_each_lit_cell_at_its_lamps_four_a_texel() {
+    fn the_book_points_each_lit_cell_at_its_lamps() {
         let cells = LampCells { origin: [1.0, 2.0, 3.0], cell: 128.0, dims: [2, 1, 1], lamps: Buckets { starts: vec![0, 0, 5], items: vec![0, 1, 1, 0, 1], ..Buckets::default() }, in_reach: 5, reach: Vec::new(), ..LampCells::default() };
-        let texels = book_texels(&cells, &[[[7.0; 4]; RECORD_TEXELS], [[9.0; 4]; RECORD_TEXELS]], &[], &[]);
-        let cells_start = HEADER_TEXELS + 2 * RECORD_TEXELS;
-        assert_eq!(texels[..2], [[1.0, 2.0, 3.0, 128.0], [2.0, 1.0, 1.0, cells_start as f32]]);
-        assert_eq!(texels[HEADER_TEXELS + RECORD_TEXELS], [9.0; 4]);
-        assert_eq!(texels[cells_start], [0.0; 4]);
-        assert_eq!(texels[cells_start + 1], [(cells_start + 2) as f32, 5.0, 0.0, 0.0]);
-        assert_eq!(texels[cells_start + 2..], [[0.0, 1.0, 1.0, 0.0], [1.0, 0.0, 0.0, 0.0]]);
+        let records = [LampRecord { radius: 7.0, ..LampRecord::default() }, LampRecord { radius: 9.0, ..LampRecord::default() }];
+        let book = book_data(&cells, &records, &[], &[]);
+        let header = BookHeader { grid_origin: Vec3::new(1.0, 2.0, 3.0), cell: 128.0, grid_sides: UVec3::new(2, 1, 1), lamp_count: 2, ..BookHeader::default() };
+        assert_eq!(book.header, header);
+        assert_eq!(book.records, records);
+        assert_eq!(book.lists, [0, 0, 4, 5, 0, 1, 1, 0, 1]);
     }
 
     #[test]
-    fn the_book_lists_each_patch_lamps_four_a_texel_before_the_cells() {
+    fn the_book_lists_each_patch_lamps_padded_to_four_before_the_cells() {
         let cells = LampCells { dims: [1, 1, 1], lamps: Buckets { starts: vec![0, 0], ..Buckets::default() }, patch_lamps: Buckets { starts: vec![0, 0, 5], items: vec![0, 1, 2, 3, 4], ..Buckets::default() }, ..LampCells::default() };
-        let texels = book_texels(&cells, &[[[7.0; 4]; RECORD_TEXELS]], &[[0, 2, 0]], &[[0, 0], [36, 18]]);
-        let surfaces_start = HEADER_TEXELS + RECORD_TEXELS;
-        let patches_start = surfaces_start + 1;
-        let lists = patches_start + 2;
-        assert_eq!(texels[2], [surfaces_start as f32, patches_start as f32, 0.0, 0.0]);
-        assert_eq!(texels[surfaces_start], [0.0, 2.0, 0.0, 0.0]);
-        assert_eq!(texels[patches_start..lists], [[0.0, 0.0, 0.0, lists as f32], [36.0, 18.0, 2.0, lists as f32]]);
-        assert_eq!(texels[lists..lists + 2], [[0.0, 1.0, 2.0, 3.0], [4.0, -1.0, -1.0, -1.0]]);
-        assert_eq!(texels[1][3], (lists + 2) as f32);
-        assert_eq!(texels.len(), lists + 3);
+        let book = book_data(&cells, &[LampRecord::default()], &[[0, 2, 0]], &[[0, 0], [36, 18]]);
+        assert_eq!((book.header.surfaces_start, book.header.patches_start, book.header.cells_start), (0, 3, 19));
+        assert_eq!(book.lists[..11], [0, 2, 0, 0, 0, 11, 0, 36, 18, 11, 5]);
+        assert_eq!(book.lists[11..], [0, 1, 2, 3, 4, u32::MAX, u32::MAX, u32::MAX, 0, 0]);
     }
 
     #[test]
     fn a_patch_list_that_would_pass_the_cap_is_left_empty() {
         let patch_lamps = Buckets { starts: vec![0, 5, 8], items: (0..8).collect(), ..Buckets::default() };
-        let mut texels = vec![[9.0; 4]];
-        list_patch_lamps(&mut texels, &patch_lamps, &[[1, 2], [3, 4]], 5);
-        assert_eq!(texels, [[9.0; 4], [1.0, 2.0, 2.0, 3.0], [3.0, 4.0, 0.0, 5.0], [0.0, 1.0, 2.0, 3.0], [4.0, -1.0, -1.0, -1.0]]);
+        let mut lists = vec![9];
+        list_patch_lamps(&mut lists, &patch_lamps, &[[1, 2], [3, 4]], 17);
+        assert_eq!(lists, [9, 1, 2, 9, 5, 3, 4, 17, 0, 0, 1, 2, 3, 4, u32::MAX, u32::MAX, u32::MAX]);
     }
 
     fn patch(center: [f32; 3], normal: [f32; 3], sides: Sides) -> PatchBox {

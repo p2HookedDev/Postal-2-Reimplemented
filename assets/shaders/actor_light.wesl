@@ -14,9 +14,10 @@ import package::p2_render::modern::{
 };
 import package::p2_render::modern_base::to_eye;
 import package::p2_render::sun_shadow::{ROOFED_SKY, SKY_FACING_FADE, SUN_FACING_FADE, ShadowLookup, sun_found, sun_index, world_lookup};
-import package::p2_render::lamp_shadow::{add_lamp, lamp_shown, no_lamps};
+import package::p2_render::lamp_loop::{add_lamp, lamp_shown, no_lamps};
+import package::p2_render::lamp_book::{Book, book_of, lamp_brightness};
 import package::p2_render::lamp_falloff::spot_cone;
-import package::p2_render::lamp_shadow::screen_header;
+import package::p2_render::screen_reads::screen_header;
 import package::p2_render::surface::{add_dynamic, captured_sky, material_screen, material_screen_ao, material_sun_visibility, modern_light, shade_surface};
 import package::p2_render::layer_bindings::{apply_layers, combined_base, fogged_light, light_pass_fog, lit_color, post_lighting, projected_base_uv};
 import package::p2_render::layer_types::HardwareLight;
@@ -52,6 +53,17 @@ fn slot_light(slot: u32, i: u32) -> HardwareLight {
     return shading_data.lighting.lights[i];
 }
 
+// A lamp's light carries the lamp's number plus one in its colour's w, so it follows the lamp's pulse and flicker.
+fn lamp_scaled(light: HardwareLight, book: Book) -> HardwareLight {
+    if light.kind == SUN_KIND || light.kind == FILL_KIND || light.color.a <= 0.0 {
+        return light;
+    }
+    let brightness = lamp_brightness(book, u32(light.color.a) - 1u);
+    var scaled = light;
+    scaled.color = vec4(light.color.rgb * select(sqrt(brightness), brightness, light.kind == LAMP_KIND), light.color.a);
+    return scaled;
+}
+
 @if(OVERLAY_ACTOR)
 fn eye_sky(slot: u32, count: u32) -> f32 {
     for (var i = 0u; i < count; i++) {
@@ -64,7 +76,7 @@ fn eye_sky(slot: u32, count: u32) -> f32 {
 }
 
 @if(OVERLAY_ACTOR)
-fn overlay_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, screen: vec3<f32>, screen_index: u32, gloss: bool, slot: u32, ambient: vec3<f32>, count: u32) -> vec3<f32> {
+fn overlay_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, screen: vec3<f32>, screen_index: u32, gloss: bool, slot: u32, ambient: vec3<f32>, count: u32, book: Book) -> vec3<f32> {
     let surface = surface_of(0.0);
     let eye = to_eye(position);
     var around = Around(vec3(0.0), vec3(0.0, 1.0, 0.0), ambient, vec3(0.0), vec3(0.0), vec3(0.0), captured_sky(screen_index, screen_header(screen_index), position, normal, gloss, surface.x));
@@ -72,7 +84,7 @@ fn overlay_surface(color: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, scr
     var lamps = no_lamps();
     var fill_count = 0.0;
     for (var i = 0u; i < count; i++) {
-        let light = slot_light(slot, i);
+        let light = lamp_scaled(slot_light(slot, i), book);
         let way = -light.direction;
         if light.kind == SUN_KIND {
             let facing = dot(normal, way);
@@ -153,6 +165,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr_input.material.base_color
     );
     let lighting = &(*shading).lighting;
+    let book = book_of(in);
     let normal = normalize(in.world_normal);
     let count = (*lighting).count;
     let base = pbr_input.material.base_color;
@@ -202,7 +215,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(OVERLAY_ACTOR)
         if eye_share > 0.0 {
             let gloss = allows_gloss(flag) && !darken;
-            let surface = overlay_surface(select(base.rgb, vec3(1.0), darken), in.world_position.xyz, normal, material_screen_ao(in, pbr_input.frag_coord.xy), material_screen(in), gloss, slot, (*lighting).ambient, count);
+            let surface = overlay_surface(select(base.rgb, vec3(1.0), darken), in.world_position.xyz, normal, material_screen_ao(in, pbr_input.frag_coord.xy), material_screen(in), gloss, slot, (*lighting).ambient, count, book);
             lit = mix(lit, add_dynamic((*shading).layers, surface, base.rgb, darken, dynamic), eye_share);
         }
     } else {
@@ -222,7 +235,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             sun = material_sun_visibility(in, sun_id, in.world_position, normal, pbr_input.frag_coord.xy) * screen.y;
         }
         for (var i = 0u; i < count; i++) {
-            var one = light_at((*lighting).lights[i], in.world_position.xyz, normal);
+            var one = light_at(lamp_scaled((*lighting).lights[i], book), in.world_position.xyz, normal);
             let kind = (*lighting).lights[i].kind;
             if kind == SUN_KIND {
                 one *= actor_sun(sun, dot(normal, -(*lighting).lights[i].direction));

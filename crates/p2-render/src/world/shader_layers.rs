@@ -251,12 +251,12 @@ impl Layers {
     }
 }
 
-/// Bindless needs every material reading `LayerIndices` to hold the same slots (bindings 100-129).
+/// Bindless needs every material reading `LayerIndices` to hold the same slots (bindings 100-141).
 macro_rules! layered_material {
     ($(#[$attr:meta])* $name:ident { $($field:tt)* }) => {
         #[derive(bevy::asset::Asset, bevy::render::render_resource::AsBindGroup, bevy::reflect::Reflect, Debug, Clone, Default)]
         $(#[$attr])*
-        #[bindless(index_table(range(100..130), binding(108)))]
+        #[bindless(index_table(range(100..142), binding(108)))]
         #[bind_group_data(SkyKey)]
         pub struct $name {
             $($field)*
@@ -298,9 +298,23 @@ macro_rules! layered_material {
             pub stage_cube: Option<bevy::asset::Handle<bevy::image::Image>>,
             #[texture(129)]
             pub moving: Option<bevy::asset::Handle<bevy::image::Image>>,
+            #[storage(136, read_only, binding_array(150))]
+            pub lamp_book: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
+            #[storage(137, read_only, binding_array(151))]
+            pub lamp_lists: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
+            #[storage(138, read_only, binding_array(152))]
+            pub lamp_states: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
+            #[storage(139, read_only, binding_array(153))]
+            pub mover_tiles: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
+            #[storage(140, read_only, binding_array(154))]
+            pub direction_cells: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
+            #[storage(141, read_only, binding_array(155))]
+            pub decal_bins: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
             pub sky: bool,
             pub pass: crate::world::shader_layers::PassState,
         }
+
+        crate::lighting::lamps::lamp_bound!($name);
 
         impl $name {
             pub fn with_images(self, layers: &crate::world::shader_layers::Layers) -> Self {

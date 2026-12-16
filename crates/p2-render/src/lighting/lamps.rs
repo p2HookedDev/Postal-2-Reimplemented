@@ -1,5 +1,8 @@
 pub(crate) mod atlas;
 pub(crate) mod bake_cache;
+pub(super) mod book;
+mod book_binding;
+mod brightness;
 mod cells;
 mod decal_bins;
 mod faces;
@@ -21,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use bevy::app::{App, Plugin, PostUpdate, Update};
 use bevy::asset::{Asset, AssetEvent, AssetEventSystems, Assets, Handle, RenderAssetUsages};
-use bevy::camera::visibility::{InheritedVisibility, RenderLayers, Visibility, VisibilitySystems};
+use bevy::camera::visibility::{InheritedVisibility, RenderLayers, Visibility};
 use bevy::camera::{Camera, Projection};
 use bevy::ecs::change_detection::DetectChanges;
 use bevy::ecs::message::{MessageCursor, Messages};
@@ -32,10 +35,10 @@ use bevy::math::Vec3;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, StandardMaterial};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::renderer::RenderDevice;
+use bevy::render::storage::ShaderBuffer;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
-use bevy::transform::TransformSystems;
 use bevy::transform::components::Transform;
 use p2_assets::Model;
 use p2_render_cpu::{LightEffect, MeshLight};
@@ -54,19 +57,28 @@ use crate::modern::linear_light;
 use crate::gpu::shaders::{add_shaders};
 use crate::world::terrain_material::{TerrainLayer, TerrainLayers};
 use crate::world::view::ShownScene;
-use atlas::{ATLAS_UNITS, BookRecords, LampBake, PlainTilesDrawn, UNMAPPED, bytes_of, draw_lamp_atlas, lamp_bake, new_atlas, world_masked, world_triangles};
-use cells::{BOOK_WIDTH, CellLamp, DECAL_BINS_FROM_END, PatchBox, RECORD_TEXELS, ZoneReach, book_texels, lamp_cells};
+use atlas::{ATLAS_UNITS, LampBake, LampStates, PlainTilesDrawn, UNMAPPED, draw_lamp_atlas, lamp_bake, new_atlas, world_masked, world_triangles, write_lamp_states};
+use book::{BookData, LampRecord};
+pub(crate) use book::LampBuffers;
+pub(crate) use book_binding::{LampBound, lamp_bound};
+use book_binding::LampBuffersPlugin;
+pub(crate) use brightness::{LampBrightness, LampClock};
+use brightness::LampBrightnessPlugin;
+use decal_bins::DecalBinsPlugin;
+use screen_ao::ScreenAoPlugin;
+use shadow_mask::ShadowMaskPlugin;
+use sky_light::SkyLightPlugin;
+use cells::{CellLamp, PatchBox, ZoneReach, book_data, lamp_cells};
 use faces::{Eye, FaceBook, FaceLamp, FaceSlot};
-use mover_pass::draw_mover_tiles;
-use mover_pick::pick_mover_tiles;
 pub use movers::MoverTiles;
+use movers::MoverTilesPlugin;
 use grid::ShadowSurface;
 use sky::{SkyBake, bake_sky};
-use visibility::{PatchJob, VisibilityPlan, cache_lamp_visibility, cut, pack_blocks, patch_box, patch_jobs};
+use visibility::{CachedVisibilityPlugin, PatchJob, VisibilityPlan, cut, pack_blocks, patch_box, patch_jobs};
 
 pub const LAMP_SHADOW_SPAN: &str = "lamp_shadows";
 
-/// Constants here mirror `lamp_shadow.wesl`.
+/// Constants here mirror `lamp_book.wesl`, `lamp_tiles.wesl` and `lamp_loop.wesl`.
 const LAMP_SEEN_RADII: f32 = 30.0;
 const SHADOWED_CELL: f32 = 128.0;
 const UNSHADOWED_CELL: f32 = 512.0;
@@ -89,20 +101,23 @@ fn on_threads<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync + Send) ->
     in_bake_pool(|| (0..count).into_par_iter().with_min_len(ITEMS_PER_BATCH).map(work).collect())
 }
 
-/// Set above the tile in a lamp's colour texel; under 2^24, so it stays exact as a float.
+/// Set above the tile bits in a lamp record's `tile`.
 const BOOK_SIZED: u32 = 1 << 20;
 
-fn lamp_record(light: &MeshLight, level_brightness: f32, origin: Vec3, tile: u32) -> [[f32; 4]; RECORD_TEXELS] {
-    let (at, spot) = scene_place(light, origin);
-    let [r, g, b] = linear_light(light.color(level_brightness));
+fn lamp_record(light: &MeshLight, level_brightness: f32, origin: Vec3, tile: u32) -> LampRecord {
+    let (position, spot) = scene_place(light, origin);
     let sized = if light.corona > 0.0 { BOOK_SIZED } else { 0 };
-    let look = [r, g, b, (tile | sized) as f32];
-    let size = [crate::lighting::lamp_size::lamp_size(light.world_radius(), Some(light.corona), None), 0.0, 0.0, 0.0];
-    let Some(along) = spot else {
-        return [[at.x, at.y, at.z, light.world_radius()], look, [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4], size];
+    let record = LampRecord {
+        position,
+        radius: light.world_radius(),
+        color: Vec3::from(linear_light(light.color(level_brightness))),
+        tile: tile | sized,
+        source_size: crate::lighting::lamp_size::lamp_size(light.world_radius(), Some(light.corona), None),
+        ..LampRecord::default()
     };
-    let scale = 1.0 / (1.0 - light.cone_sine()).max(1e-4);
-    [[at.x, at.y, at.z, -light.world_radius()], look, [along.x, along.y, scale.copysign(along.z), -light.cone_sine() * scale], [0.0; 4], [0.0; 4], [0.0; 4], size]
+    let Some(spot_axis) = spot else { return record };
+    let spot_scale = 1.0 / (1.0 - light.cone_sine()).max(1e-4);
+    LampRecord { spot_axis, spot_scale, spot_offset: -light.cone_sine() * spot_scale, ..record }
 }
 
 pub(crate) fn scene_place(light: &MeshLight, origin: Vec3) -> (Vec3, Option<Vec3>) {
@@ -187,9 +202,9 @@ pub(crate) fn lamp_sum<'a>(lamps: impl IntoIterator<Item = (Vec3, &'a Placed)>, 
 }
 
 #[derive(Resource, Default)]
-struct LampBook {
-    image: Option<Handle<Image>>,
-    lamps: usize,
+pub(super) struct LampBook {
+    pub(super) buffers: Option<LampBuffers>,
+    pub(super) lamps: usize,
 }
 
 #[derive(Resource, Clone, Default, ExtractResource)]
@@ -199,7 +214,7 @@ pub struct LampAtlas {
     bake: Option<Arc<LampBake>>,
     side: u32,
     height: u32,
-    book: Option<Handle<Image>>,
+    book: Option<LampBuffers>,
     faces: Vec<FaceSlot>,
 }
 
@@ -222,7 +237,7 @@ struct LampJobResult {
     lights: Vec<MeshLight>,
     zones_reach: Vec<(Vec<u8>, [f32; 6])>,
     bake: Option<LampBake>,
-    book: Vec<[f32; 4]>,
+    book: BookData,
     listed: String,
     visibility: Option<VisibilityPlan>,
     patches: Vec<(u32, [u32; 2])>,
@@ -288,22 +303,14 @@ fn lamp_job(environment: &LightEnvironment, collision: &StaticCollision, triangl
         packed.as_ref().map_or_else(|| "no visibility cache".to_owned(), |([width, height], _)| format!("{:.1} MB", f64::from(width * height * 4) / f64::from(1 << 20))),
         f64::from(side * atlas_height) * 2.0 / f64::from(1 << 20)
     );
-    let book = book_texels(&cells, &records, &firsts, packed.as_ref().map_or(&[][..], |(_, places)| places.as_slice()));
+    let book = book_data(&cells, &records, &firsts, packed.as_ref().map_or(&[][..], |(_, places)| places.as_slice()));
     let visibility = packed.map(|(size, _)| {
-        let patches_start = book[2][1] as usize;
-        VisibilityPlan { size, jobs: patch_jobs(&surfaces, &patches, &book[patches_start..patches_start + patches.len()]) }
+        let patches_start = book.header.patches_start as usize;
+        let (quads, _) = book.lists[patches_start..patches_start + 4 * patches.len()].as_chunks::<4>();
+        VisibilityPlan { size, jobs: patch_jobs(&surfaces, &patches, quads) }
     });
     let zones_reach = zones.into_iter().zip(cells.reach).collect();
     LampJobResult { lights: lamps, zones_reach, bake, book, listed, visibility, patches }
-}
-
-fn book_image(texels: &[[f32; 4]]) -> Image {
-    let rows = texels.len().div_ceil(BOOK_WIDTH).max(1) + DECAL_BINS_FROM_END as usize;
-    let mut bytes = bytes_of(texels);
-    bytes.resize(rows * BOOK_WIDTH * 16, 0);
-    let mut image = Image::new(Extent3d { width: BOOK_WIDTH as u32, height: rows as u32, depth_or_array_layers: 1 }, TextureDimension::D2, bytes, TextureFormat::Rgba32Float, RenderAssetUsages::RENDER_WORLD);
-    image.texture_descriptor.usage |= TextureUsages::STORAGE_BINDING;
-    image
 }
 
 static LOAD_LEVELS: AtomicU32 = AtomicU32::new(0);
@@ -411,7 +418,9 @@ fn follow_lamps(
     mut sky: ResMut<LampSky>,
     mut job: Local<LampJob>,
     mut images: ResMut<Assets<Image>>,
+    mut shader_buffers: ResMut<Assets<ShaderBuffer>>,
     mut commands: Commands,
+    mut lamp_clock: ResMut<LampClock>,
     lamps: Query<Entity, With<Lamp>>,
 ) {
     let modern = settings.modern_graphics();
@@ -423,6 +432,7 @@ fn follow_lamps(
         job.key = key;
         job.task = None;
         job.ready = None;
+        lamp_clock.stop();
         if let Some((_, cancel)) = job.sky.take() {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -430,7 +440,7 @@ fn follow_lamps(
         atlas.bake = None;
         atlas.book = None;
         atlas.faces.clear();
-        book.image = None;
+        book.buffers = None;
         *visibility = LampVisibility::default();
         let side = key.map_or(0, |(_, _, side)| side);
         atlas.side = side;
@@ -458,7 +468,7 @@ fn follow_lamps(
         return;
     }
     let (Some(environment), Some(shown), Some(model)) = (environment, shown.as_deref(), level.as_ref().and_then(|level| level.model())) else { return };
-    let Some(LampJobResult { lights, zones_reach: map, bake, book: texels, listed, visibility: plan, patches }) = job.ready.take().or_else(|| job.task.take().map(block_on)) else { return };
+    let Some(LampJobResult { lights, zones_reach: map, bake, book: data, listed, visibility: plan, patches }) = job.ready.take().or_else(|| job.task.take().map(block_on)) else { return };
     if let Some(collision) = collision.filter(|_| !patches.is_empty()) {
         let surfaces = shown.shadow_surfaces.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -486,13 +496,15 @@ fn follow_lamps(
     for (index, (light, (zones, reach))) in lights.iter().zip(&map).enumerate() {
         spawn_lamp(&mut commands, index, light, *reach, &environment, shown.origin, lamp_zone(light, model, zones));
     }
+    lamp_clock.start(&lights, shown.origin);
     if !map.is_empty() {
         let zones: usize = map.iter().map(|(zones, _)| zones.len()).sum();
         let unknown = map.iter().filter(|(zones, _)| zones.is_empty()).count();
         bevy::log::info!("modern lamps: {}, {:.1} zones a lamp on average, {unknown} inside solid with no zone known; {listed}", map.len(), zones as f32 / map.len() as f32);
     }
-    book.image = Some(images.add(book_image(&texels)));
-    atlas.book.clone_from(&book.image);
+    let buffers = LampBuffers::of(&data, &mut shader_buffers);
+    atlas.book = Some(buffers.clone());
+    book.buffers = Some(buffers);
     book.lamps = map.len();
     if let Some(VisibilityPlan { size: [width, height], jobs }) = plan {
         let mut image = Image::new_uninit(Extent3d { width, height, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
@@ -504,7 +516,7 @@ fn follow_lamps(
     atlas.height = height;
     atlas.image = (height > 0).then(|| new_atlas(&mut images, [side, height], TextureFormat::R16Float));
     atlas.bake = bake.map(|mut bake| {
-        bake.keep_record_rows(&texels);
+        bake.keep_book(data.header, &data.records);
         Arc::new(bake)
     });
 }
@@ -539,7 +551,6 @@ impl<A: Asset> AddedMaterials<'_, '_, A> {
 #[derive(Clone, Copy)]
 pub(crate) enum MaterialSlot {
     Occlusion,
-    Anisotropy,
     DepthMap,
     NormalMap,
     Specular,
@@ -550,7 +561,6 @@ impl MaterialSlot {
     fn of(self, material: &StandardMaterial) -> Option<&Handle<Image>> {
         match self {
             Self::Occlusion => material.occlusion_texture.as_ref(),
-            Self::Anisotropy => material.anisotropy_texture.as_ref(),
             Self::DepthMap => material.depth_map.as_ref(),
             Self::NormalMap => material.normal_map_texture.as_ref(),
             Self::Specular => material.specular_texture.as_ref(),
@@ -561,7 +571,6 @@ impl MaterialSlot {
     fn of_mut(self, material: &mut StandardMaterial) -> &mut Option<Handle<Image>> {
         match self {
             Self::Occlusion => &mut material.occlusion_texture,
-            Self::Anisotropy => &mut material.anisotropy_texture,
             Self::DepthMap => &mut material.depth_map,
             Self::NormalMap => &mut material.normal_map_texture,
             Self::Specular => &mut material.specular_texture,
@@ -584,14 +593,6 @@ impl MaterialAtlas for LampAtlas {
     }
 }
 
-impl MaterialAtlas for LampBook {
-    const SLOT: MaterialSlot = MaterialSlot::Anisotropy;
-
-    fn wanted(&self) -> Option<Handle<Image>> {
-        self.image.clone().filter(|_| self.lamps > 0)
-    }
-}
-
 impl MaterialAtlas for LampVisibility {
     const SLOT: MaterialSlot = MaterialSlot::Specular;
 
@@ -608,7 +609,7 @@ impl MaterialAtlas for LampSky {
     }
 }
 
-fn follow_atlas_binding<A: MaterialAtlas, E: MaterialExtension>(
+pub(super) fn follow_atlas_binding<A: MaterialAtlas, E: MaterialExtension>(
     atlas: Res<A>,
     materials: Option<ResMut<Assets<ExtendedMaterial<StandardMaterial, E>>>>,
     mut added: AddedMaterials<ExtendedMaterial<StandardMaterial, E>>,
@@ -715,36 +716,41 @@ fn pick_faces(
 
 pub struct LampsPlugin;
 
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum LampSystems {
+    Spawn,
+    Faces,
+    Brightness,
+}
+
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum LampRenderSystems {
+    Atlas,
+    Visibility,
+    MoverTiles,
+    States,
+}
+
+/// Lamps from the map, their shadow atlas and detail squares; the parts with a job of their own are plugins below.
 impl Plugin for LampsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LampAtlas>();
         app.init_resource::<LampBook>();
-        app.init_resource::<LampVisibility>();
-        app.init_resource::<LampSky>();
         app.init_resource::<DetailSquares>();
-        app.init_resource::<MoverTiles>();
-        app.add_systems(Update, (follow_lamps, pick_faces).chain().in_set(crate::RenderFollowSystems));
-        app.add_systems(PostUpdate, pick_mover_tiles.after(TransformSystems::Propagate).after(VisibilitySystems::CalculateBounds));
+        app.configure_sets(Update, (LampSystems::Spawn, LampSystems::Faces, LampSystems::Brightness).chain().in_set(crate::RenderFollowSystems));
+        app.add_systems(Update, (follow_lamps.in_set(LampSystems::Spawn), pick_faces.in_set(LampSystems::Faces)));
         follow_atlas::<LampAtlas>(app);
-        follow_atlas::<LampBook>(app);
-        app.add_systems(PostUpdate, (follow_atlas_binding::<LampVisibility, BakedLight>, follow_atlas_binding::<LampSky, BakedLight>).after(AtlasSizeSystems).before(AssetEventSystems));
-        app.add_plugins((ExtractResourcePlugin::<LampAtlas>::default(), ExtractResourcePlugin::<MoverTiles>::default(), ExtractResourcePlugin::<LampVisibility>::default()));
+        app.add_plugins((ExtractResourcePlugin::<LampAtlas>::default(), LampBuffersPlugin, LampBrightnessPlugin, MoverTilesPlugin, CachedVisibilityPlugin));
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
-        add_shaders(app, [
-            atlas::FILE,
-            mover_pass::FILE,
-            visibility::FILE,
-        ]);
-        decal_bins::build(app);
-        shadow_mask::build(app);
-        screen_ao::build(app);
-        sky_light::build(app);
+        add_shaders(app, [atlas::FILE]);
+        app.add_plugins((DecalBinsPlugin, ShadowMaskPlugin, ScreenAoPlugin, SkyLightPlugin));
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.configure_sets(Render, (LampRenderSystems::Atlas, LampRenderSystems::Visibility, LampRenderSystems::MoverTiles, LampRenderSystems::States).chain().in_set(RenderSystems::PrepareResources));
             render.init_resource::<PlainTilesDrawn>();
-            render.init_resource::<BookRecords>();
-            render.add_systems(Render, (draw_lamp_atlas, cache_lamp_visibility, draw_mover_tiles).chain().in_set(RenderSystems::PrepareResources));
+            render.init_resource::<LampStates>();
+            render.add_systems(Render, (draw_lamp_atlas.in_set(LampRenderSystems::Atlas), write_lamp_states.in_set(LampRenderSystems::States)));
         }
     }
 
@@ -797,9 +803,8 @@ mod tests {
 
     #[test]
     fn the_shader_reads_a_lamps_record_as_it_is_written() {
-        let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_shadow.wesl"));
-        assert_eq!(shader_const(shader, "BOOK_SIZED"), f64::from(BOOK_SIZED));
-        assert_eq!(shader_const(shader, "LAMP_SIZE_SHIFT"), f64::from(crate::world::material_class::LEVEL_SHIFT_LAMP_SIZE));
+        assert_eq!(shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_book.wesl")), "BOOK_SIZED"), f64::from(BOOK_SIZED));
+        assert_eq!(shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_loop.wesl")), "LAMP_SIZE_SHIFT"), f64::from(crate::world::material_class::LEVEL_SHIFT_LAMP_SIZE));
     }
 
     #[test]
@@ -808,34 +813,23 @@ mod tests {
         let tile = 5 | 9 << 8 | 2 << 16;
         let record = lamp_record(&light, 1.0, Vec3::new(1.0, 2.0, 3.0), tile);
         let at = Vec3::from(p2_bevy_assets::to_bevy(light.location)) + Vec3::new(1.0, 2.0, 3.0);
-        assert_eq!(record[0], [at.x, at.y, at.z, light.world_radius()]);
-        let [r, g, b] = linear_light(light.color(1.0));
-        assert_eq!(record[1], [r, g, b, tile as f32]);
-        assert_eq!(record[1][3] as u32, tile);
-        assert_eq!(record[6], [light.world_radius() * crate::lighting::lamp_size::LAMP_SOURCE_SHARE, 0.0, 0.0, 0.0]);
+        assert_eq!((record.position, record.radius), (at, light.world_radius()));
+        assert_eq!((record.color, record.tile), (Vec3::from(linear_light(light.color(1.0))), tile));
+        assert_eq!(record.source_size, light.world_radius() * crate::lighting::lamp_size::LAMP_SOURCE_SHARE);
+        assert_eq!((record.spot_axis, record.spot_scale, record.spot_offset), (Vec3::ZERO, 0.0, 0.0));
         let crowned = lamp_record(&MeshLight { corona: 160.0, ..light }, 1.0, Vec3::ZERO, tile);
-        assert_eq!(crowned[6][0], crate::lighting::lamp_size::lamp_size(light.world_radius(), Some(160.0), None));
-        assert_eq!(crowned[1][3] as u32, BOOK_SIZED | tile);
+        assert_eq!(crowned.source_size, crate::lighting::lamp_size::lamp_size(light.world_radius(), Some(160.0), None));
+        assert_eq!(crowned.tile, BOOK_SIZED | tile);
     }
 
     #[test]
-    fn a_spots_record_has_a_negative_radius_and_holds_its_direction_and_cone() {
+    fn a_spots_record_holds_its_direction_and_cone() {
         let light = MeshLight { effect: LightEffect::Spotlight, cone: 128, ..MeshLight::default() };
         let record = lamp_record(&light, 1.0, Vec3::ZERO, UNMAPPED);
-        assert_eq!(record[0][3], -light.world_radius());
+        assert_eq!(record.radius, light.world_radius());
         let along = Vec3::from(p2_bevy_assets::to_bevy(light.rotation.vector())).normalize();
-        let [x, y, scale, offset] = record[2];
-        let z = (1.0 - x * x - y * y).max(0.0).sqrt().copysign(scale);
-        assert!(Vec3::new(x, y, z).distance(along) < 1e-5);
-        assert!((scale.abs() - 2.0).abs() < 1e-5 && (offset + 1.0).abs() < 1e-5, "{scale} {offset}");
-    }
-
-    #[test]
-    fn a_book_is_whole_rows_of_float_texels() {
-        let image = book_image(&[[1.0, 2.0, 3.0, 4.0]]);
-        let rows = 1 + DECAL_BINS_FROM_END as usize;
-        assert_eq!((image.width() as usize, image.height() as usize), (BOOK_WIDTH, rows));
-        assert_eq!(image.data.as_ref().map(|data| (data.len(), data[..8].to_vec())), Some((rows * BOOK_WIDTH * 16, [1.0f32.to_le_bytes(), 2.0f32.to_le_bytes()].concat())));
+        assert!(record.spot_axis.distance(along) < 1e-5);
+        assert!((record.spot_scale - 2.0).abs() < 1e-5 && (record.spot_offset + 1.0).abs() < 1e-5, "{} {}", record.spot_scale, record.spot_offset);
     }
 
     #[test]

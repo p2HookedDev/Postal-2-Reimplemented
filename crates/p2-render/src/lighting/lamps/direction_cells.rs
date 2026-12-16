@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use bevy::math::{Mat3, Vec3};
+use bevy::math::{Mat3, UVec4, Vec3};
 
 use super::cells::{BOOK_WIDTH, DIRECTION_CELLS_FROM_END, TILES_FROM_END};
 use super::movers::{MOST_MOVER_TILES, MoverTile};
@@ -27,8 +27,8 @@ pub(super) struct LampRange {
 }
 
 impl LampRange {
-    pub(super) fn texel(&self) -> [f32; 4] {
-        [self.first as f32, self.count as f32, self.cells as f32, self.side as f32]
+    pub(super) fn held(&self) -> UVec4 {
+        UVec4::new(self.first, self.count, self.cells, self.side)
     }
 }
 
@@ -166,7 +166,7 @@ mod tests {
     use super::*;
     use crate::gpu::shaders::shader_const;
 
-    const SHADER: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_shadow.wesl"));
+    const SHADER: &str = concat!(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_tiles.wesl")), include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_movers.wesl")));
 
     fn shader_lines(name: &str) -> Vec<&'static str> {
         let head = format!("fn {name}(");
@@ -327,7 +327,7 @@ mod tests {
         let tiles: Vec<MoverTile> = counts.iter().zip(0..).flat_map(|(&count, lamp)| std::iter::repeat_n(tile(lamp, Vec3::new(0.3, -0.9, 0.2).normalize(), 0.05), count)).collect();
         let cells = built(&tiles);
         assert_eq!(cells.ranges.iter().map(|range| range.side).collect::<Vec<_>>(), [2, 4, 4, 8]);
-        assert_eq!(cells.ranges[1].texel(), [4.0, 5.0, cells.ranges[1].cells as f32, 4.0]);
+        assert_eq!(cells.ranges[1].held(), UVec4::new(4, 5, cells.ranges[1].cells, 4));
         assert_eq!(cells.ranges[0].cells, 0);
         let slot = |at: u32| cells.rows[at as usize / 4][at as usize % 4] as u32;
         for pair in cells.ranges.windows(2) {

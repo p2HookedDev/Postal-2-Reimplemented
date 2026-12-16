@@ -1,13 +1,22 @@
 use std::ops::Range;
 
+use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::AssetId;
+use bevy::camera::visibility::VisibilitySystems;
+use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::prelude::Resource;
-use bevy::math::{Mat4, Vec3};
+use bevy::math::{Mat4, Vec2, Vec3};
 use bevy::mesh::Mesh;
-use bevy::render::RenderApp;
-use bevy::render::extract_resource::ExtractResource;
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::{Render, RenderApp};
+use bevy::transform::TransformSystems;
 
+use super::book::MoverTileGpu;
+use super::LampRenderSystems;
 use super::direction_cells::DirectionCells;
+use super::mover_pass::{self, draw_mover_tiles};
+use super::mover_pick::pick_mover_tiles;
+use crate::gpu::shaders::add_shaders;
 
 pub(super) const MOST_MOVER_TILES: usize = 1024;
 
@@ -43,8 +52,18 @@ impl MoverTile {
         (right, self.axis.cross(right))
     }
 
-    pub(super) fn texels(&self) -> [[f32; 4]; 2] {
-        [[self.axis.x, self.axis.y, self.axis.z, self.tan_half], [self.x as f32, self.y as f32, self.size as f32, self.fade]]
+    pub(super) fn gpu(&self) -> MoverTileGpu {
+        let (right, up) = self.sides();
+        MoverTileGpu {
+            axis: self.axis,
+            tan_half: self.tan_half,
+            right,
+            size: self.size as f32,
+            up,
+            fade: self.fade,
+            corner: Vec2::new(self.x as f32, self.y as f32),
+            unused: Vec2::ZERO,
+        }
     }
 }
 
@@ -68,6 +87,24 @@ pub struct MoverTiles {
 impl MoverTiles {
     pub fn counts(&self) -> (usize, usize) {
         (self.tiles.len(), self.tiles.chunk_by(|a, b| a.lamp == b.lamp).map(<[MoverTile]>::len).max().unwrap_or(0))
+    }
+}
+
+/// People's and props' shadows from lamps: tiles picked in the main world, drawn into the lamp atlas each frame.
+pub(super) struct MoverTilesPlugin;
+
+impl Plugin for MoverTilesPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<MoverTiles>();
+        app.add_systems(PostUpdate, pick_mover_tiles.after(TransformSystems::Propagate).after(VisibilitySystems::CalculateBounds));
+        app.add_plugins(ExtractResourcePlugin::<MoverTiles>::default());
+        if app.get_sub_app(RenderApp).is_none() {
+            return;
+        }
+        add_shaders(app, [mover_pass::FILE]);
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.add_systems(Render, draw_mover_tiles.in_set(LampRenderSystems::MoverTiles));
+        }
     }
 }
 

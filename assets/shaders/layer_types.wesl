@@ -38,6 +38,18 @@ struct LayerIndices {
     stage_cube: u32,
     stage_cube_sampler: u32,
     moving: u32,
+    unused_130: u32,
+    unused_131: u32,
+    unused_132: u32,
+    unused_133: u32,
+    unused_134: u32,
+    unused_135: u32,
+    lamp_book: u32,
+    lamp_lists: u32,
+    lamp_states: u32,
+    mover_tiles: u32,
+    direction_cells: u32,
+    decal_bins: u32,
 }
 
 struct HardwareLight {

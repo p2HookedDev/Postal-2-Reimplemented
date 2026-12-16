@@ -1,4 +1,4 @@
-use bevy::app::{App, PostUpdate};
+use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::Handle;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::schedule::Core3d;
@@ -47,16 +47,20 @@ const SKY_RADIUS: f32 = 220.0;
 const CONTACT_FADE_FROM: f32 = 0.03;
 const CONTACT_FADE_TO: f32 = 0.14;
 
-pub(super) fn build(app: &mut App) {
-    add_shaders(app, [FILE]);
-    add_view_pass::<ScreenAo>(app);
-    app.add_systems(PostUpdate, follow_screen_ao_settings.after(tag_pass_views));
-    let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
-    render
-        .init_gpu_resource::<PassUniforms<AoParams>>()
-        .add_systems(RenderStartup, init_ao_pipeline)
-        .add_systems(Render, prepare_screen_ao.in_set(RenderSystems::PrepareResources))
-        .add_systems(Core3d, shade_ao.in_set(BeforeMainPasses).after(cast_shadows));
+pub(super) struct ScreenAoPlugin;
+
+impl Plugin for ScreenAoPlugin {
+    fn build(&self, app: &mut App) {
+        add_shaders(app, [FILE]);
+        add_view_pass::<ScreenAo>(app);
+        app.add_systems(PostUpdate, follow_screen_ao_settings.after(tag_pass_views));
+        let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
+        render
+            .init_gpu_resource::<PassUniforms<AoParams>>()
+            .add_systems(RenderStartup, init_ao_pipeline)
+            .add_systems(Render, prepare_screen_ao.in_set(RenderSystems::PrepareResources))
+            .add_systems(Core3d, shade_ao.in_set(BeforeMainPasses).after(cast_shadows));
+    }
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, ExtractComponent)]

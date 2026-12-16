@@ -5,9 +5,10 @@ use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, StandardMaterial};
 use bevy::reflect::Reflect;
 use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
+use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderRef};
 
-use crate::gpu::shaders::{Mark, SkyKey, apply_marks, is_alpha_blend, keep_destination_alpha};
+use crate::gpu::shaders::{Mark, SkyKey, apply_marks, is_alpha_blend, keep_destination_alpha, stage_defs};
 use crate::world::shader_layers::{Layers, ShaderLayers};
 
 pub const MAX_LAYERS: usize = 8;
@@ -43,7 +44,7 @@ pub struct TerrainParams {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 #[data(100, TerrainParams, binding_array(133))]
-#[bindless(index_table(range(100..133), binding(134)))]
+#[bindless(index_table(range(100..142), binding(134)))]
 #[bind_group_data(SkyKey)]
 pub struct TerrainLayers {
     pub params: TerrainParams,
@@ -92,6 +93,18 @@ pub struct TerrainLayers {
     #[texture(131)]
     #[sampler(132)]
     pub alpha_map_7: Option<Handle<Image>>,
+    #[storage(136, read_only, binding_array(150))]
+    pub lamp_book: Handle<ShaderBuffer>,
+    #[storage(137, read_only, binding_array(151))]
+    pub lamp_lists: Handle<ShaderBuffer>,
+    #[storage(138, read_only, binding_array(152))]
+    pub lamp_states: Handle<ShaderBuffer>,
+    #[storage(139, read_only, binding_array(153))]
+    pub mover_tiles: Handle<ShaderBuffer>,
+    #[storage(140, read_only, binding_array(154))]
+    pub direction_cells: Handle<ShaderBuffer>,
+    #[storage(141, read_only, binding_array(155))]
+    pub decal_bins: Handle<ShaderBuffer>,
     pub sky: bool,
 }
 
@@ -122,6 +135,7 @@ impl TerrainLayers {
             alpha_map_6: alpha_map(6),
             alpha_map_7: alpha_map(7),
             sky: false,
+            ..Self::default()
         }
     }
 
@@ -140,6 +154,8 @@ impl From<&TerrainLayers> for SkyKey {
     }
 }
 
+crate::lighting::lamps::lamp_bound!(TerrainLayers);
+
 impl From<&TerrainLayers> for TerrainParams {
     fn from(extension: &TerrainLayers) -> Self {
         extension.params
@@ -147,6 +163,7 @@ impl From<&TerrainLayers> for TerrainParams {
 }
 
 pub(crate) const TERRAIN_FILE: &str = "terrain.wesl";
+const TERRAIN_INDICES: &str = "TERRAIN_INDICES";
 const TERRAIN_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(TERRAIN_FILE);
 
 impl MaterialExtension for TerrainLayers {
@@ -157,6 +174,7 @@ impl MaterialExtension for TerrainLayers {
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         apply_marks(descriptor, key.mesh_key, key.bind_group_data, Mark::TERRAIN);
+        stage_defs(descriptor, TERRAIN_INDICES.into());
         Ok(())
     }
 

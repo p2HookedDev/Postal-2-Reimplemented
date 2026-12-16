@@ -11,7 +11,7 @@ use wesl_sources::{BEVY, Sources, options, ours};
 const PROJECTOR: &str = "projector";
 const BEFORE_BATCH_TWO: &str = "e4a32cfb";
 
-const ENTRIES: [(&str, &[&str]); 98] = [
+const ENTRIES: [(&str, &[&str]); 105] = [
     ("actor_light", &["ACTOR_SHADING", "SHADOW_CONTACT_HARDENING"]),
     ("lightmapped", &["LIGHTMAP", "SHADOW_SOFTER"]),
     ("mesh_light", &["SHADOW_CONTACT_HARDENING"]),
@@ -28,19 +28,19 @@ const ENTRIES: [(&str, &[&str]); 98] = [
     ("lightmapped", &["LIGHTMAP", "SKY_VIEW"]),
     ("lightmapped", &["LIGHTMAP", "VISIBILITY_RANGE_DITHER"]),
     ("mesh_light", &["SKY_VIEW"]),
-    ("terrain", &["SKY_VIEW"]),
+    ("terrain", &["SKY_VIEW", "TERRAIN_INDICES"]),
     ("terrain_layer", &["TERRAIN_LAYER", "SKY_VIEW"]),
     ("lightmapped", &["LIGHTMAP", "RETAIL_LIGHT"]),
     ("lightmapped", &["LIGHTMAP", "SKY_VIEW", "RETAIL_LIGHT"]),
     ("mesh_light", &["RETAIL_LIGHT"]),
     ("mesh_light", &["VERTEX_COLORS", "RETAIL_LIGHT"]),
-    ("terrain", &["RETAIL_LIGHT"]),
+    ("terrain", &["RETAIL_LIGHT", "TERRAIN_INDICES"]),
     ("terrain_layer", &["TERRAIN_LAYER", "RETAIL_LIGHT"]),
     ("lightmapped", &["LIGHTMAP", "DEBUG_VIEWS"]),
     ("mesh_light", &["DEBUG_VIEWS"]),
     ("mesh_light", &["VERTEX_COLORS", "MAY_DISCARD"]),
     ("mesh_light", &["VERTEX_COLORS", "MAY_DISCARD", "DEBUG_VIEWS"]),
-    ("terrain", &["DEBUG_VIEWS"]),
+    ("terrain", &["DEBUG_VIEWS", "TERRAIN_INDICES"]),
     ("terrain_layer", &["TERRAIN_LAYER", "DEBUG_VIEWS"]),
     ("actor_light", &["DEBUG_VIEWS", "ACTOR_SHADING"]),
     ("blended", &["SKY_VIEW"]),
@@ -54,14 +54,14 @@ const ENTRIES: [(&str, &[&str]); 98] = [
     ("lightmapped", &["LIGHTMAP", "POOL_MIRROR"]),
     ("mesh_light", &["POOL_MIRROR"]),
     ("mesh_light", &["VERTEX_COLORS", "POOL_MIRROR"]),
-    ("terrain", &["POOL_MIRROR"]),
+    ("terrain", &["POOL_MIRROR", "TERRAIN_INDICES"]),
     ("terrain_layer", &["TERRAIN_LAYER", "POOL_MIRROR"]),
     ("blended", &["POOL_MIRROR"]),
     ("mesh_light", &["VISIBILITY_RANGE_DITHER"]),
     ("lightmapped", &[]),
     ("lightmapped", &["LIGHTMAP"]),
     ("mesh_light", &[]),
-    ("terrain", &[]),
+    ("terrain", &["TERRAIN_INDICES"]),
     ("terrain_layer", &["TERRAIN_LAYER"]),
     ("blended", &[]),
     ("blended", &["PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA"]),
@@ -110,6 +110,13 @@ const ENTRIES: [(&str, &[&str]); 98] = [
     ("lamp_visibility", &["LAMP_MASK_PASS", "SHADOW_FILTER_METHOD_HARDWARE_2X2"]),
     ("reflections_prepass", &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS"]),
     ("reflections_prepass", &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS", "ACTOR_SHADING"]),
+    ("lightmapped", &["LIGHTMAP", "COMBINER_STAGES"]),
+    ("lightmapped", &["CACHED_LAMPS", "SUBGROUP_LAMPS", "COMBINER_STAGES"]),
+    ("mesh_light", &["COMBINER_STAGES", "SUBGROUP_LAMPS"]),
+    ("terrain_layer", &["TERRAIN_LAYER", "COMBINER_STAGES"]),
+    ("blended", &["COMBINER_STAGES"]),
+    ("actor_light", &["ACTOR_SHADING", "COMBINER_STAGES"]),
+    ("actor_light", &["OVERLAY_ACTOR", "ACTOR_SHADING", "COMBINER_STAGES", "SUBGROUP_LAMPS"]),
 ];
 
 struct Projector<'a> {
@@ -233,7 +240,7 @@ fn world_fragment_sizes() {
     let shown = std::process::Command::new("git").arg("show").arg(format!("{BEFORE_BATCH_TWO}:assets/shaders/{PROJECTOR}.wesl")).current_dir(&root).output().expect("git runs");
     assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
     let projectors = [Projector { sources: &sources, source: None }, Projector { sources: &sources, source: Some(String::from_utf8(shown.stdout).expect("utf-8")) }];
-    let pipelines: [(&str, &[&str]); 4] = [("lightmapped", &["LIGHTMAP"]), ("mesh_light", &[]), ("terrain", &[]), ("terrain_layer", &["TERRAIN_LAYER"])];
+    let pipelines: [(&str, &[&str]); 4] = [("lightmapped", &["LIGHTMAP"]), ("mesh_light", &[]), ("terrain", &["TERRAIN_INDICES"]), ("terrain_layer", &["TERRAIN_LAYER"])];
     let lights: [&[&str]; 2] = [&[], &["RETAIL_LIGHT"]];
     let features = ["CLUSTERED_DECALS_ARE_USABLE"];
     eprintln!("fragment entry and the functions it reaches: functions / statements / expressions");

@@ -1,5 +1,5 @@
 import bevy_pbr::render::mesh_view_bindings::view;
-import package::p2_render::lamp_shadow::{SCREEN_SUN_FROM, SCREEN_SUN_PIXELS};
+import package::p2_render::screen_reads::{SCREEN_SUN_FROM, SCREEN_SUN_PIXELS};
 import package::p2_render::sun_levels::{LevelSource, share_records};
 import package::p2_render::sun_shadow::{sun_hold, sun_index, world_lookup};
 

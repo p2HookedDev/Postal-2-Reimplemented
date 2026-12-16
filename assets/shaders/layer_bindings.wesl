@@ -13,6 +13,8 @@ import package::p2_render::layer_types::{ActorShading, ShaderLayers, StageData};
 @if(BINDLESS)
 import package::p2_render::layer_types::LayerIndices;
 @if(BINDLESS)
+import package::p2_render::material_tables::layer_indices;
+@if(BINDLESS)
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d, bindless_textures_cube};
 @if(BINDLESS)
 import bevy_pbr::render::{mesh_bindings::mesh, pbr_bindings::material_indices};
@@ -26,10 +28,7 @@ import bevy_pbr::render::{mesh_bindings::mesh, pbr_bindings::material_indices};
 @if(!ACTOR_SHADING && !BINDLESS)
 @group(3) @binding(100) var<uniform> layers_data: ShaderLayers;
 
-@if(BINDLESS) {
-@group(3) @binding(108) var<storage> layer_indices: array<LayerIndices>;
-}
-@else {
+@if(!BINDLESS) {
 @group(3) @binding(101) var detail_texture: texture_2d<f32>;
 @group(3) @binding(102) var detail_sampler: sampler;
 @group(3) @binding(103) var specular_texture: texture_cube<f32>;
@@ -335,7 +334,18 @@ fn late_layers(in: VertexOutput) -> LateLayers {
 }
 
 // The vertex diffuse is white with the mesh's own alpha, as our vertex colour carries the light.
+// A material without combiner stages gets a pipeline with `COMBINER_STAGES` off, so the stage code leaves it.
 fn combined_base(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: ShaderLayers) -> vec4<f32> {
+@if(COMBINER_STAGES) {
+    return staged_base(in, pbr_input, layers);
+}
+@else {
+    return pbr_input.material.base_color;
+}
+}
+
+@if(COMBINER_STAGES)
+fn staged_base(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: ShaderLayers) -> vec4<f32> {
     let count = min(layers.stage_count, 8u);
     if count == 0u {
         return pbr_input.material.base_color;

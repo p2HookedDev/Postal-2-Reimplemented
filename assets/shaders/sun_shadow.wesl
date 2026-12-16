@@ -72,8 +72,14 @@ fn world_lookup() -> ShadowLookup {
     return ShadowLookup(1.0, 1.0, vec2(0.0));
 }
 
+// Only the first-person weapon's overlay pipelines make a held lookup (offset 0), so others compile its paths out.
 fn held_lookup(lookup: ShadowLookup) -> bool {
+@if(OVERLAY_ACTOR) {
     return lookup.offset == 0.0;
+}
+@else {
+    return false;
+}
 }
 
 fn disk_turn(seed: vec2<f32>) -> f32 {

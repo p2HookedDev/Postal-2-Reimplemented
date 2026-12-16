@@ -3,6 +3,7 @@ use std::sync::Arc;
 use bevy::asset::{AssetId, Handle};
 use bevy::ecs::prelude::{Local, Res, ResMut};
 use bevy::image::Image;
+use bevy::math::UVec4;
 use bevy::mesh::{Mesh, MeshVertexBufferLayoutRef, VertexBufferLayout};
 use bevy::render::diagnostic::DiagnosticsRecorder;
 use bevy::render::mesh::allocator::{MeshAllocator, MeshBufferSlice};
@@ -17,14 +18,16 @@ use bevy::render::render_resource::{
     ShaderStages, StoreOp, TextureFormat, VertexState,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::render::texture::GpuImage;
 use bevy::shader::Shader;
 use rustc_hash::FxHashMap;
 
 use super::LampAtlas;
+use crate::gpu::screen_pass::shader_bytes;
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
-use super::atlas::{GUARD_TEXELS, NEAR, BookRecords, PlainTilesDrawn, record_timed, write_rows};
-use super::cells::{HEADER_TEXELS, RECORD_TEXELS, DIRECTION_CELLS_FROM_END, TILES_FROM_END};
+use super::atlas::{GUARD_TEXELS, NEAR, LampStates, PlainTilesDrawn, record_timed};
+use super::book::MoverTileGpu;
 use super::faces::DETAIL_UNIT;
 use super::movers::{Drawn, MOST_MOVER_TILES, MoverCaster, MoverTile, MoverTiles};
 use super::direction_cells::LampRange;
@@ -91,9 +94,9 @@ fn forget_under(held: &mut FxHashMap<(u32, u32), Held>, square: &Held) {
     }
 }
 
-fn changed_ranges<'a>(before: &'a [LampRange], now: &'a [LampRange]) -> impl Iterator<Item = (u32, [f32; 4])> + 'a {
-    let lost = before.iter().filter(move |old| now.iter().all(|range| range.lamp != old.lamp)).map(|old| (old.lamp, [0.0; 4]));
-    let fresh = now.iter().filter(move |range| !before.contains(range)).map(|range| (range.lamp, range.texel()));
+fn changed_ranges<'a>(before: &'a [LampRange], now: &'a [LampRange]) -> impl Iterator<Item = (u32, UVec4)> + 'a {
+    let lost = before.iter().filter(move |old| now.iter().all(|range| range.lamp != old.lamp)).map(|old| (old.lamp, UVec4::ZERO));
+    let fresh = now.iter().filter(move |range| !before.contains(range)).map(|range| (range.lamp, range.held()));
     lost.chain(fresh)
 }
 
@@ -106,17 +109,16 @@ struct CasterLayouts {
 #[derive(Default)]
 pub(super) struct MoverDraw {
     cell_rows: Vec<[f32; 4]>,
-    tile_row: Vec<[f32; 4]>,
+    tile_row: Vec<u8>,
     layouts: Option<CasterLayouts>,
     pipelines: [FxHashMap<MeshVertexBufferLayoutRef, Option<CachedRenderPipelineId>>; 2],
     caster_records: Option<(Buffer, BindGroup)>,
     joints: Option<(Buffer, BindGroup)>,
-    key: Option<(usize, AssetId<Image>, AssetId<Image>)>,
+    key: Option<(usize, AssetId<Image>, AssetId<ShaderBuffer>)>,
     held: FxHashMap<(u32, u32), Held>,
     ranges: Vec<LampRange>,
     by_mover: Vec<usize>,
     bytes: Vec<u8>,
-    row: Vec<[f32; 4]>,
 }
 
 pub(super) fn pipeline(
@@ -280,7 +282,8 @@ pub(super) fn draw_mover_tiles(
     mut stage: ResMut<StageEncoder<Prepared>>,
     recorder: Option<Res<DiagnosticsRecorder>>,
     plain: Res<PlainTilesDrawn>,
-    mut records: ResMut<BookRecords>,
+    storage: Res<RenderAssets<GpuShaderBuffer>>,
+    mut states: ResMut<LampStates>,
     mut state: Local<MoverDraw>,
 ) {
     let (Some(bake), Some(image), Some(book)) = (&atlas.bake, &atlas.image, &atlas.book) else {
@@ -290,8 +293,8 @@ pub(super) fn draw_mover_tiles(
     if plain.0 != Some(Arc::as_ptr(bake).addr()) {
         return;
     }
-    let (Some(target), Some(book_image)) = (images.get(image), images.get(book)) else { return };
-    let key = (Arc::as_ptr(bake).addr(), image.id(), book.id());
+    let (Some(target), Some(cell_buffer), Some(tile_buffer)) = (images.get(image), storage.get(&book.cells), storage.get(&book.tiles)) else { return };
+    let key = (Arc::as_ptr(bake).addr(), image.id(), book.book.id());
     let state = &mut *state;
     if state.key != Some(key) {
         state.key = Some(key);
@@ -300,22 +303,23 @@ pub(super) fn draw_mover_tiles(
         state.cell_rows.clear();
         state.tile_row.clear();
     }
-    let height = book_image.texture_descriptor.size.height;
     let cells = &movers.tile_cells;
     if !cells.rows.is_empty() && state.cell_rows != cells.rows {
-        write_rows(&queue, book_image, height.saturating_sub(DIRECTION_CELLS_FROM_END), &cells.rows);
+        let words: Vec<u8> = cells.rows.iter().flatten().flat_map(|&slot| (slot as u32).to_le_bytes()).collect();
+        queue.write_buffer(&cell_buffer.buffer, 0, &words);
         state.cell_rows.clone_from(&cells.rows);
     }
     let tiles = &movers.tiles[..movers.tiles.len().min(MOST_MOVER_TILES)];
-    for (lamp, texel) in changed_ranges(&state.ranges, &cells.ranges) {
-        records.set(bake, book.id(), HEADER_TEXELS + lamp as usize * RECORD_TEXELS + 5, texel);
+    for (lamp, held) in changed_ranges(&state.ranges, &cells.ranges) {
+        if let Some(lamp) = states.lamp(bake, book.states.id(), lamp) {
+            lamp.held = held;
+        }
     }
-    records.write(&queue, book_image);
     state.ranges.clone_from(&cells.ranges);
     if tiles.is_empty() {
         return;
     }
-    let MoverDraw { layouts, pipelines, caster_records, joints, held, by_mover, bytes, row, tile_row, .. } = state;
+    let MoverDraw { layouts, pipelines, caster_records, joints, held, by_mover, bytes, tile_row, .. } = state;
     for again in tiles.iter().filter(|tile| tile.drawn == Drawn::Again).map(Held::of) {
         forget_under(held, &again);
     }
@@ -381,17 +385,11 @@ pub(super) fn draw_mover_tiles(
             }
         }
     }
-    row.clear();
-    row.extend(tiles.iter().flat_map(|tile| {
-        let mut texels = tile.texels();
-        if held.get(&(tile.x, tile.y)) != Some(&Held::of(tile)) {
-            texels[1][3] = 0.0;
-        }
-        texels
-    }));
-    if *row != *tile_row {
-        write_rows(&queue, book_image, height.saturating_sub(TILES_FROM_END), row);
-        std::mem::swap(row, tile_row);
+    let row: Vec<MoverTileGpu> = tiles.iter().map(|tile| if held.get(&(tile.x, tile.y)) == Some(&Held::of(tile)) { tile.gpu() } else { MoverTileGpu { fade: 0.0, ..tile.gpu() } }).collect();
+    let row = shader_bytes(&row);
+    if row != *tile_row {
+        queue.write_buffer(&tile_buffer.buffer, 0, &row);
+        *tile_row = row;
     }
 }
 
@@ -430,14 +428,14 @@ mod tests {
     fn only_lamps_whose_run_changed_are_written_and_a_lamp_that_lost_its_tiles_is_zeroed() {
         let before: Vec<LampRange> = lamp_ranges(&[2, 2, 5, 7, 7, 7].map(tile)).collect();
         let now: Vec<LampRange> = lamp_ranges(&[2, 2, 7, 7, 7, 7].map(tile)).collect();
-        assert_eq!(changed_ranges(&before, &now).collect::<Vec<_>>(), [(5, [0.0; 4]), (7, [2.0, 4.0, 0.0, 0.0])]);
+        assert_eq!(changed_ranges(&before, &now).collect::<Vec<_>>(), [(5, UVec4::ZERO), (7, UVec4::new(2, 4, 0, 0))]);
         assert!(changed_ranges(&now, &now).next().is_none());
     }
 
     #[test]
     fn when_the_tiles_go_from_some_to_none_every_lamp_that_had_tiles_is_zeroed() {
         let before: Vec<LampRange> = lamp_ranges(&[2, 5, 5].map(tile)).collect();
-        assert_eq!(changed_ranges(&before, &[]).collect::<Vec<_>>(), [(2, [0.0; 4]), (5, [0.0; 4])]);
+        assert_eq!(changed_ranges(&before, &[]).collect::<Vec<_>>(), [(2, UVec4::ZERO), (5, UVec4::ZERO)]);
     }
 
     #[test]

@@ -15,7 +15,7 @@ const SUN_TRACE: f32 = 200_000.0;
 const SUN_SPREAD: f32 = 24.0;
 const LAMP_CHECKS: usize = 12;
 const LAMP_CLEARANCE: f32 = 16.0;
-/// Matches `lamp_shadow.wesl`.
+/// Matches `lamp_loop.wesl`.
 const LAMP_SOURCE_SHARE: f32 = 0.08;
 
 pub(crate) fn reaches_sky(level: &StaticCollision, from: Vector, way: Vector) -> bool {

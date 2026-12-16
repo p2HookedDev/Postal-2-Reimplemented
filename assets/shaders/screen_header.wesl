@@ -1,5 +1,5 @@
 import bevy_render::view::View;
-import package::p2_render::lamp_shadow::{SCREEN_AO_ROWS, SCREEN_AO_WRITTEN, SCREEN_HEADER_MARK, SCREEN_SKY_PUBLISHED, SCREEN_SKY_WRITTEN, SCREEN_WRITTEN};
+import package::p2_render::screen_reads::{SCREEN_AO_ROWS, SCREEN_AO_WRITTEN, SCREEN_HEADER_MARK, SCREEN_SKY_PUBLISHED, SCREEN_SKY_WRITTEN, SCREEN_WRITTEN};
 
 @group(0) @binding(0) var screen: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> view: View;
