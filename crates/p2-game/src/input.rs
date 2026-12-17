@@ -6,7 +6,7 @@ use bevy::input::mouse::{AccumulatedMouseMotion, MouseButton, MouseButtonInput, 
 use bevy::input::{ButtonInput, ButtonState};
 use bevy::state::prelude::in_state;
 use bevy::window::Window;
-use p2_bevy_host::diagnostics::OVERLAY_KEY;
+use p2_bevy_host::diagnostics::takes_key;
 use p2_bevy_host::play::{PlayerInput, PlaySystems};
 
 use crate::launcher::GameState;
@@ -37,7 +37,7 @@ fn read_player_input(
         if pressed && let Some(text) = &key.text {
             input.typed.push_str(text);
         }
-        let Some(name) = engine_key(key.key_code).filter(|_| window.focused && key.key_code != OVERLAY_KEY) else { continue };
+        let Some(name) = engine_key(key.key_code).filter(|_| window.focused && !takes_key(key.key_code)) else { continue };
         if pressed || !keys.get_pressed().any(|&other| engine_key(other) == Some(name)) {
             input.key_events.push((name, pressed));
         }
@@ -54,7 +54,7 @@ fn read_player_input(
     input.cursor = window.cursor_position().map(|position| position.to_array());
     input.playing = true;
     input.held.clear();
-    input.held.extend(keys.get_pressed().filter(|&&key| key != OVERLAY_KEY).filter_map(|&key| engine_key(key)));
+    input.held.extend(keys.get_pressed().filter(|&&key| !takes_key(key)).filter_map(|&key| engine_key(key)));
     input.held.extend(buttons.get_pressed().filter_map(|&button| mouse_key(button)));
     input.mouse = if window.focused { [motion.delta.x, -motion.delta.y] } else { [0.0, 0.0] };
 }

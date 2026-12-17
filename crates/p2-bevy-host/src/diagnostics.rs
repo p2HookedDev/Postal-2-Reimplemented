@@ -164,12 +164,21 @@ fn shown((line, count): &(String, u32)) -> String {
     if *count > 1 { format!("{line} (x{count})") } else { line.clone() }
 }
 
-pub const OVERLAY_KEY: KeyCode = KeyCode::F10;
+const OVERLAY_KEY: KeyCode = KeyCode::F10;
+
+#[cfg(not(debug_assertions))]
+const RELEASE_FILTER: &str = "diagnostics=info,bevy_mesh=error,p2_render::gpu::compiling=error";
+
+pub fn takes_key(key: KeyCode) -> bool {
+    cfg!(debug_assertions) && key == OVERLAY_KEY
+}
 
 pub fn log_plugin() -> bevy::log::LogPlugin {
     let log = bevy::log::LogPlugin { custom_layer: capture_layer, fmt_layer: console_layer, ..Default::default() };
     #[cfg(feature = "profile")]
     let log = bevy::log::LogPlugin { filter: format!("{}wgpu_core=info", bevy::log::DEFAULT_FILTER), ..log };
+    #[cfg(not(debug_assertions))]
+    let log = bevy::log::LogPlugin { level: Level::WARN, filter: format!("{}{RELEASE_FILTER}", bevy::log::DEFAULT_FILTER), ..log };
     log
 }
 
@@ -177,7 +186,8 @@ pub struct P2DiagnosticsPlugins;
 
 impl bevy::app::PluginGroup for P2DiagnosticsPlugins {
     fn build(self) -> bevy::app::PluginGroupBuilder {
-        bevy::app::PluginGroupBuilder::start::<Self>().add(DiagnosticsPlugin).add(StageTimingPlugin).add(trace::TracePlugin).add(p2_render::asset_churn::AssetChurnPlugin)
+        let group = bevy::app::PluginGroupBuilder::start::<Self>().add(DiagnosticsPlugin);
+        if cfg!(debug_assertions) { group.add(StageTimingPlugin).add(trace::TracePlugin).add(p2_render::asset_churn::AssetChurnPlugin) } else { group }
     }
 }
 
@@ -187,7 +197,7 @@ pub fn capture_layer(app: &mut App) -> Option<BoxedLayer> {
     app.insert_resource(log.clone());
     app.insert_resource(spans.clone());
     let _ = RUNNING.set(log.clone());
-    Some(Box::new(Capture(log).and_then(SpanTiming(spans))))
+    if cfg!(debug_assertions) { Some(Box::new(Capture(log).and_then(SpanTiming(spans)))) } else { Some(Box::new(Capture(log))) }
 }
 
 pub fn console_layer(_: &mut App) -> Option<bevy::log::BoxedFmtLayer> {
@@ -242,15 +252,18 @@ pub struct DiagnosticsPlugin;
 
 impl Plugin for DiagnosticsPlugin {
     fn build(&self, app: &mut App) {
-        if let Some(check) = SpotCheck::from_args(std::env::args()) {
-            app.insert_resource(check);
-        }
         app.init_resource::<DiagnosticsLog>()
             .init_resource::<OverlayPanel>()
             .init_resource::<Dump>()
-            .add_systems(Update, (log_state, write_file, dump::advance_dump, spot_check::run_spot_check.run_if(resource_exists::<SpotCheck>)))
-            .add_systems(Last, flush_on_exit)
-            .add_systems(EguiPrimaryContextPass, overlay);
+            .add_systems(Update, (log_state, write_file))
+            .add_systems(Last, flush_on_exit);
+        if cfg!(debug_assertions) {
+            if let Some(check) = SpotCheck::from_args(std::env::args()) {
+                app.insert_resource(check);
+            }
+            app.add_systems(Update, (dump::advance_dump, spot_check::run_spot_check.run_if(resource_exists::<SpotCheck>)))
+                .add_systems(EguiPrimaryContextPass, overlay);
+        }
     }
 }
 
@@ -323,9 +336,11 @@ fn write_file(
     }
     let ms = *seconds * 1000.0 / *frames as f32;
     (*seconds, *frames) = (0.0, 0);
-    let (actors, live) = particles.map_or((0, 0), |particles| particles.particle_counts());
-    overlay.summary = format!("frame {ms:.1} ms ({:.0} fps) | particle actors {actors}, live particles {live}", 1000.0 / ms.max(0.001));
-    log.record(Level::INFO, "diagnostics", &format!("summary frame_ms={ms:.1} particle_actors={actors} live_particles={live}"));
+    if cfg!(debug_assertions) {
+        let (actors, live) = particles.map_or((0, 0), |particles| particles.particle_counts());
+        overlay.summary = format!("frame {ms:.1} ms ({:.0} fps) | particle actors {actors}, live particles {live}", 1000.0 / ms.max(0.001));
+        log.record(Level::INFO, "diagnostics", &format!("summary frame_ms={ms:.1} particle_actors={actors} live_particles={live}"));
+    }
     let text = log.take_pending();
     let Some(path) = file_path() else { return };
     if file.is_none() {
