@@ -410,6 +410,9 @@ impl Session {
     }
 }
 
+#[derive(bevy::ecs::prelude::Component)]
+pub(super) struct ProjectorTagged;
+
 pub(super) struct SpawnTargets<'a, 'w, 's> {
     pub(super) assets: &'a mut AssetStores<'w>,
     pub(super) spawned: &'a mut SpawnedActors,
@@ -462,7 +465,7 @@ pub(super) struct ProjectionParams<'w, 's> {
     projectors: ResMut<'w, Projectors>,
     play: ResMut<'w, Play>,
     followers: Query<'w, 's, (Entity, AnyOf<(&'static FollowActor, &'static FollowBone)>, Option<&'static MeshTag>), Without<CanvasDrawn>>,
-    untagged: Query<'w, 's, (Entity, AnyOf<(&'static FollowActor, &'static FollowBone)>), (Without<CanvasDrawn>, Without<MeshTag>)>,
+    untagged: Query<'w, 's, (Entity, AnyOf<(&'static FollowActor, &'static FollowBone)>, Option<&'static MeshTag>), (Without<CanvasDrawn>, Without<ProjectorTagged>)>,
     images: ResMut<'w, Assets<Image>>,
     animated: ResMut<'w, AnimatedImages>,
     collision: Option<Res<'w, LevelCollision>>,
@@ -555,8 +558,9 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
             }
         }
     }
-    for (entity, follow) in &t.untagged {
-        t.commands.entity(entity).try_insert(MeshTag::new(projector_mesh_tag(follow, &projectors.projector_actors, &projectors.decal_movers)));
+    for (entity, follow, tag) in &t.untagged {
+        let held = tag.map_or(0, |tag| tag.value & (u32::MAX << GLOW_TAG_SHIFT));
+        t.commands.entity(entity).try_insert((MeshTag::new(projector_mesh_tag(follow, &projectors.projector_actors, &projectors.decal_movers) | held), ProjectorTagged));
     }
     let events = world.take_projections();
     if events.is_empty() {

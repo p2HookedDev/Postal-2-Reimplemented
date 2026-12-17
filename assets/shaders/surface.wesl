@@ -6,7 +6,8 @@ import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::layer_bindings::lit_color;
 import package::p2_render::layer_types::ShaderLayers;
 import package::p2_render::modern::{AO_STRENGTH, CapturedSky, GLASS_CLASS, Lit, allows_gloss, classed_surface, mirrors_screen, modern_glass, sky_fills, surface_light, view_around, with_light};
-import package::p2_render::modern_base::{LUMINANCE, LampLight, modern_bits, to_eye};
+import package::p2_render::modern_base::{LUMINANCE, LampLight, to_eye};
+import package::p2_render::modern_flag::modern_flag;
 @if(GLASS_MIRROR && DEPTH_PREPASS)
 import bevy_pbr::{
     render::{
@@ -110,11 +111,11 @@ fn pooled_surface(surface: vec3<f32>, pool: Pool) -> vec3<f32> {
     return vec3(mix(surface.x, max(pool.roughness, POOL_LEAST_ROUGHNESS), wet), surface.y * (1.0 - wet), -mix(abs(surface.z), POOL_REFLECTANCE, wet));
 }
 
-fn modern_light(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, bumped: vec3<f32>, cast_normal: vec3<f32>, flag: f32, blend: vec4<f32>, darken: bool, pool: Pool, lookup: ShadowLookup) -> ModernLight {
+fn modern_light(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, bumped: vec3<f32>, cast_normal: vec3<f32>, flag: u32, blend: vec4<f32>, darken: bool, pool: Pool, lookup: ShadowLookup) -> ModernLight {
     return modern_lamps(modern_seen(in, pbr_input, sun, normal, flag, lookup), in, normal, bumped, cast_normal, flag, blend, darken, pool);
 }
 
-fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, flag: f32, lookup: ShadowLookup) -> ModernLight {
+fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, flag: u32, lookup: ShadowLookup) -> ModernLight {
     let screen_index = material_screen(in);
     let header = screen_header(screen_index);
 @if(SCREEN_SUN)
@@ -149,7 +150,7 @@ fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32
     light.occlusion = screen.x;
     light.contact = screen.y;
     light.sky = screen.z;
-    light.view = (modern_bits(flag) >> DEBUG_VIEW_SHIFT) & 15u;
+    light.view = (flag >> DEBUG_VIEW_SHIFT) & 15u;
 @if(DEBUG_VIEWS) {
     if light.view == SUN_COMPARE_VIEW {
         inline_sun_seen = sun_seen(book_of(in), sun, pbr_input.world_position.xyz, normal, lookup, -1.0).x * screen.y;
@@ -161,7 +162,7 @@ fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32
     return light;
 }
 
-fn modern_lamps(seen: ModernLight, in: VertexOutput, normal: vec3<f32>, bumped: vec3<f32>, cast_normal: vec3<f32>, flag: f32, blend: vec4<f32>, darken: bool, pool: Pool) -> ModernLight {
+fn modern_lamps(seen: ModernLight, in: VertexOutput, normal: vec3<f32>, bumped: vec3<f32>, cast_normal: vec3<f32>, flag: u32, blend: vec4<f32>, darken: bool, pool: Pool) -> ModernLight {
     var light = seen;
     var standing = pool;
     if darken {
@@ -217,9 +218,10 @@ fn shade_wet(incoming: ModernLight, layers: ShaderLayers, color: vec4<f32>, wet:
 }
 
 fn modern_surface(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, layers: ShaderLayers, color: vec4<f32>, wet: vec3<f32>, darken: bool, see_through: bool, pool: Pool, glow: vec3<f32>, dynamic: vec3<f32>, base_uv: vec2<f32>) -> vec4<f32> {
-    let seen = modern_seen(in, pbr_input, sun, normal, layers.detail.z, world_lookup());
-    let bumped = base_relief(in, pbr_input, normal, layers.detail.z, base_uv);
-    var incoming = modern_lamps(seen, in, normal, bumped, normal, layers.detail.z, layers.blend, darken, pool);
+    let flag = modern_flag(in);
+    let seen = modern_seen(in, pbr_input, sun, normal, flag, world_lookup());
+    let bumped = base_relief(in, pbr_input, normal, flag, base_uv);
+    var incoming = modern_lamps(seen, in, normal, bumped, normal, flag, layers.blend, darken, pool);
     incoming.glow = glow;
     return shade_wet(incoming, layers, color, wet, bumped, darken, see_through, dynamic);
 }

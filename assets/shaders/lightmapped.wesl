@@ -18,6 +18,7 @@ import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::modern::{allows_relief, is_modern, is_see_through, with_light};
 import package::p2_render::sun_shadow::{sun_found, sun_index};
 import package::p2_render::surface::modern_surface;
+import package::p2_render::modern_flag::modern_flag;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
@@ -80,7 +81,8 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let normal = normalize(pbr_input.world_normal);
     let unlit = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u;
     let sun = sun_index();
-    let modern = !unlit && is_modern(layers.detail.z) && sun_found(sun);
+    let flag = modern_flag(vertex_output);
+    let modern = !unlit && is_modern(flag) && sun_found(sun);
     let darken = layers.blend.x != 0.0;
     let glass = modern && is_see_through(pbr_input.material.flags);
     let pooled = !darken && !glass;
@@ -94,11 +96,9 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     var surface: vec3<f32>;
     var alpha = color.a;
     if modern {
-@if(!RETAIL_LIGHT) {
         let shaded = modern_surface(vertex_output, pbr_input, sun, normal, layers, color, wet, darken, is_see_through(pbr_input.material.flags), pool, vec3(0.0), vec3(0.0), base_uv);
         surface = shaded.rgb;
         alpha = shaded.a;
-}
     } else {
         let light = select(view.exposure * pbr_input.lightmap_light, vec3(1.0), unlit);
         surface = lit_color(layers, select(wet, color.rgb, darken), light);
@@ -123,7 +123,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
             lit = to_linear(min(to_display(lit) + texture * passes, vec3(1.0)));
         }
     }
-    out.color = post_lighting(pbr_input, project(pbr_input, decals, color.rgb, vec4(lit, layered.a), TARGET_BSP, pooled, allows_relief(layers.detail.z)));
+    out.color = post_lighting(pbr_input, project(pbr_input, decals, color.rgb, vec4(lit, layered.a), TARGET_BSP, pooled, allows_relief(flag)));
 @if(POOL_MIRROR)
     out.color.a = 1.0 + mirror;
     return out;

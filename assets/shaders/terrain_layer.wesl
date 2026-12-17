@@ -13,6 +13,7 @@ import package::p2_render::layer_bindings::{apply_layers_uv, combined_base, divi
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::dynamic_light::dynamic_light;
 import package::p2_render::modern::is_modern;
+import package::p2_render::modern_flag::modern_flag;
 import package::p2_render::sun_shadow::{sun_found, sun_index};
 import package::p2_render::surface::{modern_surface, retail_lit};
 @if(BINDLESS)
@@ -74,8 +75,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let wet = wet_color(pbr_input.material.base_color.rgb, pool);
 @if(POOL_MIRROR)
     let mirror = pool_mirror(pool);
-    if is_modern(layers.detail.z) && sun_found(sun) {
-@if(!RETAIL_LIGHT)
+    if is_modern(modern_flag(vertex_output)) && sun_found(sun) {
         surface = modern_surface(vertex_output, pbr_input, sun, normal, layers, pbr_input.material.base_color, wet, false, false, pool, vec3(0.0), dynamic_light(pbr_input.world_position, normal, ranges), base_uv).rgb;
     } else {
         surface = retail_lit(wet, light);

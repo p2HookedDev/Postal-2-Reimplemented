@@ -9,10 +9,6 @@ const MODERN_ON: u32 = 1u;
 const NO_RELIEF: u32 = 2u;
 const NO_GLOSS: u32 = 4u;
 
-fn modern_bits(flag: f32) -> u32 {
-    return u32(max(flag, 0.0) + 0.5);
-}
-
 struct LampLight {
     diffuse: vec3<f32>,
     specular: vec3<f32>,

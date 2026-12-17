@@ -1,5 +1,7 @@
 mod common;
 
+use p2_render::lighting::actor_light::ActorLightRecord;
+use p2_render::modern::ModernFlags;
 use std::sync::{Arc, Mutex};
 
 use bevy::app::App;
@@ -69,9 +71,8 @@ fn near_half_roof() -> Vec<[[f32; 3]; 3]> {
     vec![[corner(2.0, -40.0), corner(40.0, -40.0), corner(40.0, 40.0)], [corner(2.0, -40.0), corner(40.0, 40.0), corner(2.0, 40.0)]]
 }
 
-fn spawn_bsp_ground(world: &mut World, base: StandardMaterial, flag: f32, placed: Transform) {
-    let mut extension = BakedLight::default();
-    extension.layers.detail.z = flag;
+fn spawn_bsp_ground(world: &mut World, base: StandardMaterial, placed: Transform) {
+    let extension = BakedLight::default();
     let material = world.resource_mut::<Assets<LightmappedMaterial>>().add(LightmappedMaterial { base, extension });
     let grid = |x: f32, z: f32| [0.0, (x + 30.0) / 16.0, (z + 30.0) / 16.0, 2.0];
     let mut charted = quad(30.0, 0.0, 1.0);
@@ -91,15 +92,15 @@ fn ground_chart() -> ShadowSurface {
 }
 
 fn ground_under_and_beside(modern: bool, ground_kind: Ground) -> (u8, u8) {
-    ground_with_flag(if modern { 1.0 } else { 0.0 }, ground_kind)
+    ground_with_flag(if modern { 1 } else { 0 }, ground_kind)
 }
 
-fn ground_with_flag(flag: f32, ground_kind: Ground) -> (u8, u8) {
+fn ground_with_flag(flag: u32, ground_kind: Ground) -> (u8, u8) {
     let last = ground_picture(flag, ground_kind, SIZE);
     (last[((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize], last[((4 * SIZE + 4) * 4) as usize])
 }
 
-fn ground_picture(flag: f32, ground_kind: Ground, size: u32) -> Vec<u8> {
+fn ground_picture(flag: u32, ground_kind: Ground, size: u32) -> Vec<u8> {
     let actor = ground_kind == Ground::Actor;
     let seen = RenderLayers::from_layers(&[0, SUN_VIEW_LAYER]);
     let mut app = App::new();
@@ -107,6 +108,7 @@ fn ground_picture(flag: f32, ground_kind: Ground, size: u32) -> Vec<u8> {
     app.add_plugins((p2_render::world::mesh_light::MeshLightPlugin, p2_render::lighting::actor_light::ActorLightPlugin, LightmappedPlugin, LampsPlugin, WorldPassPlugin));
     let bsp = matches!(ground_kind, Ground::Bsp(_));
     app.insert_resource(Settings::read(|query| if query == MODERN_GRAPHICS { "True".to_owned() } else { String::new() }));
+    app.insert_resource(ModernFlags { bits: flag, ..Default::default() });
     let mut lights = FxHashMap::default();
     if bsp {
         let down = Rotator { pitch: -16384, yaw: 0, roll: 0 };
@@ -153,8 +155,7 @@ fn ground_picture(flag: f32, ground_kind: Ground, size: u32) -> Vec<u8> {
     let facing_up = Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
     let baked = if ground_kind == Ground::Indoor { SUN_LESS } else { SUN_LESS + SUN_TERM };
     let ground = world.resource_mut::<Assets<Mesh>>().add(quad(30.0, 0.0, (2.0 * baked).powf(2.2)));
-    let mut extension = DynamicLit::default();
-    extension.layers.detail.z = flag;
+    let extension = DynamicLit::default();
     let texels: Vec<u8> = (0..16).flat_map(|i| { let v = 160 + (i % 3) as u8 * 8; [v, v, v, 255] }).collect();
     let texture = world.resource_mut::<Assets<Image>>().add(Image::new(
         Extent3d { width: 4, height: 4, depth_or_array_layers: 1 },
@@ -173,12 +174,10 @@ fn ground_picture(flag: f32, ground_kind: Ground, size: u32) -> Vec<u8> {
             color: Vec4::new(0.5, 0.5, 0.5, 0.0),
             attenuation: Vec4::new(1.0, 0.0, 0.0, 0.0),
         };
-        let mut extension = HardwareLighting { lighting, ..Default::default() };
-        extension.layers.detail.z = flag;
-        let material = world.resource_mut::<Assets<ActorLitMaterial>>().add(ActorLitMaterial { base, extension });
-        world.spawn((Mesh3d(ground), MeshMaterial3d(material), facing_up, seen));
+        let material = world.resource_mut::<Assets<ActorLitMaterial>>().add(ActorLitMaterial { base, extension: HardwareLighting::default() });
+        world.spawn((Mesh3d(ground), MeshMaterial3d(material), ActorLightRecord { lighting, ..Default::default() }, facing_up, seen));
     } else if bsp {
-        spawn_bsp_ground(world, base, flag, facing_up);
+        spawn_bsp_ground(world, base, facing_up);
     } else {
         let material = world.resource_mut::<Assets<MeshLitMaterial>>().add(MeshLitMaterial { base, extension });
         world.spawn((Mesh3d(ground), MeshMaterial3d(material), facing_up));
@@ -222,7 +221,7 @@ fn ground_picture(flag: f32, ground_kind: Ground, size: u32) -> Vec<u8> {
 #[test]
 #[ignore = "needs a GPU"]
 fn a_static_mesh_takes_the_suns_shadow_from_the_cube_atlas() {
-    let (under, beside) = ground_with_flag(7.0, Ground::StaticMesh);
+    let (under, beside) = ground_with_flag(7, Ground::StaticMesh);
     assert!(beside > 0, "the ground did not draw");
     assert!(under + 10 < beside, "no atlas sun shadow on a static mesh: under {under}, beside {beside}");
 }
@@ -230,7 +229,7 @@ fn a_static_mesh_takes_the_suns_shadow_from_the_cube_atlas() {
 #[test]
 #[ignore = "needs a GPU; writes a picture to look at"]
 fn the_suns_shadow_from_the_cube_atlas_picture() {
-    let frame = ground_picture(7.0, Ground::StaticMesh, 512);
+    let frame = ground_picture(7, Ground::StaticMesh, 512);
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("sun_atlas.rgba");
     std::fs::write(&path, &frame).expect("the picture written");
     eprintln!("PICTURE {} 512x512", path.display());
@@ -247,7 +246,7 @@ fn retail_path_has_no_shadow() {
 #[test]
 #[ignore = "needs a GPU"]
 fn modern_sunlit_ground_is_neither_black_nor_blown_out() {
-    let (under, beside) = ground_with_flag(5.0, Ground::StaticMesh);
+    let (under, beside) = ground_with_flag(5, Ground::StaticMesh);
     assert!((20..250).contains(&beside), "sunlit ground out of range: {beside}");
     assert!(under < beside, "the shadow is not darker than the sunlit ground: under {under}, beside {beside}");
 }
@@ -270,8 +269,8 @@ fn a_mesh_off_the_caster_layer_casts_no_shadow() {
 #[test]
 #[ignore = "needs a GPU"]
 fn gloss_adds_light_and_never_takes_it() {
-    let (_, glossy) = ground_with_flag(1.0, Ground::StaticMesh);
-    let (_, matte) = ground_with_flag(5.0, Ground::StaticMesh);
+    let (_, glossy) = ground_with_flag(1, Ground::StaticMesh);
+    let (_, matte) = ground_with_flag(5, Ground::StaticMesh);
     assert!(glossy >= matte, "gloss darkened the ground: gloss {glossy}, no gloss {matte}");
 }
 

@@ -1,5 +1,7 @@
 mod common;
 
+use p2_render::lighting::actor_light::ActorLightRecord;
+use p2_render::modern::ModernFlags;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -106,14 +108,13 @@ fn world_and_weapon(sun_blocked: bool, overlay_field: u32) -> (u8, u8) {
     world.spawn((camera, RenderTarget::Image(overlay_image.into()), overlay.clone()));
 
     let quad = world.resource_mut::<Assets<Mesh>>().add(common::quad(30.0, 0.0, [1.0; 4]));
-    let mut extension = DynamicLit::default();
-    extension.layers.detail.z = 7.0;
+    world.insert_resource(ModernFlags { bits: 7, ..Default::default() });
+    let extension = DynamicLit::default();
     let ground = world.resource_mut::<Assets<MeshLitMaterial>>().add(MeshLitMaterial { base: StandardMaterial::default(), extension });
     world.spawn((Mesh3d(quad.clone()), MeshMaterial3d(ground), facing_up));
-    let mut extension = HardwareLighting { lighting, overlay: overlay_field, ..HardwareLighting::default() };
-    extension.layers.detail.z = 7.0;
+    let extension = HardwareLighting { overlay: overlay_field != 0, ..HardwareLighting::default() };
     let actor = world.resource_mut::<Assets<ActorLitMaterial>>().add(ActorLitMaterial { base: StandardMaterial::default(), extension });
-    world.spawn((Mesh3d(quad), MeshMaterial3d(actor), facing_up, overlay));
+    world.spawn((Mesh3d(quad), MeshMaterial3d(actor), ActorLightRecord { lighting, overlay: overlay_field, ..Default::default() }, facing_up, overlay));
 
     world.spawn(common::modern_sun(LinearRgba::rgb(sun.color.x, sun.color.y, sun.color.z), sun.direction));
 

@@ -38,12 +38,12 @@ struct LayerIndices {
     stage_cube: u32,
     stage_cube_sampler: u32,
     moving: u32,
-    unused_130: u32,
+    actor_lights: u32,
     unused_131: u32,
     unused_132: u32,
     unused_133: u32,
     unused_134: u32,
-    unused_135: u32,
+    modern_flags: u32,
     lamp_book: u32,
     lamp_lists: u32,
     lamp_states: u32,
@@ -64,11 +64,15 @@ struct Lighting {
     lights: array<HardwareLight, 8>,
 }
 
-struct ActorShading {
+// Mirrors ActorLightRecord in actor_light/records.rs.
+struct ActorLightRecord {
     lighting: Lighting,
-    layers: ShaderLayers,
     overlay: u32,
     reach: f32,
     free: f32,
     glow: f32,
+}
+
+struct ActorLights {
+    records: array<ActorLightRecord>,
 }

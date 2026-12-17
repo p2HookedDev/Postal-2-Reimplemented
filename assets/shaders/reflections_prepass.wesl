@@ -15,29 +15,21 @@ import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d
 
 @if(BINDLESS)
 import bevy_pbr::render::pbr_bindings::material_indices;
-import package::p2_render::layer_types::{ActorShading, LayerIndices, ShaderLayers};
+import package::p2_render::layer_types::{LayerIndices, ShaderLayers};
 
 @if(BINDLESS)
 @group(3) @binding(108) var<storage> layer_indices: array<LayerIndices>;
-@if(ACTOR_SHADING && BINDLESS)
-@group(3) @binding(107) var<storage> shading_array: array<ActorShading>;
-@if(ACTOR_SHADING && !BINDLESS)
-@group(3) @binding(100) var<uniform> shading_data: ActorShading;
-@if(!ACTOR_SHADING && BINDLESS)
+@if(BINDLESS)
 @group(3) @binding(107) var<storage> layers_array: array<ShaderLayers>;
-@if(!ACTOR_SHADING && !BINDLESS)
+@if(!BINDLESS)
 @group(3) @binding(100) var<uniform> layers_data: ShaderLayers;
 
 fn blend_of(in: prepass_io::VertexOutput) -> vec4<f32> {
 @if(BINDLESS)
     let data = layer_indices[mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu].data;
-@if(ACTOR_SHADING && BINDLESS)
-    return shading_array[data].layers.blend;
-@if(ACTOR_SHADING && !BINDLESS)
-    return shading_data.layers.blend;
-@if(!ACTOR_SHADING && BINDLESS)
+@if(BINDLESS)
     return layers_array[data].blend;
-@if(!ACTOR_SHADING && !BINDLESS)
+@if(!BINDLESS)
     return layers_data.blend;
 }
 

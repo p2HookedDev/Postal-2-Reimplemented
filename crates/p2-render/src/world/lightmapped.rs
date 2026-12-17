@@ -7,7 +7,7 @@ use bevy::shader::{Shader, ShaderDefVal, ShaderRef};
 
 use crate::world::shader_layers::ShaderLayers;
 use crate::gpu::shaders::add_material;
-use crate::gpu::shaders::{LightSource, Mark, SkyKey, apply_marks};
+use crate::gpu::shaders::{Mark, SkyKey, apply_marks};
 
 pub type LightmappedMaterial = ExtendedMaterial<StandardMaterial, BakedLight>;
 
@@ -26,16 +26,10 @@ impl MaterialExtension for BakedLight {
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         apply_marks(descriptor, key.mesh_key, key.bind_group_data, Mark::WORLD);
-        let modern = key.bind_group_data.light == LightSource::Modern;
-        if modern {
-            crate::gpu::shaders::mark_cached_lamps(descriptor, layout);
-        }
+        crate::gpu::shaders::mark_cached_lamps(descriptor, layout);
         // The specular tint slot carries the baked sky, which Bevy would otherwise sample as reflectance.
         if let Some(fragment) = descriptor.fragment.as_mut() {
-            fragment.shader_defs.retain(|def| match def {
-                ShaderDefVal::Bool(name, _) => name != "PBR_SPECULAR_TEXTURES_SUPPORTED" && !(modern && (name == "LIGHTMAP" || name == "MULTIPLE_LIGHTMAPS_IN_ARRAY")),
-                _ => true,
-            });
+            fragment.shader_defs.retain(|def| !matches!(def, ShaderDefVal::Bool(name, _) if name == "PBR_SPECULAR_TEXTURES_SUPPORTED"));
         }
         Ok(())
     }

@@ -9,7 +9,7 @@ import package::p2_render::shader_layers::{detail, glow, specular};
 import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::modern::{GLASS_CLASS, is_see_through, mirrors_screen, sky_mask};
 import package::p2_render::sky_view::sky_before_near;
-import package::p2_render::layer_types::{ActorShading, ShaderLayers, StageData};
+import package::p2_render::layer_types::{ShaderLayers, StageData};
 @if(BINDLESS)
 import package::p2_render::layer_types::LayerIndices;
 @if(BINDLESS)
@@ -19,13 +19,9 @@ import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d
 @if(BINDLESS)
 import bevy_pbr::render::{mesh_bindings::mesh, pbr_bindings::material_indices};
 
-@if(ACTOR_SHADING && BINDLESS)
-@group(3) @binding(107) var<storage> shading_array: array<ActorShading>;
-@if(ACTOR_SHADING && !BINDLESS)
-@group(3) @binding(100) var<uniform> shading_data: ActorShading;
-@if(!ACTOR_SHADING && BINDLESS)
+@if(BINDLESS)
 @group(3) @binding(107) var<storage> layers_array: array<ShaderLayers>;
-@if(!ACTOR_SHADING && !BINDLESS)
+@if(!BINDLESS)
 @group(3) @binding(100) var<uniform> layers_data: ShaderLayers;
 
 @if(!BINDLESS) {
@@ -309,13 +305,9 @@ fn stage_op(op: u32, a: vec4<f32>, b: vec4<f32>, current: vec4<f32>, texel: vec4
 
 // Read through the binding: a stage taken from a by-value copy keeps all eight stages live for every pixel.
 fn stage_at(in: VertexOutput, i: u32) -> StageData {
-@if(ACTOR_SHADING && BINDLESS)
-    return shading_array[indices(in).data].layers.stages[i];
-@if(ACTOR_SHADING && !BINDLESS)
-    return shading_data.layers.stages[i];
-@if(!ACTOR_SHADING && BINDLESS)
+@if(BINDLESS)
     return layers_array[indices(in).data].stages[i];
-@if(!ACTOR_SHADING && !BINDLESS)
+@else
     return layers_data.stages[i];
 }
 
@@ -328,13 +320,9 @@ struct LateLayers {
 }
 
 fn late_layers(in: VertexOutput) -> LateLayers {
-@if(ACTOR_SHADING && BINDLESS)
-    let layers = &shading_array[indices(in).data].layers;
-@if(ACTOR_SHADING && !BINDLESS)
-    let layers = &shading_data.layers;
-@if(!ACTOR_SHADING && BINDLESS)
+@if(BINDLESS)
     let layers = &layers_array[indices(in).data];
-@if(!ACTOR_SHADING && !BINDLESS)
+@else
     let layers = &layers_data;
     return LateLayers((*layers).detail, (*layers).specular, (*layers).specular_u, (*layers).specular_v, (*layers).moving_row);
 }

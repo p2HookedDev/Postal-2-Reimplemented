@@ -1,5 +1,6 @@
 mod common;
 
+use p2_render::modern::ModernFlags;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -271,8 +272,8 @@ fn blood_scene(ground: Floor, sun_way: Vec3, decals: usize) -> (Vec<u8>, Option<
     let texture = world.resource_mut::<Assets<Image>>().add(ground.texture());
     let light = world.resource_mut::<Assets<Image>>().add(image(2, 2, [170, 165, 155, 255].repeat(4), TextureFormat::Rgba8UnormSrgb));
     let base = StandardMaterial { base_color_texture: Some(texture), lightmap_exposure: 2.0 / Exposure::default().exposure(), ..StandardMaterial::default() };
-    let mut extension = BakedLight::default();
-    extension.layers.detail.z = 1.0;
+    world.insert_resource(ModernFlags { bits: 1, ..Default::default() });
+    let extension = BakedLight::default();
     let material = world.resource_mut::<Assets<LightmappedMaterial>>().add(LightmappedMaterial { base, extension });
     let mesh = world.resource_mut::<Assets<Mesh>>().add(floor_mesh(ground.repeat()));
     let lightmap = Lightmap { image: light, uv_rect: Rect::new(0.0, 0.0, 1.0, 1.0), bicubic_sampling: false };

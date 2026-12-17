@@ -15,6 +15,7 @@ import package::p2_render::modern::{
     Around, actor_highlight, allows_gloss, allows_relief, is_modern, lit_surface, sky_from_ambient, surface_of,
 };
 import package::p2_render::modern_base::to_eye;
+import package::p2_render::modern_flag::modern_flag;
 import package::p2_render::sun_shadow::{faced_by, sun_index};
 import package::p2_render::shadow_common::{ROOFED_SKY, SUN_FACING_FADE, ShadowLookup, world_lookup};
 import package::p2_render::lamp_loop::{add_lamp, lamp_shown, no_lamps};
@@ -27,12 +28,21 @@ import package::p2_render::lamp_falloff::spot_cone;
 import package::p2_render::screen_reads::screen_header;
 import package::p2_render::surface::{add_dynamic, captured_sky, material_screen, material_screen_ao, modern_light, shade_surface};
 import package::p2_render::layer_bindings::{apply_layers, combined_base, fogged_light, light_pass_fog, lit_color, post_lighting, projected_base_uv};
-import package::p2_render::layer_types::HardwareLight;
+import package::p2_render::layer_types::{ActorLights, HardwareLight};
+import bevy_pbr::render::mesh_functions::get_tag;
 import package::p2_render::tone_curve::pbr_neutral;
 @if(BINDLESS)
-import package::p2_render::layer_bindings::{indices, shading_array};
+import package::p2_render::layer_bindings::{indices, layers_array};
 @else
-import package::p2_render::layer_bindings::shading_data;
+import package::p2_render::layer_bindings::layers_data;
+
+@if(BINDLESS)
+enable wgpu_binding_array;
+
+@if(BINDLESS)
+@group(3) @binding(155) var<storage, read> actor_lights_array: binding_array<ActorLights>;
+@if(!BINDLESS)
+@group(3) @binding(130) var<storage, read> actor_lights_data: ActorLights;
 
 const SPOT_KIND: u32 = 1u;
 const SUN_KIND: u32 = 2u;
@@ -52,12 +62,50 @@ fn within_free(position: vec3<f32>, free: f32) -> vec3<f32> {
     return eye + from_eye * (max(min(distance, free) - FREE_EYE_MARGIN, 0.0) / distance);
 }
 
-// One light at a time from the binding: a `Lighting` passed by value is copied into every pixel's local memory.
-fn slot_light(slot: u32, i: u32) -> HardwareLight {
+// `actor_light/records.rs` writes it: the actor's record slot plus one, above the projectors' bits.
+const RECORD_TAG_SHIFT: u32 = 16u;
+
+struct RecordAt {
+    buffer: u32,
+    slot: u32,
+}
+
+fn record_at(in: VertexOutput) -> RecordAt {
+    let slot = (get_tag(in.instance_index) >> RECORD_TAG_SHIFT) - 1u;
 @if(BINDLESS)
-    return shading_array[slot].lighting.lights[i];
+    return RecordAt(indices(in).actor_lights, slot);
 @else
-    return shading_data.lighting.lights[i];
+    return RecordAt(0u, slot);
+}
+
+struct RecordHead {
+    ambient: vec3<f32>,
+    count: u32,
+    overlay: u32,
+    reach: f32,
+    free: f32,
+    glow: f32,
+}
+
+fn record_head(at: RecordAt) -> RecordHead {
+@if(BINDLESS) {
+    let b = at.buffer;
+    let s = at.slot;
+    let ambient = actor_lights_array[b].records[s].lighting.ambient;
+    return RecordHead(ambient, actor_lights_array[b].records[s].lighting.count, actor_lights_array[b].records[s].overlay, actor_lights_array[b].records[s].reach, actor_lights_array[b].records[s].free, actor_lights_array[b].records[s].glow);
+}
+@else {
+    let s = at.slot;
+    return RecordHead(actor_lights_data.records[s].lighting.ambient, actor_lights_data.records[s].lighting.count, actor_lights_data.records[s].overlay, actor_lights_data.records[s].reach, actor_lights_data.records[s].free, actor_lights_data.records[s].glow);
+}
+}
+
+// One light at a time from the binding: a record passed by value is copied into every pixel's local memory.
+fn record_light(at: RecordAt, i: u32) -> HardwareLight {
+@if(BINDLESS)
+    return actor_lights_array[at.buffer].records[at.slot].lighting.lights[i];
+@else
+    return actor_lights_data.records[at.slot].lighting.lights[i];
 }
 
 // A lamp's light carries the lamp's number plus one in its colour's w, so it follows the lamp's pulse and flicker.
@@ -72,9 +120,9 @@ fn lamp_scaled(light: HardwareLight, book: Book) -> HardwareLight {
 }
 
 @if(OVERLAY_ACTOR)
-fn eye_sky(slot: u32, count: u32) -> f32 {
+fn eye_sky(at: RecordAt, count: u32) -> f32 {
     for (var i = 0u; i < count; i++) {
-        let light = slot_light(slot, i);
+        let light = record_light(at, i);
         if light.kind == SUN_KIND {
             return light.attenuation.x;
         }
@@ -83,7 +131,7 @@ fn eye_sky(slot: u32, count: u32) -> f32 {
 }
 
 @if(OVERLAY_ACTOR)
-fn overlay_surface(color: vec3<f32>, position: vec3<f32>, sun_at: vec3<f32>, normal: vec3<f32>, screen: vec3<f32>, screen_index: u32, gloss: bool, slot: u32, ambient: vec3<f32>, count: u32, book: Book) -> vec3<f32> {
+fn overlay_surface(color: vec3<f32>, position: vec3<f32>, sun_at: vec3<f32>, normal: vec3<f32>, screen: vec3<f32>, screen_index: u32, gloss: bool, at: RecordAt, ambient: vec3<f32>, count: u32, book: Book) -> vec3<f32> {
     let surface = surface_of(0.0);
     let eye = to_eye(position);
     var around = Around(vec3(0.0), vec3(0.0, 1.0, 0.0), ambient, vec3(0.0), vec3(0.0), vec3(0.0), captured_sky(screen_index, screen_header(screen_index), position, normal, gloss, surface.x));
@@ -91,7 +139,7 @@ fn overlay_surface(color: vec3<f32>, position: vec3<f32>, sun_at: vec3<f32>, nor
     var lamps = no_lamps();
     var fill_count = 0.0;
     for (var i = 0u; i < count; i++) {
-        let light = lamp_scaled(slot_light(slot, i), book);
+        let light = lamp_scaled(record_light(at, i), book);
         let way = -light.direction;
         if light.kind == SUN_KIND {
             let facing = dot(normal, way);
@@ -161,37 +209,38 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @else
     let slot = 0u;
 @if(BINDLESS)
-    let shading = &shading_array[slot];
+    let layers = &layers_array[slot];
 @else
-    let shading = &shading_data;
+    let layers = &layers_data;
     var plain = in;
 @if(VERTEX_UVS_A)
-    plain.uv = projected_base_uv(mat2x4((*shading).layers.base_u, (*shading).layers.base_v), in.uv);
+    plain.uv = projected_base_uv(mat2x4((*layers).base_u, (*layers).base_v), in.uv);
     var pbr_input = pbr_input_from_standard_material(plain, is_front);
-    pbr_input.material.base_color = combined_base(in, pbr_input, (*shading).layers);
+    pbr_input.material.base_color = combined_base(in, pbr_input, (*layers));
     let base_alpha = pbr_input.material.base_color.a;
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,
         pbr_input.material.base_color
     );
-    let lighting = &(*shading).lighting;
+    let at = record_at(in);
+    let head = record_head(at);
     let book = book_of(in);
     let normal = normalize(in.world_normal);
-    let count = min((*lighting).count, 8u);
+    let count = min(head.count, 8u);
     let base = pbr_input.material.base_color;
-    let flag = (*shading).layers.detail.z;
+    let flag = modern_flag(in);
     let modern = is_modern(flag);
     let ranges = cluster_ranges(pbr_input);
     let decals = decal_list(in, pbr_input, ranges, true);
     var out: FragmentOutput;
     var lit = vec3(0.0);
 @if(OVERLAY_ACTOR)
-    let overlay = (*shading).overlay != 0u;
+    let overlay = head.overlay != 0u;
 @else
     let overlay = false;
 @if(OVERLAY_ACTOR)
-    let world_lit = (*shading).overlay == OVERLAY_WORLD_LIT;
+    let world_lit = head.overlay == OVERLAY_WORLD_LIT;
 @else
     let world_lit = false;
     let sun_id = sun_index();
@@ -199,7 +248,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var mirror = 0.0;
     var light_fog = vec3(0.0);
     if modern {
-        let darken = (*shading).layers.blend.x != 0.0;
+        let darken = (*layers).blend.x != 0.0;
         let dynamic = dynamic_light(in.world_position, normal, ranges);
 @if(OVERLAY_ACTOR)
         var eye_share = 1.0;
@@ -214,22 +263,22 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             var lookup = world_lookup();
 @if(OVERLAY_ACTOR)
             if world_lit {
-                lit_input.world_position = vec4(within_free(in.world_position.xyz, (*shading).free), 1.0);
-                eye_share = saturate(((*shading).reach - (*shading).free) / POKE_SPAN);
-                lookup = ShadowLookup(0.0, eye_sky(slot, count));
+                lit_input.world_position = vec4(within_free(in.world_position.xyz, head.free), 1.0);
+                eye_share = saturate((head.reach - head.free) / POKE_SPAN);
+                lookup = ShadowLookup(0.0, eye_sky(at, count));
             }
-            var incoming = modern_light(in, lit_input, sun_id, normal, normal, normal, flag, (*shading).layers.blend, darken, wounds, lookup);
-            incoming.glow = vec3((*shading).glow);
-            lit = shade_surface(incoming, (*shading).layers, base, normal, darken, false, dynamic).rgb;
+            var incoming = modern_light(in, lit_input, sun_id, normal, normal, normal, flag, (*layers).blend, darken, wounds, lookup);
+            incoming.glow = vec3(head.glow);
+            lit = shade_surface(incoming, (*layers), base, normal, darken, false, dynamic).rgb;
         }
 @if(OVERLAY_ACTOR)
         if eye_share > 0.0 {
             let gloss = allows_gloss(flag) && !darken;
-            let surface = overlay_surface(select(base.rgb, vec3(1.0), darken), in.world_position.xyz, within_free(in.world_position.xyz, (*shading).free), normal, material_screen_ao(in, pbr_input.frag_coord.xy), material_screen(in), gloss, slot, (*lighting).ambient, count, book);
-            lit = mix(lit, add_dynamic((*shading).layers, surface, base.rgb, darken, dynamic), eye_share);
+            let surface = overlay_surface(select(base.rgb, vec3(1.0), darken), in.world_position.xyz, within_free(in.world_position.xyz, head.free), normal, material_screen_ao(in, pbr_input.frag_coord.xy), material_screen(in), gloss, at, head.ambient, count, book);
+            lit = mix(lit, add_dynamic((*layers), surface, base.rgb, darken, dynamic), eye_share);
         }
     } else {
-        var light = (*lighting).ambient;
+        var light = head.ambient;
         var shine = vec3(0.0);
         let glossy = allows_gloss(flag);
         var eye = vec3(0.0);
@@ -237,30 +286,31 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             eye = to_eye(in.world_position.xyz);
         }
         for (var i = 0u; i < count; i++) {
-            let one = light_at(lamp_scaled((*lighting).lights[i], book), in.world_position.xyz, normal);
-            let kind = (*lighting).lights[i].kind;
+            let hardware = record_light(at, i);
+            let one = light_at(lamp_scaled(hardware, book), in.world_position.xyz, normal);
+            let kind = hardware.kind;
             light += one;
             if glossy && any(one > vec3(0.0)) {
-                var to_light = -(*lighting).lights[i].direction;
+                var to_light = -hardware.direction;
                 if kind != SUN_KIND {
-                    to_light = normalize((*lighting).lights[i].position.xyz - in.world_position.xyz);
+                    to_light = normalize(hardware.position.xyz - in.world_position.xyz);
                 }
                 shine += actor_highlight(one, normal, to_light, eye);
             }
         }
         light += dynamic_light(in.world_position, normal, ranges);
         var factor = to_linear(2.0 * clamp(light, vec3(0.0), vec3(1.0)));
-        if (*shading).layers.static_light_1x != 0u {
+        if (*layers).static_light_1x != 0u {
             factor = fogged_light(pbr_input, to_linear(clamp(light, vec3(0.0), vec3(1.0))));
             light_fog = light_pass_fog(pbr_input, factor);
         }
         lit = base.rgb * factor + 2.0 * shine;
-        if (*shading).layers.blend.x != 0.0 {
-            lit = lit_color((*shading).layers, base.rgb, factor);
+        if (*layers).blend.x != 0.0 {
+            lit = lit_color((*layers), base.rgb, factor);
         }
     }
-    let layered = apply_layers(in, vec4(lit, base.a), base_alpha, pbr_input, (*shading).layers);
-    out.color = post_lighting(pbr_input, project(pbr_input, decals, base.rgb, layered, actor_target(in.instance_index), pooled, allows_relief((*shading).layers.detail.z)));
+    let layered = apply_layers(in, vec4(lit, base.a), base_alpha, pbr_input, (*layers));
+    out.color = post_lighting(pbr_input, project(pbr_input, decals, base.rgb, layered, actor_target(in.instance_index), pooled, allows_relief(flag)));
     out.color = vec4(out.color.rgb - light_fog, out.color.a);
 @if(POOL_MIRROR && !OVERLAY_ACTOR) {
     out.color.a = 1.0 + mirror;

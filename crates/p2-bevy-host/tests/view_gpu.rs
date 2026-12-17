@@ -1,5 +1,6 @@
 mod common;
 
+use p2_render::lighting::actor_light::ActorLightRecord;
 use bevy::app::PluginGroup;
 use std::sync::{Arc, Mutex};
 
@@ -1851,9 +1852,9 @@ fn skinned_lit_quad(toward: Option<bool>) -> [u8; 3] {
         };
     }
     let base = StandardMaterial { unlit: true, ..Default::default() };
-    let material = world.resource_mut::<Assets<ActorLitMaterial>>().add(ActorLitMaterial { base, extension: HardwareLighting { lighting, ..Default::default() } });
+    let material = world.resource_mut::<Assets<ActorLitMaterial>>().add(ActorLitMaterial { base, extension: HardwareLighting::default() });
     let mesh = world.resource_mut::<Assets<Mesh>>().add(quad(100.0, -20.0));
-    world.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::default()));
+    world.spawn((Mesh3d(mesh), MeshMaterial3d(material), ActorLightRecord { lighting, ..Default::default() }, Transform::default()));
     let pixel = |f: &[u8]| [0, 1, 2].map(|c| f[((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize + c]);
     let mut last = None;
     let mut same = 0;

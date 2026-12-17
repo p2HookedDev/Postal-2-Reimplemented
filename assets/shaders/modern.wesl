@@ -1,5 +1,5 @@
 import package::p2_render::color::{to_display, to_linear};
-import package::p2_render::modern_base::{DIELECTRIC_F0, LUMINANCE, LampLight, MODERN_ON, NO_GLOSS, NO_RELIEF, fresnel_five, ggx, modern_bits, to_eye};
+import package::p2_render::modern_base::{DIELECTRIC_F0, LUMINANCE, LampLight, MODERN_ON, NO_GLOSS, NO_RELIEF, fresnel_five, ggx, to_eye};
 import package::p2_render::sun_shadow::{SKY_FACING_FADE, is_sun, sun_index};
 import bevy_pbr::render::{
     mesh_view_bindings::lights,
@@ -21,23 +21,16 @@ const DIFFUSE_LIMIT: f32 = 2.0;
 const ACTOR_GLOSS: f32 = 0.1;
 const ACTOR_SHININESS: f32 = 20.0;
 
-fn is_modern(flag: f32) -> bool {
-@if(RETAIL_LIGHT) {
-    return false;
-}
-@else {
-    return (modern_bits(flag) & MODERN_ON) != 0u;
-}
+fn is_modern(flag: u32) -> bool {
+    return (flag & MODERN_ON) != 0u;
 }
 
-fn allows_gloss(flag: f32) -> bool {
-    let bits = modern_bits(flag);
-    return (bits & MODERN_ON) != 0u && (bits & NO_GLOSS) == 0u;
+fn allows_gloss(flag: u32) -> bool {
+    return is_modern(flag) && (flag & NO_GLOSS) == 0u;
 }
 
-fn allows_relief(flag: f32) -> bool {
-    let bits = modern_bits(flag);
-    return is_modern(flag) && (bits & NO_RELIEF) == 0u;
+fn allows_relief(flag: u32) -> bool {
+    return is_modern(flag) && (flag & NO_RELIEF) == 0u;
 }
 
 fn surface_of(packed: f32) -> vec3<f32> {
@@ -50,8 +43,8 @@ fn surface_of(packed: f32) -> vec3<f32> {
 const MATERIALS_SHIFT: u32 = 3u;
 const MATERIALS_TOP: f32 = 10.0;
 
-fn classed_surface(flag: f32, blend: vec4<f32>) -> vec3<f32> {
-    let level = (modern_bits(flag) >> MATERIALS_SHIFT) & 15u;
+fn classed_surface(flag: u32, blend: vec4<f32>) -> vec3<f32> {
+    let level = (flag >> MATERIALS_SHIFT) & 15u;
     if level == 0u || blend.z <= 0.0 {
         return surface_of(0.0);
     }

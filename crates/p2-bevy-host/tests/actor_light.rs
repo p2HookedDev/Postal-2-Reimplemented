@@ -8,8 +8,7 @@ use bevy::asset::Assets;
 use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::prelude::{IntoScheduleConfigs, Local, ResMut};
 use bevy::mesh::{Mesh, Mesh3d, VertexAttributeValues};
-use bevy::pbr::MeshMaterial3d;
-use p2_render::lighting::actor_light::{ActorLightCache, ActorLit, ActorLitMaterial, Shading};
+use p2_render::lighting::actor_light::{ActorLightCache, ActorLightRecord, ActorLit, Shading};
 use p2_bevy_host::map::{MapSystems, SceneTargets, Session};
 use p2_render::world::view::{MainView, SKY_LAYER};
 use p2_bevy_host::play::PlaySystems;
@@ -46,12 +45,12 @@ fn moving_actors_lit_where_they_are() {
             app.update();
         }
         let world = app.world_mut();
-        let mut query = world.query::<(&ActorLit, &ActorLightCache, &Mesh3d, Option<&MeshMaterial3d<ActorLitMaterial>>)>();
-        let lit: Vec<_> = query.iter(world).map(|(lit, cache, mesh, material)| (lit.clone(), lit.is_lit(cache), mesh.0.clone(), material.map(|m| m.0.clone()))).collect();
-        let (meshes, materials) = (world.resource::<Assets<Mesh>>(), world.resource::<Assets<ActorLitMaterial>>());
+        let mut query = world.query::<(&ActorLit, &ActorLightCache, &Mesh3d, Option<&ActorLightRecord>)>();
+        let lit: Vec<_> = query.iter(world).map(|(lit, cache, mesh, record)| (lit.clone(), lit.is_lit(cache), mesh.0.clone(), record.copied())).collect();
+        let meshes = world.resource::<Assets<Mesh>>();
         let (mut vertex, mut tint, mut unlit_yet, mut dark) = (0, 0, 0, 0);
         let mut brightness = Vec::new();
-        for (lit, is_lit, mesh, material) in &lit {
+        for (lit, is_lit, mesh, record) in &lit {
             if !is_lit {
                 unlit_yet += 1;
                 continue;
@@ -66,8 +65,7 @@ fn moving_actors_lit_where_they_are() {
                 }
                 Shading::Tint => {
                     tint += 1;
-                    let material = material.as_ref().and_then(|material| materials.get(material)).expect("tinted material");
-                    let ambient = material.extension.lighting.ambient;
+                    let ambient = record.expect("a tinted actor's light record").lighting.ambient;
                     (shown(ambient.x) + shown(ambient.y) + shown(ambient.z)) / 3.0
                 }
             };

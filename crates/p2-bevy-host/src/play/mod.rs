@@ -355,7 +355,7 @@ impl PlayCameras<'_, '_> {
 
 #[derive(SystemParam)]
 struct DrawnActors<'w, 's> {
-    models: Query<'w, 's, (Entity, &'static FollowActor, Option<&'static ChildOf>, &'static ViewVisibility)>,
+    models: Query<'w, 's, (Entity, &'static FollowActor, Option<&'static ChildOf>, &'static ViewVisibility), Without<crate::map::pipeline_proxies::PipelineProxy>>,
     attached: Query<'w, 's, (Entity, &'static FollowBone, Option<&'static ChildOf>)>,
     cameras: Query<'w, 's, (&'static Camera, &'static VisibleEntities)>,
     shadow_only: Res<'w, ShadowOnly>,

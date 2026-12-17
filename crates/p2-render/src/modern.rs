@@ -1,8 +1,8 @@
 use bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening;
 use bevy::anti_alias::fxaa::Fxaa;
 use bevy::anti_alias::smaa::{Smaa, SmaaPreset};
-use bevy::app::{App, Plugin, PostUpdate, Update};
-use bevy::asset::{Asset, AssetEvent, AssetEventSystems, AssetId, Assets};
+use bevy::app::{App, Plugin, Update};
+use bevy::asset::Assets;
 use bevy::camera::{Camera, Camera3d, CameraOutputMode, ClearColorConfig};
 use bevy::camera::Hdr;
 use bevy::camera::visibility::RenderLayers;
@@ -10,13 +10,11 @@ use bevy::color::{Color, LinearRgba};
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::ecs::change_detection::{DetectChanges, DetectChangesMut};
 use bevy::ecs::entity::EntityHashSet;
-use bevy::ecs::prelude::{Added, Changed, Commands, Component, Entity, Has, Local, Mut, Or, Query, Ref, Res, ResMut, SystemSet, With, Without};
-use bevy::ecs::message::{MessageCursor, Messages};
+use bevy::ecs::prelude::{Added, Changed, Commands, Component, Entity, Has, Local, Mut, Or, Query, Ref, Res, SystemSet, With, Without};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::schedule::common_conditions::{resource_changed, resource_exists_and_changed};
 use bevy::ecs::world::EntityWorldMut;
 use bevy::light::{AmbientLight, CascadeShadowConfig, DirectionalLight, DirectionalLightShadowMap};
-use bevy::log::info;
 use bevy::material::AlphaMode;
 use bevy::math::{Quat, Vec3};
 use bevy::mesh::Mesh3d;
@@ -29,7 +27,6 @@ use p2_render_cpu::MeshLight;
 
 use crate::world::components::{CASTER_LAYER, CanvasDrawn, FollowActor, FollowBone, MIRRORED_LAYER, MOVER_LAYER, OVERLAY_LAYERS, RESTING_PROP_LAYER, STATIC_CASTER_LAYER, SUN_VIEW_LAYER, SceneView, StaticActor, SunCasts, SunShadow, UNSEEN_LAYER};
 use p2_host::settings::{MODERN_RELIEF, MODERN_SPECULAR, ModernLevel, Settings};
-use crate::world::material_class::level_bits;
 use crate::world::level_collision::LevelCollision;
 use crate::world::frame_facts::FrameFacts;
 use crate::world::view::{ChildCamera, HudCamera, NoSunCast, OverlayCamera};
@@ -41,8 +38,12 @@ use crate::post::modern_bloom::ModernBloom;
 use bevy::render::render_resource::BlendState;
 use crate::world::mesh_light::{DynamicLit, MeshLitMaterial};
 use crate::effects::particle_material::ParticleMaterial;
-use crate::world::terrain_material::{TerrainLayerMaterial, TerrainMaterial};
 use crate::world::view::ShownScene;
+
+mod flags;
+pub use flags::ModernFlags;
+pub use crate::gpu::shaders::ModernKey;
+pub(crate) use flags::{MODERN_FLAGS, ModernBound, add_modern_flags, modern_bound};
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ModernGraphicsSystems {
@@ -75,38 +76,16 @@ impl Plugin for ModernGraphicsPlugin {
             )
                 .in_set(ModernGraphicsSystems::Apply),
         );
-        app.add_systems(
-            PostUpdate,
-            (
-                follow_flag::<LightmappedMaterial>,
-                follow_flag::<MeshLitMaterial>,
-                follow_flag::<ActorLitMaterial>,
-                follow_flag::<TerrainMaterial>,
-                follow_flag::<TerrainLayerMaterial>,
-            )
-                .in_set(ModernFlagSystems)
-                .before(AssetEventSystems),
-        );
+        flags::flags_from_settings(app);
     }
 }
 
 pub(crate) const MODERN_ON: u8 = 1;
 pub(crate) const NO_RELIEF: u8 = 2;
 pub(crate) const NO_GLOSS: u8 = 4;
-/// Above the level bits of `level_bits`; read by the materials' pipeline keys, not by the shaders.
-pub(crate) const POOL_MIRROR: u16 = 1 << 11;
 
-fn mirror_bit(settings: &Settings) -> u16 {
-    let pass = crate::post::reflections::look(settings.modern_level(ModernLevel::Reflections), settings.modern_level(ModernLevel::ReflectionStrength));
-    if pass.is_some() { POOL_MIRROR } else { 0 }
-}
-
-pub(crate) fn pool_mirror_on(flag: u32) -> bool {
-    flag & u32::from(POOL_MIRROR) != 0
-}
-
-pub(crate) fn light_source(flag: u32) -> crate::gpu::shaders::LightSource {
-    if flag & u32::from(MODERN_ON) != 0 { crate::gpu::shaders::LightSource::Modern } else { crate::gpu::shaders::LightSource::Retail }
+fn mirror_on(settings: &Settings) -> bool {
+    crate::post::reflections::look(settings.modern_level(ModernLevel::Reflections), settings.modern_level(ModernLevel::ReflectionStrength)).is_some()
 }
 
 pub(crate) fn modern_level(settings: Option<&Settings>, level: ModernLevel) -> u8 {
@@ -119,69 +98,6 @@ pub(crate) fn modern_flag(settings: &Settings) -> u8 {
     }
     let off = |on: bool, bit: u8| if on { 0 } else { bit };
     MODERN_ON | off(settings.modern_effect(MODERN_RELIEF), NO_RELIEF) | off(settings.modern_effect(MODERN_SPECULAR), NO_GLOSS)
-}
-
-trait ModernFlagged: Asset {
-    const KIND: &'static str;
-    fn flag(&self) -> u32;
-    fn set_flag(&mut self, flag: u32);
-}
-
-macro_rules! layers_flag {
-    ($material:ty, $kind:literal) => {
-        impl ModernFlagged for $material {
-            const KIND: &'static str = $kind;
-            fn flag(&self) -> u32 {
-                self.extension.layers.detail.z.round() as u32
-            }
-            fn set_flag(&mut self, flag: u32) {
-                self.extension.layers.detail.z = flag as f32;
-            }
-        }
-    };
-}
-layers_flag!(LightmappedMaterial, "lightmapped");
-layers_flag!(MeshLitMaterial, "static mesh");
-layers_flag!(ActorLitMaterial, "actor");
-layers_flag!(TerrainLayerMaterial, "terrain layer");
-
-impl ModernFlagged for TerrainMaterial {
-    const KIND: &'static str = "terrain";
-    fn flag(&self) -> u32 {
-        self.extension.params.count.y
-    }
-    fn set_flag(&mut self, flag: u32) {
-        self.extension.params.count.y = flag;
-    }
-}
-
-fn follow_flag<M: ModernFlagged>(
-    settings: Res<Settings>,
-    debug_view: Res<crate::post::debug_view::DebugView>,
-    events: Option<Res<Messages<AssetEvent<M>>>>,
-    mut cursor: Local<MessageCursor<AssetEvent<M>>>,
-    mut known: Local<usize>,
-    mut materials: ResMut<Assets<M>>,
-) {
-    let added: Vec<AssetId<M>> = events.as_deref().map_or_else(Vec::new, |events| {
-        cursor.read(events).filter_map(|event| match *event { AssetEvent::Added { id } => Some(id), _ => None }).collect()
-    });
-    let bits = u32::from(u16::from(modern_flag(&settings)) | level_bits(settings.material_level(), settings.modern_level(ModernLevel::LampSize)) | mirror_bit(&settings) | debug_view.flag_bits());
-    // A material added this frame is seen by the count before its event goes out, so it is drawn flagged from the start.
-    let stale: Vec<_> = if settings.is_changed() || debug_view.is_changed() || materials.len() != *known {
-        *known = materials.len();
-        materials.iter().filter(|(_, material)| material.flag() != bits).map(|(id, _)| id).collect()
-    } else {
-        added.into_iter().filter(|&id| materials.get(id).is_some_and(|material| material.flag() != bits)).collect()
-    };
-    for &id in &stale {
-        if let Some(mut material) = materials.get_mut(id) {
-            material.set_flag(bits);
-        }
-    }
-    if !stale.is_empty() {
-        info!("modern graphics flag {bits}: {} {} materials updated", stale.len(), M::KIND);
-    }
 }
 
 pub fn apply(

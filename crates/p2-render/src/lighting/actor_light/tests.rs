@@ -41,6 +41,7 @@ fn light_world(zone_ambients: Vec<[f32; 3]>) -> bevy::ecs::world::World {
     world.init_resource::<Assets<MeshLitMaterial>>();
     world.init_resource::<Assets<ActorLitMaterial>>();
     world.init_resource::<AnimatedMaterials>();
+    world.init_resource::<ActorLitLooks>();
     world
 }
 
@@ -81,8 +82,23 @@ fn a_hidden_actor_keeps_its_light_until_shown_then_takes_the_new_light_at_once()
     assert_eq!((cache.lit, cache.unseen), (Some(at(-50.0)), false));
     let target = fade.target.expect("relit");
     assert_ne!(target.ambient, first.ambient);
-    let handle = fade.material.clone().expect("its material");
-    assert_eq!(world.resource::<Assets<ActorLitMaterial>>().get(&handle).map(|material| material.extension.lighting), Some(target));
+    assert!(fade.look.is_some(), "its material");
+    assert_eq!(world.get::<ActorLightRecord>(actor).map(|record| record.lighting), Some(target));
+}
+
+#[test]
+fn actors_of_one_look_share_one_material_and_keep_their_own_light() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = light_world(vec![[0.5; 3], [0.1; 3], [0.9; 3]]);
+    let at = |z: f32| ActorPlace { location: [0.0, 0.0, z].into(), rotation: [0; 3].into(), glow: 0 };
+    let look = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+    let actors: Vec<_> = [50.0, -50.0].map(|z| world.spawn((ActorLit::new(ObjectId::from_index(1), 4, 10.0, Shading::Tint), ActorFrame { place: Some(at(z)), base: None }, Mesh3d::default(), MeshMaterial3d(look.clone()))).id()).into();
+    world.run_system_once(light_actors).expect("the light system runs");
+    let material = |entity| world.get::<MeshMaterial3d<ActorLitMaterial>>(entity).map(|material| material.0.id());
+    assert!(material(actors[0]).is_some() && material(actors[0]) == material(actors[1]));
+    assert_eq!(world.resource::<Assets<ActorLitMaterial>>().len(), 1);
+    let record = |entity| world.get::<ActorLightRecord>(entity).map(|record| record.lighting.ambient);
+    assert_ne!(record(actors[0]), record(actors[1]));
 }
 
 #[test]
@@ -320,8 +336,8 @@ fn the_mark_follows_the_canvas_below_its_slot() {
 
 #[test]
 fn only_an_overlay_material_keys_the_overlay_shader() {
-    let keyed = |mark: OverlayMark| SkyKey::from(&HardwareLighting { overlay: mark as u32, ..HardwareLighting::default() }).overlay;
-    assert!(keyed(OverlayMark::Flat) && keyed(OverlayMark::WorldLit));
+    let keyed = |mark: OverlayMark| SkyKey::from(&HardwareLighting { overlay: mark != OverlayMark::Scene, ..HardwareLighting::default() }).overlay;
+    assert!(keyed(OverlayMark::Flat) && keyed(OverlayMark::WorldLit) && !keyed(OverlayMark::Scene));
     assert!(!SkyKey::from(&HardwareLighting::default()).overlay);
 }
 
@@ -391,7 +407,7 @@ fn glow_vertices_add_the_ambient_as_the_cpu_path_does() {
 #[test]
 fn rust_structs_match_the_shader_structs() {
     use crate::gpu::shader_layouts::shader_layout;
-    shader_layout!(ActorShading as "ActorShading" in crate::gpu::shaders::LAYER_TYPES_FILE, { lighting, layers, overlay, reach, free, glow });
+    shader_layout!(ActorLightRecord as "ActorLightRecord" in crate::gpu::shaders::LAYER_TYPES_FILE, { lighting, overlay, reach, free, glow });
     shader_layout!(SkinnedLighting as "Lighting" in crate::gpu::shaders::LAYER_TYPES_FILE, { ambient, count, lights });
     shader_layout!(HardwareLightUniform as "HardwareLight" in crate::gpu::shaders::LAYER_TYPES_FILE, { position, direction, kind, color, attenuation });
 }

@@ -1,83 +1,14 @@
-use bevy::ecs::message::Messages;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::ecs::world::World;
-use bevy::pbr::StandardMaterial;
 
 use super::*;
 use crate::world::view::SKY_LAYER;
 use p2_render_cpu::LightEffect;
 use p2_host::settings::{MODERN_GRAPHICS, MODERN_REFLECTION_STRENGTH, MODERN_REFLECTIONS, MODERN_SHADOW_QUALITY};
 use crate::lighting::actor_light::LightEnvironment;
-use crate::world::terrain_material::{TerrainLayer, TerrainLayers};
 
 #[test]
-fn every_material_kind_follows_the_setting() {
-    let mut world = World::new();
-    let base = StandardMaterial::default;
-    let mut lightmapped = Assets::<LightmappedMaterial>::default();
-    let bsp = lightmapped.add(LightmappedMaterial { base: base(), extension: BakedLight::default() });
-    let mut meshes = Assets::<MeshLitMaterial>::default();
-    let mesh = meshes.add(MeshLitMaterial { base: base(), extension: DynamicLit::default() });
-    let mut actors = Assets::<ActorLitMaterial>::default();
-    let actor = actors.add(ActorLitMaterial { base: base(), extension: HardwareLighting::default() });
-    let mut terrain = Assets::<TerrainMaterial>::default();
-    let ground = terrain.add(TerrainMaterial { base: base(), extension: TerrainLayers::default() });
-    let mut terrain_layers = Assets::<TerrainLayerMaterial>::default();
-    let layer = terrain_layers.add(TerrainLayerMaterial { base: base(), extension: TerrainLayer::default() });
-    world.insert_resource(lightmapped);
-    world.insert_resource(meshes);
-    world.insert_resource(actors);
-    world.insert_resource(terrain);
-    world.insert_resource(terrain_layers);
-    world.init_resource::<Messages<AssetEvent<LightmappedMaterial>>>();
-    world.init_resource::<Messages<AssetEvent<MeshLitMaterial>>>();
-    world.init_resource::<Messages<AssetEvent<ActorLitMaterial>>>();
-    world.init_resource::<Messages<AssetEvent<TerrainMaterial>>>();
-    world.init_resource::<Messages<AssetEvent<TerrainLayerMaterial>>>();
-    world.init_resource::<crate::post::debug_view::DebugView>();
-    let mut flags = |on: bool| {
-        let value = if on { "True" } else { "False" };
-        world.insert_resource(Settings::read(|query| if query == MODERN_GRAPHICS { value.to_owned() } else { String::new() }));
-        world.run_system_once(follow_flag::<LightmappedMaterial>).unwrap();
-        world.run_system_once(follow_flag::<MeshLitMaterial>).unwrap();
-        world.run_system_once(follow_flag::<ActorLitMaterial>).unwrap();
-        world.run_system_once(follow_flag::<TerrainMaterial>).unwrap();
-        world.run_system_once(follow_flag::<TerrainLayerMaterial>).unwrap();
-        [
-            world.resource::<Assets<LightmappedMaterial>>().get(&bsp).unwrap().extension.layers.detail.z > 0.5,
-            world.resource::<Assets<MeshLitMaterial>>().get(&mesh).unwrap().extension.layers.detail.z > 0.5,
-            world.resource::<Assets<ActorLitMaterial>>().get(&actor).unwrap().extension.layers.detail.z > 0.5,
-            world.resource::<Assets<TerrainMaterial>>().get(&ground).unwrap().extension.params.count.y & u32::from(MODERN_ON) != 0,
-            world.resource::<Assets<TerrainLayerMaterial>>().get(&layer).unwrap().extension.layers.detail.z > 0.5,
-        ]
-    };
-    assert_eq!(flags(true), [true; 5]);
-    assert_eq!(flags(false), [false; 5]);
-    assert_eq!(flags(true), [true; 5]);
-}
-
-#[test]
-fn every_material_gets_the_flag_once() {
-    let mut world = World::new();
-    let mut materials = Assets::<LightmappedMaterial>::default();
-    let ids: Vec<_> = (0..3).map(|_| materials.add(LightmappedMaterial { base: StandardMaterial::default(), extension: BakedLight::default() })).collect();
-    world.insert_resource(materials);
-    world.init_resource::<Messages<AssetEvent<LightmappedMaterial>>>();
-    world.insert_resource(Settings::read(|query| if query == MODERN_GRAPHICS { "True".to_owned() } else { String::new() }));
-    world.init_resource::<crate::post::debug_view::DebugView>();
-    world.run_system_once(follow_flag::<LightmappedMaterial>).unwrap();
-    let bits = modern_flag(world.resource::<Settings>());
-    let level = world.resource::<Settings>().material_level();
-    assert!(bits & MODERN_ON != 0);
-    let materials = world.resource::<Assets<LightmappedMaterial>>();
-    assert!(ids.iter().all(|id| materials.get(id).is_some_and(|material| material.flag() & 7 == u32::from(bits))));
-    assert!(ids.iter().all(|id| materials.get(id).is_some_and(|material| crate::world::material_class::levels_of(material.flag() as u16).0 == level)));
-}
-
-#[test]
-fn the_pool_mirror_bit_follows_the_reflection_pass_into_every_key() {
-    use crate::gpu::shaders::SkyKey;
-    assert_eq!(level_bits(15, 15) & (POOL_MIRROR | 7), 0);
+fn the_reflection_pass_turns_the_mirror_on() {
     let settings = |level: &str, strength: &str| {
         Settings::read(|query| match query {
             MODERN_GRAPHICS => "True".to_owned(),
@@ -86,22 +17,11 @@ fn the_pool_mirror_bit_follows_the_reflection_pass_into_every_key() {
             _ => String::new(),
         })
     };
-    assert_eq!([("2", "10"), ("0", "10"), ("2", "0")].map(|(level, strength)| mirror_bit(&settings(level, strength))), [POOL_MIRROR, 0, 0]);
-    let flag = f32::from(POOL_MIRROR | u16::from(MODERN_ON));
-    let mut layers = BakedLight::default();
-    layers.layers.detail.z = flag;
-    let mut actor = HardwareLighting::default();
-    actor.layers.detail.z = flag;
-    let mut ground = TerrainLayers::default();
-    ground.params.count.y = u32::from(POOL_MIRROR);
-    let mut layer = TerrainLayer::default();
-    layer.layers.detail.z = flag;
-    assert!([SkyKey::from(&layers), SkyKey::from(&actor), SkyKey::from(&ground), SkyKey::from(&layer)].iter().all(|key| key.mirror));
-    assert!(!SkyKey::from(&BakedLight::default()).mirror);
+    assert_eq!([("2", "10"), ("0", "10"), ("2", "0")].map(|(level, strength)| mirror_on(&settings(level, strength))), [true, false, false]);
 }
 
 #[test]
-fn the_modern_flag_holds_each_effect_and_round_trips() {
+fn the_modern_flag_holds_each_effect() {
     let settings = |master: &str, relief: &str, specular: &str| {
         Settings::read(|query| match query {
             MODERN_GRAPHICS => master.to_owned(),
@@ -115,10 +35,6 @@ fn the_modern_flag_holds_each_effect_and_round_trips() {
     assert_eq!(modern_flag(&settings("True", "False", "True")), MODERN_ON | NO_RELIEF);
     assert_eq!(modern_flag(&settings("True", "True", "False")), MODERN_ON | NO_GLOSS);
     assert_eq!(modern_flag(&settings("True", "False", "False")), MODERN_ON | NO_RELIEF | NO_GLOSS);
-    for bits in 0..8u8 {
-        let flag = f32::from(bits);
-        assert_eq!(u32::from(bits), (flag.max(0.0) + 0.5) as u32);
-    }
 }
 
 #[test]

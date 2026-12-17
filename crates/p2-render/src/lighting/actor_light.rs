@@ -4,7 +4,7 @@ use std::sync::Arc;
 use bevy::app::{App, Plugin};
 use bevy::camera::visibility::{RenderLayers, Visibility};
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
-use bevy::ecs::prelude::{ChildOf, Commands, Component, Entity, Has, Local, Query, Res, ResMut, With};
+use bevy::ecs::prelude::{ChildOf, Commands, Component, Entity, Has, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::system::SystemParam;
 use bevy::time::Time;
 use bevy::math::{Mat4, Vec3, Vec4};
@@ -37,7 +37,9 @@ use p2_render_cpu::MAX_HARDWARE_LIGHTS;
 use crate::gpu::shaders::SkyKey;
 use crate::hud::overlay_route::slot_of_layers;
 
+mod records;
 mod view_model;
+pub use records::{ActorLightRecord, ActorLightRecordSystems};
 pub use view_model::view_model_lighting;
 pub(crate) use view_model::reaches_sky;
 use view_model::{WeaponReach, ease_reach, weapon_points, weapon_reach};
@@ -219,26 +221,30 @@ impl LightEnvironment {
 pub type ActorLitMaterial = ExtendedMaterial<StandardMaterial, HardwareLighting>;
 
 crate::world::shader_layers::layered_material!(
-    #[data(100, ActorShading, binding_array(107))]
+    #[data(100, ShaderLayers, binding_array(107))]
     HardwareLighting {
-        pub lighting: SkinnedLighting,
         pub layers: ShaderLayers,
-        pub overlay: u32,
-        pub reach: f32,
-        pub free: f32,
-        pub glow: f32,
+        #[storage(130, read_only, binding_array(155))]
+        pub actor_lights: Handle<bevy::render::storage::ShaderBuffer>,
+        pub overlay: bool,
     }
 );
 
 impl From<&HardwareLighting> for SkyKey {
     fn from(extension: &HardwareLighting) -> Self {
-        Self { pass: extension.pass, overlay: extension.overlay != OverlayMark::Scene as u32, ..Self::of_layers(extension.sky, &extension.layers) }
+        Self { pass: extension.pass, overlay: extension.overlay, ..Self::of_layers(extension.sky, extension.modern, &extension.layers) }
+    }
+}
+
+impl From<&HardwareLighting> for ShaderLayers {
+    fn from(extension: &HardwareLighting) -> Self {
+        extension.layers
     }
 }
 
 impl HardwareLighting {
-    pub(crate) fn new(lighting: SkinnedLighting, layers: &Layers) -> Self {
-        Self { lighting, layers: layers.params, ..Self::default() }.with_images(layers)
+    pub(crate) fn new(layers: &Layers) -> Self {
+        Self { layers: layers.params, ..Self::default() }.with_images(layers)
     }
 }
 
@@ -255,29 +261,6 @@ pub(crate) fn overlay_mark(layers: Option<&RenderLayers>, canvas_below: [bool; O
         None => OverlayMark::Scene,
         Some(slot) if canvas_below[slot] => OverlayMark::Flat,
         Some(_) => OverlayMark::WorldLit,
-    }
-}
-
-#[derive(ShaderType, Reflect, Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct ActorShading {
-    pub(crate) lighting: SkinnedLighting,
-    pub(crate) layers: ShaderLayers,
-    pub(crate) overlay: u32,
-    pub(crate) reach: f32,
-    pub(crate) free: f32,
-    pub(crate) glow: f32,
-}
-
-impl From<&HardwareLighting> for ActorShading {
-    fn from(extension: &HardwareLighting) -> Self {
-        Self {
-            lighting: extension.lighting,
-            layers: extension.layers,
-            overlay: extension.overlay,
-            reach: extension.reach,
-            free: extension.free,
-            glow: extension.glow,
-        }
     }
 }
 
@@ -403,6 +386,8 @@ pub struct ActorLightPlugin;
 impl Plugin for ActorLightPlugin {
     fn build(&self, app: &mut App) {
         add_material::<ActorLitMaterial>(app, Some(FILE));
+        app.init_resource::<ActorLitLooks>();
+        records::add_light_records(app);
     }
 }
 
@@ -445,9 +430,24 @@ impl Default for ActorLightCache {
     }
 }
 
+type LookKey = (Option<MaterialId>, String);
+
+#[derive(Clone)]
+struct LitLook {
+    key: LookKey,
+    material: Handle<ActorLitMaterial>,
+    overlay: bool,
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct ActorLitLooks {
+    level: usize,
+    looks: FxHashMap<(LookKey, bool), Handle<ActorLitMaterial>>,
+}
+
 #[derive(Component, Default)]
 pub(crate) struct ActorLightFade {
-    material: Option<Handle<ActorLitMaterial>>,
+    look: Option<LitLook>,
     target: Option<SkinnedLighting>,
     shown: Option<SkinnedLighting>,
     settling: bool,
@@ -601,6 +601,7 @@ pub(crate) struct ActorLightAssets<'w> {
     mesh_lit: Res<'w, Assets<MeshLitMaterial>>,
     lit_materials: ResMut<'w, Assets<ActorLitMaterial>>,
     animated: ResMut<'w, AnimatedMaterials>,
+    looks: ResMut<'w, ActorLitLooks>,
 }
 
 struct RelightWorld<'a> {
@@ -621,6 +622,12 @@ struct StartingMaterial<'a> {
     vertex_lit: Option<&'a MeshMaterial3d<MeshLitMaterial>>,
 }
 
+impl StartingMaterial<'_> {
+    fn id(&self) -> Option<MaterialId> {
+        self.standard.map(|s| MaterialId::Standard(s.0.id())).or_else(|| self.vertex_lit.map(|m| MaterialId::MeshLit(m.0.id())))
+    }
+}
+
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 pub(crate) fn light_actors(
     mut commands: Commands,
@@ -638,6 +645,7 @@ pub(crate) fn light_actors(
         Has<CanvasDrawn>,
         Option<&RenderLayers>,
         Option<&ChildOf>,
+        Option<&mut ActorLightRecord>,
     )>,
     canvases: Query<(), With<CanvasDrawn>>,
     cameras: Query<&Transform, With<SceneView>>,
@@ -645,6 +653,10 @@ pub(crate) fn light_actors(
     mut buffers: Local<LightActorBuffers>,
 ) {
     let (Some(environment), Some(level)) = (frames.shown.lighting.as_ref(), frames.collision.0.as_deref()) else { return };
+    let shown_level = Arc::as_ptr(environment).addr();
+    if assets.looks.level != shown_level {
+        *assets.looks = ActorLitLooks { level: shown_level, ..ActorLitLooks::default() };
+    }
     let modern = frames.settings.as_deref().is_some_and(Settings::modern_graphics);
     let fresh;
     let map_lights = match frames.map_lights.as_deref().filter(|map| map.is_for(environment)) {
@@ -679,7 +691,7 @@ pub(crate) fn light_actors(
         );
     }
     let hidden = |entity: Entity| visibility.get(entity).is_ok_and(|shown| *shown == Visibility::Hidden);
-    for (entity, mut lit, mut cache, mut fade, own, mesh, standard, vertex_lit, canvas, layers, parent) in &mut models {
+    for (entity, mut lit, mut cache, mut fade, own, mesh, standard, vertex_lit, canvas, layers, parent, record) in &mut models {
         let mark = overlay_mark(layers, canvas_below);
         let overlay = mark != OverlayMark::Scene;
         let base = (!canvas && overlay)
@@ -693,10 +705,10 @@ pub(crate) fn light_actors(
         let vertices = matches!(lit.shading, Shading::Vertices { .. });
         let glowing = frame.glow == 255;
         let last = cache.lit.or(lit.baked.filter(|_| !(vertices && glowing)));
-        if modern && !overlay && !cache.view_model && !glowing && last.is_some_and(|at| at.glow == frame.glow) && (vertices || fade.material.is_some()) {
+        if modern && !overlay && !cache.view_model && !glowing && last.is_some_and(|at| at.glow == frame.glow) && (vertices || fade.look.is_some()) {
             continue;
         }
-        if !overlay && !canvas && last.is_some() && (vertices || fade.material.is_some()) && (hidden(entity) || parent.is_some_and(|parent| hidden(parent.parent()))) {
+        if !overlay && !canvas && last.is_some() && (vertices || fade.look.is_some()) && (hidden(entity) || parent.is_some_and(|parent| hidden(parent.parent()))) {
             cache.unseen = true;
             continue;
         }
@@ -724,11 +736,18 @@ pub(crate) fn light_actors(
             if !relight_vertices(&lit, frame, &mesh.0, &world, colors, &mut assets.meshes) {
                 continue;
             }
-        } else if let Some(handle) = relight_tint(&lit, &mut fade, still, mark, frame, steps, &mut world, &mut assets, StartingMaterial { standard, vertex_lit }) {
-            commands
-                .entity(entity)
-                .remove::<(MeshMaterial3d<StandardMaterial>, MeshMaterial3d<MeshLitMaterial>)>()
-                .insert(MeshMaterial3d(handle));
+        } else {
+            let (swapped, written) = relight_tint((&lit, &mut fade, record.as_deref()), still, mark, frame, steps, &mut world, &mut assets, StartingMaterial { standard, vertex_lit });
+            if let Some(handle) = swapped {
+                commands.entity(entity).remove::<(MeshMaterial3d<StandardMaterial>, MeshMaterial3d<MeshLitMaterial>)>().insert(MeshMaterial3d(handle));
+            }
+            match (record, written) {
+                (Some(mut record), Some(written)) => *record = written,
+                (None, Some(written)) => {
+                    commands.entity(entity).insert(written);
+                }
+                _ => {}
+            }
         }
         cache.lit = Some(frame);
         cache.view_model = view_model;
@@ -792,7 +811,16 @@ fn relight_vertices(lit: &ActorLit, frame: ActorPlace, target: &Handle<Mesh>, wo
 }
 
 #[expect(clippy::too_many_arguments, reason = "the parts of one actor's light state and of the frame")]
-fn relight_tint(lit: &ActorLit, fade: &mut ActorLightFade, still: bool, mark: OverlayMark, frame: ActorPlace, steps: FadeSteps, world: &mut RelightWorld, assets: &mut ActorLightAssets, start: StartingMaterial) -> Option<Handle<ActorLitMaterial>> {
+fn relight_tint(
+    (lit, fade, drawn): (&ActorLit, &mut ActorLightFade, Option<&ActorLightRecord>),
+    still: bool,
+    mark: OverlayMark,
+    frame: ActorPlace,
+    steps: FadeSteps,
+    world: &mut RelightWorld,
+    assets: &mut ActorLightAssets,
+    start: StartingMaterial,
+) -> (Option<Handle<ActorLitMaterial>>, Option<ActorLightRecord>) {
     let view_model = world.map_lights.filter(|_| mark != OverlayMark::Scene);
     let lit_glow = shown_glow(frame.glow, world.level_time, world.settings);
     let target = match (fade.target, view_model) {
@@ -828,29 +856,44 @@ fn relight_tint(lit: &ActorLit, fade: &mut ActorLightFade, still: bool, mark: Ov
             (WeaponReach::default(), if modern_pulse { lit_glow.max(0.0) } else { 0.0 }, true)
         }
     };
-    let marks = (mark as u32, reach_step(reach.reach), reach_step(reach.free), glow);
-    let Some(handle) = fade.material.as_ref() else {
-        let vertex_lit = start.vertex_lit.and_then(|m| assets.mesh_lit.get(&m.0));
-        let base = start.standard.and_then(|s| assets.materials.get(&s.0)).or_else(|| vertex_lit.map(|m| &m.base));
-        let base = lit.layers.lit(base.cloned().unwrap_or_default());
-        let (overlay, reach, free, glow) = marks;
-        let handle = assets.lit_materials.add(ActorLitMaterial { base, extension: HardwareLighting { overlay, reach, free, glow, ..HardwareLighting::new(target, &lit.layers) } });
-        let started = start.standard.map(|s| MaterialId::Standard(s.0.id())).or_else(|| start.vertex_lit.map(|m| MaterialId::MeshLit(m.0.id())));
-        if let Some(started) = started {
-            assets.animated.alias(started, MaterialId::ActorLit(handle.id()));
-        }
-        fade.material = Some(handle.clone());
-        return Some(handle);
+    let (overlay, reach, free) = (mark as u32, reach_step(reach.reach), reach_step(reach.free));
+    let shared = mark != OverlayMark::Scene;
+    let swapped = (fade.look.as_ref().map(|look| look.overlay) != Some(shared)).then(|| {
+        let look = shared_look(assets, lit, &start, fade.look.as_ref(), shared);
+        let material = look.material.clone();
+        fade.look = Some(look);
+        material
+    });
+    let Some(drawn) = drawn else {
+        return (swapped, Some(ActorLightRecord { lighting: target, overlay, reach, free, glow }));
     };
-    let drawn = assets.lit_materials.get(handle).map(|m| (&m.extension.lighting, (m.extension.overlay, m.extension.reach, m.extension.free, m.extension.glow)));
-    let stepped = fade_step(drawn.map(|(lighting, _)| lighting), fade.shown.as_ref(), &target, steps.light, |lighting| tag_lamps(lighting, world.lamps));
+    let stepped = fade_step(Some(&drawn.lighting), fade.shown.as_ref(), &target, steps.light, |lighting| tag_lamps(lighting, world.lamps));
     fade.shown = Some(stepped.shown);
-    if (stepped.write || drawn.is_some_and(|(_, drawn)| drawn != marks)) && let Some(mut material) = assets.lit_materials.get_mut(handle) {
-        material.extension.lighting = stepped.shown;
-        (material.extension.overlay, material.extension.reach, material.extension.free, material.extension.glow) = marks;
-    }
     fade.settling = !stepped.arrived || !reach_arrived;
-    None
+    let record = ActorLightRecord { lighting: stepped.shown, overlay, reach, free, glow };
+    let marked = (drawn.overlay, drawn.reach, drawn.free, drawn.glow) != (overlay, reach, free, glow);
+    (swapped, (stepped.write || marked).then_some(record))
+}
+
+fn shared_look(assets: &mut ActorLightAssets, lit: &ActorLit, start: &StartingMaterial, held: Option<&LitLook>, overlay: bool) -> LitLook {
+    let key = held.map_or_else(|| (start.id(), lit.layers.key()), |look| look.key.clone());
+    if let Some(material) = assets.looks.looks.get(&(key.clone(), overlay)) {
+        return LitLook { key, material: material.clone(), overlay };
+    }
+    let base = match held.and_then(|look| assets.lit_materials.get(&look.material)) {
+        Some(drawn) => drawn.base.clone(),
+        None => {
+            let vertex_lit = start.vertex_lit.and_then(|m| assets.mesh_lit.get(&m.0));
+            let base = start.standard.and_then(|s| assets.materials.get(&s.0)).or_else(|| vertex_lit.map(|m| &m.base));
+            lit.layers.lit(base.cloned().unwrap_or_default())
+        }
+    };
+    let material = assets.lit_materials.add(ActorLitMaterial { base, extension: HardwareLighting { overlay, ..HardwareLighting::new(&lit.layers) } });
+    if let Some(started) = key.0 {
+        assets.animated.alias(started, MaterialId::ActorLit(material.id()));
+    }
+    assets.looks.looks.insert((key.clone(), overlay), material.clone());
+    LitLook { key, material, overlay }
 }
 
 #[derive(Clone, Copy)]

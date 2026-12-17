@@ -5,7 +5,7 @@ import package::p2_render::lamp_book::{Book, book_header, book_of, lamp_list};
 import package::p2_render::lamp_cache::{fragment_book, fragment_header, fragment_patch, patch_zones};
 import package::p2_render::lamp_loop::{lamp_sum, no_lamps};
 
-fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: vec3<f32>, gloss: bool, surface: vec3<f32>, flag: f32) -> LampLight {
+fn lamp_light(in: VertexOutput, position: vec3<f32>, normal: vec3<f32>, ground: vec3<f32>, gloss: bool, surface: vec3<f32>, flag: u32) -> LampLight {
     if surface.z > 0.5 {
         return no_lamps();
     }

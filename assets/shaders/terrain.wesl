@@ -10,8 +10,9 @@ import package::p2_render::liquid_pool::{pool_at, pool_mirror, wet_color, wet_no
 import package::p2_render::projector::project;
 import package::p2_render::dynamic_light::dynamic_light;
 import package::p2_render::layer_bindings::post_lighting;
-import package::p2_render::modern::with_light;
-import package::p2_render::modern_base::{LUMINANCE, MODERN_ON, NO_RELIEF};
+import package::p2_render::modern::{is_modern, with_light};
+import package::p2_render::modern_base::{LUMINANCE, NO_RELIEF};
+import package::p2_render::modern_flag::modern_flag;
 import package::p2_render::relief::{RELIEF_SKEW_FROM, relief_from, relief_shows, relief_skew};
 import package::p2_render::sun_shadow::{sun_found, sun_index};
 import package::p2_render::shadow_common::world_lookup;
@@ -217,10 +218,8 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 
     let count = min(terrain.count.x, MAX_LAYERS);
     let sun = sun_index();
-@if(RETAIL_LIGHT)
-    let modern_on = false;
-@else
-    let modern_on = (terrain.count.y & MODERN_ON) != 0u;
+    let flag = modern_flag(vertex_output);
+    let modern_on = is_modern(flag);
     let modern = modern_on && sun_found(sun);
     let normal = normalize(pbr_input.world_normal);
     let ranges = cluster_ranges(pbr_input);
@@ -229,7 +228,6 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 @if(POOL_MIRROR)
     let mirror = pool_mirror(pool);
     var dynamic = vec3(0.0);
-@if(!RETAIL_LIGHT)
     if modern_on {
         dynamic = dynamic_light(vertex_output.world_position, normal, ranges);
     }
@@ -240,14 +238,11 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     var surface_color = vec3(0.0);
     var surface_normal = vec3(0.0);
     var uncovered = 1.0;
-@if(!RETAIL_LIGHT)
-    let relief_on = modern && (terrain.count.y & NO_RELIEF) == 0u;
+    let relief_on = modern && (flag & NO_RELIEF) == 0u;
     for (var i = 0u; i < count; i += 1u) {
         let k = select(i, count - 1u - i, modern);
         let rows = layer_rows(vertex_output, k);
-@if(!RETAIL_LIGHT)
         var size = vec2(0.0);
-@if(!RETAIL_LIGHT)
         if relief_on {
             size = layer_size(vertex_output, k);
         }
@@ -264,12 +259,10 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         let gx = vec2(dot(u.xyz, position_dx), dot(v.xyz, position_dx));
         let gy = vec2(dot(u.xyz, position_dy), dot(v.xyz, position_dy));
         var texel = layer_texture(vertex_output, k, uv, gx * mip_scale, gy * mip_scale);
-@if(!RETAIL_LIGHT)
         if modern {
             texel = with_sides(vertex_output, k, rows, texel, position, position_dx, position_dy, normal, mip_scale);
         }
         var bumped = normal;
-@if(!RETAIL_LIGHT)
         if relief_on {
             if relief_shows(position, gx, gy, size) {
                 let skew = relief_skew(gx, gy);
@@ -305,12 +298,11 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
             texture = mix(texture, pbr_input.material.base_color.rgb, alpha);
         }
     }
-@if(!RETAIL_LIGHT)
     if modern {
         let lit_normal = wet_normal(normalize(surface_normal), pool);
         let gain = shine_gain(pool, position, lit_normal);
         let flat = normalize(cross(position_dx, position_dy));
-        let incoming = modern_light(vertex_output, pbr_input, sun, normal, normal, select(flat, -flat, dot(flat, normal) < 0.0), f32(terrain.count.y), vec4(0.0), false, pool, world_lookup());
+        let incoming = modern_light(vertex_output, pbr_input, sun, normal, normal, select(flat, -flat, dot(flat, normal) < 0.0), flag, vec4(0.0), false, pool, world_lookup());
 @if(DEBUG_VIEWS) {
         if incoming.view != 0u {
             color = debug_shade(incoming, vec4(surface_color, 1.0), lit_normal, dynamic).rgb;

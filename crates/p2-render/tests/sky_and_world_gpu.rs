@@ -1,5 +1,6 @@
 mod common;
 
+use p2_render::modern::ModernFlags;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -55,8 +56,8 @@ fn world_gap_sky(sky_at: Vec3, sky_color: Color) -> [u8; 3] {
     let cascades = CascadeShadowConfigBuilder { overlap_proportion: 0.1, ..CascadeShadowConfigBuilder::default() }.build();
     world.spawn((sun, cascades, Transform::IDENTITY.looking_to(Vec3::NEG_Z, Vec3::Y), RenderLayers::layer(SUN_VIEW_LAYER)));
     let quad = world.resource_mut::<Assets<Mesh>>().add(common::quad(3.0, 0.0, [1.0; 4]));
-    let mut extension = DynamicLit::default();
-    extension.layers.detail.z = 7.0;
+    world.insert_resource(ModernFlags { bits: 7, ..Default::default() });
+    let extension = DynamicLit::default();
     let sky_look = MeshLitMaterial { base: StandardMaterial { base_color: sky_color, ..StandardMaterial::default() }, extension: DynamicLit { sky: true, ..extension.clone() } };
     let sky_lit = world.resource_mut::<Assets<MeshLitMaterial>>().add(sky_look);
     let lit = world.resource_mut::<Assets<MeshLitMaterial>>().add(MeshLitMaterial { base: StandardMaterial::default(), extension });

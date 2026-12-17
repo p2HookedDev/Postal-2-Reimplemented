@@ -1,4 +1,4 @@
-import package::p2_render::modern_base::{LUMINANCE, LampLight, fresnel_five, ggx, modern_bits};
+import package::p2_render::modern_base::{LUMINANCE, LampLight, fresnel_five, ggx};
 import package::p2_render::shadow_common::SUN_FACING_FADE;
 import package::p2_render::lamp_falloff::{lamp_radial, spot_cone};
 import package::p2_render::lamp_book::{Book, lamp_brightness, lamp_color, lamp_fade, lamp_place, lamp_reaches, lamp_shadow, lamp_source_size, lamp_spot, lamp_spot_scale, list_word, states_eye};
@@ -75,7 +75,7 @@ fn lamp_at(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, eye_at
     return at;
 }
 
-fn lamp_sum(book: Book, walk: vec2<u32>, lamps: u32, zones: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, ground: vec3<f32>, gloss: bool, rough: f32, flag: f32, eye_at: vec3<f32>, eye: vec3<f32>) -> LampLight {
+fn lamp_sum(book: Book, walk: vec2<u32>, lamps: u32, zones: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, ground: vec3<f32>, gloss: bool, rough: f32, flag: u32, eye_at: vec3<f32>, eye: vec3<f32>) -> LampLight {
 @if(SUBGROUP_LAMPS) {
     let lead = subgroupBroadcastFirst(walk);
     if subgroupAll(all(walk == lead)) {
@@ -85,9 +85,9 @@ fn lamp_sum(book: Book, walk: vec2<u32>, lamps: u32, zones: vec2<u32>, position:
     return lamp_walk(book, walk, lamps, zones, position, normal, ground, gloss, rough, flag, eye_at, eye);
 }
 
-fn lamp_walk(book: Book, walk: vec2<u32>, lamps: u32, zones: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, ground: vec3<f32>, gloss: bool, rough: f32, flag: f32, eye_at: vec3<f32>, eye: vec3<f32>) -> LampLight {
+fn lamp_walk(book: Book, walk: vec2<u32>, lamps: u32, zones: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, ground: vec3<f32>, gloss: bool, rough: f32, flag: u32, eye_at: vec3<f32>, eye: vec3<f32>) -> LampLight {
     var sum = no_lamps();
-    let sized = min(f32((modern_bits(flag) >> LAMP_SIZE_SHIFT) & 15u) / LAMP_SIZE_TOP, 1.0);
+    let sized = min(f32((flag >> LAMP_SIZE_SHIFT) & 15u) / LAMP_SIZE_TOP, 1.0);
     let zoned = all(zones != vec2(0u));
     let eye_state = states_eye(book);
     let stored_fade = eye_state.w == 1.0 && all(eye_state.xyz == eye_at);

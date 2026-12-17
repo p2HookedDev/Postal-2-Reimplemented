@@ -1,5 +1,6 @@
 mod common;
 
+use p2_render::modern::ModernFlags;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -122,9 +123,8 @@ fn spawn_floor(world: &mut World, room: &Room, base: StandardMaterial, mesh: Han
         world.spawn((Mesh3d(mesh), MeshMaterial3d(ground.clone()), Transform::default()));
         return Ground::Lit(ground.clone());
     }
-    let mut bsp = BakedLight::default();
-    bsp.layers.detail.z = 7.0;
-    let material = world.resource_mut::<Assets<LightmappedMaterial>>().add(LightmappedMaterial { base, extension: bsp });
+    world.insert_resource(ModernFlags { bits: 7, ..Default::default() });
+    let material = world.resource_mut::<Assets<LightmappedMaterial>>().add(LightmappedMaterial { base, extension: BakedLight::default() });
     let half = room.ground_half;
     let corner = |x: f32, y: f32| [0.0, (x + half) / 16.0, (y + half) / 16.0, 2.0];
     let mut floor = common::quad(half, 0.0, [1.0; 4]);
@@ -210,8 +210,8 @@ fn render(room: &Room) -> Drawn {
         (WorldCamera, DepthPrepass, NormalPrepass),
     ));
     let mesh = world.resource_mut::<Assets<Mesh>>().add(common::quad(room.ground_half, 0.0, [1.0; 4]));
-    let mut extension = DynamicLit::default();
-    extension.layers.detail.z = 7.0;
+    world.insert_resource(ModernFlags { bits: 7, ..Default::default() });
+    let extension = DynamicLit::default();
     let texture = world.resource_mut::<Assets<Image>>().add(Image::new(
         Extent3d { width: 4, height: 4, depth_or_array_layers: 1 },
         TextureDimension::D2,
@@ -223,8 +223,7 @@ fn render(room: &Room) -> Drawn {
     let ground = world.resource_mut::<Assets<MeshLitMaterial>>().add(MeshLitMaterial { base: base.clone(), extension });
     let floor_drawn = spawn_floor(world, room, base.clone(), mesh, &ground);
     if room.sheet {
-        let mut extension = DynamicLit::default();
-        extension.layers.detail.z = 7.0;
+        let extension = DynamicLit::default();
         let base = StandardMaterial { base_color: Color::srgba(1.0, 1.0, 1.0, 0.5), alpha_mode: AlphaMode::Blend, ..base };
         let sheet = world.resource_mut::<Assets<MeshLitMaterial>>().add(MeshLitMaterial { base, extension });
         let quad = world.resource_mut::<Assets<Mesh>>().add(common::quad(room.ground_half, 0.5, [1.0; 4]));

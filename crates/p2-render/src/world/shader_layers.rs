@@ -304,11 +304,15 @@ macro_rules! layered_material {
             pub lamp_states: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
             #[storage(139, read_only, binding_array(153))]
             pub decal_bins: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
+            #[storage(135, read_only, binding_array(154))]
+            pub modern_flags: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
+            pub modern: crate::gpu::shaders::ModernKey,
             pub sky: bool,
             pub pass: crate::world::shader_layers::PassState,
         }
 
         crate::lighting::lamps::lamp_bound!($name);
+        crate::modern::modern_bound!($name);
 
         impl $name {
             pub fn with_images(self, layers: &crate::world::shader_layers::Layers) -> Self {
@@ -338,7 +342,7 @@ macro_rules! layered_extension {
 
         impl From<&$name> for SkyKey {
             fn from(extension: &$name) -> Self {
-                let key @ Self { mirror, .. } = Self { pass: extension.pass, ..Self::of_layers(extension.sky, &extension.layers) };
+                let key @ Self { mirror, .. } = Self { pass: extension.pass, ..Self::of_layers(extension.sky, extension.modern, &extension.layers) };
                 let glass = mirror && crate::world::material_class::class_of(&extension.layers) == p2_assets::SurfaceClass::TileOrGlass;
                 Self { glass, ..key }
             }

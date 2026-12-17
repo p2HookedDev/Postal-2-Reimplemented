@@ -19,6 +19,7 @@ import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::layer_bindings::{apply_layers_uv, clear_texel, combined_base, divides, fogged_light, light_pass_fog, lit_color, moved_base_uv, moved_rows, moving_base, post_lighting, transformed_uv, MOVING_BASE};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::glow::tag_glow;
+import package::p2_render::modern_flag::modern_flag;
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
@@ -45,6 +46,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var pooled = layers.blend.x == 0.0;
     var mirror = 0.0;
     var light_fog = vec3(0.0);
+    let flag = modern_flag(in);
 @if(VERTEX_COLORS) {
     if layers.stage_count == 0u {
         color.a *= in.color.a;
@@ -62,7 +64,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let normal = normalize(pbr_input.world_normal);
     let sun = sun_index();
     let darken = layers.blend.x != 0.0;
-    let glass = is_modern(layers.detail.z) && sun_found(sun) && is_see_through(pbr_input.material.flags);
+    let glass = is_modern(flag) && sun_found(sun) && is_see_through(pbr_input.material.flags);
     pooled = pooled && !glass;
     var pool = no_pool(normal);
     if !darken {
@@ -71,13 +73,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(POOL_MIRROR)
     mirror = select(0.0, pool_mirror(pool), pooled);
     let wet = wet_color(color.rgb, pool);
-    if is_modern(layers.detail.z) && sun_found(sun) {
-@if(!RETAIL_LIGHT) {
+    if is_modern(flag) && sun_found(sun) {
         var glow = vec3(0.0);
 @if(GLOW_LIFT)
         glow = vec3(max(tag_glow(in.instance_index), 0.0));
         color = modern_surface(in, pbr_input, sun, normal, layers, color, wet, darken, is_see_through(pbr_input.material.flags), pool, glow, dynamic_light(pbr_input.world_position, normal, ranges), base_uv);
-}
     } else {
         let dynamic = dynamic_light(pbr_input.world_position, normal, ranges);
         if any(dynamic > vec3(0.0)) {
@@ -99,9 +99,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(POOL_MIRROR)
         mirror = pool_mirror(pool);
         let sun = sun_index();
-@if(!RETAIL_LIGHT)
-        if (pool.wet > 0.0 || any(pool.glow > vec3(0.0))) && is_modern(layers.detail.z) && sun_found(sun) {
-            let incoming = modern_light(in, pbr_input, sun, normal, normal, normal, layers.detail.z, layers.blend, layers.blend.x != 0.0, pool, world_lookup());
+        if (pool.wet > 0.0 || any(pool.glow > vec3(0.0))) && is_modern(flag) && sun_found(sun) {
+            let incoming = modern_light(in, pbr_input, sun, normal, normal, normal, flag, layers.blend, layers.blend.x != 0.0, pool, world_lookup());
             color = vec4(pooled_unlit(color.rgb, incoming), color.a);
         }
     }
@@ -109,7 +108,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     color = apply_layers_uv(in, color, color.a, pbr_input, layers, base_uv);
     pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, color);
     var out: FragmentOutput;
-    out.color = post_lighting(pbr_input, project(pbr_input, decals, texture, pbr_input.material.base_color, mesh_target(in.instance_index), pooled, allows_relief(layers.detail.z)));
+    out.color = post_lighting(pbr_input, project(pbr_input, decals, texture, pbr_input.material.base_color, mesh_target(in.instance_index), pooled, allows_relief(flag)));
     out.color = vec4(out.color.rgb - light_fog, out.color.a);
 @if(POOL_MIRROR)
     out.color.a = 1.0 + mirror;

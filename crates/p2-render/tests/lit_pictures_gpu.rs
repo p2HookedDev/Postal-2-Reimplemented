@@ -1,5 +1,7 @@
 mod common;
 
+use p2_render::lighting::actor_light::ActorLightRecord;
+use p2_render::modern::ModernFlags;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -52,10 +54,10 @@ impl Look {
         }
     }
 
-    fn flag(self) -> f32 {
+    fn flag(self) -> u32 {
         match self {
-            Self::Retail => 0.0,
-            Self::Modern => 1.0,
+            Self::Retail => 0,
+            Self::Modern => 1,
         }
     }
 }
@@ -100,6 +102,7 @@ fn picture(look: Look, surface: fn(&mut World, Look, Handle<Image>)) -> Vec<u8> 
     app.cleanup();
     let world = app.world_mut();
     world.init_resource::<Settings>();
+    world.insert_resource(ModernFlags { bits: look.flag(), ..Default::default() });
     let mut target = Image::new_target_texture(SIZE, SIZE, TextureFormat::Rgba8UnormSrgb, None);
     target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let target = world.resource_mut::<Assets<Image>>().add(target);
@@ -224,7 +227,6 @@ fn light_map(world: &mut World, look: Look, texture: Handle<Image>, finish: Fini
     let light = world.resource_mut::<Assets<Image>>().add(light);
     let mut base = StandardMaterial { base_color_texture: Some(texture), lightmap_exposure: 2.0 / bevy::camera::Exposure::default().exposure(), ..StandardMaterial::default() };
     let mut extension = BakedLight::default();
-    extension.layers.detail.z = look.flag();
     finish.apply(&mut base, &mut extension.layers.blend);
     let material = world.resource_mut::<Assets<LightmappedMaterial>>().add(LightmappedMaterial { base, extension });
     let mesh = world.resource_mut::<Assets<Mesh>>().add(quad([[1.0; 4]; 4]));
@@ -235,7 +237,6 @@ fn light_map(world: &mut World, look: Look, texture: Handle<Image>, finish: Fini
 fn vertex_light(world: &mut World, look: Look, texture: Handle<Image>, finish: Finish) {
     let mut base = StandardMaterial { base_color_texture: Some(texture), ..StandardMaterial::default() };
     let mut extension = DynamicLit::default();
-    extension.layers.detail.z = look.flag();
     finish.apply(&mut base, &mut extension.layers.blend);
     let material = world.resource_mut::<Assets<MeshLitMaterial>>().add(MeshLitMaterial { base, extension });
     let colors = [[0.2, 0.5, 0.9, 1.0], [1.6, 0.8, 0.3, 1.0], [0.4, 1.9, 1.2, 1.0], [3.0, 2.2, 0.6, 1.0]];
@@ -260,11 +261,9 @@ fn hardware_lights(world: &mut World, look: Look, texture: Handle<Image>) {
         color: Vec4::new(0.9, 0.8, 0.25, 0.0),
         attenuation: Vec4::new(0.4, 0.05, 0.0, 0.0),
     };
-    let mut extension = HardwareLighting { lighting, ..Default::default() };
-    extension.layers.detail.z = look.flag();
-    let material = world.resource_mut::<Assets<ActorLitMaterial>>().add(ActorLitMaterial { base, extension });
+    let material = world.resource_mut::<Assets<ActorLitMaterial>>().add(ActorLitMaterial { base, extension: HardwareLighting::default() });
     let mesh = world.resource_mut::<Assets<Mesh>>().add(quad([[1.0; 4]; 4]));
-    world.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::default(), seen(look)));
+    world.spawn((Mesh3d(mesh), MeshMaterial3d(material), ActorLightRecord { lighting, ..Default::default() }, Transform::default(), seen(look)));
 }
 
 fn terrain(world: &mut World, look: Look, texture: Handle<Image>) {
@@ -275,7 +274,7 @@ fn terrain(world: &mut World, look: Look, texture: Handle<Image>) {
     let mut v = [Vec4::ZERO; MAX_LAYERS];
     [u[0], v[0]] = [Vec4::new(0.05, 0.0, 0.0, 0.5), Vec4::new(0.0, -0.05, 0.0, 0.5)];
     [u[1], v[1]] = [Vec4::new(0.07, 0.03, 0.0, 0.2), Vec4::new(-0.03, 0.08, 0.0, 0.1)];
-    let params = TerrainParams { u, v, count: UVec4::new(2, u32::from(look == Look::Modern), 0, 0), ..Default::default() };
+    let params = TerrainParams { u, v, count: UVec4::new(2, 0, 0, 0), ..Default::default() };
     let extension = TerrainLayers { params, texture_0: Some(texture), texture_1: Some(second), alpha_map_1: Some(alpha_map), ..Default::default() };
     let material = world.resource_mut::<Assets<TerrainMaterial>>().add(TerrainMaterial { base: StandardMaterial::default(), extension });
     let mesh = world.resource_mut::<Assets<Mesh>>().add(quad(TERRAIN_LIGHT));
@@ -285,8 +284,7 @@ fn terrain(world: &mut World, look: Look, texture: Handle<Image>) {
 fn terrain_layer(world: &mut World, look: Look, texture: Handle<Image>) {
     let alpha_map = world.resource_mut::<Assets<Image>>().add(alpha_map());
     let base = StandardMaterial { base_color_texture: Some(texture), alpha_mode: AlphaMode::Blend, ..StandardMaterial::default() };
-    let mut extension = TerrainLayer { alpha_map: Some(alpha_map), ..Default::default() };
-    extension.layers.detail.z = look.flag();
+    let extension = TerrainLayer { alpha_map: Some(alpha_map), ..Default::default() };
     let material = world.resource_mut::<Assets<TerrainLayerMaterial>>().add(TerrainLayerMaterial { base, extension });
     let mesh = world.resource_mut::<Assets<Mesh>>().add(quad(TERRAIN_LIGHT));
     world.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::default(), seen(look)));

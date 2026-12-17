@@ -2,12 +2,6 @@ use bevy::ecs::prelude::Resource;
 
 /// Must match `surface.wesl`.
 pub(crate) const DEBUG_VIEW_SHIFT: u16 = 12;
-const VIEW_BITS: u32 = 0xF << DEBUG_VIEW_SHIFT;
-
-pub(crate) fn debug_view_on(flag: u32) -> bool {
-    flag & VIEW_BITS != 0
-}
-
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum DebugView {
@@ -61,10 +55,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_view_fits_its_four_bits_above_the_mirror_bit() {
+    fn every_view_fits_its_four_bits() {
         for view in DebugView::ALL {
             assert_eq!(view.flag_bits() >> DEBUG_VIEW_SHIFT, u16::from(view as u8));
-            assert_eq!(view.flag_bits() & crate::modern::POOL_MIRROR, 0);
         }
         assert!((DebugView::ALL.len() as u16) <= 16);
     }

@@ -8,7 +8,7 @@ use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, Shade
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderRef};
 
-use crate::gpu::shaders::{Mark, SkyKey, apply_marks, is_alpha_blend, keep_destination_alpha, stage_defs};
+use crate::gpu::shaders::{Mark, ModernKey, SkyKey, apply_marks, is_alpha_blend, keep_destination_alpha, stage_defs};
 use crate::world::shader_layers::{Layers, ShaderLayers};
 
 pub const MAX_LAYERS: usize = 8;
@@ -101,6 +101,9 @@ pub struct TerrainLayers {
     pub lamp_states: Handle<ShaderBuffer>,
     #[storage(139, read_only, binding_array(153))]
     pub decal_bins: Handle<ShaderBuffer>,
+    #[storage(135, read_only, binding_array(154))]
+    pub modern_flags: Handle<ShaderBuffer>,
+    pub modern: ModernKey,
     pub sky: bool,
 }
 
@@ -146,11 +149,12 @@ impl TerrainLayers {
 
 impl From<&TerrainLayers> for SkyKey {
     fn from(extension: &TerrainLayers) -> Self {
-        Self::of_modern_flag(extension.sky, extension.params.count.y)
+        Self::of_modern(extension.sky, extension.modern)
     }
 }
 
 crate::lighting::lamps::lamp_bound!(TerrainLayers);
+crate::modern::modern_bound!(TerrainLayers);
 
 impl From<&TerrainLayers> for TerrainParams {
     fn from(extension: &TerrainLayers) -> Self {
@@ -205,7 +209,7 @@ impl From<&TerrainLayer> for ShaderLayers {
 
 impl From<&TerrainLayer> for SkyKey {
     fn from(extension: &TerrainLayer) -> Self {
-        Self { pass: extension.pass, ..Self::of_layers(extension.sky, &extension.layers) }
+        Self { pass: extension.pass, ..Self::of_layers(extension.sky, extension.modern, &extension.layers) }
     }
 }
 

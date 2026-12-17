@@ -1,4 +1,4 @@
-import package::p2_render::modern_base::{LUMINANCE, NO_RELIEF, modern_bits};
+import package::p2_render::modern_base::{LUMINANCE, NO_RELIEF};
 import bevy_pbr::render::{
     forward_io::VertexOutput,
     mesh_view_bindings::view,
@@ -57,9 +57,9 @@ fn relief_skew(duv_dx: vec2<f32>, duv_dy: vec2<f32>) -> f32 {
     return abs(duv_dx.x * duv_dy.y - duv_dx.y * duv_dy.x) / max(length(duv_dx) * length(duv_dy), 1e-20);
 }
 
-fn base_relief(in: VertexOutput, pbr_input: pbr_types::PbrInput, normal: vec3<f32>, flag: f32, uv: vec2<f32>) -> vec3<f32> {
+fn base_relief(in: VertexOutput, pbr_input: pbr_types::PbrInput, normal: vec3<f32>, flag: u32, uv: vec2<f32>) -> vec3<f32> {
 @if(VERTEX_UVS_A) {
-    if (modern_bits(flag) & NO_RELIEF) != 0u || (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) == 0u {
+    if (flag & NO_RELIEF) != 0u || (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) == 0u {
         return normal;
     }
 @if(BINDLESS)
