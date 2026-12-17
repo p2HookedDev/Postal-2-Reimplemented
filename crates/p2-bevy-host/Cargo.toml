@@ -1,6 +1,6 @@
 [package]
 name = "p2-bevy-host"
-version = "0.5.1"
+version = "0.7.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

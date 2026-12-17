@@ -4066,7 +4066,7 @@ dependencies = [
 
 [[package]]
 name = "p2-assets"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "p2-math",
  "p2-package",
@@ -4076,7 +4076,7 @@ dependencies = [
 
 [[package]]
 name = "p2-bevy-assets"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "bevy",
  "p2-assets",
@@ -4091,7 +4091,7 @@ dependencies = [
 
 [[package]]
 name = "p2-bevy-host"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -4116,7 +4116,7 @@ dependencies = [
 
 [[package]]
 name = "p2-collision"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "p2-assets",
  "p2-math",
@@ -4127,7 +4127,7 @@ dependencies = [
 
 [[package]]
 name = "p2-dump"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "p2-assets",
@@ -4142,7 +4142,7 @@ dependencies = [
 
 [[package]]
 name = "p2-dylib-core"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "bevy",
  "p2-handoff",
@@ -4154,7 +4154,7 @@ dependencies = [
 
 [[package]]
 name = "p2-dylib-engine"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "p2-bevy-host",
  "p2-dylib-render",
@@ -4162,7 +4162,7 @@ dependencies = [
 
 [[package]]
 name = "p2-dylib-render"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "p2-bevy-assets",
  "p2-dylib-core",
@@ -4172,7 +4172,7 @@ dependencies = [
 
 [[package]]
 name = "p2-game"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "bevy",
@@ -4188,14 +4188,14 @@ dependencies = [
 
 [[package]]
 name = "p2-handoff"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "p2-math",
 ]
 
 [[package]]
 name = "p2-host"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -4211,18 +4211,18 @@ dependencies = [
 
 [[package]]
 name = "p2-math"
-version = "0.5.1"
+version = "0.7.0"
 
 [[package]]
 name = "p2-movie"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "p2-package"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "memmap2",
  "rustc-hash 2.1.3",
@@ -4231,7 +4231,7 @@ dependencies = [
 
 [[package]]
 name = "p2-particles"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "p2-assets",
  "p2-math",
@@ -4242,7 +4242,7 @@ dependencies = [
 
 [[package]]
 name = "p2-physics"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "p2-assets",
  "p2-math",
@@ -4253,7 +4253,7 @@ dependencies = [
 
 [[package]]
 name = "p2-render"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -4285,7 +4285,7 @@ dependencies = [
 
 [[package]]
 name = "p2-render-cpu"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "p2-assets",
  "p2-collision",
@@ -4296,7 +4296,7 @@ dependencies = [
 
 [[package]]
 name = "p2-script"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "p2-math",
  "p2-package",
@@ -4306,7 +4306,7 @@ dependencies = [
 
 [[package]]
 name = "p2-test-package"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "p2-package",
  "p2-script",
@@ -4314,7 +4314,7 @@ dependencies = [
 
 [[package]]
 name = "p2-unreal"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "arboard",
  "chrono",
@@ -4335,7 +4335,7 @@ dependencies = [
 
 [[package]]
 name = "p2-viewer"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "bevy",
  "bevy_egui",
