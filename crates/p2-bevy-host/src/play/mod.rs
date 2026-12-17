@@ -140,6 +140,10 @@ pub struct Play {
     look: LookAhead,
 }
 
+/// The hidden actor copies that build pipelines during loading; play's own queries skip them.
+#[derive(Component, Clone)]
+pub(crate) struct PipelineProxy;
+
 #[derive(Default)]
 struct InputBacklog {
     typed: String,
@@ -357,7 +361,7 @@ impl PlayCameras<'_, '_> {
 
 #[derive(SystemParam)]
 struct DrawnActors<'w, 's> {
-    models: Query<'w, 's, (Entity, &'static FollowActor, Option<&'static ChildOf>, &'static ViewVisibility), Without<crate::map::pipeline_proxies::PipelineProxy>>,
+    models: Query<'w, 's, (Entity, &'static FollowActor, Option<&'static ChildOf>, &'static ViewVisibility), Without<PipelineProxy>>,
     attached: Query<'w, 's, (Entity, &'static FollowBone, Option<&'static ChildOf>)>,
     cameras: Query<'w, 's, (&'static Camera, &'static VisibleEntities)>,
     shadow_only: Res<'w, ShadowOnly>,
@@ -594,7 +598,7 @@ fn follow_actors(
 
 fn publish_actor_frames(
     play: Res<Play>,
-    mut lit: Query<(&p2_render::lighting::actor_light::ActorLit, &mut p2_render::lighting::actor_light::ActorFrame), Without<crate::map::pipeline_proxies::PipelineProxy>>,
+    mut lit: Query<(&p2_render::lighting::actor_light::ActorLit, &mut p2_render::lighting::actor_light::ActorFrame), Without<PipelineProxy>>,
 ) {
     use p2_render::lighting::actor_light::{ActorFrame, ActorPlace};
     let world = play.world();

@@ -1,14 +1,11 @@
 use super::*;
 use super::spawned::SpawnModel;
 use bevy::camera::visibility::VisibilityRange;
-use bevy::ecs::prelude::Component;
 use bevy::ecs::system::Local;
 use p2_math::{Rotator, Vector};
 use p2_render::gpu::compiling::LoadHold;
 use p2_render::lighting::actor_light::{ActorFrame, ActorPlace};
-
-#[derive(Component, Clone)]
-pub(crate) struct PipelineProxy;
+use crate::play::PipelineProxy;
 
 const PROXY_ACTOR: ObjectId = ObjectId::from_index(u32::MAX);
 const UNIT_SCALE: Vector = Vector::new(1.0, 1.0, 1.0);
