@@ -11,9 +11,9 @@ var ShellMenuChoice         ScreenChoice;
 var ShellMenuChoice         MotionChoice;
 var localized string        CustomName;
 
-var string                  PresetKeys[8];
-// Preset P sets PresetKeys[K] to PresetValues[P * 8 + K].
-var int                     PresetValues[32];
+var string                  PresetKeys[10];
+// Preset P sets PresetKeys[K] to PresetValues[P * 10 + K].
+var int                     PresetValues[40];
 
 function CreateMenuContents()
 {
@@ -117,6 +117,8 @@ defaultproperties
 	PresetKeys(5)="ModernAntiAliasing"
 	PresetKeys(6)="ModernBloom"
 	PresetKeys(7)="ModernSharpen"
+	PresetKeys(8)="ModernTessellation"
+	PresetKeys(9)="ModernTerrainDetail"
 
 	PresetValues(0)=1
 	PresetValues(1)=2
@@ -124,33 +126,41 @@ defaultproperties
 	PresetValues(3)=0
 	PresetValues(4)=0
 	PresetValues(5)=1
-	PresetValues(6)=4
+	PresetValues(6)=8
 	PresetValues(7)=3
+	PresetValues(8)=0
+	PresetValues(9)=0
 
-	PresetValues(8)=2
-	PresetValues(9)=3
-	PresetValues(10)=1
-	PresetValues(11)=0
+	PresetValues(10)=2
+	PresetValues(11)=3
 	PresetValues(12)=1
-	PresetValues(13)=2
-	PresetValues(14)=5
-	PresetValues(15)=4
-
-	PresetValues(16)=3
+	PresetValues(13)=0
+	PresetValues(14)=1
+	PresetValues(15)=2
+	PresetValues(16)=8
 	PresetValues(17)=4
-	PresetValues(18)=1
-	PresetValues(19)=2
-	PresetValues(20)=1
-	PresetValues(21)=2
-	PresetValues(22)=5
-	PresetValues(23)=4
+	PresetValues(18)=0
+	PresetValues(19)=0
 
-	PresetValues(24)=4
-	PresetValues(25)=5
-	PresetValues(26)=2
-	PresetValues(27)=3
-	PresetValues(28)=2
-	PresetValues(29)=2
-	PresetValues(30)=5
-	PresetValues(31)=4
+	PresetValues(20)=3
+	PresetValues(21)=4
+	PresetValues(22)=1
+	PresetValues(23)=2
+	PresetValues(24)=1
+	PresetValues(25)=2
+	PresetValues(26)=8
+	PresetValues(27)=4
+	PresetValues(28)=0
+	PresetValues(29)=0
+
+	PresetValues(30)=4
+	PresetValues(31)=5
+	PresetValues(32)=2
+	PresetValues(33)=3
+	PresetValues(34)=2
+	PresetValues(35)=2
+	PresetValues(36)=8
+	PresetValues(37)=4
+	PresetValues(38)=0
+	PresetValues(39)=0
 }

@@ -375,7 +375,7 @@ impl ModernLevel {
             Self::Ao => (MODERN_AO, 2, 3),
             Self::Indirect => (MODERN_INDIRECT, 1, 2),
             Self::AntiAliasing => (MODERN_ANTI_ALIASING, 2, 2),
-            Self::Bloom => (MODERN_BLOOM, 5, 10),
+            Self::Bloom => (MODERN_BLOOM, 8, 10),
             Self::Sharpen => (MODERN_SHARPEN, 4, 10),
             Self::GodRays => (MODERN_GOD_RAYS, 5, 10),
             Self::Vignette => (MODERN_VIGNETTE, 2, 10),
@@ -399,7 +399,7 @@ impl ModernLevel {
             Self::LiquidFlow => (MODERN_LIQUID_FLOW, 1, 1),
             Self::Liquids => (MODERN_LIQUIDS, 6, 10),
             Self::GpuParticles => (MODERN_GPU_PARTICLES, 5, 10),
-            Self::Tessellation => (MODERN_TESSELLATION, 1, 1),
+            Self::Tessellation => (MODERN_TESSELLATION, 0, 1),
             Self::PhotoActive => (MODERN_PHOTO_ACTIVE, 0, 1),
             Self::PhotoFov => (MODERN_PHOTO_FOV, 0, 150),
             Self::PhotoFocus => (MODERN_PHOTO_FOCUS, 0, 36),
@@ -482,7 +482,7 @@ impl Settings {
     }
 
     pub fn terrain_detail(&self) -> usize {
-        if self.modern_effect(MODERN_TERRAIN_DETAIL) { 3 } else { 1 }
+        if self.modern_graphics() && ini_truthy(self.text(MODERN_TERRAIN_DETAIL)) { 3 } else { 1 }
     }
 
     pub fn modern_effect(&self, query: &str) -> bool {
@@ -650,24 +650,25 @@ mod tests {
         assert!(!settings.modern_graphics());
     }
 
-    fn effects(settings: &Settings) -> [bool; 3] {
+    fn effects(settings: &Settings) -> [bool; 2] {
         EFFECTS.map(|key| settings.modern_effect(key))
     }
 
-    const EFFECTS: [&str; 3] = [MODERN_RELIEF, MODERN_SPECULAR, MODERN_TERRAIN_DETAIL];
+    const EFFECTS: [&str; 2] = [MODERN_RELIEF, MODERN_SPECULAR];
 
     #[test]
     fn modern_boxes_default_on() {
         let master = |value: &str| Settings::read(|query| if query == MODERN_GRAPHICS { value.to_owned() } else { String::new() });
-        assert_eq!(effects(&master("True")), [true; 3]);
-        assert_eq!(effects(&Settings::default()), [false; 3]);
-        assert_eq!(effects(&master("False")), [false; 3]);
+        assert_eq!(effects(&master("True")), [true; 2]);
+        assert_eq!(effects(&Settings::default()), [false; 2]);
+        assert_eq!(effects(&master("False")), [false; 2]);
         let all = |on: &str| Settings::read(|query| if query == MODERN_GRAPHICS { on.to_owned() } else { "True".to_owned() });
-        assert_eq!(effects(&all("False")), [false; 3]);
-        assert_eq!(effects(&all("True")), [true; 3]);
+        assert_eq!(effects(&all("False")), [false; 2]);
+        assert_eq!(effects(&all("True")), [true; 2]);
+        assert_eq!([master("True").terrain_detail(), all("True").terrain_detail(), all("False").terrain_detail()], [1, 3, 1]);
         for (index, key) in EFFECTS.into_iter().enumerate() {
             let settings = Settings::read(|query| if query == key { "False".to_owned() } else { "True".to_owned() });
-            let mut wanted = [true; 3];
+            let mut wanted = [true; 2];
             wanted[index] = false;
             assert_eq!(effects(&settings), wanted, "{key}");
         }
@@ -697,7 +698,7 @@ mod tests {
     #[test]
     fn modern_levels_read_numbers_with_the_high_preset_as_default() {
         let high = ModernLevel::ALL.map(|level| with("True", level, "").modern_level(level));
-        assert_eq!(high, [3, 4, 3, 1, 2, 1, 2, 5, 4, 5, 2, 0, 5, 2, 10, 1, 1, 5, 1, 1, 1, 1, 1, 0, 4, 1, 5, 5, 1, 6, 5, 1, 0, 0, 0, 0, 5, 5, 5, 2, 5, 5, 0, 4, 5, 0, 0, 1, 1, 1, 1, 3]);
+        assert_eq!(high, [3, 4, 3, 1, 2, 1, 2, 8, 4, 5, 2, 0, 5, 2, 10, 1, 1, 5, 1, 1, 1, 1, 1, 0, 4, 1, 5, 5, 1, 6, 5, 0, 0, 0, 0, 0, 5, 5, 5, 2, 5, 5, 0, 4, 5, 0, 0, 1, 1, 1, 1, 3]);
         let top = ModernLevel::ALL.map(|level| with("True", level, "99").modern_level(level));
         assert_eq!(top, [4, 5, 4, 2, 3, 2, 2, 10, 10, 10, 10, 10, 10, 3, 10, 1, 1, 10, 1, 1, 2, 1, 1, 10, 10, 1, 10, 10, 1, 10, 10, 1, 1, 99, 36, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 2, 1, 1, 1, 1, 4]);
         assert!(ModernLevel::ALL.iter().all(|&level| with("False", level, "1").modern_level(level) == 0));

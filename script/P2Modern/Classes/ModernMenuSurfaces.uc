@@ -14,8 +14,8 @@ function CreateMenuContents()
 	bUpdate = false;
 	AddBox(0, "ModernRelief");
 	AddBox(1, "ModernSpecular");
-	AddBox(2, "ModernTessellation");
-	AddBox(3, "ModernTerrainDetail");
+	AddRow(AddCheckbox(Labels[2], Helps[2], ItemFont), "ModernTessellation", 0, 1);
+	AddRow(AddCheckbox(Labels[3], Helps[3], ItemFont), "ModernTerrainDetail", 0, 1);
 	Combo = AddLevelCombo(4, "ModernReflections", 2, 3);
 	for (i = 0; i < ArrayCount(ReflectionNames); i++)
 		Combo.AddItem(ReflectionNames[i]);

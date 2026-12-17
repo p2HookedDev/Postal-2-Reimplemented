@@ -15,7 +15,7 @@ function CreateMenuContents()
 	Combo = AddLevelCombo(0, "ModernAntiAliasing", 2, 2);
 	for (i = 0; i < ArrayCount(SmoothingNames); i++)
 		Combo.AddItem(SmoothingNames[i]);
-	AddLevelSlider(1, "ModernBloom", 0, 10, 5);
+	AddLevelSlider(1, "ModernBloom", 0, 10, 8);
 	AddLevelSlider(2, "ModernSharpen", 0, 10, 4);
 	AddBack();
 	LoadRows();
