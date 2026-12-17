@@ -12,7 +12,7 @@ import package::p2_render::liquid_pool::{pool_mirror, splat_pool};
 import package::p2_render::projector::project;
 import package::p2_render::color::to_linear;
 import package::p2_render::modern::{
-    Around, actor_highlight, allows_gloss, is_modern, lit_surface, sky_from_ambient, surface_of,
+    Around, actor_highlight, allows_gloss, allows_relief, is_modern, lit_surface, sky_from_ambient, surface_of,
 };
 import package::p2_render::modern_base::to_eye;
 import package::p2_render::sun_shadow::{faced_by, sun_index};
@@ -260,7 +260,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         }
     }
     let layered = apply_layers(in, vec4(lit, base.a), base_alpha, pbr_input, (*shading).layers);
-    out.color = post_lighting(pbr_input, project(pbr_input, decals, base.rgb, layered, actor_target(in.instance_index), pooled));
+    out.color = post_lighting(pbr_input, project(pbr_input, decals, base.rgb, layered, actor_target(in.instance_index), pooled, allows_relief((*shading).layers.detail.z)));
     out.color = vec4(out.color.rgb - light_fog, out.color.a);
 @if(POOL_MIRROR && !OVERLAY_ACTOR) {
     out.color.a = 1.0 + mirror;

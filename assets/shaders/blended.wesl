@@ -41,6 +41,6 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let layered = apply_layers(vertex_output, color, base_alpha, pbr_input, layers);
     let ranges = cluster_ranges(pbr_input);
     let decals = decal_list(vertex_output, pbr_input, ranges, false);
-    out.color = post_lighting(pbr_input, project(pbr_input, decals, pbr_input.material.base_color.rgb, layered, mesh_target(vertex_output.instance_index), false));
+    out.color = post_lighting(pbr_input, project(pbr_input, decals, pbr_input.material.base_color.rgb, layered, mesh_target(vertex_output.instance_index), false, false));
     return out;
 }

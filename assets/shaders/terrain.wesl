@@ -322,7 +322,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         color = with_light(pooled_surface_lit(surface_color, position, lit_normal, incoming, gain), surface_color, dynamic);
 }
     }
-    let projected = project(pbr_input, decals, texture, vec4(color, 1.0), TARGET_TERRAIN, true);
+    let projected = project(pbr_input, decals, texture, vec4(color, 1.0), TARGET_TERRAIN, true, false);
     pbr_input.material.base_color = projected;
 
     var out: FragmentOutput;

@@ -11,7 +11,7 @@ import package::p2_render::projector::project;
 import package::p2_render::dynamic_light::dynamic_light;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
-import package::p2_render::modern::{is_modern, is_see_through};
+import package::p2_render::modern::{allows_relief, is_modern, is_see_through};
 import package::p2_render::sun_shadow::{sun_found, sun_index};
 import package::p2_render::shadow_common::world_lookup;
 import package::p2_render::surface::{modern_light, modern_surface, pooled_unlit};
@@ -109,7 +109,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     color = apply_layers_uv(in, color, color.a, pbr_input, layers, base_uv);
     pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, color);
     var out: FragmentOutput;
-    out.color = post_lighting(pbr_input, project(pbr_input, decals, texture, pbr_input.material.base_color, mesh_target(in.instance_index), pooled));
+    out.color = post_lighting(pbr_input, project(pbr_input, decals, texture, pbr_input.material.base_color, mesh_target(in.instance_index), pooled, allows_relief(layers.detail.z)));
     out.color = vec4(out.color.rgb - light_fog, out.color.a);
 @if(POOL_MIRROR)
     out.color.a = 1.0 + mirror;

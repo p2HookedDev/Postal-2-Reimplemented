@@ -15,7 +15,7 @@ import package::p2_render::dynamic_light::{LE_NONE, LE_NON_INCIDENCE};
 import package::p2_render::layer_bindings::{apply_layers_uv, clear_texel, combined_base, divides, lit_color, moved_base_uv, moved_rows, moving_base, post_lighting, transformed_uv, MOVING_BASE};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::color::{to_display, to_linear};
-import package::p2_render::modern::{is_modern, is_see_through, with_light};
+import package::p2_render::modern::{allows_relief, is_modern, is_see_through, with_light};
 import package::p2_render::sun_shadow::{sun_found, sun_index};
 import package::p2_render::surface::modern_surface;
 @if(VISIBILITY_RANGE_DITHER)
@@ -123,7 +123,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
             lit = to_linear(min(to_display(lit) + texture * passes, vec3(1.0)));
         }
     }
-    out.color = post_lighting(pbr_input, project(pbr_input, decals, color.rgb, vec4(lit, layered.a), TARGET_BSP, pooled));
+    out.color = post_lighting(pbr_input, project(pbr_input, decals, color.rgb, vec4(lit, layered.a), TARGET_BSP, pooled, allows_relief(layers.detail.z)));
 @if(POOL_MIRROR)
     out.color.a = 1.0 + mirror;
     return out;

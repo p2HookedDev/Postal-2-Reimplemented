@@ -82,7 +82,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     }
     var out: FragmentOutput;
     let layered = apply_layers_uv(vertex_output, vec4(surface, alpha), base_alpha, pbr_input, layers, base_uv);
-    out.color = post_lighting(pbr_input, project(pbr_input, decals, pbr_input.material.base_color.rgb, layered, TARGET_TERRAIN, true));
+    out.color = post_lighting(pbr_input, project(pbr_input, decals, pbr_input.material.base_color.rgb, layered, TARGET_TERRAIN, true, false));
 @if(POOL_MIRROR)
     out.color.a = 1.0 + mirror;
     return out;

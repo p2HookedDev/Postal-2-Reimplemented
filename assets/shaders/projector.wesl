@@ -3,7 +3,34 @@ import package::p2_render::modern_base::LUMINANCE;
 import bevy_pbr::render::pbr_types::PbrInput;
 import package::p2_render::color::to_display;
 import package::p2_render::color::to_linear;
-import package::p2_render::decal_walk::{DRY_MASK, DRY_SHIFT, DRY_TINT, DecalList, DecalWalk, FADE_MASK, FADE_SHIFT, FB_ALPHA_BLEND, FB_ALPHA_MODULATE, FB_BRIGHTEN, FB_DARKEN, FB_LIQUID, FB_MODULATE, FB_OVERWRITE, FB_TRANSLUCENT, PB_ADD, PB_ALPHA_BLEND, PB_MODULATE, PROJECTOR, decal_texel, decal_walk, next_decal, projector_texel};
+import package::p2_render::decal_walk::{DRY_MASK, DRY_SHIFT, DRY_TINT, DecalList, DecalWalk, FADE_MASK, FADE_SHIFT, FB_ALPHA_BLEND, FB_ALPHA_MODULATE, FB_BRIGHTEN, FB_DARKEN, FB_LIQUID, FB_MODULATE, FB_OVERWRITE, FB_TRANSLUCENT, PB_ADD, PB_ALPHA_BLEND, PB_MODULATE, PROJECTOR, WOUND, decal_texel, decal_walk, next_decal, projector_texel};
+import bevy_pbr::render::mesh_view_bindings::view;
+
+const SINK_OF_WIDTH: f32 = 0.15;
+const SINK_LEAST_FACING: f32 = 0.25;
+
+fn sink(tag: u32, texel: vec4<f32>) -> f32 {
+    let light = dot(texel.rgb, LUMINANCE);
+    switch tag & 0x7u {
+        case FB_MODULATE: { return saturate(1.0 - 2.0 * light); }
+        case FB_ALPHA_BLEND, FB_ALPHA_MODULATE: { return texel.a * (1.0 - light); }
+        case FB_DARKEN: { return light; }
+        default: { return 0.0; }
+    }
+}
+
+@if(CLUSTERED_DECALS_ARE_USABLE)
+fn sunk_uv(walk: DecalWalk) -> vec2<f32> {
+    if (walk.tag & WOUND) != 0u || walk.normal_map_texture_index >= 0 || walk.base_color_texture_index < 0 {
+        return walk.uv;
+    }
+    let ray = normalize(walk.world_position - view.world_position.xyz);
+    let facing = max(-dot(ray, normalize(walk.axis)), SINK_LEAST_FACING);
+    let slide = vec2(dot(ray, walk.u_axis), -dot(ray, walk.v_axis)) * SINK_OF_WIDTH / (length(walk.u_axis) * facing);
+    let first = sink(walk.tag, decal_texel(walk.base_color_texture_index, walk.uv));
+    let second = sink(walk.tag, decal_texel(walk.base_color_texture_index, walk.uv + slide * first));
+    return clamp(walk.uv + slide * 0.5 * (first + second), vec2(0.0), vec2(1.0));
+}
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
 fn next_pasted_decal(walk: ptr<function, DecalWalk>, list: DecalList, pooled: bool) -> bool {
@@ -15,7 +42,7 @@ fn next_pasted_decal(walk: ptr<function, DecalWalk>, list: DecalList, pooled: bo
     return false;
 }
 
-fn project(pbr_input: PbrInput, list: DecalList, texture: vec3<f32>, color: vec4<f32>, surface: u32, pooled: bool) -> vec4<f32> {
+fn project(pbr_input: PbrInput, list: DecalList, texture: vec3<f32>, color: vec4<f32>, surface: u32, pooled: bool, relief: bool) -> vec4<f32> {
     var out = color;
 @if(CLUSTERED_DECALS_ARE_USABLE) {
     var walk = decal_walk(list, pbr_input.world_position.xyz);
@@ -24,7 +51,11 @@ fn project(pbr_input: PbrInput, list: DecalList, texture: vec3<f32>, color: vec4
     var shine = 1.0;
     var drawn = false;
     while next_pasted_decal(&walk, list, pooled) {
-        var texel = projector_texel(pbr_input, walk.tag, walk.base_color_texture_index, walk.axis, walk.uv, surface);
+        var uv = walk.uv;
+        if relief {
+            uv = sunk_uv(walk);
+        }
+        var texel = projector_texel(pbr_input, walk.tag, walk.base_color_texture_index, walk.axis, uv, surface);
         if texel.a < 0.0 {
             continue;
         }

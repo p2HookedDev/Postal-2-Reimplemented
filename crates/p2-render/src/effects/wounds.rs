@@ -276,7 +276,7 @@ mod tests {
     fn a_body_stands_its_wounds_as_blood_and_skips_the_paste() {
         let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/actor_light.wesl"));
         assert!(shader.contains("splat_pool(pbr_input, decals, normal, actor_target(in.instance_index))"));
-        assert!(shader.contains("actor_target(in.instance_index), pooled)"));
+        assert!(shader.contains("actor_target(in.instance_index), pooled, allows_relief("));
     }
 
     #[test]
