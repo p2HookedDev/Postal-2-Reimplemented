@@ -1,3 +1,4 @@
+use bevy::ecs::entity::Entity;
 use bevy::math::UVec2;
 use bevy::window::{Monitor, MonitorSelection, PresentMode, VideoModeSelection, Window, WindowMode};
 use p2_handoff::WindowRequest;
@@ -28,8 +29,14 @@ impl Display {
     }
 }
 
-pub fn apply_window(window: &mut Window, request: &WindowRequest, monitor: Option<&Monitor>, display: usize) {
-    let selection = MonitorSelection::Index(display);
+/// Display 0 is the primary monitor, as in retail.
+pub fn apply_window(window: &mut Window, request: &WindowRequest, monitor: Option<(Entity, &Monitor)>, display: usize) {
+    let selection = match (monitor, display) {
+        (Some((entity, _)), _) => MonitorSelection::Entity(entity),
+        (None, 0) => MonitorSelection::Primary,
+        (None, index) => MonitorSelection::Index(index),
+    };
+    let monitor = monitor.map(|(_, monitor)| monitor);
     window.mode = match (request.fullscreen, request.borderless) {
         (false, _) => WindowMode::Windowed,
         (true, true) => WindowMode::BorderlessFullscreen(selection),

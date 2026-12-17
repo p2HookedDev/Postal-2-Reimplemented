@@ -1132,11 +1132,10 @@ impl<L: LoaderRef> Vm<L> {
             Some('f') => true,
             _ => self.is_fullscreen(),
         };
-        let mut numbers = text.trim_end_matches(['w', 'f']).split('x').map(|n| n.trim().parse::<u32>().ok());
-        let size = match (numbers.next().flatten(), numbers.next().flatten()) {
-            (Some(width), Some(height)) if width > 0 && height > 0 => Some([width, height]),
-            _ => None,
-        };
+        // Numbers read as C's atoi, so the menu's "1920x1080 - 16:9xF" gives 1920 by 1080.
+        let width = u32::try_from(atoi(&text)).unwrap_or(0);
+        let height = text.split_once('x').map_or(0, |(_, rest)| u32::try_from(atoi(rest)).unwrap_or(0));
+        let size = (width > 0 && height > 0).then_some([width, height]);
         if let Some(size) = size {
             self.save_viewport_size(size, fullscreen)?;
         }
@@ -2242,6 +2241,8 @@ MusicVolume=0.5
         run(&mut vm, "SetRes 1280x720x32f");
         assert_eq!(vm.take_commands(|command| matches!(command, HostCommand::Window(_))).collect::<Vec<_>>(), [HostCommand::Window(WindowRequest { size: Some([1280, 720]), fullscreen: true, borderless: true })]);
         assert_eq!(run(&mut vm, "get ini:Engine.Engine.ViewportManager FullscreenViewportY"), "720".into());
+        run(&mut vm, "SetRes 1920x1080 - 16:9xF");
+        assert_eq!(vm.take_commands(|command| matches!(command, HostCommand::Window(_))).collect::<Vec<_>>(), [HostCommand::Window(WindowRequest { size: Some([1920, 1080]), fullscreen: true, borderless: true })]);
         run(&mut vm, "ToggleFullScreen");
         assert_eq!(vm.take_commands(|command| matches!(command, HostCommand::Window(_))).collect::<Vec<_>>(), [HostCommand::Window(WindowRequest { size: None, fullscreen: false, borderless: true })]);
         assert_eq!(run(&mut vm, "GetFullScreen"), "False".into());

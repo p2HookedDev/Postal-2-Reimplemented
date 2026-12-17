@@ -1,10 +1,11 @@
 use bevy::app::{App, AppExit, Plugin, Update};
 use bevy::ecs::change_detection::DetectChangesMut;
-use bevy::ecs::prelude::{MessageWriter, Query, Res, ResMut, Single, With};
+use bevy::ecs::entity::Entity;
+use bevy::ecs::prelude::{Has, MessageWriter, Query, Res, ResMut, Single, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::schedule::common_conditions::resource_exists;
 use bevy::state::prelude::{OnEnter, in_state};
-use bevy::window::{CursorGrabMode, CursorOptions, Monitor, PrimaryWindow, Window, WindowMode};
+use bevy::window::{CursorGrabMode, CursorOptions, Monitor, PrimaryMonitor, PrimaryWindow, Window, WindowMode};
 use bevy_egui::EguiPrimaryContextPass;
 use p2_bevy_host::diagnostics::{spot_check_asked, spot_check_window};
 use p2_bevy_host::map::Session;
@@ -58,10 +59,16 @@ impl Plugin for GameWindowPlugin {
     }
 }
 
+fn display_monitor<'a>(monitors: &'a Query<(Entity, &Monitor, Has<PrimaryMonitor>)>, display: usize) -> Option<(Entity, &'a Monitor)> {
+    let mut all: Vec<_> = monitors.iter().collect();
+    all.sort_by_key(|&(entity, _, primary)| (!primary, entity));
+    all.get(display).map(|&(entity, monitor, _)| (entity, monitor))
+}
+
 fn apply_display(
     mut play: ResMut<Play>,
     mut window: Single<&mut Window, With<PrimaryWindow>>,
-    monitors: Query<&Monitor>,
+    monitors: Query<(Entity, &Monitor, Has<PrimaryMonitor>)>,
     mut settings: ResMut<Settings>,
 ) {
     let Some(world) = play.world_mut() else { return };
@@ -70,7 +77,7 @@ fn apply_display(
         settings.set_if_neq(new);
     }
     if video_modes().is_empty()
-        && let Some(monitor) = monitors.iter().nth(settings.display_number())
+        && let Some((_, monitor)) = display_monitor(&monitors, settings.display_number())
     {
         note_video_modes(monitor);
     }
@@ -79,7 +86,7 @@ fn apply_display(
     }
     if let Some(request) = request.filter(|_| !spot_check_asked()) {
         let display = settings.display_number();
-        apply_window(&mut window, &request, monitors.iter().nth(display), display);
+        apply_window(&mut window, &request, display_monitor(&monitors, display), display);
     }
     let fullscreen = !matches!(window.mode, WindowMode::Windowed);
     let mode = present_mode(settings.flag(settings::USE_VSYNC), fullscreen && settings.flag(settings::USE_TRIPLE_BUFFERING));
