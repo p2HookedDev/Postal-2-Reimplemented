@@ -39,7 +39,7 @@ use bevy::ecs::message::Messages;
 use bevy::ecs::system::{EntityCommands, SystemParam};
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats, Image};
 use bevy::light::cluster::{ClusterConfig, ClusterZConfig, GlobalClusterSettings};
-use bevy::light::{AmbientLight, ShadowFilteringMethod};
+use bevy::light::{AmbientLight, ShadowFilteringMethod, SimulationLightSystems};
 use bevy::render::{ExtractSchedule, Render, RenderApp, RenderSystems};
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::material::AlphaMode;
@@ -133,6 +133,7 @@ impl Plugin for MainViewPlugin {
             .init_resource::<crate::hud::canvas::CanvasPainter>()
             .configure_sets(Update, (MainViewSystems::Apply, MainViewSystems::Camera).chain())
             .add_systems(Startup, (setup, steady_decal_order))
+            .add_systems(PostUpdate, rest_idle_clusters.before(SimulationLightSystems::AssignLightsToClusters))
             .add_systems(Update, (apply_change, follow_msaa).chain().in_set(MainViewSystems::Apply))
             .add_systems(Update, animate_materials.after(MainViewSystems::Camera))
             .add_systems(PostUpdate, sections::mirrored_winding.after(bevy::transform::TransformSystems::Propagate))
@@ -176,6 +177,26 @@ pub struct MainView {
     pub modern: crate::world::modern_view::ModernView,
 }
 
+#[derive(Component)]
+struct IdleClusters(ClusterConfig);
+
+/// Bevy assigns lights and decals to every camera's clusters, drawing or not, so an idle mirror's full grid costs
+/// as much as the scene's.
+fn rest_idle_clusters(mut commands: Commands, mut cameras: Query<(Entity, &Camera, &mut ClusterConfig, Option<&IdleClusters>)>) {
+    for (entity, camera, mut config, idle) in &mut cameras {
+        match (camera.is_active, idle) {
+            (false, None) if !matches!(*config, ClusterConfig::None) => {
+                commands.entity(entity).insert(IdleClusters(*config));
+                *config = ClusterConfig::None;
+            }
+            (true, Some(idle)) => {
+                *config = idle.0;
+                commands.entity(entity).remove::<IdleClusters>();
+            }
+            _ => {}
+        }
+    }
+}
 /// GPU clustering fills decal lists in a changing order, so overlaps flicker; CPU clustering keeps it fixed.
 fn steady_decal_order(settings: Option<ResMut<GlobalClusterSettings>>) {
     if let Some(mut settings) = settings {

@@ -1,3 +1,6 @@
+use bevy::camera::visibility::VisibleEntities;
+use bevy::mesh::Mesh;
+use bevy::pbr::{MeshMaterial3d, StandardMaterial};
 use super::*;
 
 pub struct StageTimingPlugin;
@@ -277,6 +280,115 @@ fn log_scene_counts(
     );
 }
 
+fn log_frame_stats(time: Res<Time<Real>>, mut since: Local<f32>) {
+    if !a_second_passed(&mut since, time.delta_secs()) {
+        return;
+    }
+    *since = 0.0;
+    let (frames, stats) = p2_host::frame_stats::take();
+    for group in p2_host::frame_stats::Group::ALL {
+        let line: Vec<String> = stats.iter().filter(|(stat, ..)| stat.group() == group).map(|(stat, average, most)| format!("{} {average:.1}/{most}", stat.name())).collect();
+        bevy::log::info!("{} a frame (average/most over {frames} render frames): {}", group.name(), line.join(", "));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DrawnKind {
+    Lightmapped,
+    VertexLit,
+    Actor,
+    Terrain,
+    TerrainLayer,
+    Particle,
+    Standard,
+    Other,
+}
+
+impl DrawnKind {
+    const ALL: [Self; 8] = [Self::Lightmapped, Self::VertexLit, Self::Actor, Self::Terrain, Self::TerrainLayer, Self::Particle, Self::Standard, Self::Other];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Lightmapped => "lightmapped",
+            Self::VertexLit => "vertex lit",
+            Self::Actor => "actor",
+            Self::Terrain => "terrain",
+            Self::TerrainLayer => "terrain layer",
+            Self::Particle => "particle",
+            Self::Standard => "standard",
+            Self::Other => "other",
+        }
+    }
+}
+
+type DrawnMaterials = (
+    Has<MeshMaterial3d<p2_render::world::lightmapped::LightmappedMaterial>>,
+    Has<MeshMaterial3d<p2_render::world::mesh_light::MeshLitMaterial>>,
+    Has<MeshMaterial3d<p2_render::lighting::actor_light::ActorLitMaterial>>,
+    Has<MeshMaterial3d<p2_render::world::terrain_material::TerrainMaterial>>,
+    Has<MeshMaterial3d<p2_render::world::terrain_material::TerrainLayerMaterial>>,
+    Has<MeshMaterial3d<p2_render::effects::particle_material::ParticleMaterial>>,
+    Has<MeshMaterial3d<StandardMaterial>>,
+);
+
+fn drawn_kind((lightmapped, vertex_lit, actor, terrain, layer, particle, standard): (bool, bool, bool, bool, bool, bool, bool)) -> DrawnKind {
+    [(lightmapped, DrawnKind::Lightmapped), (vertex_lit, DrawnKind::VertexLit), (actor, DrawnKind::Actor), (terrain, DrawnKind::Terrain), (layer, DrawnKind::TerrainLayer), (particle, DrawnKind::Particle), (standard, DrawnKind::Standard)]
+        .into_iter()
+        .find_map(|(has, kind)| has.then_some(kind))
+        .unwrap_or(DrawnKind::Other)
+}
+
+#[derive(Resource, Clone, Default)]
+struct MeshTriangles(Arc<Mutex<FxHashMap<bevy::asset::AssetId<Mesh>, usize>>>);
+
+const TRIANGLES_EVERY_FRAMES: u32 = 60;
+
+fn count_mesh_triangles(meshes: Res<bevy::render::render_asset::RenderAssets<bevy::render::mesh::RenderMesh>>, shared: Res<MeshTriangles>, mut frames: Local<u32>) {
+    *frames += 1;
+    if !(*frames).is_multiple_of(TRIANGLES_EVERY_FRAMES) {
+        return;
+    }
+    let mut held = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+    held.clear();
+    held.extend(meshes.iter().map(|(id, mesh)| {
+        let corners = match mesh.buffer_info {
+            bevy::render::mesh::RenderMeshBufferInfo::Indexed { count, .. } => count,
+            bevy::render::mesh::RenderMeshBufferInfo::NonIndexed => mesh.vertex_count,
+        };
+        (id, corners as usize / 3)
+    }));
+}
+
+fn log_drawn_kinds(
+    time: Res<Time<Real>>,
+    triangles: Res<MeshTriangles>,
+    drawn: Query<(&ViewVisibility, &Mesh3d, DrawnMaterials)>,
+    cameras: Query<(&Camera, &VisibleEntities, Has<SceneView>, Has<p2_render::world::view::ChildCamera>)>,
+    mut since: Local<f32>,
+) {
+    if !a_second_passed(&mut since, time.delta_secs()) {
+        return;
+    }
+    *since = 0.0;
+    let triangles = triangles.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut counts = [(0usize, 0usize); DrawnKind::ALL.len()];
+    for (visible, mesh, materials) in &drawn {
+        if !visible.get() {
+            continue;
+        }
+        let shown_triangles = triangles.get(&mesh.id()).copied().unwrap_or(0);
+        let at = DrawnKind::ALL.iter().position(|&kind| kind == drawn_kind(materials)).unwrap_or(0);
+        counts[at].0 += 1;
+        counts[at].1 += shown_triangles;
+    }
+    let kinds: Vec<String> = DrawnKind::ALL.iter().zip(counts).filter(|(_, (shown, _))| *shown > 0).map(|(kind, (shown, triangles))| format!("{} {shown} ({}k triangles)", kind.name(), triangles / 1000)).collect();
+    let views: Vec<String> = cameras
+        .iter()
+        .filter(|(camera, ..)| camera.is_active)
+        .map(|(camera, visible, scene, child)| format!("{}#{} {}", if scene { "scene" } else if child { "mirror" } else { "other" }, camera.order, visible.len(std::any::TypeId::of::<Mesh3d>())))
+        .collect();
+    bevy::log::info!("shown meshes by material: {}; meshes each active camera keeps: {}", kinds.join(", "), views.join(", "));
+}
 #[cfg(any(feature = "gpu-timers", debug_assertions))]
 #[derive(Default)]
 struct GpuPassSums {
@@ -357,7 +469,9 @@ impl Plugin for StageTimingPlugin {
             app.add_plugins(p2_render::gpu::frame_timer::FrameTimerPlugin);
             app.add_systems(Update, log_gpu_timing);
         }
-        app.add_systems(Update, (log_stage_timing, log_scene_counts, log_frame_times));
+        let triangles = MeshTriangles::default();
+        app.insert_resource(triangles.clone());
+        app.add_systems(Update, (log_stage_timing, log_scene_counts, log_frame_times, log_frame_stats, log_drawn_kinds));
         #[cfg(feature = "profile")]
         {
             app.world_mut().get_resource_or_init::<FrameTimes>().vm_profile = VmProfile::TickByClass;
@@ -383,7 +497,10 @@ impl Plugin for StageTimingPlugin {
         render.insert_resource(graph_clock);
         render.insert_resource(pass_clock);
         render.insert_resource(draw_groups);
+        render.insert_resource(triangles);
+        render.add_systems(bevy::render::Render, count_mesh_triangles.in_set(Stage::Cleanup));
         render.add_systems(bevy::render::Render, count_draw_groups.after(Stage::PhaseSort).before(Stage::Render));
+        render.add_systems(bevy::render::Render, p2_host::frame_stats::close_frame.after(Stage::Render).before(Stage::Cleanup));
         render.add_systems(
             RenderGraph,
             (

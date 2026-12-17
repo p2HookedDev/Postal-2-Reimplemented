@@ -146,6 +146,7 @@ fn light_around(at: vec2<i32>, spread: f32) -> vec3<f32> {
 fn gather(in: FullscreenOutput) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(in.position.xy);
     let size = vec2<i32>(textureDimensions(depth));
+    let half_size = vec2<i32>(textureDimensions(depth_normal));
     let texel = min(vec2<i32>(pixel * 2u) + corner(), size - 1);
     let surface = textureLoad(depth_normal, pixel, 0).xy;
     let z = bitcast<f32>(surface.x);
@@ -177,14 +178,16 @@ fn gather(in: FullscreenOutput) -> @location(0) vec4<f32> {
             let spread = clamp(2.0 * reach * t / f32(STEPS) * STEP_SPREAD, MIN_SPREAD, MAX_SPREAD);
             for (var j = 0u; j < 2u; j++) {
                 let side = select(-1.0, 1.0, j == 1u);
-                let at = texel + vec2<i32>(round(along * side * pixels));
-                if any(at < vec2(0)) || any(at >= size) {
+                let half_at = vec2<i32>(pixel) + vec2<i32>(round(along * side * pixels * 0.5));
+                if any(half_at < vec2(0)) || any(half_at >= half_size) {
                     continue;
                 }
-                let at_z = textureLoad(depth, at, 0);
+                let other = textureLoad(depth_normal, half_at, 0).xy;
+                let at_z = bitcast<f32>(other.x);
                 if at_z <= 0.0 {
                     continue;
                 }
+                let at = min(half_at * 2 + corner(), size - 1);
                 let delta = view_position(at, at_z) - here;
                 let gap = length(delta);
                 if gap > RADIUS || gap < 1e-3 {
@@ -201,7 +204,7 @@ fn gather(in: FullscreenOutput) -> @location(0) vec4<f32> {
                 if fresh == 0u {
                     continue;
                 }
-                let facing = saturate(dot(view_normal(world_normal(textureLoad(normals, at, 0).xyz)), -toward)) * saturate(dot(normal, toward));
+                let facing = saturate(dot(view_normal(unpack_normal(other.y)), -toward)) * saturate(dot(normal, toward));
                 light += light_around(at, spread) * (f32(countOneBits(fresh)) / SECTORS * facing);
             }
         }

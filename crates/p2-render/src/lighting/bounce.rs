@@ -1,4 +1,5 @@
 use bevy::app::{App, Plugin, PostUpdate};
+use p2_host::frame_stats::{self, Stat};
 use bevy::asset::Handle;
 use bevy::color::LinearRgba;
 use bevy::core_pipeline::FullscreenShader;
@@ -181,6 +182,12 @@ impl SpecializedRenderPipeline for BouncePipeline {
     }
 }
 
+const PREFILTER_SPAN: &str = "bounce/prefilter";
+const DOWNSAMPLE_SPAN: &str = "bounce/downsample";
+const GATHER_SPAN: &str = "bounce/gather";
+const WIDEN_SPAN: &str = "bounce/widen";
+const COMPOSITE_SPAN: &str = "bounce/composite";
+
 fn light_mips(size: UVec2) -> u32 {
     size.max_element().checked_ilog2().map_or(1, |log| log + 1).min(LIGHT_MIPS)
 }
@@ -299,15 +306,29 @@ fn bounce(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(encoder, SPAN);
+    let size = prepared.gathered.texture.size();
+    frame_stats::add(Stat::BounceViews, 1);
+    frame_stats::add(Stat::BounceKiloPixels, u64::from(size.width * size.height) / 1000);
+    frame_stats::add(Stat::BounceMips, groups.mips.len() as u64);
+    let step = diagnostics.time_span(encoder, PREFILTER_SPAN);
     ScreenStep { label: PREFILTER_LABEL, pipeline: prefilter, bind_group: &groups.prefilter }.record(device, encoder, &[first_mip, &prepared.depth_normal.default_view], None, at);
+    step.end(encoder);
+    let step = diagnostics.time_span(encoder, DOWNSAMPLE_SPAN);
     for (mip, bind_group) in smaller_mips.iter().zip(&groups.downsample) {
         ScreenStep { label: DOWNSAMPLE_LABEL, pipeline: downsample, bind_group }.record(device, encoder, &[mip], None, at);
     }
+    step.end(encoder);
     let scale = Some(LinearRgba::rgb(light.0, light.0, light.0));
+    let step = diagnostics.time_span(encoder, GATHER_SPAN);
     ScreenStep { label: GATHER_LABEL, pipeline: gather, bind_group: &groups.gather }.record(device, encoder, &[&prepared.gathered.default_view], scale, at);
+    step.end(encoder);
+    let step = diagnostics.time_span(encoder, WIDEN_SPAN);
     ScreenStep { label: WIDEN_LABEL, pipeline: widen, bind_group: &groups.widen }.record(device, encoder, &[&prepared.widened.default_view], None, at);
+    step.end(encoder);
     let post = target.post_process_write();
+    let step = diagnostics.time_span(encoder, COMPOSITE_SPAN);
     ScreenStep { label: LABEL, pipeline: composite, bind_group: &groups.composite }.record(device, encoder, &[post.destination], None, at);
+    step.end(encoder);
     span.end(encoder);
 }
 

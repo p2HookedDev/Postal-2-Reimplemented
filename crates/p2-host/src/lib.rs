@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod settings;
+pub mod frame_stats;
 pub mod frame_times;
 pub mod trace_sink;
 pub mod game_dir;

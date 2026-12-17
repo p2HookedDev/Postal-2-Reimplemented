@@ -188,8 +188,8 @@ struct FillSun;
 pub(crate) struct StillProp(pub bool);
 
 const PROP_SETTLE_SECONDS: f32 = 2.0;
-const PROP_WAKE_UNITS: f32 = 1.0;
-const PROP_WAKE_RADIANS: f32 = 0.02;
+pub(crate) const PROP_WAKE_UNITS: f32 = 1.0;
+pub(crate) const PROP_WAKE_RADIANS: f32 = 0.02;
 const PLACED_AT_LOAD_SECONDS: f32 = 1.0;
 
 #[derive(Component)]

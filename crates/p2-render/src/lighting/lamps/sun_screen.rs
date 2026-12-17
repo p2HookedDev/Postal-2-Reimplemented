@@ -1,4 +1,5 @@
 use bevy::app::{App, Plugin};
+use p2_host::frame_stats::{self, Stat};
 use bevy::asset::Handle;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::schedule::Core3d;
@@ -172,6 +173,8 @@ fn run_sun_screen(
         pass.set_bind_group(0, view_group, &[offset.offset]);
         pass.set_bind_group(1, book_group, &[]);
         pass.dispatch_workgroups(size.width.div_ceil(GROUP_SIDE), size.height.div_ceil(GROUP_SIDE), 1);
+    frame_stats::add(Stat::SunScreenViews, 1);
+    frame_stats::add(Stat::SunScreenKiloPixels, u64::from(size.width * size.height) / 1000);
     }
     span.end(encoder);
 }

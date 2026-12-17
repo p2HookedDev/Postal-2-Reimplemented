@@ -381,9 +381,14 @@ fn warm_particles(
 ) {
     let fresh = std::mem::take(&mut *SPECIALIZED.lock().unwrap_or_else(PoisonError::into_inner));
     let old_bases = bases.len();
+    let holding = !world.get_resource::<CompilingPipelines>().is_some_and(CompilingPipelines::shown);
+    let plain = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::MOTION_VECTOR_PREPASS | MeshPipelineKey::DEFERRED_PREPASS | MeshPipelineKey::DISTANCE_FOG;
     for (mesh_key, layout, key) in &fresh {
-        if key.shape == ParticleShape::Sprites && !bases.iter().any(|(base_key, base_layout)| base_key == mesh_key && base_layout == layout) {
-            bases.push((*mesh_key, layout.clone()));
+        let views = [*mesh_key, *mesh_key - plain];
+        for view_key in views.into_iter().take(if holding { 2 } else { 1 }) {
+            if key.shape == ParticleShape::Sprites && !bases.iter().any(|(base_key, base_layout)| *base_key == view_key && base_layout == layout) {
+                bases.push((view_key, layout.clone()));
+            }
         }
     }
     let old_wanted = wanted.len();
@@ -392,7 +397,6 @@ fn warm_particles(
             wanted.push(key);
         }
     }
-    let holding = !world.get_resource::<CompilingPipelines>().is_some_and(CompilingPipelines::shown);
     let new_bases = bases[old_bases..].iter().flat_map(|base| wanted.iter().map(move |&key| (base, key)));
     let new_wanted = bases[..old_bases].iter().flat_map(|base| wanted[old_wanted..].iter().map(move |&key| (base, key)));
     let looks: Vec<SpecializedParticle> = new_bases.chain(new_wanted).filter(|_| holding).map(|((mesh_key, layout), key)| (*mesh_key, layout.clone(), key)).collect();

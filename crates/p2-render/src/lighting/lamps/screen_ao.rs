@@ -1,4 +1,5 @@
 use bevy::app::{App, Plugin, PostUpdate};
+use p2_host::frame_stats::{self, Stat};
 use bevy::asset::Handle;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::schedule::Core3d;
@@ -350,6 +351,8 @@ pub(super) fn shade_ao(
             pass.set_pipeline(compute);
             pass.set_bind_group(0, group, offsets);
             pass.dispatch_workgroups(pixels.x.div_ceil(side), pixels.y.div_ceil(side), 1);
+    frame_stats::add(Stat::AoViews, 1);
+    frame_stats::add(Stat::AoKiloPixels, u64::from(pixels.x * pixels.y) / 1000);
         };
         let (half, params_at) = (prepared.half, [prepared.params]);
         run(pyramid, &groups.pyramid, &params_at, half, PYRAMID_SIDE * 2);

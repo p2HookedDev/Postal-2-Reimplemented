@@ -412,3 +412,17 @@ fn the_fog_clear_fades_in_from_black_and_back_out_to_the_default_clear() {
     assert_eq!(blend_clear(Some(fog), None, 1.0), None);
     assert!(blend_clear(Some(fog), None, 0.5).is_some());
 }
+
+#[test]
+fn an_idle_camera_keeps_no_clusters_and_takes_its_own_back_when_it_draws_again() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = bevy::ecs::world::World::new();
+    let camera = world.spawn((Camera { is_active: false, ..Default::default() }, world_clusters())).id();
+    let rest = |world: &mut bevy::ecs::world::World| world.run_system_once(rest_idle_clusters).expect("the system runs");
+    rest(&mut world);
+    assert!(matches!(world.get::<ClusterConfig>(camera), Some(ClusterConfig::None)));
+    world.get_mut::<Camera>(camera).expect("a camera").is_active = true;
+    rest(&mut world);
+    assert!(matches!(world.get::<ClusterConfig>(camera), Some(ClusterConfig::FixedZ { total: 1536, .. })));
+    assert!(world.get::<IdleClusters>(camera).is_none());
+}

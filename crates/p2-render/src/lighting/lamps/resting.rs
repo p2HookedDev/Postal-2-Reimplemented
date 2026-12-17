@@ -6,6 +6,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::image::Image;
 use bevy::material::AlphaMode;
 use bevy::math::Vec3;
+use bevy::time::{Real, Time};
 use bevy::mesh::Mesh3d;
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::render::extract_resource::ExtractResource;
@@ -16,6 +17,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{Lamp, LampAtlas, Placed};
 use super::mover_pick::{lit_lamps, strongest_lamp, world_min_max};
 use super::movers::{MoverCaster, SectionCasts, SectionChanges};
+use crate::modern::{PROP_WAKE_RADIANS, PROP_WAKE_UNITS};
 use crate::world::components::{FollowActor, FollowBone, RESTING_PROP_LAYER, StaticActor, StaticMeshLod, SunCasts, SunShadow};
 
 #[derive(Resource, Clone, Default, ExtractResource)]
@@ -44,10 +46,129 @@ fn casts_at_rest(level: Option<usize>, hidden: bool, actor_shown: bool) -> bool 
     }
 }
 
+/// A prop at rest casts from where it was listed, so physics jitter under the wake distance does not redraw every
+/// lamp face it touches each frame.
+fn at_rest(listed: &GlobalTransform, now: &GlobalTransform) -> bool {
+    listed.translation().distance(now.translation()) <= PROP_WAKE_UNITS && listed.rotation().angle_between(now.rotation()) <= PROP_WAKE_RADIANS
+}
 fn drained<T: Component>(removed: &mut RemovedComponents<T>, follower: &impl Fn(Entity) -> bool) -> bool {
     removed.read().fold(false, |any, entity| any | follower(entity))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PropChange {
+    Added,
+    Removed,
+    Moved,
+    Lamp,
+    Mesh,
+    Cut,
+}
+
+impl PropChange {
+    const ALL: [Self; 6] = [Self::Added, Self::Removed, Self::Moved, Self::Lamp, Self::Mesh, Self::Cut];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Removed => "removed",
+            Self::Moved => "moved",
+            Self::Lamp => "lamp",
+            Self::Mesh => "mesh",
+            Self::Cut => "cut",
+        }
+    }
+
+    fn of(was: &RestingProp, now: &RestingProp) -> Option<Self> {
+        if was.caster.mesh != now.caster.mesh {
+            Some(Self::Mesh)
+        } else if was.caster.world_from_mesh != now.caster.world_from_mesh {
+            Some(Self::Moved)
+        } else if was.light != now.light {
+            Some(Self::Lamp)
+        } else if was.caster.cut != now.caster.cut {
+            Some(Self::Cut)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct RestingLog {
+    since: f32,
+    listed: u32,
+    changed: u32,
+    kinds: [u32; PropChange::ALL.len()],
+    farthest: f32,
+    by_prop: FxHashMap<Entity, (PropChange, u32, Vec3, Option<u32>)>,
+}
+
+impl RestingLog {
+    fn compare(&mut self, was: &[RestingProp], now: &[RestingProp], actor_of: impl Fn(Entity) -> Option<u32>) {
+        self.listed += 1;
+        let mut changed = false;
+        let mut note = |log: &mut Self, prop: &RestingProp, kind: PropChange| {
+            changed = true;
+            log.kinds[PropChange::ALL.iter().position(|&at| at == kind).unwrap_or(0)] += 1;
+            log.by_prop.entry(prop.entity).or_insert((kind, 0, prop.center, actor_of(prop.entity))).1 += 1;
+        };
+        let (mut a, mut b) = (was.iter().peekable(), now.iter().peekable());
+        loop {
+            match (a.peek(), b.peek()) {
+                (Some(old), Some(new)) if old.entity == new.entity => {
+                    if let Some(kind) = PropChange::of(old, new) {
+                        self.farthest = self.farthest.max(old.caster.world_from_mesh.w_axis.distance(new.caster.world_from_mesh.w_axis));
+                        note(self, new, kind);
+                    }
+                    a.next();
+                    b.next();
+                }
+                (Some(old), Some(new)) if old.entity < new.entity => {
+                    note(self, old, PropChange::Removed);
+                    a.next();
+                }
+                (_, Some(new)) => {
+                    note(self, new, PropChange::Added);
+                    b.next();
+                }
+                (Some(old), None) => {
+                    note(self, old, PropChange::Removed);
+                    a.next();
+                }
+                (None, None) => break,
+            }
+        }
+        self.changed += u32::from(changed);
+    }
+
+    const EXAMPLES: usize = 5;
+
+    fn report(&mut self, delta: f32) {
+        self.since += delta;
+        if self.since < 1.0 {
+            return;
+        }
+        let kinds: Vec<String> = PropChange::ALL.iter().zip(self.kinds).filter(|(_, count)| *count > 0).map(|(kind, count)| format!("{} {count}", kind.name())).collect();
+        let mut props: Vec<_> = self.by_prop.iter().collect();
+        props.sort_unstable_by_key(|(_, (.., count, _, _))| std::cmp::Reverse(*count));
+        let examples: Vec<String> = props
+            .iter()
+            .take(Self::EXAMPLES)
+            .map(|(entity, (kind, count, at, actor))| format!("{entity} actor {actor:?} {} x{count} at ({:.0}, {:.0}, {:.0})", kind.name(), at.x, at.y, at.z))
+            .collect();
+        bevy::log::info!(
+            "still props: listed {} times, changed {} times; changes: {}; most moved {:.4}; {} props changed, most often: {}",
+            self.listed,
+            self.changed,
+            kinds.join(", "),
+            self.farthest,
+            self.by_prop.len(),
+            examples.join("; ")
+        );
+        *self = Self::default();
+    }
+}
 #[derive(SystemParam)]
 pub(super) struct RestingChanges<'w, 's> {
     changed: Query<
@@ -61,7 +182,7 @@ pub(super) struct RestingChanges<'w, 's> {
             Or<(Changed<Mesh3d>, Changed<Aabb>, Changed<RenderLayers>, Changed<Visibility>, Changed<FollowActor>, Changed<FollowBone>, Changed<StaticMeshLod>)>,
         ),
     >,
-    moved: Query<'w, 's, &'static RenderLayers, (Or<(With<FollowActor>, With<FollowBone>)>, Without<StaticActor>, Without<SkinnedMesh>, Changed<GlobalTransform>)>,
+    moved: Query<'w, 's, (Entity, &'static RenderLayers, &'static GlobalTransform), (Or<(With<FollowActor>, With<FollowBone>)>, Without<StaticActor>, Without<SkinnedMesh>, Changed<GlobalTransform>)>,
     joined: Query<'w, 's, (), (Or<(With<FollowActor>, With<FollowBone>)>, Or<(Added<StaticActor>, Added<SkinnedMesh>)>)>,
     taken: (
         RemovedComponents<'w, 's, Mesh3d>,
@@ -78,7 +199,7 @@ pub(super) struct RestingChanges<'w, 's> {
 }
 
 impl RestingChanges<'_, '_> {
-    fn any(&mut self, resting: &RenderLayers, used: &FxHashMap<UntypedAssetId, Option<(AlphaMode, Option<AssetId<Image>>)>>, follower: &impl Fn(Entity) -> bool) -> bool {
+    fn any(&mut self, resting: &RenderLayers, used: &FxHashMap<UntypedAssetId, Option<(AlphaMode, Option<AssetId<Image>>)>>, follower: &impl Fn(Entity) -> bool, poses: &FxHashMap<Entity, GlobalTransform>) -> bool {
         let (mesh, aabb, layer, seen, actor, bone, lod, fixed, skinned) = &mut self.taken;
         let taken = [
             drained(mesh, follower),
@@ -92,7 +213,7 @@ impl RestingChanges<'_, '_> {
             drained(skinned, follower),
         ]
         .contains(&true);
-        let moved = self.moved.iter().any(|layers| layers.intersects(resting));
+        let moved = self.moved.iter().any(|(entity, layers, placed)| layers.intersects(resting) && !poses.get(&entity).is_some_and(|pose| at_rest(pose, placed)));
         taken | self.materials.any(used, follower) | moved | !self.changed.is_empty() | !self.joined.is_empty()
     }
 }
@@ -108,11 +229,13 @@ pub(super) fn list_resting_props(
     mut held: ResMut<RestingProps>,
     (mut next, mut used, mut walked, mut listed_sun): (Local<Vec<RestingProp>>, Local<FxHashMap<UntypedAssetId, Option<(AlphaMode, Option<AssetId<Image>>)>>>, Local<FxHashSet<Entity>>, Local<Option<Vec3>>),
     (atlas, suns, lamps): (Res<LampAtlas>, Query<(&GlobalTransform, &SunCasts), With<SunShadow>>, Query<(&Transform, &Placed), With<Lamp>>),
+    (time, mut log, mut poses): (Res<Time<Real>>, Local<RestingLog>, Local<FxHashMap<Entity, GlobalTransform>>),
 ) {
+    log.report(time.delta_secs());
     let resting = RenderLayers::layer(RESTING_PROP_LAYER);
     let toward_sun = suns.iter().filter(|_| atlas.image.is_some()).find(|(_, casts)| casts.0).map(|(place, _)| place.back().as_vec3()).filter(|toward| toward.y > 0.0);
     let sun_moved = std::mem::replace(&mut *listed_sun, toward_sun) != toward_sun;
-    if !changes.any(&resting, &used, &|entity| walked.contains(&entity) || meshes.contains(entity)) && !atlas.is_changed() && !sun_moved {
+    if !changes.any(&resting, &used, &|entity| walked.contains(&entity) || meshes.contains(entity), &poses) && !atlas.is_changed() && !sun_moved {
         return;
     }
     let lit = lit_lamps(lamps.iter());
@@ -123,6 +246,7 @@ pub(super) fn list_resting_props(
     let shown: FxHashSet<_> = meshes.iter().filter(|&(.., seen, _, lod)| lod.is_some() && !hidden(seen)).filter_map(|(.., follow, _)| Some(follow?.actor)).collect();
     next.clear();
     used.clear();
+    let mut kept = FxHashMap::default();
     for (entity, mesh, aabb, placed, layers, seen, follow, lod) in &meshes {
         let actor_shown = follow.is_some_and(|follow| shown.contains(&follow.actor));
         if !layers.intersects(&resting) || !casts_at_rest(lod.map(|lod| lod.level), hidden(seen), actor_shown) {
@@ -130,12 +254,16 @@ pub(super) fn list_resting_props(
         }
         used.extend(section_casts.materials(entity));
         let Some(cut) = section_casts.of(entity) else { continue };
-        let (min, max) = world_min_max(aabb, placed);
+        let placed = poses.get(&entity).copied().filter(|pose| at_rest(pose, placed)).unwrap_or(*placed);
+        kept.insert(entity, placed);
+        let (min, max) = world_min_max(aabb, &placed);
         let caster = MoverCaster { mesh: mesh.0.id(), world_from_mesh: placed.to_matrix(), joints: None, mover: 0, cut };
         let (center, half) = ((min + max) * 0.5, (max - min) * 0.5);
         next.push(RestingProp { entity, caster, center, half, light: light_of(center, half) });
     }
+    *poses = kept;
     next.sort_unstable_by_key(|prop| prop.entity);
+    log.compare(&held.0, &next, |entity| meshes.get(entity).ok().and_then(|(.., follow, _)| follow).map(|follow| follow.actor.0));
     if held.0 != *next {
         std::mem::swap(&mut held.0, &mut next);
     }
@@ -151,5 +279,15 @@ mod tests {
         assert!(casts_at_rest(Some(0), true, true), "its own mesh casts while the eye's distance shows a coarser level");
         assert!(!casts_at_rest(Some(1), false, true), "a coarser level never casts");
         assert!(!casts_at_rest(Some(0), true, false), "a hidden actor casts nothing");
+    }
+
+    #[test]
+    fn a_prop_jittering_under_the_wake_distance_stays_where_it_was_listed() {
+        use bevy::math::Quat;
+        let listed = GlobalTransform::from_xyz(100.0, 0.0, 0.0);
+        let jittered = GlobalTransform::from(Transform::from_xyz(100.0 + PROP_WAKE_UNITS * 0.5, 0.0, 0.0).with_rotation(Quat::from_rotation_y(PROP_WAKE_RADIANS * 0.5)));
+        assert!(at_rest(&listed, &jittered));
+        assert!(!at_rest(&listed, &GlobalTransform::from_xyz(100.0 + PROP_WAKE_UNITS * 2.0, 0.0, 0.0)));
+        assert!(!at_rest(&listed, &GlobalTransform::from(Transform::from_xyz(100.0, 0.0, 0.0).with_rotation(Quat::from_rotation_y(PROP_WAKE_RADIANS * 2.0)))));
     }
 }

@@ -29,6 +29,7 @@ use super::atlas::{FACE_AXES, LampBake, LampCasters, MaskedRange, NEAR, SunNear,
 use crate::world::world_pass::WorldSeenZones;
 use super::cube_atlas::{SMALLEST_SIDE, Shelves, Tile, held_side, mover_radius, place_all, screen_radius, sphere_in_view};
 use super::movers::{MoverCaster, MoverCasts, MoverLit};
+use p2_host::frame_stats::{self, Stat};
 use super::resting::{RestingProp, RestingProps};
 use super::book::SquareRecord;
 use super::cells::Buckets;
@@ -584,9 +585,18 @@ fn group_casts(casts: &[Cast], draws: usize, records: &mut Vec<[u32; 2]>, runs: 
     *records = grouped.items;
 }
 
-#[expect(clippy::too_many_arguments, reason = "one render pass, its target and everything it binds")]
+fn atlas_pass<'a>(encoder: &'a mut CommandEncoder, device: &RenderDevice, target: &'a GpuImage) -> TrackedRenderPass<'a> {
+    let pass = encoder.begin_render_pass(&RenderPassDescriptor {
+        label: Some(LABEL),
+        color_attachments: &[Some(RenderPassColorAttachment { view: &target.texture_view, depth_slice: None, resolve_target: None, ops: Operations { load: LoadOp::Load, store: StoreOp::Store } })],
+        ..Default::default()
+    });
+    TrackedRenderPass::new(device, pass)
+}
+
+#[expect(clippy::too_many_arguments, reason = "the clear and draw passes, their target and everything they bind")]
 fn draw_tiles(
-    encoder: &mut CommandEncoder,
+    (encoder, recorder): (&mut CommandEncoder, Option<&DiagnosticsRecorder>),
     device: &RenderDevice,
     target: &GpuImage,
     clear: &RenderPipeline,
@@ -596,29 +606,34 @@ fn draw_tiles(
     joints: Option<&BindGroup>,
     (empty, images): (&BindGroup, &FxHashMap<AssetId<Image>, (TextureViewId, BindGroup)>),
 ) {
-    let pass = encoder.begin_render_pass(&RenderPassDescriptor {
-        label: Some(LABEL),
-        color_attachments: &[Some(RenderPassColorAttachment { view: &target.texture_view, depth_slice: None, resolve_target: None, ops: Operations { load: LoadOp::Load, store: StoreOp::Store } })],
-        ..Default::default()
-    });
-    let mut pass = TrackedRenderPass::new(device, pass);
     let aim_at = |pass: &mut TrackedRenderPass, tile_at: usize| {
         let ((x, y), side) = (corners[tile_at], sides[tile_at]);
         pass.set_viewport(x as f32, y as f32, side as f32, side as f32, 0.0, 1.0);
         pass.set_scissor_rect(x, y, side, side);
     };
-    pass.set_render_pipeline(clear);
-    pass.set_bind_group(0, records, &[]);
-    match placing {
-        Placing::Viewports => {
-            for tile_at in 0..corners.len() {
-                aim_at(&mut pass, tile_at);
-                pass.draw(0..3, 0..1);
+    frame_stats::add(Stat::TilesCleared, corners.len() as u64);
+    frame_stats::add(Stat::KiloTexelsCleared, sides.iter().map(|&side| u64::from(side).pow(2)).sum::<u64>() / 1000);
+    let cleared = recorder.time_span(encoder, CLEAR_SPAN);
+    {
+        let mut pass = atlas_pass(encoder, device, target);
+        pass.set_render_pipeline(clear);
+        pass.set_bind_group(0, records, &[]);
+        match placing {
+            Placing::Viewports => {
+                for tile_at in 0..corners.len() {
+                    aim_at(&mut pass, tile_at);
+                    pass.draw(0..3, 0..1);
+                }
             }
+            Placing::ClipDistances => pass.draw(0..3, 0..corners.len() as u32),
         }
-        Placing::ClipDistances => pass.draw(0..3, 0..corners.len() as u32),
     }
+    cleared.end(encoder);
+    let drawn = recorder.time_span(encoder, DRAW_SPAN);
+    let mut pass = atlas_pass(encoder, device, target);
+    pass.set_bind_group(0, records, &[]);
     let mut aimed = None;
+    let mut vertices_drawn = 0u64;
     for run in runs {
         let draw = &draws[run.draw as usize];
         pass.set_render_pipeline(draw.pipeline);
@@ -638,6 +653,8 @@ fn draw_tiles(
         let (vertices, range) = &draw.vertices;
         pass.set_vertex_buffer(0, vertices.slice(..));
         let instances = run.instances.clone();
+        let per_instance = draw.indices.as_ref().map_or(range.len(), |(_, _, indexed)| indexed.len());
+        vertices_drawn += (per_instance * instances.len()) as u64;
         match &draw.indices {
             Some((indices, format, indexed)) => {
                 pass.set_index_buffer(indices.slice(..), *format);
@@ -646,8 +663,14 @@ fn draw_tiles(
             None => pass.draw(range.clone(), instances),
         }
     }
+    drop(pass);
+    drawn.end(encoder);
+    frame_stats::add(Stat::AtlasDrawCalls, runs.len() as u64);
+    frame_stats::add(Stat::KiloAtlasVertices, vertices_drawn / 1000);
 }
 
+const CLEAR_SPAN: &str = "lamp_shadows/clear";
+const DRAW_SPAN: &str = "lamp_shadows/draw";
 const CUBE_TEXELS_A_FRAME: u64 = 6 * 2048 * 2048;
 const OVERSAMPLE: f32 = 2.0;
 const CUBE_LOADING_FRAMES: u32 = 30;
@@ -812,7 +835,8 @@ impl CubeAtlasState {
         let held = &self.held;
         let mut faces: Vec<(u32, u8, Tile)> = self.retry.drain(..).filter(|&(lamp, _, tile)| held.iter().any(|&(kept, at)| kept == lamp && at == tile)).collect();
         if changed.any() {
-            let face_mask = |lamp: u32, center: Vec3, half: Vec3| {
+            frame_stats::add(Stat::LampFacesRetried, faces.len() as u64);
+        let face_mask = |lamp: u32, center: Vec3, half: Vec3| {
                 let Some(casters) = bake.casters(lamp) else { return 0u8 };
                 let view = TileView::Lamp { at: Vec3::from(casters.position), radius: casters.radius };
                 (0..6u8).filter(|&face| view.rect(face, center, half).is_some()).fold(0, |mask, face| mask | 1 << face)
@@ -825,6 +849,7 @@ impl CubeAtlasState {
                 for lit in lits.filter(|lit| self.published.contains_key(&lit.lamp)) {
                     *shaded.entry(lit.lamp).or_default() |= face_mask(lit.lamp, lit.center, lit.half);
                 }
+                frame_stats::add(Stat::MoversChanged, sigs.iter().filter(|&(mover, sig)| self.mover_sigs.get(mover) != Some(sig)).count() as u64);
                 self.moved = sigs.keys().chain(self.mover_sigs.keys()).copied().filter(|&mover| moved(mover, &self.mover_sigs)).collect();
                 self.prev_lits.clone_from(&movers.lit);
                 self.mover_sigs = sigs;
@@ -841,6 +866,8 @@ impl CubeAtlasState {
             for (&lamp, &tile) in &self.published {
                 let movers_mask = was(&shaded, lamp);
                 let props_mask = if changed.resting { was(&propped, lamp) | was(&self.propped, lamp) } else { 0 };
+                frame_stats::add(Stat::LampFacesForMovers, u64::from(movers_mask.count_ones()));
+                frame_stats::add(Stat::LampFacesForProps, u64::from((props_mask & !movers_mask).count_ones()));
                 let mask = movers_mask | props_mask;
                 faces.extend((0..6u8).filter(|face| mask >> face & 1 != 0).map(|face| (lamp, face, tile)));
             }
@@ -860,6 +887,7 @@ impl CubeAtlasState {
             }
             let take = taken.contains(&lamp);
             if take {
+                frame_stats::add(Stat::LampFacesNew, 1);
                 faces.push((lamp, face, tile));
             }
             !take
@@ -925,6 +953,7 @@ pub(super) fn draw_cube_atlas(
             compiling.set_shadow_work(pending);
         }
     };
+    let _timed = frame_stats::timed(Stat::AtlasCpuMicros);
     let cube = &mut *cube;
     // Before any early return: a change seen on a frame that draws nothing must still relist the resting bodies.
     cube.bodies.resting_listed &= !resting.is_changed();
@@ -1008,6 +1037,7 @@ pub(super) fn draw_cube_atlas(
         };
         let moved = cube.sun[at] != Some(view);
         if moved {
+            frame_stats::add(Stat::SunStillTiles, 1);
             let tile_at = match at {
                 SKY_SQUARE => frame.add_tile(view, 0, (SKY_TILE.0 * sun_side / 2, SKY_TILE.1 * sun_side / 2), sun_side / 2),
                 at if at > SKY_SQUARE => frame.add_tile(view, 0, giant_tile(at, sun_side, Tiled::Still), sun_side),
@@ -1060,6 +1090,7 @@ pub(super) fn draw_cube_atlas(
         }
         let tile_at = if at > SKY_SQUARE { frame.add_tile(view, 0, giant_tile(at, sun_side, Tiled::Movers), sun_side) } else { frame.add_tile(view, 0, (at as u32 * sun_side / 2, 2 * sun_side), sun_side / 2) };
         cube.sun_retry &= !bit;
+        frame_stats::add(Stat::SunMoverTiles, 1);
         cube.square_movers.insert(at, shading.clone());
         for mover in shading {
             let first = by_mover.partition_point(|&caster| movers.casters[caster].mover < mover);
@@ -1095,6 +1126,11 @@ pub(super) fn draw_cube_atlas(
     retry.dedup();
     cube.retry = retry;
     let TileDraws { kinds, views: tile_list, corners, sides, mut runs, mut casts, .. } = frame;
+    frame_stats::add(Stat::AtlasDraws, 1);
+    frame_stats::add(Stat::MoverCasts, mover_casts as u64);
+    frame_stats::add(Stat::PropCasts, (casts.len() - mover_casts) as u64);
+    frame_stats::add(Stat::MoverCasters, movers.casters.len() as u64);
+    frame_stats::add(Stat::LitMoverLamps, movers.lit.len() as u64);
     cube.bodies.gather(&mut casts[..mover_casts], &movers, &resting.0);
     let mut records = Vec::new();
     match layouts.placing {
@@ -1119,7 +1155,7 @@ pub(super) fn draw_cube_atlas(
     let empty = empty_group.get_or_insert_with(|| device.create_bind_group(None, &cache.get_bind_group_layout(&layouts.empty), &[]));
     let (encoder, recorder) = (stage.encoder(&device), recorder.as_deref());
     let span = recorder.time_span(encoder, LAMP_SHADOW_SPAN);
-    draw_tiles(encoder, &device, target, clear, (layouts.placing, &corners, &sides), (&kinds.list, &runs), group, joint_group, (empty, image_groups));
+    draw_tiles((encoder, recorder), &device, target, clear, (layouts.placing, &corners, &sides), (&kinds.list, &runs), group, joint_group, (empty, image_groups));
     span.end(encoder);
     cube.mark_drawn(&faces);
     report(cold + cube.waiting.len() + cube.retry.len() + cube.sun_retry.count_ones() as usize);
