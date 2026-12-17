@@ -79,7 +79,7 @@ use crate::lighting::lamps::book_binding::follow_atlas_binding;
 pub const LAMP_SHADOW_SPAN: &str = "lamp_shadows";
 const MOST_ATLAS_WIDTH: u32 = 16384;
 const MOST_ATLAS_HEIGHT: u32 = 32768;
-const LARGEST_TILE_SIDE: u32 = 2048;
+const LARGEST_TILE_SIDE: u32 = 1024;
 
 const LAMP_SEEN_RADII: f32 = 30.0;
 pub(crate) fn place(light: &MeshLight, origin: Vec3) -> Transform {

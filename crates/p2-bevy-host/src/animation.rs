@@ -65,6 +65,7 @@ impl Plugin for AnimationPlugin {
                 PostUpdate,
                 (
                     skinned_bounds.in_set(VisibilitySystems::CalculateBounds).after(TransformSystems::Propagate).after(calculate_bounds),
+                    (vertex_mesh::freeze_bounds, vertex_mesh::refit_swapped).in_set(VisibilitySystems::CalculateBounds).after(calculate_bounds),
                     publish_liquid_movers.after(TransformSystems::Propagate).before(body_kicks),
                     publish_player_bob.before(body_kicks),
                 ),

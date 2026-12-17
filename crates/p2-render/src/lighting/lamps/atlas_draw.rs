@@ -28,7 +28,7 @@ use super::{LAMP_SHADOW_SPAN, LampAtlas};
 use super::atlas::{FACE_AXES, LampBake, LampCasters, MaskedRange, NEAR, SunNear, eye_fade};
 use crate::world::world_pass::WorldSeenZones;
 use super::cube_atlas::{SMALLEST_SIDE, Shelves, Tile, held_side, mover_radius, place_all, screen_radius, sphere_in_view};
-use super::movers::{MoverCaster, MoverCasts};
+use super::movers::{MoverCaster, MoverCasts, MoverLit};
 use super::resting::{RestingProp, RestingProps};
 use super::book::SquareRecord;
 use super::cells::Buckets;
@@ -676,7 +676,11 @@ pub(super) struct CubeAtlasState {
     bodies: Bodies,
     joints: Option<Buffer>,
     joints_group: Option<(BufferId, BindGroup)>,
-    shaded: FxHashMap<u32, u8>,
+    prev_lits: Vec<MoverLit>,
+    mover_sigs: FxHashMap<u32, u64>,
+    moved: rustc_hash::FxHashSet<u32>,
+    square_movers: FxHashMap<usize, Vec<u32>>,
+    propped: FxHashMap<u32, u8>,
     retry: Vec<(u32, u8, Tile)>,
     sun: [Option<TileView>; ALL_SQUARES],
     sun_near: [SunNear; ALL_SQUARES],
@@ -708,7 +712,7 @@ impl CubeAtlasState {
     fn start(&mut self, bake: usize, band: (u32, u32, u32), largest: u32) {
         *self = Self { bake, band, shelves: Some(Shelves::new(band.1, band.0, band.2, largest)), ..std::mem::take(self) };
         (self.frames, self.held, self.sides, self.waiting, self.drawn, self.published, self.seen) = Default::default();
-        (self.bodies, self.shaded, self.retry, self.sun, self.sun_drawn, self.sun_movers, self.sun_retry, self.giants) = Default::default();
+        (self.bodies, self.prev_lits, self.mover_sigs, self.moved, self.square_movers, self.propped, self.retry, self.sun, self.sun_drawn, self.sun_movers, self.sun_retry, self.giants) = Default::default();
     }
 
     fn pick(&mut self, bake: &LampBake, view: &ExtractedView, top: u32, shading: &[(u32, Vec3)], (zones, seen): (&[[u32; 8]], [u32; 8])) {
@@ -804,32 +808,45 @@ impl CubeAtlasState {
         }
     }
 
-    fn faces_due(&mut self, bake: &LampBake, movers: &MoverCasts, resting: &[RestingProp], changed: bool) -> Vec<(u32, u8, Tile)> {
+    fn faces_due(&mut self, bake: &LampBake, movers: &MoverCasts, resting: &[RestingProp], changed: Changed) -> Vec<(u32, u8, Tile)> {
         let held = &self.held;
         let mut faces: Vec<(u32, u8, Tile)> = self.retry.drain(..).filter(|&(lamp, _, tile)| held.iter().any(|&(kept, at)| kept == lamp && at == tile)).collect();
-        // Drawn again, static casters and all, when what shades a face changed.
-        if changed {
+        if changed.any() {
             let face_mask = |lamp: u32, center: Vec3, half: Vec3| {
                 let Some(casters) = bake.casters(lamp) else { return 0u8 };
                 let view = TileView::Lamp { at: Vec3::from(casters.position), radius: casters.radius };
                 (0..6u8).filter(|&face| view.rect(face, center, half).is_some()).fold(0, |mask, face| mask | 1 << face)
             };
             let mut shaded: FxHashMap<u32, u8> = FxHashMap::default();
-            for lit in movers.lit.iter().filter(|lit| self.published.contains_key(&lit.lamp)) {
-                *shaded.entry(lit.lamp).or_default() |= face_mask(lit.lamp, lit.center, lit.half);
+            if changed.movers {
+                let sigs = mover_signatures(movers);
+                let moved = |mover: u32, before: &FxHashMap<u32, u64>| sigs.get(&mover) != before.get(&mover);
+                let lits = movers.lit.iter().filter(|lit| moved(lit.mover, &self.mover_sigs)).chain(self.prev_lits.iter().filter(|lit| moved(lit.mover, &self.mover_sigs)));
+                for lit in lits.filter(|lit| self.published.contains_key(&lit.lamp)) {
+                    *shaded.entry(lit.lamp).or_default() |= face_mask(lit.lamp, lit.center, lit.half);
+                }
+                self.moved = sigs.keys().chain(self.mover_sigs.keys()).copied().filter(|&mover| moved(mover, &self.mover_sigs)).collect();
+                self.prev_lits.clone_from(&movers.lit);
+                self.mover_sigs = sigs;
             }
-            for prop in resting {
+            let mut propped: FxHashMap<u32, u8> = FxHashMap::default();
+            for prop in resting.iter().filter(|_| changed.resting) {
                 if let Some(lamp) = prop.light.lamp
                     && self.published.contains_key(&lamp)
                 {
-                    *shaded.entry(lamp).or_default() |= face_mask(lamp, prop.center, prop.half);
+                    *propped.entry(lamp).or_default() |= face_mask(lamp, prop.center, prop.half);
                 }
             }
+            let was = |held: &FxHashMap<u32, u8>, lamp: u32| held.get(&lamp).copied().unwrap_or(0);
             for (&lamp, &tile) in &self.published {
-                let mask = shaded.get(&lamp).copied().unwrap_or(0) | self.shaded.get(&lamp).copied().unwrap_or(0);
+                let movers_mask = was(&shaded, lamp);
+                let props_mask = if changed.resting { was(&propped, lamp) | was(&self.propped, lamp) } else { 0 };
+                let mask = movers_mask | props_mask;
                 faces.extend((0..6u8).filter(|face| mask >> face & 1 != 0).map(|face| (lamp, face, tile)));
             }
-            self.shaded = shaded;
+            if changed.resting {
+                self.propped = propped;
+            }
         }
         let budget = if self.frames <= CUBE_LOADING_FRAMES { u64::MAX } else { CUBE_TEXELS_A_FRAME };
         let mut used = 0u64;
@@ -860,6 +877,35 @@ impl CubeAtlasState {
                 self.published.insert(lamp, tile);
             }
         }
+    }
+}
+
+fn mover_signatures(movers: &MoverCasts) -> FxHashMap<u32, u64> {
+    use std::hash::{Hash, Hasher};
+    let mut sigs: FxHashMap<u32, u64> = FxHashMap::default();
+    for caster in &movers.casters {
+        let mut hasher = rustc_hash::FxHasher::default();
+        caster.mesh.hash(&mut hasher);
+        caster.world_from_mesh.to_cols_array().map(f32::to_bits).hash(&mut hasher);
+        let joints = caster.joints.clone().map_or(&[][..], |range| movers.joints.get(range.start as usize..range.end as usize).unwrap_or_default());
+        for joint in joints {
+            joint.to_cols_array().map(f32::to_bits).hash(&mut hasher);
+        }
+        let sig = sigs.entry(caster.mover).or_default();
+        *sig = sig.rotate_left(7) ^ hasher.finish();
+    }
+    sigs
+}
+
+#[derive(Clone, Copy)]
+struct Changed {
+    movers: bool,
+    resting: bool,
+}
+
+impl Changed {
+    fn any(self) -> bool {
+        self.movers || self.resting
     }
 }
 
@@ -915,10 +961,10 @@ pub(super) fn draw_cube_atlas(
     cube.pick(bake, view, atlas.largest_tile, &shading, (&atlas.lamp_zones, seen_zones.map_or(WorldSeenZones::default().0, |seen| seen.0)));
     let eye = view.world_from_view.translation();
     cube.place_views(bake, &sun, eye);
-    let changed = movers.is_changed() || resting.is_changed();
+    let changed = Changed { movers: movers.is_changed(), resting: resting.is_changed() };
     let faces = cube.faces_due(bake, &movers, &resting.0, changed);
     let cold = warm_pipelines(movers.casters.iter().chain(resting.0.iter().map(|prop| &prop.caster)), &meshes, &cache, layouts, pipelines);
-    if faces.is_empty() && cube.sun_retry == 0 && !changed && cube.squares.iter().zip(&cube.sun).all(|(now, drawn)| now == drawn) {
+    if faces.is_empty() && cube.sun_retry == 0 && !changed.any() && cube.squares.iter().zip(&cube.sun).all(|(now, drawn)| now == drawn) {
         return report(cold + cube.waiting.len() + cube.retry.len());
     }
     let sources = Sources { meshes: &meshes, allocator: &allocator, cache: &cache, images: &images, device: &device };
@@ -1006,11 +1052,15 @@ pub(super) fn draw_cube_atlas(
         };
         let props: Vec<usize> = resting.0.iter().enumerate().filter(|(_, prop)| giant.map_or(prop.light.sun, |lamp| prop.light.lamp == Some(lamp)) && view.rect(0, prop.center, prop.half).is_some()).map(|(at, _)| at).collect();
         let holds = !shading.is_empty() || !props.is_empty();
-        if !(moved || cube.sun_retry & bit != 0 || changed && (holds || cube.sun_movers & bit != 0)) {
+        let before = cube.square_movers.get(&at).map_or(&[][..], Vec::as_slice);
+        let shaded_changed = changed.movers && (before != shading.as_slice() || shading.iter().any(|mover| cube.moved.contains(mover)));
+        let propped_changed = changed.resting && (!props.is_empty() || cube.sun_movers & bit != 0);
+        if !(moved || cube.sun_retry & bit != 0 || shaded_changed || propped_changed) {
             continue;
         }
         let tile_at = if at > SKY_SQUARE { frame.add_tile(view, 0, giant_tile(at, sun_side, Tiled::Movers), sun_side) } else { frame.add_tile(view, 0, (at as u32 * sun_side / 2, 2 * sun_side), sun_side / 2) };
         cube.sun_retry &= !bit;
+        cube.square_movers.insert(at, shading.clone());
         for mover in shading {
             let first = by_mover.partition_point(|&caster| movers.casters[caster].mover < mover);
             let count = by_mover[first..].partition_point(|&caster| movers.casters[caster].mover == mover);

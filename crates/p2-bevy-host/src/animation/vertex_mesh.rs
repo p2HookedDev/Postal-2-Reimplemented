@@ -1,9 +1,13 @@
 use std::sync::Arc;
 
-use bevy::asset::{Assets, Handle};
-use bevy::ecs::prelude::{Res, ResMut, Resource};
+use bevy::asset::{AssetId, Assets, Handle};
+use bevy::camera::primitives::{Aabb, MeshAabb};
+use bevy::camera::visibility::NoAutoAabb;
+use bevy::ecs::change_detection::DetectChangesMut;
+use bevy::ecs::prelude::{Added, Changed, Commands, Entity, Query, Res, ResMut, Resource, With, Without};
 use bevy::math::Vec3;
-use bevy::mesh::Mesh;
+use bevy::mesh::{Mesh, Mesh3d};
+use rustc_hash::FxHashSet;
 use p2_host::frame_times::FrameTimes;
 use p2_render::world::level::{FrameMix, VertexModel, frame_points, point_normals};
 use p2_unreal::ObjectId;
@@ -20,6 +24,28 @@ pub struct VertexMeshItem {
     shown: Option<Shape>,
     kept: Vec<Vec3>,
     tween: Tween,
+}
+
+/// A mesh whose shape never changes keeps its first bounds; else every mesh asset change (particles change some
+/// each frame) makes Bevy look up every mesh entity's asset.
+pub(super) fn freeze_bounds(mut commands: Commands, new: Query<(Entity, &Mesh3d), (Added<Aabb>, Without<NoAutoAabb>)>, morphed: Res<VertexMeshes>) {
+    if new.is_empty() {
+        return;
+    }
+    let morphing: FxHashSet<AssetId<Mesh>> = morphed.0.iter().flat_map(|item| item.handles.iter().map(Handle::id)).collect();
+    for (entity, mesh) in &new {
+        if !morphing.contains(&mesh.id()) {
+            commands.entity(entity).try_insert(NoAutoAabb);
+        }
+    }
+}
+
+pub(super) fn refit_swapped(meshes: Res<Assets<Mesh>>, mut swapped: Query<(&Mesh3d, &mut Aabb), (With<NoAutoAabb>, Changed<Mesh3d>)>) {
+    for (mesh, mut aabb) in &mut swapped {
+        if let Some(fitted) = meshes.get(mesh).and_then(MeshAabb::get_aabb) {
+            aabb.set_if_neq(fitted);
+        }
+    }
 }
 
 impl VertexMeshItem {
@@ -170,5 +196,18 @@ mod tests {
         tween.step(&mut points, &first, &sequence, -1.0, -1.0);
         tween.step(&mut points, &first, &sequence, -0.02, -1.0);
         assert_eq!(points[0], Vec3::ZERO);
+    }
+    #[test]
+    fn only_meshes_that_never_morph_keep_their_first_bounds() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = bevy::ecs::world::World::new();
+        let morphing = Handle::<Mesh>::Uuid(bevy::asset::uuid::Uuid::from_u128(1), std::marker::PhantomData);
+        let still = Handle::<Mesh>::Uuid(bevy::asset::uuid::Uuid::from_u128(2), std::marker::PhantomData);
+        world.insert_resource(VertexMeshes(vec![VertexMeshItem::new(ObjectId::from_index(1), Arc::new(flag()), vec![morphing.clone()])]));
+        let animated = world.spawn((Mesh3d(morphing), Aabb::default())).id();
+        let fixed = world.spawn((Mesh3d(still), Aabb::default())).id();
+        world.run_system_once(freeze_bounds).expect("the bounds freeze runs");
+        assert!(!world.entity(animated).contains::<NoAutoAabb>());
+        assert!(world.entity(fixed).contains::<NoAutoAabb>());
     }
 }

@@ -161,6 +161,9 @@ mod tests {
         let shelves = Shelves::new(16384, 2048, 14336, 2048);
         let count = |side: u32| shelves.shelves.iter().filter(|shelf| shelf.side == side).map(|shelf| shelf.held.len()).sum::<usize>();
         assert_eq!([2048, 1024, 512, 256, 128].map(count), [2, 10, 30, 84, 168]);
+        let capped = Shelves::new(16384, 2048, 14336, 1024);
+        let capped_count = |side: u32| capped.shelves.iter().filter(|shelf| shelf.side == side).map(|shelf| shelf.held.len()).sum::<usize>();
+        assert_eq!([1024, 512, 256, 128].map(capped_count), [15, 40, 126, 168]);
         assert!(shelves.shelves.iter().all(|shelf| shelf.top >= 2048 && shelf.top + 2 * shelf.side <= 2048 + 14336));
         let low = Shelves::new(16384, 0, 2048, 2048);
         assert_eq!(low.shelves.iter().map(|shelf| shelf.side).max(), Some(256), "too low a band drops the largest rows first");
