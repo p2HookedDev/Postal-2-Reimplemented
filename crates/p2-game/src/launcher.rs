@@ -1,14 +1,15 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use bevy::app::{App, AppExit, Plugin};
+use bevy::app::{App, AppExit, Plugin, Update};
 use bevy::ecs::error::Result;
-use bevy::ecs::prelude::{Commands, MessageReader, MessageWriter, ResMut, Resource};
+use bevy::ecs::prelude::{Commands, Local, MessageReader, MessageWriter, ResMut, Resource, Single, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::schedule::common_conditions::resource_exists;
 use bevy::log::{error, info, warn};
 use bevy::math::UVec2;
 use bevy::state::prelude::{AppExtStates, NextState, OnEnter, States, in_state};
+use bevy::window::{PrimaryWindow, Window, WindowMode};
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use p2_host::game_dir::{known_game_dir, save_game_dir};
 use p2_host::game_dir_form::GameDirForm;
@@ -44,7 +45,31 @@ impl Plugin for LauncherPlugin {
             .insert_resource(Launcher { installs, failure: None, auto_play: spot_check_asked() })
             .add_systems(OnEnter(GameState::Launcher), drop_session)
             .add_systems(EguiPrimaryContextPass, launcher.run_if(in_state(GameState::Launcher)))
+            .add_systems(Update, browse_windowed.run_if(in_state(GameState::Launcher)))
             .add_systems(EguiPrimaryContextPass, place_map.after(MapSystems::Load).before(MapSystems::Paint).run_if(resource_exists::<Session>));
+    }
+}
+
+const BROWSE_WAIT_FRAMES: u8 = 3;
+
+/// The folder dialog cannot show over a fullscreen window, so the window is windowed while it is open.
+fn browse_windowed(mut form: ResMut<GameDirForm>, mut window: Single<&mut Window, With<PrimaryWindow>>, mut waiting: Local<Option<(WindowMode, u8)>>) {
+    if !form.browse_asked {
+        return;
+    }
+    let (mode, frames) = waiting.get_or_insert_with(|| (window.mode, if window.mode == WindowMode::Windowed { 0 } else { BROWSE_WAIT_FRAMES }));
+    if *frames > 0 {
+        *frames -= 1;
+        if window.mode != WindowMode::Windowed {
+            window.mode = WindowMode::Windowed;
+        }
+        return;
+    }
+    let mode = *mode;
+    *waiting = None;
+    form.browse();
+    if window.mode != mode {
+        window.mode = mode;
     }
 }
 

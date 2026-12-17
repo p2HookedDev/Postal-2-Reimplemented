@@ -44,6 +44,9 @@ fn form(
             form.show(ui);
             open = ui.button("Open").clicked();
         });
+    if form.browse_asked {
+        form.browse();
+    }
 
     if open {
         form.check();

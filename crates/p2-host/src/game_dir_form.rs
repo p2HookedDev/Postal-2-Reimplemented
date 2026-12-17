@@ -10,6 +10,7 @@ pub struct GameDirForm {
     pub input: String,
     pub error: Option<String>,
     pub info: Option<InstallInfo>,
+    pub browse_asked: bool,
 }
 
 impl GameDirForm {
@@ -31,16 +32,19 @@ impl GameDirForm {
         }
     }
 
+    pub fn browse(&mut self) {
+        self.browse_asked = false;
+        if let Some(dir) = rfd::FileDialog::new().set_title("POSTAL 2 install folder").pick_folder() {
+            self.set(&dir);
+        }
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if ui.add(egui::TextEdit::singleline(&mut self.input).desired_width(400.0)).changed() {
                 self.check();
             }
-            if ui.button("Browse").clicked()
-                && let Some(dir) = rfd::FileDialog::new().set_title("POSTAL 2 install folder").pick_folder()
-            {
-                self.set(&dir);
-            }
+            self.browse_asked |= ui.button("Browse").clicked();
         });
         if let Some(error) = &self.error {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
