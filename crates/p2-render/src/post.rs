@@ -7,3 +7,4 @@ pub mod photo;
 pub mod debug_view;
 pub(crate) mod fade_in;
 pub(crate) mod motion_blur;
+pub(crate) mod heat_haze;

@@ -62,6 +62,7 @@ pub(crate) fn build(app: &mut App) {
                     .after(main_opaque_pass_3d)
                     .before(main_transparent_pass_3d),
                 Reflections.in_set(Core3dSystems::EarlyPostProcess).before(temporal_anti_alias),
+                Heat.in_set(Core3dSystems::EarlyPostProcess).after(Reflections).before(temporal_anti_alias),
                 Bloom.in_set(Core3dSystems::PostProcess).before(tonemapping),
                 (SunShafts, Coronas, Tone, SubmitAfterTonemap).chain().in_set(Core3dSystems::PostProcess).after(tonemapping).before(fxaa).before(smaa).before(cas),
                 Blur.in_set(Core3dSystems::PostProcess).after(fxaa).after(smaa).after(cas),

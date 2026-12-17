@@ -106,6 +106,7 @@ pub struct Particles {
     pub(super) born: Vec<EmitterLook>,
     pub(super) born_meshes: Vec<MeshEmitterLook>,
     pub(super) blasts: Vec<Blast>,
+    pub(super) explosions: Vec<Blast>,
     retextured: Vec<ObjectId>,
 }
 
@@ -142,7 +143,7 @@ impl Session {
         }
         let Some(game) = open_game(&mut self.library, self.map_system.as_deref()) else { return };
         for (actor, emitter) in emitters {
-            let (objects, emitter_meshes, name, blast) = (emitter.objects, emitter.meshes, emitter.name, emitter.blast);
+            let (objects, emitter_meshes, name, explosion) = (emitter.objects, emitter.meshes, emitter.name, emitter.blast);
             let fogless = emitter.settings.disable_fogging;
             let parent = t.commands.spawn((MapScoped, Transform::from_translation(origin), Visibility::default())).id();
             let mut draws = Vec::new();
@@ -180,9 +181,12 @@ impl Session {
             let started = std::time::Instant::now();
             let at = t.play.world().and_then(|world| world.tick_place(actor)).map(|(location, _)| location.map(|c| c.round()));
             if let Some(at) = at
-                && let Some(blast) = blast_of(&name, blast, at)
+                && let Some(blast) = blast_of(&name, explosion, at)
                 && !t.particles.blasts.iter().any(|held| held.at == blast.at)
             {
+                if explosion.is_some() {
+                    t.particles.explosions.push(blast);
+                }
                 t.particles.blasts.push(blast);
             }
             bevy::log::info!(target: "p2_bevy_host::particles", "added {name} at {at:?}: {}", draws.iter().map(|draw| draw.name.as_str()).collect::<Vec<_>>().join("; "));
@@ -373,6 +377,8 @@ fn update_particles(t: &mut ParticleParams) {
     t.drawn.born.append(&mut t.particles.born);
     t.drawn.blasts.clear();
     t.drawn.blasts.append(&mut t.particles.blasts);
+    t.drawn.explosions.clear();
+    t.drawn.explosions.append(&mut t.particles.explosions);
     t.drawn.born_meshes.append(&mut t.particles.born_meshes);
     let Some(world) = t.play.world_mut() else { return };
     let step = world.take_frame_time();

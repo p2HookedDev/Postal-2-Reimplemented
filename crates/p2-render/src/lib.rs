@@ -22,6 +22,7 @@ pub enum FrameSteps {
     Liquids,
     SubmitAfterOpaque,
     Reflections,
+    Heat,
     Bloom,
     SunShafts,
     Coronas,
@@ -63,6 +64,7 @@ impl bevy::app::Plugin for RetailRenderPlugin {
         app.add_plugins((
             world::modern_view::ModernViewPlugin,
             post::reflections::ReflectionsPlugin,
+            post::heat_haze::HeatHazePlugin,
             (lighting::bounce::BounceLightPlugin, post::modern_bloom::ModernBloomPlugin),
             effects::particle_material::ParticlePlugin,
             effects::particle_draw::ParticleDrawPlugin,

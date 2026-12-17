@@ -11,7 +11,7 @@ use wesl_sources::{BEVY, Sources, options, ours};
 const PROJECTOR: &str = "projector";
 const BEFORE_BATCH_TWO: &str = "e4a32cfb";
 
-const ENTRIES: [(&str, &[&str]); 98] = [
+const ENTRIES: [(&str, &[&str]); 99] = [
     ("actor_light", &["ACTOR_SHADING"]),
     ("lightmapped", &["LIGHTMAP"]),
     ("mesh_light", &[]),
@@ -83,6 +83,7 @@ const ENTRIES: [(&str, &[&str]); 98] = [
     ("tone", &[]),
     ("sun_shafts", &[]),
     ("motion_blur", &[]),
+    ("heat_haze", &[]),
     ("corona", &[]),
     ("reflections", &[]),
     ("bounce", &[]),

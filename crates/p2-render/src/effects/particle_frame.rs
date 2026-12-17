@@ -18,6 +18,7 @@ pub struct DrawnParticles {
     pub born: Vec<EmitterLook>,
     pub born_meshes: Vec<MeshEmitterLook>,
     pub blasts: Vec<Blast>,
+    pub explosions: Vec<Blast>,
     pub eye: Vec3,
     pub level: u32,
 }
@@ -154,6 +155,7 @@ impl DrawnParticles {
         self.born.clear();
         self.born_meshes.clear();
         self.blasts.clear();
+        self.explosions.clear();
         self.level = self.level.wrapping_add(1);
     }
 
