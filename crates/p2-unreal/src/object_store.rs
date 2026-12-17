@@ -380,6 +380,10 @@ impl ObjectStore {
         self.rotator_of(actor, classes::Actor::Rotation)
     }
 
+    pub fn loaded_classes(&self) -> impl Iterator<Item = ClassId> {
+        (0..self.classes.len() as u32).map(ClassId)
+    }
+
     pub fn is_a(&self, object: ObjectId, class_name: impl ClassName) -> bool {
         self.object(object).class.is_some_and(|class| class_name.is_base_of(self, class))
     }

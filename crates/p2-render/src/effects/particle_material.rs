@@ -61,7 +61,7 @@ impl Plugin for ParticlePlugin {
         }
         app.add_plugins(MaterialPlugin::<ParticleMaterial>::default());
         follow_lamp_reads::<ParticleMaterial>(app);
-        app.sub_app_mut(RenderApp).add_systems(Render, warm_light_siblings.in_set(RenderSystems::Queue));
+        app.sub_app_mut(RenderApp).add_systems(Render, warm_particles.in_set(RenderSystems::Queue));
         app.init_resource::<Settings>().add_systems(PostUpdate, (follow_modern_levels, follow_projector_textures).before(AssetEventSystems));
     }
 }
@@ -364,10 +364,38 @@ type SpecializedParticle = (MeshPipelineKey, MeshVertexBufferLayoutRef, Particle
 /// Bevy specializes a key only the first time it sees it, so each new particle pipeline lands here once.
 static SPECIALIZED: Mutex<Vec<SpecializedParticle>> = Mutex::new(Vec::new());
 
-/// Compiles the other light kinds of a new particle pipeline after it, so no later sprite waits on its pipeline.
-fn warm_light_siblings(world: &mut World, mut seen: Local<FxHashSet<SpecializedParticle>>, mut waiting: Local<Vec<SpecializedParticle>>) {
+static WANTED: Mutex<Vec<ParticleKey>> = Mutex::new(Vec::new());
+
+pub fn want_particles<'a>(looks: impl IntoIterator<Item = &'a EmitterProperties>) {
+    let keys = looks.into_iter().map(|props| ParticleKey::from(&ParticleMaterial::new(Handle::default(), props)));
+    WANTED.lock().unwrap_or_else(PoisonError::into_inner).extend(keys);
+}
+
+fn warm_particles(
+    world: &mut World,
+    mut seen: Local<FxHashSet<SpecializedParticle>>,
+    mut bases: Local<Vec<(MeshPipelineKey, MeshVertexBufferLayoutRef)>>,
+    mut wanted: Local<Vec<ParticleKey>>,
+    mut waiting: Local<Vec<SpecializedParticle>>,
+) {
     let fresh = std::mem::take(&mut *SPECIALIZED.lock().unwrap_or_else(PoisonError::into_inner));
-    waiting.extend(fresh.into_iter().filter(|(mesh_key, layout, key)| !light_siblings(*key).is_empty() && seen.insert((*mesh_key, layout.clone(), ParticleKey { light: SpriteLight::SelfLit, ..*key }))));
+    let old_bases = bases.len();
+    for (mesh_key, layout, key) in &fresh {
+        if key.shape == ParticleShape::Sprites && !bases.iter().any(|(base_key, base_layout)| base_key == mesh_key && base_layout == layout) {
+            bases.push((*mesh_key, layout.clone()));
+        }
+    }
+    let old_wanted = wanted.len();
+    for key in std::mem::take(&mut *WANTED.lock().unwrap_or_else(PoisonError::into_inner)) {
+        if !wanted.contains(&key) {
+            wanted.push(key);
+        }
+    }
+    let new_bases = bases[old_bases..].iter().flat_map(|base| wanted.iter().map(move |&key| (base, key)));
+    let new_wanted = bases[..old_bases].iter().flat_map(|base| wanted[old_wanted..].iter().map(move |&key| (base, key)));
+    let looks: Vec<SpecializedParticle> = new_bases.chain(new_wanted).map(|((mesh_key, layout), key)| (*mesh_key, layout.clone(), key)).collect();
+    let siblings = fresh.into_iter().filter(|(_, _, key)| !light_siblings(*key).is_empty());
+    waiting.extend(siblings.chain(looks).filter(|(mesh_key, layout, key)| seen.insert((*mesh_key, layout.clone(), ParticleKey { light: SpriteLight::SelfLit, ..*key }))));
     if waiting.is_empty() {
         return;
     }

@@ -49,6 +49,9 @@ pub(crate) enum ModernGraphicsSystems {
     Apply,
 }
 
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ModernFlagSystems;
+
 pub struct ModernGraphicsPlugin;
 
 impl Plugin for ModernGraphicsPlugin {
@@ -81,6 +84,7 @@ impl Plugin for ModernGraphicsPlugin {
                 follow_flag::<TerrainMaterial>,
                 follow_flag::<TerrainLayerMaterial>,
             )
+                .in_set(ModernFlagSystems)
                 .before(AssetEventSystems),
         );
     }
@@ -156,13 +160,16 @@ fn follow_flag<M: ModernFlagged>(
     debug_view: Res<crate::post::debug_view::DebugView>,
     events: Option<Res<Messages<AssetEvent<M>>>>,
     mut cursor: Local<MessageCursor<AssetEvent<M>>>,
+    mut known: Local<usize>,
     mut materials: ResMut<Assets<M>>,
 ) {
     let added: Vec<AssetId<M>> = events.as_deref().map_or_else(Vec::new, |events| {
         cursor.read(events).filter_map(|event| match *event { AssetEvent::Added { id } => Some(id), _ => None }).collect()
     });
     let bits = u32::from(u16::from(modern_flag(&settings)) | level_bits(settings.material_level(), settings.modern_level(ModernLevel::LampSize)) | mirror_bit(&settings) | debug_view.flag_bits());
-    let stale: Vec<_> = if settings.is_changed() || debug_view.is_changed() {
+    // A material added this frame is seen by the count before its event goes out, so it is drawn flagged from the start.
+    let stale: Vec<_> = if settings.is_changed() || debug_view.is_changed() || materials.len() != *known {
+        *known = materials.len();
         materials.iter().filter(|(_, material)| material.flag() != bits).map(|(id, _)| id).collect()
     } else {
         added.into_iter().filter(|&id| materials.get(id).is_some_and(|material| material.flag() != bits)).collect()

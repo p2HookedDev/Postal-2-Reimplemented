@@ -102,7 +102,7 @@ pub(super) fn place_attached(
         Some((follow.actor, body))
     }));
     let bone_bodies = &*bone_bodies;
-    emitters.extend(world.watched().filter_map(|actor| Some((actor, world.actor(actor)?.attachment.as_ref()?.base))));
+    emitters.extend(world.watched().chain(world.arriving_emitters()).filter_map(|actor| Some((actor, world.actor(actor)?.attachment.as_ref()?.base))));
     for (entity, follow, ..) in &models {
         if let Some(attachment) = world.actor(follow.actor).and_then(|actor| actor.attachment.as_ref()) {
             due_models.push(entity);

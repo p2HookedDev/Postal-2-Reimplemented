@@ -10,6 +10,23 @@ impl<L: LoaderRef> Vm<L> {
         self.store.property_index(class, name).map(Slot)
     }
 
+    pub fn default_objects(&self, class: ClassId) -> Vec<ObjectId> {
+        fn objects_in(value: Value, into: &mut Vec<ObjectId>) {
+            match value {
+                Value::Object(Some(object)) => into.push(object),
+                Value::Array(values) | Value::Struct(values) => values.into_iter().for_each(|value| objects_in(value, into)),
+                _ => {}
+            }
+        }
+        let fields = self.store.memory.get(self.store.class(class).mem).fields.len();
+        let mut objects = Vec::new();
+        for slot in 0..fields {
+            if let Some(value) = self.store.default_value(class, Slot(slot)) {
+                objects_in(value, &mut objects);
+            }
+        }
+        objects
+    }
     pub fn read_ordered<R>(&self, object: ObjectId, reader: &'static str, f: impl FnOnce(&dyn Fn(&str) -> Option<Value>) -> R) -> R {
         let Some(class) = self.store.object(object).class else {
             return f(&|name: &str| self.store.get(object, name));

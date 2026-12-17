@@ -1,6 +1,6 @@
-use bevy::ecs::prelude::{Res, ResMut, Resource};
+use bevy::ecs::prelude::{DetectChangesMut, Res, ResMut, Resource};
 use bevy::time::{Real, Time};
-use p2_render::gpu::compiling::CompilingPipelines;
+use p2_render::gpu::compiling::{CompilingPipelines, LoadHold};
 
 use super::{Play, PlayWorld};
 
@@ -46,7 +46,13 @@ fn unready(compiling: Option<&CompilingPipelines>, spawned: Option<&SpawnsPendin
     compiling.map_or(0, |compiling| compiling.count() + compiling.waiting_draws() + compiling.shadows_pending()) + spawned.map_or(0, |spawned| spawned.0)
 }
 
-pub(super) fn release_reveal(time: Res<Time<Real>>, compiling: Option<Res<CompilingPipelines>>, spawned: Option<Res<SpawnsPending>>, mut play: ResMut<Play>) {
+pub(super) fn release_reveal(time: Res<Time<Real>>, compiling: Option<Res<CompilingPipelines>>, spawned: Option<Res<SpawnsPending>>, hold: Option<ResMut<LoadHold>>, mut play: ResMut<Play>) {
+    if let Some(mut hold) = hold {
+        hold.set_if_neq(LoadHold(play.world().is_some_and(PlayWorld::holding)));
+    }
+    if let Some(compiling) = compiling.as_deref() {
+        compiling.set_shown(play.world().is_some_and(|world| world.presented && world.reveal.is_none()));
+    }
     if !play.world().is_some_and(PlayWorld::holding) {
         return;
     }

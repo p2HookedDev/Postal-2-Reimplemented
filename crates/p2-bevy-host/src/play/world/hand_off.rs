@@ -21,6 +21,10 @@ impl PlayWorld {
         self.watched.iter().copied()
     }
 
+    pub fn arriving_emitters(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        self.frame.kept.spawned.iter().filter(|spawned| spawned.emitter.is_some()).map(|spawned| spawned.actor)
+    }
+
     pub fn dynamic_lights(&self) -> impl Iterator<Item = p2_render_cpu::MeshLight> + '_ {
         self.frame.lights.dynamic_lights.iter().map(|&(actor, light)| match self.place(actor) {
             Some((location, rotation)) => p2_render_cpu::MeshLight { location, rotation, ..light },

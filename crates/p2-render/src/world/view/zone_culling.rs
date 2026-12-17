@@ -192,7 +192,13 @@ fn zone_visibility(
         Option<Res<PortalViews>>,
         Option<Res<MainView>>,
     ),
-    (mut child_volumes, mut backdrop_seen, mut backdrops, mut filled): (Option<ResMut<ChildZoneVolumes>>, Option<ResMut<BackdropSeen>>, bevy::ecs::system::Local<Backdrops>, bevy::ecs::system::Local<FilledVolumes>),
+    (mut child_volumes, mut backdrop_seen, mut backdrops, mut filled, hold): (
+        Option<ResMut<ChildZoneVolumes>>,
+        Option<ResMut<BackdropSeen>>,
+        bevy::ecs::system::Local<Backdrops>,
+        bevy::ecs::system::Local<FilledVolumes>,
+        Option<Res<crate::gpu::compiling::LoadHold>>,
+    ),
 ) {
     shadow_only.0.clear();
     let model = collision.model();
@@ -201,8 +207,9 @@ fn zone_visibility(
     });
     let mut eye_seen = None;
     let all = VisibleZones::default();
+    let holding = hold.is_some_and(|hold| hold.0);
     let seen = match (&shown.portals, cameras.iter().next(), view_zone) {
-        (Some(portals), Some((transform, projection)), Some(zone)) => {
+        (Some(portals), Some((transform, projection)), Some(zone)) if !holding => {
             let eye = to_bevy(transform.translation - shown.origin);
             let view = walk_view(transform, projection, shown.origin);
             eye_seen = Some(eye);

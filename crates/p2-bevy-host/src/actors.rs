@@ -10,7 +10,7 @@ use p2_render::effects::particle_frame::LiquidRole;
 use p2_render::world::level::{CombinedSkin, SkinMaterial, TintedSkin};
 use p2_render::world::scene::ZoneFog;
 use p2_particles::{EmitterKind, EmitterProperties, EmitterSettings, PropertyValue};
-use p2_unreal::{ERenderStyle, Kind, LoaderRef, NameId, ObjectId, Prop, PropertyName, Value, Vm};
+use p2_unreal::{ClassId, ERenderStyle, Kind, LoaderRef, NameId, ObjectId, Prop, PropertyName, Value, Vm};
 use p2_unreal::classes;
 
 mod fluid;
@@ -121,6 +121,25 @@ pub(crate) fn object_path(vm: &Vm<impl LoaderRef>, object: ObjectId, property: i
 
 pub(crate) fn skin_materials(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vec<Option<SkinMaterial>> {
     vm.store.objects_of(actor, classes::Actor::Skins).map(|skin| skin.map(|skin| skin_material(vm, skin))).collect()
+}
+
+pub(crate) fn class_model(vm: &Vm<impl LoaderRef>, class: ClassId) -> Option<(EDrawType, String, Vec<Option<SkinMaterial>>)> {
+    let Some(Value::Byte(draw)) = vm.store.default_value(class, classes::Actor::DrawType) else { return None };
+    let draw = EDrawType::from_byte(draw)?;
+    let property = match draw {
+        EDrawType::StaticMesh => classes::Actor::StaticMesh,
+        EDrawType::Mesh => classes::Actor::Mesh,
+        _ => return None,
+    };
+    let Some(Value::Object(Some(mesh))) = vm.store.default_value(class, property) else { return None };
+    let skins = match vm.store.default_value(class, classes::Actor::Skins) {
+        Some(Value::Array(skins)) => skins.into_iter().map(|skin| match skin {
+            Value::Object(skin) => skin.map(|skin| skin_material(vm, skin)),
+            _ => None,
+        }).collect(),
+        _ => Vec::new(),
+    };
+    Some((draw, vm.store.object(mesh).path.clone(), skins))
 }
 
 fn skin_material(vm: &Vm<impl LoaderRef>, skin: ObjectId) -> SkinMaterial {

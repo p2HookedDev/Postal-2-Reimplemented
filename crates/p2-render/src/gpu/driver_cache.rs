@@ -23,6 +23,16 @@ struct DriverCache {
     saved: Option<Instant>,
 }
 
+impl Drop for DriverCache {
+    fn drop(&mut self) {
+        if self.built
+            && let Some(data) = self.cache.get_data()
+        {
+            let _ = write(&self.path, &data);
+        }
+    }
+}
+
 pub(crate) struct DriverCachePlugin;
 
 impl Plugin for DriverCachePlugin {

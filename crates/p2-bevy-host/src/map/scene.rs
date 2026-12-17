@@ -24,7 +24,7 @@ use map_actors::{MapActors, read_map_actors, read_map_model};
 use p2_unreal::classes;
 
 pub(crate) struct PreparedScene {
-    emitter_models: HashMap<spawned::ModelKey, Option<spawned::SpawnModel>>,
+    spawn_models: HashMap<spawned::ModelKey, Option<spawned::SpawnModel>>,
     package: String,
     game: Game,
     animations: HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>,
@@ -181,12 +181,12 @@ impl Session {
     }
 
     pub(super) fn show_scene(&mut self, prepared: PreparedScene, t: &mut SceneTargets) -> Result<String, LoadError> {
-        let PreparedScene { emitter_models, package, game: built, animations, vm_animations, assets, scene, played, statics, animated, vertex_meshes, emitters, sprites, coronas, actor_textures, projector_images, fluids, status, hud, switches } = prepared;
+        let PreparedScene { spawn_models, package, game: built, animations, vm_animations, assets, scene, played, statics, animated, vertex_meshes, emitters, sprites, coronas, actor_textures, projector_images, fluids, status, hud, switches } = prepared;
         assets.insert(&mut t.assets.meshes, &mut t.assets.images, &mut t.assets.bindposes, &mut t.assets.animated);
-        for model in emitter_models.values() {
+        for model in spawn_models.values() {
             spawned::keep_static_meshes(&mut t.assets.meshes, model.as_ref());
         }
-        t.spawned.spawn_models.extend(emitter_models);
+        t.spawned.spawn_models.extend(spawn_models);
         t.hud.hud_assets.add(hud);
         let (game, _) = self.library.open(&self.root, &package)?;
         game.adopt(&built);
@@ -329,16 +329,21 @@ impl PreparedScene {
             sprites,
             coronas,
             fluids,
+            spawnables,
         } = read_map_actors(started);
         let emitter_textures = emitters.iter().flat_map(|(_, emitter)| &emitter.emitters).filter(|(p, _)| p.kind != p2_particles::EmitterKind::Mesh).filter_map(|(_, texture)| texture.as_deref());
         let mut actor_textures = FxHashMap::default();
-        for path in emitter_textures.chain(sprites.iter().map(|sprite| sprite.texture.as_str())).chain(coronas.iter().map(|corona| corona.texture.as_str())) {
+        let (sprite_textures, corona_textures) = (sprites.iter().map(|sprite| sprite.texture.as_str()), coronas.iter().map(|corona| corona.texture.as_str()));
+        for path in emitter_textures.chain(sprite_textures).chain(corona_textures).chain(spawnables.textures.iter().map(String::as_str)) {
             actor_textures.entry(path.to_owned()).or_insert_with(|| ActorTexture::read(game, path, |picture| t.add_picture(picture)));
         }
+        let placed_sprites = emitters.iter().flat_map(|(_, emitter)| &emitter.emitters).map(|(properties, _)| properties).filter(|properties| properties.kind != p2_particles::EmitterKind::Mesh);
+        p2_render::effects::particle_material::want_particles(placed_sprites.chain(&spawnables.particles));
         let emitter_meshes = emitters.iter().flat_map(|(_, emitter)| emitter.emitters.iter().zip(&emitter.meshes)).filter(|((p, _), _)| p.kind == p2_particles::EmitterKind::Mesh).filter_map(|(_, mesh)| mesh.as_deref());
-        let mut emitter_models = HashMap::new();
-        for path in emitter_meshes {
-            emitter_models.entry(spawned::static_model_key(path, &[])).or_insert_with(|| spawned::build_static_model(game, t, &materials, path, &[]));
+        let mut spawn_models = HashMap::new();
+        let spawnable_statics = spawnables.statics.iter().map(|(path, skins)| (path.as_str(), skins.as_slice()));
+        for (path, skins) in emitter_meshes.map(|path| (path, &[][..])).chain(spawnable_statics) {
+            spawn_models.entry(spawned::static_model_key(path, skins)).or_insert_with(|| spawned::build_static_model(game, t, &materials, path, skins));
         }
         phase(ScenePhase::Actors);
         let projector_count = projectors.len();
@@ -373,6 +378,10 @@ impl PreparedScene {
         });
         let (terrain, terrain_assets) = terrain.map_err(|_| LoadError::Panicked { package: package.to_owned() })?;
         t.merge(terrain_assets);
+        for (path, skins) in spawnables.skeletals {
+            let model = spawned::build_skeletal_model(game, t, &materials, &vm_animations, &mut animations, &path, &skins);
+            spawn_models.entry(spawned::ModelKey::Skeletal { path, skins }).or_insert(model);
+        }
         let TerrainParts { models: terrain_drawn, sky_models: terrain_sky, static_terrains, terrain_sectors, terrains, hidden_terrains, drawn_decorations } = terrain;
         phase(ScenePhase::Terrain);
         let environment = Arc::new(lights.with_terrain(terrain_sectors));
@@ -450,7 +459,7 @@ impl PreparedScene {
             _ => {}
         }
         bevy::log::info!("load: {package} scene built in {} ms ({})", clock.elapsed().as_millis(), times.join(", "));
-        Ok(Self { emitter_models, package: package.to_owned(), game: built, animations, vm_animations, assets, scene, played, statics, animated: animated_meshes, vertex_meshes, emitters, sprites, coronas, actor_textures, projector_images, fluids, status, hud, switches })
+        Ok(Self { spawn_models, package: package.to_owned(), game: built, animations, vm_animations, assets, scene, played, statics, animated: animated_meshes, vertex_meshes, emitters, sprites, coronas, actor_textures, projector_images, fluids, status, hud, switches })
     }
 }
 

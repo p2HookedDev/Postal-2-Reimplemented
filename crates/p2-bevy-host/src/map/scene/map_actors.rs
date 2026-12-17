@@ -1,5 +1,6 @@
 use super::*;
-use p2_unreal::classes;
+use std::collections::BTreeSet;
+use p2_unreal::{ClassName, classes};
 
 pub(super) struct MapActors {
     pub(super) terrain_infos: Vec<p2_assets::Terrain>,
@@ -20,6 +21,38 @@ pub(super) struct MapActors {
     pub(super) sprites: Vec<SpriteActor>,
     pub(super) coronas: Vec<CoronaActor>,
     pub(super) fluids: Vec<FluidActor>,
+    pub(super) spawnables: SpawnableLooks,
+}
+
+#[derive(Default)]
+pub(super) struct SpawnableLooks {
+    pub(super) statics: BTreeSet<(String, Vec<Option<SkinMaterial>>)>,
+    pub(super) skeletals: BTreeSet<(String, Vec<Option<SkinMaterial>>)>,
+    pub(super) textures: BTreeSet<String>,
+    pub(super) particles: Vec<p2_particles::EmitterProperties>,
+}
+
+/// Reads class defaults only: loading a class here would move the object ids the saved games hold.
+fn spawnable_looks(vm: &Vm<Arc<Loader>>) -> SpawnableLooks {
+    let mut looks = SpawnableLooks::default();
+    for class in vm.store.loaded_classes() {
+        if Kind::Actor.is_base_of(&vm.store, class)
+            && let Some((draw, mesh, skins)) = crate::actors::class_model(vm, class)
+        {
+            let models = if draw == p2_assets::EDrawType::Mesh { &mut looks.skeletals } else { &mut looks.statics };
+            models.insert((mesh, skins));
+        }
+        for emitter in vm.default_objects(class).into_iter().filter(|&object| vm.store.is_a(object, Kind::ParticleEmitter)) {
+            if vm.store.is_a(emitter, Kind::MeshEmitter) {
+                looks.statics.extend(crate::actors::object_path(vm, emitter, classes::MeshEmitter::StaticMesh).map(|mesh| (mesh, Vec::new())));
+            } else {
+                let (properties, texture) = crate::actors::emitter_look(vm, emitter);
+                looks.textures.extend(texture);
+                looks.particles.push(properties);
+            }
+        }
+    }
+    looks
 }
 
 pub(super) fn read_map_actors(started: StartedVm) -> MapActors {
@@ -142,7 +175,7 @@ pub(super) fn read_map_actors(started: StartedVm) -> MapActors {
         level_brightness = brightness;
     }
     let played = (vm, Arc::clone(&loader), player);
-    MapActors { terrain_infos, start, mesh_paths, zone_fogs, terrain_zones, mesh_lights, zone_ambients, level_brightness, attachments, script_errors, played, pawns, projectors, antiportal_paths, emitters, sprites, coronas, fluids }
+    MapActors { spawnables: spawnable_looks(&played.0), terrain_infos, start, mesh_paths, zone_fogs, terrain_zones, mesh_lights, zone_ambients, level_brightness, attachments, script_errors, played, pawns, projectors, antiportal_paths, emitters, sprites, coronas, fluids }
 }
 
 pub(super) fn read_map_model(pkg: &Package, file: &[u8], package: &str) -> Result<(String, Model), LoadError> {

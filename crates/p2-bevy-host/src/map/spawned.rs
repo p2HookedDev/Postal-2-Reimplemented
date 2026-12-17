@@ -11,6 +11,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 const STATIC_MESH_CLASS: &str = "StaticMesh";
+const MODEL_TAKE_IN_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
 
 #[expect(clippy::large_enum_variant, reason = "one per mesh in the spawn cache, never moved in bulk")]
 pub(super) enum SpawnModel {
@@ -360,8 +361,9 @@ impl Session {
         let coronas: Vec<_> = particles.waiting_coronas.extract_if(.., |corona| textures.actor_textures.contains_key(&corona.texture)).collect();
         t.times.add("spawned: textures", started);
         let started = std::time::Instant::now();
-        let done: Vec<ModelBuild> = t.spawned.spawn_builds.extract_if(.., |build| build.task.is_finished()).take(1).collect();
-        for ModelBuild { key, task } in done {
+        while started.elapsed() < MODEL_TAKE_IN_BUDGET {
+            let Some(at) = t.spawned.spawn_builds.iter().position(|build| build.task.is_finished()) else { break };
+            let ModelBuild { key, task } = t.spawned.spawn_builds.remove(at);
             let model = match take_in(task, game, t.assets) {
                 Some((built, BuiltModel { animations, model })) => {
                     for (id, animations) in animations {
@@ -380,7 +382,7 @@ impl Session {
             t.particles.attach_late_meshes(model.as_ref(), &key, &t.assets.meshes);
             t.spawned.spawn_models.insert(key, model);
         }
-        t.times.add("spawned: a built model taken in", started);
+        t.times.add("spawned: built models taken in", started);
         let started = std::time::Instant::now();
         let mut waiting = std::mem::take(&mut t.spawned.spawn_waiting);
         waiting.extend(found);
