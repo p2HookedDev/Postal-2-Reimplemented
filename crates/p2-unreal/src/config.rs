@@ -1123,6 +1123,11 @@ impl<L: LoaderRef> Vm<L> {
         self.host.commands.push(HostCommand::Window(WindowRequest { size, fullscreen, borderless }));
     }
 
+    pub fn toggle_fullscreen(&mut self) {
+        let fullscreen = !self.is_fullscreen();
+        self.request_window(None, fullscreen);
+    }
+
     /// `SetRes WxH[xDepth][w|f]`: `w` windowed, `f` fullscreen; size saved to that mode's viewport keys (unverified).
     /// Retail reports every applied mode, so a mode the window already has is reported here: no resize will follow.
     pub(crate) fn set_res(&mut self, text: &str) -> Result<(), Error> {

@@ -32,12 +32,15 @@ fn read_player_input(
     }
     input.typed.clear();
     input.key_events.clear();
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    input.toggle_fullscreen = window.focused && alt && keys.any_just_pressed(ENTER);
     for key in keyboard.read() {
         let pressed = key.state == ButtonState::Pressed;
         if pressed && let Some(text) = &key.text {
             input.typed.push_str(text);
         }
-        let Some(name) = engine_key(key.key_code).filter(|_| window.focused && !takes_key(key.key_code)) else { continue };
+        let alt_enter = alt && ENTER.contains(&key.key_code);
+        let Some(name) = engine_key(key.key_code).filter(|_| window.focused && !alt_enter && !takes_key(key.key_code)) else { continue };
         if pressed || !keys.get_pressed().any(|&other| engine_key(other) == Some(name)) {
             input.key_events.push((name, pressed));
         }
@@ -58,6 +61,8 @@ fn read_player_input(
     input.held.extend(buttons.get_pressed().filter_map(|&button| mouse_key(button)));
     input.mouse = if window.focused { [motion.delta.x, -motion.delta.y] } else { [0.0, 0.0] };
 }
+
+const ENTER: [KeyCode; 2] = [KeyCode::Enter, KeyCode::NumpadEnter];
 
 fn mouse_key(button: MouseButton) -> Option<&'static str> {
     match button {

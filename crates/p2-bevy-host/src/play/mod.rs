@@ -91,6 +91,7 @@ pub struct PlayerInput {
     pub mouse: [f32; 2],
     pub typed: String,
     pub cursor: Option<[f32; 2]>,
+    pub toggle_fullscreen: bool,
 }
 
 impl Plugin for PlayPlugin {
@@ -144,6 +145,7 @@ struct InputBacklog {
     typed: String,
     key_events: Vec<(&'static str, bool)>,
     mouse: [f32; 2],
+    toggle_fullscreen: bool,
 }
 
 impl InputBacklog {
@@ -413,6 +415,7 @@ fn gather_input(time: Res<Time>, mut play: ResMut<Play>, mut input: ResMut<Playe
     play.waited += time.delta_secs();
     play.backlog.typed.push_str(&std::mem::take(&mut input.typed));
     play.backlog.key_events.append(&mut input.key_events);
+    play.backlog.toggle_fullscreen |= std::mem::take(&mut input.toggle_fullscreen);
     play.backlog.mouse = [0, 1].map(|i| play.backlog.mouse[i] + input.mouse[i]);
     let frame_step = if play.smooth_step { play.frame_clock.step(time.delta_secs()) } else { time.delta_secs().min(MAX_STEP) };
     play.unstepped += frame_step;
@@ -514,6 +517,7 @@ fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, back
         mouse: std::mem::take(&mut backlog.mouse),
         typed: std::mem::take(&mut backlog.typed),
         key_events: std::mem::take(&mut backlog.key_events),
+        toggle_fullscreen: std::mem::take(&mut backlog.toggle_fullscreen),
         cursor: input.cursor,
         canvas,
         followed,

@@ -364,8 +364,7 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str, chain: ExecChain
         Command::DisplayCount => "1".to_owned(),
         Command::Ignored => String::new(),
         Command::ToggleFullscreen => {
-            let fullscreen = !vm.is_fullscreen();
-            vm.request_window(None, fullscreen);
+            vm.toggle_fullscreen();
             String::new()
         }
         Command::FullscreenWindowed => {

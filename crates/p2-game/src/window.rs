@@ -2,10 +2,12 @@ use bevy::app::{App, AppExit, Plugin, Update};
 use bevy::ecs::change_detection::DetectChangesMut;
 use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{Has, MessageWriter, Query, Res, ResMut, Single, With};
+use bevy::input::ButtonInput;
+use bevy::input::keyboard::KeyCode;
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::schedule::common_conditions::resource_exists;
 use bevy::state::prelude::{OnEnter, in_state};
-use bevy::window::{CursorGrabMode, CursorOptions, Monitor, PrimaryMonitor, PrimaryWindow, Window, WindowMode};
+use bevy::window::{CursorGrabMode, CursorOptions, Monitor, MonitorSelection, PrimaryMonitor, PrimaryWindow, Window, WindowMode};
 use bevy_egui::EguiPrimaryContextPass;
 use p2_bevy_host::diagnostics::{spot_check_asked, spot_check_window};
 use p2_bevy_host::map::Session;
@@ -54,6 +56,7 @@ impl Plugin for GameWindowPlugin {
         app.insert_resource(bevy::camera::ClearColor(bevy::color::Color::BLACK))
             .insert_resource(bevy::winit::WinitSettings { focused_mode: bevy::winit::UpdateMode::Continuous, unfocused_mode })
             .add_systems(OnEnter(GameState::Launcher), release_cursor)
+            .add_systems(Update, toggle_fullscreen.run_if(in_state(GameState::Launcher)))
             .add_systems(Update, (grab_cursor.before(PlaySystems::Input).run_if(in_state(GameState::Playing)), apply_display.after(PlaySystems::Tick), show_window))
             .add_systems(EguiPrimaryContextPass, quit_when_asked.run_if(resource_exists::<Session>));
     }
@@ -116,6 +119,16 @@ fn grab_cursor(window: Single<(&Window, &mut CursorOptions)>, play: Res<Play>) {
     if cursor.visible != visible || cursor.grab_mode != grab_mode {
         cursor.visible = visible;
         cursor.grab_mode = grab_mode;
+    }
+}
+
+/// Alt+Enter before a game runs; in a game the engine's own toggle answers it.
+fn toggle_fullscreen(keys: Res<ButtonInput<KeyCode>>, mut window: Single<&mut Window, With<PrimaryWindow>>) {
+    if keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]) && keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) {
+        window.mode = match window.mode {
+            WindowMode::Windowed => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
+            _ => WindowMode::Windowed,
+        };
     }
 }
 

@@ -11,6 +11,9 @@ impl Simulation {
             self.vm.set_movie_status(movie, width, height, playing);
         }
         self.vm.set_emitter_reports(std::mem::take(&mut job.emitter_reports));
+        if job.toggle_fullscreen {
+            self.vm.toggle_fullscreen();
+        }
         if playing && let Err(error) = job.key_events.iter().try_for_each(|&(key, pressed)| self.vm.key_event(key, if pressed { p2_unreal::KeyChange::Press } else { p2_unreal::KeyChange::Release })).and_then(|()| self.vm.player_input(&job.held, job.mouse)) {
             bevy::log::warn!("input: {error}");
         }

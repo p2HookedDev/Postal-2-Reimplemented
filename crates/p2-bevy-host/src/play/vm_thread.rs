@@ -109,6 +109,7 @@ pub(super) struct Job {
     pub(super) mouse: [f32; 2],
     pub(super) typed: String,
     pub(super) key_events: Vec<(&'static str, bool)>,
+    pub(super) toggle_fullscreen: bool,
     pub(super) cursor: Option<[f32; 2]>,
     pub(super) canvas: HudCanvas,
     pub(super) followed: FxHashSet<ObjectId>,
