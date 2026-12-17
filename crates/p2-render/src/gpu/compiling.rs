@@ -12,6 +12,8 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 pub struct CompilingPipelines {
     creating: Arc<AtomicUsize>,
     waiting: Arc<AtomicUsize>,
+    shadows: Arc<AtomicUsize>,
+    bakes: Arc<AtomicUsize>,
 }
 
 impl CompilingPipelines {
@@ -21,6 +23,18 @@ impl CompilingPipelines {
 
     pub fn waiting_draws(&self) -> usize {
         self.waiting.load(Ordering::Relaxed)
+    }
+
+    pub fn shadows_pending(&self) -> usize {
+        self.shadows.load(Ordering::Relaxed) + self.bakes.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_shadow_work(&self, pending: usize) {
+        self.shadows.store(pending, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_bake_work(&self, pending: usize) {
+        self.bakes.store(pending, Ordering::Relaxed);
     }
 }
 

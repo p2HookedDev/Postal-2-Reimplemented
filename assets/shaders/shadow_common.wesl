@@ -1,6 +1,5 @@
 const SHADOW_BIAS: f32 = 1.0;
 const SHADOW_NORMAL_OFFSET: f32 = 1.5;
-const SOFT_EDGE_UNITS: f32 = 1.5;
 const SUN_FACING_FADE: f32 = 0.05;
 const SKY_KERNEL_TEXELS: f32 = 2.0;
 const SKY_FLAT_MOST: f32 = 0.005;

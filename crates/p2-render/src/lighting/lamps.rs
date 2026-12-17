@@ -55,6 +55,7 @@ use crate::world::scene::ZoneCulled;
 use crate::lighting::actor_light::{LightEnvironment, reaches_sky};
 use crate::world::lightmapped::BakedLight;
 use crate::modern::linear_light;
+use crate::gpu::compiling::CompilingPipelines;
 use crate::world::view::ShownScene;
 use atlas::{LampBake, new_atlas};
 use states::{LampStates, write_lamp_states};
@@ -219,6 +220,7 @@ fn follow_lamps(
     mut commands: Commands,
     mut lamp_clock: ResMut<LampClock>,
     lamps: Query<Entity, With<Lamp>>,
+    compiling: Option<Res<CompilingPipelines>>,
 ) {
     let modern = settings.modern_graphics();
     let side = atlas_side(settings.modern_level(ModernLevel::ShadowQuality));
@@ -263,6 +265,9 @@ fn follow_lamps(
         let mut image = Image::new(Extent3d { width, height, depth_or_array_layers: 1 }, TextureDimension::D2, texels, TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD);
         image.sampler = ImageSampler::linear();
         sky.image = Some(images.add(image));
+    }
+    if let Some(compiling) = &compiling {
+        compiling.set_bake_work(usize::from(job.task.is_some() || job.ready.is_some() || job.sky.is_some()));
     }
     if job.ready.is_none() && !job.task.as_ref().is_some_and(Task::is_finished) {
         return;

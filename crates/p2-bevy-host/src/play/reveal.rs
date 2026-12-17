@@ -43,7 +43,7 @@ impl PlayWorld {
 }
 
 fn unready(compiling: Option<&CompilingPipelines>, spawned: Option<&SpawnsPending>) -> usize {
-    compiling.map_or(0, |compiling| compiling.count() + compiling.waiting_draws()) + spawned.map_or(0, |spawned| spawned.0)
+    compiling.map_or(0, |compiling| compiling.count() + compiling.waiting_draws() + compiling.shadows_pending()) + spawned.map_or(0, |spawned| spawned.0)
 }
 
 pub(super) fn release_reveal(time: Res<Time<Real>>, compiling: Option<Res<CompilingPipelines>>, spawned: Option<Res<SpawnsPending>>, mut play: ResMut<Play>) {

@@ -23,7 +23,6 @@ use p2_host::frame_times::FrameTimes;
 use std::time::Instant;
 use p2_math::Bounds;
 use crate::world::level_collision::{LevelCollision, StaticCollision};
-use crate::lighting::actor_light::reaches_sky;
 use crate::world::view::{ChildSight, ShownScene};
 use crate::world::world_pass::WorldSeenZones;
 
@@ -68,11 +67,6 @@ impl<'a> Sight<'a> {
         let showing_child_scene = child_sight.is_some_and(|sight| !sight.0.is_empty());
         let frustum = eye.filter(|_| !showing_child_scene).map(|(transform, projection)| projection.compute_frustum(&GlobalTransform::from(*transform)));
         Self { frustum, seen_zones: seen.map_or(WorldSeenZones::default().0, |seen| seen.0), level, sun }
-    }
-
-    fn sun_reaches(&self, at: Vec3) -> bool {
-        let (Some(toward), Some((level, origin))) = (self.sun, self.level) else { return false };
-        reaches_sky(level, p2_bevy_assets::scene_to_unreal(at, origin), p2_bevy_assets::from_bevy(toward).into())
     }
 
     fn sees(&self, reach: &ShadowReach) -> bool {
@@ -370,7 +364,7 @@ impl PickState {
                     casters.extend(new.then_some(lit.lamp));
                     new
                 });
-                mover.sunlit = sight.sun_reaches(middle);
+                mover.sunlit = sight.sun.is_some();
             }
             if mover.in_sight(bounds, self.lamps_made, sight, dt) {
                 self.order.push(((middle.distance(eye) - radius).max(0.0), root));
@@ -393,11 +387,10 @@ impl PickState {
             let [low, high] = bounds.ends();
             let (center, half) = ((low + high) * 0.5, (high - low) * 0.5);
             let number = self.numbers.len() as u32;
-            // One shadow from one light: a lamp that lights the mover takes it, the sun only where no lamp does.
             mover.dominant = dominant_lamp(&mover.scored, shown, mover.dominant);
             out.lit.extend(mover.dominant.map(|lamp| MoverLit { mover: number, lamp, center, half }));
             out.boxes.push((center, half));
-            out.sunlit.push(mover.sunlit && mover.dominant.is_none());
+            out.sunlit.push(mover.sunlit);
             self.numbers.insert(root, number);
         }
         out.lit.sort_unstable_by_key(|lit| (lit.lamp, lit.mover));

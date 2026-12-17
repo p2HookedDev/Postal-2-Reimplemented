@@ -17,9 +17,6 @@ use super::{Lamp, LampAtlas, Placed};
 use super::mover_pick::{lit_lamps, strongest_lamp, world_min_max};
 use super::movers::{MoverCaster, SectionCasts, SectionChanges};
 use crate::world::components::{FollowActor, FollowBone, RESTING_PROP_LAYER, StaticActor, StaticMeshLod, SunCasts, SunShadow};
-use crate::lighting::actor_light::reaches_sky;
-use crate::world::level_collision::LevelCollision;
-use crate::world::view::ShownScene;
 
 #[derive(Resource, Clone, Default, ExtractResource)]
 #[extract_app(RenderApp)]
@@ -35,11 +32,9 @@ pub(super) struct RestingProp {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum PropLight {
-    Sun,
-    Lamp(u32),
-    #[default]
-    Unlit,
+pub(super) struct PropLight {
+    pub(super) lamp: Option<u32>,
+    pub(super) sun: bool,
 }
 
 fn casts_at_rest(level: Option<usize>, hidden: bool, actor_shown: bool) -> bool {
@@ -112,7 +107,7 @@ pub(super) fn list_resting_props(
     mut changes: RestingChanges,
     mut held: ResMut<RestingProps>,
     (mut next, mut used, mut walked, mut listed_sun): (Local<Vec<RestingProp>>, Local<FxHashMap<UntypedAssetId, Option<(AlphaMode, Option<AssetId<Image>>)>>>, Local<FxHashSet<Entity>>, Local<Option<Vec3>>),
-    (atlas, level, shown, suns, lamps): (Res<LampAtlas>, Option<Res<LevelCollision>>, Option<Res<ShownScene>>, Query<(&GlobalTransform, &SunCasts), With<SunShadow>>, Query<(&Transform, &Placed), With<Lamp>>),
+    (atlas, suns, lamps): (Res<LampAtlas>, Query<(&GlobalTransform, &SunCasts), With<SunShadow>>, Query<(&Transform, &Placed), With<Lamp>>),
 ) {
     let resting = RenderLayers::layer(RESTING_PROP_LAYER);
     let toward_sun = suns.iter().filter(|_| atlas.image.is_some()).find(|(_, casts)| casts.0).map(|(place, _)| place.back().as_vec3()).filter(|toward| toward.y > 0.0);
@@ -120,15 +115,8 @@ pub(super) fn list_resting_props(
     if !changes.any(&resting, &used, &|entity| walked.contains(&entity) || meshes.contains(entity)) && !atlas.is_changed() && !sun_moved {
         return;
     }
-    let walls = level.as_deref().and_then(|level| level.0.as_deref()).zip(shown.as_deref().map(|shown| shown.origin));
-    let sun_reaches = |at: Vec3| walls.zip(toward_sun).is_some_and(|((level, origin), toward)| reaches_sky(level, p2_bevy_assets::scene_to_unreal(at, origin), p2_bevy_assets::from_bevy(toward).into()));
     let lit = lit_lamps(lamps.iter());
-    // As a mover's: a lamp that lights the prop casts its shadow, the sun only where no lamp does.
-    let light_of = |center: Vec3, half: Vec3| match atlas.bake.as_ref().and_then(|bake| strongest_lamp(bake, &lit, center - half, center + half)) {
-        Some(lamp) => PropLight::Lamp(lamp),
-        None if sun_reaches(center) => PropLight::Sun,
-        None => PropLight::Unlit,
-    };
+    let light_of = |center: Vec3, half: Vec3| PropLight { lamp: atlas.bake.as_ref().and_then(|bake| strongest_lamp(bake, &lit, center - half, center + half)), sun: toward_sun.is_some() };
     walked.clear();
     walked.extend(meshes.iter().map(|(entity, ..)| entity));
     let hidden = |seen: Option<&Visibility>| seen == Some(&Visibility::Hidden);

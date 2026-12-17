@@ -190,11 +190,6 @@ fn every_stage_attribute_sits_on_its_function() {
     assert!(stray.is_empty(), "a stage attribute not on a function:\n{}", stray.join("\n"));
 }
 #[test]
-fn the_suns_soft_edge_keeps_its_accepted_width() {
-    assert!(include_str!("../../../assets/shaders/shadow_common.wesl").contains("const SOFT_EDGE_UNITS: f32 = 1.5;"));
-}
-
-#[test]
 fn engine_shaders_compose_and_validate() {
     let Some(sources) = Sources::find() else {
         eprintln!("skipped: bevy_pbr-{BEVY} not in the cargo registry");

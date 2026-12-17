@@ -29,11 +29,12 @@ use super::atlas::{FACE_AXES, LampBake, LampCasters, MaskedRange, NEAR, SunNear,
 use crate::world::world_pass::WorldSeenZones;
 use super::cube_atlas::{SMALLEST_SIDE, Shelves, Tile, held_side, mover_radius, place_all, screen_radius, sphere_in_view};
 use super::movers::{MoverCaster, MoverCasts};
-use super::resting::{PropLight, RestingProp, RestingProps};
+use super::resting::{RestingProp, RestingProps};
 use super::book::SquareRecord;
 use super::cells::Buckets;
 use super::sun_squares::{ALL_SQUARES, GIANT_REACH, GIANT_WIDTHS, GIANTS, SKY_SQUARE, SUN_SQUARES, Square, SunLight, place_squares};
 use crate::gpu::shaders::ShaderDef;
+use crate::gpu::compiling::CompilingPipelines;
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
 use crate::world::view::ChildCamera;
 use crate::world::world_pass::WorldCamera;
@@ -357,12 +358,7 @@ fn caster_draw<'a>(
     if image.is_some_and(|image| !image_group(image, sources, layouts, image_groups)) {
         return Ready::Waiting;
     }
-    let pipelines = &mut pipelines[skin as usize * 2 + usize::from(image.is_some())];
-    let id = match pipelines.get(&mesh.layout) {
-        Some(&id) => id,
-        None => *pipelines.entry(mesh.layout.clone()).or_insert_with(|| caster_pipeline(sources.cache, layouts, &mesh.layout, skin, image.is_some())),
-    };
-    let Some(id) = id else { return Ready::Never };
+    let Some(id) = pipeline_for(pipelines, sources.cache, layouts, &mesh.layout, skin, image.is_some()) else { return Ready::Never };
     let (Some(pipeline), Some(vertices)) = (sources.cache.get_render_pipeline(id), sources.allocator.mesh_vertex_slice(&caster.mesh)) else { return Ready::Waiting };
     let indices = match mesh.buffer_info {
         RenderMeshBufferInfo::Indexed { count, index_format } => match sources.allocator.mesh_index_slice(&caster.mesh) {
@@ -373,6 +369,37 @@ fn caster_draw<'a>(
         RenderMeshBufferInfo::NonIndexed => None,
     };
     Ready::Draw(CasterDraw { pipeline, skin, image, vertices: (vertices.buffer, vertices.range), indices })
+}
+
+fn pipeline_for(
+    pipelines: &mut [FxHashMap<MeshVertexBufferLayoutRef, Option<CachedRenderPipelineId>>; 4],
+    cache: &PipelineCache,
+    layouts: &CasterLayouts,
+    layout: &MeshVertexBufferLayoutRef,
+    skin: Skin,
+    masked: bool,
+) -> Option<CachedRenderPipelineId> {
+    let variant = &mut pipelines[skin as usize * 2 + usize::from(masked)];
+    match variant.get(layout) {
+        Some(&id) => id,
+        None => *variant.entry(layout.clone()).or_insert_with(|| caster_pipeline(cache, layouts, layout, skin, masked)),
+    }
+}
+
+fn warm_pipelines<'c>(
+    casters: impl Iterator<Item = &'c MoverCaster>,
+    meshes: &RenderAssets<RenderMesh>,
+    cache: &PipelineCache,
+    layouts: &CasterLayouts,
+    pipelines: &mut [FxHashMap<MeshVertexBufferLayoutRef, Option<CachedRenderPipelineId>>; 4],
+) -> usize {
+    casters
+        .filter(|caster| {
+            let Some(mesh) = meshes.get(caster.mesh) else { return true };
+            let skin = if caster.joints.is_some() { Skin::Skinned } else { Skin::Rigid };
+            pipeline_for(pipelines, cache, layouts, &mesh.layout, skin, caster.cut.is_some()).is_some_and(|id| cache.get_render_pipeline(id).is_none())
+        })
+        .count()
 }
 
 fn static_draws<'a>(bake: &'a LampBake, (casters, face): (&'a LampCasters, usize), statics: &'a StaticCasters, (solid, masked): (&'a RenderPipeline, &'a RenderPipeline)) -> impl Iterator<Item = CasterDraw<'a>> {
@@ -792,7 +819,7 @@ impl CubeAtlasState {
                 *shaded.entry(lit.lamp).or_default() |= face_mask(lit.lamp, lit.center, lit.half);
             }
             for prop in resting {
-                if let PropLight::Lamp(lamp) = prop.light
+                if let Some(lamp) = prop.light.lamp
                     && self.published.contains_key(&lamp)
                 {
                     *shaded.entry(lamp).or_default() |= face_mask(lamp, prop.center, prop.half);
@@ -840,13 +867,18 @@ impl CubeAtlasState {
 pub(super) fn draw_cube_atlas(
     atlas: Res<LampAtlas>,
     (images, meshes, allocator): (Res<RenderAssets<GpuImage>>, Res<RenderAssets<RenderMesh>>, Res<MeshAllocator>),
-    (cache, device, queue): (Res<PipelineCache>, Res<RenderDevice>, Res<RenderQueue>),
+    (cache, device, queue, compiling): (Res<PipelineCache>, Res<RenderDevice>, Res<RenderQueue>, Option<Res<CompilingPipelines>>),
     views: Query<&ExtractedView, (With<WorldCamera>, Without<ChildCamera>)>,
     mut stage: ResMut<StageEncoder<Prepared>>,
     recorder: Option<Res<DiagnosticsRecorder>>,
     mut share: ResMut<CasterShare>,
     (mut cube, movers, resting, sun, seen_zones): (ResMut<CubeAtlasState>, Res<MoverCasts>, Res<RestingProps>, Res<SunLight>, Option<Res<WorldSeenZones>>),
 ) {
+    let report = |pending: usize| {
+        if let Some(compiling) = &compiling {
+            compiling.set_shadow_work(pending);
+        }
+    };
     let cube = &mut *cube;
     // Before any early return: a change seen on a frame that draws nothing must still relist the resting bodies.
     cube.bodies.resting_listed &= !resting.is_changed();
@@ -856,6 +888,7 @@ pub(super) fn draw_cube_atlas(
         *statics = None;
         image_groups.clear();
         cube.start(0, (0, 0, 0), SMALLEST_SIDE);
+        report(0);
         return;
     };
     if statics.as_ref().is_some_and(|casters| casters.bake != Arc::as_ptr(bake).addr()) {
@@ -866,9 +899,9 @@ pub(super) fn draw_cube_atlas(
     if target.is_some() && tiles_ready.iter().all(Option::is_some) {
         follow_static(statics, waited, bake, &images, &device);
     }
-    let (Some(target), [Some(clear), Some(solid), Some(masked)]) = (target, tiles_ready) else { return };
-    let Some(statics) = statics.as_ref().filter(|casters| casters.bake == Arc::as_ptr(bake).addr()) else { return };
-    let Some(view) = views.iter().next().filter(|view| view.viewport.w > 0) else { return };
+    let (Some(target), [Some(clear), Some(solid), Some(masked)]) = (target, tiles_ready) else { return report(1) };
+    let Some(statics) = statics.as_ref().filter(|casters| casters.bake == Arc::as_ptr(bake).addr()) else { return report(1) };
+    let Some(view) = views.iter().next().filter(|view| view.viewport.w > 0) else { return report(0) };
     let size = target.texture_descriptor.size;
     let sun_side = sun_tile_side(size.width);
     cube.sun_side = sun_side;
@@ -878,17 +911,15 @@ pub(super) fn draw_cube_atlas(
         cube.start(Arc::as_ptr(bake).addr(), band, atlas.largest_tile);
     }
     cube.frames += 1;
-    let shading: Vec<(u32, Vec3)> = movers.lit.iter().map(|lit| (lit.lamp, lit.center)).chain(resting.0.iter().filter_map(|prop| match prop.light {
-        PropLight::Lamp(lamp) => Some((lamp, prop.center)),
-        PropLight::Sun | PropLight::Unlit => None,
-    })).collect();
+    let shading: Vec<(u32, Vec3)> = movers.lit.iter().map(|lit| (lit.lamp, lit.center)).chain(resting.0.iter().filter_map(|prop| prop.light.lamp.map(|lamp| (lamp, prop.center)))).collect();
     cube.pick(bake, view, atlas.largest_tile, &shading, (&atlas.lamp_zones, seen_zones.map_or(WorldSeenZones::default().0, |seen| seen.0)));
     let eye = view.world_from_view.translation();
     cube.place_views(bake, &sun, eye);
     let changed = movers.is_changed() || resting.is_changed();
     let faces = cube.faces_due(bake, &movers, &resting.0, changed);
+    let cold = warm_pipelines(movers.casters.iter().chain(resting.0.iter().map(|prop| &prop.caster)), &meshes, &cache, layouts, pipelines);
     if faces.is_empty() && cube.sun_retry == 0 && !changed && cube.squares.iter().zip(&cube.sun).all(|(now, drawn)| now == drawn) {
-        return;
+        return report(cold + cube.waiting.len() + cube.retry.len());
     }
     let sources = Sources { meshes: &meshes, allocator: &allocator, cache: &cache, images: &images, device: &device };
     let mut frame = TileDraws::new(movers.casters.len() + resting.0.len(), (size.width, size.height));
@@ -969,12 +1000,11 @@ pub(super) fn draw_cube_atlas(
             continue;
         }
         let giant = (at > SKY_SQUARE).then(|| cube.giants[(at - SUN_SQUARES) / GIANT_WIDTHS.len()]).flatten();
-        let light = giant.map_or(PropLight::Sun, PropLight::Lamp);
         let shading: Vec<u32> = match giant {
             Some(lamp) => movers.lit.iter().filter(|lit| lit.lamp == lamp && view.rect(0, lit.center, lit.half).is_some()).map(|lit| lit.mover).collect(),
             None => (0u32..).zip(&movers.boxes).filter(|&(mover, &(center, half))| movers.sunlit.get(mover as usize) == Some(&true) && view.rect(0, center, half).is_some()).map(|(mover, _)| mover).collect(),
         };
-        let props: Vec<usize> = resting.0.iter().enumerate().filter(|(_, prop)| prop.light == light && view.rect(0, prop.center, prop.half).is_some()).map(|(at, _)| at).collect();
+        let props: Vec<usize> = resting.0.iter().enumerate().filter(|(_, prop)| giant.map_or(prop.light.sun, |lamp| prop.light.lamp == Some(lamp)) && view.rect(0, prop.center, prop.half).is_some()).map(|(at, _)| at).collect();
         let holds = !shading.is_empty() || !props.is_empty();
         if !(moved || cube.sun_retry & bit != 0 || changed && (holds || cube.sun_movers & bit != 0)) {
             continue;
@@ -997,7 +1027,7 @@ pub(super) fn draw_cube_atlas(
     }
     let mover_casts = frame.casts.len();
     for &(tile_at, lamp, face, tile, view) in &lamp_tiles {
-        for (at, prop) in resting.0.iter().enumerate().filter(|(_, prop)| prop.light == PropLight::Lamp(lamp) && view.rect(face, prop.center, prop.half).is_some()) {
+        for (at, prop) in resting.0.iter().enumerate().filter(|(_, prop)| prop.light.lamp == Some(lamp) && view.rect(face, prop.center, prop.half).is_some()) {
             match frame.kinds.of(movers.casters.len() + at, &prop.caster, &sources, layouts, pipelines, image_groups) {
                 Resolved::Draw(draw) => frame.casts.push(Cast { draw, tile_at, body: at as u32 }),
                 Resolved::Waiting | Resolved::Unknown => retry.push((lamp, face, tile)),
@@ -1042,6 +1072,7 @@ pub(super) fn draw_cube_atlas(
     draw_tiles(encoder, &device, target, clear, (layouts.placing, &corners, &sides), (&kinds.list, &runs), group, joint_group, (empty, image_groups));
     span.end(encoder);
     cube.mark_drawn(&faces);
+    report(cold + cube.waiting.len() + cube.retry.len() + cube.sun_retry.count_ones() as usize);
 }
 
 #[cfg(test)]
@@ -1090,7 +1121,7 @@ mod tests {
         let caster = |mover: u32, joints: Option<std::ops::Range<u32>>| MoverCaster { mesh: AssetId::default(), world_from_mesh: Mat4::from_translation(Vec3::splat(mover as f32)), joints, mover, cut: None };
         let joints = (0..10).map(|at| Mat4::from_translation(Vec3::splat(at as f32))).collect();
         let movers = MoverCasts { casters: vec![caster(0, Some(2..5)), caster(1, None), caster(2, Some(7..9)), caster(3, Some(2..5))], joints, ..MoverCasts::default() };
-        let mut prop = RestingProp { entity: bevy::ecs::prelude::Entity::from_raw_u32(1).unwrap(), caster: caster(9, None), center: Vec3::ZERO, half: Vec3::ONE, light: PropLight::Unlit };
+        let mut prop = RestingProp { entity: bevy::ecs::prelude::Entity::from_raw_u32(1).unwrap(), caster: caster(9, None), center: Vec3::ZERO, half: Vec3::ONE, light: Default::default() };
         let mut casts: Vec<Cast> = [2, 0, 2, 3].into_iter().zip(0..).map(|(body, tile_at)| Cast { draw: 0, tile_at, body }).collect();
         let mut bodies = Bodies::default();
         bodies.gather(&mut casts, &movers, std::slice::from_ref(&prop));
