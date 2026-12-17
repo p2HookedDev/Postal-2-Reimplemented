@@ -1,5 +1,3 @@
-//! Drops live in Bevy axes from the world's origin, in Unreal units.
-
 use std::f32::consts::PI;
 
 use bevy::math::Vec3;
@@ -11,8 +9,8 @@ use super::air_draw::Shape;
 use super::drips::HOP_LIFT;
 use crate::effects::particle_throw::{between, in_cone, next_unit};
 
-pub const GRAVITY: f32 = 950.0;
-pub const HIT_GRAVITY: f32 = 0.5 * GRAVITY;
+pub(crate) const GRAVITY: f32 = 950.0;
+pub(crate) const HIT_GRAVITY: f32 = 0.5 * GRAVITY;
 const DROPS_PER_LEVEL: usize = 128;
 const MOST_DROPS: usize = 1024;
 pub(super) const MOST_AGE: f32 = 4.0;
@@ -31,37 +29,37 @@ const HOP_SHARE: f32 = 0.2;
 const CARRIER_HOPS: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Carrier {
+pub(crate) enum Carrier {
     Shown,
     Lump,
     Landed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Drop {
-    pub at: Vec3,
-    pub velocity: Vec3,
-    pub radius: f32,
-    pub age: f32,
-    pub life: f32,
-    pub gravity: f32,
-    pub drag: f32,
-    pub kind: FluidType,
-    pub volume: f32,
-    pub source: u64,
-    pub sheet: Option<Sheet>,
-    pub link: Option<Link>,
-    pub bounces: u8,
-    pub body_contacts: u8,
-    pub carrier: Carrier,
+pub(crate) struct Drop {
+    pub(crate) at: Vec3,
+    pub(crate) velocity: Vec3,
+    pub(crate) radius: f32,
+    pub(crate) age: f32,
+    pub(crate) life: f32,
+    pub(crate) gravity: f32,
+    pub(crate) drag: f32,
+    pub(crate) kind: FluidType,
+    pub(crate) volume: f32,
+    pub(crate) source: u64,
+    pub(crate) sheet: Option<Sheet>,
+    pub(crate) link: Option<Link>,
+    pub(crate) bounces: u8,
+    pub(crate) body_contacts: u8,
+    pub(crate) carrier: Carrier,
 }
 
 impl Drop {
-    pub fn thrown(at: Vec3, velocity: Vec3, radius: f32, kind: FluidType, volume: f32, source: u64) -> Self {
+    pub(crate) fn thrown(at: Vec3, velocity: Vec3, radius: f32, kind: FluidType, volume: f32, source: u64) -> Self {
         Self { at, velocity, radius, age: 0.0, life: MOST_AGE, gravity: GRAVITY, drag: 0.0, kind, volume, source, sheet: None, link: None, bounces: 0, body_contacts: 0, carrier: Carrier::Shown }
     }
 
-    pub fn carrier(at: Vec3, velocity: Vec3, kind: FluidType, volume: f32, source: u64) -> Self {
+    pub(crate) fn carrier(at: Vec3, velocity: Vec3, kind: FluidType, volume: f32, source: u64) -> Self {
         let drop = Self::thrown(at, velocity, sphere_radius(volume), kind, volume, source);
         Self { life: 0.0, bounces: CARRIER_HOPS, body_contacts: BODY_CONTACTS, carrier: Carrier::Lump, ..drop }
     }
@@ -87,70 +85,70 @@ impl Drop {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Link {
-    pub serial: u32,
-    pub share: f32,
-    pub body: f32,
-    pub breaks: f32,
-    pub phase: f32,
+pub(crate) struct Link {
+    pub(crate) serial: u32,
+    pub(crate) share: f32,
+    pub(crate) body: f32,
+    pub(crate) breaks: f32,
+    pub(crate) phase: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Splashdown {
-    pub at: Vec3,
-    pub normal: Vec3,
-    pub velocity: Vec3,
-    pub kind: FluidType,
-    pub source: u64,
-    pub share: f32,
-    pub volume: f32,
+pub(crate) struct Splashdown {
+    pub(crate) at: Vec3,
+    pub(crate) normal: Vec3,
+    pub(crate) velocity: Vec3,
+    pub(crate) kind: FluidType,
+    pub(crate) source: u64,
+    pub(crate) share: f32,
+    pub(crate) volume: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SplatLanding {
-    pub at: Vec3,
-    pub normal: Vec3,
-    pub volume: f32,
+pub(crate) struct SplatLanding {
+    pub(crate) at: Vec3,
+    pub(crate) normal: Vec3,
+    pub(crate) volume: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Sheet {
-    pub aim: Vec3,
-    pub length: f32,
-    pub width: f32,
-    pub seed: f32,
-    pub shape: Shape,
+pub(crate) struct Sheet {
+    pub(crate) aim: Vec3,
+    pub(crate) length: f32,
+    pub(crate) width: f32,
+    pub(crate) seed: f32,
+    pub(crate) shape: Shape,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SheetFeed {
-    pub shape: Shape,
-    pub spread: f32,
-    pub speed: [f32; 2],
-    pub length: [f32; 2],
-    pub width: [f32; 2],
-    pub life: [f32; 2],
-    pub gravity: [f32; 2],
-    pub drag: [f32; 2],
+pub(crate) struct SheetFeed {
+    pub(crate) shape: Shape,
+    pub(crate) spread: f32,
+    pub(crate) speed: [f32; 2],
+    pub(crate) length: [f32; 2],
+    pub(crate) width: [f32; 2],
+    pub(crate) life: [f32; 2],
+    pub(crate) gravity: [f32; 2],
+    pub(crate) drag: [f32; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Feed {
-    pub source: u64,
-    pub kind: FluidType,
-    pub from: Vec3,
-    pub velocity: [Vec3; 2],
-    pub radius: [f32; 2],
-    pub life: [f32; 2],
-    pub gravity: f32,
-    pub pours: bool,
+pub(crate) struct Feed {
+    pub(crate) source: u64,
+    pub(crate) kind: FluidType,
+    pub(crate) from: Vec3,
+    pub(crate) velocity: [Vec3; 2],
+    pub(crate) radius: [f32; 2],
+    pub(crate) life: [f32; 2],
+    pub(crate) gravity: f32,
+    pub(crate) pours: bool,
 }
 
-pub fn drop_cap(level: u8) -> usize {
+pub(crate) fn drop_cap(level: u8) -> usize {
     (DROPS_PER_LEVEL * usize::from(level)).min(MOST_DROPS)
 }
 
-pub fn sphere_volume(radius: f32) -> f32 {
+pub(crate) fn sphere_volume(radius: f32) -> f32 {
     4.0 / 3.0 * PI * radius.powi(3)
 }
 
@@ -158,7 +156,7 @@ pub(super) fn sphere_radius(volume: f32) -> f32 {
     (3.0 * volume / (4.0 * PI)).cbrt()
 }
 
-pub fn due(owed: &mut f32, per_second: f32, seconds: f32) -> usize {
+pub(crate) fn due(owed: &mut f32, per_second: f32, seconds: f32) -> usize {
     let total = *owed + per_second.max(0.0) * seconds;
     let count = total.floor();
     *owed = total - count;
@@ -166,26 +164,26 @@ pub fn due(owed: &mut f32, per_second: f32, seconds: f32) -> usize {
 }
 
 #[derive(Default)]
-pub struct Drops {
-    pub list: Vec<Drop>,
-    pub splashdowns: Vec<Splashdown>,
-    pub splats: Vec<SplatLanding>,
+pub(crate) struct Drops {
+    pub(crate) list: Vec<Drop>,
+    pub(crate) splashdowns: Vec<Splashdown>,
+    pub(crate) splats: Vec<SplatLanding>,
     seed: u32,
     met: Vec<Option<(Vec3, Vec3)>>,
 }
 
 impl Drops {
-    pub fn throw(&mut self, drop: Drop, cap: usize) {
+    pub(crate) fn throw(&mut self, drop: Drop, cap: usize) {
         if self.list.len() < cap {
             self.list.push(drop);
         }
     }
 
-    pub fn unit(&mut self) -> f32 {
+    pub(crate) fn unit(&mut self) -> f32 {
         next_unit(&mut self.seed)
     }
 
-    pub fn throw_from(&mut self, feed: &Feed, strength: f32, count: usize, seconds: f32, cap: usize) {
+    pub(crate) fn throw_from(&mut self, feed: &Feed, strength: f32, count: usize, seconds: f32, cap: usize) {
         let [low, high] = feed.velocity;
         for made in 0..count {
             let [a, b, c, d, e] = [(); 5].map(|()| next_unit(&mut self.seed));
@@ -198,7 +196,7 @@ impl Drops {
         }
     }
 
-    pub fn tear(&mut self, feed: &SheetFeed, from: Vec3, launch: Vec3, kind: FluidType, source: u64, cap: usize) {
+    pub(crate) fn tear(&mut self, feed: &SheetFeed, from: Vec3, launch: Vec3, kind: FluidType, source: u64, cap: usize) {
         let [one, seed] = [(); 2].map(|()| next_unit(&mut self.seed));
         let aim = in_cone(launch.normalize_or(Vec3::Y), feed.spread, &mut self.seed);
         let sheet = Sheet { aim, length: between(feed.length, one), width: between(feed.width, one), seed, shape: feed.shape };
@@ -207,7 +205,7 @@ impl Drops {
         self.throw(Drop { life: between(feed.life, one), gravity: between(feed.gravity, one), drag: between(feed.drag, one), sheet: Some(sheet), ..drop }, cap);
     }
 
-    pub fn step(&mut self, seconds: f32, hit: impl Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)> + Sync, bodies: &[(Vec3, f32)], landed: &mut Vec<LiquidLanding>) {
+    pub(crate) fn step(&mut self, seconds: f32, hit: impl Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)> + Sync, bodies: &[(Vec3, f32)], landed: &mut Vec<LiquidLanding>) {
         let Self { list, splashdowns, splats, met, .. } = self;
         trace_all(list.as_slice(), seconds, &hit, met);
         let mut traced = met.iter();

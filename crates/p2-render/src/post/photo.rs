@@ -14,7 +14,7 @@ const NEAREST_FOCUS: f32 = 32.0;
 const UNITS_PER_METER: f32 = 50.0;
 const F_STOPS_AT_ONE: f32 = 22.0;
 
-pub struct PhotoPlugin;
+pub(crate) struct PhotoPlugin;
 
 #[derive(Message)]
 pub struct ScreenshotRequest;

@@ -1,4 +1,3 @@
-// A page is recognised by retail's own marks, never by its class name.
 class ModernMenuRows extends Object;
 
 var localized string ModernText;

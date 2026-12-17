@@ -4,7 +4,7 @@ use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, Mater
 use bevy::reflect::Reflect;
 use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError};
 
-pub type SkyStandardMaterial = ExtendedMaterial<StandardMaterial, SkyStandard>;
+pub(crate) type SkyStandardMaterial = ExtendedMaterial<StandardMaterial, SkyStandard>;
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct SkyStandard {}

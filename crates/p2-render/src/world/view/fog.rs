@@ -61,7 +61,6 @@ fn blend_zone_fog(
 /// Retail snaps zone fog at a zone crossing; ours fades in both looks.
 const FOG_BLEND_SECONDS: f32 = 0.35;
 
-/// Unlike retail, which switches at the zone crossing, the fog clear colour fades with the fog.
 pub(super) fn blend_clear(shown: Option<LinearRgba>, target: Option<LinearRgba>, t: f32) -> Option<LinearRgba> {
     let (from, to) = (shown.unwrap_or(LinearRgba::BLACK), target.unwrap_or(LinearRgba::BLACK));
     let mix = |a: f32, b: f32| a + (b - a) * t;

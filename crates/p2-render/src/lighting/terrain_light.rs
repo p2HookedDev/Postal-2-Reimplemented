@@ -10,12 +10,12 @@ use p2_host::settings::Settings;
 use crate::world::view::ShownScene;
 
 pub struct TerrainSector {
-    pub meshes: Vec<Handle<Mesh>>,
-    pub positions: Vec<[f32; 3]>,
-    pub normals: Vec<[f32; 3]>,
-    pub baked: Vec<[f32; 4]>,
-    pub min: Vector,
-    pub max: Vector,
+    pub(crate) meshes: Vec<Handle<Mesh>>,
+    pub(crate) positions: Vec<[f32; 3]>,
+    pub(crate) normals: Vec<[f32; 3]>,
+    pub(crate) baked: Vec<[f32; 4]>,
+    pub(crate) min: Vector,
+    pub(crate) max: Vector,
 }
 
 pub(crate) fn reaches_box(light: &MeshLight, min: Vector, max: Vector) -> bool {

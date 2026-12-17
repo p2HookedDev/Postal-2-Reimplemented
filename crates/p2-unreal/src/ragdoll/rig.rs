@@ -130,7 +130,6 @@ pub(super) fn build(asset: &KarmaAsset, mesh: &PosedMesh, frames: &[Frame], velo
     Some(Built { parts, joint_params: joints, part_of_bone, joints: tracked })
 }
 
-/// The game turns a body to its bone's rotation in whole rotator units, not to the exact bone axes.
 pub(super) fn body_axes(axes: [Vector; 3]) -> [Vector; 3] {
     let [x, y, z] = axes.map(Vector::normalize);
     orthogonal_rotation(x, y, z).axes()

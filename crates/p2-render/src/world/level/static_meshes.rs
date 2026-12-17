@@ -42,7 +42,6 @@ pub struct MeshPlacing<I> {
     pub fixed: Option<Placement>,
     pub only_from: Option<Vec<u8>>,
     pub lod: Option<StaticMeshLod>,
-    /// A fixed mesh's retail `bShadowCast`: only these cast the lamps' and the sun's static shadows.
     pub shadow_cast: bool,
 }
 
@@ -260,7 +259,6 @@ pub fn resolve_mesh_paths(
             missing += 1;
             continue;
         };
-        // A Combiner a script made before the scene was built has no package path: the mesh's own material draws.
         let skins = skins.iter().map(|skin| skin.as_ref().and_then(SkinMaterial::path).and_then(&mut export).unwrap_or((id, 0))).collect();
         let actors = actors
             .into_iter()

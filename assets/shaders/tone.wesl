@@ -1,3 +1,4 @@
+import package::p2_render::modern_base::LUMINANCE;
 import package::p2_render::tone_curve::pbr_neutral;
 
 struct Post {
@@ -13,7 +14,6 @@ struct Post {
 @group(0) @binding(2) var<uniform> post: Post;
 @group(0) @binding(3) var shafts: texture_2d<f32>;
 
-const LUMINANCE: vec3<f32> = vec3(0.2126, 0.7152, 0.0722);
 const RAY_REACH: f32 = 1.8;
 const VIGNETTE_FROM: f32 = 0.35;
 

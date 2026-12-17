@@ -46,7 +46,6 @@ mod gaps;
 pub mod native;
 pub use native::classes;
 
-/// Our renderer has no low-detail actor mode; retail's shipped render device setting is on.
 pub const HIGH_DETAIL_ACTORS: bool = true;
 mod props;
 mod ragdoll;
@@ -200,7 +199,6 @@ pub struct Class {
     per_object_config: bool,
     localized: bool,
     abstract_class: bool,
-    /// By-name slot of each header field whose native class it lacks, keyed `class << 16 | own`.
     foreign_slots: std::sync::OnceLock<Box<[(u32, u32)]>>,
     input_slots: std::sync::OnceLock<Box<[u32]>>,
 }
@@ -245,7 +243,6 @@ pub struct Diagnostics {
     pub count_work: bool,
     pub(crate) function_profile: Option<profiling::FunctionProfile>,
     pub(crate) script_trace: Option<script_trace::ScriptTrace>,
-    /// What each loaded package's script code names, decoded once: a package does not change while the game runs.
     pub(crate) script_named: FxHashMap<PackageId, FxHashSet<(String, String)>>,
     pub(crate) failed_imports: FxHashSet<(PackageId, usize)>,
 }
@@ -380,11 +377,9 @@ impl SoundStop {
 pub enum ProjectorEvent {
     Attach(ObjectId),
     Detach(ObjectId),
-    /// Seconds the projection outlives its actor; 0 keeps it for good.
     Abandon(ObjectId, f32),
 }
 
-/// Retail starts it once music is raised; the script never has its handle, so an audio restart starts it again.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SilentSong {
     pub(crate) song: String,

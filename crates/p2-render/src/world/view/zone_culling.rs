@@ -7,7 +7,7 @@ use bevy::light::ClusteredDecal;
 use p2_host::trace_sink::{self, NoteKind};
 
 use crate::world::components::SunCasts;
-use crate::modern::sun_caster_reach;
+use crate::lighting::lamps::sun_caster_reach;
 use crate::world::world_pass::WorldZoneVolumes;
 
 const PORTAL_VOLUMES: &str = "portal volumes";
@@ -110,7 +110,6 @@ pub(super) fn walk_view(transform: &Transform, projection: &Projection, origin: 
         .collect()
 }
 
-/// Whether the main view's walk reached a sky backdrop surface this frame; retail makes its sky scene only then.
 #[derive(Resource, Default, PartialEq)]
 pub struct BackdropSeen(pub bool);
 
@@ -361,8 +360,6 @@ pub(super) fn attachments_with_their_base(
                 }
                 (models.iter().map(|(entity, model)| (model.0, entity)).collect(), bases)
             });
-            // The outermost model up the chain: a hat on a head that is a model of its own still goes with the body,
-            // so they make one mover with one shadow.
             let mut on = follow.base;
             let mut found = by_actor.get(&on).copied();
             for _ in 0..4 {

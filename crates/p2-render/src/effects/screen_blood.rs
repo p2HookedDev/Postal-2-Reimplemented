@@ -12,7 +12,7 @@ use p2_host::settings::{ModernLevel, Settings};
 use p2_handoff::PersonHit;
 
 use crate::effects::particle_throw::{between, next_unit};
-use crate::gpu::screen_pass::modern_level;
+use crate::modern::modern_level;
 use crate::world::components::SceneView;
 use crate::world::frame_facts::FrameFacts;
 use crate::world::view::OverlayCamera;
@@ -39,9 +39,9 @@ const THICK: [u8; 4] = [30, 2, 3, 235];
 const BODY: [u8; 4] = [70, 6, 7, 205];
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ScreenBloodSystems;
+pub(crate) struct ScreenBloodSystems;
 
-pub struct ScreenBloodPlugin;
+pub(crate) struct ScreenBloodPlugin;
 
 impl Plugin for ScreenBloodPlugin {
     fn build(&self, app: &mut App) {
@@ -55,7 +55,6 @@ enum Head {
     Lost,
 }
 
-/// In normalised view space: x right and y down, -1 to 1 edge to edge.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Drop {
     at: Vec2,

@@ -41,7 +41,6 @@ import bevy_pbr::render::mesh_bindings::mesh;
 @if(BINDLESS)
 import package::p2_render::material_tables::terrain_indices;
 
-// Matches `Loose::tints` in `debris.rs`: the linear tint, then the sprite's display colour and the sun's share in `w`.
 struct PieceTint {
     tint: vec4<f32>,
     sun: vec4<f32>,

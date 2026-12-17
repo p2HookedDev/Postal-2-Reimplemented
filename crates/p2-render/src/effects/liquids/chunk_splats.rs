@@ -1,7 +1,3 @@
-//! Blood splats where a thrown lump's carrier first lands, on a floor, a wall or a ceiling. A landing on a splat's
-//! plane inside its body grows that splat instead. They draw with the retail splat image through the blood splat sum,
-//! so they shade, darken and dry like the rest of the blood. Bevy axes, without the world's origin.
-
 use std::collections::VecDeque;
 use std::f32::consts::{PI, TAU};
 
@@ -21,7 +17,7 @@ use super::layer::fluid_life;
 use super::prints::despawn;
 use crate::effects::particle_throw::next_unit;
 use crate::effects::wounds::{DecalAge, WoundSplats, WoundsSystems, aged_tag};
-use crate::gpu::screen_pass::modern_level;
+use crate::modern::modern_level;
 use crate::world::frame_facts::FrameFacts;
 use crate::world::level_collision::LevelCollision;
 
@@ -39,7 +35,7 @@ const LIFE: f32 = 180.0;
 const FADE: f32 = 30.0;
 const MOST_SPLATS: usize = 256;
 
-pub struct ChunkSplatsPlugin;
+pub(crate) struct ChunkSplatsPlugin;
 
 impl Plugin for ChunkSplatsPlugin {
     fn build(&self, app: &mut App) {
@@ -68,7 +64,7 @@ enum Landed {
 }
 
 #[derive(Resource, Default)]
-pub struct ChunkSplats {
+pub(crate) struct ChunkSplats {
     list: VecDeque<Splat>,
     seed: u32,
 }

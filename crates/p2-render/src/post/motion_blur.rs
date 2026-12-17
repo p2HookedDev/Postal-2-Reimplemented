@@ -1,10 +1,7 @@
-use bevy::anti_alias::contrast_adaptive_sharpening::cas;
-use bevy::anti_alias::fxaa::fxaa;
-use bevy::anti_alias::smaa::smaa;
 use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::Handle;
 use bevy::core_pipeline::FullscreenShader;
-use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
+use bevy::core_pipeline::schedule::Core3d;
 use bevy::diagnostic::FrameCount;
 use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{Commands, Component, Local, Query, Res, ResMut, Resource, With};
@@ -14,21 +11,23 @@ use bevy::render::camera::ExtractedCamera;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, ColorTargetState, ColorWrites, Extent3d, PipelineCache, RenderPipelineDescriptor,
-    ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    ShaderStages, ShaderType, SpecializedRenderPipeline, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
     TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::view::{ExtractedView, ViewTarget};
-use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 
+use crate::FrameSteps;
 use crate::gpu::screen_pass::{
-    PassPipelineId, PassUniformOffset, PassUniforms, ScreenStep, ViewBindGroups, follow_view_pass, prepare_pass_pipelines, prepare_pass_uniforms, screen_pipeline,
+    PassPipelineId, PassUniformOffset, PassUniforms, ScreenStep, ViewBindGroups, follow_view_pass, screen_pipeline,
 };
 use crate::gpu::shaders::{add_libraries, add_shaders, shader_handle};
 use crate::world::components::SceneView;
 use crate::world::frame_facts::FrameFacts;
+use crate::gpu::screen_pass::add_screen_pass;
 
 const FILE: &str = "motion_blur.wesl";
 const LABEL: &str = "motion_blur";
@@ -40,6 +39,7 @@ pub(crate) struct MotionBlurPlugin;
 
 impl Plugin for MotionBlurPlugin {
     fn build(&self, app: &mut App) {
+        crate::gpu::stage_encoder::build(app);
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
@@ -49,13 +49,11 @@ impl Plugin for MotionBlurPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
+        add_screen_pass::<SceneBlur, BlurPipeline>(render_app);
         render_app
-            .init_gpu_resource::<PassUniforms<SceneBlur>>()
-            .init_gpu_resource::<SpecializedRenderPipelines<BlurPipeline>>()
             .add_systems(RenderStartup, init_blur_pipeline)
-            .add_systems(Render, prepare_pass_pipelines::<SceneBlur, BlurPipeline>.in_set(RenderSystems::Prepare))
-            .add_systems(Render, (prepare_history, prepare_pass_uniforms::<SceneBlur>).in_set(RenderSystems::PrepareResources))
-            .add_systems(Core3d, draw_blur.in_set(Core3dSystems::PostProcess).after(fxaa).after(smaa).after(cas));
+            .add_systems(Render, prepare_history.in_set(RenderSystems::PrepareResources))
+            .add_systems(Core3d, draw_blur.in_set(FrameSteps::Blur));
     }
 }
 

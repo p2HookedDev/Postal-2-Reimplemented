@@ -119,11 +119,9 @@ fn publish_liquid_movers(
             let (Some(&Some((radius, part))), Some(&matrix)) = (parts.get(bone), pose.get(bone)) else { continue };
             let Ok(parent) = joints.get(entity).map(ChildOf::parent) else { continue };
             if section.is_none_or(|(held, ..)| held != parent) {
-                // A model seen only in mirrors is the first-person body: its feet are not posed, so it steps by cadence.
                 section = sections.get(parent).ok().map(|(shown, canvas, mirrored, global)| (parent, *shown != Visibility::Hidden && !mirrored, canvas, *global));
             }
             let Some((_, seen, false, global)) = section else { continue };
-            // From the pose, not the joint: a hidden model's joints are not written while it stays unseen.
             let local = joint_transform(matrix);
             if local.scale.min_element() < CUT_SCALE || (!seen && part != MoverPart::Pelvis) {
                 continue;
@@ -557,7 +555,6 @@ fn animate(
     times.add("animate", started);
 }
 
-/// As retail, culled models stay unposed, except while lamp shadow tiles draw and for actors the HUD draws.
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 fn pose_joints(
     mut poses: ResMut<Poses>,
@@ -565,7 +562,7 @@ fn pose_joints(
     new_joints: Query<(Entity, &SkinJoint), Added<SkinJoint>>,
     mut transforms: Query<&mut Transform, With<SkinJoint>>,
     (models, on_hud): (Query<(&ActorModel, &Visibility), With<ZoneCulled>>, Query<&FollowActor, With<CanvasDrawn>>),
-    lamp_tiles: Option<Res<MoverCasts>>,
+    mover_casts: Option<Res<MoverCasts>>,
     mut hidden: Local<FxHashSet<ObjectId>>,
     mut unposed: Local<FxHashSet<ObjectId>>,
     mut shown_again: Local<Vec<ObjectId>>,
@@ -583,7 +580,7 @@ fn pose_joints(
         poses.moved.insert(joint.actor);
     }
     hidden.clear();
-    if lamp_tiles.is_none_or(|tiles| tiles.counts().0 == 0) {
+    if mover_casts.is_none_or(|casts| casts.counts().0 == 0) {
         hidden.extend(models.iter().filter(|(_, shown)| **shown == Visibility::Hidden).map(|(model, _)| model.0));
         for follow in &on_hud {
             hidden.remove(&follow.actor);

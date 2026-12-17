@@ -80,7 +80,6 @@ pub(crate) fn walks_actor_list(native: group::Iterator) -> bool {
     matches!(native, AllActors | DynamicActors | ChildActors | BasedActors | RadiusActors | VisibleActors | ZoneActors)
 }
 
-/// Matches by class identity, not name, as retail: a same-named class from another package never matches.
 struct ClassFilter {
     class: Option<ClassId>,
     tested: Vec<u8>,
@@ -105,7 +104,6 @@ impl ClassFilter {
     }
 }
 
-/// What `VisibleCollidingActors` tests as it returns each actor, as retail does, not when the loop starts.
 #[derive(Clone, Copy)]
 pub(crate) struct ItemSight {
     source: Option<ObjectId>,
@@ -131,7 +129,6 @@ impl ItemSight {
     }
 }
 
-/// Reads the live Touching list at each step, as retail, so the loop body may change what comes next.
 pub(crate) struct TouchingWalk {
     source: ObjectId,
     filter: ClassFilter,
@@ -216,7 +213,6 @@ pub(crate) fn walk_admits<L: LoaderRef>(vm: &mut Vm<L>, native: group::Iterator,
             let at = centre_arg(vm, this, args);
             !vm.store.read_or(object, classes::Actor::bHidden, false) && (radius == 0.0 || within(&vm.store, at, object, radius)) && vm.first_found_is(this, at, object)
         }
-        // An actor whose zone is the level itself counts as in every zone.
         group::Iterator::ZoneActors => {
             let zone = match vm.store.members::<3>(object, classes::Actor::Region) {
                 Some([Value::Object(zone), ..]) => zone,

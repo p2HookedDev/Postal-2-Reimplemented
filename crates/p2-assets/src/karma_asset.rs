@@ -63,7 +63,6 @@ pub struct KaPart {
     pub tm: KaMatrix,
 }
 
-/// `parts[0]` is the child bone, `parts[1]` its parent; each holds the joint's position and axes in that part's frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KaJoint {
     pub id: String,

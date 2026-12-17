@@ -5,34 +5,34 @@ use p2_handoff::FluidType;
 
 use super::air_draw::{AirMesh, Shape};
 
-pub const RINGS: usize = 21;
-pub const SIDES: u32 = 8;
+pub(crate) const RINGS: usize = 21;
+pub(crate) const SIDES: u32 = 8;
 const SUBDIVIDE: usize = 4;
 const GUSH_SECONDS: f32 = 0.6;
 const GUSH_PEAK: f32 = 0.15;
-pub const TRICKLE: f32 = 0.2;
+pub(crate) const TRICKLE: f32 = 0.2;
 const GUSH_WARP: f32 = 0.12;
 const LEAST_POUR: f32 = 100.0;
 const SHEET_STRANDS: u32 = 4;
 const FRONT_SOFT: f32 = 8.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Ring {
-    pub at: Vec3,
-    pub way: Vec3,
-    pub along: f32,
+pub(crate) struct Ring {
+    pub(crate) at: Vec3,
+    pub(crate) way: Vec3,
+    pub(crate) along: f32,
 }
 
-pub struct StreamDraw {
-    pub kind: FluidType,
-    pub burn_reach: Option<f32>,
-    pub light: Vec3,
-    pub retch: f32,
-    pub speed: f32,
-    pub fall: f32,
+pub(crate) struct StreamDraw {
+    pub(crate) kind: FluidType,
+    pub(crate) burn_reach: Option<f32>,
+    pub(crate) light: Vec3,
+    pub(crate) retch: f32,
+    pub(crate) speed: f32,
+    pub(crate) fall: f32,
 }
 
-pub fn stream_radius(kind: FluidType) -> f32 {
+pub(crate) fn stream_radius(kind: FluidType) -> f32 {
     match kind {
         FluidType::Blood => 0.5,
         FluidType::Puke | FluidType::BloodyPuke => 0.9,
@@ -41,11 +41,11 @@ pub fn stream_radius(kind: FluidType) -> f32 {
     }
 }
 
-pub fn paste(kind: FluidType) -> bool {
+pub(crate) fn paste(kind: FluidType) -> bool {
     matches!(kind, FluidType::Puke | FluidType::BloodyPuke)
 }
 
-pub fn gush(kind: FluidType, seconds: f32) -> f32 {
+pub(crate) fn gush(kind: FluidType, seconds: f32) -> f32 {
     if !paste(kind) {
         return 1.0;
     }
@@ -54,7 +54,7 @@ pub fn gush(kind: FluidType, seconds: f32) -> f32 {
     TRICKLE + (1.0 - TRICKLE) * x * (1.0 - x).exp() / (GUSH_PEAK * E)
 }
 
-pub fn cut_at_hit(nozzle: Vec3, points: &[Vec3], hit: &impl Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)>) -> Vec<Vec3> {
+pub(crate) fn cut_at_hit(nozzle: Vec3, points: &[Vec3], hit: &impl Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)>) -> Vec<Vec3> {
     let mut path = points.to_vec();
     if path.last().is_some_and(|last| last.distance_squared(nozzle) < path[0].distance_squared(nozzle)) {
         path.reverse();
@@ -70,7 +70,7 @@ fn catmull([a, b, c, d]: [Vec3; 4], t: f32) -> Vec3 {
     0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * b - a - 3.0 * c + d) * t * t * t)
 }
 
-pub fn stream_arc(path: &[Vec3]) -> Vec<Ring> {
+pub(crate) fn stream_arc(path: &[Vec3]) -> Vec<Ring> {
     if path.len() < 2 {
         return Vec::new();
     }
@@ -105,7 +105,7 @@ fn burning(stream: &StreamDraw, ring: &Ring, landing: &Ring) -> f32 {
     stream.burn_reach.map_or(0.0, |reach| ((reach - ring.at.distance(landing.at)) / FRONT_SOFT + 0.5).clamp(0.0, 1.0))
 }
 
-pub fn ring_vertices(rings: &[Ring], stream: &StreamDraw, mesh: &mut AirMesh) {
+pub(crate) fn ring_vertices(rings: &[Ring], stream: &StreamDraw, mesh: &mut AirMesh) {
     if paste(stream.kind) { sheet_vertices(rings, stream, mesh) } else { tube_vertices(rings, stream, mesh) }
 }
 

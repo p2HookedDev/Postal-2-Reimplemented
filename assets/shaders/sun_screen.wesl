@@ -1,6 +1,6 @@
 import bevy_render::view::View;
-import package::p2_render::lamp_book::{bound_book, pass_atlas, pool_serves_sun, states_eye, sun_square};
-import package::p2_render::lamp_tiles::{atlas_sky, picked_sun, sun_pick};
+import package::p2_render::lamp_book::{bound_book, pass_atlas, sun_tiles_drawn, sun_square};
+import package::p2_render::lamp_tiles::{atlas_sky, atlas_sun};
 import package::p2_render::screen_pass::{view_at, viewport_uv};
 import package::p2_render::screen_reads::{SCREEN_SUN_FROM, SCREEN_SUN_PIXELS, screen_sun_word};
 import package::p2_render::shadow_common::ROOFED_SKY;
@@ -22,20 +22,17 @@ fn sun(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_i
     let pixel = id.xy;
     let size = textureDimensions(depth);
     let z = textureLoad(depth, min(pixel, size - 1u), 0);
-    let eye = states_eye(book).xyz;
     let live = all(pixel < size) && z > 0.0;
     let position = view_at(view.world_from_clip, viewport_uv(vec2<f32>(pixel) + 0.5, view.viewport), z);
-    // A view without a normal prepass binds one texel: no face then counts as turned to the sun.
     let normal = select(vec3(0.0), normalize(textureLoad(normals, min(pixel, size - 1u), 0).xyz * 2.0 - 1.0), textureDimensions(normals).x > 1u);
-    let serves = pool_serves_sun(book);
+    let serves = sun_tiles_drawn(book);
     var sun = 0u;
     if live {
-        // A BSP leaf whose stored lights hold no sun stays as dark as a roofed room.
         var held = vec3(1.0);
         if serves {
             held = vec3(0.0, 1.0, mix(ROOFED_SKY, 1.0, atlas_sky(book, position, normal)));
             if dot(normal, sun_square(book, 0u).toward) > 0.0 && leaf_sunlit(position, normal) {
-                held.x = picked_sun(book, sun_pick(book, position, eye), position, normal);
+                held.x = atlas_sun(book, position, normal);
                 held.y = held.x;
             }
         } else if !leaf_sunlit(position, normal) {

@@ -7,20 +7,22 @@ import bevy_pbr::render::mesh_view_bindings::view;
 import package::p2_render::dynamic_light::dynamic_light;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
-import package::p2_render::projector::{actor_target, cluster_ranges, decal_list, pool_mirror, project, splat_pool};
+import package::p2_render::decal_walk::{actor_target, cluster_ranges, decal_list};
+import package::p2_render::liquid_pool::{pool_mirror, splat_pool};
+import package::p2_render::projector::project;
 import package::p2_render::color::to_linear;
 import package::p2_render::modern::{
     Around, actor_highlight, allows_gloss, is_modern, lit_surface, sky_from_ambient, surface_of,
 };
 import package::p2_render::modern_base::to_eye;
-import package::p2_render::sun_shadow::{SKY_FACING_FADE, sun_index};
+import package::p2_render::sun_shadow::{faced_by, sun_index};
 import package::p2_render::shadow_common::{ROOFED_SKY, SUN_FACING_FADE, ShadowLookup, world_lookup};
 import package::p2_render::lamp_loop::{add_lamp, lamp_shown, no_lamps};
 import package::p2_render::lamp_book::{Book, book_of, lamp_brightness};
 @if(OVERLAY_ACTOR)
-import package::p2_render::lamp_book::pool_serves_sun;
+import package::p2_render::lamp_book::sun_tiles_drawn;
 @if(OVERLAY_ACTOR)
-import package::p2_render::lamp_tiles::pool_sun;
+import package::p2_render::lamp_tiles::atlas_sun;
 import package::p2_render::lamp_falloff::spot_cone;
 import package::p2_render::screen_reads::screen_header;
 import package::p2_render::surface::{add_dynamic, captured_sky, material_screen, material_screen_ao, modern_light, shade_surface};
@@ -95,12 +97,11 @@ fn overlay_surface(color: vec3<f32>, position: vec3<f32>, sun_at: vec3<f32>, nor
             let facing = dot(normal, way);
             around.sun_color = light.color.rgb;
             around.to_sun = way;
-            // Line checks give the sun share until the atlas serves the sun.
             var share = light.color.a;
-            if facing > 0.0 && pool_serves_sun(book) {
-                share = pool_sun(book, sun_at, normal);
+            if facing > 0.0 && sun_tiles_drawn(book) {
+                share = atlas_sun(book, sun_at, normal);
             }
-            seen = vec3(share * screen.y * saturate(facing / SUN_FACING_FADE), mix(1.0, share, saturate(facing / SKY_FACING_FADE)), mix(ROOFED_SKY, 1.0, light.attenuation.x));
+            seen = faced_by(facing, vec3(share * screen.y, share, mix(ROOFED_SKY, 1.0, light.attenuation.x)));
         } else if light.kind == FILL_KIND {
             around.sky += light.color.rgb;
             fill_count += 1.0;
@@ -264,7 +265,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(POOL_MIRROR && !OVERLAY_ACTOR) {
     out.color.a = 1.0 + mirror;
 }
-    // The overlay camera draws after the frame's tone pass, so its actors apply the curve here.
 @if(OVERLAY_ACTOR)
     if modern && overlay {
         out.color = vec4(pbr_neutral(out.color.rgb), out.color.a);

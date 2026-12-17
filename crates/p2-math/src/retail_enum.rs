@@ -1,4 +1,3 @@
-/// `or None` makes `from_byte` return `Option<Self>`; `or Self::Variant` reads unknown bytes as that variant.
 #[macro_export]
 macro_rules! retail_enum {
     (@enum $(#[$meta:meta])* $vis:vis $name:ident { $($(#[$variant_meta:meta])* $variant:ident = $value:literal),+ }) => {

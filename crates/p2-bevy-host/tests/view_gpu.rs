@@ -264,7 +264,7 @@ mod monday {
     }
 
     pub(crate) fn opaque_cost_by_row() -> Option<()> {
-        const ROWS: [(&str, &str); 23] = [
+        const ROWS: [(&str, &str); 22] = [
             ("ModernGraphics", "False"),
             ("ModernShadowQuality", "0"),
             ("ModernShadowQuality", "1"),
@@ -280,7 +280,6 @@ mod monday {
             ("ModernMaterials", "0"),
             ("ModernRelief", "False"),
             ("ModernSpecular", "False"),
-            ("ModernTemporalAA", "False"),
             ("ModernBloom", "0"),
             ("ModernGodRays", "0"),
             ("ModernSoftParticles", "0"),
@@ -458,9 +457,9 @@ mod monday {
         let start = std::time::Instant::now();
         let costs = pass_costs(app, 90, 60);
         let frame = start.elapsed().as_secs_f64() * 1000.0 / 150.0;
-        let tiles = app.world().get_resource::<p2_render::lighting::lamps::MoverCasts>().map(p2_render::lighting::lamps::MoverCasts::counts);
+        let lamp_lit = app.world().get_resource::<p2_render::lighting::lamps::MoverCasts>().map(p2_render::lighting::lamps::MoverCasts::counts);
         let opaque = costs.get("main_opaque_pass_3d").copied().unwrap_or(0.0);
-        eprintln!("COST frame {frame:.2}, opaque {opaque:.2}, ssao {:.2}, shadow mask {:.2}; mover tiles and the most on a lamp {tiles:?}", costs.get("ssao").copied().unwrap_or(0.0), costs.get("lamp_shadow_mask").copied().unwrap_or(0.0));
+        eprintln!("COST frame {frame:.2}, opaque {opaque:.2}, ssao {:.2}; lamp-shadowed movers and the most on a lamp {lamp_lit:?}", costs.get("ssao").copied().unwrap_or(0.0));
         opaque
     }
 
@@ -753,7 +752,7 @@ mod monday {
     }
 
     pub(crate) fn hud_cost_by_row() -> Option<()> {
-        const ROWS: [(&str, &str); 9] = [
+        const ROWS: [(&str, &str); 8] = [
             ("ModernShadowQuality", "0"),
             ("ModernContactShadows", "0"),
             ("ModernAO", "0"),
@@ -761,7 +760,6 @@ mod monday {
             ("ModernSpecular", "False"),
             ("ModernIndirect", "1"),
             ("ModernReflections", "0"),
-            ("ModernTemporalAA", "False"),
             ("ModernGraphics", "False"),
         ];
         let (mut app, _) = armed_hud(UVec2::new(2560, 1440))?;
@@ -885,7 +883,7 @@ mod monday {
         let world = app.world_mut();
         let meshes: Vec<_> = world.query::<(&Mesh3d, &ViewVisibility)>().iter(world).map(|(mesh, seen)| (mesh.0.id(), seen.get())).collect();
         let shown: Vec<_> = meshes.iter().filter(|(_, seen)| *seen).collect();
-        let tiles = app.world().get_resource::<MoverCasts>().map(MoverCasts::counts);
+        let lamp_lit = app.world().get_resource::<MoverCasts>().map(MoverCasts::counts);
         let uploaded = app.get_sub_app(RenderApp).expect("the render app").world().resource::<RenderAssets<RenderMesh>>();
         let triangles: u32 = shown
             .iter()
@@ -894,7 +892,7 @@ mod monday {
                 Some(match mesh.buffer_info { RenderMeshBufferInfo::Indexed { count, .. } => count, RenderMeshBufferInfo::NonIndexed => mesh.vertex_count } / 3)
             })
             .sum();
-        eprintln!("HEAVY {} of {} meshes shown, {triangles} triangles in them; mover tiles and the most on a lamp {tiles:?}", shown.len(), meshes.len());
+        eprintln!("HEAVY {} of {} meshes shown, {triangles} triangles in them; lamp-shadowed movers and the most on a lamp {lamp_lit:?}", shown.len(), meshes.len());
         let (frame, main, vm) = main_thread_costs(&mut app, &[], 600);
         let mut gpu: Vec<_> = pass_costs(&mut app, 30, 600).into_iter().collect();
         gpu.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -925,9 +923,9 @@ mod monday {
         panic!("{path} never compiled");
     }
 
-    pub(crate) fn fight_projector_ab() -> Option<()> {
-        let before = std::fs::read_to_string(std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("projector.before.wesl")).ok()?;
-        let now = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/shaders/projector.wesl")).ok()?;
+    pub(crate) fn fight_liquid_pool_ab() -> Option<()> {
+        let before = std::fs::read_to_string(std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("liquid_pool.before.wesl")).ok()?;
+        let now = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/shaders/liquid_pool.wesl")).ok()?;
         let (mut app, _, _) = fight_scene(UVec2::new(3840, 2160), false)?;
         set_paused(&mut app, true)?;
         let opaque = |app: &mut App| {
@@ -938,9 +936,9 @@ mod monday {
         let mut rounds = Vec::new();
         for _ in 0..2 {
             let (a, ssao_a) = opaque(&mut app);
-            swap_shader(&mut app, "p2_render/projector.wesl", &before);
+            swap_shader(&mut app, "p2_render/liquid_pool.wesl", &before);
             let (old, ssao_old) = opaque(&mut app);
-            swap_shader(&mut app, "p2_render/projector.wesl", &now);
+            swap_shader(&mut app, "p2_render/liquid_pool.wesl", &now);
             let (b, ssao_b) = opaque(&mut app);
             let saved = 1.0 - (a + b) / (2.0 * old);
             eprintln!("AB opaque in SSAO lengths: now {a:.3}, before {old:.3}, now again {b:.3} (ssao {ssao_a:.3} {ssao_old:.3} {ssao_b:.3}): {:.1}% less", saved * 100.0);
@@ -1152,9 +1150,9 @@ fn monday_fight_picture() {
 }
 
 #[test]
-#[ignore = "benchmark: prints only; needs a GPU, the game, the player's settings file and projector.before.wesl in the test's temporary folder"]
-fn monday_fight_projector_ab() {
-    monday::fight_projector_ab();
+#[ignore = "benchmark: prints only; needs a GPU, the game, the player's settings file and liquid_pool.before.wesl in the test's temporary folder"]
+fn monday_fight_liquid_pool_ab() {
+    monday::fight_liquid_pool_ab();
 }
 
 #[test]

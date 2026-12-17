@@ -30,7 +30,6 @@ impl RootLock {
         self.locked.then(&reference_frame(0, orientation, position))
     }
 
-    /// A root sample earlier than the last one (the animation wrapped or restarted) asks for a relock.
     fn sample(&mut self, time: f32) {
         self.relock |= time < self.sampled;
         self.sampled = time;
@@ -59,7 +58,6 @@ impl<L: LoaderRef> Vm<L> {
         self.media.bone_data.forget_pose(actor);
     }
 
-    /// The root bone's local position while `LockRootMotion` holds it with a non-zero mode.
     pub fn root_pin(&self, actor: ObjectId) -> Option<[f32; 3]> {
         self.instance(actor)?.root_lock?.pin()
     }

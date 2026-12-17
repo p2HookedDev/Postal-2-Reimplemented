@@ -6,7 +6,6 @@ use crate::{ClassId, Error, LoaderRef, Object, ObjectId, Value, Vm, class_export
 
 pub(crate) const TRANSIENT: &str = "Transient.";
 
-/// What a remap target that fails does to a load by path: retail's throwing loads end there, the others go on.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetFailure {
     Skipped,
@@ -37,7 +36,6 @@ impl<L: LoaderRef> Vm<L> {
         Ok((id, export))
     }
 
-    /// A `Super` call inside the replacement is final, so it still reaches the retail function.
     pub fn overlay_function(&mut self, retail: (&str, &str, &str), ours: (&str, &str, &str)) -> bool {
         let (Some(from), Some(to)) = (self.class_function(retail), self.class_function(ours)) else { return false };
         self.script.overlays.insert(from, to);
@@ -57,7 +55,6 @@ impl<L: LoaderRef> Vm<L> {
         object
     }
 
-    /// Retail reads a per-object config as the object is made, so a `new` sets the outer that picks the file first.
     pub(crate) fn load_made_object_config(&mut self, object: ObjectId, class: ClassId) {
         if !self.store.class(class).reads_object_config() {
             return;
@@ -216,7 +213,6 @@ impl<L: LoaderRef> Vm<L> {
                 Err(e) => return Err(e),
             }
         } else {
-            // A loader that cannot take more packages still reads the package file from disk.
             let export_class = match self.export_class(path, class_name) {
                 Some(export_class) => export_class,
                 None => self.side_export(path).map(|(side, export)| side.package.object_name(side.package.exports[export].class_index).unwrap_or(crate::class_load::CLASS).to_owned()),

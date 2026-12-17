@@ -13,7 +13,6 @@ const AUDIO_SECTION: &str = "ALAudio.ALAudioSubsystem";
 const USE_EAX: &str = "UseEAX";
 const RATE: u32 = 44_100;
 const SLOTS: usize = 4096;
-/// Sends land this many frames ahead of the reverb's read, so every sound mixed in one output frame is heard.
 const LEAD: u64 = 64;
 const PLAIN_ENVIRONMENT: u32 = 19;
 const DECAY_HF_LIMIT: u32 = 0x20;
@@ -27,7 +26,6 @@ const MAX_WOBBLE_SECONDS: f32 = 0.001;
 
 pub(super) static BUS: Bus = Bus::new();
 
-/// One listener reverb as EAX takes it: gains in millibels, times in seconds, pans as EAX vectors.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::play) struct ReverbSetting {
     zoned: bool,
@@ -88,8 +86,6 @@ impl ReverbSetting {
         }
     }
 
-    /// EAX's "plain" environment, which retail selects when sound starts, before any zone effect is sent (unverified:
-    /// the values are the EAX 3 preset table's, not read from a driver).
     const PLAIN: Self = Self {
         zoned: false,
         environment: PLAIN_ENVIRONMENT,
@@ -196,7 +192,6 @@ impl ReverbChoice {
     }
 }
 
-/// Retail only silences a reverb it set itself, so a first "off" leaves the plain environment.
 #[derive(Resource, Default)]
 pub(super) struct ListenerReverb {
     heard: Option<ReverbSetting>,
@@ -241,8 +236,6 @@ fn hear_zone_reverb(play: Res<Play>, mut reverb: ResMut<ListenerReverb>) {
     }
 }
 
-/// Each sound's reverb level follows its own volume, its distance law swapped for the room rolloff, and its
-/// air absorption over that distance (unverified: EAX's automatic per-source room adjustments are not modelled).
 fn send_levels(
     play: Res<Play>,
     reverb: Res<ListenerReverb>,
@@ -624,7 +617,6 @@ impl Reverb {
     }
 }
 
-/// An EAX pan vector's sideways part as left and right gains (unverified: EAX's +x is taken as the listener's right).
 fn balance(pan: [f32; 3]) -> [f32; 2] {
     let x = pan[0].clamp(-1.0, 1.0);
     [(1.0 - x).min(1.0), (1.0 + x).min(1.0)]

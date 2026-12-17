@@ -247,7 +247,6 @@ impl Picture {
         self.image
     }
 
-    /// An animated image keeps its data in main memory, where the animation rewrites it.
     fn new(mut image: Image, animation: Option<impl Into<ImageAnimation>>) -> Self {
         let animation = animation.map(Into::into);
         if animation.is_some() {

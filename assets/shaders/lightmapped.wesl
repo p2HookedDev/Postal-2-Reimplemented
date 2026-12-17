@@ -8,7 +8,9 @@ import bevy_pbr::{
         clustered_forward as clustering,
     },
 };
-import package::p2_render::projector::{cluster_ranges, decal_list, no_pool, pool_at, pool_mirror, project, wet_color, NO_PROJECTORS, POOL_BASE_TONE, TARGET_BSP};
+import package::p2_render::decal_walk::{cluster_ranges, decal_list, NO_PROJECTORS, TARGET_BSP};
+import package::p2_render::liquid_pool::{no_pool, pool_at, pool_mirror, wet_color, POOL_BASE_TONE};
+import package::p2_render::projector::project;
 import package::p2_render::dynamic_light::{LE_NONE, LE_NON_INCIDENCE};
 import package::p2_render::layer_bindings::{apply_layers_uv, clear_texel, combined_base, divides, lit_color, moved_base_uv, moved_rows, moving_base, post_lighting, transformed_uv, MOVING_BASE};
 import package::p2_render::material_layers::material_layers;

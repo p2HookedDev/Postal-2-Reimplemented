@@ -22,7 +22,6 @@ const SLOPE_MIN_FLOOR_Z: f64 = 0.7;
 const SLOPE_GOAL_ROOM: f32 = 15.0;
 const ENGINE: &str = "Engine";
 const NAVIGATION_POINT: &str = "NavigationPoint";
-/// Retail's own text, naming the other radius move.
 const NO_RADIUS_MOVE_PAWN: &str = "ERROR--AFPSController::execMoveTowardWithRadius::PAWN NOT A AFPSPawn!";
 
 /// Save games store a move as its place in this list, so the order is part of the save format.

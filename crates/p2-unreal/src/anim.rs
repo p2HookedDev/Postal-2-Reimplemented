@@ -302,7 +302,6 @@ impl<L: LoaderRef> Vm<L> {
         (Some((instance.mesh, instance.kind)) == self.animated_mesh(actor)).then_some(instance)
     }
 
-    /// `instance` with `animated_mesh` already read: valid until script runs again.
     fn instance_with(&self, actor: ObjectId, animated: Option<(ObjectId, MeshKind)>) -> Option<&Instance> {
         let instance: &Instance = self.media.anims.instances.get(actor)?;
         (Some((instance.mesh, instance.kind)) == animated).then_some(instance)

@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use bevy::asset::AssetId;
 
 pub(crate) struct SwitchedLook {
-    pub was: SectionView,
-    pub now: SectionView,
+    pub(crate) was: SectionView,
+    pub(crate) now: SectionView,
 }
 
 pub(super) fn surface_alpha_mode(drawn: AlphaMode, was: AlphaMode, now: AlphaMode) -> AlphaMode {

@@ -13,7 +13,6 @@ use crate::lighting::actor_light::LightEnvironment;
 use crate::world::level_collision::StaticCollision;
 
 const MAGIC: &[u8; 4] = b"P2LB";
-/// Raise with any change to what is cached.
 const VERSION: u32 = 9;
 const KEPT_FILES: usize = 16;
 
@@ -30,9 +29,8 @@ pub(super) fn folder() -> Option<PathBuf> {
     Some(p2_host::game_dir::game_folder()?.join("bake-cache"))
 }
 
-/// A cached bake stays good until this code changes; a change elsewhere that alters bakes raises `VERSION`.
 const BAKE_SOURCES: [&str; 15] = [
-    include_str!("../lamps.rs"),
+    include_str!("bake.rs"),
     include_str!("../lamp_size.rs"),
     include_str!("atlas.rs"),
     include_str!("bake_cache.rs"),

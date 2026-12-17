@@ -19,7 +19,7 @@ const FLASH_FULL_SECONDS: f32 = 0.06;
 const FLASH_FADE_SECONDS: f32 = 0.08;
 
 #[derive(Resource, Default)]
-pub struct GlowLights(pub(super) Vec<MeshLight>);
+pub(crate) struct GlowLights(pub(super) Vec<MeshLight>);
 
 fn fire_share(place: Vector, fade: f32, lit: &[MeshLight]) -> f32 {
     let shade = lit.iter().filter(|other| (other.location - place).size() < FIRE_SPACING).map(|other| other.brightness / FIRE_BRIGHTNESS).fold(0.0, f32::max);

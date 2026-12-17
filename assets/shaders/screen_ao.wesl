@@ -2,8 +2,8 @@
 import bevy_render::view::View;
 import package::p2_render::screen_reads::SCREEN_AO_PIXELS;
 import package::p2_render::screen_pass::{pattern, view_at, viewport_uv};
-import package::p2_render::lamp_book::{book_header, bound_book, lamp_brightness, lamp_color, lamp_fade, lamp_list, lamp_place, lamp_spot, lamp_spot_scale, list_word};
-import package::p2_render::lamp_falloff::{lamp_radial, spot_cone};
+import package::p2_render::lamp_book::{book_header, bound_book, lamp_list, list_word};
+import package::p2_render::lamp_loop::lamp_at;
 
 struct AoParams {
     sun_view: vec4<f32>,
@@ -53,7 +53,6 @@ const NONE_SKIPPED: f32 = 0.0;
 const AO_STRENGTH: f32 = 0.92;
 const AO_FADE_FROM: f32 = 4000.0;
 const AO_FADE_TO: f32 = 7000.0;
-// A smaller cap holds the reach near the camera to a few units, leaving a room's corner only a line.
 const AO_SCREEN_SHARE: f32 = 300.0 / 1080.0;
 const AO_FIRST_REACH: f32 = 1.0;
 const AO_FALLOFF_FROM: f32 = 0.25;
@@ -89,9 +88,7 @@ const CONTACT_FADE_FROM: f32 = 160.0;
 const CONTACT_FADE_TO: f32 = 380.0;
 const CONTACT_FACING_LEAST: f32 = 0.02;
 const CONTACT_FACING_FULL: f32 = 0.14;
-// Caps the cell list walk only: the lamp screen places a tile's entries in no fixed order, so a cap there would flicker.
 const CONTACT_MOST_LAMPS: u32 = 64u;
-const LUMINANCE: vec3<f32> = vec3(0.2126, 0.7152, 0.0722);
 const DENOISE_TOLERANCE: f32 = 0.03;
 const DENOISE_EDGE_TAP: f32 = 0.5;
 const DENOISE_REACH: u32 = 2u;
@@ -137,7 +134,6 @@ struct Taps {
     back: vec3<f32>,
 }
 
-// Reverse-Z: the second-farthest of the block, so a surface covering at most half of it does not grow.
 fn second_smallest(block: vec4<f32>) -> f32 {
     return min(max(min(block.x, block.y), min(block.z, block.w)), min(max(block.x, block.y), max(block.z, block.w)));
 }
@@ -254,11 +250,9 @@ fn horizon_sample(m: March, raw: vec3<f32>, lowest: f32) -> vec2<f32> {
     let delta = raw - m.at.eye * m.bias;
     let cosine = dot(delta, m.at.eye) * inverseSqrt(max(dot(delta, delta), 1e-4));
     let weight = 1.0 - smoothstep(m.falloff_from, 1.0, raw_dd / (m.radius * m.radius));
-    // Ground seen far behind an occluder is out of reach, so like the sky it says nothing about the occluder's thickness.
     return vec2(mix(lowest, cosine, weight), m.decay * weight);
 }
 
-// A lower sample pulls the horizon only part way down, so a thin occluder does not stand for a wall.
 fn raised(h: f32, tap: vec2<f32>, lowest: f32, rise: f32) -> f32 {
     return select(mix(h, max(tap.x, lowest), tap.y), mix(h, tap.x, rise), tap.x > h);
 }
@@ -320,7 +314,6 @@ fn arc_shares(h: vec2<f32>, s: Slice, up: vec3<f32>) -> vec2<f32> {
     );
 }
 
-// Divided by the same slices with nothing in the way, so open ground is exactly 1 at any slice count.
 fn open_share(sum: vec2<f32>) -> f32 {
     if sum.y <= 1e-5 {
         return 1.0;
@@ -338,7 +331,6 @@ fn visibility(m: March, slices: u32, up: vec3<f32>) -> f32 {
     return open_share(sum);
 }
 
-// Within the occlusion's reach the sky reuses its taps, then walks on alone; both need the same slices.
 fn shared_visibility(ao: March, sky: March, up: vec3<f32>) -> vec2<f32> {
     var near = vec2(0.0);
     var far = vec2(0.0);
@@ -358,7 +350,6 @@ fn shared_visibility(ao: March, sky: March, up: vec3<f32>) -> vec2<f32> {
     return vec2(open_share(near), open_share(far));
 }
 
-// Ambient occlusion in x, sky visibility in y.
 fn ambient_and_sky(p: Pixel) -> vec2<f32> {
     let ao_fade = 1.0 - smoothstep(AO_FADE_FROM, AO_FADE_TO, p.dist);
     let ao_reach = screen_reach(params.radius, p.dist, AO_SCREEN_SHARE);
@@ -393,8 +384,6 @@ struct ContactStep {
     z: f32,
 }
 
-// The one contact shadow marches toward the pixel's direct light: the sun and every lamp in reach, each by its
-// unshadowed brightness; lights from opposite sides weaken it.
 fn contact_way(p: Pixel) -> vec4<f32> {
     let world = (view.world_from_view * vec4(p.here, 1.0)).xyz;
     let normal = (view.world_from_view * vec4(p.normal, 0.0)).xyz;
@@ -416,24 +405,13 @@ fn contact_way(p: Pixel) -> vec4<f32> {
         if lamp >= header.lamp_count {
             continue;
         }
-        let place = lamp_place(book, lamp);
-        let to_light = place.xyz - world;
-        let x2 = dot(to_light, to_light) / (place.w * place.w);
-        let to_lamp = to_light * inverseSqrt(max(dot(to_light, to_light), 1e-4));
-        let facing = dot(normal, to_lamp);
-        if x2 >= 1.0 || facing <= 0.0 {
+        let at = lamp_at(book, lamp, world, normal, vec3(0.0), true);
+        if at.share <= 0.0 {
             continue;
         }
-        var cone = lamp_fade(book, lamp);
-        let spot_scale = lamp_spot_scale(book, lamp);
-        if spot_scale > 0.0 {
-            let spot = lamp_spot(book, lamp);
-            cone *= spot_cone(dot(-spot.xyz, to_lamp) * spot_scale + spot.w);
-        }
-        let share = dot(sqrt(lamp_color(book, lamp) * lamp_brightness(book, lamp)), LUMINANCE) * lamp_radial(sqrt(x2), x2) * cone * facing;
-        way += (view.view_from_world * vec4(to_lamp, 0.0)).xyz * share;
-        weight += share;
-        strength += share;
+        way += (view.view_from_world * vec4(at.to_lamp, 0.0)).xyz * at.share;
+        weight += at.share;
+        strength += at.share;
     }
     if weight <= 1e-5 {
         return vec4(0.0);

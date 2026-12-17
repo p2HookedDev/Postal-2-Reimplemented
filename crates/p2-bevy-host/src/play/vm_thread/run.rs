@@ -42,7 +42,6 @@ impl Simulation {
             }
         }
         self.take_audio_commands(&mut frame);
-        // Unmarked actors put POSTAL 2's pawns into stasis; photo mode's free camera marks nothing so it wakes no one.
         let photo = photo::PhotoMode::read(&mut self.vm);
         if !photo.active {
             self.find_drawn_without_model(&job);

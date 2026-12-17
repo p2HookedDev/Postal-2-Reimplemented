@@ -12,7 +12,6 @@ pub struct NativeWords {
 }
 
 impl ObjectStore {
-    /// `None` when every word of a `LIVE` field is still as `sent` has it: the host reads no other.
     pub fn native_words(&self, object: ObjectId, sent: Option<&NativeWords>) -> Option<NativeWords> {
         let found = self.object(object);
         let class = self.class(found.class?);
@@ -52,7 +51,6 @@ impl Mirror {
         }
     }
 
-    /// Zero for an object without a copy or a class without the field.
     pub fn read<T: FieldValue>(&self, object: ObjectId, field: Field<T>) -> T {
         T::from_words(self.words(object, field).unwrap_or_default())
     }

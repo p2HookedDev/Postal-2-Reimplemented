@@ -24,7 +24,6 @@ pub(crate) fn slope_rotation(floor: Vector, rotation: Rotator) -> Rotator {
     Rotator { pitch: along.rotation().pitch, yaw: rotation.yaw, roll: along.cross(floor).rotation().pitch }
 }
 
-/// Corners read 1 clear, 0 floor; `None` when the overhang does not reach both diagonals.
 fn ledge_push([c0, c1, c2, c3]: [f32; 4], fall_speed: f32, radius: f32) -> Option<Vector> {
     if c0 + c1 + c2 + c3 <= 1.0 || c0 + c2 == 0.0 || c1 + c3 == 0.0 {
         return None;
@@ -117,7 +116,6 @@ impl<L: LoaderRef> Vm<L> {
             self.store.set_vector(actor, classes::Actor::Velocity, velocity);
             let tick = remaining;
             remaining = 0.0;
-            // Every pass moves by the whole frame's time, a bounce's too, as retail does.
             let hit = self.move_actor(actor, velocity * delta, Bases::Block)?;
             if hit.time < 1.0 && !self.store.is_deleted(actor) && !self.store.read_or(actor, classes::Actor::bJustTeleported, false) {
                 self.event(actor, crate::states::Event::HitWall, [Value::Vector(hit.normal), Value::Object(hit.actor)])?;
@@ -132,7 +130,6 @@ impl<L: LoaderRef> Vm<L> {
                     }
                 }
             }
-            // A change of Physics in HitWall does not end the move, as retail; a destroyed actor stops here.
             if self.store.is_deleted(actor) {
                 return Ok(());
             }

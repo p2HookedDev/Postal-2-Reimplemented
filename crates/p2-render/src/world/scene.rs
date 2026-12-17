@@ -178,7 +178,7 @@ pub(crate) fn alpha_mode(state: &RenderState) -> AlphaMode {
 }
 
 impl MaterialImages {
-    pub fn layers(&self) -> Layers {
+    pub(crate) fn layers(&self) -> Layers {
         let layers = Layers::for_state(self.detail.clone(), self.specular.clone(), &self.state);
         let Some(images) = self.stages.clone() else { return layers };
         let outer_uv = self.state.uv[..self.state.combiner_uv.min(self.state.uv.len())].to_vec();
@@ -219,11 +219,11 @@ impl SectionView {
         }
     }
 
-    pub fn emissive(&self) -> LinearRgba {
+    pub(crate) fn emissive(&self) -> LinearRgba {
         if self.glow.is_some() { LinearRgba::WHITE } else { LinearRgba::BLACK }
     }
 
-    pub fn material_key(&self) -> String {
+    pub(crate) fn material_key(&self) -> String {
         format!(
             "{:?} {:?} {} {:?} {} {:?} {:?} {} {:?} {:?} {:?} {:?}",
             self.texture.as_ref().map(Handle::id),
@@ -248,7 +248,7 @@ pub struct SkinJoint {
     pub bone: usize,
 }
 
-pub fn merged_box((min, max): ([f32; 3], [f32; 3]), (low, high): ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
+pub(crate) fn merged_box((min, max): ([f32; 3], [f32; 3]), (low, high): ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
     let merged = Bounds { min: min.into(), max: max.into() }.union(Bounds { min: low.into(), max: high.into() });
     (merged.min.into(), merged.max.into())
 }

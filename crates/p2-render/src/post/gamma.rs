@@ -5,7 +5,6 @@ use bevy::camera::{Camera, Camera2d, Camera3d, ClearColorConfig, ImageRenderTarg
 use bevy::color::Color;
 use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::schedule::Core3d;
-use bevy::core_pipeline::upscaling::upscaling;
 use bevy::ecs::change_detection::DetectChanges;
 use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{Commands, Component, Local, Or, Query, Res, ResMut, Resource, Single, SystemSet, With, Without};
@@ -18,25 +17,26 @@ use bevy::reflect::TypePath;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{
     AsBindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, ColorTargetState, ColorWrites, Extent3d, PipelineCache,
-    RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedMeshPipelineError, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat, TextureSampleType, TextureUsages,
+    RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedMeshPipelineError, SpecializedRenderPipeline, TextureFormat, TextureSampleType, TextureUsages,
     TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, ViewQuery};
 use bevy::render::view::ViewTarget;
-use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::{RenderApp, RenderStartup};
 use bevy::shader::{Shader, ShaderRef};
 use bevy::sprite_render::{Material2d, Material2dKey, Material2dPipeline, Material2dPlugin, MeshMaterial2d};
 use bevy::window::{PrimaryWindow, Window};
-use bevy_egui::render::egui_pass;
 
 use p2_host::settings::{BRIGHTNESS, CONTRAST, GAMMA, Settings};
+use crate::FrameSteps;
 use crate::world::components::CanvasLayer;
 use crate::post::tone::TonePlugin;
 use crate::world::view::HudCamera;
 use crate::gpu::screen_pass::{
-    PassPipelineId, PassUniformOffset, PassUniforms, ScreenStep, ViewBindGroups, follow_view_pass, prepare_pass_pipelines, prepare_pass_uniforms, screen_pipeline,
+    PassPipelineId, PassUniformOffset, PassUniforms, ScreenStep, ViewBindGroups, follow_view_pass, screen_pipeline,
 };
 use crate::gpu::shaders::{add_shaders};
+use crate::gpu::screen_pass::add_screen_pass;
 
 const FILE: &str = "gamma.wgsl";
 const LABEL: &str = "hud_ramp";
@@ -44,7 +44,7 @@ const GAMMA_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 const GAMMA_LAYER: usize = 3;
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub enum GammaSystems {
+pub(crate) enum GammaSystems {
     Apply,
 }
 
@@ -66,13 +66,10 @@ impl Plugin for GammaPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
+        add_screen_pass::<HudRamp, HudRampPipeline>(render_app);
         render_app
-            .init_gpu_resource::<PassUniforms<HudRamp>>()
-            .init_gpu_resource::<SpecializedRenderPipelines<HudRampPipeline>>()
             .add_systems(RenderStartup, init_hud_ramp_pipeline)
-            .add_systems(Render, prepare_pass_pipelines::<HudRamp, HudRampPipeline>.in_set(RenderSystems::Prepare))
-            .add_systems(Render, prepare_pass_uniforms::<HudRamp>.in_set(RenderSystems::PrepareResources))
-            .add_systems(Core3d, draw_hud_ramp.after(egui_pass).before(upscaling));
+            .add_systems(Core3d, draw_hud_ramp.in_set(FrameSteps::HudRamp));
     }
 }
 
@@ -210,7 +207,6 @@ fn apply(
     let g = g.max(0.01);
     let active = (b, c, g) != (0.5, 0.5, 1.0);
     let ramp = Vec4::new(b, c, g, 0.0);
-    // A HUD camera ramps the finished frame; only without one does the world draw into the ramp image.
     let retarget = active && hud.is_empty();
     if retarget {
         let size = Extent3d { width: window.physical_width().max(1), height: window.physical_height().max(1), depth_or_array_layers: 1 };
@@ -230,7 +226,6 @@ fn apply(
     for mut target in &mut cameras {
         let current = match &*target {
             RenderTarget::Image(image) if image.handle == gamma.image => Some((&image.handle, image.scale_factor)),
-            // A camera drawing into its own image, such as a warp portal's, keeps it.
             RenderTarget::Image(_) => continue,
             _ => None,
         };

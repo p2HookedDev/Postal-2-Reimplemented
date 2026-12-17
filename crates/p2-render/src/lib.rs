@@ -7,13 +7,29 @@ pub mod gpu;
 pub mod asset_churn;
 pub mod modern;
 
-#[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub enum MainPassExtraSystems {
+#[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FrameSteps {
+    DecalBins,
+    SunScreen,
+    ScreenAo,
+    SkyPublish,
+    ScreenHeader,
+    SubmitBeforeMain,
+    SkyCapture,
     Bounce,
-    FireVolume,
-    LampFog,
+    GlassCopy,
     GpuParticles,
     Liquids,
+    SubmitAfterOpaque,
+    Reflections,
+    Bloom,
+    SunShafts,
+    Coronas,
+    Tone,
+    SubmitAfterTonemap,
+    Blur,
+    CarriedSlots,
+    HudRamp,
 }
 
 #[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -33,36 +49,21 @@ impl bevy::app::PluginGroup for P2RenderPlugins {
     }
 }
 
-pub struct RetailRenderPlugin;
+pub(crate) struct RetailRenderPlugin;
 
 impl bevy::app::Plugin for RetailRenderPlugin {
     fn build(&self, app: &mut bevy::app::App) {
-        use bevy::app::{PostUpdate, Update};
+        use bevy::app::Update;
         use bevy::ecs::schedule::IntoScheduleConfigs;
         use world::view::MainViewSystems;
         app.init_resource::<world::frame_facts::FrameFacts>();
         app.configure_sets(Update, modern::ModernGraphicsSystems::Apply.after(MainViewSystems::Camera))
-            .configure_sets(Update, RenderFollowSystems.after(MainViewSystems::Apply))
-            .configure_sets(PostUpdate, effects::fire_volume::FireVolumeSystems.after(effects::particle_draw::ParticleDrawSystems));
-        if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
-            use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d};
-            use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
-            render_app.configure_sets(
-                Core3d,
-                (MainPassExtraSystems::Bounce, MainPassExtraSystems::FireVolume, MainPassExtraSystems::LampFog, MainPassExtraSystems::GpuParticles, MainPassExtraSystems::Liquids)
-                    .chain()
-                    .in_set(Core3dSystems::MainPass)
-                    .after(main_opaque_pass_3d)
-                    .before(main_transparent_pass_3d),
-            );
-        }
+            .configure_sets(Update, RenderFollowSystems.after(MainViewSystems::Apply));
+        gpu::stage_encoder::build(app);
         app.add_plugins((
             world::modern_view::ModernViewPlugin,
             post::reflections::ReflectionsPlugin,
-            lighting::lamp_fog::LampFogPlugin,
             (lighting::bounce::BounceLightPlugin, post::modern_bloom::ModernBloomPlugin),
-            effects::fire_volume::FireVolumePlugin,
-            post::temporal_aa::TemporalAaPlugin,
             effects::particle_material::ParticlePlugin,
             effects::particle_draw::ParticleDrawPlugin,
             world::blended::BlendedPlugin,
@@ -79,7 +80,7 @@ impl bevy::app::Plugin for RetailRenderPlugin {
     }
 }
 
-pub struct RetailLightPlugin;
+pub(crate) struct RetailLightPlugin;
 
 impl bevy::app::Plugin for RetailLightPlugin {
     fn build(&self, app: &mut bevy::app::App) {

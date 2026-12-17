@@ -56,7 +56,6 @@ impl Plugin for ViewCameraPlugin {
             .add_systems(PostUpdate, show_canvas_layers.after(EguiPostUpdateSet::EndPass))
             .add_systems(
                 PostUpdate,
-                // After the egui pass: routing reads this frame's 2D layers.
                 place_overlay_cameras.in_set(SceneViewSystems::Overlays).after(EguiPostUpdateSet::EndPass).before(CameraUpdateSystems).before(bevy::transform::TransformSystems::Propagate),
             );
     }
@@ -96,10 +95,8 @@ fn place_overlay_cameras(
     plan.set_if_neq(HudSlotPlan { carried: carried.map(|(slot, start)| CarriedSlot { slot, fov: view.vertical_fov(fov_of(slot)), clear_z: start.clear_z }).collect() });
     for (mut camera, mut transform, mut projection, mut layers, OverlayCamera(slot), is_hud) in &mut overlays {
         let routed: Vec<usize> = (0..shown).filter(|&other| routes[other] == *slot).collect();
-        // The HUD takes the widest carried FOV so frustum culling keeps every slot it draws.
         view.set_fov(&mut projection, routed.iter().map(|&other| fov_of(other)).reduce(f32::max).unwrap_or(view_fov));
         if is_hud {
-            // The HUD follows the world camera, which turns on a frame after the viewport, so it never loads a stale frame.
             set_hud_output(&mut camera, world_drawn);
         } else {
             set_camera(&mut camera, viewport.is_some() && !routed.is_empty(), viewport.as_ref());

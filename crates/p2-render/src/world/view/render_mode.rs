@@ -3,7 +3,6 @@ use bevy::pbr::wireframe::WireframeConfig;
 use p2_handoff::RenderMode;
 use crate::world::frame_facts::FrameFacts;
 
-/// Retail's wire mode draws edges only; here the edges draw over the shaded scene.
 pub(super) fn show_wire(facts: Res<FrameFacts>, wire: Option<ResMut<WireframeConfig>>) {
     let Some(mut wire) = wire else { return };
     let on = facts.render_mode == Some(RenderMode::Wire);

@@ -7,10 +7,8 @@ use crate::ObjectId;
 #[derive(Debug, Clone, PartialEq)]
 pub enum CanvasItem {
     Tile { material: Arc<str>, position: [f32; 2], size: [f32; 2], uv: [f32; 4], color: [u8; 4], style: u8 },
-    /// Each character, empty glyphs too, advances by (width + `space` + kerning) x scale in whole pixels.
     Text { text: String, position: [f32; 2], scale: [f32; 2], space: f32, color: [u8; 4], font: Option<Arc<str>>, clip: Option<[f32; 4]>, underlined: Vec<usize> },
     Actor { actor: ObjectId, wireframe: bool, clear_z: bool, fov: f32, location: Vector, rotation: Rotator, scale: Vector, view: Option<(Vector, Rotator)> },
-    /// In window pixels, drawn over the scene without a depth test.
     Line { from: [f32; 2], to: [f32; 2], color: [u8; 4] },
     WorldLine { from: Vector, to: Vector, color: [u8; 4] },
     Portal { rect: [f32; 4], location: Vector, rotation: Rotator, fov: f32 },

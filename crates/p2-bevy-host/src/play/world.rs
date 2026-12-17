@@ -429,7 +429,6 @@ impl PlayedAnimation {
         let (package, _) = loader.loaded_export_by_path_of_class(path, "MeshAnimation")?;
         let pkg = &loader.package(package).package;
         let bone_names = animation.bones.iter().map(|b| pkg.name(b.name).to_ascii_lowercase()).collect();
-        // Of two sequences with one name the first plays, as the scripts' own lookup finds it.
         let sequences = animation.sequences.iter().enumerate().rev().map(|(i, s)| (pkg.name(s.name).to_ascii_lowercase(), i)).collect();
         Some(Arc::new(Self { path: Arc::from(path), animation, bone_names, sequences }))
     }

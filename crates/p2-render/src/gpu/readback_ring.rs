@@ -15,7 +15,6 @@ struct Slot {
     copied: Instant,
 }
 
-/// Mappable copies of one GPU buffer, so reading a frame's copy never stalls the frames after it.
 pub(crate) struct ReadbackRing {
     slots: [Slot; SLOTS],
     writing: Option<usize>,
@@ -54,7 +53,6 @@ impl ReadbackRing {
         self.writing = Some(index);
     }
 
-    /// Runs after the frame's commands are submitted, so the map waits on this frame's copy.
     pub(crate) fn map_written(&mut self) {
         let Some(index) = self.writing.take() else { return };
         let slot = &self.slots[index];

@@ -5,8 +5,8 @@ use p2_assets::{ModelPolygon, poly_flags};
 use p2_bevy_assets::to_bevy;
 use rustc_hash::FxHashMap;
 
-pub const LAMP_TEXEL: f32 = 16.0;
-pub const PATCH_TEXELS: u32 = 16;
+pub(crate) const LAMP_TEXEL: f32 = 16.0;
+pub(crate) const PATCH_TEXELS: u32 = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sides {
@@ -25,7 +25,7 @@ pub struct ShadowSurface {
 }
 
 impl ShadowSurface {
-    pub fn texel(&self, point: [f32; 3]) -> [f32; 2] {
+    pub(crate) fn texel(&self, point: [f32; 3]) -> [f32; 2] {
         let offset = Vec3::from(point) - Vec3::from(self.origin);
         [offset.dot(Vec3::from(self.u)) / LAMP_TEXEL, offset.dot(Vec3::from(self.v)) / LAMP_TEXEL]
     }
@@ -33,10 +33,10 @@ impl ShadowSurface {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PatchBox {
-    pub low: [f32; 3],
-    pub high: [f32; 3],
-    pub normal: [f32; 3],
-    pub sides: Sides,
+    pub(crate) low: [f32; 3],
+    pub(crate) high: [f32; 3],
+    pub(crate) normal: [f32; 3],
+    pub(crate) sides: Sides,
 }
 
 pub(super) fn cut(surfaces: &[ShadowSurface]) -> (Vec<[u32; 3]>, Vec<(u32, [u32; 2])>) {
@@ -74,7 +74,7 @@ struct Chart {
     sides: Sides,
 }
 
-pub fn chart_polygons(polygons: &[&ModelPolygon]) -> (Vec<ShadowSurface>, Vec<Option<u32>>) {
+pub(crate) fn chart_polygons(polygons: &[&ModelPolygon]) -> (Vec<ShadowSurface>, Vec<Option<u32>>) {
     let mut charts: Vec<Chart> = Vec::new();
     let mut by_surface: FxHashMap<usize, u32> = FxHashMap::default();
     let ids = polygons

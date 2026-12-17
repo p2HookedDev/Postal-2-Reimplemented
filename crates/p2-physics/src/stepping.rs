@@ -58,7 +58,6 @@ impl World {
         }
     }
 
-    /// Unlike `sleep`, the body keeps its motion for its next wake, as Karma's disable does.
     pub fn disable(&mut self, id: BodyId) {
         let Some(motion) = self.bodies.get(id.0).filter(|_| !self.dormant.contains(&id.0)).map(|body| (body.linvel(), body.angvel())) else { return };
         self.sleep(id);
@@ -85,7 +84,6 @@ impl World {
         if dt <= 0.0 {
             return;
         }
-        // As Karma, a force acts for the one tick it was given in, however many steps that tick runs.
         let time = dt.min(MAX_STEPS as f32 * STEP);
         for handle in self.forced.drain(..) {
             if let Some(body) = self.bodies.get_mut(handle) {

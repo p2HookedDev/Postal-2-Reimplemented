@@ -112,7 +112,6 @@ fn first_at<T: PartialEq>(text: &[T], wanted: &[T]) -> i32 {
 
 #[derive(Clone, Copy)]
 enum Fill {
-    /// Retail's counted copy: the units after a NUL become NULs, so the copy keeps its length.
     Counted,
     AtNul,
 }
@@ -196,7 +195,6 @@ pub(super) fn random_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Random,
 }
 
 impl<L: LoaderRef> Vm<L> {
-    /// Retail seeds the random stream from the clock at start-up; `Vm::new` keeps a fixed seed for tests and tools.
     pub fn seed_random_from_clock(&mut self) {
         self.rng = p2_math::Rng::new(chrono::Utc::now().timestamp() as u32);
     }
@@ -272,7 +270,6 @@ pub(super) fn state_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::State, t
             }
             return Ok(None);
         }
-        // A stateless object's state is its class: retail reports the class name and IsInState walks the class chain.
         group::State::GetStateName => Value::Name(match this.filter(|&this| vm.has_state_frame(this)) {
             Some(this) if vm.state_name(this) == NameId::NONE => vm.store.object(this).class.map_or(NameId::NONE, |class| vm.store.class(class).name),
             Some(this) => vm.state_name(this),

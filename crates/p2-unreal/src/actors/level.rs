@@ -381,7 +381,6 @@ fn server_travel_url(next: &str, current: &TravelUrl) -> TravelUrl {
     target
 }
 
-/// The actor holding `AttachTag` rides on the first level actor whose `Tag` matches it, not the reverse.
 fn attach_target(wanted: NameId, actors: &[ObjectId], tags: &[NameId]) -> Option<ObjectId> {
     if wanted == NameId::NONE {
         return None;

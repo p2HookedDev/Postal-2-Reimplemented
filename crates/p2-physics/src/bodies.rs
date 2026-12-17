@@ -185,7 +185,6 @@ impl World {
         self.push(id, to_rapier(impulse), point.map(to_rapier));
     }
 
-    /// As Karma, a force never wakes the body; ours also drops it on a sleeping one.
     pub fn add_force(&mut self, id: BodyId, force: p2_math::Vector, point: Option<p2_math::Vector>) {
         if self.is_sleeping(id) {
             return;

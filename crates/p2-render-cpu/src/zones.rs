@@ -76,7 +76,6 @@ impl AntiportalActor {
         Some(Self { faces, centre, zones: zones(min, max), min, max })
     }
 
-    /// Inside the volume stays seen: a mapper's volume can stand a few units proud of the wall it hides behind.
     fn occluders(&self, eye: Vector, planes: &mut Vec<Plane>, mut each: impl FnMut(Range<usize>)) {
         let front = |face: &Face| face.plane.distance(eye) > 0.0;
         let silhouette = planes.len();

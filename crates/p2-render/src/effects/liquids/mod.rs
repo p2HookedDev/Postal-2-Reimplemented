@@ -27,18 +27,16 @@ pub mod stream_ribbon;
 pub mod world;
 
 #[derive(Message, Debug, Clone, Copy, PartialEq)]
-pub struct LiquidLanding {
-    /// Bevy coordinates relative to the world's origin.
-    pub at: Vec3,
-    pub normal: Vec3,
-    pub kind: FluidType,
-    pub volume: f32,
-    pub velocity: Vec3,
+pub(crate) struct LiquidLanding {
+    pub(crate) at: Vec3,
+    pub(crate) normal: Vec3,
+    pub(crate) kind: FluidType,
+    pub(crate) volume: f32,
+    pub(crate) velocity: Vec3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum SprayForm {
-    /// `velocity` in Unreal units a second, in Bevy axes.
+pub(crate) enum SprayForm {
     Drop { velocity: Vec3, radius: f32, life: f32 },
     Sheet { way: Vec3 },
     Bloom { way: Vec3 },
@@ -47,11 +45,11 @@ pub enum SprayForm {
 }
 
 #[derive(Message, Debug, Clone, Copy, PartialEq)]
-pub struct LiquidSpray {
-    pub at: Vec3,
-    pub form: SprayForm,
-    pub kind: FluidType,
-    pub source: u64,
+pub(crate) struct LiquidSpray {
+    pub(crate) at: Vec3,
+    pub(crate) form: SprayForm,
+    pub(crate) kind: FluidType,
+    pub(crate) source: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +67,6 @@ pub enum MoverPart {
     Head,
 }
 
-/// `at` and `radius` are Unreal units and axes; an unseen part pushes pools, but airborne liquid passes through it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LiquidMover {
     pub key: u64,
@@ -93,10 +90,10 @@ pub struct LiquidTextures {
     pub puke_splash: Option<Handle<Image>>,
 }
 
-/// Must match `PUKE_SPLAT` in `projector.wesl`; the splat rides in the decal's metallic-roughness slot.
-pub const PUKE_SPLAT_TAG: u32 = 0x8000_0000 | 0x40_0000 | 7;
+/// Must match `PUKE_SPLAT` in `decal_walk.wesl`; the splat rides in the decal's metallic-roughness slot.
+pub(crate) const PUKE_SPLAT_TAG: u32 = 0x8000_0000 | 0x40_0000 | 7;
 
-pub fn puke_decal(splat: &Handle<Image>, over: Entity) -> impl Bundle {
+pub(crate) fn puke_decal(splat: &Handle<Image>, over: Entity) -> impl Bundle {
     (ClusteredDecal { metallic_roughness_texture: Some(splat.clone()), tag: PUKE_SPLAT_TAG, ..Default::default() }, Transform::IDENTITY, ChildOf(over))
 }
 
@@ -117,7 +114,7 @@ mod tests {
 
     #[test]
     fn the_shader_knows_the_puke_splat_tag() {
-        let projector = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/projector.wesl"));
+        let projector = crate::gpu::shaders::DECAL_SHADERS;
         let low = shader_const(projector, "PROJECTOR") as u32 | shader_const(projector, "FB_LIQUID") as u32;
         let bit = shader_const(projector, "PUKE_SPLAT") as u32;
         assert_eq!(PUKE_SPLAT_TAG, low | bit);
@@ -125,7 +122,7 @@ mod tests {
 
     #[test]
     fn the_pool_shader_reads_every_kind_by_its_byte() {
-        let projector = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/projector.wesl"));
+        let projector = crate::gpu::shaders::DECAL_SHADERS;
         let kinds = [
             ("POOL_GAS", FluidType::Gas),
             ("POOL_URINE", FluidType::Urine),
@@ -148,7 +145,7 @@ mod tests {
 
     #[test]
     fn the_riser_run_spills_where_the_layer_spills() {
-        let projector = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/projector.wesl"));
+        let projector = crate::gpu::shaders::DECAL_SHADERS;
         let layer = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/liquid_layer.wesl"));
         for name in ["CLIFF_UU", "SPILL_TEXELS"] {
             assert_eq!(shader_const(projector, &format!("POOL_{name}")), shader_const(layer, name), "{name}");

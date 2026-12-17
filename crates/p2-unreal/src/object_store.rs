@@ -42,7 +42,6 @@ fn note_write(log: &mut Option<Vec<ObjectId>>, slot: &Object, object: ObjectId, 
 }
 
 impl ObjectStore {
-    /// Starts the log `take_written` hands over; a store nobody drains keeps it off, so it never grows.
     pub fn log_writes(&mut self) {
         self.written_log.get_or_insert_with(Vec::new);
     }

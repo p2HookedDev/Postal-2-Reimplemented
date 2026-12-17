@@ -88,7 +88,6 @@ fn world_and_weapon(sun_blocked: bool, overlay_field: u32) -> (u8, u8) {
     app.insert_resource(Settings::read(|query| if query == MODERN_GRAPHICS { "True".to_owned() } else { String::new() }));
     let shown = ShownScene { lighting: Some(environment), ..Default::default() };
     app.insert_resource(shown);
-    // Over the eye too: the weapon takes the sun where the eye is.
     let roof = if sun_blocked { common::roof(4.0, 30.0).to_vec() } else { Vec::new() };
     app.insert_resource(common::level_casting(&roof));
     app.finish();
@@ -116,7 +115,7 @@ fn world_and_weapon(sun_blocked: bool, overlay_field: u32) -> (u8, u8) {
     let actor = world.resource_mut::<Assets<ActorLitMaterial>>().add(ActorLitMaterial { base: StandardMaterial::default(), extension });
     world.spawn((Mesh3d(quad), MeshMaterial3d(actor), facing_up, overlay));
 
-    world.spawn(common::pool_sun(LinearRgba::rgb(sun.color.x, sun.color.y, sun.color.z), sun.direction));
+    world.spawn(common::modern_sun(LinearRgba::rgb(sun.color.x, sun.color.y, sun.color.z), sun.direction));
 
     let start = Instant::now();
     let mut settled = None;
@@ -127,7 +126,7 @@ fn world_and_weapon(sun_blocked: bool, overlay_field: u32) -> (u8, u8) {
         if settled.is_none() && shown.iter().all(|seen| seen.is_some_and(|red| ![0, CLEAR].contains(&red))) && !common::compiling(&app) {
             settled = Some(frame);
         }
-        if settled.is_some_and(|settled| frame > settled + common::POOL_FRAMES) && !common::compiling(&app) {
+        if settled.is_some_and(|settled| frame > settled + common::ATLAS_FRAMES) && !common::compiling(&app) {
             break;
         }
     }
@@ -149,7 +148,6 @@ fn the_weapon_loses_the_sun_where_the_world_does() {
     let (open, open_overlay) = world_and_overlay(false);
     let (world, overlay) = world_and_overlay(true);
     assert!(world + 20 < open, "the pool's sun was not blocked in the world: {world}, open {open}");
-    // The weapon is lit as at the eye, the world as at the ground: under the roof their open sky differs, their sun not.
     assert!(overlay + 20 < open_overlay, "the weapon kept the sun under the roof over the eye: {overlay}, open {open_overlay}");
 }
 

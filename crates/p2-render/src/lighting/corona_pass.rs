@@ -2,8 +2,7 @@ use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::{AssetId, Handle};
 use bevy::camera::visibility::{InheritedVisibility, VisibilitySystems};
 use bevy::core_pipeline::FullscreenShader;
-use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
-use bevy::core_pipeline::tonemapping::tonemapping;
+use bevy::core_pipeline::schedule::Core3d;
 use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{Commands, Component, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
@@ -15,7 +14,7 @@ use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_phase::TrackedRenderPass;
 use bevy::render::render_resource::{
-    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferId, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId,
+    BindGroup, BindGroupEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferId, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId,
     ColorTargetState, ColorWrites, Extent3d, FragmentState, LoadOp, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor,
     SamplerBindingType, SamplerId, ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp, TextureDescriptor, TextureDimension, TextureFormat,
     TextureSampleType, TextureUsages, TextureViewId, VertexState, binding_types,
@@ -28,12 +27,11 @@ use bevy::shader::Shader;
 use bevy::transform::TransformSystems;
 use bevy::transform::components::GlobalTransform;
 
+use crate::FrameSteps;
 use crate::gpu::screen_pass::{ViewBindGroups, follow_view_pass, screen_pipeline, shader_bytes};
 use crate::gpu::shaders::{add_shaders, shader_handle};
 use crate::gpu::stage_encoder::{AfterTonemap, StageEncoder};
 use crate::lighting::coronas::{CoronaColor, CoronaLook};
-use crate::lighting::lamp_fog::ADD;
-use crate::post::tone::draw_tone;
 use crate::world::components::SceneView;
 
 const FILE: &str = "corona.wesl";
@@ -41,8 +39,11 @@ const LABEL: &str = "coronas";
 const COMPOSITE_LABEL: &str = "coronas_composite";
 const CORONA_SHADER: Handle<Shader> = shader_handle(FILE);
 const CANVAS_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+const ADD: BlendState = BlendState {
+    color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+    alpha: BlendComponent::REPLACE,
+};
 
-/// Summed in display light and added after tonemapping, so a faint corona edge adds what it does in retail.
 pub(crate) struct CoronaPassPlugin;
 
 impl Plugin for CoronaPassPlugin {
@@ -61,7 +62,7 @@ impl Plugin for CoronaPassPlugin {
             .init_gpu_resource::<SpecializedRenderPipelines<CoronaPipeline>>()
             .add_systems(RenderStartup, init_corona_pipeline)
             .add_systems(Render, prepare_canvas.in_set(RenderSystems::PrepareResources))
-            .add_systems(Core3d, add_coronas.in_set(Core3dSystems::PostProcess).after(tonemapping).after(crate::post::sun_shafts::draw_sun_shafts).before(draw_tone));
+            .add_systems(Core3d, add_coronas.in_set(FrameSteps::Coronas));
     }
 }
 

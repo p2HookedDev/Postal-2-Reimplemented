@@ -13,7 +13,7 @@ use crate::world::frame_facts::FrameFacts;
 use crate::lighting::lamps::{Lamp, Placed, lamp_sum};
 use crate::effects::particle_frame::DrawnActor;
 use crate::world::view::ShownScene;
-use crate::gpu::screen_pass::modern_level;
+use crate::modern::modern_level;
 
 const LAMP_RECHECK_UNITS: f32 = 16.0;
 const LAMP_RECHECK_FRAMES: u8 = 30;

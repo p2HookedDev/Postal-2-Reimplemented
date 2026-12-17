@@ -6,9 +6,7 @@ import bevy_pbr::render::{
     pbr_types,
 };
 
-// The occlusion pass already holds its own strength.
 const AO_STRENGTH: f32 = 1.0;
-// Retail lamps stand in for the room's bounced light too, so occlusion dims part of theirs; the sun's not at all.
 const LAMP_AO_SHARE: f32 = 0.8;
 
 const SKY_SHADOWED: f32 = 0.7;
@@ -87,7 +85,6 @@ struct Around {
 const CAPTURED_LEAST: f32 = 1e-4;
 const CAPTURED_HORIZON_FADE: f32 = 0.1;
 
-// The captured sky brings hue and direction; its mean is matched to the flat sky's brightness.
 fn captured_scale(around: Around) -> f32 {
     return dot(around.sky, LUMINANCE) / max(dot(around.captured.mean, LUMINANCE), CAPTURED_LEAST);
 }
@@ -212,7 +209,6 @@ fn modern_glass(color: vec4<f32>, position: vec3<f32>, normal: vec3<f32>, seen: 
     return vec4((matte * color.a + highlight) / max(alpha, 1e-4), alpha);
 }
 
-// Bounce light reads the frame's alpha: sky stores 0, world 1.
 fn sky_view() -> bool {
 @if(SKY_VIEW)
     return true;

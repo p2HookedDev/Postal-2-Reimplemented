@@ -119,7 +119,6 @@ impl CanvasPainter {
                 }
                 CameraEffect::Title(Title { material, colour, size, at: [x, y], alpha, .. }) => {
                     let Some((id, texels)) = self.texture(material, source, stores) else { continue };
-                    // Retail divides by the screen's shape as a whole number: 2:1 and wider screens halve the title.
                     let width = (size * rect.width()).trunc() / (rect.width() / rect.height()).trunc().max(1.0);
                     let height = width * texels.y / texels.x.max(1.0);
                     let centre = rect.min + egui::vec2(x * rect.width(), y * rect.height());

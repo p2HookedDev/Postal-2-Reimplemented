@@ -86,12 +86,10 @@ impl<L: LoaderRef> Vm<L> {
         EDrawType::from_byte(self.store.read_or(actor, classes::Actor::DrawType, DT_NONE))
     }
 
-    /// A corona actor shows its corona alone, never its mesh or sprite.
     pub fn drawn_type(&self, actor: ObjectId) -> Option<EDrawType> {
         self.draw_type_of(actor).filter(|_| !self.store.read_or(actor, classes::Actor::bCorona, false))
     }
 
-    /// A corona actor the view filter meets keeps `DT_None` as its draw type from then on.
     pub fn filter_corona(&mut self, actor: ObjectId) {
         if self.store.read_or(actor, classes::Actor::bCorona, false) && self.store.read_or(actor, classes::Actor::DrawType, DT_NONE) != DT_NONE {
             self.store.set(actor, classes::Actor::DrawType, crate::Value::Byte(DT_NONE));

@@ -262,7 +262,6 @@ impl Simulation {
     }
 }
 
-/// Late joiners go in by id so the lists stay sorted, as `corona_shown` is searched.
 fn track(list: &mut Vec<ObjectId>, new: &[ObjectId], written: &[ObjectId], joins: impl Fn(ObjectId) -> bool, gone: impl Fn(ObjectId) -> bool) {
     list.extend(new.iter().copied().filter(|&actor| joins(actor)));
     for &actor in written {

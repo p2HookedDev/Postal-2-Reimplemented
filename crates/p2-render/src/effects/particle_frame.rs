@@ -157,7 +157,7 @@ impl DrawnParticles {
         self.level = self.level.wrapping_add(1);
     }
 
-    pub fn puddle_discs(&self, origin: Vec3, eye: Vec3, cap: usize) -> Vec<Vec4> {
+    pub(crate) fn puddle_discs(&self, origin: Vec3, eye: Vec3, cap: usize) -> Vec<Vec4> {
         let puddles = self.actors.iter().filter(|slot| slot.drawn && slot.overlay.is_none() && slot.puddle_seed.is_some());
         let sprites = puddles.flat_map(|slot| slot.emitters.iter().flat_map(|emitter| &emitter.sprites));
         nearest_discs(sprites.map(|sprite| puddle_disc(sprite, origin)).collect(), eye, cap)

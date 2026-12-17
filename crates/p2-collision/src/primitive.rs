@@ -12,7 +12,6 @@ pub fn pull_back_units(primitive: Primitive, length: f32) -> f32 {
     (0.1 * length).clamp(0.1, if primitive == Primitive::Brush { 4.0 } else { 1.0 })
 }
 
-/// A zero-extent line stops a fixed half unit short of a brush and a share of its length short of a mesh.
 pub fn line_pull_back_units(primitive: Primitive, length: f32) -> f32 {
     if primitive == Primitive::Brush { 0.5 } else { pull_back_units(primitive, length) }
 }

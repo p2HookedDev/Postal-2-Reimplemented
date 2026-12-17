@@ -26,7 +26,7 @@ use bevy::shader::Shader;
 
 use crate::world::components::SceneView;
 use p2_host::settings::{ModernLevel, Settings};
-use crate::MainPassExtraSystems;
+use crate::FrameSteps;
 use crate::gpu::stage_encoder::{AfterOpaque, StageEncoder};
 use crate::gpu::screen_pass::{
     PassView, ScreenStep, ViewBindGroups, add_view_pass, filtered_texture_and_sampler, follow_view_pass, half_texture, half_viewport, mip_view, screen_pipeline, tag_pass_views,
@@ -76,8 +76,7 @@ impl Plugin for BounceLightPlugin {
             .init_gpu_resource::<SpecializedRenderPipelines<BouncePipeline>>()
             .add_systems(RenderStartup, init_bounce_pipeline)
             .add_systems(Render, prepare_bounce_views.in_set(RenderSystems::PrepareResources))
-            // Transmissive draws skip the stage encoder, so they must land before the composite flips the main texture.
-            .add_systems(Core3d, bounce.in_set(MainPassExtraSystems::Bounce).after(main_transmissive_pass_3d));
+            .add_systems(Core3d, bounce.in_set(FrameSteps::Bounce).after(main_transmissive_pass_3d));
     }
 }
 
@@ -143,7 +142,6 @@ fn init_bounce_pipeline(mut commands: Commands, fullscreen: Res<FullscreenShader
         ),
     );
     let layout = BindGroupLayoutDescriptor::new(LABEL, &entries);
-    // The prefilter draws into the depth and normal store, so its layout leaves the store's last slot out.
     let prefilter_layout = BindGroupLayoutDescriptor::new(PREFILTER_LABEL, &entries[..entries.len() - 1]);
     let sampler = render_device.create_sampler(&SamplerDescriptor {
         label: LIGHT_LABEL.into(),
@@ -301,15 +299,15 @@ fn bounce(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(encoder, SPAN);
-    ScreenStep { label: PREFILTER_LABEL, pipeline: prefilter, bind_group: &groups.prefilter }.record_pair(device, encoder, [first_mip, &prepared.depth_normal.default_view], at);
+    ScreenStep { label: PREFILTER_LABEL, pipeline: prefilter, bind_group: &groups.prefilter }.record(device, encoder, &[first_mip, &prepared.depth_normal.default_view], None, at);
     for (mip, bind_group) in smaller_mips.iter().zip(&groups.downsample) {
-        ScreenStep { label: DOWNSAMPLE_LABEL, pipeline: downsample, bind_group }.record(device, encoder, mip, None, at);
+        ScreenStep { label: DOWNSAMPLE_LABEL, pipeline: downsample, bind_group }.record(device, encoder, &[mip], None, at);
     }
     let scale = Some(LinearRgba::rgb(light.0, light.0, light.0));
-    ScreenStep { label: GATHER_LABEL, pipeline: gather, bind_group: &groups.gather }.record(device, encoder, &prepared.gathered.default_view, scale, at);
-    ScreenStep { label: WIDEN_LABEL, pipeline: widen, bind_group: &groups.widen }.record(device, encoder, &prepared.widened.default_view, None, at);
+    ScreenStep { label: GATHER_LABEL, pipeline: gather, bind_group: &groups.gather }.record(device, encoder, &[&prepared.gathered.default_view], scale, at);
+    ScreenStep { label: WIDEN_LABEL, pipeline: widen, bind_group: &groups.widen }.record(device, encoder, &[&prepared.widened.default_view], None, at);
     let post = target.post_process_write();
-    ScreenStep { label: LABEL, pipeline: composite, bind_group: &groups.composite }.record(device, encoder, post.destination, None, at);
+    ScreenStep { label: LABEL, pipeline: composite, bind_group: &groups.composite }.record(device, encoder, &[post.destination], None, at);
     span.end(encoder);
 }
 

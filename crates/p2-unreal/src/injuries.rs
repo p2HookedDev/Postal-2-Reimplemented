@@ -1,5 +1,3 @@
-//! Injury reactions: every effect runs a retail script function, our code only picks when.
-
 use p2_math::Vector;
 
 use crate::enums::EPhysics;

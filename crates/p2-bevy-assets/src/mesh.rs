@@ -103,7 +103,6 @@ impl MeshBatch {
     }
 }
 
-/// Unlike static meshes, BSP vertex order is reversed after the axis swap to face front.
 pub fn model_polygons_to_mesh<'a, T>(
     polygons: impl IntoIterator<Item = (&'a ModelPolygon, Option<&'a [[f32; 2]]>, T)>,
     texel_scale: [f32; 2],

@@ -2,8 +2,7 @@ use bevy::app::{App, Plugin};
 use bevy::asset::Handle;
 use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
-use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
-use bevy::core_pipeline::tonemapping::tonemapping;
+use bevy::core_pipeline::schedule::Core3d;
 use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{Commands, Component, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
@@ -20,12 +19,12 @@ use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 
+use crate::FrameSteps;
 use crate::gpu::screen_pass::{
     PassUniformOffset, PassUniforms, ScreenStep, ViewBindGroups, filtered_texture_and_sampler, half_texture, prepare_pass_uniforms, quarter_viewport, screen_pipeline,
 };
 use crate::gpu::shaders::add_shaders;
 use crate::gpu::stage_encoder::{AfterTonemap, StageEncoder};
-use crate::post::tone::draw_tone;
 
 const FILE: &str = "sun_shafts.wesl";
 const LABEL: &str = "sun shafts";
@@ -61,7 +60,7 @@ impl Plugin for SunShaftsPlugin {
             .init_gpu_resource::<PassUniforms<SunShafts>>()
             .add_systems(RenderStartup, init_shafts_pipeline)
             .add_systems(Render, (prepare_pass_uniforms::<SunShafts>, prepare_shafts_views).in_set(RenderSystems::PrepareResources))
-            .add_systems(Core3d, draw_sun_shafts.in_set(Core3dSystems::PostProcess).after(tonemapping).before(draw_tone));
+            .add_systems(Core3d, draw_sun_shafts.in_set(FrameSteps::SunShafts));
     }
 }
 
@@ -153,7 +152,7 @@ pub(crate) fn draw_sun_shafts(
             device.create_bind_group(stage.label, &layout, &BindGroupEntries::sequential((from, &pipeline.sampler, uniform.clone(), depth)))
         });
         let span = diagnostics.time_span(encoder, stage.label);
-        ScreenStep { label: stage.label, pipeline: render_pipeline, bind_group }.record(device, encoder, into, None, offset.0);
+        ScreenStep { label: stage.label, pipeline: render_pipeline, bind_group }.record(device, encoder, &[into], None, offset.0);
         span.end(encoder);
     }
 }

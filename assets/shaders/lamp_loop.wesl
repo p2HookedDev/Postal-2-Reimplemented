@@ -1,11 +1,11 @@
 import package::p2_render::modern_base::{LUMINANCE, LampLight, fresnel_five, ggx, modern_bits};
 import package::p2_render::shadow_common::SUN_FACING_FADE;
 import package::p2_render::lamp_falloff::{lamp_radial, spot_cone};
-import package::p2_render::lamp_book::{Book, atlas_lamps, lamp_brightness, lamp_color, lamp_fade, lamp_place, lamp_reaches, lamp_shadow, lamp_source_size, lamp_spot, lamp_spot_scale, list_word, states_eye};
+import package::p2_render::lamp_book::{Book, lamp_brightness, lamp_color, lamp_fade, lamp_place, lamp_reaches, lamp_shadow, lamp_source_size, lamp_spot, lamp_spot_scale, list_word, states_eye};
 import package::p2_render::lamp_tiles::cube_atlas_shadow;
 
 fn no_lamps() -> LampLight {
-    return LampLight(vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
+    return LampLight(vec3(0.0), vec3(0.0), vec3(0.0));
 }
 
 // Constants here mirror `lamps.rs`, `lamp_size.rs` and `material_class.rs`.
@@ -18,7 +18,6 @@ const LAMP_SOURCE_SHARE: f32 = 0.08;
 const LAMP_SIZE_SHIFT: u32 = 7u;
 const LAMP_SIZE_TOP: f32 = 10.0;
 const LAMP_GLOSS_FROM: f32 = 0.03;
-// A lamp under this share of the pixel's brightest changes it by less than a tone step: no shadow lookup.
 const UNSEEN_SHARE: f32 = 0.01;
 
 struct LampAt {
@@ -76,11 +75,8 @@ fn lamp_at(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, eye_at
     return at;
 }
 
-// Free of vertex and view inputs, so fragment and compute shaders share it. `zones`: the BSP patch's two portal
-// zones, 0 off the patches.
 fn lamp_sum(book: Book, walk: vec2<u32>, lamps: u32, zones: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, ground: vec3<f32>, gloss: bool, rough: f32, flag: f32, eye_at: vec3<f32>, eye: vec3<f32>) -> LampLight {
 @if(SUBGROUP_LAMPS) {
-    // Walking the broadcast list lets the compiler load each lamp once a wave; the sum is unchanged.
     let lead = subgroupBroadcastFirst(walk);
     if subgroupAll(all(walk == lead)) {
         return lamp_walk(book, lead, lamps, zones, position, normal, ground, gloss, rough, flag, eye_at, eye);
@@ -92,7 +88,6 @@ fn lamp_sum(book: Book, walk: vec2<u32>, lamps: u32, zones: vec2<u32>, position:
 fn lamp_walk(book: Book, walk: vec2<u32>, lamps: u32, zones: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, ground: vec3<f32>, gloss: bool, rough: f32, flag: f32, eye_at: vec3<f32>, eye: vec3<f32>) -> LampLight {
     var sum = no_lamps();
     let sized = min(f32((modern_bits(flag) >> LAMP_SIZE_SHIFT) & 15u) / LAMP_SIZE_TOP, 1.0);
-    let atlas = atlas_lamps(book);
     let zoned = all(zones != vec2(0u));
     let eye_state = states_eye(book);
     let stored_fade = eye_state.w == 1.0 && all(eye_state.xyz == eye_at);
@@ -116,9 +111,8 @@ fn lamp_walk(book: Book, walk: vec2<u32>, lamps: u32, zones: vec2<u32>, position
         if shadow <= 0.0 {
             continue;
         }
-        if atlas && lamp.share >= UNSEEN_SHARE * brightest {
+        if lamp.share >= UNSEEN_SHARE * brightest {
             let owner = lamp_shadow(book, lamp.record).owner;
-            // The lamps of one fixture share one shadow: the lamp before in the list may have read it already.
             if owner != last_owner {
                 last_shadow = cube_atlas_shadow(book, owner, position, ground);
                 last_owner = owner;
@@ -129,12 +123,10 @@ fn lamp_walk(book: Book, walk: vec2<u32>, lamps: u32, zones: vec2<u32>, position
         if shadow <= 0.0 || !(gloss && lamp.share >= LAMP_GLOSS_FROM) {
             continue;
         }
-        // A lamp without a corona has a source size of exactly this share, so the mix leaves it unchanged.
         let source = mix(lamp.radius * LAMP_SOURCE_SHARE, lamp_source_size(book, lamp.record), sized);
         let a = saturate(rough * rough + source / (2.0 * lamp.distance_to));
         add_gloss(&sum, lamp.color, lamp.x2, lamp.cone, shadow, lamp.facing, lamp.to_lamp, normal, eye, a);
     }
-    sum.unshadowed = select(vec3(0.0), sum.diffuse, !atlas);
     return sum;
 }
 
@@ -151,7 +143,6 @@ fn add_lamp(sum: ptr<function, LampLight>, shown: vec3<f32>, color: vec3<f32>, x
 
 fn add_gloss(sum: ptr<function, LampLight>, color: vec3<f32>, x2: f32, cone: f32, shadow: f32, facing: f32, to_lamp: vec3<f32>, normal: vec3<f32>, eye: vec3<f32>, a: f32) {
     let window = saturate(1.0 - x2 * x2);
-    // The highlight squares the display-light cone here, so a spot's gloss ends where its pool does.
     let attenuation = LAMP_ENERGY * LAMP_CORE_SQUARED / max(x2, LAMP_CORE_SQUARED) * window * window * cone * cone;
     let highlight = color * (attenuation * shadow) * ggx(normal, to_lamp, eye, facing, a, vec3(1.0));
     let halfway = to_lamp + eye;

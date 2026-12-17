@@ -114,7 +114,6 @@ impl Ini {
         }
     }
 
-    /// Each section `top` holds replaces this ini's section of that name.
     pub fn overlay(&mut self, top: Self) {
         let Self { mut sections, order } = top;
         for name in order {
@@ -124,8 +123,6 @@ impl Ini {
         }
     }
 
-    /// Each key `top` holds replaces this ini's lines of that key, in the sections `keep` takes; `keep` is also told
-    /// whether this ini holds the section.
     pub fn overlay_keys(&mut self, top: &Self, keep: impl Fn(&str, bool) -> bool) {
         for name in &top.order {
             let Some(entries) = top.sections.get(name).filter(|_| keep(&name.0, self.sections.contains_key(name))) else { continue };

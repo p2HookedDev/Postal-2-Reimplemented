@@ -25,7 +25,7 @@ use p2_host::settings::{MODERN_GPU_PARTICLES, MODERN_GRAPHICS, Settings};
 use p2_collision::{MeshCollision, MeshSet};
 use p2_math::{Rotator, Vector};
 use p2_particles::{DrawStyle, EmitterProperties, SpriteParticle};
-use p2_render::MainPassExtraSystems;
+use p2_render::FrameSteps;
 use p2_render::world::frame_facts::FrameFacts;
 use p2_render::effects::debris::DebrisPlugin;
 use p2_render::effects::gpu_particles::GpuParticlesPlugin;
@@ -106,7 +106,7 @@ fn thrown(under: Under, source: Source) -> (App, Arc<Mutex<Vec<u8>>>) {
     }
     app.sub_app_mut(RenderApp).configure_sets(
         Core3d,
-        MainPassExtraSystems::GpuParticles.in_set(Core3dSystems::MainPass).after(main_opaque_pass_3d).before(main_transparent_pass_3d),
+        FrameSteps::GpuParticles.in_set(Core3dSystems::MainPass).after(main_opaque_pass_3d).before(main_transparent_pass_3d),
     );
     app.finish();
     app.cleanup();

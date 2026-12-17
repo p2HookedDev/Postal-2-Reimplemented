@@ -74,7 +74,6 @@ pub struct Recording {
     pub ended: Option<Instant>,
     pub tracks: Vec<String>,
     pub frames: Vec<(Instant, Instant)>,
-    /// Every frame's span totals, kept past the timeline's cap; one more than `frames` while a frame is open.
     pub frame_spans: Vec<FxHashMap<(u32, Arc<str>), SpanTotal>>,
     pub spans: Vec<Span>,
     pub counters: Vec<Counter>,

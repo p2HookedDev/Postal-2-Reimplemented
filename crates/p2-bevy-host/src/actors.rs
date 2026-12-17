@@ -195,7 +195,6 @@ pub fn skeletal_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Skelet
     })
 }
 
-/// Retail draws a vertex mesh only while the actor has a `Texture` or its zone or level an environment map.
 pub fn vertex_mesh_gated(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> bool {
     if vm.drawn_type(actor) != Some(EDrawType::Mesh) || vm.vertex_mesh(actor).is_none() {
         return false;
@@ -263,7 +262,6 @@ pub struct MeshActor {
     pub special_lit: bool,
     pub baked: bool,
     pub lod: Option<(Arc<[(f32, usize)]>, Vec<String>)>,
-    /// `bShadowCast`: retail's lighting build cast shadows from it; the modern lamps and sun follow it.
     pub shadow_cast: bool,
 }
 
@@ -415,7 +413,6 @@ pub struct EmitterActor {
     pub liquid: Option<LiquidRole>,
     pub blast: Option<(f32, f32)>,
     pub tag: NameId,
-    /// Static or no-delete: the game refuses to destroy it, so it keeps ticking after its emitters end.
     pub undeletable: bool,
 }
 

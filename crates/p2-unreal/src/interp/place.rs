@@ -17,7 +17,6 @@ impl<L: LoaderRef> Vm<L> {
         })
     }
 
-    /// A destroyed actor stays valid to scripts until the tick it was destroyed in ends.
     pub(super) fn gone_for_script(&self, object: ObjectId) -> bool {
         self.store.is_deleted(object) && self.store.read_or(object, crate::classes::Actor::DeletedOnTick, 0) != self.world.frame as i32
     }

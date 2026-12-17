@@ -48,8 +48,6 @@ fn quad(half: f32, z: f32, light: f32) -> Mesh {
     common::quad(half, z, [light, light, light, 1.0])
 }
 
-/// The ground, and what stands between it and the sun: a level caster over a static mesh, a mover over an actor, and over
-/// the indoor ground a mesh that is neither, so it casts no sun shadow.
 #[derive(Clone, Copy, PartialEq)]
 enum Ground {
     StaticMesh,
@@ -198,7 +196,7 @@ fn ground_picture(flag: f32, ground_kind: Ground, size: u32) -> Vec<u8> {
             world.spawn((Mesh3d(caster), MeshMaterial3d(plain), over, RenderLayers::layer(3)));
         }
     }
-    world.spawn(common::pool_sun(LinearRgba::rgb(SUN_TERM, SUN_TERM, SUN_TERM), Vec3::NEG_Y));
+    world.spawn(common::modern_sun(LinearRgba::rgb(SUN_TERM, SUN_TERM, SUN_TERM), Vec3::NEG_Y));
     let red = |frame: &[u8], x: u32, y: u32| frame[((y * size + x) * 4) as usize];
     let mut shown = None;
     let start = std::time::Instant::now();
@@ -206,12 +204,11 @@ fn ground_picture(flag: f32, ground_kind: Ground, size: u32) -> Vec<u8> {
         assert!(start.elapsed() < std::time::Duration::from_secs(60), "never settled: compiling {}", common::compiling(&app));
         common::update_and_wait(&mut app);
         let frames = frames.lock().expect("lock");
-        // Either corner: the BSP control roofs the near one.
         let drawn = |last: &[u8]| [4, size - 5].iter().any(|&at| ![0, CLEAR].contains(&red(last, at, at)));
         if shown.is_none() && frames.last().is_some_and(|last| drawn(last)) {
             shown = Some(frame);
         }
-        if shown.is_some_and(|shown| frame > shown + common::POOL_FRAMES) && !common::compiling(&app) {
+        if shown.is_some_and(|shown| frame > shown + common::ATLAS_FRAMES) && !common::compiling(&app) {
             break;
         }
     }

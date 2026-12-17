@@ -25,7 +25,6 @@ const FIND_BASE_DEPTH: f32 = 8.0;
 const DEFAULT_GROUND_FRICTION: f32 = 8.0;
 pub(crate) const DEFAULT_GRAVITY: Vector = Vector::new(0.0, 0.0, -1500.0);
 const DEFAULT_TERMINAL_VELOCITY: f32 = 2500.0;
-/// This build uses 2500, not the script comment's 2000.
 const SOFT_KILL_Z_GRACE: f32 = 2500.0;
 
 fn keeps_base(physics: EPhysics) -> bool {

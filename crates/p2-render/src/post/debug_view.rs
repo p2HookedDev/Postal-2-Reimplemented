@@ -1,7 +1,7 @@
 use bevy::ecs::prelude::Resource;
 
 /// Must match `surface.wesl`.
-pub const DEBUG_VIEW_SHIFT: u16 = 12;
+pub(crate) const DEBUG_VIEW_SHIFT: u16 = 12;
 const VIEW_BITS: u32 = 0xF << DEBUG_VIEW_SHIFT;
 
 pub(crate) fn debug_view_on(flag: u32) -> bool {
@@ -17,21 +17,20 @@ pub enum DebugView {
     Sun = 2,
     SkySeen = 3,
     Lamps = 4,
-    UnshadowedLamps = 5,
     SkyFill = 6,
     Occlusion = 7,
     Normals = 8,
     Albedo = 9,
     GlassMirror = 10,
-    PoolSun = 11,
+    SunCompare = 11,
     Contact = 14,
     Direct = 15,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 14] = [
-        Self::Off, Self::Lighting, Self::Sun, Self::SkySeen, Self::Lamps, Self::UnshadowedLamps, Self::SkyFill, Self::Occlusion, Self::Normals,
-        Self::Albedo, Self::GlassMirror, Self::PoolSun, Self::Contact, Self::Direct,
+    pub const ALL: [Self; 13] = [
+        Self::Off, Self::Lighting, Self::Sun, Self::SkySeen, Self::Lamps, Self::SkyFill, Self::Occlusion, Self::Normals,
+        Self::Albedo, Self::GlassMirror, Self::SunCompare, Self::Contact, Self::Direct,
     ];
 
     pub fn name(self) -> &'static str {
@@ -41,19 +40,18 @@ impl DebugView {
             Self::Sun => "sun",
             Self::SkySeen => "sky seen",
             Self::Lamps => "lamps",
-            Self::UnshadowedLamps => "unshadowed lamps",
             Self::SkyFill => "sky fill",
             Self::Occlusion => "occlusion",
             Self::Normals => "normals",
             Self::Albedo => "albedo",
             Self::GlassMirror => "glass mirror",
-            Self::PoolSun => "pool sun",
+            Self::SunCompare => "sun compare",
             Self::Contact => "contact shadow",
             Self::Direct => "direct light",
         }
     }
 
-    pub fn flag_bits(self) -> u16 {
+    pub(crate) fn flag_bits(self) -> u16 {
         u16::from(self as u8) << DEBUG_VIEW_SHIFT
     }
 }
@@ -77,7 +75,7 @@ mod tests {
         assert_eq!(crate::gpu::shaders::shader_const(surface, "DEBUG_VIEW_SHIFT"), f64::from(DEBUG_VIEW_SHIFT));
         let views = [
             ("GLASS_VIEW", DebugView::GlassMirror),
-            ("POOL_SUN_VIEW", DebugView::PoolSun),
+            ("SUN_COMPARE_VIEW", DebugView::SunCompare),
             ("CONTACT_VIEW", DebugView::Contact),
             ("DIRECT_VIEW", DebugView::Direct),
         ];

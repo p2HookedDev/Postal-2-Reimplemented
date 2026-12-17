@@ -31,20 +31,18 @@ use p2_host::settings::{ModernLevel, Settings};
 use crate::effects::particle_draw::ParticleDrawSystems;
 use crate::effects::particle_frame::DrawnParticles;
 use crate::gpu::shaders::{add_libraries, add_shaders, stage_defs};
-use crate::lighting::lamps::{AddedMaterials, PoolBound, PoolReads, follow_pool};
+use crate::lighting::lamps::{AddedMaterials, LampReadsBound, LampReads, follow_lamp_reads};
 use crate::world::scene::SectionView;
 use crate::world::view::{AnimatedMaterials, SectionMaterial, cull_for};
 
 const FILE: &str = "particle.wesl";
 const PARTICLE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 
-/// Per emitter a header holding its sprite count, then one `sprite_record` each; the header's index is its `MeshTag`.
 pub(crate) const PARTICLE_SPRITES: Handle<ShaderBuffer> = uuid_handle!("3b8e5f1a-74c2-4d09-b6e1-9a0c2f7d4e53");
 
 pub(crate) const RECORD_WORDS: usize = 20;
 
-/// The sun lookup reads the material's bindings 137, 138, 142 and 143, with no caster search.
-pub(crate) const PARTICLE_LEVELS: &str = "P2_PARTICLE_LEVELS";
+pub(crate) const PARTICLE_LAMPS: &str = "P2_PARTICLE_LAMPS";
 
 pub struct ParticlePlugin;
 
@@ -62,7 +60,7 @@ impl Plugin for ParticlePlugin {
             bevy::log::error!("particle sprite buffer: {error}");
         }
         app.add_plugins(MaterialPlugin::<ParticleMaterial>::default());
-        follow_pool::<ParticleMaterial>(app);
+        follow_lamp_reads::<ParticleMaterial>(app);
         app.sub_app_mut(RenderApp).add_systems(Render, warm_light_siblings.in_set(RenderSystems::Queue));
         app.init_resource::<Settings>().add_systems(PostUpdate, (follow_modern_levels, follow_projector_textures).before(AssetEventSystems));
     }
@@ -112,7 +110,7 @@ fn takes_light(style: DrawStyle, texture: &str) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SpriteLight {
+pub(crate) enum SpriteLight {
     SelfLit,
     Puff,
     Lying,
@@ -137,31 +135,31 @@ fn follow_modern_levels(settings: Res<Settings>, mut added: AddedMaterials<Parti
 }
 
 #[derive(ShaderType, Debug, Clone, Copy, PartialEq)]
-pub struct ParticleParams {
-    pub style: u32,
-    pub alpha_ref: f32,
-    pub alpha_test: u32,
-    pub blend_frames: u32,
-    pub fogged: u32,
-    pub soft: f32,
-    pub lit: u32,
-    pub uv: [Vec4; 2],
+pub(crate) struct ParticleParams {
+    pub(crate) style: u32,
+    pub(crate) alpha_ref: f32,
+    pub(crate) alpha_test: u32,
+    pub(crate) blend_frames: u32,
+    pub(crate) fogged: u32,
+    pub(crate) soft: f32,
+    pub(crate) lit: u32,
+    pub(crate) uv: [Vec4; 2],
 }
 
 const UV_IDENTITY: [Vec4; 2] = [Vec4::X, Vec4::Y];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ParticleDepth {
-    pub test: bool,
-    pub write: bool,
+pub(crate) struct ParticleDepth {
+    pub(crate) test: bool,
+    pub(crate) write: bool,
 }
 
 impl ParticleDepth {
-    pub const TESTED: Self = Self { test: true, write: false };
+    pub(crate) const TESTED: Self = Self { test: true, write: false };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ParticleShape {
+pub(crate) enum ParticleShape {
     Sprites,
     MeshSection { two_sided: bool },
 }
@@ -173,29 +171,29 @@ pub struct ParticleMaterial {
     #[sampler(1)]
     pub texture: Handle<Image>,
     #[uniform(2)]
-    pub params: ParticleParams,
+    pub(crate) params: ParticleParams,
     #[storage(4, read_only)]
     pub sprites: Handle<ShaderBuffer>,
     #[texture(7, dimension = "2d_array")]
     #[sampler(8)]
-    pub projector_textures: Option<Handle<Image>>,
+    pub(crate) projector_textures: Option<Handle<Image>>,
     #[storage(137, read_only)]
-    pub(crate) pool_lists: Handle<ShaderBuffer>,
+    pub(crate) lamp_lists: Handle<ShaderBuffer>,
     #[storage(138, read_only)]
-    pub(crate) pool_states: Handle<ShaderBuffer>,
+    pub(crate) lamp_states: Handle<ShaderBuffer>,
     #[texture(142)]
     #[sampler(143)]
-    pub(crate) pool: Option<Handle<Image>>,
-    pub style: DrawStyle,
-    pub depth: ParticleDepth,
-    pub soft_edge: bool,
-    pub light: SpriteLight,
-    pub sky: bool,
-    pub shape: ParticleShape,
+    pub(crate) lamp_atlas: Option<Handle<Image>>,
+    pub(crate) style: DrawStyle,
+    pub(crate) depth: ParticleDepth,
+    pub(crate) soft_edge: bool,
+    pub(crate) light: SpriteLight,
+    pub(crate) sky: bool,
+    pub(crate) shape: ParticleShape,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SharedParticleKey {
+pub(crate) struct SharedParticleKey {
     texture: AssetId<Image>,
     sprites: AssetId<ShaderBuffer>,
     params: [u32; 5],
@@ -207,7 +205,7 @@ pub struct SharedParticleKey {
 }
 
 impl ParticleMaterial {
-    pub fn shared_key(&self) -> SharedParticleKey {
+    pub(crate) fn shared_key(&self) -> SharedParticleKey {
         let ParticleParams { style, alpha_ref, alpha_test, blend_frames, fogged, .. } = self.params;
         SharedParticleKey {
             texture: self.texture.id(),
@@ -246,22 +244,22 @@ impl ParticleMaterial {
             SpriteBlend::Modulated => (DrawStyle::Modulated, 0.0, 0),
         };
         let params = ParticleParams { style: style as u32, alpha_ref, alpha_test, blend_frames: 0, fogged: 1, soft: 0.0, lit: 0, uv: UV_IDENTITY };
-        Self { texture, params, sprites: PARTICLE_SPRITES, projector_textures: None, pool_lists: Handle::default(), pool_states: Handle::default(), pool: None, style, depth: ParticleDepth::TESTED, soft_edge: false, light: SpriteLight::SelfLit, sky: false, shape: ParticleShape::Sprites }
+        Self { texture, params, sprites: PARTICLE_SPRITES, projector_textures: None, lamp_lists: Handle::default(), lamp_states: Handle::default(), lamp_atlas: None, style, depth: ParticleDepth::TESTED, soft_edge: false, light: SpriteLight::SelfLit, sky: false, shape: ParticleShape::Sprites }
     }
 }
 
-impl PoolBound for ParticleMaterial {
-    fn pool_reads(&self) -> PoolReads {
-        PoolReads { lists: self.pool_lists.clone(), states: self.pool_states.clone(), atlas: self.pool.clone() }
+impl LampReadsBound for ParticleMaterial {
+    fn lamp_reads(&self) -> LampReads {
+        LampReads { lists: self.lamp_lists.clone(), states: self.lamp_states.clone(), atlas: self.lamp_atlas.clone() }
     }
 
-    fn bind_pool(&mut self, reads: &PoolReads) {
-        (self.pool_lists, self.pool_states, self.pool) = (reads.lists.clone(), reads.states.clone(), reads.atlas.clone());
+    fn bind_lamp_reads(&mut self, reads: &LampReads) {
+        (self.lamp_lists, self.lamp_states, self.lamp_atlas) = (reads.lists.clone(), reads.states.clone(), reads.atlas.clone());
     }
 }
 
 #[derive(Resource, Default)]
-pub struct ParticleMaterials {
+pub(crate) struct ParticleMaterials {
     level: u32,
     shared: FxHashMap<SharedParticleKey, Handle<ParticleMaterial>>,
     sections: FxHashMap<(String, SharedParticleKey), Handle<ParticleMaterial>>,
@@ -308,7 +306,6 @@ pub(crate) enum SpriteBlend {
     Modulated,
 }
 
-/// Retail keeps the previous sprite's shared `FinalBlend` for other styles; here they keep `FB_Overwrite` without alpha test.
 pub(crate) fn sprite_blend(blending: Option<Blending>, style: Option<ERenderStyle>) -> SpriteBlend {
     if blending == Some(Blending::Masked) || style == Some(ERenderStyle::Masked) {
         SpriteBlend::Masked
@@ -386,7 +383,6 @@ fn warm_light_siblings(world: &mut World, mut seen: Local<FxHashSet<SpecializedP
             CachedPipelineState::Err(_) => false,
             CachedPipelineState::Ok(_) => {
                 for &light in light_siblings(*key) {
-                    // Only Bevy's pipeline cache keeps the id; the base pipeline already passed the one check that can fail.
                     let _ = base_specialize(world, erased(*mesh_key, ParticleKey { light, ..*key }), layout, &properties);
                 }
                 false
@@ -423,7 +419,7 @@ impl Material for ParticleMaterial {
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         SPECIALIZED.lock().unwrap_or_else(PoisonError::into_inner).push((key.mesh_key, layout.clone(), key.bind_group_data));
-        stage_defs(descriptor, PARTICLE_LEVELS.into());
+        stage_defs(descriptor, PARTICLE_LAMPS.into());
         if let Some(def) = light_def(key.bind_group_data.light)
             && let Some(fragment) = descriptor.fragment.as_mut()
         {
@@ -463,7 +459,6 @@ impl Material for ParticleMaterial {
 /// Constant, slope scale, measured on the GPU: constant bias alone does nothing on float depth.
 const PARTICLE_DEPTH_BIAS: (i32, f32) = (16, 0.05);
 
-/// The engine blends in display space, the framebuffer here in linear light: `particle.wesl` makes up for it.
 pub(crate) fn particle_blend(style: DrawStyle) -> BlendState {
     let color = |src_factor, dst_factor| BlendComponent { src_factor, dst_factor, operation: BlendOperation::Add };
     let keep = color(BlendFactor::Zero, BlendFactor::One);

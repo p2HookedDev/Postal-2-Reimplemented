@@ -116,7 +116,6 @@ impl<L: LoaderRef> Vm<L> {
             return true;
         }
         if self.store.read_or(pawn, classes::Pawn::bMuffledHearing, false) && distance_squared * MUFFLED_DISTANCE < perceived {
-            // A missed line keeps the previous result's location, which starts at the origin.
             let from_eyes = self.first_hit(eyes, noise, Vector::ZERO, Some(listener), trace::LEVEL).map_or(Vector::ZERO, |(_, hit)| hit.location);
             let from_noise = self.first_hit(noise, eyes, Vector::ZERO, Some(listener), trace::LEVEL).map_or(from_eyes, |(_, hit)| hit.location);
             let wall = (from_eyes - from_noise).dot(from_eyes - from_noise);
@@ -161,7 +160,6 @@ impl<L: LoaderRef> Vm<L> {
             if !world_target {
                 return !vm.any_hit(view, point, Vector::ZERO, Some(controller), trace::WORLD);
             }
-            // BSP and terrain are tested first and end the line, so they block a mover or mesh target even from behind it.
             match vm.first_hit(view, point, Vector::ZERO, Some(controller), trace::LEVEL) {
                 Some((hit, _)) => hit == Some(other),
                 None => vm.first_hit(view, point, Vector::ZERO, Some(controller), trace::MOVERS | trace::LEVEL_GEOMETRY).is_none_or(|(hit, _)| hit == Some(other)),

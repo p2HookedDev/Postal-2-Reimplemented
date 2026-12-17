@@ -138,7 +138,6 @@ impl StaticWorld {
         Self { model, hulls, zone_hops, zone_owners, level_owner, ..Self::default() }
     }
 
-    /// A terrain collides only inside its own zone, and only if `holds_terrain` says so; never in the level's zone.
     pub fn with_terrains(mut self, terrains: impl IntoIterator<Item = (Terrain, u32)>, holds_terrain: impl Fn(u32) -> bool) -> Self {
         for (terrain, owner) in terrains {
             let zone = self.owner_at(terrain.location).filter(|&zone| Some(zone) != self.level_owner && holds_terrain(zone));

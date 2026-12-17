@@ -176,7 +176,6 @@ pub mod poly_flags {
     pub const TWO_SIDED: u32 = 0x0000_0100;
     pub const UNLIT: u32 = 0x0040_0000;
     pub const MIRROR: u32 = 0x2000_0000;
-    /// Faces a lamp's light passes through: they cast no lamp shadow.
     pub const OPEN: u32 = INVISIBLE | PORTAL | FAKE_BACKDROP | MASKED | TRANSLUCENT;
 }
 
@@ -516,7 +515,6 @@ fn read_light_map(r: &mut Reader) -> Result<LightMap, Error> {
         let bits = r.bytes(n)?.to_vec();
         r.i32()?;
         let rows = r.i32()?;
-        // Stride since package version 91, bounds since 107; both below MIN_VERSION.
         let stride = r.i32()?;
         let min = [r.i32()?, r.i32()?];
         let max = [r.i32()?, r.i32()?];

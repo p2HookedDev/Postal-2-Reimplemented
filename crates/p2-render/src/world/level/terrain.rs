@@ -66,7 +66,6 @@ fn terrain_layers(
     layers
 }
 
-/// The nearest texel alone misses paint fading in from a neighbour between subdivided vertices.
 fn filtered_alpha_reach(alpha: &[u8], (w, h): (usize, usize), [u, v]: [f32; 2]) -> f32 {
     let texels = |at: f32, side: usize| {
         let texel = at * side as f32 - 0.5;

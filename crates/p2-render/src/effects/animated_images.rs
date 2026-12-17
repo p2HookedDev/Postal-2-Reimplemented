@@ -29,7 +29,7 @@ pub struct AnimatedImages {
 }
 
 impl AnimatedImages {
-    pub fn add(&mut self, image: AssetId<Image>, animation: ImageAnimation) {
+    pub(crate) fn add(&mut self, image: AssetId<Image>, animation: ImageAnimation) {
         self.animations.push((image, animation));
     }
 
@@ -43,8 +43,7 @@ impl AnimatedImages {
     }
 }
 
-/// No change event: Bevy would make a new texture that a material ignores until prepared again.
-pub fn animate_images(time: Res<Time>, facts: Res<crate::world::frame_facts::FrameFacts>, mut animated: ResMut<AnimatedImages>, mut images: ResMut<Assets<Image>>) {
+pub(crate) fn animate_images(time: Res<Time>, facts: Res<crate::world::frame_facts::FrameFacts>, mut animated: ResMut<AnimatedImages>, mut images: ResMut<Assets<Image>>) {
     let delta = if facts.paused { 0.0 } else { time.delta_secs() };
     let AnimatedImages { animations, stepped } = &mut *animated;
     stepped.clear();

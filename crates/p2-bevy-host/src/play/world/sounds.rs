@@ -21,8 +21,8 @@ pub(in crate::play) fn loaded_sound(path: &str, sound: p2_assets::Sound, sources
     Some(LoadedSound { source: sources.add(AudioSource { bytes: Arc::clone(&bytes) }), bytes, duration, looping })
 }
 
-/// The decoder opens a PCM `fmt ` chunk only at 16, 18 or 40 bytes; retail also plays longer ones, whose extra bytes
-/// PCM ignores.
+/// The decoder opens a PCM `fmt ` chunk only at 16, 18 or 40 bytes; retail also plays longer ones, whose extra
+/// bytes PCM ignores.
 fn pcm_format_trimmed(mut data: Vec<u8>) -> Vec<u8> {
     let Some((_, body)) = p2_assets::riff_chunks(&data).find(|(id, _)| id == b"fmt ") else { return data };
     let pcm = data.get(body.start..body.start + 2) == Some(&1u16.to_le_bytes()[..]);

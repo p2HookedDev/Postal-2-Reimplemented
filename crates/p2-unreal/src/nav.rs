@@ -42,7 +42,6 @@ const VISIT_CAP: i32 = 250;
 const VISIT_CAP_RESET: i32 = 200;
 const MIDDLE_SHARE: f64 = 0.5;
 const MAX_INSERT_STEPS: usize = 500;
-/// Hang guard: a list left over from an uncleared search can loop.
 const MAX_SEARCH_VISITS: usize = 1_000_000;
 
 #[derive(Debug, Clone)]
@@ -134,7 +133,6 @@ fn gridded(location: Vector) -> bool {
     location.x.abs() < ANCHOR_GRID_LIMIT && location.y.abs() < ANCHOR_GRID_LIMIT && location.z.is_finite()
 }
 
-/// As retail's capped sorted insert over the navigation list: a later node goes before one at the same distance.
 fn keep_nearest(near: &mut Vec<(i32, usize)>) {
     near.sort_unstable_by_key(|&(squared, node)| (squared, Reverse(node)));
     near.truncate(ANCHOR_CANDIDATES);
@@ -194,7 +192,6 @@ impl Graph {
             route.push(before);
         }
         route.reverse();
-        // As retail, the route overwrites the search list's forward links, so a script reading them sees the route.
         for (i, &node) in route.iter().enumerate() {
             store.set(self.nodes[node].actor, classes::NavigationPoint::nextOrdered, Value::Object(route.get(i + 1).map(|&next| self.nodes[next].actor)));
         }
@@ -494,7 +491,6 @@ impl<L: LoaderRef> Vm<L> {
         Ok(Some(path))
     }
 
-    /// As retail the sorted search list is never shortened, so scripts can read it afterwards.
     fn breadth_path_to(&mut self, graph: &Graph, pawn: ObjectId, start: ObjectId, evaluator: Evaluator) -> Result<(Option<ObjectId>, f32), Error> {
         let can_crouch = self.store.read_or(pawn, classes::Pawn::bCanCrouch, false);
         let (radius, height) = match can_crouch {

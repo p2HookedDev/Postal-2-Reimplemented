@@ -1,14 +1,9 @@
-//! The cube shadow atlas's tiers and tiles: each shadowed lamp holds six face tiles of one side, picked on the CPU
-//! from its size on screen, with no readback.
-
 use bevy::math::{Mat4, UVec2, Vec3, Vec4};
 
 pub(super) const SMALLEST_SIDE: u32 = 128;
 const LARGEST_SIDE: u32 = 2048;
 const SMALLEST_ROWS: u32 = 4;
-/// A lamp drops to a smaller side only once its screen size falls under this share of what that side asks.
 const DROP_SHARE: f32 = 0.7;
-/// Frames a lamp holds its side before it may drop: a lamp seen at the edge of two sides does not flip between them.
 const HOLD_FRAMES: u32 = 30;
 
 pub(super) fn wanted_side(screen_radius: f32, top: u32) -> u32 {
@@ -25,12 +20,10 @@ pub(super) fn held_side(current: u32, screen_radius: f32, top: u32, frames_held:
     if under && frames_held >= HOLD_FRAMES { wanted } else { current.min(top) }
 }
 
-/// It keeps growing inside the sphere, so the nearer and wider lamps around the eye rank first.
 pub(super) fn screen_radius(eye: Vec3, center: Vec3, reach: f32, proj_y: f32, height: f32, near: f32) -> f32 {
     reach * proj_y * 0.5 * height / eye.distance(center).max(near)
 }
 
-/// Half the face side at which a texel of a lamp at `lamp` spans no more than a pixel at `mover`, a caster its faces hold.
 pub(super) fn mover_radius(eye: Vec3, lamp: Vec3, mover: Vec3, proj_y: f32, height: f32, near: f32) -> f32 {
     lamp.distance(mover) * proj_y * 0.5 * height / eye.distance(mover).max(near)
 }
@@ -44,8 +37,8 @@ pub(super) fn sphere_in_view(clip_from_world: Mat4, center: Vec3, radius: f32) -
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Tile {
-    pub corner: UVec2,
-    pub side: u32,
+    pub(crate) corner: UVec2,
+    pub(crate) side: u32,
 }
 
 impl Tile {
@@ -67,7 +60,6 @@ pub(super) struct Shelves {
 }
 
 impl Shelves {
-    /// Rows planned up front so no side crowds out another; spare room gives larger sides more rows, largest first.
     pub(super) fn new(width: u32, top: u32, height: u32, largest: u32) -> Self {
         let sides: Vec<u32> = std::iter::successors(Some(largest.max(SMALLEST_SIDE)), |&side| (side > SMALLEST_SIDE).then_some(side / 2)).collect();
         let mut rows: Vec<u32> = (1..sides.len() as u32).chain([0]).collect();
@@ -128,7 +120,6 @@ impl Shelves {
     }
 }
 
-/// A lamp moves to another side only where that side has room, so a full atlas never moves it to and fro.
 pub(super) fn place_all(shelves: &mut Shelves, held: &mut Vec<(u32, Tile)>, wanted: &[(u32, u32)]) -> Vec<(u32, Tile)> {
     held.retain(|&(lamp, tile)| {
         let keep = wanted.iter().any(|&(want, _)| want == lamp);
@@ -201,7 +192,6 @@ mod tests {
 
     #[test]
     fn a_sphere_behind_the_eye_or_off_to_the_side_is_out_of_view_and_one_around_it_is_in() {
-        // A camera at the origin looking down -z, as Bevy's are.
         let clip_from_world = bevy::camera::CameraProjection::get_clip_from_view(&bevy::camera::PerspectiveProjection { fov: 1.0, aspect_ratio: 1.0, near: 1.0, ..Default::default() });
         assert!(sphere_in_view(clip_from_world, Vec3::new(0.0, 0.0, -100.0), 10.0));
         assert!(!sphere_in_view(clip_from_world, Vec3::new(0.0, 0.0, 100.0), 10.0));

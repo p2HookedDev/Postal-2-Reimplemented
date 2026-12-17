@@ -5,11 +5,9 @@ use rapier3d::prelude::*;
 pub(crate) const ONE_SIDED: u128 = 1;
 const SAME_FACE: Real = 0.99;
 const KARMA_SLOP: Real = 0.75;
-/// Ours applies Karma's push depth limit to capsules (ragdoll limbs) only; boxes and hulls keep the whole depth.
 const KARMA_PUSH_DEPTH: Real = 5.0;
 const KARMA_ROW_COMPLIANCE: Real = 0.001 + 0.005 / crate::STEP;
 const SOFT_STOP: Real = 1.0 / (2.0 * crate::KARMA_CONTACT.damping_ratio * std::f32::consts::TAU * crate::KARMA_CONTACT.natural_frequency);
-/// Slower impacts are settling corpses, which a rigid stop between soft pushes would set trembling.
 const IMPACT_SPEED: Real = 150.0;
 
 fn axis(collider: &Collider) -> ([Vector; 2], Option<f32>) {
@@ -25,7 +23,6 @@ fn over_triangle(point: Vector, [a, b, c]: [Vector; 3], front: Vector) -> bool {
     [(a, b), (b, c), (c, a)].into_iter().all(|(from, to)| (to - from).cross(point - from).dot(front) >= 0.0)
 }
 
-/// Karma's level contact has one stiffness for every body, while Rapier's scales with the effective mass.
 fn inverse_effective_mass(props: &RigidBodyMassProps, point: Vector, normal: Vector) -> Real {
     let lever = (point - props.world_com).cross(normal);
     (props.effective_inv_mass * normal).dot(normal) + lever.dot(props.effective_world_inv_inertia * lever)

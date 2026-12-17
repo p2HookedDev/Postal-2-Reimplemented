@@ -29,8 +29,8 @@ import package::p2_render::lamp_cache::{cached_sky, find_patch};
 @if(CACHED_LAMPS)
 import package::p2_render::sun_shadow::sun_found;
 @if(CACHED_LAMPS)
-import package::p2_render::lamp_book::pool_serves_sun;
-import package::p2_render::projector::{Pool, no_pool, pool_blood, wet_color, wet_normal};
+import package::p2_render::lamp_book::sun_tiles_drawn;
+import package::p2_render::liquid_pool::{Pool, no_pool, pool_blood, wet_color, wet_normal};
 @if(BINDLESS)
 import bevy_pbr::render::{pbr_bindings::material_indices, mesh_bindings::mesh};
 import package::p2_render::room_glint::glint_room;
@@ -88,14 +88,12 @@ struct ModernLight {
     shine_gain: vec3<f32>,
 }
 
-// debug_view.rs holds the same numbers.
 const DEBUG_VIEW_SHIFT: u32 = 12u;
-const POOL_SUN_VIEW: u32 = 11u;
+const SUN_COMPARE_VIEW: u32 = 11u;
 const CONTACT_VIEW: u32 = 14u;
 const DIRECT_VIEW: u32 = 15u;
 const DEBUG_GREY: f32 = 0.5;
 
-// With no shadow maps, a texel that sees almost no sky is under a roof: the sun fades out over this much open sky.
 const SKY_SUN_LEAST: f32 = 0.02;
 const SKY_SUN_FULL: f32 = 0.15;
 
@@ -119,8 +117,6 @@ fn modern_light(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f3
 fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, flag: f32, lookup: ShadowLookup) -> ModernLight {
     let screen_index = material_screen(in);
     let header = screen_header(screen_index);
-    // A screen-sun draw is in the depth prepass or lies on what is there (a terrain layer, a decal on a wall), so the
-    // depth stored at its pixel is its own.
 @if(SCREEN_SUN)
     let on_screen = on_screen_surface(pbr_input.frag_coord);
 @else
@@ -141,7 +137,7 @@ fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32
 @if(CACHED_LAMPS) {
     if sky >= 0.0 {
         seen.z = mix(ROOFED_SKY, 1.0, sky);
-        if sun_found(sun) && !pool_serves_sun(book_of(in)) {
+        if sun_found(sun) && !sun_tiles_drawn(book_of(in)) {
             seen.x *= smoothstep(SKY_SUN_LEAST, SKY_SUN_FULL, sky);
         }
     }
@@ -155,7 +151,7 @@ fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32
     light.sky = screen.z;
     light.view = (modern_bits(flag) >> DEBUG_VIEW_SHIFT) & 15u;
 @if(DEBUG_VIEWS) {
-    if light.view == POOL_SUN_VIEW {
+    if light.view == SUN_COMPARE_VIEW {
         inline_sun_seen = sun_seen(book_of(in), sun, pbr_input.world_position.xyz, normal, lookup, -1.0).x * screen.y;
     }
 }
@@ -181,7 +177,6 @@ fn modern_lamps(seen: ModernLight, in: VertexOutput, normal: vec3<f32>, bumped: 
     return light;
 }
 
-// The one contact shadow darkens every direct light alike, the sun's in `seen.x`, the lamps' here.
 fn in_contact(lamps: LampLight, contact: f32) -> LampLight {
     var shaded = lamps;
     shaded.diffuse *= contact;
@@ -213,7 +208,6 @@ fn shade_wet(incoming: ModernLight, layers: ShaderLayers, color: vec4<f32>, wet:
     if see_through && !darken {
         let mirror = glass_mirror(incoming, layers, normal);
         let mirrors = mirrors_screen(see_through, layers.blend.y);
-        // Only glass shines here: a highlight on any other see-through sheet would show its clear texels as a pane.
         let shines = incoming.gloss && layers.blend.y == GLASS_CLASS;
         let glass = modern_glass(color, incoming.position, normal, incoming.seen, incoming.occlusion, incoming.sky, shines, incoming.lamps, incoming.surface, mirror, mirrors);
         return vec4(with_light(glass.rgb, color.rgb, dynamic), glass.a);
@@ -300,13 +294,10 @@ fn debug_shade(incoming: ModernLight, color: vec4<f32>, normal: vec3<f32>, dynam
         case 2u: { shown = grey * sqrt(around.sun_color) * (saturate(dot(normal, around.to_sun)) * incoming.seen.x); }
         case 3u: { shown = vec3(min(incoming.seen.z, incoming.sky)); }
         case 4u: { shown = grey * lamps.diffuse; }
-        case 5u: { shown = vec3(0.25 * DEBUG_GREY * dot(lamps.diffuse, LUMINANCE)) + vec3(DEBUG_GREY * dot(lamps.unshadowed, LUMINANCE), 0.0, 0.0); }
         case 6u: { shown = grey * fills; }
         case 7u: { shown = vec3(incoming.occlusion); }
         case 8u: { shown = normal * 0.5 + 0.5; }
-        // The sun's shadow as drawn, from the screen sun where it is written, in red and blue; the inline lookup's in
-        // green: grey where they agree.
-        case POOL_SUN_VIEW: {
+        case SUN_COMPARE_VIEW: {
 @if(DEBUG_VIEWS)
             shown = vec3(incoming.seen.x, inline_sun_seen, incoming.seen.x);
         }

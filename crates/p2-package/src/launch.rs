@@ -8,7 +8,6 @@ const SAVED_GAME_INI: &str = "SAVEDGAMEINI=";
 const WIPE_CONFIG: &str = "wipecfg";
 const WIDTH: &str = "WIDTH=";
 const HEIGHT: &str = "HEIGHT=";
-/// Retail's fullscreen size words, checked in this order so the last one given wins over `WIDTH=`/`HEIGHT=`.
 const SIZE_WORDS: [(&str, &str, &str); 8] = [
     ("320x240", "320", "240"),
     ("512x384", "512", "384"),
@@ -48,8 +47,8 @@ static LAUNCHED_SYSTEM: OnceLock<PathBuf> = OnceLock::new();
 static RELAUNCHES: AtomicU32 = AtomicU32::new(0);
 static NO_OPTIONS: LaunchOptions = LaunchOptions { ini: None, user_ini: None, saved_game_ini: None, wipe_config: false, fullscreen_size: None };
 
-/// Retail's command line belongs to the one game its exe starts, here the first System folder a run starts; any other
-/// game, and every game after a relaunch, starts with none.
+/// Retail's command line belongs to the one game its exe starts, here the first System folder a run starts; other
+/// games and relaunches get none.
 pub fn launch_options_for(system: &Path) -> &'static LaunchOptions {
     if RELAUNCHES.load(Ordering::Relaxed) > 0 || LAUNCHED_SYSTEM.get_or_init(|| system.to_path_buf()) != system {
         return &NO_OPTIONS;
@@ -57,7 +56,6 @@ pub fn launch_options_for(system: &Path) -> &'static LaunchOptions {
     LAUNCH.get_or_init(|| LaunchOptions::parse(&std::env::args().skip(1).collect::<Vec<_>>().join(" ")))
 }
 
-/// Retail starts its exe again with an empty command line after an ini reset; this stands for that restart.
 pub fn relaunch() {
     RELAUNCHES.fetch_add(1, Ordering::Relaxed);
 }

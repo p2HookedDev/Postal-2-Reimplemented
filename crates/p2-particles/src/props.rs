@@ -32,7 +32,6 @@ pub enum PropertyValue {
     Float(f32),
     Struct(Vec<Self>),
     Array(Vec<Self>),
-    /// An object reference as the object's path.
     Object(Option<String>),
     Name(String),
 }

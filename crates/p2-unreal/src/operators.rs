@@ -258,12 +258,10 @@ fn inverse([x, y, z]: [Vector; 3]) -> [Vector; 3] {
     transpose(cofactors).map(|axis| axis * scale)
 }
 
-/// The game divides by multiplying with the reciprocal; a zero divisor only warns and writes no result.
 fn reciprocal(divisor: f32) -> Option<f32> {
     (divisor != 0.0).then(|| 1.0 / divisor)
 }
 
-/// Retail's test order, which differs from max-then-min when the bounds are inverted.
 fn clamp<T: PartialOrd>(value: T, low: T, high: T) -> T {
     match (low <= value, value < high) {
         (true, true) => value,

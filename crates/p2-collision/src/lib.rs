@@ -298,7 +298,6 @@ fn facing(normal: Vector, start: Vector, end: Vector) -> Vector {
     if normal.dot(end - start) > 0.0 { -normal } else { normal }
 }
 
-/// Where along start to end (0 to 1) the segment crosses the triangle, if it does.
 pub fn segment_triangle(start: Vector, end: Vector, a: Vector, b: Vector, c: Vector) -> Option<f32> {
     let direction = end - start;
     let (e1, e2) = (b - a, c - a);
@@ -389,7 +388,6 @@ impl MeshCollision {
         Self { triangles, tree, slots: std::sync::Arc::default() }
     }
 
-    /// Only the boxes are refitted; ties go to the lower triangle, so a walk still finds the same hit.
     pub fn place_again(&mut self, local: impl AsRef<[[[f32; 3]; 3]]>, location: Vector, rotation: Rotator, scale: Vector, pre_pivot: Vector) {
         let local = local.as_ref();
         if local.len() != self.triangles.len() {

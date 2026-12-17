@@ -154,7 +154,6 @@ impl<L: LoaderRef> Vm<L> {
         self.event(actor, crate::states::Event::Timer, Vec::new())
     }
 
-    /// Player controllers and FPS pawns ignore `bStasis`; a controller freezes while its pawn sleeps unseen.
     fn frozen(&self, actor: ObjectId) -> bool {
         let stasis = self.store.read_or(actor, classes::Actor::bStasis, false);
         if (!stasis && !self.store.is_a(actor, Kind::Controller)) || self.store.is_a(actor, Kind::FPSPawn) || self.store.is_a(actor, Kind::PlayerController) {

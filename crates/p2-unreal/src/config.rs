@@ -25,7 +25,6 @@ const SAVED_GAME_INFO_INI: &str = "SavedGameInfo.ini";
 const MODERN_PREFIX: &str = "Modern";
 pub(crate) const DEF_USER_INI: &str = "DefUser.ini";
 const INI_EXTENSION: &str = ".ini";
-/// Retail keeps a config name's own extension when a dot sits this many characters, or one more, from its end.
 const EXTENSION_DOT: usize = 4;
 pub const VIEWPORT_MANAGER: &str = "ini:Engine.Engine.ViewportManager";
 const SCREEN_FLASHES: &str = "ScreenFlashes";
@@ -42,7 +41,6 @@ const USER_PREFIX: &str = "usr:";
 const PRIMITIVE: &str = "Primitive";
 const KVEHICLE: &str = "KVehicle";
 const INVALID_ENUM: &str = "(INVALID)";
-/// Retail reads a scalar config value into a 1024-character buffer.
 const CONFIG_VALUE_MAX: usize = 1023;
 const TOKEN_MAX: usize = 1024;
 const STRING_TOKEN_MAX: usize = 4096;
@@ -63,7 +61,6 @@ pub(crate) enum ConfigOf {
 
 enum ConsoleTarget {
     Property(ClassId, usize),
-    /// A class retail has but our engine lacks (a device, the input class), kept as its ini section.
     Ini(ConfigFile, String),
     Unrecognized(String),
 }
@@ -135,8 +132,6 @@ impl Configs {
         !self.no_screen_flashes
     }
 
-    /// Retail's file for a config name: `.ini` added unless the name has a short extension, then `User` and `System`
-    /// mapped to the user and system inis.
     fn file_name(&self, config: &str) -> String {
         let chars: Vec<char> = config.chars().collect();
         let dotted = chars.len() > EXTENSION_DOT && [EXTENSION_DOT, EXTENSION_DOT + 1].iter().any(|back| chars.get(chars.len() - back) == Some(&'.'));
@@ -250,8 +245,6 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// Moves the settings an earlier build kept in one file into the ini each section belongs to: the System folder's ini
-    /// that holds it, else the file of the class it names, else the system ini. The host keeps them as our copies.
     pub fn migrate_legacy_settings(&mut self) {
         let legacy = self.host.configs.paths.legacy.clone();
         let inis = self.install_inis();
@@ -405,7 +398,6 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// Retail keeps a per-object config in the ini named after the object's outer, unless that is the transient package.
     fn config_file_of(&self, class: ClassId, object: Option<ObjectId>) -> String {
         let transient = crate::objects::TRANSIENT.strip_suffix('.').unwrap_or_default();
         let outer = object.filter(|_| self.store.class(class).per_object_config).and_then(|object| self.outer_name(object)).filter(|name| !name.eq_ignore_ascii_case(transient));
@@ -428,7 +420,6 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// Retail held every class of a loaded package, so one we load later that such a reload covered reads the same way.
     pub(crate) fn config_propagated(&self, super_class: ClassId, package: PackageId) -> bool {
         let propagated = &self.host.configs.propagated;
         !propagated.is_empty() && self.store.ancestors(super_class).any(|ancestor| propagated.get(&ancestor).is_some_and(|packages| packages.contains(&package)))
@@ -576,7 +567,6 @@ impl<L: LoaderRef> Vm<L> {
         format!("{}'{}'", self.store.name(object.class_name), object.path)
     }
 
-    /// As retail: a static array gives its first element, a dynamic one "(a,b)" with strings and names quoted.
     pub(crate) fn property_text(&self, object: ObjectId, name: &str) -> String {
         let Some(class) = self.store.object(object).class else { return String::new() };
         let Some(index) = self.store.property_index(class, name) else { return String::new() };
@@ -758,7 +748,6 @@ impl<L: LoaderRef> Vm<L> {
             None => {
                 let found = self.find_in_any_package(&token, class.map_or("", |class| &class.class));
                 *slot = Value::Object(found);
-                // Retail steps over the character after a bare path whatever it is, so the path ends a struct or list.
                 let mut rest = after.chars();
                 rest.next();
                 (found?, rest.as_str())
@@ -767,7 +756,6 @@ impl<L: LoaderRef> Vm<L> {
                 let (path, rest) = read_token(quoted, TokenDots::Allowed, TOKEN_MAX)?;
                 let rest = rest.strip_prefix('\'')?;
                 let written = token.rsplit('.').next().unwrap_or_default();
-                // Retail always has the class of classes and the native mesh classes, which no script package declares.
                 let known = written.eq_ignore_ascii_case(p2_package::NAME_CLASS)
                     || crate::interp::intrinsic_subclasses(PRIMITIVE).iter().any(|intrinsic| intrinsic.eq_ignore_ascii_case(written))
                     || match token.split_once('.') {
@@ -922,7 +910,6 @@ impl<L: LoaderRef> Vm<L> {
         for (index, section) in &sections {
             let (index, field) = (*index, &layout.properties[*index]);
             let section = section.as_str();
-            // As retail, a dynamic array whose section exists is replaced, and emptied when the key is missing.
             if !file.has_section(section) {
                 continue;
             }
@@ -941,7 +928,6 @@ impl<L: LoaderRef> Vm<L> {
             let slot = self.store.memory.get(mem_layout).fields[index];
             let detail = TypeDetail::of(layout, index);
             let value = match &field.ty {
-                // An unparsed value stays a zero item: `Subtitles.ini`'s parallel arrays have empty `Priority=`.
                 Type::Array(inner) => Value::Array(
                     texts
                         .iter()
@@ -972,7 +958,6 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// A missing or empty value keeps the current one.
     pub(crate) fn load_localized(&mut self, section: &str, package: &str, layout: &StructLayout, mem_layout: crate::memory::LayoutId, mem: &mut Mem) {
         for (index, field) in layout.properties.iter().enumerate().filter(|(_, field)| field.flags & CPF_LOCALIZED != 0) {
             let slot = self.store.memory.get(mem_layout).fields[index];
@@ -992,8 +977,6 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// Earlier builds saved enum values as numbers and objects as bare paths, which retail's import does not read;
-    /// such values an ini took from those saved settings are rewritten once into retail's text.
     fn migrate_saved_texts(&mut self, file: &str, section: &str, layout: &StructLayout, index: usize) {
         if !self.host.configs.paths.legacy.has_section(section) {
             return;
@@ -1059,7 +1042,6 @@ impl<L: LoaderRef> Vm<L> {
             ConsoleTarget::Property(class, index) => self.set_class_property(class, index, text)?,
             ConsoleTarget::Ini(file, section) => {
                 self.save_setting(file.config_name(), &section, &property, text);
-                // Retail sets the live input object when it is of the class named; it reads no ini again.
                 if file == ConfigFile::User && self.input_sections().iter().any(|live| live.eq_ignore_ascii_case(&section)) {
                     self.host.input.bind_key(&property, text);
                 }
@@ -1069,8 +1051,6 @@ impl<L: LoaderRef> Vm<L> {
         Ok(String::new())
     }
 
-    /// Retail sets every object of the class and tells it, then the defaults, then saves the whole class whether or not
-    /// the property is config.
     fn set_class_property(&mut self, class: ClassId, index: usize, text: &str) -> Result<(), Error> {
         let layout = Arc::clone(&self.store.class(class).layout);
         let field = &layout.properties[index];
@@ -1102,7 +1082,6 @@ impl<L: LoaderRef> Vm<L> {
         }
         self.store.edit_words(object, classes::Actor::Attached, |words| words.retain(|&word| crate::memory::object(word).is_some()));
         self.event(object, crate::states::Event::PostEditChange, Vec::new())?;
-        // Retail reads an actor's primitive afresh and rebuilds a brush's bounds; our cached shapes are dropped instead.
         self.forget_placed_shape(object);
         self.volume_moved(object);
         if self.store.is_a(object, KVEHICLE) {
@@ -1320,7 +1299,6 @@ impl<'a> TypeDetail<'a> {
     }
 }
 
-/// Whether retail's struct text import and export handle this member.
 fn ported(field: &FieldLayout) -> bool {
     field.array_dim > 0 && (field.flags & CPF_EDIT != 0 || field.flags & (CPF_NATIVE | CPF_TRANSIENT) == 0) && !field.name.eq_ignore_ascii_case(UNEXPORTED_MEMBER)
 }
@@ -1334,7 +1312,6 @@ fn struct_members(layout: &StructLayout, value: &Value) -> Vec<Value> {
     }
 }
 
-/// Retail skips an unknown member up to a `,` or `)` outside brackets; a quote protects neither.
 fn skip_member(text: &str) -> Option<&str> {
     let mut depth = 0_u32;
     for (at, c) in text.char_indices() {

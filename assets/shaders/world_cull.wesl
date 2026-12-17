@@ -28,7 +28,6 @@ struct CullView {
 
 const ZONED: u32 = 2u;
 const UNDRAWN: u32 = 4u;
-// A floor or wall flush with a portal lies on its volume's plane; rounding must not put it outside.
 const VOLUME_SLACK: f32 = 1.0;
 
 @group(0) @binding(0) var<storage> chunks: array<Chunk>;

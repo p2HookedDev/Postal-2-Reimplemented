@@ -3,7 +3,6 @@ use p2_math::{Bounds, Vector};
 const LEAF_TRIANGLES: usize = 8;
 const BINS: usize = 12;
 const STEP_COST: f32 = 1.0;
-/// Below this depth the split picks the cheapest walk; deeper ones halve, so every walk fits in `STACK`.
 const CHEAPEST_DEPTH: usize = 64;
 const STACK: usize = 128;
 
@@ -48,7 +47,6 @@ impl TriangleTree {
         tree
     }
 
-    /// Fits every box to the triangles again, children before parents (a child always follows its parent).
     pub(crate) fn refit<const CORNERS: usize>(&mut self, triangles: &[[[f32; 3]; CORNERS]]) {
         for index in (0..self.nodes.len()).rev() {
             let Node { first, count, .. } = self.nodes[index];

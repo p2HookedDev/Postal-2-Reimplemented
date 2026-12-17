@@ -1,6 +1,6 @@
 use std::marker::PhantomData;
 
-use bevy::app::{App, Plugin, PostUpdate};
+use bevy::app::{App, Plugin, PostUpdate, SubApp};
 use bevy::asset::Handle;
 use bevy::camera::Camera;
 use bevy::color::LinearRgba;
@@ -8,9 +8,9 @@ use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::ecs::entity::{Entity, EntityHashMap};
 use bevy::ecs::prelude::{Commands, Component, Has, Local, Query, Res, ResMut, Resource, With};
+use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::system::EntityCommands;
 use bevy::math::UVec2;
-use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::render_resource::encase;
 use bevy::render::render_resource::encase::internal::WriteInto;
@@ -25,16 +25,11 @@ use bevy::render::render_phase::TrackedRenderPass;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
 use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
-use bevy::render::view::{ExtractedView, Msaa, ViewTarget};
-use bevy::render::RenderApp;
+use bevy::render::view::{ExtractedView, Msaa};
+use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderSystems};
 use bevy::shader::Shader;
 
 use crate::world::components::SceneView;
-use p2_host::settings::{ModernLevel, Settings};
-
-pub(crate) fn modern_level(settings: Option<&Settings>, level: ModernLevel) -> u8 {
-    settings.map_or(0, |settings| settings.modern_level(level))
-}
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PassView;
@@ -139,6 +134,17 @@ pub(crate) fn prepare_pass_pipelines<T: Component, P: Resource + SpecializedRend
     }
 }
 
+pub(crate) fn add_screen_pass<T, P>(render_app: &mut SubApp)
+where
+    T: Component + ShaderType + WriteInto + Send + Sync + 'static,
+    P: Resource + SpecializedRenderPipeline<Key = TextureFormat>,
+{
+    render_app
+        .init_gpu_resource::<PassUniforms<T>>()
+        .init_gpu_resource::<SpecializedRenderPipelines<P>>()
+        .add_systems(Render, prepare_pass_pipelines::<T, P>.in_set(RenderSystems::Prepare))
+        .add_systems(Render, prepare_pass_uniforms::<T>.in_set(RenderSystems::PrepareResources));
+}
 pub(crate) fn screen_pipeline(
     label: &'static str,
     layout: &BindGroupLayoutDescriptor,
@@ -156,7 +162,6 @@ pub(crate) fn screen_pipeline(
     }
 }
 
-/// Keyed by the depth texture's id, as Bevy makes a new view of it every frame.
 pub(crate) struct ViewBindGroups<K, G = BindGroup>(EntityHashMap<[Option<(K, G)>; 2]>);
 
 impl<K, G> Default for ViewBindGroups<K, G> {
@@ -223,41 +228,24 @@ pub(crate) fn half_texture(cache: &mut TextureCache, render_device: &RenderDevic
 }
 
 pub(crate) struct ScreenStep<'a> {
-    pub label: &'static str,
-    pub pipeline: &'a RenderPipeline,
-    pub bind_group: &'a BindGroup,
+    pub(crate) label: &'static str,
+    pub(crate) pipeline: &'a RenderPipeline,
+    pub(crate) bind_group: &'a BindGroup,
 }
 
-impl ScreenStep<'_> {
-    pub(crate) fn draw_into(self, ctx: &mut RenderContext<'_, '_>, targets: &[&TextureView], offset: u32) {
-        let diagnostics = ctx.diagnostic_recorder();
-        let diagnostics = diagnostics.as_deref();
-        let span = diagnostics.time_span(ctx.command_encoder(), self.label);
-        {
-            let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
-                label: Some(self.label),
-                color_attachments: &targets.iter().map(|&view| Some(RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: Operations::default() })).collect::<Vec<_>>(),
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_render_pipeline(self.pipeline);
-            pass.set_bind_group(0, self.bind_group, &[offset]);
-            pass.draw(0..3, 0..1);
-        }
-        span.end(ctx.command_encoder());
-    }
+fn color_targets<'v>(targets: &[&'v TextureView]) -> Vec<Option<RenderPassColorAttachment<'v>>> {
+    targets.iter().map(|&view| Some(RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: Operations::default() })).collect()
+}
 
-    pub(crate) fn record(self, render_device: &RenderDevice, encoder: &mut CommandEncoder, target: &TextureView, blend_constant: Option<LinearRgba>, offset: u32) {
-        let mut pass = TrackedRenderPass::new(render_device, encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some(self.label),
-            color_attachments: &[Some(RenderPassColorAttachment { view: target, depth_slice: None, resolve_target: None, ops: Operations::default() })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        }));
+fn screen_pass<'d>(label: &'d str, attachments: &'d [Option<RenderPassColorAttachment<'d>>]) -> RenderPassDescriptor<'d> {
+    RenderPassDescriptor { label: Some(label), color_attachments: attachments, depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }
+}
+
+impl<'a> ScreenStep<'a> {
+    fn draw<'w>(self, pass: &mut TrackedRenderPass<'w>, blend_constant: Option<LinearRgba>, offset: u32)
+    where
+        'a: 'w,
+    {
         pass.set_render_pipeline(self.pipeline);
         pass.set_bind_group(0, self.bind_group, &[offset]);
         if let Some(constant) = blend_constant {
@@ -266,55 +254,22 @@ impl ScreenStep<'_> {
         pass.draw(0..3, 0..1);
     }
 
-    pub(crate) fn record_pair(self, render_device: &RenderDevice, encoder: &mut CommandEncoder, targets: [&TextureView; 2], offset: u32) {
-        let mut pass = TrackedRenderPass::new(render_device, encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some(self.label),
-            color_attachments: &targets.map(|view| Some(RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: Operations::default() })),
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        }));
-        pass.set_render_pipeline(self.pipeline);
-        pass.set_bind_group(0, self.bind_group, &[offset]);
-        pass.draw(0..3, 0..1);
-    }
-
-    pub(crate) fn record_on_view(self, render_device: &RenderDevice, encoder: &mut CommandEncoder, target: &ViewTarget, camera: &ExtractedCamera, offset: u32) {
-        let mut pass = TrackedRenderPass::new(render_device, encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some(self.label),
-            color_attachments: &[Some(target.get_color_attachment())],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        }));
-        if let Some(viewport) = camera.viewport.as_ref() {
-            pass.set_camera_viewport(viewport);
-        }
-        pass.set_render_pipeline(self.pipeline);
-        pass.set_bind_group(0, self.bind_group, &[offset]);
-        pass.draw(0..3, 0..1);
-    }
-}
-
-pub(crate) struct HalfThenFull<'a> {
-    pub span: &'static str,
-    pub half: &'a TextureView,
-    pub march: ScreenStep<'a>,
-    pub march_blend_constant: Option<LinearRgba>,
-    pub composite: ScreenStep<'a>,
-    pub offset: u32,
-}
-
-impl HalfThenFull<'_> {
-    pub(crate) fn draw(self, ctx: &RenderContext<'_, '_>, encoder: &mut CommandEncoder, target: &ViewTarget, camera: &ExtractedCamera) {
+    pub(crate) fn draw_into(self, ctx: &mut RenderContext<'_, '_>, targets: &[&TextureView], offset: u32) {
         let diagnostics = ctx.diagnostic_recorder();
         let diagnostics = diagnostics.as_deref();
-        let span = diagnostics.time_span(encoder, self.span);
-        self.march.record(ctx.render_device(), encoder, self.half, self.march_blend_constant, self.offset);
-        self.composite.record_on_view(ctx.render_device(), encoder, target, camera, self.offset);
-        span.end(encoder);
+        let span = diagnostics.time_span(ctx.command_encoder(), self.label);
+        {
+            let attachments = color_targets(targets);
+            let mut pass = ctx.begin_tracked_render_pass(screen_pass(self.label, &attachments));
+            self.draw(&mut pass, None, offset);
+        }
+        span.end(ctx.command_encoder());
+    }
+
+    pub(crate) fn record(self, render_device: &RenderDevice, encoder: &mut CommandEncoder, targets: &[&TextureView], blend_constant: Option<LinearRgba>, offset: u32) {
+        let attachments = color_targets(targets);
+        let mut pass = TrackedRenderPass::new(render_device, encoder.begin_render_pass(&screen_pass(self.label, &attachments)));
+        self.draw(&mut pass, blend_constant, offset);
     }
 }
 

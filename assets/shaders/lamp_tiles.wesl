@@ -5,8 +5,8 @@ import package::p2_render::shadow_common::{
 import package::p2_render::lamp_book::{Book, SKY_SQUARE, SunSquare, giant_of, giant_window, lamp_place, lamp_shadow, lamp_tile, light_scale, square_local, states_eye, sun_square, sun_tiles};
 @if(LAMP_PASS_BINDINGS)
 import package::p2_render::lamp_book::{pass_atlas, pass_atlas_sampler};
-@if(P2_PARTICLE_LEVELS)
-import package::p2_render::lamp_book::{particle_pool, particle_pool_sampler};
+@if(P2_PARTICLE_LAMPS)
+import package::p2_render::lamp_book::{particle_atlas, particle_atlas_sampler};
 import bevy_pbr::render::pbr_bindings;
 @if(BINDLESS)
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
@@ -18,8 +18,8 @@ fn atlas_quad(book: Book, side: f32, corner: vec2<f32>) -> vec4<f32> {
 @if(LAMP_PASS_BINDINGS) {
     return textureGather(0, pass_atlas, pass_atlas_sampler, at);
 }
-@elif(P2_PARTICLE_LEVELS) {
-    return textureGather(0, particle_pool, particle_pool_sampler, at);
+@elif(P2_PARTICLE_LAMPS) {
+    return textureGather(0, particle_atlas, particle_atlas_sampler, at);
 }
 @elif(BINDLESS) {
     return textureGather(0, bindless_textures_2d[book.atlas], bindless_samplers_filtering[book.atlas_sampling], at);
@@ -55,12 +55,11 @@ fn face_uv(seen: vec3<f32>) -> vec2<f32> {
     return vec2(seen.x, -seen.y) / max(seen.z, 1e-4) * 0.5 + 0.5;
 }
 
-fn quad_lit(blend: vec2<f32>, quad: vec4<f32>, depths: vec4<f32>) -> vec2<f32> {
+fn quad_lit(blend: vec2<f32>, quad: vec4<f32>, depths: vec4<f32>) -> f32 {
     let lit = step(depths, quad);
-    return vec2(mix(mix(lit.w, lit.z, blend.x), mix(lit.x, lit.y, blend.x), blend.y), lit.x + lit.y + lit.z + lit.w);
+    return mix(mix(lit.w, lit.z, blend.x), mix(lit.x, lit.y, blend.x), blend.y);
 }
 
-// A tap's bilinear weights of its four texels, in textureGather's order.
 fn quad_weights(blend: vec2<f32>) -> vec4<f32> {
     return vec4((1.0 - blend.x) * blend.y, blend.x * blend.y, blend.x * (1.0 - blend.y), (1.0 - blend.x) * (1.0 - blend.y));
 }
@@ -80,7 +79,6 @@ fn square_across(square: SunSquare, v: vec3<f32>) -> vec2<f32> {
     return vec2(dot(v, square.right), dot(v, square.up));
 }
 
-// `blend` toward the next square, `fade` toward lit past the last one's reach.
 struct SunPick {
     best: u32,
     next: u32,
@@ -127,7 +125,6 @@ fn picked_sun(book: Book, pick: SunPick, position: vec3<f32>, normal: vec3<f32>)
     // Two scalars, not a vector written at a loop's index, which a driver has been seen to drop.
     var finer = 1.0;
     var coarser = 1.0;
-    // The sharp kernel as wide in world units on both squares across the band, so the seam changes no edge.
     let crisp = mix(square_texel(book, pick.best), square_texel(book, min(pick.next, SKY_SQUARE - 1u)), pick.blend);
     for (var round = 0u; round < rounds; round++) {
         let sun = square_atlas_shadow(book, select(pick.best, pick.next, round > 0u), position, normal, crisp);
@@ -140,14 +137,12 @@ fn picked_sun(book: Book, pick: SunPick, position: vec3<f32>, normal: vec3<f32>)
     return mix(mix(finer, coarser, pick.blend), 1.0, pick.fade);
 }
 
-fn pool_sun(book: Book, position: vec3<f32>, normal: vec3<f32>) -> f32 {
+fn atlas_sun(book: Book, position: vec3<f32>, normal: vec3<f32>) -> f32 {
     return picked_sun(book, sun_pick(book, position, states_eye(book).xyz), position, normal);
 }
 
-// The sky map's diagonal four, two along a wall for each step past the first, and two rising from it.
 const SKY_TAPS: u32 = 2u * u32(SKY_WALL_ALONG) + 4u;
 
-// Faces 0-2 sit on the tile's top row; lit where the lamp holds no tile or the point lies past its reach.
 fn cube_atlas_shadow(book: Book, owner: u32, position: vec3<f32>, ground: vec3<f32>) -> f32 {
     let tile = lamp_tile(book, owner);
     let held = lamp_shadow(book, owner);
@@ -219,7 +214,6 @@ fn square_texel(book: Book, at: u32) -> f32 {
 // Only the finest squares take a soft edge: farther out it is narrower than their texels.
 const SOFT_SQUARES: u32 = 3u;
 
-// Static tiles four to a row in the top two rows; mover tiles, half as wide, in the row under them.
 fn level_tiles(book: Book, at: u32) -> SquareTiles {
     let side = f32(sun_tiles(book) >> TILE_SIDE_SHIFT);
     return SquareTiles(vec3(f32(at % 4u) * side, f32(at / 4u) * side, side), vec3(f32(at) * side * 0.5, 2.0 * side, 0.5 * side));
@@ -277,8 +271,8 @@ struct SquareRead {
     depth: f32,
 }
 
-fn square_read(book: Book, square: SunSquare, tile: vec3<f32>, position: vec3<f32>, normal: vec3<f32>) -> SquareRead {
-    let texel = 2.0 * square.half_width / tile.z;
+fn square_uv(square: SunSquare, side: f32, position: vec3<f32>, normal: vec3<f32>) -> SquareRead {
+    let texel = 2.0 * square.half_width / side;
     let moved = position + normal * (texel * SHADOW_NORMAL_OFFSET);
     let local = square_local(square, moved);
     let uv = vec2(local.x, -local.y) / (2.0 * square.half_width) + 0.5;
@@ -287,7 +281,15 @@ fn square_read(book: Book, square: SunSquare, tile: vec3<f32>, position: vec3<f3
     }
     let rise = max(square.toward.y, LEAST_RISE);
     let depth = (square.height - moved.y - texel * SHADOW_BIAS * (1.0 + 0.5 * shadow_tilt(normal, square.toward)) / rise) / SQUARE_DEPTH_UNITS;
-    return SquareRead(uv * tile.z - 0.5, depth);
+    return SquareRead(uv, depth);
+}
+
+fn square_read(book: Book, square: SunSquare, tile: vec3<f32>, position: vec3<f32>, normal: vec3<f32>) -> SquareRead {
+    let read = square_uv(square, tile.z, position, normal);
+    if read.coord.x < 0.0 {
+        return read;
+    }
+    return SquareRead(read.coord * tile.z - 0.5, read.depth);
 }
 
 fn square_tent(book: Book, at: u32, position: vec3<f32>, normal: vec3<f32>, width: f32) -> f32 {
@@ -322,16 +324,12 @@ fn tile_tent(book: Book, coord: vec2<f32>, side: f32, corner: vec2<f32>, depth: 
     }
     return lit / max(weight, 1e-4);
 }
-// The sun's level squares and the sky's are the first; each giant lamp's squares, finest first, follow.
 const GIANTS: u32 = 1u;
 const GIANT_LEVELS: u32 = 3u;
-// A giant's window is read this share of its width in from its edges, mixed into the next coarser out to GIANT_FADE.
 const GIANT_EDGE: f32 = 0.03;
 const GIANT_FADE: f32 = 0.12;
 const TILE_SIDE_SHIFT: u32 = 12u;
 
-// Finer windows first, each mixed into the next coarser across its edge band so no border shows: the shadow and its
-// share.
 fn giant_shadow(book: Book, giant: u32, from_owner: vec3<f32>, ground: vec3<f32>, size: f32) -> vec2<f32> {
     let tiles = sun_tiles(book);
     let tile = f32(tiles >> TILE_SIDE_SHIFT);
@@ -382,18 +380,12 @@ struct SquareTiles {
 }
 
 fn square_tiles_shadow(book: Book, square: SunSquare, tiled: SquareTiles, position: vec3<f32>, normal: vec3<f32>, crisp: f32) -> f32 {
-    let texel = 2.0 * square.half_width / tiled.still.z;
-    let tilt = shadow_tilt(normal, square.toward);
-    let moved = position + normal * (texel * SHADOW_NORMAL_OFFSET);
-    let local = square_local(square, moved);
-    let uv = vec2(local.x, -local.y) / (2.0 * square.half_width) + 0.5;
-    if any(uv <= vec2(0.0)) || any(uv >= vec2(1.0)) {
+    let read = square_uv(square, tiled.still.z, position, normal);
+    if read.coord.x < 0.0 {
         return -1.0;
     }
-    let rise = max(square.toward.y, LEAST_RISE);
-    let depth = (square.height - moved.y - texel * SHADOW_BIAS * (1.0 + 0.5 * tilt) / rise) / SQUARE_DEPTH_UNITS;
-    let still = square_side_lit(book, square, tiled.still, uv, depth, normal, crisp);
-    return min(still, square_side_lit(book, square, tiled.movers, uv, depth, normal, crisp));
+    let still = square_side_lit(book, square, tiled.still, read.coord, read.depth, normal, crisp);
+    return min(still, square_side_lit(book, square, tiled.movers, read.coord, read.depth, normal, crisp));
 }
 
 fn square_side_lit(book: Book, square: SunSquare, tile: vec3<f32>, uv: vec2<f32>, depth: f32, normal: vec3<f32>, crisp: f32) -> f32 {
@@ -402,7 +394,6 @@ fn square_side_lit(book: Book, square: SunSquare, tile: vec3<f32>, uv: vec2<f32>
     return sharp_lit(book, uv * tile.z - 0.5, tile.z, tile.xy, depth, grad, SHARP_HALF_TEXELS * max(crisp / texel, 1.0));
 }
 
-// The receiver plane's depth change a texel across and a row down, capped where it runs near the light's rays.
 fn square_grad(square: SunSquare, normal: vec3<f32>, texel: f32) -> vec2<f32> {
     let faces = max(dot(normal, square.toward), 0.05);
     let across = square.right.y - square.toward.y * dot(normal, square.right) / faces;
@@ -411,13 +402,6 @@ fn square_grad(square: SunSquare, normal: vec3<f32>, texel: f32) -> vec2<f32> {
     return clamp(vec2(-across, down) * texel / SQUARE_DEPTH_UNITS, vec2(-cap), vec2(cap));
 }
 
-fn tile_lit(book: Book, coord: vec2<f32>, side: f32, corner: vec2<f32>, depth: vec4<f32>) -> f32 {
-    let held = clamp(coord, vec2(0.0), vec2(side - 2.0));
-    let base = floor(held);
-    return quad_lit(held - base, atlas_quad(book, book.side, corner + base), depth).x;
-}
-
-// Each texel compared at the receiver plane's depth there, so a tap never shades the surface it lies on.
 fn plane_lit(book: Book, coord: vec2<f32>, side: f32, corner: vec2<f32>, depth: f32, grad: vec2<f32>) -> f32 {
     let held = clamp(coord, vec2(0.0), vec2(side - 2.0));
     let base = floor(held);
@@ -425,16 +409,14 @@ fn plane_lit(book: Book, coord: vec2<f32>, side: f32, corner: vec2<f32>, depth: 
     // textureGather's order: (0, 1), (1, 1), (1, 0), (0, 0) from `base`.
     let across = vec4(0.0, 1.0, 1.0, 0.0) - blend.x;
     let down = vec4(1.0, 1.0, 0.0, 0.0) - blend.y;
-    return quad_lit(blend, atlas_quad(book, book.side, corner + base), vec4(depth) + across * grad.x + down * grad.y).x;
+    return quad_lit(blend, atlas_quad(book, book.side, corner + base), vec4(depth) + across * grad.x + down * grad.y);
 }
 
 const SHARP_HALF_TEXELS: f32 = 0.5;
 const SHARP_RIM_TEXELS: f32 = 1.0;
 const PENUMBRA_MOST_UNITS: f32 = 40.0;
-// The receiver plane's depth slope is capped at this many texels' worth a texel: past it, it is noise.
 const GRAD_CAP_TEXELS: f32 = 16.0;
 
-// All lit or all shaded is no edge; else four bilinear taps on the receiver plane: no steps, no rounded blobs.
 fn sharp_lit(book: Book, coord: vec2<f32>, side: f32, corner: vec2<f32>, depth: f32, grad: vec2<f32>, half: f32) -> f32 {
     var sum = plane_lit(book, coord, side, corner, depth, grad);
     var at = vec2(half + SHARP_RIM_TEXELS, 0.0);

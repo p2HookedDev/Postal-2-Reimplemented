@@ -107,7 +107,6 @@ impl Frustum {
 
 pub const PARTICLE_PROJECTORS: usize = 4;
 
-/// The box is the emitter's bounding-box extent around its location, not the bounding box itself.
 pub fn particle_projectors<T>(location: Vector, extent: Vector, tag: crate::NameId, projectors: impl IntoIterator<Item = (T, crate::NameId, [Vector; 2])>) -> Vec<T> {
     let meets = |[low, high]: [Vector; 2]| {
         [(location.x, extent.x, low.x, high.x), (location.y, extent.y, low.y, high.y), (location.z, extent.z, low.z, high.z)]
@@ -122,7 +121,6 @@ pub fn particle_projectors<T>(location: Vector, extent: Vector, tag: crate::Name
         .collect()
 }
 
-/// U runs along the projector's Y axis, V down its Z; with an FOV, u and v are then divided by depth.
 pub fn texture_rows(shape: &ProjectorShape) -> [[f32; 4]; 3] {
     let [x, y, z] = shape.rotation.axes();
     let (w, h) = (shape.texels[0] * shape.draw_scale, shape.texels[1] * shape.draw_scale);

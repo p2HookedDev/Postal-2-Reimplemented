@@ -54,7 +54,6 @@ fn show_wire_copies(calls: &[(ObjectId, usize, usize, &CanvasItem)], t: &mut Hud
     }
 }
 
-/// A moved slot re-applies the hidden fill: moving the section's slot resets its layers.
 fn wire_changes(wireframe: bool, copy: (Visibility, OverlaySlot), fill_hidden: bool, shown: OverlaySlot) -> (Option<Visibility>, Option<Fill>) {
     let wanted = if wireframe { Visibility::Inherited } else { Visibility::Hidden };
     let fill = match (wireframe, fill_hidden) {
@@ -94,7 +93,6 @@ pub(in crate::map) fn drop_left_canvas_actors_when_presented(play: Res<Play>, le
     }
 }
 
-// Overlay cameras sit at the HUD's view, so an actor drawn from its own call's camera is moved by that offset.
 fn seen_from_view(world: Option<&PlayWorld>, item: &CanvasItem) -> Option<Mat4> {
     let &CanvasItem::Actor { view: Some((location, rotation)), .. } = item else { return None };
     let shown = world?.hud_view()?;

@@ -48,7 +48,7 @@ pub(crate) struct CoronaColor(pub(crate) [f32; 3]);
 #[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CoronaSystems;
 
-pub struct CoronaPlugin;
+pub(crate) struct CoronaPlugin;
 
 impl Plugin for CoronaPlugin {
     fn build(&self, app: &mut App) {

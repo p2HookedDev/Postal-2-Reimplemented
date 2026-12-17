@@ -11,7 +11,6 @@ pub(crate) fn spark_mesh() -> Mesh {
 }
 
 pub(crate) fn fill_sparks(mesh: &mut Mesh, sparks: &[SparkLine]) {
-    // One line of no length, since the renderer warns about meshes without vertices.
     let nothing = [SparkLine { from: Vector::ZERO, to: Vector::ZERO, v: 0.0, color: [0; 4] }];
     let sparks = if sparks.is_empty() { &nothing[..] } else { sparks };
     let positions: Vec<[f32; 3]> = sparks.iter().flat_map(|line| [to_bevy(line.from), to_bevy(line.to)]).collect();

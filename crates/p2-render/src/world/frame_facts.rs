@@ -29,11 +29,11 @@ pub struct FrameFacts {
 }
 
 impl FrameFacts {
-    pub fn step(&self) -> f32 {
+    pub(crate) fn step(&self) -> f32 {
         if self.paused { 0.0 } else { self.game_step }
     }
 
-    pub fn capped_step(&self, real: f32, most: f32) -> f32 {
+    pub(crate) fn capped_step(&self, real: f32, most: f32) -> f32 {
         if self.paused { 0.0 } else { real.min(most) }
     }
 }

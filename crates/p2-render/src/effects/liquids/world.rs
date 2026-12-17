@@ -25,7 +25,7 @@ use crate::world::frame_facts::FrameFacts;
 use crate::world::level_collision::LevelCollision;
 use crate::effects::particle_draw::draw_particles;
 use crate::effects::particle_frame::{DrawnParticles, Liquid, LiquidRole, push_from_person_hits};
-use crate::gpu::screen_pass::modern_level;
+use crate::modern::modern_level;
 
 const MOST_STEPS: u32 = 4;
 const SPRITE_FILL: f32 = 0.85;
@@ -43,7 +43,7 @@ const SMEAR_SHARES: [f32; 2] = [0.5, 0.3];
 /// Must match `HOLD_BAND` in `liquid_layer.wesl`.
 pub(super) const HOLD_BAND: f32 = 4.0;
 
-pub struct LiquidWorldPlugin;
+pub(crate) struct LiquidWorldPlugin;
 
 impl Plugin for LiquidWorldPlugin {
     fn build(&self, app: &mut App) {

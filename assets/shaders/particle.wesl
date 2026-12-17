@@ -248,7 +248,7 @@ fn lying_light(position: vec3<f32>, frag_coord: vec4<f32>, emitter: vec3<f32>, l
     }
     let facing = select(-normal, normal, dot(normal, view.world_position.xyz - position) >= 0.0);
     let seen = sun_seen(particle_book(), sun_index(), position, facing, world_lookup(), -1.0);
-    let lamp_light = LampLight(lamps, vec3(0.0), vec3(0.0), vec3(0.0));
+    let lamp_light = LampLight(lamps, vec3(0.0), vec3(0.0));
     let white = modern_surface(vec3(1.0), position, facing, seen, 1.0, false, lamp_light, surface_of(0.0));
     return to_display(white);
 }
@@ -283,7 +283,6 @@ fn puddle_edge(puddle: vec3<f32>) -> f32 {
     return 1.0 - smoothstep(edge - 0.18, edge, length(puddle.xy));
 }
 
-// A mesh's UV rows; their fourth slots weigh a projected divisor, applied per pixel so the division stays exact.
 fn mesh_uv(uv: vec2<f32>) -> vec2<f32> {
     let u = params.uv[0];
     let v = params.uv[1];
@@ -328,7 +327,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     color = projected(color, in.projectors, in.world_position.xyz);
     let fade = soft_fade(in.position, scene) * puddle_edge(in.puddle);
-    // The light only scales colour, so a faded, black or clear alpha-blended texel looks the same without it.
     @if(PARTICLE_LYING_LIGHT) {
         let shown = fade > 0.0 && any(color != vec3(0.0)) && (style != 1u || alpha > 0.0);
         if shown && params.lit == LIT_LYING {
@@ -341,7 +339,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             color *= particle_light(in.world_position.xyz, in.position, in.light);
         }
     }
-    // Retail D3D fog colour per style: the scene's for regular and alpha blend, grey 127 for modulated, black for the rest.
     var fog_color = vec3(0.0);
     if style <= 1u {
         fog_color = scene_fog_color();

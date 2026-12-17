@@ -25,7 +25,6 @@ const MAX_KARMA_TICK: f32 = 0.05;
 const OLD_CORPSE_TICKS: u32 = 1000;
 const FORCE_SCALE: f32 = UNITS_PER_METER;
 const TORQUE_SCALE: f32 = UNITS_PER_METER * UNITS_PER_METER;
-/// `KarmaParamsCollision`'s defaults, which retail gives every `bBlockKarma` actor without `KParams`.
 const DEFAULT_FRICTION: f32 = 0.7;
 const DEFAULT_RESTITUTION: f32 = 0.3;
 const DEFAULT_IMPACT_THRESHOLD: f32 = 250.0;
@@ -46,7 +45,6 @@ pub(crate) struct Karma {
     static_actors: FxHashMap<StaticId, ObjectId>,
     joints: FxHashMap<ObjectId, p2_physics::JointId>,
     hinge_motors: FxHashMap<ObjectId, p2_physics::HingeMotor>,
-    /// Each hinge's angle in script units, counted on through whole turns from the pose it was joined in.
     hinge_angles: FxHashMap<ObjectId, f32>,
     found: Vec<ObjectId>,
     gone: Vec<ObjectId>,
@@ -391,7 +389,6 @@ impl<L: LoaderRef> Vm<L> {
         Some((props.inertia_tensor, props.com_nudge.into()))
     }
 
-    /// Karma moves the centre of mass only on a body free of every constraint: joints, stay-upright and contacts.
     pub(crate) fn karma_refresh_inertia(&mut self, actor: ObjectId) {
         let Some(id) = self.karma.bodies.get(&actor).map(|body| body.id) else { return };
         let (Inertia::Tensor(tensor), com_offset) = self.karma_inertia(actor) else { return };
@@ -475,7 +472,6 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// Retail multiplies both sides' friction and restitution at every contact; the level's are 1 and 0.
     fn karma_model_material(&mut self, actor: ObjectId) {
         let friction = self.karma_model_param(actor, classes::KarmaParamsCollision::KFriction, DEFAULT_FRICTION);
         let restitution = self.karma_model_param(actor, classes::KarmaParamsCollision::KRestitution, DEFAULT_RESTITUTION);
@@ -515,7 +511,6 @@ impl<L: LoaderRef> Vm<L> {
             && (self.store.is_a(actor, crate::Kind::Pawn) || self.store.read_or(actor, classes::Actor::StaticMesh, None).is_some())
             && match self.store.physics_of(actor) {
                 Some(EPhysics::KarmaRagDoll) => false,
-                // Retail keeps the model of a Karma actor it refused a body, frozen in place.
                 Some(EPhysics::Karma) => self.karma.failed.contains(&actor),
                 _ => true,
             }
@@ -664,7 +659,6 @@ impl<L: LoaderRef> Vm<L> {
         Some((shapes, placement.location, matrix_to_quat(placement.rotation.axes().map(Vector::from))))
     }
 
-    /// Empty for retail's null geometry, which collides with nothing; the physics world gives it a one-unit ball.
     fn karma_shapes(&mut self, actor: ObjectId) -> Vec<Shape> {
         if self.store.read_or(actor, classes::Actor::StaticMesh, None).is_none() {
             return Vec::new();

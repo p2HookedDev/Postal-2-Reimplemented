@@ -3,14 +3,14 @@ pub const TAGGED: u32 = 1 << 30;
 pub const ALPHA_TEST: u32 = 1 << 21;
 pub const ALPHA_REF_SHIFT: u32 = 22;
 pub const TARGETS_SHIFT: u32 = 16;
-pub const TARGET_ACTOR: u32 = 1 << 19;
+pub(crate) const TARGET_ACTOR: u32 = 1 << 19;
 pub const MATERIAL_BLENDING_SHIFT: u32 = 8;
 /// Inside the blending byte: safe while every blending value stays below 128.
 pub const ON_MOVER: u32 = 1 << 7;
-pub const WOUND: u32 = 1 << 15;
+pub(crate) const WOUND: u32 = 1 << 15;
 /// Blood drying in bits 3..7; the blending keeps bits 0..3.
-pub const DRY_SHIFT: u32 = 3;
-pub const FADE_SHIFT: u32 = 10;
+pub(crate) const DRY_SHIFT: u32 = 3;
+pub(crate) const FADE_SHIFT: u32 = 10;
 
 pub const NO_PROJECTORS: u32 = 1;
 pub const ATTACHED: u32 = 2;
@@ -24,7 +24,7 @@ mod tests {
 
     #[test]
     fn the_shader_reads_every_tag_bit_as_it_is_written() {
-        let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/projector.wesl"));
+        let shader = crate::gpu::shaders::DECAL_SHADERS;
         let named = [
             ("PROJECTOR", PROJECTOR),
             ("TAGGED", TAGGED),

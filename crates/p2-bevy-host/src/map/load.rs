@@ -80,7 +80,6 @@ pub(super) fn keep_level(t: &mut SceneTargets, error: &LoadError) {
     }
 }
 
-/// A package no search path holds gets retail's text (unverified for the map load's own flags); any other failure, ours.
 fn load_map_text(vm: &mut Vm<Arc<Loader>>, error: &LoadError) -> String {
     match error {
         LoadError::Resolve(ResolveError::PackageNotFound(package)) | LoadError::Play { source: ResolveError::PackageNotFound(package), .. } => vm.package_not_found_text(package),
@@ -177,8 +176,6 @@ const DEFAULT_LEVEL_STEPS: i64 = 2500;
 const MAP_BYTES_PER_STEP: u64 = 3000;
 const PHASE_FILL_LIMIT: f32 = 0.99;
 
-/// Without a `[LevelLoadingData]` count, retail takes the map's size in the Maps folder beside the System folder,
-/// wherever the map was found.
 pub(super) fn level_loading_steps(ini: Option<&str>, system_dir: &Path, map: &str) -> i64 {
     match ini {
         Some(steps) => i64::from(p2_package::atoi(steps.trim_start())),

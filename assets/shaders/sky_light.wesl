@@ -41,7 +41,6 @@ fn texel_direction(texel: vec2<u32>) -> vec3<f32> {
     return normalize(vec3(xz.x, up, xz.y));
 }
 
-// a = 1 when d lands on a sky pixel, rgb = the mean of the sky pixels around it; else all 0.
 fn sky_seen(d: vec3<f32>) -> vec4<f32> {
     let clip = view.clip_from_world * vec4(view.world_position + d * SKY_REACH, 1.0);
     if clip.w <= 0.0 {
@@ -178,7 +177,6 @@ fn publish(@builtin(local_invocation_index) index: u32) {
     let l0 = select(vec3(0.0), sums[0][0].rgb / weight, weight > 0.0);
     textureStore(screen, vec2(SH_FROM, 0u), vec4(l0, weight / f32(MAP_TEXELS)));
     for (var j = 1u; j < SH_TERMS; j++) {
-        // Centred on L0 so a sky seen from one side only does not lean toward that side.
         let l1 = L1_FROM_COVARIANCE * (sums[0][j].rgb - l0 * sums[0][j].a) / weight;
         textureStore(screen, vec2(SH_FROM + j, 0u), vec4(select(vec3(0.0), l1, weight > 0.0), 0.0));
     }

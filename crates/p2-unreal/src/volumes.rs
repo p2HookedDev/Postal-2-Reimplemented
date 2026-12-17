@@ -150,7 +150,6 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// Retail script edits the level's physics volume list only from a volume's `PostBeginPlay` and `Destroyed`.
     pub(crate) fn volume_list_may_change(&mut self, actor: ObjectId) {
         if self.store.is_a(actor, Kind::PhysicsVolume) {
             self.world.primitives.volume_table_frame = None;

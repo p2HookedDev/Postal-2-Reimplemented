@@ -28,7 +28,6 @@ pub struct BspKey {
     cell: [i32; 2],
 }
 
-/// A portal that is not invisible draws like a two-sided surface, as in retail.
 pub fn bsp_groups<'a>(
     model: &Model,
     polygons: &'a [ModelPolygon],
@@ -107,7 +106,6 @@ pub fn bsp_models(
     for (BspKey { in_sky, material, atlas, flags, zones, .. }, polygons) in groups {
         let (in_sky, material, atlas, flags) = (*in_sky, *material, *atlas, *flags);
         let mut found = cache.images(game, t, id, material);
-        // The masked and translucent flags change nothing on a level surface in retail: its material sets the blend.
         if let Some(MaterialImages { state, .. }) = &mut found {
             state.two_sided |= flags & TWO_SIDED_DRAW != 0;
         }

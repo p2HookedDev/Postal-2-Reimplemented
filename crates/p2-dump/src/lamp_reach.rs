@@ -50,7 +50,6 @@ enum Seen {
     Cast(f32, Blocker),
 }
 
-/// `meshes` holds the fixed actors first: `fixed_set` indexes those alone, `set` every one.
 struct World<'a> {
     model: &'a Model,
     names: &'a Package,

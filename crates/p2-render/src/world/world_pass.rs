@@ -98,10 +98,10 @@ const CULL_LABEL: &str = "world cull";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Chunk {
-    pub first_index: u32,
-    pub index_count: u32,
-    pub center: Vec3,
-    pub half: Vec3,
+    pub(crate) first_index: u32,
+    pub(crate) index_count: u32,
+    pub(crate) center: Vec3,
+    pub(crate) half: Vec3,
 }
 
 pub fn chunks_of(mesh: &mut Mesh) -> Option<Arc<[Chunk]>> {
@@ -159,7 +159,6 @@ impl Default for WorldSeenZones {
     }
 }
 
-/// A plane keeps world points with `xyz · p + w >= 0`; empty means no walk, every reached zone seen whole.
 #[derive(Resource, Clone, Default, PartialEq, ExtractResource)]
 #[extract_app(RenderApp)]
 pub struct WorldZoneVolumes {
@@ -168,7 +167,7 @@ pub struct WorldZoneVolumes {
 }
 
 impl WorldZoneVolumes {
-    pub fn fill(&mut self, walk: &VisibleZones, origin: Vec3) {
+    pub(crate) fn fill(&mut self, walk: &VisibleZones, origin: Vec3) {
         self.sets.clear();
         self.planes.clear();
         if let Some((planes, volumes, occluders)) = walk.zone_sets() {
@@ -200,12 +199,12 @@ impl WorldZoneVolumes {
     }
 }
 
-pub struct WorldPlacement {
-    pub world_from_local: Affine3A,
-    pub chunks: Arc<[Chunk]>,
-    pub casts: bool,
-    pub drawn: bool,
-    pub zones: Option<Vec<u8>>,
+pub(crate) struct WorldPlacement {
+    pub(crate) world_from_local: Affine3A,
+    pub(crate) chunks: Arc<[Chunk]>,
+    pub(crate) casts: bool,
+    pub(crate) drawn: bool,
+    pub(crate) zones: Option<Vec<u8>>,
 }
 
 #[derive(Resource, Clone, ExtractResource)]
@@ -228,7 +227,7 @@ struct WorldAssets {
 }
 
 #[derive(SystemParam)]
-pub struct WorldTargets<'w, 's> {
+pub(crate) struct WorldTargets<'w, 's> {
     draws: ResMut<'w, WorldDraws>,
     assets: ResMut<'w, WorldAssets>,
     device: Option<Res<'w, RenderDevice>>,
@@ -236,7 +235,7 @@ pub struct WorldTargets<'w, 's> {
 }
 
 impl WorldTargets<'_, '_> {
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.draws.sections = Arc::new([]);
         self.assets.meshes.clear();
         self.assets.images.clear();
@@ -244,11 +243,11 @@ impl WorldTargets<'_, '_> {
         self.pending.clear();
     }
 
-    pub fn supported(&self) -> bool {
+    pub(crate) fn supported(&self) -> bool {
         self.device.as_ref().is_some_and(|device| device.features().contains(WgpuFeatures::MULTI_DRAW_INDIRECT_COUNT | WgpuFeatures::INDIRECT_FIRST_INSTANCE))
     }
 
-    pub fn add(&mut self, mesh: &Handle<Mesh>, material: &SectionMaterial, lightmap: Option<&Handle<Image>>, placement: WorldPlacement) {
+    pub(crate) fn add(&mut self, mesh: &Handle<Mesh>, material: &SectionMaterial, lightmap: Option<&Handle<Image>>, placement: WorldPlacement) {
         let WorldPlacement { world_from_local, chunks, casts, drawn, zones } = placement;
         if chunks.is_empty() {
             return;
@@ -259,7 +258,7 @@ impl WorldTargets<'_, '_> {
         self.pending.push(WorldSection { mesh: mesh.id(), material: material.id(), world_from_local, lightmap: lightmap.map(Handle::id), chunks, casts, drawn, zones });
     }
 
-    pub fn finish(&mut self) {
+    pub(crate) fn finish(&mut self) {
         if !self.pending.is_empty() {
             self.draws.sections = std::mem::take(&mut *self.pending).into();
         }

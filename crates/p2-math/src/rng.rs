@@ -19,7 +19,7 @@ impl Rng {
     }
 }
 
-/// A 32-bit LCG as retail: the low 23 bits become the mantissa of a float in [1, 2), minus 1. A stream apart from `Rng`.
+/// A 32-bit LCG as retail: the low 23 bits become the mantissa of a float in [1, 2), minus 1.
 #[derive(Debug, Clone)]
 pub struct SRand(u32);
 

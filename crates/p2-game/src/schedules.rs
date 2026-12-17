@@ -4,7 +4,6 @@ use bevy::ecs::schedule::{ScheduleLabel, Schedules, SingleThreadedExecutor};
 use bevy::ecs::world::World;
 use bevy::render::{ExtractSchedule, RenderApp};
 
-/// Waking the pool for chains of small systems costs more than it gains; Startup keeps the faster default.
 pub(crate) struct SingleThreadedSchedulesPlugin;
 
 impl Plugin for SingleThreadedSchedulesPlugin {

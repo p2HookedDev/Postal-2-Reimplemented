@@ -138,7 +138,6 @@ pub fn read_static_mesh(pkg: &Package, file: &[u8], export: &Export) -> Result<S
 }
 
 impl StaticMesh {
-    /// The lit vertex diffuse alpha retail draws with: `ColorStream`'s with `UseVertexColor`, else `AlphaStream`'s.
     pub fn vertex_alpha(&self, index: usize) -> u8 {
         let stream = if self.use_vertex_color { &self.colors } else { &self.alphas };
         stream.get(index).map_or(255, |color| color[3])

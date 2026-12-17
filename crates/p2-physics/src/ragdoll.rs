@@ -60,7 +60,6 @@ const LIMIT_DAMPING: f32 = 5.0;
 const CONE_HOLD: f32 = 0.3;
 const CONE_RESTING: f32 = 1.0;
 
-/// A mid-rest one-step freeze makes a limb held only while frozen slide at once, not on a later wake.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Rest {
     Settling,
@@ -75,7 +74,6 @@ pub(crate) struct Resting {
     rest: Rest,
 }
 
-/// Rapier limits swing per axis, a box reaching about 1.4 times past Karma's elliptical cone.
 pub(crate) struct Cone {
     pub(crate) parent: RigidBodyHandle,
     pub(crate) child: RigidBodyHandle,
@@ -179,7 +177,6 @@ impl World {
         }
     }
 
-    /// Lift so no part's axis starts behind a level face or in a blocking static: thin floors let parts through.
     fn spawn_lift(&self, parts: &[PartParams]) -> f32 {
         let top = parts.iter().map(|part| part.location.z).fold(f32::MIN, f32::max);
         let ends = parts.iter().flat_map(|part| {
@@ -434,7 +431,6 @@ impl World {
         }
     }
 
-    /// Wakes nothing, as Karma: a disabled part keeps the velocity for its next wake.
     pub fn set_ragdoll_velocity(&mut self, bodies: &[BodyId], velocity: p2_math::Vector) {
         for &id in bodies {
             if self.dormant.contains(&id.0) {
@@ -445,7 +441,6 @@ impl World {
         }
     }
 
-    /// As retail, parts leave collision, so no contact or waking neighbour enables them; a script wake still does.
     pub fn disable_ragdoll(&mut self, bodies: &[BodyId]) {
         for &id in bodies {
             self.disable(id);

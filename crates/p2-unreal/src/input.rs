@@ -19,7 +19,6 @@ use crate::classes;
 
 const PLAYER_CALC_VIEW: &str = "PlayerCalcView";
 
-/// Retail builds a mirror's, warp's or sky's scene with no view actor, so there the owner rule sees no owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewScene {
     Main,
@@ -402,7 +401,6 @@ impl<L: LoaderRef> Vm<L> {
         result
     }
 
-    /// A paused level skips its player's tick, but retail still reads its input into `PlayerInput` and clears it.
     pub(crate) fn paused_input(&mut self, delta: f32) -> Result<(), Error> {
         let Some(controller) = self.host.input.player else { return Ok(()) };
         self.read_input(controller, Some(delta))?;

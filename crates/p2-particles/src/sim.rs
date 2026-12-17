@@ -193,7 +193,6 @@ pub struct Emitter {
     bounding_box: Option<(Vector, Vector)>,
 }
 
-/// Decided once per game tick, as retail, so a script can refill an emptied emitter before it ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Endings {
     Decide,

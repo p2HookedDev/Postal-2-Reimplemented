@@ -33,7 +33,7 @@ struct FluidDraw {
 #[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FluidSystems;
 
-pub struct FluidPlugin;
+pub(crate) struct FluidPlugin;
 
 impl Plugin for FluidPlugin {
     fn build(&self, app: &mut App) {

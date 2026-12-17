@@ -1,5 +1,3 @@
-//! A point light's `shadow_depth_bias` carries its `LightEffect`: these lights cast no shadow maps.
-
 use p2_render_cpu::LightEffect;
 use bevy::color::{Color, LinearRgba};
 use bevy::ecs::change_detection::DetectChangesMut;
@@ -67,13 +65,13 @@ impl FrameLights {
 }
 
 #[derive(SystemParam)]
-pub struct DynamicLightList<'w> {
+pub(crate) struct DynamicLightList<'w> {
     script: Res<'w, FrameLights>,
     glows: Res<'w, GlowLights>,
 }
 
 impl DynamicLightList<'_> {
-    pub fn iter(&self) -> impl Iterator<Item = &MeshLight> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &MeshLight> {
         self.script.0.iter().chain(&self.glows.0)
     }
 }
@@ -96,7 +94,6 @@ pub(crate) fn dynamic_lights(
 ) {
     let level_brightness = shown.lighting.as_ref().map_or(1.0, |environment| environment.level_brightness);
     let lights = frame.iter().enumerate().filter(|(_, light)| light.dynamic).filter_map(|(index, light)| Some((index, gpu_light(light, level_brightness)?)));
-    // Per kind: the query yields archetype by archetype, so one cursor would pair point lights with spot entities.
     let LightsByKind { points, spots } = &mut *by_kind;
     for (index, gpu) in lights {
         let list = if matches!(gpu, BevyLight::Point(_)) { &mut *points } else { &mut *spots };

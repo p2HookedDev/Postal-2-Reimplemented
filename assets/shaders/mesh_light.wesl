@@ -5,7 +5,9 @@ import bevy_pbr::{
         forward_io::{VertexOutput, FragmentOutput},
     },
 };
-import package::p2_render::projector::{cluster_ranges, decal_list, mesh_target, no_pool, pool_at, pool_mirror, project, wet_color, NO_PROJECTORS, POOL_BASE_TONE};
+import package::p2_render::decal_walk::{cluster_ranges, decal_list, mesh_target, NO_PROJECTORS};
+import package::p2_render::liquid_pool::{no_pool, pool_at, pool_mirror, wet_color, POOL_BASE_TONE};
+import package::p2_render::projector::project;
 import package::p2_render::dynamic_light::dynamic_light;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;

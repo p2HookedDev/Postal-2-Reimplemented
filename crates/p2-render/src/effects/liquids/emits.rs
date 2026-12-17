@@ -14,12 +14,12 @@ use super::drops::{Drop, sphere_radius};
 use super::kicks::splashed;
 use super::layer::{EMIT_WORDS, LiquidLayer, PlaneTile, SIDE, Surfaces, TEXEL, WALL_FIT};
 use crate::effects::particle_throw::between;
-use crate::gpu::screen_pass::modern_level;
+use crate::modern::modern_level;
 use crate::world::frame_facts::FrameFacts;
 use crate::world::level_collision::LevelCollision;
 
-/// `FOOT`, `DRIP`, `SPILL`, `BOW` and `SPEED_STEP` in `liquid_layer.wesl`. A record's texel word holds the texel in bits 0
-/// to 13, its kind in 14 and 15, a way in 256ths of a turn in 16 to 23 and a speed in `SPEED_STEP` units in 24 to 31.
+/// Mirrors `liquid_layer.wesl`. A record's texel word: texel in bits 0-13, kind in 14-15, way in 256ths of a turn
+/// in 16-23, speed in `SPEED_STEP` units in 24-31.
 const FOOT: u32 = 0;
 const DRIP: u32 = 1;
 const SPILL: u32 = 2;

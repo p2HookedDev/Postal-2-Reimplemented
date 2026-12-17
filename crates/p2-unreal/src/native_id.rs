@@ -590,7 +590,6 @@ natives! {
 
 impl Native {
     pub(crate) fn of(class: &str, name: &str) -> Option<Self> {
-        // Retail has no code for any ScriptedTexture native, so each binds to the one empty body.
         if class.eq_ignore_ascii_case(SCRIPTED_TEXTURE) {
             return Some(Self::DrawColoredText);
         }
@@ -601,7 +600,6 @@ impl Native {
         }
     }
 
-    /// `VectorOut` stays out: the in-place path writes back only the first argument.
     pub(crate) fn is_fast(self) -> bool {
         matches!(self.group(), NativeGroup::Scalar(_) | NativeGroup::Spatial(_) | NativeGroup::Assignment(_) | NativeGroup::Increment(_) | NativeGroup::PureText(_))
     }

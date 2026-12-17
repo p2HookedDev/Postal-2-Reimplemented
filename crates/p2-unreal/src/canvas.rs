@@ -467,7 +467,6 @@ impl CanvasFont {
         (kept[..drawn_len].iter().collect(), start, underlined)
     }
 
-    // Text stops at its first newline, as in retail.
     fn wrapped_print(&self, text: &str, mut cur: [f32; 2], clip: [f32; 2], align: Align) -> Option<Wrapped> {
         if clip[0] < 0.0 || clip[1] < 0.0 {
             return None;

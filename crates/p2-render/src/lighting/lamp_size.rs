@@ -4,11 +4,9 @@ use bevy::math::Vec3;
 pub(crate) const LAMP_SOURCE_SHARE: f32 = 0.08;
 const CORONA_SHARE: f32 = 0.05;
 const LARGEST_SHARE: f32 = 0.25;
-/// The longest side a fixture's box may have: a lamp fitting, not a street lamp's pole or a duct.
 const FIXTURE_MOST: f32 = 128.0;
 const FIXTURE_REACH: f32 = 8.0;
 const BULB_SIZE: f32 = 12.0;
-/// A fill lamp is wide and dim: mappers set one beside a fixture's bright lamp, or alone to lift a room.
 const FILL_REACH: f32 = 3000.0;
 const FILL_BRIGHTNESS: f32 = 48.0;
 
@@ -21,8 +19,6 @@ pub(crate) fn lamp_size(radius: f32, corona: Option<f32>, fixture: Option<f32>) 
     size.clamp(0.0, radius.max(0.0) * LARGEST_SHARE)
 }
 
-/// The size of the light a lamp's shadow is cast from: its fixture, else its corona, else a fill lamp's share of its
-/// radius, else a bulb.
 pub(crate) fn shadow_size(radius: f32, brightness: f32, corona: f32, fixture: Option<f32>) -> f32 {
     let fill = radius >= FILL_REACH && brightness <= FILL_BRIGHTNESS;
     match fixture {
@@ -36,7 +32,6 @@ pub(crate) fn fixture_box(triangles: &[[[f32; 3]; 3]]) -> Option<[[f32; 3]; 2]> 
     (low.cmple(high).all() && (high - low).max_element() <= FIXTURE_MOST).then(|| [low.to_array(), high.to_array()])
 }
 
-/// A fixture's light: the mean of its box's two longest sides, the face the light leaves by.
 fn fixture_size([low, high]: [[f32; 3]; 2]) -> f32 {
     let mut sides = (Vec3::from(high) - Vec3::from(low)).to_array();
     sides.sort_by(f32::total_cmp);
@@ -55,8 +50,6 @@ pub(crate) fn fixture_of(at: [f32; 3], fixtures: &[[[f32; 3]; 2]]) -> Option<(us
         .map(|(_, size, index)| (index, size))
 }
 
-/// Lamps of one fixture this close cast one shadow: mappers pair a bright spot with a dim wide fill a few units off,
-/// and a shadow from each reads as a doubled edge.
 const FIXTURE_LAMPS_APART: f32 = 40.0;
 
 pub(crate) fn shadow_owners(lamps: &[([f32; 3], f32, Option<usize>)]) -> Vec<u32> {

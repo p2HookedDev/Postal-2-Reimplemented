@@ -14,7 +14,6 @@ const MAX_SPREAD_CELLS: i64 = 256;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Entry {
     pub actor: ObjectId,
-    /// Blocks traces whose shape the static world lacks; the caller tests the flag for its own extent.
     pub blocks: bool,
 }
 
@@ -233,7 +232,6 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// Sorted by actor; `blocks` is left unset, as no line check reads it.
     pub(crate) fn colliders_along(&mut self, a: [f32; 2], b: [f32; 2], radius: f32) -> Vec<Entry> {
         let mut found = self.collision_hash().near_segment(a, b, radius);
         found.sort_unstable_by_key(|e| e.actor);

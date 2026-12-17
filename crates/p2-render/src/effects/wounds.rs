@@ -17,7 +17,7 @@ use rustc_hash::FxHashMap;
 use crate::world::components::{FollowActor, MapScoped};
 use p2_host::settings::{ModernLevel, Settings, modern_on, modern_turned_off};
 use crate::world::frame_facts::FrameFacts;
-use crate::gpu::screen_pass::modern_level;
+use crate::modern::modern_level;
 use crate::effects::decal_tag::{DRY_SHIFT, FADE_SHIFT, PROJECTOR, TARGET_ACTOR, WOUND};
 
 const DRY_STEPS: f32 = 15.0;
@@ -205,7 +205,7 @@ impl DecalAge {
     }
 }
 
-pub fn is_blood(texture: &str) -> bool {
+pub(crate) fn is_blood(texture: &str) -> bool {
     texture.to_ascii_lowercase().contains("blood")
 }
 
@@ -265,7 +265,7 @@ mod tests {
 
     #[test]
     fn the_shader_reads_a_wounds_tag_as_it_is_written() {
-        let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/projector.wesl"));
+        let shader = crate::gpu::shaders::DECAL_SHADERS;
         let bits = |name| shader_const(shader, name) as u32;
         assert_eq!(bits("DRY_SHIFT"), DRY_SHIFT);
         assert_eq!(bits("FADE_SHIFT"), FADE_SHIFT);

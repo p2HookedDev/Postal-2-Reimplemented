@@ -54,11 +54,9 @@ pub(crate) fn headless_renderer(app: &mut App) {
     );
 }
 
-/// Frames after a scene first draws that cover the lamp bake and the atlas's first draws.
-pub(crate) const POOL_FRAMES: u32 = 120;
+pub(crate) const ATLAS_FRAMES: u32 = 120;
 
-/// The modern sun as the game spawns it; the shadow atlas serves it once a world camera with prepasses looks.
-pub(crate) fn pool_sun(color: LinearRgba, toward: Vec3) -> impl Bundle {
+pub(crate) fn modern_sun(color: LinearRgba, toward: Vec3) -> impl Bundle {
     let up = if toward.normalize_or_zero().y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
     (
         SunShadow,

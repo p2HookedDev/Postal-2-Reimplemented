@@ -1,5 +1,5 @@
-//! Host order: [`Vm::leave_level`], [`Vm::set_loader`] (a clone of this one, so package ids stay the
-//! same), [`Vm::begin_play`], [`Vm::login`].
+//! Host order: [`Vm::leave_level`], [`Vm::set_loader`] (a clone of this one, so package ids stay the same),
+//! [`Vm::begin_play`], [`Vm::login`].
 
 use std::sync::Arc;
 
@@ -29,7 +29,6 @@ const URL_FAILED: &str = "UrlFailed";
 const PACKAGE_NOT_FOUND: &str = "PackageNotFound";
 const DISCONNECTED: &str = "Disconnected";
 const CONNECT_LOST: &str = "ConnectLost";
-/// The menu command retail's disconnect reports (unverified: read from the string beside its error names).
 const MENU_ERROR: &str = "menu:error";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -440,7 +439,6 @@ impl<L: LoaderRef> Vm<L> {
         self.loader = loader;
         self.media.anims.forget_skeletal_meshes();
         self.media.bone_data.parsed = crate::bones::MeshAnimations::default();
-        // Package ids follow load order, so a new loader may give a reported id to another package.
         self.diagnostics.failed_imports.clear();
     }
 
@@ -464,7 +462,6 @@ impl<L: LoaderRef> Vm<L> {
                 if !travels || property.element >= dim {
                     continue;
                 }
-                // As retail, a reference to an actor that did not travel leaves the arrival's own value.
                 let value = match property.value {
                     Value::Object(Some(old)) if self.store.is_a(old, Kind::Actor) => match map.get(&old) {
                         Some(&new) => Value::Object(Some(new)),

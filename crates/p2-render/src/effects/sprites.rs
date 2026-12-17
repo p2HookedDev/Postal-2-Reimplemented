@@ -1,5 +1,3 @@
-//! Retail draws the actor's `Texture` at its `Location`, ignoring `Rotation` and `PrePivot`, white and unlit.
-
 use bevy::app::{App, Plugin, Update};
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::ecs::prelude::{Add, Commands, Component, On, Query, ResMut};
@@ -27,7 +25,7 @@ pub struct SpriteLook {
 #[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SpriteSystems;
 
-pub struct SpritePlugin;
+pub(crate) struct SpritePlugin;
 
 impl Plugin for SpritePlugin {
     fn build(&self, app: &mut App) {
@@ -64,7 +62,6 @@ pub(crate) fn sprite_quad() -> Mesh {
     mesh
 }
 
-/// Both axes use the texture's `USize`, so a non-square texture draws square, as in retail.
 fn face_sprites(views: Query<&SceneView>, mut sprites: Query<(&SpriteLook, &FollowActor, &mut Transform)>) {
     let Some(view) = views.iter().next() else { return };
     for (look, follow, mut transform) in &mut sprites {

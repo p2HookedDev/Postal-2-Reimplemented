@@ -22,13 +22,14 @@ use bevy::shader::Shader;
 use super::LampAtlas;
 use super::cells::{BOOK_WIDTH, DECAL_BIN_ROWS};
 use crate::gpu::shaders::{add_shaders};
-use crate::gpu::stage_encoder::{BeforeMain, BeforeMainPasses, StageEncoder};
+use crate::FrameSteps;
+use crate::gpu::stage_encoder::{BeforeMain, StageEncoder};
 use crate::world::world_pass::WorldCamera;
 
 const FILE: &str = "decal_bins.wesl";
 const BINS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 const LABEL: &str = "decal bins";
-/// Constants here mirror `decal_bins.wesl` and `projector.wesl`.
+/// Constants here mirror `decal_bins.wesl` and `decal_walk.wesl`.
 const HEAD_TEXELS: u32 = 4;
 const HEAD_BYTES: usize = 16;
 const LIST_TEXELS: u32 = 16;
@@ -53,7 +54,7 @@ impl Plugin for DecalBinsPlugin {
         render
             .add_systems(RenderStartup, init_bin_pipeline)
             .add_systems(Render, (queue_bin_pipeline, unmark_bins).in_set(RenderSystems::PrepareResources))
-            .add_systems(Core3d, bin_decals.in_set(BeforeMainPasses));
+            .add_systems(Core3d, bin_decals.in_set(FrameSteps::DecalBins));
         crate::gpu::stage_encoder::build(app);
     }
 }
@@ -173,7 +174,7 @@ mod tests {
     #[test]
     fn the_shaders_read_the_bins_as_they_are_written() {
         let bins = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/decal_bins.wesl"));
-        let projector = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/projector.wesl"));
+        let projector = crate::gpu::shaders::DECAL_SHADERS;
         assert_eq!(shader_const(bins, "HEAD_TEXELS"), f64::from(HEAD_TEXELS));
         assert_eq!(shader_const(projector, "BIN_HEAD_TEXELS"), f64::from(HEAD_TEXELS));
         assert_eq!(shader_const(bins, "LIST_TEXELS"), f64::from(LIST_TEXELS));

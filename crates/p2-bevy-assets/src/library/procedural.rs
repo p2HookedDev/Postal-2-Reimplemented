@@ -5,7 +5,6 @@ use p2_render_cpu::{FireSim, IceSim, WaterSim};
 const MIN_FRAME_RATE: &str = "MinFrameRate";
 const MAX_FRAME_RATE: &str = "MaxFrameRate";
 const PRIME_COUNT: &str = "PrimeCount";
-/// With fractal animation off, retail still primes a procedural texture this many steps and then keeps it still.
 const STILL_PRIME_STEPS: u8 = 48;
 const CONSTANT_TIME_STEP: f32 = 1.0 / 120.0;
 
@@ -121,7 +120,6 @@ impl Game {
                 let source = texture(params.source_texture)?;
                 let glass = texture(params.glass_texture).and_then(|glass| glass.texture.mips.first().cloned());
                 let glass = glass.unwrap_or(Mip { width: 0, height: 0, data: Vec::new() });
-                // The ice draws in its source's colours: retail copies the source palette onto the ice texture.
                 palette = source.palette.clone()?;
                 ProceduralSim::Ice(IceSim::new(&params, width, height, &glass, source.texture.mips.first()?)?)
             }

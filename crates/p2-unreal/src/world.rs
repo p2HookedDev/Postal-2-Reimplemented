@@ -47,7 +47,6 @@ impl<L: LoaderRef> Vm<L> {
         self.store.vector(actor, classes::Actor::Velocity)
     }
 
-    /// Particle seconds per real second: game time, but real time for what the local player or its pawn owns.
     pub fn particle_time_scale(&self, actor: ObjectId) -> f32 {
         let player_owned = self.store.read_or(actor, classes::Actor::Owner, None).is_some_and(|owner| self.player() == Some(owner) || self.is_player_pawn(owner));
         if player_owned { 1.0 } else { self.time_dilation() }
@@ -90,7 +89,6 @@ impl<L: LoaderRef> Vm<L> {
     }
 }
 
-/// A cylinder only feeds the host's particle line; the game still traces that actor through its hash.
 pub(crate) mod cached {
     pub(crate) const LINE: u8 = 0x1;
     pub(crate) const BOX: u8 = 0x2;

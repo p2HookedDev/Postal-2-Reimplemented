@@ -53,7 +53,6 @@ impl LevelLineReads {
         changed | keep_shape(&mut self.blockers, owner, blocker)
     }
 
-    /// Retail's particle line skips the emitter and its owners and drops their hits, the level's and a terrain's too.
     fn source(&self, vm: &Vm<Arc<Loader>>, emitter: ObjectId) -> LineSource {
         let hittable = |owner: ObjectId| Some(owner) == vm.level() || vm.store.is_a(owner, Kind::TerrainInfo) || vm.store.read_or(owner, classes::Actor::bWorldGeometry, false);
         LineSource {

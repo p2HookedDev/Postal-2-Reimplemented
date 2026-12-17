@@ -96,7 +96,6 @@ impl MusicReads {
 }
 
 impl Simulation {
-    /// New and ambient sounds are tested in the frame that starts them, so a hidden sound starts muffled.
     fn read_muffling(&mut self, frame: &mut AudioFrame, sounding: &[ObjectId]) {
         let Some(listener) = self.view.as_ref().map(|view| view.location) else { return };
         let started = frame.sounds.iter().filter(|(played, at)| played.attenuate && at.is_some()).filter_map(|(played, _)| played.actor);

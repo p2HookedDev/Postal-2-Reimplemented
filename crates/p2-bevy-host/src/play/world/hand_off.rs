@@ -161,7 +161,6 @@ impl PlayWorld {
         self.frame.hud.pointer
     }
 
-    /// This frame's own step, 0 after the first call in a frame (so it is simulated once) and while paused.
     pub fn take_frame_time(&mut self) -> f32 {
         let step = std::mem::take(&mut self.frame_time);
         if self.frame.paused { 0.0 } else { step }

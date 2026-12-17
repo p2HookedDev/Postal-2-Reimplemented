@@ -201,7 +201,6 @@ impl<L: LoaderRef> Vm<L> {
         self.store.set(actor, classes::Emitter::Emitters, Value::Array(emitters));
     }
 
-    /// In retail order: `Attached` detach by a live index walk that skips every other one.
     pub fn destroy(&mut self, actor: ObjectId) -> Result<bool, Error> {
         if self.store.read_or(actor, classes::Actor::bStatic, false) || self.store.read_or(actor, classes::Actor::bNoDelete, false) {
             return Ok(false);

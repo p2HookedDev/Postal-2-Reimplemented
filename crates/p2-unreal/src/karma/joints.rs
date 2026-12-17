@@ -143,7 +143,6 @@ impl<L: LoaderRef> Vm<L> {
         self.store.set(joint, classes::KConstraint::bKForceFrameUpdate, Value::Bool(false));
     }
 
-    /// As retail only `HT_Motor` sets the motor here, and it then stays on under the other hinge types too.
     fn joint_kind(&mut self, joint: ObjectId) -> Option<JointKind> {
         let stiffness = self.store.read_or(joint, (classes::KHinge::KStiffness, classes::KConeLimit::KStiffness), 0.0) * TORQUE_SCALE;
         let damping = self.store.read_or(joint, (classes::KHinge::KDamping, classes::KConeLimit::KDamping), 0.0) * TORQUE_SCALE;
@@ -165,7 +164,6 @@ impl<L: LoaderRef> Vm<L> {
                 })
             }
             JointClass::ConeLimit => JointKind::ConeLimit { half_angle: self.store.read_or(joint, classes::KConeLimit::KHalfAngle, 0.0) * ANGLE_UNIT, stiffness, damping },
-            // A linear spring keeps Karma's numbers: its force and its length both scale by one Karma unit.
             JointClass::CarWheel => JointKind::CarWheel {
                 suspension: Suspension {
                     rest: self.store.read_or(joint, classes::KCarWheelJoint::KSuspRef, 0.0) * KARMA_UNIT,
@@ -230,7 +228,6 @@ fn wanted_angle(store: &ObjectStore, joint: ObjectId) -> f32 {
     store.read_or(joint, wanted, 0.0)
 }
 
-/// Retail divides by a zero gap; ours holds still there.
 fn servo_speed(error: f32, gap: f32, speed: f32) -> f32 {
     if error < -gap {
         speed

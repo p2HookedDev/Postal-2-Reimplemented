@@ -21,14 +21,13 @@ pub struct WorldLines(pub Vec<WorldLine>);
 pub struct WorldLine {
     pub from: Vector,
     pub to: Vector,
-    /// sRGB.
     pub color: [u8; 4],
 }
 
 #[derive(Component)]
 struct WorldLineDraw(Handle<Mesh>);
 
-pub struct WorldLinesPlugin;
+pub(crate) struct WorldLinesPlugin;
 
 impl Plugin for WorldLinesPlugin {
     fn build(&self, app: &mut App) {

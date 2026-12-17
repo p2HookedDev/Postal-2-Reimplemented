@@ -62,14 +62,14 @@ pub enum ActorLook {
 
 #[derive(SystemParam)]
 pub struct ActorMaterials<'w> {
-    pub materials: ResMut<'w, Assets<StandardMaterial>>,
+    pub(crate) materials: ResMut<'w, Assets<StandardMaterial>>,
     pub(crate) mesh_lit: ResMut<'w, Assets<MeshLitMaterial>>,
     cache: ResMut<'w, ActorMaterialCache>,
     pub(crate) animated: ResMut<'w, AnimatedMaterials>,
 }
 
 impl ActorMaterials<'_> {
-    pub fn material(&mut self, look: ActorLook, section: &SectionView) -> SectionMaterial {
+    pub(crate) fn material(&mut self, look: ActorLook, section: &SectionView) -> SectionMaterial {
         match look {
             ActorLook::Spawned => self.cached(look, section, || section_standard(section, SceneLights::Ignored)),
             ActorLook::Canvas => {

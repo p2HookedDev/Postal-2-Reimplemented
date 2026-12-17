@@ -79,7 +79,6 @@ impl<L: LoaderRef> Vm<L> {
                 item => break item,
             }
         };
-        // A hit actor destroyed by an earlier pass still runs the body, leaving the outs as they were.
         let gone = matches!(&item, Value::Struct(parts) if matches!(parts.first(), Some(&Value::Object(Some(actor))) if self.store.is_deleted(actor)));
         if gone || matches!(item, Value::Map) {
             return Ok(more);

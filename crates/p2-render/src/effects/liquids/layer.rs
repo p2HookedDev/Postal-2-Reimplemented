@@ -1,5 +1,3 @@
-//! Tiles of 128 x 128 texels, 2 Unreal units each; Unreal units and axes, heights in Bevy's.
-
 use std::collections::VecDeque;
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
@@ -29,30 +27,28 @@ use crate::world::level_collision::StaticCollision;
 
 pub const SIDE: u32 = 128;
 pub const TEXEL: f32 = 2.0;
-pub const TILE: f32 = SIDE as f32 * TEXEL;
+pub(crate) const TILE: f32 = SIDE as f32 * TEXEL;
 pub const TEXELS: usize = (SIDE * SIDE) as usize;
 pub const APRON: u32 = 2;
 pub const SLOT_SIDE: u32 = SIDE + 2 * APRON;
 pub const SLOTS_SIDE: u32 = 8;
-pub const MOST_SLOTS: u32 = SLOTS_SIDE * SLOTS_SIDE;
+pub(crate) const MOST_SLOTS: u32 = SLOTS_SIDE * SLOTS_SIDE;
 /// Buffer layout: a reach word per slot, the kick probes, the emit counter and ring, the load slots, the tag.
-pub const EMIT_FROM: u32 = MOST_SLOTS + MOST_KICKS * PROBE_WORDS;
-pub const MOST_EMITS: u32 = 64;
-/// An emit record: slot, texel word (as `emits.rs` reads it), kind word bits, volume bits.
-pub const EMIT_WORDS: u32 = 4;
-pub const LOAD_FROM: u32 = EMIT_FROM + 1 + MOST_EMITS * EMIT_WORDS;
-pub const MOST_CARRIERS: u32 = 48;
-/// A load slot: the volume its part took times `LOAD_SCALE`, then the bits of the highest kind word it took.
-pub const LOAD_WORDS: u32 = 2;
-pub const LOAD_SCALE: f32 = 256.0;
-pub const TAG_AT: u32 = LOAD_FROM + MOST_CARRIERS * LOAD_WORDS;
-pub const REACH_WORDS: u32 = TAG_AT + 1;
+pub(crate) const EMIT_FROM: u32 = MOST_SLOTS + MOST_KICKS * PROBE_WORDS;
+pub(crate) const MOST_EMITS: u32 = 64;
+pub(crate) const EMIT_WORDS: u32 = 4;
+pub(crate) const LOAD_FROM: u32 = EMIT_FROM + 1 + MOST_EMITS * EMIT_WORDS;
+pub(crate) const MOST_CARRIERS: u32 = 48;
+pub(crate) const LOAD_WORDS: u32 = 2;
+pub(crate) const LOAD_SCALE: f32 = 256.0;
+pub(crate) const TAG_AT: u32 = LOAD_FROM + MOST_CARRIERS * LOAD_WORDS;
+pub(crate) const REACH_WORDS: u32 = TAG_AT + 1;
 pub const FILM: f32 = 0.3;
-pub const PASTE_FILM: f32 = 0.8;
-/// Constants here mirror `liquid_layer.wesl` and `projector.wesl`.
-pub const BLOODY_PUKE_SHARE: f32 = 0.6;
-pub const STEP: f32 = 1.0 / 60.0;
-pub const WALL: f32 = 1e30;
+pub(crate) const PASTE_FILM: f32 = 0.8;
+/// Constants here mirror `liquid_layer.wesl` and `liquid_pool.wesl`.
+pub(crate) const BLOODY_PUKE_SHARE: f32 = 0.6;
+pub(crate) const STEP: f32 = 1.0 / 60.0;
+pub(crate) const WALL: f32 = 1e30;
 const FEED_REACH: f32 = 24.0;
 const BESIDE_REACH: f32 = 128.0;
 const MOST_LAYERS: i32 = 4;
@@ -73,9 +69,9 @@ pub const FILM_LIFE: f32 = 4.0;
 const IDLE_LIVES: f32 = 3.0;
 const MOST_FLUID_DETAIL: i32 = 11;
 const NEAR_FOREVER: f32 = 3600.0;
-pub const SCORCH_LIFE: f32 = 40.0;
-pub const ADDS: u32 = 1;
-pub const BURNING: u32 = 2;
+pub(crate) const SCORCH_LIFE: f32 = 40.0;
+pub(crate) const ADDS: u32 = 1;
+pub(crate) const BURNING: u32 = 2;
 /// Frame buffer blending 7, which no game projector uses, marks the decal as liquid. Its slot rides in bits 8 to 15.
 const LIQUID_DECAL_TAG: u32 = 0x8000_0000 | 0x10_0000 | 0xf_0000 | 7;
 const BOX_MARGIN: f32 = 12.0;
@@ -84,12 +80,12 @@ const CEILING: i32 = -9;
 const TOP_PITCH: i32 = 3;
 const PITCH_STEP: f32 = TAU / 36.0;
 const PLANE_SNAP: f32 = 2.0;
-pub const WALL_FIT: f32 = 6.0;
-pub const FACE_MATCH: f32 = 0.9;
-pub const WALL_TILE_TAG: u32 = 0x80_0000;
+pub(crate) const WALL_FIT: f32 = 6.0;
+pub(crate) const FACE_MATCH: f32 = 0.9;
+pub(crate) const WALL_TILE_TAG: u32 = 0x80_0000;
 const PLANE_JOIN: f32 = 4.0;
 
-pub trait Floor {
+pub(crate) trait Floor {
     fn floor_below(&self, from: Vector, reach: f32) -> Option<f32>;
     fn clear(&self, from: Vector, to: Vector) -> bool;
 }
@@ -105,7 +101,7 @@ impl Floor for StaticCollision {
     }
 }
 
-pub trait Surfaces {
+pub(crate) trait Surfaces {
     fn hit(&self, from: Vector, to: Vector) -> Option<(Vector, Vector)>;
 }
 
@@ -125,8 +121,8 @@ pub struct LayerSlot {
     pub mid: f32,
     pub first_kick: u32,
     pub kicks: u32,
-    pub plane: u32,
-    pub down: f32,
+    pub(crate) plane: u32,
+    pub(crate) down: f32,
 }
 
 impl Default for LayerSlot {
@@ -150,19 +146,19 @@ pub struct LayerSource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Feed {
+pub(crate) enum Feed {
     Hold(f32),
     Add(f32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Feeding {
-    pub at: Vector,
-    pub radius: f32,
-    pub kind: FluidType,
-    pub feed: Feed,
-    pub burning: bool,
-    pub normal: Vector,
+pub(crate) struct Feeding {
+    pub(crate) at: Vector,
+    pub(crate) radius: f32,
+    pub(crate) kind: FluidType,
+    pub(crate) feed: Feed,
+    pub(crate) burning: bool,
+    pub(crate) normal: Vector,
 }
 
 impl Feeding {
@@ -173,7 +169,7 @@ impl Feeding {
         }
     }
 
-    pub fn face(&self) -> Option<Vector> {
+    pub(crate) fn face(&self) -> Option<Vector> {
         (self.normal.z <= 0.5).then_some(self.normal)
     }
 
@@ -220,10 +216,10 @@ impl Default for LayerFrame {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct TileKey {
-    pub x: i32,
-    pub y: i32,
-    pub layer: i32,
+pub(crate) struct TileKey {
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) layer: i32,
 }
 
 impl TileKey {
@@ -237,12 +233,12 @@ pub(super) fn column(at: Vector) -> [i32; 2] {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PlaneKey {
-    pub yaw: i32,
-    pub pitch: i32,
-    pub offset: i32,
-    pub u: i32,
-    pub v: i32,
+pub(crate) struct PlaneKey {
+    pub(crate) yaw: i32,
+    pub(crate) pitch: i32,
+    pub(crate) offset: i32,
+    pub(crate) u: i32,
+    pub(crate) v: i32,
 }
 
 impl PlaneKey {
@@ -296,18 +292,17 @@ impl PlaneKey {
     }
 }
 
-/// Unreal axes from the level's origin; `along` is texel x and `across` texel y, which runs up a wall.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct PlaneTile {
-    pub corner: Vector,
-    pub along: Vector,
-    pub across: Vector,
-    pub normal: Vector,
-    pub shift: f32,
-    pub slot: u32,
+    pub(crate) corner: Vector,
+    pub(crate) along: Vector,
+    pub(crate) across: Vector,
+    pub(crate) normal: Vector,
+    pub(crate) shift: f32,
+    pub(crate) slot: u32,
 }
 
-pub fn trace_plane(surfaces: &impl Surfaces, key: PlaneKey, shift: f32) -> Vec<f32> {
+pub(crate) fn trace_plane(surfaces: &impl Surfaces, key: PlaneKey, shift: f32) -> Vec<f32> {
     let (normal, along, across, corner) = (key.normal(), key.along(), key.across(), key.corner());
     (0..SIDE)
         .flat_map(|j| (0..SIDE).map(move |i| (i, j)))
@@ -491,13 +486,13 @@ fn floor_span(floors: &[f32]) -> Option<[f32; 2]> {
 }
 
 #[derive(Clone, Copy)]
-pub struct Level<'a> {
-    pub collision: Option<&'a Arc<StaticCollision>>,
-    pub origin: Vec3,
-    pub now: f32,
+pub(crate) struct Level<'a> {
+    pub(crate) collision: Option<&'a Arc<StaticCollision>>,
+    pub(crate) origin: Vec3,
+    pub(crate) now: f32,
 }
 
-pub fn fluid_life(detail: i32, seconds: f32) -> f32 {
+pub(crate) fn fluid_life(detail: i32, seconds: f32) -> f32 {
     match detail.clamp(1, MOST_FLUID_DETAIL) {
         NORMAL_FLUID_DETAIL => seconds,
         MOST_FLUID_DETAIL => NEAR_FOREVER,
@@ -526,7 +521,7 @@ pub struct LiquidLayer {
     by_slot: Vec<Vec<LayerSource>>,
 }
 
-pub fn make_liquid_atlas(mut layer: ResMut<LiquidLayer>, mut images: ResMut<Assets<Image>>, buffers: Option<ResMut<Assets<ShaderBuffer>>>, mut commands: Commands) {
+pub(crate) fn make_liquid_atlas(mut layer: ResMut<LiquidLayer>, mut images: ResMut<Assets<Image>>, buffers: Option<ResMut<Assets<ShaderBuffer>>>, mut commands: Commands) {
     layer.atlas.get_or_insert_with(|| new_liquid_atlas(&mut images));
     if let Some(mut buffers) = buffers
         && layer.reach.is_none()
@@ -543,7 +538,7 @@ fn read_reach(event: On<ReadbackComplete>, mut layer: ResMut<LiquidLayer>, mut w
     layer.take_readback(&words);
 }
 
-pub fn mark_puke_tiles(mut layer: ResMut<LiquidLayer>, textures: Res<LiquidTextures>, mut commands: Commands, mut times: Option<ResMut<FrameTimes>>) {
+pub(crate) fn mark_puke_tiles(mut layer: ResMut<LiquidLayer>, textures: Res<LiquidTextures>, mut commands: Commands, mut times: Option<ResMut<FrameTimes>>) {
     let _span = times.as_deref_mut().map(|times| times.span("liquids: puke tiles"));
     let Some(splat) = &textures.puke_splat else { return };
     let LiquidLayer { tiles, planes, .. } = &mut *layer;
@@ -557,7 +552,7 @@ pub fn mark_puke_tiles(mut layer: ResMut<LiquidLayer>, textures: Res<LiquidTextu
     }
 }
 
-pub fn film_of(kind: FluidType) -> f32 {
+pub(crate) fn film_of(kind: FluidType) -> f32 {
     match kind {
         FluidType::Puke => PASTE_FILM,
         FluidType::BloodyPuke => FILM + (PASTE_FILM - FILM) * (1.0 - BLOODY_PUKE_SHARE),
@@ -565,7 +560,7 @@ pub fn film_of(kind: FluidType) -> f32 {
     }
 }
 
-pub fn capacity(level: u8) -> u32 {
+pub(crate) fn capacity(level: u8) -> u32 {
     (4 + 6 * u32::from(level)).min(MOST_SLOTS)
 }
 
@@ -701,7 +696,7 @@ impl LiquidLayer {
         floor_under(key, self.tiles.get(&key)?.floors.as_deref()?, at, lift)
     }
 
-    pub fn reset(&mut self, commands: &mut Commands, capacity: u32) {
+    pub(crate) fn reset(&mut self, commands: &mut Commands, capacity: u32) {
         for tile in self.tiles.drain().map(|(_, tile)| tile).chain(self.planes.drain().map(|(_, tile)| tile)) {
             if let Some(decal) = tile.decal {
                 commands.entity(decal).despawn();
@@ -933,7 +928,7 @@ impl LiquidLayer {
         }
     }
 
-    pub fn frame(&mut self, feeds: &[Feeding], level: Level, steps: u32, commands: &mut Commands, frame: &mut LayerFrame) {
+    pub(crate) fn frame(&mut self, feeds: &[Feeding], level: Level, steps: u32, commands: &mut Commands, frame: &mut LayerFrame) {
         let (now, lift) = (level.now, level.origin.y);
         let Some(atlas) = self.atlas.clone() else { return };
         frame.floors.clear();
@@ -991,7 +986,6 @@ impl LiquidLayer {
             let span = tile.span.unwrap_or([tile.first_z + lift - STEP_UP, tile.first_z + lift + STEP_UP]);
             let transform = decal_transform(key, span, level.origin);
             tile.mid = transform.translation.y;
-            // An unchanged transform reinserted would mark the decal moved every frame.
             match tile.decal {
                 Some(_) if tile.placed == transform => {}
                 Some(decal) => {
@@ -1028,7 +1022,7 @@ impl LiquidLayer {
         (frame.capacity, frame.level, frame.steps, frame.atlas, frame.reach) = (self.capacity, self.level, steps, Some(atlas.id()), self.reach.as_ref().map(Handle::id));
     }
 
-    pub fn steps(&mut self, seconds: f32, step: f32, most: u32) -> u32 {
+    pub(crate) fn steps(&mut self, seconds: f32, step: f32, most: u32) -> u32 {
         self.spare = (self.spare + seconds).min(step * most as f32);
         let steps = (self.spare / step).floor();
         self.spare -= steps * step;
@@ -1064,7 +1058,7 @@ mod tests {
     #[test]
     fn the_shaders_know_the_layout() {
         let layer = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/liquid_layer.wesl"));
-        let projector = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/projector.wesl"));
+        let projector = crate::gpu::shaders::DECAL_SHADERS;
         assert_eq!(shader_const(layer, "SIDE"), f64::from(SIDE));
         assert_eq!(shader_const(layer, "APRON"), f64::from(APRON));
         assert_eq!(shader_const(layer, "TEXEL_UU"), f64::from(TEXEL));
@@ -1109,7 +1103,7 @@ mod tests {
     #[test]
     fn the_shaders_agree_on_the_fire() {
         let layer = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/liquid_layer.wesl"));
-        let projector = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/projector.wesl"));
+        let projector = crate::gpu::shaders::DECAL_SHADERS;
         assert_eq!(shader_const(layer, "SCORCH_LIFE") as f32, SCORCH_LIFE);
         assert_eq!((shader_const(layer, "ADDS") as u32, shader_const(layer, "BURNING") as u32), (ADDS, BURNING));
         assert_eq!(shader_const(layer, "FIRE_BASE"), shader_const(projector, "POOL_FIRE_BASE"));
@@ -1421,7 +1415,7 @@ mod tests {
         let transform = plane_decal_transform(ceiling, Vec3::ZERO);
         assert!(transform.rotation.mul_vec3(Vec3::Z).abs_diff_eq(Vec3::NEG_Y, 1e-5), "a ceiling's decal projects up into it");
         assert!(transform.transform_point(Vec3::new(-0.5, 0.5, 0.0)).abs_diff_eq(Vec3::new(0.0, 300.0, 0.0), 1e-3));
-        let projector = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/projector.wesl"));
+        let projector = crate::gpu::shaders::DECAL_SHADERS;
         assert_eq!(shader_const(projector, "POOL_WALL_REACH_UU") as f32, WALL_FIT);
         assert_eq!(WALL_FIT, 6.0);
         assert_eq!(shader_const(projector, "POOL_FACE_MATCH") as f32, FACE_MATCH);

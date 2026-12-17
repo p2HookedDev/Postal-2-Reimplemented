@@ -1,5 +1,3 @@
-//! Plain types and pure helpers the VM hands to the host and the renderer, free of the VM and of Bevy.
-
 #![forbid(unsafe_code)]
 
 mod actor_fx;
@@ -22,8 +20,6 @@ pub use show::{RenderMode, SHOW_ACTORS, SHOW_CORONAS, SHOW_FOG, SHOW_PARTICLES, 
 pub use window::{VideoMode, WindowRequest};
 
 pub const DEFAULT_FOV: f32 = 85.0;
-/// Our own `Modern*` settings stay in the Direct3D device's section whatever device the system ini names, so choosing
-/// another device keeps them.
 pub const MODERN_SETTINGS_SECTION: &str = "D3DDrv.D3DRenderDevice";
 pub const NEAR_CLIPPING_PLANE: f32 = 5.0;
 

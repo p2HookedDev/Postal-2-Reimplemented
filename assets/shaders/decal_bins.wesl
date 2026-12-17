@@ -54,7 +54,6 @@ fn meets(decal: u32) -> bool {
     return all(high >= vec3(-0.5 - BOX_SLACK)) && all(low <= vec3(0.5 + BOX_SLACK));
 }
 
-// A superset of `meets`: it only rejects what `meets` rejects.
 fn may_meet(decal: u32, middle: vec3<f32>, spread: vec3<f32>) -> bool {
     let m = decals[decal].local_from_world;
     let centre = (m * vec4(middle, 1.0)).xyz;

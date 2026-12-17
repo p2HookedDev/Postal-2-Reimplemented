@@ -20,12 +20,12 @@ use bevy::shader::Shader;
 
 use super::LampAtlas;
 use super::book::SMALLEST_BUFFER;
-use super::screen_ao::shade_ao;
-use super::shadow_mask::{PASS_BINDINGS_DEF, ScreenTexture, view_mask};
+use super::screen_texture::{PASS_BINDINGS_DEF, ScreenTexture, sized_screen_texture};
 use super::sun_leaves::SunLeafBuffer;
 use super::sun_squares::{SunLight, extract_sun};
 use crate::gpu::shaders::add_shaders;
-use crate::gpu::stage_encoder::{BeforeMain, BeforeMainPasses, StageEncoder};
+use crate::FrameSteps;
+use crate::gpu::stage_encoder::{BeforeMain, StageEncoder};
 use crate::world::view::ChildCamera;
 use crate::world::world_pass::WorldCamera;
 
@@ -62,7 +62,7 @@ impl Plugin for SunScreenPlugin {
             .init_resource::<SunLight>()
             .add_systems(ExtractSchedule, extract_sun)
             .add_systems(RenderStartup, init_sun_screen)
-            .add_systems(Core3d, run_sun_screen.in_set(BeforeMainPasses).before(shade_ao));
+            .add_systems(Core3d, run_sun_screen.in_set(FrameSteps::SunScreen));
         crate::gpu::stage_encoder::build(app);
     }
 }
@@ -132,8 +132,7 @@ fn run_sun_screen(
     }
     let Some(leaves) = leaves else { return };
     let size = prepass.size;
-    // The screen texture and the prepass both take the camera's target size, which a viewport inside it never changes.
-    let Some(target) = view_mask(&mask, &images, size) else { return };
+    let Some(target) = sized_screen_texture(&mask, &images, size) else { return };
     let states = atlas.book.as_ref().and_then(|book| storage.get(&book.states)).map_or(&pipeline.no_states, |gpu| &gpu.buffer);
     let shadows = atlas.image.as_ref().and_then(|image| images.get(image)).unwrap_or(&fallback.d2);
     let (normal_texture, normals) = prepass.normal.as_ref().map_or((&pipeline.no_normals.0, &pipeline.no_normals.1), |normal| (&normal.texture.texture, &normal.texture.default_view));

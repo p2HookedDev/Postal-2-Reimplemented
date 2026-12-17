@@ -42,7 +42,6 @@ impl Plugin for SoundPlugin {
     }
 }
 
-/// None once `StopAllMusic` stopped a zone song: retail does not restart it while its zone holds the listener.
 struct PlayingZoneSound {
     name: ZoneSoundName,
     entity: Option<Entity>,
@@ -664,7 +663,6 @@ fn play_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut SoundB
     }
 }
 
-/// Retail passes a negative radius on; the clamp keeps its gain from going negative or unbounded.
 pub(crate) fn distance_gain(distance: f32, radius: f32, rolloff: f32) -> f32 {
     (radius / (radius + rolloff * (distance.max(radius) - radius))).clamp(0.0, 1.0)
 }

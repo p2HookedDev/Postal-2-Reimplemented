@@ -67,7 +67,6 @@ impl Game {
 
     pub fn material_source(&mut self, id: PackageId, material: i32) -> Option<(TextureSource, RenderState)> {
         let (walk, mut state) = self.drawn_walk(id, material)?;
-        // Switches, a separate Opacity and depth-prepass alpha holes touch only the base image: stages would miss them.
         let base_only = walk.switch.is_some() || walk.opacity.is_some() || state.alpha_ref.is_some();
         let stages = walk.combiner.filter(|&combiner| !base_only && self.combiner_program(combiner).is_some());
         if walk.cube.is_some() && stages.is_none() {
@@ -92,12 +91,10 @@ impl Game {
         (walk, state)
     }
 
-    /// A null material draws the `Material` default; a failed walk draws its first walkable `FallbackMaterial`.
     fn drawn_walk(&mut self, id: PackageId, material: i32) -> Option<(Walk, RenderState)> {
         if material == 0 {
             return first_drawn(self.default_material(), |at| self.walk_or_fallback(at));
         }
-        // A class the walk cannot read yet is not a retail failure, so it does not take the default material.
         first_drawn(Some((id, material)), |at| self.walk_or_fallback(at))
             .or_else(|| self.walked_class(id, material).then(|| first_drawn(self.default_material(), |at| self.walk_or_fallback(at))).flatten())
     }
@@ -337,7 +334,6 @@ impl Game {
         Some(WetSource { sim, texture: Texture { mips, ..parsed.texture.clone() }, palette, clock: WetClock::default() })
     }
 
-    /// A darkening material's picture stores one minus its colour, which the shaders' darken expects.
     pub fn source_layers(&mut self, source: TextureSource, decode: TextureDecode) -> Option<SourceLayers> {
         let decode = if source.darken { TextureDecode::Rgba } else { decode };
         let (baked, glow) = self.glow_bake(source).unzip();

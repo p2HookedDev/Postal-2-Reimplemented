@@ -222,7 +222,6 @@ struct BuiltModel {
 
 impl ModelBuild {
     pub(super) fn start(game: &Game, assets: &AssetStores, vm_animations: &VmAnimations, animations: &HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>, key: ModelKey) -> Self {
-        // A build's own `Game` numbers the packages it loads itself, so it cannot share a cache keyed by package ids.
         let materials = MaterialCache::default();
         let task = match key.clone() {
             ModelKey::Static { path, skins } => build_in_background(game, assets, move |built, pending| BuiltModel {
@@ -347,7 +346,6 @@ impl Session {
                     None
                 }
             };
-            // An emitter took the reserved handle while the read ran: left empty, its material would never be ready.
             if !t.assets.images.contains(&image) {
                 let clear = Image::new_fill(Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, TextureDimension::D2, &[0; 4], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
                 t.assets.images.insert(&image, clear).ok();

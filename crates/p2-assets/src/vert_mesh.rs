@@ -19,7 +19,6 @@ pub struct VertMesh {
     pub rot_origin: Rotator,
     pub frame_verts: usize,
     pub frames: usize,
-    /// `frames * frame_verts` points, frame after frame, in mesh space before scale and origin.
     pub positions: Vec<[f32; 3]>,
     pub wedges: Vec<VertWedge>,
     pub faces: Vec<VertFace>,

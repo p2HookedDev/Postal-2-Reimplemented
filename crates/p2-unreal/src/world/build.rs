@@ -95,7 +95,6 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn level_meshes(&self) -> Vec<LevelMesh> {
-        /// Set on the nodes of non-solid surfaces only, the one kind retail's Karma skips: sky and portal faces block.
         const NF_NOT_CSG: u8 = 0x01;
         let mut meshes = Vec::new();
         let fan = |positions: &mut Vec<[f32; 3]>, triangles: &mut Vec<[u32; 3]>, polygon: &[[f32; 3]]| {

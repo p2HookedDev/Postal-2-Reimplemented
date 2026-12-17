@@ -43,7 +43,6 @@ pub(crate) struct Ragdolls {
     assets: Option<FxHashMap<String, Arc<KarmaAsset>>>,
     live: BTreeMap<ObjectId, Ragdoll>,
     kept: FxHashMap<ObjectId, (Arc<PosedMesh>, Arc<[Frame]>)>,
-    /// A frozen ragdoll keeps its parts' last box as its collision box, whatever its Physics becomes.
     frozen: FxHashMap<ObjectId, Option<(Vector, Vector)>>,
     failed: FxHashSet<ObjectId>,
     tick: u64,
@@ -160,7 +159,6 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// Only hits within the first `share` count: retail's actor check ends just past the level's hit.
     pub(crate) fn ragdoll_line_check(&mut self, actor: ObjectId, start: Vector, end: Vector, share: f32) -> Option<Option<p2_collision::Hit>> {
         if self.store.physics_of(actor) != Some(EPhysics::KarmaRagDoll) {
             return None;
@@ -175,7 +173,6 @@ impl<L: LoaderRef> Vm<L> {
         }))
     }
 
-    /// In file name order, as retail: `Avg_Fem.ka` wins over `Avg_Fem_Skel.ka`.
     pub(crate) fn karma_assets(&mut self) -> &FxHashMap<String, Arc<KarmaAsset>> {
         if self.karma.ragdolls.assets.is_none() {
             let phase = self.profile_start();

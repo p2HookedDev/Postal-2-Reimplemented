@@ -32,15 +32,13 @@ const SUN_DROP: f32 = 512.0;
 const MOST_MOVERS: usize = 256;
 const RECHECK_UNITS: f32 = 16.0;
 const SIGHT_HOLD_SECONDS: f32 = 0.5;
-/// A mover's lamp keeps its one shadow until another lights it this many times more, so a walk past a row of lamps does
-/// not make the shadow jump at every one.
 const DOMINANT_HOLD: f32 = 1.5;
 const SHADOW_MOVERS: &str = "lamp shadow movers";
 const SHADOW_LIT: &str = "lamp shadow mover lamps";
 const SHADOW_CASTERS: &str = "lamp shadow casters";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Lit {
+pub(super) struct Lit {
     lamp: u32,
     at: Vec3,
     falloff: LampFalloff,
@@ -58,7 +56,6 @@ struct ShadowReach {
     zones: Vec<u8>,
 }
 
-/// `sun`: toward the sun, so a mover is in sight while the ground its shadow may fall on is.
 struct Sight<'a> {
     frustum: Option<Frustum>,
     seen_zones: [u32; 8],
@@ -133,7 +130,6 @@ struct MoverState {
     unseen: f32,
     reach: Option<ShadowReach>,
     scored: Vec<(u32, Lit)>,
-    /// The box, the lamps' generation and the sun's direction it was scored for: a sun that comes or turns scores it again.
     scored_for: Option<([u32; 6], u32, Option<[u32; 3]>)>,
     sunlit: bool,
     dominant: Option<u32>,
@@ -189,13 +185,32 @@ struct Skins {
     now: FxHashMap<(Entity, AssetId<SkinnedMeshInverseBindposes>), BuiltSkin>,
 }
 
-/// The most light a lamp gives any point of a box: a spot whose cone misses the box's middle still lights its edge.
 fn lamp_score(lamp: &Lit, low: Vec3, high: Vec3) -> f32 {
     lamp.strength * lamp.falloff.at_box(low - lamp.at, high - lamp.at)
 }
 
 fn by_score(a: &Lit, b: &Lit) -> std::cmp::Ordering {
     b.score.total_cmp(&a.score).then(a.lamp.cmp(&b.lamp))
+}
+
+fn scored(bake: &LampBake, lamps: &[Lit], number: u32, low: Vec3, high: Vec3) -> Option<(u32, Lit)> {
+    let index = lamps.binary_search_by_key(&number, |lamp| lamp.lamp).ok()?;
+    let score = lamp_score(&lamps[index], low, high);
+    (score > 0.0).then(|| (index as u32, Lit { score, lamp: bake.shadow_owner(number), ..lamps[index] }))
+}
+
+pub(super) fn strongest_lamp(bake: &LampBake, lamps: &[Lit], low: Vec3, high: Vec3) -> Option<u32> {
+    bake.listed(low, high).filter_map(|number| scored(bake, lamps, number, low, high)).map(|(_, lit)| lit).min_by(by_score).map(|lit| lit.lamp)
+}
+
+pub(super) fn lit_lamps<'a>(lamps: impl Iterator<Item = (&'a Transform, &'a Placed)>) -> Vec<Lit> {
+    let mut lit: Vec<Lit> = lamps.map(|(at, placed)| lit_of(at, placed)).collect();
+    lit.sort_unstable_by_key(|lamp| lamp.lamp);
+    lit
+}
+
+fn lit_of(at: &Transform, placed: &Placed) -> Lit {
+    Lit { lamp: placed.number, at: at.translation, falloff: placed.falloff, strength: placed.strength, score: 0.0 }
 }
 
 fn caster_key(caster: &MoverCaster) -> (AssetId<Mesh>, [u32; 16], Option<Range<u32>>, u32, Option<(AssetId<Image>, u32)>) {
@@ -347,11 +362,7 @@ impl PickState {
                 self.listed.extend(bake.listed(low, high));
                 self.listed.sort_unstable();
                 self.listed.dedup();
-                mover.scored.extend(self.listed.iter().filter_map(|&number| {
-                    let index = self.lamps.binary_search_by_key(&number, |lamp| lamp.lamp).ok()?;
-                    let score = lamp_score(&self.lamps[index], low, high);
-                    (score > 0.0).then(|| (index as u32, Lit { score, lamp: bake.shadow_owner(number), ..self.lamps[index] }))
-                }));
+                mover.scored.extend(self.listed.iter().filter_map(|&number| scored(bake, &self.lamps, number, low, high)));
                 mover.scored.sort_unstable_by(|(_, a), (_, b)| by_score(a, b));
                 let mut casters: Vec<u32> = Vec::new();
                 mover.scored.retain(|(_, lit)| {
@@ -384,7 +395,7 @@ impl PickState {
             let number = self.numbers.len() as u32;
             // One shadow from one light: a lamp that lights the mover takes it, the sun only where no lamp does.
             mover.dominant = dominant_lamp(&mover.scored, shown, mover.dominant);
-            out.lit.extend(mover.dominant.map(|lamp| MoverLit { mover: number, lamp, center, half, rank: 0 }));
+            out.lit.extend(mover.dominant.map(|lamp| MoverLit { mover: number, lamp, center, half }));
             out.boxes.push((center, half));
             out.sunlit.push(mover.sunlit && mover.dominant.is_none());
             self.numbers.insert(root, number);
@@ -484,7 +495,7 @@ pub(super) fn pick_mover_casts(
     let state = &mut *state;
     // Before any early return, since the change ticks and the removals are only seen at this run.
     if gone_lamps.read().count() > 0 || !changed_lamps.is_empty() {
-        let mut found: Vec<(Lit, Entity)> = lamps.iter().map(|(entity, at, placed, _)| (Lit { lamp: placed.number, at: at.translation, falloff: placed.falloff, strength: placed.strength, score: 0.0 }, entity)).collect();
+        let mut found: Vec<(Lit, Entity)> = lamps.iter().map(|(entity, at, placed, _)| (lit_of(at, placed), entity)).collect();
         found.sort_unstable_by_key(|(lit, _)| lit.lamp);
         (state.lamps, state.lamp_entities) = found.into_iter().unzip();
         state.lamps_made = state.lamps_made.wrapping_add(1);
@@ -535,7 +546,7 @@ pub(super) fn pick_mover_casts(
     } else {
         state.recheck.clear();
     }
-    timed("mover tiles: boxes");
+    timed("mover pick: boxes");
     let Some(bake) = atlas.bake.as_deref() else { return empty(&mut out) };
     let Some(eye) = scene_eye(&cameras) else { return empty(&mut out) };
     let walls = level.as_deref().and_then(|level| level.0.as_deref()).zip(shown.as_deref().map(|shown| shown.origin));
@@ -543,10 +554,10 @@ pub(super) fn pick_mover_casts(
     let sight = Sight::new(cameras.iter().next().map(|(transform, projection, _)| (transform, projection)), child_sight.as_deref(), seen_zones.as_deref(), walls, toward_sun);
 
     state.choose_lamps(eye, time.delta_secs(), &sight, bake);
-    timed("mover tiles: lamps");
+    timed("mover pick: lamps");
     let next = &mut *next;
     state.fill_lit(next);
-    timed("mover tiles: lit");
+    timed("mover pick: lit");
     state.number_members();
     for &(entity, mover) in &state.numbered {
         let Ok((_, _, mesh, _, placed, .., skinned, _)) = meshes.get(entity) else { continue };
@@ -572,7 +583,7 @@ pub(super) fn pick_mover_casts(
     if changed.into_iter().any(|changed| changed) {
         out.set_changed();
     }
-    timed("mover tiles: casters");
+    timed("mover pick: casters");
 }
 
 #[cfg(test)]
@@ -622,6 +633,17 @@ mod tests {
         bake
     }
 
+    #[test]
+    fn a_box_takes_the_lamp_that_lights_it_most_and_not_a_spot_turned_away() {
+        let bake = baked(&[(Vec3::ZERO, 500.0), (Vec3::new(100.0, 0.0, 0.0), 500.0)], &[]);
+        let lamp = |lamp: u32, at: Vec3, spot: Option<(Vec3, f32)>, strength: f32| Lit { lamp, at, falloff: LampFalloff { range: 500.0, spot }, strength, score: 0.0 };
+        let (low, high) = (Vec3::new(40.0, -10.0, -10.0), Vec3::new(60.0, 10.0, 10.0));
+        let turned_away = [lamp(0, Vec3::ZERO, None, 1.0), lamp(1, Vec3::new(100.0, 0.0, 0.0), Some((Vec3::X, 0.5)), 4.0)];
+        assert_eq!(strongest_lamp(&bake, &turned_away, low, high), Some(0));
+        let facing = [turned_away[0], lamp(1, Vec3::new(100.0, 0.0, 0.0), Some((Vec3::NEG_X, 0.5)), 4.0)];
+        assert_eq!(strongest_lamp(&bake, &facing, low, high), Some(1));
+        assert_eq!(strongest_lamp(&bake, &[], low, high), None);
+    }
     #[test]
     fn a_mover_scores_its_lamps_again_only_when_it_moves_or_the_lamps_change() {
         let brute = |lamps: &[Lit], middle: Vec3| {
@@ -802,7 +824,7 @@ mod tests {
         let mover = mover_at(Vec3::new(0.0, 0.0, 50.0));
         let (center, half) = (Vec3::new(0.0, 0.0, 50.0), Vec3::splat(10.0));
         state.bounds.insert(Entity::from_raw_u32(1).unwrap(), mover);
-        assert_eq!(picked(&mut state, &listing(&[10, 11, 12, 13], |lamp| lamp)), [MoverLit { mover: 0, lamp: 11, center, half, rank: 0 }]);
+        assert_eq!(picked(&mut state, &listing(&[10, 11, 12, 13], |lamp| lamp)), [MoverLit { mover: 0, lamp: 11, center, half }]);
         assert_eq!(scored_lamps(&state), [11, 13, 10, 12]);
     }
 

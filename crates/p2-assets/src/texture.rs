@@ -127,7 +127,6 @@ pub fn texture_heights(texture: &Texture) -> Option<(u32, u32, Vec<u16>)> {
     Some((mip.width, mip.height, heights))
 }
 
-/// Terrain layer alpha as retail reads it: an L8 byte, a P8 palette red, an RGBA8 alpha; never the masked flag.
 pub fn layer_alpha(texture: &Texture, palette: Option<&[[u8; 4]]>) -> Option<(u32, u32, Vec<u8>)> {
     let mip = filled_mip(texture, 0)?;
     let alpha = match texture.format {

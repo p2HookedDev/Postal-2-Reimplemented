@@ -5,7 +5,6 @@ const QualityKey = "ModernShadowQuality";
 var localized string    SoftnessNames[3];
 var localized string    IndirectNames[3];
 
-// An ini from before the one quality row shows the higher of its old sun and lamp shadow levels.
 function int ReadLevel(string Key, int High)
 {
 	if (Key == QualityKey && ReadKey(QualityKey) == "")

@@ -113,7 +113,6 @@ function bool CanOpen()
 	return !PC.bInterpolating && !PC.Pawn.bInterpolating;
 }
 
-// Escape acts on release, as the retail menus do; its press is taken too, so neither half reaches a menu.
 function bool KeyEvent(out EInputKey Key, out EInputAction Action, float Delta)
 {
 	if (!bOpen)

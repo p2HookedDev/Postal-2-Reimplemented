@@ -64,7 +64,6 @@ impl<L: LoaderRef> Vm<L> {
             }
             N::GetVariable => Value::Str(self.host.web.values(this, str_arg(args, 0)).next().map_or_else(|| text_arg(args, 1), str::to_owned).into()),
             N::GetVariableCount => Value::Int(i32::try_from(self.host.web.values(this, str_arg(args, 0)).count()).unwrap_or(i32::MAX)),
-            // Retail reads before the first value for a negative number.
             N::GetVariableNumber => {
                 let found = usize::try_from(int_arg(args, 1)).ok().and_then(|number| self.host.web.values(this, str_arg(args, 0)).nth(number));
                 Value::Str(found.map_or_else(|| text_arg(args, 2), str::to_owned).into())
@@ -213,7 +212,6 @@ fn template_pieces(mut rest: &str) -> Vec<Piece<'_>> {
         rest = &rest[at..];
         if tag == Some(at) {
             let body = &rest[TAG_OPEN.len()..];
-            // A tag with no end loses its '<' and the rest reads on as text.
             let Some(end) = body.find(TAG_CLOSE) else {
                 rest = &rest[1..];
                 continue;

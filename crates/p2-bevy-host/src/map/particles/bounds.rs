@@ -18,7 +18,6 @@ pub(super) fn particles_box(p: &ParticleActor) -> Option<(Vec3, Vec3)> {
         .reduce(|(lo, hi), (min, max)| (lo.min(min), hi.max(max)))
 }
 
-/// The overlay hook resets the draws' layers, so a changed slot sends the zone layering over them again.
 pub(super) fn set_overlay(zones: &mut Query<&mut ZoneCulled>, p: &mut ParticleActor, overlay: Option<usize>) {
     if overlay != p.overlay && let Ok(mut held) = zones.get_mut(p.parent) {
         held.set_changed();

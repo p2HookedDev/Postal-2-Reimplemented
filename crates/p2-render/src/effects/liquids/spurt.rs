@@ -46,12 +46,12 @@ pub(super) struct Spurt {
 }
 
 pub(super) struct Nozzle {
-    pub source: u64,
-    pub kind: FluidType,
-    pub from: Vec3,
-    pub velocity: [Vec3; 2],
-    pub gravity: f32,
-    pub clock: f32,
+    pub(crate) source: u64,
+    pub(crate) kind: FluidType,
+    pub(crate) from: Vec3,
+    pub(crate) velocity: [Vec3; 2],
+    pub(crate) gravity: f32,
+    pub(crate) clock: f32,
 }
 
 pub(super) fn parcel_rate(level: u8) -> f32 {

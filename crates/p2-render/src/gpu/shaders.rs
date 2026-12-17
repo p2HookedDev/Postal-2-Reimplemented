@@ -16,7 +16,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::post::reflections::{LayersHeld, write_class_in_prepass};
 use crate::world::shader_layers::{PassState, ShaderLayers};
 
-/// Whether the device draws triangles as lines; a pipeline asking for it without the feature fails to build.
 static WIRE_FILL: AtomicBool = AtomicBool::new(false);
 
 fn beside_exe(folder: &str, in_repo: &str) -> PathBuf {
@@ -62,10 +61,18 @@ const PROJECTOR_FILE: &str = "projector.wesl";
 const SKY_VERTEX_FILE: &str = "sky_vertex.wesl";
 pub(crate) const GLOW_VERTEX_FILE: &str = "glow_vertex.wesl";
 pub(crate) const LAYER_TYPES_FILE: &str = "layer_types.wesl";
-const PROJECTOR_SHADER: Handle<Shader> = shader_handle(PROJECTOR_FILE);
+const LIQUID_POOL_FILE: &str = "liquid_pool.wesl";
+const LIQUID_POOL_SHADER: Handle<Shader> = shader_handle(LIQUID_POOL_FILE);
 const SKY_VERTEX_SHADER: Handle<Shader> = shader_handle(SKY_VERTEX_FILE);
 const LAMP_LOOP_FILE: &str = "lamp_loop.wesl";
 const LAMP_LOOP_SHADER: Handle<Shader> = shader_handle(LAMP_LOOP_FILE);
+
+#[cfg(test)]
+pub(crate) const DECAL_SHADERS: &str = concat!(
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/decal_walk.wesl")),
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/liquid_pool.wesl")),
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/projector.wesl")),
+);
 
 pub(crate) struct ShaderLibraryPlugin;
 
@@ -96,7 +103,9 @@ impl Plugin for ShaderLibraryPlugin {
             "color.wesl",
             "noise.wesl",
             "room_glint.wesl",
-            PROJECTOR_FILE,
+            "decal_walk.wesl",
+    LIQUID_POOL_FILE,
+    PROJECTOR_FILE,
             "tone_curve.wesl",
             "screen_pass.wesl",
             "surface.wesl",
@@ -121,7 +130,7 @@ impl Plugin for ShaderLibraryPlugin {
         let subgroups = features.contains(WgpuFeatures::SUBGROUP);
         WIRE_FILL.store(features.contains(WgpuFeatures::POLYGON_MODE_LINE), Ordering::Relaxed);
         let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
-        for (handle, def, on) in [(PROJECTOR_SHADER, ShaderDef::HalfFloats, half_floats), (LAMP_LOOP_SHADER, ShaderDef::SubgroupLamps, subgroups)] {
+        for (handle, def, on) in [(LIQUID_POOL_SHADER, ShaderDef::HalfFloats, half_floats), (LAMP_LOOP_SHADER, ShaderDef::SubgroupLamps, subgroups)] {
             if let Some(mut shader) = shaders.get_mut(handle.id()) {
                 shader.shader_defs.push(ShaderDefVal::Bool(def.name().into(), on));
             }
@@ -217,14 +226,14 @@ impl From<ShaderDef> for ShaderDefVal {
 #[expect(clippy::struct_excessive_bools, reason = "independent pipeline key axes, each a shader def")]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SkyKey {
-    pub sky: bool,
-    pub mirror: bool,
-    pub light: LightSource,
-    pub glass: bool,
-    pub pass: PassState,
-    pub debug: DebugShading,
-    pub overlay: bool,
-    pub stages: bool,
+    pub(crate) sky: bool,
+    pub(crate) mirror: bool,
+    pub(crate) light: LightSource,
+    pub(crate) glass: bool,
+    pub(crate) pass: PassState,
+    pub(crate) debug: DebugShading,
+    pub(crate) overlay: bool,
+    pub(crate) stages: bool,
 }
 
 impl SkyKey {
@@ -247,13 +256,13 @@ impl SkyKey {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum DebugShading {
+pub(crate) enum DebugShading {
     Off,
     Compiled,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum LightSource {
+pub(crate) enum LightSource {
     Retail,
     Modern,
 }
@@ -279,7 +288,6 @@ pub(crate) enum Mark {
 #[derive(Clone, Copy)]
 pub(crate) enum Prepassed {
     Own,
-    /// Read only where one side is drawn: the prepass turns a two-sided back face's normal, actor light does not.
     OneSided,
     Coplanar,
 }
@@ -407,7 +415,6 @@ pub(crate) fn sky_view_defs(descriptor: &mut RenderPipelineDescriptor) {
     }
 }
 
-/// The normal map slot holds the screen texture; Bevy's def for one would stop back faces flipping normals.
 fn unmark_normal_map(descriptor: &mut RenderPipelineDescriptor) {
     if let Some(fragment) = descriptor.fragment.as_mut() {
         fragment.shader_defs.retain(|def| !matches!(def, ShaderDefVal::Bool(name, _) if name.starts_with("STANDARD_MATERIAL_NORMAL_MAP")));
@@ -418,7 +425,6 @@ fn pool_mirror(mesh_key: MeshPipelineKey, key: SkyKey) -> bool {
     key.mirror && !key.sky && mesh_key.msaa_samples() == 1 && mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == MeshPipelineKey::BLEND_OPAQUE
 }
 
-/// Glass blends minus the frame's alpha squared; the negative alpha tells the reflections pass to skip the pixel.
 fn mark_glass_mirror(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey) {
     let blend = mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS);
     let premultiplied = blend == MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA;
@@ -460,7 +466,6 @@ fn test_depth_early(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPip
 
 fn mark_over_screen(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey, prepassed: Prepassed, def: ShaderDef) {
     let screen = mesh_key.contains(MeshPipelineKey::NORMAL_PREPASS) && mesh_key.msaa_samples() == 1 && fragment_has(descriptor, ShaderDef::Bindless);
-    // A draw without its own depth write and test may sit over another surface's prepass pixel.
     let own_depth = matches!(prepassed, Prepassed::Coplanar) || (key.pass.depth_write != Some(false) && !key.pass.no_depth_test);
     let wanted = screen && own_depth && over_prepass(descriptor, mesh_key, key, prepassed);
     push_fragment_def(descriptor, wanted, def);
@@ -474,7 +479,6 @@ pub(crate) fn mark_cached_lamps(descriptor: &mut RenderPipelineDescriptor, layou
     push_fragment_def(descriptor, wanted, ShaderDef::CachedLamps);
 }
 
-/// A level's faces look inward, so from the sun a sealed room's roof is a back face.
 fn cast_both_sides(descriptor: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {
     if key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO) {
         descriptor.primitive.cull_mode = None;

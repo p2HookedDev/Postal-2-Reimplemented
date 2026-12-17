@@ -170,7 +170,6 @@ pub enum UvModifier {
     Projected { count: TexCoordCount },
 }
 
-/// W is the third transformed coordinate: a stream coordinate enters as (u, v, 1, 0), so the fourth is 0.
 pub type UvMatrix = [[f32; 3]; 3];
 
 const UV_IDENTITY: UvMatrix = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -235,7 +234,6 @@ pub fn uv_matrix(modifiers: &[UvModifier], seconds: f64, size: [f32; 2]) -> UvMa
 }
 
 impl UvModifier {
-    /// Rows hold the divisor's u, v weights in their fourth slots; a divisor without a constant term draws undivided.
     pub fn projected_rows(modifiers: &[Self], seconds: f64, size: [f32; 2]) -> [[f32; 4]; 2] {
         let [u, v, w] = uv_matrix(modifiers, seconds, size);
         let plain = |[a, b, c]: [f32; 3]| [a, b, c, 0.0];
@@ -273,7 +271,6 @@ p2_math::retail_enum! {
     pub enum FadeKind or Self::Other {
         Linear = 0,
         Sinusoidal = 1,
-        /// Any other `ColorFadeType` byte: retail draws `Color1` alone.
         Other = 2,
     }
 }
@@ -333,7 +330,6 @@ pub struct RenderState {
     pub color_blend: bool,
     pub darken: bool,
     pub alpha_ref: Option<u8>,
-    /// The innermost `FinalBlend`: as in retail, each one met overwrites the frame buffer state.
     pub final_blend: Option<FinalBlend>,
     pub depth: Option<Depth>,
     pub wireframe: bool,
@@ -461,7 +457,6 @@ pub fn walked_material_class(name: &str) -> bool {
 impl MaterialKind {
     fn from_name(name: &str) -> Option<Self> {
         Some(match name.to_ascii_lowercase().as_str() {
-            // P2's ScriptedTexture has no native class, so it is drawn as the plain Texture it extends.
             "texture" | "movietexture" | "firetexture" | "icetexture" | "wavetexture" | "scriptedtexture" => Self::Texture,
             "shader" => Self::Shader,
             "finalblend" => Self::FinalBlend,

@@ -31,6 +31,7 @@ use super::cube_atlas::{SMALLEST_SIDE, Shelves, Tile, held_side, mover_radius, p
 use super::movers::{MoverCaster, MoverCasts};
 use super::resting::{PropLight, RestingProp, RestingProps};
 use super::book::SquareRecord;
+use super::cells::Buckets;
 use super::sun_squares::{ALL_SQUARES, GIANT_REACH, GIANT_WIDTHS, GIANTS, SKY_SQUARE, SUN_SQUARES, Square, SunLight, place_squares};
 use crate::gpu::shaders::ShaderDef;
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
@@ -43,7 +44,7 @@ const LABEL: &str = "lamp shadow atlas";
 const FRAGMENT: &str = "fragment";
 const MASKED_FRAGMENT: &str = "masked_fragment";
 
-const PAGE_SIZE: u64 = 96;
+const TILE_RECORD_SIZE: u64 = 96;
 const BODY_SIZE: u64 = 80;
 const CAST_SIZE: u64 = 8;
 const JOINT_SIZE: u64 = 64;
@@ -57,8 +58,6 @@ enum Skin {
     Skinned,
 }
 
-/// How a tile is placed in the atlas: a viewport and scissor per tile, or clip distances that let every tile of one
-/// mesh draw as one instanced call over the whole target.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Placing {
     Viewports,
@@ -76,7 +75,7 @@ struct CasterLayouts {
     joints: BindGroupLayoutDescriptor,
     empty: BindGroupLayoutDescriptor,
     image: BindGroupLayoutDescriptor,
-    pages: [CachedRenderPipelineId; 3],
+    tiles: [CachedRenderPipelineId; 3],
     placing: Placing,
 }
 
@@ -87,7 +86,6 @@ struct StaticCasters {
     masked: Option<Buffer>,
 }
 
-/// The static casters wait this many frames for their masked textures before going up without the ones still loading.
 const STATIC_WAIT_FRAMES: u32 = 240;
 
 #[derive(Resource, Default)]
@@ -141,7 +139,7 @@ impl Bodies {
     }
 }
 
-fn page_pipeline(placing: Placing, layout: Vec<BindGroupLayoutDescriptor>, [vertex, fragment]: [&'static str; 2], buffers: Vec<VertexBufferLayout>, blend: Option<BlendState>) -> RenderPipelineDescriptor {
+fn tile_pipeline(placing: Placing, layout: Vec<BindGroupLayoutDescriptor>, [vertex, fragment]: [&'static str; 2], buffers: Vec<VertexBufferLayout>, blend: Option<BlendState>) -> RenderPipelineDescriptor {
     let shader_defs = placing.defs();
     RenderPipelineDescriptor {
         label: Some(LABEL.into()),
@@ -158,16 +156,16 @@ fn page_pipeline(placing: Placing, layout: Vec<BindGroupLayoutDescriptor>, [vert
     }
 }
 
-fn page_pipelines(placing: Placing, [caster, empty, image]: [&BindGroupLayoutDescriptor; 3]) -> [RenderPipelineDescriptor; 3] {
+fn tile_pipelines(placing: Placing, [caster, empty, image]: [&BindGroupLayoutDescriptor; 3]) -> [RenderPipelineDescriptor; 3] {
     let vertices = |formats: &[VertexFormat]| vec![VertexBufferLayout::from_vertex_formats(VertexStepMode::Vertex, formats.iter().copied())];
     let clear = match placing {
         Placing::Viewports => "clear_vertex",
         Placing::ClipDistances => "placed_clear_vertex",
     };
     [
-        page_pipeline(placing, vec![caster.clone()], [clear, "clear_fragment"], Vec::new(), None),
-        page_pipeline(placing, vec![caster.clone()], ["static_vertex", FRAGMENT], vertices(&[VertexFormat::Float32x3]), Some(NEAREST)),
-        page_pipeline(
+        tile_pipeline(placing, vec![caster.clone()], [clear, "clear_fragment"], Vec::new(), None),
+        tile_pipeline(placing, vec![caster.clone()], ["static_vertex", FRAGMENT], vertices(&[VertexFormat::Float32x3]), Some(NEAREST)),
+        tile_pipeline(
             placing,
             vec![caster.clone(), empty.clone(), image.clone()],
             ["static_masked_vertex", MASKED_FRAGMENT],
@@ -189,7 +187,7 @@ fn caster_layouts(cache: &PipelineCache, device: &RenderDevice) -> CasterLayouts
         &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering))),
     );
     CasterLayouts {
-        pages: page_pipelines(placing, [&caster, &empty, &image]).map(|descriptor| cache.queue_render_pipeline(descriptor)),
+        tiles: tile_pipelines(placing, [&caster, &empty, &image]).map(|descriptor| cache.queue_render_pipeline(descriptor)),
         caster,
         joints: BindGroupLayoutDescriptor::new("mover_caster_joints", &BindGroupLayoutEntries::single(ShaderStages::VERTEX, storage_buffer_read_only_sized(false, None))),
         empty,
@@ -218,16 +216,12 @@ fn caster_pipeline(cache: &PipelineCache, layouts: &CasterLayouts, layout: &Mesh
         [entry, FRAGMENT]
     };
     let buffer = layout.0.get_layout(&attributes).ok()?;
-    Some(cache.queue_render_pipeline(page_pipeline(layouts.placing, groups, entries, vec![buffer], Some(NEAREST))))
+    Some(cache.queue_render_pipeline(tile_pipeline(layouts.placing, groups, entries, vec![buffer], Some(NEAREST))))
 }
 
-fn kept<'a, G>(slot: &'a mut Option<(Buffer, G)>, device: &RenderDevice, label: &'static str, size: u64, usage: BufferUsages, group: impl FnOnce(&Buffer) -> G) -> &'a (Buffer, G) {
-    *slot = slot.take().filter(|(buffer, _)| buffer.size() >= size);
-    slot.get_or_insert_with(|| {
-        let buffer = device.create_buffer(&BufferDescriptor { label: Some(label), size: size.next_power_of_two(), usage: usage | BufferUsages::COPY_DST, mapped_at_creation: false });
-        let group = group(&buffer);
-        (buffer, group)
-    })
+fn kept<'a>(slot: &'a mut Option<Buffer>, device: &RenderDevice, label: &'static str, size: u64) -> &'a Buffer {
+    *slot = slot.take().filter(|buffer| buffer.size() >= size);
+    slot.get_or_insert_with(|| device.create_buffer(&BufferDescriptor { label: Some(label), size: size.next_power_of_two(), usage: BufferUsages::STORAGE | BufferUsages::COPY_DST, mapped_at_creation: false }))
 }
 
 struct Sources<'a> {
@@ -292,17 +286,45 @@ impl<'a> Draws<'a> {
     }
 }
 
+struct TileDraws<'a> {
+    kinds: Draws<'a>,
+    views: Vec<[[f32; 4]; 6]>,
+    corners: Vec<(u32, u32)>,
+    sides: Vec<u32>,
+    runs: Vec<Run>,
+    casts: Vec<Cast>,
+    size: (u32, u32),
+}
+
+impl<'a> TileDraws<'a> {
+    fn new(casters: usize, size: (u32, u32)) -> Self {
+        Self { kinds: Draws::new(casters), views: Vec::new(), corners: Vec::new(), sides: Vec::new(), runs: Vec::new(), casts: Vec::new(), size }
+    }
+
+    fn add_tile(&mut self, view: TileView, face: u8, corner: (u32, u32), side: u32) -> u32 {
+        self.views.push(tile_record(view, face, slot_place(corner, side, self.size)));
+        self.corners.push(corner);
+        self.sides.push(side);
+        self.views.len() as u32 - 1
+    }
+
+    fn add_static(&mut self, tile_at: u32, draw: CasterDraw<'a>) {
+        self.runs.push(Run { draw: self.kinds.list.len() as u32, tile_at, instances: tile_at..tile_at + 1 });
+        self.kinds.list.push(draw);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Cast {
     draw: u32,
-    page: u32,
+    tile_at: u32,
     body: u32,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct Run {
     draw: u32,
-    page: u32,
+    tile_at: u32,
     instances: std::ops::Range<u32>,
 }
 
@@ -396,7 +418,6 @@ pub(super) fn box_rect(center: Vec3, half: Vec3, face: usize) -> Option<[f32; 4]
     if far <= 0.0 {
         return None;
     }
-    // A box that crosses the lamp's plane reaches the face's edge on each side it lies on.
     let spread = |(low, high): (f32, f32)| {
         if near > 0.0 {
             [(low / near).min(low / far), (high / near).max(high / far)]
@@ -410,13 +431,13 @@ pub(super) fn box_rect(center: Vec3, half: Vec3, face: usize) -> Option<[f32; 4]
 
 /// A window's depths start at the eye's distance, where R16F is finest.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum PageView {
+pub(super) enum TileView {
     Lamp { at: Vec3, radius: f32 },
     Square(Square),
     Window { at: Vec3, radius: f32, face: u8, center: Vec2, width: f32, depths: Vec2 },
 }
 
-impl PageView {
+impl TileView {
     pub(super) fn rect(&self, face: u8, center: Vec3, half: Vec3) -> Option<[f32; 4]> {
         match self {
             Self::Lamp { at, .. } => box_rect(center - *at, half, usize::from(face)),
@@ -432,43 +453,40 @@ impl PageView {
 
 fn upload_records<'g>(
     (device, queue, layout): (&RenderDevice, &RenderQueue, &BindGroupLayout),
-    (pages, body_records, casts, group): (&mut Option<(Buffer, ())>, &mut Option<(Buffer, ())>, &mut Option<(Buffer, ())>, &'g mut Option<([BufferId; 3], BindGroup)>),
-    (page_list, bodies, resting): (&[[[f32; 4]; 6]], &mut Bodies, usize),
+    (tiles, body_records, casts, group): (&mut Option<Buffer>, &mut Option<Buffer>, &mut Option<Buffer>, &'g mut Option<([BufferId; 3], BindGroup)>),
+    (tile_list, bodies, resting): (&[[[f32; 4]; 6]], &mut Bodies, usize),
     records: &[[u32; 2]],
 ) -> &'g BindGroup {
-    let (page_buffer, ()) = kept(pages, device, "mover page views", (size_of_val(page_list) as u64).max(PAGE_SIZE), BufferUsages::STORAGE, |_| ());
-    queue.write_buffer(page_buffer, 0, bytemuck::cast_slice(page_list));
-    let (body_buffer, ()) = kept(body_records, device, "mover page bodies", (size_of_val(&bodies.list[..]) as u64).max(BODY_SIZE), BufferUsages::STORAGE, |_| ());
+    let tile_buffer = kept(tiles, device, "atlas tile views", (size_of_val(tile_list) as u64).max(TILE_RECORD_SIZE));
+    queue.write_buffer(tile_buffer, 0, bytemuck::cast_slice(tile_list));
+    let body_buffer = kept(body_records, device, "atlas tile bodies", (size_of_val(&bodies.list[..]) as u64).max(BODY_SIZE));
     let first = if bodies.resting_written == Some(body_buffer.id()) { resting } else { 0 };
     queue.write_buffer(body_buffer, first as u64 * BODY_SIZE, bytemuck::cast_slice(&bodies.list[first..]));
     bodies.resting_written = Some(body_buffer.id());
-    let (cast_buffer, ()) = kept(casts, device, "mover page casts", (size_of_val(records) as u64).max(CAST_SIZE), BufferUsages::STORAGE, |_| ());
+    let cast_buffer = kept(casts, device, "atlas tile casts", (size_of_val(records) as u64).max(CAST_SIZE));
     queue.write_buffer(cast_buffer, 0, bytemuck::cast_slice(records));
-    let ids = [page_buffer.id(), body_buffer.id(), cast_buffer.id()];
+    let ids = [tile_buffer.id(), body_buffer.id(), cast_buffer.id()];
     *group = group.take().filter(|(made, _)| *made == ids);
     &group
-        .get_or_insert_with(|| (ids, device.create_bind_group(None, layout, &BindGroupEntries::sequential((page_buffer.as_entire_binding(), body_buffer.as_entire_binding(), cast_buffer.as_entire_binding())))))
+        .get_or_insert_with(|| (ids, device.create_bind_group(None, layout, &BindGroupEntries::sequential((tile_buffer.as_entire_binding(), body_buffer.as_entire_binding(), cast_buffer.as_entire_binding())))))
         .1
 }
 
-/// The scale and offset that move a tile's clip position into its `side`-texel square at `corner` of a `size` target:
-/// `xy * place.xy + w * place.zw`, rows from the top as a viewport places them.
 fn slot_place((x, y): (u32, u32), side: u32, (width, height): (u32, u32)) -> [f32; 4] {
-    let (page, width, height) = (side as f32, width as f32, height as f32);
-    [page / width, page / height, (2.0 * x as f32 + page) / width - 1.0, 1.0 - (2.0 * y as f32 + page) / height]
+    let (tile_at, width, height) = (side as f32, width as f32, height as f32);
+    [tile_at / width, tile_at / height, (2.0 * x as f32 + tile_at) / width - 1.0, 1.0 - (2.0 * y as f32 + tile_at) / height]
 }
 
-fn page_record(view: PageView, face: u8, place: [f32; 4]) -> [[f32; 4]; 6] {
+fn tile_record(view: TileView, face: u8, place: [f32; 4]) -> [[f32; 4]; 6] {
     let lamp_rows = |at: Vec3, radius: f32, face: u8| {
         let depth_a = radius / (radius - NEAR).max(1.0);
         let [right, up, axis] = FACE_AXES[usize::from(face)].map(|[a, b, c]| [a, b, c, 0.0]);
         [right, up, axis, at.extend(1.0 / radius).to_array(), [0.0, depth_a, -NEAR * depth_a, 0.0]]
     };
     let [right, up, axis, at, depth] = match view {
-        PageView::Lamp { at, radius } => lamp_rows(at, radius, face),
-        PageView::Square(square) => square.page_rows(),
-        // The face seen through its window: clip x and y move by the middle and grow by the width, x `(x - c w) / s`.
-        PageView::Window { at, radius, face, center, width, depths } => {
+        TileView::Lamp { at, radius } => lamp_rows(at, radius, face),
+        TileView::Square(square) => square.tile_rows(),
+        TileView::Window { at, radius, face, center, width, depths } => {
             let [right, up, axis, _, depth] = lamp_rows(at, radius, face);
             let (at, depth) = (at.extend(1.0 / depths.y).to_array(), [depth[0], depth[1], depth[2], depths.x]);
             let middle = Vec2::new(2.0 * center.x - 1.0, 1.0 - 2.0 * center.y);
@@ -479,8 +497,7 @@ fn page_record(view: PageView, face: u8, place: [f32; 4]) -> [[f32; 4]; 6] {
     [right, up, axis, at, depth, place]
 }
 
-/// Its middle on whole texels, so its texels hold the same rays as it moves.
-fn giant_window(at: Vec3, radius: f32, eye: Vec3, world: f32, tile: u32, was: Option<PageView>) -> Option<PageView> {
+fn giant_window(at: Vec3, radius: f32, eye: Vec3, world: f32, tile: u32, was: Option<TileView>) -> Option<TileView> {
     let toward = eye - at;
     let face = cube_face(toward);
     let [right, up, axis] = FACE_AXES[usize::from(face)].map(Vec3::from);
@@ -491,7 +508,7 @@ fn giant_window(at: Vec3, radius: f32, eye: Vec3, world: f32, tile: u32, was: Op
     let seen = Vec2::new(toward.dot(right), -toward.dot(up)) / along * 0.5 + 0.5;
     let width = (world / (2.0 * along)).min(1.0).log2().floor().exp2();
     let distance = toward.length();
-    if let Some(PageView::Window { face: held, center, width: held_width, depths, .. }) = was
+    if let Some(TileView::Window { face: held, center, width: held_width, depths, .. }) = was
         && (held, held_width) == (face, width)
         && (seen - center).abs().max_element() < 0.25 * width
         && (distance - depths.x).abs() < 0.5 * world
@@ -500,7 +517,7 @@ fn giant_window(at: Vec3, radius: f32, eye: Vec3, world: f32, tile: u32, was: Op
     }
     let texel = width / tile as f32;
     let center = ((seen / texel).round() * texel).clamp(Vec2::splat(width / 2.0), Vec2::splat(1.0 - width / 2.0));
-    Some(PageView::Window { at, radius, face, center, width, depths: Vec2::new(distance, 2.0 * world) })
+    Some(TileView::Window { at, radius, face, center, width, depths: Vec2::new(distance, 2.0 * world) })
 }
 
 fn cube_face(from_lamp: Vec3) -> u8 {
@@ -513,6 +530,7 @@ fn cube_face(from_lamp: Vec3) -> u8 {
     }
     if from_lamp.z > 0.0 { 4 } else { 5 }
 }
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tiled {
     Still,
@@ -524,6 +542,7 @@ fn giant_tile(at: usize, sun_side: u32, tiled: Tiled) -> (u32, u32) {
     let slot = 2 * (at - SUN_SQUARES) as u32 + u32::from(tiled == Tiled::Movers);
     (slot % 4 * sun_side, sun_side * 5 / 2 + slot / 4 * sun_side)
 }
+
 fn body_record(caster: &MoverCaster, first_joint: u32) -> [f32; 20] {
     let cutoff = caster.cut.map_or(0.0, |(_, cutoff)| cutoff);
     let mut record = [0.0; 20];
@@ -532,27 +551,14 @@ fn body_record(caster: &MoverCaster, first_joint: u32) -> [f32; 20] {
     record
 }
 
-/// A counting sort by draw, so each draw is one instanced call over consecutive records.
 fn group_casts(casts: &[Cast], draws: usize, records: &mut Vec<[u32; 2]>, runs: &mut Vec<Run>) {
-    let mut starts = vec![0u32; draws + 1];
-    for cast in casts {
-        starts[cast.draw as usize + 1] += 1;
-    }
-    for at in 1..starts.len() {
-        starts[at] += starts[at - 1];
-    }
-    runs.extend(starts.windows(2).zip(0..).filter(|(range, _)| range[0] < range[1]).map(|(range, draw)| Run { draw, page: 0, instances: range[0]..range[1] }));
-    records.clear();
-    records.resize(casts.len(), [0; 2]);
-    for cast in casts {
-        let next = &mut starts[cast.draw as usize];
-        records[*next as usize] = [cast.page, cast.body];
-        *next += 1;
-    }
+    let grouped = Buckets::of_pairs(draws, casts.iter().map(|cast| (cast.draw, [cast.tile_at, cast.body])));
+    runs.extend(grouped.starts.windows(2).zip(0..).filter(|(range, _)| range[0] < range[1]).map(|(range, draw)| Run { draw, tile_at: 0, instances: range[0]..range[1] }));
+    *records = grouped.items;
 }
 
 #[expect(clippy::too_many_arguments, reason = "one render pass, its target and everything it binds")]
-fn draw_pages(
+fn draw_tiles(
     encoder: &mut CommandEncoder,
     device: &RenderDevice,
     target: &GpuImage,
@@ -569,8 +575,8 @@ fn draw_pages(
         ..Default::default()
     });
     let mut pass = TrackedRenderPass::new(device, pass);
-    let aim_at = |pass: &mut TrackedRenderPass, page: usize| {
-        let ((x, y), side) = (corners[page], sides[page]);
+    let aim_at = |pass: &mut TrackedRenderPass, tile_at: usize| {
+        let ((x, y), side) = (corners[tile_at], sides[tile_at]);
         pass.set_viewport(x as f32, y as f32, side as f32, side as f32, 0.0, 1.0);
         pass.set_scissor_rect(x, y, side, side);
     };
@@ -578,8 +584,8 @@ fn draw_pages(
     pass.set_bind_group(0, records, &[]);
     match placing {
         Placing::Viewports => {
-            for page in 0..corners.len() {
-                aim_at(&mut pass, page);
+            for tile_at in 0..corners.len() {
+                aim_at(&mut pass, tile_at);
                 pass.draw(0..3, 0..1);
             }
         }
@@ -598,9 +604,9 @@ fn draw_pages(
             }
             pass.set_bind_group(2, image, &[]);
         }
-        if placing == Placing::Viewports && aimed != Some(run.page) {
-            aimed = Some(run.page);
-            aim_at(&mut pass, run.page as usize);
+        if placing == Placing::Viewports && aimed != Some(run.tile_at) {
+            aimed = Some(run.tile_at);
+            aim_at(&mut pass, run.tile_at as usize);
         }
         let (vertices, range) = &draw.vertices;
         pass.set_vertex_buffer(0, vertices.slice(..));
@@ -616,14 +622,10 @@ fn draw_pages(
 }
 
 const CUBE_TEXELS_A_FRAME: u64 = 6 * 2048 * 2048;
-/// A lamp's face side over its sphere's size on screen: a texel about half a pixel, so an edge shows no steps and a
-/// lamp changing side changes no texel that shows.
 const OVERSAMPLE: f32 = 2.0;
-/// The first frames of a map draw every face waiting, as the loading screen covers them.
 const CUBE_LOADING_FRAMES: u32 = 30;
 /// In half level square sides; mirrors `atlas_sky` of `lamp_tiles.wesl`.
 const SKY_TILE: (u32, u32) = (4, 7);
-/// Four to a row in two rows, at most 4096; mover tiles, half as wide, fill the row under them.
 pub(super) fn sun_tile_side(width: u32) -> u32 {
     (1 << (width / 4).max(1).ilog2()).min(4096)
 }
@@ -640,22 +642,23 @@ pub(super) struct CubeAtlasState {
     drawn: FxHashMap<u32, u8>,
     pub(super) published: FxHashMap<u32, Tile>,
     tally: (usize, [usize; 5]),
-    page_records: Option<(Buffer, ())>,
-    body_records: Option<(Buffer, ())>,
-    cast_records: Option<(Buffer, ())>,
+    tile_records: Option<Buffer>,
+    body_records: Option<Buffer>,
+    cast_records: Option<Buffer>,
     records_group: Option<([BufferId; 3], BindGroup)>,
     bodies: Bodies,
-    joints: Option<(Buffer, BindGroup)>,
+    joints: Option<Buffer>,
+    joints_group: Option<(BufferId, BindGroup)>,
     shaded: FxHashMap<u32, u8>,
     retry: Vec<(u32, u8, Tile)>,
-    sun: [Option<PageView>; ALL_SQUARES],
+    sun: [Option<TileView>; ALL_SQUARES],
     sun_near: [SunNear; ALL_SQUARES],
     sun_ranges: Vec<(Option<usize>, std::ops::Range<u32>)>,
     pub(super) sun_drawn: u32,
     sun_side: u32,
     sun_movers: u32,
     sun_retry: u32,
-    squares: [Option<PageView>; ALL_SQUARES],
+    squares: [Option<TileView>; ALL_SQUARES],
     giants_wanted: Vec<u32>,
     giants: [Option<u32>; GIANTS],
     seen: FxHashMap<u32, u32>,
@@ -665,8 +668,8 @@ pub(super) struct CubeAtlasState {
 impl CubeAtlasState {
     pub(super) fn square_records(&self) -> [SquareRecord; ALL_SQUARES] {
         std::array::from_fn(|at| match self.squares[at].filter(|_| self.sun_drawn & 1 << at != 0) {
-            Some(PageView::Square(square)) => square.record(),
-            Some(PageView::Window { face, center, width, depths, .. }) => SquareRecord { right: center.extend(width), middle_x: f32::from(face), up: depths.extend(0.0), levels: 1, ..SquareRecord::default() },
+            Some(TileView::Square(square)) => square.record(),
+            Some(TileView::Window { face, center, width, depths, .. }) => SquareRecord { right: center.extend(width), middle_x: f32::from(face), up: depths.extend(0.0), levels: 1, ..SquareRecord::default() },
             _ => SquareRecord::default(),
         })
     }
@@ -681,7 +684,6 @@ impl CubeAtlasState {
         (self.bodies, self.shaded, self.retry, self.sun, self.sun_drawn, self.sun_movers, self.sun_retry, self.giants) = Default::default();
     }
 
-    /// A lamp given a new block keeps showing its old tile until its six faces are drawn.
     fn pick(&mut self, bake: &LampBake, view: &ExtractedView, top: u32, shading: &[(u32, Vec3)], (zones, seen): (&[[u32; 8]], [u32; 8])) {
         let eye = view.world_from_view.translation();
         let (proj_y, height) = (view.clip_from_view.y_axis.y, view.viewport.w as f32);
@@ -709,10 +711,7 @@ impl CubeAtlasState {
             let radius_on_screen = screen_radius(eye, at, casters.radius, proj_y, height, NEAR).max(asked.get(&lamp).copied().unwrap_or(0.0));
             wanted.push((radius_on_screen, lamp, held_side(side, OVERSAMPLE * radius_on_screen, top, frames)));
         }
-        // The largest on screen first: a lamp whose sphere fills the view outranks a small fill lamp nearer the eye.
         wanted.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-        // Out of sight a lamp keeps its tile, last in rank, while the band has room, the last seen first: turning back
-        // draws nothing again, and a lamp only loses its tile to one in sight.
         let room = self.shelves.as_ref().map_or(0, Shelves::slots).saturating_sub(wanted.len());
         unseen.sort_unstable_by_key(|&(seen, ..)| std::cmp::Reverse(seen));
         wanted.extend(unseen.into_iter().take(room).map(|(_, lamp, side)| (0.0, lamp, side)));
@@ -724,8 +723,6 @@ impl CubeAtlasState {
         self.giants_wanted = wanted.iter().map(|&(_, lamp, _)| lamp).filter(|&lamp| bake.casters(lamp).is_some_and(|casters| casters.radius >= GIANT_REACH)).take(GIANTS).collect();
         let list: Vec<(u32, u32)> = wanted.iter().map(|&(_, lamp, side)| (lamp, side)).collect();
         let Some(shelves) = self.shelves.as_mut() else { return };
-        // A lamp placed anew is unpublished until its six faces are drawn: its old block may already hold another lamp's.
-        // One that cast a shadow until now goes first, so its new tier takes its place the same frame.
         self.replaced.clear();
         for (lamp, tile) in place_all(shelves, &mut self.held, &list) {
             let shadowed = self.published.remove(&lamp).is_some();
@@ -751,6 +748,92 @@ impl CubeAtlasState {
         self.published.retain(|lamp, _| held.iter().any(|(kept, _)| kept == lamp));
         self.waiting.retain(|&(lamp, _, tile)| held.iter().any(|&(kept, at)| kept == lamp && at == tile));
     }
+
+    fn place_views(&mut self, bake: &LampBake, sun: &SunLight, eye: Vec3) {
+        let held: [Option<Square>; SUN_SQUARES] = std::array::from_fn(|at| match self.squares[at] {
+            Some(TileView::Square(square)) => Some(square),
+            _ => None,
+        });
+        for (at, square) in place_squares(sun, eye, &held).into_iter().enumerate() {
+            self.squares[at] = square.map(TileView::Square);
+        }
+        let wanted = &self.giants_wanted;
+        let mut giants = self.giants.map(|held| held.filter(|lamp| wanted.contains(lamp)));
+        for &lamp in wanted {
+            if giants.contains(&Some(lamp)) {
+                continue;
+            }
+            if let Some(free) = giants.iter_mut().find(|slot| slot.is_none()) {
+                *free = Some(lamp);
+            }
+        }
+        self.giants = giants;
+        for slot in 0..GIANTS {
+            for (level, &width) in GIANT_WIDTHS.iter().enumerate() {
+                let at = SUN_SQUARES + slot * GIANT_WIDTHS.len() + level;
+                let casters = self.giants[slot].and_then(|lamp| bake.casters(lamp));
+                self.squares[at] = casters.and_then(|casters| giant_window(Vec3::from(casters.position), casters.radius, eye, width, self.sun_side, self.squares[at]));
+            }
+        }
+    }
+
+    fn faces_due(&mut self, bake: &LampBake, movers: &MoverCasts, resting: &[RestingProp], changed: bool) -> Vec<(u32, u8, Tile)> {
+        let held = &self.held;
+        let mut faces: Vec<(u32, u8, Tile)> = self.retry.drain(..).filter(|&(lamp, _, tile)| held.iter().any(|&(kept, at)| kept == lamp && at == tile)).collect();
+        // Drawn again, static casters and all, when what shades a face changed.
+        if changed {
+            let face_mask = |lamp: u32, center: Vec3, half: Vec3| {
+                let Some(casters) = bake.casters(lamp) else { return 0u8 };
+                let view = TileView::Lamp { at: Vec3::from(casters.position), radius: casters.radius };
+                (0..6u8).filter(|&face| view.rect(face, center, half).is_some()).fold(0, |mask, face| mask | 1 << face)
+            };
+            let mut shaded: FxHashMap<u32, u8> = FxHashMap::default();
+            for lit in movers.lit.iter().filter(|lit| self.published.contains_key(&lit.lamp)) {
+                *shaded.entry(lit.lamp).or_default() |= face_mask(lit.lamp, lit.center, lit.half);
+            }
+            for prop in resting {
+                if let PropLight::Lamp(lamp) = prop.light
+                    && self.published.contains_key(&lamp)
+                {
+                    *shaded.entry(lamp).or_default() |= face_mask(lamp, prop.center, prop.half);
+                }
+            }
+            for (&lamp, &tile) in &self.published {
+                let mask = shaded.get(&lamp).copied().unwrap_or(0) | self.shaded.get(&lamp).copied().unwrap_or(0);
+                faces.extend((0..6u8).filter(|face| mask >> face & 1 != 0).map(|face| (lamp, face, tile)));
+            }
+            self.shaded = shaded;
+        }
+        let budget = if self.frames <= CUBE_LOADING_FRAMES { u64::MAX } else { CUBE_TEXELS_A_FRAME };
+        let mut used = 0u64;
+        let mut taken: Vec<u32> = Vec::new();
+        let replaced = &self.replaced;
+        self.waiting.retain(|&(lamp, face, tile)| {
+            let texels = 6 * u64::from(tile.side).pow(2);
+            if !taken.contains(&lamp) && (used == 0 || used + texels <= budget || replaced.contains(&lamp)) {
+                used += texels;
+                taken.push(lamp);
+            }
+            let take = taken.contains(&lamp);
+            if take {
+                faces.push((lamp, face, tile));
+            }
+            !take
+        });
+        faces.sort_unstable_by_key(|&(lamp, face, _)| (lamp, face));
+        faces.dedup_by_key(|&mut (lamp, face, _)| (lamp, face));
+        faces
+    }
+
+    fn mark_drawn(&mut self, faces: &[(u32, u8, Tile)]) {
+        for &(lamp, face, tile) in faces {
+            let drawn = self.drawn.entry(lamp).or_insert(0);
+            *drawn |= 1 << face;
+            if *drawn == 0x3f {
+                self.published.insert(lamp, tile);
+            }
+        }
+    }
 }
 
 #[expect(clippy::too_many_arguments, clippy::too_many_lines, reason = "the atlas pass, its target, the shared caster state and the one draw of static and mover faces")]
@@ -775,135 +858,62 @@ pub(super) fn draw_cube_atlas(
         cube.start(0, (0, 0, 0), SMALLEST_SIDE);
         return;
     };
-    // A bind group holds its texture alive: an older map's go with its casters.
     if statics.as_ref().is_some_and(|casters| casters.bake != Arc::as_ptr(bake).addr()) {
         image_groups.clear();
     }
-    let pages_ready = layouts.pages.map(|id| cache.get_render_pipeline(id));
+    let tiles_ready = layouts.tiles.map(|id| cache.get_render_pipeline(id));
     let target = images.get(image);
-    if target.is_some() && pages_ready.iter().all(Option::is_some) {
+    if target.is_some() && tiles_ready.iter().all(Option::is_some) {
         follow_static(statics, waited, bake, &images, &device);
     }
-    let (Some(target), [Some(clear), Some(solid), Some(masked)]) = (target, pages_ready) else { return };
+    let (Some(target), [Some(clear), Some(solid), Some(masked)]) = (target, tiles_ready) else { return };
     let Some(statics) = statics.as_ref().filter(|casters| casters.bake == Arc::as_ptr(bake).addr()) else { return };
     let Some(view) = views.iter().next().filter(|view| view.viewport.w > 0) else { return };
     let size = target.texture_descriptor.size;
     let sun_side = sun_tile_side(size.width);
     cube.sun_side = sun_side;
-    let cube_top = sun_side * 9 / 2;
-    let band = (cube_top, size.width, size.height.saturating_sub(cube_top));
+    let band_top = sun_side * 9 / 2;
+    let band = (band_top, size.width, size.height.saturating_sub(band_top));
     if (cube.bake, cube.band) != (Arc::as_ptr(bake).addr(), band) {
-        cube.start(Arc::as_ptr(bake).addr(), band, atlas.cube_top);
+        cube.start(Arc::as_ptr(bake).addr(), band, atlas.largest_tile);
     }
     cube.frames += 1;
     let shading: Vec<(u32, Vec3)> = movers.lit.iter().map(|lit| (lit.lamp, lit.center)).chain(resting.0.iter().filter_map(|prop| match prop.light {
         PropLight::Lamp(lamp) => Some((lamp, prop.center)),
         PropLight::Sun | PropLight::Unlit => None,
     })).collect();
-    cube.pick(bake, view, atlas.cube_top, &shading, (&atlas.lamp_zones, seen_zones.map_or(WorldSeenZones::default().0, |seen| seen.0)));
+    cube.pick(bake, view, atlas.largest_tile, &shading, (&atlas.lamp_zones, seen_zones.map_or(WorldSeenZones::default().0, |seen| seen.0)));
     let eye = view.world_from_view.translation();
-    let held: [Option<Square>; SUN_SQUARES] = std::array::from_fn(|at| match cube.squares[at] {
-        Some(PageView::Square(square)) => Some(square),
-        _ => None,
-    });
-    for (at, square) in place_squares(&sun, eye, &held).into_iter().enumerate() {
-        cube.squares[at] = square.map(PageView::Square);
-    }
-    // A giant keeps its slot while wanted, so two giants trading ranks draw nothing again.
-    let wanted = &cube.giants_wanted;
-    let mut giants = cube.giants.map(|held| held.filter(|lamp| wanted.contains(lamp)));
-    for &lamp in wanted {
-        if giants.contains(&Some(lamp)) {
-            continue;
-        }
-        if let Some(free) = giants.iter_mut().find(|slot| slot.is_none()) {
-            *free = Some(lamp);
-        }
-    }
-    cube.giants = giants;
-    for slot in 0..GIANTS {
-        for (level, &width) in GIANT_WIDTHS.iter().enumerate() {
-            let at = SUN_SQUARES + slot * GIANT_WIDTHS.len() + level;
-            let casters = cube.giants[slot].and_then(|lamp| bake.casters(lamp));
-            cube.squares[at] = casters.and_then(|casters| giant_window(Vec3::from(casters.position), casters.radius, eye, width, sun_side, cube.squares[at]));
-        }
-    }
-    // Drawn again, static casters and all, when what shades a face changed.
-    let face_mask = |lamp: u32, center: Vec3, half: Vec3| {
-        let Some(casters) = bake.casters(lamp) else { return 0u8 };
-        let view = PageView::Lamp { at: Vec3::from(casters.position), radius: casters.radius };
-        (0..6u8).filter(|&face| view.rect(face, center, half).is_some()).fold(0, |mask, face| mask | 1 << face)
-    };
-    let mut shaded: FxHashMap<u32, u8> = FxHashMap::default();
-    for lit in movers.lit.iter().filter(|lit| cube.published.contains_key(&lit.lamp)) {
-        *shaded.entry(lit.lamp).or_default() |= face_mask(lit.lamp, lit.center, lit.half);
-    }
-    for prop in &resting.0 {
-        if let PropLight::Lamp(lamp) = prop.light
-            && cube.published.contains_key(&lamp)
-        {
-            *shaded.entry(lamp).or_default() |= face_mask(lamp, prop.center, prop.half);
-        }
-    }
-    let held = &cube.held;
-    let mut faces: Vec<(u32, u8, Tile)> = cube.retry.drain(..).filter(|&(lamp, _, tile)| held.iter().any(|&(kept, at)| kept == lamp && at == tile)).collect();
-    let mut retry = Vec::new();
-    if movers.is_changed() || resting.is_changed() {
-        for (&lamp, &tile) in &cube.published {
-            let mask = shaded.get(&lamp).copied().unwrap_or(0) | cube.shaded.get(&lamp).copied().unwrap_or(0);
-            faces.extend((0..6u8).filter(|face| mask >> face & 1 != 0).map(|face| (lamp, face, tile)));
-        }
-        cube.shaded = shaded;
-    }
-    // Whole lamps within the budget, at least one a frame: a lamp is unshadowed from its placing until its sixth face is
-    // drawn, so its faces never wait across frames.
-    let budget = if cube.frames <= CUBE_LOADING_FRAMES { u64::MAX } else { CUBE_TEXELS_A_FRAME };
-    let mut used = 0u64;
-    let mut taken: Vec<u32> = Vec::new();
-    let replaced = &cube.replaced;
-    cube.waiting.retain(|&(lamp, face, tile)| {
-        let texels = 6 * u64::from(tile.side).pow(2);
-        // A lamp that cast a shadow until it was placed anew is drawn whole this frame, budget or not: it is never unshadowed.
-        if !taken.contains(&lamp) && (used == 0 || used + texels <= budget || replaced.contains(&lamp)) {
-            used += texels;
-            taken.push(lamp);
-        }
-        let take = taken.contains(&lamp);
-        if take {
-            faces.push((lamp, face, tile));
-        }
-        !take
-    });
-    faces.sort_unstable_by_key(|&(lamp, face, _)| (lamp, face));
-    faces.dedup_by_key(|&mut (lamp, face, _)| (lamp, face));
-    if faces.is_empty() && cube.sun_retry == 0 && !movers.is_changed() && !resting.is_changed() && cube.squares.iter().zip(&cube.sun).all(|(now, drawn)| now == drawn) {
+    cube.place_views(bake, &sun, eye);
+    let changed = movers.is_changed() || resting.is_changed();
+    let faces = cube.faces_due(bake, &movers, &resting.0, changed);
+    if faces.is_empty() && cube.sun_retry == 0 && !changed && cube.squares.iter().zip(&cube.sun).all(|(now, drawn)| now == drawn) {
         return;
     }
     let sources = Sources { meshes: &meshes, allocator: &allocator, cache: &cache, images: &images, device: &device };
-    let mut kinds = Draws::new(movers.casters.len() + resting.0.len());
-    let (mut page_list, mut corners, mut sides, mut runs, mut casts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut frame = TileDraws::new(movers.casters.len() + resting.0.len(), (size.width, size.height));
+    let mut retry = Vec::new();
     let mut by_mover: Vec<usize> = (0..movers.casters.len()).collect();
     by_mover.sort_unstable_by_key(|&at| (movers.casters[at].mover, at));
-    for (page, &(lamp, face, tile)) in (0u32..).zip(&faces) {
+    let mut lamp_tiles = Vec::with_capacity(faces.len());
+    for &(lamp, face, tile) in &faces {
         let Some(casters) = bake.casters(lamp) else { continue };
         let corner = tile.face(u32::from(face));
-        let view = PageView::Lamp { at: Vec3::from(casters.position), radius: casters.radius };
-        page_list.push(page_record(view, face, slot_place((corner.x, corner.y), tile.side, (size.width, size.height))));
-        corners.push((corner.x, corner.y));
-        sides.push(tile.side);
+        let view = TileView::Lamp { at: Vec3::from(casters.position), radius: casters.radius };
+        let tile_at = frame.add_tile(view, face, (corner.x, corner.y), tile.side);
+        lamp_tiles.push((tile_at, lamp, face, tile, view));
         for draw in static_draws(bake, (casters, usize::from(face)), statics, (solid, masked)) {
             if draw.image.is_some_and(|image| !image_group(image, &sources, layouts, image_groups)) {
                 continue;
             }
-            runs.push(Run { draw: kinds.list.len() as u32, page, instances: page..page + 1 });
-            kinds.list.push(draw);
+            frame.add_static(tile_at, draw);
         }
         for lit in movers.lit.iter().filter(|lit| lit.lamp == lamp && view.rect(face, lit.center, lit.half).is_some()) {
             let first = by_mover.partition_point(|&at| movers.casters[at].mover < lit.mover);
             let count = by_mover[first..].partition_point(|&at| movers.casters[at].mover == lit.mover);
             for &at in &by_mover[first..first + count] {
-                match kinds.of(at, &movers.casters[at], &sources, layouts, pipelines, image_groups) {
-                    Resolved::Draw(draw) => casts.push(Cast { draw, page, body: at as u32 }),
+                match frame.kinds.of(at, &movers.casters[at], &sources, layouts, pipelines, image_groups) {
+                    Resolved::Draw(draw) => frame.casts.push(Cast { draw, tile_at, body: at as u32 }),
                     Resolved::Waiting | Resolved::Unknown => retry.push((lamp, face, tile)),
                     Resolved::Never => {}
                 }
@@ -919,21 +929,15 @@ pub(super) fn draw_cube_atlas(
             cube.sun_drawn &= !bit;
             continue;
         };
-        let mut tile = |corner: (u32, u32), side: u32, page_list: &mut Vec<_>| {
-            page_list.push(page_record(view, 0, slot_place(corner, side, (size.width, size.height))));
-            corners.push(corner);
-            sides.push(side);
-            page_list.len() as u32 - 1
-        };
         let moved = cube.sun[at] != Some(view);
         if moved {
-            let page = match at {
-                SKY_SQUARE => tile((SKY_TILE.0 * sun_side / 2, SKY_TILE.1 * sun_side / 2), sun_side / 2, &mut page_list),
-                at if at > SKY_SQUARE => tile(giant_tile(at, sun_side, Tiled::Still), sun_side, &mut page_list),
-                at => tile((at as u32 % 4 * sun_side, at as u32 / 4 * sun_side), sun_side, &mut page_list),
+            let tile_at = match at {
+                SKY_SQUARE => frame.add_tile(view, 0, (SKY_TILE.0 * sun_side / 2, SKY_TILE.1 * sun_side / 2), sun_side / 2),
+                at if at > SKY_SQUARE => frame.add_tile(view, 0, giant_tile(at, sun_side, Tiled::Still), sun_side),
+                at => frame.add_tile(view, 0, (at as u32 % 4 * sun_side, at as u32 / 4 * sun_side), sun_side),
             };
             match view {
-                PageView::Square(square) => {
+                TileView::Square(square) => {
                     bake.sun_near(|center, half| square.rect(center, half).is_some(), &mut cube.sun_near[at]);
                     bake.sun_ranges(&cube.sun_near[at], |center, half| square.rect(center, half).is_some(), &mut cube.sun_ranges);
                     for (group, vertices) in cube.sun_ranges.iter().cloned() {
@@ -944,21 +948,19 @@ pub(super) fn draw_cube_atlas(
                             }
                             _ => continue,
                         };
-                        runs.push(Run { draw: kinds.list.len() as u32, page, instances: page..page + 1 });
-                        kinds.list.push(draw);
+                        frame.add_static(tile_at, draw);
                     }
                 }
-                PageView::Window { face, .. } => {
+                TileView::Window { face, .. } => {
                     let casters = cube.giants[(at - SUN_SQUARES) / GIANT_WIDTHS.len()].and_then(|lamp| bake.casters(lamp));
                     for draw in casters.into_iter().flat_map(|casters| static_draws(bake, (casters, usize::from(face)), statics, (solid, masked))) {
                         if draw.image.is_some_and(|image| !image_group(image, &sources, layouts, image_groups)) {
                             continue;
                         }
-                        runs.push(Run { draw: kinds.list.len() as u32, page, instances: page..page + 1 });
-                        kinds.list.push(draw);
+                        frame.add_static(tile_at, draw);
                     }
                 }
-                PageView::Lamp { .. } => {}
+                TileView::Lamp { .. } => {}
             }
             cube.sun[at] = Some(view);
             cube.sun_drawn |= bit;
@@ -974,79 +976,75 @@ pub(super) fn draw_cube_atlas(
         };
         let props: Vec<usize> = resting.0.iter().enumerate().filter(|(_, prop)| prop.light == light && view.rect(0, prop.center, prop.half).is_some()).map(|(at, _)| at).collect();
         let holds = !shading.is_empty() || !props.is_empty();
-        if !(moved || cube.sun_retry & bit != 0 || (movers.is_changed() || resting.is_changed()) && (holds || cube.sun_movers & bit != 0)) {
+        if !(moved || cube.sun_retry & bit != 0 || changed && (holds || cube.sun_movers & bit != 0)) {
             continue;
         }
-        let page = if at > SKY_SQUARE { tile(giant_tile(at, sun_side, Tiled::Movers), sun_side, &mut page_list) } else { tile((at as u32 * sun_side / 2, 2 * sun_side), sun_side / 2, &mut page_list) };
+        let tile_at = if at > SKY_SQUARE { frame.add_tile(view, 0, giant_tile(at, sun_side, Tiled::Movers), sun_side) } else { frame.add_tile(view, 0, (at as u32 * sun_side / 2, 2 * sun_side), sun_side / 2) };
         cube.sun_retry &= !bit;
         for mover in shading {
             let first = by_mover.partition_point(|&caster| movers.casters[caster].mover < mover);
             let count = by_mover[first..].partition_point(|&caster| movers.casters[caster].mover == mover);
             for &caster in &by_mover[first..first + count] {
-                match kinds.of(caster, &movers.casters[caster], &sources, layouts, pipelines, image_groups) {
-                    Resolved::Draw(draw) => casts.push(Cast { draw, page, body: caster as u32 }),
+                match frame.kinds.of(caster, &movers.casters[caster], &sources, layouts, pipelines, image_groups) {
+                    Resolved::Draw(draw) => frame.casts.push(Cast { draw, tile_at, body: caster as u32 }),
                     Resolved::Waiting | Resolved::Unknown => cube.sun_retry |= bit,
                     Resolved::Never => {}
                 }
             }
         }
-        sun_props.extend(props.into_iter().map(|prop| (page, at, prop)));
+        sun_props.extend(props.into_iter().map(|prop| (tile_at, at, prop)));
         cube.sun_movers = if holds { cube.sun_movers | bit } else { cube.sun_movers & !bit };
-    }    let mover_casts = casts.len();
-    for (page, &(lamp, face, tile)) in (0u32..).zip(&faces) {
-        let Some(casters) = bake.casters(lamp) else { continue };
-        let view = PageView::Lamp { at: Vec3::from(casters.position), radius: casters.radius };
+    }
+    let mover_casts = frame.casts.len();
+    for &(tile_at, lamp, face, tile, view) in &lamp_tiles {
         for (at, prop) in resting.0.iter().enumerate().filter(|(_, prop)| prop.light == PropLight::Lamp(lamp) && view.rect(face, prop.center, prop.half).is_some()) {
-            match kinds.of(movers.casters.len() + at, &prop.caster, &sources, layouts, pipelines, image_groups) {
-                Resolved::Draw(draw) => casts.push(Cast { draw, page, body: at as u32 }),
+            match frame.kinds.of(movers.casters.len() + at, &prop.caster, &sources, layouts, pipelines, image_groups) {
+                Resolved::Draw(draw) => frame.casts.push(Cast { draw, tile_at, body: at as u32 }),
                 Resolved::Waiting | Resolved::Unknown => retry.push((lamp, face, tile)),
                 Resolved::Never => {}
             }
         }
     }
-    for (page, square, at) in sun_props {
-        match kinds.of(movers.casters.len() + at, &resting.0[at].caster, &sources, layouts, pipelines, image_groups) {
-            Resolved::Draw(draw) => casts.push(Cast { draw, page, body: at as u32 }),
+    for (tile_at, square, at) in sun_props {
+        match frame.kinds.of(movers.casters.len() + at, &resting.0[at].caster, &sources, layouts, pipelines, image_groups) {
+            Resolved::Draw(draw) => frame.casts.push(Cast { draw, tile_at, body: at as u32 }),
             Resolved::Waiting | Resolved::Unknown => cube.sun_retry |= 1 << square,
             Resolved::Never => {}
         }
     }
     retry.dedup();
     cube.retry = retry;
+    let TileDraws { kinds, views: tile_list, corners, sides, mut runs, mut casts, .. } = frame;
     cube.bodies.gather(&mut casts[..mover_casts], &movers, &resting.0);
     let mut records = Vec::new();
     match layouts.placing {
         Placing::Viewports => {
-            records.extend(casts.iter().map(|cast| [cast.page, cast.body]));
-            runs.extend(casts.iter().zip(0..).map(|(cast, at)| Run { draw: cast.draw, page: cast.page, instances: at..at + 1 }));
+            records.extend(casts.iter().map(|cast| [cast.tile_at, cast.body]));
+            runs.extend(casts.iter().zip(0..).map(|(cast, at)| Run { draw: cast.draw, tile_at: cast.tile_at, instances: at..at + 1 }));
         }
         Placing::ClipDistances => group_casts(&casts, kinds.list.len(), &mut records, &mut runs),
     }
     let layout = cache.get_bind_group_layout(&layouts.caster);
-    let group = upload_records((&device, &queue, &layout), (&mut cube.page_records, &mut cube.body_records, &mut cube.cast_records, &mut cube.records_group), (&page_list, &mut cube.bodies, resting.0.len()), &records);
+    let group = upload_records((&device, &queue, &layout), (&mut cube.tile_records, &mut cube.body_records, &mut cube.cast_records, &mut cube.records_group), (&tile_list, &mut cube.bodies, resting.0.len()), &records);
     let joint_group = if kinds.list.iter().any(|draw| draw.skin == Skin::Skinned) {
+        let buffer = kept(&mut cube.joints, &device, "cube atlas joints", (size_of_val(&cube.bodies.joints[..]) as u64).max(JOINT_SIZE));
+        queue.write_buffer(buffer, 0, bytemuck::cast_slice(&cube.bodies.joints));
+        let id = buffer.id();
+        let made = cube.joints_group.take().filter(|(made, _)| *made == id);
         let joint_layout = cache.get_bind_group_layout(&layouts.joints);
-        let (joint_buffer, group) = kept(&mut cube.joints, &device, "cube atlas joints", (size_of_val(&cube.bodies.joints[..]) as u64).max(JOINT_SIZE), BufferUsages::STORAGE, |buffer| {
-            device.create_bind_group(None, &joint_layout, &BindGroupEntries::single(buffer.as_entire_binding()))
-        });
-        queue.write_buffer(joint_buffer, 0, bytemuck::cast_slice(&cube.bodies.joints));
-        Some(group)
+        Some(&cube.joints_group.insert(made.unwrap_or_else(|| (id, device.create_bind_group(None, &joint_layout, &BindGroupEntries::single(buffer.as_entire_binding()))))).1)
     } else {
         None
     };
     let empty = empty_group.get_or_insert_with(|| device.create_bind_group(None, &cache.get_bind_group_layout(&layouts.empty), &[]));
     let (encoder, recorder) = (stage.encoder(&device), recorder.as_deref());
     let span = recorder.time_span(encoder, LAMP_SHADOW_SPAN);
-    draw_pages(encoder, &device, target, clear, (layouts.placing, &corners, &sides), (&kinds.list, &runs), group, joint_group, (empty, image_groups));
+    draw_tiles(encoder, &device, target, clear, (layouts.placing, &corners, &sides), (&kinds.list, &runs), group, joint_group, (empty, image_groups));
     span.end(encoder);
-    for &(lamp, face, tile) in &faces {
-        let drawn = cube.drawn.entry(lamp).or_insert(0);
-        *drawn |= 1 << face;
-        if *drawn == 0x3f {
-            cube.published.insert(lamp, tile);
-        }
-    }
-}#[cfg(test)]
+    cube.mark_drawn(&faces);
+}
+
+#[cfg(test)]
 mod tests {
     use bevy::math::{Mat4, Vec2, Vec4};
 
@@ -1054,7 +1052,7 @@ mod tests {
     #[test]
     fn a_giant_window_holds_a_mover_inside_it_and_not_one_off_it() {
         let (at, mover, half) = (Vec3::new(-760.7, -13393.5, -14153.4), Vec3::new(8401.0, -20449.7, -9153.2), Vec3::splat(70.0));
-        let window = |center: Vec2, width: f32| PageView::Window { at, radius: 250_025.0, face: 0, center, width, depths: Vec2::new(5243.0, 16384.0) };
+        let window = |center: Vec2, width: f32| TileView::Window { at, radius: 250_025.0, face: 0, center, width, depths: Vec2::new(5243.0, 16384.0) };
         assert!(window(Vec2::new(0.3086, 0.8216), 0.25).rect(0, mover, half).is_some(), "the widest window holds the mover");
         assert!(window(Vec2::new(0.3086, 0.8216), 0.015_625).rect(0, mover, half).is_none(), "the finest window is far off it");
         assert!(window(Vec2::new(0.227, 0.885), 0.015_625).rect(0, mover, half).is_some(), "a fine window over it holds it");
@@ -1067,19 +1065,19 @@ mod tests {
     fn the_static_pipelines_step_over_the_bakes_vertices() {
         let layout = BindGroupLayoutDescriptor::new("test", &[]);
         for placing in [Placing::Viewports, Placing::ClipDistances] {
-            let [_, solid, masked] = page_pipelines(placing, [&layout; 3]);
+            let [_, solid, masked] = tile_pipelines(placing, [&layout; 3]);
             assert_eq!([solid, masked].map(|pipeline| pipeline.vertex.buffers[0].array_stride), [size_of::<[f32; 3]>() as u64, size_of::<[f32; 6]>() as u64]);
         }
     }
 
     #[test]
     fn a_tile_record_holds_the_faces_view_and_its_placing_and_a_body_record_the_casters_transform_cutoff_and_first_joint() {
-        let page = page_record(PageView::Lamp { at: Vec3::new(1.0, 2.0, 3.0), radius: 108.0 }, 4, [0.25, 0.5, -0.75, 0.125]);
-        assert_eq!(size_of_val(&page), PAGE_SIZE as usize);
-        let page = page.as_flattened();
-        assert_eq!(&page[..12], FACE_AXES[4].map(|[a, b, c]| [a, b, c, 0.0]).as_flattened());
-        assert_eq!(page[12..16], [1.0, 2.0, 3.0, 1.0 / 108.0]);
-        assert_eq!(page[20..24], [0.25, 0.5, -0.75, 0.125]);
+        let tile_at = tile_record(TileView::Lamp { at: Vec3::new(1.0, 2.0, 3.0), radius: 108.0 }, 4, [0.25, 0.5, -0.75, 0.125]);
+        assert_eq!(size_of_val(&tile_at), TILE_RECORD_SIZE as usize);
+        let tile_at = tile_at.as_flattened();
+        assert_eq!(&tile_at[..12], FACE_AXES[4].map(|[a, b, c]| [a, b, c, 0.0]).as_flattened());
+        assert_eq!(tile_at[12..16], [1.0, 2.0, 3.0, 1.0 / 108.0]);
+        assert_eq!(tile_at[20..24], [0.25, 0.5, -0.75, 0.125]);
         let caster = MoverCaster { mesh: AssetId::default(), world_from_mesh: Mat4::from_translation(Vec3::new(4.0, 5.0, 6.0)), joints: Some(7..9), mover: 0, cut: Some((AssetId::default(), 0.5)) };
         let body = body_record(&caster, 3);
         assert_eq!(size_of_val(&body), BODY_SIZE as usize);
@@ -1093,7 +1091,7 @@ mod tests {
         let joints = (0..10).map(|at| Mat4::from_translation(Vec3::splat(at as f32))).collect();
         let movers = MoverCasts { casters: vec![caster(0, Some(2..5)), caster(1, None), caster(2, Some(7..9)), caster(3, Some(2..5))], joints, ..MoverCasts::default() };
         let mut prop = RestingProp { entity: bevy::ecs::prelude::Entity::from_raw_u32(1).unwrap(), caster: caster(9, None), center: Vec3::ZERO, half: Vec3::ONE, light: PropLight::Unlit };
-        let mut casts: Vec<Cast> = [2, 0, 2, 3].into_iter().zip(0..).map(|(body, page)| Cast { draw: 0, page, body }).collect();
+        let mut casts: Vec<Cast> = [2, 0, 2, 3].into_iter().zip(0..).map(|(body, tile_at)| Cast { draw: 0, tile_at, body }).collect();
         let mut bodies = Bodies::default();
         bodies.gather(&mut casts, &movers, std::slice::from_ref(&prop));
         assert_eq!(casts.iter().map(|cast| cast.body).collect::<Vec<_>>(), [1, 2, 1, 3], "after the one resting prop, in the order the casts first use them");
@@ -1136,7 +1134,7 @@ mod tests {
         let place = slot_place(corner, side, size);
         for [a, b, along] in [[300.0, -100.0, 50.0], [-200.0, 300.0, -900.0], [700.0, 250.0, 4000.0]] {
             let point = a * right + b * up + along * toward;
-            let record = page_record(PageView::Square(square), 0, place);
+            let record = tile_record(TileView::Square(square), 0, place);
             let row = |at: usize| Vec4::from_array(record[at]);
             let from_lamp = point - row(3).truncate();
             let along = from_lamp.dot(row(2).truncate()) + row(2).w;
@@ -1152,16 +1150,16 @@ mod tests {
     }
     #[test]
     fn casts_of_one_draw_sit_together_in_plan_order_over_consecutive_records() {
-        let casts: Vec<Cast> = [2, 1, 2, 1, 3].into_iter().zip(0..).map(|(draw, page)| Cast { draw, page, body: 10 + page }).collect();
+        let casts: Vec<Cast> = [2, 1, 2, 1, 3].into_iter().zip(0..).map(|(draw, tile_at)| Cast { draw, tile_at, body: 10 + tile_at }).collect();
         let (mut records, mut runs) = (Vec::new(), Vec::new());
         group_casts(&casts, 5, &mut records, &mut runs);
         assert_eq!(records, [[1, 11], [3, 13], [0, 10], [2, 12], [4, 14]]);
-        assert_eq!(runs, [Run { draw: 1, page: 0, instances: 0..2 }, Run { draw: 2, page: 0, instances: 2..4 }, Run { draw: 3, page: 0, instances: 4..5 }]);
+        assert_eq!(runs, [Run { draw: 1, tile_at: 0, instances: 0..2 }, Run { draw: 2, tile_at: 0, instances: 2..4 }, Run { draw: 3, tile_at: 0, instances: 4..5 }]);
     }
 
     #[test]
     fn the_shader_reads_records_of_the_written_sizes() {
-        assert_eq!(shader_const(SHADER, "PAGE_BYTES"), PAGE_SIZE as f64);
+        assert_eq!(shader_const(SHADER, "TILE_BYTES"), TILE_RECORD_SIZE as f64);
         assert_eq!(shader_const(SHADER, "BODY_BYTES"), BODY_SIZE as f64);
     }
 

@@ -134,7 +134,6 @@ impl<L: LoaderRef> Vm<L> {
         Ok(self.move_actor_outcome(actor, delta, bases)?.hit)
     }
 
-    /// A refused move keeps its hit, as retail: physics sees no wall from the refusal, only `moved` is false.
     pub(crate) fn move_actor_outcome(&mut self, actor: ObjectId, delta: Vector, bases: Bases) -> Result<MoveOutcome, Error> {
         let rotation = self.store.rotator_of(actor, classes::Actor::Rotation);
         self.move_actor_turning(actor, delta, rotation, bases)

@@ -18,7 +18,7 @@ use bevy::transform::TransformSystems;
 use rustc_hash::FxHashMap;
 
 use super::LampRenderSystems;
-use super::mover_pass;
+use super::atlas_draw;
 use super::mover_pick::pick_mover_casts;
 use super::resting::{RestingProps, list_resting_props};
 use crate::gpu::shaders::add_shaders;
@@ -34,7 +34,6 @@ pub(super) struct MoverLit {
     pub(super) lamp: u32,
     pub(super) center: Vec3,
     pub(super) half: Vec3,
-    pub(super) rank: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -49,7 +48,6 @@ pub(super) struct MoverCaster {
 fn section_cast(mode: AlphaMode, image: Option<&Handle<Image>>) -> Option<Option<(AssetId<Image>, f32)>> {
     match (mode, image) {
         (AlphaMode::Mask(cutoff @ ..=1.0), Some(image)) => Some(Some((image.id(), cutoff))),
-        // A staged material keeps its images in its layers, not the base: it casts solid, as before alpha tests.
         (AlphaMode::Opaque, _) | (AlphaMode::Mask(..=1.0), None) => Some(None),
         _ => None,
     }
@@ -125,7 +123,6 @@ pub(super) struct SectionCasts<'w, 's> {
 }
 
 impl SectionCasts<'_, '_> {
-    /// None: the section casts no lamp shadow; a section with no known material casts solid.
     pub(super) fn of(&self, entity: Entity) -> Option<Option<(AssetId<Image>, f32)>> {
         let base = self.standard.base(entity).or_else(|| self.lit.base(entity)).or_else(|| self.actor.base(entity)).or_else(|| self.baked.base(entity)).or_else(|| self.blended.base(entity));
         base.map_or(Some(None), |base| section_cast(base.alpha_mode, base.base_color_texture.as_ref()))
@@ -146,7 +143,6 @@ pub(super) struct SectionChanges<'w, 's> {
 }
 
 impl SectionChanges<'_, '_> {
-    /// Every kind's news is read, so none is seen twice.
     pub(super) fn any(&mut self, used: &FxHashMap<UntypedAssetId, Option<(AlphaMode, Option<AssetId<Image>>)>>, follower: &impl Fn(Entity) -> bool) -> bool {
         self.standard.any(used, follower) | self.lit.any(used, follower) | self.actor.any(used, follower) | self.baked.any(used, follower) | self.blended.any(used, follower)
     }
@@ -167,8 +163,6 @@ impl MoverCasts {
     }
 }
 
-/// Hands a changed pick to the render world as a copy: the next pick compares against this one, so a pose that comes
-/// back to an older pick's is still news.
 fn extract_mover_casts(main: Res<MainWorld>, mut render: ResMut<MoverCasts>) {
     let Some(casts) = main.get_resource_ref::<MoverCasts>().filter(|casts| casts.is_changed()) else { return };
     render.lit.clone_from(&casts.lit);
@@ -188,11 +182,11 @@ impl Plugin for MoverCastsPlugin {
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
-        add_shaders(app, [mover_pass::FILE]);
+        add_shaders(app, [atlas_draw::FILE]);
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
-            render.init_resource::<MoverCasts>().init_resource::<mover_pass::CasterShare>().init_resource::<mover_pass::CubeAtlasState>();
+            render.init_resource::<MoverCasts>().init_resource::<atlas_draw::CasterShare>().init_resource::<atlas_draw::CubeAtlasState>();
             render.add_systems(ExtractSchedule, extract_mover_casts);
-            render.add_systems(Render, mover_pass::draw_cube_atlas.in_set(LampRenderSystems::Atlas));
+            render.add_systems(Render, atlas_draw::draw_cube_atlas.in_set(LampRenderSystems::Atlas));
         }
     }
 }

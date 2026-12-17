@@ -58,8 +58,8 @@ impl<K: Copy + PartialEq> Coronas<K> {
     }
 }
 
-/// `LightHue` as hue, blended towards white by `LightSaturation` / 255, times the brightness.
-/// `LightBrightness`, `LightType` and fog play no part in retail.
+/// `LightHue` blended towards white by `LightSaturation` / 255, times the brightness; retail ignores
+/// `LightBrightness`, `LightType` and fog.
 pub fn corona_color(hue: u8, saturation: u8, bright: f32) -> [f32; 3] {
     crate::lighting::hue_color(hue, saturation).map(|c| c * bright)
 }

@@ -12,7 +12,7 @@ use rustc_hash::FxHashMap;
 use crate::world::scene::{MaterialImages, SectionView};
 
 pub struct VertexPart {
-    pub material: u16,
+    pub(crate) material: u16,
     points: Vec<u16>,
     uvs: Vec<[f32; 2]>,
     indices: Vec<u32>,
@@ -62,7 +62,7 @@ pub struct FrameMix {
 impl FrameMix {
     pub const FIRST: Self = Self { from: 0, to: 0, t: 0.0 };
 
-    pub fn in_sequence(start: u32, frames: u32, fraction: f32) -> Self {
+    pub(crate) fn in_sequence(start: u32, frames: u32, fraction: f32) -> Self {
         let frames = frames.max(1);
         let time = fraction.max(0.0) * frames as f32;
         let whole = time.floor();

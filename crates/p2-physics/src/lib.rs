@@ -115,9 +115,7 @@ impl Inertia {
     }
 }
 
-/// Only level contacts take it: between bodies Karma's softness lets corpses sink into each other.
 const KARMA_CONTACT: SpringCoefficients<Real> = SpringCoefficients { natural_frequency: 5.5, damping_ratio: 2.6 };
-/// Rapier's default (3 units/s) leaves a light limb too weak to lift a corpse; retail's ragdoll speed cap is 20.
 const MAX_CORRECTION: Real = 20.0;
 
 /// Retail multiplies restitutions and the level's is zero, so props never bounce off it; our effects still do.

@@ -192,7 +192,6 @@ fn spot_at(texel: vec2<i32>, viewport: vec4<f32>) -> Spot {
         return unmarked_spot(here, here);
     }
     let shown = vec4(here.rgb, 1.0);
-    // Kept as drawn: the sky keeps its alpha 0 although its depth is above 0.
     if here.a < 1.0 - LEAST_RECORD {
         return unmarked_spot(here, here);
     }

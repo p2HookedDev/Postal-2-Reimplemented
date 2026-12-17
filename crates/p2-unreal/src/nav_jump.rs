@@ -9,7 +9,6 @@ const JUMP_UP_HEIGHT: f32 = 61.0;
 const JUMP_UP_DROP: f32 = 96.0;
 const JUMP_UP_MIN_MOVE_SQUARED: f32 = 16.81;
 const LANDING_TICK: f32 = 0.1;
-/// Retail runs a 36th tick too, but always puts the pawn back after it.
 const LANDING_TICKS: usize = 35;
 /// Compared in double precision, so a normal of exactly 0.7 in single precision is not a floor.
 const LANDING_FLOOR_Z: f64 = 0.7;

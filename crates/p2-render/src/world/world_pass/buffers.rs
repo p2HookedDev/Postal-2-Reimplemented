@@ -117,13 +117,13 @@ pub(super) fn chunk_table(
 }
 
 pub(super) struct CullBuffers {
-    pub chunks: Buffer,
-    pub args: Buffer,
-    pub counts: Buffer,
-    pub views: Buffer,
-    pub zone_sets: Buffer,
-    pub zone_planes: Buffer,
-    pub group: BindGroup,
+    pub(crate) chunks: Buffer,
+    pub(crate) args: Buffer,
+    pub(crate) counts: Buffer,
+    pub(crate) views: Buffer,
+    pub(crate) zone_sets: Buffer,
+    pub(crate) zone_planes: Buffer,
+    pub(crate) group: BindGroup,
 }
 
 pub(super) fn cull_buffers(world: &World, layout: &BindGroupLayoutDescriptor, chunk_bytes: &[u8], firsts: &[u32], draws: u64, buckets: u64) -> CullBuffers {

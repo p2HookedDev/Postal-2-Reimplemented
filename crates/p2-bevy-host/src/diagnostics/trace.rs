@@ -171,7 +171,6 @@ fn screen_share(clip_from_world: bevy::math::Mat4, placed: &GlobalTransform, aab
     size.x * size.y / 4.0
 }
 
-/// An upper bound on blended overdraw, since an item's bounds cover more than its pixels.
 fn estimate_overdraw(views: Res<BlendedViews>, cameras: Query<(&Camera, &GlobalTransform, Has<SceneView>)>, items: Query<(&GlobalTransform, &Aabb)>, labels: Labels) {
     let views = std::mem::take(&mut *views.0.lock().unwrap_or_else(PoisonError::into_inner));
     for (camera_entity, drawn) in views {

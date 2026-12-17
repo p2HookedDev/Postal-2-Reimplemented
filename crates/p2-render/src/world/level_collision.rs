@@ -32,12 +32,13 @@ impl StaticCollision {
         bsp.into_iter().chain(terrain).chain(mesh).min_by(|a, b| a.time.total_cmp(&b.time))
     }
 
-    pub fn surface_hit(&self, start: Vector, end: Vector) -> Option<Hit> {
+    pub(crate) fn surface_hit(&self, start: Vector, end: Vector) -> Option<Hit> {
         let solid = self.solid_set.line_check_at(&self.solid_meshes, start, end).map(|(hit, ..)| hit);
         self.first_hit(start, end).into_iter().chain(solid).min_by(|a, b| a.time.total_cmp(&b.time))
     }
 
-    pub fn light_passes(&self, from: Vector, to: Vector) -> bool {
+    #[cfg(test)]
+    pub(crate) fn light_passes(&self, from: Vector, to: Vector) -> bool {
         let reach = match p2_collision::line_check_node(&self.model, from, to) {
             None => 1.0,
             Some((hit, node)) if node.is_some_and(|node| p2_collision::is_sky(&self.model, node)) => hit.time,
@@ -49,9 +50,9 @@ impl StaticCollision {
 }
 
 pub struct MaskedCaster {
-    pub image: Handle<Image>,
-    pub cutoff: f32,
-    pub triangles: Vec<[[f32; 5]; 3]>,
+    pub(crate) image: Handle<Image>,
+    pub(crate) cutoff: f32,
+    pub(crate) triangles: Vec<[[f32; 5]; 3]>,
 }
 
 pub(crate) fn masked_triangles(mesh: &Mesh, transform: &Transform) -> Vec<[[f32; 5]; 3]> {

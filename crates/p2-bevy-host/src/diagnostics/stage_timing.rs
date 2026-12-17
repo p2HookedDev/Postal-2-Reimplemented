@@ -249,7 +249,7 @@ fn log_scene_counts(
     time: Res<Time<Real>>,
     (meshes, culled): (Query<(&ViewVisibility, Has<FollowActor>, Has<FollowBone>, Has<StaticActor>), With<Mesh3d>>, Query<&InheritedVisibility, Without<NoCpuCulling>>),
     (cameras, windows): (Query<&Camera>, Query<&Window>),
-    tiles: Option<Res<p2_render::lighting::lamps::MoverCasts>>,
+    mover_casts: Option<Res<p2_render::lighting::lamps::MoverCasts>>,
     mut since: Local<f32>,
 ) {
     if let Some(settings) = settings.as_ref().filter(|settings| settings.is_changed()) {
@@ -263,10 +263,10 @@ fn log_scene_counts(
     let window = windows.iter().next().map_or([0, 0], |window| [window.physical_width(), window.physical_height()]);
     let DrawGroups { opaque, masked, prepass, masked_prepass, shadow, blended, views, shadow_views_drawing, command_buffers, textures, buffers, bind_groups, texture_views } = *clocks.draw_groups.lock().unwrap_or_else(PoisonError::into_inner);
     let movers = meshes.iter().filter(|(_, actor, bone, fixed)| (*actor || *bone) && !*fixed);
-    let (tiles, most_tiles) = tiles.map_or((0, 0), |tiles| tiles.counts());
+    let (lamp_lit, most_on_a_lamp) = mover_casts.map_or((0, 0), |casts| casts.counts());
     let (movers_all, movers_shown) = movers.fold((0, 0), |(all, on), (visible, ..)| (all + 1, on + usize::from(shown(visible))));
     bevy::log::info!(
-        "scene: {} mesh entities, {} of them shown, movers {movers_all} with {movers_shown} shown; culling walks {} entities a camera, {} not hidden; {views} views, {shadow_views_drawing} shadow views with something to draw; {} cameras active, {command_buffers} command buffers submitted; window {} x {}; draw groups: opaque {opaque}, masked {masked}, prepass {prepass}, masked prepass {masked_prepass}, shadow {shadow}, blended {blended}; mover tiles {tiles}, {most_tiles} on the lamp with the most; live on the GPU: textures {textures}, buffers {buffers}, bind groups {bind_groups}, texture views {texture_views}",
+        "scene: {} mesh entities, {} of them shown, movers {movers_all} with {movers_shown} shown; culling walks {} entities a camera, {} not hidden; {views} views, {shadow_views_drawing} shadow views with something to draw; {} cameras active, {command_buffers} command buffers submitted; window {} x {}; draw groups: opaque {opaque}, masked {masked}, prepass {prepass}, masked prepass {masked_prepass}, shadow {shadow}, blended {blended}; lamp-shadowed movers {lamp_lit}, {most_on_a_lamp} on the lamp with the most; live on the GPU: textures {textures}, buffers {buffers}, bind groups {bind_groups}, texture views {texture_views}",
         meshes.iter().len(),
         meshes.iter().filter(|(visible, ..)| shown(visible)).count(),
         culled.iter().len(),
@@ -277,7 +277,6 @@ fn log_scene_counts(
     );
 }
 
-// Some frames' GPU timings never arrive, so each pass is summed over the frames that did, like the frame figure.
 #[cfg(any(feature = "gpu-timers", debug_assertions))]
 #[derive(Default)]
 struct GpuPassSums {

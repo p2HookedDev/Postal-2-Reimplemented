@@ -52,7 +52,6 @@ const STAT_DEFAULT: [Field<i32>; 8] = [
     classes::Engine::bShowHistograph,
 ];
 
-// Retail's ANIM toggles the net flag and NET the anim flag.
 const STAT_WORDS: [(&str, Stat); 14] = [
     ("anim", Stat::Toggle(classes::Engine::bShowNetStats)),
     ("default", Stat::Set(&STAT_DEFAULT, 0)),

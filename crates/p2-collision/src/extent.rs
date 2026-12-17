@@ -46,7 +46,6 @@ pub fn point_solid(model: &Model, point: Vector) -> bool {
     !walk(model, point).fold(model.root_outside, |outside, (n, front)| child_outside(n, PlaneSide::of(front), outside))
 }
 
-// Not `extent_reach`: the magnitude of each product stays positive for a negative extent.
 fn radius(plane: Plane, extent: Vector) -> f32 {
     (plane[0] * extent[0]).abs() + (plane[1] * extent[1]).abs() + (plane[2] * extent[2]).abs()
 }

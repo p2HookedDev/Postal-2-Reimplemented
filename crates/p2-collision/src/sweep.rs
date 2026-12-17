@@ -81,7 +81,6 @@ pub fn mesh_box_check<'a>(meshes: impl IntoIterator<Item = &'a MeshCollision>, s
     nearest(hits, start, end)
 }
 
-/// A tie still reaches every triangle at that time, so the lowest one wins.
 fn mesh_first_hit(mesh: &MeshCollision, start: Vector, end: Vector, extent: Vector, (min, max): (Vector, Vector)) -> Option<(f32, Vector)> {
     let delta = end - start;
     let mut first: Option<(f32, usize, Vector)> = None;

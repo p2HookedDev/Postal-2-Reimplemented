@@ -17,15 +17,12 @@ const SPOT_CHECK_ARG: &str = "-spotcheck=";
 const SPOT_CHECK_SIZE_ARG: &str = "-spotchecksize=";
 const SPOT_CHECK_SIZE: [u32; 2] = [1920, 1080];
 const SETTLE_SECONDS: f32 = 5.0;
-/// A changed shader rebuilds every material pipeline, and a mesh whose pipeline is not ready is not drawn.
 const MOST_COMPILE_WAIT_SECONDS: f32 = 60.0;
 const MEASURE_SECONDS: f32 = 10.0;
 const TURN_SECONDS: f32 = 6.0;
 const RESULTS_FILE: &str = "spot_check.txt";
 const SET_LOCATION: &str = "SetLocation";
 
-/// Replays camera spots (unreal location and forward, one spot a line) for timings standing still, an F10 dump and
-/// timings through one turn in place at each, then quits.
 #[derive(Resource)]
 pub(super) struct SpotCheck {
     spots: Vec<Spot>,
@@ -46,7 +43,6 @@ enum Phase {
     Settling(f32, f32),
     Measuring { left: f32, frames: Vec<f32> },
     Dumping,
-    /// One full turn in place: a moving view asks for new shadow pages, which a still one never does.
     Turning { left: f32, frames: Vec<f32> },
     Done,
 }
@@ -158,7 +154,6 @@ fn next_spot(check: &mut SpotCheck, (play, solo): (&mut Play, &mut LampSolo), ex
     Phase::Settling(SETTLE_SECONDS, 0.0)
 }
 
-/// The spot is the eye, so the pawn goes one eye height below it.
 fn place_player(play: &mut Play, spot: Spot) -> bool {
     let placed = play.world_mut().and_then(|world| {
         world.with_vm(|vm| {

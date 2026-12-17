@@ -147,7 +147,6 @@ impl VmFrame {
     }
 }
 
-// No `..` in a part's recycle or carry: a new field fails to compile until it says how it recycles and carries.
 impl Kept {
     fn recycle(&mut self) {
         let Self { travel, spawned, window, settings, set_mouse, screenshot } = self;

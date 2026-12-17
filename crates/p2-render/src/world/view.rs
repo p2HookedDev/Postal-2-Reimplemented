@@ -100,7 +100,7 @@ use zone_culling::{follower_zones, layers_by_zone};
 use crate::world::scene::{LayeredByZone, MovingModel, Scene, SceneChange, SectionView, Skin, SkinJoint, WorldPassUse, ZoneCulled, points_box, sky_and_world};
 pub use zone_culling::{NoSunCast, SeenWithin};
 
-pub struct MainViewPlugin;
+pub(crate) struct MainViewPlugin;
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum MainViewSystems {
@@ -183,7 +183,6 @@ fn steady_decal_order(settings: Option<ResMut<GlobalClusterSettings>>) {
     }
 }
 
-/// All cameras share one target and must agree on MSAA; off unless set, since ambient occlusion needs it off.
 fn follow_msaa(settings: Option<Res<Settings>>, mut cameras: Query<&mut Msaa, With<Camera>>, added: Query<(), Added<Camera>>) {
     let Some(settings) = settings.filter(|settings| settings.is_changed() || !added.is_empty()) else { return };
     let wanted = Msaa::from_samples(settings.msaa_samples());
@@ -253,7 +252,6 @@ struct SkyRoot;
 #[derive(Component)]
 pub struct MapModel;
 
-/// Retail clears depth only with `ClearZ`, so a `DrawActor` call without it depth-tests against earlier ones.
 #[derive(Component, Clone, ExtractComponent)]
 #[extract_app(RenderApp)]
 pub(crate) struct OverlayCamera(pub(crate) usize);

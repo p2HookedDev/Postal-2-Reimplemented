@@ -75,7 +75,6 @@ impl<L: LoaderRef> Vm<L> {
         self.world.statics.trace(start, end, extent, |owner| self.static_blocks(owner, extent)).map(|(struck, hit, node)| (self.struck_actor(struck), hit, node))
     }
 
-    /// The static world is built before play begins: its shapes block only while their owners' live flags say so.
     fn static_blocks(&self, owner: u32, extent: Vector) -> bool {
         let actor = ObjectId(owner);
         let blocks_traces = if extent == Vector::ZERO { classes::Actor::bBlockZeroExtentTraces } else { classes::Actor::bBlockNonZeroExtentTraces };
@@ -98,7 +97,6 @@ impl<L: LoaderRef> Vm<L> {
         self.world.statics.bsp_box(start, end, extent)
     }
 
-    /// `ignored` is the actor being placed: retail takes it out of the collision hash before testing.
     pub(crate) fn world_encroached(&mut self, location: Vector, extent: Vector, ignored: Option<ObjectId>) -> bool {
         let reach = extent.x.max(extent.y);
         let statics = &self.world.statics;
@@ -262,7 +260,6 @@ impl<L: LoaderRef> Vm<L> {
         (best, node)
     }
 
-    /// It stops at the first primitive found, not the nearest.
     pub(crate) fn first_found_is(&mut self, source: Option<ObjectId>, from: Vector, actor: ObjectId) -> bool {
         let to = self.store.vector(actor, classes::Actor::Location);
         let mut found = None;
@@ -417,7 +414,6 @@ impl<L: LoaderRef> Vm<L> {
         let flags = if actors { trace::PROJ_TARGETS } else { trace::WORLD };
         let (first, node) = self.first_hit_and_node(start, end, extent, this, flags);
         let Some((actor, hit)) = first else {
-            // A miss still writes the zeroed result: scripts keeping `HitLocation` see (0, 0, 0), not the previous hit.
             for slot in args.iter_mut().take(2) {
                 *slot = Value::Vector(Vector::ZERO);
             }

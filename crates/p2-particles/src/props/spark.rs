@@ -31,7 +31,6 @@ impl SparkProperties {
         s
     }
 
-    /// Only the range's maximum counts.
     pub fn segments(&self) -> usize {
         usize::try_from(self.line_segments_range.max.max(MIN_SEGMENTS) as i32).unwrap_or(0).min(MAX_SEGMENTS)
     }

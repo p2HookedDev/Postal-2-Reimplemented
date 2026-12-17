@@ -254,7 +254,6 @@ impl<L: LoaderRef> Vm<L> {
                 return None;
             }
             if flat_squared < 4.0 * height * height {
-                // Retail steps down when the destination is above, and up when it is below.
                 let down = location.z < destination.z;
                 tried_down = Some(down);
                 let vertical = if down { -up } else { up };

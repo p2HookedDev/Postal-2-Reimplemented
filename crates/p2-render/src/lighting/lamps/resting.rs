@@ -10,11 +10,11 @@ use bevy::mesh::Mesh3d;
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::render::extract_resource::ExtractResource;
 use bevy::render::RenderApp;
-use bevy::transform::components::GlobalTransform;
+use bevy::transform::components::{GlobalTransform, Transform};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::LampAtlas;
-use super::mover_pick::world_min_max;
+use super::{Lamp, LampAtlas, Placed};
+use super::mover_pick::{lit_lamps, strongest_lamp, world_min_max};
 use super::movers::{MoverCaster, SectionCasts, SectionChanges};
 use crate::world::components::{FollowActor, FollowBone, RESTING_PROP_LAYER, StaticActor, StaticMeshLod, SunCasts, SunShadow};
 use crate::lighting::actor_light::reaches_sky;
@@ -42,8 +42,6 @@ pub(super) enum PropLight {
     Unlit,
 }
 
-/// Whether a model at rest casts into the shadow atlas. A model with LOD levels shows one level by the eye's distance;
-/// the atlas is kept whatever the eye does, so its own mesh (level 0) casts while any level of it is shown.
 fn casts_at_rest(level: Option<usize>, hidden: bool, actor_shown: bool) -> bool {
     match level {
         Some(level) => level == 0 && actor_shown,
@@ -114,10 +112,9 @@ pub(super) fn list_resting_props(
     mut changes: RestingChanges,
     mut held: ResMut<RestingProps>,
     (mut next, mut used, mut walked, mut listed_sun): (Local<Vec<RestingProp>>, Local<FxHashMap<UntypedAssetId, Option<(AlphaMode, Option<AssetId<Image>>)>>>, Local<FxHashSet<Entity>>, Local<Option<Vec3>>),
-    (atlas, level, shown, suns): (Res<LampAtlas>, Option<Res<LevelCollision>>, Option<Res<ShownScene>>, Query<(&GlobalTransform, &SunCasts), With<SunShadow>>),
+    (atlas, level, shown, suns, lamps): (Res<LampAtlas>, Option<Res<LevelCollision>>, Option<Res<ShownScene>>, Query<(&GlobalTransform, &SunCasts), With<SunShadow>>, Query<(&Transform, &Placed), With<Lamp>>),
 ) {
     let resting = RenderLayers::layer(RESTING_PROP_LAYER);
-    // A sun that comes after the props were listed, or turns, lists them again: one listed before it took a lamp or none.
     let toward_sun = suns.iter().filter(|_| atlas.image.is_some()).find(|(_, casts)| casts.0).map(|(place, _)| place.back().as_vec3()).filter(|toward| toward.y > 0.0);
     let sun_moved = std::mem::replace(&mut *listed_sun, toward_sun) != toward_sun;
     if !changes.any(&resting, &used, &|entity| walked.contains(&entity) || meshes.contains(entity)) && !atlas.is_changed() && !sun_moved {
@@ -125,11 +122,12 @@ pub(super) fn list_resting_props(
     }
     let walls = level.as_deref().and_then(|level| level.0.as_deref()).zip(shown.as_deref().map(|shown| shown.origin));
     let sun_reaches = |at: Vec3| walls.zip(toward_sun).is_some_and(|((level, origin), toward)| reaches_sky(level, p2_bevy_assets::scene_to_unreal(at, origin), p2_bevy_assets::from_bevy(toward).into()));
-    let light_of = |center: Vec3, half: Vec3| {
-        if sun_reaches(center) {
-            return PropLight::Sun;
-        }
-        atlas.bake.as_ref().and_then(|bake| bake.brightest_owner(center, half)).map_or(PropLight::Unlit, PropLight::Lamp)
+    let lit = lit_lamps(lamps.iter());
+    // As a mover's: a lamp that lights the prop casts its shadow, the sun only where no lamp does.
+    let light_of = |center: Vec3, half: Vec3| match atlas.bake.as_ref().and_then(|bake| strongest_lamp(bake, &lit, center - half, center + half)) {
+        Some(lamp) => PropLight::Lamp(lamp),
+        None if sun_reaches(center) => PropLight::Sun,
+        None => PropLight::Unlit,
     };
     walked.clear();
     walked.extend(meshes.iter().map(|(entity, ..)| entity));

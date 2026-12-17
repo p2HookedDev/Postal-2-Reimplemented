@@ -44,7 +44,6 @@ pub const PACKAGES: [&str; 7] = ["Core", "Engine", "Fire", "FPSGame", "BaseFX", 
 pub enum NativeLayout {
     #[default]
     Checked,
-    /// Only while the header itself is generated, from packages it may not match yet.
     Unchecked,
 }
 
@@ -77,7 +76,6 @@ pub struct NativeFunction {
 
 const FUNCTION: &str = "Function";
 
-/// A property declared by a native class, at the word every subclass keeps it in.
 pub struct Field<T> {
     class: u16,
     own: u16,
@@ -193,7 +191,6 @@ impl<T: Typed> PropertyName for Field<T> {
     }
 }
 
-/// A name two native classes declare: the field of the class the object derives from, the first one otherwise.
 impl<T: Typed> PropertyName for (Field<T>, Field<T>) {
     fn slot_in(self, store: &ObjectStore, class: ClassId) -> Option<usize> {
         either(self, store, class).slot_in(store, class)
@@ -228,7 +225,6 @@ fn either<T>((first, second): (Field<T>, Field<T>), store: &ObjectStore, class: 
 
 pub trait FieldValue: Typed + Sized {
     fn read(store: &ObjectStore, object: ObjectId, field: Field<Self>) -> Self;
-    /// Missing words read as zero.
     fn from_words(words: &[u32]) -> Self;
 }
 
@@ -359,7 +355,6 @@ pub fn own_count(layout: &StructLayout, super_layout: Option<&StructLayout>) -> 
     layout.properties.len() - super_layout.map_or(0, |s| s.properties.len())
 }
 
-/// A field that differs from the generated header is an error.
 pub(crate) fn link(
     store: &ObjectStore,
     (package, name, flags): (&str, &str, u32),
@@ -463,7 +458,6 @@ impl<L: LoaderRef> Vm<L> {
         ))
     }
 
-    /// `ScriptedTexture`'s class is not marked native, but its functions are.
     pub fn native_functions_header(&mut self) -> Result<String, Error> {
         let mut found = Vec::new();
         for package in PACKAGES {

@@ -129,9 +129,7 @@ fn view_effects_scale_with_their_levels() {
 }
 
 #[test]
-fn sun_shadow_quality_follows_its_levels() {
-    assert_eq!([0, 1, 2, 3, 4].map(finest_half_width), [1024.0, 1024.0, 512.0, 512.0, 256.0]);
-    assert_eq!([1, 2, 3, 4, 5].map(shadow_reach), [2048.0, 4096.0, 8192.0, 16384.0, 32768.0]);
+fn the_sun_carries_the_overlap_the_shaders_tell_it_by() {
     let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/sun_shadow.wesl"));
     assert_eq!(crate::gpu::shaders::shader_const(shader, "SUN_OVERLAP") as f32, SUN_OVERLAP);
 }

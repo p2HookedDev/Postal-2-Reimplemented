@@ -142,7 +142,6 @@ impl ScenePhase {
         }
     }
 
-    /// The phase's share of the load bar: what it took on a typical map, in milliseconds.
     fn typical_ms(self) -> f32 {
         match self {
             Self::MapFile => 7.0,

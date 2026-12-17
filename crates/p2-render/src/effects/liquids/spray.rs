@@ -12,7 +12,7 @@ use super::drops::{Drop, HIT_GRAVITY, SheetFeed, drop_cap, sphere_volume};
 use super::world::step_liquids;
 use crate::effects::particle_throw::METRE;
 use crate::world::frame_facts::FrameFacts;
-use crate::gpu::screen_pass::modern_level;
+use crate::modern::modern_level;
 
 const SPRAY_POUR: f32 = 250.0;
 const HIT_SHEET: SheetFeed = SheetFeed {
@@ -46,7 +46,7 @@ const BURST_SHEET: SheetFeed = SheetFeed {
     drag: [1.5, 3.0],
 };
 
-pub struct SprayPlugin;
+pub(crate) struct SprayPlugin;
 
 impl Plugin for SprayPlugin {
     fn build(&self, app: &mut App) {

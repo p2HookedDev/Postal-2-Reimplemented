@@ -22,7 +22,6 @@ impl<'a> SectorVertices<'a> {
     }
 }
 
-/// Holds all vertices, drawn or not: equal bounds per layer keep Bevy's blended sort in bias order.
 pub fn terrain_layer_mesh(
     vertices: &[[f32; 3]],
     normals: &[[f32; 3]],

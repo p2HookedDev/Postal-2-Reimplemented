@@ -4,7 +4,6 @@ pub const MAX_STAGES: usize = 8;
 /// The top Combiner's alpha is not inverted; only a nested one used as an inverted mask is.
 const ALPHA_AS_DRAWN: bool = false;
 
-/// The codes are the shader's (`stage_arg` in `layer_bindings.wesl`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Source {
     Current = 0,
@@ -32,7 +31,6 @@ impl Arg {
     }
 }
 
-/// The codes are the shader's (`stage_op` in `layer_bindings.wesl`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StageOp {
     SelectArg1 = 0,

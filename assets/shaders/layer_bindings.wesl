@@ -99,7 +99,6 @@ fn premultiplied(flags: u32) -> bool {
     return (flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED;
 }
 
-// Adds nothing to the frame, so it needs no lighting; glass's shine and an environment layer still show.
 fn clear_texel(in: VertexOutput, flags: u32, color: vec4<f32>, material_class: f32) -> bool {
     if !is_see_through(flags) || color.a > 0.0 || material_class == GLASS_CLASS {
         return false;
@@ -142,7 +141,6 @@ fn apply_layers_uv(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_inpu
         out = color.a * (out * (1.0 - k) + emissive.rgb);
         alpha = 1.0 - (1.0 - color.a) * (1.0 - k);
     }
-    // On a pane that mirrors the screen, the real reflection replaces retail's fixed shine.
     if mode != 0u && !mirrors_screen(is_see_through(pbr_input.material.flags), layers.blend.y) {
         let late = late_layers(in);
         let direction = env_direction(pbr_input, late.specular.y >= 0.5);
@@ -341,8 +339,6 @@ fn late_layers(in: VertexOutput) -> LateLayers {
     return LateLayers((*layers).detail, (*layers).specular, (*layers).specular_u, (*layers).specular_v, (*layers).moving_row);
 }
 
-// The vertex diffuse is white with the mesh's own alpha, as our vertex colour carries the light.
-// A material without combiner stages gets a pipeline with `COMBINER_STAGES` off, so the stage code leaves it.
 fn combined_base(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: ShaderLayers) -> vec4<f32> {
 @if(COMBINER_STAGES) {
     return staged_base(in, pbr_input, layers);
@@ -367,7 +363,6 @@ fn staged_base(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: ShaderL
     var stage = stage_at(in, 0u);
     var rows = moved_rows(in, layers.moving_row, MOVING_STAGES, stage.u, stage.v);
     for (var i = 0u; i < count; i++) {
-        // The next stage is read before this one's texel so the loads overlap; the last round reads itself again.
         let k = min(i + 1u, count - 1u);
         let ahead = stage_at(in, k);
         let ahead_rows = moved_rows(in, layers.moving_row, MOVING_STAGES + 2u * k, ahead.u, ahead.v);

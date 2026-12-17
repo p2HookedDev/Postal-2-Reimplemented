@@ -5,7 +5,6 @@ use crate::{MAX_TREE_DEPTH, PlaneSide, child};
 
 const NODE_NOT_CSG: u8 = 0x01;
 
-/// Whether a line stays in empty space by the engine's quick BSP test, which reads only a node's not-CSG flag.
 pub fn fast_line_check(model: &Model, start: Vector, end: Vector) -> bool {
     if model.nodes.is_empty() {
         return model.root_outside;

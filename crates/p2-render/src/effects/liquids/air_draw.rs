@@ -38,14 +38,14 @@ use crate::lighting::bsp_light::FrameLights;
 use crate::effects::debris::{PieceBirth, PieceBirths, PieceKind};
 use crate::world::frame_facts::FrameFacts;
 use crate::lighting::glow_lights::GlowLights;
-use crate::lighting::lamps::{PoolBound, PoolReads, follow_pool};
+use crate::lighting::lamps::{LampReadsBound, LampReads, follow_lamp_reads};
 use crate::world::level_collision::LevelCollision;
 use crate::effects::particle_draw::light::{ActorLight, ParticleLights};
 use crate::effects::particle_draw::sprites::{grid_capacity, sprite_grid, upload_records};
 use crate::effects::particle_draw::{ParticleDrawSystems, draw_particles};
 use crate::effects::particle_frame::{DrawnActor, DrawnParticles, Liquid, LiquidRole, Pour};
-use crate::effects::particle_material::PARTICLE_LEVELS;
-use crate::gpu::screen_pass::modern_level;
+use crate::effects::particle_material::PARTICLE_LAMPS;
+use crate::modern::modern_level;
 use crate::gpu::shaders::{add_libraries, add_shaders, stage_defs};
 
 const RIBBON_FILE: &str = "liquid_ribbon.wesl";
@@ -55,7 +55,6 @@ const DROPS_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(DROPS_FI
 const AIR_DROPS: Handle<ShaderBuffer> = uuid_handle!("e5a1c3d7-2b94-4f60-8d1e-7c3f95a0b2e8");
 /// Must match `DropRecord` in `liquid_drops.wesl`; the first record is a header with the count as a float in word 3.
 pub(super) const DROP_WORDS: usize = 16;
-// A sheet's record carries its axis in its speed, so the speed it records never reaches zero.
 const SHEET_LEAST_SPEED: f32 = 1e-3;
 const SHUTTER: f32 = 1.0 / 60.0;
 const SPRITE_RADIUS: f32 = 0.2;
@@ -74,7 +73,7 @@ const CHUNK_SECONDS: f32 = 12.0;
 const CHUNK_SHAPES: f32 = 4.0;
 const CHUNK_COLORS: [Vec3; 4] = [Vec3::new(0.86, 0.8, 0.6), Vec3::new(0.9, 0.58, 0.25), Vec3::new(0.55, 0.38, 0.2), Vec3::new(0.62, 0.64, 0.3)];
 
-pub struct AirLiquidsPlugin;
+pub(crate) struct AirLiquidsPlugin;
 
 impl Plugin for AirLiquidsPlugin {
     fn build(&self, app: &mut App) {
@@ -88,7 +87,7 @@ impl Plugin for AirLiquidsPlugin {
             bevy::log::error!("liquid drop buffer: {error}");
         }
         app.add_plugins(MaterialPlugin::<LiquidAirMaterial>::default());
-        follow_pool::<LiquidAirMaterial>(app);
+        follow_lamp_reads::<LiquidAirMaterial>(app);
         app.init_resource::<AirLiquids>().add_systems(
             PostUpdate,
             (follow_air_lights.run_if(resource_exists::<FrameLights>).run_if(resource_exists::<GlowLights>), fly_liquids)
@@ -101,14 +100,14 @@ impl Plugin for AirLiquidsPlugin {
 }
 
 #[derive(Component, Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum AirPass {
+pub(crate) enum AirPass {
     Ribbon,
     Drops,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
 #[bind_group_data(AirPass)]
-pub struct LiquidAirMaterial {
+pub(crate) struct LiquidAirMaterial {
     #[texture(11)]
     #[sampler(12)]
     puke_pour: Option<Handle<Image>>,
@@ -118,22 +117,22 @@ pub struct LiquidAirMaterial {
     #[storage(15, read_only)]
     drops: Handle<ShaderBuffer>,
     #[storage(137, read_only)]
-    pool_lists: Handle<ShaderBuffer>,
+    lamp_lists: Handle<ShaderBuffer>,
     #[storage(138, read_only)]
-    pool_states: Handle<ShaderBuffer>,
+    lamp_states: Handle<ShaderBuffer>,
     #[texture(142)]
     #[sampler(143)]
-    pool: Option<Handle<Image>>,
+    lamp_atlas: Option<Handle<Image>>,
     pass: AirPass,
 }
 
-impl PoolBound for LiquidAirMaterial {
-    fn pool_reads(&self) -> PoolReads {
-        PoolReads { lists: self.pool_lists.clone(), states: self.pool_states.clone(), atlas: self.pool.clone() }
+impl LampReadsBound for LiquidAirMaterial {
+    fn lamp_reads(&self) -> LampReads {
+        LampReads { lists: self.lamp_lists.clone(), states: self.lamp_states.clone(), atlas: self.lamp_atlas.clone() }
     }
 
-    fn bind_pool(&mut self, reads: &PoolReads) {
-        (self.pool_lists, self.pool_states, self.pool) = (reads.lists.clone(), reads.states.clone(), reads.atlas.clone());
+    fn bind_lamp_reads(&mut self, reads: &LampReads) {
+        (self.lamp_lists, self.lamp_states, self.lamp_atlas) = (reads.lists.clone(), reads.states.clone(), reads.atlas.clone());
     }
 }
 
@@ -182,7 +181,7 @@ impl Material for LiquidAirMaterial {
         ];
         let attributes: &[_] = if key.bind_group_data == AirPass::Drops { &grid } else { &vertices };
         descriptor.vertex.buffers = vec![layout.0.get_layout(attributes)?];
-        stage_defs(descriptor, PARTICLE_LEVELS.into());
+        stage_defs(descriptor, PARTICLE_LAMPS.into());
         if key.bind_group_data == AirPass::Ribbon {
             descriptor.vertex.shader = RIBBON_SHADER;
             if let Some(fragment) = descriptor.fragment.as_mut() {
@@ -195,7 +194,7 @@ impl Material for LiquidAirMaterial {
 
 /// Must match the `SHAPE_*` constants of `liquid_look.wesl`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Shape {
+pub(crate) enum Shape {
     Ribbon,
     Fall,
     Tube,
@@ -205,29 +204,29 @@ pub enum Shape {
 }
 
 impl Shape {
-    pub fn look(self, radius: f32, kind: FluidType, extra: f32) -> [f32; 4] {
+    pub(crate) fn look(self, radius: f32, kind: FluidType, extra: f32) -> [f32; 4] {
         [radius, f32::from(kind as u8), f32::from(self as u8), extra]
     }
 }
 
 /// Must match `AirIn` in `liquid_look.wesl`.
 #[derive(Default)]
-pub struct AirMesh {
+pub(crate) struct AirMesh {
     centers: Vec<[f32; 3]>,
     pub(super) ways: Vec<[f32; 3]>,
     corners: Vec<[f32; 2]>,
     lights: Vec<[f32; 4]>,
     pub(super) looks: Vec<[f32; 4]>,
     axes: Vec<[f32; 4]>,
-    pub indices: Vec<u32>,
+    pub(crate) indices: Vec<u32>,
 }
 
 impl AirMesh {
-    pub fn vertex_count(&self) -> u32 {
+    pub(crate) fn vertex_count(&self) -> u32 {
         self.centers.len() as u32
     }
 
-    pub fn vertex(&mut self, center: Vec3, way: Vec3, corner: [f32; 2], light: Vec4, look: [f32; 4], axis: Vec4) {
+    pub(crate) fn vertex(&mut self, center: Vec3, way: Vec3, corner: [f32; 2], light: Vec4, look: [f32; 4], axis: Vec4) {
         self.centers.push(center.to_array());
         self.ways.push(way.to_array());
         self.corners.push(corner);
@@ -581,7 +580,6 @@ fn show_drops(assets: &mut AirAssets, commands: &mut Commands, records: &mut [[u
     };
     header[3] = (count as f32).to_bits();
     upload_records(&mut assets.buffers, &AIR_DROPS, records);
-    // A transparent mesh sorts by its bounds' centre: the grid's sits at its transform, the middle of the drops.
     let place = Transform::from_translation((min + max) / 2.0);
     let Some((mut visibility, shown, material, mut transform, _)) = found else {
         let material = air_material(&mut assets.materials, &assets.textures, AirPass::Drops);
@@ -603,7 +601,7 @@ fn show_drops(assets: &mut AirAssets, commands: &mut Commands, records: &mut [[u
 
 fn air_material(materials: &mut Assets<LiquidAirMaterial>, textures: &LiquidTextures, pass: AirPass) -> Handle<LiquidAirMaterial> {
     let (puke_pour, puke_splat) = (textures.puke_pour.clone(), textures.puke_splat.clone());
-    materials.add(LiquidAirMaterial { puke_pour, puke_splat, drops: AIR_DROPS, pool_lists: Handle::default(), pool_states: Handle::default(), pool: None, pass })
+    materials.add(LiquidAirMaterial { puke_pour, puke_splat, drops: AIR_DROPS, lamp_lists: Handle::default(), lamp_states: Handle::default(), lamp_atlas: None, pass })
 }
 
 fn follow_textures(materials: &mut Assets<LiquidAirMaterial>, textures: &LiquidTextures, material: &Handle<LiquidAirMaterial>) {

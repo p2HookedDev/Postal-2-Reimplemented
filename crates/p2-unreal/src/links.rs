@@ -1,5 +1,3 @@
-//! Sockets are non-blocking and live in a table beside the actor; a connect or a name lookup runs on a thread.
-
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::thread::JoinHandle;
@@ -456,7 +454,6 @@ impl<L: LoaderRef> Vm<L> {
         let next = match state {
             Some(Listening) if entry.remote.is_some() => ListenClosePending,
             Some(Listening) => ListenClosing,
-            // Retail would wait to shut down a socket that never connected, logging the failure every tick.
             Some(Initialized | Ready) => {
                 entry.socket = None;
                 self.store.set(link, classes::InternetLink::Socket, Value::Int(NO_SOCKET));
@@ -549,7 +546,6 @@ impl<L: LoaderRef> Vm<L> {
         self.close_check(link)
     }
 
-    /// A connection nobody can take is closed (retail leaks it).
     fn accept_one(&mut self, listener: ObjectId) -> Result<(), Error> {
         let Some((stream, peer)) = self.host.links.accept(listener) else { return Ok(()) };
         let Some(accept_class) = self.store.read_or(listener, classes::TcpLink::AcceptClass, None) else {
@@ -704,7 +700,6 @@ fn local_ip() -> Option<Ipv4Addr> {
     lookup(&name).ok()
 }
 
-/// Windows' `inet_addr`: 1 to 4 dotted parts, decimal, octal or hex; 255.255.255.255 is its failure value.
 fn inet_addr(text: &str) -> Option<Ipv4Addr> {
     let parts = text.split('.').map(inet_part).collect::<Option<Vec<u64>>>()?;
     let (&last, head) = parts.split_last()?;
@@ -728,7 +723,6 @@ fn inet_part(part: &str) -> Option<u64> {
     u64::from_str_radix(digits, radix).ok()
 }
 
-/// Master server challenge answer: six challenge bytes through RC4 keyed with the game's secret, base64 chars.
 fn gamespy_validate(challenge: &str) -> String {
     let mut data = [0u8; GAMESPY_CHALLENGE];
     for (byte, ch) in data.iter_mut().zip(challenge.chars()) {
@@ -783,7 +777,6 @@ fn byte_count(bytes: &[u8]) -> i32 {
     i32::try_from(bytes.len()).unwrap_or(i32::MAX)
 }
 
-/// A count of bytes kept within `byte B[255]`: retail reads and writes past it.
 fn count_arg(args: &[Value], n: usize) -> usize {
     usize::try_from(int_arg(args, n)).map_or(0, |count| count.min(BYTES))
 }
@@ -802,7 +795,6 @@ pub(crate) fn byte_array(bytes: &[u8]) -> Value {
     Value::Array((0..BYTES).map(|i| Value::Byte(bytes.get(i).copied().unwrap_or(0))).collect())
 }
 
-/// Bytes past those read keep what the script passed, as retail's read leaves them.
 fn write_bytes(args: &mut [Value], n: usize, read: &[u8]) {
     let mut bytes = bytes_arg(args, n);
     for (byte, &value) in bytes.iter_mut().zip(read) {

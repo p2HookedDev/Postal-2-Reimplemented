@@ -5,7 +5,7 @@ use bevy::math::{UVec2, Vec2, Vec3};
 use bevy_egui::egui;
 
 use p2_host::settings::{ModernLevel, Settings};
-use crate::gpu::screen_pass::modern_level;
+use crate::modern::modern_level;
 use crate::world::view::{MainView, SceneViewSystems};
 use crate::world::frame_facts::FrameFacts;
 
@@ -17,12 +17,12 @@ const PANINI_PER_LEVEL: f32 = 0.1;
 pub struct ModernView {
     pub(crate) bars: bool,
     pub safe_area: bool,
-    pub sharp_hud: bool,
-    pub sharp_text: bool,
+    pub(crate) sharp_hud: bool,
+    pub(crate) sharp_text: bool,
     pub(crate) photo_fov: Option<u8>,
 }
 
-pub struct ModernViewPlugin;
+pub(crate) struct ModernViewPlugin;
 
 impl Plugin for ModernViewPlugin {
     fn build(&self, app: &mut App) {
@@ -46,7 +46,6 @@ fn follow_settings(settings: Option<Res<Settings>>, facts: Res<FrameFacts>, view
     }
 }
 
-/// Unreal's field of view is horizontal; retail's script already widens it for the screen's aspect.
 pub(crate) fn vertical_fov(degrees: f32, aspect: f32) -> f32 {
     2.0 * ((degrees.to_radians() / 2.0).tan() / aspect).atan()
 }

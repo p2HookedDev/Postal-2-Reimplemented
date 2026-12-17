@@ -1,3 +1,4 @@
+import package::p2_render::modern_base::LUMINANCE;
 const WORKGROUP: u32 = 8u;
 
 struct BloomStep {
@@ -21,7 +22,7 @@ fn soft_threshold(color: vec3<f32>) -> vec3<f32> {
 }
 
 fn karis_average(color: vec3<f32>) -> f32 {
-    let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722)) / 4.0;
+    let luma = dot(color, LUMINANCE) / 4.0;
     return 1.0 / (1.0 + luma);
 }
 

@@ -10,14 +10,12 @@ use crate::window::ENGINE_SECTION;
 
 const USER_INI: &str = "User.ini";
 const DEF_USER_INI: &str = "DefUser.ini";
-/// Retail backs the user ini up under this name whatever the user ini is called.
 const USER_BACKUP: &str = "User.ini.old";
 const BACKUP_SUFFIX: &str = ".old";
 const CONFIG_VER: &str = "ConfigVer";
 const FIRST_RUN: &str = "FirstRun";
 const ENTRY_FIX: &str = "EntryFix";
 const ENTRY_FIX_INI: &str = "EntryFix.ini";
-/// Retail resets a system ini whose `ConfigVer` is below this, and raises `FirstRun` to it at every start.
 const CONFIG_VERSION: i32 = 5100;
 const WINDOWS_CLIENT: &str = "WinDrv.WindowsClient";
 const FULLSCREEN_SIZE: [&str; 2] = ["FullscreenViewportX", "FullscreenViewportY"];
@@ -106,7 +104,6 @@ impl GameInis {
                 self.set(&self.system_ini, WINDOWS_CLIENT, key, value);
                 written.set(WINDOWS_CLIENT, key, value);
             }
-            // The shared device settings lie over the system ini, so an older size kept there would hide this one.
             if let Some(shared) = &self.shared {
                 let system = self.system();
                 share_machine_keys(shared, &written, &machine_sections(|key| system.get(ENGINE_SECTION, key).map(str::to_owned)));
@@ -117,8 +114,8 @@ impl GameInis {
         Start::Kept
     }
 
-    /// Unlike retail, which writes the default files over the inis, ours moves our copies aside. The default
-    /// `ConfigVer` raised stays below the reset's own, so the reset cannot loop.
+    /// Unlike retail, which writes the default files over the inis, ours moves our copies aside; the raised
+    /// default `ConfigVer` stays below the reset's own, so the reset cannot loop.
     pub fn reset(&self) -> bool {
         let (Some(copies), Ok(mut system)) = (&self.copies, Ini::read(self.system.join(DEFAULT_INI))) else { return false };
         let system_backup = format!("{}{BACKUP_SUFFIX}", self.system_ini);
@@ -143,7 +140,6 @@ impl GameInis {
         true
     }
 
-    /// Retail resets the inis once when the Entry map fails to load, and fails the start when that was already tried.
     pub fn entry_failed(&self) -> EntryFailure {
         if self.number(ENTRY_FIX_INI, ENTRY_FIX, ENTRY_FIX) == 0 {
             self.reset();

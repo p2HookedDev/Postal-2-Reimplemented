@@ -25,11 +25,11 @@ pub const RESTING_PROP_LAYER: usize = 11;
 
 pub const UNSEEN_LAYER: usize = 12;
 
-pub const CHILD_SCENE_LAYER: usize = 13;
+pub(crate) const CHILD_SCENE_LAYER: usize = 13;
 
-pub const MIRRORED_LAYER: usize = 14;
+pub(crate) const MIRRORED_LAYER: usize = 14;
 
-pub const PORTAL_FILL_LAYER: usize = 15;
+pub(crate) const PORTAL_FILL_LAYER: usize = 15;
 
 #[derive(Component)]
 pub struct Mirrored;
@@ -41,7 +41,6 @@ pub struct SunShadow;
 #[derive(Component, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SunCasts(pub bool);
 
-/// A `bStatic` actor's model: it never moves, and the static lamp atlas already casts it.
 #[derive(Component, Clone, Copy)]
 pub struct StaticActor;
 

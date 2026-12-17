@@ -6,7 +6,9 @@ import bevy_pbr::{
         mesh_view_bindings::view,
     },
 };
-import package::p2_render::projector::{cluster_ranges, decal_list, pool_at, pool_mirror, project, wet_color, POOL_EVEN_TONE, TARGET_TERRAIN};
+import package::p2_render::decal_walk::{cluster_ranges, decal_list, TARGET_TERRAIN};
+import package::p2_render::liquid_pool::{pool_at, pool_mirror, wet_color, POOL_EVEN_TONE};
+import package::p2_render::projector::project;
 import package::p2_render::layer_bindings::{apply_layers_uv, combined_base, divides, moved_base_uv, moved_rows, moving_base, post_lighting, transformed_uv, MOVING_BASE};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::dynamic_light::dynamic_light;

@@ -18,7 +18,6 @@ impl SceneReads {
         }
     }
 
-    /// Retail reads the warp links and each zone's sky every frame, so a script may relink them at any time.
     pub(super) fn read_scene_links(&mut self, vm: &Vm<Arc<Loader>>, view: Option<p2_unreal::PlayerView>, frame: &mut VmFrame) {
         if let Some(links) = changed(&mut self.warp_links_sent, warp_links(vm, &self.warps)) {
             frame.scene.warp_links = Some(links);

@@ -4,7 +4,6 @@ use crate::{Error, LoaderRef, ObjectId, Vm, actors, hash, world};
 
 pub const ENTRY_MAP: &str = "Entry";
 
-/// Swapped with the map's state while Entry runs: retail keeps Entry's actors in a level of their own.
 #[derive(Default)]
 pub(crate) struct EntryLevel {
     level: Option<ObjectId>,
@@ -38,7 +37,6 @@ impl<L: LoaderRef> Vm<L> {
         self.entry.actor_ids.contains(&actor)
     }
 
-    /// Travel to Entry itself: retail makes the kept level the current one; ours loads it again as the map.
     pub(crate) fn release_entry(&mut self) {
         self.entry = EntryLevel::default();
     }

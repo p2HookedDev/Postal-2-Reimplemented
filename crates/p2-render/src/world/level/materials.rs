@@ -38,7 +38,7 @@ pub struct CombinedSkin {
 }
 
 impl SkinMaterial {
-    pub fn path(&self) -> Option<&str> {
+    pub(crate) fn path(&self) -> Option<&str> {
         match self {
             Self::Path(path) => Some(path),
             Self::Combined(_) | Self::Tinted(_) => None,
@@ -158,9 +158,9 @@ pub fn projector_image(game: &mut Game, add: impl FnOnce(Picture) -> Handle<Imag
 }
 
 pub struct SwitchImage {
-    pub image: AssetId<Image>,
-    pub whole: bool,
-    pub shown: RenderState,
+    pub(crate) image: AssetId<Image>,
+    pub(crate) whole: bool,
+    pub(crate) shown: RenderState,
 }
 
 pub fn switched_images(game: &mut Game, materials: &MaterialCache) -> Vec<((PackageId, usize), SwitchImage)> {

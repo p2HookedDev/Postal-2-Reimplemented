@@ -6,7 +6,8 @@ import bevy_pbr::{
         pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
     },
 };
-import package::p2_render::projector::{cluster_ranges, decal_list, mesh_target, project};
+import package::p2_render::decal_walk::{cluster_ranges, decal_list, mesh_target};
+import package::p2_render::projector::project;
 import package::p2_render::layer_bindings::{apply_layers, combined_base, divides, moved_base_uv, moved_rows, moving_base, post_lighting, MOVING_BASE};
 import package::p2_render::material_layers::material_layers;
 

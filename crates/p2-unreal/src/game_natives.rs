@@ -14,7 +14,6 @@ const PATHS_KEY: &str = "Paths";
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ParticleCommand<Properties = ()> {
     Reset(ObjectId, Properties),
-    /// `StartLocationOffset` at the call: the simulation's copy can be a tick behind; later spawns keep it.
     Spawn { emitter: ObjectId, offset: Vector, line: Option<[Vector; 2]> },
     KeepAlive(ObjectId),
     CapTime { emitter: ObjectId, time: f32 },
@@ -184,7 +183,6 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// As retail: only `Paths` entries holding `*.<MapExt>` (case kept), in ini order, each folder's maps by name.
     fn game_map_files(&self) -> Vec<String> {
         let ext = self.map_extension();
         let pattern = format!("*.{ext}");

@@ -45,7 +45,6 @@ impl TagKind {
         self as u8 | size_code << INFO_SIZE_SHIFT
     }
 
-    /// A bool tag's info byte: the high bit holds the value instead of marking an array index.
     pub fn bool_info(size_code: u8, value: bool) -> u8 {
         Self::Bool.info(size_code) | if value { INFO_FLAG } else { 0 }
     }
@@ -147,11 +146,11 @@ impl Package {
 
         if export.object_flags & RF_HAS_STACK != 0 {
             let node = r.compact()?;
-            r.compact()?; // StateNode
-            r.bytes(8)?; // ProbeMask
-            r.i32()?; // LatentAction
+            r.compact()?;
+            r.bytes(8)?;
+            r.i32()?;
             if node != 0 {
-                r.compact()?; // Code offset into Node's script, -1 = none
+                r.compact()?;
             }
         }
         Ok(r)

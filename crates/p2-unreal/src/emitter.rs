@@ -81,7 +81,6 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn take_changed_emitter_settings(&mut self) -> Vec<ObjectId> {
-        // A script that writes after the emitter's own tick reaches the host this frame, not a tick later.
         let ticked: Vec<ObjectId> = self.actor_fx.emitters.settings.keys().copied().filter(|&actor| !self.store.is_deleted(actor)).collect();
         for actor in ticked {
             self.note_emitter_settings(actor);
@@ -97,7 +96,6 @@ impl<L: LoaderRef> Vm<L> {
             .map(|actor| (self.store.location(actor), self.velocity(actor), self.store.read_or(actor, classes::Actor::ForceRadius, 0.0), self.store.read_or(actor, classes::Actor::ForceScale, 0.0)))
     }
 
-    /// Runs after the actor's own tick, under `bStasis` too.
     pub(crate) fn emitter_tick(&mut self, actor: ObjectId) -> Result<(), Error> {
         if !self.store.is_a(actor, Kind::Emitter) || self.store.is_deleted(actor) {
             return Ok(());
@@ -173,7 +171,6 @@ fn own_emitters(store: &mut ObjectStore, actor: ObjectId, emitters: &[ObjectId])
     store.set_unstamped(actor, classes::Emitter::UseParticleProjectors, Value::Bool(projectors));
 }
 
-/// Unstamped, so the host resyncs nothing from it; only the `AutoDestroy` disable is a change the host must see.
 fn write_back(store: &mut ObjectStore, disabled: &mut FxHashSet<ObjectId>, report: &EmitterReport) {
     for p in &report.emitters {
         let disables = p.auto_disabled && !disabled.contains(&p.emitter);

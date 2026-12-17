@@ -2,9 +2,9 @@ use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::Handle;
 use bevy::camera::{Camera, CameraUpdateSystems};
 use bevy::core_pipeline::FullscreenShader;
-use bevy::core_pipeline::core_3d::{Transparent3d, main_opaque_pass_3d, main_transparent_pass_3d};
+use bevy::core_pipeline::core_3d::Transparent3d;
 use bevy::core_pipeline::prepass::{NORMAL_PREPASS_FORMAT, ViewPrepassTextures};
-use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
+use bevy::core_pipeline::schedule::Core3d;
 use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{Commands, Component, Has, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
@@ -30,13 +30,11 @@ use bevy::transform::components::GlobalTransform;
 use crate::world::components::SceneView;
 use p2_host::settings::{ModernLevel, Settings};
 use crate::effects::particle_frame::DrawnParticles;
-use crate::gpu::screen_pass::{
-    PassUniformOffset, PassUniforms, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, half_texture, half_viewport, modern_level,
-    prepare_pass_uniforms, screen_pipeline, tag_pass_views,
-};
+use crate::gpu::screen_pass::{PassUniformOffset, PassUniforms, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, half_texture, half_viewport, prepare_pass_uniforms, screen_pipeline, tag_pass_views};
+use crate::modern::modern_level;
 use crate::gpu::shaders::{ShaderDef, add_libraries, add_shaders};
-use crate::gpu::stage_encoder::{AfterOpaque, StageEncoder, submit_stage};
-use crate::MainPassExtraSystems;
+use crate::gpu::stage_encoder::{AfterOpaque, StageEncoder};
+use crate::FrameSteps;
 use crate::world::view::ShownScene;
 
 const REFLECTIONS_FILE: &str = "reflections.wesl";
@@ -77,17 +75,9 @@ impl Plugin for ReflectionsPlugin {
             .add_systems(Render, (prepare_pass_uniforms::<Reflections>, prepare_glass_copy, prepare_reflection_views).in_set(RenderSystems::PrepareResources))
             .add_systems(
                 Core3d,
-                copy_glass_frame
-                    .in_set(Core3dSystems::MainPass)
-                    .after(main_opaque_pass_3d)
-                    .after(MainPassExtraSystems::Bounce)
-                    .before(MainPassExtraSystems::FireVolume)
-                    .before(MainPassExtraSystems::LampFog)
-                    .before(MainPassExtraSystems::GpuParticles)
-                    .before(submit_stage::<AfterOpaque>)
-                    .before(main_transparent_pass_3d),
+                copy_glass_frame.in_set(FrameSteps::GlassCopy),
             )
-            .add_systems(Core3d, reflect.in_set(Core3dSystems::EarlyPostProcess).before(bevy::anti_alias::taa::temporal_anti_alias));
+            .add_systems(Core3d, reflect.in_set(FrameSteps::Reflections));
     }
 }
 
@@ -369,7 +359,7 @@ mod tests {
     fn the_pass_reads_the_pool_records_as_the_lit_shaders_write_them() {
         use crate::gpu::shaders::shader_const;
         let pass = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/reflections.wesl"));
-        assert_eq!(shader_const(pass, "BLOOD_RECORD"), shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/projector.wesl")), "BLOOD_RECORD"));
+        assert_eq!(shader_const(pass, "BLOOD_RECORD"), shader_const(crate::gpu::shaders::DECAL_SHADERS, "BLOOD_RECORD"));
     }
 
     #[test]
@@ -415,7 +405,7 @@ mod tests {
     #[test]
     fn the_pass_tints_blood_as_the_lit_shaders_do() {
         let sheen = |source: &'static str| source.lines().map(str::trim).find(|line| line.starts_with("const BLOOD_SHEEN:")).expect("a blood sheen");
-        let lit = sheen(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/projector.wesl")));
+        let lit = sheen(crate::gpu::shaders::DECAL_SHADERS);
         assert_eq!(sheen(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/reflections.wesl"))), lit);
         assert_eq!(sheen(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/liquid_look.wesl"))), lit);
     }

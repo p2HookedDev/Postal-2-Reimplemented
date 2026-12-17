@@ -410,7 +410,6 @@ fn a_shadow_takes_its_lamps_share_of_the_light_and_no_more() {
     let other = linear_centre(&render(&Room { lamp: aside, ..floor_under_a_mover(None) }).frame);
     let both = linear_centre(&render(&Room { fill: Some(aside), ..floor_under_a_mover(None) }).frame);
     let shaded = linear_centre(&render(&Room { fill: Some(aside), ..floor_under_a_mover(mover) }).frame);
-    // Lamps add in display light, so the other lamp's share is its part of that sum, not of the linear one.
     let share = other / (alone.sqrt() + other.sqrt()).powi(2);
     let linear = other / (alone + other);
     assert!(alone > 0.02 && other > 0.01 && linear - share > 0.1, "the lamps do not tell the two rules apart: {alone}, {other}");
@@ -483,7 +482,6 @@ fn posts() -> Vec<[[f32; 3]; 3]> {
 #[ignore = "needs a GPU"]
 fn a_mover_shades_a_bsp_floor_under_it() {
     let middle_row = |frame: &[u8], x: u32| u32::from(frame[((256 * 512 + x) * 4) as usize]);
-    // Below the zone split, so the floor patches' zone check keeps the lamp.
     let bsp = |mover| Room { lamp: Vec3::new(0.0, 0.0, 190.0), bsp: true, ..floor_under_a_mover(mover) };
     let open = render(&bsp(None)).frame;
     let shaded = render(&bsp(Some((20.0, 100.0, Hung::ByItsPlace)))).frame;

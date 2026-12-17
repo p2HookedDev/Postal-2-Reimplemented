@@ -2,7 +2,6 @@
 pub enum Why {
     Network,
     Editor,
-    /// Retail's C++ never sends this event; scripts call it, and our VM runs them.
     Script,
     Missing(&'static str),
     Stub(&'static str),
@@ -25,7 +24,6 @@ const WARP_ZONE_INFO: &str = "WarpZoneInfo";
 const CLIENT_MESSAGE: &str = "ClientMessage";
 const RENDER_OVERLAYS: &str = "RenderOverlays";
 
-/// A `Stub` keeps its route; any other reason leaves the function unbound.
 pub const NOT_ROUTED: &[(&str, &str, Why)] = &[];
 
 pub const EVENTS_SENT_BY_NAME: &[&str] = &[

@@ -15,7 +15,6 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 const PERIOD: Duration = Duration::from_millis(1);
 const THREAD_NAME: &str = "gpu poll";
 
-/// A thread polling the device retires finished submissions off the render thread.
 pub(crate) struct DevicePollPlugin;
 
 impl Plugin for DevicePollPlugin {

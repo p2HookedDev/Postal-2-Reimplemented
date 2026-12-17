@@ -166,7 +166,6 @@ fn same_side(roll: i32, target: i32) -> i32 {
     }
 }
 
-/// Not wrapped first, so a negative roll rises to 0.
 fn level_roll(roll: i32, delta: f32) -> i32 {
     let ease = (delta * LEVEL_EASE_RATE).min(1.0);
     if roll < HALF_TURN { ((1.0 - ease) * roll as f32) as i32 } else { ((FULL_TURN - roll) as f32 * ease + roll as f32) as i32 }

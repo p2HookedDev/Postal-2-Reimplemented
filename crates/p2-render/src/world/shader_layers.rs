@@ -13,17 +13,17 @@ use p2_assets::{FadeLayer, RenderState, StaticMesh, UvModifier, uv_matrix};
 use p2_bevy_assets::library::{SpecularCoords, SpecularParams, StageInput};
 use bevy::render::render_resource::ShaderType;
 
-pub const DETAIL_MIP_BIAS: f32 = -0.5;
-pub const STAGE_TEXTURES: usize = 8;
-pub const STAGE_CUBE: u32 = STAGE_TEXTURES as u32 + 1;
+pub(crate) const DETAIL_MIP_BIAS: f32 = -0.5;
+pub(crate) const STAGE_TEXTURES: usize = 8;
+pub(crate) const STAGE_CUBE: u32 = STAGE_TEXTURES as u32 + 1;
 const ARG_COMPLEMENT: u32 = 16;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default, PartialEq)]
-pub struct StageData {
-    pub ops: UVec4,
-    pub args: UVec4,
-    pub u: Vec4,
-    pub v: Vec4,
+pub(crate) struct StageData {
+    pub(crate) ops: UVec4,
+    pub(crate) args: UVec4,
+    pub(crate) u: Vec4,
+    pub(crate) v: Vec4,
 }
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default, PartialEq)]
@@ -33,22 +33,21 @@ pub struct ShaderLayers {
     /// Specular layer: x mode (0 none, 1 add, 2 times base alpha, 3 times z, 4 times emissive alpha), y 1 for world
     /// space (else camera space), z the constant mask, w coordinates (0 cube, 1 2D at env-map coordinates, 2 2D at
     /// base UV).
-    pub specular: Vec4,
-    pub specular_u: Vec4,
-    pub specular_v: Vec4,
+    pub(crate) specular: Vec4,
+    pub(crate) specular_u: Vec4,
+    pub(crate) specular_v: Vec4,
     pub blend: Vec4,
-    pub stage_count: u32,
-    pub moving_row: u32,
-    pub static_light_1x: u32,
-    /// The texture factor in display space.
-    pub factor: Vec4,
-    pub base_u: Vec4,
-    pub base_v: Vec4,
-    pub stages: [StageData; MAX_STAGES],
+    pub(crate) stage_count: u32,
+    pub(crate) moving_row: u32,
+    pub(crate) static_light_1x: u32,
+    pub(crate) factor: Vec4,
+    pub(crate) base_u: Vec4,
+    pub(crate) base_v: Vec4,
+    pub(crate) stages: [StageData; MAX_STAGES],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum StageCoords {
+pub(crate) enum StageCoords {
     Stream0 = 0,
     Stream1 = 1,
     CameraEnvMap = 2,
@@ -56,8 +55,7 @@ pub enum StageCoords {
 }
 
 impl StageCoords {
-    /// `EnvMapType` 0 is world space, anything else camera space; streams past 1 read stream 1.
-    pub fn of(input: &StageInput) -> Self {
+    pub(crate) fn of(input: &StageInput) -> Self {
         match (input.env_map, input.uv_stream) {
             (Some(0), _) => Self::WorldEnvMap,
             (Some(_), _) => Self::CameraEnvMap,
@@ -68,38 +66,38 @@ impl StageCoords {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct StageSlot {
-    pub slot: u32,
-    pub uv: Vec<UvModifier>,
-    pub size: [f32; 2],
-    pub coords: StageCoords,
+pub(crate) struct StageSlot {
+    pub(crate) slot: u32,
+    pub(crate) uv: Vec<UvModifier>,
+    pub(crate) size: [f32; 2],
+    pub(crate) coords: StageCoords,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StageImages {
-    pub program: StageProgram<StageSlot>,
-    pub textures: Vec<Handle<Image>>,
-    pub cube: Option<Handle<Image>>,
+    pub(crate) program: StageProgram<StageSlot>,
+    pub(crate) textures: Vec<Handle<Image>>,
+    pub(crate) cube: Option<Handle<Image>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Staged {
-    pub images: Arc<StageImages>,
-    pub outer_uv: Vec<UvModifier>,
-    pub tint: [f32; 4],
+pub(crate) struct Staged {
+    pub(crate) images: Arc<StageImages>,
+    pub(crate) outer_uv: Vec<UvModifier>,
+    pub(crate) tint: [f32; 4],
 }
 
-pub fn uv_rows(modifiers: &[UvModifier], seconds: f64, size: [f32; 2]) -> (Vec4, Vec4) {
+pub(crate) fn uv_rows(modifiers: &[UvModifier], seconds: f64, size: [f32; 2]) -> (Vec4, Vec4) {
     let [[a, b, c], [d, e, f], _] = uv_matrix(modifiers, seconds, size);
     (Vec4::new(a, b, c, 0.0), Vec4::new(d, e, f, 0.0))
 }
 
-pub fn projected_uv_rows(modifiers: &[UvModifier], seconds: f64, size: [f32; 2]) -> (Vec4, Vec4) {
+pub(crate) fn projected_uv_rows(modifiers: &[UvModifier], seconds: f64, size: [f32; 2]) -> (Vec4, Vec4) {
     let [u, v] = UvModifier::projected_rows(modifiers, seconds, size);
     (Vec4::from_array(u), Vec4::from_array(v))
 }
 
-pub fn divides(u: Vec4, v: Vec4) -> bool {
+pub(crate) fn divides(u: Vec4, v: Vec4) -> bool {
     u.w != 0.0 || v.w != 0.0
 }
 
@@ -108,7 +106,7 @@ fn arg_code(arg: Arg) -> u32 {
 }
 
 impl Staged {
-    pub fn rows(&self, slot: &StageSlot, seconds: f64) -> (Vec4, Vec4) {
+    pub(crate) fn rows(&self, slot: &StageSlot, seconds: f64) -> (Vec4, Vec4) {
         let modifiers: Vec<UvModifier> = self.outer_uv.iter().chain(&slot.uv).copied().collect();
         if matches!(slot.coords, StageCoords::CameraEnvMap | StageCoords::WorldEnvMap) {
             return uv_rows(&modifiers, seconds, slot.size);
@@ -133,36 +131,36 @@ impl Staged {
         (program.stages.len() as u32, factor, stages)
     }
 
-    pub fn moving(&self) -> bool {
+    pub(crate) fn moving(&self) -> bool {
         !self.outer_uv.is_empty() || self.images.program.stages.iter().filter_map(|stage| stage.texture.as_ref()).any(|slot| !slot.uv.is_empty())
     }
 }
 
 #[derive(Reflect, Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct PassState {
-    pub depth_write: Option<bool>,
-    pub no_depth_test: bool,
-    pub wire: bool,
+    pub(crate) depth_write: Option<bool>,
+    pub(crate) no_depth_test: bool,
+    pub(crate) wire: bool,
 }
 
 impl PassState {
-    pub fn of(state: &RenderState) -> Self {
+    pub(crate) fn of(state: &RenderState) -> Self {
         Self { depth_write: state.depth.map(|depth| depth.write), no_depth_test: state.depth.is_some_and(|depth| !depth.test), wire: state.wireframe }
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layers {
-    pub detail: Option<Handle<Image>>,
-    pub specular: Option<Handle<Image>>,
-    pub flat_specular: Option<Handle<Image>>,
-    pub params: ShaderLayers,
-    pub premultiplied: bool,
-    pub specular_uv: Vec<UvModifier>,
-    pub stages: Option<Staged>,
-    pub pass: PassState,
-    pub fade: Option<FadeLayer>,
-    pub static_light_1x: bool,
+    pub(crate) detail: Option<Handle<Image>>,
+    pub(crate) specular: Option<Handle<Image>>,
+    pub(crate) flat_specular: Option<Handle<Image>>,
+    pub(crate) params: ShaderLayers,
+    pub(crate) premultiplied: bool,
+    pub(crate) specular_uv: Vec<UvModifier>,
+    pub(crate) stages: Option<Staged>,
+    pub(crate) pass: PassState,
+    pub(crate) fade: Option<FadeLayer>,
+    pub(crate) static_light_1x: bool,
 }
 
 fn specular_vec4(params: SpecularParams) -> Vec4 {
@@ -194,27 +192,27 @@ impl Layers {
         Self { detail, specular, flat_specular, params, premultiplied, specular_uv, stages: None, pass: PassState::default(), fade: None, static_light_1x: false }
     }
 
-    pub fn with_stages(mut self, staged: Staged) -> Self {
+    pub(crate) fn with_stages(mut self, staged: Staged) -> Self {
         (self.params.stage_count, self.params.factor, self.params.stages) = staged.data();
         self.params.static_light_1x = u32::from(self.static_light_1x && self.params.stage_count as usize == MAX_STAGES);
         self.stages = Some(staged);
         self
     }
 
-    pub fn for_state(detail: Option<Handle<Image>>, specular: Option<(Handle<Image>, SpecularParams)>, state: &RenderState) -> Self {
+    pub(crate) fn for_state(detail: Option<Handle<Image>>, specular: Option<(Handle<Image>, SpecularParams)>, state: &RenderState) -> Self {
         let premultiplied = state.opacity.is_some() && (state.glow.is_some() || state.specular.is_some());
         let layers = Self::new(detail, state.detail.as_ref().map_or(0.0, |detail| detail.scale), specular, state.specular_uv.clone(), premultiplied);
         Self { pass: PassState::of(state), fade: state.fade, static_light_1x: state.static_light_1x == Some(true), ..layers }
     }
 
-    pub fn vertex_colors<'a>(&self, colors: &'a [[f32; 4]], mesh: &StaticMesh) -> Cow<'a, [[f32; 4]]> {
+    pub(crate) fn vertex_colors<'a>(&self, colors: &'a [[f32; 4]], mesh: &StaticMesh) -> Cow<'a, [[f32; 4]]> {
         if self.stages.is_none() {
             return Cow::Borrowed(colors);
         }
         Cow::Owned(colors.iter().enumerate().map(|(index, &[r, g, b, _])| [r, g, b, f32::from(mesh.vertex_alpha(index)) / 255.0]).collect())
     }
 
-    pub fn darkening(mut self) -> Self {
+    pub(crate) fn darkening(mut self) -> Self {
         self.params.blend.x = 1.0;
         self
     }
@@ -231,7 +229,7 @@ impl Layers {
         material
     }
 
-    pub fn images(&self) -> ([Option<Handle<Image>>; 3], [Option<Handle<Image>>; STAGE_TEXTURES], Option<Handle<Image>>) {
+    pub(crate) fn images(&self) -> ([Option<Handle<Image>>; 3], [Option<Handle<Image>>; STAGE_TEXTURES], Option<Handle<Image>>) {
         let images = self.stages.as_ref().map(|staged| &staged.images);
         let textures = images.map_or(&[][..], |images| images.textures.as_slice());
         (
@@ -241,7 +239,7 @@ impl Layers {
         )
     }
 
-    pub fn key(&self) -> String {
+    pub(crate) fn key(&self) -> String {
         let id = |image: &Option<Handle<Image>>| image.as_ref().map(Handle::id);
         let (layers, stage_textures, stage_cube) = self.images();
         let layers = layers.iter().map(id).collect::<Vec<_>>();
@@ -251,12 +249,12 @@ impl Layers {
     }
 }
 
-/// Bindless needs every material reading `LayerIndices` to hold the same slots (bindings 100-141).
+/// Bindless needs every material reading `LayerIndices` to hold the same slots (bindings 100-139).
 macro_rules! layered_material {
     ($(#[$attr:meta])* $name:ident { $($field:tt)* }) => {
         #[derive(bevy::asset::Asset, bevy::render::render_resource::AsBindGroup, bevy::reflect::Reflect, Debug, Clone, Default)]
         $(#[$attr])*
-        #[bindless(index_table(range(100..142), binding(108)))]
+        #[bindless(index_table(range(100..140), binding(108)))]
         #[bind_group_data(SkyKey)]
         pub struct $name {
             $($field)*
@@ -304,7 +302,7 @@ macro_rules! layered_material {
             pub lamp_lists: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
             #[storage(138, read_only, binding_array(152))]
             pub lamp_states: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
-            #[storage(141, read_only, binding_array(155))]
+            #[storage(139, read_only, binding_array(153))]
             pub decal_bins: bevy::asset::Handle<bevy::render::storage::ShaderBuffer>,
             pub sky: bool,
             pub pass: crate::world::shader_layers::PassState,

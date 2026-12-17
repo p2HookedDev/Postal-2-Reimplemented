@@ -117,7 +117,6 @@ pub(crate) fn hue_color(hue: u8, saturation: u8) -> [f32; 3] {
     base.map(|c| c + s * (1.0 - c))
 }
 
-/// `x87`/SSE `cvttss2si`: truncation toward zero; out of range (or NaN) gives `0x80000000`.
 fn truncate(x: f32) -> i32 {
     if (-2_147_483_648.0..2_147_483_648.0).contains(&x) { x as i32 } else { i32::MIN }
 }
@@ -304,7 +303,6 @@ pub enum HardwareKind {
     Directional,
 }
 
-/// As the D3D driver sets it up at `Modulate2X`: colour scaled ½ (point), 0.1 (spot) or 0.875 (directional).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HardwareLight {
     pub kind: HardwareKind,
@@ -433,7 +431,6 @@ pub fn actor_ambient(zone: [f32; 3], glow: f32) -> [f32; 3] {
     zone.map(|c| c + glow)
 }
 
-/// Needs a colour per vertex and (vertices + 7) / 8 visibility bytes per light, else retail ignores the instance.
 pub fn instance_fits(mesh: &StaticMesh, instance: &StaticMeshInstance) -> bool {
     let vertices = mesh.positions.len();
     instance.colors.len() == vertices && instance.lights.iter().all(|l| l.visibility.len() == vertices.div_ceil(8))

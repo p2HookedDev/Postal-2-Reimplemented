@@ -82,7 +82,6 @@ fn srand_range(rng: &mut SRand, [min, max]: [f32; 2]) -> f64 {
     (f64::from(min) - f64::from(max)) * f64::from(r) + f64::from(max)
 }
 
-/// One draw per axis in the order Z, Y, X.
 fn srand_vector(rng: &mut SRand, ranges: &[[f32; 2]; 3]) -> [f32; 3] {
     let mut out = [0.0; 3];
     for axis in [2, 1, 0] {

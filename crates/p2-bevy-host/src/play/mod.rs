@@ -118,7 +118,6 @@ impl Plugin for PlayPlugin {
     }
 }
 
-/// Exit waits for the queued save writes: the IO pool's threads die with the process.
 fn finish_saves_on_exit(mut exits: MessageReader<AppExit>) {
     if exits.read().next().is_some() {
         crate::saves::finish_writes();
@@ -556,7 +555,6 @@ fn follow_actors(
     let viewer_still = last_viewer.replace(viewer) == Some(viewer);
     for (entity, mut follow, mut transform, mut shown, canvas_drawn, lod, was_mirrored, fixed) in &mut models {
         let resync = flipped || follow.is_added() || world.changed(follow.actor) || world.shown.places.glides(follow.actor);
-        // Attached models are also placed by later systems that can miss a frame, so a LOD one never skips.
         if (lod.is_none() || (viewer_still && !world.attached(follow.actor))) && !resync {
             continue;
         }
@@ -572,7 +570,6 @@ fn follow_actors(
                 commands.entity(entity).try_remove::<Mirrored>();
             }
         }
-        // A bStatic actor never moves, so a LOD distance check alone needs no new place.
         if !resync && fixed && !world.attached(follow.actor) {
             continue;
         }

@@ -23,7 +23,6 @@ pub struct FireParams {
 
 pub fn read_fire_params<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src: Source<'a>, export: usize) -> Result<FireParams, crate::Error> {
     let object = objects.read(src, export)?;
-    // Sparks is a transient array: the texture writes it natively right after its mips.
     let mut r = crate::texture::after_mips(objects, src, export)?;
     let count = r.count()?;
     let sparks = (0..count)

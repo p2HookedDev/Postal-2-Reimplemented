@@ -74,7 +74,6 @@ pub use scene::projector_box;
 const P2_MODERN: &str = "P2Modern";
 const SHELL: &str = "Shell";
 const DETAIL_CHANGE: &str = "DetailChange";
-/// Our classes answer these retail menu functions: rows join at `AddHelpItem`, the banner at `AddSocialIcons`.
 const MENU_OVERLAYS: [((&str, &str), &str); 2] = [(("ShellMenuCW", "AddHelpItem"), "ModernMenuGraft"), (("MenuMain", "AddSocialIcons"), "ModernMenuMain")];
 
 pub struct MapPlugin;
@@ -129,8 +128,6 @@ impl bevy::app::Plugin for MapPresentPlugin {
                 bevy::app::PostUpdate,
                 (
                     hud::canvas_actors::drop_left_canvas_actors_when_presented,
-                    // Spawned and restyled actors first: a HUD-drawn model whose `Skins` changed (the kick's foot getting
-                    // bloody) is made again before the HUD's models are shown, not missing for a frame.
                     spawned::present_spawned,
                     hud::canvas_actors::present_canvas_actors,
                     spawned::present_projections,
@@ -275,7 +272,6 @@ pub struct Session {
     animations: HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>,
     vm_animations: scene::VmAnimations,
     materials: Arc<MaterialCache>,
-    /// The VM's random stream keeps `Vm::new`'s fixed seed instead of retail's clock seed (tests that compare runs).
     fixed_random: bool,
 }
 

@@ -31,7 +31,6 @@ pub(super) struct SunNode {
 
 const OPEN: SunNode = SunNode { plane: [0.0; 4], next: [LEAF | SUNLIT, LEAF | SUNLIT, 0, 0] };
 
-/// The editor lists a sun in every leaf of its zone (every leaf when it sits in a sky zone); a leaf without one gets no sun.
 #[derive(Resource, Clone, ExtractResource)]
 #[extract_app(RenderApp)]
 pub(super) struct SunLeaves {

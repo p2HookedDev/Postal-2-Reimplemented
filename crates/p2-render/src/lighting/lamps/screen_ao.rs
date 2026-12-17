@@ -6,15 +6,14 @@ use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{Commands, Component, Has, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::image::ToExtents;
-use bevy::math::{UVec2, Vec4};
+use bevy::math::{UVec2, Vec3, Vec4};
 use bevy::pbr::ExtractedDirectionalLight;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::ExtractComponent;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
-    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayout, BindGroupLayoutEntries, BindGroupLayoutEntryBuilder, Buffer, BufferDescriptor, BufferId, BufferUsages,
-    CachedComputePipelineId, ComputePassDescriptor, ComputePipeline, ComputePipelineDescriptor, PipelineCache, ShaderStages, ShaderType, StorageTextureAccess, TextureDescriptor,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor, BufferId, BufferUsages, ComputePassDescriptor, ComputePipeline, PipelineCache, ShaderStages, ShaderType, TextureDescriptor,
     TextureDimension, TextureFormat, TextureId, TextureSampleType, TextureUsages, TextureView, TextureViewId, binding_types,
 };
 use bevy::render::storage::GpuShaderBuffer;
@@ -27,12 +26,15 @@ use p2_host::settings::{ModernLevel, Settings};
 
 use super::LampAtlas;
 use super::book::SMALLEST_BUFFER;
-use super::shadow_mask::{AO_PIXELS, PASS_BINDINGS_DEF, ScreenTexture, ao_rows_from, mask_height};
-use crate::gpu::screen_pass::{PassUniforms, PassView, ViewBindGroups, add_view_pass, follow_view_pass, mip_view, modern_level, tag_pass_views};
+use super::screen_texture::{AO_PIXELS, ScreenTexture, StepPipeline, UNFILTERED, ao_rows_from, screen_texture_rows, written};
+use crate::gpu::screen_pass::{PassUniforms, PassView, ViewBindGroups, add_view_pass, follow_view_pass, mip_view, tag_pass_views};
+use crate::modern::modern_level;
 use crate::gpu::shaders::add_shaders;
-use crate::gpu::stage_encoder::{BeforeMain, BeforeMainPasses, StageEncoder};
+use crate::FrameSteps;
+use crate::gpu::stage_encoder::{BeforeMain, StageEncoder};
 use crate::world::components::SceneView;
 use crate::world::world_pass::WorldCamera;
+use crate::lighting::display_luminance;
 
 const FILE: &str = "screen_ao.wesl";
 const AO_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
@@ -50,12 +52,12 @@ const SKY_RADIUS: f32 = 220.0;
 const CONTACT_FADE_FROM: f32 = 0.03;
 const CONTACT_FADE_TO: f32 = 0.14;
 const BOOK_LABEL: &str = "screen ao lamp book";
-const LUMINANCE: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
 pub(super) struct ScreenAoPlugin;
 
 impl Plugin for ScreenAoPlugin {
     fn build(&self, app: &mut App) {
+        crate::gpu::stage_encoder::build(app);
         add_shaders(app, [FILE]);
         add_view_pass::<ScreenAo>(app);
         app.add_systems(PostUpdate, follow_screen_ao_settings.after(tag_pass_views));
@@ -64,7 +66,7 @@ impl Plugin for ScreenAoPlugin {
             .init_gpu_resource::<PassUniforms<AoParams>>()
             .add_systems(RenderStartup, init_ao_pipeline)
             .add_systems(Render, prepare_screen_ao.in_set(RenderSystems::PrepareResources))
-            .add_systems(Core3d, shade_ao.in_set(BeforeMainPasses));
+            .add_systems(Core3d, shade_ao.in_set(FrameSteps::ScreenAo));
     }
 }
 
@@ -178,43 +180,6 @@ impl Step {
     }
 }
 
-pub(super) const UNFILTERED: TextureSampleType = TextureSampleType::Float { filterable: false };
-
-pub(super) fn written(format: TextureFormat) -> BindGroupLayoutEntryBuilder {
-    binding_types::texture_storage_2d(format, StorageTextureAccess::WriteOnly)
-}
-
-pub(super) struct StepPipeline {
-    pub(super) layout: BindGroupLayoutDescriptor,
-    pub(super) id: CachedComputePipelineId,
-}
-
-impl StepPipeline {
-    pub(super) fn queue(cache: &PipelineCache, shader: Handle<Shader>, entry: &'static str, layout: BindGroupLayoutDescriptor) -> Self {
-        Self::queue_with(cache, shader, entry, layout, None)
-    }
-
-    fn queue_with(cache: &PipelineCache, shader: Handle<Shader>, entry: &'static str, layout: BindGroupLayoutDescriptor, book: Option<&BindGroupLayoutDescriptor>) -> Self {
-        let id = cache.queue_compute_pipeline(ComputePipelineDescriptor {
-            label: Some(entry.into()),
-            layout: [Some(layout.clone()), book.cloned()].into_iter().flatten().collect(),
-            shader,
-            shader_defs: vec![PASS_BINDINGS_DEF.into()],
-            entry_point: Some(entry.into()),
-            ..Default::default()
-        });
-        Self { layout, id }
-    }
-
-    pub(super) fn ready<'a>(&self, cache: &'a PipelineCache) -> Option<&'a ComputePipeline> {
-        cache.get_compute_pipeline(self.id)
-    }
-
-    pub(super) fn bind_layout(&self, cache: &PipelineCache) -> BindGroupLayout {
-        cache.get_bind_group_layout(&self.layout)
-    }
-}
-
 #[derive(Resource)]
 pub(super) struct AoPipeline {
     pyramid: StepPipeline,
@@ -233,10 +198,6 @@ fn init_ao_pipeline(mut commands: Commands, cache: Res<PipelineCache>, device: R
     commands.insert_resource(AoPipeline { pyramid: queued(Step::Pyramid), occlusion, pack: queued(Step::Pack), book, no_book });
 }
 
-fn display_luminance(color: [f32; 3]) -> f32 {
-    color.iter().zip(LUMINANCE).map(|(channel, weight)| channel.max(0.0).sqrt() * weight).sum()
-}
-
 fn prepare_screen_ao(
     mut commands: Commands,
     mut cache: ResMut<TextureCache>,
@@ -250,7 +211,7 @@ fn prepare_screen_ao(
     let brightness = |sun: &ExtractedDirectionalLight| (sun.color.red + sun.color.green + sun.color.blue) * sun.illuminance;
     let brightest = suns.iter().max_by(|a, b| brightness(a).total_cmp(&brightness(b)));
     let toward_sun = brightest.map(|sun| sun.transform.back().as_vec3());
-    let sun_light = brightest.map_or(0.0, |sun| display_luminance([sun.color.red, sun.color.green, sun.color.blue].map(|channel| channel * sun.illuminance)));
+    let sun_light = brightest.map_or(0.0, |sun| display_luminance(Vec3::new(sun.color.red, sun.color.green, sun.color.blue) * sun.illuminance));
     for (entity, view, camera, ao) in &views {
         let Some(full) = camera.physical_target_size.filter(|size| size.min_element() > 0 && size.max_element() >= 1 << PYRAMID_MIPS) else {
             commands.entity(entity).remove::<ScreenAoView>();
@@ -336,7 +297,7 @@ pub(super) fn shade_ao(
     if depth_texture.sample_count() > 1
         || prepared.full != UVec2::new(size.width, size.height)
         || screen_size.width != size.width
-        || screen_size.height != mask_height(size.height)
+        || screen_size.height != screen_texture_rows(size.height)
     {
         return;
     }

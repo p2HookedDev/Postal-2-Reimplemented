@@ -22,7 +22,6 @@ pub struct FontCharacter {
 }
 
 impl Font {
-    /// An empty glyph is returned too: it draws nothing but still takes its spacing.
     pub fn character(&self, c: char) -> Option<&FontCharacter> {
         let code = u16::try_from(u32::from(c)).ok()?;
         let index = if self.is_remapped {

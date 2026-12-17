@@ -18,15 +18,15 @@ pub type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainLayers>;
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerrainPassLayer {
     pub texture: Handle<Image>,
-    pub alpha_map: Handle<Image>,
-    pub matrix: [[f32; 4]; 4],
+    pub(crate) alpha_map: Handle<Image>,
+    pub(crate) matrix: [[f32; 4]; 4],
 }
 
 pub(crate) fn one_pass(layers: usize, shader_layers: bool) -> bool {
     (1..=MAX_LAYERS).contains(&layers) && !shader_layers
 }
 
-pub fn bevy_uv_rows(matrix: &[[f32; 4]; 4], center: Vec3) -> [Vec4; 2] {
+pub(crate) fn bevy_uv_rows(matrix: &[[f32; 4]; 4], center: Vec3) -> [Vec4; 2] {
     [0, 1].map(|c| {
         let row = Vec3::from(p2_bevy_assets::to_bevy([matrix[0][c], matrix[1][c], matrix[2][c]]));
         row.extend(matrix[3][c] + row.dot(center))
@@ -44,7 +44,7 @@ pub struct TerrainParams {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 #[data(100, TerrainParams, binding_array(133))]
-#[bindless(index_table(range(100..142), binding(134)))]
+#[bindless(index_table(range(100..140), binding(134)))]
 #[bind_group_data(SkyKey)]
 pub struct TerrainLayers {
     pub params: TerrainParams,
@@ -99,13 +99,13 @@ pub struct TerrainLayers {
     pub lamp_lists: Handle<ShaderBuffer>,
     #[storage(138, read_only, binding_array(152))]
     pub lamp_states: Handle<ShaderBuffer>,
-    #[storage(141, read_only, binding_array(155))]
+    #[storage(139, read_only, binding_array(153))]
     pub decal_bins: Handle<ShaderBuffer>,
     pub sky: bool,
 }
 
 impl TerrainLayers {
-    pub fn new(layers: &[TerrainPassLayer], center: Vec3) -> Self {
+    pub(crate) fn new(layers: &[TerrainPassLayer], center: Vec3) -> Self {
         let layers = &layers[..layers.len().min(MAX_LAYERS)];
         let mut params = TerrainParams { count: UVec4::new(layers.len() as u32, 0, 0, 0), ..TerrainParams::default() };
         for (k, layer) in layers.iter().enumerate() {
@@ -135,7 +135,7 @@ impl TerrainLayers {
         }
     }
 
-    pub fn in_sky(mut self, (eye, turn): (Vec3, Quat)) -> Self {
+    pub(crate) fn in_sky(mut self, (eye, turn): (Vec3, Quat)) -> Self {
         let turn = Mat3::from_quat(turn);
         self.params.sky_eye = eye.extend(1.0);
         self.params.sky_turn = [turn.x_axis, turn.y_axis, turn.z_axis].map(|column| column.extend(0.0));
@@ -192,7 +192,7 @@ crate::world::shader_layers::layered_material!(
 );
 
 impl TerrainLayer {
-    pub fn new(alpha_map: Handle<Image>, layers: &Layers) -> Self {
+    pub(crate) fn new(alpha_map: Handle<Image>, layers: &Layers) -> Self {
         Self { layers: layers.params, alpha_map: Some(alpha_map), ..Self::default() }.with_images(layers)
     }
 }

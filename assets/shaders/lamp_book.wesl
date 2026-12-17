@@ -54,14 +54,12 @@ struct Quads {
 const BOOK_HEADER_QUADS: u32 = 3u;
 const RECORD_QUADS: u32 = 5u;
 const ZONE_QUADS: u32 = 2u;
-// The states: `eye`, the light size scale, the sun's squares and SERVED_QUAD, then one state a lamp.
 const STATE_QUADS: u32 = 1u;
 const SQUARES_QUAD: u32 = 2u;
 const SQUARE_QUADS: u32 = 4u;
 const SERVED_QUAD: u32 = 50u;
 const LAMP_STATES_QUAD: u32 = 51u;
 
-// A sun square, an orthographic view the atlas holds a tile of; `level` 1 where drawn. Finest first, then the sky's.
 struct SunSquare {
     right: vec3<f32>,
     middle_x: f32,
@@ -88,14 +86,14 @@ struct DecalBins {
 @group(3) @binding(150) var<storage, read> lamp_book_array: binding_array<Quads>;
 @group(3) @binding(151) var<storage, read> lamp_lists_array: binding_array<LampLists>;
 @group(3) @binding(152) var<storage, read> lamp_states_array: binding_array<Quads>;
-@group(3) @binding(155) var<storage, read> decal_bins_array: binding_array<DecalBins>;
+@group(3) @binding(153) var<storage, read> decal_bins_array: binding_array<DecalBins>;
 }
 
 @if(!BINDLESS && !LAMP_PASS_BINDINGS) {
 @group(3) @binding(136) var<storage, read> lamp_book_data: Quads;
 @group(3) @binding(137) var<storage, read> lamp_lists_data: LampLists;
 @group(3) @binding(138) var<storage, read> lamp_states_data: Quads;
-@group(3) @binding(141) var<storage, read> decal_bins_data: DecalBins;
+@group(3) @binding(139) var<storage, read> decal_bins_data: DecalBins;
 }
 
 @if(LAMP_PASS_BINDINGS) {
@@ -106,9 +104,9 @@ struct DecalBins {
 @group(1) @binding(13) var<storage, read> pass_lamp_states: Quads;
 }
 
-@if(P2_PARTICLE_LEVELS) {
-@group(3) @binding(142) var particle_pool: texture_2d<f32>;
-@group(3) @binding(143) var particle_pool_sampler: sampler;
+@if(P2_PARTICLE_LAMPS) {
+@group(3) @binding(142) var particle_atlas: texture_2d<f32>;
+@group(3) @binding(143) var particle_atlas_sampler: sampler;
 }
 
 struct Book {
@@ -126,9 +124,9 @@ fn bound_book(size: vec2<f32>) -> Book {
     return Book(0u, 0u, 0u, 0u, 0u, 0u, size.x, size.y);
 }
 
-@if(P2_PARTICLE_LEVELS)
+@if(P2_PARTICLE_LAMPS)
 fn particle_book() -> Book {
-    return bound_book(vec2<f32>(textureDimensions(particle_pool)));
+    return bound_book(vec2<f32>(textureDimensions(particle_atlas)));
 }
 
 fn book_of(in: VertexOutput) -> Book {
@@ -138,7 +136,7 @@ fn book_of(in: VertexOutput) -> Book {
     let sampling = material_indices[slot].occlusion_sampler;
     let size = vec2<f32>(textureDimensions(bindless_textures_2d[atlas]));
 @if(TERRAIN_INDICES) {
-    return Book(terrain_indices[slot][36], terrain_indices[slot][37], terrain_indices[slot][38], terrain_indices[slot][41], atlas, sampling, size.x, size.y);
+    return Book(terrain_indices[slot][36], terrain_indices[slot][37], terrain_indices[slot][38], terrain_indices[slot][39], atlas, sampling, size.x, size.y);
 }
 @else {
     return Book(layer_indices[slot].lamp_book, layer_indices[slot].lamp_lists, layer_indices[slot].lamp_states, layer_indices[slot].decal_bins, atlas, sampling, size.x, size.y);
@@ -192,7 +190,6 @@ fn lamp_spot_scale(book: Book, lamp: u32) -> f32 {
     return bitcast<f32>(book_quad(book, BOOK_HEADER_QUADS + RECORD_QUADS * lamp + 2u).w);
 }
 
-// The spot axis in xyz, its offset in w.
 fn lamp_spot(book: Book, lamp: u32) -> vec4<f32> {
     return vec4(bitcast<vec3<f32>>(book_quad(book, BOOK_HEADER_QUADS + RECORD_QUADS * lamp + 2u).xyz), bitcast<f32>(book_quad(book, BOOK_HEADER_QUADS + RECORD_QUADS * lamp + 3u).x));
 }
@@ -201,7 +198,6 @@ fn lamp_source_size(book: Book, lamp: u32) -> f32 {
     return bitcast<f32>(book_quad(book, BOOK_HEADER_QUADS + RECORD_QUADS * lamp + 3u).y);
 }
 
-// `owner`: the lamp whose tiles hold the shadow, itself or its fixture's brightest.
 struct LampShadow {
     size: f32,
     reach: f32,
@@ -236,13 +232,8 @@ fn sun_square(book: Book, square: u32) -> SunSquare {
     return SunSquare(a.xyz, a.w, b.xyz, b.w, c.xyz, c.w, bitcast<f32>(d.x), d.y);
 }
 
-fn atlas_lamps(book: Book) -> bool {
-    return state_quad(book, SERVED_QUAD).y != 0u;
-}
-
-// 0 where `lamp` is the giant lamp, whose windows' records follow the sun's squares; 1 where it is not.
 fn giant_of(book: Book, lamp: u32) -> u32 {
-    let giants = state_quad(book, SERVED_QUAD).w;
+    let giants = state_quad(book, SERVED_QUAD).z;
     return select(1u, 0u, giants == lamp + 1u);
 }
 
@@ -257,10 +248,10 @@ fn giant_window(book: Book, square: u32) -> GiantWindow {
 }
 
 fn sun_tiles(book: Book) -> u32 {
-    return state_quad(book, SERVED_QUAD).z;
+    return state_quad(book, SERVED_QUAD).y;
 }
 
-fn pool_serves_sun(book: Book) -> bool {
+fn sun_tiles_drawn(book: Book) -> bool {
     return state_quad(book, SERVED_QUAD).x != 0u;
 }
 
@@ -272,7 +263,6 @@ fn lamp_fade(book: Book, lamp: u32) -> f32 {
     return bitcast<f32>(state_quad(book, LAMP_STATES_QUAD + STATE_QUADS * lamp).x);
 }
 
-// Corner in atlas texels and face side; a side of 0 where the lamp holds none.
 fn lamp_tile(book: Book, lamp: u32) -> vec3<u32> {
     let quad = state_quad(book, LAMP_STATES_QUAD + STATE_QUADS * lamp);
     return vec3(quad.z & 0xffffu, quad.z >> 16u, quad.w);

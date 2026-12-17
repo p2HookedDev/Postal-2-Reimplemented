@@ -11,7 +11,6 @@ pub(crate) struct HeardSound {
     pub(crate) id: i32,
     /// Volume, radius as given, pitch.
     pub(crate) parameters: Vector,
-    /// 0 reads as the default radius.
     pub(crate) radius: f32,
     pub(crate) attenuate: bool,
     pub(crate) allow_pause: bool,
@@ -69,7 +68,6 @@ impl<L: LoaderRef> Vm<L> {
         self.store.read_or(player, classes::Controller::Pawn, None).filter(usable).unwrap_or(player)
     }
 
-    /// Only an empty `ViewTarget` is filled and kept; a set one is returned even when destroyed, as retail does.
     pub(crate) fn view_target(&mut self, player: ObjectId) -> ObjectId {
         if let Some(target) = self.store.read_or(player, classes::PlayerController::ViewTarget, None) {
             return target;

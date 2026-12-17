@@ -33,7 +33,7 @@ use crate::effects::particle_frame::{Blast, DrawnParticles};
 use crate::effects::particle_throw::next_unit;
 use crate::gpu::shaders::{add_shaders, stage_defs};
 use crate::gpu::slot_buffer::SlotBuffer;
-use crate::lighting::lamps::{PoolBound, PoolReads, follow_pool};
+use crate::lighting::lamps::{LampReadsBound, LampReads, follow_lamp_reads};
 use crate::world::terrain_material::TERRAIN_INDICES;
 
 const PIECES_PER_LEVEL: usize = 64;
@@ -70,7 +70,7 @@ const EMBER: Vec3 = Vec3::new(1.0, 0.15, 0.05);
 pub struct DebrisPlugin;
 
 #[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct DebrisSystems;
+pub(crate) struct DebrisSystems;
 
 impl Plugin for DebrisPlugin {
     fn build(&self, app: &mut App) {
@@ -81,7 +81,7 @@ impl Plugin for DebrisPlugin {
         let mut debris = Debris::default();
         debris.loose.tints.upload(&mut app.world_mut().resource_mut::<Assets<ShaderBuffer>>());
         app.add_plugins(MaterialPlugin::<ExtendedMaterial<StandardMaterial, DebrisTint>>::default());
-        follow_pool::<ExtendedMaterial<StandardMaterial, DebrisTint>>(app);
+        follow_lamp_reads::<ExtendedMaterial<StandardMaterial, DebrisTint>>(app);
         app.init_resource::<PieceBirths>().insert_resource(debris).add_systems(
             PostUpdate,
             (
@@ -95,7 +95,7 @@ impl Plugin for DebrisPlugin {
 
 /// The shadow atlas rides in the occlusion slot; the index table is laid out as the terrain's.
 #[derive(Asset, AsBindGroup, Reflect, Clone)]
-#[bindless(index_table(range(100..142), binding(134)))]
+#[bindless(index_table(range(100..140), binding(134)))]
 struct DebrisTint {
     #[storage(100, read_only, binding_array(101))]
     tints: Handle<ShaderBuffer>,
@@ -105,12 +105,12 @@ struct DebrisTint {
     lamp_states: Handle<ShaderBuffer>,
 }
 
-impl PoolBound for ExtendedMaterial<StandardMaterial, DebrisTint> {
-    fn pool_reads(&self) -> PoolReads {
-        PoolReads { lists: self.extension.lamp_lists.clone(), states: self.extension.lamp_states.clone(), atlas: self.base.occlusion_texture.clone() }
+impl LampReadsBound for ExtendedMaterial<StandardMaterial, DebrisTint> {
+    fn lamp_reads(&self) -> LampReads {
+        LampReads { lists: self.extension.lamp_lists.clone(), states: self.extension.lamp_states.clone(), atlas: self.base.occlusion_texture.clone() }
     }
 
-    fn bind_pool(&mut self, reads: &PoolReads) {
+    fn bind_lamp_reads(&mut self, reads: &LampReads) {
         (self.extension.lamp_lists, self.extension.lamp_states, self.base.occlusion_texture) = (reads.lists.clone(), reads.states.clone(), reads.atlas.clone());
     }
 }
@@ -544,7 +544,6 @@ fn groups_to_drop(sizes: &[usize], joins: Option<usize>, cap: usize) -> Option<u
     Some(dropped)
 }
 
-/// The level is two-sided here: the BSP's triangles are not wound toward the open side.
 fn world_around(triangles: Vec<[[f32; 3]; 3]>) -> World {
     let mut world = World::with_threads(Vector::new(0.0, 0.0, -GRAVITY), 1);
     if !triangles.is_empty() {

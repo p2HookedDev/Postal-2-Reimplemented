@@ -25,7 +25,7 @@ use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::render::view::{DebandDither, Msaa, Tonemapping};
 use p2_host::settings::{MODERN_GRAPHICS, MODERN_LIQUIDS, Settings};
 use p2_math::Vector;
-use p2_render::MainPassExtraSystems;
+use p2_render::FrameSteps;
 use p2_render::world::frame_facts::FrameFacts;
 use p2_render::effects::liquids::LiquidsPlugin;
 use p2_render::effects::liquids::kicks::{Kick, THROWN};
@@ -59,7 +59,7 @@ fn rendering(eye: Transform, game_step: f32) -> (App, Arc<Mutex<Vec<u8>>>, Entit
     app.insert_resource(DrawnParticles::default());
     app.sub_app_mut(RenderApp).configure_sets(
         Core3d,
-        MainPassExtraSystems::Liquids.in_set(Core3dSystems::MainPass).after(main_opaque_pass_3d).before(main_transparent_pass_3d),
+        FrameSteps::Liquids.in_set(Core3dSystems::MainPass).after(main_opaque_pass_3d).before(main_transparent_pass_3d),
     );
     app.finish();
     app.cleanup();

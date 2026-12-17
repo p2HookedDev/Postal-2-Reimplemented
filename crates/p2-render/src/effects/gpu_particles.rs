@@ -35,7 +35,7 @@ use bevy::time::Time;
 use p2_bevy_assets::to_bevy;
 use p2_host::settings::{ModernLevel, Settings, modern_on, modern_turned_off};
 
-use crate::MainPassExtraSystems;
+use crate::FrameSteps;
 use crate::gpu::stage_encoder::{AfterOpaque, StageEncoder};
 use crate::world::components::SceneView;
 use crate::effects::debris::PieceBirths;
@@ -44,9 +44,10 @@ use crate::effects::liquids::LiquidSpray;
 use crate::effects::particle_draw::{ParticleDrawSystems, ParticleDraws, draw_particles};
 use crate::lighting::lamps::{LampAtlas, add_fallback};
 use crate::effects::particle_frame::{Blast, DrawnParticles, push_from_person_hits};
-use crate::effects::particle_material::PARTICLE_LEVELS;
+use crate::effects::particle_material::PARTICLE_LAMPS;
 use crate::effects::particle_throw::{Gore, LONGEST_DROPLET_LIFE, Spawner};
-use crate::gpu::screen_pass::{PassView, ViewBindGroups, add_view_pass, follow_view_pass, modern_level, shader_bytes, tag_pass_views};
+use crate::gpu::screen_pass::{PassView, ViewBindGroups, add_view_pass, follow_view_pass, shader_bytes, tag_pass_views};
+use crate::modern::modern_level;
 use crate::gpu::shaders::{add_libraries, add_shaders};
 
 const FILE: &str = "gpu_particles.wesl";
@@ -71,7 +72,6 @@ pub(crate) const MIST: f32 = 2.0;
 pub(crate) const UNPUSHED: f32 = 1.0;
 const LIFE_MARGIN: f64 = 1.0;
 
-/// Keeps the frame's alpha, the sun rays' mask.
 pub(crate) const OVER: BlendState = BlendState {
     color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add },
     alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
@@ -80,7 +80,7 @@ pub(crate) const OVER: BlendState = BlendState {
 pub struct GpuParticlesPlugin;
 
 #[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct GpuParticleSystems;
+pub(crate) struct GpuParticleSystems;
 
 impl Plugin for GpuParticlesPlugin {
     fn build(&self, app: &mut App) {
@@ -111,7 +111,7 @@ impl Plugin for GpuParticlesPlugin {
             .init_gpu_resource::<SpecializedRenderPipelines<DropletPipeline>>()
             .add_systems(RenderStartup, init_droplet_pipeline)
             .add_systems(Render, prepare_pools.in_set(RenderSystems::PrepareResources))
-            .add_systems(Core3d, gpu_particles.in_set(MainPassExtraSystems::GpuParticles));
+            .add_systems(Core3d, gpu_particles.in_set(FrameSteps::GpuParticles));
     }
 }
 
@@ -157,7 +157,7 @@ pub(crate) fn pool_size(level: u8) -> u32 {
 #[derive(Component, Debug, Clone, PartialEq, ExtractComponent)]
 #[extract_app(RenderApp)]
 #[extract_component_sync_target((Self, DropletPool))]
-pub struct GpuDroplets {
+pub(crate) struct GpuDroplets {
     pool: u32,
     map: u32,
     seconds: f32,
@@ -243,7 +243,7 @@ fn frame_bytes(seconds: f32, (first, count): (u32, u32), pushes: &[Push]) -> Vec
 }
 
 #[derive(Resource)]
-pub struct DropletPipeline {
+pub(crate) struct DropletPipeline {
     sun_layout: BindGroupLayoutDescriptor,
     simulate_layout: BindGroupLayoutDescriptor,
     draw_layout: BindGroupLayoutDescriptor,
@@ -263,7 +263,7 @@ struct DropletGroups {
 }
 
 #[derive(Component)]
-pub struct DropletPool {
+pub(crate) struct DropletPool {
     buffer: Buffer,
     frame: Buffer,
     draw: CachedRenderPipelineId,
@@ -366,7 +366,7 @@ impl SpecializedRenderPipeline for DropletPipeline {
     type Key = TextureFormat;
 
     fn specialize(&self, format: Self::Key) -> RenderPipelineDescriptor {
-        let shader_defs = vec![PARTICLE_LEVELS.into()];
+        let shader_defs = vec![PARTICLE_LAMPS.into()];
         RenderPipelineDescriptor {
             label: Some(LABEL.into()),
             layout: vec![self.sun_layout.clone(), self.draw_layout.clone(), self.none_layout.clone(), self.levels_layout.clone()],
@@ -398,7 +398,7 @@ fn prepare_pools(
                 label: Some(STEP_LABEL.into()),
                 layout: vec![pipeline.sun_layout.clone(), pipeline.simulate_layout.clone()],
                 shader: DROPLET_SHADER,
-                shader_defs: vec![PARTICLE_LEVELS.into()],
+                shader_defs: vec![PARTICLE_LAMPS.into()],
                 entry_point: Some("simulate".into()),
                 ..Default::default()
             }));
@@ -473,10 +473,10 @@ fn gpu_particles(
         return;
     };
     let texture = |slot: usize| &droplets.textures.get(slot).and_then(|&id| images.get(id)).unwrap_or(&fallback.d2).texture_view;
-    let reads = lamps.map(|lamps| lamps.pool_reads()).unwrap_or_default();
+    let reads = lamps.map(|lamps| lamps.lamp_reads()).unwrap_or_default();
     let buffer = |handle: &Handle<ShaderBuffer>| buffers.get(handle).or_else(|| buffers.get(&Handle::default()));
     let (Some(lists), Some(states)) = (buffer(&reads.lists), buffer(&reads.states)) else { return };
-    let pool_atlas = reads.atlas.as_ref().and_then(|image| images.get(image)).unwrap_or(&fallback.d2);
+    let lamp_atlas = reads.atlas.as_ref().and_then(|image| images.get(image)).unwrap_or(&fallback.d2);
     let device = ctx.render_device();
     let DropletGroups { sun, stepped, shown, none, levels } = &mut *groups;
     let sun = sun.get_or_make(entity, [uniforms, lights_buffer, globals_buffer], || {
@@ -494,15 +494,15 @@ fn gpu_particles(
         )
     });
     let none = none.get_or_make(entity, (), || device.create_bind_group(NONE_LABEL, &cache.get_bind_group_layout(&pipeline.none_layout), &[]));
-    let levels = levels.get_or_make(entity, (pool_atlas.texture_view.id(), [lists.buffer.id(), states.buffer.id()]), || {
+    let levels = levels.get_or_make(entity, (lamp_atlas.texture_view.id(), [lists.buffer.id(), states.buffer.id()]), || {
         device.create_bind_group(
             POOL_LABEL,
             &cache.get_bind_group_layout(&pipeline.levels_layout),
             &BindGroupEntries::with_indices((
                 (137, lists.buffer.as_entire_binding()),
                 (138, states.buffer.as_entire_binding()),
-                (142, &pool_atlas.texture_view),
-                (143, &pool_atlas.sampler),
+                (142, &lamp_atlas.texture_view),
+                (143, &lamp_atlas.sampler),
             )),
         )
     });

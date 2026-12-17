@@ -21,7 +21,6 @@ const SCREEN_SKY_PUBLISHED: u32 = 4u;
 const SCREEN_HEADER: u32 = 5u;
 const SCREEN_HEADER_MARK: f32 = -1.0;
 
-// The marker tells a written header from a material's fallback image while the screen texture is missing.
 fn screen_header(screen: u32) -> u32 {
 @if(BINDLESS && DEPTH_PREPASS) {
     let held = textureLoad(bindless_textures_2d[screen], vec2(SCREEN_HEADER, 0u), 0);
@@ -30,12 +29,9 @@ fn screen_header(screen: u32) -> u32 {
     return 0u;
 }
 
-// How far a blended draw's fragment may lie from the prepass surface at its pixel and still read the screen passes there:
-// a decal or a painted sheet a few units off its wall.
 const SCREEN_PROBE_UNITS: f32 = 2.0;
 const SCREEN_PROBE_SHARE: f32 = 0.005;
 
-// A blended draw reads the screen passes only where it lies on the prepass surface.
 @if(SCREEN_SUN)
 fn on_screen_surface(frag: vec4<f32>) -> bool {
 @if(SCREEN_PROBED && BINDLESS && DEPTH_PREPASS) {

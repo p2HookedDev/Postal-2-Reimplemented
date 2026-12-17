@@ -1,8 +1,3 @@
-//! Bloody footprints and drag smears. A body part carries the blood it took from the layer; a planted foot leaves a
-//! share of it as a print and a dragged body, from its widest part on the floor, as a smear. Both are texture-less
-//! decals that `projector.wesl` draws as blood, drying and fading like the rest of it. Unreal units and axes, as the
-//! movers.
-
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
@@ -22,12 +17,12 @@ use super::kicks::{Kicks, MOST_MOVE, splashed, touched_floor};
 use super::layer::{Floor, LiquidLayer, fluid_life};
 use super::{LiquidMover, LiquidMovers, MoverPart, PlayerBob, Side};
 use crate::effects::wounds::aged_tag;
-use crate::gpu::screen_pass::modern_level;
+use crate::modern::modern_level;
 use crate::world::frame_facts::FrameFacts;
 use crate::world::level_collision::LevelCollision;
 
 const PRINTS_SPAN: &str = "liquids: prints";
-/// Projector bit 31 on BSP, terrain and static meshes (bits 16-18); other bits must match `projector.wesl`.
+/// Projector bit 31 on BSP, terrain and static meshes (bits 16-18); other bits must match `decal_walk.wesl`.
 const PRINT_TAG: u32 = 1 << 31 | 0x7_0000;
 const PRINT_LEFT: u32 = 0x100;
 const PRINT_SMEAR: u32 = 0x200;
@@ -60,7 +55,7 @@ const SOLE_SHARE: f32 = 0.65;
 const PRINT_AHEAD: f32 = 7.0;
 const DECAL_DEPTH: f32 = 8.0;
 
-pub struct PrintsPlugin;
+pub(crate) struct PrintsPlugin;
 
 impl Plugin for PrintsPlugin {
     fn build(&self, app: &mut App) {
@@ -109,7 +104,7 @@ struct Laid {
 }
 
 #[derive(Resource, Default)]
-pub struct Prints {
+pub(crate) struct Prints {
     loads: FxHashMap<u64, Load>,
     parts: FxHashMap<u64, Part>,
     bodies: FxHashMap<u64, Body>,
@@ -649,7 +644,7 @@ mod tests {
 
     #[test]
     fn the_shader_reads_a_prints_tag_as_it_is_written() {
-        let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/projector.wesl"));
+        let shader = crate::gpu::shaders::DECAL_SHADERS;
         let bits = |name: &str| shader_const(shader, name) as u32;
         let names = ["PRINT_LEFT", "PRINT_SMEAR", "PRINT_WET_SHIFT", "PRINT_END_SHIFT", "DRY_SHIFT", "FADE_SHIFT"];
         assert_eq!(names.map(bits), [PRINT_LEFT, PRINT_SMEAR, WET_SHIFT, END_WET_SHIFT, DRY_SHIFT, FADE_SHIFT]);

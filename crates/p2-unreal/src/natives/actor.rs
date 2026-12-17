@@ -180,7 +180,6 @@ pub(super) fn mesh_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Mesh, thi
     Some(value)
 }
 
-/// Retail cycles a colliding actor's collision around the change, so its touches end and begin again.
 fn only_affect_pawns<L: LoaderRef>(vm: &mut Vm<L>, this: ObjectId, only: bool) -> Result<(), Error> {
     let colliding = vm.store.read_or(this, classes::Actor::bCollideActors, false);
     if colliding && only != vm.store.read_or(this, classes::Actor::bOnlyAffectPawns, false) {
@@ -244,7 +243,6 @@ fn set_actor_properties<L: LoaderRef>(vm: &mut Vm<L>, native: group::Placement, 
     if mesh_swap && args.first() == Some(&Value::Object(vm.store.read_or(this, classes::Actor::StaticMesh, None))) {
         return Ok(());
     }
-    // Collision turned off untouches before the flags change, as retail.
     let collided = (native == group::Placement::SetCollision).then(|| vm.store.read_or(this, classes::Actor::bCollideActors, false));
     if let Some(was) = collided {
         let now = match args.first() {

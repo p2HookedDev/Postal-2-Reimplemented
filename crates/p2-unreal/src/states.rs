@@ -9,7 +9,6 @@ use rustc_hash::FxHashSet;
 use crate::interp::Function;
 use crate::{ClassId, Error, Kind, NameId, ObjectId, LoaderRef, Value, Vm, classes};
 
-/// Retail's hard-coded probe names (indices 300 to 363): an event so named reaches only objects probing its bit.
 const PROBE_NAMES: [&str; 64] = [
     "Spawned", "Destroyed", "GainedChild", "LostChild", "Probe4", "Probe5", "Trigger", "UnTrigger", "Timer", "HitWall",
     "Falling", "Landed", "PhysicsVolumeChange", "Touch", "UnTouch", "Bump", "BeginState", "EndState", "BaseChange",
@@ -266,7 +265,6 @@ impl<L: LoaderRef> Vm<L> {
         Ok(found)
     }
 
-    /// Retail objects start without one: script `new` gives none, an actor gets one at spawn or load.
     pub(crate) fn has_state_frame(&self, object: ObjectId) -> bool {
         self.store.is_a(object, Kind::Actor) || self.script.states.framed.contains(&object)
     }

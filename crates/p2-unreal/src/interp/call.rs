@@ -72,7 +72,6 @@ impl<L: LoaderRef> Vm<L> {
             values.push(value);
         }
         let statements = &frame.function.statements;
-        // A native's frame position is the byte after its call, which for a call statement is the next one's start.
         let offset = statements.get(frame.pc + 1).or_else(|| statements.get(frame.pc)).map_or(0, |statement| statement.offset);
         let caller = Caller { this: frame.this, package: frame.function.package, export: frame.function.export, offset };
         let outer = self.script_caller.replace(caller);

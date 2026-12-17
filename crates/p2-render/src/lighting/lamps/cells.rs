@@ -8,50 +8,46 @@ use super::atlas::{FACE_AXES, GUARD_TEXELS, NEAR, face_texels};
 use super::book::{BookData, BookHeader, LampRecord};
 use super::grid::PatchBox;
 use super::{LampFalloff, SOFTER_LIGHT_SIZE};
+use crate::lighting::display_luminance;
 
 const MOST_CELLS: u64 = 1 << 22;
-/// Lamp and cell pairs the lists may keep after the cull: past it the cells grow.
 const MOST_PAIRS: u64 = 1 << 23;
 /// The shader takes a cell's place apart from 10 bits an axis.
 const MOST_CELLS_AN_AXIS: u32 = 1023;
-/// Constants here mirror `lamp_book.wesl`.
 const LOOKUP_OFFSET_TEXELS: f32 = 1.5;
 const LOOKUP_MARGIN_TEXELS: f32 = 4.5;
 const LOOKUP_REACH_TEXELS: f32 = 1.0;
 const DEPTH_STEP: f32 = 0.001;
 const LAMP_SMALLEST: f32 = 0.01;
-const LUMINANCE: [f32; 3] = [0.2126, 0.7152, 0.0722];
 const DIM_SLACK: f32 = 0.9;
 const CELL_SLACK: f32 = 0.5;
 const TILE_TEXELS: usize = 16;
 const BOUND_SLACK: f32 = 1e-4;
 
 pub(super) struct CellLamp<'a> {
-    pub position: [f32; 3],
-    pub falloff: LampFalloff,
-    pub strength: f32,
-    pub shadow_owner: u32,
-    pub shadow: Option<CellShadow<'a>>,
+    pub(crate) position: [f32; 3],
+    pub(crate) falloff: LampFalloff,
+    pub(crate) strength: f32,
+    pub(crate) shadow_owner: u32,
+    pub(crate) shadow: Option<CellShadow<'a>>,
 }
 
 pub(super) struct CellShadow<'a> {
-    pub side: u32,
-    pub reach: f32,
-    pub margin: f32,
-    pub casters: &'a [u32],
+    pub(crate) side: u32,
+    pub(crate) reach: f32,
+    pub(crate) margin: f32,
+    pub(crate) casters: &'a [u32],
 }
 
 impl<'a> CellLamp<'a> {
     pub(super) fn of(record: &LampRecord, unit: u32, casters: Option<&'a [u32]>) -> Self {
-        let strength = record.color.to_array().iter().zip(LUMINANCE).map(|(channel, weight)| channel.max(0.0).sqrt() * weight).sum();
+        let strength = display_luminance(record.color);
         let spot = (record.spot_scale > 0.0).then(|| (record.spot_axis, -record.spot_offset / record.spot_scale));
         let shadow = casters.map(|casters| CellShadow { side: face_texels(unit, record.shadow_reach), reach: record.shadow_reach, margin: SOFTER_LIGHT_SIZE * record.shadow_size, casters });
         Self { position: record.position.to_array(), falloff: LampFalloff { range: record.radius, spot }, strength, shadow_owner: record.shadow_owner, shadow }
     }
 }
 
-/// The zones a lamp reaches as the shader's 256-bit mask: all of them for a lamp with none known, and zone 0, outside
-/// every portal's zones, for every lamp.
 fn zone_mask(zones: &[u8]) -> [u32; 8] {
     if zones.is_empty() {
         return [u32::MAX; 8];
@@ -62,7 +58,6 @@ fn zone_mask(zones: &[u8]) -> [u32; 8] {
     })
 }
 
-/// A counting sort: the items of each bucket lie together, in the order the pairs came.
 #[derive(Default, Debug, PartialEq)]
 pub(super) struct Buckets<T> {
     pub(super) starts: Vec<u32>,
@@ -98,11 +93,11 @@ impl<T: Copy + Default> Buckets<T> {
 
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct LampCells {
-    pub origin: [f32; 3],
-    pub cell: f32,
-    pub dims: [u32; 3],
-    pub lamps: Buckets<u32>,
-    pub in_reach: u64,
+    pub(crate) origin: [f32; 3],
+    pub(crate) cell: f32,
+    pub(crate) dims: [u32; 3],
+    pub(crate) lamps: Buckets<u32>,
+    pub(crate) in_reach: u64,
 }
 
 impl LampCells {
@@ -111,8 +106,6 @@ impl LampCells {
     }
 }
 
-/// The grid covers the lamps' reach within `level`, the level's geometry, grown by a cell: nothing is drawn outside
-/// it, and one far-reaching lamp would otherwise widen every cell and lengthen every list.
 fn grid(lamps: &[CellLamp], level: Option<Bounds>, smallest_cell: f32) -> LampCells {
     let reach = lamps.iter().fold(Bounds::EMPTY, |bounds, lamp| {
         let at = Vector::from(lamp.position);
@@ -155,7 +148,6 @@ impl Cube {
             .iter()
             .map(|corners| std::array::from_fn(|corner| std::array::from_fn(|axis| vertices[corners[corner] as usize][axis] - owner.position[axis])))
             .collect();
-        // Nearest first: the farther ones then find their squares already nearer and skip them.
         triangles.sort_by(|a, b| nearest_corner(a).total_cmp(&nearest_corner(b)));
         for triangle in &triangles {
             for (face, axes) in FACE_AXES.iter().enumerate() {
@@ -225,8 +217,6 @@ fn nearest_corner(triangle: &[[f32; 3]; 3]) -> f32 {
     triangle.iter().map(|&corner| Vec3::from(corner).length_squared()).fold(f32::MAX, f32::min)
 }
 
-/// `squares` holds a depth for each square of `TILE_TEXELS` texels that none of its texels is beyond: a triangle no
-/// nearer than that changes none of them and is skipped there.
 fn draw_triangle(depths: &mut [f32], squares: &mut [f32], side: usize, corners: [[f32; 3]; 3], radius: f32) {
     let half = 0.5 * side as f32;
     let span = half - GUARD_TEXELS;
@@ -285,7 +275,6 @@ fn draw_triangle(depths: &mut [f32], squares: &mut [f32], side: usize, corners: 
             turn > 0.0 || turn == 0.0 && owns_edge
         })
     };
-    // Every point of the triangle lies between these depths; the slack covers the texel depths' rounding.
     let boxed = Vec3::from(std::array::from_fn(|axis| corners.iter().map(|corner| corner[axis].max(0.0)).fold(f32::MAX, f32::min) + corners.iter().map(|corner| corner[axis].min(0.0)).fold(f32::MIN, f32::max)));
     let nearest = (plane.abs() / normal.length()).max(boxed.length()) / radius * (1.0 - BOUND_SLACK);
     let farthest = corners.iter().map(|&corner| Vec3::from(corner).length()).fold(0.0, f32::max) / radius * (1.0 + BOUND_SLACK);
@@ -322,7 +311,6 @@ fn draw_triangle(depths: &mut [f32], squares: &mut [f32], side: usize, corners: 
         if !every_texel_written {
             continue;
         }
-        // A convex shape covering a square's four corner texels covers all of it.
         for tile_x in x0 / tile..=x1 / tile {
             let (left, right) = (tile_x * tile, (tile_x * tile + tile - 1).min(last_texel));
             let (top, bottom) = (tile_y * tile, (tile_y * tile + tile - 1).min(last_texel));
@@ -349,8 +337,6 @@ fn row_guess(edges: &[([f32; 2], [f32; 2], bool)], winding: f32, py: f32) -> (i3
     ((low - 0.5).ceil() as i32, (high - 0.5).floor() as i32)
 }
 
-/// The covered texels of a row from `x0` to `x1`, given that they are one unbroken run (each edge's test is monotone
-/// along the row, in floats too) and a guess at its ends.
 fn row_span(x0: i32, x1: i32, (first, last): (i32, i32), covered: impl Fn(i32) -> bool) -> Option<(i32, i32)> {
     let (first, last) = (first.clamp(x0, x1), last.clamp(x0, x1));
     let (mut first, mut last) = match (covered(first), covered(last)) {
@@ -398,7 +384,6 @@ fn box_reach(lamp: &CellLamp, cube: Option<&Cube>, low: [f32; 3], high: [f32; 3]
         let apart = Vec3::from(lamp.position) - cube.position;
         let (low, high) = (Vec3::from(low) + apart, Vec3::from(high) + apart);
         let farthest = low.abs().max(high.abs()).length();
-        // Past the owner's reach no shadow falls, and a lamp sharing it may light there.
         if farthest >= cube.reach && apart.length() + lamp.falloff.range > cube.reach {
             return true;
         }
@@ -462,7 +447,6 @@ pub(super) fn lamp_cells(vertices: &[[f32; 3]], lamps: &[CellLamp], smallest_cel
     let (mut grid, lit) = loop {
         let grid = grid(lamps, level, cell);
         let kept = AtomicU64::new(0);
-        // Past the budget the pass is given up: the cells grow and it runs again.
         let lit = super::on_threads(lamps.len(), |owner| {
             if kept.load(Ordering::Relaxed) > MOST_PAIRS {
                 return Vec::new();
@@ -494,7 +478,6 @@ pub(super) fn lamp_cells(vertices: &[[f32; 3]], lamps: &[CellLamp], smallest_cel
             let most = brightest.entry(owner(lamp)).or_insert(light);
             *most = most.max(light);
         }
-        // Brightest first, the lamps sharing a shadow together at their brightest one's place: the shader reads it once.
         listed.sort_by(|a, b| brightest[&owner(b.0)].total_cmp(&brightest[&owner(a.0)]).then(owner(a.0).cmp(&owner(b.0))).then(b.1.total_cmp(&a.1)));
     }
     grid.in_reach = lit.iter().flatten().map(|(.., in_reach)| in_reach).sum();
@@ -507,7 +490,6 @@ pub(super) const DECAL_BIN_ROWS: u32 = 257;
 /// wgpu's default largest storage binding, 128 MiB.
 pub(super) const MOST_BOOK_WORDS: usize = (1 << 27) / 4;
 const PATCH_BACK_ZONE_SHIFT: u32 = 8;
-/// The cells keep their lists in blocks of this many a side; a block listing no lamp takes one word.
 pub(super) const CELL_BLOCK: u32 = 4;
 const BLOCK_CELLS: u32 = CELL_BLOCK * CELL_BLOCK * CELL_BLOCK;
 
@@ -566,6 +548,7 @@ pub(super) fn book_data(cells: &LampCells, records: &[LampRecord], surfaces: &[[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lighting::LUMINANCE;
 
     #[test]
     fn a_rows_span_is_its_covered_run_whatever_the_guess() {
@@ -729,7 +712,7 @@ mod tests {
             cone = share * share;
         }
         let shown = record.color.map(f32::sqrt) * ((1.0 - x2 * (3.0 - 2.0 * x2.sqrt())) * cone);
-        shown.dot(Vec3::from(LUMINANCE))
+        shown.dot(LUMINANCE)
     }
 
     const LAMP_AT: Vec3 = Vec3::new(30.0, -20.0, 10.0);

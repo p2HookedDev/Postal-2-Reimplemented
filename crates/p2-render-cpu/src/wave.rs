@@ -2,7 +2,6 @@ use p2_assets::WetParams;
 
 use crate::procedural::WaterSim;
 
-// Retail never fills a wave texture's render table, so every texel it draws is palette index 0 (unverified: transient fields start zeroed).
 const RENDER_TABLE: [u8; 1024] = [0; 1024];
 
 impl WaterSim {

@@ -26,7 +26,6 @@ pub(crate) fn slot_of_layers(layers: &RenderLayers) -> Option<usize> {
     OVERLAY_LAYERS.iter().position(|&layer| layers.intersects(&RenderLayers::layer(layer)))
 }
 
-/// 2D painted before a slot must land under it, so the HUD carries only the slots from the last such one on.
 pub(crate) fn overlay_routes(shown: usize, canvas_below: [bool; SLOTS], hud_carries: bool) -> [usize; SLOTS] {
     let shown = shown.min(SLOTS);
     let first = (0..shown).rfind(|&slot| canvas_below[slot]).unwrap_or(0);

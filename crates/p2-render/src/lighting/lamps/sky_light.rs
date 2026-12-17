@@ -2,8 +2,7 @@ use std::sync::Arc;
 
 use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::{AssetId, Handle};
-use bevy::core_pipeline::core_3d::main_opaque_pass_3d;
-use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
+use bevy::core_pipeline::schedule::Core3d;
 use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{Commands, Component, Has, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
@@ -25,12 +24,13 @@ use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSy
 use bevy::shader::Shader;
 use p2_host::settings::{ModernLevel, Settings};
 
-use super::screen_ao::{StepPipeline, UNFILTERED, shade_ao, written};
-use super::shadow_mask::ScreenTexture;
-use crate::MainPassExtraSystems;
-use crate::gpu::screen_pass::{PassUniforms, PassView, ViewBindGroups, add_view_pass, follow_view_pass, mip_view, modern_level, tag_pass_views};
+use super::screen_texture::{StepPipeline, UNFILTERED, written};
+use super::screen_texture::ScreenTexture;
+use crate::FrameSteps;
+use crate::gpu::screen_pass::{PassUniforms, PassView, ViewBindGroups, add_view_pass, follow_view_pass, mip_view, tag_pass_views};
+use crate::modern::modern_level;
 use crate::gpu::shaders::add_shaders;
-use crate::gpu::stage_encoder::{AfterOpaque, BeforeMain, BeforeMainPasses, StageEncoder};
+use crate::gpu::stage_encoder::{AfterOpaque, BeforeMain, StageEncoder};
 use crate::world::components::SceneView;
 use crate::world::view::ShownScene;
 use crate::world::world_pass::WorldCamera;
@@ -56,6 +56,7 @@ pub(super) struct SkyLightPlugin;
 
 impl Plugin for SkyLightPlugin {
     fn build(&self, app: &mut App) {
+        crate::gpu::stage_encoder::build(app);
         add_shaders(app, [FILE]);
         add_view_pass::<SkyLight>(app);
         app.add_systems(PostUpdate, follow_sky_light_settings.after(tag_pass_views));
@@ -67,8 +68,8 @@ impl Plugin for SkyLightPlugin {
             .add_systems(
                 Core3d,
                 (
-                    publish_sky.in_set(BeforeMainPasses).after(shade_ao),
-                    capture_sky.in_set(Core3dSystems::MainPass).after(main_opaque_pass_3d).before(MainPassExtraSystems::Bounce),
+                    publish_sky.in_set(FrameSteps::SkyPublish),
+                    capture_sky.in_set(FrameSteps::SkyCapture),
                 ),
             );
     }

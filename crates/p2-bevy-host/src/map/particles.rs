@@ -404,11 +404,9 @@ fn update_particles(t: &mut ParticleParams) {
         p.peak = p.peak.max(live);
         sync_disabled(p, &actor.emitters_disabled);
         (p.fluid, p.burning) = (FluidType::from_byte(world.natives.read(p.actor, Fluid::MyType)), world.natives.read(p.actor, Fluid::bOnFire));
-        // The game's tick keeps an ended emitter whose AutoDestroy a script turned off first.
         if p.removal == Removal::Asked && !p.simulation.settings().auto_destroy {
             p.removal = Removal::Running;
         }
-        // An emitter without particles counts as drawn, or it would never spawn (retail's rule unverified).
         set_overlay(&mut t.zones, p, actor.attachment.as_ref().and_then(|attachment| overlay_slot(world, canvas, attachment.base)));
         let turn = emitter_turn(world.place(p.actor), actor, world.natives.read(p.actor, p2_unreal::classes::Actor::Velocity), step, shown);
         let turn = if p.removal == Removal::Asked { Turn { step: None, hidden: true, ..turn } } else { turn };

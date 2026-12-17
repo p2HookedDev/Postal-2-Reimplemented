@@ -79,7 +79,7 @@ impl PendingAssets {
         handle
     }
 
-    pub fn reserve_image(&self) -> Handle<Image> {
+    pub(crate) fn reserve_image(&self) -> Handle<Image> {
         self.image_ids.reserve_handle().typed::<Image>()
     }
 

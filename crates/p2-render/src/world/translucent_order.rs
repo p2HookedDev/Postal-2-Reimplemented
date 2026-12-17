@@ -25,13 +25,13 @@ use crate::world::level_collision::LevelCollision;
 use crate::world::view::{SKY_LAYER, ShownScene};
 
 #[derive(Component, Clone, Copy, PartialEq, Debug)]
-pub struct SortedBspNode {
+pub(crate) struct SortedBspNode {
     node: usize,
     plane: Vec4,
 }
 
 impl SortedBspNode {
-    pub fn new(node: usize, plane: [f32; 4], center: Vec3) -> Self {
+    pub(crate) fn new(node: usize, plane: [f32; 4], center: Vec3) -> Self {
         let normal = Vec3::from(to_bevy([plane[0], plane[1], plane[2]]));
         Self { node, plane: normal.extend(plane[3] - normal.dot(center)) }
     }

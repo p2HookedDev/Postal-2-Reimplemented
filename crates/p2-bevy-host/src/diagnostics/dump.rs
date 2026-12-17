@@ -90,7 +90,6 @@ pub(super) fn advance_dump(
         show_progress(window.as_mut(), run, shots);
     }
     let hold = run.hold.get_or_insert_with(|| RevealHold::new(DUMP_HOLD_LIMIT));
-    // Waiting draws are not counted: a material that never prepares would hold every shot to the limit.
     if !hold.over_after(time.delta_secs(), compiling.map_or(0, |compiling| compiling.count())) {
         return;
     }

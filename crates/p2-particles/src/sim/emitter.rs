@@ -29,7 +29,6 @@ impl Emitter {
         &mut self.emitters
     }
 
-    /// The last step's decision to destroy the emitter actor, which the game refuses for a static or undeletable one.
     pub fn destroyed(&self) -> bool {
         self.destroyed
     }
@@ -87,7 +86,6 @@ impl Emitter {
         self.tick_colliding(dt, owner, &mut |_, _| None);
     }
 
-    /// The sounds the last tick's collisions played.
     pub fn hit_sounds(&self) -> &[HitSound] {
         &self.hits.sounds
     }

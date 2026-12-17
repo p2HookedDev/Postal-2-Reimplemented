@@ -1,5 +1,3 @@
-//! `STAT` readouts show our engine's own counters where it has a like one, 0 elsewhere.
-
 use crate::classes;
 use crate::native::Field;
 
@@ -182,7 +180,6 @@ const NET: [Section; 1] = [Section {
     ],
 }];
 
-// The word retail's STAT NET toggles is the one the script names bShowAnimStats.
 static READOUTS: [(Field<i32>, &[Section]); 4] = [
     (classes::Engine::bShowRenderStats, &RENDER),
     (classes::Engine::bShowGameStats, &GAME),

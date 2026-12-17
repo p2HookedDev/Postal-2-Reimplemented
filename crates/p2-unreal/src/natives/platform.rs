@@ -106,7 +106,6 @@ const COMMANDS: [(&str, Form, Command); 43] = [
     ("show", Form::Args, Command::Show),
 ];
 
-/// The first entry that matches, in table order, and the text after its word (after the space for `Form::Args`).
 fn console_word(command: &str) -> Option<(Command, &str)> {
     let lower = command.to_ascii_lowercase();
     COMMANDS.iter().find_map(|&(word, form, parsed)| {

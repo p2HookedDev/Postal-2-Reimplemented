@@ -273,7 +273,6 @@ impl<L: LoaderRef> Vm<L> {
         Ok(Some(adjust))
     }
 
-    /// Read after the failed move, which may run script.
     fn raise_to_standing(&mut self, pawn: ObjectId, fallback: impl FnOnce(&Self) -> (f32, f32)) -> Result<Option<f32>, Error> {
         let standing = self.default_collision_size(pawn);
         let adjust = standing.1 - self.store.read_or(pawn, classes::Actor::CollisionHeight, 0.0);

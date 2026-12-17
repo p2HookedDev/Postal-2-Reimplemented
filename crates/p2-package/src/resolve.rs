@@ -92,7 +92,6 @@ pub struct Loader {
     files: FxHashMap<Caseless, PathBuf>,
     system_dir: PathBuf,
     system_ini: PathBuf,
-    /// Each `Paths` entry split at its `*`: the text before it (the whole entry when it has none) and the extension.
     search: Vec<(String, Option<String>)>,
     paths: Vec<String>,
     packages: Vec<Arc<LoadedPackage>>,
@@ -107,8 +106,6 @@ pub fn search_paths(ini: &str) -> Vec<String> {
     Ini::parse(ini).get_all(SYSTEM_SECTION, PATHS_KEY).map(str::to_owned).collect()
 }
 
-/// Retail's system ini, named so even while the file is missing: the `INI=` file, else the one named after the game's
-/// exe. An exe whose ini lists `Paths` comes first, then `Postal2`; with no exe at all the name is `Postal2.ini`.
 pub fn system_ini_path(system_dir: &Path, explicit: Option<&str>) -> PathBuf {
     match explicit {
         Some(name) => system_dir.join(name),
@@ -125,8 +122,6 @@ pub fn system_ini_file(system_dir: &Path, system_ini: &Path, copies: Option<&Pat
     copy.filter(|copy| copy.is_file()).unwrap_or_else(|| system_ini_source(system_dir, system_ini))
 }
 
-/// A System-relative path placed under `mirror`, which stands for the System folder's parent; `None` when the path
-/// leaves that folder or names a drive.
 pub fn mirrored_path(system_dir: &Path, mirror: &Path, path: &str) -> Option<PathBuf> {
     let mut parts = vec![system_dir.file_name()?.to_string_lossy().into_owned()];
     for part in path.split(['/', '\\']) {
@@ -174,8 +169,6 @@ impl Loader {
         Self::open_with_ini(system_dir, system_ini_path(system_dir, None), None, extra)
     }
 
-    /// `copies` mirrors the System folder's parent with the files the game wrote: the system ini is read from there once
-    /// copied, as retail reads the file it writes, and each `Paths` folder's mirror is searched before the folder.
     pub fn open_with_ini(system_dir: &Path, system_ini: PathBuf, copies: Option<&Path>, extra: &[String]) -> Result<Self, ResolveError> {
         let mirror = |path: &str| copies.and_then(|copies| mirrored_path(system_dir, copies, path));
         let file = system_ini_file(system_dir, &system_ini, copies);
@@ -558,7 +551,6 @@ impl LoadedPackage {
             let (export_class, export_class_package) = self.export_class(export);
             let outer_matches = match outer {
                 None => export.package_index == 0,
-                // The engine also accepts a top-level export for a nested import.
                 Some(outer) => export.package_index == 0 || export.package_index == outer as i32 + 1,
             };
             outer_matches

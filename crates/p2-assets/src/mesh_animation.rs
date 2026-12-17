@@ -5,7 +5,6 @@ use crate::Error;
 use crate::pose::{LocalBone, dot};
 use crate::read::{array, invalid, vec3, vec4};
 
-/// Rotation keys: the root bone's quaternion rotates as stored, every other bone's as its conjugate.
 #[derive(Debug, Clone)]
 pub struct MeshAnimation {
     pub version: i32,

@@ -134,11 +134,8 @@ pub const QUERIES: &[&str] = &[
     MODERN_FOOT_PLACEMENT,
     MODERN_HIT_REACTIONS,
     MODERN_LAMP_SIZE,
-    MODERN_TEMPORAL_AA,
     MODERN_LIQUID_FLOW,
     MODERN_LIQUIDS,
-    MODERN_FIRE_VOLUMES,
-    MODERN_VOLUMETRIC_FOG,
     MODERN_GPU_PARTICLES,
     MODERN_TESSELLATION,
     MODERN_PHOTO_ACTIVE,
@@ -224,11 +221,8 @@ pub const MODERN_FADE_IN: &str = "ini:Engine.Engine.RenderDevice ModernFadeIn";
 pub const MODERN_FOOT_PLACEMENT: &str = "ini:Engine.Engine.RenderDevice ModernFootPlacement";
 pub const MODERN_HIT_REACTIONS: &str = "ini:Engine.Engine.RenderDevice ModernHitReactions";
 pub const MODERN_LAMP_SIZE: &str = "ini:Engine.Engine.RenderDevice ModernLampSize";
-pub const MODERN_TEMPORAL_AA: &str = "ini:Engine.Engine.RenderDevice ModernTemporalAA";
 pub const MODERN_LIQUID_FLOW: &str = "ini:Engine.Engine.RenderDevice ModernLiquidFlow";
 pub const MODERN_LIQUIDS: &str = "ini:Engine.Engine.RenderDevice ModernLiquids";
-pub const MODERN_FIRE_VOLUMES: &str = "ini:Engine.Engine.RenderDevice ModernFireVolumes";
-pub const MODERN_VOLUMETRIC_FOG: &str = "ini:Engine.Engine.RenderDevice ModernVolumetricFog";
 pub const MODERN_GPU_PARTICLES: &str = "ini:Engine.Engine.RenderDevice ModernGpuParticles";
 pub const MODERN_TESSELLATION: &str = "ini:Engine.Engine.RenderDevice ModernTessellation";
 pub const MODERN_PHOTO_ACTIVE: &str = "ini:Engine.Engine.RenderDevice ModernPhotoActive";
@@ -290,11 +284,8 @@ pub enum ModernLevel {
     FootPlacement,
     HitReactions,
     LampSize,
-    TemporalAa,
     LiquidFlow,
     Liquids,
-    FireVolumes,
-    VolumetricFog,
     GpuParticles,
     Tessellation,
     PhotoActive,
@@ -320,7 +311,7 @@ pub enum ModernLevel {
 }
 
 impl ModernLevel {
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 52] = [
         Self::Shadows,
         Self::ShadowDistance,
         Self::LampShadows,
@@ -349,11 +340,8 @@ impl ModernLevel {
         Self::FootPlacement,
         Self::HitReactions,
         Self::LampSize,
-        Self::TemporalAa,
         Self::LiquidFlow,
         Self::Liquids,
-        Self::FireVolumes,
-        Self::VolumetricFog,
         Self::GpuParticles,
         Self::Tessellation,
         Self::PhotoActive,
@@ -408,11 +396,8 @@ impl ModernLevel {
             Self::FootPlacement => (MODERN_FOOT_PLACEMENT, 1, 1),
             Self::HitReactions => (MODERN_HIT_REACTIONS, 5, 10),
             Self::LampSize => (MODERN_LAMP_SIZE, 5, 10),
-            Self::TemporalAa => (MODERN_TEMPORAL_AA, 0, 0),
             Self::LiquidFlow => (MODERN_LIQUID_FLOW, 1, 1),
             Self::Liquids => (MODERN_LIQUIDS, 6, 10),
-            Self::FireVolumes => (MODERN_FIRE_VOLUMES, 0, 0),
-            Self::VolumetricFog => (MODERN_VOLUMETRIC_FOG, 0, 0),
             Self::GpuParticles => (MODERN_GPU_PARTICLES, 5, 10),
             Self::Tessellation => (MODERN_TESSELLATION, 1, 1),
             Self::PhotoActive => (MODERN_PHOTO_ACTIVE, 0, 1),
@@ -524,7 +509,6 @@ impl Settings {
     }
 
     pub fn modern_level(&self, level: ModernLevel) -> u8 {
-        // An ini from before the one shadow quality row keeps the higher of its sun and lamp shadow levels.
         if level == ModernLevel::ShadowQuality && self.text(MODERN_SHADOW_QUALITY).trim().is_empty() {
             return self.modern_level(ModernLevel::Shadows).max(self.modern_level(ModernLevel::LampShadows));
         }
@@ -713,11 +697,10 @@ mod tests {
     #[test]
     fn modern_levels_read_numbers_with_the_high_preset_as_default() {
         let high = ModernLevel::ALL.map(|level| with("True", level, "").modern_level(level));
-        assert_eq!(high, [3, 4, 3, 1, 2, 1, 2, 5, 4, 5, 2, 0, 5, 2, 10, 1, 1, 5, 1, 1, 1, 1, 1, 0, 4, 1, 5, 5, 0, 1, 6, 0, 0, 5, 1, 0, 0, 0, 0, 5, 5, 5, 2, 5, 5, 0, 4, 5, 0, 0, 1, 1, 1, 1, 3]);
+        assert_eq!(high, [3, 4, 3, 1, 2, 1, 2, 5, 4, 5, 2, 0, 5, 2, 10, 1, 1, 5, 1, 1, 1, 1, 1, 0, 4, 1, 5, 5, 1, 6, 5, 1, 0, 0, 0, 0, 5, 5, 5, 2, 5, 5, 0, 4, 5, 0, 0, 1, 1, 1, 1, 3]);
         let top = ModernLevel::ALL.map(|level| with("True", level, "99").modern_level(level));
-        assert_eq!(top, [4, 5, 4, 2, 3, 2, 2, 10, 10, 10, 10, 10, 10, 3, 10, 1, 1, 10, 1, 1, 2, 1, 1, 10, 10, 1, 10, 10, 0, 1, 10, 0, 0, 10, 1, 1, 99, 36, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 2, 1, 1, 1, 1, 4]);
+        assert_eq!(top, [4, 5, 4, 2, 3, 2, 2, 10, 10, 10, 10, 10, 10, 3, 10, 1, 1, 10, 1, 1, 2, 1, 1, 10, 10, 1, 10, 10, 1, 10, 10, 1, 1, 99, 36, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 2, 1, 1, 1, 1, 4]);
         assert!(ModernLevel::ALL.iter().all(|&level| with("False", level, "1").modern_level(level) == 0));
-        assert_eq!(with("True", ModernLevel::TemporalAa, "True").modern_level(ModernLevel::TemporalAa), 0);
         assert_eq!(with("True", ModernLevel::Wounds, "False").modern_level(ModernLevel::Wounds), 0);
         assert_eq!(with("True", ModernLevel::Bloom, "7").modern_level(ModernLevel::Bloom), 7);
         assert_eq!(with("True", ModernLevel::Bloom, "0").modern_level(ModernLevel::Bloom), 0);

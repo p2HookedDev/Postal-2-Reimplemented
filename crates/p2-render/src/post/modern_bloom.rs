@@ -2,8 +2,7 @@ use bevy::app::{App, Plugin};
 use bevy::asset::Handle;
 use bevy::camera::Hdr;
 use bevy::core_pipeline::FullscreenShader;
-use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
-use bevy::core_pipeline::tonemapping::tonemapping;
+use bevy::core_pipeline::schedule::Core3d;
 use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{Commands, Component, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::query::QueryItem;
@@ -27,6 +26,7 @@ use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 
+use crate::FrameSteps;
 use crate::gpu::screen_pass::{PassUniforms, ViewBindGroups, filtered_texture_and_sampler, mip_view, screen_pipeline};
 use crate::gpu::shaders::{add_shaders};
 
@@ -56,6 +56,7 @@ pub struct ModernBloomPlugin;
 
 impl Plugin for ModernBloomPlugin {
     fn build(&self, app: &mut App) {
+        crate::gpu::stage_encoder::build(app);
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
@@ -69,19 +70,19 @@ impl Plugin for ModernBloomPlugin {
             .init_gpu_resource::<PassUniforms<BloomStep>>()
             .add_systems(RenderStartup, init_bloom_pipeline)
             .add_systems(Render, (prepare_bloom_views.in_set(RenderSystems::PrepareResources), prepare_bloom_chains.in_set(RenderSystems::PrepareBindGroups)))
-            .add_systems(Core3d, draw_bloom.before(tonemapping).in_set(Core3dSystems::PostProcess));
+            .add_systems(Core3d, draw_bloom.in_set(FrameSteps::Bloom));
     }
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 #[require(Hdr)]
 pub struct ModernBloom {
-    pub intensity: f32,
-    pub low_frequency_boost: f32,
-    pub low_frequency_boost_curvature: f32,
-    pub high_pass_frequency: f32,
-    pub threshold: f32,
-    pub threshold_softness: f32,
+    pub(crate) intensity: f32,
+    pub(crate) low_frequency_boost: f32,
+    pub(crate) low_frequency_boost_curvature: f32,
+    pub(crate) high_pass_frequency: f32,
+    pub(crate) threshold: f32,
+    pub(crate) threshold_softness: f32,
 }
 
 impl ModernBloom {
@@ -113,14 +114,14 @@ impl ExtractComponent<RenderApp> for ModernBloom {
 }
 
 #[derive(ShaderType, Debug, Clone, Copy, PartialEq)]
-pub struct BloomStep {
+pub(crate) struct BloomStep {
     threshold: Vec4,
     viewport: Vec4,
     blend: f32,
 }
 
 #[derive(Resource)]
-pub struct BloomPipeline {
+pub(crate) struct BloomPipeline {
     down_layout: BindGroupLayoutDescriptor,
     up_layout: BindGroupLayoutDescriptor,
     composite_layout: BindGroupLayoutDescriptor,

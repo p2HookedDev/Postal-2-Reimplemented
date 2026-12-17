@@ -1,4 +1,3 @@
-// Runs on retail's page object, so it may call only functions retail's MenuMain has.
 class ModernMenuMain extends MenuMain;
 
 function AddSocialIcons()

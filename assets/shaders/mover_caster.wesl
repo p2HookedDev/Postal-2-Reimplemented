@@ -1,7 +1,7 @@
 @if(CLIP_DISTANCES) enable clip_distances;
 
-// Matches `page_record` in `lamps/mover_pass.rs`; a sun square's view is orthographic, its `lamp.w` negative.
-struct PageView {
+// Matches `tile_record` in `lamps/atlas_draw.rs`; a sun square's view is orthographic, its `lamp.w` negative.
+struct TileView {
     right: vec4<f32>,
     up: vec4<f32>,
     axis: vec4<f32>,
@@ -10,16 +10,15 @@ struct PageView {
     place: vec4<f32>,
 }
 
-// Matches `body_record`: `cut` is the mask cutoff (x) and the first joint (y).
 struct Body {
     world_from_mesh: mat4x4<f32>,
     cut: vec4<f32>,
 }
 
-const PAGE_BYTES: u32 = 96u;
+const TILE_BYTES: u32 = 96u;
 const BODY_BYTES: u32 = 80u;
 
-@group(0) @binding(0) var<storage, read> pages: array<PageView>;
+@group(0) @binding(0) var<storage, read> tiles: array<TileView>;
 @group(0) @binding(1) var<storage, read> bodies: array<Body>;
 @group(0) @binding(2) var<storage, read> casts: array<vec2<u32>>;
 @group(1) @binding(0) var<storage, read> joints: array<mat4x4<f32>>;
@@ -41,8 +40,8 @@ fn in_atlas(clip: vec4<f32>, place: vec4<f32>) -> vec4<f32> {
     return vec4(clip.xy * place.xy + clip.w * place.zw, clip.zw);
 }
 
-fn placed(page: u32, world: vec3<f32>) -> Output {
-    let caster = pages[page];
+fn placed(tile_at: u32, world: vec3<f32>) -> Output {
+    let caster = tiles[tile_at];
     let from_lamp = world - caster.lamp.xyz;
     let along = dot(from_lamp, caster.axis.xyz) + caster.axis.w;
     var out: Output;
@@ -62,8 +61,8 @@ fn rigid_vertex(@builtin(instance_index) record: u32, @location(0) position: vec
 }
 
 @vertex
-fn static_vertex(@builtin(instance_index) page: u32, @location(0) position: vec3<f32>) -> Output {
-    return placed(page, position);
+fn static_vertex(@builtin(instance_index) tile_at: u32, @location(0) position: vec3<f32>) -> Output {
+    return placed(tile_at, position);
 }
 
 fn skinned(record: u32, position: vec3<f32>, joint_indices: vec4<u32>, joint_weights: vec4<f32>) -> Output {
@@ -127,8 +126,8 @@ fn skinned_masked_vertex(@builtin(instance_index) record: u32, @location(0) posi
 }
 
 @vertex
-fn static_masked_vertex(@builtin(instance_index) page: u32, @location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) cutoff: f32) -> MaskedOutput {
-    return masked(placed(page, position), uv, cutoff);
+fn static_masked_vertex(@builtin(instance_index) tile_at: u32, @location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) cutoff: f32) -> MaskedOutput {
+    return masked(placed(tile_at, position), uv, cutoff);
 }
 
 @fragment
@@ -139,13 +138,13 @@ fn masked_fragment(@location(0) from_lamp: vec3<f32>, @location(1) @interpolate(
     return caster_depth(from_lamp, depth_terms);
 }
 
-fn page_triangle(index: u32) -> vec4<f32> {
+fn tile_triangle(index: u32) -> vec4<f32> {
     return vec4(f32(index & 1u) * 4.0 - 1.0, f32(index >> 1u) * 4.0 - 1.0, 0.0, 1.0);
 }
 
 @vertex
 fn clear_vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
-    return page_triangle(index);
+    return tile_triangle(index);
 }
 
 @if(CLIP_DISTANCES)
@@ -156,12 +155,11 @@ struct ClearOutput {
 
 @if(CLIP_DISTANCES)
 @vertex
-fn placed_clear_vertex(@builtin(vertex_index) index: u32, @builtin(instance_index) page: u32) -> ClearOutput {
-    let clip = page_triangle(index);
-    return ClearOutput(in_atlas(clip, pages[page].place), tile_bounds(clip));
+fn placed_clear_vertex(@builtin(vertex_index) index: u32, @builtin(instance_index) tile_at: u32) -> ClearOutput {
+    let clip = tile_triangle(index);
+    return ClearOutput(in_atlas(clip, tiles[tile_at].place), tile_bounds(clip));
 }
 
-// The largest R16F: no caster, past any depth a tile stores, a window's reaching past 1 included.
 @fragment
 fn clear_fragment() -> @location(0) vec4<f32> {
     return vec4(65504.0);

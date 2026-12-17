@@ -1,12 +1,8 @@
-use bevy::anti_alias::contrast_adaptive_sharpening::cas;
-use bevy::anti_alias::fxaa::fxaa;
-use bevy::anti_alias::smaa::smaa;
 use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::Handle;
 use bevy::camera::{Camera, CameraUpdateSystems, Projection};
 use bevy::core_pipeline::FullscreenShader;
-use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
-use bevy::core_pipeline::tonemapping::tonemapping;
+use bevy::core_pipeline::schedule::Core3d;
 use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{Commands, Component, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
@@ -16,25 +12,28 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, ColorTargetState, ColorWrites, FilterMode, PipelineCache, RenderPipelineDescriptor,
-    Sampler, SamplerDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat, TextureViewId, binding_types,
+    Sampler, SamplerDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline, TextureFormat, TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::FallbackImageZero;
 use bevy::render::view::ViewTarget;
-use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::{RenderApp, RenderStartup};
 use bevy::shader::Shader;
 use bevy::transform::TransformSystems;
 use bevy::transform::components::GlobalTransform;
 
+use crate::FrameSteps;
 use crate::world::components::{SceneView, SunShadow};
 use crate::post::sun_shafts::{SunShafts, SunShaftsPlugin, SunShaftsView};
 use crate::gpu::screen_pass::{
-    PassPipelineId, PassUniformOffset, PassUniforms, ScreenStep, ViewBindGroups, filtered_texture_and_sampler, follow_view_pass, prepare_pass_pipelines, prepare_pass_uniforms,
+    PassPipelineId, PassUniformOffset, PassUniforms, ScreenStep, ViewBindGroups, filtered_texture_and_sampler, follow_view_pass,
     screen_pipeline,
 };
 use p2_host::settings::{NEUTRAL_LEVEL, ModernLevel, Settings};
 use crate::gpu::shaders::{add_libraries, add_shaders};
 use crate::gpu::stage_encoder::{AfterTonemap, StageEncoder};
+use crate::lighting::LUMINANCE;
+use crate::gpu::screen_pass::add_screen_pass;
 
 const FILE: &str = "tone.wesl";
 const LABEL: &str = "tone";
@@ -55,13 +54,10 @@ impl Plugin for TonePlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
+        add_screen_pass::<ToneEffects, TonePipeline>(render_app);
         render_app
-            .init_gpu_resource::<PassUniforms<ToneEffects>>()
-            .init_gpu_resource::<SpecializedRenderPipelines<TonePipeline>>()
             .add_systems(RenderStartup, init_tone_pipeline)
-            .add_systems(Render, prepare_pass_pipelines::<ToneEffects, TonePipeline>.in_set(RenderSystems::Prepare))
-            .add_systems(Render, prepare_pass_uniforms::<ToneEffects>.in_set(RenderSystems::PrepareResources))
-            .add_systems(Core3d, draw_tone.in_set(Core3dSystems::PostProcess).after(tonemapping).before(fxaa).before(smaa).before(cas));
+            .add_systems(Core3d, draw_tone.in_set(FrameSteps::Tone));
     }
 }
 
@@ -77,7 +73,6 @@ pub(crate) struct ToneEffects {
 }
 
 const WARMTH_PER_LEVEL: Vec3 = Vec3::new(0.03, 0.0, -0.04);
-const LUMINANCE: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 
 pub(crate) fn white_balance(warmth: f32) -> Vec3 {
     let gains = Vec3::ONE + WARMTH_PER_LEVEL * warmth;
@@ -209,7 +204,7 @@ pub(crate) fn draw_tone(
     let diagnostics = diagnostics.as_deref();
     let encoder = stage.encoder(ctx.render_device());
     let span = diagnostics.time_span(encoder, LABEL);
-    ScreenStep { label: LABEL, pipeline: render_pipeline, bind_group }.record(ctx.render_device(), encoder, post.destination, None, offset.0);
+    ScreenStep { label: LABEL, pipeline: render_pipeline, bind_group }.record(ctx.render_device(), encoder, &[post.destination], None, offset.0);
     span.end(encoder);
 }
 

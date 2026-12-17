@@ -34,7 +34,6 @@ const FLUID_HIT: [Slot; 6] = [Slot::Any, Slot::Any, Slot::Any, Slot::Vector, Slo
 const BODY_LOCATION: [Slot; 6] = [Slot::Any, Slot::Any, Slot::Vector, Slot::Any, Slot::Any, Slot::Any];
 const GROUND_SPEED: [Slot; 1] = [Slot::Number];
 
-// A function named like a hook but declared with other parameters gets no hook.
 fn hook_params<const N: usize>(function: &Function, hook: ScriptHook, slots: [Slot; N]) -> Option<[usize; N]> {
     if function.hook != Some(hook) {
         return None;
@@ -160,7 +159,6 @@ impl<L: LoaderRef> Vm<L> {
             && let Some(params) = hook_params(function, ScriptHook::TakeDamage, TAKE_DAMAGE)
         {
             let values: [Value; 5] = std::array::from_fn(|k| hit_arg(&*self, &args, k, params[k]));
-            // A TakeDamage that calls Super is one hit: only the outermost level reports it.
             if !self.injuries.struck.contains(&victim) {
                 self.hit_seen(victim, &values);
                 self.bolton_struck(victim, &values)?;

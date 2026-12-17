@@ -51,7 +51,6 @@ struct PortalCamera;
 #[derive(Component)]
 struct PortalFill;
 
-/// Retail's stencil allows 8 child scenes a frame, the sky's among them.
 pub(crate) const MAX_CHILD_SCENES: usize = 8;
 
 #[derive(Clone, Copy, Debug)]
@@ -86,12 +85,12 @@ pub struct ChildView {
 #[derive(Component)]
 pub struct ChildScene {
     pub through: Through,
-    pub zone: u8,
-    pub far_zone: u8,
+    pub(crate) zone: u8,
+    pub(crate) far_zone: u8,
     pub min: Vec3,
     pub max: Vec3,
-    pub points: Vec<Vec3>,
-    pub material: Handle<ChildSceneMaterial>,
+    pub(crate) points: Vec<Vec3>,
+    pub(crate) material: Handle<ChildSceneMaterial>,
 }
 
 #[derive(Component, Clone, ExtractComponent)]
@@ -260,7 +259,6 @@ pub(super) fn warped_eye(this_side: [Vector; 4], other_side: [Vector; 4], origin
     Transform::from_translation(position).looking_to(turn(*eye.forward()), turn(*eye.up()))
 }
 
-/// A camera keeps a right-handed frame, so the reflected eye sees the image flipped; the material flips it back.
 fn mirrored_eye(plane: (Vector, f32), origin: Vec3, eye: &Transform) -> Transform {
     let (normal, d) = bevy_plane(plane, origin);
     let reflect = |direction: Vec3| direction - 2.0 * normal.dot(direction) * normal;
@@ -387,7 +385,6 @@ fn aim_child_cameras(
             camera.sub_camera_view = Some(sub);
             camera.viewport = Some(Viewport { physical_position: at, physical_size: part, ..Default::default() });
         }
-        // Bevy sets the aspect from the viewport; the sub view's matrix takes the full size's.
         if let Projection::Perspective(lens) = eye_projection {
             let wanted = PerspectiveProjection { near_clip_plane: view_clip_plane(&scene.through, shown.origin, &placed), ..lens.clone() };
             let same = matches!(&*projection, Projection::Perspective(now) if now.fov == wanted.fov
@@ -446,7 +443,6 @@ fn fill_place(lens: &PerspectiveProjection) -> Transform {
     Transform::from_xyz(0.0, 0.0, -lens.far).with_scale(Vec3::new(high * lens.aspect_ratio, high, 1.0))
 }
 
-/// A clear would wipe the whole window whatever the viewport, so a quad fills the rectangle.
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 fn aim_portal_cameras(
     mut commands: Commands,

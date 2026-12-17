@@ -9,7 +9,6 @@ use crate::{ClassId, Error, LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
 
 const PROCESS_MESSAGE: &str = "Process_Message";
-/// Retail passes a viewport message's type number as its life; console output has type Log, number 760.
 pub(crate) const LOG_MESSAGE_LIFE: f32 = 760.0;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -107,8 +106,6 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// A script class may extend an Engine class only native code declares, so its top loaded class has no parent
-    /// here and the parent its package imports decides.
     pub(crate) fn extends(&self, class: ClassId, which: EngineClass) -> bool {
         let native_parent = || {
             let root = self.store.class(self.store.ancestors(class).last()?);

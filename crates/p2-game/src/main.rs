@@ -18,7 +18,6 @@ use p2_bevy_host::P2EnginePlugins;
 use p2_bevy_host::diagnostics::{P2DiagnosticsPlugins, log_plugin, start_diagnostics};
 use p2_bevy_host::map::MapLoadPlugin;
 use p2_render::gpu::mesh_index::MeshIndexPlugin;
-// Links our crates from their DLLs instead of into the exe.
 use p2_dylib_engine as _;
 
 fn main() {

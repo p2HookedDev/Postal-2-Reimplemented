@@ -219,7 +219,6 @@ fn step_layer(
     let reach = frame.reach.and_then(|id| storage.get(id)).map_or_else(|| buffers.spare_reach.clone(), |gpu| gpu.buffer.clone());
     let atlas = frame.atlas.and_then(|id| images.get(id));
     let ran_with = atlas.map(|atlas| (reach.id(), atlas.texture_view.id()));
-    // The reach buffer stays uncleared so its readback keeps the last tag and the CPU takes nothing twice.
     if ran_with.is_some() && buffers.ran_with == ran_with && settled(&frame, &buffers.sent) {
         return;
     }

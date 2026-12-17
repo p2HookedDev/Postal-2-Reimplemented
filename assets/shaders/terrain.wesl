@@ -5,7 +5,9 @@ import bevy_pbr::{
         mesh_view_bindings::view,
     },
 };
-import package::p2_render::projector::{cluster_ranges, decal_list, pool_at, pool_mirror, project, wet_color, wet_normal, POOL_EVEN_TONE, TARGET_TERRAIN};
+import package::p2_render::decal_walk::{cluster_ranges, decal_list, TARGET_TERRAIN};
+import package::p2_render::liquid_pool::{pool_at, pool_mirror, wet_color, wet_normal, POOL_EVEN_TONE};
+import package::p2_render::projector::project;
 import package::p2_render::dynamic_light::dynamic_light;
 import package::p2_render::layer_bindings::post_lighting;
 import package::p2_render::modern::with_light;
@@ -161,8 +163,6 @@ fn layer_alpha(in: VertexOutput, k: u32, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<
     return texel.r;
 }
 
-// Modern: a layer is also projected from the two level sides and blended by the normal, so steep ground keeps the
-// texture's proportions instead of stretching it down the slope. Ground up to about 30 degrees takes the top alone.
 const SIDE_SHARPNESS: f32 = 8.0;
 const TOP_ONLY: f32 = 0.98;
 const SIDE_LEAST: f32 = 0.01;
@@ -229,7 +229,6 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
 @if(POOL_MIRROR)
     let mirror = pool_mirror(pool);
     var dynamic = vec3(0.0);
-    // Modern mode leaves dynamic light out of the vertex colours, so the sunless (and sky view) path adds it here.
 @if(!RETAIL_LIGHT)
     if modern_on {
         dynamic = dynamic_light(vertex_output.world_position, normal, ranges);
@@ -237,10 +236,9 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let vertex_light = select(light, min(light + dynamic, vec3(1.0)), any(dynamic > vec3(0.0)));
     var color = vec3(0.0);
     var texture = vec3(0.0);
-    // Modern: the layers' surface is blended first and lit once, adapted from NVForever's terrain.wesl.
+    // Adapted from NVForever's terrain.wesl: the layers' surface is blended first and lit once.
     var surface_color = vec3(0.0);
     var surface_normal = vec3(0.0);
-    // Blended top-down, each layer weighted by the share left uncovered; layers under an opaque one go unsampled.
     var uncovered = 1.0;
 @if(!RETAIL_LIGHT)
     let relief_on = modern && (terrain.count.y & NO_RELIEF) == 0u;

@@ -20,7 +20,7 @@ use bevy::log::info;
 use bevy::material::AlphaMode;
 use bevy::math::{Quat, Vec3};
 use bevy::mesh::Mesh3d;
-use bevy::pbr::{ExtendedMaterial, MaterialExtension, MeshMaterial3d, ScreenSpaceAmbientOcclusion, StandardMaterial};
+use bevy::pbr::{ExtendedMaterial, MaterialExtension, MeshMaterial3d, StandardMaterial};
 use bevy::pbr::wireframe::WireframePlugin;
 use bevy::time::Time;
 use bevy::transform::components::Transform;
@@ -45,7 +45,7 @@ use crate::world::terrain_material::{TerrainLayerMaterial, TerrainMaterial};
 use crate::world::view::ShownScene;
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub enum ModernGraphicsSystems {
+pub(crate) enum ModernGraphicsSystems {
     Apply,
 }
 
@@ -86,11 +86,11 @@ impl Plugin for ModernGraphicsPlugin {
     }
 }
 
-pub const MODERN_ON: u8 = 1;
-pub const NO_RELIEF: u8 = 2;
-pub const NO_GLOSS: u8 = 4;
+pub(crate) const MODERN_ON: u8 = 1;
+pub(crate) const NO_RELIEF: u8 = 2;
+pub(crate) const NO_GLOSS: u8 = 4;
 /// Above the level bits of `level_bits`; read by the materials' pipeline keys, not by the shaders.
-pub const POOL_MIRROR: u16 = 1 << 11;
+pub(crate) const POOL_MIRROR: u16 = 1 << 11;
 
 fn mirror_bit(settings: &Settings) -> u16 {
     let pass = crate::post::reflections::look(settings.modern_level(ModernLevel::Reflections), settings.modern_level(ModernLevel::ReflectionStrength));
@@ -105,7 +105,11 @@ pub(crate) fn light_source(flag: u32) -> crate::gpu::shaders::LightSource {
     if flag & u32::from(MODERN_ON) != 0 { crate::gpu::shaders::LightSource::Modern } else { crate::gpu::shaders::LightSource::Retail }
 }
 
-pub fn modern_flag(settings: &Settings) -> u8 {
+pub(crate) fn modern_level(settings: Option<&Settings>, level: ModernLevel) -> u8 {
+    settings.map_or(0, |settings| settings.modern_level(level))
+}
+
+pub(crate) fn modern_flag(settings: &Settings) -> u8 {
     if !settings.modern_graphics() {
         return 0;
     }
@@ -152,15 +156,13 @@ fn follow_flag<M: ModernFlagged>(
     debug_view: Res<crate::post::debug_view::DebugView>,
     events: Option<Res<Messages<AssetEvent<M>>>>,
     mut cursor: Local<MessageCursor<AssetEvent<M>>>,
-    mut known: Local<usize>,
     mut materials: ResMut<Assets<M>>,
 ) {
     let added: Vec<AssetId<M>> = events.as_deref().map_or_else(Vec::new, |events| {
         cursor.read(events).filter_map(|event| match *event { AssetEvent::Added { id } => Some(id), _ => None }).collect()
     });
     let bits = u32::from(u16::from(modern_flag(&settings)) | level_bits(settings.material_level(), settings.modern_level(ModernLevel::LampSize)) | mirror_bit(&settings) | debug_view.flag_bits());
-    let stale: Vec<_> = if settings.is_changed() || debug_view.is_changed() || materials.len() != *known {
-        *known = materials.len();
+    let stale: Vec<_> = if settings.is_changed() || debug_view.is_changed() {
         materials.iter().filter(|(_, material)| material.flag() != bits).map(|(id, _)| id).collect()
     } else {
         added.into_iter().filter(|&id| materials.get(id).is_some_and(|material| material.flag() != bits)).collect()
@@ -199,7 +201,6 @@ pub fn apply(
         if !view {
             continue;
         }
-        // The HUD camera finishes every frame the world camera draws, so the world's own copy to the window is drawn over.
         let skips = !huds.is_empty();
         let replaces = !skips && settings.modern_graphics();
         let output = (matches!(shown.output_mode, CameraOutputMode::Skip), matches!(shown.output_mode, CameraOutputMode::Write { blend_state: Some(_), .. }));
@@ -222,8 +223,7 @@ pub fn apply(
         } else {
             camera.remove::<ContrastAdaptiveSharpening>();
         }
-        let temporal = settings.modern_level(ModernLevel::TemporalAa) > 0;
-        match if temporal { 0 } else { settings.modern_level(ModernLevel::AntiAliasing) } {
+        match settings.modern_level(ModernLevel::AntiAliasing) {
             1 => camera.remove::<Smaa>().insert(Fxaa::default()),
             2 => camera.remove::<Fxaa>().insert(Smaa { preset: SmaaPreset::High }),
             _ => camera.remove::<(Fxaa, Smaa)>(),
@@ -231,11 +231,10 @@ pub fn apply(
         let indirect = settings.modern_level(ModernLevel::Indirect);
         let reads_normals = settings.modern_level(ModernLevel::Reflections) > 0 || crate::lighting::bounce::strength(indirect).is_some() || crate::lighting::lamps::sky_light_on(indirect);
         if reads_normals || ao > 0 || contact > 0 {
-            camera.insert((DepthPrepass, NormalPrepass)).remove::<ScreenSpaceAmbientOcclusion>();
+            camera.insert((DepthPrepass, NormalPrepass));
         } else {
-            camera.remove::<(ScreenSpaceAmbientOcclusion, NormalPrepass)>();
+            camera.insert(DepthPrepass).remove::<NormalPrepass>();
         }
-        camera.insert(DepthPrepass);
         let current = layers.cloned().unwrap_or_default();
         let wanted = if settings.modern_graphics() { current.clone().with(SUN_VIEW_LAYER) } else { current.clone().without(SUN_VIEW_LAYER) };
         if wanted != current {
@@ -246,7 +245,6 @@ pub fn apply(
 
 const BLOOM_PER_LEVEL: f32 = 0.03;
 const BLOOM_BOOST_PER_LEVEL: f32 = 0.06;
-// A knee from black lets every pixel feed the glow, which gives the hazy look; a high threshold takes it away.
 const BLOOM_THRESHOLD: (f32, f32) = (0.35, 1.0);
 
 pub fn bloom(level: u8) -> ModernBloom {
@@ -264,18 +262,15 @@ pub fn bloom(level: u8) -> ModernBloom {
 struct FillSun;
 
 #[derive(Component, PartialEq)]
-pub struct StillProp(pub bool);
+pub(crate) struct StillProp(pub bool);
 
 const PROP_SETTLE_SECONDS: f32 = 2.0;
-/// A prop at rest wakes only once it leaves its resting place by more than this: physics settling jitters by less, and
-/// each wake and settle redraws every shadow page it touches.
 const PROP_WAKE_UNITS: f32 = 1.0;
 const PROP_WAKE_RADIANS: f32 = 0.02;
-/// Props the level places in its first moments start at rest, rather than all settling at once two seconds in.
 const PLACED_AT_LOAD_SECONDS: f32 = 1.0;
 
 #[derive(Component)]
-pub struct PropMotion {
+pub(crate) struct PropMotion {
     translation: Vec3,
     rotation: Quat,
     last_moved: f32,
@@ -327,7 +322,6 @@ fn settle(transform: &Transform, motion: &mut PropMotion, still: &mut Mut<StillP
     }
 }
 
-/// The shadow atlas draws the sun's shadows, so Bevy draws no shadow map for it.
 fn sun_light(color: [f32; 3]) -> DirectionalLight {
     let [r, g, b] = color;
     DirectionalLight { color: Color::LinearRgba(LinearRgba::rgb(r, g, b)), illuminance: 1.0, shadow_maps_enabled: false, affects_lightmapped_mesh_diffuse: false, ..DirectionalLight::default() }
@@ -345,28 +339,8 @@ fn sun_place(direction: Vec3) -> Transform {
 
 const NO_SUN_DIRECTION: Vec3 = Vec3::new(-0.458088, -0.814379, -0.356291);
 
-pub(crate) fn finest_half_width(level: u8) -> f32 {
-    match level {
-        4.. => 256.0,
-        2 | 3 => 512.0,
-        _ => 1024.0,
-    }
-}
-
-const MOVER_SHADOW_REACH: f32 = 8192.0;
-
-const SHADOW_REACH: [f32; 5] = [2048.0, 4096.0, 8192.0, 16384.0, 32768.0];
-
 /// Only a tag: `sun_shadow.wesl` tells the sun from the fills by this cascade overlap; Bevy draws no cascade for it.
 pub const SUN_OVERLAP: f32 = 0.1;
-
-pub(crate) fn shadow_reach(level: u8) -> f32 {
-    SHADOW_REACH[usize::from(level.clamp(1, 5) - 1)]
-}
-
-pub(crate) fn sun_caster_reach(settings: &Settings) -> f32 {
-    shadow_reach(settings.modern_level(ModernLevel::ShadowDistance)).min(MOVER_SHADOW_REACH)
-}
 
 const MAX_FILL_SUNS: usize = 4;
 
@@ -468,7 +442,6 @@ fn overlay_light(
     }
 }
 
-/// Our shaders read the zone ambient from the ambient light, so a camera keeping Bevy's default is lit wrong.
 fn follow_view_light(
     mut commands: Commands,
     scenes: Query<(&AmbientLight, Has<Hdr>), (With<SceneView>, Without<OverlayCamera>, Without<ChildCamera>)>,

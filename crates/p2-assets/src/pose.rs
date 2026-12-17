@@ -68,17 +68,14 @@ pub struct MeshDirection {
     pub offset: [f32; 3],
 }
 
-/// The mesh-space axes and position shift that give a bone the world orientation `turn` (scaled by `alpha`).
 pub fn mesh_direction(mesh_to_world: &Frame, turn: [i32; 3], translation: [f32; 3], alpha: f32) -> MeshDirection {
     let turned = Frame::from_rotator(scaled_turn(turn, alpha));
-    // Through the transpose, not the inverse, then renormalized: the bone keeps no scale of its own.
     let axes = turned.axes.map(|axis| Vector::from(mesh_to_world.axes.map(|column| Vector::from(column).dot(Vector::from(axis)))).safe_normal().into());
     let offset = mesh_to_world.inverse().map_or([0.0; 3], |inverse| inverse.transform_vector(translation).map(|c| c * alpha));
     MeshDirection { axes, offset }
 }
 
 pub fn direction_on(directions: &[(usize, MeshDirection)], bone: usize) -> Option<&MeshDirection> {
-    // Directions apply as a bone is chained to its parent, and the root has none.
     if bone == 0 {
         return None;
     }
@@ -91,7 +88,6 @@ pub fn bone_frames(parents: &[usize], local: &[LocalBone], scale: impl Fn(usize)
     frames
 }
 
-/// The one skeletal pose composer: the game's bone queries and the drawn skeleton both come from here.
 pub fn bone_frames_into(parents: &[usize], local: &[LocalBone], scale: impl Fn(usize) -> f32, directions: &[(usize, MeshDirection)], frames: &mut Vec<Frame>) {
     frames.clear();
     for (bone, &(q, position)) in local.iter().enumerate() {
@@ -205,7 +201,6 @@ pub fn turn_local(orientation: [f32; 4], turn: [i32; 3]) -> [f32; 4] {
     multiply(multiply(multiply(about(2, yaw), about(1, -pitch)), about(0, -roll)), normalize(orientation))
 }
 
-/// A bone controller on the local bone: the turn scaled by its alpha, then alpha x `shift` added; an alpha of 0 or less does nothing.
 pub fn controlled((orientation, position): LocalBone, turn: [i32; 3], turn_alpha: f32, shift: [f32; 3], shift_alpha: f32) -> LocalBone {
     let orientation = if turn_alpha > 0.0 { turn_local(orientation, scaled_turn(turn, turn_alpha)) } else { orientation };
     let position = if shift_alpha > 0.0 { [0, 1, 2].map(|i| shift_alpha * shift[i] + position[i]) } else { position };

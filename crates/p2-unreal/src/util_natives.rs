@@ -43,7 +43,6 @@ struct RegistryEntry {
 
 fn load_ini(path: &Path) -> Option<Arc<Ini>> {
     let mut cache = INI_CACHE.lock().ok()?;
-    // Get before insert: entry() would allocate the key on every hit.
     if let Some(ini) = cache.get(path) {
         return ini.clone();
     }
@@ -52,7 +51,6 @@ fn load_ini(path: &Path) -> Option<Arc<Ini>> {
     ini
 }
 
-/// As retail, a key matches anywhere in the line, so `Class=` also matches inside `MetaClass=`.
 fn registry_entry(value: &str) -> RegistryEntry {
     let value = value.strip_prefix('(').unwrap_or(value);
     let value = value.strip_suffix(')').unwrap_or(value);
@@ -141,7 +139,6 @@ fn next_skin<'a>(names: impl Iterator<Item = &'a str>, prefix: &str, current: &s
     if take_next { first } else { last }
 }
 
-/// The files a System-relative pattern names, in the upper-case name order Windows lists them in.
 fn find_files(system_dir: &Path, pattern: &str) -> Vec<String> {
     let pattern = pattern.replace('\\', "/");
     let (folder, file_pattern) = pattern.rsplit_once('/').unwrap_or(("", &pattern));
@@ -157,8 +154,6 @@ fn find_files(system_dir: &Path, pattern: &str) -> Vec<String> {
     names
 }
 
-/// As retail, each `Paths` entry holding `*.` lists `<text before it>*.int`, so a folder listed twice is read twice,
-/// and each file is read as that text glued to the file's name, with the language's extension first.
 fn registry(system_dir: &Path, paths: &[String], language: &str) -> Arc<[RegistryEntry]> {
     let key = (system_dir.to_path_buf(), paths.to_vec(), language.to_owned());
     if let Ok(cache) = REGISTRY_CACHE.lock()
@@ -199,7 +194,6 @@ fn wildcard(pattern: &str, name: &str) -> bool {
     }
     let n: Vec<char> = name.chars().collect();
     let matches = |pattern: &str| go(&pattern.chars().collect::<Vec<_>>(), &n);
-    // As on Windows, a trailing ".*" also matches a name without a dot, so "*.*" matches every name.
     matches(pattern) || pattern.strip_suffix(".*").is_some_and(matches)
 }
 
@@ -321,7 +315,6 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn util_native(&mut self, native: group::Util, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
         let value = match native {
-            // Retail floors through a 32-bit int: out of range or NaN gives i32::MIN.
             group::Util::Floor => Value::Float(match f64::from(float_arg(args, 0)).floor() {
                 floored if (-2_147_483_648.0..2_147_483_648.0).contains(&floored) => floored as i32,
                 _ => i32::MIN,

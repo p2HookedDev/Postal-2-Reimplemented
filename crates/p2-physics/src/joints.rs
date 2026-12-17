@@ -45,7 +45,6 @@ pub enum JointKind {
     BallSocket,
     Hinge(HingeDrive),
     ConeLimit { half_angle: f32, stiffness: f32, damping: f32 },
-    /// First frame's primary axis steers and carries the suspension; second frame's secondary axis is the axle.
     CarWheel { suspension: Suspension, steering: Steering },
 }
 
@@ -144,7 +143,6 @@ impl World {
         }
     }
 
-    /// Rapier gives an axis one motor, so a motor beside a hinge spring runs on a second joint with the same frames.
     fn set_side_motor(&mut self, id: JointId, motor: Option<HingeMotor>) {
         if let Some(side) = self.side_motors.remove(&id.0) {
             self.impulse_joints.remove(side, true);
@@ -196,7 +194,6 @@ impl World {
         let per_second = self.parameters.num_solver_iterations as f32 / self.parameters.dt;
         let force = frame1.rotation * Vector::new(row(0), row(1), row(2)) * per_second;
         let spin = frame1.rotation * Vector::new(row(3), row(4), row(5)) * per_second;
-        // Rapier applies the linear rows at the second frame's origin with the locked axes snapped onto the first frame.
         let gap = frame2.translation - frame1.translation;
         let anchor = (0..3).filter(|&axis| locked & (1 << axis) != 0).fold(frame2.translation, |at, axis| {
             let along = frame1.rotation * Vector::AXES[axis];
@@ -206,7 +203,6 @@ impl World {
         Some([force, torque].map(from_rapier))
     }
 
-    /// Rapier's limits take a frequency, so the spring is turned into one against the joined bodies' mean inertia.
     fn limit_softness(&self, bodies: [RigidBodyHandle; 2], stiffness: f32, damping: f32) -> SpringCoefficients<Real> {
         let inertia = |body: &RigidBody| body.mass_properties().local_mprops.principal_inertia().element_sum() / 3.0;
         let ease: f32 = bodies.iter().filter_map(|&b| self.bodies.get(b)).map(inertia).filter(|&i| i > 0.0).map(f32::recip).sum();

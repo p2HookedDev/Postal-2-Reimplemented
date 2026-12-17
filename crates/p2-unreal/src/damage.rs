@@ -35,7 +35,6 @@ struct RadiusDamage {
 #[expect(clippy::struct_excessive_bools, reason = "the arguments of HurtRadiusEX")]
 struct HurtOptions<'a> {
     no_scale: bool,
-    /// Plain `HurtRadius` has none: it deals at least 1 even when the damage comes out as 0.
     round_up_if: Option<f32>,
     stop_at_wall: bool,
     ignore_instigator: bool,
@@ -110,7 +109,6 @@ impl<L: LoaderRef> Vm<L> {
             let at = self.store.vector(victim, classes::Actor::Location);
             if options.stop_at_wall && self.is_player(victim) {
                 let blast = self.store.vector(this, classes::Actor::Location);
-                // From the victim back to the blast: one-sided terrain makes the direction matter.
                 if self.any_hit(at, blast, [0.0; 3].into(), Some(this), trace::WORLD) {
                     continue;
                 }

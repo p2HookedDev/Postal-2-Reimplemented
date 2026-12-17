@@ -48,7 +48,6 @@ impl wesl::Resolver for Sources {
                 if package == "constants" && path.components.is_empty() {
                     return Ok(Cow::Borrowed(CONSTANTS));
                 }
-                // A crate patched from vendor/ is never fetched into the registry.
                 let vendored = self.vendor.join(package).join("src");
                 let root = if vendored.is_dir() { vendored } else { self.registry.join(format!("{package}-{BEVY}")).join("src") };
                 root.join(path.components.join("/"))

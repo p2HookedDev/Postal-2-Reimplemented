@@ -5,31 +5,24 @@ use bevy::transform::components::{GlobalTransform, Transform};
 use p2_host::settings::{ModernLevel, Settings};
 
 use super::book::SquareRecord;
-use crate::modern::{finest_half_width, shadow_reach};
 use crate::world::components::{SunCasts, SunShadow};
 
 pub(super) const SUN_SQUARES: usize = 9;
-/// Mirrors `lamp_tiles.wesl`: a square's tile stores a caster's height under the square's anchor over this, so R16F
-/// holds a height near the anchor to a small part of a unit.
+/// Mirrors `lamp_tiles.wesl`: a tile stores a caster's height under the square's anchor times this, so R16F holds
+/// it to a small part of a unit.
 pub(super) const SQUARE_DEPTH_UNITS: f32 = 65536.0;
 pub(super) const SKY_SQUARE: usize = SUN_SQUARES - 1;
-/// A lamp reaching far past the shadow distance (a sky or moon fill) gets windows of its face around the eye.
 pub(super) const GIANTS: usize = 1;
 pub(super) const GIANT_WIDTHS: [f32; 3] = [512.0, 2048.0, 8192.0];
 pub(super) const ALL_SQUARES: usize = SUN_SQUARES + GIANTS * GIANT_WIDTHS.len();
 pub(super) const GIANT_REACH: f32 = 32768.0;
 /// Not a power of two, so it never shares a width with a level square.
 pub(super) const SKY_HALF_WIDTH: f32 = 24576.0;
-/// The anchor height moves in whole steps of this once the eye is `ANCHOR_MOVE_AT` of a step from it, the same for every
-/// square, so only a large climb draws their tiles again.
 const ANCHOR_STEP: f32 = 1024.0;
 const ANCHOR_MOVE_AT: f32 = 0.75;
-/// A square's middle moves in steps of this share of its width, whole texels of its tiles, once the eye is
-/// `MIDDLE_MOVE_AT` of a step from it.
 const SQUARE_STEPS: f32 = 8.0;
 const MIDDLE_MOVE_AT: f32 = 0.75;
 
-/// A texel twice the last at each step, so no step shows.
 pub(super) fn level_half_widths(settings: &Settings) -> impl Iterator<Item = f32> {
     let outermost = shadow_reach(settings.modern_level(ModernLevel::ShadowDistance));
     let finest = finest_half_width(settings.modern_level(ModernLevel::ShadowQuality)).min(outermost);
@@ -50,7 +43,6 @@ pub(super) fn extract_sun(mut sun: ResMut<SunLight>, settings: Extract<Option<Re
     sun.half_widths.reverse();
 }
 
-/// It moves by whole steps, so its tiles keep whole texels on the ground.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Square {
     right: Vec3,
@@ -91,7 +83,7 @@ impl Square {
         (low.cmplt(Vec2::ONE).all() && high.cmpgt(Vec2::ZERO).all()).then(|| [low.x, low.y, high.x, high.y].map(|edge| edge.clamp(0.0, 1.0)))
     }
 
-    pub(super) fn page_rows(&self) -> [[f32; 4]; 5] {
+    pub(super) fn tile_rows(&self) -> [[f32; 4]; 5] {
         let along = (self.height - self.middle.x * self.right.y - self.middle.y * self.up.y) / self.toward.y.max(f32::EPSILON);
         let origin = self.middle.x * self.right + self.middle.y * self.up + along * self.toward;
         let across = 1.0 / self.half_width;
@@ -118,6 +110,26 @@ pub(super) fn place_squares(sun: &SunLight, eye: Vec3, held: &[Option<Square>; S
     squares
 }
 
+pub(crate) fn finest_half_width(level: u8) -> f32 {
+    match level {
+        4.. => 256.0,
+        2 | 3 => 512.0,
+        _ => 1024.0,
+    }
+}
+
+const MOVER_SHADOW_REACH: f32 = 8192.0;
+
+const SHADOW_REACH: [f32; 5] = [2048.0, 4096.0, 8192.0, 16384.0, 32768.0];
+
+pub(crate) fn shadow_reach(level: u8) -> f32 {
+    SHADOW_REACH[usize::from(level.clamp(1, 5) - 1)]
+}
+
+pub(crate) fn sun_caster_reach(settings: &Settings) -> f32 {
+    shadow_reach(settings.modern_level(ModernLevel::ShadowDistance)).min(MOVER_SHADOW_REACH)
+}
+
 #[cfg(test)]
 pub(super) fn low_sun() -> Quat {
     Quat::from_rotation_y(0.6) * Quat::from_rotation_x(-0.5)
@@ -139,9 +151,14 @@ pub(super) fn eye_over(light: Quat, across: Vec2, height: f32) -> Vec3 {
 mod tests {
     use p2_host::settings::{MODERN_GRAPHICS, MODERN_SHADOW_DISTANCE, MODERN_SHADOW_QUALITY, Settings};
 
+    #[test]
+    fn sun_shadow_quality_follows_its_levels() {
+        assert_eq!([0, 1, 2, 3, 4].map(finest_half_width), [1024.0, 1024.0, 512.0, 512.0, 256.0]);
+        assert_eq!([1, 2, 3, 4, 5].map(shadow_reach), [2048.0, 4096.0, 8192.0, 16384.0, 32768.0]);
+    }
+
     use super::*;
     use crate::gpu::shaders::shader_const;
-    use crate::modern::shadow_reach;
 
     const TILES: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/lamp_tiles.wesl"));
     const COMMON: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/shadow_common.wesl"));

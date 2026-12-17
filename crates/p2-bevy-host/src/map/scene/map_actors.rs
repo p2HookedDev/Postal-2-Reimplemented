@@ -162,7 +162,6 @@ pub(super) fn read_map_model(pkg: &Package, file: &[u8], package: &str) -> Resul
 const DRAW_TYPE_NAMES: [&str; 13] =
     ["None", "Sprite", "Mesh", "Brush", "RopeSprite", "VerticalSprite", "Terraform", "SpriteAnimOnce", "StaticMesh", "DrawType", "Particle", "AntiPortal", "FluidSurface"];
 
-/// Each LOD level mesh is its own model beside the actor's mesh, which alone collides and casts lamp shadows.
 fn place_mesh(
     mesh_paths: &mut BTreeMap<(String, Vec<Option<SkinMaterial>>), Vec<MeshPlacing<Option<String>>>>,
     (mesh, skins): (String, Vec<Option<SkinMaterial>>),
@@ -180,7 +179,6 @@ fn place_mesh(
     mesh_paths.entry((mesh, skins)).or_default().push(placing);
 }
 
-/// Retail draws nothing for an anti-portal or a mesh-less static mesh actor; spawners switch to that on purpose.
 fn note_undrawn(vm: &Vm<Arc<Loader>>, object: ObjectId, undrawn: &mut BTreeMap<(u8, String), usize>) {
     let draw_type = vm.store.read_or(object, classes::Actor::DrawType, 0u8);
     let level_brush = vm.store.is_a(object, Kind::Brush) && !vm.store.is_a(object, Kind::Mover);

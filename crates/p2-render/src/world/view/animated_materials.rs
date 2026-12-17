@@ -67,7 +67,6 @@ const STAGE_TEXEL: usize = 4;
 const MOVING_TEXELS: usize = STAGE_TEXEL + 2 * MAX_STAGES;
 const FIRST_ROWS: u32 = 64;
 
-/// A move written into the material would make Bevy prepare it again, with every mesh drawing it, each frame.
 #[derive(Resource, Default)]
 pub(crate) struct MovingRows {
     image: Option<Handle<Image>>,
@@ -184,7 +183,6 @@ layered_moving_parts!(
     ActorLitMaterial
 );
 
-/// An `AssetMut` marks its asset changed only when written through, so an unchanged material is not uploaded.
 fn write_part<M: MovingParts, P>(store: &mut Assets<M>, id: AssetId<M>, part: Option<Part<M, P>>, differs: impl Fn(&P) -> bool, set: impl FnOnce(&mut P)) -> bool {
     let Some(mut material) = store.get_mut(id) else { return false };
     if let Some(part) = part

@@ -51,7 +51,6 @@ pub fn light_zones(model: &Model, start: Vector, radius: f32) -> Vec<u8> {
 
 const ZONE_RADIUS_FACTOR: f32 = 0.85;
 
-/// A factor raised to the square of the portal steps between zones; unjoined zones (255 steps) get nothing.
 pub fn radius_multiplier(hops: u8) -> f32 {
     ZONE_RADIUS_FACTOR.powf(f32::from(hops) * f32::from(hops))
 }

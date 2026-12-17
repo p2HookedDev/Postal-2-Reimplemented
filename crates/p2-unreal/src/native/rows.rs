@@ -8,16 +8,12 @@ pub enum NativeRead {
     Attach,
     Load,
     Vm,
-    /// Only scripts are known to use it, and our VM runs them; no retail C++ reader is checked yet.
     Script,
-    /// Only scripts read it: its retail C++ reader candidates were read and none reads it.
     Scripted,
     Editor,
     Internal,
     Gap(&'static str),
-    /// Neither our code nor a retail script uses it; retail's C++ may, unchecked.
     Unread,
-    /// No retail script or retail function of its class or a subclass touches it: setting it changes nothing.
     Unused,
 }
 
@@ -643,7 +639,6 @@ rows! {
         load: [UseCollisionPlanes, CollisionPlanes],
         vm: [Owner, ActiveParticles, ParticleIndex, Initialized],
         editor: [ResetAfterChange, Name],
-        // Retail scales a collision direction by ExtentMultiplier (as RealExtentMultiplier) and then discards it.
         internal: [
             Inactive, InactiveTime, Particles, PPSFraction, BoundingBox, RealDisableFogging,
             AllParticlesDead, WarmedUp, OtherIndex, InitialDelay, GlobalOffset, TimeTillReset, MaxActiveParticles,
@@ -1016,7 +1011,6 @@ rows! {
         ],
         vm: [KillZ, bSoftKillZ],
         script: [ZoneTag, LocationName, bUseGlobalFog],
-        // Retail's surface drawing never reads the two pan speeds: zone panning is not a retail feature.
         editor: [bFogZone, TexUPanSpeed, TexVPanSpeed],
     }
     FireTexture {

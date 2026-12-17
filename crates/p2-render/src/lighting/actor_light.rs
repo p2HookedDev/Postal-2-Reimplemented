@@ -84,13 +84,13 @@ pub(crate) fn brightest_sun<'a>(lights: impl IntoIterator<Item = &'a MeshLight>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LightPick {
-    pub special_lit: bool,
-    pub baked: bool,
+pub(crate) struct LightPick {
+    pub(crate) special_lit: bool,
+    pub(crate) baked: bool,
 }
 
 impl LightPick {
-    pub const PLAIN: Self = Self { special_lit: false, baked: false };
+    pub(crate) const PLAIN: Self = Self { special_lit: false, baked: false };
 
     fn takes(self, light: &MeshLight) -> bool {
         light.special_lit == self.special_lit && !(self.baked && light.bakes())
@@ -111,7 +111,7 @@ pub fn mesh_sphere(mesh: &StaticMesh) -> (Vector, f32) {
     (center.into(), radius)
 }
 
-pub fn points_sphere(points: &[[f32; 3]]) -> ([f32; 3], f32) {
+pub(crate) fn points_sphere(points: &[[f32; 3]]) -> ([f32; 3], f32) {
     if points.is_empty() {
         return ([0.0; 3], 0.0);
     }
@@ -181,7 +181,7 @@ impl LightEnvironment {
     }
 
     #[expect(clippy::too_many_arguments, reason = "the lit sphere, its leaves and the actor's light pick")]
-    pub fn hardware_lights(&self, model: &Model, leaves: &[usize], center: Vector, radius: f32, max: usize, walls: Walls, pick: LightPick) -> Vec<HardwareLight> {
+    pub(crate) fn hardware_lights(&self, model: &Model, leaves: &[usize], center: Vector, radius: f32, max: usize, walls: Walls, pick: LightPick) -> Vec<HardwareLight> {
         let listed = leaf_lights(model, leaves);
         let candidates = listed.iter().filter_map(|light| self.lights.get(light)).filter(|light| pick.takes(light));
         relevant_lights(model, candidates, center, radius, max, walls)
@@ -195,7 +195,7 @@ impl LightEnvironment {
         self.mesh_light(model, mesh, sphere, instance, &lighting.placement, LightPick { special_lit: lighting.special_lit, baked: lighting.baked }).iter().map(|vertex| vertex.with_ambient(ambient)).collect()
     }
 
-    pub fn mesh_light(&self, model: &Model, mesh: &StaticMesh, sphere: (Vector, f32), instance: Option<&StaticMeshInstance>, placement: &MeshPlacement, pick: LightPick) -> Vec<VertexLight> {
+    pub(crate) fn mesh_light(&self, model: &Model, mesh: &StaticMesh, sphere: (Vector, f32), instance: Option<&StaticMeshInstance>, placement: &MeshPlacement, pick: LightPick) -> Vec<VertexLight> {
         let lights: Vec<Option<MeshLight>> =
             instance.map_or_else(Vec::new, |i| i.lights.iter().map(|l| self.lights.get(&l.actor).copied()).collect());
         let (center, radius) = placed_sphere(sphere, placement);
@@ -203,11 +203,10 @@ impl LightEnvironment {
         static_mesh_light(mesh, instance, &lights, placement, self.level_brightness, &hardware)
     }
 
-    pub fn skinned_lighting(&self, model: &Model, center: Vector, radius: f32, glow: f32, max_lights: usize, origin: Vec3) -> SkinnedLighting {
+    pub(crate) fn skinned_lighting(&self, model: &Model, center: Vector, radius: f32, glow: f32, max_lights: usize, origin: Vec3) -> SkinnedLighting {
         let leaves = sphere_leaves(model, center, radius);
         let ambient = actor_ambient(leaves_ambient(model, &leaves, &self.zone_ambients), glow);
         let [r, g, b] = hardware_ambient(ambient).map(|c| c / 255.0);
-        // Skinned actors do not carry their `bSpecialLit` yet; the default (off) takes only plain lights.
         let lights = self.hardware_lights(model, &leaves, center, radius, max_lights, Walls::Checked, LightPick::PLAIN);
         let mut out = SkinnedLighting { ambient: Vec3::new(r, g, b), count: lights.len() as u32, lights: [HardwareLightUniform::default(); MAX_HARDWARE_LIGHTS] };
         for (gpu, light) in out.lights.iter_mut().zip(&lights) {
@@ -238,7 +237,7 @@ impl From<&HardwareLighting> for SkyKey {
 }
 
 impl HardwareLighting {
-    pub fn new(lighting: SkinnedLighting, layers: &Layers) -> Self {
+    pub(crate) fn new(lighting: SkinnedLighting, layers: &Layers) -> Self {
         Self { lighting, layers: layers.params, ..Self::default() }.with_images(layers)
     }
 }
@@ -260,13 +259,13 @@ pub(crate) fn overlay_mark(layers: Option<&RenderLayers>, canvas_below: [bool; O
 }
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default, PartialEq)]
-pub struct ActorShading {
-    pub lighting: SkinnedLighting,
-    pub layers: ShaderLayers,
-    pub overlay: u32,
-    pub reach: f32,
-    pub free: f32,
-    pub glow: f32,
+pub(crate) struct ActorShading {
+    pub(crate) lighting: SkinnedLighting,
+    pub(crate) layers: ShaderLayers,
+    pub(crate) overlay: u32,
+    pub(crate) reach: f32,
+    pub(crate) free: f32,
+    pub(crate) glow: f32,
 }
 
 impl From<&HardwareLighting> for ActorShading {
@@ -347,7 +346,7 @@ impl MaterialExtension for HardwareLighting {
 }
 
 /// Holds the zone ambient (rgb) and the vertex tint as r * 65536 + g * 256 + b, exact in a float.
-pub const ATTRIBUTE_ZONE_TINT: MeshVertexAttribute = MeshVertexAttribute::new("P2ZoneTint", 0x7032_7a6f_6e65_7469, VertexFormat::Float32x4);
+pub(crate) const ATTRIBUTE_ZONE_TINT: MeshVertexAttribute = MeshVertexAttribute::new("P2ZoneTint", 0x7032_7a6f_6e65_7469, VertexFormat::Float32x4);
 /// Glow sits in the tag's top half as 32768 plus a share of `GLOW_SWING`; the bottom half is the projectors'.
 pub const GLOW_TAG_SHIFT: u32 = 16;
 const GLOW_MIDDLE: f32 = 0.1;
@@ -417,8 +416,8 @@ pub enum Shading {
 #[require(ActorFrame, ActorLightCache, ActorLightFade)]
 pub struct ActorLit {
     pub actor: ObjectId,
-    pub max_lights: usize,
-    pub radius: f32,
+    pub(crate) max_lights: usize,
+    pub(crate) radius: f32,
     pub shading: Shading,
     baked: Option<ActorPlace>,
     layers: Layers,
@@ -447,7 +446,7 @@ impl Default for ActorLightCache {
 }
 
 #[derive(Component, Default)]
-pub struct ActorLightFade {
+pub(crate) struct ActorLightFade {
     material: Option<Handle<ActorLitMaterial>>,
     target: Option<SkinnedLighting>,
     shown: Option<SkinnedLighting>,
@@ -460,11 +459,11 @@ impl ActorLit {
         Self { actor, max_lights, radius, shading, baked: None, layers: Layers::default(), bounds: None }
     }
 
-    pub fn with_layers(self, layers: Layers) -> Self {
+    pub(crate) fn with_layers(self, layers: Layers) -> Self {
         Self { layers, ..self }
     }
 
-    pub fn baked_at(self, location: Vector, rotation: Rotator, glow: u8) -> Self {
+    pub(crate) fn baked_at(self, location: Vector, rotation: Rotator, glow: u8) -> Self {
         Self { baked: Some(ActorPlace { location, rotation, glow }), ..self }
     }
 
@@ -485,7 +484,6 @@ impl ActorLit {
 
     pub fn static_mesh(actor: ObjectId, mesh: Arc<StaticMesh>, scale: Vector, pre_pivot: Vector) -> Self {
         let sphere = mesh_sphere(&mesh);
-        // Not its `MaxLights`: retail sets every listed light and the driver takes the first 8.
         Self::new(actor, MAX_HARDWARE_LIGHTS, 0.0, Shading::Vertices { mesh, sphere, scale, pre_pivot })
     }
 }
@@ -506,7 +504,6 @@ fn moved(old: (Vector, Rotator), new: (Vector, Rotator), rotation_counts: bool) 
 const VERTEX_UPDATES_PER_FRAME: usize = 64;
 const VERTEX_RELIGHT_PERIOD: f32 = 1.0 / 60.0;
 
-/// Retail snaps an actor's light at a zone crossing; ours fades in both looks.
 const LIGHT_SETTLE_SECONDS: f32 = 0.3;
 const REACH_SETTLE_SECONDS: f32 = 0.1;
 const REACH_STEP: f32 = 0.25;
@@ -523,7 +520,6 @@ fn same_light(a: &HardwareLightUniform, b: &HardwareLightUniform) -> bool {
     a.kind == b.kind && a.position.truncate().distance(b.position.truncate()) < SAME_LIGHT_DISTANCE
 }
 
-/// A lamp's light carries its number plus one in w; blending moves w, so tags are made after it.
 fn tag_lamps(mut lighting: SkinnedLighting, lamps: Option<&LampClock>) -> SkinnedLighting {
     let Some(lamps) = lamps else { return lighting };
     let count = (lighting.count as usize).min(MAX_HARDWARE_LIGHTS);
@@ -535,7 +531,7 @@ fn tag_lamps(mut lighting: SkinnedLighting, lamps: Option<&LampClock>) -> Skinne
     lighting
 }
 
-pub fn blend_lighting(shown: &SkinnedLighting, target: &SkinnedLighting, t: f32) -> SkinnedLighting {
+pub(crate) fn blend_lighting(shown: &SkinnedLighting, target: &SkinnedLighting, t: f32) -> SkinnedLighting {
     let count = |lighting: &SkinnedLighting| (lighting.count as usize).min(MAX_HARDWARE_LIGHTS);
     let (old, new) = (&shown.lights[..count(shown)], &target.lights[..count(target)]);
     let mut matched = [false; MAX_HARDWARE_LIGHTS];
@@ -700,7 +696,6 @@ pub(crate) fn light_actors(
         if modern && !overlay && !cache.view_model && !glowing && last.is_some_and(|at| at.glow == frame.glow) && (vertices || fade.material.is_some()) {
             continue;
         }
-        // Retail lights an actor only when it draws it; one shown again takes its light at once, unfaded.
         if !overlay && !canvas && last.is_some() && (vertices || fade.material.is_some()) && (hidden(entity) || parent.is_some_and(|parent| hidden(parent.parent()))) {
             cache.unseen = true;
             continue;

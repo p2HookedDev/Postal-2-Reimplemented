@@ -41,8 +41,6 @@ pub(crate) struct LampBrightness {
     pub(super) values: Vec<f32>,
 }
 
-/// A map light, by the number the dump report gives it, whose lamp alone gives light: every other lamp is dark and
-/// every shadow is drawn as before.
 #[derive(Resource, Default)]
 pub struct LampSolo(pub Option<i32>);
 

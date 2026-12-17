@@ -116,7 +116,6 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    /// `MaxParticles` stands in for `MaxActiveParticles`, which emitter initialisation copies from it (0 before).
     pub(crate) fn max_active_particles(&self, emitter: ObjectId) -> i32 {
         if self.store.read_or(emitter, classes::ParticleEmitter::Initialized, false) { self.store.read_or(emitter, classes::ParticleEmitter::MaxParticles, 0) } else { 0 }
     }

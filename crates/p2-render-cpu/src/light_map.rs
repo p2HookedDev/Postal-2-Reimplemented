@@ -78,8 +78,6 @@ pub fn light_map_texels(map: &LightMap, plane: [f32; 4], two_sided: bool, ambien
     texels
 }
 
-/// One light's shadow over a light map as retail smooths it: the region's first lumel, its size, and a byte a lumel
-/// of the region row by row, 254 fully lit.
 pub fn smoothed_shadow(bitmap: &LightBitmap, map: &LightMap) -> Option<([usize; 2], [usize; 2], Vec<u8>)> {
     let region = Region::of(bitmap, map.size.map(|side| usize::try_from(side).unwrap_or(0)))?;
     let shadow = smooth(&bitmap.bits, &region);

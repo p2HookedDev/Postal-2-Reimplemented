@@ -3,7 +3,7 @@ use std::ops::Range;
 use bevy::app::{App, Plugin};
 use bevy::camera::{Camera, CameraProjection, Hdr, PerspectiveProjection};
 use bevy::core_pipeline::core_3d::{AlphaMask3d, Opaque3d, Transparent3d};
-use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
+use bevy::core_pipeline::schedule::Core3d;
 use bevy::ecs::entity::EntityHash;
 use bevy::ecs::prelude::{Commands, Component, Entity, Has, Query, Res, ResMut, Resource, With, World};
 use bevy::ecs::schedule::IntoScheduleConfigs;
@@ -33,11 +33,11 @@ use bevy::render::sync_world::{MainEntity, RenderEntity, TemporaryRenderEntity};
 use bevy::render::view::{ColorGrading, ExtractedView, RenderVisibleEntities, RetainedViewEntity, ViewDepthStencilTexture, ViewTarget, ViewUniformOffset};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderDebugFlags, RenderSystems};
 use bevy::transform::components::GlobalTransform;
-use bevy_egui::render::egui_pass;
 use indexmap::IndexMap;
 use p2_handoff::NEAR_CLIPPING_PLANE;
 use rustc_hash::FxHashMap;
 
+use crate::FrameSteps;
 use crate::hud::overlay_route::{HudSlotPlan, slot_of_layers};
 use crate::world::view::HudCamera;
 
@@ -53,6 +53,7 @@ pub(crate) struct SlotPassPlugin;
 
 impl Plugin for SlotPassPlugin {
     fn build(&self, app: &mut App) {
+        crate::gpu::stage_encoder::build(app);
         app.add_plugins(SortedRenderPhasePlugin::<OverlayItem, MeshPipeline>::new(RenderDebugFlags::default()));
     }
 
@@ -67,7 +68,7 @@ impl Plugin for SlotPassPlugin {
                 Render,
                 (queue_overlay.in_set(RenderSystems::QueueMeshes), (take_hud_from_main_passes, sort_phase_system::<OverlayItem>).in_set(RenderSystems::PhaseSort)),
             )
-            .add_systems(Core3d, draw_carried_slots.after(Core3dSystems::PostProcess).before(egui_pass));
+            .add_systems(Core3d, draw_carried_slots.in_set(FrameSteps::CarriedSlots));
     }
 }
 
@@ -80,7 +81,6 @@ struct CarriedView {
 #[derive(Component)]
 struct CarriedViews(Vec<CarriedView>);
 
-/// A slot's view lives one frame and has no preprocessing of its own.
 #[derive(Component)]
 pub(crate) struct CarriedSlotView;
 
@@ -95,7 +95,6 @@ struct OverlayItem {
 }
 
 impl PhaseItem for OverlayItem {
-    /// Each draw binds its own slot's view uniform, so neighbouring items must never merge into one draw.
     const AUTOMATIC_BATCHING: bool = false;
 
     fn entity(&self) -> Entity {
@@ -181,7 +180,6 @@ impl<const I: usize> RenderCommand<OverlayItem> for SetSlotViewBindGroup<I> {
     ) -> RenderCommandResult {
         let Some(Ok(slot_offset)) = carried.0.get(item.order.0).map(|slot| slot_offsets.get(slot.view)) else { return RenderCommandResult::Skip };
         let mut offsets = bind_group.main_offsets.clone();
-        // Bevy's mesh view bind group puts the view uniform offset first.
         let Some(view_offset) = offsets.first_mut() else { return RenderCommandResult::Skip };
         *view_offset = slot_offset.offset;
         pass.set_bind_group(I, &bind_group.main, &offsets);
@@ -272,7 +270,6 @@ fn queue_overlay(
                     (2, rangefinder.distance(&world_from_local.transform_point3(mesh.aabb_center)) + material.properties.depth_bias)
                 }
             };
-            // The descriptor is readable only once the pipeline cache has processed it.
             if pass == OPAQUE_PASS && pipeline_cache.get_render_pipeline(pipeline).is_some() {
                 depth_only.0.entry(pipeline).or_insert_with(|| pipeline_cache.queue_render_pipeline(depth_only_copy(pipeline_cache.get_render_pipeline_descriptor(pipeline))));
             }
@@ -293,7 +290,6 @@ fn depth_only_copy(color: &RenderPipelineDescriptor) -> RenderPipelineDescriptor
     RenderPipelineDescriptor { label: Some(DEPTH_LABEL.into()), fragment: None, ..color.clone() }
 }
 
-/// Bevy specializes only views that still have their 3D phases, so the HUD's go after Queue rather than at extract.
 fn take_hud_from_main_passes(
     huds: Query<(&ExtractedView, &CarriedViews)>,
     mut opaque: ResMut<ViewBinnedRenderPhases<Opaque3d>>,
@@ -326,7 +322,6 @@ fn draw_carried_slots(
     let diagnostics = diagnostics.as_deref();
     let count = phase.items.len();
     let mut start = 0;
-    // Runs once even with no items: the main passes no longer clear the HUD texture.
     loop {
         let end = (start + 1..count).find(|&index| group_of(index) != group_of(start)).unwrap_or(count);
         let early: Vec<OverlayItem> = (start..end)

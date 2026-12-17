@@ -24,7 +24,7 @@ impl CompilingPipelines {
     }
 }
 
-pub struct CompilingPipelinesPlugin;
+pub(crate) struct CompilingPipelinesPlugin;
 
 impl Plugin for CompilingPipelinesPlugin {
     fn build(&self, app: &mut App) {

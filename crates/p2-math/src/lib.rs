@@ -46,7 +46,6 @@ pub fn unrotate_by(axes: &[Vector; 3], v: Vector) -> Vector {
     Vector::new(axes[0].dot(v), axes[1].dot(v), axes[2].dot(v))
 }
 
-/// Quaternions are `[x, y, z, w]`.
 #[inline]
 pub fn rotator_to_quat(rotation: Rotator) -> [f32; 4] {
     matrix_to_quat(rotation.axes())
@@ -457,7 +456,6 @@ impl Bounds {
     }
 }
 
-/// The points with `normal · p == d`; `distance` is positive on the side the normal faces.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Plane {
     pub normal: Vector,

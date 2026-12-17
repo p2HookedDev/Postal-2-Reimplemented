@@ -1,3 +1,4 @@
+import package::p2_render::modern_base::LUMINANCE;
 import bevy_render::view::View;
 import package::p2_render::screen_pass::{pattern, view_at, viewport_uv};
 
@@ -36,7 +37,6 @@ const MAX_SPREAD: f32 = 16.0;
 const WIDEN_STRIDE: i32 = 3;
 const PLANE_LIKENESS: f32 = 0.03;
 const PLANE_FLOOR: f32 = 1.0;
-const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 const REFLECTANCE: f32 = 0.68;
 const REFLECTANCE_KNEE: f32 = 0.006;
 const BLACK_LOW: f32 = 0.0008;
@@ -103,7 +103,6 @@ fn box_corner(i: i32) -> vec2<i32> {
     return vec2<i32>(i & 1, i >> 1);
 }
 
-// Alpha is the non-sky share (sky never bounces); target 2 keeps full-res depth and normal for half-res reads.
 @fragment
 fn prefilter(in: FullscreenOutput) -> PrefilterOutput {
     let size = vec2<i32>(textureDimensions(depth));
@@ -348,13 +347,12 @@ fn quad_sum(quad: QuadTaps, centre: vec2<i32>, here_z: f32, normal: vec3<f32>) -
 // Adapted from NVForever's SSGI composite (GPL-3.0-or-later): saturates fast; emitters take none.
 fn reflectance(colour: vec3<f32>) -> vec3<f32> {
     let safe = select(vec3(0.0), max(colour, vec3(0.0)), colour == colour);
-    let y = dot(safe, LUMA);
+    let y = dot(safe, LUMINANCE);
     let magnitude = REFLECTANCE * y / (y + REFLECTANCE_KNEE) * smoothstep(BLACK_LOW, BLACK_HIGH, y);
     let chroma = clamp(safe / max(y, 1e-4), vec3(CHROMA_LOW), vec3(CHROMA_HIGH));
     return magnitude * mix(vec3(1.0), chroma, CHROMA_MIX) * (1.0 - smoothstep(EMITTER_LOW, EMITTER_HIGH, y));
 }
 
-// Writes every pixel of the shared target, so each early return passes the frame pixel through.
 @fragment
 fn composite(in: FullscreenOutput) -> @location(0) vec4<f32> {
     let texel = min(vec2<i32>(in.position.xy), vec2<i32>(textureDimensions(depth)) - 1);

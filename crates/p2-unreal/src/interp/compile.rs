@@ -47,7 +47,6 @@ fn constant<L: LoaderRef>(value: Value) -> ExprFn<L> {
     expr_fn(move |_, _, _, _| Ok(value.clone()))
 }
 
-/// Holds the object `object_const` gave, with the generation of its map then: travel clears the map.
 fn object_literal<L: LoaderRef>(reference: i32) -> ExprFn<L> {
     let held = AtomicU64::new(0);
     expr_fn(move |_, vm, frame, _| {
@@ -90,7 +89,6 @@ struct Site {
 
 const WAYS: usize = 4;
 
-/// The last receivers a virtual call site saw, each held as its dispatch key with the function's table index.
 struct Ways {
     entries: [AtomicU64; WAYS],
     next: AtomicUsize,
@@ -613,7 +611,6 @@ impl<L: LoaderRef> Code<L> {
         self.places.len() - 1
     }
 
-    /// A call with a skippable second argument (`&&`, `||`) evaluates both arguments itself and has no out arguments.
     fn call(&mut self, callee: Callee, args: &[Expr], link: Option<u32>) -> ExprFn<L> {
         let skip = matches!(args, [_, Expr::Skip { .. }]);
         let args = args

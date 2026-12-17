@@ -99,7 +99,6 @@ pub struct FireSim {
     heat: Vec<u8>,
     table: [u8; 1024],
     sine: [u8; 256],
-    /// Fixed length: the spark limit. Slots past `num` keep old bytes, which children partly overwrite, as retail.
     sparks: Vec<Spark>,
     num: usize,
     rising: bool,

@@ -46,7 +46,6 @@ impl RetailGaps {
 }
 
 impl<L: LoaderRef> Vm<L> {
-    /// Each count is of objects whose value differs from their class's default: what the level itself set.
     pub(crate) fn retail_gaps(&mut self, objects: &[ObjectId]) -> RetailGaps {
         let mut handled: FxHashSet<(String, String)> = ROWS
             .iter()
@@ -96,7 +95,6 @@ impl<L: LoaderRef> Vm<L> {
         self.store.get(object, property) != self.store.default_value(class, property)
     }
 
-    /// Script code runs in our VM, so a property any loaded script names counts as handled.
     fn native_declared(&self, class: ClassId, handled: &FxHashSet<(String, String)>) -> Vec<(String, Arc<str>)> {
         let mut found = Vec::new();
         let mut at = Some(class);

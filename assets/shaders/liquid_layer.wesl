@@ -10,7 +10,6 @@ const WALL: f32 = 1e29;
 const NO_FLOOR: f32 = 60000.0;
 const HEIGHT_MOST: f32 = 16384.0;
 const EMPTY: f32 = 1e-4;
-// The blood share rides in the kind channel's fraction, scaled so 1 never carries into the next kind.
 const SHARE_SCALE: f32 = 0.98;
 const BLOOD: f32 = 3.0;
 const PUKE: f32 = 4.0;
@@ -97,7 +96,6 @@ const BOW_BAND: f32 = 2.0;
 const BOW_AHEAD: f32 = 0.5;
 const BOW_PACE: f32 = 1.2;
 
-// `LayerStep` in `liquids/layer_gpu.rs`.
 struct Step {
     seconds: f32,
     film: f32,
@@ -110,7 +108,6 @@ struct Step {
 }
 
 struct Slot {
-    // The slot of each tile around this one, -1 where none, at (dy + 1) * 3 + dx + 1; this one at 4.
     around: array<i32, 9>,
     first_source: u32,
     sources: u32,
@@ -768,7 +765,6 @@ var<workgroup> wet_block: array<u32, 144>;
 
 @compute @workgroup_size(8, 8, 1)
 fn publish(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_id) lane: vec3<u32>, @builtin(local_invocation_index) lane_index: u32) {
-    // A readback of a frame that never stepped keeps the old tag, so the CPU takes nothing from it twice.
     if all(id == vec3(0u)) {
         atomicStore(&reached[TAG_AT], step.seed);
     }

@@ -1,7 +1,3 @@
-//! Blasts push the liquid layer: a crater carried out into a rim, a surge in the flow, held puddles that grow back into
-//! it slowly and the rest of the crater thrown as drops from a deep enough pool. Bodies wading through it push it aside
-//! and leave a groove. Unreal units and axes, heights in Bevy's.
-
 use std::collections::hash_map::Entry;
 use std::f32::consts::TAU;
 
@@ -22,21 +18,20 @@ use super::layer::{FILM, LayerFrame, LiquidLayer, MOST_CARRIERS, PlaneTile, TEXE
 use super::{LiquidLanding, LiquidMover, LiquidMovers, MoverPart};
 use crate::effects::particle_frame::Blast;
 use crate::effects::particle_throw::{between, in_cone, next_unit};
-use crate::gpu::screen_pass::modern_level;
+use crate::modern::modern_level;
 use crate::world::frame_facts::FrameFacts;
 
-pub const MOST_KICKS: u32 = 8;
+pub(crate) const MOST_KICKS: u32 = 8;
 /// A probe's words after the reach words: wave, emptied volume times `EMPTIED_SCALE`, top kind word, floor.
-pub const PROBE_WORDS: u32 = 4;
+pub(crate) const PROBE_WORDS: u32 = 4;
 /// Constants here mirror `liquid_layer.wesl`.
-pub const REFILL: f32 = 3.0;
+pub(crate) const REFILL: f32 = 3.0;
 pub const THROWN: f32 = 0.4;
 const BLAST: u32 = 0;
 const MOVER: u32 = 1;
 const TRAIL: u32 = 2;
 const IMPULSE: u32 = 3;
 const PICK: u32 = 4;
-/// A freed load slot waits so a readback still in flight credits the part that took it, never the next.
 const SLOT_WAIT: u32 = 4;
 const STAND_IN: f32 = 6.0;
 const STAND_IN_REACH: f32 = 96.0;

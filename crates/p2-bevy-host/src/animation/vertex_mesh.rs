@@ -34,7 +34,6 @@ enum Shape {
     Tween(Arc<str>, f32),
 }
 
-/// Retail stops moving the points once 97% of a tween has passed; the first frame shows when the tween ends.
 const TWEEN_HELD_AFTER: f32 = 0.97;
 
 #[derive(Default)]

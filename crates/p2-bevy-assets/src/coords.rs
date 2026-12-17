@@ -9,7 +9,6 @@ pub fn to_bevy(v: impl Into<[f32; 3]>) -> [f32; 3] {
     [x, z, y]
 }
 
-/// Bevy to Unreal: the same Y/Z swap as `to_bevy`, which is its own inverse.
 pub fn from_bevy(v: impl Into<[f32; 3]>) -> [f32; 3] {
     let [x, y, z] = v.into();
     [x, z, y]

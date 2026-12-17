@@ -24,7 +24,6 @@ pub(crate) struct PreprocessReusePlugin;
 impl Plugin for PreprocessReusePlugin {
     fn build(&self, _app: &mut App) {}
 
-    // In cleanup: Bevy's preprocess plugin adds the system in its finish.
     fn cleanup(&self, app: &mut App) {
         let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
         if render.remove_systems_in_set(Render, prepare_preprocess_bind_groups, ScheduleCleanupPolicy::RemoveSystemsOnly).is_ok_and(|removed| removed > 0) {
@@ -46,7 +45,6 @@ impl Plugin for PreprocessReusePlugin {
     }
 }
 
-// Without occlusion culling the late counts stay zero, so the main build would repeat the early arguments.
 fn main_build_needed(
     builds: Query<(), (With<PreprocessBindGroups>, Without<SkipGpuPreprocess>, Without<NoIndirectDrawing>)>,
     early_builds: Query<

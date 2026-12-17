@@ -28,7 +28,6 @@ fn config_file_name(name: &str) -> String {
 }
 
 impl<L: LoaderRef> Vm<L> {
-    /// A class's config file as its export names it, read without linking the class, which would load its config.
     pub(crate) fn class_config_name(&mut self, package: &str, name: &str) -> Option<String> {
         let (id, export) = self.class_export(package, name).ok()?;
         let loader = self.loader.clone();
@@ -263,7 +262,6 @@ impl<L: LoaderRef> Vm<L> {
         Some(id)
     }
 
-    /// A failed import is None, as retail; only a loader that takes no more packages leaves a stub that loads later.
     fn resolved_import(&mut self, package: PackageId, index: usize, top: &str) -> Import {
         let mut resolved = self.loader.resolve_loaded_import(package, index);
         if let Err(ResolveError::PackageNotFound(name)) = &resolved
@@ -287,7 +285,6 @@ impl<L: LoaderRef> Vm<L> {
             Ok(Resolved { package, export: Some(export) }) => Import::Found(package, export),
             Ok(Resolved { export: None, .. }) => Import::Stub,
             Err(ResolveError::PackageNotFound(name)) if self.loader.find(&name).is_some() => Import::Stub,
-            // A class the file lacks may be a native class, which retail finds in memory instead.
             Err(ResolveError::ObjectNotFound { class, .. })
                 if class.split_once('.').is_some_and(|(package, name)| package.eq_ignore_ascii_case(NAME_CORE) && name.eq_ignore_ascii_case(CLASS)) =>
             {

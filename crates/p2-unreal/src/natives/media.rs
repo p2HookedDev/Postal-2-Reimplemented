@@ -84,7 +84,6 @@ pub(super) fn presentation_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::P
     Ok(Some(value))
 }
 
-/// The owned form attenuates only when asked and never follows time dilation.
 fn heard_sound<L: LoaderRef>(vm: &Vm<L>, native: group::Sound, this: ObjectId, args: &[Value]) -> Option<HeardSound> {
     let &Value::Object(Some(sound)) = args.first()? else { return None };
     let owned = native == group::Sound::PlayOwnedSound;
@@ -169,7 +168,6 @@ fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: group::Sound, this: Option<O
         actor: this.filter(|_| attenuate),
         fade_in: float_arg(args, 1),
         volume,
-        // Unlike a sound's exactly-0 rule, the audio device gives attenuated music the default radius at 0 or below.
         radius: if attenuate && radius <= 0.0 { AUDIO_DEFAULT_RADIUS } else { radius },
         pitch: if attenuate && given(args, 4) { float_arg(args, 4) } else { 1.0 },
         legacy: optional_bool(args, 7).unwrap_or(true),

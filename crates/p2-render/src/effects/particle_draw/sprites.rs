@@ -31,7 +31,7 @@ const UNLIT: Vec3 = Vec3::NEG_ONE;
 #[derive(bevy::ecs::prelude::Resource, Default)]
 pub struct ParticleProjectors {
     pub list: Vec<ParticleProjector>,
-    pub textures: Option<Handle<Image>>,
+    pub(crate) textures: Option<Handle<Image>>,
     layers: Vec<String>,
     pixels: Vec<u8>,
 }
@@ -75,7 +75,6 @@ pub fn projector_record(rows: [[f32; 4]; 3], origin: Vec3, blending: u32, projec
     record
 }
 
-/// The header word holding an emitter's projectors, one byte each: 0 for none, n + 1 for projector n.
 const PROJECTOR_WORD: usize = 11;
 
 fn pack_projectors(picked: impl IntoIterator<Item = usize>) -> u32 {
@@ -122,7 +121,7 @@ pub(super) fn write_sprite_records(writes: &mut MeshWrites, actor: &mut ActorDra
 const SEED_BITS: u32 = 0x3ff;
 
 #[cfg(test)]
-pub fn fill_sprites(mesh: &mut Mesh, sprites: &[SpriteParticle]) {
+pub(crate) fn fill_sprites(mesh: &mut Mesh, sprites: &[SpriteParticle]) {
     let mut positions = Vec::with_capacity(sprites.len() * 4);
     let mut normals = Vec::with_capacity(sprites.len() * 4);
     let mut uvs = Vec::with_capacity(sprites.len() * 4);
@@ -172,7 +171,6 @@ pub(crate) fn sprite_grid(quads: u32) -> Mesh {
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_indices(Indices::U32(indices));
-    // Transparent meshes sort by this centre, so the entity's transform sets the draw order.
     mesh.final_aabb = Some(Aabb3d { min: Vec3A::ZERO, max: Vec3A::ZERO });
     mesh
 }

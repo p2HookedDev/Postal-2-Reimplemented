@@ -213,7 +213,6 @@ impl Quiet {
         self.peeked = 0;
     }
 
-    /// A write after `begin_reads` must reach this window's passes too; the log keeps it for the next wake.
     fn notice(&mut self, store: &p2_unreal::ObjectStore, mark: u64) {
         let pending = store.written_since(self.peeked);
         self.peeked += pending.len();

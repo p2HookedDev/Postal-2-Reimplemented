@@ -86,7 +86,6 @@ fn default_install(saved: Option<PathBuf>, found: &[PathBuf]) -> Option<PathBuf>
     saved.or_else(|| found.first().cloned())
 }
 
-/// Removed at the state change: map systems later in the failing frame still read the session.
 fn drop_session(mut commands: Commands) {
     commands.remove_resource::<Session>();
 }

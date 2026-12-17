@@ -7,7 +7,6 @@ use crate::classes;
 
 const SKY_REACH: f32 = 50_000.0;
 const HALF_TURN: i32 = 32_768;
-/// `LensFlare` is (Texture, Size, Dist, Sun).
 const FLARE_DIST: usize = 2;
 const FLARE_SUN: usize = 3;
 

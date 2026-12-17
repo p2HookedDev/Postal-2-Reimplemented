@@ -1,31 +1,21 @@
 use std::ops::Range;
-use std::sync::Arc;
 
-use bevy::asset::{AssetId, Assets, Handle, RenderAssetUsages};
-use bevy::ecs::prelude::{Query, Res, ResMut, Resource, With, Without};
+use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::image::Image;
 use bevy::math::{UVec3, Vec3};
-use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
-    BufferId, Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect, TextureDimension, TextureFormat, TextureUsages,
+    Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect, TextureDimension, TextureFormat, TextureUsages,
 };
 use bevy::render::renderer::RenderQueue;
-use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::render::texture::GpuImage;
-use bevy::render::view::ExtractedView;
 use p2_assets::{ModelPolygon, Terrain, fan_triangles, poly_flags};
 use p2_math::{Bounds, Vector};
 use serde::{Deserialize, Serialize};
 
-use super::sun_squares::SUN_SQUARES;
-use super::{LampAtlas, LampBrightness, LampFalloff};
-use super::book::{BookHeader, LAMPS_AT, LampRecord, STATES_HEAD_BYTES, StatesData, StatesHead, squares_bytes};
+use super::book::{BookHeader, LampRecord};
 use super::cells::{BOOK_WIDTH, cell_word};
-use super::mover_pass::CubeAtlasState;
-use crate::gpu::screen_pass::shader_bytes;
 use crate::world::level_collision::{MaskedCaster, StaticCollision};
-use crate::world::view::ChildCamera;
-use crate::world::world_pass::WorldCamera;
+pub(crate) use crate::lighting::lamps::states::eye_fade;
 
 pub(super) const ATLAS_UNITS: u32 = 128;
 
@@ -65,7 +55,6 @@ fn box_near_sphere(Bounds { min, max }: Bounds, center: [f32; 3], radius: f32) -
 
 const FACE_COUNT: usize = FACE_AXES.len();
 
-/// The slope off its axis that a face's tile reaches: 1 at the face's edge, and a little past it for the taps there.
 const FACE_REACH: f32 = 1.02;
 
 fn meets_face(triangle: [[f32; 3]; 3], lamp: [f32; 3], face: usize) -> bool {
@@ -74,8 +63,6 @@ fn meets_face(triangle: [[f32; 3]; 3], lamp: [f32; 3], face: usize) -> bool {
     [right, -right, up, -up].into_iter().all(|side| corners.iter().any(|corner| corner.dot(side) <= FACE_REACH * corner.dot(axis)))
 }
 
-/// The sun's casters lie in columns this wide on the ground, so a sun square draws only the columns under it; inside a
-/// column they lie by cells this wide in Morton order.
 const SUN_COLUMN: f32 = 1024.0;
 const SUN_CELL: f32 = 128.0;
 const COLUMN_CELLS: i32 = (SUN_COLUMN / SUN_CELL) as i32;
@@ -158,9 +145,6 @@ pub(super) struct LampBake {
     cells: Vec<u32>,
     #[serde(skip)]
     owners: Vec<u32>,
-    /// For each lamp, its colour's sum: the rank among the lamps lighting a point.
-    #[serde(skip)]
-    strengths: Vec<f32>,
 }
 
 impl LampBake {
@@ -195,23 +179,12 @@ impl LampBake {
         self.places = records.iter().map(|record| (record.position, record.radius)).collect();
         self.cells = cells.to_vec();
         self.owners = records.iter().map(|record| record.shadow_owner).collect();
-        self.strengths = records.iter().map(|record| record.color.element_sum()).collect();
-    }
-
-    pub(super) fn brightest_owner(&self, center: Vec3, half: Vec3) -> Option<u32> {
-        let light = |lamp: u32| {
-            let &(at, radius) = self.places.get(lamp as usize)?;
-            let share = LampFalloff { range: radius, spot: None }.at_point(center - at) * self.strengths.get(lamp as usize).copied().unwrap_or(0.0);
-            (share > 0.0).then_some((lamp, share))
-        };
-        self.listed(center - half, center + half).filter_map(light).max_by(|a, b| a.1.total_cmp(&b.1)).map(|(lamp, _)| self.shadow_owner(lamp))
     }
 
     pub(super) fn shadow_owner(&self, lamp: u32) -> u32 {
         self.owners.get(lamp as usize).copied().unwrap_or(lamp)
     }
 
-    /// The lamps of each lamp cell the box reaches, in cell order: a lamp once for every cell that lists it.
     pub(super) fn listed(&self, low: Vec3, high: Vec3) -> impl Iterator<Item = u32> + '_ {
         let BookHeader { grid_origin, cell, grid_sides: sides, cells_start, .. } = self.header;
         let at = |point: Vec3| ((point - grid_origin) / cell).floor();
@@ -391,13 +364,11 @@ pub(super) fn lamp_bake(triangles: &[[[f32; 3]; 3]], sunlit: usize, masked: &[Ma
         places: Vec::new(),
         cells: Vec::new(),
         owners: Vec::new(),
-        strengths: Vec::new(),
     };
     bake.restore(triangles, sunlit, masked);
     bake
 }
 
-/// The sky zone's BSP and terrain go last; the sun casts only from the triangles before them.
 pub(crate) fn world_triangles(collision: &StaticCollision, origin: Vec3, sky_zone: Option<u8>) -> (Vec<[[f32; 3]; 3]>, usize) {
     let moved = |point: [f32; 3]| -> [f32; 3] { (Vec3::from(p2_bevy_assets::to_bevy(Vector::from(point))) + origin).into() };
     let model = &collision.model;
@@ -461,83 +432,10 @@ pub(super) fn write_rows(queue: &RenderQueue, image: &GpuImage, row: u32, texels
     }
 }
 
-const FADE_START: f32 = 21.0;
-const FADE_END: f32 = 30.0;
-
-#[derive(Resource, Default)]
-pub(super) struct LampStates {
-    key: Option<(usize, AssetId<ShaderBuffer>)>,
-    data: StatesData,
-    written: Option<(BufferId, StatesHead)>,
-}
-
-impl LampStates {
-    fn follow(&mut self, bake: &Arc<LampBake>, states: AssetId<ShaderBuffer>) {
-        let key = (Arc::as_ptr(bake).addr(), states);
-        if self.key != Some(key) {
-            self.key = Some(key);
-            self.data = StatesData::new(bake.places.len());
-            self.written = None;
-        }
-    }
-}
-
-pub(super) fn eye_fade(position: Vec3, radius: f32, eye: Vec3) -> f32 {
-    let reach = (position - eye).length() * (1.0 / (radius * radius)).sqrt();
-    let t = ((reach - FADE_START) / (FADE_END - FADE_START)).clamp(0.0, 1.0);
-    1.0 - t * t * (3.0 - 2.0 * t)
-}
-
-/// The head's eye comes from the main world view, so nothing is written while there is none.
-pub(super) fn write_lamp_states(
-    (atlas, brightness, cube): (Res<LampAtlas>, Res<LampBrightness>, Res<CubeAtlasState>),
-    storage: Res<RenderAssets<GpuShaderBuffer>>,
-    views: Query<&ExtractedView, (With<WorldCamera>, Without<ChildCamera>)>,
-    queue: Res<RenderQueue>,
-    mut states: ResMut<LampStates>,
-) {
-    let Some(view) = views.iter().next().filter(|view| view.viewport.w > 0) else { return };
-    let (Some(bake), Some(book)) = (&atlas.bake, &atlas.book) else { return };
-    let Some(gpu) = storage.get(&book.states) else { return };
-    states.follow(bake, book.states.id());
-    let eye = view.world_from_view.translation().extend(1.0);
-    let head = StatesHead { eye, light_scale: atlas.light_scale };
-    let states = &mut *states;
-    let squares_moved = states.data.take_sun(cube.square_records(), cube.sun_drawn & ((1 << SUN_SQUARES) - 1) != 0, cube.sun_tiles());
-    let mut lamps_changed = false;
-    if brightness.values.len() == states.data.lamps.len() {
-        for (state, &value) in states.data.lamps.iter_mut().zip(&brightness.values) {
-            lamps_changed |= state.brightness != value;
-            state.brightness = value;
-        }
-    }
-    for (lamp, state) in (0u32..).zip(states.data.lamps.iter_mut()) {
-        let (tile, side) = cube.published.get(&lamp).map_or((0, 0), |tile| (tile.corner.x | tile.corner.y << 16, tile.side));
-        lamps_changed |= (state.tile, state.side) != (tile, side);
-        (state.tile, state.side) = (tile, side);
-    }
-    let id = gpu.buffer.id();
-    let new_buffer = states.written.is_none_or(|(written, _)| written != id);
-    if new_buffer || states.written.is_some_and(|(_, was)| was != head) {
-        for (state, &(position, radius)) in states.data.lamps.iter_mut().zip(&bake.places) {
-            let fade = eye_fade(position, radius, eye.truncate());
-            lamps_changed |= state.fade != fade;
-            state.fade = fade;
-        }
-        queue.write_buffer(&gpu.buffer, 0, &shader_bytes(&head));
-    }
-    if new_buffer || squares_moved {
-        queue.write_buffer(&gpu.buffer, STATES_HEAD_BYTES, &squares_bytes(&states.data));
-    }
-    if new_buffer || lamps_changed {
-        queue.write_buffer(&gpu.buffer, LAMPS_AT, &shader_bytes(&states.data.lamps));
-    }
-    states.written = Some((id, head));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::sun_squares::SUN_SQUARES;
 
     #[test]
     fn a_lamp_lights_a_box_when_a_cell_the_box_reaches_lists_it() {

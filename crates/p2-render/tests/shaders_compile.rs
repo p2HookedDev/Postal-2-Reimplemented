@@ -11,12 +11,12 @@ use wesl_sources::{BEVY, Sources, options, ours};
 const PROJECTOR: &str = "projector";
 const BEFORE_BATCH_TWO: &str = "e4a32cfb";
 
-const ENTRIES: [(&str, &[&str]); 100] = [
+const ENTRIES: [(&str, &[&str]); 98] = [
     ("actor_light", &["ACTOR_SHADING"]),
     ("lightmapped", &["LIGHTMAP"]),
     ("mesh_light", &[]),
     ("terrain_layer", &["TERRAIN_LAYER"]),
-    ("particle", &["P2_PARTICLE_LEVELS", "SKY_VIEW"]),
+    ("particle", &["P2_PARTICLE_LAMPS", "SKY_VIEW"]),
     ("actor_light", &["SKY_VIEW", "ACTOR_SHADING"]),
     ("sky_view", &[]),
     ("sky_vertex", &["SKY_VIEW"]),
@@ -72,27 +72,25 @@ const ENTRIES: [(&str, &[&str]); 100] = [
     ("lightmapped", &["P2_SEE_THROUGH", "GLASS_MIRROR", "VIEW_TRANSMISSION_TEXTURE"]),
     ("mesh_light", &["P2_SEE_THROUGH", "GLASS_MIRROR", "VIEW_TRANSMISSION_TEXTURE"]),
     ("mesh_light", &["PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA", "P2_SEE_THROUGH", "GLASS_MIRROR", "VIEW_TRANSMISSION_TEXTURE"]),
-    ("particle", &["P2_PARTICLE_LEVELS"]),
+    ("particle", &["P2_PARTICLE_LAMPS"]),
     ("debris", &["TERRAIN_INDICES"]),
     ("debris", &["TERRAIN_INDICES", "SHADOW_FILTER_METHOD_GAUSSIAN"]),
-    ("particle", &["P2_PARTICLE_LEVELS"]),
-    ("particle", &["PARTICLE_MESH", "P2_PARTICLE_LEVELS"]),
-    ("particle", &["P2_PARTICLE_LEVELS", "DEPTH_PREPASS"]),
-    ("particle", &["P2_PARTICLE_LEVELS", "PARTICLE_PUFF_LIGHT"]),
-    ("particle", &["P2_PARTICLE_LEVELS", "PARTICLE_LYING_LIGHT", "DEPTH_PREPASS"]),
+    ("particle", &["P2_PARTICLE_LAMPS"]),
+    ("particle", &["PARTICLE_MESH", "P2_PARTICLE_LAMPS"]),
+    ("particle", &["P2_PARTICLE_LAMPS", "DEPTH_PREPASS"]),
+    ("particle", &["P2_PARTICLE_LAMPS", "PARTICLE_PUFF_LIGHT"]),
+    ("particle", &["P2_PARTICLE_LAMPS", "PARTICLE_LYING_LIGHT", "DEPTH_PREPASS"]),
     ("tone", &[]),
     ("sun_shafts", &[]),
     ("motion_blur", &[]),
     ("corona", &[]),
     ("reflections", &[]),
-    ("lamp_fog", &[]),
     ("bounce", &[]),
     ("bounce", &["QUAD_TAPS"]),
-    ("fire_volume", &[]),
-    ("gpu_particles", &["P2_PARTICLE_LEVELS"]),
-    ("liquid_ribbon", &["P2_PARTICLE_LEVELS"]),
-    ("liquid_drops", &["P2_PARTICLE_LEVELS"]),
-    ("liquid_drops", &["P2_PARTICLE_LEVELS", "DEPTH_PREPASS"]),
+    ("gpu_particles", &["P2_PARTICLE_LAMPS"]),
+    ("liquid_ribbon", &["P2_PARTICLE_LAMPS"]),
+    ("liquid_drops", &["P2_PARTICLE_LAMPS"]),
+    ("liquid_drops", &["P2_PARTICLE_LAMPS", "DEPTH_PREPASS"]),
     ("modern_bloom", &[]),
     ("liquid_layer", &[]),
     ("decal_bins", &[]),
@@ -177,8 +175,6 @@ fn every_stage_attribute_sits_on_its_function() {
         let Ok(source) = std::fs::read_to_string(&path) else { continue };
         for stage in ["@fragment", "@vertex", "@compute"] {
             for (at, _) in source.match_indices(stage) {
-                // Only further attributes may come between: a helper put there would take the stage, and WESL drops
-                // the real entry nothing reaches any more.
                 let mut rest = source[at + stage.len()..].trim_start();
                 while let Some(attribute) = rest.strip_prefix('@') {
                     let name_end = attribute.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(attribute.len());
