@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.7.0
+
+### New
+
+- Windows reflect the room like real glass. Mirrors and warp portals show what is on the other side.
+- Heat haze over fires and shockwave rings around explosions.
+- Bullet holes have bump maps
+- Reduced model popin
+- The loading bar counts real progress, the way the original did.
+- Cutscene and camera effects work as in the original: motion blur, overlays, fades and flashes. Skipping a cutscene stops its sound.
+- Physics joints placed in maps work.
+- Lamps pulse and flicker like in the original.
+- Fire, ice and wave textures, spark effects and projected textures are drawn.
+- Alt+Enter switches between fullscreen and a window.
+- Saves, screenshots and settings live in a `UserData` folder beside the game, one folder per game. Graphics settings are shared between games, and old settings are moved over for you.
+
+### Graphics
+
+- New shadows: sharp and stable, with no flicker, no popping and no grainy edges.
+- Light shadows soften with the size of the light. Choose Sharp, Realistic or Softer.
+- Sun shadows stay sharp into the distance, with 8 levels of detail.
+- Big lights cast shadows through windows.
+- People and props cast one clean shadow from their strongest light.
+- Better shading indoors and where objects touch the ground.
+- Sky light matches what is on screen.
+- One simple Shadow quality setting, and each quality level now looks different. The lighting menu is tidier.
+- Bloom is stronger by default, in every quality preset.
+- God rays, reflections and vignette were retuned. Blood is a bit less shiny.
+
+### Faster
+
+- Big frame-rate gains across rendering, physics and the script engine.
+- Shadows are redrawn only where something moved.
+- Things you cannot see are skipped: decals, mirrors, people out of sight and parts of the level.
+- The script engine runs game code much faster.
+- Light baking at map load is faster, and its cache files shrank.
+- Background work uses half your CPU threads, and the game drops to 30 FPS when its window is not in focus.
+
+### Fixed
+
+- The resolution list shows every mode of your main monitor, and picking one sets that resolution instead of jumping to another.
+- Browse in the launcher works when the game is fullscreen.
+- Corpses no longer sink into floors or poke through them, thin floors included.
+- A resting corpse no longer slides a limb when it wakes up.
+- Lamps no longer light up sealed rooms they cannot reach.
+- Fixed bands in the sky on slopes, shadow speckles on terrain and missing shadows under ragdolls.
+- Ceilings that switch on and off cast shadows again.
+- The kicking foot shows in first person, and the left gun shows when you hold two guns.
+- Mirrors are lit properly and show the player.
+- The main menu and the intro cutscene show again.
+- You no longer walk around while typing in the console.
+- A map that fails to load sends you back to the launcher instead of crashing.
+- Blood ages correctly at high frame rates.
+- Physics objects come to a proper stop, and objects joined together wake up together.
+- Guards against GPU hangs.
+- Many smaller fixes.
+
+### Closer to the original
+
+- Music and sound behave like the original: pausing, sound muffled through walls, distance, panning, Doppler and priority.
+- NPC sight, hearing, movement, state changes and physics match the original.
+- Physics impacts, hinges and forces match the original.
+- Settings files are read and saved the way the original does them. Your copies go to `UserData`, and the game's own files are never changed.
+- Text in other languages is read from the game's language files.
+- Maps are found the way the original finds them, through every folder listed in the game's settings.
+- Every remaining engine feature the game's scripts can use is in, so more mods work.
+
 ## 0.5.1
 
 ### New
