@@ -31,12 +31,5 @@ makes a fresh encoder only to drop it. This copy can queue an unfinished encoder
 |---|---|---|
 | `src/renderer/render_context.rs` 291-299 | `pub fn push_encoder` on `RenderContext`: flushes the current encoder, then queues the given one as `PendingCommandBuffer::Encoder` | same queue place as the swap, no throwaway encoder; still finished in parallel |
 
-A draw whose pipeline is still compiling is skipped for that frame, so a new object appears late. This copy can wait
-instead (2026-12-16; the game calls it only once a map is shown, after its loading hold):
-
-| File, lines | Change | Why |
-|---|---|---|
-| `src/render_resource/pipeline_cache.rs` 408-421 | `pub fn finish_compiling`: `process_queue`, then `block_on` every waiting pipeline still `Creating` | a stall instead of an object missing for frames |
-
 To update Bevy: copy the new release over this folder, reapply the rows above, renumber them.
 

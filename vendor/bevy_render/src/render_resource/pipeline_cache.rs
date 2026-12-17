@@ -405,21 +405,6 @@ impl PipelineCache {
         }
     }
 
-    /// P2 change: starts every queued pipeline and waits for each one still compiling, so a draw queued this frame
-    /// stalls the frame instead of being skipped.
-    pub fn finish_compiling(&mut self) {
-        self.process_queue();
-        for &id in &self.waiting_pipelines {
-            let state = &mut self.pipelines[id].state;
-            if let CachedPipelineState::Creating(task) = state {
-                *state = match bevy_tasks::block_on(task) {
-                    Ok(p) => CachedPipelineState::Ok(p),
-                    Err(e) => CachedPipelineState::Err(e),
-                };
-            }
-        }
-    }
-
     /// Try to retrieve a compute pipeline GPU object from a cached ID.
     ///
     /// # Returns

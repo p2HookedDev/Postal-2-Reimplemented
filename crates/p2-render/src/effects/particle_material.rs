@@ -30,6 +30,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use p2_host::settings::{ModernLevel, Settings};
 use crate::effects::particle_draw::ParticleDrawSystems;
 use crate::effects::particle_frame::DrawnParticles;
+use crate::gpu::compiling::CompilingPipelines;
 use crate::gpu::shaders::{add_libraries, add_shaders, stage_defs};
 use crate::lighting::lamps::{AddedMaterials, LampReadsBound, LampReads, follow_lamp_reads};
 use crate::world::scene::SectionView;
@@ -391,9 +392,10 @@ fn warm_particles(
             wanted.push(key);
         }
     }
+    let holding = !world.get_resource::<CompilingPipelines>().is_some_and(CompilingPipelines::shown);
     let new_bases = bases[old_bases..].iter().flat_map(|base| wanted.iter().map(move |&key| (base, key)));
     let new_wanted = bases[..old_bases].iter().flat_map(|base| wanted[old_wanted..].iter().map(move |&key| (base, key)));
-    let looks: Vec<SpecializedParticle> = new_bases.chain(new_wanted).map(|((mesh_key, layout), key)| (*mesh_key, layout.clone(), key)).collect();
+    let looks: Vec<SpecializedParticle> = new_bases.chain(new_wanted).filter(|_| holding).map(|((mesh_key, layout), key)| (*mesh_key, layout.clone(), key)).collect();
     let siblings = fresh.into_iter().filter(|(_, _, key)| !light_siblings(*key).is_empty());
     waiting.extend(siblings.chain(looks).filter(|(mesh_key, layout, key)| seen.insert((*mesh_key, layout.clone(), ParticleKey { light: SpriteLight::SelfLit, ..*key }))));
     if waiting.is_empty() {

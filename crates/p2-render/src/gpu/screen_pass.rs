@@ -26,6 +26,7 @@ use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
 use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::view::{ExtractedView, Msaa};
+use bevy::render::camera::ExtractedCamera;
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderSystems};
 use bevy::shader::Shader;
 
@@ -124,11 +125,11 @@ pub(crate) fn prepare_pass_pipelines<T: Component, P: Resource + SpecializedRend
     pipeline_cache: Res<PipelineCache>,
     mut pipelines: ResMut<SpecializedRenderPipelines<P>>,
     pipeline: Res<P>,
-    views: Query<(Entity, &ExtractedView, Option<&PassPipelineId<T>>), With<T>>,
+    views: Query<(Entity, &ExtractedView, Option<&PassPipelineId<T>>, Has<T>), With<ExtractedCamera>>,
 ) {
-    for (entity, view, shown) in &views {
+    for (entity, view, shown, drawn) in &views {
         let id = pipelines.specialize(&pipeline_cache, &pipeline, view.target_format);
-        if shown.is_none_or(|shown| shown.0 != id) {
+        if drawn && shown.is_none_or(|shown| shown.0 != id) {
             commands.entity(entity).insert(PassPipelineId::<T>(id, PhantomData));
         }
     }

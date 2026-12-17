@@ -210,7 +210,10 @@ fn square_uv(square: SunSquare, side: f32, position: vec3<f32>, normal: vec3<f32
         return SquareRead(vec2(-1.0), 0.0);
     }
     let rise = max(square.toward.y, LEAST_RISE);
-    let depth = (square.height - moved.y - texel * SHADOW_BIAS * (1.0 + 0.5 * shadow_tilt(normal, square.toward)) / rise) / SQUARE_DEPTH_UNITS;
+    let below = square.height - moved.y;
+    // The texel's slope plus two R16F steps at the stored height, else a fine square bands the ground along its height lines.
+    let margin = texel * SHADOW_BIAS * (1.0 + 0.5 * shadow_tilt(normal, square.toward)) / rise + abs(below) / 512.0;
+    let depth = (below - margin) / SQUARE_DEPTH_UNITS;
     return SquareRead(uv, depth);
 }
 
@@ -282,7 +285,11 @@ fn square_tiles_shadow(book: Book, square: SunSquare, tiled: SquareTiles, positi
         return -1.0;
     }
     let still = square_side_lit(book, square, tiled.still, read.coord, read.depth, normal, crisp, softness);
-    return min(still, square_side_lit(book, square, tiled.movers, read.coord, read.depth, normal, crisp, softness));
+    let moved = square_uv(square, tiled.movers.z, position, normal);
+    if moved.coord.x < 0.0 {
+        return still;
+    }
+    return min(still, square_side_lit(book, square, tiled.movers, moved.coord, moved.depth, normal, crisp, softness));
 }
 
 fn square_side_lit(book: Book, square: SunSquare, tile: vec3<f32>, uv: vec2<f32>, depth: f32, normal: vec3<f32>, crisp: f32, softness: f32) -> f32 {

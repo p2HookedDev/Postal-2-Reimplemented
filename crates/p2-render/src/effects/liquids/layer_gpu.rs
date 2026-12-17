@@ -197,7 +197,6 @@ fn step_layer(
     mut stage: ResMut<StageEncoder<Prepared>>,
     recorder: Option<Res<DiagnosticsRecorder>>,
 ) {
-    let Some(frame) = frame.filter(|frame| frame.capacity > 0 && !frame.active.is_empty()) else { return };
     if pipelines.entries.is_none() {
         let layout = pipelines.layout.clone();
         pipelines.entries = Some(["hold", "pipes", "level", "publish", "kick", "emit"].map(|entry| {
@@ -210,6 +209,7 @@ fn step_layer(
             })
         }));
     }
+    let Some(frame) = frame.filter(|frame| frame.capacity > 0 && !frame.active.is_empty()) else { return };
     let frames = state.0.as_ref().map_or(0, |buffers| buffers.frames);
     let buffers = match &mut state.0 {
         Some(buffers) if buffers.capacity == frame.capacity && buffers.level == frame.level => buffers,

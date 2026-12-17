@@ -1,15 +1,19 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use bevy::app::{App, Plugin};
 use bevy::app::PostUpdate;
 use bevy::camera::visibility::{NoCpuCulling, VisibilitySystems};
-use bevy::ecs::prelude::{Commands, DetectChanges, Entity, Query, Res, ResMut, Resource, With};
+use bevy::ecs::prelude::{Commands, Entity, Has, Or, Query, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::pbr::PendingMeshMaterialQueues;
-use bevy::render::render_resource::{CachedPipelineState, PipelineCache};
-use bevy::render::renderer::render_system;
+use bevy::render::render_resource::{CachedPipelineState, PipelineCache, PipelineDescriptor};
+use bevy::shader::ShaderDefVal;
 use bevy::render::{Render, RenderApp, RenderSystems};
+
+use crate::world::components::SceneView;
+use crate::world::view::ChildCamera;
 
 #[derive(Resource, Clone, Default)]
 pub struct CompilingPipelines {
@@ -41,9 +45,12 @@ impl CompilingPipelines {
         self.bakes.store(pending, Ordering::Relaxed);
     }
 
-    /// Once a map is shown, a pipeline still compiling stalls the frame instead of its draw being skipped.
     pub fn set_shown(&self, shown: bool) {
         self.shown.store(shown, Ordering::Relaxed);
+    }
+
+    pub(crate) fn shown(&self) -> bool {
+        self.shown.load(Ordering::Relaxed)
     }
 }
 
@@ -61,27 +68,45 @@ impl Plugin for CompilingPipelinesPlugin {
         };
         render_app
             .insert_resource(shared)
-            .add_systems(Render, finish_compiling.in_set(RenderSystems::Render).before(render_system))
+            .add_systems(Render, start_pipelines.after(RenderSystems::PrepareBindGroups).before(RenderSystems::Render))
             .add_systems(Render, (count_compiling, count_waiting).in_set(RenderSystems::Cleanup));
     }
 }
 
-fn follow_load_hold(mut commands: Commands, hold: Res<LoadHold>, cameras: Query<Entity, With<crate::world::components::SceneView>>) {
-    if !hold.is_changed() {
-        return;
-    }
-    for camera in &cameras {
-        if hold.0 {
+fn follow_load_hold(mut commands: Commands, hold: Res<LoadHold>, cameras: Query<(Entity, Has<NoCpuCulling>), Or<(With<SceneView>, With<ChildCamera>)>>) {
+    for (camera, unculled) in &cameras {
+        if hold.0 && !unculled {
             commands.entity(camera).insert(NoCpuCulling);
-        } else {
+        } else if !hold.0 && unculled {
             commands.entity(camera).remove::<NoCpuCulling>();
         }
     }
 }
 
-fn finish_compiling(mut cache: ResMut<PipelineCache>, shared: Res<CompilingPipelines>) {
-    if shared.shown.load(Ordering::Relaxed) {
-        cache.finish_compiling();
+const SLOW_START: Duration = Duration::from_millis(50);
+
+fn start_pipelines(mut cache: ResMut<PipelineCache>, shared: Res<CompilingPipelines>) {
+    let (started, known) = (std::time::Instant::now(), cache.pipelines().count());
+    cache.process_queue();
+    if started.elapsed() > SLOW_START {
+        bevy::log::warn!("pipelines: {} started in {:.0} ms", cache.pipelines().count() - known, started.elapsed().as_secs_f64() * 1000.0);
+    }
+    if shared.shown() {
+        for pipeline in cache.pipelines().skip(known) {
+            let (label, defs) = described(&pipeline.descriptor);
+            bevy::log::warn!("pipelines: built in play, its draws wait for it: {label} {defs:?}");
+        }
+    }
+}
+
+fn described(descriptor: &PipelineDescriptor) -> (&str, Vec<&ShaderDefVal>) {
+    match descriptor {
+        PipelineDescriptor::RenderPipelineDescriptor(render) => {
+            let defs = render.vertex.shader_defs.iter().chain(render.fragment.iter().flat_map(|fragment| &fragment.shader_defs)).collect();
+            (render.label.as_deref().unwrap_or_default(), defs)
+        }
+        PipelineDescriptor::ComputePipelineDescriptor(compute) => (compute.label.as_deref().unwrap_or_default(), compute.shader_defs.iter().collect()),
+        PipelineDescriptor::MeshPipelineDescriptor(mesh) => (mesh.label.as_deref().unwrap_or_default(), Vec::new()),
     }
 }
 
@@ -106,7 +131,7 @@ mod tests {
     fn the_scene_camera_culls_nothing_while_the_load_holds() {
         let mut world = World::new();
         world.init_resource::<LoadHold>();
-        let camera = world.spawn(crate::world::components::SceneView::default()).id();
+        let camera = world.spawn(SceneView::default()).id();
         let culls = |world: &World| !world.entity(camera).contains::<NoCpuCulling>();
         for (hold, culling) in [(true, false), (false, true)] {
             world.insert_resource(LoadHold(hold));

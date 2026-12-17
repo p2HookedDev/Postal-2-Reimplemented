@@ -251,6 +251,9 @@ fn zone_visibility(
             let mut nearest: Vec<(f32, Entity)> = scenes
                 .iter()
                 .filter(|(_, scene)| {
+                    if holding {
+                        return true;
+                    }
                     let Some((min, max)) = points_box([scene.min, scene.max].map(|corner| to_bevy(corner - shown.origin))) else { return false };
                     let (min, max) = (min.map(|v| v - CHILD_SCENE_SLACK), max.map(|v| v + CHILD_SCENE_SLACK));
                     seen.sees(scene.zone, min.into(), max.into()) && shows_to(scene, transform, shown.origin) && frustum.intersects_obb_identity(&Aabb::from_min_max(scene.min, scene.max))

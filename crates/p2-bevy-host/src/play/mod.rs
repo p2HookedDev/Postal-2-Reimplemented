@@ -588,7 +588,10 @@ fn follow_actors(
     times.add("follow actors", started);
 }
 
-fn publish_actor_frames(play: Res<Play>, mut lit: Query<(&p2_render::lighting::actor_light::ActorLit, &mut p2_render::lighting::actor_light::ActorFrame)>) {
+fn publish_actor_frames(
+    play: Res<Play>,
+    mut lit: Query<(&p2_render::lighting::actor_light::ActorLit, &mut p2_render::lighting::actor_light::ActorFrame), Without<crate::map::pipeline_proxies::PipelineProxy>>,
+) {
     use p2_render::lighting::actor_light::{ActorFrame, ActorPlace};
     let world = play.world();
     for (lit, mut frame) in &mut lit {
