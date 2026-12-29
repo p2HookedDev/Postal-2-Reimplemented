@@ -1185,13 +1185,16 @@ fn relighting_a_switched_combiner_keeps_its_motion_and_allows_switching_back() {
     let now = SectionView::textured(Handle::default(), Some(MaterialImages { stages: Some(stages.into()), ..Default::default() }));
     restyle_switched(app.world_mut(), &[(base.id(), SwitchedLook { was: saved.clone(), now: now.clone() })].into());
     let second = spawn_tinted_actor(&mut app, &saved);
+    let flat = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
+    let cutout = SectionView { texture: Some(flat.clone()), alpha_mode: AlphaMode::Mask(0.5), ..now.clone() };
+    let cutout = spawn_tinted_actor(&mut app, &skinned(cutout));
     let plain = drawn_as(RenderState::default());
     for layered in [true, false] {
         if !layered {
             restyle_switched(app.world_mut(), &[(base.id(), SwitchedLook { was: now.clone(), now: plain.clone() })].into());
         }
         for overlay in [false, true] {
-            for entity in [first, second] {
+            for entity in [first, second, cutout] {
                 app.world_mut().entity_mut(entity).insert(RenderLayers::layer(if overlay { FIRST_OVERLAY_LAYER } else { 0 }));
             }
             app.world_mut().run_system_once(light_actors::<()>).unwrap();
@@ -1206,6 +1209,11 @@ fn relighting_a_switched_combiner_keeps_its_motion_and_allows_switching_back() {
                 let watched = &app.world().resource::<AnimatedMaterials>().watched;
                 assert_eq!(watched.iter().filter(|(id, _)| *id == MaterialId::ActorLit(lit.id())).count(), usize::from(layered));
             }
+            let lit = &app.world().get::<MeshMaterial3d<ActorLitMaterial>>(cutout).unwrap().0;
+            let drawn = app.world().resource::<Assets<ActorLitMaterial>>().get(lit).unwrap();
+            assert_eq!((drawn.extension.overlay, drawn.base.alpha_mode), (overlay, AlphaMode::Mask(0.5)));
+            assert_eq!((&drawn.base.base_color_texture, drawn.extension.stage_0.as_ref()), (&None, Some(&film)));
+            assert_eq!(app.world().resource::<AnimatedMaterials>().stage_base(MaterialId::ActorLit(lit.id())), Some(&flat));
         }
     }
 }

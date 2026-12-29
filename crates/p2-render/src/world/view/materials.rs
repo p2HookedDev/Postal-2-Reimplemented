@@ -162,6 +162,17 @@ macro_rules! material_kinds {
             }
         }
 
+        $(impl From<AssetId<$material>> for MaterialId {
+            fn from(id: AssetId<$material>) -> Self {
+                Self::$kind(id)
+            }
+        })+
+        $(impl From<AssetId<$relit_material>> for MaterialId {
+            fn from(id: AssetId<$relit_material>) -> Self {
+                Self::$relit(id)
+            }
+        })+
+
         impl From<&SectionMaterial> for MaterialId {
             fn from(material: &SectionMaterial) -> Self {
                 match material {

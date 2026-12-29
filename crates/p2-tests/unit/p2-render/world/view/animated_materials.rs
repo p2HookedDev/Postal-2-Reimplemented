@@ -359,12 +359,51 @@ fn retired_materials_leave_every_table_once_and_a_survivor_still_switches() {
     check(&app, &[], &[0, 1, 2, 3]);
 }
 
+fn cutout_section(base: &Handle<Image>, film: &Handle<Image>) -> SectionView {
+    let mut section = SectionView { alpha_mode: AlphaMode::Mask(0.5), ..switching_section(base, film) };
+    section.layers.switchable = false;
+    section
+}
+
+#[test]
+fn only_a_switch_or_a_cutout_keeps_the_flat_image_its_stages_replaced() {
+    let [base, film] = [1, 2].map(|id| Handle::Uuid(bevy::asset::uuid::Uuid::from_u128(id), std::marker::PhantomData));
+    let id = MaterialId::Blended(Handle::<BlendedMaterial>::default().id());
+    let mut animated = AnimatedMaterials::default();
+    let mut kept = |section: &SectionView, image: Option<&Handle<Image>>| {
+        animated.watch(id, section, image);
+        let kept = animated.stage_base(id).cloned();
+        animated.forget(id);
+        assert!(animated.stage_base(id).is_none());
+        kept
+    };
+    let cutout = cutout_section(&base, &film);
+    assert_eq!(kept(&cutout, Some(&base)), Some(base.clone()));
+    assert_eq!(kept(&switching_section(&base, &film), Some(&base)), Some(base.clone()));
+    assert_eq!(kept(&cutout, None), None);
+    for alpha_mode in [AlphaMode::Opaque, AlphaMode::Blend, AlphaMode::Mask(2.0)] {
+        assert_eq!(kept(&SectionView { alpha_mode, ..cutout.clone() }, Some(&base)), None, "{alpha_mode:?}");
+    }
+    let mut flat = cutout;
+    flat.layers.stages = None;
+    assert_eq!(kept(&flat, Some(&base)), None);
+}
+
 #[test]
 fn an_image_is_freed_after_the_last_material_that_could_switch_from_it() {
+    check_image_lifetime(switching_section);
+}
+
+#[test]
+fn a_cutout_image_is_freed_after_the_last_material_that_casts_through_it() {
+    check_image_lifetime(cutout_section);
+}
+
+fn check_image_lifetime(section_of: fn(&Handle<Image>, &Handle<Image>) -> SectionView) {
     let mut app = view_app();
     app.update();
     let [base, film] = [(); 2].map(|()| app.world_mut().resource_mut::<Assets<Image>>().add(Image::default()));
-    let section = switching_section(&base, &film);
+    let section = section_of(&base, &film);
     let start = canvas_material(&mut app, &section);
     let copies = aliased_copies(&mut app, &start, &section);
     let image = base.id();

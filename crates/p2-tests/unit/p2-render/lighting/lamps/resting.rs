@@ -2,8 +2,10 @@ use super::*;
 
 #[test]
 fn resting_lod_tracks_skin_overrides_on_the_original_section() {
-    use bevy::asset::Assets;
+    use bevy::asset::{AssetId, Assets};
     use bevy::ecs::world::World;
+    use bevy::image::Image;
+    use bevy::material::AlphaMode;
     use bevy::pbr::{MeshMaterial3d, StandardMaterial};
 
     let mut world = World::new();

@@ -27,6 +27,7 @@ use crate::world::blended::OpaqueDecals;
 use crate::world::components::{FollowActor, FollowBone};
 use crate::world::lightmapped::BakedLight;
 use crate::world::mesh_light::DynamicLit;
+use crate::world::view::{AnimatedMaterials, MaterialId};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct MoverLit {
@@ -45,16 +46,28 @@ pub(super) struct MoverCaster {
     pub(super) cut: Option<(AssetId<Image>, f32)>,
 }
 
-fn section_cast(mode: AlphaMode, image: Option<&Handle<Image>>) -> Option<Option<(AssetId<Image>, f32)>> {
+fn section_cast(mode: AlphaMode, image: Option<AssetId<Image>>) -> Option<Option<(AssetId<Image>, f32)>> {
     match (mode, image) {
-        (AlphaMode::Mask(cutoff @ ..=1.0), Some(image)) => Some(Some((image.id(), cutoff))),
+        (AlphaMode::Mask(cutoff @ ..=1.0), Some(image)) => Some(Some((image, cutoff))),
         (AlphaMode::Opaque, _) | (AlphaMode::Mask(..=1.0), None) => Some(None),
         _ => None,
     }
 }
 
-fn cast_inputs(base: Option<&StandardMaterial>) -> Option<(AlphaMode, Option<AssetId<Image>>)> {
-    base.map(|base| (base.alpha_mode, base.base_color_texture.as_ref().map(Handle::id)))
+type CastInputs = Option<(AlphaMode, Option<AssetId<Image>>)>;
+pub(super) type CastMaterials = FxHashMap<UntypedAssetId, CastInputs>;
+
+fn cast_inputs<M: Material + BaseOf>(id: AssetId<M>, store: Option<&Assets<M>>, animated: Option<&AnimatedMaterials>) -> CastInputs
+where
+    MaterialId: From<AssetId<M>>,
+{
+    let base = store?.get(id)?.base_of();
+    // Diffuse stages leave the base texture unbound. The flat image they replace still holds the cutout.
+    let image = match (&base.base_color_texture, base.alpha_mode) {
+        (None, AlphaMode::Mask(..=1.0)) => animated.and_then(|held| held.stage_base(id.into())),
+        (texture, _) => texture.as_ref(),
+    };
+    Some((base.alpha_mode, image.map(Handle::id)))
 }
 
 pub(super) trait BaseOf {
@@ -79,14 +92,17 @@ pub(super) struct MaterialOf<'w, 's, M: Material + BaseOf> {
     store: Option<Res<'w, Assets<M>>>,
 }
 
-impl<M: Material + BaseOf> MaterialOf<'_, '_, M> {
-    fn base(&self, entity: Entity) -> Option<&StandardMaterial> {
-        Some(self.store.as_deref()?.get(&self.handles.get(entity).ok()?.0)?.base_of())
+impl<M: Material + BaseOf> MaterialOf<'_, '_, M>
+where
+    MaterialId: From<AssetId<M>>,
+{
+    fn inputs(&self, entity: Entity, animated: Option<&AnimatedMaterials>) -> CastInputs {
+        self.used(entity, animated)?.1
     }
 
-    fn used(&self, entity: Entity) -> Option<(UntypedAssetId, Option<(AlphaMode, Option<AssetId<Image>>)>)> {
-        let handle = &self.handles.get(entity).ok()?.0;
-        Some((handle.id().untyped(), cast_inputs(self.store.as_deref().and_then(|store| store.get(handle)).map(BaseOf::base_of))))
+    fn used(&self, entity: Entity, animated: Option<&AnimatedMaterials>) -> Option<(UntypedAssetId, CastInputs)> {
+        let id = self.handles.get(entity).ok()?.0.id();
+        Some((id.untyped(), cast_inputs(id, self.store.as_deref(), animated)))
     }
 }
 
@@ -99,12 +115,15 @@ pub(super) struct MaterialChanges<'w, 's, M: Material + BaseOf> {
     cursor: Local<'s, MessageCursor<AssetEvent<M>>>,
 }
 
-impl<M: Material + BaseOf> MaterialChanges<'_, '_, M> {
-    fn any(&mut self, used: &FxHashMap<UntypedAssetId, Option<(AlphaMode, Option<AssetId<Image>>)>>, follower: &impl Fn(Entity) -> bool) -> bool {
+impl<M: Material + BaseOf> MaterialChanges<'_, '_, M>
+where
+    MaterialId: From<AssetId<M>>,
+{
+    fn any(&mut self, used: &CastMaterials, follower: &impl Fn(Entity) -> bool, animated: Option<&AnimatedMaterials>) -> bool {
         let edited = self.events.as_deref().is_some_and(|events| {
             self.cursor.read(events).fold(false, |edited, event| {
                 let (AssetEvent::Added { id } | AssetEvent::Modified { id } | AssetEvent::Removed { id } | AssetEvent::Unused { id } | AssetEvent::LoadedWithDependencies { id }) = event;
-                let now = || cast_inputs(self.store.as_deref().and_then(|store| store.get(*id)).map(BaseOf::base_of));
+                let now = || cast_inputs(*id, self.store.as_deref(), animated);
                 edited | used.get(&id.untyped()).is_some_and(|&was| was != now())
             })
         });
@@ -120,16 +139,23 @@ pub(super) struct SectionCasts<'w, 's> {
     actor: MaterialOf<'w, 's, ExtendedMaterial<StandardMaterial, HardwareLighting>>,
     baked: MaterialOf<'w, 's, ExtendedMaterial<StandardMaterial, BakedLight>>,
     blended: MaterialOf<'w, 's, ExtendedMaterial<StandardMaterial, OpaqueDecals>>,
+    animated: Option<Res<'w, AnimatedMaterials>>,
 }
 
 impl SectionCasts<'_, '_> {
     pub(super) fn of(&self, entity: Entity) -> Option<Option<(AssetId<Image>, f32)>> {
-        let base = self.standard.base(entity).or_else(|| self.lit.base(entity)).or_else(|| self.actor.base(entity)).or_else(|| self.baked.base(entity)).or_else(|| self.blended.base(entity));
-        base.map_or(Some(None), |base| section_cast(base.alpha_mode, base.base_color_texture.as_ref()))
+        let held = self.animated.as_deref();
+        let inputs = self.standard.inputs(entity, held)
+            .or_else(|| self.lit.inputs(entity, held))
+            .or_else(|| self.actor.inputs(entity, held))
+            .or_else(|| self.baked.inputs(entity, held))
+            .or_else(|| self.blended.inputs(entity, held));
+        inputs.map_or(Some(None), |(mode, image)| section_cast(mode, image))
     }
 
-    pub(super) fn materials(&self, entity: Entity) -> impl Iterator<Item = (UntypedAssetId, Option<(AlphaMode, Option<AssetId<Image>>)>)> {
-        [self.standard.used(entity), self.lit.used(entity), self.actor.used(entity), self.baked.used(entity), self.blended.used(entity)].into_iter().flatten()
+    pub(super) fn materials(&self, entity: Entity) -> impl Iterator<Item = (UntypedAssetId, CastInputs)> {
+        let held = self.animated.as_deref();
+        [self.standard.used(entity, held), self.lit.used(entity, held), self.actor.used(entity, held), self.baked.used(entity, held), self.blended.used(entity, held)].into_iter().flatten()
     }
 }
 
@@ -140,11 +166,13 @@ pub(super) struct SectionChanges<'w, 's> {
     actor: MaterialChanges<'w, 's, ExtendedMaterial<StandardMaterial, HardwareLighting>>,
     baked: MaterialChanges<'w, 's, ExtendedMaterial<StandardMaterial, BakedLight>>,
     blended: MaterialChanges<'w, 's, ExtendedMaterial<StandardMaterial, OpaqueDecals>>,
+    animated: Option<Res<'w, AnimatedMaterials>>,
 }
 
 impl SectionChanges<'_, '_> {
-    pub(super) fn any(&mut self, used: &FxHashMap<UntypedAssetId, Option<(AlphaMode, Option<AssetId<Image>>)>>, follower: &impl Fn(Entity) -> bool) -> bool {
-        self.standard.any(used, follower) | self.lit.any(used, follower) | self.actor.any(used, follower) | self.baked.any(used, follower) | self.blended.any(used, follower)
+    pub(super) fn any(&mut self, used: &CastMaterials, follower: &impl Fn(Entity) -> bool) -> bool {
+        let held = self.animated.as_deref();
+        self.standard.any(used, follower, held) | self.lit.any(used, follower, held) | self.actor.any(used, follower, held) | self.baked.any(used, follower, held) | self.blended.any(used, follower, held)
     }
 }
 

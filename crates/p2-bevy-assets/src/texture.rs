@@ -222,17 +222,32 @@ pub fn texture_glow(diffuse: (u32, u32, &[[u8; 4]]), glow: (u32, u32, &[[u8; 4]]
 pub(crate) fn glow_with_reflection(diffuse: Pixels<'_>, glow: Pixels<'_>, mask: Pixels<'_>, reflection: Option<Pixels<'_>>) -> (Image, Image) {
     let (width, height) = largest([mask, glow, diffuse, reflection.unwrap_or(mask)]);
     let over = [width as usize, height as usize];
-    let [diffuse, glow, mask] = [diffuse, glow, mask].map(TexelMap::from);
-    let (mut base, lit): (Vec<_>, Vec<_>) = (0..over[0] * over[1])
-        .map(|i| {
-            let at = [i % over[0], i / over[0]];
-            glow_texel(sample_nearest(diffuse, at, over), sample_nearest(glow, at, over), sample_nearest(mask, at, over)[3])
-        })
-        .unzip();
+    let (mut base, lit) = glow_texels([diffuse, glow, mask], over, glow_texel);
     if let Some(reflection) = reflection {
         replace_alpha(&mut base, over, reflection);
     }
     (rgba_image(width, height, base), rgba_image(width, height, lit))
+}
+
+pub(crate) fn glow_under_opacity(diffuse: Pixels<'_>, glow: Pixels<'_>, mask: Pixels<'_>) -> (Image, Image) {
+    let (width, height) = largest([mask, glow, diffuse]);
+    let (base, lit) = glow_texels([diffuse, glow, mask], [width as usize, height as usize], opacity_glow_texel);
+    (rgba_image(width, height, base), rgba_image(width, height, lit))
+}
+
+fn glow_texels(
+    maps: [Pixels<'_>; 3],
+    over: [usize; 2],
+    texel: impl Fn([u8; 4], [u8; 4], u8) -> ([u8; 4], [u8; 4]),
+) -> (Vec<[u8; 4]>, Vec<[u8; 4]>) {
+    let maps = maps.map(TexelMap::from);
+    (0..over[0] * over[1])
+        .map(|i| {
+            let at = [i % over[0], i / over[0]];
+            let [diffuse, glow, mask] = maps.map(|map| sample_nearest(map, at, over));
+            texel(diffuse, glow, mask[3])
+        })
+        .unzip()
 }
 
 fn glow_texel(diffuse: [u8; 4], glow: [u8; 4], m: u8) -> ([u8; 4], [u8; 4]) {
@@ -240,6 +255,13 @@ fn glow_texel(diffuse: [u8; 4], glow: [u8; 4], m: u8) -> ([u8; 4], [u8; 4]) {
     let [r, g, b, _] = diffuse;
     let [gr, gg, gb, _] = glow;
     ([scale(r, 255 - m), scale(g, 255 - m), scale(b, 255 - m), m], [scale(gr, m), scale(gg, m), scale(gb, m), m])
+}
+
+// The glow's zero alpha keeps a later blended pass from covering the dimmed base again.
+fn opacity_glow_texel(diffuse: [u8; 4], glow: [u8; 4], m: u8) -> ([u8; 4], [u8; 4]) {
+    let opacity = diffuse[3];
+    let ([r, g, b, _], [gr, gg, gb, _]) = glow_texel(diffuse, glow, p2_math::mul_byte_round(m, opacity));
+    ([r, g, b, opacity], [gr, gg, gb, 0])
 }
 
 pub fn cube_image(faces: [(u32, u32, &[[u8; 4]]); 6]) -> Image {

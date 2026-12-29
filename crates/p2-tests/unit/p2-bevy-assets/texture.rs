@@ -138,6 +138,24 @@ fn glow_splits_by_mask() {
 }
 
 #[test]
+fn a_glow_under_opacity_covers_by_both_alphas_and_keeps_the_opacity() {
+    for (diffuse, mask, expected) in [
+        ([200, 100, 40, 255], 0, ([200, 100, 40, 255], [0; 4])),
+        ([200, 100, 40, 0], 255, ([200, 100, 40, 0], [0; 4])),
+        ([200, 100, 40, 255], 255, ([0, 0, 0, 255], [90, 60, 30, 0])),
+        ([200, 100, 40, 128], 255, ([100, 50, 20, 128], [45, 30, 15, 0])),
+        ([200, 100, 40, 128], 128, ([150, 75, 30, 128], [23, 15, 8, 0])),
+    ] {
+        assert_eq!(opacity_glow_texel(diffuse, [90, 60, 30, 9], mask), expected);
+    }
+    let cover = [[0, 0, 0, 255], [0, 0, 0, 0]];
+    let (base, glow) = glow_under_opacity((1, 1, &[[200, 100, 40, 255]]), (1, 1, &[[90, 60, 30, 9]]), (2, 1, &cover));
+    assert_eq!([base.width(), glow.width()], [2; 2]);
+    assert_eq!(base.data.unwrap()[..8], [0, 0, 0, 255, 200, 100, 40, 255]);
+    assert_eq!(glow.data.unwrap()[..8], [90, 60, 30, 0, 0, 0, 0, 0]);
+}
+
+#[test]
 fn p8_uses_palette() {
     let mut palette = vec![[0; 4]; 256];
     palette[1] = [10, 20, 30, 255];

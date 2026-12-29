@@ -154,9 +154,11 @@ impl Game {
         if let Some(((id, export), style)) = plain_ui(walk, state) {
             return ui_bitmap(self.texture_at(id, export)?.as_ref(), style);
         }
-        let frame = self.colour_frame(walk, state)?;
+        let coverage = self.reflection_coverage(walk, state);
+        let frame = self.colour_frame(walk, state, coverage)?;
         let clamp = frame.clamp();
         let Frame { size: [w, h], mut pixels, .. } = frame;
+        let owns_pass = composed(walk, state) || state.color_modifier;
         let cutoff = state.alpha_ref.or((state.blending == Some(Blending::Masked)).then_some(127));
         for pixel in &mut pixels {
             if cutoff.is_some_and(|reference| pixel[3] <= reference) {
@@ -171,7 +173,7 @@ impl Game {
                 }
                 // This pass adds its colour whole, even where alpha is zero.
                 FrameBufferBlending::AlphaModulate => {}
-                FrameBufferBlending::Overwrite if composed(walk, state) => pixel[3] = 255,
+                FrameBufferBlending::Overwrite if owns_pass => pixel[3] = 255,
                 _ => premultiply(pixel),
             }
         }
@@ -221,7 +223,7 @@ impl Game {
         } else {
             self.moving_picture(bitmap, decode)
         };
-        let frame = if live.is_none() { self.colour_frame(&walk, &state) } else { None };
+        let frame = if live.is_none() { self.colour_frame(&walk, &state, None) } else { None };
         let (picture, clamp) = if let Some(frame) = frame {
             let clamp = frame.clamp();
             (Picture::still(frame.into_image()), clamp)
@@ -262,14 +264,36 @@ impl Game {
         Some(Frame { size: [w, h], pixels, bitmap: Some(parsed) })
     }
 
-    fn colour_frame(&mut self, walk: &Walk, state: &RenderState) -> Option<Frame> {
+    fn reflection_coverage(&mut self, walk: &Walk, state: &RenderState) -> Option<MaterialId> {
+        let ((owner, layer), base) = (walk.specular?, walk.texture?);
+        let altered = walk.combiner.is_some() || walk.wet.is_some() || walk.switch.is_some() || state.opacity_override.is_some();
+        let mapped = state.coords_named || !state.uv.is_empty();
+        let kept = layer.mask_is_diffuse && walk.glow.is_none();
+        if layer.mask == 0 || state.shader_opacity || altered || kept || mapped || !materials::pass_reads_alpha(state) {
+            return None;
+        }
+        let mask = self.reflection_mask(owner, layer.mask)?;
+        let mut own = RenderState::default();
+        let shine = self.base_texture_export(owner, layer.material, &mut own, MaterialWalk::ModifiersOnly)?;
+        if shine.wet.is_some() || shine.switch.is_some() || !own.uv.is_empty() || own.opacity_override.is_some() || own.final_blend.is_some() {
+            return None;
+        }
+        let mut still = |(id, export)| self.reflection_mask(id, export_reference(export)).is_some();
+        let drawable = still(base) && match (shine.cube, shine.texture) {
+            (Some(cube), _) => self.cube_faces(cube).is_some(),
+            (None, texture) => texture.is_some_and(still),
+        };
+        drawable.then_some(mask)
+    }
+
+    fn colour_frame(&mut self, walk: &Walk, state: &RenderState, coverage: Option<MaterialId>) -> Option<Frame> {
         let opacity = walk.opacity.and_then(|(id, input)| self.alpha_source(id, input)).map(|(value, _)| value);
         let (mut frame, tint) = if let Some(root) = walk.combiner {
             (self.combined_frame(root)?, state.combiner_color)
         } else if let Some(texture) = walk.texture {
             let mut frame = self.bitmap_frame(texture)?;
             if let Some(glow) = walk.glow {
-                let pass = GlowPass::for_state(state, opacity);
+                let pass = if coverage == Some(texture) { GlowPass::KeepAlpha } else { GlowPass::for_state(state, opacity) };
                 if let Some(pixels) = self.glow_pixels(texture, &frame, glow, pass) {
                     frame.pixels = pixels;
                     if matches!(pass, GlowPass::Over { .. }) {
@@ -279,6 +303,9 @@ impl Game {
                         return Some(frame);
                     }
                 }
+            }
+            if let Some(mask) = coverage.filter(|&mask| mask != texture).and_then(|mask| self.bitmap_frame(mask)) {
+                replace_alpha(&mut frame.pixels, frame.size.map(|side| side as usize), mask.view());
             }
             (frame, state.color)
         } else {

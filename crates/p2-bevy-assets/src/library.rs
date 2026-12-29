@@ -110,10 +110,11 @@ impl LoadProgress {
 pub struct TextureSource {
     pub texture: Option<(PackageId, usize)>,
     pub opacity: Option<Opacity>,
-    pub keep_base_alpha: bool,
+    pub base_picture: BasePicture,
     pub wet: Option<(PackageId, usize)>,
     pub combine: Option<CombineSource>,
     pub stages: Option<(PackageId, usize)>,
+    pub cube_base: bool,
     pub glow: Option<GlowSource>,
     pub detail: Option<(PackageId, usize)>,
     pub specular: Option<SpecularSource>,
@@ -122,8 +123,17 @@ pub struct TextureSource {
 
 impl TextureSource {
     fn separate_reflection_mask(self) -> bool {
-        self.opacity.is_some() || self.keep_base_alpha || self.stages.is_some()
+        self.opacity.is_some() || matches!(self.base_picture, BasePicture::Original | BasePicture::Coverage) || self.stages.is_some()
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum BasePicture {
+    #[default]
+    LastMask,
+    Original,
+    Coverage,
+    GlowOverOpacity,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

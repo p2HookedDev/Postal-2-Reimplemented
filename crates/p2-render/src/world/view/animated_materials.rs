@@ -16,6 +16,7 @@ use crate::world::shader_layers::{OwnLook, SkinColor, divides, projected_uv_rows
 #[derive(Resource, Default)]
 pub struct AnimatedMaterials {
     pub(crate) switched: FxHashMap<AssetId<Image>, SwitchedLook>,
+    // Diffuse stages unbind the base image. Switches still identify the surface by it and lamp shadows sample its alpha.
     stage_bases: FxHashMap<MaterialId, Handle<Image>>,
     pub(super) watched: Vec<(MaterialId, Moving)>,
     rows: FxHashMap<MaterialId, u32>,
@@ -63,7 +64,8 @@ impl AnimatedMaterials {
         let staged = section.layers.stages.as_ref().filter(|_| id.runs_stages());
         let diffuse = section.layers.diffuse_stages().filter(|_| id.runs_stages());
         let switchable = section.layers.switchable || base.is_some_and(|image| self.switched.contains_key(&image.id()));
-        if let Some(image) = base.filter(|_| switchable && diffuse.is_some()) {
+        let cutout = matches!(section.alpha_mode, AlphaMode::Mask(..=1.0));
+        if let Some(image) = base.filter(|_| (switchable || cutout) && diffuse.is_some()) {
             self.stage_bases.insert(id, image.clone());
         }
         let base = base.map(Handle::id);

@@ -101,6 +101,9 @@ impl MaterialCache {
                 if root.is_some() {
                     found.stages = found.stages.filter(|images| switch_stages(images, &state));
                 }
+                if found.stages.is_none() && source.cube_base {
+                    return None;
+                }
                 Some(MaterialImages { state, ..found })
             }).0)
             .clone()
@@ -163,9 +166,6 @@ impl MaterialCache {
                         Some((t.add_picture(picture), size))
                     }).clone()
                 }).map(Arc::new);
-                if stages.is_none() && game.needs_cube_stage(source) {
-                    return None;
-                }
                 // Without the staged colour a black mask alone would dim the fallback picture.
                 let glow = glow.filter(|_| stages.is_some() || !matches!(source.glow, Some(GlowSource::StageMask(_)))).map(|glow| t.add_picture(glow));
                 Some(MaterialImages { image: handle, glow, detail, specular, stages, skin: None, state: RenderState::default() })
@@ -186,13 +186,14 @@ pub(super) fn stage_images(
     source: TextureSource,
     mut load: impl FnMut(&mut Game, StagePicture) -> Option<(Handle<Image>, [f32; 2])>,
 ) -> Option<StageImages> {
-    let (combiner, role) = match source.stages {
-        Some(steps) => (steps, StageRole::Diffuse),
-        None => (source.specular?.stages?, StageRole::Specular),
+    let (program, role) = match (source.coverage_program(), source.stages) {
+        (Some(program), _) => (program, StageRole::Diffuse),
+        (None, Some(steps)) => (game.combiner_program(steps)?, StageRole::Diffuse),
+        (None, None) => (game.combiner_program(source.specular?.stages?)?, StageRole::Specular),
     };
     let (mut textures, mut cube) = (Vec::new(), None);
     let mut slots = FxHashMap::default();
-    let program = game.combiner_program(combiner)?.try_map(|input| {
+    let program = program.try_map(|input| {
         let key = input.picture;
         let (slot, size) = if let Some(&known) = slots.get(&key) {
             known

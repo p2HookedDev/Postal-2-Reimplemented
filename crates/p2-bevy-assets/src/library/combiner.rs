@@ -17,6 +17,17 @@ pub struct StageInput {
     pub env_map: Option<u8>,
 }
 
+impl TextureSource {
+    pub fn coverage_program(self) -> Option<StageProgram<StageInput>> {
+        let specular = self.specular.filter(|_| self.base_picture == BasePicture::Coverage)?;
+        let SpecularMask::Texture(mask) = specular.mask else { return None };
+        let [base, mask] = [self.texture?, mask].map(|texture| {
+            StageInput { picture: StagePicture { texture, cube: false, wet: None }, uv: Vec::new(), uv_stream: None, env_map: None }
+        });
+        StageProgram::bitmap(base).with_opacity(Input::Bitmap(mask)).ok()
+    }
+}
+
 impl Game {
     pub fn combiner_program(&mut self, drawn: (PackageId, usize)) -> Option<StageProgram<StageInput>> {
         if let Some(program) = self.stage_programs.get(&drawn) {

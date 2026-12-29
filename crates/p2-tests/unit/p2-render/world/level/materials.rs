@@ -269,6 +269,87 @@ fn pool_package() -> PackageBuilder {
     p
 }
 
+fn tested_reflections() -> PackageBuilder {
+    use p2_assets::{AlphaOperation, ColorOperation, FrameBufferBlending};
+    use p2_test_package::DefaultValue as Value;
+
+    let mut p = PackageBuilder::new("Grilles");
+    let [texture, cube, combiner, pass, channel, switch] = ["Texture", "Cubemap", "Combiner", "FinalBlend", "TexCoordSource", "MaterialSwitch"]
+        .map(|class| p.class(class, None));
+    for (class, field) in [(combiner, "Material1"), (combiner, "Material2"), (pass, "Material"), (channel, "Material"), (switch, "Material")] {
+        p.property(class, field, PropertyType::Object, 0);
+    }
+    for (class, field) in [(texture, "Format"), (combiner, "CombineOperation"), (combiner, "AlphaOperation"), (pass, "FrameBufferBlending"), (pass, "AlphaRef")] {
+        p.property(class, field, PropertyType::Byte, 0);
+    }
+    p.property(pass, "AlphaTest", PropertyType::Bool, 0);
+    p.property(channel, "SourceChannel", PropertyType::Int, 0);
+    let faces = p.property(cube, "Faces", PropertyType::Object, 0);
+    p.array_dim(faces, 6);
+    let base = p.texture(texture, "Grid", vec![([1, 1], vec![200; 4])]);
+    p.default_value(base, "Format", Value::Byte(5));
+    let [sky, room, torn] = ["Sky", "Room", "Torn"].map(|name| p.object(cube, name));
+    for face in 0..6 {
+        p.default_object_at(sky, "Faces", face, base);
+        p.default_object_at(room, "Faces", face, base);
+        if face != 2 {
+            p.default_object_at(torn, "Faces", face, base);
+        }
+    }
+    let lightmap = p.object(channel, "OtherUV");
+    p.default_value(lightmap, "Material", Value::Object(base));
+    p.default_value(lightmap, "SourceChannel", Value::Int(1));
+    for (name, first, second) in [
+        ("Fence", sky, base), ("Window", base, sky), ("Absent", torn, base), ("Backup", base, torn),
+        ("Twice", sky, room), ("Fixed", sky, lightmap), ("BrokenGlass", torn, base),
+    ] {
+        let product = p.object(combiner, &format!("{name}Layers"));
+        p.default_value(product, "Material1", Value::Object(first));
+        p.default_value(product, "Material2", Value::Object(second));
+        p.default_value(product, "CombineOperation", Value::Byte(ColorOperation::Multiply as u8));
+        p.default_value(product, "AlphaOperation", Value::Byte(AlphaOperation::Multiply as u8));
+        let mode = if matches!(name, "Window" | "BrokenGlass") { FrameBufferBlending::AlphaBlend } else { FrameBufferBlending::Overwrite };
+        let tested = p.object(pass, name);
+        p.default_value(tested, "Material", Value::Object(product));
+        p.default_value(tested, "FrameBufferBlending", Value::Byte(mode.byte()));
+        p.default_value(tested, "AlphaTest", Value::Bool(name != "BrokenGlass"));
+        p.default_value(tested, "AlphaRef", Value::Byte(170));
+        if name == "Fixed" {
+            let relay = p.object(switch, "Relay");
+            p.default_value(relay, "Material", Value::Object(tested));
+        }
+    }
+    p
+}
+
+#[test]
+fn a_tested_combiner_binds_its_inputs_before_selecting_the_cutoff() {
+    use crate::world::scene::SectionView;
+    use bevy::prelude::{AlphaMode, StandardMaterial};
+
+    let system = tested_reflections().write_to_temp("render-tested-reflections/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, _) = library.open(system.parent().unwrap(), "System/Grilles.u").unwrap();
+    let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    let cache = MaterialCache::default();
+    let mut load = |name| cache.skin_images(game, &mut assets, &SkinMaterial::Path(format!("Grilles.{name}")));
+    let cutoff = 170.5 / 255.0;
+    for (name, mode, blend_test) in [("Fence", AlphaMode::Mask(cutoff), 0.0), ("Window", AlphaMode::Blend, cutoff), ("Fixed", AlphaMode::Mask(cutoff), 0.0)] {
+        let view = SectionView::textured(Handle::default(), Some(load(name).expect(name)));
+        let material = view.layers.lit(StandardMaterial { base_color_texture: view.texture.clone(), alpha_mode: view.alpha_mode, ..Default::default() });
+        let staged = view.layers.diffuse_stages().expect(name);
+        assert_eq!((material.alpha_mode, view.layers.params.blend_cutoff), (mode, blend_test), "{name}");
+        assert!(material.base_color_texture.is_none() && staged.images.cube.is_some(), "{name}");
+        assert_eq!(staged.images.textures.len(), 1);
+        assert_eq!(staged.images.program.rgba(|_| [200; 4]), [157; 4]);
+    }
+    assert!(load("Backup").unwrap().stages.is_none());
+    for missing in ["Absent", "Twice", "Relay", "BrokenGlass"] {
+        assert!(load(missing).is_none(), "{missing} has no flat substitute");
+    }
+}
+
 #[test]
 fn separate_opacity_keeps_combined_colour_and_reflection_bindings_in_the_scene() {
     use crate::world::scene::SectionView;
@@ -306,6 +387,223 @@ fn separate_opacity_keeps_combined_colour_and_reflection_bindings_in_the_scene()
         assert_eq!(textures.iter().flatten().count(), count);
         assert_eq!((view.glow.is_some(), reflection.is_some(), cube.is_some()), (surface != glass, surface == pond, surface == glass));
     }
+}
+
+fn reflection_coverage_package() -> PackageBuilder {
+    use p2_assets::FrameBufferBlending;
+    use p2_test_package::DefaultValue as Value;
+
+    let mut p = PackageBuilder::new("Signs");
+    let [texture, shader, pass, colour] = ["Texture", "Shader", "FinalBlend", "ColorModifier"].map(|class| p.class(class, None));
+    for (class, field) in [(texture, "Format"), (shader, "OutputBlending"), (pass, "FrameBufferBlending"), (pass, "AlphaRef")] {
+        p.property(class, field, PropertyType::Byte, 0);
+    }
+    for field in ["Diffuse", "Opacity", "Specular", "SpecularityMask"] {
+        p.property(shader, field, PropertyType::Object, 0);
+    }
+    p.property(pass, "AlphaTest", PropertyType::Bool, 0);
+    p.property(pass, "Material", PropertyType::Object, 0);
+    p.property(colour, "Material", PropertyType::Object, 0);
+    p.property(colour, "AlphaBlend", PropertyType::Bool, 0);
+    p.property(texture, "UClampMode", PropertyType::Byte, 0);
+    p.property(texture, "AnimNext", PropertyType::Object, 0);
+    p.property(texture, "MaxFrameRate", PropertyType::Float, 0);
+    let rgba = p.struct_type("Color");
+    for field in ["B", "G", "R", "A"] {
+        p.property(rgba, field, PropertyType::Byte, 0);
+    }
+    p.property(colour, "Color", PropertyType::Struct(rgba), 0);
+    let [base, film, shine, edge, changing, next] = [
+        ("Base", vec![255, 0]), ("Film", vec![0, 220, 0, 255]), ("Shine", vec![255]),
+        ("Clamped", vec![0, 255]), ("First", vec![16, 192]), ("Next", vec![224, 8]),
+    ].map(|(name, alphas)| {
+        let pixels = alphas.iter().flat_map(|&alpha| [10, 20, 200, alpha]).collect();
+        let image = p.texture(texture, name, vec![([alphas.len() as u32, 1], pixels)]);
+        p.default_value(image, "Format", Value::Byte(5));
+        image
+    });
+    p.default_value(edge, "UClampMode", Value::Byte(1));
+    p.default_value(changing, "AnimNext", Value::Object(next));
+    p.default_value(changing, "MaxFrameRate", Value::Float(10.0));
+    let [solid, ..] = [
+        ("Solid", film), ("Masked", film), ("Shared", film), ("Edge", edge), ("Blink", changing), ("Packed", next),
+    ].map(|(name, mask)| {
+        let layer = p.object(shader, name);
+        for (field, input) in [("Diffuse", base), ("Specular", shine), ("SpecularityMask", mask)] {
+            p.default_value(layer, field, Value::Object(input));
+        }
+        if name != "Solid" {
+            p.default_value(layer, "OutputBlending", Value::Byte(1));
+        }
+        if name == "Shared" {
+            p.default_value(layer, "Opacity", Value::Object(base));
+        }
+        layer
+    });
+    for (name, blend) in [("Fence", FrameBufferBlending::Overwrite), ("Glass", FrameBufferBlending::AlphaBlend)] {
+        let tested = p.object(pass, name);
+        p.default_value(tested, "Material", Value::Object(solid));
+        p.default_value(tested, "FrameBufferBlending", Value::Byte(blend.byte()));
+        p.default_value(tested, "AlphaTest", Value::Bool(true));
+        p.default_value(tested, "AlphaRef", Value::Byte(80));
+    }
+    let tint = p.object(colour, "Tint");
+    p.default_value(tint, "Material", Value::Object(solid));
+    p.default_value(tint, "Color", Value::Color(TINT));
+    p.default_value(tint, "AlphaBlend", Value::Bool(true));
+    for field in ["SelfIllumination", "SelfIlluminationMask"] {
+        p.property(shader, field, PropertyType::Object, 0);
+    }
+    let env = p.class("TexEnvMap", None);
+    p.property(env, "Material", PropertyType::Object, 0);
+    let mirror = p.object(env, "Mirror");
+    p.default_value(mirror, "Material", Value::Object(shine));
+    let badge = p.object(shader, "Badge");
+    for (field, input) in [
+        ("Diffuse", base), ("SelfIllumination", shine), ("SelfIlluminationMask", edge), ("Specular", mirror), ("SpecularityMask", next),
+    ] {
+        p.default_value(badge, field, Value::Object(input));
+    }
+    for blend in [FrameBufferBlending::Overwrite, FrameBufferBlending::AlphaBlend, FrameBufferBlending::AlphaModulate, FrameBufferBlending::Translucent] {
+        let tile = p.object(pass, &format!("Badge{blend:?}"));
+        p.default_value(tile, "Material", Value::Object(badge));
+        p.default_value(tile, "FrameBufferBlending", Value::Byte(blend.byte()));
+        p.default_value(tile, "AlphaTest", Value::Bool(true));
+        p.default_value(tile, "AlphaRef", Value::Byte(80));
+    }
+    p
+}
+
+#[test]
+fn a_final_blend_tests_the_reflection_mask_after_glow_without_requesting_a_second_pass() {
+    use bevy::prelude::{AlphaMode, StandardMaterial};
+    use p2_assets::FrameBufferBlending;
+    use p2_bevy_assets::library::SpecularMode;
+    use crate::world::scene::SectionView;
+
+    let system = reflection_coverage_package().write_to_temp("render-glowing-cutout/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, _) = library.open(system.parent().unwrap(), "System/Signs.u").unwrap();
+    let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    let cache = MaterialCache::default();
+    let cutoff = 80.5 / 255.0;
+    for (blend, mode, test) in [
+        (FrameBufferBlending::Overwrite, AlphaMode::Mask(cutoff), 0.0),
+        (FrameBufferBlending::AlphaBlend, AlphaMode::Blend, cutoff),
+        (FrameBufferBlending::AlphaModulate, AlphaMode::Blend, cutoff),
+        (FrameBufferBlending::Translucent, AlphaMode::Add, cutoff),
+    ] {
+        let path = SkinMaterial::Path(format!("Signs.Badge{blend:?}"));
+        let images = cache.skin_images(game, &mut assets, &path).unwrap();
+        let view = SectionView::textured(Handle::default(), Some(images));
+        let material = view.layers.lit(StandardMaterial { alpha_mode: view.alpha_mode, ..Default::default() });
+        assert_eq!((material.alpha_mode, view.layers.params.blend_cutoff), (mode, test), "{blend:?}");
+        assert!(view.layers.flat_specular.is_some(), "{blend:?}");
+        assert_eq!(view.layers.params.specular.x, f32::from(SpecularMode::BaseAlpha as u8), "{blend:?}");
+        let alphas = [view.texture, view.glow].map(|texture| {
+            let handle = texture.unwrap();
+            let (_, image) = assets.images.iter().find(|(id, _)| id == &handle).unwrap();
+            let data = image.data.as_ref().unwrap();
+            [data[3], data[7]]
+        });
+        assert_eq!(alphas, [[224, 8], [0, 255]], "{blend:?}");
+    }
+}
+
+#[test]
+fn alpha_coverage_reads_the_native_reflection_mask_unless_the_shader_sets_opacity() {
+    use crate::world::scene::{SectionView, linear_tint};
+    use bevy::prelude::AlphaMode;
+    use p2_bevy_assets::library::SpecularMode;
+
+    let system = reflection_coverage_package().write_to_temp("render-reflection-coverage/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, _) = library.open(system.parent().unwrap(), "System/Signs.u").unwrap();
+    let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    let cache = MaterialCache::default();
+    let cutoff = 80.5 / 255.0;
+    for (name, mode, blend_test) in [
+        ("Masked", AlphaMode::Mask(0.5), 0.0), ("Fence", AlphaMode::Mask(cutoff), 0.0),
+        ("Glass", AlphaMode::Blend, cutoff), ("Tint", AlphaMode::Blend, 0.0),
+        ("Solid", AlphaMode::Opaque, 0.0), ("Shared", AlphaMode::Mask(0.5), 0.0),
+    ] {
+        let found = cache.skin_images(game, &mut assets, &SkinMaterial::Path(format!("Signs.{name}"))).expect(name);
+        let view = SectionView::textured(Handle::default(), Some(found));
+        assert_eq!((view.alpha_mode, view.layers.params.blend_cutoff), (mode, blend_test), "{name}");
+        let texels = |image: &Handle<Image>| {
+            let image = &assets.images.iter().find(|(handle, _)| handle == image).unwrap().1;
+            image.data.as_ref().unwrap()[..image.width() as usize * 4].as_chunks::<4>().0.iter().map(|p| p[3]).collect::<Vec<_>>()
+        };
+        if matches!(name, "Solid" | "Shared") {
+            assert!(view.layers.diffuse_stages().is_none());
+            assert_eq!(view.layers.params.specular.x, f32::from(SpecularMode::GlowAlpha as u8));
+            assert_eq!(texels(view.texture.as_ref().unwrap()), [255, 0]);
+            assert_eq!(texels(view.glow.as_ref().unwrap()), [0, 220, 0, 255]);
+            continue;
+        }
+        let staged = view.layers.diffuse_stages().expect(name);
+        assert_eq!(staged.tint, linear_tint((name == "Tint").then_some(TINT)));
+        assert_eq!(staged.images.textures.len(), 2);
+        let values = [0, 1, 2, 3].map(|x| staged.images.program.rgba(|input| {
+            let alpha = texels(&staged.images.textures[input.slot as usize - 1]);
+            [200, 20, 10, alpha[x * alpha.len() / 4]]
+        })[3]);
+        assert_eq!(values, [0, 220, 0, 255], "{name}");
+    }
+}
+
+#[test]
+fn equal_dimensions_do_not_erase_the_reflection_masks_sampler_or_animation() {
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::image::{ImageAddressMode, ImageSampler};
+    use bevy::prelude::{Time, World};
+    use crate::effects::animated_images::{AnimatedImages, animate_images};
+    use crate::world::frame_facts::FrameFacts;
+
+    let system = reflection_coverage_package().write_to_temp("render-reflection-clock/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, _) = library.open(system.parent().unwrap(), "System/Signs.u").unwrap();
+    let (mut meshes, mut images, mut poses) = (Assets::default(), Assets::default(), Assets::default());
+    let mut pending = PendingAssets::new(&meshes, &images, &poses);
+    let cache = MaterialCache::default();
+    let [packed, edge, blink] = ["Packed", "Edge", "Blink"].map(|name| {
+        cache.skin_images(game, &mut pending, &SkinMaterial::Path(format!("Signs.{name}"))).expect(name)
+    });
+    let mut clocks = AnimatedImages::default();
+    pending.insert(&mut meshes, &mut images, &mut poses, &mut clocks);
+    let alphas = |image: &Image| {
+        let pixels = image.data.as_ref().unwrap();
+        [pixels[3], pixels[7]]
+    };
+    assert!(packed.stages.is_none());
+    assert_eq!(alphas(images.get(&packed.image).unwrap()), [224, 8]);
+    let inputs = [&edge, &blink].map(|material| {
+        let stages = material.stages.as_ref().unwrap();
+        let [base, mask] = stages.textures.as_slice() else { panic!("expected two texture inputs") };
+        assert_eq!(alphas(images.get(base).unwrap()), [255, 0]);
+        (base.clone(), mask.clone())
+    });
+    let [(base, edge), (same, blink)] = inputs;
+    assert_eq!(base, same);
+    let address = |handle: &Handle<Image>| {
+        let ImageSampler::Descriptor(sampler) = &images.get(handle).unwrap().sampler else { panic!("missing sampler") };
+        sampler.address_mode_u
+    };
+    assert_eq!((address(&base), address(&edge)), (ImageAddressMode::Repeat, ImageAddressMode::ClampToEdge));
+    assert_eq!(alphas(images.get(&blink).unwrap()), [16, 192]);
+    let mut world = World::new();
+    world.insert_resource(images);
+    world.insert_resource(clocks);
+    world.init_resource::<FrameFacts>();
+    world.init_resource::<Time>();
+    world.resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.11));
+    world.run_system_once(animate_images).unwrap();
+    let images = world.resource::<Assets<Image>>();
+    assert_eq!(alphas(images.get(&blink).unwrap()), [224, 8]);
+    assert_eq!(alphas(images.get(&base).unwrap()), [255, 0]);
 }
 
 #[test]

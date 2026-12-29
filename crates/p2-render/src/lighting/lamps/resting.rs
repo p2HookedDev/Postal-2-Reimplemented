@@ -1,10 +1,7 @@
-use bevy::asset::{AssetId, UntypedAssetId};
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{RenderLayers, Visibility};
 use bevy::ecs::prelude::{Added, Changed, Component, DetectChanges, Entity, Local, Or, Query, RemovedComponents, Res, ResMut, Resource, With, Without};
 use bevy::ecs::system::SystemParam;
-use bevy::image::Image;
-use bevy::material::AlphaMode;
 use bevy::math::Vec3;
 use bevy::time::{Real, Time};
 use bevy::mesh::Mesh3d;
@@ -16,7 +13,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Lamp, LampAtlas, Placed};
 use super::mover_pick::{lit_lamps, strongest_lamp, world_min_max};
-use super::movers::{MoverCaster, SectionCasts, SectionChanges};
+use super::movers::{CastMaterials, MoverCaster, SectionCasts, SectionChanges};
 use crate::modern::{PROP_WAKE_RADIANS, PROP_WAKE_UNITS};
 use crate::world::components::{FollowActor, FollowBone, RESTING_PROP_LAYER, StaticActor, StaticMeshLod, SunCasts, SunShadow};
 
@@ -199,7 +196,7 @@ pub(super) struct RestingChanges<'w, 's> {
 }
 
 impl RestingChanges<'_, '_> {
-    fn any(&mut self, resting: &RenderLayers, used: &FxHashMap<UntypedAssetId, Option<(AlphaMode, Option<AssetId<Image>>)>>, follower: &impl Fn(Entity) -> bool, poses: &FxHashMap<Entity, GlobalTransform>) -> bool {
+    fn any(&mut self, resting: &RenderLayers, used: &CastMaterials, follower: &impl Fn(Entity) -> bool, poses: &FxHashMap<Entity, GlobalTransform>) -> bool {
         let (mesh, aabb, layer, seen, actor, bone, lod, fixed, skinned) = &mut self.taken;
         let taken = [
             drained(mesh, follower),
@@ -227,7 +224,7 @@ pub(super) fn list_resting_props(
     section_casts: SectionCasts,
     mut changes: RestingChanges,
     mut held: ResMut<RestingProps>,
-    (mut next, mut used, mut walked, mut listed_sun): (Local<Vec<RestingProp>>, Local<FxHashMap<UntypedAssetId, Option<(AlphaMode, Option<AssetId<Image>>)>>>, Local<FxHashSet<Entity>>, Local<Option<Vec3>>),
+    (mut next, mut used, mut walked, mut listed_sun): (Local<Vec<RestingProp>>, Local<CastMaterials>, Local<FxHashSet<Entity>>, Local<Option<Vec3>>),
     (atlas, suns, lamps): (Res<LampAtlas>, Query<(&GlobalTransform, &SunCasts), With<SunShadow>>, Query<(&Transform, &Placed), With<Lamp>>),
     (time, mut log, mut poses): (Res<Time<Real>>, Local<RestingLog>, Local<FxHashMap<Entity, GlobalTransform>>),
 ) {

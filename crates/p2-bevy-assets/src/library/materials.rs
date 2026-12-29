@@ -1,6 +1,6 @@
 use super::*;
 use p2_assets::combiner::Input;
-use p2_assets::{GlowMask, MaterialClass, MaterialSize, OpacityOverride, SurfaceClass, read_material_size};
+use p2_assets::{FrameBufferBlending, GlowMask, MaterialClass, MaterialSize, OpacityOverride, StopKind, SurfaceClass, read_material_size};
 use p2_package::NAME_CLASS;
 use p2_script::{Layouts, StoredValue, read_properties};
 use rustc_hash::FxHashSet;
@@ -13,10 +13,20 @@ const FALLBACK_MATERIAL: &str = "FallbackMaterial";
 const LEVEL_INFO: &str = "LevelInfo";
 const DEFAULT_TEXTURE: &str = "DefaultTexture";
 
+pub(super) struct CubeFaces {
+    faces: Vec<Arc<ParsedTexture>>,
+    edge: u32,
+    levels: usize,
+}
+
+pub(super) fn pass_reads_alpha(state: &RenderState) -> bool {
+    state.alpha_ref.is_some() || matches!(state.frame_blend(), FrameBufferBlending::AlphaBlend | FrameBufferBlending::AlphaModulate)
+}
+
 impl Game {
     pub fn material_texture(&mut self, id: PackageId, material: i32, decode: TextureDecode) -> Option<SectionTexture> {
         let (source, state) = self.material_source(id, material)?;
-        if self.needs_cube_stage(source) {
+        if source.cube_base {
             return None;
         }
         self.section_texture(source, state, decode)
@@ -86,10 +96,6 @@ impl Game {
         walk.switch.is_some() && self.switches.reads.is_none()
     }
 
-    pub fn needs_cube_stage(&self, source: TextureSource) -> bool {
-        source.stages.is_some_and(|at| self.material_class(at) == Some(MaterialClass::Cubemap))
-    }
-
     fn walked_source(&mut self, id: PackageId, material: i32, (walk, mut state): (Walk, RenderState)) -> Option<(TextureSource, RenderState)> {
         let whole = !self.untracked_switch(&walk) || self.export_of(id, material) == walk.switch;
         let combine = walk.combiner.and_then(|(id, export)| self.combine_source(id, export));
@@ -107,10 +113,7 @@ impl Game {
             state.begin_stages();
             (walk.cube, None)
         } else {
-            let flat_cutout = state.final_blend.is_some_and(|pass| pass.alpha_ref.is_some());
-            let stages = walk.combiner.filter(|&combiner| {
-                !flat_cutout && whole && self.combiner_program(combiner).is_some()
-            });
+            let stages = walk.combiner.filter(|&combiner| whole && self.combiner_program(combiner).is_some());
             (stages, None)
         };
         if walk.cube.is_some() && stages.is_none() {
@@ -131,10 +134,12 @@ impl Game {
                 }
             }
         }
-        let plain = combine.is_none() && stages.is_none() && walk.wet.is_none() && walk.texture.is_some() && state.uv.is_empty();
-        let shared_alpha = state.shader_opacity && state.blending == Some(Blending::Alpha)
-            && walk.opacity.is_none() && walk.combiner.is_none() && walk.texture.is_some();
-        let reuse = if shared_alpha {
+        let tested = walk.combiner.is_some() && state.final_blend.is_some_and(|pass| pass.alpha_ref.is_some());
+        let plain = combine.is_none() && (stages.is_none() || tested) && walk.wet.is_none() && walk.texture.is_some() && state.uv.is_empty();
+        let own_opacity = state.shader_opacity && walk.opacity.is_none() && walk.combiner.is_none() && walk.texture.is_some();
+        let second_pass = own_opacity && state.frame_blend() == FrameBufferBlending::AlphaBlend;
+        let shared_alpha = own_opacity && pass_reads_alpha(&state);
+        let reuse = if second_pass {
             Some(GlowMask::BaseAlpha)
         } else if plain && whole && state.blending == Some(Blending::Opaque) && !state.shader_opacity
             && walk.opacity.is_none() && state.opacity_override.is_none() && state.alpha_ref.is_none() && state.final_blend.is_none()
@@ -167,16 +172,35 @@ impl Game {
             specular.mask = SpecularMask::Texture(mask);
         }
         state.specular_uv = specular_uv;
+        let flat_mask = specular.is_some_and(|layer| matches!(layer.mask, SpecularMask::Texture(_)));
+        let stages = stages.filter(|_| !(tested && plain && (baked || flat_mask)));
         let keep_base_alpha = match specular.map(|layer| layer.mask) {
             Some(SpecularMask::Texture(mask)) => shared_alpha || (plain && glow.is_none() && walk.opacity.is_none()
                 && walk.texture.is_some_and(|base| !self.can_share_alpha(base, mask))),
-            _ => shared_alpha && glow.is_some(),
+            _ => second_pass && glow.is_some(),
+        };
+        // One draw runs one program, so a staged reflection leaves no room for the coverage.
+        let coverage = keep_base_alpha && staged && pass_reads_alpha(&state) && !state.shader_opacity
+            && specular.is_some_and(|layer| layer.stages.is_none())
+            && walk.specular.and_then(|(owner, layer)| self.bare_bitmap(owner, layer.mask)).is_some_and(|mask| walk.texture != Some(mask));
+        let base_picture = if coverage {
+            state.begin_stages();
+            BasePicture::Coverage
+        } else if keep_base_alpha {
+            BasePicture::Original
+        } else if shared_alpha && baked {
+            BasePicture::GlowOverOpacity
+        } else {
+            BasePicture::LastMask
         };
         let switch = walk.switch.or_else(|| self.switches.reads.as_ref()?.inputs.first().map(|&(input, _)| input));
         if let Some((_, export)) = switch {
             state.switch.get_or_insert(export_reference(export));
         }
-        let source = TextureSource { texture: walk.texture, opacity, keep_base_alpha, wet: walk.wet, combine, stages, glow, detail, specular, switch };
+        let source = TextureSource {
+            texture: walk.texture, opacity, base_picture, wet: walk.wet, combine, stages,
+            cube_base: walk.cube.is_some(), glow, detail, specular, switch,
+        };
         state.class = self.surface_class(id, material);
         Some((source, state))
     }
@@ -281,10 +305,10 @@ impl Game {
 
     fn reflection_over_glow(&mut self, walk: &Walk, state: &RenderState) -> Option<(PackageId, usize)> {
         let ((owner, glow), (holder, specular)) = (walk.glow?, walk.specular?);
-        let replaced = self.untracked_switch(walk) || walk.wet.is_some() || walk.opacity.is_some() || state.opacity_override.is_some();
+        let replaced = self.untracked_switch(walk) || walk.wet.is_some() || state.shader_opacity || state.opacity_override.is_some();
         let tinted = state.color_modifier || state.color_blend || state.color.is_some();
-        let tested = state.final_blend.is_some() || state.alpha_ref.is_some();
-        if replaced || tinted || tested || state.blending != Some(Blending::Opaque) || state.coords_named || !state.uv.is_empty() {
+        let invisible = state.frame_blend() == FrameBufferBlending::Invisible;
+        if replaced || tinted || invisible || state.coords_named || !state.uv.is_empty() {
             return None;
         }
         let mut own = RenderState::default();
@@ -299,7 +323,7 @@ impl Game {
         self.reflection_mask(holder, specular.mask)
     }
 
-    fn reflection_mask(&mut self, id: PackageId, material: i32) -> Option<(PackageId, usize)> {
+    pub(super) fn reflection_mask(&mut self, id: PackageId, material: i32) -> Option<(PackageId, usize)> {
         self.still_bitmap(id, material).filter(|&(id, export)| self.texture_at(id, export).is_some_and(|parsed| has_pixels(&parsed)))
     }
 
@@ -419,10 +443,20 @@ impl Game {
     }
 
     pub(super) fn alpha_source(&mut self, id: PackageId, material: i32) -> Option<(Opacity, RenderState)> {
-        let (walk, state) = self.resolve(id, material);
-        let alpha = match walk?.texture {
-            Some(texture) => Opacity::Texture(texture),
-            None => Opacity::Constant(state.color.map_or(255, |color| color[3])),
+        let mut state = RenderState::default();
+        let walk = self.base_texture_export(id, material, &mut state, MaterialWalk::ModifiersOnly)?;
+        let alpha = match (walk.texture, walk.stop) {
+            (Some(texture), _) => Opacity::Texture(texture),
+            (None, Some((.., StopKind::Constant(color)))) => Opacity::Constant(color[3]),
+            (None, Some((.., StopKind::VertexColor))) => Opacity::Constant(255),
+            _ => {
+                let (walk, through) = self.resolve(id, material);
+                state = through;
+                match walk?.texture {
+                    Some(texture) => Opacity::Texture(texture),
+                    None => Opacity::Constant(state.color.map_or(255, |color| color[3])),
+                }
+            }
         };
         Some((alpha, state))
     }
@@ -505,16 +539,21 @@ impl Game {
         self.stage_image(specular.picture)
     }
 
-    pub(super) fn cube_picture(&mut self, (id, export): MaterialId, tint: Option<[u16; 3]>, decode: TextureDecode) -> Option<Image> {
+    pub(super) fn cube_faces(&mut self, (id, export): MaterialId) -> Option<CubeFaces> {
         let refs = self.with_objects(id, |objects, source| read_cubemap_faces(objects, source, export).ok())?;
         let faces = refs.into_iter().map(|reference| self.texture(id, reference)).collect::<Option<Vec<_>>>()?;
-        let first = &faces.first()?.texture;
-        let edge = first.mips.first()?.width;
+        let edge = faces.first()?.texture.mips.first()?.width;
         let chain = |face: &ParsedTexture| crate::texture::valid_mips(&face.texture, [edge; 2]).count();
         let levels = faces.iter().map(|face| chain(face)).min()?;
-        if levels == 0 {
+        if levels == 0 || faces.iter().any(|face| face.texture.format == TextureFormat::P8 && face.palette.is_none()) {
             return None;
         }
+        Some(CubeFaces { faces, edge, levels })
+    }
+
+    pub(super) fn cube_picture(&mut self, at: MaterialId, tint: Option<[u16; 3]>, decode: TextureDecode) -> Option<Image> {
+        let CubeFaces { faces, edge, levels } = self.cube_faces(at)?;
+        let first = &faces[0].texture;
         let compressed = decode.block_format(first.format).filter(|_| {
             tint.is_none() && edge.is_multiple_of(4) && faces.iter().all(|face| face.texture.format == first.format)
         });
@@ -639,6 +678,9 @@ impl Game {
             }
         }
         let pixels = |texture: (PackageId, usize)| view(&decoded[&texture]);
+        if source.base_picture == BasePicture::GlowOverOpacity {
+            return Some(crate::texture::glow_under_opacity(pixels(diffuse), pixels(glow), pixels(mask)));
+        }
         Some(crate::texture::glow_with_reflection(pixels(diffuse), pixels(glow), pixels(mask), reflection.map(pixels)))
     }
 
@@ -697,7 +739,7 @@ impl Game {
             return Some(SourceLayers { picture, glow: Some(Picture::still(glow)) });
         }
         let (baked, glow) = self.glow_bake(source).unzip();
-        let picture = match baked.filter(|_| source.opacity.is_none() && !source.keep_base_alpha) {
+        let picture = match baked.filter(|_| source.opacity.is_none() && source.base_picture != BasePicture::Original) {
             Some(image) => Picture::still(image),
             None => self.unbaked_image(source, decode)?,
         };
@@ -735,7 +777,8 @@ impl Game {
                 return texture_with_constant_alpha(&parsed.texture, parsed.palette.as_deref(), alpha).map(Picture::still);
             }
             (Some(Opacity::Texture(texture)), _) => Some(texture),
-            (None, Some(SpecularSource { mask: SpecularMask::Texture(texture), .. })) if !source.separate_reflection_mask() => Some(texture),
+            (None, Some(SpecularSource { mask: SpecularMask::Texture(texture), .. }))
+                if source.base_picture == BasePicture::Coverage || !source.separate_reflection_mask() => Some(texture),
             (None, _) => None,
         };
         mask.and_then(|mask| self.masked_picture(base, mask)).or_else(|| self.bitmap_picture(base, decode))
@@ -821,7 +864,7 @@ impl Game {
                 BaseTexture::Texture(export) => return walk(Some((id, export_index(export)?)), None, None),
                 BaseTexture::Color => return walk(None, None, None),
                 BaseTexture::Cubemap(export) => return walk(None, Some((id, export_index(export)?)), None),
-                BaseTexture::Stop(p2_assets::StopKind::Switch, reference) => {
+                BaseTexture::Stop(StopKind::Switch, reference) => {
                     let at = (id, export_index(reference)?);
                     if path.contains(&at) {
                         if let Some(reads) = &mut self.switches.reads {

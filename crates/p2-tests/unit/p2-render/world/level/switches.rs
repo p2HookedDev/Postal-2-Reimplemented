@@ -797,12 +797,15 @@ fn framed(p: &mut PackageBuilder, [texture, shader, panner]: [i32; 3], [switch, 
             p.default_value(glossy, field, DefaultValue::Object(input));
         }
     }
-    for (name, field) in [("Fine", "Detail"), ("Cut", "Opacity"), ("Reflect", "SpecularityMask")] {
+    for (name, field) in [("Fine", "Detail"), ("Cut", "Opacity"), ("Reflect", "SpecularityMask"), ("Stencil", "SpecularityMask")] {
         let surface = p.object(shader, name);
         p.default_value(surface, "Diffuse", DefaultValue::Object(still));
         p.default_value(surface, field, DefaultValue::Object(switch));
         if field == "SpecularityMask" {
             p.default_value(surface, "Specular", DefaultValue::Object(shine));
+        }
+        if name == "Stencil" {
+            p.default_value(surface, "OutputBlending", DefaultValue::Byte(1));
         }
     }
     for field in ["SelfIllumination", "SelfIlluminationMask"] {
@@ -859,10 +862,14 @@ impl Surface {
     }
 
     fn check_separate_mask(&self, wall: &Wall, color: u8, mask: [u8; 4]) {
+        assert_eq!(&self.look(wall).0[..16], &[color; 16]);
+        self.check_reflection(wall, mask);
+    }
+
+    fn check_reflection(&self, wall: &Wall, mask: [u8; 4]) {
         use p2_bevy_assets::library::SpecularMode;
         let drawn = self.drawn(wall);
         assert_eq!(drawn.extension.layers.specular.x, f32::from(SpecularMode::GlowAlpha as u8));
-        assert_eq!(&self.look(wall).0[..16], &[color; 16]);
         let image = wall.world.resource::<Assets<Image>>().get(drawn.base.emissive_texture.as_ref().unwrap()).unwrap();
         assert_eq!(&image.data.as_ref().unwrap()[..16], mask.map(|a| [0, 0, 0, a]).as_flattened());
     }
@@ -928,6 +935,45 @@ fn switches_in_side_inputs_change_the_layer_and_leave_the_diffuse_alone() {
         let mixed = &mix.drawn(&wall).extension;
         assert_eq!([first(&mixed.stage_0), first(&mixed.stage_1)], [30, byte], "combiner");
     }
+}
+
+#[test]
+fn a_switched_reflection_mask_covers_a_cutout_and_leaves_an_opaque_surface_whole() {
+    use p2_bevy_assets::library::SpecularMode;
+    let mut wall = Wall::with_setup("switch-reflection-coverage/System", Setup::Framed);
+    let [stencil, reflect] = ["Stencil", "Reflect"].map(|name| Surface::new(&mut wall, name));
+    let covers = |wall: &Wall, alphas: [u8; 4]| {
+        stencil.check_reflection(wall, alphas);
+        let images = wall.world.resource::<Assets<Image>>();
+        let drawn = stencil.drawn(wall);
+        let bound = [&drawn.extension.stage_0, &drawn.extension.stage_1].map(|input| &images.get(input.as_ref().unwrap()).unwrap().data.as_ref().unwrap()[..16]);
+        assert_eq!(bound[0], [30; 16]);
+        assert_eq!([3, 7, 11, 15].map(|at| bound[1][at]), alphas);
+        reflect.check_separate_mask(wall, 30, alphas);
+        assert!(reflect.drawn(wall).extension.stage_0.is_none());
+    };
+    covers(&wall, [10; 4]);
+    wall.step();
+    covers(&wall, [20; 4]);
+    assert!(wall.set(&[Some("Gloss")]));
+    covers(&wall, GLOSS);
+    let shadow = {
+        let animated = wall.world.resource::<crate::world::view::AnimatedMaterials>();
+        animated.stage_base(crate::world::view::MaterialId::Blended(stencil.material.id())).unwrap().clone()
+    };
+    let cutout = |wall: &Wall| wall.world.resource::<Assets<Image>>().get(&shadow).unwrap().data.as_ref().unwrap()[..16].to_vec();
+    assert_eq!(cutout(&wall), GLOSS.map(|a| [30, 30, 30, a]).as_flattened());
+
+    assert!(wall.set(&[Some("Fallback")]));
+    let drawn = stencil.drawn(&wall);
+    assert!(drawn.extension.stage_0.is_none() && drawn.base.emissive_texture.is_none());
+    assert_eq!(drawn.extension.layers.specular.x, f32::from(SpecularMode::BaseAlpha as u8));
+    assert_eq!(&stencil.look(&wall).0[..4], [30, 30, 30, 40]);
+
+    assert!(wall.set(&[Some("Head")]));
+    covers(&wall, [10; 4]);
+    wall.step();
+    covers(&wall, [20; 4]);
 }
 
 #[test]
