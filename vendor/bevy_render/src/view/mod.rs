@@ -1422,9 +1422,15 @@ pub fn prepare_view_targets(
             .as_ref()
             .and_then(|target| view_target_attachments.get(target));
 
-        // If we have no output and the camera is set to clear, we can skip rendering
-        // entirely.
-        if out_attachment.is_none() && !matches!(camera.clear_color, ClearColorConfig::None) {
+        // A P2 world view with an explicit size and Skip is consumed by a later
+        // pass. It needs the main color targets and normal clear even though it
+        // deliberately has no output attachment. Keep skipping missing windows.
+        let intermediate = matches!(camera.target, Some(NormalizedRenderTarget::None { .. }))
+            && matches!(camera.output_mode, bevy_camera::CameraOutputMode::Skip);
+        if out_attachment.is_none()
+            && !intermediate
+            && !matches!(camera.clear_color, ClearColorConfig::None)
+        {
             commands.entity(entity).try_remove::<ViewTarget>();
             continue;
         }

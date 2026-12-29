@@ -18,6 +18,10 @@ var localized string        TitleText;
 var localized string        BackHelp;
 var Color                   DimTextColor;
 var bool                    bUpdate;
+var localized string        PhotoScaleNames[5];
+var localized string        PhotoOutputNames[2];
+var localized string        PhotoScaleLabel, PhotoScaleHelp;
+var localized string        PhotoOutputLabel, PhotoOutputHelp;
 
 function string ReadKey(string Key)
 {
@@ -40,8 +44,16 @@ function bool MasterOn()
 function int ReadLevel(string Key, int High)
 {
 	local string Value;
+	local int i;
 
 	Value = ReadKey(Key);
+	if (Key == "ModernPhotoScale")
+	{
+		for (i = 0; i < ArrayCount(PhotoScaleNames); i++)
+			if (Value == string(i))
+				return i;
+		return High;
+	}
 	if (Value == "")
 		return High;
 	if (Value ~= "True")
@@ -75,6 +87,23 @@ function AddNames(UWindowComboControl Combo, int First, int Last)
 
 	for (i = First; i <= Last; i++)
 		Combo.AddItem(LevelNames[i]);
+}
+
+// Both the options page and Photo Mode use the same persistent choices.
+function AddPhotoOutputRows()
+{
+	local UWindowComboControl Combo;
+	local int i;
+
+	Combo = AddComboBox(PhotoScaleLabel, PhotoScaleHelp, ItemFont);
+	AddRow(Combo, "ModernPhotoScale", 0, ArrayCount(PhotoScaleNames) - 1);
+	for (i = 0; i < ArrayCount(PhotoScaleNames); i++)
+		Combo.AddItem(PhotoScaleNames[i]);
+
+	Combo = AddComboBox(PhotoOutputLabel, PhotoOutputHelp, ItemFont);
+	AddRow(Combo, "ModernPhotoFullSize", 0, ArrayCount(PhotoOutputNames) - 1);
+	for (i = 0; i < ArrayCount(PhotoOutputNames); i++)
+		Combo.AddItem(PhotoOutputNames[i]);
 }
 
 function AddLevelSlider(int Row, string Key, int Low, int Top, int High)
@@ -145,7 +174,8 @@ function WriteRow(int i)
 
 function RowChanged(int i)
 {
-	WriteKey(PresetKey, string(CustomPreset));
+	if (RowKeys[i] != "ModernPhotoScale" && RowKeys[i] != "ModernPhotoFullSize")
+		WriteKey(PresetKey, string(CustomPreset));
 }
 
 function Notify(UWindowDialogControl C, byte E)
@@ -184,6 +214,19 @@ defaultproperties
 	LevelNames(2)="Medium"
 	LevelNames(3)="High"
 	LevelNames(4)="Ultra"
+
+	PhotoScaleLabel="Photo render scale"
+	PhotoScaleHelp="Changes 3D resolution in Photo Mode only. Very large sizes fall back to native."
+	PhotoScaleNames(0)="Game scale"
+	PhotoScaleNames(1)="100% (Native)"
+	PhotoScaleNames(2)="125%"
+	PhotoScaleNames(3)="150%"
+	PhotoScaleNames(4)="200%"
+
+	PhotoOutputLabel="Photo output"
+	PhotoOutputHelp="Above 100%, Full-size world saves the larger image without the HUD or bars."
+	PhotoOutputNames(0)="Screen"
+	PhotoOutputNames(1)="Full-size world"
 
 	DimTextColor=(R=110,G=110,B=110,A=255)
 

@@ -31,5 +31,11 @@ makes a fresh encoder only to drop it. This copy can queue an unfinished encoder
 |---|---|---|
 | `src/renderer/render_context.rs` 291-299 | `pub fn push_encoder` on `RenderContext`: flushes the current encoder, then queues the given one as `PendingCommandBuffer::Encoder` | same queue place as the swap, no throwaway encoder; still finished in parallel |
 
-To update Bevy: copy the new release over this folder, reapply the rows above, renumber them.
+## Camera and pipeline changes on 2026-12-21
+
+- In `src/view/mod.rs` preserve the chosen clear color for an explicit offscreen target using skipped output. The scaled world view uses the zone fog clear color. See ADR 0215.
+- In `src/render_resource/pipeline_cache.rs` an `async-lock` mutex admits one compiler job to the shader cache at a time. Waiting compiler jobs yield to other async work. Shader edits retain the existing synchronous mutex. Release the module guards before looking up the pipeline layout. The driver call still happens outside all three locks. Reuse the processing vector and waiting set across queue polls. Keep the dependency in both manifests.
+- The same cache and `src/render_resource/pipeline_specializer.rs` propagate the request location. The cache counts only the failed `SetItemPipeline` lookups in `src/render_phase/mod.rs`. Successful lookups do no extra atomic work. See ADR 0218.
+
+When updating Bevy, reapply the changes above and renumber the older entries.
 

@@ -3,7 +3,8 @@ use bevy::math::Mat4;
 use bevy::camera::visibility::RenderLayers;
 use crate::world::components::{OVERLAY_LAYERS, SUN_VIEW_LAYER};
 use crate::hud::overlay_route::{CarriedSlot, HUD_SLOT, HudSlotPlan, overlay_routes};
-use bevy::camera::CameraOutputMode;
+use bevy::camera::{CameraOutputMode, Hdr, RenderTarget};
+use crate::post::resolution::{ScaledScene, WorldResolution};
 use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::ecs::message::MessageReader;
 use crate::world::scene::SkyPlace;
@@ -136,8 +137,9 @@ fn place_camera(
     mut commands: Commands,
     view: Res<MainView>,
     facts: Res<FrameFacts>,
+    resolution: WorldResolution,
     mut cameras: Query<
-        (Entity, &mut Camera, &mut Transform, &SceneView, &mut Projection, Has<OcclusionCulling>),
+        (Entity, &mut Camera, &mut Transform, &SceneView, &mut Projection, Has<OcclusionCulling>, &mut RenderTarget, Has<Hdr>, &Msaa, Option<&ScaledScene>),
         Without<SkyRoot>,
     >,
     mut sky_roots: Query<&mut Transform, (With<SkyRoot>, Without<SceneView>)>,
@@ -146,11 +148,26 @@ fn place_camera(
     let view_fov = view.view_fov(&facts);
     let viewport = view.bevy_viewport();
     let mut eye = None;
-    for (entity, mut camera, mut transform, scene_view, mut projection, culled) in &mut cameras {
+    for (entity, mut camera, mut transform, scene_view, mut projection, culled, mut target, hdr, msaa, previous) in &mut cameras {
         view.set_fov(&mut projection, view_fov);
-        set_camera(&mut camera, viewport.is_some(), viewport.as_ref());
+        let scaled = if hdr && *msaa == Msaa::Off { resolution.choose(viewport.as_ref(), &camera, &target, previous) } else { None };
+        if scaled.as_ref() != previous {
+            if let Some(scene) = scaled {
+                *target = RenderTarget::None { size: scene.size };
+                commands.entity(entity).insert(scene);
+                bevy::log::info!("world render size {}x{} with native overlays", scene.size.x, scene.size.y);
+            } else {
+                if matches!(*target, RenderTarget::None { size } if previous.is_some_and(|s| s.size == size)) {
+                    *target = RenderTarget::default();
+                }
+                commands.entity(entity).remove::<ScaledScene>();
+            }
+            projection.set_changed();
+        }
+        let area = viewport.as_ref().filter(|_| scaled.is_none());
+        set_camera(&mut camera, viewport.is_some(), area);
         let fills = view.occlusion_culling
-            && viewport.as_ref().is_none_or(|v| {
+            && area.is_none_or(|v| {
                 let target = camera.physical_target_size();
                 v.physical_position == UVec2::ZERO && target.is_some_and(|size| (size.as_ivec2() - v.physical_size.as_ivec2()).abs().max_element() <= 2)
             });
@@ -177,6 +194,62 @@ fn place_camera(
 mod tests {
     use super::*;
     use bevy::ecs::world::World;
+
+    #[test]
+    fn world_scaling_restores_the_primary_camera_and_leaves_other_targets_alone() {
+        use crate::post::resolution::test_device_limit;
+        use p2_host::settings::{MODERN_GRAPHICS, MODERN_RENDER_SCALE};
+        let settings = |master: &str, scale: &str| Settings::read(|query| match query {
+            MODERN_GRAPHICS => master,
+            MODERN_RENDER_SCALE => scale,
+            _ => "",
+        }.to_owned());
+        let mut app = App::new();
+        let native = UVec2::new(1280, 720);
+        let offset = UVec2::new(140, 0);
+        app.insert_resource(MainView { viewport: Some((offset, native)), ..Default::default() })
+            .init_resource::<FrameFacts>()
+            .init_resource::<ShownScene>()
+            .insert_resource(settings("True", "0"))
+            .add_systems(Update, place_camera);
+        let scene = app.world_mut().spawn((
+            Camera3d::default(), SceneView::default(), Hdr, Msaa::Off,
+            Camera { output_mode: CameraOutputMode::Skip, clear_color: ClearColorConfig::Custom(Color::WHITE), ..Default::default() },
+        )).id();
+        let hud = app.world_mut().spawn((hud_camera(), Hdr)).id();
+        let scaled = |app: &App| app.world().get::<ScaledScene>(scene).map(|scene| scene.size);
+        test_device_limit(&mut app, 0);
+        app.update();
+        assert_eq!(scaled(&app), None);
+        test_device_limit(&mut app, 8192);
+        app.update();
+        assert_eq!(scaled(&app), Some(native / 2));
+        let camera = app.world().get::<Camera>(scene).unwrap();
+        assert!(camera.viewport.is_none() && matches!(camera.clear_color, ClearColorConfig::Custom(Color::WHITE)));
+        assert!(matches!(app.world().get::<RenderTarget>(hud), Some(RenderTarget::Window(_))));
+        app.insert_resource(settings("True", "7"));
+        app.update();
+        assert_eq!(scaled(&app), Some(native * 2));
+        app.world_mut().get_mut::<Camera>(hud).unwrap().is_active = false;
+        app.update();
+        assert_eq!(scaled(&app), None);
+        app.world_mut().get_mut::<Camera>(hud).unwrap().is_active = true;
+        app.update();
+        assert_eq!(scaled(&app), Some(native * 2));
+        app.insert_resource(settings("False", "7"));
+        app.update();
+        assert_eq!(scaled(&app), None);
+        let viewport = app.world().get::<Camera>(scene).unwrap().viewport.as_ref().unwrap();
+        assert_eq!((viewport.physical_position, viewport.physical_size), (offset, native));
+        assert!(matches!(app.world().get::<RenderTarget>(scene), Some(RenderTarget::Window(_))));
+        app.insert_resource(settings("True", "5"));
+        app.update();
+        let other = UVec2::splat(64);
+        app.world_mut().entity_mut(scene).insert(RenderTarget::None { size: other });
+        app.update();
+        assert_eq!(scaled(&app), None);
+        assert!(matches!(app.world().get::<RenderTarget>(scene), Some(RenderTarget::None { size }) if *size == other));
+    }
 
     #[test]
     fn the_hud_carries_only_where_the_overlay_would_draw_the_same_pixels() {

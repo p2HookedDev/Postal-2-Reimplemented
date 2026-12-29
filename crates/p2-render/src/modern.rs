@@ -1,5 +1,5 @@
 use bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening;
-use bevy::anti_alias::fxaa::Fxaa;
+use bevy::anti_alias::fxaa::{Fxaa, Sensitivity};
 use bevy::anti_alias::smaa::{Smaa, SmaaPreset};
 use bevy::app::{App, Plugin, Update};
 use bevy::asset::Assets;
@@ -36,6 +36,7 @@ use crate::world::lightmapped::{BakedLight, LightmappedMaterial};
 use crate::lighting::map_lights::{MapLights, follow_map_lights};
 use crate::post::modern_bloom::ModernBloom;
 use bevy::render::render_resource::BlendState;
+use bevy::render::view::Msaa;
 use crate::world::mesh_light::{DynamicLit, MeshLitMaterial};
 use crate::effects::particle_material::ParticleMaterial;
 use crate::world::view::ShownScene;
@@ -146,9 +147,16 @@ pub fn apply(
         } else {
             camera.remove::<ContrastAdaptiveSharpening>();
         }
+        let quality = usize::from(settings.modern_level(ModernLevel::AaQuality));
         match settings.modern_level(ModernLevel::AntiAliasing) {
-            1 => camera.remove::<Smaa>().insert(Fxaa::default()),
-            2 => camera.remove::<Fxaa>().insert(Smaa { preset: SmaaPreset::High }),
+            1 => {
+                let edge = [Sensitivity::Low, Sensitivity::Medium, Sensitivity::High, Sensitivity::Ultra][quality];
+                camera.remove::<Smaa>().insert(Fxaa { edge_threshold: edge, edge_threshold_min: edge, ..Default::default() })
+            }
+            2 => {
+                let preset = [SmaaPreset::Low, SmaaPreset::Medium, SmaaPreset::High, SmaaPreset::Ultra][quality];
+                camera.remove::<Fxaa>().insert(Smaa { preset })
+            }
             _ => camera.remove::<(Fxaa, Smaa)>(),
         };
         let indirect = settings.modern_level(ModernLevel::Indirect);
@@ -367,11 +375,13 @@ fn overlay_light(
 
 fn follow_view_light(
     mut commands: Commands,
-    scenes: Query<(&AmbientLight, Has<Hdr>), (With<SceneView>, Without<OverlayCamera>, Without<ChildCamera>)>,
-    mut followers: Query<(Entity, &mut AmbientLight, Has<Hdr>), (Or<(With<OverlayCamera>, With<ChildCamera>)>, Without<SceneView>)>,
+    scenes: Query<(&AmbientLight, Has<Hdr>, &Msaa), (With<SceneView>, Without<OverlayCamera>, Without<ChildCamera>)>,
+    mut followers: Query<(Entity, &mut AmbientLight, Has<Hdr>, &mut Msaa), (Or<(With<OverlayCamera>, With<ChildCamera>)>, Without<SceneView>)>,
 ) {
-    let Ok((ambient, hdr)) = scenes.single() else { return };
-    for (entity, mut own_ambient, own_hdr) in &mut followers {
+    let Ok((ambient, hdr, msaa)) = scenes.single() else { return };
+    for (entity, mut own_ambient, own_hdr, mut own_msaa) in &mut followers {
+        // A portal can be born after the settings pass in the same frame.
+        own_msaa.set_if_neq(*msaa);
         if hdr != own_hdr {
             let mut camera = commands.entity(entity);
             if hdr {

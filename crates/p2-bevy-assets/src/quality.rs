@@ -42,25 +42,35 @@ impl TextureQuality {
         skip.max(min_lod).clamp(0, (mips - 1).max(0)) as u32
     }
 
+    fn filters(&self) -> (u16, ImageFilterMode) {
+        let anisotropy = self.anisotropy.clamp(1, 16);
+        let mipmap_filter = if self.trilinear || anisotropy > 1 { ImageFilterMode::Linear } else { ImageFilterMode::Nearest };
+        (anisotropy, mipmap_filter)
+    }
+
+    pub fn same_sampling(&self, other: &Self) -> bool {
+        self.detail == other.detail && self.min_lod == other.min_lod && self.max_lod == other.max_lod && self.filters() == other.filters()
+    }
+
     pub fn refreshed_sampler(&self, image: &Image) -> Option<ImageSamplerDescriptor> {
         let ImageSampler::Descriptor(now) = &image.sampler else { return None };
         let (lod_set, min_lod) = now.label.as_deref()?.strip_prefix(LOD_SET_LABEL)?.split_once(' ')?;
-        let wrap = [now.address_mode_u, now.address_mode_v];
-        match self.sampler(lod_set.parse().ok()?, min_lod.parse().ok()?, image.texture_descriptor.mip_level_count, wrap) {
-            ImageSampler::Descriptor(descriptor) => Some(descriptor),
-            _ => None,
+        let lod_min_clamp = self.skipped_mips(lod_set.parse().ok()?, min_lod.parse().ok()?, image.texture_descriptor.mip_level_count) as f32;
+        let (anisotropy_clamp, mipmap_filter) = self.filters();
+        if (now.lod_min_clamp, now.anisotropy_clamp, now.mipmap_filter) == (lod_min_clamp, anisotropy_clamp, mipmap_filter) {
+            return None;
         }
+        Some(ImageSamplerDescriptor { lod_min_clamp, anisotropy_clamp, mipmap_filter, ..now.clone() })
     }
 
     pub fn sampler(&self, lod_set: u8, min_lod: i32, mips: u32, wrap: [ImageAddressMode; 2]) -> ImageSampler {
-        let anisotropy = self.anisotropy.clamp(1, 16);
-        let mipmap_filter = if self.trilinear || anisotropy > 1 { ImageFilterMode::Linear } else { ImageFilterMode::Nearest };
+        let (anisotropy_clamp, mipmap_filter) = self.filters();
         ImageSampler::Descriptor(ImageSamplerDescriptor {
             address_mode_u: wrap[0],
             address_mode_v: wrap[1],
             mipmap_filter,
             lod_min_clamp: self.skipped_mips(lod_set, min_lod, mips) as f32,
-            anisotropy_clamp: anisotropy,
+            anisotropy_clamp,
             label: Some(format!("{LOD_SET_LABEL}{lod_set} {min_lod}")),
             ..ImageSamplerDescriptor::linear()
         })
@@ -100,6 +110,15 @@ pub fn character_smoothing() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampling_equality_uses_the_effective_filter() {
+        let anisotropic = TextureQuality { anisotropy: 8, ..Default::default() };
+        assert!(anisotropic.same_sampling(&TextureQuality { trilinear: false, no_fractal_anim: true, detail_textures: false, ..anisotropic }));
+        assert!(!anisotropic.same_sampling(&TextureQuality { anisotropy: 16, ..anisotropic }));
+        assert!(!anisotropic.same_sampling(&TextureQuality { min_lod: 2, ..anisotropic }));
+        assert!(!TextureQuality::default().same_sampling(&TextureQuality { trilinear: false, ..Default::default() }));
+    }
 
     #[test]
     fn quality_picks_skipped_mips_and_filters() {

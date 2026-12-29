@@ -60,16 +60,20 @@ impl<S: SpecializedRenderPipeline> Default for SpecializedRenderPipelines<S> {
 
 impl<S: SpecializedRenderPipeline> SpecializedRenderPipelines<S> {
     /// Get or create a specialized instance of the pipeline corresponding to `key`.
+    #[track_caller]
     pub fn specialize(
         &mut self,
         cache: &PipelineCache,
         pipeline_specializer: &S,
         key: S::Key,
     ) -> CachedRenderPipelineId {
-        *self.cache.entry(key.clone()).or_insert_with(|| {
-            let descriptor = pipeline_specializer.specialize(key);
-            cache.queue_render_pipeline(descriptor)
-        })
+        match self.cache.entry(key.clone()) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                let descriptor = pipeline_specializer.specialize(key);
+                *entry.insert(cache.queue_render_pipeline(descriptor))
+            }
+        }
     }
 }
 
@@ -115,16 +119,20 @@ impl<S: SpecializedComputePipeline> Default for SpecializedComputePipelines<S> {
 
 impl<S: SpecializedComputePipeline> SpecializedComputePipelines<S> {
     /// Get or create a specialized instance of the pipeline corresponding to `key`.
+    #[track_caller]
     pub fn specialize(
         &mut self,
         cache: &PipelineCache,
         specialize_pipeline: &S,
         key: S::Key,
     ) -> CachedComputePipelineId {
-        *self.cache.entry(key.clone()).or_insert_with(|| {
-            let descriptor = specialize_pipeline.specialize(key);
-            cache.queue_compute_pipeline(descriptor)
-        })
+        match self.cache.entry(key.clone()) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                let descriptor = specialize_pipeline.specialize(key);
+                *entry.insert(cache.queue_compute_pipeline(descriptor))
+            }
+        }
     }
 }
 
@@ -192,6 +200,7 @@ impl<S: SpecializedMeshPipeline> SpecializedMeshPipelines<S> {
     /// Construct a new render pipeline based on the provided key and the mesh's vertex buffer
     /// layout.
     #[inline]
+    #[track_caller]
     pub fn specialize(
         &mut self,
         cache: &PipelineCache,
@@ -212,6 +221,7 @@ impl<S: SpecializedMeshPipeline> SpecializedMeshPipelines<S> {
         };
 
         #[cold]
+        #[track_caller]
         fn specialize_slow<S>(
             vertex_layout_cache: &mut VertexLayoutCache<S>,
             cache: &PipelineCache,

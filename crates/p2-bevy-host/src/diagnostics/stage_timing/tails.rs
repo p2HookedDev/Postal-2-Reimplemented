@@ -7,6 +7,7 @@ use p2_render::gpu::compiling::CompilingPipelines;
 use std::collections::VecDeque;
 
 const LIMIT: usize = 2048;
+const SPIKE_MS: f64 = 4.0;
 
 #[derive(Default, Clone, Copy)]
 struct Sample {
@@ -22,6 +23,8 @@ struct Sample {
     graph: [f64; GRAPH_STAGES.len()],
     atlas: [u64; 4],
     world: [u64; 5],
+    groups: [usize; 5],
+    command_buffers: usize,
     blended: usize,
     views: usize,
     cameras: [(u64, usize, usize); 8],
@@ -156,6 +159,8 @@ pub(super) fn finish_render_sample(
         graph.latest.fill(0.0);
     }
     let groups = *groups.0.lock().unwrap_or_else(PoisonError::into_inner);
+    sample.groups = [groups.opaque, groups.masked, groups.prepass, groups.masked_prepass, groups.shadow];
+    sample.command_buffers = groups.command_buffers;
     sample.blended = groups.blended;
     sample.views = groups.views;
     sample.pending = pipelines.map(|p| (p.count(), p.waiting_draws()));
@@ -204,11 +209,26 @@ fn report_pacing(frames: &VecDeque<Sample>, scratch: &mut Vec<f64>) {
     bevy::log::info!("gameplay pacing frames={active} reused={repeated} longest_repeat={streak} ms[p50,p95,p99,max] report_age_at_extract={age:.2?} job={job:.2?} input_to_first_extract={input:.2?}");
 }
 
+fn peak_frames(frames: &VecDeque<Sample>, maxima: [f64; 3]) -> impl Iterator<Item = (usize, [bool; 3])> {
+    let [frame, prepare, flush] = maxima;
+    let peaks = [
+        (frame > 16.67).then(|| frames.iter().rposition(|s| s.ms >= frame)).flatten(),
+        (prepare >= SPIKE_MS).then(|| frames.iter().rposition(|s| preparation(&s.stages) >= prepare)).flatten(),
+        (flush >= SPIKE_MS).then(|| frames.iter().rposition(|s| s.stages[10] >= flush)).flatten(),
+    ];
+    peaks.into_iter().enumerate().filter_map(move |(offset, peak)| {
+        let index = peak?;
+        if peaks[..offset].contains(&peak) {
+            return None;
+        }
+        Some((index, peaks.map(|other| other == peak)))
+    })
+}
+
 fn report(mut history: ResMut<History>, mut scratch: Local<Vec<f64>>) {
-    if history.since_report < 1000.0 {
+    if history.since_report < 1000.0 || history.frames.is_empty() {
         return;
     }
-    let Some(worst) = history.frames.iter().max_by(|a, b| a.ms.total_cmp(&b.ms)).copied() else { return };
     let mut distribution = |get: fn(&Sample) -> f64| {
         scratch.clear();
         scratch.extend(history.frames.iter().map(get));
@@ -224,11 +244,18 @@ fn report(mut history: ResMut<History>, mut scratch: Local<Vec<f64>>) {
         history.frames.len(), history.dropped, history.elapsed
     );
     report_pacing(&history.frames, &mut scratch);
-    if worst.ms > 16.67 {
-        let s = worst;
+    for (index, [slow, peak_prepare, peak_flush]) in peak_frames(&history.frames, [frame[3], prepare[3], flush[3]]) {
+        let s = &history.frames[index];
+        let event = if slow { "slow frame" } else { "render spike" };
+        let peaks = match (peak_prepare, peak_flush) {
+            (true, true) => "prepare+flush",
+            (true, false) => "prepare",
+            (false, true) => "flush",
+            (false, false) => "none",
+        };
         bevy::log::info!(
-            "slow frame main={} render={} vm_report={} ticks={} report_age_ms={:.2?} repeats={} frame_ms={:.2} handoff_wait_ms={:.2?} extract_ms={:.2} queue/sort/resources/batch/write/collect/flush/bind/render_ms={:.2?} record/finish/submit/timers/present_ms={:.2?} views={} blended={} cameras={}[entity,mesh_candidates,blended]={:?} modified[mesh,image,actor,material]={:?} world[cull_bytes,groups,sprite_bytes,skipped_bytes,liquid_bytes]={:?} pipelines[creating,waiting_draws]={:?} particles[actors,live]={:?} atlas_us[cpu,plan,list,encode]={:?} gpu=async/unpaired",
-            s.main, s.render, s.vm, s.ticks, s.pacing.age, s.pacing.repeats, s.ms, s.wait, s.extract, &s.stages[4..], s.graph, s.views, s.blended, s.camera_count, &s.cameras[..s.camera_count.min(s.cameras.len())], s.writes, s.world, s.pending, s.particles, s.atlas
+            "{event} main={} render={} vm_report={} ticks={} report_age_ms={:.2?} repeats={} frame_ms={:.2} handoff_wait_ms={:.2?} extract_ms={:.2} queue/sort/resources/batch/write/collect/flush/bind/render_ms={:.2?} record/finish/submit/timers/present_ms={:.2?} views={} blended={} cameras={}[entity,mesh_candidates,blended]={:?} modified[mesh,image,actor,material]={:?} world[cull_bytes,groups,sprite_bytes,skipped_bytes,liquid_bytes]={:?} pipelines[creating,waiting_draws]={:?} particles[actors,live]={:?} atlas_us[cpu,plan,list,encode]={:?} peaks={peaks} prepare_ms={:.2} flush_ms={:.2} groups[opaque,masked,prepass,masked_prepass,shadow]={:?} command_buffers={} gpu=async/unpaired",
+            s.main, s.render, s.vm, s.ticks, s.pacing.age, s.pacing.repeats, s.ms, s.wait, s.extract, &s.stages[4..], s.graph, s.views, s.blended, s.camera_count, &s.cameras[..s.camera_count.min(s.cameras.len())], s.writes, s.world, s.pending, s.particles, s.atlas, preparation(&s.stages), s.stages[10], s.groups, s.command_buffers
         );
     }
     history.elapsed = 0.0;
@@ -240,6 +267,30 @@ fn report(mut history: ResMut<History>, mut scratch: Local<Vec<f64>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample(ms: f64, prepare: f64, flush: f64) -> Sample {
+        let mut sample = Sample { ms, ..Default::default() };
+        sample.stages[6..10].fill(prepare / 4.0);
+        sample.stages[10] = flush;
+        sample
+    }
+
+    #[test]
+    fn report_the_actual_resource_spikes_even_when_the_long_frame_has_neither() {
+        let window = VecDeque::from([sample(43.06, 1.64, 2.10), sample(15.51, 10.31, 0.49), sample(12.0, 1.78, 8.33)]);
+        let rows: Vec<_> = peak_frames(&window, [43.06, 10.31, 8.33]).collect();
+        assert_eq!(rows, [(0, [true, false, false]), (1, [false, true, false]), (2, [false, false, true])]);
+    }
+
+    #[test]
+    fn coincident_peaks_emit_one_row_and_ties_pick_the_last_sample() {
+        let window = VecDeque::from([sample(18.0, 4.0, 6.0), sample(18.0, 4.0, 6.0)]);
+        assert_eq!(peak_frames(&window, [18.0, 4.0, 6.0]).collect::<Vec<_>>(), [(1, [true, true, true])]);
+        let fast = VecDeque::from([sample(7.0, 4.0, 2.0)]);
+        assert_eq!(peak_frames(&fast, [7.0, 4.0, 2.0]).collect::<Vec<_>>(), [(0, [false, true, false])]);
+        let quiet = VecDeque::from([sample(16.67, 3.999, 3.999)]);
+        assert_eq!(peak_frames(&quiet, [16.67, 3.999, 3.999]).count(), 0);
+    }
 
     #[test]
     fn report_age_keeps_growing_but_input_is_counted_once() {

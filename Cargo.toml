@@ -49,6 +49,8 @@ wgpu-types = { version = "30", default-features = false }
 bytemuck = "1"
 naga = { version = "30", default-features = false }
 wesl = { version = "0.6", features = ["naga-ext"] }
+half = "2"
+image = { version = "0.25", default-features = false, features = ["png"] }
 thiserror = "2"
 winreg = "0.55"
 steamlocate = "2"

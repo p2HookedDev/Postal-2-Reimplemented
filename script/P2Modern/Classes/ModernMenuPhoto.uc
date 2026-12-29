@@ -128,8 +128,8 @@ defaultproperties
 	CommonLabels(2)="Hide menu"
 	CommonLabels(3)="Exit photo mode"
 
-	CommonHelps(0)="Saves a picture of the screen without the menu to your Screenshots folder."
-	CommonHelps(1)="Puts every setting on both pages back to how the game looked when photo mode opened."
+	CommonHelps(0)="Saves to Screenshots without the menu. Choose the size on the Picture page."
+	CommonHelps(1)="Resets the camera and picture effects. Your photo size and output stay as set."
 	CommonHelps(2)="Hides this menu so the mouse turns the camera. Press H to bring it back."
 	CommonHelps(3)="Return to the game. Esc does the same."
 

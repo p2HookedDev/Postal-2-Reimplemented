@@ -119,19 +119,9 @@ pub(super) fn advance_dump(
     run.hold = None;
     if run.shot < shots {
         let name = shot_name(DebugView::ALL[run.shot]);
-        let path = run.folder.join(name);
-        commands.spawn((Screenshot::primary_window(), DumpCapture)).observe(move |event: On<ScreenshotCaptured>, mut dump: ResMut<Dump>| {
-            let path = path.clone();
-            let image = event.image.clone();
-            dump.writes.push(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                match image.try_into_dynamic() {
-                    Ok(image) => match image.into_rgb8().save(&path) {
-                        Ok(()) => bevy::log::info!("Screenshot saved to {}", path.display()),
-                        Err(error) => bevy::log::error!("Saving {} failed: {error}", path.display()),
-                    },
-                    Err(error) => bevy::log::error!("Converting {} failed: {error}", path.display()),
-                }
-            }));
+        let file = p2_render::post::photo::ScreenshotFile::new(run.folder.join(name));
+        commands.spawn((Screenshot::primary_window(), DumpCapture)).observe(move |mut event: On<ScreenshotCaptured>, mut dump: ResMut<Dump>| {
+            dump.writes.push(file.write_window(&mut event));
         });
         run.shot += 1;
         return;

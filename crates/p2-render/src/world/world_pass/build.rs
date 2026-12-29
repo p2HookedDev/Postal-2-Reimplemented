@@ -22,12 +22,11 @@ pub(super) fn build(world: &World, draws: &WorldDraws) -> Option<Built> {
     let meshes = world.resource::<RenderAssets<RenderMesh>>();
     let allocator = world.resource::<MeshAllocator>();
     let materials = world.resource::<ErasedRenderAssets<PreparedMaterial>>();
-    let images = world.resource::<RenderAssets<GpuImage>>();
     let device = world.resource::<RenderDevice>();
     let queue = world.resource::<RenderQueue>();
     let (cull_layout, _) = world.resource::<WorldPass>().pipeline.clone()?;
 
-    let light_slots = lightmap_slots(draws);
+    let light_slots = lightmaps::slots(draws);
     let bindless_lightmaps = lightmap_arrays_usable(device);
     let slab_size = if bindless_lightmaps { LIGHTMAPS_PER_SLAB } else { 1 };
 
@@ -53,7 +52,7 @@ pub(super) fn build(world: &World, draws: &WorldDraws) -> Option<Built> {
         mesh_slices.insert(section.mesh, (vertex_start, index_start, slabs));
         mesh_sections.entry(section.mesh).or_default().push(index as u32);
 
-        let light_slot = section.lightmap.and_then(|image| light_slots.get(&image).copied());
+        let light_slot = section.lightmap.and_then(|image| light_slots.get_index_of(&image));
         let lightmap_slab = light_slot.map(|slot| slot / slab_size);
         let alpha_mode = material.properties.alpha_mode;
         let alpha = alpha_mode_pipeline_key(alpha_mode, &Msaa::Off);
@@ -107,22 +106,16 @@ pub(super) fn build(world: &World, draws: &WorldDraws) -> Option<Built> {
         return None;
     }
 
-    let mut images_by_slot = vec![None; light_slots.len()];
-    for (&image, &slot) in &light_slots {
-        images_by_slot[slot] = Some(images.get(image)?);
-    }
-
+    let lightmaps = lightmaps::LightmapBindings::new(world, &light_slots, slab_size, mesh_group_keys)?;
     let mut instances = StorageBuffer::from(uniforms);
     instances.set_label(Some("world instances"));
     instances.write_buffer(device, queue);
     let model = instances.binding()?;
 
-    let CullBuffers { chunks, args, counts, views, zone_sets, zone_planes, group: cull_group } =
-        cull_buffers(world, &cull_layout, &chunk_bytes, &firsts, u64::from(next_draw), buckets.len() as u64);
+    let cull = cull_buffers(world, &cull_layout, &chunk_bytes, &firsts);
 
-    let mesh_groups = mesh_bind_groups(world, &model, &mesh_group_keys, &images_by_slot, slab_size);
-    let metadata_buffers = mesh_group_keys.iter().filter_map(|(slab, _)| *slab).filter_map(|slab| Some((slab, allocator.buffer_for_slab(slab)?.id()))).collect();
-    let lightmap_views = light_slots.keys().filter_map(|&image| images.get(image).map(|gpu| (image, gpu.texture_view.id(), gpu.sampler.id()))).collect();
+    let mesh_groups = lightmaps.bind(world, &model);
+    let metadata_buffers = lightmaps.keys.iter().filter_map(|(slab, _)| *slab).filter_map(|slab| Some((slab, allocator.buffer_for_slab(slab)?.id()))).collect();
     let materials = material_list.into_iter().map(|(id, (binding, properties))| (id, binding, properties)).collect();
     info!("world pass: {} sections, {next_draw} chunks, {} buckets, {} light maps", draws.sections.len(), buckets.len(), light_slots.len());
     Some(Built {
@@ -130,30 +123,20 @@ pub(super) fn build(world: &World, draws: &WorldDraws) -> Option<Built> {
         buckets,
         chunk_count: next_draw,
         instances,
-        chunks,
-        args,
-        counts,
-        views,
-        zone_sets,
-        zone_planes,
-        cull_group,
+        cull,
+        outputs: None,
         mesh_groups,
         materials,
         mesh_slices,
         mesh_chunks,
         mesh_sections,
         metadata_buffers,
-        lightmap_views,
-        live_views: 0,
+        lightmaps,
     })
 }
 
 fn is_stale(world: &World, built: &Built, draws: &WorldDraws) -> bool {
     if !Arc::ptr_eq(&built.sections, &draws.sections) {
-        return true;
-    }
-    let images = world.resource::<RenderAssets<GpuImage>>();
-    if built.lightmap_views.iter().any(|(image, view, sampler)| images.get(*image).is_some_and(|image| image.texture_view.id() != *view || image.sampler.id() != *sampler)) {
         return true;
     }
     let materials = world.resource::<ErasedRenderAssets<PreparedMaterial>>();
@@ -171,7 +154,7 @@ fn is_stale(world: &World, built: &Built, draws: &WorldDraws) -> bool {
     built.metadata_buffers.iter().any(|(slab, buffer)| allocator.buffer_for_slab(*slab).map(Buffer::id) != Some(*buffer))
 }
 
-fn follow_moved_meshes(world: &mut World) -> bool {
+fn refresh_bindings_and_meshes(world: &mut World) -> bool {
     let Some(mut built) = world.resource_mut::<WorldPass>().built.take() else { return true };
     let allocator = world.resource::<MeshAllocator>();
     let queue = world.resource::<RenderQueue>();
@@ -191,8 +174,8 @@ fn follow_moved_meshes(world: &mut World) -> bool {
         for &(slot, first_index) in built.mesh_chunks.get(&id).into_iter().flatten() {
             let at = u64::from(slot) * CHUNK_SIZE;
             p2_host::frame_stats::add(p2_host::frame_stats::Stat::WorldCullBytes, 8);
-            queue.write_buffer(&built.chunks, at + CHUNK_FIRST_INDEX_AT, &(new_index + first_index).to_le_bytes());
-            queue.write_buffer(&built.chunks, at + CHUNK_BASE_VERTEX_AT, &new_vertex.to_le_bytes());
+            queue.write_buffer(&built.cull.chunks, at + CHUNK_FIRST_INDEX_AT, &(new_index + first_index).to_le_bytes());
+            queue.write_buffer(&built.cull.chunks, at + CHUNK_BASE_VERTEX_AT, &new_vertex.to_le_bytes());
         }
         let metadata_index = allocator.mesh_metadata_slice(&id).map_or(0, |slice| slice.range.start);
         for &section in built.mesh_sections.get(&id).into_iter().flatten() {
@@ -204,7 +187,13 @@ fn follow_moved_meshes(world: &mut World) -> bool {
         rewrite_instances = true;
     }
     if rewrite_instances {
+        if let Some(outputs) = &mut built.outputs {
+            outputs.pending.fill(true);
+        }
         built.instances.write_buffer(world.resource::<RenderDevice>(), queue);
+    }
+    if same_slabs {
+        built.lightmaps.refresh(world, &built.instances, &mut built.mesh_groups);
     }
     world.resource_mut::<WorldPass>().built = Some(built);
     same_slabs
@@ -228,7 +217,7 @@ pub(super) fn rebuild_if_stale(world: &mut World) {
         Some(built) => is_stale(world, built, &draws),
         None => !draws.sections.is_empty(),
     };
-    if !stale && follow_moved_meshes(world) {
+    if !stale && refresh_bindings_and_meshes(world) {
         return;
     }
     if world.resource::<WorldPass>().pipeline.is_none() {

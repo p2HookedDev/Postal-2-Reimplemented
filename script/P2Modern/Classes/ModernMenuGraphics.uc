@@ -100,9 +100,9 @@ defaultproperties
 	Labels(8)="Animation"
 
 	Helps(0)="Turns every new graphics feature on or off; off is the original look."
-	Helps(1)="Sets the shadow, lighting and image rows at once; changing one makes it Custom."
+	Helps(1)="Sets lighting and effects. Render scale, filtering, AA quality and photo choices stay as set."
 	Helps(2)="Shadow quality, distance and softness, light source size, contact shadows, ambient occlusion and indirect lighting."
-	Helps(3)="Antialiasing, bloom and sharpening."
+	Helps(3)="Antialiasing, bloom, sharpening, render scale, texture filtering and photo output."
 	Helps(4)="God rays, vignette, chromatic aberration and saturation."
 	Helps(5)="Bump mapping, specular highlights, tessellation and screen space reflections."
 	Helps(6)="Particle lighting, soft particles, drying blood, blood on bodies and puddles."

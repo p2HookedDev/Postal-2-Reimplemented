@@ -169,6 +169,10 @@ struct Gamma {
     ramp: Option<[f32; 3]>,
 }
 
+pub(super) fn display_ramp(settings: &Settings) -> [f32; 3] {
+    [(BRIGHTNESS, 0.5), (CONTRAST, 0.5), (GAMMA, 1.0)].map(|(query, default)| settings.number(query, default))
+}
+
 fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut materials: ResMut<Assets<GammaMaterial>>, mut meshes: ResMut<Assets<Mesh>>) {
     let mut image = Image::new_target_texture(1, 1, TextureFormat::Rgba8UnormSrgb, None);
     image.asset_usage = RenderAssetUsages::RENDER_WORLD;
@@ -199,7 +203,7 @@ fn apply(
     let [b, c, g] = match last {
         Some(ramp) if !settings.is_changed() => ramp,
         _ => {
-            let ramp = [(BRIGHTNESS, 0.5), (CONTRAST, 0.5), (GAMMA, 1.0)].map(|(query, default)| settings.number(query, default));
+            let ramp = display_ramp(&settings);
             gamma.ramp = Some(ramp);
             ramp
         }

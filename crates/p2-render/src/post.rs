@@ -1,4 +1,5 @@
 pub(crate) mod tone;
+pub(crate) mod resolution;
 pub(crate) mod sun_shafts;
 pub mod gamma;
 pub mod modern_bloom;

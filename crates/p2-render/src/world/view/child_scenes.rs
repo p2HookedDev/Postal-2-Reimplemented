@@ -348,7 +348,7 @@ fn aim_child_cameras(
     sight: Res<ChildSight>,
     pool: Res<ChildCameras>,
     mut scenes: Query<(Entity, &ChildScene, &mut Visibility)>,
-    eyes: Query<(&Camera, &Transform, &Projection, Ref<RenderLayers>, Ref<DistanceFog>), (With<SceneView>, Without<ChildCamera>)>,
+    eyes: Query<(&Camera, &Transform, &Projection, Ref<RenderLayers>, Ref<DistanceFog>, Option<&crate::post::resolution::ScaledScene>), (With<SceneView>, Without<ChildCamera>)>,
     mut cameras: Query<(&mut Camera, &mut Transform, &mut Projection, &mut RenderLayers, &mut DistanceFog, &ChildCamera), Without<SceneView>>,
     (mut images, mut materials): (ResMut<Assets<Image>>, Option<ResMut<Assets<ChildSceneMaterial>>>),
 ) {
@@ -356,7 +356,9 @@ fn aim_child_cameras(
         return;
     }
     let eye = eyes.iter().find(|(camera, ..)| camera.is_active);
-    let size = view.bevy_viewport().map(|viewport| viewport.physical_size).filter(|size| size.min_element() > 0);
+    let size = eye.as_ref().and_then(|(.., scaled)| scaled.map(|scene| scene.size))
+        .or_else(|| view.bevy_viewport().map(|viewport| viewport.physical_size))
+        .filter(|size| size.min_element() > 0);
     let aim = eye.zip(size);
     for (slot, &camera) in pool.0.iter().enumerate() {
         let Ok((mut camera, mut transform, mut projection, mut layers, mut fog, ChildCamera(image))) = cameras.get_mut(camera) else { continue };
@@ -365,7 +367,7 @@ fn aim_child_cameras(
         if camera.is_active != scene.is_some() {
             camera.is_active = scene.is_some();
         }
-        let (Some((_, scene, _)), Some(((_, eye, eye_projection, eye_layers, eye_fog), size))) = (scene, aim.as_ref()) else { continue };
+        let (Some((_, scene, _)), Some(((_, eye, eye_projection, eye_layers, eye_fog, _), size))) = (scene, aim.as_ref()) else { continue };
         let placed = child_eye(&scene.through, shown.origin, eye);
         transform.set_if_neq(placed);
         if turned_on || eye_layers.is_changed() {

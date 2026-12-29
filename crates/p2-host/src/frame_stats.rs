@@ -11,8 +11,12 @@ pub enum Stat {
     ScreenHits,
     ScreenMisses,
     LatePipelines,
+    PipelineSkips,
     WorldCullBytes,
     WorldBindGroups,
+    WorldCullDispatches,
+    WorldCullHits,
+    WorldCullCandidates,
     RecordBytes,
     RecordSaved,
     LiquidSourceBytes,
@@ -70,7 +74,7 @@ impl Group {
 }
 
 impl Stat {
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 50] = [
         Self::PortalWalkHits,
         Self::PortalWalks,
         Self::ChildWalks,
@@ -80,8 +84,12 @@ impl Stat {
         Self::ScreenHits,
         Self::ScreenMisses,
         Self::LatePipelines,
+        Self::PipelineSkips,
         Self::WorldCullBytes,
         Self::WorldBindGroups,
+        Self::WorldCullDispatches,
+        Self::WorldCullHits,
+        Self::WorldCullCandidates,
         Self::RecordBytes,
         Self::RecordSaved,
         Self::LiquidSourceBytes,
@@ -130,8 +138,12 @@ impl Stat {
             Self::ScreenHits => "binding cache hits",
             Self::ScreenMisses => "binding cache misses",
             Self::LatePipelines => "late pipelines",
+            Self::PipelineSkips => "pipeline phase skips",
             Self::WorldCullBytes => "cull upload bytes",
             Self::WorldBindGroups => "bind groups built",
+            Self::WorldCullDispatches => "views culled",
+            Self::WorldCullHits => "view lists reused",
+            Self::WorldCullCandidates => "chunks tested",
             Self::RecordBytes => "sprite and drop bytes",
             Self::RecordSaved => "sprite and drop bytes skipped",
             Self::LiquidSourceBytes => "liquid source bytes",
@@ -173,7 +185,8 @@ impl Stat {
     pub fn group(self) -> Group {
         match self {
             Self::ScreenHits | Self::ScreenMisses | Self::BounceViews | Self::BounceKiloPixels | Self::BounceMips | Self::AoViews | Self::AoDispatches | Self::AoKiloPixels | Self::SunScreenViews | Self::SunScreenKiloPixels => Group::ScreenPasses,
-            Self::PortalWalkHits | Self::PortalWalks | Self::ChildWalks | Self::ChildWalkHits | Self::AnimatedBytes | Self::CullSaved | Self::LatePipelines | Self::WorldCullBytes | Self::WorldBindGroups | Self::RecordBytes | Self::RecordSaved | Self::LiquidSourceBytes => Group::World,
+            Self::PortalWalkHits | Self::PortalWalks | Self::ChildWalks | Self::ChildWalkHits | Self::AnimatedBytes | Self::CullSaved | Self::LatePipelines | Self::PipelineSkips | Self::WorldCullBytes | Self::WorldBindGroups
+            | Self::WorldCullDispatches | Self::WorldCullHits | Self::WorldCullCandidates | Self::RecordBytes | Self::RecordSaved | Self::LiquidSourceBytes => Group::World,
             _ => Group::LampShadows,
         }
     }

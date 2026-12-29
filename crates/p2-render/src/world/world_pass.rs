@@ -60,13 +60,16 @@ use p2_render_cpu::{Plane, VisibleZones};
 
 use crate::world::view::SectionMaterial;
 use crate::gpu::shaders::{add_shaders};
+mod audit;
+pub(crate) use audit::enabled as audit_enabled;
 mod buffers;
 mod build;
+mod lightmaps;
 mod queue;
 mod cull;
 mod draw;
 use buffers::{
-    CullBuffers, chunk_table, cull_buffers, cull_pipeline, lightmap_arrays_usable, lightmap_slots, mesh_bind_groups,
+    CullBuffers, ViewBuffers, chunk_table, cull_buffers, cull_pipeline, lightmap_arrays_usable, mesh_bind_groups,
     prepass_reads_material, push_u32s, section_uniform,
 };
 use build::{extract_modified_meshes, rebuild_if_stale};
@@ -75,7 +78,6 @@ use cull::{cull_views, prepare_world_views};
 use draw::{DrawWorld, DrawWorldDepthOnly, DrawWorldPrepass};
 
 const CELL: f32 = 2048.0;
-const MAX_VIEWS: usize = 2 + crate::world::view::MAX_CHILD_SCENES;
 const VIEW_STRIDE: u64 = 256;
 const VIEW_SIZE: u64 = 144;
 const ARGS_SIZE: u64 = 20;
@@ -310,21 +312,15 @@ struct Built {
     buckets: Vec<Bucket>,
     chunk_count: u32,
     instances: StorageBuffer<Vec<MeshUniform>>,
-    chunks: Buffer,
-    args: Buffer,
-    counts: Buffer,
-    views: Buffer,
-    zone_sets: Buffer,
-    zone_planes: Buffer,
-    cull_group: BindGroup,
+    cull: CullBuffers,
+    outputs: Option<ViewBuffers>,
     mesh_groups: Vec<BindGroup>,
     materials: Vec<(UntypedAssetId, MaterialBindingId, Arc<MaterialProperties>)>,
     mesh_slices: HashMap<AssetId<Mesh>, (u32, u32, MeshSlabs)>,
     mesh_chunks: HashMap<AssetId<Mesh>, Vec<(u32, u32)>>,
     mesh_sections: HashMap<AssetId<Mesh>, Vec<u32>>,
     metadata_buffers: Vec<(MeshSlabId, BufferId)>,
-    lightmap_views: Vec<(AssetId<Image>, TextureViewId, SamplerId)>,
-    live_views: u32,
+    lightmaps: lightmaps::LightmapBindings,
 }
 
 #[derive(Resource, Default)]
@@ -333,6 +329,7 @@ pub(crate) struct WorldPass {
     pipeline: Option<(BindGroupLayoutDescriptor, CachedComputePipelineId)>,
     queued: HashMap<RetainedViewEntity, (MeshPipelineKey, Option<MeshPipelineKey>)>,
     waited_frames: u32,
+    audit: audit::VisibilityAudit,
 }
 
 #[derive(Resource, Default)]
@@ -343,11 +340,13 @@ fn report_world_pending(
     shared: Option<Res<crate::gpu::compiling::CompilingPipelines>>,
     draws: Option<Res<WorldDraws>>,
     pass: Res<WorldPass>,
-    cameras: Query<&ExtractedView, (With<WorldCamera>, bevy::ecs::query::Without<crate::world::view::ChildCamera>)>,
+    cameras: Query<(&ExtractedView, &WorldCullSlot), (With<WorldCamera>, bevy::ecs::query::Without<crate::world::view::ChildCamera>)>,
 ) {
     let Some(shared) = shared else { return };
     let sections = draws.map_or(0, |draws| draws.sections.len());
-    let ready = sections == 0 || (pass.built.is_some() && cameras.iter().any(|camera| pass.queued.contains_key(&camera.retained_view_entity)));
+    let ready = sections == 0 || pass.built.as_ref().and_then(|built| built.outputs.as_ref()).is_some_and(|outputs| {
+        cameras.iter().any(|(camera, slot)| outputs.pending.get(slot.0 as usize) == Some(&false) && pass.queued.contains_key(&camera.retained_view_entity))
+    });
     shared.set_world_pending(if ready { 0 } else { sections });
 }
 

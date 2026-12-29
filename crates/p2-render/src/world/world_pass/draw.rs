@@ -47,13 +47,16 @@ pub(super) fn material_group<'w>(built: &'w Built, allocators: &'w MaterialBindG
 }
 
 pub(super) fn draw_bucket<'w>(pass: &mut TrackedRenderPass<'w>, built: &'w Built, allocator: &'w MeshAllocator, index: usize, slot: u32) -> RenderCommandResult {
+    let Some(outputs) = built.outputs.as_ref().filter(|out| out.pending.get(slot as usize) == Some(&false)) else {
+        return RenderCommandResult::Skip;
+    };
     let bucket = &built.buckets[index];
     let (Some(vertices), Some(indices)) = (allocator.mesh_vertex_slice(&bucket.mesh), allocator.mesh_index_slice(&bucket.mesh)) else { return RenderCommandResult::Skip };
     pass.set_vertex_buffer(0, vertices.buffer.slice(..));
     pass.set_index_buffer(indices.buffer.slice(..), bucket.index_format);
     let args_offset = (u64::from(slot) * u64::from(built.chunk_count) + u64::from(bucket.first_draw)) * ARGS_SIZE;
     let count_offset = (u64::from(slot) * built.buckets.len() as u64 + index as u64) * COUNT_SIZE;
-    pass.multi_draw_indexed_indirect_count(&built.args, args_offset, &built.counts, count_offset, bucket.draws);
+    pass.multi_draw_indexed_indirect_count(&outputs.args, args_offset, &outputs.counts, count_offset, bucket.draws);
     RenderCommandResult::Success
 }
 

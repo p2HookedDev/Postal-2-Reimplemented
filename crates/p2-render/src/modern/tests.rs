@@ -8,6 +8,35 @@ use p2_host::settings::{MODERN_GRAPHICS, MODERN_REFLECTION_STRENGTH, MODERN_REFL
 use crate::lighting::actor_light::LightEnvironment;
 
 #[test]
+fn the_image_page_updates_the_world_aa_and_releases_it_in_retail() {
+    use p2_host::settings::{MODERN_AA_QUALITY, MODERN_ANTI_ALIASING};
+
+    let mut world = World::new();
+    let scene = world.spawn((Camera3d::default(), SceneView::default())).id();
+    let hud = world.spawn(crate::world::view::hud_camera()).id();
+    for (master, aa, quality) in [("True", "2", ""), ("True", "2", "3"), ("True", "1", "0"), ("False", "2", "3")] {
+        world.insert_resource(Settings::read(|key| match key {
+            MODERN_GRAPHICS => master,
+            MODERN_ANTI_ALIASING => aa,
+            MODERN_AA_QUALITY => quality,
+            _ => "",
+        }.to_owned()));
+        world.run_system_once(apply).unwrap();
+        let smaa = world.get::<Smaa>(scene);
+        let fxaa = world.get::<Fxaa>(scene);
+        if master == "False" {
+            assert!(smaa.is_none() && fxaa.is_none() && world.get::<Hdr>(scene).is_none());
+        } else if aa == "2" {
+            assert!(fxaa.is_none());
+            assert!(smaa.unwrap().preset == if quality.is_empty() { SmaaPreset::High } else { SmaaPreset::Ultra });
+        } else {
+            assert!(smaa.is_none() && matches!(fxaa.unwrap().edge_threshold, Sensitivity::Low));
+        }
+        assert!(world.get::<Smaa>(hud).is_none() && world.get::<Fxaa>(hud).is_none());
+    }
+}
+
+#[test]
 fn the_reflection_pass_turns_the_mirror_on() {
     let settings = |level: &str, strength: &str| {
         Settings::read(|query| match query {
@@ -117,13 +146,21 @@ fn overlays_see_the_sun_only_under_modern() {
 fn weapon_and_mirror_cameras_take_the_eyes_ambient_and_hdr() {
     let mut world = World::new();
     let ambient = AmbientLight { color: Color::LinearRgba(LinearRgba::new(0.1, 0.2, 0.3, 4.0)), brightness: 1.0, affects_lightmapped_meshes: false };
-    world.spawn((SceneView::default(), ambient.clone(), Hdr));
-    let overlay = world.spawn((OverlayCamera(0), AmbientLight::default())).id();
-    let mirror = world.spawn((ChildCamera(bevy::asset::Handle::default()), AmbientLight::default())).id();
+    let eye = world.spawn((SceneView::default(), ambient.clone(), Hdr, Msaa::Off)).id();
+    let overlay = world.spawn((OverlayCamera(0), AmbientLight::default(), Msaa::Sample4)).id();
+    let mirror = world.spawn((ChildCamera(bevy::asset::Handle::default()), AmbientLight::default(), Msaa::Sample4)).id();
     world.run_system_once(follow_view_light).expect("runs");
     for camera in [overlay, mirror] {
         assert!(world.get::<AmbientLight>(camera).is_some_and(|light| light.color == ambient.color && light.brightness == ambient.brightness));
         assert!(world.get::<Hdr>(camera).is_some());
+        assert_eq!(world.get::<Msaa>(camera), Some(&Msaa::Off));
+    }
+    world.entity_mut(eye).remove::<Hdr>().insert(Msaa::Sample4);
+    let late = world.spawn((ChildCamera(bevy::asset::Handle::default()), AmbientLight::default(), Msaa::Off)).id();
+    world.run_system_once(follow_view_light).expect("retail");
+    for camera in [overlay, mirror, late] {
+        assert!(world.get::<Hdr>(camera).is_none());
+        assert_eq!(world.get::<Msaa>(camera), Some(&Msaa::Sample4));
     }
 }
 

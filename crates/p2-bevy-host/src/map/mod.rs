@@ -752,6 +752,54 @@ mod tests {
     }
 
     #[test]
+    fn the_compiled_image_page_and_host_agree_on_the_render_device_keys() {
+        use p2_host::settings::{
+            MODERN_AA_QUALITY, MODERN_ANTI_ALIASING, MODERN_BLOOM, MODERN_FILTERING, MODERN_PHOTO_FULL_SIZE, MODERN_PHOTO_SCALE, MODERN_RENDER_SCALE, MODERN_SHARPEN, QUERIES,
+        };
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../script/P2Modern");
+        let bytes = std::fs::read(folder.join("P2Modern.u")).expect("our P2Modern.u");
+        let package = p2_package::Package::parse(&bytes).unwrap();
+        use p2_script::{Callee, Expr, ScriptObject};
+        let verify = |class: &str, method: &str, keys: &[&str], required: &[&str]| {
+            let at = package.export_by_path(&format!("{class}.{method}")).expect("compiled menu function");
+            let Some(ScriptObject::Function(function)) = p2_script::read_export(&package, &bytes, at).unwrap() else { panic!("missing {class}.{method}") };
+            let statements = p2_script::decode_script(&package, &function.base.script, function.base.script_size).unwrap();
+            let (mut calls, mut rows) = (Vec::new(), Vec::new());
+            for statement in statements {
+                statement.expr.visit(&mut |expr| {
+                    let Expr::Call { callee, args } = expr else { return };
+                    let name = match *callee {
+                        Callee::Virtual(index) | Callee::Global(index) => package.name(index),
+                        Callee::Final(index) => package.object_name(index).unwrap(),
+                        _ => return,
+                    };
+                    calls.push(name);
+                    if matches!(name, "AddLevelSlider" | "AddLevelCombo" | "AddRow") {
+                        let Expr::StringConst(key) = &args[1] else { panic!("expected a settings key in {class}.{method}") };
+                        rows.push(key.clone());
+                    }
+                });
+            }
+            let source = std::fs::read_to_string(folder.join(format!("Classes/{class}.uc"))).unwrap();
+            let expected: Vec<_> = keys.iter().map(|key| {
+                assert!(QUERIES.contains(key));
+                let name = key.split_whitespace().last().unwrap();
+                assert!(source.contains(&format!("\"{name}\"")));
+                name
+            }).collect();
+            assert_eq!(rows, expected, "rebuild P2Modern.u for {class}.{method}");
+            for call in required {
+                assert!(source.contains(&format!("{call}();")) && calls.contains(call), "{class}.{method} should call {call}");
+            }
+        };
+        let image = [MODERN_ANTI_ALIASING, MODERN_BLOOM, MODERN_SHARPEN, MODERN_AA_QUALITY, MODERN_RENDER_SCALE, MODERN_FILTERING];
+        verify("ModernMenuImage", "CreateMenuContents", &image, &["AddPhotoOutputRows", "LoadRows"]);
+        verify("ModernMenuPhotoPicture", "AddPageRows", &[], &["AddPhotoOutputRows"]);
+        verify("ModernMenuPhotoPicture", "LoadSliders", &[], &["LoadRows"]);
+        verify("ModernMenuPage", "AddPhotoOutputRows", &[MODERN_PHOTO_SCALE, MODERN_PHOTO_FULL_SIZE], &[]);
+    }
+
+    #[test]
     fn a_menu_overlay_class_declares_only_the_function_it_answers() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../script/P2Modern/P2Modern.u");
         let package = p2_package::Package::parse(&std::fs::read(path).expect("our P2Modern.u")).expect("parsing P2Modern.u");

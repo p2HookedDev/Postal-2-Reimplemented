@@ -109,6 +109,7 @@ profiling = { version = "1", features = [
   "profile-with-tracing",
 ], optional = true }
 async-channel = "2.3.0"
+async-lock = "3.4"
 nonmax = "0.5"
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 offset-allocator = "0.2"

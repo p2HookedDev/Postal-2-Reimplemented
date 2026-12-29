@@ -39,15 +39,6 @@ fn push_vec3(bytes: &mut Vec<u8>, value: Vec3) {
     bytes.extend(value.to_array().iter().flat_map(|value| value.to_le_bytes()));
 }
 
-pub(super) fn lightmap_slots(draws: &WorldDraws) -> HashMap<AssetId<Image>, usize> {
-    let mut slots = HashMap::default();
-    for image in draws.sections.iter().filter_map(|section| section.lightmap) {
-        let next = slots.len();
-        slots.entry(image).or_insert(next);
-    }
-    slots
-}
-
 pub(super) fn lightmap_arrays_usable(device: &RenderDevice) -> bool {
     let limits = device.limits();
     limits.max_binding_array_elements_per_shader_stage >= 24
@@ -117,21 +108,33 @@ pub(super) fn chunk_table(
 }
 
 pub(super) struct CullBuffers {
-    pub(crate) chunks: Buffer,
-    pub(crate) args: Buffer,
-    pub(crate) counts: Buffer,
-    pub(crate) views: Buffer,
-    pub(crate) zone_sets: Buffer,
-    pub(crate) zone_planes: Buffer,
-    pub(crate) group: BindGroup,
+    pub(super) chunks: Buffer,
+    pub(super) zone_sets: Buffer,
+    pub(super) zone_planes: Buffer,
+    firsts: Buffer,
+    layout: bevy::render::render_resource::BindGroupLayout,
 }
 
-pub(super) fn cull_buffers(world: &World, layout: &BindGroupLayoutDescriptor, chunk_bytes: &[u8], firsts: &[u32], draws: u64, buckets: u64) -> CullBuffers {
+pub(super) struct ViewBuffers {
+    pub(super) args: Buffer,
+    pub(super) counts: Buffer,
+    pub(super) views: Buffer,
+    pub(super) group: BindGroup,
+    pub(super) capacity: usize,
+    pub(super) pending: Vec<bool>,
+    pub(super) pipeline: Option<bevy::render::render_resource::ComputePipelineId>,
+}
+
+fn empty_buffer(device: &RenderDevice, label: &'static str, size: u64, usage: BufferUsages) -> Buffer {
+    device.create_buffer(&BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+}
+
+pub(super) fn cull_buffers(world: &World, layout: &BindGroupLayoutDescriptor, chunk_bytes: &[u8], firsts: &[u32]) -> CullBuffers {
     let device = world.resource::<RenderDevice>();
     let queue = world.resource::<RenderQueue>();
-    let empty = |label: &'static str, size: u64, usage: BufferUsages| device.create_buffer(&BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
+    let usage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
     let filled = |label: &'static str, contents: &[u8]| {
-        let buffer = empty(label, contents.len() as u64, BufferUsages::STORAGE | BufferUsages::COPY_DST);
+        let buffer = empty_buffer(device, label, contents.len() as u64, usage);
         p2_host::frame_stats::add(p2_host::frame_stats::Stat::WorldCullBytes, contents.len() as u64);
         queue.write_buffer(&buffer, 0, contents);
         buffer
@@ -140,27 +143,48 @@ pub(super) fn cull_buffers(world: &World, layout: &BindGroupLayoutDescriptor, ch
     let mut first_bytes = Vec::with_capacity(firsts.len() * 4);
     push_u32s(&mut first_bytes, firsts);
     let firsts = filled("world bucket firsts", &first_bytes);
-    let args = empty("world draw args", MAX_VIEWS as u64 * draws * ARGS_SIZE, BufferUsages::STORAGE | BufferUsages::INDIRECT);
-    let counts = empty("world draw counts", MAX_VIEWS as u64 * buckets * COUNT_SIZE, BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST);
-    let views = empty("world cull views", MAX_VIEWS as u64 * VIEW_STRIDE, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
-    let view_binding = BindingResource::Buffer(bevy::render::render_resource::BufferBinding { buffer: &views, offset: 0, size: NonZero::new(VIEW_SIZE) });
-    let zone_sets = empty("world zone sets", (MAX_ZONE_SETS * 16) as u64, BufferUsages::STORAGE | BufferUsages::COPY_DST);
-    let zone_planes = empty("world zone planes", (MAX_ZONE_PLANES * 16) as u64, BufferUsages::STORAGE | BufferUsages::COPY_DST);
-    p2_host::frame_stats::add(p2_host::frame_stats::Stat::WorldBindGroups, 1);
-    let group = device.create_bind_group(
-        CULL_LABEL,
-        &world.resource::<PipelineCache>().get_bind_group_layout(layout),
-        &BindGroupEntries::sequential((
-            chunks.as_entire_binding(),
-            firsts.as_entire_binding(),
-            args.as_entire_binding(),
-            counts.as_entire_binding(),
-            view_binding,
-            zone_sets.as_entire_binding(),
-            zone_planes.as_entire_binding(),
-        )),
-    );
-    CullBuffers { chunks, args, counts, views, zone_sets, zone_planes, group }
+    let zone_sets = empty_buffer(device, "world zone sets", (MAX_ZONE_SETS * 16) as u64, usage);
+    let zone_planes = empty_buffer(device, "world zone planes", (MAX_ZONE_PLANES * 16) as u64, usage);
+    let layout = world.resource::<PipelineCache>().get_bind_group_layout(layout);
+    CullBuffers { chunks, zone_sets, zone_planes, firsts, layout }
+}
+
+pub(super) fn view_capacity(active: usize, draws: u32, buckets: usize, storage_limit: u64, buffer_limit: u64) -> usize {
+    if active == 0 || draws == 0 || buckets == 0 {
+        return 0;
+    }
+    let stride = (u64::from(draws) * ARGS_SIZE).max(buckets as u64 * COUNT_SIZE);
+    let storage = storage_limit.min(buffer_limit) / stride;
+    // The dynamic offset and both shader indices are u32 even on a 64-bit device.
+    let uniform = buffer_limit.min(u64::from(u32::MAX)) / VIEW_STRIDE;
+    let indices = u64::from(u32::MAX) / u64::from(draws).max(buckets as u64);
+    active.checked_next_power_of_two().unwrap_or(active).min(storage.min(uniform).min(indices) as usize)
+}
+
+impl CullBuffers {
+    pub(super) fn allocate_views(&self, device: &RenderDevice, capacity: usize, draws: u32, buckets: usize) -> ViewBuffers {
+        let indirect = BufferUsages::STORAGE | BufferUsages::INDIRECT;
+        let args = empty_buffer(device, "world draw args", capacity as u64 * u64::from(draws) * ARGS_SIZE, indirect);
+        let counts_usage = indirect | BufferUsages::COPY_DST | if audit::enabled() { BufferUsages::COPY_SRC } else { BufferUsages::empty() };
+        let counts = empty_buffer(device, "world draw counts", capacity as u64 * buckets as u64 * COUNT_SIZE, counts_usage);
+        let views = empty_buffer(device, "world cull views", capacity as u64 * VIEW_STRIDE, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+        let view_binding = BindingResource::Buffer(bevy::render::render_resource::BufferBinding { buffer: &views, offset: 0, size: NonZero::new(VIEW_SIZE) });
+        p2_host::frame_stats::add(p2_host::frame_stats::Stat::WorldBindGroups, 1);
+        let group = device.create_bind_group(
+            CULL_LABEL,
+            &self.layout,
+            &BindGroupEntries::sequential((
+                self.chunks.as_entire_binding(),
+                self.firsts.as_entire_binding(),
+                args.as_entire_binding(),
+                counts.as_entire_binding(),
+                view_binding,
+                self.zone_sets.as_entire_binding(),
+                self.zone_planes.as_entire_binding(),
+            )),
+        );
+        ViewBuffers { args, counts, views, group, capacity, pending: Vec::with_capacity(capacity), pipeline: None }
+    }
 }
 
 pub(super) fn mesh_bind_groups(

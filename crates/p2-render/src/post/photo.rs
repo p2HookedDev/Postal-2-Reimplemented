@@ -1,14 +1,16 @@
 use bevy::app::{App, Plugin, Update};
 use bevy::ecs::entity::Entity;
 use bevy::ecs::query::With;
-use bevy::ecs::prelude::{Message, MessageReader};
+use bevy::ecs::prelude::Message;
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::system::{Commands, Query, Res};
 use bevy::post_process::dof::{DepthOfField, DepthOfFieldMode};
-use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 
 use crate::world::components::SceneView;
 use p2_host::settings::{ModernLevel, Settings};
+
+mod capture;
+pub use capture::ScreenshotFile;
 
 const NEAREST_FOCUS: f32 = 32.0;
 const UNITS_PER_METER: f32 = 50.0;
@@ -22,7 +24,8 @@ pub struct ScreenshotRequest;
 impl Plugin for PhotoPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<ScreenshotRequest>()
-            .add_systems(Update, (take_screenshot, follow_photo_lens).in_set(crate::RenderFollowSystems));
+            .add_plugins(capture::CapturePlugin)
+            .add_systems(Update, follow_photo_lens.in_set(crate::RenderFollowSystems));
     }
 }
 
@@ -62,19 +65,6 @@ pub(crate) fn follow_photo_lens(mut commands: Commands, settings: Option<Res<Set
             }
         }
     }
-}
-
-fn take_screenshot(mut commands: Commands, mut requests: MessageReader<ScreenshotRequest>) {
-    if requests.read().count() == 0 {
-        return;
-    }
-    let Some(folder) = p2_host::game_dir::game_folder().map(|folder| folder.join("Screenshots")) else { return };
-    if let Err(error) = std::fs::create_dir_all(&folder) {
-        bevy::log::warn!("screenshot folder {}: {error}", folder.display());
-        return;
-    }
-    let name = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S_%3f.png").to_string();
-    commands.spawn(Screenshot::primary_window()).observe(save_to_disk(folder.join(name)));
 }
 
 #[cfg(test)]

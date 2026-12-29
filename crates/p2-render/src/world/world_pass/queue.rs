@@ -108,6 +108,7 @@ fn queue_prepass(world: &mut World, buckets: &[Bucket], view: RetainedViewEntity
 pub(super) fn queue_world(
     world: &mut World,
     cameras: &mut QueryState<(&ExtractedView, Option<&Msaa>), With<WorldCamera>>,
+    mut camera_views: Local<Vec<(RetainedViewEntity, Msaa)>>,
 ) {
     rebuild_if_stale(world);
     world.resource_mut::<ModifiedMeshes>().0.clear();
@@ -118,8 +119,9 @@ pub(super) fn queue_world(
         let phases = world.resource::<ViewBinnedRenderPhases<Opaque3d>>();
         pass.queued.retain(|view, _| phases.contains_key(view));
     });
-    let camera_views: Vec<(RetainedViewEntity, Msaa)> = cameras.iter(world).map(|(view, msaa)| (view.retained_view_entity, msaa.copied().unwrap_or(Msaa::Off))).collect();
-    for (view, msaa) in camera_views {
+    camera_views.clear();
+    camera_views.extend(cameras.iter(world).map(|(view, msaa)| (view.retained_view_entity, msaa.copied().unwrap_or(Msaa::Off))));
+    for &(view, msaa) in camera_views.iter() {
         let Some(&view_key) = world.resource::<ViewKeyCache>().get(&view) else { continue };
         if !world.resource::<ViewBinnedRenderPhases<Opaque3d>>().contains_key(&view) {
             continue;

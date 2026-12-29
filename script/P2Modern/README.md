@@ -1,6 +1,6 @@
 # P2Modern: the Modern Graphics menu package
 
-Our own UnrealScript package that adds a "Modern Graphics" row to the Options menu and three pages for the modern
+Our own UnrealScript package that adds a "Modern Graphics" row to the Options menu and pages for the modern
 graphics: a main page (master switch, quality preset) and seven pages ("Shadows and lighting", "Image quality", "Post
 processing", "Surfaces and reflections", "Blood and particles", "Screen and HUD", "Animation"), with combos,
 sliders and boxes. It is our code, not retail's; it uses only the stock Shell menu helpers (`AddComboBox`,
@@ -24,13 +24,20 @@ sliders and boxes. It is our code, not retail's; it uses only the stock Shell me
   every row is grey, and a change is undone.
 - `ModernMenuGraphics` extends `ModernMenuPage`: the main page. `ModernGraphics` box (master), `ModernPreset` combo
   (0 Low, 1 Medium, 2 High, 3 Ultra, 4 Custom; Low to Ultra write every level key of the preset), rows that open the
-  three pages below, Back.
+  pages below, Back.
 - `ModernMenuLighting` extends `ModernMenuPage`: `ModernSunShadows` (0 Off to 4 Ultra), `ModernShadowDistance`
   (slider 1 to 5), `ModernLampShadows` (0 Off to 4 Ultra), `ModernLampSize` (slider 0 to 10; no preset writes it, so
   a change keeps the preset), `ModernContactShadows` (0 Off, 1 Low, 2 High), `ModernAO` (0 Off to 3 High),
   `ModernIndirect` (0 Off, 1 High: sky light from the frame, 2 Ultra: plus screen bounce).
 - `ModernMenuImage` extends `ModernMenuPage`: `ModernAntiAliasing` (0 Off, 1 FXAA, 2 SMAA), `ModernBloom` and
-  `ModernSharpen` (sliders 0 to 10).
+  `ModernSharpen` (sliders 0 to 10). Five independent preferences survive preset changes.
+  `ModernAAQuality` selects Low through Ultra (0 to 3, High by default). `ModernRenderScale` selects
+  50, 67, 75, 85, 100, 125, 150 or 200 percent (0 to 7, index 4 by default). `ModernFiltering` selects
+  the normal game settings, trilinear, 4x, 8x or 16x anisotropic filtering (0 to 4, default 0).
+  `ModernPhotoScale` selects the gameplay scale (0, default), 100%, 125%, 150% or 200% in Photo Mode only.
+  The Picture page and Image Quality page share this and the following output setting. Reset keeps both.
+  `ModernPhotoFullSize` defaults to 0 for screen captures. At 1, Photo Mode with world scale above 100%
+  can save the full-size 3D image without the HUD or bars.
 - `ModernMenuEffects` extends `ModernMenuPage`: sliders 0 to 10 for `ModernGodRays`, `ModernVignette`,
   `ModernChromaticAberration` (0 off) and `ModernSaturation`, `ModernContrast`, `ModernExposure`
   (5 neutral). No preset writes them, and changing one keeps the preset.

@@ -1363,6 +1363,7 @@ name = "bevy_render"
 version = "0.20.0"
 dependencies = [
  "async-channel",
+ "async-lock",
  "bevy_app",
  "bevy_asset",
  "bevy_camera",
@@ -4260,6 +4261,8 @@ dependencies = [
  "bevy_egui",
  "bytemuck",
  "chrono",
+ "half",
+ "image",
  "indexmap",
  "lz4_flex",
  "naga",

@@ -115,7 +115,7 @@ defaultproperties
 	TitleText="Camera"
 	OtherPage=Class'ModernMenuPhotoPicture'
 	PageText="Picture"
-	PageHelp="Exposure, colors, warmth and lens effects."
+	PageHelp="Exposure, colors, lens effects, photo render scale and output."
 
 	CameraLabels(0)="Field of view"
 	CameraLabels(1)="Tilt"

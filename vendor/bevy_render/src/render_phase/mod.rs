@@ -2274,13 +2274,13 @@ impl<P: CachedRenderPipelinePhaseItem> RenderCommand<P> for SetItemPipeline {
         pipeline_cache: SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
-        if let Some(pipeline) = pipeline_cache
-            .into_inner()
-            .get_render_pipeline(item.cached_pipeline())
-        {
+        let cache = pipeline_cache.into_inner();
+        let id = item.cached_pipeline();
+        if let Some(pipeline) = cache.get_render_pipeline(id) {
             pass.set_render_pipeline(pipeline);
             RenderCommandResult::Success
         } else {
+            cache.note_phase_skip(id);
             RenderCommandResult::Skip
         }
     }

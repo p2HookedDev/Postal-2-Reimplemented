@@ -10,6 +10,13 @@ function AddPageRows()
 
 	for (i = 0; i < ArrayCount(PageKeys); i++)
 		AddKeySlider(PageLabels[i], PageHelps[i], PageKeys[i], 10);
+	AddPhotoOutputRows();
+}
+
+function LoadSliders()
+{
+	Super.LoadSliders();
+	LoadRows();
 }
 
 defaultproperties

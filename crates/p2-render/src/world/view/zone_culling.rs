@@ -198,6 +198,7 @@ struct FilledVolumes {
     children: Vec<WorldZoneVolumes>,
     child_origin: Option<Vec3>,
     nearest: Vec<(f32, Entity)>,
+    reported: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -368,6 +369,12 @@ fn zone_visibility(
         }
     }
     let far = &far_walks[..far_used];
+    if crate::world::world_pass::audit_enabled() && filled.reported.is_none_or(|at| at.elapsed().as_secs() >= 1) {
+        filled.reported = Some(std::time::Instant::now());
+        let stats = |view: &VisibleZones| (view.portal_tests(), view.opened(), view.reached_words().iter().map(|word| word.count_ones()).sum::<u32>());
+        let children: Vec<_> = far.iter().map(|walk| stats(&walk.visible)).collect();
+        bevy::log::info!("portal visibility (portal visits, volumes, reached zones): main {:?}, far {children:?}, loading {holding}", stats(seen));
+    }
     let child_origin = child_volumes.as_ref().map(|_| shown.origin);
     let repack = far_changed || child_origin != filled.child_origin;
     filled.child_origin = child_origin;
@@ -383,10 +390,10 @@ fn zone_visibility(
             std::mem::swap(&mut volumes.0, children);
         }
     }
-    let mut seen_bits = [0u32; 8];
-    for zone in 0..=u8::MAX {
-        if seen.reached(zone) || far.iter().any(|walk| walk.visible.reached(zone)) {
-            seen_bits[usize::from(zone >> 5)] |= 1 << (zone & 31);
+    let mut seen_bits = seen.reached_words();
+    for walk in far {
+        for (word, child) in seen_bits.iter_mut().zip(walk.visible.reached_words()) {
+            *word |= child;
         }
     }
     world_seen.set_if_neq(WorldSeenZones(seen_bits));

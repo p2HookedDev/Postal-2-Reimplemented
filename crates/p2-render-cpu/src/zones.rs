@@ -176,10 +176,11 @@ impl ZonePortals {
     }
 
     pub fn visible(&self, eye: Vector, zone: u8, view: &[Plane], seen: &mut VisibleZones) {
-        let VisibleZones { walked, capped, planes, volumes, open, occluders, antiportals_used, actors_used, antiportal_sides, portal_sides, whole, queue, clip_scratch } =
+        let VisibleZones { walked, capped, stats, planes, volumes, open, occluders, antiportals_used, actors_used, antiportal_sides, portal_sides, whole, queue, clip_scratch } =
             seen;
         *walked = false;
         *capped = false;
+        *stats = WalkStats::default();
         if zone == 0 || self.portals.is_empty() {
             return;
         }
@@ -203,7 +204,7 @@ impl ZonePortals {
         whole.resize(self.portals.len(), false);
         queue.clear();
         queue.push_back((zone, 0));
-        let mut opened = 1;
+        stats.open(zone);
         while let Some((zone, i)) = queue.pop_front() {
             let here = usize::from(zone);
             let (members, volume) = (&self.members[here], volumes[here][i].clone());
@@ -239,6 +240,7 @@ impl ZonePortals {
                     }
                 });
             }
+            stats.portal_tests += members.portals.len();
             for &index in &members.portals {
                 let (portal, side) = (&self.portals[index], portal_sides[index]);
                 let [back, front] = portal.zones;
@@ -270,7 +272,7 @@ impl ZonePortals {
                     planes.truncate(start);
                     continue;
                 }
-                if opened >= MAX_VOLUMES {
+                if stats.opened >= MAX_VOLUMES {
                     *capped = true;
                     return;
                 }
@@ -281,7 +283,7 @@ impl ZonePortals {
                 whole[index] = seen_whole;
                 volumes[beyond].push(start..planes.len());
                 queue.push_back((far, volumes[beyond].len() - 1));
-                opened += 1;
+                stats.open(far);
             }
         }
         *walked = true;
@@ -289,8 +291,23 @@ impl ZonePortals {
 }
 
 #[derive(Default)]
+struct WalkStats {
+    reached: [u32; 8],
+    opened: usize,
+    portal_tests: usize,
+}
+
+impl WalkStats {
+    fn open(&mut self, zone: u8) {
+        self.reached[usize::from(zone >> 5)] |= 1 << (zone & 31);
+        self.opened += 1;
+    }
+}
+
+#[derive(Default)]
 pub struct VisibleZones {
     walked: bool,
+    stats: WalkStats,
     capped: bool,
     planes: Vec<Plane>,
     volumes: Vec<Vec<Range<usize>>>,
@@ -311,11 +328,20 @@ impl VisibleZones {
     }
 
     pub fn opened(&self) -> usize {
-        self.volumes.iter().map(Vec::len).sum()
+        self.stats.opened
+    }
+
+    pub fn portal_tests(&self) -> usize {
+        self.stats.portal_tests
+    }
+
+    /// One bit per BSP zone. A missing or capped walk leaves every bit set.
+    pub fn reached_words(&self) -> [u32; 8] {
+        if self.walked { self.stats.reached } else { [u32::MAX; 8] }
     }
 
     pub fn reached(&self, zone: u8) -> bool {
-        !self.walked || self.volumes.get(usize::from(zone)).is_some_and(|volume| !volume.is_empty())
+        !self.walked || self.stats.reached[usize::from(zone >> 5)] & (1 << (zone & 31)) != 0
     }
 
     #[expect(clippy::type_complexity, reason = "the walk's own layout, read as it is")]
@@ -448,6 +474,32 @@ mod tests {
         let mut seen = VisibleZones::default();
         portals.visible(eye.into(), zone, view, &mut seen);
         seen
+    }
+
+    #[test]
+    fn reached_words_match_the_full_walk_after_each_reset_and_fallback() {
+        let portals = doorway();
+        let mut seen = VisibleZones::default();
+        for zone in [0, 1, 2, 31, 32, 63, 128, 255, 0, 1] {
+            portals.visible([-10.0, 0.0, 0.0].into(), zone, &[], &mut seen);
+            let mut reference = [0u32; 8];
+            for index in 0..=u8::MAX {
+                let reached = !seen.walked || !seen.volumes[usize::from(index)].is_empty();
+                if reached {
+                    reference[usize::from(index >> 5)] |= 1 << (index & 31);
+                }
+                assert_eq!(seen.reached(index), reached);
+            }
+            assert_eq!(seen.reached_words(), reference);
+            if zone == 0 {
+                assert_eq!((seen.opened(), seen.portal_tests()), (0, 0));
+            } else {
+                assert_eq!(seen.opened(), seen.volumes.iter().map(Vec::len).sum::<usize>());
+            }
+        }
+        seen.walked = false;
+        seen.capped = true;
+        assert_eq!(seen.reached_words(), [u32::MAX; 8]);
     }
 
     fn cube() -> ConvexVolume {

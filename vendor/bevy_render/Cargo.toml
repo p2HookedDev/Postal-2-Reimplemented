@@ -75,6 +75,9 @@ path = "src/lib.rs"
 [dependencies.async-channel]
 version = "2.3.0"
 
+[dependencies.async-lock]
+version = "3.4"
+
 [dependencies.bevy_app]
 version = "0.20.0"
 

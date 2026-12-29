@@ -65,7 +65,7 @@ impl bevy::app::Plugin for RetailRenderPlugin {
             world::modern_view::ModernViewPlugin,
             post::reflections::ReflectionsPlugin,
             post::heat_haze::HeatHazePlugin,
-            (lighting::bounce::BounceLightPlugin, post::modern_bloom::ModernBloomPlugin),
+            (lighting::bounce::BounceLightPlugin, post::modern_bloom::ModernBloomPlugin, post::resolution::WorldScalePlugin),
             effects::particle_material::ParticlePlugin,
             effects::particle_draw::ParticleDrawPlugin,
             world::blended::BlendedPlugin,

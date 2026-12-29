@@ -78,7 +78,7 @@ mod mover_sight;
 mod shown;
 mod child_scenes;
 pub use child_scenes::{ChildCamera, ChildScene, ChildSceneMaterial, ChildView, PortalView, PortalViews, Through};
-pub(crate) use child_scenes::{ChildSight, MAX_CHILD_SCENES};
+pub(crate) use child_scenes::ChildSight;
 use child_scenes::SCENE_ORDER;
 pub use mover_sight::{MoverSightPlugin, MoversSeen};
 pub use sections::spawn_actor_sections;

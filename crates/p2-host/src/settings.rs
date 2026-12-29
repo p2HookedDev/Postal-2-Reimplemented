@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use bevy::ecs::prelude::{Local, Res};
 use p2_bevy_assets::TextureQuality;
@@ -106,6 +107,11 @@ pub const QUERIES: &[&str] = &[
     MODERN_AO,
     MODERN_INDIRECT,
     MODERN_ANTI_ALIASING,
+    MODERN_AA_QUALITY,
+    MODERN_FILTERING,
+    MODERN_RENDER_SCALE,
+    MODERN_PHOTO_FULL_SIZE,
+    MODERN_PHOTO_SCALE,
     MODERN_BLOOM,
     MODERN_SHARPEN,
     MODERN_RELIEF,
@@ -193,6 +199,11 @@ pub const MODERN_CONTACT_SHADOWS: &str = "ini:Engine.Engine.RenderDevice ModernC
 pub const MODERN_AO: &str = "ini:Engine.Engine.RenderDevice ModernAO";
 pub const MODERN_INDIRECT: &str = "ini:Engine.Engine.RenderDevice ModernIndirect";
 pub const MODERN_ANTI_ALIASING: &str = "ini:Engine.Engine.RenderDevice ModernAntiAliasing";
+pub const MODERN_AA_QUALITY: &str = "ini:Engine.Engine.RenderDevice ModernAAQuality";
+pub const MODERN_FILTERING: &str = "ini:Engine.Engine.RenderDevice ModernFiltering";
+pub const MODERN_RENDER_SCALE: &str = "ini:Engine.Engine.RenderDevice ModernRenderScale";
+pub const MODERN_PHOTO_FULL_SIZE: &str = "ini:Engine.Engine.RenderDevice ModernPhotoFullSize";
+pub const MODERN_PHOTO_SCALE: &str = "ini:Engine.Engine.RenderDevice ModernPhotoScale";
 pub const MODERN_BLOOM: &str = "ini:Engine.Engine.RenderDevice ModernBloom";
 pub const MODERN_SHARPEN: &str = "ini:Engine.Engine.RenderDevice ModernSharpen";
 pub const MODERN_RELIEF: &str = "ini:Engine.Engine.RenderDevice ModernRelief";
@@ -263,6 +274,11 @@ pub enum ModernLevel {
     Ao,
     Indirect,
     AntiAliasing,
+    AaQuality,
+    Filtering,
+    RenderScale,
+    PhotoFullSize,
+    PhotoScale,
     Bloom,
     Sharpen,
     GodRays,
@@ -311,7 +327,7 @@ pub enum ModernLevel {
 }
 
 impl ModernLevel {
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 57] = [
         Self::Shadows,
         Self::ShadowDistance,
         Self::LampShadows,
@@ -319,6 +335,11 @@ impl ModernLevel {
         Self::Ao,
         Self::Indirect,
         Self::AntiAliasing,
+        Self::AaQuality,
+        Self::Filtering,
+        Self::RenderScale,
+        Self::PhotoFullSize,
+        Self::PhotoScale,
         Self::Bloom,
         Self::Sharpen,
         Self::GodRays,
@@ -375,6 +396,11 @@ impl ModernLevel {
             Self::Ao => (MODERN_AO, 2, 3),
             Self::Indirect => (MODERN_INDIRECT, 1, 2),
             Self::AntiAliasing => (MODERN_ANTI_ALIASING, 2, 2),
+            Self::AaQuality => (MODERN_AA_QUALITY, 2, 3),
+            Self::Filtering => (MODERN_FILTERING, 0, 4),
+            Self::RenderScale => (MODERN_RENDER_SCALE, 4, 7),
+            Self::PhotoFullSize => (MODERN_PHOTO_FULL_SIZE, 0, 1),
+            Self::PhotoScale => (MODERN_PHOTO_SCALE, 0, 4),
             Self::Bloom => (MODERN_BLOOM, 8, 10),
             Self::Sharpen => (MODERN_SHARPEN, 4, 10),
             Self::GodRays => (MODERN_GOD_RAYS, 5, 10),
@@ -425,16 +451,32 @@ impl ModernLevel {
 }
 
 
-#[derive(Debug, Clone, Default, PartialEq, bevy::ecs::resource::Resource)]
-pub struct Settings(FxHashMap<&'static str, String>);
+#[derive(Debug, Clone, PartialEq, bevy::ecs::resource::Resource)]
+pub struct Settings {
+    raw: Arc<FxHashMap<&'static str, String>>,
+    modern: bool,
+    levels: [u8; ModernLevel::ALL.len()],
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { raw: Arc::default(), modern: false, levels: [0; ModernLevel::ALL.len()] }
+    }
+}
 
 impl Settings {
     pub fn read(mut get: impl FnMut(&str) -> String) -> Self {
-        Self(QUERIES.iter().map(|&query| (query, get(query))).collect())
+        let raw: FxHashMap<_, _> = QUERIES.iter().map(|&query| (query, get(query))).collect();
+        let modern = raw.get(MODERN_GRAPHICS).is_some_and(|value| ini_truthy(value));
+        let mut settings = Self { raw: Arc::new(raw), modern, levels: [0; ModernLevel::ALL.len()] };
+        if modern {
+            settings.levels = settings.resolve_levels();
+        }
+        settings
     }
 
     pub fn text(&self, query: &str) -> &str {
-        self.0.get(query).map_or("", String::as_str)
+        self.raw.get(query).map_or("", String::as_str)
     }
 
     pub fn flag(&self, query: &str) -> bool {
@@ -448,12 +490,20 @@ impl Settings {
     pub fn texture_quality(&self) -> TextureQuality {
         let detail = TEXTURE_DETAIL.map(|query| TextureQuality::detail_level(self.text(query)));
         let default = TextureQuality::default();
+        let filter = self.modern_level(ModernLevel::Filtering);
+        let anisotropy = match filter {
+            1 => 1,
+            2 => 4,
+            3 => 8,
+            4 => 16,
+            _ => self.number(LEVEL_OF_ANISOTROPY, 1.0) as u16,
+        };
         TextureQuality {
             detail,
             min_lod: self.number(TEXTURE_MIN_LOD, default.min_lod as f32) as i32,
             max_lod: self.number(TEXTURE_MAX_LOD, default.max_lod as f32) as i32,
-            anisotropy: self.number(LEVEL_OF_ANISOTROPY, 1.0) as u16,
-            trilinear: self.text(USE_TRILINEAR).is_empty() || self.flag(USE_TRILINEAR),
+            anisotropy,
+            trilinear: filter > 0 || self.text(USE_TRILINEAR).is_empty() || self.flag(USE_TRILINEAR),
             detail_textures: self.text(DETAIL_TEXTURES).is_empty() || self.flag(DETAIL_TEXTURES),
             no_fractal_anim: self.flag(NO_FRACTAL_ANIM),
         }
@@ -478,7 +528,20 @@ impl Settings {
     }
 
     pub fn modern_graphics(&self) -> bool {
-        self.flag(MODERN_GRAPHICS)
+        self.modern
+    }
+
+    // A corrupt combo index must never request the most expensive supersampling mode.
+    pub fn render_percent(&self) -> u32 {
+        const SCALES: [u32; 8] = [50, 67, 75, 85, 100, 125, 150, 200];
+        if !self.modern_graphics() {
+            return 100;
+        }
+        let photo = self.modern_level(ModernLevel::PhotoScale);
+        if self.photo_active() && photo > 0 {
+            return [100, 125, 150, 200][usize::from(photo - 1)];
+        }
+        SCALES[usize::from(self.modern_level(ModernLevel::RenderScale))]
     }
 
     pub fn terrain_detail(&self) -> usize {
@@ -503,26 +566,35 @@ impl Settings {
         (degrees > 0 && self.photo_active()).then(|| degrees.max(PHOTO_FOV_LEAST))
     }
 
-    fn photo_twin(&self, level: ModernLevel) -> Option<ModernLevel> {
-        let &(_, twin) = PHOTO_TWINS.iter().find(|&&(row, _)| row == level)?;
-        (!self.text(twin.row().0).trim().is_empty() && self.photo_active()).then_some(twin)
+    fn resolve_levels(&self) -> [u8; ModernLevel::ALL.len()] {
+        let mut levels = [0; ModernLevel::ALL.len()];
+        for level in ModernLevel::ALL {
+            let (key, high, top) = level.row();
+            let text = self.text(key).trim();
+            levels[level as usize] = match text.parse::<u8>() {
+                _ if matches!(level, ModernLevel::RenderScale | ModernLevel::PhotoScale) && text.len() != 1 => high,
+                Ok(index) if index <= top => index,
+                _ if matches!(level, ModernLevel::RenderScale | ModernLevel::PhotoScale) || text.is_empty() => high,
+                Ok(_) => top,
+                Err(_) if ini_truthy(text) => high.max(1).min(top),
+                Err(_) => 0,
+            };
+        }
+        if self.text(MODERN_SHADOW_QUALITY).trim().is_empty() {
+            levels[ModernLevel::ShadowQuality as usize] = levels[ModernLevel::Shadows as usize].max(levels[ModernLevel::LampShadows as usize]);
+        }
+        if levels[ModernLevel::PhotoActive as usize] > 0 {
+            for (row, twin) in PHOTO_TWINS {
+                if !self.text(twin.row().0).trim().is_empty() {
+                    levels[row as usize] = levels[twin as usize];
+                }
+            }
+        }
+        levels
     }
 
     pub fn modern_level(&self, level: ModernLevel) -> u8 {
-        if level == ModernLevel::ShadowQuality && self.text(MODERN_SHADOW_QUALITY).trim().is_empty() {
-            return self.modern_level(ModernLevel::Shadows).max(self.modern_level(ModernLevel::LampShadows));
-        }
-        let (key, high, top) = self.photo_twin(level).unwrap_or(level).row();
-        if !self.modern_graphics() {
-            return 0;
-        }
-        let text = self.text(key).trim();
-        match text.parse::<u8>() {
-            _ if text.is_empty() => high,
-            Ok(level) => level.min(top),
-            Err(_) if ini_truthy(text) => high.max(1).min(top),
-            Err(_) => 0,
-        }
+        self.levels[level as usize]
     }
 }
 
@@ -617,9 +689,8 @@ mod tests {
 
     #[test]
     fn texture_quality_from_followed_settings() {
-        let mut settings = Settings::default();
-        assert_eq!(settings.texture_quality(), TextureQuality::default());
-        for (query, value) in [
+        assert_eq!(Settings::default().texture_quality(), TextureQuality::default());
+        let values = [
             ("ini:Engine.Engine.ViewportManager TextureDetailWorld", "Medium"),
             ("ini:Engine.Engine.ViewportManager TextureDetailSkin", "UltraLow"),
             ("ini:Engine.Engine.ViewportManager TextureMinLOD", "2"),
@@ -627,9 +698,8 @@ mod tests {
             ("ini:Engine.Engine.RenderDevice LevelOfAnisotropy", "4"),
             ("ini:Engine.Engine.RenderDevice UseTrilinear", "False"),
             ("ini:Engine.Engine.RenderDevice DisplayNumber", "2"),
-        ] {
-            settings.0.insert(QUERIES.iter().find(|&&q| q == query).copied().unwrap_or_default(), value.to_owned());
-        }
+        ];
+        let settings = Settings::read(|query| values.iter().find(|&&(key, _)| key == query).map_or("", |&(_, value)| value).to_owned());
         assert_eq!(settings.texture_quality(), TextureQuality { detail: [1, 3, 0, 0, 0], min_lod: 2, max_lod: 9, anisotropy: 4, trilinear: false, detail_textures: true, no_fractal_anim: false });
         assert_eq!(settings.display_number(), 2);
     }
@@ -696,11 +766,63 @@ mod tests {
     }
 
     #[test]
+    fn picture_controls_keep_retail_filters_and_native_resolution_as_the_fallback() {
+        let read = |master: &str, scale: &str, filter: &str| Settings::read(|query| match query {
+            MODERN_GRAPHICS => master,
+            MODERN_RENDER_SCALE => scale,
+            MODERN_FILTERING => filter,
+            USE_TRILINEAR => "False",
+            LEVEL_OF_ANISOTROPY => "2",
+            _ => "",
+        }.to_owned());
+        let filters = |s: Settings| (s.texture_quality().anisotropy, s.texture_quality().trilinear);
+        assert_eq!(filters(read("True", "", "")), (2, false));
+        assert_eq!(filters(read("False", "7", "4")), (2, false));
+        for (index, anisotropy) in [1, 4, 8, 16].into_iter().enumerate() {
+            assert_eq!(filters(read("True", "", &(index + 1).to_string())), (anisotropy, true));
+        }
+        for (index, percent) in [50, 67, 75, 85, 100, 125, 150, 200].into_iter().enumerate() {
+            assert_eq!(read("True", &index.to_string(), "").render_percent(), percent);
+        }
+        assert_eq!(read("False", "0", "4").render_percent(), 100);
+        for bad in ["", "-1", "8", "True", "100", "5000"] {
+            assert_eq!(read("True", bad, "").render_percent(), 100);
+        }
+    }
+
+    #[test]
+    fn photo_scale_only_overrides_the_world_between_open_and_close() {
+        let read = |master: &str, active: &str, photo: &str| Settings::read(|query| match query {
+            MODERN_GRAPHICS => master,
+            MODERN_PHOTO_ACTIVE => active,
+            MODERN_RENDER_SCALE => "2",
+            MODERN_PHOTO_SCALE => photo,
+            _ => "",
+        }.to_owned());
+        for (index, percent) in [75, 100, 125, 150, 200].into_iter().enumerate() {
+            let value = index.to_string();
+            assert_eq!(read("True", "0", &value).render_percent(), 75);
+            let opened = read("True", "1", &value);
+            assert_eq!(opened.render_percent(), percent);
+            assert_eq!(opened.modern_level(ModernLevel::RenderScale), 2);
+            assert_eq!(read("False", "1", &value).render_percent(), 100);
+        }
+        for bad in ["", "-1", "5", "True", "200", "04", "+4"] {
+            assert_eq!(read("True", "1", bad).render_percent(), 75);
+        }
+    }
+
+    #[test]
     fn modern_levels_read_numbers_with_the_high_preset_as_default() {
+        for (index, level) in ModernLevel::ALL.into_iter().enumerate() {
+            assert_eq!(index, level as usize);
+            assert!(QUERIES.contains(&level.row().0));
+        }
+        assert_eq!(with("True", ModernLevel::PhotoFov, "99").modern_level(ModernLevel::PhotoFov), 99);
         let high = ModernLevel::ALL.map(|level| with("True", level, "").modern_level(level));
-        assert_eq!(high, [3, 4, 3, 1, 2, 1, 2, 8, 4, 5, 2, 0, 5, 2, 10, 1, 1, 5, 1, 1, 1, 1, 1, 0, 4, 1, 5, 5, 1, 6, 5, 0, 0, 0, 0, 0, 5, 5, 5, 2, 5, 5, 0, 4, 5, 0, 0, 1, 1, 1, 1, 3]);
-        let top = ModernLevel::ALL.map(|level| with("True", level, "99").modern_level(level));
-        assert_eq!(top, [4, 5, 4, 2, 3, 2, 2, 10, 10, 10, 10, 10, 10, 3, 10, 1, 1, 10, 1, 1, 2, 1, 1, 10, 10, 1, 10, 10, 1, 10, 10, 1, 1, 99, 36, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 2, 1, 1, 1, 1, 4]);
+        assert_eq!(high, [3, 4, 3, 1, 2, 1, 2, 2, 0, 4, 0, 0, 8, 4, 5, 2, 0, 5, 2, 10, 1, 1, 5, 1, 1, 1, 1, 1, 0, 4, 1, 5, 5, 1, 6, 5, 0, 0, 0, 0, 0, 5, 5, 5, 2, 5, 5, 0, 4, 5, 0, 0, 1, 1, 1, 1, 3]);
+        let top = ModernLevel::ALL.map(|level| with("True", level, &level.row().2.to_string()).modern_level(level));
+        assert_eq!(top, [4, 5, 4, 2, 3, 2, 2, 3, 4, 7, 1, 4, 10, 10, 10, 10, 10, 10, 3, 10, 1, 1, 10, 1, 1, 2, 1, 1, 10, 10, 1, 10, 10, 1, 10, 10, 1, 1, 150, 36, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 2, 1, 1, 1, 1, 4]);
         assert!(ModernLevel::ALL.iter().all(|&level| with("False", level, "1").modern_level(level) == 0));
         assert_eq!(with("True", ModernLevel::Wounds, "False").modern_level(ModernLevel::Wounds), 0);
         assert_eq!(with("True", ModernLevel::Bloom, "7").modern_level(ModernLevel::Bloom), 7);
