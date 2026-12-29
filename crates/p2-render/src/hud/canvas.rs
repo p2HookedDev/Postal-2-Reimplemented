@@ -2,7 +2,7 @@ use bevy::asset::{Assets, Handle};
 use bevy::ecs::prelude::Resource;
 use bevy::image::Image;
 use bevy_egui::{EguiContexts, EguiTextureHandle, egui};
-use p2_assets::Font;
+use p2_assets::{Font, FrameBufferBlending};
 use p2_handoff::{CameraEffect, CanvasItem, ERenderStyle, Flash, Overlay, ScreenEffects, Title, actor_calls};
 use rustc_hash::FxHashMap;
 use crate::world::modern_view::ModernView;
@@ -17,6 +17,54 @@ pub use progress::ProgressBar;
 pub struct CanvasImage {
     pub image: Handle<Image>,
     pub texels: egui::Vec2,
+    /// Only a Texture (None) can be wrapped by the Canvas style.
+    pub pass: Option<FrameBufferBlending>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TileStyle {
+    Masked,
+    Translucent,
+}
+
+impl TileStyle {
+    fn can_reuse(self, image: &Image) -> bool {
+        use bevy::render::render_resource::TextureFormat;
+        if !matches!(image.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb | TextureFormat::Rgba8Unorm) {
+            return false;
+        }
+        // Only the original level matters. A filtered mip of a binary mask can have fractional alpha.
+        let pixels = image.width() as usize * image.height() as usize;
+        let Some(level) = image.data.as_deref().and_then(|bytes| bytes.get(..pixels.saturating_mul(4))) else { return false };
+        level.as_chunks::<4>().0.iter().all(|p| p[3] == 255 || (self == Self::Masked && p[3] == 0))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PaintedTile {
+    id: egui::TextureId,
+    texels: egui::Vec2,
+    pass: Option<FrameBufferBlending>,
+    masked: Option<egui::TextureId>,
+    translucent: Option<egui::TextureId>,
+}
+
+impl PaintedTile {
+    fn variant(&mut self, style: TileStyle) -> &mut Option<egui::TextureId> {
+        match style {
+            TileStyle::Masked => &mut self.masked,
+            TileStyle::Translucent => &mut self.translucent,
+        }
+    }
+
+    fn tint(self, style: u8, [r, g, b, a]: [u8; 4]) -> egui::Color32 {
+        match self.pass {
+            Some(FrameBufferBlending::AlphaModulate) => egui::Color32::from_rgba_premultiplied(r, g, b, a),
+            Some(FrameBufferBlending::Translucent | FrameBufferBlending::Brighten) => egui::Color32::from_rgba_premultiplied(r, g, b, 0),
+            None if ERenderStyle::from_byte(style) == Some(ERenderStyle::Translucent) => egui::Color32::from_rgba_premultiplied(r, g, b, 0),
+            _ => egui::Color32::from_rgba_unmultiplied(r, g, b, a),
+        }
+    }
 }
 
 pub struct CanvasFont {
@@ -26,6 +74,10 @@ pub struct CanvasFont {
 
 pub trait CanvasSource {
     fn texture(&mut self, material: &str, images: &mut Assets<Image>) -> Option<Option<CanvasImage>>;
+    /// None defers until the next frame. Some(None) uses the ordinary image.
+    fn styled_texture(&mut self, _material: &str, _style: TileStyle, _images: &mut Assets<Image>) -> Option<Option<Handle<Image>>> {
+        Some(None)
+    }
     fn font(&mut self, path: &str, images: &mut Assets<Image>) -> Option<Option<CanvasFont>>;
 }
 
@@ -45,7 +97,7 @@ pub fn in_package(path: &str, package: &str) -> bool {
 
 #[derive(Resource, Default)]
 pub struct CanvasPainter {
-    textures: FxHashMap<String, Option<(egui::TextureId, egui::Vec2)>>,
+    textures: FxHashMap<String, Option<PaintedTile>>,
     fonts: FxHashMap<String, Option<PaintedFont>>,
     /// egui holds these images weakly and forgets each once its handle goes.
     images: FxHashMap<egui::TextureId, Handle<Image>>,
@@ -92,8 +144,10 @@ impl CanvasPainter {
         let mut gone = Vec::new();
         self.textures.retain(|path, painted| {
             let keep = painted.is_some() && !in_package(path, map);
-            if let (false, Some((id, _))) = (keep, *painted) {
-                gone.push(id);
+            if let (false, Some(tile)) = (keep, *painted) {
+                gone.push(tile.id);
+                gone.extend(tile.masked);
+                gone.extend(tile.translucent);
             }
             keep
         });
@@ -156,16 +210,43 @@ impl CanvasPainter {
 
     pub fn set_image(&mut self, material: String, image: &Handle<Image>, texels: [f32; 2], contexts: &mut EguiContexts) {
         let id = contexts.add_image(EguiTextureHandle::Weak(image.id()));
-        self.textures.insert(material, Some((id, egui::vec2(texels[0], texels[1]))));
+        let tile = PaintedTile { id, texels: egui::Vec2::from(texels), pass: None, masked: Some(id), translucent: Some(id) };
+        self.textures.insert(material, Some(tile));
     }
 
-    pub fn texture(&mut self, material: &str, source: &mut impl CanvasSource, stores: &mut CanvasStores) -> Option<(egui::TextureId, egui::Vec2)> {
+    fn picture(&mut self, material: &str, source: &mut impl CanvasSource, stores: &mut CanvasStores) -> Option<PaintedTile> {
         if let Some(found) = self.textures.get(material) {
             return *found;
         }
-        let found = source.texture(material, stores.images)?.map(|CanvasImage { image, texels }| (registered(&mut self.images, image, stores.contexts), texels));
+        let found = source.texture(material, stores.images)?.map(|CanvasImage { image, texels, pass }| PaintedTile {
+            id: registered(&mut self.images, image, stores.contexts), texels, pass, masked: None, translucent: None,
+        });
         self.textures.insert(material.to_owned(), found);
         found
+    }
+
+    pub fn texture(&mut self, material: &str, source: &mut impl CanvasSource, stores: &mut CanvasStores) -> Option<(egui::TextureId, egui::Vec2)> {
+        self.picture(material, source, stores).map(|tile| (tile.id, tile.texels))
+    }
+
+    fn tile(&mut self, material: &str, style: u8, source: &mut impl CanvasSource, stores: &mut CanvasStores) -> Option<PaintedTile> {
+        let mut tile = self.picture(material, source, stores)?;
+        let variant = match (tile.pass, ERenderStyle::from_byte(style)) {
+            (None, Some(ERenderStyle::Masked)) => TileStyle::Masked,
+            (None, Some(ERenderStyle::Translucent)) => TileStyle::Translucent,
+            _ => return Some(tile),
+        };
+        if let Some(id) = *tile.variant(variant) {
+            tile.id = id;
+        } else {
+            // A zero-alpha texel can still contribute its full colour to a translucent draw.
+            let reuse = self.images.get(&tile.id).and_then(|handle| stores.images.get(handle)).is_some_and(|image| variant.can_reuse(image));
+            if !reuse && let Some(image) = source.styled_texture(material, variant, stores.images)? {
+                tile.id = registered(&mut self.images, image, stores.contexts);
+            }
+            *self.textures.get_mut(material)?.as_mut()?.variant(variant) = Some(tile.id);
+        }
+        Some(tile)
     }
 
     pub fn paint_canvas(&mut self, ctx: &egui::Context, rect: egui::Rect, items: &[CanvasItem], view: &mut MainView, source: &mut impl CanvasSource, stores: &mut CanvasStores) {
@@ -192,7 +273,7 @@ impl CanvasPainter {
                         let kept = &mut self.images;
                         let found = read.map(|CanvasFont { font, pages }| PaintedFont {
                             font,
-                            pages: pages.into_iter().map(|page| page.map(|CanvasImage { image, texels }| (registered(kept, image, stores.contexts), texels))).collect(),
+                            pages: pages.into_iter().map(|page| page.map(|CanvasImage { image, texels, .. }| (registered(kept, image, stores.contexts), texels))).collect(),
                         });
                         self.fonts.insert(path.to_owned(), found);
                     }
@@ -243,7 +324,8 @@ impl CanvasPainter {
                     painter.line_segment([rect.min + egui::vec2(from[0], from[1]), rect.min + egui::vec2(to[0], to[1])], egui::Stroke::new(1.0, color(*c)));
                 }
                 CanvasItem::Tile { material, position, size, uv, color: c, style } => {
-                    let Some((mut id, texels)) = self.texture(material, source, stores) else { continue };
+                    let Some(tile) = self.tile(material, *style, source, stores) else { continue };
+                    let (mut id, texels) = (tile.id, tile.texels);
                     let area = egui::Rect::from_min_size(rect.min + egui::vec2(position[0], position[1]), egui::vec2(size[0], size[1]));
                     let mut whole = false;
                     if sharp_hud && sharp::whole_per_texel(size[0] * per_point, uv[2].abs()) && sharp::whole_per_texel(size[1] * per_point, uv[3].abs()) {
@@ -253,8 +335,7 @@ impl CanvasPainter {
                     }
                     let (u, v) = if whole { ([uv[0], uv[2]], [uv[1], uv[3]]) } else { (inside_borders(uv[0], uv[2], texels.x, size[0]), inside_borders(uv[1], uv[3], texels.y, size[1])) };
                     let uv = egui::Rect::from_min_size(egui::pos2(u[0] / texels.x, v[0] / texels.y), egui::vec2(u[1] / texels.x, v[1] / texels.y));
-                    let tint = if ERenderStyle::from_byte(*style) == Some(ERenderStyle::Translucent) { egui::Color32::from_rgba_premultiplied(c[0], c[1], c[2], 0) } else { color(*c) };
-                    painter.image(id, area, uv, tint);
+                    painter.image(id, area, uv, tile.tint(*style, *c));
                 }
             }
         }

@@ -37,7 +37,7 @@ use p2_bevy_assets::library::{Game, Library, LoadError, LoadProgress, Picture, e
 use hud::loading::read_progress_bar;
 use p2_render::world::view::{ActorLook, ActorMaterials, ActorModel, CanvasDrawn, FollowActor, MainView, MapModel, OverlaySlot, SceneView, spawn_actor_sections};
 use p2_render::world::scene::{MovingModel, Scene, SectionView, Sky, LayeredByZone, ZoneCulled};
-use p2_render::world::level::{ActorTexture, MaterialSwitches, PendingAssets, SceneAssets, SectionChunks, MaterialCache, SkinMaterial, VertexModel, projector_image, sections_of_static_mesh, skeletal_sections, vertex_model};
+use p2_render::world::level::{ActorTexture, MaterialSwitches, PendingAssets, ProjectorImage, SceneAssets, SectionChunks, MaterialCache, SkinMaterial, VertexModel, projector_image, sections_of_static_mesh, skeletal_sections, vertex_model};
 use p2_host::frame_times::FrameTimes;
 use crate::play::{Play, PlayWorld};
 use p2_render::world::level_collision::LevelCollision;
@@ -176,6 +176,7 @@ impl<'w, 's> SceneTargets<'w, 's> {
             animated: &mut self.animated,
             vertex_meshes: &mut self.vertex_meshes,
             play: &mut self.play,
+            switches: &mut self.switches,
             actor_models: &self.models.actor_models,
             followers: &self.models.followers,
             commands: &mut self.commands,
@@ -296,7 +297,7 @@ pub struct Projectors {
     mover_decals: FxHashMap<ObjectId, spawned::MoverDecal>,
     decal_movers: FxHashSet<ObjectId>,
     projector_actors: FxHashSet<ObjectId>,
-    decal_images: FxHashMap<String, Option<(Handle<Image>, Vec2, Option<p2_assets::FinalBlend>)>>,
+    decal_images: FxHashMap<String, Option<ProjectorImage>>,
 }
 
 const MAP_EXTENSION: &str = "fuk";
@@ -565,11 +566,11 @@ fn open_game<'a>(library: &'a mut Library, system: Option<&Path>) -> Option<&'a 
 const IDLE_ANIMATION: &str = "idle";
 
 fn cached_projector_image(
-    cache: &mut FxHashMap<String, Option<(Handle<Image>, Vec2, Option<p2_assets::FinalBlend>)>>,
+    cache: &mut FxHashMap<String, Option<ProjectorImage>>,
     game: Option<&mut Game>,
-    add: impl FnOnce(Picture) -> Handle<Image>,
+    add: impl FnMut(Picture) -> Handle<Image>,
     name: &str,
-) -> Option<(Handle<Image>, Vec2, Option<p2_assets::FinalBlend>)> {
+) -> Option<ProjectorImage> {
     if let Some(found) = cache.get(name) {
         return found.clone();
     }

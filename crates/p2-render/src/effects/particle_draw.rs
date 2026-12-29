@@ -28,7 +28,7 @@ use p2_host::frame_times::{FrameTimes, MeshWrite, mesh_written};
 use p2_host::settings::{ModernLevel, Settings};
 use bounds::apply_bounds;
 use light::{ActorLight, ParticleLights};
-use mesh_particles::{MeshPool, PoolMaterialKey, PoolSlot};
+use mesh_particles::{MeshPool, PoolSlot};
 use sprites::{MIN_QUADS, SpriteGrid, grid_capacity, sprite_box, sprite_grid, reserve_records, write_sprite_records};
 use sparks::{fill_sparks, spark_mesh};
 use strips::{empty_quads, fill_beams, fill_smooth_strip, fill_strip};
@@ -58,7 +58,7 @@ impl Plugin for ParticleDrawPlugin {
 pub struct ParticleDraws {
     pub(crate) actors: FxHashMap<Entity, ActorDraw>,
     pub records: Vec<[u32; RECORD_WORDS]>,
-    pool_materials: FxHashMap<PoolMaterialKey, crate::world::view::SectionMaterial>,
+    pool_materials: FxHashMap<(String, bool), crate::world::view::SectionMaterial>,
     level: u32,
 }
 

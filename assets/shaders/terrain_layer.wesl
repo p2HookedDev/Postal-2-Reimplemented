@@ -9,7 +9,8 @@ import bevy_pbr::{
 import package::p2_render::decal_walk::{cluster_ranges, decal_list, TARGET_TERRAIN};
 import package::p2_render::liquid_pool::{pool_at, pool_mirror, wet_color, POOL_EVEN_TONE};
 import package::p2_render::projector::project;
-import package::p2_render::layer_bindings::{apply_layers_uv, combined_base, divides, moved_base_uv, moved_rows, moving_base, post_lighting, transformed_uv, MOVING_BASE};
+import package::p2_render::layer_bindings::{apply_layers_uv, combined_base, divides, moved_base_uv, moved_rows, moving_base, moving_glow, post_lighting, transformed_uv, MOVING_BASE};
+import package::p2_render::layer_types::LIGHT_UNLIT;
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::dynamic_light::dynamic_light;
 import package::p2_render::modern::is_modern;
@@ -45,6 +46,11 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     }
     let base_uv = transformed_uv(vertex_output, pbr_input);
     pbr_input.material.base_color = combined_base(vertex_output, pbr_input, layers);
+    let mapped = moving_glow(vertex_output);
+    let glow_mask = pbr_input.material.base_color.a;
+    if mapped {
+        pbr_input.material.base_color.a = 1.0;
+    }
     @if(BINDLESS) {
         let index = indices(vertex_output);
         pbr_input.material.base_color.a *= textureSampleBias(
@@ -57,7 +63,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     @else {
         pbr_input.material.base_color.a *= textureSampleBias(alpha_map, alpha_map_sampler, vertex_output.uv_b, view.mip_bias).r;
     }
-    let base_alpha = pbr_input.material.base_color.a;
+    let base_alpha = select(pbr_input.material.base_color.a, glow_mask, mapped || layers.detail.z == 3.0);
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,
@@ -75,7 +81,9 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let wet = wet_color(pbr_input.material.base_color.rgb, pool);
 @if(POOL_MIRROR)
     let mirror = pool_mirror(pool);
-    if is_modern(modern_flag(vertex_output)) && sun_found(sun) {
+    if layers.lighting == LIGHT_UNLIT {
+        surface = wet;
+    } else if is_modern(modern_flag(vertex_output)) && sun_found(sun) {
         surface = modern_surface(vertex_output, pbr_input, sun, normal, layers, pbr_input.material.base_color, wet, false, false, pool, vec3(0.0), dynamic_light(pbr_input.world_position, normal, ranges), base_uv).rgb;
     } else {
         surface = retail_lit(wet, light);

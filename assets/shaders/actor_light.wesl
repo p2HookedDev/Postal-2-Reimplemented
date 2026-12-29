@@ -28,7 +28,7 @@ import package::p2_render::lamp_falloff::spot_cone;
 import package::p2_render::screen_reads::screen_header;
 import package::p2_render::surface::{add_dynamic, captured_sky, material_screen, material_screen_ao, modern_light, shade_surface};
 import package::p2_render::layer_bindings::{apply_layers, combined_base, fogged_light, light_pass_fog, lit_color, post_lighting, projected_base_uv, test_blend_alpha};
-import package::p2_render::layer_types::{ActorLights, HardwareLight};
+import package::p2_render::layer_types::{ActorLights, HardwareLight, LIGHT_1X, LIGHT_UNLIT};
 import bevy_pbr::render::mesh_functions::get_tag;
 import package::p2_render::tone_curve::pbr_neutral;
 @if(BINDLESS)
@@ -248,7 +248,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var pooled = false;
     var mirror = 0.0;
     var light_fog = vec3(0.0);
-    if modern {
+    if (*layers).lighting == LIGHT_UNLIT {
+        lit = base.rgb;
+    } else if modern {
         let darken = (*layers).blend.x != 0.0;
         let dynamic = dynamic_light(in.world_position, normal, ranges);
 @if(OVERLAY_ACTOR)
@@ -301,7 +303,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         }
         light += dynamic_light(in.world_position, normal, ranges);
         var factor = to_linear(2.0 * clamp(light, vec3(0.0), vec3(1.0)));
-        if (*layers).static_light_1x != 0u {
+        if (*layers).lighting == LIGHT_1X {
             factor = fogged_light(pbr_input, to_linear(clamp(light, vec3(0.0), vec3(1.0))));
             light_fog = light_pass_fog(pbr_input, factor);
         }

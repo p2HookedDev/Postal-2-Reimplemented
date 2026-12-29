@@ -41,7 +41,18 @@ use crate::world::blended::{BlendedMaterial, OpaqueDecals};
 use crate::world::frame_facts::FrameFacts;
 use super::super::{MaterialCache, PendingAssets, switched_images};
 
-const SWITCHES: [&str; 12] = ["Wall", "Door", "Gate", "Ring", "Outer", "Empty", "Spare", "Loop", "BareParent", "Relay", "Full", "Proxy"];
+const SWITCHES: [&str; 13] = ["Wall", "Door", "Gate", "Ring", "Outer", "Empty", "Spare", "Loop", "BareParent", "Relay", "Full", "Proxy", "Veiled"];
+const VEILED: usize = SWITCHES.len() - 1;
+
+#[derive(Clone, Copy)]
+enum Setup {
+    Plain,
+    PannersFirst,
+    PannersLast,
+    Wet,
+    Puddles,
+    Screen,
+}
 
 struct Wall {
     game: Game,
@@ -50,10 +61,15 @@ struct Wall {
     images: [Handle<Image>; SWITCHES.len()],
     materials: [Handle<BlendedMaterial>; SWITCHES.len()],
     still: Handle<Image>,
+    panned: Vec<Handle<Image>>,
 }
 
 impl Wall {
     fn new(tag: &str) -> Self {
+        Self::with_setup(tag, Setup::Plain)
+    }
+
+    fn with_setup(tag: &str, setup: Setup) -> Self {
         let mut package = PackageBuilder::new("Engine");
         let material = package.class("Material", None);
         for property in ["DefaultMaterial", "FallbackMaterial"] {
@@ -73,7 +89,7 @@ impl Wall {
         package.default_value(a, "AnimNext", DefaultValue::Object(b));
         package.default_value(b, "AnimNext", DefaultValue::Object(a));
         let shader = package.class("Shader", Some(material));
-        for property in ["Diffuse", "Detail", "Specular"] {
+        for property in ["Diffuse", "Detail", "Specular", "Opacity"] {
             package.property(shader, property, PropertyType::Object, 0);
         }
         for (name, diffuse) in [("Layered", still), ("MovingLayered", a)] {
@@ -82,10 +98,30 @@ impl Wall {
                 package.default_value(layered, property, DefaultValue::Object(texture));
             }
         }
+        if matches!(setup, Setup::Puddles) {
+            puddles(&mut package, texture, shader, still, fallback);
+        }
+        let masked = package.object(shader, "Masked");
+        for (property, texture) in [("Diffuse", still), ("Opacity", fallback)] {
+            package.default_value(masked, property, DefaultValue::Object(texture));
+        }
         let drawn = SWITCHES.map(|name| package.object(switch, name));
-        let [wall, door, gate, ring, outer, empty, spare, closed, bare_parent, relay, full, proxy] = drawn;
+        let [wall, door, gate, ring, outer, empty, spare, closed, bare_parent, relay, full, proxy, veiled] = drawn;
+        let panner = package.class("TexPanner", Some(material));
+        package.property(panner, "Material", PropertyType::Object, 0);
+        package.property(panner, "PanRate", PropertyType::Float, 0);
+        let wrappers = [("PannedWall", wall), ("PannedVeiled", veiled)].map(|(name, switch)| {
+            let panned = package.object(panner, name);
+            package.default_value(panned, "Material", DefaultValue::Object(switch));
+            package.default_value(panned, "PanRate", DefaultValue::Float(0.5));
+            panned
+        });
+        if matches!(setup, Setup::Screen) {
+            screen(&mut package, [panner, switch], [a, still]);
+        }
         let [bare_door, bare_ring, middle, inner, knot] = ["BareDoor", "BareRing", "Middle", "Inner", "Knot"].map(|name| package.object(switch, name));
-        for (switch, material) in [(wall, a), (door, a), (gate, a), (ring, a), (outer, middle), (middle, inner), (inner, still), (bare_parent, bare_door), (closed, knot), (knot, closed), (full, still)] {
+        let saved = if matches!(setup, Setup::Wet) { ripples(&mut package, texture) } else { a };
+        for (switch, material) in [(wall, saved), (door, a), (gate, a), (ring, a), (outer, middle), (middle, inner), (inner, still), (bare_parent, bare_door), (closed, knot), (knot, closed), (full, still), (veiled, masked)] {
             package.default_value(switch, "Material", DefaultValue::Object(material));
         }
         for (switch, fallback) in [(door, still), (bare_door, still), (gate, b), (ring, bare_ring), (bare_ring, ring), (bare_parent, b), (inner, a), (empty, still), (spare, still), (relay, full), (full, relay), (proxy, door)] {
@@ -100,8 +136,16 @@ impl Wall {
         let cache = MaterialCache::default();
         let (mut meshes, mut images, mut poses, mut animated) = (Assets::default(), Assets::default(), Assets::default(), AnimatedImages::default());
         let mut pending = PendingAssets::new(&meshes, &images, &poses);
-        let shown = drawn.map(|switch| cache.images(game, &mut pending, id, switch).unwrap().image);
-        let still = cache.images(game, &mut pending, id, still).unwrap().image;
+        let mut load = |material| cache.images(game, &mut pending, id, material).unwrap().image;
+        let (shown, panned) = match setup {
+            Setup::Plain | Setup::Wet | Setup::Puddles | Setup::Screen => (drawn.map(&mut load), Vec::new()),
+            Setup::PannersFirst => {
+                let panned = wrappers.map(&mut load).to_vec();
+                (drawn.map(&mut load), panned)
+            }
+            Setup::PannersLast => (drawn.map(&mut load), wrappers.map(&mut load).to_vec()),
+        };
+        let still = load(still);
         pending.insert(&mut meshes, &mut images, &mut poses, &mut animated);
         let mut switches = MaterialSwitches::default();
         switches.extend(switched_images(game, &cache));
@@ -116,7 +160,7 @@ impl Wall {
             blended.add(BlendedMaterial { base, extension: OpaqueDecals::new(&Default::default()) })
         });
         world.insert_resource(blended);
-        Self { game: game.clone(), world, switches, images: shown, materials, still }
+        Self { game: game.clone(), world, switches, images: shown, materials, still, panned }
     }
 
     fn layers(&self, switch: usize) -> [Handle<Image>; 2] {
@@ -172,6 +216,57 @@ impl Wall {
 }
 
 #[test]
+fn a_first_model_loaded_after_a_switch_update_receives_the_latest_picture() {
+    let mut wall = Wall::new("switch-before-first-image/System");
+    let registered = std::mem::take(&mut wall.switches);
+    assert!(!wall.set(&[Some("Still"), Some("Fallback")]));
+    wall.step();
+    wall.shows(20);
+    assert!(!wall.switches.needs_refresh());
+    wall.switches.extend(registered.images.into_iter().flat_map(|(id, surfaces)| surfaces.into_iter().map(move |surface| (id, surface))));
+    assert!(wall.switches.needs_refresh());
+    assert!(wall.set(&[]));
+    wall.shows(40);
+    wall.step();
+    wall.shows(40);
+    assert!(!wall.set(&[]));
+}
+
+#[test]
+fn catching_up_a_late_switch_image_leaves_the_first_images_clock_alone() {
+    let mut wall = Wall::new("switch-after-first-image/System");
+    let switch = wall.game.export_by_path("Engine.Wall").unwrap();
+    let mut built = wall.game.clone();
+    let cache = MaterialCache::default();
+    let (mut meshes, mut poses) = (Assets::default(), Assets::default());
+    let mut pending = PendingAssets::new(&meshes, wall.world.resource::<Assets<Image>>(), &poses);
+    let late = cache.images(&mut built, &mut pending, switch.0, export_reference(switch.1)).unwrap().image;
+    let finished = switched_images(&mut built, &cache);
+    assert!(wall.set(&[Some("Tail")]));
+    wall.step();
+    wall.shows(10);
+
+    let mut images = wall.world.remove_resource::<Assets<Image>>().unwrap();
+    pending.insert(&mut meshes, &mut images, &mut poses, &mut wall.world.resource_mut::<AnimatedImages>());
+    wall.world.insert_resource(images);
+    let late_pixel = |wall: &Wall| wall.world.resource::<Assets<Image>>().get(&late).unwrap().data.as_ref().unwrap()[0];
+    assert_eq!(late_pixel(&wall), 10);
+    wall.switches.adopt(&wall.game, &built, finished);
+    assert!(wall.switches.needs_refresh());
+    assert!(wall.set(&[]));
+    assert!(!wall.switches.needs_refresh());
+    assert_eq!(late_pixel(&wall), 20);
+    wall.shows(10);
+    assert!(!wall.set(&[]));
+    wall.step();
+    wall.shows(20);
+    assert_eq!(late_pixel(&wall), 10);
+    assert!(wall.set(&[Some("Fallback")]));
+    assert_eq!(late_pixel(&wall), 40);
+    wall.shows(40);
+}
+
+#[test]
 fn unchanged_first_choice_keeps_the_playing_image_and_does_not_queue_a_restyle() {
     let mut wall = Wall::new("switch-initial/System");
     wall.shows(10);
@@ -202,6 +297,238 @@ fn switching_stops_the_old_animation_and_starts_the_new_one_on_the_same_image() 
     assert!(wall.set(&[Some("Tail")]));
     wall.step();
     wall.shows(10);
+}
+
+fn ripples(package: &mut PackageBuilder, texture: i32) -> i32 {
+    package.property(texture, "Palette", PropertyType::Object, 0);
+    let wet = package.class("WetTexture", Some(texture));
+    package.property(wet, "SourceTexture", PropertyType::Object, 0);
+    package.int_property(wet, "NumDrops", 0);
+    let palette = package.class("Palette", None);
+    let ramp = package.palette(palette, "Ramp", (0..8).map(|i| [100 + i, 0, 0, 255]).collect());
+    let source = package.texture(texture, "Source", vec![([8, 8], (0..64).map(|i| i % 8).collect())]);
+    package.default_value(source, "Palette", DefaultValue::Object(ramp));
+    let calm = package.texture(texture, "Calm", vec![([8, 8], vec![50; 256])]);
+    package.default_value(calm, "Format", DefaultValue::Byte(5));
+    let ripples = package.object(wet, "Ripples");
+    package.default_value(ripples, "SourceTexture", DefaultValue::Object(source));
+    package.default_int(ripples, "NumDrops", 1);
+    ripples
+}
+
+fn puddles(p: &mut PackageBuilder, texture: i32, shader: i32, base: i32, mask: i32) {
+    use p2_assets::ColorOperation;
+    let wet = ripples(p, texture);
+    let [cube, combiner, env] = ["Cubemap", "Combiner", "TexEnvMap"].map(|class| p.class(class, None));
+    let faces = p.property(cube, "Faces", PropertyType::Object, 0);
+    p.array_dim(faces, 6);
+    p.property(shader, "SpecularityMask", PropertyType::Object, 0);
+    p.property(env, "Material", PropertyType::Object, 0);
+    for field in ["Material1", "Material2", "Mask"] {
+        p.property(combiner, field, PropertyType::Object, 0);
+    }
+    p.property(combiner, "CombineOperation", PropertyType::Byte, 0);
+    let sky = p.object(cube, "Sky");
+    for face in 0..6 {
+        p.default_object_at(sky, "Faces", face, mask);
+    }
+    let empty = p.object(cube, "EmptySky");
+    for (name, face) in [("Shine", sky), ("Broken", empty)] {
+        let map = p.object(env, &format!("Reflection{name}"));
+        p.default_value(map, "Material", DefaultValue::Object(face));
+        let mix = p.object(combiner, name);
+        for (field, input) in [("Material1", wet), ("Material2", map), ("Mask", mask)] {
+            p.default_value(mix, field, DefaultValue::Object(input));
+        }
+        p.default_value(mix, "CombineOperation", DefaultValue::Byte(ColorOperation::AlphaBlendWithMask as u8));
+        for (surface, gloss) in [("Pool", mask), ("Tiles", base)] {
+            let pane = p.object(shader, &format!("{surface}{name}"));
+            for (field, input) in [("Diffuse", base), ("Opacity", base), ("Specular", mix), ("SpecularityMask", gloss), ("Detail", mask)] {
+                p.default_value(pane, field, DefaultValue::Object(input));
+            }
+        }
+    }
+}
+
+#[test]
+fn staged_reflections_share_their_images_but_keep_their_own_masks_and_surface_tint() {
+    use super::super::materials::{SkinMaterial, TintedSkin};
+    use crate::world::scene::linear_tint;
+    use crate::world::shader_layers::StageRole;
+    use bevy::color::Color;
+    use bevy::material::AlphaMode;
+    use p2_bevy_assets::library::SpecularMode;
+
+    let mut wall = Wall::with_setup("reflection-cache/System", Setup::Puddles);
+    let mut pending = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    let cache = MaterialCache::default();
+    let mut load = |name| cache.skin_images(&mut wall.game, &mut pending, &SkinMaterial::Path(format!("Engine.{name}"))).unwrap();
+    let mut pool = load("PoolShine");
+    let tiles = load("TilesShine");
+    let flat = load("PoolBroken");
+    let water = pool.stages.as_ref().unwrap();
+    let tiled = tiles.stages.as_ref().unwrap();
+    assert_eq!(water.role, StageRole::Specular);
+    assert_eq!(water.textures.len(), 2);
+    assert_eq!(water.textures, tiled.textures);
+    assert!(water.cube.is_some() && water.cube == tiled.cube);
+    assert!(pool.detail.is_some() && pool.detail == tiles.detail);
+    assert!(pool.glow.is_some() && tiles.glow.is_none());
+    assert_eq!(pool.layers().params.specular.x, f32::from(SpecularMode::GlowAlpha as u8));
+    assert_eq!(tiles.layers().params.specular.x, f32::from(SpecularMode::BaseAlpha as u8));
+    assert_ne!(pool.layers().key(), tiles.layers().key());
+    assert!(flat.stages.is_none() && flat.layers().flat_specular.is_some());
+    assert_eq!(flat.layers().params.specular.x, pool.layers().params.specular.x);
+    assert_eq!(flat.detail, pool.detail);
+
+    let color = [188, 50, 127, 99];
+    TintedSkin { material: String::new(), color, two_sided: false, alpha_blend: false }.apply(&mut pool);
+    assert!(pool.state.combiner_color.is_none());
+    let base = pool.image.clone();
+    let view = SectionView::textured(Handle::default(), Some(pool));
+    assert_eq!(view.layers.own.color, Some(color));
+    assert_eq!(view.tint, linear_tint(Some(color)));
+    let [r, g, b, a] = view.tint;
+    let tint = Color::linear_rgba(r, g, b, a);
+    let lit = view.layers.lit(StandardMaterial { base_color: tint, base_color_texture: view.texture, alpha_mode: view.alpha_mode, ..Default::default() });
+    assert_eq!(lit.base_color_texture.as_ref(), Some(&base));
+    assert_eq!(lit.base_color, tint);
+    assert_eq!(lit.alpha_mode, AlphaMode::Premultiplied);
+}
+
+#[test]
+fn a_switched_reflection_shares_the_layer_clock_and_leaves_the_base_in_place() {
+    use crate::world::shader_layers::StageRole;
+    let mut wall = Wall::with_setup("switch-specular/System", Setup::Puddles);
+    let material = |wall: &Wall| wall.world.resource::<Assets<BlendedMaterial>>().get(&wall.materials[0]).unwrap().clone();
+    assert!(wall.set(&[Some("PoolShine")]));
+    let surface = material(&wall);
+    assert_eq!(surface.base.base_color_texture.as_ref(), Some(&wall.images[0]));
+    assert_eq!(surface.extension.layers.stage_role(), Some(StageRole::Specular));
+    assert!(surface.extension.stage_cube.is_some() && surface.extension.detail.is_some());
+    assert!(surface.extension.flat_specular.is_none() && surface.extension.specular.is_none());
+    let wet = surface.extension.stage_0.unwrap();
+    let pixels = |wall: &Wall| wall.world.resource::<Assets<Image>>().get(&wet).unwrap().data.clone().unwrap();
+    let start = pixels(&wall);
+    wall.step();
+    assert_ne!(pixels(&wall), start);
+    wall.shows(30);
+    assert!(wall.set_each(&[("Door", Some("PoolShine"))]));
+    let door = wall.world.resource::<Assets<BlendedMaterial>>().get(&wall.materials[1]).unwrap();
+    assert_eq!(door.extension.stage_0.as_ref(), Some(&wet));
+    assert!(wall.set(&[Some("Still")]));
+    let still = material(&wall);
+    assert_eq!(still.base.base_color_texture.as_ref(), Some(&wall.images[0]));
+    assert!(still.extension.layers.stage_role().is_none());
+    assert!(still.extension.stage_0.is_none() && still.extension.stage_cube.is_none());
+    let while_shared = pixels(&wall);
+    wall.step();
+    assert_ne!(pixels(&wall), while_shared);
+    let continuing = pixels(&wall);
+    assert!(wall.set(&[Some("PoolShine")]));
+    assert_eq!(material(&wall).extension.stage_0.as_ref(), Some(&wet));
+    assert_eq!(pixels(&wall), continuing);
+    assert!(wall.set(&[Some("PoolBroken")]));
+    let broken = material(&wall);
+    assert!(broken.extension.layers.stage_role().is_none());
+    assert!(broken.extension.flat_specular.is_some() && broken.extension.stage_cube.is_none());
+    assert!(broken.extension.stage_0.is_none());
+}
+
+fn screen(p: &mut PackageBuilder, [panner, switch]: [i32; 2], [film, overlay]: [i32; 2]) {
+    use p2_assets::{AlphaOperation, ColorOperation};
+    let combiner = p.class("Combiner", None);
+    for field in ["Material1", "Material2"] {
+        p.property(combiner, field, PropertyType::Object, 0);
+    }
+    for field in ["CombineOperation", "AlphaOperation"] {
+        p.property(combiner, field, PropertyType::Byte, 0);
+    }
+    let sliding = p.object(panner, "Sliding");
+    p.default_value(sliding, "Material", DefaultValue::Object(overlay));
+    p.default_value(sliding, "PanRate", DefaultValue::Float(0.5));
+    let screen = p.object(combiner, "Screen");
+    p.default_value(screen, "Material1", DefaultValue::Object(sliding));
+    p.default_value(screen, "Material2", DefaultValue::Object(film));
+    p.default_value(screen, "CombineOperation", DefaultValue::Byte(ColorOperation::AlphaBlendWithMask as u8));
+    p.default_value(screen, "AlphaOperation", DefaultValue::Byte(AlphaOperation::Material1 as u8));
+    let saved = p.object(switch, "SavedScreen");
+    p.default_value(saved, "Material", DefaultValue::Object(screen));
+}
+
+#[test]
+fn a_switch_saved_on_a_moving_combiner_loads_its_stages_beside_its_own_base() {
+    use crate::world::shader_layers::StageRole;
+    let mut wall = Wall::with_setup("switch-saved-stages/System", Setup::Screen);
+    let mut pending = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    let cache = MaterialCache::default();
+    let switch = wall.game.export_by_path("Engine.SavedScreen").unwrap();
+    let found = cache.images(&mut wall.game, &mut pending, switch.0, export_reference(switch.1)).unwrap();
+    let stages = found.stages.as_ref().unwrap();
+    assert_eq!((stages.role, stages.textures.len()), (StageRole::Diffuse, 2));
+    assert!(!stages.textures.contains(&found.image));
+    let switched = switched_images(&mut wall.game, &cache);
+    assert!(switched.iter().any(|(at, drawn)| *at == switch && drawn.whole && drawn.image == found.image.id()));
+}
+
+#[test]
+fn a_switched_combiner_moves_its_stages_and_gives_the_base_back_to_a_plain_choice() {
+    use crate::world::shader_layers::StageRole;
+    use crate::world::view::AnimatedMaterials;
+    let mut wall = Wall::with_setup("switch-diffuse-stages/System", Setup::Screen);
+    wall.world.init_resource::<AnimatedMaterials>();
+    let material = |wall: &Wall| wall.world.resource::<Assets<BlendedMaterial>>().get(&wall.materials[0]).unwrap().clone();
+    let staged = |wall: &Wall| wall.world.resource::<AnimatedMaterials>().switched[&wall.images[0].id()].now.layers.stages.clone();
+    let byte = |wall: &Wall, image: &Handle<Image>| wall.world.resource::<Assets<Image>>().get(image).unwrap().data.as_ref().unwrap()[0];
+    for _ in 0..2 {
+        assert!(wall.set(&[Some("Screen")]));
+        let layered = material(&wall);
+        assert_eq!(layered.extension.layers.stage_role(), Some(StageRole::Diffuse));
+        assert!(layered.base.base_color_texture.is_none());
+        let [overlay, film] = [layered.extension.stage_0, layered.extension.stage_1].map(Option::unwrap);
+        let frame = byte(&wall, &film);
+        assert!(matches!(frame, 10 | 20));
+        assert_eq!(byte(&wall, &overlay), 30);
+        wall.step();
+        assert_eq!([byte(&wall, &film), byte(&wall, &overlay)], [30 - frame, 30]);
+        let stages = staged(&wall).unwrap();
+        let slots = stages.images.program.stages.iter().filter_map(|stage| stage.texture.as_ref());
+        let slides: Vec<_> = slots.map(|slot| stages.rows(slot, 0.0) != stages.rows(slot, 0.5)).collect();
+        assert_eq!(slides, [true, false]);
+
+        assert!(wall.set(&[Some("Fallback")]));
+        let plain = material(&wall);
+        assert_eq!(plain.base.base_color_texture.as_ref(), Some(&wall.images[0]));
+        assert!(plain.extension.layers.stage_role().is_none() && staged(&wall).is_none());
+        assert!(plain.extension.stage_0.is_none() && plain.extension.stage_1.is_none());
+        for _ in 0..3 {
+            wall.shows(40);
+            wall.step();
+        }
+        wall.shows(40);
+    }
+}
+
+#[test]
+fn a_switch_saved_on_a_wet_texture_stops_its_ripples_and_starts_them_again() {
+    let mut wall = Wall::with_setup("switch-saved-wet/System", Setup::Wet);
+    let pixels = |wall: &Wall| wall.world.resource::<Assets<Image>>().get(&wall.images[0]).unwrap().data.clone().unwrap();
+    let flat = pixels(&wall);
+    wall.step();
+    let rippled = pixels(&wall);
+    assert_ne!(rippled, flat);
+
+    assert!(wall.set(&[Some("Calm")]));
+    for _ in 0..3 {
+        assert!(pixels(&wall).iter().all(|&byte| byte == 50));
+        wall.step();
+    }
+    assert!(pixels(&wall).iter().all(|&byte| byte == 50));
+
+    assert!(wall.set(&[Some("Ripples")]));
+    assert_eq!(pixels(&wall), flat);
+    wall.step();
+    assert_eq!(pixels(&wall), rippled);
 }
 
 #[test]
@@ -279,6 +606,31 @@ fn a_switched_material_keeps_its_detail_and_flat_specular_moving() {
     wall.show_layers(0, [20, 10]);
     wall.step();
     wall.show_layers(0, [10, 20]);
+}
+
+#[test]
+fn a_switch_drawn_directly_gains_layers_while_a_panner_also_draws_it() {
+    for (tag, setup) in [("switch-panned-first/System", Setup::PannersFirst), ("switch-panned-last/System", Setup::PannersLast)] {
+        let mut wall = Wall::with_setup(tag, setup);
+        assert!(wall.set(&[Some("Layered")]));
+        wall.shows(30);
+        let panned = wall.world.resource::<Assets<Image>>().get(&wall.panned[0]).unwrap();
+        assert_eq!(panned.data.as_ref().unwrap()[0], 30, "{tag}");
+        wall.show_layers(0, [10, 20]);
+        wall.step();
+        wall.show_layers(0, [20, 10]);
+    }
+}
+
+#[test]
+fn a_switch_saved_on_a_masked_shader_changes_while_a_panner_also_draws_it() {
+    for (tag, setup) in [("switch-panned-mask-first/System", Setup::PannersFirst), ("switch-panned-mask-last/System", Setup::PannersLast)] {
+        let mut wall = Wall::with_setup(tag, setup);
+        assert_eq!(wall.drawn(["Veiled"]), [30]);
+        assert!(wall.set_each(&[("Veiled", Some("MovingLayered"))]), "{tag}");
+        assert_eq!(wall.drawn(["Veiled"]), [10]);
+        wall.show_layers(VEILED, [10, 20]);
+    }
 }
 
 #[test]

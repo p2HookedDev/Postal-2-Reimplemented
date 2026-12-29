@@ -916,13 +916,14 @@ fn shared_look(assets: &mut ActorLightAssets, lit: &ActorLit, start: &StartingMa
             base.cloned().unwrap_or_default()
         }
     };
-    let switched = base.base_color_texture.as_ref()
+    let started = held.map(|look| MaterialId::ActorLit(look.material.id())).or(key.0);
+    let switched = base.base_color_texture.as_ref().or_else(|| assets.animated.stage_base(started?))
         .and_then(|image| assets.animated.switched.get(&image.id()))
         .map(|look| look.now.under_skin(lit.layers.skin_color));
     let layers = switched.as_ref().map_or(&lit.layers, |now| &now.layers);
     let base = if previous.is_some() { base } else { layers.lit(base) };
     let material = assets.lit_materials.add(ActorLitMaterial { base, extension: HardwareLighting { overlay, ..HardwareLighting::new(layers) } });
-    if let Some(started) = held.map(|look| MaterialId::ActorLit(look.material.id())).or(key.0) {
+    if let Some(started) = started {
         assets.animated.alias(started, MaterialId::ActorLit(material.id()));
     }
     assets.looks.looks.insert((key.clone(), overlay), material.clone());

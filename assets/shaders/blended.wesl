@@ -9,6 +9,7 @@ import bevy_pbr::{
 import package::p2_render::decal_walk::{cluster_ranges, decal_list, mesh_target};
 import package::p2_render::projector::project;
 import package::p2_render::layer_bindings::{apply_layers, combined_base, divides, moved_base_uv, moved_rows, moving_base, post_lighting, test_blend_alpha, MOVING_BASE};
+import package::p2_render::layer_types::LIGHT_UNLIT;
 import package::p2_render::material_layers::material_layers;
 
 @fragment
@@ -33,7 +34,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     );
 
     var color = pbr_input.material.base_color;
-    if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
+    if layers.lighting != LIGHT_UNLIT && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
         var lit_input = pbr_input;
         lit_input.material.emissive = vec4(0.0);
         color = apply_pbr_lighting(lit_input);

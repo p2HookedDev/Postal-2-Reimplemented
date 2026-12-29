@@ -5,19 +5,65 @@ use super::*;
 fn staged(count: usize) -> Staged {
     let stage = Stage { texture: None, color: Combine::PASS, alpha: Combine::PASS };
     let program = StageProgram { stages: vec![stage; count], factor: None };
-    Staged { images: Arc::new(StageImages { program, textures: Vec::new(), cube: None, vertex_opacity: false }), outer_uv: Vec::new(), inherited: StageCoords::Inherited, tint: [1.0; 4] }
+    Staged { images: Arc::new(StageImages { role: StageRole::Diffuse, program, textures: Vec::new(), cube: None, vertex_opacity: false, glow_mask: false }), outer_uv: Vec::new(), inherited: StageCoords::Inherited, tint: [1.0; 4] }
 }
 
 #[test]
 fn a_shader_lights_at_1x_only_when_its_diffuse_fills_every_stage() {
     let lit = |flag: Option<bool>, count: usize| {
         let state = RenderState { static_light_1x: flag, ..RenderState::default() };
-        Layers::for_state(None, None, &state).with_stages(staged(count)).params.static_light_1x
+        Layers::for_state(None, None, &state).with_stages(staged(count)).params.lighting
     };
     assert_eq!(lit(Some(true), MAX_STAGES), 1);
     assert_eq!(lit(Some(true), MAX_STAGES - 1), 0);
     assert_eq!(lit(Some(false), MAX_STAGES), 0);
     assert_eq!(lit(None, MAX_STAGES), 0);
+}
+
+#[test]
+fn an_unmasked_self_lit_choice_skips_even_a_full_set_of_lighting_stages() {
+    let state = RenderState { unlit: true, static_light_1x: Some(true), ..Default::default() };
+    let layers = Layers::for_state(None, None, &state);
+    assert_eq!(layers.params.lighting, LIGHT_UNLIT);
+    assert_eq!(layers.with_stages(staged(MAX_STAGES)).params.lighting, LIGHT_UNLIT);
+    let masked = RenderState { unlit: false, glow_from_base: true, ..state };
+    let layers = Layers::for_state(None, None, &masked);
+    assert_eq!((layers.params.lighting, layers.params.detail.z), (0, 3.0));
+}
+
+#[test]
+fn a_staged_reflection_leaves_vertex_alpha_diffuse_tint_and_glow_alone() {
+    use p2_bevy_assets::library::SpecularMode;
+    let state = RenderState {
+        shader_opacity: true,
+        static_light_1x: Some(true),
+        glow_from_base: true,
+        ..RenderState::default()
+    };
+    let params = SpecularParams { mode: SpecularMode::GlowAlpha, world: false, constant: 1.0, coords: SpecularCoords::BaseUv };
+    let plain = Layers::for_state(None, Some((Handle::default(), params)), &state);
+    let mut reflection = staged(MAX_STAGES);
+    Arc::make_mut(&mut reflection.images).role = StageRole::Specular;
+    let reflected = plain.clone().with_stages(reflection);
+    let diffuse = plain.with_stages(staged(MAX_STAGES));
+    let colors = [[0.3, 0.4, 0.5, 0.1]];
+    let mesh = StaticMesh::default();
+    let material = StandardMaterial {
+        base_color_texture: Some(Handle::default()),
+        base_color: Color::linear_rgba(0.1, 0.2, 0.3, 0.4),
+        ..Default::default()
+    };
+    let held = reflected.lit(material.clone());
+    assert_eq!(held.base_color_texture, material.base_color_texture);
+    assert_eq!(held.base_color, material.base_color);
+    assert!(matches!(reflected.vertex_colors(&colors, &mesh), Cow::Borrowed(_)));
+    assert!(reflected.flat_specular.is_none() && reflected.specular.is_none());
+    assert_eq!(reflected.params.stage_role(), Some(StageRole::Specular));
+    assert_eq!((reflected.params.lighting, reflected.params.detail.z, reflected.params.specular.x), (0, 3.0, 4.0));
+    assert_eq!(diffuse.params.stage_role(), Some(StageRole::Diffuse));
+    assert!(diffuse.lit(material).base_color_texture.is_none());
+    assert!(matches!(diffuse.vertex_colors(&colors, &mesh), Cow::Owned(_)));
+    assert_eq!((diffuse.params.lighting, diffuse.params.detail.z), (1, 0.0));
 }
 
 #[test]
@@ -31,5 +77,5 @@ fn stage_coordinates_keep_their_shader_codes() {
 fn rust_structs_match_the_shader_structs() {
     use crate::gpu::shader_layouts::shader_layout;
     shader_layout!(StageData as "StageData" in crate::gpu::shaders::LAYER_TYPES_FILE, { ops, args, u, v });
-    shader_layout!(ShaderLayers as "ShaderLayers" in crate::gpu::shaders::LAYER_TYPES_FILE, { detail, specular, specular_u, specular_v, blend, stage_count, moving_row, static_light_1x, blend_cutoff, factor, base_u, base_v, stages });
+    shader_layout!(ShaderLayers as "ShaderLayers" in crate::gpu::shaders::LAYER_TYPES_FILE, { detail, specular, secondary_u, secondary_v, blend, stage_count, moving_row, lighting, blend_cutoff, factor, base_u, base_v, stages });
 }

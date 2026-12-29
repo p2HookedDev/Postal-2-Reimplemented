@@ -11,8 +11,8 @@ fn detail(lit: vec3<f32>, texel: vec3<f32>) -> vec3<f32> {
 }
 
 // The driver's specular stage: current + mask times specular in display space, saturating (unverified).
-fn specular(lit: vec3<f32>, texel: vec3<f32>, mask: f32) -> vec3<f32> {
-    let display = to_display(lit) + mask * to_display(texel);
+fn specular(lit: vec3<f32>, reflection_display: vec3<f32>, mask: f32) -> vec3<f32> {
+    let display = to_display(lit) + mask * reflection_display;
     return to_linear(min(display, vec3(1.0)));
 }
 

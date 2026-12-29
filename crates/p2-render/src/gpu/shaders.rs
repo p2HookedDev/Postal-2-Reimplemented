@@ -4,17 +4,18 @@ use bevy::asset::{AssetApp, Assets, Handle};
 use bevy::mesh::{Mesh, MeshVertexBufferLayoutRef};
 use bevy::pbr::{Material, MaterialPlugin, MeshPipelineKey};
 use bevy::render::RenderApp;
-use bevy::render::render_resource::{BlendComponent, BlendFactor, BlendOperation, CompareFunction, PolygonMode, RenderPipelineDescriptor};
+use bevy::render::render_resource::{BlendComponent, BlendFactor, BlendOperation, BlendState, CompareFunction, PolygonMode, RenderPipelineDescriptor};
 use bevy::render::renderer::RenderDevice;
 use bevy::render::settings::WgpuFeatures;
 use bevy::shader::{Shader, ShaderDefVal, ValidateShader};
+use p2_assets::FrameBufferBlending;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::post::reflections::{LayersHeld, write_class_in_prepass};
-use crate::world::shader_layers::{PassState, ShaderLayers};
+use crate::world::shader_layers::{PassState, ShaderLayers, StageRole};
 
 static WIRE_FILL: AtomicBool = AtomicBool::new(false);
 
@@ -169,8 +170,14 @@ pub(crate) enum ShaderDef {
     ActorShading,
     OverlayActor,
     CombinerStages,
+    SpecularStages,
     SubgroupLamps,
     ClipDistances,
+    Additive,
+    Brighten,
+    Darken,
+    Modulate,
+    AlphaModulate,
 }
 
 impl ShaderDef {
@@ -191,8 +198,14 @@ impl ShaderDef {
             Self::ActorShading => "ACTOR_SHADING",
             Self::OverlayActor => "OVERLAY_ACTOR",
             Self::CombinerStages => "COMBINER_STAGES",
+            Self::SpecularStages => "SPECULAR_STAGES",
             Self::SubgroupLamps => "SUBGROUP_LAMPS",
             Self::ClipDistances => "CLIP_DISTANCES",
+            Self::Additive => "P2_ADDITIVE",
+            Self::Brighten => "P2_BRIGHTEN",
+            Self::Darken => "P2_DARKEN",
+            Self::Modulate => "P2_MODULATE",
+            Self::AlphaModulate => "P2_ALPHA_MODULATE",
         }
     }
 }
@@ -212,7 +225,7 @@ pub struct SkyKey {
     pub(crate) pass: PassState,
     pub(crate) debug: DebugShading,
     pub(crate) overlay: bool,
-    pub(crate) stages: bool,
+    pub(crate) stages: Option<StageRole>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bevy::reflect::Reflect)]
@@ -230,12 +243,12 @@ impl SkyKey {
             pass: PassState::default(),
             debug: if modern.debug_views { DebugShading::Compiled } else { DebugShading::Off },
             overlay: false,
-            stages: false,
+            stages: None,
         }
     }
 
     pub(crate) fn of_layers(sky: bool, modern: ModernKey, layers: &ShaderLayers) -> Self {
-        Self { stages: layers.stage_count > 0, ..Self::of_modern(sky, modern) }
+        Self { stages: layers.stage_role(), ..Self::of_modern(sky, modern) }
     }
 }
 
@@ -307,10 +320,10 @@ impl Mark {
 pub(crate) fn apply_marks(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey, marks: &[Mark]) {
     for &mark in marks {
         match mark {
-            Mark::Pass => apply_pass(descriptor, key.pass),
+            Mark::Pass => apply_pass(descriptor, mesh_key, key.pass),
             Mark::NoNormalMap => unmark_normal_map(descriptor),
             Mark::BothSides => cast_both_sides(descriptor, mesh_key),
-            Mark::SeeThrough => push_fragment_def(descriptor, is_alpha_blend(mesh_key), ShaderDef::SeeThrough),
+            Mark::SeeThrough => push_fragment_def(descriptor, is_alpha_blend(mesh_key) && !fragment_has(descriptor, ShaderDef::AlphaModulate), ShaderDef::SeeThrough),
             Mark::PoolMirror => push_fragment_def(descriptor, pool_mirror(mesh_key, key) && is_main(descriptor), ShaderDef::PoolMirror),
             Mark::GlassMirror => mark_glass_mirror(descriptor, mesh_key, key),
             Mark::EarlyDepth => test_depth_early(descriptor, mesh_key, key),
@@ -319,7 +332,11 @@ pub(crate) fn apply_marks(descriptor: &mut RenderPipelineDescriptor, mesh_key: M
             Mark::Class(held) => write_class_in_prepass(descriptor, held),
             Mark::Sky => mark_sky(descriptor, key),
             Mark::Overlay => push_fragment_def(descriptor, key.overlay, ShaderDef::OverlayActor),
-            Mark::Stages => push_fragment_def(descriptor, key.stages, ShaderDef::CombinerStages),
+            Mark::Stages => match key.stages {
+                Some(StageRole::Diffuse) => push_fragment_def(descriptor, true, ShaderDef::CombinerStages),
+                Some(StageRole::Specular) => push_fragment_def(descriptor, true, ShaderDef::SpecularStages),
+                None => {}
+            },
         }
     }
 }
@@ -342,13 +359,40 @@ pub(crate) fn is_alpha_blend(mesh_key: MeshPipelineKey) -> bool {
     mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == MeshPipelineKey::BLEND_ALPHA
 }
 
+fn target_blend(descriptor: &mut RenderPipelineDescriptor) -> Option<&mut BlendState> {
+    descriptor.fragment.as_mut()?.targets.first_mut()?.as_mut()?.blend.as_mut()
+}
+
 pub(crate) fn keep_destination_alpha(descriptor: &mut RenderPipelineDescriptor) {
-    if let Some(blend) = descriptor.fragment.as_mut().and_then(|fragment| fragment.targets.first_mut()).and_then(|target| target.as_mut()).and_then(|target| target.blend.as_mut()) {
+    if let Some(blend) = target_blend(descriptor) {
         blend.alpha = BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add };
     }
 }
 
-fn apply_pass(descriptor: &mut RenderPipelineDescriptor, pass: PassState) {
+/// A surface can keep its alpha mode when a switch replaces its pass, so the mode must fit the key.
+fn special_blend(descriptor: &RenderPipelineDescriptor, mesh_key: MeshPipelineKey, pass: PassState) -> Option<(ShaderDef, BlendFactor, BlendFactor)> {
+    let (key, def, source, destination) = match pass.blend? {
+        FrameBufferBlending::Translucent => (MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA, ShaderDef::Additive, BlendFactor::One, BlendFactor::One),
+        FrameBufferBlending::Brighten => (MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA, ShaderDef::Brighten, BlendFactor::One, BlendFactor::OneMinusSrc),
+        FrameBufferBlending::Darken => (MeshPipelineKey::BLEND_MULTIPLY, ShaderDef::Darken, BlendFactor::Zero, BlendFactor::OneMinusSrc),
+        FrameBufferBlending::Modulate => (MeshPipelineKey::BLEND_MULTIPLY, ShaderDef::Modulate, BlendFactor::Dst, BlendFactor::Src),
+        FrameBufferBlending::AlphaModulate => (MeshPipelineKey::BLEND_ALPHA, ShaderDef::AlphaModulate, BlendFactor::One, BlendFactor::OneMinusSrcAlpha),
+        FrameBufferBlending::Overwrite | FrameBufferBlending::AlphaBlend | FrameBufferBlending::Invisible => return None,
+    };
+    let fits = is_main(descriptor) && mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == key;
+    fits.then_some((def, source, destination))
+}
+
+fn apply_pass(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, pass: PassState) {
+    if let Some((def, src_factor, dst_factor)) = special_blend(descriptor, mesh_key, pass) {
+        push_fragment_def(descriptor, true, def);
+        if let Some(blend) = target_blend(descriptor) {
+            blend.color = BlendComponent { src_factor, dst_factor, operation: BlendOperation::Add };
+        }
+        if !is_alpha_blend(mesh_key) {
+            keep_destination_alpha(descriptor);
+        }
+    }
     if pass.wire && WIRE_FILL.load(Ordering::Relaxed) {
         descriptor.primitive.polygon_mode = PolygonMode::Line;
     }
@@ -407,6 +451,7 @@ fn mark_glass_mirror(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPi
         && !key.sky
         && mesh_key.msaa_samples() == 1
         && (blend == MeshPipelineKey::BLEND_ALPHA || premultiplied)
+        && !fragment_has(descriptor, ShaderDef::AlphaModulate)
         && mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE);
     let Some(fragment) = descriptor.fragment.as_mut().filter(|_| wanted) else {
         return;

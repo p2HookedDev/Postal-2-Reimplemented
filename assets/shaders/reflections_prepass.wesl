@@ -15,7 +15,7 @@ import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d
 
 @if(BINDLESS)
 import bevy_pbr::render::pbr_bindings::material_indices;
-import package::p2_render::layer_types::{LayerIndices, ShaderLayers};
+import package::p2_render::layer_types::{LayerIndices, ShaderLayers, LIGHT_UNLIT};
 
 @if(BINDLESS)
 @group(3) @binding(108) var<storage> layer_indices: array<LayerIndices>;
@@ -23,15 +23,6 @@ import package::p2_render::layer_types::{LayerIndices, ShaderLayers};
 @group(3) @binding(107) var<storage> layers_array: array<ShaderLayers>;
 @if(!BINDLESS)
 @group(3) @binding(100) var<uniform> layers_data: ShaderLayers;
-
-fn blend_of(in: prepass_io::VertexOutput) -> vec4<f32> {
-@if(BINDLESS)
-    let data = layer_indices[mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu].data;
-@if(BINDLESS)
-    return layers_array[data].blend;
-@if(!BINDLESS)
-    return layers_data.blend;
-}
 
 fn class_code(blend: vec4<f32>) -> f32 {
     if blend.z <= 0.0 {
@@ -82,7 +73,11 @@ fn fragment(in: prepass_io::VertexOutput, @builtin(front_facing) is_front: bool)
     let mesh_flags = mesh[in.instance_index].flags;
     let is_logically_front = pbr_functions::winding_corrected_front_facing(mesh_flags, is_front);
     let world_normal = pbr_functions::prepare_world_normal(in.world_normal, double_sided, is_logically_front);
-    if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
+@if(BINDLESS)
+    let layers = &layers_array[layer_indices[slot].data];
+@else
+    let layers = &layers_data;
+    if (*layers).lighting != LIGHT_UNLIT && (flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
         var normal = world_normal;
 
 @if(VERTEX_UVS) {
@@ -109,7 +104,7 @@ fn fragment(in: prepass_io::VertexOutput, @builtin(front_facing) is_front: bool)
 }
 }
 
-        out.normal = vec4(normal * 0.5 + vec3(0.5), class_code(blend_of(in)));
+        out.normal = vec4(normal * 0.5 + vec3(0.5), class_code((*layers).blend));
     } else {
 @if(ACTOR_SHADING)
         out.normal = vec4(in.world_normal * 0.5 + vec3(0.5), 1.0);

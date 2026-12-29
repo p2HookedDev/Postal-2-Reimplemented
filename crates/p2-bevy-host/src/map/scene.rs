@@ -8,6 +8,7 @@ use p2_render::world::level::{
 };
 use p2_render::lighting::lamps::LoadBake;
 use p2_assets::{FinalBlend, FrameBufferBlending, poly_flags};
+use p2_render::world::scene::MaterialImages;
 use p2_render::world::view::{ChildView, Through};
 use p2_math::{Rotator, Vector};
 mod mesh_sections;
@@ -39,8 +40,8 @@ pub(crate) struct PreparedScene {
     sprites: Vec<SpriteActor>,
     coronas: Vec<CoronaActor>,
     actor_textures: FxHashMap<String, Option<ActorTexture>>,
-    projector_images: FxHashMap<String, Option<(Handle<Image>, Vec2, Option<FinalBlend>)>>,
-    fluids: Vec<FluidActor>,
+    projector_images: FxHashMap<String, Option<ProjectorImage>>,
+    fluids: Vec<(FluidActor, MaterialImages)>,
     status: String,
     hud: HudAssets,
     switches: Vec<((PackageId, usize), SwitchImage)>,
@@ -191,7 +192,7 @@ impl Session {
         let (game, _) = self.library.open(&self.root, &package)?;
         game.adopt_scene(&built);
         *t.switches = MaterialSwitches::default();
-        t.switches.extend(switches.into_iter().filter_map(|((id, export), drawn)| Some(((game.same_package(&built, id)?, export), drawn))));
+        t.switches.adopt(game, &built, switches);
         self.animations = Arc::new(animations.into_iter().filter_map(|(id, animation)| Some((game.same_package(&built, id)?, animation))).collect());
         self.vm_animations = vm_animations;
         t.spawned.actor_textures = actor_textures;
@@ -208,7 +209,7 @@ impl Session {
         self.add_particles(emitters, -center, spawn);
         self.add_sprites(sprites, -center, spawn);
         self.add_coronas(coronas, -center, spawn);
-        self.add_fluids(fluids, -center, t);
+        fluids::add_fluids(fluids, -center, t);
         t.scenes.write(p2_render::world::scene::SceneChange::Show(Box::new(scene)));
         Ok(status)
     }
@@ -226,12 +227,12 @@ pub(super) struct SwitchParams<'w, 's> {
 
 pub(super) fn present_material_switches(mut session: ResMut<Session>, mut t: SwitchParams) {
     let started = std::time::Instant::now();
-    let changes = t.play.world_mut().map(PlayWorld::take_material_switches).unwrap_or_default();
     let session = &mut *session;
-    if !changes.is_empty()
-        && let Some(game) = open_game(&mut session.library, session.map_system.as_deref())
-    {
-        switch_materials(game, &mut t.switches, &mut t.images, &mut t.commands, changes);
+    if let Some(game) = open_game(&mut session.library, session.map_system.as_deref()) {
+        let changes = t.play.world_mut().map(PlayWorld::take_material_switches).unwrap_or_default();
+        if !changes.is_empty() || t.switches.needs_refresh() {
+            switch_materials(game, &mut t.switches, &mut t.images, &mut t.commands, changes);
+        }
     }
     t.times.add("material switches", started);
 }
@@ -415,6 +416,7 @@ impl PreparedScene {
         sky_models.extend(static_sky);
         lamp_masked_all.extend(lamp_masked);
         phase(ScenePhase::BspAndHud);
+        let fluids = fluids::with_images(fluids, game, t, &materials);
         let switches = switched_images(game, &materials);
         mark_restyled(&mut models, switches.iter().map(|(_, switch)| switch));
         let blocking = collisions.len();

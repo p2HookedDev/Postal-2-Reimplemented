@@ -1,4 +1,5 @@
 use super::*;
+use p2_assets::Blending;
 use crate::effects::particle_material::SpriteBlend;
 use crate::world::components::{FIRST_OVERLAY_LAYER, OverlaySlot};
 use bevy::app::PostUpdate;
@@ -16,11 +17,11 @@ fn sprite_app() -> App {
 }
 
 fn translucent(image: Handle<Image>) -> SpriteLook {
-    SpriteLook { image, blending: None, style: Some(ERenderStyle::Translucent), texels: 64.0 }
+    SpriteLook { image, source: SpriteSource::Texture(None), style: Some(ERenderStyle::Translucent), texels: 64.0 }
 }
 
 fn masked(image: Handle<Image>) -> SpriteLook {
-    SpriteLook { image, blending: Some(Blending::Masked), style: None, texels: 32.0 }
+    SpriteLook { image, source: SpriteSource::Texture(Some(Blending::Masked)), style: None, texels: 32.0 }
 }
 
 fn drawn(app: &App, sprite: Entity) -> (AssetId<Mesh>, AssetId<ParticleMaterial>) {

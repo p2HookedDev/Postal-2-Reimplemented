@@ -17,7 +17,7 @@ impl Session {
         let Some(CanvasEffect::Sprite { texture, style }) = effect else { return };
         let texture = self.canvas_texture(texture, &mut t.spawned, &t.assets);
         let held = t.hud.sprites.get_mut(&call.key);
-        let Some(ActorTexture { image, texels, blending }) = texture else {
+        let Some(ActorTexture { image, texels, source }) = texture else {
             if let Some(sprite) = held {
                 sprite.drawn = true;
                 if sprite.slot.take().is_some() {
@@ -26,7 +26,7 @@ impl Session {
             }
             return;
         };
-        let look = SpriteLook { image, blending, style: *style, texels };
+        let look = SpriteLook { image, source, style: *style, texels };
         let camera = t.overlay_look.0.map(|look| look.rotation);
         let facing = camera.or_else(|| t.views.iter().next().map(|view| view.rotation)).unwrap_or_default();
         let at = look.faced(world.origin() + call.center(), facing, call.scale);

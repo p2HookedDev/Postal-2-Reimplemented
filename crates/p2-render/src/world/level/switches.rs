@@ -29,12 +29,25 @@ pub struct MaterialSwitches {
     targets: FxHashMap<Choice, Option<SwitchTarget>>,
     selected: FxHashMap<Export, Option<Export>>,
     fallbacks: FxHashMap<Export, Option<Export>>,
-    shown: FxHashMap<Export, Option<Choice>>,
+    // A background model can finish with the saved choice after other copies have changed.
+    shown: FxHashMap<AssetId<Image>, Option<Choice>>,
+    refresh: bool,
+}
+
+impl MaterialSwitches {
+    pub fn adopt(&mut self, game: &Game, built: &Game, switches: Vec<((PackageId, usize), SwitchImage)>) {
+        self.extend(switches.into_iter().filter_map(|((id, export), drawn)| Some(((game.same_package(built, id)?, export), drawn))));
+    }
+
+    pub fn needs_refresh(&self) -> bool {
+        self.refresh
+    }
 }
 
 impl Extend<((PackageId, usize), SwitchImage)> for MaterialSwitches {
     fn extend<I: IntoIterator<Item = ((PackageId, usize), SwitchImage)>>(&mut self, switches: I) {
         for (switch, image) in switches {
+            self.refresh |= !self.selected.is_empty();
             self.images.entry(switch).or_default().push(image);
         }
     }
@@ -48,11 +61,8 @@ struct SwitchTarget {
 }
 
 pub fn switch_materials(game: &mut Game, switches: &mut MaterialSwitches, images: &mut Assets<Image>, commands: &mut Commands, changes: Vec<(String, Option<String>)>) {
-    if switches.images.is_empty() {
-        return;
-    }
-    let MaterialSwitches { images: surfaces, targets, selected, fallbacks, shown } = switches;
-    let mut changed = false;
+    let MaterialSwitches { images: surfaces, targets, selected, fallbacks, shown, refresh } = switches;
+    let mut changed = std::mem::take(refresh);
     for (switch, material) in changes {
         let Some(switch) = game.export_by_path(&switch) else { continue };
         let choice = match material {
@@ -71,21 +81,23 @@ pub fn switch_materials(game: &mut Game, switches: &mut MaterialSwitches, images
     }
     let (mut switched, mut looks, mut animations) = (HashSet::new(), HashMap::new(), Vec::new());
     for (&switch, surfaces) in surfaces {
-        let shown = shown.entry(switch).or_insert_with(|| followed(game, fallbacks, switch, |game, at| game.saved_switch_target(at.0, at.1)));
-        let choice = followed(game, fallbacks, switch, |game, at| *selected.entry(at).or_insert_with(|| game.saved_switch_target(at.0, at.1)));
-        let Some(drawn_choice) = choice.filter(|_| choice != *shown) else { continue };
+        let Some(drawn_choice) = followed(game, fallbacks, switch, |game, at| *selected.entry(at).or_insert_with(|| game.saved_switch_target(at.0, at.1))) else { continue };
         for surface in surfaces {
+            let shown = shown.entry(surface.image).or_insert_with(|| followed(game, fallbacks, switch, |game, at| game.saved_switch_target(at.0, at.1)));
+            if *shown == Some(drawn_choice) {
+                continue;
+            }
             let target = targets.entry(drawn_choice).or_insert_with(|| switch_target(game, images, drawn_choice));
             let Some(SwitchTarget { image, now, animation, layer_animations }) = target else { continue };
             let Some(mut drawn) = images.get_mut(surface.image) else { continue };
             *drawn = image.clone();
-            *shown = choice;
+            *shown = Some(drawn_choice);
             switched.insert(surface.image);
             let moving = animation.is_some();
             animations.push((surface.image, animation.take()));
             if surface.whole {
                 animations.append(layer_animations);
-                let was = MaterialImages { state: std::mem::replace(&mut surface.shown, now.state.clone()), ..now.clone() };
+                let was = MaterialImages { state: std::mem::replace(&mut surface.shown, now.state.clone()), ..MaterialImages::default() };
                 let (was, now) = (SectionView::textured(Handle::default(), Some(was)), SectionView::textured(Handle::default(), Some(now.clone())));
                 looks.insert(surface.image, SwitchedLook { was, now });
             }
@@ -165,19 +177,29 @@ fn switch_target(game: &mut Game, images: &mut Assets<Image>, choice: Choice) ->
     image.texture_descriptor.usage.remove(bevy::render::render_resource::TextureUsages::COPY_DST);
     let glow = glow.map(|glow| images.add(glow));
     let mut layer_animations = Vec::new();
-    let mut add_layer = |picture: Picture| {
+    let mut add_layer = |picture: Picture, animated: &mut Vec<_>| {
         let (image, animation) = picture.into_parts();
         let handle = images.add(image);
         if animation.is_some() {
-            layer_animations.push((handle.id(), animation));
+            animated.push((handle.id(), animation));
         }
         handle
     };
+    let stages = super::materials::stage_images(game, source, |game, key| {
+        let picture = game.stage_image(key)?;
+        let size = picture.image().size().as_vec2().to_array();
+        Some((add_layer(picture, &mut layer_animations), size))
+    }).filter(|images| super::materials::switch_stages(images, &state)).map(std::sync::Arc::new);
+    if stages.is_none() {
+        layer_animations.clear();
+    }
+    let mut layer = |picture| add_layer(picture, &mut layer_animations);
     let now = MaterialImages {
         image: Handle::default(),
+        stages,
         glow,
-        detail: game.detail_image(source).map(&mut add_layer),
-        specular: game.specular_layer(source).map(|(specular, params)| (add_layer(specular), params)),
+        detail: game.detail_image(source).map(&mut layer),
+        specular: game.specular_layer(source).map(|(specular, params)| (layer(specular), params)),
         state,
         ..MaterialImages::default()
     };

@@ -1,7 +1,7 @@
 use super::*;
 use super::materials::wet_picture;
 use p2_assets::{AlphaOperation, ColorOperation, MaterialClass, StopKind};
-use p2_assets::combiner::{CombinerNode, Input, MAX_STAGES, Mask, stage_program};
+use p2_assets::combiner::{Combine, CombinerNode, Input, MAX_STAGES, Mask, Source as Argument, StageOp, stage_program};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StagePicture {
@@ -18,52 +18,114 @@ pub struct StageInput {
     pub env_map: Option<u8>,
 }
 
-pub(super) fn plain_coords(state: &RenderState) -> bool {
-    state.coords_named == state.uv_stream.is_some() && !state.uv.iter().any(|modifier| matches!(modifier, UvModifier::Projected { .. }))
-}
-
 impl Game {
-    fn material_class(&self, (id, export): (PackageId, usize)) -> Option<MaterialClass> {
-        let (package, _) = self.data(id);
-        package.exports.get(export).and_then(|export| package.object_name(export.class_index)).and_then(MaterialClass::from_name)
-    }
-
     pub fn combiner_program(&mut self, drawn: (PackageId, usize)) -> Option<StageProgram<StageInput>> {
         if let Some(program) = self.stage_programs.get(&drawn) {
             return program.clone();
         }
         let (id, export) = drawn;
-        let node = if self.material_class(drawn) == Some(MaterialClass::Shader) { self.masked_node(id, export) } else { self.combiner_node(id, export, 0, &RenderState::default()) };
-        let program = node.and_then(|node| stage_program(&node).ok());
+        let program = if self.material_class(drawn) == Some(MaterialClass::Shader) {
+            self.masked_program(id, export)
+        } else {
+            self.combiner_node(id, export, 0, &RenderState::default()).and_then(|node| stage_program(&node).ok())
+        };
         Arc::make_mut(&mut self.stage_programs).insert(drawn, program.clone());
         program
     }
 
-    fn masked_node(&mut self, id: PackageId, shader: usize) -> Option<CombinerNode<StageInput>> {
+    fn masked_program(&mut self, id: PackageId, shader: usize) -> Option<StageProgram<StageInput>> {
         let mut state = RenderState::default();
-        self.base_texture_export(id, export_reference(shader), &mut state, MaterialWalk::Through)?;
+        let walk = self.base_texture_export(id, export_reference(shader), &mut state, MaterialWalk::Through)?;
         let layer = state.opacity?;
-        let diffuse = self.plain_input(id, layer.diffuse)?;
         let opacity = self.export_of(id, layer.material)?;
+        if walk.combiner.is_some() {
+            let above = RenderState::default();
+            let Input::Combiner(color) = self.combiner_input(id, layer.color_input, 0, &above) else { return None };
+            let mask = if self.material_class(opacity) == Some(MaterialClass::ConstantColor) {
+                self.combiner_input(id, layer.material, 0, &above)
+            } else {
+                Input::Bitmap(self.plain_input(id, layer.material)?)
+            };
+            return stage_program(&color).ok()?.with_opacity(mask).ok();
+        }
+        let diffuse = self.plain_input(id, layer.color_input)?;
         let mask = if self.material_class(opacity) == Some(MaterialClass::VertexColor) {
             Input::VertexColor
         } else {
             let mask = self.plain_input(id, layer.material)?;
-            if (&diffuse.uv, diffuse.uv_stream) == (&mask.uv, mask.uv_stream) {
+            let still = diffuse.picture.wet.is_none() && mask.picture.wet.is_none();
+            if still && (&diffuse.uv, diffuse.uv_stream) == (&mask.uv, mask.uv_stream) {
                 return None;
             }
             Input::Bitmap(mask)
         };
         let ops = CombineOps { color: ColorOperation::Material1, alpha: AlphaOperation::Mask, invert_mask: false, modulate: 1 };
-        Some(CombinerNode { material1: Input::Bitmap(diffuse), material2: Input::Missing, mask: Mask::Other(mask), ops })
+        stage_program(&CombinerNode { material1: Input::Bitmap(diffuse), material2: Input::Missing, mask: Mask::Other(mask), ops }).ok()
     }
 
     fn plain_input(&mut self, id: PackageId, material: i32) -> Option<StageInput> {
         let mut state = RenderState::default();
         let walk = self.base_texture_export(id, material, &mut state, MaterialWalk::ModifiersOnly)?;
-        let plain = walk.switch.is_none() && walk.wet.is_none() && state.opacity_override.is_none() && plain_coords(&state);
+        let plain = walk.switch.is_none() && state.opacity_override.is_none() && state.plain_coords();
         let texture = walk.texture.filter(|_| plain)?;
-        Some(StageInput { picture: StagePicture { texture, cube: false, wet: None }, uv: state.uv, uv_stream: state.uv_stream, env_map: None })
+        if walk.wet.is_some() {
+            let parsed = self.texture_at(texture.0, texture.1)?;
+            if parsed.texture.format != TextureFormat::P8 || parsed.palette.is_none() {
+                return None;
+            }
+        }
+        let picture = StagePicture { texture, cube: false, wet: walk.wet };
+        Some(StageInput { picture, uv: state.uv, uv_stream: state.uv_stream, env_map: None })
+    }
+
+    /// The cube's alpha is not the specularity mask.
+    pub(super) fn tinted_input(&mut self, id: PackageId, export: usize) -> Option<(StageInput, [u16; 3])> {
+        let combiner = self.combiner_at(id, export)?;
+        if combiner.ops.color != ColorOperation::Multiply {
+            return None;
+        }
+        let inputs = [combiner.material1, combiner.material2].map(|side| self.combiner_input(id, side, 0, &RenderState::default()));
+        match inputs {
+            [Input::Bitmap(input), Input::Constant([r, g, b, _])] | [Input::Constant([r, g, b, _]), Input::Bitmap(input)] => {
+                Some((input, [r, g, b].map(|c| u16::from(c) * u16::from(combiner.ops.modulate))))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn mixed_reflection(&mut self, combiner: (PackageId, usize)) -> Option<StageInput> {
+        let program = self.combiner_program(combiner)?;
+        let vertex = |combine: Combine| combine.op == StageOp::BlendDiffuseAlpha
+            || [combine.arg1, combine.arg2].iter().any(|arg| arg.source == Argument::Diffuse);
+        let mut cube = None;
+        for stage in &program.stages {
+            if vertex(stage.color) || vertex(stage.alpha) {
+                return None;
+            }
+            let Some(input) = &stage.texture else { continue };
+            if input.uv_stream.is_some_and(|stream| stream != 0) {
+                return None;
+            }
+            if input.picture.cube && *cube.get_or_insert(input.picture) != input.picture {
+                return None;
+            }
+        }
+        cube?;
+        if self.has_switched_input(combiner, 0) {
+            return None;
+        }
+        colour_textures(&program).find(|input| !input.picture.cube).cloned()
+    }
+
+    fn has_switched_input(&mut self, (id, export): (PackageId, usize), depth: usize) -> bool {
+        if depth > MAX_STAGES {
+            return true;
+        }
+        let Some(combiner) = self.combiner_at(id, export) else { return false };
+        [combiner.material1, combiner.material2, combiner.mask].into_iter().any(|input| {
+            let Some(walk) = self.base_texture_export(id, input, &mut RenderState::default(), MaterialWalk::ModifiersOnly) else { return false };
+            walk.switch.is_some() || matches!(walk.stop, Some((id, export, StopKind::Combiner)) if self.has_switched_input((id, export), depth + 1))
+        })
     }
 
     fn combiner_node(&mut self, id: PackageId, export: usize, depth: usize, above: &RenderState) -> Option<CombinerNode<StageInput>> {
@@ -71,12 +133,8 @@ impl Game {
             return None;
         }
         let combiner = self.combiner_at(id, export)?;
-        let mask = match combiner.mask {
-            0 => Mask::None,
-            mask if mask == combiner.material1 => Mask::Material1,
-            mask if mask == combiner.material2 => Mask::Material2,
-            mask => Mask::Other(self.combiner_input(id, mask, depth, above)),
-        };
+        let mask = MaskInput::of([combiner.material1, combiner.material2], (combiner.mask != 0).then_some(combiner.mask))
+            .try_map(|&reference| Some(self.combiner_input(id, reference, depth, above)))?;
         let (material1, material2) = (self.combiner_input(id, combiner.material1, depth, above), self.combiner_input(id, combiner.material2, depth, above));
         Some(CombinerNode { material1, material2, mask, ops: combiner.ops })
     }
@@ -112,7 +170,7 @@ impl Game {
 
     pub fn stage_image(&mut self, picture: StagePicture) -> Option<Picture> {
         if picture.cube {
-            let cube = SpecularSource { image: picture.texture, combine: None, cube: true, env_map: None, mask: SpecularMask::None, tint: None };
+            let cube = SpecularSource { image: picture.texture, combine: None, cube: true, env_map: None, mask: SpecularMask::None, tint: None, stages: None };
             return self.specular_image(cube);
         }
         if let Some(wet) = self.wet_source(TextureSource { texture: Some(picture.texture), wet: picture.wet, ..TextureSource::default() }) {
@@ -120,6 +178,22 @@ impl Game {
         }
         self.bitmap_picture(picture.texture, TextureDecode::Keep)
     }
+}
+
+pub(super) fn colour_textures<T>(program: &StageProgram<T>) -> impl Iterator<Item = &T> + Clone {
+    let mut previous = true;
+    program.stages.iter().rev().filter_map(move |stage| {
+        if !previous {
+            return None;
+        }
+        let color = stage.color;
+        let reads = |arg| {
+            (color.op != StageOp::SelectArg2 && color.arg1.source == arg)
+                || (color.op != StageOp::SelectArg1 && color.arg2.source == arg)
+        };
+        previous = reads(Argument::Current);
+        stage.texture.as_ref().filter(|_| reads(Argument::Texture))
+    })
 }
 
 #[cfg(test)]

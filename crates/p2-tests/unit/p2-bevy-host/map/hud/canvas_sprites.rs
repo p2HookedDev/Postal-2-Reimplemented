@@ -8,7 +8,7 @@ use bevy::ecs::world::EntityRef;
 use bevy::pbr::MeshMaterial3d;
 use bevy::transform::components::GlobalTransform;
 use p2_assets::Blending;
-use p2_render::effects::particle_material::ParticleMaterial;
+use p2_render::effects::particle_material::{ParticleMaterial, SpriteSource};
 use p2_render::effects::sprites::SpriteLook;
 use p2_render::world::view::FIRST_OVERLAY_LAYER;
 use p2_unreal::{ERenderStyle, PlayerView};
@@ -106,7 +106,7 @@ impl SpriteHost {
     fn texture(&mut self, path: &str, blending: Option<Blending>) {
         let world = self.world();
         let image = world.resource_mut::<Assets<Image>>().add(Image::default());
-        world.resource_mut::<SpawnedActors>().actor_textures.insert(path.into(), Some(ActorTexture { image, texels: TEXELS, blending }));
+        world.resource_mut::<SpawnedActors>().actor_textures.insert(path.into(), Some(ActorTexture { image, texels: TEXELS, source: SpriteSource::Texture(blending) }));
     }
 
     fn draw(&mut self, icons: &[Icon]) -> Vec<Shown> {
@@ -144,8 +144,8 @@ impl SpriteHost {
 
     fn assert_look(&mut self, sprite: Shown, icon: &Icon) {
         let world = self.world();
-        let ActorTexture { image, texels, blending } = world.resource::<SpawnedActors>().actor_textures[icon.texture].clone().unwrap();
-        let look = SpriteLook { image, blending, style: Some(icon.style), texels };
+        let ActorTexture { image, texels, source } = world.resource::<SpawnedActors>().actor_textures[icon.texture].clone().unwrap();
+        let look = SpriteLook { image, source, style: Some(icon.style), texels };
         assert!(world.get::<SpriteLook>(sprite.entity) == Some(&look), "another look than {}", icon.texture);
         let expected = world.spawn(look).id();
         assert_eq!(world.get::<MeshMaterial3d<ParticleMaterial>>(expected).unwrap().0.id(), sprite.material);
@@ -185,7 +185,7 @@ impl SpriteHost {
 fn a_canvas_sprite_stands_where_its_own_camera_saw_it_and_faces_the_held_one() {
     let mut host = SpriteHost::new();
     let follow = FollowActor { actor: ICON, scale: SCALE, pre_pivot: Vector::ZERO, skeletal: None };
-    let look = SpriteLook { image: Handle::default(), blending: None, style: None, texels: TEXELS };
+    let look = SpriteLook { image: Handle::default(), source: SpriteSource::Texture(None), style: None, texels: TEXELS };
     let in_world = Transform::from_xyz(1.0, 2.0, 3.0);
     let live = host.world().spawn((look, follow, in_world, Visibility::Hidden)).id();
     for view in [OTHER, HELD] {
@@ -237,7 +237,7 @@ fn a_new_texture_blend_size_or_style_changes_the_look_of_the_same_sprite() {
     let mut host = SpriteHost::new();
     let mut spawned = host.world().resource_mut::<SpawnedActors>();
     let first = spawned.actor_textures[FIRST].clone().unwrap();
-    let same_image = ActorTexture { texels: TEXELS / 2.0, blending: Some(Blending::Masked), ..first };
+    let same_image = ActorTexture { texels: TEXELS / 2.0, source: SpriteSource::Texture(Some(Blending::Masked)), ..first };
     spawned.actor_textures.insert(SAME_IMAGE.into(), Some(same_image));
     let mut looks: Vec<Shown> = Vec::new();
     for (texture, style, texels) in [

@@ -14,12 +14,12 @@ use bevy::math::{Quat, Vec3};
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::mesh::Mesh;
 use bevy::transform::components::Transform;
-use p2_assets::{Blending, RenderState, UvModifier};
+use p2_assets::{Blending, FrameBufferBlending, RenderState, UvModifier};
 use p2_math::Bounds;
 
 use crate::lighting::actor_light::{ActorLit, LightEnvironment};
 use crate::world::components::FollowBone;
-use crate::world::shader_layers::{Layers, OwnLook, SkinColor, StageCoords, StageImages, Staged, tinted};
+use crate::world::shader_layers::{Layers, OwnLook, SkinColor, StageCoords, StageImages, StageRole, Staged, fixed_sides, tinted};
 use crate::world::terrain_material::TerrainPassLayer;
 use p2_render_cpu::AntiportalActor;
 use p2_handoff::ObjectId;
@@ -168,9 +168,12 @@ fn cutoff(alpha_ref: u8) -> f32 {
     (f32::from(alpha_ref) + 0.5) / 255.0
 }
 
+// An explicit FinalBlend owns even a disabled test. Otherwise a blended bitmap keeps its test.
 fn blend_cutoff(state: &RenderState, mode: AlphaMode) -> f32 {
-    let blends = matches!(mode, AlphaMode::Blend | AlphaMode::Add | AlphaMode::Multiply);
-    state.final_blend.filter(|_| blends).and_then(|last| last.alpha_ref).map_or(0.0, cutoff)
+    if !matches!(mode, AlphaMode::Blend | AlphaMode::Add | AlphaMode::Multiply) {
+        return 0.0;
+    }
+    state.final_blend.map_or(state.alpha_ref, |last| last.alpha_ref).map_or(0.0, cutoff)
 }
 
 pub(crate) fn alpha_mode(state: &RenderState) -> AlphaMode {
@@ -182,19 +185,27 @@ pub(crate) fn alpha_mode(state: &RenderState) -> AlphaMode {
         Blending::Opaque => AlphaMode::Opaque,
         Blending::Masked => AlphaMode::Mask(cutoff(state.alpha_ref.unwrap_or(127))),
         Blending::Alpha => AlphaMode::Blend,
-        Blending::Additive => AlphaMode::Add,
+        Blending::Additive | Blending::Brighten => AlphaMode::Add,
         Blending::Modulate => AlphaMode::Multiply,
         Blending::Invisible => AlphaMode::Mask(2.0),
     }
 }
 
 impl MaterialImages {
+    // A later choice may need the light map, lamp grid or vertex colours.
+    pub(crate) fn fixed_unlit(&self) -> bool {
+        self.state.unlit && self.state.switch.is_none()
+    }
+
     pub(crate) fn layers(&self) -> Layers {
         self.layers_with(self.stages.as_ref().filter(|images| !images.vertex_opacity))
     }
 
     pub(crate) fn layers_with(&self, stages: Option<&Arc<StageImages>>) -> Layers {
         let layers = Layers::for_state(self.detail.clone(), self.specular.clone(), &self.state);
+        if self.glow.is_some() && !self.state.glow_uv.is_empty() {
+            return layers.with_moving_glow(&self.state.glow_uv);
+        }
         let Some(images) = stages.cloned() else { return layers };
         let outer_uv = self.state.uv[..self.state.combiner_uv.min(self.state.uv.len())].to_vec();
         layers.with_stages(Staged { images, outer_uv, inherited: StageCoords::above(&self.state), tint: linear_tint(self.state.combiner_color) })
@@ -224,17 +235,18 @@ impl SectionView {
         layers.params = with_class(layers.params, state.class);
         let (alpha_mode, cutoff) = blend(&state);
         layers.params.blend_cutoff = cutoff;
-        let color = if layers.stages.is_some() { state.combiner_color } else { state.color };
+        let color = if layers.diffuse_stages().is_some() { state.combiner_color } else { state.color };
+        let fullbright = found.as_ref().is_some_and(MaterialImages::fixed_unlit);
         state.color_blend = true;
-        layers.own = OwnLook { color, color_modifier: state.color_modifier, blended: blend(&state) };
+        layers.own = OwnLook { color, color_modifier: state.color_modifier, fixed_sides: fixed_sides(&state), blended: blend(&state) };
         Self {
             mesh,
             glow: found.as_ref().and_then(|found| found.glow.clone()),
-            layers: if state.darken { layers.darkening() } else { layers },
+            layers: if layers.pass.blend == Some(FrameBufferBlending::Darken) { layers.darkening() } else { layers },
             texture: found.map(|found| found.image),
             alpha_mode,
-            no_scene_lights: state.unlit,
-            fullbright: state.unlit,
+            no_scene_lights: fullbright,
+            fullbright,
             lightmap: None,
             two_sided: state.two_sided,
             uv: state.uv,
@@ -263,15 +275,18 @@ impl SectionView {
     /// `self` must be a switch target without a skin, or the skin applies twice.
     pub(crate) fn under_skin(&self, skin: Option<SkinColor>) -> Cow<'_, Self> {
         let Some(skin) = skin else { return Cow::Borrowed(self) };
-        let OwnLook { color, color_modifier, blended } = self.layers.own;
+        let OwnLook { color, color_modifier, fixed_sides, blended } = self.layers.own;
         let mut section = self.clone();
         section.layers.skin_color = Some(skin);
-        section.two_sided |= skin.two_sided;
+        section.two_sided = fixed_sides.unwrap_or(skin.two_sided);
         if skin.alpha_blend {
             (section.alpha_mode, section.layers.params.blend_cutoff) = blended;
         }
-        if skin.actor.is_none() && !color_modifier {
+        if skin.actor.is_none() && !color_modifier && skin.color != [255; 4] {
             section.tint = linear_tint(Some(tinted(skin.color, color)));
+            if let Some(stages) = section.layers.stages.as_mut().filter(|stages| stages.images.role == StageRole::Diffuse) {
+                stages.tint = section.tint;
+            }
             if let Some(fade) = &mut section.layers.fade {
                 fade.outer = Some(tinted(skin.color, fade.outer));
             }

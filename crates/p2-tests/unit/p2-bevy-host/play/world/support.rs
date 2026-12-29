@@ -31,6 +31,10 @@ impl PlayWorld {
         world
     }
 
+    pub(crate) fn select_material(&mut self, switch: &str, choice: &str) {
+        self.frame.scene.material_switches.push((switch.to_owned(), Some(choice.to_owned())));
+    }
+
     pub(crate) fn show_canvas(&mut self, items: Vec<CanvasItem>, draws: CanvasDraws) {
         self.frame.hud.items = items.into();
         self.frame.hud.draws = Arc::new(draws);

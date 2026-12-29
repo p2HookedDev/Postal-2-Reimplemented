@@ -21,7 +21,7 @@ fn each_painted_segment_precedes_the_next_actor_and_the_last_stays_on_top() {
 #[test]
 fn a_map_change_keeps_the_shared_paintings_only() {
     let mut painter = CanvasPainter::default();
-    let painted = Some((egui::TextureId::User(1), egui::Vec2::ONE));
+    let painted = Some(PaintedTile { id: egui::TextureId::User(1), texels: egui::Vec2::ONE, pass: None, masked: None, translucent: None });
     for (path, found) in [("P2Misc.Hud.Ammo", painted), ("Suburbs-3.Signs.Door", painted), ("Missing.Tex", None)] {
         painter.textures.insert(path.to_owned(), found);
     }
@@ -55,7 +55,7 @@ struct Reads {
 impl CanvasSource for Reads {
     fn texture(&mut self, _: &str, images: &mut Assets<Image>) -> Option<Option<CanvasImage>> {
         self.asked += 1;
-        self.ready.then(|| Some(CanvasImage { image: images.add(Image::default()), texels: egui::vec2(32.0, 32.0) }))
+        self.ready.then(|| Some(CanvasImage { image: images.add(Image::default()), texels: egui::vec2(32.0, 32.0), pass: None }))
     }
 
     fn font(&mut self, _: &str, _: &mut Assets<Image>) -> Option<Option<CanvasFont>> {
@@ -145,6 +145,97 @@ fn a_moving_tile_keeps_its_exact_rect_and_the_filter_of_its_scale() {
     assert_eq!((sampler.min_filter, sampler.mag_filter), (point, point));
 }
 
+#[test]
+fn masked_tiles_reuse_the_original_image_when_alpha_is_binary_before_filtering() {
+    let mut image = Image::default();
+    image.texture_descriptor.size.width = 2;
+    image.texture_descriptor.size.height = 2;
+    image.texture_descriptor.mip_level_count = 2;
+    let mut data = vec![255; 20];
+    data[19] = 128;
+    image.data = Some(data);
+    assert!(TileStyle::Translucent.can_reuse(&image));
+    image.data.as_mut().unwrap()[..4].fill(0);
+    assert!(TileStyle::Masked.can_reuse(&image));
+    assert!(!TileStyle::Translucent.can_reuse(&image));
+    image.data.as_mut().unwrap()[3] = 128;
+    assert!(!TileStyle::Masked.can_reuse(&image));
+}
+
+#[derive(Default)]
+struct TileReads {
+    base_reads: usize,
+    styles: Vec<TileStyle>,
+    defer: bool,
+}
+
+impl CanvasSource for TileReads {
+    fn texture(&mut self, material: &str, images: &mut Assets<Image>) -> Option<Option<CanvasImage>> {
+        self.base_reads += 1;
+        let pass = match material {
+            "Map.Glass" => Some(FrameBufferBlending::AlphaBlend),
+            "Map.Halo" => Some(FrameBufferBlending::AlphaModulate),
+            "Map.Flare" => Some(FrameBufferBlending::Translucent),
+            _ => None,
+        };
+        let image = Image { data: Some(vec![40, 50, 60, 128]), ..Default::default() };
+        Some(Some(CanvasImage { image: images.add(image), texels: egui::vec2(64.0, 32.0), pass }))
+    }
+
+    fn styled_texture(&mut self, _: &str, style: TileStyle, images: &mut Assets<Image>) -> Option<Option<Handle<Image>>> {
+        self.styles.push(style);
+        (!self.defer).then(|| Some(images.add(Image::default())))
+    }
+
+    fn font(&mut self, _: &str, _: &mut Assets<Image>) -> Option<Option<CanvasFont>> {
+        Some(None)
+    }
+}
+
+#[test]
+fn texture_styles_are_independent_and_a_material_keeps_its_pass_in_any_draw_order() {
+    let mut world = bevy::ecs::world::World::new();
+    world.init_resource::<bevy_egui::EguiUserTextures>();
+    let mut state = bevy::ecs::system::SystemState::<EguiContexts>::new(&mut world);
+    let mut contexts = state.get_mut(&mut world).unwrap();
+    let mut images = Assets::<Image>::default();
+    let mut stores = CanvasStores { contexts: &mut contexts, images: &mut images };
+    let mut painter = CanvasPainter::default();
+    let mut source = TileReads { defer: true, ..Default::default() };
+    let normal = ERenderStyle::Normal as u8;
+    let mask = ERenderStyle::Masked as u8;
+    let add = ERenderStyle::Translucent as u8;
+    assert!(painter.tile("Map.Icon", mask, &mut source, &mut stores).is_none());
+    source.defer = false;
+    let [masked, additive, plain, again] = [mask, add, normal, mask].map(|style| painter.tile("Map.Icon", style, &mut source, &mut stores).unwrap());
+    assert_eq!(again.id, masked.id);
+    assert_ne!(masked.id, additive.id);
+    assert_ne!(additive.id, plain.id);
+    assert_ne!(masked.id, plain.id);
+    assert_eq!(source.base_reads, 1);
+    assert_eq!(painter.texture("Map.Icon", &mut source, &mut stores), Some((plain.id, egui::vec2(64.0, 32.0))));
+
+    let color = [120, 110, 50, 80];
+    let over = egui::Color32::from_rgba_unmultiplied(120, 110, 50, 80);
+    let straight = egui::Color32::from_rgba_premultiplied(120, 110, 50, 80);
+    let glow = egui::Color32::from_rgba_premultiplied(120, 110, 50, 0);
+    assert_eq!(plain.tint(normal, color), over);
+    assert_eq!(additive.tint(add, color), glow);
+    for (name, expected) in [("Map.Glass", over), ("Map.Halo", straight), ("Map.Flare", glow)] {
+        let first = painter.tile(name, add, &mut source, &mut stores).unwrap();
+        for style in [mask, normal, add] {
+            let tile = painter.tile(name, style, &mut source, &mut stores).unwrap();
+            assert_eq!(tile.id, first.id);
+            assert_eq!(tile.tint(style, color), expected);
+        }
+    }
+    assert_eq!(source.styles, [TileStyle::Masked, TileStyle::Masked, TileStyle::Translucent]);
+    assert_eq!(painter.images.len(), 6);
+    painter.forget_map("Map");
+    assert!(painter.images.is_empty());
+    assert!(painter.painted().is_empty());
+}
+
 struct Glyphs;
 
 impl CanvasSource for Glyphs {
@@ -157,7 +248,7 @@ impl CanvasSource for Glyphs {
         let mut characters = vec![glyph(5); 128];
         characters[usize::from(b'b')] = glyph(0);
         let font = Font { characters, textures: Vec::new(), kerning: 1, remap: Vec::new(), is_remapped: false };
-        Some(Some(CanvasFont { font, pages: vec![Some(CanvasImage { image: images.add(Image::default()), texels: egui::vec2(64.0, 64.0) })] }))
+        Some(Some(CanvasFont { font, pages: vec![Some(CanvasImage { image: images.add(Image::default()), texels: egui::vec2(64.0, 64.0), pass: None })] }))
     }
 }
 

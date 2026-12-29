@@ -2,7 +2,7 @@ use p2_package::Package;
 use p2_script::{ObjectProperties, Objects, Resolve, Source};
 
 use crate::material_class::MaterialKind;
-use crate::{Error, MaterialClass, SurfaceClass};
+use crate::{Error, MaterialClass, SurfaceClass, read_texture_size};
 
 const MATERIAL: &str = "Material";
 const MATERIAL1: &str = "Material1";
@@ -24,6 +24,8 @@ const TEX_COORDS_UNCHANGED: u8 = 13;
 const TEX_COORD_SOURCE: &str = "TexCoordSource";
 const TEX_COORD_PROJECTED: &str = "TexCoordProjected";
 const TEX_COORD_COUNT: &str = "TexCoordCount";
+const U_SIZE: &str = "USize";
+const V_SIZE: &str = "VSize";
 const MODULATE_STATIC_LIGHTING_2X: &str = "ModulateStaticLighting2X";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +58,7 @@ pub enum Blending {
     Masked,
     Alpha,
     Additive,
+    Brighten,
     Modulate,
     Invisible,
 }
@@ -93,7 +96,7 @@ p2_math::retail_enum! {
 }
 
 p2_math::retail_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum FrameBufferBlending or Self::Invisible {
         Overwrite = 0,
         Modulate = 1,
@@ -143,11 +146,13 @@ pub struct OpacityLayer {
     pub material: i32,
     pub outer_alpha: u8,
     pub shader: i32,
-    pub diffuse: i32,
+    pub color_input: i32,
+    pub plain_coords: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlowLayer {
+    pub diffuse: i32,
     pub material: i32,
     pub mask: i32,
 }
@@ -196,6 +201,15 @@ fn around(m: UvMatrix, pivot: [f32; 2]) -> UvMatrix {
 }
 
 impl UvModifier {
+    pub fn changes_with_time(&self) -> bool {
+        match self {
+            Self::Panner { rate, .. } => *rate != 0.0,
+            Self::Rotator { kind: TexRotation::Constant, rotation, .. } => *rotation != [0; 3],
+            Self::Rotator { kind: TexRotation::Oscillating { .. }, .. } | Self::Oscillator { .. } => true,
+            Self::Rotator { kind: TexRotation::Fixed, .. } | Self::Scaler { .. } | Self::Projected { .. } => false,
+        }
+    }
+
     pub fn matrix(&self, seconds: f64, size: [f32; 2]) -> UvMatrix {
         let pivot = |offset: [f32; 2]| [offset[0] / size[0].max(1.0), offset[1] / size[1].max(1.0)];
         match *self {
@@ -203,7 +217,14 @@ impl UvModifier {
                 let [du, dv] = direction.map(|d| (f64::from(d * rate) * seconds).fract() as f32);
                 [[1.0, 0.0, du], [0.0, 1.0, dv], [0.0, 0.0, 1.0]]
             }
-            Self::Scaler { scale, offset } => [[scale[0], 0.0, offset[0]], [0.0, scale[1], offset[1]], [0.0, 0.0, 1.0]],
+            Self::Scaler { scale, offset } => {
+                let [u, v] = scale.map(|value| match value.recip() {
+                    scale if scale.is_finite() => scale,
+                    _ => 1.0,
+                });
+                let [du, dv] = pivot(offset);
+                [[u, 0.0, du], [0.0, v, dv], [0.0, 0.0, 1.0]]
+            }
             Self::Projected { .. } => UV_IDENTITY,
             Self::Rotator { rotation, kind, offset } => {
                 let rotation = match kind {
@@ -241,7 +262,7 @@ impl UvModifier {
 }
 
 pub fn uv_matrix(modifiers: &[UvModifier], seconds: f64, size: [f32; 2]) -> UvMatrix {
-    modifiers.iter().rev().fold(UV_IDENTITY, |m, modifier| uv_then(m, modifier.matrix(seconds, size)))
+    modifiers.iter().fold(UV_IDENTITY, |m, modifier| uv_then(m, modifier.matrix(seconds, size)))
 }
 
 impl UvModifier {
@@ -342,7 +363,7 @@ pub struct OpacityOverride {
     pub own_coords: bool,
     /// `material` belongs to a package the walk has left.
     pub outer: bool,
-    pub diffuse: Option<i32>,
+    pub color_input: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -351,6 +372,7 @@ pub struct RenderState {
     pub blending: Option<Blending>,
     pub two_sided: bool,
     pub uv: Vec<UvModifier>,
+    pub shader_opacity: bool,
     pub opacity: Option<OpacityLayer>,
     pub opacity_override: Option<OpacityOverride>,
     pub wet: Option<i32>,
@@ -366,13 +388,15 @@ pub struct RenderState {
     pub uv_stream: Option<u8>,
     pub coords_named: bool,
     pub static_light_1x: Option<bool>,
-    /// A `Shader` whose `SelfIllumination` has no mask is drawn alone, with no lighting (unverified).
+    /// `SelfIllumination` without a mask supplies the whole colour, without lighting.
     pub unlit: bool,
     pub glow: Option<GlowLayer>,
     pub detail: Option<DetailLayer>,
     pub specular: Option<SpecularLayer>,
     pub env_map: Option<u8>,
     pub specular_uv: Vec<UvModifier>,
+    pub glow_uv: Vec<UvModifier>,
+    pub glow_from_base: bool,
     pub combiner: Option<i32>,
     pub combiner_uv: usize,
     pub combiner_uv_stream: Option<u8>,
@@ -403,34 +427,6 @@ impl CombineOps {
         let modulate = if modulate4x { 4 } else if modulate2x { 2 } else { 1 };
         Self { color: ColorOperation::from_byte(color), alpha: AlphaOperation::from_byte(alpha), invert_mask, modulate }
     }
-
-    /// `mask` `None` uses `a`'s alpha; subtract is `b` − `a`, add-with-mask is `b` + mask alpha × `a` (unverified).
-    pub fn texel(&self, a: [u8; 4], b: [u8; 4], mask: Option<[u8; 4]>) -> [u8; 4] {
-        let f = |c: u8| f32::from(c) / 255.0;
-        let mask_alpha = mask.map_or(a[3], |m| m[3]);
-        let alpha = f(if self.invert_mask { 255 - mask_alpha } else { mask_alpha });
-        let color = |i: usize| {
-            let (x, y) = (f(a[i]), f(b[i]));
-            match self.color {
-                ColorOperation::Material1 => x,
-                ColorOperation::Material2 => y,
-                ColorOperation::Multiply => x * y * f32::from(self.modulate.max(1)),
-                ColorOperation::Add => x + y,
-                ColorOperation::Subtract => y - x,
-                ColorOperation::AlphaBlendWithMask => x + (y - x) * alpha,
-                ColorOperation::AddWithMaskModulation => y + alpha * x,
-                ColorOperation::Mask | ColorOperation::Other => mask.map_or(x, |m| f(m[i])),
-            }
-        };
-        let out_alpha = match self.alpha {
-            AlphaOperation::Mask => alpha,
-            AlphaOperation::Multiply => f(a[3]) * f(b[3]),
-            AlphaOperation::Add => f(a[3]) + f(b[3]),
-            AlphaOperation::Material1 => f(a[3]),
-            AlphaOperation::Material2 => f(b[3]),
-        };
-        [color(0), color(1), color(2), out_alpha].map(p2_math::color_byte)
-    }
 }
 
 pub fn read_combiner<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src: Source<'a>, export: usize) -> Result<Combiner, Error> {
@@ -445,6 +441,38 @@ pub fn read_combiner<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src:
             object.bool("InvertMask"),
             [object.bool("Modulate2X"), object.bool("Modulate4X")],
         ),
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaterialSize {
+    Bitmap([u32; 2]),
+    /// The larger side of these references on each axis. 0 is no input.
+    Inputs([i32; 2]),
+}
+
+/// A Combiner's mask does not count.
+pub fn read_material_size<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src: Source<'a>, export: usize) -> Result<MaterialSize, Error> {
+    let object = objects.read(src, export)?;
+    let class = src.package.object_name(src.package.exports[export].class_index).and_then(MaterialClass::from_name);
+    let input = |name| object.reference_in(name, src.package);
+    Ok(match class {
+        Some(MaterialClass::Combiner) => MaterialSize::Inputs([input(MATERIAL1), input(MATERIAL2)]),
+        Some(MaterialClass::Shader) => {
+            let diffuse = input(DIFFUSE);
+            MaterialSize::Inputs([if diffuse == 0 { input(SELF_ILLUMINATION) } else { diffuse }, 0])
+        }
+        Some(class) if class.is_a(MaterialClass::Modifier) => MaterialSize::Inputs([input(MATERIAL), 0]),
+        Some(class) if class.is_a(MaterialClass::BitmapMaterial) => {
+            let declared = [U_SIZE, V_SIZE].map(|name| u32::try_from(object.int(name)).unwrap_or(0));
+            // A cubemap's own mip is an empty stand-in for its faces.
+            if declared == [0, 0] && class != MaterialClass::Cubemap {
+                MaterialSize::Bitmap(read_texture_size(objects, src, export)?.unwrap_or_default())
+            } else {
+                MaterialSize::Bitmap(declared)
+            }
+        }
+        _ => MaterialSize::Inputs([0; 2]),
     })
 }
 
@@ -493,11 +521,11 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
             MaterialKind::Combiner => {
                 if state.combiner.is_none() {
                     state.combiner = Some(current);
-                    state.combiner_uv = state.uv.len();
-                    state.combiner_uv_stream = state.uv_stream;
-                    state.combiner_env_map = state.env_map;
-                    state.combiner_color = state.color;
-                    state.opacity_override = state.opacity_override.filter(|held| held.diffuse.is_some());
+                    state.blending.get_or_insert(Blending::Opaque);
+                    if state.opacity.is_none() {
+                        state.begin_stages();
+                    }
+                    state.opacity_override = state.opacity_override.filter(|held| held.color_input.is_some());
                 }
                 state.coords_named = false;
             }
@@ -529,15 +557,13 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
             }
             MaterialKind::VertexColor => return Ok(BaseTexture::Color),
             MaterialKind::Shader => shader(current, &object, pkg, state),
-            MaterialKind::FinalBlend => final_blend(&object, state),
+            MaterialKind::FinalBlend if outer_chain => final_blend(&object, state),
             MaterialKind::ColorModifier => {
-                state.two_sided |= object.bool("RenderTwoSided");
-                state.color_blend |= object.bool("AlphaBlend");
                 if outer_chain {
+                    state.two_sided |= object.bool("RenderTwoSided");
+                    state.color_blend |= object.bool("AlphaBlend");
                     state.color_modifier = true;
                     state.color = Some(object.color(COLOR));
-                } else {
-                    state.multiply_color(object.color(COLOR));
                 }
                 &[MATERIAL]
             }
@@ -547,7 +573,7 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
                         material: object.reference_in(OPACITY, pkg),
                         own_coords: object.bool("bOverrideTexModifier"),
                         outer: false,
-                        diffuse: None,
+                        color_input: None,
                     });
                 }
                 &[MATERIAL]
@@ -558,7 +584,7 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
                 _ => &[MATERIAL1, MATERIAL2],
             },
             MaterialKind::WetTexture => &["SourceTexture"],
-            MaterialKind::MaterialSwitch | MaterialKind::Modifier => &[MATERIAL],
+            MaterialKind::MaterialSwitch | MaterialKind::Modifier | MaterialKind::FinalBlend => &[MATERIAL],
             MaterialKind::TexPanner
             | MaterialKind::TexRotator
             | MaterialKind::TexOscillator
@@ -589,28 +615,42 @@ fn read_fade(object: &ObjectProperties) -> Fade {
 fn texture_state(object: &ObjectProperties, pkg: &Package, state: &mut RenderState) {
     let flag = |name| object.bool(name);
     let detail = object.reference_in(DETAIL, pkg);
-    state.two_sided |= flag("bTwoSided");
-    if state.combiner.is_some() {
-        state.blending.get_or_insert(Blending::Opaque);
+    if state.combiner.is_some() || (state.final_blend.is_some() && state.static_light_1x.is_none()) {
         return;
     }
     if detail != 0 {
         state.detail.get_or_insert(DetailLayer { material: detail, scale: object.float(DETAIL_SCALE) });
     }
-    state.blending.get_or_insert(if flag("bAlphaTexture") {
-        Blending::Alpha
-    } else if flag("bMasked") {
-        state.alpha_ref.get_or_insert(127);
-        Blending::Masked
+    if state.static_light_1x.is_some() {
+        return;
+    }
+    if !state.color_modifier {
+        state.two_sided = flag("bTwoSided");
+    }
+    let (blending, alpha_ref) = if flag("bMasked") {
+        (Blending::Masked, Some(127))
+    } else if flag("bAlphaTexture") {
+        (Blending::Alpha, Some(0))
     } else {
-        Blending::Opaque
-    });
+        (Blending::Opaque, None)
+    };
+    state.blending = Some(blending);
+    state.alpha_ref = alpha_ref;
+    state.depth = alpha_ref.map(|_| Depth { write: true, test: true });
 }
 
 fn shader(shader: i32, object: &ObjectProperties, pkg: &Package, state: &mut RenderState) -> &'static [&'static str] {
     let (diffuse, detail, specular) = (object.reference_in(DIFFUSE, pkg), object.reference_in(DETAIL, pkg), object.reference_in("Specular", pkg));
-    state.two_sided |= object.bool(TWO_SIDED);
-    state.wireframe |= object.bool("Wireframe");
+    let (glow, mask) = (object.reference_in(SELF_ILLUMINATION, pkg), object.reference_in("SelfIlluminationMask", pkg));
+    let unlit = glow != 0 && mask == 0;
+    let color_input = if unlit { glow } else { diffuse };
+    if state.combiner.is_some() || state.static_light_1x.is_some() {
+        return if unlit { &[SELF_ILLUMINATION] } else { &[DIFFUSE, SELF_ILLUMINATION] };
+    }
+    if state.final_blend.is_none() {
+        state.two_sided |= object.bool(TWO_SIDED);
+    }
+    state.wireframe = object.bool("Wireframe");
     if detail != 0 {
         state.detail.get_or_insert(DetailLayer { material: detail, scale: object.float(DETAIL_SCALE) });
     }
@@ -618,19 +658,18 @@ fn shader(shader: i32, object: &ObjectProperties, pkg: &Package, state: &mut Ren
         let mask = object.reference_in("SpecularityMask", pkg);
         state.specular.get_or_insert(SpecularLayer { material: specular, mask, mask_is_diffuse: mask != 0 && mask == diffuse });
     }
-    let outermost = state.combiner.is_none() && state.static_light_1x.is_none();
     let (opacity, other_package) = match &mut state.opacity_override {
-        _ if !outermost => (0, false),
         Some(held) => {
-            held.diffuse = Some(diffuse);
+            held.color_input = Some(color_input);
             (held.material, held.outer)
         }
         None => (object.reference_in(OPACITY, pkg), false),
     };
+    state.shader_opacity = opacity != 0;
     // Equal references of two packages can name different objects.
-    if opacity != 0 && (other_package || opacity != diffuse) {
-        state.opacity = Some(OpacityLayer { material: opacity, outer_alpha: state.color.map_or(255, |color| color[3]), shader, diffuse });
-        (state.combiner_uv, state.combiner_uv_stream) = (state.uv.len(), state.uv_stream);
+    if opacity != 0 && (other_package || opacity != color_input) {
+        state.opacity = Some(OpacityLayer { material: opacity, outer_alpha: state.color.map_or(255, |color| color[3]), shader, color_input, plain_coords: state.plain_coords() });
+        state.begin_stages();
     }
     let output = OutputBlending::from_byte(object.byte("OutputBlending"));
     let blending = match output {
@@ -638,22 +677,22 @@ fn shader(shader: i32, object: &ObjectProperties, pkg: &Package, state: &mut Ren
         OutputBlending::Normal => Blending::Opaque,
         OutputBlending::Masked => Blending::Masked,
         OutputBlending::Modulate | OutputBlending::Darken => Blending::Modulate,
-        OutputBlending::Translucent | OutputBlending::Brighten => Blending::Additive,
+        OutputBlending::Translucent => Blending::Additive,
+        OutputBlending::Brighten => Blending::Brighten,
         OutputBlending::Invisible => Blending::Invisible,
     };
     if state.blending.is_none() {
         state.blending = Some(blending);
         state.darken = output == OutputBlending::Darken;
     }
-    let (glow, mask) = (object.reference_in(SELF_ILLUMINATION, pkg), object.reference_in("SelfIlluminationMask", pkg));
-    let lit_combiner = diffuse != 0 && opacity == 0 && !(glow != 0 && mask == 0) && state.combiner.is_none();
-    state.static_light_1x.get_or_insert(lit_combiner && !object.bool(MODULATE_STATIC_LIGHTING_2X));
-    if glow != 0 && mask == 0 {
+    let lit_combiner = diffuse != 0 && opacity == 0 && !unlit;
+    state.static_light_1x = Some(lit_combiner && !object.bool(MODULATE_STATIC_LIGHTING_2X));
+    if unlit {
         state.unlit = true;
         &[SELF_ILLUMINATION]
     } else {
         if glow != 0 && diffuse != 0 {
-            state.glow.get_or_insert(GlowLayer { material: glow, mask });
+            state.glow.get_or_insert(GlowLayer { diffuse, material: glow, mask });
         }
         &[DIFFUSE, SELF_ILLUMINATION]
     }
@@ -662,21 +701,18 @@ fn shader(shader: i32, object: &ObjectProperties, pkg: &Package, state: &mut Ren
 fn final_blend(object: &ObjectProperties, state: &mut RenderState) -> &'static [&'static str] {
     let alpha_ref = object.bool("AlphaTest").then(|| object.byte("AlphaRef"));
     // Each inner FinalBlend replaces the previous pass as a unit.
-    if state.final_blend.is_some() {
-        state.blending = None;
-        state.two_sided = false;
-    }
-    state.two_sided |= object.bool(TWO_SIDED);
+    state.two_sided = object.bool(TWO_SIDED);
     state.alpha_ref = alpha_ref;
     let frame_buffer = FrameBufferBlending::from_byte(object.byte("FrameBufferBlending"));
     state.final_blend = Some(FinalBlend { blending: frame_buffer, alpha_ref });
     state.depth = Some(Depth { write: object.bool("ZWrite"), test: object.bool("ZTest") });
-    state.blending.get_or_insert(match frame_buffer {
+    state.blending = Some(match frame_buffer {
         FrameBufferBlending::Overwrite if alpha_ref.is_some() => Blending::Masked,
         FrameBufferBlending::Overwrite => Blending::Opaque,
         FrameBufferBlending::Modulate | FrameBufferBlending::Darken => Blending::Modulate,
         FrameBufferBlending::AlphaBlend | FrameBufferBlending::AlphaModulate => Blending::Alpha,
-        FrameBufferBlending::Translucent | FrameBufferBlending::Brighten => Blending::Additive,
+        FrameBufferBlending::Translucent => Blending::Additive,
+        FrameBufferBlending::Brighten => Blending::Brighten,
         FrameBufferBlending::Invisible => Blending::Invisible,
     });
     &[MATERIAL]
@@ -743,6 +779,31 @@ fn tex_modifier(class: MaterialKind, object: &ObjectProperties, state: &mut Rend
 }
 
 impl RenderState {
+    /// Colour modifiers can turn an overwrite into an alpha blend. The alpha test stays separate.
+    pub fn frame_blend(&self) -> FrameBufferBlending {
+        let blend = self.final_blend.map_or_else(|| match self.blending.unwrap_or(Blending::Opaque) {
+            Blending::Opaque | Blending::Masked => FrameBufferBlending::Overwrite,
+            Blending::Alpha => FrameBufferBlending::AlphaBlend,
+            Blending::Additive => FrameBufferBlending::Translucent,
+            Blending::Brighten => FrameBufferBlending::Brighten,
+            Blending::Modulate if self.darken => FrameBufferBlending::Darken,
+            Blending::Modulate => FrameBufferBlending::Modulate,
+            Blending::Invisible => FrameBufferBlending::Invisible,
+        }, |pass| pass.blending);
+        if self.color_blend && blend == FrameBufferBlending::Overwrite { FrameBufferBlending::AlphaBlend } else { blend }
+    }
+
+    pub fn plain_coords(&self) -> bool {
+        self.coords_named == self.uv_stream.is_some() && !self.uv.iter().any(|modifier| matches!(modifier, UvModifier::Projected { .. }))
+    }
+
+    fn begin_stages(&mut self) {
+        self.combiner_uv = self.uv.len();
+        self.combiner_uv_stream = self.uv_stream;
+        self.combiner_env_map = self.env_map;
+        self.combiner_color = self.color;
+    }
+
     pub fn multiply_color(&mut self, color: [u8; 4]) {
         let current = self.color.unwrap_or([255; 4]);
         self.color = Some(std::array::from_fn(|i| p2_math::mul_byte_round(current[i], color[i])));

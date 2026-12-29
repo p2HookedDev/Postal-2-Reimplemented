@@ -23,12 +23,10 @@ struct TerrainSurface<'a> {
 
 struct DrawnLayer {
     index: usize,
-    image: Handle<Image>,
+    material: MaterialImages,
     uvs: Vec<[f32; 2]>,
     alpha_map: Handle<Image>,
     alpha: Vec<f32>,
-    glow: Option<Handle<Image>>,
-    shader_layers: crate::world::shader_layers::Layers,
     matrix: [[f32; 4]; 4],
 }
 
@@ -55,13 +53,11 @@ fn terrain_layers(
         let Some((width, height, alpha)) = map.and_then(|parsed| layer_alpha(&parsed.texture, parsed.palette.as_deref())) else {
             continue;
         };
-        let Some(found) = cache.images(game, t, id, layer.texture) else { continue };
-        let shader_layers = found.layers();
-        let MaterialImages { image, glow, .. } = found;
+        let Some(material) = cache.images(game, t, id, layer.texture) else { continue };
         let per_vertex = surface.alpha_uvs.iter().map(|&uv| filtered_alpha_reach(&alpha, (width as usize, height as usize), uv)).collect();
         let alpha_map = t.add_image(alpha_map_image(width, height, &alpha));
         let uvs = surface.terrain.layer_uvs(layer);
-        layers.push(DrawnLayer { index, image, uvs, alpha_map, alpha: per_vertex, glow, shader_layers, matrix: layer.matrix });
+        layers.push(DrawnLayer { index, material, uvs, alpha_map, alpha: per_vertex, matrix: layer.matrix });
     }
     layers
 }
@@ -84,12 +80,15 @@ fn sector_sections(
     in_sky: bool,
 ) -> (Vec<SectionView>, Vec<Handle<Mesh>>) {
     let TerrainSurface { terrain, normals, alpha_uvs, lighting } = *surface;
-    let shader_layers = drawn.iter().any(|layer| {
-        let shader = &layer.shader_layers;
-        layer.glow.is_some() || shader.detail.is_some() || shader.specular.is_some() || shader.flat_specular.is_some() || shader.stages.is_some()
+    // The shared terrain pass has a fixed matrix and one lighting equation per sector.
+    let separate = drawn.iter().any(|layer| {
+        let material = &layer.material;
+        let state = &material.state;
+        material.glow.is_some() || material.detail.is_some() || material.specular.is_some() || material.stages.is_some()
+            || !state.uv.is_empty() || state.unlit || state.color.is_some() || state.fade.is_some()
     });
     let mut handles = Vec::new();
-    let mut section = |t: &mut PendingAssets, mut mesh: Mesh, alpha_mode: AlphaMode, texture: &Handle<Image>| {
+    let mut section = |t: &mut PendingAssets, mut mesh: Mesh, alpha_mode: AlphaMode, material: MaterialImages| {
         if !in_sky {
             keep_for_relighting(&mut mesh);
         }
@@ -97,39 +96,27 @@ fn sector_sections(
         let mesh = t.add_mesh(mesh);
         handles.push(mesh.clone());
         SectionView {
-            mesh,
-            texture: Some(texture.clone()),
             alpha_mode,
             no_scene_lights: true,
             fullbright: false,
-            glow: None,
-            layers: Default::default(),
-            lightmap: None,
             two_sided: false,
-            uv: Vec::new(),
-            skin: None,
-            tint: [1.0; 4],
-            alpha_map: None,
-            terrain: Vec::new(),
             chunks,
-            world_pass: crate::world::scene::WorldPassUse::Drawn,
-            bsp_node: None,
-            source: crate::world::scene::SectionSource::Other,
-            terrain_layer: None,
+            ..SectionView::textured(mesh, Some(material))
         }
     };
     let sector_vertices = p2_bevy_assets::SectorVertices::new(triangles, terrain.vertices.len());
-    let sections: Vec<SectionView> = if crate::world::terrain_material::one_pass(drawn.len(), shader_layers) {
+    let sections: Vec<SectionView> = if crate::world::terrain_material::one_pass(drawn.len(), separate) {
         let mesh = terrain_layer_mesh(&terrain.vertices, normals, &sector_vertices, &[], alpha_uvs, lighting, None);
         let terrain_layers = drawn
             .iter()
             .map(|layer| crate::world::terrain_material::TerrainPassLayer {
-                texture: layer.image.clone(),
+                texture: layer.material.image.clone(),
                 alpha_map: layer.alpha_map.clone(),
                 matrix: layer.matrix,
             })
             .collect();
-        vec![SectionView { terrain: terrain_layers, ..section(t, mesh, AlphaMode::Opaque, &drawn[0].image) }]
+        let base = MaterialImages { image: drawn[0].material.image.clone(), ..Default::default() };
+        vec![SectionView { terrain: terrain_layers, ..section(t, mesh, AlphaMode::Opaque, base) }]
     } else {
         let mut first = true;
         drawn
@@ -139,11 +126,9 @@ fn sector_sections(
                 let mesh =
                     terrain_layer_mesh(&terrain.vertices, normals, &sector_vertices, &layer.uvs, alpha_uvs, lighting, Some(layer.alpha.as_slice()));
                 SectionView {
-                    glow: layer.glow.clone(),
-                    layers: layer.shader_layers.clone(),
                     alpha_map: Some(layer.alpha_map.clone()),
                     terrain_layer: (!opaque).then_some(layer.index as u32),
-                    ..section(t, mesh, if opaque { AlphaMode::Opaque } else { AlphaMode::Blend }, &layer.image)
+                    ..section(t, mesh, if opaque { AlphaMode::Opaque } else { AlphaMode::Blend }, layer.material.clone())
                 }
             })
             .collect()

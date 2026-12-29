@@ -1,45 +1,8 @@
 use super::*;
 
-fn unit(color: [u8; 4]) -> [f32; 4] {
-    color.map(|c| f32::from(c) / 255.0)
-}
-
 fn evaluate<T>(program: &StageProgram<T>, texels: &[[f32; 4]], diffuse: [f32; 4]) -> [f32; 4] {
-    let factor = unit(program.factor.unwrap_or([255; 4]));
-    let mut current = diffuse;
-    for (stage, texel) in program.stages.iter().zip(texels.iter().copied().chain(std::iter::repeat([1.0; 4]))) {
-        let read = |arg: Arg, channel: usize| {
-            let value = match arg.source {
-                Source::Current => current[channel],
-                Source::Texture => texel[channel],
-                Source::Diffuse => diffuse[channel],
-                Source::Factor => factor[channel],
-            };
-            if arg.complement { 1.0 - value } else { value }
-        };
-        let alpha_of = |arg: Arg| read(arg, 3);
-        let apply = |combine: Combine, channel: usize| {
-            let (a, b) = (read(combine.arg1, channel), read(combine.arg2, channel));
-            let blend = |alpha: f32| a * alpha + b * (1.0 - alpha);
-            let value = match combine.op {
-                StageOp::SelectArg1 => a,
-                StageOp::SelectArg2 => b,
-                StageOp::Modulate => a * b,
-                StageOp::Modulate2X => a * b * 2.0,
-                StageOp::Modulate4X => a * b * 4.0,
-                StageOp::Add => a + b,
-                StageOp::Subtract => a - b,
-                StageOp::BlendDiffuseAlpha => blend(diffuse[3]),
-                StageOp::BlendTextureAlpha => blend(texel[3]),
-                StageOp::BlendFactorAlpha => blend(factor[3]),
-                StageOp::BlendCurrentAlpha => blend(current[3]),
-                StageOp::ModulateAlphaAddColor => a + alpha_of(combine.arg1) * b,
-            };
-            value.clamp(0.0, 1.0)
-        };
-        current = [apply(stage.color, 0), apply(stage.color, 1), apply(stage.color, 2), apply(stage.alpha, 3)];
-    }
-    current
+    let mut bound = program.stages.iter().enumerate().filter_map(|(i, stage)| stage.texture.as_ref().map(|_| texels[i]));
+    program.evaluate(diffuse, |_| bound.next().unwrap())
 }
 
 fn ops(color: ColorOperation, alpha: AlphaOperation) -> CombineOps {
@@ -184,4 +147,68 @@ fn a_missing_material2_draws_material1_alone() {
     let program = stage_program(&node(Input::Bitmap("a"), Input::Missing, Mask::None, ops(ColorOperation::Material1, AlphaOperation::Add))).unwrap();
     assert_eq!(textures(&program), [Some("a")]);
     assert!(close(evaluate(&program, &[A], [1.0, 1.0, 1.0, 0.5]), [0.2, 0.4, 0.6, 0.75]));
+}
+
+#[test]
+fn an_opacity_replaces_the_alpha_a_masked_blend_has_already_read() {
+    let blend = ops(ColorOperation::AlphaBlendWithMask, AlphaOperation::Mask);
+    let program = stage_program(&node(Input::Bitmap("a"), Input::Bitmap("b"), Mask::Other(Input::Bitmap("m")), blend)).unwrap();
+    let texels = [A, [0.0, 0.0, 0.0, 0.25], B, [0.9, 0.8, 0.7, 0.6]];
+    for (opacity, last, alpha) in [(Input::Bitmap("o"), Some("o"), 0.6), (Input::Constant([9, 8, 7, 51]), None, 0.2)] {
+        let faded = program.clone().with_opacity(opacity).unwrap();
+        assert_eq!(textures(&faded), [Some("a"), Some("m"), Some("b"), last]);
+        for diffuse in [WHITE, [0.5; 4]] {
+            let out = evaluate(&faded, &texels, diffuse);
+            assert!(close(out, [0.275, 0.425, 0.575, alpha]), "{last:?}: {out:?}");
+        }
+    }
+}
+
+#[test]
+fn an_opacity_shares_the_one_constant_with_the_combiner() {
+    const TINT: [u8; 4] = [51, 102, 255, 204];
+    let multiply = ops(ColorOperation::Multiply, AlphaOperation::Multiply);
+    let tinted = stage_program(&node(Input::Bitmap("a"), Input::Constant(TINT), Mask::None, multiply)).unwrap();
+    for (opacity, alpha) in [(Input::Bitmap("o"), 0.75), (Input::Constant(TINT), 0.8)] {
+        let faded = tinted.clone().with_opacity(opacity).unwrap();
+        assert_eq!(faded.factor, Some(TINT));
+        let out = evaluate(&faded, &[WHITE, A, B], WHITE);
+        assert!(close(out, [0.04, 0.16, 0.6, alpha]), "{out:?}");
+    }
+    assert_eq!(tinted.with_opacity(Input::Constant([51, 102, 255, 203])), Err(CombinerError::SecondConstant));
+}
+
+#[test]
+fn a_zero_pass_factor_can_be_replaced_and_all_stages_see_the_new_colour() {
+    const REPLACEMENT: [u8; 4] = [255, 0, 0, 51];
+    let multiply = ops(ColorOperation::Multiply, AlphaOperation::Mask);
+    for mask in [Mask::None, Mask::Other(Input::Constant(REPLACEMENT))] {
+        let first = node(Input::Constant([0; 4]), Input::Bitmap("a"), mask, multiply);
+        let program = stage_program(&first).unwrap().with_opacity(Input::Constant(REPLACEMENT)).unwrap();
+        assert_eq!(program.factor, Some(REPLACEMENT));
+        assert!(close(evaluate(&program, &[WHITE, A], WHITE), [0.2, 0.0, 0.0, 0.2]));
+    }
+    let used = node(Input::Constant([1, 0, 0, 0]), Input::Bitmap("a"), Mask::None, multiply);
+    let program = stage_program(&used).unwrap();
+    assert_eq!(program.with_opacity(Input::Constant(REPLACEMENT)), Err(CombinerError::SecondConstant));
+}
+
+#[test]
+fn an_opacity_needs_a_free_stage() {
+    let stage = Stage { texture: Some("a"), color: Combine::PASS, alpha: Combine::PASS };
+    for opacity in [Input::Bitmap("o"), Input::Constant([255; 4])] {
+        let after = |count: usize| StageProgram { stages: vec![stage.clone(); count], factor: None }.with_opacity(opacity.clone());
+        assert_eq!(after(MAX_STAGES - 1).unwrap().stages.len(), MAX_STAGES);
+        assert_eq!(after(MAX_STAGES), Err(CombinerError::NoStagesLeft));
+    }
+}
+
+#[test]
+fn an_opacity_is_a_bitmap_or_a_constant() {
+    let plain = ops(ColorOperation::Material1, AlphaOperation::Mask);
+    let inner = node(Input::Bitmap("a"), Input::Missing, Mask::None, plain);
+    let program = stage_program(&inner).unwrap();
+    for opacity in [Input::VertexColor, Input::Combiner(Box::new(inner)), Input::Unsupported, Input::Missing] {
+        assert_eq!(program.clone().with_opacity(opacity), Err(CombinerError::Unsupported));
+    }
 }

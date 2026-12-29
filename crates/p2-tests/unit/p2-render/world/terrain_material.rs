@@ -10,6 +10,16 @@ fn sectors_past_the_layer_limit_or_with_shader_layers_keep_their_passes() {
 }
 
 #[test]
+fn terrain_coverage_takes_the_place_of_the_material_blend() {
+    let mut layers = Layers::default();
+    layers.pass.blend = Some(p2_assets::FrameBufferBlending::AlphaModulate);
+    layers.pass.depth_write = Some(false);
+    let key = SkyKey::from(&TerrainLayer::new(Handle::default(), &layers));
+    assert_eq!(key.pass.blend, None);
+    assert_eq!(key.pass.depth_write, Some(false));
+}
+
+#[test]
 fn the_uv_rows_give_the_cpu_layer_uv() {
     let matrix = [[0.01, 0.002, 0.0, 0.0], [-0.003, 0.02, 0.0, 0.0], [0.004, -0.005, 0.0, 0.0], [0.25, -0.75, 0.0, 1.0]];
     let center = Vec3::new(1200.0, -300.0, 4500.0);

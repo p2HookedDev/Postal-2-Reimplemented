@@ -10,6 +10,7 @@ use p2_assets::{Model, ModelPolygon, poly_flags};
 use p2_bevy_assets::{TextureDecode, model_polygons_to_mesh, texture_image, to_bevy};
 use p2_bevy_assets::library::Game;
 use p2_package::PackageId;
+use rustc_hash::FxHashMap;
 use super::{MaterialCache, PendingAssets, SceneAssets};
 use super::static_meshes::grid_cell;
 use crate::lighting::lamps::grid::{ShadowSurface, chart_polygons};
@@ -103,6 +104,7 @@ pub fn bsp_models(
     let (mut textured, mut lit) = (0, 0);
     let (mut models, mut sky_models) = (Vec::new(), Vec::new());
     let mut masked_casters = Vec::new();
+    let mut sizes: FxHashMap<i32, UVec2> = FxHashMap::default();
     for (BspKey { in_sky, material, atlas, flags, zones, .. }, polygons) in groups {
         let (in_sky, material, atlas, flags) = (*in_sky, *material, *atlas, *flags);
         let mut found = cache.images(game, t, id, material);
@@ -116,9 +118,11 @@ pub fn bsp_models(
         });
         let unlit = flags & poly_flags::UNLIT != 0;
         let lightmap = atlas.and_then(|atlas| atlases.get(atlas).cloned().flatten()).filter(|_| !unlit);
-        let reads_grid = !in_sky && lightmap.is_some() && !found.as_ref().is_some_and(|found| found.state.unlit);
+        let reads_grid = !in_sky && lightmap.is_some() && !found.as_ref().is_some_and(MaterialImages::fixed_unlit);
         lit += polygons.len() * usize::from(lightmap.is_some());
-        let size = found.as_ref().and_then(|found| t.image_size(&found.image)).unwrap_or(UVec2::splat(128));
+        let size = *sizes.entry(material).or_insert_with(|| {
+            game.material_size(id, material).map(UVec2::from_array).or_else(|| t.image_size(&found.as_ref()?.image)).unwrap_or(UVec2::splat(128))
+        });
         let scale = [1.0 / size.x.max(1) as f32, 1.0 / size.y.max(1) as f32];
         let sorted = found.as_ref().is_some_and(|found| !matches!(crate::world::scene::alpha_mode(&found.state), AlphaMode::Opaque | AlphaMode::Mask(_)));
         let mut parts: BTreeMap<Option<usize>, Vec<_>> = BTreeMap::new();

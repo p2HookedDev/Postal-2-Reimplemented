@@ -1,7 +1,15 @@
 use p2_package::{Package, Reader};
-use p2_script::{PropertyKind, ScriptObject, read_export};
+use p2_script::{Objects, PropertyKind, Resolve, ScriptObject, Source, StoredValue, read_export};
 
 use super::*;
+
+struct NoImports;
+
+impl Resolve for NoImports {
+    fn resolve_import(&self, _: &Package, _: usize) -> Option<(Source<'_>, usize)> {
+        None
+    }
+}
 
 #[test]
 fn written_compact_reads_back() {
@@ -53,6 +61,100 @@ fn a_color_is_tagged_with_its_struct_name_and_stored_blue_first() {
     assert_eq!((tag.kind, tag.size), (Some(TagKind::Struct), 4));
     assert_eq!(tag.struct_name.map(|name| package.name(name)), Some("Color"));
     assert_eq!(r.bytes(tag.size).unwrap(), [3, 2, 1, 4]);
+}
+
+#[test]
+fn indexed_references_fill_their_own_elements_and_leave_the_next_tag_readable() {
+    let mut builder = PackageBuilder::new("Fixture");
+    let class = builder.class("Cubemap", None);
+    let faces = builder.property(class, "Faces", PropertyType::Object, 0);
+    builder.array_dim(faces, 6);
+    builder.int_property(class, "Count", 0);
+    let object = builder.object(class, "Sky");
+    let references = [63, 64, -1, -64, 8192, -8192];
+    for (index, reference) in (0..).zip(references) {
+        builder.default_object_at(object, "Faces", index, reference);
+    }
+    builder.default_int(object, "Count", 3);
+    let bytes = builder.bytes();
+    let package = Package::parse(&bytes).unwrap();
+
+    let read = Objects::new(&NoImports).read(Source { package: &package, data: &bytes }, object as usize - 1).unwrap();
+    assert!(read.saved.properties.skipped.is_empty());
+    for (index, reference) in (0..).zip(references) {
+        assert_eq!(read.get("Faces", index).map(|(_, value)| value), Some(&StoredValue::Object(reference)), "{index}");
+    }
+    assert_eq!(read.int("Count"), 3);
+}
+
+#[test]
+fn the_first_element_has_a_plain_tag_and_the_highest_index_takes_one_byte() {
+    let mut builder = PackageBuilder::new("Fixture");
+    let class = builder.class("Cubemap", None);
+    let [plain, first, last] = ["Plain", "First", "Last"].map(|name| builder.object(class, name));
+    builder.default_value(plain, "Faces", DefaultValue::Object(-64));
+    builder.default_object_at(first, "Faces", 0, -64);
+    builder.default_object_at(last, "Faces", 127, -64);
+    let bytes = builder.bytes();
+    let package = Package::parse(&bytes).unwrap();
+    let saved = |reference: i32| {
+        let mut r = package.export_reader(&bytes, &package.exports[reference as usize - 1]).unwrap();
+        let tag = package.read_tag(&mut r).unwrap().unwrap();
+        assert_eq!((package.name(tag.name), tag.kind, tag.size), ("Faces", Some(TagKind::Object), 2));
+        assert_eq!(r.compact().unwrap(), -64);
+        assert!(package.read_tag(&mut r).unwrap().is_none());
+        assert!(r.at_end());
+        (tag.array_index, package.exports[reference as usize - 1].serial_size)
+    };
+    let (_, plain_size) = saved(plain);
+    assert_eq!(saved(first), (0, plain_size));
+    assert_eq!(saved(last), (127, plain_size + 1));
+}
+
+#[test]
+#[should_panic(expected = "array index 128 does not fit one byte")]
+fn an_index_that_needs_two_bytes_is_refused() {
+    let mut builder = PackageBuilder::new("Fixture");
+    let class = builder.class("Cubemap", None);
+    builder.default_object_at(class, "Faces", 128, 1);
+}
+
+#[test]
+fn a_palette_keeps_its_colors_and_tags_apart_from_the_texture_that_names_it() {
+    let mut builder = PackageBuilder::new("Fixture");
+    let [palette_class, texture_class] = ["Palette", "Texture"].map(|class| builder.class(class, None));
+    let colors: Vec<[u8; 4]> = (0..=255).map(|i| [i, 255 - i, i / 2, 200]).collect();
+    let palette = builder.palette(palette_class, "Ramp", colors.clone());
+    let texture = builder.texture(texture_class, "Wall", vec![([2, 1], vec![7, 9])]);
+    builder.default_value(texture, "Palette", DefaultValue::Object(palette));
+    builder.default_int(palette, "Count", 3);
+    let bare = builder.palette(palette_class, "Bare", Vec::new());
+    let bytes = builder.bytes();
+    let package = Package::parse(&bytes).unwrap();
+    let export = |reference: i32| &package.exports[reference as usize - 1];
+
+    for (reference, colors) in [(palette, colors), (bare, Vec::new())] {
+        let mut r = package.native_reader(&bytes, export(reference)).unwrap();
+        assert_eq!(r.count().unwrap(), colors.len());
+        for color in colors {
+            assert_eq!(r.array::<4>().unwrap(), color);
+        }
+        assert!(r.at_end());
+    }
+
+    let mut r = package.export_reader(&bytes, export(palette)).unwrap();
+    let tag = package.read_tag(&mut r).unwrap().unwrap();
+    assert_eq!((package.name(tag.name), tag.kind), ("Count", Some(TagKind::Int)));
+
+    let mut r = package.export_reader(&bytes, export(texture)).unwrap();
+    let tag = package.read_tag(&mut r).unwrap().unwrap();
+    assert_eq!((package.name(tag.name), tag.kind), ("Palette", Some(TagKind::Object)));
+    assert_eq!(r.compact().unwrap(), palette);
+    assert!(package.read_tag(&mut r).unwrap().is_none());
+    assert_eq!(r.count().unwrap(), 1);
+    r.u32().unwrap();
+    let size = r.count().unwrap();
+    assert_eq!(r.bytes(size).unwrap(), [7, 9]);
 }
 
 #[test]

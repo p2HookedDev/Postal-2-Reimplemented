@@ -209,7 +209,9 @@ impl From<&TerrainLayer> for ShaderLayers {
 
 impl From<&TerrainLayer> for SkyKey {
     fn from(extension: &TerrainLayer) -> Self {
-        Self { pass: extension.pass, ..Self::of_layers(extension.sky, extension.modern, &extension.layers) }
+        let mut pass = extension.pass;
+        pass.blend = None;
+        Self { pass, ..Self::of_layers(extension.sky, extension.modern, &extension.layers) }
     }
 }
 

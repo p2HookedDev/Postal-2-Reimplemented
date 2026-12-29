@@ -3,7 +3,7 @@ import package::p2_render::modern_base::LUMINANCE;
 import bevy_pbr::render::pbr_types::PbrInput;
 import package::p2_render::color::to_display;
 import package::p2_render::color::to_linear;
-import package::p2_render::decal_walk::{DRY_MASK, DRY_SHIFT, DRY_TINT, DecalList, DecalWalk, FADE_MASK, FADE_SHIFT, FB_ALPHA_BLEND, FB_ALPHA_MODULATE, FB_BRIGHTEN, FB_DARKEN, FB_LIQUID, FB_MODULATE, FB_OVERWRITE, FB_TRANSLUCENT, PB_ADD, PB_ALPHA_BLEND, PB_MODULATE, PROJECTOR, WOUND, decal_texel, decal_walk, next_decal, projector_texel};
+import package::p2_render::decal_walk::{DRY_MASK, DRY_SHIFT, DRY_TINT, DecalList, DecalWalk, FADE_MASK, FADE_SHIFT, FB_ALPHA_BLEND, FB_ALPHA_MODULATE, FB_BRIGHTEN, FB_DARKEN, FB_LIQUID, FB_MODULATE, FB_OVERWRITE, FB_TRANSLUCENT, PB_ADD, PB_ALPHA_BLEND, PB_MODULATE, PROJECTOR, WOUND, decal_texel, decal_walk, next_decal, projector_texel, projector_uv};
 import bevy_pbr::render::mesh_view_bindings::view;
 
 const SINK_OF_WIDTH: f32 = 0.15;
@@ -27,8 +27,8 @@ fn sunk_uv(walk: DecalWalk) -> vec2<f32> {
     let ray = normalize(walk.world_position - view.world_position.xyz);
     let facing = max(-dot(ray, normalize(walk.axis)), SINK_LEAST_FACING);
     let slide = vec2(dot(ray, walk.u_axis), -dot(ray, walk.v_axis)) * SINK_OF_WIDTH / (length(walk.u_axis) * facing);
-    let first = sink(walk.tag, decal_texel(walk.base_color_texture_index, walk.uv));
-    let second = sink(walk.tag, decal_texel(walk.base_color_texture_index, walk.uv + slide * first));
+    let first = sink(walk.tag, decal_texel(walk.base_color_texture_index, projector_uv(walk, walk.uv)));
+    let second = sink(walk.tag, decal_texel(walk.base_color_texture_index, projector_uv(walk, walk.uv + slide * first)));
     return clamp(walk.uv + slide * 0.5 * (first + second), vec2(0.0), vec2(1.0));
 }
 
@@ -55,7 +55,7 @@ fn project(pbr_input: PbrInput, list: DecalList, texture: vec3<f32>, color: vec4
         if relief {
             uv = sunk_uv(walk);
         }
-        var texel = projector_texel(pbr_input, walk.tag, walk.base_color_texture_index, walk.axis, uv, surface);
+        var texel = projector_texel(pbr_input, walk.tag, walk.base_color_texture_index, walk.axis, projector_uv(walk, uv), surface);
         if texel.a < 0.0 {
             continue;
         }

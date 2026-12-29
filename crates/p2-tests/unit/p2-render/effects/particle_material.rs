@@ -162,6 +162,56 @@ fn sprite_blend_follows_retail_order() {
 }
 
 #[test]
+fn the_actor_style_only_wraps_a_texture_and_masked_sprites_write_depth() {
+    use super::SpriteSource;
+    use p2_assets::{Depth, FinalBlend, FrameBufferBlending, RenderState};
+
+    let draw = |source: SpriteSource| source.draw(Handle::default(), Some(ERenderStyle::Masked));
+    let masked = draw(SpriteSource::Texture(Some(Blending::Alpha)));
+    assert_eq!(masked.style, DrawStyle::Regular);
+    assert_eq!(masked.depth, ParticleDepth { test: true, write: true });
+    assert_eq!((masked.params.alpha_test, masked.params.alpha_ref), (1, 127.0 / 255.0));
+    let film = SpriteSource::Texture(Some(Blending::Alpha)).draw(Handle::default(), Some(ERenderStyle::Translucent));
+    assert_eq!(film.style, DrawStyle::AlphaBlend);
+    assert_eq!(film.depth, ParticleDepth::TESTED);
+    assert_eq!((film.params.alpha_test, film.params.alpha_ref), (1, 0.0));
+
+    let mut keys = std::collections::HashSet::new();
+    for (mode, style) in [
+        (FrameBufferBlending::Overwrite, DrawStyle::Regular),
+        (FrameBufferBlending::Modulate, DrawStyle::Modulated),
+        (FrameBufferBlending::AlphaBlend, DrawStyle::AlphaBlend),
+        (FrameBufferBlending::AlphaModulate, DrawStyle::AlphaModulate),
+        (FrameBufferBlending::Translucent, DrawStyle::Translucent),
+        (FrameBufferBlending::Darken, DrawStyle::Darken),
+        (FrameBufferBlending::Brighten, DrawStyle::Brighten),
+    ] {
+        for alpha_ref in [None, Some(0), Some(219)] {
+            let state = RenderState {
+                final_blend: Some(FinalBlend { blending: mode, alpha_ref }),
+                depth: Some(Depth { test: false, write: true }),
+                ..RenderState::default()
+            };
+            let material = draw(SpriteSource::material(&state).unwrap());
+            assert_eq!(material.style, style);
+            assert_eq!(material.depth, ParticleDepth { test: false, write: true });
+            assert_eq!(material.params.alpha_test, u32::from(alpha_ref.is_some()));
+            assert_eq!(material.params.alpha_ref, f32::from(alpha_ref.unwrap_or(0)) / 255.0);
+            assert!(keys.insert(material.shared_key()));
+        }
+    }
+    let cut = RenderState { blending: Some(Blending::Masked), color_blend: true, ..Default::default() };
+    let tinted = draw(SpriteSource::material(&cut).unwrap());
+    assert_eq!(tinted.style, DrawStyle::AlphaBlend);
+    assert_eq!(tinted.params.alpha_ref, 127.0 / 255.0);
+    assert!(tinted.depth.write);
+    let dark = RenderState { blending: Some(Blending::Modulate), darken: true, ..Default::default() };
+    assert_eq!(draw(SpriteSource::material(&dark).unwrap()).style, DrawStyle::Darken);
+    let invisible = RenderState { blending: Some(Blending::Invisible), ..Default::default() };
+    assert!(SpriteSource::material(&invisible).is_none());
+}
+
+#[test]
 fn rust_structs_match_the_shader_structs() {
     use crate::gpu::shader_layouts::shader_layout;
     shader_layout!(super::ParticleParams as "Params" in super::FILE, { style, alpha_ref, alpha_test, blend_frames, fogged, soft, lit, uv });

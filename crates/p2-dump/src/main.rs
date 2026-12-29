@@ -1022,7 +1022,7 @@ impl Packages {
             let Some(exp) = pkg.exports.get(slot - 1) else { break };
             let object = Objects::new(loader).read(Source { package: pkg, data }, slot - 1).ok();
             let flag = |name| object.as_ref().is_some_and(|object| object.bool(name));
-            let blend = if flag("bAlphaTexture") { "(alpha)" } else if flag("bMasked") { "(masked)" } else { "" };
+            let blend = if flag("bMasked") { "(masked)" } else if flag("bAlphaTexture") { "(alpha)" } else { "" };
             classes.push(format!("{}{blend}", object_name(pkg, exp.class_index)));
             match object.and_then(|object| object.object_in(MATERIAL, pkg)) {
                 Some(next) => index = next,

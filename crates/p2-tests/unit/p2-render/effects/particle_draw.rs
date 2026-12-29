@@ -1,9 +1,9 @@
 use super::*;
 use bevy::app::Update;
 use bevy::material::AlphaMode;
-use crate::world::scene::SectionView;
-use crate::world::shader_layers::PassState;
-use crate::world::view::SectionMaterial;
+use p2_assets::{Blending, Depth, FinalBlend, FrameBufferBlending, RenderState};
+use crate::world::scene::{MaterialImages, SectionView};
+use crate::world::view::{SectionMaterial, SwitchedLook, restyle_switched};
 
 #[test]
 fn the_born_are_made_once_and_their_draw_state_goes_with_their_parent() {
@@ -187,6 +187,31 @@ fn a_mesh_emitter_off_its_mesh_blend_mode_blends_each_section_as_a_sprite_of_its
     assert!(matches!(section.shape, ParticleShape::MeshSection { .. }));
 }
 
+#[test]
+fn a_mesh_emitter_off_its_mesh_blend_mode_takes_its_sides_from_its_own_flag_alone() {
+    use crate::effects::particle_material::ParticleShape;
+    let mut app = App::new();
+    init_drawing_resources(&mut app);
+    app.add_systems(Update, draw_particles);
+    let emitters = [false, true].map(|render_two_sided| {
+        let parent = app.world_mut().spawn(Transform::default()).id();
+        let sections = [false, true].map(|two_sided| SectionView { two_sided, ..SectionView::textured(Handle::default(), None) }).into();
+        let props = p2_particles::EmitterProperties { use_mesh_blend_mode: false, render_two_sided, ..Default::default() };
+        let mut drawn = app.world_mut().resource_mut::<DrawnParticles>();
+        drawn.born_meshes.push(MeshEmitterLook { parent, order: 0, sections, props });
+        drawn.actors.push(burst_actor(parent, &[WHITE]));
+        (parent, render_two_sided)
+    });
+    app.update();
+    let world = app.world_mut();
+    let mut slots = world.query_filtered::<(&ChildOf, &MeshMaterial3d<ParticleMaterial>), With<PoolSlot>>();
+    let materials = world.resource::<Assets<ParticleMaterial>>();
+    for (parent, two_sided) in emitters {
+        let shapes: Vec<_> = slots.iter(world).filter(|(of, _)| of.parent() == parent).map(|(_, material)| materials.get(&material.0).unwrap().shape).collect();
+        assert_eq!(shapes, [ParticleShape::MeshSection { two_sided }; 2]);
+    }
+}
+
 fn sprites_at(x: f32) -> DrawnEmitter {
     let at = [x, 0.0, 0.0].into();
     let sprite = p2_particles::SpriteParticle {
@@ -321,9 +346,23 @@ const WHITE: [u8; 4] = [255; 4];
 const ORANGE: [u8; 4] = [255, 128, 0, 51];
 const PALE_IN_ORANGE: [f32; 4] = [0.5, 0.25 * 0.215_860_5, 0.0, 0.8 * 0.2];
 const DARK_IN_ORANGE: [f32; 4] = [0.1, 0.2 * 0.215_860_5, 0.0, 0.2];
+const LOW_CUTOFF: f32 = 63.5 / 255.0;
+
+fn masked() -> RenderState {
+    RenderState { blending: Some(Blending::Masked), alpha_ref: Some(127), depth: Some(Depth { write: true, test: true }), ..Default::default() }
+}
+
+fn blended_above_a_cutoff() -> RenderState {
+    RenderState { blending: Some(Blending::Alpha), alpha_ref: Some(63), ..Default::default() }
+}
+
+fn section_of(texture: &Handle<bevy::image::Image>, tint: [f32; 4], state: RenderState) -> SectionView {
+    let images = MaterialImages { image: texture.clone(), state, ..Default::default() };
+    SectionView { tint, ..SectionView::textured(Handle::default(), Some(images)) }
+}
 
 fn tinted_section(texture: &Handle<bevy::image::Image>, tint: [f32; 4]) -> SectionView {
-    SectionView { texture: Some(texture.clone()), tint, ..SectionView::textured(Handle::default(), None) }
+    section_of(texture, tint, RenderState::default())
 }
 
 fn glowing_and_plain(texture: &Handle<bevy::image::Image>, glow: &Handle<bevy::image::Image>) -> Vec<SectionView> {
@@ -331,12 +370,17 @@ fn glowing_and_plain(texture: &Handle<bevy::image::Image>, glow: &Handle<bevy::i
 }
 
 fn masked_glow_depth_and_cutoff(texture: &Handle<bevy::image::Image>, glow: &Handle<bevy::image::Image>) -> Vec<SectionView> {
-    let masked_glow = SectionView { glow: Some(glow.clone()), alpha_mode: AlphaMode::Mask(0.5), ..tinted_section(texture, PALE) };
-    let mut over_all = tinted_section(texture, DARK);
-    over_all.layers.pass = PassState { depth_write: Some(false), no_depth_test: true, wire: false };
-    let mut cut = SectionView { alpha_mode: AlphaMode::Blend, ..tinted_section(texture, PALE) };
-    cut.layers.params.blend_cutoff = 0.25;
-    vec![masked_glow, over_all, cut]
+    let over_all = RenderState { depth: Some(Depth { write: false, test: false }), ..Default::default() };
+    vec![
+        SectionView { glow: Some(glow.clone()), ..section_of(texture, PALE, masked()) },
+        section_of(texture, DARK, over_all),
+        section_of(texture, PALE, blended_above_a_cutoff()),
+    ]
+}
+
+fn switched_section(texture: &Handle<bevy::image::Image>, glow: &Handle<bevy::image::Image>) -> Vec<SectionView> {
+    let saved = RenderState { switch: Some(1), ..blended_above_a_cutoff() };
+    vec![SectionView { glow: Some(glow.clone()), ..section_of(texture, PALE, saved) }]
 }
 
 fn burst_actor(parent: Entity, colors: &[[u8; 4]]) -> DrawnActor {
@@ -374,9 +418,21 @@ impl MeshBurst {
         Self { app, parent, texture, sections }
     }
 
+    fn add_emitter(&mut self, props: p2_particles::EmitterProperties) -> Entity {
+        let parent = self.app.world_mut().spawn(Transform::default()).id();
+        let look = MeshEmitterLook { parent, order: 0, sections: self.sections.clone(), props };
+        self.app.world_mut().resource_mut::<DrawnParticles>().born_meshes.push(look);
+        parent
+    }
+
     fn show(&mut self, colors: &[[u8; 4]]) {
         self.app.world_mut().resource_mut::<DrawnParticles>().actors = vec![burst_actor(self.parent, colors)];
         self.app.update();
+    }
+
+    fn switch(&mut self, now: SectionView) {
+        let was = std::mem::replace(&mut self.sections[0], now.clone());
+        restyle_switched(self.app.world_mut(), &[(self.texture.id(), SwitchedLook { was, now })].into());
     }
 
     fn drawn(&self, parent: Entity) -> Vec<SectionMaterial> {
@@ -402,6 +458,16 @@ impl MeshBurst {
             SectionMaterial::Blended(handle) => &world.resource::<Assets<BlendedMaterial>>().get(handle).unwrap().base,
             _ => panic!("a flat material"),
         }
+    }
+
+    fn blend_cutoff_and_sides(&self, material: &SectionMaterial) -> (AlphaMode, f32, bool) {
+        let base = self.standard(material);
+        assert_eq!(base.double_sided, base.cull_mode.is_none());
+        let cutoff = match material {
+            SectionMaterial::Blended(handle) => self.app.world().resource::<Assets<BlendedMaterial>>().get(handle).unwrap().extension.layers.blend_cutoff,
+            _ => 0.0,
+        };
+        (base.alpha_mode, cutoff, base.double_sided)
     }
 
     fn stored(&self) -> (usize, usize) {
@@ -445,21 +511,115 @@ fn mesh_particles_share_each_sections_own_tint_blending_and_glow_image() {
 #[test]
 fn mesh_particles_keep_masked_glow_depth_state_and_blend_cutoffs_when_shared_and_when_tinted() {
     use crate::world::blended::OpaqueDecals;
-    for (use_particle_color, colors, materials) in [
-        (false, [PALE, DARK, PALE, PALE, DARK, PALE], 3),
-        (true, [PALE_IN_ORANGE, DARK_IN_ORANGE, PALE_IN_ORANGE, PALE, DARK, PALE], 6),
+    use AlphaMode::{Blend, Mask, Opaque};
+    for (use_particle_color, colors, materials, looks) in [
+        (false, [PALE, DARK, PALE, PALE, DARK, PALE], 3, [(Mask(0.5), 0.0, false), (Opaque, 0.0, false), (Blend, LOW_CUTOFF, false)]),
+        (true, [PALE_IN_ORANGE, DARK_IN_ORANGE, PALE_IN_ORANGE, PALE, DARK, PALE], 6, [(Blend, 0.5, true), (Blend, 0.0, true), (Blend, LOW_CUTOFF, true)]),
     ] {
         let mut burst = MeshBurst::new(use_particle_color, masked_glow_depth_and_cutoff);
         burst.show(&[ORANGE, WHITE]);
         burst.assert_colors(burst.parent, &colors);
         let ids: std::collections::HashSet<_> = burst.ids(burst.parent).into_iter().collect();
         assert_eq!(ids.len(), materials);
-        for (material, section) in burst.drawn(burst.parent).iter().zip(burst.sections.iter().cycle()) {
+        for (material, (section, look)) in burst.drawn(burst.parent).iter().zip(burst.sections.iter().zip(&looks).cycle()) {
             let SectionMaterial::Blended(handle) = material else { panic!("a layered section") };
             let drawn = burst.app.world().resource::<Assets<BlendedMaterial>>().get(handle).unwrap();
-            assert_eq!(drawn.extension.layers, OpaqueDecals::new(&section.layers).layers);
+            let mut layers = OpaqueDecals::new(&section.layers).layers;
+            layers.blend_cutoff = look.1;
+            assert_eq!(burst.blend_cutoff_and_sides(material), *look);
+            assert_eq!(drawn.extension.layers, layers);
             assert_eq!(drawn.extension.pass, section.layers.pass);
-            assert_eq!((drawn.base.alpha_mode, &drawn.base.emissive_texture, &drawn.base.base_color_texture), (section.alpha_mode, &section.glow, &section.texture));
+            assert_eq!((&drawn.base.emissive_texture, &drawn.base.base_color_texture), (&section.glow, &section.texture));
+        }
+    }
+}
+
+#[test]
+fn mesh_particles_born_after_a_switch_draw_its_present_choice() {
+    use bevy::color::LinearRgba;
+    use crate::world::blended::OpaqueDecals;
+    for (use_particle_color, colors, look) in [
+        (false, [DARK, DARK], (AlphaMode::Mask(0.5), 0.0, true)),
+        (true, [DARK_IN_ORANGE, DARK], (AlphaMode::Blend, 0.5, true)),
+    ] {
+        let mut burst = MeshBurst::new(use_particle_color, switched_section);
+        let glow = burst.app.world_mut().resource_mut::<Assets<bevy::image::Image>>().add(bevy::image::Image::default());
+        let state = RenderState { two_sided: true, depth: Some(Depth { write: false, test: false }), ..masked() };
+        let now = SectionView { glow: Some(glow), ..section_of(&Handle::default(), DARK, state) };
+        burst.switch(now.clone());
+        burst.show(&[ORANGE, WHITE]);
+        burst.assert_colors(burst.parent, &colors);
+        for material in burst.drawn(burst.parent) {
+            let SectionMaterial::Blended(handle) = &material else { panic!("a layered section") };
+            let drawn = burst.app.world().resource::<Assets<BlendedMaterial>>().get(handle).unwrap();
+            let mut layers = OpaqueDecals::new(&now.layers).layers;
+            layers.blend_cutoff = look.1;
+            assert_eq!(burst.blend_cutoff_and_sides(&material), look);
+            assert_eq!(drawn.extension.layers, layers);
+            assert_eq!(drawn.extension.pass, now.layers.pass);
+            assert_eq!((drawn.base.emissive, &drawn.base.emissive_texture), (LinearRgba::WHITE, &now.glow));
+            assert_eq!(drawn.base.base_color_texture.as_ref(), Some(&burst.texture));
+        }
+    }
+}
+
+#[test]
+fn mesh_blend_mode_takes_its_sides_from_the_present_choice_and_never_from_the_emitter() {
+    for born in 0..4 {
+        let mut burst = MeshBurst::new(false, switched_section);
+        let flagged = burst.add_emitter(p2_particles::EmitterProperties { render_two_sided: true, use_particle_color: false, ..Default::default() });
+        let parents = [burst.parent, flagged];
+        for (step, two_sided) in [false, true, false, true].into_iter().enumerate() {
+            if step > 0 {
+                let now = SectionView { two_sided, ..burst.sections[0].clone() };
+                burst.switch(now);
+            }
+            if step < born {
+                continue;
+            }
+            burst.app.world_mut().resource_mut::<DrawnParticles>().actors = parents.map(|parent| burst_actor(parent, &[WHITE])).into();
+            burst.app.update();
+            let sides = parents.map(|parent| {
+                let materials = burst.drawn(parent);
+                let [material] = materials.as_slice() else { panic!("one section") };
+                let drawn = burst.standard(material);
+                (drawn.double_sided, drawn.cull_mode.is_none())
+            });
+            assert_eq!(sides, [(two_sided, two_sided); 2], "born at {born}, step {step}");
+        }
+    }
+}
+
+#[test]
+fn a_tinted_emitter_blends_both_sides_until_a_final_blend_sets_its_own() {
+    use AlphaMode::{Add, Blend, Mask, Opaque};
+    let last = FinalBlend { blending: FrameBufferBlending::Translucent, alpha_ref: Some(127) };
+    let additive = RenderState { blending: Some(Blending::Additive), alpha_ref: last.alpha_ref, final_blend: Some(last), ..Default::default() };
+    let steps = [
+        (RenderState::default(), (Opaque, 0.0, false), (Blend, 0.0, true)),
+        (additive, (Add, 0.5, false), (Add, 0.5, false)),
+        (masked(), (Mask(0.5), 0.0, false), (Blend, 0.5, true)),
+        (RenderState::default(), (Opaque, 0.0, false), (Blend, 0.0, true)),
+    ];
+    for born in 0..steps.len() {
+        let mut burst = MeshBurst::new(false, |texture, _| vec![section_of(texture, DARK, RenderState { switch: Some(1), ..Default::default() })]);
+        let tinted = burst.add_emitter(p2_particles::EmitterProperties { use_particle_color: true, ..Default::default() });
+        let parents = [burst.parent, tinted];
+        for (step, (state, shared_look, tinted_look)) in steps.iter().enumerate() {
+            if step > 0 {
+                let now = section_of(&burst.texture, DARK, state.clone());
+                burst.switch(now);
+            }
+            if step < born {
+                continue;
+            }
+            let colors = vec![ORANGE; step + 1];
+            burst.app.world_mut().resource_mut::<DrawnParticles>().actors = parents.map(|parent| burst_actor(parent, &colors)).into();
+            burst.app.update();
+            for (parent, look) in parents.into_iter().zip([shared_look, tinted_look]) {
+                let looks: Vec<_> = burst.drawn(parent).iter().map(|material| burst.blend_cutoff_and_sides(material)).collect();
+                assert_eq!(looks, vec![*look; step + 1], "born at {born}, step {step}");
+            }
         }
     }
 }

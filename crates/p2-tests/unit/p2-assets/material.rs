@@ -30,6 +30,10 @@ fn combiner_texels() {
     assert_eq!(ops(5, 0, true, 1).texel(a, b, Some([0, 0, 0, 255])), [100, 200, 0, 0]);
     assert_eq!(ops(5, 0, false, 1).texel(a, b, Some([0, 0, 0, 255])), [128, 128, 255, 255]);
     assert_eq!(ops(4, 4, false, 1).texel(a, b, None), [28, 0, 255, 51]);
+    let mask = Some([70, 40, 30, 0]);
+    assert_eq!(ops(6, 0, false, 1).texel(a, b, mask), [148, 168, 255, 0]);
+    assert_eq!(ops(7, 0, false, 1).texel(a, b, mask), [100, 200, 0, 0]);
+    assert_eq!(ops(5, 0, true, 1).texel(a, b, None), [128, 128, 255, 255]);
 }
 
 #[test]
@@ -89,6 +93,17 @@ fn drawn([u, v]: [[f32; 4]; 2], [s, t]: [f32; 2]) -> [f32; 2] {
 }
 
 #[test]
+fn scalers_divide_each_axis_and_offset_in_material_texels() {
+    let repeat = UvModifier::Scaler { scale: [0.5, 0.25], offset: [-32.0, 64.0] };
+    let rows = repeat.matrix(0.0, [256.0, 2048.0]);
+    assert_eq!(rows, [[2.0, 0.0, -0.125], [0.0, 4.0, 0.03125], [0.0, 0.0, 1.0]]);
+    let stretch = UvModifier::Scaler { scale: [-2.0, 7.0], offset: [-224.0, 0.0] };
+    assert_eq!(stretch.matrix(0.0, [256.0, 2048.0]), [[-0.5, 0.0, -0.875], [0.0, 1.0 / 7.0, 0.0], [0.0, 0.0, 1.0]]);
+    let missing = UvModifier::Scaler { scale: [0.0, 0.5], offset: [0.0; 2] };
+    assert_eq!(missing.matrix(0.0, [0.0; 2]), [[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 1.0]]);
+}
+
+#[test]
 fn an_unprojected_chain_keeps_its_rows_and_no_divisor() {
     let modifiers = [UvModifier::Scaler { scale: [2.0, 3.0], offset: [0.25, 0.5] }];
     let [[a, b, c], [d, e, f], _] = uv_matrix(&modifiers, 0.0, [256.0; 2]);
@@ -110,16 +125,25 @@ fn three_projected_coordinates_divide_by_the_third() {
 
 #[test]
 fn two_projected_coordinates_divide_u_by_v_and_drop_v() {
-    let modifiers = [UvModifier::Projected { count: TexCoordCount::Two }, UvModifier::Scaler { scale: [2.0, 1.0], offset: [0.0, 0.5] }];
+    let modifiers = [UvModifier::Projected { count: TexCoordCount::Two }, UvModifier::Scaler { scale: [0.5, 1.0], offset: [0.0, 128.0] }];
     let [s, t] = drawn(UvModifier::projected_rows(&modifiers, 0.0, [256.0; 2]), [0.3, 0.7]);
     assert!((s - 0.6 / 1.2).abs() < 1e-5 && t.abs() < 1e-6, "{s} {t}");
+}
+
+#[test]
+fn the_outer_modifier_acts_first_for_noncommuting_transforms() {
+    let repeat = UvModifier::Scaler { scale: [2.0, 0.5], offset: [-32.0, 64.0] };
+    let scroll = UvModifier::Panner { direction: [1.0, 0.0], rate: 0.25 };
+    let rows = |chain: [UvModifier; 2]| uv_matrix(&chain, 1.0, [256.0, 512.0]);
+    assert_eq!(rows([repeat, scroll]), [[0.5, 0.0, 0.125], [0.0, 2.0, 0.125], [0.0, 0.0, 1.0]]);
+    assert_eq!(rows([scroll, repeat]), [[0.5, 0.0, 0.0], [0.0, 2.0, 0.125], [0.0, 0.0, 1.0]]);
 }
 
 #[test]
 fn a_rotation_out_of_the_texture_plane_feeds_the_moves_after_it() {
     let tilted = UvModifier::Rotator { rotation: [8192, 0, 0], kind: TexRotation::Fixed, offset: [0.0; 2] };
     let panned = UvModifier::Panner { direction: [1.0, 0.0], rate: 0.25 };
-    let (m, w) = (uv_matrix(&[panned, tilted], 1.0, [256.0; 2]), tilted.matrix(0.0, [256.0; 2])[2]);
+    let (m, w) = (uv_matrix(&[tilted, panned], 1.0, [256.0; 2]), tilted.matrix(0.0, [256.0; 2])[2]);
     let r = tilted.matrix(0.0, [256.0; 2])[0];
     assert!((0..3).all(|j| (m[0][j] - (r[j] + 0.25 * w[j])).abs() < 1e-5), "{m:?}");
 }

@@ -26,6 +26,7 @@ impl Plugin for AnimatedImagesPlugin {
 pub struct AnimatedImages {
     animations: Vec<(AssetId<Image>, ImageAnimation)>,
     stepped: Vec<AssetId<Image>>,
+    seconds: f64,
 }
 
 impl AnimatedImages {
@@ -53,10 +54,13 @@ impl AnimatedImages {
 
 pub(crate) fn animate_images(time: Res<Time>, facts: Res<crate::world::frame_facts::FrameFacts>, mut animated: ResMut<AnimatedImages>, mut images: ResMut<Assets<Image>>) {
     let delta = if facts.paused { 0.0 } else { time.delta_secs() };
-    let AnimatedImages { animations, stepped } = &mut *animated;
+    let AnimatedImages { animations, stepped, seconds } = &mut *animated;
+    if !facts.paused {
+        *seconds += time.delta_secs_f64();
+    }
     stepped.clear();
     animations.retain_mut(|(id, animation)| {
-        if !animation.tick(delta) {
+        if !animation.tick(delta, *seconds) {
             return images.contains(*id);
         }
         let Some(image) = images.get_mut_untracked(*id) else { return false };

@@ -5,8 +5,8 @@ use bevy::image::Image;
 use bevy::math::UVec2;
 use bevy::mesh::Mesh;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
-use p2_assets::Blending;
-use p2_bevy_assets::TextureDecode;
+use p2_assets::MaterialClass;
+use crate::effects::particle_material::SpriteSource;
 use p2_bevy_assets::library::{Game, ImageAnimation, Picture, export_reference};
 use rustc_hash::FxHashMap;
 
@@ -136,14 +136,20 @@ impl SceneAssets for PendingAssets {
 pub struct ActorTexture {
     pub image: Handle<Image>,
     pub texels: f32,
-    pub blending: Option<Blending>,
+    pub source: SpriteSource,
 }
 
 impl ActorTexture {
     pub fn read(game: &mut Game, path: &str, add: impl FnOnce(Picture) -> Handle<Image>) -> Option<Self> {
         let (package, export) = game.export_by_path(path)?;
-        let texture = game.material_texture(package, export_reference(export), TextureDecode::Keep)?;
-        let (texels, blending) = (texture.picture.image().size().x as f32, texture.state.blending);
-        Some(Self { image: add(texture.picture), texels, blending })
+        let material = export_reference(export);
+        let texture = game.unlit_picture(package, material)?;
+        let texels = game.material_size(package, material).map_or_else(|| texture.picture.image().width(), |[width, _]| width) as f32;
+        let source = if game.material_class((package, export)).is_some_and(|class| class.is_a(MaterialClass::Texture)) {
+            SpriteSource::Texture(texture.state.blending)
+        } else {
+            SpriteSource::material(&texture.state)?
+        };
+        Some(Self { image: add(texture.picture), texels, source })
     }
 }

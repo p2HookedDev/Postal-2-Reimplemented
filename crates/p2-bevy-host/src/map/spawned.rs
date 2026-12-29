@@ -5,6 +5,7 @@ use rustc_hash::FxBuildHasher;
 use p2_render::effects::animated_images::AnimatedImages;
 use p2_render::effects::decal_tag;
 use p2_render::world::components::StaticMeshLod;
+use p2_render::world::level::{SwitchImage, switched_images};
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::change_detection::DetectChangesMut;
 use bevy::math::Affine3A;
@@ -287,22 +288,30 @@ pub(super) struct ModelBuild {
 struct BuiltModel {
     animations: AnimationPackages,
     model: Option<SpawnModel>,
+    switches: Vec<((PackageId, usize), SwitchImage)>,
+}
+
+impl BuiltModel {
+    fn new(built: &mut Game, materials: &MaterialCache, animations: AnimationPackages, model: Option<SpawnModel>) -> Self {
+        let switches = if model.is_some() { switched_images(built, materials) } else { Vec::new() };
+        Self { animations, model, switches }
+    }
 }
 
 impl ModelBuild {
     pub(super) fn start(game: &Game, assets: &AssetStores, vm_animations: &VmAnimations, animations: &Arc<AnimationPackages>, key: &ModelKey) -> Self {
         let materials = MaterialCache::default();
         let task = match key.clone() {
-            ModelKey::Static { path, skins } => build_in_background(game, assets, move |built, pending| BuiltModel {
-                animations: HashMap::new(),
-                model: build_static_model(built, pending, &materials, &path, &skins),
+            ModelKey::Static { path, skins } => build_in_background(game, assets, move |built, pending| {
+                let model = build_static_model(built, pending, &materials, &path, &skins);
+                BuiltModel::new(built, &materials, HashMap::new(), model)
             }),
             ModelKey::Skeletal { path, skins } => {
                 let (vm_animations, shared) = (vm_animations.clone(), Arc::clone(animations));
                 build_in_background(game, assets, move |built, pending| {
                     let mut animations = AnimationReads { shared, new: HashMap::new() };
                     let model = build_skeletal_model(built, pending, &materials, &vm_animations, &mut animations, &path, &skins);
-                    BuiltModel { animations: animations.new, model }
+                    BuiltModel::new(built, &materials, animations.new, model)
                 })
             }
         };
@@ -466,7 +475,8 @@ impl Session {
         while (first || taking.elapsed() < budget) && let Some((key, ModelBuild { task })) = ready.next() {
             first = false;
             let model = match take_in(task, game, t.assets) {
-                Some((built, BuiltModel { animations, model })) => {
+                Some((built, BuiltModel { animations, model, switches })) => {
+                    t.switches.adopt(game, &built, switches);
                     for (id, animations) in animations {
                         if let Some(id) = game.same_package(&built, id) {
                             Arc::make_mut(&mut self.animations).entry(id).or_insert(animations);
@@ -522,6 +532,7 @@ pub(super) struct SpawnTargets<'a, 'w, 's> {
     pub(super) animated: &'a mut Animated,
     pub(super) vertex_meshes: &'a mut VertexMeshes,
     pub(super) play: &'a mut Play,
+    pub(super) switches: &'a mut MaterialSwitches,
     pub(super) actor_models: &'a Query<'w, 's, (Entity, &'static ActorModel, Has<MapModel>)>,
     pub(super) followers: &'a Query<'w, 's, (Entity, AnyOf<(&'static FollowActor, &'static FollowBone)>, Option<&'static ChildOf>), Without<CanvasDrawn>>,
     pub(super) commands: &'a mut Commands<'w, 's>,
@@ -536,6 +547,7 @@ pub(super) struct SpawnParams<'w, 's> {
     animated: ResMut<'w, Animated>,
     vertex_meshes: ResMut<'w, VertexMeshes>,
     play: ResMut<'w, Play>,
+    switches: ResMut<'w, MaterialSwitches>,
     actor_models: Query<'w, 's, (Entity, &'static ActorModel, Has<MapModel>)>,
     followers: Query<'w, 's, (Entity, AnyOf<(&'static FollowActor, &'static FollowBone)>, Option<&'static ChildOf>), Without<CanvasDrawn>>,
     commands: Commands<'w, 's>,
@@ -551,6 +563,7 @@ pub(super) fn present_spawned(mut session: ResMut<Session>, mut t: SpawnParams) 
         animated: &mut t.animated,
         vertex_meshes: &mut t.vertex_meshes,
         play: &mut t.play,
+        switches: &mut t.switches,
         actor_models: &t.actor_models,
         followers: &t.followers,
         commands: &mut t.commands,
@@ -617,6 +630,16 @@ fn end_abandoned_age(ages: &mut Query<&mut p2_render::effects::wounds::DecalAge>
     }
 }
 
+fn projector_decal(found: &ProjectorImage, gradient: Option<Handle<Image>>, tag: u32) -> ClusteredDecal {
+    ClusteredDecal {
+        base_color_texture: Some(found.image.clone()),
+        metallic_roughness_texture: found.uv.clone(),
+        emissive_texture: gradient,
+        tag,
+        ..Default::default()
+    }
+}
+
 fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
     let Some(world) = t.play.world_mut() else { return };
     let projectors = &mut *t.projectors;
@@ -670,8 +693,8 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
         match event {
             ProjectorEvent::Attach(actor) => {
                 let Some(projector) = projector else { continue };
-                let Some((image, size, final_blend)) = cached_projector_image(&mut projectors.decal_images, Some(&mut *game), |picture| t.animated.add_picture(&mut t.images, picture), &projector.texture) else { continue };
-                let spans = projector_spans(&projector, size, t.collision.as_deref().and_then(LevelCollision::model));
+                let Some(found) = cached_projector_image(&mut projectors.decal_images, Some(&mut *game), |picture| t.animated.add_picture(&mut t.images, picture), &projector.texture) else { continue };
+                let spans = projector_spans(&projector, found.size, t.collision.as_deref().and_then(LevelCollision::model));
                 let frustum_box = projector_box(projector.location, projector.rotation, spans.side, spans.frustum);
                 let transform = Transform::from_translation(origin) * frustum_box;
                 let mover = projector.follows.and_then(|mover| {
@@ -679,7 +702,7 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
                     let (location, rotation) = world.tick_place(mover)?;
                     Some(MoverDecal::new(mover, mover_pose(origin, location, rotation), transform))
                 });
-                let tag = projector_tag(&projector, final_blend) | if mover.is_some() { decal_tag::ON_MOVER } else { 0 };
+                let tag = projector_tag(&projector, found.final_blend) | if mover.is_some() { decal_tag::ON_MOVER } else { 0 };
                 bevy::log::debug!(
                     "projector {actor:?} attached: {}, targets {:#x}, blending {:?}/{:?}, tag {tag:x}",
                     projector.texture,
@@ -689,18 +712,18 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
                 );
                 let column = projector.gradient.as_deref().and_then(|path| gradient_column(game, path));
                 let mut gradient = |span| column.as_deref().map(|column| t.images.add(gradient_image(column, projector.max_trace, span)));
-                let decal = ClusteredDecal { base_color_texture: Some(image.clone()), emissive_texture: gradient(spans.frustum), tag, ..Default::default() };
+                let decal = projector_decal(&found, gradient(spans.frustum), tag);
                 let entity = t.commands.spawn((MapScoped, decal, transform, p2_render::effects::wounds::DecalAge::new(tag, projector.life, &projector.texture))).id();
                 let frustum_from_box = frustum_box.to_matrix().inverse();
                 for span in spans.bsp_only {
                     let piece = Transform::from_matrix(frustum_from_box * projector_box(projector.location, projector.rotation, spans.side, span).to_matrix());
-                    let decal = ClusteredDecal { base_color_texture: Some(image.clone()), emissive_texture: gradient(span), tag: bsp_only(tag), ..Default::default() };
+                    let decal = projector_decal(&found, gradient(span), bsp_only(tag));
                     t.commands.spawn((decal, piece, p2_render::effects::wounds::DecalAge::new(bsp_only(tag), projector.life, &projector.texture), ChildOf(entity)));
                 }
                 if let (Some(project_tag), Some(particles)) = (projector.particles, t.particle_projectors.as_deref_mut())
                     && let Some(layer) = particles.layer(&mut t.images, &projector.texture, || texture_rgba(&mut *game, &projector.texture))
                 {
-                    let shape = projector_shape(&projector, size);
+                    let shape = projector_shape(&projector, found.size);
                     let record = p2_render::effects::particle_draw::sprites::projector_record(p2_unreal::projector::texture_rows(&shape), origin, projector.blending as u32, shape.fov != 0, layer);
                     let bounds = p2_unreal::projector::frustum(&shape).bounds();
                     particles.list.push(p2_render::effects::particle_draw::sprites::ParticleProjector { tag: project_tag, bounds, decal: entity, record });

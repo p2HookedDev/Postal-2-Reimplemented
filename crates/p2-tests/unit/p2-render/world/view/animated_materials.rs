@@ -60,6 +60,96 @@ fn a_static_mesh_material_is_bound_to_its_row_once_and_then_only_its_row_moves()
 }
 
 #[test]
+fn moving_reflection_stages_leave_the_base_and_the_cube_still() {
+    use crate::world::scene::MaterialImages;
+    use crate::world::shader_layers::{STAGE_CUBE, StageCoords, StageImages, StageRole, StageSlot};
+    use p2_assets::combiner::{Combine, Stage, StageProgram};
+
+    let mut images = Assets::<Image>::default();
+    let (base, sky, ripple, rows) = (images.add(Image::default()), images.add(Image::default()), images.add(Image::default()), images.add(Image::default()));
+    let step = |slot, coords, uv| Stage {
+        texture: Some(StageSlot { slot, coords, uv, size: [256.0; 2] }),
+        color: Combine::PASS,
+        alpha: Combine::PASS,
+    };
+    let pan = UvModifier::Panner { direction: [1.0, 0.0], rate: 1.0 };
+    let stages = vec![step(STAGE_CUBE, StageCoords::WorldEnvMap, Vec::new()), step(1, StageCoords::Inherited, vec![pan])];
+    let reflection = StageImages {
+        role: StageRole::Specular,
+        program: StageProgram { stages, factor: None },
+        textures: vec![ripple],
+        cube: Some(sky),
+        vertex_opacity: false,
+        glow_mask: false,
+    };
+    let found = MaterialImages { image: base.clone(), stages: Some(reflection.into()), ..Default::default() };
+    let section = SectionView::textured(Handle::default(), Some(found));
+    let mut store = Assets::<LightmappedMaterial>::default();
+    let id = store.add(LightmappedMaterial { base: StandardMaterial::default(), extension: BakedLight::new(&section.layers) }).id();
+    let mut animated = AnimatedMaterials::default();
+    animated.watch(MaterialId::Lightmapped(id), &section, Some(&base));
+    let [(_, moving @ Moving::Stages(_))] = animated.watched.as_slice() else { panic!("expected only reflection motion") };
+    let mut texels = [[0.0; 4]; MOVING_TEXELS];
+    for (time, advances) in [(0.25, true), (0.25, false), (0.5, true)] {
+        let mut changed = false;
+        let row = RowSink { image: &rows, row: 1, texels: &mut texels, changed: &mut changed };
+        assert!(write_moving(&mut store, id, moving, time, &images, Some(row)));
+        assert_eq!(changed, advances);
+        for at in [BASE_TEXEL, STAGE_TEXEL] {
+            assert_eq!(texels[at], Vec4::X.to_array());
+            assert_eq!(texels[at + 1], Vec4::Y.to_array());
+        }
+        assert_eq!(texels[STAGE_TEXEL + 2], panned_u(time));
+    }
+    assert!(write_moving(&mut store, id, moving, 0.75, &images, None));
+    let after = store.get(id).unwrap();
+    assert_eq!(after.base.uv_transform, Affine2::IDENTITY);
+    assert_eq!(after.extension.layers.stages[0].u, Vec4::X);
+    assert_eq!(after.extension.layers.stages[1].u.to_array(), panned_u(0.75));
+}
+
+#[test]
+fn a_mapped_glow_moves_its_own_image_and_keeps_the_lightmapped_floor_still() {
+    use crate::world::scene::MaterialImages;
+    use p2_assets::RenderState;
+
+    let mut images = Assets::<Image>::default();
+    let (base, glow, rows) = (images.add(Image::default()), images.add(Image::default()), images.add(Image::default()));
+    let floor = |rate| {
+        let state = RenderState { glow_uv: vec![UvModifier::Panner { direction: [1.0, 0.0], rate }], ..Default::default() };
+        let found = MaterialImages { image: base.clone(), glow: Some(glow.clone()), state, ..Default::default() };
+        SectionView::textured(Handle::default(), Some(found))
+    };
+    let section = floor(1.0);
+    assert_eq!(section.layers.params.detail.z, 2.0);
+    assert_ne!(section.layers.key(), floor(0.5).layers.key());
+    let mut store = Assets::<LightmappedMaterial>::default();
+    let id = store.add(LightmappedMaterial { base: StandardMaterial::default(), extension: BakedLight::new(&section.layers) }).id();
+    let material = MaterialId::Lightmapped(id);
+    let mut animated = AnimatedMaterials::default();
+    animated.watch(material, &section, Some(&base));
+    let [(_, moving @ Moving::Secondary { image, .. })] = animated.watched.as_slice() else { panic!("expected only glow motion") };
+    assert_eq!(*image, glow.id());
+
+    let mut texels = [[0.0; 4]; MOVING_TEXELS];
+    for (time, advances) in [(0.25, true), (0.25, false), (0.5, true)] {
+        let mut changed = false;
+        let row = RowSink { image: &rows, row: 1, texels: &mut texels, changed: &mut changed };
+        assert!(write_moving(&mut store, id, moving, time, &images, Some(row)));
+        assert_eq!(changed, advances);
+        assert_eq!(texels[BASE_TEXEL], Vec4::X.to_array());
+        assert_eq!(texels[BASE_TEXEL + 1], Vec4::Y.to_array());
+        assert_eq!(texels[SECONDARY_TEXEL], panned_u(time));
+    }
+    assert!(write_moving(&mut store, id, moving, 0.75, &images, None));
+    let after = store.get(id).unwrap();
+    assert_eq!(after.base.uv_transform, Affine2::IDENTITY);
+    assert_eq!(after.extension.layers.secondary_u.to_array(), panned_u(0.75));
+    animated.forget(material);
+    assert!(animated.watched.is_empty());
+}
+
+#[test]
 fn a_masked_material_keeps_its_written_moves() {
     let mut store = Assets::<MeshLitMaterial>::default();
     let masked = StandardMaterial { alpha_mode: AlphaMode::Mask(0.5), ..StandardMaterial::default() };

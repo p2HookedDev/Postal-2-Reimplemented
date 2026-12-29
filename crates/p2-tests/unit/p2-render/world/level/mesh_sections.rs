@@ -9,7 +9,7 @@ use p2_test_package::{DefaultValue, PackageBuilder, PropertyType};
 
 use super::super::PendingAssets;
 use super::*;
-use crate::world::shader_layers::{StageImages, StageSlot};
+use crate::world::shader_layers::{StageImages, StageRole, StageSlot};
 use StageCoords::{CameraEnvMap, Inherited, Stream, WorldEnvMap};
 
 const MOST_STREAMS: usize = 8;
@@ -43,7 +43,7 @@ pub(crate) fn combined(base: Option<u8>, above: Option<u8>, inputs: &[StageCoord
     let program = StageProgram { stages: inputs.iter().map(stage).collect(), factor: None };
     let mut found = plain(base);
     found.state.combiner_uv_stream = above;
-    found.stages = Some(Arc::new(StageImages { program, textures: Vec::new(), cube: None, vertex_opacity: false }));
+    found.stages = Some(Arc::new(StageImages { role: StageRole::Diffuse, program, textures: Vec::new(), cube: None, vertex_opacity: false, glow_mask: false }));
     found
 }
 

@@ -9,7 +9,7 @@ use bevy::math::{UVec4, Vec4};
 use bevy::pbr::StandardMaterial;
 use bevy::reflect::Reflect;
 use p2_assets::combiner::{Arg, MAX_STAGES, StageProgram};
-use p2_assets::{FadeLayer, RenderState, StaticMesh, UvModifier, uv_matrix};
+use p2_assets::{FadeLayer, FrameBufferBlending, RenderState, StaticMesh, UvModifier, uv_matrix};
 use p2_bevy_assets::library::{SpecularCoords, SpecularParams, StageInput};
 use bevy::render::render_resource::ShaderType;
 
@@ -17,6 +17,10 @@ pub(crate) const DETAIL_MIP_BIAS: f32 = -0.5;
 pub(crate) const STAGE_TEXTURES: usize = 8;
 pub(crate) const STAGE_CUBE: u32 = STAGE_TEXTURES as u32 + 1;
 const ARG_COMPLEMENT: u32 = 16;
+
+// Match layer_types.wesl. Zero uses the ordinary lighting of the section.
+const LIGHT_1X: u32 = 1;
+const LIGHT_UNLIT: u32 = 2;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct StageData {
@@ -28,18 +32,17 @@ pub(crate) struct StageData {
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default, PartialEq)]
 pub struct ShaderLayers {
-    /// x detail UV scale (0 none), y its mip bias, z modern flag (1 on, 0 retail), w 1 while detail is set off.
     pub detail: Vec4,
     /// Specular layer: x mode (0 none, 1 add, 2 times base alpha, 3 times z, 4 times emissive alpha), y 1 for world
     /// space (else camera space), z the constant mask, w coordinates (0 cube, 1 2D at env-map coordinates, 2 2D at
-    /// base UV).
+    /// base UV, 3 staged reflection).
     pub(crate) specular: Vec4,
-    pub(crate) specular_u: Vec4,
-    pub(crate) specular_v: Vec4,
+    pub(crate) secondary_u: Vec4,
+    pub(crate) secondary_v: Vec4,
     pub blend: Vec4,
     pub(crate) stage_count: u32,
     pub(crate) moving_row: u32,
-    pub(crate) static_light_1x: u32,
+    pub(crate) lighting: u32,
     pub(crate) blend_cutoff: f32,
     pub(crate) factor: Vec4,
     pub(crate) base_u: Vec4,
@@ -97,12 +100,31 @@ pub(crate) struct StageSlot {
     pub(crate) coords: StageCoords,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum StageRole {
+    Diffuse,
+    Specular,
+}
+
+impl ShaderLayers {
+    pub(crate) fn stage_role(&self) -> Option<StageRole> {
+        (self.stage_count != 0).then_some(if self.specular.w == f32::from(SpecularCoords::Staged as u8) {
+            StageRole::Specular
+        } else {
+            StageRole::Diffuse
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct StageImages {
+    pub(crate) role: StageRole,
     pub(crate) program: StageProgram<StageSlot>,
     pub(crate) textures: Vec<Handle<Image>>,
     pub(crate) cube: Option<Handle<Image>>,
     pub(crate) vertex_opacity: bool,
+    /// Emissive alpha masks the staged colour itself, before lighting.
+    pub(crate) glow_mask: bool,
 }
 
 pub(crate) fn white_with_alpha(mesh: &StaticMesh) -> Vec<[f32; 4]> {
@@ -169,6 +191,9 @@ impl Staged {
 
 #[derive(Reflect, Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct PassState {
+    /// Ordinary alpha and solid draws need no override.
+    #[reflect(ignore)]
+    pub(crate) blend: Option<FrameBufferBlending>,
     pub(crate) depth_write: Option<bool>,
     pub(crate) no_depth_test: bool,
     pub(crate) wire: bool,
@@ -176,7 +201,11 @@ pub struct PassState {
 
 impl PassState {
     pub(crate) fn of(state: &RenderState) -> Self {
-        Self { depth_write: state.depth.map(|depth| depth.write), no_depth_test: state.depth.is_some_and(|depth| !depth.test), wire: state.wireframe }
+        let blend = match state.frame_blend() {
+            FrameBufferBlending::Overwrite | FrameBufferBlending::AlphaBlend | FrameBufferBlending::Invisible => None,
+            mode => Some(mode),
+        };
+        Self { blend, depth_write: state.depth.map(|depth| depth.write), no_depth_test: state.depth.is_some_and(|depth| !depth.test), wire: state.wireframe }
     }
 }
 
@@ -198,6 +227,7 @@ pub(crate) struct OwnLook {
     pub color: Option<[u8; 4]>,
     /// The material's own `ColorModifier` replaces the colour of every modifier around it.
     pub color_modifier: bool,
+    pub fixed_sides: Option<bool>,
     pub blended: (AlphaMode, f32),
 }
 
@@ -208,7 +238,7 @@ pub struct Layers {
     pub(crate) flat_specular: Option<Handle<Image>>,
     pub(crate) params: ShaderLayers,
     pub(crate) premultiplied: bool,
-    pub(crate) specular_uv: Vec<UvModifier>,
+    pub(crate) secondary_uv: Vec<UvModifier>,
     pub(crate) stages: Option<Staged>,
     pub(crate) pass: PassState,
     pub(crate) fade: Option<FadeLayer>,
@@ -220,6 +250,14 @@ pub struct Layers {
 
 fn specular_vec4(params: SpecularParams) -> Vec4 {
     Vec4::new(f32::from(params.mode as u8), f32::from(u8::from(params.world)), params.constant, f32::from(params.coords as u8))
+}
+
+/// A later `FinalBlend` replaces the side flag. A bitmap only sets sides without a modifier.
+pub(crate) fn fixed_sides(state: &RenderState) -> Option<bool> {
+    if state.final_blend.is_some() {
+        return Some(state.two_sided);
+    }
+    (state.two_sided && (state.color_modifier || state.static_light_1x.is_some())).then_some(true)
 }
 
 impl Layers {
@@ -239,29 +277,60 @@ impl Layers {
         let params = ShaderLayers {
             detail: Vec4::new(scale, DETAIL_MIP_BIAS, 0.0, f32::from(u8::from(!p2_bevy_assets::texture_quality().detail_textures))),
             specular: shader_params,
-            specular_u: Vec4::X,
-            specular_v: Vec4::Y,
+            secondary_u: Vec4::X,
+            secondary_v: Vec4::Y,
             ..ShaderLayers::default()
         };
-        let specular_uv = if flat_specular.is_some() { specular_uv } else { Vec::new() };
-        Self { detail, specular, flat_specular, params, premultiplied, specular_uv, stages: None, pass: PassState::default(), fade: None, skin_color: None, own: OwnLook::default(), static_light_1x: false, switchable: false }
+        let secondary_uv = if flat_specular.is_some() { specular_uv } else { Vec::new() };
+        Self { detail, specular, flat_specular, params, premultiplied, secondary_uv, stages: None, pass: PassState::default(), fade: None, skin_color: None, own: OwnLook::default(), static_light_1x: false, switchable: false }
+    }
+
+    pub(crate) fn with_moving_glow(mut self, modifiers: &[UvModifier]) -> Self {
+        self.params.detail.z = 2.0;
+        self.secondary_uv = modifiers.to_vec();
+        self
     }
 
     pub(crate) fn with_stages(mut self, staged: Staged) -> Self {
         (self.params.stage_count, self.params.factor, self.params.stages) = staged.data();
-        self.params.static_light_1x = u32::from(self.static_light_1x && self.params.stage_count as usize == MAX_STAGES);
+        match staged.images.role {
+            StageRole::Diffuse => {
+                if self.params.lighting != LIGHT_UNLIT {
+                    self.params.lighting = if self.static_light_1x && self.params.stage_count as usize == MAX_STAGES { LIGHT_1X } else { 0 };
+                }
+                self.params.detail.z = f32::from(u8::from(staged.images.glow_mask));
+            }
+            StageRole::Specular => {
+                self.params.specular.w = f32::from(SpecularCoords::Staged as u8);
+                self.specular = None;
+                self.flat_specular = None;
+                self.secondary_uv.clear();
+            }
+        }
         self.stages = Some(staged);
         self
     }
 
+    pub(crate) fn diffuse_stages(&self) -> Option<&Staged> {
+        self.stages.as_ref().filter(|staged| staged.images.role == StageRole::Diffuse)
+    }
+
     pub(crate) fn for_state(detail: Option<Handle<Image>>, specular: Option<(Handle<Image>, SpecularParams)>, state: &RenderState) -> Self {
-        let premultiplied = state.opacity.is_some() && (state.glow.is_some() || state.specular.is_some());
-        let layers = Self::new(detail, state.detail.as_ref().map_or(0.0, |detail| detail.scale), specular, state.specular_uv.clone(), premultiplied);
-        Self { pass: PassState::of(state), fade: state.fade, static_light_1x: state.static_light_1x == Some(true), switchable: state.switch.is_some(), ..layers }
+        // The extra passes still run when Diffuse supplies its own opacity.
+        let pass = PassState::of(state);
+        let premultiplied = state.shader_opacity && (state.glow.is_some() || state.specular.is_some()) && pass.blend.is_none();
+        let mut layers = Self::new(detail, state.detail.as_ref().map_or(0.0, |detail| detail.scale), specular, state.specular_uv.clone(), premultiplied);
+        if state.unlit {
+            layers.params.lighting = LIGHT_UNLIT;
+        }
+        if state.glow_from_base {
+            layers.params.detail.z = 3.0;
+        }
+        Self { pass, fade: state.fade, static_light_1x: state.static_light_1x == Some(true), switchable: state.switch.is_some(), ..layers }
     }
 
     pub(crate) fn vertex_colors<'a>(&self, colors: &'a [[f32; 4]], mesh: &StaticMesh) -> Cow<'a, [[f32; 4]]> {
-        if self.stages.is_none() {
+        if self.diffuse_stages().is_none() {
             return Cow::Borrowed(colors);
         }
         Cow::Owned(colors.iter().enumerate().map(|(index, &[r, g, b, _])| [r, g, b, f32::from(mesh.vertex_alpha(index)) / 255.0]).collect())
@@ -276,7 +345,7 @@ impl Layers {
         if self.premultiplied && material.alpha_mode == AlphaMode::Blend {
             material.alpha_mode = AlphaMode::Premultiplied;
         }
-        if let Some(staged) = &self.stages {
+        if let Some(staged) = self.diffuse_stages() {
             let [r, g, b, a] = staged.tint;
             material.base_color = Color::linear_rgba(r, g, b, a);
             material.base_color_texture = None;
@@ -301,7 +370,7 @@ impl Layers {
         let stage_textures = stage_textures.iter().map(id).collect::<Vec<_>>();
         let tint = self.stages.as_ref().map(|staged| staged.tint);
         let skin = self.skin_color.filter(|skin| self.switchable || skin.actor.is_some()).map(|skin| (skin, self.own));
-        format!("{layers:?} {:?} {} {:?} {stage_textures:?} {:?} {tint:?} {:?} {:?} {skin:?} {}", self.params, self.premultiplied, self.specular_uv, id(&stage_cube), self.pass, self.fade, self.switchable)
+        format!("{layers:?} {:?} {} {:?} {stage_textures:?} {:?} {tint:?} {:?} {:?} {skin:?} {}", self.params, self.premultiplied, self.secondary_uv, id(&stage_cube), self.pass, self.fade, self.switchable)
     }
 }
 

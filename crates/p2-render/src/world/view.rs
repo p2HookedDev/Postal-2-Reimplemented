@@ -84,7 +84,7 @@ pub use mover_sight::{MoverSightPlugin, MoversSeen};
 pub use sections::spawn_actor_sections;
 use materials::{SectionMaterials, scene_section_material};
 pub use materials::{ActorLook, ActorMaterialCache, ActorMaterials, SectionMaterial, vertex_lit};
-pub(crate) use materials::{SceneLights, alpha_key, cull_for, flat_material, section_standard};
+pub(crate) use materials::{SceneLights, cull_for, flat_material, section_standard};
 pub(crate) use materials::image_size;
 use camera::{SceneCameras, plain_output};
 pub use camera::view_rotation;

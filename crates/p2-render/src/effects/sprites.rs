@@ -8,16 +8,15 @@ use bevy::math::{Quat, Vec3};
 use bevy::mesh::{Indices, Mesh, Mesh3d, PrimitiveTopology};
 use bevy::pbr::MeshMaterial3d;
 use bevy::transform::components::Transform;
-use p2_assets::Blending;
 use p2_math::Vector;
 use p2_handoff::ERenderStyle;
 use crate::world::components::{FollowActor, SceneView};
-use crate::effects::particle_material::{ParticleMaterial, ParticleMaterials, sprite_blend};
+use crate::effects::particle_material::{ParticleMaterial, ParticleMaterials, SpriteSource};
 
 #[derive(Component, Clone, PartialEq)]
 pub struct SpriteLook {
     pub image: Handle<Image>,
-    pub blending: Option<Blending>,
+    pub source: SpriteSource,
     pub style: Option<ERenderStyle>,
     pub texels: f32,
 }
@@ -51,7 +50,7 @@ fn add_sprite_quad(
     let entity = insert.event().entity;
     let Ok(look) = looks.get(entity) else { return };
     let quad = quad.get_or_insert_with(|| meshes.add(sprite_quad())).clone();
-    let material = shared.get_or_add(&mut materials, ParticleMaterial::sprite(look.image.clone(), sprite_blend(look.blending, look.style)));
+    let material = shared.get_or_add(&mut materials, look.source.draw(look.image.clone(), look.style));
     commands.entity(entity).insert((Mesh3d(quad), MeshMaterial3d(material)));
 }
 

@@ -4,7 +4,9 @@ pub(super) mod canvas;
 pub(super) mod canvas_actors;
 pub(super) mod loading;
 mod weapon_motion;
-use p2_render::hud::canvas::{CanvasFont, CanvasImage, CanvasSource};
+use p2_assets::MaterialClass;
+use p2_bevy_assets::{texture_to_masked_ui_image, texture_to_ui_image};
+use p2_render::hud::canvas::{CanvasFont, CanvasImage, CanvasSource, TileStyle};
 
 const FIRST_READS: [std::time::Duration; 2] = [std::time::Duration::from_millis(1), std::time::Duration::from_millis(8)];
 const FONT_CLASS: &str = "Font";
@@ -155,13 +157,37 @@ fn read_hud_font(game: &mut Game, path: &str, mut add: impl FnMut(Image) -> Hand
 
 fn read_hud_texture(game: &mut Game, material: &str, add: impl FnMut(Image) -> Handle<Image>) -> Option<CanvasImage> {
     let (package, export) = game.export_by_path(material)?;
-    read_ui_image(game, package, export_reference(export), add)
+    let reference = export_reference(export);
+    let mut found = read_ui_image(game, package, reference, add)?;
+    if takes_style(game, (package, export)) {
+        found.pass = None;
+    }
+    if let Some([width, height]) = game.material_size(package, reference) {
+        found.texels = egui::vec2(width as f32, height as f32);
+    }
+    Some(found)
 }
 
 fn read_ui_image(game: &mut Game, package: PackageId, reference: i32, mut add: impl FnMut(Image) -> Handle<Image>) -> Option<CanvasImage> {
-    let (image, _) = game.ui_texture(package, reference)?;
+    let (image, state) = game.ui_texture(package, reference)?;
+    let pass = Some(state.frame_blend());
     let size = image.size().as_vec2();
-    Some(CanvasImage { image: add(image), texels: egui::vec2(size.x, size.y) })
+    Some(CanvasImage { image: add(image), texels: egui::vec2(size.x, size.y), pass })
+}
+
+fn takes_style(game: &Game, root: (PackageId, usize)) -> bool {
+    game.material_class(root).is_some_and(|class| class.is_a(MaterialClass::Texture))
+}
+
+fn read_styled_image(game: &mut Game, material: &str, style: TileStyle) -> Option<Image> {
+    let (package, export) = game.export_by_path(material).filter(|&root| takes_style(game, root))?;
+    let (package, export) = game.material_source(package, export_reference(export))?.0.texture?;
+    let parsed = game.texture(package, export_reference(export))?;
+    let (texture, palette) = (&parsed.texture, parsed.palette.as_deref());
+    match style {
+        TileStyle::Masked => texture_to_masked_ui_image(texture, palette),
+        TileStyle::Translucent => texture_to_ui_image(texture, palette, true),
+    }
 }
 
 pub(super) struct LibraryReads<'a> {
@@ -175,6 +201,14 @@ impl CanvasSource for LibraryReads<'_> {
         hud.first_read(|hud| {
             let ahead = hud.hud_assets.textures.remove(material);
             ahead.or_else(|| read_hud_texture(open_game(&mut session.library, session.map_system.as_deref())?, material, |image| images.add(image)))
+        })
+    }
+
+    fn styled_texture(&mut self, material: &str, style: TileStyle, images: &mut Assets<Image>) -> Option<Option<Handle<Image>>> {
+        let Self { session, hud } = self;
+        hud.first_read(|_| {
+            let image = read_styled_image(open_game(&mut session.library, session.map_system.as_deref())?, material, style)?;
+            Some(images.add(image))
         })
     }
 

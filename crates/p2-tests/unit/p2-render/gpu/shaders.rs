@@ -2,7 +2,20 @@ use super::*;
 use bevy::render::render_resource::FragmentState;
 
 fn world() -> SkyKey {
-    SkyKey { sky: false, mirror: false, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, stages: false }
+    SkyKey { sky: false, mirror: false, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, stages: None }
+}
+
+#[test]
+fn a_material_program_runs_on_just_one_side_of_lighting() {
+    for (count, coords, diffuse, specular) in [(0, 0.0, false, false), (0, 3.0, false, false), (3, 2.0, true, false), (3, 3.0, false, true)] {
+        let mut layers = ShaderLayers { stage_count: count, ..ShaderLayers::default() };
+        layers.specular.w = coords;
+        let key = SkyKey::of_layers(false, ModernKey::default(), &layers);
+        let mut descriptor = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..Default::default() };
+        apply_marks(&mut descriptor, MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA, key, &[Mark::Stages]);
+        assert_eq!(fragment_has(&descriptor, ShaderDef::CombinerStages), diffuse);
+        assert_eq!(fragment_has(&descriptor, ShaderDef::SpecularStages), specular);
+    }
 }
 
 #[test]
@@ -20,11 +33,11 @@ fn only_an_unblended_world_pipeline_with_the_flag_writes_the_pool_record() {
         apply_marks(&mut descriptor, mesh_key, key, &[Mark::PoolMirror]);
         descriptor.fragment.expect("a fragment stage").shader_defs.contains(&ShaderDefVal::from("POOL_MIRROR"))
     };
-    let world = SkyKey { sky: false, mirror: true, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, stages: false };
+    let world = SkyKey { sky: false, mirror: true, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, stages: None };
     assert!(marked(MeshPipelineKey::BLEND_OPAQUE, world));
     assert!(marked(MeshPipelineKey::BLEND_OPAQUE | MeshPipelineKey::MAY_DISCARD, world));
-    assert!(!marked(MeshPipelineKey::BLEND_OPAQUE, SkyKey { sky: false, mirror: false, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, stages: false }));
-    assert!(!marked(MeshPipelineKey::BLEND_OPAQUE, SkyKey { sky: true, mirror: true, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, stages: false }));
+    assert!(!marked(MeshPipelineKey::BLEND_OPAQUE, SkyKey { sky: false, mirror: false, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, stages: None }));
+    assert!(!marked(MeshPipelineKey::BLEND_OPAQUE, SkyKey { sky: true, mirror: true, glass: false, pass: PassState::default(), debug: DebugShading::Off, overlay: false, stages: None }));
     for blend in [
         MeshPipelineKey::BLEND_ALPHA,
         MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA,
@@ -55,7 +68,7 @@ fn only_see_through_glass_over_the_depth_and_the_copy_mirrors_and_marks_its_alph
         assert_eq!(def, alpha != Some(BlendState::ALPHA_BLENDING.alpha));
         def
     };
-    let glass = SkyKey { sky: false, mirror: true, glass: true, pass: PassState::default(), debug: DebugShading::Off, overlay: false, stages: false };
+    let glass = SkyKey { sky: false, mirror: true, glass: true, pass: PassState::default(), debug: DebugShading::Off, overlay: false, stages: None };
     let over = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE;
     assert!(marked(over | MeshPipelineKey::BLEND_ALPHA, glass));
     assert!(!marked(over | MeshPipelineKey::BLEND_ALPHA, SkyKey { glass: false, ..glass }));
@@ -70,6 +83,57 @@ fn only_see_through_glass_over_the_depth_and_the_copy_mirrors_and_marks_its_alph
     assert!(see_through(MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA) && !see_through(MeshPipelineKey::BLEND_ALPHA));
     assert!(!marked(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::BLEND_ALPHA, glass));
     assert!(!marked(over | MeshPipelineKey::BLEND_ALPHA | MeshPipelineKey::from_msaa_samples(4), glass));
+}
+
+#[test]
+fn a_framebuffer_mode_replaces_the_blend_of_its_own_main_pipeline_and_added_glass_keeps_its_mark() {
+    use bevy::render::render_resource::{ColorTargetState, ColorWrites, TextureFormat, VertexState};
+    const ALPHA: MeshPipelineKey = MeshPipelineKey::BLEND_ALPHA;
+    const PREMULTIPLIED: MeshPipelineKey = MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA;
+    const MULTIPLY: MeshPipelineKey = MeshPipelineKey::BLEND_MULTIPLY;
+    let sent = |marks: &[Mark], bits: MeshPipelineKey, key: SkyKey, vertex: &[&'static str]| {
+        let target = ColorTargetState { format: TextureFormat::Rgba16Float, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL };
+        let mut descriptor = RenderPipelineDescriptor {
+            vertex: VertexState { shader_defs: vertex.iter().map(|&def| ShaderDefVal::from(def)).collect(), ..Default::default() },
+            fragment: Some(FragmentState { targets: vec![Some(target)], ..Default::default() }),
+            ..Default::default()
+        };
+        apply_marks(&mut descriptor, bits | MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE, key, marks);
+        let blend = *target_blend(&mut descriptor).expect("a blended target");
+        (blend, descriptor.fragment.expect("a fragment stage").shader_defs)
+    };
+    let keep = BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add };
+    let mark = BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::DstAlpha, operation: BlendOperation::Subtract };
+    let over = BlendState::ALPHA_BLENDING.alpha;
+    let modes = [
+        (FrameBufferBlending::Translucent, PREMULTIPLIED, "P2_ADDITIVE", BlendFactor::One, BlendFactor::One, keep),
+        (FrameBufferBlending::Brighten, PREMULTIPLIED, "P2_BRIGHTEN", BlendFactor::One, BlendFactor::OneMinusSrc, keep),
+        (FrameBufferBlending::Darken, MULTIPLY, "P2_DARKEN", BlendFactor::Zero, BlendFactor::OneMinusSrc, keep),
+        (FrameBufferBlending::Modulate, MULTIPLY, "P2_MODULATE", BlendFactor::Dst, BlendFactor::Src, keep),
+        (FrameBufferBlending::AlphaModulate, ALPHA, "P2_ALPHA_MODULATE", BlendFactor::One, BlendFactor::OneMinusSrcAlpha, over),
+    ];
+    let special = |def: &ShaderDefVal| ["GLASS_MIRROR", "P2_SEE_THROUGH"].into_iter().chain(modes.map(|mode| mode.2)).any(|name| *def == ShaderDefVal::from(name));
+    for (list, marks) in [("world", Mark::WORLD), ("actor", Mark::ACTOR), ("terrain layer", Mark::TERRAIN_LAYER), ("decals", Mark::DECALS)] {
+        for (mode, own, def, src_factor, dst_factor, alpha) in modes {
+            for (sky, glass) in [(false, false), (false, true), (true, true)] {
+                let ordinary = SkyKey { sky, mirror: true, glass, ..world() };
+                let key = SkyKey { pass: PassState { blend: Some(mode), ..PassState::default() }, ..ordinary };
+                let (blend, defs) = sent(marks, own, key, &[]);
+                let marked = list == "world" && glass && !sky && own == PREMULTIPLIED;
+                let color = BlendComponent { src_factor, dst_factor, operation: BlendOperation::Add };
+                assert_eq!(blend, BlendState { color, alpha: if marked { mark } else { alpha } }, "{list} {mode:?} sky {sky} glass {glass}");
+                let expected = [def, "GLASS_MIRROR", "P2_SEE_THROUGH"].map(ShaderDefVal::from);
+                assert_eq!(defs.into_iter().filter(special).collect::<Vec<_>>(), expected[..if marked { 3 } else { 1 }], "{list} {mode:?} sky {sky} glass {glass}");
+                for bits in [MeshPipelineKey::BLEND_OPAQUE, ALPHA, PREMULTIPLIED, MULTIPLY] {
+                    let prepass: &[&str] = &["PREPASS_PIPELINE"];
+                    assert_eq!(sent(marks, bits, key, prepass), sent(marks, bits, ordinary, prepass), "{list} {mode:?} prepass");
+                    if bits != own {
+                        assert_eq!(sent(marks, bits, key, &[]), sent(marks, bits, ordinary, &[]), "{list} {mode:?} over {bits:?}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -96,7 +160,7 @@ fn a_final_blend_sets_the_main_pass_depth_and_only_the_write_of_a_prepass() {
         apply_marks(&mut descriptor, MeshPipelineKey::BLEND_ALPHA, SkyKey { pass, ..world() }, Mark::DECALS);
         descriptor.depth_stencil.map(|depth| (depth.depth_write_enabled, depth.depth_compare))
     };
-    let final_blend = PassState { depth_write: Some(true), no_depth_test: true, wire: false };
+    let final_blend = PassState { depth_write: Some(true), no_depth_test: true, wire: false, blend: None };
     assert_eq!(depth(final_blend, &[]), Some((Some(true), Some(CompareFunction::Always))));
     assert_eq!(depth(final_blend, &["PREPASS_PIPELINE"]), Some((Some(true), Some(CompareFunction::GreaterEqual))));
     assert_eq!(depth(PassState::default(), &[]), Some((Some(false), Some(CompareFunction::GreaterEqual))));

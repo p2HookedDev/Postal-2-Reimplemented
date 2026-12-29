@@ -16,6 +16,7 @@ thiserror.workspace = true
 rustc-hash.workspace = true
 bevy = { workspace = true, features = ["bevy_image", "bevy_asset", "bevy_mesh"] }
 wgpu-types.workspace = true
+half.workspace = true
 
 [dev-dependencies]
 p2-test-package.workspace = true

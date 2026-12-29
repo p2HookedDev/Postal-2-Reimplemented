@@ -1,7 +1,7 @@
 use std::any::TypeId;
 use std::sync::{Mutex, PoisonError};
 
-use p2_assets::Blending;
+use p2_assets::{Blending, Depth, FrameBufferBlending, RenderState};
 use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::{Asset, AssetApp, AssetEventSystems, AssetId, Assets, Handle, RenderAssetUsages, uuid_handle};
 use bevy::ecs::change_detection::DetectChanges;
@@ -258,15 +258,22 @@ impl ParticleMaterial {
     }
 
     pub(crate) fn sprite(texture: Handle<Image>, blend: SpriteBlend) -> Self {
-        let (style, alpha_ref, alpha_test) = match blend {
-            SpriteBlend::Opaque => (DrawStyle::Regular, 0.0, 0),
-            SpriteBlend::Masked => (DrawStyle::Regular, 127.0 / 255.0, 1),
-            SpriteBlend::Alpha => (DrawStyle::AlphaBlend, 0.0, 1),
-            SpriteBlend::Translucent => (DrawStyle::Translucent, 0.0, 0),
-            SpriteBlend::Modulated => (DrawStyle::Modulated, 0.0, 0),
+        let (style, cutoff) = match blend {
+            SpriteBlend::Opaque => (DrawStyle::Regular, None),
+            SpriteBlend::Masked => (DrawStyle::Regular, Some(127)),
+            SpriteBlend::Alpha => (DrawStyle::AlphaBlend, Some(0)),
+            SpriteBlend::Translucent => (DrawStyle::Translucent, None),
+            SpriteBlend::Modulated => (DrawStyle::Modulated, None),
         };
+        let depth = ParticleDepth { test: true, write: blend == SpriteBlend::Masked };
+        Self::sprite_pass(texture, style, cutoff, depth)
+    }
+
+    fn sprite_pass(texture: Handle<Image>, style: DrawStyle, cutoff: Option<u8>, depth: ParticleDepth) -> Self {
+        let alpha_ref = f32::from(cutoff.unwrap_or(0)) / 255.0;
+        let alpha_test = u32::from(cutoff.is_some());
         let params = ParticleParams { style: style as u32, alpha_ref, alpha_test, blend_frames: 0, fogged: 1, soft: 0.0, lit: 0, uv: UV_IDENTITY };
-        Self { texture, params, sprites: PARTICLE_SPRITES, projector_textures: None, lamp_lists: Handle::default(), lamp_states: Handle::default(), lamp_atlas: None, style, depth: ParticleDepth::TESTED, soft_edge: false, light: SpriteLight::SelfLit, sky: false, shape: ParticleShape::Sprites }
+        Self { texture, params, sprites: PARTICLE_SPRITES, projector_textures: None, lamp_lists: Handle::default(), lamp_states: Handle::default(), lamp_atlas: None, style, depth, soft_edge: false, light: SpriteLight::SelfLit, sky: false, shape: ParticleShape::Sprites }
     }
 }
 
@@ -297,11 +304,11 @@ impl ParticleMaterials {
         material.params.blend_frames = 0;
         material.soft_edge = false;
         material.light = SpriteLight::SelfLit;
-        material.shape = ParticleShape::MeshSection { two_sided: section.two_sided || props.render_two_sided };
+        material.shape = ParticleShape::MeshSection { two_sided: props.render_two_sided };
         let key = (section.material_key(), material.shared_key());
         let handle = self.sections.entry(key).or_insert_with(|| {
             let handle = assets.add(material);
-            animated.watch(&SectionMaterial::Particle(handle.clone()), section, section.texture.as_ref().map(Handle::id));
+            animated.watch(&SectionMaterial::Particle(handle.clone()), section, section.texture.as_ref());
             handle
         });
         SectionMaterial::Particle(handle.clone())
@@ -318,6 +325,42 @@ fn forget_particle_materials(drawn: Option<Res<DrawnParticles>>, mut cache: ResM
     }
 }
 
+/// Only a Texture is wrapped in the actor's Style. Other materials supply their own pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpriteSource {
+    Texture(Option<Blending>),
+    Material { style: DrawStyle, alpha_ref: Option<u8>, depth: Depth },
+}
+
+impl SpriteSource {
+    pub(crate) fn material(state: &RenderState) -> Option<Self> {
+        let style = match state.frame_blend() {
+            FrameBufferBlending::Overwrite => DrawStyle::Regular,
+            FrameBufferBlending::Modulate => DrawStyle::Modulated,
+            FrameBufferBlending::AlphaBlend => DrawStyle::AlphaBlend,
+            FrameBufferBlending::AlphaModulate => DrawStyle::AlphaModulate,
+            FrameBufferBlending::Translucent => DrawStyle::Translucent,
+            FrameBufferBlending::Darken => DrawStyle::Darken,
+            FrameBufferBlending::Brighten => DrawStyle::Brighten,
+            FrameBufferBlending::Invisible => return None,
+        };
+        let alpha_ref = state.final_blend.map_or_else(
+            || state.alpha_ref.or((state.blending == Some(Blending::Masked)).then_some(127)),
+            |last| last.alpha_ref,
+        );
+        let write = matches!(state.blending, Some(Blending::Opaque | Blending::Masked) | None);
+        let depth = state.depth.unwrap_or(Depth { test: true, write });
+        Some(Self::Material { style, alpha_ref, depth })
+    }
+
+    pub(crate) fn draw(self, image: Handle<Image>, style: Option<ERenderStyle>) -> ParticleMaterial {
+        match self {
+            Self::Texture(blending) => ParticleMaterial::sprite(image, sprite_blend(blending, style)),
+            Self::Material { style, alpha_ref, depth: Depth { test, write } } =>
+                ParticleMaterial::sprite_pass(image, style, alpha_ref, ParticleDepth { test, write }),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SpriteBlend {

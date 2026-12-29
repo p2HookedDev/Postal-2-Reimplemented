@@ -11,7 +11,7 @@ use wesl_sources::{BEVY, Sources, options, ours};
 const PROJECTOR: &str = "projector";
 const BEFORE_BATCH_TWO: &str = "e4a32cfb";
 
-const ENTRIES: [(&str, &[&str]); 100] = [
+const ENTRIES: &[(&str, &[&str])] = &[
     ("world_resolve", &[]),
     ("actor_light", &["ACTOR_SHADING"]),
     ("lightmapped", &["LIGHTMAP"]),
@@ -109,6 +109,16 @@ const ENTRIES: [(&str, &[&str]); 100] = [
     ("blended", &["COMBINER_STAGES"]),
     ("actor_light", &["ACTOR_SHADING", "COMBINER_STAGES"]),
     ("actor_light", &["OVERLAY_ACTOR", "ACTOR_SHADING", "COMBINER_STAGES", "SUBGROUP_LAMPS"]),
+    ("lightmapped", &["SPECULAR_STAGES"]),
+    ("mesh_light", &["SPECULAR_STAGES", "P2_SEE_THROUGH", "GLASS_MIRROR", "VIEW_TRANSMISSION_TEXTURE"]),
+    ("lightmapped", &["LIGHTMAP", "SPECULAR_STAGES", "PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA"]),
+    ("mesh_light", &["SPECULAR_STAGES", "VERTEX_COLORS", "PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA"]),
+    ("terrain_layer", &["TERRAIN_LAYER", "SPECULAR_STAGES", "PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA"]),
+    ("blended", &["SPECULAR_STAGES", "PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA"]),
+    ("actor_light", &["ACTOR_SHADING", "SPECULAR_STAGES", "PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA"]),
+    ("actor_light", &["OVERLAY_ACTOR", "ACTOR_SHADING", "PREMULTIPLY_ALPHA", "BLEND_MULTIPLY", "P2_DARKEN"]),
+    ("lightmapped", &["LIGHTMAP", "PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA", "P2_ADDITIVE", "P2_SEE_THROUGH", "GLASS_MIRROR", "VIEW_TRANSMISSION_TEXTURE"]),
+    ("mesh_light", &["VERTEX_COLORS", "PREMULTIPLY_ALPHA", "BLEND_MULTIPLY", "P2_MODULATE", "COMBINER_STAGES"]),
     ("lightmapped", &["LIGHTMAP", "DEBUG_VIEWS"]),
     ("lightmapped", &["LIGHTMAP", "VERTEX_COLORS", "CACHED_LAMPS", "DEBUG_VIEWS", "SUBGROUP_LAMPS"]),
     ("mesh_light", &["VERTEX_COLORS", "DEBUG_VIEWS", "SUBGROUP_LAMPS"]),
@@ -223,25 +233,34 @@ fn engine_shaders_compose_and_validate() {
         &["CLUSTERED_DECALS_ARE_USABLE", "HALF_FLOATS"],
     ];
     let mut failures = Vec::new();
-    for (entry, defs) in ENTRIES {
+    let blends: [&[&str]; 5] = [
+        &["PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA", "P2_ADDITIVE"],
+        &["PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA", "P2_BRIGHTEN"],
+        &["PREMULTIPLY_ALPHA", "BLEND_MULTIPLY", "P2_DARKEN"],
+        &["PREMULTIPLY_ALPHA", "BLEND_MULTIPLY", "P2_MODULATE"],
+        &["BLEND_ALPHA", "P2_ALPHA_MODULATE"],
+    ];
+    let materials = ["lightmapped", "mesh_light", "blended", "actor_light"];
+    let special = materials.into_iter().flat_map(|entry| blends.into_iter().map(move |defs| (entry, defs)));
+    for (entry, defs) in ENTRIES.iter().copied().chain(special) {
         for features in feature_sets {
             let main = ours(entry);
             let wgsl = match wesl::compile(&main, &options(features, defs), &sources) {
                 Ok(compiled) => compiled.to_string(),
                 Err(error) => {
-                    failures.push(format!("{entry} {features:?}: compose: {}", error.diagnostic().render_plain()));
+                    failures.push(format!("{entry} {defs:?} {features:?}: compose: {}", error.diagnostic().render_plain()));
                     continue;
                 }
             };
             let module = match naga::front::wgsl::parse_str(&wgsl) {
                 Ok(module) => module,
                 Err(error) => {
-                    failures.push(format!("{entry} {features:?}: parse: {}", error.emit_to_string(&wgsl)));
+                    failures.push(format!("{entry} {defs:?} {features:?}: parse: {}", error.emit_to_string(&wgsl)));
                     continue;
                 }
             };
             if matches!(entry, "blended" | "actor_light" | "mesh_light" | "lightmapped") && !checks_alpha_before_lighting(&module) {
-                failures.push(format!("{entry} {features:?} must test the combined alpha before lighting"));
+                failures.push(format!("{entry} {defs:?} {features:?} must test the combined alpha before lighting"));
             }
             let mut flags = naga::valid::ValidationFlags::all();
             if features.contains(&"BINDLESS") {
@@ -249,7 +268,7 @@ fn engine_shaders_compose_and_validate() {
             }
             let mut validator = naga::valid::Validator::new(flags, naga::valid::Capabilities::all());
             if let Err(error) = validator.validate(&module) {
-                failures.push(format!("{entry} {features:?}: validate: {}", error.emit_to_string(&wgsl)));
+                failures.push(format!("{entry} {defs:?} {features:?}: validate: {}", error.emit_to_string(&wgsl)));
             }
         }
     }

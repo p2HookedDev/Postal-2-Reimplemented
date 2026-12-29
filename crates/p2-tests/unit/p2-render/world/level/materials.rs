@@ -46,6 +46,33 @@ fn live_constant_colors_share_the_packaged_picture_and_alpha_rules() {
 }
 
 #[test]
+fn an_outer_skin_uses_the_same_sides_on_load_and_after_a_switch() {
+    use crate::world::scene::SectionView;
+    use p2_assets::{Blending, FinalBlend, FrameBufferBlending};
+
+    for two_sided in [false, true] {
+        let bitmap = RenderState { blending: Some(Blending::Opaque), two_sided, ..Default::default() };
+        let pass = FinalBlend { blending: FrameBufferBlending::Overwrite, alpha_ref: Some(90) };
+        let final_blend = RenderState { blending: Some(Blending::Masked), final_blend: Some(pass), ..bitmap.clone() };
+        let shader = RenderState { static_light_1x: Some(false), ..bitmap.clone() };
+        let inner = RenderState { color_modifier: true, ..bitmap.clone() };
+        for requested in [false, true] {
+            let outer = TintedSkin { material: "Paint.Panel".into(), color: TINT, two_sided: requested, alpha_blend: true };
+            let skin = SkinColor { color: TINT, two_sided: requested, alpha_blend: true, ..Default::default() };
+            for (state, expected) in [(&bitmap, requested), (&final_blend, two_sided), (&shader, requested || two_sided), (&inner, requested || two_sided)] {
+                let mut images = MaterialImages { state: state.clone(), ..Default::default() };
+                let original = SectionView::textured(Handle::default(), Some(images.clone()));
+                outer.apply(&mut images);
+                let initial = SectionView::textured(Handle::default(), Some(images));
+                let changed = original.under_skin(Some(skin));
+                assert_eq!((initial.two_sided, changed.two_sided), (expected, expected), "{state:?} and {requested}");
+                assert_eq!((initial.alpha_mode, initial.layers.params.blend_cutoff), (changed.alpha_mode, changed.layers.params.blend_cutoff));
+            }
+        }
+    }
+}
+
+#[test]
 fn a_tint_reaches_the_combiner_and_the_fade_below_it() {
     let skin = TintedSkin { material: "Paint.Panel".into(), color: TINT, two_sided: false, alpha_blend: false };
     let tinted = |state: RenderState| {
@@ -104,13 +131,16 @@ fn a_masked_shader_moves_and_tints_its_stages_beside_the_baked_picture() {
     });
     let dye = p.object(coat, "Dye");
     p.default_value(dye, "Material", DefaultValue::Object(slow));
-    p.default_value(dye, "Color", DefaultValue::Color(HALF));
-    let [panel, _, _] = [("Panel", slow), ("Quick", fast), ("Dyed", dye)].map(|(name, diffuse)| {
+    p.default_value(dye, "Color", DefaultValue::Color([0; 4]));
+    let [panel, _, dyed] = [("Panel", slow), ("Quick", fast), ("Dyed", dye)].map(|(name, diffuse)| {
         let masked = p.object(shader, name);
         p.default_value(masked, "Diffuse", DefaultValue::Object(diffuse));
         p.default_value(masked, "Opacity", DefaultValue::Object(hole));
         masked
     });
+    let coated = p.object(coat, "Coated");
+    p.default_value(coated, "Material", DefaultValue::Object(dyed));
+    p.default_value(coated, "Color", DefaultValue::Color(HALF));
     let above = p.object(scaler, "Above");
     p.default_value(above, "Material", DefaultValue::Object(panel));
     p.default_value(above, "TexCoordSource", DefaultValue::Byte(13));
@@ -128,7 +158,7 @@ fn a_masked_shader_moves_and_tints_its_stages_beside_the_baked_picture() {
     assert!(assets.images.iter().any(|(image, _)| *image == scaled.image));
     assert_ne!(plain.image, quick.image);
     assert_eq!(plain.stages.as_ref().unwrap().textures, quick.stages.as_ref().unwrap().textures);
-    for (images, scale, pan) in [(&scaled, 2.0, 0.5), (&plain, 1.0, 0.25), (&quick, 1.0, 0.5)] {
+    for (images, scale, pan) in [(&scaled, 0.5, 0.25), (&plain, 1.0, 0.25), (&quick, 1.0, 0.5)] {
         let staged = images.layers().stages.unwrap();
         let slots: Vec<_> = staged.images.program.stages.iter().filter_map(|stage| stage.texture.as_ref()).collect();
         assert_eq!(slots.len(), 2);
@@ -139,7 +169,7 @@ fn a_masked_shader_moves_and_tints_its_stages_beside_the_baked_picture() {
         }
     }
 
-    for (name, own, product) in [("Above", None, TINT), ("Dyed", Some(HALF), [64, 64, 255, 100])] {
+    for (name, own, product) in [("Above", None, TINT), ("Dyed", None, TINT), ("Coated", Some(HALF), HALF)] {
         let material = format!("Skies.{name}");
         let packaged = cache.skin_images(game, &mut assets, &SkinMaterial::Path(material.clone())).unwrap();
         let live = SkinMaterial::Tinted(TintedSkin { material, color: TINT, two_sided: false, alpha_blend: false });
@@ -149,6 +179,115 @@ fn a_masked_shader_moves_and_tints_its_stages_beside_the_baked_picture() {
             assert_eq!(images.layers().stages.unwrap().tint, linear_tint(color));
             assert_eq!(SectionView::textured(Handle::default(), Some(images)).layers.own.color, color);
         }
+    }
+}
+
+#[test]
+fn separate_opacity_keeps_combined_colour_and_reflection_bindings_in_the_scene() {
+    use crate::world::scene::SectionView;
+    use bevy::prelude::{AlphaMode, StandardMaterial};
+    use p2_test_package::DefaultValue;
+
+    let mut p = PackageBuilder::new("Pool");
+    let [texture, cube, constant, shader, combiner] = ["Texture", "Cubemap", "ConstantColor", "Shader", "Combiner"].map(|class| p.class(class, None));
+    for name in ["Diffuse", "Opacity", "Specular", "SpecularityMask", "SelfIllumination", "SelfIlluminationMask"] {
+        p.property(shader, name, PropertyType::Object, 0);
+    }
+    for name in ["Material1", "Material2", "Mask"] {
+        p.property(combiner, name, PropertyType::Object, 0);
+    }
+    p.property(texture, "Format", PropertyType::Byte, 0);
+    p.property(combiner, "CombineOperation", PropertyType::Byte, 0);
+    let faces = p.property(cube, "Faces", PropertyType::Object, 0);
+    p.array_dim(faces, 6);
+    let [base, mask, gloss] = ["Base", "Mask", "Gloss"].map(|name| {
+        let image = p.texture(texture, name, vec![([1, 1], vec![115; 4])]);
+        p.default_value(image, "Format", DefaultValue::Byte(5));
+        image
+    });
+    let sky = p.object(cube, "Sky");
+    for face in 0..6 {
+        p.default_object_at(sky, "Faces", face, gloss);
+    }
+    let dye = p.object(constant, "Dye");
+    let [stained, reflected] = [("Stained", base, dye), ("Reflected", sky, base)].map(|(name, first, second)| {
+        let product = p.object(combiner, name);
+        p.default_value(product, "Material1", DefaultValue::Object(first));
+        p.default_value(product, "Material2", DefaultValue::Object(second));
+        p.default_value(product, "CombineOperation", DefaultValue::Byte(p2_assets::ColorOperation::Multiply as u8));
+        product
+    });
+    let [pond, glass] = [("Pond", stained, mask), ("Glass", reflected, dye)].map(|(name, color, alpha)| {
+        let surface = p.object(shader, name);
+        p.default_value(surface, "Diffuse", DefaultValue::Object(color));
+        p.default_value(surface, "Opacity", DefaultValue::Object(alpha));
+        surface
+    });
+    p.default_value(pond, "Specular", DefaultValue::Object(sky));
+    p.default_value(pond, "SpecularityMask", DefaultValue::Object(gloss));
+    let [pane, mirror, clear, wall] = [("Pane", base, gloss), ("Mirror", base, base), ("Clear", base, 0), ("Wall", 0, gloss)].map(|(name, opacity, shine)| {
+        let surface = p.object(shader, name);
+        for (field, input) in [("Diffuse", base), ("Opacity", opacity), ("Specular", sky), ("SpecularityMask", shine)] {
+            if input != 0 {
+                p.default_value(surface, field, DefaultValue::Object(input));
+            }
+        }
+        surface
+    });
+    let tube = p.object(shader, "Tube");
+    for field in ["Diffuse", "Opacity", "SelfIllumination", "SelfIlluminationMask"] {
+        p.default_value(tube, field, DefaultValue::Object(base));
+    }
+    p.default_value(tube, "Specular", DefaultValue::Object(sky));
+    p.default_value(tube, "SpecularityMask", DefaultValue::Object(gloss));
+    let panner = p.class("TexPanner", None);
+    p.property(panner, "Material", PropertyType::Object, 0);
+    p.property(panner, "TexCoordSource", PropertyType::Byte, 0);
+    p.property(panner, "PanRate", PropertyType::Float, 0);
+    let moving = p.object(panner, "Moving");
+    p.default_value(moving, "Material", DefaultValue::Object(mask));
+    p.default_value(moving, "TexCoordSource", DefaultValue::Byte(13));
+    p.default_value(moving, "PanRate", DefaultValue::Float(1.0));
+    p.property(combiner, "InvertMask", PropertyType::Bool, 0);
+    let mixed = p.object(combiner, "Mixed");
+    for (field, image) in [("Material1", moving), ("Material2", base), ("Mask", gloss)] {
+        p.default_value(mixed, field, DefaultValue::Object(image));
+    }
+    p.default_value(mixed, "CombineOperation", DefaultValue::Byte(p2_assets::ColorOperation::AlphaBlendWithMask as u8));
+    p.default_value(mixed, "InvertMask", DefaultValue::Bool(true));
+    let fire = p.object(shader, "Fire");
+    for (field, image) in [("Diffuse", mixed), ("SelfIllumination", mixed), ("SelfIlluminationMask", gloss), ("Opacity", base)] {
+        p.default_value(fire, field, DefaultValue::Object(image));
+    }
+    let system = p.write_to_temp("render-combined-shaders/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, id) = library.open(system.parent().unwrap(), "System/Pool.u").unwrap();
+    let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    let cache = MaterialCache::default();
+    for (surface, mode) in [(pane, 4.0), (tube, 4.0), (mirror, 2.0), (clear, 1.0), (wall, 2.0)] {
+        let view = SectionView::textured(Handle::default(), cache.images(game, &mut assets, id, surface));
+        let base = view.texture.clone();
+        let material = view.layers.lit(StandardMaterial { base_color_texture: base.clone(), alpha_mode: view.alpha_mode, ..Default::default() });
+        let expected = if surface == wall { AlphaMode::Opaque } else { AlphaMode::Premultiplied };
+        assert_eq!((material.alpha_mode, material.base_color_texture), (expected, base));
+        assert!(view.layers.stages.is_none());
+        assert_eq!(view.layers.params.specular.x, mode);
+        assert_eq!(view.glow.is_some(), surface == pane || surface == tube);
+        assert_eq!(view.layers.params.detail.z, if surface == tube { 3.0 } else { 0.0 });
+    }
+    let (source, _) = game.material_source(id, fire).unwrap();
+    let fallback = cache.source_images(game, &mut assets, TextureSource { stages: None, ..source }, None).unwrap();
+    assert!(fallback.stages.is_none() && fallback.glow.is_none());
+    for (surface, mode, count, stages) in [(pond, AlphaMode::Premultiplied, 2, 3), (glass, AlphaMode::Blend, 1, 3), (fire, AlphaMode::Premultiplied, 3, 4)] {
+        let view = SectionView::textured(Handle::default(), cache.images(game, &mut assets, id, surface));
+        let material = view.layers.lit(StandardMaterial { base_color_texture: view.texture.clone(), alpha_mode: view.alpha_mode, ..Default::default() });
+        let ([_, reflection, _], textures, cube) = view.layers.images();
+        assert_eq!(view.layers.stages.as_ref().unwrap().images.program.stages.len(), stages);
+        assert_eq!(view.layers.params.detail.z, if surface == fire { 1.0 } else { 0.0 });
+        assert_eq!((material.alpha_mode, material.base_color_texture), (mode, None));
+        assert_eq!(textures.iter().flatten().count(), count);
+        assert_eq!((view.glow.is_some(), reflection.is_some(), cube.is_some()), (surface != glass, surface == pond, surface == glass));
     }
 }
 
@@ -236,7 +375,7 @@ fn a_skin_over_a_switch_keeps_its_slot_and_flags_while_an_inner_color_hides_it()
 }
 
 #[test]
-fn a_switch_drawing_its_fallback_has_its_own_flat_image() {
+fn a_switch_drawing_its_fallback_keeps_its_own_image_beside_any_stages() {
     use p2_assets::{AlphaOperation, ColorOperation};
     use p2_test_package::DefaultValue;
 
@@ -282,7 +421,17 @@ fn a_switch_drawing_its_fallback_has_its_own_flat_image() {
 
     let (package, blend) = game.export_by_path("Engine.Blend").unwrap();
     assert!(game.material_source(package, export_reference(blend)).unwrap().0.stages.is_some());
-    assert!(found[5].stages.is_none());
+    let layers = found[5].stages.as_ref().unwrap();
+    assert_eq!(layers.role, StageRole::Diffuse);
+    assert!(!layers.textures.contains(&found[5].image));
+    assert!(switch_stages(layers, &found[5].state));
+    let mut changed = (**layers).clone();
+    changed.vertex_opacity = true;
+    assert!(!switch_stages(&changed, &found[5].state));
+    changed.vertex_opacity = false;
+    let slot = changed.program.stages.iter_mut().find_map(|stage| stage.texture.as_mut()).unwrap();
+    slot.coords = StageCoords::Stream(2);
+    assert!(!switch_stages(&changed, &found[5].state));
 
     let switched: FxHashMap<_, _> = switched_images(game, &cache).into_iter().map(|(switch, drawn)| (switch, (drawn.image, drawn.whole))).collect();
     assert_eq!(switched.len(), 5);
@@ -335,4 +484,306 @@ fn an_imported_vertex_mask_shares_its_stages_between_every_user() {
         assert_eq!(view.layers.stages.map(|staged| Arc::ptr_eq(&staged.images, &shared)), fades.then_some(true));
         assert_eq!(vertex_colors(&section).is_some(), fades);
     }
+}
+
+#[test]
+fn projected_lights_turn_about_the_declared_centre_and_share_the_paused_material_clock() {
+    use crate::effects::animated_images::{AnimatedImages, animate_images};
+    use crate::world::frame_facts::FrameFacts;
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::ecs::world::World;
+    use bevy::time::Time;
+    use p2_test_package::DefaultValue as Value;
+
+    let mut p = PackageBuilder::new("Lights");
+    let [texture, rotator, blend] = ["Texture", "TexRotator", "FinalBlend"].map(|class| p.class(class, None));
+    let rotation = p.struct_type("Rotator");
+    for angle in ["Pitch", "Yaw", "Roll"] {
+        p.int_property(rotation, angle, 0);
+    }
+    for field in ["Format", "UClampMode", "VClampMode"] {
+        p.property(texture, field, PropertyType::Byte, 0);
+    }
+    for field in ["USize", "VSize"] {
+        p.int_property(texture, field, 0);
+    }
+    for field in ["UOffset", "VOffset"] {
+        p.property(rotator, field, PropertyType::Float, 0);
+    }
+    for field in ["TexRotationType", "TexCoordSource"] {
+        p.property(rotator, field, PropertyType::Byte, 0);
+    }
+    for class in [rotator, blend] {
+        p.property(class, "Material", PropertyType::Object, 0);
+    }
+    p.property(rotator, "Rotation", PropertyType::Struct(rotation), 0);
+    let lamp = p.texture(texture, "Lamp", vec![([4, 2], vec![90; 32])]);
+    p.default_value(lamp, "Format", Value::Byte(5));
+    p.default_value(lamp, "UClampMode", Value::Byte(1));
+    p.default_int(lamp, "USize", 512);
+    p.default_int(lamp, "VSize", 256);
+    for (name, yaw, motion) in [("Forward", 16384, 1), ("Reverse", -16384, 1), ("Fixed", 16384, 0)] {
+        let moving = p.object(rotator, "Turn");
+        p.default_value(moving, "Material", Value::Object(lamp));
+        p.default_value(moving, "TexCoordSource", Value::Byte(13));
+        p.default_value(moving, "TexRotationType", Value::Byte(motion));
+        p.default_value(moving, "Rotation", Value::Rotator([0, yaw, 0]));
+        p.default_value(moving, "UOffset", Value::Float(256.0));
+        p.default_value(moving, "VOffset", Value::Float(128.0));
+        let coat = p.object(blend, name);
+        p.default_value(coat, "Material", Value::Object(moving));
+    }
+    let system = p.write_to_temp("projector-turn/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, _) = library.open(system.parent().unwrap(), "System/Lights.u").unwrap();
+    let mut world = World::new();
+    world.init_resource::<FrameFacts>();
+    world.init_resource::<Time>();
+    world.init_resource::<Assets<Image>>();
+    world.init_resource::<AnimatedImages>();
+    let mut light = |world: &mut World, name: &str| {
+        let mut images = world.remove_resource::<Assets<Image>>().unwrap();
+        let mut animations = world.resource_mut::<AnimatedImages>();
+        let found = projector_image(game, |picture| animations.add_picture(&mut images, picture), name).unwrap();
+        assert_eq!(found.size, Vec2::new(512.0, 256.0));
+        assert!(found.final_blend.is_some());
+        assert_eq!(images.get(&found.image).unwrap().size(), UVec2::new(4, 2));
+        world.insert_resource(images);
+        found.uv.unwrap()
+    };
+    let step = |world: &mut World, paused| {
+        world.resource_mut::<FrameFacts>().paused = paused;
+        world.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
+        world.run_system_once(animate_images).unwrap();
+    };
+    let rows = |world: &World, handle: &Handle<Image>| {
+        let image = world.resource::<Assets<Image>>().get(handle).unwrap();
+        let data = image.data.as_ref().unwrap();
+        assert_eq!((image.width(), image.height(), data.len()), (3, 1, 24));
+        let values = data.as_chunks::<2>().0.iter().map(|&pair| half::f16::from_le_bytes(pair).to_f32()).collect::<Vec<_>>();
+        assert_eq!(&values[8..], &[0.125, 0.0, 0.0, 0.0]);
+        values[..8].iter().map(|v| (v * 1000.0).round() as i32).collect::<Vec<_>>()
+    };
+    let fixed = light(&mut world, "Lights.Fixed");
+    let forward = light(&mut world, "Lights.Forward");
+    let quarter = [0, -1000, 1000, 0, 1000, 0, 0, 0];
+    assert_eq!(rows(&world, &forward), [1000, 0, 0, 0, 0, 1000, 0, 0]);
+    assert_eq!(rows(&world, &fixed), quarter);
+    step(&mut world, false);
+    assert_eq!(rows(&world, &forward), quarter);
+    let reverse = light(&mut world, "Lights.Reverse");
+    step(&mut world, true);
+    assert_eq!(rows(&world, &forward), quarter);
+    assert_eq!(rows(&world, &reverse), [0, 1000, 0, 0, -1000, 0, 1000, 0]);
+    step(&mut world, false);
+    assert_eq!(rows(&world, &forward), [-1000, 0, 1000, 0, 0, -1000, 1000, 0]);
+    assert_eq!(rows(&world, &reverse), rows(&world, &forward));
+    assert_eq!(rows(&world, &fixed), quarter);
+}
+
+#[test]
+fn sprites_and_projectors_draw_the_whole_unlit_picture_without_premultiplying() {
+    use super::super::ActorTexture;
+    use bevy::render::render_resource::TextureFormat;
+    use p2_test_package::DefaultValue;
+
+    let mut p = PackageBuilder::new("Banner");
+    let [texture, shader, color, constant] = ["Texture", "Shader", "ColorModifier", "ConstantColor"].map(|class| p.class(class, None));
+    let rgba = p.struct_type("Color");
+    for member in ["B", "G", "R", "A"] {
+        p.property(rgba, member, PropertyType::Byte, 0);
+    }
+    for class in [color, constant] {
+        p.property(class, "Color", PropertyType::Struct(rgba), 0);
+    }
+    p.property(color, "Material", PropertyType::Object, 0);
+    p.property(texture, "Format", PropertyType::Byte, 0);
+    for field in ["Diffuse", "SelfIllumination", "SelfIlluminationMask", "Opacity"] {
+        p.property(shader, field, PropertyType::Object, 0);
+    }
+    let [base, lamp, mask] = [
+        ("Wall", [[30, 50, 90, 12]; 2]),
+        ("Lamp", [[60, 170, 200, 17]; 2]),
+        ("Mask", [[0; 4], [255; 4]]),
+    ].map(|(name, pixels)| {
+        let pic = p.texture(texture, name, vec![([2, 1], pixels.concat())]);
+        p.default_value(pic, "Format", DefaultValue::Byte(5));
+        pic
+    });
+    let bright = p.object(shader, "Light");
+    for (field, input) in [("Diffuse", base), ("SelfIllumination", lamp), ("SelfIlluminationMask", mask)] {
+        p.default_value(bright, field, DefaultValue::Object(input));
+    }
+    let dye = p.object(constant, "Dye");
+    p.default_value(dye, "Color", DefaultValue::Color([242, 64, 30, 99]));
+    let sign = p.object(shader, "Sign");
+    p.default_value(sign, "Diffuse", DefaultValue::Object(dye));
+    p.default_value(sign, "Opacity", DefaultValue::Object(mask));
+    let tinted = p.object(color, "Tint");
+    p.default_value(tinted, "Color", DefaultValue::Color([255, 0, 128, 128]));
+    p.default_value(tinted, "Material", DefaultValue::Object(base));
+    let system = p.write_to_temp("render-unlit-images/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, _) = library.open(system.parent().unwrap(), "System/Banner.u").unwrap();
+    let mut images = Assets::<Image>::default();
+    for (path, expected) in [
+        ("Banner.Light", [[90, 50, 30, 0], [200, 170, 60, 255]]),
+        ("Banner.Sign", [[242, 64, 30, 0], [242, 64, 30, 255]]),
+        ("Banner.Tint", [[90, 0, 15, 6]; 2]),
+        ("Banner.Wall", [[90, 50, 30, 12]; 2]),
+    ] {
+        let mut add = |picture: Picture| images.add(picture.into_first_frame());
+        let sprite = ActorTexture::read(game, path, &mut add).unwrap();
+        let projected = projector_image(game, &mut add, path).unwrap();
+        assert_eq!(sprite.texels, 2.0);
+        assert_eq!(projected.size, Vec2::new(2.0, 1.0));
+        for handle in [sprite.image, projected.image] {
+            let image = images.get(&handle).unwrap();
+            let mut pixels = image.data.clone().unwrap();
+            if image.texture_descriptor.format == TextureFormat::Bgra8UnormSrgb {
+                for pixel in pixels.as_chunks_mut::<4>().0 {
+                    pixel.swap(0, 2);
+                }
+            }
+            assert_eq!(pixels, expected.concat(), "{path}");
+        }
+    }
+}
+
+#[test]
+fn sprites_and_projectors_take_the_declared_size_before_the_decoded_one() {
+    use super::super::ActorTexture;
+    use p2_assets::{Blending, Depth, FrameBufferBlending};
+    use p2_particles::DrawStyle;
+    use crate::effects::particle_material::SpriteSource;
+    use p2_test_package::DefaultValue;
+
+    const DECODED: [u32; 2] = [2, 4];
+    const DECLARED: [u32; 2] = [64, 32];
+    let mut p = PackageBuilder::new("Signs");
+    let [texture, constant, shader, blend] = ["Texture", "ConstantColor", "Shader", "FinalBlend"].map(|class| p.class(class, None));
+    for (class, property) in [(shader, "Diffuse"), (shader, "Opacity"), (blend, "Material")] {
+        p.property(class, property, PropertyType::Object, 0);
+    }
+    for (class, property) in [(texture, "Format"), (blend, "FrameBufferBlending")] {
+        p.property(class, property, PropertyType::Byte, 0);
+    }
+    for side in ["USize", "VSize"] {
+        p.int_property(texture, side, 0);
+    }
+    let [sign, mask] = ["Sign", "Mask"].map(|name| {
+        let picture = p.texture(texture, name, vec![(DECODED, vec![200; 32])]);
+        p.default_value(picture, "Format", DefaultValue::Byte(5));
+        picture
+    });
+    for (side, length) in ["USize", "VSize"].into_iter().zip(DECLARED) {
+        p.default_int(sign, side, length as i32);
+    }
+    let lit = p.object(blend, "Lit");
+    p.default_value(lit, "Material", DefaultValue::Object(sign));
+    p.default_value(lit, "FrameBufferBlending", DefaultValue::Byte(FrameBufferBlending::Brighten.byte()));
+    let dye = p.object(constant, "Dye");
+    let fog = p.object(shader, "Fog");
+    p.default_value(fog, "Diffuse", DefaultValue::Object(dye));
+    p.default_value(fog, "Opacity", DefaultValue::Object(mask));
+    let system = p.write_to_temp("render-single-image-size/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, _) = library.open(system.parent().unwrap(), "System/Signs.u").unwrap();
+    let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+
+    let brighten = FinalBlend { blending: FrameBufferBlending::Brighten, alpha_ref: None };
+    for (path, size, source, last) in [
+        ("Signs.Sign", DECLARED, SpriteSource::Texture(Some(Blending::Opaque)), None),
+        ("Signs.Lit", DECLARED, SpriteSource::Material { style: DrawStyle::Brighten, alpha_ref: None, depth: Depth { test: false, write: false } }, Some(brighten)),
+        ("Signs.Fog", DECODED, SpriteSource::Material { style: DrawStyle::AlphaBlend, alpha_ref: None, depth: Depth { test: true, write: false } }, None),
+    ] {
+        let sprite = ActorTexture::read(game, path, |picture| assets.add_picture(picture)).unwrap();
+        assert_eq!((sprite.texels, sprite.source), (size[0] as f32, source), "{path}");
+        let ProjectorImage { image: projected, size: texels, final_blend, uv } = projector_image(game, |picture| assets.add_picture(picture), path).unwrap();
+        assert!(uv.is_none());
+        assert_eq!((texels, final_blend), (UVec2::from_array(size).as_vec2(), last), "{path}");
+        for image in [sprite.image, projected] {
+            assert_eq!(assets.image_size(&image), Some(UVec2::from_array(DECODED)), "{path}");
+        }
+    }
+}
+
+#[test]
+fn bsp_coordinates_divide_by_the_larger_of_both_combiner_inputs_on_each_axis() {
+    use super::super::mesh_sections::tests::uvs;
+    use super::super::{bsp_groups, bsp_models};
+    use bevy::mesh::Mesh;
+    use p2_assets::{Model, ModelPolygon};
+    use p2_test_package::DefaultValue;
+
+    const TEXELS: f32 = 16.0;
+    const TALL: [u32; 2] = [2, 8];
+    const WIDE: [u32; 2] = [8, 4];
+    const SMALL: [u32; 2] = [2, 2];
+    const MASK: [u32; 2] = [16, 16];
+    let mut p = PackageBuilder::new("Floors");
+    let [texture, constant, panner, combiner] = ["Texture", "ConstantColor", "TexPanner", "Combiner"].map(|class| p.class(class, None));
+    for (class, property) in [(panner, "Material"), (combiner, "Material1"), (combiner, "Material2"), (combiner, "Mask")] {
+        p.property(class, property, PropertyType::Object, 0);
+    }
+    for (class, property) in [(texture, "Format"), (panner, "TexCoordSource"), (combiner, "CombineOperation")] {
+        p.property(class, property, PropertyType::Byte, 0);
+    }
+    let [tall, wide, small, mask] = [("Tall", TALL), ("Wide", WIDE), ("Small", SMALL), ("Holes", MASK)].map(|(name, size)| {
+        let picture = p.texture(texture, name, vec![(size, vec![200; (size[0] * size[1] * 4) as usize])]);
+        p.default_value(picture, "Format", DefaultValue::Byte(5));
+        picture
+    });
+    for side in ["USize", "VSize"] {
+        p.int_property(texture, side, 0);
+    }
+    let declared = p.texture(texture, "Declared", vec![(SMALL, vec![200; 16])]);
+    p.default_value(declared, "Format", DefaultValue::Byte(5));
+    p.default_int(declared, "USize", 32);
+    p.default_int(declared, "VSize", 64);
+    let dye = p.object(constant, "Dye");
+    let sliding = p.object(panner, "Sliding");
+    p.default_value(sliding, "Material", DefaultValue::Object(tall));
+    p.default_value(sliding, "TexCoordSource", DefaultValue::Byte(13));
+    let [dyed, moving, still, masked] = [("Dyed", [dye, wide, mask]), ("Moving", [sliding, wide, 0]), ("Still", [tall, wide, 0]), ("Masked", [wide, small, mask])].map(|(name, inputs)| {
+        let sum = p.object(combiner, name);
+        for (property, input) in ["Material1", "Material2", "Mask"].into_iter().zip(inputs) {
+            p.default_value(sum, property, DefaultValue::Object(input));
+        }
+        p.default_value(sum, "CombineOperation", DefaultValue::Byte(p2_assets::ColorOperation::Add as u8));
+        sum
+    });
+    let system = p.write_to_temp("render-bsp-material-size/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, id) = library.open(system.parent().unwrap(), "System/Floors.u").unwrap();
+    let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    let (cache, model) = (MaterialCache::default(), Model::default());
+
+    let cases = [
+        ("plain", wide, WIDE, None),
+        ("declared size", declared, [32, 64], None),
+        ("larger mask", masked, WIDE, Some(vec![WIDE, MASK, SMALL])),
+        ("constant input", dyed, WIDE, Some(vec![MASK, WIDE])),
+        ("moving input", moving, [8, 8], Some(vec![TALL, WIDE])),
+        ("still inputs", still, [8, 8], Some(vec![TALL, WIDE])),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (name, material, [width, height], stages) in cases {
+        let corners = vec![[0.0, 0.0], [TEXELS, 0.0], [0.0, TEXELS]];
+        let positions = corners.iter().map(|&[x, y]| [x, y, 0.0]).collect();
+        let polygons = [ModelPolygon { node: 0, surface: 0, material, poly_flags: 0, normal: [0.0, 0.0, 1.0], positions, uvs: corners }];
+        let parts = bsp_models(game, &mut assets, &cache, id, &model, &bsp_groups(&model, &polygons, None));
+        let view = &parts.models[0].sections[0];
+        let (_, mesh) = assets.meshes.iter().find(|(handle, _)| *handle == view.mesh).unwrap();
+        let drawn = view.layers.stages.as_ref().map(|staged| {
+            staged.images.program.stages.iter().filter_map(|stage| stage.texture.as_ref()).map(|slot| slot.size.map(|side| side as u32)).collect::<Vec<_>>()
+        });
+        found.push((name, drawn, uvs(mesh, Mesh::ATTRIBUTE_UV_0).unwrap()));
+        expected.push((name, stages, vec![[0.0, 0.0], [TEXELS / width as f32, 0.0], [0.0, TEXELS / height as f32]]));
+    }
+    assert_eq!(found, expected);
 }

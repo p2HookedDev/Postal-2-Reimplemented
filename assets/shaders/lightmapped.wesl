@@ -12,7 +12,8 @@ import package::p2_render::decal_walk::{cluster_ranges, decal_list, NO_PROJECTOR
 import package::p2_render::liquid_pool::{no_pool, pool_at, pool_mirror, wet_color, POOL_BASE_TONE};
 import package::p2_render::projector::project;
 import package::p2_render::dynamic_light::{LE_NONE, LE_NON_INCIDENCE};
-import package::p2_render::layer_bindings::{apply_layers_uv, clear_texel, combined_base, divides, lit_color, moved_base_uv, moved_rows, moving_base, post_lighting, test_blend_alpha, transformed_uv, MOVING_BASE};
+import package::p2_render::layer_bindings::{apply_layers_uv, clear_texel, combined_base, divides, lit_color, moved_base_uv, moved_rows, moving_base, moving_glow, post_lighting, stored_inverse, test_blend_alpha, transformed_uv, MOVING_BASE};
+import package::p2_render::layer_types::LIGHT_UNLIT;
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::modern::{allows_relief, is_modern, is_see_through, with_light};
@@ -69,6 +70,9 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         pbr_input.material.alpha_cutoff,
         pbr_input.material.base_color
     );
+    if layers.lighting == LIGHT_UNLIT {
+        pbr_input.material.flags |= STANDARD_MATERIAL_FLAGS_UNLIT_BIT;
+    }
     let ranges = cluster_ranges(pbr_input);
     let decals = decal_list(plain, pbr_input, ranges, true);
 
@@ -114,9 +118,14 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         }
     }
     if any(passes > vec3(0.0)) {
+        if moving_glow(plain) {
+            passes *= 1.0 - base_alpha;
+        } else if layers.detail.z == 3.0 {
+            passes *= alpha * (1.0 - base_alpha * base_alpha);
+        }
         let shown = select(color.rgb, wet, pooled);
         let texture = to_display(shown);
-        if layers.blend.x != 0.0 {
+        if stored_inverse(layers) {
             lit = to_linear(max(to_display(lit) - (1.0 - texture) * passes, vec3(0.0)));
         } else if modern {
             lit = with_light(lit, shown, passes);

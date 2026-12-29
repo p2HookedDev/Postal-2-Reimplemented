@@ -7,15 +7,18 @@ struct StageData {
     v: vec4<f32>,
 }
 
+const LIGHT_1X: u32 = 1u;
+const LIGHT_UNLIT: u32 = 2u;
+
 struct ShaderLayers {
     detail: vec4<f32>,
     specular: vec4<f32>,
-    specular_u: vec4<f32>,
-    specular_v: vec4<f32>,
+    secondary_u: vec4<f32>,
+    secondary_v: vec4<f32>,
     blend: vec4<f32>,
     stage_count: u32,
     moving_row: u32,
-    static_light_1x: u32,
+    lighting: u32,
     blend_cutoff: f32,
     factor: vec4<f32>,
     base_u: vec4<f32>,

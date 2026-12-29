@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{Image, ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use p2_assets::combiner::{Input, Mask, StageProgram};
 use p2_assets::{TexelMap, Texture, TextureFormat, sample_nearest};
 use wgpu_types::{Extent3d, TextureDimension, TextureFormat as GpuFormat};
 use crate::quality::texture_quality;
@@ -15,6 +16,14 @@ pub fn set_block_compression(supported: bool) {
 pub enum TextureDecode {
     Keep,
     Rgba,
+}
+
+fn address_mode(clamp: bool) -> ImageAddressMode {
+    if clamp { ImageAddressMode::ClampToEdge } else { ImageAddressMode::Repeat }
+}
+
+fn texture_sampler(texture: &Texture, levels: u32) -> ImageSampler {
+    texture_quality().sampler(texture.lod_set, texture.min_lod, levels, texture.clamp.map(address_mode))
 }
 
 pub fn texture_image(texture: &Texture, palette: Option<&[[u8; 4]]>, decode: TextureDecode) -> Option<Image> {
@@ -66,7 +75,7 @@ pub fn texture_image(texture: &Texture, palette: Option<&[[u8; 4]]>, decode: Tex
     if levels == 0 {
         return None;
     }
-    let sampler = texture_quality().sampler(texture.lod_set, texture.min_lod, levels, [ImageAddressMode::Repeat; 2]);
+    let sampler = texture_sampler(texture, levels);
     Some(image_2d([base.width, base.height, 1], format, (data, levels), sampler))
 }
 
@@ -88,10 +97,10 @@ pub fn texture_with_opacity(
     let (width, height, mut texels) = p2_assets::mip_rgba(texture, 0, palette)?;
     let (mask_width, mask_height, mask) = p2_assets::mip_rgba(opacity, 0, opacity_palette)?;
     replace_alpha(&mut texels, [width as usize, height as usize], (mask_width, mask_height, &mask));
-    Some(rgba_image(width, height, texels))
+    Some(rgba_mips(width, height, texels, Some(texture)))
 }
 
-fn replace_alpha(texels: &mut [[u8; 4]], over: [usize; 2], opacity: (u32, u32, &[[u8; 4]])) {
+pub(crate) fn replace_alpha(texels: &mut [[u8; 4]], over: [usize; 2], opacity: (u32, u32, &[[u8; 4]])) {
     let opacity = TexelMap::from(opacity);
     for (index, texel) in texels.iter_mut().enumerate() {
         texel[3] = sample_nearest(opacity, [index % over[0], index / over[0]], over)[3];
@@ -108,39 +117,36 @@ pub fn texture_combined(
     material2: (u32, u32, &[[u8; 4]]),
     mask: Option<(u32, u32, &[[u8; 4]])>,
 ) -> Image {
-    let (width, height, texels) = combined_texels(*ops, material1, material2, mask);
-    rgba_image(width, height, texels)
+    let mask = mask.map_or(Mask::None, |map| Mask::Other(Input::Bitmap(map)));
+    combined_image(*ops, material1, material2, mask, None).unwrap_or_else(|| rgba_image(material1.0, material1.1, material1.2.to_vec()))
 }
 
-pub(crate) fn texture_combined_with_opacity(
+type Pixels<'a> = (u32, u32, &'a [[u8; 4]]);
+
+pub(crate) fn combined_image<'a>(
     ops: p2_assets::CombineOps,
-    material1: (u32, u32, &[[u8; 4]]),
-    material2: (u32, u32, &[[u8; 4]]),
-    mask: Option<(u32, u32, &[[u8; 4]])>,
-    opacity: (u32, u32, &[[u8; 4]]),
-) -> Image {
-    let (width, height, mut texels) = combined_texels(ops, material1, material2, mask);
-    replace_alpha(&mut texels, [width as usize, height as usize], opacity);
-    rgba_image(width, height, texels)
+    a: Pixels<'a>,
+    b: Pixels<'a>,
+    mask: Mask<Pixels<'a>>,
+    opacity: Option<Pixels<'_>>,
+) -> Option<Image> {
+    let (width, height) = largest([a, b]);
+    let program = ops.bitmap_stages(a, b, mask).ok()?;
+    let mut texels = stage_texels(&program, [width, height]);
+    if let Some(opacity) = opacity {
+        replace_alpha(&mut texels, [width as usize, height as usize], opacity);
+    }
+    Some(rgba_image(width, height, texels))
 }
 
-fn combined_texels(
-    ops: p2_assets::CombineOps,
-    material1: (u32, u32, &[[u8; 4]]),
-    material2: (u32, u32, &[[u8; 4]]),
-    mask: Option<(u32, u32, &[[u8; 4]])>,
-) -> (u32, u32, Vec<[u8; 4]>) {
-    let (width, height) = largest([material1, material2]);
+pub(crate) fn stage_texels<T: AsRef<[[u8; 4]]>>(program: &StageProgram<(u32, u32, T)>, [width, height]: [u32; 2]) -> Vec<[u8; 4]> {
     let over = [width as usize, height as usize];
-    let [material1, material2] = [material1, material2].map(TexelMap::from);
-    let mask = mask.map(TexelMap::from);
-    let texels = (0..over[0] * over[1])
+    (0..over[0] * over[1])
         .map(|i| {
             let at = [i % over[0], i / over[0]];
-            ops.texel(sample_nearest(material1, at, over), sample_nearest(material2, at, over), mask.map(|m| sample_nearest(m, at, over)))
+            program.rgba(|(w, h, texels)| sample_nearest(TexelMap::from((*w, *h, texels.as_ref())), at, over))
         })
-        .collect();
-    (width, height, texels)
+        .collect()
 }
 
 pub fn texture_with_constant_alpha(texture: &Texture, palette: Option<&[[u8; 4]]>, alpha: u8) -> Option<Image> {
@@ -148,7 +154,7 @@ pub fn texture_with_constant_alpha(texture: &Texture, palette: Option<&[[u8; 4]]
     for texel in &mut texels {
         texel[3] = alpha;
     }
-    Some(rgba_image(width, height, texels))
+    Some(rgba_mips(width, height, texels, Some(texture)))
 }
 
 pub fn alpha_on_color_image(texture: &Texture, palette: Option<&[[u8; 4]]>, rgb: [u8; 3]) -> Option<Image> {
@@ -156,19 +162,26 @@ pub fn alpha_on_color_image(texture: &Texture, palette: Option<&[[u8; 4]]>, rgb:
     for texel in &mut texels {
         texel[..3].copy_from_slice(&rgb);
     }
-    Some(rgba_image(width, height, texels))
+    Some(rgba_mips(width, height, texels, Some(texture)))
 }
 
 pub fn texture_glow(diffuse: (u32, u32, &[[u8; 4]]), glow: (u32, u32, &[[u8; 4]]), mask: (u32, u32, &[[u8; 4]])) -> (Image, Image) {
-    let (width, height) = largest([mask, glow, diffuse]);
+    glow_with_reflection(diffuse, glow, mask, None)
+}
+
+pub(crate) fn glow_with_reflection(diffuse: Pixels<'_>, glow: Pixels<'_>, mask: Pixels<'_>, reflection: Option<Pixels<'_>>) -> (Image, Image) {
+    let (width, height) = largest([mask, glow, diffuse, reflection.unwrap_or(mask)]);
     let over = [width as usize, height as usize];
     let [diffuse, glow, mask] = [diffuse, glow, mask].map(TexelMap::from);
-    let (base, lit): (Vec<_>, Vec<_>) = (0..over[0] * over[1])
+    let (mut base, lit): (Vec<_>, Vec<_>) = (0..over[0] * over[1])
         .map(|i| {
             let at = [i % over[0], i / over[0]];
             glow_texel(sample_nearest(diffuse, at, over), sample_nearest(glow, at, over), sample_nearest(mask, at, over)[3])
         })
         .unzip();
+    if let Some(reflection) = reflection {
+        replace_alpha(&mut base, over, reflection);
+    }
     (rgba_image(width, height, base), rgba_image(width, height, lit))
 }
 
@@ -195,8 +208,15 @@ pub fn cube_image(faces: [(u32, u32, &[[u8; 4]]); 6]) -> Image {
 }
 
 fn rgba_image(width: u32, height: u32, texels: Vec<[u8; 4]>) -> Image {
+    rgba_mips(width, height, texels, None)
+}
+
+pub(crate) fn rgba_mips(width: u32, height: u32, texels: Vec<[u8; 4]>, texture: Option<&Texture>) -> Image {
     let (data, levels) = with_mips(width, height, texels);
-    let sampler = texture_quality().sampler(0, 0, levels, [ImageAddressMode::Repeat; 2]);
+    let sampler = match texture {
+        Some(source) => texture_sampler(source, levels),
+        None => texture_quality().sampler(0, 0, levels, [ImageAddressMode::Repeat; 2]),
+    };
     image_2d([width, height, 1], GpuFormat::Rgba8UnormSrgb, (data, levels), sampler)
 }
 
@@ -223,27 +243,44 @@ pub(crate) fn with_mips<const N: usize>(width: u32, height: u32, mut texels: Vec
 }
 
 pub fn texture_to_ui_image(texture: &Texture, palette: Option<&[[u8; 4]]>, additive: bool) -> Option<Image> {
-    let (width, height, texels) = p2_assets::mip_rgba(texture, 0, palette)?;
-    let texels = texels
-        .iter()
-        .map(|&[r, g, b, a]| {
-            if additive {
-                return [r, g, b, 0];
-            }
-            let premultiply = |c: u8| p2_math::mul_byte_round(c, a);
-            [premultiply(r), premultiply(g), premultiply(b), a]
-        })
-        .collect();
+    let (width, height, mut texels) = p2_assets::mip_rgba(texture, 0, palette)?;
+    for pixel in &mut texels {
+        if additive {
+            pixel[3] = 0;
+        } else {
+            premultiply(pixel);
+        }
+    }
+    Some(ui_image(width, height, texels, texture.clamp))
+}
+
+pub fn texture_to_masked_ui_image(texture: &Texture, palette: Option<&[[u8; 4]]>) -> Option<Image> {
+    let (width, height, mut texels) = p2_assets::mip_rgba(texture, 0, palette)?;
+    for pixel in &mut texels {
+        let [r, g, b, a] = *pixel;
+        *pixel = if a > 127 { [r, g, b, 255] } else { [0; 4] };
+    }
+    Some(ui_image(width, height, texels, texture.clamp))
+}
+
+pub(crate) fn premultiply(pixel: &mut [u8; 4]) {
+    let alpha = pixel[3];
+    for channel in &mut pixel[..3] {
+        *channel = p2_math::mul_byte_round(*channel, alpha);
+    }
+}
+
+/// The UI adds each texel's colour whole and keeps `1 - alpha` of the screen.
+pub(crate) fn ui_image(width: u32, height: u32, texels: Vec<[u8; 4]>, clamp: [bool; 2]) -> Image {
     let mut image = rgba_image(width, height, texels);
     image.asset_usage = RenderAssetUsages::all();
-    let mode = |clamp: bool| if clamp { ImageAddressMode::ClampToEdge } else { ImageAddressMode::Repeat };
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: mode(texture.clamp[0]),
-        address_mode_v: mode(texture.clamp[1]),
+        address_mode_u: address_mode(clamp[0]),
+        address_mode_v: address_mode(clamp[1]),
         mipmap_filter: ImageFilterMode::Linear,
         ..ImageSamplerDescriptor::linear()
     });
-    Some(image)
+    image
 }
 
 #[cfg(test)]

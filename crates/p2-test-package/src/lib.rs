@@ -15,6 +15,8 @@ const LICENSEE: u16 = 2;
 const SUMMARY_SIZE: usize = 64;
 const NONE: i32 = 0;
 const NO_LABEL: i32 = 0xffff;
+const TAG_HAS_INDEX: u8 = 0x80;
+const TAG_LONG_INDEX: u8 = 0x80;
 
 #[derive(Default)]
 pub struct Script {
@@ -141,6 +143,7 @@ enum Kind {
     Enum { names: Vec<usize> },
     Object,
     Texture { mips: Vec<([u32; 2], Vec<u8>)> },
+    Palette { colors: Vec<[u8; 4]> },
 }
 
 struct Declared {
@@ -277,6 +280,11 @@ impl PackageBuilder {
         self.declare(class, 0, 0, name, Kind::Texture { mips })
     }
 
+    /// Red, green, blue, alpha, stored in that order unlike a tagged `Color`.
+    pub fn palette(&mut self, class: i32, name: &str, colors: Vec<[u8; 4]>) -> i32 {
+        self.declare(class, 0, 0, name, Kind::Palette { colors })
+    }
+
     pub fn struct_type(&mut self, name: &str) -> i32 {
         let class = self.core_class("Struct");
         self.declare(class, 0, 0, name, Kind::Struct)
@@ -314,8 +322,8 @@ impl PackageBuilder {
             }
             DefaultValue::Byte(value) => tag.extend([TagKind::Byte.info(size_code(1)), value]),
             DefaultValue::Bool(value) => tag.extend([TagKind::bool_info(TAG_SIZE_IN_U8, value), 0]),
-            DefaultValue::Name(value) => sized_tag(&mut tag, TagKind::Name, value as i32),
-            DefaultValue::Object(value) => sized_tag(&mut tag, TagKind::Object, value),
+            DefaultValue::Name(value) => sized_tag(&mut tag, TagKind::Name, 0, value as i32),
+            DefaultValue::Object(value) => sized_tag(&mut tag, TagKind::Object, 0, value),
             DefaultValue::Vector(values) => {
                 tag.push(TagKind::Struct.info(size_code(12)));
                 compact(&mut tag, self.name("Vector") as i32);
@@ -333,6 +341,14 @@ impl PackageBuilder {
             }
         }
         self.exports[class as usize - 1].defaults.push((name, tag));
+    }
+
+    pub fn default_object_at(&mut self, owner: i32, property: &str, index: u8, value: i32) {
+        assert!(index < TAG_LONG_INDEX, "array index {index} does not fit one byte");
+        let name = self.name(property);
+        let mut tag = Vec::new();
+        sized_tag(&mut tag, TagKind::Object, index, value);
+        self.exports[owner as usize - 1].defaults.push((name, tag));
     }
 
     pub fn function(&mut self, owner: i32, name: &str, flags: u32) -> i32 {
@@ -470,8 +486,12 @@ impl PackageBuilder {
 }
 
 fn write_export(export: &Declared, next: i32, out: &mut Vec<u8>) {
-    if matches!(export.kind, Kind::Object | Kind::Texture { .. }) {
+    if matches!(export.kind, Kind::Object | Kind::Texture { .. } | Kind::Palette { .. }) {
         write_tags(export, out);
+        if let Kind::Palette { colors } = &export.kind {
+            compact(out, colors.len() as i32);
+            out.extend_from_slice(colors.as_flattened());
+        }
         if let Kind::Texture { mips } = &export.kind {
             compact(out, mips.len() as i32);
             for (size, bytes) in mips {
@@ -510,7 +530,7 @@ fn write_export(export: &Declared, next: i32, out: &mut Vec<u8>) {
                 compact(out, name as i32);
             }
         }
-        Kind::Object | Kind::Texture { .. } => {}
+        Kind::Object | Kind::Texture { .. } | Kind::Palette { .. } => {}
         Kind::Function { flags, native } => {
             write_struct(export, out);
             out.extend(native.to_le_bytes());
@@ -579,10 +599,14 @@ fn compact(out: &mut Vec<u8>, value: i32) {
     }
 }
 
-fn sized_tag(out: &mut Vec<u8>, kind: TagKind, value: i32) {
+fn sized_tag(out: &mut Vec<u8>, kind: TagKind, index: u8, value: i32) {
     let mut bytes = Vec::new();
     compact(&mut bytes, value);
-    out.extend([kind.info(TAG_SIZE_IN_U8), bytes.len() as u8]);
+    let flag = if index == 0 { 0 } else { TAG_HAS_INDEX };
+    out.extend([kind.info(TAG_SIZE_IN_U8) | flag, bytes.len() as u8]);
+    if index != 0 {
+        out.push(index);
+    }
     out.append(&mut bytes);
 }
 

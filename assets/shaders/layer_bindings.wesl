@@ -6,7 +6,7 @@ import bevy_pbr::render::{
     pbr_types,
 };
 import package::p2_render::shader_layers::{detail, glow, specular};
-import package::p2_render::color::{to_display, to_linear};
+import package::p2_render::color::{DISPLAY_GAMMA, to_display, to_linear};
 import package::p2_render::modern::{GLASS_CLASS, is_see_through, mirrors_screen, sky_mask};
 import package::p2_render::sky_view::sky_before_near;
 import package::p2_render::layer_types::{ShaderLayers, StageData};
@@ -59,7 +59,7 @@ fn indices(in: VertexOutput) -> LayerIndices {
 
 // A row as `animated_materials.rs` writes it: base U and V, specular U and V, then each stage's U and V.
 const MOVING_BASE: u32 = 0u;
-const MOVING_SPECULAR: u32 = 2u;
+const MOVING_SECONDARY: u32 = 2u;
 const MOVING_STAGES: u32 = 4u;
 
 fn moving_texel(in: VertexOutput, row: u32, texel: u32) -> vec4<f32> {
@@ -108,12 +108,30 @@ fn clear_texel(in: VertexOutput, flags: u32, color: vec4<f32>, material_class: f
     return !premultiplied(flags) || (all(color.rgb <= vec3(0.0)) && u32(late_layers(in).specular.x + 0.5) == 0u);
 }
 
+fn moving_glow(in: VertexOutput) -> bool {
+@if(VERTEX_UVS_A)
+    return late_layers(in).detail.z == 2.0;
+@else
+    return false;
+}
+
+fn secondary_uv(in: VertexOutput, uv: vec2<f32>) -> vec2<f32> {
+    let late = late_layers(in);
+    let rows = moved_rows(in, late.moving_row, MOVING_SECONDARY, late.secondary_u, late.secondary_v);
+    return vec2(dot(rows[0].xyz, vec3(uv, 1.0)), dot(rows[1].xyz, vec3(uv, 1.0)));
+}
+
 fn apply_layers(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_input: pbr_types::PbrInput, layers: ShaderLayers) -> vec4<f32> {
     return apply_layers_uv(in, color, base_alpha, pbr_input, layers, transformed_uv(in, pbr_input));
 }
 
 fn apply_layers_uv(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_input: pbr_types::PbrInput, layers: ShaderLayers, uv: vec2<f32>) -> vec4<f32> {
-    let emissive = glow(in, pbr_input.material.flags, uv);
+    let mapped = moving_glow(in);
+    var glow_uv = uv;
+    if mapped {
+        glow_uv = secondary_uv(in, uv);
+    }
+    let emissive = glow(in, pbr_input.material.flags, glow_uv);
     let mode = u32(late_layers(in).specular.x + 0.5);
     // Bevy defines this only for the premultiplied, add and multiply alpha modes; the others never blend so.
     var multi_pass = false;
@@ -121,7 +139,9 @@ fn apply_layers_uv(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_inpu
     multi_pass = premultiplied(pbr_input.material.flags);
 }
     var out = color.rgb;
-    if !multi_pass {
+    if mapped {
+        out = to_linear(mix(to_display(out), to_display(emissive.rgb), base_alpha));
+    } else if !multi_pass {
         out += emissive.rgb;
     }
 @if(VERTEX_UVS_A) {
@@ -138,14 +158,20 @@ fn apply_layers_uv(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_inpu
     }
 }
     var alpha = color.a;
-    if multi_pass {
-        let k = select(emissive.a * color.a, 0.0, mode == 4u);
-        out = color.a * (out * (1.0 - k) + emissive.rgb);
+    if multi_pass && !mapped {
+        let glow_mode = late_layers(in).detail.z;
+        let base = pbr_input.material.base_color;
+        let staged = glow_mode == 1.0;
+        let repeated = glow_mode == 3.0;
+        // A shared base supplies the glow mask itself. Emissive alpha can then hold specularity.
+        let mask = select(select(emissive.a, 0.0, mode == 4u), base_alpha, repeated);
+        let k = mask * select(color.a, base.a, staged || repeated);
+        let light = select(color.a * emissive.rgb, k * base.rgb, staged || repeated);
+        out = color.a * (1.0 - k) * out + light;
         alpha = 1.0 - (1.0 - color.a) * (1.0 - k);
     }
     if mode != 0u && !mirrors_screen(is_see_through(pbr_input.material.flags), layers.blend.y) {
         let late = late_layers(in);
-        let direction = env_direction(pbr_input, late.specular.y >= 0.5);
         var mask = 1.0;
         switch mode {
             case 2u: { mask = base_alpha; }
@@ -153,6 +179,13 @@ fn apply_layers_uv(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_inpu
             case 4u: { mask = emissive.a; }
             default: {}
         }
+        var reflection: vec3<f32>;
+@if(SPECULAR_STAGES) {
+        // The Combiner's own alpha is a stage argument. Only the Shader's mask weights the reflection.
+        reflection = stage_result(in, pbr_input, layers).rgb;
+}
+@else {
+        let direction = env_direction(pbr_input, late.specular.y >= 0.5);
 @if(BINDLESS)
         let index = indices(in);
         var texel: vec4<f32>;
@@ -167,18 +200,15 @@ fn apply_layers_uv(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_inpu
             if late.specular.w > 1.5 {
                 flat_uv = uv;
             }
-            let rows = moved_rows(in, late.moving_row, MOVING_SPECULAR, late.specular_u, late.specular_v);
-            flat_uv = vec2(dot(rows[0].xyz, vec3(flat_uv, 1.0)), dot(rows[1].xyz, vec3(flat_uv, 1.0)));
+            flat_uv = secondary_uv(in, flat_uv);
 @if(BINDLESS)
             texel = textureSampleBias(bindless_textures_2d[index.flat_specular], bindless_samplers_filtering[index.flat_specular_sampler], flat_uv, view.mip_bias);
 @else
             texel = textureSampleBias(flat_specular_texture, flat_specular_sampler, flat_uv, view.mip_bias);
         }
-        if mode == 5u {
-            out *= texel.rgb;
-        } else {
-            out = specular(out, texel.rgb, mask);
-        }
+        reflection = to_display(texel.rgb);
+}
+        out = specular(out, reflection, mask);
     }
     return vec4(out, alpha);
 }
@@ -320,8 +350,8 @@ fn stage_at(in: VertexOutput, i: u32) -> StageData {
 struct LateLayers {
     detail: vec4<f32>,
     specular: vec4<f32>,
-    specular_u: vec4<f32>,
-    specular_v: vec4<f32>,
+    secondary_u: vec4<f32>,
+    secondary_v: vec4<f32>,
     moving_row: u32,
 }
 
@@ -330,26 +360,31 @@ fn late_layers(in: VertexOutput) -> LateLayers {
     let layers = &layers_array[indices(in).data];
 @else
     let layers = &layers_data;
-    return LateLayers((*layers).detail, (*layers).specular, (*layers).specular_u, (*layers).specular_v, (*layers).moving_row);
+    return LateLayers((*layers).detail, (*layers).specular, (*layers).secondary_u, (*layers).secondary_v, (*layers).moving_row);
 }
 
 fn combined_base(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: ShaderLayers) -> vec4<f32> {
 @if(COMBINER_STAGES) {
-    return staged_base(in, pbr_input, layers);
+    let current = stage_result(in, pbr_input, layers);
+    // Bevy's base alpha also holds the vertex alpha, which reaches the stages only as an argument.
+@if(BINDLESS)
+    let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+@if(BINDLESS)
+    let tint_alpha = pbr_bindings::material_array[material_indices[slot].material].base_color.a;
+@else
+    let tint_alpha = pbr_bindings::material.base_color.a;
+    return vec4(pbr_input.material.base_color.rgb * to_linear(current.rgb), tint_alpha * current.a);
 }
 @else {
     return pbr_input.material.base_color;
 }
 }
 
-@if(COMBINER_STAGES)
-fn staged_base(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: ShaderLayers) -> vec4<f32> {
+@if(COMBINER_STAGES || SPECULAR_STAGES)
+fn stage_result(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: ShaderLayers) -> vec4<f32> {
     let count = min(layers.stage_count, 8u);
-    if count == 0u {
-        return pbr_input.material.base_color;
-    }
     var diffuse = vec4(1.0);
-@if(VERTEX_COLORS)
+@if(VERTEX_COLORS && COMBINER_STAGES)
     diffuse.a = in.color.a;
     let camera = env_direction(pbr_input, false);
     let world = env_direction(pbr_input, true);
@@ -375,19 +410,19 @@ fn staged_base(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: ShaderL
         stage = ahead;
         rows = ahead_rows;
     }
-    // Bevy's base alpha also holds the vertex alpha, which reaches the stages only as an argument.
-@if(BINDLESS)
-    let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
-@if(BINDLESS)
-    let tint_alpha = pbr_bindings::material_array[material_indices[slot].material].base_color.a;
-@else
-    let tint_alpha = pbr_bindings::material.base_color.a;
-    return vec4(pbr_input.material.base_color.rgb * to_linear(current.rgb), tint_alpha * current.a);
+    return current;
 }
 
-// `OB_Darken` multiplies the frame by one minus its lit colour; its texture stores one minus the colour.
+// A standalone lighting extension can supply an already inverted image.
+fn stored_inverse(layers: ShaderLayers) -> bool {
+@if(P2_DARKEN)
+    return false;
+@else
+    return layers.blend.x != 0.0;
+}
+
 fn lit_color(layers: ShaderLayers, stored: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
-    if layers.blend.x == 0.0 {
+    if !stored_inverse(layers) {
         return stored * light;
     }
     let lit = to_linear(1.0 - to_display(stored)) * light;
@@ -396,10 +431,16 @@ fn lit_color(layers: ShaderLayers, stored: vec3<f32>, light: vec3<f32>) -> vec3<
 
 // Retail fogs 1x static light as its own pass: subtract `light_pass_fog` after `post_lighting`.
 fn fogged_light(pbr_input: pbr_types::PbrInput, light: vec3<f32>) -> vec3<f32> {
+@if(P2_ADDITIVE || P2_BRIGHTEN || P2_DARKEN || P2_MODULATE || P2_ALPHA_MODULATE)
+    return light;
+@else
     return main_pass_post_lighting_processing(pbr_input, vec4(light, 1.0)).rgb;
 }
 
 fn light_pass_fog(pbr_input: pbr_types::PbrInput, fogged: vec3<f32>) -> vec3<f32> {
+@if(P2_ADDITIVE || P2_BRIGHTEN || P2_DARKEN || P2_MODULATE || P2_ALPHA_MODULATE)
+    return vec3(0.0);
+@else
     return main_pass_post_lighting_processing(pbr_input, vec4(0.0, 0.0, 0.0, 1.0)).rgb * (1.0 - fogged);
 }
 
@@ -411,18 +452,32 @@ fn post_lighting(pbr_input: pbr_types::PbrInput, color: vec4<f32>) -> vec4<f32> 
         discard;
     }
 }
+@if(P2_ADDITIVE || P2_BRIGHTEN || P2_DARKEN || P2_MODULATE || P2_ALPHA_MODULATE) {
+    // Alpha one keeps Bevy from multiplying the colour by the texture alpha.
+    let left = main_pass_post_lighting_processing(pbr_input, vec4(1.0)).rgb
+        - main_pass_post_lighting_processing(pbr_input, vec4(0.0, 0.0, 0.0, 1.0)).rgb;
+@if(P2_MODULATE) {
+    // DstColor, SrcColor doubles the product, so middle grey must be neutral in the linear target.
+    let factor = min(color.rgb * (0.5 * pow(2.0, DISPLAY_GAMMA)), vec3(1.0));
+    return vec4(mix(vec3(0.5), factor, left), 0.0);
+}
+@elif(P2_DARKEN) {
+    // The target takes OneMinusSrc in linear space.
+    let keep = to_linear(1.0 - min(to_display(color.rgb), vec3(1.0)));
+    return vec4((1.0 - keep) * left, 0.0);
+}
+@elif(P2_BRIGHTEN) {
+    return vec4(clamp(color.rgb, vec3(0.0), vec3(1.0)) * left, 0.0);
+}
+@elif(P2_ALPHA_MODULATE) {
+    return vec4(color.rgb * left, color.a);
+}
+@else {
+    return vec4(color.rgb * left, 0.0);
+}
+}
+@else {
 @if(PREMULTIPLY_ALPHA) {
-    let mode = pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
-    let added = mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD;
-    if added || mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY {
-        // Retail's driver fogs an additive pass towards black and a multiplying one towards no change, never towards the fog colour.
-        let left = main_pass_post_lighting_processing(pbr_input, vec4(1.0, 1.0, 1.0, color.a)).rgb
-            - main_pass_post_lighting_processing(pbr_input, vec4(0.0, 0.0, 0.0, color.a)).rgb;
-        if added {
-            return vec4(color.rgb * left, 0.0);
-        }
-        return vec4(1.0 - (1.0 - color.rgb) * left, color.a);
-    }
     if premultiplied(pbr_input.material.flags) {
         let out = main_pass_post_lighting_processing(pbr_input, color);
         let fog = main_pass_post_lighting_processing(pbr_input, vec4(0.0, 0.0, 0.0, color.a)).rgb;
@@ -431,4 +486,5 @@ fn post_lighting(pbr_input: pbr_types::PbrInput, color: vec4<f32>) -> vec4<f32> 
 }
     let out = main_pass_post_lighting_processing(pbr_input, color);
     return vec4(out.rgb, sky_mask(pbr_input.material.flags, out.a));
+}
 }

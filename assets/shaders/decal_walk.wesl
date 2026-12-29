@@ -313,6 +313,24 @@ fn next_decal(walk: ptr<function, DecalWalk>, list: DecalList, hits: vec4<u32>) 
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
+fn projector_uv(walk: DecalWalk, point: vec2<f32>) -> vec2<f32> {
+    let index = walk.metallic_roughness_texture_index;
+    if index < 0 || walk.normal_map_texture_index >= 0 || (walk.tag & (PROJECTOR | WOUND)) != PROJECTOR || (walk.tag & 0x7u) == FB_LIQUID {
+        return point;
+    }
+    let u = textureLoad(mesh_view_bindings::clustered_decal_textures[index], vec2<i32>(0, 0), 0);
+    let v = textureLoad(mesh_view_bindings::clustered_decal_textures[index], vec2<i32>(1, 0), 0);
+    let edge = textureLoad(mesh_view_bindings::clustered_decal_textures[index], vec2<i32>(2, 0), 0).xy;
+    let q = 1.0 + u.w * point.x + v.w * point.y;
+    if abs(q) < 1e-6 {
+        return point;
+    }
+    let p = vec3(point, 1.0);
+    let uv = vec2(dot(u.xyz, p), dot(v.xyz, p)) / q;
+    return select(fract(uv), clamp(uv, edge, vec2(1.0) - edge), edge > vec2(0.0));
+}
+
+@if(CLUSTERED_DECALS_ARE_USABLE)
 fn decal_texel(index: i32, uv: vec2<f32>) -> vec4<f32> {
     return textureSampleLevel(
         mesh_view_bindings::clustered_decal_textures[index],

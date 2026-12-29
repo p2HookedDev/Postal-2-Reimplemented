@@ -8,7 +8,7 @@ use p2_assets::combiner::StageProgram;
 use super::*;
 use crate::lighting::lamps::{LampBound, LampBuffers, MaterialAtlas, MaterialSlot, follow_atlas};
 use crate::modern::{MODERN_FLAGS, ModernBound, ModernFlags, ModernKey, add_modern_flags};
-use crate::world::shader_layers::{PassState, StageCoords, StageImages};
+use crate::world::shader_layers::{PassState, StageCoords, StageImages, StageRole};
 
 #[derive(Resource)]
 struct LiveLamps {
@@ -37,14 +37,14 @@ fn drawn_with(layers: Layers) -> SectionView {
 }
 
 fn old_look() -> Layers {
-    let images = StageImages { program: StageProgram { stages: Vec::new(), factor: None }, textures: vec![handle(10), handle(11)], cube: Some(handle(12)), vertex_opacity: false };
+    let images = StageImages { role: StageRole::Diffuse, program: StageProgram { stages: Vec::new(), factor: None }, textures: vec![handle(10), handle(11)], cube: Some(handle(12)), vertex_opacity: false, glow_mask: false };
     Layers {
         detail: Some(handle(13)),
         specular: Some(handle(14)),
         flat_specular: Some(handle(15)),
         params: ShaderLayers { detail: Vec4::splat(2.0), moving_row: 3, blend_cutoff: 0.25, ..Default::default() },
         stages: Some(Staged { images: Arc::new(images), outer_uv: Vec::new(), inherited: StageCoords::Inherited, tint: [1.0; 4] }),
-        pass: PassState { depth_write: Some(false), no_depth_test: true, wire: true },
+        pass: PassState { depth_write: Some(false), no_depth_test: true, wire: true, ..Default::default() },
         ..Default::default()
     }
 }

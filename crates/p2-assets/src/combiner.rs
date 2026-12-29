@@ -95,12 +95,37 @@ impl<T> Input<T> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum Mask<T> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MaskInput<T> {
     None,
     Material1,
     Material2,
-    Other(Input<T>),
+    Other(T),
+}
+
+pub type Mask<T> = MaskInput<Input<T>>;
+
+impl<T> MaskInput<T> {
+    pub fn of([first, second]: [T; 2], mask: Option<T>) -> Self
+    where
+        T: PartialEq,
+    {
+        match mask {
+            None => Self::None,
+            Some(mask) if mask == first => Self::Material1,
+            Some(mask) if mask == second => Self::Material2,
+            Some(mask) => Self::Other(mask),
+        }
+    }
+
+    pub fn try_map<'a, U>(&'a self, read: impl FnOnce(&'a T) -> Option<U>) -> Option<MaskInput<U>> {
+        Some(match self {
+            Self::None => MaskInput::None,
+            Self::Material1 => MaskInput::Material1,
+            Self::Material2 => MaskInput::Material2,
+            Self::Other(mask) => MaskInput::Other(read(mask)?),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -128,7 +153,63 @@ pub fn stage_program<T: Clone>(node: &CombinerNode<T>) -> Result<StageProgram<T>
     Ok(program)
 }
 
+impl CombineOps {
+    pub fn bitmap_stages<T: Clone>(self, a: T, b: T, mask: Mask<T>) -> Result<StageProgram<T>, CombinerError> {
+        let node = CombinerNode { material1: Input::Bitmap(a), material2: Input::Bitmap(b), mask, ops: self };
+        stage_program(&node)
+    }
+
+    /// Unsupported combinations fall back to the first bitmap.
+    pub fn texel(&self, a: [u8; 4], b: [u8; 4], mask: Option<[u8; 4]>) -> [u8; 4] {
+        let mask = mask.map_or(Mask::None, |pixel| Mask::Other(Input::Bitmap(pixel)));
+        self.bitmap_stages(a, b, mask).map_or(a, |program| program.rgba(|&pixel| pixel))
+    }
+}
+
 impl<T> StageProgram<T> {
+    pub fn rgba(&self, mut sample: impl FnMut(&T) -> [u8; 4]) -> [u8; 4] {
+        self.evaluate([1.0; 4], |texture| sample(texture).map(|c| f32::from(c) / 255.0)).map(p2_math::color_byte)
+    }
+
+    fn evaluate(&self, diffuse: [f32; 4], mut sample: impl FnMut(&T) -> [f32; 4]) -> [f32; 4] {
+        let factor = self.factor.unwrap_or([255; 4]).map(|c| f32::from(c) / 255.0);
+        let mut current = diffuse;
+        for stage in &self.stages {
+            let texel = stage.texture.as_ref().map_or([1.0; 4], &mut sample);
+            let read = |arg: Arg, channel: usize| {
+                let value = match arg.source {
+                    Source::Current => current[channel],
+                    Source::Texture => texel[channel],
+                    Source::Diffuse => diffuse[channel],
+                    Source::Factor => factor[channel],
+                };
+                if arg.complement { 1.0 - value } else { value }
+            };
+            let alpha_of = |arg: Arg| read(arg, 3);
+            let apply = |combine: Combine, channel: usize| {
+                let (a, b) = (read(combine.arg1, channel), read(combine.arg2, channel));
+                let blend = |alpha: f32| a * alpha + b * (1.0 - alpha);
+                let value = match combine.op {
+                    StageOp::SelectArg1 => a,
+                    StageOp::SelectArg2 => b,
+                    StageOp::Modulate => a * b,
+                    StageOp::Modulate2X => a * b * 2.0,
+                    StageOp::Modulate4X => a * b * 4.0,
+                    StageOp::Add => a + b,
+                    StageOp::Subtract => a - b,
+                    StageOp::BlendDiffuseAlpha => blend(diffuse[3]),
+                    StageOp::BlendTextureAlpha => blend(texel[3]),
+                    StageOp::BlendFactorAlpha => blend(factor[3]),
+                    StageOp::BlendCurrentAlpha => blend(current[3]),
+                    StageOp::ModulateAlphaAddColor => a + alpha_of(combine.arg1) * b,
+                };
+                value.clamp(0.0, 1.0)
+            };
+            current = [apply(stage.color, 0), apply(stage.color, 1), apply(stage.color, 2), apply(stage.alpha, 3)];
+        }
+        current
+    }
+
     pub fn try_map<U>(self, mut f: impl FnMut(T) -> Option<U>) -> Option<StageProgram<U>> {
         let stages = self
             .stages
@@ -144,6 +225,19 @@ impl<T> StageProgram<T> {
         Some(StageProgram { stages, factor: self.factor })
     }
 
+    pub fn with_opacity(mut self, opacity: Input<T>) -> Result<Self, CombinerError> {
+        let (texture, source) = match opacity {
+            Input::Bitmap(texture) => (Some(texture), Source::Texture),
+            Input::Constant(color) => {
+                self.set_factor(color)?;
+                (None, Source::Factor)
+            }
+            Input::VertexColor | Input::Combiner(_) | Input::Unsupported | Input::Missing => return Err(CombinerError::Unsupported),
+        };
+        self.push(Stage { texture, color: Combine::PASS, alpha: Combine::select(Arg::of(source)) })?;
+        Ok(self)
+    }
+
     fn push(&mut self, stage: Stage<T>) -> Result<(), CombinerError> {
         if self.stages.len() >= MAX_STAGES {
             return Err(CombinerError::NoStagesLeft);
@@ -154,7 +248,8 @@ impl<T> StageProgram<T> {
 
     fn set_factor(&mut self, color: [u8; 4]) -> Result<(), CombinerError> {
         match self.factor {
-            Some(factor) if factor != color => Err(CombinerError::SecondConstant),
+            // The driver treats packed zero as an unused pass factor, even after a write.
+            Some(factor) if factor != [0; 4] && factor != color => Err(CombinerError::SecondConstant),
             _ => {
                 self.factor = Some(color);
                 Ok(())

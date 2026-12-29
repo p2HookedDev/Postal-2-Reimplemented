@@ -22,32 +22,25 @@ pub(super) struct FluidShown {
 #[derive(Resource, Default)]
 pub struct Fluids(Vec<FluidShown>);
 
-impl Session {
-    pub(super) fn add_fluids(&mut self, fluids: Vec<FluidActor>, origin: Vec3, t: &mut SceneTargets) {
-        if fluids.is_empty() {
-            return;
-        }
-        let Some(game) = open_game(&mut self.library, self.map_system.as_deref()) else { return };
-        for mut fluid in fluids {
-            let Some((package, export)) = fluid.skin.as_deref().and_then(|skin| game.export_by_path(skin)) else { continue };
-            let Some(texture) = game.fluid_texture(package, export_reference(export)) else {
-                bevy::log::warn!("fluid surface not drawn, no material from skin {:?}", fluid.skin);
-                continue;
-            };
-            let images = MaterialImages {
-                image: t.assets.add_picture(texture.picture),
-                glow: texture.glow.map(|glow| t.assets.images.add(glow)),
-                detail: texture.detail.map(|detail| t.assets.add_picture(detail)),
-                specular: texture.specular.map(|(cube, params)| (t.assets.add_picture(cube), params)),
-                state: texture.state,
-                ..MaterialImages::default()
-            };
-            let shown = if fluid.hidden { Visibility::Hidden } else { Visibility::Inherited };
-            let parent = spawn_actor_root(&mut t.commands, fluid.object, origin);
-            let drawn = FluidDrawn { images, vertices: fluid.surface.vertices(), indices: fluid.surface.indices(), seconds: 0.0, bounding_box: fluid.show_box.then_some(fluid.bounds) };
-            let entity = t.commands.spawn((drawn, Transform::default(), shown, ChildOf(parent))).id();
-            t.fluids.0.push(FluidShown { object: fluid.object, surface: fluid.surface, entity, bounds: fluid.bounds, shown: !fluid.hidden, since_drawn: 0.0, seconds: 0.0 });
-        }
+pub(super) fn with_images(fluids: Vec<FluidActor>, game: &mut Game, t: &mut PendingAssets, materials: &MaterialCache) -> Vec<(FluidActor, MaterialImages)> {
+    let with_skin = |fluid: FluidActor| {
+        let (package, export) = game.export_by_path(fluid.skin.as_deref()?)?;
+        let Some(images) = materials.images(game, t, package, export_reference(export)) else {
+            bevy::log::warn!("fluid surface not drawn, no material from skin {:?}", fluid.skin);
+            return None;
+        };
+        Some((fluid, images))
+    };
+    fluids.into_iter().filter_map(with_skin).collect()
+}
+
+pub(super) fn add_fluids(fluids: Vec<(FluidActor, MaterialImages)>, origin: Vec3, t: &mut SceneTargets) {
+    for (mut fluid, images) in fluids {
+        let shown = if fluid.hidden { Visibility::Hidden } else { Visibility::Inherited };
+        let parent = spawn_actor_root(&mut t.commands, fluid.object, origin);
+        let drawn = FluidDrawn { images, vertices: fluid.surface.vertices(), indices: fluid.surface.indices(), seconds: 0.0, bounding_box: fluid.show_box.then_some(fluid.bounds) };
+        let entity = t.commands.spawn((drawn, Transform::default(), shown, ChildOf(parent))).id();
+        t.fluids.0.push(FluidShown { object: fluid.object, surface: fluid.surface, entity, bounds: fluid.bounds, shown: !fluid.hidden, since_drawn: 0.0, seconds: 0.0 });
     }
 }
 
@@ -114,3 +107,7 @@ fn update_fluids(t: &mut FluidParams) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../p2-tests/unit/p2-bevy-host/map/fluids.rs"]
+mod tests;

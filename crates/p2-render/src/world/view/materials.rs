@@ -29,10 +29,6 @@ pub(crate) fn section_standard(section: &SectionView, lights: SceneLights) -> St
     }
 }
 
-pub(crate) fn alpha_key(mode: AlphaMode) -> (std::mem::Discriminant<AlphaMode>, u32) {
-    (std::mem::discriminant(&mode), if let AlphaMode::Mask(cutoff) = mode { cutoff.to_bits() } else { 0 })
-}
-
 pub(crate) fn cull_for(two_sided: bool) -> Option<Face> {
     if two_sided { None } else { Some(Face::Back) }
 }
@@ -101,7 +97,7 @@ impl ActorMaterials<'_> {
         } else {
             section_material(section, standard, &mut self.materials, &mut self.mesh_lit, &mut self.blended)
         };
-        self.animated.watch(&material, section, section.texture.as_ref().map(Handle::id));
+        self.animated.watch(&material, section, section.texture.as_ref());
         if let Some(entry) = empty {
             entry.insert(material.clone());
         }
@@ -361,7 +357,7 @@ pub(super) fn scene_section_material(
     } else {
         SectionMaterial::Standard(stores.actors.materials.add(standard))
     };
-    stores.actors.animated.watch(&material, section, Some(texture.id()));
+    stores.actors.animated.watch(&material, section, Some(texture));
     cache.insert(key, material.clone());
     material
 }

@@ -271,6 +271,24 @@ fn a_section_takes_projectors_only_while_its_actor_is_attached() {
 }
 
 #[test]
+fn every_piece_of_a_projection_shares_its_picture_and_uv_rows_but_not_its_gradient() {
+    let mut images = Assets::<Image>::default();
+    let [image, uv, near, far] = std::array::from_fn(|_| images.add(Image::default()));
+    let tag = decal_tag::PROJECTOR | decal_tag::ON_MOVER | 0xf << decal_tag::TARGETS_SHIFT;
+    assert_ne!(bsp_only(tag), tag);
+    for uv in [Some(uv), None] {
+        let mut cache = FxHashMap::default();
+        cache.insert(TEXTURE.to_owned(), Some(ProjectorImage { image: image.clone(), size: Vec2::ONE, final_blend: None, uv: uv.clone() }));
+        for (gradient, tag) in [(Some(near.clone()), tag), (Some(far.clone()), bsp_only(tag)), (None, tag)] {
+            let found = cached_projector_image(&mut cache, None, |_| unreachable!(), TEXTURE).unwrap();
+            let decal = projector_decal(&found, gradient.clone(), tag);
+            assert_eq!((decal.base_color_texture, decal.metallic_roughness_texture), (Some(image.clone()), uv.clone()));
+            assert_eq!((decal.emissive_texture, decal.normal_map_texture, decal.tag), (gradient, None, tag));
+        }
+    }
+}
+
+#[test]
 fn a_decal_moves_and_turns_with_its_mover() {
     let mover = ObjectId::from_index(1);
     let decal = Transform::from_xyz(12.0, 1.0, 0.0).with_scale(Vec3::new(4.0, 4.0, 2.0));
@@ -321,6 +339,82 @@ fn travel_retires_pending_sections_before_reusing_an_actor_and_mesh_key() {
     }
 }
 
+fn wait_for_builds(world: &bevy::ecs::world::World) {
+    let start = std::time::Instant::now();
+    while world.resource::<SpawnedActors>().building() {
+        assert!(start.elapsed().as_secs() < 10, "background build did not finish");
+        std::thread::yield_now();
+    }
+}
+
+fn switch_package(name: &str) -> p2_test_package::PackageBuilder {
+    use p2_test_package::{DefaultValue, PackageBuilder, PropertyType};
+
+    let (format, material) = ("Format", "Material");
+    let mut p = PackageBuilder::new(name);
+    let [texture, switch] = [TEXTURE, "MaterialSwitch"].map(|class| p.class(class, None));
+    p.property(texture, format, PropertyType::Byte, 0);
+    p.property(switch, material, PropertyType::Object, 0);
+    let [day, _] = [("Day", 10), ("Night", 20)].map(|(name, value)| {
+        let picture = p.texture(texture, name, vec![([2, 1], vec![value; 8])]);
+        p.default_value(picture, format, DefaultValue::Byte(5));
+        picture
+    });
+    let choice = p.object(switch, "Choice");
+    p.default_value(choice, material, DefaultValue::Object(day));
+    p
+}
+
+#[test]
+fn a_model_taken_in_after_its_switch_changed_shows_the_present_choice() {
+    use bevy::ecs::system::RunSystemOnce;
+    const FILE: &str = "System/Boards.u";
+    const CHOICE: &str = "Late.Choice";
+    let system = switch_package("Boards").write_to_temp("late-model-switch/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\nPaths=*.utx\n").unwrap();
+    for name in ["Early", "Late"] {
+        std::fs::write(system.join(format!("{name}.utx")), switch_package(name).bytes()).unwrap();
+    }
+    let root = system.parent().unwrap();
+    let mut app = load::tests::host();
+    let world = app.world_mut();
+    let mut library = Library::new(None);
+    let mut built = library.open(root, FILE).unwrap().0.clone();
+    assert!(built.export_by_path("Early.Choice").is_some());
+    let (package, export) = built.export_by_path(CHOICE).unwrap();
+    let mut play = PlayWorld::with_actors([]);
+    play.select_material(CHOICE, "Late.Night");
+    world.resource_mut::<Play>().set(Some(play));
+    world.run_system_once(scene::present_material_switches).unwrap();
+    let mut session = world.resource_mut::<Session>();
+    session.library = library;
+    session.map_system = Some(Library::system_of(root, FILE));
+    world.run_system_once(scene::present_material_switches).unwrap();
+    let registered = world.resource_mut::<Session>().library.game(&system).unwrap().export_by_path(CHOICE).unwrap();
+    assert_eq!(registered.1, export);
+    assert_ne!(registered.0, package);
+
+    let pool = AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::default);
+    let drawn = SpawnModel::Static { mesh: Arc::default(), sections: Vec::new() };
+    for (path, model, adopted, pixel) in [("Props.Broken", None, false, 10), (PANEL, Some(drawn), true, 20)] {
+        let materials = MaterialCache::default();
+        let mut pending = PendingAssets::new(world.resource(), world.resource(), world.resource());
+        let image = materials.images(&mut built, &mut pending, package, export_reference(export)).unwrap().image;
+        let made = BuiltModel::new(&mut built, &materials, HashMap::new(), model);
+        let game = built.clone();
+        let build = ModelBuild { task: pool.spawn(async move { Ok((game, pending, made)) }) };
+        let key = static_model_key(path, &[]);
+        world.resource_mut::<SpawnedActors>().spawn_builds.insert(key.clone(), build);
+        wait_for_builds(world);
+        let shown = |world: &bevy::ecs::world::World| world.resource::<Assets<Image>>().get(&image).unwrap().data.as_ref().unwrap()[0];
+        world.run_system_once(present_spawned).unwrap();
+        assert!(world.resource::<SpawnedActors>().spawn_models.contains_key(&key));
+        assert_eq!((shown(world), world.resource::<MaterialSwitches>().needs_refresh()), (10, adopted));
+        world.run_system_once(scene::present_material_switches).unwrap();
+        assert_eq!((shown(world), world.resource::<MaterialSwitches>().needs_refresh()), (pixel, false));
+    }
+}
+
 #[test]
 fn a_texture_build_stays_pending_after_it_finishes_until_it_is_taken_in() {
     let mut world = bevy::ecs::world::World::new();
@@ -330,9 +424,7 @@ fn a_texture_build_stays_pending_after_it_finishes_until_it_is_taken_in() {
     let task = pool.spawn(async { std::thread::Result::<(Game, PendingAssets, Option<ActorTexture>)>::Err(Box::new(())) });
     let image = Assets::<Image>::default().reserve_handle();
     world.resource_mut::<SpawnedActors>().texture_builds.insert("Fx.Spark".to_owned(), TextureBuild { image, task });
-    while world.resource::<SpawnedActors>().building() {
-        std::thread::yield_now();
-    }
+    wait_for_builds(&world);
     assert_eq!(world.resource::<SpawnedActors>().pending(), 1);
     world.resource_mut::<SpawnedActors>().texture_builds.clear();
     assert_eq!(world.resource::<SpawnedActors>().pending(), 0);
@@ -353,7 +445,7 @@ fn a_canvas_sprite_never_takes_the_image_reserved_for_a_texture_still_being_read
     world.resource_mut::<SpawnedActors>().texture_builds.insert(PATH.to_owned(), build);
     assert_eq!(world.run_system_once(read).unwrap(), None);
     assert_eq!(world.resource::<SpawnedActors>().pending(), 1);
-    for (texture, expected) in [(None, None), (Some(ActorTexture { image: image.clone(), texels: 64.0, blending: None }), Some(image))] {
+    for (texture, expected) in [(None, None), (Some(ActorTexture { image: image.clone(), texels: 64.0, source: p2_render::effects::particle_material::SpriteSource::Texture(None) }), Some(image))] {
         world.resource_mut::<SpawnedActors>().actor_textures.insert(PATH.to_owned(), texture);
         assert_eq!(world.run_system_once(read).unwrap(), expected);
     }

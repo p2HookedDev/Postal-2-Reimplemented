@@ -16,6 +16,7 @@ use crate::world::shader_layers::{OwnLook, SkinColor, divides, projected_uv_rows
 #[derive(Resource, Default)]
 pub struct AnimatedMaterials {
     pub(crate) switched: FxHashMap<AssetId<Image>, SwitchedLook>,
+    stage_bases: FxHashMap<MaterialId, Handle<Image>>,
     pub(super) watched: Vec<(MaterialId, Moving)>,
     rows: FxHashMap<MaterialId, u32>,
     free_rows: Vec<u32>,
@@ -35,7 +36,7 @@ struct Painted {
 #[derive(Clone)]
 pub(super) enum Moving {
     Uv { modifiers: Vec<UvModifier>, image: AssetId<Image> },
-    Specular { modifiers: Vec<UvModifier>, image: AssetId<Image> },
+    Secondary { modifiers: Vec<UvModifier>, image: AssetId<Image> },
     Stages(Staged),
     Color(FadeLayer),
 }
@@ -43,6 +44,7 @@ pub(super) enum Moving {
 impl AnimatedMaterials {
     pub(super) fn leave_map(&mut self) {
         self.switched.clear();
+        self.stage_bases.clear();
         self.skin_colors.clear();
         self.painted.clear();
         self.fixed_skins.clear();
@@ -52,15 +54,26 @@ impl AnimatedMaterials {
         self.painted.get(&id).map(|painted| painted.skin).or_else(|| self.fixed_skins.get(&id).copied())
     }
 
-    pub(crate) fn watch(&mut self, material: impl Into<MaterialId>, section: &SectionView, base: Option<AssetId<Image>>) {
+    pub(crate) fn stage_base(&self, id: MaterialId) -> Option<&Handle<Image>> {
+        self.stage_bases.get(&id)
+    }
+
+    pub(crate) fn watch(&mut self, material: impl Into<MaterialId>, section: &SectionView, base: Option<&Handle<Image>>) {
         let id = material.into();
         let staged = section.layers.stages.as_ref().filter(|_| id.runs_stages());
-        let base_uv = staged.map_or(&section.uv, |staged| &staged.outer_uv);
+        let diffuse = section.layers.diffuse_stages().filter(|_| id.runs_stages());
+        let switchable = section.layers.switchable || base.is_some_and(|image| self.switched.contains_key(&image.id()));
+        if let Some(image) = base.filter(|_| switchable && diffuse.is_some()) {
+            self.stage_bases.insert(id, image.clone());
+        }
+        let base = base.map(Handle::id);
+        let base_uv = diffuse.map_or(&section.uv, |staged| &staged.outer_uv);
         if let Some(image) = base.filter(|_| id.moves_base() && !base_uv.is_empty()) {
             self.watched.push((id, Moving::Uv { modifiers: base_uv.clone(), image }));
         }
-        if let Some(specular) = section.layers.flat_specular.as_ref().filter(|_| !section.layers.specular_uv.is_empty()) {
-            self.watched.push((id, Moving::Specular { modifiers: section.layers.specular_uv.clone(), image: specular.id() }));
+        let secondary = section.layers.flat_specular.as_ref().or(section.glow.as_ref());
+        if let Some(image) = secondary.filter(|_| !section.layers.secondary_uv.is_empty()) {
+            self.watched.push((id, Moving::Secondary { modifiers: section.layers.secondary_uv.clone(), image: image.id() }));
         }
         if let Some(staged) = staged.filter(|staged| staged.moving()) {
             self.watched.push((id, Moving::Stages(staged.clone())));
@@ -70,7 +83,7 @@ impl AnimatedMaterials {
             self.painted.insert(id, Painted { skin, own, fade });
             return;
         }
-        if let Some(skin) = skin_color.filter(|_| section.layers.switchable || base.is_some_and(|image| self.switched.contains_key(&image))) {
+        if let Some(skin) = skin_color.filter(|_| switchable) {
             self.fixed_skins.insert(id, skin);
         }
         if let Some(fade) = fade {
@@ -81,6 +94,9 @@ impl AnimatedMaterials {
     pub(crate) fn alias(&mut self, from: MaterialId, to: MaterialId) {
         let copies: Vec<_> = self.watched.iter().filter(|(watched, _)| *watched == from).map(|(_, moving)| (to, moving.clone())).collect();
         self.watched.extend(copies);
+        if let Some(image) = self.stage_bases.get(&from) {
+            self.stage_bases.insert(to, image.clone());
+        }
         if let Some(&painted) = self.painted.get(&from) {
             self.painted.insert(to, painted);
         }
@@ -93,6 +109,7 @@ impl AnimatedMaterials {
         self.watched.retain(|(watched, _)| *watched != id);
         self.painted.remove(&id);
         self.fixed_skins.remove(&id);
+        self.stage_bases.remove(&id);
         if let Some(row) = self.rows.remove(&id) {
             self.free_rows.push(row);
         }
@@ -100,7 +117,7 @@ impl AnimatedMaterials {
 }
 
 const BASE_TEXEL: usize = 0;
-const SPECULAR_TEXEL: usize = 2;
+const SECONDARY_TEXEL: usize = 2;
 const STAGE_TEXEL: usize = 4;
 const MOVING_TEXELS: usize = STAGE_TEXEL + 2 * MAX_STAGES;
 const FIRST_ROWS: u32 = 64;
@@ -136,7 +153,7 @@ impl RowSink<'_> {
     fn start(&mut self, layers: Option<&ShaderLayers>) {
         self.set(BASE_TEXEL, (Vec4::X, Vec4::Y));
         if let Some(layers) = layers {
-            self.set(SPECULAR_TEXEL, (layers.specular_u, layers.specular_v));
+            self.set(SECONDARY_TEXEL, (layers.secondary_u, layers.secondary_v));
             for (index, stage) in layers.stages.iter().enumerate() {
                 self.set(STAGE_TEXEL + 2 * index, (stage.u, stage.v));
             }
@@ -146,7 +163,7 @@ impl RowSink<'_> {
     fn write(&mut self, moving: &Moving, seconds: f64, images: &Assets<Image>) {
         match moving {
             Moving::Uv { modifiers, image } => self.set(BASE_TEXEL, projected_uv_rows(modifiers, seconds, image_size(images, *image))),
-            Moving::Specular { modifiers, image } => self.set(SPECULAR_TEXEL, uv_rows(modifiers, seconds, image_size(images, *image))),
+            Moving::Secondary { modifiers, image } => self.set(SECONDARY_TEXEL, uv_rows(modifiers, seconds, image_size(images, *image))),
             Moving::Stages(staged) => {
                 for (index, stage) in staged.images.program.stages.iter().enumerate() {
                     if let Some(slot) = &stage.texture {
@@ -231,8 +248,8 @@ fn write_part<M: MovingParts, P>(store: &mut Assets<M>, id: AssetId<M>, part: Op
     true
 }
 
-fn write_specular_uv<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>, uv: (Vec4, Vec4)) -> bool {
-    write_part(store, id, M::LAYERS, |layers| (layers.specular_u, layers.specular_v) != uv, |layers| (layers.specular_u, layers.specular_v) = uv)
+fn write_secondary_uv<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>, uv: (Vec4, Vec4)) -> bool {
+    write_part(store, id, M::LAYERS, |layers| (layers.secondary_u, layers.secondary_v) != uv, |layers| (layers.secondary_u, layers.secondary_v) = uv)
 }
 
 fn write_row_moves<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>, part: &RowsPart<M>, row: Option<RowSink<'_>>, moving: &Moving, seconds: f64, images: &Assets<Image>) -> Option<bool> {
@@ -285,7 +302,7 @@ pub(super) fn write_moving<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>
                 && write_part(store, id, M::BASE_ROWS, |rows| *rows != [u, v], |rows| *rows = [u, v])
                 && write_part(store, id, M::LAYERS, |layers| (layers.base_u, layers.base_v) != divided, |layers| (layers.base_u, layers.base_v) = divided)
         }
-        Moving::Specular { modifiers, image } => write_specular_uv(store, id, uv_rows(modifiers, seconds, image_size(images, *image))),
+        Moving::Secondary { modifiers, image } => write_secondary_uv(store, id, uv_rows(modifiers, seconds, image_size(images, *image))),
         Moving::Stages(staged) => {
             let rows: Vec<_> = staged.images.program.stages.iter().map(|stage| stage.texture.as_ref().map(|slot| staged.rows(slot, seconds))).collect();
             let differs = |layers: &ShaderLayers| layers.stages.iter().zip(&rows).any(|(data, row)| row.is_some_and(|row| (data.u, data.v) != row));

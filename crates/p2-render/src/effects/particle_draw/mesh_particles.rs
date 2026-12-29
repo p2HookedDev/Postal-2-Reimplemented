@@ -4,10 +4,8 @@ use bevy::camera::visibility::Visibility;
 use bevy::ecs::change_detection::DetectChangesMut;
 use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{ChildOf, Commands, Component, Query, With, Without};
-use bevy::material::AlphaMode;
 use bevy::math::{Mat4, Vec3};
 use bevy::mesh::{Mesh, Mesh3d};
-use bevy::pbr::StandardMaterial;
 use bevy::transform::components::Transform;
 use p2_bevy_assets::{rotator_matrix, unreal_to_bevy};
 use p2_particles::{EmitterProperties, MeshParticle};
@@ -17,19 +15,13 @@ use crate::world::components::OverlaySlot;
 use crate::lighting::lamps::Lamp;
 use crate::effects::particle_frame::DrawnActor;
 use crate::world::scene::SectionView;
+use crate::world::shader_layers::SkinColor;
 use crate::world::translucent_order::TranslucentDraw;
-use crate::world::view::{MaterialId, SceneLights, SectionMaterial, alpha_key, cull_for, flat_material, section_standard};
+use crate::world::view::{MaterialId, SceneLights, SectionMaterial, flat_material, section_standard};
 use super::ParticleAssets;
 
 #[derive(Component)]
 pub struct PoolSlot;
-
-#[derive(PartialEq, Eq, Hash)]
-pub(super) struct PoolMaterialKey {
-    material: String,
-    alpha: (std::mem::Discriminant<AlphaMode>, u32),
-    two_sided: bool,
-}
 
 pub(super) struct MeshPool {
     sections: Vec<(Handle<Mesh>, SectionMaterial)>,
@@ -84,19 +76,21 @@ fn mesh_transform(particle: &MeshParticle) -> Transform {
 }
 
 impl MeshPool {
-    pub(super) fn new(sections: &[SectionView], props: &EmitterProperties, assets: &mut ParticleAssets, own: &mut FxHashMap<PoolMaterialKey, SectionMaterial>) -> Self {
+    pub(super) fn new(sections: &[SectionView], props: &EmitterProperties, assets: &mut ParticleAssets, own: &mut FxHashMap<(String, bool), SectionMaterial>) -> Self {
         let sections = sections
             .iter()
             .map(|section| {
                 if !props.use_mesh_blend_mode {
                     return (section.mesh.clone(), assets.shared.section(&mut assets.materials, &mut assets.animated, section, props));
                 }
-                let two_sided = section.two_sided || props.render_two_sided;
-                let key = PoolMaterialKey { material: section.material_key(), alpha: alpha_key(section.alpha_mode), two_sided };
-                let material = own.entry(key).or_insert_with(|| {
-                    let standard = StandardMaterial { double_sided: two_sided, cull_mode: cull_for(two_sided), ..section_standard(section, SceneLights::Ignored) };
-                    let material = flat_material(section, standard, &mut assets.standard_materials, &mut assets.blended);
-                    assets.animated.watch(&material, section, section.texture.as_ref().map(Handle::id));
+                // The saved section identifies the pool. The switch may already show another pass.
+                let material = own.entry((section.material_key(), props.use_particle_color)).or_insert_with(|| {
+                    let current = assets.animated.switched_section(section);
+                    let modifier = props.use_particle_color.then_some(SkinColor { color: [255; 4], two_sided: true, alpha_blend: true, ..Default::default() });
+                    let section = current.as_ref().unwrap_or(section).under_skin(modifier);
+                    let standard = section_standard(&section, SceneLights::Ignored);
+                    let material = flat_material(&section, standard, &mut assets.standard_materials, &mut assets.blended);
+                    assets.animated.watch(&material, &section, section.texture.as_ref());
                     material
                 });
                 (section.mesh.clone(), material.clone())

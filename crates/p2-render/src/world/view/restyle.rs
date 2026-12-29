@@ -10,7 +10,7 @@ pub(crate) struct SwitchedLook {
 }
 
 impl AnimatedMaterials {
-    pub(super) fn switched_section(&self, section: &SectionView) -> Option<SectionView> {
+    pub(crate) fn switched_section(&self, section: &SectionView) -> Option<SectionView> {
         let look = self.switched.get(&section.texture.as_ref()?.id())?;
         let [was, now] = [&look.was, &look.now].map(|look| look.under_skin(section.layers.skin_color));
         let mut current = section.clone();
@@ -65,10 +65,10 @@ pub(crate) fn restyle_switched(world: &mut bevy::ecs::world::World, looks: &Hash
         animated.switched.entry(image).and_modify(|held| held.now.clone_from(&look.now)).or_insert_with(|| look.clone());
     }
     for (material, image) in restyled {
-        let Some(SwitchedLook { now, .. }) = looks.get(&image) else { continue };
+        let Some(SwitchedLook { now, .. }) = looks.get(&image.id()) else { continue };
         let now = now.under_skin(animated.skin(material));
         animated.forget(material);
-        animated.watch(material, &now, Some(image));
+        animated.watch(material, &now, Some(&image));
     }
     *held = animated;
 }
@@ -81,19 +81,19 @@ fn restyle<M: bevy::pbr::Material>(
     base_mut: impl Fn(&mut M) -> &mut StandardMaterial,
     layered: impl Fn(&mut M, &Layers),
     wrap: impl Fn(AssetId<M>) -> MaterialId,
-) -> Vec<(MaterialId, AssetId<Image>)> {
+) -> Vec<(MaterialId, Handle<Image>)> {
     let Some(mut store) = world.get_resource_mut::<Assets<M>>() else { return Vec::new() };
     let drawing: Vec<_> = store
         .iter()
         .filter_map(|(id, material)| {
-            let image = base(material).base_color_texture.as_ref()?.id();
-            looks.contains_key(&image).then_some((id, image))
+            let image = base(material).base_color_texture.as_ref().or_else(|| animated.stage_base(wrap(id)))?;
+            looks.contains_key(&image.id()).then(|| (id, image.clone()))
         })
         .collect();
     let mut restyled = Vec::new();
     let mut alpha_changes = HashSet::new();
     for (id, image) in drawing {
-        let Some(look) = looks.get(&image) else { continue };
+        let Some(look) = looks.get(&image.id()) else { continue };
         let Some(mut material) = store.get_mut(id) else { continue };
         let material = &mut *material;
         let skin = animated.skin(wrap(id));
@@ -111,6 +111,7 @@ fn restyle<M: bevy::pbr::Material>(
         drawn.emissive = now.emissive();
         drawn.emissive_texture.clone_from(&now.glow);
         drawn.uv_transform = Affine2::IDENTITY;
+        drawn.base_color_texture = Some(image.clone());
         layered(material, &now.layers);
         restyled.push((wrap(id), image));
     }

@@ -47,10 +47,33 @@ fn a_blending_final_blend_keeps_its_alpha_test_beside_its_other_state() {
         for section in [&cut, &uncut] {
             assert_eq!(section.alpha_mode, mode);
             assert!(section.two_sided);
-            assert_eq!(section.layers.pass, PassState { depth_write: Some(true), no_depth_test: true, wire: false });
+            let blend = (frame_buffer != FrameBufferBlending::AlphaBlend).then_some(frame_buffer);
+            assert_eq!(section.layers.pass, PassState { blend, depth_write: Some(true), no_depth_test: true, wire: false });
         }
         assert_ne!(cut.material_key(), uncut.material_key());
         assert_ne!(cut.material_key(), shown(tested(blending, frame_buffer, Some(101))).material_key());
+    }
+}
+
+#[test]
+fn sections_sharing_a_sort_order_keep_their_own_colour_equation() {
+    let shader = |blend, darken| shown(RenderState { blending: Some(blend), darken, ..Default::default() });
+    let mode = |mode| shown(RenderState {
+        shader_opacity: true, glow: Some(p2_assets::GlowLayer { diffuse: 1, material: 2, mask: 3 }),
+        ..tested(Blending::Alpha, mode, None)
+    });
+    let alpha = mode(FrameBufferBlending::AlphaBlend);
+    let modulated = mode(FrameBufferBlending::AlphaModulate);
+    assert!(alpha.layers.premultiplied);
+    assert!(!modulated.layers.premultiplied);
+    for (a, b) in [
+        (shader(Blending::Additive, false), shader(Blending::Brighten, false)),
+        (shader(Blending::Modulate, false), shader(Blending::Modulate, true)),
+        (alpha, modulated),
+    ] {
+        assert_eq!(a.alpha_mode, b.alpha_mode);
+        assert_ne!(a.layers.pass, b.layers.pass);
+        assert_ne!(a.material_key(), b.material_key());
     }
 }
 
@@ -68,6 +91,19 @@ fn an_unblended_section_has_no_second_cutoff() {
     assert_eq!((masked.alpha_mode, masked.layers.params.blend_cutoff), (AlphaMode::Mask(100.5 / 255.0), 0.0));
     let opaque = shown(tested(Blending::Opaque, FrameBufferBlending::Overwrite, Some(100)));
     assert_eq!((opaque.alpha_mode, opaque.layers.params.blend_cutoff), (AlphaMode::Opaque, 0.0));
+}
+
+#[test]
+fn alpha_bitmaps_and_faded_cutouts_keep_their_implicit_tests_and_depth() {
+    for (blending, reference, color_blend) in [(Blending::Alpha, 0, false), (Blending::Masked, 127, true)] {
+        let section = shown(RenderState {
+            blending: Some(blending), alpha_ref: Some(reference), depth: Some(Depth { write: true, test: true }), color_blend,
+            ..RenderState::default()
+        });
+        assert_eq!(section.alpha_mode, AlphaMode::Blend);
+        assert_eq!(section.layers.params.blend_cutoff, (f32::from(reference) + 0.5) / 255.0);
+        assert_eq!(section.layers.pass, PassState { blend: None, depth_write: Some(true), no_depth_test: false, wire: false });
+    }
 }
 
 #[test]
@@ -93,6 +129,10 @@ fn the_innermost_final_blend_supplies_one_consistent_pass() {
     for (mode, alpha_ref, expected, cutoff) in [
         (FrameBufferBlending::AlphaBlend, Some(93), AlphaMode::Blend, 93.5 / 255.0),
         (FrameBufferBlending::Translucent, None, AlphaMode::Add, 0.0),
+        (FrameBufferBlending::Brighten, None, AlphaMode::Add, 0.0),
+        (FrameBufferBlending::Modulate, None, AlphaMode::Multiply, 0.0),
+        (FrameBufferBlending::Darken, Some(127), AlphaMode::Multiply, 127.5 / 255.0),
+        (FrameBufferBlending::AlphaModulate, Some(0), AlphaMode::Blend, 0.5 / 255.0),
         (FrameBufferBlending::Overwrite, Some(80), AlphaMode::Mask(80.5 / 255.0), 0.0),
         (FrameBufferBlending::Overwrite, None, AlphaMode::Opaque, 0.0),
     ] {
@@ -131,7 +171,9 @@ fn the_innermost_final_blend_supplies_one_consistent_pass() {
         let view = shown(state);
         assert_eq!(view.alpha_mode, expected);
         assert_eq!(view.layers.params.blend_cutoff, cutoff);
-        assert_eq!(view.layers.pass, PassState { depth_write: Some(true), no_depth_test: true, wire: false });
+        let blend = (!matches!(mode, FrameBufferBlending::Overwrite | FrameBufferBlending::AlphaBlend)).then_some(mode);
+        assert_eq!(view.layers.pass, PassState { blend, depth_write: Some(true), no_depth_test: true, wire: false });
+        assert_eq!(view.layers.params.blend.x != 0.0, mode == FrameBufferBlending::Darken);
         assert!(!view.two_sided);
     }
 }

@@ -3,17 +3,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bevy::image::Image;
-use p2_assets::combiner::StageProgram;
+use p2_assets::combiner::{MaskInput, StageProgram};
 use p2_assets::{BaseTexture, Blending, CombineOps, MaterialWalk, Mip, RenderState, Texture, TextureAnimation, TextureFormat, UvModifier, base_texture, read_combiner, read_cubemap_faces, read_palette, read_texture, read_wet_params};
 use p2_render_cpu::{FlipbookClock, WetClock, WetSim};
-use crate::{alpha_on_color_image, cube_image, TextureDecode, texture_combined, texture_glow, texture_image, texture_to_ui_image, texture_with_constant_alpha, texture_with_opacity};
+use crate::{alpha_on_color_image, cube_image, TextureDecode, texture_image, texture_with_constant_alpha, texture_with_opacity};
 use p2_package::{Loader, Package, PackageId, ResolveError, Resolved};
 use p2_script::{LayoutCache, Objects, Source};
 use rustc_hash::FxHashMap;
 mod combiner;
 mod materials;
 mod procedural;
+mod projector;
 mod residency;
+mod single_image;
+pub use projector::ProjectorUv;
 pub use procedural::ProceduralSource;
 pub use combiner::{StageInput, StagePicture};
 
@@ -90,14 +93,14 @@ impl LoadProgress {
 pub struct TextureSource {
     pub texture: Option<(PackageId, usize)>,
     pub opacity: Option<Opacity>,
+    pub diffuse_opacity: bool,
     pub wet: Option<(PackageId, usize)>,
     pub combine: Option<CombineSource>,
     pub stages: Option<(PackageId, usize)>,
-    pub glow: Option<[(PackageId, usize); 2]>,
+    pub glow: Option<GlowSource>,
     pub detail: Option<(PackageId, usize)>,
     pub specular: Option<SpecularSource>,
     pub switch: Option<(PackageId, usize)>,
-    pub darken: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -107,13 +110,25 @@ pub enum Opacity {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GlowSource {
+    /// The glow colour and its mask.
+    Baked([(PackageId, usize); 2]),
+    /// The mask of a second pass that repeats the staged colour without light.
+    StageMask((PackageId, usize)),
+    /// A colour with its own coordinates, blended over the lit base by the mask in the base alpha.
+    Moving { color: (PackageId, usize), mask: (PackageId, usize) },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SpecularSource {
     pub image: (PackageId, usize),
     pub combine: Option<CombineSource>,
     pub cube: bool,
     pub env_map: Option<u8>,
     pub mask: SpecularMask,
-    pub tint: Option<[u8; 4]>,
+    /// Multiplies the colour of a cube. 255 leaves a channel as it is.
+    pub tint: Option<[u16; 3]>,
+    pub stages: Option<(PackageId, usize)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -129,7 +144,7 @@ pub struct CombineSource {
     pub ops: CombineOps,
     pub material1: (PackageId, usize),
     pub material2: (PackageId, usize),
-    pub mask: Option<(PackageId, usize)>,
+    pub mask: MaskInput<(PackageId, usize)>,
 }
 
 struct Walk {
@@ -153,6 +168,12 @@ pub struct SectionTexture {
     pub state: RenderState,
 }
 
+pub struct UnlitPicture {
+    pub picture: Picture,
+    pub state: RenderState,
+    pub clamp: [bool; 2],
+}
+
 pub struct SourceLayers {
     pub picture: Picture,
     pub glow: Option<Image>,
@@ -167,6 +188,7 @@ pub enum ImageAnimation {
     Wet(Box<WetSource>),
     Flipbook(Flipbook),
     Procedural(Box<ProceduralSource>),
+    Projector(Box<ProjectorUv>),
 }
 
 pub struct WetSource {
@@ -205,17 +227,18 @@ impl From<Flipbook> for ImageAnimation {
 }
 
 impl ImageAnimation {
-    pub fn tick(&mut self, seconds: f32) -> bool {
+    pub fn tick(&mut self, delta: f32, seconds: f64) -> bool {
         match self {
             Self::Wet(wet) => {
-                let due = wet.clock.tick(seconds);
+                let due = wet.clock.tick(delta);
                 if due {
                     wet.sim.step();
                 }
                 due
             }
-            Self::Flipbook(flipbook) => flipbook.clock.tick(seconds),
-            Self::Procedural(procedural) => procedural.tick(seconds),
+            Self::Flipbook(flipbook) => flipbook.clock.tick(delta),
+            Self::Procedural(procedural) => procedural.tick(delta),
+            Self::Projector(uv) => uv.tick(seconds),
         }
     }
 
@@ -223,6 +246,7 @@ impl ImageAnimation {
         match self {
             Self::Wet(wet) => procedural::write_indices(wet.sim.indices(), wet.texture.masked, &wet.palette, data),
             Self::Procedural(procedural) => procedural.write(data),
+            Self::Projector(uv) => uv.write(data),
             Self::Flipbook(flipbook) => {
                 if let Some(frame) = flipbook.frames.get(flipbook.clock.shown()).filter(|frame| frame.len() == data.len()) {
                     data.copy_from_slice(frame);
@@ -257,23 +281,18 @@ impl Picture {
         Self { image, animation }
     }
 
-    fn invert_color(&mut self) {
-        if let Some(data) = self.image.data.as_mut() {
-            invert_texels(data);
-        }
+    /// Changes every frame, mip and palette entry. The image must not be compressed.
+    fn map_texels(&mut self, change: impl Fn(&mut [u8; 4])) {
+        let change_all = |data: &mut [u8]| data.as_chunks_mut::<4>().0.iter_mut().for_each(&change);
         match &mut self.animation {
-            Some(ImageAnimation::Flipbook(flipbook)) => flipbook.frames.iter_mut().for_each(|frame| invert_texels(frame)),
-            Some(ImageAnimation::Wet(wet)) => wet.palette.iter_mut().for_each(|color| invert_texels(color)),
-            Some(ImageAnimation::Procedural(procedural)) => procedural.palette.iter_mut().for_each(|color| invert_texels(color)),
+            Some(ImageAnimation::Flipbook(flipbook)) => flipbook.frames.iter_mut().for_each(|frame| change_all(frame)),
+            Some(ImageAnimation::Wet(wet)) => wet.palette.iter_mut().for_each(&change),
+            Some(ImageAnimation::Procedural(procedural)) => procedural.palette.iter_mut().for_each(&change),
+            Some(ImageAnimation::Projector(_)) => return,
             None => {}
         }
-    }
-}
-
-fn invert_texels(data: &mut [u8]) {
-    for texel in data.as_chunks_mut::<4>().0 {
-        for c in &mut texel[..3] {
-            *c = 255 - *c;
+        if let Some(data) = self.image.data.as_mut() {
+            change_all(data);
         }
     }
 }
@@ -284,7 +303,6 @@ pub enum SpecularMode {
     BaseAlpha = 2,
     Constant = 3,
     GlowAlpha = 4,
-    Multiply = 5,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,6 +310,8 @@ pub enum SpecularCoords {
     Cube = 0,
     EnvMap = 1,
     BaseUv = 2,
+    /// The renderer runs `SpecularSource::stages`. `specular_params` describes the fallback and never returns this.
+    Staged = 3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -307,6 +327,7 @@ pub fn specular_params(source: TextureSource) -> Option<SpecularParams> {
     let (mode, constant) = match specular.mask {
         SpecularMask::None => (SpecularMode::Add, 1.0),
         SpecularMask::BaseAlpha | SpecularMask::Texture(_) if source.opacity.is_some() => (SpecularMode::GlowAlpha, 1.0),
+        SpecularMask::Texture(_) if source.diffuse_opacity => (SpecularMode::GlowAlpha, 1.0),
         SpecularMask::BaseAlpha | SpecularMask::Texture(_) => (SpecularMode::BaseAlpha, 1.0),
         SpecularMask::Constant(alpha) => (SpecularMode::Constant, f32::from(alpha) / 255.0),
     };

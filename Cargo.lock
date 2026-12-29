@@ -4086,6 +4086,7 @@ name = "p2-bevy-assets"
 version = "0.7.0"
 dependencies = [
  "bevy",
+ "half",
  "p2-assets",
  "p2-math",
  "p2-package",
