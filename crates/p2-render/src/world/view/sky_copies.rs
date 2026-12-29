@@ -1,5 +1,6 @@
 use super::*;
-use bevy::asset::{AssetEvent, AssetId};
+use std::collections::hash_map::Entry;
+use bevy::asset::{Asset, AssetEvent, AssetId};
 use bevy::camera::visibility::{InheritedVisibility, NoFrustumCulling};
 use bevy::ecs::message::MessageReader;
 use bevy::ecs::prelude::Local;
@@ -8,6 +9,7 @@ use bevy::math::{Affine3A, Mat4};
 use bevy::mesh::MeshTag;
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::pbr::Material;
+use rustc_hash::FxHashSet;
 
 use crate::lighting::actor_light::ActorLitMaterial;
 use crate::effects::particle_material::ParticleMaterial;
@@ -176,47 +178,74 @@ impl SkyLook for ParticleMaterial {
     }
 }
 
+pub(super) struct SkyTwin<S: Asset> {
+    material: Handle<S>,
+    used: bool,
+}
+
 pub(super) fn follow_sky_material<M: SkyLook>(
     mut commands: Commands,
     copies: Query<(Entity, &SkyCopyOf, Option<&MeshMaterial3d<M::Sky>>)>,
     originals: Query<&MeshMaterial3d<M>, Without<SkyCopyOf>>,
     mut stores: ParamSet<(Option<Res<Assets<M>>>, Option<ResMut<Assets<M::Sky>>>)>,
     mut changes: MessageReader<AssetEvent<M>>,
-    mut twins: Local<FxHashMap<AssetId<M>, Handle<M::Sky>>>,
+    mut twins: Local<FxHashMap<AssetId<M>, SkyTwin<M::Sky>>>,
 ) {
-    let changed: Vec<(M::Sky, AssetId<M::Sky>)> = {
-        let Some(looks) = stores.p0() else { return };
-        changes
-            .read()
-            .filter_map(|event| match event {
-                AssetEvent::Modified { id } => Some((looks.get(*id)?.sky_look(), twins.get(id)?.id())),
-                _ => None,
-            })
-            .collect()
-    };
-    let wanted: Vec<(Entity, Option<AssetId<M>>, Option<AssetId<M::Sky>>)> =
-        copies.iter().map(|(copy, original, now)| (copy, originals.get(original.0).ok().map(|material| material.id()), now.map(|now| now.0.id()))).collect();
-    let fresh: Vec<(AssetId<M>, M::Sky)> = {
-        let Some(looks) = stores.p0() else { return };
-        wanted
-            .iter()
-            .filter_map(|(_, original, _)| original.filter(|id| !twins.contains_key(id)))
-            .filter_map(|id| Some((id, looks.get(id)?.sky_look())))
-            .collect()
-    };
-    let Some(mut skies) = stores.p1() else { return };
-    for (look, id) in changed {
-        if let Some(mut sky) = skies.get_mut(id) {
-            *sky = look;
+    if copies.is_empty() {
+        twins.clear();
+        changes.clear();
+        return;
+    }
+    if twins.is_empty() {
+        changes.clear();
+    }
+    let mut looks: FxHashMap<AssetId<M>, M::Sky> = FxHashMap::default();
+    {
+        let Some(materials) = stores.p0() else { return };
+        // A twin of the same type sends these events too. Only the originals' ids are keys.
+        let mut changed = FxHashSet::default();
+        for event in changes.read() {
+            match event {
+                AssetEvent::Modified { id } if twins.contains_key(id) => {
+                    changed.insert(*id);
+                }
+                AssetEvent::Removed { id } => {
+                    twins.remove(id);
+                }
+                _ => {}
+            }
+        }
+        for (_, original, _) in &copies {
+            let Ok(material) = originals.get(original.0) else { continue };
+            let id = material.id();
+            let current = twins.get_mut(&id).is_some_and(|twin| {
+                twin.used = true;
+                !changed.contains(&id)
+            });
+            if !current
+                && let Entry::Vacant(look) = looks.entry(id)
+                && let Some(material) = materials.get(id)
+            {
+                look.insert(material.sky_look());
+            }
         }
     }
-    for (id, look) in fresh {
-        twins.entry(id).or_insert_with(|| skies.add(look));
+    twins.retain(|_, twin| std::mem::take(&mut twin.used));
+    let Some(mut skies) = stores.p1() else { return };
+    for (id, look) in looks {
+        if let Some(twin) = twins.get(&id) {
+            if let Some(mut sky) = skies.get_mut(&twin.material) {
+                *sky = look;
+            }
+        } else {
+            twins.insert(id, SkyTwin { material: skies.add(look), used: false });
+        }
     }
-    for (copy, original, now) in wanted {
-        match original.and_then(|id| twins.get(&id)) {
-            Some(sky) if now != Some(sky.id()) => {
-                commands.entity(copy).insert(MeshMaterial3d(sky.clone()));
+    for (copy, original, now) in &copies {
+        let twin = originals.get(original.0).ok().and_then(|material| twins.get(&material.id()));
+        match twin {
+            Some(twin) if now.is_none_or(|now| now.0 != twin.material) => {
+                commands.entity(copy).insert(MeshMaterial3d(twin.material.clone()));
             }
             None if now.is_some() => {
                 commands.entity(copy).remove::<MeshMaterial3d<M::Sky>>();
@@ -225,3 +254,7 @@ pub(super) fn follow_sky_material<M: SkyLook>(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../p2-tests/unit/p2-render/world/view/sky_copies.rs"]
+mod tests;

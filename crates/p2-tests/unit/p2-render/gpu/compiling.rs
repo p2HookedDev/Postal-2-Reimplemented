@@ -1,7 +1,23 @@
 use super::*;
+use bevy::app::SubApp;
 use bevy::ecs::world::World;
+use bevy::render::RenderStartup;
 use bevy::render::sync_world::MainEntity;
 use bevy::render::view::RetainedViewEntity;
+
+#[path = "shader_modules.rs"]
+mod shader_modules;
+
+#[test]
+fn reveal_totals_exclude_previous_loads_unfinished_jobs_and_requests_in_play() {
+    let ms = Duration::from_millis;
+    let sample = |scale: u64| PipelineTimings { start_delay: ms(scale), module_wait: ms(2 * scale), module_active: ms(3 * scale), driver: ms(4 * scale) };
+    let pipelines = [Some(sample(100)), Some(sample(1)), None, Some(sample(2)), Some(sample(200))];
+    let progress = PipelineProgress { load_start: 1, known: 4, ..Default::default() };
+    let costs = progress.load_costs(pipelines.iter().map(Option::as_ref));
+    assert_eq!(costs.count, 2);
+    assert_eq!((costs.dispatch, costs.waiting, costs.modules, costs.driver), (ms(3), ms(6), ms(9), ms(12)));
+}
 
 #[test]
 fn only_attempts_after_reveal_count_and_the_first_miss_is_reported_once() {
@@ -29,6 +45,24 @@ fn screenshot_and_debug_view_variants_stay_out_of_gameplay_counters() {
     assert!(diagnostic("opaque", &[&debug(true)]));
     assert!(!diagnostic("opaque", &[&debug(false)]));
     assert!(!diagnostic("hud_slot_depth", &[]));
+}
+
+#[test]
+fn a_restarted_renderer_forgets_its_progress_and_still_reports_to_the_main_world() {
+    let mut app = App::new();
+    app.insert_sub_app(RenderApp, SubApp::new());
+    app.add_plugins(CompilingPipelinesPlugin);
+    for pending in [3, 5] {
+        let world = app.sub_app_mut(RenderApp).world_mut();
+        world.run_schedule(RenderStartup);
+        let mut progress = world.resource_mut::<PipelineProgress>();
+        assert_eq!((progress.known, progress.load_start, progress.frame, progress.shown), (0, 0, 0, false));
+        assert!(progress.watching.is_empty() && progress.last_report.is_none());
+        let at = Instant::now();
+        *progress = PipelineProgress { known: 800, load_start: 700, frame: 90, shown: true, watching: vec![InPlay::new(750, 80, at, None)], last_report: Some(at) };
+        world.resource::<CompilingPipelines>().creating.store(pending, Ordering::Relaxed);
+        assert_eq!(app.world().resource::<CompilingPipelines>().count(), pending);
+    }
 }
 
 #[test]

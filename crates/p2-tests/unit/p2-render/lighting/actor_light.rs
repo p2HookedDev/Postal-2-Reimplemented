@@ -1,4 +1,5 @@
 use super::*;
+use bevy::asset::AssetId;
 
 fn light(x: f32, color: f32) -> HardwareLightUniform {
     HardwareLightUniform {
@@ -54,7 +55,7 @@ fn an_actor_is_lit_from_the_frame_on_its_entity() {
     let lit = || ActorLit::new(ObjectId::from_index(1), 4, 10.0, Shading::Tint);
     let placed = world.spawn((lit(), ActorFrame { place: Some(place), base: None }, Mesh3d::default())).id();
     let unplaced = world.spawn((lit(), Mesh3d::default())).id();
-    world.run_system_once(light_actors).expect("the light system runs");
+    world.run_system_once(light_actors::<()>).expect("the light system runs");
     assert!(world.get::<MeshMaterial3d<ActorLitMaterial>>(placed).is_some());
     assert!(world.get::<MeshMaterial3d<ActorLitMaterial>>(unplaced).is_none());
     assert_eq!(world.get::<ActorLightCache>(placed).and_then(|cache| cache.lit), Some(place));
@@ -68,17 +69,17 @@ fn a_hidden_actor_keeps_its_light_until_shown_then_takes_the_new_light_at_once()
     let at = |z: f32| ActorPlace { location: [0.0, 0.0, z].into(), rotation: [0; 3].into(), glow: 0 };
     let root = world.spawn(Visibility::Inherited).id();
     let actor = world.spawn((ActorLit::new(ObjectId::from_index(1), 4, 10.0, Shading::Tint), ActorFrame { place: Some(at(50.0)), base: None }, Mesh3d::default(), ChildOf(root))).id();
-    world.run_system_once(light_actors).expect("the light system runs");
+    world.run_system_once(light_actors::<()>).expect("the light system runs");
     let first = world.get::<ActorLightFade>(actor).and_then(|fade| fade.target).expect("lit once");
 
     world.entity_mut(root).insert(Visibility::Hidden);
     world.entity_mut(actor).insert(ActorFrame { place: Some(at(-50.0)), base: None });
-    world.run_system_once(light_actors).expect("the light system runs");
+    world.run_system_once(light_actors::<()>).expect("the light system runs");
     let cache = world.get::<ActorLightCache>(actor).expect("a cache");
     assert_eq!((cache.lit, cache.unseen), (Some(at(50.0)), true));
 
     world.entity_mut(root).insert(Visibility::Inherited);
-    world.run_system_once(light_actors).expect("the light system runs");
+    world.run_system_once(light_actors::<()>).expect("the light system runs");
     let (cache, fade) = (world.get::<ActorLightCache>(actor).expect("a cache"), world.get::<ActorLightFade>(actor).expect("a fade"));
     assert_eq!((cache.lit, cache.unseen), (Some(at(-50.0)), false));
     let target = fade.target.expect("relit");
@@ -94,7 +95,7 @@ fn actors_of_one_look_share_one_material_and_keep_their_own_light() {
     let at = |z: f32| ActorPlace { location: [0.0, 0.0, z].into(), rotation: [0; 3].into(), glow: 0 };
     let look = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
     let actors: Vec<_> = [50.0, -50.0].map(|z| world.spawn((ActorLit::new(ObjectId::from_index(1), 4, 10.0, Shading::Tint), ActorFrame { place: Some(at(z)), base: None }, Mesh3d::default(), MeshMaterial3d(look.clone()))).id()).into();
-    world.run_system_once(light_actors).expect("the light system runs");
+    world.run_system_once(light_actors::<()>).expect("the light system runs");
     let material = |entity| world.get::<MeshMaterial3d<ActorLitMaterial>>(entity).map(|material| material.0.id());
     assert!(material(actors[0]).is_some() && material(actors[0]) == material(actors[1]));
     assert_eq!(world.resource::<Assets<ActorLitMaterial>>().len(), 1);
@@ -433,7 +434,7 @@ fn canvas_attachments_use_the_light_bounds_of_the_matching_draw_in_both_modes() 
             let frame = ActorFrame { place: Some(ActorPlace { glow: 42, ..place }), base: Some(LightBase::Canvas((base, call))) };
             world.spawn((lit, frame, Mesh3d::default(), CanvasDrawn(call + 1), layer.clone())).id()
         });
-        world.run_system_once(light_actors).unwrap();
+        world.run_system_once(light_actors::<With<CanvasDrawn>>).unwrap();
         for (entity, radius) in parts.into_iter().zip([4.0, 9.0]) {
             let lit = world.get::<ActorLit>(entity).unwrap();
             assert!(matches!(lit.shading, Shading::Tint));
@@ -486,7 +487,7 @@ fn repeated_draws_separate_vertex_light_while_sections_share_it() {
         world.spawn((lit, ActorFrame { place: Some(place), base: None }, Mesh3d(target.clone()), CanvasDrawn(call)));
         target
     });
-    world.run_system_once(light_actors).unwrap();
+    world.run_system_once(light_actors::<()>).unwrap();
     let meshes = world.resource::<Assets<Mesh>>();
     assert_eq!(targets.map(|target| meshes.get(&target).unwrap().contains_attribute(ATTRIBUTE_ZONE_TINT)), [false, true, false, true]);
 }
@@ -513,7 +514,7 @@ fn mirrored_sections_relight_after_pivot_and_scale_changes_in_both_modes() {
             let entity = world.spawn((lit, ActorFrame { place: Some(place), base: None }, Mesh3d(target.clone()))).id();
             (entity, target)
         });
-        world.run_system_once(light_actors).unwrap();
+        world.run_system_once(light_actors::<()>).unwrap();
         for scale in [[-2.0, 1.0, 0.5], [0.0, 1.0, 1.0], [1.0; 3]] {
             for (entity, target) in &sections {
                 let mut query = world.query::<(&mut ActorLit, &mut ActorLightCache)>();
@@ -523,7 +524,7 @@ fn mirrored_sections_relight_after_pivot_and_scale_changes_in_both_modes() {
                 assert!(cache.lit.is_none());
                 world.resource_mut::<Assets<Mesh>>().get_mut(target).unwrap().remove_attribute(Mesh::ATTRIBUTE_COLOR);
             }
-            world.run_system_once(light_actors).unwrap();
+            world.run_system_once(light_actors::<()>).unwrap();
             for (_, target) in &sections {
                 let mesh = world.resource::<Assets<Mesh>>().get(target).unwrap();
                 let colors = mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap();
@@ -553,10 +554,202 @@ fn one_actor_with_different_lod_meshes_gets_colors_for_each_source() {
             world.spawn((lit, ActorFrame { place: Some(place), base: None }, Mesh3d(target.clone())));
             targets.push((target, count));
         }
-        world.run_system_once(light_actors).expect("relight the actor's sections");
+        world.run_system_once(light_actors::<()>).expect("relight the actor's sections");
         for (target, count) in targets {
             let mesh = world.resource::<Assets<Mesh>>().get(&target).expect("section");
             assert_eq!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).expect("vertex lighting").len(), count, "modern={modern}");
         }
+    }
+}
+
+#[derive(Resource)]
+struct SpawnSections(ActorLook);
+
+const DRAWN_ACTOR: ObjectId = ObjectId::from_index(1);
+const DRAWN_SKIN: [u8; 4] = [0, 0, 255, 255];
+
+fn frame_at(z: f32) -> ActorFrame {
+    ActorFrame { place: Some(ActorPlace { location: [0.0, 0.0, z].into(), rotation: Rotator::ZERO, glow: 0 }), base: None }
+}
+
+fn spawn_sections(mut commands: Commands, wanted: Res<SpawnSections>, mut materials: crate::world::view::ActorMaterials) {
+    use p2_assets::RenderState;
+    use crate::world::scene::MaterialImages;
+    use crate::world::shader_layers::SkinColor;
+    use crate::world::view::{FollowActor, OverlaySlot, spawn_actor_sections};
+
+    commands.remove_resource::<SpawnSections>();
+    let state = RenderState { color: Some([128, 200, 255, 255]), color_blend: true, ..Default::default() };
+    let mut painted = SectionView::textured(Handle::default(), Some(MaterialImages { state, skin: Some(SkinColor::default()), ..Default::default() }));
+    painted.bind_skin_color(DRAWN_ACTOR, Some(0));
+    materials.set_skin_colors(DRAWN_ACTOR, Some(0), vec![DRAWN_SKIN]);
+    let root = commands.spawn((Transform::default(), Visibility::default())).id();
+    let follow = FollowActor { actor: DRAWN_ACTOR, scale: [1.0; 3].into(), pre_pivot: Vector::ZERO, skeletal: None };
+    let lit = ActorLit::new(DRAWN_ACTOR, 4, 10.0, Shading::Tint);
+    let canvas = (OverlaySlot(Some(0)), CanvasDrawn(0), frame_at(50.0));
+    for lit in [Some(lit.clone()), None] {
+        spawn_actor_sections(&mut commands, root, vec![painted.clone()], Transform::default(), (DRAWN_ACTOR, follow), (&mut materials, wanted.0), lit, canvas);
+    }
+    let plain = SectionView::textured(Handle::default(), None);
+    spawn_actor_sections(&mut commands, root, vec![plain], Transform::default(), (DRAWN_ACTOR, follow), (&mut materials, ActorLook::Spawned), Some(lit), frame_at(50.0));
+}
+
+fn canvas_app(mode: &str) -> App {
+    use bevy::app::PostUpdate;
+    use bevy::ecs::prelude::resource_exists;
+    use bevy::ecs::schedule::IntoScheduleConfigs;
+    use bevy::image::Image;
+    use bevy::time::TimeUpdateStrategy;
+    use p2_host::settings::MODERN_GRAPHICS;
+    use crate::lighting::lamps::{ScreenTexture, follow_atlas};
+    use crate::modern::{ModernFlags, add_modern_flags};
+    use crate::world::view::{SceneViewSystems, tests::view_app};
+
+    let mut app = view_app();
+    let mut level = light_world(vec![[0.5; 3], [0.1; 3], [0.9; 3]]);
+    app.insert_resource(level.remove_resource::<ShownScene>().unwrap());
+    app.insert_resource(level.remove_resource::<LevelCollision>().unwrap());
+    let settings = Settings::read(|query| if query == MODERN_GRAPHICS { mode.to_owned() } else { String::new() });
+    let modern = settings.modern_graphics();
+    app.insert_resource(settings);
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(125)));
+    add_modern_flags(&mut app);
+    app.world_mut().resource_mut::<ModernFlags>().key.mirror = modern;
+    let screen = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
+    app.init_resource::<ScreenTexture>();
+    app.world_mut().resource_mut::<ScreenTexture>().image = Some(screen);
+    follow_atlas::<ScreenTexture>(&mut app);
+    app.add_systems(PostUpdate, spawn_sections.run_if(resource_exists::<SpawnSections>).before(SceneViewSystems::Overlays));
+    app.update();
+    app
+}
+
+fn draw_sections(app: &mut App, look: ActorLook) -> [Entity; 2] {
+    use bevy::ecs::prelude::Without;
+    app.insert_resource(SpawnSections(look));
+    app.update();
+    let world = app.world_mut();
+    let canvas = world.query_filtered::<Entity, (With<CanvasDrawn>, With<ActorLit>)>().single(world).unwrap();
+    let placed = world.query_filtered::<Entity, (With<ActorLit>, Without<CanvasDrawn>)>().single(world).unwrap();
+    [canvas, placed]
+}
+
+fn root_of(app: &App, section: Entity) -> Entity {
+    app.world().get::<ChildOf>(section).unwrap().parent()
+}
+
+fn bound_material(app: &App, section: Entity) -> AssetId<ActorLitMaterial> {
+    use crate::lighting::lamps::ScreenTexture;
+    use crate::modern::{MODERN_FLAGS, ModernFlags};
+    let world = app.world();
+    let id = world.get::<MeshMaterial3d<ActorLitMaterial>>(section).expect("a lit section").0.id();
+    let lit = world.resource::<Assets<ActorLitMaterial>>().get(id).unwrap();
+    let screen = &world.resource::<ScreenTexture>().image;
+    assert!(screen.is_some());
+    assert_eq!(&lit.base.normal_map_texture, screen);
+    assert_eq!((&lit.extension.modern_flags, &lit.extension.actor_lights), (&MODERN_FLAGS, &records::ACTOR_LIGHTS));
+    assert_eq!(lit.extension.modern.mirror, world.resource::<ModernFlags>().key.mirror);
+    id
+}
+
+#[test]
+fn a_canvas_section_is_lit_on_its_spawn_frame_and_fades_once_a_frame() {
+    for mode in ["False", "True"] {
+        check_spawn_frame(mode);
+    }
+}
+
+fn check_spawn_frame(mode: &str) {
+    use bevy::color::Color;
+    use bevy::ecs::prelude::Without;
+    use crate::world::scene::linear_tint;
+
+    let mut app = canvas_app(mode);
+    let [canvas, placed] = draw_sections(&mut app, ActorLook::Canvas);
+    let material = bound_material(&app, canvas);
+    let modern = app.world().resource::<Settings>().modern_graphics();
+    let world = app.world_mut();
+    let unlit = world.query_filtered::<Entity, (With<CanvasDrawn>, Without<ActorLit>)>().single(world).unwrap();
+    let lit = world.resource::<Assets<ActorLitMaterial>>().get(material).unwrap();
+    let [r, g, b, a] = linear_tint(Some(DRAWN_SKIN));
+    assert_eq!(lit.base.base_color, Color::linear_rgba(r, g, b, a));
+    assert_eq!(world.get::<ActorLightCache>(canvas).unwrap().view_model, modern);
+    assert!(lit.extension.overlay);
+    assert!(world.get::<MeshMaterial3d<BlendedMaterial>>(canvas).is_none());
+    assert!(world.get::<ActorLightRecord>(canvas).is_some());
+    assert_ne!(world.get::<MeshTag>(canvas).expect("a record slot").value >> records::SLOT_TAG_SHIFT, 0);
+    assert!(world.get::<MeshMaterial3d<BlendedMaterial>>(unlit).is_some(), "an unlit section keeps its material");
+    assert!(world.get::<MeshMaterial3d<ActorLitMaterial>>(unlit).is_none() && world.get::<ActorLightRecord>(unlit).is_none());
+    assert!(world.get::<MeshMaterial3d<ActorLitMaterial>>(placed).is_none(), "world actors stay in Update");
+    if modern {
+        assert!(world.get::<ActorLightFade>(canvas).unwrap().reach.is_some());
+        return;
+    }
+
+    app.update();
+    let target = |app: &App, entity| app.world().get::<ActorLightFade>(entity).unwrap().target.expect("lit").ambient;
+    let before = [canvas, placed].map(|entity| (entity, target(&app, entity)));
+    for (entity, _) in before {
+        app.world_mut().entity_mut(entity).insert(frame_at(-50.0));
+    }
+    app.update();
+    let step = settle_step(app.world().resource::<Time>().delta_secs(), LIGHT_SETTLE_SECONDS);
+    for (entity, old) in before {
+        let new = target(&app, entity);
+        assert_ne!(old, new);
+        assert_eq!(app.world().get::<ActorLightFade>(entity).unwrap().shown.unwrap().ambient, old.lerp(new, step));
+    }
+}
+
+#[test]
+fn respawned_canvas_sections_free_their_old_material_and_are_bound_at_once() {
+    for mode in ["False", "True"] {
+        let mut app = canvas_app(mode);
+        let mut drawn = Vec::new();
+        let mut shared = None;
+        for _ in 0..4 {
+            let [canvas, placed] = draw_sections(&mut app, ActorLook::Canvas);
+            let material = bound_material(&app, canvas);
+            assert!(!drawn.contains(&material));
+            drawn.push(material);
+            app.update();
+            app.update();
+            let held = bound_material(&app, placed);
+            assert_eq!(*shared.get_or_insert(held), held);
+            assert_eq!(app.world().resource::<Assets<ActorLitMaterial>>().len(), 2);
+            let root = root_of(&app, canvas);
+            app.world_mut().entity_mut(root).despawn();
+        }
+        app.update();
+        let left: Vec<_> = app.world().resource::<Assets<ActorLitMaterial>>().ids().collect();
+        assert_eq!(left, Vec::from_iter(shared));
+    }
+}
+
+#[test]
+fn a_canvas_section_with_a_shared_starting_material_keeps_its_look_after_a_respawn() {
+    let mut app = canvas_app("False");
+    let [first, second] = [(); 2].map(|()| {
+        let [canvas, _] = draw_sections(&mut app, ActorLook::Spawned);
+        let material = bound_material(&app, canvas);
+        let root = root_of(&app, canvas);
+        app.world_mut().entity_mut(root).despawn();
+        app.update();
+        material
+    });
+    assert_eq!(first, second);
+}
+
+#[test]
+fn a_canvas_section_keeps_its_material_while_hidden() {
+    let mut app = canvas_app("False");
+    let [canvas, _] = draw_sections(&mut app, ActorLook::Canvas);
+    let drawn = bound_material(&app, canvas);
+    let root = root_of(&app, canvas);
+    for shown in [Visibility::Hidden, Visibility::Inherited] {
+        app.world_mut().entity_mut(root).insert(shown);
+        app.update();
+        app.update();
+        assert_eq!(bound_material(&app, canvas), drawn);
     }
 }

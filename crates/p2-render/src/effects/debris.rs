@@ -82,7 +82,7 @@ impl Plugin for DebrisPlugin {
         debris.loose.tints.upload(&mut app.world_mut().resource_mut::<Assets<ShaderBuffer>>());
         app.add_plugins(MaterialPlugin::<ExtendedMaterial<StandardMaterial, DebrisTint>>::default());
         follow_lamp_reads::<ExtendedMaterial<StandardMaterial, DebrisTint>>(app);
-        app.add_systems(PostUpdate, prepare_debris_layouts.before(bevy::asset::AssetEventSystems));
+        app.add_systems(PostUpdate, prepare_debris_layouts.before(crate::MaterialBindingSystems));
         app.init_resource::<PieceBirths>().insert_resource(debris).add_systems(
             PostUpdate,
             (

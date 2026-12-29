@@ -123,7 +123,7 @@ impl bevy::app::Plugin for MapPresentPlugin {
             .init_resource::<Hud>()
             .add_systems(bevy::app::Update, coronas::place_coronas.in_set(MapSystems::CoronaPlaces))
             .add_systems(bevy::app::PostUpdate, spawned::count_pending.after(spawned::present_spawned))
-            .add_systems(bevy::app::PostUpdate, pipeline_proxies::follow_pipeline_proxies.after(spawned::present_spawned))
+            .add_systems(bevy::app::PostUpdate, pipeline_proxies::follow_pipeline_proxies.after(spawned::present_spawned).before(p2_render::MaterialBindingSystems))
             .configure_sets(bevy::app::PostUpdate, MapSystems::Present.in_set(crate::play::PlaySystems::Present).run_if(map_shown))
             .add_systems(
                 bevy::app::PostUpdate,

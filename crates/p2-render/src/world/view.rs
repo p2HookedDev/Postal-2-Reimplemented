@@ -136,9 +136,11 @@ impl Plugin for MainViewPlugin {
             .add_systems(Update, (apply_change, follow_msaa).chain().in_set(MainViewSystems::Apply))
             .add_systems(Update, animate_materials.after(MainViewSystems::Camera))
             .add_systems(PostUpdate, animated_materials::apply_skin_colors.in_set(SceneViewSystems::SkinColors).before(bevy::asset::AssetEventSystems))
+            .add_systems(PostUpdate, animated_materials::release_retired.after(bevy::asset::AssetEventSystems))
             .add_systems(PostUpdate, sections::mirrored_winding.after(bevy::transform::TransformSystems::Propagate))
             .add_systems(PostUpdate, render_mode::show_wire)
-            .add_systems(PostUpdate, materials::warm_pickups.run_if(resource_exists::<crate::gpu::compiling::LoadHold>).before(bevy::asset::AssetEventSystems))
+            .configure_sets(PostUpdate, crate::MaterialBindingSystems.before(bevy::asset::AssetEventSystems))
+            .add_systems(PostUpdate, materials::warm_pickups.run_if(resource_exists::<crate::gpu::compiling::LoadHold>).before(crate::MaterialBindingSystems))
             .add_systems(
                 PostUpdate,
                 (
@@ -154,6 +156,8 @@ impl Plugin for MainViewPlugin {
                     ),
                 )
                     .chain()
+                    .after(SceneViewSystems::SkinColors)
+                    .before(crate::MaterialBindingSystems)
                     .before(bevy::transform::TransformSystems::Propagate),
             )
             .configure_sets(

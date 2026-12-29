@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::lighting::lamps::count_tracked;
 use crate::post::reflections::{CLASS_PREPASS_SHADER, LayersHeld, write_class_in_prepass};
 use crate::world::shader_layers::{PassState, ShaderLayers, StageRole};
 
@@ -143,6 +144,7 @@ pub(crate) fn add_material<M: Material>(app: &mut App, file: Option<&str>)
 where
     MaterialPlugin<M>: Plugin,
 {
+    count_tracked::<M>(app);
     if app.get_sub_app(RenderApp).is_none() {
         app.init_asset::<M>();
         return;

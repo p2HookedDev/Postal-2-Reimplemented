@@ -97,7 +97,7 @@ impl Plugin for AirLiquidsPlugin {
         }
         app.add_plugins(MaterialPlugin::<LiquidAirMaterial>::default());
         follow_lamp_reads::<LiquidAirMaterial>(app);
-        app.add_systems(PostUpdate, prepare_air_layouts.before(bevy::asset::AssetEventSystems));
+        app.add_systems(PostUpdate, prepare_air_layouts.before(crate::MaterialBindingSystems));
         app.init_resource::<AirLiquids>().add_systems(
             PostUpdate,
             (follow_air_lights.run_if(resource_exists::<FrameLights>).run_if(resource_exists::<GlowLights>), fly_liquids)

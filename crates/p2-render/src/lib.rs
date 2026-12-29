@@ -36,6 +36,10 @@ pub enum FrameSteps {
 #[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RenderFollowSystems;
 
+/// Bind new materials after presentation creates them and before Bevy publishes asset events.
+#[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MaterialBindingSystems;
+
 pub struct P2RenderPlugins;
 
 impl bevy::app::PluginGroup for P2RenderPlugins {
@@ -86,13 +90,29 @@ pub(crate) struct RetailLightPlugin;
 
 impl bevy::app::Plugin for RetailLightPlugin {
     fn build(&self, app: &mut bevy::app::App) {
+        use bevy::ecs::prelude::{With, Without};
         use bevy::ecs::schedule::IntoScheduleConfigs;
+        use bevy::ecs::schedule::common_conditions::any_with_component;
+        use lighting::actor_light::{ActorLightRecordSystems, light_actors};
+        use world::components::CanvasDrawn;
+        use world::view::SceneViewSystems;
         app.insert_resource(bevy::light::PointLightShadowMap { size: 1 });
         app.init_resource::<lighting::glow_lights::GlowLights>().init_resource::<lighting::bsp_light::FrameLights>().add_systems(
             bevy::app::Update,
-            (lighting::glow_lights::light_glows, lighting::actor_light::light_actors, lighting::actor_light::pulse_glow_tags, lighting::terrain_light::light_terrain, lighting::bsp_light::dynamic_lights)
+            (lighting::glow_lights::light_glows, light_actors::<Without<CanvasDrawn>>, lighting::actor_light::pulse_glow_tags, lighting::terrain_light::light_terrain, lighting::bsp_light::dynamic_lights)
                 .chain()
-                .in_set(world::view::SceneViewSystems::Light),
+                .in_set(SceneViewSystems::Light),
+        );
+        // Canvas sections spawn in PostUpdate, so lighting them in Update would draw their first frame unlit.
+        app.add_systems(
+            bevy::app::PostUpdate,
+            light_actors::<With<CanvasDrawn>>
+                .run_if(any_with_component::<CanvasDrawn>)
+                .after(SceneViewSystems::Overlays)
+                .before(SceneViewSystems::SkinColors)
+                .before(ActorLightRecordSystems)
+                .before(MaterialBindingSystems)
+                .before(bevy::asset::AssetEventSystems),
         );
     }
 }

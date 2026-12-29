@@ -68,8 +68,7 @@ pub(super) fn add_light_records(app: &mut App) {
         .init_resource::<RecordWrites>()
         .add_plugins(ExtractResourcePlugin::<RecordWrites>::default())
         .add_systems(Startup, add_records_buffer)
-        .add_systems(PostUpdate, (free_light_slots, give_light_slots, gather_record_writes).chain().in_set(ActorLightRecordSystems).before(AssetEventSystems))
-        .add_systems(PostUpdate, bind_actor_lights.before(AssetEventSystems));
+        .add_systems(PostUpdate, ((free_light_slots, give_light_slots, gather_record_writes).chain(), bind_actor_lights).in_set(ActorLightRecordSystems).before(AssetEventSystems));
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
         render_app.add_systems(Render, write_light_records.in_set(RenderSystems::PrepareResources));
     }

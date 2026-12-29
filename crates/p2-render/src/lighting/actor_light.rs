@@ -5,6 +5,7 @@ use bevy::app::{App, Plugin};
 use bevy::camera::visibility::{RenderLayers, Visibility};
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::ecs::prelude::{ChildOf, Commands, Component, Entity, Local, Query, Res, ResMut, Resource, With};
+use bevy::ecs::query::QueryFilter;
 use bevy::ecs::system::SystemParam;
 use bevy::time::Time;
 use bevy::math::{Mat4, Vec3, Vec4};
@@ -24,7 +25,7 @@ use crate::lighting::map_lights::MapLights;
 use crate::world::frame_facts::FrameFacts;
 use crate::world::blended::BlendedMaterial;
 use crate::world::mesh_light::MeshLitMaterial;
-use crate::world::view::{AnimatedMaterials, MaterialId};
+use crate::world::view::{ActorLook, AnimatedMaterials, MaterialId};
 use crate::world::components::{CanvasDrawn, OverlayLook, SceneView};
 use p2_host::settings::{ModernLevel, Settings};
 use crate::world::view::{MainView, ShownScene};
@@ -408,6 +409,7 @@ pub struct ActorLit {
     pub shading: Shading,
     baked: Option<ActorPlace>,
     layers: Layers,
+    look: ActorLook,
     bounds: Option<[Vec3; 2]>,
 }
 
@@ -442,7 +444,7 @@ type LookKey = (Option<MaterialId>, String);
 
 #[derive(Clone)]
 struct LitLook {
-    key: LookKey,
+    key: Option<LookKey>,
     material: Handle<ActorLitMaterial>,
     overlay: bool,
 }
@@ -464,11 +466,15 @@ pub(crate) struct ActorLightFade {
 
 impl ActorLit {
     pub(crate) fn new(actor: ObjectId, max_lights: usize, radius: f32, shading: Shading) -> Self {
-        Self { actor, max_lights, radius, shading, baked: None, layers: Layers::default(), bounds: None }
+        Self { actor, max_lights, radius, shading, baked: None, layers: Layers::default(), look: ActorLook::Spawned, bounds: None }
     }
 
     pub(crate) fn with_layers(self, layers: Layers) -> Self {
         Self { layers, ..self }
+    }
+
+    pub(crate) fn with_look(self, look: ActorLook) -> Self {
+        Self { look, ..self }
     }
 
     pub(crate) fn baked_at(self, location: Vector, rotation: Rotator, glow: u8) -> Self {
@@ -649,7 +655,7 @@ impl StartingMaterial<'_> {
 }
 
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
-pub(crate) fn light_actors(
+pub(crate) fn light_actors<F: QueryFilter + 'static>(
     mut commands: Commands,
     frames: ActorLightFrame,
     mut assets: ActorLightAssets,
@@ -665,8 +671,8 @@ pub(crate) fn light_actors(
         Option<&RenderLayers>,
         Option<&ChildOf>,
         Option<&mut ActorLightRecord>,
-    )>,
-    canvases: Query<(), With<CanvasDrawn>>,
+    ), F>,
+    canvases: Query<(), (With<CanvasDrawn>, F)>,
     cameras: Query<&Transform, With<SceneView>>,
     visibility: Query<&Visibility>,
     mut buffers: Local<LightActorBuffers>,
@@ -902,8 +908,11 @@ fn relight_tint(
 }
 
 fn shared_look(assets: &mut ActorLightAssets, lit: &ActorLit, start: &StartingMaterial, held: Option<&LitLook>, overlay: bool) -> LitLook {
-    let key = held.map_or_else(|| (start.id(), lit.layers.key()), |look| look.key.clone());
-    if let Some(material) = assets.looks.looks.get(&(key.clone(), overlay)) {
+    let key = match lit.look {
+        ActorLook::Canvas | ActorLook::Fluid => None,
+        ActorLook::Spawned | ActorLook::Follower => Some(held.and_then(|look| look.key.clone()).unwrap_or_else(|| (start.id(), lit.layers.key()))),
+    };
+    if let Some(material) = key.as_ref().and_then(|key| assets.looks.looks.get(&(key.clone(), overlay))) {
         return LitLook { key, material: material.clone(), overlay };
     }
     let previous = held.and_then(|look| assets.lit_materials.get(&look.material));
@@ -916,7 +925,7 @@ fn shared_look(assets: &mut ActorLightAssets, lit: &ActorLit, start: &StartingMa
             base.cloned().unwrap_or_default()
         }
     };
-    let started = held.map(|look| MaterialId::ActorLit(look.material.id())).or(key.0);
+    let started = held.map(|look| MaterialId::ActorLit(look.material.id())).or_else(|| start.id());
     let switched = base.base_color_texture.as_ref().or_else(|| assets.animated.stage_base(started?))
         .and_then(|image| assets.animated.switched.get(&image.id()))
         .map(|look| look.now.under_skin(lit.layers.skin_color));
@@ -926,7 +935,9 @@ fn shared_look(assets: &mut ActorLightAssets, lit: &ActorLit, start: &StartingMa
     if let Some(started) = started {
         assets.animated.alias(started, MaterialId::ActorLit(material.id()));
     }
-    assets.looks.looks.insert((key.clone(), overlay), material.clone());
+    if let Some(shared) = &key {
+        assets.looks.looks.insert((shared.clone(), overlay), material.clone());
+    }
     LitLook { key, material, overlay }
 }
 

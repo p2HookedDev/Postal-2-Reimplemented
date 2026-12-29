@@ -128,6 +128,19 @@ fn mesh_changes_per_frame(mut app: App) -> Vec<usize> {
 }
 
 #[test]
+fn presenting_the_canvas_and_lighting_it_before_extraction_share_a_valid_schedule() {
+    let mut app = App::new();
+    app.add_plugins((bevy::MinimalPlugins, AssetPlugin::default(), bevy::transform::TransformPlugin))
+        .add_plugins((PlayPlugin, crate::animation::AnimationPlugin, crate::FrameOrderPlugin, crate::map::MapPresentPlugin))
+        .add_plugins(p2_render::P2RenderPlugins);
+    app.finish();
+    app.cleanup();
+    app.world_mut().schedule_scope(PostUpdate, |world, schedule| {
+        schedule.initialize(world).expect("present, light and bind the result in one frame");
+    });
+}
+
+#[test]
 fn weapon_moved_in_the_pass_is_drawn_there_that_frame() {
     use bevy::transform::components::GlobalTransform;
     let mut app = App::new();
@@ -609,6 +622,7 @@ fn cull_distances_are_rebuilt_only_for_a_new_world_or_a_changed_actor() {
 
     world.run_system(system).expect("the facts are published");
     let (built, reach) = facts(&world);
+    assert_eq!(world.resource::<FrameFacts>().world_generation, world.resource::<Play>().generation());
     assert_eq!(reach, Some(500.0));
     world.run_system(system).expect("the facts are published");
     assert_eq!(facts(&world), (built, Some(500.0)));
@@ -626,6 +640,12 @@ fn cull_distances_are_rebuilt_only_for_a_new_world_or_a_changed_actor() {
     shown.actors.get_mut(&actor).unwrap().gone = true;
     world.run_system(system).expect("remove dead actor");
     assert_eq!(facts(&world), (built.wrapping_add(2), None));
+    let first = world.resource::<FrameFacts>().world_generation;
+    world.resource_mut::<Play>().set(Some(PlayWorld::with_actors([])));
+    world.run_system(system).expect("a new world replaces the old one directly");
+    let next = world.resource::<FrameFacts>().world_generation;
+    assert_ne!(first, next);
+    assert_eq!(next, world.resource::<Play>().generation());
 }
 
 #[test]
@@ -638,10 +658,15 @@ fn travel_freezes_the_scene_but_unloading_clears_the_world_even_if_paused() {
     world.init_resource::<FrameFacts>();
     let system = world.register_system(publish_frame_facts);
     world.run_system(system).unwrap();
+    let mut paused = world.resource_mut::<FrameFacts>();
+    paused.paused = true;
+    paused.game_step = 0.0;
+    paused.motion_blur = Some(p2_unreal::MotionBlur { blur_alpha: 128, alpha: 1.0 });
     world.resource_mut::<Play>().take_vm();
     world.run_system(system).unwrap();
     let retained = world.resource::<FrameFacts>();
     assert!(retained.in_play && retained.paused);
+    assert_eq!(retained.motion_blur, None);
     let version = retained.cull_version;
     world.resource_mut::<Play>().set(None);
     world.run_system(system).unwrap();

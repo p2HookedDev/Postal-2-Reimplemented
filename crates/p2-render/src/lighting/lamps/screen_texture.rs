@@ -78,8 +78,8 @@ impl StepPipeline {
 
 #[derive(Resource, Clone, Default, ExtractResource)]
 #[extract_app(RenderApp)]
-pub(super) struct ScreenTexture {
-    pub(super) image: Option<Handle<Image>>,
+pub(crate) struct ScreenTexture {
+    pub(crate) image: Option<Handle<Image>>,
     pub(super) size: UVec2,
 }
 

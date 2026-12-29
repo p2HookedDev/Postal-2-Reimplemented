@@ -1,5 +1,5 @@
 use super::*;
-use super::materials::MaterialStores;
+use super::materials::{MaterialEvents, MaterialStores};
 use bevy::asset::{Asset, AssetId, RenderAssetUsages};
 use bevy::render::Extract;
 use bevy::render::render_asset::RenderAssets;
@@ -337,6 +337,18 @@ pub(super) fn apply_skin_colors(mut animated: ResMut<AnimatedMaterials>, mut sto
         let actor = skin.actor.filter(|_| !own.color_modifier);
         let outer = actor.and_then(|actor| skin_colors.get(&actor)?.get(skin.slot)).copied().unwrap_or([255; 4]);
         stores.color(id, skin_color(own.color.unwrap_or([255; 4]), outer, fade, *seconds))
+    });
+}
+
+/// Watched and painted entries leave when their next write finds no material. Nothing writes these two tables each frame.
+pub(super) fn release_retired(mut animated: ResMut<AnimatedMaterials>, mut events: MaterialEvents) {
+    if animated.stage_bases.is_empty() && animated.fixed_skins.is_empty() {
+        return;
+    }
+    let AnimatedMaterials { stage_bases, fixed_skins, .. } = &mut *animated;
+    events.each_removed(|id| {
+        stage_bases.remove(&id);
+        fixed_skins.remove(&id);
     });
 }
 

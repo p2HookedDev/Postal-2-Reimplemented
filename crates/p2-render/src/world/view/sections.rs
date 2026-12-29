@@ -18,7 +18,7 @@ pub fn spawn_actor_sections(
         materials.material(look, &section).insert(&mut spawned);
         let entity = spawned.id();
         if let Some(lit) = &lit {
-            commands.entity(entity).insert(lit.clone().with_layers(section.layers.clone()));
+            commands.entity(entity).insert(lit.clone().with_layers(section.layers.clone()).with_look(look));
         }
         let Some(Skin { inverse_bindposes, bind }) = section.skin.clone() else { continue };
         let skinned = skin.get_or_insert_with(|| {

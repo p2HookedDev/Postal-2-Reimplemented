@@ -1,0 +1,166 @@
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::pin::pin;
+use std::sync::{Arc, Mutex, mpsc};
+use std::task::{Context, Poll, Waker};
+use std::time::Duration;
+
+use bevy::asset::{AssetId, uuid::Uuid};
+use bevy::render::render_resource::shader_modules::ShaderModules;
+use bevy::shader::{Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal, ValidateShader};
+use bevy::tasks::block_on;
+
+const MAIN: AssetId<Shader> = AssetId::Uuid { uuid: Uuid::from_u128(10) };
+const LIBRARY: AssetId<Shader> = AssetId::Uuid { uuid: Uuid::from_u128(11) };
+const OTHER: AssetId<Shader> = AssetId::Uuid { uuid: Uuid::from_u128(12) };
+const LIBRARY_PATH: &str = "probe/lamp.wesl";
+const SCENE_PATH: &str = "probe/scene.wesl";
+
+fn modules(workers: usize) -> ShaderModules<(usize, String), usize> {
+    let mut count = 0;
+    let mut caches = ShaderModules::new(workers, || {
+        count += 1;
+        ShaderCache::new(count, |index, source, _| {
+            let ShaderCacheSource::Wgsl(source) = source else { panic!("expected WGSL") };
+            Ok((*index, source))
+        })
+    });
+    caches.set_shader(OTHER, Shader::from_wgsl("fn other() {}", "other.wgsl"));
+    caches
+}
+
+#[test]
+fn different_variants_share_a_bounded_set_of_compilers_and_reuse_only_identical_modules() {
+    for (workers, limit) in [(0, 1), (1, 1), (2, 1), (3, 2), (4, 3), (16, 3)] {
+        let mut caches = modules(workers);
+        let mut seen = BTreeSet::new();
+        let mut job = caches.job(1);
+        for n in 0..48 {
+            let defs = [ShaderDefVal::UInt("INDEX".into(), n), "ENABLED".into()];
+            let original = block_on(job.get(OTHER, &defs)).unwrap();
+            seen.insert(original.0);
+            let reuse = block_on(caches.job(2).get(OTHER, &defs)).unwrap();
+            assert!(Arc::ptr_eq(&original, &reuse));
+            let reversed = [defs[1].clone(), defs[0].clone()];
+            assert!(!Arc::ptr_eq(&original, &block_on(job.get(OTHER, &reversed)).unwrap()));
+        }
+        assert_eq!(seen.len(), limit);
+        assert_eq!(caches.remove(OTHER), [1, 2]);
+    }
+}
+
+#[test]
+fn changing_an_import_rebuilds_every_affected_variant_and_retries_missing_sources() {
+    let mut caches = modules(4);
+    let source = "import package::probe::lamp::power; @fragment fn shade() -> @location(0) f32 { return power(); }";
+    caches.set_shader(MAIN, Shader::from_wesl(source, SCENE_PATH));
+    assert!(matches!(block_on(caches.job(1).get(MAIN, &[])), Err(ShaderCacheError::ShaderImportNotYetAvailable)));
+    let untouched = block_on(caches.job(100).get(OTHER, &[])).unwrap();
+    let library = |value| Shader::from_wesl(format!("fn power() -> f32 {{ return {value}.0; }}"), LIBRARY_PATH);
+    caches.set_shader(LIBRARY, library(1));
+    let variants = 1..=12;
+    let compile = |caches: &ShaderModules<(usize, String), usize>, value: &str| {
+        let mut seen = BTreeSet::new();
+        for n in variants.clone() {
+            let defs = [ShaderDefVal::UInt("LOOK".into(), n as u32)];
+            let loaded = block_on(caches.job(n).get(MAIN, &defs)).unwrap();
+            seen.insert(loaded.0);
+            assert!(loaded.1.contains(value), "{}", loaded.1);
+        }
+        assert!(seen.len() > 1);
+    };
+    compile(&caches, "return 1");
+    assert_eq!(caches.set_shader(LIBRARY, library(2)), variants.clone().collect::<Vec<_>>());
+    compile(&caches, "return 2");
+    assert_eq!(caches.remove(LIBRARY), variants.collect::<Vec<_>>());
+    assert!(matches!(block_on(caches.job(2).get(MAIN, &[])), Err(ShaderCacheError::ShaderImportNotYetAvailable)));
+    assert!(Arc::ptr_eq(&untouched, &block_on(caches.job(100).get(OTHER, &[])).unwrap()));
+}
+
+#[test]
+fn an_inline_dependency_discovered_by_one_variant_retries_its_failed_siblings_only() {
+    let mut caches = ShaderModules::new(4, || {
+        ShaderCache::new((), |_, source, _| {
+            let ShaderCacheSource::Wgsl(source) = source else { panic!("expected WGSL") };
+            if source.contains("requires_new") && source.contains("old_power") {
+                return Err(ShaderCacheError::CreateShaderModule("incompatible".into()));
+            }
+            Ok(source)
+        })
+    });
+    let source = "
+        @if(FEATURE) fn requires_new() -> f32 { return 1.0; }
+        @fragment fn shade() -> @location(0) f32 {
+            @if(FEATURE) let a = requires_new();
+            return package::probe::lamp::power();
+        }";
+    let library = Shader::from_wesl("fn power() -> f32 { let old_power = 1.0; return old_power; }", LIBRARY_PATH);
+    caches.set_shader(LIBRARY, library);
+    caches.set_shader(MAIN, Shader::from_wesl(source, SCENE_PATH));
+    caches.set_shader(OTHER, Shader::from_wgsl("requires_new old_power", "unrelated.wgsl"));
+    assert!(matches!(block_on(caches.job(100).get(OTHER, &[])), Err(ShaderCacheError::CreateShaderModule(_))));
+    block_on(caches.job(0).get(MAIN, &[])).unwrap();
+    let defs = |n: usize| [ShaderDefVal::UInt("INDEX".into(), n as u32), "FEATURE".into()];
+    for n in 1..=12 {
+        assert!(matches!(block_on(caches.job(n).get(MAIN, &defs(n))), Err(ShaderCacheError::CreateShaderModule(_))));
+    }
+    let replacement = Shader::from_wesl("fn power() -> f32 { return 2.0; }", LIBRARY_PATH);
+    assert_eq!(caches.set_shader(LIBRARY, replacement), (0..=12).collect::<Vec<_>>());
+    for n in 1..=12 {
+        block_on(caches.job(n).get(MAIN, &defs(n))).unwrap();
+    }
+    assert_eq!(caches.remove(OTHER), [100]);
+}
+
+#[test]
+fn an_edit_between_stages_requires_one_consistent_retry() {
+    let mut caches = modules(4);
+    let mut first = caches.job(1);
+    block_on(first.get(OTHER, &[])).unwrap();
+    caches.set_shader(MAIN, Shader::from_wgsl("fn changed() {}", "new.wgsl"));
+    assert!(matches!(block_on(first.get(MAIN, &[])), Err(ShaderCacheError::ShaderImportNotYetAvailable)));
+    let mut retry = caches.job(1);
+    block_on(retry.get(OTHER, &[])).unwrap();
+    assert!(block_on(retry.get(MAIN, &[])).unwrap().1.contains("changed"));
+    caches.remove(MAIN);
+    assert!(matches!(block_on(caches.job(1).get(MAIN, &[])), Err(ShaderCacheError::ShaderNotLoaded(id)) if id == MAIN));
+}
+
+struct Gate {
+    started: mpsc::Sender<()>,
+    resume: Mutex<mpsc::Receiver<()>>,
+}
+
+fn pause_first(gate: &Arc<Gate>, source: ShaderCacheSource, _: &ValidateShader) -> Result<String, ShaderCacheError> {
+    let ShaderCacheSource::Wgsl(text) = source else { return Err(ShaderCacheError::CreateShaderModule("expected WGSL".into())) };
+    if text == "paused" {
+        gate.started.send(()).unwrap();
+        gate.resume.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    Ok(text)
+}
+
+#[test]
+fn a_busy_compiler_suspends_duplicate_jobs_and_leaves_independent_modules_runnable() {
+    let (started, wait) = mpsc::channel();
+    let (resume, unlock) = mpsc::channel();
+    let gate = Arc::new(Gate { started, resume: Mutex::new(unlock) });
+    let mut caches = ShaderModules::new(4, || ShaderCache::new(Arc::clone(&gate), pause_first));
+    caches.set_shader(MAIN, Shader::from_wgsl("paused", "one.wgsl"));
+    caches.set_shader(OTHER, Shader::from_wgsl("free", "two.wgsl"));
+    std::thread::scope(|scope| {
+        let mut first = caches.job(5);
+        let active = scope.spawn(move || block_on(first.get(MAIN, &[])).unwrap());
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut next = caches.job(6);
+        let mut same = pin!(next.get(MAIN, &[]));
+        assert!(same.as_mut().poll(&mut cx).is_pending());
+        let mut independent = caches.job(7);
+        let runnable = matches!(pin!(independent.get(OTHER, &[])).poll(&mut cx), Poll::Ready(Ok(_)));
+        resume.send(()).unwrap();
+        let original = active.join().unwrap();
+        assert!(runnable);
+        assert!(Arc::ptr_eq(&block_on(same).unwrap(), &original));
+    });
+}

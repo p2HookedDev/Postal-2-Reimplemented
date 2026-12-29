@@ -676,7 +676,7 @@ fn relighting_a_blended_actor_replaces_its_material_and_keeps_its_base_cutoff_an
                 app.world_mut().entity_mut(actor).insert(RenderLayers::layer(FIRST_OVERLAY_LAYER));
             }
         }
-        app.world_mut().run_system_once(light_actors).unwrap();
+        app.world_mut().run_system_once(light_actors::<()>).unwrap();
         for (actor, start) in actors.into_iter().zip(&starts) {
             let world = app.world();
             assert!(world.get::<MeshMaterial3d<BlendedMaterial>>(actor).is_none());
@@ -1142,7 +1142,7 @@ fn a_screen_saved_self_lit_keeps_its_lighting_data_for_the_next_choice() {
         if choice.layers.params != previous.layers.params {
             restyle_switched(app.world_mut(), &[(image, SwitchedLook { was: previous.clone(), now: choice.clone() })].into());
         }
-        app.world_mut().run_system_once(light_actors).unwrap();
+        app.world_mut().run_system_once(light_actors::<()>).unwrap();
         let world = app.world();
         let lit = &world.get::<MeshMaterial3d<ActorLitMaterial>>(actor).unwrap().0;
         let actor = world.resource::<Assets<ActorLitMaterial>>().get(lit).unwrap();
@@ -1194,7 +1194,7 @@ fn relighting_a_switched_combiner_keeps_its_motion_and_allows_switching_back() {
             for entity in [first, second] {
                 app.world_mut().entity_mut(entity).insert(RenderLayers::layer(if overlay { FIRST_OVERLAY_LAYER } else { 0 }));
             }
-            app.world_mut().run_system_once(light_actors).unwrap();
+            app.world_mut().run_system_once(light_actors::<()>).unwrap();
             for entity in [first, second] {
                 let lit = &app.world().get::<MeshMaterial3d<ActorLitMaterial>>(entity).unwrap().0;
                 let drawn = app.world().resource::<Assets<ActorLitMaterial>>().get(lit).unwrap();
@@ -1230,7 +1230,7 @@ fn the_first_relight_after_a_switch_keeps_the_cutoff_under_an_outer_blend() {
             if overlay {
                 app.world_mut().entity_mut(entity).insert(RenderLayers::layer(FIRST_OVERLAY_LAYER));
             }
-            app.world_mut().run_system_once(light_actors).unwrap();
+            app.world_mut().run_system_once(light_actors::<()>).unwrap();
             let lit = &app.world().get::<MeshMaterial3d<ActorLitMaterial>>(entity).unwrap().0;
             let drawn = app.world().resource::<Assets<ActorLitMaterial>>().get(lit).unwrap();
             assert_eq!((drawn.base.alpha_mode, drawn.extension.layers.blend_cutoff, drawn.extension.overlay), (AlphaMode::Blend, 100.5 / 255.0, overlay));
@@ -1251,7 +1251,7 @@ fn an_actor_switch_between_relighting_and_the_first_overlay_uses_the_new_layers(
     let entity = spawn_tinted_actor(&mut app, &saved);
     let blended = drawn_as(cut(Blending::Alpha, FrameBufferBlending::AlphaBlend));
     restyle_switched(app.world_mut(), &[(image, SwitchedLook { was: saved, now: blended.clone() })].into());
-    app.world_mut().run_system_once(light_actors).unwrap();
+    app.world_mut().run_system_once(light_actors::<()>).unwrap();
     let lit = &app.world().get::<MeshMaterial3d<ActorLitMaterial>>(entity).unwrap().0;
     let drawn = app.world().resource::<Assets<ActorLitMaterial>>().get(lit).unwrap();
     assert_eq!(drawn.base.alpha_mode, AlphaMode::Blend);
@@ -1260,7 +1260,7 @@ fn an_actor_switch_between_relighting_and_the_first_overlay_uses_the_new_layers(
     let wanted = now.layers.params.blend_cutoff;
     restyle_switched(app.world_mut(), &[(image, SwitchedLook { was: blended, now })].into());
     app.world_mut().entity_mut(entity).insert(RenderLayers::layer(FIRST_OVERLAY_LAYER));
-    app.world_mut().run_system_once(light_actors).unwrap();
+    app.world_mut().run_system_once(light_actors::<()>).unwrap();
     let lit = &app.world().get::<MeshMaterial3d<ActorLitMaterial>>(entity).unwrap().0;
     let drawn = app.world().resource::<Assets<ActorLitMaterial>>().get(lit).unwrap();
     assert!(drawn.extension.overlay);

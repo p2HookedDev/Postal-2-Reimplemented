@@ -51,9 +51,6 @@ pub(crate) enum ModernGraphicsSystems {
     Apply,
 }
 
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ModernFlagSystems;
-
 pub struct ModernGraphicsPlugin;
 
 impl Plugin for ModernGraphicsPlugin {

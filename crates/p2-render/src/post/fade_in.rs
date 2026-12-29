@@ -1,13 +1,26 @@
 use std::ops::Range;
+use std::sync::{Mutex, PoisonError};
 
+use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::VisibilityRange;
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::ecs::entity::EntityHashSet;
+use bevy::material::AlphaMode;
+use bevy::mesh::{MeshVertexAttribute, PrimitiveTopology};
+use bevy::pbr::{MeshPipelineKey, alpha_mode_pipeline_key};
 use bevy::prelude::*;
+use bevy::render::mesh::RenderMesh;
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::{AsBindGroup, Face};
+use bevy::render::view::Msaa;
+use bevy::render::{Extract, ExtractSchedule, RenderApp};
+use rustc_hash::FxHashSet;
 
+use crate::gpu::compiling::{LoadHold, LoadProxies};
 use crate::world::components::ActorModel;
 use p2_host::settings::{ModernLevel, Settings};
 use crate::world::frame_facts::FrameFacts;
+use crate::world::mesh_light::MeshLitMaterial;
 
 const SHARE_PER_LEVEL: f32 = 0.025;
 const MAX_EYE_OFFSET: f32 = 96.0;
@@ -21,7 +34,11 @@ pub(crate) struct FadeInPlugin;
 impl Plugin for FadeInPlugin {
     fn build(&self, app: &mut App) {
         app.configure_sets(Update, FadeInSystems.after(crate::world::view::SceneViewSystems::Zones).after(crate::modern::ModernGraphicsSystems::Apply))
-            .add_systems(Update, (fade_by_cull_distance, normals_for_the_dither).chain().in_set(FadeInSystems));
+            .init_resource::<DistantLooks>()
+            .add_systems(Update, (fade_by_cull_distance, normals_for_the_dither, prepare_distant_looks).chain().in_set(FadeInSystems));
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.add_systems(ExtractSchedule, find_distant_looks);
+        }
     }
 }
 
@@ -109,6 +126,75 @@ fn normals_for_the_dither(mut commands: Commands, faded: Query<(), With<Faded>>,
     }
     for camera in &cameras {
         commands.entity(camera).insert(NormalPrepass);
+    }
+}
+
+const PLAIN_LAYOUT: [MeshVertexAttribute; 3] = [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_NORMAL, Mesh::ATTRIBUTE_UV_0];
+const FAR_FADE: VisibilityRange = VisibilityRange { start_margin: 0.0..0.0, end_margin: 1.0e6..1.0e6 + 1.0, use_aabb: false };
+
+// Only the render world still has the layout after a render-only mesh gives up its vertices.
+#[derive(Resource, Default)]
+struct DistantLooks(Mutex<Vec<Handle<MeshLitMaterial>>>);
+
+fn plain_look(material: &MeshLitMaterial) -> Option<(<MeshLitMaterial as AsBindGroup>::Data, MeshPipelineKey)> {
+    let (alpha_mode, extension) = (material.base.alpha_mode, &material.extension);
+    let measured = match (alpha_mode, material.base.cull_mode) {
+        (AlphaMode::Opaque | AlphaMode::Premultiplied, Some(Face::Back)) => true,
+        (AlphaMode::Mask(cutoff), None) => cutoff <= 1.0,
+        _ => false,
+    };
+    let plain = measured
+        && !extension.sky
+        && extension.pass.blend.is_none()
+        && !extension.pass.no_depth_test
+        && !extension.pass.wire
+        && extension.layers.stage_role().is_none();
+    plain.then(|| (material.bind_group_data(), alpha_mode_pipeline_key(alpha_mode, &Msaa::Off)))
+}
+
+fn find_distant_looks(
+    hold: Extract<Option<Res<LoadHold>>>,
+    looks: Extract<Res<DistantLooks>>,
+    props: Extract<Query<(&Mesh3d, &MeshMaterial3d<MeshLitMaterial>), With<Faded>>>,
+    materials: Extract<Option<Res<Assets<MeshLitMaterial>>>>,
+    meshes: Option<Res<RenderAssets<RenderMesh>>>,
+    mut seen: Local<FxHashSet<(<MeshLitMaterial as AsBindGroup>::Data, MeshPipelineKey)>>,
+) {
+    if hold.as_ref().is_none_or(|hold| !hold.0) {
+        seen.clear();
+        return;
+    }
+    let (Some(materials), Some(meshes)) = (materials.as_ref(), meshes) else { return };
+    for (mesh, material) in props.iter() {
+        let plain_mesh = meshes.get(&mesh.0).is_some_and(|mesh| {
+            mesh.primitive_topology() == PrimitiveTopology::TriangleList
+                && mesh.layout.0.layout().array_stride == 32
+                && mesh.layout.0.attribute_ids() == PLAIN_LAYOUT.map(|attribute| attribute.id)
+        });
+        if plain_mesh && materials.get(&material.0).and_then(plain_look).is_some_and(|look| seen.insert(look)) {
+            looks.0.lock().unwrap_or_else(PoisonError::into_inner).push(material.0.clone());
+        }
+    }
+}
+
+fn prepare_distant_looks(
+    mut commands: Commands,
+    hold: Option<Res<LoadHold>>,
+    mut looks: ResMut<DistantLooks>,
+    mut proxies: Local<LoadProxies>,
+    meshes: Option<ResMut<Assets<Mesh>>>,
+) {
+    let holding = hold.is_some_and(|hold| hold.0);
+    proxies.needed(&mut commands, holding);
+    let found = std::mem::take(looks.0.get_mut().unwrap_or_else(PoisonError::into_inner));
+    let Some(mut meshes) = meshes.filter(|_| holding) else { return };
+    for material in found {
+        let triangle = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]]);
+        let proxy = proxies.add(&mut commands, &mut meshes, triangle, material);
+        commands.entity(proxy).insert(FAR_FADE);
     }
 }
 

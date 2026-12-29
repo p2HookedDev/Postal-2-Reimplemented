@@ -24,7 +24,7 @@ pub(crate) use sky_light::sky_light_on;
 pub(crate) use sun_squares::sun_caster_reach;
 pub use bake::{LightBakes, LoadBake, bakes_at_load};
 pub(crate) use bake::{bake_for_load, is_lamp, scene_place, set_load_light_levels};
-pub(crate) use book_binding::{AddedMaterials, AtlasSizeSystems, MaterialAtlas, MaterialSlot, follow_atlas};
+pub(crate) use book_binding::{AddedMaterials, AtlasSizeSystems, MaterialAtlas, MaterialSlot, count_tracked, follow_atlas};
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
@@ -67,6 +67,7 @@ pub use brightness::LampSolo;
 use brightness::LampBrightnessPlugin;
 use decal_bins::DecalBinsPlugin;
 use screen_ao::ScreenAoPlugin;
+pub(crate) use screen_texture::ScreenTexture;
 use screen_texture::ScreenTexturePlugin;
 use sky_light::SkyLightPlugin;
 use sun_leaves::SunLeavesPlugin;
@@ -350,7 +351,7 @@ impl Plugin for LampsPlugin {
         app.configure_sets(Update, (LampSystems::Spawn, LampSystems::Brightness).chain().in_set(crate::RenderFollowSystems));
         app.add_systems(Update, follow_lamps.in_set(LampSystems::Spawn));
         follow_atlas::<LampAtlas>(app);
-        app.add_systems(PostUpdate, follow_atlas_binding::<LampSky, BakedLight>.after(AtlasSizeSystems).before(AssetEventSystems));
+        app.add_systems(PostUpdate, follow_atlas_binding::<LampSky, BakedLight>.in_set(crate::MaterialBindingSystems).after(AtlasSizeSystems).before(AssetEventSystems));
         app.add_plugins((ExtractResourcePlugin::<LampAtlas>::default(), LampBrightnessPlugin, MoverCastsPlugin));
         if app.get_sub_app(RenderApp).is_none() {
             return;

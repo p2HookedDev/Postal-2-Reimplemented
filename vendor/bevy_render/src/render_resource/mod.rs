@@ -10,6 +10,8 @@ mod gpu_array_buffer;
 mod pipeline;
 mod pipeline_cache;
 mod pipeline_specializer;
+#[doc(hidden)]
+pub mod shader_modules;
 mod sparse_buffer_vec;
 mod specializer;
 mod storage_buffer;

@@ -1,5 +1,7 @@
-use bevy::app::{App, PostUpdate, Startup};
-use bevy::asset::{Asset, AssetEvent, AssetEventSystems, Assets, Handle, RenderAssetUsages};
+use std::marker::PhantomData;
+
+use bevy::app::{App, PostUpdate, PreUpdate, Startup};
+use bevy::asset::{Asset, AssetEvent, AssetEventSystems, AssetTrackingSystems, Assets, Handle, RenderAssetUsages};
 use bevy::ecs::change_detection::DetectChanges;
 use bevy::ecs::message::{MessageCursor, Messages};
 use bevy::ecs::prelude::{Local, Res, ResMut, Resource};
@@ -7,6 +9,7 @@ use bevy::ecs::schedule::{IntoScheduleConfigs, SystemSet};
 use bevy::image::Image;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, StandardMaterial};
 use bevy::render::storage::ShaderBuffer;
+use crate::MaterialBindingSystems;
 use crate::lighting::actor_light::HardwareLighting;
 use crate::world::blended::OpaqueDecals;
 use crate::world::lightmapped::BakedLight;
@@ -75,15 +78,31 @@ fn rebind_lamp_reads<M: LampReadsBound>(atlas: Option<Res<LampAtlas>>, materials
 }
 
 pub(crate) fn follow_lamp_reads<M: LampReadsBound>(app: &mut App) {
-    app.add_systems(Startup, add_fallback).add_systems(PostUpdate, rebind_lamp_reads::<M>.before(AssetEventSystems));
+    count_tracked::<M>(app);
+    app.add_systems(Startup, add_fallback).add_systems(PostUpdate, rebind_lamp_reads::<M>.in_set(MaterialBindingSystems).before(AssetEventSystems));
 }
 
 pub(crate) fn material_added<A: Asset>(events: Option<&Messages<AssetEvent<A>>>, cursor: &mut MessageCursor<AssetEvent<A>>) -> bool {
     events.is_some_and(|events| cursor.read(events).fold(false, |added, event| added | matches!(event, AssetEvent::Added { .. })))
 }
 
+/// Counted after this frame's dropped handles are retired, so a higher count means an addition.
+#[derive(Resource)]
+struct TrackedCount<A: Asset>(usize, PhantomData<A>);
+
+pub(crate) fn count_tracked<A: Asset>(app: &mut App) {
+    if !app.world().contains_resource::<TrackedCount<A>>() {
+        app.insert_resource(TrackedCount::<A>(0, PhantomData)).add_systems(PreUpdate, record_count::<A>.after(AssetTrackingSystems));
+    }
+}
+
+fn record_count<A: Asset>(assets: Res<Assets<A>>, mut tracked: ResMut<TrackedCount<A>>) {
+    tracked.0 = assets.len();
+}
+
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct AddedMaterials<'w, 's, A: Asset> {
+    tracked: Option<Res<'w, TrackedCount<A>>>,
     events: Option<Res<'w, Messages<AssetEvent<A>>>>,
     cursor: Local<'s, MessageCursor<AssetEvent<A>>>,
     known: Local<'s, usize>,
@@ -91,7 +110,8 @@ pub(crate) struct AddedMaterials<'w, 's, A: Asset> {
 
 impl<A: Asset> AddedMaterials<'_, '_, A> {
     pub(crate) fn refresh(&mut self, changed: bool, materials: &mut ResMut<Assets<A>>, stale: impl Fn(&A) -> bool, rewrite: impl Fn(&mut A)) {
-        if !changed && materials.len() == *self.known && !material_added(self.events.as_deref(), &mut self.cursor) {
+        let grown = self.tracked.as_ref().is_some_and(|tracked| materials.len() > tracked.0);
+        if !changed && !grown && materials.len() == *self.known && !material_added(self.events.as_deref(), &mut self.cursor) {
             return;
         }
         *self.known = materials.len();
@@ -198,6 +218,7 @@ pub(crate) fn follow_atlas<A: MaterialAtlas>(app: &mut App) {
             follow_atlas_binding::<A, TerrainLayer>,
             follow_atlas_binding::<A, OpaqueDecals>,
         )
+            .in_set(MaterialBindingSystems)
             .after(AtlasSizeSystems)
             .before(AssetEventSystems),
     );

@@ -1,4 +1,7 @@
 use super::*;
+use crate::lighting::actor_light::HardwareLighting;
+use crate::world::view::tests::view_app;
+use rustc_hash::FxHashSet;
 
 #[test]
 fn material_updates_merge_until_uploaded_and_reset_on_resize() {
@@ -272,4 +275,108 @@ fn live_tint_scales_the_outer_color_of_a_fade_before_sampling() {
         let wanted = crate::world::scene::linear_tint(Some(expected.color(seconds)));
         assert_eq!([color.red, color.green, color.blue, color.alpha], wanted);
     }
+}
+
+fn switching_section(base: &Handle<Image>, film: &Handle<Image>) -> SectionView {
+    use crate::world::scene::MaterialImages;
+    use crate::world::shader_layers::{StageCoords, StageImages, StageRole, StageSlot};
+    use p2_assets::combiner::{Combine, Stage, StageProgram};
+
+    let pan = vec![UvModifier::Panner { direction: [1.0, 0.0], rate: 1.0 }];
+    let texture = Some(StageSlot { slot: 1, coords: StageCoords::Inherited, uv: pan.clone(), size: [64.0; 2] });
+    let stages = StageImages {
+        role: StageRole::Diffuse,
+        program: StageProgram { stages: vec![Stage { texture, color: Combine::PASS, alpha: Combine::PASS }], factor: None },
+        textures: vec![film.clone()],
+        cube: None,
+        vertex_opacity: false,
+        glow_mask: false,
+    };
+    let skin = Some(SkinColor { color: [107, 57, 178, 215], ..Default::default() });
+    let mut section = SectionView::textured(Handle::default(), Some(MaterialImages { image: base.clone(), stages: Some(stages.into()), skin, ..Default::default() }));
+    section.layers.switchable = true;
+    section.layers.stages.as_mut().expect("the stages").outer_uv = pan;
+    section
+}
+
+fn canvas_material(app: &mut App, section: &SectionView) -> Handle<BlendedMaterial> {
+    let mut stores = bevy::ecs::system::SystemState::<ActorMaterials>::new(app.world_mut());
+    let SectionMaterial::Blended(handle) = stores.get_mut(app.world_mut()).unwrap().material(ActorLook::Canvas, section) else { panic!("a switching section draws its layers") };
+    handle
+}
+
+fn aliased_copies(app: &mut App, start: &Handle<BlendedMaterial>, section: &SectionView) -> (Handle<ActorLitMaterial>, Handle<BlendedMaterial>) {
+    let world = app.world_mut();
+    let drawn = world.resource::<Assets<BlendedMaterial>>().get(start).unwrap().clone();
+    let lit = world.resource_mut::<Assets<ActorLitMaterial>>().add(ActorLitMaterial { base: drawn.base.clone(), extension: HardwareLighting::new(&section.layers) });
+    let tinted = world.resource_mut::<Assets<BlendedMaterial>>().add(drawn);
+    let mut animated = world.resource_mut::<AnimatedMaterials>();
+    for copy in [MaterialId::ActorLit(lit.id()), MaterialId::Blended(tinted.id())] {
+        animated.alias(MaterialId::Blended(start.id()), copy);
+    }
+    (lit, tinted)
+}
+
+#[test]
+fn retired_materials_leave_every_table_once_and_a_survivor_still_switches() {
+    let mut app = view_app();
+    app.update();
+    let [base, film] = [(); 2].map(|()| app.world_mut().resource_mut::<Assets<Image>>().add(Image::default()));
+    let section = switching_section(&base, &film);
+    let [start, survivor] = [(); 2].map(|()| canvas_material(&mut app, &section));
+    let (lit, tinted) = aliased_copies(&mut app, &start, &section);
+    let ids = [MaterialId::Blended(start.id()), MaterialId::ActorLit(lit.id()), MaterialId::Blended(tinted.id()), MaterialId::Blended(survivor.id())];
+    app.world_mut().resource_mut::<AnimatedMaterials>().rows.extend(ids.into_iter().zip(0..));
+    let check = |app: &App, kept: &[MaterialId], freed: &[u32]| {
+        let animated = app.world().resource::<AnimatedMaterials>();
+        let kept: FxHashSet<MaterialId> = kept.iter().copied().collect();
+        assert!(animated.stage_bases.keys().copied().collect::<FxHashSet<_>>() == kept);
+        assert!(animated.fixed_skins.keys().copied().collect::<FxHashSet<_>>() == kept);
+        assert!(animated.watched.iter().map(|(id, _)| *id).collect::<FxHashSet<_>>() == kept);
+        assert_eq!(animated.watched.len(), 2 * kept.len(), "the base and the stage both move");
+        assert!(animated.rows.keys().copied().collect::<FxHashSet<_>>() == kept);
+        let mut free = animated.free_rows.clone();
+        free.sort_unstable();
+        assert_eq!(free, freed);
+    };
+    app.update();
+    check(&app, &ids, &[]);
+    drop(start);
+    app.update();
+    check(&app, &ids[1..], &[0]);
+    drop((lit, tinted));
+    app.update();
+    check(&app, &ids[3..], &[0, 1, 2]);
+
+    let texture = |app: &App| app.world().resource::<Assets<BlendedMaterial>>().get(&survivor).unwrap().base.base_color_texture.clone();
+    assert_eq!(texture(&app), None);
+    let now = SectionView::textured(Handle::default(), None);
+    restyle_switched(app.world_mut(), &[(base.id(), SwitchedLook { was: section, now })].into());
+    assert_eq!(texture(&app), Some(base));
+    assert!(app.world().resource::<AnimatedMaterials>().skin(ids[3]).is_some());
+    drop(survivor);
+    app.update();
+    check(&app, &[], &[0, 1, 2, 3]);
+}
+
+#[test]
+fn an_image_is_freed_after_the_last_material_that_could_switch_from_it() {
+    let mut app = view_app();
+    app.update();
+    let [base, film] = [(); 2].map(|()| app.world_mut().resource_mut::<Assets<Image>>().add(Image::default()));
+    let section = switching_section(&base, &film);
+    let start = canvas_material(&mut app, &section);
+    let copies = aliased_copies(&mut app, &start, &section);
+    let image = base.id();
+    drop((base, film, section));
+    let update = |app: &mut App| {
+        app.update();
+        app.update();
+        app.world().resource::<Assets<Image>>().contains(image)
+    };
+    assert!(update(&mut app));
+    drop(start);
+    assert!(update(&mut app));
+    drop(copies);
+    assert!(!update(&mut app));
 }

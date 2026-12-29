@@ -746,12 +746,12 @@ fn update_cull_distances(world: &PlayWorld, facts: &mut p2_render::world::frame_
     }
 }
 
-fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_facts::FrameFacts>, mut generation: Local<Option<u64>>) {
+fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_facts::FrameFacts>) {
     let Some(world) = play.world() else {
         if facts.in_play && !play.retaining_scene {
             let version = facts.cull_version.wrapping_add(1);
             *facts.into_inner() = p2_render::world::frame_facts::FrameFacts { paused: true, cull_version: version, ..Default::default() };
-        } else if !facts.paused || facts.game_step != 0.0 || !facts.person_hits.is_empty() || !facts.heads_lost.is_empty() || !facts.fluid_hits.is_empty() {
+        } else if !facts.paused || facts.game_step != 0.0 || facts.motion_blur.is_some() || !facts.person_hits.is_empty() || !facts.heads_lost.is_empty() || !facts.fluid_hits.is_empty() {
             let facts = facts.into_inner();
             facts.paused = true;
             facts.game_step = 0.0;
@@ -765,13 +765,14 @@ fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_fa
         return;
     };
     let facts = facts.into_inner();
+    let new_world = !facts.in_play || facts.world_generation != play.generation();
     facts.in_play = true;
+    facts.world_generation = play.generation();
     facts.paused = world.game_paused();
     facts.game_step = world.game_step();
     facts.origin = world.origin();
     facts.cutscene = world.cutscene();
     facts.eye_to_view_target = world.eye_to_view_target();
-    let new_world = generation.replace(play.generation()) != Some(play.generation());
     update_cull_distances(world, facts, new_world);
     facts.person_hits.clear();
     facts.person_hits.extend_from_slice(world.person_hits());

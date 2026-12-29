@@ -11,6 +11,7 @@ use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::render::{Render, RenderApp, RenderSystems};
 use p2_host::settings::{ModernLevel, Settings};
 
+use crate::MaterialBindingSystems;
 use crate::gpu::shaders::ModernKey;
 use crate::lighting::actor_light::HardwareLighting;
 use crate::lighting::lamps::AddedMaterials;
@@ -69,7 +70,7 @@ impl bevy::app::Plugin for ModernFlagsPlugin {
         app.init_resource::<ModernFlags>().add_plugins(ExtractResourcePlugin::<ModernFlags>::default()).add_systems(Startup, add_flags_buffer).add_systems(
             PostUpdate,
             (bind_modern::<BakedLight>, bind_modern::<DynamicLit>, bind_modern::<HardwareLighting>, bind_modern::<TerrainLayers>, bind_modern::<TerrainLayer>, bind_modern::<OpaqueDecals>)
-                .in_set(super::ModernFlagSystems)
+                .in_set(MaterialBindingSystems)
                 .before(AssetEventSystems),
         );
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
@@ -86,7 +87,7 @@ pub(crate) fn add_modern_flags(app: &mut App) {
 
 pub(super) fn flags_from_settings(app: &mut App) {
     add_modern_flags(app);
-    app.add_systems(PostUpdate, follow_modern_flags.before(super::ModernFlagSystems));
+    app.add_systems(PostUpdate, follow_modern_flags.before(MaterialBindingSystems));
 }
 
 fn add_flags_buffer(buffers: Option<ResMut<Assets<ShaderBuffer>>>) {

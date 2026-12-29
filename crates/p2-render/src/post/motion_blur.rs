@@ -3,15 +3,17 @@ use bevy::asset::Handle;
 use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::schedule::Core3d;
 use bevy::diagnostic::FrameCount;
-use bevy::ecs::entity::Entity;
+use bevy::ecs::change_detection::DetectChangesMut;
+use bevy::ecs::entity::{Entity, EntityHashMap};
 use bevy::ecs::prelude::{Commands, Component, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::math::Vec4;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, ColorTargetState, ColorWrites, Extent3d, PipelineCache, RenderPipelineDescriptor,
-    ShaderStages, ShaderType, SpecializedRenderPipeline, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    ShaderStages, ShaderType, SpecializedRenderPipeline, TextureDescriptor, TextureDimension, TextureFormat, TextureId, TextureSampleType, TextureUsages,
     TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
@@ -45,7 +47,9 @@ impl Plugin for MotionBlurPlugin {
         }
         add_libraries(app);
         add_shaders(app, [FILE]);
-        app.add_plugins(ExtractComponentPlugin::<SceneBlur>::default()).add_systems(PostUpdate, follow_blur);
+        app.init_resource::<BlurMoment>()
+            .add_plugins((ExtractComponentPlugin::<SceneBlur>::default(), ExtractResourcePlugin::<BlurMoment>::default()))
+            .add_systems(PostUpdate, follow_blur);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -64,16 +68,39 @@ pub(crate) struct SceneBlur {
     weight: Vec4,
 }
 
+#[derive(Resource, ExtractResource, Debug, Clone, Copy, Default, PartialEq)]
+#[extract_app(RenderApp)]
+struct BlurMoment {
+    world: u64,
+    level_time: f32,
+}
+
+impl BlurMoment {
+    fn elapsed_since(self, last: Self) -> Option<f32> {
+        (self.world == last.world && self.level_time >= last.level_time).then_some(self.level_time - last.level_time)
+    }
+}
+
 fn new_frame_share(blur: p2_handoff::MotionBlur, frame_time: f32) -> f32 {
     let strength = ((1.0 - frame_time / UNBLURRED_FRAME_TIME) * blur.alpha).clamp(0.0, 1.0);
     (f32::from(blur.blur_alpha) * strength + 255.0 * (1.0 - strength)).trunc() / 255.0
 }
 
-fn follow_blur(mut commands: Commands, facts: Res<FrameFacts>, views: Query<(Entity, Option<&SceneBlur>), With<SceneView>>, mut last_time: Local<Option<f32>>) {
-    let share = facts.motion_blur.map(|blur| last_time.map_or(1.0, |last| new_frame_share(blur, facts.level_time - last)));
-    *last_time = facts.motion_blur.map(|_| facts.level_time);
+fn follow_blur(
+    mut commands: Commands,
+    facts: Res<FrameFacts>,
+    mut moment: ResMut<BlurMoment>,
+    views: Query<(Entity, Option<&SceneBlur>), With<SceneView>>,
+) {
+    let share = facts.motion_blur.map(|blur| {
+        let now = BlurMoment { world: facts.world_generation, level_time: facts.level_time };
+        let elapsed = now.elapsed_since(*moment);
+        moment.set_if_neq(now);
+        elapsed.map_or(1.0, |step| new_frame_share(blur, step))
+    });
     for (entity, shown) in &views {
-        follow_view_pass(commands.entity(entity), shown, share.map(|share| SceneBlur { weight: Vec4::new(share, 0.0, 0.0, 0.0) }));
+        let wanted = share.map(|weight| SceneBlur { weight: Vec4::new(if shown.is_some() { weight } else { 1.0 }, 0.0, 0.0, 0.0) });
+        follow_view_pass(commands.entity(entity), shown, wanted);
     }
 }
 
@@ -81,6 +108,28 @@ fn follow_blur(mut commands: Commands, facts: Res<FrameFacts>, views: Query<(Ent
 pub(crate) struct BlurHistory {
     read: CachedTexture,
     write: CachedTexture,
+}
+
+struct DrawnBlur {
+    frame: u32,
+    written: TextureId,
+    moment: BlurMoment,
+}
+
+#[derive(Default)]
+struct DrawnBlurs(EntityHashMap<DrawnBlur>);
+
+impl DrawnBlurs {
+    fn hold(&self, view: Entity, read: TextureId, frame: u32, moment: BlurMoment) -> bool {
+        self.0.get(&view).is_some_and(|last| {
+            last.frame.wrapping_add(1) == frame && last.written == read && moment.elapsed_since(last.moment).is_some()
+        })
+    }
+
+    fn record(&mut self, view: Entity, drawn: DrawnBlur) {
+        self.0.retain(|_, last| last.frame == drawn.frame || last.frame.wrapping_add(1) == drawn.frame);
+        self.0.insert(view, drawn);
+    }
 }
 
 fn prepare_history(
@@ -91,7 +140,10 @@ fn prepare_history(
     views: Query<(Entity, &ExtractedCamera, &ExtractedView), With<SceneBlur>>,
 ) {
     for (entity, camera, view) in &views {
-        let Some(size) = camera.physical_target_size else { continue };
+        let Some(size) = camera.physical_target_size.filter(|size| size.x > 0 && size.y > 0) else {
+            commands.entity(entity).remove::<BlurHistory>();
+            continue;
+        };
         let [first, second] = HISTORY.map(|label| {
             cache.get(
                 &device,
@@ -140,12 +192,15 @@ impl SpecializedRenderPipeline for BlurPipeline {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 fn draw_blur(
     view: ViewQuery<(&ViewTarget, &BlurHistory, &PassPipelineId<SceneBlur>, &PassUniformOffset<SceneBlur>)>,
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<BlurPipeline>,
     buffer: Res<PassUniforms<SceneBlur>>,
     frames: Res<FrameCount>,
+    moment: Res<BlurMoment>,
+    mut drawn: Local<DrawnBlurs>,
     mut groups: Local<[ViewBindGroups<(TextureViewId, TextureViewId, BufferId)>; 2]>,
     mut ctx: RenderContext,
 ) {
@@ -157,15 +212,18 @@ fn draw_blur(
         return;
     };
     let post = target.post_process_write();
+    // A frame mixed with itself is unchanged, so unwritten or stale history never shows.
+    let before = if drawn.hold(entity, history.read.texture.id(), frames.0, *moment) { &history.read.default_view } else { post.source };
     let history_slot = &mut groups[usize::from(frames.0.is_multiple_of(2))];
-    let bind_group = history_slot.get_or_make(entity, (post.source.id(), history.read.default_view.id(), uniforms), || {
+    let bind_group = history_slot.get_or_make(entity, (post.source.id(), before.id(), uniforms), || {
         ctx.render_device().create_bind_group(
             LABEL,
             &pipeline_cache.get_bind_group_layout(&pipeline.layout),
-            &BindGroupEntries::sequential((post.source, &history.read.default_view, uniform)),
+            &BindGroupEntries::sequential((post.source, before, uniform)),
         )
     });
     ScreenStep { label: LABEL, pipeline: render_pipeline, bind_group }.draw_into(&mut ctx, &[post.destination, &history.write.default_view], offset.0);
+    drawn.record(entity, DrawnBlur { frame: frames.0, written: history.write.texture.id(), moment: *moment });
 }
 
 #[cfg(test)]

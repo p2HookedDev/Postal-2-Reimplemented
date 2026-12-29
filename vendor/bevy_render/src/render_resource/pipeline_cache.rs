@@ -5,7 +5,10 @@ use bevy_material::descriptor::{
 use smallvec::SmallVec;
 
 use crate::{
-    render_resource::*,
+    render_resource::{
+        shader_modules::{ShaderModuleJob, ShaderModules},
+        *,
+    },
     renderer::{wgpu_wrapper, RenderDevice},
     Extract,
 };
@@ -17,15 +20,18 @@ use bevy_ecs::{
     system::{Res, ResMut},
 };
 use bevy_log::error;
-use bevy_platform::collections::{hash_map::RawEntryMut, HashMap, HashSet};
+use bevy_platform::{
+    collections::{hash_map::RawEntryMut, HashMap, HashSet},
+    time::Instant,
+};
 use bevy_shader::{
     CachedPipelineId, Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal,
     ValidateShader,
 };
-use bevy_tasks::Task;
+use bevy_tasks::{AsyncComputeTaskPool, Task};
 use bevy_utils::default;
-use core::{future::Future, mem};
-use std::sync::{Mutex, PoisonError};
+use core::{future::Future, mem, time::Duration};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use wgpu::{PipelineCompilationOptions, VertexBufferLayout as RawVertexBufferLayout};
 
 /// A pipeline defining the data layout and shader logic for a specific GPU task.
@@ -44,6 +50,8 @@ pub struct CachedPipeline {
     /// The call site that first requested this pipeline id.
     pub requested_by: &'static core::panic::Location<'static>,
     skipped_phase_items: core::sync::atomic::AtomicUsize,
+    // Replaced on every attempt, so a cancelled one cannot write into its successor.
+    timings: Option<Arc<OnceLock<PipelineTimings>>>,
 }
 
 impl CachedPipeline {
@@ -51,6 +59,29 @@ impl CachedPipeline {
     pub fn skipped_phase_items(&self) -> usize {
         self.skipped_phase_items.load(core::sync::atomic::Ordering::Relaxed)
     }
+
+    /// Timings of the attempt that created the current pipeline, or `None` if it is not ready.
+    #[doc(hidden)]
+    pub fn timings(&self) -> Option<&PipelineTimings> {
+        let CachedPipelineState::Ok(_) = self.state else {
+            return None;
+        };
+        self.timings.as_ref()?.get()
+    }
+}
+
+/// Where the time went in one successful attempt at creating a pipeline.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct PipelineTimings {
+    /// From handing the job to the task pool until it first ran.
+    pub start_delay: Duration,
+    /// Waiting for access to a shader cache, over all stages.
+    pub module_wait: Duration,
+    /// Composing and creating shader modules, or finding them cached, over all stages.
+    pub module_active: Duration,
+    /// The `create_*_pipeline` device call.
+    pub driver: Duration,
 }
 
 /// State of a cached pipeline inserted into a [`PipelineCache`].
@@ -229,10 +260,7 @@ impl BindGroupLayoutCache {
 pub struct PipelineCache {
     layout_cache: Arc<Mutex<LayoutCache>>,
     bindgroup_layout_cache: Arc<Mutex<BindGroupLayoutCache>>,
-    shader_cache: Arc<Mutex<ShaderCache<WgpuShaderModule, RenderDevice>>>,
-    // Suspend other compiler jobs before the synchronous cache lock. Shader
-    // asset changes still only wait for the job currently using the cache.
-    shader_jobs: Arc<async_lock::Mutex<()>>,
+    shader_modules: ShaderModules<WgpuShaderModule, RenderDevice>,
     processing: Vec<CachedPipelineId>,
     device: RenderDevice,
     pipelines: Vec<CachedPipeline>,
@@ -293,9 +321,22 @@ impl PipelineCache {
             available_storage_buffer_bindings >= 6,
         ));
 
+        let creates_on_caller = synchronous_pipeline_compilation
+            || cfg!(any(
+                target_arch = "wasm32",
+                target_os = "macos",
+                not(feature = "multi_threaded")
+            ));
+        let async_workers = if creates_on_caller {
+            1
+        } else {
+            AsyncComputeTaskPool::try_get().map_or(1, |pool| pool.thread_num())
+        };
+
         Self {
-            shader_cache: Arc::new(Mutex::new(ShaderCache::new(device.clone(), load_module))),
-            shader_jobs: default(),
+            shader_modules: ShaderModules::new(async_workers, || {
+                ShaderCache::new(device.clone(), load_module)
+            }),
             processing: default(),
             device,
             layout_cache: default(),
@@ -308,6 +349,12 @@ impl PipelineCache {
             needs_shader_reload: true,
             driver_cache: None,
         }
+    }
+
+    /// The number of shader modules that can compile at the same time.
+    #[doc(hidden)]
+    pub fn shader_module_slots(&self) -> usize {
+        self.shader_modules.slots()
     }
 
     /// Get the state of a cached render pipeline.
@@ -483,6 +530,7 @@ impl PipelineCache {
             state: CachedPipelineState::Queued,
             requested_by: core::panic::Location::caller(),
             skipped_phase_items: default(),
+            timings: None,
         });
         id
     }
@@ -515,6 +563,7 @@ impl PipelineCache {
             state: CachedPipelineState::Queued,
             requested_by: core::panic::Location::caller(),
             skipped_phase_items: default(),
+            timings: None,
         });
         id
     }
@@ -547,6 +596,7 @@ impl PipelineCache {
             state: CachedPipelineState::Queued,
             requested_by: core::panic::Location::caller(),
             skipped_phase_items: default(),
+            timings: None,
         });
         id
     }
@@ -563,8 +613,7 @@ impl PipelineCache {
 
     /// Inserts a [`Shader`] into this cache with the provided [`AssetId`].
     pub fn set_shader(&mut self, id: AssetId<Shader>, shader: Shader) {
-        let mut shader_cache = self.shader_cache.lock().unwrap();
-        let pipelines_to_queue = shader_cache.set_shader(id, shader);
+        let pipelines_to_queue = self.shader_modules.set_shader(id, shader);
         for cached_pipeline in pipelines_to_queue {
             self.pipelines[cached_pipeline].state = CachedPipelineState::Queued;
             self.waiting_pipelines.insert(cached_pipeline);
@@ -573,8 +622,7 @@ impl PipelineCache {
 
     /// Removes a [`Shader`] from this cache if it exists.
     pub fn remove_shader(&mut self, shader: AssetId<Shader>) {
-        let mut shader_cache = self.shader_cache.lock().unwrap();
-        let pipelines_to_queue = shader_cache.remove(shader);
+        let pipelines_to_queue = self.shader_modules.remove(shader);
         for cached_pipeline in pipelines_to_queue {
             self.pipelines[cached_pipeline].state = CachedPipelineState::Queued;
             self.waiting_pipelines.insert(cached_pipeline);
@@ -585,11 +633,11 @@ impl PipelineCache {
         &mut self,
         id: CachedPipelineId,
         descriptor: RenderPipelineDescriptor,
+        timings: Arc<OnceLock<PipelineTimings>>,
     ) -> CachedPipelineState {
         let device = self.device.clone();
         let driver_cache = self.driver_cache.clone();
-        let shader_cache = self.shader_cache.clone();
-        let shader_jobs = self.shader_jobs.clone();
+        let mut modules = self.shader_modules.job(id);
         let layout_cache = self.layout_cache.clone();
         let mut bindgroup_layout_cache = self.bindgroup_layout_cache.lock().unwrap();
         let bind_group_layout = descriptor
@@ -600,32 +648,27 @@ impl PipelineCache {
             })
             .collect::<SmallVec<[_; BIND_GROUP_LAYOUTS_INLINE_CAPACITY]>>();
 
+        let dispatched = Instant::now();
         create_pipeline_task(
             async move {
-                let job = shader_jobs.lock().await;
-                let mut shader_cache = shader_cache.lock().unwrap();
+                let start_delay = dispatched.elapsed();
 
-                let vertex_module = match shader_cache.get(
-                    id,
-                    descriptor.vertex.shader.id(),
-                    &descriptor.vertex.shader_defs,
-                ) {
-                    Ok(module) => module,
-                    Err(err) => return Err(err),
-                };
+                let vertex_module = modules
+                    .get(
+                        descriptor.vertex.shader.id(),
+                        &descriptor.vertex.shader_defs,
+                    )
+                    .await?;
 
                 let fragment_module = match &descriptor.fragment {
-                    Some(fragment) => {
-                        match shader_cache.get(id, fragment.shader.id(), &fragment.shader_defs) {
-                            Ok(module) => Some(module),
-                            Err(err) => return Err(err),
-                        }
-                    }
+                    Some(fragment) => Some(
+                        modules
+                            .get(fragment.shader.id(), &fragment.shader_defs)
+                            .await?,
+                    ),
                     None => None,
                 };
 
-                drop(shader_cache);
-                drop(job);
                 let mut layout_cache = layout_cache.lock().unwrap();
                 let layout = if descriptor.layout.is_empty() && descriptor.immediate_size == 0 {
                     None
@@ -700,9 +743,10 @@ impl PipelineCache {
                     cache: driver_cache.as_ref(),
                 };
 
-                Ok(Pipeline::RenderPipeline(
-                    device.create_render_pipeline(&descriptor),
-                ))
+                let pipeline = create_timed(&timings, start_delay, &modules, || {
+                    device.create_render_pipeline(&descriptor)
+                });
+                Ok(Pipeline::RenderPipeline(pipeline))
             },
             self.synchronous_pipeline_compilation,
         )
@@ -712,11 +756,11 @@ impl PipelineCache {
         &mut self,
         id: CachedPipelineId,
         descriptor: ComputePipelineDescriptor,
+        timings: Arc<OnceLock<PipelineTimings>>,
     ) -> CachedPipelineState {
         let device = self.device.clone();
         let driver_cache = self.driver_cache.clone();
-        let shader_cache = self.shader_cache.clone();
-        let shader_jobs = self.shader_jobs.clone();
+        let mut modules = self.shader_modules.job(id);
         let layout_cache = self.layout_cache.clone();
         let mut bindgroup_layout_cache = self.bindgroup_layout_cache.lock().unwrap();
         let bind_group_layout = descriptor
@@ -727,19 +771,15 @@ impl PipelineCache {
             })
             .collect::<SmallVec<[_; BIND_GROUP_LAYOUTS_INLINE_CAPACITY]>>();
 
+        let dispatched = Instant::now();
         create_pipeline_task(
             async move {
-                let job = shader_jobs.lock().await;
-                let mut shader_cache = shader_cache.lock().unwrap();
+                let start_delay = dispatched.elapsed();
 
-                let compute_module =
-                    match shader_cache.get(id, descriptor.shader.id(), &descriptor.shader_defs) {
-                        Ok(module) => module,
-                        Err(err) => return Err(err),
-                    };
+                let compute_module = modules
+                    .get(descriptor.shader.id(), &descriptor.shader_defs)
+                    .await?;
 
-                drop(shader_cache);
-                drop(job);
                 let mut layout_cache = layout_cache.lock().unwrap();
                 let layout = if descriptor.layout.is_empty() && descriptor.immediate_size == 0 {
                     None
@@ -767,9 +807,10 @@ impl PipelineCache {
                     cache: driver_cache.as_ref(),
                 };
 
-                Ok(Pipeline::ComputePipeline(
-                    device.create_compute_pipeline(&descriptor),
-                ))
+                let pipeline = create_timed(&timings, start_delay, &modules, || {
+                    device.create_compute_pipeline(&descriptor)
+                });
+                Ok(Pipeline::ComputePipeline(pipeline))
             },
             self.synchronous_pipeline_compilation,
         )
@@ -779,11 +820,11 @@ impl PipelineCache {
         &mut self,
         id: CachedPipelineId,
         descriptor: MeshPipelineDescriptor,
+        timings: Arc<OnceLock<PipelineTimings>>,
     ) -> CachedPipelineState {
         let device = self.device.clone();
         let driver_cache = self.driver_cache.clone();
-        let shader_cache = self.shader_cache.clone();
-        let shader_jobs = self.shader_jobs.clone();
+        let mut modules = self.shader_modules.job(id);
         let layout_cache = self.layout_cache.clone();
         let mut bindgroup_layout_cache = self.bindgroup_layout_cache.lock().unwrap();
         let bind_group_layout = descriptor
@@ -794,40 +835,29 @@ impl PipelineCache {
             })
             .collect::<SmallVec<[_; BIND_GROUP_LAYOUTS_INLINE_CAPACITY]>>();
 
+        let dispatched = Instant::now();
         create_pipeline_task(
             async move {
-                let job = shader_jobs.lock().await;
-                let mut shader_cache = shader_cache.lock().unwrap();
+                let start_delay = dispatched.elapsed();
 
-                let mesh_module = match shader_cache.get(
-                    id,
-                    descriptor.mesh.shader.id(),
-                    &descriptor.mesh.shader_defs,
-                ) {
-                    Ok(module) => module,
-                    Err(err) => return Err(err),
-                };
+                let mesh_module = modules
+                    .get(descriptor.mesh.shader.id(), &descriptor.mesh.shader_defs)
+                    .await?;
 
                 let fragment_module = match &descriptor.fragment {
-                    Some(fragment) => {
-                        match shader_cache.get(id, fragment.shader.id(), &fragment.shader_defs) {
-                            Ok(module) => Some(module),
-                            Err(err) => return Err(err),
-                        }
-                    }
+                    Some(fragment) => Some(
+                        modules
+                            .get(fragment.shader.id(), &fragment.shader_defs)
+                            .await?,
+                    ),
                     None => None,
                 };
 
                 let task_module = match &descriptor.task {
-                    Some(task) => match shader_cache.get(id, task.shader.id(), &task.shader_defs) {
-                        Ok(module) => Some(module),
-                        Err(err) => return Err(err),
-                    },
+                    Some(task) => Some(modules.get(task.shader.id(), &task.shader_defs).await?),
                     None => None,
                 };
 
-                drop(shader_cache);
-                drop(job);
                 let mut layout_cache = layout_cache.lock().unwrap();
                 let layout = if descriptor.layout.is_empty() && descriptor.immediate_size == 0 {
                     None
@@ -910,9 +940,10 @@ impl PipelineCache {
                     cache: driver_cache.as_ref(),
                 };
 
-                Ok(Pipeline::MeshPipeline(
-                    device.create_mesh_pipeline(&descriptor),
-                ))
+                let pipeline = create_timed(&timings, start_delay, &modules, || {
+                    device.create_mesh_pipeline(&descriptor)
+                });
+                Ok(Pipeline::MeshPipeline(pipeline))
             },
             self.synchronous_pipeline_compilation,
         )
@@ -951,15 +982,17 @@ impl PipelineCache {
     fn process_pipeline(&mut self, cached_pipeline: &mut CachedPipeline, id: usize) {
         match &mut cached_pipeline.state {
             CachedPipelineState::Queued => {
+                let timings = Arc::new(OnceLock::new());
+                cached_pipeline.timings = Some(timings.clone());
                 cached_pipeline.state = match &cached_pipeline.descriptor {
                     PipelineDescriptor::RenderPipelineDescriptor(descriptor) => {
-                        self.start_create_render_pipeline(id, *descriptor.clone())
+                        self.start_create_render_pipeline(id, *descriptor.clone(), timings)
                     }
                     PipelineDescriptor::ComputePipelineDescriptor(descriptor) => {
-                        self.start_create_compute_pipeline(id, *descriptor.clone())
+                        self.start_create_compute_pipeline(id, *descriptor.clone(), timings)
                     }
                     PipelineDescriptor::MeshPipelineDescriptor(descriptor) => {
-                        self.start_create_mesh_pipeline(id, *descriptor.clone())
+                        self.start_create_mesh_pipeline(id, *descriptor.clone(), timings)
                     }
                 };
             }
@@ -1120,6 +1153,23 @@ fn pipeline_error_context(cached_pipeline: &CachedPipeline) -> String {
     }
 }
 
+fn create_timed<P>(
+    timings: &OnceLock<PipelineTimings>,
+    start_delay: Duration,
+    modules: &ShaderModuleJob<WgpuShaderModule, RenderDevice>,
+    create: impl FnOnce() -> P,
+) -> P {
+    let started = Instant::now();
+    let pipeline = create();
+    let _ = timings.set(PipelineTimings {
+        start_delay,
+        module_wait: modules.wait(),
+        module_active: modules.active(),
+        driver: started.elapsed(),
+    });
+    pipeline
+}
+
 #[cfg(all(
     not(target_arch = "wasm32"),
     not(target_os = "macos"),
@@ -1130,7 +1180,7 @@ fn create_pipeline_task(
     sync: bool,
 ) -> CachedPipelineState {
     if !sync {
-        return CachedPipelineState::Creating(bevy_tasks::AsyncComputeTaskPool::get().spawn(task));
+        return CachedPipelineState::Creating(AsyncComputeTaskPool::get().spawn(task));
     }
 
     match bevy_tasks::block_on(task) {

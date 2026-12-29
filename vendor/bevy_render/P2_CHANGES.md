@@ -5,15 +5,15 @@ Plain copy of the crates.io `bevy_render-0.20.0` source (licenses kept), patched
 game hand it a Vulkan driver pipeline cache (`wgpu::PipelineCache`) that `p2-render` loads from and saves to disk,
 so later runs build pipelines faster.
 
-All changes are in `src/render_resource/pipeline_cache.rs` (line numbers in this copy):
+The driver cache changes are in `src/render_resource/pipeline_cache.rs`. The table uses the line numbers in this copy.
 
 | Lines | Change | Why |
 |---|---|---|
-| 233 | field `driver_cache: Option<wgpu::PipelineCache>` on `PipelineCache` | holds the driver cache |
-| 237-241 | `pub fn set_driver_cache` | the game installs the cache at render startup |
-| 293 | `driver_cache: None` in `PipelineCache::new` | no cache until one is set |
-| 549, 672, 735 | `let driver_cache = self.driver_cache.clone();` in `start_create_render_pipeline`, `start_create_compute_pipeline`, `start_create_mesh_pipeline` | moved into the async compile task |
-| 655, 718, 857 | `cache: None` became `cache: driver_cache.as_ref()` | render, compute and mesh pipeline descriptors use the cache |
+| 275 | field `driver_cache: Option<wgpu::PipelineCache>` on `PipelineCache` | holds the driver cache |
+| 280 | `pub fn set_driver_cache` | the game installs the cache at render startup |
+| 350 | `driver_cache: None` in `PipelineCache::new` | no cache until one is set |
+| 639, 762, 826 | `let driver_cache = self.driver_cache.clone();` in `start_create_render_pipeline`, `start_create_compute_pipeline`, `start_create_mesh_pipeline` | moved into the async compile task |
+| 743, 807, 940 | `cache: None` became `cache: driver_cache.as_ref()` | render, compute and mesh pipeline descriptors use the cache |
 
 Upstream also uploads every multidraw batch set's three bin buffers every frame, changed or not. This copy uploads
 them only after a change (2026-11-29; the bin unpacking and uniform allocation shaders bind them read-only):
@@ -37,5 +37,18 @@ makes a fresh encoder only to drop it. This copy can queue an unfinished encoder
 - In `src/render_resource/pipeline_cache.rs` an `async-lock` mutex admits one compiler job to the shader cache at a time. Waiting compiler jobs yield to other async work. Shader edits retain the existing synchronous mutex. Release the module guards before looking up the pipeline layout. The driver call still happens outside all three locks. Reuse the processing vector and waiting set across queue polls. Keep the dependency in both manifests.
 - The same cache and `src/render_resource/pipeline_specializer.rs` propagate the request location. The cache counts only the failed `SetItemPipeline` lookups in `src/render_phase/mod.rs`. Successful lookups do no extra atomic work. See ADR 0218.
 
+## Concurrent shader modules on 2026-12-28
+
+The single admission mutex above is superseded. In `src/render_resource/shader_modules.rs` each
+shader ID and ordered definition list stays with the least busy cache at first use. Each cache has its own async
+admission mutex and synchronous guard. All receive the same source edits. A job that encounters
+two source revisions retries before creating a pipeline. If only one cache discovered an inline
+dependency, an edit can also retry failed variants of that shader in other caches. The module is exposed through
+`src/render_resource/mod.rs` for the CPU tests with a substitute loader.
+
+In `src/render_resource/pipeline_cache.rs` the render, compute and mesh paths use these jobs.
+One successful attempt records task dispatch delay, module wait, module work and time in device
+pipeline creation. The existing queue polls, retry states, driver cache and skip counts remain.
 When updating Bevy, reapply the changes above and renumber the older entries.
 
+[audited exceptions](../../docs/adr/0059-audited-unsafe-exceptions-and-mapped-packages.md).

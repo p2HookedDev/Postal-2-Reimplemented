@@ -1,6 +1,7 @@
 use super::*;
 use super::animated_materials::{Moving, MovingParts, RowSink, write_color, write_moving};
-use bevy::asset::AssetId;
+use bevy::asset::{AssetEvent, AssetId};
+use bevy::ecs::message::MessageReader;
 use bevy::mesh::Mesh;
 use crate::lighting::actor_light::ActorLitMaterial;
 use crate::world::scene::SectionSource;
@@ -202,6 +203,27 @@ macro_rules! material_kinds {
                     $(MaterialId::$kind(id) => write_moving(&mut self.$store, id, moving, seconds, images, row),)+
                     $(MaterialId::$relit(id) => write_moving(&mut self.$relit_store, id, moving, seconds, images, row),)+
                 }
+            }
+        }
+
+        #[derive(SystemParam)]
+        pub(super) struct MaterialEvents<'w, 's> {
+            $($store: MessageReader<'w, 's, AssetEvent<$material>>,)+
+            $($relit_store: MessageReader<'w, 's, AssetEvent<$relit_material>>,)+
+        }
+
+        impl MaterialEvents<'_, '_> {
+            pub(super) fn each_removed(&mut self, mut removed: impl FnMut(MaterialId)) {
+                $(for event in self.$store.read() {
+                    if let AssetEvent::Removed { id } = event {
+                        removed(MaterialId::$kind(*id));
+                    }
+                })+
+                $(for event in self.$relit_store.read() {
+                    if let AssetEvent::Removed { id } = event {
+                        removed(MaterialId::$relit(*id));
+                    }
+                })+
             }
         }
     };

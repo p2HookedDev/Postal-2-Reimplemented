@@ -9,6 +9,7 @@ use crate::world::scene::ZoneFog;
 #[derive(Resource, Default, Debug, Clone, PartialEq)]
 pub struct FrameFacts {
     pub in_play: bool,
+    pub world_generation: u64,
     pub paused: bool,
     pub game_step: f32,
     pub origin: Vec3,

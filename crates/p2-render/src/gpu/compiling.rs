@@ -8,9 +8,9 @@ use bevy::camera::visibility::{NoCpuCulling, VisibilitySystems};
 use bevy::ecs::prelude::{Commands, Entity, Has, Or, Query, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::pbr::PendingMeshMaterialQueues;
-use bevy::render::render_resource::{CachedPipelineState, PipelineCache, PipelineDescriptor};
+use bevy::render::render_resource::{CachedPipelineState, PipelineCache, PipelineDescriptor, PipelineTimings};
 use bevy::shader::{ShaderCacheError, ShaderDefVal};
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderSystems};
 
 use crate::world::components::SceneView;
 use crate::world::view::ChildCamera;
@@ -102,7 +102,7 @@ impl Plugin for CompilingPipelinesPlugin {
         };
         render_app
             .insert_resource(shared)
-            .init_resource::<PipelineProgress>()
+            .init_gpu_resource::<PipelineProgress>()
             .add_systems(Render, start_pipelines.after(RenderSystems::Queue).before(RenderSystems::PhaseSort))
             .add_systems(Render, (count_compiling, count_waiting).in_set(RenderSystems::Cleanup));
     }
@@ -123,6 +123,7 @@ const SLOW_START: Duration = Duration::from_millis(50);
 #[derive(Resource, Default)]
 pub(super) struct PipelineProgress {
     known: usize,
+    load_start: usize,
     frame: u64,
     shown: bool,
     watching: Vec<InPlay>,
@@ -165,6 +166,11 @@ fn start_pipelines(mut cache: ResMut<PipelineCache>, shared: Res<CompilingPipeli
 }
 
 impl PipelineProgress {
+    fn load_costs<'a>(&self, attempts: impl Iterator<Item = Option<&'a PipelineTimings>>) -> CompileCosts {
+        let under_cover = attempts.take(self.known).skip(self.load_start);
+        CompileCosts::sum(under_cover.flatten())
+    }
+
     fn visibility(&mut self, cache: &PipelineCache, shown: bool, at: Instant) {
         if self.shown == shown {
             return;
@@ -172,7 +178,12 @@ impl PipelineProgress {
         self.shown = shown;
         self.watching.clear();
         if !shown {
+            self.load_start = self.known;
             return;
+        }
+        let costs = self.load_costs(cache.pipelines().map(|pipeline| pipeline.timings()));
+        if costs.count != 0 {
+            bevy::log::info!("pipelines: {} new pipelines ready at reveal, {} module slots, summed attempts {costs}", costs.count, cache.shader_module_slots());
         }
         for id in cache.waiting_pipelines().filter(|&id| id < self.known) {
             let Some(pipeline) = cache.pipelines().nth(id) else { continue };
@@ -221,6 +232,9 @@ impl PipelineProgress {
                 let status = if ready { "ready" } else { "failed" };
                 bevy::log::info!("pipelines: #{id} {status} frame {} after {} render frames ({:.2} ms observed), {} phase items skipped in play",
                     self.frame, self.frame - entry.frame, entry.at.elapsed().as_secs_f64() * 1000.0, entry.skipped());
+                if let Some(times) = pipeline.timings() {
+                    bevy::log::info!("pipelines: #{id} successful attempt {}", CompileCosts::sum([times]));
+                }
             }
             false
         });
@@ -228,6 +242,37 @@ impl PipelineProgress {
             p2_host::frame_stats::add(p2_host::frame_stats::Stat::PipelineSkips, skips as u64);
         }
         self.frame += 1;
+    }
+}
+
+#[derive(Default)]
+struct CompileCosts {
+    count: usize,
+    dispatch: Duration,
+    waiting: Duration,
+    modules: Duration,
+    driver: Duration,
+}
+
+impl CompileCosts {
+    fn sum<'a>(attempts: impl IntoIterator<Item = &'a PipelineTimings>) -> Self {
+        let mut costs = Self::default();
+        for times in attempts {
+            costs.count += 1;
+            costs.dispatch += times.start_delay;
+            costs.waiting += times.module_wait;
+            costs.modules += times.module_active;
+            costs.driver += times.driver;
+        }
+        costs
+    }
+}
+
+impl std::fmt::Display for CompileCosts {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+        write!(out, "(ms) dispatch {:.2}, module wait {:.2}, module work {:.2}, pipeline creation {:.2}",
+            ms(self.dispatch), ms(self.waiting), ms(self.modules), ms(self.driver))
     }
 }
 

@@ -50,7 +50,8 @@ impl Plugin for ParticleDrawPlugin {
         init_drawing_resources(app);
         crate::gpu::records::install_record_stream::<ParticleDraws>(app);
         app.init_resource::<sprites::ParticleProjectors>();
-        app.add_systems(PostUpdate, draw_particles.in_set(ParticleDrawSystems));
+        app.configure_sets(PostUpdate, ParticleDrawSystems.before(crate::MaterialBindingSystems))
+            .add_systems(PostUpdate, draw_particles.in_set(ParticleDrawSystems));
     }
 }
 

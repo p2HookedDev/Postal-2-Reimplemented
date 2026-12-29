@@ -1,4 +1,6 @@
+use std::any::TypeId;
 use std::ops::Range;
+use std::sync::Arc;
 
 use bevy::app::{App, Plugin};
 use bevy::camera::{Camera, CameraProjection, Hdr, PerspectiveProjection};
@@ -6,15 +8,19 @@ use bevy::core_pipeline::core_3d::{AlphaMask3d, Opaque3d, Transparent3d};
 use bevy::core_pipeline::schedule::Core3d;
 use bevy::ecs::entity::EntityHash;
 use bevy::ecs::prelude::{Commands, Component, Entity, Has, Query, Res, ResMut, Resource, With, World};
+use bevy::ecs::query::QueryState;
 use bevy::ecs::schedule::IntoScheduleConfigs;
-use bevy::ecs::system::SystemParamItem;
+use bevy::ecs::system::{Local, SystemParamItem};
 use bevy::ecs::system::lifetimeless::{Read, SQuery};
-use bevy::material::AlphaMode;
+use bevy::ecs::world::Mut;
+use bevy::material::key::{ErasedMaterialKey, ErasedMaterialPipelineKey, ErasedMeshPipelineKey};
+use bevy::material::{AlphaMode, MaterialProperties};
 use bevy::math::{FloatOrd, UVec4};
-use bevy::mesh::Mesh3d;
+use bevy::mesh::{Mesh, Mesh3d, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{
-    DrawMesh, MATERIAL_BIND_GROUP_INDEX, MeshInputUniform, MeshPipeline, MeshUniform, MeshViewBindGroup, PreparedMaterial, RenderMaterialInstances, RenderMeshInstances,
-    SetMaterialBindGroup, SetMeshBindGroup, SetMeshViewBindingArrayBindGroup, SpecializedMaterialPipelineCache, get_mesh_instance_world_from_local,
+    DrawMesh, MATERIAL_BIND_GROUP_INDEX, MaterialPipelineSpecializer, MeshInputUniform, MeshPipeline, MeshPipelineKey, MeshUniform, MeshViewBindGroup, PreparedMaterial,
+    RenderMaterialInstances, RenderMeshInstances, SetMaterialBindGroup, SetMeshBindGroup, SetMeshViewBindingArrayBindGroup, SpecializedMaterialPipelineCache, StandardMaterial,
+    ViewKeyCache, base_specialize, get_mesh_instance_world_from_local,
 };
 use bevy::render::batching::gpu_preprocessing::BatchedInstanceBuffers;
 use bevy::render::camera::{ExtractedCamera, MipBias};
@@ -27,24 +33,33 @@ use bevy::render::render_phase::{
     AddRenderCommand, CachedRenderPipelinePhaseItem, DrawFunctionId, DrawFunctions, PhaseItem, PhaseItemExtraIndex, RenderCommand, RenderCommandResult, SetItemPipeline,
     SortedPhaseItem, SortedRenderPhasePlugin, TrackedRenderPass, ViewBinnedRenderPhases, ViewSortedRenderPhases, sort_phase_system,
 };
-use bevy::render::render_resource::{CachedRenderPipelineId, LoadOp, PipelineCache, RenderPassDescriptor, RenderPipelineDescriptor, StoreOp, TextureFormat};
-use bevy::render::renderer::{RenderContext, ViewQuery};
+use bevy::render::render_resource::{
+    AsBindGroup, CachedRenderPipelineId, LoadOp, PipelineCache, RenderPassDescriptor, RenderPipelineDescriptor, SpecializedMeshPipelines, StoreOp, TextureFormat,
+};
+use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::sync_world::{MainEntity, RenderEntity, TemporaryRenderEntity};
 use bevy::render::view::{ColorGrading, ExtractedView, RenderVisibleEntities, RetainedViewEntity, ViewDepthStencilTexture, ViewTarget, ViewUniformOffset};
-use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderDebugFlags, RenderSystems};
+use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderDebugFlags, RenderSystems};
 use bevy::transform::components::GlobalTransform;
 use indexmap::IndexMap;
 use p2_handoff::NEAR_CLIPPING_PLANE;
 use rustc_hash::FxHashMap;
 
 use crate::FrameSteps;
+use crate::gpu::compiling::CompilingPipelines;
 use crate::hud::overlay_route::{CarriedSlot, HudSlotPlan, slot_of_layers};
+use crate::lighting::actor_light::{ActorLitMaterial, HardwareLighting};
+use crate::lighting::lamps::ScreenTexture;
+use crate::modern::{ModernFlags, ModernKey};
 use crate::world::view::HudCamera;
 
 const SLOT_SUBVIEWS: u32 = 64;
 const LABEL: &str = "hud_slot_pass";
 const DEPTH_LABEL: &str = "hud_slot_depth";
 const OPAQUE_PASS: u8 = 0;
+const SKINNED_STRIDE: u64 = 56;
+const SKINNED_ATTRIBUTES: [MeshVertexAttribute; 5] =
+    [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_NORMAL, Mesh::ATTRIBUTE_UV_0, Mesh::ATTRIBUTE_JOINT_WEIGHT, Mesh::ATTRIBUTE_JOINT_INDEX];
 
 #[derive(Resource, Default)]
 struct DepthOnlyPipelines {
@@ -86,7 +101,7 @@ impl Plugin for SlotPassPlugin {
         let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
         render
             .init_resource::<DrawFunctions<OverlayItem>>()
-            .init_resource::<DepthOnlyPipelines>()
+            .init_gpu_resource::<DepthOnlyPipelines>()
             .add_render_command::<OverlayItem, DrawOverlay>()
             .add_systems(ExtractSchedule, extract_carried_views)
             .add_systems(Render, warm_carried_depth.in_set(RenderSystems::Queue))
@@ -260,45 +275,130 @@ fn extract_carried_views(
     commands.entity(render).try_insert(CarriedViews(views));
 }
 
-fn warm_carried_depth(world: &mut World, mut pending: bevy::ecs::system::Local<Option<CachedRenderPipelineId>>, mut done: bevy::ecs::system::Local<bool>) {
-    use bevy::material::key::{ErasedMaterialPipelineKey, ErasedMeshPipelineKey};
-    use bevy::pbr::{MeshPipelineKey, StandardMaterial, ViewKeyCache, base_specialize};
-    use crate::gpu::compiling::CompilingPipelines;
+struct CarriedSection {
+    layout: MeshVertexBufferLayoutRef,
+    mesh_key: MeshPipelineKey,
+    properties: Arc<MaterialProperties>,
+}
 
-    if !world.get_resource::<CompilingPipelines>().is_some_and(|status| !status.shown()) {
-        *done = false;
-        *pending = None;
-        return;
+#[derive(Default)]
+struct CarriedWarmup {
+    section: Option<CarriedSection>,
+    look: Option<CarriedLook>,
+    color: Option<CachedRenderPipelineId>,
+    shown: bool,
+}
+
+impl CarriedWarmup {
+    fn follow(&mut self, shown: bool, device_changed: bool) {
+        if device_changed || (self.shown && !shown) {
+            *self = Self::default();
+        }
+        self.shown = shown;
     }
-    if *done {
-        return;
-    }
-    if let Some(id) = *pending {
-        *done = world.resource_scope(|world, mut pipelines: bevy::ecs::world::Mut<DepthOnlyPipelines>| {
-            pipelines.request(world.resource::<PipelineCache>(), id)
-        });
-        return;
-    }
-    let Ok(hud) = world.query_filtered::<&ExtractedView, With<CarriedViews>>().single(world) else { return };
-    let Some(&view) = world.resource::<ViewKeyCache>().get(&hud.retained_view_entity) else { return };
-    let instances = world.resource::<RenderMeshInstances>();
-    let meshes = world.resource::<RenderAssets<RenderMesh>>();
-    let materials = world.resource::<ErasedRenderAssets<PreparedMaterial>>();
-    let standard = std::any::TypeId::of::<StandardMaterial>();
-    let Some((layout, bits, properties)) = world.resource::<RenderMaterialInstances>().instances.iter().find_map(|(&entity, instance)| {
-        if instance.asset_id.type_id() != standard {
+
+    fn take_drained(&mut self, backlog: usize) -> Option<((CarriedSection, CarriedLook), CachedRenderPipelineId)> {
+        if self.color.is_some() && backlog != 0 {
             return None;
         }
-        let mesh = meshes.get(instances.render_mesh_queue_data(entity)?.mesh_asset_id())?;
-        if mesh.layout.0.layout().array_stride != 56 || !mesh.layout.0.contains(bevy::mesh::Mesh::ATTRIBUTE_JOINT_INDEX) {
-            return None;
+        self.section.take().zip(self.look.take()).zip(self.color.take())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct CarriedLook {
+    hud: RetainedViewEntity,
+    mesh: MeshPipelineKey,
+    modern: ModernKey,
+    screen_bound: bool,
+}
+
+fn warm_carried_depth(world: &mut World, huds: &mut QueryState<&ExtractedView, With<CarriedViews>>, mut warmup: Local<CarriedWarmup>) {
+    let Some((shown, backlog)) = world.get_resource::<CompilingPipelines>().map(|pipelines| (pipelines.shown(), pipelines.count())) else {
+        *warmup = CarriedWarmup::default();
+        return;
+    };
+    warmup.follow(shown, world.is_resource_changed::<RenderDevice>());
+    if shown {
+        // The load screen waits for every requested pipeline, so the optional masked one waits for play.
+        if let Some(((section, look), color)) = warmup.take_drained(backlog)
+            && carried_look(world, huds, &section) == Some(look)
+            && carried_pair_ready(world, color)
+        {
+            let _ = base_specialize(world, look.masked().pipeline_key(), &section.layout, &section.properties);
         }
-        let properties = &materials.get(instance.asset_id)?.properties;
-        (properties.alpha_mode == AlphaMode::Opaque).then(|| (mesh.layout.clone(), mesh.key_bits.bits(), properties.clone()))
-    }) else { return };
-    let mesh_key = view | MeshPipelineKey::from_bits_retain(bits) | properties.mesh_pipeline_key_bits.downcast::<MeshPipelineKey>();
-    let key = ErasedMaterialPipelineKey { type_id: standard, mesh_key: ErasedMeshPipelineKey::new(mesh_key), material_key: properties.material_key.clone() };
-    *pending = base_specialize(world, key, &layout, &properties).ok();
+        return;
+    }
+    if let Some(id) = warmup.color
+        && !world.get_resource::<DepthOnlyPipelines>().is_some_and(|depth| depth.by_color.contains_key(&id))
+    {
+        world.try_resource_scope(|world, mut depth: Mut<DepthOnlyPipelines>| world.get_resource::<PipelineCache>().is_some_and(|cache| depth.request(cache, id)));
+    }
+    if warmup.section.is_none() {
+        warmup.section = carried_section(world);
+    }
+    let CarriedWarmup { section: Some(section), look: warmed, color, .. } = &mut *warmup else { return };
+    let Some(look) = carried_look(world, huds, section) else { return };
+    if *warmed == Some(look) {
+        return;
+    }
+    let can_specialize = world.contains_resource::<PipelineCache>()
+        && world.contains_resource::<MeshPipeline>()
+        && world.contains_resource::<SpecializedMeshPipelines<MaterialPipelineSpecializer>>();
+    if can_specialize {
+        *warmed = Some(look);
+        *color = base_specialize(world, look.pipeline_key(), &section.layout, &section.properties).ok();
+    }
+}
+
+fn carried_look(world: &World, huds: &mut QueryState<&ExtractedView, With<CarriedViews>>, section: &CarriedSection) -> Option<CarriedLook> {
+    let hud = huds.single(world).ok()?.retained_view_entity;
+    let &view = world.get_resource::<ViewKeyCache>()?.get(&hud)?;
+    CarriedLook::from_view(world, hud, view | section.mesh_key)
+}
+
+fn carried_pair_ready(world: &World, color: CachedRenderPipelineId) -> bool {
+    let (Some(cache), Some(depth)) = (world.get_resource::<PipelineCache>(), world.get_resource::<DepthOnlyPipelines>()) else { return false };
+    let ready = |id: CachedRenderPipelineId| cache.get_render_pipeline(id).is_some();
+    ready(color) && depth.by_color.get(&color).copied().is_some_and(ready)
+}
+
+fn carried_section(world: &World) -> Option<CarriedSection> {
+    let materials = world.get_resource::<ErasedRenderAssets<PreparedMaterial>>()?;
+    let mut looks = materials.iter().filter(|(id, _)| id.type_id() == TypeId::of::<ActorLitMaterial>()).map(|(_, material)| &material.properties);
+    let properties = looks.find(|look| look.alpha_mode == AlphaMode::Opaque && !look.reads_view_transmission_texture)?.clone();
+    let mesh = world.get_resource::<RenderAssets<RenderMesh>>()?.iter().map(|(_, mesh)| mesh).find(|mesh| {
+        let layout = &mesh.layout.0;
+        mesh.primitive_topology() == PrimitiveTopology::TriangleList
+            && layout.layout().array_stride == SKINNED_STRIDE
+            && SKINNED_ATTRIBUTES.into_iter().all(|attribute| layout.contains(attribute))
+    })?;
+    let mesh_key = MeshPipelineKey::from_bits_retain(mesh.key_bits.bits()) | properties.mesh_pipeline_key_bits.downcast::<MeshPipelineKey>();
+    Some(CarriedSection { layout: mesh.layout.clone(), mesh_key, properties })
+}
+
+impl CarriedLook {
+    fn from_view(world: &World, hud: RetainedViewEntity, mesh: MeshPipelineKey) -> Option<Self> {
+        let modern = world.get_resource::<ModernFlags>()?.key;
+        let screen_bound = world.get_resource::<ScreenTexture>().is_some_and(|screen| screen.image.is_some());
+        Some(Self { hud, mesh, modern, screen_bound })
+    }
+
+    fn masked(self) -> Self {
+        Self { mesh: self.mesh | MeshPipelineKey::MAY_DISCARD, ..self }
+    }
+
+    fn pipeline_key(self) -> ErasedMaterialPipelineKey {
+        let look = ActorLitMaterial {
+            base: StandardMaterial { normal_map_texture: self.screen_bound.then(Default::default), ..Default::default() },
+            extension: HardwareLighting { overlay: true, modern: self.modern, ..Default::default() },
+        };
+        ErasedMaterialPipelineKey {
+            type_id: TypeId::of::<ActorLitMaterial>(),
+            mesh_key: ErasedMeshPipelineKey::new(self.mesh),
+            material_key: ErasedMaterialKey::new(look.bind_group_data()),
+        }
+    }
 }
 
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]

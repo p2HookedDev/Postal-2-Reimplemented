@@ -28,6 +28,7 @@ use p2_handoff::ERenderStyle;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use p2_host::settings::{ModernLevel, Settings};
+use crate::MaterialBindingSystems;
 use crate::effects::particle_draw::ParticleDrawSystems;
 use crate::effects::particle_frame::DrawnParticles;
 use crate::gpu::compiling::CompilingPipelines;
@@ -61,10 +62,10 @@ impl Plugin for ParticlePlugin {
             bevy::log::error!("particle sprite buffer: {error}");
         }
         app.add_plugins(MaterialPlugin::<ParticleMaterial>::default())
-            .add_systems(PostUpdate, prepare_sprite_layout.before(AssetEventSystems));
+            .add_systems(PostUpdate, prepare_sprite_layout.before(MaterialBindingSystems));
         follow_lamp_reads::<ParticleMaterial>(app);
         app.sub_app_mut(RenderApp).add_systems(Render, warm_particles.in_set(RenderSystems::Queue));
-        app.init_resource::<Settings>().add_systems(PostUpdate, (follow_modern_levels, follow_projector_textures).before(AssetEventSystems));
+        app.init_resource::<Settings>().add_systems(PostUpdate, (follow_modern_levels, follow_projector_textures).in_set(MaterialBindingSystems).before(AssetEventSystems));
     }
 }
 
