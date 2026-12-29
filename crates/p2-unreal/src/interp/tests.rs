@@ -1,8 +1,79 @@
 use super::*;
 use p2_package::Loader;
-use p2_script::flags::{CPF_PARM, CPF_RETURN_PARM};
+use p2_script::flags::{CPF_OPTIONAL_PARM, CPF_PARM, CPF_RETURN_PARM};
 use p2_test_package::{PackageBuilder, PropertyType, Script, token::Token};
 use Value::{Bool, Byte, Float, Int, Name, Object, Str};
+
+mod boundaries;
+mod collision_iteration;
+mod damage_order;
+mod damping;
+mod dispatch;
+mod engine;
+mod native_inputs;
+mod native_outputs;
+mod outputs;
+mod radius_outputs;
+mod switches;
+
+#[test]
+fn empty_context_skips_arguments_and_a_live_receiver_keeps_the_callers_scope() {
+    let mut p = PackageBuilder::new("Fixture");
+    let class = p.class("Thing", None);
+    let other = p.property(class, "Other", PropertyType::Object, 0);
+    let count = p.int_property(class, "Count", 0);
+    let step = p.native_function(class, "AddAdd_Int", 165);
+    p.int_property(step, "A", CPF_PARM | CPF_OUT_PARM);
+    let save = p.function(class, "Save", 0);
+    let arg = p.int_property(save, "Input", CPF_PARM);
+    p.script(save, Script::new().token(Token::Let).token(Token::InstanceVariable).object(count)
+        .token(Token::LocalVariable).object(arg).token(Token::Return).token(Token::InstanceVariable).object(count));
+    let forward = p.function(class, "Forward", 0);
+    p.script(forward, Script::new().token(Token::Return).token(Token::Context)
+        .token(Token::InstanceVariable).object(other).byte(13).byte(0).byte(4)
+        .token(Token::FinalFunction).object(save).byte(165).token(Token::InstanceVariable).object(count)
+        .token(Token::EndFunctionParms).token(Token::EndFunctionParms));
+    let (mut vm, class, caller) = fixture(p, "context-call");
+    let receiver = vm.new_object(class, None);
+    let f = vm.find_function(class, "Forward").unwrap().unwrap();
+    for mode in [crate::FunctionProfiling::Off, crate::FunctionProfiling::On] {
+        vm.profile_functions(mode);
+        assert!(vm.store.set(caller, "Count", Int(3)));
+        assert!(vm.store.set(receiver, "Count", Int(8)));
+        for (target, result, after, stored) in [(None, 0, 3, 8), (Some(receiver), 3, 4, 3), (None, 0, 4, 3)] {
+            assert!(vm.store.set(caller, "Other", Object(target)));
+            assert_eq!(vm.call(&f, Some(caller), class, []).unwrap(), Some(Int(result)));
+            assert_eq!(vm.store.get(caller, "Count"), Some(Int(after)));
+            assert_eq!(vm.store.get(receiver, "Count"), Some(Int(stored)));
+        }
+    }
+}
+
+#[test]
+fn jumps_require_an_expanded_statement_boundary_only_when_taken() {
+    let mut p = PackageBuilder::new("Fixture");
+    let class = p.class("Thing", None);
+    let field = p.int_property(class, "Count", 0);
+    let cases = [("Valid", 10_u16, Token::False), ("Skipped", 9, Token::True),
+        ("InOperand", 9, Token::False), ("PastEnd", u16::MAX, Token::False)];
+    for (name, offset, condition) in cases {
+        let f = p.function(class, name, 0);
+        let [lo, hi] = offset.to_le_bytes();
+        p.script(f, Script::new().token(Token::JumpIfNot).byte(lo).byte(hi).token(condition)
+            .token(Token::Return).token(Token::InstanceVariable).object(field)
+            .token(Token::Return).token(Token::IntConst).int(7));
+    }
+    let (mut vm, class, object) = fixture(p, "jump-boundaries");
+    for (name, offset, _) in cases {
+        let f = vm.find_function(class, name).unwrap().unwrap();
+        let result = vm.call(&f, Some(object), class, []);
+        match name {
+            "Valid" => assert_eq!(result.unwrap(), Some(Int(7))),
+            "Skipped" => assert_eq!(result.unwrap(), Some(Int(0))),
+            _ => assert!(matches!(result, Err(Error::BadJump(at)) if at == offset)),
+        }
+    }
+}
 
 fn fixture(package: PackageBuilder, tag: &str) -> (Vm<Arc<Loader>>, ClassId, ObjectId) {
     let dir = package.write_to_temp(tag).unwrap();
@@ -77,6 +148,19 @@ fn every_primitive_cast_has_a_value_case() {
         }
     }
     assert!(cases.next().is_none());
+}
+
+#[test]
+fn float_casts_truncate_to_a_signed_word_before_byte_narrowing() {
+    let vm = Vm::new(Arc::new(Loader::new(&std::env::temp_dir(), &[]).unwrap()));
+    for (input, expected) in [
+        (-257.75, -257), (255.75, 255), (f32::from_bits(0x4eff_ffff), 2_147_483_520),
+        (f32::from_bits(0x4f00_0000), i32::MIN), (f32::from_bits(0xcf00_0001), i32::MIN),
+        (f32::INFINITY, i32::MIN), (f32::NEG_INFINITY, i32::MIN), (f32::NAN, i32::MIN),
+    ] {
+        assert_eq!(cast(&vm, PrimCast::of(0x44), Float(input)).unwrap(), Int(expected));
+        assert_eq!(cast(&vm, PrimCast::of(0x43), Float(input)).unwrap(), Byte(expected as u8));
+    }
 }
 
 #[test]
@@ -408,6 +492,152 @@ fn indexed_bytecode_preserves_out_arguments_and_extended_operator_indices() {
 }
 
 #[test]
+fn indexed_shifts_read_postfix_then_prefix_on_the_same_integer() {
+    let mut p = PackageBuilder::new("Fixture");
+    let class = p.class("Thing", None);
+    let field = "Operand";
+    let slot = p.int_property(class, field, 0);
+    for (name, index) in [("AddAdd_Int", 165), ("AddAdd_PreInt", 163)] {
+        let step = p.native_function(class, name, index);
+        p.int_property(step, "A", CPF_PARM | CPF_OUT_PARM);
+    }
+    let shifts = [("Left", "LessLess_IntInt", 148), ("Signed", "GreaterGreater_IntInt", 149), ("Unsigned", "GreaterGreaterGreater_IntInt", 196)];
+    for (entry, name, index) in shifts {
+        let shift = p.native_function(class, name, index);
+        for arg in ["A", "B"] {
+            p.int_property(shift, arg, CPF_PARM);
+        }
+        let f = p.function(class, entry, 0);
+        let mut code = Script::new().token(Token::Return).byte(index as u8);
+        for step in [165, 163] {
+            code = code.byte(step).token(Token::InstanceVariable).object(slot).token(Token::EndFunctionParms);
+        }
+        p.script(f, code.token(Token::EndFunctionParms));
+    }
+    let (mut vm, class, this) = fixture(p, "shift-steps");
+    for mode in [crate::FunctionProfiling::Off, crate::FunctionProfiling::On] {
+        vm.profile_functions(mode);
+        for (start, after, results) in [
+            (-3, -1, [i32::MIN, -1, 1]),
+            (30, 32, [30, 30, 30]),
+            (i32::MAX, i32::MIN + 1, [-2, 0x3fff_ffff, 0x3fff_ffff]),
+        ] {
+            for ((entry, _, _), result) in shifts.into_iter().zip(results) {
+                assert!(vm.store.set(this, field, Int(start)));
+                let f = vm.find_function(class, entry).unwrap().unwrap();
+                assert_eq!(vm.call(&f, Some(this), class, []).unwrap(), Some(Int(result)), "{entry} from {start}");
+                assert_eq!(vm.store.get(this, field), Some(Int(after)));
+            }
+        }
+    }
+}
+
+#[test]
+fn indexed_float_extrema_keep_signed_zero_and_nan_bits_in_both_call_paths() {
+    let mut p = PackageBuilder::new("Fixture");
+    let class = p.class("Thing", None);
+    let nan = f32::from_bits(0x7fc0_1234);
+    let cases = [("PickMin", "FMin", 244, -0.0_f32, 0.0_f32), ("PickMax", "FMax", 245, 1.0, nan)];
+    for (name, op, index, left, right) in cases {
+        let native = p.native_function(class, op, u16::from(index));
+        for arg in ["A", "B"] {
+            p.property(native, arg, PropertyType::Float, CPF_PARM);
+        }
+        p.property(native, "ReturnValue", PropertyType::Float, CPF_PARM | CPF_RETURN_PARM);
+        let f = p.function(class, name, 0);
+        p.script(f, Script::new().token(Token::Return).byte(index)
+            .token(Token::FloatConst).int(left.to_bits() as i32)
+            .token(Token::FloatConst).int(right.to_bits() as i32).token(Token::EndFunctionParms));
+    }
+    let (mut vm, class, object) = fixture(p, "indexed-extrema");
+    for mode in [crate::FunctionProfiling::Off, crate::FunctionProfiling::On] {
+        vm.profile_functions(mode);
+        for ((name, ..), expected) in cases.into_iter().zip([-0.0, nan]) {
+            let f = vm.find_function(class, name).unwrap().unwrap();
+            let Some(Float(value)) = vm.call(&f, Some(object), class, []).unwrap() else { panic!() };
+            assert_eq!(value.to_bits(), expected.to_bits(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn omitted_arguments_keep_their_slots_and_reused_frames_start_empty() {
+    let mut package = PackageBuilder::new("Fixture");
+    let class = package.class("Thing", None);
+    let observed = package.int_property(class, "Observed", 0);
+    let read = package.function(class, "ReadPair", 0);
+    let first = package.int_property(read, "First", CPF_PARM | CPF_OPTIONAL_PARM);
+    let second = package.int_property(read, "Second", CPF_PARM | CPF_OPTIONAL_PARM);
+    package.script(read, Script::new().token(Token::Let).token(Token::InstanceVariable).object(observed)
+        .token(Token::LocalVariable).object(first).token(Token::Return).token(Token::LocalVariable).object(second));
+    let cases = [("Both", Some(7), Some(9)), ("Gap", None, Some(5)), ("Trailing", Some(4), None), ("Neither", None, None)];
+    for (name, a, b) in cases {
+        let caller = package.function(class, name, 0);
+        let mut body = Script::new().token(Token::Return).token(Token::FinalFunction).object(read);
+        if let Some(value) = a {
+            body = body.token(Token::IntConst).int(value);
+        } else if b.is_some() {
+            body = body.token(Token::Nothing);
+        }
+        if let Some(value) = b {
+            body = body.token(Token::IntConst).int(value);
+        }
+        package.script(caller, body.token(Token::EndFunctionParms));
+    }
+    let (mut vm, class, object) = fixture(package, "optional-slots");
+    for mode in [crate::FunctionProfiling::Off, crate::FunctionProfiling::On] {
+        vm.profile_functions(mode);
+        for (name, a, b) in cases {
+            let function = vm.find_function(class, name).unwrap().unwrap();
+            assert!(vm.store.set(object, "Observed", Int(-1)));
+            let result = vm.call(&function, Some(object), class, []).unwrap();
+            assert_eq!(vm.store.get(object, "Observed"), Some(Int(a.unwrap_or(0))), "{name}");
+            assert_eq!(result, Some(Int(b.unwrap_or(0))), "{name}");
+        }
+    }
+}
+
+#[test]
+fn script_out_arguments_copy_in_separately_and_write_back_in_reverse() {
+    let mut package = PackageBuilder::new("Fixture");
+    let class = package.class("Thing", None);
+    let x = package.int_property(class, "InputX", 0);
+    let y = package.int_property(class, "InputY", 0);
+    let write = package.function(class, "WritePair", 0);
+    let flags = CPF_PARM | CPF_OUT_PARM | CPF_OPTIONAL_PARM;
+    let a = package.int_property(write, "First", flags);
+    let b = package.int_property(write, "Second", flags);
+    let saved = package.int_property(write, "Saved", 0);
+    package.script(write, Script::new()
+        .token(Token::Let).token(Token::LocalVariable).object(a).token(Token::IntConst).int(11)
+        .token(Token::Let).token(Token::LocalVariable).object(saved).token(Token::LocalVariable).object(b)
+        .token(Token::Let).token(Token::LocalVariable).object(b).token(Token::IntConst).int(22)
+        .token(Token::Return).token(Token::LocalVariable).object(saved));
+    let cases = [("Separate", Some(x), y, 5, 11, 22), ("Shared", Some(x), x, 3, 11, 5), ("Omitted", None, y, 5, 3, 22)];
+    for (name, left, right, ..) in cases {
+        let caller = package.function(class, name, 0);
+        let body = Script::new().token(Token::Return).token(Token::FinalFunction).object(write);
+        let body = match left {
+            Some(target) => body.token(Token::InstanceVariable).object(target),
+            None => body.token(Token::Nothing),
+        };
+        package.script(caller, body.token(Token::InstanceVariable).object(right).token(Token::EndFunctionParms));
+    }
+    let (mut vm, class, object) = fixture(package, "out-alias");
+    for mode in [crate::FunctionProfiling::Off, crate::FunctionProfiling::On] {
+        vm.profile_functions(mode);
+        for (name, _, _, saved, after_x, after_y) in cases {
+            let function = vm.find_function(class, name).unwrap().unwrap();
+            assert!(vm.store.set(object, "InputX", Int(3)));
+            assert!(vm.store.set(object, "InputY", Int(5)));
+            assert_eq!(vm.call(&function, Some(object), class, []).unwrap(), Some(Int(saved)), "{name}");
+            assert_eq!(vm.store.get(object, "InputX"), Some(Int(after_x)), "{name}");
+            assert_eq!(vm.store.get(object, "InputY"), Some(Int(after_y)), "{name}");
+        }
+    }
+}
+
+#[test]
 fn overriding_a_function_does_not_inherit_renamed_parameters_or_parent_locals() {
     let mut package = PackageBuilder::new("Fixture");
     let parent = package.class("Base", None);
@@ -441,7 +671,7 @@ fn typeless_zero_equals_any_zero() {
     assert!(same_value(&zero, &Name(NameId::NONE)));
     assert!(same_value(&Value::Struct(vec![Float(0.0), Object(None)]), &zero));
     assert!(!same_value(&zero, &Float(1.0)));
-    assert!(case_matches(&zero, &Name(NameId::NONE)));
+    assert!(case_matches(4, &zero, &Name(NameId::NONE)));
 }
 
 #[test]

@@ -8,6 +8,7 @@ use crate::token::Token;
 mod tokens;
 
 const DEBUG_INFO_VERSION: i32 = 100;
+const MIN_DEBUG_INFO_BYTES: u32 = 1 + 3 * 4 + 1;
 const MAX_EXPR_DEPTH: usize = 512;
 
 const CASTS: [&str; 33] = [
@@ -84,13 +85,13 @@ pub enum Expr {
     Let { target: Box<Self>, value: Box<Self> },
     DynArrayElement { index: Box<Self>, array: Box<Self> },
     New { outer: Box<Self>, name: Box<Self>, flags: Box<Self>, class: Box<Self> },
-    ClassContext { object: Box<Self>, skip: u16, size: u8, member: Box<Self> },
+    ClassContext { object: Box<Self>, skip: u16, size: u8, member_size: u32, member: Box<Self> },
     MetaCast { class: i32, value: Box<Self> },
     LetBool { target: Box<Self>, value: Box<Self> },
     EndFunctionParms,
     SelfObject,
     Skip { size: u16, value: Box<Self> },
-    Context { object: Box<Self>, skip: u16, size: u8, member: Box<Self> },
+    Context { object: Box<Self>, skip: u16, size: u8, member_size: u32, member: Box<Self> },
     ArrayElement { index: Box<Self>, array: Box<Self> },
     Call { callee: Callee, args: Vec<Self> },
     IntConst(i32),
@@ -147,7 +148,7 @@ fn decode_tree(pkg: &Package, script: &[u8], size: u32, links: Option<u32>) -> R
 
 fn decode<B: Build>(pkg: &Package, r: &mut Reader, size: u32, links: Option<u32>, mut statement: impl FnMut(u32, B::Node)) -> Result<u32, Error> {
     let start = r.pos();
-    let mut decoder = Decoder { pkg, r, code: 0, size, links, depth: 0, build: PhantomData::<B> };
+    let mut decoder = Decoder { pkg, r, code: 0, size, links, depth: 0, trailing_debug: None, build: PhantomData::<B> };
     while decoder.code < size {
         let offset = decoder.code;
         statement(offset, decoder.child()?);
@@ -200,6 +201,7 @@ struct Decoder<'p, 'r, 'a, B> {
     size: u32,
     links: Option<u32>,
     depth: usize,
+    trailing_debug: Option<(u32, u32)>,
     build: PhantomData<B>,
 }
 
@@ -265,12 +267,15 @@ impl<'a, B: Build> Decoder<'_, '_, 'a, B> {
                 (_, arg) => args.push(arg),
             }
         }
-        if !is_delegate && self.code < self.size {
+        // A trailing iterator offset can start with the debug tag even at the end of a script.
+        if !is_delegate && self.size.saturating_sub(self.code) >= MIN_DEBUG_INFO_BYTES && self.r.remaining() >= MIN_DEBUG_INFO_BYTES as usize {
             let pos = self.r.pos();
             let version = if self.r.u8()? == Token::DebugInfo as u8 { self.r.i32()? } else { -1 };
             self.r.seek(pos)?;
             if version == DEBUG_INFO_VERSION {
+                let start = self.code;
                 self.expr()?;
+                self.trailing_debug = Some((start, self.code));
             }
         }
         let call = move || Expr::Call { callee, args: args.into_iter().map(B::expr).collect() };
@@ -359,6 +364,139 @@ mod tests {
                 },
             }]
         );
+    }
+
+    #[test]
+    fn extended_native_indices_consume_two_bytes_and_require_a_terminator() {
+        let pkg = tiny_package();
+        for (prefix, low, index) in [(0x60, 0xff, 255), (0x61, 0, 256), (0x6f, 0xff, 4095)] {
+            let bytes = [prefix, low, Token::EndFunctionParms as u8, Token::Stop as u8];
+            let statements = decode_script(&pkg, &bytes, 4).unwrap();
+            assert_eq!(statements[0].expr, Expr::Call { callee: Callee::Native(index), args: vec![] });
+            assert_eq!(statements[1].offset, 3);
+            for len in 1..=2 {
+                assert!(decode_script(&pkg, &bytes[..len], 3).is_err());
+                assert!(skip_script(&pkg, &mut Reader::new(&bytes[..len]), 3).is_err());
+            }
+        }
+    }
+
+    fn debug_record(version: i32, opcode: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![Token::DebugInfo as u8];
+        for value in [version, 17, 5] {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.extend(opcode);
+        bytes.push(0);
+        bytes
+    }
+
+    #[test]
+    fn iterator_end_with_the_debug_tag_low_byte_needs_no_trailing_export_data() {
+        let pkg = tiny_package();
+        let mut bytes = vec![Token::Nothing as u8; 49];
+        bytes.extend([
+            Token::Iterator as u8, 0x61, 0x30, Token::ObjectConst as u8, 1, Token::LocalVariable as u8, 2,
+            Token::EndFunctionParms as u8, 0x42, 0, Token::IteratorNext as u8, Token::IteratorPop as u8,
+        ]);
+        let size = 67;
+        let mut export = bytes.clone();
+        export.extend([0xff; 8]);
+        for data in [&bytes, &export] {
+            let mut reader = Reader::new(data);
+            skip_script(&pkg, &mut reader, size).unwrap();
+            assert_eq!(reader.pos(), bytes.len());
+            let script = reader.read_since(0).unwrap();
+            let statements = decode_script(&pkg, script, size).unwrap();
+            assert!(matches!(statements[49].expr, Expr::Iterator { end: 66, .. }));
+            assert_eq!(statements[50].offset, 65);
+            assert_eq!(statements[51], Statement { offset: 66, expr: Expr::IteratorPop });
+            let (linked, links) = decode_script_linked(&pkg, script, size).unwrap();
+            assert_eq!(links, 2);
+            assert_eq!(linked[50..], statements[50..]);
+        }
+    }
+
+    #[test]
+    fn only_a_matching_debug_version_attaches_to_an_eligible_call() {
+        let pkg = tiny_package();
+        let calls: &[(&[u8], u32)] = &[
+            (&[0x70], 2),
+            (&[0x61, 0x30], 3),
+            (&[Token::VirtualFunction as u8, 0], 6),
+            (&[Token::FinalFunction as u8, 1], 6),
+            (&[Token::GlobalFunction as u8, 0], 6),
+            (&[Token::DelegateFunction as u8, 1, 0], 10),
+        ];
+        for &(prefix, call_size) in calls {
+            for version in [DEBUG_INFO_VERSION, DEBUG_INFO_VERSION + 1] {
+                let mut bytes = prefix.to_vec();
+                bytes.push(Token::EndFunctionParms as u8);
+                let debug = debug_record(version, b"Call");
+                let stop = call_size + debug.len() as u32;
+                bytes.extend(debug);
+                bytes.push(Token::Stop as u8);
+                let mut reader = Reader::new(&bytes);
+                skip_script(&pkg, &mut reader, stop + 1).unwrap();
+                assert!(reader.at_end());
+                let statements = decode_script(&pkg, &bytes, stop + 1).unwrap();
+                assert!(matches!(&statements[0].expr, Expr::Call { args, .. } if args.is_empty()));
+                let delegate = prefix[0] == Token::DelegateFunction as u8;
+                if delegate || version != DEBUG_INFO_VERSION {
+                    let expr = Expr::DebugInfo { version, line: 17, position: 5, opcode: "Call".to_owned() };
+                    assert_eq!(statements[1], Statement { offset: call_size, expr });
+                    assert_eq!(statements.len(), 3);
+                } else {
+                    assert_eq!(statements.len(), 2);
+                }
+                assert_eq!(statements.last(), Some(&Statement { offset: stop, expr: Expr::Stop }));
+            }
+        }
+    }
+
+    #[test]
+    fn truncated_debug_payloads_are_errors_in_both_decoders() {
+        let pkg = tiny_package();
+        let mut bytes = vec![0x70, Token::EndFunctionParms as u8];
+        bytes.extend(debug_record(DEBUG_INFO_VERSION, b"End"));
+        let size = bytes.len() as u32;
+        for cut in 3..bytes.len() {
+            assert!(skip_script(&pkg, &mut Reader::new(&bytes[..cut]), size).is_err(), "{cut}");
+            assert!(decode_script(&pkg, &bytes[..cut], size).is_err(), "{cut}");
+        }
+    }
+
+    #[test]
+    fn context_skip_can_land_on_or_after_a_trailing_debug_record() {
+        let pkg = tiny_package();
+        for token in [Token::Context, Token::ClassContext] {
+            for skip in [2, 16, 3] {
+                let mut bytes = vec![token as u8, Token::NoObject as u8, skip, 0, 4, 0x70, Token::EndFunctionParms as u8];
+                bytes.extend(debug_record(DEBUG_INFO_VERSION, b""));
+                let statements = decode_script(&pkg, &bytes, 21).unwrap();
+                let (Expr::Context { member_size, .. } | Expr::ClassContext { member_size, .. }) = statements[0].expr else { panic!() };
+                assert_eq!(member_size, if skip == 2 { 2 } else { 16 });
+            }
+        }
+    }
+
+    #[test]
+    fn short_circuit_operand_trailer_is_inside_the_enclosing_call() {
+        let pkg = tiny_package();
+        let end = Token::EndFunctionParms as u8;
+        let mut bytes = vec![
+            Token::Context as u8, Token::NoObject as u8, 11, 0, 4,
+            130, Token::False as u8, Token::Skip as u8, 25, 0,
+            Token::FinalFunction as u8, 1, end,
+        ];
+        bytes.extend(debug_record(DEBUG_INFO_VERSION, b"Cond"));
+        bytes.extend([end, Token::Stop as u8]);
+        let statements = decode_script(&pkg, &bytes, 36).unwrap();
+        let Expr::Context { member, member_size, skip, .. } = &statements[0].expr else { panic!() };
+        assert_eq!((*skip, *member_size), (11, 30));
+        let Expr::Call { args, .. } = &**member else { panic!() };
+        assert!(matches!(args.as_slice(), [Expr::False, Expr::Skip { size: 25, .. }]));
+        assert_eq!(statements[1], Statement { offset: 35, expr: Expr::Stop });
     }
 
     #[test]

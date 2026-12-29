@@ -41,10 +41,7 @@ impl<'a, B: Build> Decoder<'_, '_, 'a, B> {
                 let (outer, name, flags, class) = (self.child()?, self.child()?, self.child()?, self.child()?);
                 B::node(|| Expr::New { outer: B::boxed(outer), name: B::boxed(name), flags: B::boxed(flags), class: B::boxed(class) })
             }
-            Token::ClassContext => {
-                let (object, skip, size, member) = (self.child()?, self.word()?, self.byte()?, self.child()?);
-                B::node(|| Expr::ClassContext { object: B::boxed(object), skip, size, member: B::boxed(member) })
-            }
+            Token::ClassContext | Token::Context => self.context(token)?,
             Token::MetaCast => {
                 let (class, value) = (self.object()?, self.child()?);
                 self.link(|| Expr::MetaCast { class, value: B::boxed(value) })
@@ -58,10 +55,6 @@ impl<'a, B: Build> Decoder<'_, '_, 'a, B> {
             Token::Skip => {
                 let (size, value) = (self.word()?, self.child()?);
                 B::node(|| Expr::Skip { size, value: B::boxed(value) })
-            }
-            Token::Context => {
-                let (object, skip, size, member) = (self.child()?, self.word()?, self.byte()?, self.child()?);
-                B::node(|| Expr::Context { object: B::boxed(object), skip, size, member: B::boxed(member) })
             }
             Token::ArrayElement => {
                 let (index, array) = (self.child()?, self.child()?);
@@ -149,6 +142,25 @@ impl<'a, B: Build> Decoder<'_, '_, 'a, B> {
             }
         };
         Ok((byte, node))
+    }
+
+    fn context(&mut self, token: Token) -> Result<B::Node, Error> {
+        let (object, skip, size) = (self.child()?, self.word()?, self.byte()?);
+        let start = self.code;
+        let member = self.child()?;
+        // A call can absorb a following debug record that the skip does not cover.
+        let member_size = match self.trailing_debug {
+            Some((debug, end)) if end == self.code && debug == start + u32::from(skip) => debug - start,
+            _ => self.code - start,
+        };
+        Ok(B::node(|| {
+            let (object, member) = (B::boxed(object), B::boxed(member));
+            if token == Token::Context {
+                Expr::Context { object, skip, size, member_size, member }
+            } else {
+                Expr::ClassContext { object, skip, size, member_size, member }
+            }
+        }))
     }
 
     fn native_call(&mut self, byte: u8, offset: usize) -> Result<B::Node, Error> {

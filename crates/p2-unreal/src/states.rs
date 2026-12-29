@@ -375,7 +375,11 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn tick(&mut self, object: ObjectId, delta: f32) -> Result<(), Error> {
         let mut budget = MAX_STATEMENTS;
-        let waiting = self.script.states.of(object).is_some_and(|s| s.finish_anim.is_some() || s.finish_interpolation.is_some() || s.latent_move.is_some());
+        let Some(state) = self.script.states.of(object) else { return Ok(()) };
+        if state.code.is_none() || self.store.is_deleted(object) {
+            return Ok(());
+        }
+        let waiting = state.finish_anim.is_some() || state.finish_interpolation.is_some() || state.latent_move.is_some();
         if waiting && !self.poll_latents(object, delta)? {
             return Ok(());
         }
@@ -396,7 +400,7 @@ impl<L: LoaderRef> Vm<L> {
             let mut frame = self.state_frame(&code, object)?;
             let compiled = self.compiled(&code);
             let replaced = loop {
-                if pc >= code.statements.len() {
+                if pc >= code.statements.len() || self.store.is_deleted(object) {
                     break false;
                 }
                 let Some(left) = budget.checked_sub(1) else {
@@ -536,7 +540,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn event_outs(&mut self, object: ObjectId, name: impl EventKey, args: Vec<Value>) -> Result<Option<Vec<Value>>, Error> {
         let Some((function, class)) = self.event_function(object, name)? else { return Ok(None) };
-        let (_, outs) = self.run(&function, Some(object), class, args)?;
+        let (_, outs) = self.run(&function, Some(object), class, args, crate::interp::NativeOutputs::default())?;
         Ok(Some(outs))
     }
 
@@ -594,6 +598,9 @@ impl<L: LoaderRef> Vm<L> {
 }
 
 #[cfg(test)]
+mod transitions;
+
+#[cfg(test)]
 mod rest_tests {
     use super::*;
 
@@ -649,7 +656,7 @@ mod fixture_tests {
 
     use crate::{NameId, Value, Vm};
 
-    fn load(package: &PackageBuilder, dir: &str) -> Vm<Arc<Loader>> {
+    pub(super) fn load(package: &PackageBuilder, dir: &str) -> Vm<Arc<Loader>> {
         let dir = package.write_to_temp(dir).unwrap();
         let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
         loader.load_scripts().unwrap();

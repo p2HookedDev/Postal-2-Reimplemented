@@ -23,6 +23,7 @@ rustc-hash.workspace = true
 arboard.workspace = true
 
 [dev-dependencies]
+allocation-counter.workspace = true
 p2-test-package.workspace = true
 
 [lints]

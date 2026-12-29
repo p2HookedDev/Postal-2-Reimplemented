@@ -1,6 +1,7 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub use p2_handoff::WindowRequest;
 use p2_package::{Ini, PackageId};
@@ -46,6 +47,48 @@ const TOKEN_MAX: usize = 1024;
 const STRING_TOKEN_MAX: usize = 4096;
 const MEMBER_NAME_MAX: usize = 63;
 pub(crate) const CPF_LOCALIZED: u32 = 0x8000;
+
+#[derive(Clone, Copy)]
+pub(crate) enum ObjectPath<'a> {
+    Literal(&'a str),
+    Setting(ConfigFile, &'a str),
+}
+
+impl<'a> ObjectPath<'a> {
+    pub(crate) fn parse(name: &'a str) -> Self {
+        match name.get(..INI_PREFIX.len()) {
+            Some(prefix) if prefix.eq_ignore_ascii_case(INI_PREFIX) => Self::Setting(ConfigFile::System, &name[INI_PREFIX.len()..]),
+            Some(prefix) if prefix.eq_ignore_ascii_case(USER_PREFIX) => Self::Setting(ConfigFile::User, &name[USER_PREFIX.len()..]),
+            _ => Self::Literal(name),
+        }
+    }
+
+    fn read<'b>(&'b self, configs: &'b Configs) -> Option<&'b str> {
+        match *self {
+            Self::Literal(path) => Some(path),
+            Self::Setting(file, reference) => {
+                let (section, key) = reference.rsplit_once('.')?;
+                configs.ini(file)?.get(section, key)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ObjectFilter<'a> {
+    Named(&'a str),
+    Class(Option<ObjectId>),
+}
+
+impl ObjectFilter<'_> {
+    fn name<'a>(&'a self, store: &'a crate::ObjectStore) -> &'a str {
+        match *self {
+            Self::Named(name) => name,
+            Self::Class(Some(class)) => store.name(store.object(class).name),
+            Self::Class(None) => "",
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum ConfigSection<'a> {
@@ -120,6 +163,7 @@ pub(crate) struct Configs {
     files: BTreeMap<String, ConfigText>,
     paths: ConfigFiles,
     system_ini: Option<String>,
+    own_keys: OnceLock<[String; 2]>,
     pub(crate) language: String,
     audio: AudioSettings,
     no_screen_flashes: bool,
@@ -153,7 +197,8 @@ impl Configs {
     }
 
     fn ini(&self, file: ConfigFile) -> Option<&Ini> {
-        self.files.get(&self.own_name(file).to_ascii_lowercase()).map(|text| &text.ini)
+        let keys = self.own_keys.get_or_init(|| [ConfigFile::System, ConfigFile::User].map(|f| self.own_name(f).to_ascii_lowercase()));
+        self.files.get(&keys[file as usize]).map(|text| &text.ini)
     }
 }
 
@@ -176,6 +221,7 @@ impl<L: LoaderRef> Vm<L> {
     pub fn set_config_files(&mut self, files: ConfigFiles) {
         self.host.configs.system_ini = self.loader.system_ini().file_name().map(|name| name.to_string_lossy().into_owned());
         self.host.configs.paths = files;
+        self.host.configs.own_keys.take();
         self.host.configs.files.clear();
         for config in [USER, SYSTEM] {
             self.config_file(config);
@@ -802,11 +848,11 @@ impl<L: LoaderRef> Vm<L> {
 
     fn find_in_any_package(&mut self, path: &str, class: &str) -> Option<ObjectId> {
         if path.contains('.') {
-            return self.find_object_by_path(path, class);
+            return self.find_object_by_path(ObjectPath::Literal(path), ObjectFilter::Named(class));
         }
         let packages: Vec<String> = self.loader.package_names().filter_map(|package| self.loader.loaded_id(package)).map(|id| self.loader.package(id).name.clone()).collect();
         for package in packages {
-            if let Some(found) = self.find_object_by_path(&format!("{package}.{path}"), class) {
+            if let Some(found) = self.find_object_by_path(ObjectPath::Literal(&format!("{package}.{path}")), ObjectFilter::Named(class)) {
                 return Some(found);
             }
         }
@@ -841,10 +887,18 @@ impl<L: LoaderRef> Vm<L> {
         Some(names)
     }
 
-    pub(crate) fn find_object_by_path(&mut self, path: &str, class: &str) -> Option<ObjectId> {
+    pub(crate) fn find_object_by_path(&mut self, name: ObjectPath<'_>, filter: ObjectFilter<'_>) -> Option<ObjectId> {
+        let path = name.read(&self.host.configs)?;
         let same_path = |vm: &Self, o: ObjectId| vm.store.object(o).path.eq_ignore_ascii_case(path);
-        let of_class = |vm: &Self, o: ObjectId| class.is_empty() || vm.store.name(vm.store.object(o).class_name).eq_ignore_ascii_case(class) || vm.store.is_a(o, class) || vm.stub_is_a(o, class);
-        if let Some(&first) = self.store.object_ids.get(&path.to_ascii_lowercase()) {
+        let of_class = |vm: &Self, o: ObjectId| {
+            let class = filter.name(&vm.store);
+            class.is_empty() || vm.store.name(vm.store.object(o).class_name).eq_ignore_ascii_case(class) || vm.store.is_a(o, class) || vm.stub_is_a(o, class)
+        };
+        let key = &mut self.script.lookups.object_path_key;
+        key.clear();
+        key.push_str(path);
+        key.make_ascii_lowercase();
+        if let Some(&first) = self.store.object_ids.get(key.as_str()) {
             if of_class(self, first) {
                 return Some(first);
             }
@@ -852,24 +906,23 @@ impl<L: LoaderRef> Vm<L> {
                 return Some(found);
             }
         }
-        match self.export_class(path, class) {
-            Some(Some(export_class)) => Some(self.stub(path, &export_class)).filter(|&found| of_class(self, found)),
+        match self.export_class(path, filter.name(&self.store)) {
+            Some(Some(export_class)) => {
+                let path = match name {
+                    ObjectPath::Literal(path) => Cow::Borrowed(path),
+                    ObjectPath::Setting(..) => Cow::Owned(path.to_owned()),
+                };
+                Some(self.stub(&path, &export_class)).filter(|&found| of_class(self, found))
+            }
             _ => None,
         }
     }
 
-    pub(crate) fn resolve_name(&self, name: &str) -> Option<String> {
-        let user = match name.get(..INI_PREFIX.len()) {
-            Some(prefix) if prefix.eq_ignore_ascii_case(INI_PREFIX) => false,
-            Some(prefix) if prefix.eq_ignore_ascii_case(USER_PREFIX) => true,
-            _ => return Some(name.to_owned()),
-        };
-        let reference = &name[INI_PREFIX.len()..];
-        if !user {
-            return self.ini_name(reference);
+    pub(crate) fn resolve_name<'a>(&self, name: &'a str) -> Option<Cow<'a, str>> {
+        match ObjectPath::parse(name) {
+            ObjectPath::Literal(path) => Some(Cow::Borrowed(path)),
+            setting => Some(Cow::Owned(setting.read(&self.host.configs)?.to_owned())),
         }
-        let (section, key) = reference.rsplit_once('.')?;
-        self.config_value(ConfigFile::User, section, key)
     }
 
     pub(crate) fn config_section(&self, from: Option<ClassId>, name: &str, flags: u32, section: &str) -> String {
@@ -1465,13 +1518,13 @@ mod tests {
         }
     }
 
-    fn temp_game(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-        let root = std::env::temp_dir().join(format!("p2-{name}-{}", std::process::id()));
+    fn temp_game(name: &str) -> (crate::test_dir::TestDir, std::path::PathBuf, std::path::PathBuf) {
+        let root = crate::test_dir::TestDir::new(name);
         let (system, copies) = (root.join("System"), root.join("Copies"));
         for dir in [&system, &copies] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        (system, copies)
+        (root, system, copies)
     }
 
     fn array_fixture(dir: &std::path::Path) {
@@ -1492,7 +1545,7 @@ mod tests {
 
     #[test]
     fn a_saved_ini_is_read_back_from_its_copy_with_an_emptied_array_still_empty_and_the_install_untouched() {
-        let (system, copies) = temp_game("config-copy-on-write");
+        let (_root, system, copies) = temp_game("config-copy-on-write");
         array_fixture(&system);
         let install = "[Core.System]\nPaths=*.u\n[Engine.Thing]\nItems=1\nItems=2\n";
         std::fs::write(system.join("Postal2.ini"), install).unwrap();
@@ -1530,11 +1583,31 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_user_ini_replaces_warm_path_keys_and_keeps_system_references_separate() {
+        let (_root, system, copies) = temp_game("user-ini-keys");
+        let loader = Loader::new(&system, &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        let reference = "usr:Viewer.Options.Target";
+        let system_ref = "INI:Viewer.Options.Target";
+        assert_eq!(vm.resolve_name(reference), None);
+        for (file, value) in [("First.INI", "One"), ("sEcOnD.ini", "Two")] {
+            vm.set_config_files(ConfigFiles { user_ini: Some(file.to_owned()), copies_dir: Some(copies.clone()), ..ConfigFiles::default() });
+            vm.add_config("User", Ini::parse(&format!("[Viewer.Options]\nTarget={value}\n")));
+            vm.add_config("System", Ini::parse("[Viewer.Options]\nTarget=Base\n"));
+            assert_eq!(vm.resolve_name(reference).as_deref(), Some(value));
+            assert_eq!(vm.resolve_name(system_ref).as_deref(), Some("Base"));
+            vm.set_config_string("User", "Viewer.Options", "Target", "Edited");
+            assert_eq!(vm.resolve_name(reference).as_deref(), Some("Edited"));
+        }
+    }
+
+    #[test]
     fn config_names_find_retail_files() {
         let empty = std::env::temp_dir();
         let loader = Loader::new(&empty, &[]).unwrap();
         let mut vm = Vm::new(&loader);
         vm.host.configs.system_ini = Some("Postal2.ini".into());
+        vm.host.configs.own_keys.take();
         let configs = &vm.host.configs;
         let names = ["System", "postal2", "User", "Settings", "Foo.int", "Pkg.html", "a.b", "Long.name"].map(|config| configs.file_name(config));
         assert_eq!(names, ["Postal2.ini", "postal2.ini", "User.ini", "Settings.ini", "Foo.int", "Pkg.html", "a.b.ini", "Long.name"]);
@@ -1544,7 +1617,7 @@ mod tests {
 
     #[test]
     fn a_config_name_reads_the_install_ini_of_its_own_system_folder_not_our_saved_settings() {
-        let (system, copies) = temp_game("config-own-folder");
+        let (_root, system, copies) = temp_game("config-own-folder");
         let mut package = p2_test_package::PackageBuilder::new("Engine");
         package.class("Actor", None);
         std::fs::create_dir_all(system.join("../Scripts")).unwrap();
@@ -1570,7 +1643,7 @@ mod tests {
 
     #[test]
     fn the_one_file_of_an_earlier_build_moves_into_the_file_each_section_belongs_to() {
-        let (system, copies) = temp_game("config-legacy-migrate");
+        let (_root, system, copies) = temp_game("config-legacy-migrate");
         let mut package = p2_test_package::PackageBuilder::new("Engine");
         let class = package.class("Steps", None);
         package.class_flags(class, CLASS_CONFIG);
@@ -1630,7 +1703,7 @@ Key=V
 
     #[test]
     fn the_migration_leaves_a_file_our_copy_already_holds() {
-        let (system, copies) = temp_game("config-legacy-newer-copy");
+        let (_root, system, copies) = temp_game("config-legacy-newer-copy");
         std::fs::write(system.join("Postal2.exe"), b"").unwrap();
         std::fs::write(system.join("Postal2.ini"), "[URL]
 Port=7777
@@ -1658,7 +1731,7 @@ Port=1
     #[test]
     fn a_config_object_in_a_remapped_package_loads_from_the_target() {
         use p2_test_package::{PackageBuilder, PropertyType};
-        let (system, _) = temp_game("config-remap");
+        let (_root, system, _) = temp_game("config-remap");
         let mut engine = PackageBuilder::new("Engine");
         let class = engine.class("Thing", None);
         engine.class_flags(class, CLASS_CONFIG);
@@ -1686,7 +1759,7 @@ Target=Class'Old.Prop'
 
     #[test]
     fn modern_settings_keep_their_section_when_another_device_is_chosen_and_saved_games_follow_the_launch_option() {
-        let (system, copies) = temp_game("config-modern-section");
+        let (_root, system, copies) = temp_game("config-modern-section");
         std::fs::write(system.join("Postal2.exe"), b"").unwrap();
         std::fs::write(system.join("Postal2.ini"), "[Engine.Engine]
 RenderDevice=D3DDrv.D3DRenderDevice
@@ -1709,7 +1782,7 @@ Slots=(Name=\"A\")
 
     #[test]
     fn settings_an_earlier_build_saved_reach_the_file_each_class_reads() {
-        let (system, copies) = temp_game("config-legacy-files");
+        let (_root, system, copies) = temp_game("config-legacy-files");
         let mut package = p2_test_package::PackageBuilder::new("Engine");
         for (name, config) in [("Slots", "SavedGameInfo"), ("Pawn", "User"), ("Game", "System")] {
             let class = package.class(name, None);

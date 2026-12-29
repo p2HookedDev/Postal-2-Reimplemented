@@ -1,4 +1,4 @@
-use p2_math::{QUARTER_TURN, Rotator, Vector, table_sin};
+use p2_math::{QUARTER_TURN, Rotator, Vector, table_sin, trunc_i32};
 use crate::native_id::group;
 use crate::interp::{float, int};
 use crate::native_id::{Native, NativeGroup};
@@ -25,6 +25,7 @@ fn dispatch(native: Native, args: &mut [Value], valid: impl Fn(ObjectId) -> bool
 
 fn scalar_operator(native: group::Scalar, args: &[Value], valid: impl Fn(ObjectId) -> bool) -> Value {
     let object = |n| object_arg(args, n).filter(|&id| valid(id));
+    let double = |n| f64::from(float_arg(args, n));
     let v = |n: usize| vec3(args.get(n));
     let color = |n: usize| match args.get(n) {
         Some(Value::Struct(members)) => [0, 1, 2, 3].map(|i| members.get(i).map_or(0, int) as u8),
@@ -68,7 +69,7 @@ fn scalar_operator(native: group::Scalar, args: &[Value], valid: impl Fn(ObjectI
         group::Scalar::Multiply_FloatFloat => Value::Float(float_arg(args, 0) * float_arg(args, 1)),
         group::Scalar::Divide_FloatFloat => Value::Float(if float_arg(args, 1) == 0.0 { 0.0 } else { float_arg(args, 0) / float_arg(args, 1) }),
         group::Scalar::Percent_FloatFloat => Value::Float(float_arg(args, 0) % float_arg(args, 1)),
-        group::Scalar::MultiplyMultiply_FloatFloat => Value::Float(float_arg(args, 0).powf(float_arg(args, 1))),
+        group::Scalar::MultiplyMultiply_FloatFloat => Value::Float(double(0).powf(double(1)) as f32),
         group::Scalar::Less_FloatFloat => Value::Bool(float_arg(args, 0) < float_arg(args, 1)),
         group::Scalar::Greater_FloatFloat => Value::Bool(float_arg(args, 0) > float_arg(args, 1)),
         group::Scalar::LessEqual_FloatFloat => Value::Bool(float_arg(args, 0) <= float_arg(args, 1)),
@@ -77,21 +78,25 @@ fn scalar_operator(native: group::Scalar, args: &[Value], valid: impl Fn(ObjectI
         group::Scalar::NotEqual_FloatFloat => Value::Bool(float_arg(args, 0) != float_arg(args, 1)),
         group::Scalar::ComplementEqual_FloatFloat => Value::Bool(f64::from((float_arg(args, 0) - float_arg(args, 1)).abs()) < 1e-4),
         group::Scalar::Abs => Value::Float(float_arg(args, 0).abs()),
-        group::Scalar::Sqrt => Value::Float(float_arg(args, 0).sqrt()),
+        group::Scalar::Sqrt => Value::Float(double(0).sqrt() as f32),
         group::Scalar::Square => Value::Float(float_arg(args, 0) * float_arg(args, 0)),
-        group::Scalar::Sin => Value::Float(float_arg(args, 0).sin()),
-        group::Scalar::Cos => Value::Float(float_arg(args, 0).cos()),
-        group::Scalar::Tan => Value::Float(float_arg(args, 0).tan()),
-        group::Scalar::Atan => Value::Float(float_arg(args, 0).atan()),
-        group::Scalar::Asin => Value::Float(float_arg(args, 0).asin()),
-        group::Scalar::Acos => Value::Float(float_arg(args, 0).acos()),
-        group::Scalar::Atan2 => Value::Float(float_arg(args, 0).atan2(float_arg(args, 1))),
-        group::Scalar::Exp => Value::Float(float_arg(args, 0).exp()),
-        group::Scalar::Loge => Value::Float(float_arg(args, 0).ln()),
-        group::Scalar::Log10 => Value::Float(float_arg(args, 0).log10()),
-        group::Scalar::Ceil => Value::Float(float_arg(args, 0).ceil()),
-        group::Scalar::FMin => Value::Float(float_arg(args, 0).min(float_arg(args, 1))),
-        group::Scalar::FMax => Value::Float(float_arg(args, 0).max(float_arg(args, 1))),
+        group::Scalar::Sin => Value::Float(double(0).sin() as f32),
+        group::Scalar::Cos => Value::Float(double(0).cos() as f32),
+        group::Scalar::Tan => Value::Float(double(0).tan() as f32),
+        group::Scalar::Atan => Value::Float(double(0).atan() as f32),
+        group::Scalar::Asin => Value::Float(double(0).asin() as f32),
+        group::Scalar::Acos => Value::Float(double(0).acos() as f32),
+        group::Scalar::Atan2 => Value::Float(double(0).atan2(double(1)) as f32),
+        group::Scalar::Exp => Value::Float(double(0).exp() as f32),
+        group::Scalar::Loge => Value::Float(double(0).ln() as f32),
+        group::Scalar::Log10 => Value::Float(double(0).log10() as f32),
+        group::Scalar::Ceil => Value::Float(trunc_i32(float_arg(args, 0).ceil()) as f32),
+        group::Scalar::FMin | group::Scalar::FMax => {
+            let (a, b) = (float_arg(args, 0), float_arg(args, 1));
+            // Ties preserve the first sign bit. Unordered comparisons select the second operand.
+            let first = if matches!(native, group::Scalar::FMin) { a <= b } else { a >= b };
+            Value::Float(if first { a } else { b })
+        }
         group::Scalar::FClamp => Value::Float(clamp(float_arg(args, 0), float_arg(args, 1), float_arg(args, 2))),
         group::Scalar::Lerp => Value::Float(float_arg(args, 1) + (float_arg(args, 2) - float_arg(args, 1)) * float_arg(args, 0)),
         group::Scalar::Smerp => {
@@ -145,7 +150,10 @@ fn spatial(native: group::Spatial, args: &[Value]) -> Value {
         group::Spatial::VSize => Value::Float(v(0).size()),
         group::Spatial::Normal => Value::Vector(v(0).safe_normal()),
         group::Spatial::VLerp => Value::Vector(v(0).lerp(v(1), float_arg(args, 2))),
-        group::Spatial::MirrorVectorByNormal => Value::Vector(v(0).mirror_by_normal(v(1))),
+        group::Spatial::MirrorVectorByNormal => {
+            let (input, normal) = (v(0), v(1).safe_normal());
+            Value::Vector(input - normal * 2.0 * input.dot(normal))
+        }
         group::Spatial::GreaterGreater_VectorRotator => Value::Vector(transform(v(0), unaxes(r(1)))),
         group::Spatial::LessLess_VectorRotator => Value::Vector(transform(v(0), axes(r(1)))),
         group::Spatial::Normalize => Value::Rotator(r(0).map(|c| {
@@ -154,7 +162,7 @@ fn spatial(native: group::Spatial, args: &[Value]) -> Value {
         })),
         group::Spatial::RLerp => {
             let (a, b, alpha) = (r(0), r(1), float_arg(args, 2));
-            Value::Rotator([0, 1, 2].map(|i| a[i] + (alpha * (b[i] - a[i]) as f32) as i32).into())
+            Value::Rotator(a + (b - a).scale(alpha))
         }
         group::Spatial::OrthoRotation => Value::Rotator(orthogonal_rotation(v(0), v(1), v(2))),
         group::Spatial::Add_RotatorRotator => Value::Rotator(r(0) + r(1)),
@@ -189,8 +197,8 @@ fn assignment(native: group::Assignment, args: &mut [Value]) -> Option<Value> {
         group::Assignment::SubtractEqual_RotatorRotator => Value::Rotator(r(left) - r(right)),
         group::Assignment::AddEqual_IntInt => Value::Int(int(left).wrapping_add(int(right))),
         group::Assignment::SubtractEqual_IntInt => Value::Int(int(left).wrapping_sub(int(right))),
-        group::Assignment::MultiplyEqual_IntFloat => Value::Int((int(left) as f32 * float(right)) as i32),
-        group::Assignment::DivideEqual_IntFloat => Value::Int(if float(right) == 0.0 { 0 } else { (int(left) as f32 / float(right)) as i32 }),
+        group::Assignment::MultiplyEqual_IntFloat => Value::Int(trunc_i32(int(left) as f32 * float(right))),
+        group::Assignment::DivideEqual_IntFloat => Value::Int(if float(right) == 0.0 { 0 } else { trunc_i32(int(left) as f32 / float(right)) }),
         group::Assignment::AddEqual_FloatFloat => Value::Float(float(left) + float(right)),
         group::Assignment::SubtractEqual_FloatFloat => Value::Float(float(left) - float(right)),
         group::Assignment::MultiplyEqual_FloatFloat => Value::Float(float(left) * float(right)),
@@ -369,6 +377,147 @@ mod tests {
             assert_eq!(call(Native::Len, &[]), Some(Value::Int(5)));
             assert_eq!(call(Native::Caps, &[]), string(&format!("{}B", first.to_uppercase())));
         }
+    }
+
+    #[test]
+    fn float_extrema_keep_the_first_tie_and_the_second_unordered_operand() {
+        let nan = f32::from_bits(0xffc0_1234);
+        for (native, ordered) in [(Native::FMin, -3.0_f32), (Native::FMax, 4.0)] {
+            for (a, b, expected) in [
+                (-3.0, 4.0, ordered), (4.0, -3.0, ordered),
+                (-0.0, 0.0, -0.0), (0.0, -0.0, 0.0),
+                (nan, 2.0, 2.0), (2.0, nan, nan), (f32::NAN, nan, nan),
+            ] {
+                let mut args = [Value::Float(a), Value::Float(b)];
+                let Some(Value::Float(value)) = operate(native, &mut args) else { panic!() };
+                assert_eq!(value.to_bits(), expected.to_bits(), "{native:?}({a}, {b})");
+            }
+        }
+    }
+
+    #[test]
+    fn transcendental_results_narrow_after_double_evaluation() {
+        for (native, numerator, bits) in [
+            (Native::Sin, 711, 0x3f23_cedd),
+            (Native::Cos, 715, 0x3f44_16d6),
+            (Native::Log10, 718, 0xbe1d_e02f),
+            (Native::Asin, 243, 0x3e75_572b),
+            (Native::Acos, 568, 0x3f7b_995f),
+            (Native::Loge, 457, 0xbf4e_89af),
+        ] {
+            let Some(Value::Float(actual)) = operate(native, &mut [Value::Float(numerator as f32 / 1024.0)]) else { panic!() };
+            assert_eq!(actual.to_bits(), bits, "{native:?}");
+        }
+        for (native, input) in [(Native::Asin, -2.0), (Native::Acos, 2.0), (Native::Loge, -1.0), (Native::Sqrt, -1.0)] {
+            assert!(matches!(operate(native, &mut [Value::Float(input)]), Some(Value::Float(x)) if x.is_nan()));
+        }
+        for (native, args, expected) in [
+            (Native::Atan, [1.0, 0.0], std::f32::consts::FRAC_PI_4),
+            (Native::Atan2, [-0.0, -1.0], -std::f32::consts::PI),
+            (Native::Tan, [-0.0, 0.0], -0.0),
+            (Native::Exp, [0.0, 0.0], 1.0),
+            (Native::Log10, [0.0, 0.0], f32::NEG_INFINITY),
+            (Native::MultiplyMultiply_FloatFloat, [-2.0, 3.0], -8.0),
+        ] {
+            let Some(Value::Float(actual)) = operate(native, &mut args.map(Value::Float)) else { panic!() };
+            assert_eq!(actual.to_bits(), expected.to_bits(), "{native:?}");
+        }
+    }
+
+    #[test]
+    fn unordered_floats_fail_ordered_comparisons_and_vector_equality() {
+        use Value::{Bool, Float, Vector as Vec3};
+        for native in [
+            Native::Less_FloatFloat, Native::Greater_FloatFloat, Native::LessEqual_FloatFloat,
+            Native::GreaterEqual_FloatFloat, Native::EqualEqual_FloatFloat, Native::NotEqual_FloatFloat,
+        ] {
+            for args in [[f32::NAN, 1.0], [1.0, f32::NAN]] {
+                assert_eq!(operate(native, &mut args.map(Float)), Some(Bool(native == Native::NotEqual_FloatFloat)));
+            }
+        }
+        for (a, b, same) in [(0.0, -0.0, true), (f32::NAN, f32::NAN, false)] {
+            let mut args = [a, b].map(|z| Vec3(Vector::new(1.0, -2.0, z)));
+            assert_eq!(operate(Native::EqualEqual_VectorVector, &mut args), Some(Bool(same)));
+            assert_eq!(operate(Native::NotEqual_VectorVector, &mut args), Some(Bool(!same)));
+        }
+    }
+
+    #[test]
+    fn mirror_normalizes_the_plane_and_ignores_tiny_normals() {
+        let input = Vector::new(3.0, -4.0, 2.0);
+        for (x, expected) in [(2.0, -3.0), (-1.0, -3.0), (0.0, 3.0), (0.00005, 3.0)] {
+            let mut args = [Value::Vector(input), Value::Vector(Vector::new(x, 0.0, 0.0))];
+            assert_eq!(operate(Native::MirrorVectorByNormal, &mut args), Some(Value::Vector(Vector::new(expected, -4.0, 2.0))));
+        }
+    }
+
+    #[test]
+    fn orthogonal_rotation_truncates_double_angles_and_steps_the_roll_reference() {
+        let rotation = |x, y, z| operate(Native::OrthoRotation, &mut [x, y, z].map(Value::Vector));
+        let forward = Vector::new(1.0, 0.0003, 0.0);
+        let right = Vector::new(0.0, 1.0, 0.0);
+        assert_eq!(rotation(forward, right, Vector::new(1.0, 0.0, 1.0)), Some(Value::Rotator(Rotator::new(0, 3, 0))));
+        let x = Vector::new(1e-8, 1.0, 0.0);
+        let y = Vector::new(-1.0, 1e-8, 0.0);
+        assert_eq!(rotation(x, y, Vector::new(0.0, 0.0, 1.0)), Some(Value::Rotator(Rotator::new(0, 16383, 0))));
+    }
+
+    #[test]
+    fn interpolation_extrapolates_and_rotators_wrap_before_and_after_scaling() {
+        use Value::{Float, Rotator as Rot, Vector as Vec3};
+        assert_eq!(operate(Native::Lerp, &mut [Float(1.5), Float(4.0), Float(8.0)]), Some(Float(10.0)));
+        assert_eq!(operate(Native::Smerp, &mut [Float(0.25), Float(1.0), Float(33.0)]), Some(Float(6.0)));
+        assert_eq!(operate(Native::Smerp, &mut [Float(2.0), Float(1.0), Float(2.0)]), Some(Float(-3.0)));
+        let v = Vector::new(2.0, 4.0, -6.0);
+        assert_eq!(operate(Native::VLerp, &mut [Vec3(Vector::ZERO), Vec3(v), Float(-0.5)]), Some(Vec3(Vector::new(-1.0, -2.0, 3.0))));
+        let a = Rotator::new(i32::MAX, i32::MIN, 65535);
+        let b = Rotator::new(i32::MIN + 2, i32::MAX - 2, 0);
+        let expected = Rotator::new(i32::MIN, i32::MAX, 32768);
+        assert_eq!(operate(Native::RLerp, &mut [Rot(a), Rot(b), Float(0.5)]), Some(Rot(expected)));
+        let delta = Rotator::new(3, -3, -65535);
+        assert_eq!(operate(Native::Subtract_RotatorRotator, &mut [Rot(b), Rot(a)]), Some(Rot(delta)));
+        assert_eq!(operate(Native::Add_RotatorRotator, &mut [Rot(a), Rot(delta)]), Some(Rot(b)));
+    }
+
+    #[test]
+    fn invalid_scaled_integers_use_the_same_result_in_return_values_and_out_parameters() {
+        use Value::{Float, Int, Rotator as Rot};
+        let r = Rot(Rotator::new(1 << 30, -3, 1));
+        let scaled = Rot(Rotator::new(i32::MIN, -6, 2));
+        assert_eq!(operate(Native::Multiply_RotatorFloat, &mut [r.clone(), Float(2.0)]), Some(scaled.clone()));
+        assert_eq!(operate(Native::Multiply_FloatRotator, &mut [Float(2.0), r.clone()]), Some(scaled.clone()));
+        for (native, left, right, expected) in [
+            (Native::MultiplyEqual_IntFloat, Int(1 << 30), 2.0, Int(i32::MIN)),
+            (Native::DivideEqual_IntFloat, Int(1), f32::NAN, Int(i32::MIN)),
+            (Native::MultiplyEqual_RotatorFloat, r.clone(), 2.0, scaled.clone()),
+            (Native::DivideEqual_RotatorFloat, r, 0.5, scaled),
+        ] {
+            let mut args = [left, Float(right)];
+            assert_eq!(operate(native, &mut args), Some(expected.clone()));
+            assert_eq!(args[0], expected);
+        }
+    }
+
+    #[test]
+    fn scalar_helpers_preserve_sign_rules_and_signed_integer_order() {
+        for (native, input, expected) in [
+            (Native::Abs, -0.0, 0.0_f32),
+            (Native::Abs, f32::from_bits(0xffc0_1234), f32::from_bits(0x7fc0_1234)),
+            (Native::Square, -0.0, 0.0),
+            (Native::Square, -3.5, 12.25),
+            (Native::Square, f32::MAX, f32::INFINITY),
+            (Native::Ceil, -0.5, 0.0),
+            (Native::Ceil, -1.5, -1.0),
+            (Native::Ceil, f32::INFINITY, i32::MIN as f32),
+            (Native::Sqrt, -0.0, -0.0),
+            (Native::Sqrt, 6.25, 2.5),
+        ] {
+            let Some(Value::Float(value)) = operate(native, &mut [Value::Float(input)]) else { panic!() };
+            assert_eq!(value.to_bits(), expected.to_bits());
+        }
+        let mut ends = [Value::Int(i32::MAX), Value::Int(i32::MIN)];
+        assert_eq!(operate(Native::Min, &mut ends), Some(Value::Int(i32::MIN)));
+        assert_eq!(operate(Native::Max, &mut ends), Some(Value::Int(i32::MAX)));
     }
 
     #[test]

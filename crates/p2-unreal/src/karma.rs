@@ -712,7 +712,7 @@ impl<L: LoaderRef> Vm<L> {
         shape
     }
 
-    pub(crate) fn karma_native(&mut self, native: group::Karma, this: ObjectId, args: &mut [Value]) -> Result<Option<Value>, Error> {
+    pub(crate) fn karma_native(&mut self, native: group::Karma, this: ObjectId, args: &mut [Value], outputs: crate::interp::NativeOutputs<'_>) -> Result<Option<Value>, Error> {
         if matches!(native, group::Karma::KWake | group::Karma::KAddImpulse) && self.store.read_or(this, classes::Actor::bStasis, false) {
             self.store.set(this, classes::Actor::bStasis, Value::Bool(false));
         }
@@ -757,12 +757,12 @@ impl<L: LoaderRef> Vm<L> {
                     *out = Value::Vector(centre);
                 }
             }
-            _ => return self.karma_params_native(native, this, body, args),
+            _ => return self.karma_params_native(native, this, body, args, outputs),
         }
         Ok(None)
     }
 
-    fn karma_params_native(&mut self, native: group::Karma, actor: ObjectId, body: Option<BodyId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
+    fn karma_params_native(&mut self, native: group::Karma, actor: ObjectId, body: Option<BodyId>, args: &mut [Value], mut outputs: crate::interp::NativeOutputs<'_>) -> Result<Option<Value>, Error> {
         let params = self.store.read_or(actor, classes::Actor::KParams, None);
         let param = |vm: &Self, name: Field<f32>| params.map_or(0.0, |k| vm.store.read_or(k, name, 0.0));
         let karma = params.filter(|&k| self.store.is_a(k, crate::Kind::KarmaParams));
@@ -795,7 +795,9 @@ impl<L: LoaderRef> Vm<L> {
                 if let Some(k) = karma {
                     for (slot, property) in [(0, classes::KarmaParams::KLinearDamping), (1, classes::KarmaParams::KAngularDamping)] {
                         if let Some(out) = args.get_mut(slot) {
-                            *out = Value::Float(self.store.read_or(k, property, 0.0));
+                            let damping = self.store.read_or(k, property, 0.0);
+                            *out = Value::Float(damping);
+                            outputs.publish(self, slot, Value::Float(damping));
                         }
                     }
                 }

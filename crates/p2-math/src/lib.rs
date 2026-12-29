@@ -22,8 +22,15 @@ pub fn units_rounded(radians: f32) -> i32 {
 }
 
 #[inline]
-pub fn units_truncated(radians: f32) -> i32 {
-    (radians * 32768.0 / std::f32::consts::PI) as i32
+pub fn units_truncated(radians: impl Into<f64>) -> i32 {
+    let units = radians.into() * 32768.0 / std::f64::consts::PI;
+    if units < -f64::from(i32::MIN) { units as i32 } else { i32::MIN }
+}
+
+/// The original masked float conversion returns the most negative integer on invalid input.
+#[inline]
+pub fn trunc_i32(value: f32) -> i32 {
+    if value < -(i32::MIN as f32) { value as i32 } else { i32::MIN }
 }
 
 #[inline]
@@ -348,7 +355,7 @@ impl Rotator {
 
     #[inline]
     pub fn scale(self, s: f32) -> Self {
-        self.map(|c| (c as f32 * s) as i32)
+        self.map(|c| trunc_i32(c as f32 * s))
     }
 
     #[inline]

@@ -736,7 +736,7 @@ mod tests {
 
     #[test]
     fn the_registry_walks_every_paths_entry_in_order_and_keeps_repeats() {
-        let root = std::env::temp_dir().join(format!("p2-util-natives-registry-paths-{}", std::process::id()));
+        let root = crate::test_dir::TestDir::new("util-natives-registry-paths");
         let (system, extra) = (root.join("System"), root.join("Extra"));
         let object = |name: &str| format!("[Public]\nObject=(Name={name},Class=Class,MetaClass=Engine.Pawn)\n");
         for (file, text) in [
@@ -794,8 +794,7 @@ mod tests {
 
     #[test]
     fn localize_returns_the_value_as_the_ini_reads_it() {
-        let dir = std::env::temp_dir().join(format!("p2-localize-quotes-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("localize-quotes");
         std::fs::write(dir.join("Engine.u"), b"").unwrap();
         std::fs::write(dir.join("Pkg.int"), "[Sec]\nKey=\"\"Word\"\"\n").unwrap();
         let loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
@@ -813,7 +812,7 @@ mod tests {
 
     #[test]
     fn writes_stay_in_the_data_folder_and_never_reach_the_install() {
-        let root = std::env::temp_dir().join(format!("p2-util-natives-data-{}", std::process::id()));
+        let root = crate::test_dir::TestDir::new("util-natives-data");
         let (system, data) = (root.join("System"), root.join("Data"));
         std::fs::create_dir_all(&system).expect("making the test folder");
         let loader = p2_package::Loader::new(&system, &[]).expect("an empty loader");

@@ -38,8 +38,9 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn overlay_function(&mut self, retail: (&str, &str, &str), ours: (&str, &str, &str)) -> bool {
         let (Some(from), Some(to)) = (self.class_function(retail), self.class_function(ours)) else { return false };
-        self.script.overlays.insert(from, to);
-        self.script.lookups.functions.clear();
+        if self.script.overlays.insert(from, to) != Some(to) {
+            self.invalidate_named_calls();
+        }
         true
     }
 
@@ -319,6 +320,28 @@ mod tests {
         let function = vm.find_function(maker, "Make").unwrap().unwrap();
         let Some(Value::Object(Some(made))) = vm.call(&function, Some(menu), maker, []).unwrap() else { panic!("new made nothing") };
         assert_eq!([vm.store.get(made, "Count"), vm.store.get(made, "Outer")], [Some(Value::Int(5)), Some(Value::Object(Some(menu)))]);
+    }
+
+    #[test]
+    fn export_class_distinguishes_misses_and_prefers_requested_types_at_one_path() {
+        let mut p = PackageBuilder::new("Exports");
+        let path = "Exports.Shared";
+        let model = "Model";
+        let mesh = "Mesh";
+        let skeletal = "SkeletalMesh";
+        for name in [model, skeletal, mesh] {
+            let class = p.class(name, None);
+            p.object(class, "Shared");
+        }
+        let dir = p.write_to_temp("export-priority").unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load("Exports").unwrap();
+        let vm = Vm::new(Arc::new(loader));
+        assert_eq!(vm.export_class("Unloaded.Shared", mesh), None);
+        assert_eq!(vm.export_class("Exports.Absent", mesh), Some(None));
+        for (wanted, found) in [("", model), ("Unknown", model), ("mesh", mesh), ("LodMesh", skeletal), ("Primitive", skeletal)] {
+            assert_eq!(vm.export_class(path, wanted), Some(Some(found.to_owned())), "{wanted}");
+        }
     }
 
     #[test]

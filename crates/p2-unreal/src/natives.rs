@@ -16,7 +16,7 @@ use crate::natives::script::state_native;
 use crate::natives::script::text_native;
 use crate::classes;
 pub(crate) use crate::natives::script::pure_text;
-pub(crate) use crate::natives::script::built_text;
+pub(crate) use crate::natives::script::{before_nul, built_text};
 
 mod actor;
 mod media;
@@ -29,35 +29,74 @@ pub fn sound_radius(radius: f32) -> f32 {
     if radius == 0.0 { AUDIO_DEFAULT_RADIUS } else { radius }
 }
 
-pub(crate) fn call<L: LoaderRef>(vm: &mut Vm<L>, name: &str, native: Option<Native>, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
-    let Some(native) = native else { return Err(Error::UnknownNative(name.to_owned())) };
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutputPair {
+    Distinct,
+    Shared,
+}
+
+impl OutputPair {
+    pub(crate) fn set_distance(self, args: &mut [Value], distance: f32) {
+        set_out(args, 1, Value::Float(distance));
+        if self == Self::Shared {
+            set_out(args, 0, Value::Float(distance));
+        }
+    }
+}
+
+pub(crate) enum Source<'a> {
+    Declared(&'a crate::interp::Function, crate::interp::NativeOutputs<'a>),
+    Named(&'a str),
+    Known(Native),
+}
+
+impl<'a> Source<'a> {
+    fn outputs(self) -> crate::interp::NativeOutputs<'a> {
+        match self {
+            Self::Declared(_, outputs) => outputs,
+            _ => crate::interp::NativeOutputs::default(),
+        }
+    }
+}
+
+pub(crate) fn call<L: LoaderRef>(vm: &mut Vm<L>, source: Source<'_>, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
+    let unknown = || Error::UnknownNative(match &source {
+        Source::Declared(f, _) => f.object_name.clone(),
+        Source::Named(name) => (*name).to_owned(),
+        Source::Known(id) => format!("{id:?}"),
+    });
+    let native = match &source {
+        Source::Declared(f, _) => f.native_id.ok_or_else(unknown)?,
+        Source::Named(name) => Native::from_name(name).ok_or_else(unknown)?,
+        Source::Known(id) => *id,
+    };
     match native.group() {
         NativeGroup::Scalar(_) | NativeGroup::Spatial(_) | NativeGroup::Assignment(_) | NativeGroup::Increment(_) | NativeGroup::VectorOut(_) | NativeGroup::PureText(_) => {
-            vm.operate(native, args).map(Some).ok_or_else(|| Error::UnknownNative(name.to_owned()))
+            vm.operate(native, args).map(Some).ok_or_else(unknown)
         }
-        NativeGroup::Iterator(_) => Err(Error::UnknownNative(name.to_owned())),
+        NativeGroup::Iterator(_) => Err(unknown()),
         NativeGroup::Text(native) => Ok(Some(text_native(native, args))),
         NativeGroup::Random(native) => Ok(Some(random_native(vm, native, args))),
         NativeGroup::Reflect(native) => reflect_native(vm, native, this, args),
         NativeGroup::State(native) => state_native(vm, native, this, args),
         NativeGroup::Lifetime(native) => lifetime_native(vm, native, this, args),
-        NativeGroup::Placement(native) => placement_native(vm, native, this, args),
+        NativeGroup::Placement(native) => placement_native(vm, native, this, args, source.outputs().pair()),
         NativeGroup::Sound(native) => sound_native(vm, native, this, args),
-        NativeGroup::Platform(native) => platform_native(vm, native, this, args),
-        NativeGroup::Sense(native) => sense_native(vm, native, this, args),
+        NativeGroup::Platform(native) => platform_native(vm, native, source, this, args),
+        NativeGroup::Sense(native) => sense_native(vm, native, this, args, source.outputs()),
         NativeGroup::Mesh(native) => Ok(mesh_native(vm, native, this, args)),
         NativeGroup::Presentation(native) => presentation_native(vm, native, this, args),
         NativeGroup::Canvas(native) => vm.canvas_native(native, this, args),
         NativeGroup::Trace(native) => vm.trace_native(native, this, args),
         NativeGroup::Game(native) => vm.game_native(native, this, args),
         NativeGroup::Util(native) => vm.util_native(native, this, args),
-        NativeGroup::Ai(native) => this.map_or(Ok(Some(Value::Bool(false))), |this| vm.ai_native(native, this, args)),
+        NativeGroup::Ai(native) => this.map_or(Ok(Some(Value::Bool(false))), |this| vm.ai_native(native, this, args, source.outputs().pair())),
         NativeGroup::Move(native) => this.map_or(Ok(None), |this| vm.move_native(native, this, args)),
-        NativeGroup::Nav(native) => this.map_or(Ok(None), |this| vm.nav_native(native, this, args)),
-        NativeGroup::Karma(native) => this.map_or(Ok(None), |this| vm.karma_native(native, this, args)),
-        NativeGroup::HurtRadius(native) => this.map_or(Ok(None), |this| vm.hurt_radius_native(native, this, args)),
+        NativeGroup::Nav(native) => this.map_or(Ok(None), |this| vm.nav_native(native, this, args, source.outputs())),
+        NativeGroup::Karma(native) => this.map_or(Ok(None), |this| vm.karma_native(native, this, args, source.outputs())),
+        NativeGroup::HurtRadius(native) => this.map_or(Ok(None), |this| vm.hurt_radius_native(native, this, args, source.outputs())),
         NativeGroup::Anim(native) => this.map_or(Ok(None), |this| vm.anim_native(native, this, args)),
-        NativeGroup::Actor(native) => this.map_or(Ok(None), |this| vm.actor_native(native, this, args)),
+        NativeGroup::Actor(native) => this.map_or(Ok(None), |this| vm.actor_native(native, this, args, source.outputs())),
         NativeGroup::Bone(native) => Ok(this.and_then(|this| vm.bone_native(native, this, args))),
         NativeGroup::Lod(native) => Ok(this.and_then(|this| vm.lod_native(native, this, args))),
         NativeGroup::KarmaState(native) => Ok(this.and_then(|this| vm.karma_state_native(native, this, args))),
@@ -70,8 +109,8 @@ pub(crate) fn call<L: LoaderRef>(vm: &mut Vm<L>, name: &str, native: Option<Nati
 
 pub(crate) fn iterator_outs(native: Option<Native>) -> &'static [usize] {
     match native {
-        Some(Native::TraceActors) => &[2, 3],
-        _ => &[],
+        Some(Native::TraceActors) => &[1, 2, 3],
+        _ => &[1],
     }
 }
 
@@ -99,8 +138,8 @@ impl ClassFilter {
         self.tested[at] == 2
     }
 
-    fn live(&mut self, store: &ObjectStore, candidates: impl Iterator<Item = ObjectId>, keep: impl Fn(ObjectId) -> bool) -> Vec<Value> {
-        candidates.filter(|&object| self.admits(store, object) && !store.is_deleted(object) && keep(object)).map(|object| Value::Object(Some(object))).collect()
+    fn live(&mut self, store: &ObjectStore, candidates: impl Iterator<Item = ObjectId>) -> Vec<Value> {
+        candidates.filter(|&object| self.admits(store, object) && !store.is_deleted(object)).map(|object| Value::Object(Some(object))).collect()
     }
 }
 
@@ -180,16 +219,15 @@ pub(crate) fn iterate<L: LoaderRef>(vm: &mut Vm<L>, native: group::Iterator, thi
         group::Iterator::DynamicActors => {
             let dynamic = vm.dynamic_actors();
             let start = dynamic.partition_point(|&actor| actor < from);
-            filter.live(&vm.store, dynamic[start..].iter().copied(), |_| true)
+            filter.live(&vm.store, dynamic[start..].iter().copied())
         }
         group::Iterator::AllActors | group::Iterator::ChildActors | group::Iterator::BasedActors | group::Iterator::RadiusActors | group::Iterator::VisibleActors | group::Iterator::ZoneActors => {
-            filter.live(&vm.store, vm.store.actor_ids.range(from..).copied(), |_| true)
+            filter.live(&vm.store, vm.store.actor_ids.range(from..).copied())
         }
         group::Iterator::TouchingActors => Vec::new(),
         group::Iterator::CollidingActors | group::Iterator::VisibleCollidingActors => {
             let (at, radius) = (centre_arg(vm, this, args), float_arg(args, 1));
-            let near = vm.colliders_near([at[0], at[1]], [at[0], at[1]], radius);
-            filter.live(&vm.store, near.into_iter().map(|e| e.actor), |object| vm.store.read_or(object, classes::Actor::bCollideActors, false) && within(&vm.store, at, object, radius))
+            vm.radius_actors(at, radius, |store, actor| filter.admits(store, actor).then_some(Value::Object(Some(actor))))
         }
         group::Iterator::TraceActors => vm.trace_actors_items(this, args),
     };
@@ -390,7 +428,7 @@ mod route_tests {
             if matches!(native, Native::AtEqual_StrStr | Native::ConcatEqual_StrStr) {
                 args[..2].fill(Value::Str("x".into()));
             }
-            if matches!(call(&mut vm, &name, Some(native), None, &mut args), Err(Error::UnknownNative(_))) {
+            if matches!(call(&mut vm, Source::Known(native), None, &mut args), Err(Error::UnknownNative(_))) {
                 unrouted.push(name);
             }
         }

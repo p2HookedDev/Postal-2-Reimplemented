@@ -64,7 +64,7 @@ impl<L: LoaderRef> Vm<L> {
         if function.is_native() {
             let mut values = self.take_args();
             values.extend(args);
-            let (value, params) = self.run(function, this, class, values)?;
+            let (value, params) = self.run(function, this, class, values, crate::interp::NativeOutputs::default())?;
             self.give_args(params);
             return Ok(value);
         }
@@ -84,8 +84,13 @@ impl<L: LoaderRef> Vm<L> {
         this: Option<ObjectId>,
         class: ClassId,
         args: Vec<Value>,
+        outputs: super::NativeOutputs<'_>,
     ) -> Result<(Option<Value>, Vec<Value>), Error> {
-        self.run_with(function, this, class, args, |_, values, k, _| values.get(k).cloned().unwrap_or(Value::Object(None)), Self::run_values)
+        self.run_with(
+            function, this, class, args,
+            |_, values, k, _| values.get(k).cloned().unwrap_or(Value::Object(None)),
+            |vm, function, this, class, args| vm.run_values(function, this, class, args, outputs),
+        )
     }
 
     pub(super) fn take_locals(&mut self, layout: LayoutId) -> Mem {
@@ -242,13 +247,13 @@ impl<L: LoaderRef> Vm<L> {
         result
     }
 
-    fn run_values(&mut self, function: &Arc<Function>, this: Option<ObjectId>, class: ClassId, mut args: Vec<Value>) -> Result<(Option<Value>, Vec<Value>), Error> {
+    fn run_values(&mut self, function: &Arc<Function>, this: Option<ObjectId>, class: ClassId, mut args: Vec<Value>, outputs: super::NativeOutputs<'_>) -> Result<(Option<Value>, Vec<Value>), Error> {
         if let Some(op) = function.fast {
             return Ok((Some(self.operate(op, &mut args).unwrap_or(Value::Int(0))), args));
         }
         if function.is_native() {
             self.count(crate::profiling::Work::NativeCall);
-            let value = match natives::call(self, &function.object_name, function.native_id, this, &mut args) {
+            let value = match natives::call(self, natives::Source::Declared(function, outputs), this, &mut args) {
                 Ok(value) => value,
                 Err(Error::UnknownNative(name)) => {
                     self.report_missing_native(function, &name);

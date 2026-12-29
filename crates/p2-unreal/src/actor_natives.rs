@@ -345,7 +345,7 @@ impl<L: LoaderRef> Vm<L> {
         self.actor_fx.movie_textures.iter().map(|(&texture, &movie)| (texture, movie))
     }
 
-    pub(crate) fn actor_native(&mut self, native: group::Actor, this: ObjectId, args: &mut [Value]) -> Result<Option<Value>, Error> {
+    pub(crate) fn actor_native(&mut self, native: group::Actor, this: ObjectId, args: &mut [Value], mut outputs: crate::interp::NativeOutputs<'_>) -> Result<Option<Value>, Error> {
         let unknown = || Error::unknown_native(native);
         let value = match native {
             group::Actor::AttachActor | group::Actor::DetachActor if self.store.is_a(this, Kind::Projector) => {
@@ -387,7 +387,21 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             group::Actor::GetCameraLocation if self.store.is_a(this, self.script.lookups.class_names.canvas) => {
-                let (location, rotation) = self.camera();
+                outputs.publish(self, 0, Value::Vector(Vector::ZERO));
+                outputs.publish(self, 1, Value::Rotator(Rotator::ZERO));
+                let player = self.store.read_or(this, classes::Canvas::Viewport, None)
+                    .and_then(|viewport| self.store.read_or(viewport, classes::Player::Actor, None));
+                let (_, location, rotation) = if let Some(player) = player {
+                    let start = (None, self.store.vector(player, classes::Actor::Location), self.store.rotator_of(player, classes::Actor::Rotation));
+                    outputs.publish(self, 0, Value::Vector(start.1));
+                    outputs.publish(self, 1, Value::Rotator(start.2));
+                    let view = self.calc_view(player, start)?.unwrap_or(start);
+                    outputs.publish(self, 0, Value::Vector(view.1));
+                    outputs.publish(self, 1, Value::Rotator(view.2));
+                    view
+                } else {
+                    (None, Vector::ZERO, Rotator::ZERO)
+                };
                 set_out(args, 0, Value::Vector(location));
                 set_out(args, 1, Value::Rotator(rotation));
                 return Ok(None);
@@ -414,10 +428,11 @@ impl<L: LoaderRef> Vm<L> {
                     let ini = self.cache_ini(&self.config_value(ConfigFile::System, CORE_SYSTEM, CACHE_PATH_KEY)?)?;
                     ini.section(CACHE_SECTION).iter().filter(|(_, file)| !file.is_empty()).nth(n).cloned()
                 });
-                let (guid, file) = entry.clone().unwrap_or_default();
+                let found = entry.is_some();
+                let (guid, file) = entry.unwrap_or_default();
                 set_out(args, 1, Value::Str(guid.into()));
                 set_out(args, 2, Value::Str(file.into()));
-                Value::Bool(entry.is_some())
+                Value::Bool(found)
             }
             group::Actor::MoveCacheEntry => Value::Bool(self.move_cache_entry(str_arg(args, 0), str_arg(args, 1)).is_some()),
             group::Actor::AddSpawnProperty => {
@@ -681,7 +696,7 @@ mod tests {
 
     #[test]
     fn a_cache_entry_moves_into_our_copies_and_never_changes_the_install() {
-        let root = std::env::temp_dir().join(format!("p2-cache-move-{}", std::process::id()));
+        let root = crate::test_dir::TestDir::new("cache-move");
         let (system, cache, copies) = (root.join("System"), root.join("Cache"), root.join("Copies"));
         for dir in [&system, &cache, &copies] {
             std::fs::create_dir_all(dir).unwrap();
@@ -777,7 +792,7 @@ mod tests {
         });
         vm.store.set(emitter, classes::ParticleEmitter::MaxParticles, Value::Int(10));
         let spawned = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>| {
-            vm.actor_native(group::Actor::SpawnParticle, emitter, &mut [Value::Int(3)]).unwrap();
+            vm.actor_native(group::Actor::SpawnParticle, emitter, &mut [Value::Int(3)], crate::interp::NativeOutputs::default()).unwrap();
             vm.store.read_or(emitter, classes::ParticleEmitter::ActiveParticles, -1)
         };
         assert_eq!(spawned(&mut vm), 0);
@@ -890,25 +905,25 @@ mod tests {
     #[test]
     fn k_mass_and_damping_use_karma_params_only() {
         let (mut vm, actor, params, _) = karma_params_vm("karma-params-mass");
-        let mass = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>| match vm.karma_native(group::Karma::KGetMass, actor, &mut []) {
+        let mass = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>| match vm.karma_native(group::Karma::KGetMass, actor, &mut [], crate::interp::NativeOutputs::default()) {
             Ok(Some(Value::Float(m))) => m,
             _ => f32::NAN,
         };
         vm.store.set(actor, classes::Actor::KParams, Value::Object(Some(params)));
-        vm.karma_native(group::Karma::KSetMass, actor, &mut [Value::Float(-1.0)]).unwrap();
+        vm.karma_native(group::Karma::KSetMass, actor, &mut [Value::Float(-1.0)], crate::interp::NativeOutputs::default()).unwrap();
         assert_eq!(mass(&mut vm), -1.0);
-        vm.karma_native(group::Karma::KSetDampingProps, actor, &mut [Value::Float(0.1), Value::Float(0.2)]).unwrap();
+        vm.karma_native(group::Karma::KSetDampingProps, actor, &mut [Value::Float(0.1), Value::Float(0.2)], crate::interp::NativeOutputs::default()).unwrap();
         let mut out = [Value::Float(0.0), Value::Float(0.0)];
-        vm.karma_native(group::Karma::KGetDampingProps, actor, &mut out).unwrap();
+        vm.karma_native(group::Karma::KGetDampingProps, actor, &mut out, crate::interp::NativeOutputs::default()).unwrap();
         assert!(matches!(out, [Value::Float(a), Value::Float(b)] if a == 0.1 && b == 0.2));
 
         let class = vm.find_class("Fixture", "KarmaParamsCollision").unwrap();
         let collision = vm.new_object(class, None);
         vm.store.set(actor, classes::Actor::KParams, Value::Object(Some(collision)));
-        vm.karma_native(group::Karma::KSetMass, actor, &mut [Value::Float(9.0)]).unwrap();
+        vm.karma_native(group::Karma::KSetMass, actor, &mut [Value::Float(9.0)], crate::interp::NativeOutputs::default()).unwrap();
         assert_eq!(mass(&mut vm), 0.0);
         let mut kept = [Value::Float(7.0), Value::Float(7.0)];
-        vm.karma_native(group::Karma::KGetDampingProps, actor, &mut kept).unwrap();
+        vm.karma_native(group::Karma::KGetDampingProps, actor, &mut kept, crate::interp::NativeOutputs::default()).unwrap();
         assert!(matches!(kept, [Value::Float(a), Value::Float(b)] if a == 7.0 && b == 7.0));
         assert_eq!(vm.store.read_or(params, classes::KarmaParams::KMass, 0.0), -1.0);
     }

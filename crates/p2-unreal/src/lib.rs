@@ -57,6 +57,8 @@ mod stats;
 mod side_packages;
 mod find_spot;
 mod states;
+#[cfg(test)]
+mod test_dir;
 mod travel;
 mod util_natives;
 mod deco_list;
@@ -127,8 +129,12 @@ pub enum Error {
     UnknownNative(String),
     #[error("assertion failed in {function}, line {line}")]
     AssertFailed { function: String, line: u16 },
-    #[error("jump to {0:#x} is not a statement")]
+    #[error("invalid script jump target {0:#x}")]
     BadJump(u16),
+    #[error("context skip of {skip} bytes does not span the {member_size}-byte member")]
+    BadContextSkip { skip: u16, member_size: u32 },
+    #[error("script array length {0} exceeds addressable storage")]
+    ArrayTooLarge(usize),
     #[error("not supported yet: Infinite script recursion ({calls} calls) detected in {}", .chain.join(" <- "))]
     Recursion { calls: u32, chain: Vec<String> },
 }
@@ -199,7 +205,7 @@ pub struct Class {
     per_object_config: bool,
     localized: bool,
     abstract_class: bool,
-    foreign_slots: std::sync::OnceLock<Box<[(u32, u32)]>>,
+    foreign_slots: native::ForeignSlots,
     input_slots: std::sync::OnceLock<Box<[u32]>>,
 }
 
@@ -434,6 +440,7 @@ pub enum SoundPlace {
 
 #[derive(Default)]
 pub(crate) struct Lookups {
+    pub(crate) object_path_key: String,
     pub(crate) members: FxHashMap<(ClassId, PackageId, i32), Option<usize>>,
     pub(crate) names: FxHashMap<(PackageId, usize), NameId>,
     pub(crate) object_consts: FxHashMap<(PackageId, i32), ObjectId>,

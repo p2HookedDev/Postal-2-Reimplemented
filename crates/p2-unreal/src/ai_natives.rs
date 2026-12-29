@@ -1,7 +1,7 @@
 use p2_math::{Rotator, Vector};
 use crate::enums::{ENetMode, EPhysics};
 use crate::native_id::group;
-use crate::natives::{float_arg, object_arg, vec3};
+use crate::natives::{OutputPair, float_arg, object_arg, set_out, vec3};
 use crate::physics::{Bases, gravity_direction, two_wall_adjust};
 use crate::senses::SightCheck;
 use crate::world::trace;
@@ -25,7 +25,7 @@ const PICK_TARGET_REACH_SQUARED: f32 = 4_000_000.0;
 const MAX_NAVIGATION_POINTS: i32 = 100_000;
 
 impl<L: LoaderRef> Vm<L> {
-    pub(crate) fn ai_native(&mut self, native: group::Ai, this: ObjectId, args: &mut [Value]) -> Result<Option<Value>, Error> {
+    pub(crate) fn ai_native(&mut self, native: group::Ai, this: ObjectId, args: &mut [Value], pair: OutputPair) -> Result<Option<Value>, Error> {
         Ok(Some(match native {
             group::Ai::CanSee => Value::Bool(match object_arg(args, 0) {
                 Some(other) => self.see_pawn(this, other, SightCheck::Full),
@@ -48,7 +48,7 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             group::Ai::GetAssistedAimTarget => Value::Object(self.assisted_aim_target(this, vec3(args.first()))),
-            group::Ai::PickAnyTarget => Value::Object(self.pick_any_target(this, args)),
+            group::Ai::PickAnyTarget => Value::Object(self.pick_any_target(this, args, pair)),
         }))
     }
 
@@ -93,9 +93,9 @@ impl<L: LoaderRef> Vm<L> {
         self.line_of_sight_to(controller, other, check)
     }
 
-    fn pick_any_target(&mut self, controller: ObjectId, args: &mut [Value]) -> Option<ObjectId> {
+    fn pick_any_target(&mut self, controller: ObjectId, args: &mut [Value], pair: OutputPair) -> Option<ObjectId> {
         let (fire_dir, start) = (vec3(args.get(2)), vec3(args.get(3)));
-        let (mut best_aim, mut best_distance, mut best) = (float_arg(args, 0), 0.0, None);
+        let mut best = None;
         let targets: Vec<ObjectId> = self.actors().filter(|&actor| !self.store.is_deleted(actor) && self.store.read_or(actor, classes::Actor::bProjTarget, false) && !self.store.is_a(actor, Kind::Pawn)).collect();
         for target in targets {
             let offset = self.store.vector(target, classes::Actor::Location) - start;
@@ -106,13 +106,10 @@ impl<L: LoaderRef> Vm<L> {
             }
             let distance = distance_squared.sqrt();
             let aim = along / distance;
-            if aim > best_aim && self.line_of_sight_to(controller, target, SightCheck::Full) {
-                (best_aim, best_distance, best) = (aim, distance, Some(target));
-            }
-        }
-        if best.is_some() {
-            for (slot, value) in args.iter_mut().zip([best_aim, best_distance]) {
-                *slot = Value::Float(value);
+            if aim > float_arg(args, 0) && self.line_of_sight_to(controller, target, SightCheck::Full) {
+                set_out(args, 0, Value::Float(aim));
+                pair.set_distance(args, distance);
+                best = Some(target);
             }
         }
         best

@@ -1,7 +1,7 @@
 use p2_package::{Loader, Package};
 use p2_script::{Objects, Source};
 use crate::{
-    ClassId, Error, LoaderRef, ObjectId, PropertyBlock, Slot, Value, Vm, interp, native_id, natives,
+    ClassId, Error, LoaderRef, ObjectId, PropertyBlock, Slot, Value, Vm, interp, natives,
     props,
 };
 
@@ -48,23 +48,25 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn export_class(&self, path: &str, wanted: &str) -> Option<Option<String>> {
-        let package = path.split('.').next()?;
-        self.loader.loaded_id(package)?;
-        let by_class = (!wanted.is_empty())
-            .then(|| {
-                std::iter::once(wanted)
-                    .chain(interp::intrinsic_subclasses(wanted))
-                    .find_map(|class| self.loader.loaded_export_by_path_of_class(path, class))
-            })
-            .flatten();
-        Some(by_class.or_else(|| self.loader.loaded_export_by_path(path)).map(|(id, export)| {
-            let pkg = &self.loader.package(id).package;
-            pkg.object_name(pkg.exports[export].class_index).unwrap_or(crate::class_load::CLASS).to_owned()
-        }))
+        let Some((id, first)) = self.loader.loaded_export_by_path(path) else {
+            self.loader.loaded_id(path.split('.').next()?)?;
+            return Some(None);
+        };
+        let pkg = &self.loader.package(id).package;
+        let class_of = |index: usize| pkg.object_name(pkg.exports[index].class_index).unwrap_or(crate::class_load::CLASS);
+        let fallback = class_of(first);
+        let selected = if wanted.is_empty() || fallback.eq_ignore_ascii_case(wanted) {
+            fallback
+        } else {
+            let find = |name| self.loader.loaded_export_by_path_of_class(path, name);
+            find(wanted).or_else(|| interp::intrinsic_subclasses(wanted).into_iter().find_map(find))
+                .map_or(fallback, |(_, index)| class_of(index))
+        };
+        Some(Some(selected.to_owned()))
     }
 
     pub fn call_native(&mut self, name: &str, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
-        natives::call(self, name, native_id::Native::from_name(name), this, args)
+        natives::call(self, natives::Source::Named(name), this, args)
     }
 
     pub fn texture_size(&mut self, texture: ObjectId) -> [i32; 2] {

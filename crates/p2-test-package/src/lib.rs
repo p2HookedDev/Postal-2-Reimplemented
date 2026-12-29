@@ -44,10 +44,20 @@ impl Script {
         self
     }
 
+    pub fn word(mut self, value: u16) -> Self {
+        self.bytes.extend(value.to_le_bytes());
+        self.size += 2;
+        self
+    }
+
     pub fn object(mut self, reference: i32) -> Self {
         compact(&mut self.bytes, reference);
         self.size += 4;
         self
+    }
+
+    pub fn offset(&self) -> u32 {
+        self.size
     }
 
     pub fn label_table(mut self, labels: &[(usize, u32)]) -> Self {
@@ -66,6 +76,7 @@ impl Script {
     }
 }
 
+#[derive(Clone, Copy)]
 pub enum PropertyType {
     Int,
     Float,
@@ -279,8 +290,12 @@ impl PackageBuilder {
     }
 
     pub fn state(&mut self, owner: i32, name: &str) -> i32 {
+        self.derived_state(owner, name, NONE)
+    }
+
+    pub fn derived_state(&mut self, owner: i32, name: &str, parent: i32) -> i32 {
         let class = self.core_class("State");
-        self.declare(class, 0, owner, name, Kind::State)
+        self.declare(class, parent, owner, name, Kind::State)
     }
 
     pub fn script(&mut self, owner: i32, script: Script) {

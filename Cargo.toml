@@ -14,6 +14,7 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/p2HookedDev/Postal-2-Reimplemented"
 
 [workspace.dependencies]
+allocation-counter = "0.8.1"
 memmap2 = "0.9"
 p2-package = { path = "crates/p2-package" }
 p2-assets = { path = "crates/p2-assets" }

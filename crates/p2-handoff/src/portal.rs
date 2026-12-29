@@ -1,9 +1,11 @@
-use p2_math::{Rotator, Vector, units_truncated, unrotate_by};
+use p2_math::{QUARTER_TURN, Rotator, Vector, table_sin, units_truncated, unrotate_by};
 
 pub fn orthogonal_rotation(x: Vector, y: Vector, z: Vector) -> Rotator {
-    let (pitch, yaw) = (units_truncated(x[2].atan2((x[0] * x[0] + x[1] * x[1]).sqrt())), units_truncated(x[1].atan2(x[0])));
-    let unrolled = Rotator::new(pitch, yaw, 0).axes();
-    let roll = units_truncated(z.dot(unrolled[1]).atan2(y.dot(unrolled[1])));
+    let horizontal = f64::from(x.x * x.x + x.y * x.y).sqrt();
+    let pitch = units_truncated(f64::from(x.z).atan2(horizontal));
+    let yaw = units_truncated(f64::from(x.y).atan2(f64::from(x.x)));
+    let right = Vector::new(-table_sin(yaw), table_sin(yaw.wrapping_add(QUARTER_TURN)), 0.0);
+    let roll = units_truncated(f64::from(z.dot(right)).atan2(f64::from(y.dot(right))));
     [pitch, yaw, roll].into()
 }
 

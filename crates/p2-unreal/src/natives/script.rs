@@ -155,7 +155,7 @@ impl<'a> Units<'a> {
     }
 }
 
-fn before_nul(text: &str) -> &str {
+pub(crate) fn before_nul(text: &str) -> &str {
     text.find('\0').map_or(text, |at| &text[..at])
 }
 
@@ -217,8 +217,9 @@ pub(super) fn reflect_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Reflec
             return Ok(None);
         }
         group::Reflect::FindObject => {
-            let class = object_arg(args, 1).map(|class| vm.store.name(vm.store.object(class).name).to_owned()).unwrap_or_default();
-            Value::Object(vm.resolve_name(str_arg(args, 0)).and_then(|path| vm.find_object_by_path(&path, &class)))
+            let filter = crate::config::ObjectFilter::Class(object_arg(args, 1));
+            let path = crate::config::ObjectPath::parse(str_arg(args, 0));
+            Value::Object(vm.find_object_by_path(path, filter))
         }
         group::Reflect::DynamicLoadObject => {
             let (Some(class), Some(path)) = (object_arg(args, 1), vm.resolve_name(str_arg(args, 0))) else { return Ok(Some(Value::Object(None))) };
@@ -546,6 +547,36 @@ mod tests {
         assert_eq!(set(&mut vm, "Items", "(1, 2)"), Some(Value::Array(vec![Value::Int(1), Value::Int(0)])));
         assert_eq!(set(&mut vm, "Items", "(4,5)"), Some(Value::Array(vec![Value::Int(4), Value::Int(5)])));
         assert_eq!(reflect_native(&mut vm, group::Reflect::GetPropertyText, Some(thing), &[s("Items")]).unwrap(), Some(s("(4,5)")));
+    }
+
+    #[test]
+    fn find_object_observes_changed_paths_classes_and_config_values() {
+        let package = "Lookup";
+        let parent = "Parent";
+        let child = "Child";
+        let mut p = PackageBuilder::new(package);
+        let base = p.class(parent, None);
+        p.class(child, Some(base));
+        let mut vm = load(&[p], "find-object-key");
+        let base = vm.find_class(package, parent).unwrap();
+        let sub = vm.find_class(package, child).unwrap();
+        let a = vm.new_object(sub, Some("LongerName"));
+        let b = vm.new_object(base, Some("B"));
+        let [base, sub] = [base, sub].map(|class| Value::Object(Some(vm.class_object(class))));
+        let find = |vm: &mut Vm<_>, path: &str, class: &Value| {
+            reflect_native(vm, group::Reflect::FindObject, None, &[s(path), class.clone()]).unwrap()
+        };
+        let path_a = vm.store.object(a).path.to_ascii_uppercase();
+        let path_b = vm.store.object(b).path.to_ascii_lowercase();
+        assert_eq!(find(&mut vm, &path_a, &base), Some(Value::Object(Some(a))));
+        assert_eq!(find(&mut vm, &path_b, &sub), Some(Value::Object(None)));
+        assert_eq!(find(&mut vm, &path_b, &Value::Object(None)), Some(Value::Object(Some(b))));
+        for (path, expected) in [(path_a, a), (path_b, b)] {
+            let mut user = p2_package::Ini::default();
+            user.set("Options", "Chosen", &path);
+            vm.add_config("User", user);
+            assert_eq!(find(&mut vm, "USR:Options.Chosen", &base), Some(Value::Object(Some(expected))));
+        }
     }
 
     #[test]

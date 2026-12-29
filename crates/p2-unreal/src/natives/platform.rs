@@ -1,7 +1,7 @@
 use crate::native_id::group;
 
 use crate::{Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
-use super::{bool_arg, int_arg, milliseconds_since_2000, name_arg, str_arg};
+use super::{Source, bool_arg, int_arg, milliseconds_since_2000, name_arg, str_arg};
 use crate::classes;
 use crate::config::{ConfigFile, ConfigOf, ENGINE_SECTION};
 use crate::travel::TravelItems;
@@ -221,26 +221,26 @@ const MASTERLESS_INTERACTION: &str = "Attempt to execute a console command throu
 
 const SOCIAL_URLS: [&str; 3] = ["https://www.facebook.com/rwsstudiosllc", "https://twitter.com/RWSstudios", "http://www.runningwithscissors.com/"];
 
-pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Platform, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
+pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Platform, source: Source<'_>, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
     let value = match native {
         group::Platform::ConsoleCommand => {
-            let interaction = this.filter(|&this| vm.store.is_a(this, Kind::Interaction));
-            if interaction.is_some_and(|interaction| vm.store.read_or(interaction, classes::Interaction::Master, None).is_none()) {
-                vm.diagnostics.log.push(MASTERLESS_INTERACTION.to_owned());
-                return Ok(Some(Value::Bool(false)));
+            let command = str_arg(args, 0);
+            if let Some(interaction) = this.filter(|&this| vm.store.is_a(this, Kind::Interaction)) {
+                let Some(master) = vm.store.read_or(interaction, classes::Interaction::Master, None) else {
+                    vm.diagnostics.log.push(MASTERLESS_INTERACTION.to_owned());
+                    return Ok(Some(Value::Bool(false)));
+                };
+                if vm.host.client.master != Some(master) || vm.viewport().is_none() {
+                    return Ok(Some(Value::Bool(false)));
+                }
+                let (answer, handled) = console_command(vm, command, ExecChain::Viewport)?;
+                if !answer.is_empty() {
+                    vm.process_message(&answer, crate::client::LOG_MESSAGE_LIFE)?;
+                }
+                return Ok(Some(Value::Bool(handled)));
             }
-            let chain = match this {
-                Some(actor) if interaction.is_none() && !vm.store.is_a(actor, Kind::PlayerController) => ExecChain::Engine,
-                _ => ExecChain::Viewport,
-            };
-            let (answer, handled) = console_command(vm, str_arg(args, 0), chain)?;
-            if interaction.is_none() {
-                return Ok(Some(Value::Str(answer.into())));
-            }
-            if !answer.is_empty() {
-                vm.process_message(&answer, crate::client::LOG_MESSAGE_LIFE)?;
-            }
-            Value::Bool(handled)
+            let chain = console_chain(vm, source, this);
+            Value::Str(console_command(vm, command, chain)?.0.into())
         }
         group::Platform::IsDemoBuild | group::Platform::PlatformIsSteamDeck | group::Platform::PlatformIsMacOS | group::Platform::PlatformIsUnix | group::Platform::IsSteamBuild => Value::Bool(false),
         group::Platform::SteamOwnsDLC | group::Platform::SteamOwnsGame => Value::Bool(u32::try_from(int_arg(args, 0)).is_ok_and(|app| vm.options.steam_apps.contains(&app))),
@@ -334,6 +334,21 @@ fn suppressed<L: LoaderRef>(vm: &Vm<L>, tag: &str) -> bool {
 enum ExecChain {
     Engine,
     Viewport,
+}
+
+fn console_chain<L: LoaderRef>(vm: &Vm<L>, source: Source<'_>, this: Option<ObjectId>) -> ExecChain {
+    let Some(actor) = this else { return ExecChain::Viewport };
+    if !vm.store.is_a(actor, Kind::PlayerController) || vm.store.read_or(actor, classes::PlayerController::Player, None).is_none() {
+        return ExecChain::Engine;
+    }
+    // A controller can explicitly call the base declaration and bypass its player.
+    if let Source::Declared(f, _) = source {
+        let package = &vm.loader.package(f.package).package;
+        if package.object_name(package.exports[f.export].package_index).is_some_and(|name| name.eq_ignore_ascii_case("Actor")) {
+            return ExecChain::Engine;
+        }
+    }
+    ExecChain::Viewport
 }
 
 #[expect(clippy::too_many_lines, reason = "one arm per console command word of the table")]

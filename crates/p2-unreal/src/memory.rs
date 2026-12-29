@@ -223,6 +223,15 @@ impl MemLayouts {
         (layout.words, layout.heaps)
     }
 
+    pub(crate) fn check_script_length(&self, elem: LayoutId, len: usize) -> Result<(), crate::Error> {
+        let (words, heaps) = self.element_size(elem);
+        let stride = words as usize * size_of::<u32>() + heaps as usize * size_of::<Heap>();
+        if len > i32::MAX as usize / stride.max(1) {
+            return Err(crate::Error::ArrayTooLarge(len));
+        }
+        Ok(())
+    }
+
     pub(crate) fn resize(&self, elem: LayoutId, array: &mut Array, len: usize) {
         let layout = self.get(elem);
         let (words, heaps) = (layout.words as usize, layout.heaps as usize);
@@ -261,9 +270,9 @@ impl MemLayouts {
     }
 
     pub(crate) fn forget(&self, id: LayoutId, mem: &mut Mem, gone: &impl Fn(ObjectId) -> bool) {
-        self.visit_refs(id, mem, &mut |shape, word| {
-            if shape == Shape::Object && object(*word).is_some_and(gone) {
-                *word = 0;
+        self.visit_at(Shape::Struct(id), mem, 0, 0, &mut |shape, words| {
+            if matches!(shape, Shape::Object | Shape::Delegate) && object(words[0]).is_some_and(gone) {
+                words.fill(0);
             }
         });
     }
@@ -292,19 +301,23 @@ impl MemLayouts {
     }
 
     pub(crate) fn visit_refs(&self, id: LayoutId, mem: &mut Mem, f: &mut impl FnMut(Shape, &mut u32)) {
-        self.visit_at(Shape::Struct(id), mem, 0, 0, f);
+        self.visit_at(Shape::Struct(id), mem, 0, 0, &mut |shape, words| {
+            if shape == Shape::Delegate {
+                f(Shape::Object, &mut words[0]);
+                f(Shape::Name, &mut words[1]);
+            } else {
+                f(shape, &mut words[0]);
+            }
+        });
     }
 
-    fn visit_at(&self, shape: Shape, mem: &mut Mem, word: usize, heap: usize, f: &mut impl FnMut(Shape, &mut u32)) {
+    fn visit_at(&self, shape: Shape, mem: &mut Mem, word: usize, heap: usize, f: &mut impl FnMut(Shape, &mut [u32])) {
         match shape {
-            Shape::Object | Shape::Name => {
-                if let Some(slot) = mem.words.get_mut(word) {
-                    f(shape, slot);
+            Shape::Object | Shape::Name | Shape::Delegate => {
+                let width = self.size(shape).0 as usize;
+                if let Some(words) = mem.words.get_mut(word..word + width) {
+                    f(shape, words);
                 }
-            }
-            Shape::Delegate => {
-                self.visit_at(Shape::Object, mem, word, heap, f);
-                self.visit_at(Shape::Name, mem, word + 1, heap, f);
             }
             Shape::Struct(id) | Shape::Fixed(id) => {
                 for field in &self.get(id).fields {
@@ -482,6 +495,24 @@ mod tests {
         layouts.write_field(&owner, &mut mem, Value::Object(Some(ObjectId(4))));
         layouts.forget(id, &mut mem, &|o| o == ObjectId(4));
         assert_eq!(layouts.read_field(&owner, &mem), Value::Object(None));
+    }
+
+    #[test]
+    fn delegate_arrays_remap_both_words_and_clear_only_departing_bindings() {
+        let mut layouts = MemLayouts::default();
+        let fields = vec![field("Listeners", Type::Array(Box::new(Type::Delegate)), 1)];
+        let id = layouts.of(&Arc::new(StructLayout::new("Events".to_owned(), fields, 0, None)));
+        let mut mem = layouts.zero(id);
+        let listeners = layouts.get(id).fields[0];
+        let bound = |actor, name| Value::Delegate { object: Some(ObjectId(actor)), function: NameId(name) };
+        layouts.write_field(&listeners, &mut mem, Value::Array(vec![bound(1, 2), bound(3, 4)]));
+        layouts.visit_refs(id, &mut mem, &mut |shape, word| {
+            *word += if shape == Shape::Object { 10 } else { 20 };
+        });
+        assert_eq!(layouts.read_field(&listeners, &mem), Value::Array(vec![bound(11, 22), bound(13, 24)]));
+        layouts.forget(id, &mut mem, &|id| id == ObjectId(11));
+        let empty = Value::Delegate { object: None, function: NameId::NONE };
+        assert_eq!(layouts.read_field(&listeners, &mem), Value::Array(vec![empty, bound(13, 24)]));
     }
 
     #[test]

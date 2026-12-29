@@ -335,7 +335,7 @@ impl<L: LoaderRef> Vm<L> {
         self.nav_graph.get_or_insert_with(|| read_graph(&self.store, self.level))
     }
 
-    pub(crate) fn nav_native(&mut self, native: group::Nav, this: ObjectId, args: &mut [Value]) -> Result<Option<Value>, Error> {
+    pub(crate) fn nav_native(&mut self, native: group::Nav, this: ObjectId, args: &mut [Value], mut outputs: crate::interp::NativeOutputs<'_>) -> Result<Option<Value>, Error> {
         Ok(Some(match native {
             group::Nav::FindPathToward => {
                 let Some(goal) = object_arg(args, 0) else {
@@ -356,6 +356,7 @@ impl<L: LoaderRef> Vm<L> {
                 let weight = self.find_path_toward(this, pawn, None, Vector::ZERO, Evaluator::Inventory(float_arg(args, 0)), PathReset::Clear)?;
                 if let Some(min_weight) = args.first_mut() {
                     *min_weight = Value::Float(weight);
+                    outputs.publish(self, 0, Value::Float(weight));
                 }
                 Value::Object(if weight > 0.0 { self.set_path(this, pawn, PathGoal::Initial)? } else { None })
             }

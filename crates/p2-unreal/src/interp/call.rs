@@ -1,8 +1,40 @@
 use std::sync::Arc;
 use p2_script::Callee;
+use crate::natives::OutputPair;
+use crate::native_id::{Native, NativeGroup};
 use crate::{ClassId, Error, LoaderRef, NameId, ObjectId, Value, Vm};
 use super::compile::SiteArgs;
-use super::{Caller, Frame, Function, Place, SITE_FUNCTION_MASK, Target, linked, set_link, site_key};
+use super::{Caller, Frame, Function, Place, Target, linked, set_link, site_key};
+
+#[derive(Default)]
+pub(crate) struct NativeOutputs<'a> {
+    frame: Option<&'a mut Frame>,
+    places: &'a [(usize, Place)],
+}
+
+impl NativeOutputs<'_> {
+    pub(crate) fn pair(&self) -> OutputPair {
+        match self.places {
+            [(0, a), (1, b), ..] if a == b => OutputPair::Shared,
+            _ => OutputPair::Distinct,
+        }
+    }
+
+    pub(crate) fn publish<L: LoaderRef>(&mut self, vm: &mut Vm<L>, position: usize, value: Value) {
+        if let Some(frame) = &mut self.frame
+            && let Some((_, place)) = self.places.iter().find(|(slot, _)| *slot == position)
+        {
+            vm.write_place(frame, place, value);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum OutRead {
+    AtArgument,
+    AtInvocation,
+    WriteOnly,
+}
 
 impl<L: LoaderRef> Vm<L> {
     pub(super) fn call_on_stub(&mut self, frame: &Frame, callee: Callee, context: Option<ObjectId>) -> bool {
@@ -27,9 +59,20 @@ impl<L: LoaderRef> Vm<L> {
         false
     }
 
-    fn arg_value(&mut self, frame: &mut Frame, args: &SiteArgs<L>, position: usize, out: bool) -> Result<Option<(Value, Option<Place>)>, Error> {
+    fn arg_value(&mut self, frame: &mut Frame, args: &SiteArgs<L>, position: usize, out: bool, read: OutRead) -> Result<Option<(Value, Option<Place>)>, Error> {
         if out && let Some(target) = args.target(self, frame, position)? {
-            return Ok(Some(self.out_arg(frame, target)));
+            return Ok(Some(match target {
+                Target::Place(place) if self.readable(frame, &place) => {
+                    let value = match read {
+                        OutRead::AtArgument => self.read_place(frame, &place),
+                        OutRead::AtInvocation | OutRead::WriteOnly => Value::Map,
+                    };
+                    (value, Some(place))
+                }
+                Target::Place(place) => (self.read_place(frame, &place), None),
+                Target::Constant(value) => (value, None),
+                Target::Nowhere => (Value::Int(0), None),
+            }));
         }
         Ok(args.value(self, frame, position)?.map(|value| (value, None)))
     }
@@ -49,12 +92,16 @@ impl<L: LoaderRef> Vm<L> {
             && self.in_place_ok()
         {
             let mut values = [Value::Map, Value::Map, Value::Map];
+            let first_out = count != 0 && function.is_out(function.params[0]);
             let mut out = None;
-            for (position, value) in values[..count].iter_mut().enumerate() {
-                let first_out = position == 0 && function.is_out(function.params[0]);
-                if let Some((arg, place)) = self.arg_value(frame, args, position, first_out)? {
-                    (*value, out) = (arg, out.or(place));
-                }
+            if first_out {
+                (values[0], out) = self.arg_value(frame, args, 0, first_out, OutRead::AtInvocation)?.unwrap_or((Value::Map, None));
+            }
+            for (position, value) in values[..count].iter_mut().enumerate().skip(usize::from(first_out)) {
+                *value = args.value(self, frame, position)?.unwrap_or(Value::Map);
+            }
+            if let Some(place) = &out {
+                values[0] = self.read_place(frame, place);
             }
             let value = self.operate(op, &mut values[..count]).unwrap_or(Value::Int(0));
             if let Some(place) = out {
@@ -67,22 +114,53 @@ impl<L: LoaderRef> Vm<L> {
         }
         let mut values = self.take_args();
         let mut outs = self.script.out_pool.pop().unwrap_or_default();
+        let read = match function.native_id {
+            Some(Native::GetAnimParams | Native::GetCacheEntry | Native::GetNextIntDesc | Native::GetNextSkin
+                | Native::KGetDampingProps | Native::KGetInertiaTensor | Native::GetCameraLocation | Native::HurtRadiusEX
+                | Native::StrLen | Native::TextSize | Native::PointToLineDist) => OutRead::WriteOnly,
+            Some(Native::SaveStringToFile | Native::FindBestInventoryPath | Native::SplitStringSingle | Native::Trace | Native::Warp | Native::UnWarp
+                | Native::PickTarget | Native::PickAnyTarget) => OutRead::AtInvocation,
+            Some(id) if function.fast.is_some() || matches!(id.group(), NativeGroup::VectorOut(_)) => OutRead::AtInvocation,
+            _ => OutRead::AtArgument,
+        };
         for (position, &param) in function.params.iter().take(count).enumerate() {
-            let (value, place) = self.arg_value(frame, args, position, function.is_out(param))?.unwrap_or((Value::Map, None));
+            let (value, place) = self.arg_value(frame, args, position, function.is_out(param), read)?.unwrap_or((Value::Map, None));
             if let Some(place) = place {
                 outs.push((position, place));
             }
             values.push(value);
         }
+        if matches!(read, OutRead::AtInvocation) {
+            for (position, place) in &outs {
+                values[*position] = self.read_place(frame, place);
+            }
+        }
         let statements = &frame.function.statements;
         let offset = statements.get(frame.pc + 1).or_else(|| statements.get(frame.pc)).map_or(0, |statement| statement.offset);
         let caller = Caller { this: frame.this, package: frame.function.package, export: frame.function.export, offset };
         let outer = self.script_caller.replace(caller);
-        let result = self.run(function, context, class, values);
+        let live = match function.native_id {
+            Some(Native::GetCameraLocation | Native::KGetDampingProps | Native::HurtRadiusEX | Native::FindBestInventoryPath) => true,
+            Some(Native::PickTarget) => outs.iter().any(|(_, place)| matches!(place.root, super::Root::Instance(id)
+                if Some(id) != context || self.store.is_a(id, crate::Kind::PlayerController))),
+            _ => false,
+        };
+        let outputs = NativeOutputs { frame: live.then_some(frame), places: &outs };
+        let result = self.run(function, context, class, values, outputs);
         self.script_caller = outer;
         let (value, mut params) = result?;
-        for &(position, place) in outs.iter().rev() {
-            if let Some(value) = params.get_mut(position) {
+        if live {
+            // A callback may have changed a destination since the last native write.
+            outs.clear();
+        }
+        // The tensor fills the second vector first. Keep the fallback for unknown declarations.
+        if outs.len() > 1 && (function.native_id == Some(Native::KGetInertiaTensor) || matches!(read, OutRead::AtArgument)) {
+            outs.reverse();
+        }
+        for &(position, place) in &outs {
+            if let Some(value) = params.get_mut(position)
+                && !(matches!(read, OutRead::WriteOnly) && matches!(value, Value::Map))
+            {
                 self.write_place(frame, &place, std::mem::replace(value, Value::Map));
             }
         }
@@ -102,7 +180,7 @@ impl<L: LoaderRef> Vm<L> {
         let mut locals = self.take_locals(function.mem);
         let mut outs = self.script.out_pool.pop().unwrap_or_default();
         for (position, &param) in function.params.iter().take(args.len()).enumerate() {
-            let Some((value, place)) = self.arg_value(frame, args, position, function.is_out(param))? else { continue };
+            let Some((value, place)) = self.arg_value(frame, args, position, function.is_out(param), OutRead::AtArgument)? else { continue };
             if let Some(place) = place {
                 outs.push((param, place));
             }
@@ -122,14 +200,6 @@ impl<L: LoaderRef> Vm<L> {
         self.give_outs(outs);
         self.give_locals(locals);
         Ok(value)
-    }
-
-    pub(super) fn out_arg(&self, frame: &Frame, target: Target) -> (Value, Option<Place>) {
-        match target {
-            Target::Place(place) => (self.read_place(frame, &place), self.readable(frame, &place).then_some(place)),
-            Target::Constant(value) => (value, None),
-            Target::Nowhere => (Value::Int(0), None),
-        }
     }
 
     pub(super) fn delegate_target(
@@ -164,7 +234,7 @@ impl<L: LoaderRef> Vm<L> {
         &mut self,
         frame: &Frame,
         callee: Callee,
-        context: Option<ObjectId>,
+        receiver: Option<ObjectId>,
         class: ClassId,
         link: Option<u32>,
     ) -> Result<Arc<Function>, Error> {
@@ -180,26 +250,12 @@ impl<L: LoaderRef> Vm<L> {
                 Ok(function)
             }
             Callee::Virtual(name) | Callee::Global(name) => {
-                let (receiver, key) = self.dispatch_key(callee, context, class);
-                if let Some(key) = key
-                    && let Some(value) = linked(frame, link)
-                    && value & !SITE_FUNCTION_MASK == key
-                    && let Some(function) = self.table_function(value & SITE_FUNCTION_MASK)
-                {
-                    return Ok(function);
-                }
-                let name = self.package_name(package, name);
+                let name = self.name_const(frame, link, name);
                 let found = match receiver {
                     Some(target) => self.find_object_function_id(target, name)?,
                     None => self.find_function_id(class, name)?,
                 };
-                let function = found.ok_or_else(|| Error::Unsupported(format!("no function {}", self.store.name(name))))?;
-                if let Some(key) = key
-                    && u64::from(function.index) < SITE_FUNCTION_MASK
-                {
-                    set_link(frame, link, key | u64::from(function.index));
-                }
-                Ok(function)
+                found.ok_or_else(|| Error::Unsupported(format!("no function {}", self.store.name(name))))
             }
             Callee::Final(reference) => {
                 if let Some(function) = linked(frame, link).and_then(|index| self.table_function(index)) {

@@ -3,10 +3,10 @@ use crate::physics::Bases;
 use crate::senses::SightCheck;
 use crate::{Encroachment, Error, LoaderRef, NameId, ObjectId, Value, Vm};
 use p2_math::{Rotator, Vector, matrix_to_quat, quat_to_rotator, rotate_by, unrotate_by};
-use super::{bool_arg, float_arg, int_arg, is_struct_value, name_arg, object_arg, rot3, vec3};
+use super::{OutputPair, bool_arg, float_arg, int_arg, is_struct_value, name_arg, object_arg, rot3, vec3};
 use crate::classes;
 
-pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Placement, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
+pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Placement, this: Option<ObjectId>, args: &mut [Value], pair: OutputPair) -> Result<Option<Value>, Error> {
     let value = match native {
         group::Placement::SetLocation => {
             let Some(this) = this else { return Ok(Some(Value::Bool(false))) };
@@ -106,15 +106,9 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Plac
             return Ok(None);
         }
         group::Placement::Warp | group::Placement::UnWarp => {
-            if let Some(this) = this
-                && args.len() >= 3
-            {
+            if let Some(this) = this && args.len() >= 3 {
                 let coords = crate::volumes::coords_of(vm.store.get(this, classes::WarpZoneInfo::WarpCoords).as_ref());
-                let carry = if native == group::Placement::Warp { crate::volumes::warp } else { crate::volumes::carry };
-                let (location, velocity, rotation) = carry(coords, vec3(args.first()), vec3(args.get(1)), rot3(args.get(2)));
-                args[0] = Value::Vector(location);
-                args[1] = Value::Vector(velocity);
-                args[2] = Value::Rotator(rotation);
+                transform_warp(native, coords, args, pair);
             }
             return Ok(None);
         }
@@ -128,7 +122,22 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Plac
     Ok(Some(value))
 }
 
-pub(super) fn sense_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Sense, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
+fn transform_warp(native: group::Placement, coords: [Vector; 4], args: &mut [Value], pair: OutputPair) {
+    let carry = if native == group::Placement::Warp { crate::volumes::warp } else { crate::volumes::carry };
+    let (location, velocity, rotation) = carry(coords, vec3(args.first()), vec3(args.get(1)), rot3(args.get(2)));
+    // Velocity is read after the point has already been transformed in place.
+    let [_, axes @ ..] = coords;
+    let velocity = match pair {
+        OutputPair::Distinct => velocity,
+        OutputPair::Shared if native == group::Placement::Warp => rotate_by(&axes, location),
+        OutputPair::Shared => unrotate_by(&axes, location),
+    };
+    args[0] = Value::Vector(location);
+    args[1] = Value::Vector(velocity);
+    args[2] = Value::Rotator(rotation);
+}
+
+pub(super) fn sense_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Sense, this: Option<ObjectId>, args: &mut [Value], outputs: crate::interp::NativeOutputs<'_>) -> Result<Option<Value>, Error> {
     let value = match native {
         group::Sense::AddController | group::Sense::RemoveController => {
             controller_list(vm, native, this);
@@ -152,7 +161,7 @@ pub(super) fn sense_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Sense, t
             }
             _ => false,
         }),
-        group::Sense::PickTarget => Value::Object(this.and_then(|this| vm.pick_target(this, args))),
+        group::Sense::PickTarget => Value::Object(this.and_then(|this| vm.pick_target(this, args, outputs))),
     };
     Ok(Some(value))
 }
@@ -357,7 +366,7 @@ mod tests {
         vm.store.set(pawn, classes::Actor::Mesh, Value::Object(Some(mesh)));
         vm.store.set(weapon, classes::Actor::bDeleteMe, Value::Bool(true));
         let mut args = [Value::Object(Some(weapon)), Value::Name(vm.intern("weapon_bone"))];
-        assert_eq!(super::placement_native(&mut vm, group::Placement::AttachToBone, Some(pawn), &mut args).unwrap(), Some(Value::Bool(true)));
+        assert_eq!(super::placement_native(&mut vm, group::Placement::AttachToBone, Some(pawn), &mut args, super::OutputPair::Distinct).unwrap(), Some(Value::Bool(true)));
         assert_eq!(vm.store.read_or(weapon, classes::Actor::Base, None), Some(pawn));
     }
 
@@ -370,7 +379,7 @@ mod tests {
         let [prop, mesh] = [(); 2].map(|()| vm.new_object(actor, None));
         let set = |vm: &mut crate::Vm<std::sync::Arc<p2_package::Loader>>, native: group::Placement, value: Value| {
             vm.store.set(prop, classes::Actor::bNetDirty, Value::Bool(false));
-            super::placement_native(vm, native, Some(prop), &mut [value]).unwrap();
+            super::placement_native(vm, native, Some(prop), &mut [value], super::OutputPair::Distinct).unwrap();
             vm.store.read_or(prop, classes::Actor::bNetDirty, false)
         };
         assert!(!set(&mut vm, group::Placement::SetStaticMesh, Value::Object(None)));

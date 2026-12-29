@@ -157,7 +157,7 @@ impl<L: LoaderRef> Vm<L> {
         let collide = cylinder.is_some();
         if collide != self.store.read_or(actor, classes::Emitter::ActorForcesEnabled, false) {
             let native = group::Placement::SetCollision;
-            crate::natives::call(self, &format!("{native:?}"), Some(native.into()), Some(actor), &mut [collide, false, false].map(Value::Bool))?;
+            crate::natives::call(self, crate::natives::Source::Known(native.into()), Some(actor), &mut [collide, false, false].map(Value::Bool))?;
             self.store.set_unstamped(actor, classes::Emitter::ActorForcesEnabled, Value::Bool(collide));
         }
         let Some([radius, height]) = cylinder else { return Ok(()) };
@@ -165,7 +165,7 @@ impl<L: LoaderRef> Vm<L> {
             self.store.set_unstamped(actor, classes::Emitter::EmitterRadius, Value::Float(radius));
             self.store.set_unstamped(actor, classes::Emitter::EmitterHeight, Value::Float(height));
             let native = group::Placement::SetCollisionSize;
-            crate::natives::call(self, &format!("{native:?}"), Some(native.into()), Some(actor), &mut [Value::Float(radius), Value::Float(height)])?;
+            crate::natives::call(self, crate::natives::Source::Known(native.into()), Some(actor), &mut [Value::Float(radius), Value::Float(height)])?;
         }
         Ok(())
     }

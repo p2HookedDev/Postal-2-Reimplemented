@@ -199,7 +199,7 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn calc_view(&mut self, player: ObjectId, start: (Option<ObjectId>, Vector, Rotator)) -> Result<Option<(Option<ObjectId>, Vector, Rotator)>, Error> {
         let Some(function) = self.find_object_function(player, PLAYER_CALC_VIEW)? else { return Ok(None) };
         let Some(class) = self.store.object(player).class else { return Ok(None) };
-        let (_, out) = self.run(&function, Some(player), class, vec![Value::Object(start.0), Value::Vector(start.1), Value::Rotator(start.2)])?;
+        let (_, out) = self.run(&function, Some(player), class, vec![Value::Object(start.0), Value::Vector(start.1), Value::Rotator(start.2)], crate::interp::NativeOutputs::default())?;
         let actor = match out.first() {
             Some(&Value::Object(actor)) => actor,
             _ => None,

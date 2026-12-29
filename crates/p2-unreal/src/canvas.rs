@@ -164,9 +164,14 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn canvas_native(&mut self, native: group::Canvas, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
         if matches!(native, group::Canvas::StrLen | group::Canvas::TextSize | group::Canvas::DrawTextClipped | group::Canvas::DrawText)
-            && let Some(font) = this.and_then(|canvas| self.store.read_or(canvas, classes::Canvas::Font, None))
+            && let Some(canvas) = this
         {
-            self.load_font(font);
+            if let Some(font) = self.store.read_or(canvas, classes::Canvas::Font, None) {
+                self.load_font(font);
+            } else if native == group::Canvas::TextSize {
+                self.diagnostics.log.push("TextSize: No font".to_owned());
+                return Ok(None);
+            }
         }
         if matches!(native, group::Canvas::DrawActor) && this.is_some() {
             return self.draw_actor(args);
@@ -293,9 +298,6 @@ impl Canvas {
                 }
             }
             group::Canvas::TextSize => {
-                if store.read_or(canvas, classes::Canvas::Font, None).is_none() {
-                    return Ok(None);
-                }
                 let size = self.canvas_font(store, canvas, store.read_or(canvas, classes::Canvas::Font, None)).clipped_len(str_arg(args, 0));
                 for (slot, value) in args.iter_mut().skip(1).zip(size) {
                     *slot = Value::Float(value as f32);

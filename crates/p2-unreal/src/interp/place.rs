@@ -48,6 +48,27 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
+    pub(super) fn assignment_place(&mut self, frame: &mut Frame, place: Place) -> Result<Option<Place>, Error> {
+        if place.depth == 0 || self.readable(frame, &place) {
+            return Ok(Some(place));
+        }
+        // Only a direct element assignment grows the array, before evaluating the right operand.
+        if !place.grows {
+            return Ok(None);
+        }
+        let mut parent = place;
+        parent.depth -= 1;
+        let hop = parent.hops[parent.depth as usize];
+        parent.shape = Shape::Array(hop.elem);
+        parent.heap = hop.heap;
+        parent.dim = 1;
+        let Some((memory, array, elem)) = self.array_mut(frame, &parent) else { return Ok(None) };
+        let len = hop.index as usize + 1;
+        memory.check_script_length(elem, len)?;
+        memory.resize(elem, array, len);
+        Ok(Some(place))
+    }
+
     pub(super) fn write_place(&mut self, frame: &mut Frame, place: &Place, value: Value) {
         let span = self.span(place);
         let kind = match place.root {
@@ -55,7 +76,7 @@ impl<L: LoaderRef> Vm<L> {
             Root::Local | Root::Default(_) => Stamp::Written,
         };
         let apply = |memory: &MemLayouts, mem: &mut Mem| {
-            if let Some(mem) = block_mut(memory, mem, place) {
+            if let Some(mem) = block_mut(mem, place) {
                 memory.write(place.shape, place.dim, mem, place.word as usize, place.heap as usize, value);
             }
         };
@@ -81,7 +102,7 @@ impl<L: LoaderRef> Vm<L> {
             Root::Instance(object) => self.store.mem_mut(object, kind)?,
             Root::Default(class) => (&self.store.memory, &mut self.store.classes.get_mut(class.0 as usize)?.defaults),
         };
-        match block_mut(memory, mem, place)?.heap.get_mut(place.heap as usize)? {
+        match block_mut(mem, place)?.heap.get_mut(place.heap as usize)? {
             Heap::Array(array) => Some((memory, array, elem)),
             Heap::Str(_) => None,
         }
@@ -100,21 +121,21 @@ impl<L: LoaderRef> Vm<L> {
             _ if place.dim > 1 => {
                 let index = index.clamp(0, place.dim as i32 - 1) as u32;
                 let (words, heaps) = self.store.memory.size(place.shape);
-                place.word += index * words;
-                place.heap += index * heaps;
+                place.word = place.word.saturating_add(index * words);
+                place.heap = place.heap.saturating_add(index * heaps);
                 place.dim = 1;
                 Target::Place(place)
             }
-            Shape::Array(elem) if (place.depth as usize) < MAX_HOPS && index >= 0 => {
+            Shape::Array(elem) if (place.depth as usize) < MAX_HOPS => {
                 place.hops[place.depth as usize] = Hop { heap: place.heap, index: index as u32, elem };
                 place.depth += 1;
                 let (words, heaps) = self.store.memory.element_size(elem);
                 let field = self.store.memory.get(elem).fields[0];
-                place.word = index as u32 * words;
-                place.heap = index as u32 * heaps;
+                place.word = (index as u32).saturating_mul(words);
+                place.heap = (index as u32).saturating_mul(heaps);
                 place.shape = field.shape;
                 place.dim = field.dim;
-                place.grows = true;
+                place.grows = index >= 0;
                 Target::Place(place)
             }
             _ => Target::Nowhere,
@@ -199,8 +220,8 @@ impl<L: LoaderRef> Vm<L> {
             Target::Place(mut place) => match (place.shape, place.dim) {
                 (Shape::Struct(id), 1) => match self.store.memory.get(id).fields.get(index) {
                     Some(field) => {
-                        place.word += field.word;
-                        place.heap += field.heap;
+                        place.word = place.word.saturating_add(field.word);
+                        place.heap = place.heap.saturating_add(field.heap);
                         place.shape = field.shape;
                         place.dim = field.dim;
                         place.grows = false;

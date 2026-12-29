@@ -148,16 +148,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn fire_hurt_radius(&mut self, emitter: ObjectId, amount: f32, radius: f32, damage_type: Value, line: [Vector; 2], default_size: [f32; 2]) -> Result<(), Error> {
         let centre = self.store.vector(emitter, classes::Actor::Location);
-        let in_reach: Vec<ObjectId> = self
-            .colliders_near([centre[0], centre[1]], [centre[0], centre[1]], radius)
-            .into_iter()
-            .map(|e| e.actor)
-            .filter(|&actor| actor != emitter && !self.store.is_deleted(actor) && self.store.read_or(actor, classes::Actor::bCollideActors, false))
-            .filter(|&actor| {
-                let offset = self.store.vector(actor, classes::Actor::Location) - centre;
-                offset.dot(offset) < radius * radius
-            })
-            .collect();
+        let in_reach = self.radius_actors(centre, radius, |_, actor| (actor != emitter).then_some(actor));
         let instigator = Value::Object(self.store.read_or(emitter, classes::Actor::Instigator, None));
         let damage = Value::Int((amount as i32).max(1));
         for actor in in_reach {

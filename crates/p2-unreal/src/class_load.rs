@@ -128,7 +128,7 @@ impl<L: LoaderRef> Vm<L> {
             per_object_config: class.flags & CLASS_PER_OBJECT_CONFIG != 0,
             localized,
             abstract_class: class.flags & CLASS_ABSTRACT != 0,
-            foreign_slots: std::sync::OnceLock::new(),
+            foreign_slots: native::ForeignSlots::default(),
             input_slots: std::sync::OnceLock::new(),
         });
         self.store.class_ids.insert((package, export), id);
@@ -388,7 +388,7 @@ pub(crate) mod tests {
         assert_eq!(vm.store.object(prop).path, "New.Prop");
         assert!(vm.store.object(prop).class.is_some());
         assert_eq!(user_ref(&mut vm, imports.prop), Some(prop));
-        assert_eq!(vm.find_object_by_path("Old.Prop", ""), None);
+        assert_eq!(vm.find_object_by_path(crate::config::ObjectPath::Literal("Old.Prop"), crate::config::ObjectFilter::Named("")), None);
     }
 
     #[test]

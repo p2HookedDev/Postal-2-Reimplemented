@@ -8,6 +8,8 @@ use crate::profiling::Work;
 use crate::{LoaderRef, ObjectId, Vm};
 use crate::classes;
 
+mod radius;
+
 const CELL: f32 = 256.0;
 const MAX_SPREAD_CELLS: i64 = 256;
 
@@ -71,6 +73,7 @@ impl Grid {
 
 #[derive(Debug, Default)]
 pub(crate) struct CollisionHash {
+    radius: radius::RadiusOrder,
     traced: Grid,
     static_world: Grid,
     placed: FxHashMap<ObjectId, (Layer, Place)>,
@@ -191,7 +194,7 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn collision_hash(&mut self) -> &mut CollisionHash {
         if !self.hash.built {
             let phase = self.profile_start();
-            let mut hash = CollisionHash::default();
+            let mut hash = CollisionHash { radius: std::mem::take(&mut self.hash.radius), ..CollisionHash::default() };
             let read: Vec<_> = self.actors().map(|actor| self.hash_read(actor)).collect();
             self.count_n(Work::HashActor, read.len());
             for (actor, location, reach, layer) in read.into_iter().flatten() {
@@ -213,6 +216,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn relocate(&mut self, actor: ObjectId) {
+        self.hash.radius.relink(actor);
         if !self.hash.built {
             return;
         }

@@ -59,17 +59,17 @@ impl<L: LoaderRef> Vm<L> {
         iteration.next < iteration.items.len()
     }
 
-    pub(super) fn advance(&mut self, code: &compile::Code<L>, frame: &mut Frame, iteration: &mut Iteration, more: Flow, done: Flow) -> Result<Flow, Error> {
+    pub(super) fn advance(&mut self, frame: &mut Frame, mut iteration: Iteration) -> Flow {
         let item = loop {
             if let Some(touching) = &mut iteration.touching {
-                let Some(object) = touching.next(&self.store, &mut iteration.next) else { return self.end_iteration(code, frame, iteration, done) };
+                let Some(object) = touching.next(&self.store, &mut iteration.next) else { return self.end_iteration(frame, &iteration) };
                 break Value::Object(Some(object));
             }
             let Some(item) = iteration.items.get(iteration.next).cloned() else {
-                if self.walk_spawned(iteration) {
+                if self.walk_spawned(&mut iteration) {
                     continue;
                 }
-                return self.end_iteration(code, frame, iteration, done);
+                return self.end_iteration(frame, &iteration);
             };
             iteration.next += 1;
             match item {
@@ -80,31 +80,32 @@ impl<L: LoaderRef> Vm<L> {
             }
         };
         let gone = matches!(&item, Value::Struct(parts) if matches!(parts.first(), Some(&Value::Object(Some(actor))) if self.store.is_deleted(actor)));
-        if gone || matches!(item, Value::Map) {
-            return Ok(more);
-        }
-        let target = |position: usize| iteration.targets.get(position).copied().flatten();
-        match item {
-            Value::Struct(parts) if !iteration.outs.is_empty() => {
-                let targets = std::iter::once(1).chain(iteration.outs.iter().copied()).filter_map(target);
-                for (out, value) in targets.zip(parts) {
-                    code.write(out, self, frame, value)?;
+        if !gone {
+            match item {
+                Value::Struct(parts) => {
+                    for (place, value) in iteration.targets.iter().zip(parts) {
+                        if let Some(place) = place {
+                            self.write_place(frame, place, value);
+                        }
+                    }
+                }
+                Value::Map => {}
+                item => {
+                    if let Some(place) = &iteration.targets[0] {
+                        self.write_place(frame, place, item);
+                    }
                 }
             }
-            item => {
-                if let Some(out) = target(1) {
-                    code.write(out, self, frame, item)?;
-                }
-            }
         }
-        Ok(more)
+        let body = iteration.body;
+        frame.iterators.push(iteration);
+        Flow::Goto(body)
     }
 
-    /// Retail clears the loop variable before each step, so a loop that runs out leaves it at None.
-    fn end_iteration(&mut self, code: &compile::Code<L>, frame: &mut Frame, iteration: &Iteration, done: Flow) -> Result<Flow, Error> {
-        if let Some(out) = iteration.targets.get(1).copied().flatten() {
-            code.write(out, self, frame, Value::Object(None))?;
+    fn end_iteration(&mut self, frame: &mut Frame, iteration: &Iteration) -> Flow {
+        if let Some(place) = &iteration.targets[0] {
+            self.write_place(frame, place, Value::Object(None));
         }
-        Ok(done)
+        Flow::Goto(iteration.end + 1)
     }
 }

@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use p2_math::{Rotator, Vector};
 use p2_package::flags::RF_NATIVE;
@@ -210,13 +211,28 @@ impl<T: Typed> PropertyName for (Field<T>, Field<T>) {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct ForeignSlots([AtomicU64; 4]);
+
+impl Default for ForeignSlots {
+    fn default() -> Self {
+        Self([const { AtomicU64::new(u64::MAX) }; 4])
+    }
+}
+
 fn foreign_slot(class: &Class, (native, own): (u16, u16)) -> Option<usize> {
-    let slots = class.foreign_slots.get_or_init(|| {
-        let lacked = CLASSES.iter().enumerate().filter(|&(at, _)| !class.natives.contains(&(at as u16)));
-        lacked.flat_map(|(at, header)| header.fields.iter().enumerate().filter_map(move |(index, field)| Some((((at as u32) << 16) | index as u32, class.slot_named(field.name)? as u32)))).collect()
-    });
+    let entries = &class.foreign_slots.0;
+    let entry = &entries[usize::from(native ^ own) % entries.len()];
     let key = (u32::from(native) << 16) | u32::from(own);
-    slots.binary_search_by_key(&key, |&(key, _)| key).ok().map(|at| slots[at].1 as usize)
+    let cached = entry.load(Ordering::Relaxed);
+    if (cached >> 32) as u32 == key {
+        let slot = cached as u32;
+        return (slot != u32::MAX).then_some(slot as usize);
+    }
+    let field = CLASSES.get(usize::from(native))?.fields.get(usize::from(own))?;
+    let slot = class.slot_named(field.name);
+    entry.store((u64::from(key) << 32) | slot.map_or(u64::from(u32::MAX), |index| index as u64), Ordering::Relaxed);
+    slot
 }
 
 fn either<T>((first, second): (Field<T>, Field<T>), store: &ObjectStore, class: ClassId) -> Field<T> {
@@ -518,9 +534,14 @@ mod tests {
         loader.load_scripts().unwrap();
         let mut vm = Vm::new(Arc::new(loader));
         let class = vm.find_class("Fixture", "Thing").unwrap();
-        let fields = [(classes::Actor::bDeleteMe.erase(), "bDeleteMe"), (classes::Actor::Tag.erase(), "Tag"), (classes::Actor::Location.erase(), "Location")];
-        for (field, name) in fields {
-            assert_eq!(field.slot_in(&vm.store, class), vm.store.property_index(class, name));
+        for (native, header) in super::CLASSES.iter().enumerate() {
+            for (own, declared) in header.fields.iter().enumerate() {
+                let field = super::Field::<super::Untyped>::new(native as u16, own as u16, declared.word);
+                let expected = vm.store.property_index(class, declared.name);
+                for _ in 0..2 {
+                    assert_eq!(field.slot_in(&vm.store, class), expected, "{}.{}", header.name, declared.name);
+                }
+            }
         }
         assert!(classes::Actor::bDeleteMe.slot_in(&vm.store, class).is_some());
         assert!(classes::Actor::Location.slot_in(&vm.store, class).is_none());

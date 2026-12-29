@@ -9,11 +9,13 @@ use p2_script::{Expr, Statement, StructLayout};
 use p2_math::{Rotator, Vector};
 use rustc_hash::FxHashMap;
 
-use crate::memory::{Heap, LayoutId, Mem, MemLayouts, Shape};
+use crate::memory::{Heap, LayoutId, Mem, Shape};
 use crate::{ClassId, Error, NameId, ObjectId, LoaderRef, Value, Vm, natives};
 
 pub(crate) mod compile;
 mod call;
+pub(crate) use call::NativeOutputs;
+mod context;
 mod eval;
 mod exec;
 mod lookup;
@@ -71,8 +73,7 @@ fn member_of_link(value: u64, class: ClassId) -> Option<Option<usize>> {
     Some((index != NO_MEMBER).then_some(index as usize))
 }
 
-/// Bits of a virtual / global call site's link for the function index (the low ones), the receiver's state key
-/// (next) and its class (the high ones). No part is ever all ones, so a link is never [`UNLINKED`].
+// Cache entries pack class, state and function index from high to low. All ones marks an empty entry.
 const SITE_FUNCTION_BITS: u32 = 24;
 const SITE_STATE_BITS: u32 = 20;
 const SITE_FUNCTION_MASK: u64 = (1 << SITE_FUNCTION_BITS) - 1;
@@ -158,7 +159,7 @@ pub(crate) struct Frame {
     this: Option<ObjectId>,
     class: ClassId,
     pub(crate) locals: Mem,
-    switch: Option<Value>,
+    switch: Option<(u8, Value)>,
     iterators: Vec<Iteration>,
     pc: usize,
 }
@@ -174,8 +175,8 @@ pub(crate) struct Caller {
 struct Iteration {
     items: Vec<Value>,
     next: usize,
-    targets: Arc<[Option<compile::Out>]>,
-    outs: &'static [usize],
+    targets: [Option<Place>; 3],
+    end: usize,
     body: usize,
     walk: Option<ListWalk>,
     sight: Option<natives::ItemSight>,
@@ -191,21 +192,21 @@ struct ListWalk {
 
 const MAX_HOPS: usize = 4;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Root {
     Local,
     Instance(ObjectId),
     Default(ClassId),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Hop {
     heap: u32,
     index: u32,
     elem: LayoutId,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Place {
     root: Root,
     hops: [Hop; MAX_HOPS],
@@ -241,16 +242,11 @@ fn block<'m>(mut mem: &'m Mem, place: &Place) -> Option<&'m Mem> {
     Some(mem)
 }
 
-/// Only `A[i] = x` grows the last dynamic array; `A[i].m = x` out of range is lost, as `DoorMover` relies on.
-fn block_mut<'m>(memory: &MemLayouts, mut mem: &'m mut Mem, place: &Place) -> Option<&'m mut Mem> {
-    let last = place.depth as usize;
-    for (n, hop) in place.hops[..last].iter().enumerate() {
+fn block_mut<'m>(mut mem: &'m mut Mem, place: &Place) -> Option<&'m mut Mem> {
+    for hop in &place.hops[..place.depth as usize] {
         let Some(Heap::Array(array)) = mem.heap.get_mut(hop.heap as usize) else { return None };
         if hop.index >= array.len {
-            if !(place.grows && n + 1 == last) {
-                return None;
-            }
-            memory.resize(hop.elem, array, hop.index as usize + 1);
+            return None;
         }
         mem = &mut array.mem;
     }
@@ -273,7 +269,7 @@ pub(crate) fn int(value: &Value) -> i32 {
         Value::Byte(v) => i32::from(*v),
         Value::Int(v) => *v,
         Value::Bool(v) => i32::from(*v),
-        Value::Float(v) => *v as i32,
+        Value::Float(v) => p2_math::trunc_i32(*v),
         _ => 0,
     }
 }
@@ -335,11 +331,64 @@ fn same_value(left: &Value, right: &Value) -> bool {
     left == right || (*left == typeless && is_zero(right)) || (*right == typeless && is_zero(left))
 }
 
-fn case_matches(switch: &Value, case: &Value) -> bool {
-    match (switch, case) {
-        (Value::Str(a), Value::Str(b)) => a.eq_ignore_ascii_case(b),
-        (&Value::Byte(byte), Value::Byte(_) | Value::Int(_)) => int(case) as u8 == byte,
-        (Value::Int(_), Value::Byte(_) | Value::Int(_)) => int(switch) == int(case),
+// Only descend through word-aligned numeric fields. Values alone cannot recover padding or packed flags.
+fn case_words(remaining: &mut usize, left: &Value, right: &Value) -> Option<bool> {
+    let mut word = |a: u32, b: u32| {
+        let width = (*remaining).min(4);
+        *remaining -= width;
+        a.to_le_bytes()[..width] == b.to_le_bytes()[..width]
+    };
+    match (left, right) {
+        (Value::Int(a), Value::Int(b)) => Some(word(*a as u32, *b as u32)),
+        (Value::Float(a), Value::Float(b)) => Some(word(a.to_bits(), b.to_bits())),
+        (Value::Vector(a), Value::Vector(b)) => {
+            let [a, b] = [*a, *b].map(<[f32; 3]>::from);
+            Some(a.into_iter().zip(b).all(|(a, b)| word(a.to_bits(), b.to_bits())))
+        }
+        (Value::Rotator(a), Value::Rotator(b)) => {
+            let [a, b] = [*a, *b].map(<[i32; 3]>::from);
+            Some(a.into_iter().zip(b).all(|(a, b)| word(a as u32, b as u32)))
+        }
+        (Value::Struct(a), Value::Struct(b)) if a.len() == b.len() => {
+            for (a, b) in a.iter().zip(b) {
+                if *remaining == 0 {
+                    break;
+                }
+                if !case_words(remaining, a, b)? {
+                    return Some(false);
+                }
+            }
+            Some(true)
+        }
+        _ => None,
+    }
+}
+
+fn case_matches(size: u8, switch: &Value, case: &Value) -> bool {
+    let bits = |value: &Value| match value {
+        Value::Float(v) => Some(v.to_bits()),
+        Value::Int(v) => Some(*v as u32),
+        Value::Byte(v) => Some(u32::from(*v)),
+        Value::Bool(v) => Some(u32::from(*v)),
+        _ => None,
+    };
+    let width = usize::from(size);
+    match (size, switch, case) {
+        (0, Value::Str(a), Value::Str(b)) => natives::before_nul(a).eq_ignore_ascii_case(natives::before_nul(b)),
+        (1.., Value::Struct(a), Value::Struct(b)) if width <= a.len() && a.len() == b.len()
+            && a.iter().chain(b).all(|v| matches!(v, Value::Byte(_))) => a[..width] == b[..width],
+        (1.., Value::Vector(_) | Value::Rotator(_) | Value::Struct(_), _) => {
+            let mut remaining = width;
+            match case_words(&mut remaining, switch, case) {
+                Some(false) => false,
+                Some(true) if remaining == 0 => true,
+                _ => same_value(switch, case),
+            }
+        }
+        (1..=4, a, b) => {
+            let (Some(a), Some(b)) = (bits(a), bits(b)) else { return same_value(a, b) };
+            a.to_le_bytes()[..width] == b.to_le_bytes()[..width]
+        }
         _ => same_value(switch, case),
     }
 }
