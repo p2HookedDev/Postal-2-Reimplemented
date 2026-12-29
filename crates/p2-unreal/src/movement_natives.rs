@@ -22,7 +22,7 @@ fn stair_pitch_falling(pitch: i32, first_down: f32, second_down: f32) -> i32 {
 }
 
 fn stair_step(pitch: i32, stair: i32, delta: f32, since_ground_pitch: f32) -> (i32, bool) {
-    let difference = (pitch - stair).abs();
+    let difference = pitch.wrapping_sub(stair).wrapping_abs();
     if difference > 0 && since_ground_pitch > 0.25 {
         let rate = if difference < 1000 { (4000 / difference) as f32 } else { 4.0 };
         let turn = (rate * delta).min(1.0);

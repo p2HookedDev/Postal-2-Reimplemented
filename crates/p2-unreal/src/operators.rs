@@ -141,7 +141,7 @@ fn scalar_operator(native: group::Scalar, args: &[Value], valid: impl Fn(ObjectI
             let mut channels = color(index);
             let scale = float_arg(args, 1 - index);
             for channel in &mut channels[..3] {
-                *channel = (f32::from(*channel) * scale) as i32 as u8;
+                *channel = trunc_i32(f32::from(*channel) * scale) as u8;
             }
             colour(channels)
         }
@@ -317,6 +317,16 @@ mod tests {
 
     fn operate(native: Native, args: &mut [Value]) -> Option<Value> {
         dispatch(native, args, |_| true)
+    }
+
+    #[test]
+    fn extra_string_assignments_return_and_write_the_combined_text() {
+        for (native, expected) in [(Native::ConcatEqual_StrStr, "ab"), (Native::AtEqual_StrStr, "a b")] {
+            let mut args = [Value::Str("a".into()), Value::Str("b".into())];
+            let result = Value::Str(expected.into());
+            assert_eq!(operate(native, &mut args), Some(result.clone()));
+            assert_eq!(args, [result, Value::Str("b".into())]);
+        }
     }
 
     #[test]

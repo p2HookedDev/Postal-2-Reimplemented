@@ -11,6 +11,69 @@ const ENABLE: &str = "Unmute";
 const DISABLE: &str = "Mute";
 
 #[test]
+fn failed_goto_reports_the_caller_receiver_and_both_names() {
+    let (mut p, class, _) = package();
+    p.state(class, OPEN);
+    const TARGET: &str = "Target";
+    let target = p.property(class, TARGET, PropertyType::Object, 0);
+    for (entry, state) in [(JUMP, MISSING), (REDIRECT, OPEN)] {
+        let f = p.function(class, entry, 0);
+        let [state, label] = [state, CONTINUE].map(|s| p.name(s) as i32);
+        p.script(f, Script::new().token(Token::Context).token(Token::InstanceVariable).object(target).word(12).byte(0)
+            .native(113).token(Token::NameConst).object(state).token(Token::NameConst).object(label).token(Token::EndFunctionParms).return_void());
+    }
+    let mut vm = load(&p, "state-diagnostic");
+    let class = vm.find_class(PACKAGE, DOOR).unwrap();
+    let caller = vm.new_object(class, Some("Caller"));
+    let receiver = vm.new_object(class, Some("Receiver"));
+    assert!(vm.store.set(caller, TARGET, Value::Object(Some(receiver))));
+    for mode in [FunctionProfiling::Off, FunctionProfiling::On] {
+        vm.profile_functions(mode);
+        for suppress in ["", "eRRoR"] {
+            let mut config = p2_package::Ini::default();
+            config.set("Core.System", "Suppress", suppress);
+            vm.add_config("System", config);
+            for (entry, state, reason) in [(JUMP, MISSING, "State"), (REDIRECT, OPEN, "Label")] {
+                if entry == REDIRECT {
+                    vm.init_execution(receiver);
+                }
+                let f = vm.find_function(class, entry).unwrap().unwrap();
+                let start = vm.diagnostics.log.len();
+                vm.call(&f, Some(caller), class, []).unwrap();
+                let lines = &vm.diagnostics.log[start..];
+                if suppress.is_empty() {
+                    assert_eq!(lines.len(), 1);
+                    let from = &vm.store.object(caller).path;
+                    let to = &vm.store.object(receiver).path;
+                    assert_eq!(lines[0], format!("Error: Door {from} (Function Fixture.Door.{entry}:0015) Door {to}: GotoState ({state}::Continue) FAILED ({reason} not found)"));
+                } else {
+                    assert!(lines.is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_end_state_redirect_preempts_the_missing_state_error() {
+    let (mut p, class, _) = package();
+    let closed = p.state(class, CLOSED);
+    p.state(class, OPEN);
+    let open = p.name(OPEN) as i32;
+    handler(&mut p, closed, EXIT, Script::new().native(113).token(Token::NameConst).object(open).token(Token::EndFunctionParms));
+    let mut vm = load(&p, "state-redirect-missing");
+    let class = vm.find_class(PACKAGE, DOOR).unwrap();
+    let door = vm.new_object(class, None);
+    vm.init_execution(door);
+    let [closed, open, missing] = [CLOSED, OPEN, MISSING].map(|s| vm.intern(s));
+    vm.goto_state(door, closed, NameId::NONE).unwrap();
+    let start = vm.diagnostics.log.len();
+    vm.goto_state(door, missing, NameId::NONE).unwrap();
+    assert_eq!(vm.state_name(door), open);
+    assert!(vm.diagnostics.log[start..].is_empty());
+}
+
+#[test]
 fn indexed_state_queries_and_probe_changes_follow_the_receiving_frame() {
     let (mut p, class, history) = package();
     let derived = p.class(SLIDING, Some(class));

@@ -11,9 +11,8 @@ pub fn static_mesh_to_meshes(mesh: &StaticMesh) -> Vec<Mesh> {
     mesh.sections
         .iter()
         .map(|s| {
-            let start = usize::from(s.first_index);
-            let end = (start + usize::from(s.num_primitives) * 3).min(mesh.indices.len());
-            let indices = mesh.indices.get(start..end).unwrap_or_default().to_vec();
+            let mut indices = Vec::with_capacity(usize::from(s.num_primitives) * 3);
+            indices.extend(mesh.section_triangles(*s).flatten());
 
             let mut out = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
             out.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions.clone());
@@ -175,6 +174,21 @@ mod tests {
         assert_eq!(positions[0], [1.0, 3.0, 2.0]);
         assert_eq!(out[0].indices().unwrap().iter().collect::<Vec<_>>(), [0, 1, 2]);
         assert_eq!(out[1].indices().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn static_strip_preserves_winding_and_stops_before_the_next_material() {
+        let strip = p2_assets::MeshSection {
+            is_strip: true, first_index: 1, min_vertex_index: 0, max_vertex_index: 4, num_triangles: 3, num_primitives: 3,
+        };
+        let mesh = StaticMesh {
+            positions: vec![[0.0; 3]; 5], normals: vec![[0.0; 3]; 5],
+            sections: vec![strip, p2_assets::MeshSection { is_strip: false, first_index: 6, num_primitives: 1, ..strip }],
+            indices: vec![9, 0, 1, 2, 3, 4, 4, 1, 0], ..StaticMesh::default()
+        };
+        let sections = static_mesh_to_meshes(&mesh);
+        assert_eq!(sections[0].indices().unwrap().iter().collect::<Vec<_>>(), [0, 1, 2, 2, 1, 3, 2, 3, 4]);
+        assert_eq!(sections[1].indices().unwrap().iter().collect::<Vec<_>>(), [4, 1, 0]);
     }
 
     #[test]

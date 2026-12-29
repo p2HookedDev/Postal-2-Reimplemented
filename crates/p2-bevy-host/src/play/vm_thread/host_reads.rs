@@ -340,6 +340,7 @@ mod tests {
 
     struct Window {
         changes: Vec<(ObjectId, ActorSnapshot)>,
+        spawned: Vec<Spawned>,
         natives: Vec<(ObjectId, p2_unreal::native::NativeWords)>,
         read_at: Vec<Option<u64>>,
     }
@@ -356,6 +357,17 @@ mod tests {
             package.property(actor, name, PropertyType::Float, 0);
         }
         package.property(actor, "bOwnerNoSee", PropertyType::Bool, 0);
+        use classes::Actor;
+        for field in [Actor::bHidden, Actor::bStatic, Actor::bCollideActors, Actor::bMovable, Actor::bBlockActors, Actor::bBlockNonZeroExtentTraces] {
+            package.property(actor, field.declared().name, PropertyType::Bool, 0);
+        }
+        for field in [Actor::CollisionRadius, Actor::CollisionHeight, Actor::DrawScale] {
+            package.property(actor, field.declared().name, PropertyType::Float, 0);
+        }
+        package.property(actor, "DrawScale3D", PropertyType::Struct(vector), 0);
+        package.property(actor, "AmbientGlow", PropertyType::Byte, 0);
+        package.property(actor, "DrawType", PropertyType::Byte, 0);
+        package.property(actor, "StaticMesh", PropertyType::Object, 0);
         package.array_property(actor, "Emitters", PropertyType::Object, 0);
         package.property(actor, "Disabled", PropertyType::Bool, 0);
         package.array_property(actor, "Skins", PropertyType::Object, 0);
@@ -393,7 +405,87 @@ mod tests {
             sim.pass_actor(actor, &mut frame);
         }
         let read_at = list.iter().map(|actor| sim.actors.sent.get(actor).map(|sent| sent.read_at)).collect();
-        Window { changes: frame.actor_changes, natives: frame.native_changes, read_at }
+        Window { changes: frame.actor_changes, spawned: frame.kept.spawned, natives: frame.native_changes, read_at }
+    }
+
+    fn read_one(sim: &mut Simulation, actor: ObjectId) -> Window {
+        let photo = photo::PhotoMode::read(&mut sim.vm);
+        sim.begin_reads(photo);
+        pass(sim, Scan::Reduced, &[actor])
+    }
+
+    #[test]
+    fn mesh_flags_blocked_move_keeps_the_committed_pose_in_the_next_host_report() {
+        use classes::Actor;
+        let Fixture { mut sim, class } = fixture("blocked-panel");
+        let [panel, obstacle] = [64.0, 85.0].map(|x| {
+            let id = sim.vm.new_object(class, None);
+            for field in [Actor::bCollideActors, Actor::bBlockActors, Actor::bBlockNonZeroExtentTraces] {
+                assert!(sim.vm.store.set(id, field, Value::Bool(true)));
+            }
+            for field in [Actor::CollisionRadius, Actor::CollisionHeight] {
+                assert!(sim.vm.store.set(id, field, Value::Float(10.0)));
+            }
+            assert!(sim.vm.store.set(id, Actor::Location, Value::Vector([x, 0.0, 0.0].into())));
+            id
+        });
+        let mesh = sim.vm.stub("Props.Blocked", Actor::StaticMesh.declared().name);
+        assert!(sim.vm.store.set(panel, Actor::DrawType, Value::Byte(p2_assets::EDrawType::StaticMesh as u8)));
+        assert!(sim.vm.store.set(panel, Actor::StaticMesh, Value::Object(Some(mesh))));
+        assert!(sim.vm.store.set(panel, Actor::bMovable, Value::Bool(true)));
+        assert!(sim.vm.store.set(panel, Actor::DrawScale, Value::Float(1.0)));
+        assert!(sim.vm.store.set(panel, Actor::DrawScale3D, Value::Vector([1.0; 3].into())));
+        let before = read_one(&mut sim, panel).changes[0].1.location;
+        let movement = "Move";
+        let step = Value::Vector([128.0, 0.0, 0.0].into());
+        assert_eq!(sim.vm.call_native(movement, Some(panel), &mut [step.clone()]).unwrap(), Some(Value::Bool(false)));
+        assert!(sim.vm.store.set(panel, Actor::AmbientGlow, Value::Byte(4)));
+        let report = read_one(&mut sim, panel);
+        assert_eq!(report.changes.len(), 1);
+        let frame = &report.changes[0].1;
+        assert_eq!(frame.location, before);
+        assert_eq!(frame.location, sim.vm.store.location(panel));
+        let model = mesh_actor(&sim.vm, panel).unwrap();
+        let follow = FollowActor { actor: panel, scale: model.scale, pre_pivot: model.pre_pivot, skeletal: None };
+        assert_eq!(follow.transform(frame.location, frame.rotation).translation, Vec3::new(64.0, 0.0, 0.0));
+        assert!(sim.vm.store.set(obstacle, Actor::bBlockActors, Value::Bool(false)));
+        assert_eq!(sim.vm.call_native(movement, Some(panel), &mut [step]).unwrap(), Some(Value::Bool(true)));
+        assert_eq!(read_one(&mut sim, panel).changes[0].1.location.x, 192.0);
+    }
+
+    #[test]
+    fn mesh_flags_reveal_the_latest_hidden_static_mesh_and_keep_it_when_collision_changes() {
+        use classes::Actor;
+        let Fixture { mut sim, class } = fixture("hidden-panel");
+        let actor = sim.vm.new_object(class, None);
+        let first = sim.vm.stub("Props.First", Actor::StaticMesh.declared().name);
+        let replacement = "Props.Second";
+        let second = sim.vm.stub(replacement, Actor::StaticMesh.declared().name);
+        assert!(sim.vm.store.set(actor, Actor::DrawType, Value::Byte(p2_assets::EDrawType::StaticMesh as u8)));
+        assert!(sim.vm.store.set(actor, Actor::StaticMesh, Value::Object(Some(first))));
+        for field in [Actor::bStatic, Actor::bHidden, Actor::bCollideActors] {
+            assert!(sim.vm.store.set(actor, field, Value::Bool(true)));
+        }
+        assert!(matches!(read_one(&mut sim, actor).changes[0].1.seen, Seen::Nowhere));
+        assert!(mesh_actor(&sim.vm, actor).is_none());
+        assert!(sim.vm.store.set(actor, Actor::StaticMesh, Value::Object(Some(second))));
+        assert!(read_one(&mut sim, actor).spawned.iter().all(|report| report.mesh.is_none()));
+        for _ in 0..2 {
+            assert!(sim.vm.store.set(actor, Actor::bHidden, Value::Bool(false)));
+            let visible = read_one(&mut sim, actor);
+            assert!(matches!(visible.changes[0].1.seen, Seen::Everywhere));
+            assert_eq!(visible.spawned.len(), 1);
+            assert_eq!(visible.spawned[0].mesh.as_ref().unwrap().static_mesh, replacement);
+            for enabled in [false, true] {
+                sim.vm.call_native("SetCollision", Some(actor), &mut [Value::Bool(enabled)]).unwrap();
+                assert!(read_one(&mut sim, actor).spawned.is_empty());
+                assert_eq!(mesh_actor(&sim.vm, actor).unwrap().static_mesh, replacement);
+            }
+            assert!(sim.vm.store.set(actor, Actor::bHidden, Value::Bool(true)));
+            let hidden = read_one(&mut sim, actor);
+            assert!(matches!(hidden.changes[0].1.seen, Seen::Nowhere));
+            assert!(hidden.spawned.iter().all(|report| report.mesh.is_none()));
+        }
     }
 
     fn same_pass(fixtures: &mut [Fixture; 2], list: &[ObjectId]) -> Vec<ObjectId> {

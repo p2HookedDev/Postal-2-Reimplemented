@@ -114,6 +114,10 @@ fn measure_terrain_trace() {
 }
 
 impl super::World {
+    pub(crate) fn set_test_materials(&mut self, mesh: ObjectId, package: p2_package::PackageId, materials: [i32; 2]) {
+        self.mesh_materials.insert(mesh, Some((package, Arc::from(materials))));
+    }
+
     pub(crate) fn set_test_mesh<const N: usize>(&mut self, actor: ObjectId, triangles: [[[f32; 3]; 3]; N], slots: [u32; N]) {
         let mesh = MeshCollision::placed(triangles, Vector::ZERO, Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO).with_slots(slots);
         let line = StaticShape { shape: Arc::new(mesh), primitive: Primitive::StaticMesh, owner: actor.0 };
@@ -148,7 +152,7 @@ fn mesh_trace_follows_live_skins_section_materials_and_the_class_default() {
     let skin = vm.stub("Engine.TestSkin", MATERIAL);
     let fallback = vm.load_object(package, default as usize - 1).unwrap();
     let paint = vm.load_object(package, section as usize - 1).unwrap();
-    vm.world.mesh_materials.insert(mesh, Some((package, Arc::from([0, section]))));
+    vm.world.set_test_materials(mesh, package, [0, section]);
     assert!(vm.store.set(actor, classes::Actor::StaticMesh, Value::Object(Some(mesh))));
     for flag in [classes::Actor::bCollideActors, classes::Actor::bBlockZeroExtentTraces] {
         assert!(vm.store.set(actor, flag, Value::Bool(true)));

@@ -312,6 +312,7 @@ fn body_frame(anchor: Vector, axes: [Vector; 2], body: Option<(Vector, Rotator)>
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod feedback;
 
     #[test]
     fn wheel_units_and_dead_band_follow_the_actor_tick() {
@@ -337,7 +338,7 @@ mod tests {
         assert!(near(world.anchor, [1.0, 2.0, 3.0]) && near(world.axes[0], [1.0, 0.0, 0.0]), "{world:?}");
     }
 
-    fn hinge_vm() -> (Vm<std::sync::Arc<p2_package::Loader>>, ObjectId) {
+    fn hinge_vm(tag: &str) -> (Vm<std::sync::Arc<p2_package::Loader>>, ObjectId) {
         use p2_test_package::{PackageBuilder, PropertyType};
         let mut package = PackageBuilder::new("Fixture");
         let actor = package.class("Actor", None);
@@ -348,7 +349,8 @@ mod tests {
         for name in ["KStiffness", "KDamping", "KDesiredAngle", "KDesiredAngVel", "KMaxTorque", "KProportionalGap", "KAltDesiredAngle", "KCurrentAngle"] {
             package.property(hinge, name, PropertyType::Float, 0);
         }
-        let dir = package.write_to_temp("karma-hinge-servo").unwrap();
+        feedback::declare_calls(&mut package, constraint, hinge);
+        let dir = package.write_to_temp(tag).unwrap();
         let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
         loader.load_scripts().unwrap();
         let mut vm = Vm::new(std::sync::Arc::new(loader));
@@ -359,7 +361,7 @@ mod tests {
 
     #[test]
     fn a_hinge_keeps_its_last_motor_under_normal_springy_and_controlled() {
-        let (mut vm, joint) = hinge_vm();
+        let (mut vm, joint) = hinge_vm("karma-hinge-modes");
         for (field, value) in [(classes::KHinge::KDesiredAngVel, 16384.0), (classes::KHinge::KMaxTorque, -2.0), (classes::KHinge::KStiffness, -3.0), (classes::KHinge::KDamping, -4.0)] {
             vm.store.set(joint, field, Value::Float(value));
         }
@@ -452,7 +454,7 @@ mod tests {
 
     #[test]
     fn every_hinge_writes_its_angle_through_whole_turns_and_a_controlled_one_drives_back_toward_the_wanted_angle() {
-        let (mut vm, joint) = hinge_vm();
+        let (mut vm, joint) = hinge_vm("karma-hinge-servo");
         let mut world = p2_physics::World::new(Vector::ZERO);
         let body = world.add_body(&test_body());
         let frame = JointFrame { anchor: Vector::ZERO, axes: [Vector::new(1.0, 0.0, 0.0), Vector::new(0.0, 1.0, 0.0)] };

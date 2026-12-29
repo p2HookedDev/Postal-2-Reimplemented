@@ -44,6 +44,13 @@ pub struct SpawnedActors {
 }
 
 impl SpawnedActors {
+    fn retire_models(&mut self, restyled: &FxHashSet<ObjectId>, shown: &mut [CanvasActor]) {
+        self.spawn_waiting.retain(|waiting| !restyled.contains(&waiting.actor));
+        for call in shown {
+            call.restyled |= restyled.contains(&call.actor);
+        }
+    }
+
     pub fn building(&self) -> bool {
         self.spawn_builds.values().any(|build| !build.task.is_finished()) || self.texture_builds.values().any(|build| !build.task.is_finished())
     }
@@ -239,10 +246,20 @@ impl ModelBuild {
 }
 
 fn static_actor_sections(meshes: &mut Assets<Mesh>, mesh: &Arc<StaticMesh>, sections: &[SectionView], a: &MeshActor) -> (Vec<SectionView>, Option<ActorLit>) {
-    if a.lighting.unlit {
+    let mirrored = crate::actors::mirrored_scale(a.scale);
+    if a.lighting.unlit && !mirrored {
         return (sections.to_vec(), None);
     }
-    (relit_sections(meshes, sections), Some(ActorLit::static_mesh(a.object, Arc::clone(mesh), a.scale, a.pre_pivot)))
+    let copies = relit_sections(meshes, sections);
+    if mirrored {
+        for section in &copies {
+            if let Some(mut copy) = meshes.get_mut(&section.mesh) {
+                copy.invert_winding().ok();
+            }
+        }
+    }
+    let lit = (!a.lighting.unlit).then(|| ActorLit::static_mesh(a.object, Arc::clone(mesh), a.scale, a.pre_pivot));
+    (copies, lit)
 }
 
 fn spawn_actor_model(spawned: SpawnedActor, origin: Vec3, t: &mut SpawnTargets) {
@@ -288,13 +305,29 @@ fn spawn_actor_model(spawned: SpawnedActor, origin: Vec3, t: &mut SpawnTargets) 
     }
 }
 
+fn latest_actor_looks(spawned: &mut [crate::play::Spawned]) -> FxHashSet<ObjectId> {
+    let mut restyled = FxHashSet::default();
+    // Several VM ticks can reach one frame. A later look replaces the model, but never the emitter spawn.
+    for event in spawned.iter_mut().rev() {
+        if restyled.contains(&event.actor) {
+            event.mesh = None;
+            event.skeletal = None;
+            event.sprite = None;
+            event.corona = None;
+        } else if event.restyled {
+            restyled.insert(event.actor);
+        }
+    }
+    restyled
+}
+
 impl Session {
     pub(super) fn update_spawned(&mut self, t: &mut SpawnTargets) {
         self.retexture_particles(t);
         let Some(world) = t.play.world_mut() else { return };
         let budget = if world.presented() { MODEL_TAKE_IN_BUDGET } else { std::time::Duration::from_millis(16) };
         let mut spawned = world.take_spawned();
-        let restyled: FxHashSet<ObjectId> = spawned.iter().filter(|s| s.restyled).map(|s| s.actor).collect();
+        let restyled = latest_actor_looks(&mut spawned);
         if !restyled.is_empty() {
             let roots: bevy::ecs::entity::EntityHashSet = t.actor_models.iter().filter(|(_, model, _)| restyled.contains(&model.0)).map(|(entity, _, _)| entity).collect();
             for &entity in &roots {
@@ -306,12 +339,9 @@ impl Session {
                     t.commands.entity(entity).despawn();
                 }
             }
-            for shown in &mut t.hud.canvas_actors {
-                shown.restyled |= restyled.contains(&shown.actor);
-            }
+            t.spawned.retire_models(&restyled, &mut t.hud.canvas_actors);
             t.animated.0.retain(|item| item.actor.is_none_or(|actor| !restyled.contains(&actor)));
             t.vertex_meshes.0.retain(|item| !restyled.contains(&item.actor));
-            t.spawned.spawn_waiting.retain(|waiting| !restyled.contains(&waiting.actor));
             t.particles.waiting_sprites.retain(|sprite| !restyled.contains(&sprite.object));
             t.particles.waiting_coronas.retain(|corona| !restyled.contains(&corona.object));
         }
@@ -667,6 +697,265 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::mesh::{Indices, Mesh3d, PrimitiveTopology};
+    use p2_unreal::{Value, classes::Actor};
+
+    const COATING: &str = "Paint.Blue";
+    const TEXTURE: &str = "Texture";
+    const PANEL: &str = "Props.Panel";
+
+    fn mesh_fixture(tag: &str) -> (Vm<Arc<Loader>>, ObjectId) {
+        use p2_test_package::{PackageBuilder, PropertyType};
+
+        let package = "MeshChange";
+        let mut p = PackageBuilder::new(package);
+        let vector = p.struct_type("Vector");
+        for axis in ["X", "Y", "Z"] {
+            p.property(vector, axis, PropertyType::Float, 0);
+        }
+        let actor = p.class("Actor", None);
+        p.property(actor, STATIC_MESH_CLASS, PropertyType::Object, 0);
+        p.property(actor, "DrawType", PropertyType::Byte, 0);
+        p.property(actor, "bUnlit", PropertyType::Bool, 0);
+        p.property(actor, "bCollideActors", PropertyType::Bool, 0);
+        let lod = p.struct_type("LodSM");
+        p.property(lod, "Distance", PropertyType::Float, 0);
+        p.property(lod, STATIC_MESH_CLASS, PropertyType::Object, 0);
+        p.array_property(actor, "StaticMeshLOD", PropertyType::Struct(lod), 0);
+        p.property(actor, "DrawScale", PropertyType::Float, 0);
+        p.property(actor, "DrawScale3D", PropertyType::Struct(vector), 0);
+        p.array_property(actor, "Skins", PropertyType::Object, 0);
+        let dir = p.write_to_temp(tag).unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let class = vm.find_class(package, "Actor").unwrap();
+        let actor = vm.new_object(class, None);
+        let skin = vm.stub(COATING, TEXTURE);
+        assert!(vm.store.set(actor, Actor::DrawType, Value::Byte(p2_assets::EDrawType::StaticMesh as u8)));
+        assert!(vm.store.set(actor, Actor::DrawScale, Value::Float(1.0)));
+        assert!(vm.store.set(actor, Actor::DrawScale3D, Value::Vector([-1.0, 1.0, 1.0].into())));
+        assert!(vm.store.set(actor, Actor::Skins, Value::Array(vec![Value::Object(None), Value::Object(Some(skin))])));
+        (vm, actor)
+    }
+
+    fn triangle(meshes: &mut Assets<Mesh>) -> (Handle<Mesh>, Arc<StaticMesh>) {
+        let mut base = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::all());
+        base.insert_indices(Indices::U16(vec![0, 1, 2]));
+        let original = meshes.add(base);
+        let source = Arc::new(StaticMesh { positions: vec![[0.0; 3]; 3], ..StaticMesh::default() });
+        (original, source)
+    }
+
+    fn indices(meshes: &Assets<Mesh>, handle: &Handle<Mesh>) -> Vec<usize> {
+        meshes.get(handle).unwrap().indices().unwrap().iter().collect()
+    }
+
+    #[test]
+    fn mesh_flags_lods_and_sparse_skins_follow_only_the_edited_actor() {
+        let (mut vm, actor) = mesh_fixture("panel-lods");
+        let class = vm.store.object(actor).class.unwrap();
+        let peer = vm.new_object(class, None);
+        let [near, far] = ["Props.Near", "Props.Far"];
+        let [mesh, first, last] = [PANEL, near, far].map(|path| vm.stub(path, STATIC_MESH_CLASS));
+        let original = vm.store.get(actor, Actor::Skins).unwrap();
+        for field in [Actor::DrawType.erase(), Actor::DrawScale.erase(), Actor::DrawScale3D.erase()] {
+            let value = vm.store.get(actor, field).unwrap();
+            assert!(vm.store.set(peer, field, value));
+        }
+        assert!(vm.store.set(peer, Actor::Skins, original.clone()));
+        for id in [actor, peer] {
+            assert!(vm.store.set(id, Actor::StaticMesh, Value::Object(Some(mesh))));
+        }
+        let baseline = crate::actors::actor_look(&vm, peer);
+        let set = "SetLodStaticMesh";
+        for (distance, level) in [(1000.0, first), (500.0, first), (1000.0, last)] {
+            let before = crate::actors::actor_look(&vm, actor);
+            vm.call_native(set, Some(actor), &mut [Value::Float(distance), Value::Object(Some(level))]).unwrap();
+            assert_ne!(before, crate::actors::actor_look(&vm, actor));
+        }
+        let paint = "Paint.Red";
+        let red = vm.stub(paint, TEXTURE);
+        let mut meshes = Assets::<Mesh>::default();
+        let (handle, source) = triangle(&mut meshes);
+        let sections = [SectionView::textured(handle.clone(), None), SectionView::textured(handle.clone(), None)];
+        for (values, slots) in [
+            (original, vec![None, Some(COATING)]),
+            (Value::Array(vec![Value::Object(Some(red))]), vec![Some(paint)]),
+            (Value::Array(Vec::new()), vec![]),
+        ] {
+            assert!(vm.store.set(actor, Actor::Skins, values));
+            let skins: Vec<_> = slots.into_iter().map(|slot| slot.map(|path| SkinMaterial::Path(path.to_owned()))).collect();
+            let look = crate::actors::actor_look(&vm, actor);
+            for enabled in [true, false, true] {
+                vm.call_native("SetCollision", Some(actor), &mut [Value::Bool(enabled)]).unwrap();
+                assert_eq!(vm.store.get(actor, Actor::bCollideActors), Some(Value::Bool(enabled)));
+                assert_eq!(crate::actors::actor_look(&vm, actor), look);
+                assert!(!vm.filtered_from_view(actor, None, p2_unreal::ViewScene::Main, &[]));
+                let models = SpawnedActor::new(actor, mesh_actor(&vm, actor), None);
+                assert_eq!(models.len(), 3);
+                for (distance, path) in [(None, PANEL), (Some(499.0), PANEL), (Some(500.0), near), (Some(1000.0), far), (Some(999.0), near), (Some(0.0), PANEL)] {
+                    let mut visible = models.iter().filter(|model| model.lod.as_ref().unwrap().drawn_at(distance));
+                    let model = visible.next().unwrap();
+                    assert!(visible.next().is_none());
+                    assert_eq!(model.key, static_model_key(path, &skins));
+                    let SpawnedDraw::Static(a) = &model.draw else { panic!() };
+                    assert_eq!(a.scale, [-1.0, 1.0, 1.0].into());
+                    let (drawn, _) = static_actor_sections(&mut meshes, &source, &sections, a);
+                    assert_eq!(drawn.len(), 2);
+                    assert!(drawn.iter().all(|section| indices(&meshes, &section.mesh) == [0, 2, 1]));
+                }
+            }
+            assert_eq!(crate::actors::actor_look(&vm, peer), baseline);
+            assert_eq!(mesh_actor(&vm, peer).unwrap().skins, [None, Some(SkinMaterial::Path(COATING.to_owned()))]);
+            assert_eq!(indices(&meshes, &handle), [0, 1, 2]);
+        }
+        vm.call_native("ClearLodStaticMesh", Some(actor), &mut []).unwrap();
+        let models = SpawnedActor::new(actor, mesh_actor(&vm, actor), None);
+        assert_eq!(models.len(), 1);
+        assert!(models[0].lod.is_none());
+    }
+
+    #[test]
+    fn mesh_flags_multiple_draw_type_changes_only_queue_the_final_model() {
+        let (mut vm, actor) = mesh_fixture("panel-draw-type");
+        let [a, b] = [PANEL, "Props.Replacement"].map(|name| vm.stub(name, STATIC_MESH_CLASS));
+        let draw = p2_assets::EDrawType::StaticMesh as u8;
+        let mut reports = Vec::new();
+        let mut look = crate::actors::actor_look(&vm, actor);
+        for (kind, mesh) in [(draw, a), (0, a), (draw, b), (0, b), (draw, a)] {
+            assert!(vm.store.set(actor, Actor::StaticMesh, Value::Object(Some(mesh))));
+            vm.call_native("SetDrawType", Some(actor), &mut [Value::Byte(kind)]).unwrap();
+            let next = crate::actors::actor_look(&vm, actor);
+            assert_ne!(look, next);
+            look = next;
+            let mesh = mesh_actor(&vm, actor);
+            assert_eq!(mesh.is_some(), kind == draw);
+            reports.push(crate::play::Spawned { actor, mesh, skeletal: None, emitter: None, sprite: None, corona: None, restyled: !reports.is_empty() });
+        }
+        let peer = vm.new_object(vm.store.object(actor).class.unwrap(), None);
+        let mut pending = SpawnedActors::default();
+        for id in [actor, peer] {
+            let mut model = reports[2].mesh.clone().unwrap();
+            model.object = id;
+            pending.spawn_waiting.extend(SpawnedActor::new(id, Some(model), None));
+        }
+        let mut world = bevy::ecs::world::World::new();
+        let mut overlays = [actor, actor, peer].map(|id| CanvasActor { actor: id, call: 0, entity: world.spawn_empty().id(), slot: None, restyled: false });
+        overlays[1].call = 1;
+        let restyled = latest_actor_looks(&mut reports);
+        pending.retire_models(&restyled, &mut overlays);
+        assert_eq!(overlays.map(|overlay| overlay.restyled), [true, true, false]);
+        assert_eq!(pending.spawn_waiting.len(), 1);
+        assert_eq!(pending.spawn_waiting[0].actor, peer);
+        let models: Vec<_> = reports.into_iter().flat_map(|report| SpawnedActor::new(actor, report.mesh, report.skeletal)).collect();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].key, static_model_key(PANEL, &[None, Some(SkinMaterial::Path(COATING.to_owned()))]));
+    }
+
+    #[test]
+    fn live_mesh_scale_updates_existing_lit_and_unlit_sections_without_touching_shared_indices() {
+        use crate::play::StaticSections;
+        use p2_render::lighting::actor_light::Shading;
+        let (mut vm, actor) = mesh_fixture("live-scale");
+        let mesh = vm.stub("Prop", STATIC_MESH_CLASS);
+        assert!(vm.store.set(actor, Actor::StaticMesh, Value::Object(Some(mesh))));
+        let (uniform, axes) = ("SetDrawScale", "SetDrawScale3D");
+        let mut world = bevy::ecs::world::World::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let (original, source) = triangle(&mut meshes);
+        let sections = [SectionView::textured(original.clone(), None)];
+        world.insert_resource(meshes);
+        let mut state = bevy::ecs::system::SystemState::<StaticSections>::new(&mut world);
+        for unlit in [true, false] {
+            assert!(vm.store.set(actor, Actor::bUnlit, Value::Bool(unlit)));
+            assert!(vm.store.set(actor, Actor::DrawScale3D, Value::Vector([1.0; 3].into())));
+            let a = mesh_actor(&vm, actor).unwrap();
+            let (drawn, lit) = static_actor_sections(&mut world.resource_mut::<Assets<Mesh>>(), &source, &sections, &a);
+            assert_eq!(lit.is_none(), unlit);
+            let mut section = world.spawn(Mesh3d(drawn[0].mesh.clone()));
+            if let Some(lit) = lit {
+                section.insert(lit);
+            }
+            let entity = section.id();
+            let mut follow = FollowActor { actor, scale: a.scale, pre_pivot: a.pre_pivot, skeletal: None };
+            let mut was_mirrored = false;
+            for (setter, arg, mirrored) in [
+                (uniform, Value::Float(2.0), false),
+                (axes, Value::Vector([-1.0, 1.0, 1.0].into()), true),
+                (axes, Value::Vector([-1.0, -1.0, 1.0].into()), false),
+                (uniform, Value::Float(-1.0), true),
+                (axes, Value::Vector([1.0; 3].into()), true),
+                (uniform, Value::Float(1.0), false),
+            ] {
+                vm.call_native(setter, Some(actor), &mut [arg]).unwrap();
+                let old = world.get::<Mesh3d>(entity).unwrap().0.id();
+                let previous = follow.scale;
+                follow.scale = crate::actors::actor_scale(&vm, actor);
+                state.get_mut(&mut world).unwrap().resize(entity, previous, &follow);
+                let current = &world.get::<Mesh3d>(entity).unwrap().0;
+                assert_eq!(old != current.id(), mirrored != was_mirrored);
+                was_mirrored = mirrored;
+                let meshes = world.resource::<Assets<Mesh>>();
+                assert_eq!(indices(meshes, current), if mirrored { [0, 2, 1] } else { [0, 1, 2] });
+                assert_eq!(indices(meshes, &original), [0, 1, 2]);
+                if !unlit {
+                    let Shading::Vertices { scale, .. } = &world.get::<ActorLit>(entity).unwrap().shading else { panic!() };
+                    assert_eq!(*scale, follow.scale);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stationary_mesh_swap_keeps_skin_slots_and_mirrors_only_the_actor_copy() {
+        let (mut vm, actor) = mesh_fixture("mesh-change");
+        let mut meshes = Assets::<Mesh>::default();
+        let (original, source) = triangle(&mut meshes);
+        let mut look = crate::actors::actor_look(&vm, actor);
+        let setter = "SetStaticMesh";
+        let report = |mesh, restyled| crate::play::Spawned { actor, mesh, skeletal: None, emitter: None, sprite: None, corona: None, restyled };
+        let mut reports = Vec::new();
+        for (path, count) in [("Props.A", 2), ("Props.B", 1)] {
+            let mesh = vm.stub(path, STATIC_MESH_CLASS);
+            vm.call_native(setter, Some(actor), &mut [Value::Object(Some(mesh))]).unwrap();
+            let next = crate::actors::actor_look(&vm, actor);
+            assert_ne!(look, next);
+            look = next;
+            let mut a = mesh_actor(&vm, actor).unwrap();
+            reports.push(report(Some(a.clone()), !reports.is_empty()));
+            assert_eq!(a.static_mesh, path);
+            assert_eq!(a.skins, [None, Some(SkinMaterial::Path(COATING.to_owned()))]);
+            let sections: Vec<_> = (0..count).map(|i| {
+                let mut section = SectionView::textured(original.clone(), None);
+                section.tint[0] = i as f32;
+                section
+            }).collect();
+            for unlit in [true, false] {
+                a.lighting.unlit = unlit;
+                let (drawn, lit) = static_actor_sections(&mut meshes, &source, &sections, &a);
+                assert_eq!(lit.is_none(), unlit);
+                assert_eq!(drawn.len(), count);
+                for (i, section) in drawn.iter().enumerate() {
+                    assert_eq!(section.tint[0].to_bits(), (i as f32).to_bits());
+                    assert_eq!(indices(&meshes, &section.mesh), [0, 2, 1]);
+                }
+                assert_eq!(indices(&meshes, &original), [0, 1, 2]);
+                a.scale.x = 1.0;
+                let (ordinary, _) = static_actor_sections(&mut meshes, &source, &sections, &a);
+                assert_eq!(indices(&meshes, &ordinary[0].mesh), [0, 1, 2]);
+                a.scale.x = -1.0;
+            }
+        }
+        assert!(latest_actor_looks(&mut reports).contains(&actor));
+        assert!(reports[0].mesh.is_none() && reports[1].mesh.is_some());
+        vm.call_native(setter, Some(actor), &mut [Value::Object(None)]).unwrap();
+        assert_ne!(look, crate::actors::actor_look(&vm, actor));
+        assert!(mesh_actor(&vm, actor).is_none());
+        reports.push(report(mesh_actor(&vm, actor), true));
+        assert!(latest_actor_looks(&mut reports).contains(&actor));
+        assert!(reports.iter().all(|event| event.mesh.is_none()));
+    }
 
     #[test]
     fn a_section_takes_projectors_only_while_its_actor_is_attached() {

@@ -2,6 +2,9 @@ use super::*;
 use crate::FunctionProfiling::{Off, On};
 use crate::classes::{Actor, Controller, Interaction, PlayerController};
 
+mod mesh_flags;
+mod mesh_motion;
+
 const PACKAGE: &str = "Fixture";
 const CLASS: &str = "Thing";
 const ACTOR: &str = "Actor";
@@ -15,7 +18,12 @@ const DELETED: &str = "bDeleteMe";
 const HIT: &str = "Hit";
 const NORMAL: &str = "Normal";
 const SURFACE: &str = "Surface";
+const TEXTURE: &str = "Texture";
+const INPUT: &str = "Input";
 const END: &str = "EndPoint";
+const RAY_END: &str = "End";
+const RAY_START: &str = "Start";
+const CLEAR_RAY: &str = "ClearRay";
 const ALIAS: &str = "Shared";
 const SEPARATE: &str = "Separate";
 const VIEWPORT: &str = "Fixture.Viewport";
@@ -128,7 +136,7 @@ fn console_route_tracks_the_declaration_and_current_player() {
     let name = p.name(CONSOLE) as i32;
     for (entry, token, operand) in [(BASE, Token::FinalFunction, base), (VIRTUAL, Token::VirtualFunction, name)] {
         let f = p.function(class, entry, 0);
-        let input = p.property(f, "Input", PropertyType::Str, CPF_PARM);
+        let input = p.property(f, INPUT, PropertyType::Str, CPF_PARM);
         p.script(f, Script::new().token(Token::Return).token(token).object(operand)
             .token(Token::LocalVariable).object(input).token(Token::EndFunctionParms));
     }
@@ -246,9 +254,7 @@ pub(super) fn trace_target(vm: &mut Vm<Arc<Loader>>, class: ClassId) -> ObjectId
     other
 }
 
-#[test]
-fn trace_writes_location_then_normal_and_clears_stale_outputs() {
-    let (mut p, actor, class, vec) = trace_package();
+fn add_trace_calls(p: &mut PackageBuilder, actor: i32, class: i32, vec: PropertyType) {
     let trace = p.native_function(actor, "Trace", 277);
     for (name, flags) in [(HIT_LOCATION, OUTPUT), (HIT_NORMAL, OUTPUT), ("TraceEnd", CPF_PARM), ("TraceStart", OPTIONAL)] {
         p.property(trace, name, vec, flags);
@@ -258,6 +264,12 @@ fn trace_writes_location_then_normal_and_clears_stale_outputs() {
     p.property(trace, "Material", PropertyType::Object, OPTIONAL | CPF_OUT_PARM);
     p.property(trace, RESULT, PropertyType::Object, CPF_PARM | CPF_RETURN_PARM);
     let [hit, normal, end] = [HIT, NORMAL, END].map(|name| p.property(class, name, vec, 0));
+    let fast = p.native_function(actor, "FastTrace", 548);
+    p.property(fast, RAY_END, vec, CPF_PARM);
+    p.property(fast, RAY_START, vec, OPTIONAL);
+    p.property(fast, RESULT, PropertyType::Bool, CPF_PARM | CPF_RETURN_PARM);
+    let clear = p.function(class, CLEAR_RAY, 0);
+    p.script(clear, Script::new().token(Token::Return).native(548).token(Token::InstanceVariable).object(end).token(Token::EndFunctionParms));
     let surface = p.property(class, SURFACE, PropertyType::Object, 0);
     for (entry, second) in [(ALIAS, hit), (SEPARATE, normal)] {
         let f = p.function(class, entry, 0);
@@ -273,6 +285,12 @@ fn trace_writes_location_then_normal_and_clears_stale_outputs() {
         }
         p.script(f, code.token(Token::EndFunctionParms));
     }
+}
+
+#[test]
+fn trace_writes_location_then_normal_and_clears_stale_outputs() {
+    let (mut p, actor, class, vec) = trace_package();
+    add_trace_calls(&mut p, actor, class, vec);
     let (mut vm, class, this) = fixture(p, "trace-outputs");
     let other = trace_target(&mut vm, class);
     assert!(vm.store.set(this, END, vector(100.0, 0.0, 0.0)));
@@ -300,6 +318,154 @@ fn trace_writes_location_then_normal_and_clears_stale_outputs() {
     }
 }
 
+fn mesh_trace_package() -> (PackageBuilder, i32, i32, PropertyType) {
+    let (mut p, actor, class, vec) = trace_package();
+    add_trace_calls(&mut p, actor, class, vec);
+    p.property(actor, crate::bones::STATIC_MESH, PropertyType::Object, 0);
+    p.property(actor, "DrawScale", PropertyType::Float, 0);
+    p.property(actor, "DrawScale3D", vec, 0);
+    p.property(actor, "PrePivot", vec, 0);
+    p.property(actor, "bNetDirty", PropertyType::Bool, 0);
+    p.property(actor, "bBlockNonZeroExtentTraces", PropertyType::Bool, 0);
+    p.property(actor, "bWorldGeometry", PropertyType::Bool, 0);
+    p.property(actor, "bStatic", PropertyType::Bool, 0);
+    p.array_property(actor, "Skins", PropertyType::Object, 0);
+    (p, actor, class, vec)
+}
+
+fn mesh_setter(p: &mut PackageBuilder, actor: i32, class: i32, native: &str, wrapper: &str, ty: PropertyType) {
+    let setter = p.native_function(actor, native, 0);
+    p.property(setter, "NewValue", ty, CPF_PARM);
+    let entry = p.function(class, wrapper, 0);
+    let input = p.property(entry, INPUT, ty, CPF_PARM);
+    p.script(entry, Script::new().token(Token::FinalFunction).object(setter)
+        .token(Token::LocalVariable).object(input).token(Token::EndFunctionParms).return_void());
+}
+
+fn mesh_wall(vm: &mut Vm<Arc<Loader>>, class: ClassId) -> ObjectId {
+    let wall = vm.new_object(class, None);
+    for flag in [Actor::bWorldGeometry, Actor::bCollideActors, Actor::bBlockZeroExtentTraces, Actor::bBlockNonZeroExtentTraces] {
+        assert!(vm.store.set(wall, flag, Bool(true)));
+    }
+    assert!(vm.store.set(wall, Actor::DrawScale, Float(1.0)));
+    assert!(vm.store.set(wall, Actor::DrawScale3D, vector(1.0, 1.0, 1.0)));
+    wall
+}
+
+#[test]
+fn live_mesh_scale_repositions_offset_line_and_box_shapes_on_the_first_query() {
+    let (mut p, actor, class, vec) = mesh_trace_package();
+    let (uniform, axes) = ("Uniform", "Axes");
+    mesh_setter(&mut p, actor, class, "SetDrawScale", uniform, PropertyType::Float);
+    mesh_setter(&mut p, actor, class, "SetDrawScale3D", axes, vec);
+    let (mut vm, class, caller) = fixture(p, "scale-pivot");
+    let [uniform, axes, trace] = [uniform, axes, SEPARATE].map(|name| vm.find_function(class, name).unwrap().unwrap());
+    let wall = mesh_wall(&mut vm, class);
+    let mesh = vm.stub("Offset", crate::bones::STATIC_MESH);
+    let skin = Object(Some(vm.stub("Paint", TEXTURE)));
+    assert!(vm.store.set(wall, Actor::StaticMesh, Object(Some(mesh))));
+    assert!(vm.store.set(wall, Actor::Skins, Value::Array(vec![skin.clone()])));
+    assert!(vm.store.set(wall, Actor::PrePivot, vector(128.0, 0.0, 0.0)));
+    vm.world.primitives.seed_mesh(mesh, 192.0, 1152.0, 0);
+    let extent = Vector::new(1.0, 1.0, 1.0);
+    for (fixed, mode) in [(false, Off), (false, On), (true, Off), (true, On)] {
+        vm.profile_functions(mode);
+        assert!(vm.store.set(wall, Actor::bStatic, Bool(fixed)));
+        vm.cache_world_shapes(p2_collision::StaticWorld::default());
+        assert_eq!(vm.static_line_cached(wall), fixed);
+        let mut previous = 1.0;
+        let mut replaced = false;
+        for (setter, value, scale) in [
+            (&uniform, Float(1.0), 1.0_f32),
+            (&uniform, Float(2.0), 2.0),
+            (&axes, vector(-1.0, 1.0, 1.0), -2.0),
+            (&axes, vector(-1.0, -1.0, 1.0), -2.0),
+            (&uniform, Float(-1.0), 1.0),
+            (&axes, vector(1.0, 1.0, 1.0), -1.0),
+            (&uniform, Float(1.0), 1.0),
+        ] {
+            assert!(vm.store.set(wall, Actor::bNetDirty, Bool(false)));
+            assert_eq!(vm.call(setter, Some(wall), class, [value.clone()]).unwrap(), None);
+            let stored = if matches!(value, Float(_)) { vm.store.get(wall, Actor::DrawScale) } else { vm.store.get(wall, Actor::DrawScale3D) };
+            assert_eq!(stored, Some(value));
+            assert_eq!(vm.store.get(wall, Actor::bNetDirty), Some(Bool(true)));
+            replaced |= fixed && previous != scale;
+            assert_eq!(vm.static_shape_replaced(wall), replaced);
+            let x = 1024.0 * scale;
+            assert!(vm.store.set(caller, Actor::Location, vector(x, 0.0, 32.0)));
+            assert!(vm.store.set(caller, END, vector(x, 0.0, -32.0)));
+            assert_eq!(vm.call(&trace, Some(caller), class, []).unwrap(), Some(Object(Some(wall))), "fixed {fixed}, line at {x}");
+            assert_eq!(vm.store.get(caller, SURFACE), Some(skin.clone()));
+            let (min, max) = vm.placed_bounds(wall).unwrap();
+            let center = 64.0 * scale;
+            assert_eq!([min.x, max.x], [center - 16.0 * scale.abs(), center + 16.0 * scale.abs()]);
+            let sweep = |vm: &mut Vm<Arc<Loader>>, x| vm.first_world_hit(Vector::new(x, 0.0, 32.0), Vector::new(x, 0.0, -32.0), extent, None);
+            assert!(sweep(&mut vm, center).is_some());
+            assert!(vm.world_encroached(Vector::new(center, 0.0, 0.0), extent, None));
+            if previous != scale {
+                let old = 64.0 * previous;
+                assert!(sweep(&mut vm, old).is_none());
+                assert!(!vm.world_encroached(Vector::new(old, 0.0, 0.0), extent, None));
+                let old = 1024.0 * previous;
+                assert!(vm.first_world_hit(Vector::new(old, 0.0, 32.0), Vector::new(old, 0.0, -32.0), Vector::ZERO, None).is_none());
+            }
+            previous = scale;
+        }
+    }
+}
+
+#[test]
+fn stationary_mesh_swap_updates_the_first_script_trace_and_box_sweep() {
+    let (mut p, actor, class, _) = mesh_trace_package();
+    let swap = "Swap";
+    mesh_setter(&mut p, actor, class, "SetStaticMesh", swap, PropertyType::Object);
+    let (mut vm, class, caller) = fixture(p, "stationary-swap");
+    let wall = mesh_wall(&mut vm, class);
+    let [a, b] = ["A", "B"].map(|name| vm.stub(name, crate::bones::STATIC_MESH));
+    let skins = ["Wood", "Stone"].map(|name| Object(Some(vm.stub(name, TEXTURE))));
+    assert!(vm.store.set(wall, Actor::Skins, Value::Array(skins.to_vec())));
+    vm.world.primitives.seed_mesh(a, 32.0, 32.0, 0);
+    vm.world.primitives.seed_mesh(b, 96.0, 2048.0, 1);
+    let swap = vm.find_function(class, swap).unwrap().unwrap();
+    let trace = vm.find_function(class, SEPARATE).unwrap().unwrap();
+    for (fixed, mode) in [(false, Off), (false, On), (true, Off), (true, On)] {
+        vm.profile_functions(mode);
+        if fixed {
+            assert!(vm.store.set(wall, Actor::bStatic, Bool(true)));
+            assert!(vm.store.set(wall, Actor::StaticMesh, Object(Some(a))));
+            vm.cache_world_shapes(p2_collision::StaticWorld::default());
+            assert!(vm.static_line_cached(wall));
+        }
+        for (mesh, x, slot, box_x) in [(Some(a), 32.0, 0, 32.0), (Some(b), 2048.0, 1, 96.0), (None, 2048.0, 1, 96.0)] {
+            assert_eq!(vm.call(&swap, Some(wall), class, [Object(mesh)]).unwrap(), None);
+            assert_eq!(vm.store.get(wall, Actor::StaticMesh), Some(Object(mesh)));
+            assert_eq!(vm.static_line_cached(wall), fixed && mesh == Some(a));
+            assert_eq!(vm.static_shape_replaced(wall), fixed && mesh != Some(a));
+            let expected = Object(mesh.map(|_| wall));
+            assert!(vm.store.set(caller, Actor::Location, vector(x, 0.0, 32.0)));
+            assert!(vm.store.set(caller, END, vector(x, 0.0, -32.0)));
+            assert_eq!(vm.call(&trace, Some(caller), class, []).unwrap(), Some(expected), "line at {x}");
+            assert_eq!(vm.store.get(caller, SURFACE), Some(if mesh.is_some() { skins[slot].clone() } else { Object(None) }));
+            if mesh == Some(b) {
+                assert!(vm.placed_reach(wall).unwrap() >= x);
+                assert!(vm.placed_bounds(wall).unwrap().1.x < x);
+            }
+            let extent = Vector::new(1.0, 1.0, 1.0);
+            let sweep = |vm: &mut Vm<Arc<Loader>>, x| vm.line_check(Vector::new(x, 0.0, 32.0), Vector::new(x, 0.0, -32.0), extent, None, crate::world::trace::WORLD);
+            assert_eq!(sweep(&mut vm, box_x).first().and_then(|hit| hit.0), mesh.map(|_| wall));
+            if mesh != Some(a) {
+                assert!(sweep(&mut vm, 32.0).is_empty());
+                assert!(vm.first_world_hit(Vector::new(32.0, 0.0, 32.0), Vector::new(32.0, 0.0, -32.0), Vector::ZERO, None).is_none());
+            }
+            if mesh.is_none() {
+                for field in [HIT, NORMAL] {
+                    assert_eq!(vm.store.get(caller, field), Some(Value::Vector(Vector::ZERO)));
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn trace_iterator_overwrites_aliases_only_for_matching_hits_and_clears_the_actor_at_exhaustion() {
     let (mut p, actor, class, vec) = trace_package();
@@ -309,8 +475,8 @@ fn trace_iterator_overwrites_aliases_only_for_matching_hits_and_clears_the_actor
     for name in [HIT_LOCATION, HIT_NORMAL] {
         p.property(each, name, vec, OUTPUT);
     }
-    p.property(each, "End", vec, CPF_PARM);
-    p.property(each, "Start", vec, OPTIONAL);
+    p.property(each, RAY_END, vec, CPF_PARM);
+    p.property(each, RAY_START, vec, OPTIONAL);
     p.property(each, EXTENT, vec, OPTIONAL);
     let current = "Current";
     let seen = "Seen";

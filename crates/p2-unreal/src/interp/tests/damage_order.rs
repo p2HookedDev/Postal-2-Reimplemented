@@ -5,6 +5,9 @@ use crate::classes::Actor;
 use crate::enums::ENetRole;
 use PropertyType as Ty;
 
+const ROLE: &str = "Role";
+const FIRE: &str = "FireHurtRadius";
+const PUDDLE: &str = "FluidPuddle";
 const SOURCE: &str = "Source";
 const REMOVE: &str = "RemoveLater";
 const HISTORY: [&str; 4] = ["Overflow", "First", "Second", "Latest"];
@@ -12,7 +15,8 @@ const BLASTS: [&str; 2] = ["HurtRadius", "HurtRadiusEX"];
 
 fn damage_fixture(tag: &str) -> (Vm<Arc<Loader>>, ClassId, ObjectId) {
     let (mut p, actor, class, spatial) = trace_package();
-    p.property(actor, "Role", Ty::Byte, 0);
+    p.property(actor, ROLE, Ty::Byte, 0);
+    p.class(PUDDLE, Some(class));
     let destroy = p.native_function(actor, "Destroy", 279);
     p.property(destroy, "ReturnValue", Ty::Bool, CPF_PARM | CPF_RETURN_PARM);
     let source = p.property(class, SOURCE, Ty::Object, 0);
@@ -90,9 +94,97 @@ fn fire_damage_keeps_cell_order_after_filtering_by_line_endpoints() {
         victim(&mut vm, class, source, vector(144.0, 0.0, 0.0));
         let high = victim(&mut vm, class, source, end.clone());
         let mut args = [Float(10.0), Float(400.0), Object(None), start, end, Float(8.0), Float(8.0)];
-        assert_eq!(vm.call_native("FireHurtRadius", Some(source), &mut args).unwrap(), None);
+        assert_eq!(vm.call_native(FIRE, Some(source), &mut args).unwrap(), None);
         let seen = HISTORY.map(|field| vm.store.read_or(source, field, None));
         assert_eq!(seen, [None, None, Some(high), Some(low)]);
         assert!(vm.diagnostics.missing_natives.is_empty());
+        vm.store.set(high, REMOVE, Object(Some(low)));
+        for field in HISTORY {
+            vm.store.set(source, field, Object(None));
+        }
+        vm.call_native(FIRE, Some(source), &mut args).unwrap();
+        assert_eq!(HISTORY.map(|field| vm.store.read_or(source, field, None)), [None, None, None, Some(high)]);
+        assert!(vm.store.is_deleted(low));
+    }
+}
+
+const RECEIVED: [&str; 5] = ["Amount", "Credited", "Impact", "Impulse", "TypeSeen"];
+
+fn fire_package() -> (PackageBuilder, i32) {
+    let (mut p, actor, class, spatial) = trace_package();
+    p.property(actor, ROLE, Ty::Byte, 0);
+    let instigator = p.property(actor, "Instigator", Ty::Object, 0);
+    let source = p.property(class, SOURCE, Ty::Object, 0);
+    let (event, params) = radius_outputs::damage_event(&mut p, class, spatial);
+    let mut code = Script::new();
+    for ((name, ty), param) in RECEIVED.into_iter().zip([Ty::Int, Ty::Object, spatial, spatial, Ty::Object]).zip(params) {
+        let field = p.property(class, name, ty, 0);
+        code = code.token(Token::Let).token(Token::InstanceVariable).object(field).token(Token::LocalVariable).object(param);
+    }
+    p.script(event, code.token(Token::Let).context_field(source, instigator, 4)
+        .token(Token::SelfObject).token(Token::Return).token(Token::Nothing));
+    (p, class)
+}
+
+#[test]
+fn fire_damage_reads_each_instigator_after_the_previous_callback() {
+    for mode in [Off, On] {
+        let (mut p, base) = fire_package();
+        let puddle = p.class(PUDDLE, Some(base));
+        let derived = "DerivedPuddle";
+        p.class(derived, Some(puddle));
+        let (mut vm, class, source) = fixture(p, "fire-arguments");
+        vm.profile_functions(mode);
+        let start = vector(32.0, 0.0, 0.0);
+        let end = vector(256.0, 0.0, 0.0);
+        let low = victim(&mut vm, class, source, start.clone());
+        let high = victim(&mut vm, class, source, end.clone());
+        let middle = vector(144.0, 0.0, 0.0);
+        let missed = victim(&mut vm, class, source, middle.clone());
+        let puddle_class = vm.find_class("Fixture", derived).unwrap();
+        let wet = victim(&mut vm, puddle_class, source, middle.clone());
+        let outside = victim(&mut vm, puddle_class, source, vector(400.0, 0.0, 0.0));
+        vm.store.set(source, Actor::Instigator, Object(Some(missed)));
+        vm.store.set(source, Actor::bCollideActors, Bool(true));
+        vm.store.set(source, Actor::CollisionRadius, Float(24.0));
+        vm.store.set(source, Actor::CollisionHeight, Float(10.0));
+        for target in [low, high, wet] {
+            vm.store.set(target, RECEIVED[3], vector(1.0, 2.0, 3.0));
+        }
+        let damage_type = Object(Some(vm.class_object(class)));
+        let mut args = [Float(7.875), Float(400.0), damage_type.clone(), start.clone(), end.clone(), Float(8.0), Float(8.0)];
+        assert_eq!(vm.call_native(FIRE, Some(source), &mut args).unwrap(), None);
+        for (target, credit, at) in [(high, missed, end), (wet, high, middle), (low, wet, start)] {
+            let actual = RECEIVED.map(|field| vm.store.get(target, field).unwrap());
+            assert_eq!(actual, [Int(7), Object(Some(credit)), at, vector(0.0, 0.0, 0.0), damage_type.clone()]);
+        }
+        for skipped in [source, missed, outside] {
+            assert_eq!(vm.store.get(skipped, RECEIVED[0]), Some(Int(0)));
+        }
+        assert_eq!(vm.store.read_or(source, Actor::Instigator, None), Some(low));
+    }
+}
+
+#[test]
+fn fire_damage_without_a_puddle_class_keeps_radius_hits_and_applies_the_minimum() {
+    let (p, _) = fire_package();
+    let (mut vm, class, source) = fixture(p, "fire-missing-class");
+    let middle = victim(&mut vm, class, source, vector(100.0, 0.0, 0.0));
+    for amount in [0.75, -2.0, f32::INFINITY, f32::NAN] {
+        vm.store.set(middle, RECEIVED[0], Int(0));
+        let mut args = [Float(amount), Float(200.0), Object(None), vector(0.0, 0.0, 0.0), vector(180.0, 0.0, 0.0), Float(1.0), Float(1.0)];
+        vm.call_native(FIRE, Some(source), &mut args).unwrap();
+        assert_eq!(vm.store.get(middle, RECEIVED[0]), Some(Int(1)));
+    }
+}
+
+#[test]
+fn fire_contact_includes_radial_tangency_but_excludes_height_and_the_middle() {
+    let (p, _, _, _) = trace_package();
+    let (mut vm, _, source) = fixture(p, "fire-contact");
+    for (x, y, z, hits) in [(0.0, 5.0, 6.99, true), (50.0, -5.0, -6.99, true), (0.0, 5.01, 0.0, false),
+        (50.0, 0.0, 7.0, false), (0.0, 0.0, -7.0, false), (25.0, 0.0, 0.0, false)] {
+        let mut args = [vector(0.0, 0.0, 0.0), vector(50.0, 0.0, 0.0), Float(2.0), Float(3.0), vector(x, y, z), Float(3.0), Float(4.0)];
+        assert_eq!(vm.call_native("ThickLineCylinderCollide", Some(source), &mut args).unwrap(), Some(Bool(hits)));
     }
 }

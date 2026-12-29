@@ -58,6 +58,20 @@ pub struct MeshSection {
     pub num_primitives: u16,
 }
 
+impl StaticMesh {
+    pub fn section_triangles(&self, section: MeshSection) -> impl Iterator<Item = [u16; 3]> + '_ {
+        let indices = self.indices.get(usize::from(section.first_index)..).unwrap_or_default();
+        let step = if section.is_strip { 1 } else { 3 };
+        indices.windows(3).step_by(step).take(usize::from(section.num_primitives)).enumerate().filter_map(move |(i, face)| {
+            let mut corners = [face[0], face[1], face[2]];
+            if section.is_strip && i % 2 == 1 {
+                corners.swap(0, 1);
+            }
+            corners.iter().all(|&index| usize::from(index) < self.positions.len()).then_some(corners)
+        })
+    }
+}
+
 pub fn read_static_mesh(pkg: &Package, file: &[u8], export: &Export) -> Result<StaticMesh, Error> {
     let mut r = pkg.export_reader(file, export)?;
     let properties = read_properties(pkg, &mut r, &STATIC_MESH_LAYOUT)?;
@@ -206,4 +220,21 @@ fn read_mesh_section(r: &mut Reader) -> Result<MeshSection, Error> {
         num_triangles: r.u16()?,
         num_primitives: r.u16()?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_mesh_corners_discard_whole_faces_without_changing_strip_parity() {
+        let mesh = StaticMesh { positions: vec![[0.0; 3]; 3], indices: vec![8, 1, 0, 2, 1, 0, 2], ..StaticMesh::default() };
+        let section = MeshSection {
+            is_strip: false, first_index: 0, min_vertex_index: 0, max_vertex_index: 2, num_triangles: 3, num_primitives: 3,
+        };
+        assert_eq!(mesh.section_triangles(section).collect::<Vec<_>>(), [[2, 1, 0]]);
+        let strip = MeshSection { is_strip: true, ..section };
+        assert_eq!(mesh.section_triangles(strip).collect::<Vec<_>>(), [[0, 1, 2], [0, 2, 1]]);
+        assert_eq!(mesh.section_triangles(MeshSection { first_index: 9, ..strip }).count(), 0);
+    }
 }

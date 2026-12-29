@@ -1,4 +1,4 @@
-use p2_math::Vector;
+use p2_math::{Vector, trunc_i32};
 
 use crate::enums::{EPhysics, EProbe};
 use crate::physics::PawnStep;
@@ -303,7 +303,7 @@ impl<L: LoaderRef> Vm<L> {
 }
 
 fn quantized_acceleration(acceleration: Vector) -> Vector {
-    [0, 1, 2].map(|i| (acceleration[i] * ACCELERATION_STEPS) as i32 as f32 * ACCELERATION_STEP).into()
+    [0, 1, 2].map(|i| trunc_i32(acceleration[i] * ACCELERATION_STEPS) as f32 * ACCELERATION_STEP).into()
 }
 
 fn timer_left(counter: f32, rate: f32) -> f32 {

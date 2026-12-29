@@ -6,13 +6,13 @@ use p2_test_package::{PackageBuilder, PropertyType as Ty};
 
 use super::PosedMesh;
 use crate::Value::{self, Float, Int, Name, Object, Rotator, Vector};
-use crate::classes::Actor;
+use crate::classes::{Actor, Pawn};
 use crate::{NameId, ObjectId, Vm};
 
 mod bounds;
 mod motion;
 
-const PACKAGE: &str = "PoseProbe";
+pub(crate) const PACKAGE: &str = "PoseProbe";
 const CLASS: &str = "Actor";
 const ROOT: &str = "root";
 const TIP: &str = "tip";
@@ -20,20 +20,25 @@ const SOCKET: &str = "socket";
 const MISSING: &str = "absent";
 const SCALE: &str = "SetBoneScale";
 const TURN: &str = "SetBoneRotation";
+const TWIST: &str = "SetTwistLook";
 const SHIFT: &str = "SetBoneLocation";
 const AIM: &str = "SetBoneDirection";
 const COORDS: &str = "GetBoneCoords";
 const ROTATION: &str = "GetBoneRotation";
 const QUARTER: i32 = 16384;
 
-struct Rig {
-    vm: Vm<Arc<Loader>>,
-    actor: ObjectId,
-    mesh: ObjectId,
+pub(crate) struct Rig {
+    pub(crate) vm: Vm<Arc<Loader>>,
+    pub(crate) actor: ObjectId,
+    pub(crate) mesh: ObjectId,
 }
 
 impl Rig {
     fn new(tag: &str) -> Self {
+        Self::with_fields(tag, |_, _, _| {})
+    }
+
+    pub(crate) fn with_fields(tag: &str, declare: impl FnOnce(&mut PackageBuilder, i32, i32)) -> Self {
         let mut p = PackageBuilder::new(PACKAGE);
         let vector = p.struct_type("Vector");
         for field in ["X", "Y", "Z"] {
@@ -47,6 +52,7 @@ impl Rig {
         for field in [Actor::DrawScale3D, Actor::Location, Actor::Acceleration, Actor::Velocity] {
             p.property(class, field.declared().name, Ty::Struct(vector), 0);
         }
+        declare(&mut p, class, vector);
         let dir = p.write_to_temp(tag).unwrap();
         let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
         loader.load_scripts().unwrap();
@@ -76,7 +82,7 @@ impl Rig {
         Self { vm, actor, mesh }
     }
 
-    fn call(&mut self, native: &str, args: &mut [Value]) -> Option<Value> {
+    pub(crate) fn call(&mut self, native: &str, args: &mut [Value]) -> Option<Value> {
         let result = self.vm.call_native(native, Some(self.actor), args).unwrap();
         assert!(self.vm.diagnostics.missing_natives.is_empty());
         result
@@ -117,6 +123,38 @@ fn aliases_move_the_resolved_bone_but_replace_only_the_requested_control() {
     for space in [0, 1, 2] {
         let Some(Rotator(turn)) = rig.call(ROTATION, &mut [Name(socket), Int(space)]) else { panic!() };
         assert!((turn.yaw - QUARTER).abs() <= 1);
+    }
+}
+
+#[test]
+fn torso_look_replaces_script_rotation_and_skips_missing_bones() {
+    let fields = [Pawn::HeadBone, Pawn::SpineBone1, Pawn::SpineBone2];
+    let mut rig = Rig::with_fields("pose-torso", |p, actor, _| {
+        p.property(actor, Pawn::bDoTorsoTwist.declared().name, Ty::Bool, 0);
+        for field in fields {
+            p.property(actor, field.declared().name, Ty::Name, 0);
+        }
+    });
+    let [tip, missing] = [TIP, MISSING].map(|name| rig.vm.intern(name));
+    for field in fields {
+        assert!(rig.vm.store.set(rig.actor, field, Name(missing)));
+    }
+    assert!(rig.vm.store.set(rig.actor, Pawn::HeadBone, Name(tip)));
+    rig.call(TWIST, &mut [Int(0), Int(101)]);
+    assert_eq!(rig.vm.bone_controls(rig.actor).count(), 0);
+    assert!(rig.vm.store.set(rig.actor, Pawn::bDoTorsoTwist, Value::Bool(true)));
+    for (field, yaw) in fields.into_iter().zip([-45, -35, -20]) {
+        assert!(rig.vm.store.set(rig.actor, field, Name(tip)));
+        rig.call(TURN, &mut [Name(tip), Rotator([1, 2, 3].into()), Int(1), Float(0.5)]);
+        for (twist, look, expected) in [(0, 101, yaw), (QUARTER, -101, -yaw), (QUARTER, 0, 0)] {
+            assert_eq!(rig.call(TWIST, &mut [Int(twist), Int(look)]), None);
+            let mut controls = rig.vm.bone_controls(rig.actor);
+            let result = controls.next().unwrap();
+            assert_eq!((result.bone, result.rotation), (tip, [0, expected, 0].into()));
+            assert_eq!((result.space, result.rotation_alpha), (0, 1.0));
+            assert!(controls.next().is_none());
+        }
+        assert!(rig.vm.store.set(rig.actor, field, Name(missing)));
     }
 }
 

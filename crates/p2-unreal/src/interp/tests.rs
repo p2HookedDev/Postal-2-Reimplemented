@@ -13,14 +13,19 @@ mod dispatch;
 mod engine;
 mod inventory;
 mod iterator_outputs;
+mod karma_scalars;
+mod level_lists;
 mod native_inputs;
 mod native_outputs;
 mod outputs;
 mod pure_calls;
 mod radius_outputs;
+mod reach;
+mod registry;
 mod sight_outputs;
 mod surfaces;
 mod switches;
+mod view;
 
 #[test]
 fn empty_context_skips_arguments_and_a_live_receiver_keeps_the_callers_scope() {

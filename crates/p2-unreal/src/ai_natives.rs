@@ -19,7 +19,7 @@ const SLIDE_UP: f32 = 0.5;
 const SLIDE_DOWN: f32 = -0.2;
 const AIM_YAW_DIVISOR: f32 = 15.0;
 const AIM_PITCH_DIVISOR: f32 = 18.0;
-const AIM_RENDERED_SECONDS: f32 = 0.1;
+const AIM_RENDERED_SECONDS: f64 = 0.1;
 const OTHER_ZONE_SIGHT: f32 = 0.04;
 const PICK_TARGET_REACH_SQUARED: f32 = 4_000_000.0;
 
@@ -32,7 +32,10 @@ impl<L: LoaderRef> Vm<L> {
                 Some(other) => self.see_pawn(this, other, SightCheck::Full),
                 None => false,
             }),
-            group::Ai::PickWallAdjust => Value::Bool(self.pick_wall_adjust(this, vec3(args.first()))?),
+            group::Ai::PickWallAdjust => {
+                let Some(pawn) = self.store.read_or(this, classes::Controller::Pawn, None) else { return Ok(None) };
+                Value::Bool(self.pick_wall_adjust(pawn, vec3(args.first()))?)
+            }
             group::Ai::FindPathTowardNearest => {
                 let class = match object_arg(args, 0) {
                     Some(class) => self.class_of_object(class)?,
@@ -120,6 +123,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn assisted_aim_target(&mut self, weapon: ObjectId, start: Vector) -> Option<ObjectId> {
+        use std::ops::Bound::{Excluded, Unbounded};
         let level = self.level?;
         if self.net_mode() != Some(ENetMode::Standalone) {
             return None;
@@ -132,37 +136,33 @@ impl<L: LoaderRef> Vm<L> {
             Some(controller) => self.store.rotator_of(controller, classes::Actor::Rotation),
             None => self.store.rotator_of(instigator, classes::Actor::Rotation),
         };
-        let now = self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0);
-        let aimed: Vec<ObjectId> = self
-            .actors()
-            .filter(|&pawn| {
-                if self.store.is_deleted(pawn)
-                    || !self.store.is_a(pawn, Kind::Pawn)
-                    || now - self.store.read_or(pawn, classes::Actor::LastRenderTime, 0.0) >= AIM_RENDERED_SECONDS
-                    || !matches!(self.store.get(pawn, classes::Pawn::Health), Some(Value::Int(health)) if health > 0)
-                {
-                    return false;
-                }
-                let to = (self.store.vector(pawn, classes::Actor::Location) - start).safe_normal();
-                let target = to.rotation();
-                let yaw_off = to.dot(Rotator::new(target.pitch, view.yaw, 0).vector()).clamp(-1.0, 1.0).acos();
-                let pitch_off = to.dot(Rotator::new(view.pitch, target.yaw, 0).vector()).clamp(-1.0, 1.0).acos();
-                yaw_off < self.store.read_or(pawn, classes::Actor::CollisionRadius, 0.0) * yaw_limit
-                    && pitch_off < self.store.read_or(pawn, classes::Actor::CollisionHeight, 0.0) * pitch_limit
-            })
-            .collect();
-        for pawn in aimed {
+        let mut from = Unbounded;
+        while let Some((pawn, location)) = self.store.actor_ids.range((from, Unbounded)).find_map(|&pawn| {
+            let eligible = self.store.is_a(pawn, Kind::Pawn) && !self.store.is_deleted(pawn)
+                && self.render_age(pawn) < AIM_RENDERED_SECONDS && self.store.read_or(pawn, classes::Pawn::Health, 0) > 0;
+            if !eligible {
+                return None;
+            }
             let location = self.store.vector(pawn, classes::Actor::Location);
+            let offset = location - start;
+            let target = offset.rotation();
+            let to = offset.safe_normal();
+            let yaw_off = to.dot(Rotator::new(target.pitch, view.yaw, 0).vector()).clamp(-1.0, 1.0).acos();
+            let pitch_off = to.dot(Rotator::new(view.pitch, target.yaw, 0).vector()).clamp(-1.0, 1.0).acos();
+            (yaw_off < self.store.read_or(pawn, classes::Actor::CollisionRadius, 0.0) * yaw_limit
+                && pitch_off < self.store.read_or(pawn, classes::Actor::CollisionHeight, 0.0) * pitch_limit).then_some((pawn, location))
+        }) {
             if !self.any_hit(start, location, Vector::ZERO, Some(weapon), trace::WORLD) {
                 return Some(pawn);
             }
+            from = Excluded(pawn);
         }
         None
     }
 
-    pub(crate) fn pick_wall_adjust(&mut self, controller: ObjectId, hit_normal: Vector) -> Result<bool, Error> {
+    pub(crate) fn pick_wall_adjust(&mut self, pawn: ObjectId, hit_normal: Vector) -> Result<bool, Error> {
         const JUMP_HEIGHT: f32 = 96.0;
-        let Some(pawn) = self.store.read_or(controller, classes::Controller::Pawn, None) else { return Ok(false) };
+        let Some(controller) = self.store.read_or(pawn, classes::Pawn::Controller, None) else { return Ok(false) };
         let physics = self.store.physics_of(pawn);
         match physics {
             Some(EPhysics::Falling) => return Ok(false),

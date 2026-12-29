@@ -57,20 +57,35 @@ impl<L: LoaderRef> Vm<L> {
         let statics = StaticWorld::new(model, zone_actors, self.level.map(|level| level.0))
             .with_terrains(terrains, |zone| self.store.read_or(ObjectId(zone), classes::ZoneInfo::bTerrainZone, false));
         self.world = World { map: Some(map), ..World::default() };
+        self.cache_world_shapes(statics);
+    }
+
+    pub(crate) fn cache_world_shapes(&mut self, statics: StaticWorld) {
         self.hash = crate::hash::CollisionHash::default();
+        self.world.static_actors.clear();
+        self.world.moving_geometry.clear();
         let (mut lines, mut boxes, mut cylinders) = (Vec::new(), Vec::new(), Vec::new());
         let actors: Vec<_> = self.actors().collect();
         for actor in actors {
             if self.store.is_deleted(actor) {
                 continue;
             }
-            let world_geometry = [classes::Actor::bStatic, classes::Actor::bWorldGeometry, classes::Actor::bCollideActors].into_iter().all(|f| self.store.read_or(actor, f, false));
-            if !world_geometry || self.is_class_blocker(actor) {
-                let moving = !self.store.read_or(actor, classes::Actor::bStatic, false);
-                if moving && (self.store.is_a(actor, Kind::Mover) || self.store.read_or(actor, classes::Actor::bWorldGeometry, false)) {
+            let fixed = self.store.read_or(actor, classes::Actor::bStatic, false);
+            let geometry = self.store.read_or(actor, classes::Actor::bWorldGeometry, false);
+            if !fixed || !geometry || self.is_class_blocker(actor) {
+                if !fixed && (self.store.is_a(actor, Kind::Mover) || geometry) {
                     self.fill_shape(actor);
                     *actor_slot(&mut self.world.moving_geometry, actor) = true;
                 }
+                continue;
+            }
+            let collides = self.store.read_or(actor, classes::Actor::bCollideActors, false);
+            let blocks_boxes = self.store.read_or(actor, classes::Actor::bBlockNonZeroExtentTraces, false);
+            // A script can enable box queries later, after the level snapshot is sealed.
+            if (!collides || !blocks_boxes) && self.primitive_placement(actor).is_some() {
+                *actor_slot(&mut self.world.moving_geometry, actor) = true;
+            }
+            if !collides {
                 continue;
             }
             let blocks_lines = self.store.read_or(actor, classes::Actor::bBlockZeroExtentTraces, false);
@@ -82,7 +97,7 @@ impl<L: LoaderRef> Vm<L> {
                 continue;
             };
             let primitive = if shape.model { Primitive::Brush } else { Primitive::StaticMesh };
-            if self.store.read_or(actor, classes::Actor::bBlockNonZeroExtentTraces, false) {
+            if blocks_boxes {
                 boxes.push(StaticShape { shape: shape.boxes, primitive, owner: actor.0 });
                 *actor_slot(&mut self.world.static_actors, actor) |= cached::BOX;
             }
@@ -92,6 +107,16 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         self.world.statics = Arc::new(statics.with_shapes(lines, boxes).with_cylinders(cylinders));
+    }
+
+    pub(crate) fn replace_static_shape(&mut self, actor: ObjectId) {
+        if self.store.read_or(actor, classes::Actor::bWorldGeometry, false) {
+            // The level snapshot is shared with the host. Trace an edited actor through its live shape.
+            if let Some(held) = self.world.static_actors.get_mut(actor.0 as usize).filter(|held| **held != 0) {
+                *held = cached::REPLACED;
+            }
+            *actor_slot(&mut self.world.moving_geometry, actor) = true;
+        }
     }
 
     pub(crate) fn level_meshes(&self) -> Vec<LevelMesh> {

@@ -36,8 +36,7 @@ impl<L: LoaderRef> Vm<L> {
                 let to = self.store.vector(other, classes::Actor::Location) + motion;
                 self.move_encroacher(other, to, own_turned)?;
             } else {
-                self.store.set(other, classes::Actor::Rotation, Value::Rotator(own_turned));
-                self.move_actor(other, motion, Bases::Ignore)?;
+                self.move_actor_turning(other, motion, own_turned, Bases::Ignore)?;
             }
             if self.is_blocked_by(other, base)
                 && self.primitive_overlaps(base, other)

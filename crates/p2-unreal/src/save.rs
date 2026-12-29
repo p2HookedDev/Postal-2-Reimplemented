@@ -11,6 +11,7 @@ use crate::classes;
 
 const MAGIC: &[u8; 8] = b"P2RSAVE\0";
 const VERSION: u32 = 4;
+const DELETED: &str = "Deleted";
 mod version3;
 
 pub fn save_file_name(slot: i32) -> String {
@@ -102,12 +103,27 @@ impl<L: LoaderRef> Vm<L> {
     /// Retail erases the slot's file; ours moves it to `Deleted` in the save folder so it is recoverable.
     pub(crate) fn delete_save(&mut self, slot: i32) -> bool {
         let Some(dir) = &self.host.save_dir else { return false };
-        let (name, deleted) = (save_file_name(slot), dir.join("Deleted"));
-        let moved = std::fs::create_dir_all(&deleted).is_ok() && std::fs::rename(dir.join(&name), deleted.join(&name)).is_ok();
-        if moved {
-            self.host.saved_slots.remove(&slot);
+        let name = save_file_name(slot);
+        let source = dir.join(&name);
+        let deleted = dir.join(DELETED);
+        if !source.symlink_metadata().is_ok_and(|m| m.is_file()) || std::fs::create_dir_all(&deleted).is_err() {
+            return false;
         }
-        moved
+        // Reserve a fresh name because rename can replace a previous recovery copy.
+        let mut target = deleted.join(&name);
+        for n in 1_u64.. {
+            match std::fs::File::create_new(&target) {
+                Ok(_) => break,
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => target = deleted.join(format!("{n}-{name}")),
+                Err(_) => return false,
+            }
+        }
+        if std::fs::rename(source, &target).is_err() {
+            let _ = std::fs::remove_file(target);
+            return false;
+        }
+        self.host.saved_slots.remove(&slot);
+        true
     }
 
     pub(crate) fn file_time_text(&self, name: &str) -> String {
@@ -549,19 +565,56 @@ mod tests {
             other => panic!("{text}: {other:?}"),
         };
         assert_eq!(command(&mut vm, "SaveGame 3"), "0".into());
-        let dir = empty.join(format!("p2-save-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("save-test");
         std::fs::write(dir.join(save_file_name(7)), sample().encode().unwrap()).unwrap();
-        vm.set_save_dir(dir.clone());
+        vm.set_save_dir(dir.to_path_buf());
         assert_eq!(command(&mut vm, "CHECKSAVEGAME 7"), "1".into());
         assert_eq!(command(&mut vm, "CHECKSAVEGAME 8"), "0".into());
         assert_eq!(command(&mut vm, "checksavegame nonsense"), "0".into());
         assert!(command(&mut vm, "GETGMTIME").parse::<u64>().unwrap() > 1_700_000_000);
         assert!(vm.delete_save(7));
         assert_eq!(command(&mut vm, "CHECKSAVEGAME 7"), "0".into());
-        assert!(dir.join("Deleted").join(save_file_name(7)).is_file());
+        assert!(dir.join(DELETED).join(save_file_name(7)).is_file());
         assert!(!vm.delete_save(7));
-        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn delete_save_keeps_each_reused_slot_and_rejects_nonfiles() {
+        let root = crate::test_dir::TestDir::new("delete-slot");
+        let loader = p2_package::Loader::new(&root, &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        let slot = 7;
+        let delete = |vm: &mut Vm<_>| vm.call_native("DeleteSave", None, &mut [Value::Int(slot)]).unwrap();
+        let missing = Some(Value::Bool(false));
+        assert_eq!(delete(&mut vm), missing);
+        vm.set_save_dir(root.to_path_buf());
+        let source = root.join(save_file_name(slot));
+        let deleted = root.join(DELETED);
+        let retail = root.join("Save7.usa");
+        std::fs::write(&retail, b"original").unwrap();
+        assert_eq!(delete(&mut vm), missing);
+        assert!(!deleted.exists());
+        vm.host.saved_slots.insert(slot);
+        std::fs::write(&source, b"first").unwrap();
+        std::fs::write(&deleted, b"blocked").unwrap();
+        assert_eq!(delete(&mut vm), missing);
+        assert!(vm.host.saved_slots.contains(&slot));
+        assert_eq!(std::fs::read(&source).unwrap(), b"first");
+        std::fs::remove_file(&deleted).unwrap();
+        for bytes in [b"first".as_slice(), b"second", b"third"] {
+            std::fs::write(&source, bytes).unwrap();
+            assert_eq!(delete(&mut vm), Some(Value::Bool(true)));
+            assert!(!vm.save_exists(slot));
+            assert_eq!(delete(&mut vm), missing);
+        }
+        let mut copies: Vec<_> = std::fs::read_dir(&deleted).unwrap().map(|e| std::fs::read(e.unwrap().path()).unwrap()).collect();
+        copies.sort();
+        assert_eq!(copies, [b"first".as_slice(), b"second", b"third"]);
+        assert_eq!(std::fs::read(deleted.join(save_file_name(slot))).unwrap(), b"first");
+        std::fs::create_dir(&source).unwrap();
+        assert_eq!(delete(&mut vm), missing);
+        assert!(source.is_dir());
+        assert_eq!(std::fs::read(retail).unwrap(), b"original");
     }
 
     #[test]

@@ -198,7 +198,10 @@ impl World {
         };
         let per_second = self.parameters.num_solver_iterations as f32 / self.parameters.dt;
         let force = frame1.rotation * Vector::new(row(0), row(1), row(2)) * per_second;
-        let spin = frame1.rotation * Vector::new(row(3), row(4), row(5)) * per_second;
+        // A spring and its retained motor share the hinge axis but occupy separate Rapier joints.
+        let side = self.side_motors.get(&id.0).and_then(|&handle| self.impulse_joints.get(handle));
+        let motor = side.map_or(0.0, |joint| joint.data.motors[JointAxis::AngX as usize].impulse);
+        let spin = frame1.rotation * Vector::new(row(3) + motor, row(4), row(5)) * per_second;
         let gap = frame2.translation - frame1.translation;
         let anchor = (0..3).filter(|&axis| locked & (1 << axis) != 0).fold(frame2.translation, |at, axis| {
             let along = frame1.rotation * Vector::AXES[axis];

@@ -253,8 +253,7 @@ impl<L: LoaderRef> Vm<L> {
         while let Some(other) = self.next_destroy_walk_actor(at) {
             at = Some(other);
             if self.store.read_or(other, classes::Actor::Owner, None) == Some(actor) {
-                self.event(actor, crate::states::Event::LostChild, [Value::Object(Some(other))])?;
-                self.store.set(other, classes::Actor::Owner, Value::Object(None));
+                self.set_owner(other, None)?;
                 if self.store.is_deleted(actor) {
                     return Ok(true);
                 }
@@ -278,6 +277,7 @@ impl<L: LoaderRef> Vm<L> {
         self.store.set(actor, classes::Actor::bDeleteMe, Value::Bool(true));
         self.store.set(actor, classes::Actor::DeletedOnTick, Value::Int(self.world.frame as i32));
         self.release_hud_movies(actor);
+        self.host.logs.remove(&actor);
         self.host.links.close(actor);
         self.store.actor_ids.remove(&actor);
         self.store.dynamic_ids.removed(actor);

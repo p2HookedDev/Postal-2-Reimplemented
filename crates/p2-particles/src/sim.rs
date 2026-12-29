@@ -162,7 +162,7 @@ pub struct ParticleEmitter {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FirstUpdate {
+pub enum FirstUpdate {
     Skip,
     Run,
 }

@@ -89,7 +89,7 @@ use p2_script::{Layouts, StructLayout, Type};
 
 pub use anim::{AnimChannel, BoneControl, BoneDirection};
 pub use bones::MeshAnimations;
-pub use game_natives::ParticleCommand;
+pub use game_natives::{ParticleCommand, ParticleSpawn};
 pub use natives::{orthogonal_rotation, sound_radius};
 pub use screen::{CameraEffect, Flash, MotionBlur, Overlay, ScreenEffects, Title};
 pub use save::{SaveError, SaveGame, save_file_name, save_map};
@@ -295,7 +295,7 @@ pub(crate) struct HostIo {
     pub(crate) commands: Vec<HostCommand>,
     pending_travel: Option<(travel::TravelSource, travel::TravelItems)>,
     pub(crate) input: input::Input,
-    pub(crate) logs: FxHashMap<ObjectId, std::path::PathBuf>,
+    pub(crate) logs: FxHashMap<ObjectId, std::fs::File>,
     pub(crate) client: client::Client,
     pub(crate) configs: config::Configs,
     pub(crate) fullscreen: Option<bool>,
@@ -462,6 +462,7 @@ pub(crate) struct Lookups {
     pub(crate) stub_calls: FxHashMap<(NameId, PackageId, usize), String>,
     pub(crate) tag_indices: FxHashMap<memory::LayoutId, Arc<FxHashMap<String, usize>>>,
     pub(crate) class_names: ClassNames,
+    pub(crate) fluid_puddle_known: bool,
 }
 
 #[derive(Default)]

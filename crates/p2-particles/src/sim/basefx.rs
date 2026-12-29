@@ -265,9 +265,9 @@ mod tests {
         let mut emitter = Emitter::new(EmitterSettings::default(), vec![props.clone()], 1);
         emitter.tick(0.1, [1000.0, 0.0, 0.0].into(), [0; 3].into());
         emitter.set_line(0, [10.0, 20.0, 0.0].into(), [10.0, 20.0, 0.0].into());
-        emitter.spawn_one(0, [0.0; 3].into());
+        emitter.spawn_one(0, [0.0; 3].into(), crate::FirstUpdate::Skip);
         emitter.set_line(0, [20.0, 20.0, 0.0].into(), [30.0, 20.0, 0.0].into());
-        emitter.spawn_one(0, [0.0; 3].into());
+        emitter.spawn_one(0, [0.0; 3].into(), crate::FirstUpdate::Skip);
         let mut at: Vec<_> = emitter.sprites(0, crate::View::default()).map(|s| s.location).collect();
         at.sort_by(|a, b| a[0].total_cmp(&b[0]));
         assert_eq!(at[0], [10.0, 20.0, 0.0].into());

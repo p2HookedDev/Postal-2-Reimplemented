@@ -5,12 +5,15 @@ use crate::classes::Actor;
 use crate::enums::ENetRole;
 use PropertyType as Ty;
 
-pub(super) fn damage_recorder(p: &mut PackageBuilder, class: i32, vector: Ty, owner: i32, fields: &[i32]) -> (i32, Script) {
+pub(super) fn damage_event(p: &mut PackageBuilder, class: i32, vector: Ty) -> (i32, [i32; 5]) {
     let event = p.function(class, "TakeDamage", p2_script::flags::FUNC_EVENT);
-    for (name, ty) in [("Damage", Ty::Int), ("InstigatedBy", Ty::Object), ("HitLocation", vector),
-        ("Momentum", vector), ("DamageType", Ty::Object)] {
-        p.property(event, name, ty, CPF_PARM);
-    }
+    let params = [("Damage", Ty::Int), ("InstigatedBy", Ty::Object), ("HitLocation", vector),
+        ("Momentum", vector), ("DamageType", Ty::Object)].map(|(name, ty)| p.property(event, name, ty, CPF_PARM));
+    (event, params)
+}
+
+pub(super) fn damage_recorder(p: &mut PackageBuilder, class: i32, vector: Ty, owner: i32, fields: &[i32]) -> (i32, Script) {
+    let (event, _) = damage_event(p, class, vector);
     let mut code = Script::new();
     for pair in fields.windows(2) {
         code = code.token(Token::Let).context_field(owner, pair[0], 4).context_field(owner, pair[1], 4);

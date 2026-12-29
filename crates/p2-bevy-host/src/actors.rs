@@ -170,7 +170,11 @@ fn made_tint(vm: &Vm<impl LoaderRef>, skin: ObjectId) -> Option<[u8; 4]> {
 
 pub fn actor_look(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> u64 {
     let skins = vm.store.objects_of(actor, classes::Actor::Skins).map(|skin| skin.map(|skin| (skin, made_tint(vm, skin))));
-    let draw_type = vm.drawn_type(actor).map_or(0, |draw_type| draw_type as u8);
+    let draw_type = match vm.drawn_type(actor) {
+        Some(EDrawType::StaticMesh | EDrawType::Sprite) if hidden_static(vm, actor) => 0,
+        Some(kind) => kind as u8,
+        None => 0,
+    };
     let unlit = vm.store.read_or(lighting_actor(vm, actor), classes::Actor::bUnlit, false);
     let meshes = [vm.store.read_or(actor, classes::Actor::Mesh, None), vm.store.read_or(actor, classes::Actor::StaticMesh, None)].map(|mesh| mesh.map(|mesh| (mesh, None)));
     let lods = vm.static_mesh_lods(actor).into_iter().map(|(distance, mesh)| Some((distance.to_bits(), mesh)));
@@ -180,6 +184,10 @@ pub fn actor_look(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> u64 {
 pub fn actor_scale(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vector {
     let draw_scale = draw_scale(vm, actor);
     vm.store.vector(actor, classes::Actor::DrawScale3D).map(|s| s * draw_scale)
+}
+
+pub(crate) fn mirrored_scale(scale: Vector) -> bool {
+    scale.x * scale.y * scale.z < 0.0
 }
 
 fn draw_scale(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> f32 {

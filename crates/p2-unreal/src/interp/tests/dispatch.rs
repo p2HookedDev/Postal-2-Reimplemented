@@ -25,6 +25,47 @@ const NUMBER: &str = "Number";
 
 type TestVm = Vm<Arc<Loader>>;
 
+#[test]
+fn native_and_event_lookups_keep_each_owner_and_numbered_slot() {
+    use crate::native::FUNCTIONS;
+    use crate::native_id::Native;
+    let dir = crate::test_dir::TestDir::new("declaration-lookup");
+    let mut packages = std::collections::BTreeMap::new();
+    let mut classes = std::collections::BTreeMap::new();
+    for row in FUNCTIONS {
+        let package = packages.entry(row.package).or_insert_with(|| PackageBuilder::new(row.package));
+        let owner = *classes.entry((row.package, row.class)).or_insert_with(|| package.class(row.class, None));
+        let function = if row.index == 0 {
+            package.function(owner, row.name, row.flags & (FUNC_NATIVE | p2_script::flags::FUNC_EVENT))
+        } else {
+            package.native_function(owner, row.name, row.index)
+        };
+        for i in 0..row.params {
+            package.int_property(function, &format!("Arg{i}"), CPF_PARM);
+        }
+    }
+    for (name, package) in packages {
+        std::fs::write(dir.join(format!("{name}.u")), package.bytes()).unwrap();
+    }
+    let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+    loader.load_scripts().unwrap();
+    let mut vm = Vm::new(&loader);
+    for row in FUNCTIONS {
+        let owner = vm.find_class(row.package, row.class).unwrap();
+        let found = vm.find_function(owner, &row.name.to_ascii_lowercase()).unwrap().unwrap();
+        let label = format!("{}.{}.{}", row.package, row.class, row.name);
+        assert_eq!(found.params.len(), usize::from(row.params), "{label}");
+        assert_eq!(found.native, row.index, "{label}");
+        let expected = if is_native_declaration(row.index, row.flags) { Native::of(row.class, row.name) } else { None };
+        assert_eq!(found.native_id, expected, "{label}");
+        if row.index != 0 {
+            let (package, export) = vm.native_function(row.index).unwrap();
+            assert!(Arc::ptr_eq(&found, &vm.load_function(package, export).unwrap()), "{label}");
+        }
+    }
+    assert!(vm.native_function(0).is_none());
+}
+
 fn answer(p: &mut PackageBuilder, owner: i32, name: &str, parent: i32, value: i32) -> i32 {
     let f = p.override_function(owner, name, 0, parent);
     p.script(f, Script::new().token(Token::Return).token(Token::IntConst).int(value));

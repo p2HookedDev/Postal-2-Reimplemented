@@ -1,4 +1,6 @@
 mod joints;
+#[cfg(test)]
+mod native_tests;
 mod shapes;
 
 use std::collections::BTreeMap;
@@ -389,14 +391,20 @@ impl<L: LoaderRef> Vm<L> {
         Some((props.inertia_tensor, props.com_nudge.into()))
     }
 
-    pub(crate) fn karma_refresh_inertia(&mut self, actor: ObjectId) {
+    pub(crate) fn karma_reapply_params(&mut self, actor: ObjectId) {
         let Some(id) = self.karma.bodies.get(&actor).map(|body| body.id) else { return };
-        let (Inertia::Tensor(tensor), com_offset) = self.karma_inertia(actor) else { return };
-        let upright = self.store.read_or(actor, classes::Actor::KParams, None).is_some_and(|k| self.store.read_or(k, classes::KarmaParams::bKStayUpright, false));
-        if let Some(world) = &mut self.karma.world {
-            let com_offset = (!upright && !world.is_constrained(id)).then_some(com_offset);
-            world.set_inertia(id, tensor, com_offset);
+        let Some(params) = self.karma_params(actor) else { return };
+        let (inertia, offset) = self.karma_inertia(actor);
+        let Some(world) = &mut self.karma.world else { return };
+        if world.mass(id) != Some(params.mass) {
+            world.set_mass(id, params.mass);
         }
+        if let Inertia::Tensor(tensor) = inertia {
+            // The previous upright constraint still applies until the mass frame is updated.
+            world.set_inertia(id, tensor, (!world.is_constrained(id)).then_some(offset));
+        }
+        world.set_damping(id, params.linear_damping, params.angular_damping);
+        world.set_stay_upright(id, params.stay_upright, params.allow_rotate);
     }
 
     pub(crate) fn karma_world(&mut self) {
@@ -757,27 +765,23 @@ impl<L: LoaderRef> Vm<L> {
                     *out = Value::Vector(centre);
                 }
             }
-            _ => return self.karma_params_native(native, this, body, args, outputs),
+            _ => return self.karma_params_native(native, this, args, outputs),
         }
         Ok(None)
     }
 
-    fn karma_params_native(&mut self, native: group::Karma, actor: ObjectId, body: Option<BodyId>, args: &mut [Value], mut outputs: crate::interp::NativeOutputs<'_>) -> Result<Option<Value>, Error> {
+    fn karma_params_native(&mut self, native: group::Karma, actor: ObjectId, args: &mut [Value], mut outputs: crate::interp::NativeOutputs<'_>) -> Result<Option<Value>, Error> {
         let params = self.store.read_or(actor, classes::Actor::KParams, None);
-        let param = |vm: &Self, name: Field<f32>| params.map_or(0.0, |k| vm.store.read_or(k, name, 0.0));
         let karma = params.filter(|&k| self.store.is_a(k, crate::Kind::KarmaParams));
-        let world = &mut self.karma.world;
         let value = match native {
             group::Karma::KSetMass => {
-                let mass = float_arg(args, 0);
-                set_param(&mut self.store, karma, classes::KarmaParams::KMass, Value::Float(mass));
-                if let (Some(world), Some(id)) = (world, karma.and(body)) {
-                    world.set_mass(id, mass.max(1e-3));
-                    self.karma_refresh_inertia(actor);
+                if let Some(k) = karma {
+                    self.store.set(k, classes::KarmaParams::KMass, Value::Float(float_arg(args, 0)));
+                    self.karma_reapply_params(actor);
                 }
                 None
             }
-            group::Karma::KGetMass => Some(Value::Float(karma.map_or(0.0, |k| self.store.read_or(k, classes::KarmaParams::KMass, 0.0)))),
+            group::Karma::KGetMass => karma.and_then(|k| self.store.get(k, classes::KarmaParams::KMass)),
             group::Karma::KSetFriction | group::Karma::KSetRestitution => {
                 let field = if native == group::Karma::KSetFriction { classes::KarmaParamsCollision::KFriction } else { classes::KarmaParamsCollision::KRestitution };
                 set_param(&mut self.store, params, field, Value::Float(float_arg(args, 0)));
@@ -785,10 +789,11 @@ impl<L: LoaderRef> Vm<L> {
                 None
             }
             group::Karma::KSetDampingProps => {
-                let (linear, angular) = (float_arg(args, 0), float_arg(args, 1));
-                change_body(&mut self.karma.world, karma.and(body), move |w, id| w.set_damping(id, linear, angular));
-                set_param(&mut self.store, karma, classes::KarmaParams::KLinearDamping, Value::Float(linear));
-                set_param(&mut self.store, karma, classes::KarmaParams::KAngularDamping, Value::Float(angular));
+                if let Some(k) = karma {
+                    self.store.set(k, classes::KarmaParams::KLinearDamping, Value::Float(float_arg(args, 0)));
+                    self.store.set(k, classes::KarmaParams::KAngularDamping, Value::Float(float_arg(args, 1)));
+                    self.karma_reapply_params(actor);
+                }
                 None
             }
             group::Karma::KGetDampingProps => {
@@ -803,18 +808,19 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 None
             }
-            group::Karma::KGetFriction => Some(Value::Float(param(self, classes::KarmaParamsCollision::KFriction))),
-            group::Karma::KGetRestitution => Some(Value::Float(param(self, classes::KarmaParamsCollision::KRestitution))),
+            group::Karma::KGetFriction => params.and_then(|k| self.store.get(k, classes::KarmaParamsCollision::KFriction)),
+            group::Karma::KGetRestitution => params.and_then(|k| self.store.get(k, classes::KarmaParamsCollision::KRestitution)),
             group::Karma::KSetImpactThreshold => {
                 set_param(&mut self.store, params, classes::KarmaParamsCollision::KImpactThreshold, Value::Float(float_arg(args, 0)));
                 None
             }
-            group::Karma::KGetImpactThreshold => Some(Value::Float(param(self, classes::KarmaParamsCollision::KImpactThreshold))),
+            group::Karma::KGetImpactThreshold => params.and_then(|k| self.store.get(k, classes::KarmaParamsCollision::KImpactThreshold)),
             group::Karma::KSetStayUpright => {
-                let (upright, allow) = (bool_arg(args, 0), bool_arg(args, 1));
-                change_body(world, karma.and(body), move |w, id| w.set_stay_upright(id, upright, allow));
-                set_param(&mut self.store, karma, classes::KarmaParams::bKStayUpright, Value::Bool(upright));
-                set_param(&mut self.store, karma, classes::KarmaParams::bKAllowRotate, Value::Bool(allow));
+                if let Some(k) = karma {
+                    self.store.set(k, classes::KarmaParams::bKStayUpright, Value::Bool(bool_arg(args, 0)));
+                    self.store.set(k, classes::KarmaParams::bKAllowRotate, Value::Bool(bool_arg(args, 1)));
+                    self.karma_reapply_params(actor);
+                }
                 None
             }
             _ => return Err(Error::unknown_native(native)),

@@ -520,7 +520,7 @@ mod tests {
         };
         let mut emitter = Emitter::new(EmitterSettings::default(), vec![props], 1);
         emitter.tick(1.0 / 60.0, [0.0; 3].into(), [0; 3].into());
-        emitter.spawn_one(0, [0.0; 3].into());
+        emitter.spawn_one(0, [0.0; 3].into(), p2_particles::FirstUpdate::Skip);
         let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
         let mut shown = Vec::new();
         for _ in 0..27 {

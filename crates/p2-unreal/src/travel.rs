@@ -272,6 +272,7 @@ impl<L: LoaderRef> Vm<L> {
         self.script.states.forget(&gone);
         self.actor_fx.forget(&gone);
         self.media.anims.forget(&gone);
+        self.host.logs.retain(|actor, _| !gone.contains(actor));
         self.host.links.forget(&gone);
         self.host.web.forget(&gone);
         self.karma = self.karma.for_next_level();

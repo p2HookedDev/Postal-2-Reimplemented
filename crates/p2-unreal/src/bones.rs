@@ -153,7 +153,7 @@ fn transform_sphere(frame: &Frame, [x, y, z, radius]: [f32; 4]) -> [f32; 4] {
 }
 
 #[cfg(test)]
-mod controls;
+pub(crate) mod controls;
 
 const UNIT: Frame = Frame::IDENTITY;
 

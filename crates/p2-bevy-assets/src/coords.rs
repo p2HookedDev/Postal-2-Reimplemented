@@ -24,6 +24,14 @@ fn unreal_vec3(v: Vector) -> Vec3 {
 
 pub fn unreal_transform(location: Vector, rotation: Rotator, scale: Vector, pre_pivot: Vector) -> Transform {
     let frame = actor_to_world(location, rotation, scale, pre_pivot);
+    if scale.x == 0.0 || scale.y == 0.0 || scale.z == 0.0 {
+        // A collapsed matrix loses the axes needed to recover its rotation.
+        return Transform {
+            translation: Vec3::from_array(to_bevy(frame.origin)),
+            rotation: unreal_to_bevy(rotator_matrix(rotation)).rotation,
+            scale: Vec3::from_array(to_bevy(scale)),
+        };
+    }
     let [x, y, z] = frame.axes.map(|axis| Vec3::from_array(axis).extend(0.0));
     unreal_to_bevy(Mat4::from_cols(x, y, z, Vec3::from_array(frame.origin).extend(1.0)))
 }

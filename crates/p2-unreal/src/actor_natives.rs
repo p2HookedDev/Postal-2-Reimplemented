@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use p2_handoff::{FluidHit, HeadLoss, NEAR_CLIPPING_PLANE, PersonHit};
 use p2_math::{Rotator, Vector};
@@ -28,6 +28,53 @@ const CACHE_SECTION: &str = "Cache";
 const MAX_QUEUED: usize = 256;
 const FLASHBANG_RADIUS: f32 = 255.0;
 const FLUID_MAX_SIDE: i32 = 256;
+
+fn publish_cache_entry(source: &Path, target: &Path, cache: &Path, ini: &Ini) -> std::io::Result<()> {
+    use std::{fs, io};
+
+    let index = cache.join(CACHE_INI);
+    if target.as_os_str().eq_ignore_ascii_case(index.as_os_str()) || target.as_os_str().eq_ignore_ascii_case(source.as_os_str()) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut input = fs::File::open(source)?;
+    fs::create_dir_all(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    fs::create_dir_all(cache)?;
+    let staging = cache.join(format!(".move-{}", std::process::id()));
+    fs::create_dir(&staging)?;
+    let payload = staging.join("payload");
+    let updated = staging.join(CACHE_INI);
+    let previous = staging.join("previous");
+    let result = (|| -> io::Result<()> {
+        io::copy(&mut input, &mut fs::File::create(&payload)?)?;
+        fs::write(&updated, p2_package::file_bytes(&ini.to_text()))?;
+        let replace = target.is_file();
+        if replace {
+            fs::rename(target, &previous)?;
+        }
+        if let Err(error) = fs::rename(&payload, target) {
+            if replace {
+                fs::rename(&previous, target)?;
+            }
+            return Err(error);
+        }
+        if let Err(error) = fs::rename(&updated, &index) {
+            if replace {
+                fs::rename(&previous, target)?;
+            } else {
+                fs::remove_file(target)?;
+            }
+            return Err(error);
+        }
+        if replace {
+            let _ = fs::remove_file(&previous);
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_file(payload);
+    let _ = fs::remove_file(updated);
+    let _ = fs::remove_dir(staging);
+    result
+}
 
 fn lod_deleted(distance: f32, mesh: Option<ObjectId>, (d, m): (f32, Option<ObjectId>)) -> bool {
     (distance != 0.0 && d == distance) || (mesh.is_some() && m == mesh)
@@ -115,10 +162,6 @@ impl<L: LoaderRef> Vm<L> {
         for movie in [self.store.read_or(hud, classes::HUD::Movie, None), texture_movie].into_iter().flatten() {
             self.actor_fx.movies.remove(&movie);
         }
-    }
-
-    pub(crate) fn max_active_particles(&self, emitter: ObjectId) -> i32 {
-        if self.store.read_or(emitter, classes::ParticleEmitter::Initialized, false) { self.store.read_or(emitter, classes::ParticleEmitter::MaxParticles, 0) } else { 0 }
     }
 
     pub(crate) fn kill_emitter(&mut self, emitter: ObjectId) {
@@ -294,12 +337,12 @@ impl<L: LoaderRef> Vm<L> {
         Ini::read(copy.unwrap_or_else(|| self.resolve_path(cache).join(CACHE_INI))).ok()
     }
 
-    /// Ours copies where retail moves: the install's cached file stays, its entry blanked in our copy of the list.
     fn move_cache_entry(&self, guid: &str, new_name: &str) -> Option<()> {
         let cache = self.config_value(ConfigFile::System, CORE_SYSTEM, CACHE_PATH_KEY)?;
         let mut ini = self.cache_ini(&cache)?;
-        let original = ini.get(CACHE_SECTION, guid)?.to_owned();
-        let name = if new_name.is_empty() { original.as_str() } else { new_name };
+        // The installed file survives a move, so a blank entry must also block an explicit rename.
+        let original = ini.get(CACHE_SECTION, guid).filter(|name| !name.is_empty())?;
+        let name = if new_name.is_empty() { original } else { new_name };
         let name = name.rsplit(['/', '\\', ':']).next().unwrap_or(name);
         let extension = &name[name.rfind('.')?..];
         let ends_with_extension = |path: &&str| path.len().checked_sub(extension.len()).and_then(|at| path.get(at..)).is_some_and(|end| end.eq_ignore_ascii_case(extension));
@@ -307,13 +350,13 @@ impl<L: LoaderRef> Vm<L> {
         let folder = search.rfind(['/', '\\', ':']).map_or("", |at| &search[..=at]);
         let cache_ext = self.config_value(ConfigFile::System, CORE_SYSTEM, CACHE_EXT_KEY).unwrap_or_else(|| DEFAULT_CACHE_EXT.to_owned());
         let file = format!("{guid}{cache_ext}");
+        if guid.is_empty() || file.contains(['/', '\\', ':']) || matches!(file.as_str(), "." | "..") {
+            return None;
+        }
         let (copied_cache, target) = (self.copied_path(&cache)?, self.copied_path(&format!("{folder}{name}"))?);
         let source = Some(copied_cache.join(&file)).filter(|copied| copied.is_file()).unwrap_or_else(|| self.resolve_path(&cache).join(&file));
-        std::fs::create_dir_all(target.parent()?).ok()?;
-        std::fs::copy(source, target).ok()?;
         ini.set(CACHE_SECTION, guid, "");
-        std::fs::create_dir_all(&copied_cache).ok()?;
-        std::fs::write(copied_cache.join(CACHE_INI), p2_package::file_bytes(&ini.to_text())).ok()
+        publish_cache_entry(&source, &target, &copied_cache, &ini).ok()
     }
 
     pub(crate) fn construct_hud_movies(&mut self, hud: ObjectId) -> Result<(), Error> {
@@ -366,15 +409,10 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             group::Actor::SpawnParticle if self.store.is_a(this, self.script.lookups.class_names.particle_emitter) => {
-                let max = self.max_active_particles(this);
+                let max = self.store.read_or(this, classes::ParticleEmitter::MaxActiveParticles, 0);
                 let amount = spawn_count(int_arg(args, 0), max);
-                let offset = self.store.vector(this, classes::ParticleEmitter::StartLocationOffset);
-                for _ in 0..amount {
-                    self.host.commands.push(HostCommand::Particle(ParticleCommand::Spawn { emitter: this, offset, line: None }));
-                }
                 if amount > 0 {
-                    let active = self.store.read_or(this, classes::ParticleEmitter::ActiveParticles, 0);
-                    self.store.set(this, classes::ParticleEmitter::ActiveParticles, Value::Int((active + amount).min(max)));
+                    self.queue_particles(this, crate::ParticleSpawn::Direct, amount, max);
                 }
                 return Ok(None);
             }
@@ -515,7 +553,7 @@ impl<L: LoaderRef> Vm<L> {
                         self.store.set_element(params, classes::KarmaParamsRBFull::KInertiaTensor, i, Value::Float(x));
                     }
                 }
-                self.karma_refresh_inertia(this);
+                self.karma_reapply_params(this);
             }
             group::KarmaState::KGetCOMOffset => {
                 if let Some((_, com_offset)) = self.karma_mass_frame(this) {
@@ -762,30 +800,6 @@ mod tests {
     }
 
     #[test]
-    fn a_particle_emitter_spawns_nothing_before_its_first_tick() {
-        use p2_test_package::PropertyType;
-        let (mut vm, emitter) = one_class_vm("particle-spawn-before-tick", "ParticleEmitter", |package, particles| {
-            let vector = package.struct_type("Vector");
-            for member in ["X", "Y", "Z"] {
-                package.property(vector, member, PropertyType::Float, 0);
-            }
-            package.property(particles, "StartLocationOffset", PropertyType::Struct(vector), 0);
-            package.property(particles, "Initialized", PropertyType::Bool, 0);
-            for name in ["MaxParticles", "ActiveParticles"] {
-                package.property(particles, name, PropertyType::Int, 0);
-            }
-        });
-        vm.store.set(emitter, classes::ParticleEmitter::MaxParticles, Value::Int(10));
-        let spawned = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>| {
-            vm.actor_native(group::Actor::SpawnParticle, emitter, &mut [Value::Int(3)], crate::interp::NativeOutputs::default()).unwrap();
-            vm.store.read_or(emitter, classes::ParticleEmitter::ActiveParticles, -1)
-        };
-        assert_eq!(spawned(&mut vm), 0);
-        vm.store.set(emitter, classes::ParticleEmitter::Initialized, Value::Bool(true));
-        assert_eq!(spawned(&mut vm), 3);
-    }
-
-    #[test]
     fn a_fluid_hit_is_where_the_script_says_the_ground_was() {
         let at = |x: f32| Value::Vector(Vector::new(x, 2.0, 3.0));
         let args = [at(10.0), at(20.0), at(30.0), at(40.0), Value::Vector(Vector::new(0.0, 0.0, 1.0)), Value::Float(0.25)];
@@ -890,13 +904,10 @@ mod tests {
     #[test]
     fn k_mass_and_damping_use_karma_params_only() {
         let (mut vm, actor, params, _) = karma_params_vm("karma-params-mass");
-        let mass = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>| match vm.karma_native(group::Karma::KGetMass, actor, &mut [], crate::interp::NativeOutputs::default()) {
-            Ok(Some(Value::Float(m))) => m,
-            _ => f32::NAN,
-        };
+        let mass = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>| vm.karma_native(group::Karma::KGetMass, actor, &mut [], crate::interp::NativeOutputs::default()).unwrap();
         vm.store.set(actor, classes::Actor::KParams, Value::Object(Some(params)));
         vm.karma_native(group::Karma::KSetMass, actor, &mut [Value::Float(-1.0)], crate::interp::NativeOutputs::default()).unwrap();
-        assert_eq!(mass(&mut vm), -1.0);
+        assert_eq!(mass(&mut vm), Some(Value::Float(-1.0)));
         vm.karma_native(group::Karma::KSetDampingProps, actor, &mut [Value::Float(0.1), Value::Float(0.2)], crate::interp::NativeOutputs::default()).unwrap();
         let mut out = [Value::Float(0.0), Value::Float(0.0)];
         vm.karma_native(group::Karma::KGetDampingProps, actor, &mut out, crate::interp::NativeOutputs::default()).unwrap();
@@ -906,7 +917,7 @@ mod tests {
         let collision = vm.new_object(class, None);
         vm.store.set(actor, classes::Actor::KParams, Value::Object(Some(collision)));
         vm.karma_native(group::Karma::KSetMass, actor, &mut [Value::Float(9.0)], crate::interp::NativeOutputs::default()).unwrap();
-        assert_eq!(mass(&mut vm), 0.0);
+        assert_eq!(mass(&mut vm), None);
         let mut kept = [Value::Float(7.0), Value::Float(7.0)];
         vm.karma_native(group::Karma::KGetDampingProps, actor, &mut kept, crate::interp::NativeOutputs::default()).unwrap();
         assert!(matches!(kept, [Value::Float(a), Value::Float(b)] if a == 7.0 && b == 7.0));

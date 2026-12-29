@@ -4,8 +4,12 @@ use crate::FunctionProfiling::{Off, On};
 use PropertyType as Ty;
 use Argument::{Input, Output};
 
+mod cache;
+
+const GET_CACHE_ENTRY: &str = "GetCacheEntry";
 const PACKAGE: &str = "Fixture";
 const CLASS: &str = "Thing";
+const FLUID: &str = "Fluid";
 const ACTOR: &str = "Actor";
 const ROTATION: &str = "Rotation";
 const LOCATION: &str = "Location";
@@ -129,9 +133,9 @@ fn cache_and_registry_write_the_description_or_filename_last_and_clear_misses() 
     let skin_a = "Skin.A";
     let skin_b = "Skin.B";
     let prefix = "skin.";
-    let meta = "Engine.Pawn";
+    let meta = "Fixture.Actor";
     for (name, index, input, result, hits, miss) in [
-        ("GetCacheEntry", 0, vec![Ty::Int], Some(Ty::Bool), vec![(vec![Int(0)], "ABC", "Town.fuk")], vec![Int(1)]),
+        (GET_CACHE_ENTRY, 0, vec![Ty::Int], Some(Ty::Bool), vec![(vec![Int(0)], "ABC", "Town.fuk")], vec![Int(1)]),
         ("GetNextIntDesc", 0, vec![Ty::Str, Ty::Int], None, vec![(vec![text(meta), Int(0)], "Extras.Hero", "Hero")], vec![text(meta), Int(1)]),
         ("GetNextSkin", 545, vec![Ty::Str, Ty::Str, Ty::Int], None, vec![
             (vec![text(prefix), text(""), Int(1)], skin_b, "Beta"),
@@ -146,7 +150,7 @@ fn cache_and_registry_write_the_description_or_filename_last_and_clear_misses() 
         probes(&mut p, actor, name, index, &params, result);
         let dir = p.write_to_temp(&format!("out-{name}")).unwrap();
         std::fs::write(dir.join("cache.ini"), "[Cache]\nEmpty=\nABC=Town.fuk\n").unwrap();
-        std::fs::write(dir.join("Extras.int"), "[Public]\nObject=(Name=Extras.Hero,Class=Class,MetaClass=Engine.Pawn,Description=Hero)\nObject=(Name=Skin.A,Class=Texture,Description=Alpha)\nObject=(Name=Skin.B,Class=Texture,Description=Beta)\n").unwrap();
+        std::fs::write(dir.join("Extras.int"), format!("[Public]\nObject=(Name=Extras.Hero,Class=Class,MetaClass={meta},Description=Hero)\nObject=(Name=Skin.A,Class=Texture,Description=Alpha)\nObject=(Name=Skin.B,Class=Texture,Description=Beta)\n")).unwrap();
         let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
         loader.load_scripts().unwrap();
         let mut vm = Vm::new(Arc::new(loader));
@@ -167,7 +171,7 @@ fn cache_and_registry_write_the_description_or_filename_last_and_clear_misses() 
 #[test]
 fn fluid_projection_keeps_the_fraction_and_a_degenerate_line_writes_nothing() {
     let mut p = PackageBuilder::new(PACKAGE);
-    let fluid = p.class("Fluid", None);
+    let fluid = p.class(FLUID, None);
     let (v, _) = spatial_types(&mut p);
     probes(&mut p, fluid, "PointToLineDist", 0, &[Input(v), Input(v), Input(v), Output(FIRST, Ty::Float), Output(SECOND, Ty::Float)], Some(Ty::Bool));
     let (mut vm, _, this) = fixture(p, "out-fluid");
@@ -176,8 +180,67 @@ fn fluid_projection_keeps_the_fraction_and_a_degenerate_line_writes_nothing() {
     assert_eq!(pair(&vm, this), [Float(3.0), Float(0.25)]);
     assert_eq!(invoke(&mut vm, this, SEPARATE, [(); 3].map(|()| Value::Vector(Vector::ZERO))), Some(Bool(false)));
     assert_eq!(pair(&vm, this), [Float(3.0), Float(0.25)]);
+    for (x, fraction) in [(-2.0, -0.5), (6.0, 1.5)] {
+        let [start, end, _] = line();
+        let beyond = [start, end, vector(x, 3.0, -4.0)];
+        assert_eq!(invoke(&mut vm, this, SEPARATE, beyond), Some(Bool(true)));
+        assert_eq!(pair(&vm, this), [Float(5.0), Float(fraction)]);
+    }
     assert_eq!(invoke(&mut vm, this, SHARED, line()), Some(Bool(true)));
     assert_eq!(vm.store.get(this, FIRST), Some(Float(0.25)));
+}
+
+#[test]
+fn fluid_fuzz_uses_strict_per_axis_limits_even_for_diagonals() {
+    let mut p = PackageBuilder::new(PACKAGE);
+    let fluid = p.class(FLUID, None);
+    let (v, _) = spatial_types(&mut p);
+    probes(&mut p, fluid, "VectorsInFuzz", 0, &[Input(v), Input(v), Input(Ty::Float)], Some(Ty::Bool));
+    let (mut vm, _, this) = fixture(p, "fluid-fuzz");
+    let centre = vector(3.0, -2.0, 4.0);
+    for (point, fuzz, expected) in [
+        (vector(3.75, -2.75, 4.75), 1.0, true),
+        (vector(4.0, -2.0, 4.0), 1.0, false),
+        (vector(3.0, -3.0, 4.0), 1.0, false),
+        (vector(3.0, -2.0, 5.0), 1.0, false),
+        (centre.clone(), 0.0, false),
+        (centre.clone(), -1.0, false),
+    ] {
+        assert_eq!(invoke(&mut vm, this, SEPARATE, [point, centre.clone(), Float(fuzz)]), Some(Bool(expected)));
+    }
+}
+
+#[test]
+fn fluid_pling_preserves_order_and_defaults_the_omitted_radius_to_zero() {
+    use crate::FluidPling;
+    let mut p = PackageBuilder::new(PACKAGE);
+    let surface = p.class("FluidSurfaceInfo", None);
+    let class = p.class(CLASS, Some(surface));
+    let (v, _) = spatial_types(&mut p);
+    let pling = p.native_function(surface, "Pling", 0);
+    p.property(pling, "Position", v, CPF_PARM);
+    p.property(pling, "Strength", Ty::Float, CPF_PARM);
+    p.property(pling, "Radius", Ty::Float, CPF_PARM | CPF_OPTIONAL_PARM);
+    let entry = "Ripple";
+    let ripple = p.function(class, entry, 0);
+    let position = p.property(ripple, "At", v, CPF_PARM);
+    let mut code = Script::new();
+    for (strength, radius) in [(2.0_f32, Some(4.5_f32)), (-0.5, None)] {
+        code = code.token(Token::FinalFunction).object(pling).token(Token::LocalVariable).object(position)
+            .token(Token::FloatConst).int(strength.to_bits() as i32);
+        if let Some(value) = radius {
+            code = code.token(Token::FloatConst).int(value.to_bits() as i32);
+        }
+        code = code.token(Token::EndFunctionParms);
+    }
+    p.script(ripple, code.token(Token::Return).token(Token::Nothing));
+    let (mut vm, _, surface) = fixture(p, "fluid-pling");
+    let position = Vector::new(1.0, -2.0, 3.0);
+    assert_eq!(invoke(&mut vm, surface, entry, [Value::Vector(position)]), None);
+    assert_eq!(vm.actor_fx.plings, [
+        FluidPling { surface, position, strength: 2.0, radius: 4.5 },
+        FluidPling { surface, position, strength: -0.5, radius: 0.0 },
+    ]);
 }
 
 #[test]

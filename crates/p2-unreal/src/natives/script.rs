@@ -268,7 +268,7 @@ pub(super) fn state_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::State, t
                 if vm.has_state_frame(this) || state == start {
                     vm.goto_state_from(this, start, state, label)?;
                 } else if state != NameId::NONE && state != vm.script.lookups.class_names.auto {
-                    vm.log_missing_state(state);
+                    vm.log_goto_failure(this, state, label, crate::states::MissingGoto::State);
                 }
             }
             return Ok(None);

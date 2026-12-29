@@ -59,7 +59,7 @@ impl<L: LoaderRef> Vm<L> {
         result
     }
 
-    fn encroachment_found(&mut self, actor: ObjectId) -> Vec<ObjectId> {
+    pub(super) fn encroachment_found(&mut self, actor: ObjectId) -> Vec<ObjectId> {
         let encroacher = self.is_encroacher(actor);
         self.overlapping(actor)
             .into_iter()

@@ -25,12 +25,30 @@ fn particle(time: f32, max_lifetime: f32) -> Particle {
 }
 
 #[test]
+fn particle_first_update_and_live_time_cap_distinguish_new_and_inactive_slots() {
+    let quiet = EmitterProperties { max_particles: 4, respawn_dead_particles: false, automatic_initial_spawning: false, ..props() };
+    let mut emitter = Emitter::new(EmitterSettings::default(), vec![quiet], 1);
+    for update in [FirstUpdate::Run, FirstUpdate::Skip] {
+        emitter.spawn_one(0, Vector::ZERO, update);
+    }
+    emitter.tick(0.25, Vector::ZERO, Rotator::ZERO);
+    let particles = &mut emitter.emitters[0].particles;
+    assert_eq!([particles[0].time, particles[1].time], [0.25, 0.0]);
+    particles[2] = Particle { time: 0.75, ..Particle::default() };
+    particles[3] = particle(0.75, 2.0);
+    emitter.emitters[0].active_particles = 3;
+    emitter.cap_time(0, 0.125);
+    let times: Vec<_> = emitter.emitters[0].particles.iter().map(|p| p.time).collect();
+    assert_eq!(times, [0.125, 0.0, 0.75, 0.75]);
+}
+
+#[test]
 fn script_commands_spawn_cap_and_reinitialize() {
     let quiet = EmitterProperties { max_particles: 4, respawn_dead_particles: false, ..props() };
     let mut emitter = Emitter::new(EmitterSettings::default(), vec![quiet.clone()], 1);
     emitter.tick(0.1, [0.0; 3].into(), [0; 3].into());
     let before = emitter.emitters()[0].live_particles();
-    emitter.spawn_one(0, [5.0, 0.0, 0.0].into());
+    emitter.spawn_one(0, [5.0, 0.0, 0.0].into(), FirstUpdate::Skip);
     assert_eq!(emitter.emitters()[0].live_particles(), before + 1);
     emitter.tick(0.5, [0.0; 3].into(), [0; 3].into());
     emitter.cap_time(0, 0.1);
@@ -182,7 +200,7 @@ fn an_empty_emitter_ends_only_on_a_game_tick_so_the_next_tick_can_fill_it() {
         assert!(!emitter.destroyed(), "frames drawn between two game ticks end nothing");
     }
     filled.keep_alive(0);
-    filled.spawn_one(0, Vector::ZERO);
+    filled.spawn_one(0, Vector::ZERO, FirstUpdate::Skip);
     frame(&mut filled, Endings::Decide);
     assert!(!filled.destroyed());
     assert_eq!(filled.emitters()[0].live_particles(), 1);
@@ -220,7 +238,7 @@ fn a_kill_read_back_from_the_script_objects_still_refuses_spawns_and_ends() {
     let settings = EmitterSettings { auto_destroy: true, ..EmitterSettings::default() };
     let mut built_after_the_kill = Emitter::new(settings.clone(), vec![EmitterProperties { automatic_initial_spawning: true, ..killed.clone() }], 1);
     built_after_the_kill.tick(0.1, Vector::ZERO, Rotator::ZERO);
-    built_after_the_kill.spawn_one(0, Vector::ZERO);
+    built_after_the_kill.spawn_one(0, Vector::ZERO, FirstUpdate::Skip);
     assert_eq!(built_after_the_kill.emitters()[0].live_particles(), 0);
     for _ in 0..3 {
         built_after_the_kill.tick(0.1, Vector::ZERO, Rotator::ZERO);
@@ -528,9 +546,9 @@ fn killed_offscreen_trail_drains_without_another_draw() {
         ..props()
     };
     let mut emitter = Emitter::new(EmitterSettings::default(), vec![trail], 1);
-    emitter.spawn_one(0, Vector::ZERO);
+    emitter.spawn_one(0, Vector::ZERO, FirstUpdate::Skip);
     emitter.tick(0.01, Vector::ZERO, Rotator::ZERO);
-    emitter.spawn_one(0, Vector::ZERO);
+    emitter.spawn_one(0, Vector::ZERO, FirstUpdate::Skip);
     assert_eq!(emitter.emitters()[0].live_particles(), 2);
     emitter.tick(0.1, Vector::ZERO, Rotator::ZERO);
     assert_eq!(emitter.emitters()[0].live_particles(), 2);
@@ -795,7 +813,7 @@ fn particle_geometry_throughput() {
         for (index, actor) in actors.iter_mut().enumerate() {
             actor.tick(0.1, [1.0, 2.0, 3.0].into(), [index as i32, 5000, 300].into());
             for _ in 0..17 {
-                actor.spawn_one(0, [1.0, 2.0, 3.0].into());
+                actor.spawn_one(0, [1.0, 2.0, 3.0].into(), FirstUpdate::Skip);
             }
         }
         let mut samples = [0; 101];
@@ -820,7 +838,7 @@ fn particle_geometry_throughput() {
 fn stationary_sprite_bounds_expire_and_refresh_after_a_spawn() {
     let config = EmitterProperties { max_particles: 4, automatic_initial_spawning: false, initial_particles_per_second: 0.0, respawn_dead_particles: false, use_size_scale: false, ..props() };
     let mut actor = Emitter::new(EmitterSettings::default(), vec![config], 42);
-    actor.spawn_one(0, Vector::ZERO);
+    actor.spawn_one(0, Vector::ZERO, FirstUpdate::Skip);
     let p = &mut actor.emitters[0].particles[0];
     p.stopped = true;
     p.max_lifetime = 1.0;
@@ -838,7 +856,7 @@ fn stationary_sprite_bounds_expire_and_refresh_after_a_spawn() {
     actor.tick(0.1, Vector::ZERO, Default::default());
     assert_eq!(actor.emitters[0].bounds_reuse(), BoundsReuse::Scaling);
     actor.emitters[0].props.use_size_scale = false;
-    actor.spawn_one(0, Vector::new(100.0, 0.0, 0.0));
+    actor.spawn_one(0, Vector::new(100.0, 0.0, 0.0), FirstUpdate::Skip);
     assert!(!actor.emitters[0].reused_sprite_bounds());
     actor.tick(0.1, Vector::ZERO, Default::default());
     actor.tick(2.0, Vector::ZERO, Default::default());
@@ -859,7 +877,7 @@ fn sprite_bounds_match_a_fresh_walk_across_spawns_and_changes() {
         for frame in 0..50 {
             actor.tick(0.1, [frame as f32, 2.0, 3.0].into(), [0, frame * 300, 0].into());
             if frame % 3 == 0 {
-                actor.spawn_one(0, Vector::new(500.0, 0.0, 0.0));
+                actor.spawn_one(0, Vector::new(500.0, 0.0, 0.0), FirstUpdate::Skip);
                 assert!(actor.emitters[0].sprite_bounds.is_none());
             }
             if frame == 22 {

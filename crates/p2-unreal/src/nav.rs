@@ -10,12 +10,13 @@ use crate::natives::{bool_arg, float_arg, given, object_arg, vec3};
 use crate::physics::{MAX_STEP_HEIGHT, MIN_FLOOR_Z, MoveHit, SweepAgainst, nearly_zero};
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::world::trace;
-use crate::{ClassNames, Error, Kind, LoaderRef, ObjectId, ObjectStore, Value, Vm};
+use crate::{ClassNames, Error, Kind, LoaderRef, NameId, ObjectId, ObjectStore, Value, Vm};
 use crate::classes;
 
 const LADDER_VOLUME: &str = "LadderVolume";
 
 const UNVISITED: i32 = 10_000_000;
+const RANDOM_ENDPOINT_BONUS: f32 = 1000.0;
 const ANCHOR_DISTANCE_SQUARED: i32 = 1_440_000;
 const ANCHOR_CANDIDATES: usize = 32;
 const ANCHOR_CELL: f32 = 1200.0;
@@ -279,20 +280,18 @@ pub(crate) fn move_flags(store: &ObjectStore, pawn: ObjectId) -> i32 {
 
 fn build_node_lists(store: &mut ObjectStore, class_names: &ClassNames, game: ObjectId, homes: bool) {
     let (path_node, home_node) = (class_names.path_node, class_names.home_node);
-    let nodes: Vec<ObjectId> = store
-        .actor_ids
-        .iter()
-        .copied()
-        .filter(|&o| store.is_a(o, path_node) && !store.is_deleted(o) && store.is_a(o, home_node) == homes)
-        .collect();
+    let mut by_tag = FxHashMap::default();
     let mut lists: Vec<Vec<ObjectId>> = Vec::new();
-    for node in nodes {
-        let tag = store.get(node, classes::Actor::Tag);
-        let found = lists.iter().position(|list| !homes || store.get(list[0], classes::Actor::Tag) == tag);
-        match found {
-            Some(list) => lists[list].push(node),
-            None => lists.push(vec![node]),
+    for &node in &store.actor_ids {
+        if !store.is_a(node, path_node) || store.is_deleted(node) || store.is_a(node, home_node) != homes {
+            continue;
         }
+        let tag = if homes { store.read_or(node, classes::Actor::Tag, NameId::NONE) } else { NameId::NONE };
+        let index = by_tag.entry(tag).or_insert_with(|| {
+            lists.push(Vec::new());
+            lists.len() - 1
+        });
+        lists[*index].push(node);
     }
     let mut entries = Vec::new();
     for list in &lists {
@@ -303,7 +302,8 @@ fn build_node_lists(store: &mut ObjectStore, class_names: &ClassNames, game: Obj
     }
     if homes {
         store.set(game, classes::FPSGameInfo::HomeNodeLists, Value::Array(entries));
-    } else if let Some(entry) = entries.pop() {
+    } else {
+        let entry = entries.pop().unwrap_or_else(|| Value::Struct(vec![Value::Object(None), Value::Int(0)]));
         store.set(game, classes::FPSGameInfo::PathNodeList, entry);
     }
 }
@@ -346,8 +346,16 @@ impl<L: LoaderRef> Vm<L> {
             }
             group::Nav::FindPathTo => Value::Object(self.find_path(this, None, vec3(args.first()), path_reset(args, 1))?),
             group::Nav::FindRandomDest => {
-                let Some(pawn) = self.store.read_or(this, classes::Controller::Pawn, None) else { return Ok(Some(Value::Object(None))) };
-                let weight = self.find_path_toward(pawn, None, Vector::ZERO, Evaluator::Random, PathReset::Clear)?;
+                let Some(pawn) = self.store.read_or(this, classes::Controller::Pawn, None) else { return Ok(None) };
+                // The optional reset precedes the controller check. A search that starts always needs clean nodes.
+                let reset = match path_reset(args, 0) {
+                    PathReset::Clear => {
+                        self.clear_paths();
+                        PathReset::Keep
+                    }
+                    PathReset::Keep => PathReset::Clear,
+                };
+                let weight = self.find_path_toward(pawn, None, Vector::ZERO, Evaluator::Random, reset)?;
                 let goal = self.store.read_or(this, classes::Controller::RouteGoal, None).filter(|&g| weight > 0.0 && self.store.is_a(g, Kind::NavigationPoint));
                 Value::Object(goal)
             }
@@ -515,7 +523,10 @@ impl<L: LoaderRef> Vm<L> {
             let Some(node) = current else { break };
             let value = match evaluator {
                 Evaluator::EndPoint => if self.store.read_or(node, classes::NavigationPoint::bEndPoint, false) { 1.0 } else { 0.0 },
-                Evaluator::Random => self.rng.frand(),
+                Evaluator::Random => {
+                    let bonus = if self.store.read_or(node, classes::NavigationPoint::bEndPoint, false) { RANDOM_ENDPOINT_BONUS } else { 0.0 };
+                    self.rng.frand() + bonus
+                }
                 Evaluator::Inventory(_) => {
                     let visited = self.store.read_or(node, classes::NavigationPoint::visitedWeight, UNVISITED);
                     self.inventory_weight(node, pawn, visited, best_weight)?
@@ -1285,5 +1296,11 @@ mod tests {
         assert_eq!(links(&vm, classes::NavigationPoint::nextOrdered), [None; 4]);
         assert_eq!(links(&vm, classes::NavigationPoint::previousPath), [None; 4]);
         assert_eq!([a, b, c, d].map(|n| vm.store.read_or(n, classes::NavigationPoint::visitedWeight, 0)), [UNVISITED; 4]);
+        vm.store.set(a, classes::NavigationPoint::bEndPoint, Value::Bool(true));
+        let mut draws = vm.rng.clone();
+        let graph = vm.nav_graph.take().unwrap();
+        let found = vm.breadth_path_to(&graph, pawn, a, Evaluator::Random).unwrap();
+        assert_eq!(found, (Some(a), 1000.0 + draws.frand()));
+        assert_eq!(vm.rng.rand(), draws.rand());
     }
 }

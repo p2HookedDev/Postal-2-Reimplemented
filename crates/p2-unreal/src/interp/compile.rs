@@ -13,7 +13,7 @@ use crate::profiling::Work;
 use crate::native_id::Native;
 use crate::{ClassId, Error, LoaderRef, ObjectId, Value, Vm, natives};
 
-type ExprFn<L> = Box<dyn Fn(&Code<L>, &mut Vm<L>, &mut Frame, Option<ObjectId>) -> Result<Value, Error> + Send + Sync>;
+type ExprFn<L> = Box<dyn Fn(&Code<L>, &mut Vm<L>, &mut Frame, Option<ObjectId>) -> Result<Option<Value>, Error> + Send + Sync>;
 type PlaceFn<L> = Box<dyn Fn(&Code<L>, &mut Vm<L>, &mut Frame, Option<ObjectId>) -> Result<Target, Error> + Send + Sync>;
 type StmtFn<L> = Box<dyn Fn(&Code<L>, &mut Vm<L>, &mut Frame) -> Result<Flow, Error> + Send + Sync>;
 
@@ -28,7 +28,7 @@ fn expr_fn<L, F>(f: F) -> ExprFn<L>
 where
     F: Fn(&Code<L>, &mut Vm<L>, &mut Frame, Option<ObjectId>) -> Result<Value, Error> + Send + Sync + 'static,
 {
-    Box::new(f)
+    Box::new(move |code, vm, frame, context| f(code, vm, frame, context).map(Some))
 }
 
 fn place_fn<L, F>(f: F) -> PlaceFn<L>
@@ -169,8 +169,12 @@ impl<L: LoaderRef> Code<L> {
         (self.statements[pc])(self, vm, frame)
     }
 
-    fn eval(&self, index: usize, vm: &mut Vm<L>, frame: &mut Frame, context: Option<ObjectId>) -> Result<Value, Error> {
+    fn result_at(&self, index: usize, vm: &mut Vm<L>, frame: &mut Frame, context: Option<ObjectId>) -> Result<Option<Value>, Error> {
         (self.exprs[index])(self, vm, frame, context)
+    }
+
+    fn eval(&self, index: usize, vm: &mut Vm<L>, frame: &mut Frame, context: Option<ObjectId>) -> Result<Value, Error> {
+        Ok(self.result_at(index, vm, frame, context)?.unwrap_or(Value::Int(0)))
     }
 
     fn place_at(&self, index: usize, vm: &mut Vm<L>, frame: &mut Frame, context: Option<ObjectId>) -> Result<Target, Error> {
@@ -429,7 +433,11 @@ impl<L: LoaderRef> Code<L> {
                 },
                 None => this,
             };
-            let value = code.eval(value, vm, frame, context)?;
+            let value = match code.result_at(value, vm, frame, context)? {
+                Some(value) => value,
+                None if direct && !length => return Ok(Flow::Next),
+                None => Value::Int(0),
+            };
             if let Some(place) = destination {
                 if !length {
                     vm.write_place(frame, &place, value);
@@ -445,7 +453,7 @@ impl<L: LoaderRef> Code<L> {
 
     fn expr(&mut self, whole: &Expr) -> usize {
         let (expr, link) = unlink(whole);
-        let compiled = match expr {
+        let compiled: ExprFn<L> = match expr {
             Expr::IntConst(v) => constant(Value::Int(*v)),
             Expr::FloatConst(v) => constant(Value::Float(*v)),
             Expr::ByteConst(v) => constant(Value::Byte(*v)),
@@ -552,9 +560,9 @@ impl<L: LoaderRef> Code<L> {
                 let receiver = Receiver { object: self.expr(object), skip: *skip, member_size: *member_size };
                 let empty = EmptyResult::of(member);
                 let member = self.expr(member);
-                expr_fn(move |code, vm, frame, context| match code.receiver(receiver, vm, frame, context)? {
-                    Some(object) => code.eval(member, vm, frame, Some(object)),
-                    None => Ok(empty.value(vm, frame.function.package)),
+                Box::new(move |code, vm, frame, context| match code.receiver(receiver, vm, frame, context)? {
+                    Some(object) => code.result_at(member, vm, frame, Some(object)),
+                    None => Ok(Some(empty.value(vm, frame.function.package))),
                 })
             }
             Expr::PrimitiveCast { .. } | Expr::MetaCast { .. } | Expr::DynamicCast { .. } => self.cast_expr(whole),
@@ -662,14 +670,14 @@ impl<L: LoaderRef> Code<L> {
         let (args, skip) = self.arguments(args);
         let site = Site { args, skip };
         match callee {
-            Callee::Delegate { property, name } => expr_fn(move |code, vm, frame, context| {
+            Callee::Delegate { property, name } => Box::new(move |code, vm, frame, context| {
                 let (receiver, function) = vm.delegate_target(frame, context, property, name)?;
                 let class = vm.context_class(Some(receiver))?.unwrap_or(frame.class);
                 code.invoke(&site, &function, vm, frame, Some(receiver), class)
             }),
             Callee::Native(_) | Callee::Final(_) => {
                 let resolved = OnceLock::new();
-                expr_fn(move |code, vm, frame, context| {
+                Box::new(move |code, vm, frame, context| {
                     let class = vm.context_class(context)?.unwrap_or(frame.class);
                     let function = match resolved.get() {
                         Some(function) => function,
@@ -684,9 +692,9 @@ impl<L: LoaderRef> Code<L> {
             Callee::Virtual(_) | Callee::Global(_) => {
                 self.has_named_calls = true;
                 let ways = Ways::new();
-                expr_fn(move |code, vm, frame, context| {
+                Box::new(move |code, vm, frame, context| {
                     if vm.call_on_stub(frame, callee, context) {
-                        return Ok(Value::Int(0));
+                        return Ok(Some(Value::Int(0)));
                     }
                     let class = vm.context_class(context)?.unwrap_or(frame.class);
                     let (receiver, key) = vm.dispatch_key(callee, context, class);
@@ -715,11 +723,12 @@ impl<L: LoaderRef> Code<L> {
         frame: &mut Frame,
         context: Option<ObjectId>,
         class: ClassId,
-    ) -> Result<Value, Error> {
+    ) -> Result<Option<Value>, Error> {
         if site.skip {
-            return self.run_skip(site, function, vm, frame, context, class);
+            return self.run_skip(site, function, vm, frame, context, class).map(Some);
         }
-        Ok(vm.call_with(frame, function, &SiteArgs { code: self, site }, context, class)?.unwrap_or(Value::Int(0)))
+        let result = vm.call_with(frame, function, &SiteArgs { code: self, site }, context, class)?;
+        Ok(if function.is_native() { result } else { result.or(Some(Value::Int(0))) })
     }
 
     fn run_skip(

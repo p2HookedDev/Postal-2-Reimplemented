@@ -4,14 +4,22 @@ use crate::classes::Actor;
 use PropertyType as Ty;
 use Value::Array;
 
+const PACKAGE: &str = "Fixture";
+const ACTOR: &str = "Actor";
+const THING: &str = "Thing";
+const ITEM: &str = "Item";
+const TARGET: &str = "Target";
+const CANDIDATE: &str = "Candidate";
+const DERIVED: &str = "Derived";
+const VISIT: &str = "Visit";
 const SEEN: &str = "Seen";
 const OUT: u32 = CPF_PARM | CPF_OUT_PARM;
 const ALL: u16 = 304;
 
 fn walk_fixture() -> (PackageBuilder, i32, i32, i32) {
-    let mut p = PackageBuilder::new("Fixture");
-    let actor = p.class("Actor", None);
-    let class = p.class("Thing", Some(actor));
+    let mut p = PackageBuilder::new(PACKAGE);
+    let actor = p.class(ACTOR, None);
+    let class = p.class(THING, Some(actor));
     let seen = p.array_property(class, SEEN, Ty::Object, 0);
     (p, actor, class, seen)
 }
@@ -19,7 +27,7 @@ fn walk_fixture() -> (PackageBuilder, i32, i32, i32) {
 fn declare_walk(p: &mut PackageBuilder, actor: i32, name: &str, index: u16) {
     let native = p.native_function(actor, name, index);
     p.property(native, "BaseClass", Ty::Object, CPF_PARM);
-    p.property(native, "Item", Ty::Object, OUT);
+    p.property(native, ITEM, Ty::Object, OUT);
     if index == ALL {
         p.property(native, "MatchTag", Ty::Name, CPF_PARM | CPF_OPTIONAL_PARM);
     }
@@ -41,6 +49,66 @@ fn record_each(head: Script, seen: i32, read: impl Fn(Script) -> Script, finish:
 }
 
 #[test]
+fn zone_actors_rechecks_regions_and_includes_level_zone_actors() {
+    const ZONE: u16 = 308;
+    const FIRST: &str = "FirstInZone";
+    let mut p = PackageBuilder::new(PACKAGE);
+    let point = p.struct_type("PointRegion");
+    p.property(point, "Zone", Ty::Object, 0);
+    p.int_property(point, "iLeaf", 0);
+    p.property(point, "ZoneNumber", Ty::Byte, 0);
+    let actor = p.class(ACTOR, None);
+    let region = p.property(actor, "Region", Ty::Struct(point), 0);
+    p.property(actor, "Level", Ty::Object, 0);
+    p.property(actor, "bDeleteMe", Ty::Bool, 0);
+    let zone = p.class("ZoneInfo", Some(actor));
+    declare_walk(&mut p, zone, "ZoneActors", ZONE);
+    let class = p.class(THING, Some(zone));
+    let base = p.class(CANDIDATE, Some(actor));
+    p.class(DERIVED, Some(base));
+    let seen = p.array_property(class, SEEN, Ty::Object, 0);
+    let item = p.property(class, ITEM, Ty::Object, 0);
+    let walk = p.function(class, VISIT, 0);
+    let target = p.property(walk, TARGET, Ty::Object, CPF_PARM);
+    let head = walk_head(base, ZONE).token(Token::InstanceVariable).object(item).token(Token::EndFunctionParms);
+    p.script(walk, record_each(head, seen, |s| s.token(Token::InstanceVariable).object(item)
+        .token(Token::Let).token(Token::Context).token(Token::LocalVariable).object(target).word(5).byte(12)
+        .token(Token::InstanceVariable).object(region).token(Token::InstanceVariable).object(region), Token::IteratorNext));
+    let stop = p.function(class, FIRST, 0);
+    let head = Script::new().token(Token::Iterator).byte(0x61).byte((ZONE - 256) as u8).token(Token::NoObject)
+        .token(Token::InstanceVariable).object(item).token(Token::EndFunctionParms);
+    p.script(stop, record_each(head, seen, |s| s.token(Token::InstanceVariable).object(item), Token::IteratorPop));
+    let (mut vm, class, this) = fixture(p, "iterator-zones");
+    let [level, other] = [(); 2].map(|()| vm.new_object(class, None));
+    let base = vm.find_class(PACKAGE, CANDIDATE).unwrap();
+    let derived = vm.find_class(PACKAGE, DERIVED).unwrap();
+    let [first, moved, outside, deleted, global] = [base, derived, base, base, base].map(|id| vm.new_object(id, None));
+    let at = |zone| Value::Struct(vec![Object(Some(zone)), Int(-1), Byte(1)]);
+    for (id, zone) in [(this, this), (first, this), (outside, other), (deleted, this), (global, level)] {
+        assert!(vm.store.set(id, Actor::Region, at(zone)));
+    }
+    for id in [first, moved, outside, deleted, global] {
+        assert!(vm.store.set(id, Actor::Level, Object(Some(level))));
+    }
+    assert!(vm.store.set(deleted, Actor::bDeleteMe, Bool(true)));
+    let f = vm.find_function(class, VISIT).unwrap().unwrap();
+    let stop = vm.find_function(class, FIRST).unwrap().unwrap();
+    for mode in [Off, On] {
+        vm.profile_functions(mode);
+        assert!(vm.store.set(this, SEEN, Array(vec![])));
+        assert!(vm.store.set(moved, Actor::Region, at(other)));
+        vm.call(&f, Some(this), class, [Object(Some(moved))]).unwrap();
+        assert_eq!(vm.store.get(this, SEEN), Some(Array([first, moved, global].map(|id| Object(Some(id))).to_vec())));
+        assert_eq!(vm.store.get(this, ITEM), Some(Object(None)));
+        assert!(vm.store.set(this, SEEN, Array(vec![])));
+        vm.call(&stop, Some(this), class, []).unwrap();
+        assert_eq!(vm.store.get(this, SEEN), Some(Array(vec![Object(Some(this))])));
+        assert_eq!(vm.store.get(this, ITEM), Some(Object(Some(this))));
+    }
+    assert!(vm.diagnostics.missing_natives.is_empty());
+}
+
+#[test]
 fn iterator_clears_the_actor_before_testing_initial_and_remaining_candidates() {
     let (mut p, actor, class, seen) = walk_fixture();
     let owner = p.property(actor, "Owner", Ty::Object, 0);
@@ -54,7 +122,7 @@ fn iterator_clears_the_actor_before_testing_initial_and_remaining_candidates() {
     for (entry, native, index, field) in walks {
         declare_walk(&mut p, actor, native, index);
         let walk = p.function(class, entry, 0);
-        let target = p.property(walk, "Target", Ty::Object, CPF_PARM);
+        let target = p.property(walk, TARGET, Ty::Object, CPF_PARM);
         let slot = |s: Script| {
             let s = if field == touching {
                 s.token(Token::DynArrayElement).token(Token::IntOne)

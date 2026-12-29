@@ -3,7 +3,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 
 use p2_assets::{Model, read_model, read_static_mesh};
-use p2_collision::{BspHulls, Hit, MeshCollision, model_triangles, static_mesh_collision};
+use p2_collision::{BspHulls, Hit, MeshCollision, MeshTrace, model_triangles, static_mesh_collision};
 
 use p2_math::{Bounds, HEX_ROW_SPACING, Rotator, Vector};
 use crate::enums::EPhysics;
@@ -18,7 +18,6 @@ struct LocalShape {
     lines: Option<Triangles>,
     box_slots: Arc<[u32]>,
     line_slots: Arc<[u32]>,
-    box_bounds: Option<([f32; 3], [f32; 3])>,
     box_and_line_bounds: Option<([f32; 3], [f32; 3])>,
 }
 
@@ -30,10 +29,19 @@ fn bounds_of<'a>(triangles: impl IntoIterator<Item = &'a [[f32; 3]; 3]>) -> Opti
 }
 
 impl LocalShape {
+    fn from_mesh(mesh: &p2_assets::StaticMesh, model: Option<&Model>) -> Self {
+        let (boxes, box_slots) = static_mesh_collision(mesh, model, MeshTrace::Box);
+        if model.is_none() || mesh.use_simple_line_collision == mesh.use_simple_box_collision {
+            Self::new(boxes, None, box_slots.into(), Arc::default())
+        } else {
+            let (lines, line_slots) = static_mesh_collision(mesh, model, MeshTrace::Line);
+            Self::new(boxes, Some(lines), box_slots.into(), line_slots.into())
+        }
+    }
+
     fn new(boxes: Triangles, lines: Option<Triangles>, box_slots: Arc<[u32]>, line_slots: Arc<[u32]>) -> Self {
-        let box_bounds = bounds_of(&boxes);
         let box_and_line_bounds = bounds_of(boxes.iter().chain(lines.iter().flatten()));
-        Self { boxes, lines, box_slots, line_slots, box_bounds, box_and_line_bounds }
+        Self { boxes, lines, box_slots, line_slots, box_and_line_bounds }
     }
 }
 
@@ -64,6 +72,18 @@ pub(crate) struct PlacedShape {
     pub lines: Arc<MeshCollision>,
     pub model: bool,
     local: Arc<LocalShape>,
+}
+
+impl PlacedShape {
+    fn trace_bounds(&self) -> Bounds {
+        let (min, max) = self.boxes.bounds();
+        let boxes = Bounds { min, max };
+        if Arc::ptr_eq(&self.boxes, &self.lines) {
+            return boxes;
+        }
+        let (min, max) = self.lines.bounds();
+        boxes.union(Bounds { min, max })
+    }
 }
 
 #[derive(Default)]
@@ -151,8 +171,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn shape_reach_at(&mut self, actor: ObjectId, (primitive, brush, placement): (ObjectId, bool, Placement)) -> Option<(Vector, Vector)> {
         if let Some(shape) = self.placed_shape(actor, &placement) {
-            let [(a, b), (c, d)] = [shape.boxes.bounds(), shape.lines.bounds()];
-            let Bounds { min, max } = Bounds { min: a, max: b }.union(Bounds { min: c, max: d });
+            let Bounds { min, max } = shape.trace_bounds();
             return Some((min, max));
         }
         let Some((min, max)) = self.local_shape(primitive, brush)?.box_and_line_bounds else { return Some((Bounds::EMPTY.min, Bounds::EMPTY.max)) };
@@ -238,7 +257,7 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn moved_reach(&mut self, actor: ObjectId) -> f32 {
         let radius = self.store.read_or(actor, classes::Actor::CollisionRadius, 0.0);
         let Some((primitive, brush, placement)) = self.primitive_placement(actor) else { return self.reach_of(actor, None) };
-        let Some((min, max)) = self.local_shape(primitive, brush).and_then(|local| local.box_bounds) else { return radius };
+        let Some((min, max)) = self.local_shape(primitive, brush).and_then(|local| local.box_and_line_bounds) else { return radius };
         let farthest = box_corners(min.into(), max.into())
             .into_iter()
             .map(|corner| placement.in_body(corner.into()))
@@ -263,7 +282,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             return radius;
         };
-        let (min, max) = shape.boxes.bounds();
+        let Bounds { min, max } = shape.trace_bounds();
         if min[0] > max[0] {
             return radius;
         }
@@ -302,10 +321,7 @@ impl<L: LoaderRef> Vm<L> {
                     let source = loader.package(found.package);
                     read_model(&source.package, &source.data, &source.package.exports[found.export?]).ok()
                 });
-                let (boxes, box_slots) = static_mesh_collision(&mesh, collision_model.as_ref(), false);
-                let (lines, line_slots) = static_mesh_collision(&mesh, collision_model.as_ref(), true);
-                let lines = (lines != boxes).then_some(lines);
-                Some(LocalShape::new(boxes, lines, box_slots.into(), line_slots.into()))
+                Some(LocalShape::from_mesh(&mesh, collision_model.as_ref()))
             })
         };
         let read = read.map(Arc::new);
@@ -575,10 +591,120 @@ impl Blocking {
 }
 
 #[cfg(test)]
+impl Primitives {
+    fn floor_at(x: f32) -> [[f32; 3]; 3] {
+        [[x - 16.0, -16.0, 0.0], [x + 16.0, -16.0, 0.0], [x, 16.0, 0.0]]
+    }
+
+    pub(crate) fn seed_mesh(&mut self, mesh: ObjectId, box_x: f32, line_x: f32, slot: u32) {
+        let shape = LocalShape::new(vec![Self::floor_at(box_x)], Some(vec![Self::floor_at(line_x)]), Arc::default(), Arc::from([slot]));
+        self.local.insert(mesh, Some(Arc::new(shape)));
+    }
+
+    pub(crate) fn seed_sections(&mut self, mesh: ObjectId, centers: [f32; 2]) {
+        let faces = centers.map(Self::floor_at);
+        let shape = LocalShape::new(faces.to_vec(), None, Arc::from([0, 1]), Arc::default());
+        self.local.insert(mesh, Some(Arc::new(shape)));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Value;
+    use crate::classes::Actor;
+    use p2_test_package::{PackageBuilder, PropertyType as Ty};
 
     const UNROTATED: [Vector; 3] = [Vector::new(1.0, 0.0, 0.0), Vector::new(0.0, 1.0, 0.0), Vector::new(0.0, 0.0, 1.0)];
+
+    #[test]
+    fn matching_mesh_triangles_keep_the_line_and_box_materials_after_moving() {
+        let model = Model {
+            points: vec![[-2.0, -2.0, 0.0], [2.0, -2.0, 0.0], [0.0, 2.0, 0.0]],
+            verts: (0..3).map(|point| p2_assets::Vert { point, side: None }).collect(),
+            nodes: vec![p2_assets::BspNode {
+                plane: [0.0, 0.0, 1.0, 0.0], node_flags: 0, vert_pool: 0, surface: 0, back: None, front: None,
+                coplanar: None, collision_bound: None, render_bound: None, zones: [0; 2], num_vertices: 3,
+                leaves: [-1; 2], section: None, first_vertex: 0, light_map: None,
+            }],
+            ..Model::default()
+        };
+        let loader = p2_package::Loader::new(&std::env::temp_dir(), &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        for (i, (simple_box, simple_line)) in [(true, false), (false, true), (true, true), (false, false)].into_iter().enumerate() {
+            let mesh = p2_assets::StaticMesh {
+                positions: model.points.clone(), collision_nodes: 1, collision_triangles: vec![[0, 1, 2]], collision_materials: vec![3],
+                use_simple_box_collision: simple_box, use_simple_line_collision: simple_line, ..p2_assets::StaticMesh::default()
+            };
+            let primitive = vm.stub(&format!("Test.Mesh{i}"), crate::bones::STATIC_MESH);
+            let actor = vm.stub(&format!("Test.Floor{i}"), "StaticMeshActor");
+            let local = LocalShape::from_mesh(&mesh, Some(&model));
+            vm.world.primitives.local.insert(primitive, Some(Arc::new(local)));
+            for x in [0.0, 64.0] {
+                let location = Vector::new(x, 0.0, 0.0);
+                let at = Placement { location, rotation: Rotator::ZERO, scale: Vector::new(1.0, 1.0, 1.0), pre_pivot: Vector::ZERO };
+                vm.fill_shape_at(actor, (primitive, false, at)).unwrap();
+                let shape = vm.placed_shape(actor, &at).unwrap();
+                let up = Vector::new(0.0, 0.0, 8.0);
+                let (_, _, face) = p2_collision::mesh_line_check_at([&*shape.lines], location + up, location - up).unwrap();
+                assert_eq!(shape.lines.slot(face), (!simple_line).then_some(3));
+                assert_eq!(shape.boxes.slot(0), (!simple_box).then_some(3));
+                assert_eq!(Arc::ptr_eq(&shape.lines, &shape.boxes), simple_box == simple_line);
+            }
+        }
+    }
+
+    #[test]
+    fn encompasses_tests_the_actor_centre_against_the_current_brush() {
+        let mut p = PackageBuilder::new("Fixture");
+        let vector = p.struct_type("Vector");
+        for axis in ["X", "Y", "Z"] {
+            p.property(vector, axis, Ty::Float, 0);
+        }
+        let actor = p.class("Actor", None);
+        p.property(actor, "Location", Ty::Struct(vector), 0);
+        p.property(actor, "CollisionRadius", Ty::Float, 0);
+        let volume = p.class("Volume", Some(actor));
+        p.property(volume, "Brush", Ty::Object, 0);
+        p.property(volume, "DrawScale", Ty::Float, 0);
+        p.property(volume, "DrawScale3D", Ty::Struct(vector), 0);
+        let dir = p.write_to_temp("volume-centre").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let [volume, other] = ["Volume", "Actor"].map(|name| {
+            let class = vm.find_class("Fixture", name).unwrap();
+            vm.new_object(class, None)
+        });
+        let inside = |vm: &mut Vm<Arc<p2_package::Loader>>, target| {
+            vm.call_native("Encompasses", Some(volume), &mut [Value::Object(target)]).unwrap().unwrap()
+        };
+        assert_eq!(inside(&mut vm, Some(other)), Value::Bool(false));
+        let brush = vm.stub("Fixture.Box", crate::bones::MODEL);
+        let nodes = (0..6).map(|i| {
+            let mut plane = [0.0, 0.0, 0.0, 1.0];
+            plane[i / 2] = if i % 2 == 0 { 1.0 } else { -1.0 };
+            p2_assets::BspNode {
+                plane, node_flags: 0, vert_pool: 0, surface: 0, back: (i < 5).then_some(i + 1), front: None,
+                coplanar: None, collision_bound: None, render_bound: None, zones: [0; 2], num_vertices: 4,
+                leaves: [-1; 2], section: None, first_vertex: 0, light_map: None,
+            }
+        }).collect();
+        let model = Model { root_outside: true, points: vec![[-1.0; 3], [1.0; 3]], nodes, ..Model::default() };
+        vm.world.primitives.models.insert(brush, Some(Arc::new(model)));
+        assert!(vm.store.set(volume, Actor::Brush, Value::Object(Some(brush))));
+        assert!(vm.store.set(volume, Actor::DrawScale, Value::Float(2.0)));
+        assert!(vm.store.set(volume, Actor::DrawScale3D, Value::Vector(Vector::new(2.0, 1.0, 1.0))));
+        assert!(vm.store.set(volume, Actor::Location, Value::Vector(Vector::new(10.0, 0.0, 0.0))));
+        assert!(vm.store.set(other, Actor::CollisionRadius, Value::Float(100.0)));
+        assert_eq!(inside(&mut vm, None), Value::Bool(false));
+        for (x, expected) in [(10.0, true), (14.1, false), (14.0, true), (6.0, true), (13.0, true)] {
+            assert!(vm.store.set(other, Actor::Location, Value::Vector(Vector::new(x, 0.0, 0.0))));
+            assert_eq!(inside(&mut vm, Some(other)), Value::Bool(expected), "x = {x}");
+        }
+        vm.call_native("SetDrawScale", Some(volume), &mut [Value::Float(1.0)]).unwrap();
+        assert_eq!(inside(&mut vm, Some(other)), Value::Bool(false));
+    }
 
     #[test]
     fn cylinder_meets_box_takes_x_as_radius_and_z_as_height() {

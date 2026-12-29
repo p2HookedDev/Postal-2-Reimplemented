@@ -36,14 +36,24 @@ pub fn box_check(model: &Model, hulls: &BspHulls, start: Vector, end: Vector, ex
 pub fn point_check(model: &Model, hulls: &BspHulls, point: Vector, extent: Vector) -> Option<Hit> {
     let blocked = Hit { time: 0.0, location: point, normal: Vector::ZERO };
     if model.nodes.is_empty() || extent == Vector::ZERO {
-        return point_solid(model, point).then_some(blocked);
+        return point_overlaps(model, point).then_some(blocked);
     }
     let mut overlap = Overlap { model, hulls, point, extent, walk: extent * WALK_SCALE, nearest: 100_000.0, hit: blocked, steps: model.nodes.len() };
     (!overlap.node(0, Some(0), model.root_outside, MAX_TREE_DEPTH)).then_some(overlap.hit)
 }
 
+/// Region lookup assigns points on a partition to its front child.
 pub fn point_solid(model: &Model, point: Vector) -> bool {
-    !walk(model, point).fold(model.root_outside, |outside, (n, front)| child_outside(n, PlaneSide::of(front), outside))
+    solid_at(model, point, PlaneSide::Front)
+}
+
+/// Zero-extent collision assigns points on a partition to its back child.
+pub fn point_overlaps(model: &Model, point: Vector) -> bool {
+    solid_at(model, point, PlaneSide::Back)
+}
+
+fn solid_at(model: &Model, point: Vector, on_plane: PlaneSide) -> bool {
+    !walk(model, point, on_plane).fold(model.root_outside, |outside, (n, front)| child_outside(n, PlaneSide::of(front), outside))
 }
 
 fn radius(plane: Plane, extent: Vector) -> f32 {
@@ -395,8 +405,10 @@ mod tests {
     }
 
     #[test]
-    fn a_point_on_a_plane_takes_its_front_side() {
+    fn a_point_on_a_plane_is_in_the_front_region_but_hits_the_floor() {
         let model = floor();
+        let hulls = BspHulls::new(&model);
+        assert!(point_check(&model, &hulls, Vector::ZERO, Vector::ZERO).is_some());
         assert!(!point_solid(&model, v(0.0, 0.0, 0.0)));
         assert!(!point_solid(&model, v(0.0, 0.0, 1.0)));
         assert!(point_solid(&model, v(0.0, 0.0, -1.0)));

@@ -12,7 +12,7 @@ mod reach;
 mod static_world;
 mod sweep;
 mod tree;
-pub use extent::{BspHulls, box_check, point_check, point_solid};
+pub use extent::{BspHulls, box_check, point_check, point_overlaps, point_solid};
 pub use fast_line::fast_line_check;
 pub use reach::{light_zones, radius_multiplier, zone_hops};
 pub use primitive::{CYLINDER_PULL_BACK, Primitive, line_pull_back_units, pull_back, pull_back_units, segment_cylinder, world_to_local};
@@ -29,11 +29,18 @@ pub struct Hit {
     pub normal: Vector,
 }
 
-fn walk(model: &Model, point: Vector) -> impl Iterator<Item = (&BspNode, bool)> {
-    let first = model.nodes.first().map(|n| (n, Plane::from(n.plane).distance(point) >= 0.0));
+fn walk(model: &Model, point: Vector, on_plane: PlaneSide) -> impl Iterator<Item = (&BspNode, bool)> {
+    let classify = move |n: &BspNode| {
+        let distance = Plane::from(n.plane).distance(point);
+        match on_plane {
+            PlaneSide::Front => distance >= 0.0,
+            PlaneSide::Back => distance > 0.0,
+        }
+    };
+    let first = model.nodes.first().map(|n| (n, classify(n)));
     std::iter::successors(first, move |&(n, front)| {
         let next = model.nodes.get(child(n, PlaneSide::of(front))?)?;
-        Some((next, Plane::from(next.plane).distance(point) >= 0.0))
+        Some((next, classify(next)))
     })
     .take(model.nodes.len())
 }
@@ -42,11 +49,11 @@ pub fn point_zone(model: &Model, point: Vector) -> u8 {
     if model.zones.is_empty() {
         return 0;
     }
-    walk(model, point).last().map_or(0, |(n, front)| n.zones[usize::from(front)])
+    walk(model, point, PlaneSide::Front).last().map_or(0, |(n, front)| n.zones[usize::from(front)])
 }
 
 pub fn point_leaf(model: &Model, point: Vector) -> Option<usize> {
-    let leaf = walk(model, point).last().map_or(-1, |(n, front)| n.leaves[usize::from(front)]);
+    let leaf = walk(model, point, PlaneSide::Front).last().map_or(-1, |(n, front)| n.leaves[usize::from(front)]);
     usize::try_from(leaf).ok().filter(|&leaf| leaf < model.leaves.len())
 }
 
@@ -324,8 +331,17 @@ pub fn segment_triangle(start: Vector, end: Vector, a: Vector, b: Vector, c: Vec
         None
     }
 }
-pub fn static_mesh_collision(mesh: &StaticMesh, collision_model: Option<&Model>, zero_extent: bool) -> (Vec<[[f32; 3]; 3]>, Vec<u32>) {
-    let simple = if zero_extent { mesh.use_simple_line_collision } else { mesh.use_simple_box_collision };
+#[derive(Clone, Copy)]
+pub enum MeshTrace {
+    Line,
+    Box,
+}
+
+pub fn static_mesh_collision(mesh: &StaticMesh, collision_model: Option<&Model>, trace: MeshTrace) -> (Vec<[[f32; 3]; 3]>, Vec<u32>) {
+    let simple = match trace {
+        MeshTrace::Line => mesh.use_simple_line_collision,
+        MeshTrace::Box => mesh.use_simple_box_collision,
+    };
     if let Some(model) = collision_model.filter(|_| simple) {
         return (model_triangles(model), Vec::new());
     }
@@ -360,14 +376,9 @@ impl MeshCollision {
     pub fn new(mesh: &StaticMesh, location: Vector, rotation: Rotator, scale: Vector, pre_pivot: Vector) -> Self {
         let (mut local, mut slots) = (Vec::new(), Vec::new());
         for (slot, section) in mesh.sections.iter().enumerate() {
-            let start = usize::from(section.first_index);
-            let end = (start + usize::from(section.num_primitives) * 3).min(mesh.indices.len());
-            for corners in mesh.indices.get(start..end).unwrap_or_default().as_chunks::<3>().0 {
-                let [a, b, c] = corners.map(|i| mesh.positions.get(usize::from(i)).copied());
-                if let (Some(a), Some(b), Some(c)) = (a, b, c) {
-                    local.push([a, b, c]);
-                    slots.push(slot as u32);
-                }
+            for corners in mesh.section_triangles(*section) {
+                local.push(corners.map(|i| mesh.positions[usize::from(i)]));
+                slots.push(slot as u32);
             }
         }
         Self::placed(local, location, rotation, scale, pre_pivot).with_slots(slots)
@@ -575,6 +586,22 @@ pub(crate) mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn static_strip_keeps_section_slots_for_visual_queries() {
+        let strip = p2_assets::MeshSection {
+            is_strip: true, first_index: 0, min_vertex_index: 0, max_vertex_index: 3, num_triangles: 2, num_primitives: 2,
+        };
+        let [a, b, c, d] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]];
+        let mesh = StaticMesh {
+            positions: vec![a, b, c, d], indices: vec![0, 1, 2, 3, 0, 3, 2],
+            sections: vec![strip, p2_assets::MeshSection { is_strip: false, first_index: 4, num_primitives: 1, ..strip }],
+            ..StaticMesh::default()
+        };
+        let placed = MeshCollision::new(&mesh, Vector::ZERO, Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO);
+        assert_eq!(placed.triangles(), &[[a, b, c], [c, b, d], [a, d, c]]);
+        assert_eq!([0, 1, 2].map(|i| placed.slot(i)), [Some(0), Some(0), Some(1)]);
     }
 
     fn test_mesh_triangles() -> Vec<[[f32; 3]; 3]> {

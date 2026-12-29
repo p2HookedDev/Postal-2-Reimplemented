@@ -97,6 +97,7 @@ pub(crate) mod cached {
     pub(crate) const LINE: u8 = 0x1;
     pub(crate) const BOX: u8 = 0x2;
     pub(crate) const CYLINDER: u8 = 0x4;
+    pub(crate) const REPLACED: u8 = 0x8;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

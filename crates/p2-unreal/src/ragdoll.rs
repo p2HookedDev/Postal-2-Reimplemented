@@ -14,6 +14,8 @@ use crate::{LoaderRef, NameId, ObjectId, Vm};
 
 mod step;
 mod natives;
+#[cfg(test)]
+mod native_tests;
 mod rig;
 #[cfg(test)]
 mod rig_tests;

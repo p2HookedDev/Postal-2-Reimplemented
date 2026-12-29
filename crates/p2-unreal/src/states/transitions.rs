@@ -78,6 +78,36 @@ fn handler(p: &mut PackageBuilder, state: i32, event: &str, body: Script) {
 }
 
 #[test]
+fn interaction_initialize_discards_the_old_frame_before_the_callback_enters_a_state() {
+    let interaction = "Interaction";
+    let (mut p, class, history) = transition_package(interaction);
+    let open = p.state(class, OPEN);
+    let target = p.name(OPEN);
+    let initialized = p.function(class, "Initialized", p2_script::flags::FUNC_EVENT);
+    p.script(initialized, record(Script::new(), history, 1)
+        .byte(113).token(Token::NameConst).object(target as i32).token(Token::EndFunctionParms)
+        .token(Token::Return).token(Token::Nothing));
+    handler(&mut p, open, ENTER, record(Script::new(), history, 2));
+    handler(&mut p, open, EXIT, record(Script::new(), history, 9));
+    let mut vm = load(&p, "interaction-initialize");
+    let class = vm.find_class(PACKAGE, interaction).unwrap();
+    let open = vm.intern(OPEN);
+    for mode in [FunctionProfiling::Off, FunctionProfiling::On] {
+        vm.profile_functions(mode);
+        let object = vm.new_object(class, None);
+        for expected in [12, 1212] {
+            vm.script.states.set_latent(object, Latent::Sleep(3.0));
+            vm.script.states.set_probes_disabled(object, u64::MAX);
+            assert_eq!(vm.call_native("Initialize", Some(object), &mut []).unwrap(), None);
+            assert_eq!(vm.store.get(object, TRACE), Some(Value::Int(expected)));
+            assert_eq!(vm.state_name(object), open);
+            assert_eq!(vm.script.states.latent(object), Latent::Idle);
+            assert_eq!(vm.script.states.probes_disabled(object), 0);
+        }
+    }
+}
+
+#[test]
 fn nested_transition_preempts_the_outer_label_and_preserves_event_order() {
     for redirect_from in [ENTER, EXIT] {
         let (mut p, class, history) = package();

@@ -342,7 +342,7 @@ impl VolumePlace {
         {
             return false;
         }
-        p2_collision::point_solid(&self.model, local)
+        p2_collision::point_overlaps(&self.model, local)
     }
 
     fn line_time(&self, start: Vector, end: Vector) -> Option<f32> {

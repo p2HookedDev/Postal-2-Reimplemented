@@ -3,7 +3,7 @@ use crate::physics::Bases;
 use crate::senses::SightCheck;
 use crate::{Encroachment, Error, LoaderRef, NameId, ObjectId, Value, Vm};
 use p2_math::{Rotator, Vector, matrix_to_quat, quat_to_rotator, rotate_by, unrotate_by};
-use super::{OutputPair, bool_arg, float_arg, int_arg, is_struct_value, name_arg, object_arg, rot3, vec3};
+use super::{OutputPair, bool_arg, float_arg, int_arg, is_struct_value, name_arg, object_arg, optional_bool, rot3, vec3};
 use crate::classes;
 
 pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Placement, this: Option<ObjectId>, args: &mut [Value], pair: OutputPair) -> Result<Option<Value>, Error> {
@@ -52,10 +52,16 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Plac
             vm.set_owner(this, object_arg(args, 0))?;
             return Ok(None);
         }
-        group::Placement::SetCollision | group::Placement::SetCollisionSize | group::Placement::SetDrawScale | group::Placement::SetDrawScale3D | group::Placement::SetStaticMesh | group::Placement::SetDrawType
+        group::Placement::SetCollision => {
+            if let Some(this) = this {
+                vm.set_collision(this, std::array::from_fn(|i| optional_bool(args, i)))?;
+            }
+            return Ok(None);
+        }
+        group::Placement::SetCollisionSize | group::Placement::SetDrawScale | group::Placement::SetDrawScale3D | group::Placement::SetStaticMesh | group::Placement::SetDrawType
         => {
             if let Some(this) = this {
-                set_actor_properties(vm, native, this, args)?;
+                set_actor_properties(vm, native, this, args);
             }
             return Ok((native == group::Placement::SetCollisionSize).then_some(Value::Bool(this.is_some())));
         }
@@ -193,10 +199,9 @@ pub(super) fn mesh_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Mesh, thi
 fn only_affect_pawns<L: LoaderRef>(vm: &mut Vm<L>, this: ObjectId, only: bool) -> Result<(), Error> {
     let colliding = vm.store.read_or(this, classes::Actor::bCollideActors, false);
     if colliding && only != vm.store.read_or(this, classes::Actor::bOnlyAffectPawns, false) {
-        vm.set_collision_before(this, colliding, !colliding)?;
+        vm.set_collision(this, [Some(false), None, None])?;
         vm.store.set(this, classes::Actor::bOnlyAffectPawns, Value::Bool(only));
-        vm.relocate(this);
-        vm.set_collision_after(this, !colliding, colliding)?;
+        vm.set_collision(this, [Some(true), None, None])?;
     }
     Ok(())
 }
@@ -225,9 +230,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 }
 
-fn set_actor_properties<L: LoaderRef>(vm: &mut Vm<L>, native: group::Placement, this: ObjectId, args: &[Value]) -> Result<(), Error> {
+fn set_actor_properties<L: LoaderRef>(vm: &mut Vm<L>, native: group::Placement, this: ObjectId, args: &[Value]) {
     let properties: &[_] = match native {
-        group::Placement::SetCollision => &[classes::Actor::bCollideActors.erase(), classes::Actor::bBlockActors.erase(), classes::Actor::bBlockPlayers.erase()],
         group::Placement::SetCollisionSize => &[classes::Actor::CollisionRadius.erase(), classes::Actor::CollisionHeight.erase()],
         group::Placement::SetDrawScale => &[classes::Actor::DrawScale.erase()],
         group::Placement::SetDrawScale3D => &[classes::Actor::DrawScale3D.erase()],
@@ -237,16 +241,11 @@ fn set_actor_properties<L: LoaderRef>(vm: &mut Vm<L>, native: group::Placement, 
     };
     let mesh_swap = native == group::Placement::SetStaticMesh;
     if mesh_swap && args.first() == Some(&Value::Object(vm.store.read_or(this, classes::Actor::StaticMesh, None))) {
-        return Ok(());
+        return;
     }
-    let collided = (native == group::Placement::SetCollision).then(|| vm.store.read_or(this, classes::Actor::bCollideActors, false));
-    if let Some(was) = collided {
-        let now = match args.first() {
-            Some(Value::Bool(now)) => *now,
-            _ => was,
-        };
-        vm.set_collision_before(this, was, now)?;
-    }
+    let scaling = matches!(native, group::Placement::SetDrawScale | group::Placement::SetDrawScale3D);
+    let fixed = vm.store.read_or(this, classes::Actor::bStatic, false);
+    let old_shape = (scaling && fixed).then(|| vm.primitive_placement(this)).flatten();
     for (&property, value) in properties.iter().zip(args) {
         if !matches!(value, Value::Map) {
             vm.store.set(this, property, value.clone());
@@ -255,20 +254,17 @@ fn set_actor_properties<L: LoaderRef>(vm: &mut Vm<L>, native: group::Placement, 
     if mesh_swap {
         vm.forget_placed_shape(this);
     }
-    if matches!(native, group::Placement::SetDrawScale | group::Placement::SetDrawScale3D) {
+    if scaling {
         vm.volume_moved(this);
     }
-    let collision = matches!(native, group::Placement::SetCollision | group::Placement::SetCollisionSize);
-    let reshaped = matches!(native, group::Placement::SetDrawScale | group::Placement::SetDrawScale3D | group::Placement::SetStaticMesh | group::Placement::SetDrawType);
-    if collision || (reshaped && !vm.store.read_or(this, classes::Actor::bStatic, false)) {
+    let resized = old_shape.is_some_and(|(_, _, old)| old.scale != vm.placement(this).scale);
+    if fixed && (mesh_swap || resized) {
+        vm.replace_static_shape(this);
+    }
+    if mesh_swap || resized || native == group::Placement::SetCollisionSize || !fixed {
         vm.relocate(this);
     }
-    if let Some(was) = collided {
-        let now = vm.store.read_or(this, classes::Actor::bCollideActors, false);
-        vm.set_collision_after(this, was, now)?;
-    }
     vm.store.set(this, classes::Actor::bNetDirty, Value::Bool(true));
-    Ok(())
 }
 
 fn world_rotation(base: Rotator, relative: Rotator) -> Rotator {

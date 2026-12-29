@@ -6,6 +6,9 @@ use crate::enums::ENetMode;
 use p2_test_package::DefaultValue;
 use PropertyType as Ty;
 
+mod autonomous;
+mod destruction;
+
 const PACKAGE: &str = "Fixture";
 const NO_DELETE: &str = "bNoDelete";
 const SPAWN: &str = "Spawn";

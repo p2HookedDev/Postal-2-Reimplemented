@@ -152,31 +152,42 @@ impl<L: LoaderRef> Vm<L> {
         overlapping
     }
 
-    fn touch_overlapped(&mut self, actor: ObjectId) -> Result<(), Error> {
-        for other in self.overlapping(actor) {
-            if self.store.is_deleted(actor) {
-                break;
-            }
-            if !self.is_blocked_by(actor, other) {
-                self.begin_touch(actor, other)?;
-            }
-        }
-        Ok(())
-    }
+    pub(crate) fn set_collision(&mut self, actor: ObjectId, changes: [Option<bool>; 3]) -> Result<(), Error> {
+        use classes::Actor;
 
-    pub(crate) fn set_collision_before(&mut self, actor: ObjectId, was: bool, now: bool) -> Result<(), Error> {
-        if was && !now {
-            for other in self.store.object_list(actor, classes::Actor::Touching) {
-                self.end_touch(other, actor)?;
+        let was = self.store.read_or(actor, Actor::bCollideActors, false);
+        let [collide, block_actors, block_players] = changes;
+        let now = collide.unwrap_or(was);
+        let actors = block_actors.unwrap_or_else(|| self.store.read_or(actor, Actor::bBlockActors, false));
+        let players = block_players.unwrap_or_else(|| self.store.read_or(actor, Actor::bBlockPlayers, false));
+        self.while_unlinked(actor, |vm| -> Result<(), Error> {
+            if was && !now {
+                // UnTouch sees the old flags and can change the remaining contact list.
+                loop {
+                    let Some(other) = vm.store.objects_of(actor, Actor::Touching).flatten().next() else { break };
+                    vm.end_touch(other, actor)?;
+                }
             }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn set_collision_after(&mut self, actor: ObjectId, was: bool, now: bool) -> Result<(), Error> {
+            vm.store.set(actor, Actor::bCollideActors, Value::Bool(now));
+            vm.store.set(actor, Actor::bBlockActors, Value::Bool(actors));
+            vm.store.set(actor, Actor::bBlockPlayers, Value::Bool(players));
+            Ok(())
+        })?;
         if !was && now {
-            self.touch_overlapped(actor)?;
+            for other in self.encroachment_found(actor) {
+                if self.store.is_deleted(actor) {
+                    break;
+                }
+                if !self.store.is_deleted(other)
+                    && !self.is_joined_to(other, actor)
+                    && self.store.read_or(actor, Actor::Owner, None) != Some(other)
+                    && !self.is_blocked_by(actor, other)
+                {
+                    self.begin_touch(actor, other)?;
+                }
+            }
         }
+        self.store.set(actor, Actor::bNetDirty, Value::Bool(true));
         Ok(())
     }
 }

@@ -21,6 +21,11 @@ const PROBE_NAMES: [&str; 64] = [
     "Probe54", "Probe55", "Probe56", "Probe57", "Probe58", "Probe59", "Probe60", "Probe61", "Probe62", "All",
 ];
 
+pub(crate) enum MissingGoto {
+    State,
+    Label,
+}
+
 pub(crate) fn probe_bit(name: &str) -> Option<u32> {
     PROBE_NAMES
         .iter()
@@ -425,9 +430,14 @@ impl<L: LoaderRef> Vm<L> {
         self.script.states.fresh.insert(object);
     }
 
-    pub(crate) fn log_missing_state(&mut self, state: NameId) {
-        let line = format!("Attempt to go to non-existent state {}", self.store.name(state));
-        self.diagnostics.log.push(line);
+    pub(crate) fn log_goto_failure(&mut self, object: ObjectId, state: NameId, label: NameId, missing: MissingGoto) {
+        let reason = match missing {
+            MissingGoto::State => "State",
+            MissingGoto::Label => "Label",
+        };
+        let receiver = self.object_full_name(object);
+        let (state, label) = (self.store.name(state), self.store.name(label));
+        self.log_frame("Error", &format!("{receiver}: GotoState ({state}::{label}) FAILED ({reason} not found)"));
     }
 
     pub fn goto_state(&mut self, object: ObjectId, state: NameId, label: NameId) -> Result<(), Error> {
@@ -435,18 +445,18 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn goto_state_from(&mut self, object: ObjectId, start: NameId, state: NameId, label: NameId) -> Result<(), Error> {
-        if state != start && !self.switch_state(object, state)? {
+        if state != start && !self.switch_state(object, state, label)? {
             return Ok(());
         }
         let target = if label == NameId::NONE { self.script.lookups.class_names.begin } else { label };
         self.goto_label(object, target, None)?;
         if label != NameId::NONE && self.script.states.of(object).is_none_or(|entry| entry.code.is_none()) {
-            self.diagnostics.log.push(format!("Attempt to go to non-existent label {}", self.store.name(label)));
+            self.log_goto_failure(object, state, label, MissingGoto::Label);
         }
         Ok(())
     }
 
-    fn switch_state(&mut self, object: ObjectId, state: NameId) -> Result<bool, Error> {
+    fn switch_state(&mut self, object: ObjectId, state: NameId, label: NameId) -> Result<bool, Error> {
         let Some(class) = self.store.object(object).class else { return Ok(false) };
         self.script.states.set_latent(object, Latent::Idle);
         let auto = state == self.script.lookups.class_names.auto;
@@ -458,11 +468,7 @@ impl<L: LoaderRef> Vm<L> {
         } else if state == NameId::NONE {
             (None, state)
         } else {
-            let found = self.class_state(class, state)?;
-            if found.is_none() {
-                self.log_missing_state(state);
-            }
-            (found, state)
+            (self.class_state(class, state)?, state)
         };
         let current = self.script.states.of(object).map(|s| s.state);
         let changed = current != target;
@@ -492,6 +498,8 @@ impl<L: LoaderRef> Vm<L> {
         }
         if target.is_some() {
             self.script.states.changed.insert(object);
+        } else if state != NameId::NONE {
+            self.log_goto_failure(object, state, label, MissingGoto::State);
         }
         Ok(target.is_some())
     }

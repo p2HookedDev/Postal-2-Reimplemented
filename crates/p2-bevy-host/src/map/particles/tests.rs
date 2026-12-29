@@ -31,7 +31,7 @@ fn newborn_sprites_do_not_move_before_their_birth_place() {
     let props = EmitterProperties { max_particles: 1, initial_particles_per_second: 0.0, particles_per_second: 0.0, automatic_initial_spawning: false, ..EmitterProperties::default() };
     let mut emitter = Emitter::new(EmitterSettings::default(), vec![props], 1);
     emitter.tick(1.0 / 120.0, [30.0, -5.0, 2.0].into(), [0; 3].into());
-    emitter.spawn_one(0, [0.0; 3].into());
+    emitter.spawn_one(0, [0.0; 3].into(), p2_particles::FirstUpdate::Skip);
     let sprite = emitter.sprites(0, p2_particles::View::default()).next().expect("a sprite");
     assert_eq!(sprite.previous, sprite.location);
     let (birth, moved): (Vector, Vector) = ([30.0, -5.0, 2.0].into(), [34.0, -5.0, 2.0].into());
@@ -208,7 +208,7 @@ fn undrawn_trail_activity_separates_timeout_from_kill() {
     let mut props = simulation.emitters()[0].props().clone();
     props.seconds_before_inactive = 0.0;
     simulation.set_properties(0, props.clone());
-    simulation.spawn_one(0, Vector::ZERO);
+    simulation.spawn_one(0, Vector::ZERO, p2_particles::FirstUpdate::Skip);
     assert_eq!(pool.trail_activity().no_timeout, 1);
     props.seconds_before_inactive = 1.0;
     pool.actors[0].simulation.set_properties(0, props);
@@ -389,7 +389,7 @@ fn trail_probe(timeout: f32) {
         let props = EmitterProperties { max_particles: 17, lifetime_range: Range::new(100.0, 100.0), seconds_before_inactive: timeout, ..Default::default() };
         let mut simulation = Emitter::new(EmitterSettings::default(), vec![props], i);
         for _ in 0..17 {
-            simulation.spawn_one(0, Vector::ZERO);
+            simulation.spawn_one(0, Vector::ZERO, p2_particles::FirstUpdate::Skip);
         }
         let draw = EmitterDraw { disabled: false, mesh_reach: None, pending_model: None, name: String::new(), texture: None };
         let mut actor = particle_actor(id, parent, simulation, vec![draw]);

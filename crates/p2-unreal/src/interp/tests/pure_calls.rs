@@ -32,11 +32,13 @@ fn check_seeded<'a>(tag: &str, cases: impl Iterator<Item = (u32, &'a Case, i32)>
     let class = p.class("Thing", None);
     let vector = structure(&mut p, "Vector", &["X", "Y", "Z"], Ty::Float);
     let rotation = structure(&mut p, "Rotator", &["Pitch", "Yaw", "Roll"], Ty::Int);
+    let color = structure(&mut p, "Color", &["B", "G", "R", "A"], Ty::Byte);
     let point = structure(&mut p, "InterpCurvePoint", &["InVal", "OutVal"], Ty::Float);
     let curve = p.struct_type("InterpCurve");
     p.array_property(curve, "Points", point, 0);
     let ty = |value: &Value| match value {
         Bool(_) => Ty::Bool,
+        Value::Struct(fields) if matches!(fields.as_slice(), [Byte(_), Byte(_), Byte(_), Byte(_)]) => color,
         Value::Struct(_) => Ty::Struct(curve),
         Int(_) => Ty::Int,
         Float(_) => Ty::Float,
@@ -51,7 +53,11 @@ fn check_seeded<'a>(tag: &str, cases: impl Iterator<Item = (u32, &'a Case, i32)>
     let field_name = |name, count, i| format!("{name}{count}Arg{i}");
     let cases: Vec<_> = cases.map(|(seed, (op, index, input, result), next)| {
         let name = format!("{op:?}");
-        let row = crate::native::FUNCTIONS.iter().find(|r| r.package == "Core" && r.class == "Object" && r.name == name).unwrap();
+        let (package, owner) = match op {
+            Native::Add_ColorColor | Native::Subtract_ColorColor | Native::Multiply_ColorFloat | Native::Multiply_FloatColor => ("Engine", "Actor"),
+            _ => ("Core", "Object"),
+        };
+        let row = crate::native::FUNCTIONS.iter().find(|r| r.package == package && r.class == owner && r.name == name).unwrap();
         assert_eq!(row.index, *index, "{name}");
         (row, input, result, seed, next)
     }).collect();
@@ -119,6 +125,28 @@ fn check_seeded<'a>(tag: &str, cases: impl Iterator<Item = (u32, &'a Case, i32)>
         }
     }
     assert!(vm.diagnostics.missing_natives.is_empty());
+}
+
+#[test]
+fn color_operators_wrap_three_bytes_and_keep_the_color_alpha() {
+    let rgba = |r, g, b, a| Value::Struct(vec![Byte(b), Byte(g), Byte(r), Byte(a)]);
+    let left = rgba(255, 7, 0, 93);
+    let right = rgba(5, 11, 1, 240);
+    let mut cases = vec![
+        (Native::Add_ColorColor, 551, vec![left.clone(), right.clone()], rgba(4, 18, 1, 93)),
+        (Native::Subtract_ColorColor, 549, vec![left.clone(), right], rgba(250, 252, 255, 93)),
+    ];
+    for (factor, expected) in [
+        (-1.5, rgba(130, 246, 0, 93)),
+        (1.5, rgba(126, 10, 0, 93)),
+        (10_000_000.0, rgba(0, 128, 0, 93)),
+        (f32::INFINITY, rgba(0, 0, 0, 93)),
+        (f32::NAN, rgba(0, 0, 0, 93)),
+    ] {
+        cases.push((Native::Multiply_ColorFloat, 552, vec![left.clone(), Float(factor)], expected.clone()));
+        cases.push((Native::Multiply_FloatColor, 550, vec![Float(factor), left.clone()], expected));
+    }
+    check_calls("color-operators", &cases);
 }
 
 #[test]

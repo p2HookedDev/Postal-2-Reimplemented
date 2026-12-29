@@ -83,7 +83,7 @@ impl<L: LoaderRef> Vm<L> {
     fn static_blocks(&self, owner: u32, extent: Vector) -> bool {
         let actor = ObjectId(owner);
         let blocks_traces = if extent == Vector::ZERO { classes::Actor::bBlockZeroExtentTraces } else { classes::Actor::bBlockNonZeroExtentTraces };
-        !self.store.is_deleted(actor) && self.store.read_or(actor, classes::Actor::bCollideActors, false) && self.store.read_or(actor, blocks_traces, false)
+        !self.static_shape_replaced(actor) && !self.store.is_deleted(actor) && self.store.read_or(actor, classes::Actor::bCollideActors, false) && self.store.read_or(actor, blocks_traces, false)
     }
 
     fn trace_level(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit, Option<HitSurface>)> {
@@ -189,6 +189,10 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn static_line_cached(&self, actor: ObjectId) -> bool {
         self.world.cached(actor, super::cached::LINE | super::cached::CYLINDER)
+    }
+
+    pub fn static_shape_replaced(&self, actor: ObjectId) -> bool {
+        self.world.cached(actor, super::cached::REPLACED)
     }
 
     pub fn line_shape(&mut self, actor: ObjectId) -> Option<LineShape> {

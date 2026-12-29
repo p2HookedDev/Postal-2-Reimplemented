@@ -4,6 +4,8 @@ use crate::classes::{Actor, Controller, InventorySpot, LevelInfo, NavigationPoin
 use crate::enums::EProbe;
 use PropertyType as Ty;
 
+mod paths;
+
 const LEVEL: &str = "LevelInfo";
 const PAWN: &str = "Pawn";
 const NAV: &str = "NavigationPoint";
@@ -35,6 +37,7 @@ const RETURN: u32 = CPF_PARM | CPF_RETURN_PARM;
 
 fn inventory_package() -> PackageBuilder {
     let (mut p, actor, _, _) = engine::trace_package();
+    p.property(actor, "Physics", Ty::Byte, 0);
     let controller = p.class(CONTROLLER, Some(actor));
     let level = p.class(LEVEL, None);
     p.property(level, "NavigationPointList", Ty::Object, 0);
@@ -43,6 +46,10 @@ fn inventory_package() -> PackageBuilder {
         p.property(nav, name, Ty::Object, 0);
     }
     let visited = p.int_property(nav, "visitedWeight", 0);
+    for field in ["cost", "ExtraCost"] {
+        p.int_property(nav, field, 0);
+    }
+    p.property(nav, "bEndPoint", Ty::Bool, 0);
     p.array_property(nav, "PathList", Ty::Object, 0);
     let spot = p.class(SPOT, Some(nav));
     p.property(spot, "markedItem", Ty::Object, 0);
@@ -78,12 +85,20 @@ fn inventory_package() -> PackageBuilder {
     p.property(controller, "RouteGoal", Ty::Object, 0);
     p.property(controller, "RouteDist", Ty::Float, 0);
     p.property(controller, "bCanDoSpecial", Ty::Bool, 0);
+    p.property(controller, "bPreparingMove", Ty::Bool, 0);
+    p.property(controller, "PendingMover", Ty::Object, 0);
     p.array_property(controller, "RouteCache", Ty::Object, 0);
     let weight = p.property(controller, WEIGHT, Ty::Float, 0);
     let before = p.property(controller, BEFORE, Ty::Float, 0);
     let cost = p.int_property(controller, COST, 0);
     let item = p.property(controller, ITEM, Ty::Object, 0);
     let result = "ReturnValue";
+    let random = p.native_function(controller, paths::RANDOM, 525);
+    p.property(random, "bClearPaths", Ty::Bool, CPF_PARM | CPF_OPTIONAL_PARM);
+    p.property(random, result, Ty::Object, RETURN);
+    let choose = p.function(controller, paths::CHOOSE, 0);
+    p.script(choose, Script::new().token(Token::Let).token(Token::InstanceVariable).object(item)
+        .byte(0x62).byte(13).token(Token::EndFunctionParms).return_void());
     let search = p.native_function(controller, "FindBestInventoryPath", 540);
     p.property(search, "MinWeight", Ty::Float, CPF_PARM | CPF_OUT_PARM);
     p.property(search, "bPredictRespawns", Ty::Bool, CPF_PARM);

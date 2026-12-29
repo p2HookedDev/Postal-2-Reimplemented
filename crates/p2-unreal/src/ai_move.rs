@@ -530,7 +530,7 @@ impl<L: LoaderRef> Vm<L> {
         if !self.store.read_or(controller, classes::Controller::bAdjusting, false) {
             let side = self.store.vector(pawn, classes::Pawn::SerpentineDir) * (-1.0);
             self.store.set_vector(pawn, classes::Pawn::SerpentineDir, side);
-            if self.pick_wall_adjust(controller, hit_normal)? {
+            if self.pick_wall_adjust(pawn, hit_normal)? {
                 return Ok(());
             }
         }

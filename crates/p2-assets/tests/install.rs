@@ -134,10 +134,7 @@ fn every_static_mesh() {
             let drawn: std::collections::HashSet<[u32; 3]> = mesh
                 .sections
                 .iter()
-                .flat_map(|s| {
-                    let start = usize::from(s.first_index);
-                    mesh.indices[start..start + usize::from(s.num_primitives) * 3].chunks(3).map(|t| [0, 1, 2].map(|i| u32::from(t[i])))
-                })
+                .flat_map(|&s| mesh.section_triangles(s).map(|t| t.map(u32::from)))
                 .collect();
             let drawn_count = mesh.sections.iter().map(|s| usize::from(s.num_primitives)).sum::<usize>();
             if mesh.collision_triangles.iter().any(|t| !drawn.contains(t)) {

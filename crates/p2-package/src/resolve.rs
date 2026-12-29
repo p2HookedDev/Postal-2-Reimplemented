@@ -470,6 +470,10 @@ impl Loader {
         }
     }
 
+    pub fn has_loaded_class(&self, name: &str) -> bool {
+        self.loaded.packages.iter().any(|loaded| loaded.find_export(name, NAME_CLASS, NAME_CORE, None).is_some())
+    }
+
     pub fn loaded_id(&self, name: &str) -> Option<PackageId> {
         self.loaded.ids.get(&name as &dyn Text).copied()
     }
@@ -669,7 +673,9 @@ mod tests {
 
     #[test]
     fn the_game_copies_win_over_the_install_and_a_package_added_later_is_found() {
-        let root = std::env::temp_dir().join(format!("p2-loader-copies-{}", std::process::id()));
+        let run = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("p2-loader-copies-{}-{run}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
         let (system, copies) = (root.join("Game").join("System"), root.join("Copies"));
         let files = [
             (system.join("Postal2.exe"), ""),
@@ -692,6 +698,8 @@ mod tests {
         std::fs::write(copies.join("Maps/Moved.fuk"), "copy").unwrap();
         assert!(loader.find("Moved").is_none());
         assert!(matches!(loader.load("Moved"), Err(ResolveError::Parse { path, .. }) if path == copies.join("Maps/Moved.fuk")));
+        drop(loader);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -790,6 +798,16 @@ mod tests {
 
     fn importer(loader: &mut Loader) -> PackageId {
         add(loader, "Map", &[(NAME_CORE, NAME_PACKAGE, 0, "Old"), ("Engine", NAME_MESH, -1, "Thing")], &[])
+    }
+
+    #[test]
+    fn loaded_class_lookup_skips_instances_and_sees_new_packages() {
+        let mut loader = Loader::default();
+        with_thing(&mut loader, "Objects", NAME_MESH);
+        assert!(!loader.has_loaded_class("Thing"));
+        add(&mut loader, "Classes", &[], &[(0, "Thing")]);
+        assert!(loader.has_loaded_class("thing"));
+        assert!(!loader.has_loaded_class("Missing"));
     }
 
     #[test]

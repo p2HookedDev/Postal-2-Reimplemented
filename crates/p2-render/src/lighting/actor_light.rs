@@ -471,6 +471,14 @@ impl ActorLit {
         cache.lit.or(self.baked).is_some()
     }
 
+    pub fn resize_static_mesh(&mut self, cache: &mut ActorLightCache, scale: Vector, pre_pivot: Vector) {
+        if let Shading::Vertices { scale: old_scale, pre_pivot: old_pivot, .. } = &mut self.shading {
+            (*old_scale, *old_pivot) = (scale, pre_pivot);
+            self.baked = None;
+            cache.lit = None;
+        }
+    }
+
     pub fn mesh_points(actor: ObjectId, positions: &[[f32; 3]], (mesh_scale, origin, rot_origin): (Vector, Vector, Rotator), scale: Vector, light: &ActorLighting) -> Option<Self> {
         if light.unlit {
             return None;

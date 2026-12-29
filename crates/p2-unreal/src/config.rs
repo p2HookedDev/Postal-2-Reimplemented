@@ -874,7 +874,7 @@ impl<L: LoaderRef> Vm<L> {
         self.find_in_any_package(path, class).or_else(|| self.static_load_object(path, class, TargetFailure::Skipped).ok().flatten())
     }
 
-    fn find_in_any_package(&mut self, path: &str, class: &str) -> Option<ObjectId> {
+    pub(crate) fn find_in_any_package(&mut self, path: &str, class: &str) -> Option<ObjectId> {
         let filter = ObjectFilter::Named(class);
         if path.contains('.') {
             return self.find_object_by_path(ObjectPath::Literal(path), filter);
@@ -1506,6 +1506,7 @@ fn viewport_size_keys(fullscreen: bool) -> [String; 2] {
 #[cfg(test)]
 mod tests {
     mod calls;
+    mod player;
 
     use p2_package::{Ini, Loader, NAME_CLASS, NAME_CORE};
     use p2_script::flags::CLASS_CONFIG;

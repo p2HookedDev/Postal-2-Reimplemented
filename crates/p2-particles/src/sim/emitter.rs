@@ -205,7 +205,7 @@ impl Emitter {
         }
     }
 
-    pub fn spawn_one(&mut self, index: usize, offset: Vector) {
+    pub fn spawn_one(&mut self, index: usize, offset: Vector, first_update: FirstUpdate) {
         let owner = self.owner;
         let count = self.emitters.len();
         let (before, rest) = self.emitters.split_at_mut(index.min(count));
@@ -215,7 +215,7 @@ impl Emitter {
             return;
         }
         e.props.start_location_offset = offset;
-        e.spawn_particle(e.particle_index, 0.0, FirstUpdate::Skip, None, SpawnContext { owner: &owner, rng: &mut self.rng, others: &Others { before, after } });
+        e.spawn_particle(e.particle_index, 0.0, first_update, None, SpawnContext { owner: &owner, rng: &mut self.rng, others: &Others { before, after } });
         e.advance_slot();
         e.all_particles_dead = false;
     }

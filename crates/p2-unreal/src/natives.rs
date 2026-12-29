@@ -19,6 +19,8 @@ pub(crate) use crate::natives::script::pure_text;
 pub(crate) use crate::natives::script::{before_nul, built_text};
 
 mod actor;
+#[cfg(test)]
+mod measurements;
 mod media;
 mod platform;
 mod script;
@@ -252,10 +254,7 @@ pub(crate) fn walk_admits<L: LoaderRef>(vm: &mut Vm<L>, native: group::Iterator,
             !vm.store.read_or(object, classes::Actor::bHidden, false) && (radius == 0.0 || within(&vm.store, at, object, radius)) && vm.first_found_is(this, at, object)
         }
         group::Iterator::ZoneActors => {
-            let zone = match vm.store.members::<3>(object, classes::Actor::Region) {
-                Some([Value::Object(zone), ..]) => zone,
-                _ => None,
-            };
+            let zone = vm.region_zone(object);
             zone == vm.store.read_or(object, classes::Actor::Level, None) || zone == this
         }
         group::Iterator::TouchingActors | group::Iterator::CollidingActors | group::Iterator::VisibleCollidingActors | group::Iterator::TraceActors => true,
@@ -366,18 +365,21 @@ pub(crate) fn system_time() -> [i32; 8] {
     ]
 }
 
-pub(crate) fn update_time<L: LoaderRef>(vm: &mut Vm<L>, level: ObjectId) {
-    let properties = [classes::LevelInfo::Year, classes::LevelInfo::Month, classes::LevelInfo::DayOfWeek, classes::LevelInfo::Day, classes::LevelInfo::Hour, classes::LevelInfo::Minute, classes::LevelInfo::Second, classes::LevelInfo::Millisecond];
-    for (property, value) in properties.into_iter().zip(system_time()) {
+const CLOCK_FIELDS: [crate::native::Field<i32>; 8] = [
+    classes::LevelInfo::Year, classes::LevelInfo::Month, classes::LevelInfo::DayOfWeek, classes::LevelInfo::Day,
+    classes::LevelInfo::Hour, classes::LevelInfo::Minute, classes::LevelInfo::Second, classes::LevelInfo::Millisecond,
+];
+
+pub(crate) fn update_time<L: LoaderRef>(vm: &mut Vm<L>, level: ObjectId) -> [i32; 8] {
+    let now = system_time();
+    for (property, value) in CLOCK_FIELDS.into_iter().zip(now) {
         vm.store.set(level, property, Value::Int(value));
     }
+    now
 }
 
 fn milliseconds_since_2000<L: LoaderRef>(vm: &mut Vm<L>, level: Option<ObjectId>) -> [f32; 3] {
-    if let Some(level) = level {
-        update_time(vm, level);
-    }
-    since_2000(system_time())
+    since_2000(level.map_or_else(system_time, |level| update_time(vm, level)))
 }
 
 fn since_2000([year, month, _, day, hour, minute, second, millisecond]: [i32; 8]) -> [f32; 3] {

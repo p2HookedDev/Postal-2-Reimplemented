@@ -4,6 +4,8 @@ use crate::FunctionProfiling::{Off, On};
 use crate::classes::Actor;
 use PropertyType as Ty;
 
+mod flags;
+
 const MOVABLE: &str = "bMovable";
 const SET_LOCATION: &str = "SetLocation";
 const RESULT: &str = "ReturnValue";

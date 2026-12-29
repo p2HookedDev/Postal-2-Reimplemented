@@ -1,5 +1,5 @@
-use p2_particles::{Emitter, EmitterProperties};
-use p2_unreal::{LoaderRef, ObjectId, ParticleCommand, PropertyBlock, Vm, classes};
+use p2_particles::{Emitter, EmitterProperties, FirstUpdate};
+use p2_unreal::{LoaderRef, ObjectId, ParticleCommand, ParticleSpawn, PropertyBlock, Vm, classes};
 use rustc_hash::FxHashMap;
 
 use crate::actors::emitter_look;
@@ -54,19 +54,47 @@ impl EmitterValues {
 pub fn apply_command(simulation: &mut Emitter, index: usize, command: ParticleCommand<EmitterProperties>) {
     match command {
         ParticleCommand::Reset(_, properties) => simulation.reinitialize(index, properties),
-        ParticleCommand::Spawn { offset, line, .. } => {
-            let now = simulation.emitters().get(index).map(|e| (e.props().line_start, e.props().line_end));
-            match (line, now) {
-                (Some([start, end]), Some((now_start, now_end))) => {
-                    simulation.set_line(index, start, end);
-                    simulation.spawn_one(index, offset);
-                    simulation.set_line(index, now_start, now_end);
-                }
-                _ => simulation.spawn_one(index, offset),
+        ParticleCommand::Spawn { offset, kind, .. } => match kind {
+            ParticleSpawn::Forced => simulation.spawn_one(index, offset, FirstUpdate::Skip),
+            ParticleSpawn::Direct => simulation.spawn_one(index, offset, FirstUpdate::Run),
+            ParticleSpawn::Line([start, end]) => {
+                let Some(emitter) = simulation.emitters().get(index) else { return };
+                let (now_start, now_end) = (emitter.props().line_start, emitter.props().line_end);
+                simulation.set_line(index, start, end);
+                simulation.spawn_one(index, offset, FirstUpdate::Run);
+                simulation.set_line(index, now_start, now_end);
             }
-        }
+        },
         ParticleCommand::CapTime { time, .. } => simulation.cap_time(index, time),
         ParticleCommand::KeepAlive(_) => simulation.keep_alive(index),
         ParticleCommand::Kill(_) => simulation.kill(),
+    }
+}
+
+#[test]
+fn particle_commands_keep_the_spawn_mode_and_restore_the_current_line() {
+    use p2_math::{Rotator, Vector};
+    use p2_particles::{EmitterSettings, Range};
+
+    let start = Vector::new(1.0, 0.0, 0.0);
+    let end = Vector::new(2.0, 0.0, 0.0);
+    for (kind, survivors) in [(ParticleSpawn::Direct, 0), (ParticleSpawn::Line([end, start]), 0), (ParticleSpawn::Forced, 1)] {
+        let props = EmitterProperties {
+            max_particles: 1,
+            automatic_initial_spawning: false,
+            respawn_dead_particles: false,
+            lifetime_range: Range::new(0.125, 0.125),
+            line_start: start,
+            line_end: end,
+            ..EmitterProperties::default()
+        };
+        let mut simulation = Emitter::new(EmitterSettings::default(), vec![props], 1);
+        let command = ParticleCommand::Spawn { emitter: ObjectId(1), offset: Vector::ZERO, kind };
+        apply_command(&mut simulation, 0, command.with_properties(|_| unreachable!()));
+        let current = simulation.emitters()[0].props();
+        assert_eq!((current.line_start, current.line_end), (start, end));
+        assert_eq!(simulation.emitters()[0].live_particles(), 1);
+        simulation.tick(0.25, Vector::ZERO, Rotator::ZERO);
+        assert_eq!(simulation.emitters()[0].live_particles(), survivors, "{kind:?}");
     }
 }

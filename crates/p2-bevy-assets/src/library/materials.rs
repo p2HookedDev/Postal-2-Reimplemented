@@ -490,7 +490,7 @@ fn tint_texels(texels: &mut [[u8; 4]], tint: [u8; 4]) {
 }
 
 fn white_image() -> Image {
-    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    use wgpu_types::{Extent3d, TextureDimension, TextureFormat};
     let size = Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
     Image::new_fill(size, TextureDimension::D2, &[255; 4], TextureFormat::Rgba8UnormSrgb, bevy::asset::RenderAssetUsages::RENDER_WORLD)
 }

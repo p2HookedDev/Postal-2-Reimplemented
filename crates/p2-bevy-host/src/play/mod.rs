@@ -21,7 +21,7 @@ use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::system::SystemParam;
 use bevy::ecs::world::EntityWorldMut;
 use bevy::math::Vec3;
-use bevy::mesh::Mesh3d;
+use bevy::mesh::{Mesh, Mesh3d};
 use bevy::time::Time;
 use bevy::transform::TransformSystems;
 use bevy::transform::components::Transform;
@@ -38,6 +38,7 @@ use crate::actors::{
     BoneAttachment, EmitterActor, MeshActor, ProjectorActor, SkeletalActor, actor_look, actor_scale, bone_attachment, emitter_actor,
     emitter_properties, emitters_disabled, location_rotation, mesh_actor, object_path, projector_actor, skeletal_actor, skin_materials,
 };
+use p2_render::lighting::actor_light::{ActorLightCache, ActorLit};
 use p2_render::world::components::FollowBone;
 use p2_render::world::components::{ActorModel, CanvasDrawn, FollowActor, Mirrored, OverlayLook, SceneView, StaticActor, StaticMeshLod};
 use p2_render::world::view::{MoversSeen, ShadowOnly};
@@ -560,29 +561,51 @@ fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, back
     }
 }
 
+#[derive(SystemParam)]
+pub(crate) struct StaticSections<'w, 's> {
+    meshes: ResMut<'w, Assets<Mesh>>,
+    sections: Query<'w, 's, (&'static mut Mesh3d, Option<(&'static mut ActorLit, &'static mut ActorLightCache)>)>,
+}
+
+impl StaticSections<'_, '_> {
+    pub(crate) fn resize(&mut self, entity: Entity, previous: p2_math::Vector, follow: &FollowActor) {
+        use crate::actors::mirrored_scale;
+        let Ok((mut section, lighting)) = self.sections.get_mut(entity) else { return };
+        if mirrored_scale(previous) != mirrored_scale(follow.scale)
+            && let Some(copy) = self.meshes.get(&section.0).cloned().and_then(|mesh| mesh.with_inverted_winding().ok())
+        {
+            section.0 = self.meshes.add(copy);
+        }
+        if let Some((mut lit, mut cache)) = lighting {
+            lit.resize_static_mesh(&mut cache, follow.scale, follow.pre_pivot);
+        }
+    }
+}
+
 fn follow_actors(
     mut commands: Commands,
     play: Res<Play>,
     mut times: ResMut<FrameTimes>,
     mut models: Query<(Entity, &mut FollowActor, &mut Transform, &mut Visibility, Has<CanvasDrawn>, Option<&StaticMeshLod>, Has<Mirrored>, Has<StaticActor>), Without<SceneView>>,
+    mut sections: StaticSections,
     roots: Query<(Entity, &ActorModel)>,
-    mut actors_were_shown: Local<Option<bool>>,
-    mut last_viewer: Local<Option<Option<p2_math::Vector>>>,
+    mut last_view: Local<Option<(bool, Option<p2_math::Vector>)>>,
 ) {
     let started = Instant::now();
     let Some(world) = &play.world else {
-        *last_viewer = None;
+        *last_view = None;
         return;
     };
     let actors_shown = p2_unreal::show_bit_on(world.show_flags(), p2_unreal::SHOW_ACTORS);
-    let flipped = actors_were_shown.replace(actors_shown) != Some(actors_shown);
+    let viewer = world.frame.view.as_ref().and_then(|view| world.actor(view.actor?)).map(|viewer| viewer.location);
+    let previous = last_view.replace((actors_shown, viewer));
+    let flipped = previous.is_none_or(|(shown, _)| shown != actors_shown);
+    let viewer_still = previous.is_some_and(|(_, location)| location == viewer);
     for (entity, model) in &roots {
         if world.is_gone(model.0) {
             commands.entity(entity).despawn();
         }
     }
-    let viewer = world.frame.view.as_ref().and_then(|view| world.actor(view.actor?)).map(|viewer| viewer.location);
-    let viewer_still = last_viewer.replace(viewer) == Some(viewer);
     for (entity, mut follow, mut transform, mut shown, canvas_drawn, lod, was_mirrored, fixed) in &mut models {
         let resync = flipped || follow.is_added() || world.changed(follow.actor) || world.shown.places.glides(follow.actor);
         if (lod.is_none() || (viewer_still && !world.attached(follow.actor))) && !resync {
@@ -604,12 +627,14 @@ fn follow_actors(
             continue;
         }
         let scale = world.scale(follow.actor);
-        if follow.scale != scale {
-            follow.scale = scale;
-        }
         let pre_pivot = world.natives.read(follow.actor, p2_unreal::classes::Actor::PrePivot);
-        if follow.pre_pivot != pre_pivot {
+        if follow.scale != scale || follow.pre_pivot != pre_pivot {
+            let previous = follow.scale;
+            follow.scale = scale;
             follow.pre_pivot = pre_pivot;
+            if follow.skeletal.is_none() {
+                sections.resize(entity, previous, &follow);
+            }
         }
         if let Some((location, rotation)) = if canvas_drawn { world.tick_place(follow.actor) } else { world.place(follow.actor) } {
             transform.set_if_neq(follow.transform(location, rotation));
@@ -621,7 +646,7 @@ fn follow_actors(
 fn publish_actor_frames(
     play: Res<Play>,
     mut generation: Local<Option<u64>>,
-    mut lit: Query<(bevy::ecs::change_detection::Ref<p2_render::lighting::actor_light::ActorLit>, &mut p2_render::lighting::actor_light::ActorFrame), Without<PipelineProxy>>,
+    mut lit: Query<(bevy::ecs::change_detection::Ref<ActorLit>, &mut p2_render::lighting::actor_light::ActorFrame), Without<PipelineProxy>>,
 ) {
     use p2_render::lighting::actor_light::{ActorFrame, ActorPlace};
     let world = play.world();

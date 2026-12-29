@@ -110,6 +110,17 @@ mod tests {
     }
 
     #[test]
+    fn every_native_name_has_a_declaration_or_is_a_string_assignment_extension() {
+        let declarations: Vec<_> = FUNCTIONS.iter().filter(|f| is_native_declaration(f.index, f.flags)).collect();
+        for &native in Native::ALL {
+            let name = format!("{native:?}");
+            let declared = declarations.iter().any(|f| f.name.eq_ignore_ascii_case(&name));
+            let extension = matches!(native, Native::ConcatEqual_StrStr | Native::AtEqual_StrStr);
+            assert_ne!(declared, extension, "review the declaration for {name}");
+        }
+    }
+
+    #[test]
     fn every_retail_native_routes_or_says_why() {
         assert!(!FUNCTIONS.is_empty(), "native/functions.rs is empty: regenerate it with p2-dump --gen-native-functions");
         let mut indices = std::collections::BTreeMap::new();

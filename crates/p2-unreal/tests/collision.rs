@@ -3,7 +3,7 @@ mod common;
 use common::{add, game_dir, load, scale, start_single_player, vector};
 
 use p2_assets::{read_model, read_static_mesh};
-use p2_collision::{MeshCollision, box_overlaps_triangle, model_triangles, static_mesh_collision};
+use p2_collision::{MeshCollision, MeshTrace, box_overlaps_triangle, model_triangles, static_mesh_collision};
 use p2_package::Loader;
 use p2_unreal::{Encroachment, ObjectId, Value, Vm};
 
@@ -85,7 +85,7 @@ fn reference_shape(vm: &Vm<&Loader>, loader: &Loader, actor: ObjectId) -> (Shape
         read_model(&source.package, &source.data, &source.package.exports[found.export?]).ok()
     });
     let simple = model.is_some() && read.use_simple_box_collision;
-    (Shape::Triangles(place(static_mesh_collision(&read, model.as_ref(), false).0)), simple)
+    (Shape::Triangles(place(static_mesh_collision(&read, model.as_ref(), MeshTrace::Box).0)), simple)
 }
 
 fn is_encroacher(vm: &Vm<&Loader>, actor: ObjectId) -> bool {

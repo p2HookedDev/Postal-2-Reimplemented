@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use p2_package::{Ini, NAME_CLASS, file_bytes, file_text};
+use p2_package::{Ini, MAP_EXTENSION, NAME_CLASS, file_bytes, file_text};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::config::ConfigFile;
@@ -12,6 +12,11 @@ use crate::interp::float;
 use crate::natives::{bool_arg, float_arg, int_arg, set_out, str_arg, text_arg};
 use crate::{Error, LoaderRef, NameId, ObjectId, PropertyName, Value, Vm};
 use crate::classes;
+
+#[cfg(test)]
+mod file_log;
+#[cfg(test)]
+mod maps;
 
 const INTERNATIONAL: &str = "int";
 const ENGINE_SECTION: &str = "Engine.Engine";
@@ -138,19 +143,24 @@ fn next_skin<'a>(names: impl Iterator<Item = &'a str>, prefix: &str, current: &s
     if take_next { first } else { last }
 }
 
-fn find_files(system_dir: &Path, pattern: &str) -> Vec<String> {
-    let pattern = pattern.replace('\\', "/");
-    let (folder, file_pattern) = pattern.rsplit_once('/').unwrap_or(("", &pattern));
-    let mut names: Vec<String> = std::fs::read_dir(system_dir.join(folder))
+fn split_search_path(path: &str) -> (&str, &str) {
+    path.split_at(path.rfind(['/', '\\']).map_or(0, |at| at + 1))
+}
+
+fn find_files(folder: &Path, pattern: &str) -> Vec<String> {
+    let mut names: Vec<String> = matching_files(folder, pattern).collect();
+    names.sort_by_cached_key(|name| name.to_uppercase());
+    names
+}
+
+fn matching_files<'a>(folder: &Path, pattern: &'a str) -> impl Iterator<Item = String> + use<'a> {
+    std::fs::read_dir(folder)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| wildcard(file_pattern, name))
-        .collect();
-    names.sort_by_cached_key(|name| name.to_uppercase());
-    names
+        .filter(move |name| wildcard(pattern, name))
 }
 
 fn registry(system_dir: &Path, paths: &[String], language: &str) -> Arc<[RegistryEntry]> {
@@ -162,7 +172,8 @@ fn registry(system_dir: &Path, paths: &[String], language: &str) -> Arc<[Registr
     }
     let mut entries = Vec::new();
     for prefix in paths.iter().filter_map(|entry| entry.find(WILDCARD_EXTENSION).map(|at| &entry[..at])) {
-        for name in find_files(system_dir, &format!("{prefix}{WILDCARD_EXTENSION}{INTERNATIONAL}")) {
+        let (folder, base) = split_search_path(prefix);
+        for name in find_files(&system_dir.join(folder.replace('\\', "/")), &format!("{base}{WILDCARD_EXTENSION}{INTERNATIONAL}")) {
             let stem = format!("{prefix}{}", &name[..name.len() - INTERNATIONAL.len() - 1]);
             let public = |extension: &str| load_ini(&system_dir.join(format!("{stem}.{extension}").replace('\\', "/"))).filter(|ini| ini.has_section(PUBLIC_SECTION));
             if let Some(ini) = public(language).or_else(|| public(INTERNATIONAL)) {
@@ -184,15 +195,24 @@ fn registry(system_dir: &Path, paths: &[String], language: &str) -> Arc<[Registr
 }
 
 fn wildcard(pattern: &str, name: &str) -> bool {
-    fn go(p: &[char], n: &[char]) -> bool {
-        match p.split_first() {
-            None => n.is_empty(),
-            Some((&'*', rest)) => (0..=n.len()).any(|skip| go(rest, &n[skip..])),
-            Some((&c, rest)) => n.split_first().is_some_and(|(&d, tail)| (c == '?' || c.eq_ignore_ascii_case(&d)) && go(rest, tail)),
+    let matches = |pattern: &str| {
+        let mut mask = pattern.chars();
+        let mut text = name.chars().peekable();
+        let mut retry = None;
+        while let Some(&c) = text.peek() {
+            match mask.next() {
+                Some('*') => retry = Some((mask.clone(), text.clone())),
+                Some(p) if p == '?' || p.eq_ignore_ascii_case(&c) => { text.next(); }
+                _ => {
+                    let Some((suffix, start)) = &mut retry else { return false };
+                    start.next();
+                    mask = suffix.clone();
+                    text = start.clone();
+                }
+            }
         }
-    }
-    let n: Vec<char> = name.chars().collect();
-    let matches = |pattern: &str| go(&pattern.chars().collect::<Vec<_>>(), &n);
+        mask.all(|c| c == '*')
+    };
     matches(pattern) || pattern.strip_suffix(".*").is_some_and(matches)
 }
 
@@ -225,21 +245,11 @@ fn eval_curve(curve: Option<&Value>, x: f32) -> Result<f32, Error> {
     Ok(0.0)
 }
 
-fn prefixed_maps(files: Vec<String>, prefix: &str) -> Vec<String> {
-    let mut seen = FxHashSet::default();
-    files.into_iter().filter(|file| file.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix)) && seen.insert(file.to_ascii_lowercase())).collect()
-}
-
 fn step_map(maps: &[String], current: &str, dir: i32) -> String {
-    let next = match maps.iter().position(|map| map == current) {
-        Some(index) => match index as i64 + i64::from(dir) {
-            next if next < 0 => maps.len() as i64 - 1,
-            next if next >= maps.len() as i64 => 0,
-            next => next,
-        },
-        None => 0,
-    };
-    usize::try_from(next).ok().and_then(|i| maps.get(i)).cloned().unwrap_or_default()
+    let Some(index) = maps.iter().position(|map| map == current) else { return maps.first().cloned().unwrap_or_default() };
+    let next = (index as i32).wrapping_add(dir);
+    let index = if next < 0 { maps.len() - 1 } else if next as usize >= maps.len() { 0 } else { next as usize };
+    maps[index].clone()
 }
 
 fn parse_kill_message(killer: &str, victim: &str, message: &str) -> String {
@@ -279,24 +289,14 @@ fn paste_from_clipboard() -> String {
 }
 
 impl<L: LoaderRef> Vm<L> {
-    fn script_error(&mut self, this: Option<ObjectId>, text: &str) -> Result<(), Error> {
-        let line = format!("Log: {}", self.frame_text(text));
-        self.diagnostics.log.push(line);
-        if let Some(this) = this {
-            self.destroy(this)?;
-        }
-        Ok(())
+    pub(crate) fn object_full_name(&self, id: ObjectId) -> String {
+        let object = self.store.object(id);
+        format!("{} {}", self.store.name(object.class_name), object.path)
     }
 
     pub(crate) fn frame_text(&self, text: &str) -> String {
         let Some(caller) = self.script_caller else { return text.to_owned() };
-        let object = caller.this.map_or_else(
-            || p2_package::NAME_NONE.to_owned(),
-            |this| {
-                let object = self.store.object(this);
-                format!("{} {}", self.store.name(object.class_name), object.path)
-            },
-        );
+        let object = caller.this.map_or_else(|| p2_package::NAME_NONE.to_owned(), |this| self.object_full_name(this));
         let loaded = self.loader.package(caller.package);
         let pkg = &loaded.package;
         let mut parts = Vec::new();
@@ -311,12 +311,6 @@ impl<L: LoaderRef> Vm<L> {
         parts.reverse();
         let kind = pkg.exports.get(caller.export).and_then(|export| pkg.object_name(export.class_index)).unwrap_or_default();
         format!("{object} ({kind} {}:{:04X}) {text}", parts.join("."), caller.offset)
-    }
-
-    fn map_exists(&self, wanted: &str) -> bool {
-        let at = wanted.len().wrapping_sub(MAP_FILE_SUFFIX.len());
-        let wanted = if wanted.get(at..).is_some_and(|end| end.eq_ignore_ascii_case(MAP_FILE_SUFFIX)) { &wanted[..at] } else { wanted };
-        self.map_stems().iter().any(|stem| stem.eq_ignore_ascii_case(wanted))
     }
 
     pub(crate) fn util_native(&mut self, native: group::Util, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
@@ -350,10 +344,10 @@ impl<L: LoaderRef> Vm<L> {
             group::Util::OpenLog => {
                 if let Some(this) = this {
                     let name = format!("{}.txt", str_arg(args, 0).replace(['\\', '.'], "_"));
-                    let path = self.write_path(&name);
-                    let opened = path.as_ref().is_some_and(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).is_ok());
-                    if let Some(path) = path.filter(|_| opened) {
-                        self.host.logs.insert(this, path);
+                    let file = self.write_path(&name).and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok());
+                    let opened = file.is_some();
+                    if let Some(file) = file {
+                        self.host.logs.insert(this, file);
                     } else {
                         self.host.logs.remove(&this);
                     }
@@ -363,10 +357,9 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             group::Util::Logf => {
-                let path = this.and_then(|this| self.host.logs.get(&this).cloned());
-                if let Some(mut file) = path.and_then(|path| std::fs::OpenOptions::new().append(true).open(path).ok()) {
+                if let Some(file) = this.and_then(|this| self.host.logs.get_mut(&this)) {
                     use std::io::Write;
-                    let mut line: Vec<u8> = str_arg(args, 0).chars().map(|c| u8::try_from(c).unwrap_or(0x7F)).collect();
+                    let mut line: Vec<u8> = str_arg(args, 0).encode_utf16().map(|unit| u8::try_from(unit).unwrap_or(0x7F)).collect();
                     line.extend_from_slice(LINE_END);
                     let _ = file.write_all(&line);
                 }
@@ -380,7 +373,10 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             group::Util::Error => {
-                self.script_error(this, str_arg(args, 0))?;
+                self.log_frame("Log", str_arg(args, 0));
+                if let Some(this) = this {
+                    self.destroy(this)?;
+                }
                 return Ok(None);
             }
             group::Util::GetURLMap => Value::Str(self.last_url.map.as_str().into()),
@@ -421,7 +417,7 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             group::Util::ResetKeyboard => {
-                if this.is_some_and(|this| self.store.read_or(this, classes::PlayerController::Player, None).is_some()) {
+                if this.and_then(|this| self.store.read_or(this, classes::PlayerController::Player, None)).is_some_and(|player| self.is_viewport(player)) {
                     self.reset_key_bindings()?;
                 }
                 return Ok(None);
@@ -486,25 +482,67 @@ impl<L: LoaderRef> Vm<L> {
         textures.get(index).map(|e| (*e).clone())
     }
 
-    fn registry_entry(&self, class: &str, index: i32) -> Option<RegistryEntry> {
-        let meta_class = if class.contains('.') { class.to_owned() } else { format!("{}.{class}", self.class_package(class)?) };
+    fn registry_entry(&mut self, class: &str, index: i32) -> Option<RegistryEntry> {
+        let index = usize::try_from(index).ok()?;
+        let class = self.resolve_name(class)?;
+        let meta_class = if let Some(id) = self.find_in_any_package(&class, NAME_CLASS) {
+            self.store.object(id).path.clone()
+        } else if class.eq_ignore_ascii_case(LANGUAGE_CLASS) || class.eq_ignore_ascii_case(LANGUAGE_KEY) {
+            // The engine registers this class even without a script export.
+            LANGUAGE_CLASS.to_owned()
+        } else if class.contains('.') {
+            self.loader.loaded_export_by_path_of_class(&class, NAME_CLASS)?;
+            class.into_owned()
+        } else {
+            format!("{}.{class}", self.class_package(&class)?)
+        };
         let entries = registry(self.loader.system_dir(), self.loader.paths(), &self.language());
-        entries.iter().filter(|e| e.class.eq_ignore_ascii_case(NAME_CLASS) && e.meta_class.eq_ignore_ascii_case(&meta_class)).nth(usize::try_from(index).ok()?).cloned()
+        entries.iter().filter(|e| e.class.eq_ignore_ascii_case(NAME_CLASS) && e.meta_class.eq_ignore_ascii_case(&meta_class)).nth(index).cloned()
     }
 
-    fn map_stems(&self) -> Vec<String> {
-        let (mut stems, mut seen) = (Vec::new(), FxHashSet::default());
-        for file in self.map_files() {
-            let stem = file.rsplit_once('.').map_or(file.as_str(), |(stem, _)| stem).to_owned();
-            if seen.insert(stem.to_ascii_lowercase()) {
-                stems.push(stem);
+    fn map_paths(&self) -> impl Iterator<Item = &str> {
+        let mut paths = self.config_values(ConfigFile::System, "Core.System", "Paths").peekable();
+        let fallback = if paths.peek().is_none() { self.loader.paths() } else { &[] };
+        paths.chain(fallback.iter().map(String::as_str))
+    }
+
+    fn map_folders(&self, folder: &str) -> impl Iterator<Item = PathBuf> + use<L> {
+        self.data_path(folder).into_iter().chain([self.resolve_path(folder)])
+    }
+
+    fn map_exists(&self, wanted: &str) -> bool {
+        // Existence checks use the fixed suffix even when the map browser uses a different extension.
+        let mut pattern = wanted.to_ascii_lowercase();
+        if !pattern.ends_with(MAP_FILE_SUFFIX) {
+            pattern.push_str(MAP_FILE_SUFFIX);
+        }
+        self.map_paths().any(|path| {
+            let (folder, _) = split_search_path(path);
+            self.map_folders(folder).any(|dir| matching_files(&dir, &pattern).next().is_some())
+        })
+    }
+
+    pub(crate) fn map_files(&self, prefix: &str) -> Vec<String> {
+        let ext = self.config_value(ConfigFile::System, "URL", "MapExt");
+        let ext = ext.as_deref().filter(|ext| !ext.is_empty()).unwrap_or(MAP_EXTENSION);
+        let wildcard = format!("{WILDCARD_EXTENSION}{ext}");
+        let mut files = Vec::new();
+        for path in self.map_paths() {
+            let Some((base, _)) = path.split_once(&wildcard) else { continue };
+            let (folder, stem) = split_search_path(base);
+            let pattern = format!("{stem}{prefix}{wildcard}");
+            for dir in self.map_folders(folder) {
+                files.extend(find_files(&dir, &pattern));
             }
         }
-        stems
+        files
     }
 
     fn get_map_name(&self, prefix: &str, map_name: &str, dir: i32) -> String {
-        step_map(&prefixed_maps(self.map_files(), prefix), map_name, dir)
+        let mut files = self.map_files(prefix);
+        let mut seen = FxHashSet::default();
+        files.retain(|name| seen.insert(name.to_ascii_lowercase()));
+        step_map(&files, map_name, dir)
     }
 
     fn reset_key_bindings(&mut self) -> Result<(), Error> {
@@ -714,24 +752,11 @@ mod tests {
     }
 
     #[test]
-    fn map_names_keep_their_extension_and_match_case_exactly() {
-        let files = ["DM-a.fuk", "dm-A.FUK", "DM-b.fuk", "CTF-x.fuk", "dm-c.fuk"].map(str::to_owned).to_vec();
-        let maps = prefixed_maps(files, "DM-");
-        assert_eq!(maps, ["DM-a.fuk", "DM-b.fuk", "dm-c.fuk"]);
-        assert_eq!(step_map(&maps, "DM-b.fuk", 1), "dm-c.fuk");
-        assert_eq!(step_map(&maps, "dm-c.fuk", 1), "DM-a.fuk");
-        assert_eq!(step_map(&maps, "DM-a.fuk", -1), "dm-c.fuk");
-        assert_eq!(step_map(&maps, "DM-a.fuk", -5), "dm-c.fuk");
-        assert_eq!(step_map(&maps, "DM-a.fuk", 5), "DM-a.fuk");
-        assert_eq!(step_map(&maps, "DM-B.fuk", 1), "DM-a.fuk");
-        assert_eq!(step_map(&maps, "DM-b", 1), "DM-a.fuk");
-        assert_eq!(step_map(&[], "DM-b.fuk", 1), "");
-    }
-
-    #[test]
     fn wildcards() {
         assert!(wildcard("*.fuk", "Foo.FUK"));
         assert!(wildcard("a?c*", "abcd"));
+        assert!(wildcard("a*b*?d", "aBabcd"));
+        assert!(!wildcard(&format!("{}z", "*a".repeat(32)), &"a".repeat(64)));
         assert!(!wildcard("*.fuk", "foo.u"));
         assert!(wildcard("*.*", "README"));
         assert!(wildcard("Foo.*", "foo"));
@@ -881,11 +906,22 @@ mod tests {
     const SAVE_TEXT: &str = "SaveStringToFile";
 
     #[test]
-    fn kill_message_names_killer_and_victim() {
-        assert_eq!(parse_kill_message("A", "B", "%k beat %o"), "A beat B");
-        assert_eq!(parse_kill_message("A", "B", "%k and %k"), "A and %k");
-        assert_eq!(parse_kill_message("%o", "B", "%k died"), "B died");
-        assert_eq!(parse_kill_message("A", "B", "nobody"), "");
+    fn kill_message_replaces_one_killer_then_one_victim_in_the_intermediate_text() {
+        let root = crate::test_dir::TestDir::new("kill-message");
+        let loader = p2_package::Loader::new(&root, &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        for (killer, victim, template, expected) in [
+            ("A", "B", "%k beat %o", "A beat B"),
+            ("A", "B", "%k and %k", "A and %k"),
+            ("%o", "B", "%k died %o", "B died %o"),
+            ("A", "%k", "%o and %o", "%k and %o"),
+            ("A", "B", "%K and %O", ""),
+            ("A", "B", "nobody", ""),
+        ] {
+            let mut args = [killer, victim, template].map(|s| Value::Str(s.into()));
+            let result = vm.call_native("ParseKillMessage", None, &mut args).unwrap();
+            assert_eq!(result, Some(Value::Str(expected.into())));
+        }
     }
 
     #[test]

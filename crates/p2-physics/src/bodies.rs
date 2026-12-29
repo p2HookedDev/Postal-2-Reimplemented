@@ -162,7 +162,8 @@ impl World {
 
     pub fn is_constrained(&self, id: BodyId) -> bool {
         let Some(body) = self.bodies.get(id.0) else { return false };
-        self.impulse_joints.attached_joints(id.0).next().is_some()
+        body.locked_axes().intersects(LockedAxes::ROTATION_LOCKED)
+            || self.impulse_joints.attached_joints(id.0).next().is_some()
             || body.colliders().iter().any(|&c| self.narrow_phase.contact_pairs_with(c).any(ContactPair::has_any_active_contact))
     }
 

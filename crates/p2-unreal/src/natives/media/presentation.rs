@@ -17,6 +17,7 @@ const ATTACH: &str = "AttachProjector";
 const DETACH: &str = "DetachProjector";
 const ABANDON: &str = "AbandonProjector";
 const RECEIVER: &str = "AttachActor";
+const RELEASE: &str = "DetachActor";
 const CONTROLLER: &str = "PlayerController";
 const PLAYER: &str = "Player";
 const VIEWPORT: &str = "Viewport";
@@ -65,6 +66,37 @@ fn scene_time_starts_at_positive_zero_and_counts_repeated_actions_without_updati
     assert!(vm.store.set(a, MatAction::Duration, Float(1.0)));
     assert_eq!(vm.call_native(TOTAL, Some(scene), &mut []).unwrap(), Some(Float(1.75)));
     assert_eq!(vm.store.get(scene, SceneManager::TotalSceneTime), Some(Float(19.0)));
+}
+
+#[test]
+fn projector_receivers_include_the_current_weapon_and_keep_other_projectors() {
+    const PAWN: &str = "Pawn";
+    const WEAPON: &str = "Weapon";
+    let mut p = PackageBuilder::new(PACKAGE);
+    let actor = p.class(ACTOR, None);
+    let pawn = p.class(PAWN, Some(actor));
+    p.property(pawn, WEAPON, Ty::Object, 0);
+    p.class(WEAPON, Some(actor));
+    p.class(PROJECTOR, Some(actor));
+    let (mut vm, [a, b, pawn, old, new]) = presentation_fixture(p, "projector-weapons", [PROJECTOR, PROJECTOR, PAWN, WEAPON, WEAPON]);
+    let receive = |vm: &mut Vm<Arc<Loader>>, projector, name, target| {
+        assert_eq!(vm.call_native(name, Some(projector), &mut [Object(Some(target))]).unwrap(), None);
+    };
+    assert!(vm.store.set(pawn, classes::Pawn::Weapon, Object(Some(old))));
+    for projector in [a, b] {
+        vm.call_native(ATTACH, Some(projector), &mut []).unwrap();
+        receive(&mut vm, projector, RECEIVER, pawn);
+    }
+    assert_eq!(vm.projector_actors(), Some([pawn, old].into_iter().collect()));
+    receive(&mut vm, b, RELEASE, pawn);
+    assert_eq!(vm.projector_actors(), None);
+    assert!(vm.store.set(pawn, classes::Pawn::Weapon, Object(Some(new))));
+    receive(&mut vm, a, RECEIVER, pawn);
+    assert_eq!(vm.projector_actors(), Some([pawn, old, new].into_iter().collect()));
+    receive(&mut vm, a, RELEASE, pawn);
+    assert_eq!(vm.projector_actors(), Some([old].into_iter().collect()));
+    receive(&mut vm, a, RELEASE, old);
+    assert_eq!(vm.projector_actors(), Some(Default::default()));
 }
 
 #[test]

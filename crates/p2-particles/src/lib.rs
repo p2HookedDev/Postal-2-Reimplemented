@@ -22,4 +22,4 @@ pub use props::{
 };
 pub use fluid::{FluidOscillator, FluidSettings, FluidSurface, FluidToucher, FluidVertex};
 pub use p2_math::Rng;
-pub use sim::{ActorForce, Beam, BeamPoint, BoundsReuse, Collide, CollisionHit, Emitter, Endings, HitSound, MeshParticle, Owner, ParticleEmitter, SparkLine, SpriteParticle, StripPoint, View};
+pub use sim::{ActorForce, Beam, BeamPoint, BoundsReuse, Collide, CollisionHit, Emitter, Endings, FirstUpdate, HitSound, MeshParticle, Owner, ParticleEmitter, SparkLine, SpriteParticle, StripPoint, View};

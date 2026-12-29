@@ -317,10 +317,7 @@ pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Platf
             return Ok(None);
         }
         group::Platform::Warn => {
-            if !suppressed(vm, SCRIPT_WARNING) {
-                let line = format!("{SCRIPT_WARNING}: {}", vm.frame_text(str_arg(args, 0)));
-                vm.diagnostics.log.push(line);
-            }
+            vm.log_frame(SCRIPT_WARNING, str_arg(args, 0));
             return Ok(None);
         }
     };
@@ -333,6 +330,15 @@ fn system_folder_ini<L: LoaderRef>(vm: &Vm<L>, file: &str) -> Option<p2_package:
 
 fn suppressed<L: LoaderRef>(vm: &Vm<L>, tag: &str) -> bool {
     vm.config_values(ConfigFile::System, CORE_SYSTEM, SUPPRESS).any(|name| name.trim().eq_ignore_ascii_case(tag))
+}
+
+impl<L: LoaderRef> Vm<L> {
+    pub(crate) fn log_frame(&mut self, tag: &str, text: &str) {
+        if !suppressed(self, tag) {
+            let line = format!("{tag}: {}", self.frame_text(text));
+            self.diagnostics.log.push(line);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -578,18 +584,102 @@ mod tests {
     }
 
     #[test]
-    fn steam_apps_answer_ownership_and_links_go_to_the_host() {
+    fn steam_apps_use_host_ownership_and_queue_store_requests() {
         let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
         let mut vm = Vm::new(&loader);
-        vm.options.steam_apps = vec![707030];
-        let mut owns = |native: &str, app: i32| vm.call_native(native, None, &mut [Value::Int(app)]).unwrap();
-        assert_eq!(owns("SteamOwnsGame", 707030), Some(Value::Bool(true)));
-        assert_eq!(owns("SteamOwnsDLC", 360960), Some(Value::Bool(false)));
-        assert_eq!(owns("SteamOwnsDLC", -1), Some(Value::Bool(false)));
-        assert_eq!(vm.call_native("LaunchSocialNetwork", None, &mut [Value::Byte(1)]).unwrap(), Some(Value::Str(String::new().into())));
-        vm.call_native("SteamViewStorePage", None, &mut [Value::Int(707030)]).unwrap();
-        let urls: Vec<_> = vm.take_commands(|_| true).collect();
-        assert_eq!(urls, [HostCommand::OpenUrl("https://twitter.com/RWSstudios".to_owned()), HostCommand::OpenUrl("steam://store/707030".to_owned())]);
+        let app = 707030;
+        for native in ["SteamOwnsGame", "SteamOwnsDLC"] {
+            vm.options.steam_apps.clear();
+            assert_eq!(vm.call_native(native, None, &mut [Value::Int(app)]).unwrap(), Some(Value::Bool(false)));
+            vm.options.steam_apps = vec![app as u32, u32::MAX];
+            for (id, expected) in [(app, true), (360960, false), (-1, false)] {
+                assert_eq!(vm.call_native(native, None, &mut [Value::Int(id)]).unwrap(), Some(Value::Bool(expected)));
+            }
+        }
+        assert_eq!(vm.call_native("SteamViewStorePage", None, &mut [Value::Int(app)]).unwrap(), None);
+        let requests: Vec<_> = vm.take_commands(|_| true).collect();
+        assert_eq!(requests, [HostCommand::OpenUrl("steam://store/707030".to_owned())]);
+    }
+
+    #[test]
+    fn social_links_queue_only_known_destinations_and_dlc_needs_a_client() {
+        let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        for id in [0, 1, 2, 3, 255] {
+            let result = vm.call_native("LaunchSocialNetwork", None, &mut [Value::Byte(id)]).unwrap();
+            assert_eq!(result, Some(Value::Str(String::new().into())));
+        }
+        let requests: Vec<_> = vm.take_commands(|_| true).collect();
+        assert_eq!(requests, [
+            HostCommand::OpenUrl("https://www.facebook.com/rwsstudiosllc".to_owned()),
+            HostCommand::OpenUrl("https://twitter.com/RWSstudios".to_owned()),
+            HostCommand::OpenUrl("http://www.runningwithscissors.com/".to_owned()),
+        ]);
+        vm.options.steam_apps = vec![360960];
+        for shortcut in [None, Some(false), Some(true)] {
+            let mut args = vec![Value::Int(360960)];
+            args.extend(shortcut.map(Value::Bool));
+            assert_eq!(vm.call_native("LaunchDLC", None, &mut args).unwrap(), Some(Value::Bool(false)));
+        }
+        assert!(vm.host.commands.is_empty());
+    }
+
+    #[test]
+    fn menu_platform_flags_stay_offline_even_with_host_app_ids() {
+        let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
+        let mut vm = Vm::new(&loader);
+        for apps in [vec![], vec![707030]] {
+            vm.options.steam_apps = apps;
+            for (name, value) in [("IsDemoBuild", false), ("IsSteamBuild", false), ("IsSteamDeck", false), ("IsWorkshopBuild", true)] {
+                assert_eq!(vm.call_native(name, None, &mut []).unwrap(), Some(Value::Bool(value)), "{name}");
+            }
+            assert_eq!(vm.call_native("SteamGetWorkshopStatus", None, &mut []).unwrap(), Some(Value::Str(String::new().into())));
+        }
+        assert!(vm.host.commands.is_empty());
+        assert!(vm.diagnostics.missing_natives.is_empty());
+    }
+
+    #[test]
+    fn offline_stats_return_typed_defaults_and_leave_readiness_to_script() {
+        use p2_test_package::{PackageBuilder, PropertyType, Script, token::Token};
+        use crate::classes::LevelInfo;
+        use Value::{Bool, Float, Int, Str};
+
+        let dir = crate::test_dir::TestDir::new("offline-stats");
+        let mut package = PackageBuilder::new("Fixture");
+        let class = package.class("LevelInfo", None);
+        let valid = package.property(class, "bStatsValid", PropertyType::Bool, 0);
+        let ready = "SteamStatsReady";
+        let callback = package.function(class, ready, p2_script::flags::FUNC_EVENT);
+        package.script(callback, Script::new().token(Token::LetBool).token(Token::InstanceVariable).object(valid)
+            .token(Token::True).token(Token::Return).token(Token::Nothing));
+        std::fs::write(dir.join("Fixture.u"), package.bytes()).unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(&loader);
+        let class = vm.find_class("Fixture", "LevelInfo").unwrap();
+        let level = vm.new_object(class, None);
+        let key = Str("Sample".into());
+        let mut call = |name: &str, args: &mut [Value]| vm.call_native(name, Some(level), args).unwrap();
+        assert_eq!(call("SteamRequestStats", &mut []), None);
+        assert_eq!(call("SteamSetStatInt", &mut [key.clone(), Int(30)]), None);
+        assert_eq!(call("SteamSetStatFloat", &mut [key.clone(), Float(1.25)]), None);
+        assert_eq!(call("SteamGetStatInt", &mut [key.clone()]), Some(Int(-1)));
+        assert_eq!(call("SteamGetStatFloat", &mut [key.clone()]), Some(Float(-1.0)));
+        for action in ["SteamUnlockAchievement", "SteamLockAchievement"] {
+            assert_eq!(call(action, &mut [key.clone()]), None);
+            assert_eq!(call("SteamGetAchievement", &mut [key.clone()]), Some(Bool(false)));
+        }
+        assert_eq!(call("SteamIndicateAchievementProgress", &mut [key, Int(3), Int(5)]), None);
+        for reset_achievements in [false, true] {
+            assert_eq!(call("SteamResetStats", &mut [Bool(reset_achievements)]), None);
+        }
+        assert_eq!(call("SteamPurgeWorkshop", &mut []), None);
+        assert!(!vm.store.read_or(level, LevelInfo::bStatsValid, true));
+        assert!(vm.host.commands.is_empty());
+        assert!(vm.diagnostics.missing_natives.is_empty());
+        vm.event(level, ready, []).unwrap();
+        assert!(vm.store.read_or(level, LevelInfo::bStatsValid, false));
     }
 
     #[test]
