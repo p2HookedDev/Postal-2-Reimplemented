@@ -465,7 +465,9 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { raw: Arc::default(), modern: false, levels: [0; ModernLevel::ALL.len()] }
+        let mut settings = Self { raw: Arc::default(), modern: false, levels: [0; ModernLevel::ALL.len()] };
+        settings.levels = settings.resolve_levels();
+        settings
     }
 }
 
@@ -474,9 +476,7 @@ impl Settings {
         let raw: FxHashMap<_, _> = QUERIES.iter().map(|&query| (query, get(query))).collect();
         let modern = raw.get(MODERN_GRAPHICS).is_some_and(|value| ini_truthy(value));
         let mut settings = Self { raw: Arc::new(raw), modern, levels: [0; ModernLevel::ALL.len()] };
-        if modern {
-            settings.levels = settings.resolve_levels();
-        }
+        settings.levels = settings.resolve_levels();
         settings
     }
 
@@ -535,9 +535,10 @@ impl Settings {
     }
 
     pub fn msaa_samples(&self) -> u32 {
-        if self.modern_graphics() {
-            return 1;
-        }
+        if self.modern_graphics() { 1 } else { self.classic_msaa_samples() }
+    }
+
+    pub fn classic_msaa_samples(&self) -> u32 {
         match self.number(MSAA, 1.0) as u32 {
             samples @ (2 | 4 | 8) => samples,
             _ => 1,
@@ -611,6 +612,10 @@ impl Settings {
     }
 
     pub fn modern_level(&self, level: ModernLevel) -> u8 {
+        if self.modern { self.configured_level(level) } else { 0 }
+    }
+
+    pub fn configured_level(&self, level: ModernLevel) -> u8 {
         self.levels[level as usize]
     }
 }

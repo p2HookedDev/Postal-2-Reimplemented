@@ -244,6 +244,10 @@ fn modern_levels_read_numbers_with_the_high_preset_as_default() {
     let top = ModernLevel::ALL.map(|level| with("True", level, &level.row().2.to_string()).modern_level(level));
     assert_eq!(top, [4, 5, 4, 2, 3, 2, 2, 3, 4, 7, 1, 4, 10, 10, 10, 10, 10, 10, 3, 10, 1, 1, 10, 1, 1, 2, 1, 1, 10, 10, 1, 10, 10, 1, 10, 10, 1, 1, 150, 36, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 2, 1, 1, 1, 1, 4]);
     assert!(ModernLevel::ALL.iter().all(|&level| with("False", level, "1").modern_level(level) == 0));
+    assert_eq!(ModernLevel::ALL.map(|level| with("False", level, "").configured_level(level)), high);
+    assert_eq!(ModernLevel::ALL.map(|level| with("True", level, "").configured_level(level)), high);
+    assert_eq!(ModernLevel::ALL.map(|level| Settings::default().configured_level(level)), high);
+    assert_eq!(ModernLevel::ALL.map(|level| Settings::default().modern_level(level)), [0; ModernLevel::ALL.len()]);
     assert_eq!(with("True", ModernLevel::Wounds, "False").modern_level(ModernLevel::Wounds), 0);
     assert_eq!(with("True", ModernLevel::Bloom, "7").modern_level(ModernLevel::Bloom), 7);
     assert_eq!(with("True", ModernLevel::Bloom, "0").modern_level(ModernLevel::Bloom), 0);

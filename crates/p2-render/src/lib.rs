@@ -29,6 +29,7 @@ pub enum FrameSteps {
     Tone,
     SubmitAfterTonemap,
     Blur,
+    WorldResolve,
     CarriedSlots,
     HudRamp,
 }

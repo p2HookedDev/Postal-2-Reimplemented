@@ -7,7 +7,7 @@ use bevy::camera::{Camera, CameraOutputMode, Hdr, RenderTarget, Viewport};
 use bevy::color::LinearRgba;
 use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
-use bevy::ecs::prelude::{Component, Query, Res, ResMut, Resource, With, Without};
+use bevy::ecs::prelude::{Component, Entity, Query, Res, ResMut, Resource, With, Without};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::system::SystemParam;
 use bevy::math::UVec2;
@@ -15,7 +15,7 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, LoadOp, PipelineCache,
-    RenderPassDescriptor, Sampler, SamplerDescriptor, ShaderStages, TextureFormat, TextureViewId,
+    RenderPassDescriptor, Sampler, SamplerDescriptor, ShaderStages, TextureFormat, TextureId, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::view::{Msaa, ViewTarget};
@@ -49,7 +49,7 @@ impl Plugin for WorldScalePlugin {
             .init_gpu_resource::<Resolve>()
             .add_systems(RenderStartup, |support: Res<Support>| support.0.ready_limit.store(0, Ordering::Release))
             .add_systems(Render, prepare_world_resolve.in_set(RenderSystems::Queue))
-            .add_systems(Core3d, resolve.after(Core3dSystems::PostProcess).before(FrameSteps::CarriedSlots));
+            .add_systems(Core3d, resolve.in_set(FrameSteps::WorldResolve).after(Core3dSystems::PostProcess).before(FrameSteps::CarriedSlots));
     }
 }
 
@@ -136,9 +136,16 @@ struct Pipeline {
 }
 
 #[derive(Default, Resource)]
-struct Resolve {
+pub(crate) struct Resolve {
     pipeline: Option<Pipeline>,
     groups: Option<ViewBindGroups<TextureViewId>>,
+    drawn: Option<(Entity, TextureId)>,
+}
+
+impl Resolve {
+    pub(crate) fn reached(&self, scene: Entity, native: TextureId) -> bool {
+        self.drawn == Some((scene, native))
+    }
 }
 
 fn prepare_world_resolve(
@@ -149,6 +156,7 @@ fn prepare_world_resolve(
     cache: Res<PipelineCache>,
     fullscreen: Res<FullscreenShader>,
 ) {
+    resolve.drawn = None;
     if !support.0.requested.load(Ordering::Relaxed) {
         return;
     }
@@ -182,7 +190,7 @@ fn resolve(
     if hud.main_texture_format() != FORMAT || source.main_texture().id() == native.id() {
         return;
     }
-    let Resolve { pipeline, groups } = &mut *resolve;
+    let Resolve { pipeline, groups, drawn } = &mut *resolve;
     let Some(pipe) = pipeline else { return };
     let Some(ready) = cache.get_render_pipeline(pipe.id) else { return };
     let texture = source.main_texture_view();
@@ -209,6 +217,7 @@ fn resolve(
         pass.draw(0..3, 0..1);
     }
     span.end(ctx.command_encoder());
+    *drawn = Some((entity, native.id()));
 }
 
 #[cfg(test)]

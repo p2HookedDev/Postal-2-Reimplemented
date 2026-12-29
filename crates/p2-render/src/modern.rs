@@ -75,6 +75,8 @@ impl Plugin for ModernGraphicsPlugin {
                 .in_set(ModernGraphicsSystems::Apply),
         );
         flags::flags_from_settings(app);
+        crate::post::gamma::warm_hud_for_switches(app);
+        app.add_plugins(crate::hud::menu_background::MenuBackgroundPlugin);
     }
 }
 
@@ -82,8 +84,15 @@ pub(crate) const MODERN_ON: u8 = 1;
 pub(crate) const NO_RELIEF: u8 = 2;
 pub(crate) const NO_GLOSS: u8 = 4;
 
-fn mirror_on(settings: &Settings) -> bool {
-    crate::post::reflections::look(settings.modern_level(ModernLevel::Reflections), settings.modern_level(ModernLevel::ReflectionStrength)).is_some()
+pub(crate) fn mirror_on(level: impl Fn(ModernLevel) -> u8) -> bool {
+    crate::post::reflections::look(level(ModernLevel::Reflections), level(ModernLevel::ReflectionStrength)).is_some()
+}
+
+pub(crate) fn needs_normals(level: impl Fn(ModernLevel) -> u8) -> bool {
+    let indirect = level(ModernLevel::Indirect);
+    [ModernLevel::Reflections, ModernLevel::Ao, ModernLevel::ContactShadows].into_iter().any(|effect| level(effect) > 0)
+        || crate::lighting::bounce::strength(indirect).is_some()
+        || crate::lighting::lamps::sky_light_on(indirect)
 }
 
 pub(crate) fn modern_level(settings: Option<&Settings>, level: ModernLevel) -> u8 {
@@ -106,8 +115,7 @@ pub fn apply(
 ) {
     let bloom_level = settings.modern_level(ModernLevel::Bloom);
     let sharpen = settings.modern_level(ModernLevel::Sharpen);
-    let ao = settings.modern_level(ModernLevel::Ao);
-    let contact = settings.modern_level(ModernLevel::ContactShadows);
+    let normals = needs_normals(|level| settings.modern_level(level));
     for (entity, mut shown, view, hdr, layers) in &mut cameras {
         let mut camera = commands.entity(entity);
         // Every camera on the view's target, so they share its frame: Bevy shares one only while `Hdr` agrees.
@@ -156,9 +164,7 @@ pub fn apply(
             }
             _ => camera.remove::<(Fxaa, Smaa)>(),
         };
-        let indirect = settings.modern_level(ModernLevel::Indirect);
-        let reads_normals = settings.modern_level(ModernLevel::Reflections) > 0 || crate::lighting::bounce::strength(indirect).is_some() || crate::lighting::lamps::sky_light_on(indirect);
-        if reads_normals || ao > 0 || contact > 0 {
+        if normals {
             camera.insert((DepthPrepass, NormalPrepass));
         } else {
             camera.insert(DepthPrepass).remove::<NormalPrepass>();

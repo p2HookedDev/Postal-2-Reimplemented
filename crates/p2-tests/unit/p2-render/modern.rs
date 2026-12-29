@@ -46,7 +46,7 @@ fn the_reflection_pass_turns_the_mirror_on() {
             _ => String::new(),
         })
     };
-    assert_eq!([("2", "10"), ("0", "10"), ("2", "0")].map(|(level, strength)| mirror_on(&settings(level, strength))), [true, false, false]);
+    assert_eq!([("2", "10"), ("0", "10"), ("2", "0")].map(|(level, strength)| mirror_on(|row| settings(level, strength).modern_level(row))), [true, false, false]);
 }
 
 #[test]

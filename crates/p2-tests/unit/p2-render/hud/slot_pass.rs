@@ -66,14 +66,19 @@ fn hud_depth_is_queued_again_for_another_material_layout() {
     assert_eq!([1, 2, 3].map(|i| depth.by_color[&id(i)].id()), [10, 11, 11]);
 }
 
-#[test]
-fn a_restarted_renderer_forgets_the_depth_pipelines_and_keeps_the_draw_function() {
+pub(super) fn slot_pass_app() -> App {
     let mut app = App::new();
     let mut render = SubApp::new();
     render.insert_resource(IndirectParametersBuffersSettings { allow_copies_from_indirect_parameter_buffers: false });
     app.insert_sub_app(RenderApp, render);
     app.add_plugins(SlotPassPlugin);
     app.finish();
+    app
+}
+
+#[test]
+fn a_restarted_renderer_forgets_the_depth_pipelines_and_keeps_the_draw_function() {
+    let mut app = slot_pass_app();
     let world = app.sub_app_mut(RenderApp).world_mut();
     let id = CachedRenderPipelineId::new;
     for depth_id in [10, 20] {
@@ -97,15 +102,15 @@ fn triangles() -> BaseMeshPipelineKey {
     BaseMeshPipelineKey::from_primitive_topology_and_strip_index(PrimitiveTopology::TriangleList, None)
 }
 
-fn weapon_section() -> SectionView {
+pub(super) fn weapon_section() -> SectionView {
     SectionView { texture: Some(Handle::default()), ..SectionView::textured(Handle::default(), None) }
 }
 
-fn weapon_look(section: &SectionView, lights: SceneLights) -> ActorLitMaterial {
+pub(super) fn weapon_look(section: &SectionView, lights: SceneLights) -> ActorLitMaterial {
     ActorLitMaterial { base: section.layers.lit(section_standard(section, lights)), extension: HardwareLighting { overlay: true, ..HardwareLighting::new(&section.layers) } }
 }
 
-fn drawn_key(view: MeshPipelineKey, material: &ActorLitMaterial) -> ErasedMaterialPipelineKey {
+pub(super) fn drawn_key(view: MeshPipelineKey, material: &ActorLitMaterial) -> ErasedMaterialPipelineKey {
     let alpha = alpha_mode_pipeline_key(material.alpha_mode(), &Msaa::from_samples(view.msaa_samples()));
     ErasedMaterialPipelineKey {
         type_id: TypeId::of::<ActorLitMaterial>(),
@@ -207,7 +212,7 @@ fn the_warmed_keys_are_not_shared_with_other_looks() {
     assert_ne!(warmed_key(&world, hud_view(TextureFormat::Rgba8UnormSrgb)), warmed);
 }
 
-fn opaque() -> MaterialProperties {
+pub(super) fn opaque() -> MaterialProperties {
     MaterialProperties { mesh_pipeline_key_bits: ErasedMeshPipelineKey::new(MeshPipelineKey::NONE), ..Default::default() }
 }
 
@@ -222,6 +227,10 @@ fn world_with<M: Asset>(mesh: &Mesh, properties: MaterialProperties) -> World {
     world.insert_resource(meshes);
     world.insert_resource(materials);
     world
+}
+
+pub(super) fn skinned_world() -> World {
+    world_with::<ActorLitMaterial>(&skinned_section(), opaque())
 }
 
 #[test]
@@ -307,27 +316,27 @@ fn is_empty(warmup: &CarriedWarmup) -> bool {
 }
 
 #[test]
-fn the_masked_candidate_is_offered_once_after_the_backlog_drains() {
+fn the_masked_candidate_is_offered_once_in_the_first_quiet_frame() {
     let mut warmup = warmed_pair();
     let look = warmup.look;
-    for backlog in [14, 1] {
+    for moment in [Moment::Busy, Moment::Requested] {
         warmup.follow(true, false);
-        assert!(warmup.take_drained(backlog).is_none());
+        assert!(warmup.take_drained(moment).is_none());
         assert!(!is_empty(&warmup));
     }
-    let ((_, offered), color) = warmup.take_drained(0).expect("the warmed pair");
+    let ((_, offered), color) = warmup.take_drained(Moment::Quiet).expect("the warmed pair");
     assert!(Some(offered) == look);
     assert_eq!(color.id(), 7);
     assert!(is_empty(&warmup));
     warmup.follow(true, false);
-    assert!(warmup.take_drained(0).is_none());
+    assert!(warmup.take_drained(Moment::Quiet).is_none());
 }
 
 #[test]
 fn a_candidate_without_an_opaque_pipeline_is_dropped_at_reveal() {
     let mut warmup = CarriedWarmup { color: None, ..warmed_pair() };
     warmup.follow(true, false);
-    assert!(warmup.take_drained(14).is_none());
+    assert!(warmup.take_drained(Moment::Busy).is_none());
     assert!(is_empty(&warmup));
 }
 

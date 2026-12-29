@@ -12,8 +12,8 @@ The driver cache changes are in `src/render_resource/pipeline_cache.rs`. The tab
 | 275 | field `driver_cache: Option<wgpu::PipelineCache>` on `PipelineCache` | holds the driver cache |
 | 280 | `pub fn set_driver_cache` | the game installs the cache at render startup |
 | 350 | `driver_cache: None` in `PipelineCache::new` | no cache until one is set |
-| 639, 762, 826 | `let driver_cache = self.driver_cache.clone();` in `start_create_render_pipeline`, `start_create_compute_pipeline`, `start_create_mesh_pipeline` | moved into the async compile task |
-| 743, 807, 940 | `cache: None` became `cache: driver_cache.as_ref()` | render, compute and mesh pipeline descriptors use the cache |
+| 640, 765, 830 | `let driver_cache = self.driver_cache.clone();` in `start_create_render_pipeline`, `start_create_compute_pipeline`, `start_create_mesh_pipeline` | moved into the async compile task |
+| 746, 810, 946 | `cache: None` became `cache: driver_cache.as_ref()` | render, compute and mesh pipeline descriptors use the cache |
 
 Upstream also uploads every multidraw batch set's three bin buffers every frame, changed or not. This copy uploads
 them only after a change (2026-11-29; the bin unpacking and uniform allocation shaders bind them read-only):
@@ -57,3 +57,35 @@ need separate stacks even when they share the same device. The renderer tests en
 only for the CPU regression. When updating Bevy, reapply these changes and renumber the older entries.
 
 [audited exceptions](../../docs/adr/0059-audited-unsafe-exceptions-and-mapped-packages.md).
+
+## Pipeline workers on 2026-12-28
+
+In `src/render_resource/pipeline_cache.rs` use the same process-wide task pool in
+`PipelineCache::new` and `create_pipeline_task`. Size the module caches from that pool.
+Blocking driver calls can otherwise occupy every async compute worker needed for imports.
+Synchronous creation keeps one module slot and runs on the caller.
+
+If `block_on_render_pipeline` requests an entry still in the new queue, start that
+entry first on the caller. In `shader_modules.rs` take the same cache state lock without
+waiting in the queue for asynchronous tasks. The caller already has to wait for this draw.
+Keep the ordinary worker path for the rest of the batch and for retries. An existing task
+keeps its original worker.
+
+Wait for a free first-build permit before routing a new shader variant. Once a cache
+has that variant, duplicates and retries use its original queue. Release the permit
+with the reservation, including on cancellation.
+
+## Equal mesh pipelines on 2026-12-28
+
+A mesh material can remove a shader definition after its key has been chosen. Two distinct
+keys then describe the same draw. Compiling a second copy can briefly hide a ready item.
+
+In `src/render_resource/pipeline_specializer.rs` each `SpecializedMeshPipelines` instance keeps
+one candidate ID per fingerprint of the descriptor. A new key reuses the candidate only when
+the full descriptor in `PipelineCache` is equal. The fingerprint leaves out the label, bind
+group layouts, immediate size, entry points, constants and workgroup memory flag. A collision
+queues a pipeline as before and the new ID replaces the candidate. A candidate still waiting
+for its first `process_queue` cannot be compared. Two different keys that first produce an
+identical descriptor in the same frame can still make two pipelines. A cached key does no
+extra work.
+

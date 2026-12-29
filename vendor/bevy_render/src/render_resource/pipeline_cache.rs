@@ -28,7 +28,7 @@ use bevy_shader::{
     CachedPipelineId, Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal,
     ValidateShader,
 };
-use bevy_tasks::{AsyncComputeTaskPool, Task};
+use bevy_tasks::{Task, TaskPool, TaskPoolBuilder};
 use bevy_utils::default;
 use core::{future::Future, mem, time::Duration};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -330,7 +330,7 @@ impl PipelineCache {
         let async_workers = if creates_on_caller {
             1
         } else {
-            AsyncComputeTaskPool::try_get().map_or(1, |pool| pool.thread_num())
+            pipeline_workers().thread_num()
         };
 
         Self {
@@ -472,7 +472,7 @@ impl PipelineCache {
     #[inline]
     pub fn block_on_render_pipeline(&mut self, id: CachedRenderPipelineId) {
         if self.pipelines.len() <= id.id() {
-            self.process_queue();
+            self.process_queue_blocking_on(Some(id.id()));
         }
 
         let state = &mut self.pipelines[id.id()].state;
@@ -634,10 +634,12 @@ impl PipelineCache {
         id: CachedPipelineId,
         descriptor: RenderPipelineDescriptor,
         timings: Arc<OnceLock<PipelineTimings>>,
+        on_caller: bool,
     ) -> CachedPipelineState {
         let device = self.device.clone();
         let driver_cache = self.driver_cache.clone();
         let mut modules = self.shader_modules.job(id);
+        modules.skips_admission = on_caller;
         let layout_cache = self.layout_cache.clone();
         let mut bindgroup_layout_cache = self.bindgroup_layout_cache.lock().unwrap();
         let bind_group_layout = descriptor
@@ -647,6 +649,7 @@ impl PipelineCache {
                 bindgroup_layout_cache.get(&self.device, bind_group_layout_descriptor)
             })
             .collect::<SmallVec<[_; BIND_GROUP_LAYOUTS_INLINE_CAPACITY]>>();
+        drop(bindgroup_layout_cache);
 
         let dispatched = Instant::now();
         create_pipeline_task(
@@ -748,7 +751,7 @@ impl PipelineCache {
                 });
                 Ok(Pipeline::RenderPipeline(pipeline))
             },
-            self.synchronous_pipeline_compilation,
+            on_caller || self.synchronous_pipeline_compilation,
         )
     }
 
@@ -821,10 +824,12 @@ impl PipelineCache {
         id: CachedPipelineId,
         descriptor: MeshPipelineDescriptor,
         timings: Arc<OnceLock<PipelineTimings>>,
+        on_caller: bool,
     ) -> CachedPipelineState {
         let device = self.device.clone();
         let driver_cache = self.driver_cache.clone();
         let mut modules = self.shader_modules.job(id);
+        modules.skips_admission = on_caller;
         let layout_cache = self.layout_cache.clone();
         let mut bindgroup_layout_cache = self.bindgroup_layout_cache.lock().unwrap();
         let bind_group_layout = descriptor
@@ -834,6 +839,7 @@ impl PipelineCache {
                 bindgroup_layout_cache.get(&self.device, bind_group_layout_descriptor)
             })
             .collect::<SmallVec<[_; BIND_GROUP_LAYOUTS_INLINE_CAPACITY]>>();
+        drop(bindgroup_layout_cache);
 
         let dispatched = Instant::now();
         create_pipeline_task(
@@ -945,7 +951,7 @@ impl PipelineCache {
                 });
                 Ok(Pipeline::MeshPipeline(pipeline))
             },
-            self.synchronous_pipeline_compilation,
+            on_caller || self.synchronous_pipeline_compilation,
         )
     }
     /// Process the pipeline queue and create all pending pipelines if possible.
@@ -955,7 +961,13 @@ impl PipelineCache {
     ///
     /// [`RenderSystems::Render`]: crate::RenderSystems::Render
     pub fn process_queue(&mut self) {
+        self.process_queue_blocking_on(None);
+    }
+
+    fn process_queue_blocking_on(&mut self, blocking: Option<CachedPipelineId>) {
         let mut processing = mem::take(&mut self.processing);
+        // Only a new request can block here. Give it first use of the module caches.
+        processing.extend(blocking);
         processing.extend(self.waiting_pipelines.drain());
         let mut pipelines = mem::take(&mut self.pipelines);
 
@@ -967,32 +979,38 @@ impl PipelineCache {
             for new_pipeline in new_pipelines.drain(..) {
                 let id = pipelines.len();
                 pipelines.push(new_pipeline);
-                processing.push(id);
+                if blocking != Some(id) {
+                    processing.push(id);
+                }
             }
         }
 
         for id in processing.drain(..) {
-            self.process_pipeline(&mut pipelines[id], id);
+            self.process_pipeline(&mut pipelines[id], id, blocking == Some(id));
         }
 
         self.processing = processing;
         self.pipelines = pipelines;
     }
 
-    fn process_pipeline(&mut self, cached_pipeline: &mut CachedPipeline, id: usize) {
+    fn process_pipeline(
+        &mut self,
+        cached_pipeline: &mut CachedPipeline,
+        id: usize,
+        on_caller: bool,
+    ) {
         match &mut cached_pipeline.state {
             CachedPipelineState::Queued => {
                 let timings = Arc::new(OnceLock::new());
                 cached_pipeline.timings = Some(timings.clone());
                 cached_pipeline.state = match &cached_pipeline.descriptor {
-                    PipelineDescriptor::RenderPipelineDescriptor(descriptor) => {
-                        self.start_create_render_pipeline(id, *descriptor.clone(), timings)
-                    }
+                    PipelineDescriptor::RenderPipelineDescriptor(descriptor) => self
+                        .start_create_render_pipeline(id, *descriptor.clone(), timings, on_caller),
                     PipelineDescriptor::ComputePipelineDescriptor(descriptor) => {
                         self.start_create_compute_pipeline(id, *descriptor.clone(), timings)
                     }
                     PipelineDescriptor::MeshPipelineDescriptor(descriptor) => {
-                        self.start_create_mesh_pipeline(id, *descriptor.clone(), timings)
+                        self.start_create_mesh_pipeline(id, *descriptor.clone(), timings, on_caller)
                     }
                 };
             }
@@ -1153,6 +1171,17 @@ fn pipeline_error_context(cached_pipeline: &CachedPipeline) -> String {
     }
 }
 
+// Driver calls can occupy every worker for seconds. Keep asset jobs on Bevy's async pool.
+fn pipeline_workers() -> &'static TaskPool {
+    static WORKERS: OnceLock<TaskPool> = OnceLock::new();
+    WORKERS.get_or_init(|| {
+        TaskPoolBuilder::new()
+            .num_threads((bevy_tasks::available_parallelism() / 2).clamp(1, 8))
+            .thread_name("Pipeline Compiler".into())
+            .build()
+    })
+}
+
 fn create_timed<P>(
     timings: &OnceLock<PipelineTimings>,
     start_delay: Duration,
@@ -1180,7 +1209,7 @@ fn create_pipeline_task(
     sync: bool,
 ) -> CachedPipelineState {
     if !sync {
-        return CachedPipelineState::Creating(AsyncComputeTaskPool::get().spawn(task));
+        return CachedPipelineState::Creating(pipeline_workers().spawn(task));
     }
 
     match bevy_tasks::block_on(task) {

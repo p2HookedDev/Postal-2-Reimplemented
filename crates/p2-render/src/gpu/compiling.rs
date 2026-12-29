@@ -23,6 +23,7 @@ pub struct CompilingPipelines {
     shadows: Arc<AtomicUsize>,
     bakes: Arc<AtomicUsize>,
     shown: Arc<AtomicBool>,
+    other_mode: Arc<AtomicBool>,
 }
 
 impl CompilingPipelines {
@@ -56,6 +57,14 @@ impl CompilingPipelines {
 
     pub(crate) fn shown(&self) -> bool {
         self.shown.load(Ordering::Relaxed)
+    }
+
+    pub fn other_mode_pending(&self) -> bool {
+        self.other_mode.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_other_mode_pending(&self, pending: bool) {
+        self.other_mode.store(pending, Ordering::Relaxed);
     }
 }
 

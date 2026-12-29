@@ -130,26 +130,56 @@ fn normals_for_the_dither(mut commands: Commands, faded: Query<(), With<Faded>>,
 }
 
 const PLAIN_LAYOUT: [MeshVertexAttribute; 3] = [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_NORMAL, Mesh::ATTRIBUTE_UV_0];
+const COLORED_LAYOUT: [MeshVertexAttribute; 4] = [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_NORMAL, Mesh::ATTRIBUTE_UV_0, Mesh::ATTRIBUTE_COLOR];
 const FAR_FADE: VisibilityRange = VisibilityRange { start_margin: 0.0..0.0, end_margin: 1.0e6..1.0e6 + 1.0, use_aabb: false };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum DistantLayout {
+    Plain,
+    Colored,
+}
+
+impl DistantLayout {
+    fn attributes(self) -> &'static [MeshVertexAttribute] {
+        match self {
+            Self::Plain => &PLAIN_LAYOUT,
+            Self::Colored => &COLORED_LAYOUT,
+        }
+    }
+
+    fn of(mesh: &RenderMesh) -> Option<Self> {
+        if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
+            return None;
+        }
+        let buffer = &mesh.layout.0;
+        [Self::Plain, Self::Colored].into_iter().find(|layout| {
+            let expected = layout.attributes();
+            buffer.attribute_ids().iter().copied().eq(expected.iter().map(|a| a.id))
+                && buffer.layout().attributes.iter().map(|a| a.format).eq(expected.iter().map(|a| a.format))
+        })
+    }
+}
 
 // Only the render world still has the layout after a render-only mesh gives up its vertices.
 #[derive(Resource, Default)]
-struct DistantLooks(Mutex<Vec<Handle<MeshLitMaterial>>>);
+struct DistantLooks(Mutex<Vec<(DistantLayout, Handle<MeshLitMaterial>)>>);
 
-fn plain_look(material: &MeshLitMaterial) -> Option<(<MeshLitMaterial as AsBindGroup>::Data, MeshPipelineKey)> {
+type DistantLookKey = (DistantLayout, <MeshLitMaterial as AsBindGroup>::Data, MeshPipelineKey);
+
+fn distant_look(layout: DistantLayout, material: &MeshLitMaterial) -> Option<DistantLookKey> {
     let (alpha_mode, extension) = (material.base.alpha_mode, &material.extension);
-    let measured = match (alpha_mode, material.base.cull_mode) {
-        (AlphaMode::Opaque | AlphaMode::Premultiplied, Some(Face::Back)) => true,
-        (AlphaMode::Mask(cutoff), None) => cutoff <= 1.0,
+    let measured = match (layout, alpha_mode, material.base.cull_mode) {
+        (DistantLayout::Plain, AlphaMode::Opaque | AlphaMode::Premultiplied, Some(Face::Back)) => true,
+        (DistantLayout::Plain | DistantLayout::Colored, AlphaMode::Mask(cutoff), None) => cutoff <= 1.0,
         _ => false,
     };
-    let plain = measured
+    let supported = measured
         && !extension.sky
         && extension.pass.blend.is_none()
         && !extension.pass.no_depth_test
         && !extension.pass.wire
         && extension.layers.stage_role().is_none();
-    plain.then(|| (material.bind_group_data(), alpha_mode_pipeline_key(alpha_mode, &Msaa::Off)))
+    supported.then(|| (layout, material.bind_group_data(), alpha_mode_pipeline_key(alpha_mode, &Msaa::Off)))
 }
 
 fn find_distant_looks(
@@ -158,7 +188,7 @@ fn find_distant_looks(
     props: Extract<Query<(&Mesh3d, &MeshMaterial3d<MeshLitMaterial>), With<Faded>>>,
     materials: Extract<Option<Res<Assets<MeshLitMaterial>>>>,
     meshes: Option<Res<RenderAssets<RenderMesh>>>,
-    mut seen: Local<FxHashSet<(<MeshLitMaterial as AsBindGroup>::Data, MeshPipelineKey)>>,
+    mut seen: Local<FxHashSet<DistantLookKey>>,
 ) {
     if hold.as_ref().is_none_or(|hold| !hold.0) {
         seen.clear();
@@ -166,13 +196,9 @@ fn find_distant_looks(
     }
     let (Some(materials), Some(meshes)) = (materials.as_ref(), meshes) else { return };
     for (mesh, material) in props.iter() {
-        let plain_mesh = meshes.get(&mesh.0).is_some_and(|mesh| {
-            mesh.primitive_topology() == PrimitiveTopology::TriangleList
-                && mesh.layout.0.layout().array_stride == 32
-                && mesh.layout.0.attribute_ids() == PLAIN_LAYOUT.map(|attribute| attribute.id)
-        });
-        if plain_mesh && materials.get(&material.0).and_then(plain_look).is_some_and(|look| seen.insert(look)) {
-            looks.0.lock().unwrap_or_else(PoisonError::into_inner).push(material.0.clone());
+        let Some(layout) = meshes.get(&mesh.0).and_then(DistantLayout::of) else { continue };
+        if materials.get(&material.0).and_then(|material| distant_look(layout, material)).is_some_and(|look| seen.insert(look)) {
+            looks.0.lock().unwrap_or_else(PoisonError::into_inner).push((layout, material.0.clone()));
         }
     }
 }
@@ -188,11 +214,14 @@ fn prepare_distant_looks(
     proxies.needed(&mut commands, holding);
     let found = std::mem::take(looks.0.get_mut().unwrap_or_else(PoisonError::into_inner));
     let Some(mut meshes) = meshes.filter(|_| holding) else { return };
-    for material in found {
-        let triangle = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+    for (layout, material) in found {
+        let mut triangle = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]])
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]])
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]]);
+        if layout == DistantLayout::Colored {
+            triangle.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]]);
+        }
         let proxy = proxies.add(&mut commands, &mut meshes, triangle, material);
         commands.entity(proxy).insert(FAR_FADE);
     }

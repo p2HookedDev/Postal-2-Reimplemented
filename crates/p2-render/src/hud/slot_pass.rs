@@ -26,6 +26,7 @@ use bevy::render::batching::gpu_preprocessing::BatchedInstanceBuffers;
 use bevy::render::camera::{ExtractedCamera, MipBias};
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::erased_render_asset::ErasedRenderAssets;
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::mesh::RenderMesh;
 use bevy::render::mesh::allocator::MeshAllocator;
 use bevy::render::render_asset::RenderAssets;
@@ -47,11 +48,16 @@ use rustc_hash::FxHashMap;
 
 use crate::FrameSteps;
 use crate::gpu::compiling::CompilingPipelines;
+use crate::hud::loading::LoadingBackdrop;
+use crate::hud::menu_background::{MenuBackground, Moment, OptionalHudWork};
 use crate::hud::overlay_route::{CarriedSlot, HudSlotPlan, slot_of_layers};
 use crate::lighting::actor_light::{ActorLitMaterial, HardwareLighting};
 use crate::lighting::lamps::ScreenTexture;
 use crate::modern::{ModernFlags, ModernKey};
 use crate::world::view::HudCamera;
+
+mod other_mode;
+use other_mode::{CarriedDraw, ModeLooks, ModeWarmup, OtherMode, Request};
 
 const SLOT_SUBVIEWS: u32 = 64;
 const LABEL: &str = "hud_slot_pass";
@@ -94,7 +100,7 @@ pub(crate) struct SlotPassPlugin;
 impl Plugin for SlotPassPlugin {
     fn build(&self, app: &mut App) {
         crate::gpu::stage_encoder::build(app);
-        app.add_plugins(SortedRenderPhasePlugin::<OverlayItem, MeshPipeline>::new(RenderDebugFlags::default()));
+        app.add_plugins((SortedRenderPhasePlugin::<OverlayItem, MeshPipeline>::new(RenderDebugFlags::default()), ExtractResourcePlugin::<ModeLooks>::default()));
     }
 
     fn finish(&self, app: &mut App) {
@@ -102,9 +108,10 @@ impl Plugin for SlotPassPlugin {
         render
             .init_resource::<DrawFunctions<OverlayItem>>()
             .init_gpu_resource::<DepthOnlyPipelines>()
+            .init_gpu_resource::<OtherMode>()
             .add_render_command::<OverlayItem, DrawOverlay>()
             .add_systems(ExtractSchedule, extract_carried_views)
-            .add_systems(Render, warm_carried_depth.in_set(RenderSystems::Queue))
+            .add_systems(Render, warm_carried_depth.in_set(RenderSystems::Queue).after(queue_overlay))
             .add_systems(
                 Render,
                 (queue_overlay.in_set(RenderSystems::QueueMeshes), (take_hud_from_main_passes, sort_phase_system::<OverlayItem>).in_set(RenderSystems::PhaseSort)),
@@ -294,8 +301,8 @@ impl CarriedWarmup {
         self.shown = shown;
     }
 
-    fn take_drained(&mut self, backlog: usize) -> Option<((CarriedSection, CarriedLook), CachedRenderPipelineId)> {
-        if self.color.is_some() && backlog != 0 {
+    fn take_drained(&mut self, moment: Moment) -> Option<((CarriedSection, CarriedLook), CachedRenderPipelineId)> {
+        if self.color.is_some() && moment != Moment::Quiet {
             return None;
         }
         self.section.take().zip(self.look.take()).zip(self.color.take())
@@ -311,18 +318,26 @@ struct CarriedLook {
 }
 
 fn warm_carried_depth(world: &mut World, huds: &mut QueryState<&ExtractedView, With<CarriedViews>>, mut warmup: Local<CarriedWarmup>) {
-    let Some((shown, backlog)) = world.get_resource::<CompilingPipelines>().map(|pipelines| (pipelines.shown(), pipelines.count())) else {
+    let next = world.get_resource_mut::<OtherMode>().and_then(|mut other| other.next.take());
+    let Some(compiling) = world.get_resource::<CompilingPipelines>() else {
         *warmup = CarriedWarmup::default();
         return;
     };
+    let shown = compiling.shown();
+    let background = world.get_resource::<MenuBackground>().copied().unwrap_or_default();
+    let backdrop = world.get_resource::<LoadingBackdrop>().copied().unwrap_or_default();
+    let moment = Moment::now(compiling, background, backdrop, world.get_resource::<OptionalHudWork>());
     warmup.follow(shown, world.is_resource_changed::<RenderDevice>());
     if shown {
         // The load screen waits for every requested pipeline, so the optional masked one waits for play.
-        if let Some(((section, look), color)) = warmup.take_drained(backlog)
+        if let Some(((section, look), color)) = warmup.take_drained(moment)
             && carried_look(world, huds, &section) == Some(look)
             && carried_pair_ready(world, color)
         {
-            let _ = base_specialize(world, look.masked().pipeline_key(), &section.layout, &section.properties);
+            let CarriedSection { layout, properties, .. } = section;
+            Request { key: look.masked().pipeline_key(), layout, properties, hud_format: look.mesh.target_format() }.send(world, moment);
+        } else if let Some(next) = next.filter(|_| moment != Moment::Busy) {
+            next.send(world, moment);
         }
         return;
     }
@@ -410,10 +425,12 @@ fn queue_overlay(
     pipelines: Res<SpecializedMaterialPipelineCache>,
     pipeline_cache: Res<PipelineCache>,
     mut depth_only: ResMut<DepthOnlyPipelines>,
+    mut mode_warmup: ModeWarmup,
     mut phases: ResMut<ViewSortedRenderPhases<OverlayItem>>,
     views: Query<(&ExtractedView, &RenderVisibleEntities, &CarriedViews)>,
 ) {
     let draw_function = draw_functions.read().id::<DrawOverlay>();
+    let mut other_mode_pending = false;
     for (view, visible, carried) in &views {
         let (Some(phase), Some(view_pipelines), Some(visible)) =
             (phases.get_mut(&view.retained_view_entity), pipelines.get(&view.retained_view_entity), visible.get::<Mesh3d>())
@@ -422,6 +439,7 @@ fn queue_overlay(
         };
         let Some(first) = carried.0.first() else { continue };
         let rangefinder = view.rangefinder3d();
+        let mut plan = mode_warmup.plan(view.retained_view_entity);
         for (_, &main_entity) in visible.iter_visible() {
             let Some(mesh_instance) = mesh_instances.render_mesh_queue_data(main_entity) else { continue };
             let Some(slot) = mesh_instance.render_layers.as_ref().and_then(slot_of_layers) else { continue };
@@ -433,8 +451,8 @@ fn queue_overlay(
                 continue;
             };
             let (pass, distance) = match material.properties.alpha_mode {
-                AlphaMode::Opaque | AlphaMode::AlphaToCoverage => (OPAQUE_PASS, 0.0),
-                AlphaMode::Mask(_) => (1, 0.0),
+                AlphaMode::Opaque => (OPAQUE_PASS, 0.0),
+                AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage => (1, 0.0),
                 AlphaMode::Blend | AlphaMode::Premultiplied | AlphaMode::Add | AlphaMode::Multiply => {
                     let world_from_local = get_mesh_instance_world_from_local(main_entity, mesh_instance.current_uniform_index, &mesh_instances, instance_buffers.as_deref());
                     (2, rangefinder.distance(&world_from_local.transform_point3(mesh.aabb_center)) + material.properties.depth_bias)
@@ -442,6 +460,10 @@ fn queue_overlay(
             };
             if pass == OPAQUE_PASS {
                 depth_only.request(&pipeline_cache, pipeline);
+            }
+            if let Some(plan) = &mut plan {
+                let draw = CarriedDraw { color: pipeline, pass, material: material_instance.asset_id.type_id(), mesh, properties: &material.properties };
+                mode_warmup.follow(plan, &draw, &pipeline_cache);
             }
             phase.add_transient(OverlayItem {
                 order: (call, pass, FloatOrd(distance)),
@@ -453,7 +475,11 @@ fn queue_overlay(
                 indexed: slabs.index_slab_id.is_some(),
             });
         }
+        if let Some(plan) = plan {
+            other_mode_pending |= mode_warmup.finish(plan, &pipeline_cache, &mut depth_only);
+        }
     }
+    mode_warmup.report(other_mode_pending);
 }
 
 fn depth_only_copy(color: &RenderPipelineDescriptor) -> RenderPipelineDescriptor {
@@ -487,6 +513,7 @@ fn draw_carried_slots(
     let view_entity = view.entity();
     let (camera, extracted, target, depth, carried) = view.into_inner();
     let Some(phase) = phases.get(&extracted.retained_view_entity) else { return };
+    let cache = world.resource::<PipelineCache>();
     let group_of = |index: usize| carried.0.get(phase.items[index].order.0).map(|view| view.group);
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -496,7 +523,7 @@ fn draw_carried_slots(
         let end = (start + 1..count).find(|&index| group_of(index) != group_of(start)).unwrap_or(count);
         let early: Vec<OverlayItem> = (start..end)
             .map(|index| &phase.items[index])
-            .filter(|item| item.order.1 == OPAQUE_PASS)
+            .filter(|item| item.order.1 == OPAQUE_PASS && cache.get_render_pipeline(item.pipeline).is_some())
             .filter_map(|item| depth_only.by_color.get(&item.pipeline).map(|&pipeline| item.with_pipeline(pipeline)))
             .collect();
         let mut depth_attachment = depth.get_attachment(StoreOp::Store);

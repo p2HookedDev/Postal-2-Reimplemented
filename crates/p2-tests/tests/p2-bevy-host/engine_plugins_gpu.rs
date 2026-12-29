@@ -5,13 +5,15 @@ mod carried;
 mod distant;
 #[path = "engine_plugins_gpu/heat.rs"]
 mod heat;
+#[path = "engine_plugins_gpu/menu.rs"]
+mod menu;
 #[path = "engine_plugins_gpu/threaded.rs"]
 mod threaded;
 
 use std::time::{Duration, Instant};
 
 use bevy::app::{App, PluginGroup, PluginGroupBuilder};
-use bevy::asset::Assets;
+use bevy::asset::{Assets, Handle};
 use bevy::camera::{Camera, Camera3d, ClearColorConfig};
 use bevy::color::Color;
 use bevy::ecs::prelude::Entity;
@@ -19,9 +21,9 @@ use bevy::mesh::{Mesh, Mesh3d};
 use bevy::pbr::{MeshMaterial3d, StandardMaterial};
 use bevy::prelude::Transform;
 use bevy::render::RenderApp;
-use bevy::render::render_resource::{CachedPipelineState, Pipeline, PipelineCache, PipelineDescriptor};
+use bevy::render::render_resource::{CachedPipelineState, ComputePipelineDescriptor, Pipeline, PipelineCache, PipelineDescriptor};
 use bevy::render::view::{DebandDither, Msaa, Tonemapping};
-use bevy::shader::ShaderCacheError;
+use bevy::shader::{Shader, ShaderCacheError};
 use bevy_egui::EguiPlugin;
 use p2_bevy_host::P2EnginePlugins;
 use p2_host::settings::DisplayPlugin;
@@ -75,6 +77,20 @@ fn run_until_compiled(app: &mut App, mut check: impl FnMut(&mut App) -> Result<(
         last = ready;
         assert!(!timed_out, "{checked:?}, compiled: {ready:?}");
     }
+}
+
+fn hold_shader(app: &mut App) -> Handle<Shader> {
+    let late = app.world().resource::<Assets<Shader>>().reserve_handle();
+    app.sub_app(RenderApp)
+        .world()
+        .resource::<PipelineCache>()
+        .queue_compute_pipeline(ComputePipelineDescriptor { label: Some("held back by the test".into()), shader: late.clone(), ..Default::default() });
+    late
+}
+
+fn release_shader(app: &mut App, late: Handle<Shader>) {
+    let shader = Shader::from_wgsl("@compute @workgroup_size(1) fn main() {}", "late.wgsl");
+    app.world_mut().resource_mut::<Assets<Shader>>().insert(&late, shader).expect("a reserved shader handle");
 }
 
 fn started_engine(engine: PluginGroupBuilder) -> App {

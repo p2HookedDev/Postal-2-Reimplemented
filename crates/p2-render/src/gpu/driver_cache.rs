@@ -14,6 +14,8 @@ use crate::lighting::lamps::bake_cache::checksum;
 
 const MAGIC: &[u8; 4] = b"P2PC";
 const SAVE_GAP: Duration = Duration::from_secs(20);
+const HEADER_SIZE: usize = MAGIC.len() + size_of::<u64>();
+const COMPARE_CHUNK: usize = 64 * 1024;
 
 #[derive(Resource)]
 struct DriverCache {
@@ -126,24 +128,51 @@ fn save_driver_cache(compiling: Res<CompilingPipelines>, pipelines: Res<Pipeline
 
 fn store_driver_bytes(cache: &wgpu::PipelineCache, path: &Path) -> io::Result<()> {
     let data = cache.get_data().ok_or_else(|| io::Error::other("no driver cache data available"))?;
-    write_cache_file(path, &data)?;
-    bevy::log::info!("pipeline cache: saved {} KiB", data.len() / 1024);
+    let outcome = if write_cache_file(path, &data)? { "saved" } else { "unchanged, kept" };
+    bevy::log::info!("pipeline cache: {outcome} {} KiB", data.len() / 1024);
     Ok(())
 }
 
-fn write_cache_file(path: &Path, data: &[u8]) -> io::Result<()> {
+fn cache_file_matches(path: &Path, header: &[u8], data: &[u8]) -> io::Result<bool> {
+    use std::io::Read;
+    let found = std::fs::metadata(path)?;
+    if !found.is_file() || found.len() != (header.len() + data.len()) as u64 {
+        return Ok(false);
+    }
+    let mut file = std::fs::File::open(path)?;
+    let mut prefix = [0; HEADER_SIZE];
+    file.read_exact(&mut prefix)?;
+    if prefix != header {
+        return Ok(false);
+    }
+    let mut scratch = vec![0; data.len().min(COMPARE_CHUNK)];
+    for expected in data.chunks(COMPARE_CHUNK) {
+        let stored = &mut scratch[..expected.len()];
+        file.read_exact(stored)?;
+        if stored != expected {
+            return Ok(false);
+        }
+    }
+    Ok(file.read(&mut [0])? == 0)
+}
+
+fn write_cache_file(path: &Path, data: &[u8]) -> io::Result<bool> {
     use std::io::Write;
+    let header = [&MAGIC[..], &checksum(data).to_le_bytes()].concat();
+    if cache_file_matches(path, &header, data).unwrap_or(false) {
+        return Ok(false);
+    }
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
     let partial = path.with_extension(format!("{}.partial", std::process::id()));
     {
         let mut file = std::fs::File::create(&partial)?;
-        file.write_all(MAGIC)?;
-        file.write_all(&checksum(data).to_le_bytes())?;
+        file.write_all(&header)?;
         file.write_all(data)?;
     }
-    std::fs::rename(partial, path)
+    std::fs::rename(partial, path)?;
+    Ok(true)
 }
 
 #[cfg(test)]

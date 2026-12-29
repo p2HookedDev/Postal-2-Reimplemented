@@ -4,11 +4,13 @@ use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::camera::{Camera, Camera2d, Camera3d, ClearColorConfig, ImageRenderTarget, RenderTarget};
 use bevy::color::Color;
 use bevy::core_pipeline::FullscreenShader;
+use bevy::core_pipeline::blit::BlitPipeline;
 use bevy::core_pipeline::schedule::Core3d;
 use bevy::ecs::change_detection::DetectChanges;
 use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{Commands, Component, Local, Or, Query, Res, ResMut, Resource, Single, SystemSet, With, Without};
 use bevy::ecs::schedule::IntoScheduleConfigs;
+use bevy::ecs::schedule::common_conditions::resource_exists;
 use bevy::image::Image;
 use bevy::math::Vec4;
 use bevy::shape::Rectangle;
@@ -17,21 +19,23 @@ use bevy::reflect::TypePath;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{
     AsBindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, ColorTargetState, ColorWrites, Extent3d, PipelineCache,
-    RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedMeshPipelineError, SpecializedRenderPipeline, TextureFormat, TextureSampleType, TextureUsages,
-    TextureViewId, binding_types,
+    RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedMeshPipelineError, SpecializedRenderPipeline, SpecializedRenderPipelines,
+    TextureFormat, TextureSampleType, TextureUsages, TextureViewId, binding_types,
 };
-use bevy::render::renderer::{RenderContext, ViewQuery};
-use bevy::render::view::ViewTarget;
-use bevy::render::{RenderApp, RenderStartup};
+use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderRef};
 use bevy::sprite_render::{Material2d, Material2dKey, Material2dPipeline, Material2dPlugin, MeshMaterial2d};
 use bevy::window::{PrimaryWindow, Window};
+use bevy_egui::render::{EguiPipeline, EguiPipelineKey};
 
 use p2_host::settings::{BRIGHTNESS, CONTRAST, GAMMA, Settings};
 use crate::FrameSteps;
+use crate::hud::menu_background::full_copy;
 use crate::world::components::CanvasLayer;
 use crate::post::tone::TonePlugin;
-use crate::world::view::{HUD_ORDER, HudCamera};
+use crate::world::view::{HUD_ORDER, HudCamera, OverlayCamera};
 use crate::gpu::screen_pass::{
     PassPipelineId, PassUniformOffset, PassUniforms, ScreenStep, ViewBindGroups, follow_view_pass, screen_pipeline,
 };
@@ -42,6 +46,7 @@ const FILE: &str = "gamma.wgsl";
 const LABEL: &str = "hud_ramp";
 const GAMMA_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 const GAMMA_LAYER: usize = 3;
+const HUD_FORMATS: [TextureFormat; 2] = [TextureFormat::Rgba8UnormSrgb, TextureFormat::Rgba16Float];
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum GammaSystems {
@@ -103,6 +108,46 @@ impl SpecializedRenderPipeline for HudRampPipeline {
 
     fn specialize(&self, format: TextureFormat) -> RenderPipelineDescriptor {
         screen_pipeline(LABEL, &self.layout, &self.fullscreen, GAMMA_SHADER, Some("hud_fragment"), ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })
+    }
+}
+
+pub(crate) fn warm_hud_for_switches(app: &mut App) {
+    let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+    render_app.add_systems(
+        Render,
+        (
+            warm_egui.run_if(resource_exists::<EguiPipeline>),
+            warm_hud_ramp.run_if(resource_exists::<HudRampPipeline>),
+            warm_background.run_if(resource_exists::<BlitPipeline>),
+        )
+            .in_set(RenderSystems::Queue)
+            .run_if(hud_first_seen),
+    );
+}
+
+fn hud_first_seen(device: Res<RenderDevice>, huds: Query<&OverlayCamera, With<ExtractedView>>, mut seen: Local<bool>) -> bool {
+    if *seen && !device.is_changed() {
+        return false;
+    }
+    *seen = huds.iter().any(|camera| *camera == OverlayCamera::Hud);
+    *seen
+}
+
+fn warm_egui(cache: Res<PipelineCache>, egui: Res<EguiPipeline>, mut pipelines: ResMut<SpecializedRenderPipelines<EguiPipeline>>) {
+    for target_format in HUD_FORMATS {
+        pipelines.specialize(&cache, &egui, EguiPipelineKey { target_format });
+    }
+}
+
+fn warm_hud_ramp(cache: Res<PipelineCache>, ramp: Res<HudRampPipeline>, mut pipelines: ResMut<SpecializedRenderPipelines<HudRampPipeline>>) {
+    for format in HUD_FORMATS {
+        pipelines.specialize(&cache, &ramp, format);
+    }
+}
+
+fn warm_background(cache: Res<PipelineCache>, blit: Res<BlitPipeline>, mut pipelines: ResMut<SpecializedRenderPipelines<BlitPipeline>>) {
+    for format in HUD_FORMATS {
+        pipelines.specialize(&cache, &blit, full_copy(format));
     }
 }
 

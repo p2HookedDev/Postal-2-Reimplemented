@@ -37,7 +37,7 @@ impl ModernFlags {
     pub(crate) fn of(settings: &Settings, debug_view: DebugView) -> Self {
         let levels = level_bits(settings.material_level(), settings.modern_level(ModernLevel::LampSize));
         let bits = u32::from(u16::from(super::modern_flag(settings)) | levels | debug_view.flag_bits());
-        Self { bits, key: ModernKey { mirror: super::mirror_on(settings), debug_views: debug_view != DebugView::Off } }
+        Self { bits, key: ModernKey { mirror: super::mirror_on(|level| settings.modern_level(level)), debug_views: debug_view != DebugView::Off } }
     }
 }
 

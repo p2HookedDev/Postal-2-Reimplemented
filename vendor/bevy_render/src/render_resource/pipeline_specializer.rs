@@ -1,5 +1,5 @@
 use bevy_material::descriptor::{
-    CachedComputePipelineId, CachedRenderPipelineId, ComputePipelineDescriptor,
+    CachedComputePipelineId, CachedRenderPipelineId, ComputePipelineDescriptor, PipelineDescriptor,
     RenderPipelineDescriptor,
 };
 
@@ -13,7 +13,7 @@ use bevy_platform::{
         hash_map::{Entry, RawEntryMut, VacantEntry},
         HashMap,
     },
-    hash::FixedHasher,
+    hash::{fixed_hash_one, FixedHasher},
 };
 use bevy_utils::default;
 use core::hash::{BuildHasher, Hash, Hasher};
@@ -161,6 +161,7 @@ pub trait SpecializedMeshPipeline {
 pub struct SpecializedMeshPipelines<S: SpecializedMeshPipeline> {
     mesh_layout_cache: HashMap<(MeshVertexBufferLayoutRef, S::Key), CachedRenderPipelineId>,
     vertex_layout_cache: VertexLayoutCache<S>,
+    candidates: HashMap<u64, CachedRenderPipelineId>,
 }
 
 type VertexLayoutCache<S> = HashMap<
@@ -173,8 +174,21 @@ impl<S: SpecializedMeshPipeline> Default for SpecializedMeshPipelines<S> {
         Self {
             mesh_layout_cache: Default::default(),
             vertex_layout_cache: Default::default(),
+            candidates: Default::default(),
         }
     }
+}
+
+fn fingerprint(descriptor: &RenderPipelineDescriptor) -> u64 {
+    let vertex = &descriptor.vertex;
+    let fragment = descriptor.fragment.as_ref();
+    fixed_hash_one((
+        (&vertex.shader, &vertex.shader_defs, &vertex.buffers),
+        fragment.map(|stage| (&stage.shader, &stage.shader_defs, &stage.targets)),
+        &descriptor.primitive,
+        &descriptor.depth_stencil,
+        &descriptor.multisample,
+    ))
 }
 
 impl<S: SpecializedMeshPipeline> SpecializedMeshPipelines<S> {
@@ -212,6 +226,7 @@ impl<S: SpecializedMeshPipeline> SpecializedMeshPipelines<S> {
             Entry::Occupied(entry) => Ok(*entry.into_mut()),
             Entry::Vacant(entry) => specialize_slow(
                 &mut self.vertex_layout_cache,
+                &mut self.candidates,
                 cache,
                 pipeline_specializer,
                 key,
@@ -224,6 +239,7 @@ impl<S: SpecializedMeshPipeline> SpecializedMeshPipelines<S> {
         #[track_caller]
         fn specialize_slow<S>(
             vertex_layout_cache: &mut VertexLayoutCache<S>,
+            candidates: &mut HashMap<u64, CachedRenderPipelineId>,
             cache: &PipelineCache,
             specialize_pipeline: &S,
             key: S::Key,
@@ -277,7 +293,27 @@ impl<S: SpecializedMeshPipeline> SpecializedMeshPipelines<S> {
                     }
                     *entry.into_mut()
                 }
-                Entry::Vacant(entry) => *entry.insert(cache.queue_render_pipeline(descriptor)),
+                Entry::Vacant(entry) => {
+                    // A matching fingerprint is only a hint, and newly queued IDs have no entry yet.
+                    let fingerprint = fingerprint(&descriptor);
+                    let equal = candidates.get(&fingerprint).copied().filter(|id| {
+                        cache.pipelines().nth(id.id()).is_some_and(|pipeline| {
+                            matches!(
+                                &pipeline.descriptor,
+                                PipelineDescriptor::RenderPipelineDescriptor(stored)
+                                    if **stored == descriptor
+                            )
+                        })
+                    });
+                    *entry.insert(match equal {
+                        Some(id) => id,
+                        None => {
+                            let id = cache.queue_render_pipeline(descriptor);
+                            candidates.insert(fingerprint, id);
+                            id
+                        }
+                    })
+                }
             }))
         }
     }
