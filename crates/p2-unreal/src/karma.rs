@@ -117,6 +117,7 @@ struct Body {
     id: BodyId,
     location: Vector,
     rotation: Rotator,
+    pose_pending: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -276,19 +277,26 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn follow_body(&mut self, actor: ObjectId, id: BodyId) -> Result<(), Error> {
+        let Some(body) = self.karma.bodies.get_mut(&actor).filter(|body| body.id == id) else { return Ok(()) };
         if self.store.read_or(actor, classes::Actor::bCollideWorld, false) {
             self.store.set(actor, classes::Actor::bCollideWorld, Value::Bool(false));
         }
         let Some(world) = self.karma.world.as_mut() else { return Ok(()) };
         if world.is_sleeping(id) {
-            self.store.set_vector(actor, classes::Actor::Velocity, [0.0; 3].into());
-            return Ok(());
+            self.store.set_vector(actor, classes::Actor::Velocity, Vector::ZERO);
+            if !body.pose_pending {
+                return Ok(());
+            }
+            body.pose_pending = world.is_interpolating(id);
+        } else {
+            let max_speed = self.store.get(actor, classes::Actor::KarmaMaxSpeed).as_ref().map_or(2500.0, float);
+            world.limit_speed(id, max_speed);
+            let Some(velocity) = world.velocity(id) else { return Ok(()) };
+            self.store.set_vector(actor, classes::Actor::Velocity, velocity);
+            body.pose_pending = true;
         }
-        let max_speed = self.store.get(actor, classes::Actor::KarmaMaxSpeed).as_ref().map_or(2500.0, float);
-        world.limit_speed(id, max_speed);
-        let (Some((location, quat)), Some(velocity)) = (world.pose(id), world.velocity(id)) else { return Ok(()) };
+        let Some((location, quat)) = world.pose(id) else { return Ok(()) };
         let rotation = quat_to_rotator(quat);
-        self.store.set_vector(actor, classes::Actor::Velocity, velocity);
         let shown = (self.store.vector(actor, classes::Actor::Location), self.store.rotator_of(actor, classes::Actor::Rotation));
         if shown != (location, rotation) && self.check_encroachment(actor, location, rotation)? {
             return Ok(());
@@ -308,6 +316,20 @@ impl<L: LoaderRef> Vm<L> {
         self.set_zone(actor, crate::volumes::ZoneEvents::Sent, crate::volumes::OldZone::Region)
     }
 
+    pub(crate) fn sync_karma_pose(&mut self, actor: ObjectId) -> Option<BodyId> {
+        let body = self.karma.bodies.get_mut(&actor)?;
+        let location = self.store.vector(actor, classes::Actor::Location);
+        let rotation = self.store.rotator_of(actor, classes::Actor::Rotation);
+        if (body.location, body.rotation) != (location, rotation) {
+            (body.location, body.rotation) = (location, rotation);
+            body.pose_pending = false;
+            if let Some(world) = &mut self.karma.world {
+                world.set_pose(body.id, location, rotator_to_quat(rotation));
+            }
+        }
+        Some(body.id)
+    }
+
     fn karma_body(&mut self, actor: ObjectId) -> Option<BodyId> {
         if self.store.physics_of(actor) != Some(EPhysics::Karma)
             || self.store.is_deleted(actor)
@@ -316,16 +338,7 @@ impl<L: LoaderRef> Vm<L> {
         {
             return None;
         }
-        let (location, rotation) = (self.store.vector(actor, classes::Actor::Location), self.store.rotator_of(actor, classes::Actor::Rotation));
-        if let Some(body) = self.karma.bodies.get_mut(&actor) {
-            let id = body.id;
-            if (body.location, body.rotation) != (location, rotation) {
-                (body.location, body.rotation) = (location, rotation);
-                if let Some(world) = &mut self.karma.world {
-                    let quat = rotator_to_quat(rotation);
-                    world.set_pose(id, location, quat);
-                }
-            }
+        if let Some(id) = self.sync_karma_pose(actor) {
             return Some(id);
         }
         if let Some(refused) = self.karma_body_refused(actor) {
@@ -333,6 +346,7 @@ impl<L: LoaderRef> Vm<L> {
             self.karma.failed.insert(actor);
             return None;
         }
+        let (location, rotation) = (self.store.vector(actor, classes::Actor::Location), self.store.rotator_of(actor, classes::Actor::Rotation));
         let params = self.karma_params(actor)?;
         let shapes = self.karma_shapes(actor);
         let (inertia, com_offset) = self.karma_inertia(actor);
@@ -355,7 +369,7 @@ impl<L: LoaderRef> Vm<L> {
         self.karma_world();
         let world = self.karma.world.as_mut()?;
         let id = world.add_body(&body);
-        self.karma.bodies.insert(actor, Body { id, location, rotation });
+        self.karma.bodies.insert(actor, Body { id, location, rotation, pose_pending: false });
         self.karma.actors.insert(id, actor);
         Some(id)
     }
@@ -565,7 +579,7 @@ impl<L: LoaderRef> Vm<L> {
                         let quat = matrix_to_quat(rotation.axes().map(Vector::from));
                         world.move_mover(body.id, location, quat);
                     }
-                    Some(Body { id: body.id, location, rotation })
+                    Some(Body { location, rotation, ..body })
                 }
                 (None, true) => {
                     let Some(body) = self.karma_mover_body(mover) else {
@@ -611,7 +625,7 @@ impl<L: LoaderRef> Vm<L> {
         };
         let added = self.karma.world.as_mut()?.add_mover(&shapes, location, quat);
         match added {
-            Ok(id) => Some(Body { id, location, rotation: self.store.rotator_of(mover, classes::Actor::Rotation) }),
+            Ok(id) => Some(Body { id, location, rotation: self.store.rotator_of(mover, classes::Actor::Rotation), pose_pending: false }),
             Err(e) => {
                 self.diagnostics.log.push(format!("Karma mover {path}: {e}"));
                 None

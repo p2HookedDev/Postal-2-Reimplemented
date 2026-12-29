@@ -152,6 +152,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let old_rotation = self.store.rotator_of(actor, classes::Actor::Rotation);
         self.store.set(actor, classes::Actor::Rotation, Value::Rotator(rotation));
+        self.sync_karma_pose(actor);
         self.volume_moved(actor);
         self.relocate(actor);
         if full_move { self.turned_in_place(actor, old_rotation) } else { Ok(true) }

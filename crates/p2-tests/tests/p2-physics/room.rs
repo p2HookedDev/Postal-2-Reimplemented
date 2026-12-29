@@ -170,7 +170,7 @@ fn a_corpse_fired_at_a_thin_wall_stays_on_its_side() {
 }
 
 fn settled_pile(world: &mut World, count: usize) -> Vec<BodyId> {
-    let all: Vec<_> = dropped_corpses(world, count).into_iter().flatten().collect();
+    let all: Vec<_> = dropped_corpses(world, count, -HALF[2]).into_iter().flatten().collect();
     for _ in 0..1200 {
         world.step(STEP);
     }
@@ -389,7 +389,7 @@ fn a_body_with_half_gravity_falls_half_as_far() {
 #[test]
 fn a_pile_goes_to_sleep_when_the_frame_times_vary() {
     let mut world = room();
-    let all: Vec<_> = dropped_corpses(&mut world, 5).into_iter().flatten().collect();
+    let all: Vec<_> = dropped_corpses(&mut world, 5, -HALF[2]).into_iter().flatten().collect();
     let mut random = Lcg(7);
     let mut time = 0.0;
     while time < 15.0 {
@@ -401,8 +401,8 @@ fn a_pile_goes_to_sleep_when_the_frame_times_vary() {
     assert_eq!(awake, 0, "{awake} of {} parts awake", all.len());
 }
 
-fn dropped_corpses(world: &mut World, count: usize) -> Vec<Vec<BodyId>> {
-    (0..count).map(|i| world.add_ragdoll(&corpse([(i % 3) as f32 * 8.0, (i / 3) as f32 * 8.0, -HALF[2] + 30.0 + i as f32 * 25.0]))).collect()
+fn dropped_corpses(world: &mut World, count: usize, floor: f32) -> Vec<Vec<BodyId>> {
+    (0..count).map(|i| world.add_ragdoll(&corpse([(i % 3) as f32 * 8.0, (i / 3) as f32 * 8.0, floor + 30.0 + i as f32 * 25.0]))).collect()
 }
 
 fn asleep(world: &World, corpse: &[BodyId]) -> bool {
@@ -410,9 +410,76 @@ fn asleep(world: &World, corpse: &[BodyId]) -> bool {
 }
 
 #[test]
+fn a_pile_rides_a_lift_settles_again_and_takes_a_hit() {
+    for hz in [30, 60, 144, 267] {
+        for incline in [0.0, 0.06] {
+            check_lift_pile(hz, incline);
+        }
+    }
+}
+
+fn check_lift_pile(hz: usize, incline: f32) {
+    use p2_math::Vector;
+
+    let mut world = World::with_threads(GRAVITY.into(), 1);
+    let dt = 1.0 / hz as f32;
+    let rise = 60.0;
+    let normal = Vector::new(incline.sin(), 0.0, incline.cos());
+    let rotation = q_axis([0.0, 1.0, 0.0], incline);
+    let start = normal * -20.0;
+    let lift = world.add_mover(&[Shape::Box([400.0, 400.0, 20.0].into())], start, rotation).unwrap();
+    let pile: Vec<_> = dropped_corpses(&mut world, 5, 0.0).into_iter().flatten().collect();
+    let advance = |world: &mut World| {
+        step(world, &pile, dt);
+        let platform = world.pose(lift).unwrap().0;
+        for &part in &pile {
+            let centre = world.center_of_mass(part).unwrap();
+            assert!((centre - platform).dot(normal) >= 20.0, "{hz} Hz, slope {incline}, centre below the lift at {centre:?}");
+        }
+    };
+    for _ in 0..15 * hz {
+        advance(&mut world);
+    }
+    assert!(asleep(&world, &pile), "{hz} Hz, slope {incline}, before lift");
+    let base = centres(&world, &pile);
+    let mut previous: Vec<_> = pile.iter().map(|&id| world.pose(id).unwrap().0).collect();
+    for frame in 1..=hz {
+        world.move_mover(lift, start + Vector::new(0.0, 0.0, rise * frame as f32 / hz as f32), rotation);
+        advance(&mut world);
+        for (&part, last) in pile.iter().zip(&mut previous) {
+            let shown = world.pose(part).unwrap().0;
+            let travel = (shown - *last).size();
+            assert!(travel < 3.0 * rise * dt, "{hz} Hz, slope {incline}, frame {frame}, jump {travel}");
+            *last = shown;
+        }
+    }
+    assert!(!asleep(&world, &pile), "{hz} Hz, slope {incline}, moving");
+    for _ in 0..15 * hz {
+        advance(&mut world);
+    }
+    assert!(asleep(&world, &pile), "{hz} Hz, slope {incline}, after lift");
+    for (from, to) in base.into_iter().zip(centres(&world, &pile)) {
+        assert!((to.z - from.z - rise).abs() < rise * 0.5, "{hz} Hz, slope {incline}, from {from:?} to {to:?}");
+    }
+
+    let above = world.center_of_mass(pile[0]).unwrap() + Vector::new(0.0, 0.0, 170.0);
+    let ray = Vector::new(0.0, 0.0, -340.0);
+    let hit = world.parts(&pile).segment_hit(above, above + ray).unwrap();
+    let from = world.center_of_mass(hit.body).unwrap();
+    world.queue_ragdoll_impulse(hit.body, Vector::new(0.0, 0.0, 12.0), Some(above + ray * hit.time));
+    assert!(!world.is_sleeping(hit.body));
+    let mut peak = 0.0f32;
+    for _ in 0..hz {
+        step(&mut world, &pile, dt);
+        peak = peak.max((world.center_of_mass(hit.body).unwrap() - from).size());
+    }
+    assert!(peak > 0.3, "{hz} Hz, slope {incline}, hit moved part {peak}");
+}
+
+#[test]
 fn corpses_of_a_pile_fall_asleep_one_by_one() {
     let mut world = room();
-    let corpses = dropped_corpses(&mut world, 5);
+    let corpses = dropped_corpses(&mut world, 5, -HALF[2]);
     let mut some_before_all = false;
     for _ in 0..1200 {
         world.step(STEP);

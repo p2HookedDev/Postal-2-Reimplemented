@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "ragdoll/piles.rs"]
+mod piles;
+
 #[test]
 fn inertia_from_shapes_is_the_shapes_at_the_parts_mass() {
     let inertia = shapes_inertia(&[Shape::Sphere(p2_math::Vector::ZERO, 10.0)], 2.0).expect("a sphere has inertia");
@@ -597,6 +600,28 @@ fn material_updates_reach_all_ragdoll_parts_without_waking_them() {
             }
         }
     }
+}
+
+#[test]
+fn a_bone_without_a_shape_does_not_make_a_disabled_rig_part_of_a_pile() {
+    let mut world = World::new(p2_math::Vector::ZERO);
+    let mut rig = chain(0.0, JointLimit::Hinge(None), p2_math::Vector::ZERO);
+    let resting = world.add_ragdoll(&rig);
+    for &part in &resting {
+        world.sleep(part);
+    }
+    rig.parts[1].shapes.clear();
+    let held = world.add_ragdoll(&rig);
+    world.disable_ragdoll(&held);
+    world.wake(resting[0]);
+    assert!(resting.iter().all(|&part| !world.is_sleeping(part)));
+    assert!(held.iter().all(|&part| world.is_sleeping(part)));
+    for &part in &resting {
+        world.sleep(part);
+    }
+    world.wake_ragdoll(&held);
+    assert!(held.iter().all(|&part| !world.is_sleeping(part)));
+    assert!(resting.iter().all(|&part| world.is_sleeping(part)));
 }
 
 #[test]

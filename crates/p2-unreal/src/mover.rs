@@ -124,6 +124,7 @@ impl<L: LoaderRef> Vm<L> {
         if !self.carry_attached(mover, old_location, location - old_location, old_rotation, rotation)? {
             return Ok(false);
         }
+        self.sync_karma_pose(mover);
         self.update_relative_location(mover);
         self.set_zone(mover, ZoneEvents::Sent, OldZone::Region)?;
         self.update_touching(mover)?;

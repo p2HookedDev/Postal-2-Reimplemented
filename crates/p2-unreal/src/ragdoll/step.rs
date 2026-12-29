@@ -176,7 +176,8 @@ impl<L: LoaderRef> Vm<L> {
         });
         world.parts_into(&ragdoll.all, &mut ragdoll.parts);
         let root = ragdoll.bodies.iter().flatten().next().copied()?;
-        ragdoll.posed_asleep = asleep.then_some(torn);
+        // A rig can go to sleep during its last moving step, before the displayed pose catches up.
+        ragdoll.posed_asleep = (asleep && !ragdoll.all.iter().any(|&id| world.is_interpolating(id))).then_some(torn);
         let velocity = if asleep { [0.0; 3] } else { world.velocity(root)?.into() };
         Some((world.pose(root)?.0, velocity.into(), torn))
     }

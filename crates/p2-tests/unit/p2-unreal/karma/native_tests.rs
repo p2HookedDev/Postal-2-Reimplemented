@@ -27,6 +27,9 @@ const WAKE: &str = "KWake";
 const BLOCK: &str = "KSetBlockKarma";
 const PAIR_OFF: &str = "KDisableCollision";
 const PAIR_ON: &str = "KEnableCollision";
+const PLACE: &str = "SetLocation";
+const MOVE: &str = "Move";
+const TURN: &str = "SetRotation";
 const CONSTRAINT: &str = "KConstraint";
 const STEP: f32 = 1.0 / 60.0;
 
@@ -39,12 +42,19 @@ fn body_package() -> PackageBuilder {
         p.property(vector, axis, Ty::Float, 0);
     }
     let v = Ty::Struct(vector);
+    let rotator = p.struct_type("Rotator");
+    for angle in ["Pitch", "Yaw", "Roll"] {
+        p.property(rotator, angle, Ty::Int, 0);
+    }
     let actor = p.class(ACTOR, None);
     p.property(actor, "KParams", Ty::Object, 0);
     p.property(actor, "Physics", Ty::Byte, 0);
     p.property(actor, "Location", v, 0);
+    p.property(actor, "Rotation", Ty::Struct(rotator), 0);
+    p.property(actor, "Velocity", v, 0);
     p.property(actor, "DrawScale", Ty::Float, 0);
     p.property(actor, "bStasis", Ty::Bool, 0);
+    p.property(actor, "bMovable", Ty::Bool, 0);
     p.property(actor, "bBlockKarma", Ty::Bool, 0);
     p.class(CONSTRAINT, Some(actor));
     let collision = p.class(COLLISION, None);
@@ -64,6 +74,7 @@ fn body_package() -> PackageBuilder {
         (UPRIGHT, &[Ty::Bool, Ty::Bool]), (IMPULSE, &[v, v]), (FORCE, &[v]),
         (TORQUE, &[v]), (DISABLE, &[]), (WAKE, &[]),
         (BLOCK, &[Ty::Bool]), (PAIR_OFF, &[Ty::Object]), (PAIR_ON, &[Ty::Object]),
+        (PLACE, &[v, Ty::Bool]), (MOVE, &[v]), (TURN, &[Ty::Struct(rotator)]),
     ] {
         let native = p.native_function(actor, name, 0);
         let wrapper = p.function(actor, &format!("Call{name}"), 0);
@@ -183,6 +194,123 @@ fn parameter_refresh_moves_a_deferred_center_only_after_unlocking() {
     command(&mut vm, actor, DAMP, [Float(0.25), Float(0.75)]);
     assert_eq!(center(&mut vm), Value::Vector(origin + offset * 100.0));
     assert_eq!(vm.karma_body(actor), Some(id));
+}
+
+#[test]
+fn a_prop_finishes_its_last_moving_step_at_the_solved_location() {
+    let (mut vm, actor, _) = make_prop("body-settle");
+    let id = activate_prop(&mut vm, actor);
+    vm.karma.world.as_mut().unwrap().set_velocity(id, Vector::new(5.0, 0.0, 0.0));
+    assert!(vm.karma_tick(STEP / 4.0).is_empty());
+    let settled = (0..60).any(|_| {
+        assert!(vm.karma_tick(STEP).is_empty());
+        vm.karma.world.as_ref().unwrap().is_sleeping(id)
+    });
+    assert!(settled);
+    assert!(vm.karma_tick(STEP).is_empty());
+    let solved = vm.karma.world.as_ref().unwrap().pose(id).unwrap().0;
+    assert!(solved.x > 0.5);
+    let shown = vm.store.vector(actor, Actor::Location);
+    assert!((shown - solved).size() < 0.001, "shown at {shown:?}, solved at {solved:?}");
+}
+
+#[test]
+fn disabling_a_spinning_prop_finishes_the_step_and_holds_its_velocity() {
+    let (mut vm, actor, _) = make_prop("body-disabled-pose");
+    let id = activate_prop(&mut vm, actor);
+    let world = vm.karma.world.as_mut().unwrap();
+    let speed = Vector::new(60.0, 0.0, 0.0);
+    world.set_velocity(id, speed);
+    world.set_spin(id, Vector::new(0.0, 0.0, 1.0));
+    assert!(vm.karma_tick(STEP * 1.25).is_empty());
+    assert_eq!(vm.store.vector(actor, Actor::Velocity), speed);
+    let start = vm.store.rotator_of(actor, Actor::Rotation);
+    command(&mut vm, actor, DISABLE, []);
+    assert!(vm.karma_tick(STEP / 4.0).is_empty());
+    let middle = vm.store.rotator_of(actor, Actor::Rotation);
+    assert_eq!(vm.store.vector(actor, Actor::Velocity), Vector::ZERO);
+    assert!(vm.karma_tick(STEP).is_empty());
+    let world = vm.karma.world.as_ref().unwrap();
+    assert!(world.is_sleeping(id));
+    let (location, rotation) = world.pose(id).unwrap();
+    let end = vm.store.rotator_of(actor, Actor::Rotation);
+    assert_eq!(end, quat_to_rotator(rotation));
+    assert!(start.yaw < middle.yaw && middle.yaw < end.yaw);
+    assert_eq!(vm.store.vector(actor, Actor::Location), location);
+    command(&mut vm, actor, WAKE, []);
+    assert_eq!(vm.karma.world.as_ref().unwrap().velocity(id), Some(speed));
+}
+
+#[test]
+fn script_placement_supersedes_a_disabled_props_unfinished_step() {
+    let (mut vm, actor, _) = make_prop("body-disabled-placement");
+    let id = activate_prop(&mut vm, actor);
+    vm.karma.world.as_mut().unwrap().set_velocity(id, Vector::new(60.0, 0.0, 0.0));
+    assert!(vm.karma_tick(STEP * 1.25).is_empty());
+    assert!(vm.karma.world.as_ref().unwrap().is_interpolating(id));
+    command(&mut vm, actor, DISABLE, []);
+    let placed = Vector::new(19.0, -21.0, 40.0);
+    let rotation = Rotator::new(0, 65536 + 32, 0);
+    vm.store.set_vector(actor, Actor::Location, placed);
+    assert!(vm.store.set(actor, Actor::Rotation, Value::Rotator(rotation)));
+    for delta in [STEP / 4.0, STEP] {
+        assert!(vm.karma_tick(delta).is_empty());
+        assert_eq!(vm.store.vector(actor, Actor::Location), placed);
+        assert_eq!(vm.store.rotator_of(actor, Actor::Rotation), rotation);
+        let world = vm.karma.world.as_ref().unwrap();
+        assert!(world.is_sleeping(id));
+        assert_eq!(world.pose(id).unwrap().0, placed);
+    }
+}
+
+#[test]
+fn a_script_can_move_a_disabled_prop_before_switching_off_its_support() {
+    for (action, immediate) in [(PLACE, true), (PLACE, false), (MOVE, true)] {
+        let (mut vm, support, params) = make_prop("body-placed-before-removal");
+        let load = vm.duplicate_object(support);
+        assert!(vm.store.set(load, Actor::bMovable, Bool(true)));
+        let other_params = vm.duplicate_object(params);
+        vm.store.set(load, Actor::KParams, Object(Some(other_params)));
+        vm.store.set_vector(load, Actor::Location, Vector::new(0.0, 0.0, 2.0));
+        let [base, id] = [support, load].map(|actor| activate_prop(&mut vm, actor));
+        assert!(vm.karma_tick(STEP).is_empty());
+        assert!(vm.karma.world.as_ref().unwrap().is_constrained(base));
+        command(&mut vm, load, DISABLE, []);
+        let placed = Vector::new(500.0, 0.0, 2.0);
+        if action == MOVE {
+            command(&mut vm, load, action, [Value::Vector(Vector::new(500.0, 0.0, 0.0))]);
+        } else {
+            command(&mut vm, load, action, [Value::Vector(placed), Bool(true)]);
+        }
+        assert_eq!(vm.store.vector(load, Actor::Location), placed);
+        if immediate {
+            command(&mut vm, support, BLOCK, [Bool(false)]);
+        } else {
+            assert!(vm.store.set(support, Actor::Physics, Byte(EPhysics::None as u8)));
+        }
+        assert!(vm.karma_tick(STEP / 4.0).is_empty());
+        let world = vm.karma.world.as_ref().unwrap();
+        assert!(world.is_sleeping(id), "{action}, immediate removal {immediate}");
+        assert_eq!(world.pose(id).unwrap().0, placed);
+    }
+}
+
+#[test]
+fn rejected_placement_leaves_the_body_alone_and_a_turn_updates_it_immediately() {
+    let (mut vm, actor, _) = make_prop("body-placed-turn");
+    let id = activate_prop(&mut vm, actor);
+    command(&mut vm, actor, DISABLE, []);
+    let rotation = Rotator::new(0, 16384, 0);
+    let before = vm.karma.world.as_ref().unwrap().pose(id);
+    command(&mut vm, actor, PLACE, [Value::Vector(Vector::new(21.0, 0.0, 0.0)), Bool(true)]);
+    command(&mut vm, actor, TURN, [Value::Rotator(rotation)]);
+    assert_eq!(vm.karma.world.as_ref().unwrap().pose(id), before);
+    assert!(vm.store.set(actor, Actor::bMovable, Bool(true)));
+    command(&mut vm, actor, TURN, [Value::Rotator(rotation)]);
+    assert_eq!(vm.store.rotator_of(actor, Actor::Rotation), rotation);
+    let world = vm.karma.world.as_ref().unwrap();
+    assert!(world.is_sleeping(id));
+    assert_eq!(quat_to_rotator(world.pose(id).unwrap().1), rotation);
 }
 
 #[test]

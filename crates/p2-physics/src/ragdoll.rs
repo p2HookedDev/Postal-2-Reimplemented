@@ -332,13 +332,13 @@ impl World {
         if self.dormant.is_empty() {
             return Vec::new();
         }
-        let is_dormant = |ragdoll: &Resting| ragdoll.parts.iter().any(|&part| self.dormant.contains(&part) && !self.out_of_collision(part));
+        let is_dormant = |ragdoll: &Resting| ragdoll.parts.iter().any(|part| self.dormant.contains(part));
         let Some(first) = self.ragdolls.iter().position(|ragdoll| ragdoll.parts.contains(&handle)).filter(|_| self.ragdolls.iter().any(is_dormant)) else {
             return Vec::new();
         };
         let part_boxes = |ragdoll: &Resting| {
-            let colliders = ragdoll.parts.iter().filter_map(|&part| self.bodies.get(part)).flat_map(|body| body.colliders().iter());
-            colliders.filter_map(|&c| self.colliders.get(c)).map(Collider::compute_aabb).reduce(|a, b| a.merged(&b))
+            let colliders = ragdoll.parts.iter().filter_map(|&part| self.bodies.get(part)).flat_map(|body| self.active_colliders(body));
+            colliders.map(Collider::compute_aabb).reduce(|a, b| a.merged(&b))
         };
         let mut boxes: Vec<Option<Aabb>> = self.ragdolls.iter().enumerate().map(|(at, ragdoll)| (at == first || is_dormant(ragdoll)).then(|| part_boxes(ragdoll)).flatten()).collect();
         let mut pile = vec![(first, boxes[first].take())];
@@ -423,12 +423,14 @@ impl World {
     }
 
     pub fn remove_ragdoll(&mut self, bodies: &[BodyId]) {
+        let loads = self.supported_by(bodies);
         let removed: FxHashSet<RigidBodyHandle> = bodies.iter().map(|id| id.0).collect();
         self.hooks.disabled.retain(|(a, b)| !removed.contains(a) && !removed.contains(b));
         self.ragdolls.retain(|ragdoll| !ragdoll.parts.iter().any(|part| removed.contains(part)));
         for &id in bodies {
             self.take_out_body(id);
         }
+        self.wake_resting(loads);
     }
 
     pub fn is_slow(&self, id: BodyId) -> bool {
@@ -490,6 +492,7 @@ impl World {
     }
 
     pub fn disable_ragdoll(&mut self, bodies: &[BodyId]) {
+        let loads = self.supported_by(bodies);
         for &id in bodies {
             self.disable(id);
             let Some(body) = self.bodies.get(id.0) else { continue };
@@ -499,13 +502,8 @@ impl World {
                 }
             }
         }
+        self.wake_resting(loads);
     }
-
-    pub(crate) fn out_of_collision(&self, handle: RigidBodyHandle) -> bool {
-        let colliders = self.bodies.get(handle).map_or(&[][..], RigidBody::colliders);
-        colliders.iter().filter_map(|&c| self.colliders.get(c)).any(|c| c.collision_groups() == InteractionGroups::none())
-    }
-
 }
 
 pub(crate) fn axes_rotation(primary: Vector, orthogonal: Vector) -> Rotation {

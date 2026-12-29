@@ -27,11 +27,11 @@ impl World {
 
     pub fn remove_static(&mut self, id: StaticId) {
         let Some(reach) = self.colliders.get(id.0).map(|c| c.compute_aabb().loosened(MOVER_REACH)) else { return };
+        self.wake_in(&[(Solid::Static(id), reach)]);
         self.level.retain(|&h| h != id.0);
         self.hooks.loose_only.remove(&id.0);
         self.hooks.disabled_statics.retain(|&(_, s)| s != id.0);
         self.colliders.remove(id.0, &mut self.islands, &mut self.bodies, &mut self.soft_bodies, true);
-        self.wake_in(&[reach]);
     }
 
     /// A triangle's front is the side its corners run counter-clockwise from.
@@ -95,6 +95,7 @@ impl World {
         if params.asleep {
             self.dormant.insert(handle);
         }
+        self.pending_poses.insert(handle);
         self.motion.insert(handle, Motion::default());
         let mut builders: Vec<ColliderBuilder> = params.shapes.iter().filter_map(collider).collect();
         if builders.is_empty() {
@@ -198,6 +199,10 @@ impl World {
     }
 
     pub fn remove_body(&mut self, id: BodyId) {
+        let loads = self.supported_by(&[id]);
+        if self.hooks.movers.contains(&id.0) {
+            self.wake_near_movers([(id.0, None)]);
+        }
         self.hooks.tires.remove(&id.0);
         self.hooks.disabled.retain(|&(a, b)| a != id.0 && b != id.0);
         self.hooks.disabled_statics.retain(|&(b, _)| b != id.0);
@@ -208,10 +213,12 @@ impl World {
         self.moving.remove(&id.0);
         self.forget_ragdoll_part(id.0);
         self.take_out_body(id);
+        self.wake_resting(loads);
     }
 
     pub(crate) fn take_out_body(&mut self, id: BodyId) {
         self.dormant.remove(&id.0);
+        self.pending_poses.remove(&id.0);
         self.held.remove(&id.0);
         self.pending_impulses.remove(&id.0);
         self.bodies.remove(id.0, &mut self.islands, &mut self.colliders, &mut self.impulse_joints, &mut self.multibody_joints, &mut self.soft_bodies, true);
@@ -301,11 +308,13 @@ impl World {
     }
 
     pub fn set_collision(&mut self, id: BodyId, enabled: bool) {
+        let loads = if enabled { Vec::new() } else { self.supported_by(&[id]) };
         if !enabled && let Some(body) = self.bodies.get(id.0) {
             let props = body.mass_properties().local_mprops;
             self.set_mass_properties(id.0, props);
         }
         self.each_collider(id, |c| c.set_enabled(enabled));
+        self.wake_resting(loads);
     }
 
     pub fn set_pair_collision(&mut self, a: Solid, b: Solid, enabled: bool) {
@@ -331,11 +340,17 @@ impl World {
     }
 
     pub fn set_pose(&mut self, id: BodyId, location: p2_math::Vector, rotation: [f32; 4]) {
-        self.before.remove(&id.0);
+        self.before.remove(id.0.0, Pose::IDENTITY);
+        let to = pose(location, rotation);
+        let moved = self.bodies.get(id.0).is_some_and(|body| *body.position() != to);
+        let loads = if moved { self.supported_by(&[id]) } else { Vec::new() };
         if let Some(body) = self.bodies.get_mut(id.0) {
-            body.set_translation(to_rapier(location), true);
-            body.set_rotation(Rotation::from_array(rotation).normalize(), true);
+            body.set_position(to, true);
+            if moved {
+                self.pending_poses.insert(id.0);
+            }
         }
+        self.wake_resting(loads);
     }
 
     pub fn set_velocity(&mut self, id: BodyId, velocity: p2_math::Vector) {

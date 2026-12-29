@@ -4,6 +4,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use rapier3d::data::Coarena;
 use rapier3d::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -180,6 +181,21 @@ pub enum Contacts {
 }
 
 impl Hooks {
+    fn allows_contact(&self, body: RigidBodyHandle, other: Solid, colliders: &ColliderSet) -> bool {
+        let refused = match other {
+            Solid::Body(BodyId(other)) => {
+                self.disabled.contains(&body_pair(body, other))
+                    || ((self.level_only.contains(&body) || self.level_only.contains(&other)) && !self.movers.contains(&body) && !self.movers.contains(&other))
+            }
+            Solid::Static(StaticId(other)) => {
+                self.disabled_statics.contains(&(body, other))
+                    || (self.ever_joined.contains(&body) && self.loose_only.contains(&other))
+                    || (self.no_level.contains(&body) && colliders.get(other).is_some_and(|c| c.user_data == level_contact::ONE_SIDED))
+            }
+        };
+        !refused
+    }
+
     fn record_impacts(&self, context: &ContactModificationContext) {
         let ModifiableContacts::Rigid(contacts) = &context.contacts else { return };
         let dynamic = |body: Option<RigidBodyHandle>| body.is_some_and(|handle| context.bodies.get(handle).is_some_and(RigidBody::is_dynamic));
@@ -229,32 +245,13 @@ impl EventHandler for Hooks {
 
 impl PhysicsHooks for Hooks {
     fn filter_contact_pair(&self, context: &PairFilterContext) -> Option<SolverFlags> {
-        if let (Some(a), Some(b)) = (context.rigid_body1, context.rigid_body2)
-            && (self.disabled.contains(&body_pair(a, b))
-                || (!self.movers.contains(&a) && !self.movers.contains(&b) && (self.level_only.contains(&a) || self.level_only.contains(&b))))
-        {
-            return None;
-        }
-        if !self.disabled_statics.is_empty() {
-            let off = |body: Option<RigidBodyHandle>, other: ColliderHandle| body.is_some_and(|b| self.disabled_statics.contains(&(b, other)));
-            if off(context.rigid_body1, context.collider2) || off(context.rigid_body2, context.collider1) {
-                return None;
-            }
-        }
-        if !self.ever_joined.is_empty() {
-            let passes = |body: Option<RigidBodyHandle>, other: ColliderHandle| body.is_some_and(|b| self.ever_joined.contains(&b)) && self.loose_only.contains(&other);
-            if passes(context.rigid_body1, context.collider2) || passes(context.rigid_body2, context.collider1) {
-                return None;
-            }
-        }
-        if !self.no_level.is_empty() {
-            let level_mesh = |collider: ColliderHandle| context.colliders.get(collider).is_some_and(|c| c.user_data == level_contact::ONE_SIDED);
-            let off_level = |body: Option<RigidBodyHandle>, other: ColliderHandle| body.is_some_and(|b| self.no_level.contains(&b)) && level_mesh(other);
-            if off_level(context.rigid_body1, context.collider2) || off_level(context.rigid_body2, context.collider1) {
-                return None;
-            }
-        }
-        Some(SolverFlags::COMPUTE_RIGID_IMPULSES)
+        let allowed = match (context.rigid_body1, context.rigid_body2) {
+            (Some(a), Some(b)) => self.allows_contact(a, Solid::Body(BodyId(b)), context.colliders),
+            (Some(body), None) => self.allows_contact(body, Solid::Static(StaticId(context.collider2)), context.colliders),
+            (None, Some(body)) => self.allows_contact(body, Solid::Static(StaticId(context.collider1)), context.colliders),
+            (None, None) => true,
+        };
+        allowed.then_some(SolverFlags::COMPUTE_RIGID_IMPULSES)
     }
 
     fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
@@ -289,6 +286,7 @@ pub struct World {
     level: Vec<ColliderHandle>,
     started: Vec<Started>,
     moving: FxHashMap<RigidBodyHandle, Pose>,
+    pending_poses: FxHashSet<RigidBodyHandle>,
     cones: Vec<ragdoll::Cone>,
     side_motors: FxHashMap<ImpulseJointHandle, ImpulseJointHandle>,
     wheels: FxHashMap<ImpulseJointHandle, wheels::Wheel>,
@@ -298,7 +296,7 @@ pub struct World {
     pub rest_broken: [u32; 2],
     pub wakes: u32,
     owed: f32,
-    before: FxHashMap<RigidBodyHandle, Pose>,
+    before: Coarena<Pose>,
     motion: FxHashMap<RigidBodyHandle, stepping::Motion>,
 }
 
@@ -337,6 +335,7 @@ impl World {
             level: Vec::new(),
             started: Vec::new(),
             moving: FxHashMap::default(),
+            pending_poses: FxHashSet::default(),
             cones: Vec::new(),
             side_motors: FxHashMap::default(),
             wheels: FxHashMap::default(),
@@ -346,15 +345,23 @@ impl World {
             rest_broken: [0; 2],
             wakes: 0,
             owed: 0.0,
-            before: FxHashMap::default(),
+            before: Coarena::new(),
             motion: FxHashMap::default(),
         }
     }
 
+    fn pose_endpoints(&self, id: BodyId) -> Option<(&Pose, &Pose)> {
+        let now = self.bodies.get(id.0)?.position();
+        Some((self.before.get(id.0.0).unwrap_or(now), now))
+    }
+
+    pub fn is_interpolating(&self, id: BodyId) -> bool {
+        self.pose_endpoints(id).is_some_and(|(before, now)| before != now)
+    }
+
     pub fn pose(&self, id: BodyId) -> Option<(p2_math::Vector, [f32; 4])> {
-        let body = self.bodies.get(id.0)?;
-        let now = body.position();
-        let shown = self.before.get(&id.0).map_or(*now, |before| before.lerp(now, self.owed / STEP));
+        let (before, now) = self.pose_endpoints(id)?;
+        let shown = if before == now { *now } else { before.lerp(now, self.owed / STEP) };
         Some((from_rapier(shown.translation), shown.rotation.to_array()))
     }
 

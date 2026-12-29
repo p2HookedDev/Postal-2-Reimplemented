@@ -145,6 +145,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         if !self.store.is_deleted(actor) {
             self.store.set_vector(actor, classes::Actor::Location, to);
+            self.sync_karma_pose(actor);
         }
         Ok(())
     }

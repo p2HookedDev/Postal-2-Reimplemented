@@ -1,6 +1,6 @@
 use rapier3d::prelude::*;
 
-use crate::{BodyId, Impact, MAX_STEPS, STEP, World, ragdoll, steps_owed};
+use crate::{BodyId, Impact, MAX_STEPS, STEP, Solid, World, ragdoll, steps_owed};
 
 const STILL_SPIN: f32 = 0.032;
 const STILL_ACCELERATION: f32 = 11.2;
@@ -12,6 +12,14 @@ pub(crate) struct Motion {
     linvel: Vector,
     angvel: Vector,
     awake: f32,
+}
+
+fn collides(collider: &Collider) -> bool {
+    collider.is_enabled() && collider.collision_groups() != InteractionGroups::none()
+}
+
+fn placed_pose(body: &RigidBody, collider: &Collider) -> Pose {
+    collider.position_wrt_parent().map_or(*collider.position(), |offset| *body.position() * *offset)
 }
 
 impl World {
@@ -107,13 +115,18 @@ impl World {
         }
         self.parameters.dt = STEP;
         let moves: Vec<(RigidBodyHandle, Pose, Pose)> = self.moving.drain().filter_map(|(handle, to)| Some((handle, *self.bodies.get(handle)?.position(), to))).collect();
-        self.wake_near_movers(&moves);
+        self.wake_near_movers(moves.iter().map(|&(handle, _, to)| (handle, Some(to))));
         self.wake_joined();
         for substep in 1..=steps {
             self.prepare_wheels();
             if substep == steps {
-                self.before.clear();
-                self.before.extend(self.bodies.iter().filter(|(_, body)| body.is_dynamic() && !body.is_sleeping()).map(|(handle, body)| (handle, *body.position())));
+                for (handle, body) in self.bodies.iter() {
+                    if body.is_dynamic() {
+                        self.before.insert(handle.0, *body.position());
+                    } else {
+                        self.before.remove(handle.0, Pose::IDENTITY);
+                    }
+                }
             }
             for &(handle, from, to) in &moves {
                 if let Some(body) = self.bodies.get_mut(handle) {
@@ -135,6 +148,7 @@ impl World {
                 &self.hooks,
                 &self.hooks,
             );
+            self.pending_poses.clear();
             self.tire_adhesion();
             self.hold_cones(STEP);
             self.settle_ragdolls();
@@ -158,13 +172,17 @@ impl World {
     }
 
     fn judge_stillness(&mut self) {
+        let mut moving = Vec::new();
         for (&handle, motion) in &mut self.motion {
             let Some(body) = self.bodies.get(handle) else { continue };
             let (linvel, angvel) = (body.linvel(), body.angvel());
             motion.awake = if body.is_dynamic() && !body.is_sleeping() { motion.awake + STEP } else { 0.0 };
+            let slow = linvel.length() <= ragdoll::SLEEP_SPEED && angvel.length() <= STILL_SPIN;
+            if !self.dormant.is_empty() && motion.awake > 0.0 && !slow {
+                moving.push(BodyId(handle));
+            }
             let still = motion.awake >= AWAKE_BEFORE_SLEEP
-                && linvel.length() <= ragdoll::SLEEP_SPEED
-                && angvel.length() <= STILL_SPIN
+                && slow
                 && (linvel - motion.linvel).length() <= STILL_ACCELERATION * STEP
                 && (angvel - motion.angvel).length() <= STILL_SPIN_ACCELERATION * STEP;
             (motion.linvel, motion.angvel) = (linvel, angvel);
@@ -175,35 +193,114 @@ impl World {
                 body.activation_mut().normalized_linear_threshold = if still { f32::INFINITY } else { 0.0 };
             }
         }
+        let loads = self.supported_by(&moving);
+        self.wake_resting(loads);
     }
 
-    fn wake_near_movers(&mut self, moves: &[(RigidBodyHandle, Pose, Pose)]) {
-        let colliders = &self.colliders;
+    pub(crate) fn wake_near_movers(&mut self, movers: impl IntoIterator<Item = (RigidBodyHandle, Option<Pose>)>) {
         let margin = self.parameters.prediction_distance();
-        let reach: Vec<Aabb> = moves
-            .iter()
-            .filter_map(|&(handle, _, to)| {
-                let swept = |c: &Collider| Some(c.compute_aabb().merged(&c.shape().compute_aabb(&(to * *c.position_wrt_parent()?))).loosened(margin));
-                self.bodies.get(handle)?.colliders().iter().filter_map(|&c| colliders.get(c)).filter_map(swept).reduce(|a, b| a.merged(&b))
-            })
-            .collect();
+        let mut reach = Vec::new();
+        for (handle, target) in movers {
+            let Some(body) = self.bodies.get(handle) else { continue };
+            for c in self.active_colliders(body) {
+                let mut bounds = c.compute_aabb();
+                if let (Some(to), Some(offset)) = (target, c.position_wrt_parent()) {
+                    bounds.merge(&c.shape().compute_aabb(&(to * *offset)));
+                }
+                reach.push((Solid::Body(BodyId(handle)), bounds.loosened(margin)));
+            }
+        }
         self.wake_in(&reach);
     }
 
-    pub(crate) fn wake_in(&mut self, reach: &[Aabb]) {
+    pub(crate) fn active_colliders<'a>(&'a self, body: &'a RigidBody) -> impl Iterator<Item = &'a Collider> {
+        body.colliders().iter().filter_map(|&c| self.colliders.get(c)).filter(|c| collides(c))
+    }
+
+    pub(crate) fn supported_by(&self, sources: &[BodyId]) -> Vec<RigidBodyHandle> {
+        let mut loads = Vec::new();
+        if sources.is_empty() || self.dormant.is_empty() {
+            return loads;
+        }
+        let fixed = self.broad_phase.as_query_pipeline(self.narrow_phase.query_dispatcher(), &self.bodies, &self.colliders, QueryFilter::only_fixed());
+        let skips_fixed = |c: &Collider| !c.active_collision_types().contains(ActiveCollisionTypes::FIXED_FIXED);
+        for source in sources {
+            let Some(body) = self.bodies.get(source.0).filter(|body| !body.is_kinematic()) else { continue };
+            let eligible = |other| {
+                self.dormant.contains(&other)
+                    && !sources.contains(&BodyId(other))
+                    && self.hooks.allows_contact(source.0, Solid::Body(BodyId(other)), &self.colliders)
+            };
+            for &collider in body.colliders() {
+                let Some(shape) = self.colliders.get(collider).filter(|c| collides(c)) else { continue };
+                // A teleport leaves the previous contacts in the solver until the next step.
+                if placed_pose(body, shape) != *shape.position() {
+                    continue;
+                }
+                for pair in self.narrow_phase.contact_pairs_with(collider) {
+                    let (other, side) = if pair.collider1 == collider { (pair.collider2, 1.0) } else { (pair.collider1, -1.0) };
+                    let Some(other) = self.colliders.get(other).filter(|c| collides(c)).and_then(Collider::parent) else { continue };
+                    if eligible(other)
+                        && !loads.contains(&other)
+                        && !self.pending_poses.contains(&other)
+                        && pair.solver_manifolds().iter().any(|m| !m.data.solver_contacts.is_empty() && side * m.data.normal.dot(self.gravity) <= 0.0)
+                    {
+                        loads.push(other);
+                    }
+                }
+                // Rapier has no contact manifold between two fixed props.
+                let area = (body.is_fixed() && skips_fixed(shape)).then(|| shape.compute_aabb().loosened(self.parameters.prediction_distance()));
+                let nearby = area.into_iter()
+                    .flat_map(|bounds| fixed.intersect_aabb_conservative(bounds))
+                    .filter(|(_, c)| skips_fixed(c) && collides(c))
+                    .filter_map(|(_, c)| c.parent());
+                for other in nearby.chain(self.pending_poses.iter().copied()) {
+                    if eligible(other) && !loads.contains(&other) && self.placed_on(other, shape) {
+                        loads.push(other);
+                    }
+                }
+            }
+        }
+        loads
+    }
+
+    fn placed_on(&self, handle: RigidBodyHandle, support: &Collider) -> bool {
+        let Some(body) = self.bodies.get(handle) else { return false };
+        let margin = self.parameters.prediction_distance();
+        self.active_colliders(body).any(|c| {
+            let hit = rapier3d::parry::query::contact(support.position(), support.shape(), &placed_pose(body, c), c.shape(), margin);
+            matches!(hit, Ok(Some(hit)) if hit.normal1.dot(self.gravity) <= 0.0)
+        })
+    }
+
+    pub(crate) fn wake_resting(&mut self, handles: Vec<RigidBodyHandle>) {
+        for handle in handles {
+            if self.is_sleeping(BodyId(handle)) {
+                self.wake(BodyId(handle));
+            }
+        }
+    }
+
+    pub(crate) fn wake_in(&mut self, reach: &[(Solid, Aabb)]) {
         if reach.is_empty() {
             return;
         }
-        let colliders = &self.colliders;
         let near: Vec<RigidBodyHandle> = self
             .bodies
             .iter()
-            .filter(|&(handle, body)| (self.dormant.contains(&handle) || (body.is_dynamic() && body.is_sleeping())) && !self.out_of_collision(handle))
-            .filter(|(_, body)| body.colliders().iter().filter_map(|&c| colliders.get(c)).map(Collider::compute_aabb).any(|aabb| reach.iter().any(|r| r.intersects(&aabb))))
+            .filter(|&(handle, body)| self.dormant.contains(&handle) || (body.is_dynamic() && body.is_sleeping()))
+            .filter(|&(handle, body)| {
+                self.active_colliders(body).any(|c| {
+                    let aabb = if self.pending_poses.contains(&handle) {
+                        c.shape().compute_aabb(&placed_pose(body, c))
+                    } else {
+                        c.compute_aabb()
+                    };
+                    reach.iter().any(|(source, r)| r.intersects(&aabb) && self.hooks.allows_contact(handle, *source, &self.colliders))
+                })
+            })
             .map(|(handle, _)| handle)
             .collect();
-        for handle in near {
-            self.wake(BodyId(handle));
-        }
+        self.wake_resting(near);
     }
 }

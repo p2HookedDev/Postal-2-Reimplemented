@@ -55,7 +55,56 @@ fn a_falling_body_moves_between_steps() {
     }
 }
 
-fn crate_box(location: p2_math::Vector) -> BodyParams {
+#[test]
+fn a_sleeper_woken_by_a_push_moves_between_steps() {
+    let mut world = World::new([0.0; 3].into());
+    let sleeper = world.add_body(&crate_box([0.0; 3].into()));
+    for _ in 0..120 {
+        world.step(STEP);
+    }
+    assert!(world.is_sleeping(sleeper) && !world.dormant.contains(&sleeper.0));
+    let pusher = world.add_body(&crate_box([-42.5, 0.0, 0.0].into()));
+    world.set_velocity(pusher, [300.0, 0.0, 0.0].into());
+    world.step(STEP / 4.0);
+    let solved = |world: &World| world.bodies[sleeper.0].translation().x;
+    let from = (0..10)
+        .find_map(|_| {
+            let from = solved(&world);
+            world.step(STEP);
+            (!world.is_sleeping(sleeper)).then_some(from)
+        })
+        .expect("the push never woke the sleeper");
+    let to = solved(&world);
+    assert!(to - from > 0.5, "the waking step moved it from {from} to {to}");
+    for quarter in 1..=3 {
+        if quarter > 1 {
+            assert!(!world.step_into(STEP / 4.0, &mut Vec::new()));
+        }
+        let shown = world.pose(sleeper).unwrap().0.x;
+        let expected = from + (to - from) * (quarter as f32 / 4.0);
+        assert!((shown - expected).abs() < 1e-4, "quarter {quarter}: shown at {shown}, expected {expected}, solved from {from} to {to}");
+    }
+    assert_eq!(solved(&world), to);
+}
+
+#[test]
+fn a_teleport_or_reused_body_slot_starts_at_its_own_pose() {
+    let mut world = World::new([0.0; 3].into());
+    let start = crate_box([0.0; 3].into());
+    let first = world.add_body(&start);
+    world.set_velocity(first, [100.0, 0.0, 0.0].into());
+    world.step(1.5 * STEP);
+    let at = [500.0, 20.0, -30.0].into();
+    world.set_pose(first, at, start.rotation);
+    assert_eq!(world.pose(first), Some((at, start.rotation)));
+    world.step(STEP);
+    world.remove_body(first);
+    let second = world.add_body(&start);
+    assert_eq!(first.0.into_raw_parts().0, second.0.into_raw_parts().0);
+    assert_eq!(world.pose(second), Some((start.location, start.rotation)));
+}
+
+pub(super) fn crate_box(location: p2_math::Vector) -> BodyParams {
     BodyParams {
         shapes: vec![Shape::Box([16.0; 3].into())],
         location,
@@ -372,6 +421,140 @@ fn a_body_falls_through_a_static_model_once_their_pair_is_off() {
     assert!(z(through) < -40.0 && z(kept) > 10.0, "through at {}, kept at {}", z(through), z(kept));
     world.remove_static(slab);
     assert!(world.hooks.disabled_statics.is_empty());
+}
+
+#[test]
+fn removing_a_static_support_respects_disabled_pairs() {
+    let mut world = World::new([0.0, 0.0, -950.0].into());
+    let floor = world.add_static_hull(&slab_corners(0.0)).unwrap();
+    let [on_floor, excluded] = [-40.0, 40.0].map(|x| world.add_body(&BodyParams { asleep: true, ..crate_box([x, 0.0, 16.0].into()) }));
+    world.set_pair_collision(Solid::Static(floor), Solid::Body(excluded), false);
+    world.remove_static(floor);
+    assert!(!world.is_sleeping(on_floor));
+    assert!(world.is_sleeping(excluded));
+    assert!(world.hooks.disabled_statics.is_empty());
+}
+
+#[test]
+fn removing_a_prop_checks_if_its_disabled_load_is_still_there() {
+    for (x, supported) in [(0.0, true), (2.0, true), (500.0, false)] {
+        let mut world = World::new([0.0, 0.0, -950.0].into());
+        let support = world.add_body(&BodyParams { asleep: true, ..crate_box([0.0, 0.0, 16.0].into()) });
+        let load = world.add_body(&crate_box([0.0, 0.0, 48.0].into()));
+        world.step(STEP);
+        let speed = [45.0, 0.0, 0.0].into();
+        world.set_velocity(load, speed);
+        world.disable(load);
+        if x != 0.0 {
+            world.set_pose(load, [x, 0.0, 48.0].into(), [0.0, 0.0, 0.0, 1.0]);
+        }
+        world.step(STEP / 4.0);
+        world.remove_body(support);
+        assert_eq!(world.is_sleeping(load), !supported, "load at x={x}");
+        if !supported {
+            world.wake(load);
+        }
+        assert_eq!(world.velocity(load), Some(speed));
+    }
+}
+
+#[test]
+fn a_new_support_can_be_removed_before_the_next_step() {
+    let mut world = World::new([0.0, 0.0, -950.0].into());
+    let support = world.add_body(&crate_box([0.0, 0.0, 16.0].into()));
+    let [on_top, below, excluded] = [100.0, 200.0, 300.0].map(|x| world.add_body(&BodyParams { asleep: true, ..crate_box([x, 0.0, 48.0].into()) }));
+    world.step(STEP);
+    for (id, z) in [(on_top, 48.0), (below, -16.0), (excluded, 48.0)] {
+        world.set_pose(id, [0.0, 0.0, z].into(), [0.0, 0.0, 0.0, 1.0]);
+    }
+    world.set_pair_collision(Solid::Body(support), Solid::Body(excluded), false);
+    world.remove_body(support);
+    assert!(!world.is_sleeping(on_top));
+    assert!(world.is_sleeping(below));
+    assert!(world.is_sleeping(excluded));
+}
+
+#[test]
+fn removing_a_fixed_support_wakes_only_props_resting_on_it() {
+    for delta in [STEP / 4.0, STEP] {
+        check_fixed_support(delta);
+    }
+}
+
+fn check_fixed_support(delta: f32) {
+    let mut world = World::new([0.0, 0.0, -950.0].into());
+    let [base, load, below, excluded] = [16.0, 48.0, -16.0, 48.0].map(|z| {
+        world.add_body(&BodyParams { asleep: true, ..crate_box([0.0, 0.0, z].into()) })
+    });
+    let corner = world.add_body(&BodyParams {
+        shapes: vec![Shape::Sphere(p2_math::Vector::ZERO, 16.0)],
+        asleep: true,
+        ..crate_box([30.0, 30.0, 16.0].into())
+    });
+    world.set_pair_collision(Solid::Body(excluded), Solid::Body(base), false);
+    world.step(delta);
+    world.set_collision(base, false);
+    assert!(!world.is_sleeping(load), "delta {delta}");
+    for id in [below, excluded, corner] {
+        assert!(world.is_sleeping(id));
+    }
+}
+
+#[test]
+fn a_mover_checks_the_new_position_of_a_turned_offset_shape() {
+    let mut world = World::new([0.0, 0.0, -950.0].into());
+    let shape = Shape::Box([12.0, 12.0, 8.0].into());
+    let [old, new] = [90.0, -90.0].map(|x| world.add_mover(std::slice::from_ref(&shape), [x, 0.0, -8.0].into(), [0.0, 0.0, 0.0, 1.0]).unwrap());
+    let load = world.add_body(&BodyParams {
+        shapes: vec![Shape::Sphere([90.0, 0.0, 0.0].into(), 8.0)],
+        asleep: true,
+        ..crate_box([0.0, 0.0, 8.0].into())
+    });
+    world.step(STEP);
+    world.set_pose(load, [0.0, 0.0, 8.0].into(), [0.0, 0.0, 1.0, 0.0]);
+    world.remove_body(old);
+    assert!(world.is_sleeping(load));
+    world.remove_body(new);
+    assert!(!world.is_sleeping(load));
+}
+
+#[test]
+fn a_removed_mover_wakes_only_what_lay_on_its_parts() {
+    let mut world = World::new([0.0, 0.0, -950.0].into());
+    let still = [0.0, 0.0, 0.0, 1.0];
+    let parts = [-200.0, 200.0].map(|x| Shape::Hull(slab_corners(x)));
+    let mover = world.add_mover(&parts, [0.0, 0.0, -300.0].into(), still).unwrap();
+    world.move_mover(mover, [0.0; 3].into(), still);
+    world.step(STEP);
+    let mut asleep = |x: f32, y: f32, z: f32| world.add_body(&BodyParams { asleep: true, ..crate_box([x, y, z].into()) });
+    let carried = [asleep(-200.0, 0.0, 16.0), asleep(200.0, 0.0, 16.0)];
+    let between_parts = asleep(0.0, 0.0, 16.0);
+    let ten_away = asleep(326.0, 0.0, 16.0);
+    let at_queued_pose = asleep(200.0, 0.0, 516.0);
+    let disabled = asleep(200.0, 60.0, 16.0);
+    let excluded = asleep(-200.0, 60.0, 16.0);
+    world.set_contacts(carried[1], Contacts::LevelOnly);
+    world.set_collision(disabled, false);
+    world.set_pair_collision(Solid::Body(mover), Solid::Body(excluded), false);
+    let left = [between_parts, ten_away, at_queued_pose, disabled, excluded];
+    let before = left.map(|id| world.pose(id));
+    world.move_mover(mover, [0.0, 1.0, 0.0].into(), still);
+    world.step(STEP);
+    assert_eq!(carried.map(|id| world.is_sleeping(id)), [false; 2]);
+    assert_eq!(left.map(|id| world.is_sleeping(id)), [true; 5]);
+    for id in carried {
+        world.sleep(id);
+    }
+    world.move_mover(mover, [0.0, 0.0, 500.0].into(), still);
+    world.remove_body(mover);
+    assert_eq!(carried.map(|id| world.is_sleeping(id)), [false; 2]);
+    assert!(world.hooks.disabled.is_empty());
+    for _ in 0..30 {
+        world.step(STEP);
+    }
+    assert!(carried.iter().all(|&id| world.pose(id).unwrap().0.z < -20.0));
+    assert_eq!(left.map(|id| world.is_sleeping(id)), [true; 5]);
+    assert_eq!(left.map(|id| world.pose(id)), before);
 }
 
 #[test]
